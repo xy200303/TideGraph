@@ -8,12 +8,12 @@
   </p>
 
   <p>
-    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.1.0-0f172a?style=flat-square" alt="Release v0.1.0" /></a>
-    <a href="include/tidegraph.h"><img src="https://img.shields.io/badge/Core-Rust_%2B_C99_ABI-2563eb?style=flat-square" alt="Rust + C99 ABI" /></a>
-    <a href="#multi-vendor-gpu--cpu-execution"><img src="https://img.shields.io/badge/GPU-Vulkan_%7C_DX12_%7C_Metal_%7C_CUDA-2563eb?style=flat-square" alt="Multi-Vendor GPU" /></a>
-    <a href="#multi-language-sdks"><img src="https://img.shields.io/badge/SDK-Rust_%7C_Python_%7C_Go_%7C_C%2B%2B20-0f172a?style=flat-square" alt="Rust | Python | Go | C++20 SDK" /></a>
-    <img src="https://img.shields.io/badge/Platform-Win_%7C_macOS_%7C_Linux-475569?style=flat-square" alt="Windows | macOS | Linux" />
-    <img src="https://img.shields.io/badge/License-Apache--2.0_%2F_MIT-475569?style=flat-square" alt="Apache-2.0 / MIT" />
+    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.1.0-0a0a0a?style=flat-square" alt="Release v0.1.0" /></a>
+    <a href="include/tidegraph.h"><img src="https://img.shields.io/badge/Core-Rust_%2B_C99_ABI-18181b?style=flat-square" alt="Rust + C99 ABI" /></a>
+    <a href="#multi-vendor-gpu--cpu-execution"><img src="https://img.shields.io/badge/GPU-Vulkan_%7C_DX12_%7C_Metal_%7C_CUDA-27272a?style=flat-square" alt="Multi-Vendor GPU" /></a>
+    <a href="#multi-language-sdks"><img src="https://img.shields.io/badge/SDK-Rust_%7C_Python_%7C_Go_%7C_C%2B%2B20-0a0a0a?style=flat-square" alt="Rust | Python | Go | C++20 SDK" /></a>
+    <img src="https://img.shields.io/badge/Platform-Win_%7C_macOS_%7C_Linux-3f3f46?style=flat-square" alt="Windows | macOS | Linux" />
+    <img src="https://img.shields.io/badge/License-Apache--2.0_%2F_MIT-52525b?style=flat-square" alt="Apache-2.0 / MIT" />
   </p>
 
   <p>
