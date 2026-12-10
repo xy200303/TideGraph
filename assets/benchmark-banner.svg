@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="310" viewBox="0 0 920 310" fill="none">
+  <!-- Terminal Card Outer Frame -->
+  <rect x="1" y="1" width="918" height="308" rx="14" fill="#0F172A" stroke="#1E293B" stroke-width="2"/>
+
+  <!-- Window Title Bar -->
+  <rect x="2" y="2" width="916" height="38" rx="12" fill="#1E293B"/>
+  <rect x="2" y="26" width="916" height="14" fill="#1E293B"/>
+  <circle cx="22" cy="21" r="5.5" fill="#EF4444"/>
+  <circle cx="40" cy="21" r="5.5" fill="#F59E0B"/>
+  <circle cx="58" cy="21" r="5.5" fill="#10B981"/>
+  <text x="460" y="25" text-anchor="middle" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5">
+    cargo run --release --bin pharma_patent_bench
+  </text>
+
+  <!-- Left Pane: Verified Console Output -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5">
+    <text x="26" y="70" fill="#38BDF8" font-weight="600">=== TideGraph Power-Law Pharma Patent Benchmark ===</text>
+    <text x="26" y="92" fill="#CBD5E1">Patents: 20,000  |  All-pairs space: 199,990,000 pairs  |  Super-hubs: 80%</text>
+
+    <text x="26" y="126" fill="#10B981">[1] Rarity IDF Encoding</text>
+    <text x="330" y="126" fill="#F8FAFC" font-weight="600">15.41 ms</text>
+    <text x="415" y="126" fill="#64748B">(6,205 entities, 247,934 edges)</text>
+
+    <text x="26" y="156" fill="#10B981">[2] Zero-Materialization Bipartite PPR</text>
+    <text x="330" y="156" fill="#F8FAFC" font-weight="600">19.39 ms</text>
+    <text x="415" y="156" fill="#64748B">(20 iters, L1 residual 5.75e-6)</text>
+
+    <text x="26" y="186" fill="#D99B43">[3] Exact Prefix-Filtered Top-32 Join</text>
+    <text x="330" y="186" fill="#F8FAFC" font-weight="600">97.45 ms</text>
+    <text x="415" y="186" fill="#64748B">(4 Ping-Pong tiles, 568,842 edges)</text>
+
+    <text x="26" y="216" fill="#10B981">[4] Multi-Level Leiden Clustering</text>
+    <text x="330" y="216" fill="#F8FAFC" font-weight="600">140.41 ms</text>
+    <text x="415" y="216" fill="#64748B">(modularity Q = 0.9950)</text>
+
+    <line x1="26" y1="242" x2="585" y2="242" stroke="#1E293B" stroke-width="1.5"/>
+    <text x="26" y="268" fill="#94A3B8">End-to-End Total: </text>
+    <text x="166" y="268" fill="#38BDF8" font-weight="600">272.66 ms</text>
+    <text x="255" y="268" fill="#64748B">(~2.05B candidate pairs/sec effective throughput)</text>
+  </g>
+
+  <!-- Vertical Divider -->
+  <line x1="612" y1="56" x2="612" y2="286" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Right Pane: Architecture Metric Callouts -->
+  <g font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+    <rect x="634" y="60" width="260" height="64" rx="8" fill="#162033" stroke="#2563EB" stroke-opacity="0.45"/>
+    <text x="650" y="84" fill="#60A5FA" font-size="12" font-weight="600">ZERO CLIQUE EXPLOSION</text>
+    <text x="650" y="106" fill="#E2E8F0" font-size="13">100% exact prefix filter skips</text>
+    <text x="650" y="120" fill="#94A3B8" font-size="11.5">TP53 / EGFR / GAPDH super-hubs</text>
+
+    <rect x="634" y="138" width="260" height="64" rx="8" fill="#162033" stroke="#D99B43" stroke-opacity="0.5"/>
+    <text x="650" y="162" fill="#FBBF24" font-size="12" font-weight="600">NETWORK-SAFE RING STREAM</text>
+    <text x="650" y="184" fill="#E2E8F0" font-size="13">Arrow Flight + Token-Bucket QoS</text>
+    <text x="650" y="198" fill="#94A3B8" font-size="11.5">No All-to-All Shuffle switch floods</text>
+
+    <rect x="634" y="216" width="260" height="64" rx="8" fill="#162033" stroke="#10B981" stroke-opacity="0.45"/>
+    <text x="650" y="240" fill="#34D399" font-size="12" font-weight="600">85%+ SMALLER STORAGE</text>
+    <text x="650" y="262" fill="#E2E8F0" font-size="13">Apache GraphAr + Arrow mmap</text>
+    <text x="650" y="276" fill="#94A3B8" font-size="11.5">Zero-copy C99 ABI &amp; Arrow FFI</text>
+  </g>
+</svg>

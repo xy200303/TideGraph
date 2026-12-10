@@ -1,0 +1,52 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/tidegraph-core",
+    "crates/tidegraph-kernels",
+    "crates/tidegraph-analytics",
+    "crates/tidegraph-runtime",
+    "crates/tidegraph-server",
+    "crates/tidegraph-ffi",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+authors = ["TideGraph Contributors"]
+repository = "https://github.com/xy200303/TideGraph"
+description = "Tiled Distributed Engine for Complex Graphs and Massive Set-Similarity Mining"
+
+[workspace.dependencies]
+ahash = "0.8"
+arrow = { version = "54", default-features = false, features = ["ipc", "ffi"] }
+arrow-array = { version = "54", default-features = false }
+arrow-buffer = { version = "54", default-features = false }
+arrow-flight = { version = "54", default-features = false }
+arrow-ipc = { version = "54", default-features = false }
+arrow-schema = { version = "54", default-features = false, features = ["ffi"] }
+bytemuck = { version = "1.19", features = ["derive"] }
+futures = "0.3"
+governor = "0.8"
+libloading = "0.8"
+memmap2 = "0.9"
+parquet = { version = "54", default-features = false, features = ["arrow", "snap", "flate2"] }
+pollster = "0.4"
+rayon = "1.10"
+roaring = "0.10"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tokio = { version = "1.42", features = ["rt-multi-thread", "macros", "sync", "time", "net", "fs"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+tonic = { version = "0.12", default-features = false, features = ["transport", "codegen", "prost"] }
+wgpu = { version = "23", optional = false }
+
+tidegraph-core = { path = "crates/tidegraph-core" }
+tidegraph-kernels = { path = "crates/tidegraph-kernels" }
+tidegraph-analytics = { path = "crates/tidegraph-analytics" }
+tidegraph-runtime = { path = "crates/tidegraph-runtime" }
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"

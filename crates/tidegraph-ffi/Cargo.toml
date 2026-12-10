@@ -1,0 +1,29 @@
+[package]
+name = "tidegraph-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "C99 ABI (`extern C`) boundary and Arrow C Data Interface zero-copy bridge for TideGraph"
+
+[lib]
+name = "tidegraph"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[lints]
+workspace = true
+
+[features]
+default = []
+gpu = ["tidegraph-runtime/gpu"]
+
+[[test]]
+name = "c_abi_smoke"
+path = "../../tests/ffi_smoke/c_abi_smoke.rs"
+
+[dependencies]
+arrow.workspace = true
+arrow-array.workspace = true
+tidegraph-analytics.workspace = true
+tidegraph-core.workspace = true
+tidegraph-kernels.workspace = true
+tidegraph-runtime.workspace = true

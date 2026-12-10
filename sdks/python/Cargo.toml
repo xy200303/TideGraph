@@ -1,0 +1,21 @@
+[package]
+name = "tidegraph-py"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+publish = false
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[features]
+default = []
+gpu = ["tidegraph-runtime/gpu"]
+
+[dependencies]
+pyo3 = { version = "0.23", features = ["extension-module"] }
+tidegraph-analytics = { path = "../../crates/tidegraph-analytics" }
+tidegraph-core = { path = "../../crates/tidegraph-core" }
+tidegraph-kernels = { path = "../../crates/tidegraph-kernels" }
+tidegraph-runtime = { path = "../../crates/tidegraph-runtime" }
