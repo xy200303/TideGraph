@@ -192,6 +192,33 @@ TgStatus tg_load_graphar(
     TgSimGraph** out_graph
 );
 
+TgStatus tg_load_edges_csv(
+    const char* csv_path,
+    bool has_header,
+    uint8_t delimiter,
+    bool directed,
+    TgSimGraph** out_graph
+);
+
+TgStatus tg_build_graph_from_edges(
+    size_t num_nodes_hint,
+    const uint32_t* src_ids,
+    const uint32_t* dst_ids,
+    const float* weights,
+    size_t num_edges,
+    bool directed,
+    TgSimGraph** out_graph
+);
+
+TgStatus tg_load_entity_sets_csv(
+    const char* csv_path,
+    bool has_header,
+    uint8_t delimiter,
+    uint8_t item_sep,
+    bool weighted_idf,
+    TgBipartite** out_bipartite
+);
+
 TgStatus tg_sim_graph_to_csv(
     const TgSimGraph* graph,
     const char* csv_path,

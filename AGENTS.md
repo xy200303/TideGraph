@@ -19,7 +19,7 @@ TideGraph 是以 **Rust** 为原生核心（`Cargo Workspace`）、通过纯 C �
    - 跨机数据流转只能沿 **Arrow Flight 单向环（Ring Pipeline）** 传递压缩集合分块或实体聚合向量，且发送端必须串入 **`governor` 令牌桶限速器** 严格限制网卡带宽（`max_net_bw_bps`）。
 4. **禁止热路径逐节点堆分配与物化稠密相似度矩阵**
    - 在 $O(N)$ 节点级或 $O(|E|)$ 边级热循环内，严禁每次迭代分配堆内存（如 `Vec::new()`、`Box`、`format!`）；工作缓冲区与 Top-$K$ 小顶堆必须在分块循环外预分配复用。
-   - 分块比对必须在算子核内融合完成“求交 $\rightarrow$ 阈值 $\tau$ 过滤 $\rightarrow$ 原地 Top-$K$ 堆更新”，严禁物化未裁剪的 `Tile x Tile` 稠密矩阵。全量图持久化统一采用 `Apache GraphAr`（分块 Parquet）与 `Arrow IPC mmap`；`CSV` 仅限最终小规模结果导出。
+   - 分块比对必须在算子核内融合完成“求交 $\rightarrow$ 阈值 $\tau$ 过滤 $\rightarrow$ 原地 Top-$K$ 堆更新”，严禁物化未裁剪的 `Tile x Tile` 稠密矩阵。中小规模通用图支持直接通过 `CSV` 边表/特征表与内存边列表加载；百亿级超大规模全量图持久化统一采用 `Apache GraphAr`（分块 Parquet）与 `Arrow IPC mmap`。
 5. **禁止在多语言 SDK 层重复实现计算或调度逻辑**
    - `sdks/go`、`sdks/python`、`sdks/cpp` 必须保持为极薄的语言习惯封装层（资源生命周期管理、错误转换、Arrow 零拷贝桥接或纯 Go Flight 客户端），核心算法与流控必须 100% 下沉在 Rust `crates/` 中。
 

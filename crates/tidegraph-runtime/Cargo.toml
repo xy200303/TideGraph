@@ -17,8 +17,8 @@ name = "powerlaw_parity"
 path = "../../tests/parity/powerlaw_parity.rs"
 
 [[bin]]
-name = "pharma_patent_bench"
-path = "../../benchmarks/pharma_patent_bench.rs"
+name = "graph_mining_bench"
+path = "../../benchmarks/graph_mining_bench.rs"
 
 [dependencies]
 arrow-array.workspace = true

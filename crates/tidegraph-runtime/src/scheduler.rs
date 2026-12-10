@@ -10,9 +10,9 @@ use tidegraph_analytics::{
     AnalyticsBackend, CommunityResult, ImplicitPprResult, PageRankResult,
 };
 use tidegraph_core::{
-    encode_idf_rarity_csr, encode_idf_rarity_strings, load_entity_sets_parquet, load_graphar,
-    load_tile_arrow_ipc_mmap, save_graphar, save_tile_arrow_ipc, BipartiteEntitySets, CsrSimGraph,
-    EntityTileShard, Result, TideGraphError,
+    encode_idf_rarity_csr, encode_idf_rarity_strings, load_edges_csv, load_entity_sets_csv,
+    load_entity_sets_parquet, load_graphar, load_tile_arrow_ipc_mmap, save_graphar,
+    save_tile_arrow_ipc, BipartiteEntitySets, CsrSimGraph, EntityTileShard, Result, TideGraphError,
 };
 use tidegraph_kernels::{
     fused_jaccard_topk_inplace, ComputeDevice, SimilarityMode, TopKHeapWorkspace,
@@ -167,6 +167,44 @@ impl Context {
         weighted_idf: bool,
     ) -> Result<BipartiteEntitySets> {
         load_entity_sets_parquet(parquet_path, node_col, entities_col, weighted_idf)
+    }
+
+    /// Load and rarity-encode sparse node-feature sets from a 2-column CSV file (`node_id,f1|f2|f3`).
+    pub fn load_entity_sets_csv(
+        &self,
+        csv_path: &Path,
+        has_header: bool,
+        delimiter: u8,
+        item_sep: char,
+        weighted_idf: bool,
+    ) -> Result<BipartiteEntitySets> {
+        load_entity_sets_csv(csv_path, has_header, delimiter, item_sep, weighted_idf)
+    }
+
+    /// Load a general graph directly from a CSV edge list (`src,dst` or `src,dst,weight`).
+    pub fn load_edges_csv(
+        &self,
+        csv_path: &Path,
+        has_header: bool,
+        delimiter: u8,
+        directed: bool,
+    ) -> Result<CsrSimGraph> {
+        load_edges_csv(csv_path, has_header, delimiter, directed)
+    }
+
+    /// Build a [`CsrSimGraph`] directly from an in-memory `(src, dst, weight)` edge slice.
+    pub fn build_graph_from_edges(
+        &self,
+        num_nodes_hint: Option<usize>,
+        edges: &[(u32, u32, f32)],
+        directed: bool,
+    ) -> Result<CsrSimGraph> {
+        CsrSimGraph::from_edges(num_nodes_hint, edges, directed)
+    }
+
+    /// Load a persisted [`CsrSimGraph`] from an Apache GraphAr directory.
+    pub fn load_graphar(&self, root_dir: &Path) -> Result<CsrSimGraph> {
+        load_graphar(root_dir)
     }
 
     /// Build a Top-K Jaccard similarity graph using Ping-Pong double-buffered tile streaming

@@ -21,7 +21,8 @@ use arrow::array::Array;
 use arrow::ffi::{to_ffi, FFI_ArrowArray, FFI_ArrowSchema};
 use tidegraph_analytics::AnalyticsBackend;
 use tidegraph_core::{
-    load_graphar, save_graphar, to_csv_top_edges, BipartiteEntitySets, CsrSimGraph, TideGraphError,
+    load_edges_csv, load_entity_sets_csv, load_graphar, save_graphar, to_csv_top_edges,
+    BipartiteEntitySets, CsrSimGraph, TideGraphError,
 };
 use tidegraph_kernels::{ComputeDevice, SimilarityMode};
 use tidegraph_runtime::{ClusterMode, Context, ContextConfig, JaccardBuildOptions};
@@ -614,6 +615,104 @@ pub unsafe extern "C" fn tg_load_graphar(
         let g = load_graphar(Path::new(dir))?;
         unsafe {
             *out_graph = Box::into_raw(Box::new(TgSimGraph { inner: g }));
+        }
+        Ok(())
+    })
+}
+
+/// Load a general graph directly from a CSV edge list (`src,dst` or `src,dst,weight`).
+#[no_mangle]
+pub unsafe extern "C" fn tg_load_edges_csv(
+    csv_path: *const c_char,
+    has_header: bool,
+    delimiter: u8,
+    directed: bool,
+    out_graph: *mut *mut TgSimGraph,
+) -> TgStatus {
+    ffi_guard(|| {
+        if out_graph.is_null() {
+            return Err(TideGraphError::InvalidArgument("null out_graph".into()));
+        }
+        let path_str = unsafe { cstr_to_str(csv_path, "csv_path")? };
+        let delim = if delimiter == 0 { b',' } else { delimiter };
+        let g = load_edges_csv(Path::new(path_str), has_header, delim, directed)?;
+        unsafe {
+            *out_graph = Box::into_raw(Box::new(TgSimGraph { inner: g }));
+        }
+        Ok(())
+    })
+}
+
+/// Build a [`TgSimGraph`] directly from in-memory `(src_ids, dst_ids, weights)` arrays.
+///
+/// If `weights` is NULL, every edge defaults to weight `1.0`. Pass `num_nodes_hint = 0` to infer vertex count.
+#[no_mangle]
+pub unsafe extern "C" fn tg_build_graph_from_edges(
+    num_nodes_hint: usize,
+    src_ids: *const u32,
+    dst_ids: *const u32,
+    weights: *const f32,
+    num_edges: usize,
+    directed: bool,
+    out_graph: *mut *mut TgSimGraph,
+) -> TgStatus {
+    ffi_guard(|| {
+        if out_graph.is_null() {
+            return Err(TideGraphError::InvalidArgument("null out_graph".into()));
+        }
+        if num_edges > 0 && (src_ids.is_null() || dst_ids.is_null()) {
+            return Err(TideGraphError::InvalidArgument(
+                "null src_ids or dst_ids with non-zero num_edges".into(),
+            ));
+        }
+        let mut triples = Vec::with_capacity(num_edges);
+        if num_edges > 0 {
+            let srcs = unsafe { slice::from_raw_parts(src_ids, num_edges) };
+            let dsts = unsafe { slice::from_raw_parts(dst_ids, num_edges) };
+            if weights.is_null() {
+                for i in 0..num_edges {
+                    triples.push((srcs[i], dsts[i], 1.0_f32));
+                }
+            } else {
+                let wts = unsafe { slice::from_raw_parts(weights, num_edges) };
+                for i in 0..num_edges {
+                    triples.push((srcs[i], dsts[i], wts[i]));
+                }
+            }
+        }
+        let hint = if num_nodes_hint == 0 {
+            None
+        } else {
+            Some(num_nodes_hint)
+        };
+        let g = CsrSimGraph::from_edges(hint, &triples, directed)?;
+        unsafe {
+            *out_graph = Box::into_raw(Box::new(TgSimGraph { inner: g }));
+        }
+        Ok(())
+    })
+}
+
+/// Load sparse feature sets from a 2-column CSV file (`node_id,feat1|feat2|feat3`) into [`TgBipartite`].
+#[no_mangle]
+pub unsafe extern "C" fn tg_load_entity_sets_csv(
+    csv_path: *const c_char,
+    has_header: bool,
+    delimiter: u8,
+    item_sep: u8,
+    weighted_idf: bool,
+    out_bipartite: *mut *mut TgBipartite,
+) -> TgStatus {
+    ffi_guard(|| {
+        if out_bipartite.is_null() {
+            return Err(TideGraphError::InvalidArgument("null out_bipartite".into()));
+        }
+        let path_str = unsafe { cstr_to_str(csv_path, "csv_path")? };
+        let delim = if delimiter == 0 { b',' } else { delimiter };
+        let sep = if item_sep == 0 { '|' } else { item_sep as char };
+        let bi = load_entity_sets_csv(Path::new(path_str), has_header, delim, sep, weighted_idf)?;
+        unsafe {
+            *out_bipartite = Box::into_raw(Box::new(TgBipartite { inner: bi }));
         }
         Ok(())
     })

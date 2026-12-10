@@ -10,6 +10,6 @@ pub use encoder::{encode_idf_rarity_csr, encode_idf_rarity_strings};
 pub use error::{Result, TideGraphError};
 pub use graph::{ArrowCsrView, BipartiteEntitySets, CsrSimGraph, EntityTileShard};
 pub use storage::{
-    load_entity_sets_parquet, load_graphar, load_tile_arrow_ipc_mmap, save_graphar,
-    save_tile_arrow_ipc, to_csv_top_edges,
+    load_edges_csv, load_entity_sets_csv, load_entity_sets_parquet, load_graphar,
+    load_tile_arrow_ipc_mmap, save_graphar, save_tile_arrow_ipc, to_csv_top_edges,
 };

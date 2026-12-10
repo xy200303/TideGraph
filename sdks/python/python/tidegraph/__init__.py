@@ -158,3 +158,40 @@ class Context:
     def load_graphar(self, root_dir: str) -> SimGraph:
         """Load a persisted `SimGraph` from an Apache GraphAr directory."""
         return SimGraph(self._ctx, self._ctx.load_graphar(root_dir))
+
+    def load_edges_csv(
+        self,
+        csv_path: str,
+        has_header: bool = True,
+        delimiter: str = ",",
+        directed: bool = False,
+    ) -> SimGraph:
+        """Load any small, medium, or large graph directly from a CSV edge list (`src,dst[,weight]`)."""
+        return SimGraph(
+            self._ctx,
+            self._ctx.load_edges_csv(csv_path, has_header, delimiter, directed),
+        )
+
+    def build_graph_from_edges(
+        self,
+        edges: list[tuple[int, int, float]],
+        directed: bool = False,
+        num_nodes: int | None = None,
+    ) -> SimGraph:
+        """Construct a `SimGraph` directly from an in-memory `(src, dst, weight)` edge list."""
+        return SimGraph(
+            self._ctx,
+            self._ctx.build_graph_from_edges(edges, directed, num_nodes),
+        )
+
+    def load_entity_sets_csv(
+        self,
+        csv_path: str,
+        has_header: bool = True,
+        delimiter: str = ",",
+        item_sep: str = "|",
+        weighted_idf: bool = True,
+    ) -> BipartiteSet:
+        """Load sparse node-feature sets from a 2-column CSV (`node_id,f1|f2|f3`) for co-occurrence mining."""
+        bi = self._ctx.load_entity_sets_csv(csv_path, has_header, delimiter, item_sep, weighted_idf)
+        return BipartiteSet(self._ctx, bi)

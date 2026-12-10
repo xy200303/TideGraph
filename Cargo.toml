@@ -50,3 +50,9 @@ tidegraph-runtime = { path = "crates/tidegraph-runtime" }
 [workspace.lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"
+
+[profile.dev]
+debug = false
+
+[profile.test]
+debug = false

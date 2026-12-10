@@ -330,7 +330,7 @@ impl EntityTileShard {
     }
 }
 
-/// Compressed Sparse Row (CSR) unipartite similarity graph (`indptr`, `indices`, `weights`, `degrees`).
+/// Compressed Sparse Row (CSR) unipartite graph (`indptr`, `indices`, `weights`, `degrees`).
 #[derive(Debug, Clone)]
 pub struct CsrSimGraph {
     /// Total number of vertices in the graph.
@@ -339,10 +339,12 @@ pub struct CsrSimGraph {
     pub indptr: Vec<i64>,
     /// Destination vertex IDs (`u32`, length `num_edges`).
     pub indices: Vec<u32>,
-    /// Edge similarity weights (`f32`, length `num_edges`).
+    /// Edge weights (`f32`, length `num_edges`).
     pub weights: Vec<f32>,
     /// Out-degree of each vertex (`u32`, length `num_nodes`).
     pub degrees: Vec<u32>,
+    /// Optional external string identifiers mapped to vertex IDs `0..num_nodes`.
+    pub node_names: Option<Vec<String>>,
 }
 
 impl CsrSimGraph {
@@ -395,7 +397,95 @@ impl CsrSimGraph {
             indices,
             weights,
             degrees,
+            node_names: None,
         })
+    }
+
+    /// Attach optional external string node labels (`length == num_nodes`) to this graph.
+    pub fn with_node_names(mut self, names: Option<Vec<String>>) -> Result<Self> {
+        if let Some(ref list) = names {
+            if list.len() != self.num_nodes {
+                return Err(TideGraphError::InvalidArgument(format!(
+                    "node_names length {} != num_nodes {}",
+                    list.len(),
+                    self.num_nodes
+                )));
+            }
+        }
+        self.node_names = names;
+        Ok(self)
+    }
+
+    /// Build a [`CsrSimGraph`] directly from an in-memory `(src, dst, weight)` edge slice
+    /// via two-pass counting sort (supports small scripts and multi-million-edge graphs alike).
+    ///
+    /// When `directed == false`, each non-self edge `(u, v, w)` also inserts `(v, u, w)`.
+    pub fn from_edges(
+        num_nodes_hint: Option<usize>,
+        edges: &[(u32, u32, f32)],
+        directed: bool,
+    ) -> Result<Self> {
+        let mut max_id: Option<u32> = None;
+        for &(u, v, _) in edges {
+            let m = u.max(v);
+            max_id = Some(max_id.map_or(m, |cur| cur.max(m)));
+        }
+        let inferred_nodes = max_id.map_or(0_usize, |m| (m as usize) + 1);
+        let num_nodes = match num_nodes_hint {
+            Some(hint) => {
+                if hint < inferred_nodes {
+                    return Err(TideGraphError::InvalidArgument(format!(
+                        "num_nodes_hint {} is smaller than max vertex ID + 1 ({})",
+                        hint, inferred_nodes
+                    )));
+                }
+                hint
+            }
+            None => inferred_nodes,
+        };
+
+        if num_nodes == 0 {
+            return Self::new(0, vec![0], Vec::new(), Vec::new());
+        }
+
+        let mut row_counts = vec![0_usize; num_nodes];
+        for &(u, v, _) in edges {
+            row_counts[u as usize] += 1;
+            if !directed && u != v {
+                row_counts[v as usize] += 1;
+            }
+        }
+
+        let mut indptr = Vec::with_capacity(num_nodes + 1);
+        indptr.push(0_i64);
+        let mut total_edges = 0_usize;
+        for &c in &row_counts {
+            total_edges += c;
+            indptr.push(total_edges as i64);
+        }
+
+        let mut write_pos: Vec<usize> = indptr[..num_nodes]
+            .iter()
+            .map(|&off| off as usize)
+            .collect();
+        let mut indices = vec![0_u32; total_edges];
+        let mut weights = vec![0.0_f32; total_edges];
+
+        for &(u, v, w) in edges {
+            let pos_u = write_pos[u as usize];
+            indices[pos_u] = v;
+            weights[pos_u] = w;
+            write_pos[u as usize] = pos_u + 1;
+
+            if !directed && u != v {
+                let pos_v = write_pos[v as usize];
+                indices[pos_v] = u;
+                weights[pos_v] = w;
+                write_pos[v as usize] = pos_v + 1;
+            }
+        }
+
+        Self::new(num_nodes, indptr, indices, weights)
     }
 
     /// Total number of directed edges stored in CSR arrays.

@@ -442,6 +442,85 @@ fn analytics_implicit_ppr_and_leiden_recover_planted_target_clusters() {
     assert_eq!(wcc.len(), sim_graph.num_nodes);
 }
 
+#[test]
+fn general_small_graph_csv_edges_in_memory_tuples_and_feature_csv() {
+    let tag = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("tidegraph_csv_test_{}", tag));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // 1. Direct CSV edge-list loading (string node IDs, two disconnected triangles -> 2 Leiden communities & 2 WCCs)
+    let edges_csv = dir.join("edges.csv");
+    std::fs::write(
+        &edges_csv,
+        "source,target,weight\n\
+         alice,bob,0.9\n\
+         bob,carol,0.85\n\
+         alice,carol,0.95\n\
+         dave,erin,0.88\n\
+         erin,frank,0.92\n\
+         dave,frank,0.90\n",
+    )
+    .unwrap();
+
+    let ctx = Context::new(ContextConfig::default()).unwrap();
+    let g_csv = ctx.load_edges_csv(&edges_csv, true, b',', false).unwrap();
+    assert_eq!(g_csv.num_nodes, 6);
+    assert_eq!(g_csv.num_edges(), 12); // undirected expands 6 edges -> 12 directed arcs
+    assert_eq!(g_csv.node_names.as_ref().unwrap()[0], "alice");
+
+    let wcc = ctx.compute_wcc(&g_csv);
+    assert_eq!(wcc[0], wcc[1]);
+    assert_eq!(wcc[1], wcc[2]);
+    assert_ne!(wcc[0], wcc[3]);
+
+    let leiden = ctx.compute_leiden(&g_csv, 1.0).unwrap();
+    assert_eq!(leiden.num_communities, 2);
+    assert!(leiden.modularity > 0.45);
+
+    // 2. Direct in-memory `(u, v, w)` tuple builder for quick small-graph analytics
+    let g_mem = ctx
+        .build_graph_from_edges(None, &[(0, 1, 1.0), (1, 2, 1.0), (2, 0, 1.0)], false)
+        .unwrap();
+    assert_eq!(g_mem.num_nodes, 3);
+    let pr = ctx.compute_pagerank(&g_mem, 0.85, 30, 1e-6).unwrap();
+    assert!((pr.scores[0] - 1.0 / 3.0).abs() < 1e-3);
+
+    // 3. Direct 2-column feature-set CSV (`item_id,tag1|tag2|tag3`) -> Jaccard co-occurrence graph
+    let sets_csv = dir.join("item_features.csv");
+    std::fs::write(
+        &sets_csv,
+        "node_id,features\n\
+         doc_1,rust|graph|simd|common_tag\n\
+         doc_2,rust|graph|simd|common_tag\n\
+         doc_3,distributed|flight|ring|common_tag\n\
+         doc_4,distributed|flight|ring|common_tag\n",
+    )
+    .unwrap();
+
+    let bi_csv = ctx
+        .load_entity_sets_csv(&sets_csv, true, b',', '|', true)
+        .unwrap();
+    assert_eq!(bi_csv.num_nodes, 4);
+    let co_graph = ctx
+        .build_jaccard_graph(
+            &bi_csv,
+            &JaccardBuildOptions {
+                top_k: 3,
+                threshold_tau: 0.5,
+                mode: SimilarityMode::Exact,
+                tile_nodes: None,
+                save_graphar_dir: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(co_graph.num_edges(), 4);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[cfg(feature = "gpu")]
 #[test]
 fn parity_doph_cpu_simd_vs_gpu_wgpu_when_adapter_present() {

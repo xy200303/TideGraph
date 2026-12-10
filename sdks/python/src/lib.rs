@@ -206,6 +206,61 @@ impl PyContext {
             node_names: None,
         })
     }
+
+    #[pyo3(signature = (csv_path, has_header=true, delimiter=",", directed=false))]
+    fn load_edges_csv(
+        &self,
+        csv_path: &str,
+        has_header: bool,
+        delimiter: &str,
+        directed: bool,
+    ) -> PyResult<PySimGraph> {
+        let delim = delimiter.as_bytes().first().copied().unwrap_or(b',');
+        let g = self
+            .inner
+            .load_edges_csv(&PathBuf::from(csv_path), has_header, delim, directed)
+            .map_err(to_py_err)?;
+        let names = g.node_names.clone();
+        Ok(PySimGraph {
+            inner: g,
+            node_names: names,
+        })
+    }
+
+    #[pyo3(signature = (edges, directed=false, num_nodes=None))]
+    fn build_graph_from_edges(
+        &self,
+        edges: Vec<(u32, u32, f32)>,
+        directed: bool,
+        num_nodes: Option<usize>,
+    ) -> PyResult<PySimGraph> {
+        let g = self
+            .inner
+            .build_graph_from_edges(num_nodes, &edges, directed)
+            .map_err(to_py_err)?;
+        Ok(PySimGraph {
+            inner: g,
+            node_names: None,
+        })
+    }
+
+    #[pyo3(signature = (csv_path, has_header=true, delimiter=",", item_sep="|", weighted_idf=true))]
+    fn load_entity_sets_csv(
+        &self,
+        csv_path: &str,
+        has_header: bool,
+        delimiter: &str,
+        item_sep: &str,
+        weighted_idf: bool,
+    ) -> PyResult<PyBipartiteSet> {
+        let delim = delimiter.as_bytes().first().copied().unwrap_or(b',');
+        let sep = item_sep.chars().next().unwrap_or('|');
+        let bi = self
+            .inner
+            .load_entity_sets_csv(&PathBuf::from(csv_path), has_header, delim, sep, weighted_idf)
+            .map_err(to_py_err)?;
+        Ok(PyBipartiteSet { inner: bi })
+    }
 }
 
 #[pymodule]

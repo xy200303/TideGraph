@@ -1,5 +1,6 @@
-//! Synthetic power-law pharma patent gene-target benchmark measuring rarity encoding,
-//! streaming Top-K Jaccard construction, projection-free PPR, Leiden clustering, and GraphAr compression.
+//! Reproducible all-scale graph construction & information mining benchmark:
+//! evaluates rarity IDF encoding, projection-free bipartite PPR, streaming Top-K Jaccard co-occurrence
+//! graph construction under extreme power-law hub skew, and multi-level Leiden community clustering.
 
 use std::time::Instant;
 
@@ -23,38 +24,38 @@ fn main() {
 }
 
 fn run_benchmark() -> Result<()> {
-    let num_patents: usize = 20_000;
+    let num_nodes: usize = 20_000;
     let num_clusters: usize = 200;
     let top_k: usize = 32;
     let threshold_tau: f32 = 0.35;
 
     println!(
-        "=== TideGraph Power-Law Pharma Patent Benchmark ===\n\
-         Patents: {} | Naive all-pairs space: {} pairs | Super-hub prevalence: 80%",
-        num_patents,
-        (num_patents as u64) * ((num_patents - 1) as u64) / 2
+        "=== TideGraph Power-Law Graph Construction & Mining Benchmark ===\n\
+         Nodes: {} | All-pairs search space: {} pairs | Super-hub skew: 80%",
+        num_nodes,
+        (num_nodes as u64) * ((num_nodes - 1) as u64) / 2
     );
 
     let mut rng = 0x1234_5678_9ABC_DEF0_u64;
-    let mut raw_indptr = Vec::with_capacity(num_patents + 1);
-    let mut raw_indices = Vec::with_capacity(num_patents * 18);
+    let mut raw_indptr = Vec::with_capacity(num_nodes + 1);
+    let mut raw_indices = Vec::with_capacity(num_nodes * 15);
     raw_indptr.push(0_i64);
 
-    for i in 0..num_patents {
-        // 5 ubiquitous super-hub genes (IDs 0..5) appearing in 80% of patents
+    for i in 0..num_nodes {
+        // 5 ubiquitous super-hub features (IDs 0..5) present in 80% of nodes
         for hub_id in 0..5_u32 {
             if (next_u64(&mut rng) % 100) < 80 {
                 raw_indices.push(hub_id);
             }
         }
-        // Therapeutic rare-target cluster signature (6 specific targets per cluster)
+        // Planted community co-occurrence signature (6 specific features per community)
         let cid = (i % num_clusters) as u32;
         for m in 0..6_u32 {
             if (next_u64(&mut rng) % 100) < 90 {
                 raw_indices.push(100 + cid * 10 + m);
             }
         }
-        // 3 long-tail background pathway mentions out of 5,000 genes
+        // 3 long-tail background features out of 5,000 vocabulary items
         for _ in 0..3 {
             let bg = 5_000 + (next_u64(&mut rng) % 5_000) as u32;
             raw_indices.push(bg);
@@ -70,10 +71,10 @@ fn run_benchmark() -> Result<()> {
     .map_err(|e| TideGraphError::Runtime(e.to_string()))?;
 
     let t0 = Instant::now();
-    let bi = ctx.encode_csr_sets(num_patents, &raw_indptr, &raw_indices, true)?;
+    let bi = ctx.encode_csr_sets(num_nodes, &raw_indptr, &raw_indices, true)?;
     let encode_ms = t0.elapsed().as_secs_f64() * 1000.0;
     println!(
-        "[1] Rarity IDF Encoding: {:.2} ms (unique entities: {}, bipartite edges: {})",
+        "[1] Rarity IDF Encoding: {:.2} ms (unique features: {}, bipartite edges: {})",
         encode_ms,
         bi.num_entities,
         bi.indices.len()
@@ -100,7 +101,7 @@ fn run_benchmark() -> Result<()> {
     )?;
     let build_ms = t2.elapsed().as_secs_f64() * 1000.0;
     println!(
-        "[3] Exact Prefix-Filtered Top-{} Jaccard Build (4 tiles Ping-Pong): {:.2} ms (kept edges: {})",
+        "[3] Exact Prefix-Filtered Top-{} Jaccard Build (4 Ping-Pong tiles): {:.2} ms (kept edges: {})",
         top_k,
         build_ms,
         sim_graph.num_edges()

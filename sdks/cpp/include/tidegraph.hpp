@@ -178,6 +178,34 @@ public:
         return SimGraph(out);
     }
 
+    [[nodiscard]] SimGraph load_edges_csv(
+        const std::string& csv_path,
+        bool has_header = true,
+        char delimiter = ',',
+        bool directed = false
+    ) const {
+        TgSimGraph* out = nullptr;
+        check_status(tg_load_edges_csv(
+            csv_path.c_str(), has_header, static_cast<uint8_t>(delimiter), directed, &out
+        ));
+        return SimGraph(out);
+    }
+
+    [[nodiscard]] BipartiteSet load_entity_sets_csv(
+        const std::string& csv_path,
+        bool has_header = true,
+        char delimiter = ',',
+        char item_sep = '|',
+        bool weighted_idf = true
+    ) const {
+        TgBipartite* out = nullptr;
+        check_status(tg_load_entity_sets_csv(
+            csv_path.c_str(), has_header, static_cast<uint8_t>(delimiter),
+            static_cast<uint8_t>(item_sep), weighted_idf, &out
+        ));
+        return BipartiteSet(out);
+    }
+
     [[nodiscard]] std::vector<uint32_t> compute_leiden(
         const SimGraph& graph,
         float resolution = 1.0f

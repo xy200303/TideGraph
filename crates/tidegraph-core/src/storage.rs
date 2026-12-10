@@ -1,9 +1,11 @@
 //! Persistent graph & shard I/O: Apache GraphAr (chunked Parquet), Arrow IPC `mmap`, and CSV summary export.
 
 use std::fs::{self, File};
-use std::io::{BufWriter, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
 use std::sync::Arc;
+
+use ahash::AHashMap;
 
 use arrow_array::{
     Array, Float32Array, Int64Array, ListArray, RecordBatch, StringArray, UInt32Array, UInt8Array,
@@ -353,15 +355,148 @@ pub fn load_graphar(root_dir: &Path) -> Result<CsrSimGraph> {
     CsrSimGraph::new(total_nodes, indptr, indices, weights)
 }
 
-/// Export at most `max_edges` highest-similarity edges to a human-readable CSV file.
+/// Load a general graph directly from a delimited text/CSV edge list (`src,dst` or `src,dst,weight`).
 ///
-/// Restricted by design to final small-scale delivery reports rather than full-graph persistence.
+/// Automatically maps string or non-contiguous node labels into compact `0..num_nodes` vertex IDs
+/// and stores original labels on `CsrSimGraph::node_names`. Unweighted 2-column rows default to weight `1.0`.
+pub fn load_edges_csv(
+    path: &Path,
+    has_header: bool,
+    delimiter: u8,
+    directed: bool,
+) -> Result<CsrSimGraph> {
+    let file = File::open(path)?;
+    let reader = BufReader::new(file);
+    let sep = delimiter as char;
+
+    let mut label_to_id: AHashMap<String, u32> = AHashMap::new();
+    let mut node_names: Vec<String> = Vec::new();
+    let mut edges: Vec<(u32, u32, f32)> = Vec::new();
+    let mut skipped_header = !has_header;
+
+    for (line_no, line_res) in reader.lines().enumerate() {
+        let line = line_res?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if !skipped_header {
+            skipped_header = true;
+            continue;
+        }
+
+        let mut parts = trimmed.split(sep);
+        let src_raw = parts
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                TideGraphError::InvalidArgument(format!(
+                    "missing source column at CSV line {}",
+                    line_no + 1
+                ))
+            })?;
+        let dst_raw = parts
+            .next()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                TideGraphError::InvalidArgument(format!(
+                    "missing destination column at CSV line {}",
+                    line_no + 1
+                ))
+            })?;
+
+        let weight = match parts.next().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(w_str) => w_str.parse::<f32>().map_err(|e| {
+                TideGraphError::InvalidArgument(format!(
+                    "invalid float weight '{}' at CSV line {}: {}",
+                    w_str,
+                    line_no + 1,
+                    e
+                ))
+            })?,
+            None => 1.0_f32,
+        };
+
+        let src_id = intern_csv_node(src_raw, &mut label_to_id, &mut node_names);
+        let dst_id = intern_csv_node(dst_raw, &mut label_to_id, &mut node_names);
+        edges.push((src_id, dst_id, weight));
+    }
+
+    CsrSimGraph::from_edges(Some(node_names.len()), &edges, directed)?
+        .with_node_names(Some(node_names))
+}
+
+#[inline]
+fn intern_csv_node(raw: &str, map: &mut AHashMap<String, u32>, names: &mut Vec<String>) -> u32 {
+    if let Some(&existing) = map.get(raw) {
+        return existing;
+    }
+    let id = names.len() as u32;
+    let owned = raw.to_string();
+    names.push(owned.clone());
+    map.insert(owned, id);
+    id
+}
+
+/// Load sparse node-feature sets from a 2-column CSV file (`node_id,feat1|feat2|feat3`)
+/// and encode them into rarity-ordered [`BipartiteEntitySets`] for co-occurrence / Jaccard mining.
+pub fn load_entity_sets_csv(
+    path: &Path,
+    has_header: bool,
+    delimiter: u8,
+    item_sep: char,
+    weighted_idf: bool,
+) -> Result<BipartiteEntitySets> {
+    let file = File::open(path)?;
+    let reader = BufReader::new(file);
+    let col_sep = delimiter as char;
+
+    let mut node_names = Vec::new();
+    let mut entity_sets = Vec::new();
+    let mut skipped_header = !has_header;
+
+    for (line_no, line_res) in reader.lines().enumerate() {
+        let line = line_res?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if !skipped_header {
+            skipped_header = true;
+            continue;
+        }
+
+        let (node_raw, items_raw) = trimmed.split_once(col_sep).ok_or_else(|| {
+            TideGraphError::InvalidArgument(format!(
+                "expected 2 columns separated by '{}' at CSV line {}",
+                col_sep,
+                line_no + 1
+            ))
+        })?;
+
+        node_names.push(node_raw.trim().to_string());
+        let items: Vec<String> = items_raw
+            .split(item_sep)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        entity_sets.push(items);
+    }
+
+    encode_idf_rarity_strings(&node_names, &entity_sets, weighted_idf)
+}
+
+/// Export at most `max_edges` highest-weight edges to a human-readable CSV file.
 pub fn to_csv_top_edges(
     graph: &CsrSimGraph,
     node_names: Option<&[String]>,
     path: &Path,
     max_edges: usize,
 ) -> Result<()> {
+    let resolved_names = node_names.or(graph.node_names.as_deref());
     let mut top_edges: Vec<(u32, u32, f32)> =
         Vec::with_capacity(graph.num_edges().min(max_edges.saturating_mul(2).max(1024)));
     for src in 0..graph.num_nodes {
@@ -380,9 +515,9 @@ pub fn to_csv_top_edges(
         }
     }
     let mut writer = BufWriter::new(File::create(path)?);
-    writeln!(writer, "source,destination,jaccard_weight")?;
+    writeln!(writer, "source,destination,weight")?;
     for (src, dst, w) in top_edges {
-        if let Some(names) = node_names {
+        if let Some(names) = resolved_names {
             let s_name = names
                 .get(src as usize)
                 .map(String::as_str)
