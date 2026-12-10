@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="TideGraph">
+  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="15" fill="#0A0A0A" stroke="#262626" stroke-width="1.5"/>
+
+  <!-- 3 Rotationally Symmetric Ring Pipeline Arcs (R = 14.5, rounded caps, pure negative-space gaps) -->
+  <g fill="none" stroke="#FFFFFF" stroke-width="3.5" stroke-linecap="round">
+    <path d="M39.03 19.32A14.5 14.5 0 0 1 46.50 32.25"/>
+    <path d="M39.47 44.43A14.5 14.5 0 0 1 24.53 44.43"/>
+    <path d="M17.50 32.25A14.5 14.5 0 0 1 24.97 19.32"/>
+  </g>
+
+  <!-- 3 Solid Graph Vertices at 120-degree Intervals -->
+  <g fill="#FFFFFF">
+    <circle cx="32" cy="17.5" r="3.15"/>
+    <circle cx="44.56" cy="39.25" r="3.15"/>
+    <circle cx="19.44" cy="39.25" r="3.15"/>
+  </g>
+
+  <!-- Center Tidal Sine Wave -->
+  <path d="M23.5 32C26.5 27.8 29.5 27.8 32 32C34.5 36.2 37.5 36.2 40.5 32" fill="none" stroke="#FFFFFF" stroke-width="3.4" stroke-linecap="round"/>
+</svg>

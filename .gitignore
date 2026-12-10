@@ -8,3 +8,6 @@ __pycache__/
 /sdks/python/dist/
 /sdks/python/build/
 *.egg-info/
+/website/node_modules/
+/website/dist/
+/website/.astro/

@@ -1,0 +1,118 @@
+---
+title: C99 ABI & Arrow C Data
+description: Panic-guarded C99 FFI contract (include/tidegraph.h) and zero-copy Apache Arrow C Data Interface export protocol.
+---
+
+`crates/tidegraph-ffi` compiles to a standalone C-compatible library (`libtidegraph`) described by `include/tidegraph.h`. Any language with a C FFI (C, C++, Go, Zig, Julia, Java Panama, Node-API, or .NET P/Invoke) can call TideGraph directly.
+
+## FFI Safety Guarantees
+
+1. **Zero Stack Unwinding Across FFI**: Every `extern "C"` function wraps execution inside `std::panic::catch_unwind`. An unexpected internal panic never aborts the host runtime; instead it returns `TG_STATUS_PANIC_CAUGHT (99)` and stores details in thread-local storage retrievable via `tg_last_error_message()`.
+2. **Explicit Status Codes (`TgStatus`)**:
+   - `TG_STATUS_OK = 0`
+   - `TG_STATUS_INVALID_ARGUMENT = 1`
+   - `TG_STATUS_IO_ERROR = 2`
+   - `TG_STATUS_BACKEND_UNAVAILABLE = 3`
+   - `TG_STATUS_RUNTIME_ERROR = 4`
+   - `TG_STATUS_PANIC_CAUGHT = 99`
+3. **Standardized CSR Array Names & Units**: Sparse CSR buffers strictly follow `indptr` (`int64_t*`, length $N + 1$), `indices` (`uint32_t*`, length $|E|$), and `weights` (`float*`, length $|E|$). Bandwidth and size parameters carry explicit physical units (`max_net_bw_bps`, `tile_nodes`).
+
+## Exported C99 Functions (`include/tidegraph.h`)
+
+### Lifecycle & Error Diagnostics
+
+```c
+const char* tg_last_error_message(void);
+
+TgStatus tg_context_new(
+    TgDevice device,
+    size_t tile_nodes,
+    uint64_t max_net_bw_bps,
+    const char* work_dir,
+    TgContext** out_ctx
+);
+void tg_context_free(TgContext* ctx);
+```
+
+### Graph & Feature Set Ingestion
+
+```c
+TgStatus tg_load_edges_csv(
+    const char* csv_path, bool has_header, uint8_t delimiter, bool directed,
+    TgSimGraph** out_graph
+);
+
+TgStatus tg_build_graph_from_edges(
+    size_t num_nodes_hint,
+    const uint32_t* src_ids, const uint32_t* dst_ids, const float* weights,
+    size_t num_edges, bool directed,
+    TgSimGraph** out_graph
+);
+
+TgStatus tg_load_entity_sets_csv(
+    const char* csv_path, bool has_header, uint8_t delimiter, uint8_t item_sep,
+    bool weighted_idf, TgBipartite** out_bipartite
+);
+
+TgStatus tg_load_entity_sets_parquet(
+    const TgContext* ctx, const char* parquet_path,
+    const char* node_col, const char* entities_col,
+    bool weighted_idf, TgBipartite** out_bipartite
+);
+
+TgStatus tg_encode_bipartite_csr(
+    const TgContext* ctx, size_t num_nodes,
+    const int64_t* indptr, size_t indptr_len,
+    const uint32_t* indices, size_t indices_len,
+    bool weighted_idf, TgBipartite** out_bipartite
+);
+```
+
+### Graph Construction, Analytics & Persistence
+
+```c
+TgStatus tg_build_jaccard_graph(
+    const TgContext* ctx, const TgBipartite* bipartite,
+    size_t top_k, float threshold_tau, TgSimilarityMode mode,
+    const char* save_graphar_dir, TgSimGraph** out_graph
+);
+
+TgStatus tg_compute_implicit_ppr(
+    const TgContext* ctx, const TgBipartite* bipartite,
+    const uint32_t* seed_nodes, size_t seed_len,
+    float alpha, uint32_t max_iters, float tol_l1,
+    TgF32Buffer* out_node_scores, TgF32Buffer* out_entity_scores
+);
+
+TgStatus tg_compute_leiden(
+    const TgContext* ctx, const TgSimGraph* graph, float resolution,
+    TgU32Buffer* out_labels, size_t* out_num_communities, double* out_modularity
+);
+
+TgStatus tg_compute_pagerank(
+    const TgContext* ctx, const TgSimGraph* graph,
+    float alpha, uint32_t max_iters, float tol_l1, TgF32Buffer* out_scores
+);
+
+TgStatus tg_save_graphar(const TgSimGraph* graph, const char* root_dir, size_t chunk_nodes);
+TgStatus tg_load_graphar(const char* root_dir, TgSimGraph** out_graph);
+TgStatus tg_sim_graph_to_csv(const TgSimGraph* graph, const char* csv_path, size_t max_edges);
+```
+
+## Zero-Copy Apache Arrow C Data Interface
+
+To hand CSR arrays across language runtimes (such as PyArrow, Go Arrow, DuckDB, or Polars) without copying gigabytes of edges, call `tg_sim_graph_export_arrow_csr`:
+
+```c
+struct ArrowArray indptr_arr, indices_arr, weights_arr;
+struct ArrowSchema indptr_sch, indices_sch, weights_sch;
+
+TgStatus st = tg_sim_graph_export_arrow_csr(
+    graph,
+    &indptr_arr, &indptr_sch,
+    &indices_arr, &indices_sch,
+    &weights_arr, &weights_sch
+);
+```
+
+Each populated `ArrowArray` carries its own reference-counted `release` callback (`indptr_arr.release(&indptr_arr)`), adhering strictly to the official Apache Arrow C Data Interface specification.

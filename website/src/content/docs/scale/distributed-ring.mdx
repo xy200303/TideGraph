@@ -1,0 +1,80 @@
+---
+title: Distributed Ring & Bandwidth QoS
+description: Multi-machine Arrow Flight unidirectional ring streaming and governor token-bucket NIC rate limiting with tidegraphd.
+---
+
+Distributed graph engines commonly fail on shared data-center networks because All-to-All Shuffle makes $M$ workers open $M \times (M - 1)$ simultaneous TCP bursts, causing TCP Incast and switch buffer drops when super-hub features fan out.
+
+TideGraph eliminates All-to-All Shuffle entirely. Multi-node execution streams compressed `EntityTileShard` Arrow RecordBatches strictly around a **unidirectional Arrow Flight ring**, paced at the byte level by a **`governor` token-bucket rate limiter (`max_net_bw_bps`)**.
+
+## Unidirectional Ring Execution Model
+
+Given $M$ workers (`rank = 0 .. M - 1`):
+
+1. **Step 0 (Zero Network)**: Worker `r` pins its own partition `shard_r` in local memory and evaluates `shard_r x shard_r`, initializing its local `TopKHeapWorkspace`.
+2. **Steps `s = 1 .. M - 1` (Ring Relay + Ping-Pong Prefetch)**:
+   - While CPU/GPU threads fuse `shard_r x incoming_{s}`, a dedicated background thread pulls `shard_{(r + s + 1) mod M}` over Arrow Flight `do_get`.
+   - Each node sends only to one downstream requester and pulls from one upstream peer at a time—eliminating quadratic network congestion.
+3. **Distributed CSR Output**: After $M - 1$ steps, Worker `r` holds the globally exact Top-`K` CSR partition for its assigned vertex range `[r * part_nodes, (r + 1) * part_nodes)`.
+
+## Starting `tidegraphd` Workers
+
+Compile and run the standalone `tidegraphd` daemon on each host:
+
+```bash
+# Host 0 (192.168.1.10) — strictly cap outbound Flight streams at 150 MiB/s (157,286,400 B/s)
+cargo run --release -p tidegraph-server -- \
+  --listen 0.0.0.0:9000 \
+  --max-net-bw-bps 157286400 \
+  --shard 0=./nvme_cache/shard_0
+
+# Host 1 (192.168.1.11)
+cargo run --release -p tidegraph-server -- \
+  --listen 0.0.0.0:9000 \
+  --max-net-bw-bps 157286400 \
+  --shard 1=./nvme_cache/shard_1
+
+# Host 2 (192.168.1.12)
+cargo run --release -p tidegraph-server -- \
+  --listen 0.0.0.0:9000 \
+  --max-net-bw-bps 157286400 \
+  --shard 2=./nvme_cache/shard_2
+```
+
+### `tidegraphd` CLI Flags
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--listen <host:port>` | `127.0.0.1:9000` | Bind address for the Arrow Flight gRPC service. |
+| `--max-net-bw-bps <u64>` | `157286400` (`150 MiB/s`) | Hard outbound token-bucket bandwidth ceiling in bytes/second (`0` disables rate limiting on dedicated RDMA/25GbE links). |
+| `--shard <tile_id>=<ipc_prefix>` | *(none)* | Preloads a 64-byte aligned Arrow IPC `mmap` shard under ticket `tile_id` (repeatable). |
+
+## Configuring `ClusterMode::FlightRing` in Rust
+
+```rust
+use tidegraph_kernels::{ComputeDevice, SimilarityMode};
+use tidegraph_runtime::{ClusterMode, Context, ContextConfig, JaccardBuildOptions};
+
+let peer_urls = vec![
+    "http://192.168.1.10:9000".to_string(),
+    "http://192.168.1.11:9000".to_string(),
+    "http://192.168.1.12:9000".to_string(),
+];
+
+let ctx = Context::new(ContextConfig {
+    cluster: ClusterMode::FlightRing {
+        peer_urls,
+        local_rank: 0, // current worker rank
+    },
+    device: ComputeDevice::Auto,
+    max_net_bw_bps: 150 * 1024 * 1024,
+    ..ContextConfig::default()
+})?;
+
+let local_partition_csr = ctx.build_jaccard_graph(&bipartite, &JaccardBuildOptions {
+    top_k: 50,
+    threshold_tau: 0.30,
+    mode: SimilarityMode::Exact,
+    ..JaccardBuildOptions::default()
+})?;
+```

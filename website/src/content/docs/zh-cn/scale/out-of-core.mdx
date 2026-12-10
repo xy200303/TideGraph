@@ -1,0 +1,56 @@
+---
+title: 核外双缓冲与断点续算
+description: 利用双槽有界通道 Ping-Pong 预取、Arrow IPC mmap 零反序列化映射与原子 manifest.json 实现单机突破内存上限的图构建。
+---
+
+当节点规模达到数千万乃至上亿时，把中间相似度候选边全部驻留在物理内存中会直接触发 OOM。`tidegraph-runtime` 通过基于本地 NVMe `Arrow IPC mmap` 的 **Ping-Pong 双缓冲核外调度**与分块原子断点续算，让单台工作站也能稳定跑完超大规模构图任务。
+
+## Ping-Pong 双缓冲流式流水线
+
+在 `ContextConfig` 中指定 `work_dir`（或 Python 中传入 `tg.Context(work_dir="./nvme_cache")`）即可激活核外分块模式：
+
+1. **分片落盘对齐**：引擎按 `tile_nodes`（默认 `250,000` 个节点/分块）将 `BipartiteEntitySets` 切分为 64 字节对齐的 Arrow IPC 分片，存放于 `<work_dir>/arrow_shards/shard_<id>`。
+2. **双槽有界通道预取（`sync_channel(1)`）**：
+   - **驻留锚点块（Anchor Shard）**：通过 `load_tile_arrow_ipc_mmap` 映射当前目标分块，并仅分配一份固定大小的 `TopKHeapWorkspace`。
+   - **槽位 A（算子执行）**：CPU 多核或 GPU 着色器对 `Anchor x Incoming_t` 执行融合求交、阈值 $\tau$ 过滤与原地小顶堆更新。
+   - **槽位 B（后台 I/O 预取）**：独立读取线程并行将下一块 `Incoming_{t+1}` 提前映射进操作系统页缓存。受容量为 `1` 的同步有界通道约束，内存中最多只同时存在 **1 个锚点块 + 2 个流经分块视图 + 1 份小顶堆工作区**。
+3. **零稠密矩阵物化**：低于 `threshold_tau` 或未超过当前堆顶第 $K$ 大相似度的候选对在寄存器内直接丢弃，绝不产生未裁剪的中间边文件。
+
+## 峰值堆内存估算公式
+
+设分块节点数 `tile_nodes` $= B$，每节点保留邻居上限 `top_k` $= K$，单个锚点周期内 Top-`K` 小顶堆工作区占用的堆内存严格固定为：
+
+$$
+\text{RAM}_{\text{heap}} \approx B \times K \times (\text{sizeof}(\texttt{u32}) + \text{sizeof}(\texttt{f32})) = 8 B K \text{ 字节}
+$$
+
+当 `tile_nodes = 250,000`、`top_k = 50` 时，小顶堆工作区仅占用约 **100 MB** 内存，且该峰值与全图总节点数是 100 万还是 1 亿无关。
+
+## 原子级断点续算（`manifest.json`）
+
+长时间构图任务由 `<work_dir>/manifest.json` 提供崩溃恢复保护：
+
+- 每当一个锚点分块与所有流经分块比对完毕，引擎先将该分块裁剪后的 CSR 结果写出为 `<work_dir>/completed_tiles/tile_<id>.graphar`。
+- 确认分块 Parquet 文件完整刷盘后，`CheckpointManifest::mark_tile_completed` 先写入临时文件 `manifest.json.tmp`，再通过原子重命名覆盖 `manifest.json`。
+- 若中途进程被终止或机器断电，使用相同 `work_dir`、`tile_nodes`、`top_k` 与 `threshold_tau` 重新启动任务时，引擎会自动校验并直接复用已完成分块，从中断的下一个分块继续计算。
+
+```rust
+use std::path::PathBuf;
+use tidegraph_kernels::{ComputeDevice, SimilarityMode};
+use tidegraph_runtime::{Context, ContextConfig, JaccardBuildOptions};
+
+let ctx = Context::new(ContextConfig {
+    device: ComputeDevice::Auto,
+    tile_nodes: 100_000,
+    work_dir: Some(PathBuf::from("./nvme_cache")),
+    ..ContextConfig::default()
+})?;
+
+let graph = ctx.build_jaccard_graph(&bipartite, &JaccardBuildOptions {
+    top_k: 50,
+    threshold_tau: 0.30,
+    mode: SimilarityMode::Exact,
+    save_graphar_dir: Some(PathBuf::from("./final_network.graphar")),
+    ..JaccardBuildOptions::default()
+})?;
+```

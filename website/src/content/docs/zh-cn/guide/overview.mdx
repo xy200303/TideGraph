@@ -1,0 +1,47 @@
+---
+title: 引擎概览
+description: TideGraph（汐图）通用全尺度图计算与信息挖掘引擎的设计目标、适用场景与模块分层。
+---
+
+TideGraph（汐图，*TIled Distributed Engine for Complex Graphs*）是以 Rust 为原生计算内核、通过带异常拦截保护的纯 C99 接口（`include/tidegraph.h`）与 Apache Arrow C Data Interface 向 Python、Go、C++20 提供多语言绑定的通用高性能图计算与复杂信息挖掘库。
+
+## 解决的核心痛点
+
+日常图分析与大规模图挖掘往往割裂在两套工具链中：
+
+- **轻量单机图库**（如 `NetworkX`、`petgraph`）读取几万条边的 `.csv` 文件很方便，但边数破亿或遇到高频特征两两共现时极易触发内存溢出。
+- **重型大数据框架**（如 `Spark GraphX`）虽然支持多机扩展，但背负沉重的 JVM 序列化开销；一旦数据符合幂律分布（少数热门标签挂载数十万节点），全网交叉 Shuffle 会瞬间打满机房共享交换机带宽。
+
+TideGraph 用同一套轻量原生内核贯通单机脚本与多机核外计算：
+
+1. **中小图零门槛直读**：支持一行代码读取 `.csv` 边表（`src,dst` 或 `src,dst,weight`，自动完成字符串或整数节点字典映射）或直接传入内存边切片 `[(u, v, w)]`，秒级运行 PageRank、弱连通分量（`WCC`）与多级 Leiden 社区聚类。
+2. **防团爆炸的特征共现 / Jaccard 构图**：直接输入“节点-特征集合”表（CSV 或 Parquet），利用无损稀有度前缀过滤（`PPJoin`）或 64 字节 DOPH 4-bit 位签名合法跳过高频超级大户冗余比对，在算子核内原地更新 Top-`K` 小顶堆，绝不物化稠密 `Tile x Tile` 相似度矩阵。
+3. **免物化二部图随机游走（`Implicit PPR`）**：针对种子节点关联召回与个性化打分，不生成庞大的单模投影边表，直接在稀疏“节点-特征”二部图上通过两步稀疏矩阵向量乘完成多跳传播。
+4. **核外双缓冲与网卡限速单向环**：单机超出物理内存时，自动启用本地 NVMe `Arrow IPC mmap` 双槽预取与 `Apache GraphAr` 分块列式持久化；跨机扩展时，由 `tidegraphd` 沿 Arrow Flight 单向环接力传输分块，并通过 `governor` 令牌桶严格锁死网卡带宽上限（`max_net_bw_bps`）。
+
+## 典型业务与科研场景
+
+| 应用类型 | 推荐调用路径 |
+| --- | --- |
+| **已有关系边表分析**（引文网络、社交关注、交易流水） | `load_edges_csv` 或 `build_graph_from_edges` &rarr; `compute_pagerank` / `compute_wcc` / `compute_leiden` |
+| **知识图谱与大模型 RAG 文档块关联**（文档抽取实体或关键词共现建图） | `load_entity_sets_csv` / `load_entity_sets` &rarr; `build_jaccard_graph(top_k, threshold_tau)` &rarr; `save_graphar` |
+| **带百万度热门标签的个性化召回**（用户-商品交互、高维标签传播） | `load_entity_sets` &rarr; `compute_implicit_ppr`（0 投影边内存分配） |
+| **十亿至百亿对超大规模相似度构图**（超出单机内存上限） | 配置 `work_dir` 开启 NVMe `mmap` 断点续算，或启动多台 `tidegraphd` 限速环形节点 |
+
+## 核心模块单向依赖结构
+
+所有计算、流控与存储逻辑均集中在 Rust 核心 Crate 中，各语言 SDK 仅负责资源生命周期管理与零拷贝内存桥接：
+
+```text
+tidegraph-server (tidegraphd) / tidegraph-ffi (include/tidegraph.h)
+        │
+        ▼
+tidegraph-runtime (Ping-Pong 双缓冲预取、Arrow Flight 单向环、令牌桶限速)
+tidegraph-analytics (免物化 PPR、Leiden、PageRank、WCC、动态 C 插件加载)
+        │
+        ▼
+tidegraph-kernels (稀有度前缀过滤核、64B DOPH SIMD 核、wgpu 跨平台 GPU 着色器)
+        │
+        ▼
+tidegraph-core (CSR/二部图结构、CSV / Parquet / GraphAr / Arrow mmap 读写)
+```

@@ -1,0 +1,118 @@
+---
+title: C99 ABI 与零拷贝协议
+description: include/tidegraph.h 纯 C99 跨语言边界规范、catch_unwind 异常隔离与 Apache Arrow C Data Interface 零拷贝移交协议。
+---
+
+`crates/tidegraph-ffi` 编译产出标准动态库与静态库（`libtidegraph`），全部导出符号声明于 `include/tidegraph.h`。任何支持 C FFI 的语言（C、C++、Go、Zig、Julia、Java Panama、Node-API 或 .NET P/Invoke）均可直接接入。
+
+## 跨语言边界安全契约
+
+1. **禁止跨 FFI 栈展开**：每个 `extern "C"` 函数内部均使用 `std::panic::catch_unwind` 包裹。即便极端情况下触发内部异常，也绝不会导致 Go 或 Python 宿主进程崩溃，而是转换为 `TG_STATUS_PANIC_CAUGHT (99)` 并写入线程局部错误信息，通过 `tg_last_error_message()` 读取。
+2. **显式状态码（`TgStatus`）**：
+   - `TG_STATUS_OK = 0`
+   - `TG_STATUS_INVALID_ARGUMENT = 1`
+   - `TG_STATUS_IO_ERROR = 2`
+   - `TG_STATUS_BACKEND_UNAVAILABLE = 3`
+   - `TG_STATUS_RUNTIME_ERROR = 4`
+   - `TG_STATUS_PANIC_CAUGHT = 99`
+3. **统一稀疏数组命名与物理单位后缀**：CSR 数组统一命名为 `indptr`（`int64_t*`，长度 $N + 1$）、`indices`（`uint32_t*`，长度 $|E|$）与 `weights`（`float*`，长度 $|E|$）；速率与规模参数均携带明确量纲后缀（`max_net_bw_bps`、`tile_nodes`）。
+
+## C99 核心函数签名（`include/tidegraph.h`）
+
+### 生命周期与错误诊断
+
+```c
+const char* tg_last_error_message(void);
+
+TgStatus tg_context_new(
+    TgDevice device,
+    size_t tile_nodes,
+    uint64_t max_net_bw_bps,
+    const char* work_dir,
+    TgContext** out_ctx
+);
+void tg_context_free(TgContext* ctx);
+```
+
+### 图加载与二部特征集编码
+
+```c
+TgStatus tg_load_edges_csv(
+    const char* csv_path, bool has_header, uint8_t delimiter, bool directed,
+    TgSimGraph** out_graph
+);
+
+TgStatus tg_build_graph_from_edges(
+    size_t num_nodes_hint,
+    const uint32_t* src_ids, const uint32_t* dst_ids, const float* weights,
+    size_t num_edges, bool directed,
+    TgSimGraph** out_graph
+);
+
+TgStatus tg_load_entity_sets_csv(
+    const char* csv_path, bool has_header, uint8_t delimiter, uint8_t item_sep,
+    bool weighted_idf, TgBipartite** out_bipartite
+);
+
+TgStatus tg_load_entity_sets_parquet(
+    const TgContext* ctx, const char* parquet_path,
+    const char* node_col, const char* entities_col,
+    bool weighted_idf, TgBipartite** out_bipartite
+);
+
+TgStatus tg_encode_bipartite_csr(
+    const TgContext* ctx, size_t num_nodes,
+    const int64_t* indptr, size_t indptr_len,
+    const uint32_t* indices, size_t indices_len,
+    bool weighted_idf, TgBipartite** out_bipartite
+);
+```
+
+### 相似度构图、图挖掘与持久化
+
+```c
+TgStatus tg_build_jaccard_graph(
+    const TgContext* ctx, const TgBipartite* bipartite,
+    size_t top_k, float threshold_tau, TgSimilarityMode mode,
+    const char* save_graphar_dir, TgSimGraph** out_graph
+);
+
+TgStatus tg_compute_implicit_ppr(
+    const TgContext* ctx, const TgBipartite* bipartite,
+    const uint32_t* seed_nodes, size_t seed_len,
+    float alpha, uint32_t max_iters, float tol_l1,
+    TgF32Buffer* out_node_scores, TgF32Buffer* out_entity_scores
+);
+
+TgStatus tg_compute_leiden(
+    const TgContext* ctx, const TgSimGraph* graph, float resolution,
+    TgU32Buffer* out_labels, size_t* out_num_communities, double* out_modularity
+);
+
+TgStatus tg_compute_pagerank(
+    const TgContext* ctx, const TgSimGraph* graph,
+    float alpha, uint32_t max_iters, float tol_l1, TgF32Buffer* out_scores
+);
+
+TgStatus tg_save_graphar(const TgSimGraph* graph, const char* root_dir, size_t chunk_nodes);
+TgStatus tg_load_graphar(const char* root_dir, TgSimGraph** out_graph);
+TgStatus tg_sim_graph_to_csv(const TgSimGraph* graph, const char* csv_path, size_t max_edges);
+```
+
+## Apache Arrow C Data Interface 零拷贝导出
+
+当需要将数亿条边移交给 PyArrow、Go Arrow、DuckDB 或 Polars 时，调用 `tg_sim_graph_export_arrow_csr` 可直接导出引用计数的底层内存指针，避免跨语言二次复制：
+
+```c
+struct ArrowArray indptr_arr, indices_arr, weights_arr;
+struct ArrowSchema indptr_sch, indices_sch, weights_sch;
+
+TgStatus st = tg_sim_graph_export_arrow_csr(
+    graph,
+    &indptr_arr, &indptr_sch,
+    &indices_arr, &indices_sch,
+    &weights_arr, &weights_sch
+);
+```
+
+消费端读取完毕后按标准协议回调 `indptr_arr.release(&indptr_arr)` 即可安全归还引用计数。

@@ -1,0 +1,82 @@
+---
+title: Loading & Saving Graphs
+description: Load graphs from CSV edge lists, in-memory tuples, Apache GraphAr Parquet chunks, Arrow IPC mmap shards, or raw feature sets.
+---
+
+TideGraph uses a unified Compressed Sparse Row (`CsrSimGraph`) memory layout (`indptr: Vec<i64>`, `indices: Vec<u32>`, `weights: Vec<f32>`) regardless of how you ingest your data.
+
+## 1. CSV Edge Lists (`load_edges_csv`)
+
+Best for small-to-medium existing networks (`10K` to `50M` edges) exported from SQL queries, spreadsheets, or external pipelines.
+
+- **Accepted columns**: 2-column unweighted (`src,dst`, weight defaults to `1.0`) or 3-column weighted (`src,dst,weight`).
+- **Automatic vertex ID handling**: If all IDs are non-negative 32-bit integers, TideGraph indexes them directly; if IDs contain arbitrary strings (such as `"user_42"` or `"DOI:10.1000/xyz"`), TideGraph automatically interns them into a dense `0..N` dictionary and preserves `node_names` for CSV export.
+- **Directed vs Undirected**: Setting `directed = false` automatically inserts symmetric reverse edges `(dst, src, weight)` and deduplicates parallel edges.
+
+```rust
+let graph = ctx.load_edges_csv(
+    std::path::Path::new("citations.csv"),
+    true,  // has_header
+    b',',  // delimiter (use b'\t' for TSV)
+    false, // directed = false -> symmetric undirected graph
+)?;
+```
+
+## 2. In-Memory Edge Tuples & Raw CSR (`build_graph_from_edges`)
+
+Best when edges are already generated in application memory and you want zero filesystem I/O. Internally, `CsrSimGraph::from_edges` performs a two-pass counting sort (`O(N + |E|)`) with zero per-node `Vec` allocations.
+
+```rust
+let edges: Vec<(u32, u32, f32)> = vec![
+    (0, 1, 1.0),
+    (1, 2, 0.75),
+    (2, 0, 0.50),
+];
+let graph = ctx.build_graph_from_edges(Some(3), &edges, /*directed=*/true)?;
+```
+
+If you already hold pre-sorted CSR buffers (for example, transferred via Arrow or NumPy/SciPy), construct `CsrSimGraph::new(num_nodes, indptr, indices, weights)` directly.
+
+## 3. Apache GraphAr & Arrow IPC `mmap`
+
+When graphs reach hundreds of millions or billions of edges, plain text CSV parsing becomes an I/O bottleneck. TideGraph uses two columnar formats for large-scale storage:
+
+- **Apache GraphAr (`save_graphar` / `load_graphar`)**: Stores `graph.yml` metadata alongside Snappy-compressed Parquet edge chunks (`adj_list/part_*.parquet`). Typically shrinks disk footprint by ~85% compared to text CSV and enables parallel chunk loading.
+- **Arrow IPC `mmap` (`save_tile_arrow_ipc` / `load_tile_arrow_ipc_mmap`)**: Maps 64-byte aligned buffers straight from the OS page cache into CPU registers with 0 ms deserialization latency during Ping-Pong out-of-core streaming.
+
+```rust
+use std::path::Path;
+use tidegraph_core::{load_graphar, save_graphar, to_csv_top_edges};
+
+// Persist full topology into 250,000-node Snappy Parquet chunks
+save_graphar(&graph, Path::new("./network.graphar"), 250_000)?;
+
+// Reload from GraphAr
+let reloaded = load_graphar(Path::new("./network.graphar"))?;
+
+// Export only top-scoring edges to human-readable CSV for visualization (Gephi / Cytoscape)
+to_csv_top_edges(&reloaded, reloaded.node_names.as_deref(), Path::new("./top_5000.csv"), 5_000)?;
+```
+
+## 4. Sparse Feature Sets (`load_entity_sets_*`)
+
+When raw data consists of items and their associated attributes (`Document -> Entities`, `User -> ClickedItems`, `Account -> DeviceFingerprints`), load them into a rarity-ordered `BipartiteEntitySets`:
+
+- **From 2-column CSV** (`node_id,feat1|feat2|feat3`):
+  ```rust
+  let bi = ctx.load_entity_sets_csv(Path::new("features.csv"), true, b',', '|', /*weighted_idf=*/true)?;
+  ```
+- **From Parquet (`String` / `LargeString` ID column + `List<Utf8>` feature column)**:
+  ```rust
+  let bi = ctx.load_entity_sets(Path::new("features.parquet"), "node_id", "features", true)?;
+  ```
+- **From in-memory string lists or integer CSR**:
+  Call `ctx.encode_string_sets(&names, &sets, true)` or `ctx.encode_csr_sets(num_nodes, &indptr, &indices, true)`.
+
+During encoding, TideGraph computes global smooth Inverse Document Frequency weights:
+
+$$
+w(e) = \ln\left(1 + \frac{N}{\text{df}(e)}\right)
+$$
+
+and sorts every node's feature list in **strictly ascending order of global frequency** (`rarest feature first`), enabling lossless prefix pruning in downstream Jaccard construction.

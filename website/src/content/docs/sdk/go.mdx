@@ -1,0 +1,62 @@
+---
+title: Go SDK
+description: Dual-mode Go SDK (github.com/xy200303/TideGraph/sdks/go) supporting CGO_ENABLED=0 Flight cluster clients and embedded cgo C99 bindings.
+---
+
+The Go SDK (`sdks/go`, module `github.com/xy200303/TideGraph/sdks/go`) supports two deployment modes so cloud-native Go services can keep `CGO_ENABLED=0` container builds while CLI or desktop binaries can embed `libtidegraph` directly via `cgo`.
+
+## Dual Compilation Modes
+
+| Mode | `Config.Cluster` | Build Command | Characteristics |
+| --- | --- | --- | --- |
+| **Pure-Go Remote Flight Client** | `"flight://host:port"` (or `"http://host:port"`, `"grpc://host:port"`) | `CGO_ENABLED=0 go build ./...` | Zero C toolchain required; statically compiled binary connects to `tidegraphd` ring workers. |
+| **Local Embedded C-ABI (`cgo`)** | `"local"` | `CGO_ENABLED=1 go build -tags tidegraph_cgo ./...` | Links `libtidegraph` (`include/tidegraph.h`) directly in-process for single-machine workloads. |
+
+## Core Types & Lifecycle
+
+All handles implement `Close() error` idempotently and are safe under Go's race detector (`go test -race ./...`). Long-running calls accept `context.Context` as their first argument.
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+	"time"
+
+	tidegraph "github.com/xy200303/TideGraph/sdks/go"
+)
+
+func main() {
+	tg, err := tidegraph.NewContext(tidegraph.Config{
+		Cluster:     "flight://127.0.0.1:9000",
+		Device:      tidegraph.DeviceAuto,
+		TileNodes:   250_000,
+		MaxNetBwBps: 150 * 1024 * 1024, // 150 MiB/s NIC ceiling
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer tg.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	if err := tg.PingRemote(ctx, 2000); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+## Embedded `cgo` Mode Setup
+
+1. Build `libtidegraph` in release mode:
+   ```bash
+   cargo build --release -p tidegraph-ffi
+   ```
+2. Build or test your Go application with the `tidegraph_cgo` build tag:
+   ```bash
+   cd sdks/go
+   CGO_ENABLED=1 go test -tags tidegraph_cgo -race ./...
+   ```
+3. Initialize `NewContext` with `Cluster: "local"` (or omit `Cluster`, which defaults to `"local"`). If `"local"` is requested on a binary compiled without `-tags tidegraph_cgo`, `NewContext` returns `tidegraph.ErrCgoNotEnabledBuild`.

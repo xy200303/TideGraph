@@ -1,0 +1,60 @@
+---
+title: Co-Occurrence & Graph Mining
+description: Mathematical mechanics and tuning parameters for Exact PPJoin Jaccard, 64-byte DOPH MinHash, Implicit Bipartite PPR, Leiden, PageRank, and WCC.
+---
+
+TideGraph splits graph computation into **similarity graph construction kernels** (`tidegraph-kernels`) and **mining & community analytics** (`tidegraph-analytics`).
+
+## 1. Lossless Rarity-Filtered Jaccard (`SimilarityMode::Exact`)
+
+Given two nodes $u$ and $v$ with feature sets $S_u, S_v$ and positive feature weights $w(e)$, TideGraph computes weighted (or unweighted when $w(e) = 1$) Jaccard similarity:
+
+$$
+J_w(u, v) = \frac{\sum_{e \in S_u \cap S_v} w(e)}{\sum_{e \in S_u \cup S_v} w(e)}
+$$
+
+Naive inverted-index co-occurrence explodes on power-law data because a single popular tag appearing in $10^6$ nodes induces $\binom{10^6}{2} \approx 5 \times 10^{11}$ candidate pairs ("clique explosion").
+
+Because `BipartiteEntitySets` sorts every node's features ascending by global frequency, any pair $(u, v)$ achieving $J_w(u, v) \ge \tau$ must share at least one **rare feature** inside its leading prefix of weight $> (1 - \tau) W(S_u)$, where $W(S_u) = \sum_{e \in S_u} w(e)$. High-frequency hub features sit in the skipped suffix, eliminating 90%–99.9% of hub pairs with **zero recall loss**:
+
+- **`ComputeDevice::CpuSimd`**: Uses cache-friendly linear sorted-slice merge + suffix upper-bound early exit (`exact_join_cpu_simd`).
+- **`ComputeDevice::CpuRoaring`**: Builds compressed `RoaringBitmap` posting buckets for ultra-wide feature sets (`exact_join_cpu_roaring`).
+- **`ComputeDevice::Auto`**: Dynamically selects SIMD vs Roaring based on average set cardinality and target hardware.
+
+## 2. 64-Byte DOPH 4-Bit Signatures (`SimilarityMode::ApproxDoph`)
+
+When trading a small bounded approximation variance for fixed $O(1)$ per-pair compute and GPU execution, TideGraph encodes every node's weighted set into a **64-byte (`8 x u64`) Densified One-Permutation Hashing (DOPH)** signature (128 buckets $\times$ 4-bit fingerprints).
+
+- Pairwise similarity reduces to branchless SWAR 4-bit equality `POPCNT` across 8 machine words.
+- Fused directly inside CPU registers (`approx_doph_cpu_simd`) or cross-vendor `wgpu` GPU compute shaders (`approx_doph_gpu_wgpu`), updating per-node Top-`K` min-heaps in place.
+
+## 3. Projection-Free Bipartite Mining (`compute_implicit_ppr`)
+
+If your downstream goal is **seed-based ranking, entity discovery, or multi-hop link prediction** rather than materializing a full similarity network, run Personalized PageRank directly on the bipartite graph $G = (U, V, E)$:
+
+$$
+z^{(t)} = A_w^T D_U^{-1} x^{(t)}, \qquad x^{(t+1)} = \alpha s + (1 - \alpha) A D_V^{-1} z^{(t)}
+$$
+
+- Returns both **`node_scores`** (length $|U|$) and **`entity_scores`** (length $|V|$).
+- Complexity per iteration is $O(|E_{\text{bipartite}}|)$ with **zero projected unipartite edges materialized**.
+
+```rust
+let ppr = ctx.compute_implicit_ppr(
+    &bipartite,
+    &[0, 42], // seed node indices
+    0.85,     // teleportation damping alpha (1 - restart_prob in walk step)
+    30,       // max iterations
+    1e-6,     // L1 convergence tolerance
+)?;
+```
+
+## 4. Explicit CSR Graph Analytics
+
+Once you have a `CsrSimGraph` (whether loaded from `edges.csv` or built via `build_jaccard_graph`):
+
+| Operator | Signature | Algorithm & Guarantees |
+| --- | --- | --- |
+| **Leiden Clustering** | `ctx.compute_leiden(&g, resolution)` | Parallel multi-level local moving + connected-subgraph refinement + coarsening; prevents internally disconnected communities (unlike Louvain) and reports modularity $Q$. |
+| **PageRank** | `ctx.compute_pagerank(&g, alpha, max_iters, tol_l1)` | Lock-free Pull-CSC `rayon` iteration handling dangling-node mass redistribution accurately. |
+| **Connected Components** | `ctx.compute_wcc(&g)` | Parallel Afforest neighbor sampling + lock-free pointer jumping (`AtomicU32`), avoiding giant-component contention. |

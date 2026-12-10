@@ -1,0 +1,57 @@
+---
+title: Rust Workspace Crates
+description: Complete API reference for TideGraph's Rust workspace crates (tidegraph-core, tidegraph-kernels, tidegraph-analytics, tidegraph-runtime).
+---
+
+TideGraph is structured as a modular Rust Cargo Workspace enforcing `#[deny(clippy::unwrap_used, clippy::expect_used)]` across all non-test library code. Every fallible operation returns `tidegraph_core::Result<T>` (`Result<T, TideGraphError>`).
+
+## Workspace Crate Roles
+
+| Crate | Responsibility |
+| --- | --- |
+| `tidegraph-core` | `CsrSimGraph`, `BipartiteEntitySets`, `EntityTileShard`, IDF rarity encoder, CSV/Parquet/GraphAr loaders, 64-byte aligned Arrow IPC `mmap` I/O. |
+| `tidegraph-kernels` | Pure memory/VRAM kernels (zero filesystem/network access): `TopKHeapWorkspace`, `exact_join_cpu_simd`, `exact_join_cpu_roaring`, `approx_doph_cpu_simd`, `approx_doph_gpu_wgpu`. |
+| `tidegraph-analytics` | `compute_implicit_ppr`, `compute_leiden`, `compute_pagerank`, `compute_wcc_cpu_rayon`, and `libloading` dynamic C plugin probes. |
+| `tidegraph-runtime` | Unified `Context`, `ContextConfig`, `ClusterMode`, 2-slot Ping-Pong `mmap` scheduler, Arrow Flight ring client/server, `TokenBucketLimiter`, atomic `CheckpointManifest`. |
+
+## `tidegraph_runtime::Context` API
+
+### Initialization (`ContextConfig`)
+
+```rust
+use std::path::PathBuf;
+use tidegraph_analytics::AnalyticsBackend;
+use tidegraph_kernels::ComputeDevice;
+use tidegraph_runtime::{ClusterMode, Context, ContextConfig};
+
+let ctx = Context::new(ContextConfig {
+    cluster: ClusterMode::Local,
+    device: ComputeDevice::Auto,
+    analytics_backend: AnalyticsBackend::Auto,
+    max_net_bw_bps: 150 * 1024 * 1024, // bytes/sec
+    tile_nodes: 250_000,
+    work_dir: Some(PathBuf::from("./nvme_cache")),
+})?;
+```
+
+### Graph & Feature Set Loaders
+
+- `ctx.load_edges_csv(csv_path: &Path, has_header: bool, delimiter: u8, directed: bool) -> Result<CsrSimGraph>`
+- `ctx.build_graph_from_edges(num_nodes_hint: Option<usize>, edges: &[(u32, u32, f32)], directed: bool) -> Result<CsrSimGraph>`
+- `ctx.load_graphar(root_dir: &Path) -> Result<CsrSimGraph>`
+- `ctx.load_entity_sets_csv(csv_path: &Path, has_header: bool, delimiter: u8, item_sep: char, weighted_idf: bool) -> Result<BipartiteEntitySets>`
+- `ctx.load_entity_sets(parquet_path: &Path, node_col: &str, entities_col: &str, weighted_idf: bool) -> Result<BipartiteEntitySets>`
+- `ctx.encode_string_sets(node_names: &[String], entity_sets: &[Vec<String>], weighted_idf: bool) -> Result<BipartiteEntitySets>`
+- `ctx.encode_csr_sets(num_nodes: usize, raw_indptr: &[i64], raw_indices: &[u32], weighted_idf: bool) -> Result<BipartiteEntitySets>`
+
+### Graph Construction & Mining
+
+- `ctx.build_jaccard_graph(bipartite: &BipartiteEntitySets, opts: &JaccardBuildOptions) -> Result<CsrSimGraph>`
+- `ctx.compute_implicit_ppr(bipartite: &BipartiteEntitySets, seed_nodes: &[u32], alpha: f32, max_iters: u32, tol_l1: f32) -> Result<ImplicitPprResult>`
+- `ctx.compute_leiden(graph: &CsrSimGraph, resolution: f32) -> Result<CommunityResult>`
+- `ctx.compute_pagerank(graph: &CsrSimGraph, alpha: f32, max_iters: u32, tol_l1: f32) -> Result<PageRankResult>`
+- `ctx.compute_wcc(graph: &CsrSimGraph) -> Vec<u32>`
+
+## Zero-Copy Arrow CSR Views (`tidegraph-core`)
+
+`CsrSimGraph` stores contiguous `indptr: Vec<i64>` (length `num_nodes + 1`), `indices: Vec<u32>`, and `weights: Vec<f32>`. Calling `graph.as_arrow_csr()` wraps those slices into `arrow_array::Int64Array`, `UInt32Array`, and `Float32Array` for $O(1)$ zero-copy Arrow interop.

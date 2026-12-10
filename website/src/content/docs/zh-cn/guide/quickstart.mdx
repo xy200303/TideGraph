@@ -1,0 +1,163 @@
+---
+title: 5 分钟上手
+description: 零显卡驱动编译 TideGraph，在 Rust、Python、Go、C++20 中跑通 CSV 边表分析与 Jaccard 共现构图。
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+TideGraph 默认构建不依赖任何显卡驱动，可在 Windows、Linux 与 macOS 上开箱编译运行。
+
+## 1. 克隆、测试与运行基准
+
+```bash
+git clone https://github.com/xy200303/TideGraph.git
+cd TideGraph
+
+# 运行全量单元测试、CSV 导图测试、幂律暴力一致性校验、Flight 单向环与 C-ABI 测试
+cargo test --workspace
+
+# 运行 20,000 节点（约 2 亿候选对）幂律大户倾斜压测基准
+cargo run --release --bin graph_mining_bench
+```
+
+如需启用跨厂商 GPU 计算着色器（基于 `wgpu` 驱动 `Vulkan` / `DirectX 12` / `Apple Metal`），添加 `--features gpu`：
+
+```bash
+cargo test -p tidegraph-runtime --features gpu --test powerlaw_parity
+```
+
+## 2. 跑通第一张图
+
+准备一份常规关系边表 `edges.csv`：
+
+```csv
+src,dst,weight
+node_a,node_b,0.9
+node_b,node_c,0.8
+node_a,node_c,0.7
+```
+
+或一份用于特征共现挖掘的二部特征表 `item_features.csv`：
+
+```csv
+node_id,features
+doc_1,graph|rust|arrow|simd
+doc_2,graph|rust|arrow
+doc_3,distributed|flight|arrow
+```
+
+<Tabs>
+  <TabItem label="Rust">
+```rust
+use std::path::Path;
+use tidegraph_kernels::{ComputeDevice, SimilarityMode};
+use tidegraph_runtime::{Context, ContextConfig, JaccardBuildOptions};
+
+fn main() -> tidegraph_core::Result<()> {
+    let ctx = Context::new(ContextConfig {
+        device: ComputeDevice::Auto,
+        ..ContextConfig::default()
+    })?;
+
+    // 1. 直接加载 CSV 边表计算 PageRank 与 Leiden 社区聚类
+    let g = ctx.load_edges_csv(Path::new("edges.csv"), true, b',', false)?;
+    let _pr = ctx.compute_pagerank(&g, 0.85, 50, 1e-6)?;
+    let leiden = ctx.compute_leiden(&g, 1.0)?;
+    println!("发现社区数: {}, 模块度 Q = {:.4}", leiden.num_communities, leiden.modularity);
+
+    // 2. 从节点特征表自动挖掘 Top-K Jaccard 关联图
+    let bi = ctx.load_entity_sets_csv(Path::new("item_features.csv"), true, b',', '|', true)?;
+    let sim = ctx.build_jaccard_graph(&bi, &JaccardBuildOptions {
+        top_k: 16,
+        threshold_tau: 0.25,
+        mode: SimilarityMode::Exact,
+        ..JaccardBuildOptions::default()
+    })?;
+    println!("构建得到 {} 条有效关联边", sim.num_edges());
+    Ok(())
+}
+```
+  </TabItem>
+  <TabItem label="Python">
+在 `sdks/python` 下通过 `maturin` 本地编译安装一次扩展：
+
+```bash
+cd sdks/python
+pip install maturin
+maturin develop --release
+```
+
+在 Python 脚本中调用：
+
+```python
+import tidegraph as tg
+
+with tg.Context(device="auto") as ctx:
+    # 1. 直接读取 CSV 边表跑 Leiden 社区聚类
+    g = ctx.load_edges_csv("edges.csv", has_header=True, directed=False)
+    labels, modularity = g.compute_leiden(resolution=1.0)
+    print(f"节点数={g.num_nodes}, 模块度={modularity:.4f}")
+
+    # 2. 从 CSV 特征集合构建 Top-K Jaccard 共现图并导出高权重边
+    bi = ctx.load_entity_sets_csv("item_features.csv", item_sep="|", weighted_idf=True)
+    sim = bi.build_jaccard_graph(top_k=16, threshold_tau=0.25, mode="exact")
+    sim.to_csv("top_links.csv", max_edges=100)
+```
+  </TabItem>
+  <TabItem label="Go">
+先启动本机或远程 `tidegraphd` 工作节点：
+
+```bash
+cargo run --release -p tidegraph-server -- --listen 127.0.0.1:9000 --max-net-bw-bps 157286400
+```
+
+在 Go 服务中以 `CGO_ENABLED=0` 直连：
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	tidegraph "github.com/xy200303/TideGraph/sdks/go"
+)
+
+func main() {
+	ctxHandle, err := tidegraph.NewContext(tidegraph.Config{
+		Cluster:     "flight://127.0.0.1:9000",
+		Device:      tidegraph.DeviceAuto,
+		MaxNetBwBps: 150 * 1024 * 1024,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer ctxHandle.Close()
+
+	if err := ctxHandle.PingRemote(context.Background(), 2000); err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("已连通 tidegraphd 节点")
+}
+```
+  </TabItem>
+  <TabItem label="C++20">
+编译动态库 `cargo build --release -p tidegraph-ffi` 后，直接包含单头文件 `sdks/cpp/include/tidegraph.hpp`：
+
+```cpp
+#include <iostream>
+#include "tidegraph.hpp"
+
+int main() {
+    tidegraph::Context ctx(TG_DEVICE_AUTO);
+    auto graph = ctx.load_edges_csv("edges.csv", true, ',', false);
+    auto labels = ctx.compute_leiden(graph, 1.0f);
+
+    std::cout << "已加载节点数: " << graph.num_nodes()
+              << ", 边数: " << graph.num_edges() << "\n";
+    return 0;
+}
+```
+  </TabItem>
+</Tabs>

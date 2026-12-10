@@ -1,0 +1,47 @@
+---
+title: Overview
+description: Architecture, design goals, and use cases of the TideGraph all-scale graph computing and information mining engine.
+---
+
+TideGraph (**TI**led **D**istributed **E**ngine for Complex **Graph**s) is a general-purpose graph computing and complex information mining engine implemented in Rust, exposed to Python, Go, and C++20 through a panic-guarded C99 ABI (`include/tidegraph.h`) and the Apache Arrow C Data Interface.
+
+## What Problem TideGraph Solves
+
+Graph workloads usually split across two incompatible toolchains:
+
+- **Single-node script libraries** (`NetworkX`, `petgraph`) read small `.csv` edge lists effortlessly, but hit memory ceilings once edge counts cross tens of millions or when a single high-frequency feature connects hundreds of thousands of nodes.
+- **JVM cluster frameworks** (`Spark GraphX`) scale horizontally, yet pay high serialization overhead and frequently saturate shared data-center switches during All-to-All Shuffle on skewed power-law graphs.
+
+TideGraph unifies both regimes inside one lightweight native binary:
+
+1. **Direct Small-to-Medium Graph Analytics**: Load `.csv` edge tables (`src,dst` or `src,dst,weight`) or in-memory `(src, dst, weight)` slices directly into contiguous Compressed Sparse Row (`CsrSimGraph`) memory for PageRank, Weakly Connected Components (`WCC`), and multi-level Leiden community clustering.
+2. **Built-In Co-Occurrence & Jaccard Graph Construction**: Convert raw `Node -> FeatureSet` tables (CSV or Parquet) into sparse Top-`K` similarity networks using lossless Bayardo/PPJoin rarity prefix filtering or 64-byte DOPH 4-bit weighted MinHash signatures—never materializing dense `Tile x Tile` similarity matrices.
+3. **Projection-Free Bipartite Mining (`Implicit PPR`)**: Compute Personalized PageRank and Random Walk with Restart directly across `Node <-> Feature` bipartite CSR structures without generating intermediate projected unipartite edges.
+4. **Out-of-Core & Bandwidth-Safe Ring Scaling**: Spill smoothly onto local NVMe via 2-slot Ping-Pong `Arrow IPC mmap` double buffering and `Apache GraphAr` chunked Parquet files, or distribute shards around a unidirectional Arrow Flight ring (`tidegraphd`) paced by a `governor` token-bucket rate limiter (`max_net_bw_bps`).
+
+## Typical Workloads
+
+| Scenario | Recommended TideGraph Pipeline |
+| --- | --- |
+| **Existing Relationship Tables** (citations, social links, payment flows) | `load_edges_csv` or `build_graph_from_edges` &rarr; `compute_pagerank` / `compute_wcc` / `compute_leiden` |
+| **RAG & Knowledge Graph Chunk Linking** (documents mapped to extracted entities/keywords) | `load_entity_sets_csv` / `load_entity_sets` &rarr; `build_jaccard_graph(top_k, threshold_tau)` &rarr; `save_graphar` |
+| **Personalized Seed Expansion & Recommendation** (users/items with million-degree popular tags) | `load_entity_sets` &rarr; `compute_implicit_ppr` (zero projected clique edges allocated) |
+| **Billion-Pair Out-of-Core Similarity Mining** (graphs exceeding single-machine RAM) | Configure `work_dir` for NVMe `Arrow IPC mmap` checkpointing, or launch `tidegraphd` ring workers with `--max-net-bw-bps` |
+
+## Crate & SDK Topology
+
+All heavy computation, memory scheduling, and bandwidth pacing live inside the Rust workspace. Language SDKs remain thin lifecycle and zero-copy Arrow wrappers:
+
+```text
+tidegraph-server (tidegraphd) / tidegraph-ffi (include/tidegraph.h)
+        │
+        ▼
+tidegraph-runtime (Ping-Pong mmap, Arrow Flight Ring, TokenBucketLimiter)
+tidegraph-analytics (Implicit PPR, Leiden, PageRank, WCC, dynamic C plugins)
+        │
+        ▼
+tidegraph-kernels (PPJoin rarity prefix filter, 64B DOPH SIMD, wgpu shaders)
+        │
+        ▼
+tidegraph-core (CsrSimGraph, BipartiteEntitySets, CSV / Parquet / GraphAr / mmap)
+```

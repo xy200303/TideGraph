@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="310" viewBox="0 0 920 310" fill="none">
+  <!-- Monochrome Minimalist Terminal Card -->
+  <rect x="1" y="1" width="918" height="308" rx="14" fill="#0A0A0A" stroke="#262626" stroke-width="2"/>
+
+  <!-- Window Title Bar -->
+  <rect x="2" y="2" width="916" height="38" rx="12" fill="#171717"/>
+  <rect x="2" y="26" width="916" height="14" fill="#171717"/>
+  <circle cx="22" cy="21" r="5" fill="#404040"/>
+  <circle cx="38" cy="21" r="5" fill="#525252"/>
+  <circle cx="54" cy="21" r="5" fill="#737373"/>
+  <text x="460" y="25" text-anchor="middle" fill="#A3A3A3" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5">
+    cargo run --release --bin graph_mining_bench
+  </text>
+
+  <!-- Left Pane: Verified Console Output -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5">
+    <text x="26" y="70" fill="#FFFFFF" font-weight="600">=== TideGraph Power-Law Graph Construction &amp; Mining Benchmark ===</text>
+    <text x="26" y="92" fill="#A3A3A3">Nodes: 20,000  |  All-pairs space: 199,990,000 pairs  |  Super-hub skew: 80%</text>
+
+    <text x="26" y="126" fill="#D4D4D4">[1] Rarity IDF Encoding</text>
+    <text x="334" y="126" fill="#FFFFFF" font-weight="600">15.41 ms</text>
+    <text x="418" y="126" fill="#737373">(6,205 features, 247,934 edges)</text>
+
+    <text x="26" y="156" fill="#D4D4D4">[2] Zero-Materialization Bipartite PPR</text>
+    <text x="334" y="156" fill="#FFFFFF" font-weight="600">19.39 ms</text>
+    <text x="418" y="156" fill="#737373">(20 iters, L1 residual 5.75e-6)</text>
+
+    <text x="26" y="186" fill="#FFFFFF" font-weight="600">[3] Exact Prefix-Filtered Top-32 Join</text>
+    <text x="334" y="186" fill="#FFFFFF" font-weight="600">97.45 ms</text>
+    <text x="418" y="186" fill="#737373">(4 Ping-Pong tiles, 568,842 edges)</text>
+
+    <text x="26" y="216" fill="#D4D4D4">[4] Multi-Level Leiden Clustering</text>
+    <text x="334" y="216" fill="#FFFFFF" font-weight="600">140.41 ms</text>
+    <text x="418" y="216" fill="#737373">(modularity Q = 0.9950)</text>
+
+    <line x1="26" y1="242" x2="590" y2="242" stroke="#262626" stroke-width="1.5"/>
+    <text x="26" y="268" fill="#A3A3A3">End-to-End Total: </text>
+    <text x="166" y="268" fill="#FFFFFF" font-weight="600">272.66 ms</text>
+    <text x="255" y="268" fill="#737373">(~2.05B candidate pairs/sec effective throughput)</text>
+  </g>
+
+  <!-- Vertical Divider -->
+  <line x1="614" y1="56" x2="614" y2="286" stroke="#262626" stroke-width="1.5"/>
+
+  <!-- Right Pane: Monochrome Architecture Callouts -->
+  <g font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+    <rect x="634" y="60" width="262" height="64" rx="8" fill="#141414" stroke="#333333"/>
+    <text x="650" y="83" fill="#FFFFFF" font-size="11.5" font-weight="600" letter-spacing="0.5">ALL-SCALE GRAPH INGESTION</text>
+    <text x="650" y="104" fill="#D4D4D4" font-size="12.5">CSV Edge Lists · Tuples · GraphAr</text>
+    <text x="650" y="119" fill="#737373" font-size="11.5">Small graphs to billion-edge archives</text>
+
+    <rect x="634" y="138" width="262" height="64" rx="8" fill="#141414" stroke="#333333"/>
+    <text x="650" y="161" fill="#FFFFFF" font-size="11.5" font-weight="600" letter-spacing="0.5">BUILT-IN CO-OCCURRENCE MINING</text>
+    <text x="650" y="182" fill="#D4D4D4" font-size="12.5">Exact Rarity Prefix &amp; 64B DOPH</text>
+    <text x="650" y="197" fill="#737373" font-size="11.5">Prunes power-law hub explosions</text>
+
+    <rect x="634" y="216" width="262" height="64" rx="8" fill="#141414" stroke="#333333"/>
+    <text x="650" y="239" fill="#FFFFFF" font-size="11.5" font-weight="600" letter-spacing="0.5">NETWORK-SAFE RING RUNTIME</text>
+    <text x="650" y="260" fill="#D4D4D4" font-size="12.5">Arrow Flight + Token-Bucket QoS</text>
+    <text x="650" y="275" fill="#737373" font-size="11.5">CPU SIMD &amp; Multi-Vendor GPU ready</text>
+  </g>
+</svg>

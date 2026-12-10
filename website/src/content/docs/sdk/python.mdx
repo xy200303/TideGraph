@@ -1,0 +1,70 @@
+---
+title: Python SDK
+description: Build and use the PyO3-powered TideGraph Python SDK (import tidegraph as tg) for CSV graphs, Parquet feature sets, Implicit PPR, and Leiden clustering.
+---
+
+The Python SDK (`sdks/python`) is a thin PyO3 + `maturin` binding over `tidegraph-runtime`. All loops, memory pools, and multi-core `rayon` threads execute in native Rust without holding the Python GIL during heavy graph kernels.
+
+## Building & Installing
+
+```bash
+cd sdks/python
+pip install maturin
+maturin develop --release
+```
+
+To build a distributable wheel (`.whl`):
+
+```bash
+maturin build --release
+```
+
+## Public Classes (`tidegraph.__all__`)
+
+### 1. `tg.Context`
+
+```python
+import tidegraph as tg
+
+ctx = tg.Context(
+    device="auto",               # "auto" | "cpu" | "cpu_simd" | "cpu_roaring" | "gpu"
+    tile_nodes=250_000,          # streaming tile size in nodes
+    max_net_bw_bps=157_286_400,  # 150 MiB/s token-bucket ceiling
+    work_dir="./nvme_cache",     # None for pure RAM, or path for Arrow IPC mmap + checkpoints
+)
+```
+
+`Context` implements the Python context manager protocol (`with tg.Context(...) as ctx:`).
+
+#### Loader Methods on `Context`
+
+- **`ctx.load_edges_csv(csv_path, has_header=True, delimiter=",", directed=False) -> SimGraph`**
+  Reads `src,dst` or `src,dst,weight` CSV edge files directly (supports string or integer node IDs).
+- **`ctx.build_graph_from_edges(edges, directed=False, num_nodes=None) -> SimGraph`**
+  Constructs a `SimGraph` from a Python list of `(src_id, dst_id, weight)` tuples.
+- **`ctx.load_graphar(root_dir) -> SimGraph`**
+  Loads an Apache GraphAr directory (`graph.yml` + `adj_list/part_*.parquet`).
+- **`ctx.load_entity_sets(source, node_col, entities_col, weighted_idf=True) -> BipartiteSet`**
+  Loads and rarity-encodes a Parquet file containing a string node ID column and a `List<Utf8>` feature column.
+- **`ctx.load_entity_sets_csv(csv_path, has_header=True, delimiter=",", item_sep="|", weighted_idf=True) -> BipartiteSet`**
+  Loads sparse feature sets from a 2-column CSV (`node_id,f1|f2|f3`).
+- **`ctx.encode_string_sets(node_names, entity_sets, weighted_idf=True) -> BipartiteSet`**
+  Encodes in-memory Python string lists (`list[str]`, `list[list[str]]`) directly.
+
+### 2. `tg.BipartiteSet`
+
+- **`bi.num_nodes -> int`** / **`bi.num_entities -> int`**
+- **`bi.compute_implicit_ppr(seed_nodes, alpha=0.85, max_iters=30, tol_l1=1e-6) -> tuple[list[float], list[float]]`**
+  Returns `(node_scores, entity_scores)` without materializing projected edges.
+- **`bi.build_jaccard_graph(top_k=50, threshold_tau=0.3, mode="exact", save_path=None) -> SimGraph`**
+  Runs streaming Top-`K` Jaccard similarity pruning (`mode="exact"` or `"approx"`).
+
+### 3. `tg.SimGraph`
+
+- **`graph.num_nodes -> int`** / **`graph.num_edges -> int`**
+- **`graph.compute_leiden(resolution=1.0) -> tuple[list[int], float]`**
+  Returns `(community_labels, modularity_q)`.
+- **`graph.save_graphar(root_dir, chunk_nodes=250_000) -> None`**
+  Writes Snappy-compressed GraphAr Parquet chunks.
+- **`graph.to_csv(csv_path, max_edges=1_000) -> None`**
+  Exports up to `max_edges` highest-weight edges back to human-readable CSV (restoring original string vertex names when available).

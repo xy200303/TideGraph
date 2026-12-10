@@ -1,0 +1,82 @@
+---
+title: 全尺度导图与存储
+description: 使用 CSV 边表、内存边元组、Apache GraphAr 分块列式存储、Arrow IPC mmap 或稀疏特征集合表加载与导出图数据。
+---
+
+无论数据通过哪种方式导入，TideGraph 底层统一采用连续内存的压缩稀疏行（`CsrSimGraph`）结构（`indptr: Vec<i64>`、`indices: Vec<u32>`、`weights: Vec<f32>`）承载图拓扑。
+
+## 1. CSV 边表直读（`load_edges_csv`）
+
+适合从数据库查询导出、电子表格或外部脚本产出的中小规模现有关系图（万级至数千万边）。
+
+- **支持列格式**：两列无权边表（`src,dst`，默认权重 `1.0`）或三列带权边表（`src,dst,weight`）。
+- **节点 ID 自动字典化**：若节点列全为非负整数则直接映射为连续下标；若包含字符串标识符（如 `"user_42"` 或文档编号），引擎自动完成紧凑 `0..N` 字典编号并保留 `node_names` 供后续导出还原。
+- **有向与无向模式**：`directed = false` 时自动补齐对称反向边并合并重复边。
+
+```rust
+let graph = ctx.load_edges_csv(
+    std::path::Path::new("citations.csv"),
+    true,  // has_header: 首行是否为表头
+    b',',  // delimiter: 分隔符（TSV 文件可传 b'\t'）
+    false, // directed: false 表示加载为对称无向图
+)?;
+```
+
+## 2. 内存边元组与原生 CSR（`build_graph_from_edges`）
+
+适合在业务进程内存中动态组装子图，全程零磁盘读写。内部通过两趟计数排序（`O(N + |E|)`）一次性填充连续 CSR 缓冲区，避免逐节点分配小数组。
+
+```rust
+let edges: Vec<(u32, u32, f32)> = vec![
+    (0, 1, 1.0),
+    (1, 2, 0.75),
+    (2, 0, 0.50),
+];
+let graph = ctx.build_graph_from_edges(Some(3), &edges, /*directed=*/true)?;
+```
+
+若上游已持有排好序的稀疏数组（如来自 Arrow 或 SciPy CSR），可直接调用 `CsrSimGraph::new(num_nodes, indptr, indices, weights)`。
+
+## 3. Apache GraphAr 与 Arrow IPC `mmap`
+
+当边规模达到数亿至百亿级时，纯文本 CSV 的解析耗时与体积会成为主要瓶颈。TideGraph 采用双层列式格式管理大规模图存储：
+
+- **Apache GraphAr（`save_graphar` / `load_graphar`）**：以 `graph.yml` 描述拓扑元信息，按节点分块写出 Snappy 压缩的 Parquet 边分片（`adj_list/part_*.parquet`），磁盘占用较巨型文本 CSV 缩减约 85%，并支持多线程并行读取分块。
+- **Arrow IPC `mmap`（`save_tile_arrow_ipc` / `load_tile_arrow_ipc_mmap`）**：满足 64 字节内存对齐，核外双缓冲轮转时直接从操作系统页缓存零反序列化映射至 CPU 寄存器。
+
+```rust
+use std::path::Path;
+use tidegraph_core::{load_graphar, save_graphar, to_csv_top_edges};
+
+// 按每 250,000 个节点切分持久化为 Apache GraphAr 目录
+save_graphar(&graph, Path::new("./network.graphar"), 250_000)?;
+
+// 从 GraphAr 快速恢复图结构
+let reloaded = load_graphar(Path::new("./network.graphar"))?;
+
+// 仅截取权重最高的前 5,000 条边导出为 CSV，供 Gephi / Cytoscape 可视化抽检
+to_csv_top_edges(&reloaded, reloaded.node_names.as_deref(), Path::new("./top_5000.csv"), 5_000)?;
+```
+
+## 4. 稀疏特征集合接入（`load_entity_sets_*`）
+
+当原始数据是“节点-特征集合”（如“文档-抽取实体”“用户-点击商品”“账户-设备指纹”）时，可将其加载为按稀有度排序的二部集合 `BipartiteEntitySets`：
+
+- **读取双列 CSV**（`node_id,feat1|feat2|feat3`）：
+  ```rust
+  let bi = ctx.load_entity_sets_csv(Path::new("features.csv"), true, b',', '|', /*weighted_idf=*/true)?;
+  ```
+- **读取 Parquet 列式文件**（字符串 ID 列 + `List<Utf8>` 列表列）：
+  ```rust
+  let bi = ctx.load_entity_sets(Path::new("features.parquet"), "node_id", "features", true)?;
+  ```
+- **内存集合直传**：
+  调用 `ctx.encode_string_sets(&names, &sets, true)` 或 `ctx.encode_csr_sets(num_nodes, &indptr, &indices, true)`。
+
+编码阶段会自动计算全局平滑逆文档频率（IDF）权重：
+
+$$
+w(e) = \ln\left(1 + \frac{N}{\text{df}(e)}\right)
+$$
+
+并将每个节点内部的特征 ID 按**全局出现频率严格升序重排**（最稀有的特征排在最前），为后续精确 Jaccard 前缀过滤提供剪枝上界。

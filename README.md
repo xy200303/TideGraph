@@ -8,7 +8,8 @@
   </p>
 
   <p>
-    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.1.0-0a0a0a?style=flat-square" alt="Release v0.1.0" /></a>
+    <a href="https://xy200303.github.io/TideGraph/"><img src="https://img.shields.io/badge/Website-Docs_%26_LLMs-0a0a0a?style=flat-square" alt="Documentation Website" /></a>
+    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.1.0-18181b?style=flat-square" alt="Release v0.1.0" /></a>
     <a href="include/tidegraph.h"><img src="https://img.shields.io/badge/Core-Rust_%2B_C99_ABI-18181b?style=flat-square" alt="Rust + C99 ABI" /></a>
     <a href="#multi-vendor-gpu--cpu-execution"><img src="https://img.shields.io/badge/GPU-Vulkan_%7C_DX12_%7C_Metal_%7C_CUDA-27272a?style=flat-square" alt="Multi-Vendor GPU" /></a>
     <a href="#multi-language-sdks"><img src="https://img.shields.io/badge/SDK-Rust_%7C_Python_%7C_Go_%7C_C%2B%2B20-0a0a0a?style=flat-square" alt="Rust | Python | Go | C++20 SDK" /></a>
@@ -17,12 +18,12 @@
   </p>
 
   <p>
-    <a href="#60-second-quickstart">Quickstart</a> ·
-    <a href="#why-tidegraph">Why TideGraph</a> ·
-    <a href="#flexible-graph-ingestion">Graph Ingestion</a> ·
-    <a href="#multi-language-sdks">SDK Docs</a> ·
-    <a href="docs/技术调研与架构设计.md">Architecture Spec</a> ·
-    <a href="AGENTS.md">AGENTS.md</a>
+    <a href="https://xy200303.github.io/TideGraph/">Website</a> ·
+    <a href="https://xy200303.github.io/TideGraph/guide/quickstart/">Quickstart</a> ·
+    <a href="https://xy200303.github.io/TideGraph/guide/loading-graphs/">Graph Ingestion</a> ·
+    <a href="https://xy200303.github.io/TideGraph/sdk/rust/">SDK Docs</a> ·
+    <a href="https://xy200303.github.io/TideGraph/llms.txt">llms.txt</a> ·
+    <a href="https://xy200303.github.io/TideGraph/SKILL.md">SKILL.md</a>
   </p>
 
   <p>

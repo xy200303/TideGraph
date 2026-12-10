@@ -1,0 +1,62 @@
+---
+title: Go SDK
+description: 支持 CGO_ENABLED=0 纯静态编译远程直连与 tidegraph_cgo 本地嵌入双模式的 TideGraph Go SDK 使用指南。
+---
+
+Go SDK（位于 `sdks/go`，模块路径 `github.com/xy200303/TideGraph/sdks/go`）提供双模式编译支持：云原生微服务可保持 `CGO_ENABLED=0` 纯静态编译直连远程 `tidegraphd` 节点，单机工具则可通过 `cgo` 进程内嵌入 `libtidegraph`。
+
+## 两种编译与部署模式
+
+| 模式 | `Config.Cluster` 取值 | 编译命令 | 适用特征 |
+| --- | --- | --- | --- |
+| **纯 Go 远程集群客户端** | `"flight://host:port"`（亦兼容 `"http://"`、`"grpc://"`） | `CGO_ENABLED=0 go build ./...` | 无需安装 C 编译器，产出单文件静态二进制，跨网络调用 `tidegraphd` 环形集群。 |
+| **本地嵌入 C-ABI 模式 (`cgo`)** | `"local"` | `CGO_ENABLED=1 go build -tags tidegraph_cgo ./...` | 通过 `include/tidegraph.h` 进程内直接链接 `libtidegraph` 动态/静态库。 |
+
+## 核心结构体与资源释放
+
+所有资源句柄均并发安全（通过 `go test -race ./...` 竞态验证）并实现幂等的 `Close() error` 接口；耗时方法首参数均接收 `context.Context`。
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+	"time"
+
+	tidegraph "github.com/xy200303/TideGraph/sdks/go"
+)
+
+func main() {
+	tg, err := tidegraph.NewContext(tidegraph.Config{
+		Cluster:     "flight://127.0.0.1:9000",
+		Device:      tidegraph.DeviceAuto,
+		TileNodes:   250_000,
+		MaxNetBwBps: 150 * 1024 * 1024, // 150 MiB/s 网卡速率上限
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer tg.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	if err := tg.PingRemote(ctx, 2000); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+## 开启本地 `cgo` 嵌入模式
+
+1. 在仓库根目录编译产出 `libtidegraph`：
+   ```bash
+   cargo build --release -p tidegraph-ffi
+   ```
+2. 编译或测试 Go 工程时附加 `-tags tidegraph_cgo` 构建标签：
+   ```bash
+   cd sdks/go
+   CGO_ENABLED=1 go test -tags tidegraph_cgo -race ./...
+   ```
+3. 初始化 `NewContext` 时传入 `Cluster: "local"`。若二进制未携带 `tidegraph_cgo` 标签而请求 `"local"` 模式，`NewContext` 会明确返回 `tidegraph.ErrCgoNotEnabledBuild` 错误。

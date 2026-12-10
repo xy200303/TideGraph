@@ -1,0 +1,40 @@
+---
+title: 底层架构原理
+description: TideGraph 五条架构安全红线、CSR 与稀有度有序二部图内存布局、零堆分配热循环及跨后端一致性校验机制。
+---
+
+TideGraph 全仓各模块与多语言绑定统一受五条工程红线约束，确保单机脚本与多机守护进程共享一致的内存安全与网络稳定性边界。
+
+## 1. 五条架构红线
+
+1. **禁止默认核心强绑定显卡驱动**：默认 `cargo build` 仅链接纯 CPU 基础库（`arrow-*`、`parquet`、`memmap2`、`rayon`、`roaring`）；`wgpu` 跨平台计算着色器通过 `--features gpu` 隔离，`libcugraph_c`、`libhipgraph_c`、`libgraphblas` 均通过 `libloading` 在运行时动态探测加载。
+2. **禁止跨 FFI 栈展开与非测试 `.unwrap()`**：根 `Cargo.toml` 强制开启 `unwrap_used = "deny"` 与 `expect_used = "deny"`；`tidegraph-ffi` 所有 `extern "C"` 导出函数均包裹 `std::panic::catch_unwind`，跨语言大数组移交统一走 Apache Arrow C Data Interface。
+3. **禁止全网并发 Shuffle 与无限制发包**：多机通信仅沿 Arrow Flight 单向环接力传递分片，并串入 `governor` 令牌桶限速器严格执行 `max_net_bw_bps` 带宽上限。
+4. **禁止热路径逐节点堆分配与稠密分块矩阵**：算子热循环复用循环外预分配的扁平 `TopKHeapWorkspace`（容量 `tile_nodes * top_k`），在寄存器内融合完成“求交 &rarr; 阈值 $\tau$ 过滤 &rarr; 原地小顶堆替换”。
+5. **禁止在 SDK 层重复实现计算逻辑**：Python、Go、C++20 SDK 仅负责句柄生命周期、错误码转换与零拷贝内存视图。
+
+## 2. 核心内存数据结构
+
+### `CsrSimGraph`（压缩稀疏行图）
+
+无论由 CSV 边表加载还是由相似度核产出，图拓扑均保存在三段连续数组中：
+
+- `indptr: Vec<i64>` — 长度为 $N + 1$ 的行偏移数组，顶点 $u$ 的邻居区间为 `[indptr[u] as usize .. indptr[u + 1] as usize]`。
+- `indices: Vec<u32>` — 长度为 $|E|$ 的目标邻居顶点 ID 数组。
+- `weights: Vec<f32>` — 长度为 $|E|$ 的边权重或相似度得分数组。
+
+### `BipartiteEntitySets`（稀有度升序二部集合）
+
+针对包含 $N$ 个主节点与 $M$ 个去重特征的二部特征集：
+
+- `node_indptr: Vec<i64>`（长度 $N + 1$）与 `node_entities: Vec<u32>`：每个节点内部的特征编号**严格按全局文档频率升序排列**（编号 `0` 对应全局最稀有特征）。
+- `idf_weights: Vec<f32>`（长度 $M$）：预计算的平滑 IDF 权重 $w(e) = \ln(1 + N / \text{df}(e))$（无权模式下恒为 `1.0`）。
+- `node_total_weights: Vec<f32>`（长度 $N$）：预计算的节点总特征权重 $W(S_u) = \sum_{e \in S_u} w(e)$，使分母并集权重可通过 $W(S_u) + W(S_v) - I$ 在 $O(1)$ 内算出。
+
+## 3. 跨后端一致性测试（Parity Test）
+
+`tests/parity/powerlaw_parity.rs` 使用向 80% 节点注入超级大户特征的幂律合成数据集，持续对所有执行轨道做逐边一致性断言：
+
+- `exact_join_cpu_simd` == `exact_join_cpu_roaring` == $O(N^2)$ 暴力全量计算基准（Top-`K` 邻居集合与浮点权重误差 `< 1e-5`）。
+- 单机纯内存分块 == 本地 NVMe `Arrow IPC mmap` 双缓冲 + 中断后 `manifest.json` 断点续算恢复 == 3 节点限速 Arrow Flight 单向环。
+- `approx_doph_cpu_simd` == `approx_doph_gpu_wgpu`（`Vulkan` / `DirectX 12` / `Metal` 显存计算着色器）。

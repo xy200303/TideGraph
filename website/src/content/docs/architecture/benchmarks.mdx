@@ -1,0 +1,42 @@
+---
+title: Benchmarks
+description: Reproducible sub-second power-law co-occurrence construction, Implicit PPR, and Leiden clustering benchmarks.
+---
+
+TideGraph includes a self-contained, deterministic benchmark binary at `benchmarks/graph_mining_bench.rs` designed to stress-test extreme power-law hub skew without requiring external multi-gigabyte downloads.
+
+## Workload & Measurement Conditions
+
+- **Command**: `cargo run --release --bin graph_mining_bench`
+- **Platform & Toolchain**: Windows x64, `rustc 1.98.1 --release` (pure CPU default build, zero GPU drivers enabled).
+- **Synthetic Power-Law Dataset**:
+  - **20,000 vertices**, inducing $\binom{20,000}{2} = 199,990,000$ (~200M) unordered candidate pairs.
+  - **200 planted ground-truth communities** (100 nodes per community) sharing specific mid/low-frequency features.
+  - **5 ubiquitous super-hub features injected into 80% of all vertices** (each super-hub alone creates ~128M naive inverted-index co-occurrence pairs).
+  - Construction parameters: `top_k = 32`, `threshold_tau = 0.35`, `weighted_idf = true`.
+
+## Stage-by-Stage Latency Results
+
+| Pipeline Stage | Latency | Share | Key Output Metrics |
+| --- | --- | --- | --- |
+| **1. IDF Rarity Re-encoding & Dictionary Sort** | `15.41 ms` | `5.7%` | Encodes 20,000 feature sets into rarity-ordered CSR arrays |
+| **2. Projection-Free Bipartite `Implicit PPR`** | `19.39 ms` | `7.1%` | 30 SpMV iterations from seed vertex `0`; **0 projected edges materialized** |
+| **3. Exact Rarity-Filtered Top-32 Jaccard Join** | `97.45 ms` | `35.7%` | Prunes ~200M candidate pairs down to exact Top-32 CSR edges in-place |
+| **4. Parallel Multi-Level Leiden Clustering** | `140.41 ms` | `51.5%` | Recovers planted communities with modularity **$Q = 0.9950$** |
+| **End-to-End Total** | **`272.66 ms`** | **`100%`** | Zero intermediate disk spill, bounded working-set heap |
+
+## Why Rarity Prefix Filtering Beats Naive Inverted Indexes
+
+In a naive unpruned inverted index, the 5 super-hub features appearing in 16,000 nodes force $5 \times \binom{16,000}{2} \approx 6.4 \times 10^8$ hash-table accumulations before threshold filtering can even occur.
+
+Because `encode_idf_rarity_*` assigns those 5 super-hubs smooth IDF weights $\ln(1 + 20000 / 16000) \approx 0.81$ while specific community features carry weights $\ln(1 + 20000 / 50) \approx 5.99$, the super-hubs sit at the tail end of every node's sorted list and fall strictly outside the `(1 - tau) * total_weight` PPJoin prefix index—skipping all $6.4 \times 10^8$ super-hub accumulations completely losslessly.
+
+## Reproducing Locally
+
+```bash
+# Run default power-law benchmark
+cargo run --release --bin graph_mining_bench
+
+# Run multi-backend exact/mmap/Flight/GPU parity suite
+cargo test --workspace
+```

@@ -1,0 +1,86 @@
+import type { APIRoute } from 'astro';
+import { getCollection } from 'astro:content';
+import { normalizeDocSlug, sortDocs } from '../lib/llm';
+import { toAbsoluteUrl } from '../lib/urls';
+
+const SECTION_TITLES_EN: Record<string, string> = {
+  guide: 'Getting Started & Core Guides',
+  scale: 'Out-of-Core, GPU & Distributed Ring',
+  sdk: 'Multi-Language SDKs & C99 ABI',
+  architecture: 'Architecture, Benchmarks & LLM Protocol',
+};
+
+const SECTION_TITLES_ZH: Record<string, string> = {
+  guide: '快速开始与核心指南 (简体中文)',
+  scale: '核外流式、GPU 与分布式环 (简体中文)',
+  sdk: '多语言 SDK 与 C99 ABI (简体中文)',
+  architecture: '底层架构、压测与 AI 检索 (简体中文)',
+};
+
+export const GET: APIRoute = async ({ site }) => {
+  const docs = sortDocs(await getCollection('docs'));
+
+  const enDocs = docs.filter((d) => !normalizeDocSlug(d.id).startsWith('zh-cn/'));
+  const zhDocs = docs.filter((d) => normalizeDocSlug(d.id).startsWith('zh-cn/'));
+
+  const lines: string[] = [
+    '# TideGraph',
+    '',
+    '> TideGraph is a general-purpose, all-scale graph computing and information mining engine written in Rust with a panic-guarded C99 ABI (`include/tidegraph.h`), zero-copy Apache Arrow C Data Interface bridges, and thin Python, Go (`CGO_ENABLED=0` Flight + `cgo`), and C++20 RAII SDKs.',
+    '',
+    'TideGraph loads small and medium graphs directly from `.csv` edge lists or in-memory tuples in a single call, and scales to billion-edge co-occurrence and similarity networks via lossless PPJoin rarity prefix filtering, 64-byte DOPH 4-bit signatures (`CPU SIMD` + cross-vendor `wgpu` GPU shaders), projection-free bipartite Personalized PageRank (`Implicit PPR`), Ping-Pong `Arrow IPC mmap` out-of-core tiling, `Apache GraphAr` persistence, and `governor` token-bucket rate-limited Arrow Flight rings (`tidegraphd`).',
+    '',
+    '## Machine-Readable LLM & RAG Bundles',
+    '',
+    `- [Compact Agent Cheatsheet (<12k tokens)](${toAbsoluteUrl(site, '/llms-small.txt')}): Single-file API signatures, 4 graph ingestion modes, Rust/Python/Go/C++20 recipes, and C99 ABI reference.`,
+    `- [Full Documentation Corpus](${toAbsoluteUrl(site, '/llms-full.txt')}): Complete documentation concatenated into clean Markdown.`,
+    `- [Structured RAG Chunks JSON](${toAbsoluteUrl(site, '/llms-chunks.json')}): Heading-segmented JSON index with anchor URLs, SDK tags, token counts, and extracted code blocks.`,
+    `- [Coding Agent Skill File (SKILL.md)](${toAbsoluteUrl(site, '/SKILL.md')}): Ready-to-install SKILL.md for Claude Code, Cursor, Antigravity, and Codex.`,
+    '',
+  ];
+
+  const groupBySection = (list: typeof docs, isZh: boolean) => {
+    const groups = new Map<string, typeof docs>();
+    for (const entry of list) {
+      const slug = normalizeDocSlug(entry.id);
+      const base = isZh ? slug.replace(/^zh-cn\//, '') : slug;
+      const sec = base.split('/')[0] || 'guide';
+      const arr = groups.get(sec) || [];
+      arr.push(entry);
+      groups.set(sec, arr);
+    }
+    return groups;
+  };
+
+  const enGroups = groupBySection(enDocs, false);
+  for (const [sec, items] of enGroups) {
+    lines.push(`## ${SECTION_TITLES_EN[sec] || sec}`);
+    lines.push('');
+    for (const entry of items) {
+      const slug = normalizeDocSlug(entry.id);
+      const mdUrl = toAbsoluteUrl(site, `/${slug}.md`);
+      const desc = entry.data.description ? `: ${entry.data.description}` : '';
+      lines.push(`- [${entry.data.title}](${mdUrl})${desc}`);
+    }
+    lines.push('');
+  }
+
+  const zhGroups = groupBySection(zhDocs, true);
+  for (const [sec, items] of zhGroups) {
+    lines.push(`## ${SECTION_TITLES_ZH[sec] || sec}`);
+    lines.push('');
+    for (const entry of items) {
+      const slug = normalizeDocSlug(entry.id);
+      const mdUrl = toAbsoluteUrl(site, `/${slug}.md`);
+      const desc = entry.data.description ? `: ${entry.data.description}` : '';
+      lines.push(`- [${entry.data.title}](${mdUrl})${desc}`);
+    }
+    lines.push('');
+  }
+
+  return new Response(lines.join('\n'), {
+    headers: {
+      'Content-Type': 'text/plain; charset=utf-8',
+    },
+  });
+};

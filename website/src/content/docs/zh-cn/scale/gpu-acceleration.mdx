@@ -1,0 +1,44 @@
+---
+title: 多厂商 GPU 与动态插件
+description: 零驱动纯 CPU 默认构建、基于 wgpu (Vulkan / DirectX 12 / Metal) 的跨厂商 GPU 计算着色器与 libloading 动态 C 插件加载机制。
+---
+
+TideGraph 严格遵循**硬件驱动解耦原则**：默认构建不链接任何显卡厂商私有驱动库，确保编译产物在无显卡服务器、容器与任意个人电脑上零报错启动。
+
+## 三层硬件执行轨道
+
+| 执行层 | 启用方式 | 覆盖硬件 | 加速算子范围 |
+| --- | --- | --- | --- |
+| **1. 纯 CPU 默认轨** | `cargo build --release`（`ComputeDevice::Auto` / `CpuSimd` / `CpuRoaring`） | x86_64 与 ARM64 多核处理器（`rayon` + `roaring` + 硬件 `POPCNT`） | 精确稀有度前缀过滤 Jaccard、64B DOPH SWAR、免物化 PPR、Leiden、PageRank、WCC |
+| **2. 跨厂商 GPU 着色器 (`wgpu`)** | 编译开启 `--features gpu` 并设 `ComputeDevice::Gpu`（或 `Auto`） | 通过 **Vulkan、DirectX 12、Apple Metal** 覆盖 NVIDIA、AMD、Intel 与 Apple Silicon 显卡 | 显存内融合 64 字节 DOPH 4-bit 签名比对与每线程原地 Top-`K` 小顶堆筛选 |
+| **3. 动态外部加速库 (`libloading`)** | 运行时配置 `AnalyticsBackend`（`PluginCuGraph` / `PluginHipGraph` / `PluginGraphBlas`） | NVIDIA RAPIDS (`libcugraph_c`)、AMD ROCm (`libhipgraph_c`)、`SuiteSparse:GraphBLAS` | 按需动态探测宿主环境 C 动态库，缺失时平滑回退至内置纯 Rust CPU 并行核 |
+
+## 跨厂商 `wgpu` 融合计算核
+
+开启 `--features tidegraph-runtime/gpu` 编译特性后，引擎启用内置的 WGSL 计算着色器（位于 `crates/tidegraph-kernels/src/gpu_wgpu.rs`）：
+
+1. **极简显存传输**：仅向显存上传当前锚点分块与流经分块的定长 64 字节（`16 x u32`）DOPH 位签名数组，规避变长稀疏邻接表在 GPU 线程束上的分支发散。
+2. **核内融合小顶堆**：每个 GPU 线程负责一个锚点节点与流经分块的全量签名扫描，利用位掩码统计 4-bit 桶命中数，直接在显存内完成阈值过滤与 Top-`K` 小顶堆更新，仅将最终保留的 $K$ 条边回传主机内存。
+3. **无感自动回退**：当设置为 `ComputeDevice::Auto` 且运行机器无可用显卡适配器时，自动切换回多核 `approx_doph_cpu_simd` 轨道执行。
+
+```bash
+# 在幂律倾斜合成集上校验 GPU wgpu 着色器与 CPU 轨的一致性
+cargo test -p tidegraph-runtime --features gpu --test powerlaw_parity
+```
+
+## 运行时动态 C-ABI 插件探测（`libloading`）
+
+如果在编译期硬链接 `cuGraph`、`hipGRAPH` 或 `SuiteSparse:GraphBLAS`，会引入沉重的 `CMake` / `nvcc` / `hipcc` 构建链依赖。TideGraph 改用 `libloading` 在运行时按需探测操作系统动态库路径：
+
+- Linux：`libcugraph_c.so`、`libhipgraph_c.so`、`libgraphblas.so`
+- Windows：`cugraph_c.dll`、`hipgraph_c.dll`、`graphblas.dll`
+- macOS：`libgraphblas.dylib`
+
+```rust
+use tidegraph_analytics::{probe_analytics_plugin, AnalyticsBackend};
+
+let status = probe_analytics_plugin(AnalyticsBackend::PluginCuGraph);
+println!("本机 cuGraph C 动态库就绪状态: {}", status.available);
+```
+
+若显式强制指定某插件而宿主环境未安装，引擎返回类型化错误 `TideGraphError::BackendUnavailable`；在默认的 `AnalyticsBackend::Auto` 下则自动回退至内置无锁 `rayon` 图计算核。

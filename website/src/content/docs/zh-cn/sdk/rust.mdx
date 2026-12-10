@@ -1,0 +1,57 @@
+---
+title: Rust 原生接口
+description: TideGraph Rust Cargo Workspace 四大核心库（tidegraph-core、tidegraph-kernels、tidegraph-analytics、tidegraph-runtime）接口参考。
+---
+
+TideGraph 核心采用模块化 Cargo Workspace 组织，非测试代码全局开启 `#[deny(clippy::unwrap_used, clippy::expect_used)]` 静态检查门禁，所有可能失败的操作统一返回 `tidegraph_core::Result<T>`（`Result<T, TideGraphError>`）。
+
+## 核心 Crate 职责划分
+
+| Crate | 核心职责 |
+| --- | --- |
+| `tidegraph-core` | `CsrSimGraph`、`BipartiteEntitySets`、`EntityTileShard` 基础图结构、IDF 稀有度重编码器、CSV / Parquet / GraphAr 读写与 64 字节对齐 Arrow IPC `mmap` 映射。 |
+| `tidegraph-kernels` | 纯内存与显存计算核（禁止触碰文件系统或网络）：`TopKHeapWorkspace`、`exact_join_cpu_simd`、`exact_join_cpu_roaring`、`approx_doph_cpu_simd`、`approx_doph_gpu_wgpu`。 |
+| `tidegraph-analytics` | `compute_implicit_ppr`、`compute_leiden`、`compute_pagerank`、`compute_wcc_cpu_rayon` 及 `libloading` 动态外部加速库探测。 |
+| `tidegraph-runtime` | 统一执行句柄 `Context`、`ContextConfig`、`ClusterMode`、双槽 Ping-Pong 核外调度、Arrow Flight 环形收发、令牌桶限速器 `TokenBucketLimiter` 与原子断点记录 `CheckpointManifest`。 |
+
+## `tidegraph_runtime::Context` 接口清单
+
+### 上下文初始化（`ContextConfig`）
+
+```rust
+use std::path::PathBuf;
+use tidegraph_analytics::AnalyticsBackend;
+use tidegraph_kernels::ComputeDevice;
+use tidegraph_runtime::{ClusterMode, Context, ContextConfig};
+
+let ctx = Context::new(ContextConfig {
+    cluster: ClusterMode::Local,
+    device: ComputeDevice::Auto,
+    analytics_backend: AnalyticsBackend::Auto,
+    max_net_bw_bps: 150 * 1024 * 1024, // 网卡字节速率上限 (B/s)
+    tile_nodes: 250_000,
+    work_dir: Some(PathBuf::from("./nvme_cache")),
+})?;
+```
+
+### 图加载与特征编码方法
+
+- `ctx.load_edges_csv(csv_path: &Path, has_header: bool, delimiter: u8, directed: bool) -> Result<CsrSimGraph>`
+- `ctx.build_graph_from_edges(num_nodes_hint: Option<usize>, edges: &[(u32, u32, f32)], directed: bool) -> Result<CsrSimGraph>`
+- `ctx.load_graphar(root_dir: &Path) -> Result<CsrSimGraph>`
+- `ctx.load_entity_sets_csv(csv_path: &Path, has_header: bool, delimiter: u8, item_sep: char, weighted_idf: bool) -> Result<BipartiteEntitySets>`
+- `ctx.load_entity_sets(parquet_path: &Path, node_col: &str, entities_col: &str, weighted_idf: bool) -> Result<BipartiteEntitySets>`
+- `ctx.encode_string_sets(node_names: &[String], entity_sets: &[Vec<String>], weighted_idf: bool) -> Result<BipartiteEntitySets>`
+- `ctx.encode_csr_sets(num_nodes: usize, raw_indptr: &[i64], raw_indices: &[u32], weighted_idf: bool) -> Result<BipartiteEntitySets>`
+
+### 相似度构图与图挖掘方法
+
+- `ctx.build_jaccard_graph(bipartite: &BipartiteEntitySets, opts: &JaccardBuildOptions) -> Result<CsrSimGraph>`
+- `ctx.compute_implicit_ppr(bipartite: &BipartiteEntitySets, seed_nodes: &[u32], alpha: f32, max_iters: u32, tol_l1: f32) -> Result<ImplicitPprResult>`
+- `ctx.compute_leiden(graph: &CsrSimGraph, resolution: f32) -> Result<CommunityResult>`
+- `ctx.compute_pagerank(graph: &CsrSimGraph, alpha: f32, max_iters: u32, tol_l1: f32) -> Result<PageRankResult>`
+- `ctx.compute_wcc(graph: &CsrSimGraph) -> Vec<u32>`
+
+## 零拷贝 Arrow CSR 视图（`tidegraph-core`）
+
+`CsrSimGraph` 底层固定持有三段连续内存：`indptr: Vec<i64>`（长度 `num_nodes + 1`）、`indices: Vec<u32>` 与 `weights: Vec<f32>`。调用 `graph.as_arrow_csr()` 可在 $O(1)$ 时间内将其包装为 `arrow_array::{Int64Array, UInt32Array, Float32Array}` 供上下游列式组件直接读取。

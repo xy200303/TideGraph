@@ -1,0 +1,123 @@
+---
+import { normalizeDocSlug, renderFullMarkdownTwin } from '../lib/llm';
+import { withBase } from '../lib/urls';
+
+const { entry, lang } = Astro.locals.starlightRoute;
+const slug = normalizeDocSlug(entry.id);
+const mdHref = withBase(`/${slug}.md`);
+const fullMarkdown = renderFullMarkdownTwin(entry, Astro.site);
+const isZh = lang?.toLowerCase().startsWith('zh');
+
+const copyLabel = isZh ? '复制 Markdown' : 'Copy Markdown';
+const copiedLabel = isZh ? '已复制 ✓' : 'Copied ✓';
+const rawLabel = isZh ? '.md 原文' : 'Raw .md';
+---
+
+<div class="tg-page-title-bar">
+  <h1 id="_top">{entry.data.title}</h1>
+  <div class="tg-llm-actions" role="group" aria-label={isZh ? 'LLM 检索工具' : 'LLM retrieval actions'}>
+    <button
+      type="button"
+      class="tg-copy-md-btn"
+      data-copy-label={copyLabel}
+      data-copied-label={copiedLabel}
+    >
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+      </svg>
+      <span class="tg-copy-md-text">{copyLabel}</span>
+    </button>
+    <a class="tg-raw-md-link" href={mdHref} target="_blank" rel="noopener">
+      {rawLabel}
+    </a>
+    <textarea class="tg-md-payload" hidden readonly aria-hidden="true">{fullMarkdown}</textarea>
+  </div>
+</div>
+
+<script>
+  function bindCopyButtons() {
+    document.querySelectorAll<HTMLButtonElement>('.tg-copy-md-btn').forEach((btn) => {
+      if (btn.dataset.bound === 'true') return;
+      btn.dataset.bound = 'true';
+      btn.addEventListener('click', async () => {
+        const container = btn.closest('.tg-llm-actions');
+        const payload = container?.querySelector<HTMLTextAreaElement>('.tg-md-payload')?.value;
+        if (!payload) return;
+        const textEl = btn.querySelector('.tg-copy-md-text');
+        try {
+          await navigator.clipboard.writeText(payload);
+          if (textEl) textEl.textContent = btn.dataset.copiedLabel || 'Copied ✓';
+          btn.dataset.state = 'copied';
+          setTimeout(() => {
+            if (textEl) textEl.textContent = btn.dataset.copyLabel || 'Copy Markdown';
+            delete btn.dataset.state;
+          }, 1800);
+        } catch {
+          window.open(container?.querySelector<HTMLAnchorElement>('.tg-raw-md-link')?.href, '_blank');
+        }
+      });
+    });
+  }
+  bindCopyButtons();
+  document.addEventListener('astro:page-load', bindCopyButtons);
+</script>
+
+<style>
+  .tg-page-title-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.75rem 1rem;
+    margin-top: 0.25rem;
+  }
+
+  .tg-page-title-bar h1 {
+    margin: 0;
+    font-size: var(--sl-text-h1);
+    line-height: var(--sl-line-height-headings);
+    font-weight: 650;
+    letter-spacing: -0.025em;
+    color: var(--sl-color-white);
+  }
+
+  .tg-llm-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex-shrink: 0;
+  }
+
+  .tg-copy-md-btn,
+  .tg-raw-md-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.38rem;
+    height: 1.95rem;
+    padding: 0 0.65rem;
+    font-family: var(--sl-font-mono);
+    font-size: 0.76rem;
+    line-height: 1;
+    color: var(--sl-color-gray-1);
+    background: var(--tg-surface-elevated);
+    border: 1px solid var(--sl-color-hairline);
+    border-radius: 5px;
+    cursor: pointer;
+    text-decoration: none;
+    transition: background-color 120ms ease, border-color 120ms ease;
+  }
+
+  .tg-copy-md-btn:hover,
+  .tg-raw-md-link:hover {
+    background: var(--tg-surface-hover);
+    border-color: var(--sl-color-gray-3);
+    color: var(--sl-color-white);
+  }
+
+  .tg-copy-md-btn[data-state='copied'] {
+    background: var(--tg-btn-bg);
+    color: var(--tg-btn-fg);
+    border-color: var(--tg-btn-bg);
+  }
+</style>

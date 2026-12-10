@@ -1,0 +1,56 @@
+---
+title: Out-of-Core Streaming
+description: Scale past physical RAM on a single workstation using Ping-Pong Arrow IPC mmap double buffering and atomic tile checkpoints.
+---
+
+When node counts reach tens or hundreds of millions, holding all intermediate similarity candidates in RAM causes Out-Of-Memory crashes. TideGraph's `tidegraph-runtime` processes graphs larger than RAM using **2-slot Ping-Pong double buffering** backed by local NVMe `Arrow IPC mmap` shards and atomic checkpoints.
+
+## How Ping-Pong Double Buffering Works
+
+Setting `work_dir` in `ContextConfig` (or `tg.Context(work_dir="./nvme_cache")` in Python) switches `build_jaccard_graph` into out-of-core staging mode:
+
+1. **Shard Partitioning**: `BipartiteEntitySets` slices nodes into contiguous tiles of size `tile_nodes` (default `250,000` nodes per shard) and writes 64-byte aligned Arrow IPC files under `<work_dir>/arrow_shards/shard_<id>`.
+2. **2-Slot Bounded Prefetch (`sync_channel(1)`)**:
+   - **Anchor Shard**: Pinned in memory via `load_tile_arrow_ipc_mmap` alongside one pre-allocated `TopKHeapWorkspace` (`tile_nodes * top_k * 8` bytes).
+   - **Slot A (Compute)**: CPU SIMD threads or GPU shaders fuse `Anchor x Incoming_t` similarity pruning directly into the anchor's Top-`K` min-heaps.
+   - **Slot B (I/O Prefetch)**: A background reader thread concurrently maps `Incoming_{t+1}` into the OS page cache. Because `sync_channel(1)` holds at most one prefetched shard, resident RAM never grows beyond **1 Anchor + 2 Incoming shard views + 1 Top-K heap buffer**.
+3. **Zero Dense Tile Matrix**: Candidate scores below `threshold_tau` or below the current $K$-th heap minimum are discarded in registers before ever touching heap RAM or disk.
+
+## Memory Footprint Formula
+
+For `tile_nodes` $= B$ and neighbor cap `top_k` $= K$, peak working-set heap allocation per anchor pass is bounded by:
+
+$$
+\text{RAM}_{\text{heap}} \approx B \times K \times (\text{sizeof}(\texttt{u32}) + \text{sizeof}(\texttt{f32})) = 8 B K \text{ bytes}
+$$
+
+For `tile_nodes = 250,000` and `top_k = 50`, the Top-`K` heap workspace occupies only **~100 MB** of RAM regardless of whether the full dataset has 1 million or 100 million nodes.
+
+## Atomic Tile Checkpointing & Crash Recovery
+
+Long multi-hour graph construction jobs are protected by `<work_dir>/manifest.json`:
+
+- After an anchor tile finishes scanning all incoming shards, TideGraph writes its final pruned CSR chunk to `<work_dir>/completed_tiles/tile_<id>.graphar`.
+- Only after the GraphAr Parquet chunk flushes cleanly does `CheckpointManifest::mark_tile_completed` atomically write a temporary file (`manifest.json.tmp`) and rename it over `manifest.json`.
+- If a process is killed or loses power, restarting `build_jaccard_graph` with the same `work_dir`, `tile_nodes`, `top_k`, and `threshold_tau` automatically reloads completed `.graphar` tiles and resumes from the exact unfinished tile index.
+
+```rust
+use std::path::PathBuf;
+use tidegraph_kernels::{ComputeDevice, SimilarityMode};
+use tidegraph_runtime::{Context, ContextConfig, JaccardBuildOptions};
+
+let ctx = Context::new(ContextConfig {
+    device: ComputeDevice::Auto,
+    tile_nodes: 100_000,
+    work_dir: Some(PathBuf::from("./nvme_cache")),
+    ..ContextConfig::default()
+})?;
+
+let graph = ctx.build_jaccard_graph(&bipartite, &JaccardBuildOptions {
+    top_k: 50,
+    threshold_tau: 0.30,
+    mode: SimilarityMode::Exact,
+    save_graphar_dir: Some(PathBuf::from("./final_network.graphar")),
+    ..JaccardBuildOptions::default()
+})?;
+```

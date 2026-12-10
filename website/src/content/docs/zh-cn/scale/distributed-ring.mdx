@@ -1,0 +1,80 @@
+---
+title: 分布式单向环与网卡限速
+description: 使用 tidegraphd 构建无 Shuffle 风暴的 Arrow Flight 单向环流式集群，并通过 governor 令牌桶严格锁死网卡带宽水位。
+---
+
+传统分布式图框架在共享机房网络中容易引发故障，根源在于全网交叉洗牌（All-to-All Shuffle）：$M$ 台机器同时发起 $M \times (M - 1)$ 条并发连接，一旦遇到幂律超级大户特征扇出，极易触发 TCP Incast 并打满交换机缓存。
+
+TideGraph 从协议层禁止全网并发 Shuffle。跨机计算仅沿 **Arrow Flight 单向环（Ring Pipeline）** 依次接力压缩分片，并在发送端与接收端串入 **`governor` 令牌桶带宽限速器（`max_net_bw_bps`）**。
+
+## 单向环接力计算流程
+
+假设集群包含 $M$ 个工作节点（`rank = 0 .. M - 1`）：
+
+1. **第 0 步（本机零网络通信）**：节点 `r` 将自身负责的锚点分片 `shard_r` 固定在内存中，先完成本机自比对 `shard_r x shard_r`，初始化本地 `TopKHeapWorkspace`。
+2. **第 `1 .. M - 1` 步（环上单向拉取 + 双缓冲计算重叠）**：
+   - 计算线程对 `shard_r x incoming_{s}` 执行融合剪枝与小顶堆更新的同时，后台预取线程通过 Arrow Flight `do_get` 提前拉取下一跳分片 `shard_{(r + s + 1) mod M}`。
+   - 任一时刻每台机器仅维持单向点对点流式传输，彻底消除交叉并发引发的带宽尖峰。
+3. **分布式分区输出**：走完 $M - 1$ 步后，每个节点 `r` 恰好持有其负责顶点区间 `[r * part_nodes, (r + 1) * part_nodes)` 的全局精确 Top-`K` CSR 子图，可直接原地落盘为分片 `Apache GraphAr`。
+
+## 启动 `tidegraphd` 守护节点
+
+在各工作节点上编译并启动独立的 `tidegraphd` 进程：
+
+```bash
+# 节点 0 (192.168.1.10) —— 将网卡发送上限严格锁定在 150 MiB/s (157,286,400 B/s)
+cargo run --release -p tidegraph-server -- \
+  --listen 0.0.0.0:9000 \
+  --max-net-bw-bps 157286400 \
+  --shard 0=./nvme_cache/shard_0
+
+# 节点 1 (192.168.1.11)
+cargo run --release -p tidegraph-server -- \
+  --listen 0.0.0.0:9000 \
+  --max-net-bw-bps 157286400 \
+  --shard 1=./nvme_cache/shard_1
+
+# 节点 2 (192.168.1.12)
+cargo run --release -p tidegraph-server -- \
+  --listen 0.0.0.0:9000 \
+  --max-net-bw-bps 157286400 \
+  --shard 2=./nvme_cache/shard_2
+```
+
+### `tidegraphd` 命令行参数
+
+| 参数 | 默认值 | 用途说明 |
+| --- | --- | --- |
+| `--listen <host:port>` | `127.0.0.1:9000` | Arrow Flight gRPC 监听地址与端口。 |
+| `--max-net-bw-bps <u64>` | `157286400`（`150 MiB/s`） | 单节点发送字节速率硬上限（单位：字节/秒；在独占万兆/25G 内网中设为 `0` 可关闭限速）。 |
+| `--shard <tile_id>=<ipc_prefix>` | 无 | 预挂载指定 `tile_id` 对应的 64 字节对齐 Arrow IPC `mmap` 分片（可重复传入多个）。 |
+
+## 在代码中声明 `ClusterMode::FlightRing`
+
+```rust
+use tidegraph_kernels::{ComputeDevice, SimilarityMode};
+use tidegraph_runtime::{ClusterMode, Context, ContextConfig, JaccardBuildOptions};
+
+let peer_urls = vec![
+    "http://192.168.1.10:9000".to_string(),
+    "http://192.168.1.11:9000".to_string(),
+    "http://192.168.1.12:9000".to_string(),
+];
+
+let ctx = Context::new(ContextConfig {
+    cluster: ClusterMode::FlightRing {
+        peer_urls,
+        local_rank: 0, // 当前节点在环中的序号
+    },
+    device: ComputeDevice::Auto,
+    max_net_bw_bps: 150 * 1024 * 1024,
+    ..ContextConfig::default()
+})?;
+
+let local_partition_csr = ctx.build_jaccard_graph(&bipartite, &JaccardBuildOptions {
+    top_k: 50,
+    threshold_tau: 0.30,
+    mode: SimilarityMode::Exact,
+    ..JaccardBuildOptions::default()
+})?;
+```

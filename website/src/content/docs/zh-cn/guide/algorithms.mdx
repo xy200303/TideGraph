@@ -1,0 +1,60 @@
+---
+title: 共现构图与挖掘算子
+description: 精确稀有度前缀剪枝 Jaccard、64 字节 DOPH 位签名、免物化二部图 PPR、Leiden 社区发现、PageRank 与连通分量的算法原理及参数调优。
+---
+
+TideGraph 的计算层拆分为**相似度构图算子核**（`tidegraph-kernels`）与**图挖掘分析算子**（`tidegraph-analytics`）两部分。
+
+## 1. 无损稀有度前缀过滤 Jaccard（`SimilarityMode::Exact`）
+
+给定两个节点 $u, v$ 的特征集合 $S_u, S_v$ 及正特征权重 $w(e)$，加权杰卡德相似度（无权模式下 $w(e)=1$）定义为：
+
+$$
+J_w(u, v) = \frac{\sum_{e \in S_u \cap S_v} w(e)}{\sum_{e \in S_u \cup S_v} w(e)}
+$$
+
+在幂律数据上，传统倒排索引共现面临严重的“团爆炸”：只要 1 个高频标签出现在 $10^6$ 个节点中，就会展开 $\binom{10^6}{2} \approx 5 \times 10^{11}$ 次两两比对。
+
+由于 `BipartiteEntitySets` 已将每个节点的特征按全局频率升序排列，任何满足 $J_w(u, v) \ge \tau$ 的节点对，必然在权重累计超过 $(1 - \tau) W(S_u)$ 的**稀有特征前缀段**内至少命中一个公共特征。高频超级大户全部落入被跳过的后缀区间，从而在**零精度损失**前提下过滤掉 90%～99.9% 的无效比对：
+
+- **`ComputeDevice::CpuSimd`**：采用缓存友好的有序切片线性归并 + 剩余后缀权重上界提前终止（`exact_join_cpu_simd`）。
+- **`ComputeDevice::CpuRoaring`**：针对超宽特征集构建 `RoaringBitmap` 压缩位图桶求交（`exact_join_cpu_roaring`）。
+- **`ComputeDevice::Auto`**：按集合平均宽度与当前硬件配置自动择优派发。
+
+## 2. 64 字节 DOPH 4-bit 位签名（`SimilarityMode::ApproxDoph`）
+
+当面对百亿级节点对快速初筛或希望发挥 GPU 吞吐时，引擎将每个节点的加权集合压缩为固定 **64 字节（`8 x u64`）的单次置换致密化最小哈希（DOPH）** 签名（128 个哈希桶 $\times$ 4-bit 指纹）。
+
+- 任意两节点的相似度估计退化为 8 个 64 位机器字上的无分支 SWAR 相等位统计（`POPCNT`）。
+- 可在多核 CPU（`approx_doph_cpu_simd`）或跨厂商 `wgpu` GPU 计算着色器（`approx_doph_gpu_wgpu`）内部融合完成签名比对与原地 Top-`K` 小顶堆更新。
+
+## 3. 免物化二部图随机游走（`compute_implicit_ppr`）
+
+若业务目标是**围绕种子节点做多跳关联发现、推荐召回或高相关特征提取**，无需耗费时间与磁盘物化显式相似度边表，可直接在稀疏二部图 $G = (U, V, E)$ 上迭代两步矩阵向量乘：
+
+$$
+z^{(t)} = A_w^T D_U^{-1} x^{(t)}, \qquad x^{(t+1)} = \alpha s + (1 - \alpha) A D_V^{-1} z^{(t)}
+$$
+
+- 同时返回目标节点相关性得分 **`node_scores`**（长度 $|U|$）与特征重要性得分 **`entity_scores`**（长度 $|V|$）。
+- 每轮迭代复杂度严格正比于原始二部边数 $O(|E_{\text{bipartite}}|)$，**物化投影边数为 0**。
+
+```rust
+let ppr = ctx.compute_implicit_ppr(
+    &bipartite,
+    &[0, 42], // 起始种子节点下标
+    0.85,     // 传播系数 alpha
+    30,       // 最大迭代轮数
+    1e-6,     // L1 范数收敛阈值
+)?;
+```
+
+## 4. 显式 CSR 图分析算子
+
+无论 `CsrSimGraph` 是从 `edges.csv` 加载还是由 `build_jaccard_graph` 生成，均可直接调用以下并行图挖掘算法：
+
+| 算子 | 调用入口 | 算法实现与工程保证 |
+| --- | --- | --- |
+| **Leiden 社区发现** | `ctx.compute_leiden(&g, resolution)` | 多核局部移动 + **连通子图精炼** + 超节点缩图多级迭代，修复传统 Louvain 易产出内部断连社区的缺陷，同时输出模块度 $Q$。 |
+| **PageRank** | `ctx.compute_pagerank(&g, alpha, max_iters, tol_l1)` | 基于反向 CSC 拓扑的无锁 Pull 并行迭代，完整处理零出度悬挂节点（Dangling Nodes）权重回流。 |
+| **弱连通分量 (WCC)** | `ctx.compute_wcc(&g)` | 采用 Afforest 邻居抽样与 `AtomicU32` 无锁指针跳跃，规避超级巨型连通分量上的原子竞争瓶颈。 |

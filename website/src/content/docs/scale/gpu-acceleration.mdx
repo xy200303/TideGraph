@@ -1,0 +1,44 @@
+---
+title: Multi-Vendor GPU Backends
+description: Zero-driver pure-CPU default builds, cross-vendor wgpu compute shaders (Vulkan, DirectX 12, Metal), and runtime libloading C plugins.
+---
+
+TideGraph enforces a strict hardware decoupling contract: **default builds never link proprietary GPU driver libraries**, ensuring binaries start cleanly on headless CPU servers, CI runners, and laptops without discrete GPUs.
+
+## Execution Tiers
+
+| Tier | How to Enable | Hardware Targets | Workloads Accelerated |
+| --- | --- | --- | --- |
+| **1. Pure-CPU Default** | `cargo build --release` (`ComputeDevice::Auto` / `CpuSimd` / `CpuRoaring`) | x86_64 & ARM64 CPUs (`rayon` + `roaring` + hardware `POPCNT`) | Exact rarity-filtered Jaccard, 64B DOPH SWAR, Implicit PPR, Leiden, PageRank, WCC |
+| **2. Cross-Vendor GPU (`wgpu`)** | `--features gpu` + `ComputeDevice::Gpu` (or `Auto`) | NVIDIA, AMD, Intel, and Apple Silicon via **Vulkan, DirectX 12, and Metal** | Fused 64-byte DOPH 4-bit signature matching + per-thread VRAM Top-`K` min-heap selection |
+| **3. Dynamic Vendor Plugins (`libloading`)** | Runtime discovery via `AnalyticsBackend` (`PluginCuGraph`, `PluginHipGraph`, `PluginGraphBlas`) | NVIDIA RAPIDS (`libcugraph_c`), AMD ROCm (`libhipgraph_c`), `SuiteSparse:GraphBLAS` | Optional drop-in CSR analytics dispatch with automatic pure-Rust CPU fallback |
+
+## Cross-Vendor `wgpu` Compute Kernel
+
+When compiled with `--features tidegraph-runtime/gpu` (or `--features gpu` inside `tidegraph-kernels`), TideGraph compiles a portable WGSL compute shader (`crates/tidegraph-kernels/src/gpu_wgpu.rs`):
+
+1. **Compact VRAM Upload**: Transfers only the 64-byte (`16 x u32`) DOPH signature arrays for the active Anchor shard and Incoming shard—never variable-length raw strings.
+2. **In-Shader Top-`K` Fusion**: Each GPU thread evaluates one anchor node against the incoming tile, counting 4-bit bucket matches with bitwise masks and maintaining its private Top-`K` min-heap directly inside GPU memory.
+3. **Graceful Fallback**: When `ComputeDevice::Auto` is configured and no compatible Vulkan/DX12/Metal adapter is present at runtime, TideGraph falls back seamlessly to multi-core `approx_doph_cpu_simd` without crashing.
+
+```bash
+# Verify CPU vs GPU wgpu shader output parity on skewed power-law data
+cargo test -p tidegraph-runtime --features gpu --test powerlaw_parity
+```
+
+## Runtime Dynamic C-ABI Plugins (`libloading`)
+
+External graph libraries (`cuGraph`, `hipGRAPH`, `SuiteSparse:GraphBLAS`) often pull heavy toolchains (`CMake`, `nvcc`, `hipcc`) if linked at compile time. TideGraph probes shared libraries dynamically at runtime via `libloading`:
+
+- Linux: `libcugraph_c.so`, `libhipgraph_c.so`, `libgraphblas.so`
+- Windows: `cugraph_c.dll`, `hipgraph_c.dll`, `graphblas.dll`
+- macOS: `libgraphblas.dylib`
+
+```rust
+use tidegraph_analytics::{probe_analytics_plugin, AnalyticsBackend};
+
+let status = probe_analytics_plugin(AnalyticsBackend::PluginCuGraph);
+println!("cuGraph C plugin available: {}", status.available);
+```
+
+If an explicitly requested plugin is absent, TideGraph returns `TideGraphError::BackendUnavailable`; when `AnalyticsBackend::Auto` is active, it transparently executes the built-in lock-free Rust `rayon` kernel.
