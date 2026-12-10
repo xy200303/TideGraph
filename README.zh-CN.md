@@ -8,7 +8,7 @@
   </p>
 
   <p>
-    <a href="https://xy200303.github.io/TideGraph/zh-cn/"><img src="https://img.shields.io/badge/Website-在线文档与_LLMs-0a0a0a?style=flat-square" alt="在线文档网站" /></a>
+    <a href="https://tg.xyun.dev/zh-cn/"><img src="https://img.shields.io/badge/Website-tg.xyun.dev-0a0a0a?style=flat-square" alt="Website tg.xyun.dev" /></a>
     <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.1.0-18181b?style=flat-square" alt="Release v0.1.0" /></a>
     <a href="include/tidegraph.h"><img src="https://img.shields.io/badge/Core-Rust_%2B_C99_ABI-18181b?style=flat-square" alt="Rust + C99 ABI" /></a>
     <a href="#多后端-gpu-与纯-cpu-兜底执行"><img src="https://img.shields.io/badge/GPU-Vulkan_%7C_DX12_%7C_Metal_%7C_CUDA-27272a?style=flat-square" alt="Multi-Vendor GPU" /></a>
@@ -18,12 +18,12 @@
   </p>
 
   <p>
-    <a href="https://xy200303.github.io/TideGraph/zh-cn/">在线文档</a> ·
-    <a href="https://xy200303.github.io/TideGraph/zh-cn/guide/quickstart/">快速上手</a> ·
-    <a href="https://xy200303.github.io/TideGraph/zh-cn/guide/loading-graphs/">图加载方式</a> ·
-    <a href="https://xy200303.github.io/TideGraph/zh-cn/sdk/rust/">多语言 SDK</a> ·
-    <a href="https://xy200303.github.io/TideGraph/llms.txt">llms.txt</a> ·
-    <a href="https://xy200303.github.io/TideGraph/SKILL.md">SKILL.md</a>
+    <a href="https://tg.xyun.dev/zh-cn/">在线文档</a> ·
+    <a href="https://tg.xyun.dev/zh-cn/guide/quickstart/">快速上手</a> ·
+    <a href="https://tg.xyun.dev/zh-cn/guide/loading-graphs/">图加载方式</a> ·
+    <a href="https://tg.xyun.dev/zh-cn/sdk/rust/">多语言 SDK</a> ·
+    <a href="https://tg.xyun.dev/llms.txt">llms.txt</a> ·
+    <a href="https://tg.xyun.dev/SKILL.md">SKILL.md</a>
   </p>
 
   <p>

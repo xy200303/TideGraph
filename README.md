@@ -8,7 +8,7 @@
   </p>
 
   <p>
-    <a href="https://xy200303.github.io/TideGraph/"><img src="https://img.shields.io/badge/Website-Docs_%26_LLMs-0a0a0a?style=flat-square" alt="Documentation Website" /></a>
+    <a href="https://tg.xyun.dev"><img src="https://img.shields.io/badge/Website-tg.xyun.dev-0a0a0a?style=flat-square" alt="Website tg.xyun.dev" /></a>
     <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.1.0-18181b?style=flat-square" alt="Release v0.1.0" /></a>
     <a href="include/tidegraph.h"><img src="https://img.shields.io/badge/Core-Rust_%2B_C99_ABI-18181b?style=flat-square" alt="Rust + C99 ABI" /></a>
     <a href="#multi-vendor-gpu--cpu-execution"><img src="https://img.shields.io/badge/GPU-Vulkan_%7C_DX12_%7C_Metal_%7C_CUDA-27272a?style=flat-square" alt="Multi-Vendor GPU" /></a>
@@ -18,12 +18,12 @@
   </p>
 
   <p>
-    <a href="https://xy200303.github.io/TideGraph/">Website</a> ·
-    <a href="https://xy200303.github.io/TideGraph/guide/quickstart/">Quickstart</a> ·
-    <a href="https://xy200303.github.io/TideGraph/guide/loading-graphs/">Graph Ingestion</a> ·
-    <a href="https://xy200303.github.io/TideGraph/sdk/rust/">SDK Docs</a> ·
-    <a href="https://xy200303.github.io/TideGraph/llms.txt">llms.txt</a> ·
-    <a href="https://xy200303.github.io/TideGraph/SKILL.md">SKILL.md</a>
+    <a href="https://tg.xyun.dev">Website</a> ·
+    <a href="https://tg.xyun.dev/guide/quickstart/">Quickstart</a> ·
+    <a href="https://tg.xyun.dev/guide/loading-graphs/">Graph Ingestion</a> ·
+    <a href="https://tg.xyun.dev/sdk/rust/">SDK Docs</a> ·
+    <a href="https://tg.xyun.dev/llms.txt">llms.txt</a> ·
+    <a href="https://tg.xyun.dev/SKILL.md">SKILL.md</a>
   </p>
 
   <p>

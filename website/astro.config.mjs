@@ -3,7 +3,7 @@ import starlight from '@astrojs/starlight';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 
-const site = process.env.ASTRO_SITE || 'https://xy200303.github.io';
+const site = process.env.ASTRO_SITE || 'https://tg.xyun.dev';
 const base = process.env.ASTRO_BASE || '/';
 
 export default defineConfig({

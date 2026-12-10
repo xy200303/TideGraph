@@ -5,6 +5,6 @@ export function withBase(path: string): string {
 }
 
 export function toAbsoluteUrl(site: URL | undefined, path: string): string {
-  const origin = (site ? site.origin : 'https://xy200303.github.io').replace(/\/$/, '');
+  const origin = (site ? site.origin : 'https://tg.xyun.dev').replace(/\/$/, '');
   return `${origin}${withBase(path)}`;
 }

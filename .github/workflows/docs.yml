@@ -52,8 +52,8 @@ jobs:
       - name: Build static HTML, Pagefind WASM & LLM endpoints
         working-directory: website
         env:
-          ASTRO_SITE: ${{ steps.pages.outputs.origin }}
-          ASTRO_BASE: ${{ steps.pages.outputs.base_path || '/' }}
+          ASTRO_SITE: https://tg.xyun.dev
+          ASTRO_BASE: /
         run: pnpm build
 
       - name: Upload Pages artifact
