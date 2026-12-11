@@ -10,12 +10,13 @@
     linker_messages
 )]
 
-use std::cell::RefCell;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+use std::ptr;
 use std::slice;
+use std::sync::Mutex;
 
 use arrow::array::Array;
 use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema, to_ffi};
@@ -28,16 +29,26 @@ use tg_runtime::{
     scan_features_csv_with, scan_graphar, scan_ipc, set_engine,
 };
 
-thread_local! {
-    static LAST_FFI_ERROR: RefCell<CString> = RefCell::new(CString::default());
-}
+/// Last error text, shared by every thread.
+///
+/// It is process-wide on purpose: the Go binding performs the failing call and reads the message
+/// through two separate `cgo` calls, and a goroutine may resume on a different OS thread in
+/// between, so thread-local storage would hand back an empty or unrelated message. The buffer is
+/// cleared at the start of every guarded call, which makes a stale message unreadable after a
+/// successful call.
+static LAST_FFI_ERROR: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
 fn set_last_error(msg: impl Into<String>) {
-    let clean = msg.into().replace('\0', " ");
-    if let Ok(cstr) = CString::new(clean) {
-        LAST_FFI_ERROR.with(|slot| {
-            *slot.borrow_mut() = cstr;
-        });
+    if let Ok(mut slot) = LAST_FFI_ERROR.lock() {
+        slot.clear();
+        slot.extend(msg.into().bytes().filter(|byte| *byte != 0));
+        slot.push(0);
+    }
+}
+
+fn clear_last_error() {
+    if let Ok(mut slot) = LAST_FFI_ERROR.lock() {
+        slot.clear();
     }
 }
 
@@ -204,6 +215,7 @@ fn ffi_guard<F>(f: F) -> TgStatus
 where
     F: FnOnce() -> Result<(), Error>,
 {
+    clear_last_error();
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(())) => TgStatus::Ok,
         Ok(Err(e)) => map_err_to_status(e),
@@ -337,10 +349,18 @@ fn vec_u64_into_buf(mut v: Vec<u64>) -> TgU64Buffer {
     buf
 }
 
-/// Return a pointer to the thread-local null-terminated error message for the last failed call.
+/// Return the message for the most recent failed call, as a NUL-terminated UTF-8 string.
+///
+/// The pointer is never null and stays readable until the next TideGraph call that sets or clears
+/// the message. The text is process-wide: when several threads fail at the same time it may
+/// describe another thread's error, so read it together with the `TgStatus` you just received.
 #[unsafe(no_mangle)]
 pub extern "C" fn tg_last_error_message() -> *const c_char {
-    LAST_FFI_ERROR.with(|slot| slot.borrow().as_ptr())
+    static EMPTY: &[u8] = b"\0";
+    match LAST_FFI_ERROR.lock() {
+        Ok(slot) if !slot.is_empty() => slot.as_ptr().cast::<c_char>(),
+        _ => EMPTY.as_ptr().cast::<c_char>(),
+    }
 }
 
 /// Set the process-wide default execution engine (`tg_set_engine`).
@@ -360,6 +380,18 @@ pub extern "C" fn tg_set_engine(engine: TgEngine) -> TgStatus {
 #[unsafe(no_mangle)]
 pub extern "C" fn tg_reset_engine() {
     let _ = catch_unwind(AssertUnwindSafe(reset_engine));
+}
+
+/// Version of the linked library, taken from the crate manifest at compile time.
+static VERSION_CSTR: &str = concat!(env!("CARGO_PKG_VERSION"), "\0");
+
+/// Return the `tg-ffi` crate version as a NUL-terminated static string.
+///
+/// The pointer stays valid for the lifetime of the process and is never null, so callers do not
+/// free it. The value follows the Cargo manifest, which keeps it in step with the workspace version.
+#[unsafe(no_mangle)]
+pub extern "C" fn tg_version_string() -> *const c_char {
+    catch_unwind(|| VERSION_CSTR.as_ptr().cast::<c_char>()).unwrap_or(std::ptr::null())
 }
 
 // ============================================================================
@@ -1673,6 +1705,360 @@ pub unsafe extern "C" fn tg_graph_free(graph: *mut TgGraph) {
                 drop(Box::from_raw(graph));
             }
         }
+    }));
+}
+
+// ============================================================================
+// 4. TOPOLOGY QUERIES, OPERATORS AND VERTEX NAMES FOR C, C++ AND GO
+// ============================================================================
+
+/// Neighbors of `node_id` as parallel `indices` and `weights` buffers (`tg_graph_neighbors`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_neighbors(
+    graph: *const TgGraph,
+    node_id: usize,
+    out_indices: *mut TgU32Buffer,
+    out_weights: *mut TgF32Buffer,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_indices.is_null() || out_weights.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_neighbors".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let (indices, weights) = g.neighbors(node_id)?;
+        unsafe {
+            *out_indices = vec_u32_into_buf(indices);
+            *out_weights = vec_f32_into_buf(weights);
+        }
+        Ok(())
+    })
+}
+
+/// Degree histogram where entry `d` counts the nodes of degree `d` (`tg_graph_degree_histogram`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_degree_histogram(
+    graph: *const TgGraph,
+    out_histogram: *mut TgU64Buffer,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_histogram.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_degree_histogram".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let histogram = g.degree_histogram()?;
+        unsafe {
+            *out_histogram = vec_u64_into_buf(histogram);
+        }
+        Ok(())
+    })
+}
+
+/// Reversed-edge copy of the graph; isolated vertices keep their ids (`tg_graph_transpose`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_transpose(
+    graph: *const TgGraph,
+    out_graph: *mut *mut TgGraph,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_graph.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_transpose".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let transposed = g.transpose()?;
+        unsafe {
+            *out_graph = Box::into_raw(Box::new(TgGraph { inner: transposed }));
+        }
+        Ok(())
+    })
+}
+
+/// Subgraph induced by `nodes`; ids outside the graph are rejected (`tg_graph_induced_subgraph`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_induced_subgraph(
+    graph: *const TgGraph,
+    nodes: *const u32,
+    nodes_len: usize,
+    out_graph: *mut *mut TgGraph,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_graph.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_induced_subgraph".into(),
+            ));
+        }
+        if nodes_len > 0 && nodes.is_null() {
+            return Err(Error::InvalidArgument("null nodes pointer".into()));
+        }
+        let keep = if nodes_len == 0 {
+            &[]
+        } else {
+            unsafe { slice::from_raw_parts(nodes, nodes_len) }
+        };
+        let g = unsafe { &(*graph).inner };
+        let sub = g.induced_subgraph(keep)?;
+        unsafe {
+            *out_graph = Box::into_raw(Box::new(TgGraph { inner: sub }));
+        }
+        Ok(())
+    })
+}
+
+/// Copy of the graph keeping edges with `weight >= min_weight` (`tg_graph_filter_edges`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_filter_edges(
+    graph: *const TgGraph,
+    min_weight: f32,
+    out_graph: *mut *mut TgGraph,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_graph.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_filter_edges".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let filtered = g.filter_edges(min_weight)?;
+        unsafe {
+            *out_graph = Box::into_raw(Box::new(TgGraph { inner: filtered }));
+        }
+        Ok(())
+    })
+}
+
+/// Minimum spanning forest as parallel `src`, `dst` and `weights` buffers (`tg_graph_mst`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_mst(
+    graph: *const TgGraph,
+    engine: TgEngine,
+    out_src: *mut TgU32Buffer,
+    out_dst: *mut TgU32Buffer,
+    out_weights: *mut TgF32Buffer,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_src.is_null() || out_dst.is_null() || out_weights.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_mst".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let edges = g.mst_on(resolve_c_engine(engine)?)?;
+        let mut src = Vec::with_capacity(edges.len());
+        let mut dst = Vec::with_capacity(edges.len());
+        let mut weights = Vec::with_capacity(edges.len());
+        for (s, d, w) in edges {
+            src.push(s);
+            dst.push(d);
+            weights.push(w);
+        }
+        unsafe {
+            *out_src = vec_u32_into_buf(src);
+            *out_dst = vec_u32_into_buf(dst);
+            *out_weights = vec_f32_into_buf(weights);
+        }
+        Ok(())
+    })
+}
+
+/// Point-to-point `A*` path search (`tg_graph_astar`).
+///
+/// When no path exists, `out_found` is set to `false`, `out_distance` to `0` and the path buffer to
+/// an empty buffer; the call still returns [`TgStatus::Ok`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_astar(
+    graph: *const TgGraph,
+    source: u32,
+    target: u32,
+    engine: TgEngine,
+    out_found: *mut bool,
+    out_distance: *mut f32,
+    out_path: *mut TgU32Buffer,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_found.is_null() || out_distance.is_null() || out_path.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_astar".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let found =
+            g.astar_with_heuristic_on(source, target, |_| 0.0, resolve_c_engine(engine)?)?;
+        match found {
+            Some((distance, path)) => unsafe {
+                *out_found = true;
+                *out_distance = distance;
+                *out_path = vec_u32_into_buf(path);
+            },
+            None => unsafe {
+                *out_found = false;
+                *out_distance = 0.0;
+                *out_path = vec_u32_into_buf(Vec::new());
+            },
+        }
+        Ok(())
+    })
+}
+
+/// Cut vertices whose removal disconnects a component (`tg_graph_articulation_points`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_articulation_points(
+    graph: *const TgGraph,
+    engine: TgEngine,
+    out_points: *mut TgU32Buffer,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_points.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_articulation_points".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let points = g.articulation_points_on(resolve_c_engine(engine)?)?;
+        unsafe {
+            *out_points = vec_u32_into_buf(points);
+        }
+        Ok(())
+    })
+}
+
+/// Bridge edges as parallel `src` and `dst` buffers (`tg_graph_bridges`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_bridges(
+    graph: *const TgGraph,
+    engine: TgEngine,
+    out_src: *mut TgU32Buffer,
+    out_dst: *mut TgU32Buffer,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_src.is_null() || out_dst.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_bridges".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let bridges = g.bridges_on(resolve_c_engine(engine)?)?;
+        let mut src = Vec::with_capacity(bridges.len());
+        let mut dst = Vec::with_capacity(bridges.len());
+        for (s, d) in bridges {
+            src.push(s);
+            dst.push(d);
+        }
+        unsafe {
+            *out_src = vec_u32_into_buf(src);
+            *out_dst = vec_u32_into_buf(dst);
+        }
+        Ok(())
+    })
+}
+
+/// Harmonic centrality; `k_samples = 0` runs exact Brandes (`tg_graph_harmonic_centrality`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_harmonic_centrality(
+    graph: *const TgGraph,
+    k_samples: usize,
+    engine: TgEngine,
+    out_scores: *mut TgF32Buffer,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_scores.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_harmonic_centrality".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let samples = if k_samples == 0 {
+            None
+        } else {
+            Some(k_samples)
+        };
+        let scores = g.harmonic_centrality_on(samples, resolve_c_engine(engine)?)?;
+        unsafe {
+            *out_scores = vec_f32_into_buf(scores);
+        }
+        Ok(())
+    })
+}
+
+/// Local clustering coefficient per node (`tg_graph_clustering_coefficient`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_clustering_coefficient(
+    graph: *const TgGraph,
+    engine: TgEngine,
+    out_coefficients: *mut TgF32Buffer,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_coefficients.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_clustering_coefficient".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let result = g.triangles_on(resolve_c_engine(engine)?)?;
+        unsafe {
+            *out_coefficients = vec_f32_into_buf(result.local_clustering);
+        }
+        Ok(())
+    })
+}
+
+/// Vertex names loaded from CSV or GraphAr, or an empty list when the graph has none.
+///
+/// The returned array is owned by the caller and must be released with [`tg_node_names_free`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_node_names(
+    graph: *const TgGraph,
+    out_names: *mut *mut *mut c_char,
+    out_count: *mut usize,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_names.is_null() || out_count.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_node_names".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let mut pointers: Vec<*mut c_char> = match g.node_names() {
+            Some(names) => names
+                .iter()
+                .map(|name| {
+                    // NUL cannot appear in a CString, so replace it before allocating.
+                    CString::new(name.replace('\0', " "))
+                        .map(CString::into_raw)
+                        .unwrap_or(ptr::null_mut())
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        let count = pointers.len();
+        pointers.shrink_to_fit();
+        let raw = Box::into_raw(pointers.into_boxed_slice()) as *mut *mut c_char;
+        unsafe {
+            *out_count = count;
+            *out_names = if count == 0 { ptr::null_mut() } else { raw };
+        }
+        Ok(())
+    })
+}
+
+/// Free an array returned by [`tg_graph_node_names`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_node_names_free(names: *mut *mut c_char, count: usize) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if names.is_null() || count == 0 {
+            return;
+        }
+        let slice = unsafe { slice::from_raw_parts_mut(names, count) };
+        for pointer in slice.iter_mut() {
+            if !pointer.is_null() {
+                drop(unsafe { CString::from_raw(*pointer) });
+            }
+        }
+        drop(unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(names, count)) });
     }));
 }
 

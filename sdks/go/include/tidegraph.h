@@ -1,0 +1,587 @@
+/* C99 ABI header for TideGraph (crates/ffi), maintained by hand and checked by scripts/check_abi.py. */
+
+#ifndef TIDEGRAPH_H
+#define TIDEGRAPH_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* Library version. scripts/check_versions.py keeps it equal to the workspace Cargo.toml. */
+#define TG_VERSION_MAJOR 0
+#define TG_VERSION_MINOR 3
+#define TG_VERSION_PATCH 0
+#define TG_VERSION_STRING "0.3.0"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Apache Arrow C Data Interface structs (ABI-frozen standard) */
+#ifndef ARROW_C_DATA_INTERFACE
+#define ARROW_C_DATA_INTERFACE
+
+struct ArrowSchema {
+    const char* format;
+    const char* name;
+    const char* metadata;
+    int64_t flags;
+    int64_t n_children;
+    struct ArrowSchema** children;
+    struct ArrowSchema* dictionary;
+    void (*release)(struct ArrowSchema*);
+    void* private_data;
+};
+
+struct ArrowArray {
+    int64_t length;
+    int64_t null_count;
+    int64_t offset;
+    int64_t n_buffers;
+    int64_t n_children;
+    const void** buffers;
+    struct ArrowArray** children;
+    struct ArrowArray* dictionary;
+    void (*release)(struct ArrowArray*);
+    void* private_data;
+};
+
+#endif /* ARROW_C_DATA_INTERFACE */
+
+typedef enum TgStatus {
+    TG_STATUS_OK = 0,
+    TG_STATUS_INVALID_ARGUMENT = 1,
+    TG_STATUS_IO_ERROR = 2,
+    TG_STATUS_BACKEND_UNAVAILABLE = 3,
+    TG_STATUS_RUNTIME_ERROR = 4,
+    TG_STATUS_BACKEND_UNSUPPORTED = 5,
+    TG_STATUS_PANIC_CAUGHT = 99,
+} TgStatus;
+
+typedef enum TgEngine {
+    TG_ENGINE_DEFAULT = -1,
+    TG_ENGINE_AUTO = 0,
+    TG_ENGINE_CPU = 1,
+    TG_ENGINE_CPU_ROARING = 2,
+    TG_ENGINE_GPU = 3,
+    TG_ENGINE_GPU_CUDA = 4,
+    TG_ENGINE_GPU_WGPU = 5,
+} TgEngine;
+
+typedef struct TgGraph TgGraph;
+typedef struct TgFeatureSet TgFeatureSet;
+typedef struct TgVectorSet TgVectorSet;
+
+typedef struct TgF32Buffer {
+    float* data;
+    size_t len;
+    size_t cap;
+} TgF32Buffer;
+
+typedef struct TgU32Buffer {
+    uint32_t* data;
+    size_t len;
+    size_t cap;
+} TgU32Buffer;
+
+typedef struct TgU64Buffer {
+    uint64_t* data;
+    size_t len;
+    size_t cap;
+} TgU64Buffer;
+
+typedef struct TgCsvEdgeOptions {
+    bool has_header;
+    uint8_t delimiter;
+    bool directed;
+    const char* src_col;
+    const char* dst_col;
+    const char* weight_col;
+    const char* nodes_csv_path;
+    const char* node_col;
+    bool nodes_has_header;
+    size_t chunk_nodes;
+    const char* cache_dir;
+} TgCsvEdgeOptions;
+
+typedef struct TgCsvFeatureOptions {
+    bool has_header;
+    uint8_t delimiter;
+    uint8_t item_sep;
+    bool weighted_idf;
+    const char* node_col;
+    const char* features_col;
+    size_t tile_nodes;
+    const char* cache_dir;
+} TgCsvFeatureOptions;
+
+const char* tg_last_error_message(void);
+TgStatus tg_set_engine(TgEngine engine);
+void tg_reset_engine(void);
+const char* tg_version_string(void);
+
+/* 1. Import, Scan (Out-of-Core < 1 MB), and Export Existing Graphs */
+TgStatus tg_import_csv(
+    const char* csv_path,
+    bool has_header,
+    uint8_t delimiter,
+    bool directed,
+    TgGraph** out_graph
+);
+
+TgStatus tg_import_csv_ex(
+    const char* csv_path,
+    const TgCsvEdgeOptions* opts,
+    TgGraph** out_graph
+);
+
+TgStatus tg_scan_csv(
+    const char* csv_path,
+    const TgCsvEdgeOptions* opts,
+    TgGraph** out_graph
+);
+
+TgStatus tg_import_graphar(
+    const char* root_dir,
+    TgGraph** out_graph
+);
+
+TgStatus tg_import_ipc_mmap(
+    const char* ipc_path,
+    TgGraph** out_graph
+);
+
+TgStatus tg_scan_graphar(
+    const char* root_dir,
+    TgGraph** out_graph
+);
+
+TgStatus tg_scan_ipc(
+    const char* ipc_path,
+    size_t chunk_nodes,
+    TgGraph** out_graph
+);
+
+TgStatus tg_import_edges(
+    size_t num_nodes_hint,
+    const uint32_t* src_ids,
+    const uint32_t* dst_ids,
+    const float* weights,
+    size_t num_edges,
+    bool directed,
+    TgGraph** out_graph
+);
+
+TgStatus tg_import_csr(
+    size_t num_nodes,
+    const int64_t* indptr,
+    size_t indptr_len,
+    const uint32_t* indices,
+    const float* weights,
+    size_t num_edges,
+    TgGraph** out_graph
+);
+
+TgStatus tg_export_graphar(
+    const TgGraph* graph,
+    const char* root_dir,
+    size_t chunk_nodes
+);
+
+TgStatus tg_export_ipc(
+    const TgGraph* graph,
+    const char* ipc_path
+);
+
+TgStatus tg_export_csv(
+    const TgGraph* graph,
+    const char* csv_path,
+    size_t max_edges
+);
+
+/* 2. Load Features / Vectors & Build Graphs by Computation */
+TgStatus tg_load_features_csv(
+    const char* csv_path,
+    bool has_header,
+    uint8_t delimiter,
+    uint8_t item_sep,
+    bool weighted_idf,
+    TgFeatureSet** out_features
+);
+
+TgStatus tg_load_features_csv_ex(
+    const char* csv_path,
+    const TgCsvFeatureOptions* opts,
+    TgFeatureSet** out_features
+);
+
+TgStatus tg_scan_features_csv(
+    const char* csv_path,
+    const TgCsvFeatureOptions* opts,
+    TgFeatureSet** out_features
+);
+
+TgStatus tg_load_features_parquet(
+    const char* parquet_path,
+    const char* node_col,
+    const char* features_col,
+    bool weighted_idf,
+    TgFeatureSet** out_features
+);
+
+TgStatus tg_encode_features_csr(
+    size_t num_nodes,
+    const int64_t* indptr,
+    size_t indptr_len,
+    const uint32_t* indices,
+    size_t indices_len,
+    bool weighted_idf,
+    TgFeatureSet** out_features
+);
+
+TgStatus tg_features_dimensions(
+    const TgFeatureSet* features,
+    size_t* out_num_nodes,
+    size_t* out_num_features
+);
+
+TgStatus tg_features_is_disk_scanned(
+    const TgFeatureSet* features,
+    bool* out_disk_scanned
+);
+
+void tg_features_free(TgFeatureSet* features);
+
+TgStatus tg_load_vectors(
+    const float* flat_data,
+    size_t total_floats,
+    size_t dim,
+    TgVectorSet** out_vectors
+);
+
+void tg_vectors_free(TgVectorSet* vectors);
+
+TgStatus tg_build_jaccard(
+    const TgFeatureSet* features,
+    size_t top_k,
+    float threshold_tau,
+    const char* out_dir,
+    TgEngine engine,
+    TgGraph** out_graph
+);
+
+TgStatus tg_build_minhash(
+    const TgFeatureSet* features,
+    size_t top_k,
+    float threshold_tau,
+    const char* out_dir,
+    TgEngine engine,
+    TgGraph** out_graph
+);
+
+TgStatus tg_build_cosine_knn(
+    const TgVectorSet* vectors,
+    size_t top_k,
+    float threshold_tau,
+    const char* out_dir,
+    TgEngine engine,
+    TgGraph** out_graph
+);
+
+/* 3. Routine Topology Properties, Subgraphs & Zero-Copy Views */
+TgStatus tg_graph_is_disk_scanned(
+    const TgGraph* graph,
+    bool* out_disk_scanned
+);
+
+TgStatus tg_graph_stats(
+    const TgGraph* graph,
+    size_t* out_num_nodes,
+    size_t* out_num_edges,
+    bool* out_directed,
+    double* out_density
+);
+
+TgStatus tg_graph_degree(
+    const TgGraph* graph,
+    size_t node_id,
+    uint32_t* out_degree
+);
+
+TgStatus tg_graph_has_edge(
+    const TgGraph* graph,
+    size_t src,
+    size_t dst,
+    bool* out_exists,
+    float* out_weight
+);
+
+TgStatus tg_graph_subgraph(
+    const TgGraph* graph,
+    const uint32_t* seeds,
+    size_t seeds_len,
+    size_t hops,
+    TgGraph** out_subgraph
+);
+
+TgStatus tg_graph_as_raw_csr(
+    const TgGraph* graph,
+    size_t* out_num_nodes,
+    size_t* out_num_edges,
+    const int64_t** out_indptr,
+    const uint32_t** out_indices,
+    const float** out_weights
+);
+
+TgStatus tg_graph_export_arrow_csr(
+    const TgGraph* graph,
+    struct ArrowArray* out_indptr_array,
+    struct ArrowSchema* out_indptr_schema,
+    struct ArrowArray* out_indices_array,
+    struct ArrowSchema* out_indices_schema,
+    struct ArrowArray* out_weights_array,
+    struct ArrowSchema* out_weights_schema
+);
+
+/* 4. Centrality & Graph Mining Suite */
+TgStatus tg_graph_degree_centrality(
+    const TgGraph* graph,
+    bool weighted,
+    TgEngine engine,
+    TgF32Buffer* out_scores
+);
+
+TgStatus tg_graph_eigenvector_centrality(
+    const TgGraph* graph,
+    uint32_t max_iters,
+    float tol,
+    TgEngine engine,
+    TgF32Buffer* out_scores
+);
+
+TgStatus tg_graph_katz_centrality(
+    const TgGraph* graph,
+    float alpha,
+    float beta,
+    uint32_t max_iters,
+    float tol,
+    TgEngine engine,
+    TgF32Buffer* out_scores
+);
+
+TgStatus tg_graph_pagerank(
+    const TgGraph* graph,
+    float alpha,
+    uint32_t max_iters,
+    float tol_l1,
+    TgEngine engine,
+    TgF32Buffer* out_scores
+);
+
+TgStatus tg_graph_ppr(
+    const TgGraph* graph,
+    const uint32_t* seeds,
+    size_t seeds_len,
+    float alpha,
+    uint32_t max_iters,
+    float tol_l1,
+    TgEngine engine,
+    TgF32Buffer* out_scores
+);
+
+TgStatus tg_features_implicit_ppr(
+    const TgFeatureSet* features,
+    const uint32_t* seed_nodes,
+    size_t seed_len,
+    float alpha,
+    uint32_t max_iters,
+    float tol_l1,
+    TgEngine engine,
+    TgF32Buffer* out_node_scores,
+    TgF32Buffer* out_feature_scores
+);
+
+TgStatus tg_graph_hits(
+    const TgGraph* graph,
+    uint32_t max_iters,
+    float tol,
+    TgEngine engine,
+    TgF32Buffer* out_hubs,
+    TgF32Buffer* out_authorities
+);
+
+TgStatus tg_graph_betweenness_centrality(
+    const TgGraph* graph,
+    size_t k_samples,
+    bool normalized,
+    TgEngine engine,
+    TgF32Buffer* out_scores
+);
+
+TgStatus tg_graph_closeness_centrality(
+    const TgGraph* graph,
+    size_t k_samples,
+    bool harmonic,
+    TgEngine engine,
+    TgF32Buffer* out_scores
+);
+
+TgStatus tg_graph_bfs(
+    const TgGraph* graph,
+    uint32_t source,
+    TgEngine engine,
+    TgU32Buffer* out_hops
+);
+
+TgStatus tg_graph_sssp(
+    const TgGraph* graph,
+    uint32_t source,
+    float delta,
+    TgEngine engine,
+    TgF32Buffer* out_distances
+);
+
+TgStatus tg_graph_wcc(
+    const TgGraph* graph,
+    TgEngine engine,
+    TgU32Buffer* out_components
+);
+
+TgStatus tg_graph_scc(
+    const TgGraph* graph,
+    TgEngine engine,
+    TgU32Buffer* out_components
+);
+
+TgStatus tg_graph_toposort(
+    const TgGraph* graph,
+    TgEngine engine,
+    TgU32Buffer* out_order
+);
+
+TgStatus tg_graph_leiden(
+    const TgGraph* graph,
+    float resolution,
+    TgEngine engine,
+    TgU32Buffer* out_labels,
+    size_t* out_num_communities,
+    double* out_modularity
+);
+
+TgStatus tg_graph_louvain(
+    const TgGraph* graph,
+    float resolution,
+    TgEngine engine,
+    TgU32Buffer* out_labels,
+    size_t* out_num_communities,
+    double* out_modularity
+);
+
+TgStatus tg_graph_lpa(
+    const TgGraph* graph,
+    uint32_t max_iters,
+    TgEngine engine,
+    TgU32Buffer* out_labels,
+    size_t* out_num_communities
+);
+
+TgStatus tg_graph_k_core(
+    const TgGraph* graph,
+    TgEngine engine,
+    TgU32Buffer* out_cores
+);
+
+TgStatus tg_graph_triangles(
+    const TgGraph* graph,
+    TgEngine engine,
+    uint64_t* out_total_triangles,
+    TgU64Buffer* out_per_node_triangles,
+    TgF32Buffer* out_local_clustering
+);
+
+/* 4. Topology queries, operators and vertex names */
+TgStatus tg_graph_neighbors(
+    const TgGraph* graph,
+    size_t node_id,
+    TgU32Buffer* out_indices,
+    TgF32Buffer* out_weights
+);
+
+TgStatus tg_graph_degree_histogram(const TgGraph* graph, TgU64Buffer* out_histogram);
+
+TgStatus tg_graph_transpose(const TgGraph* graph, TgGraph** out_graph);
+
+TgStatus tg_graph_induced_subgraph(
+    const TgGraph* graph,
+    const uint32_t* nodes,
+    size_t nodes_len,
+    TgGraph** out_graph
+);
+
+TgStatus tg_graph_filter_edges(const TgGraph* graph, float min_weight, TgGraph** out_graph);
+
+TgStatus tg_graph_mst(
+    const TgGraph* graph,
+    TgEngine engine,
+    TgU32Buffer* out_src,
+    TgU32Buffer* out_dst,
+    TgF32Buffer* out_weights
+);
+
+/* `out_found == false` means no path exists; the path buffer is then empty and the call succeeds. */
+TgStatus tg_graph_astar(
+    const TgGraph* graph,
+    uint32_t source,
+    uint32_t target,
+    TgEngine engine,
+    bool* out_found,
+    float* out_distance,
+    TgU32Buffer* out_path
+);
+
+TgStatus tg_graph_articulation_points(
+    const TgGraph* graph,
+    TgEngine engine,
+    TgU32Buffer* out_points
+);
+
+TgStatus tg_graph_bridges(
+    const TgGraph* graph,
+    TgEngine engine,
+    TgU32Buffer* out_src,
+    TgU32Buffer* out_dst
+);
+
+/* `k_samples == 0` runs exact Brandes instead of a K-pivot approximation. */
+TgStatus tg_graph_harmonic_centrality(
+    const TgGraph* graph,
+    size_t k_samples,
+    TgEngine engine,
+    TgF32Buffer* out_scores
+);
+
+TgStatus tg_graph_clustering_coefficient(
+    const TgGraph* graph,
+    TgEngine engine,
+    TgF32Buffer* out_coefficients
+);
+
+/* Vertex names passed to `import_*`; `*out_names` is null and `*out_count` is 0 when absent. */
+TgStatus tg_graph_node_names(
+    const TgGraph* graph,
+    char*** out_names,
+    size_t* out_count
+);
+
+void tg_node_names_free(char** names, size_t count);
+
+void tg_graph_free(TgGraph* graph);
+void tg_f32_buffer_free(TgF32Buffer buf);
+void tg_u32_buffer_free(TgU32Buffer buf);
+void tg_u64_buffer_free(TgU64Buffer buf);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* TIDEGRAPH_H */

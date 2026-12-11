@@ -1,4 +1,4 @@
-/* Auto-generated C99 ABI header for TideGraph (`tg-ffi`). Do not edit manually. */
+/* C99 ABI header for TideGraph (crates/ffi), maintained by hand and checked by scripts/check_abi.py. */
 
 #ifndef TIDEGRAPH_H
 #define TIDEGRAPH_H
@@ -6,6 +6,12 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+
+/* Library version. scripts/check_versions.py keeps it equal to the workspace Cargo.toml. */
+#define TG_VERSION_MAJOR 0
+#define TG_VERSION_MINOR 3
+#define TG_VERSION_PATCH 0
+#define TG_VERSION_STRING "0.3.0"
 
 #ifdef __cplusplus
 extern "C" {
@@ -112,6 +118,7 @@ typedef struct TgCsvFeatureOptions {
 const char* tg_last_error_message(void);
 TgStatus tg_set_engine(TgEngine engine);
 void tg_reset_engine(void);
+const char* tg_version_string(void);
 
 /* 1. Import, Scan (Out-of-Core < 1 MB), and Export Existing Graphs */
 TgStatus tg_import_csv(
@@ -491,6 +498,82 @@ TgStatus tg_graph_triangles(
     TgU64Buffer* out_per_node_triangles,
     TgF32Buffer* out_local_clustering
 );
+
+/* 4. Topology queries, operators and vertex names */
+TgStatus tg_graph_neighbors(
+    const TgGraph* graph,
+    size_t node_id,
+    TgU32Buffer* out_indices,
+    TgF32Buffer* out_weights
+);
+
+TgStatus tg_graph_degree_histogram(const TgGraph* graph, TgU64Buffer* out_histogram);
+
+TgStatus tg_graph_transpose(const TgGraph* graph, TgGraph** out_graph);
+
+TgStatus tg_graph_induced_subgraph(
+    const TgGraph* graph,
+    const uint32_t* nodes,
+    size_t nodes_len,
+    TgGraph** out_graph
+);
+
+TgStatus tg_graph_filter_edges(const TgGraph* graph, float min_weight, TgGraph** out_graph);
+
+TgStatus tg_graph_mst(
+    const TgGraph* graph,
+    TgEngine engine,
+    TgU32Buffer* out_src,
+    TgU32Buffer* out_dst,
+    TgF32Buffer* out_weights
+);
+
+/* `out_found == false` means no path exists; the path buffer is then empty and the call succeeds. */
+TgStatus tg_graph_astar(
+    const TgGraph* graph,
+    uint32_t source,
+    uint32_t target,
+    TgEngine engine,
+    bool* out_found,
+    float* out_distance,
+    TgU32Buffer* out_path
+);
+
+TgStatus tg_graph_articulation_points(
+    const TgGraph* graph,
+    TgEngine engine,
+    TgU32Buffer* out_points
+);
+
+TgStatus tg_graph_bridges(
+    const TgGraph* graph,
+    TgEngine engine,
+    TgU32Buffer* out_src,
+    TgU32Buffer* out_dst
+);
+
+/* `k_samples == 0` runs exact Brandes instead of a K-pivot approximation. */
+TgStatus tg_graph_harmonic_centrality(
+    const TgGraph* graph,
+    size_t k_samples,
+    TgEngine engine,
+    TgF32Buffer* out_scores
+);
+
+TgStatus tg_graph_clustering_coefficient(
+    const TgGraph* graph,
+    TgEngine engine,
+    TgF32Buffer* out_coefficients
+);
+
+/* Vertex names passed to `import_*`; `*out_names` is null and `*out_count` is 0 when absent. */
+TgStatus tg_graph_node_names(
+    const TgGraph* graph,
+    char*** out_names,
+    size_t* out_count
+);
+
+void tg_node_names_free(char** names, size_t count);
 
 void tg_graph_free(TgGraph* graph);
 void tg_f32_buffer_free(TgF32Buffer buf);
