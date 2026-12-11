@@ -15,9 +15,11 @@ TideGraph 是以 **Rust** 为原生核心（`Cargo Workspace`）、通过纯 C �
 2. **禁止 FFI 边界栈展开（Panic Across FFI）与非测试 `.unwrap()`**
    - `crates/ffi`（`tg-ffi`）中每一个 `extern "C"` 函数必须用 `std::panic::catch_unwind` 包裹并转换为 `TgStatus` 错误码；跨语言大数组传递强制走 **Arrow C Data Interface (`ArrowArray` / `ArrowSchema`)** 零拷贝移交。
    - 核心 Crate 非测试代码严禁调用 `.unwrap()` / `.expect()` 导致 Go 或 Python 宿主服务崩溃，所有错误统一用 `thiserror` 封装为 `tidegraph::Result<T>`（`std::result::Result<T, tidegraph::Error>`）。
-3. **禁止分布式全网 Shuffle 与无限制发包**
-   - `crates/runtime`（`tg-runtime`）与 `tidegraphd`（`tg-server`）节点间通信严禁全网交叉并发洗牌。
-   - 跨机数据流转只能沿 **Arrow Flight 单向环（Ring Pipeline）** 传递压缩集合分块或实体聚合向量，且发送端必须串入 **`governor` 令牌桶限速器** 严格限制网卡带宽（`max_net_bw_bps`）。
+3. **跨机通信可自由选型，但必须默认有界、显式声明、可观测**
+   - 允许的传输：Arrow Flight / gRPC、QUIC、原生 TCP、同机共享内存（`memmap` 或 Vineyard 这类分布式对象存储）、MPI/UCX 集合通信、对象存储（GraphAr / Parquet on S3）。
+   - 允许的拓扑：单向环、树、scatter-gather、all-reduce、分片广播。也可以把跨机迭代交给外部引擎（GraphScope/GRAPE、cugraph-service 等），核心侧只负责导出/导入。
+   - 每条跨机路径默认带可配置带宽上限（沿用 `max_net_bw_bps` + `governor` 令牌桶）；显式传 `0` 表示不限速，但这必须是调用者主动选择，默认值仍然有界。
+   - 新增跨机路径必须在代码注释与文档里写明流量模型：每轮多少次消息、总字节量级、是否随节点数平方增长。禁止的是“默认无界且不可观测”，不是“无界”本身。
 4. **禁止热路径逐节点堆分配与物化稠密相似度矩阵**
    - 在 $O(N)$ 节点级或 $O(|E|)$ 边级热循环内，严禁每次迭代分配堆内存（如 `Vec::new()`、`Box`、`format!`）；工作缓冲区与 Top-$K$ 小顶堆必须在分块循环外预分配复用。
    - 分块比对必须在算子核内融合完成“求交 $\rightarrow$ 阈值 $\tau$ 过滤 $\rightarrow$ 原地 Top-$K$ 堆更新”，严禁物化未裁剪的 `Tile x Tile` 稠密矩阵。中小规模通用图支持直接通过 `CSV` 边表/特征表与内存边列表加载；百亿级超大规模全量图持久化统一采用 `Apache GraphAr`（分块 Parquet）与 `Arrow IPC mmap`。
