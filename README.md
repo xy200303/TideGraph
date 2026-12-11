@@ -9,7 +9,7 @@
 
   <p>
     <a href="https://tg.xyun.dev"><img src="https://img.shields.io/badge/Website-tg.xyun.dev-0a0a0a?style=flat-square" alt="Website tg.xyun.dev" /></a>
-    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.2.0-18181b?style=flat-square" alt="Release v0.2.0" /></a>
+    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.3.0-18181b?style=flat-square" alt="Release v0.3.0" /></a>
     <a href="include/tidegraph.h"><img src="https://img.shields.io/badge/Core-Rust_%2B_C99_ABI-18181b?style=flat-square" alt="Rust + C99 ABI" /></a>
     <a href="#heterogeneous-gpu--explicit-fail-fast-contract"><img src="https://img.shields.io/badge/GPU-CUDA_PTX_%7C_Vulkan_%7C_DX12_%7C_Metal-27272a?style=flat-square" alt="CUDA PTX | Vulkan | DX12 | Metal" /></a>
     <a href="#multi-language-sdks"><img src="https://img.shields.io/badge/SDK-Rust_%7C_Python_%7C_Go_%7C_C%2B%2B20-0a0a0a?style=flat-square" alt="Rust | Python | Go | C++20 SDK" /></a>
@@ -26,7 +26,8 @@
     <a href="docs/benchmarks/tidegraph_benchmark_report.pdf">Technical Report (PDF)</a> ·
     <a href="https://tg.xyun.dev/sdk/rust/">SDK Docs</a> ·
     <a href="https://tg.xyun.dev/llms.txt">llms.txt</a> ·
-    <a href="https://tg.xyun.dev/SKILL.md">SKILL.md</a>
+    <a href="https://tg.xyun.dev/SKILL.md">SKILL.md</a> ·
+    <a href="CHANGELOG.md">Changelog</a>
   </p>
 
   <p>
@@ -152,6 +153,10 @@ let sim = feats.build_jaccard(&BuildOpts::new(32, 0.30))?;
 
 ### Go SDK (`sdks/go`, Pure-Go `CGO_ENABLED=0` Ring Client & `cgo` Local Binding)
 
+```sh
+go get github.com/xy200303/TideGraph/sdks/go@latest   # tags: sdks/go/vX.Y.Z
+```
+
 ```go
 package main
 
@@ -179,10 +184,15 @@ func main() {
 }
 ```
 
-### C++20 Single-Header RAII SDK (`sdks/cpp/include/tidegraph.hpp`)
+### C++20 SDK (`sdks/cpp`, CMake package)
+
+```cmake
+find_package(tidegraph 0.2 REQUIRED)
+target_link_libraries(my_app PRIVATE tidegraph::tidegraph)
+```
 
 ```cpp
-#include "tidegraph.hpp"
+#include <tidegraph/tidegraph.hpp>
 
 auto g = tidegraph::import_csv("edges.csv", /*has_header=*/true, ',', /*directed=*/false);
 auto pr = g.pagerank(0.85f);
@@ -287,6 +297,7 @@ All throughput and numerical accuracy measurements were collected sequentially o
 ```text
 ├── Cargo.toml                  # Rust Workspace manifest & strict clippy lint gates
 ├── AGENTS.md                   # Architectural red lines & cross-language naming contracts
+├── CHANGELOG.md                # Release notes for the crates and all three SDKs
 ├── include/tidegraph.h         # Pure C99 ABI + Arrow C Data Interface zero-copy header
 ├── docs/benchmarks/            # Publication-grade LaTeX performance report (.tex & compiled .pdf)
 ├── crates/

@@ -2,7 +2,7 @@ import type { APIRoute } from 'astro';
 import { toAbsoluteUrl } from '../lib/urls';
 
 export const GET: APIRoute = async ({ site }) => {
-  const content = `# TideGraph v0.2.0 — Compact LLM & Coding Agent Reference (llms-small.txt)
+  const content = `# TideGraph v0.3.0 — Compact LLM & Coding Agent Reference (llms-small.txt)
 
 > Repository: https://github.com/xy200303/TideGraph
 > Docs Index: ${toAbsoluteUrl(site, '/llms.txt')}
@@ -101,10 +101,10 @@ defer ring.Close()
 err = ring.PingPeers(ctx, 2000)
 \`\`\`
 
-### 3.4 C++20 Header-Only RAII SDK (\`sdks/cpp/include/tidegraph.hpp\`)
+### 3.4 C++20 SDK (CMake package \`sdks/cpp\`, target \`tidegraph::tidegraph\`, header \`tidegraph/tidegraph.hpp\`)
 
 \`\`\`cpp
-#include "tidegraph.hpp"
+#include <tidegraph/tidegraph.hpp>
 
 auto graph = tidegraph::import_csv("edges.csv", true, ',', false);
 auto [labels, modularity] = graph.leiden(1.0f);

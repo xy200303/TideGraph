@@ -32,7 +32,7 @@ const urls = {
   sdkC: doc('sdk/c-abi'),
   pdf: withBase('/benchmarks/tidegraph_benchmark_report.pdf'),
   llmsTxt: withBase('/llms.txt'),
-  release: 'https://github.com/xy200303/TideGraph/releases/tag/v0.2.0',
+  release: 'https://github.com/xy200303/TideGraph/releases/tag/v0.3.0',
   repo: 'https://github.com/xy200303/TideGraph',
 };
 
@@ -120,7 +120,7 @@ if err != nil {
 defer g.Close()
 
 pr, err := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineAuto)`,
-      cpp: `#include "tidegraph.hpp"
+      cpp: `#include <tidegraph/tidegraph.hpp>
 
 tidegraph::CsvEdgeOpts opts{};
 opts.src_col = "from_id";
@@ -179,7 +179,7 @@ if err != nil {
 defer huge.Close()
 
 local, err := huge.Subgraph(ctx, []uint32{42, 1024}, 2)`,
-      cpp: `#include "tidegraph.hpp"
+      cpp: `#include <tidegraph/tidegraph.hpp>
 
 tidegraph::CsvEdgeOpts opts{};
 opts.src_col = "src";
@@ -236,7 +236,7 @@ g, err := feats.BuildJaccard(ctx, tidegraph.BuildOptions{
     TopK:      32,
     Threshold: 0.35,
 })`,
-      cpp: `#include "tidegraph.hpp"
+      cpp: `#include <tidegraph/tidegraph.hpp>
 
 tidegraph::CsvFeatureOpts opts{};
 opts.node_col = "doc_id";
@@ -367,9 +367,9 @@ const backends = [
 const installs = [
   { name: 'Python', cmd: 'pip install tidegraph', note: t('Python 3.10+，预编译包', 'Python 3.10+, prebuilt wheels'), href: urls.sdkPython },
   { name: 'Rust', cmd: 'cargo add tidegraph', note: t('Rust 1.85+，GPU 需加 --features gpu', 'Rust 1.85+, add --features gpu for GPU'), href: urls.sdkRust },
-  { name: 'Go', cmd: 'go get github.com/xy200303/TideGraph/sdks/go', note: t('cgo 进程内调用，或纯 Go 远程客户端', 'In-process cgo, or a pure-Go remote client'), href: urls.sdkGo },
-  { name: 'C++20', cmd: '#include "tidegraph.hpp"', note: t('单头文件，链接 libtidegraph_ffi', 'Single header, links libtidegraph_ffi'), href: urls.sdkCpp },
-  { name: 'C', cmd: '#include "tidegraph.h"', note: t('C99 ABI，其他语言绑定的基础', 'C99 ABI that every binding is built on'), href: urls.sdkC },
+  { name: 'Go', cmd: 'go get github.com/xy200303/TideGraph/sdks/go@latest', note: t('cgo 进程内调用，或纯 Go 远程客户端', 'In-process cgo, or a pure-Go remote client'), href: urls.sdkGo },
+  { name: 'C++20', cmd: 'find_package(tidegraph 0.2 REQUIRED)', note: t('CMake 包，链接 tidegraph::tidegraph', 'CMake package, link tidegraph::tidegraph'), href: urls.sdkCpp },
+  { name: 'C', cmd: 'pkg-config --cflags --libs tidegraph', note: t('C99 ABI，其他语言绑定的基础', 'C99 ABI that every binding is built on'), href: urls.sdkC },
 ];
 ---
 
@@ -688,7 +688,7 @@ const installs = [
             <img src={withBase('/logo.svg')} width="22" height="22" alt="" />
             <span>TideGraph</span>
           </a>
-          <p>{t('v0.2.0，Apache-2.0 或 MIT 双许可', 'v0.2.0, dual licensed under Apache-2.0 or MIT')}</p>
+          <p>{t('v0.3.0，Apache-2.0 或 MIT 双许可', 'v0.3.0, dual licensed under Apache-2.0 or MIT')}</p>
         </div>
         <nav class="foot-cols" aria-label={t('页脚', 'Footer')}>
           <div>

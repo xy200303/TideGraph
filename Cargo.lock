@@ -2319,7 +2319,7 @@ dependencies = [
 
 [[package]]
 name = "tg-analytics"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -2336,7 +2336,7 @@ dependencies = [
 
 [[package]]
 name = "tg-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ahash",
  "arrow-array",
@@ -2357,7 +2357,7 @@ dependencies = [
 
 [[package]]
 name = "tg-ffi"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "arrow",
  "arrow-array",
@@ -2369,7 +2369,7 @@ dependencies = [
 
 [[package]]
 name = "tg-kernels"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytemuck",
  "cudarc",
@@ -2383,7 +2383,7 @@ dependencies = [
 
 [[package]]
 name = "tg-runtime"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "arrow-array",
  "arrow-flight",
@@ -2404,7 +2404,7 @@ dependencies = [
 
 [[package]]
 name = "tg-server"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "tg-core",
  "tg-runtime",
@@ -2465,7 +2465,7 @@ dependencies = [
 
 [[package]]
 name = "tidegraph"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bytemuck",
  "petgraph",

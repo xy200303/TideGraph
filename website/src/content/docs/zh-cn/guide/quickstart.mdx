@@ -133,11 +133,11 @@ func main() {
 ```
   </TabItem>
   <TabItem label="C++20">
-编译 `libtidegraph_ffi`（`cargo build --release -p tg-ffi`），在 C++20 工程中引入单头文件 `sdks/cpp/include/tidegraph.hpp`：
+用 CMake 构建（`cmake -S sdks/cpp -B build/cpp && cmake --build build/cpp`，会自动调用 cargo），再链接 `tidegraph::tidegraph`。安装方式见 [C++20](/zh-cn/sdk/cpp/)：
 
 ```cpp
 #include <iostream>
-#include "tidegraph.hpp"
+#include <tidegraph/tidegraph.hpp>
 
 int main() {
     auto graph = tidegraph::import_csv("edges.csv", true, ',', false);

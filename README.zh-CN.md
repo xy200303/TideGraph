@@ -9,7 +9,7 @@
 
   <p>
     <a href="https://tg.xyun.dev/zh-cn/"><img src="https://img.shields.io/badge/Website-tg.xyun.dev-0a0a0a?style=flat-square" alt="Website tg.xyun.dev" /></a>
-    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.2.0-18181b?style=flat-square" alt="Release v0.2.0" /></a>
+    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.3.0-18181b?style=flat-square" alt="Release v0.3.0" /></a>
     <a href="include/tidegraph.h"><img src="https://img.shields.io/badge/Core-Rust_%2B_C99_ABI-18181b?style=flat-square" alt="Rust + C99 ABI" /></a>
     <a href="#异构-gpu-双轨加速与显式零静默降级契约"><img src="https://img.shields.io/badge/GPU-CUDA_PTX_%7C_Vulkan_%7C_DX12_%7C_Metal-27272a?style=flat-square" alt="CUDA PTX | Vulkan | DX12 | Metal" /></a>
     <a href="#多语言-sdk-示例"><img src="https://img.shields.io/badge/SDK-Rust_%7C_Python_%7C_Go_%7C_C%2B%2B20-0a0a0a?style=flat-square" alt="Rust | Python | Go | C++20 SDK" /></a>
@@ -26,7 +26,8 @@
     <a href="docs/benchmarks/tidegraph_benchmark_report.pdf">性能与精度技术报告 (PDF)</a> ·
     <a href="https://tg.xyun.dev/zh-cn/sdk/rust/">多语言 SDK</a> ·
     <a href="https://tg.xyun.dev/llms.txt">llms.txt</a> ·
-    <a href="https://tg.xyun.dev/SKILL.md">SKILL.md</a>
+    <a href="https://tg.xyun.dev/SKILL.md">SKILL.md</a> ·
+    <a href="CHANGELOG.md">更新日志</a>
   </p>
 
   <p>
@@ -149,6 +150,10 @@ let sim = feats.build_jaccard(&BuildOpts::new(32, 0.30))?;
 
 ### Go SDK（`sdks/go`：`CGO_ENABLED=0` 纯 Go 远程直连 + `cgo` 本地嵌入）
 
+```sh
+go get github.com/xy200303/TideGraph/sdks/go@latest   # 版本标签格式：sdks/go/vX.Y.Z
+```
+
 ```go
 package main
 
@@ -176,10 +181,15 @@ func main() {
 }
 ```
 
-### C++20 单头文件 RAII SDK（`sdks/cpp/include/tidegraph.hpp`）
+### C++20 SDK（`sdks/cpp`，CMake 包）
+
+```cmake
+find_package(tidegraph 0.2 REQUIRED)
+target_link_libraries(my_app PRIVATE tidegraph::tidegraph)
+```
 
 ```cpp
-#include "tidegraph.hpp"
+#include <tidegraph/tidegraph.hpp>
 
 auto g = tidegraph::import_csv("edges.csv", /*has_header=*/true, ',', /*directed=*/false);
 auto pr = g.pagerank(0.85f);
@@ -284,6 +294,7 @@ std::span<const uint32_t> indices = g.as_indices();
 ```text
 ├── Cargo.toml                  # Rust Workspace 根配置与 Clippy 安全门禁
 ├── AGENTS.md                   # 架构五条红线与跨语言命名契约
+├── CHANGELOG.md                # Rust crates 与三种 SDK 的版本更新日志
 ├── include/tidegraph.h         # 纯 C99 ABI 与 Arrow C Data Interface 零拷贝头文件
 ├── docs/benchmarks/            # LaTeX 跨库性能基准评测报告 (.tex 源码与编译后 .pdf)
 ├── crates/

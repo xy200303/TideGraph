@@ -21,31 +21,88 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Format check
         run: cargo fmt --all -- --check
+      - name: Version and C ABI contracts
+        run: |
+          python3 scripts/check_versions.py
+          python3 scripts/check_abi.py
+      - name: C header copy in the Go module matches include/tidegraph.h
+        run: diff -u include/tidegraph.h sdks/go/include/tidegraph.h
       - name: Strict Clippy (CPU & GPU features)
         run: |
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo clippy --workspace --all-targets --features tidegraph/gpu -- -D warnings
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo clippy --workspace --all-targets --locked --features tidegraph/gpu -- -D warnings
       - name: Run parity & C-ABI smoke tests (CPU & GPU features)
         run: |
-          cargo test --workspace
-          cargo test -p tidegraph --features gpu --test powerlaw_parity
+          cargo test --workspace --locked
+          cargo test -p tidegraph --features gpu --test powerlaw_parity --locked
 
   go-sdk:
-    name: Go SDK Race Suite
+    name: Go SDK (remote client and cgo)
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: sdks/go
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: "1.22"
-      - name: Test Go SDK with race detector
-        run: go test -v -race ./...
+          cache: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Remote client mode (no native library)
+        working-directory: sdks/go
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test -v -race ./...
+      - name: Build libtidegraph_ffi
+        run: cargo build -p tg-ffi --release --locked
+      - name: In-process mode (-tags tidegraph_cgo)
+        working-directory: sdks/go
+        env:
+          CGO_LDFLAGS: -L${{ github.workspace }}/target/release
+          LD_LIBRARY_PATH: ${{ github.workspace }}/target/release
+        run: |
+          go vet -tags tidegraph_cgo ./...
+          go test -v -race -tags tidegraph_cgo ./...
+
+  cpp-sdk:
+    name: C++ SDK (CMake, ctest, install)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Configure
+        run: cmake -S sdks/cpp -B build/cpp -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build/cpp --parallel
+      - name: Test
+        run: ctest --test-dir build/cpp --output-on-failure
+      - name: Install and use from a separate project
+        run: |
+          cmake --install build/cpp --prefix "$RUNNER_TEMP/tidegraph"
+          mkdir -p "$RUNNER_TEMP/consumer"
+          cat > "$RUNNER_TEMP/consumer/CMakeLists.txt" <<'EOF'
+          cmake_minimum_required(VERSION 3.22)
+          project(consumer CXX)
+          find_package(tidegraph 0.3 REQUIRED)
+          add_executable(consumer main.cpp)
+          target_link_libraries(consumer PRIVATE tidegraph::tidegraph)
+          EOF
+          cat > "$RUNNER_TEMP/consumer/main.cpp" <<'EOF'
+          #include <tidegraph/tidegraph.hpp>
+          #include <vector>
+          int main() {
+              std::vector<uint32_t> s{0, 1, 2}, d{1, 2, 0};
+              return tidegraph::import_edges(s, d).num_nodes() == 3 ? 0 : 1;
+          }
+          EOF
+          cmake -S "$RUNNER_TEMP/consumer" -B "$RUNNER_TEMP/consumer/out" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/tidegraph"
+          cmake --build "$RUNNER_TEMP/consumer/out"
+          LD_LIBRARY_PATH="$RUNNER_TEMP/tidegraph/lib" "$RUNNER_TEMP/consumer/out/consumer"
+          PKG_CONFIG_PATH="$RUNNER_TEMP/tidegraph/lib/pkgconfig" pkg-config --cflags --libs tidegraph
 
   python-sdk:
-    name: Python SDK Lint & Strict Type Check
+    name: Python SDK (lint, types, wheel, tests)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -55,9 +112,23 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install ruff & pyright
-        run: python -m pip install "ruff>=0.8" "pyright>=1.1.390" "pytest>=8.0"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sdks/python
+      - name: Install tooling
+        run: python -m pip install "ruff>=0.8" "pyright>=1.1.390" "pytest>=8.0" "maturin>=1.9,<2.0"
       - name: Ruff lint check
         run: ruff check .
       - name: Pyright strict type check
         run: pyright
+      - name: Cargo.lock matches Cargo.toml
+        run: cargo metadata --locked --format-version 1 > /dev/null
+      # Debug profile on purpose: the tests run on the CPU track and a release build with LTO
+      # would add minutes to every pull request.
+      - name: Build the extension wheel
+        run: maturin build --locked --out dist
+      - name: Install the wheel and run the tests against it
+        run: |
+          python -m pip install --no-index -f dist --force-reinstall tidegraph
+          pytest

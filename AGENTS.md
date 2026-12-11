@@ -31,7 +31,7 @@ TideGraph 是以 **Rust** 为原生核心（`Cargo Workspace`）、通过纯 C �
 ```text
 TideGraph/
 ├── Cargo.toml                  # Rust Workspace 根配置
-├── include/tidegraph.h         # cbindgen 自动生成的纯 C99 ABI 头文件（勿手改）
+├── include/tidegraph.h         # 纯 C99 ABI 头文件（与 `crates/ffi` 导出逐符号对齐，由 `scripts/check_abi.py` 校验）
 ├── crates/
 │   ├── tidegraph/              # [pkg: tidegraph] 唯一对外 Rust 顶层门面 (`use tidegraph as tg;`)
 │   ├── core/                   # [pkg: tg-core] 基础类型、Arrow CSR (`petgraph::visit` 零拷贝适配)、IDF 编码、CSV/GraphAr/mmap 读写
@@ -43,7 +43,7 @@ TideGraph/
 ├── sdks/
 │   ├── go/                     # cgo 本地嵌入绑定 + 纯 Go (CGO_ENABLED=0) Flight 远程集群客户端
 │   ├── python/                 # PyO3 + maturin 绑定 (`import tidegraph as tg`)
-│   └── cpp/                    # C++20 单头文件 RAII 包装 (`tidegraph.hpp`)
+│   └── cpp/                    # C++20 头文件库 + CMake 包 (`tidegraph/tidegraph.hpp`，目标 `tidegraph::tidegraph`)
 ├── tests/                      # parity/ (跨后端一致性测试) & ffi_smoke/ (多语言边界测试)
 └── benchmarks/                 # 构图吞吐、内存水位与网卡限速压测
 ```
@@ -97,7 +97,9 @@ pub extern "C" fn tg_start_ring_stream(
 ## 4. 质量门禁与注释要求
 
 - **提交前检查**：
-  - Rust：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`，并确保 `cbindgen` 生成的 `include/tidegraph.h` 已同步。
+  - Rust：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`，并确保 `include/tidegraph.h` 与 `crates/ffi` 的导出同步（`python scripts/check_abi.py`；cbindgen 无法单独复现该头文件，原因见 `cbindgen.toml` 注释）。
+  - 契约：`python scripts/check_versions.py`（各 SDK 与 workspace 版本一致）与 `python scripts/check_abi.py`（头文件、`tg-ffi` 导出、Go 模块内的头文件副本三者一致）。
+  - 依赖锁定：根 `Cargo.lock` 与 `sdks/python/Cargo.lock` 均需提交，CI 与发布构建一律带 `--locked`；改动依赖后先更新 lock 再提交，否则构建会直接失败。发布版本号变更后同样要刷新 `sdks/python/Cargo.lock`（其中的 path 依赖版本会跟着变）。
   - Go SDK：`go test -race ./...`；Python SDK：`ruff check`、`pyright`、`pytest`。
 - **跨后端一致性测试（Parity Test）**：每次新增或修改 `crates/kernels`（`tg-kernels`）与 `crates/analytics`（`tg-analytics`）算子，必须在 `tests/parity/` 下用含超级大户节点的幂律合成数据，断言 CPU 轨与 GPU 轨、单机内存与核外双缓冲/多机环形流输出结果一致。
 - **文档与注释文风（说人话）**：只写清楚**设计原因、输入输出与内存所有权约束、边界条件、定量收益（附测试环境条件）**。严禁出现过程稿留痕（如“此前”“已修正”“本次修改”）及空洞套话（如“赋能”“闭环”“抓手”“生态位”“值得注意的是”）。

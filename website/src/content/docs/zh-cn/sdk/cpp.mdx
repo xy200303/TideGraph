@@ -1,61 +1,115 @@
 ---
 title: C++20
-description: "单头文件 RAII 包装，提供仅可移动句柄与 CSR 数组的 std::span 视图。"
+description: "CMake 包装的 C++20 头文件库：仅可移动句柄、类型化异常与 CSR 数组的 std::span 视图。"
 ---
 
-TideGraph 在 `sdks/cpp/include/tidegraph.hpp` 提供不依赖其他库的 C++20 单头文件 SDK，基于 `include/tidegraph.h` 封装确定性 RAII 析构、仅可移动句柄（`Graph`、`FeatureSet`、`VectorSet`）、类型化异常（`tidegraph::Error`）与 $O(1)$ 零拷贝 `std::span` CSR 内存视图。
+C++ SDK 位于 `sdks/cpp`，是一个标准的 CMake 包。头文件 `tidegraph/tidegraph.hpp` 包装 C ABI（`tidegraph.h`）：`Graph`、`FeatureSet`、`VectorSet` 只能移动不能拷贝，析构时释放原生内存；错误状态码转换成 `tidegraph::Error`；CSR 数组以 `std::span` 直接借用，不复制。
 
-## 编译与链接
+## 目录结构
 
-```bash
-cargo build --release -p tg-ffi
+```text
+sdks/cpp/
+├── CMakeLists.txt                  # 目标 tidegraph::tidegraph 与 tidegraph::ffi，安装规则
+├── cmake/
+│   ├── tidegraphConfig.cmake.in    # 供 find_package(tidegraph) 使用
+│   └── tidegraph.pc.in             # 供 C 与 Go 使用的 pkg-config 文件
+├── include/tidegraph/tidegraph.hpp
+├── tests/                          # C++ 与 C99 冒烟测试，用 ctest 运行
+└── examples/quickstart.cpp
 ```
 
-使用 `-std=c++20`（或 MSVC `/std:c++20`）编译 C++ 目标，将 `include/` 与 `sdks/cpp/include/` 加入头文件搜索路径并链接 `tidegraph_ffi`。
+## 在仓库内构建与测试
 
-## 完整零 `Context` C++20 示例
+需要 CMake 3.22+、支持 C++20 的编译器和 Rust 工具链。CMake 会自动调用 `cargo build -p tg-ffi --release`。
+
+```bash
+cmake -S sdks/cpp -B build/cpp -DCMAKE_BUILD_TYPE=Release   # 仅单配置生成器需要
+cmake --build build/cpp --config Release
+ctest --test-dir build/cpp -C Release --output-on-failure
+```
+
+`CMAKE_BUILD_TYPE` 只对 Makefile 和 Ninja 这类单配置生成器生效；Visual Studio 与 Xcode 是多配置生成器，构建配置由 `--build` 与 `ctest -C` 指定。包版本取自 workspace 的 `Cargo.toml`。
+
+| 选项 | 默认值 | 作用 |
+| --- | --- | --- |
+| `TIDEGRAPH_BUILD_FFI` | 仓库内为 `ON` | 用 cargo 构建 `libtidegraph_ffi`。设为 `OFF` 时用 `find_library` 查找预编译库。 |
+| `TIDEGRAPH_FFI_GPU` | `OFF` | 构建带 CUDA 与 wgpu 计算核的库。 |
+| `TIDEGRAPH_CARGO_TARGET` | 空 | Rust 目标三元组，使用 MinGW 时设为 `x86_64-pc-windows-gnu`。 |
+
+Windows 上 Rust 默认生成 MSVC 二进制，请用 MSVC 编译器（`-G "Visual Studio 17 2022"` 或更新版本），或配合 MinGW 设置 `TIDEGRAPH_CARGO_TARGET=x86_64-pc-windows-gnu`。
+
+## 在其他 CMake 项目中使用
+
+先安装：
+
+```bash
+cmake --install build/cpp --config Release --prefix /opt/tidegraph
+```
+
+安装内容包括 `tidegraph.h`、`tidegraph/tidegraph.hpp`、动态库、`lib/cmake/tidegraph/`、`lib/pkgconfig/tidegraph.pc`，以及 `share/doc/tidegraph` 下的双许可证文本。然后：
+
+```cmake
+find_package(tidegraph 0.3 REQUIRED)   # 把 /opt/tidegraph 加入 CMAKE_PREFIX_PATH
+target_link_libraries(my_app PRIVATE tidegraph::tidegraph)
+```
+
+也可以作为子项目直接拉取构建：
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(tidegraph
+  GIT_REPOSITORY https://github.com/xy200303/TideGraph.git
+  GIT_TAG v0.3.0
+  SOURCE_SUBDIR sdks/cpp)
+FetchContent_MakeAvailable(tidegraph)
+target_link_libraries(my_app PRIVATE tidegraph::tidegraph)
+```
+
+C 程序链接 `tidegraph::ffi`，或使用 pkg-config：`cc app.c $(pkg-config --cflags --libs tidegraph)`。
+
+## 示例
 
 ```cpp
+#include <tidegraph/tidegraph.hpp>
+
 #include <cstdint>
 #include <iostream>
 #include <span>
-#include "tidegraph.hpp"
 
 int main() {
     try {
-        // 1. 直接全量导入现有图（或调用 tidegraph::scan_graphar 以 <1 MB 内存核外挂载）
-        tidegraph::Graph g = tidegraph::import_csv("edges.csv", true, ',', false);
+        tidegraph::CsvEdgeOpts opts{};
+        opts.src_col = "from_id";
+        opts.dst_col = "to_id";
+
+        tidegraph::Graph g = tidegraph::import_csv("edges.csv", opts);
         auto [communities, modularity] = g.leiden(1.0f);
         std::vector<float> pr = g.pagerank(0.85f, 50, 1e-6f);
-        std::vector<uint32_t> wcc = g.wcc();
 
-        // 2. O(1) 零拷贝获取底层 Rust 连续 CSR 内存视图
-        std::span<const int64_t> indptr = g.as_indptr();   // 长度: num_nodes + 1
-        std::span<const uint32_t> indices = g.as_indices(); // 长度: num_edges
-        std::span<const float> weights = g.as_weights();    // 长度: num_edges
+        // 直接借用 CSR 数组，不复制
+        std::span<const int64_t> indptr = g.as_indptr();    // 长度 num_nodes + 1
+        std::span<const uint32_t> indices = g.as_indices(); // 长度 num_edges
 
-        std::cout << "Nodes: " << g.num_nodes()
-                  << ", Edges: " << g.num_edges()
-                  << ", Q: " << modularity << "\n";
+        std::cout << g.num_nodes() << " nodes, Q = " << modularity << "\n";
 
-        // 3. 从原始特征集或稠密向量计算生成 Top-K 关联图
-        tidegraph::FeatureSet features = tidegraph::load_features_csv("features.csv", true, ',', '|', true);
-        tidegraph::Graph sim = features.build_jaccard(
-            /*top_k=*/50,
-            /*threshold_tau=*/0.30f,
-            "./sim_network.graphar",
-            TG_ENGINE_AUTO
-        );
-        sim.export_csv("./top_edges.csv", 1000);
+        // 从特征集计算 Jaccard 相似图
+        tidegraph::CsvFeatureOpts fopts{};
+        fopts.node_col = "doc_id";
+        fopts.features_col = "entities";
+        auto features = tidegraph::scan_features_csv("features.csv", fopts);
+        auto sim = features.build_jaccard(/*top_k=*/32, /*threshold_tau=*/0.30f);
     } catch (const tidegraph::Error& err) {
-        std::cerr << "TideGraph error (status " << err.status() << "): " << err.what() << "\n";
+        std::cerr << "TideGraph error " << err.status() << ": " << err.what() << "\n";
         return 1;
     }
     return 0;
 }
 ```
 
-## 内存所有权与生命周期约束
+`examples/quickstart.cpp` 是一个完整程序，构建后运行 `tidegraph_quickstart edges.csv`。
 
-- `Graph`、`FeatureSet` 与 `VectorSet` 均显式禁用拷贝构造（`= delete`）并实现 `noexcept` 移动语义，杜绝重复释放。
-- `as_indptr()`、`as_indices()` 与 `as_weights()` 返回的 `std::span` 直接借用 `Graph` 持有的底层连续缓冲区，生命周期不得超过所属 `Graph` 实例。
+## 所有权与错误
+
+- `Graph`、`FeatureSet`、`VectorSet` 禁用拷贝，移动构造为 `noexcept`，不会重复释放。
+- `as_indptr()`、`as_indices()`、`as_weights()` 返回的 `std::span` 借用 `Graph` 内部缓冲区，使用期间 `Graph` 必须存活。
+- 显式指定 `TG_ENGINE_GPU` 时，如果库未启用 GPU 或该算子没有 GPU 实现，会抛出 `tidegraph::Error`，状态为 `TG_STATUS_BACKEND_UNAVAILABLE` 或 `TG_STATUS_BACKEND_UNSUPPORTED`，不会改用 CPU。

@@ -3,16 +3,22 @@ title: Go
 description: Go 绑定：进程内 cgo 调用，或用纯 Go 客户端连接远程集群。
 ---
 
-Go SDK（`sdks/go`，模块路径 `github.com/xy200303/TideGraph/sdks/go`）同时支持两种部署形态：微服务可在 `CGO_ENABLED=0` 下纯静态编译 `DialRing` 连接远端 `tidegraphd` 环形集群；单机服务可通过 `-tags tidegraph_cgo` 进程内直连 `libtidegraph_ffi`。
+Go SDK 位于 `sdks/go`，模块路径为 `github.com/xy200303/TideGraph/sdks/go`，包名 `tidegraph`。
 
-## 双编译模式对照
+```bash
+go get github.com/xy200303/TideGraph/sdks/go@latest
+```
 
-| 模式 | 编译命令 | 核心导出入口 |
+模块位于仓库子目录，所以版本标签带前缀：`sdks/go/v0.2.0` 对应 TideGraph 0.2.0。
+
+## 两种构建模式
+
+| 模式 | 构建方式 | 可用功能 |
 | --- | --- | --- |
-| **纯 Go 远程环形客户端** | `CGO_ENABLED=0 go build ./...` | `DialRing`、`(*RingCluster).PingPeers`、`(*RingCluster).ConfigSnapshot`、`(*RingCluster).Close` |
-| **本地进程内嵌入（`cgo`）** | `CGO_ENABLED=1 go build -tags tidegraph_cgo ./...` | `SetEngine`、`ResetEngine`、`ImportCSV`、`ImportGraphAr`、`ScanGraphAr`、`EncodeFeaturesCSR`、`LoadVectors`、`(*FeatureSet).BuildJaccard`、`(*FeatureSet).BuildMinHash`、`(*VectorSet).BuildCosineKNN`、`(*Graph).PageRank`、`(*Graph).WCC`、`(*Graph).Leiden`、`(*Graph).Subgraph` |
+| 远程客户端 | 默认，可用 `CGO_ENABLED=0` | `DialRing`、`(*RingCluster).PingPeers`、`ConfigSnapshot`、`Close`。本地图函数返回 `ErrCgoNotEnabledBuild`。 |
+| 进程内调用 | `-tags tidegraph_cgo` | 全部功能：`ImportCSV`、`ImportCSVWithOptions`、`ScanCSV`、`ImportGraphAr`、`ScanGraphAr`、`EncodeFeaturesCSR`、`LoadVectors`、`BuildJaccard`、`BuildMinHash`、`BuildCosineKNN`、`PageRank`、`WCC`、`Leiden`、`Subgraph`、`SetEngine`。 |
 
-## 纯 Go 远程集群示例（`CGO_ENABLED=0`）
+## 远程客户端示例
 
 ```go
 package main
@@ -29,7 +35,7 @@ func main() {
 	ring, err := tidegraph.DialRing(tidegraph.RingConfig{
 		Peers:       []string{"flight://127.0.0.1:9000", "flight://127.0.0.1:9001"},
 		LocalRank:   0,
-		MaxNetBwBps: 150 * 1024 * 1024, // 严格锁定 150 MiB/s 网卡发送上限
+		MaxNetBwBps: 150 * 1024 * 1024, // 每个节点最多 150 MiB/s
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -38,27 +44,47 @@ func main() {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-
 	if err := ring.PingPeers(ctx, 2000); err != nil {
 		log.Fatal(err)
 	}
 }
 ```
 
-## 本地进程内嵌入模式（`-tags tidegraph_cgo`）
+## 进程内调用（`-tags tidegraph_cgo`）
 
-1. 先构建原生动态/静态库：`cargo build --release -p tg-ffi`
-2. 开启 `cgo` 编译 Go 工程：`CGO_ENABLED=1 go build -tags tidegraph_cgo ./...`
-3. 直接调用零 `Context` 函数，所有长耗时方法首参数均支持 `context.Context` 超时取消，资源句柄统一实现幂等 `Close() error`：
+C 头文件已随模块提供（`include/tidegraph.h`），链接器和运行时仍需要找到 `libtidegraph_ffi`。在仓库内：
+
+```bash
+cargo build -p tg-ffi --release
+export CGO_LDFLAGS="-L$PWD/target/release"
+export LD_LIBRARY_PATH="$PWD/target/release"   # macOS 用 DYLD_LIBRARY_PATH，Windows 加入 PATH
+go build -tags tidegraph_cgo ./...
+```
+
+也可以先用 C++ SDK 的 CMake 安装步骤（见 [C++20](/zh-cn/sdk/cpp/)）把库安装到系统库目录，之后不再需要设置环境变量。Windows 上 cgo 使用 MinGW gcc，库需按 `x86_64-pc-windows-gnu` 目标构建。
 
 ```go
 ctx := context.Background()
-g, err := tidegraph.ImportCSV(ctx, "edges.csv", true, ',', false)
+g, err := tidegraph.ImportCSVWithOptions(ctx, "edges.csv", tidegraph.CSVEdgeOptions{
+	HasHeader: true,
+	SrcCol:    "from_id",
+	DstCol:    "to_id",
+	WeightCol: "score",
+})
 if err != nil {
-    log.Fatal(err)
+	log.Fatal(err)
 }
 defer g.Close()
 
 scores, err := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineAuto)
 labels, modularity, err := g.Leiden(ctx, 1.0, tidegraph.EngineCPU)
+```
+
+每个方法第一个参数是 `context.Context`，开始原生计算前会检查是否已取消。`Graph`、`FeatureSet`、`VectorSet` 持有原生内存，用完调用 `Close()`；重复调用 `Close()` 没有副作用，关闭后再调用方法会返回 `ErrClosedHandle`。显式传入 `EngineGPU` 而库未启用 GPU 时返回错误，不会改用 CPU。
+
+## 测试
+
+```bash
+go test -race ./...                       # 远程客户端，不需要原生库
+go test -race -tags tidegraph_cgo ./...   # 进程内调用，需要按上文配置原生库
 ```

@@ -133,11 +133,11 @@ func main() {
 ```
   </TabItem>
   <TabItem label="C++20">
-Build `libtidegraph_ffi` (`cargo build --release -p tg-ffi`) and include `sdks/cpp/include/tidegraph.hpp`:
+Build with CMake (`cmake -S sdks/cpp -B build/cpp && cmake --build build/cpp`, which also runs cargo), then link `tidegraph::tidegraph`. See [C++20](/sdk/cpp/) for installing the package:
 
 ```cpp
 #include <iostream>
-#include "tidegraph.hpp"
+#include <tidegraph/tidegraph.hpp>
 
 int main() {
     auto graph = tidegraph::import_csv("edges.csv", true, ',', false);

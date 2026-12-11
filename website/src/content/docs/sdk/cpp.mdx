@@ -1,61 +1,115 @@
 ---
 title: C++20
-description: "Single-header RAII wrapper with move-only handles and std::span views over CSR arrays."
+description: "Header-only C++20 library packaged with CMake: move-only handles, typed errors and std::span views over CSR arrays."
 ---
 
-TideGraph ships a single-header C++20 SDK at `sdks/cpp/include/tidegraph.hpp`. It wraps `include/tidegraph.h` with deterministic RAII destructors, move-only handles (`Graph`, `FeatureSet`, `VectorSet`), typed exceptions (`tidegraph::Error`), and $O(1)$ zero-copy `std::span` views over contiguous CSR memory.
+The C++ SDK in `sdks/cpp` is a standard CMake package. The header `tidegraph/tidegraph.hpp` wraps the C ABI (`tidegraph.h`): `Graph`, `FeatureSet` and `VectorSet` are move-only and free native memory in their destructors, status codes become `tidegraph::Error`, and CSR arrays are borrowed as `std::span` without copying.
 
-## Building & Linking
+## Layout
 
-```bash
-cargo build --release -p tg-ffi
+```text
+sdks/cpp/
+├── CMakeLists.txt                  # targets tidegraph::tidegraph and tidegraph::ffi, install rules
+├── cmake/
+│   ├── tidegraphConfig.cmake.in    # find_package(tidegraph) support
+│   └── tidegraph.pc.in             # pkg-config file for C and Go users
+├── include/tidegraph/tidegraph.hpp
+├── tests/                          # C++ and C99 smoke tests, run with ctest
+└── examples/quickstart.cpp
 ```
 
-Compile your C++20 target (`-std=c++20` or `/std:c++20`) adding `include/` and `sdks/cpp/include/` to your include paths and linking `tidegraph_ffi`.
+## Build and test from a checkout
 
-## Complete Zero-Context C++20 Usage
+Requires CMake 3.22+, a C++20 compiler and a Rust toolchain. CMake runs `cargo build -p tg-ffi --release` for you.
+
+```bash
+cmake -S sdks/cpp -B build/cpp -DCMAKE_BUILD_TYPE=Release   # single-config generators only
+cmake --build build/cpp --config Release
+ctest --test-dir build/cpp -C Release --output-on-failure
+```
+
+`CMAKE_BUILD_TYPE` is read by the Makefile and Ninja generators. Visual Studio and Xcode are multi-config, so they take the configuration from `--build` and `ctest -C` instead. The package version comes from the workspace `Cargo.toml`.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `TIDEGRAPH_BUILD_FFI` | `ON` inside the repository | Build `libtidegraph_ffi` with cargo. `OFF` looks for a prebuilt library with `find_library`. |
+| `TIDEGRAPH_FFI_GPU` | `OFF` | Build the library with CUDA and wgpu kernels. |
+| `TIDEGRAPH_CARGO_TARGET` | empty | Rust target triple, for example `x86_64-pc-windows-gnu` when using MinGW. |
+
+On Windows the default Rust toolchain produces MSVC binaries, so use MSVC (`-G "Visual Studio 17 2022"` or newer), or set `TIDEGRAPH_CARGO_TARGET=x86_64-pc-windows-gnu` with MinGW.
+
+## Use from another CMake project
+
+Install once:
+
+```bash
+cmake --install build/cpp --config Release --prefix /opt/tidegraph
+```
+
+This installs `tidegraph.h`, `tidegraph/tidegraph.hpp`, the shared library, `lib/cmake/tidegraph/`, `lib/pkgconfig/tidegraph.pc`, and the dual-license texts under `share/doc/tidegraph`. Then:
+
+```cmake
+find_package(tidegraph 0.3 REQUIRED)   # add /opt/tidegraph to CMAKE_PREFIX_PATH
+target_link_libraries(my_app PRIVATE tidegraph::tidegraph)
+```
+
+Or build it as part of your project:
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(tidegraph
+  GIT_REPOSITORY https://github.com/xy200303/TideGraph.git
+  GIT_TAG v0.3.0
+  SOURCE_SUBDIR sdks/cpp)
+FetchContent_MakeAvailable(tidegraph)
+target_link_libraries(my_app PRIVATE tidegraph::tidegraph)
+```
+
+C programs link `tidegraph::ffi` instead, or use pkg-config: `cc app.c $(pkg-config --cflags --libs tidegraph)`.
+
+## Example
 
 ```cpp
+#include <tidegraph/tidegraph.hpp>
+
 #include <cstdint>
 #include <iostream>
 #include <span>
-#include "tidegraph.hpp"
 
 int main() {
     try {
-        // 1. Eagerly import an existing graph or <1 MB mount via tidegraph::scan_graphar(...)
-        tidegraph::Graph g = tidegraph::import_csv("edges.csv", true, ',', false);
+        tidegraph::CsvEdgeOpts opts{};
+        opts.src_col = "from_id";
+        opts.dst_col = "to_id";
+
+        tidegraph::Graph g = tidegraph::import_csv("edges.csv", opts);
         auto [communities, modularity] = g.leiden(1.0f);
         std::vector<float> pr = g.pagerank(0.85f, 50, 1e-6f);
-        std::vector<uint32_t> wcc = g.wcc();
 
-        // 2. Zero-copy O(1) std::span views over contiguous Rust CSR memory
-        std::span<const int64_t> indptr = g.as_indptr();   // length: num_nodes + 1
-        std::span<const uint32_t> indices = g.as_indices(); // length: num_edges
-        std::span<const float> weights = g.as_weights();    // length: num_edges
+        // Borrow the CSR arrays without copying
+        std::span<const int64_t> indptr = g.as_indptr();    // num_nodes + 1
+        std::span<const uint32_t> indices = g.as_indices(); // num_edges
 
-        std::cout << "Nodes: " << g.num_nodes()
-                  << ", Edges: " << g.num_edges()
-                  << ", Q: " << modularity << "\n";
+        std::cout << g.num_nodes() << " nodes, Q = " << modularity << "\n";
 
-        // 3. Build a new similarity graph from raw features or dense embeddings
-        tidegraph::FeatureSet features = tidegraph::load_features_csv("features.csv", true, ',', '|', true);
-        tidegraph::Graph sim = features.build_jaccard(
-            /*top_k=*/50,
-            /*threshold_tau=*/0.30f,
-            "./sim_network.graphar",
-            TG_ENGINE_AUTO
-        );
-        sim.export_csv("./top_edges.csv", 1000);
+        // Jaccard similarity graph from a feature table
+        tidegraph::CsvFeatureOpts fopts{};
+        fopts.node_col = "doc_id";
+        fopts.features_col = "entities";
+        auto features = tidegraph::scan_features_csv("features.csv", fopts);
+        auto sim = features.build_jaccard(/*top_k=*/32, /*threshold_tau=*/0.30f);
     } catch (const tidegraph::Error& err) {
-        std::cerr << "TideGraph error (status " << err.status() << "): " << err.what() << "\n";
+        std::cerr << "TideGraph error " << err.status() << ": " << err.what() << "\n";
         return 1;
     }
     return 0;
 }
 ```
 
-## Lifetime & Memory Safety Rules
+`examples/quickstart.cpp` is a complete program; after building, run `tidegraph_quickstart edges.csv`.
 
-- `Graph`, `FeatureSet`, and `VectorSet` delete copy constructors (`= delete`) and implement `noexcept` move semantics so double-free cannot occur.
-- `std::span` views returned by `as_indptr()`, `as_indices()`, and `as_weights()` borrow memory owned by the `Graph` instance and must not outlive it.
+## Ownership and errors
+
+- `Graph`, `FeatureSet` and `VectorSet` cannot be copied; their move constructors are `noexcept`, so memory is never freed twice.
+- The spans returned by `as_indptr()`, `as_indices()` and `as_weights()` borrow the graph's buffers; keep the `Graph` alive while using them.
+- Requesting `TG_ENGINE_GPU` on a library built without GPU support, or for an operator without a GPU kernel, throws `tidegraph::Error` with status `TG_STATUS_BACKEND_UNAVAILABLE` or `TG_STATUS_BACKEND_UNSUPPORTED`. It never switches to the CPU.

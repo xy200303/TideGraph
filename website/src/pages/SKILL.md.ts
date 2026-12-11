@@ -7,9 +7,9 @@ name: tidegraph
 description: Zero-Context all-scale graph computing & information mining engine. Import eager graphs (import_csv, import_graphar, import_ipc_mmap, import_edges, import_csr), mount <1 MB out-of-core disk graphs (scan_graphar, scan_ipc), build similarity/KNN graphs (build_jaccard, build_minhash, build_cosine_knn), and run 20+ centrality/traversal/community algorithms across Rust, Python, Go, C++20, and C99 ABI.
 ---
 
-# TideGraph Agent Skill (v0.2.0)
+# TideGraph Agent Skill (v0.3.0)
 
-Use this skill whenever writing code or operating workflows with **TideGraph** (\`tidegraph\` Rust facade & \`tg-*\` crates, \`import tidegraph as tg\` in Python, \`github.com/xy200303/TideGraph/sdks/go\`, \`tidegraph.hpp\` in C++20, \`include/tidegraph.h\` C99 ABI, or \`tidegraphd\` distributed workers).
+Use this skill whenever writing code or operating workflows with **TideGraph** (\`tidegraph\` Rust facade & \`tg-*\` crates, \`import tidegraph as tg\` in Python, \`github.com/xy200303/TideGraph/sdks/go\`, \`tidegraph/tidegraph.hpp\` (CMake target \`tidegraph::tidegraph\`) in C++20, \`include/tidegraph.h\` C99 ABI, or \`tidegraphd\` distributed workers).
 
 - Documentation Index: ${toAbsoluteUrl(site, '/llms.txt')}
 - Compact Reference: ${toAbsoluteUrl(site, '/llms-small.txt')}

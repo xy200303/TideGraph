@@ -10,10 +10,11 @@ __pycache__/
 /sdks/python/target/
 /sdks/python/dist/
 /sdks/python/build/
-/sdks/python/Cargo.lock
 /dist/
 *.egg-info/
 /website/node_modules/
 /website/dist/
 /website/.astro/
 /website/public/benchmarks/
+/build/
+/.vscode/

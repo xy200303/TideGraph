@@ -3,16 +3,22 @@ title: Go
 description: "Go bindings: in-process cgo, or a pure-Go client for remote rings."
 ---
 
-The Go SDK (`sdks/go`, module `github.com/xy200303/TideGraph/sdks/go`) supports two deployment modes: cloud-native Go microservices compile with `CGO_ENABLED=0` using `DialRing`, while single-binary local services embed `libtidegraph_ffi` in-process via `-tags tidegraph_cgo`.
+The Go SDK lives in `sdks/go`. Module path `github.com/xy200303/TideGraph/sdks/go`, package name `tidegraph`.
 
-## Dual Compilation Modes
+```bash
+go get github.com/xy200303/TideGraph/sdks/go@latest
+```
 
-| Mode | Build Command | Primary Entrypoints |
+The module sits in a subdirectory of the repository, so its version tags carry a prefix: `sdks/go/v0.2.0` is the Go release of TideGraph 0.2.0.
+
+## Two build modes
+
+| Mode | Build | What works |
 | --- | --- | --- |
-| **Pure-Go Remote Ring Client** | `CGO_ENABLED=0 go build ./...` | `DialRing`, `(*RingCluster).PingPeers`, `(*RingCluster).ConfigSnapshot`, `(*RingCluster).Close` |
-| **Local Embedded C-ABI (`cgo`)** | `CGO_ENABLED=1 go build -tags tidegraph_cgo ./...` | `SetEngine`, `ResetEngine`, `ImportCSV`, `ImportGraphAr`, `ScanGraphAr`, `EncodeFeaturesCSR`, `LoadVectors`, `(*FeatureSet).BuildJaccard`, `(*FeatureSet).BuildMinHash`, `(*VectorSet).BuildCosineKNN`, `(*Graph).PageRank`, `(*Graph).WCC`, `(*Graph).Leiden`, `(*Graph).Subgraph` |
+| Remote client | default, `CGO_ENABLED=0` is fine | `DialRing`, `(*RingCluster).PingPeers`, `ConfigSnapshot`, `Close`. Local graph functions return `ErrCgoNotEnabledBuild`. |
+| In-process | `-tags tidegraph_cgo` | Everything: `ImportCSV`, `ImportCSVWithOptions`, `ScanCSV`, `ImportGraphAr`, `ScanGraphAr`, `EncodeFeaturesCSR`, `LoadVectors`, `BuildJaccard`, `BuildMinHash`, `BuildCosineKNN`, `PageRank`, `WCC`, `Leiden`, `Subgraph`, `SetEngine`. |
 
-## Remote Flight Ring Example (`CGO_ENABLED=0`)
+## Remote client example
 
 ```go
 package main
@@ -29,7 +35,7 @@ func main() {
 	ring, err := tidegraph.DialRing(tidegraph.RingConfig{
 		Peers:       []string{"flight://127.0.0.1:9000", "flight://127.0.0.1:9001"},
 		LocalRank:   0,
-		MaxNetBwBps: 150 * 1024 * 1024, // 150 MiB/s NIC ceiling
+		MaxNetBwBps: 150 * 1024 * 1024, // at most 150 MiB/s per node
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -38,27 +44,47 @@ func main() {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-
 	if err := ring.PingPeers(ctx, 2000); err != nil {
 		log.Fatal(err)
 	}
 }
 ```
 
-## Embedded `cgo` Mode (`-tags tidegraph_cgo`)
+## In-process mode (`-tags tidegraph_cgo`)
 
-1. Build `libtidegraph_ffi`: `cargo build --release -p tg-ffi`
-2. Build Go with `cgo` enabled: `CGO_ENABLED=1 go build -tags tidegraph_cgo ./...`
-3. Call zero-Context top-level functions respecting `context.Context` cancellation and `defer handle.Close()`:
+The C header ships with the module (`include/tidegraph.h`). The linker and the loader still need `libtidegraph_ffi`. From a checkout:
+
+```bash
+cargo build -p tg-ffi --release
+export CGO_LDFLAGS="-L$PWD/target/release"
+export LD_LIBRARY_PATH="$PWD/target/release"   # macOS: DYLD_LIBRARY_PATH, Windows: add to PATH
+go build -tags tidegraph_cgo ./...
+```
+
+Or install the library once with the C++ SDK's CMake install step (see [C++20](/sdk/cpp/)), after which no environment variables are needed. On Windows cgo uses MinGW gcc, so build the library for `x86_64-pc-windows-gnu`.
 
 ```go
 ctx := context.Background()
-g, err := tidegraph.ImportCSV(ctx, "edges.csv", true, ',', false)
+g, err := tidegraph.ImportCSVWithOptions(ctx, "edges.csv", tidegraph.CSVEdgeOptions{
+	HasHeader: true,
+	SrcCol:    "from_id",
+	DstCol:    "to_id",
+	WeightCol: "score",
+})
 if err != nil {
-    log.Fatal(err)
+	log.Fatal(err)
 }
 defer g.Close()
 
 scores, err := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineAuto)
 labels, modularity, err := g.Leiden(ctx, 1.0, tidegraph.EngineCPU)
+```
+
+Every method takes a `context.Context` first and checks it before starting native work. `Graph`, `FeatureSet` and `VectorSet` own native memory: call `Close()` when done. `Close()` is idempotent, and methods on a closed handle return `ErrClosedHandle`. Passing `EngineGPU` to a library built without GPU support returns an error rather than running on the CPU.
+
+## Tests
+
+```bash
+go test -race ./...                       # remote client, no native library needed
+go test -race -tags tidegraph_cgo ./...   # in-process, needs libtidegraph_ffi as above
 ```

@@ -1,0 +1,100 @@
+# Changelog
+
+Notable changes to TideGraph and its SDKs. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+Release tags: `vX.Y.Z` covers the Rust crates, the Python wheel and the C++ CMake package. The Go
+module lives in a subdirectory, so its tags are prefixed: `sdks/go/vX.Y.Z`.
+
+## [Unreleased]
+
+## [0.3.0] - 2026-12-11
+
+### Added
+
+- `tg_version_string()` in the C ABI and one binding per SDK: `tidegraph::version()` (C++),
+  `Version()` (Go, `-tags tidegraph_cgo`) and `tidegraph.__version__` (Python). Each one reads the
+  crate manifest, so a release bump cannot leave a stale copy behind.
+- `TG_VERSION_MAJOR`, `TG_VERSION_MINOR`, `TG_VERSION_PATCH` and `TG_VERSION_STRING` in the C
+  header, for compile-time checks without calling into the library.
+- C ABI: `tg_graph_mst`, `tg_graph_astar`, `tg_graph_articulation_points`, `tg_graph_bridges`,
+  `tg_graph_harmonic_centrality`, `tg_graph_clustering_coefficient`, `tg_graph_transpose`,
+  `tg_graph_induced_subgraph`, `tg_graph_filter_edges`, `tg_graph_degree_histogram`,
+  `tg_graph_neighbors` and `tg_graph_node_names` (`tg_node_names_free` releases the array), so C,
+  C++ and Go reach the operators the Rust facade already had.
+- C++: `louvain`, the structural operators above, and `export_arrow_csr` returning a move-only
+  `ArrowCsr` that owns the Arrow C Data Interface release callbacks.
+- Go: `ImportEdges`, `ImportCSR`, `ImportIPCMmap`, `ScanIPC`, the feature CSV/Parquet loaders, the
+  full algorithm and query surface, CSR accessors, and finalizers on `Graph`, `FeatureSet` and
+  `VectorSet` so a forgotten `Close` no longer leaks native memory.
+- Python: `import_edges_bytes`, `Graph.csr_buffers`, and `bytes` input for `load_vectors`, which
+  skip building one Python object per value.
+- Cross-SDK parity tests: Python, Go and C++ now assert the same node/edge/triangle/bridge numbers
+  on one canonical two-triangle graph.
+- `LICENSE-APACHE` and `LICENSE-MIT` inside `sdks/go` (a Go module archive only contains the module
+  directory) and in the C++ install tree under `share/doc/tidegraph`.
+- `scripts/check_versions.py` and `scripts/check_abi.py`, both wired into CI: a version bump that
+  misses a manifest, or a `tg_*` declaration that drifts from the `tg-ffi` exports, fails the build
+  instead of shipping.
+- The Python CI job builds the wheel with maturin and runs the test suite against it on every pull
+  request. Until now those tests only ran when a release tag was pushed.
+- `sdks/python/Cargo.lock` is committed and every build in CI passes `--locked`, so a wheel is the
+  same dependency set on every run instead of whatever resolves that day.
+- This changelog.
+
+### Changed
+
+- The C++ CMake package reads its version from the workspace `Cargo.toml`. Building against a
+  prebuilt library still accepts `-DTIDEGRAPH_VERSION=x.y.z`.
+- `sdks/python/pyproject.toml` declares a dynamic version, which maturin fills from the Cargo
+  manifest; `tidegraph.__version__` is the compiled module attribute rather than a literal.
+- The C++ build instructions say when `CMAKE_BUILD_TYPE` applies, which is only for single-config
+  generators such as Makefiles and Ninja.
+- Python releases the GIL for every long-running call, so other threads keep running and `Ctrl-C`
+  is delivered while `pagerank` or `import_csv` is in flight.
+- Python raises specific exception classes (`TideGraphError` and its subclasses) instead of
+  `ValueError` for every failure.
+- Go reports `*StatusError` carrying the C ABI status; the previous plain `errors.New(message)`
+  discarded it.
+- The FFI error message lives in one process-wide slot that every guarded call clears on entry, so
+  the Go binding cannot read an empty or stale message after a goroutine moves between OS threads.
+
+## [0.2.0] - 2026-12-11
+
+### Added
+
+- Zero-`Context` unified `Graph`: `import_*` keeps a 64-byte-aligned CSR in memory with a lazily
+  cached VRAM copy, `scan_*` mounts chunked disk graphs in under 1 MB of RAM, and both answer the
+  same query and algorithm methods.
+- `scan_csv` and `scan_features_csv`: two-pass bounded-memory external bucketing for edge and
+  feature CSVs, with column mapping by name (`src_col`, `dst_col`, `weight_col`, `node_col`,
+  `features_col`) and companion `nodes.csv` support.
+- Streaming graph construction from sparse features and dense vectors (`build_jaccard`,
+  `build_minhash`, `build_cosine_knn`) with fused Top-K pruning and no dense similarity matrix.
+- Centrality, traversal, connectivity and community operators on both in-memory and out-of-core
+  graphs, plus `subgraph(seeds, hops)` over disk chunk indexes.
+- `cudarc`-loaded CUDA PTX and `wgpu` kernels behind the `gpu` feature, with typed
+  `BackendNotAvailable` / `BackendUnsupported` errors whenever a caller explicitly asks for a GPU
+  that cannot run the request. `Engine::Auto` remains the only mode allowed to pick the CPU.
+- `tidegraphd` Arrow Flight worker daemon and the rate-limited ring client, both paced by a
+  `governor` token bucket (`max_net_bw_bps`).
+- Multi-library benchmark harness, numerical accuracy suites and the LaTeX technical report.
+
+### Changed
+
+- Workspace moved to Rust 2024 edition and resolver v3.
+- Python SDK restructured to the PEP 517 `src/` layout with maturin, typed stubs and abi3 wheels
+  for Linux, Windows and macOS.
+
+## [0.1.0] - 2026-12-10
+
+### Added
+
+- First public release: Rust core with 64-byte-aligned CSR, similarity kernels, GPU and Flight ring
+  tracks, and the Python, Go and C++ SDKs.
+
+[Unreleased]: https://github.com/xy200303/TideGraph/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/xy200303/TideGraph/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/xy200303/TideGraph/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/xy200303/TideGraph/releases/tag/v0.1.0
