@@ -14,11 +14,14 @@
 
 ## Installation
 
-Prebuilt `abi3` binary wheels are built for **Linux** (`x86_64`, `aarch64`), **Windows** (`x64`), and **macOS** (`Apple Silicon arm64`, `Intel x86_64`) across **Python 3.10 – 3.14+** by `.github/workflows/pypi.yml`. No local Rust toolchain or GPU driver is required:
+Prebuilt `abi3` binary wheels are published for **Linux** (`x86_64`, `aarch64`) and **Windows** (`x64`) across **Python 3.10 – 3.14+**. No local Rust toolchain or GPU driver is required:
 
 ```bash
 pip install tidegraph
 ```
+
+The release workflow also builds **macOS** wheels, currently switched off because this repository
+cannot schedule a macOS runner; set the repository variable `MACOS_WHEELS=1` to turn them back on.
 
 If the wheel is not available for your platform yet, build it from source:
 

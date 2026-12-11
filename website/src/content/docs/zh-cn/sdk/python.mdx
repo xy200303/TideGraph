@@ -7,7 +7,7 @@ Python SDK（`sdks/python`）是基于 PyO3 与 `maturin` 构建的薄绑定，�
 
 ## 安装与本地编译
 
-直接通过 `pip` 安装预编译 `abi3` 二进制轮子（支持 Python 3.10+，覆盖 Linux `x86_64`/`aarch64`、Windows `x64` 与 macOS `arm64`/`x86_64`，无需预装 Rust 编译器，开箱内置 CPU 多核 SIMD、跨厂商 `wgpu` 与动态 NVIDIA CUDA PTX）：
+直接通过 `pip` 安装预编译 `abi3` 二进制轮子（Python 3.10+，覆盖 Linux `x86_64`/`aarch64` 与 Windows `x64`，无需预装 Rust 编译器，开箱内置 CPU 多核 SIMD、跨厂商 `wgpu` 与动态 NVIDIA CUDA PTX）。macOS 目前从源码构建，等发布流水线能调度到 macOS runner 后再补轮子：
 
 ```bash
 pip install tidegraph

@@ -9,6 +9,12 @@ module lives in a subdirectory, so its tags are prefixed: `sdks/go/vX.Y.Z`.
 
 ## [Unreleased]
 
+### Fixed
+
+- macOS wheels are built only when the `MACOS_WHEELS` repository variable is set. This repository
+  cannot schedule the arm64 macOS runner configuration, and the release jobs no longer depend on
+  macOS, so a missing runner cannot block a PyPI upload any more.
+
 ## [0.3.0] - 2026-12-11
 
 ### Added
