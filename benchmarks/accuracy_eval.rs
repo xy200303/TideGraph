@@ -14,6 +14,9 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Instant;
 
+type EdgeList = Vec<(u32, u32, f32)>;
+type AstarQuerySample = (u32, u32, Option<(f32, Vec<u32>)>);
+
 use serde::Serialize;
 use tidegraph::{
     self as tg, BuildOpts, CsrGraph, Engine, Error, FeatureSet, QualityObjective, Result,
@@ -103,7 +106,7 @@ struct CombinatorialSuiteDump {
     sssp_deltas: Vec<(f32, Vec<f32>)>,
     sssp_ooc: Vec<f32>,
     sssp_gpu: Option<Vec<f32>>,
-    astar_queries: Vec<(u32, u32, Option<(f32, Vec<u32>)>)>,
+    astar_queries: Vec<AstarQuerySample>,
     wcc_cpu: Vec<u32>,
     wcc_ooc_graphar: Vec<u32>,
     wcc_ooc_ipc: Vec<u32>,
@@ -251,14 +254,7 @@ fn build_scale_free_edges(
 
 /// Generate a rich multi-component + bridge + barbell topology (`num_nodes = 3,200`) for exact
 /// articulation-point, bridge, WCC, SCC, BFS, SSSP, MST, K-Core, and Triangle verification.
-fn build_combinatorial_edges(
-    num_nodes: usize,
-    seed: u64,
-) -> (
-    Vec<(u32, u32, f32)>,
-    Vec<(u32, u32, f32)>,
-    Vec<(u32, u32, f32)>,
-) {
+fn build_combinatorial_edges(num_nodes: usize, seed: u64) -> (EdgeList, EdgeList, EdgeList) {
     let mut rng = seed;
     let main_n = num_nodes - 120;
     let mut undir_set = std::collections::BTreeMap::<(u32, u32), f32>::new();
@@ -318,8 +314,7 @@ fn build_combinatorial_edges(
         let deg = 2 + (next_u64(&mut rng) % 4) as usize;
         for _ in 0..deg {
             if u + 1 < num_nodes {
-                let span =
-                    1 + ((next_u64(&mut rng) as usize) % (num_nodes - u - 1).min(128).max(1));
+                let span = 1 + ((next_u64(&mut rng) as usize) % (num_nodes - u - 1).clamp(1, 128));
                 let v = (u + span).min(num_nodes - 1);
                 if u < v {
                     dag_set.insert((u as u32, v as u32), 1.0);
@@ -394,8 +389,8 @@ fn build_sbm_trial(mu: f32, seed: u64) -> Result<SbmTrialDump> {
         let p_in = ((1.0 - mu as f64) * avg_deg / (sz_u - 1.0)).min(0.95);
         let p_out = ((mu as f64) * avg_deg / ((num_nodes - sizes[cu]) as f64)).min(0.95);
 
-        for v in (u + 1)..num_nodes {
-            let same = ground_truth[v] as usize == cu;
+        for (v, &gt_v) in ground_truth.iter().enumerate().take(num_nodes).skip(u + 1) {
+            let same = gt_v as usize == cu;
             let prob = if same { p_in } else { p_out };
             let draw = (next_u64(&mut rng) as f64) / (u64::MAX as f64);
             if draw < prob {

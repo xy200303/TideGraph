@@ -557,7 +557,7 @@ pub fn compute_lpa_cpu_rayon(graph: &CsrGraph, max_iters: u32) -> Result<Communi
                     }
                 }
                 // Half-step damping prevents bipartite checkerboard oscillation:
-                let chosen = if (u + (_iter as usize)).is_multiple_of(2) {
+                let chosen = if (u + (_iter as usize)) % 2 == 0 {
                     best_lbl
                 } else {
                     best_lbl.min(cur_labels[u])
@@ -645,7 +645,7 @@ pub fn compute_lpa_ooc_stream(
                             best_lbl = lbl;
                         }
                     }
-                    let chosen = if (global_u + (iter as usize)).is_multiple_of(2) {
+                    let chosen = if (global_u + (iter as usize)) % 2 == 0 {
                         best_lbl
                     } else {
                         best_lbl.min(cur_labels[global_u])

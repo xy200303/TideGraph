@@ -19,12 +19,13 @@ use std::slice;
 
 use arrow::array::Array;
 use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema, to_ffi};
-use tg_core::Error;
+use tg_core::{CsvEdgeOpts, CsvFeatureOpts, Error};
 use tg_runtime::{
     BuildOpts, Engine, FeatureSet, Graph, VectorSet, encode_features_csr, export_csv,
-    export_graphar, export_ipc, import_csr, import_csv, import_edges, import_graphar,
-    import_ipc_mmap, load_features_csv, load_features_parquet, load_vectors, reset_engine,
-    resolve_engine, scan_graphar, scan_ipc, set_engine,
+    export_graphar, export_ipc, import_csr, import_csv, import_csv_with, import_edges,
+    import_graphar, import_ipc_mmap, load_features_csv, load_features_csv_with,
+    load_features_parquet, load_vectors, reset_engine, resolve_engine, scan_csv_with,
+    scan_features_csv_with, scan_graphar, scan_ipc, set_engine,
 };
 
 thread_local! {
@@ -140,6 +141,54 @@ pub struct TgU64Buffer {
     pub cap: usize,
 }
 
+/// Extended CSV/TSV edge ingestion options (`tg_import_csv_ex`, `tg_scan_csv`).
+#[repr(C)]
+pub struct TgCsvEdgeOptions {
+    /// Whether the edge CSV starts with a header row.
+    pub has_header: bool,
+    /// Column delimiter byte (`0` defaults to `','`).
+    pub delimiter: u8,
+    /// Whether edges are directed.
+    pub directed: bool,
+    /// Optional null-terminated source vertex column name (`NULL` or `""` uses column `0`).
+    pub src_col: *const c_char,
+    /// Optional null-terminated destination vertex column name (`NULL` or `""` uses column `1`).
+    pub dst_col: *const c_char,
+    /// Optional null-terminated edge weight column name (`NULL` or `""` defaults to `1.0` when named, or col `2` when positional).
+    pub weight_col: *const c_char,
+    /// Optional null-terminated companion vertex table CSV path (`nodes.csv`).
+    pub nodes_csv_path: *const c_char,
+    /// Optional null-terminated vertex ID column name inside `nodes_csv_path` (`NULL` or `""` uses column `0`).
+    pub node_col: *const c_char,
+    /// Whether `nodes_csv_path` starts with a header row.
+    pub nodes_has_header: bool,
+    /// Source vertices per disk chunk for `tg_scan_csv` (`0` defaults to `250_000`).
+    pub chunk_nodes: usize,
+    /// Optional persistent cache directory for `tg_scan_csv`.
+    pub cache_dir: *const c_char,
+}
+
+/// Extended CSV/TSV feature ingestion options (`tg_load_features_csv_ex`, `tg_scan_features_csv`).
+#[repr(C)]
+pub struct TgCsvFeatureOptions {
+    /// Whether the feature CSV starts with a header row.
+    pub has_header: bool,
+    /// Column delimiter byte (`0` defaults to `','`).
+    pub delimiter: u8,
+    /// Intra-cell multi-feature separator byte (`0` defaults to `'|'`).
+    pub item_sep: u8,
+    /// Enable smoothed IDF feature weighting.
+    pub weighted_idf: bool,
+    /// Optional null-terminated node ID column name (`NULL` or `""` uses column `0`).
+    pub node_col: *const c_char,
+    /// Optional null-terminated delimited features column name (`NULL` or `""` uses column `1`).
+    pub features_col: *const c_char,
+    /// Nodes per disk tile shard for `tg_scan_features_csv` (`0` defaults to `250_000`).
+    pub tile_nodes: usize,
+    /// Optional persistent cache directory for `tg_scan_features_csv`.
+    pub cache_dir: *const c_char,
+}
+
 fn map_err_to_status(err: Error) -> TgStatus {
     set_last_error(err.to_string());
     match err {
@@ -192,6 +241,70 @@ fn parse_optional_path(
             Ok(Some(s.into()))
         }
     }
+}
+
+fn parse_optional_string(ptr: *const c_char, name: &str) -> Result<Option<String>, Error> {
+    if ptr.is_null() {
+        Ok(None)
+    } else {
+        let s = unsafe { cstr_to_str(ptr, name)? };
+        if s.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(s.to_string()))
+        }
+    }
+}
+
+unsafe fn parse_csv_edge_opts(opts: *const TgCsvEdgeOptions) -> Result<CsvEdgeOpts, Error> {
+    if opts.is_null() {
+        return Ok(CsvEdgeOpts::default());
+    }
+    let o = unsafe { &*opts };
+    Ok(CsvEdgeOpts {
+        has_header: o.has_header,
+        delimiter: if o.delimiter == 0 { b',' } else { o.delimiter },
+        directed: o.directed,
+        src_col: parse_optional_string(o.src_col, "src_col")?,
+        dst_col: parse_optional_string(o.dst_col, "dst_col")?,
+        weight_col: parse_optional_string(o.weight_col, "weight_col")?,
+        nodes_path: parse_optional_path(o.nodes_csv_path, "nodes_csv_path")?,
+        node_col: parse_optional_string(o.node_col, "node_col")?,
+        nodes_has_header: o.nodes_has_header,
+        chunk_nodes: if o.chunk_nodes == 0 {
+            250_000
+        } else {
+            o.chunk_nodes
+        },
+        cache_dir: parse_optional_path(o.cache_dir, "cache_dir")?,
+    })
+}
+
+unsafe fn parse_csv_feature_opts(
+    opts: *const TgCsvFeatureOptions,
+) -> Result<CsvFeatureOpts, Error> {
+    if opts.is_null() {
+        return Ok(CsvFeatureOpts::default());
+    }
+    let o = unsafe { &*opts };
+    Ok(CsvFeatureOpts {
+        has_header: o.has_header,
+        delimiter: if o.delimiter == 0 { b',' } else { o.delimiter },
+        item_sep: if o.item_sep == 0 {
+            '|'
+        } else {
+            o.item_sep as char
+        },
+        weighted_idf: o.weighted_idf,
+        node_col: parse_optional_string(o.node_col, "node_col")?,
+        features_col: parse_optional_string(o.features_col, "features_col")?,
+        tile_nodes: if o.tile_nodes == 0 {
+            250_000
+        } else {
+            o.tile_nodes
+        },
+        cache_dir: parse_optional_path(o.cache_dir, "cache_dir")?,
+    })
 }
 
 fn vec_f32_into_buf(mut v: Vec<f32>) -> TgF32Buffer {
@@ -269,6 +382,49 @@ pub unsafe extern "C" fn tg_import_csv(
         let path_str = unsafe { cstr_to_str(csv_path, "csv_path")? };
         let delim = if delimiter == 0 { b',' } else { delimiter };
         let g = import_csv(Path::new(path_str), has_header, delim, directed)?;
+        unsafe {
+            *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
+        }
+        Ok(())
+    })
+}
+
+/// Import an existing graph into memory from a CSV/TSV edge list with explicit column names
+/// and/or companion `nodes_csv_path` (`opts` may be NULL for defaults).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_import_csv_ex(
+    csv_path: *const c_char,
+    opts: *const TgCsvEdgeOptions,
+    out_graph: *mut *mut TgGraph,
+) -> TgStatus {
+    ffi_guard(|| {
+        if out_graph.is_null() {
+            return Err(Error::InvalidArgument("null out_graph".into()));
+        }
+        let path_str = unsafe { cstr_to_str(csv_path, "csv_path")? };
+        let parsed = unsafe { parse_csv_edge_opts(opts)? };
+        let g = import_csv_with(Path::new(path_str), &parsed)?;
+        unsafe {
+            *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
+        }
+        Ok(())
+    })
+}
+
+/// Lazily mount a large CSV/TSV edge list via external bucket-sorting (`< 1 MB` `DiskScanned` handle).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_scan_csv(
+    csv_path: *const c_char,
+    opts: *const TgCsvEdgeOptions,
+    out_graph: *mut *mut TgGraph,
+) -> TgStatus {
+    ffi_guard(|| {
+        if out_graph.is_null() {
+            return Err(Error::InvalidArgument("null out_graph".into()));
+        }
+        let path_str = unsafe { cstr_to_str(csv_path, "csv_path")? };
+        let parsed = unsafe { parse_csv_edge_opts(opts)? };
+        let g = scan_csv_with(Path::new(path_str), &parsed)?;
         unsafe {
             *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
         }
@@ -525,6 +681,48 @@ pub unsafe extern "C" fn tg_load_features_csv(
     })
 }
 
+/// Load sparse node-feature sets into memory from a CSV with explicit `node_col` and `features_col`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_load_features_csv_ex(
+    csv_path: *const c_char,
+    opts: *const TgCsvFeatureOptions,
+    out_features: *mut *mut TgFeatureSet,
+) -> TgStatus {
+    ffi_guard(|| {
+        if out_features.is_null() {
+            return Err(Error::InvalidArgument("null out_features".into()));
+        }
+        let path_str = unsafe { cstr_to_str(csv_path, "csv_path")? };
+        let parsed = unsafe { parse_csv_feature_opts(opts)? };
+        let fs = load_features_csv_with(Path::new(path_str), &parsed)?;
+        unsafe {
+            *out_features = Box::into_raw(Box::new(TgFeatureSet { inner: fs }));
+        }
+        Ok(())
+    })
+}
+
+/// Lazily shard and rarity-encode a CSV feature table onto disk tiles (`opts` may be NULL for defaults).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_scan_features_csv(
+    csv_path: *const c_char,
+    opts: *const TgCsvFeatureOptions,
+    out_features: *mut *mut TgFeatureSet,
+) -> TgStatus {
+    ffi_guard(|| {
+        if out_features.is_null() {
+            return Err(Error::InvalidArgument("null out_features".into()));
+        }
+        let path_str = unsafe { cstr_to_str(csv_path, "csv_path")? };
+        let parsed = unsafe { parse_csv_feature_opts(opts)? };
+        let fs = scan_features_csv_with(Path::new(path_str), &parsed)?;
+        unsafe {
+            *out_features = Box::into_raw(Box::new(TgFeatureSet { inner: fs }));
+        }
+        Ok(())
+    })
+}
+
 /// Load sparse node-feature sets from a Parquet file.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_load_features_parquet(
@@ -600,6 +798,24 @@ pub unsafe extern "C" fn tg_features_dimensions(
         unsafe {
             *out_num_nodes = fs.num_nodes();
             *out_num_features = fs.num_features();
+        }
+        Ok(())
+    })
+}
+
+/// Query whether a [`TgFeatureSet`] streams Arrow IPC shards on demand from disk (`tg_scan_features_csv`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_features_is_disk_scanned(
+    features: *const TgFeatureSet,
+    out_disk_scanned: *mut bool,
+) -> TgStatus {
+    ffi_guard(|| {
+        if features.is_null() || out_disk_scanned.is_null() {
+            return Err(Error::InvalidArgument("null pointer".into()));
+        }
+        let fs = unsafe { &(*features).inner };
+        unsafe {
+            *out_disk_scanned = fs.is_disk_scanned();
         }
         Ok(())
     })
@@ -741,6 +957,24 @@ pub unsafe extern "C" fn tg_build_cosine_knn(
 // ============================================================================
 // 3. ROUTINE GRAPH PROPERTIES, QUERIES, SUBGRAPHS & ZERO-COPY VIEWS
 // ============================================================================
+
+/// Query whether a [`TgGraph`] is backed by `< 1 MB` on-demand disk chunks (`tg_scan_*`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_is_disk_scanned(
+    graph: *const TgGraph,
+    out_disk_scanned: *mut bool,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_disk_scanned.is_null() {
+            return Err(Error::InvalidArgument("null pointer".into()));
+        }
+        let g = unsafe { &(*graph).inner };
+        unsafe {
+            *out_disk_scanned = g.is_disk_scanned();
+        }
+        Ok(())
+    })
+}
 
 /// Query basic $O(1)$ topology statistics (`num_nodes`, `num_edges`, `is_directed`, `density`) on any [`TgGraph`].
 #[unsafe(no_mangle)]

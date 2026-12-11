@@ -84,6 +84,31 @@ typedef struct TgU64Buffer {
     size_t cap;
 } TgU64Buffer;
 
+typedef struct TgCsvEdgeOptions {
+    bool has_header;
+    uint8_t delimiter;
+    bool directed;
+    const char* src_col;
+    const char* dst_col;
+    const char* weight_col;
+    const char* nodes_csv_path;
+    const char* node_col;
+    bool nodes_has_header;
+    size_t chunk_nodes;
+    const char* cache_dir;
+} TgCsvEdgeOptions;
+
+typedef struct TgCsvFeatureOptions {
+    bool has_header;
+    uint8_t delimiter;
+    uint8_t item_sep;
+    bool weighted_idf;
+    const char* node_col;
+    const char* features_col;
+    size_t tile_nodes;
+    const char* cache_dir;
+} TgCsvFeatureOptions;
+
 const char* tg_last_error_message(void);
 TgStatus tg_set_engine(TgEngine engine);
 void tg_reset_engine(void);
@@ -94,6 +119,18 @@ TgStatus tg_import_csv(
     bool has_header,
     uint8_t delimiter,
     bool directed,
+    TgGraph** out_graph
+);
+
+TgStatus tg_import_csv_ex(
+    const char* csv_path,
+    const TgCsvEdgeOptions* opts,
+    TgGraph** out_graph
+);
+
+TgStatus tg_scan_csv(
+    const char* csv_path,
+    const TgCsvEdgeOptions* opts,
     TgGraph** out_graph
 );
 
@@ -165,6 +202,18 @@ TgStatus tg_load_features_csv(
     TgFeatureSet** out_features
 );
 
+TgStatus tg_load_features_csv_ex(
+    const char* csv_path,
+    const TgCsvFeatureOptions* opts,
+    TgFeatureSet** out_features
+);
+
+TgStatus tg_scan_features_csv(
+    const char* csv_path,
+    const TgCsvFeatureOptions* opts,
+    TgFeatureSet** out_features
+);
+
 TgStatus tg_load_features_parquet(
     const char* parquet_path,
     const char* node_col,
@@ -187,6 +236,11 @@ TgStatus tg_features_dimensions(
     const TgFeatureSet* features,
     size_t* out_num_nodes,
     size_t* out_num_features
+);
+
+TgStatus tg_features_is_disk_scanned(
+    const TgFeatureSet* features,
+    bool* out_disk_scanned
 );
 
 void tg_features_free(TgFeatureSet* features);
@@ -228,6 +282,11 @@ TgStatus tg_build_cosine_knn(
 );
 
 /* 3. Routine Topology Properties, Subgraphs & Zero-Copy Views */
+TgStatus tg_graph_is_disk_scanned(
+    const TgGraph* graph,
+    bool* out_disk_scanned
+);
+
 TgStatus tg_graph_stats(
     const TgGraph* graph,
     size_t* out_num_nodes,

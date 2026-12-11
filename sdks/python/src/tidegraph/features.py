@@ -25,6 +25,14 @@ class FeatureSet:
     def num_features(self) -> int:
         return int(self._features.num_features)
 
+    @property
+    def is_disk_scanned(self) -> bool:
+        return bool(self._features.is_disk_scanned)
+
+    def node_names(self) -> list[str] | None:
+        names = self._features.node_names()
+        return None if names is None else list(names)
+
     def implicit_ppr(
         self,
         seeds: list[int],

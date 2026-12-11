@@ -21,15 +21,17 @@ func lastErr() error {
 
 func wrapGraph(outG *C.TgGraph) *Graph {
 	var nNodes, nEdges C.size_t
-	var dir C.bool
+	var dir, diskScanned C.bool
 	var dens C.double
 	_ = C.tg_graph_stats(outG, &nNodes, &nEdges, &dir, &dens)
+	_ = C.tg_graph_is_disk_scanned(outG, &diskScanned)
 	return &Graph{
-		rawPtr:   uintptr(unsafe.Pointer(outG)),
-		Nodes:    int(nNodes),
-		Edges:    int(nEdges),
-		Directed: bool(dir),
-		Density:  float64(dens),
+		rawPtr:      uintptr(unsafe.Pointer(outG)),
+		Nodes:       int(nNodes),
+		Edges:       int(nEdges),
+		Directed:    bool(dir),
+		DiskScanned: bool(diskScanned),
+		Density:     float64(dens),
 		release: func() {
 			C.tg_graph_free(outG)
 		},
@@ -54,6 +56,74 @@ func cgoImportCSV(csvPath string, hasHeader bool, delimiter byte, directed bool)
 	defer C.free(unsafe.Pointer(cPath))
 	var outG *C.TgGraph
 	st := C.tg_import_csv(cPath, C.bool(hasHeader), C.uint8_t(delimiter), C.bool(directed), &outG)
+	if st != C.TG_STATUS_OK {
+		return nil, lastErr()
+	}
+	return wrapGraph(outG), nil
+}
+
+func withCgoCSVEdgeOptions(opts CSVEdgeOptions, fn func(*C.TgCsvEdgeOptions) C.TgStatus) C.TgStatus {
+	var cSrc, cDst, cWeight, cNodesPath, cNodeCol, cCacheDir *C.char
+	if opts.SrcCol != "" {
+		cSrc = C.CString(opts.SrcCol)
+		defer C.free(unsafe.Pointer(cSrc))
+	}
+	if opts.DstCol != "" {
+		cDst = C.CString(opts.DstCol)
+		defer C.free(unsafe.Pointer(cDst))
+	}
+	if opts.WeightCol != "" {
+		cWeight = C.CString(opts.WeightCol)
+		defer C.free(unsafe.Pointer(cWeight))
+	}
+	if opts.NodesCSVPath != "" {
+		cNodesPath = C.CString(opts.NodesCSVPath)
+		defer C.free(unsafe.Pointer(cNodesPath))
+	}
+	if opts.NodeCol != "" {
+		cNodeCol = C.CString(opts.NodeCol)
+		defer C.free(unsafe.Pointer(cNodeCol))
+	}
+	if opts.CacheDir != "" {
+		cCacheDir = C.CString(opts.CacheDir)
+		defer C.free(unsafe.Pointer(cCacheDir))
+	}
+	cOpts := C.TgCsvEdgeOptions{
+		has_header:       C.bool(opts.HasHeader),
+		delimiter:        C.uint8_t(opts.Delimiter),
+		directed:         C.bool(opts.Directed),
+		src_col:          cSrc,
+		dst_col:          cDst,
+		weight_col:       cWeight,
+		nodes_csv_path:   cNodesPath,
+		node_col:         cNodeCol,
+		nodes_has_header: C.bool(opts.NodesHasHeader),
+		chunk_nodes:      C.size_t(opts.ChunkNodes),
+		cache_dir:        cCacheDir,
+	}
+	return fn(&cOpts)
+}
+
+func cgoImportCSVWithOptions(csvPath string, opts CSVEdgeOptions) (*Graph, error) {
+	cPath := C.CString(csvPath)
+	defer C.free(unsafe.Pointer(cPath))
+	var outG *C.TgGraph
+	st := withCgoCSVEdgeOptions(opts, func(cOpts *C.TgCsvEdgeOptions) C.TgStatus {
+		return C.tg_import_csv_ex(cPath, cOpts, &outG)
+	})
+	if st != C.TG_STATUS_OK {
+		return nil, lastErr()
+	}
+	return wrapGraph(outG), nil
+}
+
+func cgoScanCSV(csvPath string, opts CSVEdgeOptions) (*Graph, error) {
+	cPath := C.CString(csvPath)
+	defer C.free(unsafe.Pointer(cPath))
+	var outG *C.TgGraph
+	st := withCgoCSVEdgeOptions(opts, func(cOpts *C.TgCsvEdgeOptions) C.TgStatus {
+		return C.tg_scan_csv(cPath, cOpts, &outG)
+	})
 	if st != C.TG_STATUS_OK {
 		return nil, lastErr()
 	}

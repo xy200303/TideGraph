@@ -16,8 +16,9 @@ pub use engine::{
 pub use flight_ring::{RingFlightService, pull_ring_shard_flight};
 pub use graph_handle::{
     BuildOpts, FeatureSet, Graph, VectorSet, encode_features_csr, encode_features_slice,
-    export_csv, export_graphar, export_ipc, import_csr, import_csv, import_edges, import_graphar,
-    import_ipc_mmap, load_features_csv, load_features_parquet, load_vectors, scan_features_csv,
-    scan_features_parquet, scan_graphar, scan_ipc,
+    export_csv, export_graphar, export_ipc, import_csr, import_csv, import_csv_with, import_edges,
+    import_graphar, import_ipc_mmap, load_features_csv, load_features_csv_with,
+    load_features_parquet, load_vectors, scan_csv, scan_csv_with, scan_features_csv,
+    scan_features_csv_with, scan_features_parquet, scan_graphar, scan_ipc,
 };
 pub use rate_limiter::TokenBucketLimiter;

@@ -64,8 +64,8 @@
 
 | 路径 | 统一动词前缀 | 内存与 I/O 行为 |
 | --- | --- | --- |
-| **1. 全量导入内存常驻图** | `import_csv`, `import_edges`, `import_csr`, `import_graphar`, `import_ipc_mmap` | `csv::ByteRecord` 零逐行分配极速解析，64B 对齐 CSR 常驻内存 + 惰性显存缓存复用。 |
-| **2. 懒加载核外按需大图** | `scan_graphar`, `scan_ipc` | 初始内存 `< 1 MB`；标量统计 $O(1)$ 直读块头，全图算法走双缓冲流，局部 `subgraph` 按块按需读取。 |
+| **1. 全量导入内存常驻图** | `import_csv`, `import_csv_with`, `import_edges`, `import_csr`, `import_graphar`, `import_ipc_mmap` | `csv::ByteRecord` 零逐行分配解析（支持显式指定 `src_col`/`dst_col`/`weight_col` 与独立节点表 `nodes_csv`/`node_col`），64B 对齐 CSR 常驻内存 + 惰性显存缓存复用。 |
+| **2. 懒加载核外按需大图** | `scan_csv`, `scan_graphar`, `scan_ipc`, `scan_features_csv` | 初始内存 `< 1 MB`；超大 CSV 自动走两趟 `< 16 MiB` 有界外部归并分桶落盘并复用指纹缓存，全图算法走双缓冲流，局部 `subgraph` 按块按需读取。 |
 | **3. 原始特征/向量计算建图** | `load_features_*` / `load_vectors` $\rightarrow$ `build_jaccard`, `build_minhash`, `build_cosine_knn` | 算子核内融合相似度计算与原地 Top-$K$ 小顶堆更新，严禁物化 $O(N^2)$ 稠密矩阵。 |
 
 ---
@@ -92,8 +92,16 @@ cargo run --release --bin graph_mining_bench
 ```python
 import tidegraph as tg
 
-# 1. 中小规模图：零 Context、零手动 to_gpu，自动复用显存 CSR 缓存
-g = tg.import_csv("edges.csv", has_header=True, directed=False)
+# 1. 中小规模图：零 Context、零手动 to_gpu，支持显式指定列名与独立节点表 nodes.csv
+g = tg.import_csv(
+    "edges.csv",
+    src_col="from_id",
+    dst_col="to_id",
+    weight_col="weight",
+    nodes_csv="nodes.csv",
+    node_col="node_id",
+    directed=False,
+)
 print(g.num_nodes, g.num_edges, g.density)
 pr = g.pagerank(alpha=0.85)                     # 默认 engine="auto"：自动择优并缓存显存 CSR
 betw = g.betweenness_centrality(k_samples=256)  # None 跑精确 Brandes；整数跑 K-枢轴并行近似
@@ -104,14 +112,14 @@ labels, q = g.leiden(resolution=1.0)            # CPU 专属精算算子 -> 自�
 with tg.use_engine("cpu"):
     wcc = g.wcc()
 
-# 2. 百亿边超大核外图（初始内存 < 1 MB，永不 OOM）
-huge = tg.scan_graphar("./10b_edges.graphar")
+# 2. 百亿边超大核外图（初始内存 < 1 MB，直接支持百 GB 级超大 CSV 与 GraphAr！）
+huge = tg.scan_csv("100gb_edges.csv", src_col="src", dst_col="dst", cache_dir="./edge_cache")
 pr_huge = huge.pagerank()                       # 磁盘分块 -> Ping-Pong 双缓冲滑动窗口流式计算
 sub = huge.subgraph(seeds=[42, 99], hops=2)     # O(1) 定位块号，仅从磁盘读取前沿命中的分块！
 
-# 3. 从稀疏特征或稠密向量计算生成新图
-feats = tg.load_features_parquet("docs.parquet", "doc_id", "entities")
-sim_g = feats.build_jaccard(top_k=32, threshold_tau=0.30, out_dir="./sim.graphar")
+# 3. 从稀疏特征（全内存或核外分片 CSV/Parquet）或稠密向量计算生成新图
+feats = tg.scan_features_csv("docs.csv", node_col="doc_id", features_col="entities")
+sim_g = feats.build_jaccard(top_k=32, threshold_tau=0.30, out_dir="./sim.graphar", return_disk_scanned=True)
 
 vecs = tg.load_vectors(embeddings_f32, dim=768)
 knn_g = vecs.build_cosine_knn(top_k=32, threshold_tau=0.45)

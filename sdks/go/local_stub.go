@@ -7,6 +7,12 @@ func cgoResetEngine() error                              { return ErrCgoNotEnabl
 func cgoImportCSV(_ string, _ bool, _ byte, _ bool) (*Graph, error) {
 	return nil, ErrCgoNotEnabledBuild
 }
+func cgoImportCSVWithOptions(_ string, _ CSVEdgeOptions) (*Graph, error) {
+	return nil, ErrCgoNotEnabledBuild
+}
+func cgoScanCSV(_ string, _ CSVEdgeOptions) (*Graph, error) {
+	return nil, ErrCgoNotEnabledBuild
+}
 func cgoImportGraphAr(_ string) (*Graph, error) { return nil, ErrCgoNotEnabledBuild }
 func cgoScanGraphAr(_ string) (*Graph, error)   { return nil, ErrCgoNotEnabledBuild }
 func cgoEncodeFeaturesCSR(_ int, _ []int64, _ []uint32, _ bool) (*FeatureSet, error) {

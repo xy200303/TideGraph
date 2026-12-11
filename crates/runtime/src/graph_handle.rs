@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 #[cfg(feature = "gpu")]
 use std::sync::RwLock;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::thread;
 
 use tg_analytics::{
@@ -14,25 +14,29 @@ use tg_analytics::{
     compute_closeness_or_harmonic_cpu, compute_degree_centrality_cpu_rayon,
     compute_degree_centrality_ooc_stream, compute_eigenvector_centrality_cpu_rayon,
     compute_eigenvector_centrality_ooc_stream, compute_hits_cpu_rayon, compute_hits_ooc_stream,
-    compute_implicit_ppr, compute_k_core_cpu, compute_k_core_ooc_stream,
-    compute_katz_centrality_cpu_rayon, compute_katz_centrality_ooc_stream,
-    compute_leiden_with_objective_cpu_rayon, compute_louvain_cpu_rayon, compute_lpa_cpu_rayon,
-    compute_lpa_ooc_stream, compute_mst_cpu, compute_pagerank_cpu_rayon,
-    compute_pagerank_ooc_stream, compute_ppr_cpu_rayon, compute_ppr_ooc_stream,
-    compute_scc_cpu_tarjan, compute_sssp_cpu_rayon, compute_sssp_ooc_on_demand,
-    compute_toposort_cpu, compute_toposort_ooc_stream, compute_triangles_cpu_rayon,
-    compute_wcc_cpu_rayon, compute_wcc_ooc_stream,
+    compute_implicit_ppr, compute_implicit_ppr_disk_sharded, compute_k_core_cpu,
+    compute_k_core_ooc_stream, compute_katz_centrality_cpu_rayon,
+    compute_katz_centrality_ooc_stream, compute_leiden_with_objective_cpu_rayon,
+    compute_louvain_cpu_rayon, compute_lpa_cpu_rayon, compute_lpa_ooc_stream, compute_mst_cpu,
+    compute_pagerank_cpu_rayon, compute_pagerank_ooc_stream, compute_ppr_cpu_rayon,
+    compute_ppr_ooc_stream, compute_scc_cpu_tarjan, compute_sssp_cpu_rayon,
+    compute_sssp_ooc_on_demand, compute_toposort_cpu, compute_toposort_ooc_stream,
+    compute_triangles_cpu_rayon, compute_wcc_cpu_rayon, compute_wcc_ooc_stream,
 };
 #[cfg(feature = "gpu")]
 use tg_analytics::{GpuCsrHandle, ensure_gpu_device_available};
 use tg_core::{
-    ArrowCsrView, BipartiteFeatureSet, CsrGraph, DenseVectorSet, DiskGraphCatalog, EntityTileShard,
-    Error, Result, VectorTileShard, encode_features_csr as core_encode_csr,
+    ArrowCsrView, BipartiteFeatureSet, CsrGraph, CsvEdgeOpts, CsvFeatureOpts, DenseVectorSet,
+    DiskFeatureCatalog, DiskGraphCatalog, EntityTileShard, Error, Result, StreamingGraphArWriter,
+    VectorTileShard, encode_features_csr as core_encode_csr,
     encode_features_slice as core_encode_slice, export_graph_csv, export_graph_graphar,
-    export_graph_ipc, import_graph_csr, import_graph_csv, import_graph_edges, import_graph_graphar,
-    import_graph_ipc_mmap, load_features_csv as core_load_feat_csv,
+    export_graph_ipc, import_graph_csr, import_graph_csv, import_graph_csv_with,
+    import_graph_edges, import_graph_graphar, import_graph_ipc_mmap,
+    load_features_csv as core_load_feat_csv, load_features_csv_with as core_load_feat_csv_with,
     load_features_parquet as core_load_feat_parquet, load_tile_arrow_ipc_mmap,
     load_vectors as core_load_vectors, save_tile_arrow_ipc,
+    scan_features_csv_sharded as core_scan_feat_csv_sharded,
+    scan_features_csv_with as core_scan_feat_csv_with, scan_graph_csv, scan_graph_csv_with,
 };
 use tg_kernels::{
     SimilarityMode, TopKHeapWorkspace, fused_cosine_knn_topk_inplace, fused_jaccard_topk_inplace,
@@ -326,11 +330,19 @@ impl Graph {
         Ok(&self.as_csr()?.weights)
     }
 
-    /// Borrow optional external string node labels (`length == num_nodes`).
+    /// Borrow optional external string node labels (`length == num_nodes`) for `InMemory` graphs.
     pub fn node_names(&self) -> Option<&[String]> {
         match &self.backing {
             GraphBacking::InMemory { csr, .. } => csr.node_names.as_deref(),
             GraphBacking::DiskScanned { .. } => None,
+        }
+    }
+
+    /// Load optional external string node labels (`length == num_nodes`) for either `InMemory` or `DiskScanned` graphs.
+    pub fn load_node_names(&self) -> Result<Option<Vec<String>>> {
+        match &self.backing {
+            GraphBacking::InMemory { csr, .. } => Ok(csr.node_names.clone()),
+            GraphBacking::DiskScanned { catalog } => catalog.load_node_names(),
         }
     }
 
@@ -364,7 +376,7 @@ impl Graph {
             }
             GraphBacking::DiskScanned { catalog } => {
                 let mem = catalog.materialize_in_memory()?;
-                export_graph_csv(&mem, None, csv_path, max_edges)
+                export_graph_csv(&mem, mem.node_names.as_deref(), csv_path, max_edges)
             }
         }
     }
@@ -1339,42 +1351,132 @@ impl Graph {
 // FEATURE SET & VECTOR SET HANDLES (`build_jaccard`, `build_minhash`, `build_cosine_knn`)
 // ============================================================================
 
+#[derive(Debug, Clone)]
+enum FeatureBacking {
+    InMemory(Arc<BipartiteFeatureSet>),
+    DiskSharded {
+        catalog: Arc<DiskFeatureCatalog>,
+        materialized: Arc<OnceLock<BipartiteFeatureSet>>,
+    },
+}
+
 /// Rarity-encoded sparse node-feature dataset handle for projection-free `implicit_ppr`
 /// and Top-K similarity graph construction (`build_jaccard`, `build_minhash`).
+///
+/// Encapsulates both eager `InMemory` (`load_features_*`) and out-of-core `DiskSharded`
+/// (`scan_features_csv*`) feature shards behind a single unified API.
 #[derive(Debug, Clone)]
 pub struct FeatureSet {
-    inner: Arc<BipartiteFeatureSet>,
+    backing: FeatureBacking,
 }
 
 impl FeatureSet {
-    /// Wrap a [`BipartiteFeatureSet`].
+    /// Wrap an in-memory [`BipartiteFeatureSet`].
     pub fn from_raw(inner: BipartiteFeatureSet) -> Self {
         Self {
-            inner: Arc::new(inner),
+            backing: FeatureBacking::InMemory(Arc::new(inner)),
+        }
+    }
+
+    /// Wrap an out-of-core [`DiskFeatureCatalog`] (`scan_features_csv*`).
+    pub fn from_disk_catalog(catalog: DiskFeatureCatalog) -> Self {
+        Self {
+            backing: FeatureBacking::DiskSharded {
+                catalog: Arc::new(catalog),
+                materialized: Arc::new(OnceLock::new()),
+            },
+        }
+    }
+
+    /// True if this feature set streams Arrow IPC shards on demand from disk (`scan_features_csv*`).
+    #[inline]
+    pub fn is_disk_scanned(&self) -> bool {
+        matches!(self.backing, FeatureBacking::DiskSharded { .. })
+    }
+
+    /// Borrow underlying [`BipartiteFeatureSet`] (lazily materializing disk shards if `DiskSharded`).
+    pub fn try_as_raw(&self) -> Result<&BipartiteFeatureSet> {
+        match &self.backing {
+            FeatureBacking::InMemory(b) => Ok(b.as_ref()),
+            FeatureBacking::DiskSharded {
+                catalog,
+                materialized,
+            } => {
+                if let Some(m) = materialized.get() {
+                    return Ok(m);
+                }
+                let built = catalog.materialize_in_memory()?;
+                let _ = materialized.set(built);
+                materialized
+                    .get()
+                    .ok_or_else(|| Error::Internal("OnceLock initialization failed".into()))
+            }
         }
     }
 
     /// Borrow underlying [`BipartiteFeatureSet`].
     #[inline]
     pub fn as_raw(&self) -> &BipartiteFeatureSet {
-        &self.inner
+        static EMPTY_BIPARTITE: OnceLock<BipartiteFeatureSet> = OnceLock::new();
+        if let Ok(raw) = self.try_as_raw() {
+            return raw;
+        }
+        EMPTY_BIPARTITE.get_or_init(|| BipartiteFeatureSet {
+            num_nodes: 0,
+            num_entities: 0,
+            indptr: vec![0],
+            indices: Vec::new(),
+            idf_weights: Vec::new(),
+            node_weight_sums: Vec::new(),
+            degrees: Vec::new(),
+            node_names: None,
+            entity_names: None,
+        })
+    }
+
+    /// Borrow rarity-ascending IDF weights (`length == num_features`).
+    #[inline]
+    pub fn idf_weights(&self) -> &[f32] {
+        match &self.backing {
+            FeatureBacking::InMemory(b) => &b.idf_weights,
+            FeatureBacking::DiskSharded { catalog, .. } => &catalog.idf_weights,
+        }
+    }
+
+    /// Load optional external string node names (`length == num_nodes`).
+    pub fn load_node_names(&self) -> Result<Option<Vec<String>>> {
+        match &self.backing {
+            FeatureBacking::InMemory(b) => Ok(b.node_names.clone()),
+            FeatureBacking::DiskSharded { catalog, .. } => catalog.load_node_names(),
+        }
     }
 
     /// Number of left-side nodes.
     #[inline]
     pub fn num_nodes(&self) -> usize {
-        self.inner.num_nodes
+        match &self.backing {
+            FeatureBacking::InMemory(b) => b.num_nodes,
+            FeatureBacking::DiskSharded { catalog, .. } => catalog.num_nodes,
+        }
     }
 
     /// Number of unique right-side features.
     #[inline]
     pub fn num_features(&self) -> usize {
-        self.inner.num_entities
+        match &self.backing {
+            FeatureBacking::InMemory(b) => b.num_entities,
+            FeatureBacking::DiskSharded { catalog, .. } => catalog.num_entities,
+        }
     }
 
-    /// Extract a contiguous tile shard `[start_nodes .. start_nodes + count_nodes)` for ring services.
+    /// Extract a contiguous tile shard `[start_nodes .. start_nodes + count_nodes)` for ring services or out-of-core tiling.
     pub fn slice_tile(&self, start_nodes: usize, count_nodes: usize) -> Result<EntityTileShard> {
-        self.inner.slice_tile(start_nodes, count_nodes)
+        match &self.backing {
+            FeatureBacking::InMemory(b) => b.slice_tile(start_nodes, count_nodes),
+            FeatureBacking::DiskSharded { catalog, .. } => {
+                catalog.slice_tile(start_nodes, count_nodes)
+            }
+        }
     }
 
     /// Projection-free Personalized PageRank directly over node-feature incidence without materializing $O(N^2)$ edges.
@@ -1410,7 +1512,14 @@ impl FeatureSet {
                 });
             }
         }
-        compute_implicit_ppr(&self.inner, seeds, alpha, max_iters, tol_l1, None)
+        match &self.backing {
+            FeatureBacking::InMemory(b) => {
+                compute_implicit_ppr(b, seeds, alpha, max_iters, tol_l1, None)
+            }
+            FeatureBacking::DiskSharded { catalog, .. } => {
+                compute_implicit_ppr_disk_sharded(catalog, seeds, alpha, max_iters, tol_l1, None)
+            }
+        }
     }
 
     /// Build an exact Top-K Jaccard similarity [`Graph`] via lossless PPJoin rarity prefix filtering.
@@ -1457,7 +1566,8 @@ impl FeatureSet {
         }
 
         let tile_nodes = opts.tile_nodes.max(1);
-        if self.inner.num_nodes == 0 {
+        let num_nodes = self.num_nodes();
+        if num_nodes == 0 {
             let empty = CsrGraph::new(0, vec![0], Vec::new(), Vec::new())?;
             if let Some(ref dir) = opts.out_dir {
                 export_graph_graphar(&empty, dir, tile_nodes)?;
@@ -1468,13 +1578,22 @@ impl FeatureSet {
             return Ok(Graph::from_csr(empty));
         }
 
+        // True end-to-end out-of-core output streaming when `out_dir` + `return_disk_scanned` are set on local engines:
+        if !matches!(engine, Engine::Ring(_)) && opts.return_disk_scanned {
+            if let Some(ref out_dir) = opts.out_dir {
+                let catalog =
+                    self.build_local_streaming_graphar(opts, mode, tile_nodes, &engine, out_dir)?;
+                return Ok(Graph::from_catalog(catalog));
+            }
+        }
+
         let mut csr = match engine {
             Engine::Ring(ref ring) => self.build_flight_ring_partition(opts, mode, ring)?,
             ref local_eng => self.build_local_ping_pong(opts, mode, tile_nodes, local_eng)?,
         };
 
-        if csr.node_names.is_none() && csr.num_nodes == self.inner.num_nodes {
-            csr.node_names.clone_from(&self.inner.node_names);
+        if csr.node_names.is_none() && csr.num_nodes == num_nodes {
+            csr.node_names = self.load_node_names()?;
         }
 
         if let Some(ref dir) = opts.out_dir {
@@ -1486,6 +1605,70 @@ impl FeatureSet {
         Ok(Graph::from_csr(csr))
     }
 
+    fn build_local_streaming_graphar(
+        &self,
+        opts: &BuildOpts,
+        mode: SimilarityMode,
+        tile_nodes: usize,
+        engine: &Engine,
+        out_dir: &Path,
+    ) -> Result<DiskGraphCatalog> {
+        let total_nodes = self.num_nodes();
+        let num_tiles = total_nodes.div_ceil(tile_nodes);
+        let device = engine.to_compute_device();
+        let mut writer = StreamingGraphArWriter::new(out_dir, total_nodes, tile_nodes)?;
+
+        match &self.backing {
+            FeatureBacking::InMemory(b) => {
+                if let Some(ref names) = b.node_names {
+                    writer.write_node_names(names)?;
+                }
+            }
+            FeatureBacking::DiskSharded { catalog, .. } => {
+                writer.copy_node_names_file(&catalog.cache_dir.join("node_names.txt"))?;
+            }
+        }
+
+        for anchor_idx in 0..num_tiles {
+            let anchor_shard = self.slice_tile(anchor_idx * tile_nodes, tile_nodes)?;
+            let mut workspace = TopKHeapWorkspace::new(
+                anchor_shard.start_node_id,
+                anchor_shard.num_nodes,
+                opts.top_k,
+            )?;
+
+            let self_clone = self.clone();
+            let (tx, rx) = mpsc::sync_channel::<Result<EntityTileShard>>(1);
+            let producer = thread::spawn(move || {
+                for t in 0..num_tiles {
+                    let loaded = self_clone.slice_tile(t * tile_nodes, tile_nodes);
+                    if tx.send(loaded).is_err() {
+                        break;
+                    }
+                }
+            });
+
+            for incoming_res in rx {
+                let incoming_shard = incoming_res?;
+                fused_jaccard_topk_inplace(
+                    &anchor_shard,
+                    &incoming_shard,
+                    self.idf_weights(),
+                    opts.threshold_tau,
+                    mode,
+                    device,
+                    &mut workspace,
+                )?;
+            }
+            let _ = producer.join();
+
+            let csr_tile = workspace.into_csr_tile()?;
+            writer.write_tile(anchor_idx, &csr_tile)?;
+        }
+
+        writer.finish_and_scan(true)
+    }
+
     fn build_local_ping_pong(
         &self,
         opts: &BuildOpts,
@@ -1493,9 +1676,10 @@ impl FeatureSet {
         tile_nodes: usize,
         engine: &Engine,
     ) -> Result<CsrGraph> {
-        let features = &self.inner;
-        let num_tiles = features.num_nodes.div_ceil(tile_nodes);
+        let total_nodes = self.num_nodes();
+        let num_tiles = total_nodes.div_ceil(tile_nodes);
         let device = engine.to_compute_device();
+        let idf_weights = self.idf_weights();
 
         if let Some(ref work_dir) = opts.work_dir {
             let shard_dir = work_dir.join("arrow_shards");
@@ -1505,7 +1689,7 @@ impl FeatureSet {
             let mut shard_paths = Vec::with_capacity(num_tiles);
             for t in 0..num_tiles {
                 let start = t * tile_nodes;
-                let shard = features.slice_tile(start, tile_nodes)?;
+                let shard = self.slice_tile(start, tile_nodes)?;
                 let p = shard_dir.join(format!("shard_{}", t));
                 save_tile_arrow_ipc(&shard, &p)?;
                 shard_paths.push(p);
@@ -1523,7 +1707,6 @@ impl FeatureSet {
             for anchor_idx in 0..num_tiles {
                 let tile_out_dir = ckpt_dir.join(format!("tile_{}.graphar", anchor_idx));
                 if manifest.is_tile_completed(anchor_idx) && tile_out_dir.exists() {
-                    // Checkpointed tile export in `build_local_ping_pong`: reload partitioned tile without square bound check
                     let cached_tile = tg_core::DiskGraphCatalog::scan_graphar(&tile_out_dir)
                         .and_then(|cat| {
                             let mut indptr = Vec::with_capacity(cat.num_nodes + 1);
@@ -1571,7 +1754,7 @@ impl FeatureSet {
                     fused_jaccard_topk_inplace(
                         &anchor_shard,
                         &incoming_shard,
-                        &features.idf_weights,
+                        idf_weights,
                         opts.threshold_tau,
                         mode,
                         device,
@@ -1589,8 +1772,49 @@ impl FeatureSet {
             return CsrGraph::concat_tiles(&completed_csr_tiles);
         }
 
+        // DiskSharded out-of-core path: stream shards via 1-slot double buffer without holding all shards in RAM
+        if self.is_disk_scanned() {
+            let mut csr_tiles = Vec::with_capacity(num_tiles);
+            for anchor_idx in 0..num_tiles {
+                let anchor_shard = self.slice_tile(anchor_idx * tile_nodes, tile_nodes)?;
+                let mut workspace = TopKHeapWorkspace::new(
+                    anchor_shard.start_node_id,
+                    anchor_shard.num_nodes,
+                    opts.top_k,
+                )?;
+
+                let self_clone = self.clone();
+                let (tx, rx) = mpsc::sync_channel::<Result<EntityTileShard>>(1);
+                let producer = thread::spawn(move || {
+                    for t in 0..num_tiles {
+                        let loaded = self_clone.slice_tile(t * tile_nodes, tile_nodes);
+                        if tx.send(loaded).is_err() {
+                            break;
+                        }
+                    }
+                });
+
+                for incoming_res in rx {
+                    let incoming_shard = incoming_res?;
+                    fused_jaccard_topk_inplace(
+                        &anchor_shard,
+                        &incoming_shard,
+                        idf_weights,
+                        opts.threshold_tau,
+                        mode,
+                        device,
+                        &mut workspace,
+                    )?;
+                }
+                let _ = producer.join();
+
+                csr_tiles.push(workspace.into_csr_tile()?);
+            }
+            return CsrGraph::concat_tiles(&csr_tiles);
+        }
+
         let shards: Vec<EntityTileShard> = (0..num_tiles)
-            .map(|t| features.slice_tile(t * tile_nodes, tile_nodes))
+            .map(|t| self.slice_tile(t * tile_nodes, tile_nodes))
             .collect::<Result<Vec<_>>>()?;
 
         let mut csr_tiles = Vec::with_capacity(num_tiles);
@@ -1616,7 +1840,7 @@ impl FeatureSet {
                     fused_jaccard_topk_inplace(
                         anchor_shard,
                         incoming_shard,
-                        &features.idf_weights,
+                        idf_weights,
                         opts.threshold_tau,
                         mode,
                         device,
@@ -1638,11 +1862,12 @@ impl FeatureSet {
         mode: SimilarityMode,
         ring: &RingCluster,
     ) -> Result<CsrGraph> {
-        let features = &self.inner;
+        let total_nodes = self.num_nodes();
         let world_size = ring.peer_urls.len();
-        let part_nodes = features.num_nodes.div_ceil(world_size);
-        let local_start = (ring.local_rank * part_nodes).min(features.num_nodes);
-        let anchor_shard = features.slice_tile(local_start, part_nodes)?;
+        let part_nodes = total_nodes.div_ceil(world_size);
+        let local_start = (ring.local_rank * part_nodes).min(total_nodes);
+        let anchor_shard = self.slice_tile(local_start, part_nodes)?;
+        let idf_weights = self.idf_weights();
 
         let mut workspace = TopKHeapWorkspace::new(
             anchor_shard.start_node_id,
@@ -1654,7 +1879,7 @@ impl FeatureSet {
         fused_jaccard_topk_inplace(
             &anchor_shard,
             &anchor_shard,
-            &features.idf_weights,
+            idf_weights,
             opts.threshold_tau,
             mode,
             local_device,
@@ -1701,7 +1926,7 @@ impl FeatureSet {
             fused_jaccard_topk_inplace(
                 &anchor_shard,
                 &incoming_shard,
-                &features.idf_weights,
+                idf_weights,
                 opts.threshold_tau,
                 mode,
                 local_device,
@@ -1823,6 +2048,26 @@ pub fn import_csv(path: &Path, has_header: bool, delimiter: u8, directed: bool) 
     )?))
 }
 
+/// Import an existing graph into memory from a CSV/TSV edge list with explicit column names
+/// (`src_col`, `dst_col`, `weight_col`) and/or a separate vertex CSV (`nodes_path` + `node_col`).
+pub fn import_csv_with(path: &Path, opts: &CsvEdgeOpts) -> Result<Graph> {
+    Ok(Graph::from_csr(import_graph_csv_with(path, opts)?))
+}
+
+/// Lazily mount a large CSV/TSV edge list via external 2-pass bucket-sorting into chunked disk files,
+/// returning a `< 1 MB` `DiskScanned` [`Graph`] supporting out-of-core streaming & on-demand subgraphs.
+pub fn scan_csv(path: &Path, has_header: bool, delimiter: u8, directed: bool) -> Result<Graph> {
+    Ok(Graph::from_catalog(scan_graph_csv(
+        path, has_header, delimiter, directed,
+    )?))
+}
+
+/// Lazily mount a large CSV/TSV edge list with explicit column names (`src_col`, `dst_col`, `weight_col`),
+/// optional companion `nodes_path` (`node_col`), custom `chunk_nodes`, and persistent `cache_dir`.
+pub fn scan_csv_with(path: &Path, opts: &CsvEdgeOpts) -> Result<Graph> {
+    Ok(Graph::from_catalog(scan_graph_csv_with(path, opts)?))
+}
+
 /// Import an existing graph into memory from `(src, dst, weight)` edge tuples.
 pub fn import_edges(
     num_nodes_hint: Option<usize>,
@@ -1888,7 +2133,7 @@ pub fn export_csv(graph: &Graph, csv_path: &Path, max_edges: usize) -> Result<()
     graph.export_csv(csv_path, max_edges)
 }
 
-/// Load and rarity-encode sparse node-feature sets from a 2-column CSV (`node_id,f1|f2|f3`).
+/// Load and rarity-encode sparse node-feature sets from a CSV (`node_id,f1|f2|f3`).
 pub fn load_features_csv(
     path: &Path,
     has_header: bool,
@@ -1903,6 +2148,11 @@ pub fn load_features_csv(
         item_sep,
         weighted_idf,
     )?))
+}
+
+/// Load and rarity-encode sparse node-feature sets from a CSV with explicit `node_col` and `features_col`.
+pub fn load_features_csv_with(path: &Path, opts: &CsvFeatureOpts) -> Result<FeatureSet> {
+    Ok(FeatureSet::from_raw(core_load_feat_csv_with(path, opts)?))
 }
 
 /// Load and rarity-encode sparse node-feature sets from a Parquet file (`node_col`, `features_col`).
@@ -1930,7 +2180,8 @@ pub fn scan_features_parquet(
     load_features_parquet(path, node_col, features_col, weighted_idf)
 }
 
-/// Scan and rarity-encode sparse node-feature sets from CSV for out-of-core tiled construction.
+/// Lazily shard and rarity-encode a multi-gigabyte CSV feature table onto Arrow IPC disk tiles
+/// (`< 1 MB` + vocabulary IDF in RAM) for out-of-core `build_jaccard`, `build_minhash`, and `implicit_ppr`.
 pub fn scan_features_csv(
     path: &Path,
     has_header: bool,
@@ -1938,7 +2189,21 @@ pub fn scan_features_csv(
     item_sep: char,
     weighted_idf: bool,
 ) -> Result<FeatureSet> {
-    load_features_csv(path, has_header, delimiter, item_sep, weighted_idf)
+    Ok(FeatureSet::from_disk_catalog(core_scan_feat_csv_sharded(
+        path,
+        has_header,
+        delimiter,
+        item_sep,
+        weighted_idf,
+    )?))
+}
+
+/// Lazily shard and rarity-encode a CSV feature table onto Arrow IPC disk tiles with explicit
+/// `node_col` / `features_col`, `tile_nodes`, and optional `cache_dir`.
+pub fn scan_features_csv_with(path: &Path, opts: &CsvFeatureOpts) -> Result<FeatureSet> {
+    Ok(FeatureSet::from_disk_catalog(core_scan_feat_csv_with(
+        path, opts,
+    )?))
 }
 
 /// Encode in-memory string feature lists into a rarity-ordered [`FeatureSet`].

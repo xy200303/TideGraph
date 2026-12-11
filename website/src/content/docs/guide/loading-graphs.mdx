@@ -9,24 +9,33 @@ TideGraph unifies all graph representations behind a single `Graph` handle backe
 
 Use `import_*` when your edge topology already exists and fits in workstation RAM.
 
-### 1. Zero-Row-Allocation CSV / TSV Edge Lists (`import_csv`)
+### 1. Zero-Row-Allocation CSV / TSV Edge Lists (`import_csv` & `import_csv_with`)
 
 Best for small-to-medium existing networks (`10K` to `50M` edges). Powered by reusable `csv::ByteRecord` buffers, `memchr` delimiter scanning, and `fast-float2` parsing without per-line `String` heap allocations:
 
-- **Accepted columns**: 2-column unweighted (`src,dst`, weight defaults to `1.0`) or 3-column weighted (`src,dst,weight`).
+- **Positional or explicit column names**: Defaults to positional `(0, 1, optional 2)`, or explicitly selects header names via `src_col`, `dst_col`, and optional `weight_col` on multi-column business tables.
+- **Companion vertex table (`nodes.csv` + `node_col`)**: Pre-registers canonical `0..N-1` vertex IDs (including degree-0 isolated vertices) when vertices and edges live in separate CSV files.
 - **Automatic vertex ID interning**: String or non-contiguous integer IDs are mapped to dense `0..N` IDs while preserving `node_names` for `export_csv`.
 - **Directed vs Undirected**: Setting `directed = false` inserts symmetric reverse edges and deduplicates parallel edges automatically.
 
 ```rust
 use std::path::Path;
-use tidegraph as tg;
+use tidegraph::{self as tg, CsvEdgeOpts};
 
+// 1. Positional 2/3-column CSV:
 let graph = tg::import_csv(
     Path::new("citations.csv"),
     true,  // has_header
     b',',  // delimiter (use b'\t' for TSV)
     false, // directed = false -> symmetric undirected graph
 )?;
+
+// 2. Multi-column CSV with explicit column names + companion nodes.csv:
+let opts = CsvEdgeOpts::new()
+    .with_directed(false)
+    .with_columns("from_patent", "to_patent", Some("sim_score"))
+    .with_nodes_csv("patents_nodes.csv", Some("node_id"));
+let named_graph = tg::import_csv_with(Path::new("patent_relations.csv"), &opts)?;
 ```
 
 ### 2. In-Memory Edge Tuples & Raw CSR (`import_edges` / `import_csr`)
@@ -62,14 +71,23 @@ g_mmap.export_csv(Path::new("./top_5000.csv"), 5_000)?;
 
 ---
 
-## Part 2: `< 1 MB` Out-of-Core Lazy Disk Mounting (`scan_*`)
+## Part 2: `< 1 MB` Out-of-Core Lazy Disk Mounting (`scan_csv`, `scan_graphar`, `scan_ipc`)
 
-When a persisted graph exceeds physical RAM, mount it via `scan_graphar` or `scan_ipc`. It returns the **exact same `Graph` type** while reading `< 1 MB` of chunk offset metadata upfront:
+When an edge table or persisted graph exceeds physical RAM, mount it via `scan_csv` / `scan_csv_with` (external 2-pass `< 16 MiB` bounded bucket-sort into Snappy GraphAr chunks with `mtime + size` fingerprint cache reuse), `scan_graphar`, or `scan_ipc`. All return the **exact same `Graph` type** while holding `< 1 MB` of chunk offset metadata in RAM:
 
 ```rust
 use std::path::Path;
-use tidegraph as tg;
+use tidegraph::{self as tg, CsvEdgeOpts};
 
+// Directly mount a multi-tens-of-GB CSV without loading the full edge list into RAM:
+let csv_opts = CsvEdgeOpts::new()
+    .with_columns("src_id", "dst_id", Some("weight"))
+    .with_nodes_csv("nodes.csv", Some("node_id"))
+    .with_cache_dir("./huge_csv_cache");
+let huge_csv = tg::scan_csv_with(Path::new("./100gb_edges.csv"), &csv_opts)?;
+assert!(huge_csv.is_disk_scanned());
+
+// Or mount an existing GraphAr directory in < 1 ms:
 let huge = tg::scan_graphar(Path::new("./billion_edges.graphar"))?;
 assert!(huge.is_disk_scanned());
 
@@ -89,12 +107,24 @@ let local = huge.subgraph(&[0, 42], 2)?;
 
 ```rust
 use std::path::Path;
-use tidegraph::{self as tg, BuildOpts};
+use tidegraph::{self as tg, BuildOpts, CsvFeatureOpts};
 
+// Eager in-memory load (2-column positional or named columns via load_features_csv_with):
 let features = tg::load_features_csv(Path::new("features.csv"), true, b',', '|', /*weighted_idf=*/true)?;
 
-// Lossless exact rarity-prefix filtered Top-K Jaccard
-let exact_graph = features.build_jaccard(&BuildOpts::new(50, 0.30))?;
+// Or out-of-core disk-sharded scan on multi-GB wide CSVs (explicit node_col & features_col):
+let f_opts = CsvFeatureOpts::new()
+    .with_columns("node_id", "entity_list")
+    .with_tile_nodes(250_000)
+    .with_cache_dir("./feat_shards");
+let huge_features = tg::scan_features_csv_with(Path::new("100gb_features.csv"), &f_opts)?;
+
+// Lossless exact rarity-prefix filtered Top-K Jaccard (streams shards & writes output tiles incrementally)
+let exact_graph = huge_features.build_jaccard(
+    &BuildOpts::new(50, 0.30)
+        .with_out_dir("./sim.graphar")
+        .with_disk_scanned_output(true),
+)?;
 
 // 64-byte DOPH 4-bit MinHash (CPU SWAR POPCNT, CUDA PTX, or cross-vendor wgpu)
 let approx_graph = features.build_minhash(&BuildOpts::new(50, 0.30))?;

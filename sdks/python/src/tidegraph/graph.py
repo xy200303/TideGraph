@@ -113,6 +113,11 @@ class Graph:
         ip, idx, wt = self._graph.csr_arrays()
         return list(ip), list(idx), list(wt)
 
+    def node_names(self) -> list[str] | None:
+        """Return canonical `0..N-1` vertex ID names loaded from CSV or GraphAr, if present."""
+        names = self._graph.node_names()
+        return None if names is None else list(names)
+
     def export_graphar(self, root_dir: str, chunk_nodes: int = 250_000) -> None:
         self._graph.export_graphar(root_dir, chunk_nodes)
 

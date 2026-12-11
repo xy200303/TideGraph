@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use tidegraph::{
-    self as tg, BuildOpts, Engine, Error, FeatureSet, Graph, QualityObjective, RingCluster,
-    VectorSet,
+    self as tg, BuildOpts, CsvEdgeOpts, CsvFeatureOpts, Engine, Error, FeatureSet, Graph,
+    QualityObjective, RingCluster, VectorSet,
 };
 
 fn to_py_err(err: Error) -> PyErr {
@@ -160,6 +160,10 @@ impl PyGraph {
     fn csr_arrays(&self) -> PyResult<(Vec<i64>, Vec<u32>, Vec<f32>)> {
         let csr = self.inner.as_csr().map_err(to_py_err)?;
         Ok((csr.indptr.clone(), csr.indices.clone(), csr.weights.clone()))
+    }
+
+    fn node_names(&self) -> PyResult<Option<Vec<String>>> {
+        self.inner.load_node_names().map_err(to_py_err)
     }
 
     #[pyo3(signature = (root_dir, chunk_nodes=250_000))]
@@ -444,6 +448,15 @@ impl PyFeatureSet {
         self.inner.num_features()
     }
 
+    #[getter]
+    fn is_disk_scanned(&self) -> bool {
+        self.inner.is_disk_scanned()
+    }
+
+    fn node_names(&self) -> PyResult<Option<Vec<String>>> {
+        self.inner.load_node_names().map_err(to_py_err)
+    }
+
     #[pyo3(signature = (seeds, alpha=0.85, max_iters=30, tol_l1=1e-6, engine=None))]
     fn implicit_ppr(
         &self,
@@ -585,16 +598,93 @@ fn py_connect_ring(
 }
 
 #[pyfunction]
-#[pyo3(signature = (csv_path, has_header=true, delimiter=",", directed=false))]
+#[pyo3(signature = (
+    csv_path,
+    has_header=true,
+    delimiter=",",
+    directed=false,
+    src_col=None,
+    dst_col=None,
+    weight_col=None,
+    nodes_csv=None,
+    node_col=None,
+    nodes_has_header=true
+))]
+#[allow(clippy::too_many_arguments)]
 fn py_import_csv(
     csv_path: &str,
     has_header: bool,
     delimiter: &str,
     directed: bool,
+    src_col: Option<String>,
+    dst_col: Option<String>,
+    weight_col: Option<String>,
+    nodes_csv: Option<String>,
+    node_col: Option<String>,
+    nodes_has_header: bool,
 ) -> PyResult<PyGraph> {
     let delim = delimiter.as_bytes().first().copied().unwrap_or(b',');
-    let g =
-        tg::import_csv(&PathBuf::from(csv_path), has_header, delim, directed).map_err(to_py_err)?;
+    let opts = CsvEdgeOpts {
+        has_header,
+        delimiter: delim,
+        directed,
+        src_col,
+        dst_col,
+        weight_col,
+        nodes_path: nodes_csv.map(PathBuf::from),
+        node_col,
+        nodes_has_header,
+        ..CsvEdgeOpts::default()
+    };
+    let g = tg::import_csv_with(&PathBuf::from(csv_path), &opts).map_err(to_py_err)?;
+    Ok(PyGraph { inner: g })
+}
+
+#[pyfunction]
+#[pyo3(signature = (
+    csv_path,
+    has_header=true,
+    delimiter=",",
+    directed=false,
+    src_col=None,
+    dst_col=None,
+    weight_col=None,
+    nodes_csv=None,
+    node_col=None,
+    nodes_has_header=true,
+    chunk_nodes=250_000,
+    cache_dir=None
+))]
+#[allow(clippy::too_many_arguments)]
+fn py_scan_csv(
+    csv_path: &str,
+    has_header: bool,
+    delimiter: &str,
+    directed: bool,
+    src_col: Option<String>,
+    dst_col: Option<String>,
+    weight_col: Option<String>,
+    nodes_csv: Option<String>,
+    node_col: Option<String>,
+    nodes_has_header: bool,
+    chunk_nodes: usize,
+    cache_dir: Option<String>,
+) -> PyResult<PyGraph> {
+    let delim = delimiter.as_bytes().first().copied().unwrap_or(b',');
+    let opts = CsvEdgeOpts {
+        has_header,
+        delimiter: delim,
+        directed,
+        src_col,
+        dst_col,
+        weight_col,
+        nodes_path: nodes_csv.map(PathBuf::from),
+        node_col,
+        nodes_has_header,
+        chunk_nodes: chunk_nodes.max(1),
+        cache_dir: cache_dir.map(PathBuf::from),
+    };
+    let g = tg::scan_csv_with(&PathBuf::from(csv_path), &opts).map_err(to_py_err)?;
     Ok(PyGraph { inner: g })
 }
 
@@ -646,24 +736,76 @@ fn py_scan_ipc(ipc_path: &str, chunk_nodes: usize) -> PyResult<PyGraph> {
 }
 
 #[pyfunction]
-#[pyo3(signature = (csv_path, has_header=true, delimiter=",", item_sep="|", weighted_idf=true))]
+#[pyo3(signature = (
+    csv_path,
+    has_header=true,
+    delimiter=",",
+    item_sep="|",
+    weighted_idf=true,
+    node_col=None,
+    features_col=None
+))]
 fn py_load_features_csv(
     csv_path: &str,
     has_header: bool,
     delimiter: &str,
     item_sep: &str,
     weighted_idf: bool,
+    node_col: Option<String>,
+    features_col: Option<String>,
 ) -> PyResult<PyFeatureSet> {
     let delim = delimiter.as_bytes().first().copied().unwrap_or(b',');
     let sep = item_sep.chars().next().unwrap_or('|');
-    let fs = tg::load_features_csv(
-        &PathBuf::from(csv_path),
+    let opts = CsvFeatureOpts {
         has_header,
-        delim,
-        sep,
+        delimiter: delim,
+        item_sep: sep,
         weighted_idf,
-    )
-    .map_err(to_py_err)?;
+        node_col,
+        features_col,
+        ..CsvFeatureOpts::default()
+    };
+    let fs = tg::load_features_csv_with(&PathBuf::from(csv_path), &opts).map_err(to_py_err)?;
+    Ok(PyFeatureSet { inner: fs })
+}
+
+#[pyfunction]
+#[pyo3(signature = (
+    csv_path,
+    has_header=true,
+    delimiter=",",
+    item_sep="|",
+    weighted_idf=true,
+    node_col=None,
+    features_col=None,
+    tile_nodes=250_000,
+    cache_dir=None
+))]
+#[allow(clippy::too_many_arguments)]
+fn py_scan_features_csv(
+    csv_path: &str,
+    has_header: bool,
+    delimiter: &str,
+    item_sep: &str,
+    weighted_idf: bool,
+    node_col: Option<String>,
+    features_col: Option<String>,
+    tile_nodes: usize,
+    cache_dir: Option<String>,
+) -> PyResult<PyFeatureSet> {
+    let delim = delimiter.as_bytes().first().copied().unwrap_or(b',');
+    let sep = item_sep.chars().next().unwrap_or('|');
+    let opts = CsvFeatureOpts {
+        has_header,
+        delimiter: delim,
+        item_sep: sep,
+        weighted_idf,
+        node_col,
+        features_col,
+        tile_nodes: tile_nodes.max(1),
+        cache_dir: cache_dir.map(PathBuf::from),
+    };
+    let fs = tg::scan_features_csv_with(&PathBuf::from(csv_path), &opts).map_err(to_py_err)?;
     Ok(PyFeatureSet { inner: fs })
 }
 
@@ -720,6 +862,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_pop_scoped_engine, m)?)?;
     m.add_function(wrap_pyfunction!(py_connect_ring, m)?)?;
     m.add_function(wrap_pyfunction!(py_import_csv, m)?)?;
+    m.add_function(wrap_pyfunction!(py_scan_csv, m)?)?;
     m.add_function(wrap_pyfunction!(py_import_edges, m)?)?;
     m.add_function(wrap_pyfunction!(py_import_csr, m)?)?;
     m.add_function(wrap_pyfunction!(py_import_graphar, m)?)?;
@@ -727,6 +870,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_scan_graphar, m)?)?;
     m.add_function(wrap_pyfunction!(py_scan_ipc, m)?)?;
     m.add_function(wrap_pyfunction!(py_load_features_csv, m)?)?;
+    m.add_function(wrap_pyfunction!(py_scan_features_csv, m)?)?;
     m.add_function(wrap_pyfunction!(py_load_features_parquet, m)?)?;
     m.add_function(wrap_pyfunction!(py_encode_features_slice, m)?)?;
     m.add_function(wrap_pyfunction!(py_load_vectors, m)?)?;

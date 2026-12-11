@@ -34,6 +34,22 @@ type BuildOptions struct {
 	Engine    Engine
 }
 
+// CSVEdgeOptions configures explicit column names, companion `nodes.csv`, and out-of-core chunking
+// for `ImportCSVWithOptions` and `ScanCSV`.
+type CSVEdgeOptions struct {
+	HasHeader      bool
+	Delimiter      byte
+	Directed       bool
+	SrcCol         string
+	DstCol         string
+	WeightCol      string
+	NodesCSVPath   string
+	NodeCol        string
+	NodesHasHeader bool
+	ChunkNodes     int
+	CacheDir       string
+}
+
 // RingConfig configures a rate-limited remote `tidegraphd` Arrow Flight ring client.
 type RingConfig struct {
 	Peers       []string
@@ -147,6 +163,24 @@ func ImportCSV(ctx context.Context, csvPath string, hasHeader bool, delimiter by
 	return cgoImportCSV(csvPath, hasHeader, delimiter, directed)
 }
 
+// ImportCSVWithOptions imports a CSV/TSV edge list into memory using explicit header column names
+// (`SrcCol`, `DstCol`, `WeightCol`) and/or a separate vertex CSV (`NodesCSVPath`, `NodeCol`).
+func ImportCSVWithOptions(ctx context.Context, csvPath string, opts CSVEdgeOptions) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return cgoImportCSVWithOptions(csvPath, opts)
+}
+
+// ScanCSV lazily mounts a large CSV/TSV edge list via external 2-pass bucket-sorting into chunked disk files,
+// returning a `< 1 MB` DiskScanned Graph supporting out-of-core streaming and on-demand subgraphs.
+func ScanCSV(ctx context.Context, csvPath string, opts CSVEdgeOptions) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return cgoScanCSV(csvPath, opts)
+}
+
 // ImportGraphAr imports an existing persisted graph into memory from an Apache GraphAr directory.
 func ImportGraphAr(ctx context.Context, rootDir string) (*Graph, error) {
 	if err := ctx.Err(); err != nil {
@@ -187,14 +221,15 @@ func LoadVectors(ctx context.Context, flatData []float32, dim int) (*VectorSet, 
 
 // Graph wraps a native unified TideGraph handle (`InMemory` or `DiskScanned`).
 type Graph struct {
-	mu       sync.RWMutex
-	rawPtr   uintptr
-	release  func()
-	closed   bool
-	Nodes    int
-	Edges    int
-	Directed bool
-	Density  float64
+	mu          sync.RWMutex
+	rawPtr      uintptr
+	release     func()
+	closed      bool
+	Nodes       int
+	Edges       int
+	Directed    bool
+	DiskScanned bool
+	Density     float64
 }
 
 // PageRank computes PageRank stationary scores on the graph.

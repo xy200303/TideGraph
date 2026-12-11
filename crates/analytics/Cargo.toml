@@ -2,6 +2,7 @@
 name = "tg-analytics"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 description = "Routine graph metrics, 7-centrality suite, traversal, connectivity, MST, and community algorithms across CPU, GPU, and out-of-core streams"
 

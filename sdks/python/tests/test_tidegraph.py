@@ -92,3 +92,77 @@ def test_explicit_gpu_never_silently_downgrades() -> None:
     # `scc` is a CPU-exact iterative algorithm; explicit GPU must fail fast with ValueError
     with pytest.raises(ValueError, match=r"unsupported|unavailable|GPU"):
         g.scc(engine="gpu")
+
+
+def test_named_column_csv_and_out_of_core_scan_csv(tmp_path: Path) -> None:
+    nodes_csv = tmp_path / "nodes.csv"
+    edges_csv = tmp_path / "edges.csv"
+    feats_csv = tmp_path / "features.csv"
+
+    nodes_csv.write_text(
+        "title,node_id,year\nDocA,P0,2022\nDocB,P1,2023\nDocC,P2,2024\nIsolated,P3,2025\n",
+        encoding="utf-8",
+    )
+    edges_csv.write_text(
+        "tx_id,src_id,rel_type,dst_id,score\n"
+        "1,P0,cite,P1,0.9\n"
+        "2,P1,cite,P2,0.8\n"
+        "3,P2,cite,P0,0.85\n",
+        encoding="utf-8",
+    )
+    feats_csv.write_text(
+        "seq,node_id,summary,gene_list\n"
+        "0,P0,a,BRCA1;TP53;EGFR\n"
+        "1,P1,b,BRCA1;TP53;EGFR\n"
+        "2,P2,c,KRAS;ALK;EGFR\n"
+        "3,P3,d,KRAS;ALK;EGFR\n",
+        encoding="utf-8",
+    )
+
+    g_mem = tg.import_csv(
+        str(edges_csv),
+        directed=False,
+        src_col="src_id",
+        dst_col="dst_id",
+        weight_col="score",
+        nodes_csv=str(nodes_csv),
+        node_col="node_id",
+    )
+    g_scan = tg.scan_csv(
+        str(edges_csv),
+        directed=False,
+        src_col="src_id",
+        dst_col="dst_id",
+        weight_col="score",
+        nodes_csv=str(nodes_csv),
+        node_col="node_id",
+        chunk_nodes=2,
+        cache_dir=str(tmp_path / "edge_cache"),
+    )
+
+    assert not g_mem.is_disk_scanned
+    assert g_scan.is_disk_scanned
+    assert g_mem.num_nodes == 4
+    assert g_scan.num_nodes == 4
+    assert g_mem.num_edges == 6
+    assert g_scan.num_edges == 6
+    assert g_scan.node_names() == ["P0", "P1", "P2", "P3"]
+
+    pr_mem = g_mem.pagerank(engine="cpu")
+    pr_scan = g_scan.pagerank(engine="cpu")
+    for a, b in zip(pr_mem, pr_scan, strict=True):
+        assert abs(a - b) < 1e-5
+
+    fs_scan = tg.scan_features_csv(
+        str(feats_csv),
+        item_sep=";",
+        node_col="node_id",
+        features_col="gene_list",
+        tile_nodes=2,
+        cache_dir=str(tmp_path / "feat_cache"),
+    )
+    assert fs_scan.is_disk_scanned
+    assert fs_scan.num_nodes == 4
+    built = fs_scan.build_jaccard(top_k=2, threshold_tau=0.35, tile_nodes=2, engine="cpu")
+    assert built.has_edge(0, 1)
+    assert built.has_edge(2, 3)

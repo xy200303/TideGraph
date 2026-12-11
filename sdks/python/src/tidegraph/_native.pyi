@@ -41,6 +41,7 @@ class NativeGraph:
     def to_undirected(self) -> NativeGraph: ...
     def transpose(self) -> NativeGraph: ...
     def csr_arrays(self) -> tuple[list[int], list[int], list[float]]: ...
+    def node_names(self) -> list[str] | None: ...
     def export_graphar(self, root_dir: str, chunk_nodes: int = 250_000) -> None: ...
     def export_ipc(self, ipc_path: str) -> None: ...
     def export_csv(self, csv_path: str, max_edges: int = 1_000) -> None: ...
@@ -147,6 +148,9 @@ class NativeFeatureSet:
     def num_nodes(self) -> int: ...
     @property
     def num_features(self) -> int: ...
+    @property
+    def is_disk_scanned(self) -> bool: ...
+    def node_names(self) -> list[str] | None: ...
     def implicit_ppr(
         self,
         seeds: list[int],
@@ -205,6 +209,26 @@ def py_import_csv(
     has_header: bool = True,
     delimiter: str = ",",
     directed: bool = False,
+    src_col: str | None = None,
+    dst_col: str | None = None,
+    weight_col: str | None = None,
+    nodes_csv: str | None = None,
+    node_col: str | None = None,
+    nodes_has_header: bool = True,
+) -> NativeGraph: ...
+def py_scan_csv(
+    csv_path: str,
+    has_header: bool = True,
+    delimiter: str = ",",
+    directed: bool = False,
+    src_col: str | None = None,
+    dst_col: str | None = None,
+    weight_col: str | None = None,
+    nodes_csv: str | None = None,
+    node_col: str | None = None,
+    nodes_has_header: bool = True,
+    chunk_nodes: int = 250_000,
+    cache_dir: str | None = None,
 ) -> NativeGraph: ...
 def py_import_edges(
     edges: list[tuple[int, int, float]],
@@ -227,6 +251,19 @@ def py_load_features_csv(
     delimiter: str = ",",
     item_sep: str = "|",
     weighted_idf: bool = True,
+    node_col: str | None = None,
+    features_col: str | None = None,
+) -> NativeFeatureSet: ...
+def py_scan_features_csv(
+    csv_path: str,
+    has_header: bool = True,
+    delimiter: str = ",",
+    item_sep: str = "|",
+    weighted_idf: bool = True,
+    node_col: str | None = None,
+    features_col: str | None = None,
+    tile_nodes: int = 250_000,
+    cache_dir: str | None = None,
 ) -> NativeFeatureSet: ...
 def py_load_features_parquet(
     parquet_path: str,

@@ -27,7 +27,9 @@ pub use community::{
 };
 #[cfg(feature = "gpu")]
 pub use gpu_analytics::{GpuCsrHandle, ensure_gpu_device_available};
-pub use implicit_bi::{EntityAllReduceHook, ImplicitPprResult, compute_implicit_ppr};
+pub use implicit_bi::{
+    EntityAllReduceHook, ImplicitPprResult, compute_implicit_ppr, compute_implicit_ppr_disk_sharded,
+};
 pub use plugins::{
     AnalyticsBackend, PluginAvailability, compute_leiden, compute_pagerank,
     compute_pagerank_plugin_cugraph, compute_pagerank_plugin_graphblas,

@@ -12,13 +12,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use arrow::array::{Float32Array, Int64Array, UInt32Array};
 use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema, from_ffi};
 use tidegraph_ffi::{
-    TgEngine, TgF32Buffer, TgFeatureSet, TgGraph, TgStatus, TgU32Buffer, TgU64Buffer, TgVectorSet,
-    tg_build_cosine_knn, tg_build_jaccard, tg_encode_features_csr, tg_export_graphar,
-    tg_f32_buffer_free, tg_features_dimensions, tg_features_free, tg_features_implicit_ppr,
-    tg_graph_as_raw_csr, tg_graph_betweenness_centrality, tg_graph_bfs, tg_graph_degree,
-    tg_graph_export_arrow_csr, tg_graph_free, tg_graph_has_edge, tg_graph_k_core, tg_graph_leiden,
+    TgCsvEdgeOptions, TgCsvFeatureOptions, TgEngine, TgF32Buffer, TgFeatureSet, TgGraph, TgStatus,
+    TgU32Buffer, TgU64Buffer, TgVectorSet, tg_build_cosine_knn, tg_build_jaccard,
+    tg_encode_features_csr, tg_export_graphar, tg_f32_buffer_free, tg_features_dimensions,
+    tg_features_free, tg_features_implicit_ppr, tg_features_is_disk_scanned, tg_graph_as_raw_csr,
+    tg_graph_betweenness_centrality, tg_graph_bfs, tg_graph_degree, tg_graph_export_arrow_csr,
+    tg_graph_free, tg_graph_has_edge, tg_graph_is_disk_scanned, tg_graph_k_core, tg_graph_leiden,
     tg_graph_pagerank, tg_graph_stats, tg_graph_subgraph, tg_graph_triangles, tg_graph_wcc,
-    tg_import_edges, tg_last_error_message, tg_load_vectors, tg_reset_engine, tg_scan_graphar,
+    tg_import_csv_ex, tg_import_edges, tg_last_error_message, tg_load_features_csv_ex,
+    tg_load_vectors, tg_reset_engine, tg_scan_csv, tg_scan_features_csv, tg_scan_graphar,
     tg_u32_buffer_free, tg_u64_buffer_free, tg_vectors_free,
 };
 
@@ -339,5 +341,138 @@ fn ffi_zero_ctx_lifecycle_arrow_cdata_and_explicit_gpu_guards() {
         tg_graph_free(graph);
         tg_features_free(feats);
         tg_reset_engine();
+    }
+}
+
+#[test]
+fn ffi_named_column_csv_and_out_of_core_scan_csv_and_features() {
+    unsafe {
+        let tag = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("tg_ffi_csv_scan_{}", tag));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let nodes_path = root.join("nodes.csv");
+        let edges_path = root.join("edges.csv");
+        let feats_path = root.join("features.csv");
+        std::fs::write(
+            &nodes_path,
+            "label,node_id\nAlpha,N0\nBeta,N1\nGamma,N2\nIsolated,N3\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &edges_path,
+            "row,src_node,kind,dst_node,edge_w\n1,N0,rel,N1,0.8\n2,N1,rel,N2,0.9\n3,N2,rel,N0,0.7\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &feats_path,
+            "idx,node_id,note,entities\n0,N0,x,g1|g2|hub\n1,N1,y,g1|g2|hub\n2,N2,z,g3|g4|hub\n3,N3,w,g3|g4|hub\n",
+        )
+        .unwrap();
+
+        let nodes_c = CString::new(nodes_path.to_string_lossy().as_bytes()).unwrap();
+        let edges_c = CString::new(edges_path.to_string_lossy().as_bytes()).unwrap();
+        let feats_c = CString::new(feats_path.to_string_lossy().as_bytes()).unwrap();
+        let src_c = CString::new("src_node").unwrap();
+        let dst_c = CString::new("dst_node").unwrap();
+        let wt_c = CString::new("edge_w").unwrap();
+        let nid_c = CString::new("node_id").unwrap();
+        let ent_c = CString::new("entities").unwrap();
+        let cache_edge_c =
+            CString::new(root.join("edge_cache").to_string_lossy().as_bytes()).unwrap();
+        let cache_feat_c =
+            CString::new(root.join("feat_cache").to_string_lossy().as_bytes()).unwrap();
+
+        let edge_opts = TgCsvEdgeOptions {
+            has_header: true,
+            delimiter: b',',
+            directed: false,
+            src_col: src_c.as_ptr(),
+            dst_col: dst_c.as_ptr(),
+            weight_col: wt_c.as_ptr(),
+            nodes_csv_path: nodes_c.as_ptr(),
+            node_col: nid_c.as_ptr(),
+            nodes_has_header: true,
+            chunk_nodes: 2,
+            cache_dir: cache_edge_c.as_ptr(),
+        };
+
+        let mut g_mem: *mut TgGraph = ptr::null_mut();
+        let mut g_scan: *mut TgGraph = ptr::null_mut();
+        assert_eq!(
+            tg_import_csv_ex(edges_c.as_ptr(), &edge_opts, &mut g_mem),
+            TgStatus::Ok
+        );
+        assert_eq!(
+            tg_scan_csv(edges_c.as_ptr(), &edge_opts, &mut g_scan),
+            TgStatus::Ok
+        );
+
+        let (mut disk_mem, mut disk_scan) = (true, false);
+        assert_eq!(tg_graph_is_disk_scanned(g_mem, &mut disk_mem), TgStatus::Ok);
+        assert_eq!(
+            tg_graph_is_disk_scanned(g_scan, &mut disk_scan),
+            TgStatus::Ok
+        );
+        assert!(!disk_mem);
+        assert!(disk_scan);
+
+        let (mut n1, mut e1) = (0_usize, 0_usize);
+        let (mut n2, mut e2) = (0_usize, 0_usize);
+        assert_eq!(
+            tg_graph_stats(g_mem, &mut n1, &mut e1, ptr::null_mut(), ptr::null_mut()),
+            TgStatus::Ok
+        );
+        assert_eq!(
+            tg_graph_stats(g_scan, &mut n2, &mut e2, ptr::null_mut(), ptr::null_mut()),
+            TgStatus::Ok
+        );
+        assert_eq!(n1, 4);
+        assert_eq!(n2, 4);
+        assert_eq!(e1, 6);
+        assert_eq!(e2, 6);
+
+        tg_graph_free(g_mem);
+        tg_graph_free(g_scan);
+
+        let feat_opts = TgCsvFeatureOptions {
+            has_header: true,
+            delimiter: b',',
+            item_sep: b'|',
+            weighted_idf: true,
+            node_col: nid_c.as_ptr(),
+            features_col: ent_c.as_ptr(),
+            tile_nodes: 2,
+            cache_dir: cache_feat_c.as_ptr(),
+        };
+        let mut fs_mem: *mut TgFeatureSet = ptr::null_mut();
+        let mut fs_scan: *mut TgFeatureSet = ptr::null_mut();
+        assert_eq!(
+            tg_load_features_csv_ex(feats_c.as_ptr(), &feat_opts, &mut fs_mem),
+            TgStatus::Ok
+        );
+        assert_eq!(
+            tg_scan_features_csv(feats_c.as_ptr(), &feat_opts, &mut fs_scan),
+            TgStatus::Ok
+        );
+        let mut fs_disk = false;
+        assert_eq!(
+            tg_features_is_disk_scanned(fs_scan, &mut fs_disk),
+            TgStatus::Ok
+        );
+        assert!(fs_disk);
+
+        let mut jac_g: *mut TgGraph = ptr::null_mut();
+        assert_eq!(
+            tg_build_jaccard(fs_scan, 2, 0.4, ptr::null(), TgEngine::Cpu, &mut jac_g),
+            TgStatus::Ok
+        );
+        tg_graph_free(jac_g);
+        tg_features_free(fs_mem);
+        tg_features_free(fs_scan);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

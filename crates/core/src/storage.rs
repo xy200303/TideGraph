@@ -8,14 +8,12 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-use ahash::AHashMap;
 use arrow_array::{
     Array, Float32Array, Int64Array, ListArray, RecordBatch, StringArray, UInt8Array, UInt32Array,
 };
 use arrow_ipc::reader::FileReader as IpcFileReader;
 use arrow_ipc::writer::FileWriter as IpcFileWriter;
 use arrow_schema::{DataType, Field, Schema};
-use csv::{ByteRecord, ReaderBuilder};
 use memmap2::MmapOptions;
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -99,25 +97,6 @@ pub fn import_graph_csr(
     CsrGraph::new(num_nodes, indptr, indices, weights)
 }
 
-#[inline]
-fn trim_ascii_bytes(mut s: &[u8]) -> &[u8] {
-    while let Some(&first) = s.first() {
-        if first.is_ascii_whitespace() {
-            s = &s[1..];
-        } else {
-            break;
-        }
-    }
-    while let Some(&last) = s.last() {
-        if last.is_ascii_whitespace() {
-            s = &s[..s.len() - 1];
-        } else {
-            break;
-        }
-    }
-    s
-}
-
 /// Import an existing graph directly from a CSV/TSV edge list (`src,dst` or `src,dst,weight`)
 /// using zero-allocation `csv::ByteRecord` buffer reuse and `fast-float2` parsing.
 pub fn import_graph_csv(
@@ -126,82 +105,11 @@ pub fn import_graph_csv(
     delimiter: u8,
     directed: bool,
 ) -> Result<CsrGraph> {
-    let mut rdr = ReaderBuilder::new()
-        .has_headers(has_header)
-        .delimiter(delimiter)
-        .comment(Some(b'#'))
-        .flexible(true)
-        .from_path(path)?;
-
-    let mut label_to_id: AHashMap<Vec<u8>, u32> = AHashMap::new();
-    let mut node_names: Vec<String> = Vec::new();
-    let mut edges: Vec<(u32, u32, f32)> = Vec::new();
-    let mut record = ByteRecord::new();
-    let mut row_no = usize::from(has_header);
-
-    while rdr.read_byte_record(&mut record)? {
-        row_no += 1;
-        if record.is_empty() {
-            continue;
-        }
-        let first_raw = trim_ascii_bytes(record.get(0).unwrap_or(&[]));
-        if first_raw.is_empty() && record.len() <= 1 {
-            continue;
-        }
-        if first_raw.is_empty() {
-            return Err(Error::InvalidArgument(format!(
-                "missing source column at CSV row {}",
-                row_no
-            )));
-        }
-        let dst_raw = trim_ascii_bytes(record.get(1).unwrap_or(&[]));
-        if dst_raw.is_empty() {
-            return Err(Error::InvalidArgument(format!(
-                "missing destination column at CSV row {}",
-                row_no
-            )));
-        }
-
-        let weight = match record
-            .get(2)
-            .map(trim_ascii_bytes)
-            .filter(|b| !b.is_empty())
-        {
-            Some(w_bytes) => fast_float2::parse::<f32, &[u8]>(w_bytes).map_err(|e| {
-                Error::InvalidArgument(format!(
-                    "invalid float weight '{}' at CSV row {}: {}",
-                    String::from_utf8_lossy(w_bytes),
-                    row_no,
-                    e
-                ))
-            })?,
-            None => 1.0_f32,
-        };
-
-        let src_id = intern_csv_node_bytes(first_raw, &mut label_to_id, &mut node_names)?;
-        let dst_id = intern_csv_node_bytes(dst_raw, &mut label_to_id, &mut node_names)?;
-        edges.push((src_id, dst_id, weight));
-    }
-
-    CsrGraph::from_edges(Some(node_names.len()), &edges, directed)?
-        .with_node_names(Some(node_names))
-}
-
-#[inline]
-fn intern_csv_node_bytes(
-    raw: &[u8],
-    map: &mut AHashMap<Vec<u8>, u32>,
-    names: &mut Vec<String>,
-) -> Result<u32> {
-    if let Some(&existing) = map.get(raw) {
-        return Ok(existing);
-    }
-    let s = std::str::from_utf8(raw)
-        .map_err(|e| Error::InvalidArgument(format!("invalid UTF-8 vertex label: {}", e)))?;
-    let id = names.len() as u32;
-    names.push(s.to_string());
-    map.insert(raw.to_vec(), id);
-    Ok(id)
+    let opts = crate::csv_stream::CsvEdgeOpts::new()
+        .with_header(has_header)
+        .with_delimiter(delimiter)
+        .with_directed(directed);
+    crate::csv_stream::import_graph_csv_with(path, &opts)
 }
 
 /// Export a [`CsrGraph`] as 64-byte aligned Arrow IPC files (`<path>.indptr.arrow`, `<path>.edges.arrow`,
@@ -401,6 +309,13 @@ pub fn export_graph_graphar(graph: &CsrGraph, root_dir: &Path, chunk_nodes: usiz
         ),
     )?;
     fs::write(vertex_dir.join("vertex_count"), graph.num_nodes.to_string())?;
+    if let Some(ref names) = graph.node_names {
+        let mut nw = BufWriter::new(File::create(vertex_dir.join("names.txt"))?);
+        for name in names {
+            writeln!(nw, "{}", name)?;
+        }
+        nw.flush()?;
+    }
 
     let props = WriterProperties::builder()
         .set_compression(Compression::SNAPPY)
@@ -590,49 +505,12 @@ pub fn load_features_csv(
     item_sep: char,
     weighted_idf: bool,
 ) -> Result<BipartiteFeatureSet> {
-    let mut rdr = ReaderBuilder::new()
-        .has_headers(has_header)
-        .delimiter(delimiter)
-        .comment(Some(b'#'))
-        .flexible(true)
-        .from_path(path)?;
-
-    let mut node_names = Vec::new();
-    let mut feature_sets = Vec::new();
-    let mut record = ByteRecord::new();
-    let mut row_no = usize::from(has_header);
-
-    while rdr.read_byte_record(&mut record)? {
-        row_no += 1;
-        if record.is_empty() {
-            continue;
-        }
-        let node_bytes = trim_ascii_bytes(record.get(0).unwrap_or(&[]));
-        if node_bytes.is_empty() && record.len() <= 1 {
-            continue;
-        }
-        let items_bytes = record.get(1).ok_or_else(|| {
-            Error::InvalidArgument(format!("expected 2 columns at feature CSV row {}", row_no))
-        })?;
-
-        let node_str = std::str::from_utf8(node_bytes).map_err(|e| {
-            Error::InvalidArgument(format!("invalid UTF-8 at row {}: {}", row_no, e))
-        })?;
-        let items_str = std::str::from_utf8(items_bytes).map_err(|e| {
-            Error::InvalidArgument(format!("invalid UTF-8 features at row {}: {}", row_no, e))
-        })?;
-
-        node_names.push(node_str.to_string());
-        let items: Vec<String> = items_str
-            .split(item_sep)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned)
-            .collect();
-        feature_sets.push(items);
-    }
-
-    encode_features_slice(&node_names, &feature_sets, weighted_idf)
+    let opts = crate::csv_stream::CsvFeatureOpts::new()
+        .with_header(has_header)
+        .with_delimiter(delimiter)
+        .with_item_sep(item_sep)
+        .with_weighted_idf(weighted_idf);
+    crate::csv_stream::load_features_csv_with(path, &opts)
 }
 
 /// Load and L2-normalize an in-memory dense embedding matrix (`num_nodes x dim`) for `build_cosine_knn`.

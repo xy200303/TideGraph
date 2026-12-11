@@ -12,8 +12,65 @@ def import_csv(
     has_header: bool = True,
     delimiter: str = ",",
     directed: bool = False,
+    src_col: str | None = None,
+    dst_col: str | None = None,
+    weight_col: str | None = None,
+    nodes_csv: str | None = None,
+    node_col: str | None = None,
+    nodes_has_header: bool = True,
 ) -> Graph:
-    return Graph(native.py_import_csv(csv_path, has_header, delimiter, directed))
+    """Import an existing CSV/TSV edge list into memory, optionally selecting columns by name
+    (`src_col`, `dst_col`, `weight_col`) or attaching a vertex CSV (`nodes_csv`, `node_col`).
+    """
+    return Graph(
+        native.py_import_csv(
+            csv_path,
+            has_header,
+            delimiter,
+            directed,
+            src_col,
+            dst_col,
+            weight_col,
+            nodes_csv,
+            node_col,
+            nodes_has_header,
+        )
+    )
+
+
+def scan_csv(
+    csv_path: str,
+    has_header: bool = True,
+    delimiter: str = ",",
+    directed: bool = False,
+    src_col: str | None = None,
+    dst_col: str | None = None,
+    weight_col: str | None = None,
+    nodes_csv: str | None = None,
+    node_col: str | None = None,
+    nodes_has_header: bool = True,
+    chunk_nodes: int = 250_000,
+    cache_dir: str | None = None,
+) -> Graph:
+    """Lazily mount a large CSV/TSV edge list via external 2-pass bucket-sorting into disk chunks
+    (`< 1 MB` `DiskScanned` handle) for out-of-core streaming and on-demand local subgraphs.
+    """
+    return Graph(
+        native.py_scan_csv(
+            csv_path,
+            has_header,
+            delimiter,
+            directed,
+            src_col,
+            dst_col,
+            weight_col,
+            nodes_csv,
+            node_col,
+            nodes_has_header,
+            chunk_nodes,
+            cache_dir,
+        )
+    )
 
 
 def import_edges(
@@ -69,9 +126,19 @@ def load_features_csv(
     delimiter: str = ",",
     item_sep: str = "|",
     weighted_idf: bool = True,
+    node_col: str | None = None,
+    features_col: str | None = None,
 ) -> FeatureSet:
     return FeatureSet(
-        native.py_load_features_csv(csv_path, has_header, delimiter, item_sep, weighted_idf)
+        native.py_load_features_csv(
+            csv_path,
+            has_header,
+            delimiter,
+            item_sep,
+            weighted_idf,
+            node_col,
+            features_col,
+        )
     )
 
 
@@ -81,8 +148,27 @@ def scan_features_csv(
     delimiter: str = ",",
     item_sep: str = "|",
     weighted_idf: bool = True,
+    node_col: str | None = None,
+    features_col: str | None = None,
+    tile_nodes: int = 250_000,
+    cache_dir: str | None = None,
 ) -> FeatureSet:
-    return load_features_csv(csv_path, has_header, delimiter, item_sep, weighted_idf)
+    """Lazily shard and rarity-encode a multi-gigabyte CSV feature table onto Arrow IPC disk tiles
+    for out-of-core `build_jaccard`, `build_minhash`, and `implicit_ppr`.
+    """
+    return FeatureSet(
+        native.py_scan_features_csv(
+            csv_path,
+            has_header,
+            delimiter,
+            item_sep,
+            weighted_idf,
+            node_col,
+            features_col,
+            tile_nodes,
+            cache_dir,
+        )
+    )
 
 
 def load_features_parquet(

@@ -47,6 +47,31 @@ struct TriangleStats {
     std::vector<float> local_clustering;
 };
 
+struct CsvEdgeOpts {
+    bool has_header{true};
+    char delimiter{','};
+    bool directed{false};
+    std::string src_col{};
+    std::string dst_col{};
+    std::string weight_col{};
+    std::string nodes_csv_path{};
+    std::string node_col{};
+    bool nodes_has_header{true};
+    size_t chunk_nodes{250000};
+    std::string cache_dir{};
+};
+
+struct CsvFeatureOpts {
+    bool has_header{true};
+    char delimiter{','};
+    char item_sep{'|'};
+    bool weighted_idf{true};
+    std::string node_col{};
+    std::string features_col{};
+    size_t tile_nodes{250000};
+    std::string cache_dir{};
+};
+
 class Graph {
 public:
     explicit Graph(TgGraph* raw) : ptr_(raw) { refresh_stats(); }
@@ -78,6 +103,11 @@ public:
     [[nodiscard]] size_t num_nodes() const noexcept { return num_nodes_; }
     [[nodiscard]] size_t num_edges() const noexcept { return num_edges_; }
     [[nodiscard]] bool is_directed() const noexcept { return directed_; }
+    [[nodiscard]] bool is_disk_scanned() const {
+        bool out = false;
+        check_status(tg_graph_is_disk_scanned(ptr_, &out));
+        return out;
+    }
     [[nodiscard]] double density() const noexcept { return density_; }
     [[nodiscard]] const TgGraph* raw() const noexcept { return ptr_; }
 
@@ -396,6 +426,12 @@ public:
         return {std::move(node_v), std::move(feat_v)};
     }
 
+    [[nodiscard]] bool is_disk_scanned() const {
+        bool out = false;
+        check_status(tg_features_is_disk_scanned(ptr_, &out));
+        return out;
+    }
+
     [[nodiscard]] const TgFeatureSet* raw() const noexcept { return ptr_; }
 
 private:
@@ -446,6 +482,48 @@ private:
     check_status(tg_import_csv(
         csv_path.c_str(), has_header, static_cast<uint8_t>(delimiter), directed, &out
     ));
+    return Graph(out);
+}
+
+[[nodiscard]] inline Graph import_csv(
+    const std::string& csv_path,
+    const CsvEdgeOpts& opts
+) {
+    TgCsvEdgeOptions c_opts{};
+    c_opts.has_header = opts.has_header;
+    c_opts.delimiter = static_cast<uint8_t>(opts.delimiter);
+    c_opts.directed = opts.directed;
+    c_opts.src_col = opts.src_col.empty() ? nullptr : opts.src_col.c_str();
+    c_opts.dst_col = opts.dst_col.empty() ? nullptr : opts.dst_col.c_str();
+    c_opts.weight_col = opts.weight_col.empty() ? nullptr : opts.weight_col.c_str();
+    c_opts.nodes_csv_path = opts.nodes_csv_path.empty() ? nullptr : opts.nodes_csv_path.c_str();
+    c_opts.node_col = opts.node_col.empty() ? nullptr : opts.node_col.c_str();
+    c_opts.nodes_has_header = opts.nodes_has_header;
+    c_opts.chunk_nodes = opts.chunk_nodes;
+    c_opts.cache_dir = opts.cache_dir.empty() ? nullptr : opts.cache_dir.c_str();
+    TgGraph* out = nullptr;
+    check_status(tg_import_csv_ex(csv_path.c_str(), &c_opts, &out));
+    return Graph(out);
+}
+
+[[nodiscard]] inline Graph scan_csv(
+    const std::string& csv_path,
+    const CsvEdgeOpts& opts = {}
+) {
+    TgCsvEdgeOptions c_opts{};
+    c_opts.has_header = opts.has_header;
+    c_opts.delimiter = static_cast<uint8_t>(opts.delimiter);
+    c_opts.directed = opts.directed;
+    c_opts.src_col = opts.src_col.empty() ? nullptr : opts.src_col.c_str();
+    c_opts.dst_col = opts.dst_col.empty() ? nullptr : opts.dst_col.c_str();
+    c_opts.weight_col = opts.weight_col.empty() ? nullptr : opts.weight_col.c_str();
+    c_opts.nodes_csv_path = opts.nodes_csv_path.empty() ? nullptr : opts.nodes_csv_path.c_str();
+    c_opts.node_col = opts.node_col.empty() ? nullptr : opts.node_col.c_str();
+    c_opts.nodes_has_header = opts.nodes_has_header;
+    c_opts.chunk_nodes = opts.chunk_nodes;
+    c_opts.cache_dir = opts.cache_dir.empty() ? nullptr : opts.cache_dir.c_str();
+    TgGraph* out = nullptr;
+    check_status(tg_scan_csv(csv_path.c_str(), &c_opts, &out));
     return Graph(out);
 }
 
@@ -513,6 +591,42 @@ private:
         csv_path.c_str(), has_header, static_cast<uint8_t>(delimiter),
         static_cast<uint8_t>(item_sep), weighted_idf, &out
     ));
+    return FeatureSet(out);
+}
+
+[[nodiscard]] inline FeatureSet load_features_csv(
+    const std::string& csv_path,
+    const CsvFeatureOpts& opts
+) {
+    TgCsvFeatureOptions c_opts{};
+    c_opts.has_header = opts.has_header;
+    c_opts.delimiter = static_cast<uint8_t>(opts.delimiter);
+    c_opts.item_sep = static_cast<uint8_t>(opts.item_sep);
+    c_opts.weighted_idf = opts.weighted_idf;
+    c_opts.node_col = opts.node_col.empty() ? nullptr : opts.node_col.c_str();
+    c_opts.features_col = opts.features_col.empty() ? nullptr : opts.features_col.c_str();
+    c_opts.tile_nodes = opts.tile_nodes;
+    c_opts.cache_dir = opts.cache_dir.empty() ? nullptr : opts.cache_dir.c_str();
+    TgFeatureSet* out = nullptr;
+    check_status(tg_load_features_csv_ex(csv_path.c_str(), &c_opts, &out));
+    return FeatureSet(out);
+}
+
+[[nodiscard]] inline FeatureSet scan_features_csv(
+    const std::string& csv_path,
+    const CsvFeatureOpts& opts = {}
+) {
+    TgCsvFeatureOptions c_opts{};
+    c_opts.has_header = opts.has_header;
+    c_opts.delimiter = static_cast<uint8_t>(opts.delimiter);
+    c_opts.item_sep = static_cast<uint8_t>(opts.item_sep);
+    c_opts.weighted_idf = opts.weighted_idf;
+    c_opts.node_col = opts.node_col.empty() ? nullptr : opts.node_col.c_str();
+    c_opts.features_col = opts.features_col.empty() ? nullptr : opts.features_col.c_str();
+    c_opts.tile_nodes = opts.tile_nodes;
+    c_opts.cache_dir = opts.cache_dir.empty() ? nullptr : opts.cache_dir.c_str();
+    TgFeatureSet* out = nullptr;
+    check_status(tg_scan_features_csv(csv_path.c_str(), &c_opts, &out));
     return FeatureSet(out);
 }
 

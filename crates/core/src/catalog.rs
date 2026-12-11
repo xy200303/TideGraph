@@ -512,6 +512,29 @@ impl DiskGraphCatalog {
         CsrGraph::new_with_direction(sub_n, indptr, indices, weights, self.directed)
     }
 
+    /// Read optional canonical `0..N-1` vertex labels persisted on disk (`vertex/node/names.txt`).
+    pub fn load_node_names(&self) -> Result<Option<Vec<String>>> {
+        match &self.backing {
+            CatalogBacking::GraphArDir { root_dir } => {
+                let np = root_dir.join("vertex").join("node").join("names.txt");
+                if np.exists() {
+                    let text = fs::read_to_string(&np)?;
+                    let lines: Vec<String> = text.lines().map(ToOwned::to_owned).collect();
+                    if lines.len() == self.num_nodes {
+                        Ok(Some(lines))
+                    } else {
+                        Ok(None)
+                    }
+                } else {
+                    Ok(None)
+                }
+            }
+            CatalogBacking::ArrowIpcPrefix { prefix } => Ok(import_graph_ipc_mmap(prefix)
+                .ok()
+                .and_then(|g| g.node_names)),
+        }
+    }
+
     /// Materialize the full catalog into an in-memory [`CsrGraph`].
     pub fn materialize_in_memory(&self) -> Result<CsrGraph> {
         let mut indptr = Vec::with_capacity(self.num_nodes + 1);
@@ -530,6 +553,9 @@ impl DiskGraphCatalog {
             Ok(())
         })?;
 
-        CsrGraph::new_with_direction(self.num_nodes, indptr, indices, weights, self.directed)
+        let names_opt = self.load_node_names()?;
+
+        CsrGraph::new_with_direction(self.num_nodes, indptr, indices, weights, self.directed)?
+            .with_node_names(names_opt)
     }
 }

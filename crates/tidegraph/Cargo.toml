@@ -2,6 +2,7 @@
 name = "tidegraph"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 description = "TideGraph unified Rust facade: all-scale graph computing and information mining engine"
 

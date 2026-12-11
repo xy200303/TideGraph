@@ -375,7 +375,7 @@ impl DenseVectorSet {
         if dim == 0 {
             return Err(Error::InvalidArgument("vector dim must be >= 1".into()));
         }
-        if !data.len().is_multiple_of(dim) {
+        if data.len() % dim != 0 {
             return Err(Error::InvalidArgument(format!(
                 "flat vector buffer length {} is not divisible by dim {}",
                 data.len(),

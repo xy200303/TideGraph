@@ -67,8 +67,8 @@ TideGraph (**TI**led **D**istributed **E**ngine for Complex **Graph**s) unifies 
 
 | Path | Verb Family | Memory & Execution Semantics |
 | --- | --- | --- |
-| **1. Eager In-Memory Graph** | `import_csv`, `import_edges`, `import_csr`, `import_graphar`, `import_ipc_mmap` | SIMD `csv::ByteRecord` zero-row-alloc parsing & 64B-aligned CSR in RAM + lazy internal GPU VRAM cache. |
-| **2. Out-of-Core On-Demand Graph** | `scan_graphar`, `scan_ipc` | `< 1 MB` initial RAM; $O(1)$ metadata stats, 2-slot Ping-Pong chunk streaming, and $O(1)$ chunk-indexed `subgraph(seeds, hops)`. |
+| **1. Eager In-Memory Graph** | `import_csv`, `import_csv_with`, `import_edges`, `import_csr`, `import_graphar`, `import_ipc_mmap` | SIMD `csv::ByteRecord` zero-row-alloc parsing (with explicit `src_col`/`dst_col`/`weight_col` & separate `nodes.csv` `node_col`) & 64B-aligned CSR in RAM + lazy VRAM cache. |
+| **2. Out-of-Core On-Demand Graph** | `scan_csv`, `scan_graphar`, `scan_ipc`, `scan_features_csv` | `< 1 MB` initial RAM; 2-pass bounded-RAM external bucket-sorting for large CSVs, 2-slot Ping-Pong chunk streaming, and $O(1)$ chunk-indexed `subgraph(seeds, hops)`. |
 | **3. Computational Graph Build** | `load_features_*` / `load_vectors` $\rightarrow$ `build_jaccard`, `build_minhash`, `build_cosine_knn` | Fused similarity evaluation + in-place Top-$K$ min-heap pruning without materializing $O(N^2)$ dense matrices. |
 
 ---
@@ -95,8 +95,16 @@ cargo run --release --bin graph_mining_bench
 ```python
 import tidegraph as tg
 
-# 1. Small/Medium Graph: Zero Context, Zero manual .to_gpu(), transparent VRAM CSR caching
-g = tg.import_csv("edges.csv", has_header=True, directed=False)
+# 1. Small/Medium Graph: Zero Context, Zero manual .to_gpu(), explicit column names & companion nodes.csv
+g = tg.import_csv(
+    "edges.csv",
+    src_col="from_id",
+    dst_col="to_id",
+    weight_col="weight",
+    nodes_csv="nodes.csv",
+    node_col="node_id",
+    directed=False,
+)
 print(g.num_nodes, g.num_edges, g.density)
 pr = g.pagerank(alpha=0.85)                     # engine="auto": caches VRAM CSR on medium/large graphs
 betw = g.betweenness_centrality(k_samples=256)  # None runs exact Brandes; int runs K-pivot approximation
@@ -107,14 +115,14 @@ labels, q = g.leiden(resolution=1.0)            # CPU-only exact refinement -> r
 with tg.use_engine("cpu"):
     wcc = g.wcc()
 
-# 2. Billion-Edge Out-of-Core Graph (< 1 MB initial RAM, never OOMs)
-huge = tg.scan_graphar("./10b_edges.graphar")
+# 2. Billion-Edge Out-of-Core Graph (< 1 MB initial RAM, works directly on large CSVs or GraphAr!)
+huge = tg.scan_csv("100gb_edges.csv", src_col="src", dst_col="dst", cache_dir="./edge_cache")
 pr_huge = huge.pagerank()                       # 2-slot Ping-Pong sliding window over disk chunks
 sub = huge.subgraph(seeds=[42, 99], hops=2)     # Reads ONLY the disk chunks touched by the 2-hop frontier!
 
-# 3. Build New Graphs from Sparse Features or Dense Embeddings
-feats = tg.load_features_parquet("docs.parquet", "doc_id", "entities")
-sim_g = feats.build_jaccard(top_k=32, threshold_tau=0.30, out_dir="./sim.graphar")
+# 3. Build New Graphs from Sparse Features (eager or out-of-core sharded CSV/Parquet) or Dense Embeddings
+feats = tg.scan_features_csv("docs.csv", node_col="doc_id", features_col="entities")
+sim_g = feats.build_jaccard(top_k=32, threshold_tau=0.30, out_dir="./sim.graphar", return_disk_scanned=True)
 
 vecs = tg.load_vectors(embeddings_f32, dim=768)
 knn_g = vecs.build_cosine_knn(top_k=32, threshold_tau=0.45)

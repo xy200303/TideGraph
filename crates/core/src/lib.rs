@@ -1,8 +1,9 @@
 //! `tg-core`: 64-byte aligned CSR & bipartite structures, zero-copy `petgraph::visit` adapters,
-//! `< 1 MB` `DiskGraphCatalog` out-of-core chunk indexing, parallel IDF encoder,
+//! `< 1 MB` `DiskGraphCatalog` & `DiskFeatureCatalog` out-of-core chunk indexing, parallel IDF encoder,
 //! and fast SIMD CSV / Parquet / Apache GraphAr / Arrow IPC `mmap` I/O.
 
 pub mod catalog;
+pub mod csv_stream;
 pub mod encoder;
 pub mod error;
 pub mod graph;
@@ -10,6 +11,11 @@ pub mod petgraph_adapter;
 pub mod storage;
 
 pub use catalog::{CsrChunk, DiskGraphCatalog};
+pub use csv_stream::{
+    CsvEdgeOpts, CsvFeatureOpts, DiskFeatureCatalog, StreamingGraphArWriter, import_graph_csv_with,
+    load_features_csv_with, scan_features_csv_sharded, scan_features_csv_with, scan_graph_csv,
+    scan_graph_csv_with,
+};
 pub use encoder::{encode_features_csr, encode_features_slice};
 pub use error::{Error, Result};
 pub use graph::{

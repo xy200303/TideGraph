@@ -9,24 +9,33 @@ TideGraph 底层采用 64 字节对齐的连续压缩稀疏行（`CsrGraph`：`i
 
 当图边关系已存在且能装入单机内存时使用 `import_*`。
 
-### 1. 零行堆分配 CSV / TSV 边表导入（`import_csv`）
+### 1. 零行堆分配 CSV / TSV 边表导入（`import_csv` 与 `import_csv_with`）
 
 适用于十万至数千万边级的现有关系表。内部复用单个 `csv::ByteRecord` 字节缓冲区，配合 `memchr` 分隔符扫描与 `fast-float2` 浮点解析，避免逐行分配 `String`：
 
-- **支持列格式**：2 列无权边（`src,dst`，默认权重 `1.0`）或 3 列带权边（`src,dst,weight`）。
-- **自动节点字典映射**：任意字符串或非连续整数 ID 自动重编码为紧凑 `0..N` 编号，并在 `export_csv` 时还原原始名称。
+- **支持位置列或显式指定列名**：默认按 `(0, 1, 可选 2)` 位置读取；多列业务宽表可通过 `src_col`、`dst_col` 与可选 `weight_col` 按表头名称精确提取。
+- **支持独立节点表（`nodes.csv` + `node_col`）**：点表与边表分离存储时，先按 `nodes.csv` 中的 `node_col` 注册标准 `0..N-1` 节点编号，完整保留度为 0 的孤立节点。
+- **自动节点字典映射**：任意字符串或非连续整数 ID 自动重编码为紧凑 `0..N` 编号，并在 `export_csv` 或 `load_node_names()` 时还原原始名称。
 - **有向与无向**：`directed = false` 时自动补齐对称反向边并合并平行边。
 
 ```rust
 use std::path::Path;
-use tidegraph as tg;
+use tidegraph::{self as tg, CsvEdgeOpts};
 
+// 1. 标准 2/3 列位置导入：
 let graph = tg::import_csv(
     Path::new("citations.csv"),
     true,  // has_header
     b',',  // delimiter（TSV 可传 b'\t'）
     false, // directed = false -> 对称无向图
 )?;
+
+// 2. 多列宽表按列名导入 + 挂载独立节点表 nodes.csv：
+let opts = CsvEdgeOpts::new()
+    .with_directed(false)
+    .with_columns("from_patent", "to_patent", Some("sim_score"))
+    .with_nodes_csv("patents_nodes.csv", Some("node_id"));
+let named_graph = tg::import_csv_with(Path::new("patent_relations.csv"), &opts)?;
 ```
 
 ### 2. 内存边元组与原生 CSR 直装（`import_edges` / `import_csr`）
@@ -61,14 +70,23 @@ g_mmap.export_csv(Path::new("./top_5000.csv"), 5_000)?;
 
 ---
 
-## 二、`< 1 MB` 核外磁盘分块懒加载（`scan_*`）
+## 二、`< 1 MB` 核外磁盘分块懒加载（`scan_csv`、`scan_graphar`、`scan_ipc`）
 
-当持久化图规模超出物理内存时，调用 `scan_graphar` 或 `scan_ipc` 返回**同一个 `Graph` 类型**，初始仅读取分块偏移目录（`< 1 MB` 内存）：
+当原始边表 CSV 或持久化图规模超出物理内存时，调用 `scan_csv` / `scan_csv_with`（两趟 `< 16 MiB` 有界缓冲外部归并分桶，生成 Snappy 分块索引并按文件大小与修改时间指纹秒级复用）、`scan_graphar` 或 `scan_ipc`，返回**同一个 `Graph` 类型**，初始常驻内存 `< 1 MB`：
 
 ```rust
 use std::path::Path;
-use tidegraph as tg;
+use tidegraph::{self as tg, CsvEdgeOpts};
 
+// 直接核外懒加载百 GB 级超大 CSV（无需全量读入内存）：
+let csv_opts = CsvEdgeOpts::new()
+    .with_columns("src_id", "dst_id", Some("weight"))
+    .with_nodes_csv("nodes.csv", Some("node_id"))
+    .with_cache_dir("./huge_csv_cache");
+let huge_csv = tg::scan_csv_with(Path::new("./100gb_edges.csv"), &csv_opts)?;
+assert!(huge_csv.is_disk_scanned());
+
+// 或毫秒级挂载已有 GraphAr 分块目录：
 let huge = tg::scan_graphar(Path::new("./billion_edges.graphar"))?;
 assert!(huge.is_disk_scanned());
 
@@ -88,12 +106,24 @@ let local = huge.subgraph(&[0, 42], 2)?;
 
 ```rust
 use std::path::Path;
-use tidegraph::{self as tg, BuildOpts};
+use tidegraph::{self as tg, BuildOpts, CsvFeatureOpts};
 
+// 中小规模全内存加载（支持 2 列位置读取或 load_features_csv_with 指定列名）：
 let features = tg::load_features_csv(Path::new("features.csv"), true, b',', '|', /*weighted_idf=*/true)?;
 
-// 无损精确 PPJoin 稀有度前缀剪枝 Top-K Jaccard 构图
-let exact_graph = features.build_jaccard(&BuildOpts::new(50, 0.30))?;
+// 超大宽表核外分片懒加载（显式指定 node_col 与 features_col，按 tile_nodes 落盘 Arrow IPC 分片）：
+let f_opts = CsvFeatureOpts::new()
+    .with_columns("node_id", "entity_list")
+    .with_tile_nodes(250_000)
+    .with_cache_dir("./feat_shards");
+let huge_features = tg::scan_features_csv_with(Path::new("100gb_features.csv"), &f_opts)?;
+
+// 无损精确 PPJoin 稀有度前缀剪枝 Top-K Jaccard 构图（核外分片双缓冲流式比对 + 分块直写磁盘）
+let exact_graph = huge_features.build_jaccard(
+    &BuildOpts::new(50, 0.30)
+        .with_out_dir("./sim.graphar")
+        .with_disk_scanned_output(true),
+)?;
 
 // 64 字节 DOPH 4-bit 加权 MinHash 构图（支持 CPU SIMD、CUDA PTX 与 wgpu）
 let approx_graph = features.build_minhash(&BuildOpts::new(50, 0.30))?;

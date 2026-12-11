@@ -668,3 +668,248 @@ fn parity_cpu_vs_gpu_kernels_and_persistent_vram_csr_cache() {
     g_cpu.clear_gpu_cache();
     assert!(!g_cpu.has_gpu_cache());
 }
+
+#[test]
+fn named_column_csv_and_out_of_core_scan_csv_parity() {
+    let tag = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let temp_root = std::env::temp_dir().join(format!("tidegraph_csv_scan_parity_{}", tag));
+    std::fs::create_dir_all(&temp_root).unwrap();
+
+    let nodes_csv = temp_root.join("nodes.csv");
+    let edges_csv = temp_root.join("edges.csv");
+    let cache_dir = temp_root.join("scan_csv_cache");
+
+    // UTF-8 BOM + multi-column vertex table where `P007` is an isolated degree-0 vertex!
+    let nodes_content = "\u{FEFF}doc_title,patent_id,pub_year\n\
+        Alpha,P000,2020\n\
+        Beta,P001,2021\n\
+        Gamma,P002,2021\n\
+        Delta,P003,2022\n\
+        Epsilon,P004,2023\n\
+        Zeta,P005,2024\n\
+        Eta,P006,2024\n\
+        IsolatedDoc,P007,2025\n";
+    std::fs::write(&nodes_csv, nodes_content).unwrap();
+
+    // Wide 6-column edge CSV with string columns between endpoints and weight:
+    let edges_content = "tx_id,from_patent,relation_type,to_patent,sim_score,created_at\n\
+        e1,P000,co_gene,P001,0.90,2025-01-01\n\
+        e2,P001,co_gene,P002,0.85,2025-01-02\n\
+        e3,P002,co_gene,P000,0.80,2025-01-03\n\
+        e4,P002,bridge,P003,0.45,2025-01-04\n\
+        e5,P003,bridge,P004,0.50,2025-01-05\n\
+        e6,P004,co_target,P005,0.92,2025-01-06\n\
+        e7,P005,co_target,P006,0.88,2025-01-07\n\
+        e8,P006,co_target,P004,0.95,2025-01-08\n";
+    std::fs::write(&edges_csv, edges_content).unwrap();
+
+    // Verify unknown column name fails cleanly with descriptive InvalidArgument:
+    let bad_opts = tg::CsvEdgeOpts::new().with_columns("non_existent_src", "to_patent", None);
+    let err = tg::import_csv_with(&edges_csv, &bad_opts).unwrap_err();
+    assert!(err.to_string().contains("non_existent_src"));
+
+    let opts = tg::CsvEdgeOpts::new()
+        .with_directed(false)
+        .with_columns("from_patent", "to_patent", Some("sim_score"))
+        .with_nodes_csv(&nodes_csv, Some("patent_id"))
+        .with_chunk_nodes(3)
+        .with_cache_dir(&cache_dir);
+
+    let g_mem = tg::import_csv_with(&edges_csv, &opts).unwrap();
+    let g_scan = tg::scan_csv_with(&edges_csv, &opts).unwrap();
+
+    assert!(!g_mem.is_disk_scanned());
+    assert!(g_scan.is_disk_scanned());
+    assert_eq!(g_mem.num_nodes(), 8, "isolated vertex P007 must be kept");
+    assert_eq!(g_scan.num_nodes(), 8);
+    assert_eq!(g_mem.num_edges(), 16);
+    assert_eq!(g_scan.num_edges(), 16);
+
+    let expected_names: Vec<String> = (0..8).map(|i| format!("P{:03}", i)).collect();
+    assert_eq!(
+        g_mem.load_node_names().unwrap().as_deref(),
+        Some(expected_names.as_slice())
+    );
+    assert_eq!(
+        g_scan.load_node_names().unwrap().as_deref(),
+        Some(expected_names.as_slice())
+    );
+
+    // Analytics parity between InMemory `import_csv_with` and `<1 MB` DiskScanned `scan_csv_with`:
+    assert_f32_slices_close(
+        &g_mem
+            .pagerank_on(0.85, 50, 1e-6, Engine::Cpu)
+            .unwrap()
+            .scores,
+        &g_scan
+            .pagerank_on(0.85, 50, 1e-6, Engine::Cpu)
+            .unwrap()
+            .scores,
+        1e-5,
+        "scan_csv PageRank parity",
+    );
+    assert_f32_slices_close(
+        &g_mem
+            .ppr_on(&[0], 0.85, 50, 1e-6, Engine::Cpu)
+            .unwrap()
+            .scores,
+        &g_scan
+            .ppr_on(&[0], 0.85, 50, 1e-6, Engine::Cpu)
+            .unwrap()
+            .scores,
+        1e-5,
+        "scan_csv PPR parity",
+    );
+    assert_eq!(
+        g_mem.bfs_on(0, Engine::Cpu).unwrap(),
+        g_scan.bfs_on(0, Engine::Cpu).unwrap(),
+        "scan_csv BFS parity (including UNREACHABLE_HOP on isolated node 7)"
+    );
+    assert_f32_slices_close(
+        &g_mem.sssp_on(0, 0.5, Engine::Cpu).unwrap(),
+        &g_scan.sssp_on(0, 0.5, Engine::Cpu).unwrap(),
+        1e-5,
+        "scan_csv SSSP parity",
+    );
+    assert_eq!(
+        g_mem.wcc_on(Engine::Cpu).unwrap(),
+        g_scan.wcc_on(Engine::Cpu).unwrap(),
+        "scan_csv WCC parity"
+    );
+    assert_eq!(
+        g_mem.k_core_on(Engine::Cpu).unwrap(),
+        g_scan.k_core_on(Engine::Cpu).unwrap(),
+        "scan_csv K-Core parity"
+    );
+
+    // On-demand chunked subgraph around node 0 (1 hop -> {0, 1, 2}):
+    let sub_mem = g_mem.subgraph(&[0], 1).unwrap();
+    let sub_scan = g_scan.subgraph(&[0], 1).unwrap();
+    assert_eq!(sub_mem.num_nodes(), 3);
+    assert_eq!(sub_scan.num_nodes(), 3);
+    assert_eq!(sub_mem.num_edges(), sub_scan.num_edges());
+
+    // Remounting `scan_csv_with` hits the fingerprint cache immediately:
+    let g_cached = tg::scan_csv_with(&edges_csv, &opts).unwrap();
+    assert!(g_cached.is_disk_scanned());
+    assert_eq!(g_cached.num_nodes(), 8);
+    assert_eq!(g_cached.num_edges(), 16);
+
+    let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[test]
+fn named_column_features_csv_and_out_of_core_scan_features_parity() {
+    let tag = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let temp_root = std::env::temp_dir().join(format!("tidegraph_feat_csv_parity_{}", tag));
+    std::fs::create_dir_all(&temp_root).unwrap();
+
+    let feat_csv = temp_root.join("patent_features.csv");
+    let feat_cache = temp_root.join("feat_shards_cache");
+    let stream_out_dir = temp_root.join("streamed_jaccard.graphar");
+
+    let mut csv_buf = String::from("row_idx,doc_uuid,domain_tag,gene_targets\n");
+    for i in 0..48_usize {
+        let cluster = i % 6;
+        let g1 = format!("GENE_RARE_{}", cluster);
+        let g2 = format!("TARGET_PAIR_{}_{}", cluster, (i / 6) % 2);
+        let hub = if i % 2 == 0 {
+            "HUB_TP53;HUB_EGFR"
+        } else {
+            "HUB_TP53;HUB_TNF"
+        };
+        csv_buf.push_str(&format!(
+            "{},DOC_{:04},oncology,{};{};{}\n",
+            i, i, g1, g2, hub
+        ));
+    }
+    std::fs::write(&feat_csv, csv_buf).unwrap();
+
+    let f_opts = tg::CsvFeatureOpts::new()
+        .with_columns("doc_uuid", "gene_targets")
+        .with_item_sep(';')
+        .with_weighted_idf(true)
+        .with_tile_nodes(9)
+        .with_cache_dir(&feat_cache);
+
+    let fs_mem = tg::load_features_csv_with(&feat_csv, &f_opts).unwrap();
+    let fs_scan = tg::scan_features_csv_with(&feat_csv, &f_opts).unwrap();
+
+    assert!(!fs_mem.is_disk_scanned());
+    assert!(fs_scan.is_disk_scanned());
+    assert_eq!(fs_mem.num_nodes(), 48);
+    assert_eq!(fs_scan.num_nodes(), 48);
+    assert_eq!(fs_mem.num_features(), fs_scan.num_features());
+
+    // 1. Out-of-core shard-streamed `implicit_ppr` == in-memory `implicit_ppr`
+    let ppr_mem = fs_mem
+        .implicit_ppr_on(&[0, 7], 0.85, 30, 1e-6, Engine::Cpu)
+        .unwrap();
+    let ppr_scan = fs_scan
+        .implicit_ppr_on(&[0, 7], 0.85, 30, 1e-6, Engine::Cpu)
+        .unwrap();
+    assert_f32_slices_close(
+        &ppr_mem.node_scores,
+        &ppr_scan.node_scores,
+        1e-5,
+        "DiskSharded implicit_ppr node_scores",
+    );
+    assert_f32_slices_close(
+        &ppr_mem.entity_scores,
+        &ppr_scan.entity_scores,
+        1e-5,
+        "DiskSharded implicit_ppr entity_scores",
+    );
+
+    // 2. Out-of-core shard-streamed `build_jaccard` & `build_minhash` == in-memory
+    let build_opts = BuildOpts::new(6, 0.25).with_tile_nodes(9);
+    let jac_mem = fs_mem.build_jaccard_on(&build_opts, Engine::Cpu).unwrap();
+    let jac_scan = fs_scan.build_jaccard_on(&build_opts, Engine::Cpu).unwrap();
+    assert_csr_graphs_equal(
+        jac_mem.as_csr().unwrap(),
+        jac_scan.as_csr().unwrap(),
+        "DiskSharded vs InMemory build_jaccard",
+    );
+
+    let mh_mem = fs_mem.build_minhash_on(&build_opts, Engine::Cpu).unwrap();
+    let mh_scan = fs_scan.build_minhash_on(&build_opts, Engine::Cpu).unwrap();
+    assert_csr_graphs_equal(
+        mh_mem.as_csr().unwrap(),
+        mh_scan.as_csr().unwrap(),
+        "DiskSharded vs InMemory build_minhash",
+    );
+
+    // 3. End-to-end streaming GraphAr output (`scan_features_csv` -> `StreamingGraphArWriter` -> `DiskScanned` Graph)
+    let stream_opts = BuildOpts::new(6, 0.25)
+        .with_tile_nodes(9)
+        .with_out_dir(&stream_out_dir)
+        .with_disk_scanned_output(true);
+    let jac_stream_disk = fs_scan.build_jaccard_on(&stream_opts, Engine::Cpu).unwrap();
+    assert!(jac_stream_disk.is_disk_scanned());
+    assert_eq!(jac_stream_disk.num_nodes(), jac_mem.num_nodes());
+    assert_eq!(jac_stream_disk.num_edges(), jac_mem.num_edges());
+    assert_eq!(
+        jac_stream_disk.load_node_names().unwrap(),
+        jac_mem.load_node_names().unwrap()
+    );
+    assert_f32_slices_close(
+        &jac_mem
+            .pagerank_on(0.85, 40, 1e-6, Engine::Cpu)
+            .unwrap()
+            .scores,
+        &jac_stream_disk
+            .pagerank_on(0.85, 40, 1e-6, Engine::Cpu)
+            .unwrap()
+            .scores,
+        1e-5,
+        "End-to-end DiskSharded -> StreamingGraphArWriter PageRank parity",
+    );
+
+    let _ = std::fs::remove_dir_all(&temp_root);
+}

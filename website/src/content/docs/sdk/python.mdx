@@ -40,9 +40,9 @@ with tg.use_engine("cpu"):
 
 ## Module-Level Loaders (`import_*`, `scan_*`, `load_*`)
 
-- **Eager Import**: `tg.import_csv(csv_path, has_header=True, delimiter=",", directed=False)`, `tg.import_graphar(root_dir)`, `tg.import_ipc_mmap(ipc_path)`, `tg.import_edges(edges, directed=False, num_nodes=None)`, `tg.import_csr(num_nodes, indptr, indices, weights)`.
-- **`< 1 MB` Out-of-Core Lazy Scan**: `tg.scan_graphar(root_dir)`, `tg.scan_ipc(ipc_path, chunk_nodes=250_000)`.
-- **Features & Embeddings**: `tg.load_features_csv(...)`, `tg.load_features_parquet(...)`, `tg.encode_features_slice(...)`, `tg.load_vectors(flat_data, dim, node_names=None)`.
+- **Eager Import**: `tg.import_csv(csv_path, has_header=True, delimiter=",", directed=False, src_col=None, dst_col=None, weight_col=None, nodes_csv=None, node_col=None)`, `tg.import_graphar(root_dir)`, `tg.import_ipc_mmap(ipc_path)`, `tg.import_edges(edges, directed=False, num_nodes=None)`, `tg.import_csr(num_nodes, indptr, indices, weights)`.
+- **`< 1 MB` Out-of-Core Lazy Scan**: `tg.scan_csv(csv_path, ..., src_col=None, dst_col=None, weight_col=None, nodes_csv=None, node_col=None, chunk_nodes=250_000, cache_dir=None)`, `tg.scan_graphar(root_dir)`, `tg.scan_ipc(ipc_path, chunk_nodes=250_000)`.
+- **Features & Embeddings**: `tg.load_features_csv(csv_path, ..., node_col=None, features_col=None)`, `tg.scan_features_csv(csv_path, ..., node_col=None, features_col=None, tile_nodes=250_000, cache_dir=None)`, `tg.load_features_parquet(...)`, `tg.encode_features_slice(...)`, `tg.load_vectors(flat_data, dim, node_names=None)`.
 
 ## `tg.Graph` Methods
 

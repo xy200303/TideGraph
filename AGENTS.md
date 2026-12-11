@@ -61,10 +61,10 @@ Crate 依赖方向严格单向：
 
 ### 3.2 函数动词前缀与调度契约
 - **零强制 `ctx` 与零手动 `to_gpu`**：单机模式禁止强制用户先创建 `Context` 或手动调用 `.to_gpu()` / `.to_cpu()`；`Graph` 内部通过 `OnceLock` 维护透明显存缓存并统一封装 `InMemory`（全内存）与 `DiskScanned`（磁盘分块按需换入）双形态，执行后端通过四级 `Engine`（单次调用参数 > `use_engine` 作用域 > `set_engine` 全局设置 > `TIDEGRAPH_ENGINE` 环境变量 > 默认 `Auto`）控制。仅多机分布式组环时显式创建 `RingCluster`。
-- `import_*`：**全量导入已有显式图拓扑至内存**（零相似度计算，如 `import_csv`、`import_edges`、`import_csr`、`import_graphar`、`import_ipc_mmap`）。
-- `scan_*`：**懒加载挂载磁盘分块图或特征集**（初始内存 `< 1 MB`，算子通过双缓冲滑动窗口按需读块防 OOM，支持 `.subgraph(seeds, hops)` 按分块索引按需读取局部子图，如 `scan_graphar`、`scan_ipc`、`scan_features_parquet`）。
+- `import_*`：**全量导入已有显式图拓扑至内存**（零相似度计算，支持按列名指定 `src_col`/`dst_col`/`weight_col` 及独立节点表 `nodes_csv`/`node_col`，如 `import_csv`、`import_csv_with`、`import_edges`、`import_csr`、`import_graphar`、`import_ipc_mmap`）。
+- `scan_*`：**懒加载挂载磁盘分块图或特征集**（初始内存 `< 1 MB`，大型 CSV 自动走两趟有界内存外部归并分桶落盘并复用指纹缓存，算子通过双缓冲滑动窗口按需读块防 OOM，支持 `.subgraph(seeds, hops)` 按分块索引按需读取局部子图，如 `scan_csv`、`scan_csv_with`、`scan_graphar`、`scan_ipc`、`scan_features_csv`、`scan_features_parquet`）。
 - `export_*`：导出持久化图拓扑（`export_graphar`、`export_ipc`、`export_csv`）。
-- `load_*` / `encode_*`：将待构图的原始稀疏特征集或稠密向量加载进内存（`load_features_csv`、`load_features_parquet`、`encode_features_slice`、`load_vectors`）。
+- `load_*` / `encode_*`：将待构图的原始稀疏特征集或稠密向量加载进内存（支持按列名指定 `node_col`/`features_col`，如 `load_features_csv`、`load_features_csv_with`、`load_features_parquet`、`encode_features_slice`、`load_vectors`）。
 - `build_*`：基于特征或稠密向量**通过算子计算生成新 `Graph`**（`build_jaccard`、`build_minhash`、`build_cosine_knn`）。
 - 常规拓扑指标、点边查询与图挖掘算法直接作为 `Graph` / `FeatureSet` 对象方法暴露：
   - **常规属性与邻域子图**：`num_nodes`、`num_edges`、`is_directed`、`density`、`average_degree`、`max_degree`、`degree` / `in_degree` / `out_degree` / `weighted_degree`、`degrees`、`degree_histogram`、`neighbors`、`has_edge`、`edge_weight`、`subgraph`、`induced_subgraph`、`filter_edges`、`transpose`；
