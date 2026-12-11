@@ -24,6 +24,10 @@ path = "../../benchmarks/graph_mining_bench.rs"
 name = "competitor_bench"
 path = "../../benchmarks/competitor_bench.rs"
 
+[[example]]
+name = "accuracy_eval"
+path = "../../benchmarks/accuracy_eval.rs"
+
 [dependencies]
 tg-analytics.workspace = true
 tg-core.workspace = true

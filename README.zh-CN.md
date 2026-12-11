@@ -23,7 +23,7 @@
     <a href="https://tg.xyun.dev/zh-cn/guide/loading-graphs/">图加载与建图</a> ·
     <a href="https://tg.xyun.dev/zh-cn/guide/algorithms/">算法矩阵</a> ·
     <a href="https://tg.xyun.dev/zh-cn/architecture/benchmarks/">性能基准</a> ·
-    <a href="docs/benchmarks/tidegraph_benchmark_report.pdf">性能评测报告 (PDF)</a> ·
+    <a href="docs/benchmarks/tidegraph_benchmark_report.pdf">性能与精度技术报告 (PDF)</a> ·
     <a href="https://tg.xyun.dev/zh-cn/sdk/rust/">多语言 SDK</a> ·
     <a href="https://tg.xyun.dev/llms.txt">llms.txt</a> ·
     <a href="https://tg.xyun.dev/SKILL.md">SKILL.md</a>
@@ -195,13 +195,13 @@ std::span<const uint32_t> indices = g.as_indices();
 
 ---
 
-## 跨库实测性能基准与技术评测报告（`v0.2.0`）
+## 跨库性能与数值精度技术报告实测摘要（`v0.2.0`）
 
-所有数据均在同一台工作站（**AMD Ryzen 7 H 255** 8 核 16 线程 Zen 4 AVX-512、**AMD Radeon 780M** RDNA 3 物理显卡 `wgpu 23.0` DX12/Vulkan、**48 GB DDR5**、Windows x64 默认 `1 MiB` 线程栈、`rustc 1.98 --release`、CPython `3.11.0`）与同一批确定性落盘数据集上顺序采集（取多轮中位数并记录极值区间）。
+所有性能与双精度真值精度数据均在同一台工作站（**AMD Ryzen 7 H 255** 8 核 16 线程 Zen 4 AVX-512、**AMD Radeon 780M** RDNA 3 物理显卡 `wgpu 23.0` DX12/Vulkan、**48 GB DDR5**、Windows x64 默认 `1 MiB` 线程栈、`rustc 1.98 --release`、CPython `3.11.0`）与同一批确定性落盘数据集上顺序采集。
 
-- **15 页完整学术排版性能评测报告（PDF）**：[`docs/benchmarks/tidegraph_benchmark_report.pdf`](docs/benchmarks/tidegraph_benchmark_report.pdf)（[LaTeX `.tex` 源码](docs/benchmarks/tidegraph_benchmark_report.tex)）
-- **原始结构化计时与极差数据**：[`benchmarks/results/latest_benchmark_results.json`](benchmarks/results/latest_benchmark_results.json)
-- **复现压测与彩色矢量绘图源码**：[`benchmarks/competitor_bench.rs`](benchmarks/competitor_bench.rs) · [`benchmarks/competitor_bench.py`](benchmarks/competitor_bench.py) · [`benchmarks/make_figs_report.py`](benchmarks/make_figs_report.py)
+- **19 页完整《跨库性能与数值精度技术报告》（PDF）**：[`docs/benchmarks/tidegraph_benchmark_report.pdf`](docs/benchmarks/tidegraph_benchmark_report.pdf)（[LaTeX `.tex` 源码](docs/benchmarks/tidegraph_benchmark_report.tex)）
+- **原始结构化性能与精度实测数据**：[`benchmarks/results/latest_benchmark_results.json`](benchmarks/results/latest_benchmark_results.json) · [`benchmarks/results/latest_accuracy_results.json`](benchmarks/results/latest_accuracy_results.json)
+- **复现压测与 13 组彩色矢量绘图源码**：[`benchmarks/competitor_bench.{rs,py}`](benchmarks/competitor_bench.rs) · [`benchmarks/accuracy_eval.{rs,py}`](benchmarks/accuracy_eval.rs) · [`benchmarks/make_figs_report.py`](benchmarks/make_figs_report.py) · [`benchmarks/make_figs_accuracy.py`](benchmarks/make_figs_accuracy.py)
 
 <div align="center">
   <img src="docs/benchmarks/figures/fig1_headline_speedup.svg" width="96%" alt="TideGraph v0.2.0 核心算子相对主流 C/Rust/BLAS 最优基线的实测加速比" />
@@ -254,6 +254,20 @@ std::span<const uint32_t> indices = g.as_indices();
 | **MST**（最小生成森林） | **48.81 ms** | — | — | — | 373.63 ms (`petgraph`) | — | **较原生 Rust petgraph 快 7.66 倍** |
 | **2 跳局部子图**（`subgraph([0,1024], 2)`） | **3.87 ms** | **35.94 ms**（`<1MB` 按块按需读取） | — | — | — | — | 仅读命中分块（抽出 `6,438` 点 / `25,956` 边，100% 一致） |
 | **2K 节点 Brandes 介数中心度**（精确 / `k=64` 采样） | **94.40 ms** (`4.16 ms`) | — | 421.70 ms | 98.15 ms | — | 24,679.55 ms | **较 igraph 快 4.47× / 零拷贝略快于 rx 且省 62.9% 内存 / 采样再快 22.7×** |
+
+### 4. 数值精度、IEEE-754 `float64` 闭式真值对标与五轨等价性（`Suites A1–A4`）
+
+<div align="center">
+  <img src="docs/benchmarks/figures/acc_fig1_cross_library_numerical.svg" width="96%" alt="TideGraph 连续谱与中心度算子相对 IEEE-754 float64 解析解误差与排序命中率" />
+</div>
+
+| 核验维度与评测套件 | 双精度独立真值预言机（`float64` / 精确解） | TideGraph 实测误差与拓扑精确度 | 五轨执行后端等价性（`CPU` · `wgpu` · `<1MB` 核外 · `Ring`） |
+| --- | --- | --- | --- |
+| **12 项连续谱与中心度算子**（`PageRank`、`PPR`、零物化 `implicit_ppr`、`Eigenvector`、`Katz`、`HITS`、`Brandes`、`Closeness`、`Harmonic`） | `numpy.linalg.solve` $(I-\alpha M)^{-1}$ 闭式直接解 + `NetworkX` + `C igraph` | **$L_\infty \in [1.87\times 10^{-9},\, 8.66\times 10^{-8}] < \epsilon_{\text{f32}}$**；**Top-100 核心节点召回率 100.0%**；Spearman $\rho \ge 0.999997$ | `Eigenvector` 与 `HITS` 内存 vs 核外流 **`Δ = 0.0`**；`PageRank` CPU vs `wgpu` **$L_\infty = 1.00\times 10^{-9}$** |
+| **无损前缀剪枝 `build_jaccard`**（`N = 2,400`，80% 大户偏斜，`Top-20`） | `SciPy float64` 暴力全交集矩阵 $B_{\text{idf}} B_1^T$ | **11,832 / 11,832 条边 100% 命中（0 漏边、0 误报，F1 = 100.00%）**，边权 $L_\infty = 1.42\times 10^{-7}$ | `CpuSimd == CpuRoaring`；NVMe 核外双缓冲与 3 节点限速 Flight 环 **`Δ = 0.0`** |
+| **L2 分块与显卡 `build_cosine_knn`**（`2,000 × 128`，`Top-16`） | `NumPy float64` 精确余弦矩阵 $V V^T$ | **32,000 / 32,000 条边 100% 命中（0 漏边、0 误报，F1 = 100.00%）**，CPU 边权 $L_\infty = 1.68\times 10^{-7}$ | 素数跨界分块（`tile = 397`）**`Δ = 0.0`**；Radeon 780M `wgpu` 命中 `32,000/32,000` |
+| **12 项离散组合拓扑算子**（`BFS`、`Delta-SSSP`、`A*`、`WCC`、`SCC`、`Toposort`、`MST`、割点、桥边、`K-Core`、`Triangles`、2 跳子图） | `NetworkX`、`C igraph`、`SciPy csgraph`（$N = 3,200$ 多连通分量 + 桥接 + 环） | **100% 零误差一致**（`BFS 3200/3200`、`SCC 487/487 ARI=1.0`、`Triangles 727/727`、`MST 误差=0.0`、`DAG 0 违例`） | `Delta-SSSP` 在桶宽 $\Delta \in [0.05, 2.00]$ 恒为 $L_\infty = 3.40\times 10^{-7}$；核外按块 2 跳子图 `10,400/10,400` |
+| **植入分区 SBM 社区恢复**（$N = 1,000$，8 非均匀簇，$\mu \in [0.05, 0.45]$） | 先验植入真值标签 + `C igraph` Leiden & `NetworkX` Louvain | 全区间模块度 $Q$ 与 `C igraph` **精确到小数点后 5 位重合**；强混杂 $\mu=0.45$ **`ARI = 0.98816`**（优于 `NX 0.98360`） | 可选近似 `build_minhash` CPU vs `wgpu` **`F1 = 1.000`**；`betweenness(k=256)` **92% Top-50 召回率、提速 7.38×** |
 
 ---
 

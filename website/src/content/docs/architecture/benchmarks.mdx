@@ -1,13 +1,13 @@
 ---
-title: Benchmarks & Technical Report
-description: Reproducible cross-library empirical benchmarks comparing TideGraph v0.2.0 against igraph (C), rustworkx (Rust), petgraph (Rust), SciPy csgraph, OpenBLAS / scikit-learn, and NetworkX across ingestion, power-law Jaccard/MinHash, dense Cosine KNN, 10+ graph analytics operators, and <1 MB out-of-core streaming.
+title: Performance & Accuracy Technical Report
+description: Reproducible cross-library performance and IEEE-754 float64 numerical accuracy benchmarks evaluating TideGraph v0.2.0 across CPU SIMD, Roaring, wgpu GPU, sub-1 MB out-of-core streaming, and Flight rings against igraph, rustworkx, petgraph, SciPy, OpenBLAS, and NetworkX.
 ---
 
-TideGraph ships two self-contained, deterministic benchmark suites (`benchmarks/graph_mining_bench.rs` and `benchmarks/competitor_bench.{rs,py}`) alongside a 15-page typeset academic performance report.
+TideGraph ships deterministic throughput benchmarks (`benchmarks/competitor_bench.{rs,py}`) and an IEEE-754 `float64` ground-truth numerical precision & 5-backend equivalence suite (`benchmarks/accuracy_eval.{rs,py}`), compiled together into a **19-page typeset Technical Report** containing **13 vector figures**.
 
-- **Download 15-Page Academic Benchmark Report (PDF)**: [`/benchmarks/tidegraph_benchmark_report.pdf`](/benchmarks/tidegraph_benchmark_report.pdf)
-- **LaTeX Source & Raw Measured JSON**: [`docs/benchmarks/tidegraph_benchmark_report.tex`](https://github.com/xy200303/TideGraph/blob/main/docs/benchmarks/tidegraph_benchmark_report.tex) · [`benchmarks/results/latest_benchmark_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_benchmark_results.json)
-- **Benchmark & Vector Figure Scripts**: [`benchmarks/competitor_bench.rs`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/competitor_bench.rs) · [`benchmarks/competitor_bench.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/competitor_bench.py) · [`benchmarks/make_figs_report.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_report.py)
+- **Download 19-Page Unified Performance & Accuracy Technical Report (PDF)**: [`/benchmarks/tidegraph_benchmark_report.pdf`](/benchmarks/tidegraph_benchmark_report.pdf)
+- **LaTeX Source & Raw Measured JSONs**: [`docs/benchmarks/tidegraph_benchmark_report.tex`](https://github.com/xy200303/TideGraph/blob/main/docs/benchmarks/tidegraph_benchmark_report.tex) · [`latest_benchmark_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_benchmark_results.json) · [`latest_accuracy_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_accuracy_results.json)
+- **Evaluation & 13-Chart Vector Plot Scripts**: [`competitor_bench.{rs,py}`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/competitor_bench.rs) · [`accuracy_eval.{rs,py}`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/accuracy_eval.rs) · [`make_figs_report.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_report.py) · [`make_figs_accuracy.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_accuracy.py)
 
 ![TideGraph v0.2.0 Speedup over Strongest C, Rust, and BLAS Baselines](/benchmarks/figures/fig1_headline_speedup.svg)
 
@@ -129,18 +129,67 @@ All three implementations output the exact same **640,000 retained edges**.
 
 ---
 
-## 7. Reproducing Locally
+## 7. Suites A1–A4 — Numerical Accuracy, IEEE-754 `float64` Oracles & 5-Backend Equivalence
+
+Fast graph computing is useless if aggressive pruning, single-precision (`f32`) parallel reductions, out-of-core disk paging, or distributed partitioning silently distort graph topology or node rankings. `benchmarks/accuracy_eval.{rs,py}` verifies every TideGraph operator across five execution backends against closed-form IEEE-754 `float64` linear solvers (`numpy.linalg.solve`), `NetworkX 3.6`, C `igraph 1.0`, `SciPy 1.17`, and `rustworkx 0.18`.
+
+### 7.1 Suite A1 — 12 Continuous Spectral & Centrality Operators vs `float64` Closed-Form Solvers
+
+On scale-free graphs (`N = 2,000`) with 4.3% dangling zero-outdegree sinks, TideGraph stores score vectors in compact `f32` for cache bandwidth while promoting internal $L_2$-norm reductions and shortest-path dependency accumulators to `f64`. Every operator bounds maximum absolute error $L_\infty$ strictly below single-step `f32` machine epsilon ($\epsilon_{\text{f32}} = 1.19 \times 10^{-7}$) with **100.0% Top-100 hub recall**:
+
+![12 Continuous Spectral and Centrality Operators vs IEEE-754 float64 Analytical Solvers](/benchmarks/figures/acc_fig1_cross_library_numerical.svg)
+
+| TideGraph Operator (`f32`) | Double-Precision Oracle | Max Error $L_\infty$ | RMSE | Spearman $\rho$ | Top-100 Recall |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `degree_centrality` (unweighted / weighted) | `NetworkX float64` | `1.87e-9` / `4.38e-9` | `1.99e-10` / `4.23e-10` | `1.000000` | **100.0%** |
+| `pagerank(α = 0.85)` | Closed-form $(I-\alpha M)^{-1}$ / `NX` / `igraph` | `2.36e-9` | `1.14e-10` | `1.000000` | **100.0%** |
+| `ppr(seeds=[0,7,42,128])` | Closed-form $(I-\alpha M)^{-1}$ / `NetworkX` | `6.85e-9` | `2.70e-10` | `1.000000` | **100.0%** |
+| `implicit_ppr` (zero-materialization bipartite) | Materialized $2400^2$ `float64` projected solver | `8.35e-9` | `2.91e-10` | `1.000000` | **100.0%** |
+| `eigenvector_centrality` | `float64` dominant left eigenvector | `7.74e-8` | `3.89e-9` | `1.000000` | **100.0%** |
+| `katz_centrality(α = 0.015)` | Closed-form $(I-\alpha A^T)^{-1}$ / `NetworkX` | `1.82e-8` | `1.19e-9` | `1.000000` | **100.0%** |
+| `hits()` (`hubs` / `authorities`) | `float64` SVD / `NetworkX` | `5.44e-8` / `8.66e-8` | `3.13e-9` / `3.70e-9` | `1.000000` | **100.0%** |
+| `betweenness_centrality(None)` | `NetworkX` / `rustworkx` exact Brandes | `2.19e-9` | `1.12e-10` | `1.000000` | **100.0%** |
+| `closeness_centrality` / `harmonic_centrality` | `NetworkX` (`wf_improved` / `float64`) | `2.66e-8` / `2.85e-8` | `1.00e-8` / `1.04e-8` | `1.000000` | **100.0%** |
+
+### 7.2 Suites A2 & A3 — Lossless Similarity Pruning, Discrete Zero-Error Invariants & 5-Backend Parity
+
+Under 80% super-hub skew (`N = 2,400`, `Top-20`, `τ = 0.32`), PPJoin prefix/positional pruning recovers **11,832 / 11,832** exact `float64` oracle edges (**0 missed, 0 false positives, F1 = 100.00%**), with **0.0** edge-weight divergence across `CpuSimd`, `CpuRoaring`, NVMe out-of-core paging, and the 3-node rate-limited Arrow Flight ring. On $2,000 \times 128$ dense cosine KNN (`Top-16`), single-tile `pulp` SIMD, prime multi-tile (`tile_nodes = 397`, `Δ = 0.0`), and Radeon 780M `wgpu` shaders all recover **32,000 / 32,000** exact BLAS oracle edges.
+
+![Fused Similarity Construction Exactness Across Backends](/benchmarks/figures/acc_fig2_exact_pruning_and_gemm.svg)
+
+Across the `N = 3,200` multi-component + bridge + cyclic stress suite, all 12 discrete operators achieve **100% zero-error equivalence** (`BFS 3,200/3,200` across CPU, OOC & `wgpu`; `Delta-Stepping SSSP` invariant across $\Delta \in [0.05, 2.00]$ at $L_\infty = 3.40 \times 10^{-7}$; `WCC 5/5 ARI = 1.000`; stack-safe `SCC 487/487 ARI = 1.000`; `Toposort 0 violations` across `10,931` DAG edges; `MST 3,195 edges` with `0.0` relative weight error; `272/272` articulation points; `236/236` bridges; `K-Core 3,200/3,200`; `Triangles 727/727` on CPU & `wgpu`; `10,400/10,400` edges on OOC 2-hop `subgraph`).
+
+![Five-Backend Equivalence Matrix and Delta-Stepping Bucket Invariance](/benchmarks/figures/acc_fig3_cross_backend_parity.svg)
+
+### 7.3 Suite A4 — Planted-Partition SBM Recovery & Controlled Approximation Pareto Curves
+
+On planted Stochastic Block Models (`N = 1,000`, 8 uneven clusters, mixing $\mu \in [0.05, 0.45]$), TideGraph `leiden` matches C `igraph` Leiden modularity $Q$ to **5 decimal places** across the entire regime and achieves **`ARI = 0.98816`** at high noise $\mu = 0.45$ (outperforming `NetworkX Louvain` at `0.98360` while running `2.1×`–`6.25×` faster).
+
+![Planted-Partition SBM Ground-Truth Community Recovery and Modularity Optimality](/benchmarks/figures/acc_fig4_community_sbm_recovery.svg)
+
+For TideGraph's two explicitly opt-in approximate modes:
+1. **64-Byte DOPH MinHash (`build_minhash`)**: Produces **100.0% bitwise-identical graphs (`F1 = 1.000`)** between CPU SIMD and `wgpu` GPUs across all thresholds, while empirically demonstrating `+0.130` unweighted hub-inflation relative to IDF-weighted exact Jaccard under 80% super-hub skew—confirming why `build_jaccard(weighted_idf=true)` is recommended for skewed entity mining.
+2. **$K$-Pivot Parallel Sampled Brandes (`betweenness_centrality(k_samples=K)`)**: Sampling just $K = 256$ pivots ($12.8\%$ of `N = 2,000`) achieves **92.0% Top-50 hub recall** ($\rho = 0.8829$) at a **7.38× speedup** (`K = 64` delivers **21.93× speedup** at 78.0% Top-50 recall; `K = 512` reaches **94.0% recall** and $\rho = 0.9337$).
+
+![64B DOPH MinHash Super-Hub Bias Analysis and CPU-GPU Sketch Equivalence](/benchmarks/figures/acc_fig5_minhash_pareto.svg)
+
+![K-Pivot Sampled Brandes Convergence and Accuracy-Speedup Pareto Frontier](/benchmarks/figures/acc_fig6_sampled_brandes_convergence.svg)
+
+---
+
+## 8. Reproducing Locally
 
 ```bash
-# 1. Run TideGraph (CPU / <1 MB scan_graphar / physical wgpu GPU) & native Rust petgraph benchmarks
+# 1. Throughput & memory benchmark suite (Suites W1-W5) + 7 vector performance charts
 cargo run --release -p tidegraph --features gpu --example competitor_bench -- ./bench_tmp
-
-# 2. Run igraph / rustworkx / SciPy / OpenBLAS / scikit-learn / NetworkX on the exact same dataset files
 python benchmarks/competitor_bench.py ./bench_tmp
-
-# 3. Plot all 7 colored Times New Roman vector PDF & SVG figures from measured JSON
 python benchmarks/make_figs_report.py
 
-# 4. Run the standalone sub-second 200M-pair power-law mining pipeline
+# 2. IEEE-754 float64 ground-truth & 5-backend accuracy suite (Suites A1-A4) + 6 vector accuracy charts
+cargo run --release -p tidegraph --features gpu --example accuracy_eval
+python benchmarks/accuracy_eval.py
+python benchmarks/make_figs_accuracy.py
+
+# 3. Standalone sub-second 200M-pair power-law mining pipeline
 cargo run --release --bin graph_mining_bench
 ```

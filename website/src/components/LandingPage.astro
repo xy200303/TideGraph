@@ -319,6 +319,24 @@ const crossLibRows = [
     nx: '24,679.55 ms',
     gain: isZh ? '4.47× vs igraph，省 62.9% 内存，采样快 22.7×' : '4.47× vs igraph, 62.9% less RAM, 22.7× sampled',
   },
+  {
+    task: isZh ? '数值精度：12 项连续谱与中心度 vs float64 闭式解析解' : 'Accuracy: 12 Spectral & Centrality Ops vs float64 Exact Solver',
+    tg: 'L∞ ≤ 8.66e-8 (< ε_f32)',
+    ig: 'float64 Oracle',
+    rx: 'float64 Oracle',
+    sp: 'np.linalg.solve',
+    nx: 'float64 Oracle',
+    gain: isZh ? 'Top-100 核心召回率 100.0%，ρ ≥ 0.999997' : '100.0% Top-100 recall, Spearman ρ ≥ 0.999997',
+  },
+  {
+    task: isZh ? '拓扑无损：PPJoin / 余弦 KNN / 12 项离散算法跨五轨核验' : 'Lossless Parity: PPJoin, Cosine KNN & 12 Discrete Ops (5 Backends)',
+    tg: 'F1 = 100.00% (Δ = 0.0)',
+    ig: '487/487 SCC (ARI=1.0)',
+    rx: 'Exact Match',
+    sp: '11,832 & 32,000 Edges',
+    nx: '727/727 Tris, 0 Miss',
+    gain: isZh ? '0 漏边 0 误报；CPU / wgpu / 核外 / Flight 环完全等价' : '0 missed edges; CPU, wgpu, OOC & Flight Ring equivalent',
+  },
 ];
 
 const benchStages = [
@@ -650,10 +668,10 @@ const benchStages = [
             </div>
             <div class="tg-cta-inline">
               <a class="tg-btn-secondary" href={urls.benchmarks}>
-                {isZh ? '查看全部 7 组矢量图表' : 'View Full 7-Chart Suite'}
+                {isZh ? '查看全部 13 组性能与精度图表' : 'View All 13 Performance & Accuracy Charts'}
               </a>
               <a class="tg-btn-primary" href={urls.benchmarkPdf} target="_blank" rel="noopener">
-                {isZh ? '下载 15 页评测报告 PDF' : 'Download 15-Page PDF Report'}
+                {isZh ? '下载 19 页性能与精度技术报告 PDF' : 'Download 19-Page Technical Report PDF'}
               </a>
             </div>
           </div>

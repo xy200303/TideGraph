@@ -1,13 +1,13 @@
 ---
-title: 跨库性能基准与评测报告
-description: TideGraph v0.2.0 与 igraph (C)、rustworkx (Rust)、petgraph (Rust)、SciPy csgraph、OpenBLAS / scikit-learn 及 NetworkX 在图导入、幂律共现防团爆炸构图、稠密余弦 KNN、10+ 图挖掘算子与小于 1 MB 核外流式执行上的端到端实测对比。
+title: 跨库性能与数值精度技术报告
+description: TideGraph v0.2.0 跨 CPU SIMD、Roaring、wgpu 显卡、小于 1 MB 核外流与 Flight 单向环的吞吐性能及 IEEE-754 float64 闭式真值数值精度端到端实测。
 ---
 
-TideGraph 内置两套确定性随机种子的本地压测程序（`benchmarks/graph_mining_bench.rs` 与 `benchmarks/competitor_bench.{rs,py}`），并随仓提供 15 页完整学术排版的跨库性能基准评测报告。
+TideGraph 内置跨库吞吐与内存评测套件（`benchmarks/competitor_bench.{rs,py}`）及对标 IEEE-754 `float64` 闭式真值的五轨数值精度核验套件（`benchmarks/accuracy_eval.{rs,py}`），合二为一编译为包含 **13 组彩色矢量图表**的 **19 页完整技术报告**。
 
-- **下载 15 页完整跨库性能评测报告（PDF）**：[`/benchmarks/tidegraph_benchmark_report.pdf`](/benchmarks/tidegraph_benchmark_report.pdf)
-- **LaTeX 报告源码与原始实测 JSON**：[`docs/benchmarks/tidegraph_benchmark_report.tex`](https://github.com/xy200303/TideGraph/blob/main/docs/benchmarks/tidegraph_benchmark_report.tex) · [`benchmarks/results/latest_benchmark_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_benchmark_results.json)
-- **评测与彩色矢量绘图脚本**：[`benchmarks/competitor_bench.rs`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/competitor_bench.rs) · [`benchmarks/competitor_bench.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/competitor_bench.py) · [`benchmarks/make_figs_report.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_report.py)
+- **下载 19 页完整《跨库性能与数值精度技术报告》（PDF）**：[`/benchmarks/tidegraph_benchmark_report.pdf`](/benchmarks/tidegraph_benchmark_report.pdf)
+- **LaTeX 报告源码与原始实测 JSON**：[`docs/benchmarks/tidegraph_benchmark_report.tex`](https://github.com/xy200303/TideGraph/blob/main/docs/benchmarks/tidegraph_benchmark_report.tex) · [`latest_benchmark_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_benchmark_results.json) · [`latest_accuracy_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_accuracy_results.json)
+- **评测与 13 组彩色矢量绘图源码**：[`competitor_bench.{rs,py}`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/competitor_bench.rs) · [`accuracy_eval.{rs,py}`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/accuracy_eval.rs) · [`make_figs_report.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_report.py) · [`make_figs_accuracy.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_accuracy.py)
 
 ![TideGraph v0.2.0 核心构图与图挖掘算子相对外部最优 C/Rust/BLAS 基线的实测加速比](/benchmarks/figures/fig1_headline_speedup.svg)
 
@@ -129,18 +129,67 @@ TideGraph 在编码阶段赋平滑逆文档频率权重 $w(e) = \ln(1 + N / \tex
 
 ---
 
-## 七、本地一键复现流程
+## 七、Suites A1–A4 — 数值精度、IEEE-754 `float64` 闭式真值对标与五轨等价性
+
+高性能图计算引擎不仅要算得快，更必须在激进前缀剪枝、单精度（`f32`）多线程/GPU 累加、核外双缓冲换页与分布式单向环切分下确保结果精确无损。`benchmarks/accuracy_eval.{rs,py}` 将 TideGraph 五条执行轨逐项对标 IEEE-754 `float64` 闭式矩阵线性解（`numpy.linalg.solve`）及 `NetworkX 3.6`、C `igraph 1.0`、`SciPy 1.17`、`rustworkx 0.18`。
+
+### 7.1 Suite A1 — 12 项连续谱与中心度算子对标 `float64` 闭式解析解
+
+在含 4.3% 悬空零出度汇点的无标度图（`N = 2,000`）上，TideGraph 采用紧凑 `f32` 向量最大化缓存带宽，并在每轮 $L_2$ 范数平方和与最短路路径计数归约内部升级为 `f64` 累加器。12 项连续算子的最大绝对误差 $L_\infty$ 全部严控在 $1.87 \times 10^{-9} \sim 8.66 \times 10^{-8}$（严格低于 `f32` 单步机器舍入阈值 $\epsilon_{\text{f32}} = 1.19 \times 10^{-7}$），**Top-100 核心节点召回率全部为 100.0%**：
+
+![12 项连续谱与中心度算子相对 IEEE-754 float64 解析解的绝对误差与排序命中率](/benchmarks/figures/acc_fig1_cross_library_numerical.svg)
+
+| TideGraph 算子（`f32`） | 双精度独立真值基准 | 最大绝对误差 $L_\infty$ | RMSE | Spearman $\rho$ | Top-100 召回率 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `degree_centrality`（无权 / 加权） | `NetworkX float64` | `1.87e-9` / `4.38e-9` | `1.99e-10` / `4.23e-10` | `1.000000` | **100.0%** |
+| `pagerank(α = 0.85)` | 闭式解 $(I-\alpha M)^{-1}$ / `NX` / `igraph` | `2.36e-9` | `1.14e-10` | `1.000000` | **100.0%** |
+| `ppr(seeds=[0,7,42,128])` | 闭式解 $(I-\alpha M)^{-1}$ / `NetworkX` | `6.85e-9` | `2.70e-10` | `1.000000` | **100.0%** |
+| `implicit_ppr`（零物化二部游走） | $2400^2$ 显式双精度投影矩阵闭式解 | `8.35e-9` | `2.91e-10` | `1.000000` | **100.0%** |
+| `eigenvector_centrality` | `float64` 主左特征向量 | `7.74e-8` | `3.89e-9` | `1.000000` | **100.0%** |
+| `katz_centrality(α = 0.015)` | 闭式解 $(I-\alpha A^T)^{-1}$ / `NetworkX` | `1.82e-8` | `1.19e-9` | `1.000000` | **100.0%** |
+| `hits()`（`hubs` / `authorities`） | `float64` SVD / `NetworkX` | `5.44e-8` / `8.66e-8` | `3.13e-9` / `3.70e-9` | `1.000000` | **100.0%** |
+| `betweenness_centrality(None)` | `NetworkX` / `rustworkx` 精确 Brandes | `2.19e-9` | `1.12e-10` | `1.000000` | **100.0%** |
+| `closeness` / `harmonic_centrality` | `NetworkX`（`wf_improved` / `float64`） | `2.66e-8` / `2.85e-8` | `1.00e-8` / `1.04e-8` | `1.000000` | **100.0%** |
+
+### 7.2 Suites A2 & A3 — 融合剪枝构图无损性、离散组合零误差与五轨等价性
+
+在 80% 超级大户偏斜下（`N = 2,400`，`Top-20`，`τ = 0.32`），PPJoin 四重剪枝精确检出全部 **11,832 / 11,832** 条双精度真值边（**0 漏边、0 误报，F1 = 100.00%**），且 NVMe 核外双缓冲与 3 节点限速 Flight 环相对单机内存边权差值严格为 **0.0**。在 $2,000 \times 128$ 稠密余弦近邻（`Top-16`）中，单块 `pulp` SIMD、素数跨界分块（`tile_nodes = 397`，`Δ = 0.0`）与 Radeon 780M `wgpu` 显卡着色器全部命中 **32,000 / 32,000** 条双精度 BLAS 真值边。
+
+![融合前缀剪枝 Jaccard 与分块余弦 Top-K 构图在各执行轨上的边集召回 F1 与边权误差](/benchmarks/figures/acc_fig2_exact_pruning_and_gemm.svg)
+
+在含 5 个连通分量、100 组桥接挂件与深层有向环的 `N = 3,200` 边界测试集上，12 项离散组合算子全部实现**零误差等价**（`BFS 3,200/3,200` 跨 CPU/核外/`wgpu` 完全一致；`Delta-Stepping SSSP` 在桶宽 $\Delta \in [0.05, 2.00]$ 恒定收敛至 $L_\infty = 3.40 \times 10^{-7}$；`WCC 5/5 ARI = 1.000`；1 MiB 栈安全 `SCC 487/487 ARI = 1.000`；`Toposort` `10,931` 条有向边 `0` 违例；`MST 3,195` 条边权重相对误差 `0.0`；`272/272` 割点；`236/236` 桥边；`K-Core 3,200/3,200`；`Triangles 727/727` CPU 与 `wgpu` 完全相等；核外按块 2 跳 `subgraph` `10,400/10,400` 条边 `Δ = 0.0`）。
+
+![五轨执行后端跨算子结果等价性矩阵与 Delta-Stepping 不同桶宽精度不变性](/benchmarks/figures/acc_fig3_cross_backend_parity.svg)
+
+### 7.3 Suite A4 — 随机块模型（SBM）真值社区恢复与可选近似帕累托前沿
+
+在 8 簇非均匀植入随机块模型（`N = 1,000`，混杂率 $\mu \in [0.05, 0.45]$）上，TideGraph `leiden` 收敛模块度 $Q$ 与 C `igraph` Leiden **精确到小数点后 5 位完全一致**，并在强混杂 $\mu = 0.45$ 下达到 **`ARI = 0.98816`**（优于 `NetworkX Louvain` 的 `0.98360`，且速度快 `2.1×`–`6.25×`）。
+
+![随机块模型 SBM 植入社区真值恢复度 ARI 与模块度 Q 收敛对比](/benchmarks/figures/acc_fig4_community_sbm_recovery.svg)
+
+对两项显式可选近似能力：
+1. **64 字节 DOPH MinHash（`build_minhash`）**：CPU SIMD 与 `wgpu` 显卡输出在全部阈值下 **100.0% 逐位一致（F1 = 1.000）**；同时实测揭示在 80% 超级大户偏斜下，同权 MinHash 因未对高频公共大户降权，相对 IDF 加权精确 Jaccard 偏高 `+0.130`——从精度维度印证了高偏斜共现建图应优先选用默认开启平滑 IDF 与无损剪枝的 `build_jaccard`。
+2. **$K$-枢轴并行采样 Brandes 介数（`betweenness_centrality(k_samples=K)`）**：仅采样 $K = 256$ 个源点（`12.8%` 节点）即可获得 **92.0% Top-50 枢纽召回率**（$\rho = 0.8829$）与 **7.38 倍加速**（`K = 64` 提速 **21.93 倍**、召回率 78.0%；`K = 512` 达 **94.0% 召回率**与 $\rho = 0.9337$）。
+
+![80% 超级大户偏斜下同权 64B DOPH MinHash 高估分析与 CPU-GPU 逐位一致性](/benchmarks/figures/acc_fig5_minhash_pareto.svg)
+
+![K-枢轴并行采样 Brandes 介数中心度收敛曲线与误差-加速比帕累托前沿](/benchmarks/figures/acc_fig6_sampled_brandes_convergence.svg)
+
+---
+
+## 八、本地一键复现流程
 
 ```bash
-# 1. 运行 TideGraph (CPU / 核外 scan_graphar / wgpu 物理 GPU) 与原生 Rust petgraph 评测
+# 1. 运行跨库吞吐与内存评测套件 (Suites W1-W5) 并绘制 7 组性能矢量图
 cargo run --release -p tidegraph --features gpu --example competitor_bench -- ./bench_tmp
-
-# 2. 在同一份落盘数据集上运行 igraph / rustworkx / SciPy / OpenBLAS / scikit-learn / NetworkX 对比评测
 python benchmarks/competitor_bench.py ./bench_tmp
-
-# 3. 基于实测 JSON 生成全部 7 组 Times New Roman 彩色矢量 PDF 与 SVG 图表
 python benchmarks/make_figs_report.py
 
-# 4. 运行自包含 2 亿候选对幂律共现与社区发现单命令压测
+# 2. 运行 IEEE-754 float64 闭式真值与五轨等价性评测 (Suites A1-A4) 并绘制 6 组精度矢量图
+cargo run --release -p tidegraph --features gpu --example accuracy_eval
+python benchmarks/accuracy_eval.py
+python benchmarks/make_figs_accuracy.py
+
+# 3. 运行自包含 2 亿候选对幂律共现与社区发现单命令压测
 cargo run --release --bin graph_mining_bench
 ```

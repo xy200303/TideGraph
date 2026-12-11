@@ -23,7 +23,7 @@
     <a href="https://tg.xyun.dev/guide/loading-graphs/">Graph Ingestion</a> ·
     <a href="https://tg.xyun.dev/guide/algorithms/">Algorithms</a> ·
     <a href="https://tg.xyun.dev/architecture/benchmarks/">Benchmarks</a> ·
-    <a href="docs/benchmarks/tidegraph_benchmark_report.pdf">Benchmark Report (PDF)</a> ·
+    <a href="docs/benchmarks/tidegraph_benchmark_report.pdf">Technical Report (PDF)</a> ·
     <a href="https://tg.xyun.dev/sdk/rust/">SDK Docs</a> ·
     <a href="https://tg.xyun.dev/llms.txt">llms.txt</a> ·
     <a href="https://tg.xyun.dev/SKILL.md">SKILL.md</a>
@@ -198,13 +198,13 @@ std::span<const uint32_t> indices = g.as_indices();
 
 ---
 
-## Multi-Library Empirical Benchmarks & Technical Report (`v0.2.0`)
+## Multi-Library Performance & Numerical Accuracy Technical Report (`v0.2.0`)
 
-All measurements were collected sequentially on a single workstation (**AMD Ryzen 7 H 255** 8C/16T Zen 4 AVX-512, **AMD Radeon 780M** RDNA 3 physical GPU via `wgpu 23.0` DX12/Vulkan, **48 GB DDR5**, Windows x64 with default `1 MiB` thread stack, `rustc 1.98 --release`, CPython `3.11.0`) over identical deterministic on-disk datasets.
+All throughput and numerical accuracy measurements were collected sequentially on a single workstation (**AMD Ryzen 7 H 255** 8C/16T Zen 4 AVX-512, **AMD Radeon 780M** RDNA 3 physical GPU via `wgpu 23.0` DX12/Vulkan, **48 GB DDR5**, Windows x64 with default `1 MiB` thread stack, `rustc 1.98 --release`, CPython `3.11.0`) over identical deterministic on-disk datasets.
 
-- **Full 15-Page Academic Benchmark Report**: [`docs/benchmarks/tidegraph_benchmark_report.pdf`](docs/benchmarks/tidegraph_benchmark_report.pdf) ([LaTeX `.tex` source](docs/benchmarks/tidegraph_benchmark_report.tex))
-- **Raw Measured Medians & Min/Max Spreads**: [`benchmarks/results/latest_benchmark_results.json`](benchmarks/results/latest_benchmark_results.json)
-- **Reproduction & Vector Plot Generators**: [`benchmarks/competitor_bench.rs`](benchmarks/competitor_bench.rs) · [`benchmarks/competitor_bench.py`](benchmarks/competitor_bench.py) · [`benchmarks/make_figs_report.py`](benchmarks/make_figs_report.py)
+- **Full 19-Page Performance & Numerical Accuracy Technical Report**: [`docs/benchmarks/tidegraph_benchmark_report.pdf`](docs/benchmarks/tidegraph_benchmark_report.pdf) ([LaTeX `.tex` source](docs/benchmarks/tidegraph_benchmark_report.tex))
+- **Raw Measured Performance & Accuracy JSONs**: [`benchmarks/results/latest_benchmark_results.json`](benchmarks/results/latest_benchmark_results.json) · [`benchmarks/results/latest_accuracy_results.json`](benchmarks/results/latest_accuracy_results.json)
+- **Reproduction & 13-Chart Vector Plot Generators**: [`benchmarks/competitor_bench.{rs,py}`](benchmarks/competitor_bench.rs) · [`benchmarks/accuracy_eval.{rs,py}`](benchmarks/accuracy_eval.rs) · [`benchmarks/make_figs_report.py`](benchmarks/make_figs_report.py) · [`benchmarks/make_figs_accuracy.py`](benchmarks/make_figs_accuracy.py)
 
 <div align="center">
   <img src="https://raw.githubusercontent.com/xy200303/TideGraph/main/docs/benchmarks/figures/fig1_headline_speedup.svg" width="96%" alt="TideGraph v0.2.0 Speedup over C, Rust, and BLAS Baselines" />
@@ -257,6 +257,20 @@ All measurements were collected sequentially on a single workstation (**AMD Ryze
 | **MST** (Kruskal minimum spanning forest) | **48.81 ms** | — | — | — | 373.63 ms (`petgraph`) | — | **7.66× faster than native Rust petgraph** |
 | **2-Hop Local Subgraph** (`subgraph([0,1024], 2)`) | **3.87 ms** | **35.94 ms** (`<1MB` `scan_graphar`) | — | — | — | — | Reads touched chunks only (`6,438` nodes / `25,956` edges) |
 | **2K-Node Brandes Betweenness** (exact / `k=64` sampled) | **94.40 ms** (`4.16 ms`) | — | 421.70 ms | 98.15 ms | — | 24,679.55 ms | **4.47× vs igraph / beats rx with 62.9% less RAM / 22.7× sampled** |
+
+### 4. Numerical Accuracy, IEEE-754 `float64` Ground-Truth & 5-Backend Equivalence (`Suites A1–A4`)
+
+<div align="center">
+  <img src="https://raw.githubusercontent.com/xy200303/TideGraph/main/docs/benchmarks/figures/acc_fig1_cross_library_numerical.svg" width="96%" alt="TideGraph Numerical Accuracy vs IEEE-754 float64 Analytical Solvers and NetworkX" />
+</div>
+
+| Verification Dimension & Suite | Ground-Truth Oracle (`float64` / Exact) | Measured Error / Topological Parity | Multi-Backend Equivalence (`CPU` · `wgpu` · `<1MB` OOC · `Ring`) |
+| --- | --- | --- | --- |
+| **12 Spectral & Centrality Ops** (`PageRank`, `PPR`, `Implicit Bi-PPR`, `Eigenvector`, `Katz`, `HITS`, `Brandes`, `Closeness`, `Harmonic`) | `numpy.linalg.solve` closed-form $(I-\alpha M)^{-1}$ + `NetworkX` + `C igraph` | **$L_\infty \in [1.87\times 10^{-9},\, 8.66\times 10^{-8}] < \epsilon_{\text{f32}}$**; **100.0% Top-100 Hub Recall**; Spearman $\rho \ge 0.999997$ | `Eigenvector` & `HITS` CPU vs OOC **`Δ = 0.0`**; `PageRank` CPU vs `wgpu` **$L_\infty = 1.00\times 10^{-9}$** |
+| **Lossless PPJoin Jaccard** (`N = 2,400`, 80% super-hubs, `Top-20`) | `SciPy float64` exact pairwise intersection $B_{\text{idf}} B_1^T$ | **11,832 / 11,832 edges (`0` missed, `0` extra, `F1 = 100.00%`)**; weight $L_\infty = 1.42\times 10^{-7}$ | `CpuSimd == CpuRoaring`; OOC Ping-Pong & 3-Node Flight Ring **`Δ = 0.0`** |
+| **L2-Tiled & GPU Cosine KNN** (`2,000 × 128`, `Top-16`) | `NumPy float64` exact BLAS $V V^T$ | **32,000 / 32,000 edges (`0` missed, `0` extra, `F1 = 100.00%`)**; CPU $L_\infty = 1.68\times 10^{-7}$ | Prime multi-tile (`tile = 397`) **`Δ = 0.0`**; `wgpu` GPU `32,000/32,000` (`F1 = 100%`) |
+| **12 Discrete Combinatorial Ops** (`BFS`, `Delta-SSSP`, `A*`, `WCC`, `SCC`, `Toposort`, `MST`, `Cut-Vertices`, `Bridges`, `K-Core`, `Triangles`, `Subgraph`) | `NetworkX`, `C igraph`, `SciPy csgraph` (`N = 3,200` multi-component + bridges + cycles) | **100% zero-error topological match** (`BFS 3200/3200`, `SCC 487/487 ARI=1.0`, `Triangles 727/727`, `MST err=0.0`, `DAG 0 violations`) | `Delta-SSSP` invariant across $\Delta \in [0.05, 2.00]$ ($L_\infty = 3.40\times 10^{-7}$); OOC 2-hop subgraph `10,400/10,400` |
+| **Planted-Partition SBM Clustering** (`N = 1,000`, 8 uneven clusters, $\mu \in [0.05, 0.45]$) | Planted ground-truth labels + `C igraph` Leiden & `NetworkX` Louvain | Modularity $Q$ matches `C igraph` to **5 decimal places** across all $\mu$; $\mu=0.45$ **`ARI = 0.98816`** (beats `NX Louvain 0.98360`) | Opt-in `build_minhash` CPU vs `wgpu` **`F1 = 1.000`**; `betweenness(k=256)` **92% Top-50 recall at 7.38× speedup** |
 
 ---
 
