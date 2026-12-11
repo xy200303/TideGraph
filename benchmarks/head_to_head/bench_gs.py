@@ -49,10 +49,15 @@ def main() -> int:
     session = graphscope.session(cluster_type="hosts", num_workers=args.workers)
     session_start_ms = (time.perf_counter() - started) * 1000.0
 
-    graph = session.g()
-    graph = graph.add_vertices(str(args.data / "nodes.csv"), "node", delimiter=",")
+    graph = session.g(directed=False)
+    graph = graph.add_vertices(str(args.data / "nodes.csv"), label="node", vid_field="id")
     graph = graph.add_edges(
-        str(args.data / "edges.csv"), "edge", src="src", dst="dst", delimiter=","
+        str(args.data / "edges.csv"),
+        label="edge",
+        src_label="node",
+        dst_label="node",
+        src_field="src",
+        dst_field="dst",
     )
 
     # The analytical engine works on a projected simple graph; measure that step on its own.

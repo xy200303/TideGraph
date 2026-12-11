@@ -56,6 +56,25 @@ number is not the absolute time but **the ratio at 1, 4 and 8 cores**.
 - Container memory limits and cgroup accounting make "peak RAM" not directly comparable; for
   GraphScope report the container limit and the configured engine memory.
 
+## Setup issues hit in practice (WSL2 + Ubuntu 24.04, GraphScope 0.28/0.29)
+
+GraphScope's 2024 wheels do not resolve cleanly against a 2026 PyPI, and its apps are compiled at
+runtime. What actually worked:
+
+| Symptom | Fix |
+| --- | --- |
+| `No matching distribution found for graphscope-client==0.29.0` | GraphScope ships client wheels for cp37–cp311 only; build the venv with **Python 3.11** (`uv python install 3.11` is the quickest way on Ubuntu 24.04). |
+| `s3fs 0.2.0` → `botocore 0.15.0` build failure | Install with `"s3fs>=2023.1.0"` alongside `graphscope`. |
+| `ModuleNotFoundError: No module named 'pkg_resources'` (from vineyard) | `setuptools<81` — 82+ dropped `pkg_resources`. |
+| `AttributeError: 'NoneType' object has no attribute 'ApiClient'` | Same cause: `import vineyard` fails first, so GraphScope silently nulls its kubernetes client. Fix vineyard, not kubernetes. |
+| `pyarrow requires NumPy 2.0 or newer` / pandas binary mismatch | Pin `"numpy<2" "pandas<2.2" "pyarrow<17"` with GraphScope 0.28. |
+| `CompilationError: Failed to compile <app>` | GraphScope compiles C++ apps on the client: `apt-get install g++ cmake`. PageRank/WCC/BFS/triangles then work; `louvain` still failed to compile on gcc 13. |
+| `Louvain not support directed graph` / `wcc isn't compatible for directed graphs` | Build the graph with `session.g(directed=False)`; `add_edges` has no `directed` argument. |
+
+`session.g()` in 0.28 takes `(directed, oid_type, ...)` and `add_vertices/add_edges` take
+`vid_field` / `src_field` / `dst_field` instead of `delimiter`. Standalone mode runs the engines as
+local processes from the wheel, so no image pull is needed on this path.
+
 ## Outputs
 
 `results/*.json` hold raw measurements and are meant to be committed next to the README claim they

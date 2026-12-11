@@ -54,7 +54,7 @@ def main() -> int:
     payload = "\n".join(lines) + "\n"
     (args.out_dir / "edges.csv").write_text(payload, encoding="utf-8")
 
-    node_lines = ["node_id"]
+    node_lines = ["id"]
     node_lines.extend(str(node) for node in range(args.nodes))
     (args.out_dir / "nodes.csv").write_text("\n".join(node_lines) + "\n", encoding="utf-8")
 
