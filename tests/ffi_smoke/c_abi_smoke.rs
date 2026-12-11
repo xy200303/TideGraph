@@ -10,16 +10,16 @@ use std::ptr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use arrow::array::{Float32Array, Int64Array, UInt32Array};
-use arrow::ffi::{from_ffi, FFI_ArrowArray, FFI_ArrowSchema};
+use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema, from_ffi};
 use tidegraph_ffi::{
+    TgEngine, TgF32Buffer, TgFeatureSet, TgGraph, TgStatus, TgU32Buffer, TgU64Buffer, TgVectorSet,
     tg_build_cosine_knn, tg_build_jaccard, tg_encode_features_csr, tg_export_graphar,
     tg_f32_buffer_free, tg_features_dimensions, tg_features_free, tg_features_implicit_ppr,
     tg_graph_as_raw_csr, tg_graph_betweenness_centrality, tg_graph_bfs, tg_graph_degree,
     tg_graph_export_arrow_csr, tg_graph_free, tg_graph_has_edge, tg_graph_k_core, tg_graph_leiden,
     tg_graph_pagerank, tg_graph_stats, tg_graph_subgraph, tg_graph_triangles, tg_graph_wcc,
     tg_import_edges, tg_last_error_message, tg_load_vectors, tg_reset_engine, tg_scan_graphar,
-    tg_u32_buffer_free, tg_u64_buffer_free, tg_vectors_free, TgEngine, TgF32Buffer, TgFeatureSet,
-    TgGraph, TgStatus, TgU32Buffer, TgU64Buffer, TgVectorSet,
+    tg_u32_buffer_free, tg_u64_buffer_free, tg_vectors_free,
 };
 
 #[test]

@@ -8,7 +8,7 @@ use pulp::{Arch, WithSimd};
 use rayon::prelude::*;
 use tg_core::{Error, Result, VectorTileShard};
 
-use crate::topk_heap::{update_row_topk_heap_inplace, TopKHeapWorkspace};
+use crate::topk_heap::{TopKHeapWorkspace, update_row_topk_heap_inplace};
 
 const BLOCK_B: usize = 64;
 

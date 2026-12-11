@@ -159,11 +159,7 @@ impl PyGraph {
 
     fn csr_arrays(&self) -> PyResult<(Vec<i64>, Vec<u32>, Vec<f32>)> {
         let csr = self.inner.as_csr().map_err(to_py_err)?;
-        Ok((
-            csr.indptr.clone(),
-            csr.indices.clone(),
-            csr.weights.clone(),
-        ))
+        Ok((csr.indptr.clone(), csr.indices.clone(), csr.weights.clone()))
     }
 
     fn export_graphar(&self, root_dir: &str, chunk_nodes: usize) -> PyResult<()> {
@@ -379,7 +375,7 @@ impl PyGraph {
                 return Err(PyValueError::new_err(format!(
                     "unknown Leiden objective '{}'; expected 'modularity' or 'cpm'",
                     other
-                )))
+                )));
             }
         };
         let eng = parse_py_engine(engine, None)?;
@@ -594,8 +590,8 @@ fn py_import_csv(
     directed: bool,
 ) -> PyResult<PyGraph> {
     let delim = delimiter.as_bytes().first().copied().unwrap_or(b',');
-    let g = tg::import_csv(&PathBuf::from(csv_path), has_header, delim, directed)
-        .map_err(to_py_err)?;
+    let g =
+        tg::import_csv(&PathBuf::from(csv_path), has_header, delim, directed).map_err(to_py_err)?;
     Ok(PyGraph { inner: g })
 }
 

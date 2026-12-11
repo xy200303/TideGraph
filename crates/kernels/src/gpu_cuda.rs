@@ -5,7 +5,7 @@
 //! `nvcc` requirement. All dynamic library probes are guarded so hosts without NVIDIA drivers
 //! never panic.
 
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, OnceLock};
 
 use cudarc::driver::{CudaContext, CudaFunction, LaunchConfig, PushKernelArg};
@@ -14,7 +14,7 @@ use tg_core::{Error, Result, VectorTileShard};
 
 use crate::approx_minhash::{DophSignatureShard, SIG_WORDS};
 use crate::gpu_wgpu::MAX_GPU_TOPK;
-use crate::topk_heap::{update_row_topk_heap_inplace, TopKHeapWorkspace};
+use crate::topk_heap::{TopKHeapWorkspace, update_row_topk_heap_inplace};
 
 /// Shared thread-safe NVIDIA CUDA context and compiled PTX kernel functions.
 pub struct CudaSharedContext {

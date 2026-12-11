@@ -1,5 +1,6 @@
 [workspace]
-resolver = "2"
+resolver = "3"
+exclude = ["sdks/python"]
 members = [
     "crates/tidegraph",
     "crates/core",
@@ -12,7 +13,8 @@ members = [
 
 [workspace.package]
 version = "0.2.0"
-edition = "2021"
+edition = "2024"
+rust-version = "1.85"
 license = "Apache-2.0 OR MIT"
 authors = ["TideGraph Contributors"]
 repository = "https://github.com/xy200303/TideGraph"

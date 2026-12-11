@@ -4,11 +4,12 @@
 use std::path::{Path, PathBuf};
 #[cfg(feature = "gpu")]
 use std::sync::RwLock;
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 use std::thread;
 
 use tg_analytics::{
-    compute_articulation_points_and_bridges_cpu, compute_astar_cpu_rustworkx,
+    CommunityResult, HitsResult, ImplicitPprResult, PageRankResult, QualityObjective,
+    TriangleResult, compute_articulation_points_and_bridges_cpu, compute_astar_cpu_rustworkx,
     compute_betweenness_centrality_cpu, compute_bfs_cpu_rayon, compute_bfs_ooc_on_demand,
     compute_closeness_or_harmonic_cpu, compute_degree_centrality_cpu_rayon,
     compute_degree_centrality_ooc_stream, compute_eigenvector_centrality_cpu_rayon,
@@ -20,26 +21,25 @@ use tg_analytics::{
     compute_pagerank_ooc_stream, compute_ppr_cpu_rayon, compute_ppr_ooc_stream,
     compute_scc_cpu_tarjan, compute_sssp_cpu_rayon, compute_sssp_ooc_on_demand,
     compute_toposort_cpu, compute_toposort_ooc_stream, compute_triangles_cpu_rayon,
-    compute_wcc_cpu_rayon, compute_wcc_ooc_stream, CommunityResult, HitsResult, ImplicitPprResult,
-    PageRankResult, QualityObjective, TriangleResult,
+    compute_wcc_cpu_rayon, compute_wcc_ooc_stream,
 };
 #[cfg(feature = "gpu")]
-use tg_analytics::{ensure_gpu_device_available, GpuCsrHandle};
+use tg_analytics::{GpuCsrHandle, ensure_gpu_device_available};
 use tg_core::{
-    encode_features_csr as core_encode_csr, encode_features_slice as core_encode_slice,
-    export_graph_csv, export_graph_graphar, export_graph_ipc, import_graph_csr, import_graph_csv,
-    import_graph_edges, import_graph_graphar, import_graph_ipc_mmap,
-    load_features_csv as core_load_feat_csv, load_features_parquet as core_load_feat_parquet,
-    load_tile_arrow_ipc_mmap, load_vectors as core_load_vectors, save_tile_arrow_ipc, ArrowCsrView,
-    BipartiteFeatureSet, CsrGraph, DenseVectorSet, DiskGraphCatalog, EntityTileShard, Error,
-    Result, VectorTileShard,
+    ArrowCsrView, BipartiteFeatureSet, CsrGraph, DenseVectorSet, DiskGraphCatalog, EntityTileShard,
+    Error, Result, VectorTileShard, encode_features_csr as core_encode_csr,
+    encode_features_slice as core_encode_slice, export_graph_csv, export_graph_graphar,
+    export_graph_ipc, import_graph_csr, import_graph_csv, import_graph_edges, import_graph_graphar,
+    import_graph_ipc_mmap, load_features_csv as core_load_feat_csv,
+    load_features_parquet as core_load_feat_parquet, load_tile_arrow_ipc_mmap,
+    load_vectors as core_load_vectors, save_tile_arrow_ipc,
 };
 use tg_kernels::{
-    fused_cosine_knn_topk_inplace, fused_jaccard_topk_inplace, SimilarityMode, TopKHeapWorkspace,
+    SimilarityMode, TopKHeapWorkspace, fused_cosine_knn_topk_inplace, fused_jaccard_topk_inplace,
 };
 
 use crate::checkpoint::CheckpointManifest;
-use crate::engine::{resolve_engine, Engine, RingCluster};
+use crate::engine::{Engine, RingCluster, resolve_engine};
 use crate::flight_ring::pull_ring_shard_flight;
 
 /// Edge threshold below which `Engine::Auto` prefers multi-core CPU to skip GPU dispatch overhead.

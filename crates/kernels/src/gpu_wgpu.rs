@@ -11,7 +11,7 @@ use tg_core::{Error, Result, VectorTileShard};
 use wgpu::util::DeviceExt;
 
 use crate::approx_minhash::{DophSignatureShard, SIG_WORDS};
-use crate::topk_heap::{update_row_topk_heap_inplace, TopKHeapWorkspace};
+use crate::topk_heap::{TopKHeapWorkspace, update_row_topk_heap_inplace};
 
 /// Maximum `top_k` supported per GPU thread slot in a single pass.
 pub const MAX_GPU_TOPK: usize = 128;

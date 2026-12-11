@@ -14,8 +14,8 @@ pub mod topk_heap;
 use tg_core::{EntityTileShard, Error, Result, VectorTileShard};
 
 pub use approx_minhash::{
-    encode_doph_signatures, estimate_doph_jaccard_simd, minhash_topk_cpu_simd_inplace,
-    DophSignatureShard, DOPH_BINS, SIG_WORDS,
+    DOPH_BINS, DophSignatureShard, SIG_WORDS, encode_doph_signatures, estimate_doph_jaccard_simd,
+    minhash_topk_cpu_simd_inplace,
 };
 pub use cosine_knn::cosine_knn_topk_cpu_simd_inplace;
 pub use exact_join::{
@@ -23,7 +23,7 @@ pub use exact_join::{
     sorted_weighted_intersection,
 };
 pub use topk_heap::{
-    is_better_candidate, update_row_topk_heap_inplace, NeighborCandidate, TopKHeapWorkspace,
+    NeighborCandidate, TopKHeapWorkspace, is_better_candidate, update_row_topk_heap_inplace,
 };
 
 /// Hardware execution backend selector for graph construction kernels.

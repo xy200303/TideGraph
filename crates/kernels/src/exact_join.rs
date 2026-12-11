@@ -4,7 +4,7 @@ use rayon::prelude::*;
 use roaring::RoaringBitmap;
 use tg_core::{EntityTileShard, Error, Result};
 
-use crate::topk_heap::{update_row_topk_heap_inplace, TopKHeapWorkspace};
+use crate::topk_heap::{TopKHeapWorkspace, update_row_topk_heap_inplace};
 
 /// Compute the lossless weighted prefix length `p` (`0..=row.len()`) for a rarity-sorted row.
 #[inline]

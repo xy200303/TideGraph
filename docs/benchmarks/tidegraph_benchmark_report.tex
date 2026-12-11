@@ -105,7 +105,7 @@
 \title{\vspace{-2.1cm}\bfseries\LARGE TideGraph（汐图）v0.2.0 跨库性能基准评测报告\\[3pt]
 \large ——面向幂律共现构图、高维近邻检索与大规模图挖掘的多基线实测分析}
 \author{\small 开源仓库：\url{https://github.com/xy200303/TideGraph}\quad 在线文档：\url{https://tg.xyun.dev}\\[1pt]
-\small 引擎栈：Rust 2021 Workspace $\cdot$ C99 ABI / Arrow 零拷贝 $\cdot$ Python / Go / C++20 多语言 SDK}
+\small 引擎栈：Rust 2024 Workspace $\cdot$ C99 ABI / Arrow 零拷贝 $\cdot$ Python / Go / C++20 多语言 SDK}
 \date{\small 2026 年 12 月 11 日}
 
 \setlength{\emergencystretch}{2.2em}
@@ -194,7 +194,7 @@ On a 100,000-node, 999,945-directed-edge Barab\'asi--Albert scale-free network, 
     图形处理器（GPU） & AMD Radeon 780M Graphics（RDNA 3 物理显卡，由 \texttt{wgpu 23.0} 驱动 DirectX 12 / Vulkan 着色器） \\
     系统内存 & 48.0 GB DDR5 双通道内存（可用物理内存 47.28 GiB） \\
     操作系统与栈约束 & Windows x64（Build 10.0.26300），主线程默认调用栈上限 1 MiB \\
-    编译器与运行时 & \texttt{rustc 1.98 --release}（2021 Edition），CPython \texttt{3.11.0}（64-bit） \\
+    编译器与运行时 & \texttt{rustc 1.98 --release}（2024 Edition），CPython \texttt{3.11.0}（64-bit） \\
     参评引擎与基线库 & \texttt{TideGraph 0.2.0}、\texttt{petgraph 0.8.3}、\texttt{igraph 1.0.0}、\texttt{rustworkx 0.18.1}、\texttt{SciPy 1.17.1}、\texttt{scikit-learn 1.9.0rc1}、\texttt{NumPy 2.3.5}（OpenBLAS）、\texttt{NetworkX 3.6.1} \\
     \bottomrule
   \end{tabularx}

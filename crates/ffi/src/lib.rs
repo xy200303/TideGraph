@@ -13,18 +13,18 @@
 use std::cell::RefCell;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::slice;
 
 use arrow::array::Array;
-use arrow::ffi::{to_ffi, FFI_ArrowArray, FFI_ArrowSchema};
+use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema, to_ffi};
 use tg_core::Error;
 use tg_runtime::{
-    encode_features_csr, export_csv, export_graphar, export_ipc, import_csr, import_csv,
-    import_edges, import_graphar, import_ipc_mmap, load_features_csv, load_features_parquet,
-    load_vectors, reset_engine, resolve_engine, scan_graphar, scan_ipc, set_engine, BuildOpts,
-    Engine, FeatureSet, Graph, VectorSet,
+    BuildOpts, Engine, FeatureSet, Graph, VectorSet, encode_features_csr, export_csv,
+    export_graphar, export_ipc, import_csr, import_csv, import_edges, import_graphar,
+    import_ipc_mmap, load_features_csv, load_features_parquet, load_vectors, reset_engine,
+    resolve_engine, scan_graphar, scan_ipc, set_engine,
 };
 
 thread_local! {
@@ -225,13 +225,13 @@ fn vec_u64_into_buf(mut v: Vec<u64>) -> TgU64Buffer {
 }
 
 /// Return a pointer to the thread-local null-terminated error message for the last failed call.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn tg_last_error_message() -> *const c_char {
     LAST_FFI_ERROR.with(|slot| slot.borrow().as_ptr())
 }
 
 /// Set the process-wide default execution engine (`tg_set_engine`).
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn tg_set_engine(engine: TgEngine) -> TgStatus {
     ffi_guard(|| {
         if engine == TgEngine::Default {
@@ -244,7 +244,7 @@ pub extern "C" fn tg_set_engine(engine: TgEngine) -> TgStatus {
 }
 
 /// Clear any process-wide `tg_set_engine` override.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn tg_reset_engine() {
     let _ = catch_unwind(AssertUnwindSafe(reset_engine));
 }
@@ -254,7 +254,7 @@ pub extern "C" fn tg_reset_engine() {
 // ============================================================================
 
 /// Import an existing graph into memory from a CSV/TSV edge list (`src,dst` or `src,dst,weight`).
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_import_csv(
     csv_path: *const c_char,
     has_header: bool,
@@ -277,7 +277,7 @@ pub unsafe extern "C" fn tg_import_csv(
 }
 
 /// Import an existing graph into memory from an Apache GraphAr directory.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_import_graphar(
     root_dir: *const c_char,
     out_graph: *mut *mut TgGraph,
@@ -296,7 +296,7 @@ pub unsafe extern "C" fn tg_import_graphar(
 }
 
 /// Import an existing graph via OS `mmap` from 64-byte aligned Arrow IPC files.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_import_ipc_mmap(
     ipc_path: *const c_char,
     out_graph: *mut *mut TgGraph,
@@ -315,7 +315,7 @@ pub unsafe extern "C" fn tg_import_ipc_mmap(
 }
 
 /// Lazily mount an Apache GraphAr directory (`< 1 MB` initial RAM) for out-of-core streaming.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_scan_graphar(
     root_dir: *const c_char,
     out_graph: *mut *mut TgGraph,
@@ -334,7 +334,7 @@ pub unsafe extern "C" fn tg_scan_graphar(
 }
 
 /// Lazily mount Arrow IPC graph files (`< 1 MB` initial RAM) for sliding-window out-of-core streaming.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_scan_ipc(
     ipc_path: *const c_char,
     chunk_nodes: usize,
@@ -361,7 +361,7 @@ pub unsafe extern "C" fn tg_scan_ipc(
 }
 
 /// Import an existing graph from in-memory `(src_ids, dst_ids, weights)` edge arrays.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_import_edges(
     num_nodes_hint: usize,
     src_ids: *const u32,
@@ -409,7 +409,7 @@ pub unsafe extern "C" fn tg_import_edges(
 }
 
 /// Import an existing graph directly from CSR arrays (`indptr`, `indices`, `weights`).
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_import_csr(
     num_nodes: usize,
     indptr: *const i64,
@@ -450,7 +450,7 @@ pub unsafe extern "C" fn tg_import_csr(
 }
 
 /// Export [`TgGraph`] to an Apache GraphAr chunked Parquet directory.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_export_graphar(
     graph: *const TgGraph,
     root_dir: *const c_char,
@@ -467,7 +467,7 @@ pub unsafe extern "C" fn tg_export_graphar(
 }
 
 /// Export [`TgGraph`] to 64-byte aligned Arrow IPC files.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_export_ipc(graph: *const TgGraph, ipc_path: *const c_char) -> TgStatus {
     ffi_guard(|| {
         if graph.is_null() {
@@ -480,7 +480,7 @@ pub unsafe extern "C" fn tg_export_ipc(graph: *const TgGraph, ipc_path: *const c
 }
 
 /// Export top `max_edges` highest-weight edges of [`TgGraph`] to CSV.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_export_csv(
     graph: *const TgGraph,
     csv_path: *const c_char,
@@ -501,7 +501,7 @@ pub unsafe extern "C" fn tg_export_csv(
 // ============================================================================
 
 /// Load sparse node-feature sets from a 2-column CSV (`node_id,feat1|feat2|feat3`).
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_load_features_csv(
     csv_path: *const c_char,
     has_header: bool,
@@ -526,7 +526,7 @@ pub unsafe extern "C" fn tg_load_features_csv(
 }
 
 /// Load sparse node-feature sets from a Parquet file.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_load_features_parquet(
     parquet_path: *const c_char,
     node_col: *const c_char,
@@ -550,7 +550,7 @@ pub unsafe extern "C" fn tg_load_features_parquet(
 }
 
 /// Encode pre-tokenized integer CSR feature sets into a rarity-ordered [`TgFeatureSet`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_encode_features_csr(
     num_nodes: usize,
     indptr: *const i64,
@@ -586,7 +586,7 @@ pub unsafe extern "C" fn tg_encode_features_csr(
 }
 
 /// Query `(num_nodes, num_features)` from [`TgFeatureSet`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_features_dimensions(
     features: *const TgFeatureSet,
     out_num_nodes: *mut usize,
@@ -606,7 +606,7 @@ pub unsafe extern "C" fn tg_features_dimensions(
 }
 
 /// Release a [`TgFeatureSet`] handle. Safe to call with NULL.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_features_free(features: *mut TgFeatureSet) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if !features.is_null() {
@@ -618,7 +618,7 @@ pub unsafe extern "C" fn tg_features_free(features: *mut TgFeatureSet) {
 }
 
 /// Load and L2-normalize a row-major `num_nodes x dim` `f32` embedding matrix into [`TgVectorSet`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_load_vectors(
     flat_data: *const f32,
     total_floats: usize,
@@ -646,7 +646,7 @@ pub unsafe extern "C" fn tg_load_vectors(
 }
 
 /// Release a [`TgVectorSet`] handle. Safe to call with NULL.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_vectors_free(vectors: *mut TgVectorSet) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if !vectors.is_null() {
@@ -658,7 +658,7 @@ pub unsafe extern "C" fn tg_vectors_free(vectors: *mut TgVectorSet) {
 }
 
 /// Build an exact Top-K Jaccard similarity graph via lossless PPJoin rarity prefix filtering.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_build_jaccard(
     features: *const TgFeatureSet,
     top_k: usize,
@@ -685,7 +685,7 @@ pub unsafe extern "C" fn tg_build_jaccard(
 }
 
 /// Build an approximate Top-K similarity graph via 64-byte DOPH 4-bit MinHash signatures.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_build_minhash(
     features: *const TgFeatureSet,
     top_k: usize,
@@ -712,7 +712,7 @@ pub unsafe extern "C" fn tg_build_minhash(
 }
 
 /// Build a Top-K Cosine KNN similarity graph from dense embeddings.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_build_cosine_knn(
     vectors: *const TgVectorSet,
     top_k: usize,
@@ -743,7 +743,7 @@ pub unsafe extern "C" fn tg_build_cosine_knn(
 // ============================================================================
 
 /// Query basic $O(1)$ topology statistics (`num_nodes`, `num_edges`, `is_directed`, `density`) on any [`TgGraph`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_stats(
     graph: *const TgGraph,
     out_num_nodes: *mut usize,
@@ -775,7 +775,7 @@ pub unsafe extern "C" fn tg_graph_stats(
 }
 
 /// Query out-degree of `node_id`.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_degree(
     graph: *const TgGraph,
     node_id: usize,
@@ -795,7 +795,7 @@ pub unsafe extern "C" fn tg_graph_degree(
 }
 
 /// Query whether edge `(src, dst)` exists and optionally write its weight (`0.0` if absent).
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_has_edge(
     graph: *const TgGraph,
     src: usize,
@@ -820,7 +820,7 @@ pub unsafe extern "C" fn tg_graph_has_edge(
 }
 
 /// Extract the $k$-hop neighborhood induced subgraph around `seeds` into a new in-memory [`TgGraph`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_subgraph(
     graph: *const TgGraph,
     seeds: *const u32,
@@ -850,7 +850,7 @@ pub unsafe extern "C" fn tg_graph_subgraph(
 }
 
 /// Borrow $O(1)$ zero-copy raw CSR pointers (`indptr`, `indices`, `weights`) from an `InMemory` [`TgGraph`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_as_raw_csr(
     graph: *const TgGraph,
     out_num_nodes: *mut usize,
@@ -883,7 +883,7 @@ pub unsafe extern "C" fn tg_graph_as_raw_csr(
 }
 
 /// Export CSR arrays (`indptr`, `indices`, `weights`) via the Apache Arrow C Data Interface.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_export_arrow_csr(
     graph: *const TgGraph,
     out_indptr_array: *mut FFI_ArrowArray,
@@ -930,7 +930,7 @@ pub unsafe extern "C" fn tg_graph_export_arrow_csr(
 // ============================================================================
 
 /// Compute normalized degree centrality on [`TgGraph`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_degree_centrality(
     graph: *const TgGraph,
     weighted: bool,
@@ -951,7 +951,7 @@ pub unsafe extern "C" fn tg_graph_degree_centrality(
 }
 
 /// Compute Eigenvector Centrality on [`TgGraph`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_eigenvector_centrality(
     graph: *const TgGraph,
     max_iters: u32,
@@ -973,7 +973,7 @@ pub unsafe extern "C" fn tg_graph_eigenvector_centrality(
 }
 
 /// Compute Katz Centrality on [`TgGraph`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_katz_centrality(
     graph: *const TgGraph,
     alpha: f32,
@@ -997,7 +997,7 @@ pub unsafe extern "C" fn tg_graph_katz_centrality(
 }
 
 /// Compute PageRank on [`TgGraph`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_pagerank(
     graph: *const TgGraph,
     alpha: f32,
@@ -1022,7 +1022,7 @@ pub unsafe extern "C" fn tg_graph_pagerank(
 }
 
 /// Compute Personalized PageRank over `seeds` on [`TgGraph`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_ppr(
     graph: *const TgGraph,
     seeds: *const u32,
@@ -1056,7 +1056,7 @@ pub unsafe extern "C" fn tg_graph_ppr(
 }
 
 /// Compute projection-free Personalized PageRank directly on [`TgFeatureSet`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_features_implicit_ppr(
     features: *const TgFeatureSet,
     seed_nodes: *const u32,
@@ -1090,7 +1090,7 @@ pub unsafe extern "C" fn tg_features_implicit_ppr(
 }
 
 /// Compute Kleinberg `HITS` Hub & Authority scores on [`TgGraph`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_hits(
     graph: *const TgGraph,
     max_iters: u32,
@@ -1116,7 +1116,7 @@ pub unsafe extern "C" fn tg_graph_hits(
 }
 
 /// Compute Betweenness Centrality (`k_samples == 0` runs exact Brandes; `> 0` runs pivot sampling).
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_betweenness_centrality(
     graph: *const TgGraph,
     k_samples: usize,
@@ -1143,7 +1143,7 @@ pub unsafe extern "C" fn tg_graph_betweenness_centrality(
 }
 
 /// Compute Closeness (`harmonic == false`) or Harmonic (`harmonic == true`) Centrality.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_closeness_centrality(
     graph: *const TgGraph,
     k_samples: usize,
@@ -1175,7 +1175,7 @@ pub unsafe extern "C" fn tg_graph_closeness_centrality(
 }
 
 /// Compute Beamer Direction-Optimizing BFS hop distances from `source`.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_bfs(
     graph: *const TgGraph,
     source: u32,
@@ -1198,7 +1198,7 @@ pub unsafe extern "C" fn tg_graph_bfs(
 }
 
 /// Compute Single-Source Shortest Paths (`Delta-Stepping` + `Dijkstra`) from `source`.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_sssp(
     graph: *const TgGraph,
     source: u32,
@@ -1222,7 +1222,7 @@ pub unsafe extern "C" fn tg_graph_sssp(
 }
 
 /// Compute Weakly Connected Components (`wcc`) on [`TgGraph`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_wcc(
     graph: *const TgGraph,
     engine: TgEngine,
@@ -1244,7 +1244,7 @@ pub unsafe extern "C" fn tg_graph_wcc(
 }
 
 /// Compute Strongly Connected Components (`scc`) on [`TgGraph`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_scc(
     graph: *const TgGraph,
     engine: TgEngine,
@@ -1266,7 +1266,7 @@ pub unsafe extern "C" fn tg_graph_scc(
 }
 
 /// Compute DAG Topological Sort (`toposort`) on [`TgGraph`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_toposort(
     graph: *const TgGraph,
     engine: TgEngine,
@@ -1288,7 +1288,7 @@ pub unsafe extern "C" fn tg_graph_toposort(
 }
 
 /// Compute multi-level Leiden community clustering on [`TgGraph`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_leiden(
     graph: *const TgGraph,
     resolution: f32,
@@ -1323,7 +1323,7 @@ pub unsafe extern "C" fn tg_graph_leiden(
 }
 
 /// Compute fast multi-level Louvain community clustering on [`TgGraph`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_louvain(
     graph: *const TgGraph,
     resolution: f32,
@@ -1354,7 +1354,7 @@ pub unsafe extern "C" fn tg_graph_louvain(
 }
 
 /// Compute parallel weighted Label Propagation (`lpa`) on [`TgGraph`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_lpa(
     graph: *const TgGraph,
     max_iters: u32,
@@ -1379,7 +1379,7 @@ pub unsafe extern "C" fn tg_graph_lpa(
 }
 
 /// Compute K-Core decomposition (`k_core`) on [`TgGraph`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_k_core(
     graph: *const TgGraph,
     engine: TgEngine,
@@ -1401,7 +1401,7 @@ pub unsafe extern "C" fn tg_graph_k_core(
 }
 
 /// Compute Degree-Ordered DAG triangle counts & local clustering coefficients on [`TgGraph`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_triangles(
     graph: *const TgGraph,
     engine: TgEngine,
@@ -1431,7 +1431,7 @@ pub unsafe extern "C" fn tg_graph_triangles(
 }
 
 /// Release a [`TgGraph`] handle (and any cached GPU VRAM buffers). Safe to call with NULL.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_free(graph: *mut TgGraph) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if !graph.is_null() {
@@ -1443,7 +1443,7 @@ pub unsafe extern "C" fn tg_graph_free(graph: *mut TgGraph) {
 }
 
 /// Free a [`TgF32Buffer`] returned by TideGraph FFI calls.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_f32_buffer_free(buf: TgF32Buffer) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if !buf.data.is_null() && buf.cap > 0 {
@@ -1455,7 +1455,7 @@ pub unsafe extern "C" fn tg_f32_buffer_free(buf: TgF32Buffer) {
 }
 
 /// Free a [`TgU32Buffer`] returned by TideGraph FFI calls.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_u32_buffer_free(buf: TgU32Buffer) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if !buf.data.is_null() && buf.cap > 0 {
@@ -1467,7 +1467,7 @@ pub unsafe extern "C" fn tg_u32_buffer_free(buf: TgU32Buffer) {
 }
 
 /// Free a [`TgU64Buffer`] returned by TideGraph FFI calls.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_u64_buffer_free(buf: TgU64Buffer) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if !buf.data.is_null() && buf.cap > 0 {

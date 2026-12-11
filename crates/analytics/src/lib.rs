@@ -11,30 +11,31 @@ pub mod plugins;
 pub mod traversal;
 
 pub use centrality::{
-    compute_betweenness_centrality_cpu, compute_closeness_or_harmonic_cpu,
-    compute_degree_centrality_cpu_rayon, compute_degree_centrality_ooc_stream,
-    compute_eigenvector_centrality_cpu_rayon, compute_eigenvector_centrality_ooc_stream,
-    compute_hits_cpu_rayon, compute_hits_ooc_stream, compute_katz_centrality_cpu_rayon,
-    compute_katz_centrality_ooc_stream, compute_pagerank_cpu_rayon, compute_pagerank_ooc_stream,
-    compute_ppr_cpu_rayon, compute_ppr_ooc_stream, HitsResult, PageRankResult,
+    HitsResult, PageRankResult, compute_betweenness_centrality_cpu,
+    compute_closeness_or_harmonic_cpu, compute_degree_centrality_cpu_rayon,
+    compute_degree_centrality_ooc_stream, compute_eigenvector_centrality_cpu_rayon,
+    compute_eigenvector_centrality_ooc_stream, compute_hits_cpu_rayon, compute_hits_ooc_stream,
+    compute_katz_centrality_cpu_rayon, compute_katz_centrality_ooc_stream,
+    compute_pagerank_cpu_rayon, compute_pagerank_ooc_stream, compute_ppr_cpu_rayon,
+    compute_ppr_ooc_stream,
 };
 pub use community::{
-    compute_k_core_cpu, compute_k_core_ooc_stream, compute_leiden_cpu_rayon,
-    compute_leiden_with_objective_cpu_rayon, compute_louvain_cpu_rayon, compute_lpa_cpu_rayon,
-    compute_lpa_ooc_stream, compute_triangles_cpu_rayon, CommunityResult, QualityObjective,
-    TriangleResult,
+    CommunityResult, QualityObjective, TriangleResult, compute_k_core_cpu,
+    compute_k_core_ooc_stream, compute_leiden_cpu_rayon, compute_leiden_with_objective_cpu_rayon,
+    compute_louvain_cpu_rayon, compute_lpa_cpu_rayon, compute_lpa_ooc_stream,
+    compute_triangles_cpu_rayon,
 };
 #[cfg(feature = "gpu")]
-pub use gpu_analytics::{ensure_gpu_device_available, GpuCsrHandle};
-pub use implicit_bi::{compute_implicit_ppr, EntityAllReduceHook, ImplicitPprResult};
+pub use gpu_analytics::{GpuCsrHandle, ensure_gpu_device_available};
+pub use implicit_bi::{EntityAllReduceHook, ImplicitPprResult, compute_implicit_ppr};
 pub use plugins::{
-    compute_leiden, compute_pagerank, compute_pagerank_plugin_cugraph,
-    compute_pagerank_plugin_graphblas, compute_pagerank_plugin_hipgraph, probe_external_plugins,
-    AnalyticsBackend, PluginAvailability,
+    AnalyticsBackend, PluginAvailability, compute_leiden, compute_pagerank,
+    compute_pagerank_plugin_cugraph, compute_pagerank_plugin_graphblas,
+    compute_pagerank_plugin_hipgraph, probe_external_plugins,
 };
 pub use traversal::{
-    compute_articulation_points_and_bridges_cpu, compute_astar_cpu_rustworkx,
+    UNREACHABLE_HOP, compute_articulation_points_and_bridges_cpu, compute_astar_cpu_rustworkx,
     compute_bfs_cpu_rayon, compute_bfs_ooc_on_demand, compute_mst_cpu, compute_scc_cpu_tarjan,
     compute_sssp_cpu_rayon, compute_sssp_ooc_on_demand, compute_toposort_cpu,
-    compute_toposort_ooc_stream, compute_wcc_cpu_rayon, compute_wcc_ooc_stream, UNREACHABLE_HOP,
+    compute_toposort_ooc_stream, compute_wcc_cpu_rayon, compute_wcc_ooc_stream,
 };

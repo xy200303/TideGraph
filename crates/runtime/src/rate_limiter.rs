@@ -1,8 +1,8 @@
 //! Token-bucket network bandwidth rate limiter (`governor`) preventing NIC / switch saturation.
 
 use std::num::NonZeroU32;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use governor::clock::DefaultClock;
 use governor::state::{InMemoryState, NotKeyed};

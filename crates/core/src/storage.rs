@@ -10,15 +10,15 @@ use std::sync::Arc;
 
 use ahash::AHashMap;
 use arrow_array::{
-    Array, Float32Array, Int64Array, ListArray, RecordBatch, StringArray, UInt32Array, UInt8Array,
+    Array, Float32Array, Int64Array, ListArray, RecordBatch, StringArray, UInt8Array, UInt32Array,
 };
 use arrow_ipc::reader::FileReader as IpcFileReader;
 use arrow_ipc::writer::FileWriter as IpcFileWriter;
 use arrow_schema::{DataType, Field, Schema};
 use csv::{ByteRecord, ReaderBuilder};
 use memmap2::MmapOptions;
-use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::arrow::ArrowWriter;
+use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::basic::Compression;
 use parquet::file::properties::WriterProperties;
 

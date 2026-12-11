@@ -4,8 +4,8 @@
 use libloading::Library;
 use tg_core::{CsrGraph, Error, Result};
 
-use crate::centrality::{compute_pagerank_cpu_rayon, PageRankResult};
-use crate::community::{compute_leiden_cpu_rayon, CommunityResult};
+use crate::centrality::{PageRankResult, compute_pagerank_cpu_rayon};
+use crate::community::{CommunityResult, compute_leiden_cpu_rayon};
 
 /// Analytics C-plugin execution preference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

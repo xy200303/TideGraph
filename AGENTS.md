@@ -79,8 +79,8 @@ pub extern "C" fn build_graph(row_ptr: *const i64, max_bw: u64) {
     let ctx = Context::new(max_bw).unwrap();
 }
 
-// ✅ 正确：tg_ 前缀、catch_unwind 保护、统一稀疏数组命名 (indptr/indices/weights)、明确单位后缀
-#[no_mangle]
+// ✅ 正确：Rust 2024 #[unsafe(no_mangle)]、tg_ 前缀、catch_unwind 保护、统一稀疏数组命名、明确单位后缀
+#[unsafe(no_mangle)]
 pub extern "C" fn tg_start_ring_stream(
     ctx: *mut TgContext,
     tile_nodes: u32,

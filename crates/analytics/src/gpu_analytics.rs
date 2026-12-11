@@ -8,12 +8,12 @@ use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use tg_core::{CsrGraph, Error, Result};
-use tg_kernels::gpu_wgpu::{shared_wgpu_context, WgpuSharedContext};
 use tg_kernels::ComputeDevice;
+use tg_kernels::gpu_wgpu::{WgpuSharedContext, shared_wgpu_context};
 use wgpu::util::DeviceExt;
 
 use crate::centrality::{HitsResult, PageRankResult};
-use crate::community::{compact_labels_inplace, CommunityResult, TriangleResult};
+use crate::community::{CommunityResult, TriangleResult, compact_labels_inplace};
 use crate::traversal::UNREACHABLE_HOP;
 
 /// Cached VRAM representation of a [`CsrGraph`] stored inside `Graph`'s `OnceLock`.

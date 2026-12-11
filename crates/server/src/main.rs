@@ -3,7 +3,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use tg_core::{load_tile_arrow_ipc_mmap, Error, Result};
+use tg_core::{Error, Result, load_tile_arrow_ipc_mmap};
 use tg_runtime::RingFlightService;
 
 struct CliArgs {

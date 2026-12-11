@@ -3,7 +3,7 @@
 use rayon::prelude::*;
 use tg_core::{EntityTileShard, Error, Result};
 
-use crate::topk_heap::{update_row_topk_heap_inplace, TopKHeapWorkspace};
+use crate::topk_heap::{TopKHeapWorkspace, update_row_topk_heap_inplace};
 
 /// Number of DOPH hash bins per node (128 bins * 4 bits = 512 bits = 64 bytes = 1 CPU cache line).
 pub const DOPH_BINS: usize = 128;
