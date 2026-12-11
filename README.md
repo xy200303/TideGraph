@@ -22,6 +22,8 @@
     <a href="https://tg.xyun.dev/guide/quickstart/">Quickstart</a> ·
     <a href="https://tg.xyun.dev/guide/loading-graphs/">Graph Ingestion</a> ·
     <a href="https://tg.xyun.dev/guide/algorithms/">Algorithms</a> ·
+    <a href="https://tg.xyun.dev/architecture/benchmarks/">Benchmarks</a> ·
+    <a href="docs/benchmarks/tidegraph_benchmark_report.pdf">Benchmark Report (PDF)</a> ·
     <a href="https://tg.xyun.dev/sdk/rust/">SDK Docs</a> ·
     <a href="https://tg.xyun.dev/llms.txt">llms.txt</a> ·
     <a href="https://tg.xyun.dev/SKILL.md">SKILL.md</a>
@@ -40,7 +42,7 @@
   <img src="assets/benchmark-banner.svg" width="100%" alt="TideGraph Power-Law Graph Construction & Mining Benchmark" />
 </div>
 
-> Reproducible locally via `cargo run --release --bin graph_mining_bench` (measured on Windows x64 `rustc 1.98.1 --release`: 20,000 nodes with sparse feature sets, 199,990,000 unordered candidate pairs, 5 ubiquitous hub features injected into 80% of nodes, 200 planted communities, `top_k = 32`, `threshold_tau = 0.35`).
+> Reproducible locally via `cargo run --release --bin graph_mining_bench` (measured on Windows x64 `rustc 1.98 --release`: 20,000 nodes, 199,990,000 unordered candidate pairs, 5 super-hub features injected into 80% of nodes, 200 planted communities, `top_k = 32`, `threshold_tau = 0.35` — **176.5× faster and 2,485× lower peak intermediate memory** than `SciPy 1.17` sparse GEMM; see full multi-library tables below).
 
 ---
 
@@ -196,20 +198,65 @@ std::span<const uint32_t> indices = g.as_indices();
 
 ---
 
-## Multi-Library Benchmark Highlights & LaTeX Report
+## Multi-Library Empirical Benchmarks & Technical Report (`v0.2.0`)
 
-Measured on **AMD Ryzen 7 H 255** (8C/16T Zen 4 AVX-512), **AMD Radeon 780M** (RDNA 3 `wgpu`), 48 GB DDR5, Windows x64 (`rustc --release`, Python `3.11`). Full reproducible LaTeX report & raw JSON: [`docs/benchmarks/tidegraph_benchmark_report.pdf`](docs/benchmarks/tidegraph_benchmark_report.pdf) ([`.tex` source](docs/benchmarks/tidegraph_benchmark_report.tex), [`latest_benchmark_results.json`](benchmarks/results/latest_benchmark_results.json)).
+All measurements were collected sequentially on a single workstation (**AMD Ryzen 7 H 255** 8C/16T Zen 4 AVX-512, **AMD Radeon 780M** RDNA 3 physical GPU via `wgpu 23.0` DX12/Vulkan, **48 GB DDR5**, Windows x64 with default `1 MiB` thread stack, `rustc 1.98 --release`, CPython `3.11.0`) over identical deterministic on-disk datasets.
 
-| Workload / Operator | TideGraph v0.2.0 | `igraph 1.0` (C) | `rustworkx 0.18` | `SciPy 1.17` / `sklearn` | `NetworkX 3.6` | Key Gain |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-| **20K-Node Power-Law Top-32 Jaccard** (200M pairs, 80% super-hubs) | **95.31 ms** (`1.22 MB`) | — | — | 16,821.39 ms (`3,034 MB`) | — | **176.5x faster, 2,485x less RAM** |
-| **20K x 256 Dense Cosine Top-32 KNN** | **2,435.56 ms** (`1.24 MB`) | — | — | 8,808.36 ms (`1,526 MB`) | — | **3.62x faster, 1,234x less RAM** |
-| **100K-Node / 1M-Edge CSV Import** (`import_csv` / `<1 MB` `scan_graphar`) | **553.18 ms** (`0.47 ms` scan) | 2,664.35 ms | 1,290.64 ms | — | 5,069.28 ms | **2.33x–9.16x faster CSV** |
-| **100K-Node PageRank** (`alpha=0.85, tol=1e-6`) | **23.30 ms** | 215.72 ms | 248.59 ms | — | 4,228.91 ms | **9.26x vs igraph / 10.7x vs rx** |
-| **100K-Node SSSP** (Weighted Shortest Paths) | **41.59 ms** (`wgpu`) | 246.31 ms | 225.27 ms | 71.18 ms | 1,794.11 ms | **5.92x vs igraph / 2.62x vs petgraph** |
-| **100K-Node Triangles** (`2M` undirected CSR edges) | **48.10 ms** (`wgpu`) | 180.69 ms | 842.48 ms | — | — | **3.76x vs igraph / 17.5x vs rx** |
-| **100K-Node Leiden Clustering** (`Modularity`) | **1,075.31 ms** | 6,718.35 ms | — | — | — | **6.25x faster than C igraph** |
-| **2K-Node Exact Brandes Betweenness** (+ `k=64` sampled) | **94.40 ms** (`4.16 ms`) | 421.70 ms | 98.15 ms | — | 24,679.55 ms | **4.47x vs igraph / 22.7x sampled** |
+- **Full 15-Page Academic Benchmark Report**: [`docs/benchmarks/tidegraph_benchmark_report.pdf`](docs/benchmarks/tidegraph_benchmark_report.pdf) ([LaTeX `.tex` source](docs/benchmarks/tidegraph_benchmark_report.tex))
+- **Raw Measured Medians & Min/Max Spreads**: [`benchmarks/results/latest_benchmark_results.json`](benchmarks/results/latest_benchmark_results.json)
+- **Reproduction & Vector Plot Generators**: [`benchmarks/competitor_bench.rs`](benchmarks/competitor_bench.rs) · [`benchmarks/competitor_bench.py`](benchmarks/competitor_bench.py) · [`benchmarks/make_figs_report.py`](benchmarks/make_figs_report.py)
+
+<div align="center">
+  <img src="docs/benchmarks/figures/fig1_headline_speedup.svg" width="96%" alt="TideGraph v0.2.0 Speedup over C, Rust, and BLAS Baselines" />
+</div>
+
+### 1. Graph Ingestion Latency & Topology Memory (`Suite W1`: 100K Nodes / 999,945 Directed Edges)
+
+| Engine & Loader Entrypoint | Median Latency | Min / Max | Resident Topology RAM | Mechanism & Measured Comparison |
+| --- | ---: | ---: | ---: | --- |
+| **TideGraph** `scan_graphar` (lazy out-of-core) | **0.47 ms** | 0.35 / 1.03 ms | **0.02 MB** (`~20 KB`) | **94× faster startup** than eager load; reads chunk offset catalog only |
+| **TideGraph** `import_edges` (in-memory tuples) | **21.80 ms** | 20.17 / 23.84 ms | **8.77 MB** | Two-pass counting sort + sorted row neighbors (64B-aligned CSR) |
+| **TideGraph** `import_ipc_mmap` | **22.74 ms** | 19.79 / 23.88 ms | **8.77 MB** | Zero-deserialization OS page-cache Arrow IPC mapping |
+| **TideGraph** `import_graphar` (Snappy Parquet) | **44.28 ms** | 42.25 / 45.57 ms | **8.77 MB** | Columnar chunked Parquet (~85% smaller on disk than CSV) |
+| **TideGraph** `import_csv` (17.33 MB text CSV) | **553.18 ms** | 519.68 / 578.66 ms | **8.77 MB** | Single reused `csv::ByteRecord` + `fast-float2` zero-row-alloc parser |
+| `petgraph 0.8.3` `DiGraph` (native Rust tuples) | 11.03 ms | 8.54 / 13.53 ms | 23.65 MB | Doubly-linked adjacency lists (**TideGraph CSR saves 62.9% RAM**) |
+| `rustworkx 0.18.1` (CSV $\to$ `PyDiGraph`) | 1,290.64 ms | 1,254.6 / 1,292.6 ms | ~24.0 MB | TideGraph `import_csv` is **2.33× faster** & uses **2.7× less RAM** |
+| `igraph 1.0.0` (C `Graph.Read_Ncol` / TupleList) | 2,664.35 ms | 2,632.0 / 3,032.8 ms | ~31.5 MB | TideGraph `import_csv` is **4.82× faster** & uses **3.6× less RAM** |
+| `NetworkX 3.6.1` (CSV $\to$ `DiGraph`) | 5,069.28 ms | 5,029.4 / 5,109.1 ms | >320 MB | TideGraph `import_csv` is **9.16× faster** & uses **>36× less RAM** |
+
+### 2. Power-Law Co-Occurrence & Dense Cosine KNN Construction (`Suites W2 & W3`: `Top-32`, `τ = 0.35`)
+
+<div align="center">
+  <img src="docs/benchmarks/figures/fig3_powerlaw_jaccard_scaling.svg" width="96%" alt="Power-Law Jaccard Scaling and Intermediate Memory Wall Elimination" />
+</div>
+
+| Dataset & Graph Construction Task | TideGraph v0.2.0 | `SciPy 1.17` / `OpenBLAS` / `sklearn` | Peak Intermediate RAM (TG vs Baseline) | Measured Speedup & Exactness Verification |
+| --- | ---: | ---: | ---: | --- |
+| **5K Power-Law Jaccard** (`12.5M` pairs, 80% super-hubs) | **8.86 ms** (IDF) / 41.26 ms (unw.) | 1,048.06 ms (`394.10 ms` bare `B@B.T`) | **1.22 MB** vs 189.53 MB | **118.3× faster** (`25.4×` unw.); exact **159,684** edges match SciPy 100% |
+| **10K Power-Law Jaccard** (`50M` pairs, 80% super-hubs) | **27.61 ms** (IDF) / 126.64 ms (unw.) | 3,691.92 ms (`1,614.97 ms` bare `B@B.T`) | **1.22 MB** vs 758.23 MB | **133.7× faster** (`29.2×` unw.); exact **319,502** edges match SciPy 100% |
+| **20K Power-Law Jaccard** (`200M` pairs, 80% super-hubs) | **95.31 ms** (IDF) / 469.25 ms (unw.) | 16,821.39 ms (`6,808.37 ms` bare `B@B.T`) | **1.22 MB** vs **3,033.97 MB** | **176.5× faster** (`35.8×` unw.), **2,485× less RAM**; exact **638,940** edges |
+| **40K Power-Law Jaccard & MinHash** (`800M` pairs) | **366.08 ms** (IDF) / **1,411.90 ms** (`wgpu` MinHash) | >65,000 ms (extrapolated; `1.59B` nnz) | **1.22 MB** vs >12.1 GB | Radeon 780M `wgpu` beats 16T CPU MinHash (`4,468.84 ms`) by **3.17×** |
+| **20,000 × 256 Dense Cosine Top-32 KNN** (`640,000` edges) | **2,435.56 ms** (`pulp` L2-tiled AVX-512) | 8,526.95 ms (OpenBLAS) / 8,808.36 ms (`sklearn`) | **1.24 MB** vs **1,525.88 MB** | **3.50× vs OpenBLAS / 3.62× vs sklearn**, **1,234× less RAM** (eliminates 3 GB DRAM round-trip) |
+
+### 3. Scale-Free Graph Mining Operators & `<1 MB` Out-of-Core Streaming (`Suites W4 & W5`)
+
+<div align="center">
+  <img src="docs/benchmarks/figures/fig5_analytics_100k_grouped.svg" width="96%" alt="100K-Node / 1M-Edge Multi-Library Graph Analytics Comparison" />
+</div>
+
+| Graph Operator (`100K` Nodes / `1M` Directed Edges unless noted) | TideGraph (CPU) | TideGraph (`wgpu` / `<1MB` OOC) | `igraph 1.0` (C) | `rustworkx 0.18` | `petgraph 0.8` / `SciPy 1.17` | `NetworkX 3.6` | Measured Advantage |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| **PageRank** (`α = 0.85, tol = 1e-6`) | **23.30 ms** | 69.52 ms (`wgpu`) / 575.76 ms (OOC) | 215.72 ms | 248.59 ms | — | 4,228.91 ms | **9.26× vs igraph / 10.7× vs rx / 181.5× vs NX** |
+| **BFS** (single-source hop distances) | **5.97 ms** | 9.65 ms (`wgpu`) | 54.02 ms | — | 13.50 ms (`SciPy`) | 504.37 ms | **9.05× vs igraph / 2.26× vs SciPy** |
+| **SSSP** (weighted shortest paths) | 48.67 ms | **41.59 ms** (`wgpu`) | 246.31 ms | 225.27 ms | 109.03 ms (`pg`) / 71.18 ms (`SciPy`) | 1,794.11 ms | **5.92× vs igraph / 2.62× vs petgraph** |
+| **WCC** (weakly connected components) | 8.18 ms (`2.12 ms` min) | 7.44 ms (`wgpu`) / 66.20 ms (OOC) | 6.20 ms | 177.02 ms | **3.91 ms** (`pg`) / 46.59 ms (`SciPy`) | 536.62 ms | **23.8× vs rustworkx / 6.26× vs SciPy** |
+| **SCC** (1 MiB stack-safe iterative FW-BW + Tarjan) | **47.08 ms** | — | 149.37 ms | 175.54 ms | 73.59 ms (`pg`, overflows 1 MiB stack) | 1,720.78 ms | **3.17× vs igraph** (`petgraph` crashes on 1 MiB stack) |
+| **K-Core** (coreness decomposition) | **49.98 ms** | — | 56.45 ms | 818.50 ms | — | — | **16.4× vs rustworkx** (`118.8×` vs NX at 10K) |
+| **Triangles** (`22,833` exact on `2M` undirected edges) | 55.16 ms | **48.10 ms** (`wgpu`) | 180.69 ms | 842.48 ms | — | — | **3.76× vs igraph / 17.5× vs rustworkx** |
+| **Leiden Clustering** (`Modularity`) | **1,075.31 ms** | — | 6,718.35 ms | — | — | — | **6.25× vs C igraph** (`176.9×` vs NX at 10K) |
+| **MST** (Kruskal minimum spanning forest) | **48.81 ms** | — | — | — | 373.63 ms (`petgraph`) | — | **7.66× faster than native Rust petgraph** |
+| **2-Hop Local Subgraph** (`subgraph([0,1024], 2)`) | **3.87 ms** | **35.94 ms** (`<1MB` `scan_graphar`) | — | — | — | — | Reads touched chunks only (`6,438` nodes / `25,956` edges) |
+| **2K-Node Brandes Betweenness** (exact / `k=64` sampled) | **94.40 ms** (`4.16 ms`) | — | 421.70 ms | 98.15 ms | — | 24,679.55 ms | **4.47× vs igraph / beats rx with 62.9% less RAM / 22.7× sampled** |
 
 ---
 

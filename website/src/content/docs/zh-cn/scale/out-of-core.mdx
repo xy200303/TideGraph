@@ -56,3 +56,15 @@ let opts = BuildOpts::new(50, 0.30)
 
 let scanned_sim_graph = features.build_jaccard(&opts)?;
 ```
+
+## 四、实测核外流式 vs 全内存性能对照（`100K` 节点 / `1M` 有向边，4 个 GraphAr 分块）
+
+采集环境：AMD Ryzen 7 H 255 + 48 GB DDR5（`rustc 1.98 --release`；完整数据见 [跨库性能基准与评测报告](/zh-cn/architecture/benchmarks/)）：
+
+| 操作与算子 | 全内存 `InMemory`（`import_graphar`） | 核外 `DiskScanned`（`scan_graphar`） | 实测资源与延迟表现 |
+| --- | ---: | ---: | --- |
+| **图句柄常驻内存** | `8.77 MB` | **`0.02 MB` (`~20 KB`)** | 与总边数解耦，百亿边仍 `< 1 MB` |
+| **挂载 / 导入启动耗时** | `44.28 ms` | **`0.47 ms`** | **启动提速 94 倍** |
+| **2 跳局部子图 `subgraph([0,1024], 2)`** | `3.87 ms` | **`35.94 ms`** | 仅按需读取命中分块（抽出 `6,438` 点 / `25,956` 边，100% 一致） |
+| **全图单趟 `wcc()`** | `8.18 ms` | **`66.20 ms`** | `sync_channel(1)` 异步预取 + 并查集合并 |
+| **全图 12 轮 `pagerank()`** | `23.30 ms` | **`575.76 ms`** | 每轮流式扫盘约 48 ms，内存恒定防 OOM |

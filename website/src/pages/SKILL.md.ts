@@ -14,6 +14,7 @@ Use this skill whenever writing code or operating workflows with **TideGraph** (
 - Documentation Index: ${toAbsoluteUrl(site, '/llms.txt')}
 - Compact Reference: ${toAbsoluteUrl(site, '/llms-small.txt')}
 - RAG Chunk Corpus: ${toAbsoluteUrl(site, '/llms-chunks.json')}
+- Benchmark Report (PDF): ${toAbsoluteUrl(site, '/benchmarks/tidegraph_benchmark_report.pdf')}
 
 ## Zero-Context Verb Taxonomy & Dual-State \`Graph\`
 

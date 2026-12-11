@@ -158,6 +158,19 @@ ul.top-level a[aria-current='page'],
   color: var(--sl-color-white);
 }
 
+/* Benchmark vector charts: crisp white card frame across dark & light themes */
+.sl-markdown-content img[src*='/benchmarks/figures/'] {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  background: #ffffff;
+  border: 1px solid var(--sl-color-hairline);
+  border-radius: 6px;
+  padding: 0.55rem;
+  margin: 1.15rem 0;
+}
+
 /* Keyboard focus accessibility */
 :focus-visible {
   outline: 2px solid var(--sl-color-white);

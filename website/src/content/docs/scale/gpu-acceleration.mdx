@@ -37,3 +37,12 @@ You never call `.to_gpu()` or `.to_cpu()` on a `Graph`. Instead, `Graph` lazily 
 # Verify CPU vs GPU parity and strict explicit-GPU fail-fast guards
 cargo test -p tidegraph --features gpu --test powerlaw_parity
 ```
+
+## Empirical `wgpu` Compute Shader Measurements (AMD Radeon 780M RDNA 3)
+
+Measured on Windows x64 (`wgpu 23.0` DX12/Vulkan, Ryzen 7 H 255 8C/16T Zen 4 host; full details in [Benchmarks & Technical Report](/architecture/benchmarks/)):
+
+- **40K-Node Power-Law 64B DOPH MinHash (`~800M` candidate pairs)**: **`1,411.90 ms`** on Radeon 780M `wgpu` vs `4,468.84 ms` on 16-thread Zen 4 CPU SIMD (**3.17× physical RDNA 3 GPU speedup**).
+- **100K-Node / 1M-Edge Weighted `sssp`**: **`41.59 ms`** on `wgpu` (`48.67 ms` CPU) vs `246.31 ms` on C `igraph 1.0` (**5.92× faster**) and `109.03 ms` on native Rust `petgraph` (**2.62× faster**).
+- **100K-Node / 2M-Undirected-Edge Degree-Ordered DAG `triangles` (`22,833` exact)**: **`48.10 ms`** on `wgpu` (`55.16 ms` CPU) vs `180.69 ms` on C `igraph` (**3.76× faster**) and `842.48 ms` on `rustworkx` (**17.5× faster**).
+- **Persistent VRAM `GpuCsrHandle` Reuse**: Cold first-call 100K PageRank (including PCIe/UMA CSR buffer upload) takes `109.61 ms`, dropping to **`69.52 ms`** on subsequent cached GPU operator calls (**0 bytes of repeated CSR upload**).

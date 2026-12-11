@@ -20,6 +20,8 @@ const urls = {
   loading: withBase(`${prefix}/guide/loading-graphs/`),
   sdkRust: withBase(`${prefix}/sdk/rust/`),
   benchmarks: withBase(`${prefix}/architecture/benchmarks/`),
+  benchmarkPdf: withBase('/benchmarks/tidegraph_benchmark_report.pdf'),
+  headlineSvg: withBase('/benchmarks/figures/fig1_headline_speedup.svg'),
   llmDocs: withBase(`${prefix}/architecture/llm-retrieval/`),
   llmsTxt: withBase('/llms.txt'),
   llmsSmall: withBase('/llms-small.txt'),
@@ -226,6 +228,99 @@ const llmEndpoints = [
   },
 ];
 
+const crossLibRows = [
+  {
+    task: isZh ? '20K 节点幂律 Top-32 Jaccard 构图 (2 亿对，80% 大户)' : '20K Power-Law Top-32 Jaccard (200M pairs, 80% super-hubs)',
+    tg: '95.31 ms (1.22 MB)',
+    ig: '—',
+    rx: '—',
+    sp: '16,821.39 ms (3,034 MB)',
+    nx: '—',
+    gain: isZh ? '快 176.5×，省 2,485× 内存' : '176.5× faster, 2,485× less RAM',
+  },
+  {
+    task: isZh ? '40K 节点幂律 Top-32 MinHash (8 亿对，wgpu vs CPU)' : '40K Power-Law Top-32 MinHash (800M pairs, wgpu vs CPU)',
+    tg: '1,411.90 ms (wgpu) / 4,468.8 ms (CPU)',
+    ig: '—',
+    rx: '—',
+    sp: '>65,000 ms (>12.1 GB)',
+    nx: '—',
+    gain: isZh ? 'Radeon 780M 核显加速 3.17×' : '3.17× Radeon 780M wgpu speedup',
+  },
+  {
+    task: isZh ? '20,000 × 256 稠密向量余弦 Top-32 KNN' : '20,000 × 256 Dense Cosine Top-32 KNN',
+    tg: '2,435.56 ms (1.24 MB)',
+    ig: '—',
+    rx: '—',
+    sp: '8,808.36 ms (1,526 MB)',
+    nx: '—',
+    gain: isZh ? '快 3.62×，省 1,234× 内存' : '3.62× faster, 1,234× less RAM',
+  },
+  {
+    task: isZh ? '100K 节点 / 1M 边 CSV 导入与核外挂载' : '100K-Node / 1M-Edge CSV Import & Lazy Mount',
+    tg: isZh ? '553.18 ms (挂载 0.47 ms)' : '553.18 ms (0.47 ms scan)',
+    ig: '2,664.35 ms (31.5 MB)',
+    rx: '1,290.64 ms (24.0 MB)',
+    sp: '—',
+    nx: '5,069.28 ms (>320 MB)',
+    gain: isZh ? 'CSV 快 2.33–9.16×，CSR 仅 8.77 MB' : '2.33–9.16× faster CSV, 8.77 MB CSR',
+  },
+  {
+    task: '100K PageRank (α = 0.85, tol = 1e-6)',
+    tg: '23.30 ms',
+    ig: '215.72 ms',
+    rx: '248.59 ms',
+    sp: '—',
+    nx: '4,228.91 ms',
+    gain: '9.26× vs igraph / 10.7× vs rx',
+  },
+  {
+    task: isZh ? '100K BFS 单源跳数 / 带权最短路 SSSP' : '100K BFS / Weighted SSSP',
+    tg: '5.97 ms / 41.59 ms (wgpu)',
+    ig: '54.02 ms / 246.31 ms',
+    rx: '— / 225.27 ms',
+    sp: '13.50 ms / 71.18 ms',
+    nx: '504.37 ms / 1,794.11 ms',
+    gain: isZh ? 'BFS 快 9.05× / SSSP 快 5.92× vs igraph' : '9.05× BFS / 5.92× SSSP vs igraph',
+  },
+  {
+    task: isZh ? '100K 非递归 SCC (1 MiB 默认线程栈安全)' : '100K Iterative SCC (1 MiB stack-safe)',
+    tg: '47.08 ms',
+    ig: '149.37 ms',
+    rx: '175.54 ms',
+    sp: isZh ? '73.59 ms (petgraph 1MiB 爆栈)' : '73.59 ms (petgraph overflows 1MiB)',
+    nx: '1,720.78 ms',
+    gain: isZh ? '快 3.17× vs igraph，杜绝递归爆栈' : '3.17× vs igraph, stack-safe',
+  },
+  {
+    task: isZh ? '100K 度序 DAG 三角形计数 (2M 无向边)' : '100K Degree-Ordered DAG Triangles (2M edges)',
+    tg: '48.10 ms (wgpu) / 55.16 ms',
+    ig: '180.69 ms',
+    rx: '842.48 ms',
+    sp: '—',
+    nx: '—',
+    gain: '3.76× vs igraph / 17.5× vs rx',
+  },
+  {
+    task: isZh ? '100K 多级 Leiden 社区聚类 / MST 生成森林' : '100K Multi-Level Leiden / Kruskal MST',
+    tg: '1,075.31 ms / 48.81 ms',
+    ig: '6,718.35 ms / —',
+    rx: '—',
+    sp: '— / 373.63 ms (petgraph)',
+    nx: '—',
+    gain: isZh ? 'Leiden 快 6.25× / MST 快 7.66×' : '6.25× Leiden / 7.66× MST',
+  },
+  {
+    task: isZh ? '2K 节点零拷贝精确 Brandes 介数 (+ k=64 采样)' : '2K Exact Brandes Betweenness (+ k=64 sampled)',
+    tg: '94.40 ms (4.16 ms)',
+    ig: '421.70 ms',
+    rx: '98.15 ms',
+    sp: '—',
+    nx: '24,679.55 ms',
+    gain: isZh ? '4.47× vs igraph，省 62.9% 内存，采样快 22.7×' : '4.47× vs igraph, 62.9% less RAM, 22.7× sampled',
+  },
+];
+
 const benchStages = [
   {
     stage: isZh ? 'IDF 稀有度重编码与字典排序' : 'IDF Rarity Re-encoding & Sort',
@@ -354,8 +449,11 @@ const benchStages = [
               <a class="tg-btn-primary" href={urls.quickstart}>
                 {isZh ? '5 分钟快速上手' : 'Read Quickstart'}
               </a>
-              <a class="tg-btn-secondary" href={urls.sdkRust}>
-                {isZh ? '多语言 SDK 参考' : 'SDK & ABI Docs'}
+              <a class="tg-btn-secondary" href={urls.benchmarks}>
+                {isZh ? '跨库实测基准' : 'Benchmarks'}
+              </a>
+              <a class="tg-btn-secondary" href={urls.benchmarkPdf} target="_blank" rel="noopener">
+                {isZh ? '评测报告 (PDF)' : 'PDF Report'}
               </a>
               <a
                 class="tg-btn-secondary"
@@ -363,7 +461,7 @@ const benchStages = [
                 target="_blank"
                 rel="noopener"
               >
-                xy200303/TideGraph
+                GitHub
               </a>
             </div>
 
@@ -504,26 +602,101 @@ const benchStages = [
                   <td><strong>{isZh ? '1. 全量导入内存 (CSV / 内存数组)' : '1. Eager In-Memory Import'}</strong></td>
                   <td><code>import_csv</code> / <code>import_edges</code> / <code>import_csr</code></td>
                   <td>{isZh ? '零行堆分配字节流 CSV 解析 + 计数排序 CSR + 惰性显存缓存' : 'Zero-row-alloc CSV ByteRecord + counting-sort CSR + lazy VRAM cache'}</td>
-                  <td>{isZh ? '十万至千万边级现有关系表，零 Context 直接调用 20+ 图算子' : '10K–50M existing edges with zero Context setup and 20+ operators'}</td>
+                  <td>{isZh ? '100K/1M 边 CSV 仅 553.2 ms（快 2.33–9.16×），CSR 仅 8.77 MB（较 petgraph 省 62.9%）' : '100K/1M CSV in 553.2 ms (2.33–9.16× faster); 8.77 MB CSR (62.9% smaller than petgraph)'}</td>
                 </tr>
                 <tr>
                   <td><strong>{isZh ? '2. 列式与零反序列化全量导入' : '2. Columnar & mmap Eager Import'}</strong></td>
                   <td><code>import_graphar</code> / <code>import_ipc_mmap</code></td>
                   <td>{isZh ? 'Snappy 分块 Parquet + 64 字节对齐 Arrow IPC 页缓存映射' : 'Snappy chunked Parquet + 64-byte aligned OS page-cache mmap'}</td>
-                  <td>{isZh ? '装得进内存的亿级边持久化图（较文本 CSV 省约 85% 磁盘）' : '100M+ edge persistent graphs fitting in workstation RAM'}</td>
+                  <td>{isZh ? '100K/1M 边 GraphAr 44.28 ms、IPC mmap 22.74 ms（较 CSV 提速 12.5–24.3×）' : '100K/1M GraphAr in 44.28 ms, IPC mmap in 22.74 ms (12.5–24.3× faster than CSV)'}</td>
                 </tr>
                 <tr>
                   <td><strong>{isZh ? '3. 超出内存核外流式挂载 (< 1 MB)' : '3. Out-of-Core Lazy Scan (< 1 MB)'}</strong></td>
                   <td><code>scan_graphar</code> / <code>scan_ipc</code></td>
-                  <td>{isZh ? '初始内存 < 1 MB，算子双缓冲换入 + 按分块索引抽取局部子图' : '< 1 MB initial RAM, 2-slot Ping-Pong streaming & chunk-indexed subgraph()'}</td>
-                  <td>{isZh ? '数十亿至百亿边超大图防 OOM 全图计算与 k-hop 邻域抽取' : 'Billion-edge larger-than-RAM graphs without OOM crashes'}</td>
+                  <td>{isZh ? '初始内存 0.02 MB (<1 MB)，双缓冲换入 + 按分块索引抽取子图' : '0.02 MB (<1 MB) initial RAM, 2-slot Ping-Pong streaming & chunk-indexed subgraph()'}</td>
+                  <td>{isZh ? '0.47 ms 亚毫秒挂载（快 94×），2 跳子图按需读块 35.94 ms，百亿边零 OOM' : '0.47 ms mount (94× faster), 35.94 ms chunk-indexed 2-hop subgraph, zero OOM'}</td>
                 </tr>
                 <tr>
                   <td><strong>{isZh ? '4. 基于特征或向量计算生成新图' : '4. Compute Graph from Features / Vectors'}</strong></td>
                   <td><code>build_jaccard</code> / <code>build_minhash</code> / <code>build_cosine_knn</code></td>
-                  <td>{isZh ? 'PPJoin 稀有度前缀剪枝 / 64B DOPH / 分块 GEMM + 原地小顶堆' : 'PPJoin rarity prefix pruning / 64B DOPH / Tiled GEMM + Top-K heaps'}</td>
-                  <td>{isZh ? 'RAG 知识块关联、稠密 Embedding KNN、高维共现网络构建' : 'RAG chunk linking, dense embedding KNN, entity co-occurrence mining'}</td>
+                  <td>{isZh ? 'PPJoin 稀有度前缀剪枝 / 64B DOPH / L2 分块 GEMM + 原地小顶堆' : 'PPJoin rarity prefix pruning / 64B DOPH / L2-tiled GEMM + Top-K heaps'}</td>
+                  <td>{isZh ? '2 亿对幂律 Jaccard 95.31 ms（较 SciPy 快 176.5×、省 2,485× 内存）；余弦 KNN 快 3.62×' : '200M-pair Jaccard in 95.31 ms (176.5× faster & 2,485× less RAM vs SciPy); 3.62× KNN'}</td>
                 </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Cross-Library Head-to-Head Empirical Benchmarks -->
+      <section class="tg-section" aria-labelledby="crosslib-heading">
+        <div class="tg-shell">
+          <div class="tg-section-head">
+            <div>
+              <h2 id="crosslib-heading">
+                {
+                  isZh
+                    ? '跨库实测对比：TideGraph v0.2.0 vs 六大主流图与矩阵基线'
+                    : 'Cross-Library Empirical Benchmarks: TideGraph v0.2.0 vs 6 Industry Baselines'
+                }
+              </h2>
+              <p>
+                {
+                  isZh
+                    ? '实测平台：AMD Ryzen 7 H 255（8C/16T Zen 4 AVX-512）、AMD Radeon 780M（RDNA 3 wgpu 物理显卡）、48 GB DDR5、Windows x64（1 MiB 默认线程栈，rustc 1.98 --release，CPython 3.11.0），同源确定性数据集多轮中位数。'
+                    : 'Measured sequentially on AMD Ryzen 7 H 255 (8C/16T Zen 4 AVX-512), AMD Radeon 780M (RDNA 3 physical GPU via wgpu), 48 GB DDR5, Windows x64 (1 MiB default thread stack, rustc 1.98 --release, CPython 3.11.0) over identical deterministic datasets.'
+                }
+              </p>
+            </div>
+            <div class="tg-cta-inline">
+              <a class="tg-btn-secondary" href={urls.benchmarks}>
+                {isZh ? '查看全部 7 组矢量图表' : 'View Full 7-Chart Suite'}
+              </a>
+              <a class="tg-btn-primary" href={urls.benchmarkPdf} target="_blank" rel="noopener">
+                {isZh ? '下载 15 页评测报告 PDF' : 'Download 15-Page PDF Report'}
+              </a>
+            </div>
+          </div>
+
+          <div class="tg-fig-frame">
+            <img
+              src={urls.headlineSvg}
+              alt={
+                isZh
+                  ? 'TideGraph v0.2.0 核心构图与图挖掘算子相对外部最优 C/Rust/BLAS 基线的实测加速比'
+                  : 'TideGraph v0.2.0 Measured Speedup over Strongest C, Rust, and BLAS Baselines'
+              }
+              loading="lazy"
+            />
+          </div>
+
+          <div class="tg-table-wrap">
+            <table class="tg-matrix-table tg-num-table">
+              <thead>
+                <tr>
+                  <th>{isZh ? '实测负载与算子' : 'Workload / Operator'}</th>
+                  <th>TideGraph v0.2.0</th>
+                  <th>igraph 1.0 (C)</th>
+                  <th>rustworkx 0.18</th>
+                  <th>SciPy / sklearn / petgraph</th>
+                  <th>NetworkX 3.6</th>
+                  <th>{isZh ? '实测收益' : 'Measured Gain'}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {
+                  crossLibRows.map((row) => (
+                    <tr>
+                      <td><strong>{row.task}</strong></td>
+                      <td><strong>{row.tg}</strong></td>
+                      <td>{row.ig}</td>
+                      <td>{row.rx}</td>
+                      <td>{row.sp}</td>
+                      <td>{row.nx}</td>
+                      <td><strong>{row.gain}</strong></td>
+                    </tr>
+                  ))
+                }
               </tbody>
             </table>
           </div>
@@ -642,6 +815,8 @@ const benchStages = [
         <div class="tg-footer-links">
           <a href={urls.quickstart}>{isZh ? '快速上手' : 'Quickstart'}</a>
           <a href={urls.loading}>{isZh ? '导图方式' : 'Graph Ingestion'}</a>
+          <a href={urls.benchmarks}>{isZh ? '性能基准' : 'Benchmarks'}</a>
+          <a href={urls.benchmarkPdf} target="_blank" rel="noopener">{isZh ? '评测报告 PDF' : 'Report PDF'}</a>
           <a href={urls.sdkRust}>SDKs</a>
           <a href={urls.llmsTxt}>llms.txt</a>
           <a href={urls.llmsChunks}>llms-chunks.json</a>
@@ -1195,6 +1370,30 @@ const benchStages = [
       }
 
       /* Benchmark Breakdown */
+      .tg-cta-inline {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.55rem;
+      }
+
+      .tg-fig-frame {
+        background: #ffffff;
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        padding: 0.75rem 0.9rem;
+        margin-bottom: 1.25rem;
+      }
+
+      .tg-fig-frame img {
+        display: block;
+        width: 100%;
+        height: auto;
+      }
+
+      .tg-num-table {
+        font-variant-numeric: tabular-nums;
+      }
+
       .tg-bench-cmd {
         font-family: var(--font-mono);
         font-size: 0.78rem;

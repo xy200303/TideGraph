@@ -56,3 +56,15 @@ let opts = BuildOpts::new(50, 0.30)
 
 let scanned_sim_graph = features.build_jaccard(&opts)?;
 ```
+
+## 4. Measured Out-of-Core vs In-Memory Profile (`100K` Nodes / `1M` Directed Edges, 4 GraphAr Chunks)
+
+Measured on AMD Ryzen 7 H 255 + 48 GB DDR5 (`rustc 1.98 --release`; full report in [Benchmarks & Technical Report](/architecture/benchmarks/)):
+
+| Operation | Eager `InMemory` (`import_graphar`) | Out-of-Core `DiskScanned` (`scan_graphar`) | Measured Behavior |
+| --- | ---: | ---: | --- |
+| **Initial Handle RAM** | `8.77 MB` | **`0.02 MB` (`~20 KB`)** | Constant `< 1 MB` catalog regardless of edge count |
+| **Mount / Load Latency** | `44.28 ms` | **`0.47 ms`** | **94× faster startup** |
+| **2-Hop `subgraph([0,1024], 2)`** | `3.87 ms` | **`35.94 ms`** | Reads touched disk chunks only (`6,438` nodes / `25,956` edges, 100% match) |
+| **Full-Graph `wcc()`** | `8.18 ms` | **`66.20 ms`** | 2-slot `sync_channel(1)` async chunk prefetching |
+| **12-Iteration `pagerank()`** | `23.30 ms` | **`575.76 ms`** | ~48 ms per disk pass, bounded RAM without OOM |

@@ -8,6 +8,7 @@ export const GET: APIRoute = async ({ site }) => {
 > Docs Index: ${toAbsoluteUrl(site, '/llms.txt')}
 > Full Corpus: ${toAbsoluteUrl(site, '/llms-full.txt')}
 > RAG Chunks: ${toAbsoluteUrl(site, '/llms-chunks.json')}
+> Benchmark Report (PDF): ${toAbsoluteUrl(site, '/benchmarks/tidegraph_benchmark_report.pdf')}
 
 ## 1. Zero-Context Verb Taxonomy & Unified Dual-State \`Graph\`
 

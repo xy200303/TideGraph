@@ -37,3 +37,12 @@ TideGraph 在硬件调度层同时死守两条工程红线：
 # 验证幂律数据下 CPU 与 GPU 输出一致性及显式 GPU 防降级门禁
 cargo test -p tidegraph --features gpu --test powerlaw_parity
 ```
+
+## 物理显卡 `wgpu` 着色器实测表现（AMD Radeon 780M RDNA 3）
+
+采集环境：Windows x64（`wgpu 23.0` DX12/Vulkan，宿主 CPU 为 Ryzen 7 H 255 8 核 16 线程 Zen 4；完整数据见 [跨库性能基准与评测报告](/zh-cn/architecture/benchmarks/)）：
+
+- **4 万节点幂律 64B DOPH MinHash（约 8 亿候选对）**：Radeon 780M `wgpu` 耗时 **`1,411.90 ms`**，较 16 线程 Zen 4 CPU SIMD（`4,468.84 ms`）**加速 3.17 倍**。
+- **10 万节点 / 100 万边带权最短路 `sssp`**：`wgpu` 耗时 **`41.59 ms`**（CPU `48.67 ms`），较 C 语言 `igraph 1.0`（`246.31 ms`）**提速 5.92 倍**，较原生 Rust `petgraph`（`109.03 ms`）**提速 2.62 倍**。
+- **10 万节点 / 200 万无向边度序 DAG `triangles`（精确检出 `22,833` 个）**：`wgpu` 耗时 **`48.10 ms`**（CPU `55.16 ms`），较 C `igraph`（`180.69 ms`）**快 3.76 倍**，较 `rustworkx`（`842.48 ms`）**快 17.5 倍**。
+- **常驻显存 `GpuCsrHandle` 零重复上传收益**：10 万节点 PageRank 首次冷启动（含 CSR 显存上传）总耗时 `109.61 ms`，后续命中显存缓存的算子热态执行降至 **`69.52 ms`**（**0 字节重复 CSR 传输**）。

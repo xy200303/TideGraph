@@ -1,59 +1,146 @@
 ---
-title: 幂律压测与复现
-description: 可本地一键复现的 2 亿候选对幂律共现构图、免物化二部图 PPR、Leiden 社区聚类与 DAG 三角形计数基准测试。
+title: 跨库性能基准与评测报告
+description: TideGraph v0.2.0 与 igraph (C)、rustworkx (Rust)、petgraph (Rust)、SciPy csgraph、OpenBLAS / scikit-learn 及 NetworkX 在图导入、幂律共现防团爆炸构图、稠密余弦 KNN、10+ 图挖掘算子与小于 1 MB 核外流式执行上的端到端实测对比。
 ---
 
-TideGraph 在 `benchmarks/graph_mining_bench.rs` 内置自包含、确定性随机种子的幂律压测程序，无需下载数十 GB 外部数据集即可复现极端超级大户偏斜下的构图与挖掘吞吐。
+TideGraph 内置两套确定性随机种子的本地压测程序（`benchmarks/graph_mining_bench.rs` 与 `benchmarks/competitor_bench.{rs,py}`），并随仓提供 15 页完整学术排版的跨库性能基准评测报告。
 
-## 测试负载与环境条件
+- **下载 15 页完整跨库性能评测报告（PDF）**：[`/benchmarks/tidegraph_benchmark_report.pdf`](/benchmarks/tidegraph_benchmark_report.pdf)
+- **LaTeX 报告源码与原始实测 JSON**：[`docs/benchmarks/tidegraph_benchmark_report.tex`](https://github.com/xy200303/TideGraph/blob/main/docs/benchmarks/tidegraph_benchmark_report.tex) · [`benchmarks/results/latest_benchmark_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_benchmark_results.json)
+- **评测与彩色矢量绘图脚本**：[`benchmarks/competitor_bench.rs`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/competitor_bench.rs) · [`benchmarks/competitor_bench.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/competitor_bench.py) · [`benchmarks/make_figs_report.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_report.py)
 
-- **执行命令**：`cargo run --release --bin graph_mining_bench`
-- **平台与工具链**：Windows x64，`rustc --release`（默认纯 CPU 构建，零显卡驱动依赖）。
-- **合成幂律数据集参数**：
-  - **20,000 个节点**，全量无序候选对空间 $\binom{20,000}{2} = 199,990,000$（约 2 亿对）。
-  - **200 个真实植入社区**（每个社区 100 个节点，共享中低频专有特征）。
-  - **向 80% 的节点注入 5 个高频超级大户特征**（单个超级大户在朴素倒排索引下即可诱发约 1.28 亿次共现累加）。
-  - 构图参数：`top_k = 32`，`threshold_tau = 0.35`，`weighted_idf = true`，4 个 Ping-Pong 分块（`tile_nodes = 5,000`）。
+![TideGraph v0.2.0 核心构图与图挖掘算子相对外部最优 C/Rust/BLAS 基线的实测加速比](/benchmarks/figures/fig1_headline_speedup.svg)
 
-## 分阶段实测耗时
+## 一、测试平台与计时核验方法
 
-| 流水线阶段 | 耗时 | 关键输出指标 |
-| --- | --- | --- |
-| **1. IDF 稀有度重编码与字典排序** | `15.41 ms` | 将 20,000 个节点的特征集合重排为稀有度升序 CSR |
-| **2. 免物化二部图 `implicit_ppr`** | `19.39 ms` | 从种子节点 `0` 收敛，**0 条单模投影边物化** |
-| **3. 无损稀有度前缀过滤 Top-32 `build_jaccard`** | `97.45 ms` | 从约 2 亿候选对中原地剪枝并保留精确 Top-32 CSR 边 |
-| **4. 并行多级 `leiden` 社区聚类** | `140.41 ms` | 精确还原植入社区，实测模块度 **$Q = 0.9950$** |
+全部实验在同一台物理工作站上清空后台负载顺序执行，Rust 与 Python 各库读取同一批 SplitMix64 落盘确定性数据：
 
-## 为什么稀有度前缀剪枝能根治大户团爆炸
+- **处理器（CPU）**：AMD Ryzen 7 H 255（8 物理核 / 16 逻辑线程，Zen 4 微架构，支持 AVX-512 / AVX2 / POPCNT）。
+- **物理显卡（GPU）**：AMD Radeon 780M Graphics（RDNA 3 架构，通过 `wgpu 23.0` 驱动 DirectX 12 / Vulkan 计算着色器）。
+- **内存与系统约束**：48.0 GB DDR5 双通道内存，Windows x64（Build 10.0.26300，主线程默认调用栈上限 `1 MiB`）。
+- **编译链与对比库版本**：`rustc 1.98 --release`（`TideGraph 0.2.0`、原生 `petgraph 0.8.3`），CPython `3.11.0`（`igraph 1.0.0`、`rustworkx 0.18.1`、`SciPy 1.17.1`、`scikit-learn 1.9.0rc1`、`NumPy 2.3.5` OpenBLAS、`NetworkX 3.6.1`）。
+- **计时与不变量核对**：毫秒级算子执行 1 次预热 + 5 次正式计时，秒级算子执行 1 次预热 + 3 次正式计时，统一报告**中位数耗时（ms）**与最小/最大极差，并核对保留边数、连通分量数及精确三角形总数（D1 100K 为 `22,833` 个，D2 10K 为 `13,106` 个）。
 
-在未剪枝的朴素倒排索引中，出现在 16,000 个节点中的 5 个超级大户特征会强制触发 $5 \times \binom{16,000}{2} \approx 6.4 \times 10^8$ 次哈希表累加，随后才能按阈值过滤。
+---
 
-`encode_features_csr` 为这 5 个超级大户赋予平滑 IDF 权重 $\ln(1 + 20000 / 16000) \approx 0.81$，而社区专有特征权重约为 $\ln(1 + 20000 / 50) \approx 5.99$。超级大户被排在每个节点特征列表的最末尾，严格落在 `(1 - tau) * total_weight` 的 PPJoin 前缀索引之外，从而在**零召回损失**下直接跳过全部 $6.4 \times 10^8$ 次大户冗余累加。
+## 二、Suite W1 — 图数据导入吞吐与常驻拓扑内存（`100K` 节点 / `999,945` 条有向边）
 
-## 跨库端到端实测对比（`TideGraph v0.2.0` vs `igraph`、`rustworkx`、`petgraph`、`SciPy`、`scikit-learn`、`NetworkX`）
+![100K 节点 / 1M 边无标度网络的加载耗时与拓扑结构内存占用](/benchmarks/figures/fig2_ingestion_and_ram.svg)
 
-测试平台：**AMD Ryzen 7 H 255**（8 核 16 线程 Zen 4 AVX-512）、**AMD Radeon 780M**（RDNA 3 `wgpu` 物理显卡）、48 GB DDR5、Windows x64（`rustc --release`，Python `3.11.0`）。完整 LaTeX 性能评测报告位于仓库 `docs/benchmarks/tidegraph_benchmark_report.pdf`（源码 `docs/benchmarks/tidegraph_benchmark_report.tex`）。
+| 引擎与加载入口 | 中位数 (ms) | 最小 / 最大 (ms) | 拓扑常驻内存 | 加载路径与内存结构说明 |
+| --- | ---: | ---: | ---: | --- |
+| **TideGraph** `scan_graphar`（核外懒加载） | **0.47** | 0.35 / 1.03 | **0.02 MB** | 仅读取 Parquet 分块偏移目录（**启动提速 94 倍**，百亿边防 OOM） |
+| **TideGraph** `import_edges`（内存元组） | **21.80** | 20.17 / 23.84 | **8.77 MB** | 两趟计数排序 + 行内邻居升序（64B 对齐平坦 CSR） |
+| **TideGraph** `import_ipc_mmap` | **22.74** | 19.79 / 23.88 | **8.77 MB** | 64B 对齐 Arrow IPC 操作系统页缓存直映 |
+| **TideGraph** `import_graphar`（Snappy Parquet） | **44.28** | 42.25 / 45.57 | **8.77 MB** | 列式分块解压装载（磁盘体积较文本 CSV 省约 85%） |
+| **TideGraph** `import_csv`（17.33 MB 文本） | **553.18** | 519.68 / 578.66 | **8.77 MB** | 单缓冲区 `csv::ByteRecord` 复用 + `fast-float2` 零逐行分配 |
+| `SciPy 1.17` `csr_matrix`（预解析数组） | 10.76 | 10.24 / 13.43 | 8.01 MB | 预分词 NumPy 数组构造 32-bit `int32` CSR |
+| `petgraph 0.8.3` `DiGraph`（原生 Rust） | 11.03 | 8.54 / 13.53 | 23.65 MB | 双向邻接链表（内存为 TideGraph CSR 的 **2.70 倍**） |
+| `rustworkx 0.18.1`（内存边表 / CSV） | 130.96 / 1,290.64 | 1,254.6 / 1,292.6 | ~24.0 MB | TideGraph `import_csv` **快 2.33 倍**，节省 **63% 拓扑内存** |
+| `igraph 1.0.0`（内存边表 / C `TupleList` CSV） | 629.24 / 2,664.35 | 2,632.0 / 3,032.8 | ~31.5 MB | TideGraph `import_csv` **快 4.82 倍**，内存省 **3.6 倍** |
+| `NetworkX 3.6.1`（CSV $\to$ `DiGraph`） | 5,069.28 | 5,029.4 / 5,109.1 | >320 MB | TideGraph `import_csv` **快 9.16 倍**，内存省 **>36 倍** |
 
-| 测试负载 / 图算子 | TideGraph v0.2.0 | `igraph 1.0` (C) | `rustworkx 0.18` | `SciPy 1.17` / `sklearn` | `NetworkX 3.6` | 核心实测收益 |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-| **2 万节点幂律 Top-32 Jaccard 构图**（2 亿候选对，80% 大户偏斜） | **95.31 ms** (`1.22 MB`) | — | — | 16,821.39 ms (`3,034 MB`) | — | **快 176.5 倍，省 2,485 倍内存** |
-| **4 万节点幂律 Top-32 MinHash**（8 亿候选对，Radeon 780M `wgpu` vs CPU） | **1,411.90 ms** (`wgpu`) / 4,468.84 ms (CPU) | — | — | — | — | **物理 RDNA 3 显卡加速 3.17 倍** |
-| **20K x 256 稠密向量 Top-32 余弦近邻** | **2,435.56 ms** (`1.24 MB`) | — | — | 8,808.36 ms (`1,526 MB`) | — | **快 3.62 倍，省 1,234 倍内存** |
-| **10 万节点 / 100 万边 CSV 导入**（`import_csv` / `<1 MB` `scan_graphar`） | **553.18 ms** (`0.47 ms` 挂载) | 2,664.35 ms | 1,290.64 ms | — | 5,069.28 ms | **CSV 解析快 2.33x–9.16x** |
-| **10 万节点 PageRank**（`alpha=0.85`） | **23.30 ms** | 215.72 ms | 248.59 ms | — | 4,228.91 ms | **较 C igraph 快 9.26 倍** |
-| **10 万节点带权最短路 SSSP** | **41.59 ms** (`wgpu`) | 246.31 ms | 225.27 ms | 71.18 ms | 1,794.11 ms | **较 igraph 快 5.92x / 较 petgraph 快 2.62x** |
-| **10 万节点非递归强连通分量 SCC**（1 MiB 栈安全） | **47.08 ms** | 149.37 ms | 175.54 ms | 49.51 ms | 1,720.78 ms | **较 igraph 快 3.17x（petgraph 在 1 MiB 栈溢出）** |
-| **10 万节点三角形计数**（200 万无向 CSR 边） | **48.10 ms** (`wgpu`) | 180.69 ms | 842.48 ms | — | — | **较 igraph 快 3.76x / 较 rx 快 17.5x** |
-| **10 万节点 Leiden 社区聚类**（`Modularity`） | **1,075.31 ms** | 6,718.35 ms | — | — | — | **较 C igraph 快 6.25 倍** |
-| **2 千节点精确 Brandes 介数中心度**（及 `k=64` 采样） | **94.40 ms** (`4.16 ms`) | 421.70 ms | 98.15 ms | — | 24,679.55 ms | **较 igraph 快 4.47x / 采样快 22.7x** |
+---
 
-## 本地复现命令
+## 三、Suite W2 — 幂律超级大户共现构图与防团爆炸（`5K`–`40K` 节点）
+
+在 80% 节点携带 5 个高频超级大户特征的二部关联矩阵 $B \in \{0,1\}^{N \times M}$ 中，传统稀疏矩阵乘法先物化 $C = B B^T$（复杂度 $\sum_e \text{df}(e)^2$）：仅 $N = 20,000$ 就会生成 **397,659,078 个中间非零元（占用 3,033.97 MB 连续内存）**。
+
+TideGraph 在编码阶段赋平滑逆文档频率权重 $w(e) = \ln(1 + N / \text{df}(e))$ 并将每个节点的特征按 $\text{df}(e)$ 严格升序排列。任意满足 $J_w(u,v) \ge \tau$ 的节点对必在累计权重刚超过 $(1 - \tau) W(S_u)$ 的稀有前缀内命中至少一次；排在数组末尾的超级大户直接落入被跳过的后缀区间，实现**零召回损失剪枝**，同时在寄存器内直接更新恒定 **1.22 MB** 的分块小顶堆（`tile_nodes = 5,000, top_k = 32`）。
+
+![80% 超级大户偏斜下构图延迟随节点规模扩展曲线与中间峰值工作集内存对比](/benchmarks/figures/fig3_powerlaw_jaccard_scaling.svg)
+
+| 节点数 $N$ | 无序候选对 $\binom{N}{2}$ | TG 精确 Jaccard (IDF) | TG 精确 Jaccard (无权) | TG 64B MinHash (`wgpu` / CPU) | SciPy 裸 `B@B.T` | SciPy 完整 Top-32 | 峰值中间工作集内存（TG vs SciPy） |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| **5,000** | `1.25 × 10^7` | **8.86 ms** | 41.26 ms | 29.10 / 51.35 ms | 394.10 ms | 1,048.06 ms | **1.22 MB** vs 189.53 MB（缩小 `155×`） |
+| **10,000** | `5.00 × 10^7` | **27.61 ms** | 126.64 ms | 114.30 / 208.25 ms | 1,614.97 ms | 3,691.92 ms | **1.22 MB** vs 758.23 MB（缩小 `621×`） |
+| **20,000** | `2.00 × 10^8` | **95.31 ms** | 469.25 ms | 409.89 / 1,069.95 ms | 6,808.37 ms | 16,821.39 ms | **1.22 MB** vs **3,033.97 MB**（**缩小 2,485 倍**） |
+| **40,000** | `8.00 × 10^8` | **366.08 ms** | — | **1,411.90** / 4,468.84 ms | (>27,000 ms) | (>65,000 ms) | **1.22 MB** vs (>12.1 GB，`1.59B` 非零元) |
+
+- **100% 精确边集一致性**：无权同口径下，TideGraph 与 SciPy 在 `5K / 10K / 20K` 输出的保留边数完全一致（分别为 `159,684`、`319,502`、`638,940` 条），TideGraph 无权提速 **35.8 倍**、开启平滑 IDF 前缀剪枝提速 **176.5 倍**。
+- **物理 RDNA 3 `wgpu` 显卡扩展**：在 40,000 节点（8 亿候选对）上，Radeon 780M `wgpu` 着色器在 64B DOPH MinHash 上达到 16 线程 Zen 4 CPU SIMD 的 **3.17 倍**（`1,411.90 ms` vs `4,468.84 ms`）。
+
+---
+
+## 四、Suite W3 — 高维稠密向量余弦近邻构图（`20,000 × 256`，`Top-32`，`τ = 0.35`）
+
+![20,000 x 256 稠密向量 Top-32 余弦构图延迟与峰值中间内存对比](/benchmarks/figures/fig4_cosine_knn_comparison.svg)
+
+| 方案与计算后端 | 中位数耗时 | 峰值中间内存 | 相对加速 | 访存行为与扩展规模上限 |
+| --- | ---: | ---: | ---: | --- |
+| **TideGraph** `build_cosine_knn`（CPU `pulp` AVX-512） | **2,435.56 ms** | **1.24 MB** | **3.62×** | $64 \times 64$ L2 微块内点积与 32 元素小顶堆融合，**消除 3 GB 主存读写往返** |
+| `NumPy 2.3.5` OpenBLAS `X @ X.T + argpartition` | 8,526.95 ms | 1,525.88 MB | 1.03× | 物化 $N^2$ 浮点矩阵（写回 1.53 GB 再读回 1.53 GB，$N=20\text{ 万}$ 需 160 GB OOM） |
+| `scikit-learn 1.9` `NearestNeighbors(n_jobs=-1)` | 8,808.36 ms | >1,530 MB | 1.00× | 分批距离矩阵写回主存再做行内选择归并 |
+
+三种方案均精确输出 **640,000 条保留近邻边**。
+
+---
+
+## 五、Suite W4 — 无标度网络核心图挖掘算子横评（`100K`、`10K` 与 `2K` Brandes）
+
+### 5.1 `100,000` 节点 / `999,945` 条有向边（`1,999,890` 条无向 CSR 边）
+
+![100,000 节点无标度网络九类核心图算子跨库耗时对比](/benchmarks/figures/fig5_analytics_100k_grouped.svg)
+
+| 图计算算子 | TideGraph (CPU) | TideGraph (`wgpu`) | `igraph 1.0` (C) | `rustworkx 0.18` | `petgraph 0.8` | `SciPy 1.17` | `NetworkX 3.6` / 实测优势 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| **PageRank** (`α=0.85`) | **23.30 ms** | 69.52 ms | 215.72 ms | 248.59 ms | — | — | 4,228.91 ms（**9.26× vs igraph**） |
+| **BFS**（单源跳数） | **5.97 ms** | 9.65 ms | 54.02 ms | — | — | 13.50 ms | 504.37 ms（**9.05× vs igraph**） |
+| **SSSP**（带权最短路） | 48.67 ms | **41.59 ms** | 246.31 ms | 225.27 ms | 109.03 ms | 71.18 ms | 1,794.11 ms（**5.92× vs igraph**） |
+| **WCC**（弱连通分量） | 8.18 ms（最优 `2.12`） | 7.44 ms | 6.20 ms | 177.02 ms | **3.91 ms** | 46.59 ms | 536.62 ms（**23.8× vs rustworkx**） |
+| **SCC**（强连通分量） | **47.08 ms** | — | 149.37 ms | 175.54 ms | 73.59 ms* | 49.51 ms | 1,720.78 ms（**3.17× vs igraph***） |
+| **K-Core**（核分解） | **49.98 ms** | — | 56.45 ms | 818.50 ms | — | — | **16.4× vs rustworkx** |
+| **Triangles**（`22,833` 个） | 55.16 ms | **48.10 ms** | 180.69 ms | 842.48 ms | — | — | **3.76× vs igraph / 17.5× vs rx** |
+| **Leiden**（社区聚类） | **1,075.31 ms** | — | 6,718.35 ms | — | — | — | **较 C igraph 快 6.25 倍** |
+| **MST**（最小生成森林） | **48.81 ms** | — | — | — | 373.63 ms | — | **较原生 petgraph 快 7.66 倍** |
+| **Betweenness** (`k=64`) | **720.04 ms** | — | — | — | — | — | 64 枢轴 `rayon` 并行采样介数 |
+
+> **深层连通图栈安全发现（`*`）**：在 D1 网络（含 `98,871` 节点的巨强连通分量）上，原生 `petgraph::algo::tarjan_scc` 使用函数调用栈递归，在 Windows 默认 `1 MiB` 线程栈上直接触发 `STATUS_STACK_OVERFLOW (0xc00000fd)` 崩溃（表中 `73.59 ms` 为单独分配 `32 MiB` 线程栈后的实测值）。TideGraph 的 `scc()`、`articulation_points()` 与 `bridges()` 均采用前向-后向零度剥离加堆分配显式状态机，在默认 `1 MiB` 栈上 **47.08 ms** 安全完成。
+
+### 5.2 `10,000` 节点全算子横评与 `2,000` 节点零拷贝 CSR Brandes 介数中心度
+
+![10,000 节点全算子加速比与 2,000 节点精确及采样 Brandes 介数中心度耗时](/benchmarks/figures/fig6_analytics_10k_and_brandes.svg)
+
+| 数据集与算子 | TideGraph v0.2.0 | `igraph 1.0` (C) | `rustworkx 0.18` | `NetworkX 3.6` | TideGraph 实测优势 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| **10K PageRank** (`α = 0.85`) | **3.40 ms** | 12.59 ms | 18.98 ms | 208.17 ms | **3.70× vs igraph / 61.2× vs NX** |
+| **10K BFS** | **1.79 ms** | 4.05 ms | — | 30.47 ms | **2.27× vs igraph / 17.1× vs NX** |
+| **10K SSSP** | **8.92 ms** | 20.64 ms | 16.84 ms | 260.47 ms | **1.89× vs rx / 29.2× vs NX** |
+| **10K SCC** | **1.39 ms** | 7.78 ms | 5.57 ms | 112.54 ms | **4.01× vs rx / 81.1× vs NX** |
+| **10K K-Core** | **2.11 ms** | 2.76 ms | 40.94 ms | 250.03 ms | **19.4× vs rx / 118.8× vs NX** |
+| **10K Triangles**（`13,106` 个） | **4.47 ms** | 8.78 ms | 19.61 ms | 287.30 ms | **1.96× vs igraph / 64.3× vs NX** |
+| **10K Leiden / Louvain** | **80.71 ms** | 218.13 ms | — | 14,274.79 ms | **2.70× vs igraph / 176.9× vs NX** |
+| **2K 精确 Brandes 介数中心度** | **94.40 ms** | 421.70 ms | 98.15 ms | 24,679.55 ms | **4.47× vs igraph / 零拷贝略快于 rx 且省 62.9% 内存** |
+| **2K 采样 Brandes（`k = 64`）** | **4.16 ms** | — | — | — | **较精确 Brandes 再快 22.7 倍** |
+
+---
+
+## 六、Suite W5 — `< 1 MB` 核外流式执行与多轮测量稳定性
+
+![全内存与小于 1 MB 核外分块流式模式延迟对比及多轮重复测量极差分布](/benchmarks/figures/fig7_ooc_and_stability.svg)
+
+| 操作与算子（`100K` 节点 / `1M` 边，4 个 GraphAr 分块） | 全内存 `InMemory` | 核外 `DiskScanned` | 核外流式执行机制与资源收益 |
+| --- | ---: | ---: | --- |
+| **图句柄初始常驻内存** | 8.77 MB | **0.02 MB (`~20 KB`)** | 初始内存与总边数解耦，百亿边仍 `< 1 MB` |
+| **挂载 / 导入启动耗时** | 44.28 ms | **0.47 ms** | **启动提速 94 倍**，免除全图预解压等待 |
+| **2 跳局部子图 `subgraph([0,1024], 2)`** | 3.87 ms | **35.94 ms** | 按分块索引仅读取命中的局部块（抽出 `6,438` 点 / `25,956` 边，结果 100% 一致） |
+| **全图单趟 `wcc()`** | 8.18 ms | **66.20 ms** | 双槽 `sync_channel(1)` 异步预取 + 并查集合并 |
+| **全图 12 轮 `pagerank()`** | 23.30 ms | **575.76 ms** | 每轮流式扫盘解压约 48 ms，峰值内存恒定防 OOM |
+
+---
+
+## 七、本地一键复现流程
 
 ```bash
-# 运行内置幂律共现构图与社区聚类压测
-cargo run --release --bin graph_mining_bench
-
-# 运行跨库端到端对比压测套件（Rust + Python）
+# 1. 运行 TideGraph (CPU / 核外 scan_graphar / wgpu 物理 GPU) 与原生 Rust petgraph 评测
 cargo run --release -p tidegraph --features gpu --example competitor_bench -- ./bench_tmp
+
+# 2. 在同一份落盘数据集上运行 igraph / rustworkx / SciPy / OpenBLAS / scikit-learn / NetworkX 对比评测
 python benchmarks/competitor_bench.py ./bench_tmp
+
+# 3. 基于实测 JSON 生成全部 7 组 Times New Roman 彩色矢量 PDF 与 SVG 图表
+python benchmarks/make_figs_report.py
+
+# 4. 运行自包含 2 亿候选对幂律共现与社区发现单命令压测
+cargo run --release --bin graph_mining_bench
 ```

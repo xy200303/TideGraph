@@ -85,7 +85,7 @@ def apply_style() -> None:
             "axes.unicode_minus": False,
             "pdf.fonttype": 42,
             "ps.fonttype": 42,
-            "svg.fonttype": "none",
+            "svg.fonttype": "path",
         }
     )
 
@@ -108,7 +108,7 @@ def panel_label(ax: plt.Axes, letter: str, title: str) -> None:
 def save_fig(fig: plt.Figure, stem: str) -> None:
     FIG_DIR.mkdir(parents=True, exist_ok=True)
     for ext in ("pdf", "svg"):
-        fig.savefig(FIG_DIR / f"{stem}.{ext}", bbox_inches="tight", pad_inches=0.05)
+        fig.savefig(FIG_DIR / f"{stem}.{ext}", bbox_inches="tight", pad_inches=0.05, facecolor="white")
     plt.close(fig)
     print(f"[saved] {FIG_DIR / (stem + '.pdf')}")
 
