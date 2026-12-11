@@ -113,6 +113,14 @@ class Graph:
         ip, idx, wt = self._graph.csr_arrays()
         return list(ip), list(idx), list(wt)
 
+    def csr_buffers(self) -> tuple[bytes, bytes, bytes]:
+        """Return `(indptr, indices, weights)` as little-endian `bytes`.
+
+        `numpy.frombuffer(payload, dtype="<i8")` views each payload without copying, which avoids
+        one Python object per CSR entry.
+        """
+        return self._graph.csr_buffers()
+
     def node_names(self) -> list[str] | None:
         """Return canonical `0..N-1` vertex ID names loaded from CSV or GraphAr, if present."""
         names = self._graph.node_names()

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import re
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
@@ -13,7 +14,7 @@ if TYPE_CHECKING:
 
 
 def test_version_and_in_memory_analytics(tmp_path: Path) -> None:
-    assert tg.__version__ == "0.2.0"
+    assert re.fullmatch(r"\d+\.\d+\.\d+(?:[.+-].*)?", tg.__version__)
 
     edges = [
         (0, 1, 1.0),
@@ -89,9 +90,46 @@ def test_feature_jaccard_and_dense_cosine_knn() -> None:
 
 def test_explicit_gpu_never_silently_downgrades() -> None:
     g = tg.import_edges([(0, 1, 1.0), (1, 2, 1.0)], directed=True)
-    # `scc` is a CPU-exact iterative algorithm; explicit GPU must fail fast with ValueError
-    with pytest.raises(ValueError, match=r"unsupported|unavailable|GPU"):
+    # `scc` is a CPU-exact iterative algorithm; an explicit GPU request must fail fast. Do not
+    # silently run it on the CPU.
+    with pytest.raises(tg.BackendUnsupportedError, match=r"unsupported|unavailable|GPU"):
         g.scc(engine="gpu")
+    with pytest.raises(tg.TideGraphError):
+        g.scc(engine="gpu")
+
+
+def test_error_types_are_specific() -> None:
+    with pytest.raises(tg.IoError):
+        tg.import_csv("does/not/exist.csv")
+    with pytest.raises(tg.InvalidArgumentError):
+        # Deliberately outside EngineName; the native parser is what validates it.
+        tg.set_engine(cast("tg.EngineName", "not-an-engine"))
+    with pytest.raises(tg.TideGraphError):
+        tg.import_csv("does/not/exist.csv")
+
+
+def test_bulk_bytes_input_and_csr_buffers() -> None:
+    # Same two triangles as the tuple path, passed as little-endian u32 payloads.
+    src = bytes.fromhex("00000000" "01000000" "02000000")
+    dst = bytes.fromhex("01000000" "02000000" "00000000")
+    g = tg.import_edges_bytes(src, dst, directed=False)
+    assert g.num_nodes == 3
+    assert g.num_edges == 6
+    assert g.has_edge(2, 0)
+
+    indptr, indices, weights = g.csr_buffers()
+    assert len(indptr) == (g.num_nodes + 1) * 8
+    assert len(indices) == g.num_edges * 4
+    assert len(weights) == g.num_edges * 4
+
+    vecs = tg.load_vectors(
+        flat_data=bytes.fromhex(
+            "0000803f" "00000000" "00000000" "0000803f"
+        ),
+        dim=2,
+    )
+    knn = vecs.build_cosine_knn(top_k=1, threshold_tau=0.1, engine="cpu")
+    assert knn.num_nodes == 2
 
 
 def test_named_column_csv_and_out_of_core_scan_csv(tmp_path: Path) -> None:
@@ -166,3 +204,31 @@ def test_named_column_csv_and_out_of_core_scan_csv(tmp_path: Path) -> None:
     built = fs_scan.build_jaccard(top_k=2, threshold_tau=0.35, tile_nodes=2, engine="cpu")
     assert built.has_edge(0, 1)
     assert built.has_edge(2, 3)
+
+
+def test_cross_sdk_parity_fixture() -> None:
+    """Canonical two-triangle graph: the Go and C++ suites assert the same numbers.
+
+    nodes 0-1-2 and 3-4-5, bridge 2-3, undirected, unit weights. Kept deliberately small so the
+    expected values are exact instead of tolerance-based.
+    """
+    edges = [
+        (0, 1, 1.0),
+        (1, 2, 1.0),
+        (2, 0, 1.0),
+        (3, 4, 1.0),
+        (4, 5, 1.0),
+        (5, 3, 1.0),
+        (2, 3, 1.0),
+    ]
+    g = tg.import_edges(edges, directed=False, num_nodes=6)
+    assert g.num_nodes == 6
+    assert g.num_edges == 14
+    assert g.triangles(engine="cpu").total_triangles == 2
+    assert len(set(g.wcc(engine="cpu"))) == 1
+    assert len(g.bridges(engine="cpu")) == 1
+    assert len(g.articulation_points(engine="cpu")) == 2
+    assert abs(sum(g.pagerank(engine="cpu")) - 1.0) < 1e-4
+    path = g.astar(0, 5, engine="cpu")
+    assert path is not None
+    assert path[1] == [0, 2, 3, 5]

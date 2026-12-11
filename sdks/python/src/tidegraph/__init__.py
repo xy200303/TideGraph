@@ -10,6 +10,14 @@ from tidegraph._engine import (
     set_engine,
     use_engine,
 )
+from tidegraph._errors import (
+    BackendUnavailableError,
+    BackendUnsupportedError,
+    InvalidArgumentError,
+    IoError,
+    TideGraphError,
+    TideGraphRuntimeError,
+)
 from tidegraph.features import FeatureSet, VectorSet
 from tidegraph.graph import Graph, TriangleStats
 from tidegraph.io import (
@@ -20,6 +28,7 @@ from tidegraph.io import (
     import_csr,
     import_csv,
     import_edges,
+    import_edges_bytes,
     import_graphar,
     import_ipc_mmap,
     load_features_csv,
@@ -32,13 +41,24 @@ from tidegraph.io import (
     scan_ipc,
 )
 
-__version__ = "0.2.0"
+# Comes from the compiled module, so it needs no separate literal. A plain source checkout has no
+# extension; importing the package still works and the first call raises with install instructions.
+try:
+    from tidegraph._native import __version__
+except ImportError:
+    __version__ = "0.0.0+no-native"
 
 __all__ = [
+    "BackendUnavailableError",
+    "BackendUnsupportedError",
     "EngineName",
     "FeatureSet",
     "Graph",
+    "InvalidArgumentError",
+    "IoError",
     "RingCluster",
+    "TideGraphError",
+    "TideGraphRuntimeError",
     "TriangleStats",
     "VectorSet",
     "__version__",
@@ -50,6 +70,7 @@ __all__ = [
     "import_csr",
     "import_csv",
     "import_edges",
+    "import_edges_bytes",
     "import_graphar",
     "import_ipc_mmap",
     "load_features_csv",

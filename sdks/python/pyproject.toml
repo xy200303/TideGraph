@@ -1,14 +1,15 @@
 [build-system]
-requires = ["maturin>=1.7,<2.0"]
+requires = ["maturin>=1.9,<2.0"]
 build-backend = "maturin"
 
 [project]
 name = "tidegraph"
-version = "0.2.0"
+dynamic = ["version"]
 description = "All-scale graph computing and similarity mining engine powered by Rust SIMD, <1 MB out-of-core streaming, multi-vendor GPUs (CUDA PTX & wgpu), and rate-limited Flight rings."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "Apache-2.0 OR MIT" }
+license = "Apache-2.0 OR MIT"
+license-files = ["LICENSE-APACHE", "LICENSE-MIT"]
 authors = [{ name = "TideGraph Contributors" }]
 keywords = [
     "graph",
@@ -28,8 +29,6 @@ classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: Apache Software License",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
     "Operating System :: MacOS",
@@ -51,7 +50,7 @@ dependencies = []
 [project.optional-dependencies]
 arrow = ["pyarrow>=15.0"]
 dev = [
-    "maturin>=1.7,<2.0",
+    "maturin>=1.9,<2.0",
     "pyright>=1.1.390",
     "pytest>=8.0",
     "ruff>=0.8",

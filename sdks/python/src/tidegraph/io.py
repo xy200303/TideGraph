@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from tidegraph._engine import native
 from tidegraph.features import FeatureSet, VectorSet
 from tidegraph.graph import Graph
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 
 def import_csv(
@@ -79,6 +84,21 @@ def import_edges(
     num_nodes: int | None = None,
 ) -> Graph:
     return Graph(native.py_import_edges(edges, directed, num_nodes))
+
+
+def import_edges_bytes(
+    src: bytes,
+    dst: bytes,
+    weights: bytes | None = None,
+    directed: bool = False,
+    num_nodes: int | None = None,
+) -> Graph:
+    """Build a graph from little-endian `u32`/`f32` buffers instead of a Python tuple list.
+
+    `numpy.asarray(src, dtype="<u4").tobytes()` and `array.array("I", src)` both fit, which avoids
+    building one Python tuple per edge.
+    """
+    return Graph(native.py_import_edges_bytes(src, dst, weights, directed, num_nodes))
 
 
 def import_csr(
@@ -200,8 +220,13 @@ def encode_features_slice(
 
 
 def load_vectors(
-    flat_data: list[float],
+    flat_data: Sequence[float] | bytes,
     dim: int,
     node_names: list[str] | None = None,
 ) -> VectorSet:
+    """Load `N x dim` row-major vectors.
+
+    `flat_data` accepts any float sequence, or raw little-endian `f32` bytes for bulk loads:
+    `numpy.asarray(matrix, dtype="<f4").tobytes()` skips the per-element conversion entirely.
+    """
     return VectorSet(native.py_load_vectors(flat_data, dim, node_names))

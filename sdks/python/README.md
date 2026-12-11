@@ -14,11 +14,20 @@
 
 ## Installation
 
-Prebuilt `abi3` binary wheels are published for **Linux** (`x86_64`, `aarch64`), **Windows** (`x64`), and **macOS** (`Apple Silicon arm64`, `Intel x86_64`) across **Python 3.10 – 3.14+**. No local Rust toolchain or GPU driver is required:
+Prebuilt `abi3` binary wheels are built for **Linux** (`x86_64`, `aarch64`), **Windows** (`x64`), and **macOS** (`Apple Silicon arm64`, `Intel x86_64`) across **Python 3.10 – 3.14+** by `.github/workflows/pypi.yml`. No local Rust toolchain or GPU driver is required:
 
 ```bash
 pip install tidegraph
 ```
+
+If the wheel is not available for your platform yet, build it from source:
+
+```bash
+cd sdks/python && maturin develop --release
+```
+
+`tidegraph.__version__` is the compiled module's version, taken from the Cargo manifest at build
+time. Release notes live in [CHANGELOG.md](../../CHANGELOG.md).
 
 ## 30-Second Quickstart
 
@@ -62,6 +71,44 @@ with tg.use_engine("cpu"):
     wcc_labels = g.wcc()
     betw = g.betweenness_centrality(k_samples=64)
 ```
+
+## Errors and Bulk Data
+
+Native failures raise a specific class, so callers can branch without parsing text:
+
+```python
+import tidegraph as tg
+
+try:
+    tg.import_csv("missing.csv")
+except tg.IoError:            # file system, CSV, Parquet, or Arrow IPC failure
+    raise
+except tg.InvalidArgumentError:  # path, index, or option out of range
+    raise
+except tg.BackendUnavailableError:  # explicit GPU asked for, none present or not compiled in
+    raise
+except tg.TideGraphError:     # base class for everything the engine raises
+    raise
+```
+
+`BackendUnsupportedError` covers algorithms that have no GPU implementation (`scc`, `leiden`, ...);
+the engine never falls back to the CPU silently.
+
+Bulk data crosses the boundary as little-endian `bytes`, which avoids one Python object per value:
+
+```python
+g = tg.import_edges_bytes(
+    src=array.array("I", src_ids).tobytes(),
+    dst=array.array("I", dst_ids).tobytes(),
+    weights=array.array("f", edge_weights).tobytes(),
+    directed=False,
+)
+indptr, indices, weights = g.csr_buffers()   # np.frombuffer(..., dtype="<i8") views them
+vecs = tg.load_vectors(np.asarray(matrix, dtype="<f4").tobytes(), dim=768)
+```
+
+Every long-running call releases the GIL, so other Python threads keep running while a
+`pagerank` or a large `import_csv` is in flight.
 
 ## Highlights
 
