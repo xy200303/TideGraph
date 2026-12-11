@@ -1,0 +1,171 @@
+name: Build & Publish Python Wheels (PyPI)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      publish_target:
+        description: "Publish destination after building & testing wheels"
+        required: true
+        default: "none"
+        type: choice
+        options:
+          - "none"
+          - "testpypi"
+          - "pypi"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Build Linux Wheel (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64
+          - os: ubuntu-22.04-arm
+            target: aarch64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build abi3 manylinux_2_28 wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          args: --release -m sdks/python/Cargo.toml --out dist
+          sccache: "true"
+          manylinux: "2_28"
+      - name: Smoke-test Linux wheel
+        run: |
+          python -m pip install pytest
+          python -m pip install tidegraph --no-index -f dist --force-reinstall
+          pytest sdks/python/tests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-linux-${{ matrix.target }}
+          path: dist
+
+  windows:
+    name: Build Windows Wheel (x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - name: Build abi3 win_amd64 wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          target: x64
+          args: --release -m sdks/python/Cargo.toml --out dist
+          sccache: "true"
+      - name: Smoke-test Windows wheel
+        shell: bash
+        run: |
+          python -m pip install pytest
+          python -m pip install tidegraph --no-index -f dist --force-reinstall
+          pytest sdks/python/tests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-windows-x64
+          path: dist
+
+  macos:
+    name: Build macOS Wheel (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            target: aarch64
+            test: true
+          - os: macos-14
+            target: x86_64
+            test: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build abi3 macOS wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          args: --release -m sdks/python/Cargo.toml --out dist
+          sccache: "true"
+      - name: Smoke-test macOS arm64 wheel
+        if: matrix.test
+        run: |
+          python -m pip install pytest
+          python -m pip install tidegraph --no-index -f dist --force-reinstall
+          pytest sdks/python/tests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-macos-${{ matrix.target }}
+          path: dist
+
+  sdist:
+    name: Build Source Distribution (sdist)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build sdist tarball
+        uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: -m sdks/python/Cargo.toml --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-sdist
+          path: dist
+
+  publish-testpypi:
+    name: Publish to TestPyPI (OIDC Trusted Publisher)
+    needs: [linux, windows, macos, sdist]
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_target == 'testpypi'
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/tidegraph
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheels-*
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  publish-pypi:
+    name: Publish to PyPI (OIDC Trusted Publisher)
+    needs: [linux, windows, macos, sdist]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_target == 'pypi')
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/tidegraph
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheels-*
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@release/v1

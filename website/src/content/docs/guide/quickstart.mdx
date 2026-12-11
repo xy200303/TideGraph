@@ -70,12 +70,10 @@ fn main() -> tg::Result<()> {
 ```
   </TabItem>
   <TabItem label="Python">
-Build the local PyO3 wheel once via `maturin`:
+Install the prebuilt binary wheel directly via `pip` (or run `cd sdks/python && maturin develop --release` from a local git clone):
 
 ```bash
-cd sdks/python
-pip install maturin
-maturin develop --release
+pip install tidegraph
 ```
 
 Then run in Python without any `Context` boilerplate:

@@ -69,3 +69,8 @@ incremental = false
 [profile.test]
 debug = false
 incremental = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

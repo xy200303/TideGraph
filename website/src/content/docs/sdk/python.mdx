@@ -5,7 +5,15 @@ description: Build and use the zero-Context PyO3 TideGraph Python SDK (Graph, Fe
 
 The Python SDK (`sdks/python`) is a thin PyO3 + `maturin` binding over `tg-runtime`. All computation, out-of-core paging, and GPU shaders execute natively in Rust.
 
-## Building & Installing
+## Installing
+
+Install the precompiled `abi3` wheel from PyPI (supports Python 3.10+ across Linux `x86_64`/`aarch64`, Windows `x64`, and macOS `arm64`/`x86_64` with CPU SIMD, cross-vendor `wgpu`, and dynamic NVIDIA CUDA PTX enabled out of the box—no Rust toolchain required):
+
+```bash
+pip install tidegraph
+```
+
+To build directly from a local git checkout during development:
 
 ```bash
 cd sdks/python

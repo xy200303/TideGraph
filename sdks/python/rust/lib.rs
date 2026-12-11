@@ -162,6 +162,7 @@ impl PyGraph {
         Ok((csr.indptr.clone(), csr.indices.clone(), csr.weights.clone()))
     }
 
+    #[pyo3(signature = (root_dir, chunk_nodes=250_000))]
     fn export_graphar(&self, root_dir: &str, chunk_nodes: usize) -> PyResult<()> {
         self.inner
             .export_graphar(&PathBuf::from(root_dir), chunk_nodes)
@@ -174,9 +175,10 @@ impl PyGraph {
             .map_err(to_py_err)
     }
 
-    fn export_csv(&self, path: &str, max_edges: usize) -> PyResult<()> {
+    #[pyo3(signature = (csv_path, max_edges=1_000))]
+    fn export_csv(&self, csv_path: &str, max_edges: usize) -> PyResult<()> {
         self.inner
-            .export_csv(&PathBuf::from(path), max_edges)
+            .export_csv(&PathBuf::from(csv_path), max_edges)
             .map_err(to_py_err)
     }
 
@@ -572,6 +574,7 @@ fn py_pop_scoped_engine() {
 }
 
 #[pyfunction]
+#[pyo3(signature = (peers, local_rank, max_net_bw_bps=157_286_400))]
 fn py_connect_ring(
     peers: Vec<String>,
     local_rank: usize,

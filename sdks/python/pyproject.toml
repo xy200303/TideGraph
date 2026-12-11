@@ -4,21 +4,91 @@ build-backend = "maturin"
 
 [project]
 name = "tidegraph"
-version = "0.1.0"
-description = "TideGraph: Tiled Distributed Engine for Complex Graphs and Massive Set-Similarity Mining"
-readme = "../../README.md"
+version = "0.2.0"
+description = "All-scale graph computing and similarity mining engine powered by Rust SIMD, <1 MB out-of-core streaming, multi-vendor GPUs (CUDA PTX & wgpu), and rate-limited Flight rings."
+readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0 OR MIT" }
-dependencies = ["pyarrow>=15.0"]
+authors = [{ name = "TideGraph Contributors" }]
+keywords = [
+    "graph",
+    "graph-analytics",
+    "network-analysis",
+    "similarity-search",
+    "jaccard",
+    "pagerank",
+    "leiden",
+    "rust",
+    "gpu",
+    "cuda",
+    "wgpu",
+    "arrow",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: Apache Software License",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Scientific/Engineering :: Information Analysis",
+    "Typing :: Typed",
+]
+dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "ruff>=0.8", "pyright>=1.1"]
+arrow = ["pyarrow>=15.0"]
+dev = [
+    "maturin>=1.7,<2.0",
+    "pyright>=1.1.390",
+    "pytest>=8.0",
+    "ruff>=0.8",
+]
+
+[project.urls]
+Homepage = "https://tg.xyun.dev"
+Documentation = "https://tg.xyun.dev/sdk/python/"
+Repository = "https://github.com/xy200303/TideGraph"
+Issues = "https://github.com/xy200303/TideGraph/issues"
+Benchmarks = "https://tg.xyun.dev/architecture/benchmarks/"
 
 [tool.maturin]
-python-source = "python"
+python-source = "src"
 module-name = "tidegraph._native"
-features = ["pyo3/extension-module"]
+features = ["extension-module", "gpu"]
+strip = true
+include = [
+    { path = "tests/**/*.py", format = "sdist" },
+    { path = "examples/**/*.py", format = "sdist" },
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra -q"
 
 [tool.ruff]
 line-length = 100
 target-version = "py310"
+src = ["src", "tests", "examples"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "TCH", "RUF"]
+
+[tool.pyright]
+include = ["src", "tests", "examples"]
+extraPaths = ["src"]
+pythonVersion = "3.10"
+typeCheckingMode = "strict"
+reportMissingModuleSource = false

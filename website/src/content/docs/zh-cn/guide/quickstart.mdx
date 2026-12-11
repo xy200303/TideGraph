@@ -70,12 +70,10 @@ fn main() -> tg::Result<()> {
 ```
   </TabItem>
   <TabItem label="Python">
-使用 `maturin` 本地构建一次 PyO3 扩展：
+通过 `pip` 直接安装预编译二进制包（或在 `sdks/python` 目录执行 `maturin develop --release`）：
 
 ```bash
-cd sdks/python
-pip install maturin
-maturin develop --release
+pip install tidegraph
 ```
 
 在 Python 中直接调用（无需 `with tg.Context(...)` 样板代码）：

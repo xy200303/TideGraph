@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="assets/logo.svg" width="76" height="76" alt="TideGraph Logo" />
+  <img src="https://raw.githubusercontent.com/xy200303/TideGraph/main/assets/logo.svg" width="76" height="76" alt="TideGraph Logo" />
   <h1>TideGraph</h1>
   <p><strong>A general-purpose, all-scale graph computing and information mining engine.</strong></p>
   <p>
@@ -39,7 +39,7 @@
 ## Sub-Second Live Benchmark (200M Power-Law Pairs)
 
 <div align="center">
-  <img src="assets/benchmark-banner.svg" width="100%" alt="TideGraph Power-Law Graph Construction & Mining Benchmark" />
+  <img src="https://raw.githubusercontent.com/xy200303/TideGraph/main/assets/benchmark-banner.svg" width="100%" alt="TideGraph Power-Law Graph Construction & Mining Benchmark" />
 </div>
 
 > Reproducible locally via `cargo run --release --bin graph_mining_bench` (measured on Windows x64 `rustc 1.98 --release`: 20,000 nodes, 199,990,000 unordered candidate pairs, 5 super-hub features injected into 80% of nodes, 200 planted communities, `top_k = 32`, `threshold_tau = 0.35` — **176.5× faster and 2,485× lower peak intermediate memory** than `SciPy 1.17` sparse GEMM; see full multi-library tables below).
@@ -76,21 +76,21 @@ TideGraph (**TI**led **D**istributed **E**ngine for Complex **Graph**s) unifies 
 ## 60-Second Quickstart
 
 ```bash
-# Run full parity suite (power-law Jaccard, Cosine KNN, scan_graphar out-of-core, 7 centralities, 3-node Flight ring, C-ABI)
+# Install prebuilt Python wheel (Python 3.10+, zero Rust compiler required; includes CPU SIMD + wgpu + dynamic CUDA PTX)
+pip install tidegraph
+
+# Or run the full Rust workspace parity suite from source
 cargo test --workspace
 
 # Run the 20,000-node power-law co-occurrence, Leiden & DAG Triangle benchmark
 cargo run --release --bin graph_mining_bench
-
-# Optional: enable dual-track GPU kernels (dynamic CUDA PTX via cudarc + Vulkan/DX12/Metal via wgpu)
-cargo test -p tidegraph --features gpu --test powerlaw_parity
 ```
 
 ---
 
 ## Multi-Language SDKs
 
-### Python SDK (`sdks/python`, `PyO3 + maturin`)
+### Python SDK (`pip install tidegraph` · `sdks/python`)
 
 ```python
 import tidegraph as tg
@@ -207,7 +207,7 @@ All measurements were collected sequentially on a single workstation (**AMD Ryze
 - **Reproduction & Vector Plot Generators**: [`benchmarks/competitor_bench.rs`](benchmarks/competitor_bench.rs) · [`benchmarks/competitor_bench.py`](benchmarks/competitor_bench.py) · [`benchmarks/make_figs_report.py`](benchmarks/make_figs_report.py)
 
 <div align="center">
-  <img src="docs/benchmarks/figures/fig1_headline_speedup.svg" width="96%" alt="TideGraph v0.2.0 Speedup over C, Rust, and BLAS Baselines" />
+  <img src="https://raw.githubusercontent.com/xy200303/TideGraph/main/docs/benchmarks/figures/fig1_headline_speedup.svg" width="96%" alt="TideGraph v0.2.0 Speedup over C, Rust, and BLAS Baselines" />
 </div>
 
 ### 1. Graph Ingestion Latency & Topology Memory (`Suite W1`: 100K Nodes / 999,945 Directed Edges)
@@ -227,7 +227,7 @@ All measurements were collected sequentially on a single workstation (**AMD Ryze
 ### 2. Power-Law Co-Occurrence & Dense Cosine KNN Construction (`Suites W2 & W3`: `Top-32`, `τ = 0.35`)
 
 <div align="center">
-  <img src="docs/benchmarks/figures/fig3_powerlaw_jaccard_scaling.svg" width="96%" alt="Power-Law Jaccard Scaling and Intermediate Memory Wall Elimination" />
+  <img src="https://raw.githubusercontent.com/xy200303/TideGraph/main/docs/benchmarks/figures/fig3_powerlaw_jaccard_scaling.svg" width="96%" alt="Power-Law Jaccard Scaling and Intermediate Memory Wall Elimination" />
 </div>
 
 | Dataset & Graph Construction Task | TideGraph v0.2.0 | `SciPy 1.17` / `OpenBLAS` / `sklearn` | Peak Intermediate RAM (TG vs Baseline) | Measured Speedup & Exactness Verification |
@@ -241,7 +241,7 @@ All measurements were collected sequentially on a single workstation (**AMD Ryze
 ### 3. Scale-Free Graph Mining Operators & `<1 MB` Out-of-Core Streaming (`Suites W4 & W5`)
 
 <div align="center">
-  <img src="docs/benchmarks/figures/fig5_analytics_100k_grouped.svg" width="96%" alt="100K-Node / 1M-Edge Multi-Library Graph Analytics Comparison" />
+  <img src="https://raw.githubusercontent.com/xy200303/TideGraph/main/docs/benchmarks/figures/fig5_analytics_100k_grouped.svg" width="96%" alt="100K-Node / 1M-Edge Multi-Library Graph Analytics Comparison" />
 </div>
 
 | Graph Operator (`100K` Nodes / `1M` Directed Edges unless noted) | TideGraph (CPU) | TideGraph (`wgpu` / `<1MB` OOC) | `igraph 1.0` (C) | `rustworkx 0.18` | `petgraph 0.8` / `SciPy 1.17` | `NetworkX 3.6` | Measured Advantage |

@@ -5,8 +5,13 @@
 /nvme_cache/
 __pycache__/
 *.pyc
+.ruff_cache/
+.pytest_cache/
+/sdks/python/target/
 /sdks/python/dist/
 /sdks/python/build/
+/sdks/python/Cargo.lock
+/dist/
 *.egg-info/
 /website/node_modules/
 /website/dist/

@@ -73,21 +73,21 @@
 ## 60 秒快速上手
 
 ```bash
-# 运行完整一致性测试（幂律精确 Jaccard、Cosine KNN、scan_graphar 核外流、7 大中心度、3 节点 Flight 环与 C-ABI）
+# 直接安装预编译二进制 Python 包（Python 3.10+，无需安装 Rust 编译器，内置 CPU SIMD + wgpu + 动态 CUDA PTX）
+pip install tidegraph
+
+# 或从源码运行完整一致性测试（幂律精确 Jaccard、Cosine KNN、scan_graphar 核外流、7 大中心度、3 节点 Flight 环与 C-ABI）
 cargo test --workspace
 
 # 运行 20,000 节点幂律共现构图、Leiden 聚类与度定向 DAG 三角形计数基准
 cargo run --release --bin graph_mining_bench
-
-# 可选：开启双轨 GPU 加速核（cudarc 动态加载 CUDA PTX + wgpu 跨厂商 Vulkan/DX12/Metal）
-cargo test -p tidegraph --features gpu --test powerlaw_parity
 ```
 
 ---
 
 ## 多语言 SDK 示例
 
-### Python SDK（`sdks/python`，`PyO3 + maturin`）
+### Python SDK（`pip install tidegraph` · `sdks/python`）
 
 ```python
 import tidegraph as tg

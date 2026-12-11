@@ -5,7 +5,15 @@ description: 构建与调用零 Context 的 PyO3 TideGraph Python SDK（Graph、
 
 Python SDK（`sdks/python`）是基于 PyO3 与 `maturin` 构建的原生极薄绑定，所有循环、核外双缓冲换页与 GPU 计算核均 100% 在 Rust `tg-runtime` 中执行。
 
-## 本地编译与安装
+## 安装与本地编译
+
+直接通过 `pip` 安装预编译 `abi3` 二进制轮子（支持 Python 3.10+，覆盖 Linux `x86_64`/`aarch64`、Windows `x64` 与 macOS `arm64`/`x86_64`，无需预装 Rust 编译器，开箱内置 CPU 多核 SIMD、跨厂商 `wgpu` 与动态 NVIDIA CUDA PTX）：
+
+```bash
+pip install tidegraph
+```
+
+若需从本地源码构建开发版：
 
 ```bash
 cd sdks/python
