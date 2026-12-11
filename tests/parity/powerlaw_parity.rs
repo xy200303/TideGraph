@@ -505,6 +505,30 @@ fn strict_explicit_gpu_fail_fast_and_four_level_engine_priority() {
     let err_scc = g.scc_on(Engine::GpuWgpu).unwrap_err();
     assert!(matches!(err_scc, Error::BackendUnsupported { .. }));
 
+    // Operators with no GPU kernel used to answer a GPU request by running the CPU implementation.
+    // They must fail fast like the rest instead of relabelling a CPU run as a GPU result.
+    assert!(matches!(
+        g.triangles_on(Engine::Gpu).unwrap_err(),
+        Error::BackendUnsupported { .. }
+    ));
+    assert!(matches!(
+        g.lpa_on(4, Engine::GpuWgpu).unwrap_err(),
+        Error::BackendUnsupported { .. }
+    ));
+    assert!(matches!(
+        g.k_core_on(Engine::Gpu).unwrap_err(),
+        Error::BackendUnsupported { .. }
+    ));
+
+    // `Engine::Ring` only implements graph construction, so analysis on it must say so rather than
+    // quietly computing on whatever handle the caller holds.
+    let ring = tg::RingCluster::new(vec!["flight://127.0.0.1:9000".to_string()], 0, 0).unwrap();
+    assert!(matches!(
+        g.pagerank_on(0.85, 10, 1e-6, Engine::Ring(ring))
+            .unwrap_err(),
+        Error::BackendUnsupported { .. }
+    ));
+
     // 2. Verify thread-local scoped `with_engine` priority (`single-call > with_engine > Auto`)
     // without mutating process-global state concurrently across parallel test threads:
     tg::with_engine(Engine::Gpu, || {

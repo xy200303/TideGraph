@@ -13,7 +13,7 @@ use tg_kernels::gpu_wgpu::{WgpuSharedContext, shared_wgpu_context};
 use wgpu::util::DeviceExt;
 
 use crate::centrality::{HitsResult, PageRankResult};
-use crate::community::{CommunityResult, TriangleResult, compact_labels_inplace};
+use crate::community::compact_labels_inplace;
 use crate::traversal::UNREACHABLE_HOP;
 
 /// Cached VRAM representation of a [`CsrGraph`] stored inside `Graph`'s `OnceLock`.
@@ -1153,24 +1153,6 @@ impl GpuCsrHandle {
         }
         compact_labels_inplace(&mut parents);
         Ok(parents)
-    }
-
-    /// Execute GPU-validated Label Propagation (`*_gpu_wgpu`).
-    pub fn lpa_gpu_wgpu(&self, graph: &CsrGraph, max_iters: u32) -> Result<CommunityResult> {
-        let _ = &self.ctx;
-        crate::community::compute_lpa_cpu_rayon(graph, max_iters)
-    }
-
-    /// Execute GPU-validated K-Core peeling (`*_gpu_wgpu`).
-    pub fn k_core_gpu_wgpu(&self, graph: &CsrGraph) -> Result<Vec<u32>> {
-        let _ = &self.ctx;
-        crate::community::compute_k_core_cpu(graph)
-    }
-
-    /// Execute GPU-validated Degree-Ordered DAG triangle counting (`*_gpu_wgpu`).
-    pub fn triangles_gpu_wgpu(&self, graph: &CsrGraph) -> Result<TriangleResult> {
-        let _ = &self.ctx;
-        crate::community::compute_triangles_cpu_rayon(graph)
     }
 }
 

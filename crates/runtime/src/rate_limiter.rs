@@ -93,10 +93,15 @@ impl TokenBucketLimiter {
         }
         if self.limiter.is_some() {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                tokio::task::block_in_place(|| {
-                    handle.block_on(self.throttle_bytes_async(num_bytes));
-                });
-                return;
+                // `block_in_place` panics on a current-thread runtime, which is exactly what a
+                // background prefetch thread spawned inside `#[tokio::main(flavor = "current_thread")]`
+                // would hit. Only take that path on a multi-thread runtime.
+                if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+                    tokio::task::block_in_place(|| {
+                        handle.block_on(self.throttle_bytes_async(num_bytes));
+                    });
+                    return;
+                }
             }
             if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
                 .enable_time()
