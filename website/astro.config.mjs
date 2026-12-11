@@ -54,9 +54,9 @@ export default defineConfig({
         PageTitle: './src/components/PageTitle.astro',
       },
       expressiveCode: {
-        themes: ['min-dark', 'min-light'],
+        themes: ['github-dark', 'github-light'],
         styleOverrides: {
-          borderRadius: '6px',
+          borderRadius: '8px',
           borderColor: 'var(--sl-color-hairline)',
           codeBackground: 'var(--tg-code-bg)',
         },

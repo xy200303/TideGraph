@@ -1,85 +1,93 @@
 @import 'katex/dist/katex.min.css';
 
-/* TideGraph Monochrome Minimalist Theme Tokens (Dark & Light) */
+/* TideGraph Tidal Precision Theme Tokens (Shared across Docs & Landing) */
 :root,
 ::backdrop {
-  --sl-font: 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
-  --sl-font-mono: 'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --sl-font: 'Geist', 'HarmonyOS Sans SC', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei UI', system-ui, -apple-system, sans-serif;
+  --sl-font-mono: 'Geist Mono', 'JetBrains Mono', 'Cascadia Code', Consolas, 'HarmonyOS Sans SC', 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
 
-  /* Dark theme (Starlight default: :root without [data-theme='light']) */
-  --sl-color-white: #fafafa;
-  --sl-color-gray-1: #e5e5e5;
-  --sl-color-gray-2: #a3a3a3;
-  --sl-color-gray-3: #737373;
-  --sl-color-gray-4: #404040;
-  --sl-color-gray-5: #262626;
-  --sl-color-gray-6: #121212;
-  --sl-color-black: #0a0a0a;
+  /* Dark theme (Deep Abyssal Slate + Tidal Cyan/Blue Accent) */
+  --sl-color-white: #f8fafc;
+  --sl-color-gray-1: #e2e8f0;
+  --sl-color-gray-2: #94a3b8;
+  --sl-color-gray-3: #64748b;
+  --sl-color-gray-4: #334155;
+  --sl-color-gray-5: #1e293b;
+  --sl-color-gray-6: #0f172a;
+  --sl-color-black: #070b14;
 
-  /* Pure monochrome accents — no neon or saturated tint */
-  --sl-color-accent-low: #171717;
-  --sl-color-accent: #e5e5e5;
-  --sl-color-accent-high: #ffffff;
+  --sl-color-accent-low: #0c253d;
+  --sl-color-accent: #38bdf8;
+  --sl-color-accent-high: #bae6fd;
 
-  --sl-color-bg: #0a0a0a;
-  --sl-color-bg-nav: rgba(10, 10, 10, 0.9);
-  --sl-color-bg-sidebar: #0a0a0a;
-  --sl-color-bg-inline-code: #171717;
-  --sl-color-hairline: #262626;
-  --sl-color-hairline-light: #1f1f1f;
-  --sl-color-hairline-shade: #262626;
-  --sl-color-text-accent: #ffffff;
+  --sl-color-bg: #070b14;
+  --sl-color-bg-nav: rgba(7, 11, 20, 0.88);
+  --sl-color-bg-sidebar: #090e1a;
+  --sl-color-bg-inline-code: #111c2e;
+  --sl-color-hairline: #1e293b;
+  --sl-color-hairline-light: #172033;
+  --sl-color-hairline-shade: #1e293b;
+  --sl-color-text-accent: #38bdf8;
 
-  --tg-code-bg: #111111;
-  --tg-surface-elevated: #111111;
-  --tg-surface-hover: #1a1a1a;
-  --tg-border: #262626;
-  --tg-btn-bg: #fafafa;
-  --tg-btn-fg: #0a0a0a;
+  --tg-code-bg: #0b1120;
+  --tg-surface-elevated: #0f172a;
+  --tg-surface-hover: #172236;
+  --tg-border: #1e293b;
+  --tg-selection-bg: rgba(56, 189, 248, 0.28);
+  --tg-selection-fg: #ffffff;
 }
 
 :root[data-theme='light'],
 [data-theme='light'] ::backdrop {
-  --sl-color-white: #0a0a0a;
-  --sl-color-gray-1: #171717;
-  --sl-color-gray-2: #404040;
-  --sl-color-gray-3: #666666;
-  --sl-color-gray-4: #a3a3a3;
-  --sl-color-gray-5: #e5e5e5;
-  --sl-color-gray-6: #f5f5f5;
-  --sl-color-gray-7: #fafafa;
+  --sl-color-white: #0f172a;
+  --sl-color-gray-1: #1e293b;
+  --sl-color-gray-2: #334155;
+  --sl-color-gray-3: #64748b;
+  --sl-color-gray-4: #94a3b8;
+  --sl-color-gray-5: #e2e8f0;
+  --sl-color-gray-6: #f1f5f9;
+  --sl-color-gray-7: #f8fafc;
   --sl-color-black: #ffffff;
 
-  --sl-color-accent-low: #f0f0f0;
-  --sl-color-accent: #171717;
-  --sl-color-accent-high: #0a0a0a;
+  --sl-color-accent-low: #e0f2fe;
+  --sl-color-accent: #0284c7;
+  --sl-color-accent-high: #0369a1;
 
   --sl-color-bg: #ffffff;
   --sl-color-bg-nav: rgba(255, 255, 255, 0.92);
-  --sl-color-bg-sidebar: #ffffff;
-  --sl-color-bg-inline-code: #f3f3f3;
-  --sl-color-hairline: #e5e5e5;
-  --sl-color-hairline-light: #ececec;
-  --sl-color-hairline-shade: #e5e5e5;
-  --sl-color-text-accent: #0a0a0a;
+  --sl-color-bg-sidebar: #f8fafc;
+  --sl-color-bg-inline-code: #f1f5f9;
+  --sl-color-hairline: #e2e8f0;
+  --sl-color-hairline-light: #eef2f6;
+  --sl-color-hairline-shade: #e2e8f0;
+  --sl-color-text-accent: #0284c7;
 
-  --tg-code-bg: #f7f7f7;
-  --tg-surface-elevated: #fafafa;
-  --tg-surface-hover: #efefef;
-  --tg-border: #e5e5e5;
-  --tg-btn-bg: #0a0a0a;
-  --tg-btn-fg: #ffffff;
+  --tg-code-bg: #f8fafc;
+  --tg-surface-elevated: #f8fafc;
+  --tg-surface-hover: #eff6ff;
+  --tg-border: #e2e8f0;
+  --tg-selection-bg: rgba(2, 132, 199, 0.18);
+  --tg-selection-fg: #0f172a;
 }
 
-/* Crisp header & layout discipline */
+::selection {
+  background: var(--tg-selection-bg);
+  color: var(--tg-selection-fg);
+}
+
+html {
+  scrollbar-width: thin;
+  scrollbar-color: var(--sl-color-gray-4) transparent;
+}
+
 header.header {
-  backdrop-filter: blur(10px);
+  backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--sl-color-hairline);
 }
 
 .site-title {
-  font-weight: 650;
-  letter-spacing: -0.02em;
+  font-weight: 700;
+  letter-spacing: -0.025em;
   color: var(--sl-color-white);
 }
 
@@ -89,17 +97,15 @@ header.header {
   border-radius: 6px;
 }
 
-/* Sidebar current item: high-contrast monochrome pill instead of blue highlight */
 ul.top-level a[aria-current='page'],
 .sidebar-content a[aria-current='page'] {
   background-color: var(--sl-color-accent-low);
-  color: var(--sl-color-white);
-  border: 1px solid var(--sl-color-hairline);
+  color: var(--sl-color-text-accent);
+  border: 1px solid color-mix(in srgb, var(--sl-color-accent) 30%, transparent);
   border-radius: 6px;
   font-weight: 600;
 }
 
-/* Prose readability & optical typography */
 .sl-markdown-content {
   font-size: 0.965rem;
   line-height: 1.72;
@@ -108,23 +114,29 @@ ul.top-level a[aria-current='page'],
 .sl-markdown-content h1,
 .sl-markdown-content h2,
 .sl-markdown-content h3 {
-  letter-spacing: -0.022em;
+  letter-spacing: -0.025em;
   font-weight: 650;
+  text-wrap: balance;
 }
 
 .sl-markdown-content h2 {
-  padding-bottom: 0.4rem;
+  margin-top: 2.4rem;
+  margin-bottom: 0.85rem;
+  padding-bottom: 0.45rem;
   border-bottom: 1px solid var(--sl-color-hairline-light);
 }
 
 .sl-markdown-content code:not(pre code) {
   border: 1px solid var(--sl-color-hairline);
+  background: var(--sl-color-bg-inline-code);
+  color: var(--sl-color-text-accent);
   border-radius: 4px;
   padding: 0.12em 0.38em;
   font-size: 0.86em;
 }
 
 .sl-markdown-content a {
+  color: var(--sl-color-text-accent);
   text-underline-offset: 3px;
   text-decoration-thickness: 1px;
 }
@@ -146,19 +158,16 @@ ul.top-level a[aria-current='page'],
   font-weight: 600;
 }
 
-/* Monochrome callouts / asides */
 .starlight-aside {
-  border: 1px solid var(--sl-color-hairline);
-  border-left: 3px solid var(--sl-color-white);
+  border: 1px solid color-mix(in srgb, var(--sl-color-accent) 32%, var(--sl-color-hairline));
   background-color: var(--tg-surface-elevated);
-  border-radius: 6px;
+  border-radius: 8px;
 }
 
 .starlight-aside__title {
-  color: var(--sl-color-white);
+  color: var(--sl-color-text-accent);
 }
 
-/* Benchmark vector charts: crisp white card frame across dark & light themes */
 .sl-markdown-content img[src*='/benchmarks/figures/'] {
   display: block;
   width: 100%;
@@ -166,13 +175,12 @@ ul.top-level a[aria-current='page'],
   height: auto;
   background: #ffffff;
   border: 1px solid var(--sl-color-hairline);
-  border-radius: 6px;
-  padding: 0.55rem;
-  margin: 1.15rem 0;
+  border-radius: 8px;
+  padding: 0.65rem;
+  margin: 1.25rem 0;
 }
 
-/* Keyboard focus accessibility */
 :focus-visible {
-  outline: 2px solid var(--sl-color-white);
+  outline: 2px solid var(--sl-color-accent);
   outline-offset: 2px;
 }
