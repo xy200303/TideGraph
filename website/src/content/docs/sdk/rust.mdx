@@ -1,57 +1,51 @@
 ---
 title: Rust Workspace Crates
-description: Complete API reference for TideGraph's Rust workspace crates (tidegraph-core, tidegraph-kernels, tidegraph-analytics, tidegraph-runtime).
+description: Complete API reference for TideGraph's prefix-free Rust facade (tidegraph) and internal crates (tg-core, tg-kernels, tg-analytics, tg-runtime, tg-server, tg-ffi).
 ---
 
-TideGraph is structured as a modular Rust Cargo Workspace enforcing `#[deny(clippy::unwrap_used, clippy::expect_used)]` across all non-test library code. Every fallible operation returns `tidegraph_core::Result<T>` (`Result<T, TideGraphError>`).
+TideGraph is organized as a strict one-way Cargo Workspace enforcing `#[deny(clippy::unwrap_used, clippy::expect_used)]` across all non-test library code. Every fallible function returns `tidegraph::Result<T>` (`std::result::Result<T, tidegraph::Error>`).
 
-## Workspace Crate Roles
+## Workspace Crate Layout (`crates/`)
 
-| Crate | Responsibility |
-| --- | --- |
-| `tidegraph-core` | `CsrSimGraph`, `BipartiteEntitySets`, `EntityTileShard`, IDF rarity encoder, CSV/Parquet/GraphAr loaders, 64-byte aligned Arrow IPC `mmap` I/O. |
-| `tidegraph-kernels` | Pure memory/VRAM kernels (zero filesystem/network access): `TopKHeapWorkspace`, `exact_join_cpu_simd`, `exact_join_cpu_roaring`, `approx_doph_cpu_simd`, `approx_doph_gpu_wgpu`. |
-| `tidegraph-analytics` | `compute_implicit_ppr`, `compute_leiden`, `compute_pagerank`, `compute_wcc_cpu_rayon`, and `libloading` dynamic C plugin probes. |
-| `tidegraph-runtime` | Unified `Context`, `ContextConfig`, `ClusterMode`, 2-slot Ping-Pong `mmap` scheduler, Arrow Flight ring client/server, `TokenBucketLimiter`, atomic `CheckpointManifest`. |
+| Directory | Cargo Package | Responsibility |
+| --- | --- | --- |
+| `crates/tidegraph` | `tidegraph` | Top-level Rust facade (`use tidegraph as tg;`) re-exporting all public types and functions without redundant `TideGraph` prefixes. |
+| `crates/core` | `tg-core` | `CsrGraph` (+ zero-copy `petgraph::visit` traits), `DiskGraphCatalog`, `BipartiteFeatureSet`, `DenseVectorSet`, IDF encoder, zero-row-alloc CSV / GraphAr / Arrow IPC `mmap` I/O. |
+| `crates/kernels` | `tg-kernels` | Pure memory/VRAM compute kernels: `TopKHeapWorkspace`, PPJoin exact Jaccard (`*_cpu_simd`, `*_cpu_roaring`), 64B DOPH MinHash, `pulp` Tiled Cosine KNN, `cudarc` CUDA PTX & `wgpu` WGSL shaders. |
+| `crates/analytics` | `tg-analytics` | 8 centrality operators, Beamer BFS, $\Delta$-Stepping SSSP, `rustworkx-core` Brandes/A*, Afforest WCC, FW-BW Tarjan SCC, Kahn Toposort, Kruskal MST, Hopcroft-Tarjan Bridges/Cut-Vertices, Leiden, Louvain, LPA, K-Core, DAG Triangles, persistent VRAM `GpuCsrHandle`, `libloading` C plugins. |
+| `crates/runtime` | `tg-runtime` | Dual-state `Graph` (`InMemory` + `< 1 MB` `DiskScanned`), 4-level `Engine` router, 2-slot Ping-Pong streaming, Arrow Flight `RingCluster`, `governor` token-bucket QoS, atomic `CheckpointManifest`. |
+| `crates/server` | `tg-server` | Standalone `tidegraphd` Arrow Flight ring worker binary. |
+| `crates/ffi` | `tg-ffi` | Panic-guarded C99 ABI (`libtidegraph_ffi`, header `include/tidegraph.h`) + Arrow C Data Interface zero-copy exports. |
 
-## `tidegraph_runtime::Context` API
+## Top-Level Functions (`use tidegraph as tg;`)
 
-### Initialization (`ContextConfig`)
+### 1. Engine Control & Distributed Ring
 
-```rust
-use std::path::PathBuf;
-use tidegraph_analytics::AnalyticsBackend;
-use tidegraph_kernels::ComputeDevice;
-use tidegraph_runtime::{ClusterMode, Context, ContextConfig};
+- `tg::set_engine(engine: Engine) -> Result<()>` / `tg::reset_engine()`
+- `tg::with_engine<T, F: FnOnce() -> Result<T>>(engine: Engine, f: F) -> Result<T>`
+- `tg::connect_ring(peers: Vec<String>, local_rank: usize, max_net_bw_bps: u64) -> Result<RingCluster>`
 
-let ctx = Context::new(ContextConfig {
-    cluster: ClusterMode::Local,
-    device: ComputeDevice::Auto,
-    analytics_backend: AnalyticsBackend::Auto,
-    max_net_bw_bps: 150 * 1024 * 1024, // bytes/sec
-    tile_nodes: 250_000,
-    work_dir: Some(PathBuf::from("./nvme_cache")),
-})?;
-```
+### 2. Import, `< 1 MB` Scan, and Export (`import_*` / `scan_*` / `export_*`)
 
-### Graph & Feature Set Loaders
+- `tg::import_csv(path: &Path, has_header: bool, delimiter: u8, directed: bool) -> Result<Graph>`
+- `tg::import_graphar(root_dir: &Path) -> Result<Graph>`
+- `tg::import_ipc_mmap(ipc_path: &Path) -> Result<Graph>`
+- `tg::import_edges(num_nodes_hint: Option<usize>, edges: &[(u32, u32, f32)], directed: bool) -> Result<Graph>`
+- `tg::import_csr(num_nodes: usize, indptr: Vec<i64>, indices: Vec<u32>, weights: Vec<f32>) -> Result<Graph>`
+- `tg::scan_graphar(root_dir: &Path) -> Result<Graph>` / `tg::scan_ipc(ipc_path: &Path, chunk_nodes: usize) -> Result<Graph>`
+- `g.export_graphar(root_dir: &Path, chunk_nodes: usize) -> Result<()>` / `g.export_ipc(ipc_path: &Path) -> Result<()>` / `g.export_csv(csv_path: &Path, max_edges: usize) -> Result<()>`
 
-- `ctx.load_edges_csv(csv_path: &Path, has_header: bool, delimiter: u8, directed: bool) -> Result<CsrSimGraph>`
-- `ctx.build_graph_from_edges(num_nodes_hint: Option<usize>, edges: &[(u32, u32, f32)], directed: bool) -> Result<CsrSimGraph>`
-- `ctx.load_graphar(root_dir: &Path) -> Result<CsrSimGraph>`
-- `ctx.load_entity_sets_csv(csv_path: &Path, has_header: bool, delimiter: u8, item_sep: char, weighted_idf: bool) -> Result<BipartiteEntitySets>`
-- `ctx.load_entity_sets(parquet_path: &Path, node_col: &str, entities_col: &str, weighted_idf: bool) -> Result<BipartiteEntitySets>`
-- `ctx.encode_string_sets(node_names: &[String], entity_sets: &[Vec<String>], weighted_idf: bool) -> Result<BipartiteEntitySets>`
-- `ctx.encode_csr_sets(num_nodes: usize, raw_indptr: &[i64], raw_indices: &[u32], weighted_idf: bool) -> Result<BipartiteEntitySets>`
+### 3. Feature & Vector Graph Construction (`load_*` &rarr; `build_*`)
 
-### Graph Construction & Mining
+- `tg::load_features_csv(...) -> Result<FeatureSet>` / `tg::load_features_parquet(...) -> Result<FeatureSet>`
+- `tg::encode_features_slice(...) -> Result<FeatureSet>` / `tg::encode_features_csr(...) -> Result<FeatureSet>`
+- `features.build_jaccard(&opts)` / `features.build_jaccard_on(&opts, engine) -> Result<Graph>`
+- `features.build_minhash(&opts)` / `features.build_minhash_on(&opts, engine) -> Result<Graph>`
+- `tg::load_vectors(flat_data: &[f32], dim: usize, node_names: Option<Vec<String>>) -> Result<VectorSet>`
+- `vectors.build_cosine_knn(&opts)` / `vectors.build_cosine_knn_on(&opts, engine) -> Result<Graph>`
 
-- `ctx.build_jaccard_graph(bipartite: &BipartiteEntitySets, opts: &JaccardBuildOptions) -> Result<CsrSimGraph>`
-- `ctx.compute_implicit_ppr(bipartite: &BipartiteEntitySets, seed_nodes: &[u32], alpha: f32, max_iters: u32, tol_l1: f32) -> Result<ImplicitPprResult>`
-- `ctx.compute_leiden(graph: &CsrSimGraph, resolution: f32) -> Result<CommunityResult>`
-- `ctx.compute_pagerank(graph: &CsrSimGraph, alpha: f32, max_iters: u32, tol_l1: f32) -> Result<PageRankResult>`
-- `ctx.compute_wcc(graph: &CsrSimGraph) -> Vec<u32>`
+### 4. `Graph` Topology & 24 Graph Operators
 
-## Zero-Copy Arrow CSR Views (`tidegraph-core`)
-
-`CsrSimGraph` stores contiguous `indptr: Vec<i64>` (length `num_nodes + 1`), `indices: Vec<u32>`, and `weights: Vec<f32>`. Calling `graph.as_arrow_csr()` wraps those slices into `arrow_array::Int64Array`, `UInt32Array`, and `Float32Array` for $O(1)$ zero-copy Arrow interop.
+- **Topology & Subgraphs**: `num_nodes`, `num_edges`, `is_directed`, `is_disk_scanned`, `density`, `average_degree`, `max_degree`, `degree`, `in_degree`, `out_degree`, `weighted_degree`, `degrees`, `degree_histogram`, `neighbors`, `has_edge`, `edge_weight`, `subgraph`, `induced_subgraph`, `filter_edges`, `to_undirected`, `transpose`, `as_csr`, `clear_gpu_cache`.
+- **Centrality & Walks**: `degree_centrality`, `eigenvector_centrality`, `katz_centrality`, `pagerank`, `ppr`, `hits`, `betweenness_centrality`, `closeness_centrality`, `harmonic_centrality` (each paired with `*_on(..., engine: Engine)`), plus `features.implicit_ppr`.
+- **Paths, Connectivity & Community**: `bfs`, `sssp`, `astar`, `wcc`, `scc`, `toposort`, `mst`, `articulation_points`, `bridges`, `leiden`, `leiden_with_objective`, `louvain`, `lpa`, `k_core`, `triangles`, `clustering_coefficient`.

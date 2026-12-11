@@ -1,97 +1,261 @@
-//! C-ABI (`tidegraph.h`) boundary smoke tests: lifecycle safety, null-pointer rejection,
-//! zero-copy raw CSR views, and Arrow C Data Interface zero-copy handoff.
+//! Zero-`ctx` C-ABI (`include/tidegraph.h`) boundary smoke tests:
+//! lifecycle safety, null-pointer rejection, explicit-GPU fail-fast status codes,
+//! existing-graph import & `< 1 MB` `scan_graphar`, computational builds (`tg_build_jaccard`, `tg_build_cosine_knn`),
+//! routine topology queries, centralities, and Arrow C Data Interface zero-copy handoff.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::ptr;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use arrow::array::{Float32Array, Int64Array, UInt32Array};
 use arrow::ffi::{from_ffi, FFI_ArrowArray, FFI_ArrowSchema};
-use tidegraph::{
-    tg_bipartite_dimensions, tg_bipartite_free, tg_build_jaccard_graph, tg_compute_implicit_ppr,
-    tg_compute_leiden, tg_compute_pagerank, tg_context_free, tg_context_new,
-    tg_encode_bipartite_csr, tg_f32_buffer_free, tg_last_error_message, tg_sim_graph_as_raw_csr,
-    tg_sim_graph_export_arrow_csr, tg_sim_graph_free, tg_u32_buffer_free, TgBipartite, TgContext,
-    TgDevice, TgF32Buffer, TgSimGraph, TgSimilarityMode, TgStatus, TgU32Buffer,
+use tidegraph_ffi::{
+    tg_build_cosine_knn, tg_build_jaccard, tg_encode_features_csr, tg_export_graphar,
+    tg_f32_buffer_free, tg_features_dimensions, tg_features_free, tg_features_implicit_ppr,
+    tg_graph_as_raw_csr, tg_graph_betweenness_centrality, tg_graph_bfs, tg_graph_degree,
+    tg_graph_export_arrow_csr, tg_graph_free, tg_graph_has_edge, tg_graph_k_core, tg_graph_leiden,
+    tg_graph_pagerank, tg_graph_stats, tg_graph_subgraph, tg_graph_triangles, tg_graph_wcc,
+    tg_import_edges, tg_last_error_message, tg_load_vectors, tg_reset_engine, tg_scan_graphar,
+    tg_u32_buffer_free, tg_u64_buffer_free, tg_vectors_free, TgEngine, TgF32Buffer, TgFeatureSet,
+    TgGraph, TgStatus, TgU32Buffer, TgU64Buffer, TgVectorSet,
 };
 
 #[test]
-fn ffi_lifecycle_arrow_cdata_zero_copy_and_null_guards() {
+fn ffi_zero_ctx_lifecycle_arrow_cdata_and_explicit_gpu_guards() {
     unsafe {
         // 1. Null-pointer guard returns InvalidArgument cleanly without panicking across FFI.
-        let bad_st = tg_context_new(TgDevice::Auto, 1000, 0, ptr::null(), ptr::null_mut());
+        let bad_st = tg_import_edges(
+            4,
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            2,
+            false,
+            ptr::null_mut(),
+        );
         assert_eq!(bad_st, TgStatus::InvalidArgument);
         let err_msg = CStr::from_ptr(tg_last_error_message()).to_string_lossy();
-        assert!(err_msg.contains("out_ctx"));
+        assert!(err_msg.contains("null"));
 
-        // 2. Construct valid context.
-        let mut ctx: *mut TgContext = ptr::null_mut();
+        // 2. Direct import of an existing graph (`tg_import_edges`) + routine stats & queries.
+        let src_ids: [u32; 4] = [0, 1, 2, 2];
+        let dst_ids: [u32; 4] = [1, 2, 0, 3];
+        let mut imported_g: *mut TgGraph = ptr::null_mut();
         assert_eq!(
-            tg_context_new(
-                TgDevice::CpuSimd,
-                64,
-                100 * 1024 * 1024,
+            tg_import_edges(
+                4,
+                src_ids.as_ptr(),
+                dst_ids.as_ptr(),
                 ptr::null(),
-                &mut ctx
+                4,
+                false,
+                &mut imported_g
             ),
             TgStatus::Ok
         );
-        assert!(!ctx.is_null());
 
-        // 3. Encode 4 patent nodes with shared rare targets + shared hub target (ID 99).
-        let indptr: [i64; 5] = [0, 3, 6, 9, 12];
-        let indices: [u32; 12] = [
-            10, 20, 99, // node 0 (cluster A)
-            10, 20, 99, // node 1 (cluster A)
-            30, 40, 99, // node 2 (cluster B)
-            30, 40, 99, // node 3 (cluster B)
-        ];
-        let mut bi: *mut TgBipartite = ptr::null_mut();
+        let (mut n_nodes, mut n_edges, mut is_dir, mut dens) = (0_usize, 0_usize, true, 0.0_f64);
         assert_eq!(
-            tg_encode_bipartite_csr(
-                ctx,
+            tg_graph_stats(
+                imported_g,
+                &mut n_nodes,
+                &mut n_edges,
+                &mut is_dir,
+                &mut dens
+            ),
+            TgStatus::Ok
+        );
+        assert_eq!(n_nodes, 4);
+        assert_eq!(n_edges, 8);
+        assert!(!is_dir);
+
+        let mut deg2 = 0_u32;
+        assert_eq!(tg_graph_degree(imported_g, 2, &mut deg2), TgStatus::Ok);
+        assert_eq!(deg2, 3);
+
+        let (mut has_01, mut w_01) = (false, 0.0_f32);
+        assert_eq!(
+            tg_graph_has_edge(imported_g, 0, 1, &mut has_01, &mut w_01),
+            TgStatus::Ok
+        );
+        assert!(has_01);
+        assert!((w_01 - 1.0).abs() < 1e-5);
+
+        // 3. Explicit GPU on CPU-only `tg_graph_leiden` MUST return `TG_STATUS_BACKEND_UNSUPPORTED`!
+        let mut dummy_lbl = TgU32Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        let mut dummy_comm = 0_usize;
+        let mut dummy_q = 0.0_f64;
+        assert_eq!(
+            tg_graph_leiden(
+                imported_g,
+                1.0,
+                TgEngine::Gpu,
+                &mut dummy_lbl,
+                &mut dummy_comm,
+                &mut dummy_q
+            ),
+            TgStatus::BackendUnsupported
+        );
+
+        // 4. Triangles, K-Core, BFS, Betweenness, WCC, and Subgraph over FFI:
+        let mut total_tris = 0_u64;
+        let mut per_tris = TgU64Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        let mut local_cc = TgF32Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        assert_eq!(
+            tg_graph_triangles(
+                imported_g,
+                TgEngine::Cpu,
+                &mut total_tris,
+                &mut per_tris,
+                &mut local_cc
+            ),
+            TgStatus::Ok
+        );
+        assert_eq!(total_tris, 1);
+        tg_u64_buffer_free(per_tris);
+        tg_f32_buffer_free(local_cc);
+
+        let mut kcore_buf = TgU32Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        assert_eq!(
+            tg_graph_k_core(imported_g, TgEngine::Cpu, &mut kcore_buf),
+            TgStatus::Ok
+        );
+        assert_eq!(kcore_buf.len, 4);
+        tg_u32_buffer_free(kcore_buf);
+
+        let mut bfs_buf = TgU32Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        assert_eq!(
+            tg_graph_bfs(imported_g, 0, TgEngine::Cpu, &mut bfs_buf),
+            TgStatus::Ok
+        );
+        assert_eq!(bfs_buf.len, 4);
+        tg_u32_buffer_free(bfs_buf);
+
+        let mut betw_buf = TgF32Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        assert_eq!(
+            tg_graph_betweenness_centrality(imported_g, 0, true, TgEngine::Cpu, &mut betw_buf),
+            TgStatus::Ok
+        );
+        assert_eq!(betw_buf.len, 4);
+        tg_f32_buffer_free(betw_buf);
+
+        let mut wcc_buf = TgU32Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        assert_eq!(
+            tg_graph_wcc(imported_g, TgEngine::Cpu, &mut wcc_buf),
+            TgStatus::Ok
+        );
+        assert_eq!(wcc_buf.len, 4);
+        tg_u32_buffer_free(wcc_buf);
+
+        // Export to GraphAr and scan lazily via `tg_scan_graphar`:
+        let tag = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let gar_dir = std::env::temp_dir().join(format!("tg_ffi_gar_{}", tag));
+        let gar_cstr = CString::new(gar_dir.to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(
+            tg_export_graphar(imported_g, gar_cstr.as_ptr(), 2),
+            TgStatus::Ok
+        );
+        let mut scanned_g: *mut TgGraph = ptr::null_mut();
+        assert_eq!(
+            tg_scan_graphar(gar_cstr.as_ptr(), &mut scanned_g),
+            TgStatus::Ok
+        );
+        let seeds: [u32; 1] = [3];
+        let mut sub_g: *mut TgGraph = ptr::null_mut();
+        assert_eq!(
+            tg_graph_subgraph(scanned_g, seeds.as_ptr(), 1, 1, &mut sub_g),
+            TgStatus::Ok
+        );
+        tg_graph_free(sub_g);
+        tg_graph_free(scanned_g);
+        let _ = std::fs::remove_dir_all(&gar_dir);
+        tg_graph_free(imported_g);
+
+        // 5. Dense Cosine KNN (`tg_load_vectors` -> `tg_build_cosine_knn`):
+        let vec_data: [f32; 12] = [1.0, 0.0, 0.0, 0.9, 0.1, 0.0, 0.0, 1.0, 0.0, 0.0, 0.9, 0.1];
+        let mut vec_set: *mut TgVectorSet = ptr::null_mut();
+        assert_eq!(
+            tg_load_vectors(vec_data.as_ptr(), vec_data.len(), 3, &mut vec_set),
+            TgStatus::Ok
+        );
+        let mut knn_g: *mut TgGraph = ptr::null_mut();
+        assert_eq!(
+            tg_build_cosine_knn(vec_set, 1, 0.5, ptr::null(), TgEngine::Cpu, &mut knn_g),
+            TgStatus::Ok
+        );
+        tg_graph_free(knn_g);
+        tg_vectors_free(vec_set);
+
+        // 6. Sparse Features (`tg_encode_features_csr` -> `tg_build_jaccard` -> Arrow C Data Interface):
+        let indptr: [i64; 5] = [0, 3, 6, 9, 12];
+        let indices: [u32; 12] = [10, 20, 99, 10, 20, 99, 30, 40, 99, 30, 40, 99];
+        let mut feats: *mut TgFeatureSet = ptr::null_mut();
+        assert_eq!(
+            tg_encode_features_csr(
                 4,
                 indptr.as_ptr(),
                 indptr.len(),
                 indices.as_ptr(),
                 indices.len(),
                 true,
-                &mut bi,
+                &mut feats,
             ),
             TgStatus::Ok
         );
 
-        let (mut n_nodes, mut n_ents) = (0_usize, 0_usize);
+        let (mut fn_nodes, mut fn_feats) = (0_usize, 0_usize);
         assert_eq!(
-            tg_bipartite_dimensions(bi, &mut n_nodes, &mut n_ents),
+            tg_features_dimensions(feats, &mut fn_nodes, &mut fn_feats),
             TgStatus::Ok
         );
-        assert_eq!(n_nodes, 4);
-        assert_eq!(n_ents, 5);
+        assert_eq!(fn_nodes, 4);
+        assert_eq!(fn_feats, 5);
 
-        // 4. Build Exact Jaccard Top-K similarity graph.
-        let mut graph: *mut TgSimGraph = ptr::null_mut();
+        let mut graph: *mut TgGraph = ptr::null_mut();
         assert_eq!(
-            tg_build_jaccard_graph(
-                ctx,
-                bi,
-                2,
-                0.5,
-                TgSimilarityMode::Exact,
-                ptr::null(),
-                &mut graph,
-            ),
+            tg_build_jaccard(feats, 2, 0.5, ptr::null(), TgEngine::Cpu, &mut graph),
             TgStatus::Ok
         );
 
-        // 5. Borrow zero-copy raw CSR pointers.
         let (mut gn, mut ge) = (0_usize, 0_usize);
         let mut ip_ptr: *const i64 = ptr::null();
         let mut id_ptr: *const u32 = ptr::null();
         let mut wt_ptr: *const f32 = ptr::null();
         assert_eq!(
-            tg_sim_graph_as_raw_csr(
+            tg_graph_as_raw_csr(
                 graph,
                 &mut gn,
                 &mut ge,
@@ -102,9 +266,8 @@ fn ffi_lifecycle_arrow_cdata_zero_copy_and_null_guards() {
             TgStatus::Ok
         );
         assert_eq!(gn, 4);
-        assert_eq!(ge, 4); // 0<->1 and 2<->3 pass tau=0.5; cross-cluster sharing only hub 99 is pruned!
+        assert_eq!(ge, 4);
 
-        // 6. Export CSR via Arrow C Data Interface (`FFI_ArrowArray` + `FFI_ArrowSchema`) and re-import!
         let mut ip_arr = FFI_ArrowArray::empty();
         let mut ip_sch = FFI_ArrowSchema::empty();
         let mut id_arr = FFI_ArrowArray::empty();
@@ -113,7 +276,7 @@ fn ffi_lifecycle_arrow_cdata_zero_copy_and_null_guards() {
         let mut wt_sch = FFI_ArrowSchema::empty();
 
         assert_eq!(
-            tg_sim_graph_export_arrow_csr(
+            tg_graph_export_arrow_csr(
                 graph,
                 &mut ip_arr,
                 &mut ip_sch,
@@ -132,49 +295,34 @@ fn ffi_lifecycle_arrow_cdata_zero_copy_and_null_guards() {
         assert_eq!(imported_id.values(), &[1, 0, 3, 2]);
         assert!((imported_wt.value(0) - 1.0).abs() < 1e-5);
 
-        // 7. Run implicit PPR, Leiden, and PageRank over FFI and free owned buffers.
-        let seeds: [u32; 1] = [0];
+        let seeds_ppr: [u32; 1] = [0];
         let mut node_scores = TgF32Buffer {
             data: ptr::null_mut(),
             len: 0,
             cap: 0,
         };
-        let mut ent_scores = TgF32Buffer {
+        let mut feat_scores = TgF32Buffer {
             data: ptr::null_mut(),
             len: 0,
             cap: 0,
         };
         assert_eq!(
-            tg_compute_implicit_ppr(
-                ctx,
-                bi,
-                seeds.as_ptr(),
+            tg_features_implicit_ppr(
+                feats,
+                seeds_ppr.as_ptr(),
                 1,
                 0.85,
                 30,
                 1e-6,
+                TgEngine::Cpu,
                 &mut node_scores,
-                &mut ent_scores
+                &mut feat_scores
             ),
             TgStatus::Ok
         );
         assert_eq!(node_scores.len, 4);
         tg_f32_buffer_free(node_scores);
-        tg_f32_buffer_free(ent_scores);
-
-        let mut labels = TgU32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
-        let mut num_comm = 0_usize;
-        let mut modularity = 0.0_f64;
-        assert_eq!(
-            tg_compute_leiden(ctx, graph, 1.0, &mut labels, &mut num_comm, &mut modularity),
-            TgStatus::Ok
-        );
-        assert_eq!(num_comm, 2);
-        tg_u32_buffer_free(labels);
+        tg_f32_buffer_free(feat_scores);
 
         let mut pr_buf = TgF32Buffer {
             data: ptr::null_mut(),
@@ -182,14 +330,14 @@ fn ffi_lifecycle_arrow_cdata_zero_copy_and_null_guards() {
             cap: 0,
         };
         assert_eq!(
-            tg_compute_pagerank(ctx, graph, 0.85, 30, 1e-6, &mut pr_buf),
+            tg_graph_pagerank(graph, 0.85, 30, 1e-6, TgEngine::Cpu, &mut pr_buf),
             TgStatus::Ok
         );
         assert_eq!(pr_buf.len, 4);
         tg_f32_buffer_free(pr_buf);
 
-        tg_sim_graph_free(graph);
-        tg_bipartite_free(bi);
-        tg_context_free(ctx);
+        tg_graph_free(graph);
+        tg_features_free(feats);
+        tg_reset_engine();
     }
 }

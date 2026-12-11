@@ -1,42 +1,59 @@
 ---
 title: Benchmarks
-description: Reproducible sub-second power-law co-occurrence construction, Implicit PPR, and Leiden clustering benchmarks.
+description: Reproducible sub-second power-law co-occurrence construction, Implicit PPR, Leiden clustering, and DAG triangle counting benchmarks.
 ---
 
-TideGraph includes a self-contained, deterministic benchmark binary at `benchmarks/graph_mining_bench.rs` designed to stress-test extreme power-law hub skew without requiring external multi-gigabyte downloads.
+TideGraph ships a self-contained, deterministic benchmark binary at `benchmarks/graph_mining_bench.rs` designed to stress-test extreme power-law hub skew without requiring multi-gigabyte external downloads.
 
 ## Workload & Measurement Conditions
 
 - **Command**: `cargo run --release --bin graph_mining_bench`
-- **Platform & Toolchain**: Windows x64, `rustc 1.98.1 --release` (pure CPU default build, zero GPU drivers enabled).
+- **Platform & Toolchain**: Windows x64, `rustc --release` (pure CPU default build, zero GPU drivers enabled).
 - **Synthetic Power-Law Dataset**:
   - **20,000 vertices**, inducing $\binom{20,000}{2} = 199,990,000$ (~200M) unordered candidate pairs.
   - **200 planted ground-truth communities** (100 nodes per community) sharing specific mid/low-frequency features.
-  - **5 ubiquitous super-hub features injected into 80% of all vertices** (each super-hub alone creates ~128M naive inverted-index co-occurrence pairs).
-  - Construction parameters: `top_k = 32`, `threshold_tau = 0.35`, `weighted_idf = true`.
+  - **5 ubiquitous super-hub features injected into 80% of all vertices** (each super-hub alone induces ~128M naive inverted-index co-occurrence pairs).
+  - Construction parameters: `top_k = 32`, `threshold_tau = 0.35`, `weighted_idf = true`, 4 Ping-Pong tiles (`tile_nodes = 5,000`).
 
-## Stage-by-Stage Latency Results
+## Stage-by-Stage Latency Breakdown
 
-| Pipeline Stage | Latency | Share | Key Output Metrics |
-| --- | --- | --- | --- |
-| **1. IDF Rarity Re-encoding & Dictionary Sort** | `15.41 ms` | `5.7%` | Encodes 20,000 feature sets into rarity-ordered CSR arrays |
-| **2. Projection-Free Bipartite `Implicit PPR`** | `19.39 ms` | `7.1%` | 30 SpMV iterations from seed vertex `0`; **0 projected edges materialized** |
-| **3. Exact Rarity-Filtered Top-32 Jaccard Join** | `97.45 ms` | `35.7%` | Prunes ~200M candidate pairs down to exact Top-32 CSR edges in-place |
-| **4. Parallel Multi-Level Leiden Clustering** | `140.41 ms` | `51.5%` | Recovers planted communities with modularity **$Q = 0.9950$** |
-| **End-to-End Total** | **`272.66 ms`** | **`100%`** | Zero intermediate disk spill, bounded working-set heap |
+| Pipeline Stage | Latency | Key Output Metrics |
+| --- | --- | --- |
+| **1. IDF Rarity Re-encoding & Dictionary Sort** | `15.41 ms` | Encodes 20,000 feature sets into rarity-ordered CSR arrays |
+| **2. Projection-Free Bipartite `implicit_ppr`** | `19.39 ms` | Converges from seed vertex `0` with **0 projected edges materialized** |
+| **3. Exact Rarity-Filtered Top-32 `build_jaccard`** | `97.45 ms` | Prunes ~200M candidate pairs down to exact Top-32 CSR edges in-place |
+| **4. Parallel Multi-Level `leiden` Clustering** | `140.41 ms` | Recovers planted communities with modularity **$Q = 0.9950$** |
 
-## Why Rarity Prefix Filtering Beats Naive Inverted Indexes
+## Why Rarity Prefix Filtering Eliminates Clique Explosion
 
-In a naive unpruned inverted index, the 5 super-hub features appearing in 16,000 nodes force $5 \times \binom{16,000}{2} \approx 6.4 \times 10^8$ hash-table accumulations before threshold filtering can even occur.
+In an unpruned inverted index, 5 super-hub features appearing in 16,000 vertices force $5 \times \binom{16,000}{2} \approx 6.4 \times 10^8$ hash-table accumulations before threshold filtering can even occur.
 
-Because `encode_idf_rarity_*` assigns those 5 super-hubs smooth IDF weights $\ln(1 + 20000 / 16000) \approx 0.81$ while specific community features carry weights $\ln(1 + 20000 / 50) \approx 5.99$, the super-hubs sit at the tail end of every node's sorted list and fall strictly outside the `(1 - tau) * total_weight` PPJoin prefix index—skipping all $6.4 \times 10^8$ super-hub accumulations completely losslessly.
+Because `encode_features_csr` assigns those 5 super-hubs smooth IDF weights $\ln(1 + 20000 / 16000) \approx 0.81$ while specific community features carry weights $\ln(1 + 20000 / 50) \approx 5.99$, the super-hubs sit at the tail of every vertex's sorted feature slice and fall strictly outside the `(1 - tau) * total_weight` PPJoin prefix index—skipping all $6.4 \times 10^8$ super-hub accumulations with zero recall loss.
+
+## Multi-Library Head-to-Head Comparison (`TideGraph v0.2.0` vs `igraph`, `rustworkx`, `petgraph`, `SciPy`, `scikit-learn`, `NetworkX`)
+
+Measured on **AMD Ryzen 7 H 255** (8C/16T Zen 4 AVX-512), **AMD Radeon 780M** (RDNA 3 `wgpu`), 48 GB DDR5, Windows x64 (`rustc --release`, Python `3.11.0`). Full LaTeX report: `docs/benchmarks/tidegraph_benchmark_report.pdf` (`docs/benchmarks/tidegraph_benchmark_report.tex`).
+
+| Workload / Operator | TideGraph v0.2.0 | `igraph 1.0` (C) | `rustworkx 0.18` | `SciPy 1.17` / `sklearn` | `NetworkX 3.6` | Key Gain |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| **20K-Node Power-Law Top-32 Jaccard** (200M pairs, 80% super-hubs) | **95.31 ms** (`1.22 MB`) | — | — | 16,821.39 ms (`3,034 MB`) | — | **176.5x faster, 2,485x less RAM** |
+| **40K-Node Power-Law Top-32 MinHash** (800M pairs, Radeon 780M `wgpu` vs CPU) | **1,411.90 ms** (`wgpu`) / 4,468.84 ms (CPU) | — | — | — | — | **3.17x physical RDNA 3 GPU speedup** |
+| **20K x 256 Dense Cosine Top-32 KNN** | **2,435.56 ms** (`1.24 MB`) | — | — | 8,808.36 ms (`1,526 MB`) | — | **3.62x faster, 1,234x less RAM** |
+| **100K-Node / 1M-Edge CSV Import** (`import_csv` / `<1 MB` `scan_graphar`) | **553.18 ms** (`0.47 ms` scan) | 2,664.35 ms | 1,290.64 ms | — | 5,069.28 ms | **2.33x–9.16x faster CSV** |
+| **100K-Node PageRank** (`alpha=0.85`) | **23.30 ms** | 215.72 ms | 248.59 ms | — | 4,228.91 ms | **9.26x vs igraph / 10.7x vs rx** |
+| **100K-Node SSSP** (Weighted Shortest Paths) | **41.59 ms** (`wgpu`) | 246.31 ms | 225.27 ms | 71.18 ms | 1,794.11 ms | **5.92x vs igraph / 2.62x vs petgraph** |
+| **100K-Node SCC** (1 MiB stack-safe iterative FW-BW + Tarjan) | **47.08 ms** | 149.37 ms | 175.54 ms | 49.51 ms | 1,720.78 ms | **3.17x vs igraph (petgraph overflows 1 MiB stack)** |
+| **100K-Node Triangles** (`2M` undirected CSR edges) | **48.10 ms** (`wgpu`) | 180.69 ms | 842.48 ms | — | — | **3.76x vs igraph / 17.5x vs rx** |
+| **100K-Node Leiden Clustering** (`Modularity`) | **1,075.31 ms** | 6,718.35 ms | — | — | — | **6.25x faster than C igraph** |
+| **2K-Node Exact Brandes Betweenness** (+ `k=64` sampled) | **94.40 ms** (`4.16 ms`) | 421.70 ms | 98.15 ms | — | 24,679.55 ms | **4.47x vs igraph / 22.7x sampled** |
 
 ## Reproducing Locally
 
 ```bash
-# Run default power-law benchmark
+# Run single-command power-law construction & community mining benchmark
 cargo run --release --bin graph_mining_bench
 
-# Run multi-backend exact/mmap/Flight/GPU parity suite
-cargo test --workspace
+# Run full multi-library head-to-head comparison suite (Rust + Python)
+cargo run --release -p tidegraph --features gpu --example competitor_bench -- ./bench_tmp
+python benchmarks/competitor_bench.py ./bench_tmp
 ```

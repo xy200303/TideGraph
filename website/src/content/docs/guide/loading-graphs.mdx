@@ -1,82 +1,120 @@
 ---
 title: Loading & Saving Graphs
-description: Load graphs from CSV edge lists, in-memory tuples, Apache GraphAr Parquet chunks, Arrow IPC mmap shards, or raw feature sets.
+description: Eagerly import existing graphs (import_*), mount <1 MB out-of-core disk graphs (scan_*), or construct graphs from features and dense embeddings (build_*).
 ---
 
-TideGraph uses a unified Compressed Sparse Row (`CsrSimGraph`) memory layout (`indptr: Vec<i64>`, `indices: Vec<u32>`, `weights: Vec<f32>`) regardless of how you ingest your data.
+TideGraph unifies all graph representations behind a single `Graph` handle backed by 64-byte Arrow-aligned Compressed Sparse Row (`CsrGraph`) buffers (`indptr: Vec<i64>`, `indices: Vec<u32>`, `weights: Vec<f32>`), while separating **eager imports (`import_*`)**, **out-of-core disk scans (`scan_*`)**, and **computational graph builds (`build_*`)**.
 
-## 1. CSV Edge Lists (`load_edges_csv`)
+## Part 1: Eager In-Memory Graph Import & Export (`import_*` / `export_*`)
 
-Best for small-to-medium existing networks (`10K` to `50M` edges) exported from SQL queries, spreadsheets, or external pipelines.
+Use `import_*` when your edge topology already exists and fits in workstation RAM.
+
+### 1. Zero-Row-Allocation CSV / TSV Edge Lists (`import_csv`)
+
+Best for small-to-medium existing networks (`10K` to `50M` edges). Powered by reusable `csv::ByteRecord` buffers, `memchr` delimiter scanning, and `fast-float2` parsing without per-line `String` heap allocations:
 
 - **Accepted columns**: 2-column unweighted (`src,dst`, weight defaults to `1.0`) or 3-column weighted (`src,dst,weight`).
-- **Automatic vertex ID handling**: If all IDs are non-negative 32-bit integers, TideGraph indexes them directly; if IDs contain arbitrary strings (such as `"user_42"` or `"DOI:10.1000/xyz"`), TideGraph automatically interns them into a dense `0..N` dictionary and preserves `node_names` for CSV export.
-- **Directed vs Undirected**: Setting `directed = false` automatically inserts symmetric reverse edges `(dst, src, weight)` and deduplicates parallel edges.
+- **Automatic vertex ID interning**: String or non-contiguous integer IDs are mapped to dense `0..N` IDs while preserving `node_names` for `export_csv`.
+- **Directed vs Undirected**: Setting `directed = false` inserts symmetric reverse edges and deduplicates parallel edges automatically.
 
 ```rust
-let graph = ctx.load_edges_csv(
-    std::path::Path::new("citations.csv"),
+use std::path::Path;
+use tidegraph as tg;
+
+let graph = tg::import_csv(
+    Path::new("citations.csv"),
     true,  // has_header
     b',',  // delimiter (use b'\t' for TSV)
     false, // directed = false -> symmetric undirected graph
 )?;
 ```
 
-## 2. In-Memory Edge Tuples & Raw CSR (`build_graph_from_edges`)
+### 2. In-Memory Edge Tuples & Raw CSR (`import_edges` / `import_csr`)
 
-Best when edges are already generated in application memory and you want zero filesystem I/O. Internally, `CsrSimGraph::from_edges` performs a two-pass counting sort (`O(N + |E|)`) with zero per-node `Vec` allocations.
+`import_edges` performs an $O(N + |E|)$ two-pass counting sort with canonical ascending neighbor ordering per row:
 
 ```rust
-let edges: Vec<(u32, u32, f32)> = vec![
-    (0, 1, 1.0),
-    (1, 2, 0.75),
-    (2, 0, 0.50),
-];
-let graph = ctx.build_graph_from_edges(Some(3), &edges, /*directed=*/true)?;
+use tidegraph as tg;
+
+let edges: Vec<(u32, u32, f32)> = vec![(0, 1, 1.0), (1, 2, 0.75), (2, 0, 0.50)];
+let g1 = tg::import_edges(Some(3), &edges, /*directed=*/true)?;
+
+// Or adopt pre-sorted CSR arrays directly:
+let g2 = tg::import_csr(2, vec![0, 1, 2], vec![1, 0], vec![1.0, 1.0])?;
 ```
 
-If you already hold pre-sorted CSR buffers (for example, transferred via Arrow or NumPy/SciPy), construct `CsrSimGraph::new(num_nodes, indptr, indices, weights)` directly.
+### 3. Columnar & Page-Cache Persistence (`import_graphar` / `import_ipc_mmap`)
 
-## 3. Apache GraphAr & Arrow IPC `mmap`
-
-When graphs reach hundreds of millions or billions of edges, plain text CSV parsing becomes an I/O bottleneck. TideGraph uses two columnar formats for large-scale storage:
-
-- **Apache GraphAr (`save_graphar` / `load_graphar`)**: Stores `graph.yml` metadata alongside Snappy-compressed Parquet edge chunks (`adj_list/part_*.parquet`). Typically shrinks disk footprint by ~85% compared to text CSV and enables parallel chunk loading.
-- **Arrow IPC `mmap` (`save_tile_arrow_ipc` / `load_tile_arrow_ipc_mmap`)**: Maps 64-byte aligned buffers straight from the OS page cache into CPU registers with 0 ms deserialization latency during Ping-Pong out-of-core streaming.
+- **Apache GraphAr (`export_graphar` / `import_graphar`)**: Stores `graph.yml` alongside Snappy-compressed Parquet chunks (~85% smaller than text CSV).
+- **Arrow IPC `mmap` (`export_ipc` / `import_ipc_mmap`)**: Maps 64-byte aligned Arrow IPC buffers straight from the OS page cache.
 
 ```rust
 use std::path::Path;
-use tidegraph_core::{load_graphar, save_graphar, to_csv_top_edges};
+use tidegraph as tg;
 
-// Persist full topology into 250,000-node Snappy Parquet chunks
-save_graphar(&graph, Path::new("./network.graphar"), 250_000)?;
+graph.export_graphar(Path::new("./network.graphar"), 250_000)?;
+let g_parq = tg::import_graphar(Path::new("./network.graphar"))?;
 
-// Reload from GraphAr
-let reloaded = load_graphar(Path::new("./network.graphar"))?;
-
-// Export only top-scoring edges to human-readable CSV for visualization (Gephi / Cytoscape)
-to_csv_top_edges(&reloaded, reloaded.node_names.as_deref(), Path::new("./top_5000.csv"), 5_000)?;
+graph.export_ipc(Path::new("./hot_cache/network"))?;
+let g_mmap = tg::import_ipc_mmap(Path::new("./hot_cache/network"))?;
+g_mmap.export_csv(Path::new("./top_5000.csv"), 5_000)?;
 ```
 
-## 4. Sparse Feature Sets (`load_entity_sets_*`)
+---
 
-When raw data consists of items and their associated attributes (`Document -> Entities`, `User -> ClickedItems`, `Account -> DeviceFingerprints`), load them into a rarity-ordered `BipartiteEntitySets`:
+## Part 2: `< 1 MB` Out-of-Core Lazy Disk Mounting (`scan_*`)
 
-- **From 2-column CSV** (`node_id,feat1|feat2|feat3`):
-  ```rust
-  let bi = ctx.load_entity_sets_csv(Path::new("features.csv"), true, b',', '|', /*weighted_idf=*/true)?;
-  ```
-- **From Parquet (`String` / `LargeString` ID column + `List<Utf8>` feature column)**:
-  ```rust
-  let bi = ctx.load_entity_sets(Path::new("features.parquet"), "node_id", "features", true)?;
-  ```
-- **From in-memory string lists or integer CSR**:
-  Call `ctx.encode_string_sets(&names, &sets, true)` or `ctx.encode_csr_sets(num_nodes, &indptr, &indices, true)`.
+When a persisted graph exceeds physical RAM, mount it via `scan_graphar` or `scan_ipc`. It returns the **exact same `Graph` type** while reading `< 1 MB` of chunk offset metadata upfront:
 
-During encoding, TideGraph computes global smooth Inverse Document Frequency weights:
+```rust
+use std::path::Path;
+use tidegraph as tg;
+
+let huge = tg::scan_graphar(Path::new("./billion_edges.graphar"))?;
+assert!(huge.is_disk_scanned());
+
+// Streams chunks via 2-slot Ping-Pong prefetching without OOM
+let pr = huge.pagerank(0.85, 30, 1e-5)?;
+let wcc = huge.wcc()?;
+
+// Reads ONLY the disk chunks touched by the 2-hop frontier around vertices 0 and 42
+let local = huge.subgraph(&[0, 42], 2)?;
+```
+
+---
+
+## Part 3: Building a New Graph from Features or Embeddings (`load_*` &rarr; `build_*`)
+
+### 1. Sparse Feature Co-Occurrence (`build_jaccard` & `build_minhash`)
+
+```rust
+use std::path::Path;
+use tidegraph::{self as tg, BuildOpts};
+
+let features = tg::load_features_csv(Path::new("features.csv"), true, b',', '|', /*weighted_idf=*/true)?;
+
+// Lossless exact rarity-prefix filtered Top-K Jaccard
+let exact_graph = features.build_jaccard(&BuildOpts::new(50, 0.30))?;
+
+// 64-byte DOPH 4-bit MinHash (CPU SWAR POPCNT, CUDA PTX, or cross-vendor wgpu)
+let approx_graph = features.build_minhash(&BuildOpts::new(50, 0.30))?;
+```
+
+During `load_features_*` / `encode_features_*`, TideGraph computes smooth global Inverse Document Frequency weights:
 
 $$
 w(e) = \ln\left(1 + \frac{N}{\text{df}(e)}\right)
 $$
 
-and sorts every node's feature list in **strictly ascending order of global frequency** (`rarest feature first`), enabling lossless prefix pruning in downstream Jaccard construction.
+and sorts every node's feature list **strictly ascending by global document frequency** (`rarest feature first`).
+
+### 2. Dense Embedding Cosine KNN (`load_vectors` &rarr; `build_cosine_knn`)
+
+For LLM/GNN dense embeddings (`N x D`), `load_vectors` L2-normalizes each row once and `build_cosine_knn` executes L2-cache-blocked `pulp` SIMD matrix multiplication (or CUDA PTX / `wgpu` tiled shaders) fused directly with per-node Top-`K` min-heaps:
+
+```rust
+use tidegraph::{self as tg, BuildOpts};
+
+let vectors = tg::load_vectors(&flat_embeddings, /*dim=*/768, None)?;
+let knn_graph = vectors.build_cosine_knn(&BuildOpts::new(32, 0.45))?;
+```

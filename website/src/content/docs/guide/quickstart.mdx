@@ -1,6 +1,6 @@
 ---
 title: Quickstart
-description: Build TideGraph and run your first CSV graph analytics and Jaccard co-occurrence pipeline in 5 minutes.
+description: Build TideGraph and run zero-Context import_*, scan_*, build_*, and 20+ graph mining algorithms in 5 minutes across Rust, Python, Go, and C++20.
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
@@ -13,22 +13,22 @@ TideGraph compiles out of the box on Windows, Linux, and macOS with **zero GPU d
 git clone https://github.com/xy200303/TideGraph.git
 cd TideGraph
 
-# Run unit tests, CSV loaders, power-law parity checks, Flight ring, and C-ABI smoke tests
+# Run unit tests, parity suite, out-of-core scan_* tests, Flight ring, and C-ABI smoke tests
 cargo test --workspace
 
 # Run the 20,000-node (~200M candidate pairs) power-law benchmark
 cargo run --release --bin graph_mining_bench
 ```
 
-To enable cross-vendor GPU compute shaders (`Vulkan` / `DirectX 12` / `Apple Metal` via `wgpu`), pass `--features gpu`:
+To enable dynamic NVIDIA CUDA PTX (`cudarc`) and cross-vendor `wgpu` (`Vulkan` / `DirectX 12` / `Apple Metal`) compute kernels, pass `--features gpu`:
 
 ```bash
-cargo test -p tidegraph-runtime --features gpu --test powerlaw_parity
+cargo test -p tidegraph --features gpu --test powerlaw_parity
 ```
 
-## 2. Run Your First Graph Pipeline
+## 2. Import, Out-of-Core Scan, or Build a Graph from Features
 
-Suppose you have either an existing edge list `edges.csv`:
+Suppose you have an existing edge list `edges.csv`:
 
 ```csv
 src,dst,weight
@@ -37,7 +37,7 @@ node_b,node_c,0.8
 node_a,node_c,0.7
 ```
 
-or a sparse node-feature file `item_features.csv` for co-occurrence graph mining:
+or a raw node-feature table `item_features.csv`:
 
 ```csv
 node_id,features
@@ -50,30 +50,21 @@ doc_3,distributed|flight|arrow
   <TabItem label="Rust">
 ```rust
 use std::path::Path;
-use tidegraph_kernels::{ComputeDevice, SimilarityMode};
-use tidegraph_runtime::{Context, ContextConfig, JaccardBuildOptions};
+use tidegraph::{self as tg, BuildOpts, Engine};
 
-fn main() -> tidegraph_core::Result<()> {
-    let ctx = Context::new(ContextConfig {
-        device: ComputeDevice::Auto,
-        ..ContextConfig::default()
+fn main() -> tg::Result<()> {
+    // 1. Eagerly import an existing graph (CSV, GraphAr, Arrow IPC mmap, or memory edges)
+    let g = tg::import_csv(Path::new("edges.csv"), true, b',', false)?;
+    let _pr = g.pagerank(0.85, 50, 1e-6)?;
+    let leiden = g.leiden(1.0)?;
+    println!("Nodes: {}, Communities: {}, Q = {:.4}", g.num_nodes(), leiden.num_communities, leiden.modularity);
+
+    // 2. Compute a Top-K similarity graph from raw features (lock CPU inside a scope if desired)
+    let sim = tg::with_engine(Engine::Cpu, || {
+        let features = tg::load_features_csv(Path::new("item_features.csv"), true, b',', '|', true)?;
+        features.build_jaccard(&BuildOpts::new(16, 0.25))
     })?;
-
-    // 1. Direct CSV edge-list analytics
-    let g = ctx.load_edges_csv(Path::new("edges.csv"), true, b',', false)?;
-    let pr = ctx.compute_pagerank(&g, 0.85, 50, 1e-6)?;
-    let leiden = ctx.compute_leiden(&g, 1.0)?;
-    println!("Communities: {}, Q = {:.4}", leiden.num_communities, leiden.modularity);
-
-    // 2. Co-occurrence similarity graph construction from feature sets
-    let bi = ctx.load_entity_sets_csv(Path::new("item_features.csv"), true, b',', '|', true)?;
-    let sim = ctx.build_jaccard_graph(&bi, &JaccardBuildOptions {
-        top_k: 16,
-        threshold_tau: 0.25,
-        mode: SimilarityMode::Exact,
-        ..JaccardBuildOptions::default()
-    })?;
-    println!("Constructed {} similarity edges", sim.num_edges());
+    println!("Constructed {} similarity edges (density {:.4})", sim.num_edges(), sim.density());
     Ok(())
 }
 ```
@@ -87,31 +78,32 @@ pip install maturin
 maturin develop --release
 ```
 
-Then run in Python:
+Then run in Python without any `Context` boilerplate:
 
 ```python
 import tidegraph as tg
 
-with tg.Context(device="auto") as ctx:
-    # 1. Direct CSV edge-list loading & Leiden clustering
-    g = ctx.load_edges_csv("edges.csv", has_header=True, directed=False)
-    labels, modularity = g.compute_leiden(resolution=1.0)
-    print(f"Nodes={g.num_nodes}, Modularity={modularity:.4f}")
+# 1. Import an existing graph and run centrality / community detection
+g = tg.import_csv("edges.csv", has_header=True, directed=False)
+pr = g.pagerank(alpha=0.85)
+labels, modularity = g.leiden(resolution=1.0)
+print(f"Nodes={g.num_nodes}, AvgDegree={g.average_degree:.2f}, Q={modularity:.4f}")
 
-    # 2. Build a Top-K Jaccard co-occurrence graph from CSV feature sets
-    bi = ctx.load_entity_sets_csv("item_features.csv", item_sep="|", weighted_idf=True)
-    sim = bi.build_jaccard_graph(top_k=16, threshold_tau=0.25, mode="exact")
-    sim.to_csv("top_links.csv", max_edges=100)
+# 2. Build a new Top-K similarity graph from raw CSV feature sets
+with tg.use_engine("cpu"):
+    features = tg.load_features_csv("item_features.csv", item_sep="|", weighted_idf=True)
+    sim = features.build_jaccard(top_k=16, threshold_tau=0.25)
+    sim.export_csv("top_links.csv", max_edges=100)
 ```
   </TabItem>
   <TabItem label="Go">
 Start a local or remote `tidegraphd` worker first:
 
 ```bash
-cargo run --release -p tidegraph-server -- --listen 127.0.0.1:9000 --max-net-bw-bps 157286400
+cargo run --release -p tg-server -- --listen 127.0.0.1:9000 --max-net-bw-bps 157286400
 ```
 
-Connect from Go with `CGO_ENABLED=0`:
+Connect from Go with `CGO_ENABLED=0` (or compile with `-tags tidegraph_cgo` for in-process `ImportCSV`, `ScanGraphAr`, `BuildJaccard`, and `BuildCosineKNN`):
 
 ```go
 package main
@@ -125,37 +117,36 @@ import (
 )
 
 func main() {
-	ctxHandle, err := tidegraph.NewContext(tidegraph.Config{
-		Cluster:     "flight://127.0.0.1:9000",
-		Device:      tidegraph.DeviceAuto,
+	ring, err := tidegraph.DialRing(tidegraph.RingConfig{
+		Peers:       []string{"flight://127.0.0.1:9000"},
+		LocalRank:   0,
 		MaxNetBwBps: 150 * 1024 * 1024,
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer ctxHandle.Close()
+	defer ring.Close()
 
-	if err := ctxHandle.PingRemote(context.Background(), 2000); err != nil {
+	if err := ring.PingPeers(context.Background(), 2000); err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println("Connected to tidegraphd worker")
+	fmt.Println("Connected to tidegraphd ring worker")
 }
 ```
   </TabItem>
   <TabItem label="C++20">
-Build `libtidegraph` (`cargo build --release -p tidegraph-ffi`) and include `sdks/cpp/include/tidegraph.hpp`:
+Build `libtidegraph_ffi` (`cargo build --release -p tg-ffi`) and include `sdks/cpp/include/tidegraph.hpp`:
 
 ```cpp
 #include <iostream>
 #include "tidegraph.hpp"
 
 int main() {
-    tidegraph::Context ctx(TG_DEVICE_AUTO);
-    auto graph = ctx.load_edges_csv("edges.csv", true, ',', false);
-    auto labels = ctx.compute_leiden(graph, 1.0f);
+    auto graph = tidegraph::import_csv("edges.csv", true, ',', false);
+    auto [labels, modularity] = graph.leiden(1.0f);
 
-    std::cout << "Loaded " << graph.num_nodes() << " nodes and "
-              << graph.num_edges() << " edges\n";
+    std::cout << "Imported " << graph.num_nodes() << " nodes and "
+              << graph.num_edges() << " edges (Q = " << modularity << ")\n";
     return 0;
 }
 ```

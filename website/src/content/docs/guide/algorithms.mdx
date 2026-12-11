@@ -1,60 +1,67 @@
 ---
 title: Co-Occurrence & Graph Mining
-description: Mathematical mechanics and tuning parameters for Exact PPJoin Jaccard, 64-byte DOPH MinHash, Implicit Bipartite PPR, Leiden, PageRank, and WCC.
+description: Complete algorithm reference for TideGraph's 3 similarity construction kernels, routine topology properties, 8 centrality operators, 9 traversal/tree algorithms, and 6 community/cohesion algorithms.
 ---
 
-TideGraph splits graph computation into **similarity graph construction kernels** (`tidegraph-kernels`) and **mining & community analytics** (`tidegraph-analytics`).
+TideGraph splits graph computation into **similarity & KNN construction kernels** (`tg-kernels`) and **routine topology, centrality, traversal, and community analytics** (`tg-analytics`).
 
-## 1. Lossless Rarity-Filtered Jaccard (`SimilarityMode::Exact`)
+## 1. Three Graph Construction Kernels (`build_*`)
 
-Given two nodes $u$ and $v$ with feature sets $S_u, S_v$ and positive feature weights $w(e)$, TideGraph computes weighted (or unweighted when $w(e) = 1$) Jaccard similarity:
+### Lossless Rarity-Filtered Jaccard (`build_jaccard`)
+
+Given two nodes $u, v$ with feature sets $S_u, S_v$ and positive weights $w(e)$, TideGraph computes weighted (or unweighted when $w(e) = 1$) Jaccard similarity:
 
 $$
 J_w(u, v) = \frac{\sum_{e \in S_u \cap S_v} w(e)}{\sum_{e \in S_u \cup S_v} w(e)}
 $$
 
-Naive inverted-index co-occurrence explodes on power-law data because a single popular tag appearing in $10^6$ nodes induces $\binom{10^6}{2} \approx 5 \times 10^{11}$ candidate pairs ("clique explosion").
+Because `FeatureSet` sorts every node's features ascending by global frequency, any pair $(u, v)$ achieving $J_w(u, v) \ge \tau$ must share at least one **rare feature** inside its leading prefix of weight $> (1 - \tau) W(S_u)$. High-frequency super-hub features sit in the skipped suffix, pruning 90%–99.9% of hub pairs with **zero recall loss** (`Engine::Cpu` linear SIMD merge or `Engine::CpuRoaring` compressed bitmaps).
 
-Because `BipartiteEntitySets` sorts every node's features ascending by global frequency, any pair $(u, v)$ achieving $J_w(u, v) \ge \tau$ must share at least one **rare feature** inside its leading prefix of weight $> (1 - \tau) W(S_u)$, where $W(S_u) = \sum_{e \in S_u} w(e)$. High-frequency hub features sit in the skipped suffix, eliminating 90%–99.9% of hub pairs with **zero recall loss**:
+### 64-Byte DOPH 4-Bit MinHash (`build_minhash`)
 
-- **`ComputeDevice::CpuSimd`**: Uses cache-friendly linear sorted-slice merge + suffix upper-bound early exit (`exact_join_cpu_simd`).
-- **`ComputeDevice::CpuRoaring`**: Builds compressed `RoaringBitmap` posting buckets for ultra-wide feature sets (`exact_join_cpu_roaring`).
-- **`ComputeDevice::Auto`**: Dynamically selects SIMD vs Roaring based on average set cardinality and target hardware.
+Encodes each weighted feature set into a **64-byte (`8 x u64`) Densified One-Permutation Hashing** signature (128 buckets $\times$ 4-bit fingerprints). Pairwise comparison reduces to branchless SWAR 4-bit equality `POPCNT`, fused inside CPU registers, dynamic **CUDA PTX** (`cudarc`), or cross-vendor **`wgpu`** shaders (`Vulkan` / `DirectX 12` / `Metal`).
 
-## 2. 64-Byte DOPH 4-Bit Signatures (`SimilarityMode::ApproxDoph`)
+### Tiled Matrix-Multiply Cosine KNN (`build_cosine_knn`)
 
-When trading a small bounded approximation variance for fixed $O(1)$ per-pair compute and GPU execution, TideGraph encodes every node's weighted set into a **64-byte (`8 x u64`) Densified One-Permutation Hashing (DOPH)** signature (128 buckets $\times$ 4-bit fingerprints).
+Operates on L2-normalized `N x D` embeddings (`VectorSet`), executing 64-row L2-blocked `pulp` AVX-512/AVX2/NEON dot-product micro-kernels (or CUDA PTX / `wgpu` tiled shaders) fused directly into pre-allocated Top-`K` min-heaps without materializing dense $N \times N$ similarity matrices.
 
-- Pairwise similarity reduces to branchless SWAR 4-bit equality `POPCNT` across 8 machine words.
-- Fused directly inside CPU registers (`approx_doph_cpu_simd`) or cross-vendor `wgpu` GPU compute shaders (`approx_doph_gpu_wgpu`), updating per-node Top-`K` min-heaps in place.
+---
 
-## 3. Projection-Free Bipartite Mining (`compute_implicit_ppr`)
+## 2. Routine Topology Properties & Subgraph Extraction
 
-If your downstream goal is **seed-based ranking, entity discovery, or multi-hop link prediction** rather than materializing a full similarity network, run Personalized PageRank directly on the bipartite graph $G = (U, V, E)$:
+Every `Graph` exposes $O(1)$ metadata and $O(\log d_u)$ binary-searched neighbor queries:
 
-$$
-z^{(t)} = A_w^T D_U^{-1} x^{(t)}, \qquad x^{(t+1)} = \alpha s + (1 - \alpha) A D_V^{-1} z^{(t)}
-$$
+- **Scalar Metrics**: `num_nodes()`, `num_edges()`, `is_directed()`, `is_empty()`, `is_disk_scanned()`, `density()`, `average_degree()`, `max_degree()`.
+- **Degrees & Adjacency**: `degree(u)`, `out_degree(u)`, `in_degree(u)` (backed by a lazy `OnceLock` incoming CSC index), `weighted_degree(u)`, `degrees()`, `degree_histogram()`, `neighbors(u)`, `has_edge(u, v)`, `edge_weight(u, v)`.
+- **Subgraph Views**: `subgraph(seeds, hops)` (on `DiskScanned` graphs, reads only touched disk chunks), `induced_subgraph(nodes)`, `filter_edges(min_weight)`, `to_undirected()`, `transpose()`.
 
-- Returns both **`node_scores`** (length $|U|$) and **`entity_scores`** (length $|V|$).
-- Complexity per iteration is $O(|E_{\text{bipartite}}|)$ with **zero projected unipartite edges materialized**.
+---
 
-```rust
-let ppr = ctx.compute_implicit_ppr(
-    &bipartite,
-    &[0, 42], // seed node indices
-    0.85,     // teleportation damping alpha (1 - restart_prob in walk step)
-    30,       // max iterations
-    1e-6,     // L1 convergence tolerance
-)?;
-```
+## 3. Centrality, Path, Connectivity & Community Matrix (24 Operators)
 
-## 4. Explicit CSR Graph Analytics
-
-Once you have a `CsrSimGraph` (whether loaded from `edges.csv` or built via `build_jaccard_graph`):
-
-| Operator | Signature | Algorithm & Guarantees |
+| Category | Method on `Graph` / `FeatureSet` | Algorithm & Execution Backends |
 | --- | --- | --- |
-| **Leiden Clustering** | `ctx.compute_leiden(&g, resolution)` | Parallel multi-level local moving + connected-subgraph refinement + coarsening; prevents internally disconnected communities (unlike Louvain) and reports modularity $Q$. |
-| **PageRank** | `ctx.compute_pagerank(&g, alpha, max_iters, tol_l1)` | Lock-free Pull-CSC `rayon` iteration handling dangling-node mass redistribution accurately. |
-| **Connected Components** | `ctx.compute_wcc(&g)` | Parallel Afforest neighbor sampling + lock-free pointer jumping (`AtomicU32`), avoiding giant-component contention. |
+| **Centrality & Walks** | `g.degree_centrality(weighted)` | Normalized degree / strength centrality (`CPU` + `OOC Stream`). |
+| | `g.eigenvector_centrality(iters, tol)` | Power iteration with $L_2$ normalization (`CPU` + `GPU SpMV` + `OOC Stream`). |
+| | `g.katz_centrality(alpha, beta, iters, tol)` | Damped walk attenuation $\alpha A^T x + \beta$ (`CPU` + `GPU SpMV` + `OOC Stream`). |
+| | `g.pagerank(alpha, iters, tol_l1)` | Lock-free Pull SpMV with dangling-node mass redistribution (`CPU` + `GPU` + `OOC` + `Plugin`). |
+| | `g.ppr(seeds, alpha, iters, tol_l1)` | Seed-biased Personalized PageRank on explicit graphs (`CPU` + `GPU` + `OOC`). |
+| | `features.implicit_ppr(seeds, alpha, iters, tol)` | Zero-materialization two-step SpMV directly over sparse `Node-Feature` bipartite sets (`CPU`). |
+| | `g.hits(iters, tol)` | Coupled Hub & Authority L2-normalized power iteration (`CPU` + `GPU` + `OOC`). |
+| | `g.betweenness_centrality(k_samples, norm)` | Zero-copy `rustworkx-core` exact Brandes ($k=\text{None}$) + parallel $k$-pivot sampling (`CPU`). |
+| | `g.closeness_centrality(k_samples)` / `g.harmonic_centrality(k_samples)` | Wasserman-Faust disconnected-safe closeness & harmonic $\sum 1/d(u,v)$ (`CPU`). |
+| **Paths, Trees & Connectivity** | `g.bfs(source)` | Beamer Direction-Optimizing Top-Down / Bottom-Up BFS (`CPU` + `GPU` + `OOC`). |
+| | `g.sssp(source, delta)` | Parallel $\Delta$-Stepping / Dijkstra shortest paths (`CPU` + `GPU` + `OOC` + `Plugin`). |
+| | `g.astar(source, target)` | Zero-copy `rustworkx-core` heuristic point-to-point shortest path (`CPU`). |
+| | `g.wcc()` | Afforest neighbor sampling + lock-free pointer-jumping Union-Find (`CPU` + `GPU` + `OOC`). |
+| | `g.scc()` | Forward-Backward Reachability trimming + non-recursive Tarjan SCC (`CPU`). |
+| | `g.toposort()` | Kahn parallel in-degree peeling with cycle detection (`CPU`). |
+| | `g.mst()` | Kruskal Minimum Spanning Forest over sorted weighted edges (`CPU`). |
+| | `g.articulation_points()` / `g.bridges()` | Non-recursive Hopcroft-Tarjan biconnected cut-vertex & bridge discovery (`CPU`). |
+| **Community & Cohesion** | `g.leiden(resolution)` / `g.leiden_with_objective(res, obj)` | Multi-level local moving + connected-subgraph refinement supporting `Modularity` & `CPM` (`CPU`). |
+| | `g.louvain(resolution)` | Classic multi-level modularity optimization (`CPU` + `Plugin`). |
+| | `g.lpa(max_iters)` | Parallel synchronous Label Propagation (`CPU` + `GPU` + `OOC`). |
+| | `g.k_core()` | Batagelj-Zaversnik $O(N + |E|)$ bin-sort coreness decomposition (`CPU` + `GPU` + `OOC`). |
+| | `g.triangles()` / `g.clustering_coefficient()` | Degree-Ordered DAG orientation ($u \to v \iff d(u) < d(v)$) bounding intersection work to $O(|E|^{1.5})$ (`CPU` + `GPU`). |
+
+> **Explicit GPU Fail-Fast**: Calling `_on(Engine::Gpu)` (or `engine="gpu"` in Python) on CPU-only structural operators (`build_jaccard`, `leiden`, `louvain`, `betweenness_centrality`, `scc`, `astar`, `mst`, `articulation_points`, `bridges`) immediately returns `Error::BackendUnsupported` rather than silently executing on CPU.

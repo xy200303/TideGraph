@@ -1,40 +1,41 @@
 ---
 title: Engine Internals
-description: Deep dive into TideGraph's five architectural safety red lines, memory allocation discipline, CSR representation, and parity verification.
+description: Deep dive into TideGraph's five architectural red lines, zero-copy petgraph::visit CSR adapter, permissive dependency reuse, and cross-backend parity tests.
 ---
 
-TideGraph's architecture enforces five non-negotiable engineering invariants across all crates and SDK bindings.
+TideGraph enforces five non-negotiable engineering red lines across all workspace crates (`crates/{tidegraph, core, kernels, analytics, runtime, server, ffi}`) and language bindings.
 
-## 1. Five Architectural Invariants
+## 1. Five Architectural Red Lines
 
-1. **Zero Compile-Time GPU Driver Coupling**: Default `cargo build` links pure-CPU crates (`arrow-*`, `parquet`, `memmap2`, `rayon`, `roaring`). Cross-vendor `wgpu` shaders sit behind `--features gpu`, and vendor C libraries (`libcugraph_c`, `libhipgraph_c`, `libgraphblas`) load at runtime via `libloading`.
-2. **Panic-Proof FFI & Zero Non-Test `.unwrap()`**: Workspace `Cargo.toml` enforces `unwrap_used = "deny"` and `expect_used = "deny"`. Every `extern "C"` entrypoint in `tidegraph-ffi` runs inside `std::panic::catch_unwind` and transfers large arrays through the Apache Arrow C Data Interface (`ArrowArray` / `ArrowSchema`).
+1. **Zero Compile-Time GPU Driver Coupling & Strict Explicit-GPU Fail-Fast**: Default `cargo build` links pure-CPU crates (`arrow-*`, `parquet`, `memmap2`, `rayon`, `roaring`, `pulp`, `rustworkx-core`, `petgraph`, `csv`). Dynamic CUDA PTX (`cudarc` `dynamic-loading` + `nvrtc`) and cross-vendor `wgpu` shaders sit behind `--features gpu`, while vendor C libraries (`libcugraph_c`, `libhipgraph_c`, `libgraphblas`) load at runtime via `libloading`. Explicit `Engine::Gpu` (`"gpu"`, `"cuda"`, `"wgpu"`) rejects CPU software rasterizers (`WARP` / `llvmpipe`) and fails fast without ever silently downgrading to CPU.
+2. **Panic-Proof FFI & Zero Non-Test `.unwrap()`**: Workspace `Cargo.toml` sets `unwrap_used = "deny"` and `expect_used = "deny"`. Every `extern "C"` entrypoint in `tg-ffi` runs inside `std::panic::catch_unwind` and transfers bulk CSR arrays zero-copy via the Apache Arrow C Data Interface (`ArrowArray` / `ArrowSchema`).
 3. **No All-to-All Shuffle & Mandatory Bandwidth QoS**: Inter-node shard streaming traverses a unidirectional Arrow Flight ring shaped by a `governor` token-bucket limiter (`max_net_bw_bps`).
-4. **Zero Hot-Loop Heap Allocation & No Dense Tile Matrices**: Node- and edge-level hot loops reuse pre-allocated `TopKHeapWorkspace` slabs (`tile_nodes * top_k`) and fuse intersection, threshold $\tau$ filtering, and Top-`K` min-heap replacement inside registers.
+4. **Zero Hot-Loop Heap Allocation & No Dense Tile Matrices**: Node- and edge-level hot loops reuse pre-allocated `TopKHeapWorkspace` slabs (`tile_nodes * top_k`) and fuse intersection / dot-product evaluation, threshold $\tau$ filtering, and Top-`K` min-heap replacement inside registers.
 5. **Zero Compute Duplication in Language SDKs**: Python, Go, and C++20 SDKs contain only handle lifecycle management, error translation, and zero-copy buffer views.
 
-## 2. Memory Layout of `CsrSimGraph` & `BipartiteEntitySets`
+## 2. Memory Layout of `CsrGraph`, `petgraph::visit` Zero-Copy Adapter & `DiskGraphCatalog`
 
-### `CsrSimGraph`
+### `CsrGraph` (`tg-core`)
 
-Every constructed or loaded graph uses three flat, 64-byte Arrow-compatible contiguous arrays:
+Every in-memory graph stores three flat, 64-byte Arrow-aligned contiguous arrays with canonically sorted ascending neighbor IDs per row:
 
-- `indptr: Vec<i64>` — row pointer array of length $N + 1$, where neighbors of vertex $u$ occupy `[indptr[u] as usize .. indptr[u + 1] as usize]`.
-- `indices: Vec<u32>` — destination vertex IDs of length $|E|$.
+- `indptr: Vec<i64>` — row pointer array of length $N + 1$.
+- `indices: Vec<u32>` — destination vertex IDs of length $|E|$ (enabling $O(\log d_u)$ binary search in `has_edge` and `edge_weight`).
 - `weights: Vec<f32>` — edge weights / similarity scores of length $|E|$.
+- `incoming_csc: OnceLock<IncomingCscIndex>` — lazily constructed incoming transpose index for $O(1)$ `in_degree(u)` and lock-free Pull SpMV.
 
-### `BipartiteEntitySets`
+`tg-core` implements `petgraph::visit` traits (`GraphBase`, `Visitable` with dense bitset `BitVisitMap`, `IntoNeighbors`, `IntoEdgeReferences`, `NodeCompactIndexable`) directly on `CsrGraph`, allowing `rustworkx-core` algorithms (exact Brandes `betweenness_centrality`, heuristic `astar`) to run directly over `CsrGraph` with **zero graph copying**.
 
-For co-occurrence and bipartite random-walk mining over $N$ nodes and $M$ distinct features:
+### `DiskGraphCatalog` (`< 1 MB` Out-of-Core Handle)
 
-- `node_indptr: Vec<i64>` (length $N + 1$) and `node_entities: Vec<u32>`: each node's feature IDs sorted **strictly ascending by global document frequency** (`0` = rarest global feature).
-- `idf_weights: Vec<f32>` (length $M$): smooth IDF weight $w(e) = \ln(1 + N / \text{df}(e))$ (or `1.0` when `weighted_idf = false`).
-- `node_total_weights: Vec<f32>` (length $N$): precomputed $W(S_u) = \sum_{e \in S_u} w(e)$ enabling $O(1)$ denominator evaluation $J_w(u, v) = I / (W(S_u) + W(S_v) - I)$.
+For `scan_graphar` and `scan_ipc`, `DiskGraphCatalog` stores only per-chunk vertex ranges (`chunk_row_offsets`) and file paths (`< 1 MB` RAM), feeding `stream_chunks_ping_pong` (`sync_channel(1)`) and chunk-indexed `subgraph_on_demand`.
 
-## 3. Cross-Backend Parity Verification
+## 3. Cross-Backend Parity Suite (`tests/parity/powerlaw_parity.rs`)
 
-Every similarity and analytics kernel is continuously validated in `tests/parity/powerlaw_parity.rs` on synthetic power-law datasets containing super-hub features injected into 80% of all vertices:
+Every similarity and analytics operator is verified on synthetic power-law graphs with 80%-skew super-hub features:
 
-- `exact_join_cpu_simd` == `exact_join_cpu_roaring` == $O(N^2)$ brute-force reference oracle (100% identical Top-`K` edge sets and weights within `1e-5`).
-- Single-node in-memory == local NVMe `Arrow IPC mmap` Ping-Pong + interrupted `manifest.json` checkpoint resume == 3-node rate-limited Arrow Flight ring.
-- `approx_doph_cpu_simd` == `approx_doph_gpu_wgpu` (`Vulkan` / `DX12` / `Metal` compute shader).
+- `exact_join_cpu_simd` == `exact_join_cpu_roaring` == $O(N^2)$ brute-force oracle (100% identical Top-`K` edge sets and weights).
+- `cosine_knn_cpu_simd` (`pulp` Tiled GEMM) == $O(N^2 D)$ brute-force cosine oracle.
+- In-memory `import_*` == `< 1 MB` `scan_graphar` & `scan_ipc` out-of-core Ping-Pong streaming (`pagerank`, `wcc`, `k_core`, `lpa`, `degree_centrality`, `subgraph`).
+- Single-node build == 3-node rate-limited Arrow Flight `RingCluster` build.
+- Explicit `Engine::Gpu` fail-fast verification across thread-local `with_engine` scopes and single-call `_on` overrides.

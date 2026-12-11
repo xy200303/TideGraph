@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestRemoteContextLifecycleAndConcurrentPing(t *testing.T) {
+func TestDialRingLifecycleAndConcurrentPing(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("failed to bind ephemeral TCP listener: %v", err)
@@ -25,43 +25,44 @@ func TestRemoteContextLifecycleAndConcurrentPing(t *testing.T) {
 		}
 	}()
 
-	tg, err := NewContext(Config{
-		Cluster:     "flight://" + ln.Addr().String(),
-		Device:      DeviceAuto,
-		MaxNetBwBps: 100 * 1024 * 1024,
+	ring, err := DialRing(RingConfig{
+		Peers:     []string{"flight://" + ln.Addr().String()},
+		LocalRank: 0,
 	})
 	if err != nil {
-		t.Fatalf("NewContext failed: %v", err)
+		t.Fatalf("DialRing failed: %v", err)
 	}
 
-	snap := tg.ConfigSnapshot()
-	if snap.TileNodes != 250_000 {
-		t.Fatalf("expected default TileNodes 250000, got %d", snap.TileNodes)
+	snap := ring.ConfigSnapshot()
+	if snap.MaxNetBwBps != 150*1024*1024 {
+		t.Fatalf("expected default MaxNetBwBps 150 MiB/s, got %d", snap.MaxNetBwBps)
 	}
 
-	// Verify race-free concurrent calls under `go test -race`.
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if pingErr := tg.PingRemote(context.Background(), 2000); pingErr != nil {
-				t.Errorf("PingRemote failed: %v", pingErr)
+			if pingErr := ring.PingPeers(context.Background(), 2000); pingErr != nil {
+				t.Errorf("PingPeers failed: %v", pingErr)
 			}
 		}()
 	}
 	wg.Wait()
 
-	if err := tg.Close(); err != nil {
+	if err := ring.Close(); err != nil {
 		t.Fatalf("Close failed: %v", err)
 	}
-	if err := tg.PingRemote(context.Background(), 500); !errors.Is(err, ErrClosedContext) {
-		t.Fatalf("expected ErrClosedContext after Close, got %v", err)
+	if err := ring.PingPeers(context.Background(), 500); !errors.Is(err, ErrClosedHandle) {
+		t.Fatalf("expected ErrClosedHandle after Close, got %v", err)
 	}
 }
 
-func TestInvalidClusterURLRejected(t *testing.T) {
-	if _, err := NewContext(Config{Cluster: "spark://invalid"}); err == nil {
+func TestInvalidRingConfigRejected(t *testing.T) {
+	if _, err := DialRing(RingConfig{Peers: []string{"spark://invalid"}, LocalRank: 0}); err == nil {
 		t.Fatal("expected error for unsupported cluster scheme")
+	}
+	if _, err := DialRing(RingConfig{Peers: nil, LocalRank: 0}); err == nil {
+		t.Fatal("expected error for empty peers")
 	}
 }

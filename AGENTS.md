@@ -8,14 +8,15 @@ TideGraph 是以 **Rust** 为原生核心（`Cargo Workspace`）、通过纯 C �
 
 ## 1. 架构与安全五条红线（不可违背）
 
-1. **禁止默认核心强绑定 GPU 驱动**
-   - 默认构建（`cargo build`）必须仅依赖纯 CPU 组件（`arrow-rs`、`parquet`、`memmap2`、`rayon`、`roaring`、`simsimd`），确保任何无显卡机器零驱动报错运行。
-   - 多后端 GPU 构图核（`CubeCL / wgpu` 通用核，以及基于 `cudarc` 加载无 CMake 依赖的独立 `.cu` PTX 核）必须通过 Cargo Feature（`gpu`）隔离；外部 C 图加速库（`libcugraph_c`、`libhipgraph_c`、`libgraphblas`）必须通过 `libloading` 在运行时按需动态加载，缺失时返回类型化错误或回退至内置纯 Rust CPU 轨（如 `single-clustering` / `leiden-rs`）。
+1. **禁止默认核心强绑定 GPU 驱动，且显式指定 GPU 时严禁静默降级至 CPU**
+   - 默认构建（`cargo build`）必须仅依赖纯 CPU 组件（`arrow-rs`、`parquet`、`memmap2`、`rayon`、`roaring`、`pulp`/`faer`、`simsimd`、`rustworkx-core`、`petgraph`、`csv`），确保任何无显卡机器零驱动报错运行。
+   - 多后端 GPU 构图与计算核（`cudarc` 动态加载 PTX 核、`wgpu` 通用着色器核）必须通过 Cargo Feature（`gpu`）隔离；外部 C 图加速库（`libcugraph_c`、`libhipgraph_c`、`libgraphblas`）必须通过 `libloading` 在运行时按需动态加载。
+   - **仅在 `Engine::Auto` 模式下允许回退至纯 Rust CPU 轨**。一旦用户显式指定 `Engine::Gpu`（或 `"cuda"` / `"wgpu"`，含单次传参、`use_engine`、`set_engine`、`TIDEGRAPH_ENGINE=gpu`），遇到未开启 `gpu` Feature、无真实物理显卡（必须剔除 `WARP / llvmpipe` 等 `DeviceType::Cpu` 软件模拟适配器）、算法无 GPU 实现（如 `build_jaccard`、`leiden`、`louvain`、`scc`、`astar`、`mst`）或超出显存/寄存器限制时，**必须立即返回类型化错误（`Error::BackendNotAvailable` / `Error::BackendUnsupported`），严禁静默回退至 CPU 误导用户**。
 2. **禁止 FFI 边界栈展开（Panic Across FFI）与非测试 `.unwrap()`**
-   - `crates/tidegraph-ffi` 中每一个 `extern "C"` 函数必须用 `std::panic::catch_unwind` 包裹并转换为 `TgStatus` 错误码；跨语言大数组传递强制走 **Arrow C Data Interface (`ArrowArray` / `ArrowSchema`)** 零拷贝移交。
-   - 核心 Crate 非测试代码严禁调用 `.unwrap()` / `.expect()` 导致 Go 或 Python 宿主服务崩溃，所有错误统一用 `thiserror` 封装为 `Result<T, TideGraphError>`。
+   - `crates/ffi`（`tg-ffi`）中每一个 `extern "C"` 函数必须用 `std::panic::catch_unwind` 包裹并转换为 `TgStatus` 错误码；跨语言大数组传递强制走 **Arrow C Data Interface (`ArrowArray` / `ArrowSchema`)** 零拷贝移交。
+   - 核心 Crate 非测试代码严禁调用 `.unwrap()` / `.expect()` 导致 Go 或 Python 宿主服务崩溃，所有错误统一用 `thiserror` 封装为 `tidegraph::Result<T>`（`std::result::Result<T, tidegraph::Error>`）。
 3. **禁止分布式全网 Shuffle 与无限制发包**
-   - `tidegraph-runtime` 与 `tidegraphd` 节点间通信严禁全网交叉并发洗牌。
+   - `crates/runtime`（`tg-runtime`）与 `tidegraphd`（`tg-server`）节点间通信严禁全网交叉并发洗牌。
    - 跨机数据流转只能沿 **Arrow Flight 单向环（Ring Pipeline）** 传递压缩集合分块或实体聚合向量，且发送端必须串入 **`governor` 令牌桶限速器** 严格限制网卡带宽（`max_net_bw_bps`）。
 4. **禁止热路径逐节点堆分配与物化稠密相似度矩阵**
    - 在 $O(N)$ 节点级或 $O(|E|)$ 边级热循环内，严禁每次迭代分配堆内存（如 `Vec::new()`、`Box`、`format!`）；工作缓冲区与 Top-$K$ 小顶堆必须在分块循环外预分配复用。
@@ -23,19 +24,22 @@ TideGraph 是以 **Rust** 为原生核心（`Cargo Workspace`）、通过纯 C �
 5. **禁止在多语言 SDK 层重复实现计算或调度逻辑**
    - `sdks/go`、`sdks/python`、`sdks/cpp` 必须保持为极薄的语言习惯封装层（资源生命周期管理、错误转换、Arrow 零拷贝桥接或纯 Go Flight 客户端），核心算法与流控必须 100% 下沉在 Rust `crates/` 中。
 
-## 2. 仓库目录与单向依赖边界
+## 2. 仓库目录、Crate 命名与单向依赖边界
+
+`crates/` 子目录严禁附加冗余 `tidegraph-` 目录前缀；Cargo 内部子包统一采用短前缀 `tg-*`（避免 `core` 与 Rust 编译器内置 `::core` 标准库冲突），并由顶层门面 `crates/tidegraph`（包名 `tidegraph`）统一对外导出。所有第三方依赖必须严格满足宽松开源协议（`MIT` / `Apache-2.0` / `BSD`，严禁引入 `GPL` / `AGPL` 传染性依赖）。
 
 ```text
 TideGraph/
 ├── Cargo.toml                  # Rust Workspace 根配置
 ├── include/tidegraph.h         # cbindgen 自动生成的纯 C99 ABI 头文件（勿手改）
 ├── crates/
-│   ├── tidegraph-core/         # 基础类型、错误枚举、Arrow CSR/二部图、IDF 编码、GraphAr/mmap 读写
-│   ├── tidegraph-kernels/      # 纯内存/显存计算核（严禁触碰文件系统、环境变量或网络）
-│   ├── tidegraph-analytics/    # 免物化二部图传播 + libloading 动态加载 GraphBLAS/cuGraph_c/hipGRAPH_c
-│   ├── tidegraph-runtime/      # Ping-Pong 双缓冲预取、Arrow Flight 环形流、令牌桶限速、断点续算
-│   ├── tidegraph-server/       # 轻量分布式工作节点守护程序 `tidegraphd` 及 SSH 组环引导
-│   └── tidegraph-ffi/          # `extern "C"` 导出层，编译产出 libtidegraph(.dll/.so/.a)
+│   ├── tidegraph/              # [pkg: tidegraph] 唯一对外 Rust 顶层门面 (`use tidegraph as tg;`)
+│   ├── core/                   # [pkg: tg-core] 基础类型、Arrow CSR (`petgraph::visit` 零拷贝适配)、IDF 编码、CSV/GraphAr/mmap 读写
+│   ├── kernels/                # [pkg: tg-kernels] 纯内存/显存计算核（严禁触碰文件系统、环境变量或网络）
+│   ├── analytics/              # [pkg: tg-analytics] 常规拓扑指标、中心度/路径/连通/社区算子 + rustworkx-core 桥接 + libloading C 插件
+│   ├── runtime/                # [pkg: tg-runtime] 双态 Graph 句柄、Engine 路由、Ping-Pong 核外流、Flight 单向环、governor 限速、断点续算
+│   ├── server/                 # [pkg: tg-server] 轻量分布式工作节点守护程序 `tidegraphd` 及 SSH 组环引导
+│   └── ffi/                    # [pkg: tg-ffi] `extern "C"` 导出层，编译产出 libtidegraph(.dll/.so/.a)
 ├── sdks/
 │   ├── go/                     # cgo 本地嵌入绑定 + 纯 Go (CGO_ENABLED=0) Flight 远程集群客户端
 │   ├── python/                 # PyO3 + maturin 绑定 (`import tidegraph as tg`)
@@ -45,24 +49,28 @@ TideGraph/
 ```
 
 Crate 依赖方向严格单向：
-`tidegraph-server / tidegraph-ffi` $\rightarrow$ `tidegraph-runtime / tidegraph-analytics` $\rightarrow$ `tidegraph-kernels` $\rightarrow$ `tidegraph-core`。
+`tidegraph / tg-server / tg-ffi` $\rightarrow$ `tg-runtime` $\rightarrow$ `tg-analytics` $\rightarrow$ `tg-kernels` $\rightarrow$ `tg-core`。
 
 ## 3. 跨语言命名规范
 
 ### 3.1 各层命名风格
-- **Rust (`crates/`)**：模块/函数/变量 `snake_case`；结构体/枚举/`Trait` `PascalCase`；常量 `UPPER_SNAKE_CASE`。
-- **C-ABI (`include/tidegraph.h`)**：函数统一前缀 `tg_`（如 `tg_context_new`、`tg_context_free`），类型统一前缀 `Tg`（如 `TgStatus`、`TgContext`）。
+- **Rust (`crates/`)**：模块/函数/变量 `snake_case`；结构体/枚举/`Trait` `PascalCase` 且**禁止堆叠 `TideGraph` 前缀**（直接使用 `Error`、`Result<T>`、`Graph`、`CsrGraph`、`FeatureSet`、`VectorSet`、`Engine`、`BuildOpts`、`RingCluster`）；常量 `UPPER_SNAKE_CASE`。
+- **C-ABI (`include/tidegraph.h`)**：因 C99 无命名空间，函数统一前缀 `tg_`（如 `tg_import_csv`、`tg_graph_free`），类型统一前缀 `Tg`（如 `TgStatus`、`TgGraph`、`TgEngine`）。
 - **Go SDK (`sdks/go/`)**：导出符号 `PascalCase`，长耗时方法首参数接收 `ctx context.Context`，资源句柄实现 `Close() error`。
 - **Python SDK (`sdks/python/`)**：函数/变量 `snake_case`，类 `PascalCase`，公开符号必须在 `__init__.py` 的 `__all__` 中显式声明。
 
-### 3.2 函数动词前缀与算子后缀契约
-- `load_*` / `save_*`：涉及磁盘文件或远程存储 I/O（如 `load_entity_sets`, `save_graphar`）。
-- `encode_*` / `decode_*`：词频重编码、位签名生成或压缩变换，分配新内存。
-- `as_*`：**零拷贝借用或视图转换**，$O(1)$ 不复制底层大数组（如 `as_arrow_csr`, `as_dlpack_view`）。
-- `into_*` *(Rust)*：消费自身所有权的零拷贝转换；`to_*`：**触发深拷贝、跨设备搬运或序列化**（如 `to_device`, `to_csv`）。
-- `build_*` / `compute_*`：重计算构图或图挖掘入口（如 `build_jaccard_graph`, `compute_leiden`）。
-- `*_inplace`：原地修改预分配缓冲区或小顶堆（如 `update_topk_heap_inplace`）。
-- **算子硬件后缀**：内部具体后端函数必须带后缀，如 `*_cpu_simd`、`*_cpu_roaring`、`*_gpu_cubecl`、`*_gpu_cuda_ptx`、`*_plugin_cugraph`、`*_plugin_hipgraph`、`*_plugin_graphblas`。
+### 3.2 函数动词前缀与调度契约
+- **零强制 `ctx` 与零手动 `to_gpu`**：单机模式禁止强制用户先创建 `Context` 或手动调用 `.to_gpu()` / `.to_cpu()`；`Graph` 内部通过 `OnceLock` 维护透明显存缓存并统一封装 `InMemory`（全内存）与 `DiskScanned`（磁盘分块按需换入）双形态，执行后端通过四级 `Engine`（单次调用参数 > `use_engine` 作用域 > `set_engine` 全局设置 > `TIDEGRAPH_ENGINE` 环境变量 > 默认 `Auto`）控制。仅多机分布式组环时显式创建 `RingCluster`。
+- `import_*`：**全量导入已有显式图拓扑至内存**（零相似度计算，如 `import_csv`、`import_edges`、`import_csr`、`import_graphar`、`import_ipc_mmap`）。
+- `scan_*`：**懒加载挂载磁盘分块图或特征集**（初始内存 `< 1 MB`，算子通过双缓冲滑动窗口按需读块防 OOM，支持 `.subgraph(seeds, hops)` 按分块索引按需读取局部子图，如 `scan_graphar`、`scan_ipc`、`scan_features_parquet`）。
+- `export_*`：导出持久化图拓扑（`export_graphar`、`export_ipc`、`export_csv`）。
+- `load_*` / `encode_*`：将待构图的原始稀疏特征集或稠密向量加载进内存（`load_features_csv`、`load_features_parquet`、`encode_features_slice`、`load_vectors`）。
+- `build_*`：基于特征或稠密向量**通过算子计算生成新 `Graph`**（`build_jaccard`、`build_minhash`、`build_cosine_knn`）。
+- 常规拓扑指标、点边查询与图挖掘算法直接作为 `Graph` / `FeatureSet` 对象方法暴露：
+  - **常规属性与邻域子图**：`num_nodes`、`num_edges`、`is_directed`、`density`、`average_degree`、`max_degree`、`degree` / `in_degree` / `out_degree` / `weighted_degree`、`degrees`、`degree_histogram`、`neighbors`、`has_edge`、`edge_weight`、`subgraph`、`induced_subgraph`、`filter_edges`、`transpose`；
+  - **中心度与图挖掘算法**：`degree_centrality`、`eigenvector_centrality`、`katz_centrality`、`pagerank`、`ppr`、`implicit_ppr`、`hits`、`betweenness_centrality`、`closeness_centrality`、`harmonic_centrality`、`bfs`、`sssp`、`astar`、`wcc`、`scc`、`toposort`、`mst`、`articulation_points`、`bridges`、`leiden`、`louvain`、`lpa`、`k_core`、`triangles`、`clustering_coefficient`；单步指定引擎统一用 `engine=`（Python）或 `*_on(Engine)`（Rust）。
+- `as_*`：**零拷贝借用或视图转换**，$O(1)$ 不复制底层大数组（如 `as_arrow_csr`、`as_indptr`）；`*_inplace`：原地修改预分配缓冲区或小顶堆。
+- **算子内部硬件后缀**：内部具体后端函数必须带后缀，如 `*_cpu_simd`、`*_cpu_roaring`、`*_cpu_rayon`、`*_ooc_stream`、`*_gpu_cuda_ptx`、`*_gpu_wgpu`、`*_plugin_cugraph`、`*_plugin_hipgraph`、`*_plugin_graphblas`。
 
 ```rust
 // ❌ 错误：非测试代码 unwrap、FFI 未捕获 panic、参数无物理单位、混用偏移数组名
@@ -91,5 +99,5 @@ pub extern "C" fn tg_start_ring_stream(
 - **提交前检查**：
   - Rust：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`，并确保 `cbindgen` 生成的 `include/tidegraph.h` 已同步。
   - Go SDK：`go test -race ./...`；Python SDK：`ruff check`、`pyright`、`pytest`。
-- **跨后端一致性测试（Parity Test）**：每次新增或修改 `tidegraph-kernels` 与 `tidegraph-analytics` 算子，必须在 `tests/parity/` 下用含超级大户节点的幂律合成数据，断言 CPU 轨与 GPU 轨、单机内存与核外双缓冲/多机环形流输出结果一致。
+- **跨后端一致性测试（Parity Test）**：每次新增或修改 `crates/kernels`（`tg-kernels`）与 `crates/analytics`（`tg-analytics`）算子，必须在 `tests/parity/` 下用含超级大户节点的幂律合成数据，断言 CPU 轨与 GPU 轨、单机内存与核外双缓冲/多机环形流输出结果一致。
 - **文档与注释文风（说人话）**：只写清楚**设计原因、输入输出与内存所有权约束、边界条件、定量收益（附测试环境条件）**。严禁出现过程稿留痕（如“此前”“已修正”“本次修改”）及空洞套话（如“赋能”“闭环”“抓手”“生态位”“值得注意的是”）。

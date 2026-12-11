@@ -1,0 +1,965 @@
+{
+  "environment": {
+    "os": "Windows-10-10.0.26300-SP0",
+    "cpu": "AMD Ryzen 7 H 255 w/ Radeon 780M (8 Cores / 16 Threads, Zen 4 AVX-512)",
+    "gpu": "AMD Radeon 780M Graphics (RDNA 3, Vulkan / DirectX 12 via wgpu)",
+    "ram_gb": 48,
+    "python_version": "3.11.0",
+    "versions": {
+      "tidegraph": "0.2.0",
+      "petgraph": "0.8.3",
+      "igraph": "1.0.0",
+      "rustworkx": "0.18.1",
+      "scipy": "1.17.1",
+      "scikit_learn": "1.9.0rc1",
+      "numpy": "2.3.5",
+      "networkx": "3.6.1"
+    }
+  },
+  "rust": {
+    "gpu_backend_available": true,
+    "w1_ingestion_100k": {
+      "csv_size_mb": 17.333688735961914,
+      "graphar_size_mb": 0.00047779083251953125,
+      "num_directed_edges": 999945,
+      "num_nodes": 100000,
+      "num_undirected_csr_edges": 1999890,
+      "petgraph_adj_ram_mb": 23.649864196777344,
+      "petgraph_from_edges_mem": {
+        "max_ms": 13.5304,
+        "median_ms": 11.032,
+        "min_ms": 8.542599999999998,
+        "note": "petgraph::DiGraph from edges",
+        "runs": 5
+      },
+      "tidegraph_csr_ram_mb": 8.773391723632812,
+      "tidegraph_import_csv_directed": {
+        "max_ms": 578.6578,
+        "median_ms": 553.1760999999999,
+        "min_ms": 519.6757,
+        "note": "zero-row-alloc ByteRecord CSV",
+        "runs": 5
+      },
+      "tidegraph_import_csv_undirected": {
+        "max_ms": 675.3828,
+        "median_ms": 558.6974,
+        "min_ms": 516.6405,
+        "note": "undirected symmetrized CSR CSV",
+        "runs": 5
+      },
+      "tidegraph_import_edges_mem": {
+        "max_ms": 23.8363,
+        "median_ms": 21.799599999999998,
+        "min_ms": 20.174,
+        "note": "counting-sort in-memory edges",
+        "runs": 5
+      },
+      "tidegraph_import_graphar": {
+        "max_ms": 45.5719,
+        "median_ms": 44.2758,
+        "min_ms": 42.2457,
+        "note": "Snappy Parquet GraphAr eager import",
+        "runs": 5
+      },
+      "tidegraph_import_ipc_mmap": {
+        "max_ms": 23.8837,
+        "median_ms": 22.7408,
+        "min_ms": 19.7899,
+        "note": "64B-aligned Arrow IPC mmap import",
+        "runs": 5
+      },
+      "tidegraph_scan_catalog_ram_mb": 0.02,
+      "tidegraph_scan_graphar_lazy": {
+        "max_ms": 1.0348,
+        "median_ms": 0.47140000000000004,
+        "min_ms": 0.352,
+        "note": "<1 MB lazy DiskGraphCatalog mount",
+        "runs": 5
+      }
+    },
+    "w2_jaccard_powerlaw": [
+      {
+        "build_jaccard_idf_cpu": {
+          "max_ms": 10.7294,
+          "median_ms": 8.861,
+          "min_ms": 8.6479,
+          "note": "PPJoin rarity-prefix exact Jaccard (IDF)",
+          "runs": 3
+        },
+        "build_jaccard_unweighted_cpu": {
+          "max_ms": 41.2642,
+          "median_ms": 41.2642,
+          "min_ms": 36.7143,
+          "note": "PPJoin rarity-prefix exact Jaccard (Unweighted)",
+          "runs": 2
+        },
+        "build_minhash_cpu": {
+          "max_ms": 52.0087,
+          "median_ms": 51.3498,
+          "min_ms": 50.9323,
+          "note": "64B DOPH MinHash CPU SIMD",
+          "runs": 3
+        },
+        "build_minhash_gpu_wgpu": {
+          "max_ms": 29.1692,
+          "median_ms": 29.1039,
+          "min_ms": 27.7971,
+          "note": "64B DOPH MinHash wgpu (Radeon 780M)",
+          "runs": 3
+        },
+        "candidate_pairs": 12497500,
+        "encode_idf": {
+          "max_ms": 3.8781000000000003,
+          "median_ms": 2.9652,
+          "min_ms": 2.548,
+          "note": "IDF rarity encoding",
+          "runs": 5
+        },
+        "kept_edges_idf": 86727,
+        "kept_edges_unweighted": 159684,
+        "num_nodes": 5000,
+        "topk_workspace_mb": 1.220703125
+      },
+      {
+        "build_jaccard_idf_cpu": {
+          "max_ms": 28.6752,
+          "median_ms": 27.6058,
+          "min_ms": 24.5592,
+          "note": "PPJoin rarity-prefix exact Jaccard (IDF)",
+          "runs": 3
+        },
+        "build_jaccard_unweighted_cpu": {
+          "max_ms": 126.64269999999999,
+          "median_ms": 126.64269999999999,
+          "min_ms": 122.84989999999999,
+          "note": "PPJoin rarity-prefix exact Jaccard (Unweighted)",
+          "runs": 2
+        },
+        "build_minhash_cpu": {
+          "max_ms": 245.7154,
+          "median_ms": 208.2517,
+          "min_ms": 198.9116,
+          "note": "64B DOPH MinHash CPU SIMD",
+          "runs": 3
+        },
+        "build_minhash_gpu_wgpu": {
+          "max_ms": 118.22680000000001,
+          "median_ms": 114.2964,
+          "min_ms": 113.67439999999999,
+          "note": "64B DOPH MinHash wgpu (Radeon 780M)",
+          "runs": 3
+        },
+        "candidate_pairs": 49995000,
+        "encode_idf": {
+          "max_ms": 6.228199999999999,
+          "median_ms": 5.2051,
+          "min_ms": 3.9137,
+          "note": "IDF rarity encoding",
+          "runs": 5
+        },
+        "kept_edges_idf": 195333,
+        "kept_edges_unweighted": 319502,
+        "num_nodes": 10000,
+        "topk_workspace_mb": 1.220703125
+      },
+      {
+        "build_jaccard_idf_cpu": {
+          "max_ms": 95.6178,
+          "median_ms": 95.3138,
+          "min_ms": 90.992,
+          "note": "PPJoin rarity-prefix exact Jaccard (IDF)",
+          "runs": 3
+        },
+        "build_jaccard_unweighted_cpu": {
+          "max_ms": 469.2478,
+          "median_ms": 469.2478,
+          "min_ms": 443.5212,
+          "note": "PPJoin rarity-prefix exact Jaccard (Unweighted)",
+          "runs": 2
+        },
+        "build_minhash_cpu": {
+          "max_ms": 1217.443,
+          "median_ms": 1069.9469,
+          "min_ms": 876.7199,
+          "note": "64B DOPH MinHash CPU SIMD",
+          "runs": 3
+        },
+        "build_minhash_gpu_wgpu": {
+          "max_ms": 524.5125,
+          "median_ms": 409.8905,
+          "min_ms": 385.36949999999996,
+          "note": "64B DOPH MinHash wgpu (Radeon 780M)",
+          "runs": 3
+        },
+        "candidate_pairs": 199990000,
+        "encode_idf": {
+          "max_ms": 15.2698,
+          "median_ms": 11.689400000000001,
+          "min_ms": 10.5786,
+          "note": "IDF rarity encoding",
+          "runs": 5
+        },
+        "kept_edges_idf": 568842,
+        "kept_edges_unweighted": 638940,
+        "num_nodes": 20000,
+        "topk_workspace_mb": 1.220703125
+      },
+      {
+        "build_jaccard_idf_cpu": {
+          "max_ms": 381.8485,
+          "median_ms": 366.07529999999997,
+          "min_ms": 360.48629999999997,
+          "note": "PPJoin rarity-prefix exact Jaccard (IDF)",
+          "runs": 3
+        },
+        "build_jaccard_unweighted_cpu": null,
+        "build_minhash_cpu": {
+          "max_ms": 5097.9574,
+          "median_ms": 4468.838500000001,
+          "min_ms": 3658.1773000000003,
+          "note": "64B DOPH MinHash CPU SIMD",
+          "runs": 3
+        },
+        "build_minhash_gpu_wgpu": {
+          "max_ms": 1499.7959,
+          "median_ms": 1411.9003,
+          "min_ms": 1371.7042,
+          "note": "64B DOPH MinHash wgpu (Radeon 780M)",
+          "runs": 3
+        },
+        "candidate_pairs": 799980000,
+        "encode_idf": {
+          "max_ms": 23.4214,
+          "median_ms": 21.0246,
+          "min_ms": 20.2652,
+          "note": "IDF rarity encoding",
+          "runs": 5
+        },
+        "kept_edges_idf": 1137607,
+        "kept_edges_unweighted": null,
+        "num_nodes": 40000,
+        "topk_workspace_mb": 1.220703125
+      }
+    ],
+    "w3_cosine_knn_20k_d256": {
+      "dim": 256,
+      "kept_edges": 640000,
+      "load_vectors": {
+        "max_ms": 6.0097,
+        "median_ms": 4.9963999999999995,
+        "min_ms": 4.9171,
+        "note": "L2-normalized VectorSet load",
+        "runs": 3
+      },
+      "num_nodes": 20000,
+      "tidegraph_cosine_knn_cpu": {
+        "max_ms": 2563.7844,
+        "median_ms": 2435.5568000000003,
+        "min_ms": 2168.8457,
+        "note": "L2-blocked pulp SIMD Tiled GEMM + Top-32 heap",
+        "runs": 3
+      },
+      "tidegraph_cosine_knn_gpu_wgpu": {
+        "max_ms": 25027.6072,
+        "median_ms": 24835.1247,
+        "min_ms": 21889.852600000002,
+        "note": "wgpu Radeon 780M Tiled Cosine KNN + VRAM Top-32 heap",
+        "runs": 3
+      },
+      "tidegraph_peak_tile_heap_mb": 1.236328125,
+      "top_k": 32
+    },
+    "w4_analytics_100k": {
+      "leiden_communities": 26,
+      "leiden_modularity": 0.20360078410369353,
+      "pagerank_iters": 12,
+      "petgraph_rust": {
+        "mst": {
+          "max_ms": 470.7728,
+          "median_ms": 373.6314,
+          "min_ms": 346.7255,
+          "note": "petgraph::algo::min_spanning_tree",
+          "runs": 5
+        },
+        "scc_tarjan": {
+          "max_ms": 76.1155,
+          "median_ms": 73.5869,
+          "min_ms": 68.3548,
+          "note": "petgraph::algo::tarjan_scc (requires 32 MiB stack; overflows 1 MiB default)",
+          "runs": 5
+        },
+        "sssp_dijkstra": {
+          "max_ms": 118.2976,
+          "median_ms": 109.02839999999999,
+          "min_ms": 101.725,
+          "note": "petgraph::algo::dijkstra",
+          "runs": 5
+        },
+        "wcc": {
+          "max_ms": 4.8892,
+          "median_ms": 3.9147000000000003,
+          "min_ms": 3.7719,
+          "note": "petgraph::algo::connected_components",
+          "runs": 5
+        }
+      },
+      "reachable_from_0_bfs": 98871,
+      "reachable_from_0_sssp": 98871,
+      "tidegraph_cpu": {
+        "betweenness_k64": {
+          "max_ms": 741.8593999999999,
+          "median_ms": 720.0399,
+          "min_ms": 707.3909000000001,
+          "note": "Parallel 64-pivot sampled Betweenness",
+          "runs": 3
+        },
+        "bfs": {
+          "max_ms": 6.6032,
+          "median_ms": 5.9667,
+          "min_ms": 4.0407,
+          "note": "Beamer Direction-Optimizing BFS",
+          "runs": 5
+        },
+        "k_core": {
+          "max_ms": 83.44279999999999,
+          "median_ms": 49.982400000000005,
+          "min_ms": 42.353300000000004,
+          "note": "Batagelj-Zaversnik O(N+|E|) K-Core",
+          "runs": 5
+        },
+        "leiden": {
+          "max_ms": 1106.6254,
+          "median_ms": 1075.3132,
+          "min_ms": 982.4163,
+          "note": "Parallel multi-level Leiden (Modularity)",
+          "runs": 3
+        },
+        "mst": {
+          "max_ms": 53.4546,
+          "median_ms": 48.808699999999995,
+          "min_ms": 48.238499999999995,
+          "note": "TideGraph Kruskal MST",
+          "runs": 5
+        },
+        "pagerank": {
+          "max_ms": 33.193599999999996,
+          "median_ms": 23.2961,
+          "min_ms": 17.1096,
+          "note": "Pull-CSC lock-free rayon PageRank",
+          "runs": 5
+        },
+        "scc": {
+          "max_ms": 99.6447,
+          "median_ms": 47.074999999999996,
+          "min_ms": 40.764,
+          "note": "FW-BW trim + non-recursive Tarjan SCC",
+          "runs": 5
+        },
+        "sssp": {
+          "max_ms": 49.1616,
+          "median_ms": 48.6696,
+          "min_ms": 44.7112,
+          "note": "Delta-Stepping / Dijkstra SSSP",
+          "runs": 5
+        },
+        "triangles": {
+          "max_ms": 62.063300000000005,
+          "median_ms": 55.158699999999996,
+          "min_ms": 42.9972,
+          "note": "Degree-Ordered DAG Triangle Counting",
+          "runs": 5
+        },
+        "wcc": {
+          "max_ms": 10.609499999999999,
+          "median_ms": 8.1813,
+          "min_ms": 2.1216999999999997,
+          "note": "Afforest lock-free pointer-jumping WCC",
+          "runs": 5
+        }
+      },
+      "tidegraph_gpu_wgpu": {
+        "bfs": {
+          "max_ms": 11.6961,
+          "median_ms": 9.6485,
+          "min_ms": 9.2976,
+          "note": "Persistent VRAM wgpu BFS",
+          "runs": 5
+        },
+        "pagerank": {
+          "cold_upload_plus_exec_ms": 109.60640000000001,
+          "hot_cached": {
+            "max_ms": 76.09009999999999,
+            "median_ms": 69.51820000000001,
+            "min_ms": 64.4922,
+            "note": "Persistent VRAM GpuCsrHandle PageRank (hot)",
+            "runs": 5
+          }
+        },
+        "sssp": {
+          "max_ms": 48.8677,
+          "median_ms": 41.586400000000005,
+          "min_ms": 36.5761,
+          "note": "Persistent VRAM wgpu SSSP",
+          "runs": 5
+        },
+        "triangles": {
+          "max_ms": 51.0994,
+          "median_ms": 48.1032,
+          "min_ms": 47.4129,
+          "note": "Persistent VRAM wgpu Triangle Counting",
+          "runs": 5
+        },
+        "wcc": {
+          "max_ms": 10.4133,
+          "median_ms": 7.4374,
+          "min_ms": 6.5950999999999995,
+          "note": "Shiloach-Vishkin Hook & Jump wgpu WCC",
+          "runs": 5
+        }
+      },
+      "tidegraph_ooc_scan": {
+        "pagerank": {
+          "max_ms": 603.6019,
+          "median_ms": 575.7618,
+          "min_ms": 546.3829999999999,
+          "note": "Out-of-Core 2-slot Ping-Pong scan_graphar PageRank",
+          "runs": 3
+        },
+        "wcc": {
+          "max_ms": 75.8905,
+          "median_ms": 66.20479999999999,
+          "min_ms": 49.0673,
+          "note": "Single-pass Out-of-Core scan_graphar WCC",
+          "runs": 3
+        }
+      },
+      "total_triangles": 22833
+    },
+    "w4_analytics_10k": {
+      "bfs": {
+        "max_ms": 2.4419,
+        "median_ms": 1.7857,
+        "min_ms": 1.0739,
+        "note": "BFS 10K",
+        "runs": 5
+      },
+      "k_core": {
+        "max_ms": 3.6491000000000002,
+        "median_ms": 2.1052000000000004,
+        "min_ms": 2.0116,
+        "note": "K-Core 10K",
+        "runs": 5
+      },
+      "leiden": {
+        "max_ms": 87.90480000000001,
+        "median_ms": 80.7149,
+        "min_ms": 77.6399,
+        "note": "Leiden 10K",
+        "runs": 5
+      },
+      "leiden_modularity": 0.2065874338076144,
+      "num_directed_edges": 99945,
+      "num_nodes": 10000,
+      "pagerank": {
+        "max_ms": 5.5766,
+        "median_ms": 3.4006000000000003,
+        "min_ms": 2.7469,
+        "note": "PageRank 10K",
+        "runs": 5
+      },
+      "scc": {
+        "max_ms": 1.4661,
+        "median_ms": 1.3879000000000001,
+        "min_ms": 0.9943000000000001,
+        "note": "SCC 10K",
+        "runs": 5
+      },
+      "sssp": {
+        "max_ms": 10.6547,
+        "median_ms": 8.9227,
+        "min_ms": 8.7407,
+        "note": "SSSP 10K",
+        "runs": 5
+      },
+      "total_triangles": 13106,
+      "triangles": {
+        "max_ms": 6.164000000000001,
+        "median_ms": 4.4714,
+        "min_ms": 3.9593,
+        "note": "Triangles 10K",
+        "runs": 5
+      },
+      "wcc": {
+        "max_ms": 2.2444,
+        "median_ms": 1.2117,
+        "min_ms": 0.7092999999999999,
+        "note": "WCC 10K",
+        "runs": 5
+      }
+    },
+    "w4_betweenness_exact_2k": {
+      "exact_brandes": {
+        "max_ms": 94.5776,
+        "median_ms": 94.4001,
+        "min_ms": 86.8769,
+        "note": "Zero-copy rustworkx-core exact Brandes 2K",
+        "runs": 3
+      },
+      "num_edges": 15964,
+      "num_nodes": 2000,
+      "sampled_k64": {
+        "max_ms": 6.3829,
+        "median_ms": 4.1648,
+        "min_ms": 3.2607,
+        "note": "Parallel 64-pivot sampled Brandes 2K",
+        "runs": 5
+      }
+    },
+    "w5_ring_and_ooc": {
+      "disk_scanned_2hop_subgraph": {
+        "max_ms": 42.109,
+        "median_ms": 35.9379,
+        "min_ms": 35.6199,
+        "note": "2-hop frontier chunk-indexed subgraph on DiskScanned",
+        "runs": 5
+      },
+      "in_memory_2hop_subgraph": {
+        "max_ms": 4.428999999999999,
+        "median_ms": 3.8686,
+        "min_ms": 3.3467000000000002,
+        "note": "2-hop BFS subgraph on InMemory",
+        "runs": 5
+      },
+      "subgraph_2hop_edges": 25956,
+      "subgraph_2hop_nodes": 6438
+    }
+  },
+  "python_competitors": {
+    "w1_ingestion_100k": {
+      "igraph_csv_tuplelist": {
+        "median_ms": 2664.349,
+        "min_ms": 2632.004,
+        "max_ms": 3032.788,
+        "runs": 3
+      },
+      "igraph_from_edges_mem": {
+        "median_ms": 629.24,
+        "min_ms": 600.966,
+        "max_ms": 715.559,
+        "runs": 5
+      },
+      "rustworkx_from_csv": {
+        "median_ms": 1290.641,
+        "min_ms": 1254.639,
+        "max_ms": 1292.599,
+        "runs": 3
+      },
+      "rustworkx_from_edges_mem": {
+        "median_ms": 130.958,
+        "min_ms": 93.869,
+        "max_ms": 140.217,
+        "runs": 5
+      },
+      "scipy_csr_from_arrays": {
+        "median_ms": 10.761,
+        "min_ms": 10.24,
+        "max_ms": 13.429,
+        "runs": 5
+      },
+      "networkx_from_csv": {
+        "median_ms": 5069.284,
+        "min_ms": 5029.419,
+        "max_ms": 5109.149,
+        "runs": 2
+      }
+    },
+    "w2_scipy_jaccard_powerlaw": [
+      {
+        "num_nodes": 5000,
+        "scipy_gemm_only": {
+          "median_ms": 394.095,
+          "min_ms": 388.592,
+          "max_ms": 399.063,
+          "runs": 3
+        },
+        "scipy_full_jaccard_topk": {
+          "median_ms": 1048.058,
+          "min_ms": 871.987,
+          "max_ms": 1083.605,
+          "runs": 3
+        },
+        "raw_gemm_nnz": 24839232,
+        "raw_gemm_ram_mb": 189.53,
+        "offdiag_nnz": 24834232,
+        "offdiag_ram_mb": 189.49,
+        "kept_edges": 159684
+      },
+      {
+        "num_nodes": 10000,
+        "scipy_gemm_only": {
+          "median_ms": 1614.965,
+          "min_ms": 1465.18,
+          "max_ms": 1714.944,
+          "runs": 3
+        },
+        "scipy_full_jaccard_topk": {
+          "median_ms": 3691.916,
+          "min_ms": 3610.692,
+          "max_ms": 3968.095,
+          "runs": 3
+        },
+        "raw_gemm_nnz": 99378376,
+        "raw_gemm_ram_mb": 758.23,
+        "offdiag_nnz": 99368376,
+        "offdiag_ram_mb": 758.16,
+        "kept_edges": 319502
+      },
+      {
+        "num_nodes": 20000,
+        "scipy_gemm_only": {
+          "median_ms": 6808.372,
+          "min_ms": 6808.372,
+          "max_ms": 6808.372,
+          "runs": 1
+        },
+        "scipy_full_jaccard_topk": {
+          "median_ms": 16821.385,
+          "min_ms": 16821.385,
+          "max_ms": 16821.385,
+          "runs": 1
+        },
+        "raw_gemm_nnz": 397659078,
+        "raw_gemm_ram_mb": 3033.97,
+        "offdiag_nnz": 397639078,
+        "offdiag_ram_mb": 3033.82,
+        "kept_edges": 638940
+      }
+    ],
+    "w3_cosine_knn_20k_d256": {
+      "numpy_openblas_full_gemm": {
+        "median_ms": 8526.953,
+        "min_ms": 8334.556,
+        "max_ms": 8954.481,
+        "runs": 3
+      },
+      "numpy_kept_edges": 640000,
+      "numpy_dense_matrix_ram_mb": 1525.88,
+      "sklearn_nearest_neighbors_njobs_all": {
+        "median_ms": 8808.357,
+        "min_ms": 8742.001,
+        "max_ms": 8841.789,
+        "runs": 3
+      },
+      "sklearn_kept_edges": 640000
+    },
+    "w4_analytics_100k": {
+      "igraph": {
+        "pagerank": {
+          "median_ms": 215.72,
+          "min_ms": 191.094,
+          "max_ms": 236.329,
+          "runs": 5
+        },
+        "bfs": {
+          "median_ms": 54.017,
+          "min_ms": 51.306,
+          "max_ms": 82.938,
+          "runs": 5
+        },
+        "sssp": {
+          "median_ms": 246.313,
+          "min_ms": 227.49,
+          "max_ms": 269.184,
+          "runs": 5
+        },
+        "wcc": {
+          "median_ms": 6.2,
+          "min_ms": 6.025,
+          "max_ms": 6.562,
+          "runs": 5
+        },
+        "scc": {
+          "median_ms": 149.369,
+          "min_ms": 143.418,
+          "max_ms": 175.19,
+          "runs": 5
+        },
+        "k_core": {
+          "median_ms": 56.448,
+          "min_ms": 52.595,
+          "max_ms": 56.886,
+          "runs": 5
+        },
+        "triangles": {
+          "median_ms": 180.687,
+          "min_ms": 177.312,
+          "max_ms": 181.588,
+          "runs": 3
+        },
+        "leiden": {
+          "median_ms": 6718.353,
+          "min_ms": 6549.646,
+          "max_ms": 6858.729,
+          "runs": 3
+        },
+        "leiden_modularity": 0.2275
+      },
+      "rustworkx": {
+        "pagerank": {
+          "median_ms": 248.593,
+          "min_ms": 242.482,
+          "max_ms": 316.552,
+          "runs": 5
+        },
+        "sssp": {
+          "median_ms": 225.273,
+          "min_ms": 220.809,
+          "max_ms": 231.685,
+          "runs": 5
+        },
+        "wcc": {
+          "median_ms": 177.022,
+          "min_ms": 174.188,
+          "max_ms": 179.36,
+          "runs": 5
+        },
+        "scc": {
+          "median_ms": 175.535,
+          "min_ms": 169.432,
+          "max_ms": 238.064,
+          "runs": 5
+        },
+        "k_core": {
+          "median_ms": 818.5,
+          "min_ms": 774.74,
+          "max_ms": 1010.192,
+          "runs": 5
+        },
+        "triangles": {
+          "median_ms": 842.48,
+          "min_ms": 752.296,
+          "max_ms": 851.809,
+          "runs": 3
+        }
+      },
+      "scipy_csgraph": {
+        "bfs": {
+          "median_ms": 13.499,
+          "min_ms": 12.294,
+          "max_ms": 14.444,
+          "runs": 5
+        },
+        "sssp": {
+          "median_ms": 71.181,
+          "min_ms": 68.791,
+          "max_ms": 75.524,
+          "runs": 5
+        },
+        "wcc": {
+          "median_ms": 46.593,
+          "min_ms": 40.963,
+          "max_ms": 50.589,
+          "runs": 5
+        },
+        "scc": {
+          "median_ms": 49.514,
+          "min_ms": 43.731,
+          "max_ms": 72.129,
+          "runs": 5
+        }
+      },
+      "networkx": {
+        "pagerank": {
+          "median_ms": 4228.912,
+          "min_ms": 3791.812,
+          "max_ms": 4666.013,
+          "runs": 2
+        },
+        "bfs": {
+          "median_ms": 504.371,
+          "min_ms": 441.765,
+          "max_ms": 601.532,
+          "runs": 3
+        },
+        "sssp": {
+          "median_ms": 1794.112,
+          "min_ms": 1787.255,
+          "max_ms": 1800.968,
+          "runs": 2
+        },
+        "wcc": {
+          "median_ms": 536.618,
+          "min_ms": 496.365,
+          "max_ms": 576.871,
+          "runs": 2
+        },
+        "scc": {
+          "median_ms": 1720.779,
+          "min_ms": 1475.909,
+          "max_ms": 1965.649,
+          "runs": 2
+        }
+      }
+    },
+    "w4_analytics_10k": {
+      "igraph": {
+        "pagerank": {
+          "median_ms": 12.592,
+          "min_ms": 10.345,
+          "max_ms": 16.58,
+          "runs": 5
+        },
+        "bfs": {
+          "median_ms": 4.054,
+          "min_ms": 2.074,
+          "max_ms": 9.197,
+          "runs": 5
+        },
+        "sssp": {
+          "median_ms": 20.639,
+          "min_ms": 18.612,
+          "max_ms": 32.961,
+          "runs": 5
+        },
+        "wcc": {
+          "median_ms": 0.63,
+          "min_ms": 0.569,
+          "max_ms": 0.935,
+          "runs": 5
+        },
+        "scc": {
+          "median_ms": 7.776,
+          "min_ms": 6.322,
+          "max_ms": 9.183,
+          "runs": 5
+        },
+        "k_core": {
+          "median_ms": 2.757,
+          "min_ms": 1.871,
+          "max_ms": 3.196,
+          "runs": 5
+        },
+        "triangles": {
+          "median_ms": 8.779,
+          "min_ms": 8.437,
+          "max_ms": 9.068,
+          "runs": 5
+        },
+        "leiden": {
+          "median_ms": 218.128,
+          "min_ms": 197.012,
+          "max_ms": 242.762,
+          "runs": 5
+        }
+      },
+      "rustworkx": {
+        "pagerank": {
+          "median_ms": 18.978,
+          "min_ms": 18.131,
+          "max_ms": 19.925,
+          "runs": 5
+        },
+        "sssp": {
+          "median_ms": 16.842,
+          "min_ms": 16.771,
+          "max_ms": 24.0,
+          "runs": 5
+        },
+        "wcc": {
+          "median_ms": 6.143,
+          "min_ms": 5.027,
+          "max_ms": 6.866,
+          "runs": 5
+        },
+        "scc": {
+          "median_ms": 5.57,
+          "min_ms": 4.684,
+          "max_ms": 6.27,
+          "runs": 5
+        },
+        "k_core": {
+          "median_ms": 40.937,
+          "min_ms": 37.564,
+          "max_ms": 46.756,
+          "runs": 5
+        },
+        "triangles": {
+          "median_ms": 19.607,
+          "min_ms": 15.315,
+          "max_ms": 31.48,
+          "runs": 5
+        }
+      },
+      "networkx": {
+        "pagerank": {
+          "median_ms": 208.169,
+          "min_ms": 190.646,
+          "max_ms": 1115.504,
+          "runs": 3
+        },
+        "bfs": {
+          "median_ms": 30.469,
+          "min_ms": 30.466,
+          "max_ms": 35.999,
+          "runs": 3
+        },
+        "sssp": {
+          "median_ms": 260.466,
+          "min_ms": 144.002,
+          "max_ms": 455.517,
+          "runs": 3
+        },
+        "wcc": {
+          "median_ms": 47.962,
+          "min_ms": 35.048,
+          "max_ms": 59.755,
+          "runs": 3
+        },
+        "scc": {
+          "median_ms": 112.544,
+          "min_ms": 107.788,
+          "max_ms": 113.328,
+          "runs": 3
+        },
+        "k_core": {
+          "median_ms": 250.034,
+          "min_ms": 221.677,
+          "max_ms": 264.738,
+          "runs": 3
+        },
+        "triangles": {
+          "median_ms": 287.304,
+          "min_ms": 286.969,
+          "max_ms": 287.638,
+          "runs": 2
+        },
+        "louvain": {
+          "median_ms": 14274.79,
+          "min_ms": 14237.463,
+          "max_ms": 14312.116,
+          "runs": 2
+        }
+      }
+    },
+    "w4_betweenness_exact_2k": {
+      "igraph": {
+        "median_ms": 421.701,
+        "min_ms": 418.674,
+        "max_ms": 427.676,
+        "runs": 3
+      },
+      "rustworkx": {
+        "median_ms": 98.154,
+        "min_ms": 88.275,
+        "max_ms": 99.598,
+        "runs": 3
+      },
+      "networkx": {
+        "median_ms": 24679.554,
+        "min_ms": 24679.554,
+        "max_ms": 24679.554,
+        "runs": 1
+      }
+    }
+  }
+}

@@ -1,0 +1,19 @@
+[package]
+name = "tg-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lightweight distributed Arrow Flight ring worker daemon (`tidegraphd`)"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "tidegraphd"
+path = "src/main.rs"
+
+[dependencies]
+tg-core.workspace = true
+tg-runtime.workspace = true
+tokio.workspace = true
+tonic.workspace = true

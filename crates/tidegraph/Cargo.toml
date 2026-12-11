@@ -1,0 +1,40 @@
+[package]
+name = "tidegraph"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "TideGraph unified Rust facade: all-scale graph computing and information mining engine"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+gpu = ["tg-runtime/gpu"]
+
+[[test]]
+name = "powerlaw_parity"
+path = "../../tests/parity/powerlaw_parity.rs"
+
+[[bin]]
+name = "graph_mining_bench"
+path = "../../benchmarks/graph_mining_bench.rs"
+
+[[example]]
+name = "competitor_bench"
+path = "../../benchmarks/competitor_bench.rs"
+
+[dependencies]
+tg-analytics.workspace = true
+tg-core.workspace = true
+tg-kernels.workspace = true
+tg-runtime.workspace = true
+
+[dev-dependencies]
+bytemuck.workspace = true
+petgraph.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tonic.workspace = true

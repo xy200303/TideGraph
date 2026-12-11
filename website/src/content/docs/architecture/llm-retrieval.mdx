@@ -3,15 +3,15 @@ title: LLM & RAG Retrieval Endpoints
 description: How AI coding agents, web crawlers, MCP tools, and external RAG vector databases consume TideGraph's machine-readable documentation.
 ---
 
-This documentation site is engineered natively for **LLM agents, RAG vector ingestion, and zero-JS WebFetch crawlers**. Every build emits four machine-readable layers alongside human HTML pages.
+This documentation site (`https://tg.xyun.dev`) is built natively for **LLM coding agents, RAG vector ingestion, and zero-JS WebFetch crawlers**. Every static build emits four machine-readable layers alongside human HTML pages.
 
 ## 1. Tiered `llms.txt` Indexes
 
 | Endpoint | Token Budget | Purpose |
 | --- | --- | --- |
 | `/llms.txt` | ~1.5k tokens | Structured index following `llmstxt.org`, linking every English and Chinese section directly to its clean `.md` Markdown twin. |
-| `/llms-small.txt` | `< 12k tokens` | High-density single-file reference covering all 4 graph ingestion paths, Rust/Python/Go/C++20 recipes, C99 ABI signatures, `tidegraphd` flags, and architectural invariants. Ideal for pasting straight into an agent prompt. |
-| `/llms-full.txt` | Full corpus | Complete bilingual documentation concatenated into pure JSX-stripped Markdown for 200k–1M context models. |
+| `/llms-small.txt` | `< 12k tokens` | High-density single-file cheatsheet covering zero-Context `import_*` / `scan_*` / `build_*`, 4-level `Engine` routing with explicit-GPU fail-fast, 24 graph algorithms, Rust/Python/Go/C++20 recipes, and C99 ABI signatures. |
+| `/llms-full.txt` | Full corpus | Complete bilingual documentation concatenated into pure JSX-stripped Markdown for long-context models. |
 
 ## 2. Per-Page Raw Markdown Twins (`*.md`)
 
@@ -21,7 +21,7 @@ Every documentation page has a 1-to-1 clean Markdown mirror generated at build t
 - HTML Page: `/sdk/c-abi/` &rarr; Clean Markdown: `/sdk/c-abi.md`
 - Chinese HTML Page: `/zh-cn/guide/loading-graphs/` &rarr; Clean Markdown: `/zh-cn/guide/loading-graphs.md`
 
-Every HTML page also declares `<link rel="alternate" type="text/markdown" href="...md" />` in `<head>` and renders an instant **`Copy Markdown`** button next to its `<h1>` title.
+Every HTML page declares `<link rel="alternate" type="text/markdown" href="...md" />` in `<head>` and renders an instant **`Copy Markdown`** button next to its `<h1>` title.
 
 ## 3. Pre-Chunked RAG Corpus (`/llms-chunks.json`)
 
@@ -33,17 +33,17 @@ External RAG pipelines (Dify, FastGPT, LangChain, LlamaIndex, Qdrant, Milvus, pg
   "project": "TideGraph",
   "chunks": [
     {
-      "id": "guide/loading-graphs#1-csv-edge-lists-load_edges_csv",
+      "id": "guide/loading-graphs#part-2--1-mb-out-of-core-lazy-disk-mounting-scan_",
       "doc_id": "guide/loading-graphs",
       "lang": "en",
       "section": "guide",
-      "title": "Loading & Saving Graphs — 1. CSV Edge Lists (load_edges_csv)",
-      "url": "https://.../guide/loading-graphs/#1-csv-edge-lists-load_edges_csv",
-      "markdown_url": "https://.../guide/loading-graphs.md",
+      "title": "Loading & Saving Graphs — Part 2: < 1 MB Out-of-Core Lazy Disk Mounting (scan_*)",
+      "url": "https://tg.xyun.dev/guide/loading-graphs/#part-2--1-mb-out-of-core-lazy-disk-mounting-scan_",
+      "markdown_url": "https://tg.xyun.dev/guide/loading-graphs.md",
       "sdk_tags": ["rust"],
-      "token_estimate": 215,
-      "code_blocks": [{ "lang": "rust", "code": "..." }],
-      "content": "## 1. CSV Edge Lists (`load_edges_csv`)\n..."
+      "token_estimate": 195,
+      "code_blocks": [{ "lang": "rust", "code": "let huge = tg::scan_graphar(Path::new(\"./billion_edges.graphar\"))?;" }],
+      "content": "## Part 2: `< 1 MB` Out-of-Core Lazy Disk Mounting (`scan_*`)\n..."
     }
   ]
 }
@@ -51,4 +51,4 @@ External RAG pipelines (Dify, FastGPT, LangChain, LlamaIndex, Qdrant, Milvus, pg
 
 ## 4. Coding Agent Skill Endpoint (`/SKILL.md`)
 
-Point Claude Code, Cursor, Antigravity, or Codex directly to `/SKILL.md` (or save it under `.agents/skills/tidegraph/SKILL.md`) to equip your coding agent with TideGraph's ingestion decision tree, zero-copy naming conventions, and hardware/ring flags.
+Point Claude Code, Cursor, Antigravity, or Codex directly to `/SKILL.md` (or save it under `.agents/skills/tidegraph/SKILL.md`) to equip your coding agent with TideGraph's zero-Context verb taxonomy, explicit-GPU fail-fast contract, and multi-language API conventions.

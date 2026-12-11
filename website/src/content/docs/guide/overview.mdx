@@ -1,47 +1,59 @@
 ---
 title: Overview
-description: Architecture, design goals, and use cases of the TideGraph all-scale graph computing and information mining engine.
+description: Zero-Context architecture, dual-state Graph abstraction, four-level Engine routing, and 20+ graph algorithms in TideGraph v0.2.0.
 ---
 
-TideGraph (**TI**led **D**istributed **E**ngine for Complex **Graph**s) is a general-purpose graph computing and complex information mining engine implemented in Rust, exposed to Python, Go, and C++20 through a panic-guarded C99 ABI (`include/tidegraph.h`) and the Apache Arrow C Data Interface.
+TideGraph (**TI**led **D**istributed **E**ngine for Complex **Graph**s) is an all-scale graph computing and information mining engine written in Rust, exposed to Python, Go, and C++20 through a panic-guarded C99 ABI (`include/tidegraph.h`) and the Apache Arrow C Data Interface.
 
-## What Problem TideGraph Solves
+## Zero-Context Verb Taxonomy & Unified Dual-State `Graph`
 
-Graph workloads usually split across two incompatible toolchains:
+Single-machine workloads never require creating a `Context` or manually calling `.to_gpu()`. Every public entrypoint follows four clear verb categories across Rust, Python, Go, and C++20:
 
-- **Single-node script libraries** (`NetworkX`, `petgraph`) read small `.csv` edge lists effortlessly, but hit memory ceilings once edge counts cross tens of millions or when a single high-frequency feature connects hundreds of thousands of nodes.
-- **JVM cluster frameworks** (`Spark GraphX`) scale horizontally, yet pay high serialization overhead and frequently saturate shared data-center switches during All-to-All Shuffle on skewed power-law graphs.
+1. **`import_*` / `export_*` — Eager In-Memory Graph Topologies**
+   Load or persist an existing graph in memory with zero similarity computation and lazy internal `OnceLock` VRAM caching:
+   - `import_csv`: Zero-row-allocation SIMD `.csv` / `.tsv` edge loader (`src,dst` or `src,dst,weight`) with automatic string/integer dictionary interning.
+   - `import_graphar` / `export_graphar`: Snappy chunked **Apache GraphAr** Parquet archives (~85% smaller than text CSV).
+   - `import_ipc_mmap` / `export_ipc`: 64-byte aligned **Arrow IPC `mmap`** files mapped directly from the OS page cache.
+   - `import_edges` / `import_csr` / `export_csv`: Zero-I/O in-memory tuples, pre-sorted CSR arrays, and human-readable CSV edge dumps.
+2. **`scan_*` — `< 1 MB` Out-of-Core Lazy Disk Mounting**
+   Mount larger-than-RAM disk graphs without loading full edge arrays upfront:
+   - `scan_graphar` and `scan_ipc` allocate `< 1 MB` of initial metadata. Graph algorithms stream chunks through a 2-slot Ping-Pong double buffer, while `g.subgraph(seeds, hops)` reads only the touched frontier disk chunks.
+3. **`load_*` / `encode_*` &rarr; `build_*` — Computational Graph Construction**
+   Construct a new Top-`K` similarity or KNN graph out of raw sparse features or dense embeddings:
+   - `build_jaccard`: Lossless exact Bayardo/PPJoin rarity-prefix filtered Top-`K` Jaccard construction.
+   - `build_minhash`: 64-byte DOPH 4-bit weighted MinHash Top-`K` construction across CPU SIMD, dynamic CUDA PTX, or cross-vendor `wgpu` GPUs.
+   - `build_cosine_knn`: L2-blocked `pulp` AVX-512/AVX2/NEON GEMM or GPU Top-`K` Cosine KNN construction over dense embeddings (`load_vectors`).
+4. **Object Methods on `Graph` & `FeatureSet` — Routine Topology & 20+ Graph Operators**
+   - **Topology & Subgraphs**: `num_nodes`, `num_edges`, `is_directed`, `density`, `average_degree`, `max_degree`, `degree`, `in_degree`, `out_degree`, `weighted_degree`, `degrees`, `degree_histogram`, `neighbors`, `has_edge`, `edge_weight`, `subgraph`, `induced_subgraph`, `filter_edges`, `to_undirected`, `transpose`.
+   - **Centrality & Random Walks**: `degree_centrality`, `eigenvector_centrality`, `katz_centrality`, `pagerank`, `ppr`, `hits`, `betweenness_centrality`, `closeness_centrality`, `harmonic_centrality`, and projection-free `features.implicit_ppr`.
+   - **Paths, Connectivity & Trees**: `bfs`, `sssp`, `astar`, `wcc`, `scc`, `toposort`, `mst`, `articulation_points`, `bridges`.
+   - **Community & Cohesion**: `leiden` (`Modularity` & `CPM`), `louvain`, `lpa`, `k_core`, `triangles`, `clustering_coefficient`.
 
-TideGraph unifies both regimes inside one lightweight native binary:
+## Four-Level `Engine` Priority & Strict Explicit-GPU Fail-Fast
 
-1. **Direct Small-to-Medium Graph Analytics**: Load `.csv` edge tables (`src,dst` or `src,dst,weight`) or in-memory `(src, dst, weight)` slices directly into contiguous Compressed Sparse Row (`CsrSimGraph`) memory for PageRank, Weakly Connected Components (`WCC`), and multi-level Leiden community clustering.
-2. **Built-In Co-Occurrence & Jaccard Graph Construction**: Convert raw `Node -> FeatureSet` tables (CSV or Parquet) into sparse Top-`K` similarity networks using lossless Bayardo/PPJoin rarity prefix filtering or 64-byte DOPH 4-bit weighted MinHash signatures—never materializing dense `Tile x Tile` similarity matrices.
-3. **Projection-Free Bipartite Mining (`Implicit PPR`)**: Compute Personalized PageRank and Random Walk with Restart directly across `Node <-> Feature` bipartite CSR structures without generating intermediate projected unipartite edges.
-4. **Out-of-Core & Bandwidth-Safe Ring Scaling**: Spill smoothly onto local NVMe via 2-slot Ping-Pong `Arrow IPC mmap` double buffering and `Apache GraphAr` chunked Parquet files, or distribute shards around a unidirectional Arrow Flight ring (`tidegraphd`) paced by a `governor` token-bucket rate limiter (`max_net_bw_bps`).
+Execution hardware is controlled without moving `Graph` handles across devices manually:
 
-## Typical Workloads
+`Single-call (engine= / *_on(Engine)) > Scoped (use_engine / with_engine) > Global (set_engine) > TIDEGRAPH_ENGINE env > Engine::Auto`
 
-| Scenario | Recommended TideGraph Pipeline |
-| --- | --- |
-| **Existing Relationship Tables** (citations, social links, payment flows) | `load_edges_csv` or `build_graph_from_edges` &rarr; `compute_pagerank` / `compute_wcc` / `compute_leiden` |
-| **RAG & Knowledge Graph Chunk Linking** (documents mapped to extracted entities/keywords) | `load_entity_sets_csv` / `load_entity_sets` &rarr; `build_jaccard_graph(top_k, threshold_tau)` &rarr; `save_graphar` |
-| **Personalized Seed Expansion & Recommendation** (users/items with million-degree popular tags) | `load_entity_sets` &rarr; `compute_implicit_ppr` (zero projected clique edges allocated) |
-| **Billion-Pair Out-of-Core Similarity Mining** (graphs exceeding single-machine RAM) | Configure `work_dir` for NVMe `Arrow IPC mmap` checkpointing, or launch `tidegraphd` ring workers with `--max-net-bw-bps` |
+- **`Engine::Auto`**: Routes large parallelizable workloads across physical CUDA PTX or `wgpu` GPUs when compiled with `--features gpu`, falling back seamlessly to multi-core Rust CPU threads when no GPU is present or when an operator is CPU-native.
+- **Explicit `Engine::Gpu` (`"gpu"`, `"cuda"`, `"wgpu"`)**: Strictly locks physical GPU execution, rejects CPU software rasterizers (`WARP` / `llvmpipe`), and **immediately returns `Error::BackendNotAvailable` or `Error::BackendUnsupported` without ever silently downgrading to CPU**.
 
 ## Crate & SDK Topology
 
-All heavy computation, memory scheduling, and bandwidth pacing live inside the Rust workspace. Language SDKs remain thin lifecycle and zero-copy Arrow wrappers:
+All computation, out-of-core paging, and bandwidth pacing live inside the Rust workspace (`crates/`). Language SDKs remain thin lifecycle and zero-copy Arrow wrappers:
 
 ```text
-tidegraph-server (tidegraphd) / tidegraph-ffi (include/tidegraph.h)
+tidegraph (Rust facade) / tg-server (tidegraphd) / tg-ffi (include/tidegraph.h)
         │
         ▼
-tidegraph-runtime (Ping-Pong mmap, Arrow Flight Ring, TokenBucketLimiter)
-tidegraph-analytics (Implicit PPR, Leiden, PageRank, WCC, dynamic C plugins)
+tg-runtime (Dual-state Graph, 4-level Engine router, Ping-Pong OOC, Flight Ring, governor QoS)
         │
         ▼
-tidegraph-kernels (PPJoin rarity prefix filter, 64B DOPH SIMD, wgpu shaders)
+tg-analytics (8 centralities, BFS/SSSP/A*, WCC/SCC/MST/Bridges, Leiden/Louvain/LPA/K-Core/Triangles, VRAM CSR, C plugins)
         │
         ▼
-tidegraph-core (CsrSimGraph, BipartiteEntitySets, CSV / Parquet / GraphAr / mmap)
+tg-kernels (PPJoin rarity prefix filter, 64B DOPH SIMD, pulp Tiled Cosine GEMM, cudarc PTX & wgpu WGSL)
+        │
+        ▼
+tg-core (CsrGraph + petgraph::visit zero-copy adapter, DiskGraphCatalog, CSV ByteRecord / GraphAr / mmap)
 ```

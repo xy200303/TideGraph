@@ -2,59 +2,65 @@ import type { APIRoute } from 'astro';
 import { toAbsoluteUrl } from '../lib/urls';
 
 export const GET: APIRoute = async ({ site }) => {
-  const content = `# TideGraph — Compact LLM & Coding Agent Reference (llms-small.txt)
+  const content = `# TideGraph v0.2.0 — Compact LLM & Coding Agent Reference (llms-small.txt)
 
 > Repository: https://github.com/xy200303/TideGraph
 > Docs Index: ${toAbsoluteUrl(site, '/llms.txt')}
 > Full Corpus: ${toAbsoluteUrl(site, '/llms-full.txt')}
 > RAG Chunks: ${toAbsoluteUrl(site, '/llms-chunks.json')}
 
-## 1. What TideGraph Solves
+## 1. Zero-Context Verb Taxonomy & Unified Dual-State \`Graph\`
 
-TideGraph is a general-purpose, all-scale graph computing and complex information mining engine written in Rust:
-- **Small & Medium Graphs**: Load \`.csv\` edge lists (\`src,dst\` or \`src,dst,weight\`, string or integer IDs) or in-memory \`[(u, v, w)]\` tuples directly into compact CSR arrays for PageRank, Leiden clustering, and Weakly Connected Components (WCC).
-- **Co-Occurrence & Jaccard Graph Construction**: Convert sparse \`Node -> FeatureSet\` tables (CSV or Parquet) into Top-K similarity graphs using lossless Bayardo/PPJoin rarity prefix filtering (\`SimilarityMode::Exact\`) or 64-byte DOPH 4-bit weighted MinHash signatures (\`SimilarityMode::ApproxDoph\` on CPU SIMD or cross-vendor \`wgpu\` GPUs). Never materializes dense \`Tile x Tile\` matrices.
-- **Projection-Free Bipartite Mining (\`compute_implicit_ppr\`)**: Computes Personalized PageRank / Random Walk with Restart directly over \`Node <-> Feature\` bipartite CSR via two SpMV passes without materializing projected unipartite edges.
-- **Out-of-Core & Network-Safe Distributed Ring**: Scales past RAM with 2-slot Ping-Pong \`Arrow IPC mmap\` double buffering, \`Apache GraphAr\` chunked Parquet storage, atomic \`manifest.json\` tile checkpointing, and \`tidegraphd\` unidirectional Arrow Flight rings shaped by \`governor\` token buckets (\`max_net_bw_bps\`).
+TideGraph never forces single-machine callers to instantiate a \`Context\` or call manual \`.to_gpu()\`. One unified \`Graph\` type encapsulates eager \`InMemory\` CSR (with lazy internal \`OnceLock\` VRAM caching) and \`< 1 MB\` \`DiskScanned\` out-of-core chunked catalogs:
 
-## 2. Four Graph Ingestion Modes
+1. **Eager In-Memory Import & Export (\`import_*\` / \`export_*\`)** — Zero similarity compute:
+   - \`import_csv(path, has_header, delimiter, directed)\`: Zero-row-alloc SIMD CSV/TSV edge loader (\`src,dst\` or \`src,dst,weight\`).
+   - \`import_graphar(root_dir)\` / \`export_graphar(root_dir, chunk_nodes)\`: Snappy chunked **Apache GraphAr** Parquet archives.
+   - \`import_ipc_mmap(ipc_path)\` / \`export_ipc(ipc_path)\`: 64-byte aligned **Arrow IPC \`mmap\`** shards.
+   - \`import_edges(edges, directed)\`, \`import_csr(num_nodes, indptr, indices, weights)\`, \`export_csv(csv_path, max_edges)\`.
 
-1. **CSV Edge List**: \`ctx.load_edges_csv(path, has_header, delimiter, directed)\`
-2. **In-Memory Edge Tuples / Raw CSR**: \`ctx.build_graph_from_edges(num_nodes_hint, &edges, directed)\` or \`CsrSimGraph::new(num_nodes, indptr, indices, weights)\`
-3. **Apache GraphAr & Arrow IPC mmap**: \`load_graphar(dir)\` / \`save_graphar(graph, dir, chunk_nodes)\` / \`load_tile_arrow_ipc_mmap(path)\`
-4. **Feature Co-Occurrence Builder**: \`ctx.load_entity_sets_csv(...)\` or \`ctx.load_entity_sets_parquet(...)\` -> \`ctx.build_jaccard_graph(&bipartite, &opts)\`
+2. **Out-of-Core Lazy Disk Scan (\`scan_*\`, \`< 1 MB\` Initial RAM)**:
+   - \`scan_graphar(root_dir)\`, \`scan_ipc(ipc_path, chunk_nodes)\`: Mount billion-edge disk graphs in \`< 1 MB\` RAM; algorithms stream chunks via 2-slot Ping-Pong prefetching, and \`g.subgraph(seeds, hops)\` loads only touched frontier disk chunks.
+
+3. **Load Features / Vectors & Compute New Graphs (\`load_*\` / \`encode_*\` -> \`build_*\`)**:
+   - \`load_features_csv\`, \`load_features_parquet\`, \`encode_features_slice\`, \`encode_features_csr\` -> \`FeatureSet\`.
+   - \`features.build_jaccard(opts)\`: Lossless exact PPJoin rarity-prefix filtered Top-K Jaccard construction.
+   - \`features.build_minhash(opts)\`: 64-byte DOPH 4-bit weighted MinHash Top-K construction (CPU SWAR \`POPCNT\`, CUDA PTX, or cross-vendor \`wgpu\`).
+   - \`load_vectors(flat_data, dim)\` -> \`vectors.build_cosine_knn(opts)\`: L2-blocked \`pulp\` SIMD GEMM or CUDA PTX / \`wgpu\` Top-K Cosine KNN.
+
+4. **Routine Topology & 20+ Graph Algorithms on \`Graph\` / \`FeatureSet\`**:
+   - **Topology & Subgraphs**: \`num_nodes\`, \`num_edges\`, \`is_directed\`, \`density\`, \`average_degree\`, \`max_degree\`, \`degree\`, \`in_degree\`, \`out_degree\`, \`weighted_degree\`, \`degrees\`, \`degree_histogram\`, \`neighbors\`, \`has_edge\`, \`edge_weight\`, \`subgraph\`, \`induced_subgraph\`, \`filter_edges\`, \`to_undirected\`, \`transpose\`.
+   - **Centrality & Walks**: \`degree_centrality\`, \`eigenvector_centrality\`, \`katz_centrality\`, \`pagerank\`, \`ppr\`, \`hits\`, \`betweenness_centrality\` (exact Brandes + k-pivot sampling), \`closeness_centrality\`, \`harmonic_centrality\`, \`features.implicit_ppr\`.
+   - **Traversal, Connectivity & Trees**: \`bfs\` (direction-optimizing), \`sssp\` (Delta-Stepping / Dijkstra), \`astar\`, \`wcc\` (Afforest / GPU Hook-and-Jump), \`scc\` (FW-BW + Tarjan), \`toposort\`, \`mst\` (Kruskal), \`articulation_points\`, \`bridges\`.
+   - **Community & Cohesion**: \`leiden\` (\`Modularity\` / \`CPM\`), \`louvain\`, \`lpa\`, \`k_core\`, \`triangles\` (degree-ordered DAG), \`clustering_coefficient\`.
+
+## 2. Four-Level \`Engine\` Routing & Strict Explicit-GPU Fail-Fast
+
+- Priority: **Single-call (\`engine=\` / \`*_on(Engine)\`) > Scoped (\`use_engine\` / \`with_engine\`) > Global (\`set_engine\`) > \`TIDEGRAPH_ENGINE\` env > \`Auto\`**.
+- **Strict Fail-Fast**: Only \`Auto\` may fall back to CPU. Explicit \`Engine::Gpu\` (\`"gpu"\`, \`"cuda"\`, \`"wgpu"\`) rejects software adapters (\`WARP\` / \`llvmpipe\`) and returns \`Error::BackendNotAvailable\` / \`Error::BackendUnsupported\` immediately if physical GPU execution is unavailable.
 
 ## 3. Multi-Language Quick Reference
 
-### 3.1 Rust (\`tidegraph-runtime\`, \`tidegraph-kernels\`, \`tidegraph-core\`)
+### 3.1 Rust (\`tidegraph\` facade over \`tg-core\`, \`tg-kernels\`, \`tg-analytics\`, \`tg-runtime\`)
 
 \`\`\`rust
 use std::path::Path;
-use tidegraph_kernels::{ComputeDevice, SimilarityMode};
-use tidegraph_runtime::{Context, ContextConfig, JaccardBuildOptions};
+use tidegraph::{self as tg, BuildOpts, Engine};
 
-let ctx = Context::new(ContextConfig {
-    device: ComputeDevice::Auto,
-    tile_nodes: 8192,
-    max_net_bw_bps: 150 * 1024 * 1024,
-    work_dir: None,
-})?;
+// 1. Eager import or <1 MB out-of-core scan
+let g = tg::import_csv(Path::new("edges.csv"), true, b',', false)?;
+let pr = g.pagerank(0.85, 50, 1e-6)?;
+let wcc = g.wcc()?;
+let leiden = g.leiden(1.0)?;
 
-// A. Direct CSV edge-list analytics
-let g = ctx.load_edges_csv(Path::new("edges.csv"), true, b',', false)?;
-let pr = ctx.compute_pagerank(&g, 0.85, 50, 1e-6)?;
-let wcc = ctx.compute_wcc(&g)?;
-let leiden = ctx.compute_leiden(&g, 1.0)?;
+let huge = tg::scan_graphar(Path::new("./billion.graphar"))?;
+let local_sub = huge.subgraph(&[0, 42], 2)?;
 
-// B. Bipartite feature co-occurrence & Top-K Jaccard construction
-let bi = ctx.load_entity_sets_csv(Path::new("item_features.csv"), true, b',', '|', true)?;
-let ppr = ctx.compute_implicit_ppr(&bi, &[0], 0.85, 30, 1e-6)?;
-let sim = ctx.build_jaccard_graph(&bi, &JaccardBuildOptions {
-    top_k: 50,
-    threshold_tau: 0.30,
-    mode: SimilarityMode::Exact,
-    save_graphar_dir: Some("./sim.graphar".into()),
-    ..JaccardBuildOptions::default()
+// 2. Scoped CPU override & feature/vector similarity graph construction
+let sim = tg::with_engine(Engine::Cpu, || {
+    let features = tg::load_features_csv(Path::new("item_features.csv"), true, b',', '|', true)?;
+    let _ppr = features.implicit_ppr(&[0], 0.85, 30, 1e-6)?;
+    features.build_jaccard(&BuildOpts::new(50, 0.30))
 })?;
 \`\`\`
 
@@ -63,36 +69,35 @@ let sim = ctx.build_jaccard_graph(&bi, &JaccardBuildOptions {
 \`\`\`python
 import tidegraph as tg
 
-with tg.Context(device="auto", tile_nodes=8192, work_dir="./nvme_cache") as ctx:
-    # A. Direct CSV or in-memory edges
-    g = ctx.load_edges_csv("edges.csv", has_header=True, directed=False)
-    labels, modularity = g.compute_leiden(resolution=1.0)
-    pr_scores = g.compute_pagerank(alpha=0.85, max_iters=50, tol_l1=1e-6)
+g = tg.import_csv("edges.csv", has_header=True, directed=False)
+labels, modularity = g.leiden(resolution=1.0)
+pr_scores = g.pagerank(alpha=0.85, max_iters=50, tol_l1=1e-6)
 
-    # B. Co-occurrence Jaccard graph from Parquet or CSV
-    bi = ctx.load_entity_sets("node_features.parquet", "node_id", "features", weighted_idf=True)
-    node_scores, feat_scores = bi.compute_implicit_ppr(seed_nodes=[0], alpha=0.85)
-    sim = bi.build_jaccard_graph(top_k=50, threshold_tau=0.30, mode="exact", save_path="./sim.graphar")
-    sim.to_csv("./top_edges.csv", max_edges=1000)
+huge = tg.scan_graphar("./billion.graphar")
+sub = huge.subgraph(seeds=[0], hops=2)
+
+with tg.use_engine("cpu"):
+    features = tg.load_features_parquet("node_features.parquet", "node_id", "features")
+    node_scores, feat_scores = features.implicit_ppr(seeds=[0], alpha=0.85)
+    sim = features.build_jaccard(top_k=50, threshold_tau=0.30, out_dir="./sim.graphar")
+    sim.export_csv("./top_edges.csv", max_edges=1000)
 \`\`\`
 
 ### 3.3 Go SDK (\`github.com/xy200303/TideGraph/sdks/go\`)
 
-Dual-mode: \`Cluster: "flight://host:9000"\` compiles with \`CGO_ENABLED=0\`; \`Cluster: "local"\` uses \`-tags tidegraph_cgo\`.
+Dual-mode: \`DialRing\` compiles with \`CGO_ENABLED=0\`; embedded local mode uses \`-tags tidegraph_cgo\` (\`ImportCSV\`, \`ImportGraphAr\`, \`ScanGraphAr\`, \`EncodeFeaturesCSR\`, \`LoadVectors\`, \`BuildJaccard\`, \`BuildMinHash\`, \`BuildCosineKNN\`).
 
 \`\`\`go
-tg, err := tidegraph.NewContext(tidegraph.Config{
-    Cluster:     "flight://192.168.1.10:9000",
-    Device:      tidegraph.DeviceAuto,
-    TileNodes:   8192,
+ring, err := tidegraph.DialRing(tidegraph.RingConfig{
+    Peers:       []string{"flight://192.168.1.10:9000", "flight://192.168.1.11:9000"},
+    LocalRank:   0,
     MaxNetBwBps: 150 * 1024 * 1024,
 })
 if err != nil {
     return err
 }
-defer tg.Close()
-
-err = tg.PingRemote(ctx, 2000)
+defer ring.Close()
+err = ring.PingPeers(ctx, 2000)
 \`\`\`
 
 ### 3.4 C++20 Header-Only RAII SDK (\`sdks/cpp/include/tidegraph.hpp\`)
@@ -100,36 +105,21 @@ err = tg.PingRemote(ctx, 2000)
 \`\`\`cpp
 #include "tidegraph.hpp"
 
-tidegraph::Context ctx(TG_DEVICE_AUTO, 8192, 150ULL * 1024 * 1024);
-auto graph = ctx.load_edges_csv("edges.csv", true, ',', false);
-auto leiden = ctx.compute_leiden(graph, 1.0f);
+auto graph = tidegraph::import_csv("edges.csv", true, ',', false);
+auto [labels, modularity] = graph.leiden(1.0f);
+auto pr = graph.pagerank(0.85f, 50, 1e-6f);
 
 std::span<const int64_t> indptr = graph.as_indptr();
 std::span<const uint32_t> indices = graph.as_indices();
 std::span<const float> weights = graph.as_weights();
 \`\`\`
 
-## 4. C99 ABI Contract (\`include/tidegraph.h\`)
+## 4. C99 ABI Contract (\`include/tidegraph.h\`, library \`libtidegraph_ffi\`)
 
-- Status codes: \`TG_STATUS_OK (0)\`, \`TG_STATUS_INVALID_ARGUMENT (1)\`, \`TG_STATUS_IO_ERROR (2)\`, \`TG_STATUS_BACKEND_UNAVAILABLE (3)\`, \`TG_STATUS_RUNTIME_ERROR (4)\`, \`TG_STATUS_PANIC_CAUGHT (99)\`.
-- Devices: \`TG_DEVICE_AUTO (0)\`, \`TG_DEVICE_CPU_SIMD (1)\`, \`TG_DEVICE_CPU_ROARING (2)\`, \`TG_DEVICE_GPU (3)\`.
-- Core exports: \`tg_context_new\`, \`tg_context_free\`, \`tg_load_edges_csv\`, \`tg_build_graph_from_edges\`, \`tg_load_entity_sets_csv\`, \`tg_load_entity_sets_parquet\`, \`tg_encode_bipartite_csr\`, \`tg_build_jaccard_graph\`, \`tg_compute_implicit_ppr\`, \`tg_compute_leiden\`, \`tg_compute_pagerank\`, \`tg_sim_graph_as_raw_csr\`, \`tg_sim_graph_export_arrow_csr\`, \`tg_save_graphar\`, \`tg_load_graphar\`, \`tg_sim_graph_to_csv\`, \`tg_last_error_message\`.
-
-## 5. Distributed Ring Worker (\`tidegraphd\`)
-
-\`\`\`bash
-cargo run --release -p tidegraph-server -- \\
-  --listen 0.0.0.0:9000 \\
-  --max-net-bw-bps 157286400 \\
-  --shard 0=./nvme_cache/shard_0
-\`\`\`
-
-## 6. Architectural Invariants & Naming Rules
-
-1. Default \`cargo build\` is 100% pure CPU with zero GPU driver link dependencies; \`--features gpu\` enables cross-vendor \`wgpu\` shaders (Vulkan/DX12/Metal), and vendor C libraries (\`libcugraph_c\`, \`libhipgraph_c\`, \`libgraphblas\`) load dynamically via \`libloading\`.
-2. Every \`extern "C"\` function wraps execution in \`catch_unwind\`; non-test Rust code forbids \`.unwrap()\` and \`.expect()\`.
-3. Distributed nodes stream shards strictly around a unidirectional Arrow Flight ring throttled by \`governor\` (\`max_net_bw_bps\`) — never All-to-All Shuffle.
-4. Sparse CSR arrays always use exact field names: \`indptr\` (\`i64\`, len N+1), \`indices\` (\`u32\`), \`weights\` (\`f32\`), \`degrees\` (\`u32\`). Physical units carry explicit suffixes (\`_bps\`, \`_bytes\`, \`_nodes\`, \`_ms\`).
+- Handles & Engine: \`TgGraph\`, \`TgFeatureSet\`, \`TgVectorSet\`, \`TgEngine\` (\`tg_set_engine\`, \`tg_reset_engine\`), \`TgStatus\` (\`TG_STATUS_BACKEND_UNAVAILABLE = 3\`, \`TG_STATUS_BACKEND_UNSUPPORTED = 5\`, \`TG_STATUS_PANIC_CAUGHT = 99\`).
+- Import / Scan / Export: \`tg_import_csv\`, \`tg_import_graphar\`, \`tg_import_ipc_mmap\`, \`tg_scan_graphar\`, \`tg_scan_ipc\`, \`tg_import_edges\`, \`tg_import_csr\`, \`tg_export_graphar\`, \`tg_export_ipc\`, \`tg_export_csv\`.
+- Features / Vectors & Graph Build: \`tg_load_features_csv\`, \`tg_load_features_parquet\`, \`tg_encode_features_csr\`, \`tg_load_vectors\`, \`tg_build_jaccard\`, \`tg_build_minhash\`, \`tg_build_cosine_knn\`.
+- Topology, Views & Operators: \`tg_graph_stats\`, \`tg_graph_degree\`, \`tg_graph_has_edge\`, \`tg_graph_subgraph\`, \`tg_graph_as_raw_csr\`, \`tg_graph_export_arrow_csr\`, \`tg_graph_degree_centrality\`, \`tg_graph_eigenvector_centrality\`, \`tg_graph_katz_centrality\`, \`tg_graph_pagerank\`, \`tg_graph_ppr\`, \`tg_features_implicit_ppr\`, \`tg_graph_hits\`, \`tg_graph_betweenness_centrality\`, \`tg_graph_closeness_centrality\`, \`tg_graph_bfs\`, \`tg_graph_sssp\`, \`tg_graph_wcc\`, \`tg_graph_scc\`, \`tg_graph_toposort\`, \`tg_graph_leiden\`, \`tg_graph_louvain\`, \`tg_graph_lpa\`, \`tg_graph_k_core\`, \`tg_graph_triangles\`, \`tg_graph_free\`.
 `;
 
   return new Response(content, {

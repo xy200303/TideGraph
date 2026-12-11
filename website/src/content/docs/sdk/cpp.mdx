@@ -1,24 +1,19 @@
 ---
 title: C++20 RAII SDK
-description: Header-only C++20 wrapper (sdks/cpp/include/tidegraph.hpp) providing move-only RAII handles and zero-copy std::span CSR views.
+description: Header-only zero-Context C++20 wrapper (sdks/cpp/include/tidegraph.hpp) providing move-only RAII handles (Graph, FeatureSet, VectorSet) and zero-copy std::span CSR views.
 ---
 
-TideGraph ships a single-header C++20 SDK at `sdks/cpp/include/tidegraph.hpp`. It wraps `include/tidegraph.h` with deterministic RAII destructors, move-only semantics, typed exceptions (`tidegraph::TideGraphError`), and $O(1)$ zero-copy `std::span` views over CSR buffers.
+TideGraph ships a single-header C++20 SDK at `sdks/cpp/include/tidegraph.hpp`. It wraps `include/tidegraph.h` with deterministic RAII destructors, move-only handles (`Graph`, `FeatureSet`, `VectorSet`), typed exceptions (`tidegraph::Error`), and $O(1)$ zero-copy `std::span` views over contiguous CSR memory.
 
 ## Building & Linking
 
-1. Build the C-ABI library from the Rust workspace:
-   ```bash
-   cargo build --release -p tidegraph-ffi
-   ```
-   This produces:
-   - Windows: `target/release/tidegraph.dll` + `tidegraph.dll.lib`
-   - Linux: `target/release/libtidegraph.so` + `libtidegraph.a`
-   - macOS: `target/release/libtidegraph.dylib` + `libtidegraph.a`
+```bash
+cargo build --release -p tg-ffi
+```
 
-2. Compile your C++20 target (`-std=c++20` or `/std:c++20`) adding `include/` and `sdks/cpp/include/` to your include paths and linking `tidegraph`.
+Compile your C++20 target (`-std=c++20` or `/std:c++20`) adding `include/` and `sdks/cpp/include/` to your include paths and linking `tidegraph_ffi`.
 
-## Complete C++20 Usage
+## Complete Zero-Context C++20 Usage
 
 ```cpp
 #include <cstdint>
@@ -28,38 +23,32 @@ TideGraph ships a single-header C++20 SDK at `sdks/cpp/include/tidegraph.hpp`. I
 
 int main() {
     try {
-        // 1. Initialize RAII Context (auto-calls tg_context_free on scope exit)
-        tidegraph::Context ctx(
-            TG_DEVICE_AUTO,
-            /*tile_nodes=*/250000,
-            /*max_net_bw_bps=*/150ULL * 1024ULL * 1024ULL
-        );
+        // 1. Eagerly import an existing graph or <1 MB mount via tidegraph::scan_graphar(...)
+        tidegraph::Graph g = tidegraph::import_csv("edges.csv", true, ',', false);
+        auto [communities, modularity] = g.leiden(1.0f);
+        std::vector<float> pr = g.pagerank(0.85f, 50, 1e-6f);
+        std::vector<uint32_t> wcc = g.wcc();
 
-        // 2. Direct CSV edge-list graph loading & Leiden community clustering
-        tidegraph::SimGraph g = ctx.load_edges_csv("edges.csv", true, ',', false);
-        std::vector<uint32_t> communities = ctx.compute_leiden(g, 1.0f);
-
-        // 3. Zero-copy O(1) std::span views over contiguous Rust CSR memory
+        // 2. Zero-copy O(1) std::span views over contiguous Rust CSR memory
         std::span<const int64_t> indptr = g.as_indptr();   // length: num_nodes + 1
         std::span<const uint32_t> indices = g.as_indices(); // length: num_edges
         std::span<const float> weights = g.as_weights();    // length: num_edges
 
         std::cout << "Nodes: " << g.num_nodes()
                   << ", Edges: " << g.num_edges()
-                  << ", First row degree: " << (indptr[1] - indptr[0]) << "\n";
+                  << ", Q: " << modularity << "\n";
 
-        // 4. Co-occurrence Jaccard graph construction from sparse feature sets
-        tidegraph::BipartiteSet bi = ctx.load_entity_sets_csv("features.csv", true, ',', '|', true);
-        tidegraph::SimGraph sim = ctx.build_jaccard_graph(
-            bi,
+        // 3. Build a new similarity graph from raw features or dense embeddings
+        tidegraph::FeatureSet features = tidegraph::load_features_csv("features.csv", true, ',', '|', true);
+        tidegraph::Graph sim = features.build_jaccard(
             /*top_k=*/50,
             /*threshold_tau=*/0.30f,
-            TG_SIMILARITY_MODE_EXACT,
-            "./sim_network.graphar"
+            "./sim_network.graphar",
+            TG_ENGINE_AUTO
         );
-        sim.to_csv("./top_edges.csv", 1000);
-    } catch (const tidegraph::TideGraphError& err) {
-        std::cerr << "TideGraph error (code " << err.status() << "): " << err.what() << "\n";
+        sim.export_csv("./top_edges.csv", 1000);
+    } catch (const tidegraph::Error& err) {
+        std::cerr << "TideGraph error (status " << err.status() << "): " << err.what() << "\n";
         return 1;
     }
     return 0;
@@ -68,5 +57,5 @@ int main() {
 
 ## Lifetime & Memory Safety Rules
 
-- `Context`, `BipartiteSet`, and `SimGraph` delete their copy constructors (`= delete`) and implement `noexcept` move constructors so double-free cannot occur.
-- `std::span` slices returned by `as_indptr()`, `as_indices()`, and `as_weights()` borrow memory owned by the `SimGraph` instance—do not outlive the `SimGraph` handle.
+- `Graph`, `FeatureSet`, and `VectorSet` delete copy constructors (`= delete`) and implement `noexcept` move semantics so double-free cannot occur.
+- `std::span` views returned by `as_indptr()`, `as_indices()`, and `as_weights()` borrow memory owned by the `Graph` instance and must not outlive it.

@@ -1,12 +1,10 @@
 //! Reproducible all-scale graph construction & information mining benchmark:
-//! evaluates rarity IDF encoding, projection-free bipartite PPR, streaming Top-K Jaccard co-occurrence
-//! graph construction under extreme power-law hub skew, and multi-level Leiden community clustering.
+//! evaluates rarity IDF feature encoding, projection-free bipartite PPR, streaming Top-K Jaccard
+//! co-occurrence graph construction under extreme power-law hub skew, Cosine KNN, and Leiden/K-Core/Triangles.
 
 use std::time::Instant;
 
-use tidegraph_core::{Result, TideGraphError};
-use tidegraph_kernels::{ComputeDevice, SimilarityMode};
-use tidegraph_runtime::{Context, ContextConfig, JaccardBuildOptions};
+use tidegraph::{self as tg, BuildOpts, Engine, Result};
 
 fn next_u64(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -42,20 +40,17 @@ fn run_benchmark() -> Result<()> {
     raw_indptr.push(0_i64);
 
     for i in 0..num_nodes {
-        // 5 ubiquitous super-hub features (IDs 0..5) present in 80% of nodes
         for hub_id in 0..5_u32 {
             if (next_u64(&mut rng) % 100) < 80 {
                 raw_indices.push(hub_id);
             }
         }
-        // Planted community co-occurrence signature (6 specific features per community)
         let cid = (i % num_clusters) as u32;
         for m in 0..6_u32 {
             if (next_u64(&mut rng) % 100) < 90 {
                 raw_indices.push(100 + cid * 10 + m);
             }
         }
-        // 3 long-tail background features out of 5,000 vocabulary items
         for _ in 0..3 {
             let bg = 5_000 + (next_u64(&mut rng) % 5_000) as u32;
             raw_indices.push(bg);
@@ -63,25 +58,18 @@ fn run_benchmark() -> Result<()> {
         raw_indptr.push(raw_indices.len() as i64);
     }
 
-    let ctx = Context::new(ContextConfig {
-        device: ComputeDevice::CpuSimd,
-        tile_nodes: 5_000,
-        ..ContextConfig::default()
-    })
-    .map_err(|e| TideGraphError::Runtime(e.to_string()))?;
-
     let t0 = Instant::now();
-    let bi = ctx.encode_csr_sets(num_nodes, &raw_indptr, &raw_indices, true)?;
+    let features = tg::encode_features_csr(num_nodes, &raw_indptr, &raw_indices, true)?;
     let encode_ms = t0.elapsed().as_secs_f64() * 1000.0;
     println!(
-        "[1] Rarity IDF Encoding: {:.2} ms (unique features: {}, bipartite edges: {})",
+        "[1] Rarity IDF Feature Encoding: {:.2} ms (unique features: {}, bipartite edges: {})",
         encode_ms,
-        bi.num_entities,
-        bi.indices.len()
+        features.num_features(),
+        features.as_raw().indices.len()
     );
 
     let t1 = Instant::now();
-    let ppr = ctx.compute_implicit_ppr(&bi, &[0], 0.85, 25, 1e-5)?;
+    let ppr = features.implicit_ppr(&[0], 0.85, 25, 1e-5)?;
     let ppr_ms = t1.elapsed().as_secs_f64() * 1000.0;
     println!(
         "[2] Zero-Materialization Bipartite PPR: {:.2} ms ({} iters, L1 residual {:.2e})",
@@ -89,16 +77,8 @@ fn run_benchmark() -> Result<()> {
     );
 
     let t2 = Instant::now();
-    let sim_graph = ctx.build_jaccard_graph(
-        &bi,
-        &JaccardBuildOptions {
-            top_k,
-            threshold_tau,
-            mode: SimilarityMode::Exact,
-            tile_nodes: Some(5_000),
-            save_graphar_dir: None,
-        },
-    )?;
+    let opts = BuildOpts::new(top_k, threshold_tau).with_tile_nodes(5_000);
+    let sim_graph = features.build_jaccard_on(&opts, Engine::Cpu)?;
     let build_ms = t2.elapsed().as_secs_f64() * 1000.0;
     println!(
         "[3] Exact Prefix-Filtered Top-{} Jaccard Build (4 Ping-Pong tiles): {:.2} ms (kept edges: {})",
@@ -108,11 +88,19 @@ fn run_benchmark() -> Result<()> {
     );
 
     let t3 = Instant::now();
-    let leiden = ctx.compute_leiden(&sim_graph, 1.0)?;
+    let leiden = sim_graph.leiden(1.0)?;
     let leiden_ms = t3.elapsed().as_secs_f64() * 1000.0;
     println!(
         "[4] Multi-Level Leiden Community Detection: {:.2} ms (communities: {}, modularity Q: {:.4})",
         leiden_ms, leiden.num_communities, leiden.modularity
+    );
+
+    let t4 = Instant::now();
+    let tris = sim_graph.triangles_on(Engine::Cpu)?;
+    let tri_ms = t4.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "[5] Degree-Ordered DAG Triangle Counting: {:.2} ms (triangles: {}, avg clustering: {:.4})",
+        tri_ms, tris.total_triangles, tris.average_clustering
     );
 
     Ok(())

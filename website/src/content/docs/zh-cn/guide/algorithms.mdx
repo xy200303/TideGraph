@@ -1,60 +1,67 @@
 ---
 title: 共现构图与挖掘算子
-description: 精确稀有度前缀剪枝 Jaccard、64 字节 DOPH 位签名、免物化二部图 PPR、Leiden 社区发现、PageRank 与连通分量的算法原理及参数调优。
+description: TideGraph 三大相似图构建算子、常规拓扑查询属性与 24 个中心度、路径、连通性、生成树及社区发现算法全景参考。
 ---
 
-TideGraph 的计算层拆分为**相似度构图算子核**（`tidegraph-kernels`）与**图挖掘分析算子**（`tidegraph-analytics`）两部分。
+TideGraph 将核心计算拆分为**相似/近邻构图核（`tg-kernels`）**与**常规拓扑及图挖掘算法库（`tg-analytics`）**两层。
 
-## 1. 无损稀有度前缀过滤 Jaccard（`SimilarityMode::Exact`）
+## 一、三大图构建算子（`build_*`）
 
-给定两个节点 $u, v$ 的特征集合 $S_u, S_v$ 及正特征权重 $w(e)$，加权杰卡德相似度（无权模式下 $w(e)=1$）定义为：
+### 1. 无损稀有度前缀过滤 Jaccard（`build_jaccard`）
+
+给定节点 $u, v$ 的特征集合 $S_u, S_v$ 及正权重 $w(e)$，加权 Jaccard（当 $w(e)=1$ 时退化为标准无权 Jaccard）定义为：
 
 $$
 J_w(u, v) = \frac{\sum_{e \in S_u \cap S_v} w(e)}{\sum_{e \in S_u \cup S_v} w(e)}
 $$
 
-在幂律数据上，传统倒排索引共现面临严重的“团爆炸”：只要 1 个高频标签出现在 $10^6$ 个节点中，就会展开 $\binom{10^6}{2} \approx 5 \times 10^{11}$ 次两两比对。
+由于 `FeatureSet` 将所有节点的特征按全局出现频率升序排列，任何满足 $J_w(u, v) \ge \tau$ 的候选对 $(u, v)$ 必然在累计权重超过 $(1 - \tau) W(S_u)$ 的稀有前缀中共享至少一个特征。高频超级大户特征全部落入被跳过的后缀区间，从而在**零召回损失**前提下剪除 90%–99.9% 的大户冗余组合（提供 `Engine::Cpu` 线性 SIMD 归并与 `Engine::CpuRoaring` 压缩位图两套实现）。
 
-由于 `BipartiteEntitySets` 已将每个节点的特征按全局频率升序排列，任何满足 $J_w(u, v) \ge \tau$ 的节点对，必然在权重累计超过 $(1 - \tau) W(S_u)$ 的**稀有特征前缀段**内至少命中一个公共特征。高频超级大户全部落入被跳过的后缀区间，从而在**零精度损失**前提下过滤掉 90%～99.9% 的无效比对：
+### 2. 64 字节 DOPH 4-Bit 签名（`build_minhash`）
 
-- **`ComputeDevice::CpuSimd`**：采用缓存友好的有序切片线性归并 + 剩余后缀权重上界提前终止（`exact_join_cpu_simd`）。
-- **`ComputeDevice::CpuRoaring`**：针对超宽特征集构建 `RoaringBitmap` 压缩位图桶求交（`exact_join_cpu_roaring`）。
-- **`ComputeDevice::Auto`**：按集合平均宽度与当前硬件配置自动择优派发。
+将任意长度的特征集合压缩为固定 **64 字节（`8 x u64`，128 桶 $\times$ 4-bit 指纹）** 的致密化单置换哈希（DOPH）签名。节点对相似度转化为无分支 SWAR 位掩码 + 硬件 `POPCNT` 计数，可在多核 CPU 寄存器、动态 **CUDA PTX**（`cudarc`）或跨厂商 **`wgpu` 着色器**（`Vulkan` / `DX12` / `Metal`）内直接完成求交与 Top-`K` 小顶堆更新。
 
-## 2. 64 字节 DOPH 4-bit 位签名（`SimilarityMode::ApproxDoph`）
+### 3. 分块矩阵乘余弦近邻（`build_cosine_knn`）
 
-当面对百亿级节点对快速初筛或希望发挥 GPU 吞吐时，引擎将每个节点的加权集合压缩为固定 **64 字节（`8 x u64`）的单次置换致密化最小哈希（DOPH）** 签名（128 个哈希桶 $\times$ 4-bit 指纹）。
+在 $L_2$ 归一化的 `N x D` 稠密向量集（`VectorSet`）上执行 64 行 L2 分块 `pulp` AVX-512/AVX2/NEON 点积微核（或 CUDA PTX / `wgpu` 分块着色器），在寄存器内完成阈值 $\tau$ 过滤与 Top-`K` 小顶堆替换，绝不物化 $N \times N$ 稠密相似度矩阵。
 
-- 任意两节点的相似度估计退化为 8 个 64 位机器字上的无分支 SWAR 相等位统计（`POPCNT`）。
-- 可在多核 CPU（`approx_doph_cpu_simd`）或跨厂商 `wgpu` GPU 计算着色器（`approx_doph_gpu_wgpu`）内部融合完成签名比对与原地 Top-`K` 小顶堆更新。
+---
 
-## 3. 免物化二部图随机游走（`compute_implicit_ppr`）
+## 二、常规拓扑属性与子图抽取
 
-若业务目标是**围绕种子节点做多跳关联发现、推荐召回或高相关特征提取**，无需耗费时间与磁盘物化显式相似度边表，可直接在稀疏二部图 $G = (U, V, E)$ 上迭代两步矩阵向量乘：
+所有 `Graph` 句柄均支持 $O(1)$ 元数据查询与 $O(\log d_u)$ 二分邻居探测：
 
-$$
-z^{(t)} = A_w^T D_U^{-1} x^{(t)}, \qquad x^{(t+1)} = \alpha s + (1 - \alpha) A D_V^{-1} z^{(t)}
-$$
+- **基础标量指标**：`num_nodes()`、`num_edges()`、`is_directed()`、`is_empty()`、`is_disk_scanned()`、`density()`、`average_degree()`、`max_degree()`。
+- **度数与邻接查询**：`degree(u)`、`out_degree(u)`、`in_degree(u)`（内部 `OnceLock` 按需构建入边 CSC 索引）、`weighted_degree(u)`、`degrees()`、`degree_histogram()`、`neighbors(u)`、`has_edge(u, v)`、`edge_weight(u, v)`。
+- **子图与变换**：`subgraph(seeds, hops)`（在 `DiskScanned` 图上仅按需读取触及的磁盘分块）、`induced_subgraph(nodes)`、`filter_edges(min_weight)`、`to_undirected()`、`transpose()`。
 
-- 同时返回目标节点相关性得分 **`node_scores`**（长度 $|U|$）与特征重要性得分 **`entity_scores`**（长度 $|V|$）。
-- 每轮迭代复杂度严格正比于原始二部边数 $O(|E_{\text{bipartite}}|)$，**物化投影边数为 0**。
+---
 
-```rust
-let ppr = ctx.compute_implicit_ppr(
-    &bipartite,
-    &[0, 42], // 起始种子节点下标
-    0.85,     // 传播系数 alpha
-    30,       // 最大迭代轮数
-    1e-6,     // L1 范数收敛阈值
-)?;
-```
+## 三、中心度、路径、连通性与社区算子矩阵（共 24 项）
 
-## 4. 显式 CSR 图分析算子
-
-无论 `CsrSimGraph` 是从 `edges.csv` 加载还是由 `build_jaccard_graph` 生成，均可直接调用以下并行图挖掘算法：
-
-| 算子 | 调用入口 | 算法实现与工程保证 |
+| 类别 | `Graph` / `FeatureSet` 方法 | 算法内核与支持后端 |
 | --- | --- | --- |
-| **Leiden 社区发现** | `ctx.compute_leiden(&g, resolution)` | 多核局部移动 + **连通子图精炼** + 超节点缩图多级迭代，修复传统 Louvain 易产出内部断连社区的缺陷，同时输出模块度 $Q$。 |
-| **PageRank** | `ctx.compute_pagerank(&g, alpha, max_iters, tol_l1)` | 基于反向 CSC 拓扑的无锁 Pull 并行迭代，完整处理零出度悬挂节点（Dangling Nodes）权重回流。 |
-| **弱连通分量 (WCC)** | `ctx.compute_wcc(&g)` | 采用 Afforest 邻居抽样与 `AtomicU32` 无锁指针跳跃，规避超级巨型连通分量上的原子竞争瓶颈。 |
+| **中心度与游走** | `g.degree_centrality(weighted)` | 归一化度中心度 / 加权强度中心度（`CPU` + `OOC 核外流`）。 |
+| | `g.eigenvector_centrality(iters, tol)` | $L_2$ 归一化幂迭代特征向量中心度（`CPU` + `GPU SpMV` + `OOC`）。 |
+| | `g.katz_centrality(alpha, beta, iters, tol)` | 衰减步长路径中心度 $\alpha A^T x + \beta$（`CPU` + `GPU SpMV` + `OOC`）。 |
+| | `g.pagerank(alpha, iters, tol_l1)` | 无锁 Pull SpMV + 悬挂节点质量均匀回流（`CPU` + `GPU` + `OOC` + `Plugin`）。 |
+| | `g.ppr(seeds, alpha, iters, tol_l1)` | 显式图种子个性化 PageRank（`CPU` + `GPU` + `OOC`）。 |
+| | `features.implicit_ppr(seeds, alpha, iters, tol)` | 免投影物化的稀疏“节点-特征”二部图双步交替随机游走（`CPU`）。 |
+| | `g.hits(iters, tol)` | Hub / Authority 耦合归一化幂迭代（`CPU` + `GPU` + `OOC`）。 |
+| | `g.betweenness_centrality(k_samples, norm)` | `rustworkx-core` 零拷贝精确 Brandes（`k=None`）+ 并行 $k$ 枢轴采样近似（`CPU`）。 |
+| | `g.closeness_centrality(k_samples)` / `g.harmonic_centrality(k_samples)` | Wasserman-Faust 非连通图安全接近中心度与调和中心度 $\sum 1/d(u,v)$（`CPU`）。 |
+| **路径、连通与树** | `g.bfs(source)` | Beamer 方向优化（Top-Down / Bottom-Up 双态切换）广度优先搜索（`CPU` + `GPU` + `OOC`）。 |
+| | `g.sssp(source, delta)` | 并行 $\Delta$-Stepping 分桶松弛与 Dijkstra 最短路（`CPU` + `GPU` + `OOC` + `Plugin`）。 |
+| | `g.astar(source, target)` | `rustworkx-core` 零拷贝启发式点对点最短路径（`CPU`）。 |
+| | `g.wcc()` | Afforest 邻居采样预合并 + 原子指针跳跃并查集弱连通分量（`CPU` + `GPU` + `OOC`）。 |
+| | `g.scc()` | 前向-后向可达性剪枝 + 非递归 Tarjan 强连通分量（`CPU`）。 |
+| | `g.toposort()` | Kahn 并行入度剥离拓扑排序，含环图精确报错（`CPU`）。 |
+| | `g.mst()` | Kruskal 最小生成森林（`CPU`）。 |
+| | `g.articulation_points()` / `g.bridges()` | 非递归 Hopcroft-Tarjan 双连通割点与桥边识别（`CPU`）。 |
+| **社区与凝聚子图** | `g.leiden(resolution)` / `g.leiden_with_objective(res, obj)` | 多级局部移动 + 连通子图精炼，支持 `Modularity` 与 `CPM` 双目标函数（`CPU`）。 |
+| | `g.louvain(resolution)` | 经典多级模块度层次聚类（`CPU` + `Plugin`）。 |
+| | `g.lpa(max_iters)` | 并行同步标签传播社区发现（`CPU` + `GPU` + `OOC`）。 |
+| | `g.k_core()` | Batagelj-Zaversnik $O(N + |E|)$ 桶排序核分解（`CPU` + `GPU` + `OOC`）。 |
+| | `g.triangles()` / `g.clustering_coefficient()` | 度序有向无环图（DAG）定向求交，复杂度严格受限于 $O(|E|^{1.5})$（`CPU` + `GPU`）。 |
+
+> **显式 GPU 防静默降级**：对纯 CPU 结构化算子（如 `build_jaccard`、`leiden`、`louvain`、`betweenness_centrality`、`scc`、`astar`、`mst`、`articulation_points`、`bridges`）显式指定 `_on(Engine::Gpu)` 或 `engine="gpu"` 时，TideGraph 会立即返回 `Error::BackendUnsupported`，绝不偷偷回退至 CPU 执行。

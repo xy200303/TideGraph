@@ -4,43 +4,51 @@ import { toAbsoluteUrl } from '../lib/urls';
 export const GET: APIRoute = async ({ site }) => {
   const skill = `---
 name: tidegraph
-description: Build, load, and mine small-to-billion-edge graphs with TideGraph across Rust, Python, Go, C++20, and C99 ABI (CSV edge lists, in-memory tuples, Jaccard co-occurrence pruning, Implicit PPR, Leiden, out-of-core mmap, multi-vendor wgpu GPUs, and rate-limited Arrow Flight rings).
+description: Zero-Context all-scale graph computing & information mining engine. Import eager graphs (import_csv, import_graphar, import_ipc_mmap, import_edges, import_csr), mount <1 MB out-of-core disk graphs (scan_graphar, scan_ipc), build similarity/KNN graphs (build_jaccard, build_minhash, build_cosine_knn), and run 20+ centrality/traversal/community algorithms across Rust, Python, Go, C++20, and C99 ABI.
 ---
 
-# TideGraph Agent Skill
+# TideGraph Agent Skill (v0.2.0)
 
-Use this skill whenever writing code or operating workflows with **TideGraph** (\`tidegraph-*\` Rust crates, \`import tidegraph as tg\` in Python, \`github.com/xy200303/TideGraph/sdks/go\`, \`tidegraph.hpp\` in C++20, \`include/tidegraph.h\` C99 ABI, or \`tidegraphd\` distributed workers).
+Use this skill whenever writing code or operating workflows with **TideGraph** (\`tidegraph\` Rust facade & \`tg-*\` crates, \`import tidegraph as tg\` in Python, \`github.com/xy200303/TideGraph/sdks/go\`, \`tidegraph.hpp\` in C++20, \`include/tidegraph.h\` C99 ABI, or \`tidegraphd\` distributed workers).
 
 - Documentation Index: ${toAbsoluteUrl(site, '/llms.txt')}
 - Compact Reference: ${toAbsoluteUrl(site, '/llms-small.txt')}
 - RAG Chunk Corpus: ${toAbsoluteUrl(site, '/llms-chunks.json')}
 
-## Choosing the Right Graph Ingestion Path
+## Zero-Context Verb Taxonomy & Dual-State \`Graph\`
 
-1. **Existing edge list on disk (small-to-medium CSV)**:
-   Call \`load_edges_csv(path, has_header, delimiter, directed)\`. Accepts \`src,dst\` or \`src,dst,weight\` with integer or string IDs.
-2. **Programmatic edges already in memory**:
-   Call \`build_graph_from_edges(num_nodes_hint, edges, directed)\` or \`CsrSimGraph::new(num_nodes, indptr, indices, weights)\`.
-3. **Billion-edge persistent graph or hot shard cache**:
-   Use \`save_graphar\` / \`load_graphar\` (Snappy chunked Parquet) or \`save_tile_arrow_ipc\` / \`load_tile_arrow_ipc_mmap\` (64-byte aligned zero-copy mmap).
-4. **Raw \`Node -> FeatureSet\` dataset (mining co-occurrence / similarity links)**:
-   Load via \`load_entity_sets_csv\` or \`load_entity_sets_parquet\` with \`weighted_idf = true\`:
-   - If you only need personalized ranking from seed nodes, run \`compute_implicit_ppr\` directly on the bipartite graph (zero projected edges materialized).
-   - If you need an explicit similarity network (e.g., for \`compute_leiden\` community detection or export), run \`build_jaccard_graph\` with \`top_k\` and \`threshold_tau\`.
+Single-machine code never creates a \`Context\` or calls manual \`.to_gpu()\`. \`Graph\` transparently wraps both \`InMemory\` CSR (with lazy internal \`OnceLock\` VRAM caching) and \`DiskScanned\` (\`< 1 MB\` out-of-core chunk streaming):
 
-## Prefix & Naming Conventions
+1. **Eager In-Memory Graph Import & Export (\`import_*\` / \`export_*\`)**:
+   - \`import_csv(path, has_header, delimiter, directed)\`: Zero-row-allocation SIMD CSV/TSV edge loader.
+   - \`import_graphar(root_dir)\` / \`export_graphar(root_dir, chunk_nodes)\`: Snappy chunked Apache GraphAr Parquet archives.
+   - \`import_ipc_mmap(ipc_path)\` / \`export_ipc(ipc_path)\`: 64-byte aligned Arrow IPC zero-deserialization \`mmap\`.
+   - \`import_edges(...)\` / \`import_csr(...)\` / \`export_csv(csv_path, max_edges)\`.
 
-- \`load_*\` / \`save_*\`: Disk or object-store I/O.
-- \`as_*\`: Zero-copy \`O(1)\` view or Arrow C Data export (\`as_indptr\`, \`as_arrow_csr\`).
-- \`to_*\`: Deep copy, serialization, or device transfer (\`to_csv\`).
-- \`build_*\` / \`compute_*\`: Heavy graph construction or analytics execution.
-- CSR buffer names are strictly \`indptr\` (\`i64\`, len \`N + 1\`), \`indices\` (\`u32\`), and \`weights\` (\`f32\`).
-- Rate, size, node-count, and duration parameters always carry unit suffixes: \`_bps\`, \`_bytes\`, \`_nodes\`, \`_ms\`.
+2. **Out-of-Core Lazy Disk Mounting (\`scan_*\`, \`< 1 MB\` Initial RAM)**:
+   - \`scan_graphar(root_dir)\` and \`scan_ipc(ipc_path, chunk_nodes)\`: Mount billion-edge graphs in \`< 1 MB\` RAM; operators stream chunks via 2-slot Ping-Pong double buffering, and \`g.subgraph(seeds, hops)\` reads only touched frontier disk chunks.
 
-## Distributed & GPU Guidelines
+3. **Build New Graphs from Raw Features or Embeddings (\`load_*\` -> \`build_*\`)**:
+   - Sparse sets: \`load_features_csv\`, \`load_features_parquet\`, \`encode_features_slice\`, \`encode_features_csr\` -> \`features.build_jaccard\` (exact PPJoin rarity prefix pruning) or \`features.build_minhash\` (64-byte DOPH 4-bit signatures).
+   - Dense vectors: \`load_vectors(flat_data, dim)\` -> \`vectors.build_cosine_knn\` (L2-blocked \`pulp\` SIMD GEMM or CUDA PTX / \`wgpu\` GPU shaders).
 
-- Default builds require zero GPU drivers. Pass \`ComputeDevice::Auto\` (\`device="auto"\`) for automatic selection, or compile with \`--features gpu\` to enable Vulkan / DirectX 12 / Metal \`wgpu\` compute shaders for 64-byte DOPH MinHash Top-K joins.
-- When launching \`tidegraphd\` on shared networks, always set \`--max-net-bw-bps\` (e.g., \`157286400\` for 150 MiB/s) so outbound Arrow Flight ring transfers respect NIC token-bucket limits.
+4. **Routine Topology & 20+ Graph Algorithms on \`Graph\` / \`FeatureSet\`**:
+   - Routine metrics: \`num_nodes\`, \`num_edges\`, \`is_directed\`, \`density\`, \`average_degree\`, \`max_degree\`, \`degree\`, \`in_degree\`, \`out_degree\`, \`weighted_degree\`, \`degrees\`, \`degree_histogram\`, \`neighbors\`, \`has_edge\`, \`edge_weight\`, \`subgraph\`, \`induced_subgraph\`, \`filter_edges\`, \`to_undirected\`, \`transpose\`.
+   - Centrality & Walks: \`degree_centrality\`, \`eigenvector_centrality\`, \`katz_centrality\`, \`pagerank\`, \`ppr\`, \`hits\`, \`betweenness_centrality\`, \`closeness_centrality\`, \`harmonic_centrality\`, and \`features.implicit_ppr\`.
+   - Paths, Trees & Connectivity: \`bfs\`, \`sssp\`, \`astar\`, \`wcc\`, \`scc\`, \`toposort\`, \`mst\`, \`articulation_points\`, \`bridges\`.
+   - Community & Cohesion: \`leiden\` (\`Modularity\` / \`CPM\`), \`louvain\`, \`lpa\`, \`k_core\`, \`triangles\`, \`clustering_coefficient\`.
+
+## Four-Level \`Engine\` Priority & Strict Explicit-GPU Fail-Fast Contract
+
+- Resolution order: **Single-call (\`engine=\` / \`*_on(Engine)\`) > Thread-local scope (\`use_engine\` / \`with_engine\`) > Global (\`set_engine\`) > \`TIDEGRAPH_ENGINE\` env > \`Engine::Auto\`**.
+- **Strict Explicit-GPU Fail-Fast**: Only \`Engine::Auto\` may fall back to CPU. Explicit \`Engine::Gpu\` (\`"gpu"\`, \`"cuda"\`, \`"wgpu"\`) rejects CPU software rasterizers (\`WARP\` / \`llvmpipe\`) and returns \`Error::BackendNotAvailable\` / \`Error::BackendUnsupported\` immediately if GPU execution is unavailable—never silently downgrading to CPU.
+
+## Structural & Distributed Invariants
+
+- Rust types carry no redundant \`TideGraph\` prefix (\`Graph\`, \`CsrGraph\`, \`FeatureSet\`, \`VectorSet\`, \`Engine\`, \`BuildOpts\`, \`RingCluster\`, \`Error\`, \`Result<T>\`). C99 ABI uses \`tg_*\` / \`Tg*\`.
+- CSR buffers are strictly named \`indptr\` (\`i64\`, len \`N + 1\`), \`indices\` (\`u32\`), and \`weights\` (\`f32\`).
+- Physical quantities carry unit suffixes: \`_bps\`, \`_bytes\`, \`_nodes\`, \`_ms\`, \`_sec\`.
+- Multi-machine distributed builds use \`connect_ring(peers, local_rank, max_net_bw_bps)\` + \`tidegraphd --max-net-bw-bps 157286400\`.
 `;
 
   return new Response(skill, {

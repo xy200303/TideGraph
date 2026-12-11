@@ -1,44 +1,39 @@
 ---
 title: Multi-Vendor GPU Backends
-description: Zero-driver pure-CPU default builds, cross-vendor wgpu compute shaders (Vulkan, DirectX 12, Metal), and runtime libloading C plugins.
+description: Zero-driver pure-CPU default builds, dynamic NVIDIA CUDA PTX (cudarc), cross-vendor wgpu shaders (Vulkan, DX12, Metal), persistent VRAM CSR caching, and strict explicit-GPU fail-fast routing.
 ---
 
-TideGraph enforces a strict hardware decoupling contract: **default builds never link proprietary GPU driver libraries**, ensuring binaries start cleanly on headless CPU servers, CI runners, and laptops without discrete GPUs.
+TideGraph enforces two hardware red lines simultaneously:
+1. **Default builds (`cargo build`) link zero GPU driver libraries**, running cleanly on headless CPU servers and CI runners.
+2. **Explicit GPU requests (`Engine::Gpu`, `"cuda"`, `"wgpu"`) never silently fall back to CPU** or software rasterizers (`WARP` / `llvmpipe`).
+
+## Four-Level `Engine` Control
+
+You never call `.to_gpu()` or `.to_cpu()` on a `Graph`. Instead, `Graph` lazily caches an internal `GpuCsrHandle` in VRAM on first GPU use (`g.clear_gpu_cache()` releases VRAM on demand), and execution follows a 4-level priority hierarchy:
+
+1. **Single-Call Override**: `g.pagerank_on(0.85, 50, 1e-6, Engine::Cpu)` (Rust) or `g.pagerank(engine="gpu")` (Python).
+2. **Thread-Local Scope**: `tg::with_engine(Engine::Cpu, || { ... })` (Rust) or `with tg.use_engine("cpu"):` (Python).
+3. **Process-Wide Setting**: `tg::set_engine(Engine::Cpu)` / `tg.set_engine("cpu")` / `tg_set_engine(TG_ENGINE_CPU)`.
+4. **Environment Variable & Default**: `TIDEGRAPH_ENGINE=cpu` (or `auto`, `gpu`, `cuda`, `wgpu`), defaulting to `Engine::Auto`.
 
 ## Execution Tiers
 
-| Tier | How to Enable | Hardware Targets | Workloads Accelerated |
+| Tier | How to Enable | Hardware Targets | Accelerated Kernels |
 | --- | --- | --- | --- |
-| **1. Pure-CPU Default** | `cargo build --release` (`ComputeDevice::Auto` / `CpuSimd` / `CpuRoaring`) | x86_64 & ARM64 CPUs (`rayon` + `roaring` + hardware `POPCNT`) | Exact rarity-filtered Jaccard, 64B DOPH SWAR, Implicit PPR, Leiden, PageRank, WCC |
-| **2. Cross-Vendor GPU (`wgpu`)** | `--features gpu` + `ComputeDevice::Gpu` (or `Auto`) | NVIDIA, AMD, Intel, and Apple Silicon via **Vulkan, DirectX 12, and Metal** | Fused 64-byte DOPH 4-bit signature matching + per-thread VRAM Top-`K` min-heap selection |
-| **3. Dynamic Vendor Plugins (`libloading`)** | Runtime discovery via `AnalyticsBackend` (`PluginCuGraph`, `PluginHipGraph`, `PluginGraphBlas`) | NVIDIA RAPIDS (`libcugraph_c`), AMD ROCm (`libhipgraph_c`), `SuiteSparse:GraphBLAS` | Optional drop-in CSR analytics dispatch with automatic pure-Rust CPU fallback |
+| **1. Pure-CPU Default** | `cargo build --release` (`Engine::Auto` / `Cpu` / `CpuRoaring`) | x86_64 & ARM64 (`rayon` + `pulp` AVX-512/AVX2/NEON + `roaring` + `rustworkx-core`) | All 3 `build_*` kernels and all 24 topology, centrality, traversal, and community operators |
+| **2. Dynamic NVIDIA CUDA PTX (`cudarc`)** | `--features gpu` + `Engine::GpuCuda` (`"cuda"` / `"gpu"` / `"auto"`) | NVIDIA GPUs via runtime `libcuda` + `nvrtc` dynamic loading (zero compile-time CUDA SDK required) | `build_minhash` (`64B` DOPH PTX Top-`K`), `build_cosine_knn` (Tiled GEMM PTX Top-`K`) |
+| **3. Cross-Vendor `wgpu` Shaders** | `--features gpu` + `Engine::GpuWgpu` (`"wgpu"` / `"gpu"` / `"auto"`) | NVIDIA, AMD, Intel, and Apple Silicon via **Vulkan, DirectX 12, and Metal** (strictly filters out `DeviceType::Cpu` `WARP`/`llvmpipe`) | `build_minhash`, `build_cosine_knn`, plus persistent VRAM CSR `pagerank`, `ppr`, `eigenvector`, `katz`, `hits`, `bfs`, `sssp`, `wcc`, `lpa`, `k_core`, `triangles` |
+| **4. Dynamic Vendor C Plugins (`libloading`)** | Runtime discovery (`probe_external_plugins`) | `libcugraph_c`, `libhipgraph_c`, `libgraphblas` | Optional runtime C-ABI plugin probing without compile-time CMake/NVCC/HIP coupling |
 
-## Cross-Vendor `wgpu` Compute Kernel
+## Strict Explicit-GPU Fail-Fast Contract
 
-When compiled with `--features tidegraph-runtime/gpu` (or `--features gpu` inside `tidegraph-kernels`), TideGraph compiles a portable WGSL compute shader (`crates/tidegraph-kernels/src/gpu_wgpu.rs`):
-
-1. **Compact VRAM Upload**: Transfers only the 64-byte (`16 x u32`) DOPH signature arrays for the active Anchor shard and Incoming shard—never variable-length raw strings.
-2. **In-Shader Top-`K` Fusion**: Each GPU thread evaluates one anchor node against the incoming tile, counting 4-bit bucket matches with bitwise masks and maintaining its private Top-`K` min-heap directly inside GPU memory.
-3. **Graceful Fallback**: When `ComputeDevice::Auto` is configured and no compatible Vulkan/DX12/Metal adapter is present at runtime, TideGraph falls back seamlessly to multi-core `approx_doph_cpu_simd` without crashing.
+| Requested Engine | Physical GPU Present & Supported | No `--features gpu` or Only Software Adapter (`WARP`/`llvmpipe`) | CPU-Only Operator (`build_jaccard`, `leiden`, `scc`, `astar`, `mst`, ...) |
+| --- | --- | --- | --- |
+| **`Engine::Auto`** | Dispatches CUDA PTX / physical `wgpu` when graph exceeds threshold | Seamlessly executes multi-core Rust CPU kernel | Seamlessly executes multi-core Rust CPU kernel |
+| **`Engine::Cpu`** | Locked to multi-core Rust CPU | Locked to multi-core Rust CPU | Locked to multi-core Rust CPU |
+| **`Engine::Gpu` / `GpuCuda` / `GpuWgpu`** | Executes on physical GPU | **Fails fast with `Error::BackendNotAvailable`** | **Fails fast with `Error::BackendUnsupported`** |
 
 ```bash
-# Verify CPU vs GPU wgpu shader output parity on skewed power-law data
-cargo test -p tidegraph-runtime --features gpu --test powerlaw_parity
+# Verify CPU vs GPU parity and strict explicit-GPU fail-fast guards
+cargo test -p tidegraph --features gpu --test powerlaw_parity
 ```
-
-## Runtime Dynamic C-ABI Plugins (`libloading`)
-
-External graph libraries (`cuGraph`, `hipGRAPH`, `SuiteSparse:GraphBLAS`) often pull heavy toolchains (`CMake`, `nvcc`, `hipcc`) if linked at compile time. TideGraph probes shared libraries dynamically at runtime via `libloading`:
-
-- Linux: `libcugraph_c.so`, `libhipgraph_c.so`, `libgraphblas.so`
-- Windows: `cugraph_c.dll`, `hipgraph_c.dll`, `graphblas.dll`
-- macOS: `libgraphblas.dylib`
-
-```rust
-use tidegraph_analytics::{probe_analytics_plugin, AnalyticsBackend};
-
-let status = probe_analytics_plugin(AnalyticsBackend::PluginCuGraph);
-println!("cuGraph C plugin available: {}", status.available);
-```
-
-If an explicitly requested plugin is absent, TideGraph returns `TideGraphError::BackendUnavailable`; when `AnalyticsBackend::Auto` is active, it transparently executes the built-in lock-free Rust `rayon` kernel.

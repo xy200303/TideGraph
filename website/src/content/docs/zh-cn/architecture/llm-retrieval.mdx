@@ -1,31 +1,31 @@
 ---
 title: LLM 与 RAG 检索协议
-description: 面向 AI 编程助手、无头 WebFetch 爬虫、MCP 工具与外部向量知识库的四层机器可读文档接入指南。
+description: AI 编程 Agent、零 JS 网页抓取器、MCP 文档工具与外部向量数据库如何消费 TideGraph 的四层结构化机器可读文档。
 ---
 
-本文档站在构建期同步产出人类阅读页面与**四层机器可读检索语料**，无需运行无头浏览器或编写 HTML 解析脚本即可供大模型、Coding Agent 与外部 RAG 知识库直接消费。
+本在线文档站（`https://tg.xyun.dev`）原生面向 **大模型编程 Agent、RAG 向量入库与零 JS WebFetch 抓取器** 设计。每次静态构建除生成人类阅读的 HTML 页面外，同步输出四层机器可读端点。
 
-## 1. 分级 `llms.txt` 标准索引
+## 一、三级 `llms.txt` 语料端点
 
-| 端点路径 | 上下文体积 | 适用场景 |
+| 端点路径 | Token 规模 | 用途说明 |
 | --- | --- | --- |
-| `/llms.txt` | 约 1.5k Tokens | 遵循 `llmstxt.org` 标准的分级目录，所有章节条目均直连清洗后的 `.md` 原文链接，适合具备按需 `WebFetch` 能力的 Agent 检索路由。 |
-| `/llms-small.txt` | `< 12k Tokens` | 单文件高密度速查手册，浓缩 4 种导图方式、Rust/Python/Go/C++20 核心示例、`tidegraph.h` C99 函数签名与 `tidegraphd` 限速参数，适合单轮对话一次性投喂。 |
-| `/llms-full.txt` | 全站完整语料 | 剥离全部 MDX 组件标签后的中英全量合并文档，适合百万上下文大模型一次性吞吐。 |
+| `/llms.txt` | ~1.5k Tokens | 遵循 `llmstxt.org` 规范的分级导航目录，将中英文各章节直连至对应的纯净 `.md` 原文镜像。 |
+| `/llms-small.txt` | `< 12k Tokens` | 单文件高密度 API 速查表，涵盖零 `Context` 的 `import_*` / `scan_*` / `build_*` 动词规范、四级 `Engine` 路由（显式 GPU 防降级）、24 项图算法、Rust/Python/Go/C++20 代码模板与 C99 ABI 签名。 |
+| `/llms-full.txt` | 全站合并语料 | 剥离全部 MDX / JSX 组件标签后的中英文完整 Markdown 语料，适合长上下文模型一次性注入。 |
 
-## 2. 任意单页 `.md` 原生镜像端点
+## 二、逐页原生 Markdown 镜像（`*.md`）
 
-站内每一篇文档都在构建期生成一一对应的纯净 GFM Markdown 镜像（自动将 `<Tabs>` 组件转换为标准四级标题并剔除 `import` 语句）：
+全站每一个文档页面在构建期均自动生成 1:1 对应的纯净 Markdown 文件：
 
-- 英文页 `/guide/quickstart/` &rarr; 原文端点 `/guide/quickstart.md`
-- 英文页 `/sdk/c-abi/` &rarr; 原文端点 `/sdk/c-abi.md`
-- 中文页 `/zh-cn/guide/loading-graphs/` &rarr; 原文端点 `/zh-cn/guide/loading-graphs.md`
+- 英文 HTML 页面：`/guide/quickstart/` &rarr; 纯净 Markdown：`/guide/quickstart.md`
+- C-ABI HTML 页面：`/sdk/c-abi/` &rarr; 纯净 Markdown：`/sdk/c-abi.md`
+- 中文 HTML 页面：`/zh-cn/guide/loading-graphs/` &rarr; 纯净 Markdown：`/zh-cn/guide/loading-graphs.md`
 
-所有 HTML 页面 `<head>` 均自动注入 `<link rel="alternate" type="text/markdown" href="...md" />` 声明，并在正文中标题右侧提供零网络延迟的**“复制 Markdown”**按钮。
+同时每个 HTML 页面的 `<head>` 均声明 `<link rel="alternate" type="text/markdown" href="...md" />`，并在正文标题旁提供一键 **`Copy Markdown`** 按钮。
 
-## 3. 结构化 RAG 切片索引（`/llms-chunks.json`）
+## 三、预切分静态 RAG 向量库索引（`/llms-chunks.json`）
 
-接入 Dify、FastGPT、LangChain、LlamaIndex、Milvus、Qdrant、pgvector 或自建 MCP 文档检索服务时，直接拉取 `/llms-chunks.json` 即可获取按 `H2 / H3` 标题切分好的高质量语料块：
+外部 RAG 流水线（Dify、FastGPT、LangChain、LlamaIndex、Qdrant、Milvus、pgvector 或自建 MCP 文档服务）无需解析 HTML DOM。直接拉取 `/llms-chunks.json` 即可获得按 `H2` / `H3` 标题切分好的结构化语义块：
 
 ```json
 {
@@ -33,22 +33,22 @@ description: 面向 AI 编程助手、无头 WebFetch 爬虫、MCP 工具与外�
   "project": "TideGraph",
   "chunks": [
     {
-      "id": "zh-cn/guide/loading-graphs#1-csv-边表直读load_edges_csv",
+      "id": "zh-cn/guide/loading-graphs#二-1-mb-核外磁盘分块懒加载scan_",
       "doc_id": "zh-cn/guide/loading-graphs",
       "lang": "zh-cn",
       "section": "guide",
-      "title": "全尺度导图与存储 — 1. CSV 边表直读（load_edges_csv）",
-      "url": "https://.../zh-cn/guide/loading-graphs/#1-csv-边表直读load_edges_csv",
-      "markdown_url": "https://.../zh-cn/guide/loading-graphs.md",
+      "title": "全尺度导图与存储 — 二、< 1 MB 核外磁盘分块懒加载（scan_*）",
+      "url": "https://tg.xyun.dev/zh-cn/guide/loading-graphs/#二-1-mb-核外磁盘分块懒加载scan_",
+      "markdown_url": "https://tg.xyun.dev/zh-cn/guide/loading-graphs.md",
       "sdk_tags": ["rust"],
-      "token_estimate": 210,
-      "code_blocks": [{ "lang": "rust", "code": "..." }],
-      "content": "## 1. CSV 边表直读（`load_edges_csv`）\n..."
+      "token_estimate": 195,
+      "code_blocks": [{ "lang": "rust", "code": "let huge = tg::scan_graphar(Path::new(\"./billion_edges.graphar\"))?;" }],
+      "content": "## 二、`< 1 MB` 核外磁盘分块懒加载（`scan_*`）\n..."
     }
   ]
 }
 ```
 
-## 4. Coding Agent 技能文件（`/SKILL.md`）
+## 四、Agent 技能直装端点（`/SKILL.md`）
 
-可将 `/SKILL.md` 直接保存至本地 `.agents/skills/tidegraph/SKILL.md`（或让 Claude Code、Cursor、Antigravity、Codex 直接抓取该 URL），使 AI 编程助手在编写多语言调用代码时自动遵守 TideGraph 的导图选型规范、零拷贝前缀约定与网卡限速参数。
+Claude Code、Cursor、Antigravity 或 Codex 可直接读取 `/SKILL.md`（或保存至 `.agents/skills/tidegraph/SKILL.md`），自动掌握 TideGraph 的零 `Context` 导图决策树、显式 GPU 严格防降级规则与多语言零拷贝命名契约。

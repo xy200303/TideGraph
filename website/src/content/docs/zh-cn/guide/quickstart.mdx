@@ -1,34 +1,34 @@
 ---
 title: 5 分钟上手
-description: 零显卡驱动编译 TideGraph，在 Rust、Python、Go、C++20 中跑通 CSV 边表分析与 Jaccard 共现构图。
+description: 在零 GPU 驱动依赖下编译 TideGraph，并在 Rust、Python、Go 与 C++20 中运行零 Context 的导图、核外扫描与图挖掘流水线。
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-TideGraph 默认构建不依赖任何显卡驱动，可在 Windows、Linux 与 macOS 上开箱编译运行。
+TideGraph 默认构建在 Windows、Linux 与 macOS 上**不链接任何私有显卡驱动库**，任何无显卡服务器均可直接编译运行。
 
-## 1. 克隆、测试与运行基准
+## 1. 克隆、测试与压测
 
 ```bash
 git clone https://github.com/xy200303/TideGraph.git
 cd TideGraph
 
-# 运行全量单元测试、CSV 导图测试、幂律暴力一致性校验、Flight 单向环与 C-ABI 测试
+# 运行跨后端一致性测试、核外 scan_* 测试、分布式单向环与 C-ABI 冒烟测试
 cargo test --workspace
 
-# 运行 20,000 节点（约 2 亿候选对）幂律大户倾斜压测基准
+# 运行 20,000 节点（约 2 亿候选对、80% 超级大户偏斜）幂律构图与社区聚类基准测试
 cargo run --release --bin graph_mining_bench
 ```
 
-如需启用跨厂商 GPU 计算着色器（基于 `wgpu` 驱动 `Vulkan` / `DirectX 12` / `Apple Metal`），添加 `--features gpu`：
+如需启用运行时动态加载的 NVIDIA CUDA PTX（`cudarc`）与跨厂商 `wgpu`（`Vulkan` / `DirectX 12` / `Apple Metal`）计算核，附加 `--features gpu`：
 
 ```bash
-cargo test -p tidegraph-runtime --features gpu --test powerlaw_parity
+cargo test -p tidegraph --features gpu --test powerlaw_parity
 ```
 
-## 2. 跑通第一张图
+## 2. 导入现有图 vs 从原始特征计算生成新图
 
-准备一份常规关系边表 `edges.csv`：
+准备一份现有边表 `edges.csv`：
 
 ```csv
 src,dst,weight
@@ -37,7 +37,7 @@ node_b,node_c,0.8
 node_a,node_c,0.7
 ```
 
-或一份用于特征共现挖掘的二部特征表 `item_features.csv`：
+或一份原始“节点-特征集合”表 `item_features.csv`：
 
 ```csv
 node_id,features
@@ -50,36 +50,27 @@ doc_3,distributed|flight|arrow
   <TabItem label="Rust">
 ```rust
 use std::path::Path;
-use tidegraph_kernels::{ComputeDevice, SimilarityMode};
-use tidegraph_runtime::{Context, ContextConfig, JaccardBuildOptions};
+use tidegraph::{self as tg, BuildOpts, Engine};
 
-fn main() -> tidegraph_core::Result<()> {
-    let ctx = Context::new(ContextConfig {
-        device: ComputeDevice::Auto,
-        ..ContextConfig::default()
+fn main() -> tg::Result<()> {
+    // 1. 零 Context 直接导入现有图 (CSV、GraphAr、Arrow IPC mmap 或内存边元组)
+    let g = tg::import_csv(Path::new("edges.csv"), true, b',', false)?;
+    let _pr = g.pagerank(0.85, 50, 1e-6)?;
+    let leiden = g.leiden(1.0)?;
+    println!("节点数: {}, 社区数: {}, 模块度 Q = {:.4}", g.num_nodes(), leiden.num_communities, leiden.modularity);
+
+    // 2. 从原始特征集计算生成 Top-K 关联图（可用 with_engine 在作用域内锁定 CPU）
+    let sim = tg::with_engine(Engine::Cpu, || {
+        let features = tg::load_features_csv(Path::new("item_features.csv"), true, b',', '|', true)?;
+        features.build_jaccard(&BuildOpts::new(16, 0.25))
     })?;
-
-    // 1. 直接加载 CSV 边表计算 PageRank 与 Leiden 社区聚类
-    let g = ctx.load_edges_csv(Path::new("edges.csv"), true, b',', false)?;
-    let _pr = ctx.compute_pagerank(&g, 0.85, 50, 1e-6)?;
-    let leiden = ctx.compute_leiden(&g, 1.0)?;
-    println!("发现社区数: {}, 模块度 Q = {:.4}", leiden.num_communities, leiden.modularity);
-
-    // 2. 从节点特征表自动挖掘 Top-K Jaccard 关联图
-    let bi = ctx.load_entity_sets_csv(Path::new("item_features.csv"), true, b',', '|', true)?;
-    let sim = ctx.build_jaccard_graph(&bi, &JaccardBuildOptions {
-        top_k: 16,
-        threshold_tau: 0.25,
-        mode: SimilarityMode::Exact,
-        ..JaccardBuildOptions::default()
-    })?;
-    println!("构建得到 {} 条有效关联边", sim.num_edges());
+    println!("生成相似边数: {} (图密度 {:.4})", sim.num_edges(), sim.density());
     Ok(())
 }
 ```
   </TabItem>
   <TabItem label="Python">
-在 `sdks/python` 下通过 `maturin` 本地编译安装一次扩展：
+使用 `maturin` 本地构建一次 PyO3 扩展：
 
 ```bash
 cd sdks/python
@@ -87,31 +78,32 @@ pip install maturin
 maturin develop --release
 ```
 
-在 Python 脚本中调用：
+在 Python 中直接调用（无需 `with tg.Context(...)` 样板代码）：
 
 ```python
 import tidegraph as tg
 
-with tg.Context(device="auto") as ctx:
-    # 1. 直接读取 CSV 边表跑 Leiden 社区聚类
-    g = ctx.load_edges_csv("edges.csv", has_header=True, directed=False)
-    labels, modularity = g.compute_leiden(resolution=1.0)
-    print(f"节点数={g.num_nodes}, 模块度={modularity:.4f}")
+# 1. 导入现有图并直接计算中心度与社区聚类
+g = tg.import_csv("edges.csv", has_header=True, directed=False)
+pr = g.pagerank(alpha=0.85)
+labels, modularity = g.leiden(resolution=1.0)
+print(f"Nodes={g.num_nodes}, AvgDegree={g.average_degree:.2f}, Q={modularity:.4f}")
 
-    # 2. 从 CSV 特征集合构建 Top-K Jaccard 共现图并导出高权重边
-    bi = ctx.load_entity_sets_csv("item_features.csv", item_sep="|", weighted_idf=True)
-    sim = bi.build_jaccard_graph(top_k=16, threshold_tau=0.25, mode="exact")
-    sim.to_csv("top_links.csv", max_edges=100)
+# 2. 在作用域内锁定纯 CPU，从原始特征表构建 Top-K 关联图
+with tg.use_engine("cpu"):
+    features = tg.load_features_csv("item_features.csv", item_sep="|", weighted_idf=True)
+    sim = features.build_jaccard(top_k=16, threshold_tau=0.25)
+    sim.export_csv("top_links.csv", max_edges=100)
 ```
   </TabItem>
   <TabItem label="Go">
-先启动本机或远程 `tidegraphd` 工作节点：
+先在本机或远端启动 `tidegraphd` 工作节点（将发送网卡带宽限制在 150 MiB/s）：
 
 ```bash
-cargo run --release -p tidegraph-server -- --listen 127.0.0.1:9000 --max-net-bw-bps 157286400
+cargo run --release -p tg-server -- --listen 127.0.0.1:9000 --max-net-bw-bps 157286400
 ```
 
-在 Go 服务中以 `CGO_ENABLED=0` 直连：
+Go 微服务可在 `CGO_ENABLED=0` 下使用 `DialRing` 直连集群（或附加 `-tags tidegraph_cgo` 进程内嵌入调用 `ImportCSV`、`ScanGraphAr`、`BuildJaccard`）：
 
 ```go
 package main
@@ -125,37 +117,36 @@ import (
 )
 
 func main() {
-	ctxHandle, err := tidegraph.NewContext(tidegraph.Config{
-		Cluster:     "flight://127.0.0.1:9000",
-		Device:      tidegraph.DeviceAuto,
+	ring, err := tidegraph.DialRing(tidegraph.RingConfig{
+		Peers:       []string{"flight://127.0.0.1:9000"},
+		LocalRank:   0,
 		MaxNetBwBps: 150 * 1024 * 1024,
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer ctxHandle.Close()
+	defer ring.Close()
 
-	if err := ctxHandle.PingRemote(context.Background(), 2000); err != nil {
+	if err := ring.PingPeers(context.Background(), 2000); err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println("已连通 tidegraphd 节点")
+	fmt.Println("已连通 tidegraphd 环形节点")
 }
 ```
   </TabItem>
   <TabItem label="C++20">
-编译动态库 `cargo build --release -p tidegraph-ffi` 后，直接包含单头文件 `sdks/cpp/include/tidegraph.hpp`：
+编译 `libtidegraph_ffi`（`cargo build --release -p tg-ffi`），在 C++20 工程中引入单头文件 `sdks/cpp/include/tidegraph.hpp`：
 
 ```cpp
 #include <iostream>
 #include "tidegraph.hpp"
 
 int main() {
-    tidegraph::Context ctx(TG_DEVICE_AUTO);
-    auto graph = ctx.load_edges_csv("edges.csv", true, ',', false);
-    auto labels = ctx.compute_leiden(graph, 1.0f);
+    auto graph = tidegraph::import_csv("edges.csv", true, ',', false);
+    auto [labels, modularity] = graph.leiden(1.0f);
 
-    std::cout << "已加载节点数: " << graph.num_nodes()
-              << ", 边数: " << graph.num_edges() << "\n";
+    std::cout << "Nodes: " << graph.num_nodes() << ", Edges: "
+              << graph.num_edges() << ", Q = " << modularity << "\n";
     return 0;
 }
 ```

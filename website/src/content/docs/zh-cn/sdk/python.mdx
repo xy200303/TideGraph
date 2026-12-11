@@ -1,11 +1,11 @@
 ---
 title: Python SDK
-description: 基于 PyO3 与 maturin 构建的 TideGraph Python SDK (import tidegraph as tg) 安装步骤与完整类方法说明。
+description: 构建与调用零 Context 的 PyO3 TideGraph Python SDK（Graph、FeatureSet、VectorSet、use_engine、scan_*、build_* 与 24 个图挖掘算法）。
 ---
 
-Python SDK（位于 `sdks/python`）基于 PyO3 + `maturin` 直接封装 `tidegraph-runtime`，所有图构建热循环与并行挖掘计算均在底层原生 Rust 线程池中完成。
+Python SDK（`sdks/python`）是基于 PyO3 与 `maturin` 构建的原生极薄绑定，所有循环、核外双缓冲换页与 GPU 计算核均 100% 在 Rust `tg-runtime` 中执行。
 
-## 本地编译与打包
+## 本地编译与安装
 
 ```bash
 cd sdks/python
@@ -13,58 +13,40 @@ pip install maturin
 maturin develop --release
 ```
 
-如需构建可分发二进制 `.whl` 安装包：
-
-```bash
-maturin build --release
-```
-
-## 公开类与接口说明（`tidegraph.__all__`）
-
-### 1. `tg.Context`
+## 引擎控制与作用域切换
 
 ```python
 import tidegraph as tg
 
-ctx = tg.Context(
-    device="auto",               # 可选 "auto" | "cpu" | "cpu_simd" | "cpu_roaring" | "gpu"
-    tile_nodes=250_000,          # 流式分块大小（节点数）
-    max_net_bw_bps=157_286_400,  # 150 MiB/s 网卡限速上限
-    work_dir="./nvme_cache",     # 传 None 走纯内存分块；传目录路径启用 Arrow IPC mmap 与断点续算
-)
+# 进程级默认引擎 ("auto" | "cpu" | "cpu_simd" | "cpu_roaring" | "gpu" | "cuda" | "wgpu")
+tg.set_engine("auto")
+
+# 线程局部作用域切换（退出 with 块自动恢复）
+with tg.use_engine("cpu"):
+    g = tg.import_csv("edges.csv", directed=False)
+    pr = g.pagerank(alpha=0.85)
+
+# 单步传参强制锁定物理 GPU（若无物理显卡立即抛出异常，绝不静默退回 CPU）
+# pr_gpu = g.pagerank(alpha=0.85, engine="gpu")
 ```
 
-`Context` 支持 `with tg.Context(...) as ctx:` 上下文语法。
+## 顶层加载函数（`import_*`、`scan_*`、`load_*`）
 
-#### 数据加载方法
+- **全量导入内存**：`tg.import_csv(csv_path, has_header=True, delimiter=",", directed=False)`、`tg.import_graphar(root_dir)`、`tg.import_ipc_mmap(ipc_path)`、`tg.import_edges(edges, directed=False, num_nodes=None)`、`tg.import_csr(num_nodes, indptr, indices, weights)`。
+- **`< 1 MB` 核外懒加载挂载**：`tg.scan_graphar(root_dir)`、`tg.scan_ipc(ipc_path, chunk_nodes=250_000)`。
+- **特征集与稠密向量**：`tg.load_features_csv(...)`、`tg.load_features_parquet(...)`、`tg.encode_features_slice(...)`、`tg.load_vectors(flat_data, dim, node_names=None)`。
 
-- **`ctx.load_edges_csv(csv_path, has_header=True, delimiter=",", directed=False) -> SimGraph`**
-  读取 `src,dst` 或 `src,dst,weight` 格式的 CSV 边表（自动支持字符串或非负整数节点 ID）。
-- **`ctx.build_graph_from_edges(edges, directed=False, num_nodes=None) -> SimGraph`**
-  直接从内存边列表 `list[tuple[int, int, float]]` 构建 `SimGraph`。
-- **`ctx.load_graphar(root_dir) -> SimGraph`**
-  从 Apache GraphAr 分块目录加载持久化大图。
-- **`ctx.load_entity_sets(source, node_col, entities_col, weighted_idf=True) -> BipartiteSet`**
-  读取 Parquet 列式文件并完成 IDF 稀有度升序重编码。
-- **`ctx.load_entity_sets_csv(csv_path, has_header=True, delimiter=",", item_sep="|", weighted_idf=True) -> BipartiteSet`**
-  读取两列 CSV 特征表（如 `node_id,f1|f2|f3`）。
-- **`ctx.encode_string_sets(node_names, entity_sets, weighted_idf=True) -> BipartiteSet`**
-  对内存中的 Python 字符串列表直接做稀有度重编码。
+## `tg.Graph` 对象方法
 
-### 2. `tg.BipartiteSet`
+- **拓扑属性与查询**：`g.num_nodes`、`g.num_edges`、`g.is_directed`、`g.is_disk_scanned`、`g.density`、`g.average_degree`、`g.max_degree`、`g.degree(u)`、`g.in_degree(u)`、`g.out_degree(u)`、`g.weighted_degree(u)`、`g.degrees()`、`g.degree_histogram()`、`g.neighbors(u)`、`g.has_edge(u, v)`、`g.edge_weight(u, v)`。
+- **子图与变换**：`g.subgraph(seeds, hops=1)`、`g.induced_subgraph(nodes)`、`g.filter_edges(min_weight)`、`g.to_undirected()`、`g.transpose()`、`g.csr_arrays()`、`g.clear_gpu_cache()`。
+- **中心度家族**：`g.degree_centrality(weighted=False, engine=None)`、`g.eigenvector_centrality(...)`、`g.katz_centrality(...)`、`g.pagerank(...)`、`g.ppr(seeds, ...)`、`g.hits(...)`、`g.betweenness_centrality(k_samples=None, normalized=True, engine=None)`、`g.closeness_centrality(k_samples=None, engine=None)`、`g.harmonic_centrality(k_samples=None, engine=None)`。
+- **路径、连通性与社区**：`g.bfs(source, engine=None)`、`g.sssp(source, delta=0.5, engine=None)`、`g.astar(source, target, engine=None)`、`g.wcc(engine=None)`、`g.scc(engine=None)`、`g.toposort(engine=None)`、`g.mst(engine=None)`、`g.articulation_points(engine=None)`、`g.bridges(engine=None)`、`g.leiden(resolution=1.0, objective="modularity", engine=None)`、`g.louvain(resolution=1.0, engine=None)`、`g.lpa(max_iters=30, engine=None)`、`g.k_core(engine=None)`、`g.triangles(engine=None)`、`g.clustering_coefficient()`。
+- **导出持久化**：`g.export_graphar(root_dir, chunk_nodes=250_000)`、`g.export_ipc(ipc_path)`、`g.export_csv(csv_path, max_edges=1_000)`。
 
-- **`bi.num_nodes -> int`** / **`bi.num_entities -> int`**
-- **`bi.compute_implicit_ppr(seed_nodes, alpha=0.85, max_iters=30, tol_l1=1e-6) -> tuple[list[float], list[float]]`**
-  执行免物化二部图随机游走，返回 `(节点相关性得分列表, 特征重要性得分列表)`。
-- **`bi.build_jaccard_graph(top_k=50, threshold_tau=0.3, mode="exact", save_path=None) -> SimGraph`**
-  执行流式 Top-`K` Jaccard 共现构图（`mode` 支持 `"exact"` 精确前缀过滤与 `"approx"` 64B DOPH 位签名）。
+## `tg.FeatureSet` 与 `tg.VectorSet`
 
-### 3. `tg.SimGraph`
-
-- **`graph.num_nodes -> int`** / **`graph.num_edges -> int`**
-- **`graph.compute_leiden(resolution=1.0) -> tuple[list[int], float]`**
-  运行多级 Leiden 社区聚类，返回 `(各节点社区标签, 模块度 Q)`。
-- **`graph.save_graphar(root_dir, chunk_nodes=250_000) -> None`**
-  按指定节点分块大小写出 Snappy 压缩的 GraphAr Parquet 目录。
-- **`graph.to_csv(csv_path, max_edges=1_000) -> None`**
-  按权重降序截取前 `max_edges` 条边导出为 CSV 文件（自动还原原始字符串节点名称）。
+- `features.implicit_ppr(seeds, alpha=0.85, max_iters=30, tol_l1=1e-6, engine=None) -> tuple[list[float], list[float]]`
+- `features.build_jaccard(top_k=32, threshold_tau=0.30, tile_nodes=250_000, out_dir=None, return_disk_scanned=False, engine=None) -> Graph`
+- `features.build_minhash(top_k=32, threshold_tau=0.30, tile_nodes=250_000, out_dir=None, return_disk_scanned=False, engine=None) -> Graph`
+- `vectors.build_cosine_knn(top_k=32, threshold_tau=0.45, tile_nodes=250_000, out_dir=None, return_disk_scanned=False, engine=None) -> Graph`

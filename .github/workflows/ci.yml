@@ -24,9 +24,11 @@ jobs:
       - name: Strict Clippy (CPU & GPU features)
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
-          cargo clippy --workspace --all-targets --features tidegraph-runtime/gpu -- -D warnings
-      - name: Run parity & C-ABI smoke tests
-        run: cargo test --workspace
+          cargo clippy --workspace --all-targets --features tidegraph/gpu -- -D warnings
+      - name: Run parity & C-ABI smoke tests (CPU & GPU features)
+        run: |
+          cargo test --workspace
+          cargo test -p tidegraph --features gpu --test powerlaw_parity
 
   go-sdk:
     name: Go SDK Race Suite

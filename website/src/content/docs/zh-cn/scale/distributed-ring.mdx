@@ -1,41 +1,41 @@
 ---
 title: 分布式单向环与网卡限速
-description: 使用 tidegraphd 构建无 Shuffle 风暴的 Arrow Flight 单向环流式集群，并通过 governor 令牌桶严格锁死网卡带宽水位。
+description: 使用 tidegraphd 与 connect_ring 构建基于 Arrow Flight 单向环与 governor 令牌桶网卡带宽限速的多机流式计算集群。
 ---
 
-传统分布式图框架在共享机房网络中容易引发故障，根源在于全网交叉洗牌（All-to-All Shuffle）：$M$ 台机器同时发起 $M \times (M - 1)$ 条并发连接，一旦遇到幂律超级大户特征扇出，极易触发 TCP Incast 并打满交换机缓存。
+传统分布式计算引擎在共享机房网络中处理超级大户特征时，全网交叉洗牌（All-to-All Shuffle）会令 $M$ 台工作机同时发起 $M \times (M - 1)$ 条并发 TCP 洪峰，极易触发交换机缓存丢包与 TCP Incast 拥塞。
 
-TideGraph 从协议层禁止全网并发 Shuffle。跨机计算仅沿 **Arrow Flight 单向环（Ring Pipeline）** 依次接力压缩分片，并在发送端与接收端串入 **`governor` 令牌桶带宽限速器（`max_net_bw_bps`）**。
+TideGraph 彻底禁止全网 Shuffle。多机构图（`connect_ring`）仅沿 **Arrow Flight 单向环** 依次接力压缩的 `EntityTileShard` Arrow RecordBatch，并在发送端串入 **`governor` 令牌桶限速器（`max_net_bw_bps`）** 在字节粒度严格锁死网卡发送速率。
 
-## 单向环接力计算流程
+## 单向环流水线执行模型
 
-假设集群包含 $M$ 个工作节点（`rank = 0 .. M - 1`）：
+给定 $M$ 台工作节点（`local_rank = 0 .. M - 1`）：
 
-1. **第 0 步（本机零网络通信）**：节点 `r` 将自身负责的锚点分片 `shard_r` 固定在内存中，先完成本机自比对 `shard_r x shard_r`，初始化本地 `TopKHeapWorkspace`。
-2. **第 `1 .. M - 1` 步（环上单向拉取 + 双缓冲计算重叠）**：
-   - 计算线程对 `shard_r x incoming_{s}` 执行融合剪枝与小顶堆更新的同时，后台预取线程通过 Arrow Flight `do_get` 提前拉取下一跳分片 `shard_{(r + s + 1) mod M}`。
-   - 任一时刻每台机器仅维持单向点对点流式传输，彻底消除交叉并发引发的带宽尖峰。
-3. **分布式分区输出**：走完 $M - 1$ 步后，每个节点 `r` 恰好持有其负责顶点区间 `[r * part_nodes, (r + 1) * part_nodes)` 的全局精确 Top-`K` CSR 子图，可直接原地落盘为分片 `Apache GraphAr`。
+1. **第 0 步（零网络通信）**：节点 `r` 将本机负责的锚点分片 `shard_r` 固定在内存中，先完成 `shard_r x shard_r` 自比对并初始化本地 `TopKHeapWorkspace`。
+2. **第 `s = 1 .. M - 1` 步（环形接力 + 双缓冲异步拉流）**：
+   - 在多核 CPU 或物理 GPU 计算 `shard_r x incoming_s` 的同时，后台拉流线程通过 Arrow Flight `do_get` 预取下一跳分片 `shard_{(r + s + 1) mod M}`。
+   - 每台机器同一时刻只向一个下游节点发流、向一个上游节点拉流，彻底消除平方级并发连接风暴。
+3. **分布式精确输出**：经过 $M - 1$ 步接力后，节点 `r` 即持有本机节点区间在全局范围内的精确 Top-`K` CSR 分片。
 
 ## 启动 `tidegraphd` 守护节点
 
-在各工作节点上编译并启动独立的 `tidegraphd` 进程：
+在每台机器上编译并运行 `tidegraphd`（`tg-server`）：
 
 ```bash
-# 节点 0 (192.168.1.10) —— 将网卡发送上限严格锁定在 150 MiB/s (157,286,400 B/s)
-cargo run --release -p tidegraph-server -- \
+# 机器 0 (192.168.1.10) — 将出站网卡带宽硬限在 150 MiB/s (157,286,400 B/s)
+cargo run --release -p tg-server -- \
   --listen 0.0.0.0:9000 \
   --max-net-bw-bps 157286400 \
   --shard 0=./nvme_cache/shard_0
 
-# 节点 1 (192.168.1.11)
-cargo run --release -p tidegraph-server -- \
+# 机器 1 (192.168.1.11)
+cargo run --release -p tg-server -- \
   --listen 0.0.0.0:9000 \
   --max-net-bw-bps 157286400 \
   --shard 1=./nvme_cache/shard_1
 
-# 节点 2 (192.168.1.12)
-cargo run --release -p tidegraph-server -- \
+# 机器 2 (192.168.1.12)
+cargo run --release -p tg-server -- \
   --listen 0.0.0.0:9000 \
   --max-net-bw-bps 157286400 \
   --shard 2=./nvme_cache/shard_2
@@ -43,38 +43,41 @@ cargo run --release -p tidegraph-server -- \
 
 ### `tidegraphd` 命令行参数
 
-| 参数 | 默认值 | 用途说明 |
+| 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `--listen <host:port>` | `127.0.0.1:9000` | Arrow Flight gRPC 监听地址与端口。 |
-| `--max-net-bw-bps <u64>` | `157286400`（`150 MiB/s`） | 单节点发送字节速率硬上限（单位：字节/秒；在独占万兆/25G 内网中设为 `0` 可关闭限速）。 |
-| `--shard <tile_id>=<ipc_prefix>` | 无 | 预挂载指定 `tile_id` 对应的 64 字节对齐 Arrow IPC `mmap` 分片（可重复传入多个）。 |
+| `--listen <host:port>` | `127.0.0.1:9000` | Arrow Flight gRPC 监听地址。 |
+| `--max-net-bw-bps <u64>` | `157286400`（`150 MiB/s`） | 出站令牌桶带宽上限（字节/秒；专线网络传 `0` 可关闭限速）。 |
+| `--shard <tile_id>=<ipc_prefix>` | *(无)* | 以 `tile_id` 为 Ticket 预挂载 64 字节对齐的 Arrow IPC `mmap` 分片（可重复传入多次）。 |
 
-## 在代码中声明 `ClusterMode::FlightRing`
+## 在 Rust 与 Python 中调用 `connect_ring`
+
+单机计算零配置，仅在多机分布式组环时显式声明 `connect_ring`：
 
 ```rust
-use tidegraph_kernels::{ComputeDevice, SimilarityMode};
-use tidegraph_runtime::{ClusterMode, Context, ContextConfig, JaccardBuildOptions};
+use tidegraph::{self as tg, BuildOpts, Engine};
 
-let peer_urls = vec![
-    "http://192.168.1.10:9000".to_string(),
-    "http://192.168.1.11:9000".to_string(),
-    "http://192.168.1.12:9000".to_string(),
-];
+let ring = tg::connect_ring(
+    vec![
+        "http://192.168.1.10:9000".into(),
+        "http://192.168.1.11:9000".into(),
+        "http://192.168.1.12:9000".into(),
+    ],
+    /*local_rank=*/ 0,
+    /*max_net_bw_bps=*/ 150 * 1024 * 1024,
+)?;
 
-let ctx = Context::new(ContextConfig {
-    cluster: ClusterMode::FlightRing {
-        peer_urls,
-        local_rank: 0, // 当前节点在环中的序号
-    },
-    device: ComputeDevice::Auto,
-    max_net_bw_bps: 150 * 1024 * 1024,
-    ..ContextConfig::default()
-})?;
+let local_partition = features.build_jaccard_on(&BuildOpts::new(50, 0.30), Engine::Ring(ring))?;
+```
 
-let local_partition_csr = ctx.build_jaccard_graph(&bipartite, &JaccardBuildOptions {
-    top_k: 50,
-    threshold_tau: 0.30,
-    mode: SimilarityMode::Exact,
-    ..JaccardBuildOptions::default()
-})?;
+Python 调用方式：
+
+```python
+import tidegraph as tg
+
+ring = tg.connect_ring(
+    peers=["http://192.168.1.10:9000", "http://192.168.1.11:9000", "http://192.168.1.12:9000"],
+    local_rank=0,
+    max_net_bw_bps=150 * 1024 * 1024,
+)
+local_partition = features.build_jaccard(top_k=50, threshold_tau=0.30, engine=ring)
 ```

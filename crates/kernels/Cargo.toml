@@ -1,0 +1,23 @@
+[package]
+name = "tg-kernels"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure memory/VRAM graph construction kernels (PPJoin Jaccard, DOPH MinHash, Tiled GEMM Cosine KNN; CPU + CUDA PTX + wgpu)"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+gpu = ["dep:wgpu", "dep:pollster", "dep:cudarc"]
+
+[dependencies]
+bytemuck.workspace = true
+cudarc = { workspace = true, optional = true }
+pollster = { workspace = true, optional = true }
+pulp.workspace = true
+rayon.workspace = true
+roaring.workspace = true
+tg-core.workspace = true
+wgpu = { workspace = true, optional = true }

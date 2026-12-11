@@ -1,56 +1,58 @@
 ---
 title: Out-of-Core Streaming
-description: Scale past physical RAM on a single workstation using Ping-Pong Arrow IPC mmap double buffering and atomic tile checkpoints.
+description: Process billion-edge graphs and massive feature tables past physical RAM using <1 MB scan_* lazy disk catalogs, 2-slot Ping-Pong prefetching, and atomic checkpoints.
 ---
 
-When node counts reach tens or hundreds of millions, holding all intermediate similarity candidates in RAM causes Out-Of-Memory crashes. TideGraph's `tidegraph-runtime` processes graphs larger than RAM using **2-slot Ping-Pong double buffering** backed by local NVMe `Arrow IPC mmap` shards and atomic checkpoints.
+When graphs or intermediate similarity candidates exceed workstation RAM, TideGraph provides two complementary out-of-core mechanisms: **`scan_*` lazy disk-mounted graphs (`< 1 MB` initial RAM)** and **2-slot Ping-Pong tile streaming with atomic `manifest.json` checkpoints** during `build_*`.
 
-## How Ping-Pong Double Buffering Works
+## 1. `< 1 MB` Lazy Disk Mounting (`scan_graphar` & `scan_ipc`)
 
-Setting `work_dir` in `ContextConfig` (or `tg.Context(work_dir="./nvme_cache")` in Python) switches `build_jaccard_graph` into out-of-core staging mode:
+Unlike tensor frameworks that require fitting an entire dataset in memory before running operators, `tg::scan_graphar` and `tg::scan_ipc` read only the GraphAr YAML / chunk offset headers (`< 1 MB` RAM) and return a standard `Graph` handle (`g.is_disk_scanned() == true`):
 
-1. **Shard Partitioning**: `BipartiteEntitySets` slices nodes into contiguous tiles of size `tile_nodes` (default `250,000` nodes per shard) and writes 64-byte aligned Arrow IPC files under `<work_dir>/arrow_shards/shard_<id>`.
-2. **2-Slot Bounded Prefetch (`sync_channel(1)`)**:
-   - **Anchor Shard**: Pinned in memory via `load_tile_arrow_ipc_mmap` alongside one pre-allocated `TopKHeapWorkspace` (`tile_nodes * top_k * 8` bytes).
-   - **Slot A (Compute)**: CPU SIMD threads or GPU shaders fuse `Anchor x Incoming_t` similarity pruning directly into the anchor's Top-`K` min-heaps.
-   - **Slot B (I/O Prefetch)**: A background reader thread concurrently maps `Incoming_{t+1}` into the OS page cache. Because `sync_channel(1)` holds at most one prefetched shard, resident RAM never grows beyond **1 Anchor + 2 Incoming shard views + 1 Top-K heap buffer**.
-3. **Zero Dense Tile Matrix**: Candidate scores below `threshold_tau` or below the current $K$-th heap minimum are discarded in registers before ever touching heap RAM or disk.
+- **2-Slot Ping-Pong Full-Graph Passes**: Calling `g.pagerank(...)`, `g.eigenvector_centrality(...)`, `g.katz_centrality(...)`, `g.ppr(...)`, `g.hits(...)`, `g.wcc()`, `g.lpa(...)`, or `g.k_core()` launches a background prefetch thread (`sync_channel(1)`) that reads chunk $t + 1$ from NVMe while `rayon` worker threads process chunk $t$.
+- **Chunk-Indexed Frontier Subgraphs**: Calling `g.subgraph(&seeds, hops)` binary-searches the chunk offset table and reads **only the disk chunks containing active frontier vertices**, enabling millisecond $k$-hop neighborhood extraction over multi-billion-edge archives.
 
-## Memory Footprint Formula
+```rust
+use std::path::Path;
+use tidegraph as tg;
 
-For `tile_nodes` $= B$ and neighbor cap `top_k` $= K$, peak working-set heap allocation per anchor pass is bounded by:
+// Allocates < 1 MB of chunk catalog metadata
+let huge = tg::scan_graphar(Path::new("./billion_edges.graphar"))?;
+
+// Streams disk chunks through a bounded 2-slot Ping-Pong channel
+let pr = huge.pagerank(0.85, 30, 1e-5)?;
+let cores = huge.k_core()?;
+
+// Reads only touched disk chunks for a 2-hop neighborhood around vertex 1024
+let ego = huge.subgraph(&[1024], 2)?;
+```
+
+## 2. Out-of-Core `build_*` Tiling & Memory Footprint Formula
+
+During `build_jaccard`, `build_minhash`, and `build_cosine_knn`, configuring `.with_tile_nodes(B)` and `.with_out_dir(path)` on `BuildOpts` bounds peak working-set heap memory to:
 
 $$
 \text{RAM}_{\text{heap}} \approx B \times K \times (\text{sizeof}(\texttt{u32}) + \text{sizeof}(\texttt{f32})) = 8 B K \text{ bytes}
 $$
 
-For `tile_nodes = 250,000` and `top_k = 50`, the Top-`K` heap workspace occupies only **~100 MB** of RAM regardless of whether the full dataset has 1 million or 100 million nodes.
+For `tile_nodes = 250,000` and `top_k = 50`, the pre-allocated `TopKHeapWorkspace` occupies **~100 MB** of RAM whether the dataset holds 1 million or 100 million vertices. Candidate scores below `threshold_tau` or below the $K$-th heap minimum are discarded in registers without ever materializing a dense `Tile x Tile` similarity matrix.
 
-## Atomic Tile Checkpointing & Crash Recovery
+## 3. Atomic Tile Checkpointing & Crash Recovery
 
-Long multi-hour graph construction jobs are protected by `<work_dir>/manifest.json`:
+Multi-hour graph construction jobs are protected by `<out_dir>/manifest.json`:
 
-- After an anchor tile finishes scanning all incoming shards, TideGraph writes its final pruned CSR chunk to `<work_dir>/completed_tiles/tile_<id>.graphar`.
-- Only after the GraphAr Parquet chunk flushes cleanly does `CheckpointManifest::mark_tile_completed` atomically write a temporary file (`manifest.json.tmp`) and rename it over `manifest.json`.
-- If a process is killed or loses power, restarting `build_jaccard_graph` with the same `work_dir`, `tile_nodes`, `top_k`, and `threshold_tau` automatically reloads completed `.graphar` tiles and resumes from the exact unfinished tile index.
+1. Each completed anchor tile flushes its pruned CSR chunk to `<out_dir>/completed_tiles/tile_<id>.graphar`.
+2. `CheckpointManifest::mark_tile_completed` writes `manifest.json.tmp` and atomically renames it over `manifest.json`.
+3. Restarting `build_*` with the same `out_dir`, `tile_nodes`, `top_k`, and `threshold_tau` automatically skips completed tiles; setting `.with_return_disk_scanned(true)` mounts the completed archive directly in `< 1 MB` RAM without concatenating all tiles back into memory.
 
 ```rust
 use std::path::PathBuf;
-use tidegraph_kernels::{ComputeDevice, SimilarityMode};
-use tidegraph_runtime::{Context, ContextConfig, JaccardBuildOptions};
+use tidegraph::BuildOpts;
 
-let ctx = Context::new(ContextConfig {
-    device: ComputeDevice::Auto,
-    tile_nodes: 100_000,
-    work_dir: Some(PathBuf::from("./nvme_cache")),
-    ..ContextConfig::default()
-})?;
+let opts = BuildOpts::new(50, 0.30)
+    .with_tile_nodes(100_000)
+    .with_out_dir(PathBuf::from("./nvme_build_ckpt"))
+    .with_return_disk_scanned(true);
 
-let graph = ctx.build_jaccard_graph(&bipartite, &JaccardBuildOptions {
-    top_k: 50,
-    threshold_tau: 0.30,
-    mode: SimilarityMode::Exact,
-    save_graphar_dir: Some(PathBuf::from("./final_network.graphar")),
-    ..JaccardBuildOptions::default()
-})?;
+let scanned_sim_graph = features.build_jaccard(&opts)?;
 ```

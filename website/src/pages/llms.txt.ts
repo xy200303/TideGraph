@@ -28,7 +28,7 @@ export const GET: APIRoute = async ({ site }) => {
     '',
     '> TideGraph is a general-purpose, all-scale graph computing and information mining engine written in Rust with a panic-guarded C99 ABI (`include/tidegraph.h`), zero-copy Apache Arrow C Data Interface bridges, and thin Python, Go (`CGO_ENABLED=0` Flight + `cgo`), and C++20 RAII SDKs.',
     '',
-    'TideGraph loads small and medium graphs directly from `.csv` edge lists or in-memory tuples in a single call, and scales to billion-edge co-occurrence and similarity networks via lossless PPJoin rarity prefix filtering, 64-byte DOPH 4-bit signatures (`CPU SIMD` + cross-vendor `wgpu` GPU shaders), projection-free bipartite Personalized PageRank (`Implicit PPR`), Ping-Pong `Arrow IPC mmap` out-of-core tiling, `Apache GraphAr` persistence, and `governor` token-bucket rate-limited Arrow Flight rings (`tidegraphd`).',
+    'TideGraph provides a zero-Context unified dual-state `Graph` handle (`import_*` eager in-memory CSR with lazy VRAM caching + `scan_*` `< 1 MB` out-of-core disk streaming), 4-level `Engine` routing with strict explicit-GPU fail-fast guarantees, 3 graph construction kernels (`build_jaccard`, `build_minhash`, `build_cosine_knn` across CPU SIMD, dynamic CUDA PTX, and cross-vendor `wgpu`), 24 topology/centrality/traversal/community algorithms, and `governor` token-bucket rate-limited Arrow Flight rings (`tidegraphd`).',
     '',
     '## Machine-Readable LLM & RAG Bundles',
     '',

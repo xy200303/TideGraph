@@ -36,51 +36,35 @@ const codeSamples = [
     file: 'main.rs',
     code: isZh
       ? `use std::path::Path;
-use tidegraph_kernels::{ComputeDevice, SimilarityMode};
-use tidegraph_runtime::{Context, ContextConfig, JaccardBuildOptions};
+use tidegraph::{self as tg, BuildOpts, Engine};
 
-let ctx = Context::new(ContextConfig {
-    device: ComputeDevice::Auto,
-    ..ContextConfig::default()
-})?;
+// 1. 零 Context 全量导入或 <1 MB 核外挂载 (import_* / scan_*)
+let g = tg::import_csv(Path::new("edges.csv"), true, b',', false)?;
+let pr = g.pagerank(0.85, 50, 1e-6)?;
+let leiden = g.leiden(1.0)?;
 
-// 1. 直接加载 CSV 边表跑 PageRank 与 Leiden 社区聚类
-let g = ctx.load_edges_csv(Path::new("edges.csv"), true, b',', false)?;
-let pr = ctx.compute_pagerank(&g, 0.85, 50, 1e-6)?;
-let clusters = ctx.compute_leiden(&g, 1.0)?;
+// 2. 超大图懒加载挂载 (<1 MB 初始内存，双缓冲按需换入)
+let huge = tg::scan_graphar(Path::new("./billion.graphar"))?;
+let sub = huge.subgraph(&[0, 42], 2)?;
 
-// 2. 从稀疏特征集合挖掘免物化 PPR 并流式构建 Top-K Jaccard 图
-let bi = ctx.load_entity_sets_csv(Path::new("features.csv"), true, b',', '|', true)?;
-let ppr = ctx.compute_implicit_ppr(&bi, &[0], 0.85, 30, 1e-6)?;
-let sim = ctx.build_jaccard_graph(&bi, &JaccardBuildOptions {
-    top_k: 50,
-    threshold_tau: 0.30,
-    mode: SimilarityMode::Exact,
-    ..JaccardBuildOptions::default()
-})?;`
+// 3. 显式锁定物理 GPU (无物理显卡时立即返回 Error，严禁静默回退 CPU)
+let features = tg::load_features_csv(Path::new("features.csv"), true, b',', '|', true)?;
+let sim = features.build_minhash_on(&BuildOpts::new(50, 0.30), Engine::Auto)?;`
       : `use std::path::Path;
-use tidegraph_kernels::{ComputeDevice, SimilarityMode};
-use tidegraph_runtime::{Context, ContextConfig, JaccardBuildOptions};
+use tidegraph::{self as tg, BuildOpts, Engine};
 
-let ctx = Context::new(ContextConfig {
-    device: ComputeDevice::Auto,
-    ..ContextConfig::default()
-})?;
+// 1. Zero-Context eager import or <1 MB out-of-core mount (import_* / scan_*)
+let g = tg::import_csv(Path::new("edges.csv"), true, b',', false)?;
+let pr = g.pagerank(0.85, 50, 1e-6)?;
+let leiden = g.leiden(1.0)?;
 
-// 1. Load an existing CSV edge list directly for PageRank & Leiden
-let g = ctx.load_edges_csv(Path::new("edges.csv"), true, b',', false)?;
-let pr = ctx.compute_pagerank(&g, 0.85, 50, 1e-6)?;
-let clusters = ctx.compute_leiden(&g, 1.0)?;
+// 2. Out-of-core disk-scanned graph (<1 MB initial RAM, 2-slot streaming)
+let huge = tg::scan_graphar(Path::new("./billion.graphar"))?;
+let sub = huge.subgraph(&[0, 42], 2)?;
 
-// 2. Mine sparse feature sets via Implicit PPR & Exact Top-K Jaccard
-let bi = ctx.load_entity_sets_csv(Path::new("features.csv"), true, b',', '|', true)?;
-let ppr = ctx.compute_implicit_ppr(&bi, &[0], 0.85, 30, 1e-6)?;
-let sim = ctx.build_jaccard_graph(&bi, &JaccardBuildOptions {
-    top_k: 50,
-    threshold_tau: 0.30,
-    mode: SimilarityMode::Exact,
-    ..JaccardBuildOptions::default()
-})?;`,
+// 3. Build Top-K similarity graph from raw features (Auto or explicit Engine)
+let features = tg::load_features_csv(Path::new("features.csv"), true, b',', '|', true)?;
+let sim = features.build_minhash_on(&BuildOpts::new(50, 0.30), Engine::Auto)?;`,
   },
   {
     id: 'python',
@@ -89,40 +73,36 @@ let sim = ctx.build_jaccard_graph(&bi, &JaccardBuildOptions {
     code: isZh
       ? `import tidegraph as tg
 
-with tg.Context(device="auto", work_dir="./nvme_cache") as ctx:
-    # A. 中小规模 CSV 边表一键构图与社区发现
-    g = ctx.load_edges_csv("edges.csv", has_header=True, directed=False)
-    labels, modularity = g.compute_leiden(resolution=1.0)
+# 1. 零 ctx、零手动 to_gpu：导入现有图直接调用 20+ 中心度与社区算子
+g = tg.import_csv("edges.csv", has_header=True, directed=False)
+pr = g.pagerank(alpha=0.85)
+labels, modularity = g.leiden(resolution=1.0)
 
-    # B. 大规模节点-特征集共现挖掘与流式 Top-K 构图
-    bi = ctx.load_entity_sets("node_features.parquet", "node_id", "features", weighted_idf=True)
-    node_scores, feat_scores = bi.compute_implicit_ppr(seed_nodes=[0], alpha=0.85)
+# 2. <1 MB 核外挂载超大规模图，按分块索引读取 2 跳局部子图
+huge = tg.scan_graphar("./billion_edges.graphar")
+local_sub = huge.subgraph(seeds=[1024, 2048], hops=2)
 
-    sim = bi.build_jaccard_graph(
-        top_k=50,
-        threshold_tau=0.30,
-        mode="exact",
-        save_path="./sim_network.graphar",
-    )
-    sim.to_csv("./top_1000_links.csv", max_edges=1000)`
+# 3. 作用域控制引擎 + 从特征表/稠密向量计算生成 Top-K 关联图
+with tg.use_engine("cpu"):
+    features = tg.load_features_parquet("node_features.parquet", "node_id", "features")
+    sim = features.build_jaccard(top_k=50, threshold_tau=0.30, out_dir="./sim.graphar")
+    sim.export_csv("./top_1000_links.csv", max_edges=1000)`
       : `import tidegraph as tg
 
-with tg.Context(device="auto", work_dir="./nvme_cache") as ctx:
-    # A. Instant CSV edge-list loading & Leiden community clustering
-    g = ctx.load_edges_csv("edges.csv", has_header=True, directed=False)
-    labels, modularity = g.compute_leiden(resolution=1.0)
+# 1. Zero ctx, zero manual to_gpu: import existing graph and run 20+ operators
+g = tg.import_csv("edges.csv", has_header=True, directed=False)
+pr = g.pagerank(alpha=0.85)
+labels, modularity = g.leiden(resolution=1.0)
 
-    # B. Billion-pair co-occurrence & Jaccard similarity graph mining
-    bi = ctx.load_entity_sets("node_features.parquet", "node_id", "features", weighted_idf=True)
-    node_scores, feat_scores = bi.compute_implicit_ppr(seed_nodes=[0], alpha=0.85)
+# 2. Mount larger-than-RAM GraphAr archive in <1 MB and query 2-hop subgraphs
+huge = tg.scan_graphar("./billion_edges.graphar")
+local_sub = huge.subgraph(seeds=[1024, 2048], hops=2)
 
-    sim = bi.build_jaccard_graph(
-        top_k=50,
-        threshold_tau=0.30,
-        mode="exact",
-        save_path="./sim_network.graphar",
-    )
-    sim.to_csv("./top_1000_links.csv", max_edges=1000)`,
+# 3. Scoped Engine override + compute Top-K similarity graph from raw features
+with tg.use_engine("cpu"):
+    features = tg.load_features_parquet("node_features.parquet", "node_id", "features")
+    sim = features.build_jaccard(top_k=50, threshold_tau=0.30, out_dir="./sim.graphar")
+    sim.export_csv("./top_1000_links.csv", max_edges=1000)`,
   },
   {
     id: 'go',
@@ -139,19 +119,19 @@ import (
 )
 
 func main() {
-	// 远程 Flight 模式支持 CGO_ENABLED=0 纯静态编译；
-	// 本地嵌入模式添加 -tags tidegraph_cgo 并设 Cluster: "local"
-	tg, err := tidegraph.NewContext(tidegraph.Config{
-		Cluster:     "flight://192.168.1.10:9000",
-		Device:      tidegraph.DeviceAuto,
-		MaxNetBwBps: 150 * 1024 * 1024, // 严格锁定 150 MiB/s 网卡上限
+	// 远程环形集群客户端支持 CGO_ENABLED=0 纯静态编译；
+	// 本地进程内嵌入添加 -tags tidegraph_cgo 直接调用 ImportCSV / ScanGraphAr
+	ring, err := tidegraph.DialRing(tidegraph.RingConfig{
+		Peers:       []string{"flight://192.168.1.10:9000", "flight://192.168.1.11:9000"},
+		LocalRank:   0,
+		MaxNetBwBps: 150 * 1024 * 1024, // 严格锁定 150 MiB/s 网卡带宽上限
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer tg.Close()
+	defer ring.Close()
 
-	if err := tg.PingRemote(context.Background(), 2000); err != nil {
+	if err := ring.PingPeers(context.Background(), 2000); err != nil {
 		log.Fatal(err)
 	}
 }`
@@ -165,19 +145,19 @@ import (
 )
 
 func main() {
-	// Remote Flight mode compiles with CGO_ENABLED=0;
-	// local embedded mode uses -tags tidegraph_cgo with Cluster: "local"
-	tg, err := tidegraph.NewContext(tidegraph.Config{
-		Cluster:     "flight://192.168.1.10:9000",
-		Device:      tidegraph.DeviceAuto,
+	// Remote Flight ring client compiles with CGO_ENABLED=0;
+	// local embedded mode uses -tags tidegraph_cgo for ImportCSV / ScanGraphAr
+	ring, err := tidegraph.DialRing(tidegraph.RingConfig{
+		Peers:       []string{"flight://192.168.1.10:9000", "flight://192.168.1.11:9000"},
+		LocalRank:   0,
 		MaxNetBwBps: 150 * 1024 * 1024, // Strict 150 MiB/s NIC cap
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer tg.Close()
+	defer ring.Close()
 
-	if err := tg.PingRemote(context.Background(), 2000); err != nil {
+	if err := ring.PingPeers(context.Background(), 2000); err != nil {
 		log.Fatal(err)
 	}
 }`,
@@ -190,11 +170,10 @@ func main() {
       ? `#include "tidegraph.hpp"
 
 int main() {
-    tidegraph::Context ctx(TG_DEVICE_AUTO);
-
-    // 直接读取 CSV 边表并执行多级 Leiden 社区发现
-    auto graph = ctx.load_edges_csv("edges.csv", /*has_header=*/true, ',', /*directed=*/false);
-    auto leiden = ctx.compute_leiden(graph, /*resolution=*/1.0f);
+    // 零 Context 直接导入现有图 (import_*) 或核外挂载 (scan_*)
+    auto graph = tidegraph::import_csv("edges.csv", /*has_header=*/true, ',', /*directed=*/false);
+    auto [labels, modularity] = graph.leiden(/*resolution=*/1.0f);
+    auto pr = graph.pagerank(0.85f, 50, 1e-6f);
 
     // O(1) 零拷贝获取底层连续 CSR 内存视图
     std::span<const int64_t> indptr = graph.as_indptr();
@@ -205,11 +184,10 @@ int main() {
       : `#include "tidegraph.hpp"
 
 int main() {
-    tidegraph::Context ctx(TG_DEVICE_AUTO);
-
-    // Load CSV edge list and run multi-level Leiden clustering
-    auto graph = ctx.load_edges_csv("edges.csv", /*has_header=*/true, ',', /*directed=*/false);
-    auto leiden = ctx.compute_leiden(graph, /*resolution=*/1.0f);
+    // Zero-Context eager import (import_*) or <1 MB disk mount (scan_*)
+    auto graph = tidegraph::import_csv("edges.csv", /*has_header=*/true, ',', /*directed=*/false);
+    auto [labels, modularity] = graph.leiden(/*resolution=*/1.0f);
+    auto pr = graph.pagerank(0.85f, 50, 1e-6f);
 
     // Zero-copy O(1) std::span views over contiguous CSR memory
     std::span<const int64_t> indptr = graph.as_indptr();
@@ -316,7 +294,7 @@ const benchStages = [
         <a class="tg-brand" href={urls.home}>
           <img src={logoSrc} width="28" height="28" alt="TideGraph Logo" />
           <span class="tg-brand-name">TideGraph</span>
-          <span class="tg-version">v0.1.0</span>
+          <span class="tg-version">v0.2.0</span>
         </a>
 
         <nav class="tg-nav-links" aria-label={isZh ? '主导航' : 'Primary'}>
@@ -400,7 +378,7 @@ const benchStages = [
               </div>
               <div>
                 <dt>{isZh ? '硬件后端' : 'Compute Backends'}</dt>
-                <dd>CPU SIMD / Vulkan / DX12 / Metal</dd>
+                <dd>CPU SIMD / CUDA PTX / wgpu</dd>
               </div>
             </dl>
           </div>
@@ -523,28 +501,28 @@ const benchStages = [
               </thead>
               <tbody>
                 <tr>
-                  <td><strong>{isZh ? 'CSV 边表直读' : 'CSV Edge Lists'}</strong></td>
-                  <td><code>load_edges_csv(...)</code></td>
-                  <td>{isZh ? '自动字符串/整数 ID 字典映射 + 计数排序 CSR' : 'Auto string/int ID dictionary interning + counting-sort CSR'}</td>
-                  <td>{isZh ? '十万至千万边级现有关系表（引文、社交、交易流水）' : '10K–50M existing edges (citations, social links, transactions)'}</td>
+                  <td><strong>{isZh ? '1. 全量导入内存 (CSV / 内存数组)' : '1. Eager In-Memory Import'}</strong></td>
+                  <td><code>import_csv</code> / <code>import_edges</code> / <code>import_csr</code></td>
+                  <td>{isZh ? '零行堆分配字节流 CSV 解析 + 计数排序 CSR + 惰性显存缓存' : 'Zero-row-alloc CSV ByteRecord + counting-sort CSR + lazy VRAM cache'}</td>
+                  <td>{isZh ? '十万至千万边级现有关系表，零 Context 直接调用 20+ 图算子' : '10K–50M existing edges with zero Context setup and 20+ operators'}</td>
                 </tr>
                 <tr>
-                  <td><strong>{isZh ? '内存边元组 / 原生 CSR' : 'In-Memory Tuples / CSR'}</strong></td>
-                  <td><code>build_graph_from_edges(...)</code></td>
-                  <td>{isZh ? '零磁盘 I/O 连续缓冲区直接移交（Arrow 零拷贝导出）' : 'Zero disk I/O contiguous buffers with O(1) Arrow C Data views'}</td>
-                  <td>{isZh ? '在线服务实时子图分析、上游算法管道内存直连' : 'Real-time microservice subgraphs & in-memory data pipelines'}</td>
+                  <td><strong>{isZh ? '2. 列式与零反序列化全量导入' : '2. Columnar & mmap Eager Import'}</strong></td>
+                  <td><code>import_graphar</code> / <code>import_ipc_mmap</code></td>
+                  <td>{isZh ? 'Snappy 分块 Parquet + 64 字节对齐 Arrow IPC 页缓存映射' : 'Snappy chunked Parquet + 64-byte aligned OS page-cache mmap'}</td>
+                  <td>{isZh ? '装得进内存的亿级边持久化图（较文本 CSV 省约 85% 磁盘）' : '100M+ edge persistent graphs fitting in workstation RAM'}</td>
                 </tr>
                 <tr>
-                  <td><strong>Apache GraphAr & Arrow mmap</strong></td>
-                  <td><code>load_graphar(...)</code></td>
-                  <td>{isZh ? 'Snappy 分块列式 Parquet + 64 字节对齐 OS 页缓存映射' : 'Snappy chunked Parquet + 64-byte aligned OS page-cache mmap'}</td>
-                  <td>{isZh ? '亿级至百亿边持久化全量图（较文本 CSV 省约 85% 磁盘）' : '100M–10B+ persistent graphs (~85% smaller than text CSV)'}</td>
+                  <td><strong>{isZh ? '3. 超出内存核外流式挂载 (< 1 MB)' : '3. Out-of-Core Lazy Scan (< 1 MB)'}</strong></td>
+                  <td><code>scan_graphar</code> / <code>scan_ipc</code></td>
+                  <td>{isZh ? '初始内存 < 1 MB，算子双缓冲换入 + 按分块索引抽取局部子图' : '< 1 MB initial RAM, 2-slot Ping-Pong streaming & chunk-indexed subgraph()'}</td>
+                  <td>{isZh ? '数十亿至百亿边超大图防 OOM 全图计算与 k-hop 邻域抽取' : 'Billion-edge larger-than-RAM graphs without OOM crashes'}</td>
                 </tr>
                 <tr>
-                  <td><strong>{isZh ? '特征共现 / Jaccard 自动构图' : 'Co-Occurrence / Jaccard Builder'}</strong></td>
-                  <td><code>load_entity_sets_*</code> &rarr; <code>build_jaccard_graph</code></td>
-                  <td>{isZh ? 'PPJoin 稀有度前缀剪枝 / 64B DOPH 签名 + 原地小顶堆' : 'PPJoin rarity prefix pruning / 64B DOPH + in-place Top-K heaps'}</td>
-                  <td>{isZh ? 'RAG 知识块关联、用户-物品共现召回、文献/生物实体挖掘' : 'RAG chunk linking, user-item co-occurrence, entity relation mining'}</td>
+                  <td><strong>{isZh ? '4. 基于特征或向量计算生成新图' : '4. Compute Graph from Features / Vectors'}</strong></td>
+                  <td><code>build_jaccard</code> / <code>build_minhash</code> / <code>build_cosine_knn</code></td>
+                  <td>{isZh ? 'PPJoin 稀有度前缀剪枝 / 64B DOPH / 分块 GEMM + 原地小顶堆' : 'PPJoin rarity prefix pruning / 64B DOPH / Tiled GEMM + Top-K heaps'}</td>
+                  <td>{isZh ? 'RAG 知识块关联、稠密 Embedding KNN、高维共现网络构建' : 'RAG chunk linking, dense embedding KNN, entity co-occurrence mining'}</td>
                 </tr>
               </tbody>
             </table>
@@ -608,12 +586,12 @@ const benchStages = [
 
           <div class="tg-arch-grid">
             <article class="tg-arch-cell">
-              <h3>{isZh ? '零驱动默认构建与跨厂商 GPU' : 'Zero-Driver CPU & Multi-Vendor GPU'}</h3>
+              <h3>{isZh ? '零驱动默认构建与显式 GPU 严格防降级' : 'Zero-Driver CPU & Strict Explicit-GPU Fail-Fast'}</h3>
               <p>
                 {
                   isZh
-                    ? '默认 cargo build 仅依赖纯 CPU 多核并行（rayon）、压缩位图（roaring）与硬件 POPCNT 指令，无显卡机器零报错运行；开启 gpu 特性后通过 wgpu 统一驱动 Vulkan、DirectX 12 与 Apple Metal 显存内融合 Top-K 小顶堆核，并支持 libloading 运行时探测 cuGraph / hipGRAPH / GraphBLAS。'
-                    : 'Default builds link zero GPU drivers and saturate all CPU cores via rayon, roaring bitmaps, and hardware POPCNT. Enabling --features gpu activates fused wgpu compute shaders across Vulkan, DirectX 12, and Apple Metal, alongside runtime libloading hooks for cuGraph, hipGRAPH, and GraphBLAS.'
+                    ? '默认 cargo build 仅依赖纯 CPU 多核并行（rayon / pulp / roaring），无显卡机器零报错运行；开启 gpu 特性后支持 cudarc 动态加载 CUDA PTX 核与跨厂商 wgpu（Vulkan / DX12 / Metal）核。仅 Auto 模式允许回退 CPU；显式指定 Engine::Gpu 时遇无物理显卡、软件光栅器（WARP/llvmpipe）或无 GPU 算子立即返回类型化错误，严禁静默降级。'
+                    : 'Default builds link zero GPU drivers. Enabling --features gpu activates dynamic CUDA PTX (cudarc) and cross-vendor wgpu shaders (Vulkan, DX12, Metal) while rejecting CPU software rasterizers (WARP/llvmpipe). Only Engine::Auto falls back to CPU; explicit Engine::Gpu fails fast immediately if physical GPU execution is unavailable.'
                 }
               </p>
             </article>

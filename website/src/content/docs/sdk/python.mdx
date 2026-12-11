@@ -1,9 +1,9 @@
 ---
 title: Python SDK
-description: Build and use the PyO3-powered TideGraph Python SDK (import tidegraph as tg) for CSV graphs, Parquet feature sets, Implicit PPR, and Leiden clustering.
+description: Build and use the zero-Context PyO3 TideGraph Python SDK (Graph, FeatureSet, VectorSet, use_engine, scan_*, build_*) across 20+ graph algorithms.
 ---
 
-The Python SDK (`sdks/python`) is a thin PyO3 + `maturin` binding over `tidegraph-runtime`. All loops, memory pools, and multi-core `rayon` threads execute in native Rust without holding the Python GIL during heavy graph kernels.
+The Python SDK (`sdks/python`) is a thin PyO3 + `maturin` binding over `tg-runtime`. All computation, out-of-core paging, and GPU shaders execute natively in Rust.
 
 ## Building & Installing
 
@@ -13,58 +13,40 @@ pip install maturin
 maturin develop --release
 ```
 
-To build a distributable wheel (`.whl`):
-
-```bash
-maturin build --release
-```
-
-## Public Classes (`tidegraph.__all__`)
-
-### 1. `tg.Context`
+## Engine Control & Distributed Ring
 
 ```python
 import tidegraph as tg
 
-ctx = tg.Context(
-    device="auto",               # "auto" | "cpu" | "cpu_simd" | "cpu_roaring" | "gpu"
-    tile_nodes=250_000,          # streaming tile size in nodes
-    max_net_bw_bps=157_286_400,  # 150 MiB/s token-bucket ceiling
-    work_dir="./nvme_cache",     # None for pure RAM, or path for Arrow IPC mmap + checkpoints
-)
+# Process-wide default ("auto" | "cpu" | "cpu_simd" | "cpu_roaring" | "gpu" | "cuda" | "wgpu")
+tg.set_engine("auto")
+
+# Thread-local scoped override (guaranteed cleanup on block exit)
+with tg.use_engine("cpu"):
+    g = tg.import_csv("edges.csv", directed=False)
+    pr = g.pagerank(alpha=0.85)
+
+# Explicit single-call override (fails fast if physical GPU is unavailable!)
+# pr_gpu = g.pagerank(alpha=0.85, engine="gpu")
 ```
 
-`Context` implements the Python context manager protocol (`with tg.Context(...) as ctx:`).
+## Module-Level Loaders (`import_*`, `scan_*`, `load_*`)
 
-#### Loader Methods on `Context`
+- **Eager Import**: `tg.import_csv(csv_path, has_header=True, delimiter=",", directed=False)`, `tg.import_graphar(root_dir)`, `tg.import_ipc_mmap(ipc_path)`, `tg.import_edges(edges, directed=False, num_nodes=None)`, `tg.import_csr(num_nodes, indptr, indices, weights)`.
+- **`< 1 MB` Out-of-Core Lazy Scan**: `tg.scan_graphar(root_dir)`, `tg.scan_ipc(ipc_path, chunk_nodes=250_000)`.
+- **Features & Embeddings**: `tg.load_features_csv(...)`, `tg.load_features_parquet(...)`, `tg.encode_features_slice(...)`, `tg.load_vectors(flat_data, dim, node_names=None)`.
 
-- **`ctx.load_edges_csv(csv_path, has_header=True, delimiter=",", directed=False) -> SimGraph`**
-  Reads `src,dst` or `src,dst,weight` CSV edge files directly (supports string or integer node IDs).
-- **`ctx.build_graph_from_edges(edges, directed=False, num_nodes=None) -> SimGraph`**
-  Constructs a `SimGraph` from a Python list of `(src_id, dst_id, weight)` tuples.
-- **`ctx.load_graphar(root_dir) -> SimGraph`**
-  Loads an Apache GraphAr directory (`graph.yml` + `adj_list/part_*.parquet`).
-- **`ctx.load_entity_sets(source, node_col, entities_col, weighted_idf=True) -> BipartiteSet`**
-  Loads and rarity-encodes a Parquet file containing a string node ID column and a `List<Utf8>` feature column.
-- **`ctx.load_entity_sets_csv(csv_path, has_header=True, delimiter=",", item_sep="|", weighted_idf=True) -> BipartiteSet`**
-  Loads sparse feature sets from a 2-column CSV (`node_id,f1|f2|f3`).
-- **`ctx.encode_string_sets(node_names, entity_sets, weighted_idf=True) -> BipartiteSet`**
-  Encodes in-memory Python string lists (`list[str]`, `list[list[str]]`) directly.
+## `tg.Graph` Methods
 
-### 2. `tg.BipartiteSet`
+- **Properties & Queries**: `g.num_nodes`, `g.num_edges`, `g.is_directed`, `g.is_disk_scanned`, `g.density`, `g.average_degree`, `g.max_degree`, `g.degree(u)`, `g.in_degree(u)`, `g.out_degree(u)`, `g.weighted_degree(u)`, `g.degrees()`, `g.degree_histogram()`, `g.neighbors(u)`, `g.has_edge(u, v)`, `g.edge_weight(u, v)`.
+- **Subgraphs & Transforms**: `g.subgraph(seeds, hops=1)`, `g.induced_subgraph(nodes)`, `g.filter_edges(min_weight)`, `g.to_undirected()`, `g.transpose()`, `g.csr_arrays()`, `g.clear_gpu_cache()`.
+- **Centralities**: `g.degree_centrality(weighted=False, engine=None)`, `g.eigenvector_centrality(...)`, `g.katz_centrality(...)`, `g.pagerank(...)`, `g.ppr(seeds, ...)`, `g.hits(...)`, `g.betweenness_centrality(k_samples=None, normalized=True, engine=None)`, `g.closeness_centrality(k_samples=None, engine=None)`, `g.harmonic_centrality(k_samples=None, engine=None)`.
+- **Paths, Connectivity & Community**: `g.bfs(source, engine=None)`, `g.sssp(source, delta=0.5, engine=None)`, `g.astar(source, target, engine=None)`, `g.wcc(engine=None)`, `g.scc(engine=None)`, `g.toposort(engine=None)`, `g.mst(engine=None)`, `g.articulation_points(engine=None)`, `g.bridges(engine=None)`, `g.leiden(resolution=1.0, objective="modularity", engine=None)`, `g.louvain(resolution=1.0, engine=None)`, `g.lpa(max_iters=30, engine=None)`, `g.k_core(engine=None)`, `g.triangles(engine=None)`, `g.clustering_coefficient()`.
+- **Export**: `g.export_graphar(root_dir, chunk_nodes=250_000)`, `g.export_ipc(ipc_path)`, `g.export_csv(csv_path, max_edges=1_000)`.
 
-- **`bi.num_nodes -> int`** / **`bi.num_entities -> int`**
-- **`bi.compute_implicit_ppr(seed_nodes, alpha=0.85, max_iters=30, tol_l1=1e-6) -> tuple[list[float], list[float]]`**
-  Returns `(node_scores, entity_scores)` without materializing projected edges.
-- **`bi.build_jaccard_graph(top_k=50, threshold_tau=0.3, mode="exact", save_path=None) -> SimGraph`**
-  Runs streaming Top-`K` Jaccard similarity pruning (`mode="exact"` or `"approx"`).
+## `tg.FeatureSet` & `tg.VectorSet`
 
-### 3. `tg.SimGraph`
-
-- **`graph.num_nodes -> int`** / **`graph.num_edges -> int`**
-- **`graph.compute_leiden(resolution=1.0) -> tuple[list[int], float]`**
-  Returns `(community_labels, modularity_q)`.
-- **`graph.save_graphar(root_dir, chunk_nodes=250_000) -> None`**
-  Writes Snappy-compressed GraphAr Parquet chunks.
-- **`graph.to_csv(csv_path, max_edges=1_000) -> None`**
-  Exports up to `max_edges` highest-weight edges back to human-readable CSV (restoring original string vertex names when available).
+- `features.implicit_ppr(seeds, alpha=0.85, max_iters=30, tol_l1=1e-6, engine=None) -> tuple[list[float], list[float]]`
+- `features.build_jaccard(top_k=32, threshold_tau=0.30, tile_nodes=250_000, out_dir=None, return_disk_scanned=False, engine=None) -> Graph`
+- `features.build_minhash(top_k=32, threshold_tau=0.30, tile_nodes=250_000, out_dir=None, return_disk_scanned=False, engine=None) -> Graph`
+- `vectors.build_cosine_knn(top_k=32, threshold_tau=0.45, tile_nodes=250_000, out_dir=None, return_disk_scanned=False, engine=None) -> Graph`

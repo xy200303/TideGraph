@@ -3,15 +3,15 @@
   <h1>TideGraph</h1>
   <p><strong>A general-purpose, all-scale graph computing and information mining engine.</strong></p>
   <p>
-    Load small or medium graphs straight from <code>.csv</code> edge lists and in-memory tuples in one line, or mine billion-scale networks<br />
-    with built-in Jaccard co-occurrence pruning, NVMe <code>mmap</code> tiling, multi-vendor GPUs, and rate-limited Arrow Flight rings.
+    Load small or medium graphs from <code>.csv</code> edge lists in one line with zero <code>Context</code> boilerplate, mount billion-edge<br />
+    archives in <code>&lt; 1 MB</code> RAM via <code>scan_*</code> out-of-core streaming, and accelerate across multi-vendor GPUs or rate-limited Flight rings.
   </p>
 
   <p>
     <a href="https://tg.xyun.dev"><img src="https://img.shields.io/badge/Website-tg.xyun.dev-0a0a0a?style=flat-square" alt="Website tg.xyun.dev" /></a>
-    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.1.0-18181b?style=flat-square" alt="Release v0.1.0" /></a>
+    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.2.0-18181b?style=flat-square" alt="Release v0.2.0" /></a>
     <a href="include/tidegraph.h"><img src="https://img.shields.io/badge/Core-Rust_%2B_C99_ABI-18181b?style=flat-square" alt="Rust + C99 ABI" /></a>
-    <a href="#multi-vendor-gpu--cpu-execution"><img src="https://img.shields.io/badge/GPU-Vulkan_%7C_DX12_%7C_Metal_%7C_CUDA-27272a?style=flat-square" alt="Multi-Vendor GPU" /></a>
+    <a href="#heterogeneous-gpu--explicit-fail-fast-contract"><img src="https://img.shields.io/badge/GPU-CUDA_PTX_%7C_Vulkan_%7C_DX12_%7C_Metal-27272a?style=flat-square" alt="CUDA PTX | Vulkan | DX12 | Metal" /></a>
     <a href="#multi-language-sdks"><img src="https://img.shields.io/badge/SDK-Rust_%7C_Python_%7C_Go_%7C_C%2B%2B20-0a0a0a?style=flat-square" alt="Rust | Python | Go | C++20 SDK" /></a>
     <img src="https://img.shields.io/badge/Platform-Win_%7C_macOS_%7C_Linux-3f3f46?style=flat-square" alt="Windows | macOS | Linux" />
     <img src="https://img.shields.io/badge/License-Apache--2.0_%2F_MIT-52525b?style=flat-square" alt="Apache-2.0 / MIT" />
@@ -21,6 +21,7 @@
     <a href="https://tg.xyun.dev">Website</a> ·
     <a href="https://tg.xyun.dev/guide/quickstart/">Quickstart</a> ·
     <a href="https://tg.xyun.dev/guide/loading-graphs/">Graph Ingestion</a> ·
+    <a href="https://tg.xyun.dev/guide/algorithms/">Algorithms</a> ·
     <a href="https://tg.xyun.dev/sdk/rust/">SDK Docs</a> ·
     <a href="https://tg.xyun.dev/llms.txt">llms.txt</a> ·
     <a href="https://tg.xyun.dev/SKILL.md">SKILL.md</a>
@@ -45,118 +46,101 @@
 
 ## Why TideGraph?
 
-Most graph tools force an uncomfortable trade-off: lightweight in-memory libraries (`NetworkX`, `petgraph`) are ergonomic on small CSV graphs but run out of memory on tens of millions of edges, whereas distributed frameworks (`Spark GraphX`) impose heavy JVM overhead and can saturate shared cluster switches during All-to-All Shuffle on power-law data.
+Lightweight in-memory graph libraries (`NetworkX`, `petgraph`) are ergonomic on small CSV graphs but trigger OOM on tens of millions of edges; distributed frameworks (`Spark GraphX`) impose JVM overhead and saturate shared cluster switches during All-to-All Shuffle on power-law data.
 
-TideGraph (**TI**led **D**istributed **E**ngine for Complex **Graph**s) scales smoothly from quick local scripts to multi-node out-of-core clusters:
+TideGraph (**TI**led **D**istributed **E**ngine for Complex **Graph**s) unifies both scales under a single `Graph` type:
 
-1. **Zero-Ceremony Small Graphs, Streaming Billion-Edge Big Graphs**
-   Load an `edges.csv` file or an in-memory `[(u, v, w)]` slice directly into a compact CSR graph for instant PageRank, Leiden clustering, and Connected Components—or switch on local NVMe `Arrow IPC mmap` double buffering and **Apache GraphAr** chunked Parquet persistence when graphs outgrow RAM.
-2. **Built-In Co-Occurrence & Jaccard Graph Construction**
-   Turn raw node-feature tables (user-item logs, document-entity tags, RAG knowledge chunks, or biological feature sets) directly into Top-$K$ similarity graphs. Lossless rarity prefix filtering (`PPJoin`) and 64-byte DOPH 4-bit signatures skip high-frequency super-hubs without materializing dense `Tile x Tile` matrices.
-3. **Projection-Free Bipartite Information Mining (`Implicit PPR`)**
-   Run Personalized PageRank and Random Walk with Restart ($z = A_w^T D_U^{-1} x$, $y = A D_V^{-1} z$) directly over sparse `Node <-> Feature` bipartite sets without materializing millions or billions of projected unipartite edges.
+1. **Zero `Context`, Zero Manual `.to_gpu()`, Dual-State Unified `Graph`**
+   `import_*` loads graphs into memory with a hidden `OnceLock` VRAM CSR cache so consecutive GPU calls (`pagerank` $\rightarrow$ `bfs` $\rightarrow$ `wcc`) incur **0 bytes of repeated PCIe transfer**, while CPU-only ops (`leiden`, `scc`) read host memory directly. `scan_*` mounts billion-edge **Apache GraphAr** or **Arrow IPC** directories in **`< 1 MB` RAM**, streaming chunks through a 2-slot Ping-Pong sliding window or extracting local $k$-hop neighborhoods on demand (`g.subgraph(seeds, hops)`).
+2. **Three Built-In Graph Construction Kernels (`build_*`)**
+   Construct Top-$K$ similarity networks straight from sparse feature sets or dense embeddings: lossless rarity-prefix filtered Jaccard (`build_jaccard`), 64-byte DOPH 4-bit CPU/GPU MinHash (`build_minhash`), and `pulp` AVX-512/NEON + GPU Tiled GEMM Cosine KNN (`build_cosine_knn`).
+3. **Complete Routine Topology, 7-Centrality & Graph Mining Suite**
+   Instant $O(1)$ / $O(\log d_u)$ binary-search edge queries, full 7-centrality suite (`degree`, `eigenvector`, `katz`, `pagerank`/`ppr`/`implicit_ppr`, `hits`, exact `rustworkx-core` Brandes & $K$-sample `betweenness`, disconnected-safe `closeness` & `harmonic`), Beamer Direction-Optimizing `bfs`, `Delta-Stepping` + `Dijkstra` `sssp`, `astar`, `wcc`, stack-safe `scc`, `toposort`, `mst`, `articulation_points` & `bridges`, `leiden` (`Modularity` & `CPM`), `louvain`, `lpa`, `k_core`, and Degree-Ordered DAG `triangles`.
 4. **Network-Safe Distributed Ring (`tidegraphd`)**
-   When scaling across machines, workers stream compressed shards around a **unidirectional Arrow Flight ring** paced by a **`governor` token-bucket bandwidth limiter (`max_net_bw_bps`)**, eliminating All-to-All Shuffle storms on shared LAN networks.
+   Multi-node workers stream compressed shards around a **unidirectional Arrow Flight ring** paced by a **`governor` token-bucket bandwidth limiter (`max_net_bw_bps`)**, eliminating All-to-All Shuffle storms.
 
 ---
 
-## Flexible Graph Ingestion
+## Three Clear Ingestion & Construction Paths
 
-TideGraph supports four native ways to load or construct graphs depending on your data source and scale:
-
-| Ingestion Path | API Entry | Best For |
+| Path | Verb Family | Memory & Execution Semantics |
 | --- | --- | --- |
-| **1. CSV Edge Lists** | `load_edges_csv("edges.csv", ...)` | Small-to-medium graphs (`src,dst` or `src,dst,weight`); auto-maps string or integer vertex IDs and supports directed or undirected expansion. |
-| **2. In-Memory Edge Tuples / CSR** | `build_graph_from_edges(...)` / `CsrSimGraph::new(...)` | Fast programmatic graph construction in Rust, Python, Go, or C++ scripts with zero disk I/O. |
-| **3. Apache GraphAr & Arrow `mmap`** | `load_graphar("./graph.graphar")` | Instant columnar chunk loading and zero-copy 64-byte aligned `Arrow IPC mmap` streaming for massive billion-edge graphs. |
-| **4. Co-Occurrence / Jaccard Builder** | `load_entity_sets_csv(...)` / `load_entity_sets(...)` $\rightarrow$ `build_jaccard_graph(...)` | Automatically mining sparse Top-$K$ similarity networks from `node -> feature_set` CSV or Parquet datasets. |
+| **1. Eager In-Memory Graph** | `import_csv`, `import_edges`, `import_csr`, `import_graphar`, `import_ipc_mmap` | SIMD `csv::ByteRecord` zero-row-alloc parsing & 64B-aligned CSR in RAM + lazy internal GPU VRAM cache. |
+| **2. Out-of-Core On-Demand Graph** | `scan_graphar`, `scan_ipc` | `< 1 MB` initial RAM; $O(1)$ metadata stats, 2-slot Ping-Pong chunk streaming, and $O(1)$ chunk-indexed `subgraph(seeds, hops)`. |
+| **3. Computational Graph Build** | `load_features_*` / `load_vectors` $\rightarrow$ `build_jaccard`, `build_minhash`, `build_cosine_knn` | Fused similarity evaluation + in-place Top-$K$ min-heap pruning without materializing $O(N^2)$ dense matrices. |
 
 ---
 
 ## 60-Second Quickstart
 
-### 1. Build & Verify Core Engine (Zero GPU Driver Required)
-
 ```bash
-# Run unit tests, CSV/tuple graph tests, power-law parity tests, 3-node Flight ring, and C-ABI tests
+# Run full parity suite (power-law Jaccard, Cosine KNN, scan_graphar out-of-core, 7 centralities, 3-node Flight ring, C-ABI)
 cargo test --workspace
 
-# Run the 20,000-node power-law co-occurrence & Leiden clustering benchmark
+# Run the 20,000-node power-law co-occurrence, Leiden & DAG Triangle benchmark
 cargo run --release --bin graph_mining_bench
 
-# Optional: enable cross-vendor GPU compute shaders (Vulkan / DirectX 12 / Metal via wgpu)
-cargo test -p tidegraph-runtime --features gpu --test powerlaw_parity
-```
-
-### 2. Start a Rate-Limited Distributed Worker (`tidegraphd`)
-
-```bash
-# Cap outbound NIC bandwidth strictly at 150 MiB/s (157,286,400 B/s)
-cargo run --release -p tidegraph-server -- \
-  --listen 0.0.0.0:9000 \
-  --max-net-bw-bps 157286400 \
-  --shard 0=./nvme_cache/shard_0
+# Optional: enable dual-track GPU kernels (dynamic CUDA PTX via cudarc + Vulkan/DX12/Metal via wgpu)
+cargo test -p tidegraph --features gpu --test powerlaw_parity
 ```
 
 ---
 
 ## Multi-Language SDKs
 
-All SDKs bind thinly to TideGraph's panic-guarded C99 boundary ([`include/tidegraph.h`](include/tidegraph.h)) and the **Apache Arrow C Data Interface** (`ArrowArray` / `ArrowSchema`), or connect over Arrow Flight to `tidegraphd`.
-
-### Rust Native API (Small CSV Graphs & Massive Co-Occurrence Mining)
-
-```rust
-use std::path::Path;
-use tidegraph_kernels::{ComputeDevice, SimilarityMode};
-use tidegraph_runtime::{Context, ContextConfig, JaccardBuildOptions};
-
-let ctx = Context::new(ContextConfig {
-    device: ComputeDevice::Auto,
-    ..ContextConfig::default()
-})?;
-
-// Mode 1: Load an existing graph directly from a CSV edge list (or build_graph_from_edges)
-let g = ctx.load_edges_csv(Path::new("edges.csv"), /*has_header=*/true, b',', /*directed=*/false)?;
-let pr = ctx.compute_pagerank(&g, 0.85, 50, 1e-6)?;
-let communities = ctx.compute_leiden(&g, 1.0)?;
-
-// Mode 2: Mine a Top-K Jaccard similarity graph from sparse feature sets (CSV or Parquet)
-let bi = ctx.load_entity_sets_csv(Path::new("item_features.csv"), true, b',', '|', true)?;
-let ppr = ctx.compute_implicit_ppr(&bi, &[0], 0.85, 30, 1e-6)?; // zero-materialization random walk
-let sim_graph = ctx.build_jaccard_graph(&bi, &JaccardBuildOptions {
-    top_k: 50,
-    threshold_tau: 0.30,
-    mode: SimilarityMode::Exact,
-    save_graphar_dir: Some("./sim_network.graphar".into()),
-    ..JaccardBuildOptions::default()
-})?;
-```
-
 ### Python SDK (`sdks/python`, `PyO3 + maturin`)
 
 ```python
 import tidegraph as tg
 
-with tg.Context(device="auto", work_dir="./nvme_cache") as ctx:
-    # A. Direct small/medium graph analytics from CSV or in-memory tuples
-    g = ctx.load_edges_csv("edges.csv", has_header=True, directed=False)
-    labels, modularity = g.compute_leiden(resolution=1.0)
+# 1. Small/Medium Graph: Zero Context, Zero manual .to_gpu(), transparent VRAM CSR caching
+g = tg.import_csv("edges.csv", has_header=True, directed=False)
+print(g.num_nodes, g.num_edges, g.density)
+pr = g.pagerank(alpha=0.85)                     # engine="auto": caches VRAM CSR on medium/large graphs
+betw = g.betweenness_centrality(k_samples=256)  # None runs exact Brandes; int runs K-pivot approximation
+tris = g.triangles()                            # Total triangles, per-node counts & clustering coefficient
+labels, q = g.leiden(resolution=1.0)            # CPU-only exact refinement -> reads host CSR seamlessly
 
-    # B. Large-scale co-occurrence & Jaccard graph construction from feature sets
-    bipartite = ctx.load_entity_sets("node_features.parquet", "node_id", "features", weighted_idf=True)
-    node_scores, feature_scores = bipartite.compute_implicit_ppr(seed_nodes=[0], alpha=0.85)
+# Force 100% pure CPU (single call, scoped block, global tg.set_engine("cpu"), or TIDEGRAPH_ENGINE=cpu)
+with tg.use_engine("cpu"):
+    wcc = g.wcc()
 
-    sim_graph = bipartite.build_jaccard_graph(
-        top_k=50,
-        threshold_tau=0.30,
-        mode="exact",
-        save_path="./sim_network.graphar",
-    )
-    sim_graph.to_csv("./top_1000_links.csv", max_edges=1000)
+# 2. Billion-Edge Out-of-Core Graph (< 1 MB initial RAM, never OOMs)
+huge = tg.scan_graphar("./10b_edges.graphar")
+pr_huge = huge.pagerank()                       # 2-slot Ping-Pong sliding window over disk chunks
+sub = huge.subgraph(seeds=[42, 99], hops=2)     # Reads ONLY the disk chunks touched by the 2-hop frontier!
+
+# 3. Build New Graphs from Sparse Features or Dense Embeddings
+feats = tg.load_features_parquet("docs.parquet", "doc_id", "entities")
+sim_g = feats.build_jaccard(top_k=32, threshold_tau=0.30, out_dir="./sim.graphar")
+
+vecs = tg.load_vectors(embeddings_f32, dim=768)
+knn_g = vecs.build_cosine_knn(top_k=32, threshold_tau=0.45)
 ```
 
-### Go SDK (`sdks/go`, Dual-Mode: Pure-Go `CGO_ENABLED=0` Flight Client & `cgo` Embedded)
+### Rust Native API (`crates/tidegraph`)
+
+```rust
+use std::path::Path;
+use tidegraph::{self as tg, BuildOpts, Engine};
+
+let g = tg::import_csv(Path::new("edges.csv"), true, b',', false)?;
+let pr = g.pagerank(0.85, 50, 1e-6)?;
+let cores = g.k_core()?;
+let tris = g.triangles_on(Engine::Cpu)?;
+let leiden = g.leiden(1.0)?;
+
+// Out-of-Core < 1 MB disk-chunked graph
+let huge = tg::scan_graphar(Path::new("./10b_edges.graphar"))?;
+let sub = huge.subgraph(&[42], 2)?;
+let scc = sub.scc()?;
+
+// Build from sparse features
+let feats = tg::load_features_csv(Path::new("features.csv"), true, b',', '|', true)?;
+let sim = feats.build_jaccard(&BuildOpts::new(32, 0.30))?;
+```
+
+### Go SDK (`sdks/go`, Pure-Go `CGO_ENABLED=0` Ring Client & `cgo` Local Binding)
 
 ```go
 package main
@@ -169,93 +153,85 @@ import (
 )
 
 func main() {
-	// Remote cluster mode ("flight://...") compiles with CGO_ENABLED=0;
-	// local embedded mode uses `-tags tidegraph_cgo` with Cluster: "local".
-	tg, err := tidegraph.NewContext(tidegraph.Config{
-		Cluster:     "flight://192.168.1.10:9000",
-		Device:      tidegraph.DeviceAuto,
+	ring, err := tidegraph.DialRing(tidegraph.RingConfig{
+		Peers:       []string{"flight://192.168.1.10:9000", "flight://192.168.1.11:9000"},
+		LocalRank:   0,
 		MaxNetBwBps: 150 * 1024 * 1024,
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer tg.Close()
+	defer ring.Close()
 
-	if err := tg.PingRemote(context.Background(), 2000); err != nil {
+	if err := ring.PingPeers(context.Background(), 2000); err != nil {
 		log.Fatal(err)
 	}
 }
 ```
 
-### C++20 Header-Only RAII SDK (`sdks/cpp/include/tidegraph.hpp`)
+### C++20 Single-Header RAII SDK (`sdks/cpp/include/tidegraph.hpp`)
 
 ```cpp
 #include "tidegraph.hpp"
 
-tidegraph::Context ctx(TG_DEVICE_AUTO);
+auto g = tidegraph::import_csv("edges.csv", /*has_header=*/true, ',', /*directed=*/false);
+auto pr = g.pagerank(0.85f);
+auto [labels, modularity] = g.leiden(1.0f);
+auto tris = g.triangles(TG_ENGINE_CPU);
 
-// Load directly from CSV edge list or construct via Jaccard feature co-occurrence
-auto graph = ctx.load_edges_csv("edges.csv", /*has_header=*/true, ',', /*directed=*/false);
-auto clusters = ctx.compute_leiden(graph, /*resolution=*/1.0f);
-
-// Zero-copy O(1) std::span views over contiguous CSR buffers
-std::span<const int64_t> indptr = graph.as_indptr();
-std::span<const uint32_t> indices = graph.as_indices();
-std::span<const float> weights = graph.as_weights();
+// O(1) zero-copy std::span views over 64-byte aligned CSR buffers
+std::span<const int64_t> indptr = g.as_indptr();
+std::span<const uint32_t> indices = g.as_indices();
 ```
 
 ---
 
-## Core Capabilities
+## Heterogeneous GPU & Explicit Fail-Fast Contract
 
-| Area | Highlights |
-| --- | --- |
-| **Universal Graph I/O (`tidegraph-core`)** | Direct `CSV` edge-list & feature-set loaders with automatic string-ID dictionary interning; in-memory tuple CSR builder; **Apache GraphAr** Snappy chunked Parquet persistence (~85% smaller than huge CSV dumps); 64-byte aligned **Arrow IPC `mmap`** hot shard cache. |
-| **Co-Occurrence & Similarity Kernels (`tidegraph-kernels`)** | Exact IDF-weighted & unweighted Jaccard via Bayardo/PPJoin rarity prefix filtering + suffix upper-bound early exit (`*_cpu_simd` & `*_cpu_roaring`); 64-byte DOPH 4-bit weighted MinHash signatures with branchless SWAR `POPCNT` and `wgpu` GPU compute shaders. |
-| **Graph Mining & Analytics (`tidegraph-analytics`)** | Projection-free bipartite `compute_implicit_ppr`; lock-free Pull-CSC `compute_pagerank`; parallel Afforest `compute_wcc`; multi-level `compute_leiden` with connected-subgraph refinement; runtime `libloading` hooks for `libcugraph_c`, `libhipgraph_c`, and `SuiteSparse:GraphBLAS`. |
-| **Out-of-Core & Ring Runtime (`tidegraph-runtime`)** | Bounded 2-slot `Ping-Pong` double buffering overlapping disk/network I/O with multi-core/GPU compute; atomic `manifest.json` tile checkpointing; Arrow Flight unidirectional ring streaming shaped by `governor` token buckets. |
-| **Typical Scenarios** | Knowledge graph & RAG entity link discovery, user-item recommendation co-occurrence, citation & social community clustering, anti-fraud group detection, and scientific/biomedical entity mining. |
+- **Four-Level `Engine` Priority**: `single-call argument > use_engine scope > set_engine global > TIDEGRAPH_ENGINE env > Auto`.
+- **Dual Native GPU Tracks (`--features gpu`)**:
+  1. **`CUDA PTX / cudarc`**: Dynamically loads `nvcuda.dll` / `libcuda.so` at runtime (zero compile-time `nvcc` required) for native NVIDIA hardware execution.
+  2. **`wgpu` (`Vulkan / DirectX 12 / Apple Metal`)**: Lock-free Pull SpMV and register Top-$K$ compute shaders across AMD, Intel, and Apple Silicon GPUs.
+- **Zero Silent GPU Fallback**: Only `Engine::Auto` may fall back to CPU. Whenever `Engine::Gpu` (`"gpu"`, `"cuda"`, `"wgpu"`) is explicitly requested, missing `--features gpu`, CPU software emulators (`WARP` / `llvmpipe`), or CPU-only exact algorithms (`build_jaccard`, `leiden`, `scc`) immediately return a typed error (`BackendNotAvailable` / `BackendUnsupported`).
 
 ---
 
-## Multi-Vendor GPU & CPU Execution
+## Multi-Library Benchmark Highlights & LaTeX Report
 
-- **Zero-Driver Default (`cargo build`)**: Powered by `rayon` work-stealing parallelism, `roaring` compressed bitmaps, and hardware `POPCNT` instructions. Runs on any laptop or server with zero GPU dependencies.
-- **Cross-Vendor GPU (`--features gpu`)**: Targets **Vulkan, DirectX 12, and Apple Metal** via `wgpu`, executing fused 4-bit DOPH signature matching and per-thread Top-$K$ min-heap selection inside VRAM across NVIDIA, AMD, Intel, and Apple Silicon GPUs.
-- **Dynamic C-ABI Vendor Plugins (`libloading`)**: Probes host paths at runtime for `libcugraph_c` (NVIDIA RAPIDS), `libhipgraph_c` (AMD ROCm), and `libgraphblas` (SuiteSparse) without compile-time linker coupling.
+Measured on **AMD Ryzen 7 H 255** (8C/16T Zen 4 AVX-512), **AMD Radeon 780M** (RDNA 3 `wgpu`), 48 GB DDR5, Windows x64 (`rustc --release`, Python `3.11`). Full reproducible LaTeX report & raw JSON: [`docs/benchmarks/tidegraph_benchmark_report.pdf`](docs/benchmarks/tidegraph_benchmark_report.pdf) ([`.tex` source](docs/benchmarks/tidegraph_benchmark_report.tex), [`latest_benchmark_results.json`](benchmarks/results/latest_benchmark_results.json)).
+
+| Workload / Operator | TideGraph v0.2.0 | `igraph 1.0` (C) | `rustworkx 0.18` | `SciPy 1.17` / `sklearn` | `NetworkX 3.6` | Key Gain |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| **20K-Node Power-Law Top-32 Jaccard** (200M pairs, 80% super-hubs) | **95.31 ms** (`1.22 MB`) | — | — | 16,821.39 ms (`3,034 MB`) | — | **176.5x faster, 2,485x less RAM** |
+| **20K x 256 Dense Cosine Top-32 KNN** | **2,435.56 ms** (`1.24 MB`) | — | — | 8,808.36 ms (`1,526 MB`) | — | **3.62x faster, 1,234x less RAM** |
+| **100K-Node / 1M-Edge CSV Import** (`import_csv` / `<1 MB` `scan_graphar`) | **553.18 ms** (`0.47 ms` scan) | 2,664.35 ms | 1,290.64 ms | — | 5,069.28 ms | **2.33x–9.16x faster CSV** |
+| **100K-Node PageRank** (`alpha=0.85, tol=1e-6`) | **23.30 ms** | 215.72 ms | 248.59 ms | — | 4,228.91 ms | **9.26x vs igraph / 10.7x vs rx** |
+| **100K-Node SSSP** (Weighted Shortest Paths) | **41.59 ms** (`wgpu`) | 246.31 ms | 225.27 ms | 71.18 ms | 1,794.11 ms | **5.92x vs igraph / 2.62x vs petgraph** |
+| **100K-Node Triangles** (`2M` undirected CSR edges) | **48.10 ms** (`wgpu`) | 180.69 ms | 842.48 ms | — | — | **3.76x vs igraph / 17.5x vs rx** |
+| **100K-Node Leiden Clustering** (`Modularity`) | **1,075.31 ms** | 6,718.35 ms | — | — | — | **6.25x faster than C igraph** |
+| **2K-Node Exact Brandes Betweenness** (+ `k=64` sampled) | **94.40 ms** (`4.16 ms`) | 421.70 ms | 98.15 ms | — | 24,679.55 ms | **4.47x vs igraph / 22.7x sampled** |
 
 ---
 
-## Development & Repository Layout
-
-```bash
-cargo fmt --check                                                           # Format check
-cargo clippy --workspace --all-targets -- -D warnings                       # Strict lint gate (denies unwrap/expect)
-cargo clippy --workspace --all-targets --features tidegraph-runtime/gpu -- -D warnings
-cargo test --workspace                                                      # Full parity, CSV & FFI smoke suite
-cd sdks/go && go test -race ./...                                           # Go SDK race-detector suite
-```
+## Repository Layout
 
 ```text
 ├── Cargo.toml                  # Rust Workspace manifest & strict clippy lint gates
 ├── AGENTS.md                   # Architectural red lines & cross-language naming contracts
-├── cbindgen.toml               # C99 header generation config
-├── include/tidegraph.h         # Pure C99 ABI + Arrow C Data Interface contract
+├── include/tidegraph.h         # Pure C99 ABI + Arrow C Data Interface zero-copy header
+├── docs/benchmarks/            # Publication-grade LaTeX performance report (.tex & compiled .pdf)
 ├── crates/
-│   ├── tidegraph-core/         # CSR/Bipartite types, CSV/Parquet/GraphAr/mmap I/O & IDF rarity encoder
-│   ├── tidegraph-kernels/      # Exact rarity-prefix filters, 64B DOPH SIMD kernels & wgpu GPU shaders
-│   ├── tidegraph-analytics/    # Implicit bipartite PPR, parallel Leiden/PageRank/WCC & dynamic C plugins
-│   ├── tidegraph-runtime/      # Ping-Pong out-of-core scheduler, Flight ring transport & token-bucket QoS
-│   ├── tidegraph-server/       # Standalone `tidegraphd` distributed Arrow Flight ring worker daemon
-│   └── tidegraph-ffi/          # Panic-guarded `extern "C"` exports (`libtidegraph`)
-├── sdks/
-│   ├── go/                     # Go SDK: `CGO_ENABLED=0` Flight remote client + `cgo` local embedded binding
-│   ├── python/                 # Python SDK (`PyO3 + maturin`): `import tidegraph as tg`
-│   └── cpp/                    # C++20 single-header RAII wrapper (`tidegraph.hpp`)
-├── tests/
-│   ├── parity/                 # CSV/tuple tests & power-law parity suite (SIMD/Roaring/mmap/Flight/GPU)
-│   └── ffi_smoke/              # C-ABI lifecycle & Arrow C Data zero-copy verification
-└── benchmarks/                 # Reproducible power-law graph construction & mining benchmark
+│   ├── tidegraph/              # [pkg: tidegraph] Unified public Rust facade
+│   ├── core/                   # [pkg: tg-core] 64B CSR, zero-copy petgraph traits, DiskGraphCatalog, SIMD CSV/GraphAr/mmap
+│   ├── kernels/                # [pkg: tg-kernels] PPJoin Jaccard, 64B DOPH MinHash, pulp Cosine GEMM, CUDA PTX & wgpu
+│   ├── analytics/              # [pkg: tg-analytics] 7 centralities, BFS/SSSP/A*, WCC/SCC/MST, Leiden/LPA/K-Core/Triangles
+│   ├── runtime/                # [pkg: tg-runtime] Dual-state Graph, 4-level Engine router, Ping-Pong OOC & Flight ring
+│   ├── server/                 # [pkg: tg-server] Standalone `tidegraphd` rate-limited Arrow Flight worker daemon
+│   └── ffi/                    # [pkg: tg-ffi] Panic-guarded `extern "C"` exports (`libtidegraph_ffi`)
+├── sdks/                       # Thin Python (PyO3), Go (cgo + pure-Go Flight), and C++20 RAII wrappers
+├── website/                    # Bilingual Astro + Starlight docs & 4-layer LLM retrieval endpoints (tg.xyun.dev)
+├── tests/                      # Cross-backend power-law parity suite & C99 FFI smoke tests
+└── benchmarks/                 # Multi-library head-to-head Rust & Python benchmark suite + JSON results
 ```
 
 ---

@@ -1,10 +1,11 @@
-// C++20 single-header RAII wrapper around `tidegraph.h`.
-// Strictly a thin resource-lifecycle and span-view wrapper; zero compute logic duplicated.
+// C++20 single-header zero-Context RAII wrapper around `include/tidegraph.h`.
+// Strictly a thin resource-lifecycle and zero-copy span wrapper; zero compute logic duplicated.
 
 #ifndef TIDEGRAPH_HPP
 #define TIDEGRAPH_HPP
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -15,9 +16,9 @@
 
 namespace tidegraph {
 
-class TideGraphError : public std::runtime_error {
+class Error : public std::runtime_error {
 public:
-    explicit TideGraphError(TgStatus status, const char* msg)
+    explicit Error(TgStatus status, const char* msg)
         : std::runtime_error(msg ? msg : "unknown TideGraph FFI error"), status_(status) {}
 
     [[nodiscard]] TgStatus status() const noexcept { return status_; }
@@ -28,85 +29,320 @@ private:
 
 inline void check_status(TgStatus st) {
     if (st != TG_STATUS_OK) {
-        throw TideGraphError(st, tg_last_error_message());
+        throw Error(st, tg_last_error_message());
     }
 }
 
-class SimGraph {
+inline void set_engine(TgEngine engine) {
+    check_status(tg_set_engine(engine));
+}
+
+inline void reset_engine() noexcept {
+    tg_reset_engine();
+}
+
+struct TriangleStats {
+    uint64_t total_triangles{0};
+    std::vector<uint64_t> per_node_triangles;
+    std::vector<float> local_clustering;
+};
+
+class Graph {
 public:
-    explicit SimGraph(TgSimGraph* raw) noexcept : ptr_(raw) { refresh_views(); }
-    ~SimGraph() { tg_sim_graph_free(ptr_); }
+    explicit Graph(TgGraph* raw) : ptr_(raw) { refresh_stats(); }
+    ~Graph() { tg_graph_free(ptr_); }
 
-    SimGraph(const SimGraph&) = delete;
-    SimGraph& operator=(const SimGraph&) = delete;
+    Graph(const Graph&) = delete;
+    Graph& operator=(const Graph&) = delete;
 
-    SimGraph(SimGraph&& other) noexcept
+    Graph(Graph&& other) noexcept
         : ptr_(std::exchange(other.ptr_, nullptr)),
           num_nodes_(other.num_nodes_),
           num_edges_(other.num_edges_),
-          indptr_(other.indptr_),
-          indices_(other.indices_),
-          weights_(other.weights_) {}
+          directed_(other.directed_),
+          density_(other.density_) {}
 
-    SimGraph& operator=(SimGraph&& other) noexcept {
+    Graph& operator=(Graph&& other) noexcept {
         if (this != &other) {
-            tg_sim_graph_free(ptr_);
+            tg_graph_free(ptr_);
             ptr_ = std::exchange(other.ptr_, nullptr);
             num_nodes_ = other.num_nodes_;
             num_edges_ = other.num_edges_;
-            indptr_ = other.indptr_;
-            indices_ = other.indices_;
-            weights_ = other.weights_;
+            directed_ = other.directed_;
+            density_ = other.density_;
         }
         return *this;
     }
 
+    // Routine O(1) Topology Properties (safe on both InMemory and <1MB DiskScanned graphs)
     [[nodiscard]] size_t num_nodes() const noexcept { return num_nodes_; }
     [[nodiscard]] size_t num_edges() const noexcept { return num_edges_; }
-    [[nodiscard]] std::span<const int64_t> as_indptr() const noexcept { return indptr_; }
-    [[nodiscard]] std::span<const uint32_t> as_indices() const noexcept { return indices_; }
-    [[nodiscard]] std::span<const float> as_weights() const noexcept { return weights_; }
-    [[nodiscard]] const TgSimGraph* raw() const noexcept { return ptr_; }
+    [[nodiscard]] bool is_directed() const noexcept { return directed_; }
+    [[nodiscard]] double density() const noexcept { return density_; }
+    [[nodiscard]] const TgGraph* raw() const noexcept { return ptr_; }
 
-    void save_graphar(const std::string& root_dir, size_t chunk_nodes) const {
-        check_status(tg_save_graphar(ptr_, root_dir.c_str(), chunk_nodes));
+    [[nodiscard]] uint32_t degree(size_t node_id) const {
+        uint32_t d = 0;
+        check_status(tg_graph_degree(ptr_, node_id, &d));
+        return d;
     }
 
-    void to_csv(const std::string& csv_path, size_t max_edges) const {
-        check_status(tg_sim_graph_to_csv(ptr_, csv_path.c_str(), max_edges));
+    [[nodiscard]] bool has_edge(size_t src, size_t dst) const {
+        bool exists = false;
+        check_status(tg_graph_has_edge(ptr_, src, dst, &exists, nullptr));
+        return exists;
     }
 
-private:
-    void refresh_views() {
-        if (!ptr_) return;
+    [[nodiscard]] std::optional<float> edge_weight(size_t src, size_t dst) const {
+        bool exists = false;
+        float w = 0.0f;
+        check_status(tg_graph_has_edge(ptr_, src, dst, &exists, &w));
+        if (!exists) return std::nullopt;
+        return w;
+    }
+
+    [[nodiscard]] Graph subgraph(std::span<const uint32_t> seeds, size_t hops = 1) const {
+        TgGraph* sub = nullptr;
+        check_status(tg_graph_subgraph(ptr_, seeds.data(), seeds.size(), hops, &sub));
+        return Graph(sub);
+    }
+
+    // Zero-Copy In-Memory CSR Views
+    [[nodiscard]] std::span<const int64_t> as_indptr() const {
+        size_t n = 0, e = 0;
         const int64_t* ip = nullptr;
         const uint32_t* id = nullptr;
         const float* wt = nullptr;
-        check_status(tg_sim_graph_as_raw_csr(ptr_, &num_nodes_, &num_edges_, &ip, &id, &wt));
-        indptr_ = std::span<const int64_t>(ip, num_nodes_ + 1);
-        indices_ = std::span<const uint32_t>(id, num_edges_);
-        weights_ = std::span<const float>(wt, num_edges_);
+        check_status(tg_graph_as_raw_csr(ptr_, &n, &e, &ip, &id, &wt));
+        return {ip, n + 1};
     }
 
-    TgSimGraph* ptr_{nullptr};
+    [[nodiscard]] std::span<const uint32_t> as_indices() const {
+        size_t n = 0, e = 0;
+        const int64_t* ip = nullptr;
+        const uint32_t* id = nullptr;
+        const float* wt = nullptr;
+        check_status(tg_graph_as_raw_csr(ptr_, &n, &e, &ip, &id, &wt));
+        return {id, e};
+    }
+
+    [[nodiscard]] std::span<const float> as_weights() const {
+        size_t n = 0, e = 0;
+        const int64_t* ip = nullptr;
+        const uint32_t* id = nullptr;
+        const float* wt = nullptr;
+        check_status(tg_graph_as_raw_csr(ptr_, &n, &e, &ip, &id, &wt));
+        return {wt, e};
+    }
+
+    // Export
+    void export_graphar(const std::string& root_dir, size_t chunk_nodes = 250000) const {
+        check_status(tg_export_graphar(ptr_, root_dir.c_str(), chunk_nodes));
+    }
+
+    void export_ipc(const std::string& ipc_path) const {
+        check_status(tg_export_ipc(ptr_, ipc_path.c_str()));
+    }
+
+    void export_csv(const std::string& csv_path, size_t max_edges = 1000) const {
+        check_status(tg_export_csv(ptr_, csv_path.c_str(), max_edges));
+    }
+
+    // Centrality & Graph Mining Suite
+    [[nodiscard]] std::vector<float> degree_centrality(
+        bool weighted = false,
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        TgF32Buffer buf{};
+        check_status(tg_graph_degree_centrality(ptr_, weighted, engine, &buf));
+        return take_f32(buf);
+    }
+
+    [[nodiscard]] std::vector<float> eigenvector_centrality(
+        uint32_t max_iters = 100,
+        float tol = 1e-6f,
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        TgF32Buffer buf{};
+        check_status(tg_graph_eigenvector_centrality(ptr_, max_iters, tol, engine, &buf));
+        return take_f32(buf);
+    }
+
+    [[nodiscard]] std::vector<float> katz_centrality(
+        float alpha = 0.1f,
+        float beta = 1.0f,
+        uint32_t max_iters = 100,
+        float tol = 1e-6f,
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        TgF32Buffer buf{};
+        check_status(tg_graph_katz_centrality(ptr_, alpha, beta, max_iters, tol, engine, &buf));
+        return take_f32(buf);
+    }
+
+    [[nodiscard]] std::vector<float> pagerank(
+        float alpha = 0.85f,
+        uint32_t max_iters = 50,
+        float tol_l1 = 1e-6f,
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        TgF32Buffer buf{};
+        check_status(tg_graph_pagerank(ptr_, alpha, max_iters, tol_l1, engine, &buf));
+        return take_f32(buf);
+    }
+
+    [[nodiscard]] std::vector<float> ppr(
+        std::span<const uint32_t> seeds,
+        float alpha = 0.85f,
+        uint32_t max_iters = 50,
+        float tol_l1 = 1e-6f,
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        TgF32Buffer buf{};
+        check_status(tg_graph_ppr(ptr_, seeds.data(), seeds.size(), alpha, max_iters, tol_l1, engine, &buf));
+        return take_f32(buf);
+    }
+
+    [[nodiscard]] std::pair<std::vector<float>, std::vector<float>> hits(
+        uint32_t max_iters = 100,
+        float tol = 1e-6f,
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        TgF32Buffer h_buf{}, a_buf{};
+        check_status(tg_graph_hits(ptr_, max_iters, tol, engine, &h_buf, &a_buf));
+        return {take_f32(h_buf), take_f32(a_buf)};
+    }
+
+    [[nodiscard]] std::vector<float> betweenness_centrality(
+        size_t k_samples = 0,
+        bool normalized = true,
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        TgF32Buffer buf{};
+        check_status(tg_graph_betweenness_centrality(ptr_, k_samples, normalized, engine, &buf));
+        return take_f32(buf);
+    }
+
+    [[nodiscard]] std::vector<float> closeness_centrality(
+        size_t k_samples = 0,
+        bool harmonic = false,
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        TgF32Buffer buf{};
+        check_status(tg_graph_closeness_centrality(ptr_, k_samples, harmonic, engine, &buf));
+        return take_f32(buf);
+    }
+
+    [[nodiscard]] std::vector<uint32_t> bfs(
+        uint32_t source,
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        TgU32Buffer buf{};
+        check_status(tg_graph_bfs(ptr_, source, engine, &buf));
+        return take_u32(buf);
+    }
+
+    [[nodiscard]] std::vector<float> sssp(
+        uint32_t source,
+        float delta = 0.5f,
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        TgF32Buffer buf{};
+        check_status(tg_graph_sssp(ptr_, source, delta, engine, &buf));
+        return take_f32(buf);
+    }
+
+    [[nodiscard]] std::vector<uint32_t> wcc(TgEngine engine = TG_ENGINE_DEFAULT) const {
+        TgU32Buffer buf{};
+        check_status(tg_graph_wcc(ptr_, engine, &buf));
+        return take_u32(buf);
+    }
+
+    [[nodiscard]] std::vector<uint32_t> scc(TgEngine engine = TG_ENGINE_DEFAULT) const {
+        TgU32Buffer buf{};
+        check_status(tg_graph_scc(ptr_, engine, &buf));
+        return take_u32(buf);
+    }
+
+    [[nodiscard]] std::vector<uint32_t> toposort(TgEngine engine = TG_ENGINE_DEFAULT) const {
+        TgU32Buffer buf{};
+        check_status(tg_graph_toposort(ptr_, engine, &buf));
+        return take_u32(buf);
+    }
+
+    [[nodiscard]] std::pair<std::vector<uint32_t>, double> leiden(
+        float resolution = 1.0f,
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        TgU32Buffer buf{};
+        size_t num_comm = 0;
+        double q = 0.0;
+        check_status(tg_graph_leiden(ptr_, resolution, engine, &buf, &num_comm, &q));
+        return {take_u32(buf), q};
+    }
+
+    [[nodiscard]] std::vector<uint32_t> lpa(
+        uint32_t max_iters = 30,
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        TgU32Buffer buf{};
+        size_t num_comm = 0;
+        check_status(tg_graph_lpa(ptr_, max_iters, engine, &buf, &num_comm));
+        return take_u32(buf);
+    }
+
+    [[nodiscard]] std::vector<uint32_t> k_core(TgEngine engine = TG_ENGINE_DEFAULT) const {
+        TgU32Buffer buf{};
+        check_status(tg_graph_k_core(ptr_, engine, &buf));
+        return take_u32(buf);
+    }
+
+    [[nodiscard]] TriangleStats triangles(TgEngine engine = TG_ENGINE_DEFAULT) const {
+        uint64_t total = 0;
+        TgU64Buffer u64_buf{};
+        TgF32Buffer f32_buf{};
+        check_status(tg_graph_triangles(ptr_, engine, &total, &u64_buf, &f32_buf));
+        std::vector<uint64_t> per_node(u64_buf.data, u64_buf.data + u64_buf.len);
+        tg_u64_buffer_free(u64_buf);
+        return TriangleStats{total, std::move(per_node), take_f32(f32_buf)};
+    }
+
+private:
+    static std::vector<float> take_f32(TgF32Buffer buf) {
+        std::vector<float> out(buf.data, buf.data + buf.len);
+        tg_f32_buffer_free(buf);
+        return out;
+    }
+
+    static std::vector<uint32_t> take_u32(TgU32Buffer buf) {
+        std::vector<uint32_t> out(buf.data, buf.data + buf.len);
+        tg_u32_buffer_free(buf);
+        return out;
+    }
+
+    void refresh_stats() {
+        if (!ptr_) return;
+        check_status(tg_graph_stats(ptr_, &num_nodes_, &num_edges_, &directed_, &density_));
+    }
+
+    TgGraph* ptr_{nullptr};
     size_t num_nodes_{0};
     size_t num_edges_{0};
-    std::span<const int64_t> indptr_{};
-    std::span<const uint32_t> indices_{};
-    std::span<const float> weights_{};
+    bool directed_{true};
+    double density_{0.0};
 };
 
-class BipartiteSet {
+class FeatureSet {
 public:
-    explicit BipartiteSet(TgBipartite* raw) noexcept : ptr_(raw) {}
-    ~BipartiteSet() { tg_bipartite_free(ptr_); }
+    explicit FeatureSet(TgFeatureSet* raw) noexcept : ptr_(raw) {}
+    ~FeatureSet() { tg_features_free(ptr_); }
 
-    BipartiteSet(const BipartiteSet&) = delete;
-    BipartiteSet& operator=(const BipartiteSet&) = delete;
-    BipartiteSet(BipartiteSet&& other) noexcept : ptr_(std::exchange(other.ptr_, nullptr)) {}
-    BipartiteSet& operator=(BipartiteSet&& other) noexcept {
+    FeatureSet(const FeatureSet&) = delete;
+    FeatureSet& operator=(const FeatureSet&) = delete;
+    FeatureSet(FeatureSet&& other) noexcept : ptr_(std::exchange(other.ptr_, nullptr)) {}
+    FeatureSet& operator=(FeatureSet&& other) noexcept {
         if (this != &other) {
-            tg_bipartite_free(ptr_);
+            tg_features_free(ptr_);
             ptr_ = std::exchange(other.ptr_, nullptr);
         }
         return *this;
@@ -114,114 +350,203 @@ public:
 
     [[nodiscard]] std::pair<size_t, size_t> dimensions() const {
         size_t n = 0, m = 0;
-        check_status(tg_bipartite_dimensions(ptr_, &n, &m));
+        check_status(tg_features_dimensions(ptr_, &n, &m));
         return {n, m};
     }
 
-    [[nodiscard]] const TgBipartite* raw() const noexcept { return ptr_; }
-
-private:
-    TgBipartite* ptr_{nullptr};
-};
-
-class Context {
-public:
-    explicit Context(
-        TgDevice device = TG_DEVICE_AUTO,
-        size_t tile_nodes = 250000,
-        uint64_t max_net_bw_bps = 150ULL * 1024ULL * 1024ULL,
-        const std::string& work_dir = ""
-    ) {
-        const char* wd = work_dir.empty() ? nullptr : work_dir.c_str();
-        check_status(tg_context_new(device, tile_nodes, max_net_bw_bps, wd, &ptr_));
+    [[nodiscard]] Graph build_jaccard(
+        size_t top_k = 32,
+        float threshold_tau = 0.30f,
+        const std::string& out_dir = "",
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        TgGraph* out = nullptr;
+        const char* out_c = out_dir.empty() ? nullptr : out_dir.c_str();
+        check_status(tg_build_jaccard(ptr_, top_k, threshold_tau, out_c, engine, &out));
+        return Graph(out);
     }
 
-    ~Context() { tg_context_free(ptr_); }
+    [[nodiscard]] Graph build_minhash(
+        size_t top_k = 32,
+        float threshold_tau = 0.30f,
+        const std::string& out_dir = "",
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        TgGraph* out = nullptr;
+        const char* out_c = out_dir.empty() ? nullptr : out_dir.c_str();
+        check_status(tg_build_minhash(ptr_, top_k, threshold_tau, out_c, engine, &out));
+        return Graph(out);
+    }
 
-    Context(const Context&) = delete;
-    Context& operator=(const Context&) = delete;
-    Context(Context&& other) noexcept : ptr_(std::exchange(other.ptr_, nullptr)) {}
-    Context& operator=(Context&& other) noexcept {
+    [[nodiscard]] std::pair<std::vector<float>, std::vector<float>> implicit_ppr(
+        std::span<const uint32_t> seeds,
+        float alpha = 0.85f,
+        uint32_t max_iters = 30,
+        float tol_l1 = 1e-6f,
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        TgF32Buffer ns{}, fs{};
+        check_status(tg_features_implicit_ppr(
+            ptr_, seeds.data(), seeds.size(), alpha, max_iters, tol_l1, engine, &ns, &fs
+        ));
+        std::vector<float> node_v(ns.data, ns.data + ns.len);
+        std::vector<float> feat_v(fs.data, fs.data + fs.len);
+        tg_f32_buffer_free(ns);
+        tg_f32_buffer_free(fs);
+        return {std::move(node_v), std::move(feat_v)};
+    }
+
+    [[nodiscard]] const TgFeatureSet* raw() const noexcept { return ptr_; }
+
+private:
+    TgFeatureSet* ptr_{nullptr};
+};
+
+class VectorSet {
+public:
+    explicit VectorSet(TgVectorSet* raw) noexcept : ptr_(raw) {}
+    ~VectorSet() { tg_vectors_free(ptr_); }
+
+    VectorSet(const VectorSet&) = delete;
+    VectorSet& operator=(const VectorSet&) = delete;
+    VectorSet(VectorSet&& other) noexcept : ptr_(std::exchange(other.ptr_, nullptr)) {}
+    VectorSet& operator=(VectorSet&& other) noexcept {
         if (this != &other) {
-            tg_context_free(ptr_);
+            tg_vectors_free(ptr_);
             ptr_ = std::exchange(other.ptr_, nullptr);
         }
         return *this;
     }
 
-    [[nodiscard]] BipartiteSet encode_bipartite_csr(
-        size_t num_nodes,
-        std::span<const int64_t> indptr,
-        std::span<const uint32_t> indices,
-        bool weighted_idf = true
+    [[nodiscard]] Graph build_cosine_knn(
+        size_t top_k = 32,
+        float threshold_tau = 0.45f,
+        const std::string& out_dir = "",
+        TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
-        TgBipartite* out = nullptr;
-        check_status(tg_encode_bipartite_csr(
-            ptr_, num_nodes, indptr.data(), indptr.size(),
-            indices.data(), indices.size(), weighted_idf, &out
-        ));
-        return BipartiteSet(out);
-    }
-
-    [[nodiscard]] SimGraph build_jaccard_graph(
-        const BipartiteSet& bi,
-        size_t top_k = 50,
-        float threshold_tau = 0.3f,
-        TgSimilarityMode mode = TG_SIMILARITY_MODE_EXACT,
-        const std::string& save_graphar_dir = ""
-    ) const {
-        TgSimGraph* out = nullptr;
-        const char* save_c = save_graphar_dir.empty() ? nullptr : save_graphar_dir.c_str();
-        check_status(tg_build_jaccard_graph(
-            ptr_, bi.raw(), top_k, threshold_tau, mode, save_c, &out
-        ));
-        return SimGraph(out);
-    }
-
-    [[nodiscard]] SimGraph load_edges_csv(
-        const std::string& csv_path,
-        bool has_header = true,
-        char delimiter = ',',
-        bool directed = false
-    ) const {
-        TgSimGraph* out = nullptr;
-        check_status(tg_load_edges_csv(
-            csv_path.c_str(), has_header, static_cast<uint8_t>(delimiter), directed, &out
-        ));
-        return SimGraph(out);
-    }
-
-    [[nodiscard]] BipartiteSet load_entity_sets_csv(
-        const std::string& csv_path,
-        bool has_header = true,
-        char delimiter = ',',
-        char item_sep = '|',
-        bool weighted_idf = true
-    ) const {
-        TgBipartite* out = nullptr;
-        check_status(tg_load_entity_sets_csv(
-            csv_path.c_str(), has_header, static_cast<uint8_t>(delimiter),
-            static_cast<uint8_t>(item_sep), weighted_idf, &out
-        ));
-        return BipartiteSet(out);
-    }
-
-    [[nodiscard]] std::vector<uint32_t> compute_leiden(
-        const SimGraph& graph,
-        float resolution = 1.0f
-    ) const {
-        TgU32Buffer buf{};
-        size_t num_comm = 0;
-        double q = 0.0;
-        check_status(tg_compute_leiden(ptr_, graph.raw(), resolution, &buf, &num_comm, &q));
-        std::vector<uint32_t> out(buf.data, buf.data + buf.len);
-        tg_u32_buffer_free(buf);
-        return out;
+        TgGraph* out = nullptr;
+        const char* out_c = out_dir.empty() ? nullptr : out_dir.c_str();
+        check_status(tg_build_cosine_knn(ptr_, top_k, threshold_tau, out_c, engine, &out));
+        return Graph(out);
     }
 
 private:
-    TgContext* ptr_{nullptr};
+    TgVectorSet* ptr_{nullptr};
 };
+
+// Free-standing Zero-Context Loaders (`tidegraph::import_*`, `tidegraph::scan_*`, `tidegraph::load_*`)
+
+[[nodiscard]] inline Graph import_csv(
+    const std::string& csv_path,
+    bool has_header = true,
+    char delimiter = ',',
+    bool directed = false
+) {
+    TgGraph* out = nullptr;
+    check_status(tg_import_csv(
+        csv_path.c_str(), has_header, static_cast<uint8_t>(delimiter), directed, &out
+    ));
+    return Graph(out);
+}
+
+[[nodiscard]] inline Graph import_graphar(const std::string& root_dir) {
+    TgGraph* out = nullptr;
+    check_status(tg_import_graphar(root_dir.c_str(), &out));
+    return Graph(out);
+}
+
+[[nodiscard]] inline Graph import_ipc_mmap(const std::string& ipc_path) {
+    TgGraph* out = nullptr;
+    check_status(tg_import_ipc_mmap(ipc_path.c_str(), &out));
+    return Graph(out);
+}
+
+[[nodiscard]] inline Graph scan_graphar(const std::string& root_dir) {
+    TgGraph* out = nullptr;
+    check_status(tg_scan_graphar(root_dir.c_str(), &out));
+    return Graph(out);
+}
+
+[[nodiscard]] inline Graph scan_ipc(const std::string& ipc_path, size_t chunk_nodes = 250000) {
+    TgGraph* out = nullptr;
+    check_status(tg_scan_ipc(ipc_path.c_str(), chunk_nodes, &out));
+    return Graph(out);
+}
+
+[[nodiscard]] inline Graph import_edges(
+    std::span<const uint32_t> src_ids,
+    std::span<const uint32_t> dst_ids,
+    std::span<const float> weights = {},
+    bool directed = false,
+    size_t num_nodes_hint = 0
+) {
+    TgGraph* out = nullptr;
+    const float* wt_ptr = weights.empty() ? nullptr : weights.data();
+    check_status(tg_import_edges(
+        num_nodes_hint, src_ids.data(), dst_ids.data(), wt_ptr, src_ids.size(), directed, &out
+    ));
+    return Graph(out);
+}
+
+[[nodiscard]] inline Graph import_csr(
+    size_t num_nodes,
+    std::span<const int64_t> indptr,
+    std::span<const uint32_t> indices,
+    std::span<const float> weights
+) {
+    TgGraph* out = nullptr;
+    check_status(tg_import_csr(
+        num_nodes, indptr.data(), indptr.size(), indices.data(), weights.data(), indices.size(), &out
+    ));
+    return Graph(out);
+}
+
+[[nodiscard]] inline FeatureSet load_features_csv(
+    const std::string& csv_path,
+    bool has_header = true,
+    char delimiter = ',',
+    char item_sep = '|',
+    bool weighted_idf = true
+) {
+    TgFeatureSet* out = nullptr;
+    check_status(tg_load_features_csv(
+        csv_path.c_str(), has_header, static_cast<uint8_t>(delimiter),
+        static_cast<uint8_t>(item_sep), weighted_idf, &out
+    ));
+    return FeatureSet(out);
+}
+
+[[nodiscard]] inline FeatureSet load_features_parquet(
+    const std::string& parquet_path,
+    const std::string& node_col,
+    const std::string& features_col,
+    bool weighted_idf = true
+) {
+    TgFeatureSet* out = nullptr;
+    check_status(tg_load_features_parquet(
+        parquet_path.c_str(), node_col.c_str(), features_col.c_str(), weighted_idf, &out
+    ));
+    return FeatureSet(out);
+}
+
+[[nodiscard]] inline FeatureSet encode_features_csr(
+    size_t num_nodes,
+    std::span<const int64_t> indptr,
+    std::span<const uint32_t> indices,
+    bool weighted_idf = true
+) {
+    TgFeatureSet* out = nullptr;
+    check_status(tg_encode_features_csr(
+        num_nodes, indptr.data(), indptr.size(), indices.data(), indices.size(), weighted_idf, &out
+    ));
+    return FeatureSet(out);
+}
+
+[[nodiscard]] inline VectorSet load_vectors(std::span<const float> flat_data, size_t dim) {
+    TgVectorSet* out = nullptr;
+    check_status(tg_load_vectors(flat_data.data(), flat_data.size(), dim, &out));
+    return VectorSet(out);
+}
 
 } // namespace tidegraph
 

@@ -1,57 +1,51 @@
 ---
 title: Rust 原生接口
-description: TideGraph Rust Cargo Workspace 四大核心库（tidegraph-core、tidegraph-kernels、tidegraph-analytics、tidegraph-runtime）接口参考。
+description: TideGraph 顶层无冗余前缀 Rust 门面（tidegraph）与内部子包（tg-core、tg-kernels、tg-analytics、tg-runtime、tg-server、tg-ffi）完整参考。
 ---
 
-TideGraph 核心采用模块化 Cargo Workspace 组织，非测试代码全局开启 `#[deny(clippy::unwrap_used, clippy::expect_used)]` 静态检查门禁，所有可能失败的操作统一返回 `tidegraph_core::Result<T>`（`Result<T, TideGraphError>`）。
+TideGraph 采用严格单向依赖的 Rust Cargo Workspace 组织，所有非测试代码统一开启 `#[deny(clippy::unwrap_used, clippy::expect_used)]`，所有可失败操作均返回 `tidegraph::Result<T>`（`std::result::Result<T, tidegraph::Error>`）。
 
-## 核心 Crate 职责划分
+## Workspace 子包职责（`crates/`）
 
-| Crate | 核心职责 |
-| --- | --- |
-| `tidegraph-core` | `CsrSimGraph`、`BipartiteEntitySets`、`EntityTileShard` 基础图结构、IDF 稀有度重编码器、CSV / Parquet / GraphAr 读写与 64 字节对齐 Arrow IPC `mmap` 映射。 |
-| `tidegraph-kernels` | 纯内存与显存计算核（禁止触碰文件系统或网络）：`TopKHeapWorkspace`、`exact_join_cpu_simd`、`exact_join_cpu_roaring`、`approx_doph_cpu_simd`、`approx_doph_gpu_wgpu`。 |
-| `tidegraph-analytics` | `compute_implicit_ppr`、`compute_leiden`、`compute_pagerank`、`compute_wcc_cpu_rayon` 及 `libloading` 动态外部加速库探测。 |
-| `tidegraph-runtime` | 统一执行句柄 `Context`、`ContextConfig`、`ClusterMode`、双槽 Ping-Pong 核外调度、Arrow Flight 环形收发、令牌桶限速器 `TokenBucketLimiter` 与原子断点记录 `CheckpointManifest`。 |
+| 目录 | Cargo 包名 | 核心职责 |
+| --- | --- | --- |
+| `crates/tidegraph` | `tidegraph` | 唯一对外顶层门面（`use tidegraph as tg;`），导出无冗余前缀的 `Graph`、`CsrGraph`、`FeatureSet`、`VectorSet`、`Engine`、`BuildOpts`、`RingCluster`、`Error`、`Result<T>`。 |
+| `crates/core` | `tg-core` | `CsrGraph`（含 `petgraph::visit` 零拷贝 Trait 适配）、`DiskGraphCatalog`、`BipartiteFeatureSet`、`DenseVectorSet`、IDF 稀有度重编码、零行堆分配 CSV / GraphAr / Arrow IPC `mmap` 读写。 |
+| `crates/kernels` | `tg-kernels` | 纯内存/显存计算核：`TopKHeapWorkspace`、PPJoin 精确 Jaccard（`*_cpu_simd` / `*_cpu_roaring`）、64B DOPH MinHash、`pulp` 分块余弦 KNN、`cudarc` CUDA PTX 与 `wgpu` WGSL 着色器。 |
+| `crates/analytics` | `tg-analytics` | 8 类中心度、方向优化 BFS、$\Delta$-Stepping SSSP、`rustworkx-core` 零拷贝 Brandes/A*、Afforest WCC、FW-BW Tarjan SCC、Kahn 拓扑排序、Kruskal MST、Hopcroft-Tarjan 割点桥边、Leiden、Louvain、LPA、K-Core、DAG 三角形、常驻显存 `GpuCsrHandle` 与 `libloading` 动态 C 插件。 |
+| `crates/runtime` | `tg-runtime` | 双态 `Graph`（`InMemory` + `< 1 MB` `DiskScanned`）、四级 `Engine` 路由、双槽 Ping-Pong 核外流、Arrow Flight `RingCluster`、`governor` 令牌桶限速与 `CheckpointManifest` 原子断点。 |
+| `crates/server` | `tg-server` | 独立分布式工作节点守护程序 `tidegraphd`。 |
+| `crates/ffi` | `tg-ffi` | `catch_unwind` 保护的纯 C99 ABI（`libtidegraph_ffi`，头文件 `include/tidegraph.h`）与 Arrow C Data Interface 零拷贝导出。 |
 
-## `tidegraph_runtime::Context` 接口清单
+## 顶层公开函数（`use tidegraph as tg;`）
 
-### 上下文初始化（`ContextConfig`）
+### 1. 引擎调度与分布式组环
 
-```rust
-use std::path::PathBuf;
-use tidegraph_analytics::AnalyticsBackend;
-use tidegraph_kernels::ComputeDevice;
-use tidegraph_runtime::{ClusterMode, Context, ContextConfig};
+- `tg::set_engine(engine: Engine) -> Result<()>` / `tg::reset_engine()`
+- `tg::with_engine<T, F: FnOnce() -> Result<T>>(engine: Engine, f: F) -> Result<T>`
+- `tg::connect_ring(peers: Vec<String>, local_rank: usize, max_net_bw_bps: u64) -> Result<RingCluster>`
 
-let ctx = Context::new(ContextConfig {
-    cluster: ClusterMode::Local,
-    device: ComputeDevice::Auto,
-    analytics_backend: AnalyticsBackend::Auto,
-    max_net_bw_bps: 150 * 1024 * 1024, // 网卡字节速率上限 (B/s)
-    tile_nodes: 250_000,
-    work_dir: Some(PathBuf::from("./nvme_cache")),
-})?;
-```
+### 2. 全量导入、`< 1 MB` 核外挂载与导出（`import_*` / `scan_*` / `export_*`）
 
-### 图加载与特征编码方法
+- `tg::import_csv(path: &Path, has_header: bool, delimiter: u8, directed: bool) -> Result<Graph>`
+- `tg::import_graphar(root_dir: &Path) -> Result<Graph>`
+- `tg::import_ipc_mmap(ipc_path: &Path) -> Result<Graph>`
+- `tg::import_edges(num_nodes_hint: Option<usize>, edges: &[(u32, u32, f32)], directed: bool) -> Result<Graph>`
+- `tg::import_csr(num_nodes: usize, indptr: Vec<i64>, indices: Vec<u32>, weights: Vec<f32>) -> Result<Graph>`
+- `tg::scan_graphar(root_dir: &Path) -> Result<Graph>` / `tg::scan_ipc(ipc_path: &Path, chunk_nodes: usize) -> Result<Graph>`
+- `g.export_graphar(root_dir: &Path, chunk_nodes: usize) -> Result<()>` / `g.export_ipc(ipc_path: &Path) -> Result<()>` / `g.export_csv(csv_path: &Path, max_edges: usize) -> Result<()>`
 
-- `ctx.load_edges_csv(csv_path: &Path, has_header: bool, delimiter: u8, directed: bool) -> Result<CsrSimGraph>`
-- `ctx.build_graph_from_edges(num_nodes_hint: Option<usize>, edges: &[(u32, u32, f32)], directed: bool) -> Result<CsrSimGraph>`
-- `ctx.load_graphar(root_dir: &Path) -> Result<CsrSimGraph>`
-- `ctx.load_entity_sets_csv(csv_path: &Path, has_header: bool, delimiter: u8, item_sep: char, weighted_idf: bool) -> Result<BipartiteEntitySets>`
-- `ctx.load_entity_sets(parquet_path: &Path, node_col: &str, entities_col: &str, weighted_idf: bool) -> Result<BipartiteEntitySets>`
-- `ctx.encode_string_sets(node_names: &[String], entity_sets: &[Vec<String>], weighted_idf: bool) -> Result<BipartiteEntitySets>`
-- `ctx.encode_csr_sets(num_nodes: usize, raw_indptr: &[i64], raw_indices: &[u32], weighted_idf: bool) -> Result<BipartiteEntitySets>`
+### 3. 稀疏特征与稠密向量计算构图（`load_*` &rarr; `build_*`）
 
-### 相似度构图与图挖掘方法
+- `tg::load_features_csv(...) -> Result<FeatureSet>` / `tg::load_features_parquet(...) -> Result<FeatureSet>`
+- `tg::encode_features_slice(...) -> Result<FeatureSet>` / `tg::encode_features_csr(...) -> Result<FeatureSet>`
+- `features.build_jaccard(&opts)` / `features.build_jaccard_on(&opts, engine) -> Result<Graph>`
+- `features.build_minhash(&opts)` / `features.build_minhash_on(&opts, engine) -> Result<Graph>`
+- `tg::load_vectors(flat_data: &[f32], dim: usize, node_names: Option<Vec<String>>) -> Result<VectorSet>`
+- `vectors.build_cosine_knn(&opts)` / `vectors.build_cosine_knn_on(&opts, engine) -> Result<Graph>`
 
-- `ctx.build_jaccard_graph(bipartite: &BipartiteEntitySets, opts: &JaccardBuildOptions) -> Result<CsrSimGraph>`
-- `ctx.compute_implicit_ppr(bipartite: &BipartiteEntitySets, seed_nodes: &[u32], alpha: f32, max_iters: u32, tol_l1: f32) -> Result<ImplicitPprResult>`
-- `ctx.compute_leiden(graph: &CsrSimGraph, resolution: f32) -> Result<CommunityResult>`
-- `ctx.compute_pagerank(graph: &CsrSimGraph, alpha: f32, max_iters: u32, tol_l1: f32) -> Result<PageRankResult>`
-- `ctx.compute_wcc(graph: &CsrSimGraph) -> Vec<u32>`
+### 4. `Graph` 常规拓扑与 24 个图挖掘算子
 
-## 零拷贝 Arrow CSR 视图（`tidegraph-core`）
-
-`CsrSimGraph` 底层固定持有三段连续内存：`indptr: Vec<i64>`（长度 `num_nodes + 1`）、`indices: Vec<u32>` 与 `weights: Vec<f32>`。调用 `graph.as_arrow_csr()` 可在 $O(1)$ 时间内将其包装为 `arrow_array::{Int64Array, UInt32Array, Float32Array}` 供上下游列式组件直接读取。
+- **常规属性与子图**：`num_nodes`、`num_edges`、`is_directed`、`is_disk_scanned`、`density`、`average_degree`、`max_degree`、`degree`、`in_degree`、`out_degree`、`weighted_degree`、`degrees`、`degree_histogram`、`neighbors`、`has_edge`、`edge_weight`、`subgraph`、`induced_subgraph`、`filter_edges`、`to_undirected`、`transpose`、`as_csr`、`clear_gpu_cache`。
+- **中心度与游走**：`degree_centrality`、`eigenvector_centrality`、`katz_centrality`、`pagerank`、`ppr`、`hits`、`betweenness_centrality`、`closeness_centrality`、`harmonic_centrality`（均提供 `*_on(..., engine: Engine)` 单步指定后端版本）以及 `features.implicit_ppr`。
+- **路径、连通性与社区**：`bfs`、`sssp`、`astar`、`wcc`、`scc`、`toposort`、`mst`、`articulation_points`、`bridges`、`leiden`、`leiden_with_objective`、`louvain`、`lpa`、`k_core`、`triangles`、`clustering_coefficient`。

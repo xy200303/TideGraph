@@ -1,21 +1,22 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/tidegraph-core",
-    "crates/tidegraph-kernels",
-    "crates/tidegraph-analytics",
-    "crates/tidegraph-runtime",
-    "crates/tidegraph-server",
-    "crates/tidegraph-ffi",
+    "crates/tidegraph",
+    "crates/core",
+    "crates/kernels",
+    "crates/analytics",
+    "crates/runtime",
+    "crates/server",
+    "crates/ffi",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "Apache-2.0 OR MIT"
 authors = ["TideGraph Contributors"]
 repository = "https://github.com/xy200303/TideGraph"
-description = "Tiled Distributed Engine for Complex Graphs and Massive Set-Similarity Mining"
+description = "General-purpose all-scale graph computing and information mining engine"
 
 [workspace.dependencies]
 ahash = "0.8"
@@ -26,26 +27,34 @@ arrow-flight = { version = "54", default-features = false }
 arrow-ipc = { version = "54", default-features = false }
 arrow-schema = { version = "54", default-features = false, features = ["ffi"] }
 bytemuck = { version = "1.19", features = ["derive"] }
+csv = "1.3"
+cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-12000"] }
+fast-float2 = "0.2"
 futures = "0.3"
 governor = "0.8"
 libloading = "0.8"
+memchr = "2.7"
 memmap2 = "0.9"
 parquet = { version = "54", default-features = false, features = ["arrow", "snap", "flate2"] }
+petgraph = { version = "0.8", default-features = false, features = ["std"] }
 pollster = "0.4"
+pulp = "0.22"
 rayon = "1.10"
 roaring = "0.10"
+rustworkx-core = "0.18"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
 tokio = { version = "1.42", features = ["rt-multi-thread", "macros", "sync", "time", "net", "fs"] }
 tokio-stream = { version = "0.1", features = ["net"] }
 tonic = { version = "0.12", default-features = false, features = ["transport", "codegen", "prost"] }
-wgpu = { version = "23", optional = false }
+wgpu = { version = "23" }
 
-tidegraph-core = { path = "crates/tidegraph-core" }
-tidegraph-kernels = { path = "crates/tidegraph-kernels" }
-tidegraph-analytics = { path = "crates/tidegraph-analytics" }
-tidegraph-runtime = { path = "crates/tidegraph-runtime" }
+tg-core = { path = "crates/core" }
+tg-kernels = { path = "crates/kernels" }
+tg-analytics = { path = "crates/analytics" }
+tg-runtime = { path = "crates/runtime" }
+tidegraph = { path = "crates/tidegraph" }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"
@@ -53,6 +62,8 @@ expect_used = "deny"
 
 [profile.dev]
 debug = false
+incremental = false
 
 [profile.test]
 debug = false
+incremental = false

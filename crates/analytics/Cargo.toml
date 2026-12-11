@@ -1,0 +1,26 @@
+[package]
+name = "tg-analytics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Routine graph metrics, 7-centrality suite, traversal, connectivity, MST, and community algorithms across CPU, GPU, and out-of-core streams"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+gpu = ["tg-kernels/gpu", "dep:wgpu", "dep:pollster", "dep:cudarc"]
+
+[dependencies]
+ahash.workspace = true
+bytemuck.workspace = true
+cudarc = { workspace = true, optional = true }
+libloading.workspace = true
+petgraph.workspace = true
+pollster = { workspace = true, optional = true }
+rayon.workspace = true
+rustworkx-core.workspace = true
+tg-core.workspace = true
+tg-kernels.workspace = true
+wgpu = { workspace = true, optional = true }

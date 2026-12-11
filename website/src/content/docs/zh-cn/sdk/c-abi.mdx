@@ -1,118 +1,108 @@
 ---
 title: C99 ABI 与零拷贝协议
-description: include/tidegraph.h 纯 C99 跨语言边界规范、catch_unwind 异常隔离与 Apache Arrow C Data Interface 零拷贝移交协议。
+description: 带 catch_unwind 保护的零 Context 纯 C99 ABI（include/tidegraph.h）与 Apache Arrow C Data Interface 零拷贝移交契约。
 ---
 
-`crates/tidegraph-ffi` 编译产出标准动态库与静态库（`libtidegraph`），全部导出符号声明于 `include/tidegraph.h`。任何支持 C FFI 的语言（C、C++、Go、Zig、Julia、Java Panama、Node-API 或 .NET P/Invoke）均可直接接入。
+`crates/ffi`（`tg-ffi`）编译产出符合纯 C99 标准的共享库与静态库（`libtidegraph_ffi`，头文件 `include/tidegraph.h`）。任何具备 C FFI 能力的语言（C、C++、Go、Zig、Julia、Java Panama、Node-API 或 .NET P/Invoke）均可零样板直接调用。
 
-## 跨语言边界安全契约
+## FFI 边界安全保证
 
-1. **禁止跨 FFI 栈展开**：每个 `extern "C"` 函数内部均使用 `std::panic::catch_unwind` 包裹。即便极端情况下触发内部异常，也绝不会导致 Go 或 Python 宿主进程崩溃，而是转换为 `TG_STATUS_PANIC_CAUGHT (99)` 并写入线程局部错误信息，通过 `tg_last_error_message()` 读取。
+1. **禁止跨 FFI 栈展开**：每一个 `extern "C"` 函数内部均由 `std::panic::catch_unwind` 包裹，发生意外异常时安全返回 `TG_STATUS_PANIC_CAUGHT (99)`，详细诊断文本通过线程局部 `tg_last_error_message()` 读取。
 2. **显式状态码（`TgStatus`）**：
    - `TG_STATUS_OK = 0`
    - `TG_STATUS_INVALID_ARGUMENT = 1`
    - `TG_STATUS_IO_ERROR = 2`
-   - `TG_STATUS_BACKEND_UNAVAILABLE = 3`
+   - `TG_STATUS_BACKEND_UNAVAILABLE = 3`（显式请求 GPU 但未开启 `gpu` 特性或无真实物理显卡）
    - `TG_STATUS_RUNTIME_ERROR = 4`
+   - `TG_STATUS_BACKEND_UNSUPPORTED = 5`（对纯 CPU 算子显式请求 GPU）
    - `TG_STATUS_PANIC_CAUGHT = 99`
-3. **统一稀疏数组命名与物理单位后缀**：CSR 数组统一命名为 `indptr`（`int64_t*`，长度 $N + 1$）、`indices`（`uint32_t*`，长度 $|E|$）与 `weights`（`float*`，长度 $|E|$）；速率与规模参数均携带明确量纲后缀（`max_net_bw_bps`、`tile_nodes`）。
+3. **不透明句柄与后端枚举**：`TgGraph`、`TgFeatureSet`、`TgVectorSet` 以及 `TgEngine`（`TG_ENGINE_DEFAULT = -1`、`TG_ENGINE_AUTO = 0`、`TG_ENGINE_CPU = 1`、`TG_ENGINE_CPU_ROARING = 2`、`TG_ENGINE_GPU = 3`、`TG_ENGINE_GPU_CUDA = 4`、`TG_ENGINE_GPU_WGPU = 5`）。
 
-## C99 核心函数签名（`include/tidegraph.h`）
+## C99 导出函数签名（`include/tidegraph.h`）
 
-### 生命周期与错误诊断
+### 1. 导入、`< 1 MB` 核外挂载与导出
 
 ```c
-const char* tg_last_error_message(void);
+TgStatus tg_set_engine(TgEngine engine);
+void tg_reset_engine(void);
 
-TgStatus tg_context_new(
-    TgDevice device,
-    size_t tile_nodes,
-    uint64_t max_net_bw_bps,
-    const char* work_dir,
-    TgContext** out_ctx
+TgStatus tg_import_csv(const char* csv_path, bool has_header, uint8_t delimiter, bool directed, TgGraph** out_graph);
+TgStatus tg_import_graphar(const char* root_dir, TgGraph** out_graph);
+TgStatus tg_import_ipc_mmap(const char* ipc_path, TgGraph** out_graph);
+TgStatus tg_scan_graphar(const char* root_dir, TgGraph** out_graph);
+TgStatus tg_scan_ipc(const char* ipc_path, size_t chunk_nodes, TgGraph** out_graph);
+TgStatus tg_import_edges(
+    size_t num_nodes_hint, const uint32_t* src_ids, const uint32_t* dst_ids,
+    const float* weights, size_t num_edges, bool directed, TgGraph** out_graph
 );
-void tg_context_free(TgContext* ctx);
+TgStatus tg_import_csr(
+    size_t num_nodes, const int64_t* indptr, size_t indptr_len,
+    const uint32_t* indices, const float* weights, size_t num_edges, TgGraph** out_graph
+);
+
+TgStatus tg_export_graphar(const TgGraph* graph, const char* root_dir, size_t chunk_nodes);
+TgStatus tg_export_ipc(const TgGraph* graph, const char* ipc_path);
+TgStatus tg_export_csv(const TgGraph* graph, const char* csv_path, size_t max_edges);
 ```
 
-### 图加载与二部特征集编码
+### 2. 特征集 / 稠密向量加载与算子构图
 
 ```c
-TgStatus tg_load_edges_csv(
-    const char* csv_path, bool has_header, uint8_t delimiter, bool directed,
-    TgSimGraph** out_graph
-);
-
-TgStatus tg_build_graph_from_edges(
-    size_t num_nodes_hint,
-    const uint32_t* src_ids, const uint32_t* dst_ids, const float* weights,
-    size_t num_edges, bool directed,
-    TgSimGraph** out_graph
-);
-
-TgStatus tg_load_entity_sets_csv(
+TgStatus tg_load_features_csv(
     const char* csv_path, bool has_header, uint8_t delimiter, uint8_t item_sep,
-    bool weighted_idf, TgBipartite** out_bipartite
+    bool weighted_idf, TgFeatureSet** out_features
 );
-
-TgStatus tg_load_entity_sets_parquet(
-    const TgContext* ctx, const char* parquet_path,
-    const char* node_col, const char* entities_col,
-    bool weighted_idf, TgBipartite** out_bipartite
+TgStatus tg_load_features_parquet(
+    const char* parquet_path, const char* node_col, const char* features_col,
+    bool weighted_idf, TgFeatureSet** out_features
 );
+TgStatus tg_encode_features_csr(
+    size_t num_nodes, const int64_t* indptr, size_t indptr_len,
+    const uint32_t* indices, size_t indices_len, bool weighted_idf, TgFeatureSet** out_features
+);
+TgStatus tg_load_vectors(const float* flat_data, size_t total_floats, size_t dim, TgVectorSet** out_vectors);
 
-TgStatus tg_encode_bipartite_csr(
-    const TgContext* ctx, size_t num_nodes,
-    const int64_t* indptr, size_t indptr_len,
-    const uint32_t* indices, size_t indices_len,
-    bool weighted_idf, TgBipartite** out_bipartite
+TgStatus tg_build_jaccard(
+    const TgFeatureSet* features, size_t top_k, float threshold_tau,
+    const char* out_dir, TgEngine engine, TgGraph** out_graph
+);
+TgStatus tg_build_minhash(
+    const TgFeatureSet* features, size_t top_k, float threshold_tau,
+    const char* out_dir, TgEngine engine, TgGraph** out_graph
+);
+TgStatus tg_build_cosine_knn(
+    const TgVectorSet* vectors, size_t top_k, float threshold_tau,
+    const char* out_dir, TgEngine engine, TgGraph** out_graph
 );
 ```
 
-### 相似度构图、图挖掘与持久化
+### 3. 常规拓扑、Arrow 零拷贝视图与图挖掘算子
 
 ```c
-TgStatus tg_build_jaccard_graph(
-    const TgContext* ctx, const TgBipartite* bipartite,
-    size_t top_k, float threshold_tau, TgSimilarityMode mode,
-    const char* save_graphar_dir, TgSimGraph** out_graph
+TgStatus tg_graph_stats(const TgGraph* g, size_t* nodes, size_t* edges, bool* directed, double* density);
+TgStatus tg_graph_degree(const TgGraph* g, size_t node_id, uint32_t* out_degree);
+TgStatus tg_graph_has_edge(const TgGraph* g, size_t src, size_t dst, bool* out_exists, float* out_weight);
+TgStatus tg_graph_subgraph(const TgGraph* g, const uint32_t* seeds, size_t seeds_len, size_t hops, TgGraph** out_sub);
+
+TgStatus tg_graph_as_raw_csr(
+    const TgGraph* graph, size_t* out_num_nodes, size_t* out_num_edges,
+    const int64_t** out_indptr, const uint32_t** out_indices, const float** out_weights
+);
+TgStatus tg_graph_export_arrow_csr(
+    const TgGraph* graph,
+    struct ArrowArray* out_indptr_array, struct ArrowSchema* out_indptr_schema,
+    struct ArrowArray* out_indices_array, struct ArrowSchema* out_indices_schema,
+    struct ArrowArray* out_weights_array, struct ArrowSchema* out_weights_schema
 );
 
-TgStatus tg_compute_implicit_ppr(
-    const TgContext* ctx, const TgBipartite* bipartite,
-    const uint32_t* seed_nodes, size_t seed_len,
-    float alpha, uint32_t max_iters, float tol_l1,
-    TgF32Buffer* out_node_scores, TgF32Buffer* out_entity_scores
-);
-
-TgStatus tg_compute_leiden(
-    const TgContext* ctx, const TgSimGraph* graph, float resolution,
-    TgU32Buffer* out_labels, size_t* out_num_communities, double* out_modularity
-);
-
-TgStatus tg_compute_pagerank(
-    const TgContext* ctx, const TgSimGraph* graph,
-    float alpha, uint32_t max_iters, float tol_l1, TgF32Buffer* out_scores
-);
-
-TgStatus tg_save_graphar(const TgSimGraph* graph, const char* root_dir, size_t chunk_nodes);
-TgStatus tg_load_graphar(const char* root_dir, TgSimGraph** out_graph);
-TgStatus tg_sim_graph_to_csv(const TgSimGraph* graph, const char* csv_path, size_t max_edges);
+TgStatus tg_graph_pagerank(const TgGraph* g, float alpha, uint32_t max_iters, float tol_l1, TgEngine engine, TgF32Buffer* out);
+TgStatus tg_graph_betweenness_centrality(const TgGraph* g, size_t k_samples, bool normalized, TgEngine engine, TgF32Buffer* out);
+TgStatus tg_graph_bfs(const TgGraph* g, uint32_t source, TgEngine engine, TgU32Buffer* out_hops);
+TgStatus tg_graph_sssp(const TgGraph* g, uint32_t source, float delta, TgEngine engine, TgF32Buffer* out_dist);
+TgStatus tg_graph_wcc(const TgGraph* g, TgEngine engine, TgU32Buffer* out_components);
+TgStatus tg_graph_scc(const TgGraph* g, TgEngine engine, TgU32Buffer* out_components);
+TgStatus tg_graph_leiden(const TgGraph* g, float res, TgEngine engine, TgU32Buffer* out_labels, size_t* out_comm, double* out_q);
+TgStatus tg_graph_k_core(const TgGraph* g, TgEngine engine, TgU32Buffer* out_cores);
+TgStatus tg_graph_triangles(const TgGraph* g, TgEngine engine, uint64_t* total, TgU64Buffer* per_node, TgF32Buffer* local_cc);
+void tg_graph_free(TgGraph* graph);
 ```
-
-## Apache Arrow C Data Interface 零拷贝导出
-
-当需要将数亿条边移交给 PyArrow、Go Arrow、DuckDB 或 Polars 时，调用 `tg_sim_graph_export_arrow_csr` 可直接导出引用计数的底层内存指针，避免跨语言二次复制：
-
-```c
-struct ArrowArray indptr_arr, indices_arr, weights_arr;
-struct ArrowSchema indptr_sch, indices_sch, weights_sch;
-
-TgStatus st = tg_sim_graph_export_arrow_csr(
-    graph,
-    &indptr_arr, &indptr_sch,
-    &indices_arr, &indices_sch,
-    &weights_arr, &weights_sch
-);
-```
-
-消费端读取完毕后按标准协议回调 `indptr_arr.release(&indptr_arr)` 即可安全归还引用计数。

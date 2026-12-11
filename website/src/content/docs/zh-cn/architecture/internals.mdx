@@ -1,40 +1,41 @@
 ---
 title: 底层架构原理
-description: TideGraph 五条架构安全红线、CSR 与稀有度有序二部图内存布局、零堆分配热循环及跨后端一致性校验机制。
+description: TideGraph 五条架构红线、CsrGraph 上的 petgraph::visit 零拷贝适配、宽松协议生态复用与跨后端一致性验证。
 ---
 
-TideGraph 全仓各模块与多语言绑定统一受五条工程红线约束，确保单机脚本与多机守护进程共享一致的内存安全与网络稳定性边界。
+TideGraph 在整个 Rust Workspace（`crates/{tidegraph, core, kernels, analytics, runtime, server, ffi}`）与多语言 SDK 边界强制执行五条工程红线。
 
-## 1. 五条架构红线
+## 一、五条架构安全红线
 
-1. **禁止默认核心强绑定显卡驱动**：默认 `cargo build` 仅链接纯 CPU 基础库（`arrow-*`、`parquet`、`memmap2`、`rayon`、`roaring`）；`wgpu` 跨平台计算着色器通过 `--features gpu` 隔离，`libcugraph_c`、`libhipgraph_c`、`libgraphblas` 均通过 `libloading` 在运行时动态探测加载。
-2. **禁止跨 FFI 栈展开与非测试 `.unwrap()`**：根 `Cargo.toml` 强制开启 `unwrap_used = "deny"` 与 `expect_used = "deny"`；`tidegraph-ffi` 所有 `extern "C"` 导出函数均包裹 `std::panic::catch_unwind`，跨语言大数组移交统一走 Apache Arrow C Data Interface。
-3. **禁止全网并发 Shuffle 与无限制发包**：多机通信仅沿 Arrow Flight 单向环接力传递分片，并串入 `governor` 令牌桶限速器严格执行 `max_net_bw_bps` 带宽上限。
-4. **禁止热路径逐节点堆分配与稠密分块矩阵**：算子热循环复用循环外预分配的扁平 `TopKHeapWorkspace`（容量 `tile_nodes * top_k`），在寄存器内融合完成“求交 &rarr; 阈值 $\tau$ 过滤 &rarr; 原地小顶堆替换”。
-5. **禁止在 SDK 层重复实现计算逻辑**：Python、Go、C++20 SDK 仅负责句柄生命周期、错误码转换与零拷贝内存视图。
+1. **禁止默认核心强绑定 GPU 驱动，且显式指定 GPU 时严禁静默降级至 CPU**：默认 `cargo build` 仅链接纯 CPU 组件（`arrow-*`、`parquet`、`memmap2`、`rayon`、`roaring`、`pulp`、`rustworkx-core`、`petgraph`、`csv`）。动态 CUDA PTX（`cudarc` `dynamic-loading` + `nvrtc`）与跨厂商 `wgpu` 着色器隔离在 `--features gpu` 之后，外部 C 图库（`libcugraph_c`、`libhipgraph_c`、`libgraphblas`）通过 `libloading` 运行时按需加载。仅 `Engine::Auto` 允许回退 CPU；一旦显式指定 `Engine::Gpu`（`"gpu"`、`"cuda"`、`"wgpu"`），主动剔除 `WARP`/`llvmpipe` 软件模拟适配器并在不可用时立即报错。
+2. **禁止跨 FFI 栈展开与非测试 `.unwrap()`**：Workspace 根 `Cargo.toml` 强制 `unwrap_used = "deny"` 与 `expect_used = "deny"`。`tg-ffi` 所有 `extern "C"` 入口均经 `std::panic::catch_unwind` 保护，跨语言大数组统一通过 Arrow C Data Interface（`ArrowArray` / `ArrowSchema`）零拷贝移交。
+3. **禁止分布式全网 Shuffle 与无限制发包**：多机数据流转仅沿 Arrow Flight 单向环接力，发送端强制串入 `governor` 令牌桶限速器（`max_net_bw_bps`）。
+4. **禁止热路径逐节点堆分配与物化稠密矩阵**：节点与边级热循环在分块外预分配复用 `TopKHeapWorkspace`，并在寄存器内融合求交/点积、阈值 $\tau$ 过滤与 Top-`K` 小顶堆更新。
+5. **禁止在多语言 SDK 层重复实现计算与流控逻辑**：Python、Go 与 C++20 SDK 仅负责句柄生命周期管理、错误转换与零拷贝内存视图。
 
-## 2. 核心内存数据结构
+## 二、`CsrGraph`、`petgraph::visit` 零拷贝适配与 `DiskGraphCatalog`
 
-### `CsrSimGraph`（压缩稀疏行图）
+### `CsrGraph`（`tg-core`）
 
-无论由 CSV 边表加载还是由相似度核产出，图拓扑均保存在三段连续数组中：
+内存中的每张图由三段 64 字节对齐的平坦数组组成，且每行的邻居节点 ID 严格按升序规范化排列：
 
-- `indptr: Vec<i64>` — 长度为 $N + 1$ 的行偏移数组，顶点 $u$ 的邻居区间为 `[indptr[u] as usize .. indptr[u + 1] as usize]`。
-- `indices: Vec<u32>` — 长度为 $|E|$ 的目标邻居顶点 ID 数组。
-- `weights: Vec<f32>` — 长度为 $|E|$ 的边权重或相似度得分数组。
+- `indptr: Vec<i64>` — 长度为 $N + 1$ 的行偏移数组。
+- `indices: Vec<u32>` — 长度为 $|E|$ 的目标邻居 ID 数组（支持 `has_edge` 与 `edge_weight` 执行 $O(\log d_u)$ 二分查找）。
+- `weights: Vec<f32>` — 长度为 $|E|$ 的边权数组。
+- `incoming_csc: OnceLock<IncomingCscIndex>` — 惰性构建的入边转置索引，供 $O(1)$ `in_degree(u)` 与无锁 Pull SpMV 复用。
 
-### `BipartiteEntitySets`（稀有度升序二部集合）
+`tg-core` 直接在 `CsrGraph` 上实现了 `petgraph::visit` 全套只读访问 Trait（含基于紧凑位图的 `BitVisitMap`），使 `rustworkx-core` 的精确 Brandes 介数中心度与启发式 `astar` 直接在 `CsrGraph` 连续数组上零拷贝运行，无需额外构造邻接表副本。
 
-针对包含 $N$ 个主节点与 $M$ 个去重特征的二部特征集：
+### `DiskGraphCatalog`（`< 1 MB` 核外分块目录）
 
-- `node_indptr: Vec<i64>`（长度 $N + 1$）与 `node_entities: Vec<u32>`：每个节点内部的特征编号**严格按全局文档频率升序排列**（编号 `0` 对应全局最稀有特征）。
-- `idf_weights: Vec<f32>`（长度 $M$）：预计算的平滑 IDF 权重 $w(e) = \ln(1 + N / \text{df}(e))$（无权模式下恒为 `1.0`）。
-- `node_total_weights: Vec<f32>`（长度 $N$）：预计算的节点总特征权重 $W(S_u) = \sum_{e \in S_u} w(e)$，使分母并集权重可通过 $W(S_u) + W(S_v) - I$ 在 $O(1)$ 内算出。
+调用 `scan_graphar` 与 `scan_ipc` 时，`DiskGraphCatalog` 仅在内存中保存各分块的起止行偏移与文件路径（`< 1 MB`），驱动 `stream_chunks_ping_pong` 双槽异步预取与按需读取局部块的 `subgraph_on_demand`。
 
-## 3. 跨后端一致性测试（Parity Test）
+## 三、跨后端一致性测试（`tests/parity/powerlaw_parity.rs`）
 
-`tests/parity/powerlaw_parity.rs` 使用向 80% 节点注入超级大户特征的幂律合成数据集，持续对所有执行轨道做逐边一致性断言：
+所有构图与挖掘算子均在注入 80% 超级大户偏斜的合成幂律数据上持续校验：
 
-- `exact_join_cpu_simd` == `exact_join_cpu_roaring` == $O(N^2)$ 暴力全量计算基准（Top-`K` 邻居集合与浮点权重误差 `< 1e-5`）。
-- 单机纯内存分块 == 本地 NVMe `Arrow IPC mmap` 双缓冲 + 中断后 `manifest.json` 断点续算恢复 == 3 节点限速 Arrow Flight 单向环。
-- `approx_doph_cpu_simd` == `approx_doph_gpu_wgpu`（`Vulkan` / `DirectX 12` / `Metal` 显存计算着色器）。
+- `exact_join_cpu_simd` == `exact_join_cpu_roaring` == $O(N^2)$ 暴力精确基准（Top-`K` 边集与相似度权重完全一致）。
+- `cosine_knn_cpu_simd`（`pulp` 分块 GEMM）== $O(N^2 D)$ 暴力余弦基准。
+- 全内存 `import_*` == `< 1 MB` `scan_graphar` / `scan_ipc` 核外双缓冲流（`pagerank`、`wcc`、`k_core`、`lpa`、`degree_centrality`、`subgraph`）。
+- 单机构图 == 3 节点带令牌桶限速的 Arrow Flight `RingCluster` 分布式环形构图。
+- 四级 `Engine` 优先级与显式 `Engine::Gpu` 防静默降级断言。

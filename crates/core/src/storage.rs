@@ -1,0 +1,645 @@
+//! Persistent graph & shard I/O:
+//! - SIMD zero-row-allocation CSV/TSV edge & feature parsing (`csv::ByteRecord` + `fast-float2`).
+//! - Apache GraphAr chunked Snappy Parquet persistence (`export_graphar` / `import_graphar`).
+//! - 64-byte aligned Arrow IPC `mmap` persistence (`export_ipc` / `import_ipc_mmap`).
+
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
+use std::path::Path;
+use std::sync::Arc;
+
+use ahash::AHashMap;
+use arrow_array::{
+    Array, Float32Array, Int64Array, ListArray, RecordBatch, StringArray, UInt32Array, UInt8Array,
+};
+use arrow_ipc::reader::FileReader as IpcFileReader;
+use arrow_ipc::writer::FileWriter as IpcFileWriter;
+use arrow_schema::{DataType, Field, Schema};
+use csv::{ByteRecord, ReaderBuilder};
+use memmap2::MmapOptions;
+use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use parquet::arrow::ArrowWriter;
+use parquet::basic::Compression;
+use parquet::file::properties::WriterProperties;
+
+use crate::encoder::encode_features_slice;
+use crate::error::{Error, Result};
+use crate::graph::{BipartiteFeatureSet, CsrGraph, DenseVectorSet, EntityTileShard};
+
+/// Save an [`EntityTileShard`] as 64-byte aligned Arrow IPC files for local NVMe `mmap`.
+pub fn save_tile_arrow_ipc(shard: &EntityTileShard, path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let [node_batch, idx_batch] = shard.clone().into_arrow_batches()?;
+    let node_path = path.with_extension("nodes.arrow");
+    let idx_path = path.with_extension("indices.arrow");
+
+    {
+        let file = File::create(&node_path)?;
+        let mut writer = IpcFileWriter::try_new(file, node_batch.schema_ref())?;
+        writer.write(&node_batch)?;
+        writer.finish()?;
+    }
+    {
+        let file = File::create(&idx_path)?;
+        let mut writer = IpcFileWriter::try_new(file, idx_batch.schema_ref())?;
+        writer.write(&idx_batch)?;
+        writer.finish()?;
+    }
+    Ok(())
+}
+
+/// Load an [`EntityTileShard`] via OS memory mapping (`mmap`) from Arrow IPC files.
+pub fn load_tile_arrow_ipc_mmap(path: &Path) -> Result<EntityTileShard> {
+    let node_path = path.with_extension("nodes.arrow");
+    let idx_path = path.with_extension("indices.arrow");
+
+    let node_file = File::open(&node_path)?;
+    // SAFETY: Read-only memory mapping over an immutable local Arrow IPC shard file.
+    let node_mmap = unsafe { MmapOptions::new().map(&node_file)? };
+    let mut node_reader = IpcFileReader::try_new(std::io::Cursor::new(&node_mmap[..]), None)?;
+    let node_batch = node_reader
+        .next()
+        .ok_or_else(|| Error::InvalidArgument("empty node IPC shard".into()))??;
+
+    let idx_file = File::open(&idx_path)?;
+    // SAFETY: Read-only memory mapping over an immutable local Arrow IPC shard file.
+    let idx_mmap = unsafe { MmapOptions::new().map(&idx_file)? };
+    let mut idx_reader = IpcFileReader::try_new(std::io::Cursor::new(&idx_mmap[..]), None)?;
+    let idx_batch = idx_reader
+        .next()
+        .ok_or_else(|| Error::InvalidArgument("empty indices IPC shard".into()))??;
+
+    EntityTileShard::from_arrow_batches(&node_batch, &idx_batch)
+}
+
+// ============================================================================
+// 1. IMPORT / EXPORT EXISTING GRAPHS
+// ============================================================================
+
+/// Import an existing graph from in-memory `(src, dst, weight)` edge tuples.
+pub fn import_graph_edges(
+    num_nodes_hint: Option<usize>,
+    edges: &[(u32, u32, f32)],
+    directed: bool,
+) -> Result<CsrGraph> {
+    CsrGraph::from_edges(num_nodes_hint, edges, directed)
+}
+
+/// Import an existing graph directly from pre-built CSR arrays (`indptr`, `indices`, `weights`).
+pub fn import_graph_csr(
+    num_nodes: usize,
+    indptr: Vec<i64>,
+    indices: Vec<u32>,
+    weights: Vec<f32>,
+) -> Result<CsrGraph> {
+    CsrGraph::new(num_nodes, indptr, indices, weights)
+}
+
+#[inline]
+fn trim_ascii_bytes(mut s: &[u8]) -> &[u8] {
+    while let Some(&first) = s.first() {
+        if first.is_ascii_whitespace() {
+            s = &s[1..];
+        } else {
+            break;
+        }
+    }
+    while let Some(&last) = s.last() {
+        if last.is_ascii_whitespace() {
+            s = &s[..s.len() - 1];
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+/// Import an existing graph directly from a CSV/TSV edge list (`src,dst` or `src,dst,weight`)
+/// using zero-allocation `csv::ByteRecord` buffer reuse and `fast-float2` parsing.
+pub fn import_graph_csv(
+    path: &Path,
+    has_header: bool,
+    delimiter: u8,
+    directed: bool,
+) -> Result<CsrGraph> {
+    let mut rdr = ReaderBuilder::new()
+        .has_headers(has_header)
+        .delimiter(delimiter)
+        .comment(Some(b'#'))
+        .flexible(true)
+        .from_path(path)?;
+
+    let mut label_to_id: AHashMap<Vec<u8>, u32> = AHashMap::new();
+    let mut node_names: Vec<String> = Vec::new();
+    let mut edges: Vec<(u32, u32, f32)> = Vec::new();
+    let mut record = ByteRecord::new();
+    let mut row_no = usize::from(has_header);
+
+    while rdr.read_byte_record(&mut record)? {
+        row_no += 1;
+        if record.is_empty() {
+            continue;
+        }
+        let first_raw = trim_ascii_bytes(record.get(0).unwrap_or(&[]));
+        if first_raw.is_empty() && record.len() <= 1 {
+            continue;
+        }
+        if first_raw.is_empty() {
+            return Err(Error::InvalidArgument(format!(
+                "missing source column at CSV row {}",
+                row_no
+            )));
+        }
+        let dst_raw = trim_ascii_bytes(record.get(1).unwrap_or(&[]));
+        if dst_raw.is_empty() {
+            return Err(Error::InvalidArgument(format!(
+                "missing destination column at CSV row {}",
+                row_no
+            )));
+        }
+
+        let weight = match record
+            .get(2)
+            .map(trim_ascii_bytes)
+            .filter(|b| !b.is_empty())
+        {
+            Some(w_bytes) => fast_float2::parse::<f32, &[u8]>(w_bytes).map_err(|e| {
+                Error::InvalidArgument(format!(
+                    "invalid float weight '{}' at CSV row {}: {}",
+                    String::from_utf8_lossy(w_bytes),
+                    row_no,
+                    e
+                ))
+            })?,
+            None => 1.0_f32,
+        };
+
+        let src_id = intern_csv_node_bytes(first_raw, &mut label_to_id, &mut node_names)?;
+        let dst_id = intern_csv_node_bytes(dst_raw, &mut label_to_id, &mut node_names)?;
+        edges.push((src_id, dst_id, weight));
+    }
+
+    CsrGraph::from_edges(Some(node_names.len()), &edges, directed)?
+        .with_node_names(Some(node_names))
+}
+
+#[inline]
+fn intern_csv_node_bytes(
+    raw: &[u8],
+    map: &mut AHashMap<Vec<u8>, u32>,
+    names: &mut Vec<String>,
+) -> Result<u32> {
+    if let Some(&existing) = map.get(raw) {
+        return Ok(existing);
+    }
+    let s = std::str::from_utf8(raw)
+        .map_err(|e| Error::InvalidArgument(format!("invalid UTF-8 vertex label: {}", e)))?;
+    let id = names.len() as u32;
+    names.push(s.to_string());
+    map.insert(raw.to_vec(), id);
+    Ok(id)
+}
+
+/// Export a [`CsrGraph`] as 64-byte aligned Arrow IPC files (`<path>.indptr.arrow`, `<path>.edges.arrow`,
+/// and optional `<path>.names.arrow`) for instant `mmap` reloading.
+pub fn export_graph_ipc(graph: &CsrGraph, path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+
+    let mut meta = std::collections::HashMap::new();
+    meta.insert("directed".to_string(), graph.directed.to_string());
+
+    let indptr_schema = Arc::new(
+        Schema::new(vec![Field::new("indptr", DataType::Int64, false)]).with_metadata(meta),
+    );
+    let indptr_batch = RecordBatch::try_new(
+        Arc::clone(&indptr_schema),
+        vec![Arc::new(Int64Array::from(graph.indptr.clone()))],
+    )?;
+    {
+        let file = File::create(path.with_extension("indptr.arrow"))?;
+        let mut writer = IpcFileWriter::try_new(file, &indptr_schema)?;
+        writer.write(&indptr_batch)?;
+        writer.finish()?;
+    }
+
+    let edges_schema = Arc::new(Schema::new(vec![
+        Field::new("indices", DataType::UInt32, false),
+        Field::new("weights", DataType::Float32, false),
+    ]));
+    let edges_batch = RecordBatch::try_new(
+        Arc::clone(&edges_schema),
+        vec![
+            Arc::new(UInt32Array::from(graph.indices.clone())),
+            Arc::new(Float32Array::from(graph.weights.clone())),
+        ],
+    )?;
+    {
+        let file = File::create(path.with_extension("edges.arrow"))?;
+        let mut writer = IpcFileWriter::try_new(file, &edges_schema)?;
+        writer.write(&edges_batch)?;
+        writer.finish()?;
+    }
+
+    let names_path = path.with_extension("names.arrow");
+    if let Some(ref names) = graph.node_names {
+        let names_schema = Arc::new(Schema::new(vec![Field::new("name", DataType::Utf8, false)]));
+        let names_batch = RecordBatch::try_new(
+            Arc::clone(&names_schema),
+            vec![Arc::new(StringArray::from(names.clone()))],
+        )?;
+        let file = File::create(&names_path)?;
+        let mut writer = IpcFileWriter::try_new(file, &names_schema)?;
+        writer.write(&names_batch)?;
+        writer.finish()?;
+    } else if names_path.exists() {
+        let _ = fs::remove_file(&names_path);
+    }
+
+    Ok(())
+}
+
+/// Import an existing [`CsrGraph`] from 64-byte aligned Arrow IPC files via OS `mmap`.
+pub fn import_graph_ipc_mmap(path: &Path) -> Result<CsrGraph> {
+    let indptr_file = File::open(path.with_extension("indptr.arrow"))?;
+    // SAFETY: Read-only memory mapping over local immutable Arrow IPC graph buffers.
+    let indptr_mmap = unsafe { MmapOptions::new().map(&indptr_file)? };
+    let mut indptr_reader = IpcFileReader::try_new(std::io::Cursor::new(&indptr_mmap[..]), None)?;
+    let indptr_batch = indptr_reader
+        .next()
+        .ok_or_else(|| Error::InvalidArgument("empty graph indptr IPC file".into()))??;
+    let directed = indptr_batch
+        .schema_ref()
+        .metadata()
+        .get("directed")
+        .map(|s| s != "false")
+        .unwrap_or(true);
+    let indptr_col = indptr_batch
+        .column(0)
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .ok_or_else(|| Error::InvalidArgument("expected Int64 indptr column".into()))?;
+    let indptr = indptr_col.values().to_vec();
+    if indptr.is_empty() {
+        return Err(Error::InvalidArgument(
+            "indptr IPC column must contain at least 1 element".into(),
+        ));
+    }
+    let num_nodes = indptr.len() - 1;
+
+    let edges_file = File::open(path.with_extension("edges.arrow"))?;
+    // SAFETY: Read-only memory mapping over local immutable Arrow IPC graph buffers.
+    let edges_mmap = unsafe { MmapOptions::new().map(&edges_file)? };
+    let mut edges_reader = IpcFileReader::try_new(std::io::Cursor::new(&edges_mmap[..]), None)?;
+    let edges_batch = edges_reader
+        .next()
+        .ok_or_else(|| Error::InvalidArgument("empty graph edges IPC file".into()))??;
+    let indices_col = edges_batch
+        .column(0)
+        .as_any()
+        .downcast_ref::<UInt32Array>()
+        .ok_or_else(|| Error::InvalidArgument("expected UInt32 indices column".into()))?;
+    let weights_col = edges_batch
+        .column(1)
+        .as_any()
+        .downcast_ref::<Float32Array>()
+        .ok_or_else(|| Error::InvalidArgument("expected Float32 weights column".into()))?;
+
+    let mut graph = CsrGraph::new_with_direction(
+        num_nodes,
+        indptr,
+        indices_col.values().to_vec(),
+        weights_col.values().to_vec(),
+        directed,
+    )?;
+
+    let names_path = path.with_extension("names.arrow");
+    if names_path.exists() {
+        let names_file = File::open(&names_path)?;
+        // SAFETY: Read-only memory mapping over local immutable Arrow IPC node name table.
+        let names_mmap = unsafe { MmapOptions::new().map(&names_file)? };
+        let mut names_reader = IpcFileReader::try_new(std::io::Cursor::new(&names_mmap[..]), None)?;
+        if let Some(batch_res) = names_reader.next() {
+            let names_batch = batch_res?;
+            let names_col = names_batch
+                .column(0)
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .ok_or_else(|| Error::InvalidArgument("expected Utf8 node name column".into()))?;
+            let mut names = Vec::with_capacity(names_col.len());
+            for i in 0..names_col.len() {
+                names.push(names_col.value(i).to_string());
+            }
+            graph = graph.with_node_names(Some(names))?;
+        }
+    }
+
+    Ok(graph)
+}
+
+/// Export a [`CsrGraph`] following the Apache GraphAr directory layout
+/// (`tidegraph.graph.yml`, vertex/edge YAML metadata, and Snappy-compressed chunked CSR Parquet files).
+pub fn export_graph_graphar(graph: &CsrGraph, root_dir: &Path, chunk_nodes: usize) -> Result<()> {
+    if chunk_nodes == 0 {
+        return Err(Error::InvalidArgument("chunk_nodes must be >= 1".into()));
+    }
+
+    let vertex_dir = root_dir.join("vertex").join("node");
+    let offset_dir = root_dir
+        .join("edge")
+        .join("node_sim_node")
+        .join("ordered_by_source")
+        .join("offset");
+    let adj_dir = root_dir
+        .join("edge")
+        .join("node_sim_node")
+        .join("ordered_by_source")
+        .join("adj_list");
+
+    fs::create_dir_all(&vertex_dir)?;
+    fs::create_dir_all(&offset_dir)?;
+    fs::create_dir_all(&adj_dir)?;
+
+    let num_chunks = if graph.num_nodes == 0 {
+        0
+    } else {
+        graph.num_nodes.div_ceil(chunk_nodes)
+    };
+
+    let graph_yml = format!(
+        "name: tidegraph\nvertices:\n  - node.vertex.yml\nedges:\n  - node_sim_node.edge.yml\nversion: gar/v1\nvertex_num: {}\nedge_num: {}\nchunk_nodes: {}\nnum_chunks: {}\ndirected: {}\nmax_degree: {}\n",
+        graph.num_nodes,
+        graph.num_edges(),
+        chunk_nodes,
+        num_chunks,
+        graph.directed,
+        graph.max_degree
+    );
+    fs::write(root_dir.join("tidegraph.graph.yml"), graph_yml)?;
+    fs::write(
+        root_dir.join("node.vertex.yml"),
+        format!(
+            "type: node\nchunk_size: {}\nprefix: vertex/node/\nversion: gar/v1\n",
+            chunk_nodes
+        ),
+    )?;
+    fs::write(
+        root_dir.join("node_sim_node.edge.yml"),
+        format!(
+            "src_type: node\nedge_type: sim\ndst_type: node\nchunk_size: {}\nsrc_chunk_size: {}\ndst_chunk_size: {}\ndirected: {}\nprefix: edge/node_sim_node/\nadj_lists:\n  - ordered: true\n    aligned_by: src\n    file_type: parquet\nversion: gar/v1\n",
+            chunk_nodes.saturating_mul(32),
+            chunk_nodes,
+            chunk_nodes,
+            graph.directed
+        ),
+    )?;
+    fs::write(vertex_dir.join("vertex_count"), graph.num_nodes.to_string())?;
+
+    let props = WriterProperties::builder()
+        .set_compression(Compression::SNAPPY)
+        .build();
+
+    let offset_schema = Arc::new(Schema::new(vec![Field::new(
+        "offset",
+        DataType::Int64,
+        false,
+    )]));
+    let adj_schema = Arc::new(Schema::new(vec![
+        Field::new("destination", DataType::UInt32, false),
+        Field::new("weight", DataType::Float32, false),
+        Field::new("weight_q8", DataType::UInt8, false),
+    ]));
+
+    for chunk_idx in 0..num_chunks {
+        let start_node = chunk_idx * chunk_nodes;
+        let end_node = ((chunk_idx + 1) * chunk_nodes).min(graph.num_nodes);
+        let base_edge = graph.indptr[start_node];
+        let end_edge = graph.indptr[end_node];
+
+        let mut local_offsets = Vec::with_capacity(end_node - start_node + 1);
+        for &ptr in &graph.indptr[start_node..=end_node] {
+            local_offsets.push(ptr - base_edge);
+        }
+        let offset_batch = RecordBatch::try_new(
+            Arc::clone(&offset_schema),
+            vec![Arc::new(Int64Array::from(local_offsets))],
+        )?;
+        let offset_file = File::create(offset_dir.join(format!("chunk{}.parquet", chunk_idx)))?;
+        let mut offset_writer =
+            ArrowWriter::try_new(offset_file, Arc::clone(&offset_schema), Some(props.clone()))?;
+        offset_writer.write(&offset_batch)?;
+        offset_writer.close()?;
+
+        let edge_range = (base_edge as usize)..(end_edge as usize);
+        let chunk_dst = &graph.indices[edge_range.clone()];
+        let chunk_w = &graph.weights[edge_range];
+        let chunk_q8: Vec<u8> = chunk_w
+            .iter()
+            .map(|&w| (w.clamp(0.0, 1.0) * 255.0).round() as u8)
+            .collect();
+
+        let adj_batch = RecordBatch::try_new(
+            Arc::clone(&adj_schema),
+            vec![
+                Arc::new(UInt32Array::from(chunk_dst.to_vec())),
+                Arc::new(Float32Array::from(chunk_w.to_vec())),
+                Arc::new(UInt8Array::from(chunk_q8)),
+            ],
+        )?;
+        let adj_file = File::create(adj_dir.join(format!("chunk{}.parquet", chunk_idx)))?;
+        let mut adj_writer =
+            ArrowWriter::try_new(adj_file, Arc::clone(&adj_schema), Some(props.clone()))?;
+        adj_writer.write(&adj_batch)?;
+        adj_writer.close()?;
+    }
+
+    Ok(())
+}
+
+/// Import an existing [`CsrGraph`] into memory from an Apache GraphAr directory.
+pub fn import_graph_graphar(root_dir: &Path) -> Result<CsrGraph> {
+    crate::catalog::DiskGraphCatalog::scan_graphar(root_dir)?.materialize_in_memory()
+}
+
+/// Export at most `max_edges` highest-weight edges of [`CsrGraph`] to a human-readable CSV file.
+pub fn export_graph_csv(
+    graph: &CsrGraph,
+    node_names: Option<&[String]>,
+    path: &Path,
+    max_edges: usize,
+) -> Result<()> {
+    let resolved_names = node_names.or(graph.node_names.as_deref());
+    let mut top_edges: Vec<(u32, u32, f32)> =
+        Vec::with_capacity(graph.num_edges().min(max_edges.saturating_mul(2).max(1024)));
+    for src in 0..graph.num_nodes {
+        let s = graph.indptr[src] as usize;
+        let e = graph.indptr[src + 1] as usize;
+        for pos in s..e {
+            top_edges.push((src as u32, graph.indices[pos], graph.weights[pos]));
+        }
+    }
+    top_edges.sort_unstable_by(|a, b| b.2.total_cmp(&a.2));
+    top_edges.truncate(max_edges);
+
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let mut writer = BufWriter::new(File::create(path)?);
+    writeln!(writer, "source,destination,weight")?;
+    for (src, dst, w) in top_edges {
+        if let Some(names) = resolved_names {
+            let s_name = names
+                .get(src as usize)
+                .map(String::as_str)
+                .unwrap_or("unknown");
+            let d_name = names
+                .get(dst as usize)
+                .map(String::as_str)
+                .unwrap_or("unknown");
+            writeln!(writer, "{},{},{:.6}", s_name, d_name, w)?;
+        } else {
+            writeln!(writer, "{},{},{:.6}", src, dst, w)?;
+        }
+    }
+    writer.flush()?;
+    Ok(())
+}
+
+// ============================================================================
+// 2. LOAD RAW FEATURE SETS & DENSE VECTORS
+// ============================================================================
+
+/// Load sparse node-feature sets from a Parquet file containing a string ID column
+/// and a `List<Utf8>` feature column, encoding them into rarity-ascending order.
+pub fn load_features_parquet(
+    path: &Path,
+    node_col: &str,
+    features_col: &str,
+    weighted_idf: bool,
+) -> Result<BipartiteFeatureSet> {
+    let file = File::open(path)?;
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file)?;
+    let reader = builder.build()?;
+
+    let mut node_names = Vec::new();
+    let mut raw_sets = Vec::new();
+
+    for maybe_batch in reader {
+        let batch = maybe_batch?;
+        let id_array = batch
+            .column_by_name(node_col)
+            .ok_or_else(|| Error::InvalidArgument(format!("missing node column '{}'", node_col)))?
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .ok_or_else(|| {
+                Error::InvalidArgument(format!("column '{}' must be Utf8 StringArray", node_col))
+            })?;
+
+        let list_array = batch
+            .column_by_name(features_col)
+            .ok_or_else(|| {
+                Error::InvalidArgument(format!("missing features column '{}'", features_col))
+            })?
+            .as_any()
+            .downcast_ref::<ListArray>()
+            .ok_or_else(|| {
+                Error::InvalidArgument(format!("column '{}' must be List<Utf8>", features_col))
+            })?;
+
+        for row_idx in 0..batch.num_rows() {
+            node_names.push(id_array.value(row_idx).to_string());
+            if list_array.is_null(row_idx) {
+                raw_sets.push(Vec::new());
+            } else {
+                let values = list_array.value(row_idx);
+                let str_vals = values
+                    .as_any()
+                    .downcast_ref::<StringArray>()
+                    .ok_or_else(|| {
+                        Error::InvalidArgument("list inner values must be Utf8".into())
+                    })?;
+                let mut features = Vec::with_capacity(str_vals.len());
+                for j in 0..str_vals.len() {
+                    if !str_vals.is_null(j) {
+                        features.push(str_vals.value(j).to_string());
+                    }
+                }
+                raw_sets.push(features);
+            }
+        }
+    }
+
+    encode_features_slice(&node_names, &raw_sets, weighted_idf)
+}
+
+/// Load sparse node-feature sets from a 2-column CSV file (`node_id,feat1|feat2|feat3`)
+/// via zero-allocation `csv::ByteRecord` buffer reuse.
+pub fn load_features_csv(
+    path: &Path,
+    has_header: bool,
+    delimiter: u8,
+    item_sep: char,
+    weighted_idf: bool,
+) -> Result<BipartiteFeatureSet> {
+    let mut rdr = ReaderBuilder::new()
+        .has_headers(has_header)
+        .delimiter(delimiter)
+        .comment(Some(b'#'))
+        .flexible(true)
+        .from_path(path)?;
+
+    let mut node_names = Vec::new();
+    let mut feature_sets = Vec::new();
+    let mut record = ByteRecord::new();
+    let mut row_no = usize::from(has_header);
+
+    while rdr.read_byte_record(&mut record)? {
+        row_no += 1;
+        if record.is_empty() {
+            continue;
+        }
+        let node_bytes = trim_ascii_bytes(record.get(0).unwrap_or(&[]));
+        if node_bytes.is_empty() && record.len() <= 1 {
+            continue;
+        }
+        let items_bytes = record.get(1).ok_or_else(|| {
+            Error::InvalidArgument(format!("expected 2 columns at feature CSV row {}", row_no))
+        })?;
+
+        let node_str = std::str::from_utf8(node_bytes).map_err(|e| {
+            Error::InvalidArgument(format!("invalid UTF-8 at row {}: {}", row_no, e))
+        })?;
+        let items_str = std::str::from_utf8(items_bytes).map_err(|e| {
+            Error::InvalidArgument(format!("invalid UTF-8 features at row {}: {}", row_no, e))
+        })?;
+
+        node_names.push(node_str.to_string());
+        let items: Vec<String> = items_str
+            .split(item_sep)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        feature_sets.push(items);
+    }
+
+    encode_features_slice(&node_names, &feature_sets, weighted_idf)
+}
+
+/// Load and L2-normalize an in-memory dense embedding matrix (`num_nodes x dim`) for `build_cosine_knn`.
+pub fn load_vectors(
+    flat_data: &[f32],
+    dim: usize,
+    node_names: Option<Vec<String>>,
+) -> Result<DenseVectorSet> {
+    DenseVectorSet::from_flat_f32(flat_data, dim, node_names)
+}

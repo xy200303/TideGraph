@@ -1,0 +1,27 @@
+[package]
+name = "tg-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core 64B-aligned CSR/Bipartite structures, zero-copy petgraph adapters, DiskGraphCatalog, and CSV/GraphAr/mmap I/O"
+
+[lints]
+workspace = true
+
+[dependencies]
+ahash.workspace = true
+arrow.workspace = true
+arrow-array.workspace = true
+arrow-buffer.workspace = true
+arrow-ipc.workspace = true
+arrow-schema.workspace = true
+csv.workspace = true
+fast-float2.workspace = true
+memchr.workspace = true
+memmap2.workspace = true
+parquet.workspace = true
+petgraph.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

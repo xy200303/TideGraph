@@ -1,0 +1,29 @@
+[package]
+name = "tg-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "C99 ABI (`extern C`) boundary and Arrow C Data Interface zero-copy bridge for TideGraph"
+
+[lib]
+name = "tidegraph_ffi"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[lints]
+workspace = true
+
+[features]
+default = []
+gpu = ["tg-runtime/gpu"]
+
+[[test]]
+name = "c_abi_smoke"
+path = "../../tests/ffi_smoke/c_abi_smoke.rs"
+
+[dependencies]
+arrow.workspace = true
+arrow-array.workspace = true
+tg-analytics.workspace = true
+tg-core.workspace = true
+tg-kernels.workspace = true
+tg-runtime.workspace = true

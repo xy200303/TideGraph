@@ -2,6 +2,33 @@
 
 package tidegraph
 
-func openLocalEngine(_ Config) (localEngineHandle, error) {
+func cgoSetEngine(_ Engine) error                        { return ErrCgoNotEnabledBuild }
+func cgoResetEngine() error                              { return ErrCgoNotEnabledBuild }
+func cgoImportCSV(_ string, _ bool, _ byte, _ bool) (*Graph, error) {
+	return nil, ErrCgoNotEnabledBuild
+}
+func cgoImportGraphAr(_ string) (*Graph, error) { return nil, ErrCgoNotEnabledBuild }
+func cgoScanGraphAr(_ string) (*Graph, error)   { return nil, ErrCgoNotEnabledBuild }
+func cgoEncodeFeaturesCSR(_ int, _ []int64, _ []uint32, _ bool) (*FeatureSet, error) {
+	return nil, ErrCgoNotEnabledBuild
+}
+func cgoLoadVectors(_ []float32, _ int) (*VectorSet, error) { return nil, ErrCgoNotEnabledBuild }
+func cgoBuildJaccard(_ uintptr, _ BuildOptions) (*Graph, error) {
+	return nil, ErrCgoNotEnabledBuild
+}
+func cgoBuildMinHash(_ uintptr, _ BuildOptions) (*Graph, error) {
+	return nil, ErrCgoNotEnabledBuild
+}
+func cgoBuildCosineKNN(_ uintptr, _ BuildOptions) (*Graph, error) {
+	return nil, ErrCgoNotEnabledBuild
+}
+func cgoGraphPageRank(_ uintptr, _ float32, _ uint32, _ float32, _ Engine) ([]float32, error) {
+	return nil, ErrCgoNotEnabledBuild
+}
+func cgoGraphWCC(_ uintptr, _ Engine) ([]uint32, error) { return nil, ErrCgoNotEnabledBuild }
+func cgoGraphLeiden(_ uintptr, _ float32, _ Engine) ([]uint32, float64, error) {
+	return nil, 0, ErrCgoNotEnabledBuild
+}
+func cgoGraphSubgraph(_ uintptr, _ []uint32, _ int) (*Graph, error) {
 	return nil, ErrCgoNotEnabledBuild
 }
