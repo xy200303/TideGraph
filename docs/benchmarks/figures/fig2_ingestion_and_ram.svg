@@ -1,0 +1,587 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="449.443973pt" height="163.686836pt" viewBox="0 0 449.443973 163.686836" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:date>2026-12-11T13:37:17.314278</dc:date>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.10.8, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 163.686836 
+L 449.443973 163.686836 
+L 449.443973 0 
+L 0 0 
+z
+" style="fill: #ffffff"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 100.811375 134.605586 
+L 262.111507 134.605586 
+L 262.111507 16.405439 
+L 100.811375 16.405439 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="matplotlib.axis_1">
+    <g id="xtick_1">
+     <g id="line2d_1">
+      <path d="M 122.169438 134.605586 
+L 122.169438 16.405439 
+" clip-path="url(#pe1318666f3)" style="fill: none; stroke: #e6e6e6; stroke-width: 0.45; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_2">
+      <defs>
+       <path id="m6f0d79591a" d="M 0 0 
+L 0 2.5 
+" style="stroke: #000000; stroke-width: 0.5"/>
+      </defs>
+      <g>
+       <use xlink:href="#m6f0d79591a" x="122.169438" y="134.605586" style="stroke: #000000; stroke-width: 0.5"/>
+      </g>
+     </g>
+     <g id="text_1">
+      <!-- $\mathdefault{10^{0}}$ -->
+      <g transform="translate(117.234438 146.808242)">
+       <text>
+        <tspan x="0" y="-0.478063" style="font-size: 7px; font-family: 'Times New Roman'">1</tspan>
+        <tspan x="3.5" y="-0.478063" style="font-size: 7px; font-family: 'Times New Roman'">0</tspan>
+        <tspan x="7.105197" y="-4.685937" style="font-size: 4.9px; font-family: 'Times New Roman'">0</tspan>
+       </text>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_2">
+     <g id="line2d_3">
+      <path d="M 152.725919 134.605586 
+L 152.725919 16.405439 
+" clip-path="url(#pe1318666f3)" style="fill: none; stroke: #e6e6e6; stroke-width: 0.45; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_4">
+      <g>
+       <use xlink:href="#m6f0d79591a" x="152.725919" y="134.605586" style="stroke: #000000; stroke-width: 0.5"/>
+      </g>
+     </g>
+     <g id="text_2">
+      <!-- $\mathdefault{10^{1}}$ -->
+      <g transform="translate(147.790919 146.808242)">
+       <text>
+        <tspan x="0" y="-0.478063" style="font-size: 7px; font-family: 'Times New Roman'">1</tspan>
+        <tspan x="3.5" y="-0.478063" style="font-size: 7px; font-family: 'Times New Roman'">0</tspan>
+        <tspan x="7.105197" y="-4.685937" style="font-size: 4.9px; font-family: 'Times New Roman'">1</tspan>
+       </text>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_3">
+     <g id="line2d_5">
+      <path d="M 183.2824 134.605586 
+L 183.2824 16.405439 
+" clip-path="url(#pe1318666f3)" style="fill: none; stroke: #e6e6e6; stroke-width: 0.45; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_6">
+      <g>
+       <use xlink:href="#m6f0d79591a" x="183.2824" y="134.605586" style="stroke: #000000; stroke-width: 0.5"/>
+      </g>
+     </g>
+     <g id="text_3">
+      <!-- $\mathdefault{10^{2}}$ -->
+      <g transform="translate(178.3474 146.808242)">
+       <text>
+        <tspan x="0" y="-0.478063" style="font-size: 7px; font-family: 'Times New Roman'">1</tspan>
+        <tspan x="3.5" y="-0.478063" style="font-size: 7px; font-family: 'Times New Roman'">0</tspan>
+        <tspan x="7.105197" y="-4.685937" style="font-size: 4.9px; font-family: 'Times New Roman'">2</tspan>
+       </text>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_4">
+     <g id="line2d_7">
+      <path d="M 213.83888 134.605586 
+L 213.83888 16.405439 
+" clip-path="url(#pe1318666f3)" style="fill: none; stroke: #e6e6e6; stroke-width: 0.45; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_8">
+      <g>
+       <use xlink:href="#m6f0d79591a" x="213.83888" y="134.605586" style="stroke: #000000; stroke-width: 0.5"/>
+      </g>
+     </g>
+     <g id="text_4">
+      <!-- $\mathdefault{10^{3}}$ -->
+      <g transform="translate(208.90388 146.808242)">
+       <text>
+        <tspan x="0" y="-0.478063" style="font-size: 7px; font-family: 'Times New Roman'">1</tspan>
+        <tspan x="3.5" y="-0.478063" style="font-size: 7px; font-family: 'Times New Roman'">0</tspan>
+        <tspan x="7.105197" y="-4.685937" style="font-size: 4.9px; font-family: 'Times New Roman'">3</tspan>
+       </text>
+      </g>
+     </g>
+    </g>
+    <g id="xtick_5">
+     <g id="line2d_9">
+      <path d="M 244.395361 134.605586 
+L 244.395361 16.405439 
+" clip-path="url(#pe1318666f3)" style="fill: none; stroke: #e6e6e6; stroke-width: 0.45; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_10">
+      <g>
+       <use xlink:href="#m6f0d79591a" x="244.395361" y="134.605586" style="stroke: #000000; stroke-width: 0.5"/>
+      </g>
+     </g>
+     <g id="text_5">
+      <!-- $\mathdefault{10^{4}}$ -->
+      <g transform="translate(239.460361 146.808242)">
+       <text>
+        <tspan x="0" y="-0.478063" style="font-size: 7px; font-family: 'Times New Roman'">1</tspan>
+        <tspan x="3.5" y="-0.478063" style="font-size: 7px; font-family: 'Times New Roman'">0</tspan>
+        <tspan x="7.105197" y="-4.685937" style="font-size: 4.9px; font-family: 'Times New Roman'">4</tspan>
+       </text>
+      </g>
+     </g>
+    </g>
+    <g id="text_6">
+     <text style="font-size: 8px; font-family: 'Times New Roman', 'SimHei'; text-anchor: middle" x="181.461441" y="158.375586" transform="rotate(-0 181.461441 158.375586)">图加载 / 挂载中位数耗时（ms，对数轴）</text>
+    </g>
+   </g>
+   <g id="matplotlib.axis_2">
+    <g id="ytick_1">
+     <g id="line2d_11">
+      <defs>
+       <path id="m6429e1aa13" d="M 0 0 
+L -2.5 0 
+" style="stroke: #000000; stroke-width: 0.5"/>
+      </defs>
+      <g>
+       <use xlink:href="#m6429e1aa13" x="100.811375" y="124.646371" style="stroke: #000000; stroke-width: 0.5"/>
+      </g>
+     </g>
+     <g id="text_7">
+      <text style="font-size: 6.8px; font-family: 'Times New Roman', 'SimHei'; text-anchor: end" x="94.811375" y="127.007246" transform="rotate(-0 94.811375 127.007246)">NetworkX 3.6 (CSV)</text>
+     </g>
+    </g>
+    <g id="ytick_2">
+     <g id="line2d_12">
+      <g>
+       <use xlink:href="#m6429e1aa13" x="100.811375" y="108.266085" style="stroke: #000000; stroke-width: 0.5"/>
+      </g>
+     </g>
+     <g id="text_8">
+      <text style="font-size: 6.8px; font-family: 'Times New Roman', 'SimHei'; text-anchor: end" x="94.811375" y="110.62696" transform="rotate(-0 94.811375 110.62696)">igraph 1.0 (C CSV)</text>
+     </g>
+    </g>
+    <g id="ytick_3">
+     <g id="line2d_13">
+      <g>
+       <use xlink:href="#m6429e1aa13" x="100.811375" y="91.885799" style="stroke: #000000; stroke-width: 0.5"/>
+      </g>
+     </g>
+     <g id="text_9">
+      <text style="font-size: 6.8px; font-family: 'Times New Roman', 'SimHei'; text-anchor: end" x="94.811375" y="94.246674" transform="rotate(-0 94.811375 94.246674)">rustworkx 0.18 (CSV)</text>
+     </g>
+    </g>
+    <g id="ytick_4">
+     <g id="line2d_14">
+      <g>
+       <use xlink:href="#m6429e1aa13" x="100.811375" y="75.505512" style="stroke: #000000; stroke-width: 0.5"/>
+      </g>
+     </g>
+     <g id="text_10">
+      <text style="font-size: 6.8px; font-family: 'Times New Roman', 'SimHei'; text-anchor: end" x="94.811375" y="77.866387" transform="rotate(-0 94.811375 77.866387)">TideGraph import_csv</text>
+     </g>
+    </g>
+    <g id="ytick_5">
+     <g id="line2d_15">
+      <g>
+       <use xlink:href="#m6429e1aa13" x="100.811375" y="59.125226" style="stroke: #000000; stroke-width: 0.5"/>
+      </g>
+     </g>
+     <g id="text_11">
+      <text style="font-size: 6.8px; font-family: 'Times New Roman', 'SimHei'; text-anchor: end" x="94.811375" y="61.486101" transform="rotate(-0 94.811375 61.486101)">TideGraph import_graphar</text>
+     </g>
+    </g>
+    <g id="ytick_6">
+     <g id="line2d_16">
+      <g>
+       <use xlink:href="#m6429e1aa13" x="100.811375" y="42.744939" style="stroke: #000000; stroke-width: 0.5"/>
+      </g>
+     </g>
+     <g id="text_12">
+      <text style="font-size: 6.8px; font-family: 'Times New Roman', 'SimHei'; text-anchor: end" x="94.811375" y="45.105814" transform="rotate(-0 94.811375 45.105814)">TideGraph import_ipc_mmap</text>
+     </g>
+    </g>
+    <g id="ytick_7">
+     <g id="line2d_17">
+      <g>
+       <use xlink:href="#m6429e1aa13" x="100.811375" y="26.364653" style="stroke: #000000; stroke-width: 0.5"/>
+      </g>
+     </g>
+     <g id="text_13">
+      <text style="font-size: 6.8px; font-family: 'Times New Roman', 'SimHei'; text-anchor: end" x="94.811375" y="28.725528" transform="rotate(-0 94.811375 28.725528)">TideGraph scan_graphar (&lt;1MB)</text>
+     </g>
+    </g>
+   </g>
+   <g id="patch_3">
+    <path d="M 100.811375 134.605586 
+L 100.811375 16.405439 
+" style="fill: none; stroke: #000000; stroke-width: 0.6; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 100.811375 134.605586 
+L 262.111507 134.605586 
+" style="fill: none; stroke: #000000; stroke-width: 0.6; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="patch_5">
+    <path d="M -30434.311237 129.232852 
+L 235.379568 129.232852 
+L 235.379568 120.059891 
+L -30434.311237 120.059891 
+z
+" clip-path="url(#pe1318666f3)" style="fill: #cfcece; stroke: #9a9a9a; stroke-width: 0.45; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_6">
+    <path d="M -30434.311237 112.852565 
+L 226.843447 112.852565 
+L 226.843447 103.679605 
+L -30434.311237 103.679605 
+z
+" clip-path="url(#pe1318666f3)" style="fill: #cfcece; stroke: #9a9a9a; stroke-width: 0.45; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_7">
+    <path d="M -30434.311237 96.472279 
+L 217.224705 96.472279 
+L 217.224705 87.299319 
+L -30434.311237 87.299319 
+z
+" clip-path="url(#pe1318666f3)" style="fill: #cfcece; stroke: #9a9a9a; stroke-width: 0.45; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_8">
+    <path d="M -30434.311237 80.091992 
+L 205.981691 80.091992 
+L 205.981691 70.919032 
+L -30434.311237 70.919032 
+z
+" clip-path="url(#pe1318666f3)" style="fill: #0f4d92; stroke: #0f4d92; stroke-width: 0.45; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_9">
+    <path d="M -30434.311237 63.711706 
+L 172.470491 63.711706 
+L 172.470491 54.538746 
+L -30434.311237 54.538746 
+z
+" clip-path="url(#pe1318666f3)" style="fill: #3775ba; stroke: #3775ba; stroke-width: 0.45; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_10">
+    <path d="M -30434.311237 47.33142 
+L 163.628647 47.33142 
+L 163.628647 38.158459 
+L -30434.311237 38.158459 
+z
+" clip-path="url(#pe1318666f3)" style="fill: #3775ba; stroke: #3775ba; stroke-width: 0.45; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_11">
+    <path d="M -30434.311237 30.951133 
+L 112.189373 30.951133 
+L 112.189373 21.778173 
+L -30434.311237 21.778173 
+z
+" clip-path="url(#pe1318666f3)" style="fill: #42949e; stroke: #42949e; stroke-width: 0.45; stroke-linejoin: miter"/>
+   </g>
+   <g id="text_14">
+    <text style="font-size: 6.7px; font-family: 'Times New Roman', 'SimHei'; text-anchor: start; fill: #767676" x="237.576029" y="126.255942" transform="rotate(-0 237.576029 126.255942)">5,069.3 ms</text>
+   </g>
+   <g id="text_15">
+    <text style="font-size: 6.7px; font-family: 'Times New Roman', 'SimHei'; text-anchor: start; fill: #767676" x="229.039908" y="109.875655" transform="rotate(-0 229.039908 109.875655)">2,664.3 ms</text>
+   </g>
+   <g id="text_16">
+    <text style="font-size: 6.7px; font-family: 'Times New Roman', 'SimHei'; text-anchor: start; fill: #767676" x="219.421166" y="93.495369" transform="rotate(-0 219.421166 93.495369)">1,290.6 ms</text>
+   </g>
+   <g id="text_17">
+    <text style="font-weight: 700; font-size: 6.7px; font-family: 'Times New Roman', 'SimHei'; text-anchor: start; fill: #272727" x="208.178152" y="77.007254" transform="rotate(-0 208.178152 77.007254)">553.2 ms</text>
+   </g>
+   <g id="text_18">
+    <text style="font-size: 6.7px; font-family: 'Times New Roman', 'SimHei'; text-anchor: start; fill: #272727" x="174.666952" y="60.734796" transform="rotate(-0 174.666952 60.734796)">44.28 ms</text>
+   </g>
+   <g id="text_19">
+    <text style="font-size: 6.7px; font-family: 'Times New Roman', 'SimHei'; text-anchor: start; fill: #272727" x="165.825108" y="44.35451" transform="rotate(-0 165.825108 44.35451)">22.74 ms</text>
+   </g>
+   <g id="text_20">
+    <text style="font-weight: 700; font-size: 6.7px; font-family: 'Times New Roman', 'SimHei'; text-anchor: start; fill: #272727" x="114.385835" y="27.866395" transform="rotate(-0 114.385835 27.866395)">0.47 ms</text>
+   </g>
+   <g id="text_21">
+    <text style="font-weight: 700; font-size: 8.2px; font-family: 'Times New Roman', 'SimHei'; text-anchor: start; fill: #272727" x="98.811375" y="9.469406" transform="rotate(-0 98.811375 9.469406)">a  100K 节点 / 1M 边加载与挂载延迟</text>
+   </g>
+  </g>
+  <g id="axes_2">
+   <g id="patch_12">
+    <path d="M 306.792135 134.605586 
+L 445.843973 134.605586 
+L 445.843973 16.405439 
+L 306.792135 16.405439 
+z
+" style="fill: #ffffff"/>
+   </g>
+   <g id="matplotlib.axis_3">
+    <g id="xtick_6">
+     <g id="line2d_18">
+      <g>
+       <use xlink:href="#m6f0d79591a" x="318.858617" y="134.605586" style="stroke: #000000; stroke-width: 0.5"/>
+      </g>
+     </g>
+     <g id="text_22">
+      <text style="font-size: 6.6px; font-family: 'Times New Roman', 'SimHei'" transform="translate(309.142179 145.188461)">NX 3.6</text>
+      <text style="font-size: 6.6px; font-family: 'Times New Roman', 'SimHei'" transform="translate(312.258617 152.238292)">字典</text>
+     </g>
+    </g>
+    <g id="xtick_7">
+     <g id="line2d_19">
+      <g>
+       <use xlink:href="#m6f0d79591a" x="341.842392" y="134.605586" style="stroke: #000000; stroke-width: 0.5"/>
+      </g>
+     </g>
+     <g id="text_23">
+      <text style="font-size: 6.6px; font-family: 'Times New Roman', 'SimHei'" transform="translate(333.411923 145.188461)">igraph</text>
+      <text style="font-size: 6.6px; font-family: 'Times New Roman', 'SimHei'" transform="translate(337.443595 152.112067)">(C)</text>
+     </g>
+    </g>
+    <g id="xtick_8">
+     <g id="line2d_20">
+      <g>
+       <use xlink:href="#m6f0d79591a" x="364.826167" y="134.605586" style="stroke: #000000; stroke-width: 0.5"/>
+      </g>
+     </g>
+     <g id="text_24">
+      <text style="font-size: 6.6px; font-family: 'Times New Roman', 'SimHei'" transform="translate(355.47737 145.188461)">rx 0.18</text>
+      <text style="font-size: 6.6px; font-family: 'Times New Roman', 'SimHei'" transform="translate(358.226167 152.176417)">链表</text>
+     </g>
+    </g>
+    <g id="xtick_9">
+     <g id="line2d_21">
+      <g>
+       <use xlink:href="#m6f0d79591a" x="387.809942" y="134.605586" style="stroke: #000000; stroke-width: 0.5"/>
+      </g>
+     </g>
+     <g id="text_25">
+      <text style="font-size: 6.6px; font-family: 'Times New Roman', 'SimHei'" transform="translate(379.559942 145.176086)">pg 0.8</text>
+      <text style="font-size: 6.6px; font-family: 'Times New Roman', 'SimHei'" transform="translate(381.209942 152.176417)">链表</text>
+     </g>
+    </g>
+    <g id="xtick_10">
+     <g id="line2d_22">
+      <g>
+       <use xlink:href="#m6f0d79591a" x="410.793717" y="134.605586" style="stroke: #000000; stroke-width: 0.5"/>
+      </g>
+     </g>
+     <g id="text_26">
+      <text style="font-size: 6.6px; font-family: 'Times New Roman', 'SimHei'" transform="translate(399.79492 145.188461)">TG v0.2</text>
+      <text style="font-size: 6.6px; font-family: 'Times New Roman', 'SimHei'" transform="translate(404.556201 152.099692)">CSR</text>
+     </g>
+    </g>
+    <g id="xtick_11">
+     <g id="line2d_23">
+      <g>
+       <use xlink:href="#m6f0d79591a" x="433.777492" y="134.605586" style="stroke: #000000; stroke-width: 0.5"/>
+      </g>
+     </g>
+     <g id="text_27">
+      <text style="font-size: 6.6px; font-family: 'Times New Roman', 'SimHei'" transform="translate(422.778695 145.188461)">TG v0.2</text>
+      <text style="font-size: 6.6px; font-family: 'Times New Roman', 'SimHei'" transform="translate(427.913288 152.099692)">scan</text>
+     </g>
+    </g>
+   </g>
+   <g id="matplotlib.axis_4">
+    <g id="ytick_8">
+     <g id="line2d_24">
+      <path d="M 306.792135 132.376293 
+L 445.843973 132.376293 
+" clip-path="url(#p343e7dfcc4)" style="fill: none; stroke: #e6e6e6; stroke-width: 0.45; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_25">
+      <g>
+       <use xlink:href="#m6429e1aa13" x="306.792135" y="132.376293" style="stroke: #000000; stroke-width: 0.5"/>
+      </g>
+     </g>
+     <g id="text_28">
+      <text style="font-size: 7px; font-family: 'Times New Roman', 'SimHei'; text-anchor: end" x="300.792135" y="134.806606" transform="rotate(-0 300.792135 134.806606)">0.01</text>
+     </g>
+    </g>
+    <g id="ytick_9">
+     <g id="line2d_26">
+      <path d="M 306.792135 109.37256 
+L 445.843973 109.37256 
+" clip-path="url(#p343e7dfcc4)" style="fill: none; stroke: #e6e6e6; stroke-width: 0.45; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_27">
+      <g>
+       <use xlink:href="#m6429e1aa13" x="306.792135" y="109.37256" style="stroke: #000000; stroke-width: 0.5"/>
+      </g>
+     </g>
+     <g id="text_29">
+      <text style="font-size: 7px; font-family: 'Times New Roman', 'SimHei'; text-anchor: end" x="300.792135" y="111.802872" transform="rotate(-0 300.792135 111.802872)">0.1</text>
+     </g>
+    </g>
+    <g id="ytick_10">
+     <g id="line2d_28">
+      <path d="M 306.792135 86.368826 
+L 445.843973 86.368826 
+" clip-path="url(#p343e7dfcc4)" style="fill: none; stroke: #e6e6e6; stroke-width: 0.45; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_29">
+      <g>
+       <use xlink:href="#m6429e1aa13" x="306.792135" y="86.368826" style="stroke: #000000; stroke-width: 0.5"/>
+      </g>
+     </g>
+     <g id="text_30">
+      <text style="font-size: 7px; font-family: 'Times New Roman', 'SimHei'; text-anchor: end" x="300.792135" y="88.799139" transform="rotate(-0 300.792135 88.799139)">1</text>
+     </g>
+    </g>
+    <g id="ytick_11">
+     <g id="line2d_30">
+      <path d="M 306.792135 63.365093 
+L 445.843973 63.365093 
+" clip-path="url(#p343e7dfcc4)" style="fill: none; stroke: #e6e6e6; stroke-width: 0.45; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_31">
+      <g>
+       <use xlink:href="#m6429e1aa13" x="306.792135" y="63.365093" style="stroke: #000000; stroke-width: 0.5"/>
+      </g>
+     </g>
+     <g id="text_31">
+      <text style="font-size: 7px; font-family: 'Times New Roman', 'SimHei'; text-anchor: end" x="300.792135" y="65.795405" transform="rotate(-0 300.792135 65.795405)">10</text>
+     </g>
+    </g>
+    <g id="ytick_12">
+     <g id="line2d_32">
+      <path d="M 306.792135 40.361359 
+L 445.843973 40.361359 
+" clip-path="url(#p343e7dfcc4)" style="fill: none; stroke: #e6e6e6; stroke-width: 0.45; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_33">
+      <g>
+       <use xlink:href="#m6429e1aa13" x="306.792135" y="40.361359" style="stroke: #000000; stroke-width: 0.5"/>
+      </g>
+     </g>
+     <g id="text_32">
+      <text style="font-size: 7px; font-family: 'Times New Roman', 'SimHei'; text-anchor: end" x="300.792135" y="42.791671" transform="rotate(-0 300.792135 42.791671)">100</text>
+     </g>
+    </g>
+    <g id="text_33">
+     <text style="font-size: 8px; font-family: 'Times New Roman', 'SimHei'; text-anchor: middle" x="282.830885" y="75.505512" transform="rotate(-90 282.830885 75.505512)">常驻拓扑内存（MB，对数轴）</text>
+    </g>
+   </g>
+   <g id="patch_13">
+    <path d="M 306.792135 134.605586 
+L 306.792135 16.405439 
+" style="fill: none; stroke: #000000; stroke-width: 0.6; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="patch_14">
+    <path d="M 306.792135 134.605586 
+L 445.843973 134.605586 
+" style="fill: none; stroke: #000000; stroke-width: 0.6; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="patch_15">
+    <path d="M 313.112673 23090.102471 
+L 324.604561 23090.102471 
+L 324.604561 28.741023 
+L 313.112673 28.741023 
+z
+" clip-path="url(#p343e7dfcc4)" style="fill: #cfcece; stroke: #9a9a9a; stroke-width: 0.45; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_16">
+    <path d="M 336.096448 23090.102471 
+L 347.588336 23090.102471 
+L 347.588336 51.902089 
+L 336.096448 51.902089 
+z
+" clip-path="url(#p343e7dfcc4)" style="fill: #cfcece; stroke: #9a9a9a; stroke-width: 0.45; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_17">
+    <path d="M 359.080223 23090.102471 
+L 370.572111 23090.102471 
+L 370.572111 54.618814 
+L 359.080223 54.618814 
+z
+" clip-path="url(#p343e7dfcc4)" style="fill: #cfcece; stroke: #9a9a9a; stroke-width: 0.45; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_18">
+    <path d="M 382.063998 23090.102471 
+L 393.555885 23090.102471 
+L 393.555885 54.765638 
+L 382.063998 54.765638 
+z
+" clip-path="url(#p343e7dfcc4)" style="fill: #cfcece; stroke: #9a9a9a; stroke-width: 0.45; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_19">
+    <path d="M 405.047773 23090.102471 
+L 416.53966 23090.102471 
+L 416.53966 64.672452 
+L 405.047773 64.672452 
+z
+" clip-path="url(#p343e7dfcc4)" style="fill: #0f4d92; stroke: #0f4d92; stroke-width: 0.45; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_20">
+    <path d="M 428.031548 23090.102471 
+L 439.523435 23090.102471 
+L 439.523435 125.45148 
+L 428.031548 125.45148 
+z
+" clip-path="url(#p343e7dfcc4)" style="fill: #42949e; stroke: #42949e; stroke-width: 0.45; stroke-linejoin: miter"/>
+   </g>
+   <g id="text_34">
+    <text style="font-size: 6.8px; font-family: 'Times New Roman', 'SimHei'; text-anchor: middle; fill: #767676" x="318.858617" y="25.057169" transform="rotate(-0 318.858617 25.057169)">&gt;320</text>
+   </g>
+   <g id="text_35">
+    <text style="font-size: 6.8px; font-family: 'Times New Roman', 'SimHei'; text-anchor: middle; fill: #767676" x="341.842392" y="48.218235" transform="rotate(-0 341.842392 48.218235)">31.5</text>
+   </g>
+   <g id="text_36">
+    <text style="font-size: 6.8px; font-family: 'Times New Roman', 'SimHei'; text-anchor: middle; fill: #767676" x="364.826167" y="50.93496" transform="rotate(-0 364.826167 50.93496)">24.0</text>
+   </g>
+   <g id="text_37">
+    <text style="font-size: 6.8px; font-family: 'Times New Roman', 'SimHei'; text-anchor: middle; fill: #767676" x="387.809942" y="51.081783" transform="rotate(-0 387.809942 51.081783)">23.6</text>
+   </g>
+   <g id="text_38">
+    <text style="font-weight: 700; font-size: 6.8px; font-family: 'Times New Roman', 'SimHei'; text-anchor: middle; fill: #0f4d92" x="410.793717" y="60.988597" transform="rotate(-0 410.793717 60.988597)">8.77</text>
+   </g>
+   <g id="text_39">
+    <text style="font-weight: 700; font-size: 6.8px; font-family: 'Times New Roman', 'SimHei'; text-anchor: middle; fill: #42949e" x="433.777492" y="121.767625" transform="rotate(-0 433.777492 121.767625)">0.02</text>
+   </g>
+   <g id="patch_21">
+    <path d="M 416.426623 44.206205 
+Q 414.0303 49.372937 411.939743 53.880403 
+" style="fill: none; stroke: #b64342; stroke-width: 0.65; stroke-linecap: round"/>
+    <path d="M 414.247992 52.040841 
+L 411.939743 53.880403 
+L 411.853043 50.930067 
+" style="fill: none; stroke: #b64342; stroke-width: 0.65; stroke-linecap: round"/>
+   </g>
+   <g id="text_40">
+    <text style="font-weight: 700; font-size: 6.6px; font-family: 'Times New Roman', 'SimHei'; fill: #b64342" transform="translate(407.936415 32.308776)">省 62.9%</text>
+    <text style="font-weight: 700; font-size: 6.6px; font-family: 'Times New Roman', 'SimHei'; fill: #b64342" transform="translate(404.543087 38.965082)">vs petgraph</text>
+   </g>
+   <g id="text_41">
+    <text style="font-weight: 700; font-size: 8.2px; font-family: 'Times New Roman', 'SimHei'; text-anchor: start; fill: #272727" x="304.792135" y="9.469406" transform="rotate(-0 304.792135 9.469406)">b  100K 节点 / 1M 边拓扑结构内存占用</text>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="pe1318666f3">
+   <rect x="100.811375" y="16.405439" width="161.300132" height="118.200147"/>
+  </clipPath>
+  <clipPath id="p343e7dfcc4">
+   <rect x="306.792135" y="16.405439" width="139.051838" height="118.200147"/>
+  </clipPath>
+ </defs>
+</svg>
