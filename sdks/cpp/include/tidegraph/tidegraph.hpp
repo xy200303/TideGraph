@@ -1,5 +1,6 @@
-// C++20 single-header zero-Context RAII wrapper around `include/tidegraph.h`.
-// Strictly a thin resource-lifecycle and zero-copy span wrapper; zero compute logic duplicated.
+// C++20 RAII wrapper around the TideGraph C ABI (tidegraph.h).
+// Owns native handles, converts status codes to tidegraph::Error and exposes CSR arrays as std::span.
+// All computation happens in the Rust library; nothing here duplicates it.
 
 #ifndef TIDEGRAPH_HPP
 #define TIDEGRAPH_HPP
@@ -9,10 +10,12 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
-#include "../../../include/tidegraph.h"
+#include <tidegraph.h>
 
 namespace tidegraph {
 
@@ -39,6 +42,12 @@ inline void set_engine(TgEngine engine) {
 
 inline void reset_engine() noexcept {
     tg_reset_engine();
+}
+
+/// Version of the linked native library, as reported by the C ABI.
+[[nodiscard]] inline std::string_view version() noexcept {
+    const char* raw = tg_version_string();
+    return raw != nullptr ? std::string_view{raw} : std::string_view{};
 }
 
 struct TriangleStats {
@@ -70,6 +79,88 @@ struct CsvFeatureOpts {
     std::string features_col{};
     size_t tile_nodes{250000};
     std::string cache_dir{};
+};
+
+struct AStarResult {
+    bool found{false};
+    float distance{0.0f};
+    std::vector<uint32_t> path;
+};
+
+/// One Arrow C Data Interface export of the CSR arrays.
+///
+/// The buffers stay owned by the graph, so the exported arrays are valid while the graph handle
+/// lives. Move-only: the release callbacks run exactly once, when the value is destroyed.
+struct ArrowCsr {
+    ArrowArray indptr{};
+    ArrowSchema indptr_schema{};
+    ArrowArray indices{};
+    ArrowSchema indices_schema{};
+    ArrowArray weights{};
+    ArrowSchema weights_schema{};
+
+    ArrowCsr() = default;
+    ArrowCsr(const ArrowCsr&) = delete;
+    ArrowCsr& operator=(const ArrowCsr&) = delete;
+
+    ArrowCsr(ArrowCsr&& other) noexcept
+        : indptr(other.indptr),
+          indptr_schema(other.indptr_schema),
+          indices(other.indices),
+          indices_schema(other.indices_schema),
+          weights(other.weights),
+          weights_schema(other.weights_schema) {
+        other.forget();
+    }
+
+    ArrowCsr& operator=(ArrowCsr&& other) noexcept {
+        if (this != &other) {
+            release_all();
+            indptr = other.indptr;
+            indptr_schema = other.indptr_schema;
+            indices = other.indices;
+            indices_schema = other.indices_schema;
+            weights = other.weights;
+            weights_schema = other.weights_schema;
+            other.forget();
+        }
+        return *this;
+    }
+
+    ~ArrowCsr() { release_all(); }
+
+    void release_all() noexcept {
+        release_array(indptr);
+        release_schema(indptr_schema);
+        release_array(indices);
+        release_schema(indices_schema);
+        release_array(weights);
+        release_schema(weights_schema);
+    }
+
+private:
+    void forget() noexcept {
+        indptr.release = nullptr;
+        indptr_schema.release = nullptr;
+        indices.release = nullptr;
+        indices_schema.release = nullptr;
+        weights.release = nullptr;
+        weights_schema.release = nullptr;
+    }
+
+    static void release_array(ArrowArray& array) noexcept {
+        if (array.release != nullptr) {
+            array.release(&array);
+            array.release = nullptr;
+        }
+    }
+
+    static void release_schema(ArrowSchema& schema) noexcept {
+        if (schema.release != nullptr) {
+            schema.release(&schema);
+            schema.release = nullptr;
+        }
+    }
 };
 
 class Graph {
@@ -335,6 +426,161 @@ public:
         std::vector<uint64_t> per_node(u64_buf.data, u64_buf.data + u64_buf.len);
         tg_u64_buffer_free(u64_buf);
         return TriangleStats{total, std::move(per_node), take_f32(f32_buf)};
+    }
+
+    [[nodiscard]] std::pair<std::vector<uint32_t>, double> louvain(
+        float resolution = 1.0f,
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        TgU32Buffer labels{};
+        size_t num_communities = 0;
+        double modularity = 0.0;
+        check_status(
+            tg_graph_louvain(ptr_, resolution, engine, &labels, &num_communities, &modularity));
+        return {take_u32(labels), modularity};
+    }
+
+    // Structural queries and transforms
+    [[nodiscard]] std::pair<std::vector<uint32_t>, std::vector<float>> neighbors(
+        size_t node_id
+    ) const {
+        TgU32Buffer indices{};
+        TgF32Buffer weights{};
+        check_status(tg_graph_neighbors(ptr_, node_id, &indices, &weights));
+        return {take_u32(indices), take_f32(weights)};
+    }
+
+    [[nodiscard]] std::vector<uint64_t> degree_histogram() const {
+        TgU64Buffer buf{};
+        check_status(tg_graph_degree_histogram(ptr_, &buf));
+        std::vector<uint64_t> out(buf.data, buf.data + buf.len);
+        tg_u64_buffer_free(buf);
+        return out;
+    }
+
+    [[nodiscard]] Graph transpose() const {
+        TgGraph* out = nullptr;
+        check_status(tg_graph_transpose(ptr_, &out));
+        return Graph(out);
+    }
+
+    [[nodiscard]] Graph induced_subgraph(std::span<const uint32_t> nodes) const {
+        TgGraph* out = nullptr;
+        check_status(tg_graph_induced_subgraph(ptr_, nodes.data(), nodes.size(), &out));
+        return Graph(out);
+    }
+
+    [[nodiscard]] Graph filter_edges(float min_weight) const {
+        TgGraph* out = nullptr;
+        check_status(tg_graph_filter_edges(ptr_, min_weight, &out));
+        return Graph(out);
+    }
+
+    [[nodiscard]] std::vector<std::string> node_names() const {
+        char** names = nullptr;
+        size_t count = 0;
+        check_status(tg_graph_node_names(ptr_, &names, &count));
+        std::vector<std::string> out;
+        try {
+            out.reserve(count);
+            for (size_t i = 0; i < count; ++i) {
+                out.emplace_back(names[i] != nullptr ? names[i] : "");
+            }
+        } catch (...) {
+            tg_node_names_free(names, count);
+            throw;
+        }
+        tg_node_names_free(names, count);
+        return out;
+    }
+
+    // Structural operators
+    [[nodiscard]] std::vector<std::tuple<uint32_t, uint32_t, float>> mst(
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        TgU32Buffer src{};
+        TgU32Buffer dst{};
+        TgF32Buffer weights{};
+        check_status(tg_graph_mst(ptr_, engine, &src, &dst, &weights));
+        std::vector<std::tuple<uint32_t, uint32_t, float>> edges;
+        edges.reserve(src.len);
+        for (size_t i = 0; i < src.len; ++i) {
+            edges.emplace_back(src.data[i], dst.data[i], weights.data[i]);
+        }
+        tg_u32_buffer_free(src);
+        tg_u32_buffer_free(dst);
+        tg_f32_buffer_free(weights);
+        return edges;
+    }
+
+    [[nodiscard]] AStarResult astar(
+        uint32_t source,
+        uint32_t target,
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        AStarResult result;
+        TgU32Buffer path{};
+        check_status(
+            tg_graph_astar(ptr_, source, target, engine, &result.found, &result.distance, &path));
+        result.path = take_u32(path);
+        return result;
+    }
+
+    [[nodiscard]] std::vector<uint32_t> articulation_points(
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        TgU32Buffer buf{};
+        check_status(tg_graph_articulation_points(ptr_, engine, &buf));
+        return take_u32(buf);
+    }
+
+    [[nodiscard]] std::vector<std::pair<uint32_t, uint32_t>> bridges(
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        TgU32Buffer src{};
+        TgU32Buffer dst{};
+        check_status(tg_graph_bridges(ptr_, engine, &src, &dst));
+        std::vector<std::pair<uint32_t, uint32_t>> edges;
+        edges.reserve(src.len);
+        for (size_t i = 0; i < src.len; ++i) {
+            edges.emplace_back(src.data[i], dst.data[i]);
+        }
+        tg_u32_buffer_free(src);
+        tg_u32_buffer_free(dst);
+        return edges;
+    }
+
+    [[nodiscard]] std::vector<float> harmonic_centrality(
+        size_t k_samples = 0,
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        TgF32Buffer buf{};
+        check_status(tg_graph_harmonic_centrality(ptr_, k_samples, engine, &buf));
+        return take_f32(buf);
+    }
+
+    [[nodiscard]] std::vector<float> clustering_coefficient(
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        TgF32Buffer buf{};
+        check_status(tg_graph_clustering_coefficient(ptr_, engine, &buf));
+        return take_f32(buf);
+    }
+
+    /// Arrow C Data Interface export of the CSR arrays. Buffers stay owned by the graph, so the
+    /// exported arrays remain valid until this handle is destroyed.
+    [[nodiscard]] ArrowCsr export_arrow_csr() const {
+        ArrowCsr out;
+        check_status(tg_graph_export_arrow_csr(
+            ptr_,
+            &out.indptr,
+            &out.indptr_schema,
+            &out.indices,
+            &out.indices_schema,
+            &out.weights,
+            &out.weights_schema
+        ));
+        return out;
     }
 
 private:

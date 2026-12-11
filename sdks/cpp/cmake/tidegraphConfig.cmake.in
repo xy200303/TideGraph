@@ -1,0 +1,38 @@
+@PACKAGE_INIT@
+
+# Imported targets:
+#   tidegraph::ffi        the C ABI shared library (headers: tidegraph.h)
+#   tidegraph::tidegraph  the C++20 header-only wrapper (headers: tidegraph/tidegraph.hpp)
+
+if(NOT TARGET tidegraph::ffi)
+  set_and_check(_tidegraph_include_dir "@PACKAGE_CMAKE_INSTALL_INCLUDEDIR@")
+  set(_tidegraph_lib_dir "@PACKAGE_CMAKE_INSTALL_LIBDIR@")
+  set(_tidegraph_bin_dir "@PACKAGE_CMAKE_INSTALL_BINDIR@")
+
+  add_library(tidegraph::ffi SHARED IMPORTED)
+  if(WIN32)
+    set_and_check(_tidegraph_dll "${_tidegraph_bin_dir}/@TIDEGRAPH_INSTALL_LIBRARY_NAME@")
+    set_and_check(_tidegraph_implib "${_tidegraph_lib_dir}/@TIDEGRAPH_INSTALL_IMPLIB_NAME@")
+    set_target_properties(tidegraph::ffi PROPERTIES
+      IMPORTED_LOCATION "${_tidegraph_dll}"
+      IMPORTED_IMPLIB "${_tidegraph_implib}")
+  else()
+    set_and_check(_tidegraph_so "${_tidegraph_lib_dir}/@TIDEGRAPH_INSTALL_LIBRARY_NAME@")
+    set_target_properties(tidegraph::ffi PROPERTIES
+      IMPORTED_LOCATION "${_tidegraph_so}"
+      IMPORTED_NO_SONAME TRUE)
+  endif()
+  set_target_properties(tidegraph::ffi PROPERTIES
+    INTERFACE_INCLUDE_DIRECTORIES "${_tidegraph_include_dir}")
+
+  add_library(tidegraph::tidegraph INTERFACE IMPORTED)
+  set_target_properties(tidegraph::tidegraph PROPERTIES
+    INTERFACE_LINK_LIBRARIES tidegraph::ffi
+    INTERFACE_COMPILE_FEATURES cxx_std_20)
+
+  unset(_tidegraph_include_dir)
+  unset(_tidegraph_lib_dir)
+  unset(_tidegraph_bin_dir)
+endif()
+
+check_required_components(tidegraph)

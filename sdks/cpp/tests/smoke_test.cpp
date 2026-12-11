@@ -1,0 +1,190 @@
+// Smoke test for the C++ wrapper: import, algorithms, CSR views, errors and handle moves.
+
+#include <tidegraph/tidegraph.hpp>
+
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <numeric>
+#include <utility>
+#include <vector>
+
+#define CHECK(cond)                                                                    \
+    do {                                                                               \
+        if (!(cond)) {                                                                 \
+            std::fprintf(stderr, "%s:%d: check failed: %s\n", __FILE__, __LINE__, #cond); \
+            std::exit(1);                                                              \
+        }                                                                              \
+    } while (0)
+
+namespace {
+
+// Two triangles joined by one bridge edge: 0-1-2 and 3-4-5, bridge 2-3.
+tidegraph::Graph two_triangles() {
+    const std::vector<uint32_t> src{0, 1, 0, 3, 4, 3, 2};
+    const std::vector<uint32_t> dst{1, 2, 2, 4, 5, 5, 3};
+    return tidegraph::import_edges(src, dst);
+}
+
+void test_structure() {
+    auto g = two_triangles();
+    CHECK(g.num_nodes() == 6);
+    CHECK(!g.is_directed());
+    CHECK(g.has_edge(2, 3));
+    CHECK(g.has_edge(3, 2));
+    CHECK(!g.has_edge(0, 5));
+
+    const auto indptr = g.as_indptr();
+    const auto indices = g.as_indices();
+    CHECK(indptr.size() == g.num_nodes() + 1);
+    CHECK(static_cast<size_t>(indptr.back()) == indices.size());
+}
+
+void test_algorithms() {
+    auto g = two_triangles();
+
+    const auto pr = g.pagerank(0.85f, 100, 1e-6f, TG_ENGINE_CPU);
+    const double sum = std::accumulate(pr.begin(), pr.end(), 0.0);
+    CHECK(pr.size() == 6);
+    CHECK(std::abs(sum - 1.0) < 1e-4);
+
+    const auto [labels, q] = g.leiden(1.0f, TG_ENGINE_CPU);
+    CHECK(labels.size() == 6);
+    CHECK(labels[0] == labels[1] && labels[1] == labels[2]);
+    CHECK(labels[3] == labels[4] && labels[4] == labels[5]);
+    CHECK(labels[0] != labels[3]);
+    CHECK(q > 0.0);
+
+    // Same canonical graph and numbers as the Python and Go parity suites.
+    CHECK(g.triangles(TG_ENGINE_CPU).total_triangles == 2);
+    CHECK(g.num_nodes() == 6);
+    CHECK(g.num_edges() == 14);
+
+    const std::array<uint32_t, 1> seed{0};
+    const auto sub = g.subgraph(seed, 1);
+    CHECK(sub.num_nodes() == 3);
+}
+
+// Operators and topology queries that C++ gained together with the C ABI extensions.
+void test_topology_and_structural_operators() {
+    auto g = two_triangles();
+
+    const auto [ids, weights] = g.neighbors(0);
+    CHECK(ids.size() == 2 && weights.size() == 2);
+    CHECK((ids[0] == 1 || ids[0] == 2));
+
+    const auto histogram = g.degree_histogram();
+    CHECK(!histogram.empty());
+    CHECK(std::accumulate(histogram.begin(), histogram.end(), uint64_t{0}) == 6);
+
+    const auto transposed = g.transpose();
+    CHECK(transposed.num_nodes() == 6);
+    CHECK(transposed.has_edge(1, 0));
+    CHECK(transposed.has_edge(0, 1));
+
+    const std::array<uint32_t, 2> keep{0, 1};
+    const auto induced = g.induced_subgraph(keep);
+    CHECK(induced.num_nodes() == 2);
+    CHECK(induced.has_edge(0, 1));
+
+    const std::vector<uint32_t> filter_src{0, 1, 2};
+    const std::vector<uint32_t> filter_dst{1, 2, 0};
+    const std::vector<float> filter_weights{1.0f, 0.9f, 0.2f};
+    const auto weighted = tidegraph::import_edges(filter_src, filter_dst, filter_weights, false);
+    CHECK(weighted.num_edges() == 6);
+    const auto filtered = weighted.filter_edges(0.5f);
+    CHECK(filtered.num_edges() == 4);
+
+    const auto forest = g.mst(TG_ENGINE_CPU);
+    CHECK(forest.size() == 5);
+    for (const auto& [src, dst, weight] : forest) {
+        CHECK(src < 6 && dst < 6 && weight >= 0.0f);
+    }
+
+    const auto path = g.astar(0, 5, TG_ENGINE_CPU);
+    CHECK(path.found);
+    CHECK(path.path.size() == 4);  // 0 -> 2 -> 3 -> 5, three unit edges
+    CHECK(std::abs(path.distance - 3.0f) < 1e-6f);
+    CHECK(path.path.front() == 0);
+    CHECK(path.path.back() == 5);
+
+    // Node 6 exists but is isolated, so A* reports "not found" instead of failing the call.
+    const std::vector<uint32_t> iso_src{0, 1};
+    const std::vector<uint32_t> iso_dst{1, 2};
+    const auto with_isolated = tidegraph::import_edges(iso_src, iso_dst, {}, false, 7);
+    const auto no_path = with_isolated.astar(0, 6, TG_ENGINE_CPU);
+    CHECK(!no_path.found);
+    CHECK(no_path.path.empty());
+
+    const auto cut = g.articulation_points(TG_ENGINE_CPU);
+    CHECK(cut.size() == 2);
+
+    const auto bridges = g.bridges(TG_ENGINE_CPU);
+    CHECK(bridges.size() == 1);
+    const auto [bridge_src, bridge_dst] = bridges.front();
+    CHECK((bridge_src == 2 && bridge_dst == 3) || (bridge_src == 3 && bridge_dst == 2));
+
+    const auto harmonic = g.harmonic_centrality(0, TG_ENGINE_CPU);
+    CHECK(harmonic.size() == 6);
+    for (float value : harmonic) {
+        CHECK(value >= 0.0f);
+    }
+
+    const auto clustering = g.clustering_coefficient(TG_ENGINE_CPU);
+    CHECK(clustering.size() == 6);
+    CHECK(std::abs(clustering[0] - 1.0f) < 1e-6f);
+
+    const auto [labels, modularity] = g.louvain(1.0f, TG_ENGINE_CPU);
+    CHECK(labels.size() == 6);
+    CHECK(modularity > 0.0);
+
+    // The graph came from an in-memory edge list, so it carries no vertex names.
+    CHECK(g.node_names().empty());
+}
+
+void test_move_only_handle() {
+    auto a = two_triangles();
+    auto b = std::move(a);
+    CHECK(b.num_nodes() == 6);
+}
+
+// Without the gpu feature an explicit GPU request must fail, never fall back to the CPU.
+void test_explicit_gpu_fails_on_cpu_build() {
+#ifndef TIDEGRAPH_TEST_GPU_BUILD
+    auto g = two_triangles();
+    bool threw = false;
+    try {
+        (void)g.pagerank(0.85f, 10, 1e-6f, TG_ENGINE_GPU);
+    } catch (const tidegraph::Error& e) {
+        threw = true;
+        CHECK(e.status() == TG_STATUS_BACKEND_UNAVAILABLE || e.status() == TG_STATUS_BACKEND_UNSUPPORTED);
+    }
+    CHECK(threw);
+#endif
+}
+
+void test_missing_file_throws() {
+    bool threw = false;
+    try {
+        (void)tidegraph::import_csv("does/not/exist.csv");
+    } catch (const tidegraph::Error&) {
+        threw = true;
+    }
+    CHECK(threw);
+}
+
+}  // namespace
+
+int main() {
+    CHECK(!tidegraph::version().empty());
+    test_structure();
+    test_algorithms();
+    test_topology_and_structural_operators();
+    test_move_only_handle();
+    test_explicit_gpu_fails_on_cpu_build();
+    test_missing_file_throws();
+    std::puts("tidegraph C++ smoke test passed");
+    return 0;
+}

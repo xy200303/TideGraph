@@ -1,0 +1,2 @@
+add_executable(tidegraph_quickstart quickstart.cpp)
+target_link_libraries(tidegraph_quickstart PRIVATE tidegraph::tidegraph)

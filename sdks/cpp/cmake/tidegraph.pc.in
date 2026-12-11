@@ -1,0 +1,10 @@
+prefix=${pcfiledir}/@TIDEGRAPH_PC_PREFIX_REL@
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+
+Name: tidegraph
+Description: TideGraph graph computing library, C ABI
+URL: https://tg.xyun.dev
+Version: @PROJECT_VERSION@
+Libs: -L${libdir} -ltidegraph_ffi
+Cflags: -I${includedir}
