@@ -2,22 +2,23 @@
 
 package tidegraph
 
+// The C header ships inside this module (include/tidegraph.h, kept identical to the repository's
+// include/tidegraph.h by CI). The shared library is found the usual way: install it to a system
+// library directory, or point the linker at it with CGO_LDFLAGS="-L/path/to/lib". At run time the
+// loader needs it too (LD_LIBRARY_PATH, DYLD_LIBRARY_PATH or PATH).
+
 /*
-#cgo CFLAGS: -I${SRCDIR}/../../include
-#cgo LDFLAGS: -L${SRCDIR}/../../target/release -ltidegraph_ffi
+#cgo CFLAGS: -I${SRCDIR}/include
+#cgo LDFLAGS: -ltidegraph_ffi
 #include <stdlib.h>
 #include "tidegraph.h"
 */
 import "C"
 
 import (
-	"errors"
+	"runtime"
 	"unsafe"
 )
-
-func lastErr() error {
-	return errors.New(C.GoString(C.tg_last_error_message()))
-}
 
 func wrapGraph(outG *C.TgGraph) *Graph {
 	var nNodes, nEdges C.size_t
@@ -25,8 +26,8 @@ func wrapGraph(outG *C.TgGraph) *Graph {
 	var dens C.double
 	_ = C.tg_graph_stats(outG, &nNodes, &nEdges, &dir, &dens)
 	_ = C.tg_graph_is_disk_scanned(outG, &diskScanned)
-	return &Graph{
-		rawPtr:      uintptr(unsafe.Pointer(outG)),
+	g := &Graph{
+		rawPtr:      unsafe.Pointer((outG)),
 		Nodes:       int(nNodes),
 		Edges:       int(nEdges),
 		Directed:    bool(dir),
@@ -36,12 +37,15 @@ func wrapGraph(outG *C.TgGraph) *Graph {
 			C.tg_graph_free(outG)
 		},
 	}
+	// Safety net for callers who forget Close: dropping the handle still frees native memory.
+	runtime.SetFinalizer(g, func(value *Graph) { _ = value.Close() })
+	return g
 }
 
 func cgoSetEngine(engine Engine) error {
 	st := C.tg_set_engine(C.TgEngine(engine))
 	if st != C.TG_STATUS_OK {
-		return lastErr()
+		return statusErr(st)
 	}
 	return nil
 }
@@ -57,7 +61,7 @@ func cgoImportCSV(csvPath string, hasHeader bool, delimiter byte, directed bool)
 	var outG *C.TgGraph
 	st := C.tg_import_csv(cPath, C.bool(hasHeader), C.uint8_t(delimiter), C.bool(directed), &outG)
 	if st != C.TG_STATUS_OK {
-		return nil, lastErr()
+		return nil, statusErr(st)
 	}
 	return wrapGraph(outG), nil
 }
@@ -112,7 +116,7 @@ func cgoImportCSVWithOptions(csvPath string, opts CSVEdgeOptions) (*Graph, error
 		return C.tg_import_csv_ex(cPath, cOpts, &outG)
 	})
 	if st != C.TG_STATUS_OK {
-		return nil, lastErr()
+		return nil, statusErr(st)
 	}
 	return wrapGraph(outG), nil
 }
@@ -125,7 +129,7 @@ func cgoScanCSV(csvPath string, opts CSVEdgeOptions) (*Graph, error) {
 		return C.tg_scan_csv(cPath, cOpts, &outG)
 	})
 	if st != C.TG_STATUS_OK {
-		return nil, lastErr()
+		return nil, statusErr(st)
 	}
 	return wrapGraph(outG), nil
 }
@@ -136,7 +140,7 @@ func cgoImportGraphAr(rootDir string) (*Graph, error) {
 	var outG *C.TgGraph
 	st := C.tg_import_graphar(cDir, &outG)
 	if st != C.TG_STATUS_OK {
-		return nil, lastErr()
+		return nil, statusErr(st)
 	}
 	return wrapGraph(outG), nil
 }
@@ -147,7 +151,7 @@ func cgoScanGraphAr(rootDir string) (*Graph, error) {
 	var outG *C.TgGraph
 	st := C.tg_scan_graphar(cDir, &outG)
 	if st != C.TG_STATUS_OK {
-		return nil, lastErr()
+		return nil, statusErr(st)
 	}
 	return wrapGraph(outG), nil
 }
@@ -168,12 +172,12 @@ func cgoEncodeFeaturesCSR(numNodes int, indptr []int64, indices []uint32, weight
 		&outFeat,
 	)
 	if st != C.TG_STATUS_OK {
-		return nil, lastErr()
+		return nil, statusErr(st)
 	}
 	var nNodes, nFeats C.size_t
 	_ = C.tg_features_dimensions(outFeat, &nNodes, &nFeats)
 	return &FeatureSet{
-		rawPtr:   uintptr(unsafe.Pointer(outFeat)),
+		rawPtr:   unsafe.Pointer((outFeat)),
 		Nodes:    int(nNodes),
 		Features: int(nFeats),
 		release: func() {
@@ -190,19 +194,21 @@ func cgoLoadVectors(flatData []float32, dim int) (*VectorSet, error) {
 	var outVec *C.TgVectorSet
 	st := C.tg_load_vectors(dataPtr, C.size_t(len(flatData)), C.size_t(dim), &outVec)
 	if st != C.TG_STATUS_OK {
-		return nil, lastErr()
+		return nil, statusErr(st)
 	}
-	return &VectorSet{
-		rawPtr: uintptr(unsafe.Pointer(outVec)),
+	vectors := &VectorSet{
+		rawPtr: unsafe.Pointer((outVec)),
 		Nodes:  len(flatData) / dim,
 		Dim:    dim,
 		release: func() {
 			C.tg_vectors_free(outVec)
 		},
-	}, nil
+	}
+	runtime.SetFinalizer(vectors, func(value *VectorSet) { _ = value.Close() })
+	return vectors, nil
 }
 
-func cgoBuildJaccard(featPtr uintptr, opts BuildOptions) (*Graph, error) {
+func cgoBuildJaccard(featPtr unsafe.Pointer, opts BuildOptions) (*Graph, error) {
 	var cOut *C.char
 	if opts.OutDir != "" {
 		cOut = C.CString(opts.OutDir)
@@ -218,12 +224,12 @@ func cgoBuildJaccard(featPtr uintptr, opts BuildOptions) (*Graph, error) {
 		&outG,
 	)
 	if st != C.TG_STATUS_OK {
-		return nil, lastErr()
+		return nil, statusErr(st)
 	}
 	return wrapGraph(outG), nil
 }
 
-func cgoBuildMinHash(featPtr uintptr, opts BuildOptions) (*Graph, error) {
+func cgoBuildMinHash(featPtr unsafe.Pointer, opts BuildOptions) (*Graph, error) {
 	var cOut *C.char
 	if opts.OutDir != "" {
 		cOut = C.CString(opts.OutDir)
@@ -239,12 +245,12 @@ func cgoBuildMinHash(featPtr uintptr, opts BuildOptions) (*Graph, error) {
 		&outG,
 	)
 	if st != C.TG_STATUS_OK {
-		return nil, lastErr()
+		return nil, statusErr(st)
 	}
 	return wrapGraph(outG), nil
 }
 
-func cgoBuildCosineKNN(vecPtr uintptr, opts BuildOptions) (*Graph, error) {
+func cgoBuildCosineKNN(vecPtr unsafe.Pointer, opts BuildOptions) (*Graph, error) {
 	var cOut *C.char
 	if opts.OutDir != "" {
 		cOut = C.CString(opts.OutDir)
@@ -260,16 +266,16 @@ func cgoBuildCosineKNN(vecPtr uintptr, opts BuildOptions) (*Graph, error) {
 		&outG,
 	)
 	if st != C.TG_STATUS_OK {
-		return nil, lastErr()
+		return nil, statusErr(st)
 	}
 	return wrapGraph(outG), nil
 }
 
-func cgoGraphPageRank(gPtr uintptr, alpha float32, maxIters uint32, tolL1 float32, engine Engine) ([]float32, error) {
+func cgoGraphPageRank(gPtr unsafe.Pointer, alpha float32, maxIters uint32, tolL1 float32, engine Engine) ([]float32, error) {
 	var buf C.TgF32Buffer
 	st := C.tg_graph_pagerank((*C.TgGraph)(unsafe.Pointer(gPtr)), C.float(alpha), C.uint32_t(maxIters), C.float(tolL1), C.TgEngine(engine), &buf)
 	if st != C.TG_STATUS_OK {
-		return nil, lastErr()
+		return nil, statusErr(st)
 	}
 	defer C.tg_f32_buffer_free(buf)
 	out := make([]float32, int(buf.len))
@@ -279,11 +285,11 @@ func cgoGraphPageRank(gPtr uintptr, alpha float32, maxIters uint32, tolL1 float3
 	return out, nil
 }
 
-func cgoGraphWCC(gPtr uintptr, engine Engine) ([]uint32, error) {
+func cgoGraphWCC(gPtr unsafe.Pointer, engine Engine) ([]uint32, error) {
 	var buf C.TgU32Buffer
 	st := C.tg_graph_wcc((*C.TgGraph)(unsafe.Pointer(gPtr)), C.TgEngine(engine), &buf)
 	if st != C.TG_STATUS_OK {
-		return nil, lastErr()
+		return nil, statusErr(st)
 	}
 	defer C.tg_u32_buffer_free(buf)
 	out := make([]uint32, int(buf.len))
@@ -293,13 +299,13 @@ func cgoGraphWCC(gPtr uintptr, engine Engine) ([]uint32, error) {
 	return out, nil
 }
 
-func cgoGraphLeiden(gPtr uintptr, resolution float32, engine Engine) ([]uint32, float64, error) {
+func cgoGraphLeiden(gPtr unsafe.Pointer, resolution float32, engine Engine) ([]uint32, float64, error) {
 	var buf C.TgU32Buffer
 	var numComm C.size_t
 	var mod C.double
 	st := C.tg_graph_leiden((*C.TgGraph)(unsafe.Pointer(gPtr)), C.float(resolution), C.TgEngine(engine), &buf, &numComm, &mod)
 	if st != C.TG_STATUS_OK {
-		return nil, 0, lastErr()
+		return nil, 0, statusErr(st)
 	}
 	defer C.tg_u32_buffer_free(buf)
 	out := make([]uint32, int(buf.len))
@@ -309,7 +315,7 @@ func cgoGraphLeiden(gPtr uintptr, resolution float32, engine Engine) ([]uint32, 
 	return out, float64(mod), nil
 }
 
-func cgoGraphSubgraph(gPtr uintptr, seeds []uint32, hops int) (*Graph, error) {
+func cgoGraphSubgraph(gPtr unsafe.Pointer, seeds []uint32, hops int) (*Graph, error) {
 	var seedPtr *C.uint32_t
 	if len(seeds) > 0 {
 		seedPtr = (*C.uint32_t)(unsafe.Pointer(&seeds[0]))
@@ -317,7 +323,15 @@ func cgoGraphSubgraph(gPtr uintptr, seeds []uint32, hops int) (*Graph, error) {
 	var outSub *C.TgGraph
 	st := C.tg_graph_subgraph((*C.TgGraph)(unsafe.Pointer(gPtr)), seedPtr, C.size_t(len(seeds)), C.size_t(hops), &outSub)
 	if st != C.TG_STATUS_OK {
-		return nil, lastErr()
+		return nil, statusErr(st)
 	}
 	return wrapGraph(outSub), nil
+}
+
+func cgoVersion() (string, error) {
+	raw := C.tg_version_string()
+	if raw == nil {
+		return "", ErrCgoNotEnabledBuild
+	}
+	return C.GoString(raw), nil
 }

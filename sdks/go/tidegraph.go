@@ -1,6 +1,3 @@
-// Package tidegraph provides the idiomatic Go SDK for TideGraph:
-//   - Zero-Context embedded local C-ABI mode (`-tags tidegraph_cgo`, linking `libtidegraph_ffi` via `include/tidegraph.h`).
-//   - Pure-Go (`CGO_ENABLED=0`) remote ring client mode (`DialRing`) connecting to `tidegraphd` Arrow Flight workers.
 package tidegraph
 
 import (
@@ -11,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unsafe"
 )
 
 // Engine selects the target compute hardware backend (`EngineAuto`, `EngineCPU`, `EngineGPU`, `EngineCUDA`, `EngineWGPU`).
@@ -48,6 +46,18 @@ type CSVEdgeOptions struct {
 	NodesHasHeader bool
 	ChunkNodes     int
 	CacheDir       string
+}
+
+// FeatureCSVOptions configures sparse feature CSV loading and scanning.
+type FeatureCSVOptions struct {
+	HasHeader   bool
+	Delimiter   byte
+	ItemSep     byte
+	WeightedIDF bool
+	NodeCol     string
+	FeaturesCol string
+	TileNodes   int
+	CacheDir    string
 }
 
 // RingConfig configures a rate-limited remote `tidegraphd` Arrow Flight ring client.
@@ -155,6 +165,14 @@ func ResetEngine() error {
 	return cgoResetEngine()
 }
 
+// Version reports the version of the native TideGraph library this process is linked against.
+//
+// The remote-client build has no native library, so Version returns ErrCgoNotEnabledBuild there;
+// the module's own release version is the git tag (`sdks/go/vX.Y.Z`), not this value.
+func Version() (string, error) {
+	return cgoVersion()
+}
+
 // ImportCSV imports an existing graph into memory from a CSV/TSV edge list.
 func ImportCSV(ctx context.Context, csvPath string, hasHeader bool, delimiter byte, directed bool) (*Graph, error) {
 	if err := ctx.Err(); err != nil {
@@ -222,7 +240,7 @@ func LoadVectors(ctx context.Context, flatData []float32, dim int) (*VectorSet, 
 // Graph wraps a native unified TideGraph handle (`InMemory` or `DiskScanned`).
 type Graph struct {
 	mu          sync.RWMutex
-	rawPtr      uintptr
+	rawPtr      unsafe.Pointer
 	release     func()
 	closed      bool
 	Nodes       int
@@ -300,7 +318,7 @@ func (g *Graph) Close() error {
 // FeatureSet wraps a native rarity-ordered bipartite node-feature set handle.
 type FeatureSet struct {
 	mu       sync.RWMutex
-	rawPtr   uintptr
+	rawPtr   unsafe.Pointer
 	release  func()
 	closed   bool
 	Nodes    int
@@ -349,7 +367,7 @@ func (f *FeatureSet) Close() error {
 // VectorSet wraps a native L2-normalized dense embedding matrix handle.
 type VectorSet struct {
 	mu      sync.RWMutex
-	rawPtr  uintptr
+	rawPtr  unsafe.Pointer
 	release func()
 	closed  bool
 	Nodes   int

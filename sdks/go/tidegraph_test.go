@@ -66,3 +66,6 @@ func TestInvalidRingConfigRejected(t *testing.T) {
 		t.Fatal("expected error for empty peers")
 	}
 }
+
+// Without the tidegraph_cgo tag there is no native library, so Version has nothing to report.
+// The assertion lives in local_stub_test.go because it only holds in that build.
