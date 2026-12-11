@@ -801,11 +801,11 @@ impl CsrGraph {
             for u in 0..n {
                 let s = self.indptr[u] as usize;
                 let e = self.indptr[u + 1] as usize;
-                for pos in s..e {
-                    let v = self.indices[pos] as usize;
+                for (offset, &raw_v) in self.indices[s..e].iter().enumerate() {
+                    let v = raw_v as usize;
                     let slot = cursor[v];
                     srcs[slot] = u as u32;
-                    edge_ids[slot] = pos;
+                    edge_ids[slot] = s + offset;
                     cursor[v] = slot + 1;
                 }
             }

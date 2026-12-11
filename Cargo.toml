@@ -18,7 +18,6 @@ rust-version = "1.85"
 license = "Apache-2.0 OR MIT"
 authors = ["TideGraph Contributors"]
 repository = "https://github.com/xy200303/TideGraph"
-description = "General-purpose all-scale graph computing and information mining engine"
 
 [workspace.dependencies]
 ahash = "0.8"
@@ -56,11 +55,11 @@ tg-core = { path = "crates/core" }
 tg-kernels = { path = "crates/kernels" }
 tg-analytics = { path = "crates/analytics" }
 tg-runtime = { path = "crates/runtime" }
-tidegraph = { path = "crates/tidegraph" }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"
+needless_range_loop = "allow"
 
 [profile.dev]
 debug = false
