@@ -239,6 +239,16 @@ impl Graph {
     }
 
     fn should_use_gpu(&self, eng: &Engine, num_edges: usize) -> Result<bool> {
+        if matches!(eng, Engine::Ring(_)) {
+            return Err(Error::BackendUnsupported {
+                backend: "ring".into(),
+                algorithm: "analysis operators".into(),
+                reason: "Engine::Ring implements only build_jaccard and build_minhash; analysis \
+                         operators run on a single node. Use Engine::Cpu or Engine::Auto, or export \
+                         the graph and analyse it with scan_*."
+                    .into(),
+            });
+        }
         if eng.is_explicit_cpu() {
             return Ok(false);
         }
@@ -1252,29 +1262,18 @@ impl Graph {
     }
 
     /// Label Propagation with explicit [`Engine`].
+    ///
+    /// CPU-only: label propagation has no GPU kernel, so an explicit GPU request fails with
+    /// `BackendUnsupported` instead of running the CPU pass under a GPU label.
     pub fn lpa_on(&self, max_iters: u32, engine: Engine) -> Result<CommunityResult> {
-        let use_gpu = self.should_use_gpu(&engine, self.num_edges())?;
+        Self::reject_if_unsupported_cpu_only(
+            &engine,
+            "lpa",
+            "label propagation needs a host-side iterative pass over the whole adjacency",
+        )?;
         match &self.backing {
-            GraphBacking::InMemory { csr, .. } => {
-                #[cfg(feature = "gpu")]
-                if use_gpu {
-                    let handle = self.get_or_upload_gpu(csr, &engine)?;
-                    return handle.lpa_gpu_wgpu(csr, max_iters);
-                }
-                let _ = use_gpu;
-                compute_lpa_cpu_rayon(csr, max_iters)
-            }
-            GraphBacking::DiskScanned { catalog } => {
-                if use_gpu {
-                    #[cfg(feature = "gpu")]
-                    {
-                        let mem = catalog.materialize_in_memory()?;
-                        let handle = GpuCsrHandle::upload(&mem)?;
-                        return handle.lpa_gpu_wgpu(&mem, max_iters);
-                    }
-                }
-                compute_lpa_ooc_stream(catalog, max_iters)
-            }
+            GraphBacking::InMemory { csr, .. } => compute_lpa_cpu_rayon(csr, max_iters),
+            GraphBacking::DiskScanned { catalog } => compute_lpa_ooc_stream(catalog, max_iters),
         }
     }
 
@@ -1284,29 +1283,18 @@ impl Graph {
     }
 
     /// K-Core decomposition with explicit [`Engine`].
+    ///
+    /// CPU-only: peeling maintains a degree bucket queue on the host, with no GPU kernel, so an
+    /// explicit GPU request fails with `BackendUnsupported`.
     pub fn k_core_on(&self, engine: Engine) -> Result<Vec<u32>> {
-        let use_gpu = self.should_use_gpu(&engine, self.num_edges())?;
+        Self::reject_if_unsupported_cpu_only(
+            &engine,
+            "k_core",
+            "peeling keeps a degree-bucket queue on the host",
+        )?;
         match &self.backing {
-            GraphBacking::InMemory { csr, .. } => {
-                #[cfg(feature = "gpu")]
-                if use_gpu {
-                    let handle = self.get_or_upload_gpu(csr, &engine)?;
-                    return handle.k_core_gpu_wgpu(csr);
-                }
-                let _ = use_gpu;
-                compute_k_core_cpu(csr)
-            }
-            GraphBacking::DiskScanned { catalog } => {
-                if use_gpu {
-                    #[cfg(feature = "gpu")]
-                    {
-                        let mem = catalog.materialize_in_memory()?;
-                        let handle = GpuCsrHandle::upload(&mem)?;
-                        return handle.k_core_gpu_wgpu(&mem);
-                    }
-                }
-                compute_k_core_ooc_stream(catalog)
-            }
+            GraphBacking::InMemory { csr, .. } => compute_k_core_cpu(csr),
+            GraphBacking::DiskScanned { catalog } => compute_k_core_ooc_stream(catalog),
         }
     }
 
@@ -1316,26 +1304,19 @@ impl Graph {
     }
 
     /// Triangle counting & clustering coefficients with explicit [`Engine`].
+    ///
+    /// CPU-only: the degree-ordered wedge intersection has no GPU kernel, so an explicit GPU
+    /// request fails with `BackendUnsupported` instead of silently measuring the CPU path.
     pub fn triangles_on(&self, engine: Engine) -> Result<TriangleResult> {
-        let use_gpu = self.should_use_gpu(&engine, self.num_edges())?;
+        Self::reject_if_unsupported_cpu_only(
+            &engine,
+            "triangles",
+            "the degree-ordered wedge intersection runs on the host",
+        )?;
         match &self.backing {
-            GraphBacking::InMemory { csr, .. } => {
-                #[cfg(feature = "gpu")]
-                if use_gpu {
-                    let handle = self.get_or_upload_gpu(csr, &engine)?;
-                    return handle.triangles_gpu_wgpu(csr);
-                }
-                let _ = use_gpu;
-                compute_triangles_cpu_rayon(csr)
-            }
+            GraphBacking::InMemory { csr, .. } => compute_triangles_cpu_rayon(csr),
             GraphBacking::DiskScanned { catalog } => {
                 let mem = catalog.materialize_in_memory()?;
-                #[cfg(feature = "gpu")]
-                if use_gpu {
-                    let handle = GpuCsrHandle::upload(&mem)?;
-                    return handle.triangles_gpu_wgpu(&mem);
-                }
-                let _ = use_gpu;
                 compute_triangles_cpu_rayon(&mem)
             }
         }

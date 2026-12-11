@@ -705,11 +705,8 @@ fn main() -> Result<()> {
     let k_core_cpu = g_comb_undir.k_core_on(Engine::Cpu)?;
 
     let tris_cpu = g_comb_undir.triangles_on(Engine::Cpu)?;
-    let total_triangles_gpu = if gpu_ok {
-        Some(g_comb_undir.triangles_on(Engine::Gpu)?.total_triangles)
-    } else {
-        None
-    };
+    // No GPU kernel backs triangle counting, so there is nothing to compare against here.
+    let total_triangles_gpu: Option<u64> = None;
 
     let sub_mem = g_comb_undir.subgraph(&[0, 120], 2)?;
     let sub_ooc = g_comb_ooc_gar.subgraph(&[0, 120], 2)?;

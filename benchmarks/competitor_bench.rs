@@ -540,16 +540,9 @@ fn run_all() -> Result<()> {
         measure_runs(1, 5, "Degree-Ordered DAG Triangle Counting", || {
             g_undir_100k.triangles_on(Engine::Cpu)
         })?;
-    let tri_gpu_100k = if gpu_ok {
-        g_undir_100k.clear_gpu_cache();
-        let _ = g_undir_100k.triangles_on(Engine::GpuWgpu)?;
-        let (st, _) = measure_runs(0, 5, "Persistent VRAM wgpu Triangle Counting", || {
-            g_undir_100k.triangles_on(Engine::GpuWgpu)
-        })?;
-        Some(st)
-    } else {
-        None
-    };
+    // Triangle counting is CPU-only: there is no wgpu kernel, so `Engine::GpuWgpu` returns
+    // BackendUnsupported and the report leaves this slot empty instead of relabelling a CPU run.
+    let tri_gpu_100k: Option<()> = None;
 
     let (leiden_cpu_100k, leiden_res_100k) =
         measure_runs(1, 3, "Parallel multi-level Leiden (Modularity)", || {
