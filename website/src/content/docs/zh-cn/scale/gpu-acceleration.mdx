@@ -1,9 +1,9 @@
 ---
-title: 多厂商 GPU 与动态插件
-description: 零驱动纯 CPU 默认构建、cudarc 动态 CUDA PTX 核、跨厂商 wgpu 着色器（Vulkan/DX12/Metal）、常驻显存 CSR 缓存与显式 GPU 严格防降级机制。
+title: GPU 后端
+description: CUDA 与 wgpu 计算核如何启用，以及没有可用 GPU 时的行为。
 ---
 
-TideGraph 在硬件调度层同时死守两条工程红线：
+GPU 支持遵循两条规则：
 1. **默认构建（`cargo build`）零显卡驱动依赖**，在无显卡服务器与 CI 容器上直接运行。
 2. **显式指定 GPU（`Engine::Gpu`、`"cuda"`、`"wgpu"`）时严禁静默降级至 CPU** 或 CPU 软件模拟光栅器（`WARP` / `llvmpipe`）。
 

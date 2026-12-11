@@ -1,9 +1,9 @@
 ---
 title: Out-of-Core Streaming
-description: Process billion-edge graphs and massive feature tables past physical RAM using <1 MB scan_* lazy disk catalogs, 2-slot Ping-Pong prefetching, and atomic checkpoints.
+description: Process graphs and feature tables larger than RAM with scan_* catalogs, double-buffered tiles, and checkpoints.
 ---
 
-When graphs or intermediate similarity candidates exceed workstation RAM, TideGraph provides two complementary out-of-core mechanisms: **`scan_*` lazy disk-mounted graphs (`< 1 MB` initial RAM)** and **2-slot Ping-Pong tile streaming with atomic `manifest.json` checkpoints** during `build_*`.
+For graphs or similarity candidates that do not fit in RAM, TideGraph has two mechanisms. `scan_*` mounts a graph on disk with under 1 MB resident, and `build_*` streams tiles through two alternating buffers and writes `manifest.json` checkpoints so an interrupted job can resume.
 
 ## 1. `< 1 MB` Lazy Disk Mounting (`scan_graphar` & `scan_ipc`)
 

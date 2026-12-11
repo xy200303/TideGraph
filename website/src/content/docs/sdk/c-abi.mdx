@@ -1,6 +1,6 @@
 ---
-title: C99 ABI & Arrow C Data
-description: Panic-guarded zero-Context C99 FFI contract (include/tidegraph.h) and zero-copy Apache Arrow C Data Interface export protocol.
+title: C99 ABI
+description: The C header, status codes, and Arrow C Data Interface handoff shared by every language binding.
 ---
 
 `crates/ffi` (`tg-ffi`) compiles to a standalone C-compatible shared/static library (`libtidegraph_ffi`) described by `include/tidegraph.h`. Any language with a C FFI (C, C++, Go, Zig, Julia, Java Panama, Node-API, or .NET P/Invoke) can call TideGraph directly without requiring a wrapper context object.

@@ -1,9 +1,9 @@
 ---
-title: Loading & Saving Graphs
-description: Eagerly import existing graphs (import_*), mount <1 MB out-of-core disk graphs (scan_*), or construct graphs from features and dense embeddings (build_*).
+title: "Loading & Storage"
+description: Import existing graphs (import_*), scan graphs larger than memory (scan_*), or build graphs from features and vectors (build_*).
 ---
 
-TideGraph unifies all graph representations behind a single `Graph` handle backed by 64-byte Arrow-aligned Compressed Sparse Row (`CsrGraph`) buffers (`indptr: Vec<i64>`, `indices: Vec<u32>`, `weights: Vec<f32>`), while separating **eager imports (`import_*`)**, **out-of-core disk scans (`scan_*`)**, and **computational graph builds (`build_*`)**.
+Every graph is held by one `Graph` handle backed by 64-byte aligned CSR arrays (`indptr: Vec<i64>`, `indices: Vec<u32>`, `weights: Vec<f32>`). Loading functions are named by what they do: `import_*` loads an existing graph into memory, `scan_*` mounts a graph on disk without loading it, and `build_*` computes a new graph from features or vectors.
 
 ## Part 1: Eager In-Memory Graph Import & Export (`import_*` / `export_*`)
 

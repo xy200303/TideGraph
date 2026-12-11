@@ -1,6 +1,6 @@
 ---
-title: Go SDK
-description: Dual-mode zero-Context Go SDK (github.com/xy200303/TideGraph/sdks/go) supporting CGO_ENABLED=0 DialRing clients and embedded cgo C99 bindings.
+title: Go
+description: "Go bindings: in-process cgo, or a pure-Go client for remote rings."
 ---
 
 The Go SDK (`sdks/go`, module `github.com/xy200303/TideGraph/sdks/go`) supports two deployment modes: cloud-native Go microservices compile with `CGO_ENABLED=0` using `DialRing`, while single-binary local services embed `libtidegraph_ffi` in-process via `-tags tidegraph_cgo`.

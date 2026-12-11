@@ -1,9 +1,9 @@
 ---
-title: Engine Internals
-description: Deep dive into TideGraph's five architectural red lines, zero-copy petgraph::visit CSR adapter, permissive dependency reuse, and cross-backend parity tests.
+title: Internals
+description: Crate layout, dependency direction, zero-copy CSR adapters, and cross-backend parity tests.
 ---
 
-TideGraph enforces five non-negotiable engineering red lines across all workspace crates (`crates/{tidegraph, core, kernels, analytics, runtime, server, ffi}`) and language bindings.
+The workspace (`crates/{tidegraph, core, kernels, analytics, runtime, server, ffi}`) and the language bindings follow five engineering rules.
 
 ## 1. Five Architectural Red Lines
 

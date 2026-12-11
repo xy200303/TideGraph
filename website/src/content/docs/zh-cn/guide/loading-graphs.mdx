@@ -1,9 +1,9 @@
 ---
-title: 全尺度导图与存储
-description: 全量导入现有图（import_*）、小于 1 MB 核外挂载超大规模图（scan_*）或基于稀疏特征与稠密向量计算生成新图（build_*）。
+title: 导图与存储
+description: 导入现有图（import_*）、扫描超出内存的大图（scan_*），或从特征与向量构建新图（build_*）。
 ---
 
-TideGraph 底层采用 64 字节对齐的连续压缩稀疏行（`CsrGraph`：`indptr: Vec<i64>`、`indices: Vec<u32>`、`weights: Vec<f32>`）布局，并在接口层清晰分离**全量内存导入（`import_*`）**、**核外磁盘懒加载挂载（`scan_*`）**与**算子计算构图（`build_*`）**。
+所有图都由同一个 `Graph` 句柄持有，底层是 64 字节对齐的 CSR 数组（`indptr: Vec<i64>`、`indices: Vec<u32>`、`weights: Vec<f32>`）。加载函数按用途命名：`import_*` 把现有图载入内存，`scan_*` 挂载磁盘上的图而不整体载入，`build_*` 从特征或向量计算出新图。
 
 ## 一、全量导入与导出现有图拓扑（`import_*` / `export_*`）
 

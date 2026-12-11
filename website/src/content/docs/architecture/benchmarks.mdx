@@ -1,9 +1,9 @@
 ---
-title: Performance & Accuracy Technical Report
-description: Reproducible cross-library performance and IEEE-754 float64 numerical accuracy benchmarks evaluating TideGraph v0.2.0 across CPU SIMD, Roaring, wgpu GPU, sub-1 MB out-of-core streaming, and Flight rings against igraph, rustworkx, petgraph, SciPy, OpenBLAS, and NetworkX.
+title: Benchmarks
+description: Throughput, memory, and float64 accuracy measured against igraph, rustworkx, petgraph, SciPy, scikit-learn, and NetworkX, with commands to reproduce.
 ---
 
-TideGraph ships deterministic throughput benchmarks (`benchmarks/competitor_bench.{rs,py}`) and an IEEE-754 `float64` ground-truth numerical precision & 5-backend equivalence suite (`benchmarks/accuracy_eval.{rs,py}`), compiled together into a **19-page typeset Technical Report** containing **13 vector figures**.
+Two benchmark suites live in the repository. `benchmarks/competitor_bench.{rs,py}` measures throughput and memory, and `benchmarks/accuracy_eval.{rs,py}` checks results against float64 reference solutions on five execution paths. Both feed the 19-page technical report (PDF).
 
 - **Download 19-Page Unified Performance & Accuracy Technical Report (PDF)**: [`/benchmarks/tidegraph_benchmark_report.pdf`](/benchmarks/tidegraph_benchmark_report.pdf)
 - **LaTeX Source & Raw Measured JSONs**: [`docs/benchmarks/tidegraph_benchmark_report.tex`](https://github.com/xy200303/TideGraph/blob/main/docs/benchmarks/tidegraph_benchmark_report.tex) · [`latest_benchmark_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_benchmark_results.json) · [`latest_accuracy_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_accuracy_results.json)

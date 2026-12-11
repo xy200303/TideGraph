@@ -10,5 +10,11 @@ const llmsTxtHref = withBase('/llms.txt');
 ---
 
 <Default><slot /></Default>
-{mdHref && <link rel="alternate" type="text/markdown" title="Markdown version for LLMs" href={mdHref} />}
-<link rel="llms" type="text/plain" title="LLM Documentation Index" href={llmsTxtHref} />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link
+  rel="stylesheet"
+  href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap"
+/>
+{mdHref && <link rel="alternate" type="text/markdown" title="Markdown source" href={mdHref} />}
+<link rel="alternate" type="text/plain" title="llms.txt" href={llmsTxtHref} />

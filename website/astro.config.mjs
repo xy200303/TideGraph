@@ -54,7 +54,7 @@ export default defineConfig({
         PageTitle: './src/components/PageTitle.astro',
       },
       expressiveCode: {
-        themes: ['github-dark', 'github-light'],
+        themes: ['github-dark-dimmed', 'github-light'],
         styleOverrides: {
           borderRadius: '8px',
           borderColor: 'var(--sl-color-hairline)',
@@ -64,99 +64,99 @@ export default defineConfig({
       sidebar: [
         {
           label: 'Getting Started',
-          translations: { 'zh-CN': '快速开始' },
+          translations: { 'zh-CN': '开始使用' },
           items: [
             {
               label: 'Overview',
-              translations: { 'zh-CN': '引擎概览' },
+              translations: { 'zh-CN': '概览' },
               slug: 'guide/overview',
             },
             {
               label: 'Quickstart',
-              translations: { 'zh-CN': '5 分钟上手' },
+              translations: { 'zh-CN': '快速上手' },
               slug: 'guide/quickstart',
             },
             {
-              label: 'Loading & Saving Graphs',
-              translations: { 'zh-CN': '全尺度导图与存储' },
+              label: 'Loading & Storage',
+              translations: { 'zh-CN': '导图与存储' },
               slug: 'guide/loading-graphs',
             },
             {
-              label: 'Co-Occurrence & Graph Mining',
-              translations: { 'zh-CN': '共现构图与挖掘算子' },
+              label: 'Algorithms',
+              translations: { 'zh-CN': '构图与图算法' },
               slug: 'guide/algorithms',
             },
           ],
         },
         {
-          label: 'Scale & Acceleration',
-          translations: { 'zh-CN': '规模化与硬件加速' },
+          label: 'Scaling & Backends',
+          translations: { 'zh-CN': '核外、GPU 与分布式' },
           items: [
             {
               label: 'Out-of-Core Streaming',
-              translations: { 'zh-CN': '核外双缓冲与断点续算' },
+              translations: { 'zh-CN': '核外流式计算' },
               slug: 'scale/out-of-core',
             },
             {
-              label: 'Multi-Vendor GPU Backends',
-              translations: { 'zh-CN': '多厂商 GPU 与动态插件' },
+              label: 'GPU Backends',
+              translations: { 'zh-CN': 'GPU 后端' },
               slug: 'scale/gpu-acceleration',
             },
             {
-              label: 'Distributed Ring & Bandwidth QoS',
-              translations: { 'zh-CN': '分布式单向环与网卡限速' },
+              label: 'Distributed Ring',
+              translations: { 'zh-CN': '分布式单向环' },
               slug: 'scale/distributed-ring',
             },
           ],
         },
         {
-          label: 'SDK & ABI Reference',
-          translations: { 'zh-CN': '多语言 SDK 与 ABI' },
+          label: 'SDK Reference',
+          translations: { 'zh-CN': '多语言 SDK' },
           items: [
             {
-              label: 'Rust Workspace Crates',
-              translations: { 'zh-CN': 'Rust 原生接口' },
+              label: 'Rust',
+              translations: { 'zh-CN': 'Rust' },
               slug: 'sdk/rust',
             },
             {
-              label: 'Python SDK',
-              translations: { 'zh-CN': 'Python SDK' },
+              label: 'Python',
+              translations: { 'zh-CN': 'Python' },
               slug: 'sdk/python',
             },
             {
-              label: 'Go SDK',
-              translations: { 'zh-CN': 'Go SDK' },
+              label: 'Go',
+              translations: { 'zh-CN': 'Go' },
               slug: 'sdk/go',
             },
             {
-              label: 'C++20 RAII SDK',
-              translations: { 'zh-CN': 'C++20 单头文件 SDK' },
+              label: 'C++20',
+              translations: { 'zh-CN': 'C++20' },
               slug: 'sdk/cpp',
             },
             {
-              label: 'C99 ABI & Arrow C Data',
-              translations: { 'zh-CN': 'C99 ABI 与零拷贝协议' },
+              label: 'C99 ABI',
+              translations: { 'zh-CN': 'C99 ABI' },
               slug: 'sdk/c-abi',
             },
           ],
         },
         {
-          label: 'Architecture & LLM Index',
-          translations: { 'zh-CN': '架构深潜与 AI 检索' },
+          label: 'Architecture & Benchmarks',
+          translations: { 'zh-CN': '架构与评测' },
           items: [
             {
-              label: 'Engine Internals',
-              translations: { 'zh-CN': '底层架构原理' },
+              label: 'Internals',
+              translations: { 'zh-CN': '架构设计' },
               slug: 'architecture/internals',
             },
             {
               label: 'Benchmarks',
-              translations: { 'zh-CN': '幂律压测与复现' },
+              translations: { 'zh-CN': '性能与精度评测' },
               slug: 'architecture/benchmarks',
             },
             {
-              label: 'LLM & RAG Retrieval Endpoints',
-              translations: { 'zh-CN': 'LLM 与 RAG 检索协议' },
+              label: 'Plain-Text Docs',
+              translations: { 'zh-CN': '纯文本文档' },
               slug: 'architecture/llm-retrieval',
             },
           ],

@@ -1,9 +1,9 @@
 ---
-title: Go SDK
-description: 支持 CGO_ENABLED=0 纯 Go 环形客户端（DialRing）与本地嵌入 cgo 零 Context C99 绑定的双模 Go SDK。
+title: Go
+description: Go 绑定：进程内 cgo 调用，或用纯 Go 客户端连接远程集群。
 ---
 
-Go SDK（`sdks/go`，模块路径 `github.com/xy200303/TideGraph/sdks/go`）同时支持两种部署形态：云原生微服务可在 `CGO_ENABLED=0` 下纯静态编译 `DialRing` 连接远端 `tidegraphd` 环形集群；单机高性能服务可通过 `-tags tidegraph_cgo` 进程内直连 `libtidegraph_ffi`。
+Go SDK（`sdks/go`，模块路径 `github.com/xy200303/TideGraph/sdks/go`）同时支持两种部署形态：微服务可在 `CGO_ENABLED=0` 下纯静态编译 `DialRing` 连接远端 `tidegraphd` 环形集群；单机服务可通过 `-tags tidegraph_cgo` 进程内直连 `libtidegraph_ffi`。
 
 ## 双编译模式对照
 

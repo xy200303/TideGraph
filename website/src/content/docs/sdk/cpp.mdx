@@ -1,6 +1,6 @@
 ---
-title: C++20 RAII SDK
-description: Header-only zero-Context C++20 wrapper (sdks/cpp/include/tidegraph.hpp) providing move-only RAII handles (Graph, FeatureSet, VectorSet) and zero-copy std::span CSR views.
+title: C++20
+description: "Single-header RAII wrapper with move-only handles and std::span views over CSR arrays."
 ---
 
 TideGraph ships a single-header C++20 SDK at `sdks/cpp/include/tidegraph.hpp`. It wraps `include/tidegraph.h` with deterministic RAII destructors, move-only handles (`Graph`, `FeatureSet`, `VectorSet`), typed exceptions (`tidegraph::Error`), and $O(1)$ zero-copy `std::span` views over contiguous CSR memory.

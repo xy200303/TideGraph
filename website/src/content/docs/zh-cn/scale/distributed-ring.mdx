@@ -1,11 +1,11 @@
 ---
-title: 分布式单向环与网卡限速
-description: 使用 tidegraphd 与 connect_ring 构建基于 Arrow Flight 单向环与 governor 令牌桶网卡带宽限速的多机流式计算集群。
+title: 分布式单向环
+description: 通过 Arrow Flight 单向环在多台机器上运行任务，并限制每个节点的网卡带宽。
 ---
 
-传统分布式计算引擎在共享机房网络中处理超级大户特征时，全网交叉洗牌（All-to-All Shuffle）会令 $M$ 台工作机同时发起 $M \times (M - 1)$ 条并发 TCP 洪峰，极易触发交换机缓存丢包与 TCP Incast 拥塞。
+在 $M$ 台机器间做全网洗牌（All-to-All Shuffle）会同时建立 $M \times (M - 1)$ 条连接，容易打满共享交换机。TideGraph 改为沿单向环逐台传递数据。
 
-TideGraph 彻底禁止全网 Shuffle。多机构图（`connect_ring`）仅沿 **Arrow Flight 单向环** 依次接力压缩的 `EntityTileShard` Arrow RecordBatch，并在发送端串入 **`governor` 令牌桶限速器（`max_net_bw_bps`）** 在字节粒度严格锁死网卡发送速率。
+TideGraph 不做全网 Shuffle。多机构图（`connect_ring`）仅沿 **Arrow Flight 单向环** 依次接力压缩的 `EntityTileShard` Arrow RecordBatch，并在发送端串入 **`governor` 令牌桶限速器（`max_net_bw_bps`）** 在字节粒度严格锁死网卡发送速率。
 
 ## 单向环流水线执行模型
 
@@ -14,7 +14,7 @@ TideGraph 彻底禁止全网 Shuffle。多机构图（`connect_ring`）仅沿 **
 1. **第 0 步（零网络通信）**：节点 `r` 将本机负责的锚点分片 `shard_r` 固定在内存中，先完成 `shard_r x shard_r` 自比对并初始化本地 `TopKHeapWorkspace`。
 2. **第 `s = 1 .. M - 1` 步（环形接力 + 双缓冲异步拉流）**：
    - 在多核 CPU 或物理 GPU 计算 `shard_r x incoming_s` 的同时，后台拉流线程通过 Arrow Flight `do_get` 预取下一跳分片 `shard_{(r + s + 1) mod M}`。
-   - 每台机器同一时刻只向一个下游节点发流、向一个上游节点拉流，彻底消除平方级并发连接风暴。
+   - 每台机器同一时刻只向一个下游节点发流、向一个上游节点拉流，连接数随机器数线性增长，而不是平方增长。
 3. **分布式精确输出**：经过 $M - 1$ 步接力后，节点 `r` 即持有本机节点区间在全局范围内的精确 Top-`K` CSR 分片。
 
 ## 启动 `tidegraphd` 守护节点

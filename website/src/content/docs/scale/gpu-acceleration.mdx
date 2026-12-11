@@ -1,9 +1,9 @@
 ---
-title: Multi-Vendor GPU Backends
-description: Zero-driver pure-CPU default builds, dynamic NVIDIA CUDA PTX (cudarc), cross-vendor wgpu shaders (Vulkan, DX12, Metal), persistent VRAM CSR caching, and strict explicit-GPU fail-fast routing.
+title: GPU Backends
+description: How CUDA and wgpu kernels are enabled, and what happens when no GPU is available.
 ---
 
-TideGraph enforces two hardware red lines simultaneously:
+GPU support follows two rules:
 1. **Default builds (`cargo build`) link zero GPU driver libraries**, running cleanly on headless CPU servers and CI runners.
 2. **Explicit GPU requests (`Engine::Gpu`, `"cuda"`, `"wgpu"`) never silently fall back to CPU** or software rasterizers (`WARP` / `llvmpipe`).
 

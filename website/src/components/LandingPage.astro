@@ -1,7 +1,7 @@
 ---
 import { Code } from 'astro:components';
-import DataflowSchematic from './DataflowSchematic.astro';
-import { toAbsoluteUrl, withBase } from '../lib/urls';
+import karate from '../data/karate.json';
+import { withBase } from '../lib/urls';
 
 interface Props {
   lang: 'en' | 'zh-cn';
@@ -9,100 +9,80 @@ interface Props {
 
 const { lang } = Astro.props;
 const isZh = lang === 'zh-cn';
+const t = (zh: string, en: string) => (isZh ? zh : en);
 const prefix = isZh ? '/zh-cn' : '';
-
-const logoSrc = withBase('/logo.svg');
-const faviconSrc = withBase('/favicon.svg');
+const doc = (p: string) => withBase(`${prefix}/${p}/`);
 
 const urls = {
   home: withBase(isZh ? '/zh-cn/' : '/'),
   altLang: withBase(isZh ? '/' : '/zh-cn/'),
-  overview: withBase(`${prefix}/guide/overview/`),
-  quickstart: withBase(`${prefix}/guide/quickstart/`),
-  loading: withBase(`${prefix}/guide/loading-graphs/`),
-  algorithms: withBase(`${prefix}/guide/algorithms/`),
-  outOfCore: withBase(`${prefix}/scale/out-of-core/`),
-  gpuDocs: withBase(`${prefix}/scale/gpu-acceleration/`),
-  ringDocs: withBase(`${prefix}/scale/distributed-ring/`),
-  sdkRust: withBase(`${prefix}/sdk/rust/`),
-  sdkPython: withBase(`${prefix}/sdk/python/`),
-  sdkGo: withBase(`${prefix}/sdk/go/`),
-  sdkCpp: withBase(`${prefix}/sdk/cpp/`),
-  sdkCAbi: withBase(`${prefix}/sdk/c-abi/`),
-  benchmarks: withBase(`${prefix}/architecture/benchmarks/`),
-  benchmarkPdf: withBase('/benchmarks/tidegraph_benchmark_report.pdf'),
-  llmDocs: withBase(`${prefix}/architecture/llm-retrieval/`),
+  overview: doc('guide/overview'),
+  quickstart: doc('guide/quickstart'),
+  loading: doc('guide/loading-graphs'),
+  algorithms: doc('guide/algorithms'),
+  outOfCore: doc('scale/out-of-core'),
+  gpu: doc('scale/gpu-acceleration'),
+  ring: doc('scale/distributed-ring'),
+  benchmarks: doc('architecture/benchmarks'),
+  plainText: doc('architecture/llm-retrieval'),
+  sdkPython: doc('sdk/python'),
+  sdkRust: doc('sdk/rust'),
+  sdkGo: doc('sdk/go'),
+  sdkCpp: doc('sdk/cpp'),
+  sdkC: doc('sdk/c-abi'),
+  pdf: withBase('/benchmarks/tidegraph_benchmark_report.pdf'),
   llmsTxt: withBase('/llms.txt'),
-  llmsSmall: withBase('/llms-small.txt'),
-  llmsFull: withBase('/llms-full.txt'),
-  llmsChunks: withBase('/llms-chunks.json'),
-  skillMd: withBase('/SKILL.md'),
-  absLlmsTxt: toAbsoluteUrl(Astro.site, '/llms.txt'),
-  releaseTag: 'https://github.com/xy200303/TideGraph/releases/tag/v0.2.0',
+  release: 'https://github.com/xy200303/TideGraph/releases/tag/v0.2.0',
   repo: 'https://github.com/xy200303/TideGraph',
 };
 
-const installTargets = [
-  {
-    id: 'python',
-    pkgLabel: 'pip',
-    verb: 'pip install',
-    target: 'tidegraph',
-    cmd: 'pip install tidegraph',
-    note: isZh
-      ? '预编译 abi3 二进制包（Python 3.10+，免装 Rust，内置 CPU SIMD + wgpu + 动态 CUDA PTX）'
-      : 'Precompiled abi3 wheels (Python 3.10+, no Rust toolchain needed, includes CPU SIMD + wgpu + dynamic CUDA PTX)',
-  },
-  {
-    id: 'rust',
-    pkgLabel: 'cargo',
-    verb: 'cargo add',
-    target: 'tidegraph',
-    cmd: 'cargo add tidegraph',
-    note: isZh
-      ? 'Rust 2024 原生核心门面（默认零显卡驱动依赖；按需开启 --features gpu）'
-      : 'Native Rust 2024 workspace facade (zero GPU driver deps by default; opt-in --features gpu)',
-  },
-  {
-    id: 'go',
-    pkgLabel: 'go',
-    verb: 'go get',
-    target: 'github.com/xy200303/TideGraph/sdks/go',
-    cmd: 'go get github.com/xy200303/TideGraph/sdks/go',
-    note: isZh
-      ? '支持 CGO_ENABLED=0 纯静态编译连接 Flight 环形集群，或 -tags tidegraph_cgo 进程内嵌入'
-      : 'Supports CGO_ENABLED=0 static Flight ring client or -tags tidegraph_cgo local embedded C-ABI',
-  },
-  {
-    id: 'cpp',
-    pkgLabel: 'c++20',
-    verb: '#include',
-    target: '"tidegraph.hpp"',
-    cmd: '#include "tidegraph.hpp"',
-    note: isZh
-      ? '单头文件零拷贝 RAII 封装，通过 std::span 直读 64 字节对齐 CSR 连续内存'
-      : 'Single-header C++20 RAII wrapper exposing O(1) zero-copy std::span CSR memory views',
-  },
-];
+/* ---------- Hero figure: Zachary karate club, computed by TideGraph ---------- */
+const maxPr = Math.max(...karate.nodes.map((n) => n.pr));
+const nodeById = new Map(karate.nodes.map((n) => [n.id, n]));
+const figNodes = karate.nodes
+  .map((n) => ({ ...n, r: +(3.2 + Math.sqrt(n.pr / maxPr) * 9.5).toFixed(2) }))
+  .sort((a, b) => a.r - b.r);
+const figEdges = karate.edges.map(([u, v]) => {
+  const a = nodeById.get(u)!;
+  const b = nodeById.get(v)!;
+  return { x1: a.x, y1: a.y, x2: b.x, y2: b.y };
+});
+const modularity = karate.modularity.toFixed(2);
 
-const scenarios = [
-  {
-    id: 'csv',
-    label: isZh ? '多列 CSV 与 <1MB 核外扫描' : 'Named CSV & <1MB Lazy Scan',
-    receipt: isZh
-      ? '实测回执：scan_graphar 挂载 0.47 ms / 常驻 0.02 MB · 100K PageRank 23.30 ms (较 C igraph 快 9.26×)'
-      : 'Measured receipt: 0.47 ms scan mount / 0.02 MB RAM · 100K PageRank in 23.30 ms (9.26× faster than C igraph)',
-    files: {
-      python: 'ingest_and_mine.py',
-      rust: 'src/main.rs',
-      go: 'cmd/mine/main.go',
-      cpp: 'examples/mine.cpp',
-    },
-    snippets: {
-      python: isZh
-        ? `import tidegraph as tg
+const heroCode = `import networkx as nx
+import tidegraph as tg
 
-# 1. 多列宽表按列名导入，关联独立节点表保留孤立点
+edges = [(u, v, 1.0) for u, v in nx.karate_club_graph().edges()]
+g = tg.import_edges(edges)
+labels, q = g.leiden(resolution=1.0)
+pr = g.pagerank(alpha=0.85)`;
+
+/* ---------- Section: import / scan / build ---------- */
+type LangKey = 'python' | 'rust' | 'go' | 'cpp';
+const langNames: Record<LangKey, string> = { python: 'Python', rust: 'Rust', go: 'Go', cpp: 'C++20' };
+
+const modes: {
+  id: string;
+  verb: string;
+  label: string;
+  body: string;
+  figure: string;
+  figureNote: string;
+  code: Record<LangKey, string>;
+}[] = [
+  {
+    id: 'import',
+    verb: 'import_*',
+    label: t('已有边表，内存放得下', 'An edge list that fits in memory'),
+    body: t(
+      '从 CSV、GraphAr、Arrow IPC 或内存数组载入整张图。列名可以直接指定，附带节点表时会保留孤立节点。',
+      'Load a whole graph from CSV, GraphAr, Arrow IPC or in-memory arrays. Pick columns by name, and pass a nodes file to keep isolated nodes.',
+    ),
+    figure: '553 ms',
+    figureNote: t('17.33 MB CSV，约 100 万条边，解析并建成 CSR', 'to parse a 17.33 MB CSV (1M edges) into CSR'),
+    code: {
+      python: `import tidegraph as tg
+
 g = tg.import_csv(
     "edges.csv",
     src_col="from_id",
@@ -112,104 +92,35 @@ g = tg.import_csv(
     node_col="node_id",
 )
 pr = g.pagerank(alpha=0.85)
-labels, modularity = g.leiden(resolution=1.0)
-
-# 2. 百 GB 超大边表核外分桶挂载（常驻内存 < 1 MB）
-huge = tg.scan_csv(
-    "100gb_edges.csv",
-    src_col="src",
-    dst_col="dst",
-    cache_dir="./edge_cache",
-)
-local_sub = huge.subgraph(seeds=[42, 1024], hops=2)`
-        : `import tidegraph as tg
-
-# 1. Import wide CSV by column name + vertex table
-g = tg.import_csv(
-    "edges.csv",
-    src_col="from_id",
-    dst_col="to_id",
-    weight_col="score",
-    nodes_csv="nodes.csv",
-    node_col="node_id",
-)
-pr = g.pagerank(alpha=0.85)
-labels, modularity = g.leiden(resolution=1.0)
-
-# 2. Out-of-core bucketed CSV scan (< 1 MB RAM)
-huge = tg.scan_csv(
-    "100gb_edges.csv",
-    src_col="src",
-    dst_col="dst",
-    cache_dir="./edge_cache",
-)
-local_sub = huge.subgraph(seeds=[42, 1024], hops=2)`,
-      rust: isZh
-        ? `use std::path::Path;
+labels, q = g.leiden(resolution=1.0)`,
+      rust: `use std::path::Path;
 use tidegraph::{self as tg, CsvEdgeOpts};
 
 let opts = CsvEdgeOpts::new()
-    .with_directed(false)
     .with_columns("from_id", "to_id", Some("score"))
-    .with_nodes_csv("nodes.csv", Some("node_id"))
-    .with_cache_dir("./edge_cache");
+    .with_nodes_csv("nodes.csv", Some("node_id"));
 
-// 常驻内存 < 1 MB：双槽 Ping-Pong 流式计算全图 PageRank 与按需局部子图
-let huge = tg::scan_csv_with(Path::new("100gb_edges.csv"), &opts)?;
-let pr = huge.pagerank(0.85, 50, 1e-6)?;
-let sub = huge.subgraph(&[42, 1024], 2)?;
-let leiden = sub.leiden(1.0)?;`
-        : `use std::path::Path;
-use tidegraph::{self as tg, CsvEdgeOpts};
-
-let opts = CsvEdgeOpts::new()
-    .with_directed(false)
-    .with_columns("from_id", "to_id", Some("score"))
-    .with_nodes_csv("nodes.csv", Some("node_id"))
-    .with_cache_dir("./edge_cache");
-
-// < 1 MB resident RAM: 2-slot Ping-Pong streaming PageRank & chunk-indexed subgraph
-let huge = tg::scan_csv_with(Path::new("100gb_edges.csv"), &opts)?;
-let pr = huge.pagerank(0.85, 50, 1e-6)?;
-let sub = huge.subgraph(&[42, 1024], 2)?;
-let leiden = sub.leiden(1.0)?;`,
-      go: isZh
-        ? `ctx := context.Background()
-g, err := tidegraph.ScanCSV(ctx, "100gb_edges.csv", tidegraph.CSVEdgeOptions{
-    HasHeader:      true,
-    SrcCol:         "from_id",
-    DstCol:         "to_id",
-    WeightCol:      "score",
-    NodesCSVPath:   "nodes.csv",
-    NodeCol:        "node_id",
-    NodesHasHeader: true,
-    CacheDir:       "./edge_cache",
-})
+let g = tg::import_csv_with(Path::new("edges.csv"), &opts)?;
+let pr = g.pagerank(0.85, 50, 1e-6)?;
+let communities = g.leiden(1.0)?;`,
+      go: `ctx := context.Background()
+g, err := tidegraph.ImportCSVWithOptions(ctx, "edges.csv",
+    tidegraph.CSVEdgeOptions{
+        HasHeader:      true,
+        SrcCol:         "from_id",
+        DstCol:         "to_id",
+        WeightCol:      "score",
+        NodesCSVPath:   "nodes.csv",
+        NodeCol:        "node_id",
+        NodesHasHeader: true,
+    })
 if err != nil {
     log.Fatal(err)
 }
 defer g.Close()
 
-scores, err := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineAuto)`
-        : `ctx := context.Background()
-g, err := tidegraph.ScanCSV(ctx, "100gb_edges.csv", tidegraph.CSVEdgeOptions{
-    HasHeader:      true,
-    SrcCol:         "from_id",
-    DstCol:         "to_id",
-    WeightCol:      "score",
-    NodesCSVPath:   "nodes.csv",
-    NodeCol:        "node_id",
-    NodesHasHeader: true,
-    CacheDir:       "./edge_cache",
-})
-if err != nil {
-    log.Fatal(err)
-}
-defer g.Close()
-
-scores, err := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineAuto)`,
-      cpp: isZh
-        ? `#include "tidegraph.hpp"
+pr, err := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineAuto)`,
+      cpp: `#include "tidegraph.hpp"
 
 tidegraph::CsvEdgeOpts opts{};
 opts.src_col = "from_id";
@@ -217,2868 +128,941 @@ opts.dst_col = "to_id";
 opts.weight_col = "score";
 opts.nodes_csv_path = "nodes.csv";
 opts.node_col = "node_id";
-opts.cache_dir = "./edge_cache";
 
-auto huge = tidegraph::scan_csv("100gb_edges.csv", opts);
-auto pr = huge.pagerank(0.85f, 50, 1e-6f);
-auto sub = huge.subgraph(std::array<uint32_t, 2>{42, 1024}, /*hops=*/2);`
-        : `#include "tidegraph.hpp"
-
-tidegraph::CsvEdgeOpts opts{};
-opts.src_col = "from_id";
-opts.dst_col = "to_id";
-opts.weight_col = "score";
-opts.nodes_csv_path = "nodes.csv";
-opts.node_col = "node_id";
-opts.cache_dir = "./edge_cache";
-
-auto huge = tidegraph::scan_csv("100gb_edges.csv", opts);
-auto pr = huge.pagerank(0.85f, 50, 1e-6f);
-auto sub = huge.subgraph(std::array<uint32_t, 2>{42, 1024}, /*hops=*/2);`,
+auto g = tidegraph::import_csv("edges.csv", opts);
+auto pr = g.pagerank(0.85f);
+auto [labels, q] = g.leiden(1.0f);`,
     },
   },
   {
-    id: 'sim',
-    label: isZh ? '幂律共现与余弦 KNN 构图' : 'Power-Law Jaccard & KNN',
-    receipt: isZh
-      ? '实测回执：2 亿对 80% 大户偏斜 Jaccard 耗时 95.31 ms (较 SciPy 快 176.5×，峰值内存 1.22 MB vs 3,034 MB，F1 = 100%)'
-      : 'Measured receipt: 200M-pair 80%-skew Jaccard in 95.31 ms (176.5× vs SciPy, 1.22 MB vs 3,034 MB RAM, F1 = 100%)',
-    files: {
-      python: 'build_similarity.py',
-      rust: 'src/similarity.rs',
-      go: 'cmd/sim/main.go',
-      cpp: 'examples/similarity.cpp',
+    id: 'scan',
+    verb: 'scan_*',
+    label: t('边表比内存大', 'An edge list larger than memory'),
+    body: t(
+      '先把 CSV 分桶写成磁盘分块，之后只保留一份很小的目录。全图算法按块流式读取，子图查询只读取涉及的分块。',
+      'The CSV is bucketed into disk chunks once; afterwards only a small catalog stays in memory. Whole-graph algorithms stream the chunks, and subgraph queries read only the chunks they touch.',
+    ),
+    figure: '0.02 MB',
+    figureNote: t('挂载后的常驻内存，挂载耗时 0.47 ms', 'resident after mounting, which takes 0.47 ms'),
+    code: {
+      python: `import tidegraph as tg
+
+huge = tg.scan_csv(
+    "100gb_edges.csv",
+    src_col="src",
+    dst_col="dst",
+    cache_dir="./edge_cache",
+)
+pr = huge.pagerank(alpha=0.85)
+local = huge.subgraph(seeds=[42, 1024], hops=2)`,
+      rust: `use std::path::Path;
+use tidegraph::{self as tg, CsvEdgeOpts};
+
+let opts = CsvEdgeOpts::new()
+    .with_columns("src", "dst", None)
+    .with_cache_dir("./edge_cache");
+
+let huge = tg::scan_csv_with(Path::new("100gb_edges.csv"), &opts)?;
+let pr = huge.pagerank(0.85, 50, 1e-6)?;
+let local = huge.subgraph(&[42, 1024], 2)?;`,
+      go: `ctx := context.Background()
+huge, err := tidegraph.ScanCSV(ctx, "100gb_edges.csv",
+    tidegraph.CSVEdgeOptions{
+        HasHeader: true,
+        SrcCol:    "src",
+        DstCol:    "dst",
+        CacheDir:  "./edge_cache",
+    })
+if err != nil {
+    log.Fatal(err)
+}
+defer huge.Close()
+
+local, err := huge.Subgraph(ctx, []uint32{42, 1024}, 2)`,
+      cpp: `#include "tidegraph.hpp"
+
+tidegraph::CsvEdgeOpts opts{};
+opts.src_col = "src";
+opts.dst_col = "dst";
+opts.cache_dir = "./edge_cache";
+
+auto huge = tidegraph::scan_csv("100gb_edges.csv", opts);
+auto pr = huge.pagerank(0.85f);
+
+std::array<uint32_t, 2> seeds{42, 1024};
+auto local = huge.subgraph(seeds, 2);`,
     },
-    snippets: {
-      python: isZh
-        ? `import tidegraph as tg
+  },
+  {
+    id: 'build',
+    verb: 'build_*',
+    label: t('只有特征或向量，边需要算出来', 'Features or vectors, edges to be computed'),
+    body: t(
+      '每个节点带一组实体或标签时，用 Jaccard 相似度连边；带稠密向量时，用余弦近邻连边。计算时按块进行，不生成 N×N 的相似度矩阵。',
+      'When each node carries a set of entities or tags, connect nodes by Jaccard similarity; with dense vectors, by cosine neighbours. Work proceeds tile by tile and never forms an N×N similarity matrix.',
+    ),
+    figure: '95 ms',
+    figureNote: t('2 万节点精确 Jaccard，SciPy 稀疏矩阵乘需 16.8 s', 'for exact Jaccard on 20K nodes; SciPy sparse matmul takes 16.8 s'),
+    code: {
+      python: `import tidegraph as tg
 
-# 1. 核外分片扫描高维稀疏特征表，流式直写 Top-K 精确 Jaccard 图（零 N² 矩阵）
 feats = tg.scan_features_csv(
-    "patent_entities.csv",
-    item_sep=";",
+    "doc_entities.csv",
     node_col="doc_id",
     features_col="entities",
-    cache_dir="./feat_shards",
+    item_sep="|",
 )
-sim_g = feats.build_jaccard(
-    top_k=32,
-    threshold_tau=0.35,
-    out_dir="./sim.graphar",
-    return_disk_scanned=True,
-)
-
-# 2. 免物化二部图随机游走（无需建图即可检索百万度热门标签关联）
-node_scores, entity_scores = feats.implicit_ppr(seeds=[0, 12], alpha=0.85)`
-        : `import tidegraph as tg
-
-# 1. Shard large feature CSV to disk and stream exact Top-K Jaccard chunks
-feats = tg.scan_features_csv(
-    "patent_entities.csv",
-    item_sep=";",
-    node_col="doc_id",
-    features_col="entities",
-    cache_dir="./feat_shards",
-)
-sim_g = feats.build_jaccard(
-    top_k=32,
-    threshold_tau=0.35,
-    out_dir="./sim.graphar",
-    return_disk_scanned=True,
-)
-
-# 2. Projection-free bipartite PPR (avoids million-degree clique explosion)
-node_scores, entity_scores = feats.implicit_ppr(seeds=[0, 12], alpha=0.85)`,
-      rust: isZh
-        ? `use std::path::Path;
+g = feats.build_jaccard(top_k=32, threshold_tau=0.35)
+labels, q = g.leiden(resolution=1.0)`,
+      rust: `use std::path::Path;
 use tidegraph::{self as tg, BuildOpts, CsvFeatureOpts};
 
-let f_opts = CsvFeatureOpts::new()
+let opts = CsvFeatureOpts::new()
     .with_columns("doc_id", "entities")
-    .with_item_sep(';');
-let feats = tg::scan_features_csv_with(Path::new("entities.csv"), &f_opts)?;
+    .with_item_sep('|');
 
-// 无损 PPJoin 稀有度前缀剪枝 + 分块流式直写 GraphAr
-let sim_g = feats.build_jaccard(
-    &BuildOpts::new(32, 0.35)
-        .with_out_dir("./sim.graphar")
-        .with_disk_scanned_output(true),
-)?;
-
-// 稠密向量 L2 分块 AVX-512 / GPU 余弦 Top-K 近邻构图
-let vecs = tg::load_vectors(&embeddings_f32, 768, None)?;
-let knn_g = vecs.build_cosine_knn(&BuildOpts::new(32, 0.45))?;`
-        : `use std::path::Path;
-use tidegraph::{self as tg, BuildOpts, CsvFeatureOpts};
-
-let f_opts = CsvFeatureOpts::new()
-    .with_columns("doc_id", "entities")
-    .with_item_sep(';');
-let feats = tg::scan_features_csv_with(Path::new("entities.csv"), &f_opts)?;
-
-// Lossless PPJoin rarity prefix pruning + incremental GraphAr tile writer
-let sim_g = feats.build_jaccard(
-    &BuildOpts::new(32, 0.35)
-        .with_out_dir("./sim.graphar")
-        .with_disk_scanned_output(true),
-)?;
-
-// L2-tiled AVX-512 / GPU Cosine Top-K KNN from dense embeddings
-let vecs = tg::load_vectors(&embeddings_f32, 768, None)?;
-let knn_g = vecs.build_cosine_knn(&BuildOpts::new(32, 0.45))?;`,
-      go: isZh
-        ? `ctx := context.Background()
-feats, err := tidegraph.EncodeFeaturesCSR(ctx, numNodes, indptr, indices, true)
+let feats = tg::scan_features_csv_with(Path::new("doc_entities.csv"), &opts)?;
+let g = feats.build_jaccard(&BuildOpts::new(32, 0.35))?;
+let communities = g.leiden(1.0)?;`,
+      go: `ctx := context.Background()
+// indptr / indices: entity IDs per document in CSR form
+feats, err := tidegraph.EncodeFeaturesCSR(ctx, numDocs, indptr, indices, true)
 if err != nil {
     log.Fatal(err)
 }
 defer feats.Close()
 
-simGraph, err := feats.BuildJaccard(ctx, tidegraph.BuildOptions{
+g, err := feats.BuildJaccard(ctx, tidegraph.BuildOptions{
     TopK:      32,
     Threshold: 0.35,
-    OutDir:    "./sim.graphar",
-    Engine:    tidegraph.EngineAuto,
-})`
-        : `ctx := context.Background()
-feats, err := tidegraph.EncodeFeaturesCSR(ctx, numNodes, indptr, indices, true)
-if err != nil {
-    log.Fatal(err)
-}
-defer feats.Close()
-
-simGraph, err := feats.BuildJaccard(ctx, tidegraph.BuildOptions{
-    TopK:      32,
-    Threshold: 0.35,
-    OutDir:    "./sim.graphar",
-    Engine:    tidegraph.EngineAuto,
 })`,
-      cpp: isZh
-        ? `#include "tidegraph.hpp"
+      cpp: `#include "tidegraph.hpp"
 
-tidegraph::CsvFeatureOpts f_opts{};
-f_opts.node_col = "doc_id";
-f_opts.features_col = "entities";
-f_opts.item_sep = ';';
+tidegraph::CsvFeatureOpts opts{};
+opts.node_col = "doc_id";
+opts.features_col = "entities";
+opts.item_sep = '|';
 
-auto feats = tidegraph::scan_features_csv("entities.csv", f_opts);
-auto sim_g = feats.build_jaccard(/*top_k=*/32, /*tau=*/0.35f, "./sim.graphar");
-
-auto vecs = tidegraph::load_vectors(embeddings_span, /*dim=*/768);
-auto knn_g = vecs.build_cosine_knn(32, 0.45f);`
-        : `#include "tidegraph.hpp"
-
-tidegraph::CsvFeatureOpts f_opts{};
-f_opts.node_col = "doc_id";
-f_opts.features_col = "entities";
-f_opts.item_sep = ';';
-
-auto feats = tidegraph::scan_features_csv("entities.csv", f_opts);
-auto sim_g = feats.build_jaccard(/*top_k=*/32, /*tau=*/0.35f, "./sim.graphar");
-
-auto vecs = tidegraph::load_vectors(embeddings_span, /*dim=*/768);
-auto knn_g = vecs.build_cosine_knn(32, 0.45f);`,
-    },
-  },
-  {
-    id: 'accel',
-    label: isZh ? '显式 GPU 与限速环形集群' : 'Strict GPU & Flight Ring',
-    receipt: isZh
-      ? '实测回执：40K (8 亿对) wgpu MinHash 加速 3.17× · 3 节点 Flight 单向环与单机结果 Δ = 0.0 且严格锁死网卡带宽'
-      : 'Measured receipt: 3.17× wgpu MinHash speedup on 800M pairs · 3-node Flight Ring bit-exact (Δ = 0.0) with strict NIC cap',
-    files: {
-      python: 'gpu_and_ring.py',
-      rust: 'src/distributed.rs',
-      go: 'cmd/ring_client/main.go',
-      cpp: 'examples/gpu_guard.cpp',
-    },
-    snippets: {
-      python: isZh
-        ? `import tidegraph as tg
-
-g = tg.import_graphar("./network.graphar")
-
-# 1. 显式锁定物理 GPU：自动缓存显存 CSR，无物理显卡立即报错防假回退
-with tg.use_engine("gpu"):
-    pr_gpu = g.pagerank(alpha=0.85)
-    sssp_gpu = g.sssp(source=0, delta=0.5)
-
-# 2. 分布式单向环：governor 令牌桶将网卡带宽限制在 150 MiB/s
-ring = tg.connect_ring(
-    peers=[
-        "http://10.0.0.11:50051",
-        "http://10.0.0.12:50051",
-        "http://10.0.0.13:50051",
-    ],
-    local_rank=0,
-    max_net_bw_bps=150 * 1024 * 1024,
-)
-part_g = feats.build_minhash(top_k=32, threshold_tau=0.30, engine=ring)`
-        : `import tidegraph as tg
-
-g = tg.import_graphar("./network.graphar")
-
-# 1. Explicit GPU scope: caches VRAM CSR; fails fast if no physical GPU
-with tg.use_engine("gpu"):
-    pr_gpu = g.pagerank(alpha=0.85)
-    sssp_gpu = g.sssp(source=0, delta=0.5)
-
-# 2. Unidirectional Flight ring with 150 MiB/s token-bucket NIC cap
-ring = tg.connect_ring(
-    peers=[
-        "http://10.0.0.11:50051",
-        "http://10.0.0.12:50051",
-        "http://10.0.0.13:50051",
-    ],
-    local_rank=0,
-    max_net_bw_bps=150 * 1024 * 1024,
-)
-part_g = feats.build_minhash(top_k=32, threshold_tau=0.30, engine=ring)`,
-      rust: isZh
-        ? `use tidegraph::{self as tg, BuildOpts, Engine};
-
-// 显式指定 Engine::Gpu：剔除 WARP/llvmpipe 软卡，拒绝静默回退 CPU
-let pr = graph.pagerank_on(0.85, 50, 1e-6, Engine::Gpu)?;
-let tris = graph.triangles_on(Engine::Gpu)?;
-
-// 组建带网卡令牌桶限速 (150 MiB/s) 的 Arrow Flight 单向流水环
-let ring = tg::connect_ring(
-    vec![
-        "http://10.0.0.11:50051".into(),
-        "http://10.0.0.12:50051".into(),
-        "http://10.0.0.13:50051".into(),
-    ],
-    0,
-    150 * 1024 * 1024,
-)?;
-let tile = feats.build_jaccard_on(
-    &BuildOpts::new(32, 0.35),
-    Engine::Ring(ring),
-)?;`
-        : `use tidegraph::{self as tg, BuildOpts, Engine};
-
-// Explicit Engine::Gpu rejects WARP/llvmpipe & silent CPU fallback
-let pr = graph.pagerank_on(0.85, 50, 1e-6, Engine::Gpu)?;
-let tris = graph.triangles_on(Engine::Gpu)?;
-
-// Rate-limited unidirectional Flight ring (150 MiB/s token bucket)
-let ring = tg::connect_ring(
-    vec![
-        "http://10.0.0.11:50051".into(),
-        "http://10.0.0.12:50051".into(),
-        "http://10.0.0.13:50051".into(),
-    ],
-    0,
-    150 * 1024 * 1024,
-)?;
-let tile = feats.build_jaccard_on(
-    &BuildOpts::new(32, 0.35),
-    Engine::Ring(ring),
-)?;`,
-      go: isZh
-        ? `// CGO_ENABLED=0 纯静态编译分布式控制面，直连 tidegraphd 工作环
-ring, err := tidegraph.DialRing(tidegraph.RingConfig{
-    Peers: []string{
-        "flight://10.0.0.11:50051",
-        "flight://10.0.0.12:50051",
-        "flight://10.0.0.13:50051",
-    },
-    LocalRank:   0,
-    MaxNetBwBps: 150 * 1024 * 1024, // 严格令牌桶网卡限速
-})
-if err != nil {
-    log.Fatal(err)
-}
-defer ring.Close()
-
-_ = ring.PingPeers(context.Background(), 2000)`
-        : `// Compiles with CGO_ENABLED=0 as a static binary dialing tidegraphd workers
-ring, err := tidegraph.DialRing(tidegraph.RingConfig{
-    Peers: []string{
-        "flight://10.0.0.11:50051",
-        "flight://10.0.0.12:50051",
-        "flight://10.0.0.13:50051",
-    },
-    LocalRank:   0,
-    MaxNetBwBps: 150 * 1024 * 1024, // Strict token-bucket NIC bandwidth cap
-})
-if err != nil {
-    log.Fatal(err)
-}
-defer ring.Close()
-
-_ = ring.PingPeers(context.Background(), 2000)`,
-      cpp: isZh
-        ? `#include "tidegraph.hpp"
-
-auto g = tidegraph::import_graphar("./network.graphar");
-
-// 显式指定物理 GPU；若算子不支持 GPU（如精确 SCC）立即抛出类型化 tidegraph::Error
-auto pr = g.pagerank(0.85f, 50, 1e-6f, TG_ENGINE_GPU);
-auto sssp = g.sssp(/*source=*/0, /*delta=*/0.5f, TG_ENGINE_GPU);
-
-// 切换为 100% 纯 CPU 执行（零显存触碰）
-auto scc = g.scc(TG_ENGINE_CPU);`
-        : `#include "tidegraph.hpp"
-
-auto g = tidegraph::import_graphar("./network.graphar");
-
-// Explicit physical GPU execution; throws typed tidegraph::Error if unavailable
-auto pr = g.pagerank(0.85f, 50, 1e-6f, TG_ENGINE_GPU);
-auto sssp = g.sssp(/*source=*/0, /*delta=*/0.5f, TG_ENGINE_GPU);
-
-// Force 100% pure CPU execution (zero VRAM allocation)
-auto scc = g.scc(TG_ENGINE_CPU);`,
+auto feats = tidegraph::scan_features_csv("doc_entities.csv", opts);
+auto g = feats.build_jaccard(32, 0.35f);
+auto [labels, q] = g.leiden(1.0f);`,
     },
   },
 ];
 
-const benchmarkSuites = [
+/* ---------- Section: measured results ---------- */
+const speedRows = [
+  { task: t('精确 Jaccard，2 万节点', 'Exact Jaccard, 20K nodes'), tg: '95.3 ms', base: 'SciPy 1.17', baseVal: '16,821 ms', ratio: '176×', pct: 95.31 / 16821.39 },
+  { task: t('精确 Jaccard，1 万节点', 'Exact Jaccard, 10K nodes'), tg: '27.6 ms', base: 'SciPy 1.17', baseVal: '3,692 ms', ratio: '134×', pct: 27.61 / 3691.92 },
+  { task: t('余弦 Top-32，2 万 × 256 维', 'Cosine Top-32, 20K × 256'), tg: '2,436 ms', base: 'scikit-learn 1.9', baseVal: '8,808 ms', ratio: '3.6×', pct: 2435.56 / 8808.36 },
+  { task: t('PageRank，10 万节点 100 万边', 'PageRank, 100K nodes, 1M edges'), tg: '23.3 ms', base: 'igraph 1.0', baseVal: '215.7 ms', ratio: '9.3×', pct: 23.3 / 215.72 },
+  { task: t('BFS，同一张图', 'BFS, same graph'), tg: '5.97 ms', base: 'igraph 1.0', baseVal: '54.0 ms', ratio: '9.0×', pct: 5.97 / 54.02 },
+  { task: t('三角形计数，200 万条无向边（GPU）', 'Triangle count, 2M undirected edges (GPU)'), tg: '48.1 ms', base: 'igraph 1.0', baseVal: '180.7 ms', ratio: '3.8×', pct: 48.1 / 180.69 },
+  { task: t('Leiden 社区发现', 'Leiden communities'), tg: '1,075 ms', base: 'igraph 1.0', baseVal: '6,718 ms', ratio: '6.2×', pct: 1075.31 / 6718.35 },
+  { task: t('CSV 解析建图，100 万条边', 'CSV parse to CSR, 1M edges'), tg: '553 ms', base: 'igraph 1.0', baseVal: '2,664 ms', ratio: '4.8×', pct: 553.18 / 2664.35 },
+];
+
+const accuracyRows = [
+  { check: t('PageRank、PPR、Katz、HITS', 'PageRank, PPR, Katz, HITS'), ref: t('numpy.linalg.solve 闭式解（float64）', 'numpy.linalg.solve closed form (float64)'), result: 'L∞ ≤ 8.66e-8' },
+  { check: t('介数、调和中心度', 'Betweenness, harmonic centrality'), ref: 'NetworkX 3.6, igraph 1.0', result: 'L∞ ≤ 5.96e-8' },
+  { check: t('Jaccard 与余弦 Top-K 剪枝', 'Jaccard and cosine Top-K pruning'), ref: t('O(N²) 全量枚举', 'Exhaustive O(N²) enumeration'), result: t('0 漏边，0 误报', '0 missed, 0 extra') },
+  { check: t('内存、核外、3 节点环的输出', 'In-memory, out-of-core, 3-node ring output'), ref: t('三者互相比对', 'Compared with each other'), result: t('CSR 逐位一致', 'Bit-identical CSR') },
+  { check: t('SSSP（4 种 Δ 步长与 wgpu）', 'SSSP (4 Δ widths and wgpu)'), ref: 'Dijkstra (float64)', result: 'L∞ ≤ 4.77e-7' },
+  { check: t('强连通分量、三角形', 'Strongly connected components, triangles'), ref: 'igraph 1.0', result: '487/487, 727/727' },
+  { check: t('SBM 植入社区恢复（μ ≤ 0.30）', 'Planted SBM recovery (μ ≤ 0.30)'), ref: t('植入的真实划分', 'Planted partition'), result: 'ARI = NMI = 1.0' },
+];
+
+/* ---------- Section: operators × backends ---------- */
+type Op = { fn: string; desc: string; cpu: boolean; gpu: boolean; ooc: boolean; ring: boolean };
+const opGroups: { name: string; ops: Op[] }[] = [
   {
-    id: 'cooccur',
-    label: isZh ? '幂律共现与高维 KNN (W2–W3)' : 'Co-Occurrence & KNN (W2–W3)',
-    summary: isZh
-      ? '80% 超级大户极端偏斜数据（Top-32, τ = 0.35）：核内融合稀有度剪枝与原地小顶堆，彻底消除 N×N 中间相似度矩阵。'
-      : '80% super-hub skewed datasets (Top-32, τ = 0.35): fused rarity prefix pruning and in-place Top-K min-heaps eliminate N×N dense matrices.',
-    items: [
-      {
-        title: isZh ? '20K 节点幂律精确 Jaccard 构图 (2 亿候选对)' : '20K-Node Power-Law Exact Jaccard (200M pairs)',
-        gain: isZh ? '提速 176.5× · 内存省 2,485×' : '176.5× faster · 2,485× less RAM',
-        tgLabel: 'TideGraph v0.2.0 (PPJoin + IDF)',
-        tgVal: '95.31 ms · 1.22 MB RAM',
-        tgPct: 1.8,
-        baseLabel: 'SciPy 1.17 CSR B @ B.T + Top-32',
-        baseVal: '16,821.39 ms · 3,033.97 MB RAM',
-        basePct: 100,
-      },
-      {
-        title: isZh ? '10K 节点幂律精确 Jaccard 构图 (5,000 万对)' : '10K-Node Power-Law Exact Jaccard (50M pairs)',
-        gain: isZh ? '提速 133.7× · 边集 100% 一致' : '133.7× faster · 100% exact edges',
-        tgLabel: 'TideGraph v0.2.0 (319,502 edges)',
-        tgVal: '27.61 ms · 1.22 MB RAM',
-        tgPct: 2.2,
-        baseLabel: 'SciPy 1.17 CSR Matrix Join',
-        baseVal: '3,691.92 ms · 758.23 MB RAM',
-        basePct: 100,
-      },
-      {
-        title: isZh ? '40K 节点 DOPH 加权 MinHash (8 亿候选对)' : '40K-Node DOPH 4-bit MinHash (800M pairs)',
-        gain: isZh ? 'Radeon 780M 核显较 16T CPU 快 3.17×' : '3.17× Radeon 780M wgpu vs 16T CPU',
-        tgLabel: 'TideGraph wgpu (DX12 / Vulkan)',
-        tgVal: '1,411.90 ms (CPU: 4,468.84 ms)',
-        tgPct: 31.6,
-        baseLabel: isZh ? '16 线程 CPU SWAR POPCNT (SciPy >12.1 GB 外推 >65s)' : '16-Thread CPU SWAR (SciPy >65s / >12.1 GB)',
-        baseVal: '4,468.84 ms',
-        basePct: 100,
-      },
-      {
-        title: isZh ? '20,000 × 256 稠密向量余弦 Top-32 KNN' : '20,000 × 256 Dense Cosine Top-32 KNN',
-        gain: isZh ? '较 sklearn 快 3.62× · 内存省 1,234×' : '3.62× vs sklearn · 1,234× less RAM',
-        tgLabel: 'TideGraph pulp L2-Tiled AVX-512',
-        tgVal: '2,435.56 ms · 1.24 MB RAM',
-        tgPct: 27.6,
-        baseLabel: 'scikit-learn 1.9 / OpenBLAS SGEMM',
-        baseVal: '8,808.36 ms · 1,525.88 MB RAM',
-        basePct: 100,
-      },
+    name: t('构图', 'Graph construction'),
+    ops: [
+      { fn: 'build_jaccard', desc: t('集合 Jaccard 相似度 Top-K', 'Set Jaccard similarity, Top-K'), cpu: true, gpu: false, ooc: true, ring: true },
+      { fn: 'build_minhash', desc: t('加权 MinHash 近似 Jaccard', 'Weighted MinHash, approximate Jaccard'), cpu: true, gpu: true, ooc: true, ring: true },
+      { fn: 'build_cosine_knn', desc: t('稠密向量余弦近邻', 'Cosine neighbours over dense vectors'), cpu: true, gpu: true, ooc: true, ring: false },
+      { fn: 'implicit_ppr', desc: t('不展开投影的二部图 PPR', 'Bipartite PPR without projection'), cpu: true, gpu: false, ooc: true, ring: false },
     ],
   },
   {
-    id: 'analytics',
-    label: isZh ? '100K 无标度图挖掘算子 (W4)' : '100K Graph Mining Suite (W4)',
-    summary: isZh
-      ? '100,000 节点 / 1,000,000 有向边（三角形与 Leiden 为 2M 无向边）：对比 C 语言 igraph 1.0、Rust rustworkx 0.18 / petgraph 0.8 与 SciPy 1.17。'
-      : '100,000 nodes / 1,000,000 directed edges (2M undirected for Triangles & Leiden) vs C igraph 1.0, rustworkx 0.18, petgraph 0.8, and SciPy 1.17.',
-    items: [
-      {
-        title: 'PageRank (α = 0.85, tol = 1e-6)',
-        gain: isZh ? '较 C igraph 快 9.26× · 较 NX 快 181.5×' : '9.26× vs C igraph · 181.5× vs NetworkX',
-        tgLabel: 'TideGraph Pull CSR + Rayon',
-        tgVal: '23.30 ms (wgpu: 69.52 ms)',
-        tgPct: 9.4,
-        baseLabel: 'C igraph 1.0 / rustworkx 0.18',
-        baseVal: '215.72 ms / 248.59 ms',
-        basePct: 100,
-      },
-      {
-        title: isZh ? '单源跳数距离 BFS / 带权最短路 SSSP' : 'Beamer Direction-Optimizing BFS / Weighted SSSP',
-        gain: isZh ? 'BFS 快 9.05× · SSSP 快 5.92× vs igraph' : '9.05× BFS · 5.92× SSSP vs C igraph',
-        tgLabel: 'TideGraph BFS (CPU) / SSSP (wgpu)',
-        tgVal: '5.97 ms / 41.59 ms',
-        tgPct: 16.9,
-        baseLabel: 'C igraph 1.0 (BFS / Dijkstra SSSP)',
-        baseVal: '54.02 ms / 246.31 ms',
-        basePct: 100,
-      },
-      {
-        title: isZh ? '度定向 DAG 三角形计数 (2M 无向边)' : 'Degree-Ordered DAG Triangle Counting (2M edges)',
-        gain: isZh ? '较 C igraph 快 3.76× · 较 rx 快 17.5×' : '3.76× vs C igraph · 17.5× vs rustworkx',
-        tgLabel: 'TideGraph wgpu / CPU SIMD',
-        tgVal: '48.10 ms (wgpu) / 55.16 ms (CPU)',
-        tgPct: 26.6,
-        baseLabel: 'C igraph 1.0 / rustworkx 0.18',
-        baseVal: '180.69 ms / 842.48 ms',
-        basePct: 100,
-      },
-      {
-        title: isZh ? '多级 Leiden 社区聚类 / 1 MiB 栈安全非递归 SCC' : 'Multi-Level Leiden / 1 MiB Stack-Safe Iterative SCC',
-        gain: isZh ? 'Leiden 快 6.25× · SCC 快 3.17× (零爆栈)' : '6.25× Leiden · 3.17× SCC (stack-safe)',
-        tgLabel: 'TideGraph Leiden / Iterative Tarjan SCC',
-        tgVal: '1,075.31 ms / 47.08 ms',
-        tgPct: 16.0,
-        baseLabel: isZh ? 'C igraph Leiden / SCC (原生 petgraph 1MiB 栈溢出)' : 'C igraph Leiden / SCC (petgraph overflows 1MiB)',
-        baseVal: '6,718.35 ms / 149.37 ms',
-        basePct: 100,
-      },
+    name: t('中心度', 'Centrality'),
+    ops: [
+      { fn: 'pagerank, ppr', desc: t('全局与个性化 PageRank', 'Global and personalised PageRank'), cpu: true, gpu: true, ooc: true, ring: false },
+      { fn: 'eigenvector, katz', desc: t('特征向量与 Katz 中心度', 'Eigenvector and Katz centrality'), cpu: true, gpu: true, ooc: true, ring: false },
+      { fn: 'hits, degree_centrality', desc: t('Hub/Authority 与度中心度', 'Hubs, authorities and degree'), cpu: true, gpu: false, ooc: true, ring: false },
+      { fn: 'betweenness, closeness, harmonic', desc: t('精确或采样的路径类中心度', 'Exact or sampled path centralities'), cpu: true, gpu: false, ooc: false, ring: false },
     ],
   },
   {
-    id: 'ingestion',
-    label: isZh ? '导图吞吐与 <1MB 核外流 (W1 & W5)' : 'Ingestion & <1MB Out-of-Core (W1 & W5)',
-    summary: isZh
-      ? '100,000 节点 / 999,945 条有向边（17.33 MB 文本 CSV）：平坦 64B 对齐 CSR 较邻接链表节省 62.9% 内存，核外挂载仅占 20 KB。'
-      : '100,000 nodes / 999,945 directed edges (17.33 MB CSV): 64B-aligned CSR saves 62.9% RAM over adjacency lists while scan_* mounts in 20 KB.',
-    items: [
-      {
-        title: isZh ? '核外按需挂载 scan_graphar vs 全量加载' : 'Out-of-Core Lazy Mount (scan_graphar) vs Eager Parquet',
-        gain: isZh ? '启动快 94× · 常驻内存仅 0.02 MB' : '94× faster startup · 0.02 MB resident RAM',
-        tgLabel: 'TideGraph scan_graphar (< 1 MB catalog)',
-        tgVal: '0.47 ms · 0.02 MB RAM',
-        tgPct: 1.5,
-        baseLabel: 'TideGraph import_graphar (full in-memory)',
-        baseVal: '44.28 ms · 8.77 MB RAM',
-        basePct: 100,
-      },
-      {
-        title: isZh ? '17.33 MB 文本 CSV 全量解析构建拓扑' : '17.33 MB Text CSV Edge List Parsing & CSR Sort',
-        gain: isZh ? '较 C igraph 快 4.82× · 较 NX 快 9.16×' : '4.82× vs C igraph · 9.16× vs NetworkX',
-        tgLabel: 'TideGraph import_csv (reused ByteRecord)',
-        tgVal: '553.18 ms · 8.77 MB CSR',
-        tgPct: 20.7,
-        baseLabel: 'C igraph 1.0 (2,664 ms) / NetworkX 3.6 (5,069 ms)',
-        baseVal: '2,664.35 ms · 31.5 MB RAM',
-        basePct: 100,
-      },
-      {
-        title: isZh ? 'Arrow IPC 页缓存零反序列化映射 & 拓扑内存密度' : 'Arrow IPC Page-Cache mmap & Topology RAM Footprint',
-        gain: isZh ? '较 CSV 快 24.3× · 较 petgraph 省 62.9% 内存' : '24.3× vs CSV · 62.9% less RAM than petgraph',
-        tgLabel: 'TideGraph import_ipc_mmap (flat 64B CSR)',
-        tgVal: '22.74 ms · 8.77 MB CSR',
-        tgPct: 37.1,
-        baseLabel: 'petgraph 0.8.3 DiGraph (doubly-linked lists)',
-        baseVal: '23.65 MB Topology RAM',
-        basePct: 100,
-      },
-      {
-        title: isZh ? '核外双缓冲全图 WCC / 按块索引 2 跳局部子图' : 'Out-of-Core Streaming WCC / Chunk-Indexed 2-Hop Subgraph',
-        gain: isZh ? '常驻目录 < 1 MB · 仅读前沿命中分块' : '< 1 MB catalog · reads touched chunks only',
-        tgLabel: 'TideGraph scan_graphar WCC / 2-hop subgraph()',
-        tgVal: '66.20 ms (WCC) / 35.94 ms (2-hop sub)',
-        tgPct: 12.3,
-        baseLabel: 'NetworkX 3.6 In-Memory WCC (>320 MB RAM)',
-        baseVal: '536.62 ms',
-        basePct: 100,
-      },
+    name: t('路径与连通性', 'Paths and connectivity'),
+    ops: [
+      { fn: 'bfs', desc: t('双方向广度优先搜索', 'Direction-optimising BFS'), cpu: true, gpu: true, ooc: true, ring: false },
+      { fn: 'sssp, astar', desc: t('带权最短路与 A*', 'Weighted shortest paths and A*'), cpu: true, gpu: true, ooc: true, ring: false },
+      { fn: 'wcc', desc: t('弱连通分量', 'Weakly connected components'), cpu: true, gpu: true, ooc: true, ring: false },
+      { fn: 'scc, toposort', desc: t('强连通分量与拓扑排序', 'Strong components and topological order'), cpu: true, gpu: false, ooc: true, ring: false },
     ],
   },
   {
-    id: 'accuracy',
-    label: isZh ? 'IEEE-754 双精度真值核验 (A1–A4)' : 'IEEE-754 float64 Accuracy (A1–A4)',
-    summary: isZh
-      ? '算得快同时必须算得准：全部 24 个算子与 5 条硬件执行轨均通过 IEEE-754 float64 闭式线性方程组解析解及多库交叉盲测。'
-      : 'Speed without precision drift: all 24 operators and 5 execution backends verified against IEEE-754 float64 closed-form solvers and multi-library oracles.',
-    items: [
-      {
-        title: isZh ? '连续谱与迭代中心度 (PageRank / PPR / Katz / Eigenvector / HITS)' : 'Spectral & Iterative Centralities vs numpy.linalg.solve (float64)',
-        gain: isZh ? 'L∞ ≤ 8.66×10⁻⁸ (< ε_f32) · Top-100 召回 100%' : 'L∞ ≤ 8.66×10⁻⁸ (< ε_f32) · 100% Top-100 recall',
-        tgLabel: isZh ? 'CPU / wgpu / <1MB 核外流三轨对比 float64 闭式真值' : 'CPU, wgpu & <1MB Out-of-Core vs float64 closed-form truth',
-        tgVal: 'Spearman ρ ≥ 0.999997',
-        tgPct: 100,
-        baseLabel: isZh ? '精确 Brandes 介数 / 调和接近中心度对比 NetworkX & igraph' : 'Exact Brandes Betweenness & Harmonic vs NetworkX & igraph',
-        baseVal: 'L∞ ≤ 5.96×10⁻⁸ (ρ = 1.000000)',
-        basePct: 100,
-      },
-      {
-        title: isZh ? 'PPJoin 精确 Jaccard 与 L2 分块余弦 KNN 无损剪枝核验' : 'PPJoin Exact Jaccard & Tiled Cosine KNN Pruning Exactness',
-        gain: isZh ? 'F1 = 100.00% · 0 漏边 · 0 误报' : 'F1 = 100.00% · 0 missed edges · 0 false positives',
-        tgLabel: isZh ? '对比全量 O(N²) 双精度暴力枚举真值 (11,832 & 32,000 边)' : 'Verified against exhaustive O(N²) float64 oracle (11,832 & 32,000 edges)',
-        tgVal: 'Precision = 1.0000 · Recall = 1.0000',
-        tgPct: 100,
-        baseLabel: isZh ? '单机内存 vs 核外双缓冲 vs 3 节点限速 Flight 单向环' : 'In-Memory vs Out-of-Core vs 3-Node Flight Ring',
-        baseVal: 'Bit-Exact CSR (Δ = 0.0)',
-        basePct: 100,
-      },
-      {
-        title: isZh ? '离散图论不变量 (BFS / Delta-SSSP / A* / WCC / SCC / MST / 割点桥)' : 'Discrete Graph Invariants (BFS, Delta-SSSP, A*, WCC, SCC, MST, Bridges)',
-        gain: isZh ? '全项误差 0 · 487/487 SCC · 727/727 三角形' : 'Zero structural drift · 487/487 SCC · 727/727 Triangles',
-        tgLabel: isZh ? '4 种步长 Δ ∈ {0, 0.1, 0.5, 2.0} + wgpu SSSP 最短路距离' : '4 Delta-Stepping widths + wgpu SSSP shortest-path distances',
-        tgVal: 'L∞ ≤ 4.77×10⁻⁷ · MST ΔW = 2.6×10⁻⁸',
-        tgPct: 100,
-        baseLabel: isZh ? '连通分量 / 强连通 / K-Core / 割点与桥对比 C igraph & SciPy' : 'WCC, SCC, K-Core, Cut-Vertices & Bridges vs C igraph & SciPy',
-        baseVal: 'ARI = 1.0000 · Exact Set Match',
-        basePct: 100,
-      },
-      {
-        title: isZh ? 'SBM 植入真值社区恢复 (Leiden Modularity & CPM / Louvain)' : 'Planted-Partition SBM Community Recovery (Leiden & Louvain)',
-        gain: isZh ? '混杂度 μ ≤ 0.30 达到 ARI = NMI = 1.0000' : 'ARI = NMI = 1.0000 across mixing μ ≤ 0.30',
-        tgLabel: isZh ? 'TideGraph 并行多级连通精炼 Leiden (μ = 0.10..0.30)' : 'TideGraph parallel connected-refinement Leiden (μ = 0.10..0.30)',
-        tgVal: '100% Ground-Truth Partition Recovery',
-        tgPct: 100,
-        baseLabel: isZh ? '高噪声边界 μ = 0.40 模块度与 C igraph 偏差 |ΔQ| < 0.0002' : 'High-noise regime μ = 0.40 modularity delta vs C igraph',
-        baseVal: 'ARI = 0.9964 · |ΔQ| = 0.0002',
-        basePct: 100,
-      },
+    name: t('社区与结构', 'Communities and structure'),
+    ops: [
+      { fn: 'leiden, louvain, lpa', desc: t('社区发现', 'Community detection'), cpu: true, gpu: false, ooc: true, ring: false },
+      { fn: 'triangles, clustering_coefficient', desc: t('三角形计数与聚类系数', 'Triangle count and clustering'), cpu: true, gpu: true, ooc: false, ring: false },
+      { fn: 'k_core, mst, bridges', desc: t('k 核、最小生成树、桥与割点', 'k-core, spanning tree, bridges, cut vertices'), cpu: true, gpu: false, ooc: true, ring: false },
+      { fn: 'subgraph, induced_subgraph', desc: t('k 跳邻域与诱导子图', 'k-hop neighbourhood and induced subgraph'), cpu: true, gpu: false, ooc: true, ring: false },
     ],
   },
 ];
+const backendCols = [
+  { key: 'cpu', label: 'CPU' },
+  { key: 'gpu', label: 'GPU' },
+  { key: 'ooc', label: t('核外', 'Out-of-core') },
+  { key: 'ring', label: t('分布式', 'Distributed') },
+] as const;
 
-const contrastRows = [
+/* ---------- Section: execution backends ---------- */
+const backends = [
   {
-    problemTitle: isZh ? '痛点一：热门实体引发 O(N²) 稠密矩阵爆炸与大 CSV 爆内存' : 'Bottleneck 1: O(N²) Super-Hub Clique Explosion & CSV OOM',
-    problemDesc: isZh
-      ? '一个高频基因或通用标签关联百万节点时，传统矩阵乘 (B @ B.T) 会物化数千亿个非零对（40K 节点即吞噬 >12.1 GB 内存）；几十 GB 的宽表 CSV 调 read_csv 直接触发宿主 OOM。'
-      : 'A single high-frequency hub tag shared by 1M nodes creates half a trillion pairs under B @ B.T (>12.1 GB RAM at just 40K nodes), while multi-tens-of-GB CSV edge tables crash eager readers.',
-    solutionTitle: isZh ? 'TideGraph 方案：核内融合稀有度前缀剪枝 + 两趟 <16 MiB 核外分桶' : 'TideGraph: Fused PPJoin Rarity Pruning + <16 MiB External Bucketing',
-    solutionDesc: isZh
-      ? '特征按全局逆文档频率升序重排，PPJoin 上界不满足阈值 τ 立即跳过交集并在寄存器小顶堆原地保留 Top-K（峰值中间内存仅 1.22 MB）；scan_csv 走两趟有界缓冲外部归并分桶，常驻内存 < 1 MB。'
-      : 'Features sort ascending by global frequency so PPJoin upper bounds skip hub pairs before intersection and update per-node Top-K heaps in place (1.22 MB peak workspace). scan_csv buckets huge CSVs on disk in < 1 MB resident RAM.',
+    title: t('CPU，默认', 'CPU, by default'),
+    body: t(
+      '默认构建只依赖 CPU，不链接任何显卡驱动，在没有显卡的服务器和 CI 上直接运行。',
+      'The default build depends on the CPU only and links no GPU driver, so it runs on servers and CI machines without a GPU.',
+    ),
+    code: 'pip install tidegraph',
+    codeLang: 'bash',
+    href: urls.quickstart,
   },
   {
-    problemTitle: isZh ? '痛点二：分布式全网 Shuffle 风暴打垮共享机房交换机' : 'Bottleneck 2: All-to-All Distributed Shuffle Saturating Switches',
-    problemDesc: isZh
-      ? '重量级分布式大数据引擎在跨机图投影与聚合时发起 N×N 全网交叉并发洗牌（All-to-All Shuffle），瞬时突发流量极易打满机架交换机并拖垮同网段在线服务。'
-      : 'Heavyweight cluster frameworks trigger N×N All-to-All cross-node shuffles during graph projection and aggregation, saturating top-of-rack switches and starving co-located production traffic.',
-    solutionTitle: isZh ? 'TideGraph 方案：Arrow Flight 单向流水环 + governor 网卡令牌桶限速' : 'TideGraph: Unidirectional Arrow Flight Ring + governor NIC Rate Cap',
-    solutionDesc: isZh
-      ? '严禁全网交叉洗牌。tidegraphd 节点仅向环上下游唯一邻居接力压缩 Arrow 分块，且发送端强制串入 governor 令牌桶限速器（max_net_bw_bps），将网卡带宽严格锁死在安全阈值内。'
-      : 'Eliminates cross-cluster shuffle storms. tidegraphd nodes relay compressed Arrow shards strictly to their single downstream ring neighbor, paced at the socket by a governor token-bucket limiter (max_net_bw_bps).',
+    title: 'GPU',
+    body: t(
+      '启用 gpu 特性后可用 CUDA 或 wgpu（Vulkan、DX12、Metal）。显式指定 GPU 而设备或算子不支持时，调用直接报错，不会改用 CPU。',
+      'With the gpu feature, kernels run on CUDA or wgpu (Vulkan, DX12, Metal). If you ask for the GPU and the device or operator is unsupported, the call fails instead of switching to CPU.',
+    ),
+    code: 'with tg.use_engine("gpu"):\n    pr = g.pagerank()',
+    codeLang: 'python',
+    href: urls.gpu,
   },
   {
-    problemTitle: isZh ? '痛点三：强绑 CUDA 驱动编译报错，或显式指定 GPU 却静默退回 CPU' : 'Bottleneck 3: Hard CUDA Driver Lock-In or Silent CPU Fallback',
-    problemDesc: isZh
-      ? '传统加速库要么强绑特定版本 CUDA 动态库导致无卡服务器无法启动，要么在算子不支持或遇软件模拟适配器时静默退回 CPU 慢速执行，误导用户性能预期。'
-      : 'Legacy GPU graph libraries either fail to load on CPU-only hosts due to hard libcuda links, or silently fall back to CPU execution when an operator or physical device is missing.',
-    solutionTitle: isZh ? 'TideGraph 方案：默认零驱动纯 CPU 构建 + 显式 GPU 严格防降级契约' : 'TideGraph: Zero-Driver Default Build + Strict Explicit-GPU Fail-Fast',
-    solutionDesc: isZh
-      ? '默认构建零显卡驱动依赖；gpu 特性同时支持 cudarc 动态加载 PTX 与跨厂商 wgpu（NVIDIA / AMD / Intel / Apple M）。仅 Auto 允许回退；显式指定 GPU 时剔除 WARP/llvmpipe 软卡并在不支持时立即报类型化错误。'
-      : 'Default builds link zero GPU drivers. Enabling gpu dynamically loads CUDA PTX and cross-vendor wgpu (Vulkan/DX12/Metal), filters out WARP/llvmpipe software adapters, and fails fast whenever explicit GPU is requested but unavailable.',
+    title: t('核外', 'Out-of-core'),
+    body: t(
+      '图大于内存时用 scan_* 挂载，按块读取。构图任务写入断点，中断后从上次完成的分块继续。',
+      'Graphs larger than memory are mounted with scan_* and read in chunks. Graph builds write checkpoints and resume from the last finished tile.',
+    ),
+    code: 'g = tg.scan_csv("edges.csv", cache_dir="./cache")',
+    codeLang: 'python',
+    href: urls.outOfCore,
+  },
+  {
+    title: t('多机', 'Multiple machines'),
+    body: t(
+      '多台机器组成单向环，每台只向下一台发送数据，发送速率受令牌桶限制，不会占满共享网络。',
+      'Machines form a one-way ring. Each sends only to the next one, paced by a token bucket so the shared network is never saturated.',
+    ),
+    code: 'ring = tg.connect_ring(peers, local_rank=0,\n    max_net_bw_bps=150 * 1024**2)',
+    codeLang: 'python',
+    href: urls.ring,
   },
 ];
 
-const operatorGroups = [
-  {
-    category: isZh ? '关联与近邻计算构图' : 'Similarity & KNN Graph Construction',
-    ops: [
-      { fn: 'build_jaccard', desc: isZh ? '无损 PPJoin 稀有度前缀剪枝精确 Jaccard' : 'Exact PPJoin rarity-pruned Top-K Jaccard', tracks: ['CPU', 'OOC', 'Ring'] },
-      { fn: 'build_minhash', desc: isZh ? '64 字节 DOPH 4-bit 加权 MinHash 签名构图' : '64-byte DOPH 4-bit weighted MinHash join', tracks: ['CPU', 'GPU', 'OOC', 'Ring'] },
-      { fn: 'build_cosine_knn', desc: isZh ? 'L2 缓存分块 SIMD / GPU 着色器稠密余弦近邻' : 'L2-tiled SIMD / GPU shader dense Cosine KNN', tracks: ['CPU', 'GPU', 'OOC'] },
-      { fn: 'implicit_ppr', desc: isZh ? '免物化二部图双步马尔可夫个性化随机游走' : 'Projection-free bipartite Personalized PageRank', tracks: ['CPU', 'OOC'] },
-    ],
-  },
-  {
-    category: isZh ? '七大中心度与谱评估家族' : '7-Centrality & Spectral Suite',
-    ops: [
-      { fn: 'pagerank / ppr', desc: isZh ? '悬空质量守恒 Pull-SpMV 全图与个性化 PageRank' : 'Dangling-mass-conserving Pull PageRank & PPR', tracks: ['CPU', 'GPU', 'OOC'] },
-      { fn: 'eigenvector / katz', desc: isZh ? '幂迭代特征向量中心度与衰减路径 Katz 中心度' : 'Power-iteration Eigenvector & attenuated Katz', tracks: ['CPU', 'GPU', 'OOC'] },
-      { fn: 'hits / degree_centrality', desc: isZh ? '双向 Hub-Authority 评分与带权/无权度中心度' : 'Bidirectional HITS hubs/authorities & degree', tracks: ['CPU', 'OOC'] },
-      { fn: 'betweenness / closeness / harmonic', desc: isZh ? '零拷贝精确 Brandes 与 K-枢轴并行采样近似' : 'Zero-copy exact Brandes & K-pivot parallel sampling', tracks: ['CPU'] },
-    ],
-  },
-  {
-    category: isZh ? '最短路、遍历与连通性' : 'Traversal, Shortest Paths & Connectivity',
-    ops: [
-      { fn: 'bfs', desc: isZh ? 'Beamer 双方向自适应 (Top-Down / Bottom-Up) 广搜' : 'Beamer Direction-Optimizing BFS', tracks: ['CPU', 'GPU', 'OOC'] },
-      { fn: 'sssp / astar', desc: isZh ? '并行分桶 Delta-Stepping、Dijkstra 与启发式 A*' : 'Parallel Delta-Stepping, Dijkstra & A* search', tracks: ['CPU', 'GPU', 'OOC'] },
-      { fn: 'wcc', desc: isZh ? 'Afforest 采样跳指针无锁并查集弱连通分量' : 'Afforest neighbor-sampled lock-free Union-Find WCC', tracks: ['CPU', 'GPU', 'OOC'] },
-      { fn: 'scc / toposort', desc: isZh ? '1 MiB 栈安全显式帧非递归 Tarjan 强连通与拓扑序' : '1 MiB stack-safe iterative Tarjan SCC & DAG toposort', tracks: ['CPU', 'OOC'] },
-    ],
-  },
-  {
-    category: isZh ? '社区发现、骨架树与子图抽取' : 'Community, Spanning Trees & Subgraphs',
-    ops: [
-      { fn: 'leiden / louvain / lpa', desc: isZh ? '支持 Modularity 与防分辨率极限 CPM 的多级连通精炼聚类' : 'Multi-level Leiden (Modularity & CPM), Louvain & LPA', tracks: ['CPU', 'OOC (LPA)'] },
-      { fn: 'triangles / clustering_coefficient', desc: isZh ? '度定向有向无环图 (DAG) 无锁并行精确三角形计数' : 'Degree-ordered DAG exact triangle counting & clustering', tracks: ['CPU', 'GPU'] },
-      { fn: 'k_core / mst / bridges', desc: isZh ? '线性桶剥离核分解、Kruskal 最小生成森林、割点与桥边' : 'Linear bucket-peeling K-Core, Kruskal MST, cut-vertices & bridges', tracks: ['CPU', 'OOC (K-Core)'] },
-      { fn: 'subgraph / induced_subgraph', desc: isZh ? 'O(1) 定位分块偏移按需抽取 k 跳邻域、诱导子图与转置' : 'O(1) chunk-indexed k-hop neighborhood, induced subgraph & transpose', tracks: ['CPU', 'OOC'] },
-    ],
-  },
-];
-
-const llmEndpoints = [
-  {
-    path: '/llms.txt',
-    href: urls.llmsTxt,
-    desc: isZh ? '全站分级文档索引（直连各页纯净 .md 原文）' : 'Structured index linking every doc to its raw .md source',
-  },
-  {
-    path: '/llms-small.txt',
-    href: urls.llmsSmall,
-    desc: isZh ? '<12K Tokens 单文件多语言 API 速查上下文' : '<12K-token single-file multi-SDK API reference',
-  },
-  {
-    path: '/llms-full.txt',
-    href: urls.llmsFull,
-    desc: isZh ? '剥离全部组件标签后的完整 Markdown 语料' : 'Complete JSX-stripped Markdown documentation corpus',
-  },
-  {
-    path: '/llms-chunks.json',
-    href: urls.llmsChunks,
-    desc: isZh ? '按标题切分的静态 RAG / 向量检索切片 JSON' : 'Heading-segmented JSON chunks with SDK & anchor metadata',
-  },
-  {
-    path: '/SKILL.md',
-    href: urls.skillMd,
-    desc: isZh ? 'Claude Code / Cursor / Antigravity / Codex 直装技能规范' : 'Drop-in agent skill for Claude Code, Cursor, Antigravity & Codex',
-  },
+/* ---------- Close: per-language install ---------- */
+const installs = [
+  { name: 'Python', cmd: 'pip install tidegraph', note: t('Python 3.10+，预编译包', 'Python 3.10+, prebuilt wheels'), href: urls.sdkPython },
+  { name: 'Rust', cmd: 'cargo add tidegraph', note: t('Rust 1.85+，GPU 需加 --features gpu', 'Rust 1.85+, add --features gpu for GPU'), href: urls.sdkRust },
+  { name: 'Go', cmd: 'go get github.com/xy200303/TideGraph/sdks/go', note: t('cgo 进程内调用，或纯 Go 远程客户端', 'In-process cgo, or a pure-Go remote client'), href: urls.sdkGo },
+  { name: 'C++20', cmd: '#include "tidegraph.hpp"', note: t('单头文件，链接 libtidegraph_ffi', 'Single header, links libtidegraph_ffi'), href: urls.sdkCpp },
+  { name: 'C', cmd: '#include "tidegraph.h"', note: t('C99 ABI，其他语言绑定的基础', 'C99 ABI that every binding is built on'), href: urls.sdkC },
 ];
 ---
 
 <!doctype html>
-<html lang={isZh ? 'zh-CN' : 'en'} data-theme="dark">
+<html lang={isZh ? 'zh-CN' : 'en'} data-theme="light">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>
-      {isZh
-        ? 'TideGraph（汐图）v0.2.0 — 全尺度高性能图计算与关联挖掘引擎'
-        : 'TideGraph v0.2.0 — All-Scale Graph Computing & Similarity Mining Engine'}
-    </title>
+    <title>{t('TideGraph 汐图：Rust 图计算库', 'TideGraph: a graph computing library in Rust')}</title>
     <meta
       name="description"
-      content={
-        isZh
-          ? '单行导入或 <1 MB 核外挂载百亿边图，内置无损稀有度剪枝 Jaccard 共现构图（较 SciPy 快 176.5 倍）、多厂商物理 GPU（CUDA PTX + wgpu）与网卡限速 Arrow Flight 单向环的 Rust/Python/Go/C++20 图计算引擎。'
-          : 'Zero-Context Rust core with Python (pip install tidegraph), Go, and C++20 SDKs. <1 MB out-of-core CSV/GraphAr streaming, 176.5x faster power-law Jaccard construction, multi-vendor GPUs, and rate-limited Arrow Flight rings.'
-      }
+      content={t(
+        'TideGraph 是用 Rust 编写的图计算库，Python、Go、C++ 可直接调用。支持 CSV 导入、超出内存的大图、Jaccard 与余弦构图、24 种图算法、GPU 与多机运行。',
+        'TideGraph is a graph computing library written in Rust with Python, Go and C++ bindings. CSV import, graphs larger than memory, Jaccard and cosine graph construction, 24 graph algorithms, GPU and multi-machine execution.',
+      )}
     />
-    <link rel="icon" type="image/svg+xml" href={faviconSrc} />
+    <link rel="icon" type="image/svg+xml" href={withBase('/favicon.svg')} />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600&family=Geist:wght@400;500;600;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap"
     />
-    <link rel="llms" type="text/plain" title="LLM Documentation Index" href={urls.llmsTxt} />
-    <link rel="alternate" type="text/plain" title="Compact LLM Reference" href={urls.llmsSmall} />
+    <link rel="alternate" type="text/plain" title="llms.txt" href={urls.llmsTxt} />
     <script is:inline>
       (function () {
-        const stored = typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme');
-        const theme = stored === 'light' ? 'light' : 'dark';
-        document.documentElement.dataset.theme = theme;
+        var stored = null;
+        try { stored = localStorage.getItem('starlight-theme'); } catch (_) {}
+        var dark = stored === 'dark' || (stored !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.dataset.theme = dark ? 'dark' : 'light';
       })();
     </script>
   </head>
   <body>
-    <!-- Top Sticky Product Header -->
-    <header class="tg-header">
-      <div class="tg-container tg-header-inner">
-        <div class="tg-brand-group">
-          <a class="tg-brand" href={urls.home}>
-            <img src={logoSrc} width="28" height="28" alt="TideGraph" />
-            <span class="tg-brand-text">TideGraph</span>
-          </a>
-          <a
-            class="tg-release-pill"
-            href={urls.releaseTag}
-            target="_blank"
-            rel="noopener"
-            title={isZh ? '查看 GitHub v0.2.0 正式发布说明与预编译包' : 'View v0.2.0 GitHub Release & prebuilt wheels'}
-          >
-            <span class="tg-release-dot" aria-hidden="true"></span>
-            <span>v0.2.0</span>
-          </a>
-        </div>
+    <a class="skip" href="#main">{t('跳到正文', 'Skip to content')}</a>
 
-        <nav class="tg-nav" aria-label={isZh ? '主导航' : 'Primary navigation'}>
-          <a href={urls.quickstart}>{isZh ? '快速上手' : 'Quickstart'}</a>
-          <a href={urls.algorithms}>{isZh ? '算子矩阵' : 'Algorithms'}</a>
-          <a href={urls.benchmarks}>{isZh ? '评测基准' : 'Benchmarks'}</a>
-          <a href={urls.sdkPython}>SDKs</a>
-          <a href={urls.llmDocs} class="tg-nav-mono">llms.txt</a>
+    <header class="nav">
+      <div class="wrap nav-row">
+        <a class="wordmark" href={urls.home} aria-label="TideGraph">
+          <img src={withBase('/logo.svg')} width="24" height="24" alt="" />
+          <span>TideGraph</span>
+        </a>
+        <nav class="nav-links" aria-label={t('主导航', 'Primary')}>
+          <a href={urls.quickstart}>{t('文档', 'Docs')}</a>
+          <a href={urls.algorithms}>{t('算法', 'Algorithms')}</a>
+          <a href={urls.benchmarks}>{t('评测', 'Benchmarks')}</a>
+          <a href={urls.release}>{t('更新日志', 'Releases')}</a>
         </nav>
-
-        <div class="tg-header-actions">
-          <a href={urls.altLang} class="tg-util-link" lang={isZh ? 'en' : 'zh-CN'}>
-            {isZh ? 'English' : '简体中文'}
-          </a>
-          <button
-            type="button"
-            id="tg-theme-toggle"
-            class="tg-icon-btn"
-            aria-label={isZh ? '切换深浅色外观' : 'Toggle dark or light theme'}
-            title={isZh ? '切换深浅色外观' : 'Toggle dark or light theme'}
-          >
-            <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-              <circle cx="12" cy="12" r="4"></circle>
-              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
-            </svg>
-            <svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
-            </svg>
+        <div class="nav-tools">
+          <a class="nav-lang" href={urls.altLang} lang={isZh ? 'en' : 'zh-CN'}>{isZh ? 'English' : '中文'}</a>
+          <button type="button" class="icon-btn" id="theme-toggle" aria-label={t('切换深色或浅色', 'Switch dark or light')}>
+            <svg class="i-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4"></path></svg>
+            <svg class="i-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M20.5 13.2A8.5 8.5 0 1 1 10.8 3.5a6.6 6.6 0 0 0 9.7 9.7z"></path></svg>
           </button>
-          <a
-            href={urls.repo}
-            target="_blank"
-            rel="noopener"
-            class="tg-gh-btn"
-            aria-label="GitHub Repository"
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-              <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.18-3.09-.12-.29-.51-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.59.24 2.76.12 3.05.74.81 1.18 1.83 1.18 3.09 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.06.78 2.14 0 1.55-.01 2.79-.01 3.17 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>
-            </svg>
-            <span>GitHub</span>
+          <a class="icon-btn" href={urls.repo} aria-label="GitHub">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56v-2c-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.18-3.09-.12-.29-.51-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.59.24 2.76.12 3.05.74.81 1.18 1.83 1.18 3.09 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
           </a>
         </div>
       </div>
     </header>
 
-    <main>
-      <!-- ================= VIEWPORT 1: PRODUCT LAUNCH HERO & WORKBENCH ================= -->
-      <section class="tg-hero">
-        <div class="tg-container tg-hero-layout">
-          <!-- Left: Thesis, 1-Click Install Switcher, Primary CTAs, Verified Specs -->
-          <div class="tg-hero-left">
-            <h1 class="tg-display">
-              {
-                isZh
-                  ? '单行挂载百亿边图，毫秒级算完幂律共现与社区聚类。'
-                  : 'From a single CSV to billion-edge graphs, in one zero-copy engine.'
-              }
-            </h1>
-
-            <p class="tg-hero-lead">
-              {
-                isZh
-                  ? '以 Rust 2024 原生构建，通过 C99 ABI 与 Arrow C Data 零拷贝服务 Python、Go 与 C++20。小图一行导入多列 CSV 秒算 24 种中心度与社区算子；大图以 < 1 MB 常驻内存核外分桶流式执行，配合无损稀有度剪枝 Jaccard（较 SciPy 快 176.5 倍）、多厂商物理 GPU 与网卡限速 Flight 单向环。'
-                  : 'Built natively in Rust 2024 with zero-copy Arrow C Data bindings for Python, Go, and C++20. Import named-column CSVs in one line for 24 graph algorithms, or stream larger-than-RAM networks in < 1 MB resident RAM with 176.5× faster lossless Jaccard pruning, multi-vendor GPUs, and bandwidth-capped Arrow Flight rings.'
-              }
+    <main id="main">
+      <!-- Hero: claim on the left, the computed figure on the right -->
+      <section class="hero">
+        <div class="wrap hero-grid">
+          <div class="hero-text">
+            <h1>{isZh ? <><span class="nb">从一份 CSV</span><span class="nb">到百亿条边的图计算</span></> : 'From one CSV to billions of edges'}</h1>
+            <p class="lead">
+              {t(
+                'Rust 编写的图计算库，可在 Python、Go、C++ 中调用。内存放不下的图按块从磁盘读取。',
+                'A graph library in Rust for Python, Go and C++. Graphs too big for memory stream from disk.',
+              )}
             </p>
+            <div class="install" data-copy-root>
+              <code><span class="prompt" aria-hidden="true">$</span> pip install tidegraph</code>
+              <button type="button" class="copy" data-copy="pip install tidegraph" data-label={t('复制', 'Copy')} data-done={t('已复制', 'Copied')}>{t('复制', 'Copy')}</button>
+            </div>
+            <div class="actions">
+              <a class="btn btn-solid" href={urls.quickstart}>{t('快速上手', 'Get started')}</a>
+              <a class="btn btn-line" href={urls.pdf}>{t('技术报告（PDF）', 'Technical report (PDF)')}</a>
+            </div>
+          </div>
 
-            <!-- Interactive Ecosystem Install Switcher (Syncs with Code Workbench!) -->
-            <div class="tg-install-box" aria-label={isZh ? '快速安装命令' : 'Package installation command'}>
-              <div class="tg-install-tabs" role="tablist" aria-label={isZh ? '选择语言包管理器' : 'Select package manager'}>
-                {
-                  installTargets.map((item, idx) => (
-                    <button
-                      type="button"
-                      role="tab"
-                      class="tg-install-tab"
-                      id={`pkg-tab-${item.id}`}
-                      aria-selected={idx === 0 ? 'true' : 'false'}
-                      tabindex={idx === 0 ? 0 : -1}
-                      data-lang-sync={item.id}
-                      data-verb={item.verb}
-                      data-target={item.target}
-                      data-cmd={item.cmd}
-                      data-note={item.note}
-                    >
-                      {item.pkgLabel}
-                    </button>
-                  ))
-                }
-              </div>
-              <div class="tg-install-bar" id="tg-install-cmd-wrap" data-raw-cmd={installTargets[0].cmd}>
-                <span class="tg-prompt-sigil" aria-hidden="true">$</span>
-                <code class="tg-install-code">
-                  <span id="tg-install-verb" class="tg-tok-verb">{installTargets[0].verb}</span>{' '}
-                  <span id="tg-install-target" class="tg-tok-pkg">{installTargets[0].target}</span>
-                </code>
-                <button
-                  type="button"
-                  id="tg-copy-install-btn"
-                  class="tg-copy-btn"
-                  data-copy={isZh ? '复制' : 'Copy'}
-                  data-copied={isZh ? '已复制' : 'Copied'}
-                >
-                  {isZh ? '复制' : 'Copy'}
+          <figure class="hero-fig">
+            <div class="fig-code">
+              <Code code={heroCode} lang="python" themes={{ light: 'github-light', dark: 'github-dark-dimmed' }} defaultColor={false} />
+            </div>
+            <svg class="graph" viewBox={`0 0 ${karate.width} ${karate.height}`} role="img" aria-labelledby="fig1-cap">
+              <g class="edges">
+                {figEdges.map((e) => <line x1={e.x1} y1={e.y1} x2={e.x2} y2={e.y2} />)}
+              </g>
+              <g class="nodes">
+                {figNodes.map((n) => <circle cx={n.x} cy={n.y} r={n.r} class={`c${n.c % 4}`} />)}
+              </g>
+            </svg>
+            <figcaption id="fig1-cap">
+              {t(
+                `Zachary 空手道俱乐部网络，${karate.num_nodes} 个节点、${karate.num_edges} 条边。颜色是 leiden() 划分出的 ${karate.num_communities} 个社区（模块度 ${modularity}），节点大小与 pagerank() 得分成正比。`,
+                `Zachary's karate club, ${karate.num_nodes} nodes and ${karate.num_edges} edges. Colour is one of the ${karate.num_communities} communities found by leiden() (modularity ${modularity}); node size follows pagerank().`,
+              )}
+            </figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <!-- Three ways to get a graph -->
+      <section class="sec" aria-labelledby="modes-h">
+        <div class="wrap">
+          <div class="sec-head">
+            <h2 id="modes-h">{t('导入、扫描或构建', 'Import, scan or build')}</h2>
+            <p>{t('三个前缀对应三种数据来源，得到的都是同一种 Graph 对象。', 'Three prefixes for three kinds of input. All of them return the same Graph object.')}</p>
+          </div>
+
+          <div class="modes" data-tabs="mode">
+            <div class="mode-tabs" role="tablist" aria-label={t('数据来源', 'Input')}>
+              {modes.map((m, i) => (
+                <button type="button" role="tab" class="mode-tab" id={`mode-tab-${m.id}`} aria-controls={`mode-${m.id}`} aria-selected={i === 0 ? 'true' : 'false'} tabindex={i === 0 ? 0 : -1} data-tab={m.id}>
+                  <code>{m.verb}</code>
+                  <span>{m.label}</span>
                 </button>
-              </div>
-              <p id="tg-install-note" class="tg-install-note">{installTargets[0].note}</p>
+              ))}
             </div>
 
-            <div class="tg-hero-ctas">
-              <a class="tg-btn-solid" href={urls.quickstart}>
-                {isZh ? '5 分钟快速上手' : 'Start Quickstart'}
-              </a>
-              <a class="tg-btn-outline" href={urls.benchmarkPdf} target="_blank" rel="noopener">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                  <polyline points="14 2 14 8 20 8"></polyline>
-                </svg>
-                <span>{isZh ? '19 页性能与精度报告 (PDF)' : '19-Page Technical Report (PDF)'}</span>
-              </a>
-              <a class="tg-btn-outline" href={urls.overview}>
-                {isZh ? '浏览完整文档' : 'Documentation'}
-              </a>
-            </div>
-
-            <dl class="tg-proof-bar">
-              <div>
-                <dt>{isZh ? '核外挂载常驻内存' : 'Out-of-Core Mount'}</dt>
-                <dd>&lt; 1 MB (0.47 ms)</dd>
-              </div>
-              <div>
-                <dt>{isZh ? '幂律精确 Jaccard' : 'Power-Law Jaccard'}</dt>
-                <dd>176.5× vs SciPy</dd>
-              </div>
-              <div>
-                <dt>{isZh ? '双精度解析真值误差' : 'float64 Oracle Error'}</dt>
-                <dd>L∞ ≤ 8.66e-8</dd>
-              </div>
-            </dl>
-          </div>
-
-          <!-- Right: Interactive 2-Axis Live Code Workbench (3 Workflows x 4 Languages) -->
-          <div class="tg-workbench" aria-label={isZh ? '多场景多语言实时代码工作台' : 'Multi-workflow and multi-language code workbench'}>
-            <!-- Top Row: Workflow Selector -->
-            <div class="tg-wb-scenarios" role="tablist" aria-label={isZh ? '选择工程场景' : 'Select workflow scenario'}>
-              {
-                scenarios.map((sc, idx) => (
-                  <button
-                    type="button"
-                    role="tab"
-                    class="tg-wb-scenario-btn"
-                    id={`sc-tab-${sc.id}`}
-                    aria-selected={idx === 0 ? 'true' : 'false'}
-                    tabindex={idx === 0 ? 0 : -1}
-                    data-scenario={sc.id}
-                    data-receipt={sc.receipt}
-                  >
-                    {sc.label}
-                  </button>
-                ))
-              }
-            </div>
-
-            <!-- Sub-bar: Language Tabs + Filename + Copy -->
-            <div class="tg-wb-toolbar">
-              <div class="tg-wb-langs" role="tablist" aria-label={isZh ? '选择 SDK 语言' : 'Select SDK language'}>
-                {
-                  (['python', 'rust', 'go', 'cpp'] as const).map((langKey, idx) => (
-                    <button
-                      type="button"
-                      role="tab"
-                      class="tg-wb-lang-btn"
-                      aria-selected={idx === 0 ? 'true' : 'false'}
-                      tabindex={idx === 0 ? 0 : -1}
-                      data-wb-lang={langKey}
-                    >
-                      {langKey === 'python' ? 'Python' : langKey === 'rust' ? 'Rust' : langKey === 'go' ? 'Go' : 'C++20'}
-                    </button>
-                  ))
-                }
-              </div>
-
-              <div class="tg-wb-meta">
-                <span id="tg-wb-filename" class="tg-wb-file">{scenarios[0].files.python}</span>
-                <button
-                  type="button"
-                  id="tg-copy-wb-btn"
-                  class="tg-copy-btn"
-                  data-copy={isZh ? '复制代码' : 'Copy'}
-                  data-copied={isZh ? '已复制' : 'Copied'}
-                >
-                  {isZh ? '复制代码' : 'Copy'}
-                </button>
-              </div>
-            </div>
-
-            <!-- Code Panels (3 x 4 = 12 pre-rendered Shiki dual-theme panels) -->
-            <div class="tg-wb-body">
-              {
-                scenarios.map((sc, sIdx) =>
-                  (['python', 'rust', 'go', 'cpp'] as const).map((langKey, lIdx) => (
-                    <div
-                      class="tg-wb-panel"
-                      hidden={!(sIdx === 0 && lIdx === 0)}
-                      data-panel-scenario={sc.id}
-                      data-panel-lang={langKey}
-                      data-panel-file={sc.files[langKey]}
-                      data-raw-code={sc.snippets[langKey]}
-                    >
-                      <Code
-                        code={sc.snippets[langKey]}
-                        lang={langKey}
-                        themes={{ light: 'github-light', dark: 'github-dark' }}
-                        defaultColor={false}
-                      />
-                    </div>
-                  ))
-                )
-              }
-            </div>
-
-            <!-- Bottom Measured Execution Receipt Bar -->
-            <div class="tg-wb-receipt" aria-live="polite">
-              <span class="tg-receipt-indicator" aria-hidden="true"></span>
-              <span id="tg-wb-receipt-text">{scenarios[0].receipt}</span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- ================= VIEWPORT 2: UNIFIED DATAFLOW & HARDWARE ARCHITECTURE ================= -->
-      <section class="tg-band" aria-labelledby="arch-flow-title">
-        <div class="tg-container">
-          <div class="tg-band-header">
-            <div>
-              <h2 id="arch-flow-title">
-                {isZh ? '三种接入路径，同一个零 Context 双态图句柄' : 'Three Ingestion Paths, One Zero-Context Dual-State Handle'}
-              </h2>
-              <p>
-                {
-                  isZh
-                    ? '无需先初始化 Context，也无需手动调用 .to_gpu() 搬运张量。Graph 句柄在内部统一封装内存平坦 CSR（含惰性显存驻留缓存）与 < 1 MB 磁盘分块目录，所有算法签名在单机内存、核外 NVMe 双缓冲与多机环形流之间保持完全一致。'
-                    : 'No mandatory Context boilerplate and no manual .to_gpu() transfers. A single Graph handle unifies in-memory 64B-aligned CSR (with lazy VRAM caching) and < 1 MB disk-chunked catalogs behind identical algorithm signatures.'
-                }
-              </p>
-            </div>
-            <a class="tg-btn-outline" href={urls.loading}>
-              {isZh ? '查看全尺度导图指南' : 'Explore Graph Ingestion'}
-            </a>
-          </div>
-
-          <DataflowSchematic lang={lang} />
-
-          <div class="tg-pillar-strip">
-            <div class="tg-pillar-item">
-              <h3><code>import_*</code> {isZh ? '全量常驻与显存直通' : 'Eager CSR & Lazy VRAM'}</h3>
-              <p>
-                {
-                  isZh
-                    ? '支持 CSV/TSV（可显式指定列名与独立 nodes.csv）、内存边元组、GraphAr 与 Arrow IPC mmap；首次触发 GPU 算子时自动上传并持久复用显存 CSR。'
-                    : 'Load named-column CSVs (with optional nodes.csv), edge tuples, GraphAr, or Arrow IPC mmap. First GPU call uploads and caches CSR in VRAM automatically.'
-                }
-              </p>
-            </div>
-            <div class="tg-pillar-item">
-              <h3><code>scan_*</code> {isZh ? '< 1 MB 核外按需流式' : '< 1 MB Out-of-Core Scan'}</h3>
-              <p>
-                {
-                  isZh
-                    ? '大型 CSV 自动走两趟有界外部归并分桶落盘并按文件指纹秒级复用；全图算法走双槽 Ping-Pong 预取，subgraph(seeds, hops) 仅读取命中磁盘块。'
-                    : 'Multi-GB CSVs bucket-sort externally in < 16 MiB staging RAM with fingerprint cache reuse. Global ops stream via 2-slot Ping-Pong; subgraph() reads touched chunks only.'
-                }
-              </p>
-            </div>
-            <div class="tg-pillar-item">
-              <h3><code>build_*</code> {isZh ? '零 N² 物化流式建图' : 'Zero-N² Similarity Build'}</h3>
-              <p>
-                {
-                  isZh
-                    ? '针对高维稀疏特征集合与稠密嵌入向量，在算子核内一次性融合“相似度求交 → 阈值 τ 过滤 → 原地小顶堆 Top-K 更新”，支持分块直写磁盘。'
-                    : 'Fuses similarity evaluation, threshold τ pruning, and in-place Top-K min-heap updates inside the kernel without ever allocating dense Tile × Tile matrices.'
-                }
-              </p>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- ================= VIEWPORT 3: INTERACTIVE EMPIRICAL BENCHMARKS & ACCURACY ================= -->
-      <section class="tg-band tg-band-surface" aria-labelledby="bench-explorer-title">
-        <div class="tg-container">
-          <div class="tg-band-header">
-            <div>
-              <h2 id="bench-explorer-title">
-                {
-                  isZh
-                    ? '既要百倍吞吐，也要双精度真值无损一致'
-                    : 'Order-of-Magnitude Speedups, Verified Against float64 Ground Truth'
-                }
-              </h2>
-              <p>
-                {
-                  isZh
-                    ? '实测环境：AMD Ryzen 7 H 255（8C/16T Zen 4 AVX-512）、AMD Radeon 780M（RDNA 3 wgpu 物理显卡）、48 GB DDR5、Windows x64（1 MiB 默认线程栈，rustc 1.98 --release，CPython 3.11.0），同源落盘确定性数据多轮中位数。'
-                    : 'Measured sequentially on AMD Ryzen 7 H 255 (8C/16T Zen 4 AVX-512), AMD Radeon 780M (RDNA 3 physical GPU via wgpu), 48 GB DDR5, Windows x64 (1 MiB default thread stack, rustc 1.98 --release, CPython 3.11.0).'
-                }
-              </p>
-            </div>
-            <div class="tg-header-btns">
-              <a class="tg-btn-outline" href={urls.benchmarks}>
-                {isZh ? '查看全部 13 组矢量图表' : 'All 13 Vector Charts'}
-              </a>
-              <a class="tg-btn-solid" href={urls.benchmarkPdf} target="_blank" rel="noopener">
-                {isZh ? '下载 19 页技术报告 PDF' : '19-Page Technical Report PDF'}
-              </a>
-            </div>
-          </div>
-
-          <!-- Interactive 4-Suite Benchmark Switcher -->
-          <div class="tg-bench-explorer">
-            <div class="tg-suite-tabs" role="tablist" aria-label={isZh ? '选择评测套件' : 'Select benchmark suite'}>
-              {
-                benchmarkSuites.map((suite, idx) => (
-                  <button
-                    type="button"
-                    role="tab"
-                    class="tg-suite-tab"
-                    id={`suite-tab-${suite.id}`}
-                    aria-selected={idx === 0 ? 'true' : 'false'}
-                    aria-controls={`suite-panel-${suite.id}`}
-                    tabindex={idx === 0 ? 0 : -1}
-                    data-suite-tab={suite.id}
-                  >
-                    {suite.label}
-                  </button>
-                ))
-              }
-            </div>
-
-            {
-              benchmarkSuites.map((suite, idx) => (
-                <div
-                  role="tabpanel"
-                  id={`suite-panel-${suite.id}`}
-                  aria-labelledby={`suite-tab-${suite.id}`}
-                  class="tg-suite-panel"
-                  hidden={idx !== 0}
-                  data-suite-panel={suite.id}
-                >
-                  <p class="tg-suite-desc">{suite.summary}</p>
-
-                  <div class="tg-comp-grid">
-                    {suite.items.map((item) => (
-                      <div class="tg-comp-card">
-                        <div class="tg-comp-top">
-                          <span class="tg-comp-title">{item.title}</span>
-                          <span class="tg-comp-badge">{item.gain}</span>
-                        </div>
-
-                        <div class="tg-bar-pair">
-                          <div class="tg-bar-row">
-                            <div class="tg-bar-labels">
-                              <span class="tg-bar-name tg-bar-name-strong">{item.tgLabel}</span>
-                              <span class="tg-bar-val tg-bar-val-strong">{item.tgVal}</span>
-                            </div>
-                            <div class="tg-track" aria-hidden="true">
-                              <div class="tg-fill-primary" style={`width: ${Math.max(item.tgPct, 1.8)}%`} />
-                            </div>
-                          </div>
-
-                          <div class="tg-bar-row">
-                            <div class="tg-bar-labels">
-                              <span class="tg-bar-name">{item.baseLabel}</span>
-                              <span class="tg-bar-val">{item.baseVal}</span>
-                            </div>
-                            <div class="tg-track" aria-hidden="true">
-                              <div class="tg-fill-muted" style={`width: ${item.basePct}%`} />
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
+            {modes.map((m, i) => (
+              <div class="mode-panel" role="tabpanel" id={`mode-${m.id}`} aria-labelledby={`mode-tab-${m.id}`} data-panel={m.id} hidden={i !== 0}>
+                <div class="mode-text">
+                  <p>{m.body}</p>
+                  <p class="measure"><span class="measure-val">{m.figure}</span><span class="measure-note">{m.figureNote}</span></p>
                 </div>
-              ))
-            }
-
-            <div class="tg-repro-strip">
-              <span>
-                {isZh ? '一键复现性能与双精度真值盲测：' : 'Reproduce throughput & float64 accuracy suites:'}
-              </span>
-              <code>cargo run --release --example competitor_bench --features gpu</code>
-              <code>cargo run --release --example accuracy_eval --features gpu</code>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- ================= VIEWPORT 4: THREE PRODUCTION BOTTLENECKS SOLVED ================= -->
-      <section class="tg-band" aria-labelledby="contrast-title">
-        <div class="tg-container">
-          <div class="tg-band-header">
-            <div>
-              <h2 id="contrast-title">
-                {isZh ? '专为消解大规模图计算三大生产故障而设计' : 'Engineered Around Three Real Production Failure Modes'}
-              </h2>
-              <p>
-                {
-                  isZh
-                    ? '每一条架构红线均对应真实生产集群中的内存崩溃、交换机拥塞或静默性能失真。'
-                    : 'Every architectural boundary in TideGraph eliminates a concrete memory crash, switch outage, or silent hardware fallback.'
-                }
-              </p>
-            </div>
-          </div>
-
-          <div class="tg-contrast-stack">
-            {
-              contrastRows.map((row) => (
-                <div class="tg-contrast-row">
-                  <div class="tg-contrast-before">
-                    <div class="tg-state-tag tg-state-warn">
-                      <span class="tg-tag-shape-sq" aria-hidden="true"></span>
-                      <span>{isZh ? '传统方案瓶颈' : 'Conventional Failure Mode'}</span>
+                <div class="codebox" data-tabs={`lang-${m.id}`} data-copy-root>
+                  <div class="codebar">
+                    <div class="lang-tabs" role="tablist" aria-label={t('语言', 'Language')}>
+                      {(Object.keys(langNames) as LangKey[]).map((k, j) => (
+                        <button type="button" role="tab" class="lang-tab" aria-selected={j === 0 ? 'true' : 'false'} tabindex={j === 0 ? 0 : -1} data-tab={k} data-lang-sync={k}>{langNames[k]}</button>
+                      ))}
                     </div>
-                    <h3>{row.problemTitle}</h3>
-                    <p>{row.problemDesc}</p>
+                    <button type="button" class="copy" data-copy-panel data-label={t('复制', 'Copy')} data-done={t('已复制', 'Copied')}>{t('复制', 'Copy')}</button>
                   </div>
-
-                  <div class="tg-contrast-after">
-                    <div class="tg-state-tag tg-state-ok">
-                      <span class="tg-tag-shape-dot" aria-hidden="true"></span>
-                      <span>{isZh ? 'TideGraph 内核机制' : 'TideGraph Architecture'}</span>
+                  {(Object.keys(langNames) as LangKey[]).map((k, j) => (
+                    <div class="code-panel" data-panel={k} hidden={j !== 0} data-raw={m.code[k]}>
+                      <Code code={m.code[k]} lang={k} themes={{ light: 'github-light', dark: 'github-dark-dimmed' }} defaultColor={false} />
                     </div>
-                    <h3>{row.solutionTitle}</h3>
-                    <p>{row.solutionDesc}</p>
-                  </div>
+                  ))}
                 </div>
-              ))
-            }
+              </div>
+            ))}
           </div>
         </div>
       </section>
 
-      <!-- ================= VIEWPORT 5: 24-OPERATOR & BACKEND CAPABILITY DIRECTORY ================= -->
-      <section class="tg-band tg-band-surface" aria-labelledby="ops-title">
-        <div class="tg-container">
-          <div class="tg-band-header">
+      <!-- Measured results -->
+      <section class="sec sec-tint" aria-labelledby="bench-h">
+        <div class="wrap">
+          <div class="sec-head sec-head-split">
             <div>
-              <h2 id="ops-title">
-                {isZh ? '24 项内置图构建与图挖掘算子矩阵' : '24 Built-In Graph Construction & Mining Operators'}
-              </h2>
+              <h2 id="bench-h">{t('实测数据', 'Measured results')}</h2>
               <p>
-                {
-                  isZh
-                    ? '每个算子支持的物理执行轨道完全透明；显式指定不支持某算子的硬件（如在 GPU 上调用精确 SCC）将立即返回类型化 BackendUnsupported 错误。'
-                    : 'Hardware track support is explicit for every algorithm; requesting an unsupported hardware track returns a typed BackendUnsupported error immediately.'
-                }
+                {t(
+                  'AMD Ryzen 7 H 255（8 核 16 线程）、Radeon 780M、48 GB 内存、Windows x64，每项取多次运行的中位数。',
+                  'AMD Ryzen 7 H 255 (8 cores, 16 threads), Radeon 780M, 48 GB RAM, Windows x64. Each figure is the median of repeated runs.',
+                )}
               </p>
             </div>
-            <a class="tg-btn-outline" href={urls.algorithms}>
-              {isZh ? '完整算子 API 手册' : 'Full Algorithm Reference'}
-            </a>
+            <div class="seg" role="tablist" aria-label={t('数据类型', 'Result type')} data-tabs="bench">
+              <button type="button" role="tab" class="seg-btn" aria-selected="true" tabindex="0" data-tab="speed" aria-controls="bench-speed">{t('速度', 'Speed')}</button>
+              <button type="button" role="tab" class="seg-btn" aria-selected="false" tabindex="-1" data-tab="accuracy" aria-controls="bench-accuracy">{t('精度', 'Accuracy')}</button>
+            </div>
           </div>
 
-          <div class="tg-ops-directory">
-            {
-              operatorGroups.map((grp) => (
-                <div class="tg-ops-group">
-                  <h3 class="tg-ops-cat">{grp.category}</h3>
-                  <div class="tg-ops-list">
-                    {grp.ops.map((op) => (
-                      <div class="tg-op-row">
-                        <div class="tg-op-main">
-                          <code class="tg-op-fn">{op.fn}</code>
-                          <span class="tg-op-desc">{op.desc}</span>
-                        </div>
-                        <div class="tg-op-tracks" aria-label={isZh ? '支持的执行后端' : 'Supported execution tracks'}>
-                          {op.tracks.map((tr) => {
-                            const cls = tr.includes('GPU')
-                              ? 'tg-track-gpu'
-                              : tr.includes('OOC')
-                                ? 'tg-track-ooc'
-                                : tr.includes('Ring')
-                                  ? 'tg-track-ring'
-                                  : 'tg-track-cpu';
-                            return <span class={`tg-track-pill ${cls}`}>{tr}</span>;
-                          })}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ))
-            }
+          <div class="table-scroll" id="bench-speed" role="tabpanel" data-bench-panel="speed">
+            <table class="data">
+              <thead>
+                <tr>
+                  <th scope="col">{t('任务', 'Task')}</th>
+                  <th scope="col" class="num">TideGraph</th>
+                  <th scope="col">{t('对比对象', 'Compared with')}</th>
+                  <th scope="col" class="num">{t('倍数', 'Speedup')}</th>
+                  <th scope="col" class="bar-col"><span class="sr-only">{t('相对耗时', 'Relative time')}</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                {speedRows.map((r) => (
+                  <tr>
+                    <th scope="row">{r.task}</th>
+                    <td class="num strong">{r.tg}</td>
+                    <td><span class="base-name">{r.base}</span> <span class="num-inline">{r.baseVal}</span></td>
+                    <td class="num accent">{r.ratio}</td>
+                    <td class="bar-col" aria-hidden="true">
+                      <span class="bar"><span class="bar-base"></span><span class="bar-tg" style={`width:${Math.max(r.pct * 100, 0.8).toFixed(2)}%`}></span></span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p class="table-note">{t('横条为相对耗时：灰色是对比对象，蓝色是 TideGraph。', 'Bars show relative time: grey is the comparison, blue is TideGraph.')}</p>
           </div>
+
+          <div class="table-scroll" id="bench-accuracy" role="tabpanel" data-bench-panel="accuracy" hidden>
+            <table class="data">
+              <thead>
+                <tr>
+                  <th scope="col">{t('检查项', 'Check')}</th>
+                  <th scope="col">{t('参考结果', 'Reference')}</th>
+                  <th scope="col" class="num">{t('结果', 'Result')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {accuracyRows.map((r) => (
+                  <tr>
+                    <th scope="row">{r.check}</th>
+                    <td>{r.ref}</td>
+                    <td class="num strong">{r.result}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <p class="sec-links">
+            <a href={urls.benchmarks}>{t('评测方法与复现命令', 'Method and commands to reproduce')}</a>
+            <a href={urls.pdf}>{t('完整技术报告（PDF，19 页）', 'Full technical report (PDF, 19 pages)')}</a>
+          </p>
         </div>
       </section>
 
-      <!-- ================= VIEWPORT 6: AI AGENT / RAG PROTOCOL & LAUNCH CLOSE ================= -->
-      <section class="tg-band" aria-labelledby="llm-protocol-title">
-        <div class="tg-container">
-          <div class="tg-llm-panel">
-            <div class="tg-llm-top">
-              <div>
-                <h2 id="llm-protocol-title">
-                  {isZh ? '原生支持 Coding Agent 与 RAG 零噪检索' : 'Native Protocol for Coding Agents & RAG Pipelines'}
-                </h2>
-                <p>
-                  {
-                    isZh
-                      ? '整站文档支持在任意 URL 后追加 .md 直取清洗后的纯净 Markdown，并内置标准 llms.txt、单文件速查上下文、按标题切分的 JSON 语料与可直装的 SKILL.md。'
-                      : 'Append .md to any documentation URL for clean raw Markdown, or point Claude Code, Cursor, Antigravity, Codex, and RAG indexers directly at structured endpoints.'
-                  }
-                </p>
-              </div>
-              <button
-                type="button"
-                class="tg-copy-btn tg-copy-url-btn"
-                data-url={urls.absLlmsTxt}
-                data-copy={isZh ? '复制 llms.txt 地址' : 'Copy llms.txt URL'}
-                data-copied={isZh ? '已复制地址' : 'Copied URL'}
-              >
-                {isZh ? '复制 llms.txt 地址' : 'Copy llms.txt URL'}
-              </button>
-            </div>
-
-            <div class="tg-llm-endpoints">
-              {
-                llmEndpoints.map((ep) => (
-                  <a class="tg-llm-cell" href={ep.href} target="_blank" rel="noopener">
-                    <code>{ep.path}</code>
-                    <span>{ep.desc}</span>
-                  </a>
-                ))
-              }
-            </div>
+      <!-- Operators × backends -->
+      <section class="sec" aria-labelledby="ops-h">
+        <div class="wrap">
+          <div class="sec-head">
+            <h2 id="ops-h">{t('算子与后端', 'Operators and backends')}</h2>
+            <p>{t('每个算子能在哪些后端上运行。没有标记的组合会返回明确的错误。', 'Where each operator can run. Unmarked combinations return an explicit error.')}</p>
           </div>
 
-          <!-- Anchored Closing Launch Block -->
-          <div class="tg-close-banner">
-            <div class="tg-close-copy">
-              <h2>
-                {isZh ? '今天即可在单机笔记本或生产集群中接入 TideGraph。' : 'Deploy TideGraph on your laptop or cluster today.'}
-              </h2>
-              <p>
-                {
-                  isZh
-                    ? 'Apache-2.0 / MIT 双宽松开源协议，零 GPL 传染依赖，支持 Linux、Windows 与 macOS。'
-                    : 'Dual-licensed under Apache-2.0 / MIT with zero copyleft dependencies across Linux, Windows, and macOS.'
-                }
-              </p>
-            </div>
-
-            <div class="tg-close-actions">
-              <div class="tg-sdk-links">
-                <a href={urls.sdkPython}>Python SDK</a>
-                <a href={urls.sdkRust}>Rust Facade</a>
-                <a href={urls.sdkGo}>Go SDK</a>
-                <a href={urls.sdkCpp}>C++20 RAII</a>
-                <a href={urls.sdkCAbi}>C99 ABI</a>
-              </div>
-              <div class="tg-close-btns">
-                <a class="tg-btn-solid" href={urls.quickstart}>
-                  {isZh ? '阅读 5 分钟上手指南' : 'Read 5-Minute Quickstart'}
-                </a>
-                <a class="tg-btn-outline" href={urls.releaseTag} target="_blank" rel="noopener">
-                  {isZh ? '下载 v0.2.0 发行版' : 'Download v0.2.0 Release'}
-                </a>
-              </div>
-            </div>
+          <div class="table-scroll">
+            <table class="data ops">
+              <thead>
+                <tr>
+                  <th scope="col">{t('算子', 'Operator')}</th>
+                  <th scope="col">{t('用途', 'Purpose')}</th>
+                  {backendCols.map((c) => <th scope="col" class="mark">{c.label}</th>)}
+                </tr>
+              </thead>
+              {opGroups.map((g) => (
+                <tbody>
+                  <tr class="group-row"><th scope="rowgroup" colspan={2 + backendCols.length}>{g.name}</th></tr>
+                  {g.ops.map((op) => (
+                    <tr>
+                      <th scope="row"><code>{op.fn}</code></th>
+                      <td>{op.desc}</td>
+                      {backendCols.map((c) => (
+                        <td class="mark">
+                          {op[c.key] ? (
+                            <svg class="tick" width="14" height="14" viewBox="0 0 14 14" role="img" aria-label={t('支持', 'Supported')}><path d="M2.5 7.4l2.9 2.9 6.1-6.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                          ) : (
+                            <span class="sr-only">{t('不支持', 'Not supported')}</span>
+                          )}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              ))}
+            </table>
           </div>
+          <p class="sec-links"><a href={urls.algorithms}>{t('全部算子的参数与返回值', 'Parameters and return values for every operator')}</a></p>
+        </div>
+      </section>
+
+      <!-- Execution backends -->
+      <section class="sec sec-tint" aria-labelledby="run-h">
+        <div class="wrap run-grid">
+          <div class="run-head">
+            <h2 id="run-h">{t('在哪里运行', 'Where it runs')}</h2>
+            <p>{t('同一段代码可以在笔记本、GPU 工作站或多台服务器上运行，切换后端不需要改算法调用。', 'The same code runs on a laptop, a GPU workstation or several servers. Switching backends does not change the algorithm calls.')}</p>
+          </div>
+          <ul class="run-rows">
+            {backends.map((b) => (
+              <li class="run-row">
+                <h3>{b.title}</h3>
+                <p>{b.body}</p>
+                <div class="snippet">
+                  <Code code={b.code} lang={b.codeLang as 'bash' | 'python'} themes={{ light: 'github-light', dark: 'github-dark-dimmed' }} defaultColor={false} />
+                </div>
+                <a class="row-link" href={b.href}>{t('文档', 'Docs')}<span class="sr-only">: {b.title}</span></a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </section>
+
+      <!-- Close: install per language -->
+      <section class="sec" aria-labelledby="start-h">
+        <div class="wrap">
+          <div class="sec-head">
+            <h2 id="start-h">{t('安装', 'Install')}</h2>
+            <p>{t('选择你使用的语言。所有绑定调用的是同一个 Rust 核心。', 'Pick your language. Every binding calls the same Rust core.')}</p>
+          </div>
+          <ul class="install-list">
+            {installs.map((it) => (
+              <li data-copy-root>
+                <a class="il-name" href={it.href}>{it.name}</a>
+                <code class="il-cmd">{it.cmd}</code>
+                <span class="il-note">{it.note}</span>
+                <button type="button" class="copy" data-copy={it.cmd} data-label={t('复制', 'Copy')} data-done={t('已复制', 'Copied')}>{t('复制', 'Copy')}</button>
+              </li>
+            ))}
+          </ul>
         </div>
       </section>
     </main>
 
-    <footer class="tg-footer">
-      <div class="tg-container tg-footer-inner">
-        <div class="tg-footer-brand">
-          <img src={logoSrc} width="20" height="20" alt="" aria-hidden="true" />
-          <span>TideGraph v0.2.0</span>
-          <span class="tg-sep" aria-hidden="true">/</span>
-          <span>Apache-2.0 OR MIT</span>
+    <footer class="foot">
+      <div class="wrap foot-grid">
+        <div class="foot-brand">
+          <a class="wordmark" href={urls.home} aria-label="TideGraph">
+            <img src={withBase('/logo.svg')} width="22" height="22" alt="" />
+            <span>TideGraph</span>
+          </a>
+          <p>{t('v0.2.0，Apache-2.0 或 MIT 双许可', 'v0.2.0, dual licensed under Apache-2.0 or MIT')}</p>
         </div>
-
-        <nav class="tg-footer-nav" aria-label={isZh ? '页脚链接' : 'Footer links'}>
-          <a href={urls.overview}>{isZh ? '架构总览' : 'Overview'}</a>
-          <a href={urls.loading}>{isZh ? '全尺度导图' : 'Ingestion'}</a>
-          <a href={urls.outOfCore}>{isZh ? '核外流式' : 'Out-of-Core'}</a>
-          <a href={urls.gpuDocs}>{isZh ? 'GPU 加速' : 'GPU Backends'}</a>
-          <a href={urls.ringDocs}>{isZh ? '分布式单向环' : 'Flight Ring'}</a>
-          <a href={urls.benchmarks}>{isZh ? '评测基准' : 'Benchmarks'}</a>
-          <a href={urls.benchmarkPdf} target="_blank" rel="noopener">PDF</a>
-          <a href={urls.llmsTxt}>llms.txt</a>
-          <a href={urls.skillMd}>SKILL.md</a>
-          <a href={urls.repo} target="_blank" rel="noopener">GitHub</a>
+        <nav class="foot-cols" aria-label={t('页脚', 'Footer')}>
+          <div>
+            <h2>{t('文档', 'Docs')}</h2>
+            <a href={urls.quickstart}>{t('快速上手', 'Quickstart')}</a>
+            <a href={urls.loading}>{t('导图与存储', 'Loading and storage')}</a>
+            <a href={urls.algorithms}>{t('构图与图算法', 'Algorithms')}</a>
+            <a href={urls.benchmarks}>{t('性能与精度评测', 'Benchmarks')}</a>
+          </div>
+          <div>
+            <h2>SDK</h2>
+            <a href={urls.sdkPython}>Python</a>
+            <a href={urls.sdkRust}>Rust</a>
+            <a href={urls.sdkGo}>Go</a>
+            <a href={urls.sdkCpp}>C++20</a>
+          </div>
+          <div>
+            <h2>{t('项目', 'Project')}</h2>
+            <a href={urls.repo}>GitHub</a>
+            <a href={urls.release}>{t('发布说明', 'Releases')}</a>
+            <a href={urls.pdf}>{t('技术报告', 'Technical report')}</a>
+            <a href={urls.plainText}>{t('纯文本文档', 'Plain-text docs')}</a>
+          </div>
         </nav>
       </div>
     </footer>
 
     <script is:inline>
       (function () {
-        // 1. Theme switcher synced with Starlight docs ('starlight-theme')
-        const themeBtn = document.getElementById('tg-theme-toggle');
-        if (themeBtn) {
-          themeBtn.addEventListener('click', function () {
-            const current = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
-            const next = current === 'light' ? 'dark' : 'light';
-            document.documentElement.dataset.theme = next;
-            try {
-              localStorage.setItem('starlight-theme', next);
-            } catch (_) {}
+        var root = document.documentElement;
+        var toggle = document.getElementById('theme-toggle');
+        if (toggle) {
+          toggle.addEventListener('click', function () {
+            var next = root.dataset.theme === 'dark' ? 'light' : 'dark';
+            root.dataset.theme = next;
+            try { localStorage.setItem('starlight-theme', next); } catch (_) {}
           });
         }
 
-        // Shared state for active Workbench Scenario & Language
-        let activeScenario = 'csv';
-        let activeLang = 'python';
-
-        const installTabs = Array.from(document.querySelectorAll('.tg-install-tab'));
-        const installWrapEl = document.getElementById('tg-install-cmd-wrap');
-        const installVerbEl = document.getElementById('tg-install-verb');
-        const installTargetEl = document.getElementById('tg-install-target');
-        const installNoteEl = document.getElementById('tg-install-note');
-
-        const scenarioBtns = Array.from(document.querySelectorAll('.tg-wb-scenario-btn'));
-        const langBtns = Array.from(document.querySelectorAll('.tg-wb-lang-btn'));
-        const wbPanels = Array.from(document.querySelectorAll('.tg-wb-panel'));
-        const wbFileEl = document.getElementById('tg-wb-filename');
-        const wbReceiptEl = document.getElementById('tg-wb-receipt-text');
-
-        function renderWorkbench() {
-          installTabs.forEach(function (t) {
-            const isSel = t.getAttribute('data-lang-sync') === activeLang;
-            t.setAttribute('aria-selected', isSel ? 'true' : 'false');
-            t.tabIndex = isSel ? 0 : -1;
-            if (isSel) {
-              if (installWrapEl) installWrapEl.setAttribute('data-raw-cmd', t.getAttribute('data-cmd') || '');
-              if (installVerbEl) installVerbEl.textContent = t.getAttribute('data-verb') || '';
-              if (installTargetEl) installTargetEl.textContent = t.getAttribute('data-target') || '';
-              if (installNoteEl) installNoteEl.textContent = t.getAttribute('data-note') || '';
-            }
+        function select(tabs, panels, id, focus) {
+          tabs.forEach(function (b) {
+            var on = b.dataset.tab === id;
+            b.setAttribute('aria-selected', on ? 'true' : 'false');
+            b.tabIndex = on ? 0 : -1;
+            if (on && focus) b.focus();
           });
-
-          scenarioBtns.forEach(function (b) {
-            const isSel = b.getAttribute('data-scenario') === activeScenario;
-            b.setAttribute('aria-selected', isSel ? 'true' : 'false');
-            b.tabIndex = isSel ? 0 : -1;
-            if (isSel && wbReceiptEl) {
-              wbReceiptEl.textContent = b.getAttribute('data-receipt') || '';
-            }
-          });
-
-          langBtns.forEach(function (b) {
-            const isSel = b.getAttribute('data-wb-lang') === activeLang;
-            b.setAttribute('aria-selected', isSel ? 'true' : 'false');
-            b.tabIndex = isSel ? 0 : -1;
-          });
-
-          wbPanels.forEach(function (p) {
-            const match =
-              p.getAttribute('data-panel-scenario') === activeScenario &&
-              p.getAttribute('data-panel-lang') === activeLang;
-            p.hidden = !match;
-            if (match && wbFileEl) {
-              wbFileEl.textContent = p.getAttribute('data-panel-file') || '';
-            }
-          });
+          panels.forEach(function (p) { p.hidden = p.dataset.panel !== id; });
         }
 
-        function bindArrowNav(buttons, onSelect) {
-          buttons.forEach(function (btn, idx) {
-            btn.addEventListener('click', function () {
-              onSelect(btn, false);
-            });
-            btn.addEventListener('keydown', function (e) {
-              if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-                e.preventDefault();
-                const dir = e.key === 'ArrowRight' ? 1 : -1;
-                const next = buttons[(idx + dir + buttons.length) % buttons.length];
-                onSelect(next, true);
-              }
+        function wire(tabs, onPick) {
+          tabs.forEach(function (b, i) {
+            b.addEventListener('click', function () { onPick(b.dataset.tab, false); });
+            b.addEventListener('keydown', function (e) {
+              if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+              e.preventDefault();
+              var next = tabs[(i + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length];
+              onPick(next.dataset.tab, true);
             });
           });
         }
 
-        bindArrowNav(installTabs, function (btn, focusIt) {
-          activeLang = btn.getAttribute('data-lang-sync') || 'python';
-          renderWorkbench();
-          if (focusIt) btn.focus();
-        });
-
-        bindArrowNav(scenarioBtns, function (btn, focusIt) {
-          activeScenario = btn.getAttribute('data-scenario') || 'csv';
-          renderWorkbench();
-          if (focusIt) btn.focus();
-        });
-
-        bindArrowNav(langBtns, function (btn, focusIt) {
-          activeLang = btn.getAttribute('data-wb-lang') || 'python';
-          renderWorkbench();
-          if (focusIt) btn.focus();
-        });
-
-        // 3. Benchmark Explorer Suite Tabs
-        const suiteTabs = Array.from(document.querySelectorAll('[data-suite-tab]'));
-        const suitePanels = Array.from(document.querySelectorAll('[data-suite-panel]'));
-        bindArrowNav(suiteTabs, function (btn, focusIt) {
-          const targetId = btn.getAttribute('data-suite-tab');
-          suiteTabs.forEach(function (t) {
-            const active = t === btn;
-            t.setAttribute('aria-selected', active ? 'true' : 'false');
-            t.tabIndex = active ? 0 : -1;
-          });
-          suitePanels.forEach(function (p) {
-            p.hidden = p.getAttribute('data-suite-panel') !== targetId;
-          });
-          if (focusIt) btn.focus();
-        });
-
-        // 4. Clipboard Helpers with Clear State Feedback
-        function flashCopied(btn) {
-          const copiedLabel = btn.getAttribute('data-copied') || 'Copied';
-          const origLabel = btn.getAttribute('data-copy') || 'Copy';
-          btn.textContent = copiedLabel;
-          btn.setAttribute('data-state', 'copied');
-          setTimeout(function () {
-            btn.textContent = origLabel;
-            btn.removeAttribute('data-state');
-          }, 1600);
+        // Input mode tabs
+        var modeRoot = document.querySelector('[data-tabs="mode"]');
+        if (modeRoot) {
+          var modeTabs = Array.from(modeRoot.querySelectorAll('.mode-tab'));
+          var modePanels = Array.from(modeRoot.querySelectorAll('.mode-panel'));
+          wire(modeTabs, function (id, focus) { select(modeTabs, modePanels, id, focus); });
         }
 
-        const copyInstallBtn = document.getElementById('tg-copy-install-btn');
-        if (copyInstallBtn && installWrapEl) {
-          copyInstallBtn.addEventListener('click', async function () {
-            try {
-              await navigator.clipboard.writeText(installWrapEl.getAttribute('data-raw-cmd') || '');
-              flashCopied(copyInstallBtn);
-            } catch (_) {}
+        // Language tabs, kept in sync across all code boxes
+        var codeboxes = Array.from(document.querySelectorAll('.codebox'));
+        function pickLang(id, focusBox) {
+          codeboxes.forEach(function (box) {
+            var tabs = Array.from(box.querySelectorAll('.lang-tab'));
+            var panels = Array.from(box.querySelectorAll('.code-panel'));
+            select(tabs, panels, id, box === focusBox);
           });
         }
+        codeboxes.forEach(function (box) {
+          var tabs = Array.from(box.querySelectorAll('.lang-tab'));
+          wire(tabs, function (id, focus) { pickLang(id, focus ? box : null); });
+        });
 
-        const copyWbBtn = document.getElementById('tg-copy-wb-btn');
-        if (copyWbBtn) {
-          copyWbBtn.addEventListener('click', async function () {
-            const visible = wbPanels.find(function (p) {
-              return !p.hidden;
+        // Speed / accuracy
+        var benchTabs = Array.from(document.querySelectorAll('[data-tabs="bench"] .seg-btn'));
+        var benchPanels = Array.from(document.querySelectorAll('[data-bench-panel]'));
+        benchPanels.forEach(function (p) { p.dataset.panel = p.dataset.benchPanel; });
+        wire(benchTabs, function (id, focus) { select(benchTabs, benchPanels, id, focus); });
+
+        // Copy buttons
+        document.querySelectorAll('.copy').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            var text = btn.dataset.copy;
+            if (btn.hasAttribute('data-copy-panel')) {
+              var box = btn.closest('.codebox');
+              var visible = box && box.querySelector('.code-panel:not([hidden])');
+              text = visible ? visible.dataset.raw : '';
+            }
+            if (!text || !navigator.clipboard) return;
+            navigator.clipboard.writeText(text).then(function () {
+              btn.textContent = btn.dataset.done;
+              setTimeout(function () { btn.textContent = btn.dataset.label; }, 1400);
             });
-            if (!visible) return;
-            const raw = visible.getAttribute('data-raw-code') || '';
-            try {
-              await navigator.clipboard.writeText(raw);
-              flashCopied(copyWbBtn);
-            } catch (_) {}
-          });
-        }
-
-        document.querySelectorAll('.tg-copy-url-btn').forEach(function (btn) {
-          btn.addEventListener('click', async function () {
-            const url = btn.getAttribute('data-url') || '';
-            try {
-              await navigator.clipboard.writeText(url);
-              flashCopied(btn);
-            } catch (_) {}
           });
         });
       })();
     </script>
 
-    <style>
+    <style is:global>
+      /* TideGraph home · IBM Plex Sans / Plex Mono · paper, ink and one tide-blue accent */
       :root {
-        --font-sans: 'Geist', 'HarmonyOS Sans SC', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei UI', system-ui, -apple-system, sans-serif;
-        --font-mono: 'Geist Mono', 'JetBrains Mono', 'Cascadia Code', Consolas, 'HarmonyOS Sans SC', 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
+        color-scheme: light;
+        --font-sans: 'IBM Plex Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans SC', sans-serif;
+        --font-mono: 'IBM Plex Mono', 'Cascadia Mono', Consolas, 'PingFang SC', 'Microsoft YaHei UI', monospace;
 
-        /* Deep Abyssal Slate + Tidal Azure / Emerald / Violet / Amber Semantic System */
-        --bg: #070b14;
-        --bg-surface: #0c1220;
-        --bg-elevated: #111a2d;
-        --bg-hover: #17233b;
-        --code-bg: #0a101d;
-        --border: #1e293b;
-        --border-strong: #334155;
-        --fg: #f8fafc;
-        --fg-secondary: #94a3b8;
-        --fg-muted: #64748b;
+        --paper: #f8f9fa;
+        --paper-2: #eef1f4;
+        --ink: #14191e;
+        --ink-2: #434c55;
+        --muted: #66707a;
+        --rule: #dce1e6;
+        --rule-strong: #c3cad1;
+        --accent: #1d5b87;
+        --accent-soft: #e2ebf2;
+        --solid: #14191e;
+        --solid-hover: #2b333b;
+        --solid-ink: #f8f9fa;
+        --bar-base: #cfd5db;
 
-        /* Brand & Action (Tidal Ocean Blue / Cyan) */
-        --brand: #0ea5e9;
-        --brand-strong: #0284c7;
-        --brand-text: #38bdf8;
-        --brand-tint: rgba(14, 165, 233, 0.14);
-        --solid-bg: #0284c7;
-        --solid-bg-hover: #0369a1;
-        --solid-fg: #ffffff;
+        --c0: #173f5f;
+        --c1: #3f78a6;
+        --c2: #8fb5d4;
+        --c3: #c9a46a;
+        --edge: rgba(20, 25, 30, 0.16);
 
-        /* Semantic Roles: Verified Speedup (Emerald), GPU (Violet), Ring QoS (Amber), Bottleneck (Rose) */
-        --ok: #10b981;
-        --ok-text: #34d399;
-        --ok-tint: rgba(16, 185, 129, 0.13);
-        --gpu: #8b5cf6;
-        --gpu-text: #a78bfa;
-        --gpu-tint: rgba(139, 92, 246, 0.14);
-        --ring: #f59e0b;
-        --ring-text: #fbbf24;
-        --ring-tint: rgba(245, 158, 11, 0.14);
-        --warn: #ef4444;
-        --warn-text: #f87171;
-        --warn-tint: rgba(239, 68, 68, 0.12);
+        --text-h1: clamp(2.1rem, 3.4vw, 3.1rem);
+        --text-h2: clamp(1.7rem, 2.5vw, 2.35rem);
+        --text-lead: 1.125rem;
+        --text-body: 1rem;
+        --text-sm: 0.875rem;
+        --text-code: 0.8125rem;
 
-        --bar-primary: linear-gradient(90deg, #0284c7 0%, #38bdf8 100%);
-        --bar-muted: #1e293b;
-        --hero-glow: radial-gradient(880px 380px at 18% 0%, rgba(14, 165, 233, 0.14), transparent 70%),
-          radial-gradient(720px 360px at 82% 8%, rgba(99, 102, 241, 0.1), transparent 72%);
-        --selection-bg: rgba(56, 189, 248, 0.28);
-        --selection-fg: #ffffff;
+        --radius: 8px;
+        --wrap: 1200px;
       }
 
-      :root[data-theme='light'] {
-        --bg: #ffffff;
-        --bg-surface: #f8fafc;
-        --bg-elevated: #f1f5f9;
-        --bg-hover: #e2e8f0;
-        --code-bg: #f8fafc;
-        --border: #e2e8f0;
-        --border-strong: #cbd5e1;
-        --fg: #0f172a;
-        --fg-secondary: #334155;
-        --fg-muted: #64748b;
+      :root[data-theme='dark'] {
+        color-scheme: dark;
+        --paper: #121518;
+        --paper-2: #181c20;
+        --ink: #e5e9ec;
+        --ink-2: #aab3bb;
+        --muted: #7f8992;
+        --rule: #2a3036;
+        --rule-strong: #3b434a;
+        --accent: #86b2d4;
+        --accent-soft: #1b2833;
+        --solid: #e5e9ec;
+        --solid-hover: #cdd3d8;
+        --solid-ink: #121518;
+        --bar-base: #343b42;
 
-        --brand: #0284c7;
-        --brand-strong: #0369a1;
-        --brand-text: #0369a1;
-        --brand-tint: #e0f2fe;
-        --solid-bg: #0284c7;
-        --solid-bg-hover: #0369a1;
-        --solid-fg: #ffffff;
-
-        --ok: #059669;
-        --ok-text: #047857;
-        --ok-tint: #ecfdf5;
-        --gpu: #7c3aed;
-        --gpu-text: #6d28d9;
-        --gpu-tint: #f3e8ff;
-        --ring: #d97706;
-        --ring-text: #b45309;
-        --ring-tint: #fef3c7;
-        --warn: #dc2626;
-        --warn-text: #b91c1c;
-        --warn-tint: #fef2f2;
-
-        --bar-primary: linear-gradient(90deg, #0369a1 0%, #0ea5e9 100%);
-        --bar-muted: #cbd5e1;
-        --hero-glow: radial-gradient(900px 380px at 15% 0%, rgba(14, 165, 233, 0.09), transparent 70%),
-          radial-gradient(760px 360px at 85% 6%, rgba(99, 102, 241, 0.07), transparent 72%);
-        --selection-bg: rgba(2, 132, 199, 0.18);
-        --selection-fg: #0f172a;
+        --c0: #b9d2e6;
+        --c1: #84afd2;
+        --c2: #4a7aa2;
+        --c3: #c7a26c;
+        --edge: rgba(229, 233, 236, 0.16);
       }
 
-      * {
-        box-sizing: border-box;
-      }
-
-      ::selection {
-        background: var(--selection-bg);
-        color: var(--selection-fg);
-      }
-
-      html {
-        scrollbar-width: thin;
-        scrollbar-color: var(--border-strong) transparent;
-      }
-
-      html,
+      *, *::before, *::after { box-sizing: border-box; }
+      html, body { margin: 0; overflow-x: clip; }
       body {
-        margin: 0;
-        padding: 0;
-        background: var(--bg);
-        color: var(--fg);
+        background: var(--paper);
+        color: var(--ink);
         font-family: var(--font-sans);
+        font-size: var(--text-body);
+        line-height: 1.6;
         -webkit-font-smoothing: antialiased;
-        text-rendering: optimizeLegibility;
-        line-height: 1.62;
-      }
-
-      a {
-        color: inherit;
-        text-underline-offset: 3px;
-      }
-
-      :focus-visible {
-        outline: 2px solid var(--brand);
-        outline-offset: 2px;
-      }
-
-      .tg-container {
-        max-width: 1220px;
-        margin: 0 auto;
-        padding: 0 1.5rem;
-      }
-
-      /* ================= STICKY HEADER ================= */
-      .tg-header {
-        position: sticky;
-        top: 0;
-        z-index: 50;
-        background: color-mix(in srgb, var(--bg) 88%, transparent);
-        backdrop-filter: blur(12px);
-        border-bottom: 1px solid var(--border);
-      }
-
-      .tg-header-inner {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        min-height: 3.75rem;
-        gap: 1rem;
-      }
-
-      .tg-brand-group {
-        display: flex;
-        align-items: center;
-        gap: 0.65rem;
-      }
-
-      .tg-brand {
-        display: inline-flex;
-        align-items: center;
-        gap: 0.55rem;
-        text-decoration: none;
-        font-weight: 700;
-        font-size: 1.02rem;
-        letter-spacing: -0.025em;
-      }
-
-      .tg-brand img {
-        border-radius: 7px;
-      }
-
-      .tg-release-pill {
-        display: inline-flex;
-        align-items: center;
-        gap: 0.38rem;
-        font-family: var(--font-mono);
-        font-size: 0.74rem;
-        font-weight: 600;
-        color: var(--ok-text);
-        background: var(--ok-tint);
-        border: 1px solid color-mix(in srgb, var(--ok) 32%, var(--border));
-        border-radius: 999px;
-        padding: 0.14rem 0.58rem;
-        text-decoration: none;
-        transition: border-color 140ms ease;
-      }
-
-      .tg-release-pill:hover {
-        border-color: var(--ok);
-      }
-
-      .tg-release-dot {
-        width: 6px;
-        height: 6px;
-        border-radius: 50%;
-        background: var(--ok);
-      }
-
-      .tg-nav {
-        display: flex;
-        align-items: center;
-        gap: 1.35rem;
-        font-size: 0.88rem;
-      }
-
-      .tg-nav a {
-        text-decoration: none;
-        color: var(--fg-secondary);
-        transition: color 120ms ease;
-      }
-
-      .tg-nav a:hover {
-        color: var(--fg);
-      }
-
-      .tg-nav-mono {
-        font-family: var(--font-mono);
-        font-size: 0.8rem;
-        padding: 0.16rem 0.48rem;
-        border: 1px solid var(--border);
-        border-radius: 5px;
-        background: var(--bg-surface);
-      }
-
-      .tg-header-actions {
-        display: flex;
-        align-items: center;
-        gap: 0.6rem;
-        flex-shrink: 0;
-      }
-
-      .tg-util-link {
-        font-size: 0.84rem;
-        color: var(--fg-secondary);
-        text-decoration: none;
-        padding: 0.28rem 0.52rem;
-        border-radius: 6px;
-        white-space: nowrap;
-        flex-shrink: 0;
-      }
-
-      .tg-util-link:hover {
-        color: var(--fg);
-        background: var(--bg-hover);
-      }
-
-      .tg-icon-btn {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 2.05rem;
-        height: 2.05rem;
-        flex-shrink: 0;
-        border-radius: 7px;
-        border: 1px solid var(--border);
-        background: var(--bg-surface);
-        color: var(--fg-secondary);
-        cursor: pointer;
-        transition: background-color 120ms ease, color 120ms ease;
-      }
-
-      .tg-icon-btn:hover {
-        color: var(--fg);
-        background: var(--bg-hover);
-      }
-
-      :root[data-theme='dark'] .icon-moon {
-        display: none;
-      }
-      :root[data-theme='light'] .icon-sun {
-        display: none;
-      }
-
-      .tg-gh-btn {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 0.42rem;
-        height: 2.05rem;
-        padding: 0 0.72rem;
-        flex-shrink: 0;
-        white-space: nowrap;
-        border-radius: 7px;
-        border: 1px solid var(--border);
-        background: var(--bg-surface);
-        font-size: 0.83rem;
-        font-weight: 600;
-        text-decoration: none;
-        transition: background-color 120ms ease, border-color 120ms ease;
-      }
-
-      .tg-gh-btn:hover {
-        background: var(--bg-hover);
-        border-color: var(--border-strong);
-      }
-
-      /* ================= HERO STAGE ================= */
-      .tg-hero {
-        padding: 4.5rem 0 4.25rem;
-        border-bottom: 1px solid var(--border);
-        background-image: var(--hero-glow);
-      }
-
-      .tg-hero-layout {
-        display: grid;
-        grid-template-columns: minmax(0, 1.02fr) minmax(0, 0.98fr);
-        gap: 2.75rem;
-        align-items: start;
-      }
-
-      .tg-hero-left,
-      .tg-workbench {
-        min-width: 0;
-        max-width: 100%;
-      }
-
-      .tg-display {
-        margin: 0 0 1.2rem;
-        font-size: clamp(2.1rem, 3.6vw, 3.05rem);
-        line-height: 1.13;
-        letter-spacing: -0.034em;
-        font-weight: 700;
-        text-wrap: balance;
-      }
-
-      .tg-hero-lead {
-        margin: 0 0 1.65rem;
-        font-size: 1rem;
-        line-height: 1.72;
-        color: var(--fg-secondary);
-        max-width: 64ch;
-      }
-
-      /* 1-Click Package Manager Install Switcher */
-      .tg-install-box {
-        border: 1px solid var(--border);
-        border-radius: 12px;
-        background: var(--bg-surface);
-        padding: 0.7rem 0.85rem;
-        margin-bottom: 1.45rem;
-      }
-
-      .tg-install-tabs {
-        display: flex;
-        gap: 0.3rem;
-        margin-bottom: 0.55rem;
-        flex-wrap: wrap;
-      }
-
-      .tg-install-tab {
-        font-family: var(--font-mono);
-        font-size: 0.76rem;
-        padding: 0.22rem 0.6rem;
-        border-radius: 6px;
-        border: 1px solid transparent;
-        background: transparent;
-        color: var(--fg-secondary);
-        cursor: pointer;
-      }
-
-      .tg-install-tab:hover {
-        color: var(--fg);
-      }
-
-      .tg-install-tab[aria-selected='true'] {
-        background: var(--brand-tint);
-        border-color: color-mix(in srgb, var(--brand) 38%, var(--border));
-        color: var(--brand-text);
-        font-weight: 600;
-      }
-
-      .tg-install-bar {
-        display: flex;
-        align-items: center;
-        gap: 0.6rem;
-        background: var(--code-bg);
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        padding: 0.52rem 0.65rem 0.52rem 0.8rem;
-      }
-
-      .tg-prompt-sigil {
-        font-family: var(--font-mono);
-        font-size: 0.84rem;
-        font-weight: 600;
-        color: var(--brand-text);
-        user-select: none;
-      }
-
-      .tg-install-code {
-        flex: 1;
-        font-family: var(--font-mono);
-        font-size: 0.85rem;
-        overflow-x: auto;
-        white-space: nowrap;
-      }
-
-      .tg-tok-verb {
-        color: var(--gpu-text);
-        font-weight: 600;
-      }
-
-      .tg-tok-pkg {
-        color: var(--brand-text);
-        font-weight: 600;
-      }
-
-      .tg-install-note {
-        margin: 0.48rem 0 0.05rem;
-        font-size: 0.77rem;
-        color: var(--fg-muted);
-        line-height: 1.45;
-      }
-
-      .tg-copy-btn {
-        font-family: var(--font-mono);
-        font-size: 0.75rem;
-        font-weight: 500;
-        height: 1.85rem;
-        padding: 0 0.68rem;
-        border-radius: 6px;
-        border: 1px solid var(--border);
-        background: var(--bg-elevated);
-        color: var(--fg-secondary);
-        cursor: pointer;
-        white-space: nowrap;
-        transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
-      }
-
-      .tg-copy-btn:hover {
-        color: var(--fg);
-        background: var(--bg-hover);
-      }
-
-      .tg-copy-btn[data-state='copied'] {
-        color: var(--ok-text);
-        border-color: var(--ok);
-        background: var(--ok-tint);
-      }
-
-      /* Buttons */
-      .tg-hero-ctas {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0.65rem;
-        margin-bottom: 1.85rem;
-      }
-
-      .tg-btn-solid,
-      .tg-btn-outline {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 0.45rem;
-        height: 2.55rem;
-        padding: 0 1.15rem;
-        border-radius: 8px;
-        font-size: 0.88rem;
-        font-weight: 600;
-        text-decoration: none;
-        white-space: nowrap;
-        transition: background-color 120ms ease, border-color 120ms ease, opacity 120ms ease;
-      }
-
-      .tg-btn-solid {
-        background: var(--solid-bg);
-        color: var(--solid-fg);
-        border: 1px solid var(--solid-bg);
-      }
-
-      .tg-btn-solid:hover {
-        background: var(--solid-bg-hover);
-        border-color: var(--solid-bg-hover);
-      }
-
-      .tg-btn-outline {
-        background: var(--bg-surface);
-        color: var(--fg);
-        border: 1px solid var(--border);
-      }
-
-      .tg-btn-outline:hover {
-        background: var(--bg-hover);
-        border-color: var(--border-strong);
-      }
-
-      /* Proof Strip */
-      .tg-proof-bar {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 1rem;
-        margin: 0;
-        padding-top: 1.25rem;
-        border-top: 1px solid var(--border);
-        font-variant-numeric: tabular-nums;
-      }
-
-      .tg-proof-bar dt {
-        font-size: 0.76rem;
-        color: var(--fg-muted);
-        margin-bottom: 0.18rem;
-      }
-
-      .tg-proof-bar dd {
-        margin: 0;
-        font-family: var(--font-mono);
-        font-size: 0.86rem;
-        font-weight: 650;
-        color: var(--brand-text);
-      }
-
-      /* Right: Interactive 2-Axis Code Workbench */
-      .tg-workbench {
-        border: 1px solid var(--border);
-        border-radius: 12px;
-        background: var(--bg-surface);
-        overflow: hidden;
-      }
-
-      .tg-wb-scenarios {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        border-bottom: 1px solid var(--border);
-        background: var(--bg);
-      }
-
-      .tg-wb-scenario-btn {
-        padding: 0.68rem 0.6rem;
-        font-family: var(--font-sans);
-        font-size: 0.79rem;
-        font-weight: 500;
-        color: var(--fg-secondary);
-        background: transparent;
-        border: none;
-        border-right: 1px solid var(--border);
-        border-bottom: 2px solid transparent;
-        cursor: pointer;
-        text-align: center;
-        transition: color 120ms ease, background-color 120ms ease;
-      }
-
-      .tg-wb-scenario-btn:last-child {
-        border-right: none;
-      }
-
-      .tg-wb-scenario-btn:hover {
-        color: var(--fg);
-        background: var(--bg-surface);
-      }
-
-      .tg-wb-scenario-btn[aria-selected='true'] {
-        color: var(--brand-text);
-        font-weight: 600;
-        background: var(--bg-surface);
-        border-bottom-color: var(--brand);
-      }
-
-      .tg-wb-toolbar {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        padding: 0.48rem 0.75rem;
-        border-bottom: 1px solid var(--border);
-        background: var(--bg-elevated);
-        gap: 0.5rem;
-        flex-wrap: wrap;
-      }
-
-      .tg-wb-langs {
-        display: flex;
-        gap: 0.25rem;
-      }
-
-      .tg-wb-lang-btn {
-        font-family: var(--font-mono);
-        font-size: 0.76rem;
-        padding: 0.26rem 0.58rem;
-        border-radius: 6px;
-        border: 1px solid transparent;
-        background: transparent;
-        color: var(--fg-secondary);
-        cursor: pointer;
-      }
-
-      .tg-wb-lang-btn:hover {
-        color: var(--fg);
-      }
-
-      .tg-wb-lang-btn[aria-selected='true'] {
-        background: var(--brand-tint);
-        color: var(--brand-text);
-        border-color: color-mix(in srgb, var(--brand) 38%, var(--border));
-        font-weight: 600;
-      }
-
-      .tg-wb-meta {
-        display: flex;
-        align-items: center;
-        gap: 0.55rem;
-      }
-
-      .tg-wb-file {
-        font-family: var(--font-mono);
-        font-size: 0.74rem;
-        color: var(--fg-muted);
-      }
-
-      .tg-wb-body {
-        background: var(--code-bg);
-      }
-
-      /* Dual-Theme Shiki Syntax Highlighting inside Astro <Code /> */
-      .tg-wb-panel :global(pre.astro-code) {
-        margin: 0;
-        padding: 1.05rem 1.15rem;
-        overflow-x: auto;
-        background-color: var(--code-bg) !important;
-        font-family: var(--font-mono) !important;
-        font-size: 0.8rem;
-        line-height: 1.62;
-        min-height: 19.5rem;
-      }
-
-      .tg-wb-panel :global(pre.astro-code code) {
-        font-family: var(--font-mono) !important;
-      }
-
-      :root[data-theme='dark'] .tg-wb-panel :global(.astro-code),
-      :root[data-theme='dark'] .tg-wb-panel :global(.astro-code span) {
-        color: var(--shiki-dark) !important;
-        font-style: var(--shiki-dark-font-style) !important;
-        font-weight: var(--shiki-dark-font-weight) !important;
-      }
-
-      :root[data-theme='light'] .tg-wb-panel :global(.astro-code),
-      :root[data-theme='light'] .tg-wb-panel :global(.astro-code span) {
-        color: var(--shiki-light) !important;
-        font-style: var(--shiki-light-font-style) !important;
-        font-weight: var(--shiki-light-font-weight) !important;
-      }
-
-      .tg-wb-receipt {
-        display: flex;
-        align-items: center;
-        gap: 0.55rem;
-        padding: 0.62rem 0.95rem;
-        border-top: 1px solid var(--border);
-        background: var(--ok-tint);
-        font-family: var(--font-mono);
-        font-size: 0.75rem;
-        color: var(--ok-text);
-        font-variant-numeric: tabular-nums;
-      }
-
-      .tg-receipt-indicator {
-        width: 7px;
-        height: 7px;
-        border-radius: 50%;
-        background: var(--ok);
-        flex-shrink: 0;
-      }
-
-      /* ================= BANDS & SPACING RHYTHM ================= */
-      .tg-band {
-        padding: 4.5rem 0;
-        border-bottom: 1px solid var(--border);
-      }
-
-      .tg-band-surface {
-        background: var(--bg-surface);
-      }
-
-      .tg-band-header {
-        display: flex;
-        align-items: flex-end;
-        justify-content: space-between;
-        gap: 1.25rem;
-        margin-bottom: 1.85rem;
-        flex-wrap: wrap;
-      }
-
-      .tg-band-header h2 {
-        margin: 0 0 0.55rem;
-        font-size: clamp(1.45rem, 2.3vw, 1.85rem);
-        line-height: 1.22;
-        letter-spacing: -0.026em;
-        font-weight: 700;
-        text-wrap: balance;
-      }
-
-      .tg-band-header p {
-        margin: 0;
-        font-size: 0.95rem;
-        color: var(--fg-secondary);
-        max-width: 70ch;
-        line-height: 1.68;
-      }
-
-      .tg-header-btns {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0.6rem;
-      }
-
-      /* Architecture 3-Column Strip Below Schematic */
-      .tg-pillar-strip {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        border: 1px solid var(--border);
-        border-radius: 12px;
-        background: var(--bg-surface);
-        margin-top: 1.25rem;
-        overflow: hidden;
-      }
-
-      .tg-pillar-item {
-        padding: 1.25rem 1.35rem;
-        border-right: 1px solid var(--border);
-      }
-
-      .tg-pillar-item:last-child {
-        border-right: none;
-      }
-
-      .tg-pillar-item h3 {
-        margin: 0 0 0.48rem;
-        font-size: 0.96rem;
-        font-weight: 650;
-        letter-spacing: -0.015em;
-        display: flex;
-        align-items: center;
-        gap: 0.45rem;
-        flex-wrap: wrap;
-      }
-
-      .tg-pillar-item h3 code {
-        font-family: var(--font-mono);
-        font-size: 0.82rem;
-        padding: 0.12rem 0.42rem;
-        border-radius: 5px;
-        border: 1px solid color-mix(in srgb, var(--brand) 30%, var(--border));
-        background: var(--brand-tint);
-        color: var(--brand-text);
-      }
-
-      .tg-pillar-item p {
-        margin: 0;
-        font-size: 0.87rem;
-        color: var(--fg-secondary);
-        line-height: 1.62;
-      }
-
-      /* ================= INTERACTIVE BENCHMARK EXPLORER ================= */
-      .tg-bench-explorer {
-        border: 1px solid var(--border);
-        border-radius: 12px;
-        background: var(--bg);
-        overflow: hidden;
-        font-variant-numeric: tabular-nums;
-      }
-
-      .tg-suite-tabs {
-        display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        border-bottom: 1px solid var(--border);
-        background: var(--bg-elevated);
-      }
-
-      .tg-suite-tab {
-        padding: 0.82rem 0.75rem;
-        font-family: var(--font-sans);
-        font-size: 0.84rem;
-        font-weight: 500;
-        color: var(--fg-secondary);
-        background: transparent;
-        border: none;
-        border-right: 1px solid var(--border);
-        border-bottom: 2px solid transparent;
-        cursor: pointer;
-        transition: color 120ms ease, background-color 120ms ease;
-      }
-
-      .tg-suite-tab:last-child {
-        border-right: none;
-      }
-
-      .tg-suite-tab:hover {
-        color: var(--fg);
-        background: var(--bg-hover);
-      }
-
-      .tg-suite-tab[aria-selected='true'] {
-        color: var(--brand-text);
-        font-weight: 650;
-        background: var(--bg);
-        border-bottom-color: var(--brand);
-      }
-
-      .tg-suite-panel {
-        padding: 1.35rem 1.45rem;
-      }
-
-      .tg-suite-desc {
-        margin: 0 0 1.2rem;
-        font-size: 0.9rem;
-        color: var(--fg-secondary);
-      }
-
-      .tg-comp-grid {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 1rem;
-      }
-
-      .tg-comp-card {
-        border: 1px solid var(--border);
-        border-radius: 10px;
-        padding: 1.1rem 1.15rem;
-        background: var(--bg-surface);
-      }
-
-      .tg-comp-top {
-        display: flex;
-        align-items: flex-start;
-        justify-content: space-between;
-        gap: 0.75rem;
-        margin-bottom: 0.9rem;
-      }
-
-      .tg-comp-title {
-        font-size: 0.9rem;
-        font-weight: 650;
-        color: var(--fg);
-        line-height: 1.38;
-      }
-
-      .tg-comp-badge {
-        font-family: var(--font-mono);
-        font-size: 0.73rem;
-        font-weight: 600;
-        padding: 0.18rem 0.54rem;
-        border-radius: 6px;
-        border: 1px solid color-mix(in srgb, var(--ok) 35%, var(--border));
-        background: var(--ok-tint);
-        color: var(--ok-text);
-        white-space: nowrap;
-        flex-shrink: 0;
-      }
-
-      .tg-bar-pair {
-        display: flex;
-        flex-direction: column;
-        gap: 0.68rem;
-      }
-
-      .tg-bar-labels {
-        display: flex;
-        justify-content: space-between;
-        gap: 0.5rem;
-        font-size: 0.78rem;
-        margin-bottom: 0.26rem;
-      }
-
-      .tg-bar-name {
-        color: var(--fg-muted);
-      }
-
-      .tg-bar-name-strong {
-        color: var(--fg);
-        font-weight: 600;
-      }
-
-      .tg-bar-val {
-        font-family: var(--font-mono);
-        color: var(--fg-secondary);
-        text-align: right;
-      }
-
-      .tg-bar-val-strong {
-        color: var(--brand-text);
-        font-weight: 600;
-      }
-
-      .tg-track {
-        height: 7px;
-        border-radius: 999px;
-        background: var(--bg-elevated);
-        overflow: hidden;
-      }
-
-      .tg-fill-primary {
-        height: 100%;
-        border-radius: 999px;
-        background: var(--bar-primary);
-      }
-
-      .tg-fill-muted {
-        height: 100%;
-        border-radius: 999px;
-        background: var(--bar-muted);
-      }
-
-      .tg-repro-strip {
-        display: flex;
-        align-items: center;
-        gap: 0.7rem;
-        flex-wrap: wrap;
-        padding: 0.8rem 1.45rem;
-        border-top: 1px solid var(--border);
-        background: var(--bg-elevated);
-        font-size: 0.8rem;
-        color: var(--fg-secondary);
-      }
-
-      .tg-repro-strip code {
-        font-family: var(--font-mono);
-        font-size: 0.76rem;
-        padding: 0.2rem 0.52rem;
-        border-radius: 5px;
-        border: 1px solid var(--border);
-        background: var(--bg);
-        color: var(--fg);
-        max-width: 100%;
-        overflow-x: auto;
-        white-space: nowrap;
-      }
-
-      /* ================= BEFORE VS TIDEGRAPH CONTRAST ROWS ================= */
-      .tg-contrast-stack {
-        display: flex;
-        flex-direction: column;
-        gap: 1rem;
-      }
-
-      .tg-contrast-row {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        border: 1px solid var(--border);
-        border-radius: 12px;
-        overflow: hidden;
-      }
-
-      .tg-contrast-before {
-        padding: 1.35rem 1.5rem;
-        background: var(--bg-surface);
-        border-right: 1px solid var(--border);
-      }
-
-      .tg-contrast-after {
-        padding: 1.35rem 1.5rem;
-        background: var(--bg);
-      }
-
-      .tg-state-tag {
-        display: inline-flex;
-        align-items: center;
-        gap: 0.42rem;
-        font-size: 0.76rem;
-        font-weight: 600;
-        padding: 0.16rem 0.52rem;
-        border-radius: 6px;
-        border: 1px solid var(--border);
-        margin-bottom: 0.65rem;
-      }
-
-      .tg-state-warn {
-        color: var(--warn-text);
-        border-color: color-mix(in srgb, var(--warn) 32%, var(--border));
-        background: var(--warn-tint);
-      }
-
-      .tg-state-ok {
-        color: var(--ok-text);
-        border-color: color-mix(in srgb, var(--ok) 35%, var(--border));
-        background: var(--ok-tint);
-      }
-
-      /* Distinct shapes so state is never communicated by color alone */
-      .tg-tag-shape-sq {
-        width: 7px;
-        height: 7px;
-        border: 1.5px solid var(--warn);
-      }
-
-      .tg-tag-shape-dot {
-        width: 7px;
-        height: 7px;
-        border-radius: 50%;
-        background: var(--ok);
-      }
-
-      .tg-contrast-before h3,
-      .tg-contrast-after h3 {
-        margin: 0 0 0.5rem;
-        font-size: 1rem;
-        font-weight: 650;
-        letter-spacing: -0.015em;
-      }
-
-      .tg-contrast-before p,
-      .tg-contrast-after p {
-        margin: 0;
-        font-size: 0.88rem;
-        color: var(--fg-secondary);
-        line-height: 1.65;
-      }
-
-      /* ================= 24-OPERATOR DIRECTORY ================= */
-      .tg-ops-directory {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 1.1rem;
-      }
-
-      .tg-ops-group {
-        border: 1px solid var(--border);
-        border-radius: 12px;
-        background: var(--bg);
-        overflow: hidden;
-      }
-
-      .tg-ops-cat {
-        margin: 0;
-        padding: 0.82rem 1.15rem;
-        font-size: 0.92rem;
-        font-weight: 650;
-        background: var(--bg-elevated);
-        border-bottom: 1px solid var(--border);
-      }
-
-      .tg-ops-list {
-        display: flex;
-        flex-direction: column;
-      }
-
-      .tg-op-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 0.75rem;
-        padding: 0.75rem 1.15rem;
-        border-bottom: 1px solid var(--border);
-      }
-
-      .tg-op-row:last-child {
-        border-bottom: none;
-      }
-
-      .tg-op-main {
-        display: flex;
-        flex-direction: column;
-        gap: 0.16rem;
-      }
-
-      .tg-op-fn {
-        font-family: var(--font-mono);
-        font-size: 0.81rem;
-        font-weight: 600;
-        color: var(--brand-text);
-      }
-
-      .tg-op-desc {
-        font-size: 0.79rem;
-        color: var(--fg-secondary);
-      }
-
-      .tg-op-tracks {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0.28rem;
-        justify-content: flex-end;
-        flex-shrink: 0;
-      }
-
-      .tg-track-pill {
-        font-family: var(--font-mono);
-        font-size: 0.69rem;
-        font-weight: 600;
-        padding: 0.12rem 0.44rem;
-        border-radius: 5px;
-        border: 1px solid var(--border);
-      }
-
-      .tg-track-cpu {
-        background: var(--brand-tint);
-        color: var(--brand-text);
-        border-color: color-mix(in srgb, var(--brand) 30%, var(--border));
-      }
-
-      .tg-track-gpu {
-        background: var(--gpu-tint);
-        color: var(--gpu-text);
-        border-color: color-mix(in srgb, var(--gpu) 35%, var(--border));
-      }
-
-      .tg-track-ooc {
-        background: var(--ok-tint);
-        color: var(--ok-text);
-        border-color: color-mix(in srgb, var(--ok) 32%, var(--border));
-      }
-
-      .tg-track-ring {
-        background: var(--ring-tint);
-        color: var(--ring-text);
-        border-color: color-mix(in srgb, var(--ring) 35%, var(--border));
-      }
-
-      /* ================= LLM / RAG PANEL & CLOSING BANNER ================= */
-      .tg-llm-panel {
-        border: 1px solid var(--border);
-        border-radius: 12px;
-        background: var(--bg-surface);
-        padding: 1.45rem 1.5rem;
-        margin-bottom: 2.25rem;
-      }
-
-      .tg-llm-top {
-        display: flex;
-        align-items: flex-start;
-        justify-content: space-between;
-        gap: 1rem;
-        margin-bottom: 1.2rem;
-        flex-wrap: wrap;
-      }
-
-      .tg-llm-top h2 {
-        margin: 0 0 0.4rem;
-        font-size: 1.28rem;
-        letter-spacing: -0.022em;
-        font-weight: 700;
-      }
-
-      .tg-llm-top p {
-        margin: 0;
-        font-size: 0.9rem;
-        color: var(--fg-secondary);
-        max-width: 72ch;
-      }
-
-      .tg-llm-endpoints {
-        display: grid;
-        grid-template-columns: repeat(5, minmax(0, 1fr));
-        border: 1px solid var(--border);
-        border-radius: 10px;
-        background: var(--bg);
-        overflow: hidden;
-      }
-
-      .tg-llm-cell {
-        display: flex;
-        flex-direction: column;
-        gap: 0.35rem;
-        padding: 0.9rem 0.95rem;
-        text-decoration: none;
-        border-right: 1px solid var(--border);
-        transition: background-color 120ms ease;
-      }
-
-      .tg-llm-cell:last-child {
-        border-right: none;
-      }
-
-      .tg-llm-cell:hover {
-        background: var(--bg-hover);
-      }
-
-      .tg-llm-cell code {
-        font-family: var(--font-mono);
-        font-size: 0.81rem;
-        font-weight: 600;
-        color: var(--brand-text);
-      }
-
-      .tg-llm-cell span {
-        font-size: 0.77rem;
-        color: var(--fg-secondary);
-        line-height: 1.45;
-      }
-
-      /* Anchored Launch Close */
-      .tg-close-banner {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 1.5rem;
-        flex-wrap: wrap;
-        padding: 2rem 2.1rem;
-        border: 1px solid var(--border-strong);
-        border-radius: 12px;
-        background: var(--bg-elevated);
-      }
-
-      .tg-close-copy h2 {
-        margin: 0 0 0.38rem;
-        font-size: clamp(1.25rem, 2vw, 1.55rem);
-        letter-spacing: -0.024em;
-        font-weight: 700;
-      }
-
-      .tg-close-copy p {
-        margin: 0;
-        font-size: 0.9rem;
-        color: var(--fg-secondary);
-      }
-
-      .tg-close-actions {
-        display: flex;
-        flex-direction: column;
-        align-items: flex-start;
-        gap: 0.85rem;
-      }
-
-      .tg-sdk-links {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0.9rem;
-        margin: 0;
-        padding: 0;
-        font-family: var(--font-mono);
-        font-size: 0.79rem;
-      }
-
-      .tg-sdk-links a {
-        color: var(--fg-secondary);
-        text-decoration: none;
-      }
-
-      .tg-sdk-links a:hover {
-        color: var(--fg);
-        text-decoration: underline;
-      }
-
-      .tg-close-btns {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0.6rem;
-      }
-
-      /* ================= FOOTER ================= */
-      .tg-footer {
-        padding: 1.85rem 0;
-      }
-
-      .tg-footer-inner {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 1rem;
-        flex-wrap: wrap;
-        font-size: 0.82rem;
-        color: var(--fg-secondary);
-      }
-
-      .tg-footer-brand {
-        display: inline-flex;
-        align-items: center;
-        gap: 0.5rem;
-        font-weight: 500;
-      }
-
-      .tg-footer-brand img {
-        border-radius: 5px;
-      }
-
-      .tg-sep {
-        color: var(--fg-muted);
-      }
-
-      .tg-footer-nav {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 1rem;
-      }
-
-      .tg-footer-nav a {
-        text-decoration: none;
-        color: var(--fg-secondary);
-      }
-
-      .tg-footer-nav a:hover {
-        color: var(--fg);
-      }
-
-      /* ================= RESPONSIVE BREAKPOINTS ================= */
-      @media (max-width: 1040px) {
-        .tg-hero-layout {
-          grid-template-columns: minmax(0, 1fr);
-          gap: 2rem;
-        }
-        .tg-pillar-strip {
-          grid-template-columns: minmax(0, 1fr);
-        }
-        .tg-pillar-item {
-          border-right: none;
-          border-bottom: 1px solid var(--border);
-        }
-        .tg-pillar-item:last-child {
-          border-bottom: none;
-        }
-        .tg-suite-tabs {
-          grid-template-columns: repeat(2, minmax(0, 1fr));
-        }
-        .tg-suite-tab:nth-child(2) {
-          border-right: none;
-        }
-        .tg-suite-tab:nth-child(-n + 2) {
-          border-bottom: 1px solid var(--border);
-        }
-        .tg-comp-grid,
-        .tg-ops-directory,
-        .tg-contrast-row {
-          grid-template-columns: minmax(0, 1fr);
-        }
-        .tg-comp-card,
-        .tg-ops-group {
-          min-width: 0;
-        }
-        .tg-contrast-before {
-          border-right: none;
-          border-bottom: 1px solid var(--border);
-        }
-        .tg-llm-endpoints {
-          grid-template-columns: minmax(0, 1fr);
-        }
-        .tg-llm-cell {
-          border-right: none;
-          border-bottom: 1px solid var(--border);
-        }
-        .tg-llm-cell:last-child {
-          border-bottom: none;
-        }
-        .tg-close-actions {
-          align-items: flex-start;
-        }
-      }
-
-      @media (max-width: 680px) {
-        .tg-container {
-          padding: 0 1rem;
-        }
-        .tg-nav {
-          display: none;
-        }
-        .tg-header-inner {
-          gap: 0.5rem;
-        }
-        .tg-brand-group {
-          gap: 0.45rem;
-        }
-        .tg-header-actions {
-          gap: 0.4rem;
-        }
-        .tg-gh-btn {
-          width: 2.05rem;
-          padding: 0;
-        }
-        .tg-gh-btn span {
-          display: none;
-        }
-        .tg-hero {
-          padding: 2.5rem 0;
-        }
-        .tg-display {
-          font-size: clamp(1.75rem, 7vw, 2.25rem);
-        }
-        .tg-band {
-          padding: 2.85rem 0;
-        }
-        .tg-hero-ctas .tg-btn-solid,
-        .tg-hero-ctas .tg-btn-outline {
-          width: 100%;
-        }
-        .tg-wb-scenarios {
-          grid-template-columns: minmax(0, 1fr);
-        }
-        .tg-wb-scenario-btn {
-          border-right: none;
-          border-bottom: 1px solid var(--border);
-          text-align: left;
-          padding: 0.62rem 0.85rem;
-        }
-        .tg-suite-tabs {
-          grid-template-columns: minmax(0, 1fr);
-        }
-        .tg-suite-tab {
-          border-right: none !important;
-          border-bottom: 1px solid var(--border) !important;
-          text-align: left;
-        }
-        .tg-suite-panel {
-          padding: 1rem;
-        }
-        .tg-comp-top {
-          flex-direction: column;
-          align-items: flex-start;
-          gap: 0.45rem;
-        }
-        .tg-comp-badge {
-          white-space: normal;
-        }
-        .tg-bar-labels {
-          flex-direction: column;
-          align-items: flex-start;
-          gap: 0.15rem;
-        }
-        .tg-bar-val {
-          text-align: left;
-        }
-        .tg-repro-strip {
-          padding: 0.8rem 1rem;
-        }
-        .tg-close-banner {
-          padding: 1.4rem 1.25rem;
-        }
-        .tg-proof-bar {
-          grid-template-columns: minmax(0, 1fr);
-          gap: 0.65rem;
-        }
-        .tg-op-row {
-          flex-direction: column;
-          align-items: flex-start;
-        }
-        .tg-op-tracks {
-          justify-content: flex-start;
-        }
+        font-synthesis: none;
+      }
+      ::selection { background: var(--accent-soft); color: var(--ink); }
+      a { color: inherit; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+      :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+      h1, h2, h3 { margin: 0; font-weight: 600; text-wrap: balance; }
+      p { margin: 0; text-wrap: pretty; }
+      code, pre { font-family: var(--font-mono); }
+      .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+      .skip { position: absolute; left: 1rem; top: -3rem; padding: 0.5rem 0.75rem; background: var(--solid); color: var(--solid-ink); border-radius: 6px; z-index: 100; }
+      .skip:focus { top: 0.75rem; }
+
+      .wrap { max-width: var(--wrap); margin: 0 auto; padding-inline: 2rem; }
+
+      /* Nav */
+      .nav { position: sticky; top: 0; z-index: 30; background: var(--paper); border-bottom: 1px solid var(--rule); }
+      .nav-row { display: flex; align-items: center; gap: 2.5rem; height: 60px; }
+      .wordmark { display: inline-flex; align-items: center; gap: 0.55rem; text-decoration: none; font-weight: 600; font-size: 1.0625rem; letter-spacing: -0.01em; }
+      .wordmark img { border-radius: 5px; }
+      .nav-links { display: flex; gap: 1.75rem; font-size: 0.9375rem; }
+      .nav-links a { text-decoration: none; color: var(--ink-2); }
+      .nav-links a:hover { color: var(--ink); }
+      .nav-tools { margin-left: auto; display: flex; align-items: center; gap: 0.25rem; }
+      .nav-lang { font-size: 0.9375rem; color: var(--ink-2); text-decoration: none; padding: 0.4rem 0.6rem; border-radius: 6px; white-space: nowrap; }
+      .nav-lang:hover { color: var(--ink); background: var(--paper-2); }
+      .icon-btn { display: inline-grid; place-items: center; width: 36px; height: 36px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-2); cursor: pointer; }
+      .icon-btn:hover { color: var(--ink); background: var(--paper-2); }
+      :root[data-theme='light'] .i-sun, :root[data-theme='dark'] .i-moon { display: none; }
+
+      /* Hero */
+      .hero { padding: 4rem 0 4.5rem; border-bottom: 1px solid var(--rule); }
+      .hero-grid { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 4rem; align-items: center; }
+      .hero h1 { font-size: var(--text-h1); line-height: 1.15; letter-spacing: -0.02em; max-width: 14em; }
+      .hero h1 .nb { display: inline-block; white-space: nowrap; }
+      .lead { margin-top: 1.25rem; font-size: var(--text-lead); line-height: 1.65; color: var(--ink-2); max-width: 34em; }
+      .install { margin-top: 2rem; display: flex; align-items: center; justify-content: space-between; gap: 1rem; max-width: 26rem; padding: 0.55rem 0.55rem 0.55rem 1rem; border: 1px solid var(--rule-strong); border-radius: var(--radius); background: var(--paper); }
+      .install code { font-size: 0.9375rem; white-space: nowrap; }
+      .prompt { color: var(--muted); margin-right: 0.35rem; user-select: none; }
+      .actions { margin-top: 1rem; display: flex; flex-wrap: wrap; gap: 0.75rem; }
+      .btn { display: inline-flex; align-items: center; height: 44px; padding: 0 1.25rem; border-radius: var(--radius); font-size: 0.9375rem; font-weight: 500; text-decoration: none; white-space: nowrap; transition: background-color 120ms ease-out, border-color 120ms ease-out; }
+      .btn-solid { background: var(--solid); color: var(--solid-ink); }
+      .btn-solid:hover { background: var(--solid-hover); }
+      .btn-solid:active { background: var(--ink-2); }
+      .btn-line { border: 1px solid var(--rule-strong); color: var(--ink); }
+      .btn-line:hover { background: var(--paper-2); }
+      .btn-line:active, .copy:active, .icon-btn:active, .nav-lang:active, .lang-tab:active, .seg-btn:active, .mode-tab:active { background: var(--rule); }
+      button:disabled { opacity: 0.55; cursor: not-allowed; }
+
+      .copy { flex-shrink: 0; height: 30px; padding: 0 0.75rem; border: 1px solid var(--rule); border-radius: 6px; background: transparent; color: var(--ink-2); font: 500 0.8125rem var(--font-sans); white-space: nowrap; cursor: pointer; transition: border-color 120ms ease-out, color 120ms ease-out; }
+      .copy:hover { color: var(--ink); border-color: var(--rule-strong); }
+
+      .hero-fig { margin: 0; }
+      .fig-code { border: 1px solid var(--rule); border-bottom: 0; border-radius: var(--radius) var(--radius) 0 0; background: var(--paper-2); }
+      .fig-code pre.astro-code { padding: 0.9rem 1.1rem; }
+      .graph { display: block; width: 100%; height: auto; border: 1px solid var(--rule); border-radius: 0 0 var(--radius) var(--radius); background: var(--paper); }
+      .edges line { stroke: var(--edge); stroke-width: 1; }
+      .nodes circle { stroke: var(--paper); stroke-width: 1.5; }
+      .nodes .c0 { fill: var(--c0); }
+      .nodes .c1 { fill: var(--c1); }
+      .nodes .c2 { fill: var(--c2); }
+      .nodes .c3 { fill: var(--c3); }
+      figcaption { margin-top: 0.85rem; font-size: var(--text-sm); line-height: 1.6; color: var(--muted); max-width: 46em; }
+
+      /* Shiki dual theme */
+      pre.astro-code { margin: 0; overflow-x: auto; background: transparent !important; font-size: var(--text-code); line-height: 1.65; }
+      pre.astro-code code { font-family: var(--font-mono); }
+      :root[data-theme='light'] .astro-code, :root[data-theme='light'] .astro-code span { color: var(--shiki-light) !important; }
+      :root[data-theme='dark'] .astro-code, :root[data-theme='dark'] .astro-code span { color: var(--shiki-dark) !important; }
+
+      /* Sections */
+      .sec { padding: 6rem 0; border-bottom: 1px solid var(--rule); }
+      .sec-tint { background: var(--paper-2); }
+      .sec-head { max-width: 44rem; margin-bottom: 2.75rem; }
+      .sec-head h2 { font-size: var(--text-h2); line-height: 1.2; letter-spacing: -0.015em; }
+      .sec-head p { margin-top: 0.85rem; font-size: var(--text-lead); color: var(--ink-2); line-height: 1.6; }
+      .sec-head-split { max-width: none; display: flex; justify-content: space-between; align-items: flex-end; gap: 2rem; }
+      .sec-head-split > div { max-width: 44rem; }
+      .sec-links { margin-top: 1.5rem; display: flex; flex-wrap: wrap; gap: 0.5rem 2rem; font-size: 0.9375rem; }
+      .sec-links a { color: var(--accent); }
+
+      /* Modes */
+      .mode-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--rule); }
+      .mode-tab { display: flex; flex-direction: column; gap: 0.3rem; padding: 1.1rem 1.25rem 1.2rem 0; border: 0; border-top: 2px solid transparent; margin-top: -1px; background: none; text-align: left; cursor: pointer; color: var(--muted); font: inherit; }
+      .mode-tab code { font-size: 1.0625rem; font-weight: 500; color: var(--ink-2); }
+      .mode-tab span { font-size: 0.9375rem; }
+      .mode-tab:hover code { color: var(--ink); }
+      .mode-tab[aria-selected='true'] { border-top-color: var(--accent); color: var(--ink-2); }
+      .mode-tab[aria-selected='true'] code { color: var(--ink); }
+      .mode-panel { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); gap: 4rem; padding-top: 2rem; }
+      .mode-panel[hidden] { display: none; }
+      .mode-text p:first-child { color: var(--ink-2); line-height: 1.7; }
+      .measure { margin-top: 2rem; padding-top: 1.25rem; border-top: 1px solid var(--rule); display: flex; flex-direction: column; gap: 0.35rem; }
+      .measure-val { font-family: var(--font-mono); font-size: 2rem; font-weight: 500; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+      .measure-note { font-size: var(--text-sm); color: var(--muted); }
+
+      .codebox { border: 1px solid var(--rule); border-radius: var(--radius); background: var(--paper-2); min-width: 0; }
+      .codebar { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 0.45rem 0.55rem 0.45rem 0.4rem; border-bottom: 1px solid var(--rule); }
+      .lang-tabs { display: flex; gap: 0.15rem; }
+      .lang-tab { height: 30px; padding: 0 0.7rem; border: 0; border-radius: 6px; background: none; color: var(--muted); font: 500 0.8125rem var(--font-sans); cursor: pointer; }
+      .lang-tab:hover { color: var(--ink); }
+      .lang-tab[aria-selected='true'] { background: var(--paper); color: var(--ink); box-shadow: inset 0 0 0 1px var(--rule); }
+      .code-panel pre.astro-code { padding: 1.1rem 1.25rem; min-height: 19rem; }
+
+      /* Tables */
+      .table-scroll { overflow-x: auto; }
+      .table-scroll[hidden] { display: none; }
+      .data { width: 100%; border-collapse: collapse; font-size: 0.9375rem; font-variant-numeric: tabular-nums; }
+      .data th, .data td { padding: 0.85rem 1rem 0.85rem 0; text-align: left; border-bottom: 1px solid var(--rule); vertical-align: middle; }
+      .data thead th { font-size: var(--text-sm); font-weight: 500; color: var(--muted); border-bottom-color: var(--rule-strong); white-space: nowrap; }
+      .data tbody th { font-weight: 500; }
+      .data .num { text-align: right; font-family: var(--font-mono); font-size: 0.875rem; white-space: nowrap; }
+      .data .strong { color: var(--ink); font-weight: 500; }
+      .data .accent { color: var(--accent); font-weight: 500; }
+      .base-name { color: var(--ink-2); }
+      .num-inline { font-family: var(--font-mono); font-size: 0.875rem; color: var(--muted); margin-left: 0.35rem; }
+      .bar-col { width: 22%; padding-left: 1.5rem !important; padding-right: 0 !important; }
+      .bar { position: relative; display: block; height: 14px; }
+      .bar-base { position: absolute; inset: 0 0 auto 0; height: 4px; top: 1px; background: var(--bar-base); border-radius: 0 2px 2px 0; }
+      .bar-tg { position: absolute; left: 0; bottom: 1px; height: 4px; background: var(--accent); border-radius: 0 2px 2px 0; }
+      .table-note { margin-top: 0.85rem; font-size: var(--text-sm); color: var(--muted); }
+
+      .seg { display: inline-flex; padding: 4px; border: 1px solid var(--rule-strong); border-radius: var(--radius); flex-shrink: 0; }
+      .seg-btn { height: 34px; padding: 0 1rem; border: 0; border-radius: 6px; background: none; color: var(--ink-2); font: 500 0.875rem var(--font-sans); cursor: pointer; }
+      .seg-btn[aria-selected='true'] { background: var(--solid); color: var(--solid-ink); }
+
+      .ops tbody th code { font-size: 0.875rem; font-weight: 500; }
+      .ops td:nth-child(2) { color: var(--ink-2); }
+      .ops .mark { width: 7.5rem; text-align: center; padding-right: 0; }
+      .ops thead .mark { text-align: center; }
+      .tick { color: var(--ink); vertical-align: middle; }
+      .group-row th { padding-top: 1.75rem !important; font-size: var(--text-sm); font-weight: 600 !important; color: var(--muted); border-bottom-color: var(--rule-strong) !important; }
+      .ops tbody:first-of-type .group-row th { padding-top: 1rem !important; }
+
+      /* Where it runs */
+      .run-grid { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); gap: 4rem; align-items: start; }
+      .run-head { position: sticky; top: 100px; }
+      .run-head h2 { font-size: var(--text-h2); line-height: 1.2; letter-spacing: -0.015em; }
+      .run-head p { margin-top: 0.85rem; font-size: var(--text-lead); color: var(--ink-2); }
+      .run-rows { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--rule-strong); }
+      .run-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.6rem 2rem; padding: 1.75rem 0; border-bottom: 1px solid var(--rule); }
+      .run-row h3 { font-size: 1.1875rem; }
+      .run-row p { grid-column: 1; color: var(--ink-2); line-height: 1.7; max-width: 40em; }
+      .row-link { grid-column: 2; grid-row: 1; align-self: baseline; font-size: 0.9375rem; color: var(--accent); }
+      .snippet { grid-column: 1 / -1; margin-top: 0.4rem; border: 1px solid var(--rule); border-radius: 6px; background: var(--paper); }
+      .snippet pre.astro-code { padding: 0.75rem 1rem; }
+
+      /* Install list */
+      .install-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--rule-strong); }
+      .install-list li { display: grid; grid-template-columns: 7rem minmax(0, 1.4fr) minmax(0, 1fr) auto; align-items: center; gap: 1.5rem; padding: 1.1rem 0; border-bottom: 1px solid var(--rule); }
+      .il-name { font-weight: 600; text-decoration: none; }
+      .il-name:hover { color: var(--accent); text-decoration: underline; }
+      .il-cmd { font-size: 0.875rem; overflow-x: auto; white-space: nowrap; }
+      .il-note { font-size: var(--text-sm); color: var(--muted); }
+
+      /* Footer */
+      .foot { padding: 4rem 0 5rem; }
+      .foot-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 4rem; }
+      .foot-brand p { margin-top: 0.75rem; font-size: var(--text-sm); color: var(--muted); }
+      .foot-cols { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4rem; }
+      .foot-cols h2 { font-size: var(--text-sm); font-weight: 600; color: var(--ink); margin-bottom: 0.75rem; }
+      .foot-cols a { display: block; padding: 0.25rem 0; font-size: 0.9375rem; color: var(--ink-2); text-decoration: none; }
+      .foot-cols a:hover { color: var(--ink); text-decoration: underline; }
+
+      /* Responsive */
+      @media (max-width: 1024px) {
+        .hero-grid, .mode-panel, .run-grid { grid-template-columns: minmax(0, 1fr); gap: 2.5rem; }
+        .run-head { position: static; }
+        .install-list li { grid-template-columns: 6rem minmax(0, 1fr) auto; }
+        .il-note { grid-column: 2; grid-row: 2; }
+      }
+      @media (max-width: 720px) {
+        .wrap { padding-inline: 1.25rem; }
+        .nav-row { gap: 1rem; }
+        .nav-links { display: none; }
+        .hero { padding: 3rem 0 3.5rem; }
+        .sec { padding: 4rem 0; }
+        .sec-head-split { flex-direction: column; align-items: flex-start; }
+        .mode-tabs { grid-template-columns: minmax(0, 1fr); }
+        .mode-tab { padding: 0.9rem 0; border-top: 0; border-left: 2px solid transparent; padding-left: 0.9rem; margin: 0; border-bottom: 1px solid var(--rule); }
+        .mode-tab[aria-selected='true'] { border-left-color: var(--accent); }
+        .install { max-width: none; }
+        .install-list li { grid-template-columns: minmax(0, 1fr) auto; gap: 0.4rem 1rem; }
+        .il-name { grid-column: 1; }
+        .il-cmd { grid-column: 1 / -1; grid-row: 2; }
+        .il-note { grid-column: 1 / -1; grid-row: 3; }
+        .install-list .copy { grid-column: 2; grid-row: 1; }
+        .foot-grid, .foot-cols { grid-template-columns: minmax(0, 1fr); }
+        .bar-col { display: none; }
+        .data { font-size: 0.875rem; }
+        .ops td:nth-child(2), .ops thead th:nth-child(2) { display: none; }
+        .ops .mark { width: 3.25rem; }
+        .ops thead .mark { font-size: 0.75rem; }
+        .ops tbody th code { font-size: 0.75rem; overflow-wrap: anywhere; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * { transition: none !important; }
       }
     </style>
   </body>

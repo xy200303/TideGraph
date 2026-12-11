@@ -1,9 +1,9 @@
 ---
-title: C99 ABI 与零拷贝协议
-description: 带 catch_unwind 保护的零 Context 纯 C99 ABI（include/tidegraph.h）与 Apache Arrow C Data Interface 零拷贝移交契约。
+title: C99 ABI
+description: 所有语言绑定共用的 C 头文件、状态码与 Arrow C Data Interface 移交约定。
 ---
 
-`crates/ffi`（`tg-ffi`）编译产出符合纯 C99 标准的共享库与静态库（`libtidegraph_ffi`，头文件 `include/tidegraph.h`）。任何具备 C FFI 能力的语言（C、C++、Go、Zig、Julia、Java Panama、Node-API 或 .NET P/Invoke）均可零样板直接调用。
+`crates/ffi`（`tg-ffi`）编译产出符合纯 C99 标准的共享库与静态库（`libtidegraph_ffi`，头文件 `include/tidegraph.h`）。任何具备 C FFI 能力的语言（C、C++、Go、Zig、Julia、Java Panama、Node-API 或 .NET P/Invoke）都可以直接调用。
 
 ## FFI 边界安全保证
 

@@ -1,9 +1,9 @@
 ---
-title: C++20 单头文件 SDK
-description: 零 Context 的 C++20 单头文件 RAII 包装（sdks/cpp/include/tidegraph.hpp），提供仅可移动句柄与 std::span 零拷贝 CSR 视图。
+title: C++20
+description: "单头文件 RAII 包装，提供仅可移动句柄与 CSR 数组的 std::span 视图。"
 ---
 
-TideGraph 在 `sdks/cpp/include/tidegraph.hpp` 提供零外部编译依赖的 C++20 单头文件 SDK，基于 `include/tidegraph.h` 封装确定性 RAII 析构、仅可移动句柄（`Graph`、`FeatureSet`、`VectorSet`）、类型化异常（`tidegraph::Error`）与 $O(1)$ 零拷贝 `std::span` CSR 内存视图。
+TideGraph 在 `sdks/cpp/include/tidegraph.hpp` 提供不依赖其他库的 C++20 单头文件 SDK，基于 `include/tidegraph.h` 封装确定性 RAII 析构、仅可移动句柄（`Graph`、`FeatureSet`、`VectorSet`）、类型化异常（`tidegraph::Error`）与 $O(1)$ 零拷贝 `std::span` CSR 内存视图。
 
 ## 编译与链接
 

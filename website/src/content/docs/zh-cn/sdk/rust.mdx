@@ -1,6 +1,6 @@
 ---
-title: Rust 原生接口
-description: TideGraph 顶层无冗余前缀 Rust 门面（tidegraph）与内部子包（tg-core、tg-kernels、tg-analytics、tg-runtime、tg-server、tg-ffi）完整参考。
+title: Rust
+description: tidegraph 门面 crate 与内部 tg-* crate。
 ---
 
 TideGraph 采用严格单向依赖的 Rust Cargo Workspace 组织，所有非测试代码统一开启 `#[deny(clippy::unwrap_used, clippy::expect_used)]`，所有可失败操作均返回 `tidegraph::Result<T>`（`std::result::Result<T, tidegraph::Error>`）。

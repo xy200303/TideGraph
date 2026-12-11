@@ -31,6 +31,10 @@ path = "../../benchmarks/competitor_bench.rs"
 name = "accuracy_eval"
 path = "../../benchmarks/accuracy_eval.rs"
 
+[[example]]
+name = "site_figure"
+path = "../../benchmarks/site_figure.rs"
+
 [dependencies]
 tg-analytics.workspace = true
 tg-core.workspace = true

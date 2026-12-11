@@ -1,54 +1,16 @@
 ---
-title: LLM 与 RAG 检索协议
-description: AI 编程 Agent、零 JS 网页抓取器、MCP 文档工具与外部向量数据库如何消费 TideGraph 的四层结构化机器可读文档。
+title: 纯文本文档
+description: 本站文档的 Markdown 与纯文本版本，供脚本、编辑器和代码助手读取。
 ---
 
-本在线文档站（`https://tg.xyun.dev`）原生面向 **大模型编程 Agent、RAG 向量入库与零 JS WebFetch 抓取器** 设计。每次静态构建除生成人类阅读的 HTML 页面外，同步输出四层机器可读端点。
+站内每个页面都同步发布 Markdown 版本。在页面路径后加 `.md` 即可获取，例如 `/zh-cn/guide/quickstart.md`。页面标题旁的“复制 Markdown”按钮复制的是同一份内容。
 
-## 一、三级 `llms.txt` 语料端点
+全站文件：
 
-| 端点路径 | Token 规模 | 用途说明 |
-| --- | --- | --- |
-| `/llms.txt` | ~1.5k Tokens | 遵循 `llmstxt.org` 规范的分级导航目录，将中英文各章节直连至对应的纯净 `.md` 原文镜像。 |
-| `/llms-small.txt` | `< 12k Tokens` | 单文件高密度 API 速查表，涵盖零 `Context` 的 `import_*` / `scan_*` / `build_*` 动词规范、四级 `Engine` 路由（显式 GPU 防降级）、24 项图算法、Rust/Python/Go/C++20 代码模板与 C99 ABI 签名。 |
-| `/llms-full.txt` | 全站合并语料 | 剥离全部 MDX / JSX 组件标签后的中英文完整 Markdown 语料，适合长上下文模型一次性注入。 |
-
-## 二、逐页原生 Markdown 镜像（`*.md`）
-
-全站每一个文档页面在构建期均自动生成 1:1 对应的纯净 Markdown 文件：
-
-- 英文 HTML 页面：`/guide/quickstart/` &rarr; 纯净 Markdown：`/guide/quickstart.md`
-- C-ABI HTML 页面：`/sdk/c-abi/` &rarr; 纯净 Markdown：`/sdk/c-abi.md`
-- 中文 HTML 页面：`/zh-cn/guide/loading-graphs/` &rarr; 纯净 Markdown：`/zh-cn/guide/loading-graphs.md`
-
-同时每个 HTML 页面的 `<head>` 均声明 `<link rel="alternate" type="text/markdown" href="...md" />`，并在正文标题旁提供一键 **`Copy Markdown`** 按钮。
-
-## 三、预切分静态 RAG 向量库索引（`/llms-chunks.json`）
-
-外部 RAG 流水线（Dify、FastGPT、LangChain、LlamaIndex、Qdrant、Milvus、pgvector 或自建 MCP 文档服务）无需解析 HTML DOM。直接拉取 `/llms-chunks.json` 即可获得按 `H2` / `H3` 标题切分好的结构化语义块：
-
-```json
-{
-  "schema_version": "1.0",
-  "project": "TideGraph",
-  "chunks": [
-    {
-      "id": "zh-cn/guide/loading-graphs#二-1-mb-核外磁盘分块懒加载scan_",
-      "doc_id": "zh-cn/guide/loading-graphs",
-      "lang": "zh-cn",
-      "section": "guide",
-      "title": "全尺度导图与存储 — 二、< 1 MB 核外磁盘分块懒加载（scan_*）",
-      "url": "https://tg.xyun.dev/zh-cn/guide/loading-graphs/#二-1-mb-核外磁盘分块懒加载scan_",
-      "markdown_url": "https://tg.xyun.dev/zh-cn/guide/loading-graphs.md",
-      "sdk_tags": ["rust"],
-      "token_estimate": 195,
-      "code_blocks": [{ "lang": "rust", "code": "let huge = tg::scan_graphar(Path::new(\"./billion_edges.graphar\"))?;" }],
-      "content": "## 二、`< 1 MB` 核外磁盘分块懒加载（`scan_*`）\n..."
-    }
-  ]
-}
-```
-
-## 四、Agent 技能直装端点（`/SKILL.md`）
-
-Claude Code、Cursor、Antigravity 或 Codex 可直接读取 `/SKILL.md`（或保存至 `.agents/skills/tidegraph/SKILL.md`），自动掌握 TideGraph 的零 `Context` 导图决策树、显式 GPU 严格防降级规则与多语言零拷贝命名契约。
+| 路径 | 内容 |
+| --- | --- |
+| `/llms.txt` | 全部页面索引，链接到各页 `.md` 版本，格式遵循 `llmstxt.org` |
+| `/llms-small.txt` | 单文件 API 摘要（12k token 以内） |
+| `/llms-full.txt` | 全部页面合并的 Markdown |
+| `/llms-chunks.json` | 按 H2/H3 标题切分的段落，附带 URL 和语言字段 |
+| `/SKILL.md` | 供支持技能文件的代码助手读取的使用规范 |

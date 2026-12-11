@@ -1,9 +1,9 @@
 ---
-title: 核外双缓冲与断点续算
-description: 利用小于 1 MB 的 scan_* 核外懒加载目录、双槽 Ping-Pong 异步换入与 manifest.json 原子断点在单机上计算超内存大图。
+title: 核外流式计算
+description: 用 scan_* 分块目录、双缓冲与断点续算处理超出内存的图和特征表。
 ---
 
-面对超出单机物理内存的数十亿边大图或亿级节点特征表，TideGraph 提供两层核外（Out-of-Core）流式能力：**`scan_*` 磁盘分块懒加载挂载（初始内存 `< 1 MB`）**与 **`build_*` 分块双缓冲及 `manifest.json` 原子断点续算**。
+图或相似度候选超出内存时，TideGraph 提供两种机制。`scan_*` 以不到 1 MB 的常驻内存挂载磁盘上的图；`build_*` 用两个交替缓冲区分块计算，并写入 `manifest.json` 断点，任务中断后可以续算。
 
 ## 一、`< 1 MB` 磁盘分块图懒加载（`scan_graphar` 与 `scan_ipc`）
 

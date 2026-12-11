@@ -1,9 +1,9 @@
 ---
-title: Distributed Ring & Bandwidth QoS
-description: Multi-machine Arrow Flight unidirectional ring streaming and governor token-bucket NIC rate limiting with tidegraphd and connect_ring.
+title: Distributed Ring
+description: Run multi-machine jobs over an Arrow Flight ring with a per-node bandwidth cap.
 ---
 
-Distributed graph engines frequently saturate shared data-center switches because All-to-All Shuffle opens $M \times (M - 1)$ concurrent TCP bursts when super-hub features fan out.
+An all-to-all shuffle across $M$ machines opens $M \times (M - 1)$ concurrent connections, which can saturate a shared switch. TideGraph passes data around a ring instead.
 
 TideGraph eliminates All-to-All Shuffle completely. Multi-machine graph construction (`connect_ring`) relays compressed `EntityTileShard` Arrow RecordBatches around a **unidirectional Arrow Flight ring**, paced at the byte level by a **`governor` token-bucket rate limiter (`max_net_bw_bps`)**.
 

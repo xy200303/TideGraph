@@ -2339,7 +2339,6 @@ name = "tg-core"
 version = "0.2.0"
 dependencies = [
  "ahash",
- "arrow",
  "arrow-array",
  "arrow-buffer",
  "arrow-ipc",

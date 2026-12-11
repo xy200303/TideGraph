@@ -1,9 +1,9 @@
 ---
-title: Python SDK
-description: 构建与调用零 Context 的 PyO3 TideGraph Python SDK（Graph、FeatureSet、VectorSet、use_engine、scan_*、build_* 与 24 个图挖掘算法）。
+title: Python
+description: Python 包的安装与使用。
 ---
 
-Python SDK（`sdks/python`）是基于 PyO3 与 `maturin` 构建的原生极薄绑定，所有循环、核外双缓冲换页与 GPU 计算核均 100% 在 Rust `tg-runtime` 中执行。
+Python SDK（`sdks/python`）是基于 PyO3 与 `maturin` 构建的薄绑定，计算、核外换页与 GPU 调度都在 Rust `tg-runtime` 中执行。
 
 ## 安装与本地编译
 

@@ -1,9 +1,9 @@
 ---
-title: 跨库性能与数值精度技术报告
-description: TideGraph v0.2.0 跨 CPU SIMD、Roaring、wgpu 显卡、小于 1 MB 核外流与 Flight 单向环的吞吐性能及 IEEE-754 float64 闭式真值数值精度端到端实测。
+title: 性能与精度评测
+description: 与 igraph、rustworkx、petgraph、SciPy、scikit-learn、NetworkX 对比吞吐、内存与 float64 精度，附复现命令。
 ---
 
-TideGraph 内置跨库吞吐与内存评测套件（`benchmarks/competitor_bench.{rs,py}`）及对标 IEEE-754 `float64` 闭式真值的五轨数值精度核验套件（`benchmarks/accuracy_eval.{rs,py}`），合二为一编译为包含 **13 组彩色矢量图表**的 **19 页完整技术报告**。
+仓库内有两套评测。`benchmarks/competitor_bench.{rs,py}` 测量吞吐与内存，`benchmarks/accuracy_eval.{rs,py}` 在五条执行路径上与 float64 参考解比对结果。两者汇总在 19 页技术报告（PDF）中。
 
 - **下载 19 页完整《跨库性能与数值精度技术报告》（PDF）**：[`/benchmarks/tidegraph_benchmark_report.pdf`](/benchmarks/tidegraph_benchmark_report.pdf)
 - **LaTeX 报告源码与原始实测 JSON**：[`docs/benchmarks/tidegraph_benchmark_report.tex`](https://github.com/xy200303/TideGraph/blob/main/docs/benchmarks/tidegraph_benchmark_report.tex) · [`latest_benchmark_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_benchmark_results.json) · [`latest_accuracy_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_accuracy_results.json)

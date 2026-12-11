@@ -1,6 +1,6 @@
 ---
-title: Rust Workspace Crates
-description: Complete API reference for TideGraph's prefix-free Rust facade (tidegraph) and internal crates (tg-core, tg-kernels, tg-analytics, tg-runtime, tg-server, tg-ffi).
+title: Rust
+description: The tidegraph crate and the internal tg-* crates.
 ---
 
 TideGraph is organized as a strict one-way Cargo Workspace enforcing `#[deny(clippy::unwrap_used, clippy::expect_used)]` across all non-test library code. Every fallible function returns `tidegraph::Result<T>` (`std::result::Result<T, tidegraph::Error>`).

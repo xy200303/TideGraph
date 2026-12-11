@@ -1,37 +1,52 @@
-# TideGraph Official Website — Design System (`DESIGN.md`)
+# TideGraph site design
 
-## 1. Visual World & Positioning
-- **Brand Archetype**: **Tidal Deep-Sea Precision Instrument** (`汐图 / TideGraph`).
-- **Audience**: Infrastructure engineers, data scientists, ML/bioinformatics researchers, and systems architects evaluating an embedded Rust/C-ABI graph engine (`pip install tidegraph`, `cargo add tidegraph`).
-- **Surface Split**:
-  - **Product Launch Pages (`/`, `/zh-cn/`)**: *Persuade* mode — lead immediately with an interactive 4-ecosystem package installer (`pip` / `cargo` / `go` / `c++20`) synced to a 2-axis Shiki syntax-highlighted code workbench, followed by a semantic SVG dataflow schematic and an interactive 4-suite empirical benchmark & IEEE-754 `float64` accuracy explorer.
-  - **Documentation & API Reference (`/guide/*`, `/scale/*`, `/sdk/*`, `/architecture/*`)**: *Read* mode — zero-JS Starlight static HTML with dual-theme `github-dark` / `github-light` Expressive Code highlighting, raw `.md` URL twins, and `llms.txt` / `SKILL.md` endpoints.
+Applies to the home pages (`src/components/LandingPage.astro`) and the Starlight docs (`src/styles/monochrome.css`, `src/components/PageTitle.astro`, `src/components/Head.astro`).
 
-## 2. Semantic Color System (Tidal Slate + Semantic Hardware Roles)
+## Idea
 
-| Token | Dark (`[data-theme="dark"]`) | Light (`[data-theme="light"]`) | Semantic Role |
+The page reads like the first pages of a good technical paper: every claim sits next to the computation or measurement behind it. The hero figure is real output. `website/scripts/karate_figure.py` runs `cargo run --example site_figure`, which loads Zachary's karate club with `import_csv` and computes `leiden()` and `pagerank()`. networkx only provides the dataset and node positions. Rerun the script whenever the algorithms change.
+
+## Colour
+
+One accent. Everything else is paper, ink and rules.
+
+| Token | Light | Dark | Use |
 | --- | --- | --- | --- |
-| `--bg` | `#070B14` | `#FFFFFF` | Primary page canvas (with subtle top tidal radial glow) |
-| `--bg-surface` | `#0C1220` | `#F8FAFC` | Alternating section band & card surface |
-| `--bg-elevated` | `#111A2D` | `#F1F5F9` | Toolbars, tab bars, structural headers |
-| `--code-bg` | `#0A101D` | `#F8FAFC` | Shiki syntax-highlighted code block canvas |
-| `--border` | `#1E293B` | `#E2E8F0` | Structural 1px borders |
-| `--fg` | `#F8FAFC` | `#0F172A` | Primary headings & high-contrast body ink |
-| `--fg-secondary` | `#94A3B8` | `#334155` | Body prose & baseline measurements (≥ 7:1) |
-| `--brand` / `--brand-text` | `#0EA5E9` / `#38BDF8` | `#0284C7` / `#0369A1` | Primary CTA button, active tabs, CPU track, TideGraph bar fill |
-| `--ok` / `--ok-text` | `#10B981` / `#34D399` | `#059669` / `#047857` | Verified speedup badges, `<1 MB` Out-of-Core track, live receipts |
-| `--gpu` / `--gpu-text` | `#8B5CF6` / `#A78BFA` | `#7C3AED` / `#6D28D9` | Dual physical GPU track (`CUDA PTX` + `wgpu`) & CLI verb token |
-| `--ring` / `--ring-text` | `#F59E0B` / `#FBBF24` | `#D97706` / `#B45309` | Rate-limited Arrow Flight unidirectional ring track |
-| `--warn` / `--warn-text` | `#EF4444` / `#F87171` | `#DC2626` / `#B91C1C` | Conventional OOM / Shuffle / Silent-fallback bottleneck tags |
+| `--paper` | `#f8f9fa` | `#121518` | page background |
+| `--paper-2` | `#eef1f4` | `#181c20` | code blocks, alternate sections |
+| `--ink` | `#14191e` | `#e5e9ec` | headings, body, primary button |
+| `--ink-2` | `#434c55` | `#aab3bb` | secondary text |
+| `--muted` | `#66707a` | `#7f8992` | captions, table heads |
+| `--rule` | `#dce1e6` | `#2a3036` | hairlines |
+| `--accent` | `#1d5b87` | `#86b2d4` | links, selected tab, TideGraph series in charts |
 
-## 3. Code Highlighting & Typography
-- **Syntax Highlighting**:
-  - Landing Page Workbench uses Astro `<Code />` (build-time Shiki) with `themes={{ light: 'github-light', dark: 'github-dark' }}` (`defaultColor={false}`), switching instantaneously via CSS custom properties (`--shiki-light` / `--shiki-dark`) with zero client-side JS parser payload.
-  - Documentation pages use Starlight `expressiveCode` (`['github-dark', 'github-light']`).
-- **Sans / Display (`--font-sans`)**: `'Geist'`, `'HarmonyOS Sans SC'`, `'PingFang SC'`, `'Noto Sans SC'`, `'Microsoft YaHei UI'`, `system-ui`, `sans-serif`.
-- **Monospace (`--font-mono`)**: `'Geist Mono'`, `'JetBrains Mono'`, `'Cascadia Code'`, `Consolas`, `'HarmonyOS Sans SC'`, `'PingFang SC'`, `'Microsoft YaHei UI'`, `sans-serif` — ensuring CJK comments inside code blocks render in crisp modern sans-serif rather than Windows `SimSun`.
+Community colours in the figure (`--c0` to `--c3`) are three steps of the accent hue plus one ochre, so four groups stay distinguishable without a rainbow.
 
-## 4. Layout & Craft Rules
-- **No Eyebrows / Kickers**: Never place ALL-CAPS tracked-out kicker labels above headings.
-- **Responsive Grid Discipline**: Every single-column mobile grid uses `minmax(0, 1fr)` with `min-width: 0` on children so `<pre>` blocks and badges never push `documentElement.scrollWidth` past `390px` viewports.
-- **Non-Color State Distinction**: Every interactive tab, status tag, and hardware track pill pairs semantic color with distinct shape/border geometry (`border-bottom`, square vs dot sigil, and explicit text label).
+Code uses Shiki `github-light` and `github-dark-dimmed`. Both are colourful enough to read and calm enough not to glow.
+
+Not used anywhere: gradients, glows, coloured shadows, tinted badges or pills, coloured status dots.
+
+## Type
+
+- IBM Plex Sans 400, 500, 600 for all text. Chinese falls back to PingFang SC or Microsoft YaHei; never a serif, which would fall back to SimSun on Windows.
+- IBM Plex Mono 400, 500 for code, function names and measured numbers only. Labels and table heads stay in the sans face.
+- Sizes: h1 `clamp(2.1rem, 3.4vw, 3.1rem)`, h2 `clamp(1.7rem, 2.5vw, 2.35rem)`, lead 18px, body 16px, small 14px, code 13px.
+- Numbers that are compared use `font-variant-numeric: tabular-nums`.
+
+## Layout
+
+- Container 1200px plus 32px gutters. Two-column splits use 5:7 or 4:8.
+- Sections, in order: hero (claim and figure), import/scan/build switcher, measured results table, operator × backend matrix, where it runs (sticky head beside rows), install by language, footer.
+- Neighbouring sections never share a composition. Tables use horizontal rules only.
+- Radius 8px on panels, 6px on controls. No shadows except a 1px inset ring on the selected language tab.
+
+## Writing
+
+- Headings say what the section shows, in six words or fewer.
+- One idea per sentence. No "赋能", "全尺度", "极致", "彻底", "零 xxx" stacking, no eyebrow labels, no ALL-CAPS labels, no arrows glued to links, no middle-dot meta strings.
+- Every number comes from `benchmarks/results` or the technical report and keeps its conditions (machine, dataset size, baseline).
+- Plain-text docs (`/llms.txt`, `.md` pages) exist and are linked once in the footer and once in the docs sidebar. They are not promoted elsewhere.
+
+## Motion
+
+Only state changes: colour and border transitions of 120ms ease-out on hover. No entrance animations, no looping animations. `prefers-reduced-motion` removes transitions.

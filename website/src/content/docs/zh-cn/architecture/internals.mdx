@@ -1,9 +1,9 @@
 ---
-title: 底层架构原理
-description: TideGraph 五条架构红线、CsrGraph 上的 petgraph::visit 零拷贝适配、宽松协议生态复用与跨后端一致性验证。
+title: 架构设计
+description: Crate 分层、依赖方向、零拷贝 CSR 适配与跨后端一致性测试。
 ---
 
-TideGraph 在整个 Rust Workspace（`crates/{tidegraph, core, kernels, analytics, runtime, server, ffi}`）与多语言 SDK 边界强制执行五条工程红线。
+整个 Rust workspace（`crates/{tidegraph, core, kernels, analytics, runtime, server, ffi}`）与各语言绑定遵守以下五条工程规则。
 
 ## 一、五条架构安全红线
 

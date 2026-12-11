@@ -1,55 +1,60 @@
 ---
-title: 引擎概览
-description: TideGraph v0.2.0 的零 Context 统一双态 Graph 抽象、四级 Engine 调度优先级（显式 GPU 严禁静默降级）与 24 个图挖掘算子全景。
+title: 概览
+description: TideGraph 是什么、Graph 句柄如何工作、执行后端如何选择。
 ---
 
-TideGraph（**汐图**，**TI**led **D**istributed **E**ngine for Complex **Graph**s）是由 Rust 原生编写、通过带异常捕获保护的纯 C99 ABI（`include/tidegraph.h`）与 Apache Arrow C Data Interface 向 Python、Go 与 C++20 提供零拷贝绑定的全尺度通用图计算与信息挖掘引擎。
+TideGraph（汐图）是用 Rust 编写的图计算库。Python、Go 与 C++20 通过 C99 ABI（`include/tidegraph.h`）和 Apache Arrow C Data Interface 调用它，大数组跨语言传递时不复制。
 
-## 零 `Context` 动词分层与统一双态 `Graph`
+## 按动词划分的函数
 
-单机模式下无需创建 `Context`，也无需手动调用 `.to_gpu()` 搬移图数据。一个统一的 `Graph` 句柄透明封装了**全内存 CSR（含内部 `OnceLock` 惰性显存缓存）**与 **`< 1 MB` 核外磁盘分块流（`DiskScanned`）**两种形态，所有公开函数按四类动词严格对齐：
+使用时不需要创建上下文对象，也不需要手动把数据搬到 GPU。公开函数按用途分组，各语言命名一致。
 
-1. **`import_*` / `export_*` — 全量导入与持久化现有图拓扑**
-   零相似度计算，直接将现有关系表装入连续 CSR 内存：
-   - `import_csv`：基于复用 `csv::ByteRecord`、`memchr` 与 `fast-float2` 的零行堆分配 `.csv` / `.tsv` 边表加载器（自动对字符串或非连续整数节点 ID 建立字典映射）。
-   - `import_graphar` / `export_graphar`：Snappy 分块压缩的 **Apache GraphAr** Parquet 归档（较文本 CSV 节省约 85% 磁盘空间）。
-   - `import_ipc_mmap` / `export_ipc`：64 字节对齐的 **Arrow IPC `mmap`** 页缓存零反序列化映射。
-   - `import_edges` / `import_csr` / `export_csv`：零磁盘 I/O 内存边元组、原生 CSR 数组与可读 CSV 导出。
-2. **`scan_*` — `< 1 MB` 核外磁盘分块懒加载挂载**
-   当持久化图规模超出物理内存时，通过 `scan_graphar` 或 `scan_ipc` 挂载仅占用 `< 1 MB` 元数据内存：全图迭代算子通过双槽 Ping-Pong 通道流式换入分块，`g.subgraph(seeds, hops)` 则通过分块偏移二分索引只读取命中前沿的局部磁盘块。
-3. **`load_*` / `encode_*` &rarr; `build_*` — 基于原始特征或稠密向量计算生成新图**
-   - `build_jaccard`：基于全局稀有度升序重排与 Bayardo/PPJoin 前缀过滤的无损精确 Top-`K` Jaccard 构图。
-   - `build_minhash`：64 字节 DOPH 4-bit 加权 MinHash 签名 Top-`K` 构图（支持多核 CPU SIMD、动态 CUDA PTX 与跨厂商 `wgpu`）。
-   - `build_cosine_knn`：针对稠密 Embedding（`load_vectors`）的 L2 分块 `pulp` SIMD 矩阵乘与 GPU Top-`K` 余弦近邻构图。
-4. **`Graph` / `FeatureSet` 对象方法 — 常规拓扑指标与 24 个图挖掘算子**
-   - **常规属性与子图**：`num_nodes`、`num_edges`、`is_directed`、`density`、`average_degree`、`max_degree`、`degree`、`in_degree`、`out_degree`、`weighted_degree`、`degrees`、`degree_histogram`、`neighbors`、`has_edge`、`edge_weight`、`subgraph`、`induced_subgraph`、`filter_edges`、`to_undirected`、`transpose`。
-   - **中心度与随机游走**：`degree_centrality`、`eigenvector_centrality`、`katz_centrality`、`pagerank`、`ppr`、`hits`、`betweenness_centrality`、`closeness_centrality`、`harmonic_centrality` 以及免物化二部图 `features.implicit_ppr`。
-   - **路径、连通性与生成树**：`bfs`、`sssp`、`astar`、`wcc`、`scc`、`toposort`、`mst`、`articulation_points`、`bridges`。
-   - **社区发现与凝聚子图**：`leiden`（`Modularity` 与 `CPM`）、`louvain`、`lpa`、`k_core`、`triangles`、`clustering_coefficient`。
+`import_*` 与 `export_*` 在内存中载入或保存现有图：
 
-## 四级 `Engine` 调度优先级与显式 GPU 严格防降级
+- `import_csv` 读取 `.csv` / `.tsv` 边表。可以按列名指定字段，字符串或不连续的整数 ID 会自动映射，附带节点表时保留孤立节点。
+- `import_graphar` / `export_graphar` 使用 Apache GraphAr（分块 Parquet），体积约为 CSV 的 15%。
+- `import_ipc_mmap` / `export_ipc` 直接从页缓存映射 64 字节对齐的 Arrow IPC 文件。
+- `import_edges`、`import_csr` 与 `export_csv` 分别处理内存边元组、现成的 CSR 数组和可读的 CSV 输出。
 
-执行后端优先级固定为：
+`scan_*` 挂载超出内存的图。`scan_csv`、`scan_graphar` 与 `scan_ipc` 常驻元数据不到 1 MB。全图算法通过两个交替缓冲区按块读取，`g.subgraph(seeds, hops)` 只读取涉及的分块。
 
-`单次调用传参 (engine= / *_on(Engine)) > 线程局部作用域 (use_engine / with_engine) > 进程全局设置 (set_engine) > TIDEGRAPH_ENGINE 环境变量 > Engine::Auto`
+`build_*` 从特征或向量计算出新图：
 
-- **`Engine::Auto`**：自动按图规模路由至物理 CUDA PTX / `wgpu` 显卡或多核 CPU；无物理显卡或遇到纯 CPU 算子时自动走 CPU 轨。
-- **显式 `Engine::Gpu`（`"gpu"`、`"cuda"`、`"wgpu"`）**：强制锁定真实物理显卡（主动剔除 `WARP` / `llvmpipe` 等 CPU 软件模拟适配器）。一旦未开启 `gpu` 特性、无真实物理 GPU 或目标算子无 GPU 实现，**立即返回 `Error::BackendNotAvailable` / `Error::BackendUnsupported`，绝不静默降级至 CPU 误导调用方**。
+- `build_jaccard`：基于 PPJoin 前缀过滤的精确 Top-`K` Jaccard。
+- `build_minhash`：64 字节 DOPH 加权 MinHash，可在 CPU 或 GPU 上运行。
+- `build_cosine_knn`：对 `load_vectors` 载入的稠密向量计算 Top-`K` 余弦近邻。
 
-## Rust Workspace 单向依赖拓扑
+其余功能都是 `Graph` 或 `FeatureSet` 的方法：
+
+| 类别 | 方法 |
+| --- | --- |
+| 拓扑查询 | `num_nodes`、`num_edges`、`density`、`degree`、`degrees`、`neighbors`、`has_edge`、`edge_weight`、`subgraph`、`induced_subgraph`、`filter_edges`、`transpose` |
+| 中心度 | `degree_centrality`、`eigenvector_centrality`、`katz_centrality`、`pagerank`、`ppr`、`hits`、`betweenness_centrality`、`closeness_centrality`、`harmonic_centrality`、`implicit_ppr` |
+| 路径与连通性 | `bfs`、`sssp`、`astar`、`wcc`、`scc`、`toposort`、`mst`、`articulation_points`、`bridges` |
+| 社区 | `leiden`、`louvain`、`lpa`、`k_core`、`triangles`、`clustering_coefficient` |
+
+## 选择执行后端
+
+后端按以下顺序确定，先匹配者生效：
+
+`engine= 参数 > use_engine 作用域 > set_engine > TIDEGRAPH_ENGINE > Auto`
+
+`Auto` 在构建启用了 `--features gpu` 且算子有 GPU 实现时使用物理显卡，否则使用 CPU 多线程。
+
+显式指定 `Gpu`（`"gpu"`、`"cuda"`、`"wgpu"`）时不会退回 CPU。如果构建未启用 GPU、找不到物理显卡（WARP、llvmpipe 等软件适配器不算），或算子没有 GPU 实现，调用会返回 `BackendNotAvailable` 或 `BackendUnsupported`。
+
+## Crate 分层
+
+计算全部在 Rust workspace 内完成。各语言 SDK 只负责句柄生命周期、错误转换和 Arrow 缓冲区传递。
 
 ```text
-tidegraph (顶层门面) / tg-server (tidegraphd) / tg-ffi (include/tidegraph.h)
+tidegraph / tg-server / tg-ffi
         │
-        ▼
-tg-runtime (双态 Graph、四级 Engine 路由、Ping-Pong 核外流、Flight 单向环、governor 限速)
+tg-runtime     Graph 句柄、后端路由、核外流式、Flight 单向环
         │
-        ▼
-tg-analytics (8 类中心度、BFS/SSSP/A*、WCC/SCC/MST/割点桥边、Leiden/Louvain/LPA/K-Core/三角形、常驻显存 CSR、动态 C 插件)
+tg-analytics   中心度、路径、连通性、社区
         │
-        ▼
-tg-kernels (PPJoin 稀有度前缀剪枝、64B DOPH SIMD、pulp 分块余弦 GEMM、cudarc PTX 与 wgpu WGSL)
+tg-kernels     Jaccard、MinHash、余弦近邻（CPU / CUDA / wgpu）
         │
-        ▼
-tg-core (CsrGraph + petgraph::visit 零拷贝适配、DiskGraphCatalog、CSV ByteRecord / GraphAr / mmap)
+tg-core        CSR 存储，CSV / GraphAr / mmap 读写
 ```
