@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestDialRingLifecycleAndConcurrentPing(t *testing.T) {
+func TestDialClusterLifecycleAndConcurrentPing(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("failed to bind ephemeral TCP listener: %v", err)
@@ -25,17 +25,16 @@ func TestDialRingLifecycleAndConcurrentPing(t *testing.T) {
 		}
 	}()
 
-	ring, err := DialRing(RingConfig{
-		Peers:     []string{"flight://" + ln.Addr().String()},
-		LocalRank: 0,
+	cluster, err := DialCluster(ClusterConfig{
+		Peers: []string{"tcp://" + ln.Addr().String(), ln.Addr().String()},
 	})
 	if err != nil {
-		t.Fatalf("DialRing failed: %v", err)
+		t.Fatalf("DialCluster failed: %v", err)
 	}
 
-	snap := ring.ConfigSnapshot()
-	if snap.MaxNetBwBps != 150*1024*1024 {
-		t.Fatalf("expected default MaxNetBwBps 150 MiB/s, got %d", snap.MaxNetBwBps)
+	snap := cluster.ConfigSnapshot()
+	if snap.Name != "distributed" {
+		t.Fatalf("expected default cluster Name 'distributed', got %q", snap.Name)
 	}
 
 	var wg sync.WaitGroup
@@ -43,29 +42,26 @@ func TestDialRingLifecycleAndConcurrentPing(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if pingErr := ring.PingPeers(context.Background(), 2000); pingErr != nil {
+			if pingErr := cluster.PingPeers(context.Background(), 2000); pingErr != nil {
 				t.Errorf("PingPeers failed: %v", pingErr)
 			}
 		}()
 	}
 	wg.Wait()
 
-	if err := ring.Close(); err != nil {
+	if err := cluster.Close(); err != nil {
 		t.Fatalf("Close failed: %v", err)
 	}
-	if err := ring.PingPeers(context.Background(), 500); !errors.Is(err, ErrClosedHandle) {
+	if err := cluster.PingPeers(context.Background(), 500); !errors.Is(err, ErrClosedHandle) {
 		t.Fatalf("expected ErrClosedHandle after Close, got %v", err)
 	}
 }
 
-func TestInvalidRingConfigRejected(t *testing.T) {
-	if _, err := DialRing(RingConfig{Peers: []string{"spark://invalid"}, LocalRank: 0}); err == nil {
+func TestInvalidClusterConfigRejected(t *testing.T) {
+	if _, err := DialCluster(ClusterConfig{Peers: []string{"spark://invalid"}}); err == nil {
 		t.Fatal("expected error for unsupported cluster scheme")
 	}
-	if _, err := DialRing(RingConfig{Peers: nil, LocalRank: 0}); err == nil {
+	if _, err := DialCluster(ClusterConfig{Peers: nil}); err == nil {
 		t.Fatal("expected error for empty peers")
 	}
 }
-
-// Without the tidegraph_cgo tag there is no native library, so Version has nothing to report.
-// The assertion lives in local_stub_test.go because it only holds in that build.

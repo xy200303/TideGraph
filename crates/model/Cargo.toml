@@ -1,0 +1,15 @@
+[package]
+name = "tg-model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "GraphAr-aligned GraphSchema, partitioned Fragment, read-only GraphView/FeatureView, and type-erased BackendCache"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tg-core.workspace = true

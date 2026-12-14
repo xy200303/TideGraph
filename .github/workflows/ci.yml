@@ -27,6 +27,15 @@ jobs:
           python3 scripts/check_abi.py
       - name: C header copy in the Go module matches include/tidegraph.h
         run: diff -u include/tidegraph.h sdks/go/include/tidegraph.h
+      - name: Verify CPU-only default dependency graph (no GPU drivers or heavy RPC runtimes)
+        run: |
+          TREE="$(cargo tree -p tidegraph --locked)"
+          for forbidden in wgpu cudarc tokio tonic arrow-flight governor; do
+            if echo "$TREE" | grep -q -w "$forbidden"; then
+              echo "error: default tidegraph build unexpectedly depends on '$forbidden'" >&2
+              exit 1
+            fi
+          done
       - name: Strict Clippy (CPU & GPU features)
         run: |
           cargo clippy --workspace --all-targets --locked -- -D warnings

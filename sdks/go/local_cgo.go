@@ -50,6 +50,63 @@ func cgoSetEngine(engine Engine) error {
 	return nil
 }
 
+func cgoSetEngineName(name string) error {
+	cName := C.CString(name)
+	defer C.free(unsafe.Pointer(cName))
+	st := C.tg_set_engine_name(cName)
+	if st != C.TG_STATUS_OK {
+		return statusErr(st)
+	}
+	return nil
+}
+
+func cgoCurrentEngineName() (string, error) {
+	var raw *C.char
+	st := C.tg_current_engine_name(&raw)
+	if st != C.TG_STATUS_OK {
+		return "", statusErr(st)
+	}
+	defer C.tg_string_free(raw)
+	if raw == nil {
+		return "", nil
+	}
+	return C.GoString(raw), nil
+}
+
+func cgoListBackendsJSON() (string, error) {
+	var raw *C.char
+	st := C.tg_list_backends_json(&raw)
+	if st != C.TG_STATUS_OK {
+		return "", statusErr(st)
+	}
+	defer C.tg_string_free(raw)
+	if raw == nil {
+		return "[]", nil
+	}
+	return C.GoString(raw), nil
+}
+
+func cgoConnectCluster(peers []string, clusterName string) error {
+	if len(peers) == 0 {
+		return ErrInvalidConfig
+	}
+	cPeers := make([]*C.char, len(peers))
+	for i, p := range peers {
+		cPeers[i] = C.CString(p)
+		defer C.free(unsafe.Pointer(cPeers[i]))
+	}
+	var cCluster *C.char
+	if clusterName != "" {
+		cCluster = C.CString(clusterName)
+		defer C.free(unsafe.Pointer(cCluster))
+	}
+	st := C.tg_connect_cluster(&cPeers[0], C.size_t(len(cPeers)), cCluster)
+	if st != C.TG_STATUS_OK {
+		return statusErr(st)
+	}
+	return nil
+}
+
 func cgoResetEngine() error {
 	C.tg_reset_engine()
 	return nil

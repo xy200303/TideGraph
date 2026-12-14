@@ -1,0 +1,31 @@
+//! `tg-backend`: Pluggable compute & distributed backend contract (`AnalyticsPlugin`, `KernelPlugin`),
+//! dynamic [`BackendRegistry`], open [`Engine`] selector, and shared result/workspace types.
+
+pub mod doph_sig;
+pub mod plugin;
+pub mod registry;
+pub mod topk_heap;
+pub mod types;
+
+pub use doph_sig::{
+    DEFAULT_DOPH_SEED, DOPH_BINS, DophSignatureShard, SIG_WORDS, encode_doph_signatures,
+    estimate_doph_jaccard_simd,
+};
+pub use plugin::{
+    AnalyticsOp, AnalyticsPlugin, BackendTier, KernelOp, KernelPlugin, Support,
+    unsupported_analytics_op, unsupported_kernel_op,
+};
+pub use registry::{
+    AUTO_GPU_MIN_COSINE_OPS, AUTO_GPU_MIN_EDGES, AUTO_GPU_MIN_MINHASH_PAIRS, BackendInfo,
+    BackendRegistry, Engine, current_engine, global_registry, list_backends, list_backends_json,
+    pop_scoped_engine, push_scoped_engine, register_analytics_plugin, register_kernel_plugin,
+    reset_engine, resolve_engine, set_builtin_initializer, set_engine, set_engine_by_name,
+    unregister_plugin, with_engine,
+};
+pub use topk_heap::{
+    NeighborCandidate, TopKHeapWorkspace, is_better_candidate, update_row_topk_heap_inplace,
+};
+pub use types::{
+    CommunityResult, EntityAllReduceHook, HitsResult, ImplicitPprResult, PageRankResult,
+    QualityObjective, SimilarityMode, TriangleResult, UNREACHABLE_HOP, compact_labels_inplace,
+};

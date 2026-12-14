@@ -15,14 +15,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::cmp::Ordering;
-use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tidegraph::{
-    self as tg, BuildOpts, CsrGraph, Engine, Error, FeatureSet, QualityObjective,
-    RingFlightService, UNREACHABLE_HOP,
+    self as tg, AnalyticsOp, AnalyticsPlugin, BackendTier, BackingKind, BuildOpts, CsrGraph,
+    Engine, Error, FeatureSet, GraphView, PageRankResult, QualityObjective, Support,
+    UNREACHABLE_HOP, WorkerServer,
 };
-use tokio::net::TcpListener;
 
 fn next_rand(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -505,8 +505,7 @@ fn strict_explicit_gpu_fail_fast_and_four_level_engine_priority() {
     let err_scc = g.scc_on(Engine::GpuWgpu).unwrap_err();
     assert!(matches!(err_scc, Error::BackendUnsupported { .. }));
 
-    // Operators with no GPU kernel used to answer a GPU request by running the CPU implementation.
-    // They must fail fast like the rest instead of relabelling a CPU run as a GPU result.
+    // Operators with no GPU kernel must fail fast with BackendUnsupported on every machine.
     assert!(matches!(
         g.triangles_on(Engine::Gpu).unwrap_err(),
         Error::BackendUnsupported { .. }
@@ -519,14 +518,34 @@ fn strict_explicit_gpu_fail_fast_and_four_level_engine_priority() {
         g.k_core_on(Engine::Gpu).unwrap_err(),
         Error::BackendUnsupported { .. }
     ));
-
-    // `Engine::Ring` only implements graph construction, so analysis on it must say so rather than
-    // quietly computing on whatever handle the caller holds.
-    let ring = tg::RingCluster::new(vec!["flight://127.0.0.1:9000".to_string()], 0, 0).unwrap();
     assert!(matches!(
-        g.pagerank_on(0.85, 10, 1e-6, Engine::Ring(ring))
+        g.degree_centrality_on(false, Engine::Gpu).unwrap_err(),
+        Error::BackendUnsupported { .. }
+    ));
+    assert!(matches!(
+        g.betweenness_centrality_on(Some(2), true, Engine::Gpu)
             .unwrap_err(),
         Error::BackendUnsupported { .. }
+    ));
+    assert!(matches!(
+        g.closeness_centrality_on(None, Engine::Gpu).unwrap_err(),
+        Error::BackendUnsupported { .. }
+    ));
+    assert!(matches!(
+        g.harmonic_centrality_on(None, Engine::Gpu).unwrap_err(),
+        Error::BackendUnsupported { .. }
+    ));
+
+    // Unattached GraphScope placeholder reports BackendUnsupported for unsupported ops and
+    // BackendNotAvailable for supported ops when no session is attached:
+    assert!(matches!(
+        g.scc_on(Engine::named("graphscope")).unwrap_err(),
+        Error::BackendUnsupported { .. }
+    ));
+    assert!(matches!(
+        g.pagerank_on(0.85, 10, 1e-6, Engine::named("graphscope"))
+            .unwrap_err(),
+        Error::BackendNotAvailable { .. }
     ));
 
     // 2. Verify thread-local scoped `with_engine` priority (`single-call > with_engine > Auto`)
@@ -553,81 +572,152 @@ fn strict_explicit_gpu_fail_fast_and_four_level_engine_priority() {
 }
 
 #[test]
-fn parity_single_node_vs_distributed_flight_ring_with_rate_limit() {
+fn parity_single_node_vs_single_process_distributed_tcp_and_inproc_mesh() {
     let features = generate_powerlaw_feature_dataset(120, true);
     let top_k = 8;
     let tau = 0.35_f32;
-    let world_size = 3_usize;
-    let part_nodes = features.num_nodes().div_ceil(world_size);
+    let opts = BuildOpts::new(top_k, tau).with_tile_nodes(120);
 
-    let g_single = features
-        .build_jaccard_on(
-            &BuildOpts::new(top_k, tau).with_tile_nodes(120),
-            Engine::Cpu,
-        )
-        .unwrap();
+    let g_single = features.build_jaccard_on(&opts, Engine::Cpu).unwrap();
 
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .unwrap();
+    // 1. Spawn 3 lightweight single-process raw-TCP workers (`WorkerServer::spawn`) with zero tokio/gRPC:
+    let mut workers: Vec<WorkerServer> = (0..3)
+        .map(|_| WorkerServer::spawn("127.0.0.1:0", Engine::Cpu).unwrap())
+        .collect();
+    let peer_addrs: Vec<String> = workers.iter().map(|w| w.local_addr().to_string()).collect();
 
-    let mut peer_urls = Vec::with_capacity(world_size);
-    let mut services = Vec::with_capacity(world_size);
-    let mut shutdown_senders = Vec::with_capacity(world_size);
+    let cluster = tg::connect_cluster(peer_addrs, Some("dist_tcp_test")).unwrap();
+    cluster.ping_all().unwrap();
+    let dist_eng = cluster.engine();
 
-    for rank in 0..world_size {
-        let shard = features.slice_tile(rank * part_nodes, part_nodes).unwrap();
-        let svc = RingFlightService::new(20 * 1024 * 1024);
-        svc.insert_shard(rank as u32, shard).unwrap();
-        services.push(svc.clone());
-
-        let (addr, tx_stop) = rt.block_on(async move {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let local_addr: SocketAddr = listener.local_addr().unwrap();
-            let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
-            let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-            tokio::spawn(async move {
-                let _ = tonic::transport::Server::builder()
-                    .add_service(svc.into_server())
-                    .serve_with_incoming_shutdown(incoming, async {
-                        let _ = rx.await;
-                    })
-                    .await;
-            });
-            (local_addr, tx)
-        });
-
-        peer_urls.push(format!("http://{}", addr));
-        shutdown_senders.push(tx_stop);
-    }
-
-    let mut partition_csrs = Vec::with_capacity(world_size);
-    for rank in 0..world_size {
-        let ring = tg::connect_ring(peer_urls.clone(), rank, 20 * 1024 * 1024).unwrap();
-        let part_g = features
-            .build_jaccard_on(&BuildOpts::new(top_k, tau), Engine::Ring(ring))
-            .unwrap();
-        partition_csrs.push(part_g.as_csr().unwrap().clone());
-    }
-
-    let g_ring = CsrGraph::concat_tiles(&partition_csrs).unwrap();
+    // Distributed similarity graph construction parity:
+    let g_dist = features.build_jaccard_on(&opts, dist_eng.clone()).unwrap();
     assert_csr_graphs_equal(
         g_single.as_csr().unwrap(),
-        &g_ring,
-        "SingleNode vs 3-Node Arrow Flight Ring",
+        g_dist.as_csr().unwrap(),
+        "SingleNode vs 3-Worker Raw-TCP Mesh Jaccard",
     );
 
-    let total_tx: u64 = services
-        .iter()
-        .map(|s| s.rate_limiter().total_transmitted_bytes())
-        .sum();
-    assert!(total_tx > 0, "expected positive Flight Ring bytes metered");
+    // Distributed analytics parity (PageRank, PPR, DegreeCentrality, WCC, BFS):
+    let pr_cpu = g_single.pagerank_on(0.85, 50, 1e-6, Engine::Cpu).unwrap();
+    let pr_dist = g_single
+        .pagerank_on(0.85, 50, 1e-6, dist_eng.clone())
+        .unwrap();
+    assert_f32_slices_close(
+        &pr_cpu.scores,
+        &pr_dist.scores,
+        1e-5,
+        "PageRank SingleNode vs 3-Worker TCP Mesh",
+    );
 
-    for tx in shutdown_senders {
-        let _ = tx.send(());
+    let ppr_cpu = g_single
+        .ppr_on(&[0, 15], 0.85, 50, 1e-6, Engine::Cpu)
+        .unwrap();
+    let ppr_dist = g_single
+        .ppr_on(&[0, 15], 0.85, 50, 1e-6, dist_eng.clone())
+        .unwrap();
+    assert_f32_slices_close(
+        &ppr_cpu.scores,
+        &ppr_dist.scores,
+        1e-5,
+        "PPR SingleNode vs 3-Worker TCP Mesh",
+    );
+
+    let deg_cpu = g_single.degree_centrality_on(true, Engine::Cpu).unwrap();
+    let deg_dist = g_single
+        .degree_centrality_on(true, dist_eng.clone())
+        .unwrap();
+    assert_f32_slices_close(&deg_cpu, &deg_dist, 1e-6, "DegreeCentrality TCP Mesh");
+
+    assert_eq!(
+        g_single.wcc_on(Engine::Cpu).unwrap(),
+        g_single.wcc_on(dist_eng.clone()).unwrap(),
+        "WCC SingleNode vs 3-Worker TCP Mesh"
+    );
+    assert_eq!(
+        g_single.bfs_on(0, Engine::Cpu).unwrap(),
+        g_single.bfs_on(0, dist_eng.clone()).unwrap(),
+        "BFS SingleNode vs 3-Worker TCP Mesh"
+    );
+
+    // Unsupported distributed operator must fail fast with BackendUnsupported:
+    assert!(matches!(
+        g_single
+            .leiden_on(1.0, QualityObjective::Modularity, dist_eng)
+            .unwrap_err(),
+        Error::BackendUnsupported { .. }
+    ));
+
+    let stats = cluster.stats();
+    assert!(stats.tx_bytes > 0 && stats.messages_sent > 0);
+    for w in &mut workers {
+        w.shutdown();
     }
+
+    // 2. Verify 4-worker zero-socket InProcTransport sparse-boundary P2P mesh:
+    let inproc = tg::register_inproc_cluster(4, Some("dist_inproc_test")).unwrap();
+    let pr_inproc = g_single
+        .pagerank_on(0.85, 50, 1e-6, inproc.engine())
+        .unwrap();
+    assert_f32_slices_close(
+        &pr_cpu.scores,
+        &pr_inproc.scores,
+        1e-5,
+        "PageRank SingleNode vs 4-Worker InProc Sparse Boundary Mesh",
+    );
+    assert!(inproc.stats().tx_bytes > 0);
+
+    // 3. Verify dynamic custom AnalyticsPlugin registration & unregistration:
+    struct ConstantMockBackend;
+    impl AnalyticsPlugin for ConstantMockBackend {
+        fn name(&self) -> &str {
+            "mock_const"
+        }
+        fn tier(&self) -> BackendTier {
+            BackendTier::ExternalPlugin
+        }
+        fn check_available(&self) -> std::result::Result<(), String> {
+            Ok(())
+        }
+        fn supports(&self, op: AnalyticsOp, _backing: BackingKind) -> Support {
+            if op == AnalyticsOp::PageRank {
+                Support::Full
+            } else {
+                Support::None("mock supports only pagerank")
+            }
+        }
+        fn pagerank(
+            &self,
+            g: &GraphView<'_>,
+            _alpha: f32,
+            _max_iters: u32,
+            _tol_l1: f32,
+        ) -> tg::Result<PageRankResult> {
+            let n = g.num_nodes();
+            Ok(PageRankResult {
+                scores: vec![0.42_f32; n],
+                iterations: 1,
+                residual_l1: 0.0,
+            })
+        }
+    }
+
+    tg::register_analytics_plugin(Arc::new(ConstantMockBackend));
+    assert!(
+        tg::list_backends()
+            .iter()
+            .any(|b| b.name == "mock_const" && b.available)
+    );
+    let mock_eng = Engine::parse_str("mock_const").unwrap();
+    let mock_pr = g_single
+        .pagerank_on(0.85, 10, 1e-6, mock_eng.clone())
+        .unwrap();
+    assert!((mock_pr.scores[0] - 0.42).abs() < 1e-6);
+    assert!(matches!(
+        g_single.wcc_on(mock_eng).unwrap_err(),
+        Error::BackendUnsupported { .. }
+    ));
+    assert!(tg::unregister_plugin("mock_const"));
 }
 
 #[cfg(feature = "gpu")]

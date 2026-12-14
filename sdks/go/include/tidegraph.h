@@ -117,6 +117,15 @@ typedef struct TgCsvFeatureOptions {
 
 const char* tg_last_error_message(void);
 TgStatus tg_set_engine(TgEngine engine);
+TgStatus tg_set_engine_name(const char* engine_name);
+TgStatus tg_current_engine_name(char** out_name);
+TgStatus tg_list_backends_json(char** out_json);
+TgStatus tg_connect_cluster(
+    const char* const* peer_addrs,
+    size_t peer_count,
+    const char* cluster_name
+);
+void tg_string_free(char* s);
 void tg_reset_engine(void);
 const char* tg_version_string(void);
 

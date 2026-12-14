@@ -1,0 +1,19 @@
+[package]
+name = "tg-analytics-cpu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Pure CPU graph analytics operators (25 centralities, traversals, connectivity, and communities) across InMemory and DiskScanned graphs"
+
+[lints]
+workspace = true
+
+[dependencies]
+ahash.workspace = true
+petgraph.workspace = true
+rayon.workspace = true
+rustworkx-core.workspace = true
+tg-backend.workspace = true
+tg-core.workspace = true
+tg-model.workspace = true

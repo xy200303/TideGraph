@@ -60,11 +60,10 @@ type FeatureCSVOptions struct {
 	CacheDir    string
 }
 
-// RingConfig configures a rate-limited remote `tidegraphd` Arrow Flight ring client.
-type RingConfig struct {
-	Peers       []string
-	LocalRank   int
-	MaxNetBwBps uint64
+// ClusterConfig configures a remote `tidegraphd` peer-to-peer distributed worker cluster.
+type ClusterConfig struct {
+	Peers []string
+	Name  string
 }
 
 var (
@@ -73,56 +72,60 @@ var (
 	ErrCgoNotEnabledBuild = errors.New("tidegraph: local embedded mode requires building with `-tags tidegraph_cgo` and libtidegraph_ffi")
 )
 
-// RingCluster manages remote `tidegraphd` Arrow Flight worker endpoints (`CGO_ENABLED=0` compatible).
-type RingCluster struct {
+// Cluster manages remote `tidegraphd` TCP worker endpoints (`CGO_ENABLED=0` compatible).
+type Cluster struct {
 	mu     sync.RWMutex
-	cfg    RingConfig
+	cfg    ClusterConfig
 	peers  []string
 	closed bool
 }
 
-// DialRing validates and creates a rate-limited remote Arrow Flight ring handle.
-func DialRing(cfg RingConfig) (*RingCluster, error) {
-	if len(cfg.Peers) == 0 || cfg.LocalRank < 0 || cfg.LocalRank >= len(cfg.Peers) {
-		return nil, fmt.Errorf("%w: Peers must be non-empty and 0 <= LocalRank < len(Peers)", ErrInvalidConfig)
+// DialCluster validates and creates a peer-to-peer `tidegraphd` cluster handle without bandwidth throttling.
+func DialCluster(cfg ClusterConfig) (*Cluster, error) {
+	if len(cfg.Peers) == 0 {
+		return nil, fmt.Errorf("%w: Peers must be non-empty", ErrInvalidConfig)
 	}
-	if cfg.MaxNetBwBps == 0 {
-		cfg.MaxNetBwBps = 150 * 1024 * 1024
+	if strings.TrimSpace(cfg.Name) == "" {
+		cfg.Name = "distributed"
 	}
 	normalized := make([]string, 0, len(cfg.Peers))
 	for _, p := range cfg.Peers {
-		addr, err := parseFlightEndpoint(p)
+		addr, err := parseClusterEndpoint(p)
 		if err != nil {
 			return nil, err
 		}
 		normalized = append(normalized, addr)
 	}
-	return &RingCluster{
+	return &Cluster{
 		cfg:   cfg,
 		peers: normalized,
 	}, nil
 }
 
-func parseFlightEndpoint(clusterURL string) (string, error) {
+func parseClusterEndpoint(clusterURL string) (string, error) {
 	trimmed := strings.TrimSpace(clusterURL)
-	for _, prefix := range []string{"flight://", "http://", "grpc://"} {
-		if strings.HasPrefix(trimmed, prefix) {
-			hostPort := strings.TrimPrefix(trimmed, prefix)
+	if strings.Contains(trimmed, "://") {
+		if strings.HasPrefix(trimmed, "tcp://") {
+			hostPort := strings.TrimPrefix(trimmed, "tcp://")
 			if _, _, err := net.SplitHostPort(hostPort); err != nil {
 				return "", fmt.Errorf("%w: invalid host:port in %q: %v", ErrInvalidConfig, clusterURL, err)
 			}
 			return hostPort, nil
 		}
+		return "", fmt.Errorf("%w: unsupported cluster scheme in %q (expected host:port or tcp://host:port)", ErrInvalidConfig, clusterURL)
 	}
-	return "", fmt.Errorf("%w: unsupported cluster scheme in %q", ErrInvalidConfig, clusterURL)
+	if _, _, err := net.SplitHostPort(trimmed); err != nil {
+		return "", fmt.Errorf("%w: invalid host:port in %q: %v", ErrInvalidConfig, clusterURL, err)
+	}
+	return trimmed, nil
 }
 
-// PingPeers checks TCP reachability of all ring peers respecting ctx cancellation.
-func (r *RingCluster) PingPeers(ctx context.Context, timeoutMs int64) error {
-	r.mu.RLock()
-	closed := r.closed
-	peers := append([]string(nil), r.peers...)
-	r.mu.RUnlock()
+// PingPeers checks TCP reachability of all cluster peers respecting ctx cancellation.
+func (c *Cluster) PingPeers(ctx context.Context, timeoutMs int64) error {
+	c.mu.RLock()
+	closed := c.closed
+	peers := append([]string(nil), c.peers...)
+	c.mu.RUnlock()
 
 	if closed {
 		return ErrClosedHandle
@@ -140,24 +143,45 @@ func (r *RingCluster) PingPeers(ctx context.Context, timeoutMs int64) error {
 	return nil
 }
 
-// ConfigSnapshot returns a copy of the normalized RingConfig.
-func (r *RingCluster) ConfigSnapshot() RingConfig {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.cfg
+// ConfigSnapshot returns a copy of the normalized ClusterConfig.
+func (c *Cluster) ConfigSnapshot() ClusterConfig {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.cfg
 }
 
-// Close marks the RingCluster closed idempotently.
-func (r *RingCluster) Close() error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.closed = true
+// Close marks the Cluster handle closed idempotently.
+func (c *Cluster) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closed = true
 	return nil
 }
 
 // SetEngine sets the process-wide default execution backend (`EngineAuto`, `EngineCPU`, `EngineGPU`).
 func SetEngine(engine Engine) error {
 	return cgoSetEngine(engine)
+}
+
+// SetEngineName sets the process-wide default execution backend by registered plugin name
+// (e.g. "cpu", "gpu", "cuda", "wgpu", "distributed", "graphscope").
+func SetEngineName(name string) error {
+	return cgoSetEngineName(name)
+}
+
+// CurrentEngineName returns the active engine name on the calling thread.
+func CurrentEngineName() (string, error) {
+	return cgoCurrentEngineName()
+}
+
+// ListBackendsJSON returns a JSON array describing all registered plugins, availability, and supported operators.
+func ListBackendsJSON() (string, error) {
+	return cgoListBackendsJSON()
+}
+
+// ConnectCluster registers a `tg-distributed` peer-to-peer worker cluster in the native BackendRegistry.
+func ConnectCluster(peers []string, clusterName string) error {
+	return cgoConnectCluster(peers, clusterName)
 }
 
 // ResetEngine clears any process-wide SetEngine override.

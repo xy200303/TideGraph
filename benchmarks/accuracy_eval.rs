@@ -10,7 +10,6 @@
 
 use std::fs::{self, File};
 use std::io::BufWriter;
-use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Instant;
 
@@ -20,9 +19,8 @@ type AstarQuerySample = (u32, u32, Option<(f32, Vec<u32>)>);
 use serde::Serialize;
 use tidegraph::{
     self as tg, BuildOpts, CsrGraph, Engine, Error, FeatureSet, QualityObjective, Result,
-    RingFlightService,
+    WorkerServer,
 };
-use tokio::net::TcpListener;
 
 fn next_u64(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -436,66 +434,20 @@ fn run_three_node_ring_jaccard(
     top_k: usize,
     tau: f32,
 ) -> Result<(CsrGraph, u64)> {
-    let world_size = 3_usize;
-    let part_nodes = features.num_nodes().div_ceil(world_size);
+    let mut workers: Vec<WorkerServer> = (0..3)
+        .map(|_| WorkerServer::spawn("127.0.0.1:0", Engine::Cpu))
+        .collect::<Result<Vec<_>>>()?;
+    let peer_addrs: Vec<String> = workers.iter().map(|w| w.local_addr().to_string()).collect();
 
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .map_err(|e| Error::Internal(format!("tokio runtime init failed: {}", e)))?;
+    let cluster = tg::connect_cluster(peer_addrs, Some("acc_eval_dist"))?;
+    let built = features.build_jaccard_on(&BuildOpts::new(top_k, tau), cluster.engine())?;
+    let total_tx = cluster.stats().tx_bytes;
+    let csr = built.as_csr()?.clone();
 
-    let mut peer_urls = Vec::with_capacity(world_size);
-    let mut services = Vec::with_capacity(world_size);
-    let mut shutdown_senders = Vec::with_capacity(world_size);
-
-    for rank in 0..world_size {
-        let shard = features.slice_tile(rank * part_nodes, part_nodes)?;
-        let svc = RingFlightService::new(80 * 1024 * 1024);
-        svc.insert_shard(rank as u32, shard)?;
-        services.push(svc.clone());
-
-        let (addr, tx_stop) = rt.block_on(async move {
-            let listener = TcpListener::bind("127.0.0.1:0")
-                .await
-                .map_err(|e| Error::Internal(format!("bind failed: {}", e)))?;
-            let local_addr: SocketAddr = listener
-                .local_addr()
-                .map_err(|e| Error::Internal(format!("local_addr failed: {}", e)))?;
-            let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
-            let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-            tokio::spawn(async move {
-                let _ = tonic::transport::Server::builder()
-                    .add_service(svc.into_server())
-                    .serve_with_incoming_shutdown(incoming, async {
-                        let _ = rx.await;
-                    })
-                    .await;
-            });
-            Ok::<(SocketAddr, tokio::sync::oneshot::Sender<()>), Error>((local_addr, tx))
-        })?;
-
-        peer_urls.push(format!("http://{}", addr));
-        shutdown_senders.push(tx_stop);
+    for w in &mut workers {
+        w.shutdown();
     }
-
-    let mut partition_csrs = Vec::with_capacity(world_size);
-    for rank in 0..world_size {
-        let ring = tg::connect_ring(peer_urls.clone(), rank, 80 * 1024 * 1024)?;
-        let part_g = features.build_jaccard_on(&BuildOpts::new(top_k, tau), Engine::Ring(ring))?;
-        partition_csrs.push(part_g.as_csr()?.clone());
-    }
-
-    let total_tx: u64 = services
-        .iter()
-        .map(|s| s.rate_limiter().total_transmitted_bytes())
-        .sum();
-    for tx in shutdown_senders {
-        let _ = tx.send(());
-    }
-
-    let merged = CsrGraph::concat_tiles(&partition_csrs)?;
-    Ok((merged, total_tx))
+    Ok((csr, total_tx))
 }
 
 fn main() -> Result<()> {

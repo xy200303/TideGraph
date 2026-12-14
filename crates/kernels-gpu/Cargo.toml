@@ -1,0 +1,18 @@
+[package]
+name = "tg-kernels-gpu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Physical GPU similarity and embedding construction kernels (wgpu WGSL + cudarc dynamic CUDA PTX)"
+
+[lints]
+workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+cudarc.workspace = true
+pollster.workspace = true
+tg-backend.workspace = true
+tg-core.workspace = true
+wgpu.workspace = true

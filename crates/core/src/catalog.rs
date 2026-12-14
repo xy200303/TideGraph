@@ -69,6 +69,21 @@ pub struct DiskGraphCatalog {
 }
 
 impl DiskGraphCatalog {
+    /// Return the underlying GraphAr directory or Arrow IPC prefix path on disk.
+    #[inline]
+    pub fn backing_path(&self) -> &Path {
+        match &self.backing {
+            CatalogBacking::GraphArDir { root_dir } => root_dir.as_path(),
+            CatalogBacking::ArrowIpcPrefix { prefix } => prefix.as_path(),
+        }
+    }
+
+    /// True if this catalog points to an Apache GraphAr chunked Parquet directory.
+    #[inline]
+    pub fn is_graphar(&self) -> bool {
+        matches!(self.backing, CatalogBacking::GraphArDir { .. })
+    }
+
     /// Mount an Apache GraphAr directory lazily without loading `adj_list` edge data into memory.
     ///
     /// Reads header metadata (`tidegraph.graph.yml`) in $O(1)$; if legacy GraphAr directories omit
