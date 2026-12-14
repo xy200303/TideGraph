@@ -9,6 +9,8 @@ module lives in a subdirectory, so its tags are prefixed: `sdks/go/vX.Y.Z`.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-14
+
 ### Added
 
 - Incremental dynamic graph overlay (`DeltaOverlay` on `Graph`): $O(1)$ per-edge `add_edges`,
@@ -186,7 +188,8 @@ module lives in a subdirectory, so its tags are prefixed: `sdks/go/vX.Y.Z`.
 - First public release: Rust core with 64-byte-aligned CSR, similarity kernels, GPU and Flight ring
   tracks, and the Python, Go and C++ SDKs.
 
-[Unreleased]: https://github.com/xy200303/TideGraph/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/xy200303/TideGraph/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/xy200303/TideGraph/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/xy200303/TideGraph/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/xy200303/TideGraph/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/xy200303/TideGraph/compare/v0.1.0...v0.2.0
