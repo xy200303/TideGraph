@@ -32,18 +32,21 @@ use tg_model::{BackendCache, FeatureView, Fragment, GraphView};
 use crate::builtin::ensure_builtin_backends;
 use crate::checkpoint::CheckpointManifest;
 
-/// Pluggable multi-worker similarity graph construction hook (implemented by `tg-distributed`).
+/// Pluggable multi-worker similarity & KNN graph construction hook (implemented by `tg-distributed`).
 pub trait DistributedFeatureBuilder: Send + Sync + 'static {
     /// Registered backend name matching [`Engine::Named`].
     fn name(&self) -> &str;
 
-    /// Build a Top-K similarity CSR across distributed workers without unidirectional rings or throttling.
+    /// Build a Top-K sparse-feature similarity CSR (`Jaccard` / `MinHash`) across distributed workers.
     fn build_similarity_graph(
         &self,
         features: &FeatureSet,
         opts: &BuildOpts,
         mode: SimilarityMode,
     ) -> Result<CsrGraph>;
+
+    /// Build a Top-K dense-vector Cosine KNN CSR across distributed workers.
+    fn build_cosine_knn_graph(&self, vectors: &VectorSet, opts: &BuildOpts) -> Result<CsrGraph>;
 }
 
 static DISTRIBUTED_BUILDERS: OnceLock<
@@ -1530,7 +1533,12 @@ impl VectorSet {
         self.inner.dim
     }
 
-    /// Build a Top-K Cosine KNN similarity [`Graph`] via tiled SIMD GEMM or GPU shaders.
+    /// Extract a contiguous L2-normalized vector tile `[start_nodes .. start_nodes + count_nodes)`.
+    pub fn slice_tile(&self, start_nodes: usize, count_nodes: usize) -> Result<VectorTileShard> {
+        self.inner.slice_tile(start_nodes, count_nodes)
+    }
+
+    /// Build a Top-K Cosine KNN similarity [`Graph`] via tiled SIMD GEMM, GPU shaders, or distributed workers.
     pub fn build_cosine_knn(&self, opts: &BuildOpts) -> Result<Graph> {
         self.build_cosine_knn_on(opts, resolve_engine(None)?)
     }
@@ -1546,6 +1554,23 @@ impl VectorSet {
                 "cosine threshold_tau {} must lie in [-1.0, 1.0]",
                 opts.threshold_tau
             )));
+        }
+
+        if let Engine::Named(ref name) = engine
+            && let Some(dist_builder) = lookup_distributed_builder(name)
+        {
+            let mut csr = dist_builder.build_cosine_knn_graph(self, opts)?;
+            if csr.node_names.is_none() && csr.num_nodes == self.inner.num_nodes {
+                csr.node_names.clone_from(&self.inner.node_names);
+            }
+            let tile_nodes = opts.tile_nodes.max(1);
+            if let Some(ref dir) = opts.out_dir {
+                export_graph_graphar(&csr, dir, tile_nodes)?;
+                if opts.return_disk_scanned {
+                    return scan_graphar(dir);
+                }
+            }
+            return Ok(Graph::from_csr(csr));
         }
 
         // Validate explicit backend upfront:

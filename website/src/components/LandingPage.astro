@@ -280,24 +280,24 @@ const opGroups: { name: string; ops: Op[] }[] = [
     ops: [
       { fn: 'build_jaccard', desc: t('集合 Jaccard 相似度 Top-K', 'Set Jaccard similarity, Top-K'), cpu: true, gpu: false, ooc: true, ring: true },
       { fn: 'build_minhash', desc: t('加权 MinHash 近似 Jaccard', 'Weighted MinHash, approximate Jaccard'), cpu: true, gpu: true, ooc: true, ring: true },
-      { fn: 'build_cosine_knn', desc: t('稠密向量余弦近邻', 'Cosine neighbours over dense vectors'), cpu: true, gpu: true, ooc: true, ring: false },
-      { fn: 'implicit_ppr', desc: t('不展开投影的二部图 PPR', 'Bipartite PPR without projection'), cpu: true, gpu: false, ooc: true, ring: false },
+      { fn: 'build_cosine_knn', desc: t('稠密向量余弦近邻', 'Cosine neighbours over dense vectors'), cpu: true, gpu: true, ooc: true, ring: true },
+      { fn: 'implicit_ppr', desc: t('不展开投影的二部图 PPR', 'Bipartite PPR without projection'), cpu: true, gpu: false, ooc: true, ring: true },
     ],
   },
   {
     name: t('中心度', 'Centrality'),
     ops: [
       { fn: 'pagerank, ppr', desc: t('全局与个性化 PageRank', 'Global and personalised PageRank'), cpu: true, gpu: true, ooc: true, ring: true },
-      { fn: 'eigenvector, katz', desc: t('特征向量与 Katz 中心度', 'Eigenvector and Katz centrality'), cpu: true, gpu: true, ooc: true, ring: true },
-      { fn: 'hits, degree_centrality', desc: t('Hub/Authority 与度中心度', 'Hubs, authorities and degree'), cpu: true, gpu: true, ooc: true, ring: true },
+      { fn: 'eigenvector, katz, hits', desc: t('特征向量、Katz 与 Hub/Authority', 'Eigenvector, Katz and Hubs/Authorities'), cpu: true, gpu: true, ooc: true, ring: true },
+      { fn: 'degree_centrality', desc: t('无权或带权度中心度', 'Unweighted or weighted degree centrality'), cpu: true, gpu: false, ooc: true, ring: true },
       { fn: 'betweenness, closeness, harmonic', desc: t('精确或采样的路径类中心度', 'Exact or sampled path centralities'), cpu: true, gpu: false, ooc: false, ring: false },
     ],
   },
   {
     name: t('路径与连通性', 'Paths and connectivity'),
     ops: [
-      { fn: 'bfs', desc: t('双方向广度优先搜索', 'Direction-optimising BFS'), cpu: true, gpu: true, ooc: true, ring: true },
-      { fn: 'sssp, astar', desc: t('带权最短路与 A*', 'Weighted shortest paths and A*'), cpu: true, gpu: true, ooc: true, ring: true },
+      { fn: 'bfs, sssp', desc: t('双方向 BFS 与带权最短路', 'Direction-optimising BFS and weighted SSSP'), cpu: true, gpu: true, ooc: true, ring: true },
+      { fn: 'astar', desc: t('启发式单点对最短路', 'Heuristic point-to-point shortest path'), cpu: true, gpu: false, ooc: false, ring: false },
       { fn: 'wcc', desc: t('弱连通分量', 'Weakly connected components'), cpu: true, gpu: true, ooc: true, ring: true },
       { fn: 'scc, toposort', desc: t('强连通分量与拓扑排序', 'Strong components and topological order'), cpu: true, gpu: false, ooc: true, ring: false },
     ],
@@ -305,9 +305,11 @@ const opGroups: { name: string; ops: Op[] }[] = [
   {
     name: t('社区与结构', 'Communities and structure'),
     ops: [
-      { fn: 'leiden, louvain, lpa', desc: t('社区发现', 'Community detection'), cpu: true, gpu: false, ooc: true, ring: false },
-      { fn: 'triangles, clustering_coefficient', desc: t('三角形计数与聚类系数', 'Triangle count and clustering'), cpu: true, gpu: true, ooc: false, ring: false },
-      { fn: 'k_core, mst, bridges', desc: t('k 核、最小生成树、桥与割点', 'k-core, spanning tree, bridges, cut vertices'), cpu: true, gpu: false, ooc: true, ring: false },
+      { fn: 'lpa', desc: t('带权标签传播与模块度', 'Weighted label propagation and modularity'), cpu: true, gpu: false, ooc: true, ring: true },
+      { fn: 'leiden, louvain', desc: t('多层级模块度与 CPM 社区发现', 'Multilevel modularity and CPM communities'), cpu: true, gpu: false, ooc: false, ring: false },
+      { fn: 'triangles, clustering_coefficient', desc: t('度序 DAG 三角形计数与聚类系数', 'Degree-ordered DAG triangles and clustering'), cpu: true, gpu: false, ooc: false, ring: true },
+      { fn: 'k_core', desc: t('无向 k 核分解', 'Undirected k-core decomposition'), cpu: true, gpu: false, ooc: true, ring: true },
+      { fn: 'mst, bridges, articulation_points', desc: t('最小生成树、桥与割点', 'Spanning tree, bridges and cut vertices'), cpu: true, gpu: false, ooc: false, ring: false },
       { fn: 'subgraph, induced_subgraph', desc: t('k 跳邻域与诱导子图', 'k-hop neighbourhood and induced subgraph'), cpu: true, gpu: false, ooc: true, ring: false },
     ],
   },

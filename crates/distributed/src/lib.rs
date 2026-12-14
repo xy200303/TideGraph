@@ -10,6 +10,7 @@
 //!   Mounts distributed execution into [`tg_backend::BackendRegistry`].
 
 pub mod cluster;
+pub mod ops;
 pub mod partitioner;
 pub mod protocol;
 pub mod transport;

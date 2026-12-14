@@ -590,7 +590,7 @@ fn parity_single_node_vs_single_process_distributed_tcp_and_inproc_mesh() {
     cluster.ping_all().unwrap();
     let dist_eng = cluster.engine();
 
-    // Distributed similarity graph construction parity:
+    // Distributed similarity & dense vector graph construction parity (Jaccard, MinHash, Cosine KNN):
     let g_dist = features.build_jaccard_on(&opts, dist_eng.clone()).unwrap();
     assert_csr_graphs_equal(
         g_single.as_csr().unwrap(),
@@ -598,7 +598,59 @@ fn parity_single_node_vs_single_process_distributed_tcp_and_inproc_mesh() {
         "SingleNode vs 3-Worker Raw-TCP Mesh Jaccard",
     );
 
-    // Distributed analytics parity (PageRank, PPR, DegreeCentrality, WCC, BFS):
+    let g_mh_cpu = features.build_minhash_on(&opts, Engine::Cpu).unwrap();
+    let g_mh_dist = features.build_minhash_on(&opts, dist_eng.clone()).unwrap();
+    assert_csr_graphs_equal(
+        g_mh_cpu.as_csr().unwrap(),
+        g_mh_dist.as_csr().unwrap(),
+        "SingleNode vs 3-Worker Raw-TCP Mesh MinHash",
+    );
+
+    let vec_n = 72_usize;
+    let vec_dim = 24_usize;
+    let mut vec_seed = 0x55AA_1234_9876_CAFE_u64;
+    let mut flat_vecs = Vec::with_capacity(vec_n * vec_dim);
+    for i in 0..vec_n {
+        let cl = i % 4;
+        for d in 0..vec_dim {
+            let noise = ((next_rand(&mut vec_seed) % 1000) as f32 / 1000.0) - 0.5;
+            let sig = if d / 6 == cl { 2.0 } else { 0.0 };
+            flat_vecs.push(sig + noise * 0.25);
+        }
+    }
+    let vecs = tg::load_vectors(&flat_vecs, vec_dim, None).unwrap();
+    let knn_opts = BuildOpts::new(6, 0.40).with_tile_nodes(25);
+    let g_knn_cpu = vecs.build_cosine_knn_on(&knn_opts, Engine::Cpu).unwrap();
+    let g_knn_dist = vecs
+        .build_cosine_knn_on(&knn_opts, dist_eng.clone())
+        .unwrap();
+    assert_csr_graphs_equal(
+        g_knn_cpu.as_csr().unwrap(),
+        g_knn_dist.as_csr().unwrap(),
+        "SingleNode vs 3-Worker Raw-TCP Mesh Cosine KNN",
+    );
+
+    // Distributed zero-materialization bipartite `implicit_ppr` parity (InMemory FeatureSet):
+    let ippr_cpu = features
+        .implicit_ppr_on(&[0, 15], 0.85, 40, 1e-6, Engine::Cpu)
+        .unwrap();
+    let ippr_dist = features
+        .implicit_ppr_on(&[0, 15], 0.85, 40, 1e-6, dist_eng.clone())
+        .unwrap();
+    assert_f32_slices_close(
+        &ippr_cpu.node_scores,
+        &ippr_dist.node_scores,
+        1e-5,
+        "Implicit PPR node_scores SingleNode vs 3-Worker TCP Mesh",
+    );
+    assert_f32_slices_close(
+        &ippr_cpu.entity_scores,
+        &ippr_dist.entity_scores,
+        1e-5,
+        "Implicit PPR entity_scores SingleNode vs 3-Worker TCP Mesh",
+    );
+
+    // Distributed analytics parity (all 13 distributed graph operators):
     let pr_cpu = g_single.pagerank_on(0.85, 50, 1e-6, Engine::Cpu).unwrap();
     let pr_dist = g_single
         .pagerank_on(0.85, 50, 1e-6, dist_eng.clone())
@@ -623,6 +675,47 @@ fn parity_single_node_vs_single_process_distributed_tcp_and_inproc_mesh() {
         "PPR SingleNode vs 3-Worker TCP Mesh",
     );
 
+    let eig_cpu = g_single
+        .eigenvector_centrality_on(60, 1e-6, Engine::Cpu)
+        .unwrap();
+    let eig_dist = g_single
+        .eigenvector_centrality_on(60, 1e-6, dist_eng.clone())
+        .unwrap();
+    assert_f32_slices_close(
+        &eig_cpu.scores,
+        &eig_dist.scores,
+        1e-5,
+        "EigenvectorCentrality SingleNode vs 3-Worker TCP Mesh",
+    );
+
+    let katz_cpu = g_single
+        .katz_centrality_on(0.05, 1.0, 60, 1e-6, Engine::Cpu)
+        .unwrap();
+    let katz_dist = g_single
+        .katz_centrality_on(0.05, 1.0, 60, 1e-6, dist_eng.clone())
+        .unwrap();
+    assert_f32_slices_close(
+        &katz_cpu.scores,
+        &katz_dist.scores,
+        1e-5,
+        "KatzCentrality SingleNode vs 3-Worker TCP Mesh",
+    );
+
+    let hits_cpu = g_single.hits_on(60, 1e-6, Engine::Cpu).unwrap();
+    let hits_dist = g_single.hits_on(60, 1e-6, dist_eng.clone()).unwrap();
+    assert_f32_slices_close(
+        &hits_cpu.hubs,
+        &hits_dist.hubs,
+        1e-5,
+        "HITS Hubs SingleNode vs 3-Worker TCP Mesh",
+    );
+    assert_f32_slices_close(
+        &hits_cpu.authorities,
+        &hits_dist.authorities,
+        1e-5,
+        "HITS Authorities SingleNode vs 3-Worker TCP Mesh",
+    );
+
     let deg_cpu = g_single.degree_centrality_on(true, Engine::Cpu).unwrap();
     let deg_dist = g_single
         .degree_centrality_on(true, dist_eng.clone())
@@ -638,6 +731,70 @@ fn parity_single_node_vs_single_process_distributed_tcp_and_inproc_mesh() {
         g_single.bfs_on(0, Engine::Cpu).unwrap(),
         g_single.bfs_on(0, dist_eng.clone()).unwrap(),
         "BFS SingleNode vs 3-Worker TCP Mesh"
+    );
+
+    let sssp_cpu = g_single.sssp_on(0, 0.5, Engine::Cpu).unwrap();
+    let sssp_dist = g_single.sssp_on(0, 0.5, dist_eng.clone()).unwrap();
+    assert_f32_slices_close(
+        &sssp_cpu,
+        &sssp_dist,
+        1e-5,
+        "SSSP SingleNode vs 3-Worker TCP Mesh",
+    );
+
+    // Negative edge weight in SSSP must return an error rather than silently looping:
+    let neg_g = tg::import_edges(Some(3), &[(0, 1, 1.0), (1, 2, -0.5)], true).unwrap();
+    assert!(neg_g.sssp_on(0, 0.5, dist_eng.clone()).is_err());
+
+    let kcore_cpu = g_single.k_core_on(Engine::Cpu).unwrap();
+    let kcore_dist = g_single.k_core_on(dist_eng.clone()).unwrap();
+    assert_eq!(
+        kcore_cpu, kcore_dist,
+        "K-Core SingleNode vs 3-Worker TCP Mesh"
+    );
+
+    let lpa_cpu = g_single.lpa_on(30, Engine::Cpu).unwrap();
+    let lpa_dist = g_single.lpa_on(30, dist_eng.clone()).unwrap();
+    assert_eq!(
+        lpa_cpu.labels, lpa_dist.labels,
+        "LPA labels SingleNode vs 3-Worker TCP Mesh"
+    );
+    assert_eq!(lpa_cpu.num_communities, lpa_dist.num_communities);
+    assert!(
+        (lpa_cpu.modularity - lpa_dist.modularity).abs() < 1e-5,
+        "LPA modularity mismatch: cpu={} vs dist={}",
+        lpa_cpu.modularity,
+        lpa_dist.modularity
+    );
+
+    let tri_cpu = g_single.triangles_on(Engine::Cpu).unwrap();
+    let tri_dist = g_single.triangles_on(dist_eng.clone()).unwrap();
+    assert_eq!(
+        tri_cpu.total_triangles, tri_dist.total_triangles,
+        "Triangles total_triangles SingleNode vs 3-Worker TCP Mesh"
+    );
+    assert_eq!(
+        tri_cpu.per_node_triangles, tri_dist.per_node_triangles,
+        "Triangles per_node_triangles SingleNode vs 3-Worker TCP Mesh"
+    );
+    assert_f32_slices_close(
+        &tri_cpu.local_clustering,
+        &tri_dist.local_clustering,
+        1e-6,
+        "Triangles local_clustering SingleNode vs 3-Worker TCP Mesh",
+    );
+    assert!((tri_cpu.average_clustering - tri_dist.average_clustering).abs() < 1e-6);
+    assert!((tri_cpu.transitivity - tri_dist.transitivity).abs() < 1e-6);
+
+    let cc_cpu = g_single.clustering_coefficient_on(Engine::Cpu).unwrap();
+    let cc_dist = g_single
+        .clustering_coefficient_on(dist_eng.clone())
+        .unwrap();
+    assert_f32_slices_close(
+        &cc_cpu,
+        &cc_dist,
+        1e-6,
+        "ClusteringCoefficient SingleNode vs 3-Worker TCP Mesh",
     );
 
     // Direct worker-side DiskScanned GraphAr loading (`OP_LOAD_DISK_SHARD`, zero client full-graph materialization):
@@ -670,12 +827,86 @@ fn parity_single_node_vs_single_process_distributed_tcp_and_inproc_mesh() {
         g_scan_dist.bfs_on(0, dist_eng.clone()).unwrap(),
         "BFS DiskScanned GraphAr Direct Worker Load vs CPU",
     );
+    let hits_scan_gar = g_scan_dist.hits_on(60, 1e-6, dist_eng.clone()).unwrap();
+    assert_f32_slices_close(
+        &hits_cpu.hubs,
+        &hits_scan_gar.hubs,
+        1e-5,
+        "HITS Hubs DiskScanned GraphAr Direct Worker Load vs CPU",
+    );
+    assert_f32_slices_close(
+        &hits_cpu.authorities,
+        &hits_scan_gar.authorities,
+        1e-5,
+        "HITS Authorities DiskScanned GraphAr Direct Worker Load vs CPU",
+    );
+    assert_f32_slices_close(
+        &sssp_cpu,
+        &g_scan_dist.sssp_on(0, 0.5, dist_eng.clone()).unwrap(),
+        1e-5,
+        "SSSP DiskScanned GraphAr Direct Worker Load vs CPU",
+    );
+    assert_eq!(
+        kcore_cpu,
+        g_scan_dist.k_core_on(dist_eng.clone()).unwrap(),
+        "K-Core DiskScanned GraphAr Direct Worker Load vs CPU",
+    );
+    let lpa_scan_gar = g_scan_dist.lpa_on(30, dist_eng.clone()).unwrap();
+    assert_eq!(lpa_cpu.labels, lpa_scan_gar.labels);
+    assert!((lpa_cpu.modularity - lpa_scan_gar.modularity).abs() < 1e-5);
+    let tri_scan_gar = g_scan_dist.triangles_on(dist_eng.clone()).unwrap();
+    assert_eq!(tri_cpu.total_triangles, tri_scan_gar.total_triangles);
+    assert_eq!(tri_cpu.per_node_triangles, tri_scan_gar.per_node_triangles);
 
-    // Unsupported distributed operator must fail fast with BackendUnsupported:
+    // DiskSharded FeatureSet `implicit_ppr` across TCP workers:
+    let dist_feat_csv = dist_tmp.join("dist_features.csv");
+    let dist_feat_cache = dist_tmp.join("dist_feat_cache");
+    let mut feat_csv_buf = String::from("node_id,items\n");
+    for i in 0..36_usize {
+        let c = i % 4;
+        feat_csv_buf.push_str(&format!("N{:03},HUB_X;TAG_{};PAIR_{}_{}\n", i, c, c, i % 3));
+    }
+    std::fs::write(&dist_feat_csv, feat_csv_buf).unwrap();
+    let f_scan_opts = tg::CsvFeatureOpts::new()
+        .with_columns("node_id", "items")
+        .with_item_sep(';')
+        .with_weighted_idf(true)
+        .with_tile_nodes(8)
+        .with_cache_dir(&dist_feat_cache);
+    let fs_disk = tg::scan_features_csv_with(&dist_feat_csv, &f_scan_opts).unwrap();
+    assert!(fs_disk.is_disk_scanned());
+    let ippr_disk_cpu = fs_disk
+        .implicit_ppr_on(&[0, 5], 0.85, 30, 1e-6, Engine::Cpu)
+        .unwrap();
+    let ippr_disk_dist = fs_disk
+        .implicit_ppr_on(&[0, 5], 0.85, 30, 1e-6, dist_eng.clone())
+        .unwrap();
+    assert_f32_slices_close(
+        &ippr_disk_cpu.node_scores,
+        &ippr_disk_dist.node_scores,
+        1e-5,
+        "DiskSharded Implicit PPR node_scores vs 3-Worker TCP Mesh",
+    );
+    assert_f32_slices_close(
+        &ippr_disk_cpu.entity_scores,
+        &ippr_disk_dist.entity_scores,
+        1e-5,
+        "DiskSharded Implicit PPR entity_scores vs 3-Worker TCP Mesh",
+    );
+
+    // Unsupported distributed operators must fail fast with BackendUnsupported:
     assert!(matches!(
         g_single
-            .leiden_on(1.0, QualityObjective::Modularity, dist_eng)
+            .leiden_on(1.0, QualityObjective::Modularity, dist_eng.clone())
             .unwrap_err(),
+        Error::BackendUnsupported { .. }
+    ));
+    assert!(matches!(
+        g_single.scc_on(dist_eng.clone()).unwrap_err(),
+        Error::BackendUnsupported { .. }
+    ));
+    assert!(matches!(
+        g_single.mst_on(dist_eng).unwrap_err(),
         Error::BackendUnsupported { .. }
     ));
 
@@ -752,10 +983,11 @@ fn parity_single_node_vs_single_process_distributed_tcp_and_inproc_mesh() {
         "4 + 4 - 1 = 7 mirror ranks in 4x4 grid"
     );
 
-    // 2. Verify 4-worker zero-socket InProcTransport sparse-boundary P2P mesh:
+    // 2. Verify 4-worker zero-socket InProcTransport sparse-boundary P2P mesh across all new ops:
     let inproc = tg::register_inproc_cluster(4, Some("dist_inproc_test")).unwrap();
+    let inproc_eng = inproc.engine();
     let pr_inproc = g_single
-        .pagerank_on(0.85, 50, 1e-6, inproc.engine())
+        .pagerank_on(0.85, 50, 1e-6, inproc_eng.clone())
         .unwrap();
     assert_f32_slices_close(
         &pr_cpu.scores,
@@ -763,6 +995,44 @@ fn parity_single_node_vs_single_process_distributed_tcp_and_inproc_mesh() {
         1e-5,
         "PageRank SingleNode vs 4-Worker InProc Sparse Boundary Mesh",
     );
+    let g_knn_inproc = vecs
+        .build_cosine_knn_on(&knn_opts, inproc_eng.clone())
+        .unwrap();
+    assert_csr_graphs_equal(
+        g_knn_cpu.as_csr().unwrap(),
+        g_knn_inproc.as_csr().unwrap(),
+        "Cosine KNN SingleNode vs 4-Worker InProc Mesh",
+    );
+    let ippr_inproc = features
+        .implicit_ppr_on(&[0, 15], 0.85, 40, 1e-6, inproc_eng.clone())
+        .unwrap();
+    assert_f32_slices_close(
+        &ippr_cpu.node_scores,
+        &ippr_inproc.node_scores,
+        1e-5,
+        "Implicit PPR SingleNode vs 4-Worker InProc Mesh",
+    );
+    let hits_inproc = g_single.hits_on(60, 1e-6, inproc_eng.clone()).unwrap();
+    assert_f32_slices_close(&hits_cpu.hubs, &hits_inproc.hubs, 1e-5, "HITS Hubs InProc");
+    assert_f32_slices_close(
+        &hits_cpu.authorities,
+        &hits_inproc.authorities,
+        1e-5,
+        "HITS Authorities InProc",
+    );
+    assert_f32_slices_close(
+        &sssp_cpu,
+        &g_single.sssp_on(0, 0.5, inproc_eng.clone()).unwrap(),
+        1e-5,
+        "SSSP InProc",
+    );
+    assert_eq!(kcore_cpu, g_single.k_core_on(inproc_eng.clone()).unwrap());
+    let lpa_inproc = g_single.lpa_on(30, inproc_eng.clone()).unwrap();
+    assert_eq!(lpa_cpu.labels, lpa_inproc.labels);
+    assert!((lpa_cpu.modularity - lpa_inproc.modularity).abs() < 1e-5);
+    let tri_inproc = g_single.triangles_on(inproc_eng.clone()).unwrap();
+    assert_eq!(tri_cpu.total_triangles, tri_inproc.total_triangles);
+    assert_eq!(tri_cpu.per_node_triangles, tri_inproc.per_node_triangles);
     assert!(inproc.stats().tx_bytes > 0);
 
     // 3. Verify dynamic custom AnalyticsPlugin registration & unregistration:

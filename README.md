@@ -204,7 +204,8 @@ The fourth priority level is the `TIDEGRAPH_ENGINE` environment variable, after 
   1. **`tg-distributed` (`tidegraphd` / `python -m tidegraph worker`)**: starts in a single process
      over persistent raw TCP connections with a zero-JSON binary wire protocol, sparse boundary
      vertex exchange, optional shared-secret token auth, superstep checkpointing, and direct worker
-     loading of `GraphAr` / Arrow IPC disk chunks.
+     loading of `GraphAr` / Arrow IPC disk chunks across 17 distributed operators (all 3 `build_*`
+     construction kernels, `implicit_ppr`, and 13 graph analytics operators).
   2. **`GraphScope` (`tidegraph.backends.graphscope`)**: attaches a live `graphscope.Session` to
      `BackendRegistry` and hands off topology via in-memory DataFrames or `Apache GraphAr` Parquet
      chunks without temporary CSV files.

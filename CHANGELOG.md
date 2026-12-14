@@ -23,7 +23,10 @@ module lives in a subdirectory, so its tags are prefixed: `sdks/go/vX.Y.Z`.
   `register_inproc_cluster`): 24-byte `TGD1` binary wire protocol (zero JSON on the wire),
   persistent per-peer `TcpConnectionPool`, optional constant-time shared-secret token authentication
   (`--token` / `TIDEGRAPH_CLUSTER_TOKEN`), atomic superstep checkpointing, `VertexCut2DGrid`, and
-  direct worker-side `GraphAr` / Arrow IPC disk shard streaming (`O(N + |E|/P)` RAM).
+  direct worker-side `GraphAr` / Arrow IPC disk shard streaming (`O(N + |E|/P)` RAM), covering 17
+  distributed operators (`build_jaccard`, `build_minhash`, `build_cosine_knn`, `implicit_ppr`,
+  `degree_centrality`, `pagerank`, `ppr`, `eigenvector_centrality`, `katz_centrality`, `hits`,
+  `bfs`, `sssp`, `wcc`, `lpa`, `k_core`, `triangles`, `clustering_coefficient`).
 - GPU analytics hardening in `tg-analytics-gpu`: degree-split 64-thread cooperative workgroup WGSL
   shaders for high-degree power-law hubs (`degree >= 64`), 2D workgroup dispatch beyond 4.19M
   vertices, and true out-of-core streaming GPU execution (`*_ooc_gpu_wgpu`) on `DiskScanned` graphs

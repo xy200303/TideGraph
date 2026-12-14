@@ -195,7 +195,8 @@ std::span<const int64_t> indptr = g.as_indptr();
 - 分布式提供双轨可插拔实现，不做单向环，也不在应用层做令牌桶人为网速限制：
   1. **单进程自研分布式（`tg-distributed` / `tidegraphd` / `python -m tidegraph worker`）**：零外部守护依赖，
      基于持久连接池与零 JSON 二进制帧协议，支持稀疏边界点定向交换、可选共享密钥鉴权、超步断点续算，以及
-     Worker 直接流式读取磁盘 `GraphAr` / Arrow IPC 分片。
+     Worker 直接流式读取磁盘 `GraphAr` / Arrow IPC 分片，覆盖 17 个分布式算子（全部 3 个 `build_*` 构图算子、
+     `implicit_ppr` 与 13 个图分析算子）。
   2. **GraphScope 集群直连（`tidegraph.backends.graphscope`）**：在 Python 中将现有 `graphscope.Session`
      注册进 `BackendRegistry`，直接传递内存 DataFrame 或读取 `GraphAr` Parquet 分块，零临时 CSV 开销。
 

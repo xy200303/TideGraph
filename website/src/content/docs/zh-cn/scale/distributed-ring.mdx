@@ -71,6 +71,20 @@ wcc = huge.wcc(engine="distributed")
 
 若只需在单机验证多分区边界交换，可调用 `tg.register_inproc_cluster(world_size=4)` 在进程内直接模拟 4 个分区节点。
 
+### 3. `tg-distributed` 已支持算子（共 17 个）
+
+每个 Worker 仅持有 $1/P$ 的顶点分片（`GraphPartitionShard`、`EntityTileShard` 或 `VectorTileShard`），同时支持 `InMemory` 与 `DiskScanned` / `DiskSharded` 核外数据源：
+
+| 类别 | 支持算子 | 分布式执行机制 |
+| --- | --- | --- |
+| **相似度与向量构图（3/3）** | `build_jaccard`、`build_minhash`、`build_cosine_knn` | 按行 Tile 分发至各 Worker 并行融合 Top-K 裁剪，汇总拼装有序 CSR |
+| **零物化二部图游走（1/1）** | `implicit_ppr` | 节点分片 `Node -> Feature` 稀疏散射 + 特征向量归约 + `Feature -> Node` 聚合（支持内存与 `scan_features_*`） |
+| **中心度（6）** | `pagerank`、`ppr`、`eigenvector_centrality`、`katz_centrality`、`hits`、`degree_centrality` | 稀疏边界点定向交换 + Pull CSC / Forward CSR 幂迭代 |
+| **路径与连通性（3）** | `bfs`、`sssp`、`wcc` | 活跃前沿扩展与跨分区标签松弛收敛 |
+| **社区与局部结构（4）** | `lpa`、`k_core`、`triangles`、`clustering_coefficient` | 分片本地零重排对称化、Montresor $h$-index $k$ 核收敛、两阶段度序 DAG 一跳边界邻接表拉取求交 |
+
+受限于全局串行 DFS 栈、全源最短路树或细粒度顺序移动队列的算子（`betweenness_centrality`、`closeness_centrality`、`harmonic_centrality`、`astar`、`scc`、`toposort`、`mst`、`articulation_points`、`bridges`、`leiden`、`louvain`）在显式指定分布式引擎时会立即返回 `BackendUnsupported`。
+
 ## 轨道二：直连外部 `GraphScope` 集群（Python）
 
 若已有 **GraphScope**（`grape-engine` PIE 模型）集群，可直接将会话注册进 TideGraph 的 Rust `BackendRegistry`。拓扑数据直接通过内存 DataFrame 或 `Apache GraphAr` Parquet 分块交接，不生成临时 CSV 文件，且投影句柄缓存在 `Graph` 的 `BackendCache` 中供后续算子复用：

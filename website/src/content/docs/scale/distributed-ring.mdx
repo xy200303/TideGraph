@@ -71,6 +71,20 @@ wcc = huge.wcc(engine="distributed")
 
 For single-machine testing without opening TCP sockets, call `tg.register_inproc_cluster(world_size=4)` to run 4 partitioned workers over in-memory P2P channels.
 
+### 3. Supported Operators in `tg-distributed` (17 Total)
+
+Each worker holds only its $1/P$ vertex partition (`GraphPartitionShard` or `EntityTileShard` / `VectorTileShard`) for both `InMemory` and `DiskScanned` inputs:
+
+| Category | Supported Operators | Distributed Execution Model |
+| --- | --- | --- |
+| **Graph Construction (3/3)** | `build_jaccard`, `build_minhash`, `build_cosine_knn` | Row tiles dispatched across workers (`OP_BUILD_SIMILARITY_TILE` / `OP_BUILD_COSINE_TILE`), merged into sorted CSR |
+| **Implicit Bipartite Walk (1/1)** | `implicit_ppr` | Node-sharded bipartite `Node -> Feature` scatter + `all_reduce` + `Feature -> Node` gather (`InMemory` & `DiskSharded`) |
+| **Centrality (6)** | `pagerank`, `ppr`, `eigenvector_centrality`, `katz_centrality`, `hits`, `degree_centrality` | Sparse boundary vertex exchange + Pull CSC / Forward CSR power iteration |
+| **Paths & Connectivity (3)** | `bfs`, `sssp`, `wcc` | Active-frontier expansion and label-relaxation convergence |
+| **Community & Structure (4)** | `lpa`, `k_core`, `triangles`, `clustering_coefficient` | Zero-shuffle local symmetrization, Montresor $h$-index $k$-core, and 2-phase Degree-Ordered DAG 1-hop mirror wedge intersection |
+
+Operators dominated by global sequential DFS stacks, $O(N)$ all-pairs shortest-path trees, or fine-grained sequential move queues (`betweenness_centrality`, `closeness_centrality`, `harmonic_centrality`, `astar`, `scc`, `toposort`, `mst`, `articulation_points`, `bridges`, `leiden`, `louvain`) immediately return `BackendUnsupported` when an explicit distributed engine is specified.
+
 ## Track 2: Pluggable `GraphScope` Cluster Bridge (Python)
 
 When your organization runs an Alibaba **GraphScope** (`grape-engine` PIE) cluster, attach its session directly into TideGraph's Rust `BackendRegistry`. Topology crosses over via in-memory DataFrames or `Apache GraphAr` Parquet chunks without temporary CSV staging, and the projected handle is cached inside `Graph`'s `BackendCache` across calls:

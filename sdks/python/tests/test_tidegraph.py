@@ -338,6 +338,27 @@ def test_pluggable_backend_registry_graphscope_bridge_and_single_process_workers
             assert abs(a - b) < 1e-5
         assert g_scan.wcc(engine="py_dist") == g.wcc(engine="cpu")
         assert g_scan.bfs(0, engine="py_dist") == g.bfs(0, engine="cpu")
+        for a, b in zip(g.sssp(0, engine="cpu"), g_scan.sssp(0, engine="py_dist"), strict=True):
+            assert abs(a - b) < 1e-5
+        hits_cpu = g.hits(engine="cpu")
+        hits_dist = g_scan.hits(engine="py_dist")
+        for a, b in zip(hits_cpu[0], hits_dist[0], strict=True):
+            assert abs(a - b) < 1e-5
+        for a, b in zip(hits_cpu[1], hits_dist[1], strict=True):
+            assert abs(a - b) < 1e-5
+        assert g_scan.k_core(engine="py_dist") == g.k_core(engine="cpu")
+        lpa_cpu = g.lpa(engine="cpu")
+        lpa_dist = g_scan.lpa(engine="py_dist")
+        assert lpa_cpu[0] == lpa_dist[0]
+        assert abs(lpa_cpu[1] - lpa_dist[1]) < 1e-5
+        tri_cpu = g.triangles(engine="cpu")
+        tri_dist = g_scan.triangles(engine="py_dist")
+        assert tri_cpu.total_triangles == tri_dist.total_triangles
+        assert tri_cpu.per_node_triangles == tri_dist.per_node_triangles
+        cc_cpu = g.clustering_coefficient(engine="cpu")
+        cc_dist = g_scan.clustering_coefficient(engine="py_dist")
+        for a, b in zip(cc_cpu, cc_dist, strict=True):
+            assert abs(a - b) < 1e-5
         assert cluster.stats()["tx_bytes"] > 0
 
         fs = tg.encode_features_slice(
@@ -348,3 +369,20 @@ def test_pluggable_backend_registry_graphscope_bridge_and_single_process_workers
         g_sim = fs.build_jaccard(top_k=2, threshold_tau=0.4, engine="py_dist")
         assert g_sim.has_edge(0, 1)
         assert g_sim.has_edge(2, 3)
+
+        ippr_cpu = fs.implicit_ppr([0], engine="cpu")
+        ippr_dist = fs.implicit_ppr([0], engine="py_dist")
+        for a, b in zip(ippr_cpu[0], ippr_dist[0], strict=True):
+            assert abs(a - b) < 1e-5
+        for a, b in zip(ippr_cpu[1], ippr_dist[1], strict=True):
+            assert abs(a - b) < 1e-5
+
+        vs = tg.load_vectors(
+            [1.0, 0.0, 0.99, 0.01, 0.0, 1.0, 0.02, 0.98],
+            dim=2,
+        )
+        g_knn_cpu = vs.build_cosine_knn(top_k=2, threshold_tau=0.5, engine="cpu")
+        g_knn_dist = vs.build_cosine_knn(top_k=2, threshold_tau=0.5, engine="py_dist")
+        assert g_knn_dist.num_edges == g_knn_cpu.num_edges
+        assert g_knn_dist.has_edge(0, 1)
+        assert g_knn_dist.has_edge(2, 3)
