@@ -1710,7 +1710,7 @@ dependencies = [
 
 [[package]]
 name = "tg-analytics-cpu"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ahash",
  "petgraph",
@@ -1723,7 +1723,7 @@ dependencies = [
 
 [[package]]
 name = "tg-analytics-gpu"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytemuck",
  "tg-backend",
@@ -1735,7 +1735,7 @@ dependencies = [
 
 [[package]]
 name = "tg-backend"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ahash",
  "rayon",
@@ -1747,7 +1747,7 @@ dependencies = [
 
 [[package]]
 name = "tg-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ahash",
  "arrow-array",
@@ -1768,7 +1768,7 @@ dependencies = [
 
 [[package]]
 name = "tg-distributed"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ahash",
  "arrow-array",
@@ -1785,7 +1785,7 @@ dependencies = [
 
 [[package]]
 name = "tg-ffi"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "arrow",
  "arrow-array",
@@ -1796,7 +1796,7 @@ dependencies = [
 
 [[package]]
 name = "tg-kernels-cpu"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "pulp",
  "rayon",
@@ -1807,7 +1807,7 @@ dependencies = [
 
 [[package]]
 name = "tg-kernels-gpu"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytemuck",
  "cudarc",
@@ -1819,7 +1819,7 @@ dependencies = [
 
 [[package]]
 name = "tg-model"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1828,7 +1828,7 @@ dependencies = [
 
 [[package]]
 name = "tg-runtime"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "rayon",
  "serde",
@@ -1844,7 +1844,7 @@ dependencies = [
 
 [[package]]
 name = "tg-server"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "tg-core",
  "tg-distributed",
@@ -1904,7 +1904,7 @@ dependencies = [
 
 [[package]]
 name = "tidegraph"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytemuck",
  "petgraph",

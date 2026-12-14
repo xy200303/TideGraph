@@ -1,4 +1,4 @@
-"""Publication-grade colored vector PDF/SVG figure generator for the TideGraph v0.3.0
+"""Publication-grade colored vector PDF/SVG figure generator for the TideGraph v0.4.0
 Track-by-Track (CPU / GPU / Distributed) Performance & Accuracy Technical Report
 (`docs/benchmarks/tidegraph_benchmark_report.tex`).
 
@@ -299,8 +299,8 @@ def build_fig2_ingestion(data: dict[str, Any]) -> None:
         "igraph\n(C)",
         "rx 0.18\n链表",
         "pg 0.8\n链表",
-        "TG v0.3\nCSR",
-        "TG v0.3\nscan",
+        "TG v0.4\nCSR",
+        "TG v0.4\nscan",
         "TG 分布式\n4节点/单机",
     ]
     vals_b = [
@@ -484,7 +484,7 @@ def build_fig4_cosine_knn(data: dict[str, Any]) -> None:
     methods = [
         "NumPy 2.3.5\nOpenBLAS X@X.T\n+ argpartition",
         "scikit-learn 1.9\nNearestNeighbors\n(n_jobs=-1)",
-        "TideGraph v0.3\npulp AVX-512\nL2 分块融合堆",
+        "TideGraph v0.4\npulp AVX-512\nL2 分块融合堆",
     ]
     latencies = [
         w3_p["numpy_openblas_full_gemm"]["median_ms"] / 1000.0,
@@ -666,7 +666,7 @@ def build_fig5_analytics_100k(data: dict[str, Any]) -> None:
     ]
 
     series_list = [
-        (tg_cpu, "TideGraph v0.3 (CPU)", HERO),
+        (tg_cpu, "TideGraph v0.4 (CPU)", HERO),
         (ig_c, "igraph 1.0 (C)", TEAL),
         (rx_rs, "rustworkx 0.18 (Rust)", BASE),
         (pg_sp, "petgraph / SciPy", GREEN),

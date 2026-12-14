@@ -3,13 +3,13 @@ title: Benchmarks
 description: Track-by-track throughput, memory, network traffic, and IEEE-754 float64 accuracy across CPU, physical GPU, and single-process distributed execution.
 ---
 
-TideGraph v0.3.0 organizes its empirical evaluation clearly across its three pluggable execution tracks: **Track I — CPU Engine** (in-memory CSR and `< 1 MB` out-of-core streaming), **Track II — Physical GPU Engine** (64-thread cooperative workgroup WGSL shaders and out-of-core streaming GPU), and **Track III — Distributed Engine** (single-process `tidegraphd` `TGD1` binary TCP mesh across 17 sharded operators). Every track evaluates both wall-clock throughput/memory and numerical precision against IEEE-754 `float64` closed-form reference solvers.
+TideGraph v0.4.0 organizes its empirical evaluation clearly across its three pluggable execution tracks: **Track I — CPU Engine** (in-memory CSR and `< 1 MB` out-of-core streaming), **Track II — Physical GPU Engine** (64-thread cooperative workgroup WGSL shaders and out-of-core streaming GPU), and **Track III — Distributed Engine** (single-process `tidegraphd` `TGD1` binary TCP mesh across 17 sharded operators). Every track evaluates both wall-clock throughput/memory and numerical precision against IEEE-754 `float64` closed-form reference solvers.
 
-- **Download 21-Page Track-by-Track Performance & Accuracy Technical Report (PDF)**: [`/benchmarks/tidegraph_benchmark_report.pdf`](/benchmarks/tidegraph_benchmark_report.pdf)
+- **Download 20-Page Track-by-Track Performance & Accuracy Technical Report (PDF)**: [`/benchmarks/tidegraph_benchmark_report.pdf`](/benchmarks/tidegraph_benchmark_report.pdf)
 - **LaTeX Source & Raw Measured JSONs**: [`docs/benchmarks/tidegraph_benchmark_report.tex`](https://github.com/xy200303/TideGraph/blob/main/docs/benchmarks/tidegraph_benchmark_report.tex) · [`latest_benchmark_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_benchmark_results.json) · [`latest_accuracy_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_accuracy_results.json)
 - **Evaluation & 17-Chart Vector Plot Scripts**: [`competitor_bench.{rs,py}`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/competitor_bench.rs) · [`accuracy_eval.{rs,py}`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/accuracy_eval.rs) · [`make_figs_report.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_report.py) · [`make_figs_accuracy.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_accuracy.py)
 
-![TideGraph v0.3.0 Speedup Grouped by CPU, Physical GPU, and Distributed Execution Tracks](/benchmarks/figures/fig1_headline_speedup.svg)
+![TideGraph v0.4.0 Speedup Grouped by CPU, Physical GPU, and Distributed Execution Tracks](/benchmarks/figures/fig1_headline_speedup.svg)
 
 ## 1. Testbed & Methodology
 
@@ -18,7 +18,7 @@ All experiments ran sequentially on a single workstation with background load cl
 - **CPU**: AMD Ryzen 7 H 255 (8 physical cores / 16 threads, Zen 4 microarchitecture, AVX-512 / AVX2 / POPCNT).
 - **Physical GPU**: AMD Radeon 780M Graphics (RDNA 3 architecture, `wgpu 23.0` DirectX 12 / Vulkan compute shaders).
 - **Memory & OS**: 48.0 GB DDR5 RAM, Windows x64 (Build 10.0.26300, default `1 MiB` main-thread stack limit).
-- **Toolchain & Baselines**: `rustc 1.98 --release` (`TideGraph 0.3.0`, `petgraph 0.8.3`), CPython `3.11.0` (C `igraph 1.0.0`, `rustworkx 0.18.1`, `SciPy 1.17.1`, `scikit-learn 1.9.0rc1`, `NumPy 2.3.5` OpenBLAS, `NetworkX 3.6.1`).
+- **Toolchain & Baselines**: `rustc 1.98 --release` (`TideGraph 0.4.0`, `petgraph 0.8.3`), CPython `3.11.0` (C `igraph 1.0.0`, `rustworkx 0.18.1`, `SciPy 1.17.1`, `scikit-learn 1.9.0rc1`, `NumPy 2.3.5` OpenBLAS, `NetworkX 3.6.1`).
 
 ---
 
@@ -153,7 +153,7 @@ cargo run --release --locked -p tidegraph --features gpu --example accuracy_eval
 python benchmarks/accuracy_eval.py
 python benchmarks/make_figs_accuracy.py
 
-# 3. Compile 21-page track-organized technical report PDF (XeLaTeX)
+# 3. Compile 20-page track-organized technical report PDF (XeLaTeX)
 xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex
 xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex
 ```

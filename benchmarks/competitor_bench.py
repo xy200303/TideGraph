@@ -436,7 +436,7 @@ def main() -> None:
             "ram_gb": 48,
             "python_version": platform.python_version(),
             "versions": {
-                "tidegraph": "0.3.0",
+                "tidegraph": "0.4.0",
                 "petgraph": "0.8.3",
                 "igraph": ig.__version__,
                 "rustworkx": rx.__version__,

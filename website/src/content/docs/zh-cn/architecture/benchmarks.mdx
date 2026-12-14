@@ -3,13 +3,13 @@ title: 分轨性能与精度评测
 description: 按 CPU 多核/核外、物理 GPU 与单进程分布式计算三条执行轨对比吞吐、内存、流量与 IEEE-754 float64 精度，附一键复现命令。
 ---
 
-TideGraph v0.3.0 的评测按**第一轨：CPU 计算轨**（全内存 CSR 与 `< 1 MB` 核外流）、**第二轨：物理 GPU 计算轨**（64 线程超节点协作着色器与核外显存流）和**第三轨：单进程分布式轨**（`tidegraphd` `TGD1` 二进制 TCP 集群，覆盖 17 个分片算子）三条独立轨道展开，每条轨道同时测量吞吐/内存与对标 IEEE-754 `float64` 闭式真值的数值精度。
+TideGraph v0.4.0 的评测按**第一轨：CPU 计算轨**（全内存 CSR 与 `< 1 MB` 核外流）、**第二轨：物理 GPU 计算轨**（64 线程超节点协作着色器与核外显存流）和**第三轨：单进程分布式轨**（`tidegraphd` `TGD1` 二进制 TCP 集群，覆盖 17 个分片算子）三条独立轨道展开，每条轨道同时测量吞吐/内存与对标 IEEE-754 `float64` 闭式真值的数值精度。
 
-- **下载 21 页完整《分轨性能与数值精度技术报告》（PDF）**：[`/benchmarks/tidegraph_benchmark_report.pdf`](/benchmarks/tidegraph_benchmark_report.pdf)
+- **下载 20 页完整《分轨性能与数值精度技术报告》（PDF）**：[`/benchmarks/tidegraph_benchmark_report.pdf`](/benchmarks/tidegraph_benchmark_report.pdf)
 - **LaTeX 源码与原始实测 JSON**：[`docs/benchmarks/tidegraph_benchmark_report.tex`](https://github.com/xy200303/TideGraph/blob/main/docs/benchmarks/tidegraph_benchmark_report.tex) · [`latest_benchmark_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_benchmark_results.json) · [`latest_accuracy_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_accuracy_results.json)
 - **评测与 17 组彩色矢量绘图脚本**：[`competitor_bench.{rs,py}`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/competitor_bench.rs) · [`accuracy_eval.{rs,py}`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/accuracy_eval.rs) · [`make_figs_report.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_report.py) · [`make_figs_accuracy.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_accuracy.py)
 
-![TideGraph v0.3.0 按 CPU 计算轨、物理 GPU 计算轨与单进程分布式轨分组的实测加速比](/benchmarks/figures/fig1_headline_speedup.svg)
+![TideGraph v0.4.0 按 CPU 计算轨、物理 GPU 计算轨与单进程分布式轨分组的实测加速比](/benchmarks/figures/fig1_headline_speedup.svg)
 
 ## 一、评测平台与三轨分工
 
@@ -18,7 +18,7 @@ TideGraph v0.3.0 的评测按**第一轨：CPU 计算轨**（全内存 CSR 与 `
 - **处理器（CPU）**：AMD Ryzen 7 H 255（8 物理核 / 16 逻辑线程，Zen 4 微架构，支持 AVX-512 / AVX2 / POPCNT）。
 - **物理显卡（GPU）**：AMD Radeon 780M Graphics（RDNA 3 架构，`wgpu 23.0` DirectX 12 / Vulkan 计算着色器）。
 - **内存与系统约束**：48.0 GB DDR5 双通道内存，Windows x64（Build 10.0.26300，主线程默认调用栈上限 `1 MiB`）。
-- **编译链与对比库版本**：`rustc 1.98 --release`（`TideGraph 0.3.0`、`petgraph 0.8.3`），CPython `3.11.0`（C `igraph 1.0.0`、`rustworkx 0.18.1`、`SciPy 1.17.1`、`scikit-learn 1.9.0rc1`、`NumPy 2.3.5` OpenBLAS、`NetworkX 3.6.1`）。
+- **编译链与对比库版本**：`rustc 1.98 --release`（`TideGraph 0.4.0`、`petgraph 0.8.3`），CPython `3.11.0`（C `igraph 1.0.0`、`rustworkx 0.18.1`、`SciPy 1.17.1`、`scikit-learn 1.9.0rc1`、`NumPy 2.3.5` OpenBLAS、`NetworkX 3.6.1`）。
 
 ---
 
@@ -153,7 +153,7 @@ cargo run --release --locked -p tidegraph --features gpu --example accuracy_eval
 python benchmarks/accuracy_eval.py
 python benchmarks/make_figs_accuracy.py
 
-# 3. 编译 21 页中文技术报告 PDF (XeLaTeX)
+# 3. 编译 20 页中文技术报告 PDF (XeLaTeX)
 xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex
 xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex
 ```

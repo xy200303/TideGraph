@@ -1,4 +1,4 @@
-"""Publication-grade colored vector PDF/SVG figure generator for the TideGraph v0.3.0
+"""Publication-grade colored vector PDF/SVG figure generator for the TideGraph v0.4.0
 Track-by-Track (CPU / GPU / Distributed) Numerical Accuracy & Equivalence sections
 (`docs/benchmarks/tidegraph_benchmark_report.tex`).
 
@@ -232,7 +232,7 @@ def build_fig2_similarity_exactness(data: dict[str, Any]) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Figure A3: v0.3.0 Three-Track Equivalence Matrix & Delta-Stepping Invariance
+# Figure A3: v0.4.0 Three-Track Equivalence Matrix & Delta-Stepping Invariance
 # --------------------------------------------------------------------------- #
 def build_fig3_backend_parity_and_sssp(data: dict[str, Any]) -> None:
     comb = data["combinatorial"]

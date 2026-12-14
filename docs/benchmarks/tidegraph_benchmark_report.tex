@@ -1,4 +1,4 @@
-% TideGraph (汐图) v0.3.0 分轨性能与数值精度技术报告（CPU / GPU / 分布式计算）
+% TideGraph (汐图) v0.4.0 分轨性能与数值精度技术报告（CPU / GPU / 分布式计算）
 % 编译引擎：XeLaTeX + ctexart
 % 编译命令：xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex
 \PassOptionsToPackage{AutoFakeBold}{xeCJK}
@@ -98,11 +98,11 @@
   urlcolor=mainblue,
   citecolor=mainblue,
   bookmarksnumbered=true,
-  pdftitle={TideGraph v0.3.0 分轨性能与数值精度技术报告（CPU / GPU / 分布式计算）},
+  pdftitle={TideGraph v0.4.0 分轨性能与数值精度技术报告（CPU / GPU / 分布式计算）},
   pdfauthor={TideGraph 核心工程组 (GitHub: xy200303)}
 }
 
-\title{\vspace{-2.3cm}\bfseries\LARGE TideGraph（汐图）v0.3.0 分轨性能与数值精度技术报告\\[3pt]
+\title{\vspace{-2.3cm}\bfseries\LARGE TideGraph（汐图）v0.4.0 分轨性能与数值精度技术报告\\[3pt]
 \large ——按 CPU 多核/核外、物理 GPU 与单进程分布式计算分轨的速度与精度实测}
 \author{\small 开源仓库：\url{https://github.com/xy200303/TideGraph}\quad 在线文档：\url{https://tg.xyun.dev}\\[1pt]
 \small 引擎栈：Rust 2024 可插拔 \texttt{BackendRegistry} $\cdot$ C99 ABI / Arrow 零拷贝 $\cdot$ Python / Go / C++20 SDK}
@@ -139,7 +139,7 @@
 \begin{center}
 \includegraphics[width=0.81\linewidth]{fig1_headline_speedup.pdf}
 \vspace{-0.45em}
-\captionof{figure}{TideGraph v0.3.0 按 CPU 计算轨、物理 GPU 计算轨与单进程分布式轨分组的实测加速比（对数坐标）\label{fig:headline}}
+\captionof{figure}{TideGraph v0.4.0 按 CPU 计算轨、物理 GPU 计算轨与单进程分布式轨分组的实测加速比（对数坐标）\label{fig:headline}}
 \end{center}
 
 % ============================================================================
@@ -149,7 +149,7 @@
 \phantomsection
 \addcontentsline{toc}{section}{Abstract}
 \begin{center}
-{\LARGE\bfseries TideGraph v0.3.0 Technical Report:\\[3pt]
+{\LARGE\bfseries TideGraph v0.4.0 Technical Report:\\[3pt]
 \Large Track-by-Track Performance and Numerical Accuracy across\\CPU, Physical GPU, and Single-Process Distributed Execution}\\[0.75em]
 {\large\bfseries Abstract}
 \end{center}
@@ -159,7 +159,7 @@
 \raggedright
 \setlength{\parindent}{2em}
 
-This technical report evaluates TideGraph v0.3.0 by clearly separating its three pluggable execution tracks---\textbf{Track I: Multi-Core SIMD \& Out-of-Core CPU} (\texttt{tg-kernels-cpu} / \texttt{tg-analytics-cpu}), \textbf{Track II: Physical GPU Compute Shaders} (\texttt{tg-kernels-gpu} / \texttt{tg-analytics-gpu} on an AMD Radeon 780M RDNA 3 GPU), and \textbf{Track III: Single-Process Distributed Mesh} (\texttt{tg-distributed} / \texttt{tidegraphd} speaking 24-byte \texttt{TGD1} binary TCP frames across 17 sharded operators). Both wall-clock throughput/memory and numerical accuracy are measured on identical deterministic datasets against C \texttt{igraph 1.0.0}, \texttt{rustworkx 0.18.1}, \texttt{petgraph 0.8.3}, \texttt{SciPy 1.17.1}, \texttt{scikit-learn 1.9 / OpenBLAS}, \texttt{NetworkX 3.6.1}, and IEEE-754 \texttt{float64} closed-form linear solvers (\texttt{numpy.linalg.solve}).
+This technical report evaluates TideGraph v0.4.0 by clearly separating its three pluggable execution tracks---\textbf{Track I: Multi-Core SIMD \& Out-of-Core CPU} (\texttt{tg-kernels-cpu} / \texttt{tg-analytics-cpu}), \textbf{Track II: Physical GPU Compute Shaders} (\texttt{tg-kernels-gpu} / \texttt{tg-analytics-gpu} on an AMD Radeon 780M RDNA 3 GPU), and \textbf{Track III: Single-Process Distributed Mesh} (\texttt{tg-distributed} / \texttt{tidegraphd} speaking 24-byte \texttt{TGD1} binary TCP frames across 17 sharded operators). Both wall-clock throughput/memory and numerical accuracy are measured on identical deterministic datasets against C \texttt{igraph 1.0.0}, \texttt{rustworkx 0.18.1}, \texttt{petgraph 0.8.3}, \texttt{SciPy 1.17.1}, \texttt{scikit-learn 1.9 / OpenBLAS}, \texttt{NetworkX 3.6.1}, and IEEE-754 \texttt{float64} closed-form linear solvers (\texttt{numpy.linalg.solve}).
 
 \textbf{Track I (CPU):} On 20,000-node power-law Top-32 Jaccard construction (80\% super-hub skew), smoothed-IDF PPJoin prefix pruning finishes in 85.54 ms (506.59 ms unweighted), running \textbf{188.9$\times$} faster than SciPy's C \texttt{B@B.T} pipeline (16,157.00 ms) while cutting peak intermediate RAM from 3,033.97 MB to \textbf{1.22 MB} ($2,485\times$ reduction). On $20,000 \times 256$ cosine Top-32 KNN, L2-tiled \texttt{pulp} AVX-512 micro-kernels (1,786.31 ms) outperform \texttt{scikit-learn} by \textbf{5.19$\times$} with $1,234\times$ less RAM. On a 100K-node, 1M-edge scale-free network, TideGraph CPU outperforms C \texttt{igraph} by \textbf{38.1$\times$} in HITS, \textbf{26.2$\times$} in Eigenvector, \textbf{17.8$\times$} in PageRank (11.91 ms), \textbf{16.0$\times$} in BFS (3.82 ms), \textbf{14.9$\times$} in PPR, \textbf{10.1$\times$} in LPA, \textbf{7.81$\times$} in SSSP, \textbf{7.44$\times$} in Leiden, and \textbf{6.65$\times$} in 1 MiB stack-safe iterative SCC. Across 12 continuous centralities, $L_\infty$ error against \texttt{float64} analytical solutions stays within $1.87 \times 10^{-9} \sim 8.66 \times 10^{-8} < \epsilon_{\text{f32}}$ with \textbf{100.0\%} Top-100 recall.
 
@@ -198,14 +198,14 @@ This technical report evaluates TideGraph v0.3.0 by clearly separating its three
     图形处理器（GPU） & AMD Radeon 780M Graphics（RDNA 3 物理显卡，由 \texttt{wgpu 23.0} 驱动 DirectX 12 / Vulkan 计算着色器） \\
     系统内存与栈约束 & 48.0 GB DDR5 双通道内存；Windows x64（Build 10.0.26300，主线程默认调用栈上限 1 MiB） \\
     编译器与运行时 & \texttt{rustc 1.98 --release}（Rust 2024 Edition，MSRV 1.85），CPython \texttt{3.11.0}（64-bit） \\
-    参评引擎与真值库 & \texttt{TideGraph 0.3.0}、\texttt{petgraph 0.8.3}、C \texttt{igraph 1.0.0}、\texttt{rustworkx 0.18.1}、\texttt{SciPy 1.17.1}、\texttt{scikit-learn 1.9.0rc1}、\texttt{NumPy 2.3.5}（OpenBLAS \texttt{float64} 闭式解）、\texttt{NetworkX 3.6.1} \\
+    参评引擎与真值库 & \texttt{TideGraph 0.4.0}、\texttt{petgraph 0.8.3}、C \texttt{igraph 1.0.0}、\texttt{rustworkx 0.18.1}、\texttt{SciPy 1.17.1}、\texttt{scikit-learn 1.9.0rc1}、\texttt{NumPy 2.3.5}（OpenBLAS \texttt{float64} 闭式解）、\texttt{NetworkX 3.6.1} \\
     \bottomrule
   \end{tabularx}
 \end{table}
 
 \subsection{可插拔 \texttt{BackendRegistry} 三轨架构与无静默降级契约}
 
-TideGraph v0.3.0 在 Crate 层面将 CPU、GPU 与分布式计算彻底解耦，通过统一的 \texttt{BackendRegistry} 插件注册表挂载三条执行轨（图~\ref{fig:arch-flow}，表~\ref{tab:track-overview}）。默认构建仅编译纯 CPU 组件（零显卡驱动、零 \texttt{tokio}/\texttt{gRPC} 依赖）；\texttt{Engine::Auto} 仅在单机 CPU 与本机物理显卡之间按代价模型路由，绝不自动发起跨机网络请求。当用户显式指定 \texttt{Engine::Gpu}、\texttt{"cuda"}、\texttt{"wgpu"}、\texttt{"distributed"} 或 \texttt{"graphscope"} 时，调度器先校验算子能力（\texttt{supports}）再校验设备/连接可用性，一旦不满足立即返回 \texttt{Error::BackendUnsupported} 或 \texttt{Error::BackendNotAvailable}，严禁静默退回本机 CPU。
+TideGraph v0.4.0 在 Crate 层面将 CPU、GPU 与分布式计算彻底解耦，通过统一的 \texttt{BackendRegistry} 插件注册表挂载三条执行轨（图~\ref{fig:arch-flow}，表~\ref{tab:track-overview}）。默认构建仅编译纯 CPU 组件（零显卡驱动、零 \texttt{tokio}/\texttt{gRPC} 依赖）；\texttt{Engine::Auto} 仅在单机 CPU 与本机物理显卡之间按代价模型路由，绝不自动发起跨机网络请求。当用户显式指定 \texttt{Engine::Gpu}、\texttt{"cuda"}、\texttt{"wgpu"}、\texttt{"distributed"} 或 \texttt{"graphscope"} 时，调度器先校验算子能力（\texttt{supports}）再校验设备/连接可用性，一旦不满足立即返回 \texttt{Error::BackendUnsupported} 或 \texttt{Error::BackendNotAvailable}，严禁静默退回本机 CPU。
 
 \begin{figure}[!htbp]
   \centering
@@ -241,12 +241,12 @@ TideGraph v0.3.0 在 Crate 层面将 CPU、GPU 与分布式计算彻底解耦，
     \draw[flowarrow, draw=biviolet!85] (router.east) -- (gpu.west);
     \draw[flowarrow, draw=accentred!85] (router.east) -- ++(0.26,0) |- (dist.west);
   \end{tikzpicture}
-  \caption{TideGraph v0.3.0 双态 \texttt{Graph} 句柄与可插拔三轨执行架构（CPU / 物理 GPU / 单进程分布式）\label{fig:arch-flow}}
+  \caption{TideGraph v0.4.0 双态 \texttt{Graph} 句柄与可插拔三轨执行架构（CPU / 物理 GPU / 单进程分布式）\label{fig:arch-flow}}
 \end{figure}
 
 \begin{table}[!htbp]
   \centering\footnotesize
-  \caption{TideGraph v0.3.0 三条执行轨的职责边界、算子覆盖度与核外支持对比\label{tab:track-overview}}
+  \caption{TideGraph v0.4.0 三条执行轨的职责边界、算子覆盖度与核外支持对比\label{tab:track-overview}}
   \begin{tabularx}{\linewidth}{@{}L{2.15cm} L{3.35cm} C{2.35cm} C{2.85cm} Y@{}}
     \toprule
     执行轨 & 对应底层 Crate & 构图算子覆盖 & 图分析算子覆盖 & 存储形态与核心硬件加速机制 \\
@@ -453,7 +453,7 @@ TideGraph v0.3.0 在 Crate 层面将 CPU、GPU 与分布式计算彻底解耦，
 
 \subsection{超节点协作 Workgroup 着色器、显存缓存与核外 GPU 流机制}
 
-幂律无标度网络中的少数超级大户顶点度数远超平均度，传统“单线程负责单顶点”的 GPU 着色器会产生严重的 Warp/Wavefront 分支发散与长尾停顿。TideGraph v0.3.0 的物理 GPU 轨（\texttt{tg-kernels-gpu} + \texttt{tg-analytics-gpu}）引入三项生产级优化：
+幂律无标度网络中的少数超级大户顶点度数远超平均度，传统“单线程负责单顶点”的 GPU 着色器会产生严重的 Warp/Wavefront 分支发散与长尾停顿。TideGraph v0.4.0 的物理 GPU 轨（\texttt{tg-kernels-gpu} + \texttt{tg-analytics-gpu}）引入三项生产级优化：
 \begin{enumerate}
   \item \textbf{度数分裂 64 线程协作 Workgroup 着色器}：对 $\text{deg} < 64$ 的普通顶点采用轻量标量线程核；对 $\text{deg} \ge 64$ 的幂律超节点（\texttt{HUB\_DEGREE\_THRESHOLD = 64}），将整组 64 线程绑定到同一超节点并行条带化扫过邻接边，并在片上共享内存 \texttt{var<workgroup>} 中完成树形归约，彻底消除超节点长尾等待；同时采用 2D Workgroup 派发突破 WebGPU 一维 65,535 工作组（419 万顶点）上限。
   \item \textbf{零手动拷贝的 \texttt{BackendCache} 显存常驻}：\texttt{InMemory} 图首次在 GPU 上执行算子时惰性上传 CSR/CSC 缓冲并缓存在类型擦除的 \texttt{BackendCache} 中，后续同图多算子调用零主机—显存重复传输。
@@ -540,7 +540,7 @@ TideGraph v0.3.0 在 Crate 层面将 CPU、GPU 与分布式计算彻底解耦，
 
 \subsection{单进程 \texttt{tidegraphd} 对等网格、稀疏边界裁剪与 GraphAr 直读机制}
 
-TideGraph v0.3.0 废弃了存在 $O(P)$ 串行跳延迟的单向环与人为令牌桶网速限制，采用两条可插拔分布式路径：（1）Python 侧通过 \texttt{tidegraph.backends.graphscope} 以内存 DataFrame 或 \texttt{Apache GraphAr} Parquet 分块零临时 CSV 直连外部 \textbf{GraphScope} 集群；（2）Rust 原生自研 \textbf{\texttt{tg-distributed}（\texttt{tidegraphd} / \texttt{python -m tidegraph worker}）}，每台机器仅需启动单个轻量进程（零 \texttt{tokio}/\texttt{gRPC}/etcd 依赖），核心设计包括：
+TideGraph v0.4.0 废弃了存在 $O(P)$ 串行跳延迟的单向环与人为令牌桶网速限制，采用两条可插拔分布式路径：（1）Python 侧通过 \texttt{tidegraph.backends.graphscope} 以内存 DataFrame 或 \texttt{Apache GraphAr} Parquet 分块零临时 CSV 直连外部 \textbf{GraphScope} 集群；（2）Rust 原生自研 \textbf{\texttt{tg-distributed}（\texttt{tidegraphd} / \texttt{python -m tidegraph worker}）}，每台机器仅需启动单个轻量进程（零 \texttt{tokio}/\texttt{gRPC}/etcd 依赖），核心设计包括：
 \begin{itemize}
   \item \textbf{持久连接池与 24 字节 \texttt{TGD1} 纯二进制线协议}：复用 \texttt{TcpConnectionPool} 消除每超步三次握手，数值切片经 \texttt{bytemuck} 小端序直接编解码（线协议零 JSON 序列化），支持常数时间共享密钥鉴权（\texttt{OP\_AUTH}）与 RAII 远端分片自动释放。
   \item \textbf{$1/P$ 分片内存与稀疏边界点定向交换}：每个 Worker 仅持有负责区间 $[s_r, e_r)$ 的出边 CSR 与入边 CSC（单机内存 $O(N + |E|/P)$），并可在本地零网络重排导出精确无向对称邻接表（供 \texttt{k\_core}、\texttt{lpa}、度序 DAG \texttt{triangles} 使用）；迭代步仅传输跨区边实际命中的边界顶点值（\texttt{pull\_requests\_by\_peer}）。
@@ -634,7 +634,7 @@ TideGraph v0.3.0 废弃了存在 $O(P)$ 串行跳延迟的单向环与人为令�
 
 \begin{table}[!htbp]
   \centering\footnotesize
-  \caption{TideGraph v0.3.0 CPU / 物理 GPU / 分布式三轨横向选型规范与精度保障\label{tab:guide}}
+  \caption{TideGraph v0.4.0 CPU / 物理 GPU / 分布式三轨横向选型规范与精度保障\label{tab:guide}}
   \begin{tabularx}{\linewidth}{@{}L{2.85cm} L{4.15cm} Y@{}}
     \toprule
     目标执行轨与场景 & 推荐调用入口与引擎配置 & 实测性能甜点与数值精度保障 \\
@@ -650,7 +650,7 @@ TideGraph v0.3.0 废弃了存在 $O(P)$ 串行跳延迟的单向环与人为令�
 
 在仓库根目录顺序执行以下命令，即可复现本报告全部实测 JSON 数据、17 组彩色矢量图表（PDF/SVG）与本技术报告 PDF：
 
-\begin{reportcode}{TideGraph v0.3.0 三轨性能压测、双精度真值核验与 XeLaTeX 报告编译命令}
+\begin{reportcode}{TideGraph v0.4.0 三轨性能压测、双精度真值核验与 XeLaTeX 报告编译命令}
 \begin{lstlisting}[language=bash]
 # 1. 运行 CPU / 物理 GPU / 单进程分布式三轨吞吐与内存压测，并生成 9 组性能矢量图
 cargo run --release --locked -p tidegraph --features gpu --example competitor_bench -- ./bench_tmp

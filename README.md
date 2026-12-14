@@ -9,7 +9,7 @@
 
   <p>
     <a href="https://tg.xyun.dev"><img src="https://img.shields.io/badge/website-tg.xyun.dev-0a0a0a?style=flat-square" alt="Website" /></a>
-    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.3.0-18181b?style=flat-square" alt="Release v0.3.0" /></a>
+    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.4.0-18181b?style=flat-square" alt="Release v0.4.0" /></a>
     <a href="https://pypi.org/project/tidegraph/"><img src="https://img.shields.io/badge/PyPI-tidegraph-18181b?style=flat-square" alt="PyPI" /></a>
     <img src="https://img.shields.io/badge/Core-Rust_%2B_C99_ABI-18181b?style=flat-square" alt="Rust + C99 ABI" />
     <img src="https://img.shields.io/badge/GPU-CUDA_PTX_%7C_Vulkan_%7C_DX12_%7C_Metal-27272a?style=flat-square" alt="CUDA PTX | Vulkan | DX12 | Metal" />
@@ -69,9 +69,9 @@ TideGraph keeps one `Graph` handle across both scales:
 
 | Language | Command | Notes |
 | --- | --- | --- |
-| Python | `pip install tidegraph` | 0.3.0 wheels: Linux `x86_64`/`aarch64`, Windows `x64`, plus sdist. macOS installs from source for now. |
-| Rust | `tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.3.0" }` | Not on crates.io yet. |
-| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.3.0` | In-process mode adds `-tags tidegraph_cgo` and `libtidegraph_ffi`. |
+| Python | `pip install tidegraph` | 0.4.0 wheels: Linux `x86_64`/`aarch64`, Windows `x64`, plus sdist. macOS installs from source for now. |
+| Rust | `tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.4.0" }` | Not on crates.io yet. |
+| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.4.0` | In-process mode adds `-tags tidegraph_cgo` and `libtidegraph_ffi`. |
 | C / C++ | `cmake -S sdks/cpp -B build/cpp && cmake --build build/cpp` | CMake runs `cargo build -p tg-ffi` and installs a `find_package` config. |
 
 The Python wheel bundles CPU SIMD, `wgpu` and dynamic CUDA PTX; no driver is touched until a GPU is
@@ -213,7 +213,7 @@ The fourth priority level is the `TIDEGRAPH_ENGINE` environment variable, after 
 ## Performance (by Execution Track)
 
 Measured on one workstation: AMD Ryzen 7 H 255 (8C/16T, Zen 4 AVX-512), Radeon 780M (RDNA 3, `wgpu`),
-48 GB DDR5, Windows x64, `rustc 1.98 --release`. Full 21-page track-organized report:
+48 GB DDR5, Windows x64, `rustc 1.98 --release`. Full 20-page track-organized report:
 [`docs/benchmarks/tidegraph_benchmark_report.pdf`](docs/benchmarks/tidegraph_benchmark_report.pdf).
 
 | Track | Workload | TideGraph | Baseline | Result |

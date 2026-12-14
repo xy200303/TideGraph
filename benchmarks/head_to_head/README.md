@@ -26,7 +26,7 @@ pip install graphscope
 python bench_gs.py --data data/1m --workers 1 --runs 5 --out results/gs-1m-w1.json
 
 # 3. TideGraph side (same WSL2 distro, same core count)
-pip install tidegraph==0.3.0
+pip install tidegraph==0.4.0
 python bench_tg.py --csv data/1m/edges.csv --threads 1 --runs 5 --out results/tg-1m-w1.json
 
 # 4. Join

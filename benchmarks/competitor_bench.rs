@@ -1,4 +1,4 @@
-//! Head-to-head empirical benchmark generator & native Rust benchmark runner (`TideGraph v0.3.0`
+//! Head-to-head empirical benchmark generator & native Rust benchmark runner (`TideGraph v0.4.0`
 //! organized across Track 1: CPU InMemory & Out-of-Core, Track 2: Physical `wgpu` GPU InMemory &
 //! Out-of-Core, and Track 3: Single-Process `tg-distributed` TCP & InProc P2P Mesh vs `petgraph`).
 //!
@@ -252,7 +252,7 @@ fn run_all() -> Result<()> {
 
     let gpu_ok = tg::has_gpu_backend();
     println!(
-        "=== TideGraph v0.3.0 Track-by-Track Benchmark Suite (CPU / GPU / Distributed) ===\n\
+        "=== TideGraph v0.4.0 Track-by-Track Benchmark Suite (CPU / GPU / Distributed) ===\n\
          Workspace: {} | Physical GPU backend available: {}",
         out_dir.display(),
         gpu_ok

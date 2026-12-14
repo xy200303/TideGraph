@@ -1,5 +1,5 @@
 //! Comprehensive cross-library ground-truth & multi-backend numerical accuracy runner
-//! for TideGraph v0.3.0 (`cargo run --release --example accuracy_eval --features gpu`).
+//! for TideGraph v0.4.0 (`cargo run --release --example accuracy_eval --features gpu`).
 //!
 //! Exports deterministic benchmark graphs, sparse power-law feature datasets, dense vectors,
 //! and planted-partition SBM graphs alongside TideGraph outputs across all three execution tracks:

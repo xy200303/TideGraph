@@ -9,7 +9,7 @@
 
   <p>
     <a href="https://tg.xyun.dev"><img src="https://img.shields.io/badge/website-tg.xyun.dev-0a0a0a?style=flat-square" alt="Website" /></a>
-    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.3.0-18181b?style=flat-square" alt="Release v0.3.0" /></a>
+    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.4.0-18181b?style=flat-square" alt="Release v0.4.0" /></a>
     <a href="https://pypi.org/project/tidegraph/"><img src="https://img.shields.io/badge/PyPI-tidegraph-18181b?style=flat-square" alt="PyPI" /></a>
     <img src="https://img.shields.io/badge/Core-Rust_%2B_C99_ABI-18181b?style=flat-square" alt="Rust + C99 ABI" />
     <img src="https://img.shields.io/badge/GPU-CUDA_PTX_%7C_Vulkan_%7C_DX12_%7C_Metal-27272a?style=flat-square" alt="CUDA PTX | Vulkan | DX12 | Metal" />
@@ -66,9 +66,9 @@ TideGraph 用一个 `Graph` 句柄把两端接起来：
 
 | 语言 | 命令 | 说明 |
 | --- | --- | --- |
-| Python | `pip install tidegraph` | 0.3.0 轮子：Linux `x86_64`/`aarch64`、Windows `x64`，另有 sdist；macOS 暂时从源码构建 |
-| Rust | `tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.3.0" }` | 尚未发布到 crates.io |
-| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.3.0` | 本地嵌入模式另需 `-tags tidegraph_cgo` 与 `libtidegraph_ffi` |
+| Python | `pip install tidegraph` | 0.4.0 轮子：Linux `x86_64`/`aarch64`、Windows `x64`，另有 sdist；macOS 暂时从源码构建 |
+| Rust | `tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.4.0" }` | 尚未发布到 crates.io |
+| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.4.0` | 本地嵌入模式另需 `-tags tidegraph_cgo` 与 `libtidegraph_ffi` |
 | C / C++ | `cmake -S sdks/cpp -B build/cpp && cmake --build build/cpp` | CMake 会自动调 `cargo build -p tg-ffi`，并安装 `find_package` 配置 |
 
 Python 轮子内置 CPU SIMD、`wgpu` 与动态 CUDA PTX；不显式请求 GPU 时不会碰任何驱动。
@@ -203,7 +203,7 @@ std::span<const int64_t> indptr = g.as_indptr();
 ## 分轨性能（CPU / GPU / 分布式）
 
 单机实测：AMD Ryzen 7 H 255（8C/16T，Zen 4 AVX-512）、Radeon 780M（RDNA 3，`wgpu`）、48 GB DDR5、
-Windows x64、`rustc 1.98 --release`。完整 21 页分轨技术报告见
+Windows x64、`rustc 1.98 --release`。完整 20 页分轨技术报告见
 [`docs/benchmarks/tidegraph_benchmark_report.pdf`](docs/benchmarks/tidegraph_benchmark_report.pdf)。
 
 | 执行轨 | 负载 | TideGraph | 基线 | 实测结果 |

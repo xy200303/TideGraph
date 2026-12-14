@@ -2,7 +2,7 @@ import type { APIRoute } from 'astro';
 import { toAbsoluteUrl } from '../lib/urls';
 
 export const GET: APIRoute = async ({ site }) => {
-  const content = `# TideGraph v0.3.0 — Compact LLM & Coding Agent Reference (llms-small.txt)
+  const content = `# TideGraph v0.4.0 — Compact LLM & Coding Agent Reference (llms-small.txt)
 
 > Repository: https://github.com/xy200303/TideGraph
 > Docs Index: ${toAbsoluteUrl(site, '/llms.txt')}
@@ -42,7 +42,7 @@ TideGraph never forces single-machine callers to instantiate a \`Context\` or ca
 
 ## 3. Multi-Language Quick Reference
 
-### 3.1 Rust (\`tidegraph\` facade over \`tg-core\`, \`tg-kernels\`, \`tg-analytics\`, \`tg-runtime\`)
+### 3.1 Rust (\`tidegraph\` facade over \`tg-core\`, \`tg-model\`, \`tg-backend\`, \`tg-kernels-cpu\`, \`tg-kernels-gpu\`, \`tg-analytics-cpu\`, \`tg-analytics-gpu\`, \`tg-distributed\`, \`tg-runtime\`)
 
 \`\`\`rust
 use std::path::Path;

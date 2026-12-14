@@ -9,6 +9,8 @@ module lives in a subdirectory, so its tags are prefixed: `sdks/go/vX.Y.Z`.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-14
+
 ### Added
 
 - Pluggable compute and distributed backend architecture (`tg-model`, `tg-backend`,
@@ -36,6 +38,9 @@ module lives in a subdirectory, so its tags are prefixed: `sdks/go/vX.Y.Z`.
 - C ABI grew to 77 functions with `tg_set_engine_name`, `tg_current_engine_name`,
   `tg_list_backends_json`, `tg_connect_cluster` and `tg_string_free`; pure-Go `DialCluster` and
   `(*Cluster).PingWorkersRPC` speak `TGD1` frames with `CGO_ENABLED=0`.
+- Track-separated 20-page performance and IEEE-754 `float64` precision report
+  (`docs/benchmarks/tidegraph_benchmark_report.pdf`) evaluating CPU, physical GPU and single-process
+  `tg-distributed` tracks independently with 17 publication-grade vector PDF/SVG figures.
 
 ### Changed
 
@@ -140,7 +145,8 @@ module lives in a subdirectory, so its tags are prefixed: `sdks/go/vX.Y.Z`.
 - First public release: Rust core with 64-byte-aligned CSR, similarity kernels, GPU and Flight ring
   tracks, and the Python, Go and C++ SDKs.
 
-[Unreleased]: https://github.com/xy200303/TideGraph/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/xy200303/TideGraph/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/xy200303/TideGraph/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/xy200303/TideGraph/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/xy200303/TideGraph/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/xy200303/TideGraph/releases/tag/v0.1.0
