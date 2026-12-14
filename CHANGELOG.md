@@ -9,6 +9,43 @@ module lives in a subdirectory, so its tags are prefixed: `sdks/go/vX.Y.Z`.
 
 ## [Unreleased]
 
+### Added
+
+- Pluggable compute and distributed backend architecture (`tg-model`, `tg-backend`,
+  `tg-kernels-cpu`, `tg-kernels-gpu`, `tg-analytics-cpu`, `tg-analytics-gpu`, `tg-distributed`):
+  dynamic `BackendRegistry`, open `Engine::Named`, type-erased per-`Graph` `BackendCache`, and
+  `list_backends` introspection across Rust, C ABI, C++20, Go and Python.
+- `tidegraph.backends.graphscope` (`register_graphscope`, `GraphScopeBackend`) in Python: attaches a
+  `graphscope.Session` directly to Rust's `BackendRegistry` (`engine="graphscope"`) via in-memory
+  DataFrames or `Apache GraphAr` Parquet chunks without staging temporary CSV files.
+- Single-process `tg-distributed` peer-to-peer distributed engine (`tidegraphd`,
+  `python -m tidegraph worker`, `connect_cluster`, `connect_cluster_with_options`,
+  `register_inproc_cluster`): 24-byte `TGD1` binary wire protocol (zero JSON on the wire),
+  persistent per-peer `TcpConnectionPool`, optional constant-time shared-secret token authentication
+  (`--token` / `TIDEGRAPH_CLUSTER_TOKEN`), atomic superstep checkpointing, `VertexCut2DGrid`, and
+  direct worker-side `GraphAr` / Arrow IPC disk shard streaming (`O(N + |E|/P)` RAM).
+- GPU analytics hardening in `tg-analytics-gpu`: degree-split 64-thread cooperative workgroup WGSL
+  shaders for high-degree power-law hubs (`degree >= 64`), 2D workgroup dispatch beyond 4.19M
+  vertices, and true out-of-core streaming GPU execution (`*_ooc_gpu_wgpu`) on `DiskScanned` graphs
+  without full-graph materialization.
+- Standard Apache GraphAr `gar/v1` `property_groups` metadata and chunked `vertex/node/id/` Parquet
+  primary-key tables in `export_graphar`, `scan_csv` and `StreamingGraphArWriter`.
+- C ABI grew to 77 functions with `tg_set_engine_name`, `tg_current_engine_name`,
+  `tg_list_backends_json`, `tg_connect_cluster` and `tg_string_free`; pure-Go `DialCluster` and
+  `(*Cluster).PingWorkersRPC` speak `TGD1` frames with `CGO_ENABLED=0`.
+
+### Changed
+
+- CPU and GPU crates are physically separated (`default-members` builds pure CPU with zero
+  `wgpu`/`cudarc`/`tokio`/`tonic`/`arrow-flight`/`governor` dependencies).
+- Capability checking runs before availability checking in `BackendRegistry`, eliminating all silent
+  CPU fallbacks when an explicit GPU or distributed engine is requested on an unsupported operator.
+
+### Removed
+
+- Retired the unidirectional Arrow Flight ring (`Engine::Ring`, `RingCluster`, `connect_ring`,
+  `DialRing`) and the `governor` token-bucket network bandwidth limiter (`max_net_bw_bps`).
+
 ### Fixed
 
 - macOS wheels are built only when the `MACOS_WHEELS` repository variable is set. This repository

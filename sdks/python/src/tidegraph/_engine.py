@@ -181,9 +181,24 @@ def list_backends() -> list[BackendStatus]:
     ]
 
 
-def connect_cluster(peers: Sequence[str], *, name: str = "distributed") -> ClusterHandle:
+def connect_cluster(
+    peers: Sequence[str],
+    *,
+    name: str = "distributed",
+    token: str | None = None,
+    checkpoint_dir: str | None = None,
+    checkpoint_interval: int = 10,
+) -> ClusterHandle:
     """Connect to single-process `tidegraphd` TCP workers and register them under `name`."""
-    return ClusterHandle(native.py_connect_cluster(list(peers), name))
+    return ClusterHandle(
+        native.py_connect_cluster(
+            list(peers),
+            name,
+            token,
+            checkpoint_dir,
+            checkpoint_interval,
+        )
+    )
 
 
 def register_inproc_cluster(
@@ -199,15 +214,17 @@ def start_worker(
     listen_addr: str = "127.0.0.1:0",
     *,
     engine: EngineName = "auto",
+    token: str | None = None,
 ) -> WorkerServer:
     """Start a background single-process `tg-distributed` worker in the current process."""
-    return WorkerServer(native.py_start_worker(listen_addr, engine))
+    return WorkerServer(native.py_start_worker(listen_addr, engine, token))
 
 
 def serve_worker(
     listen_addr: str = "0.0.0.0:7687",
     *,
     engine: EngineName = "auto",
+    token: str | None = None,
 ) -> None:
     """Run a blocking single-process worker daemon (`python -m tidegraph worker`)."""
-    native.py_serve_worker_blocking(listen_addr, engine)
+    native.py_serve_worker_blocking(listen_addr, engine, token)

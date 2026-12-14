@@ -1,4 +1,5 @@
-//! Fixed 24-byte framed `std::net::TcpStream` RPC protocol and single-process [`WorkerServer`].
+//! Fixed 24-byte framed `std::net::TcpStream` RPC protocol, persistent [`TcpConnectionPool`],
+//! optional shared-secret token auth, and single-process [`WorkerServer`].
 //!
 //! Frame layout (little-endian, 24 bytes):
 //! - `[0..4]`: Magic `*b"TGD1"`
@@ -6,29 +7,38 @@
 //! - `[8..16]`: `job_id: u64`
 //! - `[16..24]`: `payload_len: u64`
 //!
-//! Followed immediately by `payload_len` payload bytes. Zero tokio/gRPC/Protobuf dependencies.
+//! Followed immediately by `payload_len` binary payload bytes encoded via [`crate::wire`].
+//! Zero tokio/gRPC/Protobuf/JSON dependencies on the wire.
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use rayon::prelude::*;
-use serde::{Deserialize, Serialize};
 use tg_backend::{
     DEFAULT_DOPH_SEED, Engine, KernelOp, SimilarityMode, TopKHeapWorkspace, encode_doph_signatures,
     global_registry,
 };
-use tg_core::{EntityTileShard, Error, Result};
+use tg_core::{DiskGraphCatalog, EntityTileShard, Error, Result};
 use tg_runtime::ensure_builtin_backends;
 
-use crate::partitioner::GraphPartitionShard;
+use crate::partitioner::{GraphPartitionShard, load_partition_shard_from_catalog};
 use crate::transport::TransportStats;
+use crate::wire::{
+    DecodedBuildTileReq, decode_bfs_req, decode_build_tile_req, decode_degree_req,
+    decode_load_disk_shard_req, decode_partition_shard, decode_pull_step_req,
+    decode_u32_vec_payload, encode_csr_tile_wire, encode_f32_slice_payload, encode_pull_step_resp,
+    encode_shard_meta, encode_u32_pairs_payload, encode_u32_slice_payload,
+};
 
 const FRAME_MAGIC: [u8; 4] = *b"TGD1";
+const MAX_PREAUTH_FRAME_BYTES: usize = 4096;
+const MAX_AUTHED_FRAME_BYTES: usize = 2 * 1024 * 1024 * 1024; // 2 GiB safety ceiling per RPC frame
 
 pub(crate) const OP_PING: u32 = 1;
 pub(crate) const OP_INSTALL_SHARD: u32 = 2;
@@ -38,12 +48,40 @@ pub(crate) const OP_WCC_RELAX: u32 = 5;
 pub(crate) const OP_BFS_EXPAND: u32 = 6;
 pub(crate) const OP_BUILD_SIM_TILE: u32 = 7;
 pub(crate) const OP_RELEASE_JOB: u32 = 8;
+pub(crate) const OP_AUTH: u32 = 10;
+pub(crate) const OP_LOAD_DISK_SHARD: u32 = 11;
 pub(crate) const OP_SHUTDOWN: u32 = 99;
 
 const RESP_OK: u32 = 200;
 const RESP_ERR: u32 = 500;
 
-#[derive(Debug, Serialize, Deserialize)]
+/// Compact coordinator-side summary of an installed worker partition shard.
+#[derive(Debug, Clone)]
+pub(crate) struct ShardMeta {
+    pub global_num_nodes: usize,
+    pub start_node: usize,
+    pub num_local_nodes: usize,
+    pub mirror_gids: Vec<u32>,
+    pub dangling_local_nodes: Vec<u32>,
+}
+
+impl ShardMeta {
+    pub fn from_shard(sh: &GraphPartitionShard) -> Self {
+        let dangling_local_nodes = (0..sh.num_local_nodes)
+            .filter(|&i| sh.local_out_weight_sums[i] <= 0.0)
+            .map(|i| i as u32)
+            .collect();
+        Self {
+            global_num_nodes: sh.global_num_nodes,
+            start_node: sh.start_node,
+            num_local_nodes: sh.num_local_nodes,
+            mirror_gids: sh.mirror_gids.clone(),
+            dangling_local_nodes,
+        }
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct PullStepReq {
     pub job_id: u64,
     pub mode: PullStepMode,
@@ -57,14 +95,24 @@ pub(crate) struct PullStepReq {
     pub owned_teleport: Option<Vec<f32>>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum PullStepMode {
     PageRank,
     Eigenvector,
     Katz,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+impl PullStepMode {
+    pub(crate) fn tag(self) -> u8 {
+        match self {
+            Self::PageRank => 0,
+            Self::Eigenvector => 1,
+            Self::Katz => 2,
+        }
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct PullStepResp {
     pub next_owned: Vec<f32>,
     pub local_l1_diff: f64,
@@ -72,7 +120,7 @@ pub(crate) struct PullStepResp {
     pub local_dangling_sum: f64,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug)]
 pub(crate) struct BuildTileReq {
     pub top_k: usize,
     pub threshold_tau: f32,
@@ -82,7 +130,7 @@ pub(crate) struct BuildTileReq {
     pub all_shards: Vec<FeatureShardWire>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub(crate) struct FeatureShardWire {
     pub start_node_id: u32,
     pub num_nodes: usize,
@@ -105,21 +153,9 @@ impl FeatureShardWire {
             degrees: tile.degrees.clone(),
         }
     }
-
-    pub fn into_tile(self) -> EntityTileShard {
-        EntityTileShard {
-            start_node_id: self.start_node_id,
-            num_nodes: self.num_nodes,
-            num_entities: self.num_entities,
-            indptr: self.indptr,
-            indices: self.indices,
-            node_weight_sums: self.node_weight_sums,
-            degrees: self.degrees,
-        }
-    }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug)]
 pub(crate) struct CsrTileWire {
     pub num_nodes: usize,
     pub indptr: Vec<i64>,
@@ -146,9 +182,7 @@ pub(crate) fn write_frame(
     Ok(())
 }
 
-pub(crate) fn read_frame(stream: &mut TcpStream) -> Result<(u32, u64, Vec<u8>)> {
-    let mut hdr = [0_u8; 24];
-    stream.read_exact(&mut hdr)?;
+fn decode_header(hdr: &[u8; 24], max_len_bytes: usize) -> Result<(u32, u64, usize)> {
     if hdr[0..4] != FRAME_MAGIC {
         return Err(Error::Runtime(
             "invalid TGD1 frame magic on TCP stream".into(),
@@ -158,14 +192,71 @@ pub(crate) fn read_frame(stream: &mut TcpStream) -> Result<(u32, u64, Vec<u8>)> 
     let job_id = u64::from_le_bytes([
         hdr[8], hdr[9], hdr[10], hdr[11], hdr[12], hdr[13], hdr[14], hdr[15],
     ]);
-    let len = u64::from_le_bytes([
+    let len_u64 = u64::from_le_bytes([
         hdr[16], hdr[17], hdr[18], hdr[19], hdr[20], hdr[21], hdr[22], hdr[23],
-    ]) as usize;
+    ]);
+    if len_u64 > (max_len_bytes as u64) {
+        return Err(Error::Runtime(format!(
+            "frame payload {} bytes exceeds limit {} bytes",
+            len_u64, max_len_bytes
+        )));
+    }
+    Ok((op_code, job_id, len_u64 as usize))
+}
+
+pub(crate) fn read_frame(
+    stream: &mut TcpStream,
+    max_len_bytes: usize,
+) -> Result<(u32, u64, Vec<u8>)> {
+    let mut hdr = [0_u8; 24];
+    stream.read_exact(&mut hdr)?;
+    let (op_code, job_id, len) = decode_header(&hdr, max_len_bytes)?;
     let mut buf = vec![0_u8; len];
     if len > 0 {
         stream.read_exact(&mut buf)?;
     }
     Ok((op_code, job_id, buf))
+}
+
+fn read_frame_or_eof(
+    stream: &mut TcpStream,
+    max_len_bytes: usize,
+) -> Result<Option<(u32, u64, Vec<u8>)>> {
+    let mut hdr = [0_u8; 24];
+    match stream.read(&mut hdr[0..1]) {
+        Ok(0) => return Ok(None),
+        Ok(_) => {}
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::UnexpectedEof
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(e) => return Err(Error::Io(e)),
+    }
+    stream.read_exact(&mut hdr[1..24])?;
+    let (op_code, job_id, len) = decode_header(&hdr, max_len_bytes)?;
+    let mut buf = vec![0_u8; len];
+    if len > 0 {
+        stream.read_exact(&mut buf)?;
+    }
+    Ok(Some((op_code, job_id, buf)))
+}
+
+/// Constant-time byte comparison preventing timing side-channels on shared-secret tokens.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0_u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 /// Normalize `"10.0.0.1:7687"` or `"tcp://10.0.0.1:7687"` into a raw `"host:port"` endpoint string.
@@ -177,39 +268,158 @@ pub fn normalize_peer_addr(raw: &str) -> &str {
         .unwrap_or(trimmed)
 }
 
-pub(crate) fn rpc_call(
-    addr: &str,
-    op_code: u32,
-    job_id: u64,
-    payload: &[u8],
-    tx_counter: &AtomicU64,
-    rx_counter: &AtomicU64,
-    msg_counter: &AtomicU64,
-) -> Result<Vec<u8>> {
-    let clean = normalize_peer_addr(addr);
-    let mut stream = TcpStream::connect(clean)
-        .map_err(|e| Error::Runtime(format!("connect worker '{}' failed: {}", clean, e)))?;
-    let _ = stream.set_nodelay(true);
-    stream.set_read_timeout(Some(Duration::from_secs(120)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(120)))?;
+/// Persistent per-peer TCP connection pool with optional shared-secret authentication handshake
+/// and automatic 1-shot reconnect if an idle socket was closed by the remote peer.
+pub(crate) struct TcpConnectionPool {
+    peers: Vec<String>,
+    idle_conns: Vec<Mutex<Vec<TcpStream>>>,
+    auth_token: Option<String>,
+}
 
-    write_frame(&mut stream, op_code, job_id, payload)?;
-    tx_counter.fetch_add((24 + payload.len()) as u64, Ordering::Relaxed);
-    msg_counter.fetch_add(1, Ordering::Relaxed);
+impl TcpConnectionPool {
+    pub fn new(peers: Vec<String>, auth_token: Option<String>) -> Self {
+        let mut idle_conns = Vec::with_capacity(peers.len());
+        for _ in 0..peers.len() {
+            idle_conns.push(Mutex::new(Vec::new()));
+        }
+        Self {
+            peers,
+            idle_conns,
+            auth_token: auth_token.filter(|s| !s.is_empty()),
+        }
+    }
 
-    let (status, _job, resp) = read_frame(&mut stream)?;
-    rx_counter.fetch_add((24 + resp.len()) as u64, Ordering::Relaxed);
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.peers.len()
+    }
 
-    if status == RESP_OK {
+    #[inline]
+    pub fn peers(&self) -> &[String] {
+        &self.peers
+    }
+
+    fn dial_fresh(
+        &self,
+        peer_idx: usize,
+        tx_counter: &AtomicU64,
+        rx_counter: &AtomicU64,
+        msg_counter: &AtomicU64,
+    ) -> Result<TcpStream> {
+        let addr = &self.peers[peer_idx];
+        let mut stream = TcpStream::connect(addr)
+            .map_err(|e| Error::Runtime(format!("connect worker '{}' failed: {}", addr, e)))?;
+        let _ = stream.set_nodelay(true);
+        stream.set_read_timeout(Some(Duration::from_secs(120)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(120)))?;
+
+        if let Some(token) = &self.auth_token {
+            let tok_bytes = token.as_bytes();
+            write_frame(&mut stream, OP_AUTH, 0, tok_bytes)?;
+            tx_counter.fetch_add((24 + tok_bytes.len()) as u64, Ordering::Relaxed);
+            msg_counter.fetch_add(1, Ordering::Relaxed);
+
+            let (status, _job, resp) = read_frame(&mut stream, MAX_PREAUTH_FRAME_BYTES)?;
+            rx_counter.fetch_add((24 + resp.len()) as u64, Ordering::Relaxed);
+            if status != RESP_OK {
+                let msg = String::from_utf8_lossy(&resp).into_owned();
+                return Err(Error::Runtime(format!(
+                    "worker '{}' authentication rejected: {}",
+                    addr, msg
+                )));
+            }
+        }
+        Ok(stream)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn exchange_once(
+        stream: &mut TcpStream,
+        addr: &str,
+        op_code: u32,
+        job_id: u64,
+        payload: &[u8],
+        tx_counter: &AtomicU64,
+        rx_counter: &AtomicU64,
+        msg_counter: &AtomicU64,
+    ) -> Result<Vec<u8>> {
+        write_frame(stream, op_code, job_id, payload)?;
+        tx_counter.fetch_add((24 + payload.len()) as u64, Ordering::Relaxed);
+        msg_counter.fetch_add(1, Ordering::Relaxed);
+
+        let (status, _job, resp) = read_frame(stream, MAX_AUTHED_FRAME_BYTES)?;
+        rx_counter.fetch_add((24 + resp.len()) as u64, Ordering::Relaxed);
+
+        if status == RESP_OK {
+            Ok(resp)
+        } else {
+            let msg = String::from_utf8_lossy(&resp).into_owned();
+            Err(Error::Runtime(format!("worker '{}' error: {}", addr, msg)))
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn call(
+        &self,
+        peer_idx: usize,
+        op_code: u32,
+        job_id: u64,
+        payload: &[u8],
+        tx_counter: &AtomicU64,
+        rx_counter: &AtomicU64,
+        msg_counter: &AtomicU64,
+    ) -> Result<Vec<u8>> {
+        let addr = &self.peers[peer_idx];
+        let pooled = self
+            .idle_conns
+            .get(peer_idx)
+            .and_then(|m| m.lock().ok().and_then(|mut v| v.pop()));
+
+        if let Some(mut stream) = pooled {
+            match Self::exchange_once(
+                &mut stream,
+                addr,
+                op_code,
+                job_id,
+                payload,
+                tx_counter,
+                rx_counter,
+                msg_counter,
+            ) {
+                Ok(resp) => {
+                    if let Ok(mut guard) = self.idle_conns[peer_idx].lock() {
+                        guard.push(stream);
+                    }
+                    return Ok(resp);
+                }
+                Err(Error::Io(_)) => {
+                    // Idle pooled TCP connection dropped by OS/peer; dial fresh once below.
+                }
+                Err(other) => return Err(other),
+            }
+        }
+
+        let mut fresh = self.dial_fresh(peer_idx, tx_counter, rx_counter, msg_counter)?;
+        let resp = Self::exchange_once(
+            &mut fresh,
+            addr,
+            op_code,
+            job_id,
+            payload,
+            tx_counter,
+            rx_counter,
+            msg_counter,
+        )?;
+        if let Ok(mut guard) = self.idle_conns[peer_idx].lock() {
+            guard.push(fresh);
+        }
         Ok(resp)
-    } else {
-        let msg = String::from_utf8_lossy(&resp).into_owned();
-        Err(Error::Runtime(format!("worker '{}' error: {}", clean, msg)))
     }
 }
 
 struct WorkerState {
     local_engine: Engine,
+    auth_token: Option<String>,
     jobs: RwLock<HashMap<u64, Arc<GraphPartitionShard>>>,
     tx_bytes: AtomicU64,
     rx_bytes: AtomicU64,
@@ -226,14 +436,29 @@ pub struct WorkerServer {
 
 impl WorkerServer {
     /// Start a background single-process worker listening on `bind_addr` (pass `"127.0.0.1:0"` for ephemeral port)
-    /// and dispatching node-local computations onto `local_engine` (`Engine::Cpu`, `Engine::Gpu`, etc.).
+    /// and dispatching node-local computations onto `local_engine`.
+    ///
+    /// Automatically enforces `TIDEGRAPH_CLUSTER_TOKEN` if set in the environment.
     pub fn spawn(bind_addr: &str, local_engine: Engine) -> Result<Self> {
+        let env_token = std::env::var("TIDEGRAPH_CLUSTER_TOKEN")
+            .ok()
+            .filter(|s| !s.is_empty());
+        Self::spawn_with_token(bind_addr, local_engine, env_token)
+    }
+
+    /// Start a background single-process worker with an explicit optional shared-secret token.
+    pub fn spawn_with_token(
+        bind_addr: &str,
+        local_engine: Engine,
+        auth_token: Option<String>,
+    ) -> Result<Self> {
         ensure_builtin_backends();
         let listener = TcpListener::bind(normalize_peer_addr(bind_addr))?;
         let local_addr = listener.local_addr()?;
         let stop_flag = Arc::new(AtomicBool::new(false));
         let state = Arc::new(WorkerState {
             local_engine,
+            auth_token: auth_token.filter(|s| !s.is_empty()),
             jobs: RwLock::new(HashMap::new()),
             tx_bytes: AtomicU64::new(0),
             rx_bytes: AtomicU64::new(0),
@@ -268,11 +493,28 @@ impl WorkerServer {
 
     /// Run a foreground blocking worker daemon until interrupted or sent `OP_SHUTDOWN`.
     pub fn serve_blocking(bind_addr: &str, local_engine: Engine) -> Result<()> {
-        let mut srv = Self::spawn(bind_addr, local_engine)?;
+        let env_token = std::env::var("TIDEGRAPH_CLUSTER_TOKEN")
+            .ok()
+            .filter(|s| !s.is_empty());
+        Self::serve_blocking_with_token(bind_addr, local_engine, env_token)
+    }
+
+    /// Run a foreground blocking worker daemon with an explicit optional shared-secret token.
+    pub fn serve_blocking_with_token(
+        bind_addr: &str,
+        local_engine: Engine,
+        auth_token: Option<String>,
+    ) -> Result<()> {
+        let mut srv = Self::spawn_with_token(bind_addr, local_engine, auth_token)?;
         println!(
-            "tidegraphd listening on {} (local_engine={})",
+            "tidegraphd listening on {} (local_engine={}, auth={})",
             srv.local_addr,
-            srv.state.local_engine.as_str()
+            srv.state.local_engine.as_str(),
+            if srv.state.auth_token.is_some() {
+                "token"
+            } else {
+                "open"
+            }
         );
         if let Some(handle) = srv.accept_thread.take() {
             let _ = handle.join();
@@ -298,6 +540,10 @@ impl WorkerServer {
     pub fn shutdown(&mut self) {
         self.stop_flag.store(true, Ordering::Relaxed);
         if let Ok(mut stream) = TcpStream::connect(self.local_addr) {
+            if let Some(tok) = &self.state.auth_token {
+                let _ = write_frame(&mut stream, OP_AUTH, 0, tok.as_bytes());
+                let _ = read_frame(&mut stream, MAX_PREAUTH_FRAME_BYTES);
+            }
             let _ = write_frame(&mut stream, OP_SHUTDOWN, 0, &[]);
         }
         if let Some(handle) = self.accept_thread.take() {
@@ -317,85 +563,144 @@ fn handle_connection(
     state: &WorkerState,
     stop_flag: &AtomicBool,
 ) -> Result<()> {
-    let (op_code, job_id, payload) = read_frame(stream)?;
-    state
-        .rx_bytes
-        .fetch_add((24 + payload.len()) as u64, Ordering::Relaxed);
-    state.messages_handled.fetch_add(1, Ordering::Relaxed);
+    let mut authenticated = state.auth_token.is_none();
 
-    let result: Result<Vec<u8>> = match op_code {
-        OP_PING => Ok(format!(
-            r#"{{"status":"ok","engine":"{}"}}"#,
-            state.local_engine.as_str()
-        )
-        .into_bytes()),
-        OP_SHUTDOWN => {
-            stop_flag.store(true, Ordering::Relaxed);
-            Ok(b"bye".to_vec())
+    loop {
+        if stop_flag.load(Ordering::Relaxed) {
+            break;
         }
-        OP_INSTALL_SHARD => {
-            let shard: GraphPartitionShard = serde_json::from_slice(&payload)?;
-            let mut guard = state
-                .jobs
-                .write()
-                .map_err(|_| Error::Internal("poisoned worker job table".into()))?;
-            guard.insert(job_id, Arc::new(shard));
-            Ok(Vec::new())
-        }
-        OP_RELEASE_JOB => {
-            if let Ok(mut guard) = state.jobs.write() {
-                guard.remove(&job_id);
-            }
-            Ok(Vec::new())
-        }
-        OP_PULL_STEP => {
-            let req: PullStepReq = serde_json::from_slice(&payload)?;
-            let shard = get_shard(state, job_id)?;
-            let resp = execute_pull_step(&shard, &req);
-            Ok(serde_json::to_vec(&resp)?)
-        }
-        OP_DEGREE_SHARD => {
-            let (weighted, global_n): (bool, usize) = serde_json::from_slice(&payload)?;
-            let shard = get_shard(state, job_id)?;
-            let scores = execute_degree_shard(&shard, weighted, global_n);
-            Ok(serde_json::to_vec(&scores)?)
-        }
-        OP_WCC_RELAX => {
-            let global_labels: Vec<u32> = serde_json::from_slice(&payload)?;
-            let shard = get_shard(state, job_id)?;
-            let updates = execute_wcc_relax(&shard, &global_labels);
-            Ok(serde_json::to_vec(&updates)?)
-        }
-        OP_BFS_EXPAND => {
-            let (cur_depth, frontier): (u32, Vec<u32>) = serde_json::from_slice(&payload)?;
-            let shard = get_shard(state, job_id)?;
-            let next_vertices = execute_bfs_expand(&shard, cur_depth, &frontier);
-            Ok(serde_json::to_vec(&next_vertices)?)
-        }
-        OP_BUILD_SIM_TILE => {
-            let req: BuildTileReq = serde_json::from_slice(&payload)?;
-            let wire = execute_build_sim_tile(&state.local_engine, req)?;
-            Ok(serde_json::to_vec(&wire)?)
-        }
-        other => Err(Error::InvalidArgument(format!(
-            "unknown worker op_code {}",
-            other
-        ))),
-    };
+        let max_len = if authenticated {
+            MAX_AUTHED_FRAME_BYTES
+        } else {
+            MAX_PREAUTH_FRAME_BYTES
+        };
+        let Some((op_code, job_id, payload)) = read_frame_or_eof(stream, max_len)? else {
+            break;
+        };
 
-    match result {
-        Ok(bytes) => {
-            state
-                .tx_bytes
-                .fetch_add((24 + bytes.len()) as u64, Ordering::Relaxed);
-            write_frame(stream, RESP_OK, job_id, &bytes)?;
-        }
-        Err(err) => {
-            let err_bytes = err.to_string().into_bytes();
+        state
+            .rx_bytes
+            .fetch_add((24 + payload.len()) as u64, Ordering::Relaxed);
+        state.messages_handled.fetch_add(1, Ordering::Relaxed);
+
+        if !authenticated && op_code != OP_AUTH {
+            let err_bytes = b"unauthorized: TIDEGRAPH_CLUSTER_TOKEN required";
             state
                 .tx_bytes
                 .fetch_add((24 + err_bytes.len()) as u64, Ordering::Relaxed);
-            write_frame(stream, RESP_ERR, job_id, &err_bytes)?;
+            write_frame(stream, RESP_ERR, job_id, err_bytes)?;
+            break;
+        }
+
+        let mut should_close = false;
+        let result: Result<Vec<u8>> = match op_code {
+            OP_AUTH => match &state.auth_token {
+                None => {
+                    authenticated = true;
+                    Ok(b"ok".to_vec())
+                }
+                Some(expected) => {
+                    if constant_time_eq(&payload, expected.as_bytes()) {
+                        authenticated = true;
+                        Ok(b"ok".to_vec())
+                    } else {
+                        should_close = true;
+                        Err(Error::Runtime("invalid cluster auth token".into()))
+                    }
+                }
+            },
+            OP_PING => Ok(state.local_engine.as_str().as_bytes().to_vec()),
+            OP_SHUTDOWN => {
+                stop_flag.store(true, Ordering::Relaxed);
+                should_close = true;
+                Ok(b"bye".to_vec())
+            }
+            OP_INSTALL_SHARD => {
+                let shard = decode_partition_shard(&payload)?;
+                let mut guard = state
+                    .jobs
+                    .write()
+                    .map_err(|_| Error::Internal("poisoned worker job table".into()))?;
+                guard.insert(job_id, Arc::new(shard));
+                Ok(Vec::new())
+            }
+            OP_LOAD_DISK_SHARD => {
+                let (backing_path, is_graphar, chunk_nodes, rank, world_size) =
+                    decode_load_disk_shard_req(&payload)?;
+                let p = Path::new(&backing_path);
+                let catalog = if is_graphar {
+                    DiskGraphCatalog::scan_graphar(p)?
+                } else {
+                    DiskGraphCatalog::scan_ipc(p, chunk_nodes)?
+                };
+                let shard = load_partition_shard_from_catalog(&catalog, rank, world_size)?;
+                let meta = ShardMeta::from_shard(&shard);
+                let mut guard = state
+                    .jobs
+                    .write()
+                    .map_err(|_| Error::Internal("poisoned worker job table".into()))?;
+                guard.insert(job_id, Arc::new(shard));
+                Ok(encode_shard_meta(&meta))
+            }
+            OP_RELEASE_JOB => {
+                if let Ok(mut guard) = state.jobs.write() {
+                    guard.remove(&job_id);
+                }
+                Ok(Vec::new())
+            }
+            OP_PULL_STEP => {
+                let req = decode_pull_step_req(&payload)?;
+                let shard = get_shard(state, job_id)?;
+                let resp = execute_pull_step(&shard, &req);
+                Ok(encode_pull_step_resp(&resp))
+            }
+            OP_DEGREE_SHARD => {
+                let (weighted, global_n) = decode_degree_req(&payload)?;
+                let shard = get_shard(state, job_id)?;
+                let scores = execute_degree_shard(&shard, weighted, global_n);
+                Ok(encode_f32_slice_payload(&scores))
+            }
+            OP_WCC_RELAX => {
+                let global_labels = decode_u32_vec_payload(&payload)?;
+                let shard = get_shard(state, job_id)?;
+                let updates = execute_wcc_relax(&shard, &global_labels);
+                Ok(encode_u32_pairs_payload(&updates))
+            }
+            OP_BFS_EXPAND => {
+                let (cur_depth, frontier) = decode_bfs_req(&payload)?;
+                let shard = get_shard(state, job_id)?;
+                let next_vertices = execute_bfs_expand(&shard, cur_depth, &frontier);
+                Ok(encode_u32_slice_payload(&next_vertices))
+            }
+            OP_BUILD_SIM_TILE => {
+                let decoded = decode_build_tile_req(&payload)?;
+                let wire = execute_build_sim_tile(&state.local_engine, decoded)?;
+                Ok(encode_csr_tile_wire(&wire))
+            }
+            other => Err(Error::InvalidArgument(format!(
+                "unknown worker op_code {}",
+                other
+            ))),
+        };
+
+        match result {
+            Ok(bytes) => {
+                state
+                    .tx_bytes
+                    .fetch_add((24 + bytes.len()) as u64, Ordering::Relaxed);
+                write_frame(stream, RESP_OK, job_id, &bytes)?;
+            }
+            Err(err) => {
+                let err_bytes = err.to_string().into_bytes();
+                state
+                    .tx_bytes
+                    .fetch_add((24 + err_bytes.len()) as u64, Ordering::Relaxed);
+                write_frame(stream, RESP_ERR, job_id, &err_bytes)?;
+            }
+        }
+
+        if should_close {
+            break;
         }
     }
     Ok(())
@@ -438,7 +743,7 @@ pub(crate) fn execute_pull_step(shard: &GraphPartitionShard, req: &PullStepReq) 
             }
             *out_val = match req.mode {
                 PullStepMode::PageRank => {
-                    if let Some(ref tp) = req.owned_teleport {
+                    if let Some(tp) = &req.owned_teleport {
                         req.beta_base * tp[local_v] + req.alpha * acc
                     } else {
                         req.beta_base + req.alpha * acc
@@ -532,16 +837,15 @@ pub(crate) fn execute_bfs_expand(
     discovered
 }
 
-fn execute_build_sim_tile(local_engine: &Engine, req: BuildTileReq) -> Result<CsrTileWire> {
-    let anchor = req.anchor_shard.into_tile();
+fn execute_build_sim_tile(local_engine: &Engine, req: DecodedBuildTileReq) -> Result<CsrTileWire> {
+    let anchor = req.anchor;
     let mut workspace = TopKHeapWorkspace::new(anchor.start_node_id, anchor.num_nodes, req.top_k)?;
     let kernel_op = match req.mode {
         SimilarityMode::Exact => KernelOp::Jaccard,
         SimilarityMode::ApproxDoph => KernelOp::MinHash,
     };
 
-    for incoming_wire in req.all_shards {
-        let incoming = incoming_wire.into_tile();
+    for incoming in req.all_shards {
         let work_est = anchor.num_nodes.saturating_mul(incoming.num_nodes);
         let kernel =
             global_registry().resolve_kernel(local_engine, kernel_op, work_est, req.top_k)?;

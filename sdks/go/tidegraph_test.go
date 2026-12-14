@@ -65,3 +65,60 @@ func TestInvalidClusterConfigRejected(t *testing.T) {
 		t.Fatal("expected error for empty peers")
 	}
 }
+
+func TestPingWorkersRPCWithAuthToken(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to bind TCP listener: %v", err)
+	}
+	defer ln.Close()
+
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer conn.Close()
+
+		// Frame 1: expect OP_AUTH (10) with token "go-sec-9"
+		var hdr [24]byte
+		if _, rErr := conn.Read(hdr[:]); rErr != nil {
+			return
+		}
+		tok := make([]byte, hdr[16])
+		if _, rErr := conn.Read(tok); rErr != nil {
+			return
+		}
+		var okHdr [24]byte
+		copy(okHdr[0:4], "TGD1")
+		okHdr[4] = 200
+		okHdr[16] = 2
+		_, _ = conn.Write(okHdr[:])
+		_, _ = conn.Write([]byte("ok"))
+
+		// Frame 2: expect OP_PING (1), reply "cpu"
+		if _, rErr := conn.Read(hdr[:]); rErr != nil {
+			return
+		}
+		okHdr[16] = 3
+		_, _ = conn.Write(okHdr[:])
+		_, _ = conn.Write([]byte("cpu"))
+	}()
+
+	cluster, err := DialCluster(ClusterConfig{
+		Peers: []string{ln.Addr().String()},
+		Token: "go-sec-9",
+	})
+	if err != nil {
+		t.Fatalf("DialCluster failed: %v", err)
+	}
+	defer cluster.Close()
+
+	engines, err := cluster.PingWorkersRPC(context.Background(), 2000)
+	if err != nil {
+		t.Fatalf("PingWorkersRPC failed: %v", err)
+	}
+	if len(engines) != 1 || engines[0] != "cpu" {
+		t.Fatalf("expected ['cpu'], got %v", engines)
+	}
+}

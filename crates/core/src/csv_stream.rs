@@ -1179,29 +1179,16 @@ pub fn scan_graph_csv_with(path: &Path, opts: &CsvEdgeOpts) -> Result<DiskGraphC
 
     let _ = fs::remove_dir_all(&tmp_bucket_dir);
 
-    let graph_yml = format!(
-        "name: tidegraph\nvertices:\n  - node.vertex.yml\nedges:\n  - node_sim_node.edge.yml\nversion: gar/v1\nvertex_num: {}\nedge_num: {}\nchunk_nodes: {}\nnum_chunks: {}\ndirected: {}\nmax_degree: {}\n",
-        total_nodes, global_edges, chunk_nodes, num_chunks, opts.directed, global_max_deg
-    );
-    fs::write(&yml_path, graph_yml)?;
-    fs::write(
-        cache_dir.join("node.vertex.yml"),
-        format!(
-            "type: node\nchunk_size: {}\nprefix: vertex/node/\nversion: gar/v1\n",
-            chunk_nodes
-        ),
+    crate::storage::write_standard_graphar_metadata_and_vertices(
+        &cache_dir,
+        total_nodes,
+        global_edges,
+        chunk_nodes,
+        num_chunks,
+        opts.directed,
+        global_max_deg,
+        None,
     )?;
-    fs::write(
-        cache_dir.join("node_sim_node.edge.yml"),
-        format!(
-            "src_type: node\nedge_type: sim\ndst_type: node\nchunk_size: {}\nsrc_chunk_size: {}\ndst_chunk_size: {}\ndirected: {}\nprefix: edge/node_sim_node/\nadj_lists:\n  - ordered: true\n    aligned_by: src\n    file_type: parquet\nversion: gar/v1\n",
-            chunk_nodes.saturating_mul(32),
-            chunk_nodes,
-            chunk_nodes,
-            opts.directed
-        ),
-    )?;
-    fs::write(vertex_dir.join("vertex_count"), total_nodes.to_string())?;
     fs::write(&fp_path, fingerprint)?;
 
     DiskGraphCatalog::scan_graphar(&cache_dir)
@@ -1643,34 +1630,17 @@ impl StreamingGraphArWriter {
         Ok(())
     }
 
-    /// Finalize GraphAr YAML metadata files and mount a `< 1 MB` [`DiskGraphCatalog`].
+    /// Finalize GraphAr YAML metadata + vertex property chunks and mount a `< 1 MB` [`DiskGraphCatalog`].
     pub fn finish_and_scan(self, directed: bool) -> Result<DiskGraphCatalog> {
-        let graph_yml = format!(
-            "name: tidegraph\nvertices:\n  - node.vertex.yml\nedges:\n  - node_sim_node.edge.yml\nversion: gar/v1\nvertex_num: {}\nedge_num: {}\nchunk_nodes: {}\nnum_chunks: {}\ndirected: {}\nmax_degree: {}\n",
+        crate::storage::write_standard_graphar_metadata_and_vertices(
+            &self.root_dir,
             self.total_nodes,
             self.total_edges,
             self.chunk_nodes,
             self.num_chunks_written,
             directed,
-            self.max_degree
-        );
-        fs::write(self.root_dir.join("tidegraph.graph.yml"), graph_yml)?;
-        fs::write(
-            self.root_dir.join("node.vertex.yml"),
-            format!(
-                "type: node\nchunk_size: {}\nprefix: vertex/node/\nversion: gar/v1\n",
-                self.chunk_nodes
-            ),
-        )?;
-        fs::write(
-            self.root_dir.join("node_sim_node.edge.yml"),
-            format!(
-                "src_type: node\nedge_type: sim\ndst_type: node\nchunk_size: {}\nsrc_chunk_size: {}\ndst_chunk_size: {}\ndirected: {}\nprefix: edge/node_sim_node/\nadj_lists:\n  - ordered: true\n    aligned_by: src\n    file_type: parquet\nversion: gar/v1\n",
-                self.chunk_nodes.saturating_mul(32),
-                self.chunk_nodes,
-                self.chunk_nodes,
-                directed
-            ),
+            self.max_degree,
+            None,
         )?;
         DiskGraphCatalog::scan_graphar(&self.root_dir)
     }

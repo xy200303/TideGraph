@@ -5,14 +5,14 @@ import { toAbsoluteUrl } from '../lib/urls';
 
 const SECTION_TITLES_EN: Record<string, string> = {
   guide: 'Getting Started & Core Guides',
-  scale: 'Out-of-Core, GPU & Distributed Ring',
+  scale: 'Out-of-Core, GPU & Pluggable Distributed Backends',
   sdk: 'Multi-Language SDKs & C99 ABI',
   architecture: 'Architecture, Benchmarks & LLM Protocol',
 };
 
 const SECTION_TITLES_ZH: Record<string, string> = {
   guide: '快速开始与核心指南 (简体中文)',
-  scale: '核外流式、GPU 与分布式环 (简体中文)',
+  scale: '核外流式、GPU 与可插拔分布式后端 (简体中文)',
   sdk: '多语言 SDK 与 C99 ABI (简体中文)',
   architecture: '底层架构、压测与 AI 检索 (简体中文)',
 };
@@ -26,9 +26,9 @@ export const GET: APIRoute = async ({ site }) => {
   const lines: string[] = [
     '# TideGraph',
     '',
-    '> TideGraph is a general-purpose, all-scale graph computing and information mining engine written in Rust with a panic-guarded C99 ABI (`include/tidegraph.h`), zero-copy Apache Arrow C Data Interface bridges, and thin Python, Go (`CGO_ENABLED=0` Flight + `cgo`), and C++20 RAII SDKs.',
+    '> TideGraph is a general-purpose, all-scale graph computing and information mining engine written in Rust with a panic-guarded C99 ABI (`include/tidegraph.h`), zero-copy Apache Arrow C Data Interface bridges, and thin Python, Go (`CGO_ENABLED=0` cluster client + `cgo`), and C++20 RAII SDKs.',
     '',
-    'TideGraph provides a zero-Context unified dual-state `Graph` handle (`import_*` eager in-memory CSR with lazy VRAM caching + `scan_*` `< 1 MB` out-of-core disk streaming), 4-level `Engine` routing with strict explicit-GPU fail-fast guarantees, 3 graph construction kernels (`build_jaccard`, `build_minhash`, `build_cosine_knn` across CPU SIMD, dynamic CUDA PTX, and cross-vendor `wgpu`), 24 topology/centrality/traversal/community algorithms, and `governor` token-bucket rate-limited Arrow Flight rings (`tidegraphd`).',
+    'TideGraph provides a zero-Context unified dual-state `Graph` handle (`import_*` eager in-memory CSR with lazy VRAM caching + `scan_*` `< 1 MB` out-of-core disk streaming), pluggable `BackendRegistry` routing with strict explicit-backend fail-fast guarantees, 3 graph construction kernels (`build_jaccard`, `build_minhash`, `build_cosine_knn`), 25 topology/centrality/traversal/community algorithms, zero-CSV GraphScope cluster integration, and single-process `tidegraphd` P2P distributed workers.',
     '',
     '## Machine-Readable LLM & RAG Bundles',
     '',

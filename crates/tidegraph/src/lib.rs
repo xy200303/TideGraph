@@ -25,9 +25,10 @@ pub use tg_core::{
     StreamingGraphArWriter, VectorTileShard,
 };
 pub use tg_distributed::{
-    ClusterHandle, DistributedClusterPlugin, GraphPartitionShard, InProcTransport, Partitioner,
-    RangePartitioner, ReduceOp, TrafficModel, Transport, TransportStats, WorkerServer,
-    connect_cluster, register_inproc_cluster,
+    ClusterHandle, ClusterOptions, DistributedClusterPlugin, GraphPartitionShard, InProcTransport,
+    Partitioner, RangePartitioner, ReduceOp, TrafficModel, Transport, TransportStats,
+    VertexCut2DGrid, WorkerServer, connect_cluster, connect_cluster_with_options,
+    load_partition_shard_from_catalog, register_inproc_cluster,
 };
 pub use tg_model::{
     BackendCache, BackingKind, FeatureView, Fragment, GraphSchema, GraphStorageView, GraphView,

@@ -31,10 +31,11 @@
 
 ---
 
-> **0.3.0 (11 Dec 2026)** — the C ABI grew from 59 to 72 functions, so C, C++ and Go now reach every
-> operator. Python releases the GIL for long calls, raises typed exceptions instead of `ValueError`,
-> and moves bulk arrays as bytes. The Go binding covers the whole ABI with `StatusError` and
-> finalizers. See the [changelog](CHANGELOG.md).
+> **Pluggable backends & 77-symbol C ABI** — CPU (`tg-kernels-cpu`, `tg-analytics-cpu`), physical GPU
+> (`tg-kernels-gpu`, `tg-analytics-gpu`), GraphScope (`tg.backends.register_graphscope`), and the
+> single-process `tg-distributed` worker mesh (`tidegraphd` / `python -m tidegraph worker`) plug into one
+> dynamic `BackendRegistry`. Python releases the GIL for long calls, raises typed exceptions, and moves
+> bulk arrays as bytes. See the [changelog](CHANGELOG.md).
 
 ## Contents
 
@@ -179,25 +180,34 @@ disk-scanned graph reads only the chunks the seed frontier touches.
 
 | Engine | Track |
 | --- | --- |
-| `auto` (default) | Cost-based: CPU for small graphs, physical GPU for large ones, CPU for operators without a GPU kernel |
-| `cpu`, `cpu_simd`, `cpu_roaring` | Pure CPU, never touches a driver |
-| `gpu`, `cuda`, `wgpu` | Physical GPU only |
+| `auto` (default) | Cost-based local routing: CPU for small graphs, physical GPU for large ones, CPU for operators without a GPU kernel (never makes remote network calls) |
+| `cpu`, `cpu_simd`, `cpu_roaring` | Pure CPU (`tg-kernels-cpu` / `tg-analytics-cpu`), never touches a driver |
+| `gpu`, `cuda`, `wgpu` | Physical GPU only (`tg-kernels-gpu` / `tg-analytics-gpu`), including cooperative 64-thread workgroup super-hub shaders and out-of-core `DiskScanned` GPU streaming |
+| `distributed` (or custom name) | Single-process `tg-distributed` P2P worker mesh (`connect_cluster` / `register_inproc_cluster`) |
+| `graphscope` (or custom name) | External Alibaba GraphScope cluster attached in Python via `tg.backends.register_graphscope(session)` |
 
-`auto` is the only mode allowed to pick CPU. An explicit `gpu`, `cuda` or `wgpu` request returns
-`BackendNotAvailable` / `BackendUnsupported` when the feature is not compiled in, no physical adapter
-exists (software rasterisers such as WARP and llvmpipe are rejected), or the operator has no GPU
-kernel (`build_jaccard`, `leiden`, `louvain`, `scc`, `astar`, `mst`). It never falls back silently.
+`auto` is the only mode allowed to pick CPU. An explicit `gpu`, `cuda`, `wgpu`, `distributed` or
+`graphscope` request returns `BackendNotAvailable` / `BackendUnsupported` when the feature or cluster
+is unavailable, no physical adapter exists (software rasterisers such as WARP and llvmpipe are
+rejected), or the operator is not implemented on that backend. It never falls back silently.
 
 The fourth priority level is the `TIDEGRAPH_ENGINE` environment variable, after per-call,
 `use_engine` scope and `set_engine` global.
 
 ### Out-of-core and distributed
 
-- Out-of-core operators stream a two-slot ping-pong window over disk chunks; `subgraph(seeds, hops)`
-  resolves the neighbourhood from the chunk index without materialising the graph.
-- `tidegraphd` serves graph shards over Arrow Flight and each worker paces pulls with a `governor`
-  token bucket (`max_net_bw_bps`). The ring is a pull-based, rate-limited shard exchange, not an
-  all-to-all shuffle.
+- Out-of-core operators stream a two-slot ping-pong window over disk chunks on both CPU and GPU;
+  `subgraph(seeds, hops)` resolves the neighbourhood from the chunk index without materialising the
+  graph.
+- Distributed execution has two pluggable tracks with no unidirectional rings and no artificial
+  token-bucket bandwidth throttling:
+  1. **`tg-distributed` (`tidegraphd` / `python -m tidegraph worker`)**: starts in a single process
+     over persistent raw TCP connections with a zero-JSON binary wire protocol, sparse boundary
+     vertex exchange, optional shared-secret token auth, superstep checkpointing, and direct worker
+     loading of `GraphAr` / Arrow IPC disk chunks.
+  2. **`GraphScope` (`tidegraph.backends.graphscope`)**: attaches a live `graphscope.Session` to
+     `BackendRegistry` and hands off topology via in-memory DataFrames or `Apache GraphAr` Parquet
+     chunks without temporary CSV files.
 
 ## Performance
 
@@ -242,26 +252,31 @@ Python, Go and C++ suites assert the same canonical numbers for one fixture.
 | Handles | `Drop` | `Drop` | `tg_*_free` | move-only RAII | `Close()` plus finalizer |
 
 Every failed call carries a typed status; nothing is stringly-typed except the message. The C ABI
-declares 72 functions, and `scripts/check_abi.py` keeps the header, the Rust exports and the Go copy
+declares 77 functions, and `scripts/check_abi.py` keeps the header, the Rust exports and the Go copy
 in step.
 
 ## Repository layout
 
 ```text
 TideGraph/
-├── Cargo.toml                  # workspace, strict clippy gates
-├── include/tidegraph.h         # C99 ABI, 72 functions, checked against tg-ffi
+├── Cargo.toml                  # workspace, strict clippy gates, CPU-only default-members
+├── include/tidegraph.h         # C99 ABI, 77 functions, checked against tg-ffi
 ├── crates/
 │   ├── tidegraph/              # public Rust facade (use tidegraph as tg)
+│   ├── model/                  # GraphView, Fragment, BackingKind, type-erased BackendCache
+│   ├── backend/                # AnalyticsPlugin, KernelPlugin, BackendRegistry, open Engine
 │   ├── core/                   # 64B CSR, petgraph adapters, CSV/GraphAr/Arrow IPC
-│   ├── kernels/                # PPJoin Jaccard, DOPH MinHash, tiled cosine GEMM
-│   ├── analytics/              # 25 operators, centrality suite, community detection
-│   ├── runtime/                # Graph handle, engine router, out-of-core, Flight ring
-│   ├── server/                 # tidegraphd, the Arrow Flight shard worker
+│   ├── kernels-cpu/            # PPJoin Jaccard, DOPH MinHash, pulp tiled cosine GEMM
+│   ├── kernels-gpu/            # isolated GPU construction kernels (cudarc PTX + wgpu WGSL)
+│   ├── analytics-cpu/          # 25 CPU operators, centrality suite, Leiden/Louvain/LPA
+│   ├── analytics-gpu/          # isolated GPU analytics (hub-cooperative WGSL + out-of-core stream)
+│   ├── runtime/                # dual-state Graph handle, 4-level Engine routing, checkpoints
+│   ├── distributed/            # single-process P2P mesh, binary wire codec, TCP pool, GraphAr load
+│   ├── server/                 # tidegraphd single-process raw-TCP distributed worker
 │   └── ffi/                    # extern "C" layer, libtidegraph_ffi
 ├── sdks/
-│   ├── python/                 # PyO3 + maturin, PEP 517 src layout, typed stubs
-│   ├── go/                     # cgo binding + pure-Go Flight client (CGO_ENABLED=0)
+│   ├── python/                 # PyO3 + maturin, PEP 517 src layout, GraphScope backend bridge
+│   ├── go/                     # cgo binding + pure-Go cluster client (CGO_ENABLED=0)
 │   └── cpp/                    # C++20 header wrapper + CMake package
 ├── scripts/                    # version and ABI contract checks
 ├── tests/                      # cross-backend parity, C ABI smoke tests
@@ -269,8 +284,8 @@ TideGraph/
 └── website/                    # Astro + Starlight documentation site
 ```
 
-Dependencies point one way: `tidegraph / tg-server / tg-ffi` → `tg-runtime` → `tg-analytics` →
-`tg-kernels` → `tg-core`.
+Dependencies point one way: `tidegraph / tg-server / tg-ffi` → `tg-distributed` → `tg-runtime` →
+`tg-analytics-{cpu,gpu}` → `tg-kernels-{cpu,gpu}` → `tg-backend` → `tg-model` → `tg-core`.
 
 ## Development
 

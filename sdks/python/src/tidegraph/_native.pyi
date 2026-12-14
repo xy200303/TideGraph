@@ -232,6 +232,9 @@ def py_list_backends_json() -> str: ...
 def py_connect_cluster(
     peers: list[str],
     name: str = "distributed",
+    token: str | None = None,
+    checkpoint_dir: str | None = None,
+    checkpoint_interval: int = 10,
 ) -> NativeClusterHandle: ...
 def py_register_inproc_cluster(
     world_size: int,
@@ -240,10 +243,12 @@ def py_register_inproc_cluster(
 def py_start_worker(
     listen_addr: str = "127.0.0.1:0",
     engine: str = "auto",
+    token: str | None = None,
 ) -> NativeWorkerServer: ...
 def py_serve_worker_blocking(
     listen_addr: str = "0.0.0.0:7687",
     engine: str = "auto",
+    token: str | None = None,
 ) -> None: ...
 def py_import_csv(
     csv_path: str,

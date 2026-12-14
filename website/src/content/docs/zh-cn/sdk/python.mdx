@@ -21,21 +21,24 @@ pip install maturin
 maturin develop --release
 ```
 
-## 引擎控制与作用域切换
+## 引擎控制、GraphScope 接入与单进程分布式 Worker
 
 ```python
 import tidegraph as tg
 
-# 进程级默认引擎 ("auto" | "cpu" | "cpu_simd" | "cpu_roaring" | "gpu" | "cuda" | "wgpu")
-tg.set_engine("auto")
+# 查看已注册后端 ("cpu", "wgpu", "cuda", "graphscope" 或自定义集群名)
+for b in tg.list_backends():
+    print(b.name, b.tier, b.available)
 
-# 线程局部作用域切换（退出 with 块自动恢复）
+# 进程级默认引擎与线程局部作用域切换
+tg.set_engine("auto")
 with tg.use_engine("cpu"):
     g = tg.import_csv("edges.csv", directed=False)
     pr = g.pagerank(alpha=0.85)
 
-# 单步传参强制锁定物理 GPU（若无物理显卡立即抛出异常，绝不静默退回 CPU）
-# pr_gpu = g.pagerank(alpha=0.85, engine="gpu")
+# 连接单进程 `python -m tidegraph worker` 或 `tidegraphd` 节点：
+# cluster = tg.connect_cluster(["10.0.0.1:7687", "10.0.0.2:7687"], token="my-secret")
+# 或挂载现有 GraphScope 会话：`tg.backends.register_graphscope(sess)`
 ```
 
 ## 顶层加载函数（`import_*`、`scan_*`、`load_*`）

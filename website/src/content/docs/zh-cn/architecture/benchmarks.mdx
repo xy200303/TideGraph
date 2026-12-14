@@ -131,7 +131,7 @@ TideGraph 在编码阶段赋平滑逆文档频率权重 $w(e) = \ln(1 + N / \tex
 
 ## 七、Suites A1–A4 — 数值精度、IEEE-754 `float64` 闭式真值对标与五轨等价性
 
-高性能图计算引擎不仅要算得快，更必须在激进前缀剪枝、单精度（`f32`）多线程/GPU 累加、核外双缓冲换页与分布式单向环切分下确保结果精确无损。`benchmarks/accuracy_eval.{rs,py}` 将 TideGraph 五条执行轨逐项对标 IEEE-754 `float64` 闭式矩阵线性解（`numpy.linalg.solve`）及 `NetworkX 3.6`、C `igraph 1.0`、`SciPy 1.17`、`rustworkx 0.18`。
+高性能图计算引擎不仅要算得快，还必须在激进前缀剪枝、单精度（`f32`）多线程/GPU 累加、核外双缓冲换页与多机分区切分下保持结果精确无损。`benchmarks/accuracy_eval.{rs,py}` 将 TideGraph 五条执行轨逐项对标 IEEE-754 `float64` 闭式矩阵线性解（`numpy.linalg.solve`）及 `NetworkX 3.6`、C `igraph 1.0`、`SciPy 1.17`、`rustworkx 0.18`。
 
 ### 7.1 Suite A1 — 12 项连续谱与中心度算子对标 `float64` 闭式解析解
 
@@ -153,7 +153,7 @@ TideGraph 在编码阶段赋平滑逆文档频率权重 $w(e) = \ln(1 + N / \tex
 
 ### 7.2 Suites A2 & A3 — 融合剪枝构图无损性、离散组合零误差与五轨等价性
 
-在 80% 超级大户偏斜下（`N = 2,400`，`Top-20`，`τ = 0.32`），PPJoin 四重剪枝精确检出全部 **11,832 / 11,832** 条双精度真值边（**0 漏边、0 误报，F1 = 100.00%**），且 NVMe 核外双缓冲与 3 节点限速 Flight 环相对单机内存边权差值严格为 **0.0**。在 $2,000 \times 128$ 稠密余弦近邻（`Top-16`）中，单块 `pulp` SIMD、素数跨界分块（`tile_nodes = 397`，`Δ = 0.0`）与 Radeon 780M `wgpu` 显卡着色器全部命中 **32,000 / 32,000** 条双精度 BLAS 真值边。
+在 80% 超级大户偏斜下（`N = 2,400`，`Top-20`，`τ = 0.32`），PPJoin 四重剪枝精确检出全部 **11,832 / 11,832** 条双精度真值边（**0 漏边、0 误报，F1 = 100.00%**），且 NVMe 核外双缓冲与 3 节点分布式网格相对单机内存边权差值严格为 **0.0**。在 $2,000 \times 128$ 稠密余弦近邻（`Top-16`）中，单块 `pulp` SIMD、素数跨界分块（`tile_nodes = 397`，`Δ = 0.0`）与 Radeon 780M `wgpu` 显卡着色器全部命中 **32,000 / 32,000** 条双精度 BLAS 真值边。
 
 ![融合前缀剪枝 Jaccard 与分块余弦 Top-K 构图在各执行轨上的边集召回 F1 与边权误差](/benchmarks/figures/acc_fig2_exact_pruning_and_gemm.svg)
 

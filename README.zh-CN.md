@@ -31,9 +31,10 @@
 
 ---
 
-> **0.3.0（2026-12-11）** —— C ABI 从 59 个函数扩到 72 个，C、C++、Go 现在能拿到全部算子；Python
-> 长耗时调用释放 GIL，失败改成带类型的异常，批量数组走 bytes；Go 绑定覆盖整套 ABI 并返回
-> `StatusError`。详见[更新日志](CHANGELOG.md)。
+> **可插拔计算与分布式后端 + 77 函数 C ABI** —— CPU（`tg-kernels-cpu`、`tg-analytics-cpu`）、物理 GPU
+> （`tg-kernels-gpu`、`tg-analytics-gpu`）、GraphScope（`tg.backends.register_graphscope`）与单进程轻量级
+> `tg-distributed`（`tidegraphd` / `python -m tidegraph worker`）统一挂载到 `BackendRegistry`。Python 长耗时
+> 调用释放 GIL，错误映射为类型化异常，批量数组走二进制缓冲区。详见[更新日志](CHANGELOG.md)。
 
 ## 目录
 
@@ -175,23 +176,28 @@ std::span<const int64_t> indptr = g.as_indptr();
 
 | 引擎 | 轨道 |
 | --- | --- |
-| `auto`（默认） | 按成本路由：小图走 CPU，大图走物理 GPU，没有 GPU 核的算子回 CPU |
-| `cpu`、`cpu_simd`、`cpu_roaring` | 纯 CPU，不初始化也不触碰任何驱动 |
-| `gpu`、`cuda`、`wgpu` | 只走物理 GPU |
+| `auto`（默认） | 单机按成本路由：小图走 CPU，大图走物理 GPU，无 GPU 核的算子走 CPU（绝不自动发起跨机网络调用） |
+| `cpu`、`cpu_simd`、`cpu_roaring` | 纯 CPU（`tg-kernels-cpu` / `tg-analytics-cpu`），不触碰任何显卡驱动 |
+| `gpu`、`cuda`、`wgpu` | 物理 GPU（`tg-kernels-gpu` / `tg-analytics-gpu`），含幂律超节点 64 线程协作 Workgroup 着色器与 `DiskScanned` 核外流式显存计算 |
+| `distributed`（或自定义名） | 单进程 `tg-distributed` 对等 Worker 网格（`connect_cluster` / `register_inproc_cluster`） |
+| `graphscope`（或自定义名） | 通过 `tg.backends.register_graphscope(session)` 接入的外部 GraphScope 集群 |
 
-只有 `auto` 允许挑 CPU。显式指定 `gpu` / `cuda` / `wgpu` 时，如果未编译 `gpu` feature、没有真实
-物理显卡（软件光栅器 `WARP`、`llvmpipe` 一律剔除），或该算子本来没有 GPU 实现
-（`build_jaccard`、`leiden`、`louvain`、`scc`、`astar`、`mst`），立即返回 `BackendNotAvailable` /
-`BackendUnsupported`，绝不静默降级。
+只有 `auto` 允许挑 CPU。显式指定 `gpu` / `cuda` / `wgpu` / `distributed` / `graphscope` 时，如果未编译
+对应特性、集群未连接、没有真实物理显卡（软件光栅器 `WARP`、`llvmpipe` 一律剔除），或该后端未实现当前
+算子，立即返回 `BackendNotAvailable` / `BackendUnsupported`，绝不静默降级。
 
 优先级共四级：单次调用 > `use_engine` 作用域 > `set_engine` 全局 > `TIDEGRAPH_ENGINE` 环境变量。
 
-### 核外流式与分布式
+### 核外流式与可插拔分布式
 
-- 核外算子用双槽 Ping-Pong 窗口在磁盘分块上滑动；`subgraph(seeds, hops)` 靠分块索引解出局部子图，
-  不需要把整图读进内存。
-- `tidegraphd` 通过 Arrow Flight 提供图分片，每个节点用 `governor` 令牌桶按 `max_net_bw_bps` 限速
-  拉取。它是限速的点对点分片交换，不是全对全 Shuffle。
+- 核外算子在 CPU 与 GPU 上均通过双槽 Ping-Pong 窗口流式扫过磁盘分块；`subgraph(seeds, hops)` 靠分块
+  索引解出局部子图，无需将整图装入内存或显存。
+- 分布式提供双轨可插拔实现，不做单向环，也不在应用层做令牌桶人为网速限制：
+  1. **单进程自研分布式（`tg-distributed` / `tidegraphd` / `python -m tidegraph worker`）**：零外部守护依赖，
+     基于持久连接池与零 JSON 二进制帧协议，支持稀疏边界点定向交换、可选共享密钥鉴权、超步断点续算，以及
+     Worker 直接流式读取磁盘 `GraphAr` / Arrow IPC 分片。
+  2. **GraphScope 集群直连（`tidegraph.backends.graphscope`）**：在 Python 中将现有 `graphscope.Session`
+     注册进 `BackendRegistry`，直接传递内存 DataFrame 或读取 `GraphAr` Parquet 分块，零临时 CSV 开销。
 
 ## 性能
 
@@ -235,26 +241,31 @@ CPU、`wgpu`、核外流式三条轨道在 `tests/parity/` 里互相对照；Pyt
 | 长耗时调用 | 原生 | 释放 GIL | 原生 | 原生 | 原生 |
 | 句柄释放 | `Drop` | `Drop` | `tg_*_free` | 只可移动的 RAII | `Close()` + finalizer |
 
-每次失败都带类型化状态码，只有错误文本是字符串。C ABI 共 72 个函数，`scripts/check_abi.py` 保证头
+每次失败都带类型化状态码，只有错误文本是字符串。C ABI 共 77 个函数，`scripts/check_abi.py` 保证头
 文件、Rust 导出和 Go 里的头文件副本三者一致。
 
 ## 仓库结构
 
 ```text
 TideGraph/
-├── Cargo.toml                  # workspace 与严格 clippy 门禁
-├── include/tidegraph.h         # C99 ABI，72 个函数，与 tg-ffi 逐符号对齐
+├── Cargo.toml                  # workspace、严格 clippy 门禁与纯 CPU 默认构建成员
+├── include/tidegraph.h         # C99 ABI，77 个函数，与 tg-ffi 逐符号对齐
 ├── crates/
 │   ├── tidegraph/              # 对外 Rust 门面（use tidegraph as tg）
+│   ├── model/                  # GraphView、Fragment、BackingKind、类型擦除 BackendCache
+│   ├── backend/                # AnalyticsPlugin、KernelPlugin、BackendRegistry、开放 Engine
 │   ├── core/                   # 64B CSR、petgraph 适配、CSV/GraphAr/Arrow IPC
-│   ├── kernels/                # PPJoin Jaccard、DOPH MinHash、分块余弦 GEMM
-│   ├── analytics/              # 25 个算子、中心度套件、社区发现
-│   ├── runtime/                # Graph 句柄、引擎路由、核外流、Flight 环
-│   ├── server/                 # tidegraphd，Arrow Flight 分片工作节点
+│   ├── kernels-cpu/            # PPJoin Jaccard、DOPH MinHash、pulp 分块余弦 GEMM
+│   ├── kernels-gpu/            # 独立 GPU 构图核（cudarc PTX + wgpu WGSL）
+│   ├── analytics-cpu/          # 25 个纯 CPU 算子、中心度套件、Leiden/Louvain/LPA
+│   ├── analytics-gpu/          # 独立 GPU 分析核（超节点协作 Workgroup WGSL + 核外流式）
+│   ├── runtime/                # 双态 Graph 句柄、四级 Engine 路由、原子断点
+│   ├── distributed/            # 单进程 P2P 网格、二进制线协议、TCP 连接池、GraphAr 直读
+│   ├── server/                 # tidegraphd 单进程分布式工作节点
 │   └── ffi/                    # extern "C" 层，产出 libtidegraph_ffi
 ├── sdks/
-│   ├── python/                 # PyO3 + maturin，PEP 517 src 布局，带类型桩
-│   ├── go/                     # cgo 绑定 + 纯 Go Flight 客户端（CGO_ENABLED=0）
+│   ├── python/                 # PyO3 + maturin，PEP 517 src 布局，内置 GraphScope 后端桥
+│   ├── go/                     # cgo 绑定 + 纯 Go 集群客户端（CGO_ENABLED=0）
 │   └── cpp/                    # C++20 头文件封装 + CMake 包
 ├── scripts/                    # 版本与 ABI 一致性检查
 ├── tests/                      # 跨后端一致性、C ABI 冒烟测试
@@ -262,8 +273,8 @@ TideGraph/
 └── website/                    # Astro + Starlight 文档站
 ```
 
-依赖方向严格单向：`tidegraph / tg-server / tg-ffi` → `tg-runtime` → `tg-analytics` → `tg-kernels` →
-`tg-core`。
+依赖方向严格单向：`tidegraph / tg-server / tg-ffi` → `tg-distributed` → `tg-runtime` →
+`tg-analytics-{cpu,gpu}` → `tg-kernels-{cpu,gpu}` → `tg-backend` → `tg-model` → `tg-core`。
 
 ## 开发
 

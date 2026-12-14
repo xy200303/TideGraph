@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import struct
+import importlib
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,9 +36,103 @@ class _PreparedGraphScopeHandle:
 
 
 def _import_graphscope_module() -> Any:
-    import importlib
-
     return importlib.import_module("graphscope")
+
+
+def _try_import_optional(mod_name: str) -> Any | None:
+    try:
+        return importlib.import_module(mod_name)
+    except ImportError:
+        return None
+
+
+def _decode_in_memory_edges(
+    info: dict[str, Any],
+    *,
+    num_nodes: int,
+    directed: bool,
+) -> tuple[list[int], list[int], list[float]]:
+    indptr_view = memoryview(cast("bytes", info["indptr"])).cast("q")
+    indices_view = memoryview(cast("bytes", info["indices"])).cast("I")
+    weights_view = memoryview(cast("bytes", info["weights"])).cast("f")
+
+    srcs: list[int] = []
+    dsts: list[int] = []
+    wts: list[float] = []
+    for u in range(num_nodes):
+        start = int(indptr_view[u])
+        end = int(indptr_view[u + 1])
+        for pos in range(start, end):
+            v = int(indices_view[pos])
+            if not directed and u > v:
+                continue
+            srcs.append(u)
+            dsts.append(v)
+            wts.append(float(weights_view[pos]))
+    return srcs, dsts, wts
+
+
+def _decode_disk_scanned_edges(
+    info: dict[str, Any],
+    *,
+    num_nodes: int,
+    directed: bool,
+) -> tuple[list[int], list[int], list[float]]:
+    root_dir = Path(str(info["root_dir"]))
+    is_gar = bool(info.get("is_graphar", True))
+    pq = _try_import_optional("pyarrow.parquet")
+
+    # Fast binary GraphAr Parquet chunk ingestion when `pyarrow` is installed:
+    if is_gar and pq is not None:
+        offset_dir = root_dir / "edge" / "node_sim_node" / "ordered_by_source" / "offset"
+        adj_dir = root_dir / "edge" / "node_sim_node" / "ordered_by_source" / "adj_list"
+        srcs: list[int] = []
+        dsts: list[int] = []
+        wts: list[float] = []
+        base_u = 0
+        chunk_idx = 0
+        while True:
+            off_file = offset_dir / f"chunk{chunk_idx}.parquet"
+            adj_file = adj_dir / f"chunk{chunk_idx}.parquet"
+            if not off_file.exists() or not adj_file.exists():
+                break
+            off_tbl: Any = pq.read_table(str(off_file), columns=["offset"])
+            adj_tbl: Any = pq.read_table(str(adj_file), columns=["destination", "weight"])
+            offsets: list[Any] = list(off_tbl.column("offset").to_pylist())
+            chunk_dsts: list[Any] = list(adj_tbl.column("destination").to_pylist())
+            chunk_wts: list[Any] = list(adj_tbl.column("weight").to_pylist())
+            local_n = max(0, len(offsets) - 1)
+            for local_u in range(local_n):
+                u = base_u + local_u
+                s = int(offsets[local_u])
+                e = int(offsets[local_u + 1])
+                for pos in range(s, e):
+                    v = int(chunk_dsts[pos])
+                    if not directed and u > v:
+                        continue
+                    srcs.append(u)
+                    dsts.append(v)
+                    wts.append(float(chunk_wts[pos]))
+            base_u += local_n
+            chunk_idx += 1
+        return srcs, dsts, wts
+
+    # Binary fallback via Rust chunk reader (`scan_graphar` / `scan_ipc`) without temporary CSV:
+    from tidegraph.io import scan_graphar, scan_ipc
+
+    scanned = scan_graphar(str(root_dir)) if is_gar else scan_ipc(str(root_dir))
+    srcs = []
+    dsts = []
+    wts = []
+    for u in range(num_nodes):
+        nbrs, edge_w = scanned.neighbors(u)
+        for v, w in zip(nbrs, edge_w, strict=True):
+            if not directed and u > v:
+                continue
+            srcs.append(u)
+            dsts.append(int(v))
+            wts.append(float(w))
+    return srcs, dsts, wts
 
 
 class GraphScopeBackend:
@@ -77,51 +171,33 @@ class GraphScopeBackend:
                 simple_graph=simple,
             )
 
-        with tempfile.TemporaryDirectory(prefix="tg_gs_stage_") as stage_dir:
-            stage = Path(stage_dir)
-            v_csv = stage / "vertices.csv"
-            e_csv = stage / "edges.csv"
+        if mode == "in_memory":
+            srcs, dsts, wts = _decode_in_memory_edges(
+                info,
+                num_nodes=num_nodes,
+                directed=directed,
+            )
+        else:
+            srcs, dsts, wts = _decode_disk_scanned_edges(
+                info,
+                num_nodes=num_nodes,
+                directed=directed,
+            )
 
-            with v_csv.open("w", encoding="utf-8") as vf:
-                vf.write("id\n")
-                for vid in range(num_nodes):
-                    vf.write(f"{vid}\n")
+        vids = list(range(num_nodes))
+        pd = _try_import_optional("pandas")
+        pa = _try_import_optional("pyarrow")
+        pq = _try_import_optional("pyarrow.parquet")
 
-            if mode == "in_memory":
-                indptr_bytes = cast("bytes", info["indptr"])
-                indices_bytes = cast("bytes", info["indices"])
-                weights_bytes = cast("bytes", info["weights"])
-
-                indptr = struct.unpack(f"<{num_nodes + 1}q", indptr_bytes)
-                num_edges = len(indices_bytes) // 4
-                indices = struct.unpack(f"<{num_edges}I", indices_bytes)
-                weights = struct.unpack(f"<{num_edges}f", weights_bytes)
-
-                with e_csv.open("w", encoding="utf-8") as ef:
-                    ef.write("src,dst,weight\n")
-                    for u in range(num_nodes):
-                        start = int(indptr[u])
-                        end = int(indptr[u + 1])
-                        for pos in range(start, end):
-                            v = int(indices[pos])
-                            if not directed and u > v:
-                                continue
-                            ef.write(f"{u},{v},{float(weights[pos])}\n")
-            else:
-                from tidegraph.io import scan_graphar, scan_ipc
-
-                is_gar = bool(info.get("is_graphar", True))
-                scanned = (
-                    scan_graphar(str(info["root_dir"]))
-                    if is_gar
-                    else scan_ipc(str(info["root_dir"]))
-                )
-                scanned.export_csv(str(e_csv), max_edges=max(1, int(info["num_edges"])))
-
+        # 1. Preferred zero-disk path: pass in-memory `pandas.DataFrame` directly to GraphScope
+        #    (`graphscope` ships with `pandas`, avoiding any temporary files or ASCII formatting).
+        if pd is not None:
+            v_df: Any = pd.DataFrame({"id": vids})
+            e_df: Any = pd.DataFrame({"src": srcs, "dst": dsts, "weight": wts})
             g = self._session.g(directed=directed, oid_type="int64")
-            g = g.add_vertices(str(v_csv), label="node", vid_field="id")
+            g = g.add_vertices(v_df, label="node", vid_field="id")
             g = g.add_edges(
-                str(e_csv),
+                e_df,
                 label="sim",
                 src_label="node",
                 dst_label="node",
@@ -134,6 +210,59 @@ class GraphScopeBackend:
                 directed=directed,
                 simple_graph=simple,
             )
+
+        # 2. Binary Parquet staging when `pyarrow` is installed without `pandas`:
+        if pa is not None and pq is not None:
+            with tempfile.TemporaryDirectory(prefix="tg_gs_parquet_") as stage_dir:
+                stage = Path(stage_dir)
+                v_pq = stage / "vertices.parquet"
+                e_pq = stage / "edges.parquet"
+                v_tbl: Any = pa.table({"id": pa.array(vids, type=pa.int64())})
+                e_tbl: Any = pa.table(
+                    {
+                        "src": pa.array(srcs, type=pa.int64()),
+                        "dst": pa.array(dsts, type=pa.int64()),
+                        "weight": pa.array(wts, type=pa.float32()),
+                    }
+                )
+                pq.write_table(v_tbl, str(v_pq), compression="snappy")
+                pq.write_table(e_tbl, str(e_pq), compression="snappy")
+                g = self._session.g(directed=directed, oid_type="int64")
+                g = g.add_vertices(str(v_pq), label="node", vid_field="id")
+                g = g.add_edges(
+                    str(e_pq),
+                    label="sim",
+                    src_label="node",
+                    dst_label="node",
+                    src_field="src",
+                    dst_field="dst",
+                )
+                simple = g.project(vertices={"node": []}, edges={"sim": ["weight"]})
+                return _PreparedGraphScopeHandle(
+                    num_nodes=num_nodes,
+                    directed=directed,
+                    simple_graph=simple,
+                )
+
+        # 3. Minimal stdlib-only environment fallback (no `pandas` and no `pyarrow`):
+        v_dict: dict[str, Any] = {"id": vids}
+        e_dict: dict[str, Any] = {"src": srcs, "dst": dsts, "weight": wts}
+        g = self._session.g(directed=directed, oid_type="int64")
+        g = g.add_vertices(v_dict, label="node", vid_field="id")
+        g = g.add_edges(
+            e_dict,
+            label="sim",
+            src_label="node",
+            dst_label="node",
+            src_field="src",
+            dst_field="dst",
+        )
+        simple = g.project(vertices={"node": []}, edges={"sim": ["weight"]})
+        return _PreparedGraphScopeHandle(
+            num_nodes=num_nodes,
+            directed=directed,
+            simple_graph=simple,
+        )
 
     @staticmethod
     def _extract_ordered_f32(ctx: Any, num_nodes: int, default: float = 0.0) -> list[float]:

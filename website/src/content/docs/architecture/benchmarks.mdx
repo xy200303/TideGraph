@@ -153,7 +153,7 @@ On scale-free graphs (`N = 2,000`) with 4.3% dangling zero-outdegree sinks, Tide
 
 ### 7.2 Suites A2 & A3 — Lossless Similarity Pruning, Discrete Zero-Error Invariants & 5-Backend Parity
 
-Under 80% super-hub skew (`N = 2,400`, `Top-20`, `τ = 0.32`), PPJoin prefix/positional pruning recovers **11,832 / 11,832** exact `float64` oracle edges (**0 missed, 0 false positives, F1 = 100.00%**), with **0.0** edge-weight divergence across `CpuSimd`, `CpuRoaring`, NVMe out-of-core paging, and the 3-node rate-limited Arrow Flight ring. On $2,000 \times 128$ dense cosine KNN (`Top-16`), single-tile `pulp` SIMD, prime multi-tile (`tile_nodes = 397`, `Δ = 0.0`), and Radeon 780M `wgpu` shaders all recover **32,000 / 32,000** exact BLAS oracle edges.
+Under 80% super-hub skew (`N = 2,400`, `Top-20`, `τ = 0.32`), PPJoin prefix/positional pruning recovers **11,832 / 11,832** exact `float64` oracle edges (**0 missed, 0 false positives, F1 = 100.00%**), with **0.0** edge-weight divergence across `CpuSimd`, `CpuRoaring`, NVMe out-of-core paging, and the 3-worker distributed mesh. On $2,000 \times 128$ dense cosine KNN (`Top-16`), single-tile `pulp` SIMD, prime multi-tile (`tile_nodes = 397`, `Δ = 0.0`), and Radeon 780M `wgpu` shaders all recover **32,000 / 32,000** exact BLAS oracle edges.
 
 ![Fused Similarity Construction Exactness Across Backends](/benchmarks/figures/acc_fig2_exact_pruning_and_gemm.svg)
 

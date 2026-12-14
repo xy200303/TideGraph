@@ -86,19 +86,18 @@ with tg.use_engine("cpu"):
 
 ### 3.3 Go SDK (\`github.com/xy200303/TideGraph/sdks/go\`)
 
-Dual-mode: \`DialRing\` compiles with \`CGO_ENABLED=0\`; embedded local mode uses \`-tags tidegraph_cgo\` (\`ImportCSV\`, \`ImportGraphAr\`, \`ScanGraphAr\`, \`EncodeFeaturesCSR\`, \`LoadVectors\`, \`BuildJaccard\`, \`BuildMinHash\`, \`BuildCosineKNN\`).
+Dual-mode: \`DialCluster\` compiles with \`CGO_ENABLED=0\`; embedded local mode uses \`-tags tidegraph_cgo\` (\`ImportCSV\`, \`ImportGraphAr\`, \`ScanGraphAr\`, \`EncodeFeaturesCSR\`, \`LoadVectors\`, \`BuildJaccard\`, \`BuildMinHash\`, \`BuildCosineKNN\`, \`ConnectCluster\`, \`SetEngineName\`).
 
 \`\`\`go
-ring, err := tidegraph.DialRing(tidegraph.RingConfig{
-    Peers:       []string{"flight://192.168.1.10:9000", "flight://192.168.1.11:9000"},
-    LocalRank:   0,
-    MaxNetBwBps: 150 * 1024 * 1024,
+cluster, err := tidegraph.DialCluster(tidegraph.ClusterConfig{
+    Peers: []string{"192.168.1.10:7687", "192.168.1.11:7687"},
+    Name:  "distributed",
 })
 if err != nil {
     return err
 }
-defer ring.Close()
-err = ring.PingPeers(ctx, 2000)
+defer cluster.Close()
+engines, err := cluster.PingWorkersRPC(ctx, 2000)
 \`\`\`
 
 ### 3.4 C++20 SDK (CMake package \`sdks/cpp\`, target \`tidegraph::tidegraph\`, header \`tidegraph/tidegraph.hpp\`)

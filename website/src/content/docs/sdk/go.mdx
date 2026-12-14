@@ -1,6 +1,6 @@
 ---
 title: Go
-description: "Go bindings: in-process cgo, or a pure-Go client for remote rings."
+description: "Go bindings: in-process cgo, or a pure-Go client for remote tidegraphd worker clusters."
 ---
 
 The Go SDK lives in `sdks/go`. Module path `github.com/xy200303/TideGraph/sdks/go`, package name `tidegraph`.
@@ -15,8 +15,8 @@ The module sits in a subdirectory of the repository, so its version tags carry a
 
 | Mode | Build | What works |
 | --- | --- | --- |
-| Remote client | default, `CGO_ENABLED=0` is fine | `DialRing`, `(*RingCluster).PingPeers`, `ConfigSnapshot`, `Close`. Local graph functions return `ErrCgoNotEnabledBuild`. |
-| In-process | `-tags tidegraph_cgo` | Everything: `ImportCSV`, `ImportCSVWithOptions`, `ScanCSV`, `ImportGraphAr`, `ScanGraphAr`, `EncodeFeaturesCSR`, `LoadVectors`, `BuildJaccard`, `BuildMinHash`, `BuildCosineKNN`, `PageRank`, `WCC`, `Leiden`, `Subgraph`, `SetEngine`. |
+| Remote client | default, `CGO_ENABLED=0` is fine | `DialCluster`, `(*Cluster).PingPeers`, `(*Cluster).PingWorkersRPC`, `ConfigSnapshot`, `Close`. Local graph functions return `ErrCgoNotEnabledBuild`. |
+| In-process | `-tags tidegraph_cgo` | Everything: `ImportCSV`, `ImportCSVWithOptions`, `ScanCSV`, `ImportGraphAr`, `ScanGraphAr`, `EncodeFeaturesCSR`, `LoadVectors`, `BuildJaccard`, `BuildMinHash`, `BuildCosineKNN`, `PageRank`, `WCC`, `Leiden`, `Subgraph`, `SetEngine`, `SetEngineName`, `ConnectCluster`, `ListBackendsJSON`. |
 
 ## Remote client example
 
@@ -32,19 +32,18 @@ import (
 )
 
 func main() {
-	ring, err := tidegraph.DialRing(tidegraph.RingConfig{
-		Peers:       []string{"flight://127.0.0.1:9000", "flight://127.0.0.1:9001"},
-		LocalRank:   0,
-		MaxNetBwBps: 150 * 1024 * 1024, // at most 150 MiB/s per node
+	cluster, err := tidegraph.DialCluster(tidegraph.ClusterConfig{
+		Peers: []string{"127.0.0.1:7687", "127.0.0.1:7688"},
+		Name:  "distributed",
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer ring.Close()
+	defer cluster.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if err := ring.PingPeers(ctx, 2000); err != nil {
+	if _, err := cluster.PingWorkersRPC(ctx, 2000); err != nil {
 		log.Fatal(err)
 	}
 }

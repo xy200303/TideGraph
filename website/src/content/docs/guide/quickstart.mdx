@@ -13,7 +13,7 @@ TideGraph compiles out of the box on Windows, Linux, and macOS with **zero GPU d
 git clone https://github.com/xy200303/TideGraph.git
 cd TideGraph
 
-# Run unit tests, parity suite, out-of-core scan_* tests, Flight ring, and C-ABI smoke tests
+# Run unit tests, parity suite, out-of-core scan_* tests, distributed P2P mesh, and C-ABI smoke tests
 cargo test --workspace
 
 # Run the 20,000-node (~200M candidate pairs) power-law benchmark
@@ -95,10 +95,10 @@ with tg.use_engine("cpu"):
 ```
   </TabItem>
   <TabItem label="Go">
-Start a local or remote `tidegraphd` worker first:
+Start a local or remote single-process `tidegraphd` worker first:
 
 ```bash
-cargo run --release -p tg-server -- --listen 127.0.0.1:9000 --max-net-bw-bps 157286400
+cargo run --release -p tg-server -- --listen 127.0.0.1:7687
 ```
 
 Connect from Go with `CGO_ENABLED=0` (or compile with `-tags tidegraph_cgo` for in-process `ImportCSV`, `ScanGraphAr`, `BuildJaccard`, and `BuildCosineKNN`):
@@ -115,20 +115,20 @@ import (
 )
 
 func main() {
-	ring, err := tidegraph.DialRing(tidegraph.RingConfig{
-		Peers:       []string{"flight://127.0.0.1:9000"},
-		LocalRank:   0,
-		MaxNetBwBps: 150 * 1024 * 1024,
+	cluster, err := tidegraph.DialCluster(tidegraph.ClusterConfig{
+		Peers: []string{"127.0.0.1:7687"},
+		Name:  "distributed",
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer ring.Close()
+	defer cluster.Close()
 
-	if err := ring.PingPeers(context.Background(), 2000); err != nil {
+	engines, err := cluster.PingWorkersRPC(context.Background(), 2000)
+	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println("Connected to tidegraphd ring worker")
+	fmt.Println("Connected to tidegraphd worker, engine =", engines[0])
 }
 ```
   </TabItem>

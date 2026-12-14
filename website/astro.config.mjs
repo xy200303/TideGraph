@@ -103,8 +103,8 @@ export default defineConfig({
               slug: 'scale/gpu-acceleration',
             },
             {
-              label: 'Distributed Ring',
-              translations: { 'zh-CN': '分布式单向环' },
+              label: 'Distributed Backends',
+              translations: { 'zh-CN': '分布式后端' },
               slug: 'scale/distributed-ring',
             },
           ],

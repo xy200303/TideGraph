@@ -31,6 +31,12 @@ def main(argv: list[str] | None = None) -> int:
         default="auto",
         help="Node-local compute engine on this worker (auto, cpu, gpu, cuda, wgpu)",
     )
+    worker_cmd.add_argument(
+        "--token",
+        "-t",
+        default=None,
+        help="Optional shared-secret cluster token (or TIDEGRAPH_CLUSTER_TOKEN)",
+    )
 
     sub.add_parser(
         "backends",
@@ -39,7 +45,7 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     if args.command == "worker":
-        serve_worker(args.listen, engine=args.engine)
+        serve_worker(args.listen, engine=args.engine, token=args.token)
         return 0
     if args.command == "backends":
         for info in list_backends():

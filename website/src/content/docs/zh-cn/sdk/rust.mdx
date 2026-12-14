@@ -9,21 +9,23 @@ TideGraph 采用严格单向依赖的 Rust Cargo Workspace 组织，所有非测
 
 | 目录 | Cargo 包名 | 核心职责 |
 | --- | --- | --- |
-| `crates/tidegraph` | `tidegraph` | 唯一对外顶层门面（`use tidegraph as tg;`），导出无冗余前缀的 `Graph`、`CsrGraph`、`FeatureSet`、`VectorSet`、`Engine`、`BuildOpts`、`RingCluster`、`Error`、`Result<T>`。 |
+| `crates/tidegraph` | `tidegraph` | 唯一对外顶层门面（`use tidegraph as tg;`），导出无冗余前缀的 `Graph`、`CsrGraph`、`FeatureSet`、`VectorSet`、`Engine`、`BuildOpts`、`ClusterHandle`、`Error`、`Result<T>`。 |
+| `crates/model` & `crates/backend` | `tg-model` / `tg-backend` | 统一图视图 `GraphView`、类型擦除缓存 `BackendCache`、`AnalyticsPlugin`、`KernelPlugin`、开放 `Engine` 与 `BackendRegistry`。 |
 | `crates/core` | `tg-core` | `CsrGraph`（含 `petgraph::visit` 零拷贝 Trait 适配）、`DiskGraphCatalog`、`BipartiteFeatureSet`、`DenseVectorSet`、IDF 稀有度重编码、零行堆分配 CSV / GraphAr / Arrow IPC `mmap` 读写。 |
-| `crates/kernels` | `tg-kernels` | 纯内存/显存计算核：`TopKHeapWorkspace`、PPJoin 精确 Jaccard（`*_cpu_simd` / `*_cpu_roaring`）、64B DOPH MinHash、`pulp` 分块余弦 KNN、`cudarc` CUDA PTX 与 `wgpu` WGSL 着色器。 |
-| `crates/analytics` | `tg-analytics` | 8 类中心度、方向优化 BFS、$\Delta$-Stepping SSSP、`rustworkx-core` 零拷贝 Brandes/A*、Afforest WCC、FW-BW Tarjan SCC、Kahn 拓扑排序、Kruskal MST、Hopcroft-Tarjan 割点桥边、Leiden、Louvain、LPA、K-Core、DAG 三角形、常驻显存 `GpuCsrHandle` 与 `libloading` 动态 C 插件。 |
-| `crates/runtime` | `tg-runtime` | 双态 `Graph`（`InMemory` + `< 1 MB` `DiskScanned`）、四级 `Engine` 路由、双槽 Ping-Pong 核外流、Arrow Flight `RingCluster`、`governor` 令牌桶限速与 `CheckpointManifest` 原子断点。 |
-| `crates/server` | `tg-server` | 独立分布式工作节点守护程序 `tidegraphd`。 |
-| `crates/ffi` | `tg-ffi` | `catch_unwind` 保护的纯 C99 ABI（`libtidegraph_ffi`，头文件 `include/tidegraph.h`）与 Arrow C Data Interface 零拷贝导出。 |
+| `crates/kernels-cpu` & `crates/kernels-gpu` | `tg-kernels-cpu` / `tg-kernels-gpu` | 物理隔离的纯 CPU（`*_cpu_simd` / `*_cpu_roaring`）与物理 GPU（`cudarc` CUDA PTX + `wgpu` WGSL）构图计算核。 |
+| `crates/analytics-cpu` & `crates/analytics-gpu` | `tg-analytics-cpu` / `tg-analytics-gpu` | 25 个纯 CPU 算子与独立 GPU 分析插件（64 线程超节点协作 Workgroup 着色器 + `DiskScanned` 核外流式显存计算）。 |
+| `crates/runtime` | `tg-runtime` | 双态 `Graph`（`InMemory` + `< 1 MB` `DiskScanned`）、四级 `Engine` 路由、双槽 Ping-Pong 核外流与 `CheckpointManifest` 原子断点。 |
+| `crates/distributed` & `crates/server` | `tg-distributed` / `tg-server` | 单进程 `tidegraphd` 对等 Worker 网格、`TGD1` 纯二进制线协议、持久 TCP 连接池、共享密钥鉴权与 `GraphAr` 直读。 |
+| `crates/ffi` | `tg-ffi` | `catch_unwind` 保护的纯 C99 ABI（`libtidegraph_ffi`，头文件 `include/tidegraph.h`，77 个符号）与 Arrow C Data Interface 零拷贝导出。 |
 
 ## 顶层公开函数（`use tidegraph as tg;`）
 
-### 1. 引擎调度与分布式组环
+### 1. 可插拔后端调度与分布式连接
 
-- `tg::set_engine(engine: Engine) -> Result<()>` / `tg::reset_engine()`
+- `tg::set_engine(engine: Engine)` / `tg::set_engine_by_name(name: &str)` / `tg::reset_engine()`
 - `tg::with_engine<T, F: FnOnce() -> Result<T>>(engine: Engine, f: F) -> Result<T>`
-- `tg::connect_ring(peers: Vec<String>, local_rank: usize, max_net_bw_bps: u64) -> Result<RingCluster>`
+- `tg::list_backends() -> Vec<BackendInfo>` / `tg::register_analytics_plugin(...)`
+- `tg::connect_cluster(peers: Vec<String>, name: Option<&str>) -> Result<ClusterHandle>` / `tg::connect_cluster_with_options(opts: ClusterOptions) -> Result<ClusterHandle>`
 
 ### 2. 全量导入、`< 1 MB` 核外挂载与导出（`import_*` / `scan_*` / `export_*`）
 

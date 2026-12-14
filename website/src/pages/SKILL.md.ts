@@ -44,12 +44,12 @@ Single-machine code never creates a \`Context\` or calls manual \`.to_gpu()\`. \
 - Resolution order: **Single-call (\`engine=\` / \`*_on(Engine)\`) > Thread-local scope (\`use_engine\` / \`with_engine\`) > Global (\`set_engine\`) > \`TIDEGRAPH_ENGINE\` env > \`Engine::Auto\`**.
 - **Strict Explicit-GPU Fail-Fast**: Only \`Engine::Auto\` may fall back to CPU. Explicit \`Engine::Gpu\` (\`"gpu"\`, \`"cuda"\`, \`"wgpu"\`) rejects CPU software rasterizers (\`WARP\` / \`llvmpipe\`) and returns \`Error::BackendNotAvailable\` / \`Error::BackendUnsupported\` immediately if GPU execution is unavailable—never silently downgrading to CPU.
 
-## Structural & Distributed Invariants
+## Structural & Pluggable Distributed Invariants
 
-- Rust types carry no redundant \`TideGraph\` prefix (\`Graph\`, \`CsrGraph\`, \`FeatureSet\`, \`VectorSet\`, \`Engine\`, \`BuildOpts\`, \`RingCluster\`, \`Error\`, \`Result<T>\`). C99 ABI uses \`tg_*\` / \`Tg*\`.
+- Rust types carry no redundant \`TideGraph\` prefix (\`Graph\`, \`CsrGraph\`, \`FeatureSet\`, \`VectorSet\`, \`Engine\`, \`BuildOpts\`, \`ClusterHandle\`, \`Error\`, \`Result<T>\`). C99 ABI uses \`tg_*\` / \`Tg*\` (77 symbols).
 - CSR buffers are strictly named \`indptr\` (\`i64\`, len \`N + 1\`), \`indices\` (\`u32\`), and \`weights\` (\`f32\`).
 - Physical quantities carry unit suffixes: \`_bps\`, \`_bytes\`, \`_nodes\`, \`_ms\`, \`_sec\`.
-- Multi-machine distributed builds use \`connect_ring(peers, local_rank, max_net_bw_bps)\` + \`tidegraphd --max-net-bw-bps 157286400\`.
+- Multi-machine distributed execution uses \`connect_cluster(peers, name)\` + single-process \`tidegraphd --listen 0.0.0.0:7687\` (or \`tg.backends.register_graphscope(session)\` in Python), with zero unidirectional rings and zero artificial bandwidth rate-limiters.
 `;
 
   return new Response(skill, {

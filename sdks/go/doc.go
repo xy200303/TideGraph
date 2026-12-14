@@ -2,9 +2,9 @@
 //
 // The package builds in two modes.
 //
-// Without build tags (the default, CGO_ENABLED=0 works) only the remote ring client is
-// available: [DialRing] connects to tidegraphd workers over Arrow Flight. Local graph functions
-// such as [ImportCSV] return [ErrCgoNotEnabledBuild].
+// Without build tags (the default, CGO_ENABLED=0 works) only the remote cluster client is
+// available: [DialCluster] connects to single-process tidegraphd workers over raw TCP. Local graph
+// functions such as [ImportCSV] return [ErrCgoNotEnabledBuild].
 //
 // With -tags tidegraph_cgo the package calls the native library libtidegraph_ffi in-process
 // through the C ABI. The C header is bundled with this module; the library itself must be

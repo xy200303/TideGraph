@@ -7,12 +7,16 @@ use tg_runtime::{Engine, ensure_builtin_backends};
 struct CliArgs {
     listen_addr: String,
     local_engine: Engine,
+    auth_token: Option<String>,
 }
 
 fn parse_args() -> Result<CliArgs> {
     ensure_builtin_backends();
     let mut listen_addr = "0.0.0.0:7687".to_string();
     let mut local_engine = Engine::Auto;
+    let mut auth_token = std::env::var("TIDEGRAPH_CLUSTER_TOKEN")
+        .ok()
+        .filter(|s| !s.is_empty());
 
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -28,10 +32,17 @@ fn parse_args() -> Result<CliArgs> {
                 })?;
                 local_engine = Engine::parse_str(&raw)?;
             }
+            "--token" | "-t" => {
+                let tok = args
+                    .next()
+                    .ok_or_else(|| Error::InvalidArgument("--token requires <secret>".into()))?;
+                auth_token = Some(tok);
+            }
             "--help" | "-h" => {
                 println!(
                     "tidegraphd — TideGraph Single-Process Distributed Worker\n\
-                     Usage: tidegraphd [--listen 0.0.0.0:7687] [--engine auto|cpu|gpu|cuda|wgpu]"
+                     Usage: tidegraphd [--listen 0.0.0.0:7687] [--engine auto|cpu|gpu|cuda|wgpu] [--token <secret>]\n\
+                     Env:   TIDEGRAPH_CLUSTER_TOKEN=<secret>"
                 );
                 std::process::exit(0);
             }
@@ -47,13 +58,14 @@ fn parse_args() -> Result<CliArgs> {
     Ok(CliArgs {
         listen_addr,
         local_engine,
+        auth_token,
     })
 }
 
 fn main() {
-    if let Err(err) = parse_args()
-        .and_then(|cli| WorkerServer::serve_blocking(&cli.listen_addr, cli.local_engine))
-    {
+    if let Err(err) = parse_args().and_then(|cli| {
+        WorkerServer::serve_blocking_with_token(&cli.listen_addr, cli.local_engine, cli.auth_token)
+    }) {
         eprintln!("tidegraphd fatal error: {}", err);
         std::process::exit(1);
     }

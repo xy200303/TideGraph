@@ -252,14 +252,113 @@ pub fn import_graph_ipc_mmap(path: &Path) -> Result<CsrGraph> {
     Ok(graph)
 }
 
+/// Write standard Apache GraphAr `gar/v1` YAML descriptors (`tidegraph.graph.yml`, `node.vertex.yml`,
+/// `node_sim_node.edge.yml`), `vertex/node/vertex_count`, and chunked `vertex/node/id/chunk*.parquet`
+/// primary-key property tables so external Apache GraphAr / GraphScope readers can ingest the directory directly.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_standard_graphar_metadata_and_vertices(
+    root_dir: &Path,
+    total_nodes: usize,
+    total_edges: usize,
+    chunk_nodes: usize,
+    num_chunks: usize,
+    directed: bool,
+    max_degree: u32,
+    node_names_opt: Option<&[String]>,
+) -> Result<()> {
+    let vertex_dir = root_dir.join("vertex").join("node");
+    let vertex_id_dir = vertex_dir.join("id");
+    fs::create_dir_all(&vertex_id_dir)?;
+
+    let graph_yml = format!(
+        "name: tidegraph\nvertices:\n  - node.vertex.yml\nedges:\n  - node_sim_node.edge.yml\nversion: gar/v1\nvertex_num: {}\nedge_num: {}\nchunk_nodes: {}\nnum_chunks: {}\ndirected: {}\nmax_degree: {}\n",
+        total_nodes, total_edges, chunk_nodes, num_chunks, directed, max_degree
+    );
+    fs::write(root_dir.join("tidegraph.graph.yml"), graph_yml)?;
+
+    let disk_names_file = vertex_dir.join("names.txt");
+    let loaded_disk_names: Option<Vec<String>> =
+        if node_names_opt.is_none() && disk_names_file.exists() {
+            fs::read_to_string(&disk_names_file)
+                .ok()
+                .map(|txt| txt.lines().map(str::to_owned).collect::<Vec<_>>())
+                .filter(|v| v.len() == total_nodes)
+        } else {
+            None
+        };
+    let resolved_names = node_names_opt.or(loaded_disk_names.as_deref());
+
+    let extra_name_prop = if resolved_names.is_some() {
+        "        - name: name\n          data_type: string\n          is_primary: false\n          is_nullable: false\n"
+    } else {
+        ""
+    };
+    let vertex_yml = format!(
+        "type: node\nchunk_size: {}\nprefix: vertex/node/\nproperty_groups:\n  - prefix: id/\n    file_type: parquet\n    properties:\n      - name: id\n        data_type: int64\n        is_primary: true\n        is_nullable: false\n{}version: gar/v1\n",
+        chunk_nodes, extra_name_prop
+    );
+    fs::write(root_dir.join("node.vertex.yml"), vertex_yml)?;
+
+    let edge_yml = format!(
+        "src_type: node\nedge_type: sim\ndst_type: node\nchunk_size: {}\nsrc_chunk_size: {}\ndst_chunk_size: {}\ndirected: {}\nprefix: edge/node_sim_node/\nadj_lists:\n  - ordered: true\n    aligned_by: src\n    prefix: ordered_by_source/\n    file_type: parquet\n    property_groups:\n      - prefix: adj_list/\n        file_type: parquet\n        properties:\n          - name: weight\n            data_type: float\n            is_primary: false\n            is_nullable: false\nversion: gar/v1\n",
+        chunk_nodes.saturating_mul(32),
+        chunk_nodes,
+        chunk_nodes,
+        directed
+    );
+    fs::write(root_dir.join("node_sim_node.edge.yml"), edge_yml)?;
+
+    fs::write(vertex_dir.join("vertex_count"), total_nodes.to_string())?;
+    if let Some(names) = node_names_opt {
+        let mut nw = BufWriter::new(File::create(&disk_names_file)?);
+        for name in names {
+            writeln!(nw, "{}", name)?;
+        }
+        nw.flush()?;
+    }
+
+    let props = WriterProperties::builder()
+        .set_compression(Compression::SNAPPY)
+        .build();
+    let v_schema = if resolved_names.is_some() {
+        Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("name", DataType::Utf8, false),
+        ]))
+    } else {
+        Arc::new(Schema::new(vec![Field::new("id", DataType::Int64, false)]))
+    };
+
+    for chunk_idx in 0..num_chunks {
+        let start_node = chunk_idx * chunk_nodes;
+        let end_node = ((chunk_idx + 1) * chunk_nodes).min(total_nodes);
+        let ids: Vec<i64> = (start_node..end_node).map(|x| x as i64).collect();
+        let cols: Vec<Arc<dyn Array>> = if let Some(names) = resolved_names {
+            vec![
+                Arc::new(Int64Array::from(ids)),
+                Arc::new(StringArray::from(names[start_node..end_node].to_vec())),
+            ]
+        } else {
+            vec![Arc::new(Int64Array::from(ids))]
+        };
+        let batch = RecordBatch::try_new(Arc::clone(&v_schema), cols)?;
+        let v_file = File::create(vertex_id_dir.join(format!("chunk{}.parquet", chunk_idx)))?;
+        let mut v_writer =
+            ArrowWriter::try_new(v_file, Arc::clone(&v_schema), Some(props.clone()))?;
+        v_writer.write(&batch)?;
+        v_writer.close()?;
+    }
+
+    Ok(())
+}
+
 /// Export a [`CsrGraph`] following the Apache GraphAr directory layout
-/// (`tidegraph.graph.yml`, vertex/edge YAML metadata, and Snappy-compressed chunked CSR Parquet files).
+/// (`tidegraph.graph.yml`, vertex/edge `property_groups` YAML metadata, and Snappy-compressed chunked Parquet files).
 pub fn export_graph_graphar(graph: &CsrGraph, root_dir: &Path, chunk_nodes: usize) -> Result<()> {
     if chunk_nodes == 0 {
         return Err(Error::InvalidArgument("chunk_nodes must be >= 1".into()));
     }
 
-    let vertex_dir = root_dir.join("vertex").join("node");
     let offset_dir = root_dir
         .join("edge")
         .join("node_sim_node")
@@ -271,7 +370,6 @@ pub fn export_graph_graphar(graph: &CsrGraph, root_dir: &Path, chunk_nodes: usiz
         .join("ordered_by_source")
         .join("adj_list");
 
-    fs::create_dir_all(&vertex_dir)?;
     fs::create_dir_all(&offset_dir)?;
     fs::create_dir_all(&adj_dir)?;
 
@@ -281,41 +379,16 @@ pub fn export_graph_graphar(graph: &CsrGraph, root_dir: &Path, chunk_nodes: usiz
         graph.num_nodes.div_ceil(chunk_nodes)
     };
 
-    let graph_yml = format!(
-        "name: tidegraph\nvertices:\n  - node.vertex.yml\nedges:\n  - node_sim_node.edge.yml\nversion: gar/v1\nvertex_num: {}\nedge_num: {}\nchunk_nodes: {}\nnum_chunks: {}\ndirected: {}\nmax_degree: {}\n",
+    write_standard_graphar_metadata_and_vertices(
+        root_dir,
         graph.num_nodes,
         graph.num_edges(),
         chunk_nodes,
         num_chunks,
         graph.directed,
-        graph.max_degree
-    );
-    fs::write(root_dir.join("tidegraph.graph.yml"), graph_yml)?;
-    fs::write(
-        root_dir.join("node.vertex.yml"),
-        format!(
-            "type: node\nchunk_size: {}\nprefix: vertex/node/\nversion: gar/v1\n",
-            chunk_nodes
-        ),
+        graph.max_degree,
+        graph.node_names.as_deref(),
     )?;
-    fs::write(
-        root_dir.join("node_sim_node.edge.yml"),
-        format!(
-            "src_type: node\nedge_type: sim\ndst_type: node\nchunk_size: {}\nsrc_chunk_size: {}\ndst_chunk_size: {}\ndirected: {}\nprefix: edge/node_sim_node/\nadj_lists:\n  - ordered: true\n    aligned_by: src\n    file_type: parquet\nversion: gar/v1\n",
-            chunk_nodes.saturating_mul(32),
-            chunk_nodes,
-            chunk_nodes,
-            graph.directed
-        ),
-    )?;
-    fs::write(vertex_dir.join("vertex_count"), graph.num_nodes.to_string())?;
-    if let Some(ref names) = graph.node_names {
-        let mut nw = BufWriter::new(File::create(vertex_dir.join("names.txt"))?);
-        for name in names {
-            writeln!(nw, "{}", name)?;
-        }
-        nw.flush()?;
-    }
 
     let props = WriterProperties::builder()
         .set_compression(Compression::SNAPPY)

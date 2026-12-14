@@ -640,6 +640,37 @@ fn parity_single_node_vs_single_process_distributed_tcp_and_inproc_mesh() {
         "BFS SingleNode vs 3-Worker TCP Mesh"
     );
 
+    // Direct worker-side DiskScanned GraphAr loading (`OP_LOAD_DISK_SHARD`, zero client full-graph materialization):
+    let dist_tag = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dist_tmp = std::env::temp_dir().join(format!("tidegraph_dist_graphar_{}", dist_tag));
+    let dist_gar = dist_tmp.join("shard_direct.graphar");
+    g_single.export_graphar(&dist_gar, 32).unwrap();
+    let g_scan_dist = tg::scan_graphar(&dist_gar).unwrap();
+    assert!(g_scan_dist.is_disk_scanned());
+
+    let pr_dist_gar = g_scan_dist
+        .pagerank_on(0.85, 50, 1e-6, dist_eng.clone())
+        .unwrap();
+    assert_f32_slices_close(
+        &pr_cpu.scores,
+        &pr_dist_gar.scores,
+        1e-5,
+        "PageRank DiskScanned GraphAr Direct Worker Load vs CPU",
+    );
+    assert_eq!(
+        g_single.wcc_on(Engine::Cpu).unwrap(),
+        g_scan_dist.wcc_on(dist_eng.clone()).unwrap(),
+        "WCC DiskScanned GraphAr Direct Worker Load vs CPU",
+    );
+    assert_eq!(
+        g_single.bfs_on(0, Engine::Cpu).unwrap(),
+        g_scan_dist.bfs_on(0, dist_eng.clone()).unwrap(),
+        "BFS DiskScanned GraphAr Direct Worker Load vs CPU",
+    );
+
     // Unsupported distributed operator must fail fast with BackendUnsupported:
     assert!(matches!(
         g_single
@@ -653,6 +684,73 @@ fn parity_single_node_vs_single_process_distributed_tcp_and_inproc_mesh() {
     for w in &mut workers {
         w.shutdown();
     }
+
+    // 1b. Verify token authentication enforcement, persistent pooled sockets & checkpoint resume:
+    let mut authed_workers: Vec<WorkerServer> = (0..2)
+        .map(|_| {
+            WorkerServer::spawn_with_token(
+                "127.0.0.1:0",
+                Engine::Cpu,
+                Some("tg-prod-secret-42".into()),
+            )
+            .unwrap()
+        })
+        .collect();
+    let authed_addrs: Vec<String> = authed_workers
+        .iter()
+        .map(|w| w.local_addr().to_string())
+        .collect();
+
+    let bad_cluster = tg::connect_cluster_with_options(tg::ClusterOptions {
+        peers: authed_addrs.clone(),
+        name: Some("dist_bad_auth".into()),
+        auth_token: Some("wrong-secret".into()),
+        ..tg::ClusterOptions::default()
+    })
+    .unwrap();
+    assert!(
+        bad_cluster.ping_all().is_err(),
+        "expected invalid cluster token to be rejected"
+    );
+
+    let ckpt_dir = dist_tmp.join("pull_ckpts");
+    let authed_cluster = tg::connect_cluster_with_options(tg::ClusterOptions {
+        peers: authed_addrs,
+        name: Some("dist_authed_ckpt".into()),
+        auth_token: Some("tg-prod-secret-42".into()),
+        checkpoint_dir: Some(ckpt_dir.clone()),
+        checkpoint_interval: 2,
+    })
+    .unwrap();
+    authed_cluster.ping_all().unwrap();
+    // Run 2 iterations (tol=0.0 so it writes a checkpoint at iter=2 without deleting it):
+    let _partial = g_scan_dist
+        .pagerank_on(0.85, 2, 0.0, authed_cluster.engine())
+        .unwrap();
+    // Resume to convergence (max_iters=50, tol=1e-6) from saved checkpoint:
+    let resumed = g_scan_dist
+        .pagerank_on(0.85, 50, 1e-6, authed_cluster.engine())
+        .unwrap();
+    assert_f32_slices_close(
+        &pr_cpu.scores,
+        &resumed.scores,
+        1e-5,
+        "PageRank Authed + Checkpoint Resume Parity",
+    );
+    for w in &mut authed_workers {
+        w.shutdown();
+    }
+    let _ = std::fs::remove_dir_all(&dist_tmp);
+
+    // 1c. Verify 2D Vertex-Cut Grid bounds super-hub mirror replication to <= 2*sqrt(P) - 1:
+    let grid16 = tg::VertexCut2DGrid::from_world_size(16);
+    assert_eq!((grid16.rows, grid16.cols), (4, 4));
+    let hub_mirrors = grid16.mirror_ranks_for_vertex(0);
+    assert_eq!(
+        hub_mirrors.len(),
+        7,
+        "4 + 4 - 1 = 7 mirror ranks in 4x4 grid"
+    );
 
     // 2. Verify 4-worker zero-socket InProcTransport sparse-boundary P2P mesh:
     let inproc = tg::register_inproc_cluster(4, Some("dist_inproc_test")).unwrap();
@@ -781,6 +879,129 @@ fn parity_cpu_vs_gpu_kernels_and_persistent_vram_csr_cache() {
 
     g_cpu.clear_gpu_cache();
     assert!(!g_cpu.has_gpu_cache());
+
+    // 4. Explicit super-hub graph (`in_degree == 96 >= HUB_DEGREE_THRESHOLD(64)`) exercising
+    //    cooperative 64-thread workgroup WGSL shaders AND out-of-core `DiskScanned` GPU streaming:
+    let mut hub_edges = Vec::new();
+    for leaf in 1..=96_u32 {
+        hub_edges.push((leaf, 0, 0.5 + ((leaf % 7) as f32) * 0.1));
+        if leaf < 96 {
+            hub_edges.push((leaf, leaf + 1, 0.3));
+        }
+    }
+    hub_edges.push((0, 1, 1.0));
+    let g_hub = tg::import_edges(Some(97), &hub_edges, true).unwrap();
+
+    assert_f32_slices_close(
+        &g_hub
+            .pagerank_on(0.85, 60, 1e-6, Engine::Cpu)
+            .unwrap()
+            .scores,
+        &g_hub
+            .pagerank_on(0.85, 60, 1e-6, Engine::Gpu)
+            .unwrap()
+            .scores,
+        1e-4,
+        "Super-Hub Cooperative Workgroup PageRank Cpu vs Gpu",
+    );
+    let hits_hub_cpu = g_hub.hits_on(60, 1e-6, Engine::Cpu).unwrap();
+    let hits_hub_gpu = g_hub.hits_on(60, 1e-6, Engine::Gpu).unwrap();
+    assert_f32_slices_close(
+        &hits_hub_cpu.authorities,
+        &hits_hub_gpu.authorities,
+        1e-4,
+        "Super-Hub Cooperative Workgroup HITS Auth Cpu vs Gpu",
+    );
+    assert_f32_slices_close(
+        &hits_hub_cpu.hubs,
+        &hits_hub_gpu.hubs,
+        1e-4,
+        "Super-Hub Cooperative Workgroup HITS Hubs Cpu vs Gpu",
+    );
+    assert_eq!(
+        g_hub.bfs_on(1, Engine::Cpu).unwrap(),
+        g_hub.bfs_on(1, Engine::Gpu).unwrap(),
+        "Super-Hub Cooperative Workgroup BFS Cpu vs Gpu",
+    );
+    assert_f32_slices_close(
+        &g_hub.sssp_on(1, 0.5, Engine::Cpu).unwrap(),
+        &g_hub.sssp_on(1, 0.5, Engine::Gpu).unwrap(),
+        1e-4,
+        "Super-Hub Cooperative Workgroup SSSP Cpu vs Gpu",
+    );
+
+    // 5. True out-of-core `DiskScanned` GPU streaming (`*_ooc_gpu_wgpu`, zero full-graph VRAM CSR cache):
+    let gpu_tag = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let gpu_ooc_dir = std::env::temp_dir().join(format!("tidegraph_gpu_ooc_{}", gpu_tag));
+    g_hub.export_graphar(&gpu_ooc_dir, 24).unwrap();
+    let g_hub_scan = tg::scan_graphar(&gpu_ooc_dir).unwrap();
+    assert!(g_hub_scan.is_disk_scanned());
+
+    let pr_ooc_gpu = g_hub_scan.pagerank_on(0.85, 60, 1e-6, Engine::Gpu).unwrap();
+    assert!(
+        !g_hub_scan.has_gpu_cache(),
+        "DiskScanned out-of-core GPU streaming must not materialize full GpuCsrHandle"
+    );
+    assert_f32_slices_close(
+        &g_hub
+            .pagerank_on(0.85, 60, 1e-6, Engine::Cpu)
+            .unwrap()
+            .scores,
+        &pr_ooc_gpu.scores,
+        1e-4,
+        "Out-of-Core DiskScanned GPU PageRank vs CPU",
+    );
+    assert_f32_slices_close(
+        &g_hub
+            .ppr_on(&[0, 10], 0.85, 60, 1e-6, Engine::Cpu)
+            .unwrap()
+            .scores,
+        &g_hub_scan
+            .ppr_on(&[0, 10], 0.85, 60, 1e-6, Engine::Gpu)
+            .unwrap()
+            .scores,
+        1e-4,
+        "Out-of-Core DiskScanned GPU PPR vs CPU",
+    );
+    assert_f32_slices_close(
+        &g_hub
+            .katz_centrality_on(0.05, 1.0, 60, 1e-6, Engine::Cpu)
+            .unwrap()
+            .scores,
+        &g_hub_scan
+            .katz_centrality_on(0.05, 1.0, 60, 1e-6, Engine::Gpu)
+            .unwrap()
+            .scores,
+        1e-4,
+        "Out-of-Core DiskScanned GPU Katz vs CPU",
+    );
+    let hits_ooc_gpu = g_hub_scan.hits_on(60, 1e-6, Engine::Gpu).unwrap();
+    assert_f32_slices_close(
+        &hits_hub_cpu.authorities,
+        &hits_ooc_gpu.authorities,
+        1e-4,
+        "Out-of-Core DiskScanned GPU HITS Auth vs CPU",
+    );
+    assert_eq!(
+        g_hub.bfs_on(1, Engine::Cpu).unwrap(),
+        g_hub_scan.bfs_on(1, Engine::Gpu).unwrap(),
+        "Out-of-Core DiskScanned GPU BFS vs CPU",
+    );
+    assert_f32_slices_close(
+        &g_hub.sssp_on(1, 0.5, Engine::Cpu).unwrap(),
+        &g_hub_scan.sssp_on(1, 0.5, Engine::Gpu).unwrap(),
+        1e-4,
+        "Out-of-Core DiskScanned GPU SSSP vs CPU",
+    );
+    assert_eq!(
+        g_hub.wcc_on(Engine::Cpu).unwrap(),
+        g_hub_scan.wcc_on(Engine::Gpu).unwrap(),
+        "Out-of-Core DiskScanned GPU WCC vs CPU",
+    );
+    let _ = std::fs::remove_dir_all(&gpu_ooc_dir);
 }
 
 #[test]

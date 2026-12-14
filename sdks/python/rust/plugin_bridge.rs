@@ -536,9 +536,22 @@ pub fn py_current_engine() -> PyResult<String> {
 }
 
 #[pyfunction]
-#[pyo3(signature = (peers, name="distributed"))]
-pub fn py_connect_cluster(peers: Vec<String>, name: &str) -> PyResult<PyClusterHandle> {
-    let inner = tg::connect_cluster(peers, Some(name)).map_err(super::to_py_err)?;
+#[pyo3(signature = (peers, name="distributed", token=None, checkpoint_dir=None, checkpoint_interval=10))]
+pub fn py_connect_cluster(
+    peers: Vec<String>,
+    name: &str,
+    token: Option<String>,
+    checkpoint_dir: Option<String>,
+    checkpoint_interval: u32,
+) -> PyResult<PyClusterHandle> {
+    let inner = tg::connect_cluster_with_options(tg::ClusterOptions {
+        peers,
+        name: Some(name.to_string()),
+        auth_token: token,
+        checkpoint_dir: checkpoint_dir.map(std::path::PathBuf::from),
+        checkpoint_interval,
+    })
+    .map_err(super::to_py_err)?;
     Ok(PyClusterHandle { inner })
 }
 
@@ -550,11 +563,19 @@ pub fn py_register_inproc_cluster(world_size: usize, name: &str) -> PyResult<PyC
 }
 
 #[pyfunction]
-#[pyo3(signature = (listen_addr="127.0.0.1:0", engine="auto"))]
-pub fn py_start_worker(listen_addr: &str, engine: &str) -> PyResult<PyWorkerServer> {
+#[pyo3(signature = (listen_addr="127.0.0.1:0", engine="auto", token=None))]
+pub fn py_start_worker(
+    listen_addr: &str,
+    engine: &str,
+    token: Option<String>,
+) -> PyResult<PyWorkerServer> {
     tg::ensure_builtin_backends();
     let local_eng = Engine::parse_str(engine).map_err(super::to_py_err)?;
-    let srv = WorkerServer::spawn(listen_addr, local_eng).map_err(super::to_py_err)?;
+    let srv = match token {
+        Some(t) => WorkerServer::spawn_with_token(listen_addr, local_eng, Some(t)),
+        None => WorkerServer::spawn(listen_addr, local_eng),
+    }
+    .map_err(super::to_py_err)?;
     let addr = srv.local_addr().to_string();
     Ok(PyWorkerServer {
         inner: Mutex::new(Some(srv)),
@@ -563,11 +584,19 @@ pub fn py_start_worker(listen_addr: &str, engine: &str) -> PyResult<PyWorkerServ
 }
 
 #[pyfunction]
-#[pyo3(signature = (listen_addr="0.0.0.0:7687", engine="auto"))]
-pub fn py_serve_worker_blocking(py: Python<'_>, listen_addr: &str, engine: &str) -> PyResult<()> {
+#[pyo3(signature = (listen_addr="0.0.0.0:7687", engine="auto", token=None))]
+pub fn py_serve_worker_blocking(
+    py: Python<'_>,
+    listen_addr: &str,
+    engine: &str,
+    token: Option<String>,
+) -> PyResult<()> {
     tg::ensure_builtin_backends();
     let local_eng = Engine::parse_str(engine).map_err(super::to_py_err)?;
     let addr_owned = listen_addr.to_string();
-    py.allow_threads(move || WorkerServer::serve_blocking(&addr_owned, local_eng))
-        .map_err(super::to_py_err)
+    py.allow_threads(move || match token {
+        Some(t) => WorkerServer::serve_blocking_with_token(&addr_owned, local_eng, Some(t)),
+        None => WorkerServer::serve_blocking(&addr_owned, local_eng),
+    })
+    .map_err(super::to_py_err)
 }

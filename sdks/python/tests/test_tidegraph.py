@@ -234,7 +234,9 @@ def test_cross_sdk_parity_fixture() -> None:
     assert path[1] == [0, 2, 3, 5]
 
 
-def test_pluggable_backend_registry_graphscope_bridge_and_single_process_workers() -> None:
+def test_pluggable_backend_registry_graphscope_bridge_and_single_process_workers(
+    tmp_path: Path,
+) -> None:
     edges = [
         (0, 1, 1.0),
         (1, 2, 1.0),
@@ -245,6 +247,12 @@ def test_pluggable_backend_registry_graphscope_bridge_and_single_process_workers
         (5, 3, 1.0),
     ]
     g = tg.import_edges(edges, directed=False, num_nodes=6)
+    gar_dir = tmp_path / "std.graphar"
+    g.export_graphar(str(gar_dir), chunk_nodes=3)
+    assert "property_groups:" in (gar_dir / "node.vertex.yml").read_text(encoding="utf-8")
+    assert "property_groups:" in (gar_dir / "node_sim_node.edge.yml").read_text(encoding="utf-8")
+    assert (gar_dir / "vertex" / "node" / "id" / "chunk0.parquet").exists()
+    g_scan = tg.scan_graphar(str(gar_dir))
 
     # 1. Built-in backends are introspectable; unattached GraphScope fails fast:
     names = {b.name for b in tg.list_backends()}
@@ -254,14 +262,39 @@ def test_pluggable_backend_registry_graphscope_bridge_and_single_process_workers
     with pytest.raises(tg.BackendUnsupportedError):
         g.scc(engine="graphscope")
 
-    # 2. Attach a GraphScope session double via `tg.backends.register_graphscope`:
+    # 2. Attach a GraphScope session double exercising the real `session.g().add_vertices/add_edges`
+    #    zero-CSV loader path on BOTH InMemory and DiskScanned GraphAr graphs:
+    class FakeGsGraphBuilder:
+        def __init__(self, directed: bool) -> None:
+            self.directed = directed
+            self.vertex_source: object = None
+            self.edge_source: object = None
+
+        def add_vertices(self, vertices: object, **_kwargs: object) -> FakeGsGraphBuilder:
+            assert not (isinstance(vertices, str) and vertices.endswith(".csv"))
+            self.vertex_source = vertices
+            return self
+
+        def add_edges(self, edge_data: object, **_kwargs: object) -> FakeGsGraphBuilder:
+            assert not (isinstance(edge_data, str) and edge_data.endswith(".csv"))
+            self.edge_source = edge_data
+            return self
+
+        def project(self, **_kwargs: object) -> dict[str, object]:
+            return {
+                "num_nodes": 6,
+                "vertex_source": self.vertex_source,
+                "edge_source": self.edge_source,
+            }
+
     class FakeGsSession:
         def __init__(self) -> None:
-            self.load_calls = 0
+            self.g_calls = 0
 
-        def load_tidegraph_info(self, info: dict[str, object]) -> dict[str, object]:
-            self.load_calls += 1
-            return info
+        def g(self, *, directed: bool = False, oid_type: str = "int64") -> FakeGsGraphBuilder:
+            _ = oid_type
+            self.g_calls += 1
+            return FakeGsGraphBuilder(directed)
 
     class FakeGsModule:
         @staticmethod
@@ -284,24 +317,27 @@ def test_pluggable_backend_registry_graphscope_bridge_and_single_process_workers
         assert abs(sum(pr_gs) - 1.0) < 1e-6
         assert wcc_gs == [0, 0, 0, 0, 0, 0]
         # BackendCache must reuse the prepared GraphScope handle across multiple operators:
-        assert fake_sess.load_calls == 1
+        assert fake_sess.g_calls == 1
+        pr_scan_gs = g_scan.pagerank(engine="graphscope")
+        assert len(pr_scan_gs) == 6
+        assert fake_sess.g_calls == 2
         with pytest.raises(tg.BackendUnsupportedError):
             g.scc(engine="graphscope")
     finally:
         tg.unregister_backend("graphscope")
 
-    # 3. Spawn 2 single-process TCP workers and test distributed PageRank, WCC, BFS & Jaccard:
-    with tg.start_worker("127.0.0.1:0", engine="cpu") as w0, tg.start_worker(
-        "127.0.0.1:0", engine="cpu"
+    # 3. Spawn 2 token-authed single-process TCP workers on InMemory & DiskScanned:
+    with tg.start_worker("127.0.0.1:0", engine="cpu", token="py-tok-7") as w0, tg.start_worker(
+        "127.0.0.1:0", engine="cpu", token="py-tok-7"
     ) as w1:
-        cluster = tg.connect_cluster([w0.addr, w1.addr], name="py_dist")
+        cluster = tg.connect_cluster([w0.addr, w1.addr], name="py_dist", token="py-tok-7")
         cluster.ping_all()
         pr_cpu = g.pagerank(engine="cpu")
-        pr_dist = g.pagerank(engine="py_dist")
+        pr_dist = g_scan.pagerank(engine="py_dist")
         for a, b in zip(pr_cpu, pr_dist, strict=True):
             assert abs(a - b) < 1e-5
-        assert g.wcc(engine="py_dist") == g.wcc(engine="cpu")
-        assert g.bfs(0, engine="py_dist") == g.bfs(0, engine="cpu")
+        assert g_scan.wcc(engine="py_dist") == g.wcc(engine="cpu")
+        assert g_scan.bfs(0, engine="py_dist") == g.bfs(0, engine="cpu")
         assert cluster.stats()["tx_bytes"] > 0
 
         fs = tg.encode_features_slice(

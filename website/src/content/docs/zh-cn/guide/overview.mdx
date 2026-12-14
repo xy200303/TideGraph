@@ -50,11 +50,13 @@ TideGraph（汐图）是用 Rust 编写的图计算库。Python、Go 与 C++20 �
 ```text
 tidegraph / tg-server / tg-ffi
         │
-tg-runtime     Graph 句柄、后端路由、核外流式、Flight 单向环
+tg-distributed   单进程对等 Worker 网格、二进制线协议、GraphAr 直读
         │
-tg-analytics   中心度、路径、连通性、社区
+tg-runtime       双态 Graph 句柄、四级 Engine 路由、核外双缓冲流式
         │
-tg-kernels     Jaccard、MinHash、余弦近邻（CPU / CUDA / wgpu）
+tg-analytics-{cpu,gpu}   25 个纯 CPU 算子 + 独立 GPU 超节点协作与核外着色器
         │
-tg-core        CSR 存储，CSV / GraphAr / mmap 读写
+tg-kernels-{cpu,gpu}     Jaccard、MinHash、余弦近邻（CPU SIMD / CUDA PTX / wgpu）
+        │
+tg-backend / tg-model / tg-core   BackendRegistry、GraphView、CSR 存储与 CSV / GraphAr / mmap
 ```
