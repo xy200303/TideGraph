@@ -181,6 +181,28 @@ TgStatus tg_import_edges(
     TgGraph** out_graph
 );
 
+TgStatus tg_import_temporal_edges(
+    size_t num_nodes_hint,
+    const uint32_t* src_ids,
+    const uint32_t* dst_ids,
+    const float* weights,
+    const int64_t* timestamps_ms,
+    size_t num_edges,
+    bool directed,
+    TgGraph** out_graph
+);
+
+TgStatus tg_import_arrow_batch(
+    struct ArrowArray* batch_array,
+    struct ArrowSchema* batch_schema,
+    const char* src_col,
+    const char* dst_col,
+    const char* weight_col,
+    const char* timestamp_col,
+    bool directed,
+    TgGraph** out_graph
+);
+
 TgStatus tg_import_csr(
     size_t num_nodes,
     const int64_t* indptr,
@@ -289,6 +311,15 @@ TgStatus tg_build_minhash(
 );
 
 TgStatus tg_build_cosine_knn(
+    const TgVectorSet* vectors,
+    size_t top_k,
+    float threshold_tau,
+    const char* out_dir,
+    TgEngine engine,
+    TgGraph** out_graph
+);
+
+TgStatus tg_build_cosine_knn_f16(
     const TgVectorSet* vectors,
     size_t top_k,
     float threshold_tau,
@@ -529,6 +560,41 @@ TgStatus tg_graph_induced_subgraph(
 
 TgStatus tg_graph_filter_edges(const TgGraph* graph, float min_weight, TgGraph** out_graph);
 
+TgStatus tg_graph_filter_time_window(
+    const TgGraph* graph,
+    int64_t min_ts_ms,
+    int64_t max_ts_ms,
+    TgGraph** out_graph
+);
+
+TgStatus tg_graph_add_edges(
+    TgGraph* graph,
+    const uint32_t* src_ids,
+    const uint32_t* dst_ids,
+    const float* weights,
+    size_t num_edges
+);
+
+TgStatus tg_graph_add_temporal_edges(
+    TgGraph* graph,
+    const uint32_t* src_ids,
+    const uint32_t* dst_ids,
+    const float* weights,
+    const int64_t* timestamps_ms,
+    size_t num_edges
+);
+
+TgStatus tg_graph_remove_edges(
+    TgGraph* graph,
+    const uint32_t* src_ids,
+    const uint32_t* dst_ids,
+    size_t num_edges
+);
+
+TgStatus tg_graph_compact(TgGraph* graph);
+
+TgStatus tg_graph_pending_delta_edges(const TgGraph* graph, size_t* out_pending_edges);
+
 TgStatus tg_graph_mst(
     const TgGraph* graph,
     TgEngine engine,
@@ -583,6 +649,29 @@ TgStatus tg_graph_node_names(
 );
 
 void tg_node_names_free(char** names, size_t count);
+
+/* Pure zero-compute Cosmograph (@cosmograph/cosmos) HTML export & explicit 2D ForceAtlas2 layout.
+   Optional `coords_x`/`coords_y`, `communities`, and `node_scores` may be NULL or length `attr_len == num_nodes`. */
+TgStatus tg_export_html(
+    const TgGraph* graph,
+    const char* html_path,
+    size_t max_nodes,
+    size_t max_edges,
+    const float* coords_x,
+    const float* coords_y,
+    const uint32_t* communities,
+    const float* node_scores,
+    size_t attr_len
+);
+
+TgStatus tg_graph_layout_forceatlas2(
+    const TgGraph* graph,
+    uint32_t iterations,
+    const uint32_t* communities,
+    size_t communities_len,
+    TgF32Buffer* out_x,
+    TgF32Buffer* out_y
+);
 
 void tg_graph_free(TgGraph* graph);
 void tg_f32_buffer_free(TgF32Buffer buf);

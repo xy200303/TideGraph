@@ -31,11 +31,13 @@
 
 ---
 
-> **Pluggable backends & 77-symbol C ABI** — CPU (`tg-kernels-cpu`, `tg-analytics-cpu`), physical GPU
-> (`tg-kernels-gpu`, `tg-analytics-gpu`), GraphScope (`tg.backends.register_graphscope`), and the
+> **Pluggable backends & 88-symbol C ABI** — CPU (`tg-kernels-cpu`, `tg-analytics-cpu`), physical GPU
+> (`tg-kernels-gpu`, `tg-analytics-gpu`, 15 GPU operators including exact PPJoin `build_jaccard`, `f16`
+> Cosine KNN, `triangles`, `k_core` and `lpa`), GraphScope (`tg.backends.register_graphscope`), and the
 > single-process `tg-distributed` worker mesh (`tidegraphd` / `python -m tidegraph worker`) plug into one
-> dynamic `BackendRegistry`. Python releases the GIL for long calls, raises typed exceptions, and moves
-> bulk arrays as bytes. See the [changelog](CHANGELOG.md).
+> dynamic `BackendRegistry`. Supports $O(1)$ incremental `DeltaOverlay` mutations, temporal window slicing,
+> Arrow property filtering, Python zero-copy `__dlpack__` / `__arrow_c_stream__` / `__array_interface__`
+> views, and pure zero-compute Cosmograph (`@cosmograph/cosmos` WebGL GPU) interactive HTML export (`export_html`, `to_cosmograph`). See the [changelog](CHANGELOG.md).
 
 ## Contents
 
@@ -72,7 +74,7 @@ TideGraph keeps one `Graph` handle across both scales:
 | Python | `pip install tidegraph` | 0.4.0 wheels: Linux `x86_64`/`aarch64`, Windows `x64`, plus sdist. macOS installs from source for now. |
 | Rust | `tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.4.0" }` | Not on crates.io yet. |
 | Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.4.0` | In-process mode adds `-tags tidegraph_cgo` and `libtidegraph_ffi`. |
-| C / C++ | `cmake -S sdks/cpp -B build/cpp && cmake --build build/cpp` | CMake runs `cargo build -p tg-ffi` and installs a `find_package` config. |
+| C / C++ | `cmake -S sdks/cpp -B build/cpp && cmake --build build/cpp` | Prebuilt `tidegraphd` + `libtidegraph_ffi` + CMake archives on GitHub Releases, or build from source. |
 
 The Python wheel bundles CPU SIMD, `wgpu` and dynamic CUDA PTX; no driver is touched until a GPU is
 actually requested.
@@ -153,11 +155,12 @@ std::span<const int64_t> indptr = g.as_indptr();
 
 | Family | Functions | Behaviour |
 | --- | --- | --- |
-| `import_*` | `import_csv`, `import_csv_with`, `import_edges`, `import_csr`, `import_graphar`, `import_ipc_mmap` | Eager CSR in RAM. Column names (`src_col`, `dst_col`, `weight_col`) and a companion `nodes.csv` are explicit arguments. |
+| `import_*` | `import_csv`, `import_csv_with`, `import_edges`, `import_temporal_edges`, `import_arrow`, `import_csr`, `import_graphar`, `import_ipc_mmap` | Eager CSR in RAM. Column names (`src_col`, `dst_col`, `weight_col`, `timestamp_col`), Arrow tables (`pyarrow`/`polars`/`duckdb`), and a companion `nodes.csv` are explicit arguments. |
 | `scan_*` | `scan_csv`, `scan_graphar`, `scan_ipc`, `scan_features_csv`, `scan_features_parquet` | Lazy chunks, under 1 MB of resident topology. Large CSVs go through a two-pass bounded-memory external bucket sort. |
-| `export_*` | `export_csv`, `export_graphar`, `export_ipc` | Round-trips back to CSV, chunked Parquet or Arrow IPC. |
+| `export_*` | `export_csv`, `export_graphar`, `export_ipc`, `export_html` | Pure serialization back to CSV, chunked Parquet, Arrow IPC, or a standalone `@cosmograph/cosmos` WebGL GPU 2D/3D interactive HTML explorer (attaching caller-computed `communities`, `node_scores`, or `coords` on demand). |
 | `load_*` / `encode_*` | `load_features_csv`, `load_features_parquet`, `encode_features_slice`, `load_vectors` | Sparse feature sets and dense vectors, with IDF weighting. |
-| `build_*` | `build_jaccard`, `build_minhash`, `build_cosine_knn` | Top-K similarity graphs with in-place heap pruning. |
+| `build_*` | `build_jaccard`, `build_minhash`, `build_cosine_knn` (`f32` / `f16`) | Top-K similarity graphs with in-place heap pruning on CPU, physical GPU, and `tg-distributed`. |
+| Dynamic & Temporal | `add_edges`, `add_temporal_edges`, `remove_edges`, `compact`, `filter_time_window`, `filter_nodes_by_properties`, `filter_edges_by_properties` | $O(1)$ incremental `DeltaOverlay` upserts/tombstones, millisecond temporal window slicing, and Arrow multi-column predicate filtering. |
 
 ### Operators
 
@@ -243,12 +246,12 @@ Python, Go and C++ suites assert the same canonical numbers for one fixture.
 | --- | --- | --- | --- | --- | --- |
 | Operators | 25 | 25 | 25 | 25 | 25 |
 | Errors | `tidegraph::Error` | `TideGraphError` + 5 subclasses | `TgStatus` | `tidegraph::Error` (holds `TgStatus`) | `*StatusError` |
-| Bulk transfer | zero-copy `&[f32]` | `bytes` payloads (`csr_buffers`, `import_edges_bytes`) | Arrow C Data Interface, `Tg*Buffer` | `std::span` views | CUDA-free copies into Go slices |
+| Bulk transfer | zero-copy `&[f32]` | zero-copy `BufferView` (`__dlpack__`, `__array_interface__`, `__arrow_c_array__`), `import_arrow`, `to_scipy_csr`, `to_pyg_data` | Arrow C Data Interface, `Tg*Buffer` | `std::span` views | CUDA-free copies into Go slices |
 | Long calls | native | release the GIL | native | native | native |
 | Handles | `Drop` | `Drop` | `tg_*_free` | move-only RAII | `Close()` plus finalizer |
 
 Every failed call carries a typed status; nothing is stringly-typed except the message. The C ABI
-declares 77 functions, and `scripts/check_abi.py` keeps the header, the Rust exports and the Go copy
+declares 88 functions, and `scripts/check_abi.py` keeps the header, the Rust exports and the Go copy
 in step.
 
 ## Repository layout
@@ -256,7 +259,7 @@ in step.
 ```text
 TideGraph/
 ├── Cargo.toml                  # workspace, strict clippy gates, CPU-only default-members
-├── include/tidegraph.h         # C99 ABI, 77 functions, checked against tg-ffi
+├── include/tidegraph.h         # C99 ABI, 88 functions, checked against tg-ffi
 ├── crates/
 │   ├── tidegraph/              # public Rust facade (use tidegraph as tg)
 │   ├── model/                  # GraphView, Fragment, BackingKind, type-erased BackendCache

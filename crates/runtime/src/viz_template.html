@@ -1,0 +1,1680 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>__TG_TITLE__</title>
+<style>
+  :root {
+    --bg-canvas: #f6f7f9;
+    --bg-panel: #ffffff;
+    --bg-subtle: #f1f3f6;
+    --bg-hover: #e8ecf2;
+    --bg-active: #18181b;
+    --fg-active: #ffffff;
+    --fg-primary: #111318;
+    --fg-secondary: #4b5362;
+    --fg-muted: #717a8a;
+    --border: #dfe3ea;
+    --border-strong: #c5ccd8;
+    --accent: #1d4ed8;
+    --shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+    --pill-bg: rgba(255, 255, 255, 0.90);
+  }
+  [data-theme="dark"] {
+    --bg-canvas: #0d0f13;
+    --bg-panel: #151820;
+    --bg-subtle: #1c202b;
+    --bg-hover: #252a38;
+    --bg-active: #f4f4f5;
+    --fg-active: #0d0f13;
+    --fg-primary: #f1f3f7;
+    --fg-secondary: #b2bac8;
+    --fg-muted: #7e8798;
+    --border: #262b38;
+    --border-strong: #384054;
+    --accent: #60a5fa;
+    --shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
+    --pill-bg: rgba(21, 24, 32, 0.88);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--bg-canvas);
+    color: var(--fg-primary);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 13px;
+    line-height: 1.45;
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+  }
+  .app {
+    display: grid;
+    grid-template-rows: 48px 1fr;
+    width: 100%;
+    height: 100%;
+  }
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 0 12px;
+    width: 100%;
+    min-width: 0;
+    overflow: hidden;
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--border);
+    z-index: 20;
+  }
+  .brand-block {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .brand-mark {
+    font-weight: 700;
+    font-size: 14px;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 250px;
+    flex-shrink: 1;
+  }
+  .stats-receipt {
+    color: var(--fg-secondary);
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .toolbar-center {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .seg-group {
+    display: inline-flex;
+    padding: 2px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+  .seg-btn {
+    border: 0;
+    background: transparent;
+    color: var(--fg-secondary);
+    padding: 4px 9px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: 4px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .seg-btn:hover { color: var(--fg-primary); }
+  .seg-btn[aria-pressed="true"] {
+    background: var(--bg-active);
+    color: var(--fg-active);
+  }
+  .search-wrap {
+    position: relative;
+    width: 200px;
+  }
+  .search-input {
+    width: 100%;
+    height: 30px;
+    padding: 0 10px;
+    background: var(--bg-subtle);
+    color: var(--fg-primary);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-size: 12px;
+    outline: none;
+  }
+  .search-input:focus {
+    border-color: var(--accent);
+    background: var(--bg-panel);
+  }
+  .search-results {
+    position: absolute;
+    top: 34px;
+    left: 0;
+    right: 0;
+    max-height: 240px;
+    overflow-y: auto;
+    background: var(--bg-panel);
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    box-shadow: var(--shadow);
+    display: none;
+    z-index: 40;
+  }
+  .search-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    width: 100%;
+    border: 0;
+    background: transparent;
+    color: var(--fg-primary);
+    padding: 6px 9px;
+    text-align: left;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .search-item:hover, .search-item:focus {
+    background: var(--bg-hover);
+    outline: none;
+  }
+  .toolbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .btn {
+    height: 30px;
+    padding: 0 9px;
+    background: var(--bg-panel);
+    color: var(--fg-primary);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .btn:hover { background: var(--bg-hover); }
+  .btn[aria-pressed="true"] {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .btn:focus-visible, .seg-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  .workspace {
+    position: relative;
+    display: grid;
+    grid-template-columns: 264px minmax(0, 1fr);
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+  }
+  .sidebar {
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-panel);
+    border-right: 1px solid var(--border);
+    min-height: 0;
+    z-index: 10;
+  }
+  .panel-section {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 4px;
+    font-weight: 600;
+    font-size: 12px;
+  }
+  .link-btn {
+    border: 0;
+    background: none;
+    color: var(--accent);
+    font-size: 11px;
+    padding: 0;
+    cursor: pointer;
+  }
+  .link-btn:disabled {
+    color: var(--fg-muted);
+    cursor: default;
+  }
+  .side-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 6px 8px;
+    min-height: 120px;
+  }
+  .comm-row {
+    display: grid;
+    grid-template-columns: 16px 12px 1fr auto;
+    align-items: center;
+    gap: 7px;
+    width: 100%;
+    padding: 5px 6px;
+    border-radius: 5px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .hub-row {
+    display: grid;
+    grid-template-columns: 10px 1fr auto;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 5px 7px;
+    border: 0;
+    background: transparent;
+    color: var(--fg-primary);
+    border-radius: 5px;
+    cursor: pointer;
+    text-align: left;
+  }
+  .comm-row:hover, .hub-row:hover { background: var(--bg-hover); }
+  .comm-row.is-focused, .hub-row.is-focused {
+    background: var(--bg-subtle);
+    outline: 1px solid var(--border-strong);
+  }
+  .comm-row.is-hidden { opacity: 0.45; }
+  .comm-swatch {
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+  }
+  .comm-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+  }
+  .comm-count {
+    color: var(--fg-muted);
+    font-size: 11px;
+  }
+  .control-grid {
+    display: grid;
+    gap: 8px;
+  }
+  .ctrl-row {
+    display: grid;
+    grid-template-columns: 74px 1fr 38px;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--fg-secondary);
+  }
+  .ctrl-row input[type="range"] {
+    width: 100%;
+    margin: 0;
+    accent-color: var(--accent);
+  }
+  .ctrl-val {
+    text-align: right;
+    color: var(--fg-muted);
+  }
+  .stage {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    overflow: hidden;
+    background: var(--bg-canvas);
+  }
+  #cosmo-container, #fallback-canvas, #label-layer {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+  #cosmo-container { z-index: 2; }
+  #fallback-canvas { display: none; z-index: 2; }
+  #label-layer {
+    pointer-events: none;
+    z-index: 5;
+    overflow: hidden;
+  }
+  .node-label {
+    position: absolute;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: var(--pill-bg);
+    border: 1px solid var(--border);
+    color: var(--fg-primary);
+    font-size: 11px;
+    font-weight: 500;
+    white-space: nowrap;
+    transform: translate(8px, -50%);
+    pointer-events: none;
+  }
+  .node-label.is-active {
+    border-color: var(--accent);
+    font-weight: 600;
+    z-index: 8;
+  }
+  .inspector {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    width: 284px;
+    max-height: calc(100% - 24px);
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    box-shadow: var(--shadow);
+    z-index: 15;
+    overflow: hidden;
+  }
+  .inspector-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--border);
+    font-weight: 600;
+    font-size: 12px;
+  }
+  .inspector-body {
+    padding: 10px 12px;
+    overflow-y: auto;
+  }
+  .hint-box {
+    color: var(--fg-muted);
+    font-size: 12px;
+  }
+  .kv-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-bottom: 10px;
+  }
+  .kv-table td {
+    padding: 3px 0;
+    font-size: 12px;
+    vertical-align: top;
+  }
+  .kv-table td:first-child {
+    color: var(--fg-muted);
+    width: 84px;
+  }
+  .kv-table td:last-child {
+    font-weight: 500;
+    word-break: break-all;
+  }
+  .nbr-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-top: 6px;
+  }
+  .nbr-btn {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    width: 100%;
+    padding: 4px 6px;
+    border: 0;
+    border-radius: 4px;
+    background: var(--bg-subtle);
+    color: var(--fg-primary);
+    font-size: 11px;
+    cursor: pointer;
+    text-align: left;
+  }
+  .nbr-btn:hover { background: var(--bg-hover); }
+  .status-pill {
+    position: absolute;
+    left: 12px;
+    bottom: 10px;
+    padding: 4px 9px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    color: var(--fg-muted);
+    font-size: 11px;
+    z-index: 12;
+    pointer-events: none;
+  }
+  @media (max-width: 1150px) {
+    .brand-mark { max-width: 150px; }
+    .search-wrap { width: 165px; }
+  }
+  @media (max-width: 900px) {
+    .workspace { grid-template-columns: 210px minmax(0, 1fr); }
+    .inspector { width: 230px; }
+    .search-wrap { width: 140px; }
+  }
+</style>
+</head>
+<body data-theme="__TG_THEME__">
+<div class="app">
+  <header class="topbar">
+    <div class="brand-block">
+      <span class="brand-mark" id="graph-title"></span>
+      <span class="stats-receipt" id="stats-receipt"></span>
+    </div>
+    <div class="toolbar-center">
+      <div class="seg-group" id="mode-group" role="group" aria-label="视图模式" style="display:none;">
+        <button type="button" class="seg-btn" id="mode-nodes" aria-pressed="true">节点网络</button>
+        <button type="button" class="seg-btn" id="mode-super" aria-pressed="false">社区超图</button>
+      </div>
+      <div class="seg-group" role="group" aria-label="空间维度">
+        <button type="button" class="seg-btn" id="dim-2d" aria-pressed="true">2D</button>
+        <button type="button" class="seg-btn" id="dim-3d" aria-pressed="false">3D</button>
+      </div>
+      <div class="search-wrap">
+        <input
+          type="search"
+          id="search-input"
+          class="search-input"
+          placeholder="搜索节点 ID / 名称 (/)"
+          aria-label="搜索节点 ID 或名称"
+          autocomplete="off"
+        />
+        <div id="search-results" class="search-results" role="listbox"></div>
+      </div>
+    </div>
+    <div class="toolbar-actions">
+      <button type="button" class="btn" id="btn-sim" aria-pressed="false">GPU 布局</button>
+      <button type="button" class="btn" id="btn-fit">适应画布</button>
+      <button type="button" class="btn" id="btn-theme">深浅切换</button>
+      <button type="button" class="btn" id="btn-png">导出 PNG</button>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <aside class="sidebar" aria-label="导航与渲染控制">
+      <div class="panel-section" style="padding-bottom: 6px;">
+        <div class="section-head">
+          <span id="side-header-label">拓扑导航</span>
+          <button type="button" class="link-btn" id="btn-reset-filter" disabled>重置筛选</button>
+        </div>
+        <div id="side-header-hint" style="font-size: 11px; color: var(--fg-muted);"></div>
+      </div>
+      <div class="side-list" id="side-list"></div>
+      <div class="panel-section">
+        <div class="section-head"><span>Cosmograph WebGL 参数</span></div>
+        <div class="control-grid">
+          <label class="ctrl-row">
+            <span>节点尺寸</span>
+            <input type="range" id="ctrl-size" min="0.4" max="2.8" step="0.1" value="1.0" />
+            <span class="ctrl-val" id="val-size">1.0×</span>
+          </label>
+          <label class="ctrl-row">
+            <span>边透明度</span>
+            <input type="range" id="ctrl-alpha" min="0.05" max="0.95" step="0.05" value="0.35" />
+            <span class="ctrl-val" id="val-alpha">0.35</span>
+          </label>
+          <label class="ctrl-row">
+            <span>边权重阈值</span>
+            <input type="range" id="ctrl-weight" min="0" max="1" step="0.01" value="0" />
+            <span class="ctrl-val" id="val-weight">0.00</span>
+          </label>
+          <label class="ctrl-row">
+            <span>斥力强度</span>
+            <input type="range" id="ctrl-repulsion" min="0.2" max="3.0" step="0.1" value="1.1" />
+            <span class="ctrl-val" id="val-repulsion">1.1</span>
+          </label>
+          <label class="ctrl-row">
+            <span>标签数量</span>
+            <input type="range" id="ctrl-labels" min="0" max="36" step="2" value="14" />
+            <span class="ctrl-val" id="val-labels">14</span>
+          </label>
+        </div>
+      </div>
+    </aside>
+
+    <main class="stage" id="stage">
+      <div id="cosmo-container"></div>
+      <canvas id="fallback-canvas"></canvas>
+      <div id="label-layer"></div>
+      <section class="inspector" aria-label="选中对象详情">
+        <div class="inspector-header">
+          <span id="inspector-title">详情面板</span>
+          <button type="button" class="link-btn" id="btn-clear-sel" style="display:none;">清除选中</button>
+        </div>
+        <div class="inspector-body" id="inspector-body"></div>
+      </section>
+      <div class="status-pill" id="renderer-status">正在加载 @cosmograph/cosmos WebGL GPU 引擎…</div>
+    </main>
+  </div>
+</div>
+
+<script type="application/json" id="tg-graph-data">__TG_JSON_DATA__</script>
+<script type="module">
+const PALETTE = [
+  [59, 130, 246],  [245, 158, 11],  [16, 185, 129],  [239, 68, 68],
+  [139, 92, 246],  [6, 182, 212],   [217, 70, 239],  [132, 204, 22],
+  [249, 115, 22],  [99, 102, 241],  [20, 184, 166],  [244, 63, 94],
+  [14, 165, 233],  [234, 179, 8],   [168, 85, 247],  [34, 197, 94]
+];
+const UNIFORM_RGB = [59, 130, 246];
+const SPACE_SIZE = 4096;
+const HALF_SPACE = 2048;
+const COORD_SPAN = 1650;
+
+const DATA = JSON.parse(document.getElementById("tg-graph-data").textContent);
+const N = DATA.nodes.x.length;
+const E = DATA.edges.src.length;
+const nodeX = DATA.nodes.x;
+const nodeY = DATA.nodes.y;
+const nodeDeg = DATA.nodes.degree;
+const nodeOrigId = DATA.nodes.orig_id;
+const nodeNames = DATA.nodes.names || null;
+const nodeProps = DATA.nodes.props || null;
+const hasCoords = Boolean(DATA.meta.has_coords);
+const hasCommunities = Boolean(
+  DATA.meta.has_communities && Array.isArray(DATA.nodes.comm) && DATA.communities.length > 0
+);
+const hasScores = Boolean(DATA.meta.has_scores && Array.isArray(DATA.nodes.score));
+const nodeComm = hasCommunities ? DATA.nodes.comm : null;
+const nodeScore = hasScores ? DATA.nodes.score : null;
+const edgeSrc = DATA.edges.src;
+const edgeDst = DATA.edges.dst;
+const edgeW = DATA.edges.weight;
+const communities = hasCommunities ? DATA.communities : [];
+const superEdges = hasCommunities ? DATA.super_edges : [];
+
+const commIndexById = new Map();
+communities.forEach((c, idx) => commIndexById.set(c.id, idx));
+
+function colorForComm(cid) {
+  const idx = commIndexById.has(cid) ? commIndexById.get(cid) : (cid >>> 0);
+  return PALETTE[idx % PALETTE.length];
+}
+function colorForNode(i) {
+  return hasCommunities ? colorForComm(nodeComm[i]) : UNIFORM_RGB;
+}
+function hexColor(rgb) {
+  return "#" + rgb.map((v) => v.toString(16).padStart(2, "0")).join("");
+}
+function rgbaStr(rgb, a) {
+  return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${a.toFixed(3)})`;
+}
+function labelOfNode(i) {
+  if (nodeNames && nodeNames[i]) return String(nodeNames[i]);
+  return `#${nodeOrigId[i]}`;
+}
+function rankValue(i) {
+  return hasScores ? nodeScore[i] : nodeDeg[i];
+}
+function isDarkTheme() {
+  return document.body.getAttribute("data-theme") === "dark";
+}
+function themeCanvasBg() {
+  return isDarkTheme() ? "#0d0f13" : "#f6f7f9";
+}
+
+// Build flat CSR adjacency + incident link index table for O(d) 1-hop ego highlighting
+const adjOffsets = new Uint32Array(N + 1);
+const degCount = new Uint32Array(N);
+for (let e = 0; e < E; e++) {
+  const u = edgeSrc[e], v = edgeDst[e];
+  degCount[u]++;
+  if (u !== v) degCount[v]++;
+}
+for (let i = 0; i < N; i++) adjOffsets[i + 1] = adjOffsets[i] + degCount[i];
+const adjNbrs = new Uint32Array(adjOffsets[N]);
+const adjWts = new Float32Array(adjOffsets[N]);
+const adjLinkIds = new Uint32Array(adjOffsets[N]);
+const cur = new Uint32Array(adjOffsets.subarray(0, N));
+for (let e = 0; e < E; e++) {
+  const u = edgeSrc[e], v = edgeDst[e], w = edgeW[e];
+  const pu = cur[u]++;
+  adjNbrs[pu] = v;
+  adjWts[pu] = w;
+  adjLinkIds[pu] = e;
+  if (u !== v) {
+    const pv = cur[v]++;
+    adjNbrs[pv] = u;
+    adjWts[pv] = w;
+    adjLinkIds[pv] = e;
+  }
+}
+
+let maxRank = 1e-9, minEdgeW = Infinity, maxEdgeW = -Infinity;
+for (let i = 0; i < N; i++) {
+  const rv = rankValue(i);
+  if (rv > maxRank) maxRank = rv;
+}
+for (let e = 0; e < E; e++) {
+  if (edgeW[e] < minEdgeW) minEdgeW = edgeW[e];
+  if (edgeW[e] > maxEdgeW) maxEdgeW = edgeW[e];
+}
+if (!Number.isFinite(minEdgeW)) {
+  minEdgeW = 0;
+  maxEdgeW = 1;
+}
+const edgeSpan = Math.max(maxEdgeW - minEdgeW, 1e-6);
+
+// Precompute Cosmograph Float32Array buffers for Node Network mode
+const basePositions = new Float32Array(N * 2);
+const workingPositions = new Float32Array(N * 2);
+const pointColors = new Float32Array(N * 4);
+const pointSizes = new Float32Array(N);
+const pointClusters = hasCommunities ? new Array(N) : null;
+const membersByComm = new Map();
+
+for (let i = 0; i < N; i++) {
+  const px = HALF_SPACE + nodeX[i] * COORD_SPAN;
+  const py = HALF_SPACE + nodeY[i] * COORD_SPAN;
+  basePositions[i * 2] = px;
+  basePositions[i * 2 + 1] = py;
+  workingPositions[i * 2] = px;
+  workingPositions[i * 2 + 1] = py;
+
+  const rgb = colorForNode(i);
+  pointColors[i * 4] = rgb[0] / 255;
+  pointColors[i * 4 + 1] = rgb[1] / 255;
+  pointColors[i * 4 + 2] = rgb[2] / 255;
+  pointColors[i * 4 + 3] = 0.96;
+
+  const norm = Math.sqrt(Math.max(0, rankValue(i)) / maxRank);
+  pointSizes[i] = 4.0 + 14.0 * norm;
+
+  if (hasCommunities) {
+    const cid = nodeComm[i];
+    pointClusters[i] = commIndexById.get(cid) ?? 0;
+    if (!membersByComm.has(cid)) membersByComm.set(cid, []);
+    membersByComm.get(cid).push(i);
+  }
+}
+
+const fullLinks = new Float32Array(E * 2);
+const fullLinkColors = new Float32Array(E * 4);
+const fullLinkWidths = new Float32Array(E);
+for (let e = 0; e < E; e++) {
+  const u = edgeSrc[e], v = edgeDst[e];
+  fullLinks[e * 2] = u;
+  fullLinks[e * 2 + 1] = v;
+  const cu = colorForNode(u);
+  const cv = colorForNode(v);
+  fullLinkColors[e * 4] = ((cu[0] + cv[0]) * 0.5) / 255;
+  fullLinkColors[e * 4 + 1] = ((cu[1] + cv[1]) * 0.5) / 255;
+  fullLinkColors[e * 4 + 2] = ((cu[2] + cv[2]) * 0.5) / 255;
+  fullLinkColors[e * 4 + 3] = 0.72;
+  fullLinkWidths[e] = 0.75 + 2.0 * ((edgeW[e] - minEdgeW) / edgeSpan);
+}
+let activeEdgeOrigIndices = null; // null means 1:1 with fullLinks
+
+// Precompute Cosmograph buffers for Community Super-Graph mode (only when communities provided)
+const superCount = communities.length;
+const superPositions = new Float32Array(superCount * 2);
+const superColors = new Float32Array(superCount * 4);
+const superSizes = new Float32Array(superCount);
+const superLinks = new Float32Array(superEdges.length * 2);
+const superLinkColors = new Float32Array(superEdges.length * 4);
+const superLinkWidths = new Float32Array(superEdges.length);
+let validSuperLinkCount = 0;
+
+if (hasCommunities) {
+  let maxMembers = 1, maxCut = 1e-6;
+  for (const c of communities) if (c.count > maxMembers) maxMembers = c.count;
+  for (const se of superEdges) if (se.weight > maxCut) maxCut = se.weight;
+
+  communities.forEach((c, idx) => {
+    superPositions[idx * 2] = HALF_SPACE + c.cx * COORD_SPAN;
+    superPositions[idx * 2 + 1] = HALF_SPACE + c.cy * COORD_SPAN;
+    const rgb = colorForComm(c.id);
+    superColors[idx * 4] = rgb[0] / 255;
+    superColors[idx * 4 + 1] = rgb[1] / 255;
+    superColors[idx * 4 + 2] = rgb[2] / 255;
+    superColors[idx * 4 + 3] = 0.96;
+    superSizes[idx] = 12.0 + 34.0 * Math.sqrt(c.count / maxMembers);
+  });
+
+  superEdges.forEach((se) => {
+    const ia = commIndexById.get(se.src);
+    const ib = commIndexById.get(se.dst);
+    if (ia === undefined || ib === undefined || ia === ib) return;
+    const k = validSuperLinkCount++;
+    superLinks[k * 2] = ia;
+    superLinks[k * 2 + 1] = ib;
+    superLinkColors[k * 4] = 0.52;
+    superLinkColors[k * 4 + 1] = 0.58;
+    superLinkColors[k * 4 + 2] = 0.68;
+    superLinkColors[k * 4 + 3] = 0.78;
+    superLinkWidths[k] = 1.2 + 7.0 * Math.sqrt(se.weight / maxCut);
+  });
+}
+
+const rankedNodes = Array.from({ length: N }, (_, i) => i);
+rankedNodes.sort((a, b) => rankValue(b) - rankValue(a) || a - b);
+
+const state = {
+  mode: "nodes", // "nodes" | "super"
+  dimensions: 2, // 2 | 3
+  simRunning: !hasCoords && N > 1,
+  sizeScale: 1.0,
+  edgeAlpha: 0.35,
+  minWeight: minEdgeW,
+  repulsion: 1.1,
+  labelCount: Math.min(14, N),
+  focusedComm: null,
+  hiddenComms: new Set(),
+  hoveredNode: -1,
+  selectedNode: -1,
+  hoveredSuper: -1,
+  selectedSuper: -1
+};
+
+// Header & receipt (pure zero-compute honesty)
+document.getElementById("graph-title").textContent = DATA.meta.title;
+const dirLabel = DATA.meta.directed ? "有向图" : "无向图";
+const commPart = hasCommunities ? ` · ${communities.length} 个社区` : "";
+const sampledPart = DATA.meta.sampled
+  ? `（当前导出 ${N.toLocaleString()} 节点 / ${E.toLocaleString()} 边）`
+  : "";
+document.getElementById("stats-receipt").textContent =
+  `${DATA.meta.total_nodes.toLocaleString()} 节点 · ${DATA.meta.total_edges.toLocaleString()} 边 · ${dirLabel}${commPart}${sampledPart}`;
+
+if (hasCommunities) {
+  document.getElementById("mode-group").style.display = "inline-flex";
+}
+
+const weightSlider = document.getElementById("ctrl-weight");
+const weightVal = document.getElementById("val-weight");
+weightSlider.min = String(minEdgeW);
+weightSlider.max = String(Math.max(maxEdgeW, minEdgeW + 1e-6));
+weightSlider.step = String(Math.max((maxEdgeW - minEdgeW) / 200, 1e-4));
+weightSlider.value = String(minEdgeW);
+weightVal.textContent = minEdgeW.toFixed(2);
+
+const labelSlider = document.getElementById("ctrl-labels");
+const labelVal = document.getElementById("val-labels");
+labelSlider.value = String(state.labelCount);
+labelVal.textContent = String(state.labelCount);
+
+const simBtn = document.getElementById("btn-sim");
+function syncSimButtonUi() {
+  simBtn.setAttribute("aria-pressed", String(state.simRunning));
+  simBtn.textContent = state.simRunning ? "⏸ 暂停 GPU 布局" : "▶ GPU 布局";
+}
+syncSimButtonUi();
+
+const stage = document.getElementById("stage");
+const cosmoContainer = document.getElementById("cosmo-container");
+const labelLayer = document.getElementById("label-layer");
+const statusEl = document.getElementById("renderer-status");
+
+let cosmoGraph = null;
+
+function trackedTopIndices() {
+  if (state.mode === "super") {
+    return Array.from({ length: Math.min(superCount, 48) }, (_, i) => i);
+  }
+  const limit = Math.min(Math.max(state.labelCount * 2, 32), N, 64);
+  const set = new Set(rankedNodes.slice(0, limit));
+  if (state.selectedNode >= 0) set.add(state.selectedNode);
+  if (state.hoveredNode >= 0) set.add(state.hoveredNode);
+  return Array.from(set);
+}
+
+function updateOverlayLabels() {
+  labelLayer.textContent = "";
+  if (!cosmoGraph || !cosmoGraph.isReady) return;
+  const maxShow = state.mode === "super" ? Math.min(superCount, 32) : state.labelCount;
+  const activeIdx = state.mode === "super"
+    ? (state.selectedSuper >= 0 ? state.selectedSuper : state.hoveredSuper)
+    : (state.selectedNode >= 0 ? state.selectedNode : state.hoveredNode);
+  if (maxShow <= 0 && activeIdx < 0) return;
+
+  const w = stage.clientWidth;
+  const h = stage.clientHeight;
+  const dimOpt = state.dimensions === 3 ? { dimensions: 3, clipDepth: true } : undefined;
+  const posMap = cosmoGraph.getTrackedPointPositionsMap(
+    state.dimensions === 3 ? { dimensions: 3, nonBlocking: true } : { nonBlocking: true }
+  );
+  if (!posMap || posMap.size === 0) return;
+
+  const occupied = [];
+  const candidates = [];
+  if (activeIdx >= 0 && posMap.has(activeIdx)) {
+    candidates.push([activeIdx, true]);
+  }
+  if (state.mode === "super") {
+    for (let s = 0; s < superCount && candidates.length < maxShow + 1; s++) {
+      if (s === activeIdx) continue;
+      if (state.hiddenComms.has(communities[s].id)) continue;
+      if (posMap.has(s)) candidates.push([s, false]);
+    }
+  } else {
+    for (let k = 0; k < rankedNodes.length && candidates.length < maxShow + 1; k++) {
+      const idx = rankedNodes[k];
+      if (idx === activeIdx) continue;
+      if (hasCommunities && state.hiddenComms.has(nodeComm[idx])) continue;
+      if (state.focusedComm !== null && hasCommunities && nodeComm[idx] !== state.focusedComm) continue;
+      if (posMap.has(idx)) candidates.push([idx, false]);
+    }
+  }
+
+  for (const [idx, isPrimary] of candidates) {
+    const worldPos = posMap.get(idx);
+    if (!worldPos) continue;
+    const scr = cosmoGraph.spaceToScreenPosition(worldPos, dimOpt);
+    if (!scr || !Number.isFinite(scr[0]) || !Number.isFinite(scr[1])) continue;
+    const sx = scr[0], sy = scr[1];
+    if (sx < 12 || sx > w - 24 || sy < 14 || sy > h - 14) continue;
+
+    const text = state.mode === "super"
+      ? `C${communities[idx].id} (${communities[idx].count})`
+      : labelOfNode(idx);
+    const estW = Math.min(180, text.length * 7.5 + 16);
+    const box = [sx + 6, sy - 11, sx + 6 + estW, sy + 11];
+    if (!isPrimary) {
+      let hit = false;
+      for (const b of occupied) {
+        if (!(box[2] < b[0] || box[0] > b[2] || box[3] < b[1] || box[1] > b[3])) {
+          hit = true;
+          break;
+        }
+      }
+      if (hit) continue;
+    }
+    occupied.push(box);
+
+    const el = document.createElement("div");
+    el.className = isPrimary ? "node-label is-active" : "node-label";
+    el.style.left = `${sx.toFixed(1)}px`;
+    el.style.top = `${sy.toFixed(1)}px`;
+    el.textContent = text;
+    labelLayer.appendChild(el);
+  }
+}
+
+function applyHighlightState() {
+  if (!cosmoGraph) return;
+  if (state.mode === "super") {
+    const sIdx = state.selectedSuper >= 0 ? state.selectedSuper : state.hoveredSuper;
+    if (sIdx >= 0) {
+      const nbrs = cosmoGraph.getNeighboringPointIndices(sIdx);
+      const hiPts = new Uint32Array(1 + nbrs.length);
+      hiPts[0] = sIdx;
+      for (let k = 0; k < nbrs.length; k++) hiPts[k + 1] = nbrs[k];
+      cosmoGraph.setConfigPartial({
+        focusedPointIndex: sIdx,
+        highlightedPointIndices: hiPts,
+        highlightedLinkIndices: undefined
+      });
+    } else {
+      cosmoGraph.setConfigPartial({
+        focusedPointIndex: undefined,
+        highlightedPointIndices: undefined,
+        highlightedLinkIndices: undefined
+      });
+    }
+    updateOverlayLabels();
+    return;
+  }
+
+  const active = state.selectedNode >= 0 ? state.selectedNode : state.hoveredNode;
+  if (active >= 0) {
+    const a = adjOffsets[active], b = adjOffsets[active + 1];
+    const pts = [active];
+    const origLinkSet = new Set();
+    for (let p = a; p < b; p++) {
+      const nb = adjNbrs[p];
+      if (adjWts[p] < state.minWeight) continue;
+      if (hasCommunities && state.hiddenComms.has(nodeComm[nb])) continue;
+      pts.push(nb);
+      origLinkSet.add(adjLinkIds[p]);
+    }
+    let hiLinks;
+    if (!activeEdgeOrigIndices) {
+      hiLinks = Uint32Array.from(origLinkSet);
+    } else {
+      const mapped = [];
+      for (let k = 0; k < activeEdgeOrigIndices.length; k++) {
+        if (origLinkSet.has(activeEdgeOrigIndices[k])) mapped.push(k);
+      }
+      hiLinks = Uint32Array.from(mapped);
+    }
+    cosmoGraph.setConfigPartial({
+      focusedPointIndex: active,
+      highlightedPointIndices: Uint32Array.from(pts),
+      highlightedLinkIndices: hiLinks
+    });
+  } else if (hasCommunities && state.focusedComm !== null) {
+    const members = membersByComm.get(state.focusedComm) || [];
+    const hiLinks = [];
+    if (!activeEdgeOrigIndices) {
+      for (let e = 0; e < E; e++) {
+        if (nodeComm[edgeSrc[e]] === state.focusedComm && nodeComm[edgeDst[e]] === state.focusedComm) {
+          hiLinks.push(e);
+        }
+      }
+    } else {
+      for (let k = 0; k < activeEdgeOrigIndices.length; k++) {
+        const e = activeEdgeOrigIndices[k];
+        if (nodeComm[edgeSrc[e]] === state.focusedComm && nodeComm[edgeDst[e]] === state.focusedComm) {
+          hiLinks.push(k);
+        }
+      }
+    }
+    cosmoGraph.setConfigPartial({
+      focusedPointIndex: undefined,
+      highlightedPointIndices: Uint32Array.from(members),
+      highlightedLinkIndices: Uint32Array.from(hiLinks)
+    });
+  } else {
+    cosmoGraph.setConfigPartial({
+      focusedPointIndex: undefined,
+      highlightedPointIndices: undefined,
+      highlightedLinkIndices: undefined
+    });
+  }
+  updateOverlayLabels();
+}
+
+function applyEdgeAndVisibilityFilter() {
+  if (!cosmoGraph) {
+    if (window.__tgDrawFallback) window.__tgDrawFallback();
+    return;
+  }
+  if (state.mode === "super") {
+    const sp = new Float32Array(superPositions);
+    for (let s = 0; s < superCount; s++) {
+      if (state.hiddenComms.has(communities[s].id)) {
+        sp[s * 2] = NaN;
+        sp[s * 2 + 1] = NaN;
+      }
+    }
+    cosmoGraph.setPointPositions(sp, { dontRescale: true });
+    cosmoGraph.render(0, 0);
+    applyHighlightState();
+    return;
+  }
+
+  // Snapshot live GPU positions for currently visible nodes before toggling NaN masks
+  if (cosmoGraph.isReady) {
+    const live = cosmoGraph.getPointPositions();
+    if (live && live.length >= N * 2) {
+      for (let i = 0; i < N; i++) {
+        const lx = live[i * 2], ly = live[i * 2 + 1];
+        if (Number.isFinite(lx) && Number.isFinite(ly)) {
+          workingPositions[i * 2] = lx;
+          workingPositions[i * 2 + 1] = ly;
+        }
+      }
+    }
+  }
+
+  const maskedPos = new Float32Array(N * 2);
+  for (let i = 0; i < N; i++) {
+    if (hasCommunities && state.hiddenComms.has(nodeComm[i])) {
+      maskedPos[i * 2] = NaN;
+      maskedPos[i * 2 + 1] = NaN;
+    } else {
+      maskedPos[i * 2] = workingPositions[i * 2];
+      maskedPos[i * 2 + 1] = workingPositions[i * 2 + 1];
+    }
+  }
+  cosmoGraph.setPointPositions(maskedPos, { dontRescale: true });
+
+  const needFilter = state.minWeight > minEdgeW + 1e-7 || state.hiddenComms.size > 0;
+  if (!needFilter) {
+    activeEdgeOrigIndices = null;
+    cosmoGraph.setLinks(fullLinks);
+    cosmoGraph.setLinkColors(fullLinkColors);
+    cosmoGraph.setLinkWidths(fullLinkWidths);
+  } else {
+    const kept = [];
+    for (let e = 0; e < E; e++) {
+      if (edgeW[e] < state.minWeight) continue;
+      const u = edgeSrc[e], v = edgeDst[e];
+      if (hasCommunities && (state.hiddenComms.has(nodeComm[u]) || state.hiddenComms.has(nodeComm[v]))) {
+        continue;
+      }
+      kept.push(e);
+    }
+    activeEdgeOrigIndices = Uint32Array.from(kept);
+    const fl = new Float32Array(kept.length * 2);
+    const fc = new Float32Array(kept.length * 4);
+    const fw = new Float32Array(kept.length);
+    for (let k = 0; k < kept.length; k++) {
+      const e = kept[k];
+      fl[k * 2] = fullLinks[e * 2];
+      fl[k * 2 + 1] = fullLinks[e * 2 + 1];
+      fc[k * 4] = fullLinkColors[e * 4];
+      fc[k * 4 + 1] = fullLinkColors[e * 4 + 1];
+      fc[k * 4 + 2] = fullLinkColors[e * 4 + 2];
+      fc[k * 4 + 3] = fullLinkColors[e * 4 + 3];
+      fw[k] = fullLinkWidths[e];
+    }
+    cosmoGraph.setLinks(fl);
+    cosmoGraph.setLinkColors(fc);
+    cosmoGraph.setLinkWidths(fw);
+  }
+
+  cosmoGraph.trackPointPositionsByIndices(trackedTopIndices());
+  cosmoGraph.render(state.simRunning ? undefined : 0, 0);
+  applyHighlightState();
+}
+
+function loadSceneIntoCosmograph(mode) {
+  if (!cosmoGraph) return;
+  if (mode === "super" && hasCommunities) {
+    state.simRunning = false;
+    syncSimButtonUi();
+    cosmoGraph.setConfigPartial({
+      enableSimulation: false,
+      linkDefaultArrows: false
+    });
+    cosmoGraph.setPointPositions(superPositions, { dontRescale: true });
+    cosmoGraph.setPointColors(superColors);
+    cosmoGraph.setPointSizes(superSizes);
+    cosmoGraph.setLinks(superLinks.subarray(0, validSuperLinkCount * 2));
+    cosmoGraph.setLinkColors(superLinkColors.subarray(0, validSuperLinkCount * 4));
+    cosmoGraph.setLinkWidths(superLinkWidths.subarray(0, validSuperLinkCount));
+    cosmoGraph.trackPointPositionsByIndices(trackedTopIndices());
+    cosmoGraph.render(0, 0);
+    cosmoGraph.fitView(260, 0.16);
+    applyHighlightState();
+    return;
+  }
+
+  cosmoGraph.setConfigPartial({
+    enableSimulation: state.simRunning,
+    linkDefaultArrows: Boolean(DATA.meta.directed)
+  });
+  cosmoGraph.setPointColors(pointColors);
+  cosmoGraph.setPointSizes(pointSizes);
+  if (hasCommunities && pointClusters) {
+    cosmoGraph.setPointClusters(pointClusters);
+  }
+  applyEdgeAndVisibilityFilter();
+  cosmoGraph.fitView(260, 0.12);
+}
+
+// Sidebar: either Community distribution (when communities provided) or Top Hubs navigation (raw graph)
+const sideListEl = document.getElementById("side-list");
+const resetFilterBtn = document.getElementById("btn-reset-filter");
+const sideHeaderLabel = document.getElementById("side-header-label");
+const sideHeaderHint = document.getElementById("side-header-hint");
+
+function renderSidebar() {
+  sideListEl.textContent = "";
+  if (hasCommunities) {
+    sideHeaderLabel.textContent = `社区分布 (${communities.length})`;
+    sideHeaderHint.textContent = "点击社区聚焦高亮，勾选框控制显隐";
+    resetFilterBtn.disabled = state.focusedComm === null && state.hiddenComms.size === 0;
+
+    communities.forEach((c) => {
+      const row = document.createElement("div");
+      row.className = "comm-row";
+      if (state.focusedComm === c.id) row.classList.add("is-focused");
+      if (state.hiddenComms.has(c.id)) row.classList.add("is-hidden");
+
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = !state.hiddenComms.has(c.id);
+      cb.setAttribute("aria-label", `显示社区 C${c.id}`);
+      cb.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (cb.checked) state.hiddenComms.delete(c.id);
+        else state.hiddenComms.add(c.id);
+        renderSidebar();
+        applyEdgeAndVisibilityFilter();
+      });
+
+      const sw = document.createElement("span");
+      sw.className = "comm-swatch";
+      sw.style.background = hexColor(colorForComm(c.id));
+
+      const title = document.createElement("span");
+      title.className = "comm-title";
+      const hubHint = c.top_hub ? ` · ${c.top_hub}` : "";
+      title.textContent = `C${c.id}${hubHint}`;
+
+      const cnt = document.createElement("span");
+      cnt.className = "comm-count";
+      const pct = ((c.count / Math.max(1, DATA.meta.total_nodes)) * 100).toFixed(1);
+      cnt.textContent = `${c.count.toLocaleString()} (${pct}%)`;
+
+      row.addEventListener("click", () => {
+        state.focusedComm = state.focusedComm === c.id ? null : c.id;
+        renderSidebar();
+        applyHighlightState();
+      });
+
+      row.append(cb, sw, title, cnt);
+      sideListEl.appendChild(row);
+    });
+    return;
+  }
+
+  // Raw zero-compute graph export: list Top-24 highest-degree / highest-score hub vertices
+  const topHubs = rankedNodes.slice(0, 24);
+  sideHeaderLabel.textContent = hasScores ? "高分核心节点" : "最高度枢纽节点";
+  sideHeaderHint.textContent = "纯拓扑导出（未附带社区标签），点击节点定位";
+  resetFilterBtn.disabled = state.selectedNode < 0;
+
+  topHubs.forEach((idx) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "hub-row";
+    if (state.selectedNode === idx) btn.classList.add("is-focused");
+
+    const sw = document.createElement("span");
+    sw.className = "comm-swatch";
+    sw.style.background = hexColor(UNIFORM_RGB);
+
+    const title = document.createElement("span");
+    title.className = "comm-title";
+    title.textContent = labelOfNode(idx);
+
+    const metric = document.createElement("span");
+    metric.className = "comm-count";
+    metric.textContent = hasScores
+      ? nodeScore[idx].toExponential(2)
+      : `度 ${nodeDeg[idx]}`;
+
+    btn.addEventListener("click", () => selectAndFocusNode(idx));
+    btn.append(sw, title, metric);
+    sideListEl.appendChild(btn);
+  });
+}
+
+// Right Inspector Panel (zero innerHTML XSS)
+const inspectorTitle = document.getElementById("inspector-title");
+const inspectorBody = document.getElementById("inspector-body");
+const clearSelBtn = document.getElementById("btn-clear-sel");
+
+function addKvRow(table, k, v) {
+  const tr = document.createElement("tr");
+  const td1 = document.createElement("td");
+  const td2 = document.createElement("td");
+  td1.textContent = k;
+  td2.textContent = v;
+  tr.append(td1, td2);
+  table.appendChild(tr);
+}
+
+function selectAndFocusNode(idx) {
+  if (idx < 0 || idx >= N) return;
+  if (state.mode !== "nodes") setMode("nodes");
+  state.selectedNode = idx;
+  if (!hasCommunities) renderSidebar();
+  applyHighlightState();
+  renderInspector();
+  if (cosmoGraph) {
+    cosmoGraph.zoomToPointByIndex(idx, 420, 3.2, true, state.simRunning);
+  }
+}
+
+function renderInspector() {
+  inspectorBody.textContent = "";
+  if (state.mode === "super" && hasCommunities && (state.selectedSuper >= 0 || state.hoveredSuper >= 0)) {
+    const sIdx = state.selectedSuper >= 0 ? state.selectedSuper : state.hoveredSuper;
+    const c = communities[sIdx];
+    inspectorTitle.textContent = `社区 C${c.id}`;
+    clearSelBtn.style.display = state.selectedSuper >= 0 ? "inline" : "none";
+    const tbl = document.createElement("table");
+    tbl.className = "kv-table";
+    addKvRow(tbl, "节点规模", `${c.count.toLocaleString()} 个节点`);
+    addKvRow(tbl, "社区内边数", `${c.internal_edges.toLocaleString()} 条`);
+    if (c.top_hub) addKvRow(tbl, "代表节点", c.top_hub);
+    inspectorBody.appendChild(tbl);
+
+    const drillBtn = document.createElement("button");
+    drillBtn.type = "button";
+    drillBtn.className = "btn";
+    drillBtn.style.width = "100%";
+    drillBtn.textContent = `进入社区 C${c.id} 节点视图`;
+    drillBtn.addEventListener("click", () => {
+      state.focusedComm = c.id;
+      state.selectedSuper = -1;
+      setMode("nodes");
+      renderSidebar();
+      const members = membersByComm.get(c.id);
+      if (cosmoGraph && members && members.length > 0) {
+        cosmoGraph.fitViewByPointIndices(members, 380, 0.18, state.simRunning);
+      }
+    });
+    inspectorBody.appendChild(drillBtn);
+    return;
+  }
+
+  const idx = state.selectedNode >= 0 ? state.selectedNode : state.hoveredNode;
+  clearSelBtn.style.display = state.selectedNode >= 0 ? "inline" : "none";
+  if (idx < 0) {
+    inspectorTitle.textContent = "详情面板";
+    const hint = document.createElement("div");
+    hint.className = "hint-box";
+    hint.textContent = state.mode === "super"
+      ? "点击任意社区超节点查看社区统计，并可下钻到该社区内部节点。"
+      : (state.dimensions === 3
+          ? "3D 轨道视角：拖拽旋转，滚轮推进，Shift+拖拽平移，点击节点查看邻居。"
+          : "点击任意节点固定详情并浏览 1-Hop 邻居；拖拽节点可实时牵引 GPU 力场，按 / 搜索。");
+    inspectorBody.appendChild(hint);
+    return;
+  }
+
+  inspectorTitle.textContent = state.selectedNode >= 0 ? "已固定节点" : "悬停预览";
+  const tbl = document.createElement("table");
+  tbl.className = "kv-table";
+  addKvRow(tbl, "名称 / ID", `${labelOfNode(idx)} (ID: ${nodeOrigId[idx]})`);
+  addKvRow(tbl, "节点度数", String(nodeDeg[idx]));
+  if (hasCommunities) addKvRow(tbl, "所属社区", `C${nodeComm[idx]}`);
+  if (hasScores) addKvRow(tbl, "节点分值", nodeScore[idx].toExponential(4));
+  if (nodeProps && nodeProps[idx]) {
+    for (const [pk, pv] of Object.entries(nodeProps[idx])) {
+      addKvRow(tbl, pk, pv === null ? "null" : String(pv));
+    }
+  }
+  inspectorBody.appendChild(tbl);
+
+  const s = adjOffsets[idx], e = adjOffsets[idx + 1];
+  const pairs = [];
+  for (let p = s; p < e; p++) pairs.push([adjNbrs[p], adjWts[p]]);
+  pairs.sort((a, b) => b[1] - a[1]);
+  const topPairs = pairs.slice(0, 16);
+  if (topPairs.length > 0) {
+    const subHead = document.createElement("div");
+    subHead.style.fontWeight = "600";
+    subHead.style.fontSize = "11px";
+    subHead.style.color = "var(--fg-secondary)";
+    subHead.textContent = `邻接节点 (${pairs.length}，点击跳转)`;
+    inspectorBody.appendChild(subHead);
+
+    const list = document.createElement("div");
+    list.className = "nbr-list";
+    for (const [nb, wt] of topPairs) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "nbr-btn";
+      const lSpan = document.createElement("span");
+      lSpan.textContent = hasCommunities
+        ? `${labelOfNode(nb)} · C${nodeComm[nb]}`
+        : labelOfNode(nb);
+      const rSpan = document.createElement("span");
+      rSpan.style.color = "var(--fg-muted)";
+      rSpan.textContent = wt.toFixed(3);
+      b.append(lSpan, rSpan);
+      b.addEventListener("click", () => selectAndFocusNode(nb));
+      list.appendChild(b);
+    }
+    inspectorBody.appendChild(list);
+  }
+}
+
+// Mode & Dimension switchers
+const modeNodesBtn = document.getElementById("mode-nodes");
+const modeSuperBtn = document.getElementById("mode-super");
+function setMode(m) {
+  if (m === "super" && !hasCommunities) return;
+  state.mode = m;
+  state.hoveredNode = -1;
+  state.hoveredSuper = -1;
+  modeNodesBtn.setAttribute("aria-pressed", String(m === "nodes"));
+  modeSuperBtn.setAttribute("aria-pressed", String(m === "super"));
+  loadSceneIntoCosmograph(m);
+  renderInspector();
+}
+modeNodesBtn.addEventListener("click", () => setMode("nodes"));
+modeSuperBtn.addEventListener("click", () => setMode("super"));
+
+const dim2dBtn = document.getElementById("dim-2d");
+const dim3dBtn = document.getElementById("dim-3d");
+function setDimensions(dim) {
+  state.dimensions = dim;
+  dim2dBtn.setAttribute("aria-pressed", String(dim === 2));
+  dim3dBtn.setAttribute("aria-pressed", String(dim === 3));
+  if (cosmoGraph) {
+    cosmoGraph.setConfigPartial({ spaceDimensions: dim });
+    if (state.simRunning) cosmoGraph.start(0.45);
+    updateOverlayLabels();
+  }
+  renderInspector();
+}
+dim2dBtn.addEventListener("click", () => setDimensions(2));
+dim3dBtn.addEventListener("click", () => setDimensions(3));
+
+simBtn.addEventListener("click", () => {
+  if (!cosmoGraph || state.mode === "super") return;
+  state.simRunning = !state.simRunning;
+  syncSimButtonUi();
+  if (state.simRunning) {
+    cosmoGraph.setConfigPartial({ enableSimulation: true });
+    cosmoGraph.start(0.7);
+  } else {
+    cosmoGraph.pause();
+  }
+});
+
+document.getElementById("btn-fit").addEventListener("click", () => {
+  if (cosmoGraph) cosmoGraph.fitView(260, 0.12, state.simRunning);
+});
+
+document.getElementById("btn-theme").addEventListener("click", () => {
+  document.body.setAttribute("data-theme", isDarkTheme() ? "light" : "dark");
+  if (cosmoGraph) {
+    cosmoGraph.setConfigPartial({
+      backgroundColor: themeCanvasBg(),
+      hoveredPointRingColor: isDarkTheme() ? "#ffffff" : "#0f172a",
+      focusedPointRingColor: isDarkTheme() ? "#60a5fa" : "#1d4ed8"
+    });
+    cosmoGraph.render(state.simRunning ? undefined : 0, 0);
+  } else if (window.__tgDrawFallback) {
+    window.__tgDrawFallback();
+  }
+});
+
+document.getElementById("btn-png").addEventListener("click", () => {
+  requestAnimationFrame(() => {
+    if (cosmoGraph) cosmoGraph.renderOneFrame();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const out = document.createElement("canvas");
+    out.width = Math.floor(stage.clientWidth * dpr);
+    out.height = Math.floor(stage.clientHeight * dpr);
+    const ctx = out.getContext("2d");
+    ctx.fillStyle = themeCanvasBg();
+    ctx.fillRect(0, 0, out.width, out.height);
+    cosmoContainer.querySelectorAll("canvas").forEach((layer) => {
+      ctx.drawImage(layer, 0, 0, out.width, out.height);
+    });
+    const fb = document.getElementById("fallback-canvas");
+    if (fb.style.display === "block") ctx.drawImage(fb, 0, 0, out.width, out.height);
+    const a = document.createElement("a");
+    a.download = "tidegraph_cosmograph.png";
+    a.href = out.toDataURL("image/png");
+    a.click();
+  });
+});
+
+resetFilterBtn.addEventListener("click", () => {
+  state.focusedComm = null;
+  state.hiddenComms.clear();
+  if (!hasCommunities) state.selectedNode = -1;
+  renderSidebar();
+  applyEdgeAndVisibilityFilter();
+  renderInspector();
+});
+
+clearSelBtn.addEventListener("click", () => {
+  state.selectedNode = -1;
+  state.selectedSuper = -1;
+  if (!hasCommunities) renderSidebar();
+  applyHighlightState();
+  renderInspector();
+});
+
+// Live WebGL sliders
+document.getElementById("ctrl-size").addEventListener("input", (ev) => {
+  state.sizeScale = parseFloat(ev.target.value);
+  document.getElementById("val-size").textContent = `${state.sizeScale.toFixed(1)}×`;
+  if (cosmoGraph) {
+    cosmoGraph.setConfigPartial({ pointSizeScale: state.sizeScale });
+    cosmoGraph.render(state.simRunning ? undefined : 0, 0);
+  } else if (window.__tgDrawFallback) {
+    window.__tgDrawFallback();
+  }
+});
+
+document.getElementById("ctrl-alpha").addEventListener("input", (ev) => {
+  state.edgeAlpha = parseFloat(ev.target.value);
+  document.getElementById("val-alpha").textContent = state.edgeAlpha.toFixed(2);
+  if (cosmoGraph) {
+    cosmoGraph.setConfigPartial({ linkOpacity: state.edgeAlpha });
+    cosmoGraph.render(state.simRunning ? undefined : 0, 0);
+  } else if (window.__tgDrawFallback) {
+    window.__tgDrawFallback();
+  }
+});
+
+weightSlider.addEventListener("input", (ev) => {
+  state.minWeight = parseFloat(ev.target.value);
+  weightVal.textContent = state.minWeight.toFixed(2);
+  applyEdgeAndVisibilityFilter();
+});
+
+document.getElementById("ctrl-repulsion").addEventListener("input", (ev) => {
+  state.repulsion = parseFloat(ev.target.value);
+  document.getElementById("val-repulsion").textContent = state.repulsion.toFixed(1);
+  if (cosmoGraph) {
+    cosmoGraph.setConfigPartial({ simulationRepulsion: state.repulsion });
+    if (state.simRunning) cosmoGraph.start(0.35);
+  }
+});
+
+labelSlider.addEventListener("input", (ev) => {
+  state.labelCount = parseInt(ev.target.value, 10);
+  labelVal.textContent = String(state.labelCount);
+  if (cosmoGraph) {
+    cosmoGraph.trackPointPositionsByIndices(trackedTopIndices());
+    updateOverlayLabels();
+  }
+});
+
+// Search box
+const searchInput = document.getElementById("search-input");
+const searchResults = document.getElementById("search-results");
+searchInput.addEventListener("input", () => {
+  const q = searchInput.value.trim().toLowerCase();
+  searchResults.textContent = "";
+  if (!q) {
+    searchResults.style.display = "none";
+    return;
+  }
+  const matches = [];
+  for (let k = 0; k < rankedNodes.length && matches.length < 16; k++) {
+    const i = rankedNodes[k];
+    const lbl = labelOfNode(i).toLowerCase();
+    const idStr = String(nodeOrigId[i]);
+    if (lbl.includes(q) || idStr === q) matches.push(i);
+  }
+  if (matches.length === 0) {
+    searchResults.style.display = "none";
+    return;
+  }
+  for (const i of matches) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "search-item";
+    const s1 = document.createElement("span");
+    s1.textContent = labelOfNode(i);
+    const s2 = document.createElement("span");
+    s2.style.color = "var(--fg-muted)";
+    s2.textContent = hasCommunities ? `C${nodeComm[i]}` : `度 ${nodeDeg[i]}`;
+    item.append(s1, s2);
+    item.addEventListener("click", () => {
+      searchResults.style.display = "none";
+      searchInput.value = labelOfNode(i);
+      selectAndFocusNode(i);
+    });
+    searchResults.appendChild(item);
+  }
+  searchResults.style.display = "block";
+});
+
+window.addEventListener("keydown", (ev) => {
+  if (ev.key === "/" && document.activeElement !== searchInput) {
+    ev.preventDefault();
+    searchInput.focus();
+  } else if (ev.key === "Escape") {
+    searchResults.style.display = "none";
+    state.selectedNode = -1;
+    state.selectedSuper = -1;
+    if (!hasCommunities) renderSidebar();
+    applyHighlightState();
+    renderInspector();
+  }
+});
+
+function installOfflineFallback(reason) {
+  cosmoContainer.style.display = "none";
+  const fb = document.getElementById("fallback-canvas");
+  fb.style.display = "block";
+  const ctx = fb.getContext("2d");
+  window.__tgDrawFallback = () => {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = stage.clientWidth, h = stage.clientHeight;
+    fb.width = Math.floor(w * dpr);
+    fb.height = Math.floor(h * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const s = Math.min(w, h) * 0.44;
+    const toScreen = (x, y) => [w * 0.5 + x * s, h * 0.5 - y * s];
+    for (let e = 0; e < E; e++) {
+      if (edgeW[e] < state.minWeight) continue;
+      const u = edgeSrc[e], v = edgeDst[e];
+      if (hasCommunities && (state.hiddenComms.has(nodeComm[u]) || state.hiddenComms.has(nodeComm[v]))) continue;
+      const [x1, y1] = toScreen(nodeX[u], nodeY[u]);
+      const [x2, y2] = toScreen(nodeX[v], nodeY[v]);
+      ctx.strokeStyle = rgbaStr(colorForNode(u), state.edgeAlpha);
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+    }
+    for (let i = 0; i < N; i++) {
+      if (hasCommunities && state.hiddenComms.has(nodeComm[i])) continue;
+      const [sx, sy] = toScreen(nodeX[i], nodeY[i]);
+      ctx.fillStyle = hexColor(colorForNode(i));
+      ctx.beginPath();
+      ctx.arc(sx, sy, Math.max(2, pointSizes[i] * 0.42 * state.sizeScale), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  };
+  window.__tgDrawFallback();
+  statusEl.textContent = `离线 Canvas2D 备用模式（${reason}）`;
+}
+
+async function loadCosmographModule() {
+  const urls = [
+    "https://esm.sh/@cosmograph/cosmos@2.6.1?bundle",
+    "https://cdn.jsdelivr.net/npm/@cosmograph/cosmos@2.6.1/+esm"
+  ];
+  let lastErr = null;
+  for (const url of urls) {
+    try {
+      const mod = await import(url);
+      if (mod && mod.Graph) return mod;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error("CDN import failed");
+}
+
+renderSidebar();
+renderInspector();
+
+if (N === 0) {
+  statusEl.textContent = "空图（0 节点）";
+} else {
+  try {
+    const { Graph } = await loadCosmographModule();
+    cosmoGraph = new Graph(cosmoContainer, {
+      spaceSize: SPACE_SIZE,
+      spaceDimensions: 2,
+      backgroundColor: themeCanvasBg(),
+      enableSimulation: state.simRunning,
+      enableDrag: true,
+      rescalePositions: false,
+      fitViewOnInit: true,
+      fitViewDelay: 180,
+      fitViewPadding: 0.12,
+      transitionDuration: 0,
+      pointSizeScale: state.sizeScale,
+      pointDefaultStrokeWidth: 1.0,
+      pointDefaultStrokeColor: "auto",
+      pointStrokeContrast: 0.08,
+      pointGreyoutOpacity: 0.14,
+      renderHoveredPointRing: true,
+      hoveredPointRingColor: isDarkTheme() ? "#ffffff" : "#0f172a",
+      focusedPointRingColor: isDarkTheme() ? "#60a5fa" : "#1d4ed8",
+      hoveredPointCursor: "pointer",
+      renderLinks: true,
+      linkOpacity: state.edgeAlpha,
+      linkGreyoutOpacity: 0.05,
+      linkDefaultArrows: Boolean(DATA.meta.directed),
+      curvedLinks: false,
+      simulationGravity: 0.22,
+      simulationRepulsion: state.repulsion,
+      simulationLinkSpring: 0.9,
+      simulationLinkDistance: 12,
+      simulationFriction: 0.85,
+      simulationCluster: hasCommunities ? 0.14 : 0.0,
+      onPointMouseOver: (index) => {
+        if (state.mode === "super") state.hoveredSuper = index;
+        else state.hoveredNode = index;
+        applyHighlightState();
+        if (state.selectedNode < 0 && state.selectedSuper < 0) renderInspector();
+      },
+      onPointMouseOut: () => {
+        state.hoveredNode = -1;
+        state.hoveredSuper = -1;
+        applyHighlightState();
+        if (state.selectedNode < 0 && state.selectedSuper < 0) renderInspector();
+      },
+      onPointClick: (index) => {
+        if (state.mode === "super") {
+          state.selectedSuper = index;
+        } else {
+          state.selectedNode = index;
+          if (!hasCommunities) renderSidebar();
+        }
+        applyHighlightState();
+        renderInspector();
+      },
+      onBackgroundClick: () => {
+        state.selectedNode = -1;
+        state.selectedSuper = -1;
+        if (!hasCommunities) renderSidebar();
+        applyHighlightState();
+        renderInspector();
+      },
+      onSimulationTick: () => {
+        updateOverlayLabels();
+      },
+      onSimulationEnd: () => {
+        state.simRunning = false;
+        syncSimButtonUi();
+        updateOverlayLabels();
+      },
+      onSimulationPause: () => {
+        state.simRunning = false;
+        syncSimButtonUi();
+      },
+      onSimulationUnpause: () => {
+        state.simRunning = true;
+        syncSimButtonUi();
+      },
+      onZoom: () => {
+        updateOverlayLabels();
+      },
+      onResize: () => {
+        updateOverlayLabels();
+      }
+    });
+
+    cosmoGraph.setPointPositions(workingPositions, { dontRescale: true });
+    cosmoGraph.setPointColors(pointColors);
+    cosmoGraph.setPointSizes(pointSizes);
+    if (hasCommunities && pointClusters) {
+      cosmoGraph.setPointClusters(pointClusters);
+    }
+    cosmoGraph.setLinks(fullLinks);
+    cosmoGraph.setLinkColors(fullLinkColors);
+    cosmoGraph.setLinkWidths(fullLinkWidths);
+    cosmoGraph.trackPointPositionsByIndices(trackedTopIndices());
+    cosmoGraph.render(state.simRunning ? 1.0 : 0, 0);
+
+    await cosmoGraph.ready;
+    updateOverlayLabels();
+    statusEl.textContent =
+      "Powered by @cosmograph/cosmos v2.6.1 (WebGL GPU Force Engine, CC-BY-NC-4.0)";
+  } catch (err) {
+    installOfflineFallback(err && err.message ? err.message : "离线或无 WebGL2");
+  }
+}
+</script>
+</body>
+</html>

@@ -254,3 +254,83 @@ func uniqueU32(values []uint32) map[uint32]struct{} {
 	}
 	return seen
 }
+
+func TestCgoDynamicTemporalAndF16KNN(t *testing.T) {
+	ctx := context.Background()
+	g, err := ImportTemporalEdges(
+		ctx,
+		[]TemporalEdge{
+			{Src: 0, Dst: 1, Weight: 1.0, TimestampMs: 1000},
+			{Src: 1, Dst: 2, Weight: 2.0, TimestampMs: 2000},
+			{Src: 2, Dst: 0, Weight: 1.5, TimestampMs: 3000},
+		},
+		true,
+		4,
+	)
+	if err != nil {
+		t.Fatalf("ImportTemporalEdges: %v", err)
+	}
+	defer g.Close()
+
+	if err := g.AddTemporalEdges(ctx, []TemporalEdge{
+		{Src: 2, Dst: 3, Weight: 0.8, TimestampMs: 4000},
+	}); err != nil {
+		t.Fatalf("AddTemporalEdges: %v", err)
+	}
+	if pending, err := g.PendingDeltaEdges(ctx); err != nil || pending == 0 {
+		t.Fatalf("PendingDeltaEdges = (%d, %v), want > 0", pending, err)
+	}
+	if err := g.RemoveEdges(ctx, []Edge{{Src: 0, Dst: 1}}); err != nil {
+		t.Fatalf("RemoveEdges: %v", err)
+	}
+	if has, err := g.HasEdge(ctx, 0, 1); err != nil || has {
+		t.Fatalf("HasEdge(0,1) after RemoveEdges = (%v, %v), want (false, nil)", has, err)
+	}
+	if err := g.Compact(ctx); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if pending, err := g.PendingDeltaEdges(ctx); err != nil || pending != 0 {
+		t.Fatalf("PendingDeltaEdges after Compact = (%d, %v), want (0, nil)", pending, err)
+	}
+
+	sliced, err := g.FilterTimeWindow(ctx, 1500, 3500)
+	if err != nil {
+		t.Fatalf("FilterTimeWindow: %v", err)
+	}
+	defer sliced.Close()
+	if sliced.Edges != 2 {
+		t.Fatalf("FilterTimeWindow Edges = %d, want 2", sliced.Edges)
+	}
+
+	xs, ys, err := g.LayoutForceAtlas2(ctx, 30, nil)
+	if err != nil || len(xs) != 4 || len(ys) != 4 {
+		t.Fatalf("LayoutForceAtlas2 = (len=%d/%d, %v), want 4 coords", len(xs), len(ys), err)
+	}
+	htmlPath := filepath.Join(t.TempDir(), "viz.html")
+	if err := g.ExportHTML(ctx, htmlPath, HTMLExportOptions{MaxNodes: 100, MaxEdges: 500}); err != nil {
+		t.Fatalf("ExportHTML: %v", err)
+	}
+	if stat, err := os.Stat(htmlPath); err != nil || stat.Size() == 0 {
+		t.Fatalf("ExportHTML output invalid: (%v, %v)", stat, err)
+	}
+
+	vs, err := LoadVectors(ctx, []float32{
+		1.0, 0.0, 0.0,
+		0.95, 0.05, 0.0,
+		0.0, 1.0, 0.0,
+		0.0, 0.95, 0.05,
+	}, 3)
+	if err != nil {
+		t.Fatalf("LoadVectors: %v", err)
+	}
+	defer vs.Close()
+
+	knn, err := vs.BuildCosineKNNF16(ctx, BuildOptions{TopK: 1, Threshold: 0.5, Engine: EngineCPU})
+	if err != nil {
+		t.Fatalf("BuildCosineKNNF16: %v", err)
+	}
+	defer knn.Close()
+	if has, err := knn.HasEdge(ctx, 0, 1); err != nil || !has {
+		t.Fatalf("BuildCosineKNNF16 HasEdge(0,1) = (%v, %v), want (true, nil)", has, err)
+	}
+}

@@ -38,11 +38,18 @@ fn parse_args() -> Result<CliArgs> {
                     .ok_or_else(|| Error::InvalidArgument("--token requires <secret>".into()))?;
                 auth_token = Some(tok);
             }
+            "--version" | "-V" => {
+                println!("tidegraphd {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
             "--help" | "-h" => {
                 println!(
-                    "tidegraphd — TideGraph Single-Process Distributed Worker\n\
+                    "tidegraphd {} — TideGraph Single-Process Distributed Worker\n\
                      Usage: tidegraphd [--listen 0.0.0.0:7687] [--engine auto|cpu|gpu|cuda|wgpu] [--token <secret>]\n\
-                     Env:   TIDEGRAPH_CLUSTER_TOKEN=<secret>"
+                     Flags: --version, -V    Print version and exit\n\
+                            --help, -h       Print usage and exit\n\
+                     Env:   TIDEGRAPH_CLUSTER_TOKEN=<secret>",
+                    env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
             }

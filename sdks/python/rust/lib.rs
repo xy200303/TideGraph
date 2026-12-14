@@ -1,7 +1,10 @@
 //! Thin PyO3 native extension binding the `tidegraph` facade to Python (`import tidegraph as tg`).
 //! Zero compute or scheduling logic is duplicated here.
 
+#![allow(clippy::too_many_arguments)]
+
 mod plugin_bridge;
+mod zero_copy;
 
 use std::path::PathBuf;
 
@@ -10,14 +13,18 @@ use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use tidegraph::{
-    self as tg, BuildOpts, CsvEdgeOpts, CsvFeatureOpts, Engine, Error, FeatureSet, Graph,
-    QualityObjective, VectorSet,
+    self as tg, ArrowEdgeOpts, BuildOpts, CsvEdgeOpts, CsvFeatureOpts, Engine, Error, FeatureSet,
+    Graph, QualityObjective, VectorPrecision, VectorSet, VizOpts,
 };
 
 use plugin_bridge::{
     PyClusterHandle, PyWorkerServer, py_connect_cluster, py_current_engine, py_list_backends_json,
     py_register_backend, py_register_inproc_cluster, py_serve_worker_blocking, py_start_worker,
     py_unregister_backend,
+};
+use zero_copy::{
+    PyArrowRecordBatchView, PyBufferView, extract_arrow_batches, parse_py_predicates,
+    try_extract_array_interface_f32, try_extract_array_interface_u32,
 };
 
 create_exception!(_native, TideGraphError, PyException);
@@ -72,10 +79,13 @@ fn f32_payload(value: &Bound<'_, PyAny>, argument: &str) -> PyResult<Vec<f32>> {
             .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
             .collect());
     }
+    if let Some(arr) = try_extract_array_interface_f32(value)? {
+        return Ok(arr);
+    }
     value.extract::<Vec<f32>>()
 }
 
-/// Decode a little-endian `bytes`/`bytearray` payload into `u32` values.
+/// Decode a little-endian `bytes`/`bytearray` or NumPy `uint32` payload into `u32` values.
 fn u32_payload(value: &Bound<'_, PyAny>, argument: &str) -> PyResult<Vec<u32>> {
     if let Ok(bytes) = value.downcast::<PyBytes>() {
         let raw = bytes.as_bytes();
@@ -88,6 +98,9 @@ fn u32_payload(value: &Bound<'_, PyAny>, argument: &str) -> PyResult<Vec<u32>> {
             .chunks_exact(4)
             .map(|chunk| u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
             .collect());
+    }
+    if let Some(arr) = try_extract_array_interface_u32(value)? {
+        return Ok(arr);
     }
     value.extract::<Vec<u32>>()
 }
@@ -281,6 +294,161 @@ impl PyGraph {
         on_thread(py, move || inner.load_node_names())
     }
 
+    /// True zero-copy CSR `BufferView` triple `(indptr, indices, weights)` implementing
+    /// `__array_interface__`, `__dlpack__`, and `__arrow_c_array__`.
+    fn csr_views(&self, py: Python<'_>) -> PyResult<(PyBufferView, PyBufferView, PyBufferView)> {
+        let inner = self.inner.clone();
+        let csr = on_thread(py, move || inner.shared_csr())?;
+        Ok(PyBufferView::from_csr_triple(csr))
+    }
+
+    /// True zero-copy millisecond edge timestamp `BufferView` (`Int64`, length `num_edges`) if attached.
+    fn timestamps_view(&self, py: Python<'_>) -> PyResult<Option<PyBufferView>> {
+        let inner = self.inner.clone();
+        let csr = on_thread(py, move || inner.shared_csr())?;
+        Ok(PyBufferView::from_csr_timestamps(csr))
+    }
+
+    /// C-contiguous `[2, num_edges]` `int64` `edge_index` `BufferView` for zero-copy DLPack / NumPy
+    /// transfer into PyTorch Geometric (`torch.from_dlpack(g.edge_index_view())`).
+    fn edge_index_view(&self, py: Python<'_>) -> PyResult<PyBufferView> {
+        let inner = self.inner.clone();
+        on_thread(py, move || {
+            let csr = inner.shared_csr()?;
+            Ok(PyBufferView::from_csr_edge_index(&csr))
+        })
+    }
+
+    #[getter]
+    fn pending_delta_edges(&self) -> usize {
+        self.inner.pending_delta_edges()
+    }
+
+    #[getter]
+    fn has_timestamps(&self) -> bool {
+        self.inner.has_timestamps()
+    }
+
+    fn add_edges(&mut self, py: Python<'_>, edges: Vec<(u32, u32, f32)>) -> PyResult<()> {
+        let graph = &mut self.inner;
+        py.allow_threads(|| graph.add_edges(&edges))
+            .map_err(to_py_err)
+    }
+
+    fn add_temporal_edges(
+        &mut self,
+        py: Python<'_>,
+        edges: Vec<(u32, u32, f32, i64)>,
+    ) -> PyResult<()> {
+        let graph = &mut self.inner;
+        py.allow_threads(|| graph.add_temporal_edges(&edges))
+            .map_err(to_py_err)
+    }
+
+    fn remove_edges(&mut self, py: Python<'_>, pairs: Vec<(u32, u32)>) -> PyResult<()> {
+        let graph = &mut self.inner;
+        py.allow_threads(|| graph.remove_edges(&pairs))
+            .map_err(to_py_err)
+    }
+
+    fn compact(&mut self, py: Python<'_>) -> PyResult<()> {
+        let graph = &mut self.inner;
+        py.allow_threads(|| graph.compact()).map_err(to_py_err)
+    }
+
+    fn set_auto_compact_threshold(&mut self, threshold_edges: usize) {
+        self.inner.set_auto_compact_threshold(threshold_edges);
+    }
+
+    fn edge_timestamp_ms(&self, py: Python<'_>, src: usize, dst: usize) -> PyResult<Option<i64>> {
+        let inner = self.inner.clone();
+        on_thread(py, move || inner.edge_timestamp_ms(src, dst))
+    }
+
+    fn filter_time_window(&self, py: Python<'_>, min_ts_ms: i64, max_ts_ms: i64) -> PyResult<Self> {
+        let inner = self.inner.clone();
+        on_thread(py, move || {
+            let sub = inner.filter_time_window(min_ts_ms, max_ts_ms)?;
+            Ok(Self { inner: sub })
+        })
+    }
+
+    #[pyo3(signature = (data=None))]
+    fn set_node_properties(
+        &mut self,
+        py: Python<'_>,
+        data: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        let merged = match data {
+            None => None,
+            Some(obj) if obj.is_none() => None,
+            Some(obj) => {
+                let batches = extract_arrow_batches(py, obj)?;
+                tg::concat_record_batches(&batches).map_err(to_py_err)?
+            }
+        };
+        let graph = &mut self.inner;
+        py.allow_threads(|| graph.set_node_properties(merged))
+            .map_err(to_py_err)
+    }
+
+    #[pyo3(signature = (data=None))]
+    fn set_edge_properties(
+        &mut self,
+        py: Python<'_>,
+        data: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<()> {
+        let merged = match data {
+            None => None,
+            Some(obj) if obj.is_none() => None,
+            Some(obj) => {
+                let batches = extract_arrow_batches(py, obj)?;
+                tg::concat_record_batches(&batches).map_err(to_py_err)?
+            }
+        };
+        let graph = &mut self.inner;
+        py.allow_threads(|| graph.set_edge_properties(merged))
+            .map_err(to_py_err)
+    }
+
+    fn node_properties(&self, py: Python<'_>) -> PyResult<Option<PyArrowRecordBatchView>> {
+        let inner = self.inner.clone();
+        let opt = on_thread(py, move || Ok(inner.node_properties()?.cloned()))?;
+        Ok(opt.map(PyArrowRecordBatchView::new))
+    }
+
+    fn edge_properties(&self, py: Python<'_>) -> PyResult<Option<PyArrowRecordBatchView>> {
+        let inner = self.inner.clone();
+        let opt = on_thread(py, move || Ok(inner.edge_properties()?.cloned()))?;
+        Ok(opt.map(PyArrowRecordBatchView::new))
+    }
+
+    fn filter_nodes_by_properties(
+        &self,
+        py: Python<'_>,
+        specs: &Bound<'_, PyAny>,
+    ) -> PyResult<Self> {
+        let predicates = parse_py_predicates(specs)?;
+        let inner = self.inner.clone();
+        on_thread(py, move || {
+            let sub = inner.filter_nodes_by_properties(&predicates)?;
+            Ok(Self { inner: sub })
+        })
+    }
+
+    fn filter_edges_by_properties(
+        &self,
+        py: Python<'_>,
+        specs: &Bound<'_, PyAny>,
+    ) -> PyResult<Self> {
+        let predicates = parse_py_predicates(specs)?;
+        let inner = self.inner.clone();
+        on_thread(py, move || {
+            let sub = inner.filter_edges_by_properties(&predicates)?;
+            Ok(Self { inner: sub })
+        })
+    }
+
     #[pyo3(signature = (root_dir, chunk_nodes=250_000))]
     fn export_graphar(&self, py: Python<'_>, root_dir: &str, chunk_nodes: usize) -> PyResult<()> {
         let inner = self.inner.clone();
@@ -299,6 +467,102 @@ impl PyGraph {
         let inner = self.inner.clone();
         on_thread(py, move || {
             inner.export_csv(&PathBuf::from(csv_path), max_edges)
+        })
+    }
+
+    #[pyo3(signature = (iterations=120, communities=None))]
+    fn layout_forceatlas2(
+        &self,
+        py: Python<'_>,
+        iterations: u32,
+        communities: Option<Vec<u32>>,
+    ) -> PyResult<(Vec<f32>, Vec<f32>)> {
+        let inner = self.inner.clone();
+        on_thread(py, move || {
+            let layout = inner.layout_forceatlas2_with(iterations, communities.as_deref())?;
+            Ok((layout.x, layout.y))
+        })
+    }
+
+    #[pyo3(signature = (
+        title="TideGraph Network Explorer",
+        coords=None,
+        communities=None,
+        node_scores=None,
+        max_nodes=100_000,
+        max_edges=500_000,
+        dark_mode=true
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn to_html(
+        &self,
+        py: Python<'_>,
+        title: &str,
+        coords: Option<(Vec<f32>, Vec<f32>)>,
+        communities: Option<Vec<u32>>,
+        node_scores: Option<Vec<f32>>,
+        max_nodes: usize,
+        max_edges: usize,
+        dark_mode: bool,
+    ) -> PyResult<String> {
+        let mut opts = VizOpts::new()
+            .with_title(title)
+            .with_max_nodes(max_nodes)
+            .with_max_edges(max_edges)
+            .with_dark_mode(dark_mode);
+        if let Some((xs, ys)) = coords {
+            opts = opts.with_coords(xs, ys);
+        }
+        if let Some(c) = communities {
+            opts = opts.with_communities(c);
+        }
+        if let Some(s) = node_scores {
+            opts = opts.with_node_scores(s);
+        }
+        let inner = self.inner.clone();
+        on_thread(py, move || inner.to_html_with(&opts))
+    }
+
+    #[pyo3(signature = (
+        html_path,
+        title="TideGraph Network Explorer",
+        coords=None,
+        communities=None,
+        node_scores=None,
+        max_nodes=100_000,
+        max_edges=500_000,
+        dark_mode=true
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn export_html(
+        &self,
+        py: Python<'_>,
+        html_path: &str,
+        title: &str,
+        coords: Option<(Vec<f32>, Vec<f32>)>,
+        communities: Option<Vec<u32>>,
+        node_scores: Option<Vec<f32>>,
+        max_nodes: usize,
+        max_edges: usize,
+        dark_mode: bool,
+    ) -> PyResult<()> {
+        let mut opts = VizOpts::new()
+            .with_title(title)
+            .with_max_nodes(max_nodes)
+            .with_max_edges(max_edges)
+            .with_dark_mode(dark_mode);
+        if let Some((xs, ys)) = coords {
+            opts = opts.with_coords(xs, ys);
+        }
+        if let Some(c) = communities {
+            opts = opts.with_communities(c);
+        }
+        if let Some(s) = node_scores {
+            opts = opts.with_node_scores(s);
+        }
+        let inner = self.inner.clone();
+        on_thread(py, move || {
+            inner.export_html_with(&PathBuf::from(html_path), &opts)
         })
     }
 
@@ -585,6 +849,7 @@ impl PyGraph {
     }
 
     #[pyo3(signature = (engine=None))]
+    #[allow(clippy::type_complexity)]
     fn triangles(
         &self,
         py: Python<'_>,
@@ -727,7 +992,8 @@ impl PyVectorSet {
         self.inner.dim()
     }
 
-    #[pyo3(signature = (top_k=32, threshold_tau=0.45, tile_nodes=250_000, out_dir=None, return_disk_scanned=false, engine=None))]
+    #[pyo3(signature = (top_k=32, threshold_tau=0.45, tile_nodes=250_000, out_dir=None, return_disk_scanned=false, precision="f32", engine=None))]
+    #[allow(clippy::too_many_arguments)]
     fn build_cosine_knn(
         &self,
         py: Python<'_>,
@@ -736,11 +1002,22 @@ impl PyVectorSet {
         tile_nodes: usize,
         out_dir: Option<String>,
         return_disk_scanned: bool,
+        precision: &str,
         engine: Option<&str>,
     ) -> PyResult<PyGraph> {
+        let prec = match precision.trim().to_ascii_lowercase().as_str() {
+            "f32" | "float32" => VectorPrecision::F32,
+            "f16" | "float16" | "fp16" => VectorPrecision::F16,
+            other => {
+                return Err(InvalidArgumentError::new_err(format!(
+                    "unsupported cosine KNN precision `{other}`; expected 'f32' or 'f16'"
+                )));
+            }
+        };
         let mut opts = BuildOpts::new(top_k, threshold_tau)
             .with_tile_nodes(tile_nodes)
-            .with_disk_scanned_output(return_disk_scanned);
+            .with_disk_scanned_output(return_disk_scanned)
+            .with_precision(prec);
         if let Some(d) = out_dir {
             opts = opts.with_out_dir(d);
         }
@@ -790,7 +1067,8 @@ fn py_pop_scoped_engine() {
     weight_col=None,
     nodes_csv=None,
     node_col=None,
-    nodes_has_header=true
+    nodes_has_header=true,
+    timestamp_col=None
 ))]
 #[allow(clippy::too_many_arguments)]
 fn py_import_csv(
@@ -805,6 +1083,7 @@ fn py_import_csv(
     nodes_csv: Option<String>,
     node_col: Option<String>,
     nodes_has_header: bool,
+    timestamp_col: Option<String>,
 ) -> PyResult<PyGraph> {
     let delim = delimiter.as_bytes().first().copied().unwrap_or(b',');
     let opts = CsvEdgeOpts {
@@ -814,6 +1093,7 @@ fn py_import_csv(
         src_col,
         dst_col,
         weight_col,
+        timestamp_col,
         nodes_path: nodes_csv.map(PathBuf::from),
         node_col,
         nodes_has_header,
@@ -838,7 +1118,8 @@ fn py_import_csv(
     node_col=None,
     nodes_has_header=true,
     chunk_nodes=250_000,
-    cache_dir=None
+    cache_dir=None,
+    timestamp_col=None
 ))]
 #[allow(clippy::too_many_arguments)]
 fn py_scan_csv(
@@ -855,6 +1136,7 @@ fn py_scan_csv(
     nodes_has_header: bool,
     chunk_nodes: usize,
     cache_dir: Option<String>,
+    timestamp_col: Option<String>,
 ) -> PyResult<PyGraph> {
     let delim = delimiter.as_bytes().first().copied().unwrap_or(b',');
     let opts = CsvEdgeOpts {
@@ -864,6 +1146,7 @@ fn py_scan_csv(
         src_col,
         dst_col,
         weight_col,
+        timestamp_col,
         nodes_path: nodes_csv.map(PathBuf::from),
         node_col,
         nodes_has_header,
@@ -886,6 +1169,59 @@ fn py_import_edges(
 ) -> PyResult<PyGraph> {
     on_thread(py, move || {
         let g = tg::import_edges(num_nodes, &edges, directed)?;
+        Ok(PyGraph { inner: g })
+    })
+}
+
+#[pyfunction]
+#[pyo3(signature = (edges, directed=false, num_nodes=None))]
+fn py_import_temporal_edges(
+    py: Python<'_>,
+    edges: Vec<(u32, u32, f32, i64)>,
+    directed: bool,
+    num_nodes: Option<usize>,
+) -> PyResult<PyGraph> {
+    on_thread(py, move || {
+        let g = tg::import_temporal_edges(num_nodes, &edges, directed)?;
+        Ok(PyGraph { inner: g })
+    })
+}
+
+#[pyfunction]
+#[pyo3(signature = (
+    data,
+    src_col="src",
+    dst_col="dst",
+    weight_col=None,
+    timestamp_col=None,
+    directed=true,
+    num_nodes=None,
+    retain_extra_properties=true
+))]
+#[allow(clippy::too_many_arguments)]
+fn py_import_arrow(
+    py: Python<'_>,
+    data: &Bound<'_, PyAny>,
+    src_col: &str,
+    dst_col: &str,
+    weight_col: Option<String>,
+    timestamp_col: Option<String>,
+    directed: bool,
+    num_nodes: Option<usize>,
+    retain_extra_properties: bool,
+) -> PyResult<PyGraph> {
+    let batches = extract_arrow_batches(py, data)?;
+    let opts = ArrowEdgeOpts {
+        src_col: src_col.to_string(),
+        dst_col: dst_col.to_string(),
+        weight_col,
+        timestamp_col,
+        directed,
+        num_nodes_hint: num_nodes,
+        retain_extra_properties,
+    };
+    on_thread(py, move || {
+        let g = tg::import_arrow(&batches, &opts)?;
         Ok(PyGraph { inner: g })
     })
 }
@@ -1134,6 +1470,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyGraph>()?;
     m.add_class::<PyFeatureSet>()?;
     m.add_class::<PyVectorSet>()?;
+    m.add_class::<PyBufferView>()?;
+    m.add_class::<PyArrowRecordBatchView>()?;
     m.add_class::<PyClusterHandle>()?;
     m.add_class::<PyWorkerServer>()?;
     m.add_function(wrap_pyfunction!(py_set_engine, m)?)?;
@@ -1151,6 +1489,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_import_csv, m)?)?;
     m.add_function(wrap_pyfunction!(py_scan_csv, m)?)?;
     m.add_function(wrap_pyfunction!(py_import_edges, m)?)?;
+    m.add_function(wrap_pyfunction!(py_import_temporal_edges, m)?)?;
+    m.add_function(wrap_pyfunction!(py_import_arrow, m)?)?;
     m.add_function(wrap_pyfunction!(py_import_edges_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(py_import_csr, m)?)?;
     m.add_function(wrap_pyfunction!(py_import_graphar, m)?)?;

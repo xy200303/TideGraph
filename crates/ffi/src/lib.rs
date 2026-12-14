@@ -18,17 +18,17 @@ use std::ptr;
 use std::slice;
 use std::sync::Mutex;
 
-use arrow::array::Array;
-use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema, to_ffi};
-use tg_core::{CsvEdgeOpts, CsvFeatureOpts, Error};
+use arrow::array::{Array, StructArray};
+use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema, from_ffi, to_ffi};
+use tg_core::{ArrowEdgeOpts, CsvEdgeOpts, CsvFeatureOpts, Error, RecordBatch};
 use tg_distributed::connect_cluster;
 use tg_runtime::{
-    BuildOpts, Engine, FeatureSet, Graph, VectorSet, current_engine, encode_features_csr,
-    ensure_builtin_backends, export_csv, export_graphar, export_ipc, import_csr, import_csv,
-    import_csv_with, import_edges, import_graphar, import_ipc_mmap, list_backends_json,
-    load_features_csv, load_features_csv_with, load_features_parquet, load_vectors, reset_engine,
-    resolve_engine, scan_csv_with, scan_features_csv_with, scan_graphar, scan_ipc, set_engine,
-    set_engine_by_name,
+    BuildOpts, Engine, FeatureSet, Graph, VectorPrecision, VectorSet, VizOpts, current_engine,
+    encode_features_csr, ensure_builtin_backends, export_csv, export_graphar, export_html_with,
+    export_ipc, import_arrow, import_csr, import_csv, import_csv_with, import_edges,
+    import_graphar, import_ipc_mmap, import_temporal_edges, list_backends_json, load_features_csv,
+    load_features_csv_with, load_features_parquet, load_vectors, reset_engine, resolve_engine,
+    scan_csv_with, scan_features_csv_with, scan_graphar, scan_ipc, set_engine, set_engine_by_name,
 };
 
 /// Last error text, shared by every thread.
@@ -291,6 +291,7 @@ unsafe fn parse_csv_edge_opts(opts: *const TgCsvEdgeOptions) -> Result<CsvEdgeOp
             o.chunk_nodes
         },
         cache_dir: parse_optional_path(o.cache_dir, "cache_dir")?,
+        ..CsvEdgeOpts::default()
     })
 }
 
@@ -689,6 +690,100 @@ pub unsafe extern "C" fn tg_import_edges(
     })
 }
 
+/// Import a temporal graph from `(src, dst, weight, timestamp_ms)` arrays (`tg_import_temporal_edges`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_import_temporal_edges(
+    num_nodes_hint: usize,
+    src_ids: *const u32,
+    dst_ids: *const u32,
+    weights: *const f32,
+    timestamps_ms: *const i64,
+    num_edges: usize,
+    directed: bool,
+    out_graph: *mut *mut TgGraph,
+) -> TgStatus {
+    ffi_guard(|| {
+        if out_graph.is_null() {
+            return Err(Error::InvalidArgument(
+                "null out_graph in tg_import_temporal_edges".into(),
+            ));
+        }
+        if num_edges > 0 && (src_ids.is_null() || dst_ids.is_null() || timestamps_ms.is_null()) {
+            return Err(Error::InvalidArgument(
+                "null src_ids, dst_ids, or timestamps_ms with non-zero num_edges".into(),
+            ));
+        }
+        let mut quads = Vec::with_capacity(num_edges);
+        if num_edges > 0 {
+            let srcs = unsafe { slice::from_raw_parts(src_ids, num_edges) };
+            let dsts = unsafe { slice::from_raw_parts(dst_ids, num_edges) };
+            let tss = unsafe { slice::from_raw_parts(timestamps_ms, num_edges) };
+            if weights.is_null() {
+                for i in 0..num_edges {
+                    quads.push((srcs[i], dsts[i], 1.0_f32, tss[i]));
+                }
+            } else {
+                let wts = unsafe { slice::from_raw_parts(weights, num_edges) };
+                for i in 0..num_edges {
+                    quads.push((srcs[i], dsts[i], wts[i], tss[i]));
+                }
+            }
+        }
+        let hint = if num_nodes_hint == 0 {
+            None
+        } else {
+            Some(num_nodes_hint)
+        };
+        let g = import_temporal_edges(hint, &quads, directed)?;
+        unsafe {
+            *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
+        }
+        Ok(())
+    })
+}
+
+/// Import a graph from an Apache Arrow C Data Interface struct `RecordBatch` (`tg_import_arrow_batch`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_import_arrow_batch(
+    batch_array: *mut FFI_ArrowArray,
+    batch_schema: *mut FFI_ArrowSchema,
+    src_col: *const c_char,
+    dst_col: *const c_char,
+    weight_col: *const c_char,
+    timestamp_col: *const c_char,
+    directed: bool,
+    out_graph: *mut *mut TgGraph,
+) -> TgStatus {
+    ffi_guard(|| {
+        if batch_array.is_null() || batch_schema.is_null() || out_graph.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_import_arrow_batch".into(),
+            ));
+        }
+        let owned_arr = unsafe { ptr::replace(batch_array, FFI_ArrowArray::empty()) };
+        let schema_ref = unsafe { &*batch_schema };
+        let array_data = unsafe { from_ffi(owned_arr, schema_ref) }?;
+        let struct_arr = StructArray::from(array_data);
+        let batch = RecordBatch::from(&struct_arr);
+
+        let src_name = parse_optional_string(src_col, "src_col")?.unwrap_or_else(|| "src".into());
+        let dst_name = parse_optional_string(dst_col, "dst_col")?.unwrap_or_else(|| "dst".into());
+        let w_name = parse_optional_string(weight_col, "weight_col")?;
+        let ts_name = parse_optional_string(timestamp_col, "timestamp_col")?;
+
+        let opts = ArrowEdgeOpts::new()
+            .with_endpoints(src_name, dst_name)
+            .with_weight_col(w_name)
+            .with_timestamp_col(ts_name)
+            .with_directed(directed);
+        let g = import_arrow(&[batch], &opts)?;
+        unsafe {
+            *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
+        }
+        Ok(())
+    })
+}
+
 /// Import an existing graph directly from CSR arrays (`indptr`, `indices`, `weights`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_import_csr(
@@ -1070,6 +1165,33 @@ pub unsafe extern "C" fn tg_build_cosine_knn(
         }
         let vs = unsafe { &(*vectors).inner };
         let mut opts = BuildOpts::new(top_k, threshold_tau);
+        opts.out_dir = parse_optional_path(out_dir, "out_dir")?;
+        let g = vs.build_cosine_knn_on(&opts, resolve_c_engine(engine)?)?;
+        unsafe {
+            *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
+        }
+        Ok(())
+    })
+}
+
+/// Build a half-precision (`f16` packed storage, `f32` dot accumulation) Top-K Cosine KNN graph (`tg_build_cosine_knn_f16`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_build_cosine_knn_f16(
+    vectors: *const TgVectorSet,
+    top_k: usize,
+    threshold_tau: f32,
+    out_dir: *const c_char,
+    engine: TgEngine,
+    out_graph: *mut *mut TgGraph,
+) -> TgStatus {
+    ffi_guard(|| {
+        if vectors.is_null() || out_graph.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_build_cosine_knn_f16".into(),
+            ));
+        }
+        let vs = unsafe { &(*vectors).inner };
+        let mut opts = BuildOpts::new(top_k, threshold_tau).with_precision(VectorPrecision::F16);
         opts.out_dir = parse_optional_path(out_dir, "out_dir")?;
         let g = vs.build_cosine_knn_on(&opts, resolve_c_engine(engine)?)?;
         unsafe {
@@ -1926,6 +2048,177 @@ pub unsafe extern "C" fn tg_graph_filter_edges(
 
 /// Minimum spanning forest as parallel `src`, `dst` and `weights` buffers (`tg_graph_mst`).
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_filter_time_window(
+    graph: *const TgGraph,
+    min_ts_ms: i64,
+    max_ts_ms: i64,
+    out_graph: *mut *mut TgGraph,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_graph.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_filter_time_window".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let sub = g.filter_time_window(min_ts_ms, max_ts_ms)?;
+        unsafe {
+            *out_graph = Box::into_raw(Box::new(TgGraph { inner: sub }));
+        }
+        Ok(())
+    })
+}
+
+/// Incrementally insert or update `(src, dst, weight)` edges via the delta overlay (`tg_graph_add_edges`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_add_edges(
+    graph: *mut TgGraph,
+    src_ids: *const u32,
+    dst_ids: *const u32,
+    weights: *const f32,
+    num_edges: usize,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() {
+            return Err(Error::InvalidArgument(
+                "null graph pointer in tg_graph_add_edges".into(),
+            ));
+        }
+        if num_edges > 0 && (src_ids.is_null() || dst_ids.is_null()) {
+            return Err(Error::InvalidArgument(
+                "null src_ids or dst_ids with non-zero num_edges".into(),
+            ));
+        }
+        let mut triples = Vec::with_capacity(num_edges);
+        if num_edges > 0 {
+            let srcs = unsafe { slice::from_raw_parts(src_ids, num_edges) };
+            let dsts = unsafe { slice::from_raw_parts(dst_ids, num_edges) };
+            if weights.is_null() {
+                for i in 0..num_edges {
+                    triples.push((srcs[i], dsts[i], 1.0_f32));
+                }
+            } else {
+                let wts = unsafe { slice::from_raw_parts(weights, num_edges) };
+                for i in 0..num_edges {
+                    triples.push((srcs[i], dsts[i], wts[i]));
+                }
+            }
+        }
+        let g = unsafe { &mut (*graph).inner };
+        g.add_edges(&triples)
+    })
+}
+
+/// Incrementally insert or update timestamped `(src, dst, weight, timestamp_ms)` edges (`tg_graph_add_temporal_edges`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_add_temporal_edges(
+    graph: *mut TgGraph,
+    src_ids: *const u32,
+    dst_ids: *const u32,
+    weights: *const f32,
+    timestamps_ms: *const i64,
+    num_edges: usize,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() {
+            return Err(Error::InvalidArgument(
+                "null graph pointer in tg_graph_add_temporal_edges".into(),
+            ));
+        }
+        if num_edges > 0 && (src_ids.is_null() || dst_ids.is_null() || timestamps_ms.is_null()) {
+            return Err(Error::InvalidArgument(
+                "null src_ids, dst_ids, or timestamps_ms with non-zero num_edges".into(),
+            ));
+        }
+        let mut quads = Vec::with_capacity(num_edges);
+        if num_edges > 0 {
+            let srcs = unsafe { slice::from_raw_parts(src_ids, num_edges) };
+            let dsts = unsafe { slice::from_raw_parts(dst_ids, num_edges) };
+            let tss = unsafe { slice::from_raw_parts(timestamps_ms, num_edges) };
+            if weights.is_null() {
+                for i in 0..num_edges {
+                    quads.push((srcs[i], dsts[i], 1.0_f32, tss[i]));
+                }
+            } else {
+                let wts = unsafe { slice::from_raw_parts(weights, num_edges) };
+                for i in 0..num_edges {
+                    quads.push((srcs[i], dsts[i], wts[i], tss[i]));
+                }
+            }
+        }
+        let g = unsafe { &mut (*graph).inner };
+        g.add_temporal_edges(&quads)
+    })
+}
+
+/// Incrementally delete `(src, dst)` edges via delta tombstones (`tg_graph_remove_edges`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_remove_edges(
+    graph: *mut TgGraph,
+    src_ids: *const u32,
+    dst_ids: *const u32,
+    num_edges: usize,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() {
+            return Err(Error::InvalidArgument(
+                "null graph pointer in tg_graph_remove_edges".into(),
+            ));
+        }
+        if num_edges > 0 && (src_ids.is_null() || dst_ids.is_null()) {
+            return Err(Error::InvalidArgument(
+                "null src_ids or dst_ids with non-zero num_edges".into(),
+            ));
+        }
+        let mut pairs = Vec::with_capacity(num_edges);
+        if num_edges > 0 {
+            let srcs = unsafe { slice::from_raw_parts(src_ids, num_edges) };
+            let dsts = unsafe { slice::from_raw_parts(dst_ids, num_edges) };
+            for i in 0..num_edges {
+                pairs.push((srcs[i], dsts[i]));
+            }
+        }
+        let g = unsafe { &mut (*graph).inner };
+        g.remove_edges(&pairs)
+    })
+}
+
+/// Explicitly compact pending delta edges into the base 64-byte aligned CSR (`tg_graph_compact`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_compact(graph: *mut TgGraph) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() {
+            return Err(Error::InvalidArgument(
+                "null graph pointer in tg_graph_compact".into(),
+            ));
+        }
+        let g = unsafe { &mut (*graph).inner };
+        g.compact()
+    })
+}
+
+/// Query number of uncompacted delta entries currently buffered (`tg_graph_pending_delta_edges`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_pending_delta_edges(
+    graph: *const TgGraph,
+    out_pending_edges: *mut usize,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_pending_edges.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_pending_delta_edges".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        unsafe {
+            *out_pending_edges = g.pending_delta_edges();
+        }
+        Ok(())
+    })
+}
+
+/// Minimum spanning forest as parallel `src`, `dst` and `weights` buffers (`tg_graph_mst`).
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_mst(
     graph: *const TgGraph,
     engine: TgEngine,
@@ -2153,6 +2446,83 @@ pub unsafe extern "C" fn tg_node_names_free(names: *mut *mut c_char, count: usiz
         }
         drop(unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(names, count)) });
     }));
+}
+
+/// Pure zero-compute export of an interactive Cosmograph (`@cosmograph/cosmos`) HTML viewer to `html_path`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_export_html(
+    graph: *const TgGraph,
+    html_path: *const c_char,
+    max_nodes: usize,
+    max_edges: usize,
+    coords_x: *const f32,
+    coords_y: *const f32,
+    communities: *const u32,
+    node_scores: *const f32,
+    attr_len: usize,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() {
+            return Err(Error::InvalidArgument(
+                "null graph pointer in tg_export_html".into(),
+            ));
+        }
+        let path_str = unsafe { cstr_to_str(html_path, "html_path")? };
+        let g = unsafe { &(*graph).inner };
+        let mut opts = VizOpts::new()
+            .with_max_nodes(if max_nodes == 0 { 100_000 } else { max_nodes })
+            .with_max_edges(if max_edges == 0 { 500_000 } else { max_edges });
+        if !coords_x.is_null() || !coords_y.is_null() {
+            if coords_x.is_null() || coords_y.is_null() {
+                return Err(Error::InvalidArgument(
+                    "both coords_x and coords_y must be non-null when passing coordinates".into(),
+                ));
+            }
+            let xs = unsafe { slice::from_raw_parts(coords_x, attr_len) }.to_vec();
+            let ys = unsafe { slice::from_raw_parts(coords_y, attr_len) }.to_vec();
+            opts = opts.with_coords(xs, ys);
+        }
+        if !communities.is_null() {
+            let cs = unsafe { slice::from_raw_parts(communities, attr_len) }.to_vec();
+            opts = opts.with_communities(cs);
+        }
+        if !node_scores.is_null() {
+            let sc = unsafe { slice::from_raw_parts(node_scores, attr_len) }.to_vec();
+            opts = opts.with_node_scores(sc);
+        }
+        export_html_with(g, Path::new(path_str), &opts)
+    })
+}
+
+/// Explicitly compute 2D Barnes-Hut ForceAtlas2 layout coordinates (`out_x`, `out_y`) for [`TgGraph`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_layout_forceatlas2(
+    graph: *const TgGraph,
+    iterations: u32,
+    communities: *const u32,
+    communities_len: usize,
+    out_x: *mut TgF32Buffer,
+    out_y: *mut TgF32Buffer,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_x.is_null() || out_y.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_layout_forceatlas2".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let comm_slice = if communities.is_null() {
+            None
+        } else {
+            Some(unsafe { slice::from_raw_parts(communities, communities_len) })
+        };
+        let layout = g.layout_forceatlas2_with(iterations, comm_slice)?;
+        unsafe {
+            *out_x = vec_f32_into_buf(layout.x);
+            *out_y = vec_f32_into_buf(layout.y);
+        }
+        Ok(())
+    })
 }
 
 /// Free a [`TgF32Buffer`] returned by TideGraph FFI calls.

@@ -12,16 +12,18 @@ use std::thread;
 use tg_backend::{
     AnalyticsOp, AnalyticsPlugin, CommunityResult, DEFAULT_DOPH_SEED, Engine, HitsResult,
     ImplicitPprResult, KernelOp, PageRankResult, QualityObjective, SimilarityMode,
-    TopKHeapWorkspace, TriangleResult, encode_doph_signatures, global_registry, resolve_engine,
+    TopKHeapWorkspace, TriangleResult, VectorPrecision, encode_doph_signatures, global_registry,
+    resolve_engine,
 };
 use tg_core::{
-    ArrowCsrView, BipartiteFeatureSet, CsrGraph, CsvEdgeOpts, CsvFeatureOpts, DenseVectorSet,
-    DiskFeatureCatalog, DiskGraphCatalog, EntityTileShard, Error, Result, StreamingGraphArWriter,
-    VectorTileShard, encode_features_csr as core_encode_csr,
-    encode_features_slice as core_encode_slice, export_graph_csv, export_graph_graphar,
-    export_graph_ipc, import_graph_csr, import_graph_csv, import_graph_csv_with,
-    import_graph_edges, import_graph_graphar, import_graph_ipc_mmap,
-    load_features_csv as core_load_feat_csv, load_features_csv_with as core_load_feat_csv_with,
+    ArrowCsrView, ArrowEdgeOpts, BipartiteFeatureSet, CsrGraph, CsvEdgeOpts, CsvFeatureOpts,
+    DeltaOverlay, DenseVectorSet, DiskFeatureCatalog, DiskGraphCatalog, EntityTileShard, Error,
+    PropertyPredicate, RecordBatch, Result, StreamingGraphArWriter, VectorTileShard,
+    encode_features_csr as core_encode_csr, encode_features_slice as core_encode_slice,
+    export_graph_csv, export_graph_graphar, export_graph_ipc, import_graph_arrow_batches,
+    import_graph_csr, import_graph_csv, import_graph_csv_with, import_graph_edges,
+    import_graph_graphar, import_graph_ipc_mmap, load_features_csv as core_load_feat_csv,
+    load_features_csv_with as core_load_feat_csv_with,
     load_features_parquet as core_load_feat_parquet, load_tile_arrow_ipc_mmap,
     load_vectors as core_load_vectors, save_tile_arrow_ipc,
     scan_features_csv_sharded as core_scan_feat_csv_sharded,
@@ -31,6 +33,9 @@ use tg_model::{BackendCache, FeatureView, Fragment, GraphView};
 
 use crate::builtin::ensure_builtin_backends;
 use crate::checkpoint::CheckpointManifest;
+use crate::viz::{
+    Layout2D, VizOpts, compute_layout_forceatlas2, export_interactive_html, render_interactive_html,
+};
 
 /// Pluggable multi-worker similarity & KNN graph construction hook (implemented by `tg-distributed`).
 pub trait DistributedFeatureBuilder: Send + Sync + 'static {
@@ -82,6 +87,8 @@ pub struct BuildOpts {
     pub out_dir: Option<PathBuf>,
     /// When `true` and `out_dir` is specified, returns a `< 1 MB` `DiskScanned` [`Graph`] instead of concatenating all tiles in RAM.
     pub return_disk_scanned: bool,
+    /// Numerical storage precision for `build_cosine_knn` (`VectorPrecision::F32` or `VectorPrecision::F16`).
+    pub precision: VectorPrecision,
 }
 
 impl Default for BuildOpts {
@@ -93,6 +100,7 @@ impl Default for BuildOpts {
             work_dir: None,
             out_dir: None,
             return_disk_scanned: false,
+            precision: VectorPrecision::F32,
         }
     }
 }
@@ -130,11 +138,112 @@ impl BuildOpts {
         self.return_disk_scanned = disk_scanned;
         self
     }
+
+    /// Select half-precision (`f16` packed storage, `f32` accumulation) or full `f32` for `build_cosine_knn`.
+    pub fn with_precision(mut self, precision: VectorPrecision) -> Self {
+        self.precision = precision;
+        self
+    }
+
+    /// Convenience toggle for half-precision (`f16`) `build_cosine_knn`.
+    pub fn with_f16(mut self, enable_f16: bool) -> Self {
+        self.precision = if enable_f16 {
+            VectorPrecision::F16
+        } else {
+            VectorPrecision::F32
+        };
+        self
+    }
+}
+
+const DEFAULT_DELTA_COMPACT_MIN_EDGES: usize = 16_384;
+
+struct InMemoryGraphState {
+    base_fragment: Fragment,
+    delta: DeltaOverlay,
+    compacted_snapshot: OnceLock<Fragment>,
+    auto_compact_threshold_edges: usize,
+}
+
+impl Clone for InMemoryGraphState {
+    fn clone(&self) -> Self {
+        let snap = OnceLock::new();
+        if let Some(existing) = self.compacted_snapshot.get() {
+            let _ = snap.set(existing.clone());
+        }
+        Self {
+            base_fragment: self.base_fragment.clone(),
+            delta: self.delta.clone(),
+            compacted_snapshot: snap,
+            auto_compact_threshold_edges: self.auto_compact_threshold_edges,
+        }
+    }
+}
+
+impl InMemoryGraphState {
+    fn new(fragment: Fragment) -> Self {
+        let base_edges = fragment.csr.num_edges();
+        let threshold = (base_edges / 8).max(DEFAULT_DELTA_COMPACT_MIN_EDGES);
+        Self {
+            base_fragment: fragment,
+            delta: DeltaOverlay::new(),
+            compacted_snapshot: OnceLock::new(),
+            auto_compact_threshold_edges: threshold,
+        }
+    }
+
+    #[inline]
+    fn active_fragment(&self) -> Result<&Fragment> {
+        if self.delta.is_empty() {
+            return Ok(&self.base_fragment);
+        }
+        if let Some(snap) = self.compacted_snapshot.get() {
+            return Ok(snap);
+        }
+        let merged = self.delta.compact_with_base(&self.base_fragment.csr)?;
+        let frag = Fragment::from_single_csr(Arc::new(merged));
+        let _ = self.compacted_snapshot.set(frag);
+        self.compacted_snapshot
+            .get()
+            .ok_or_else(|| Error::Internal("compacted_snapshot initialization race".into()))
+    }
+
+    fn active_fragment_infallible(&self) -> &Fragment {
+        self.active_fragment().unwrap_or(&self.base_fragment)
+    }
+
+    fn prepare_for_mutation(&mut self) {
+        if let Some(snap) = self.compacted_snapshot.take() {
+            self.base_fragment = snap;
+            self.delta.clear();
+        }
+    }
+
+    fn maybe_auto_compact(&mut self) -> Result<()> {
+        if self.delta.pending_entries() >= self.auto_compact_threshold_edges {
+            self.compact_now()?;
+        }
+        Ok(())
+    }
+
+    fn compact_now(&mut self) -> Result<()> {
+        if let Some(snap) = self.compacted_snapshot.take() {
+            self.base_fragment = snap;
+            self.delta.clear();
+            return Ok(());
+        }
+        if !self.delta.is_empty() {
+            let merged = self.delta.compact_with_base(&self.base_fragment.csr)?;
+            self.base_fragment = Fragment::from_single_csr(Arc::new(merged));
+            self.delta.clear();
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
 enum GraphBacking {
-    InMemory { fragment: Fragment },
+    InMemory { state: Box<InMemoryGraphState> },
     DiskScanned { catalog: Arc<DiskGraphCatalog> },
 }
 
@@ -170,7 +279,9 @@ impl Graph {
         ensure_builtin_backends();
         Self {
             backing: GraphBacking::InMemory {
-                fragment: Fragment::from_single_csr(Arc::new(csr)),
+                state: Box::new(InMemoryGraphState::new(Fragment::from_single_csr(
+                    Arc::new(csr),
+                ))),
             },
             cache: BackendCache::new(),
         }
@@ -180,7 +291,9 @@ impl Graph {
     pub fn from_fragment(fragment: Fragment) -> Self {
         ensure_builtin_backends();
         Self {
-            backing: GraphBacking::InMemory { fragment },
+            backing: GraphBacking::InMemory {
+                state: Box::new(InMemoryGraphState::new(fragment)),
+            },
             cache: BackendCache::new(),
         }
     }
@@ -196,11 +309,13 @@ impl Graph {
         }
     }
 
-    /// Construct a borrowed [`GraphView`] for plugin execution.
+    /// Construct a borrowed [`GraphView`] for plugin execution (lazily compacting pending delta edges if any).
     #[inline]
     pub fn view(&self) -> GraphView<'_> {
         match &self.backing {
-            GraphBacking::InMemory { fragment } => GraphView::from_fragment(fragment, &self.cache),
+            GraphBacking::InMemory { state } => {
+                GraphView::from_fragment(state.active_fragment_infallible(), &self.cache)
+            }
             GraphBacking::DiskScanned { catalog } => GraphView::from_catalog(catalog, &self.cache),
         }
     }
@@ -250,12 +365,23 @@ impl Graph {
     // ZERO-COPY VIEWS & EXPORT
     // ========================================================================
 
-    /// Borrow underlying [`CsrGraph`] in $O(1)$ if `InMemory` (returns error on `DiskScanned`).
+    /// Borrow underlying [`CsrGraph`] in $O(1)$ if `InMemory` (lazily compacting pending delta edges if any).
     pub fn as_csr(&self) -> Result<&CsrGraph> {
         match &self.backing {
-            GraphBacking::InMemory { fragment } => Ok(fragment.csr.as_ref()),
+            GraphBacking::InMemory { state } => Ok(state.active_fragment()?.csr.as_ref()),
             GraphBacking::DiskScanned { .. } => Err(Error::InvalidArgument(
                 "zero-copy CSR slice view requires an InMemory graph (use import_* or subgraph first)".into(),
+            )),
+        }
+    }
+
+    /// Borrow shared `Arc<CsrGraph>` for zero-copy DLPack / Arrow FFI buffer ownership pinning.
+    pub fn shared_csr(&self) -> Result<Arc<CsrGraph>> {
+        match &self.backing {
+            GraphBacking::InMemory { state } => Ok(Arc::clone(&state.active_fragment()?.csr)),
+            GraphBacking::DiskScanned { .. } => Err(Error::InvalidArgument(
+                "zero-copy shared CSR requires an InMemory graph (use import_* or subgraph first)"
+                    .into(),
             )),
         }
     }
@@ -283,7 +409,9 @@ impl Graph {
     /// Borrow optional external string node labels (`length == num_nodes`) for `InMemory` graphs.
     pub fn node_names(&self) -> Option<&[String]> {
         match &self.backing {
-            GraphBacking::InMemory { fragment } => fragment.csr.node_names.as_deref(),
+            GraphBacking::InMemory { state } => {
+                state.active_fragment().ok()?.csr.node_names.as_deref()
+            }
             GraphBacking::DiskScanned { .. } => None,
         }
     }
@@ -291,7 +419,7 @@ impl Graph {
     /// Load optional external string node labels (`length == num_nodes`) for either `InMemory` or `DiskScanned` graphs.
     pub fn load_node_names(&self) -> Result<Option<Vec<String>>> {
         match &self.backing {
-            GraphBacking::InMemory { fragment } => Ok(fragment.csr.node_names.clone()),
+            GraphBacking::InMemory { state } => Ok(state.active_fragment()?.csr.node_names.clone()),
             GraphBacking::DiskScanned { catalog } => catalog.load_node_names(),
         }
     }
@@ -299,8 +427,8 @@ impl Graph {
     /// Export graph topology to an Apache GraphAr chunked Snappy Parquet directory.
     pub fn export_graphar(&self, root_dir: &Path, chunk_nodes: usize) -> Result<()> {
         match &self.backing {
-            GraphBacking::InMemory { fragment } => {
-                export_graph_graphar(&fragment.csr, root_dir, chunk_nodes)
+            GraphBacking::InMemory { state } => {
+                export_graph_graphar(&state.active_fragment()?.csr, root_dir, chunk_nodes)
             }
             GraphBacking::DiskScanned { catalog } => {
                 let mem = catalog.materialize_in_memory()?;
@@ -312,7 +440,9 @@ impl Graph {
     /// Export graph topology to 64-byte aligned Arrow IPC files for 0ms `mmap`.
     pub fn export_ipc(&self, ipc_prefix: &Path) -> Result<()> {
         match &self.backing {
-            GraphBacking::InMemory { fragment } => export_graph_ipc(&fragment.csr, ipc_prefix),
+            GraphBacking::InMemory { state } => {
+                export_graph_ipc(&state.active_fragment()?.csr, ipc_prefix)
+            }
             GraphBacking::DiskScanned { catalog } => {
                 let mem = catalog.materialize_in_memory()?;
                 export_graph_ipc(&mem, ipc_prefix)
@@ -323,17 +453,266 @@ impl Graph {
     /// Export top `max_edges` highest-weight edges to a human-readable CSV file.
     pub fn export_csv(&self, csv_path: &Path, max_edges: usize) -> Result<()> {
         match &self.backing {
-            GraphBacking::InMemory { fragment } => export_graph_csv(
-                &fragment.csr,
-                fragment.csr.node_names.as_deref(),
-                csv_path,
-                max_edges,
-            ),
+            GraphBacking::InMemory { state } => {
+                let csr = &state.active_fragment()?.csr;
+                export_graph_csv(csr, csr.node_names.as_deref(), csv_path, max_edges)
+            }
             GraphBacking::DiskScanned { catalog } => {
                 let mem = catalog.materialize_in_memory()?;
                 export_graph_csv(&mem, mem.node_names.as_deref(), csv_path, max_edges)
             }
         }
+    }
+
+    pub(crate) fn disk_catalog(&self) -> Result<&DiskGraphCatalog> {
+        match &self.backing {
+            GraphBacking::DiskScanned { catalog } => Ok(catalog),
+            GraphBacking::InMemory { .. } => Err(Error::InvalidArgument(
+                "disk_catalog requested on an InMemory graph".into(),
+            )),
+        }
+    }
+
+    /// Explicitly compute 2D Barnes-Hut ForceAtlas2 layout coordinates (`[-1.0, 1.0]`) in parallel.
+    pub fn layout_forceatlas2(&self, iterations: u32) -> Result<Layout2D> {
+        compute_layout_forceatlas2(self, iterations, None)
+    }
+
+    /// Explicitly compute 2D Barnes-Hut ForceAtlas2 layout coordinates with optional caller-provided `communities`.
+    pub fn layout_forceatlas2_with(
+        &self,
+        iterations: u32,
+        communities: Option<&[u32]>,
+    ) -> Result<Layout2D> {
+        compute_layout_forceatlas2(self, iterations, communities)
+    }
+
+    /// Pure zero-compute serialization into an interactive Cosmograph (`@cosmograph/cosmos`) HTML string.
+    pub fn to_html(&self) -> Result<String> {
+        render_interactive_html(self, &VizOpts::default())
+    }
+
+    /// Pure zero-compute serialization into an interactive Cosmograph (`@cosmograph/cosmos`) HTML string with [`VizOpts`].
+    pub fn to_html_with(&self, opts: &VizOpts) -> Result<String> {
+        render_interactive_html(self, opts)
+    }
+
+    /// Pure zero-compute export of an interactive Cosmograph (`@cosmograph/cosmos`) HTML file to `html_path`.
+    pub fn export_html(&self, html_path: &Path) -> Result<()> {
+        export_interactive_html(self, html_path, &VizOpts::default())
+    }
+
+    /// Pure zero-compute export of an interactive Cosmograph (`@cosmograph/cosmos`) HTML file with [`VizOpts`].
+    pub fn export_html_with(&self, html_path: &Path, opts: &VizOpts) -> Result<()> {
+        export_interactive_html(self, html_path, opts)
+    }
+
+    // ========================================================================
+    // DYNAMIC INCREMENTAL GRAPH (`DeltaOverlay`), TEMPORAL & ARROW PROPERTIES
+    // ========================================================================
+
+    /// Insert or update `(src, dst, weight)` edges in $O(1)$ per edge via the incremental delta buffer.
+    ///
+    /// Point and neighborhood queries reflect mutations immediately without rebuilding the base CSR;
+    /// full-graph CSR compaction runs lazily on analytics execution or when `pending_delta_edges`
+    /// reaches the auto-compaction threshold.
+    pub fn add_edges(&mut self, edges: &[(u32, u32, f32)]) -> Result<()> {
+        match &mut self.backing {
+            GraphBacking::InMemory { state } => {
+                state.prepare_for_mutation();
+                let directed = state.base_fragment.csr.directed;
+                state.delta.add_edges(edges, directed)?;
+                self.cache.clear();
+                state.maybe_auto_compact()
+            }
+            GraphBacking::DiskScanned { .. } => Err(Error::InvalidArgument(
+                "incremental add_edges requires an InMemory graph (use import_* first)".into(),
+            )),
+        }
+    }
+
+    /// Insert or update timestamped `(src, dst, weight, timestamp_ms)` edges in $O(1)$ per edge.
+    pub fn add_temporal_edges(&mut self, edges: &[(u32, u32, f32, i64)]) -> Result<()> {
+        match &mut self.backing {
+            GraphBacking::InMemory { state } => {
+                state.prepare_for_mutation();
+                let directed = state.base_fragment.csr.directed;
+                state.delta.add_temporal_edges(edges, directed)?;
+                self.cache.clear();
+                state.maybe_auto_compact()
+            }
+            GraphBacking::DiskScanned { .. } => Err(Error::InvalidArgument(
+                "incremental add_temporal_edges requires an InMemory graph".into(),
+            )),
+        }
+    }
+
+    /// Delete `(src, dst)` edges in $O(1)$ per edge via delta tombstones.
+    pub fn remove_edges(&mut self, pairs: &[(u32, u32)]) -> Result<()> {
+        match &mut self.backing {
+            GraphBacking::InMemory { state } => {
+                state.prepare_for_mutation();
+                let directed = state.base_fragment.csr.directed;
+                state.delta.remove_edges(pairs, directed);
+                self.cache.clear();
+                state.maybe_auto_compact()
+            }
+            GraphBacking::DiskScanned { .. } => Err(Error::InvalidArgument(
+                "incremental remove_edges requires an InMemory graph".into(),
+            )),
+        }
+    }
+
+    /// Explicitly compact buffered delta insertions and tombstones into the base 64B-aligned CSR.
+    pub fn compact(&mut self) -> Result<()> {
+        match &mut self.backing {
+            GraphBacking::InMemory { state } => {
+                if !state.delta.is_empty() {
+                    self.cache.clear();
+                }
+                state.compact_now()
+            }
+            GraphBacking::DiskScanned { .. } => Ok(()),
+        }
+    }
+
+    /// Number of uncompacted delta upsert and tombstone entries currently buffered.
+    pub fn pending_delta_edges(&self) -> usize {
+        match &self.backing {
+            GraphBacking::InMemory { state } => {
+                if state.compacted_snapshot.get().is_some() {
+                    0
+                } else {
+                    state.delta.pending_entries()
+                }
+            }
+            GraphBacking::DiskScanned { .. } => 0,
+        }
+    }
+
+    /// Configure the buffered delta entry threshold triggering automatic background CSR compaction.
+    pub fn set_auto_compact_threshold(&mut self, threshold_edges: usize) {
+        if let GraphBacking::InMemory { state } = &mut self.backing {
+            state.auto_compact_threshold_edges = threshold_edges.max(1);
+        }
+    }
+
+    /// True if per-edge millisecond timestamps are attached to this graph.
+    pub fn has_timestamps(&self) -> bool {
+        match &self.backing {
+            GraphBacking::InMemory { state } => state
+                .active_fragment()
+                .ok()
+                .is_some_and(|f| f.csr.timestamps_ms.is_some()),
+            GraphBacking::DiskScanned { .. } => false,
+        }
+    }
+
+    /// Borrow per-edge millisecond timestamps (`length == num_edges`) when attached.
+    pub fn as_timestamps_ms(&self) -> Result<Option<&[i64]>> {
+        Ok(self.as_csr()?.timestamps_ms.as_deref())
+    }
+
+    /// Query edge timestamp `(src, dst)` in milliseconds.
+    pub fn edge_timestamp_ms(&self, src: usize, dst: usize) -> Result<Option<i64>> {
+        match &self.backing {
+            GraphBacking::InMemory { state } => {
+                if let Some(snap) = state.compacted_snapshot.get() {
+                    return snap.csr.edge_timestamp_ms(src, dst);
+                }
+                if !state.delta.is_empty() {
+                    return state
+                        .delta
+                        .edge_timestamp_ms(&state.base_fragment.csr, src, dst);
+                }
+                state.base_fragment.csr.edge_timestamp_ms(src, dst)
+            }
+            GraphBacking::DiskScanned { .. } => Err(Error::InvalidArgument(
+                "edge_timestamp_ms requires an InMemory graph".into(),
+            )),
+        }
+    }
+
+    /// Retain only edges whose millisecond timestamp lies within `[min_ts_ms, max_ts_ms]`.
+    pub fn filter_time_window(&self, min_ts_ms: i64, max_ts_ms: i64) -> Result<Self> {
+        let csr = self.as_csr()?;
+        Ok(Self::from_csr(
+            csr.filter_time_window(min_ts_ms, max_ts_ms)?,
+        ))
+    }
+
+    /// Attach or replace multi-column Apache Arrow vertex properties (`num_rows == num_nodes`).
+    pub fn set_node_properties(&mut self, batch: Option<RecordBatch>) -> Result<()> {
+        self.compact()?;
+        match &mut self.backing {
+            GraphBacking::InMemory { state } => {
+                let updated = state
+                    .base_fragment
+                    .csr
+                    .as_ref()
+                    .clone()
+                    .with_node_properties(batch)?;
+                state.base_fragment = Fragment::from_single_csr(Arc::new(updated));
+                Ok(())
+            }
+            GraphBacking::DiskScanned { .. } => Err(Error::InvalidArgument(
+                "set_node_properties requires an InMemory graph".into(),
+            )),
+        }
+    }
+
+    /// Builder-style attachment of multi-column Apache Arrow vertex properties.
+    pub fn with_node_properties(mut self, batch: Option<RecordBatch>) -> Result<Self> {
+        self.set_node_properties(batch)?;
+        Ok(self)
+    }
+
+    /// Attach or replace multi-column Apache Arrow edge properties (`num_rows == num_edges`).
+    pub fn set_edge_properties(&mut self, batch: Option<RecordBatch>) -> Result<()> {
+        self.compact()?;
+        match &mut self.backing {
+            GraphBacking::InMemory { state } => {
+                let updated = state
+                    .base_fragment
+                    .csr
+                    .as_ref()
+                    .clone()
+                    .with_edge_properties(batch)?;
+                state.base_fragment = Fragment::from_single_csr(Arc::new(updated));
+                Ok(())
+            }
+            GraphBacking::DiskScanned { .. } => Err(Error::InvalidArgument(
+                "set_edge_properties requires an InMemory graph".into(),
+            )),
+        }
+    }
+
+    /// Builder-style attachment of multi-column Apache Arrow edge properties.
+    pub fn with_edge_properties(mut self, batch: Option<RecordBatch>) -> Result<Self> {
+        self.set_edge_properties(batch)?;
+        Ok(self)
+    }
+
+    /// Borrow attached multi-column Apache Arrow vertex property table if present.
+    pub fn node_properties(&self) -> Result<Option<&RecordBatch>> {
+        Ok(self.as_csr()?.node_properties.as_ref())
+    }
+
+    /// Borrow attached multi-column Apache Arrow edge property table if present.
+    pub fn edge_properties(&self) -> Result<Option<&RecordBatch>> {
+        Ok(self.as_csr()?.edge_properties.as_ref())
+    }
+
+    /// Filter vertices conjunctively (`AND`) across built-in and Arrow vertex property columns.
+    pub fn filter_nodes_by_properties(&self, predicates: &[PropertyPredicate]) -> Result<Self> {
+        let csr = self.as_csr()?;
+        Ok(Self::from_csr(csr.filter_nodes_by_properties(predicates)?))
+    }
+
+    /// Filter edges conjunctively (`AND`) across built-in and Arrow edge property columns.
+    pub fn filter_edges_by_properties(&self, predicates: &[PropertyPredicate]) -> Result<Self> {
+        let csr = self.as_csr()?;
+        Ok(Self::from_csr(csr.filter_edges_by_properties(predicates)?))
     }
 
     // ========================================================================
@@ -344,7 +723,13 @@ impl Graph {
     #[inline]
     pub fn num_nodes(&self) -> usize {
         match &self.backing {
-            GraphBacking::InMemory { fragment } => fragment.csr.num_nodes,
+            GraphBacking::InMemory { state } => {
+                if let Some(snap) = state.compacted_snapshot.get() {
+                    snap.csr.num_nodes
+                } else {
+                    state.delta.effective_num_nodes(&state.base_fragment.csr)
+                }
+            }
             GraphBacking::DiskScanned { catalog } => catalog.num_nodes,
         }
     }
@@ -353,7 +738,13 @@ impl Graph {
     #[inline]
     pub fn num_edges(&self) -> usize {
         match &self.backing {
-            GraphBacking::InMemory { fragment } => fragment.csr.num_edges(),
+            GraphBacking::InMemory { state } => {
+                if let Some(snap) = state.compacted_snapshot.get() {
+                    snap.csr.num_edges()
+                } else {
+                    state.delta.effective_num_edges(&state.base_fragment.csr)
+                }
+            }
             GraphBacking::DiskScanned { catalog } => catalog.num_edges,
         }
     }
@@ -362,7 +753,7 @@ impl Graph {
     #[inline]
     pub fn is_directed(&self) -> bool {
         match &self.backing {
-            GraphBacking::InMemory { fragment } => fragment.csr.directed,
+            GraphBacking::InMemory { state } => state.base_fragment.csr.directed,
             GraphBacking::DiskScanned { catalog } => catalog.directed,
         }
     }
@@ -398,7 +789,7 @@ impl Graph {
     #[inline]
     pub fn max_degree(&self) -> u32 {
         match &self.backing {
-            GraphBacking::InMemory { fragment } => fragment.csr.max_degree,
+            GraphBacking::InMemory { state } => state.active_fragment_infallible().csr.max_degree,
             GraphBacking::DiskScanned { catalog } => catalog.max_degree,
         }
     }
@@ -411,7 +802,15 @@ impl Graph {
     /// Out-degree of vertex `node_id`.
     pub fn out_degree(&self, node_id: usize) -> Result<u32> {
         match &self.backing {
-            GraphBacking::InMemory { fragment } => fragment.csr.out_degree(node_id),
+            GraphBacking::InMemory { state } => {
+                if let Some(snap) = state.compacted_snapshot.get() {
+                    return snap.csr.out_degree(node_id);
+                }
+                if !state.delta.is_empty() {
+                    return state.delta.out_degree(&state.base_fragment.csr, node_id);
+                }
+                state.base_fragment.csr.out_degree(node_id)
+            }
             GraphBacking::DiskScanned { catalog } => catalog.out_degree_on_demand(node_id),
         }
     }
@@ -419,7 +818,7 @@ impl Graph {
     /// In-degree of vertex `node_id`.
     pub fn in_degree(&self, node_id: usize) -> Result<u32> {
         match &self.backing {
-            GraphBacking::InMemory { fragment } => fragment.csr.in_degree(node_id),
+            GraphBacking::InMemory { state } => state.active_fragment()?.csr.in_degree(node_id),
             GraphBacking::DiskScanned { catalog } => {
                 if node_id >= catalog.num_nodes {
                     return Err(Error::InvalidArgument(format!(
@@ -444,7 +843,16 @@ impl Graph {
     /// Weighted out-degree (sum of outgoing edge weights) of `node_id`.
     pub fn weighted_degree(&self, node_id: usize) -> Result<f32> {
         match &self.backing {
-            GraphBacking::InMemory { fragment } => fragment.csr.weighted_degree(node_id),
+            GraphBacking::InMemory { state } => {
+                if let Some(snap) = state.compacted_snapshot.get() {
+                    return snap.csr.weighted_degree(node_id);
+                }
+                if !state.delta.is_empty() {
+                    let (_, wts) = state.delta.neighbors(&state.base_fragment.csr, node_id)?;
+                    return Ok(wts.into_iter().sum());
+                }
+                state.base_fragment.csr.weighted_degree(node_id)
+            }
             GraphBacking::DiskScanned { catalog } => {
                 let (_, wts) = catalog.neighbors_on_demand(node_id)?;
                 Ok(wts.into_iter().sum())
@@ -455,7 +863,7 @@ impl Graph {
     /// Out-degrees of all $N$ vertices (on `DiskScanned`, reads only chunk offset headers).
     pub fn degrees(&self) -> Result<Vec<u32>> {
         match &self.backing {
-            GraphBacking::InMemory { fragment } => Ok(fragment.csr.degrees.clone()),
+            GraphBacking::InMemory { state } => Ok(state.active_fragment()?.csr.degrees.clone()),
             GraphBacking::DiskScanned { catalog } => catalog.degrees_stream(),
         }
     }
@@ -463,7 +871,7 @@ impl Graph {
     /// Degree frequency histogram `hist[d]` = count of vertices with out-degree `d`.
     pub fn degree_histogram(&self) -> Result<Vec<u64>> {
         match &self.backing {
-            GraphBacking::InMemory { fragment } => Ok(fragment.csr.degree_histogram()),
+            GraphBacking::InMemory { state } => Ok(state.active_fragment()?.csr.degree_histogram()),
             GraphBacking::DiskScanned { catalog } => {
                 let degs = catalog.degrees_stream()?;
                 if degs.is_empty() {
@@ -482,8 +890,15 @@ impl Graph {
     /// Return `(neighbor_ids, edge_weights)` for `node_id`.
     pub fn neighbors(&self, node_id: usize) -> Result<(Vec<u32>, Vec<f32>)> {
         match &self.backing {
-            GraphBacking::InMemory { fragment } => {
-                let (idx, w) = fragment.csr.neighbors(node_id)?;
+            GraphBacking::InMemory { state } => {
+                if let Some(snap) = state.compacted_snapshot.get() {
+                    let (idx, w) = snap.csr.neighbors(node_id)?;
+                    return Ok((idx.to_vec(), w.to_vec()));
+                }
+                if !state.delta.is_empty() {
+                    return state.delta.neighbors(&state.base_fragment.csr, node_id);
+                }
+                let (idx, w) = state.base_fragment.csr.neighbors(node_id)?;
                 Ok((idx.to_vec(), w.to_vec()))
             }
             GraphBacking::DiskScanned { catalog } => catalog.neighbors_on_demand(node_id),
@@ -493,7 +908,15 @@ impl Graph {
     /// Query edge weight `(src, dst)` ($O(\log d_{\text{src}})$ binary search).
     pub fn edge_weight(&self, src: usize, dst: usize) -> Result<Option<f32>> {
         match &self.backing {
-            GraphBacking::InMemory { fragment } => fragment.csr.edge_weight(src, dst),
+            GraphBacking::InMemory { state } => {
+                if let Some(snap) = state.compacted_snapshot.get() {
+                    return snap.csr.edge_weight(src, dst);
+                }
+                if !state.delta.is_empty() {
+                    return state.delta.edge_weight(&state.base_fragment.csr, src, dst);
+                }
+                state.base_fragment.csr.edge_weight(src, dst)
+            }
             GraphBacking::DiskScanned { catalog } => {
                 if src >= catalog.num_nodes || dst >= catalog.num_nodes {
                     return Err(Error::InvalidArgument(format!(
@@ -524,9 +947,9 @@ impl Graph {
     /// Extract the $k$-hop neighborhood subgraph around `seeds` into an in-memory [`Graph`].
     pub fn subgraph(&self, seeds: &[u32], hops: usize) -> Result<Self> {
         match &self.backing {
-            GraphBacking::InMemory { fragment } => {
-                Ok(Self::from_csr(fragment.csr.subgraph(seeds, hops)?))
-            }
+            GraphBacking::InMemory { state } => Ok(Self::from_csr(
+                state.active_fragment()?.csr.subgraph(seeds, hops)?,
+            )),
             GraphBacking::DiskScanned { catalog } => {
                 Ok(Self::from_csr(catalog.subgraph_on_demand(seeds, hops)?))
             }
@@ -536,9 +959,9 @@ impl Graph {
     /// Extract the induced subgraph over `keep_nodes`.
     pub fn induced_subgraph(&self, keep_nodes: &[u32]) -> Result<Self> {
         match &self.backing {
-            GraphBacking::InMemory { fragment } => {
-                Ok(Self::from_csr(fragment.csr.induced_subgraph(keep_nodes)?))
-            }
+            GraphBacking::InMemory { state } => Ok(Self::from_csr(
+                state.active_fragment()?.csr.induced_subgraph(keep_nodes)?,
+            )),
             GraphBacking::DiskScanned { catalog } => {
                 Ok(Self::from_csr(catalog.subgraph_on_demand(keep_nodes, 0)?))
             }
@@ -548,9 +971,9 @@ impl Graph {
     /// Filter edges retaining `weight >= min_weight`.
     pub fn filter_edges(&self, min_weight: f32) -> Result<Self> {
         match &self.backing {
-            GraphBacking::InMemory { fragment } => {
-                Ok(Self::from_csr(fragment.csr.filter_edges(min_weight)?))
-            }
+            GraphBacking::InMemory { state } => Ok(Self::from_csr(
+                state.active_fragment()?.csr.filter_edges(min_weight)?,
+            )),
             GraphBacking::DiskScanned { catalog } => {
                 let mem = catalog.materialize_in_memory()?;
                 Ok(Self::from_csr(mem.filter_edges(min_weight)?))
@@ -561,9 +984,9 @@ impl Graph {
     /// Symmetrize into an undirected [`Graph`].
     pub fn to_undirected(&self) -> Result<Self> {
         match &self.backing {
-            GraphBacking::InMemory { fragment } => {
-                Ok(Self::from_csr(fragment.csr.to_undirected()?))
-            }
+            GraphBacking::InMemory { state } => Ok(Self::from_csr(
+                state.active_fragment()?.csr.to_undirected()?,
+            )),
             GraphBacking::DiskScanned { catalog } => {
                 let mem = catalog.materialize_in_memory()?;
                 Ok(Self::from_csr(mem.to_undirected()?))
@@ -574,7 +997,9 @@ impl Graph {
     /// Reverse all directed edges (`(u, v) -> (v, u)`).
     pub fn transpose(&self) -> Result<Self> {
         match &self.backing {
-            GraphBacking::InMemory { fragment } => Ok(Self::from_csr(fragment.csr.transpose()?)),
+            GraphBacking::InMemory { state } => {
+                Ok(Self::from_csr(state.active_fragment()?.csr.transpose()?))
+            }
             GraphBacking::DiskScanned { catalog } => {
                 let mem = catalog.materialize_in_memory()?;
                 Ok(Self::from_csr(mem.transpose()?))
@@ -1608,7 +2033,24 @@ impl VectorSet {
                     work_est,
                     opts.top_k,
                 )?;
-                kernel.cosine_knn_tile(anchor, incoming, opts.threshold_tau, &mut workspace)?;
+                match opts.precision {
+                    VectorPrecision::F32 => {
+                        kernel.cosine_knn_tile(
+                            anchor,
+                            incoming,
+                            opts.threshold_tau,
+                            &mut workspace,
+                        )?;
+                    }
+                    VectorPrecision::F16 => {
+                        kernel.cosine_knn_f16_tile(
+                            anchor,
+                            incoming,
+                            opts.threshold_tau,
+                            &mut workspace,
+                        )?;
+                    }
+                }
             }
             csr_tiles.push(workspace.into_csr_tile()?);
         }
@@ -1666,6 +2108,24 @@ pub fn import_edges(
         edges,
         directed,
     )?))
+}
+
+/// Import a temporal graph into memory from `(src, dst, weight, timestamp_ms)` edge tuples.
+pub fn import_temporal_edges(
+    num_nodes_hint: Option<usize>,
+    edges: &[(u32, u32, f32, i64)],
+    directed: bool,
+) -> Result<Graph> {
+    Ok(Graph::from_csr(CsrGraph::from_temporal_edges(
+        num_nodes_hint,
+        edges,
+        directed,
+    )?))
+}
+
+/// Import an existing graph directly from in-memory Apache Arrow [`RecordBatch`]es.
+pub fn import_arrow(batches: &[RecordBatch], opts: &ArrowEdgeOpts) -> Result<Graph> {
+    Ok(Graph::from_csr(import_graph_arrow_batches(batches, opts)?))
 }
 
 /// Import an existing graph into memory directly from CSR arrays (`indptr`, `indices`, `weights`).
@@ -1828,4 +2288,14 @@ pub fn load_vectors(
     Ok(VectorSet::from_raw(core_load_vectors(
         flat_data, dim, node_names,
     )?))
+}
+
+/// Pure zero-compute export of an interactive Cosmograph (`@cosmograph/cosmos`) HTML viewer to `html_path`.
+pub fn export_html(graph: &Graph, html_path: &Path) -> Result<()> {
+    graph.export_html(html_path)
+}
+
+/// Pure zero-compute export of an interactive Cosmograph (`@cosmograph/cosmos`) HTML viewer with [`VizOpts`].
+pub fn export_html_with(graph: &Graph, html_path: &Path, opts: &VizOpts) -> Result<()> {
+    graph.export_html_with(html_path, opts)
 }

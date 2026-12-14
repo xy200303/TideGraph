@@ -64,6 +64,14 @@ type Edge struct {
 	Weight float32
 }
 
+// TemporalEdge is a weighted edge carrying an epoch millisecond timestamp.
+type TemporalEdge struct {
+	Src         uint32
+	Dst         uint32
+	Weight      float32
+	TimestampMs int64
+}
+
 // TriangleStats reports the triangle total plus per-node counts and local clustering.
 type TriangleStats struct {
 	Total           uint64
@@ -89,6 +97,19 @@ func (g *Graph) access(ctx context.Context) (handle, func(), error) {
 		return nil, nil, ErrClosedHandle
 	}
 	return g.rawPtr, g.mu.RUnlock, nil
+}
+
+// accessMut acquires an exclusive write lock on the native handle for dynamic mutations.
+func (g *Graph) accessMut(ctx context.Context) (handle, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		return nil, nil, ErrClosedHandle
+	}
+	return g.rawPtr, g.mu.Unlock, nil
 }
 
 // handle is an opaque native pointer: the cgo build dereferences it, the stub build never does.
@@ -198,6 +219,129 @@ func (g *Graph) FilterEdges(ctx context.Context, minWeight float32) (*Graph, err
 	}
 	defer unlock()
 	return cgoGraphFilterEdges(ptr, minWeight)
+}
+
+// FilterTimeWindow retains only edges whose millisecond timestamp falls within `[minTsMs, maxTsMs]`.
+func (g *Graph) FilterTimeWindow(ctx context.Context, minTsMs, maxTsMs int64) (*Graph, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	return cgoGraphFilterTimeWindow(ptr, minTsMs, maxTsMs)
+}
+
+// AddEdges inserts or updates weighted edges in O(1) per edge via the incremental delta buffer.
+func (g *Graph) AddEdges(ctx context.Context, edges []Edge) error {
+	ptr, unlock, err := g.accessMut(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := cgoGraphAddEdges(ptr, edges); err != nil {
+		return err
+	}
+	return g.refreshLocked()
+}
+
+// AddTemporalEdges inserts or updates timestamped edges in O(1) per edge via the incremental delta buffer.
+func (g *Graph) AddTemporalEdges(ctx context.Context, edges []TemporalEdge) error {
+	ptr, unlock, err := g.accessMut(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := cgoGraphAddTemporalEdges(ptr, edges); err != nil {
+		return err
+	}
+	return g.refreshLocked()
+}
+
+// RemoveEdges deletes `(Src, Dst)` edges via delta tombstones.
+func (g *Graph) RemoveEdges(ctx context.Context, edges []Edge) error {
+	ptr, unlock, err := g.accessMut(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := cgoGraphRemoveEdges(ptr, edges); err != nil {
+		return err
+	}
+	return g.refreshLocked()
+}
+
+// Compact merges buffered delta insertions and tombstones into the base 64-byte aligned CSR.
+func (g *Graph) Compact(ctx context.Context) error {
+	ptr, unlock, err := g.accessMut(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := cgoGraphCompact(ptr); err != nil {
+		return err
+	}
+	return g.refreshLocked()
+}
+
+// PendingDeltaEdges returns the number of uncompacted delta entries currently buffered.
+func (g *Graph) PendingDeltaEdges(ctx context.Context) (int, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	return cgoGraphPendingDeltaEdges(ptr)
+}
+
+// HTMLExportOptions configures pure zero-compute Cosmograph (@cosmograph/cosmos) HTML export.
+// Only explicitly populated CoordsX/CoordsY, Communities, or NodeScores are serialized;
+// nil slices never trigger hidden community detection, PageRank, or CPU layout iterations.
+type HTMLExportOptions struct {
+	MaxNodes    int
+	MaxEdges    int
+	CoordsX     []float32
+	CoordsY     []float32
+	Communities []uint32
+	NodeScores  []float32
+}
+
+// ExportHTML serializes the graph into a standalone Cosmograph WebGL GPU interactive HTML file.
+func (g *Graph) ExportHTML(ctx context.Context, htmlPath string, opts HTMLExportOptions) error {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if opts.MaxNodes <= 0 {
+		opts.MaxNodes = 100000
+	}
+	if opts.MaxEdges <= 0 {
+		opts.MaxEdges = 500000
+	}
+	return cgoExportHTML(ptr, htmlPath, g.Nodes, opts)
+}
+
+// LayoutForceAtlas2 explicitly computes 2D Barnes-Hut ForceAtlas2 coordinates `(x, y)` for the graph.
+// Pass `communities = nil` when unclustered.
+func (g *Graph) LayoutForceAtlas2(ctx context.Context, iterations uint32, communities []uint32) ([]float32, []float32, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer unlock()
+	return cgoGraphLayoutForceAtlas2(ptr, iterations, communities)
+}
+
+func (g *Graph) refreshLocked() error {
+	nodes, edges, directed, density, err := cgoGraphRefreshStats(g.rawPtr)
+	if err != nil {
+		return err
+	}
+	g.Nodes = nodes
+	g.Edges = edges
+	g.Directed = directed
+	g.Density = density
+	return nil
 }
 
 // NodeNames returns the vertex names loaded from CSV or GraphAr, or nil when the graph has none.
@@ -537,4 +681,31 @@ func (f *FeatureSet) ImplicitPPR(ctx context.Context, seeds []uint32, alpha floa
 		return nil, nil, ErrClosedHandle
 	}
 	return cgoFeaturesImplicitPPR(f.rawPtr, seeds, alpha, maxIters, tol, engine)
+}
+
+// ImportTemporalEdges constructs a temporal in-memory graph from `(Src, Dst, Weight, TimestampMs)` tuples.
+func ImportTemporalEdges(ctx context.Context, edges []TemporalEdge, directed bool, numNodes int) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if numNodes < 0 {
+		return nil, ErrInvalidConfig
+	}
+	return cgoImportTemporalEdges(edges, directed, numNodes)
+}
+
+// BuildCosineKNNF16 builds a Top-K Cosine KNN graph using packed IEEE-754 f16 storage and f32 accumulation.
+func (v *VectorSet) BuildCosineKNNF16(ctx context.Context, opts BuildOptions) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if opts.TopK <= 0 {
+		opts.TopK = 32
+	}
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if v.closed {
+		return nil, ErrClosedHandle
+	}
+	return cgoBuildCosineKNNF16(v.rawPtr, opts)
 }

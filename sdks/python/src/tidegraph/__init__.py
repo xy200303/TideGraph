@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from tidegraph import backends
 from tidegraph._engine import (
     BackendStatus,
@@ -30,18 +32,21 @@ from tidegraph._errors import (
     TideGraphRuntimeError,
 )
 from tidegraph.features import FeatureSet, VectorSet
-from tidegraph.graph import Graph, TriangleStats
+from tidegraph.graph import Graph, PropertyFilter, TriangleStats
 from tidegraph.io import (
     encode_features_slice,
     export_csv,
     export_graphar,
+    export_html,
     export_ipc,
+    import_arrow,
     import_csr,
     import_csv,
     import_edges,
     import_edges_bytes,
     import_graphar,
     import_ipc_mmap,
+    import_temporal_edges,
     load_features_csv,
     load_features_parquet,
     load_vectors,
@@ -54,15 +59,22 @@ from tidegraph.io import (
 
 # Comes from the compiled module, so it needs no separate literal. A plain source checkout has no
 # extension; importing the package still works and the first call raises with install instructions.
-try:
-    from tidegraph._native import __version__
-except ImportError:
-    __version__ = "0.0.0+no-native"
+if TYPE_CHECKING:
+    from tidegraph._native import ArrowRecordBatchView, BufferView, __version__
+else:
+    try:
+        from tidegraph._native import ArrowRecordBatchView, BufferView, __version__
+    except ImportError:
+        ArrowRecordBatchView = None
+        BufferView = None
+        __version__ = "0.0.0+no-native"
 
 __all__ = [
+    "ArrowRecordBatchView",
     "BackendStatus",
     "BackendUnavailableError",
     "BackendUnsupportedError",
+    "BufferView",
     "BuiltinEngineName",
     "ClusterHandle",
     "EngineName",
@@ -70,6 +82,7 @@ __all__ = [
     "Graph",
     "InvalidArgumentError",
     "IoError",
+    "PropertyFilter",
     "TideGraphError",
     "TideGraphRuntimeError",
     "TriangleStats",
@@ -82,13 +95,16 @@ __all__ = [
     "encode_features_slice",
     "export_csv",
     "export_graphar",
+    "export_html",
     "export_ipc",
+    "import_arrow",
     "import_csr",
     "import_csv",
     "import_edges",
     "import_edges_bytes",
     "import_graphar",
     "import_ipc_mmap",
+    "import_temporal_edges",
     "list_backends",
     "load_features_csv",
     "load_features_parquet",

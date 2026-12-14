@@ -4,6 +4,13 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
 description = "Core 64B-aligned CSR/Bipartite structures, zero-copy petgraph adapters, DiskGraphCatalog, and CSV/GraphAr/mmap I/O"
 
 [lints]

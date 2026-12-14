@@ -14,15 +14,16 @@ pub use tg_backend::{
     AnalyticsOp, AnalyticsPlugin, BackendInfo, BackendRegistry, BackendTier, CommunityResult,
     Engine, HitsResult, ImplicitPprResult, KernelOp, KernelPlugin, NeighborCandidate,
     PageRankResult, QualityObjective, SimilarityMode, Support, TopKHeapWorkspace, TriangleResult,
-    UNREACHABLE_HOP, compact_labels_inplace, current_engine, global_registry, list_backends,
-    list_backends_json, pop_scoped_engine, push_scoped_engine, register_analytics_plugin,
-    register_kernel_plugin, reset_engine, resolve_engine, set_engine, set_engine_by_name,
-    unregister_plugin, with_engine,
+    UNREACHABLE_HOP, VectorPrecision, compact_labels_inplace, current_engine, global_registry,
+    list_backends, list_backends_json, pop_scoped_engine, push_scoped_engine,
+    register_analytics_plugin, register_kernel_plugin, reset_engine, resolve_engine, set_engine,
+    set_engine_by_name, unregister_plugin, with_engine,
 };
 pub use tg_core::{
-    ArrowCsrView, BipartiteFeatureSet, CsrChunk, CsrGraph, CsvEdgeOpts, CsvFeatureOpts,
-    DenseVectorSet, DiskFeatureCatalog, DiskGraphCatalog, EntityTileShard, Error, Result,
-    StreamingGraphArWriter, VectorTileShard,
+    ArrowCsrView, ArrowEdgeOpts, BipartiteFeatureSet, CsrChunk, CsrGraph, CsvEdgeOpts,
+    CsvFeatureOpts, DeltaOverlay, DenseVectorSet, DiskFeatureCatalog, DiskGraphCatalog,
+    EntityTileShard, Error, PropertyPredicate, RecordBatch, Result, StreamingGraphArWriter,
+    VectorTileShard, concat_record_batches,
 };
 pub use tg_distributed::{
     ClusterHandle, ClusterOptions, DistributedClusterPlugin, GraphPartitionShard, InProcTransport,
@@ -35,10 +36,11 @@ pub use tg_model::{
     PropertyDef, PropertyType,
 };
 pub use tg_runtime::{
-    BuildOpts, CheckpointManifest, DistributedFeatureBuilder, FeatureSet, Graph, VectorSet,
-    encode_features_csr, encode_features_slice, ensure_builtin_backends, export_csv,
-    export_graphar, export_ipc, has_cuda_backend, has_gpu_backend, has_wgpu_backend, import_csr,
-    import_csv, import_csv_with, import_edges, import_graphar, import_ipc_mmap, load_features_csv,
+    BuildOpts, CheckpointManifest, DistributedFeatureBuilder, FeatureSet, Graph, Layout2D,
+    VectorSet, VizOpts, encode_features_csr, encode_features_slice, ensure_builtin_backends,
+    export_csv, export_graphar, export_html, export_html_with, export_ipc, has_cuda_backend,
+    has_gpu_backend, has_wgpu_backend, import_arrow, import_csr, import_csv, import_csv_with,
+    import_edges, import_graphar, import_ipc_mmap, import_temporal_edges, load_features_csv,
     load_features_csv_with, load_features_parquet, load_vectors, register_distributed_builder,
     scan_csv, scan_csv_with, scan_features_csv, scan_features_csv_with, scan_features_parquet,
     scan_graphar, scan_ipc,

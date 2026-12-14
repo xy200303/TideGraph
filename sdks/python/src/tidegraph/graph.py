@@ -2,12 +2,106 @@
 
 from __future__ import annotations
 
+import importlib
+import webbrowser
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal, TypeAlias
 
 if TYPE_CHECKING:
     from tidegraph._engine import EngineName
-    from tidegraph._native import NativeGraph
+    from tidegraph._native import ArrowRecordBatchView, BufferView, NativeGraph
+
+
+@dataclass(frozen=True, slots=True)
+class PropertyFilter:
+    """Typed column filter predicate evaluated against vertex or edge Arrow property tables."""
+
+    op: str
+    column: str
+    value: Any = None
+    max_value: Any = None
+
+    @classmethod
+    def eq(cls, column: str, value: str | int | bool) -> PropertyFilter:
+        if isinstance(value, bool):
+            return cls(op="eq_bool", column=column, value=value)
+        if isinstance(value, int):
+            return cls(op="eq_i64", column=column, value=value)
+        return cls(op="eq_str", column=column, value=str(value))
+
+    @classmethod
+    def isin(cls, column: str, values: Sequence[str]) -> PropertyFilter:
+        return cls(op="in_strs", column=column, value=[str(v) for v in values])
+
+    @classmethod
+    def between(
+        cls,
+        column: str,
+        min_value: int | float,
+        max_value: int | float,
+    ) -> PropertyFilter:
+        if (
+            isinstance(min_value, int)
+            and not isinstance(min_value, bool)
+            and isinstance(max_value, int)
+            and not isinstance(max_value, bool)
+        ):
+            return cls(
+                op="range_i64",
+                column=column,
+                value=int(min_value),
+                max_value=int(max_value),
+            )
+        return cls(
+            op="range_f64",
+            column=column,
+            value=float(min_value),
+            max_value=float(max_value),
+        )
+
+    @classmethod
+    def not_null(cls, column: str) -> PropertyFilter:
+        return cls(op="not_null", column=column)
+
+    def to_native_tuple(self) -> tuple[Any, ...]:
+        if self.op == "not_null":
+            return (self.op, self.column)
+        if self.op in ("range_i64", "range_f64"):
+            return (self.op, self.column, self.value, self.max_value)
+        return (self.op, self.column, self.value)
+
+
+PropertyFilterInput: TypeAlias = (
+    PropertyFilter
+    | str
+    | int
+    | bool
+    | tuple[int | float, int | float]
+    | list[str]
+    | set[str]
+    | frozenset[str]
+)
+
+
+def _normalize_predicates(
+    predicates: Sequence[PropertyFilter] | Mapping[str, PropertyFilterInput],
+) -> list[tuple[Any, ...]]:
+    if isinstance(predicates, Mapping):
+        specs: list[tuple[Any, ...]] = []
+        for col, raw in predicates.items():
+            if isinstance(raw, PropertyFilter):
+                specs.append(raw.to_native_tuple())
+            elif isinstance(raw, tuple):
+                lo, hi = raw
+                specs.append(PropertyFilter.between(col, lo, hi).to_native_tuple())
+            elif isinstance(raw, (list, set, frozenset)):
+                specs.append(PropertyFilter.isin(col, sorted(raw)).to_native_tuple())
+            else:
+                specs.append(PropertyFilter.eq(col, raw).to_native_tuple())
+        return specs
+    return [item.to_native_tuple() for item in predicates]
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +215,124 @@ class Graph:
         """
         return self._graph.csr_buffers()
 
+    def csr_views(self) -> tuple[BufferView, BufferView, BufferView]:
+        """Return true zero-copy `(indptr, indices, weights)` `BufferView` handles implementing
+        `__array_interface__` (`np.asarray`), `__dlpack__` (`torch.from_dlpack`), and
+        `__arrow_c_array__` (`pyarrow.array`, `polars.Series`).
+        """
+        return self._graph.csr_views()
+
+    def timestamps_view(self) -> BufferView | None:
+        """Return a zero-copy `Int64` millisecond timestamp `BufferView` (`len == num_edges`),
+        or `None` when no edge timestamps are attached.
+        """
+        return self._graph.timestamps_view()
+
+    def edge_index_view(self) -> BufferView:
+        """Return a C-contiguous `[2, num_edges]` `Int64` `edge_index` `BufferView` ready for
+        zero-copy `torch.from_dlpack(g.edge_index_view())` in PyTorch Geometric.
+        """
+        return self._graph.edge_index_view()
+
+    def to_scipy_csr(self) -> Any:
+        """Construct a `scipy.sparse.csr_array` (or `csr_matrix`) over zero-copy NumPy CSR views."""
+        np = importlib.import_module("numpy")
+        sp = importlib.import_module("scipy.sparse")
+        ip_view, idx_view, wt_view = self.csr_views()
+        indptr = np.asarray(ip_view)
+        indices = np.asarray(idx_view)
+        weights = np.asarray(wt_view)
+        n = self.num_nodes
+        ctor = getattr(sp, "csr_array", sp.csr_matrix)
+        return ctor((weights, indices, indptr), shape=(n, n))
+
+    def to_pyg_data(self, node_features: Any = None) -> Any:
+        """Construct a PyTorch Geometric `torch_geometric.data.Data` object via zero-copy DLPack."""
+        torch = importlib.import_module("torch")
+        pyg_data = importlib.import_module("torch_geometric.data")
+        _, _, wt_view = self.csr_views()
+        edge_index = torch.from_dlpack(self.edge_index_view())
+        edge_weight = torch.from_dlpack(wt_view)
+        kwargs: dict[str, Any] = {
+            "x": node_features,
+            "edge_index": edge_index,
+            "edge_weight": edge_weight,
+            "num_nodes": self.num_nodes,
+        }
+        ts_view = self.timestamps_view()
+        if ts_view is not None:
+            kwargs["edge_time"] = torch.from_dlpack(ts_view)
+        return pyg_data.Data(**kwargs)
+
+    @property
+    def pending_delta_edges(self) -> int:
+        """Number of uncompacted incremental delta upsert and tombstone entries buffered."""
+        return int(self._graph.pending_delta_edges)
+
+    @property
+    def has_timestamps(self) -> bool:
+        """Whether per-edge millisecond timestamps are attached to this graph."""
+        return bool(self._graph.has_timestamps)
+
+    def add_edges(self, edges: list[tuple[int, int, float]]) -> None:
+        """Insert or update `(src, dst, weight)` edges in O(1) per edge via `DeltaOverlay`."""
+        self._graph.add_edges(edges)
+
+    def add_temporal_edges(self, edges: list[tuple[int, int, float, int]]) -> None:
+        """Insert or update `(src, dst, weight, timestamp_ms)` edges in O(1) per edge."""
+        self._graph.add_temporal_edges(edges)
+
+    def remove_edges(self, pairs: list[tuple[int, int]]) -> None:
+        """Delete `(src, dst)` edges in O(1) per edge via delta tombstones."""
+        self._graph.remove_edges(pairs)
+
+    def compact(self) -> None:
+        """Explicitly compact buffered delta upserts and tombstones into the sorted base CSR."""
+        self._graph.compact()
+
+    def set_auto_compact_threshold(self, threshold_edges: int) -> None:
+        """Set buffered delta entry threshold triggering automatic CSR compaction."""
+        self._graph.set_auto_compact_threshold(threshold_edges)
+
+    def edge_timestamp_ms(self, src: int, dst: int) -> int | None:
+        """Query millisecond timestamp of edge `(src, dst)`."""
+        val = self._graph.edge_timestamp_ms(src, dst)
+        return None if val is None else int(val)
+
+    def filter_time_window(self, min_ts_ms: int, max_ts_ms: int) -> Graph:
+        """Retain only edges whose millisecond timestamp falls inside `[min_ts_ms, max_ts_ms]`."""
+        return Graph(self._graph.filter_time_window(min_ts_ms, max_ts_ms))
+
+    def set_node_properties(self, data: Any | None) -> None:
+        """Attach or clear an Arrow vertex property table (`num_rows == num_nodes`)."""
+        self._graph.set_node_properties(data)
+
+    def set_edge_properties(self, data: Any | None) -> None:
+        """Attach or clear an Arrow edge property table (`num_rows == num_edges`)."""
+        self._graph.set_edge_properties(data)
+
+    def node_properties(self) -> ArrowRecordBatchView | None:
+        """Return attached vertex properties as a zero-copy `ArrowRecordBatchView`."""
+        return self._graph.node_properties()
+
+    def edge_properties(self) -> ArrowRecordBatchView | None:
+        """Return attached edge properties as a zero-copy `ArrowRecordBatchView`."""
+        return self._graph.edge_properties()
+
+    def filter_nodes_by_properties(
+        self,
+        predicates: Sequence[PropertyFilter] | Mapping[str, PropertyFilterInput],
+    ) -> Graph:
+        """Filter vertices conjunctively (`AND`) across Arrow vertex property columns."""
+        return Graph(self._graph.filter_nodes_by_properties(_normalize_predicates(predicates)))
+
+    def filter_edges_by_properties(
+        self,
+        predicates: Sequence[PropertyFilter] | Mapping[str, PropertyFilterInput],
+    ) -> Graph:
+        """Filter edges conjunctively (`AND`) across Arrow edge property columns."""
+        return Graph(self._graph.filter_edges_by_properties(_normalize_predicates(predicates)))
+
     def node_names(self) -> list[str] | None:
         """Return canonical `0..N-1` vertex ID names loaded from CSV or GraphAr, if present."""
         names = self._graph.node_names()
@@ -134,6 +346,197 @@ class Graph:
 
     def export_csv(self, csv_path: str, max_edges: int = 1_000) -> None:
         self._graph.export_csv(csv_path, max_edges)
+
+    def layout_forceatlas2(
+        self,
+        iterations: int = 120,
+        communities: Sequence[int] | None = None,
+    ) -> tuple[list[float], list[float]]:
+        """Explicitly compute 2D Barnes-Hut ForceAtlas2 `(x, y)` coordinates in `[-1.0, 1.0]`."""
+        comm_list = None if communities is None else [int(c) for c in communities]
+        xs, ys = self._graph.layout_forceatlas2(iterations, comm_list)
+        return list(xs), list(ys)
+
+    def to_html(
+        self,
+        *,
+        title: str = "TideGraph Network Explorer",
+        coords: tuple[Sequence[float], Sequence[float]] | None = None,
+        communities: Sequence[int] | None = None,
+        node_scores: Sequence[float] | None = None,
+        max_nodes: int = 100_000,
+        max_edges: int = 500_000,
+        dark_mode: bool = True,
+    ) -> str:
+        """Pure zero-compute serialization of this graph into a standalone Cosmograph
+        (`@cosmograph/cosmos` WebGL GPU) interactive HTML string.
+
+        Does not execute hidden community detection, centrality, or layout iterations:
+        only attaches `coords`, `communities`, or `node_scores` explicitly passed by the caller.
+        """
+        coords_arg = (
+            None
+            if coords is None
+            else ([float(x) for x in coords[0]], [float(y) for y in coords[1]])
+        )
+        comm_arg = None if communities is None else [int(c) for c in communities]
+        score_arg = None if node_scores is None else [float(s) for s in node_scores]
+        return self._graph.to_html(
+            title,
+            coords_arg,
+            comm_arg,
+            score_arg,
+            max_nodes,
+            max_edges,
+            dark_mode,
+        )
+
+    def export_html(
+        self,
+        html_path: str,
+        *,
+        title: str = "TideGraph Network Explorer",
+        coords: tuple[Sequence[float], Sequence[float]] | None = None,
+        communities: Sequence[int] | None = None,
+        node_scores: Sequence[float] | None = None,
+        max_nodes: int = 100_000,
+        max_edges: int = 500_000,
+        dark_mode: bool = True,
+        open_browser: bool = False,
+    ) -> str:
+        """Pure zero-compute export of this graph into a standalone Cosmograph
+        (`@cosmograph/cosmos` WebGL GPU) interactive HTML file, optionally opening it in
+        the default browser (`open_browser=True`).
+
+        Does not execute hidden community detection, centrality, or layout iterations:
+        only serializes the graph topology and any `coords`, `communities`, or `node_scores`
+        explicitly passed by the caller.
+        """
+        coords_arg = (
+            None
+            if coords is None
+            else ([float(x) for x in coords[0]], [float(y) for y in coords[1]])
+        )
+        comm_arg = None if communities is None else [int(c) for c in communities]
+        score_arg = None if node_scores is None else [float(s) for s in node_scores]
+        self._graph.export_html(
+            html_path,
+            title,
+            coords_arg,
+            comm_arg,
+            score_arg,
+            max_nodes,
+            max_edges,
+            dark_mode,
+        )
+        resolved = str(Path(html_path).resolve())
+        if open_browser:
+            webbrowser.open(Path(resolved).as_uri())
+        return resolved
+
+    def to_cosmograph(
+        self,
+        *,
+        coords: tuple[Sequence[float], Sequence[float]] | None = None,
+        communities: Sequence[int] | None = None,
+        node_scores: Sequence[float] | None = None,
+        max_edges: int | None = None,
+        **cosmo_kwargs: Any,
+    ) -> Any:
+        """Construct an interactive Jupyter `cosmograph.cosmo` widget directly from this graph
+        (zero algorithm execution; requires optional `pip install cosmograph`).
+        """
+        try:
+            cosmo_mod = importlib.import_module("cosmograph")
+        except ModuleNotFoundError as exc:
+            msg = (
+                "Graph.to_cosmograph() requires optional package 'cosmograph' "
+                "(`pip install cosmograph`), or use `g.export_html('net.html')` for "
+                "standalone browser Cosmograph HTML export."
+            )
+            raise ModuleNotFoundError(msg) from exc
+
+        pd = importlib.import_module("pandas")
+        np = importlib.import_module("numpy")
+
+        n = self.num_nodes
+        if communities is not None and len(communities) != n:
+            raise ValueError(f"communities length ({len(communities)}) must equal num_nodes ({n})")
+        if node_scores is not None and len(node_scores) != n:
+            raise ValueError(f"node_scores length ({len(node_scores)}) must equal num_nodes ({n})")
+        if coords is not None and (len(coords[0]) != n or len(coords[1]) != n):
+            raise ValueError(f"coords lengths must equal num_nodes ({n})")
+
+        names = self.node_names()
+        labels = names if names is not None else [f"#{i}" for i in range(n)]
+        degrees = self.degrees()
+        point_cols: dict[str, Any] = {
+            "id": np.arange(n, dtype=np.uint32),
+            "label": labels,
+            "degree": np.asarray(degrees, dtype=np.uint32),
+        }
+        defaults: dict[str, Any] = {
+            "point_id_by": "id",
+            "point_label_by": "label",
+            "point_size_by": "degree",
+            "link_source_by": "source",
+            "link_target_by": "target",
+            "link_weight_by": "weight",
+        }
+        if communities is not None:
+            point_cols["community"] = [f"C{int(c)}" for c in communities]
+            defaults["point_color_by"] = "community"
+            defaults["point_cluster_by"] = "community"
+        if node_scores is not None:
+            point_cols["score"] = np.asarray(node_scores, dtype=np.float32)
+            defaults["point_size_by"] = "score"
+        if coords is not None:
+            point_cols["x"] = np.asarray(coords[0], dtype=np.float32)
+            point_cols["y"] = np.asarray(coords[1], dtype=np.float32)
+            defaults["point_x_by"] = "x"
+            defaults["point_y_by"] = "y"
+
+        if not self.is_disk_scanned:
+            ip_view, idx_view, wt_view = self.csr_views()
+            indptr = np.asarray(ip_view)
+            dst_arr = np.asarray(idx_view)
+            wt_arr = np.asarray(wt_view)
+            row_counts = np.diff(indptr)
+            src_arr = np.repeat(np.arange(n, dtype=np.uint32), row_counts)
+            if not self.is_directed:
+                mask = src_arr <= dst_arr
+                src_arr = src_arr[mask]
+                dst_arr = dst_arr[mask]
+                wt_arr = wt_arr[mask]
+            if max_edges is not None and len(src_arr) > max_edges:
+                src_arr = src_arr[:max_edges]
+                dst_arr = dst_arr[:max_edges]
+                wt_arr = wt_arr[:max_edges]
+        else:
+            edge_cap = 500_000 if max_edges is None else max_edges
+            src_list: list[int] = []
+            dst_list: list[int] = []
+            wt_list: list[float] = []
+            directed = self.is_directed
+            for u in range(n):
+                if len(src_list) >= edge_cap:
+                    break
+                nbrs, wts = self.neighbors(u)
+                for v, w in zip(nbrs, wts, strict=False):
+                    if directed or u <= v:
+                        src_list.append(u)
+                        dst_list.append(v)
+                        wt_list.append(w)
+                        if len(src_list) >= edge_cap:
+                            break
+            src_arr = np.asarray(src_list, dtype=np.uint32)
+            dst_arr = np.asarray(dst_list, dtype=np.uint32)
+            wt_arr = np.asarray(wt_list, dtype=np.float32)
+
+        points_df = pd.DataFrame(point_cols)
+        links_df = pd.DataFrame({"source": src_arr, "target": dst_arr, "weight": wt_arr})
+        defaults.update(cosmo_kwargs)
+        return cosmo_mod.cosmo(points=points_df, links=links_df, **defaults)
 
     # Centrality Family
     def degree_centrality(

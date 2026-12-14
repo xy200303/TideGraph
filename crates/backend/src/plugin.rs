@@ -559,4 +559,34 @@ pub trait KernelPlugin: Send + Sync + 'static {
             "Cosine KNN tile kernel is not implemented on this backend",
         ))
     }
+
+    /// Half-precision (`f16` storage, `f32` accumulation) Cosine KNN tile kernel.
+    ///
+    /// GPU backends override this with packed `f16x2` (`unpack2x16float` / CUDA half2) shaders;
+    /// CPU backends quantize inputs through IEEE-754 binary16 and accumulate via SIMD `f32` GEMM.
+    fn cosine_knn_f16_tile(
+        &self,
+        anchor_vecs: &VectorTileShard,
+        incoming_vecs: &VectorTileShard,
+        threshold_tau: f32,
+        workspace: &mut TopKHeapWorkspace,
+    ) -> Result<()> {
+        let quantize_shard = |sh: &VectorTileShard| -> VectorTileShard {
+            let qdata: Vec<f32> = sh
+                .normalized_data
+                .iter()
+                .map(|&v| crate::types::f16_bits_to_f32(crate::types::f32_to_f16_bits(v)))
+                .collect();
+            VectorTileShard {
+                start_node_id: sh.start_node_id,
+                num_nodes: sh.num_nodes,
+                dim: sh.dim,
+                normalized_data: qdata,
+                is_zero_vec: sh.is_zero_vec.clone(),
+            }
+        };
+        let qa = quantize_shard(anchor_vecs);
+        let qb = quantize_shard(incoming_vecs);
+        self.cosine_knn_tile(&qa, &qb, threshold_tau, workspace)
+    }
 }

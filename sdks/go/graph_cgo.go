@@ -608,3 +608,222 @@ func cgoFeaturesImplicitPPR(ptr unsafe.Pointer, seeds []uint32, alpha float32, m
 	}
 	return takeF32(nodeScores), takeF32(featureScores), nil
 }
+
+func cgoImportTemporalEdges(edges []TemporalEdge, directed bool, numNodes int) (*Graph, error) {
+	count := len(edges)
+	src := make([]C.uint32_t, count)
+	dst := make([]C.uint32_t, count)
+	weights := make([]C.float, count)
+	timestamps := make([]C.int64_t, count)
+	for i, e := range edges {
+		src[i] = C.uint32_t(e.Src)
+		dst[i] = C.uint32_t(e.Dst)
+		weights[i] = C.float(e.Weight)
+		timestamps[i] = C.int64_t(e.TimestampMs)
+	}
+	var srcPtr, dstPtr *C.uint32_t
+	var wtPtr *C.float
+	var tsPtr *C.int64_t
+	if count > 0 {
+		srcPtr = &src[0]
+		dstPtr = &dst[0]
+		wtPtr = &weights[0]
+		tsPtr = &timestamps[0]
+	}
+	var out *C.TgGraph
+	st := C.tg_import_temporal_edges(C.size_t(numNodes), srcPtr, dstPtr, wtPtr, tsPtr, C.size_t(count), C.bool(directed), &out)
+	if st != C.TG_STATUS_OK {
+		return nil, statusErr(st)
+	}
+	return wrapGraph(out), nil
+}
+
+func cgoGraphFilterTimeWindow(ptr unsafe.Pointer, minTsMs, maxTsMs int64) (*Graph, error) {
+	var out *C.TgGraph
+	st := C.tg_graph_filter_time_window(graphPtr(ptr), C.int64_t(minTsMs), C.int64_t(maxTsMs), &out)
+	if st != C.TG_STATUS_OK {
+		return nil, statusErr(st)
+	}
+	return wrapGraph(out), nil
+}
+
+func cgoGraphAddEdges(ptr unsafe.Pointer, edges []Edge) error {
+	count := len(edges)
+	src := make([]C.uint32_t, count)
+	dst := make([]C.uint32_t, count)
+	weights := make([]C.float, count)
+	for i, e := range edges {
+		src[i] = C.uint32_t(e.Src)
+		dst[i] = C.uint32_t(e.Dst)
+		weights[i] = C.float(e.Weight)
+	}
+	var srcPtr, dstPtr *C.uint32_t
+	var wtPtr *C.float
+	if count > 0 {
+		srcPtr = &src[0]
+		dstPtr = &dst[0]
+		wtPtr = &weights[0]
+	}
+	st := C.tg_graph_add_edges(graphPtr(ptr), srcPtr, dstPtr, wtPtr, C.size_t(count))
+	if st != C.TG_STATUS_OK {
+		return statusErr(st)
+	}
+	return nil
+}
+
+func cgoGraphAddTemporalEdges(ptr unsafe.Pointer, edges []TemporalEdge) error {
+	count := len(edges)
+	src := make([]C.uint32_t, count)
+	dst := make([]C.uint32_t, count)
+	weights := make([]C.float, count)
+	timestamps := make([]C.int64_t, count)
+	for i, e := range edges {
+		src[i] = C.uint32_t(e.Src)
+		dst[i] = C.uint32_t(e.Dst)
+		weights[i] = C.float(e.Weight)
+		timestamps[i] = C.int64_t(e.TimestampMs)
+	}
+	var srcPtr, dstPtr *C.uint32_t
+	var wtPtr *C.float
+	var tsPtr *C.int64_t
+	if count > 0 {
+		srcPtr = &src[0]
+		dstPtr = &dst[0]
+		wtPtr = &weights[0]
+		tsPtr = &timestamps[0]
+	}
+	st := C.tg_graph_add_temporal_edges(graphPtr(ptr), srcPtr, dstPtr, wtPtr, tsPtr, C.size_t(count))
+	if st != C.TG_STATUS_OK {
+		return statusErr(st)
+	}
+	return nil
+}
+
+func cgoGraphRemoveEdges(ptr unsafe.Pointer, edges []Edge) error {
+	count := len(edges)
+	src := make([]C.uint32_t, count)
+	dst := make([]C.uint32_t, count)
+	for i, e := range edges {
+		src[i] = C.uint32_t(e.Src)
+		dst[i] = C.uint32_t(e.Dst)
+	}
+	var srcPtr, dstPtr *C.uint32_t
+	if count > 0 {
+		srcPtr = &src[0]
+		dstPtr = &dst[0]
+	}
+	st := C.tg_graph_remove_edges(graphPtr(ptr), srcPtr, dstPtr, C.size_t(count))
+	if st != C.TG_STATUS_OK {
+		return statusErr(st)
+	}
+	return nil
+}
+
+func cgoGraphCompact(ptr unsafe.Pointer) error {
+	st := C.tg_graph_compact(graphPtr(ptr))
+	if st != C.TG_STATUS_OK {
+		return statusErr(st)
+	}
+	return nil
+}
+
+func cgoGraphPendingDeltaEdges(ptr unsafe.Pointer) (int, error) {
+	var pending C.size_t
+	st := C.tg_graph_pending_delta_edges(graphPtr(ptr), &pending)
+	if st != C.TG_STATUS_OK {
+		return 0, statusErr(st)
+	}
+	return int(pending), nil
+}
+
+func cgoGraphRefreshStats(ptr unsafe.Pointer) (int, int, bool, float64, error) {
+	var n, e C.size_t
+	var dir C.bool
+	var dens C.double
+	st := C.tg_graph_stats(graphPtr(ptr), &n, &e, &dir, &dens)
+	if st != C.TG_STATUS_OK {
+		return 0, 0, false, 0, statusErr(st)
+	}
+	return int(n), int(e), bool(dir), float64(dens), nil
+}
+
+func cgoBuildCosineKNNF16(vecPtr unsafe.Pointer, opts BuildOptions) (*Graph, error) {
+	var cOut *C.char
+	if opts.OutDir != "" {
+		cOut = C.CString(opts.OutDir)
+		defer C.free(unsafe.Pointer(cOut))
+	}
+	var outG *C.TgGraph
+	st := C.tg_build_cosine_knn_f16(
+		(*C.TgVectorSet)(vecPtr),
+		C.size_t(opts.TopK),
+		C.float(opts.Threshold),
+		cOut,
+		C.TgEngine(opts.Engine),
+		&outG,
+	)
+	if st != C.TG_STATUS_OK {
+		return nil, statusErr(st)
+	}
+	return wrapGraph(outG), nil
+}
+
+func cgoExportHTML(ptr unsafe.Pointer, htmlPath string, numNodes int, opts HTMLExportOptions) error {
+	if (len(opts.CoordsX) == 0) != (len(opts.CoordsY) == 0) {
+		return fmt.Errorf("tidegraph: both CoordsX and CoordsY must be provided together")
+	}
+	if (len(opts.CoordsX) > 0 && (len(opts.CoordsX) != numNodes || len(opts.CoordsY) != numNodes)) ||
+		(len(opts.Communities) > 0 && len(opts.Communities) != numNodes) ||
+		(len(opts.NodeScores) > 0 && len(opts.NodeScores) != numNodes) {
+		return fmt.Errorf("tidegraph: HTMLExportOptions slices must match graph node count (%d)", numNodes)
+	}
+	cPath := C.CString(htmlPath)
+	defer C.free(unsafe.Pointer(cPath))
+	var cxPtr, cyPtr, scPtr *C.float
+	var cmPtr *C.uint32_t
+	if len(opts.CoordsX) > 0 {
+		cxPtr = (*C.float)(unsafe.Pointer(&opts.CoordsX[0]))
+		cyPtr = (*C.float)(unsafe.Pointer(&opts.CoordsY[0]))
+	}
+	if len(opts.Communities) > 0 {
+		cmPtr = (*C.uint32_t)(unsafe.Pointer(&opts.Communities[0]))
+	}
+	if len(opts.NodeScores) > 0 {
+		scPtr = (*C.float)(unsafe.Pointer(&opts.NodeScores[0]))
+	}
+	st := C.tg_export_html(
+		graphPtr(ptr),
+		cPath,
+		C.size_t(opts.MaxNodes),
+		C.size_t(opts.MaxEdges),
+		cxPtr,
+		cyPtr,
+		cmPtr,
+		scPtr,
+		C.size_t(numNodes),
+	)
+	if st != C.TG_STATUS_OK {
+		return statusErr(st)
+	}
+	return nil
+}
+
+func cgoGraphLayoutForceAtlas2(ptr unsafe.Pointer, iterations uint32, communities []uint32) ([]float32, []float32, error) {
+	var outX, outY C.TgF32Buffer
+	var cmPtr *C.uint32_t
+	if len(communities) > 0 {
+		cmPtr = (*C.uint32_t)(unsafe.Pointer(&communities[0]))
+	}
+	st := C.tg_graph_layout_forceatlas2(
+		graphPtr(ptr),
+		C.uint32_t(iterations),
+		cmPtr,
+		C.size_t(len(communities)),
+		&outX,
+		&outY,
+	)
+	if st != C.TG_STATUS_OK {
+		return nil, nil, statusErr(st)
+	}
+	return takeF32(outX), takeF32(outY), nil
+}

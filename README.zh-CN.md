@@ -31,10 +31,12 @@
 
 ---
 
-> **可插拔计算与分布式后端 + 77 函数 C ABI** —— CPU（`tg-kernels-cpu`、`tg-analytics-cpu`）、物理 GPU
-> （`tg-kernels-gpu`、`tg-analytics-gpu`）、GraphScope（`tg.backends.register_graphscope`）与单进程轻量级
-> `tg-distributed`（`tidegraphd` / `python -m tidegraph worker`）统一挂载到 `BackendRegistry`。Python 长耗时
-> 调用释放 GIL，错误映射为类型化异常，批量数组走二进制缓冲区。详见[更新日志](CHANGELOG.md)。
+> **可插拔计算与分布式后端 + 88 函数 C ABI** —— CPU（`tg-kernels-cpu`、`tg-analytics-cpu`）、物理 GPU
+> （`tg-kernels-gpu`、`tg-analytics-gpu`，覆盖精确 PPJoin `build_jaccard`、`f16` 混合精度余弦 KNN、
+> `triangles`、`k_core`、`lpa` 等 15 个 GPU 算子）、GraphScope（`tg.backends.register_graphscope`）与单进程轻量级
+> `tg-distributed`（`tidegraphd` / `python -m tidegraph worker`）统一挂载到 `BackendRegistry`。支持 $O(1)$
+> 增量动态图 `DeltaOverlay`、时序窗口切片、Arrow 多列属性过滤、Python `__dlpack__` /
+> `__arrow_c_stream__` / `__array_interface__` 零拷贝桥接，以及基于 Cosmograph（`@cosmograph/cosmos` WebGL GPU 力导向引擎）的纯零计算交互式 HTML 导出（`export_html`、`to_cosmograph`）。详见[更新日志](CHANGELOG.md)。
 
 ## 目录
 
@@ -69,7 +71,7 @@ TideGraph 用一个 `Graph` 句柄把两端接起来：
 | Python | `pip install tidegraph` | 0.4.0 轮子：Linux `x86_64`/`aarch64`、Windows `x64`，另有 sdist；macOS 暂时从源码构建 |
 | Rust | `tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.4.0" }` | 尚未发布到 crates.io |
 | Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.4.0` | 本地嵌入模式另需 `-tags tidegraph_cgo` 与 `libtidegraph_ffi` |
-| C / C++ | `cmake -S sdks/cpp -B build/cpp && cmake --build build/cpp` | CMake 会自动调 `cargo build -p tg-ffi`，并安装 `find_package` 配置 |
+| C / C++ | `cmake -S sdks/cpp -B build/cpp && cmake --build build/cpp` | GitHub Releases 提供预编译 `tidegraphd` + `libtidegraph_ffi` + CMake 归档包，也可直接从源码构建 |
 
 Python 轮子内置 CPU SIMD、`wgpu` 与动态 CUDA PTX；不显式请求 GPU 时不会碰任何驱动。
 
@@ -150,11 +152,12 @@ std::span<const int64_t> indptr = g.as_indptr();
 
 | 函数族 | 函数 | 行为 |
 | --- | --- | --- |
-| `import_*` | `import_csv`、`import_csv_with`、`import_edges`、`import_csr`、`import_graphar`、`import_ipc_mmap` | 直接构建内存 CSR；列名（`src_col`/`dst_col`/`weight_col`）与配套 `nodes.csv` 都是显式参数 |
+| `import_*` | `import_csv`、`import_csv_with`、`import_edges`、`import_temporal_edges`、`import_arrow`、`import_csr`、`import_graphar`、`import_ipc_mmap` | 直接构建内存 CSR；支持显式列名（`src_col`/`dst_col`/`weight_col`/`timestamp_col`）、Arrow 零拷贝表（`pyarrow`/`polars`/`duckdb`）与独立 `nodes.csv` |
 | `scan_*` | `scan_csv`、`scan_graphar`、`scan_ipc`、`scan_features_csv`、`scan_features_parquet` | 懒加载分块，常驻拓扑内存小于 1 MB；大 CSV 走两趟有界内存外部归并分桶 |
-| `export_*` | `export_csv`、`export_graphar`、`export_ipc` | 可回写 CSV、分块 Parquet 或 Arrow IPC |
+| `export_*` | `export_csv`、`export_graphar`、`export_ipc`、`export_html` | 纯序列化回写 CSV、分块 Parquet、Arrow IPC，或导出 `@cosmograph/cosmos` WebGL GPU 2D/3D 交互式 HTML 页面（仅按需附带调用方显式传入的 `communities`、`node_scores` 或 `coords`） |
 | `load_*` / `encode_*` | `load_features_csv`、`load_features_parquet`、`encode_features_slice`、`load_vectors` | 稀疏特征集与稠密向量，支持 IDF 加权 |
-| `build_*` | `build_jaccard`、`build_minhash`、`build_cosine_knn` | 原地小顶堆裁剪的 Top-K 相似度图 |
+| `build_*` | `build_jaccard`、`build_minhash`、`build_cosine_knn`（`f32` / `f16`） | 原地小顶堆裁剪的 Top-K 相似度图（CPU、物理 GPU 与 `tg-distributed` 三轨全支持） |
+| 动态与时序属性 | `add_edges`、`add_temporal_edges`、`remove_edges`、`compact`、`filter_time_window`、`filter_nodes_by_properties`、`filter_edges_by_properties` | $O(1)$ 增量 `DeltaOverlay` 增删改、毫秒级时间窗切片与 Arrow 多列属性谓词过滤 |
 
 ### 算子
 
@@ -233,11 +236,11 @@ CPU、`wgpu`、核外流式三条轨道在 `tests/parity/` 里互相对照；Pyt
 | --- | --- | --- | --- | --- | --- |
 | 算子 | 25 | 25 | 25 | 25 | 25 |
 | 错误 | `tidegraph::Error` | `TideGraphError` + 5 个子类 | `TgStatus` | `tidegraph::Error`（带 `TgStatus`） | `*StatusError` |
-| 批量传输 | 零拷贝 `&[f32]` | `bytes` 载荷（`csr_buffers`、`import_edges_bytes`） | Arrow C Data Interface、`Tg*Buffer` | `std::span` 视图 | 拷进 Go 切片 |
+| 批量传输 | 零拷贝 `&[f32]` | 零拷贝 `BufferView`（`__dlpack__`、`__array_interface__`、`__arrow_c_array__`）、`import_arrow`、`to_scipy_csr`、`to_pyg_data` | Arrow C Data Interface、`Tg*Buffer` | `std::span` 视图 | 拷进 Go 切片 |
 | 长耗时调用 | 原生 | 释放 GIL | 原生 | 原生 | 原生 |
 | 句柄释放 | `Drop` | `Drop` | `tg_*_free` | 只可移动的 RAII | `Close()` + finalizer |
 
-每次失败都带类型化状态码，只有错误文本是字符串。C ABI 共 77 个函数，`scripts/check_abi.py` 保证头
+每次失败都带类型化状态码，只有错误文本是字符串。C ABI 共 88 个函数，`scripts/check_abi.py` 保证头
 文件、Rust 导出和 Go 里的头文件副本三者一致。
 
 ## 仓库结构
@@ -245,7 +248,7 @@ CPU、`wgpu`、核外流式三条轨道在 `tests/parity/` 里互相对照；Pyt
 ```text
 TideGraph/
 ├── Cargo.toml                  # workspace、严格 clippy 门禁与纯 CPU 默认构建成员
-├── include/tidegraph.h         # C99 ABI，77 个函数，与 tg-ffi 逐符号对齐
+├── include/tidegraph.h         # C99 ABI，88 个函数，与 tg-ffi 逐符号对齐
 ├── crates/
 │   ├── tidegraph/              # 对外 Rust 门面（use tidegraph as tg）
 │   ├── model/                  # GraphView、Fragment、BackingKind、类型擦除 BackendCache

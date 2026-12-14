@@ -113,6 +113,18 @@ def main() -> int:
         if re.search(pattern, path.read_text(encoding="utf-8"), re.MULTILINE):
             problems.append(f"{relative}: hard-codes a version, but {reason}")
 
+    cargo_toml_text = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
+    for match in re.finditer(
+        r'^(tg-[a-z0-9-]+)\s*=\s*\{\s*version\s*=\s*"([^"]+)"\s*,\s*path\s*=\s*"crates/',
+        cargo_toml_text,
+        re.MULTILINE,
+    ):
+        crate_name, dep_ver = match.group(1), match.group(2)
+        if dep_ver != version:
+            problems.append(
+                f"Cargo.toml [workspace.dependencies] {crate_name}: says {dep_ver}, workspace says {version}"
+            )
+
     if problems:
         for problem in problems:
             print(f"error: {problem}", file=sys.stderr)

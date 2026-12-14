@@ -386,3 +386,175 @@ def test_pluggable_backend_registry_graphscope_bridge_and_single_process_workers
         assert g_knn_dist.num_edges == g_knn_cpu.num_edges
         assert g_knn_dist.has_edge(0, 1)
         assert g_knn_dist.has_edge(2, 3)
+
+
+def test_zero_copy_views_arrow_pycapsule_dynamic_temporal_and_f16_knn() -> None:
+    # 1. Dynamic `DeltaOverlay` + Temporal timestamps + Zero-copy `BufferView`:
+    g = tg.import_temporal_edges(
+        [
+            (0, 1, 1.0, 1000),
+            (1, 2, 2.0, 2000),
+            (2, 0, 1.5, 1500),
+        ],
+        directed=True,
+        num_nodes=4,
+    )
+    assert g.has_timestamps
+    assert g.pending_delta_edges == 0
+    assert g.edge_timestamp_ms(1, 2) == 2000
+
+    g.add_temporal_edges([(1, 2, 3.5, 5000), (2, 3, 0.75, 6000)])
+    g.remove_edges([(0, 1)])
+    assert g.pending_delta_edges > 0
+    assert not g.has_edge(0, 1)
+    wt_12 = g.edge_weight(1, 2)
+    assert wt_12 is not None and abs(wt_12 - 3.5) < 1e-5
+    assert g.edge_timestamp_ms(1, 2) == 5000
+
+    g.compact()
+    assert g.pending_delta_edges == 0
+    assert g.num_edges == 3
+
+    ip_view, idx_view, wt_view = g.csr_views()
+    assert ip_view.dtype == "int64"
+    assert idx_view.dtype == "uint32"
+    assert wt_view.dtype == "float32"
+    assert ip_view.shape == [5]
+    assert idx_view.shape == [3]
+    assert wt_view.shape == [3]
+
+    # Pointer identity & protocol compliance on `BufferView`:
+    ip_iface = ip_view.__array_interface__
+    assert ip_iface["version"] == 3
+    assert ip_iface["data"] == (ip_view.data_ptr, True)
+    ip_bytes, idx_bytes, wt_bytes = g.csr_buffers()
+    assert ip_view.to_bytes() == ip_bytes
+    assert idx_view.to_bytes() == idx_bytes
+    assert wt_view.to_bytes() == wt_bytes
+
+    assert ip_view.__dlpack_device__() == (1, 0)
+    cap_zero_copy = ip_view.__dlpack__()
+    cap_copied = ip_view.__dlpack__(copy=True)
+    assert cap_zero_copy is not None
+    assert cap_copied is not None
+    with pytest.raises(BufferError):
+        ip_view.__dlpack__(dl_device=(2, 0))
+
+    schema_cap, array_cap = wt_view.__arrow_c_array__()
+    assert schema_cap is not None
+    assert array_cap is not None
+
+    ei_view = g.edge_index_view()
+    assert ei_view.shape == [2, 3]
+    assert ei_view.dtype == "int64"
+    ts_view = g.timestamps_view()
+    assert ts_view is not None
+    assert ts_view.shape == [3]
+
+    sliced = g.filter_time_window(1200, 5500)
+    assert sliced.num_edges == 2
+
+    # 2. Arrow ingestion + real `__arrow_c_stream__` / `__arrow_c_array__` PyCapsule round-trip
+    #    + multi-column vertex/edge property filtering:
+    g_arrow = tg.import_arrow(
+        {
+            "src": ["D0", "D1", "D2", "D0"],
+            "dst": ["D1", "D2", "D0", "D3"],
+            "score": [0.9, 0.85, 0.8, 0.15],
+            "ts_ms": [100, 200, 300, 400],
+            "rel_type": ["binds", "binds", "inhibits", "noise"],
+        },
+        src_col="src",
+        dst_col="dst",
+        weight_col="score",
+        timestamp_col="ts_ms",
+        directed=True,
+    )
+    assert g_arrow.num_nodes == 4
+    assert g_arrow.num_edges == 4
+    ep_view = g_arrow.edge_properties()
+    assert ep_view is not None
+    assert ep_view.num_rows == 4
+    assert "rel_type" in ep_view.column_names
+
+    # Attach vertex properties, then round-trip `ArrowRecordBatchView` via BOTH `__arrow_c_stream__`
+    # AND `__arrow_c_array__` PyCapsule protocols onto a second graph with zero external packages:
+    g_arrow.set_node_properties(
+        {
+            "role": ["drug", "target", "pathway", "noise"],
+            "confidence": [0.95, 0.90, 0.88, 0.12],
+            "validated": [True, True, True, False],
+        }
+    )
+    np_view = g_arrow.node_properties()
+    assert np_view is not None
+    assert np_view.num_rows == 4
+
+    class ArrayOnlyAdapter:
+        def __init__(self, inner: tg.ArrowRecordBatchView) -> None:
+            self._inner = inner
+
+        def __arrow_c_array__(self, requested_schema: object = None) -> tuple[object, object]:
+            return self._inner.__arrow_c_array__(requested_schema)
+
+    g_copy = tg.import_edges([(0, 1, 1.0), (1, 2, 1.0), (2, 3, 1.0)], directed=True, num_nodes=4)
+    # Exercises `__arrow_c_stream__` consumer path:
+    g_copy.set_node_properties(np_view)
+    # Exercises `__arrow_c_array__` consumer path:
+    g_copy.set_node_properties(ArrayOnlyAdapter(np_view))
+    assert g_copy.node_properties() is not None
+
+    sub_e = g_arrow.filter_edges_by_properties(
+        [
+            tg.PropertyFilter.isin("rel_type", ["binds", "inhibits"]),
+            tg.PropertyFilter.between("ts_ms", 100, 350),
+        ]
+    )
+    assert sub_e.num_edges == 3
+    sub_n = sub_e.filter_nodes_by_properties({"validated": True, "confidence": (0.80, 1.0)})
+    assert sub_n.num_nodes == 3
+    assert sub_n.num_edges == 3
+
+    # 3. `f16` mixed-precision Cosine KNN + pure zero-compute Cosmograph HTML visualization:
+    vs = tg.load_vectors(
+        [1.0, 0.0, 0.0, 0.98, 0.02, 0.0, 0.0, 1.0, 0.0, 0.0, 0.98, 0.02],
+        dim=3,
+    )
+    g_f16 = vs.build_cosine_knn(top_k=1, threshold_tau=0.5, precision="f16", engine="cpu")
+    assert g_f16.has_edge(0, 1)
+    assert g_f16.has_edge(2, 3)
+
+    # Pure zero-compute HTML export: no hidden community or layout algorithm runs automatically
+    raw_html = g_arrow.to_html(title="Raw Graph View", dark_mode=True)
+    assert "@cosmograph/cosmos@2.6.1" in raw_html
+    assert '"has_communities":false' in raw_html
+    assert '"has_coords":false' in raw_html
+    assert "Raw Graph View" in raw_html
+    assert 'data-theme="dark"' in raw_html
+
+    # Explicit caller-computed layout & communities passed into export:
+    labels, _ = g_arrow.leiden(resolution=1.0, engine="cpu")
+    xs, ys = g_arrow.layout_forceatlas2(iterations=30, communities=labels)
+    assert len(xs) == 4
+    assert len(ys) == 4
+    comm_html = g_arrow.to_html(
+        title="Drug Target Communities",
+        coords=(xs, ys),
+        communities=labels,
+        dark_mode=True,
+    )
+    assert "@cosmograph/cosmos@2.6.1" in comm_html
+    assert '"has_communities":true' in comm_html
+    assert '"has_coords":true' in comm_html
+
+    # 4. Optional ecosystem zero-copy check if NumPy is installed in the test runner:
+    try:
+        import numpy as np
+    except ImportError:
+        np = None
+    if np is not None:
+        arr_ip = np.asarray(ip_view)
+        assert arr_ip.__array_interface__["data"][0] == ip_view.data_ptr
+        if hasattr(np, "from_dlpack"):
+            dl_wt = np.from_dlpack(wt_view)
+            assert dl_wt.__array_interface__["data"][0] == wt_view.data_ptr

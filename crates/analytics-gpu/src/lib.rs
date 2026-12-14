@@ -1,23 +1,29 @@
 //! `tg-analytics-gpu`: Physical GPU graph analytics plugins (`WgpuAnalyticsPlugin` and
-//! `CudaAnalyticsPlugin`) with type-erased [`BackendCache`] VRAM CSR/CSC persistence for
-//! `InMemory` graphs, hybrid cooperative-workgroup super-hub WGSL shaders, and true out-of-core
-//! Ping-Pong chunked GPU streaming (`ooc_gpu`) for `DiskScanned` graphs.
+//! `CudaAnalyticsPlugin`) with type-erased [`BackendCache`] VRAM CSR/CSC/DAG persistence for
+//! `InMemory` graphs, hybrid cooperative-workgroup super-hub WGSL shaders, and out-of-core
+//! chunked GPU execution (`ooc_gpu`) for `DiskScanned` graphs.
 //!
-//! Only the operators with real GPU shaders (`PageRank`, `Ppr`, `EigenvectorCentrality`,
-//! `KatzCentrality`, `Hits`, `Bfs`, `Sssp`, `Wcc`) are implemented; all other operators fall
-//! through to the [`AnalyticsPlugin`] default `BackendUnsupported` response.
+//! Only the 12 operators with real GPU shaders (`PageRank`, `Ppr`, `EigenvectorCentrality`,
+//! `KatzCentrality`, `Hits`, `Bfs`, `Sssp`, `Wcc`, `Lpa`, `KCore`, `Triangles`,
+//! `ClusteringCoefficient`) are implemented; all other operators fall through to the
+//! [`AnalyticsPlugin`] default `BackendUnsupported` response.
 
 pub mod gpu_analytics;
+pub mod gpu_community;
 pub mod ooc_gpu;
 
 use std::sync::Arc;
 
-use tg_backend::{AnalyticsOp, AnalyticsPlugin, BackendTier, HitsResult, PageRankResult, Support};
+use tg_backend::{
+    AnalyticsOp, AnalyticsPlugin, BackendTier, CommunityResult, HitsResult, PageRankResult,
+    Support, TriangleResult,
+};
 use tg_core::Result;
 use tg_kernels_gpu::{shared_cuda_context, shared_wgpu_context};
 use tg_model::{BackingKind, Fragment, GraphStorageView, GraphView};
 
 pub use gpu_analytics::{GpuCsrHandle, HUB_DEGREE_THRESHOLD};
+pub use gpu_community::GpuUndirHandle;
 
 fn gpu_supports(op: AnalyticsOp) -> Support {
     match op {
@@ -28,7 +34,11 @@ fn gpu_supports(op: AnalyticsOp) -> Support {
         | AnalyticsOp::Hits
         | AnalyticsOp::Bfs
         | AnalyticsOp::Sssp
-        | AnalyticsOp::Wcc => Support::Full,
+        | AnalyticsOp::Wcc
+        | AnalyticsOp::Lpa
+        | AnalyticsOp::KCore
+        | AnalyticsOp::Triangles
+        | AnalyticsOp::ClusteringCoefficient => Support::Full,
         _ => Support::None("operator has no GPU shader kernel; use Engine::Auto or Engine::Cpu"),
     }
 }
@@ -37,6 +47,12 @@ fn acquire_in_memory_gpu_csr(g: &GraphView<'_>, frag: &Fragment) -> Result<Arc<G
     let csr = Arc::clone(&frag.csr);
     g.cache
         .get_or_try_init::<GpuCsrHandle, _>(move || GpuCsrHandle::upload(&csr))
+}
+
+fn acquire_in_memory_gpu_undir(g: &GraphView<'_>, frag: &Fragment) -> Result<Arc<GpuUndirHandle>> {
+    let csr = Arc::clone(&frag.csr);
+    g.cache
+        .get_or_try_init::<GpuUndirHandle, _>(move || GpuUndirHandle::upload(&csr))
 }
 
 /// Cross-vendor physical `wgpu` (`Vulkan / DirectX 12 / Metal`) graph analytics plugin (`"wgpu"`).
@@ -166,6 +182,37 @@ impl AnalyticsPlugin for WgpuAnalyticsPlugin {
             GraphStorageView::DiskScanned(catalog) => ooc_gpu::wcc_ooc_gpu_wgpu(catalog),
         }
     }
+
+    fn lpa(&self, g: &GraphView<'_>, max_iters: u32) -> Result<CommunityResult> {
+        match g.storage {
+            GraphStorageView::InMemory(frag) => {
+                acquire_in_memory_gpu_undir(g, frag)?.lpa_gpu_wgpu(max_iters)
+            }
+            GraphStorageView::DiskScanned(catalog) => {
+                gpu_community::lpa_ooc_gpu_wgpu(catalog, max_iters)
+            }
+        }
+    }
+
+    fn k_core(&self, g: &GraphView<'_>) -> Result<Vec<u32>> {
+        match g.storage {
+            GraphStorageView::InMemory(frag) => {
+                acquire_in_memory_gpu_undir(g, frag)?.k_core_gpu_wgpu()
+            }
+            GraphStorageView::DiskScanned(catalog) => gpu_community::k_core_ooc_gpu_wgpu(catalog),
+        }
+    }
+
+    fn triangles(&self, g: &GraphView<'_>) -> Result<TriangleResult> {
+        match g.storage {
+            GraphStorageView::InMemory(frag) => {
+                acquire_in_memory_gpu_undir(g, frag)?.triangles_gpu_wgpu()
+            }
+            GraphStorageView::DiskScanned(catalog) => {
+                gpu_community::triangles_ooc_gpu_wgpu(catalog)
+            }
+        }
+    }
 }
 
 /// Explicit NVIDIA GPU analytics plugin (`"cuda"`): requires a live NVIDIA CUDA device before
@@ -246,5 +293,17 @@ impl AnalyticsPlugin for CudaAnalyticsPlugin {
 
     fn wcc(&self, g: &GraphView<'_>) -> Result<Vec<u32>> {
         WgpuAnalyticsPlugin.wcc(g)
+    }
+
+    fn lpa(&self, g: &GraphView<'_>, max_iters: u32) -> Result<CommunityResult> {
+        WgpuAnalyticsPlugin.lpa(g, max_iters)
+    }
+
+    fn k_core(&self, g: &GraphView<'_>) -> Result<Vec<u32>> {
+        WgpuAnalyticsPlugin.k_core(g)
+    }
+
+    fn triangles(&self, g: &GraphView<'_>) -> Result<TriangleResult> {
+        WgpuAnalyticsPlugin.triangles(g)
     }
 }

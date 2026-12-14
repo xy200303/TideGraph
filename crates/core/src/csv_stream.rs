@@ -49,6 +49,8 @@ pub struct CsvEdgeOpts {
     pub dst_col: Option<String>,
     /// Explicit edge weight column name (`None` uses column `2` when `src_col/dst_col` are unset, or `1.0` when named).
     pub weight_col: Option<String>,
+    /// Optional explicit edge timestamp column name (`Int64` epoch milliseconds).
+    pub timestamp_col: Option<String>,
     /// Optional companion vertex CSV table pre-registering canonical `0..N-1` vertex IDs (including isolated nodes).
     pub nodes_path: Option<PathBuf>,
     /// Explicit vertex ID column name inside `nodes_path` (`None` uses column `0`).
@@ -70,6 +72,7 @@ impl Default for CsvEdgeOpts {
             src_col: None,
             dst_col: None,
             weight_col: None,
+            timestamp_col: None,
             nodes_path: None,
             node_col: None,
             nodes_has_header: true,
@@ -131,6 +134,12 @@ impl CsvEdgeOpts {
     /// Explicitly set the numeric edge-weight column name.
     pub fn with_weight_col(mut self, col: impl Into<String>) -> Self {
         self.weight_col = Some(col.into());
+        self
+    }
+
+    /// Explicitly set the integer millisecond timestamp column name.
+    pub fn with_timestamp_col(mut self, col: impl Into<String>) -> Self {
+        self.timestamp_col = Some(col.into());
         self
     }
 
@@ -632,8 +641,22 @@ pub fn import_graph_csv_with(path: &Path, opts: &CsvEdgeOpts) -> Result<CsrGraph
         .flexible(true)
         .from_path(path)?;
     let (src_idx, dst_idx, weight_idx) = resolve_edge_columns(&mut rdr, path, opts)?;
+    let ts_idx = match opts.timestamp_col.as_deref() {
+        Some(tname) => {
+            if !opts.has_header {
+                return Err(Error::InvalidArgument(
+                    "timestamp_col requires has_header = true".into(),
+                ));
+            }
+            let hdr = rdr.byte_headers()?.clone();
+            let headers = parse_header_names(&hdr, path)?;
+            Some(find_header_index(&headers, tname, path)?)
+        }
+        None => None,
+    };
 
     let mut edges: Vec<(u32, u32, f32)> = Vec::new();
+    let mut temporal_edges: Vec<(u32, u32, f32, i64)> = Vec::new();
     let mut record = ByteRecord::new();
     let mut row_no = usize::from(opts.has_header);
 
@@ -678,11 +701,30 @@ pub fn import_graph_csv_with(path: &Path, opts: &CsvEdgeOpts) -> Result<CsrGraph
 
         let src_id = intern_mem_node(src_raw, &mut label_to_id, &mut node_names)?;
         let dst_id = intern_mem_node(dst_raw, &mut label_to_id, &mut node_names)?;
-        edges.push((src_id, dst_id, weight));
+        if let Some(ti) = ts_idx {
+            let ts_raw = trim_ascii_bytes(record.get(ti).unwrap_or(&[]));
+            let ts_str = std::str::from_utf8(ts_raw).map_err(|e| {
+                Error::InvalidArgument(format!("invalid UTF-8 timestamp at row {}: {}", row_no, e))
+            })?;
+            let ts_ms = ts_str.parse::<i64>().map_err(|e| {
+                Error::InvalidArgument(format!(
+                    "invalid integer timestamp '{}' at CSV row {}: {}",
+                    ts_str, row_no, e
+                ))
+            })?;
+            temporal_edges.push((src_id, dst_id, weight, ts_ms));
+        } else {
+            edges.push((src_id, dst_id, weight));
+        }
     }
 
-    CsrGraph::from_edges(Some(node_names.len()), &edges, opts.directed)?
-        .with_node_names(Some(node_names))
+    if ts_idx.is_some() {
+        CsrGraph::from_temporal_edges(Some(node_names.len()), &temporal_edges, opts.directed)?
+            .with_node_names(Some(node_names))
+    } else {
+        CsrGraph::from_edges(Some(node_names.len()), &edges, opts.directed)?
+            .with_node_names(Some(node_names))
+    }
 }
 
 #[inline]

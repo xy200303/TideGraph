@@ -184,6 +184,48 @@ void test_backend_registry_introspection() {
     tidegraph::reset_engine();
 }
 
+void test_dynamic_temporal_and_f16_knn() {
+    std::vector<uint32_t> s{0, 1, 2};
+    std::vector<uint32_t> d{1, 2, 0};
+    std::vector<float> w{1.0f, 2.0f, 1.5f};
+    std::vector<int64_t> ts{1000, 2000, 3000};
+    auto g = tidegraph::import_temporal_edges(s, d, ts, w, true, 4);
+    CHECK(g.num_nodes() == 4);
+    CHECK(g.pending_delta_edges() == 0);
+
+    std::vector<uint32_t> as{2}, ad{3};
+    std::vector<float> aw{0.8f};
+    std::vector<int64_t> ats{4000};
+    g.add_temporal_edges(as, ad, ats, aw);
+    CHECK(g.pending_delta_edges() > 0);
+    CHECK(g.has_edge(2, 3));
+
+    std::vector<uint32_t> rs{0}, rd{1};
+    g.remove_edges(rs, rd);
+    CHECK(!g.has_edge(0, 1));
+
+    g.compact();
+    CHECK(g.pending_delta_edges() == 0);
+
+    auto sliced = g.filter_time_window(1500, 3500);
+    CHECK(sliced.num_edges() == 2);
+
+    std::vector<float> vecs{
+        1.0f, 0.0f, 0.0f,
+        0.95f, 0.05f, 0.0f,
+        0.0f, 1.0f, 0.0f,
+        0.0f, 0.95f, 0.05f,
+    };
+    auto vs = tidegraph::load_vectors(vecs, 3);
+    auto knn = vs.build_cosine_knn_f16(1, 0.5f, "", TG_ENGINE_CPU);
+    CHECK(knn.has_edge(0, 1));
+    auto [xs, ys] = knn.layout_forceatlas2(25);
+    CHECK(xs.size() == 4);
+    CHECK(ys.size() == 4);
+    knn.export_html("tg_cpp_smoke_viz.html", 100, 400);
+    std::remove("tg_cpp_smoke_viz.html");
+}
+
 }  // namespace
 
 int main() {
@@ -195,6 +237,7 @@ int main() {
     test_explicit_gpu_fails_on_cpu_build();
     test_missing_file_throws();
     test_backend_registry_introspection();
+    test_dynamic_temporal_and_f16_knn();
     std::puts("tidegraph C++ smoke test passed");
     return 0;
 }

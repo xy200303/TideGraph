@@ -1,0 +1,166 @@
+name: Build & Publish Native Binaries (tidegraphd & C/C++ FFI)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Existing GitHub Release tag (e.g. v0.5.0) to upload native archives to; leave empty for artifact-only dry run"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-linux:
+    name: Build Linux Native SDK & tidegraphd (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Determine archive label
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          elif [[ -n "${{ inputs.release_tag }}" ]]; then
+            TAG="${{ inputs.release_tag }}"
+          else
+            VER=$(python3 -c "import re, pathlib; m = re.search(r'^version = \"([^\"]+)\"', pathlib.Path('Cargo.toml').read_text(), re.M); print(m.group(1))")
+            TAG="v${VER}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "stem=tidegraph-${TAG}-${{ matrix.target }}" >> "$GITHUB_OUTPUT"
+      - name: Build tidegraphd and libtidegraph_ffi (with physical GPU support)
+        run: |
+          cargo build --release --locked -p tg-server -p tg-ffi --features tg-server/gpu,tg-ffi/gpu
+      - name: Configure, smoke-test C/C++ SDK, and install relocatable prefix
+        run: |
+          cmake -S sdks/cpp -B build/cpp \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DTIDEGRAPH_BUILD_FFI=ON \
+            -DTIDEGRAPH_FFI_GPU=ON \
+            -DTIDEGRAPH_BUILD_TESTS=ON \
+            -DTIDEGRAPH_BUILD_EXAMPLES=OFF
+          cmake --build build/cpp --parallel
+          ctest --test-dir build/cpp --output-on-failure
+          mkdir -p "stage/${{ steps.meta.outputs.stem }}/bin"
+          cmake --install build/cpp --prefix "stage/${{ steps.meta.outputs.stem }}"
+          cp target/release/tidegraphd "stage/${{ steps.meta.outputs.stem }}/bin/tidegraphd"
+          chmod +x "stage/${{ steps.meta.outputs.stem }}/bin/tidegraphd"
+          "stage/${{ steps.meta.outputs.stem }}/bin/tidegraphd" --version
+          "stage/${{ steps.meta.outputs.stem }}/bin/tidegraphd" --help
+      - name: Package tar.gz and SHA-256 checksum
+        run: |
+          mkdir -p dist
+          tar -C stage -czf "dist/${{ steps.meta.outputs.stem }}.tar.gz" "${{ steps.meta.outputs.stem }}"
+          (cd dist && sha256sum "${{ steps.meta.outputs.stem }}.tar.gz" > "${{ steps.meta.outputs.stem }}.tar.gz.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.target }}
+          path: dist/*
+
+  build-windows:
+    name: Build Windows Native SDK & tidegraphd (x86_64-pc-windows-msvc)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Determine archive label
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          elif [[ -n "${{ inputs.release_tag }}" ]]; then
+            TAG="${{ inputs.release_tag }}"
+          else
+            VER=$(python -c "import re, pathlib; m = re.search(r'^version = \"([^\"]+)\"', pathlib.Path('Cargo.toml').read_text(encoding='utf-8'), re.M); print(m.group(1))")
+            TAG="v${VER}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "stem=tidegraph-${TAG}-x86_64-pc-windows-msvc" >> "$GITHUB_OUTPUT"
+      - name: Build tidegraphd.exe and tidegraph_ffi.dll (with physical GPU support)
+        run: |
+          cargo build --release --locked -p tg-server -p tg-ffi --features tg-server/gpu,tg-ffi/gpu
+      - name: Configure, smoke-test C/C++ SDK, and install relocatable prefix
+        shell: pwsh
+        run: |
+          $stem = "${{ steps.meta.outputs.stem }}"
+          cmake -S sdks/cpp -B build/cpp `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DTIDEGRAPH_BUILD_FFI=ON `
+            -DTIDEGRAPH_FFI_GPU=ON `
+            -DTIDEGRAPH_BUILD_TESTS=ON `
+            -DTIDEGRAPH_BUILD_EXAMPLES=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build/cpp --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build/cpp -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path "stage/$stem/bin" | Out-Null
+          cmake --install build/cpp --config Release --prefix "stage/$stem"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item target/release/tidegraphd.exe "stage/$stem/bin/tidegraphd.exe" -Force
+          & "stage/$stem/bin/tidegraphd.exe" --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "stage/$stem/bin/tidegraphd.exe" --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package zip and SHA-256 checksum
+        shell: pwsh
+        run: |
+          $stem = "${{ steps.meta.outputs.stem }}"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "stage/$stem" -DestinationPath "dist/$stem.zip" -Force
+          $hash = (Get-FileHash -Algorithm SHA256 "dist/$stem.zip").Hash.ToLower()
+          Set-Content -Path "dist/$stem.zip.sha256" -Value "$hash  $stem.zip" -NoNewline
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-x86_64-pc-windows-msvc
+          path: dist/*
+
+  attach-release:
+    name: Attach Native Archives to GitHub Release
+    needs: [build-linux, build-windows]
+    if: |
+      always() &&
+      (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')) &&
+      needs.build-linux.result == 'success' && needs.build-windows.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: dist
+          merge-multiple: true
+      - name: Build unified SHA256SUMS.txt
+        run: |
+          cd dist
+          cat *.sha256 | sed 's/\r$//' | sort -k2 > SHA256SUMS.txt
+          rm -f *.sha256
+          cat SHA256SUMS.txt
+      - name: Upload Native Binaries to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          generate_release_notes: true
+          files: dist/*

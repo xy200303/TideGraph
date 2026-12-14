@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from tidegraph.graph import Graph
 
@@ -112,6 +112,7 @@ class VectorSet:
         tile_nodes: int = 250_000,
         out_dir: str | None = None,
         return_disk_scanned: bool = False,
+        precision: Literal["f32", "f16"] = "f32",
         engine: EngineName | None = None,
     ) -> Graph:
         return Graph(
@@ -121,6 +122,7 @@ class VectorSet:
                 tile_nodes=tile_nodes,
                 out_dir=out_dir,
                 return_disk_scanned=return_disk_scanned,
+                precision=precision,
                 engine=engine,
             )
         )

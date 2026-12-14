@@ -6,6 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
 description = "TideGraph unified Rust facade: pluggable CPU/GPU/Distributed all-scale graph computing engine"
 
 [lints]
@@ -43,6 +48,8 @@ tg-model.workspace = true
 tg-runtime.workspace = true
 
 [dev-dependencies]
+arrow-array.workspace = true
+arrow-schema.workspace = true
 bytemuck.workspace = true
 petgraph.workspace = true
 serde.workspace = true

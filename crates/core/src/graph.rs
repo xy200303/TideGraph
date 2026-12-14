@@ -10,6 +10,7 @@ use arrow_buffer::{Buffer, ScalarBuffer};
 use arrow_schema::{DataType, Field, Schema};
 use rayon::prelude::*;
 
+use crate::dynamic::{PropertyPredicate, apply_predicate_to_array, take_record_batch_rows};
 use crate::error::{Error, Result};
 
 /// Zero-copy Arrow buffer view over a CSR graph (`indptr`, `indices`, `weights`).
@@ -471,6 +472,12 @@ pub struct CsrGraph {
     pub rows_sorted: bool,
     /// Optional external string identifiers mapped to vertex IDs `0..num_nodes`.
     pub node_names: Option<Vec<String>>,
+    /// Optional per-edge epoch timestamps in milliseconds (`length == num_edges()`).
+    pub timestamps_ms: Option<Vec<i64>>,
+    /// Optional multi-column Apache Arrow vertex property table (`num_rows() == num_nodes`).
+    pub node_properties: Option<RecordBatch>,
+    /// Optional multi-column Apache Arrow edge property table (`num_rows() == num_edges()`).
+    pub edge_properties: Option<RecordBatch>,
     /// Lazy cached incoming CSC index for $O(1)$ `in_degree` and incoming neighbor queries.
     csc_cache: OnceLock<IncomingCscIndex>,
 }
@@ -490,6 +497,9 @@ impl Clone for CsrGraph {
             directed: self.directed,
             rows_sorted: self.rows_sorted,
             node_names: self.node_names.clone(),
+            timestamps_ms: self.timestamps_ms.clone(),
+            node_properties: self.node_properties.clone(),
+            edge_properties: self.edge_properties.clone(),
             csc_cache: OnceLock::new(),
         }
     }
@@ -606,6 +616,9 @@ impl CsrGraph {
             directed,
             rows_sorted,
             node_names: None,
+            timestamps_ms: None,
+            node_properties: None,
+            edge_properties: None,
             csc_cache: OnceLock::new(),
         })
     }
@@ -623,6 +636,136 @@ impl CsrGraph {
         }
         self.node_names = names;
         Ok(self)
+    }
+
+    /// Attach optional per-edge millisecond timestamps (`length == num_edges()`).
+    pub fn with_timestamps_ms(mut self, timestamps_ms: Option<Vec<i64>>) -> Result<Self> {
+        if let Some(ref ts) = timestamps_ms {
+            if ts.len() != self.indices.len() {
+                return Err(Error::InvalidArgument(format!(
+                    "timestamps_ms length {} != num_edges {}",
+                    ts.len(),
+                    self.indices.len()
+                )));
+            }
+        }
+        self.timestamps_ms = timestamps_ms;
+        Ok(self)
+    }
+
+    /// Attach optional multi-column Apache Arrow vertex property table (`num_rows() == num_nodes`).
+    pub fn with_node_properties(mut self, batch: Option<RecordBatch>) -> Result<Self> {
+        if let Some(ref b) = batch {
+            if b.num_rows() != self.num_nodes {
+                return Err(Error::InvalidArgument(format!(
+                    "node_properties num_rows {} != num_nodes {}",
+                    b.num_rows(),
+                    self.num_nodes
+                )));
+            }
+        }
+        self.node_properties = batch;
+        Ok(self)
+    }
+
+    /// Attach optional multi-column Apache Arrow edge property table (`num_rows() == num_edges()`).
+    pub fn with_edge_properties(mut self, batch: Option<RecordBatch>) -> Result<Self> {
+        if let Some(ref b) = batch {
+            if b.num_rows() != self.indices.len() {
+                return Err(Error::InvalidArgument(format!(
+                    "edge_properties num_rows {} != num_edges {}",
+                    b.num_rows(),
+                    self.indices.len()
+                )));
+            }
+        }
+        self.edge_properties = batch;
+        Ok(self)
+    }
+
+    /// Build a temporal [`CsrGraph`] from `(src, dst, weight, timestamp_ms)` tuples via two-pass
+    /// counting sort + per-row destination sorting while keeping `timestamps_ms` aligned.
+    pub fn from_temporal_edges(
+        num_nodes_hint: Option<usize>,
+        edges: &[(u32, u32, f32, i64)],
+        directed: bool,
+    ) -> Result<Self> {
+        let mut max_id: Option<u32> = None;
+        for &(u, v, _, _) in edges {
+            let m = u.max(v);
+            max_id = Some(max_id.map_or(m, |cur| cur.max(m)));
+        }
+        let inferred_nodes = max_id.map_or(0_usize, |m| (m as usize) + 1);
+        let num_nodes = match num_nodes_hint {
+            Some(hint) => {
+                if hint < inferred_nodes {
+                    return Err(Error::InvalidArgument(format!(
+                        "num_nodes_hint {} is smaller than max vertex ID + 1 ({})",
+                        hint, inferred_nodes
+                    )));
+                }
+                hint
+            }
+            None => inferred_nodes,
+        };
+
+        if num_nodes == 0 {
+            return Self::new_with_direction(0, vec![0], Vec::new(), Vec::new(), directed)?
+                .with_timestamps_ms(Some(Vec::new()));
+        }
+
+        let mut row_counts = vec![0_usize; num_nodes];
+        for &(u, v, _, _) in edges {
+            row_counts[u as usize] += 1;
+            if !directed && u != v {
+                row_counts[v as usize] += 1;
+            }
+        }
+
+        let mut indptr = Vec::with_capacity(num_nodes + 1);
+        indptr.push(0_i64);
+        let mut total_edges = 0_usize;
+        for &c in &row_counts {
+            total_edges += c;
+            indptr.push(total_edges as i64);
+        }
+
+        let mut write_pos: Vec<usize> = indptr[..num_nodes]
+            .iter()
+            .map(|&off| off as usize)
+            .collect();
+        let mut triples = vec![(0_u32, 0.0_f32, 0_i64); total_edges];
+
+        for &(u, v, w, ts) in edges {
+            let pu = write_pos[u as usize];
+            triples[pu] = (v, w, ts);
+            write_pos[u as usize] = pu + 1;
+            if !directed && u != v {
+                let pv = write_pos[v as usize];
+                triples[pv] = (u, w, ts);
+                write_pos[v as usize] = pv + 1;
+            }
+        }
+
+        for u in 0..num_nodes {
+            let s = indptr[u] as usize;
+            let e = indptr[u + 1] as usize;
+            if e - s > 1 {
+                triples[s..e].sort_unstable_by_key(|a| (a.0, a.2));
+            }
+        }
+
+        let mut indices = Vec::with_capacity(total_edges);
+        let mut weights = Vec::with_capacity(total_edges);
+        let mut timestamps = Vec::with_capacity(total_edges);
+        for (dst, w, ts) in triples {
+            indices.push(dst);
+            weights.push(w);
+            timestamps.push(ts);
+        }
+
+        Self::new_with_direction(num_nodes, indptr, indices, weights, directed)?
+            .with_timestamps_ms(Some(timestamps))
     }
 
     /// Build a [`CsrGraph`] from an in-memory `(src, dst, weight)` edge slice via two-pass counting sort
@@ -896,6 +1039,55 @@ impl CsrGraph {
         }
     }
 
+    /// Query edge timestamp `(src, dst)` in milliseconds in $O(\log d_{\text{src}})$.
+    #[inline]
+    pub fn edge_timestamp_ms(&self, src: usize, dst: usize) -> Result<Option<i64>> {
+        if src >= self.num_nodes || dst >= self.num_nodes {
+            return Err(Error::InvalidArgument(format!(
+                "vertex ({}, {}) out of bounds for num_nodes {}",
+                src, dst, self.num_nodes
+            )));
+        }
+        let Some(ref ts_vec) = self.timestamps_ms else {
+            return Ok(None);
+        };
+        let s = self.indptr[src] as usize;
+        let e = self.indptr[src + 1] as usize;
+        let row_idx = &self.indices[s..e];
+        let row_ts = &ts_vec[s..e];
+        let target = dst as u32;
+        if self.rows_sorted {
+            if let Ok(pos) = row_idx.binary_search(&target) {
+                return Ok(Some(row_ts[pos]));
+            }
+            Ok(None)
+        } else {
+            for (pos, &nbr) in row_idx.iter().enumerate() {
+                if nbr == target {
+                    return Ok(Some(row_ts[pos]));
+                }
+            }
+            Ok(None)
+        }
+    }
+
+    /// Return outgoing edge timestamps slice for `node_id` when timestamps are attached.
+    #[inline]
+    pub fn neighbor_timestamps_ms(&self, node_id: usize) -> Result<Option<&[i64]>> {
+        if node_id >= self.num_nodes {
+            return Err(Error::InvalidArgument(format!(
+                "node_id {} >= num_nodes {}",
+                node_id, self.num_nodes
+            )));
+        }
+        let Some(ref ts_vec) = self.timestamps_ms else {
+            return Ok(None);
+        };
+        let s = self.indptr[node_id] as usize;
+        let e = self.indptr[node_id + 1] as usize;
+        Ok(Some(&ts_vec[s..e]))
+    }
+
     /// Test whether edge `(src, dst)` exists in $O(\log d_{\text{src}})$.
     #[inline]
     pub fn has_edge(&self, src: usize, dst: usize) -> Result<bool> {
@@ -930,6 +1122,7 @@ impl CsrGraph {
         indptr.push(0_i64);
         let mut indices = Vec::new();
         let mut weights = Vec::new();
+        let mut kept_edge_positions = Vec::new();
 
         for &old_u in &unique_nodes {
             let s = self.indptr[old_u as usize] as usize;
@@ -940,19 +1133,19 @@ impl CsrGraph {
                 if let Some(&new_v) = old_to_new.get(&old_v) {
                     indices.push(new_v);
                     weights.push(self.weights[pos]);
+                    kept_edge_positions.push(pos);
                 }
             }
             if !self.rows_sorted && indices.len() - start_out > 1 {
                 // Ensure extracted subgraph rows are strictly sorted ascending.
-                let mut pairs: Vec<(u32, f32)> = indices[start_out..]
-                    .iter()
-                    .copied()
-                    .zip(weights[start_out..].iter().copied())
+                let mut triples: Vec<(u32, f32, usize)> = (start_out..indices.len())
+                    .map(|idx| (indices[idx], weights[idx], kept_edge_positions[idx]))
                     .collect();
-                pairs.sort_unstable_by_key(|&(v, _)| v);
-                for (k, (v, w)) in pairs.into_iter().enumerate() {
+                triples.sort_unstable_by_key(|&(v, _, _)| v);
+                for (k, (v, w, orig_pos)) in triples.into_iter().enumerate() {
                     indices[start_out + k] = v;
                     weights[start_out + k] = w;
+                    kept_edge_positions[start_out + k] = orig_pos;
                 }
             }
             indptr.push(indices.len() as i64);
@@ -964,9 +1157,29 @@ impl CsrGraph {
                 .map(|&old_id| names[old_id as usize].clone())
                 .collect()
         });
+        let sub_ts = self.timestamps_ms.as_ref().map(|ts| {
+            kept_edge_positions
+                .iter()
+                .map(|&pos| ts[pos])
+                .collect::<Vec<i64>>()
+        });
+        let sub_node_props = match self.node_properties {
+            Some(ref np) => {
+                let node_rows: Vec<usize> = unique_nodes.iter().map(|&id| id as usize).collect();
+                Some(take_record_batch_rows(np, &node_rows)?)
+            }
+            None => None,
+        };
+        let sub_edge_props = match self.edge_properties {
+            Some(ref ep) => Some(take_record_batch_rows(ep, &kept_edge_positions)?),
+            None => None,
+        };
 
         Self::new_with_direction(sub_n, indptr, indices, weights, self.directed)?
-            .with_node_names(sub_names)
+            .with_node_names(sub_names)?
+            .with_timestamps_ms(sub_ts)?
+            .with_node_properties(sub_node_props)?
+            .with_edge_properties(sub_edge_props)
     }
 
     /// Extract the $k$-hop outgoing neighborhood induced subgraph around `seeds`.
@@ -1005,28 +1218,192 @@ impl CsrGraph {
         self.induced_subgraph(&keep)
     }
 
-    /// Retain only edges with `weight >= min_weight`.
-    pub fn filter_edges(&self, min_weight: f32) -> Result<Self> {
+    /// Retain only edges selected by `keep_edge` (`length == num_edges()`), preserving
+    /// `node_names`, `node_properties`, and slicing `timestamps_ms` and `edge_properties`.
+    pub fn filter_edges_by_mask(&self, keep_edge: &[bool]) -> Result<Self> {
+        if keep_edge.len() != self.indices.len() {
+            return Err(Error::InvalidArgument(format!(
+                "edge mask length {} != num_edges {}",
+                keep_edge.len(),
+                self.indices.len()
+            )));
+        }
         let mut indptr = Vec::with_capacity(self.num_nodes + 1);
         indptr.push(0_i64);
         let mut indices = Vec::new();
         let mut weights = Vec::new();
+        let mut kept_positions = Vec::new();
+        let track_pos = self.timestamps_ms.is_some() || self.edge_properties.is_some();
 
         for u in 0..self.num_nodes {
             let s = self.indptr[u] as usize;
             let e = self.indptr[u + 1] as usize;
             for pos in s..e {
-                let w = self.weights[pos];
-                if w >= min_weight {
+                if keep_edge[pos] {
                     indices.push(self.indices[pos]);
-                    weights.push(w);
+                    weights.push(self.weights[pos]);
+                    if track_pos {
+                        kept_positions.push(pos);
+                    }
                 }
             }
             indptr.push(indices.len() as i64);
         }
 
+        let sub_ts = self.timestamps_ms.as_ref().map(|ts| {
+            kept_positions
+                .iter()
+                .map(|&pos| ts[pos])
+                .collect::<Vec<i64>>()
+        });
+        let sub_edge_props = match self.edge_properties {
+            Some(ref ep) => Some(take_record_batch_rows(ep, &kept_positions)?),
+            None => None,
+        };
+
         Self::new_with_direction(self.num_nodes, indptr, indices, weights, self.directed)?
-            .with_node_names(self.node_names.clone())
+            .with_node_names(self.node_names.clone())?
+            .with_timestamps_ms(sub_ts)?
+            .with_node_properties(self.node_properties.clone())?
+            .with_edge_properties(sub_edge_props)
+    }
+
+    /// Retain only edges with `weight >= min_weight`.
+    pub fn filter_edges(&self, min_weight: f32) -> Result<Self> {
+        let mask: Vec<bool> = self.weights.iter().map(|&w| w >= min_weight).collect();
+        self.filter_edges_by_mask(&mask)
+    }
+
+    /// Retain only edges whose millisecond timestamp falls in `[min_ts_ms, max_ts_ms]`.
+    ///
+    /// Prevents temporal leakage when constructing historical snapshots for risk control or
+    /// time-aware recommendation models.
+    pub fn filter_time_window(&self, min_ts_ms: i64, max_ts_ms: i64) -> Result<Self> {
+        if min_ts_ms > max_ts_ms {
+            return Err(Error::InvalidArgument(format!(
+                "min_ts_ms ({}) > max_ts_ms ({})",
+                min_ts_ms, max_ts_ms
+            )));
+        }
+        if let Some(ref ts) = self.timestamps_ms {
+            let mask: Vec<bool> = ts
+                .iter()
+                .map(|&t| t >= min_ts_ms && t <= max_ts_ms)
+                .collect();
+            return self.filter_edges_by_mask(&mask);
+        }
+        if let Some(ref ep) = self.edge_properties {
+            for candidate in ["timestamp_ms", "timestamp", "ts_ms", "ts"] {
+                if ep.schema().index_of(candidate).is_ok() {
+                    return self.filter_edges_by_properties(&[PropertyPredicate::range_i64(
+                        candidate, min_ts_ms, max_ts_ms,
+                    )]);
+                }
+            }
+        }
+        Err(Error::InvalidArgument(
+            "graph has no edge timestamps attached (provide timestamps_ms or a timestamp_col)"
+                .into(),
+        ))
+    }
+
+    /// Filter edges conjunctively (`AND`) across built-in fields (`"weight"`, `"timestamp_ms"`, `"dst"`)
+    /// and multi-column Arrow `edge_properties`.
+    pub fn filter_edges_by_properties(&self, predicates: &[PropertyPredicate]) -> Result<Self> {
+        if predicates.is_empty() {
+            return Ok(self.clone());
+        }
+        let mut mask = vec![true; self.indices.len()];
+        for pred in predicates {
+            let col_name = pred.column_name();
+            if let Some(ref ep) = self.edge_properties {
+                if let Ok(cidx) = ep.schema().index_of(col_name) {
+                    apply_predicate_to_array(ep.column(cidx), pred, &mut mask)?;
+                    continue;
+                }
+            }
+            match col_name {
+                "weight" => {
+                    let arr: Arc<dyn arrow_array::Array> =
+                        Arc::new(Float32Array::from(self.weights.clone()));
+                    apply_predicate_to_array(&arr, pred, &mut mask)?;
+                }
+                "timestamp_ms" => {
+                    let ts = self.timestamps_ms.as_ref().ok_or_else(|| {
+                        Error::InvalidArgument(
+                            "graph has no timestamps_ms attached for predicate on 'timestamp_ms'"
+                                .into(),
+                        )
+                    })?;
+                    let arr: Arc<dyn arrow_array::Array> = Arc::new(Int64Array::from(ts.clone()));
+                    apply_predicate_to_array(&arr, pred, &mut mask)?;
+                }
+                "dst" => {
+                    let arr: Arc<dyn arrow_array::Array> =
+                        Arc::new(UInt32Array::from(self.indices.clone()));
+                    apply_predicate_to_array(&arr, pred, &mut mask)?;
+                }
+                other => {
+                    return Err(Error::InvalidArgument(format!(
+                        "unknown edge property column '{}'",
+                        other
+                    )));
+                }
+            }
+        }
+        self.filter_edges_by_mask(&mask)
+    }
+
+    /// Filter vertices conjunctively (`AND`) across built-in fields (`"id"`, `"name"`, `"degree"`)
+    /// and multi-column Arrow `node_properties`, returning the induced subgraph.
+    pub fn filter_nodes_by_properties(&self, predicates: &[PropertyPredicate]) -> Result<Self> {
+        if predicates.is_empty() {
+            return Ok(self.clone());
+        }
+        let mut mask = vec![true; self.num_nodes];
+        for pred in predicates {
+            let col_name = pred.column_name();
+            if let Some(ref np) = self.node_properties {
+                if let Ok(cidx) = np.schema().index_of(col_name) {
+                    apply_predicate_to_array(np.column(cidx), pred, &mut mask)?;
+                    continue;
+                }
+            }
+            match col_name {
+                "id" => {
+                    let ids: Vec<u32> = (0..self.num_nodes as u32).collect();
+                    let arr: Arc<dyn arrow_array::Array> = Arc::new(UInt32Array::from(ids));
+                    apply_predicate_to_array(&arr, pred, &mut mask)?;
+                }
+                "degree" => {
+                    let arr: Arc<dyn arrow_array::Array> =
+                        Arc::new(UInt32Array::from(self.degrees.clone()));
+                    apply_predicate_to_array(&arr, pred, &mut mask)?;
+                }
+                "name" => {
+                    let names = self.node_names.as_ref().ok_or_else(|| {
+                        Error::InvalidArgument(
+                            "graph has no node_names attached for predicate on 'name'".into(),
+                        )
+                    })?;
+                    let arr: Arc<dyn arrow_array::Array> =
+                        Arc::new(arrow_array::StringArray::from(names.clone()));
+                    apply_predicate_to_array(&arr, pred, &mut mask)?;
+                }
+                other => {
+                    return Err(Error::InvalidArgument(format!(
+                        "unknown node property column '{}'",
+                        other
+                    )));
+                }
+            }
+        }
+        let keep_nodes: Vec<u32> = mask
+            .into_iter()
+            .enumerate()
+            .filter_map(|(u, keep)| if keep { Some(u as u32) } else { None })
+            .collect();
+        self.induced_subgraph(&keep_nodes)
     }
 
     /// Reverse all directed edges (`(u, v, w) -> (v, u, w)`).

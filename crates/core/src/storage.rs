@@ -171,6 +171,25 @@ pub fn export_graph_ipc(graph: &CsrGraph, path: &Path) -> Result<()> {
         let _ = fs::remove_file(&names_path);
     }
 
+    let ts_path = path.with_extension("timestamps.arrow");
+    if let Some(ref ts) = graph.timestamps_ms {
+        let ts_schema = Arc::new(Schema::new(vec![Field::new(
+            "timestamp_ms",
+            DataType::Int64,
+            false,
+        )]));
+        let ts_batch = RecordBatch::try_new(
+            Arc::clone(&ts_schema),
+            vec![Arc::new(Int64Array::from(ts.clone()))],
+        )?;
+        let file = File::create(&ts_path)?;
+        let mut writer = IpcFileWriter::try_new(file, &ts_schema)?;
+        writer.write(&ts_batch)?;
+        writer.finish()?;
+    } else if ts_path.exists() {
+        let _ = fs::remove_file(&ts_path);
+    }
+
     Ok(())
 }
 
@@ -246,6 +265,25 @@ pub fn import_graph_ipc_mmap(path: &Path) -> Result<CsrGraph> {
                 names.push(names_col.value(i).to_string());
             }
             graph = graph.with_node_names(Some(names))?;
+        }
+    }
+
+    let ts_path = path.with_extension("timestamps.arrow");
+    if ts_path.exists() {
+        let ts_file = File::open(&ts_path)?;
+        // SAFETY: Read-only memory mapping over local immutable Arrow IPC edge timestamp table.
+        let ts_mmap = unsafe { MmapOptions::new().map(&ts_file)? };
+        let mut ts_reader = IpcFileReader::try_new(std::io::Cursor::new(&ts_mmap[..]), None)?;
+        if let Some(batch_res) = ts_reader.next() {
+            let ts_batch = batch_res?;
+            let ts_col = ts_batch
+                .column(0)
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .ok_or_else(|| {
+                    Error::InvalidArgument("expected Int64 timestamp_ms column".into())
+                })?;
+            graph = graph.with_timestamps_ms(Some(ts_col.values().to_vec()))?;
         }
     }
 

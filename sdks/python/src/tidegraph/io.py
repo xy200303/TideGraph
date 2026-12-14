@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import importlib
+from typing import TYPE_CHECKING, Any
 
 from tidegraph._engine import native
 from tidegraph.features import FeatureSet, VectorSet
@@ -23,9 +24,11 @@ def import_csv(
     nodes_csv: str | None = None,
     node_col: str | None = None,
     nodes_has_header: bool = True,
+    timestamp_col: str | None = None,
 ) -> Graph:
     """Import an existing CSV/TSV edge list into memory, optionally selecting columns by name
-    (`src_col`, `dst_col`, `weight_col`) or attaching a vertex CSV (`nodes_csv`, `node_col`).
+    (`src_col`, `dst_col`, `weight_col`, `timestamp_col`) or attaching a vertex CSV
+    (`nodes_csv`, `node_col`).
     """
     return Graph(
         native.py_import_csv(
@@ -39,6 +42,7 @@ def import_csv(
             nodes_csv,
             node_col,
             nodes_has_header,
+            timestamp_col,
         )
     )
 
@@ -56,6 +60,7 @@ def scan_csv(
     nodes_has_header: bool = True,
     chunk_nodes: int = 250_000,
     cache_dir: str | None = None,
+    timestamp_col: str | None = None,
 ) -> Graph:
     """Lazily mount a large CSV/TSV edge list via external 2-pass bucket-sorting into disk chunks
     (`< 1 MB` `DiskScanned` handle) for out-of-core streaming and on-demand local subgraphs.
@@ -74,6 +79,7 @@ def scan_csv(
             nodes_has_header,
             chunk_nodes,
             cache_dir,
+            timestamp_col,
         )
     )
 
@@ -84,6 +90,50 @@ def import_edges(
     num_nodes: int | None = None,
 ) -> Graph:
     return Graph(native.py_import_edges(edges, directed, num_nodes))
+
+
+def import_temporal_edges(
+    edges: list[tuple[int, int, float, int]],
+    directed: bool = False,
+    num_nodes: int | None = None,
+) -> Graph:
+    """Import timestamped `(src, dst, weight, timestamp_ms)` edges into an `InMemory` `Graph`."""
+    return Graph(native.py_import_temporal_edges(edges, directed, num_nodes))
+
+
+def import_arrow(
+    data: Any,
+    src_col: str = "src",
+    dst_col: str = "dst",
+    weight_col: str | None = None,
+    timestamp_col: str | None = None,
+    directed: bool = True,
+    num_nodes: int | None = None,
+    retain_extra_properties: bool = True,
+) -> Graph:
+    """Import an edge table zero-copy via the Apache Arrow PyCapsule Interface
+    (`pyarrow.Table`, `RecordBatch`, `polars.DataFrame`, `duckdb`, or `pandas.DataFrame`).
+    """
+    source = data
+    if (
+        not (hasattr(source, "__arrow_c_stream__") or hasattr(source, "__arrow_c_array__"))
+        and type(source).__name__ == "DataFrame"
+        and type(source).__module__.startswith("pandas")
+    ):
+        pa = importlib.import_module("pyarrow")
+        source = pa.Table.from_pandas(source, preserve_index=False)
+    return Graph(
+        native.py_import_arrow(
+            source,
+            src_col,
+            dst_col,
+            weight_col,
+            timestamp_col,
+            directed,
+            num_nodes,
+            retain_extra_properties,
+        )
+    )
 
 
 def import_edges_bytes(
@@ -138,6 +188,35 @@ def export_ipc(graph: Graph, ipc_path: str) -> None:
 
 def export_csv(graph: Graph, csv_path: str, max_edges: int = 1_000) -> None:
     graph.export_csv(csv_path, max_edges)
+
+
+def export_html(
+    graph: Graph,
+    html_path: str,
+    *,
+    title: str = "TideGraph Network Explorer",
+    coords: tuple[Sequence[float], Sequence[float]] | None = None,
+    communities: Sequence[int] | None = None,
+    node_scores: Sequence[float] | None = None,
+    max_nodes: int = 100_000,
+    max_edges: int = 500_000,
+    dark_mode: bool = True,
+    open_browser: bool = False,
+) -> str:
+    """Pure zero-compute export of `graph` as a standalone Cosmograph
+    (`@cosmograph/cosmos`) HTML file.
+    """
+    return graph.export_html(
+        html_path,
+        title=title,
+        coords=coords,
+        communities=communities,
+        node_scores=node_scores,
+        max_nodes=max_nodes,
+        max_edges=max_edges,
+        dark_mode=dark_mode,
+        open_browser=open_browser,
+    )
 
 
 def load_features_csv(

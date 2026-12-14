@@ -9,20 +9,28 @@ use std::ffi::{CStr, CString};
 use std::ptr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use arrow::array::{Float32Array, Int64Array, UInt32Array};
-use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema, from_ffi};
+use arrow::array::{
+    Array, Float32Array, Float64Array, Int64Array, StringArray, StructArray, UInt32Array,
+};
+use arrow::datatypes::{DataType, Field, Schema};
+use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema, from_ffi, to_ffi};
+use arrow_array::RecordBatch;
 use tidegraph_ffi::{
     TgCsvEdgeOptions, TgCsvFeatureOptions, TgEngine, TgF32Buffer, TgFeatureSet, TgGraph, TgStatus,
-    TgU32Buffer, TgU64Buffer, TgVectorSet, tg_build_cosine_knn, tg_build_jaccard,
-    tg_current_engine_name, tg_encode_features_csr, tg_export_graphar, tg_f32_buffer_free,
-    tg_features_dimensions, tg_features_free, tg_features_implicit_ppr,
-    tg_features_is_disk_scanned, tg_graph_as_raw_csr, tg_graph_betweenness_centrality,
-    tg_graph_bfs, tg_graph_degree, tg_graph_export_arrow_csr, tg_graph_free, tg_graph_has_edge,
-    tg_graph_is_disk_scanned, tg_graph_k_core, tg_graph_leiden, tg_graph_pagerank, tg_graph_stats,
-    tg_graph_subgraph, tg_graph_triangles, tg_graph_wcc, tg_import_csv_ex, tg_import_edges,
-    tg_last_error_message, tg_list_backends_json, tg_load_features_csv_ex, tg_load_vectors,
-    tg_reset_engine, tg_scan_csv, tg_scan_features_csv, tg_scan_graphar, tg_set_engine_name,
-    tg_string_free, tg_u32_buffer_free, tg_u64_buffer_free, tg_vectors_free,
+    TgU32Buffer, TgU64Buffer, TgVectorSet, tg_build_cosine_knn, tg_build_cosine_knn_f16,
+    tg_build_jaccard, tg_current_engine_name, tg_encode_features_csr, tg_export_graphar,
+    tg_export_html, tg_f32_buffer_free, tg_features_dimensions, tg_features_free,
+    tg_features_implicit_ppr, tg_features_is_disk_scanned, tg_graph_add_edges,
+    tg_graph_add_temporal_edges, tg_graph_as_raw_csr, tg_graph_betweenness_centrality,
+    tg_graph_bfs, tg_graph_compact, tg_graph_degree, tg_graph_export_arrow_csr,
+    tg_graph_filter_time_window, tg_graph_free, tg_graph_has_edge, tg_graph_is_disk_scanned,
+    tg_graph_k_core, tg_graph_layout_forceatlas2, tg_graph_leiden, tg_graph_pagerank,
+    tg_graph_pending_delta_edges, tg_graph_remove_edges, tg_graph_stats, tg_graph_subgraph,
+    tg_graph_triangles, tg_graph_wcc, tg_import_arrow_batch, tg_import_csv_ex, tg_import_edges,
+    tg_import_temporal_edges, tg_last_error_message, tg_list_backends_json,
+    tg_load_features_csv_ex, tg_load_vectors, tg_reset_engine, tg_scan_csv, tg_scan_features_csv,
+    tg_scan_graphar, tg_set_engine_name, tg_string_free, tg_u32_buffer_free, tg_u64_buffer_free,
+    tg_vectors_free,
 };
 
 #[test]
@@ -489,5 +497,192 @@ fn ffi_named_column_csv_and_out_of_core_scan_csv_and_features() {
         tg_features_free(fs_mem);
         tg_features_free(fs_scan);
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn ffi_dynamic_delta_temporal_arrow_batch_and_f16_knn() {
+    use std::sync::Arc;
+
+    unsafe {
+        // 1. Temporal import, dynamic delta overlay mutations, and time-window slicing via C ABI:
+        let srcs: [u32; 3] = [0, 1, 2];
+        let dsts: [u32; 3] = [1, 2, 0];
+        let wts: [f32; 3] = [1.0, 2.0, 1.5];
+        let ts: [i64; 3] = [100, 200, 300];
+        let mut g: *mut TgGraph = ptr::null_mut();
+        assert_eq!(
+            tg_import_temporal_edges(
+                4,
+                srcs.as_ptr(),
+                dsts.as_ptr(),
+                wts.as_ptr(),
+                ts.as_ptr(),
+                3,
+                true,
+                &mut g
+            ),
+            TgStatus::Ok
+        );
+
+        let add_s: [u32; 1] = [2];
+        let add_d: [u32; 1] = [3];
+        let add_w: [f32; 1] = [0.75];
+        let add_t: [i64; 1] = [400];
+        assert_eq!(
+            tg_graph_add_temporal_edges(
+                g,
+                add_s.as_ptr(),
+                add_d.as_ptr(),
+                add_w.as_ptr(),
+                add_t.as_ptr(),
+                1
+            ),
+            TgStatus::Ok
+        );
+        let extra_s: [u32; 1] = [3];
+        let extra_d: [u32; 1] = [0];
+        assert_eq!(
+            tg_graph_add_edges(g, extra_s.as_ptr(), extra_d.as_ptr(), ptr::null(), 1),
+            TgStatus::Ok
+        );
+        let mut pending = 0_usize;
+        assert_eq!(tg_graph_pending_delta_edges(g, &mut pending), TgStatus::Ok);
+        assert!(pending >= 2);
+
+        let rm_s: [u32; 1] = [0];
+        let rm_d: [u32; 1] = [1];
+        assert_eq!(
+            tg_graph_remove_edges(g, rm_s.as_ptr(), rm_d.as_ptr(), 1),
+            TgStatus::Ok
+        );
+        let mut has_01 = true;
+        assert_eq!(
+            tg_graph_has_edge(g, 0, 1, &mut has_01, ptr::null_mut()),
+            TgStatus::Ok
+        );
+        assert!(!has_01);
+
+        assert_eq!(tg_graph_compact(g), TgStatus::Ok);
+        assert_eq!(tg_graph_pending_delta_edges(g, &mut pending), TgStatus::Ok);
+        assert_eq!(pending, 0);
+
+        let mut win_g: *mut TgGraph = ptr::null_mut();
+        assert_eq!(
+            tg_graph_filter_time_window(g, 150, 350, &mut win_g),
+            TgStatus::Ok
+        );
+        let (mut wn, mut we) = (0_usize, 0_usize);
+        assert_eq!(
+            tg_graph_stats(win_g, &mut wn, &mut we, ptr::null_mut(), ptr::null_mut()),
+            TgStatus::Ok
+        );
+        assert_eq!(wn, 4);
+        assert_eq!(we, 2); // (1,2)@200 and (2,0)@300
+        tg_graph_free(win_g);
+        tg_graph_free(g);
+
+        // 2. Zero-copy Arrow C Data Interface `RecordBatch` import (`tg_import_arrow_batch`):
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("from", DataType::Utf8, false),
+            Field::new("to", DataType::Utf8, false),
+            Field::new("w", DataType::Float64, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(StringArray::from(vec!["A", "B", "C"])),
+                Arc::new(StringArray::from(vec!["B", "C", "A"])),
+                Arc::new(Float64Array::from(vec![1.0, 0.5, 0.8])),
+            ],
+        )
+        .unwrap();
+        let struct_arr = StructArray::from(batch);
+        let (mut ffi_arr, mut ffi_sch) = to_ffi(&struct_arr.into_data()).unwrap();
+        let from_c = CString::new("from").unwrap();
+        let to_c = CString::new("to").unwrap();
+        let w_c = CString::new("w").unwrap();
+        let mut arrow_g: *mut TgGraph = ptr::null_mut();
+        assert_eq!(
+            tg_import_arrow_batch(
+                &mut ffi_arr,
+                &mut ffi_sch,
+                from_c.as_ptr(),
+                to_c.as_ptr(),
+                w_c.as_ptr(),
+                ptr::null(),
+                true,
+                &mut arrow_g
+            ),
+            TgStatus::Ok
+        );
+        let (mut an, mut ae) = (0_usize, 0_usize);
+        assert_eq!(
+            tg_graph_stats(arrow_g, &mut an, &mut ae, ptr::null_mut(), ptr::null_mut()),
+            TgStatus::Ok
+        );
+        assert_eq!(an, 3);
+        assert_eq!(ae, 3);
+        tg_graph_free(arrow_g);
+
+        // 3. Mixed-precision `f16` Cosine KNN (`tg_build_cosine_knn_f16`):
+        let vec_data: [f32; 12] = [
+            1.0, 0.0, 0.0, 0.95, 0.05, 0.0, 0.0, 1.0, 0.0, 0.0, 0.95, 0.05,
+        ];
+        let mut vs: *mut TgVectorSet = ptr::null_mut();
+        assert_eq!(
+            tg_load_vectors(vec_data.as_ptr(), vec_data.len(), 3, &mut vs),
+            TgStatus::Ok
+        );
+        let mut f16_g: *mut TgGraph = ptr::null_mut();
+        assert_eq!(
+            tg_build_cosine_knn_f16(vs, 1, 0.5, ptr::null(), TgEngine::Cpu, &mut f16_g),
+            TgStatus::Ok
+        );
+        let mut has_pair = false;
+        assert_eq!(
+            tg_graph_has_edge(f16_g, 0, 1, &mut has_pair, ptr::null_mut()),
+            TgStatus::Ok
+        );
+        assert!(has_pair);
+        let mut lx = TgF32Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        let mut ly = TgF32Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        assert_eq!(
+            tg_graph_layout_forceatlas2(f16_g, 20, ptr::null(), 0, &mut lx, &mut ly),
+            TgStatus::Ok
+        );
+        assert_eq!(lx.len, 4);
+        assert_eq!(ly.len, 4);
+        tg_f32_buffer_free(lx);
+        tg_f32_buffer_free(ly);
+
+        let html_file = std::env::temp_dir().join("tg_ffi_viz_smoke.html");
+        let html_c = CString::new(html_file.to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(
+            tg_export_html(
+                f16_g,
+                html_c.as_ptr(),
+                100,
+                400,
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                0
+            ),
+            TgStatus::Ok
+        );
+        assert!(std::fs::metadata(&html_file).unwrap().len() > 2_000);
+        let _ = std::fs::remove_file(&html_file);
+        tg_graph_free(f16_g);
+        tg_vectors_free(vs);
     }
 }

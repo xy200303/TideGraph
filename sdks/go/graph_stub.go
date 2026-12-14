@@ -160,3 +160,47 @@ func cgoFeaturesIsDiskScanned(_ unsafe.Pointer) (bool, error) {
 func cgoFeaturesImplicitPPR(_ unsafe.Pointer, _ []uint32, _ float32, _ uint32, _ float32, _ Engine) ([]float32, []float32, error) {
 	return nil, nil, ErrCgoNotEnabledBuild
 }
+
+func cgoImportTemporalEdges(_ []TemporalEdge, _ bool, _ int) (*Graph, error) {
+	return nil, ErrCgoNotEnabledBuild
+}
+
+func cgoGraphFilterTimeWindow(_ unsafe.Pointer, _, _ int64) (*Graph, error) {
+	return nil, ErrCgoNotEnabledBuild
+}
+
+func cgoGraphAddEdges(_ unsafe.Pointer, _ []Edge) error {
+	return ErrCgoNotEnabledBuild
+}
+
+func cgoGraphAddTemporalEdges(_ unsafe.Pointer, _ []TemporalEdge) error {
+	return ErrCgoNotEnabledBuild
+}
+
+func cgoGraphRemoveEdges(_ unsafe.Pointer, _ []Edge) error {
+	return ErrCgoNotEnabledBuild
+}
+
+func cgoGraphCompact(_ unsafe.Pointer) error {
+	return ErrCgoNotEnabledBuild
+}
+
+func cgoGraphPendingDeltaEdges(_ unsafe.Pointer) (int, error) {
+	return 0, ErrCgoNotEnabledBuild
+}
+
+func cgoGraphRefreshStats(_ unsafe.Pointer) (int, int, bool, float64, error) {
+	return 0, 0, false, 0, ErrCgoNotEnabledBuild
+}
+
+func cgoBuildCosineKNNF16(_ unsafe.Pointer, _ BuildOptions) (*Graph, error) {
+	return nil, ErrCgoNotEnabledBuild
+}
+
+func cgoExportHTML(_ unsafe.Pointer, _ string, _ int, _ HTMLExportOptions) error {
+	return ErrCgoNotEnabledBuild
+}
+
+func cgoGraphLayoutForceAtlas2(_ unsafe.Pointer, _ uint32, _ []uint32) ([]float32, []float32, error) {
+	return nil, nil, ErrCgoNotEnabledBuild
+}

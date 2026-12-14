@@ -166,7 +166,11 @@ impl AnalyticsPlugin for UncompiledGpuPlaceholder {
             | AnalyticsOp::Hits
             | AnalyticsOp::Bfs
             | AnalyticsOp::Sssp
-            | AnalyticsOp::Wcc => Support::Full,
+            | AnalyticsOp::Wcc
+            | AnalyticsOp::Lpa
+            | AnalyticsOp::KCore
+            | AnalyticsOp::Triangles
+            | AnalyticsOp::ClusteringCoefficient => Support::Full,
             _ => {
                 Support::None("operator has no GPU shader kernel; use Engine::Auto or Engine::Cpu")
             }
@@ -190,13 +194,8 @@ impl KernelPlugin for UncompiledGpuPlaceholder {
         )
     }
 
-    fn supports_kernel(&self, op: KernelOp) -> Support {
-        match op {
-            KernelOp::MinHash | KernelOp::CosineKnn => Support::Full,
-            KernelOp::Jaccard => Support::None(
-                "exact rarity-prefix filtered Jaccard (build_jaccard) is a CPU-only algorithm; use build_minhash or build_cosine_knn for GPU execution, or set engine to Auto/Cpu",
-            ),
-        }
+    fn supports_kernel(&self, _op: KernelOp) -> Support {
+        Support::Full
     }
 }
 

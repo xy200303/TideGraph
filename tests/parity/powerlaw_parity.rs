@@ -492,11 +492,12 @@ fn strict_explicit_gpu_fail_fast_and_four_level_engine_priority() {
     let feats = generate_powerlaw_feature_dataset(16, true);
 
     // 1. CPU-only exact algorithms MUST fail fast with BackendUnsupported when GPU is explicitly requested!
-    let err_jaccard = feats
-        .build_jaccard_on(&BuildOpts::new(4, 0.3), Engine::Gpu)
-        .unwrap_err();
-    assert!(matches!(err_jaccard, Error::BackendUnsupported { .. }));
-
+    assert!(matches!(
+        feats
+            .implicit_ppr_on(&[0], 0.85, 5, 1e-5, Engine::Gpu)
+            .unwrap_err(),
+        Error::BackendUnsupported { .. }
+    ));
     let err_leiden = g
         .leiden_on(1.0, QualityObjective::Modularity, Engine::Gpu)
         .unwrap_err();
@@ -505,17 +506,38 @@ fn strict_explicit_gpu_fail_fast_and_four_level_engine_priority() {
     let err_scc = g.scc_on(Engine::GpuWgpu).unwrap_err();
     assert!(matches!(err_scc, Error::BackendUnsupported { .. }));
 
+    // In CPU-only builds (`not(feature = "gpu")`), GPU-supported operators (`build_jaccard`,
+    // `triangles`, `lpa`, `k_core`) fail fast with `BackendNotAvailable` rather than silently
+    // running on CPU:
+    #[cfg(not(feature = "gpu"))]
+    {
+        assert!(matches!(
+            feats
+                .build_jaccard_on(&BuildOpts::new(4, 0.3), Engine::Gpu)
+                .unwrap_err(),
+            Error::BackendNotAvailable { .. }
+        ));
+        assert!(matches!(
+            g.triangles_on(Engine::Gpu).unwrap_err(),
+            Error::BackendNotAvailable { .. }
+        ));
+        assert!(matches!(
+            g.lpa_on(4, Engine::GpuWgpu).unwrap_err(),
+            Error::BackendNotAvailable { .. }
+        ));
+        assert!(matches!(
+            g.k_core_on(Engine::Gpu).unwrap_err(),
+            Error::BackendNotAvailable { .. }
+        ));
+    }
+
     // Operators with no GPU kernel must fail fast with BackendUnsupported on every machine.
     assert!(matches!(
-        g.triangles_on(Engine::Gpu).unwrap_err(),
+        g.louvain_on(1.0, Engine::Gpu).unwrap_err(),
         Error::BackendUnsupported { .. }
     ));
     assert!(matches!(
-        g.lpa_on(4, Engine::GpuWgpu).unwrap_err(),
-        Error::BackendUnsupported { .. }
-    ));
-    assert!(matches!(
-        g.k_core_on(Engine::Gpu).unwrap_err(),
+        g.mst_on(Engine::Gpu).unwrap_err(),
         Error::BackendUnsupported { .. }
     ));
     assert!(matches!(
@@ -1097,7 +1119,7 @@ fn parity_cpu_vs_gpu_kernels_and_persistent_vram_csr_cache() {
     let features = generate_powerlaw_feature_dataset(128, true);
     let opts = BuildOpts::new(8, 0.25).with_tile_nodes(64);
 
-    // 1. DOPH MinHash CPU == GPU
+    // 1. DOPH MinHash & Exact PPJoin Rarity-Prefix Jaccard CPU == GPU
     let g_cpu = features.build_minhash_on(&opts, Engine::Cpu).unwrap();
     let g_gpu = features.build_minhash_on(&opts, Engine::Gpu).unwrap();
     assert_csr_graphs_equal(
@@ -1106,13 +1128,36 @@ fn parity_cpu_vs_gpu_kernels_and_persistent_vram_csr_cache() {
         "DOPH MinHash Cpu vs Gpu",
     );
 
-    // 2. Cosine KNN CPU == GPU
-    let mut flat = vec![0.0_f32; 64 * 16];
+    let jac_opts = BuildOpts::new(8, 0.25).with_tile_nodes(40);
+    let jac_w_cpu = features.build_jaccard_on(&jac_opts, Engine::Cpu).unwrap();
+    let jac_w_gpu = features.build_jaccard_on(&jac_opts, Engine::Gpu).unwrap();
+    assert_csr_graphs_equal(
+        jac_w_cpu.as_csr().unwrap(),
+        jac_w_gpu.as_csr().unwrap(),
+        "Weighted IDF PPJoin Jaccard Cpu vs Gpu (multi-tile)",
+    );
+
+    let features_unweighted = generate_powerlaw_feature_dataset(96, false);
+    let jac_u_cpu = features_unweighted
+        .build_jaccard_on(&jac_opts, Engine::Cpu)
+        .unwrap();
+    let jac_u_gpu = features_unweighted
+        .build_jaccard_on(&jac_opts, Engine::Gpu)
+        .unwrap();
+    assert_csr_graphs_equal(
+        jac_u_cpu.as_csr().unwrap(),
+        jac_u_gpu.as_csr().unwrap(),
+        "Unweighted PPJoin Jaccard Cpu vs Gpu (multi-tile)",
+    );
+
+    // 2. Cosine KNN (f32 and f16 mixed-precision) CPU == GPU
+    let mut flat = vec![0.0_f32; 64 * 17];
     for i in 0..64 {
-        flat[i * 16 + (i % 4)] = 1.0;
-        flat[i * 16 + ((i + 1) % 16)] = 0.25;
+        flat[i * 17 + (i % 4)] = 1.0;
+        flat[i * 17 + ((i + 1) % 17)] = 0.25;
+        flat[i * 17 + 16] = ((i % 7) as f32) * 0.05;
     }
-    let vecs = tg::load_vectors(&flat, 16, None).unwrap();
+    let vecs = tg::load_vectors(&flat, 17, None).unwrap();
     let knn_cpu = vecs
         .build_cosine_knn_on(&BuildOpts::new(5, 0.3), Engine::Cpu)
         .unwrap();
@@ -1122,7 +1167,55 @@ fn parity_cpu_vs_gpu_kernels_and_persistent_vram_csr_cache() {
     assert_csr_graphs_equal(
         knn_cpu.as_csr().unwrap(),
         knn_gpu.as_csr().unwrap(),
-        "Cosine KNN Cpu vs Gpu",
+        "Cosine KNN f32 Cpu vs Gpu",
+    );
+
+    let f16_opts = BuildOpts::new(5, 0.3).with_tile_nodes(25).with_f16(true);
+    let knn_f16_cpu = vecs.build_cosine_knn_on(&f16_opts, Engine::Cpu).unwrap();
+    let knn_f16_gpu = vecs.build_cosine_knn_on(&f16_opts, Engine::Gpu).unwrap();
+    assert_csr_graphs_equal(
+        knn_f16_cpu.as_csr().unwrap(),
+        knn_f16_gpu.as_csr().unwrap(),
+        "Cosine KNN f16 Mixed-Precision Cpu vs Gpu (odd dim=17, multi-tile)",
+    );
+
+    // 2b. Physical GPU Triangles, Clustering Coefficient, K-Core & LPA parity on InMemory graph:
+    let tri_cpu = jac_w_cpu.triangles_on(Engine::Cpu).unwrap();
+    let tri_gpu = jac_w_cpu.triangles_on(Engine::Gpu).unwrap();
+    assert_eq!(
+        tri_cpu.total_triangles, tri_gpu.total_triangles,
+        "Triangles total_triangles Cpu vs Gpu"
+    );
+    assert_eq!(
+        tri_cpu.per_node_triangles, tri_gpu.per_node_triangles,
+        "Triangles per_node_triangles Cpu vs Gpu"
+    );
+    assert_f32_slices_close(
+        &tri_cpu.local_clustering,
+        &tri_gpu.local_clustering,
+        1e-5,
+        "Triangles local_clustering Cpu vs Gpu",
+    );
+    assert!((tri_cpu.average_clustering - tri_gpu.average_clustering).abs() < 1e-5);
+    assert!((tri_cpu.transitivity - tri_gpu.transitivity).abs() < 1e-5);
+
+    let cc_cpu = jac_w_cpu.clustering_coefficient_on(Engine::Cpu).unwrap();
+    let cc_gpu = jac_w_cpu.clustering_coefficient_on(Engine::Gpu).unwrap();
+    assert_f32_slices_close(&cc_cpu, &cc_gpu, 1e-5, "ClusteringCoefficient Cpu vs Gpu");
+
+    let kcore_cpu = jac_w_cpu.k_core_on(Engine::Cpu).unwrap();
+    let kcore_gpu = jac_w_cpu.k_core_on(Engine::Gpu).unwrap();
+    assert_eq!(kcore_cpu, kcore_gpu, "K-Core Cpu vs Gpu");
+
+    let lpa_cpu = jac_w_cpu.lpa_on(25, Engine::Cpu).unwrap();
+    let lpa_gpu = jac_w_cpu.lpa_on(25, Engine::Gpu).unwrap();
+    assert_eq!(lpa_cpu.labels, lpa_gpu.labels, "LPA labels Cpu vs Gpu");
+    assert_eq!(lpa_cpu.num_communities, lpa_gpu.num_communities);
+    assert!(
+        (lpa_cpu.modularity - lpa_gpu.modularity).abs() < 1e-5,
+        "LPA modularity Cpu={} vs Gpu={}",
+        lpa_cpu.modularity,
+        lpa_gpu.modularity
     );
 
     // 3. Persistent VRAM CSR cache across PageRank -> Eigenvector -> Katz -> BFS -> SSSP -> WCC:
@@ -1270,6 +1363,24 @@ fn parity_cpu_vs_gpu_kernels_and_persistent_vram_csr_cache() {
         g_hub.wcc_on(Engine::Cpu).unwrap(),
         g_hub_scan.wcc_on(Engine::Gpu).unwrap(),
         "Out-of-Core DiskScanned GPU WCC vs CPU",
+    );
+    assert_eq!(
+        g_hub.k_core_on(Engine::Cpu).unwrap(),
+        g_hub_scan.k_core_on(Engine::Gpu).unwrap(),
+        "Out-of-Core DiskScanned GPU K-Core vs CPU",
+    );
+    assert_eq!(
+        g_hub.triangles_on(Engine::Cpu).unwrap().total_triangles,
+        g_hub_scan
+            .triangles_on(Engine::Gpu)
+            .unwrap()
+            .total_triangles,
+        "Out-of-Core DiskScanned GPU Triangles vs CPU",
+    );
+    assert_eq!(
+        g_hub.lpa_on(20, Engine::Cpu).unwrap().labels,
+        g_hub_scan.lpa_on(20, Engine::Gpu).unwrap().labels,
+        "Out-of-Core DiskScanned GPU LPA vs CPU",
     );
     let _ = std::fs::remove_dir_all(&gpu_ooc_dir);
 }
@@ -1517,4 +1628,221 @@ fn named_column_features_csv_and_out_of_core_scan_features_parity() {
     );
 
     let _ = std::fs::remove_dir_all(&temp_root);
+}
+
+#[test]
+fn dynamic_delta_overlay_temporal_window_and_arrow_properties_parity() {
+    use arrow_array::{BooleanArray, Float64Array, Int64Array, StringArray};
+    use arrow_schema::{DataType, Field, Schema};
+    use tidegraph::{ArrowEdgeOpts, PropertyPredicate, RecordBatch};
+
+    // 1. Dynamic `DeltaOverlay`: incremental O(1) add/update/tombstone before & after compaction
+    let mut g = tg::import_temporal_edges(
+        Some(5),
+        &[
+            (0, 1, 1.0, 1_000),
+            (1, 2, 2.0, 2_000),
+            (2, 0, 1.5, 1_500),
+            (2, 3, 0.5, 3_000),
+        ],
+        true,
+    )
+    .unwrap();
+    assert_eq!(g.pending_delta_edges(), 0);
+    assert!(g.has_timestamps());
+    assert_eq!(g.edge_timestamp_ms(1, 2).unwrap(), Some(2_000));
+
+    // Mutate without compacting: update (1,2), add (3,4) & (4,0), and delete (2,3)
+    g.add_temporal_edges(&[(1, 2, 4.5, 5_000), (3, 4, 1.25, 6_000), (4, 0, 2.5, 7_000)])
+        .unwrap();
+    g.remove_edges(&[(2, 3)]).unwrap();
+    assert!(g.pending_delta_edges() > 0);
+
+    // Pre-compaction overlay queries must immediately reflect delta upserts + tombstones:
+    assert!(!g.has_edge(2, 3).unwrap());
+    assert_eq!(g.edge_weight(2, 3).unwrap(), None);
+    assert_eq!(g.edge_weight(1, 2).unwrap(), Some(4.5));
+    assert_eq!(g.edge_timestamp_ms(1, 2).unwrap(), Some(5_000));
+    assert_eq!(g.edge_weight(3, 4).unwrap(), Some(1.25));
+    assert_eq!(g.out_degree(2).unwrap(), 1);
+    assert_eq!(g.num_edges(), 5);
+
+    // Reference static graph built from the exact post-mutation edge set:
+    let g_ref = tg::import_temporal_edges(
+        Some(5),
+        &[
+            (0, 1, 1.0, 1_000),
+            (1, 2, 4.5, 5_000),
+            (2, 0, 1.5, 1_500),
+            (3, 4, 1.25, 6_000),
+            (4, 0, 2.5, 7_000),
+        ],
+        true,
+    )
+    .unwrap();
+
+    // Analytics trigger lazy snapshot compaction and match static reference identically:
+    let pr_dyn = g.pagerank_on(0.85, 50, 1e-6, Engine::Cpu).unwrap();
+    let pr_ref = g_ref.pagerank_on(0.85, 50, 1e-6, Engine::Cpu).unwrap();
+    assert_f32_slices_close(
+        &pr_dyn.scores,
+        &pr_ref.scores,
+        1e-6,
+        "DeltaOverlay PageRank",
+    );
+
+    g.compact().unwrap();
+    assert_eq!(g.pending_delta_edges(), 0);
+    assert_csr_graphs_equal(
+        g.as_csr().unwrap(),
+        g_ref.as_csr().unwrap(),
+        "DeltaOverlay compacted CSR vs fresh import_temporal_edges",
+    );
+
+    // 2. Temporal window slicing + IPC `.timestamps.arrow` persistence round-trip:
+    let windowed = g.filter_time_window(1_200, 6_000).unwrap();
+    assert_eq!(windowed.num_edges(), 3); // (2,0)@1500, (1,2)@5000, (3,4)@6000
+    assert!(!windowed.has_edge(0, 1).unwrap());
+    assert!(windowed.has_edge(1, 2).unwrap());
+    assert!(windowed.has_edge(2, 0).unwrap());
+    assert!(windowed.has_edge(3, 4).unwrap());
+    assert!(!windowed.has_edge(4, 0).unwrap());
+
+    let tag = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let ipc_dir = std::env::temp_dir().join(format!("tidegraph_ts_ipc_{}", tag));
+    std::fs::create_dir_all(&ipc_dir).unwrap();
+    let ipc_prefix = ipc_dir.join("temporal_graph");
+    g.export_ipc(&ipc_prefix).unwrap();
+    let g_mmap = tg::import_ipc_mmap(&ipc_prefix).unwrap();
+    assert!(g_mmap.has_timestamps());
+    assert_eq!(g_mmap.edge_timestamp_ms(4, 0).unwrap(), Some(7_000));
+    let _ = std::fs::remove_dir_all(&ipc_dir);
+
+    // 3. Multi-column Arrow `RecordBatch` ingestion + vertex/edge property predicate filtering:
+    let edge_schema = Arc::new(Schema::new(vec![
+        Field::new("source", DataType::Utf8, false),
+        Field::new("target", DataType::Utf8, false),
+        Field::new("score", DataType::Float64, false),
+        Field::new("ts_ms", DataType::Int64, false),
+        Field::new("rel_kind", DataType::Utf8, false),
+    ]));
+    let edge_batch = RecordBatch::try_new(
+        edge_schema,
+        vec![
+            Arc::new(StringArray::from(vec!["N0", "N1", "N2", "N0"])),
+            Arc::new(StringArray::from(vec!["N1", "N2", "N0", "N3"])),
+            Arc::new(Float64Array::from(vec![0.9, 0.8, 0.7, 0.2])),
+            Arc::new(Int64Array::from(vec![100, 200, 300, 400])),
+            Arc::new(StringArray::from(vec![
+                "binds", "binds", "inhibits", "noise",
+            ])),
+        ],
+    )
+    .unwrap();
+
+    let mut g_arrow = tg::import_arrow(
+        &[edge_batch],
+        &ArrowEdgeOpts::new()
+            .with_endpoints("source", "target")
+            .with_weight_col(Some("score".to_string()))
+            .with_timestamp_col(Some("ts_ms".to_string()))
+            .with_directed(true),
+    )
+    .unwrap();
+    assert_eq!(g_arrow.num_nodes(), 4);
+    assert_eq!(g_arrow.num_edges(), 4);
+    assert!(g_arrow.edge_properties().unwrap().is_some());
+
+    let node_schema = Arc::new(Schema::new(vec![
+        Field::new("role", DataType::Utf8, false),
+        Field::new("confidence", DataType::Float64, false),
+        Field::new("validated", DataType::Boolean, false),
+    ]));
+    let node_batch = RecordBatch::try_new(
+        node_schema,
+        vec![
+            Arc::new(StringArray::from(vec![
+                "drug", "target", "pathway", "noise",
+            ])),
+            Arc::new(Float64Array::from(vec![0.95, 0.88, 0.91, 0.10])),
+            Arc::new(BooleanArray::from(vec![true, true, true, false])),
+        ],
+    )
+    .unwrap();
+    g_arrow.set_node_properties(Some(node_batch)).unwrap();
+
+    let e_filtered = g_arrow
+        .filter_edges_by_properties(&[
+            PropertyPredicate::in_strs("rel_kind", ["binds", "inhibits"]),
+            PropertyPredicate::range_i64("ts_ms", 100, 350),
+        ])
+        .unwrap();
+    assert_eq!(e_filtered.num_edges(), 3);
+
+    let n_filtered = e_filtered
+        .filter_nodes_by_properties(&[
+            PropertyPredicate::eq_bool("validated", true),
+            PropertyPredicate::range_f64("confidence", 0.80, 1.0),
+        ])
+        .unwrap();
+    assert_eq!(n_filtered.num_nodes(), 3);
+    assert_eq!(n_filtered.num_edges(), 3);
+
+    // 4. Pure zero-compute Cosmograph (`@cosmograph/cosmos`) HTML export + explicit standalone
+    //    2D Barnes-Hut ForceAtlas2 layout (`InMemory`, `DiskScanned`, and `</script>` escaping):
+    let feats = generate_powerlaw_feature_dataset(96, true);
+    let mut complex_g = feats
+        .build_jaccard_on(&BuildOpts::new(8, 0.25), Engine::Cpu)
+        .unwrap();
+    let mut evil_names: Vec<String> = (0..96).map(|i| format!("Node_{i:02}")).collect();
+    evil_names[0] = "Hub_0</script><script>alert(1)</script>".to_string();
+    let mut csr_named = complex_g.as_csr().unwrap().clone();
+    csr_named.node_names = Some(evil_names);
+    complex_g = tg::Graph::from_csr(csr_named);
+
+    // Raw pure export: must NOT run hidden community detection or ForceAtlas2 coordinates:
+    let raw_html = complex_g.to_html().unwrap();
+    assert!(raw_html.contains("@cosmograph/cosmos@2.6.1"));
+    assert!(raw_html.contains("\"has_communities\":false"));
+    assert!(raw_html.contains("\"has_coords\":false"));
+    assert!(!raw_html.contains("</script><script>alert(1)"));
+
+    // Explicit caller-computed communities & layout passed into VizOpts:
+    let comm_res = complex_g
+        .leiden_on(1.0, QualityObjective::Modularity, Engine::Cpu)
+        .unwrap();
+    let layout = complex_g
+        .layout_forceatlas2_with(40, Some(&comm_res.labels))
+        .unwrap();
+    assert_eq!(layout.x.len(), 96);
+    assert_eq!(layout.y.len(), 96);
+    assert!(layout.x.iter().all(|v| v.is_finite() && v.abs() <= 1.0));
+    assert!(layout.y.iter().all(|v| v.is_finite() && v.abs() <= 1.0));
+
+    let html_sampled = complex_g
+        .to_html_with(
+            &tg::VizOpts::new()
+                .with_title("Power-Law Community Demo")
+                .with_max_nodes(48)
+                .with_max_edges(120)
+                .with_layout(&layout)
+                .with_communities(comm_res.labels.clone()),
+        )
+        .unwrap();
+    assert!(html_sampled.contains("@cosmograph/cosmos@2.6.1"));
+    assert!(html_sampled.contains("\"has_communities\":true"));
+    assert!(html_sampled.contains("\"has_coords\":true"));
+    assert!(html_sampled.contains("Power-Law Community Demo"));
+    assert!(!html_sampled.contains("</script><script>alert(1)"));
+
+    let viz_dir = std::env::temp_dir().join(format!("tidegraph_viz_scan_{}", tag));
+    complex_g.export_graphar(&viz_dir, 32).unwrap();
+    let scanned_viz = tg::scan_graphar(&viz_dir).unwrap();
+    let html_file = viz_dir.join("scanned_communities.html");
+    scanned_viz.export_html(&html_file).unwrap();
+    assert!(std::fs::metadata(&html_file).unwrap().len() > 4_000);
+    let _ = std::fs::remove_dir_all(&viz_dir);
 }

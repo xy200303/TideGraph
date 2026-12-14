@@ -35,6 +35,10 @@ rust-version = "1.85"
 license = "Apache-2.0 OR MIT"
 authors = ["TideGraph Contributors"]
 repository = "https://github.com/xy200303/TideGraph"
+homepage = "https://tg.xyun.dev"
+documentation = "https://tg.xyun.dev"
+keywords = ["graph", "analytics", "arrow", "gpu", "distributed"]
+categories = ["algorithms", "science", "data-structures", "concurrency"]
 
 [workspace.dependencies]
 ahash = "0.8"
@@ -61,15 +65,15 @@ serde_json = "1.0"
 thiserror = "2.0"
 wgpu = { version = "23" }
 
-tg-core = { path = "crates/core" }
-tg-model = { path = "crates/model" }
-tg-backend = { path = "crates/backend" }
-tg-kernels-cpu = { path = "crates/kernels-cpu" }
-tg-kernels-gpu = { path = "crates/kernels-gpu" }
-tg-analytics-cpu = { path = "crates/analytics-cpu" }
-tg-analytics-gpu = { path = "crates/analytics-gpu" }
-tg-distributed = { path = "crates/distributed" }
-tg-runtime = { path = "crates/runtime" }
+tg-core = { version = "0.4.0", path = "crates/core" }
+tg-model = { version = "0.4.0", path = "crates/model" }
+tg-backend = { version = "0.4.0", path = "crates/backend" }
+tg-kernels-cpu = { version = "0.4.0", path = "crates/kernels-cpu" }
+tg-kernels-gpu = { version = "0.4.0", path = "crates/kernels-gpu" }
+tg-analytics-cpu = { version = "0.4.0", path = "crates/analytics-cpu" }
+tg-analytics-gpu = { version = "0.4.0", path = "crates/analytics-gpu" }
+tg-distributed = { version = "0.4.0", path = "crates/distributed" }
+tg-runtime = { version = "0.4.0", path = "crates/runtime" }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"

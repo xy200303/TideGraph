@@ -305,6 +305,42 @@ public:
         check_status(tg_export_csv(ptr_, csv_path.c_str(), max_edges));
     }
 
+    void export_html(
+        const std::string& html_path,
+        size_t max_nodes = 100000,
+        size_t max_edges = 500000,
+        std::span<const uint32_t> communities = {},
+        std::span<const float> node_scores = {},
+        std::span<const float> coords_x = {},
+        std::span<const float> coords_y = {}
+    ) const {
+        if ((!communities.empty() && communities.size() != num_nodes_)
+            || (!node_scores.empty() && node_scores.size() != num_nodes_)
+            || (coords_x.empty() != coords_y.empty())
+            || (!coords_x.empty() && (coords_x.size() != num_nodes_ || coords_y.size() != num_nodes_))) {
+            throw Error(TG_STATUS_INVALID_ARGUMENT, "export_html optional spans must have length num_nodes()");
+        }
+        const float* cx = coords_x.empty() ? nullptr : coords_x.data();
+        const float* cy = coords_y.empty() ? nullptr : coords_y.data();
+        const uint32_t* cm = communities.empty() ? nullptr : communities.data();
+        const float* sc = node_scores.empty() ? nullptr : node_scores.data();
+        check_status(tg_export_html(
+            ptr_, html_path.c_str(), max_nodes, max_edges, cx, cy, cm, sc, num_nodes_
+        ));
+    }
+
+    [[nodiscard]] std::pair<std::vector<float>, std::vector<float>> layout_forceatlas2(
+        uint32_t iterations = 120,
+        std::span<const uint32_t> communities = {}
+    ) const {
+        TgF32Buffer x_buf{}, y_buf{};
+        const uint32_t* cm = communities.empty() ? nullptr : communities.data();
+        check_status(tg_graph_layout_forceatlas2(
+            ptr_, iterations, cm, communities.size(), &x_buf, &y_buf
+        ));
+        return {take_f32(x_buf), take_f32(y_buf)};
+    }
+
     // Centrality & Graph Mining Suite
     [[nodiscard]] std::vector<float> degree_centrality(
         bool weighted = false,
@@ -510,6 +546,64 @@ public:
         TgGraph* out = nullptr;
         check_status(tg_graph_filter_edges(ptr_, min_weight, &out));
         return Graph(out);
+    }
+
+    [[nodiscard]] Graph filter_time_window(int64_t min_ts_ms, int64_t max_ts_ms) const {
+        TgGraph* out = nullptr;
+        check_status(tg_graph_filter_time_window(ptr_, min_ts_ms, max_ts_ms, &out));
+        return Graph(out);
+    }
+
+    void add_edges(
+        std::span<const uint32_t> src_ids,
+        std::span<const uint32_t> dst_ids,
+        std::span<const float> weights = {}
+    ) {
+        if (src_ids.size() != dst_ids.size() || (!weights.empty() && weights.size() != src_ids.size())) {
+            throw Error(TG_STATUS_INVALID_ARGUMENT, "add_edges span lengths must match");
+        }
+        const float* wt_ptr = weights.empty() ? nullptr : weights.data();
+        check_status(tg_graph_add_edges(ptr_, src_ids.data(), dst_ids.data(), wt_ptr, src_ids.size()));
+        refresh_stats();
+    }
+
+    void add_temporal_edges(
+        std::span<const uint32_t> src_ids,
+        std::span<const uint32_t> dst_ids,
+        std::span<const int64_t> timestamps_ms,
+        std::span<const float> weights = {}
+    ) {
+        if (src_ids.size() != dst_ids.size() || src_ids.size() != timestamps_ms.size()
+            || (!weights.empty() && weights.size() != src_ids.size())) {
+            throw Error(TG_STATUS_INVALID_ARGUMENT, "add_temporal_edges span lengths must match");
+        }
+        const float* wt_ptr = weights.empty() ? nullptr : weights.data();
+        check_status(tg_graph_add_temporal_edges(
+            ptr_, src_ids.data(), dst_ids.data(), wt_ptr, timestamps_ms.data(), src_ids.size()
+        ));
+        refresh_stats();
+    }
+
+    void remove_edges(
+        std::span<const uint32_t> src_ids,
+        std::span<const uint32_t> dst_ids
+    ) {
+        if (src_ids.size() != dst_ids.size()) {
+            throw Error(TG_STATUS_INVALID_ARGUMENT, "remove_edges span lengths must match");
+        }
+        check_status(tg_graph_remove_edges(ptr_, src_ids.data(), dst_ids.data(), src_ids.size()));
+        refresh_stats();
+    }
+
+    void compact() {
+        check_status(tg_graph_compact(ptr_));
+        refresh_stats();
+    }
+
+    [[nodiscard]] size_t pending_delta_edges() const {
+        size_t out = 0;
+        check_status(tg_graph_pending_delta_edges(ptr_, &out));
+        return out;
     }
 
     [[nodiscard]] std::vector<std::string> node_names() const {
@@ -748,6 +842,18 @@ public:
         return Graph(out);
     }
 
+    [[nodiscard]] Graph build_cosine_knn_f16(
+        size_t top_k = 32,
+        float threshold_tau = 0.45f,
+        const std::string& out_dir = "",
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        TgGraph* out = nullptr;
+        const char* out_c = out_dir.empty() ? nullptr : out_dir.c_str();
+        check_status(tg_build_cosine_knn_f16(ptr_, top_k, threshold_tau, out_c, engine, &out));
+        return Graph(out);
+    }
+
 private:
     TgVectorSet* ptr_{nullptr};
 };
@@ -844,6 +950,45 @@ private:
     const float* wt_ptr = weights.empty() ? nullptr : weights.data();
     check_status(tg_import_edges(
         num_nodes_hint, src_ids.data(), dst_ids.data(), wt_ptr, src_ids.size(), directed, &out
+    ));
+    return Graph(out);
+}
+
+[[nodiscard]] inline Graph import_temporal_edges(
+    std::span<const uint32_t> src_ids,
+    std::span<const uint32_t> dst_ids,
+    std::span<const int64_t> timestamps_ms,
+    std::span<const float> weights = {},
+    bool directed = false,
+    size_t num_nodes_hint = 0
+) {
+    if (src_ids.size() != dst_ids.size() || src_ids.size() != timestamps_ms.size()
+        || (!weights.empty() && weights.size() != src_ids.size())) {
+        throw Error(TG_STATUS_INVALID_ARGUMENT, "import_temporal_edges span lengths must match");
+    }
+    TgGraph* out = nullptr;
+    const float* wt_ptr = weights.empty() ? nullptr : weights.data();
+    check_status(tg_import_temporal_edges(
+        num_nodes_hint, src_ids.data(), dst_ids.data(), wt_ptr, timestamps_ms.data(),
+        src_ids.size(), directed, &out
+    ));
+    return Graph(out);
+}
+
+[[nodiscard]] inline Graph import_arrow_batch(
+    ArrowArray* batch_array,
+    ArrowSchema* batch_schema,
+    const std::string& src_col = "src",
+    const std::string& dst_col = "dst",
+    const std::string& weight_col = "",
+    const std::string& timestamp_col = "",
+    bool directed = true
+) {
+    TgGraph* out = nullptr;
+    const char* w_c = weight_col.empty() ? nullptr : weight_col.c_str();
+    const char* t_c = timestamp_col.empty() ? nullptr : timestamp_col.c_str();
+    check_status(tg_import_arrow_batch(
+        batch_array, batch_schema, src_col.c_str(), dst_col.c_str(), w_c, t_c, directed, &out
     ));
     return Graph(out);
 }

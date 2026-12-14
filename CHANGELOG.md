@@ -9,6 +9,47 @@ module lives in a subdirectory, so its tags are prefixed: `sdks/go/vX.Y.Z`.
 
 ## [Unreleased]
 
+### Added
+
+- Incremental dynamic graph overlay (`DeltaOverlay` on `Graph`): $O(1)$ per-edge `add_edges`,
+  `add_temporal_edges` and tombstone `remove_edges`, immediate $O(\log d)$ overlay neighborhood/edge
+  queries without rebuilding the base CSR, and linear two-pointer sorted-row `compact` (lazy on
+  analytics execution or explicit).
+- Temporal edge timestamp storage and slicing (`import_temporal_edges`, `timestamp_col` on CSV/Arrow
+  ingestion, `.timestamps.arrow` IPC `mmap` persistence, `edge_timestamp_ms`, `filter_time_window`).
+- Multi-column Apache Arrow `RecordBatch` graph ingestion (`import_arrow`, `ArrowEdgeOpts`) and
+  conjunctive vertex/edge property predicate filtering (`PropertyPredicate` / Python `PropertyFilter`,
+  `set_node_properties`, `set_edge_properties`, `filter_nodes_by_properties`,
+  `filter_edges_by_properties`).
+- Physical GPU track expanded from 10 to 15 operators across `tg-kernels-gpu` and `tg-analytics-gpu`:
+  owner-computes PPJoin rarity-prefix exact `build_jaccard` (`wgpu` WGSL + `cudarc` CUDA PTX),
+  IEEE-754 `f16` mixed-precision (`f16x2` packed + `f32` accumulation) `build_cosine_knn`
+  (`VectorPrecision::F16` / `precision="f16"`), Degree-Ordered DAG GPU `triangles` and
+  `clustering_coefficient` (64-bit split lock-free atomic counters), parallel Montresor $h$-index GPU
+  `k_core`, and synchronous weighted GPU `lpa` (both VRAM-cached `InMemory` and out-of-core
+  `DiskScanned`).
+- Python zero-copy memory interchange under `abi3-py310` (`BufferView`, `ArrowRecordBatchView`):
+  `__dlpack__` / `__dlpack_device__` (`torch.from_dlpack`, `numpy.from_dlpack`),
+  `__array_interface__` (`numpy.asarray`), `__arrow_c_array__` / `__arrow_c_stream__` (`pyarrow`,
+  `polars`, `duckdb`, `pandas`), `csr_views`, `timestamps_view`, `edge_index_view`, `to_scipy_csr`
+  and `to_pyg_data`.
+- Pure zero-compute Cosmograph (`@cosmograph/cosmos` v2.6.1 WebGL GPU force engine) interactive HTML
+  export (`export_html`, `export_html_with`, `to_html`, `to_html_with`, `VizOpts`), optional Jupyter
+  widget bridge (`Graph.to_cosmograph`), and standalone explicit 2D Barnes-Hut ForceAtlas2 layout
+  (`layout_forceatlas2`, `layout_forceatlas2_with`, `Layout2D`). Export strictly serializes existing
+  graph topology (`InMemory` and `DiskScanned`) plus caller-supplied `coords`, `communities` or
+  `node_scores` without triggering hidden algorithm execution, with 2D/3D GPU layout, Community
+  Super-Graph drill-down, 1-hop ego highlighting, live weight filtering, node search and PNG export.
+- C99 ABI expanded from 77 to 88 functions (`tg_import_temporal_edges`, `tg_import_arrow_batch`,
+  `tg_build_cosine_knn_f16`, `tg_graph_filter_time_window`, `tg_graph_add_edges`,
+  `tg_graph_add_temporal_edges`, `tg_graph_remove_edges`, `tg_graph_compact`,
+  `tg_graph_pending_delta_edges`, `tg_export_html`, `tg_graph_layout_forceatlas2`), mirrored across
+  C++20 (`tidegraph.hpp`) and Go (`sdks/go`).
+- GitHub Actions workflow `.github/workflows/release-binaries.yml` packaging prebuilt relocatable
+  `tidegraphd` + `libtidegraph_ffi` + C/C++ headers + CMake/`pkg-config` archives with `SHA256SUMS.txt`
+  for Linux (`x86_64`, `aarch64`) and Windows (`x86_64`), plus complete `crates.io` manifest metadata
+  and `tidegraphd --version`.
+
 ## [0.4.0] - 2026-12-14
 
 ### Added

@@ -4,17 +4,23 @@
 
 pub mod catalog;
 pub mod csv_stream;
+pub mod dynamic;
 pub mod encoder;
 pub mod error;
 pub mod graph;
 pub mod petgraph_adapter;
 pub mod storage;
 
+pub use arrow_array::RecordBatch;
 pub use catalog::{CsrChunk, DiskGraphCatalog};
 pub use csv_stream::{
     CsvEdgeOpts, CsvFeatureOpts, DiskFeatureCatalog, StreamingGraphArWriter, import_graph_csv_with,
     load_features_csv_with, scan_features_csv_sharded, scan_features_csv_with, scan_graph_csv,
     scan_graph_csv_with,
+};
+pub use dynamic::{
+    ArrowEdgeOpts, DeltaOverlay, PropertyPredicate, apply_predicate_to_array,
+    concat_record_batches, import_graph_arrow_batches, take_record_batch_rows,
 };
 pub use encoder::{encode_features_csr, encode_features_slice};
 pub use error::{Error, Result};
