@@ -271,12 +271,67 @@ def evaluate_spectral_suite(spec: dict[str, Any]) -> dict[str, Any]:
     }
     if spec["pagerank_gpu"] is not None:
         cross_backend["pagerank_cpu_vs_gpu"] = vector_error_metrics(spec["pagerank_cpu"], spec["pagerank_gpu"])
+        cross_backend["pagerank_gpu_vs_analytical_f64"] = vector_error_metrics(spec["pagerank_gpu"], pr_analytical)
+    if spec.get("pagerank_gpu_ooc") is not None:
+        cross_backend["pagerank_gpu_ooc_vs_analytical_f64"] = vector_error_metrics(
+            spec["pagerank_gpu_ooc"], pr_analytical
+        )
+        cross_backend["pagerank_gpu_vs_gpu_ooc"] = vector_error_metrics(
+            spec["pagerank_gpu_ooc"], spec["pagerank_gpu"]
+        )
+    if spec.get("ppr_gpu") is not None:
+        cross_backend["ppr_cpu_vs_gpu"] = vector_error_metrics(spec["ppr_cpu"], spec["ppr_gpu"])
+        cross_backend["ppr_gpu_vs_analytical_f64"] = vector_error_metrics(spec["ppr_gpu"], ppr_analytical)
+    if spec.get("ppr_gpu_ooc") is not None:
+        cross_backend["ppr_gpu_ooc_vs_analytical_f64"] = vector_error_metrics(spec["ppr_gpu_ooc"], ppr_analytical)
     if spec["eigenvector_gpu"] is not None:
         cross_backend["eigenvector_cpu_vs_gpu"] = vector_error_metrics(
             spec["eigenvector_cpu"], spec["eigenvector_gpu"]
         )
+        cross_backend["eigenvector_gpu_vs_analytical_f64"] = vector_error_metrics(spec["eigenvector_gpu"], ev_ref)
+    if spec.get("eigenvector_gpu_ooc") is not None:
+        cross_backend["eigenvector_gpu_ooc_vs_analytical_f64"] = vector_error_metrics(
+            spec["eigenvector_gpu_ooc"], ev_ref
+        )
     if spec["katz_gpu"] is not None:
         cross_backend["katz_cpu_vs_gpu"] = vector_error_metrics(spec["katz_cpu"], spec["katz_gpu"])
+        cross_backend["katz_gpu_vs_analytical_f64"] = vector_error_metrics(spec["katz_gpu"], katz_analytical)
+    if spec.get("katz_gpu_ooc") is not None:
+        cross_backend["katz_gpu_ooc_vs_analytical_f64"] = vector_error_metrics(
+            spec["katz_gpu_ooc"], katz_analytical
+        )
+    if spec.get("hits_hubs_gpu") is not None and spec.get("hits_auth_gpu") is not None:
+        cross_backend["hits_hubs_cpu_vs_gpu"] = vector_error_metrics(spec["hits_hubs_cpu"], spec["hits_hubs_gpu"])
+        cross_backend["hits_auth_cpu_vs_gpu"] = vector_error_metrics(spec["hits_auth_cpu"], spec["hits_auth_gpu"])
+        cross_backend["hits_hubs_gpu_vs_analytical_f64"] = vector_error_metrics(spec["hits_hubs_gpu"], h_ref)
+        cross_backend["hits_auth_gpu_vs_analytical_f64"] = vector_error_metrics(spec["hits_auth_gpu"], a_ref)
+    if spec.get("hits_hubs_gpu_ooc") is not None and spec.get("hits_auth_gpu_ooc") is not None:
+        cross_backend["hits_hubs_gpu_ooc_vs_analytical_f64"] = vector_error_metrics(spec["hits_hubs_gpu_ooc"], h_ref)
+        cross_backend["hits_auth_gpu_ooc_vs_analytical_f64"] = vector_error_metrics(spec["hits_auth_gpu_ooc"], a_ref)
+
+    # Distributed Track (3-worker TCP `tidegraphd` InMemory, Direct GraphAr, & Checkpoint Resume):
+    distributed_spectral = {
+        "degree_unweighted_dist_vs_f64": vector_error_metrics(spec["deg_unweighted_dist"], deg_unw_nx),
+        "degree_weighted_dist_vs_f64": vector_error_metrics(spec["deg_weighted_dist"], deg_w_nx),
+        "pagerank_dist_vs_analytical_f64": vector_error_metrics(spec["pagerank_dist"], pr_analytical),
+        "pagerank_dist_vs_cpu": vector_error_metrics(spec["pagerank_dist"], spec["pagerank_cpu"]),
+        "pagerank_dist_graphar_vs_dist_mem": vector_error_metrics(
+            spec["pagerank_dist_graphar"], spec["pagerank_dist"]
+        ),
+        "pagerank_dist_ckpt_resume_vs_uninterrupted": vector_error_metrics(
+            spec["pagerank_dist_ckpt_resumed"], spec["pagerank_dist_graphar"]
+        ),
+        "ppr_dist_vs_analytical_f64": vector_error_metrics(spec["ppr_dist"], ppr_analytical),
+        "ppr_dist_vs_cpu": vector_error_metrics(spec["ppr_dist"], spec["ppr_cpu"]),
+        "eigenvector_dist_vs_analytical_f64": vector_error_metrics(spec["eigenvector_dist"], ev_ref),
+        "eigenvector_dist_vs_cpu": vector_error_metrics(spec["eigenvector_dist"], spec["eigenvector_cpu"]),
+        "katz_dist_vs_analytical_f64": vector_error_metrics(spec["katz_dist"], katz_analytical),
+        "katz_dist_vs_cpu": vector_error_metrics(spec["katz_dist"], spec["katz_cpu"]),
+        "hits_hubs_dist_vs_analytical_f64": vector_error_metrics(spec["hits_hubs_dist"], h_ref),
+        "hits_auth_dist_vs_analytical_f64": vector_error_metrics(spec["hits_auth_dist"], a_ref),
+        "hits_hubs_dist_vs_cpu": vector_error_metrics(spec["hits_hubs_dist"], spec["hits_hubs_cpu"]),
+        "hits_auth_dist_vs_cpu": vector_error_metrics(spec["hits_auth_dist"], spec["hits_auth_cpu"]),
+    }
 
     # Sampled Brandes convergence curve vs exact NetworkX float64 ground truth:
     exact_ms = float(spec["sampled_brandes"][-1]["elapsed_ms"])
@@ -304,6 +359,7 @@ def evaluate_spectral_suite(spec: dict[str, Any]) -> dict[str, Any]:
         "num_undirected_edges": len(G_undir.edges()),
         "vs_ground_truth": vs_ground_truth,
         "cross_backend": cross_backend,
+        "distributed_spectral": distributed_spectral,
         "sampled_brandes_curve": brandes_curve,
     }
 
@@ -342,6 +398,13 @@ def evaluate_combinatorial_suite(comb: dict[str, Any]) -> dict[str, Any]:
         if comb["bfs_gpu"] is not None
         else None
     )
+    bfs_gpu_ooc_matches = (
+        sum(1 for a, b in zip(comb["bfs_gpu_ooc"], comb["bfs_cpu"], strict=True) if int(a) == int(b))
+        if comb.get("bfs_gpu_ooc") is not None
+        else None
+    )
+    bfs_dist_matches = sum(1 for a, b in zip(comb["bfs_dist"], ref_bfs, strict=True) if int(a) == b)
+    bfs_dist_gar_matches = sum(1 for a, b in zip(comb["bfs_dist_graphar"], ref_bfs, strict=True) if int(a) == b)
 
     # 2. SSSP (Dijkstra + Delta-Stepping across delta + OOC + GPU) vs SciPy float64 Dijkstra:
     ref_sssp = csgraph.dijkstra(csr_u, directed=False, indices=0)
@@ -374,6 +437,9 @@ def evaluate_combinatorial_suite(comb: dict[str, Any]) -> dict[str, Any]:
         )
     ooc_sssp_mis, ooc_sssp_linf, _ = sssp_max_diff(comb["sssp_ooc"])
     gpu_sssp_linf = sssp_max_diff(comb["sssp_gpu"])[1] if comb["sssp_gpu"] is not None else None
+    gpu_ooc_sssp_linf = sssp_max_diff(comb["sssp_gpu_ooc"])[1] if comb.get("sssp_gpu_ooc") is not None else None
+    dist_sssp_mis, dist_sssp_linf, _ = sssp_max_diff(comb["sssp_dist"])
+    dist_gar_sssp_mis, dist_gar_sssp_linf, _ = sssp_max_diff(comb["sssp_dist_graphar"])
 
     # 3. A* point-to-point shortest paths vs NetworkX Dijkstra:
     astar_exact = 0
@@ -396,6 +462,11 @@ def evaluate_combinatorial_suite(comb: dict[str, Any]) -> dict[str, Any]:
     wcc_gpu_ari = (
         float(adjusted_rand_score(wcc_ref, comb["wcc_gpu"])) if comb["wcc_gpu"] is not None else None
     )
+    wcc_gpu_ooc_ari = (
+        float(adjusted_rand_score(wcc_ref, comb["wcc_gpu_ooc"])) if comb.get("wcc_gpu_ooc") is not None else None
+    )
+    wcc_dist_ari = float(adjusted_rand_score(wcc_ref, comb["wcc_dist"]))
+    wcc_dist_gar_ari = float(adjusted_rand_score(wcc_ref, comb["wcc_dist_graphar"]))
 
     scc_ig = G_ig_d.connected_components(mode="strong").membership
     scc_ari = float(adjusted_rand_score(scc_ig, comb["scc_cpu"]))
@@ -423,6 +494,14 @@ def evaluate_combinatorial_suite(comb: dict[str, Any]) -> dict[str, Any]:
     # 8. K-Core exact vertex coreness:
     ref_kcore = G_ig_u.coreness()
     kcore_matches = sum(1 for a, b in zip(comb["k_core_cpu"], ref_kcore, strict=True) if int(a) == int(b))
+    kcore_dist_matches = sum(1 for a, b in zip(comb["k_core_dist"], ref_kcore, strict=True) if int(a) == int(b))
+    kcore_dist_gar_matches = sum(
+        1 for a, b in zip(comb["k_core_dist_graphar"], ref_kcore, strict=True) if int(a) == int(b)
+    )
+
+    # 8b. LPA Distributed vs Single-Node CPU exact labels & modularity parity:
+    lpa_dist_exact_labels = comb["lpa_labels_cpu"] == comb["lpa_labels_dist"]
+    lpa_dist_modularity_diff = abs(float(comb["lpa_modularity_cpu"]) - float(comb["lpa_modularity_dist"]))
 
     # 9. Triangles & Clustering Coefficient:
     nx_tris_dict = nx.triangles(G_u)
@@ -431,6 +510,10 @@ def evaluate_combinatorial_suite(comb: dict[str, Any]) -> dict[str, Any]:
     tri_node_matches = sum(
         1 for a, b in zip(comb["per_node_triangles_cpu"], ref_per_node_tris, strict=True) if int(a) == b
     )
+    tri_dist_node_matches = sum(
+        1 for a, b in zip(comb["per_node_triangles_dist"], ref_per_node_tris, strict=True) if int(a) == b
+    )
+    cc_dist_vs_cpu = vector_error_metrics(comb["local_clustering_dist"], comb["local_clustering_cpu"])
     ref_avg_cc = float(nx.average_clustering(G_u))
     ref_trans = float(nx.transitivity(G_u))
 
@@ -448,12 +531,20 @@ def evaluate_combinatorial_suite(comb: dict[str, Any]) -> dict[str, Any]:
         "bfs_exact_match_count": bfs_exact_matches,
         "bfs_ooc_exact_match_count": bfs_ooc_matches,
         "bfs_gpu_exact_match_count": bfs_gpu_matches,
+        "bfs_gpu_ooc_exact_match_count": bfs_gpu_ooc_matches,
+        "bfs_dist_exact_match_count": bfs_dist_matches,
+        "bfs_dist_graphar_exact_match_count": bfs_dist_gar_matches,
         "sssp_dijkstra_reach_mismatches": dijk_mis,
         "sssp_dijkstra_max_abs_linf": dijk_linf,
         "sssp_dijkstra_rmse": dijk_rmse,
         "sssp_delta_sweep": delta_sweep,
         "sssp_ooc_max_abs_linf": ooc_sssp_linf,
         "sssp_gpu_max_abs_linf": gpu_sssp_linf,
+        "sssp_gpu_ooc_max_abs_linf": gpu_ooc_sssp_linf,
+        "sssp_dist_reach_mismatches": dist_sssp_mis,
+        "sssp_dist_max_abs_linf": dist_sssp_linf,
+        "sssp_dist_graphar_reach_mismatches": dist_gar_sssp_mis,
+        "sssp_dist_graphar_max_abs_linf": dist_gar_sssp_linf,
         "astar_queries_total": len(comb["astar_queries"]),
         "astar_queries_exact": astar_exact,
         "astar_max_cost_err": astar_max_err,
@@ -462,6 +553,9 @@ def evaluate_combinatorial_suite(comb: dict[str, Any]) -> dict[str, Any]:
         "wcc_ari": wcc_ari,
         "wcc_ooc_bitwise_equal": wcc_ooc_exact,
         "wcc_gpu_ari": wcc_gpu_ari,
+        "wcc_gpu_ooc_ari": wcc_gpu_ooc_ari,
+        "wcc_dist_ari": wcc_dist_ari,
+        "wcc_dist_graphar_ari": wcc_dist_gar_ari,
         "scc_num_components_ref": scc_count_ig,
         "scc_num_components_tg": scc_count_tg,
         "scc_ari": scc_ari,
@@ -477,12 +571,21 @@ def evaluate_combinatorial_suite(comb: dict[str, Any]) -> dict[str, Any]:
         "bridges_count": len(ref_bridges),
         "bridges_exact_equal": tg_bridges == ref_bridges,
         "k_core_exact_match_count": kcore_matches,
+        "k_core_dist_exact_match_count": kcore_dist_matches,
+        "k_core_dist_graphar_exact_match_count": kcore_dist_gar_matches,
+        "lpa_dist_exact_labels": lpa_dist_exact_labels,
+        "lpa_dist_modularity_abs_diff": lpa_dist_modularity_diff,
         "triangles_total_ref": ref_total_tris,
         "triangles_total_cpu": int(comb["total_triangles_cpu"]),
         "triangles_total_gpu": comb["total_triangles_gpu"],
+        "triangles_total_dist": int(comb["total_triangles_dist"]),
         "triangles_per_node_exact_matches": tri_node_matches,
+        "triangles_dist_per_node_exact_matches": tri_dist_node_matches,
+        "clustering_coeff_dist_vs_cpu": cc_dist_vs_cpu,
         "average_clustering_abs_err": abs(float(comb["average_clustering_cpu"]) - ref_avg_cc),
+        "average_clustering_dist_abs_err": abs(float(comb["average_clustering_dist"]) - ref_avg_cc),
         "transitivity_abs_err": abs(float(comb["transitivity_cpu"]) - ref_trans),
+        "transitivity_dist_abs_err": abs(float(comb["transitivity_dist"]) - ref_trans),
         "subgraph_2hop_ooc_vs_mem": sub_cmp,
     }
 
@@ -547,6 +650,15 @@ def evaluate_similarity_suite(sim: dict[str, Any]) -> dict[str, Any]:
     M_bi = P_bi.T + np.outer(s_bi, dangling_bi)
     imp_analytical = np.linalg.solve(np.eye(n) - alpha_bi * M_bi, (1.0 - alpha_bi) * s_bi)
     implicit_ppr_metrics = vector_error_metrics(sim["implicit_ppr_nodes"], imp_analytical)
+    implicit_ppr_dist_metrics = vector_error_metrics(sim["implicit_ppr_nodes_dist"], imp_analytical)
+    implicit_ppr_dist_vs_cpu = vector_error_metrics(sim["implicit_ppr_nodes_dist"], sim["implicit_ppr_nodes"])
+
+    mh_cpu_035 = next(
+        csr_dump_to_edge_dict(pt["minhash_cpu_csr"])
+        for pt in sim["minhash_curves"]
+        if abs(float(pt["threshold_tau"]) - 0.35) < 1e-3
+    )
+    minhash_dist_vs_cpu = compare_edge_dicts(csr_dump_to_edge_dict(sim["minhash_dist_tau035"]), mh_cpu_035)
 
     # MinHash DOPH 64-Byte Sketch vs Exact Jaccard Pareto curve & scatter pairs:
     minhash_pareto = []
@@ -608,9 +720,12 @@ def evaluate_similarity_suite(sim: dict[str, Any]) -> dict[str, Any]:
 
     cos_single_d = csr_dump_to_edge_dict(sim["cosine_single_tile"])
     cos_prime_d = csr_dump_to_edge_dict(sim["cosine_prime_multitile"])
+    cos_dist_d = csr_dump_to_edge_dict(sim["cosine_dist"])
     cosine_parity: dict[str, Any] = {
         "single_tile_vs_f64_blas": compare_edge_dicts(cos_single_d, cos_oracle),
         "prime_multitile_vs_single_tile": compare_edge_dicts(cos_prime_d, cos_single_d),
+        "dist_tcp3_vs_single_tile": compare_edge_dicts(cos_dist_d, cos_single_d),
+        "dist_tcp3_vs_f64_blas": compare_edge_dicts(cos_dist_d, cos_oracle),
     }
     if sim["cosine_gpu"] is not None:
         cos_gpu_d = csr_dump_to_edge_dict(sim["cosine_gpu"])
@@ -622,6 +737,9 @@ def evaluate_similarity_suite(sim: dict[str, Any]) -> dict[str, Any]:
         "num_features": m,
         "jaccard_parity": jaccard_parity,
         "implicit_ppr_vs_analytical_f64": implicit_ppr_metrics,
+        "implicit_ppr_dist_vs_analytical_f64": implicit_ppr_dist_metrics,
+        "implicit_ppr_dist_vs_cpu": implicit_ppr_dist_vs_cpu,
+        "minhash_dist_tcp3_vs_cpu": minhash_dist_vs_cpu,
         "minhash_pareto": minhash_pareto,
         "minhash_scatter_sample": scatter_pairs,
         "cosine_parity": cosine_parity,

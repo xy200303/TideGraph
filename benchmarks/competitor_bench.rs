@@ -1,5 +1,6 @@
-//! Head-to-head empirical benchmark generator & native Rust benchmark runner (`TideGraph v0.2.0`
-//! across CPU, Out-of-Core `< 1 MB` `scan_graphar`, and physical `wgpu` GPU vs native `petgraph`).
+//! Head-to-head empirical benchmark generator & native Rust benchmark runner (`TideGraph v0.3.0`
+//! organized across Track 1: CPU InMemory & Out-of-Core, Track 2: Physical `wgpu` GPU InMemory &
+//! Out-of-Core, and Track 3: Single-Process `tg-distributed` TCP & InProc P2P Mesh vs `petgraph`).
 //!
 //! Exports deterministic shared datasets (`scale_free_100k.csv`, `scale_free_10k.csv`,
 //! `scale_free_2k.csv`, `powerlaw_bipartite_{5k,10k,20k,40k}.csv`, `dense_vectors_20k_d256.bin`)
@@ -14,7 +15,7 @@ use std::time::Instant;
 use petgraph::algo::{connected_components, dijkstra, min_spanning_tree, tarjan_scc};
 use petgraph::graph::{DiGraph, NodeIndex, UnGraph};
 use serde::Serialize;
-use tidegraph::{self as tg, BuildOpts, Engine, Error, Result};
+use tidegraph::{self as tg, BuildOpts, ClusterOptions, Engine, Error, Result, WorkerServer};
 
 fn next_u64(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -232,6 +233,7 @@ struct RustBenchmarkReport {
     w4_analytics_10k: serde_json::Value,
     w4_betweenness_exact_2k: serde_json::Value,
     w5_ring_and_ooc: serde_json::Value,
+    w6_distributed_track: serde_json::Value,
 }
 
 fn main() {
@@ -250,7 +252,7 @@ fn run_all() -> Result<()> {
 
     let gpu_ok = tg::has_gpu_backend();
     println!(
-        "=== TideGraph v0.2.0 Multi-Library Benchmark Suite (Rust Harness) ===\n\
+        "=== TideGraph v0.3.0 Track-by-Track Benchmark Suite (CPU / GPU / Distributed) ===\n\
          Workspace: {} | Physical GPU backend available: {}",
         out_dir.display(),
         gpu_ok
@@ -486,9 +488,101 @@ fn run_all() -> Result<()> {
     let (pr_ooc_100k, _) = measure_runs(
         1,
         3,
-        "Out-of-Core 2-slot Ping-Pong scan_graphar PageRank",
+        "Out-of-Core 2-slot Ping-Pong scan_graphar PageRank (CPU)",
         || g_scanned_100k.pagerank_on(0.85, 50, 1e-6, Engine::Cpu),
     )?;
+    let pr_ooc_gpu_100k = if gpu_ok {
+        let (st, _) = measure_runs(
+            1,
+            3,
+            "Out-of-Core Ping-Pong scan_graphar PageRank (wgpu)",
+            || g_scanned_100k.pagerank_on(0.85, 50, 1e-6, Engine::GpuWgpu),
+        )?;
+        Some(st)
+    } else {
+        None
+    };
+
+    let ppr_seeds_100k = [0_u32, 7, 42, 1024];
+    let (ppr_cpu_100k, _) = measure_runs(1, 5, "Pull-CSC Personalized PageRank (CPU)", || {
+        g_dir_100k.ppr_on(&ppr_seeds_100k, 0.85, 50, 1e-6, Engine::Cpu)
+    })?;
+    let ppr_gpu_100k = if gpu_ok {
+        let (st, _) = measure_runs(1, 5, "Persistent VRAM wgpu PPR", || {
+            g_dir_100k.ppr_on(&ppr_seeds_100k, 0.85, 50, 1e-6, Engine::GpuWgpu)
+        })?;
+        Some(st)
+    } else {
+        None
+    };
+    let ppr_ooc_gpu_100k = if gpu_ok {
+        let (st, _) = measure_runs(1, 3, "Out-of-Core Ping-Pong wgpu PPR", || {
+            g_scanned_100k.ppr_on(&ppr_seeds_100k, 0.85, 50, 1e-6, Engine::GpuWgpu)
+        })?;
+        Some(st)
+    } else {
+        None
+    };
+
+    let (eig_cpu_100k, _) = measure_runs(1, 5, "Pull-CSC Eigenvector Centrality (CPU)", || {
+        g_dir_100k.eigenvector_centrality_on(50, 1e-6, Engine::Cpu)
+    })?;
+    let eig_gpu_100k = if gpu_ok {
+        let (st, _) = measure_runs(1, 5, "Persistent VRAM wgpu Eigenvector", || {
+            g_dir_100k.eigenvector_centrality_on(50, 1e-6, Engine::GpuWgpu)
+        })?;
+        Some(st)
+    } else {
+        None
+    };
+    let eig_ooc_gpu_100k = if gpu_ok {
+        let (st, _) = measure_runs(1, 3, "Out-of-Core Ping-Pong wgpu Eigenvector", || {
+            g_scanned_100k.eigenvector_centrality_on(50, 1e-6, Engine::GpuWgpu)
+        })?;
+        Some(st)
+    } else {
+        None
+    };
+
+    let (katz_cpu_100k, _) = measure_runs(1, 5, "Pull-CSC Katz Centrality (CPU)", || {
+        g_dir_100k.katz_centrality_on(0.005, 1.0, 50, 1e-6, Engine::Cpu)
+    })?;
+    let katz_gpu_100k = if gpu_ok {
+        let (st, _) = measure_runs(1, 5, "Persistent VRAM wgpu Katz", || {
+            g_dir_100k.katz_centrality_on(0.005, 1.0, 50, 1e-6, Engine::GpuWgpu)
+        })?;
+        Some(st)
+    } else {
+        None
+    };
+    let katz_ooc_gpu_100k = if gpu_ok {
+        let (st, _) = measure_runs(1, 3, "Out-of-Core Ping-Pong wgpu Katz", || {
+            g_scanned_100k.katz_centrality_on(0.005, 1.0, 50, 1e-6, Engine::GpuWgpu)
+        })?;
+        Some(st)
+    } else {
+        None
+    };
+
+    let (hits_cpu_100k, _) = measure_runs(1, 5, "Dual-SpMV HITS (CPU)", || {
+        g_dir_100k.hits_on(50, 1e-6, Engine::Cpu)
+    })?;
+    let hits_gpu_100k = if gpu_ok {
+        let (st, _) = measure_runs(1, 5, "Persistent VRAM wgpu HITS", || {
+            g_dir_100k.hits_on(50, 1e-6, Engine::GpuWgpu)
+        })?;
+        Some(st)
+    } else {
+        None
+    };
+    let hits_ooc_gpu_100k = if gpu_ok {
+        let (st, _) = measure_runs(1, 3, "Out-of-Core Ping-Pong wgpu HITS", || {
+            g_scanned_100k.hits_on(50, 1e-6, Engine::GpuWgpu)
+        })?;
+        Some(st)
+    } else {
+        None
+    };
 
     let (bfs_cpu_100k, bfs_hops) = measure_runs(1, 5, "Beamer Direction-Optimizing BFS", || {
         g_dir_100k.bfs_on(0, Engine::Cpu)
@@ -496,6 +590,14 @@ fn run_all() -> Result<()> {
     let bfs_gpu_100k = if gpu_ok {
         let (st, _) = measure_runs(1, 5, "Persistent VRAM wgpu BFS", || {
             g_dir_100k.bfs_on(0, Engine::GpuWgpu)
+        })?;
+        Some(st)
+    } else {
+        None
+    };
+    let bfs_ooc_gpu_100k = if gpu_ok {
+        let (st, _) = measure_runs(1, 3, "Out-of-Core Ping-Pong wgpu BFS", || {
+            g_scanned_100k.bfs_on(0, Engine::GpuWgpu)
         })?;
         Some(st)
     } else {
@@ -513,6 +615,14 @@ fn run_all() -> Result<()> {
     } else {
         None
     };
+    let sssp_ooc_gpu_100k = if gpu_ok {
+        let (st, _) = measure_runs(1, 3, "Out-of-Core Ping-Pong wgpu SSSP", || {
+            g_scanned_100k.sssp_on(0, 0.5, Engine::GpuWgpu)
+        })?;
+        Some(st)
+    } else {
+        None
+    };
 
     let (wcc_cpu_100k, _) = measure_runs(1, 5, "Afforest lock-free pointer-jumping WCC", || {
         g_dir_100k.wcc_on(Engine::Cpu)
@@ -525,8 +635,20 @@ fn run_all() -> Result<()> {
     } else {
         None
     };
+    let wcc_ooc_gpu_100k = if gpu_ok {
+        let (st, _) = measure_runs(1, 3, "Out-of-Core Ping-Pong wgpu WCC", || {
+            g_scanned_100k.wcc_on(Engine::GpuWgpu)
+        })?;
+        Some(st)
+    } else {
+        None
+    };
     let (wcc_ooc_100k, _) = measure_runs(1, 3, "Single-pass Out-of-Core scan_graphar WCC", || {
         g_scanned_100k.wcc_on(Engine::Cpu)
+    })?;
+
+    let (lpa_cpu_100k, _) = measure_runs(1, 5, "Weighted synchronous LPA + Modularity", || {
+        g_undir_100k.lpa_on(20, Engine::Cpu)
     })?;
 
     let (scc_cpu_100k, _) = measure_runs(1, 5, "FW-BW trim + non-recursive Tarjan SCC", || {
@@ -605,22 +727,41 @@ fn run_all() -> Result<()> {
         "leiden_communities": leiden_res_100k.num_communities,
         "tidegraph_cpu": {
             "pagerank": pr_cpu_100k,
+            "ppr": ppr_cpu_100k,
+            "eigenvector": eig_cpu_100k,
+            "katz": katz_cpu_100k,
+            "hits": hits_cpu_100k,
             "bfs": bfs_cpu_100k,
             "sssp": sssp_cpu_100k,
             "wcc": wcc_cpu_100k,
             "scc": scc_cpu_100k,
             "k_core": kcore_cpu_100k,
             "triangles": tri_cpu_100k,
+            "lpa": lpa_cpu_100k,
             "leiden": leiden_cpu_100k,
             "betweenness_k64": bc_approx64_100k,
             "mst": tg_mst_100k,
         },
         "tidegraph_gpu_wgpu": {
             "pagerank": pr_gpu_100k,
+            "ppr": ppr_gpu_100k,
+            "eigenvector": eig_gpu_100k,
+            "katz": katz_gpu_100k,
+            "hits": hits_gpu_100k,
             "bfs": bfs_gpu_100k,
             "sssp": sssp_gpu_100k,
             "wcc": wcc_gpu_100k,
             "triangles": tri_gpu_100k,
+        },
+        "tidegraph_gpu_ooc_scan": {
+            "pagerank": pr_ooc_gpu_100k,
+            "ppr": ppr_ooc_gpu_100k,
+            "eigenvector": eig_ooc_gpu_100k,
+            "katz": katz_ooc_gpu_100k,
+            "hits": hits_ooc_gpu_100k,
+            "bfs": bfs_ooc_gpu_100k,
+            "sssp": sssp_ooc_gpu_100k,
+            "wcc": wcc_ooc_gpu_100k,
         },
         "tidegraph_ooc_scan": {
             "pagerank": pr_ooc_100k,
@@ -704,6 +845,179 @@ fn run_all() -> Result<()> {
         "in_memory_2hop_subgraph": sub_mem_stat,
     });
 
+    // ------------------------------------------------------------------------
+    // Suite W6: Distributed Track (`tg-distributed` Single-Process TCP & InProc P2P Mesh)
+    // ------------------------------------------------------------------------
+    println!("[Rust] Benchmarking W6 Distributed Track (TCP tidegraphd workers + InProc mesh)...");
+    let (_, bip20k_p, bip20k_ip, bip20k_idx) = &bip_sweeps[2]; // 20K nodes
+    let _ = bip20k_p;
+    let feats_20k = tg::encode_features_csr(20_000, bip20k_ip, bip20k_idx, true)?;
+    let dist_build_opts = BuildOpts::new(32, 0.35).with_tile_nodes(5_000);
+
+    // 10K x 128 dense vector set for fast distributed Cosine KNN scaling benchmark:
+    let vec_10k_bin = out_dir.join("dense_vectors_10k_d128.bin");
+    let flat_10k = generate_dense_vectors_bin(&vec_10k_bin, 10_000, 128, 0x7777_8888_9999)?;
+    let vecs_10k = tg::load_vectors(&flat_10k, 128, None)?;
+    let knn_10k_opts = BuildOpts::new(16, 0.35).with_tile_nodes(2_500);
+    let (knn_10k_cpu_stat, _) = measure_runs(1, 3, "Single-node CPU Cosine KNN 10Kx128", || {
+        vecs_10k.build_cosine_knn_on(&knn_10k_opts, Engine::Cpu)
+    })?;
+    let (ippr_20k_cpu_stat, _) = measure_runs(1, 3, "Single-node CPU Implicit PPR 20K", || {
+        feats_20k.implicit_ppr_on(&[0, 7, 42], 0.85, 30, 1e-6, Engine::Cpu)
+    })?;
+
+    // 1. Scaling across P = 2, 3, 4 real single-process TCP `WorkerServer` processes (`TGD1` binary frames):
+    let mut tcp_worker_scaling = Vec::new();
+    for &p_workers in &[2_usize, 3, 4] {
+        let mut workers: Vec<WorkerServer> = (0..p_workers)
+            .map(|_| {
+                WorkerServer::spawn_with_token(
+                    "127.0.0.1:0",
+                    Engine::Cpu,
+                    Some("bench-token-v03".into()),
+                )
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let addrs: Vec<String> = workers.iter().map(|w| w.local_addr().to_string()).collect();
+        let cname = format!("bench_tcp_p{}", p_workers);
+        let cluster = tg::connect_cluster_with_options(ClusterOptions {
+            peers: addrs,
+            name: Some(cname.clone()),
+            auth_token: Some("bench-token-v03".into()),
+            ..ClusterOptions::default()
+        })?;
+        cluster.ping_all()?;
+        let eng = cluster.engine();
+
+        let s0 = cluster.stats();
+        let (jac_stat, _) = measure_runs(1, 3, "Distributed TCP Jaccard 20K", || {
+            feats_20k.build_jaccard_on(&dist_build_opts, eng.clone())
+        })?;
+        let s1 = cluster.stats();
+        let jac_tx_per_run = (s1.tx_bytes - s0.tx_bytes) / 4;
+
+        let (mh_stat, _) = measure_runs(1, 3, "Distributed TCP MinHash 20K", || {
+            feats_20k.build_minhash_on(&dist_build_opts, eng.clone())
+        })?;
+        let (knn_stat, _) = measure_runs(1, 3, "Distributed TCP Cosine KNN 10Kx128", || {
+            vecs_10k.build_cosine_knn_on(&knn_10k_opts, eng.clone())
+        })?;
+        let (ippr_stat, _) = measure_runs(1, 3, "Distributed TCP Implicit PPR 20K", || {
+            feats_20k.implicit_ppr_on(&[0, 7, 42], 0.85, 30, 1e-6, eng.clone())
+        })?;
+
+        // InMemory 100K vs Direct Worker DiskScanned GraphAr (`OP_LOAD_DISK_SHARD`, zero client full-graph materialization):
+        let st_before_mem_pr = cluster.stats();
+        let (pr_mem_stat, _) =
+            measure_runs(0, 3, "Distributed TCP PageRank 100K (InMemory)", || {
+                g_dir_100k.pagerank_on(0.85, 50, 1e-6, eng.clone())
+            })?;
+        let st_after_mem_pr = cluster.stats();
+        let pr_mem_tx_kb =
+            ((st_after_mem_pr.tx_bytes - st_before_mem_pr.tx_bytes) as f64) / 3.0 / 1024.0;
+
+        let st_before_gar_pr = cluster.stats();
+        let (pr_gar_stat, _) = measure_runs(
+            0,
+            3,
+            "Distributed TCP PageRank 100K (Direct Worker GraphAr Load)",
+            || g_scanned_100k.pagerank_on(0.85, 50, 1e-6, eng.clone()),
+        )?;
+        let st_after_gar_pr = cluster.stats();
+        let pr_gar_tx_kb =
+            ((st_after_gar_pr.tx_bytes - st_before_gar_pr.tx_bytes) as f64) / 3.0 / 1024.0;
+
+        let (hits_stat, _) = measure_runs(1, 3, "Distributed TCP HITS 100K (GraphAr)", || {
+            g_scanned_100k.hits_on(50, 1e-6, eng.clone())
+        })?;
+        let (bfs_stat, _) = measure_runs(1, 3, "Distributed TCP BFS 100K (GraphAr)", || {
+            g_scanned_100k.bfs_on(0, eng.clone())
+        })?;
+        let (sssp_stat, _) = measure_runs(1, 3, "Distributed TCP SSSP 100K (GraphAr)", || {
+            g_scanned_100k.sssp_on(0, 0.5, eng.clone())
+        })?;
+        let (wcc_stat, _) = measure_runs(1, 3, "Distributed TCP WCC 100K (GraphAr)", || {
+            g_scanned_100k.wcc_on(eng.clone())
+        })?;
+        let (kcore_stat, _) = measure_runs(1, 3, "Distributed TCP K-Core 100K", || {
+            g_undir_100k.k_core_on(eng.clone())
+        })?;
+        let (lpa_stat, _) = measure_runs(1, 3, "Distributed TCP LPA 100K", || {
+            g_undir_100k.lpa_on(20, eng.clone())
+        })?;
+        let (tri_stat, _) = measure_runs(1, 3, "Distributed TCP Triangles 100K", || {
+            g_undir_100k.triangles_on(eng.clone())
+        })?;
+
+        let final_stats = cluster.stats();
+        let _ = tg::unregister_plugin(&cname);
+        for w in &mut workers {
+            w.shutdown();
+        }
+
+        // Per-worker topology shard memory: 1/P of edges + O(N/P) vertex offsets (~8.77 MB / P for 100K/1M):
+        let worker_shard_ram_mb = tg_csr_ram_mb / (p_workers as f64);
+
+        tcp_worker_scaling.push(serde_json::json!({
+            "num_workers": p_workers,
+            "worker_shard_ram_mb": worker_shard_ram_mb,
+            "jaccard_20k": jac_stat,
+            "jaccard_tx_bytes": jac_tx_per_run,
+            "minhash_20k": mh_stat,
+            "cosine_knn_10k_d128": knn_stat,
+            "implicit_ppr_20k": ippr_stat,
+            "pagerank_100k_inmem": pr_mem_stat,
+            "pagerank_100k_inmem_tx_kb": pr_mem_tx_kb,
+            "pagerank_100k_graphar_direct": pr_gar_stat,
+            "pagerank_100k_graphar_direct_tx_kb": pr_gar_tx_kb,
+            "hits_100k_graphar": hits_stat,
+            "bfs_100k_graphar": bfs_stat,
+            "sssp_100k_graphar": sssp_stat,
+            "wcc_100k_graphar": wcc_stat,
+            "k_core_100k": kcore_stat,
+            "lpa_100k": lpa_stat,
+            "triangles_100k": tri_stat,
+            "cumulative_tx_bytes": final_stats.tx_bytes,
+            "cumulative_rx_bytes": final_stats.rx_bytes,
+            "cumulative_messages": final_stats.messages_sent,
+        }));
+    }
+
+    // 2. Sparse P2P boundary exchange traffic vs naive all-to-all full-vector broadcast across P = 2, 4, 8 InProc partitions:
+    let mut inproc_boundary_traffic = Vec::new();
+    for &p_inproc in &[2_usize, 4, 8] {
+        let cname = format!("bench_inproc_p{}", p_inproc);
+        let inproc = tg::register_inproc_cluster(p_inproc, Some(&cname))?;
+        let t0 = Instant::now();
+        let pr_inproc = g_dir_100k.pagerank_on(0.85, 50, 1e-6, inproc.engine())?;
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let st = inproc.stats();
+        let _ = tg::unregister_plugin(&cname);
+
+        // Naive full-vector all-to-all broadcast across `iters` supersteps + 1 subscription setup:
+        // Each of P workers broadcasting N/P float32s to (P - 1) peers per iteration = (P - 1) * N * 4 * iters bytes!
+        let naive_all_to_all_bytes =
+            ((p_inproc - 1) as u64) * 100_000_u64 * 4_u64 * (pr_inproc.iterations as u64);
+
+        inproc_boundary_traffic.push(serde_json::json!({
+            "num_partitions": p_inproc,
+            "pagerank_iters": pr_inproc.iterations,
+            "elapsed_ms": elapsed_ms,
+            "sparse_boundary_tx_bytes": st.tx_bytes,
+            "naive_full_broadcast_bytes": naive_all_to_all_bytes,
+            "traffic_saving_ratio": (naive_all_to_all_bytes as f64) / (st.tx_bytes.max(1) as f64),
+            "messages_sent": st.messages_sent,
+            "worker_shard_ram_mb": tg_csr_ram_mb / (p_inproc as f64),
+        }));
+    }
+
+    let w6_distributed_track = serde_json::json!({
+        "cosine_knn_10k_d128_cpu_baseline": knn_10k_cpu_stat,
+        "implicit_ppr_20k_cpu_baseline": ippr_20k_cpu_stat,
+        "tcp_worker_scaling": tcp_worker_scaling,
+        "inproc_boundary_traffic": inproc_boundary_traffic,
+    });
+
     let report = RustBenchmarkReport {
         gpu_backend_available: gpu_ok,
         w1_ingestion_100k,
@@ -713,6 +1027,7 @@ fn run_all() -> Result<()> {
         w4_analytics_10k,
         w4_betweenness_exact_2k,
         w5_ring_and_ooc,
+        w6_distributed_track,
     };
 
     let json_path = out_dir.join("rust_results.json");

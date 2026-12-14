@@ -200,34 +200,29 @@ std::span<const int64_t> indptr = g.as_indptr();
   2. **GraphScope 集群直连（`tidegraph.backends.graphscope`）**：在 Python 中将现有 `graphscope.Session`
      注册进 `BackendRegistry`，直接传递内存 DataFrame 或读取 `GraphAr` Parquet 分块，零临时 CSV 开销。
 
-## 性能
+## 分轨性能（CPU / GPU / 分布式）
 
 单机实测：AMD Ryzen 7 H 255（8C/16T，Zen 4 AVX-512）、Radeon 780M（RDNA 3，`wgpu`）、48 GB DDR5、
-Windows x64、`rustc 1.98 --release`。完整 19 页报告见
+Windows x64、`rustc 1.98 --release`。完整 21 页分轨技术报告见
 [`docs/benchmarks/tidegraph_benchmark_report.pdf`](docs/benchmarks/tidegraph_benchmark_report.pdf)。
 
-| 负载 | TideGraph | 基线 | 结果 |
-| --- | ---: | ---: | --- |
-| `import_csv`，10 万点 / 100 万边 | 553 ms | NetworkX 5,069 ms | **快 9.2 倍，内存省 36 倍以上** |
-| `import_edges`，同一张图 | 21.8 ms | petgraph 11.0 ms | 拓扑内存 23.65 MB → **8.77 MB（省 62.9%）** |
-| 幂律 Jaccard，2 万点 / 2 亿对 | 95.3 ms | SciPy `B@B.T` 16,821 ms | **快 176 倍，峰值内存省 2,485 倍** |
-| 余弦 KNN，2 万 × 256，Top-32 | 2,436 ms | OpenBLAS 8,527 ms | **快 3.5 倍，内存省 1,234 倍** |
-| PageRank，10 万点 / 100 万边 | 23.3 ms | igraph 215.7 ms | **快 9.3 倍** |
-| Leiden，10 万点 / 100 万边 | 1,075 ms | C igraph 6,718 ms | **快 6.3 倍** |
-| BFS，10 万点 / 100 万边 | 5.97 ms | igraph 54.0 ms | **快 9.1 倍** |
+| 执行轨 | 负载 | TideGraph | 基线 | 实测结果 |
+| --- | --- | ---: | ---: | --- |
+| **CPU** | `import_csv`，10 万点 / 100 万边 | 476 ms | NetworkX 6,493 ms | **快 13.7 倍，内存省 36 倍以上**（`8.77 MB` CSR） |
+| **CPU** | 幂律 Jaccard，2 万点 / 2 亿对 | 85.5 ms | SciPy `B@B.T` 16,157 ms | **快 188.9 倍，峰值内存省 2,485 倍**（`1.22 MB` vs `3.03 GB`） |
+| **CPU** | 余弦 KNN，2 万 × 256，Top-32 | 1,786 ms | scikit-learn 9,269 ms | **快 5.2 倍，内存省 1,234 倍** |
+| **CPU** | HITS / PageRank / BFS / Leiden，10 万点 | 92.6 / 11.9 / 3.82 / 986 ms | C igraph 3,526 / 212 / 61 / 7,341 ms | **快 38.1 / 17.8 / 16.0 / 7.4 倍** |
+| **GPU** | SSSP / HITS / BFS（`wgpu` 热态），10 万点 | 32.8 / 445.6 / 7.84 ms | C igraph 288 / 3,526 / 61.2 ms | **快 8.8 / 7.9 / 7.8 倍**（显存缓存热态快 `4.24×`） |
+| **GPU** | 64B MinHash（`wgpu`），4 万点 / 8 亿对 | 1,327 ms | 16 线程 CPU 3,063 ms | **快 2.31 倍**；核外 GPU PageRank 较核外 CPU 快 **1.26 倍** |
+| **分布式** | `tidegraphd` TCP 集群（2–8 分区），10 万点 | 单机 `1/P` 内存（P=8 仅 `1.10 MB`） | 全向量广播 / 单机 igraph | **边界裁剪省 40% 流量**；`GraphAr` 直读**省 2.6–3.5 倍跨网字节**；4 节点余弦 KNN **较单机快 1.24 倍** |
 
-构图的几行对比对象会先物化 `N × N` 中间矩阵：2 万点的 Jaccard 案例里那是 3.0 GB，所以"内存"这一列
-不是调参调出来的，而是算法差异。
+## 分轨精度（CPU / GPU / 分布式）
 
-## 精度
-
-| 维度 | 基准答案 | 实测结果 |
-| --- | --- | --- |
-| 12 个谱与中心度算子 | `numpy.linalg.solve` 闭式解、NetworkX、C igraph | `L∞ ≤ 8.66e-8`，Top-100 大户召回 100%，Spearman ρ ≥ 0.999997 |
-| 精确 Jaccard（2,400 点，80% 大户） | SciPy `float64` | 11,832 / 11,832 条边，F1 = 100%，权重 `L∞ = 1.4e-7` |
-| 余弦 KNN（2,000 × 128，Top-16） | NumPy `float64` BLAS | 32,000 / 32,000 条边，F1 = 100% |
-| 12 个组合算子 | NetworkX、C igraph、SciPy `csgraph` | 100% 完全一致（BFS 3200/3200，SCC ARI = 1.0，三角 727/727，MST 误差 0.0） |
-| 植入划分 SBM | C igraph Leiden、NetworkX Louvain | 模块度对到小数点后 5 位；μ = 0.45 时 ARI 0.988 |
+| 执行轨 | 覆盖范围 | 基准答案 | 实测结果 |
+| --- | --- | --- | --- |
+| **CPU** | 12 个谱与中心度 + 12 个离散算子 + SBM | `numpy.linalg.solve`（`float64`）、NetworkX、C igraph | `L∞ ≤ 8.66e-8 < ε_f32`，**Top-100 召回 100%**；Jaccard `11,832/11,832` 与余弦 `32,000/32,000`（`F1 = 100%`）；SBM 模块度对齐 5 位小数 |
+| **GPU** | 全部 10 个 GPU 算子（VRAM 常驻与核外 GPU） | `float64` 闭式解、SciPy、CPU 基准 | `L∞ ≤ 1.10e-7`，**Top-100 召回 100%**；`BFS 3200/3200`、`WCC ARI = 1.0`、`Cosine F1 = 100%`、`MinHash` 与 CPU 100% 逐位一致 |
+| **分布式** | 全部 17 个分片算子（3 节点 `tidegraphd` TCP） | `float64` 闭式解与单机 CPU | 全部 3 个构图算子、`Katz`、`HITS`、`K-Core`、`LPA (ΔQ = 0)`、`Triangles 727/727`、`GraphAr` 直读以及**超步断点中断恢复（`Δ = 0.0`）**零偏差 |
 
 CPU、`wgpu`、核外流式三条轨道在 `tests/parity/` 里互相对照；Python、Go、C++ 三个测试套件对同一份
 规范图断言同一组数字。

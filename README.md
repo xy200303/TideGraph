@@ -210,34 +210,29 @@ The fourth priority level is the `TIDEGRAPH_ENGINE` environment variable, after 
      `BackendRegistry` and hands off topology via in-memory DataFrames or `Apache GraphAr` Parquet
      chunks without temporary CSV files.
 
-## Performance
+## Performance (by Execution Track)
 
 Measured on one workstation: AMD Ryzen 7 H 255 (8C/16T, Zen 4 AVX-512), Radeon 780M (RDNA 3, `wgpu`),
-48 GB DDR5, Windows x64, `rustc 1.98 --release`. Full 19-page report:
+48 GB DDR5, Windows x64, `rustc 1.98 --release`. Full 21-page track-organized report:
 [`docs/benchmarks/tidegraph_benchmark_report.pdf`](docs/benchmarks/tidegraph_benchmark_report.pdf).
 
-| Workload | TideGraph | Baseline | Result |
-| --- | ---: | ---: | --- |
-| `import_csv`, 100K nodes / 1M edges | 553 ms | NetworkX 5,069 ms | **9.2× faster, >36× less RAM** |
-| `import_edges`, same graph | 21.8 ms | petgraph 11.0 ms | 23.65 MB → **8.77 MB CSR (−62.9% RAM)** |
-| Power-law Jaccard, 20K nodes / 200M pairs | 95.3 ms | SciPy `B@B.T` 16,821 ms | **176× faster, 2,485× less peak RAM** |
-| Cosine KNN, 20K × 256, Top-32 | 2,436 ms | OpenBLAS 8,527 ms | **3.5× faster, 1,234× less RAM** |
-| PageRank, 100K / 1M | 23.3 ms | igraph 215.7 ms | **9.3× faster** |
-| Leiden, 100K / 1M | 1,075 ms | C igraph 6,718 ms | **6.3× faster** |
-| BFS, 100K / 1M | 5.97 ms | igraph 54.0 ms | **9.1× faster** |
+| Track | Workload | TideGraph | Baseline | Result |
+| --- | --- | ---: | ---: | --- |
+| **CPU** | `import_csv`, 100K nodes / 1M edges | 476 ms | NetworkX 6,493 ms | **13.7× faster, >36× less RAM** (`8.77 MB` CSR) |
+| **CPU** | Power-law Jaccard, 20K nodes / 200M pairs | 85.5 ms | SciPy `B@B.T` 16,157 ms | **188.9× faster, 2,485× less peak RAM** (`1.22 MB` vs `3.03 GB`) |
+| **CPU** | Cosine KNN, 20K × 256, Top-32 | 1,786 ms | scikit-learn 9,269 ms | **5.2× faster, 1,234× less RAM** |
+| **CPU** | HITS / PageRank / BFS / Leiden, 100K / 1M | 92.6 / 11.9 / 3.82 / 986 ms | C igraph 3,526 / 212 / 61 / 7,341 ms | **38.1× / 17.8× / 16.0× / 7.4× faster** |
+| **GPU** | SSSP / HITS / BFS (`wgpu` VRAM hot), 100K / 1M | 32.8 / 445.6 / 7.84 ms | C igraph 288 / 3,526 / 61.2 ms | **8.8× / 7.9× / 7.8× faster** (`4.24×` hot cache gain) |
+| **GPU** | 64B MinHash (`wgpu`), 40K nodes / 800M pairs | 1,327 ms | 16T CPU SIMD 3,063 ms | **2.31× faster**; OOC GPU PageRank beats OOC CPU by **1.26×** |
+| **Distributed** | `tidegraphd` TCP mesh (2–8 partitions), 100K | `1/P` shard RAM (`1.10 MB`@P=8) | Full-vector broadcast / C igraph | **−40% boundary traffic**; **2.6–3.5× less wire bytes** via direct `GraphAr`; 4-worker Cosine KNN **1.24× faster than 1-node** |
 
-The construction rows compare against libraries that materialise an `N x N` intermediate; on the 20K
-Jaccard case that intermediate is 3.0 GB, which is the memory column, not a tuning artefact.
+## Accuracy (by Execution Track)
 
-## Accuracy
-
-| Dimension | Oracle | Result |
-| --- | --- | --- |
-| 12 spectral and centrality operators | `numpy.linalg.solve` closed form, NetworkX, C igraph | `L∞ ≤ 8.66e-8`, 100% Top-100 hub recall, Spearman ρ ≥ 0.999997 |
-| Exact Jaccard (2,400 nodes, 80% hubs) | SciPy `float64` | 11,832 / 11,832 edges, F1 = 100%, weight `L∞ = 1.4e-7` |
-| Cosine KNN (2,000 × 128, Top-16) | NumPy `float64` BLAS | 32,000 / 32,000 edges, F1 = 100% |
-| 12 combinatorial operators | NetworkX, C igraph, SciPy `csgraph` | 100% exact match (BFS 3200/3200, SCC ARI = 1.0, triangles 727/727, MST error 0.0) |
-| Planted-partition SBM | C igraph Leiden, NetworkX Louvain | Modularity matches to 5 decimals; ARI 0.988 at μ = 0.45 |
+| Track | Scope | Oracle | Result |
+| --- | --- | --- | --- |
+| **CPU** | 12 spectral & centrality + 12 discrete + SBM | `numpy.linalg.solve` (`float64`), NetworkX, C igraph | `L∞ ≤ 8.66e-8 < ε_f32`, **100% Top-100 recall**; Jaccard `11,832/11,832` & Cosine `32,000/32,000` (`F1 = 100%`); SBM `Q` matches to 5 decimals |
+| **GPU** | All 10 GPU operators (VRAM cached & OOC GPU) | `float64` closed form, SciPy, CPU reference | `L∞ ≤ 1.10e-7`, **100% Top-100 recall**; `BFS 3200/3200`, `WCC ARI = 1.0`, `Cosine F1 = 100%`, `MinHash` 100% bitwise equal to CPU |
+| **Distributed** | All 17 sharded operators (`tidegraphd` 3-worker TCP) | `float64` closed form & single-node CPU | **0.0 divergence** on all 3 `build_*`, `Katz`, `HITS`, `K-Core`, `LPA (ΔQ = 0)`, `Triangles 727/727`, direct `GraphAr` load, and **checkpoint interruption/resume (`Δ = 0.0`)** |
 
 CPU, `wgpu` and the out-of-core stream are checked against each other in `tests/parity/`; the
 Python, Go and C++ suites assert the same canonical numbers for one fixture.

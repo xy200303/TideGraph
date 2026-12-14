@@ -78,7 +78,7 @@ const modes: {
       '从 CSV、GraphAr、Arrow IPC 或内存数组载入整张图。列名可以直接指定，附带节点表时会保留孤立节点。',
       'Load a whole graph from CSV, GraphAr, Arrow IPC or in-memory arrays. Pick columns by name, and pass a nodes file to keep isolated nodes.',
     ),
-    figure: '553 ms',
+    figure: '476 ms',
     figureNote: t('17.33 MB CSV，约 100 万条边，解析并建成 CSR', 'to parse a 17.33 MB CSV (1M edges) into CSR'),
     code: {
       python: `import tidegraph as tg
@@ -252,24 +252,24 @@ auto [labels, q] = g.leiden(1.0f);`,
 
 /* ---------- Section: measured results ---------- */
 const speedRows = [
-  { task: t('精确 Jaccard，2 万节点', 'Exact Jaccard, 20K nodes'), tg: '95.3 ms', base: 'SciPy 1.17', baseVal: '16,821 ms', ratio: '176×', pct: 95.31 / 16821.39 },
-  { task: t('精确 Jaccard，1 万节点', 'Exact Jaccard, 10K nodes'), tg: '27.6 ms', base: 'SciPy 1.17', baseVal: '3,692 ms', ratio: '134×', pct: 27.61 / 3691.92 },
-  { task: t('余弦 Top-32，2 万 × 256 维', 'Cosine Top-32, 20K × 256'), tg: '2,436 ms', base: 'scikit-learn 1.9', baseVal: '8,808 ms', ratio: '3.6×', pct: 2435.56 / 8808.36 },
-  { task: t('PageRank，10 万节点 100 万边', 'PageRank, 100K nodes, 1M edges'), tg: '23.3 ms', base: 'igraph 1.0', baseVal: '215.7 ms', ratio: '9.3×', pct: 23.3 / 215.72 },
-  { task: t('BFS，同一张图', 'BFS, same graph'), tg: '5.97 ms', base: 'igraph 1.0', baseVal: '54.0 ms', ratio: '9.0×', pct: 5.97 / 54.02 },
-  { task: t('三角形计数，200 万条无向边（GPU）', 'Triangle count, 2M undirected edges (GPU)'), tg: '48.1 ms', base: 'igraph 1.0', baseVal: '180.7 ms', ratio: '3.8×', pct: 48.1 / 180.69 },
-  { task: t('Leiden 社区发现', 'Leiden communities'), tg: '1,075 ms', base: 'igraph 1.0', baseVal: '6,718 ms', ratio: '6.2×', pct: 1075.31 / 6718.35 },
-  { task: t('CSV 解析建图，100 万条边', 'CSV parse to CSR, 1M edges'), tg: '553 ms', base: 'igraph 1.0', baseVal: '2,664 ms', ratio: '4.8×', pct: 553.18 / 2664.35 },
+  { task: t('[CPU] 精确 Jaccard，2 万节点', '[CPU] Exact Jaccard, 20K nodes'), tg: '85.5 ms', base: 'SciPy 1.17', baseVal: '16,157 ms', ratio: '189×', pct: 85.54 / 16157.0 },
+  { task: t('[CPU] HITS 中心度，10 万点 100 万边', '[CPU] HITS centrality, 100K / 1M edges'), tg: '92.6 ms', base: 'igraph 1.0', baseVal: '3,526 ms', ratio: '38.1×', pct: 92.57 / 3526.03 },
+  { task: t('[CPU] PageRank，10 万点 100 万边', '[CPU] PageRank, 100K nodes, 1M edges'), tg: '11.9 ms', base: 'igraph 1.0', baseVal: '212.2 ms', ratio: '17.8×', pct: 11.91 / 212.16 },
+  { task: t('[CPU] BFS，同一张图', '[CPU] BFS, same graph'), tg: '3.82 ms', base: 'igraph 1.0', baseVal: '61.2 ms', ratio: '16.0×', pct: 3.82 / 61.17 },
+  { task: t('[CPU] 余弦 Top-32，2 万 × 256 维', '[CPU] Cosine Top-32, 20K × 256'), tg: '1,786 ms', base: 'scikit-learn 1.9', baseVal: '9,269 ms', ratio: '5.2×', pct: 1786.31 / 9269.08 },
+  { task: t('[GPU] SSSP 最短路，10 万点 100 万边', '[GPU] SSSP shortest paths, 100K / 1M'), tg: '32.8 ms', base: 'igraph 1.0', baseVal: '288.2 ms', ratio: '8.8×', pct: 32.82 / 288.16 },
+  { task: t('[GPU] 64B MinHash，4 万节点 8 亿对', '[GPU] 64B MinHash, 40K nodes, 800M pairs'), tg: '1,327 ms', base: '16T CPU SIMD', baseVal: '3,063 ms', ratio: '2.3×', pct: 1326.83 / 3062.52 },
+  { task: t('[分布式] 3 节点 TCP LPA 社区，10 万点', '[Distributed] 3-worker TCP LPA, 100K'), tg: '545.8 ms', base: 'igraph 1.0', baseVal: '4,560 ms', ratio: '8.4×', pct: 545.79 / 4560.33 },
 ];
 
 const accuracyRows = [
-  { check: t('PageRank、PPR、Katz、HITS', 'PageRank, PPR, Katz, HITS'), ref: t('numpy.linalg.solve 闭式解（float64）', 'numpy.linalg.solve closed form (float64)'), result: 'L∞ ≤ 8.66e-8' },
-  { check: t('介数、调和中心度', 'Betweenness, harmonic centrality'), ref: 'NetworkX 3.6, igraph 1.0', result: 'L∞ ≤ 5.96e-8' },
-  { check: t('Jaccard 与余弦 Top-K 剪枝', 'Jaccard and cosine Top-K pruning'), ref: t('O(N²) 全量枚举', 'Exhaustive O(N²) enumeration'), result: t('0 漏边，0 误报', '0 missed, 0 extra') },
-  { check: t('内存、核外、3 节点分布式网格输出', 'In-memory, out-of-core, 3-worker distributed output'), ref: t('三者互相比对', 'Compared with each other'), result: t('CSR 逐位一致', 'Bit-identical CSR') },
-  { check: t('SSSP（4 种 Δ 步长与 wgpu）', 'SSSP (4 Δ widths and wgpu)'), ref: 'Dijkstra (float64)', result: 'L∞ ≤ 4.77e-7' },
-  { check: t('强连通分量、三角形', 'Strongly connected components, triangles'), ref: 'igraph 1.0', result: '487/487, 727/727' },
-  { check: t('SBM 植入社区恢复（μ ≤ 0.30）', 'Planted SBM recovery (μ ≤ 0.30)'), ref: t('植入的真实划分', 'Planted partition'), result: 'ARI = NMI = 1.0' },
+  { check: t('[CPU] 12 项连续谱与中心度算子', '[CPU] 12 spectral & centrality ops'), ref: t('numpy.linalg.solve 闭式解（float64）', 'numpy.linalg.solve closed form (float64)'), result: 'L∞ ≤ 8.66e-8 (Top-100 100%)' },
+  { check: t('[CPU] Jaccard 与余弦 Top-K 剪枝', '[CPU] Jaccard and cosine Top-K pruning'), ref: t('O(N²) 双精度全量枚举', 'Exhaustive float64 O(N²) oracle'), result: t('0 漏边，0 误报 (F1=100%)', '0 missed, 0 extra (F1=100%)') },
+  { check: t('[GPU] 10 项着色器（VRAM 与核外流）', '[GPU] All 10 shaders (VRAM & OOC GPU)'), ref: t('float64 闭式解 & NetworkX', 'float64 closed form & NetworkX'), result: 'L∞ ≤ 1.10e-7 · BFS 3200/3200' },
+  { check: t('[分布式] 全部 17 个分片算子（3 节点 TCP）', '[Distributed] All 17 sharded ops (3-worker TCP)'), ref: t('单机真值与 GraphAr 直读对标', 'Single-node & direct GraphAr'), result: t('构图/K-Core/三角 Δ = 0.0', 'Δ = 0.0 exact topology') },
+  { check: t('[分布式] 超步断点中断后恢复续算', '[Distributed] Superstep checkpoint resume'), ref: t('无中断完整运行结果', 'Uninterrupted convergence'), result: t('逐位一致 (Δ = 0.0)', 'Bit-identical (Δ = 0.0)') },
+  { check: t('[CPU] 强连通分量、割点、桥、三角形', '[CPU] SCC, cut vertices, bridges, triangles'), ref: 'igraph 1.0 & NetworkX 3.6', result: '487/487, 272/272, 727/727' },
+  { check: t('[CPU] SBM 植入社区恢复（μ ≤ 0.35）', '[CPU] Planted SBM recovery (μ ≤ 0.35)'), ref: t('植入真实划分 & igraph Leiden', 'Planted partition & igraph'), result: 'Q 对齐 5 位小数' },
 ];
 
 /* ---------- Section: operators × backends ---------- */
@@ -592,7 +592,7 @@ const installs = [
 
           <p class="sec-links">
             <a href={urls.benchmarks}>{t('评测方法与复现命令', 'Method and commands to reproduce')}</a>
-            <a href={urls.pdf}>{t('完整技术报告（PDF，19 页）', 'Full technical report (PDF, 19 pages)')}</a>
+            <a href={urls.pdf}>{t('完整分轨技术报告（PDF，21 页）', 'Full track-by-track report (PDF, 21 pages)')}</a>
           </p>
         </div>
       </section>
