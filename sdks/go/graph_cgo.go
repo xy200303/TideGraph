@@ -9,6 +9,7 @@ package tidegraph
 import "C"
 
 import (
+	"fmt"
 	"runtime"
 	"unsafe"
 )

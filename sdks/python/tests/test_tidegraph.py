@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import importlib
 import re
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
@@ -548,13 +549,14 @@ def test_zero_copy_views_arrow_pycapsule_dynamic_temporal_and_f16_knn() -> None:
     assert '"has_coords":true' in comm_html
 
     # 4. Optional ecosystem zero-copy check if NumPy is installed in the test runner:
+    np: Any | None = None
     try:
-        import numpy as np
-    except ImportError:
+        np = importlib.import_module("numpy")
+    except ModuleNotFoundError:
         np = None
     if np is not None:
-        arr_ip = np.asarray(ip_view)
+        arr_ip: Any = np.asarray(ip_view)
         assert arr_ip.__array_interface__["data"][0] == ip_view.data_ptr
         if hasattr(np, "from_dlpack"):
-            dl_wt = np.from_dlpack(wt_view)
+            dl_wt: Any = np.from_dlpack(wt_view)
             assert dl_wt.__array_interface__["data"][0] == wt_view.data_ptr
