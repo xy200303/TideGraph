@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from tidegraph._engine import EngineName, RingCluster, split_engine
 from tidegraph.graph import Graph
 
 if TYPE_CHECKING:
+    from tidegraph._engine import EngineName
     from tidegraph._native import NativeFeatureSet, NativeVectorSet
 
 
@@ -57,9 +57,8 @@ class FeatureSet:
         tile_nodes: int = 250_000,
         out_dir: str | None = None,
         return_disk_scanned: bool = False,
-        engine: EngineName | RingCluster | None = None,
+        engine: EngineName | None = None,
     ) -> Graph:
-        eng_str, ring_obj = split_engine(engine)
         return Graph(
             self._features.build_jaccard(
                 top_k=top_k,
@@ -67,8 +66,7 @@ class FeatureSet:
                 tile_nodes=tile_nodes,
                 out_dir=out_dir,
                 return_disk_scanned=return_disk_scanned,
-                engine=eng_str,
-                ring=ring_obj,
+                engine=engine,
             )
         )
 
@@ -79,9 +77,8 @@ class FeatureSet:
         tile_nodes: int = 250_000,
         out_dir: str | None = None,
         return_disk_scanned: bool = False,
-        engine: EngineName | RingCluster | None = None,
+        engine: EngineName | None = None,
     ) -> Graph:
-        eng_str, ring_obj = split_engine(engine)
         return Graph(
             self._features.build_minhash(
                 top_k=top_k,
@@ -89,8 +86,7 @@ class FeatureSet:
                 tile_nodes=tile_nodes,
                 out_dir=out_dir,
                 return_disk_scanned=return_disk_scanned,
-                engine=eng_str,
-                ring=ring_obj,
+                engine=engine,
             )
         )
 

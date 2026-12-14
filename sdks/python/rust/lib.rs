@@ -1,6 +1,8 @@
 //! Thin PyO3 native extension binding the `tidegraph` facade to Python (`import tidegraph as tg`).
 //! Zero compute or scheduling logic is duplicated here.
 
+mod plugin_bridge;
+
 use std::path::PathBuf;
 
 use pyo3::create_exception;
@@ -9,7 +11,13 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use tidegraph::{
     self as tg, BuildOpts, CsvEdgeOpts, CsvFeatureOpts, Engine, Error, FeatureSet, Graph,
-    QualityObjective, RingCluster, VectorSet,
+    QualityObjective, VectorSet,
+};
+
+use plugin_bridge::{
+    PyClusterHandle, PyWorkerServer, py_connect_cluster, py_current_engine, py_list_backends_json,
+    py_register_backend, py_register_inproc_cluster, py_serve_worker_blocking, py_start_worker,
+    py_unregister_backend,
 };
 
 create_exception!(_native, TideGraphError, PyException);
@@ -19,7 +27,7 @@ create_exception!(_native, BackendUnavailableError, TideGraphError);
 create_exception!(_native, BackendUnsupportedError, TideGraphError);
 create_exception!(_native, TideGraphRuntimeError, TideGraphError);
 
-fn to_py_err(err: Error) -> PyErr {
+pub(crate) fn to_py_err(err: Error) -> PyErr {
     let message = err.to_string();
     match err {
         Error::InvalidArgument(_) => InvalidArgumentError::new_err(message),
@@ -84,32 +92,11 @@ fn u32_payload(value: &Bound<'_, PyAny>, argument: &str) -> PyResult<Vec<u32>> {
     value.extract::<Vec<u32>>()
 }
 
-fn parse_py_engine(engine: Option<&str>, ring: Option<&PyRingCluster>) -> PyResult<Engine> {
-    if let Some(r) = ring {
-        return Ok(Engine::Ring(r.inner.clone()));
-    }
+fn parse_py_engine(engine: Option<&str>) -> PyResult<Engine> {
+    tg::ensure_builtin_backends();
     match engine {
         None => tg::resolve_engine(None).map_err(to_py_err),
         Some(name) => Engine::parse_str(name).map_err(to_py_err),
-    }
-}
-
-#[pyclass(name = "NativeRingCluster")]
-#[derive(Clone)]
-pub struct PyRingCluster {
-    inner: RingCluster,
-}
-
-#[pymethods]
-impl PyRingCluster {
-    #[getter]
-    fn local_rank(&self) -> usize {
-        self.inner.local_rank
-    }
-
-    #[getter]
-    fn max_net_bw_bps(&self) -> u64 {
-        self.inner.max_net_bw_bps
     }
 }
 
@@ -323,7 +310,7 @@ impl PyGraph {
         weighted: bool,
         engine: Option<&str>,
     ) -> PyResult<Vec<f32>> {
-        let eng = parse_py_engine(engine, None)?;
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || inner.degree_centrality_on(weighted, eng))
     }
@@ -336,7 +323,7 @@ impl PyGraph {
         tol: f32,
         engine: Option<&str>,
     ) -> PyResult<Vec<f32>> {
-        let eng = parse_py_engine(engine, None)?;
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || {
             inner
@@ -355,7 +342,7 @@ impl PyGraph {
         tol: f32,
         engine: Option<&str>,
     ) -> PyResult<Vec<f32>> {
-        let eng = parse_py_engine(engine, None)?;
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || {
             inner
@@ -373,7 +360,7 @@ impl PyGraph {
         tol_l1: f32,
         engine: Option<&str>,
     ) -> PyResult<Vec<f32>> {
-        let eng = parse_py_engine(engine, None)?;
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || {
             inner
@@ -392,7 +379,7 @@ impl PyGraph {
         tol_l1: f32,
         engine: Option<&str>,
     ) -> PyResult<Vec<f32>> {
-        let eng = parse_py_engine(engine, None)?;
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || {
             inner
@@ -409,7 +396,7 @@ impl PyGraph {
         tol: f32,
         engine: Option<&str>,
     ) -> PyResult<(Vec<f32>, Vec<f32>)> {
-        let eng = parse_py_engine(engine, None)?;
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || {
             let res = inner.hits_on(max_iters, tol, eng)?;
@@ -425,7 +412,7 @@ impl PyGraph {
         normalized: bool,
         engine: Option<&str>,
     ) -> PyResult<Vec<f32>> {
-        let eng = parse_py_engine(engine, None)?;
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || {
             inner.betweenness_centrality_on(k_samples, normalized, eng)
@@ -439,7 +426,7 @@ impl PyGraph {
         k_samples: Option<usize>,
         engine: Option<&str>,
     ) -> PyResult<Vec<f32>> {
-        let eng = parse_py_engine(engine, None)?;
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || inner.closeness_centrality_on(k_samples, eng))
     }
@@ -451,7 +438,7 @@ impl PyGraph {
         k_samples: Option<usize>,
         engine: Option<&str>,
     ) -> PyResult<Vec<f32>> {
-        let eng = parse_py_engine(engine, None)?;
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || inner.harmonic_centrality_on(k_samples, eng))
     }
@@ -459,7 +446,7 @@ impl PyGraph {
     // Traversal, Connectivity, Trees & Community
     #[pyo3(signature = (source, engine=None))]
     fn bfs(&self, py: Python<'_>, source: u32, engine: Option<&str>) -> PyResult<Vec<u32>> {
-        let eng = parse_py_engine(engine, None)?;
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || inner.bfs_on(source, eng))
     }
@@ -472,7 +459,7 @@ impl PyGraph {
         delta: f32,
         engine: Option<&str>,
     ) -> PyResult<Vec<f32>> {
-        let eng = parse_py_engine(engine, None)?;
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || inner.sssp_on(source, delta, eng))
     }
@@ -485,7 +472,7 @@ impl PyGraph {
         target: u32,
         engine: Option<&str>,
     ) -> PyResult<Option<(f32, Vec<u32>)>> {
-        let eng = parse_py_engine(engine, None)?;
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || {
             inner.astar_with_heuristic_on(source, target, |_| 0.0, eng)
@@ -494,42 +481,42 @@ impl PyGraph {
 
     #[pyo3(signature = (engine=None))]
     fn wcc(&self, py: Python<'_>, engine: Option<&str>) -> PyResult<Vec<u32>> {
-        let eng = parse_py_engine(engine, None)?;
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || inner.wcc_on(eng))
     }
 
     #[pyo3(signature = (engine=None))]
     fn scc(&self, py: Python<'_>, engine: Option<&str>) -> PyResult<Vec<u32>> {
-        let eng = parse_py_engine(engine, None)?;
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || inner.scc_on(eng))
     }
 
     #[pyo3(signature = (engine=None))]
     fn toposort(&self, py: Python<'_>, engine: Option<&str>) -> PyResult<Vec<u32>> {
-        let eng = parse_py_engine(engine, None)?;
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || inner.toposort_on(eng))
     }
 
     #[pyo3(signature = (engine=None))]
     fn mst(&self, py: Python<'_>, engine: Option<&str>) -> PyResult<Vec<(u32, u32, f32)>> {
-        let eng = parse_py_engine(engine, None)?;
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || inner.mst_on(eng))
     }
 
     #[pyo3(signature = (engine=None))]
     fn articulation_points(&self, py: Python<'_>, engine: Option<&str>) -> PyResult<Vec<u32>> {
-        let eng = parse_py_engine(engine, None)?;
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || inner.articulation_points_on(eng))
     }
 
     #[pyo3(signature = (engine=None))]
     fn bridges(&self, py: Python<'_>, engine: Option<&str>) -> PyResult<Vec<(u32, u32)>> {
-        let eng = parse_py_engine(engine, None)?;
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || inner.bridges_on(eng))
     }
@@ -552,7 +539,7 @@ impl PyGraph {
                 )));
             }
         };
-        let eng = parse_py_engine(engine, None)?;
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || {
             let res = inner.leiden_on(resolution, obj, eng)?;
@@ -567,7 +554,7 @@ impl PyGraph {
         resolution: f32,
         engine: Option<&str>,
     ) -> PyResult<(Vec<u32>, f64)> {
-        let eng = parse_py_engine(engine, None)?;
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || {
             let res = inner.louvain_on(resolution, eng)?;
@@ -582,7 +569,7 @@ impl PyGraph {
         max_iters: u32,
         engine: Option<&str>,
     ) -> PyResult<(Vec<u32>, usize)> {
-        let eng = parse_py_engine(engine, None)?;
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || {
             let res = inner.lpa_on(max_iters, eng)?;
@@ -592,7 +579,7 @@ impl PyGraph {
 
     #[pyo3(signature = (engine=None))]
     fn k_core(&self, py: Python<'_>, engine: Option<&str>) -> PyResult<Vec<u32>> {
-        let eng = parse_py_engine(engine, None)?;
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || inner.k_core_on(eng))
     }
@@ -603,7 +590,7 @@ impl PyGraph {
         py: Python<'_>,
         engine: Option<&str>,
     ) -> PyResult<(u64, Vec<u64>, Vec<f32>, f64, f64)> {
-        let eng = parse_py_engine(engine, None)?;
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || {
             let res = inner.triangles_on(eng)?;
@@ -617,9 +604,11 @@ impl PyGraph {
         })
     }
 
-    fn clustering_coefficient(&self, py: Python<'_>) -> PyResult<Vec<f32>> {
+    #[pyo3(signature = (engine=None))]
+    fn clustering_coefficient(&self, py: Python<'_>, engine: Option<&str>) -> PyResult<Vec<f32>> {
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
-        on_thread(py, move || inner.clustering_coefficient())
+        on_thread(py, move || inner.clustering_coefficient_on(eng))
     }
 }
 
@@ -661,7 +650,7 @@ impl PyFeatureSet {
         tol_l1: f32,
         engine: Option<&str>,
     ) -> PyResult<(Vec<f32>, Vec<f32>)> {
-        let eng = parse_py_engine(engine, None)?;
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || {
             let res = inner.implicit_ppr_on(&seeds, alpha, max_iters, tol_l1, eng)?;
@@ -669,7 +658,7 @@ impl PyFeatureSet {
         })
     }
 
-    #[pyo3(signature = (top_k=32, threshold_tau=0.30, tile_nodes=250_000, out_dir=None, return_disk_scanned=false, engine=None, ring=None))]
+    #[pyo3(signature = (top_k=32, threshold_tau=0.30, tile_nodes=250_000, out_dir=None, return_disk_scanned=false, engine=None))]
     fn build_jaccard(
         &self,
         py: Python<'_>,
@@ -679,7 +668,6 @@ impl PyFeatureSet {
         out_dir: Option<String>,
         return_disk_scanned: bool,
         engine: Option<&str>,
-        ring: Option<&PyRingCluster>,
     ) -> PyResult<PyGraph> {
         let mut opts = BuildOpts::new(top_k, threshold_tau)
             .with_tile_nodes(tile_nodes)
@@ -687,7 +675,7 @@ impl PyFeatureSet {
         if let Some(d) = out_dir {
             opts = opts.with_out_dir(d);
         }
-        let eng = parse_py_engine(engine, ring)?;
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || {
             let g = inner.build_jaccard_on(&opts, eng)?;
@@ -695,7 +683,7 @@ impl PyFeatureSet {
         })
     }
 
-    #[pyo3(signature = (top_k=32, threshold_tau=0.30, tile_nodes=250_000, out_dir=None, return_disk_scanned=false, engine=None, ring=None))]
+    #[pyo3(signature = (top_k=32, threshold_tau=0.30, tile_nodes=250_000, out_dir=None, return_disk_scanned=false, engine=None))]
     fn build_minhash(
         &self,
         py: Python<'_>,
@@ -705,7 +693,6 @@ impl PyFeatureSet {
         out_dir: Option<String>,
         return_disk_scanned: bool,
         engine: Option<&str>,
-        ring: Option<&PyRingCluster>,
     ) -> PyResult<PyGraph> {
         let mut opts = BuildOpts::new(top_k, threshold_tau)
             .with_tile_nodes(tile_nodes)
@@ -713,7 +700,7 @@ impl PyFeatureSet {
         if let Some(d) = out_dir {
             opts = opts.with_out_dir(d);
         }
-        let eng = parse_py_engine(engine, ring)?;
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || {
             let g = inner.build_minhash_on(&opts, eng)?;
@@ -757,7 +744,7 @@ impl PyVectorSet {
         if let Some(d) = out_dir {
             opts = opts.with_out_dir(d);
         }
-        let eng = parse_py_engine(engine, None)?;
+        let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || {
             let g = inner.build_cosine_knn_on(&opts, eng)?;
@@ -768,6 +755,7 @@ impl PyVectorSet {
 
 #[pyfunction]
 fn py_set_engine(engine: &str) -> PyResult<()> {
+    tg::ensure_builtin_backends();
     let eng = Engine::parse_str(engine).map_err(to_py_err)?;
     tg::set_engine(eng);
     Ok(())
@@ -780,6 +768,7 @@ fn py_reset_engine() {
 
 #[pyfunction]
 fn py_push_scoped_engine(engine: &str) -> PyResult<()> {
+    tg::ensure_builtin_backends();
     let eng = Engine::parse_str(engine).map_err(to_py_err)?;
     tg::push_scoped_engine(eng);
     Ok(())
@@ -788,17 +777,6 @@ fn py_push_scoped_engine(engine: &str) -> PyResult<()> {
 #[pyfunction]
 fn py_pop_scoped_engine() {
     tg::pop_scoped_engine();
-}
-
-#[pyfunction]
-#[pyo3(signature = (peers, local_rank, max_net_bw_bps=157_286_400))]
-fn py_connect_ring(
-    peers: Vec<String>,
-    local_rank: usize,
-    max_net_bw_bps: u64,
-) -> PyResult<PyRingCluster> {
-    let inner = tg::connect_ring(peers, local_rank, max_net_bw_bps).map_err(to_py_err)?;
-    Ok(PyRingCluster { inner })
 }
 
 #[pyfunction]
@@ -1156,12 +1134,20 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyGraph>()?;
     m.add_class::<PyFeatureSet>()?;
     m.add_class::<PyVectorSet>()?;
-    m.add_class::<PyRingCluster>()?;
+    m.add_class::<PyClusterHandle>()?;
+    m.add_class::<PyWorkerServer>()?;
     m.add_function(wrap_pyfunction!(py_set_engine, m)?)?;
+    m.add_function(wrap_pyfunction!(py_current_engine, m)?)?;
     m.add_function(wrap_pyfunction!(py_reset_engine, m)?)?;
     m.add_function(wrap_pyfunction!(py_push_scoped_engine, m)?)?;
     m.add_function(wrap_pyfunction!(py_pop_scoped_engine, m)?)?;
-    m.add_function(wrap_pyfunction!(py_connect_ring, m)?)?;
+    m.add_function(wrap_pyfunction!(py_register_backend, m)?)?;
+    m.add_function(wrap_pyfunction!(py_unregister_backend, m)?)?;
+    m.add_function(wrap_pyfunction!(py_list_backends_json, m)?)?;
+    m.add_function(wrap_pyfunction!(py_connect_cluster, m)?)?;
+    m.add_function(wrap_pyfunction!(py_register_inproc_cluster, m)?)?;
+    m.add_function(wrap_pyfunction!(py_start_worker, m)?)?;
+    m.add_function(wrap_pyfunction!(py_serve_worker_blocking, m)?)?;
     m.add_function(wrap_pyfunction!(py_import_csv, m)?)?;
     m.add_function(wrap_pyfunction!(py_scan_csv, m)?)?;
     m.add_function(wrap_pyfunction!(py_import_edges, m)?)?;

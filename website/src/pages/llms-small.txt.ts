@@ -2,7 +2,7 @@ import type { APIRoute } from 'astro';
 import { toAbsoluteUrl } from '../lib/urls';
 
 export const GET: APIRoute = async ({ site }) => {
-  const content = `# TideGraph v0.3.0 — Compact LLM & Coding Agent Reference (llms-small.txt)
+  const content = `# TideGraph v0.4.0 — Compact LLM & Coding Agent Reference (llms-small.txt)
 
 > Repository: https://github.com/xy200303/TideGraph
 > Docs Index: ${toAbsoluteUrl(site, '/llms.txt')}
@@ -42,7 +42,7 @@ TideGraph never forces single-machine callers to instantiate a \`Context\` or ca
 
 ## 3. Multi-Language Quick Reference
 
-### 3.1 Rust (\`tidegraph\` facade over \`tg-core\`, \`tg-kernels\`, \`tg-analytics\`, \`tg-runtime\`)
+### 3.1 Rust (\`tidegraph\` facade over \`tg-core\`, \`tg-model\`, \`tg-backend\`, \`tg-kernels-cpu\`, \`tg-kernels-gpu\`, \`tg-analytics-cpu\`, \`tg-analytics-gpu\`, \`tg-distributed\`, \`tg-runtime\`)
 
 \`\`\`rust
 use std::path::Path;
@@ -86,19 +86,18 @@ with tg.use_engine("cpu"):
 
 ### 3.3 Go SDK (\`github.com/xy200303/TideGraph/sdks/go\`)
 
-Dual-mode: \`DialRing\` compiles with \`CGO_ENABLED=0\`; embedded local mode uses \`-tags tidegraph_cgo\` (\`ImportCSV\`, \`ImportGraphAr\`, \`ScanGraphAr\`, \`EncodeFeaturesCSR\`, \`LoadVectors\`, \`BuildJaccard\`, \`BuildMinHash\`, \`BuildCosineKNN\`).
+Dual-mode: \`DialCluster\` compiles with \`CGO_ENABLED=0\`; embedded local mode uses \`-tags tidegraph_cgo\` (\`ImportCSV\`, \`ImportGraphAr\`, \`ScanGraphAr\`, \`EncodeFeaturesCSR\`, \`LoadVectors\`, \`BuildJaccard\`, \`BuildMinHash\`, \`BuildCosineKNN\`, \`ConnectCluster\`, \`SetEngineName\`).
 
 \`\`\`go
-ring, err := tidegraph.DialRing(tidegraph.RingConfig{
-    Peers:       []string{"flight://192.168.1.10:9000", "flight://192.168.1.11:9000"},
-    LocalRank:   0,
-    MaxNetBwBps: 150 * 1024 * 1024,
+cluster, err := tidegraph.DialCluster(tidegraph.ClusterConfig{
+    Peers: []string{"192.168.1.10:7687", "192.168.1.11:7687"},
+    Name:  "distributed",
 })
 if err != nil {
     return err
 }
-defer ring.Close()
-err = ring.PingPeers(ctx, 2000)
+defer cluster.Close()
+engines, err := cluster.PingWorkersRPC(ctx, 2000)
 \`\`\`
 
 ### 3.4 C++20 SDK (CMake package \`sdks/cpp\`, target \`tidegraph::tidegraph\`, header \`tidegraph/tidegraph.hpp\`)

@@ -1,30 +1,19 @@
 //! Zero-`ctx`, zero-`to_gpu` unified dual-state [`Graph`] (`InMemory` + `DiskScanned`),
 //! [`FeatureSet`], [`VectorSet`], [`BuildOpts`], and top-level `import_*` / `scan_*` / `load_*` entry points.
+//!
+//! Contains **zero** `#[cfg(feature = "gpu")]` conditionals: all compute and distributed dispatch
+//! flows through [`tg_backend::BackendRegistry`] and type-erased [`tg_model::BackendCache`].
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-#[cfg(feature = "gpu")]
-use std::sync::RwLock;
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::{Arc, OnceLock, RwLock, mpsc};
 use std::thread;
 
-use tg_analytics::{
-    CommunityResult, HitsResult, ImplicitPprResult, PageRankResult, QualityObjective,
-    TriangleResult, compute_articulation_points_and_bridges_cpu, compute_astar_cpu_rustworkx,
-    compute_betweenness_centrality_cpu, compute_bfs_cpu_rayon, compute_bfs_ooc_on_demand,
-    compute_closeness_or_harmonic_cpu, compute_degree_centrality_cpu_rayon,
-    compute_degree_centrality_ooc_stream, compute_eigenvector_centrality_cpu_rayon,
-    compute_eigenvector_centrality_ooc_stream, compute_hits_cpu_rayon, compute_hits_ooc_stream,
-    compute_implicit_ppr, compute_implicit_ppr_disk_sharded, compute_k_core_cpu,
-    compute_k_core_ooc_stream, compute_katz_centrality_cpu_rayon,
-    compute_katz_centrality_ooc_stream, compute_leiden_with_objective_cpu_rayon,
-    compute_louvain_cpu_rayon, compute_lpa_cpu_rayon, compute_lpa_ooc_stream, compute_mst_cpu,
-    compute_pagerank_cpu_rayon, compute_pagerank_ooc_stream, compute_ppr_cpu_rayon,
-    compute_ppr_ooc_stream, compute_scc_cpu_tarjan, compute_sssp_cpu_rayon,
-    compute_sssp_ooc_on_demand, compute_toposort_cpu, compute_toposort_ooc_stream,
-    compute_triangles_cpu_rayon, compute_wcc_cpu_rayon, compute_wcc_ooc_stream,
+use tg_backend::{
+    AnalyticsOp, AnalyticsPlugin, CommunityResult, DEFAULT_DOPH_SEED, Engine, HitsResult,
+    ImplicitPprResult, KernelOp, PageRankResult, QualityObjective, SimilarityMode,
+    TopKHeapWorkspace, TriangleResult, encode_doph_signatures, global_registry, resolve_engine,
 };
-#[cfg(feature = "gpu")]
-use tg_analytics::{GpuCsrHandle, ensure_gpu_device_available};
 use tg_core::{
     ArrowCsrView, BipartiteFeatureSet, CsrGraph, CsvEdgeOpts, CsvFeatureOpts, DenseVectorSet,
     DiskFeatureCatalog, DiskGraphCatalog, EntityTileShard, Error, Result, StreamingGraphArWriter,
@@ -38,17 +27,45 @@ use tg_core::{
     scan_features_csv_sharded as core_scan_feat_csv_sharded,
     scan_features_csv_with as core_scan_feat_csv_with, scan_graph_csv, scan_graph_csv_with,
 };
-use tg_kernels::{
-    SimilarityMode, TopKHeapWorkspace, fused_cosine_knn_topk_inplace, fused_jaccard_topk_inplace,
-};
+use tg_model::{BackendCache, FeatureView, Fragment, GraphView};
 
+use crate::builtin::ensure_builtin_backends;
 use crate::checkpoint::CheckpointManifest;
-use crate::engine::{Engine, RingCluster, resolve_engine};
-use crate::flight_ring::pull_ring_shard_flight;
 
-/// Edge threshold below which `Engine::Auto` prefers multi-core CPU to skip GPU dispatch overhead.
-#[cfg(feature = "gpu")]
-const AUTO_GPU_MIN_EDGES: usize = 50_000;
+/// Pluggable multi-worker similarity & KNN graph construction hook (implemented by `tg-distributed`).
+pub trait DistributedFeatureBuilder: Send + Sync + 'static {
+    /// Registered backend name matching [`Engine::Named`].
+    fn name(&self) -> &str;
+
+    /// Build a Top-K sparse-feature similarity CSR (`Jaccard` / `MinHash`) across distributed workers.
+    fn build_similarity_graph(
+        &self,
+        features: &FeatureSet,
+        opts: &BuildOpts,
+        mode: SimilarityMode,
+    ) -> Result<CsrGraph>;
+
+    /// Build a Top-K dense-vector Cosine KNN CSR across distributed workers.
+    fn build_cosine_knn_graph(&self, vectors: &VectorSet, opts: &BuildOpts) -> Result<CsrGraph>;
+}
+
+static DISTRIBUTED_BUILDERS: OnceLock<
+    RwLock<BTreeMap<String, Arc<dyn DistributedFeatureBuilder>>>,
+> = OnceLock::new();
+
+/// Register or replace a named [`DistributedFeatureBuilder`] for `build_jaccard` / `build_minhash`.
+pub fn register_distributed_builder(builder: Arc<dyn DistributedFeatureBuilder>) {
+    let map = DISTRIBUTED_BUILDERS.get_or_init(|| RwLock::new(BTreeMap::new()));
+    if let Ok(mut guard) = map.write() {
+        guard.insert(builder.name().trim().to_ascii_lowercase(), builder);
+    }
+}
+
+fn lookup_distributed_builder(name: &str) -> Option<Arc<dyn DistributedFeatureBuilder>> {
+    let map = DISTRIBUTED_BUILDERS.get()?;
+    let guard = map.read().ok()?;
+    guard.get(&name.trim().to_ascii_lowercase()).cloned()
+}
 
 /// Options controlling streaming Top-K graph construction (`build_jaccard`, `build_minhash`, `build_cosine_knn`).
 #[derive(Debug, Clone)]
@@ -115,41 +132,18 @@ impl BuildOpts {
     }
 }
 
+#[derive(Clone)]
 enum GraphBacking {
-    InMemory {
-        csr: Arc<CsrGraph>,
-        #[cfg(feature = "gpu")]
-        gpu_cache: Arc<RwLock<Option<Arc<GpuCsrHandle>>>>,
-    },
-    DiskScanned {
-        catalog: Arc<DiskGraphCatalog>,
-    },
+    InMemory { fragment: Fragment },
+    DiskScanned { catalog: Arc<DiskGraphCatalog> },
 }
 
-/// Unified all-scale [`Graph`] handle transparently encapsulating both in-memory CSR
-/// (with lazy internal GPU VRAM caching) and `< 1 MB` out-of-core disk-chunked graphs.
+/// Unified all-scale [`Graph`] handle transparently encapsulating both in-memory CSR fragments
+/// (with type-erased [`BackendCache`] device/session caching) and `< 1 MB` out-of-core disk-chunked graphs.
 #[derive(Clone)]
 pub struct Graph {
     backing: GraphBacking,
-}
-
-impl Clone for GraphBacking {
-    fn clone(&self) -> Self {
-        match self {
-            Self::InMemory {
-                csr,
-                #[cfg(feature = "gpu")]
-                gpu_cache,
-            } => Self::InMemory {
-                csr: Arc::clone(csr),
-                #[cfg(feature = "gpu")]
-                gpu_cache: Arc::clone(gpu_cache),
-            },
-            Self::DiskScanned { catalog } => Self::DiskScanned {
-                catalog: Arc::clone(catalog),
-            },
-        }
-    }
+    cache: BackendCache,
 }
 
 impl std::fmt::Debug for Graph {
@@ -173,22 +167,48 @@ impl std::fmt::Debug for Graph {
 impl Graph {
     /// Wrap an in-memory [`CsrGraph`] into a unified [`Graph`] handle.
     pub fn from_csr(csr: CsrGraph) -> Self {
+        ensure_builtin_backends();
         Self {
             backing: GraphBacking::InMemory {
-                csr: Arc::new(csr),
-                #[cfg(feature = "gpu")]
-                gpu_cache: Arc::new(RwLock::new(None)),
+                fragment: Fragment::from_single_csr(Arc::new(csr)),
             },
+            cache: BackendCache::new(),
+        }
+    }
+
+    /// Wrap a partitioned [`Fragment`] into a unified [`Graph`] handle.
+    pub fn from_fragment(fragment: Fragment) -> Self {
+        ensure_builtin_backends();
+        Self {
+            backing: GraphBacking::InMemory { fragment },
+            cache: BackendCache::new(),
         }
     }
 
     /// Wrap an out-of-core [`DiskGraphCatalog`] into a unified `< 1 MB` [`Graph`] handle.
     pub fn from_catalog(catalog: DiskGraphCatalog) -> Self {
+        ensure_builtin_backends();
         Self {
             backing: GraphBacking::DiskScanned {
                 catalog: Arc::new(catalog),
             },
+            cache: BackendCache::new(),
         }
+    }
+
+    /// Construct a borrowed [`GraphView`] for plugin execution.
+    #[inline]
+    pub fn view(&self) -> GraphView<'_> {
+        match &self.backing {
+            GraphBacking::InMemory { fragment } => GraphView::from_fragment(fragment, &self.cache),
+            GraphBacking::DiskScanned { catalog } => GraphView::from_catalog(catalog, &self.cache),
+        }
+    }
+
+    /// Borrow the per-graph type-erased [`BackendCache`].
+    #[inline]
+    pub fn backend_cache(&self) -> &BackendCache {
+        &self.cache
     }
 
     /// True if this graph is backed by lazy on-demand disk chunks (`scan_*`).
@@ -197,113 +217,33 @@ impl Graph {
         matches!(self.backing, GraphBacking::DiskScanned { .. })
     }
 
-    /// True if this graph currently holds a cached VRAM CSR handle.
+    /// True if any device or remote-session handle is currently cached on this graph.
+    #[inline]
     pub fn has_gpu_cache(&self) -> bool {
-        #[cfg(feature = "gpu")]
-        {
-            if let GraphBacking::InMemory { ref gpu_cache, .. } = self.backing {
-                return gpu_cache.read().map(|g| g.is_some()).unwrap_or(false);
-            }
-        }
-        false
+        !self.cache.is_empty()
     }
 
-    /// Explicitly evict any cached GPU VRAM buffers while keeping host memory intact.
+    /// Evict all cached backend handles (VRAM buffers, remote projected graphs, etc.).
+    #[inline]
     pub fn clear_gpu_cache(&self) {
-        #[cfg(feature = "gpu")]
-        {
-            if let GraphBacking::InMemory { ref gpu_cache, .. } = self.backing {
-                if let Ok(mut guard) = gpu_cache.write() {
-                    *guard = None;
-                }
-            }
-        }
+        self.cache.clear();
     }
 
-    #[cfg(feature = "gpu")]
-    fn get_or_upload_gpu(&self, csr: &CsrGraph, eng: &Engine) -> Result<Arc<GpuCsrHandle>> {
-        ensure_gpu_device_available(eng.to_compute_device())?;
-        if let GraphBacking::InMemory { ref gpu_cache, .. } = self.backing {
-            if let Ok(read_guard) = gpu_cache.read() {
-                if let Some(ref handle) = *read_guard {
-                    return Ok(Arc::clone(handle));
-                }
-            }
-            let uploaded = GpuCsrHandle::upload(csr)?;
-            if let Ok(mut write_guard) = gpu_cache.write() {
-                *write_guard = Some(Arc::clone(&uploaded));
-            }
-            return Ok(uploaded);
-        }
-        GpuCsrHandle::upload(csr)
-    }
-
-    fn should_use_gpu(&self, eng: &Engine, num_edges: usize) -> Result<bool> {
-        if matches!(eng, Engine::Ring(_)) {
-            return Err(Error::BackendUnsupported {
-                backend: "ring".into(),
-                algorithm: "analysis operators".into(),
-                reason: "Engine::Ring implements only build_jaccard and build_minhash; analysis \
-                         operators run on a single node. Use Engine::Cpu or Engine::Auto, or export \
-                         the graph and analyse it with scan_*."
-                    .into(),
-            });
-        }
-        if eng.is_explicit_cpu() {
-            return Ok(false);
-        }
-        if eng.is_explicit_gpu() {
-            #[cfg(feature = "gpu")]
-            {
-                ensure_gpu_device_available(eng.to_compute_device())?;
-                return Ok(true);
-            }
-            #[cfg(not(feature = "gpu"))]
-            {
-                return Err(Error::BackendNotAvailable {
-                    backend: eng.label().into(),
-                    reason:
-                        "binary was built without `--features gpu`; refusing silent CPU fallback"
-                            .into(),
-                });
-            }
-        }
-        if matches!(eng, Engine::Auto) {
-            #[cfg(feature = "gpu")]
-            {
-                if (self.has_gpu_cache() || num_edges >= AUTO_GPU_MIN_EDGES)
-                    && tg_kernels::has_gpu_backend()
-                {
-                    return Ok(true);
-                }
-            }
-            let _ = num_edges;
-        }
-        Ok(false)
-    }
-
-    fn reject_if_unsupported_cpu_only(eng: &Engine, algorithm: &str, alt_hint: &str) -> Result<()> {
-        if eng.is_explicit_gpu() {
-            return Err(Error::BackendUnsupported {
-                backend: eng.label().into(),
-                algorithm: algorithm.into(),
-                reason: format!(
-                    "{} is a CPU-only exact algorithm; {} or use Engine::Auto / Engine::Cpu",
-                    algorithm, alt_hint
-                ),
-            });
-        }
-        if matches!(eng, Engine::Ring(_)) {
-            return Err(Error::BackendUnsupported {
-                backend: "ring".into(),
-                algorithm: algorithm.into(),
-                reason: format!(
-                    "{} does not run across distributed unidirectional rings; extract a subgraph first or {}",
-                    algorithm, alt_hint
-                ),
-            });
-        }
-        Ok(())
+    #[inline]
+    fn resolve_plugin(
+        &self,
+        engine: &Engine,
+        op: AnalyticsOp,
+        view: &GraphView<'_>,
+    ) -> Result<Arc<dyn AnalyticsPlugin>> {
+        ensure_builtin_backends();
+        global_registry().resolve_analytics(
+            engine,
+            op,
+            view.backing_kind(),
+            view.num_edges(),
+            !self.cache.is_empty(),
+        )
     }
 
     // ========================================================================
@@ -313,7 +253,7 @@ impl Graph {
     /// Borrow underlying [`CsrGraph`] in $O(1)$ if `InMemory` (returns error on `DiskScanned`).
     pub fn as_csr(&self) -> Result<&CsrGraph> {
         match &self.backing {
-            GraphBacking::InMemory { csr, .. } => Ok(csr.as_ref()),
+            GraphBacking::InMemory { fragment } => Ok(fragment.csr.as_ref()),
             GraphBacking::DiskScanned { .. } => Err(Error::InvalidArgument(
                 "zero-copy CSR slice view requires an InMemory graph (use import_* or subgraph first)".into(),
             )),
@@ -343,7 +283,7 @@ impl Graph {
     /// Borrow optional external string node labels (`length == num_nodes`) for `InMemory` graphs.
     pub fn node_names(&self) -> Option<&[String]> {
         match &self.backing {
-            GraphBacking::InMemory { csr, .. } => csr.node_names.as_deref(),
+            GraphBacking::InMemory { fragment } => fragment.csr.node_names.as_deref(),
             GraphBacking::DiskScanned { .. } => None,
         }
     }
@@ -351,7 +291,7 @@ impl Graph {
     /// Load optional external string node labels (`length == num_nodes`) for either `InMemory` or `DiskScanned` graphs.
     pub fn load_node_names(&self) -> Result<Option<Vec<String>>> {
         match &self.backing {
-            GraphBacking::InMemory { csr, .. } => Ok(csr.node_names.clone()),
+            GraphBacking::InMemory { fragment } => Ok(fragment.csr.node_names.clone()),
             GraphBacking::DiskScanned { catalog } => catalog.load_node_names(),
         }
     }
@@ -359,7 +299,9 @@ impl Graph {
     /// Export graph topology to an Apache GraphAr chunked Snappy Parquet directory.
     pub fn export_graphar(&self, root_dir: &Path, chunk_nodes: usize) -> Result<()> {
         match &self.backing {
-            GraphBacking::InMemory { csr, .. } => export_graph_graphar(csr, root_dir, chunk_nodes),
+            GraphBacking::InMemory { fragment } => {
+                export_graph_graphar(&fragment.csr, root_dir, chunk_nodes)
+            }
             GraphBacking::DiskScanned { catalog } => {
                 let mem = catalog.materialize_in_memory()?;
                 export_graph_graphar(&mem, root_dir, chunk_nodes)
@@ -370,7 +312,7 @@ impl Graph {
     /// Export graph topology to 64-byte aligned Arrow IPC files for 0ms `mmap`.
     pub fn export_ipc(&self, ipc_prefix: &Path) -> Result<()> {
         match &self.backing {
-            GraphBacking::InMemory { csr, .. } => export_graph_ipc(csr, ipc_prefix),
+            GraphBacking::InMemory { fragment } => export_graph_ipc(&fragment.csr, ipc_prefix),
             GraphBacking::DiskScanned { catalog } => {
                 let mem = catalog.materialize_in_memory()?;
                 export_graph_ipc(&mem, ipc_prefix)
@@ -381,9 +323,12 @@ impl Graph {
     /// Export top `max_edges` highest-weight edges to a human-readable CSV file.
     pub fn export_csv(&self, csv_path: &Path, max_edges: usize) -> Result<()> {
         match &self.backing {
-            GraphBacking::InMemory { csr, .. } => {
-                export_graph_csv(csr, csr.node_names.as_deref(), csv_path, max_edges)
-            }
+            GraphBacking::InMemory { fragment } => export_graph_csv(
+                &fragment.csr,
+                fragment.csr.node_names.as_deref(),
+                csv_path,
+                max_edges,
+            ),
             GraphBacking::DiskScanned { catalog } => {
                 let mem = catalog.materialize_in_memory()?;
                 export_graph_csv(&mem, mem.node_names.as_deref(), csv_path, max_edges)
@@ -399,7 +344,7 @@ impl Graph {
     #[inline]
     pub fn num_nodes(&self) -> usize {
         match &self.backing {
-            GraphBacking::InMemory { csr, .. } => csr.num_nodes,
+            GraphBacking::InMemory { fragment } => fragment.csr.num_nodes,
             GraphBacking::DiskScanned { catalog } => catalog.num_nodes,
         }
     }
@@ -408,7 +353,7 @@ impl Graph {
     #[inline]
     pub fn num_edges(&self) -> usize {
         match &self.backing {
-            GraphBacking::InMemory { csr, .. } => csr.num_edges(),
+            GraphBacking::InMemory { fragment } => fragment.csr.num_edges(),
             GraphBacking::DiskScanned { catalog } => catalog.num_edges,
         }
     }
@@ -417,7 +362,7 @@ impl Graph {
     #[inline]
     pub fn is_directed(&self) -> bool {
         match &self.backing {
-            GraphBacking::InMemory { csr, .. } => csr.directed,
+            GraphBacking::InMemory { fragment } => fragment.csr.directed,
             GraphBacking::DiskScanned { catalog } => catalog.directed,
         }
     }
@@ -453,7 +398,7 @@ impl Graph {
     #[inline]
     pub fn max_degree(&self) -> u32 {
         match &self.backing {
-            GraphBacking::InMemory { csr, .. } => csr.max_degree,
+            GraphBacking::InMemory { fragment } => fragment.csr.max_degree,
             GraphBacking::DiskScanned { catalog } => catalog.max_degree,
         }
     }
@@ -466,7 +411,7 @@ impl Graph {
     /// Out-degree of vertex `node_id`.
     pub fn out_degree(&self, node_id: usize) -> Result<u32> {
         match &self.backing {
-            GraphBacking::InMemory { csr, .. } => csr.out_degree(node_id),
+            GraphBacking::InMemory { fragment } => fragment.csr.out_degree(node_id),
             GraphBacking::DiskScanned { catalog } => catalog.out_degree_on_demand(node_id),
         }
     }
@@ -474,7 +419,7 @@ impl Graph {
     /// In-degree of vertex `node_id`.
     pub fn in_degree(&self, node_id: usize) -> Result<u32> {
         match &self.backing {
-            GraphBacking::InMemory { csr, .. } => csr.in_degree(node_id),
+            GraphBacking::InMemory { fragment } => fragment.csr.in_degree(node_id),
             GraphBacking::DiskScanned { catalog } => {
                 if node_id >= catalog.num_nodes {
                     return Err(Error::InvalidArgument(format!(
@@ -499,7 +444,7 @@ impl Graph {
     /// Weighted out-degree (sum of outgoing edge weights) of `node_id`.
     pub fn weighted_degree(&self, node_id: usize) -> Result<f32> {
         match &self.backing {
-            GraphBacking::InMemory { csr, .. } => csr.weighted_degree(node_id),
+            GraphBacking::InMemory { fragment } => fragment.csr.weighted_degree(node_id),
             GraphBacking::DiskScanned { catalog } => {
                 let (_, wts) = catalog.neighbors_on_demand(node_id)?;
                 Ok(wts.into_iter().sum())
@@ -510,7 +455,7 @@ impl Graph {
     /// Out-degrees of all $N$ vertices (on `DiskScanned`, reads only chunk offset headers).
     pub fn degrees(&self) -> Result<Vec<u32>> {
         match &self.backing {
-            GraphBacking::InMemory { csr, .. } => Ok(csr.degrees.clone()),
+            GraphBacking::InMemory { fragment } => Ok(fragment.csr.degrees.clone()),
             GraphBacking::DiskScanned { catalog } => catalog.degrees_stream(),
         }
     }
@@ -518,7 +463,7 @@ impl Graph {
     /// Degree frequency histogram `hist[d]` = count of vertices with out-degree `d`.
     pub fn degree_histogram(&self) -> Result<Vec<u64>> {
         match &self.backing {
-            GraphBacking::InMemory { csr, .. } => Ok(csr.degree_histogram()),
+            GraphBacking::InMemory { fragment } => Ok(fragment.csr.degree_histogram()),
             GraphBacking::DiskScanned { catalog } => {
                 let degs = catalog.degrees_stream()?;
                 if degs.is_empty() {
@@ -537,8 +482,8 @@ impl Graph {
     /// Return `(neighbor_ids, edge_weights)` for `node_id`.
     pub fn neighbors(&self, node_id: usize) -> Result<(Vec<u32>, Vec<f32>)> {
         match &self.backing {
-            GraphBacking::InMemory { csr, .. } => {
-                let (idx, w) = csr.neighbors(node_id)?;
+            GraphBacking::InMemory { fragment } => {
+                let (idx, w) = fragment.csr.neighbors(node_id)?;
                 Ok((idx.to_vec(), w.to_vec()))
             }
             GraphBacking::DiskScanned { catalog } => catalog.neighbors_on_demand(node_id),
@@ -548,7 +493,7 @@ impl Graph {
     /// Query edge weight `(src, dst)` ($O(\log d_{\text{src}})$ binary search).
     pub fn edge_weight(&self, src: usize, dst: usize) -> Result<Option<f32>> {
         match &self.backing {
-            GraphBacking::InMemory { csr, .. } => csr.edge_weight(src, dst),
+            GraphBacking::InMemory { fragment } => fragment.csr.edge_weight(src, dst),
             GraphBacking::DiskScanned { catalog } => {
                 if src >= catalog.num_nodes || dst >= catalog.num_nodes {
                     return Err(Error::InvalidArgument(format!(
@@ -577,10 +522,11 @@ impl Graph {
     }
 
     /// Extract the $k$-hop neighborhood subgraph around `seeds` into an in-memory [`Graph`].
-    /// On `DiskScanned` graphs, reads **only** the disk chunks touched by the BFS frontier!
     pub fn subgraph(&self, seeds: &[u32], hops: usize) -> Result<Self> {
         match &self.backing {
-            GraphBacking::InMemory { csr, .. } => Ok(Self::from_csr(csr.subgraph(seeds, hops)?)),
+            GraphBacking::InMemory { fragment } => {
+                Ok(Self::from_csr(fragment.csr.subgraph(seeds, hops)?))
+            }
             GraphBacking::DiskScanned { catalog } => {
                 Ok(Self::from_csr(catalog.subgraph_on_demand(seeds, hops)?))
             }
@@ -590,11 +536,10 @@ impl Graph {
     /// Extract the induced subgraph over `keep_nodes`.
     pub fn induced_subgraph(&self, keep_nodes: &[u32]) -> Result<Self> {
         match &self.backing {
-            GraphBacking::InMemory { csr, .. } => {
-                Ok(Self::from_csr(csr.induced_subgraph(keep_nodes)?))
+            GraphBacking::InMemory { fragment } => {
+                Ok(Self::from_csr(fragment.csr.induced_subgraph(keep_nodes)?))
             }
             GraphBacking::DiskScanned { catalog } => {
-                // Zero-hop subgraph over keep_nodes loads only the chunks containing keep_nodes!
                 Ok(Self::from_csr(catalog.subgraph_on_demand(keep_nodes, 0)?))
             }
         }
@@ -603,7 +548,9 @@ impl Graph {
     /// Filter edges retaining `weight >= min_weight`.
     pub fn filter_edges(&self, min_weight: f32) -> Result<Self> {
         match &self.backing {
-            GraphBacking::InMemory { csr, .. } => Ok(Self::from_csr(csr.filter_edges(min_weight)?)),
+            GraphBacking::InMemory { fragment } => {
+                Ok(Self::from_csr(fragment.csr.filter_edges(min_weight)?))
+            }
             GraphBacking::DiskScanned { catalog } => {
                 let mem = catalog.materialize_in_memory()?;
                 Ok(Self::from_csr(mem.filter_edges(min_weight)?))
@@ -614,7 +561,9 @@ impl Graph {
     /// Symmetrize into an undirected [`Graph`].
     pub fn to_undirected(&self) -> Result<Self> {
         match &self.backing {
-            GraphBacking::InMemory { csr, .. } => Ok(Self::from_csr(csr.to_undirected()?)),
+            GraphBacking::InMemory { fragment } => {
+                Ok(Self::from_csr(fragment.csr.to_undirected()?))
+            }
             GraphBacking::DiskScanned { catalog } => {
                 let mem = catalog.materialize_in_memory()?;
                 Ok(Self::from_csr(mem.to_undirected()?))
@@ -625,7 +574,7 @@ impl Graph {
     /// Reverse all directed edges (`(u, v) -> (v, u)`).
     pub fn transpose(&self) -> Result<Self> {
         match &self.backing {
-            GraphBacking::InMemory { csr, .. } => Ok(Self::from_csr(csr.transpose()?)),
+            GraphBacking::InMemory { fragment } => Ok(Self::from_csr(fragment.csr.transpose()?)),
             GraphBacking::DiskScanned { catalog } => {
                 let mem = catalog.materialize_in_memory()?;
                 Ok(Self::from_csr(mem.transpose()?))
@@ -634,7 +583,7 @@ impl Graph {
     }
 
     // ========================================================================
-    // 7-CENTRALITY FAMILY
+    // PLUGGABLE ANALYTICS DISPATCH (25 OPERATORS VIA BackendRegistry)
     // ========================================================================
 
     /// Normalized out-degree centrality ($\frac{d(u)}{N-1}$).
@@ -644,20 +593,9 @@ impl Graph {
 
     /// Normalized degree or weighted strength centrality with explicit [`Engine`].
     pub fn degree_centrality_on(&self, weighted: bool, engine: Engine) -> Result<Vec<f32>> {
-        let _use_gpu = self.should_use_gpu(&engine, self.num_edges())?;
-        match &self.backing {
-            GraphBacking::InMemory { csr, .. } => {
-                Ok(compute_degree_centrality_cpu_rayon(csr, weighted))
-            }
-            GraphBacking::DiskScanned { catalog } => {
-                if weighted {
-                    let mem = catalog.materialize_in_memory()?;
-                    Ok(compute_degree_centrality_cpu_rayon(&mem, true))
-                } else {
-                    compute_degree_centrality_ooc_stream(catalog)
-                }
-            }
-        }
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::DegreeCentrality, &view)?
+            .degree_centrality(&view, weighted)
     }
 
     /// Eigenvector centrality (`max_iters = 100`, `tol = 1e-6`).
@@ -672,29 +610,9 @@ impl Graph {
         tol: f32,
         engine: Engine,
     ) -> Result<PageRankResult> {
-        let use_gpu = self.should_use_gpu(&engine, self.num_edges())?;
-        match &self.backing {
-            GraphBacking::InMemory { csr, .. } => {
-                #[cfg(feature = "gpu")]
-                if use_gpu {
-                    let handle = self.get_or_upload_gpu(csr, &engine)?;
-                    return handle.eigenvector_gpu_wgpu(max_iters, tol);
-                }
-                let _ = use_gpu;
-                compute_eigenvector_centrality_cpu_rayon(csr, max_iters, tol)
-            }
-            GraphBacking::DiskScanned { catalog } => {
-                if use_gpu {
-                    #[cfg(feature = "gpu")]
-                    {
-                        let mem = catalog.materialize_in_memory()?;
-                        let handle = GpuCsrHandle::upload(&mem)?;
-                        return handle.eigenvector_gpu_wgpu(max_iters, tol);
-                    }
-                }
-                compute_eigenvector_centrality_ooc_stream(catalog, max_iters, tol)
-            }
-        }
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::EigenvectorCentrality, &view)?
+            .eigenvector_centrality(&view, max_iters, tol)
     }
 
     /// Katz attenuated path centrality ($x^{(t+1)} = \alpha A^T x^{(t)} + \beta$).
@@ -717,29 +635,9 @@ impl Graph {
         tol: f32,
         engine: Engine,
     ) -> Result<PageRankResult> {
-        let use_gpu = self.should_use_gpu(&engine, self.num_edges())?;
-        match &self.backing {
-            GraphBacking::InMemory { csr, .. } => {
-                #[cfg(feature = "gpu")]
-                if use_gpu {
-                    let handle = self.get_or_upload_gpu(csr, &engine)?;
-                    return handle.katz_gpu_wgpu(alpha, beta, max_iters, tol);
-                }
-                let _ = use_gpu;
-                compute_katz_centrality_cpu_rayon(csr, alpha, beta, max_iters, tol)
-            }
-            GraphBacking::DiskScanned { catalog } => {
-                if use_gpu {
-                    #[cfg(feature = "gpu")]
-                    {
-                        let mem = catalog.materialize_in_memory()?;
-                        let handle = GpuCsrHandle::upload(&mem)?;
-                        return handle.katz_gpu_wgpu(alpha, beta, max_iters, tol);
-                    }
-                }
-                compute_katz_centrality_ooc_stream(catalog, alpha, beta, max_iters, tol)
-            }
-        }
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::KatzCentrality, &view)?
+            .katz_centrality(&view, alpha, beta, max_iters, tol)
     }
 
     /// PageRank stationary centrality (`alpha = 0.85`).
@@ -755,29 +653,9 @@ impl Graph {
         tol_l1: f32,
         engine: Engine,
     ) -> Result<PageRankResult> {
-        let use_gpu = self.should_use_gpu(&engine, self.num_edges())?;
-        match &self.backing {
-            GraphBacking::InMemory { csr, .. } => {
-                #[cfg(feature = "gpu")]
-                if use_gpu {
-                    let handle = self.get_or_upload_gpu(csr, &engine)?;
-                    return handle.pagerank_or_ppr_gpu_wgpu(None, alpha, max_iters, tol_l1);
-                }
-                let _ = use_gpu;
-                compute_pagerank_cpu_rayon(csr, alpha, max_iters, tol_l1)
-            }
-            GraphBacking::DiskScanned { catalog } => {
-                if use_gpu {
-                    #[cfg(feature = "gpu")]
-                    {
-                        let mem = catalog.materialize_in_memory()?;
-                        let handle = GpuCsrHandle::upload(&mem)?;
-                        return handle.pagerank_or_ppr_gpu_wgpu(None, alpha, max_iters, tol_l1);
-                    }
-                }
-                compute_pagerank_ooc_stream(catalog, alpha, max_iters, tol_l1)
-            }
-        }
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::PageRank, &view)?
+            .pagerank(&view, alpha, max_iters, tol_l1)
     }
 
     /// Explicit-graph Personalized PageRank over `seeds`.
@@ -800,34 +678,9 @@ impl Graph {
         tol_l1: f32,
         engine: Engine,
     ) -> Result<PageRankResult> {
-        let use_gpu = self.should_use_gpu(&engine, self.num_edges())?;
-        match &self.backing {
-            GraphBacking::InMemory { csr, .. } => {
-                #[cfg(feature = "gpu")]
-                if use_gpu {
-                    let handle = self.get_or_upload_gpu(csr, &engine)?;
-                    return handle.pagerank_or_ppr_gpu_wgpu(Some(seeds), alpha, max_iters, tol_l1);
-                }
-                let _ = use_gpu;
-                compute_ppr_cpu_rayon(csr, seeds, alpha, max_iters, tol_l1)
-            }
-            GraphBacking::DiskScanned { catalog } => {
-                if use_gpu {
-                    #[cfg(feature = "gpu")]
-                    {
-                        let mem = catalog.materialize_in_memory()?;
-                        let handle = GpuCsrHandle::upload(&mem)?;
-                        return handle.pagerank_or_ppr_gpu_wgpu(
-                            Some(seeds),
-                            alpha,
-                            max_iters,
-                            tol_l1,
-                        );
-                    }
-                }
-                compute_ppr_ooc_stream(catalog, seeds, alpha, max_iters, tol_l1)
-            }
-        }
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::Ppr, &view)?
+            .ppr(&view, seeds, alpha, max_iters, tol_l1)
     }
 
     /// Kleinberg `HITS` Hub & Authority centrality.
@@ -837,33 +690,12 @@ impl Graph {
 
     /// Kleinberg `HITS` with explicit [`Engine`].
     pub fn hits_on(&self, max_iters: u32, tol: f32, engine: Engine) -> Result<HitsResult> {
-        let use_gpu = self.should_use_gpu(&engine, self.num_edges())?;
-        match &self.backing {
-            GraphBacking::InMemory { csr, .. } => {
-                #[cfg(feature = "gpu")]
-                if use_gpu {
-                    let handle = self.get_or_upload_gpu(csr, &engine)?;
-                    return handle.hits_gpu_wgpu(max_iters, tol);
-                }
-                let _ = use_gpu;
-                compute_hits_cpu_rayon(csr, max_iters, tol)
-            }
-            GraphBacking::DiskScanned { catalog } => {
-                if use_gpu {
-                    #[cfg(feature = "gpu")]
-                    {
-                        let mem = catalog.materialize_in_memory()?;
-                        let handle = GpuCsrHandle::upload(&mem)?;
-                        return handle.hits_gpu_wgpu(max_iters, tol);
-                    }
-                }
-                compute_hits_ooc_stream(catalog, max_iters, tol)
-            }
-        }
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::Hits, &view)?
+            .hits(&view, max_iters, tol)
     }
 
-    /// Brandes Betweenness Centrality (`k_samples = None` runs exact `rustworkx-core` Brandes;
-    /// `Some(K)` runs parallel $K$-pivot sampling approximation).
+    /// Brandes Betweenness Centrality (`k_samples = None` runs exact Brandes; `Some(K)` runs parallel $K$-pivot sampling).
     pub fn betweenness_centrality(
         &self,
         k_samples: Option<usize>,
@@ -879,30 +711,9 @@ impl Graph {
         normalized: bool,
         engine: Engine,
     ) -> Result<Vec<f32>> {
-        if matches!(engine, Engine::Ring(_)) {
-            return Err(Error::BackendUnsupported {
-                backend: "ring".into(),
-                algorithm: "betweenness_centrality".into(),
-                reason: "global shortest-path betweenness is not supported on distributed rings; use pagerank/ppr or extract a subgraph".into(),
-            });
-        }
-        if engine.is_explicit_gpu() && k_samples.is_none() {
-            return Err(Error::BackendUnsupported {
-                backend: engine.label().into(),
-                algorithm: "betweenness_centrality".into(),
-                reason: "exact all-pairs Brandes betweenness is CPU-only; pass k_samples=Some(K) for GPU-validated pivot sampling or use Engine::Auto/Cpu".into(),
-            });
-        }
-        let _use_gpu = self.should_use_gpu(&engine, self.num_edges())?;
-        match &self.backing {
-            GraphBacking::InMemory { csr, .. } => {
-                compute_betweenness_centrality_cpu(csr, k_samples, normalized)
-            }
-            GraphBacking::DiskScanned { catalog } => {
-                let mem = catalog.materialize_in_memory()?;
-                compute_betweenness_centrality_cpu(&mem, k_samples, normalized)
-            }
-        }
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::BetweennessCentrality, &view)?
+            .betweenness_centrality(&view, k_samples, normalized)
     }
 
     /// Wasserman-Faust disconnected-safe Closeness Centrality.
@@ -916,24 +727,9 @@ impl Graph {
         k_samples: Option<usize>,
         engine: Engine,
     ) -> Result<Vec<f32>> {
-        if matches!(engine, Engine::Ring(_)) {
-            return Err(Error::BackendUnsupported {
-                backend: "ring".into(),
-                algorithm: "closeness_centrality".into(),
-                reason: "all-pairs closeness centrality is not supported on distributed rings"
-                    .into(),
-            });
-        }
-        let _use_gpu = self.should_use_gpu(&engine, self.num_edges())?;
-        match &self.backing {
-            GraphBacking::InMemory { csr, .. } => {
-                compute_closeness_or_harmonic_cpu(csr, k_samples, false)
-            }
-            GraphBacking::DiskScanned { catalog } => {
-                let mem = catalog.materialize_in_memory()?;
-                compute_closeness_or_harmonic_cpu(&mem, k_samples, false)
-            }
-        }
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::ClosenessCentrality, &view)?
+            .closeness_centrality(&view, k_samples)
     }
 
     /// Harmonic Centrality ($\frac{1}{N-1} \sum_{v \neq u} \frac{1}{d(u, v)}$).
@@ -947,29 +743,10 @@ impl Graph {
         k_samples: Option<usize>,
         engine: Engine,
     ) -> Result<Vec<f32>> {
-        if matches!(engine, Engine::Ring(_)) {
-            return Err(Error::BackendUnsupported {
-                backend: "ring".into(),
-                algorithm: "harmonic_centrality".into(),
-                reason: "all-pairs harmonic centrality is not supported on distributed rings"
-                    .into(),
-            });
-        }
-        let _use_gpu = self.should_use_gpu(&engine, self.num_edges())?;
-        match &self.backing {
-            GraphBacking::InMemory { csr, .. } => {
-                compute_closeness_or_harmonic_cpu(csr, k_samples, true)
-            }
-            GraphBacking::DiskScanned { catalog } => {
-                let mem = catalog.materialize_in_memory()?;
-                compute_closeness_or_harmonic_cpu(&mem, k_samples, true)
-            }
-        }
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::HarmonicCentrality, &view)?
+            .harmonic_centrality(&view, k_samples)
     }
-
-    // ========================================================================
-    // TRAVERSAL, SHORTEST PATHS, CONNECTIVITY, DAG & SPANNING TREES
-    // ========================================================================
 
     /// Beamer Direction-Optimizing Breadth-First Search returning hop distances (`u32::MAX` if unreachable).
     pub fn bfs(&self, source: u32) -> Result<Vec<u32>> {
@@ -978,29 +755,9 @@ impl Graph {
 
     /// BFS with explicit [`Engine`].
     pub fn bfs_on(&self, source: u32, engine: Engine) -> Result<Vec<u32>> {
-        let use_gpu = self.should_use_gpu(&engine, self.num_edges())?;
-        match &self.backing {
-            GraphBacking::InMemory { csr, .. } => {
-                #[cfg(feature = "gpu")]
-                if use_gpu {
-                    let handle = self.get_or_upload_gpu(csr, &engine)?;
-                    return handle.bfs_gpu_wgpu(source);
-                }
-                let _ = use_gpu;
-                compute_bfs_cpu_rayon(csr, source)
-            }
-            GraphBacking::DiskScanned { catalog } => {
-                if use_gpu {
-                    #[cfg(feature = "gpu")]
-                    {
-                        let mem = catalog.materialize_in_memory()?;
-                        let handle = GpuCsrHandle::upload(&mem)?;
-                        return handle.bfs_gpu_wgpu(source);
-                    }
-                }
-                compute_bfs_ooc_on_demand(catalog, source)
-            }
-        }
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::Bfs, &view)?
+            .bfs(&view, source)
     }
 
     /// Single-Source Shortest Paths (`Delta-Stepping` + `Dijkstra`).
@@ -1010,29 +767,9 @@ impl Graph {
 
     /// SSSP with explicit [`Engine`].
     pub fn sssp_on(&self, source: u32, delta: f32, engine: Engine) -> Result<Vec<f32>> {
-        let use_gpu = self.should_use_gpu(&engine, self.num_edges())?;
-        match &self.backing {
-            GraphBacking::InMemory { csr, .. } => {
-                #[cfg(feature = "gpu")]
-                if use_gpu {
-                    let handle = self.get_or_upload_gpu(csr, &engine)?;
-                    return handle.sssp_gpu_wgpu(csr, source);
-                }
-                let _ = use_gpu;
-                compute_sssp_cpu_rayon(csr, source, delta)
-            }
-            GraphBacking::DiskScanned { catalog } => {
-                if use_gpu {
-                    #[cfg(feature = "gpu")]
-                    {
-                        let mem = catalog.materialize_in_memory()?;
-                        let handle = GpuCsrHandle::upload(&mem)?;
-                        return handle.sssp_gpu_wgpu(&mem, source);
-                    }
-                }
-                compute_sssp_ooc_on_demand(catalog, source)
-            }
-        }
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::Sssp, &view)?
+            .sssp(&view, source, delta)
     }
 
     /// Point-to-point shortest path via zero-copy `rustworkx-core` `A*` (`heuristic = 0.0`).
@@ -1045,58 +782,27 @@ impl Graph {
         &self,
         source: u32,
         target: u32,
-        heuristic: H,
+        mut heuristic: H,
         engine: Engine,
     ) -> Result<Option<(f32, Vec<u32>)>>
     where
         H: FnMut(u32) -> f32,
     {
-        Self::reject_if_unsupported_cpu_only(
-            &engine,
-            "astar",
-            "use sssp for parallel GPU shortest paths",
-        )?;
-        match &self.backing {
-            GraphBacking::InMemory { csr, .. } => {
-                compute_astar_cpu_rustworkx(csr, source, target, heuristic)
-            }
-            GraphBacking::DiskScanned { catalog } => {
-                let mem = catalog.materialize_in_memory()?;
-                compute_astar_cpu_rustworkx(&mem, source, target, heuristic)
-            }
-        }
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::Astar, &view)?
+            .astar(&view, source, target, &mut heuristic)
     }
 
-    /// Weakly Connected Components (`Afforest` on CPU, `Shiloach-Vishkin` on GPU, single-pass union-find on `scan_*`).
+    /// Weakly Connected Components.
     pub fn wcc(&self) -> Result<Vec<u32>> {
         self.wcc_on(resolve_engine(None)?)
     }
 
     /// WCC with explicit [`Engine`].
     pub fn wcc_on(&self, engine: Engine) -> Result<Vec<u32>> {
-        let use_gpu = self.should_use_gpu(&engine, self.num_edges())?;
-        match &self.backing {
-            GraphBacking::InMemory { csr, .. } => {
-                #[cfg(feature = "gpu")]
-                if use_gpu {
-                    let handle = self.get_or_upload_gpu(csr, &engine)?;
-                    return handle.wcc_gpu_wgpu();
-                }
-                let _ = use_gpu;
-                Ok(compute_wcc_cpu_rayon(csr))
-            }
-            GraphBacking::DiskScanned { catalog } => {
-                if use_gpu {
-                    #[cfg(feature = "gpu")]
-                    {
-                        let mem = catalog.materialize_in_memory()?;
-                        let handle = GpuCsrHandle::upload(&mem)?;
-                        return handle.wcc_gpu_wgpu();
-                    }
-                }
-                compute_wcc_ooc_stream(catalog)
-            }
-        }
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::Wcc, &view)?
+            .wcc(&view)
     }
 
     /// Strongly Connected Components (Forward-Backward degree-0 trim + iterative stack-safe Tarjan).
@@ -1106,18 +812,9 @@ impl Graph {
 
     /// SCC with explicit [`Engine`].
     pub fn scc_on(&self, engine: Engine) -> Result<Vec<u32>> {
-        Self::reject_if_unsupported_cpu_only(
-            &engine,
-            "scc",
-            "use wcc for GPU/distributed weak connectivity",
-        )?;
-        match &self.backing {
-            GraphBacking::InMemory { csr, .. } => Ok(compute_scc_cpu_tarjan(csr)),
-            GraphBacking::DiskScanned { catalog } => {
-                let mem = catalog.materialize_in_memory()?;
-                Ok(compute_scc_cpu_tarjan(&mem))
-            }
-        }
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::Scc, &view)?
+            .scc(&view)
     }
 
     /// Directed Acyclic Graph topological ordering (returns error if cycle detected).
@@ -1127,15 +824,9 @@ impl Graph {
 
     /// Topological sort with explicit [`Engine`].
     pub fn toposort_on(&self, engine: Engine) -> Result<Vec<u32>> {
-        Self::reject_if_unsupported_cpu_only(
-            &engine,
-            "toposort",
-            "use Engine::Auto or Engine::Cpu",
-        )?;
-        match &self.backing {
-            GraphBacking::InMemory { csr, .. } => compute_toposort_cpu(csr),
-            GraphBacking::DiskScanned { catalog } => compute_toposort_ooc_stream(catalog),
-        }
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::Toposort, &view)?
+            .toposort(&view)
     }
 
     /// Minimum Spanning Forest returning `(u, v, weight)` edges.
@@ -1145,14 +836,9 @@ impl Graph {
 
     /// Minimum Spanning Forest with explicit [`Engine`].
     pub fn mst_on(&self, engine: Engine) -> Result<Vec<(u32, u32, f32)>> {
-        Self::reject_if_unsupported_cpu_only(&engine, "mst", "use wcc for GPU connectivity")?;
-        match &self.backing {
-            GraphBacking::InMemory { csr, .. } => Ok(compute_mst_cpu(csr)),
-            GraphBacking::DiskScanned { catalog } => {
-                let mem = catalog.materialize_in_memory()?;
-                Ok(compute_mst_cpu(&mem))
-            }
-        }
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::Mst, &view)?
+            .mst(&view)
     }
 
     /// Cut-vertices (articulation points) whose removal disconnects a component.
@@ -1162,19 +848,9 @@ impl Graph {
 
     /// Articulation points with explicit [`Engine`].
     pub fn articulation_points_on(&self, engine: Engine) -> Result<Vec<u32>> {
-        Self::reject_if_unsupported_cpu_only(
-            &engine,
-            "articulation_points",
-            "use k_core for GPU cohesive pruning",
-        )?;
-        let (aps, _) = match &self.backing {
-            GraphBacking::InMemory { csr, .. } => compute_articulation_points_and_bridges_cpu(csr)?,
-            GraphBacking::DiskScanned { catalog } => {
-                let mem = catalog.materialize_in_memory()?;
-                compute_articulation_points_and_bridges_cpu(&mem)?
-            }
-        };
-        Ok(aps)
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::ArticulationPoints, &view)?
+            .articulation_points(&view)
     }
 
     /// Bridge edges `(u, v)` whose removal disconnects a component.
@@ -1184,24 +860,10 @@ impl Graph {
 
     /// Bridge edges with explicit [`Engine`].
     pub fn bridges_on(&self, engine: Engine) -> Result<Vec<(u32, u32)>> {
-        Self::reject_if_unsupported_cpu_only(
-            &engine,
-            "bridges",
-            "use k_core for GPU cohesive pruning",
-        )?;
-        let (_, br) = match &self.backing {
-            GraphBacking::InMemory { csr, .. } => compute_articulation_points_and_bridges_cpu(csr)?,
-            GraphBacking::DiskScanned { catalog } => {
-                let mem = catalog.materialize_in_memory()?;
-                compute_articulation_points_and_bridges_cpu(&mem)?
-            }
-        };
-        Ok(br)
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::Bridges, &view)?
+            .bridges(&view)
     }
-
-    // ========================================================================
-    // COMMUNITY DETECTION & COHESIVE STRUCTURE
-    // ========================================================================
 
     /// Multi-level Leiden community clustering with Modularity ($Q$).
     pub fn leiden(&self, resolution: f32) -> Result<CommunityResult> {
@@ -1219,20 +881,9 @@ impl Graph {
         objective: QualityObjective,
         engine: Engine,
     ) -> Result<CommunityResult> {
-        Self::reject_if_unsupported_cpu_only(
-            &engine,
-            "leiden",
-            "use lpa for GPU or distributed community clustering",
-        )?;
-        match &self.backing {
-            GraphBacking::InMemory { csr, .. } => {
-                compute_leiden_with_objective_cpu_rayon(csr, resolution, 10, objective)
-            }
-            GraphBacking::DiskScanned { catalog } => {
-                let mem = catalog.materialize_in_memory()?;
-                compute_leiden_with_objective_cpu_rayon(&mem, resolution, 10, objective)
-            }
-        }
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::Leiden, &view)?
+            .leiden(&view, resolution, objective)
     }
 
     /// Fast multi-level Louvain modularity community clustering.
@@ -1242,39 +893,21 @@ impl Graph {
 
     /// Louvain clustering with explicit [`Engine`].
     pub fn louvain_on(&self, resolution: f32, engine: Engine) -> Result<CommunityResult> {
-        Self::reject_if_unsupported_cpu_only(
-            &engine,
-            "louvain",
-            "use lpa for GPU or distributed community clustering",
-        )?;
-        match &self.backing {
-            GraphBacking::InMemory { csr, .. } => compute_louvain_cpu_rayon(csr, resolution, 10),
-            GraphBacking::DiskScanned { catalog } => {
-                let mem = catalog.materialize_in_memory()?;
-                compute_louvain_cpu_rayon(&mem, resolution, 10)
-            }
-        }
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::Louvain, &view)?
+            .louvain(&view, resolution)
     }
 
-    /// Parallel weighted Label Propagation (`lpa`) supporting CPU, GPU, and `scan_*` Out-of-Core streaming.
+    /// Parallel weighted Label Propagation (`lpa`).
     pub fn lpa(&self, max_iters: u32) -> Result<CommunityResult> {
         self.lpa_on(max_iters, resolve_engine(None)?)
     }
 
     /// Label Propagation with explicit [`Engine`].
-    ///
-    /// CPU-only: label propagation has no GPU kernel, so an explicit GPU request fails with
-    /// `BackendUnsupported` instead of running the CPU pass under a GPU label.
     pub fn lpa_on(&self, max_iters: u32, engine: Engine) -> Result<CommunityResult> {
-        Self::reject_if_unsupported_cpu_only(
-            &engine,
-            "lpa",
-            "label propagation needs a host-side iterative pass over the whole adjacency",
-        )?;
-        match &self.backing {
-            GraphBacking::InMemory { csr, .. } => compute_lpa_cpu_rayon(csr, max_iters),
-            GraphBacking::DiskScanned { catalog } => compute_lpa_ooc_stream(catalog, max_iters),
-        }
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::Lpa, &view)?
+            .lpa(&view, max_iters)
     }
 
     /// Batagelj-Zaversnik $O(N + |E|)$ K-Core decomposition.
@@ -1283,19 +916,10 @@ impl Graph {
     }
 
     /// K-Core decomposition with explicit [`Engine`].
-    ///
-    /// CPU-only: peeling maintains a degree bucket queue on the host, with no GPU kernel, so an
-    /// explicit GPU request fails with `BackendUnsupported`.
     pub fn k_core_on(&self, engine: Engine) -> Result<Vec<u32>> {
-        Self::reject_if_unsupported_cpu_only(
-            &engine,
-            "k_core",
-            "peeling keeps a degree-bucket queue on the host",
-        )?;
-        match &self.backing {
-            GraphBacking::InMemory { csr, .. } => compute_k_core_cpu(csr),
-            GraphBacking::DiskScanned { catalog } => compute_k_core_ooc_stream(catalog),
-        }
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::KCore, &view)?
+            .k_core(&view)
     }
 
     /// Degree-Ordered DAG Wedge Intersection triangle counting & local/global clustering coefficients.
@@ -1304,27 +928,22 @@ impl Graph {
     }
 
     /// Triangle counting & clustering coefficients with explicit [`Engine`].
-    ///
-    /// CPU-only: the degree-ordered wedge intersection has no GPU kernel, so an explicit GPU
-    /// request fails with `BackendUnsupported` instead of silently measuring the CPU path.
     pub fn triangles_on(&self, engine: Engine) -> Result<TriangleResult> {
-        Self::reject_if_unsupported_cpu_only(
-            &engine,
-            "triangles",
-            "the degree-ordered wedge intersection runs on the host",
-        )?;
-        match &self.backing {
-            GraphBacking::InMemory { csr, .. } => compute_triangles_cpu_rayon(csr),
-            GraphBacking::DiskScanned { catalog } => {
-                let mem = catalog.materialize_in_memory()?;
-                compute_triangles_cpu_rayon(&mem)
-            }
-        }
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::Triangles, &view)?
+            .triangles(&view)
     }
 
     /// Per-vertex local clustering coefficients (`length == num_nodes`).
     pub fn clustering_coefficient(&self) -> Result<Vec<f32>> {
-        Ok(self.triangles()?.local_clustering)
+        self.clustering_coefficient_on(resolve_engine(None)?)
+    }
+
+    /// Per-vertex local clustering coefficients with explicit [`Engine`].
+    pub fn clustering_coefficient_on(&self, engine: Engine) -> Result<Vec<f32>> {
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::ClusteringCoefficient, &view)?
+            .clustering_coefficient(&view)
     }
 }
 
@@ -1343,9 +962,6 @@ enum FeatureBacking {
 
 /// Rarity-encoded sparse node-feature dataset handle for projection-free `implicit_ppr`
 /// and Top-K similarity graph construction (`build_jaccard`, `build_minhash`).
-///
-/// Encapsulates both eager `InMemory` (`load_features_*`) and out-of-core `DiskSharded`
-/// (`scan_features_csv*`) feature shards behind a single unified API.
 #[derive(Debug, Clone)]
 pub struct FeatureSet {
     backing: FeatureBacking,
@@ -1354,6 +970,7 @@ pub struct FeatureSet {
 impl FeatureSet {
     /// Wrap an in-memory [`BipartiteFeatureSet`].
     pub fn from_raw(inner: BipartiteFeatureSet) -> Self {
+        ensure_builtin_backends();
         Self {
             backing: FeatureBacking::InMemory(Arc::new(inner)),
         }
@@ -1361,6 +978,7 @@ impl FeatureSet {
 
     /// Wrap an out-of-core [`DiskFeatureCatalog`] (`scan_features_csv*`).
     pub fn from_disk_catalog(catalog: DiskFeatureCatalog) -> Self {
+        ensure_builtin_backends();
         Self {
             backing: FeatureBacking::DiskSharded {
                 catalog: Arc::new(catalog),
@@ -1373,6 +991,15 @@ impl FeatureSet {
     #[inline]
     pub fn is_disk_scanned(&self) -> bool {
         matches!(self.backing, FeatureBacking::DiskSharded { .. })
+    }
+
+    /// Borrow a [`FeatureView`] for plugin execution.
+    #[inline]
+    pub fn view(&self) -> FeatureView<'_> {
+        match &self.backing {
+            FeatureBacking::InMemory(b) => FeatureView::InMemory(b),
+            FeatureBacking::DiskSharded { catalog, .. } => FeatureView::DiskSharded(catalog),
+        }
     }
 
     /// Borrow underlying [`BipartiteFeatureSet`] (lazily materializing disk shards if `DiskSharded`).
@@ -1450,7 +1077,7 @@ impl FeatureSet {
         }
     }
 
-    /// Extract a contiguous tile shard `[start_nodes .. start_nodes + count_nodes)` for ring services or out-of-core tiling.
+    /// Extract a contiguous tile shard `[start_nodes .. start_nodes + count_nodes)` for out-of-core tiling or distributed scatter.
     pub fn slice_tile(&self, start_nodes: usize, count_nodes: usize) -> Result<EntityTileShard> {
         match &self.backing {
             FeatureBacking::InMemory(b) => b.slice_tile(start_nodes, count_nodes),
@@ -1480,27 +1107,16 @@ impl FeatureSet {
         tol_l1: f32,
         engine: Engine,
     ) -> Result<ImplicitPprResult> {
-        if engine.is_explicit_gpu() {
-            #[cfg(feature = "gpu")]
-            {
-                ensure_gpu_device_available(engine.to_compute_device())?;
-            }
-            #[cfg(not(feature = "gpu"))]
-            {
-                return Err(Error::BackendNotAvailable {
-                    backend: engine.label().into(),
-                    reason: "binary was built without `--features gpu`".into(),
-                });
-            }
-        }
-        match &self.backing {
-            FeatureBacking::InMemory(b) => {
-                compute_implicit_ppr(b, seeds, alpha, max_iters, tol_l1, None)
-            }
-            FeatureBacking::DiskSharded { catalog, .. } => {
-                compute_implicit_ppr_disk_sharded(catalog, seeds, alpha, max_iters, tol_l1, None)
-            }
-        }
+        ensure_builtin_backends();
+        let fview = self.view();
+        let plugin = global_registry().resolve_analytics(
+            &engine,
+            AnalyticsOp::ImplicitPpr,
+            fview.backing_kind(),
+            self.num_nodes(),
+            false,
+        )?;
+        plugin.implicit_ppr(&fview, seeds, alpha, max_iters, tol_l1)
     }
 
     /// Build an exact Top-K Jaccard similarity [`Graph`] via lossless PPJoin rarity prefix filtering.
@@ -1523,12 +1139,58 @@ impl FeatureSet {
         self.build_with_mode(opts, SimilarityMode::ApproxDoph, engine)
     }
 
+    fn dispatch_tile_pair(
+        &self,
+        anchor_shard: &EntityTileShard,
+        incoming_shard: &EntityTileShard,
+        threshold_tau: f32,
+        mode: SimilarityMode,
+        engine: &Engine,
+        workspace: &mut TopKHeapWorkspace,
+    ) -> Result<()> {
+        let idf_weights = self.idf_weights();
+        let work_estimate = anchor_shard
+            .num_nodes
+            .saturating_mul(incoming_shard.num_nodes);
+        match mode {
+            SimilarityMode::Exact => {
+                let kernel = global_registry().resolve_kernel(
+                    engine,
+                    KernelOp::Jaccard,
+                    work_estimate,
+                    workspace.top_k,
+                )?;
+                kernel.jaccard_tile(
+                    anchor_shard,
+                    incoming_shard,
+                    idf_weights,
+                    threshold_tau,
+                    workspace,
+                )
+            }
+            SimilarityMode::ApproxDoph => {
+                let kernel = global_registry().resolve_kernel(
+                    engine,
+                    KernelOp::MinHash,
+                    work_estimate,
+                    workspace.top_k,
+                )?;
+                let anchor_sigs =
+                    encode_doph_signatures(anchor_shard, idf_weights, DEFAULT_DOPH_SEED)?;
+                let incoming_sigs =
+                    encode_doph_signatures(incoming_shard, idf_weights, DEFAULT_DOPH_SEED)?;
+                kernel.minhash_tile(&anchor_sigs, &incoming_sigs, threshold_tau, workspace)
+            }
+        }
+    }
+
     fn build_with_mode(
         &self,
         opts: &BuildOpts,
         mode: SimilarityMode,
         engine: Engine,
     ) -> Result<Graph> {
+        ensure_builtin_backends();
         if opts.top_k == 0 {
             return Err(Error::InvalidArgument("opts.top_k must be >= 1".into()));
         }
@@ -1538,13 +1200,32 @@ impl FeatureSet {
                 opts.threshold_tau
             )));
         }
-        if mode == SimilarityMode::Exact && engine.is_explicit_gpu() {
-            return Err(Error::BackendUnsupported {
-                backend: engine.label().into(),
-                algorithm: "build_jaccard".into(),
-                reason: "exact rarity-prefix filtered Jaccard (build_jaccard) is a CPU-only algorithm; use build_minhash or build_cosine_knn for GPU execution, or set engine to Auto/Cpu".into(),
-            });
+
+        let kernel_op = match mode {
+            SimilarityMode::Exact => KernelOp::Jaccard,
+            SimilarityMode::ApproxDoph => KernelOp::MinHash,
+        };
+
+        // Check if `engine` selects a registered distributed similarity builder first:
+        if let Engine::Named(ref name) = engine {
+            if let Some(dist_builder) = lookup_distributed_builder(name) {
+                let mut csr = dist_builder.build_similarity_graph(self, opts, mode)?;
+                if csr.node_names.is_none() && csr.num_nodes == self.num_nodes() {
+                    csr.node_names = self.load_node_names()?;
+                }
+                let tile_nodes = opts.tile_nodes.max(1);
+                if let Some(ref dir) = opts.out_dir {
+                    export_graph_graphar(&csr, dir, tile_nodes)?;
+                    if opts.return_disk_scanned {
+                        return scan_graphar(dir);
+                    }
+                }
+                return Ok(Graph::from_csr(csr));
+            }
         }
+
+        // Validate explicit backend capability & availability upfront before touching disk or shards:
+        let _ = global_registry().resolve_kernel(&engine, kernel_op, 0, opts.top_k)?;
 
         let tile_nodes = opts.tile_nodes.max(1);
         let num_nodes = self.num_nodes();
@@ -1559,8 +1240,7 @@ impl FeatureSet {
             return Ok(Graph::from_csr(empty));
         }
 
-        // True end-to-end out-of-core output streaming when `out_dir` + `return_disk_scanned` are set on local engines:
-        if !matches!(engine, Engine::Ring(_)) && opts.return_disk_scanned {
+        if opts.return_disk_scanned {
             if let Some(ref out_dir) = opts.out_dir {
                 let catalog =
                     self.build_local_streaming_graphar(opts, mode, tile_nodes, &engine, out_dir)?;
@@ -1568,11 +1248,7 @@ impl FeatureSet {
             }
         }
 
-        let mut csr = match engine {
-            Engine::Ring(ref ring) => self.build_flight_ring_partition(opts, mode, ring)?,
-            ref local_eng => self.build_local_ping_pong(opts, mode, tile_nodes, local_eng)?,
-        };
-
+        let mut csr = self.build_local_ping_pong(opts, mode, tile_nodes, &engine)?;
         if csr.node_names.is_none() && csr.num_nodes == num_nodes {
             csr.node_names = self.load_node_names()?;
         }
@@ -1596,7 +1272,6 @@ impl FeatureSet {
     ) -> Result<DiskGraphCatalog> {
         let total_nodes = self.num_nodes();
         let num_tiles = total_nodes.div_ceil(tile_nodes);
-        let device = engine.to_compute_device();
         let mut writer = StreamingGraphArWriter::new(out_dir, total_nodes, tile_nodes)?;
 
         match &self.backing {
@@ -1631,13 +1306,12 @@ impl FeatureSet {
 
             for incoming_res in rx {
                 let incoming_shard = incoming_res?;
-                fused_jaccard_topk_inplace(
+                self.dispatch_tile_pair(
                     &anchor_shard,
                     &incoming_shard,
-                    self.idf_weights(),
                     opts.threshold_tau,
                     mode,
-                    device,
+                    engine,
                     &mut workspace,
                 )?;
             }
@@ -1659,8 +1333,6 @@ impl FeatureSet {
     ) -> Result<CsrGraph> {
         let total_nodes = self.num_nodes();
         let num_tiles = total_nodes.div_ceil(tile_nodes);
-        let device = engine.to_compute_device();
-        let idf_weights = self.idf_weights();
 
         if let Some(ref work_dir) = opts.work_dir {
             let shard_dir = work_dir.join("arrow_shards");
@@ -1732,13 +1404,12 @@ impl FeatureSet {
                 for incoming_res in rx {
                     let incoming_shard = incoming_res?;
                     io_bytes += incoming_shard.size_bytes() as u64;
-                    fused_jaccard_topk_inplace(
+                    self.dispatch_tile_pair(
                         &anchor_shard,
                         &incoming_shard,
-                        idf_weights,
                         opts.threshold_tau,
                         mode,
-                        device,
+                        engine,
                         &mut workspace,
                     )?;
                 }
@@ -1753,7 +1424,6 @@ impl FeatureSet {
             return CsrGraph::concat_tiles(&completed_csr_tiles);
         }
 
-        // DiskSharded out-of-core path: stream shards via 1-slot double buffer without holding all shards in RAM
         if self.is_disk_scanned() {
             let mut csr_tiles = Vec::with_capacity(num_tiles);
             for anchor_idx in 0..num_tiles {
@@ -1777,13 +1447,12 @@ impl FeatureSet {
 
                 for incoming_res in rx {
                     let incoming_shard = incoming_res?;
-                    fused_jaccard_topk_inplace(
+                    self.dispatch_tile_pair(
                         &anchor_shard,
                         &incoming_shard,
-                        idf_weights,
                         opts.threshold_tau,
                         mode,
-                        device,
+                        engine,
                         &mut workspace,
                     )?;
                 }
@@ -1818,13 +1487,12 @@ impl FeatureSet {
                 });
 
                 for incoming_shard in rx {
-                    fused_jaccard_topk_inplace(
+                    self.dispatch_tile_pair(
                         anchor_shard,
                         incoming_shard,
-                        idf_weights,
                         opts.threshold_tau,
                         mode,
-                        device,
+                        engine,
                         &mut workspace,
                     )?;
                 }
@@ -1835,88 +1503,6 @@ impl FeatureSet {
         }
 
         CsrGraph::concat_tiles(&csr_tiles)
-    }
-
-    fn build_flight_ring_partition(
-        &self,
-        opts: &BuildOpts,
-        mode: SimilarityMode,
-        ring: &RingCluster,
-    ) -> Result<CsrGraph> {
-        let total_nodes = self.num_nodes();
-        let world_size = ring.peer_urls.len();
-        let part_nodes = total_nodes.div_ceil(world_size);
-        let local_start = (ring.local_rank * part_nodes).min(total_nodes);
-        let anchor_shard = self.slice_tile(local_start, part_nodes)?;
-        let idf_weights = self.idf_weights();
-
-        let mut workspace = TopKHeapWorkspace::new(
-            anchor_shard.start_node_id,
-            anchor_shard.num_nodes,
-            opts.top_k,
-        )?;
-
-        let local_device = resolve_engine(None)?.to_compute_device();
-        fused_jaccard_topk_inplace(
-            &anchor_shard,
-            &anchor_shard,
-            idf_weights,
-            opts.threshold_tau,
-            mode,
-            local_device,
-            &mut workspace,
-        )?;
-
-        if world_size <= 1 {
-            return workspace.into_csr_tile();
-        }
-
-        let urls_owned = ring.peer_urls.clone();
-        let local_rank = ring.local_rank;
-        let limiter = ring.rate_limiter.clone();
-        let (tx, rx) = mpsc::sync_channel::<Result<EntityTileShard>>(1);
-
-        let prefetch_handle = thread::spawn(move || {
-            let rt = match tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            {
-                Ok(r) => r,
-                Err(e) => {
-                    let _ = tx.send(Err(Error::Runtime(e.to_string())));
-                    return;
-                }
-            };
-
-            for step in 1..world_size {
-                let target_rank = (local_rank + step) % world_size;
-                let url = &urls_owned[target_rank];
-                let pulled = rt.block_on(pull_ring_shard_flight(
-                    url,
-                    target_rank as u32,
-                    Some(&limiter),
-                ));
-                if tx.send(pulled).is_err() {
-                    break;
-                }
-            }
-        });
-
-        for remote_res in rx {
-            let incoming_shard = remote_res?;
-            fused_jaccard_topk_inplace(
-                &anchor_shard,
-                &incoming_shard,
-                idf_weights,
-                opts.threshold_tau,
-                mode,
-                local_device,
-                &mut workspace,
-            )?;
-        }
-        let _ = prefetch_handle.join();
-
-        workspace.into_csr_tile()
     }
 }
 
@@ -1929,6 +1515,7 @@ pub struct VectorSet {
 impl VectorSet {
     /// Wrap a [`DenseVectorSet`].
     pub fn from_raw(inner: DenseVectorSet) -> Self {
+        ensure_builtin_backends();
         Self {
             inner: Arc::new(inner),
         }
@@ -1946,13 +1533,19 @@ impl VectorSet {
         self.inner.dim
     }
 
-    /// Build a Top-K Cosine KNN similarity [`Graph`] via tiled SIMD GEMM or GPU shaders.
+    /// Extract a contiguous L2-normalized vector tile `[start_nodes .. start_nodes + count_nodes)`.
+    pub fn slice_tile(&self, start_nodes: usize, count_nodes: usize) -> Result<VectorTileShard> {
+        self.inner.slice_tile(start_nodes, count_nodes)
+    }
+
+    /// Build a Top-K Cosine KNN similarity [`Graph`] via tiled SIMD GEMM, GPU shaders, or distributed workers.
     pub fn build_cosine_knn(&self, opts: &BuildOpts) -> Result<Graph> {
         self.build_cosine_knn_on(opts, resolve_engine(None)?)
     }
 
     /// Build a Top-K Cosine KNN similarity [`Graph`] with explicit [`Engine`].
     pub fn build_cosine_knn_on(&self, opts: &BuildOpts, engine: Engine) -> Result<Graph> {
+        ensure_builtin_backends();
         if opts.top_k == 0 {
             return Err(Error::InvalidArgument("opts.top_k must be >= 1".into()));
         }
@@ -1962,13 +1555,26 @@ impl VectorSet {
                 opts.threshold_tau
             )));
         }
-        if matches!(engine, Engine::Ring(_)) {
-            return Err(Error::BackendUnsupported {
-                backend: "ring".into(),
-                algorithm: "build_cosine_knn".into(),
-                reason: "use single-node multi-core SIMD / GPU tiled build_cosine_knn or feature-based build_minhash on ring".into(),
-            });
+
+        if let Engine::Named(ref name) = engine
+            && let Some(dist_builder) = lookup_distributed_builder(name)
+        {
+            let mut csr = dist_builder.build_cosine_knn_graph(self, opts)?;
+            if csr.node_names.is_none() && csr.num_nodes == self.inner.num_nodes {
+                csr.node_names.clone_from(&self.inner.node_names);
+            }
+            let tile_nodes = opts.tile_nodes.max(1);
+            if let Some(ref dir) = opts.out_dir {
+                export_graph_graphar(&csr, dir, tile_nodes)?;
+                if opts.return_disk_scanned {
+                    return scan_graphar(dir);
+                }
+            }
+            return Ok(Graph::from_csr(csr));
         }
+
+        // Validate explicit backend upfront:
+        let _ = global_registry().resolve_kernel(&engine, KernelOp::CosineKnn, 0, opts.top_k)?;
 
         let tile_nodes = opts.tile_nodes.max(1);
         if self.inner.num_nodes == 0 {
@@ -1987,19 +1593,22 @@ impl VectorSet {
             .map(|t| self.inner.slice_tile(t * tile_nodes, tile_nodes))
             .collect::<Result<Vec<_>>>()?;
 
-        let device = engine.to_compute_device();
         let mut csr_tiles = Vec::with_capacity(num_tiles);
         for anchor in &shards {
             let mut workspace =
                 TopKHeapWorkspace::new(anchor.start_node_id, anchor.num_nodes, opts.top_k)?;
             for incoming in &shards {
-                fused_cosine_knn_topk_inplace(
-                    anchor,
-                    incoming,
-                    opts.threshold_tau,
-                    device,
-                    &mut workspace,
+                let work_est = anchor
+                    .num_nodes
+                    .saturating_mul(incoming.num_nodes)
+                    .saturating_mul(anchor.dim);
+                let kernel = global_registry().resolve_kernel(
+                    &engine,
+                    KernelOp::CosineKnn,
+                    work_est,
+                    opts.top_k,
                 )?;
+                kernel.cosine_knn_tile(anchor, incoming, opts.threshold_tau, &mut workspace)?;
             }
             csr_tiles.push(workspace.into_csr_tile()?);
         }
@@ -2029,22 +1638,19 @@ pub fn import_csv(path: &Path, has_header: bool, delimiter: u8, directed: bool) 
     )?))
 }
 
-/// Import an existing graph into memory from a CSV/TSV edge list with explicit column names
-/// (`src_col`, `dst_col`, `weight_col`) and/or a separate vertex CSV (`nodes_path` + `node_col`).
+/// Import an existing graph into memory from a CSV/TSV edge list with explicit column names.
 pub fn import_csv_with(path: &Path, opts: &CsvEdgeOpts) -> Result<Graph> {
     Ok(Graph::from_csr(import_graph_csv_with(path, opts)?))
 }
 
-/// Lazily mount a large CSV/TSV edge list via external 2-pass bucket-sorting into chunked disk files,
-/// returning a `< 1 MB` `DiskScanned` [`Graph`] supporting out-of-core streaming & on-demand subgraphs.
+/// Lazily mount a large CSV/TSV edge list via external 2-pass bucket-sorting into chunked disk files.
 pub fn scan_csv(path: &Path, has_header: bool, delimiter: u8, directed: bool) -> Result<Graph> {
     Ok(Graph::from_catalog(scan_graph_csv(
         path, has_header, delimiter, directed,
     )?))
 }
 
-/// Lazily mount a large CSV/TSV edge list with explicit column names (`src_col`, `dst_col`, `weight_col`),
-/// optional companion `nodes_path` (`node_col`), custom `chunk_nodes`, and persistent `cache_dir`.
+/// Lazily mount a large CSV/TSV edge list with explicit column names and persistent `cache_dir`.
 pub fn scan_csv_with(path: &Path, opts: &CsvEdgeOpts) -> Result<Graph> {
     Ok(Graph::from_catalog(scan_graph_csv_with(path, opts)?))
 }
@@ -2084,14 +1690,14 @@ pub fn import_ipc_mmap(ipc_prefix: &Path) -> Result<Graph> {
     Ok(Graph::from_csr(import_graph_ipc_mmap(ipc_prefix)?))
 }
 
-/// Lazily mount an Apache GraphAr directory (`< 1 MB` initial RAM) for out-of-core streaming & on-demand chunk queries.
+/// Lazily mount an Apache GraphAr directory (`< 1 MB` initial RAM) for out-of-core streaming.
 pub fn scan_graphar(root_dir: &Path) -> Result<Graph> {
     Ok(Graph::from_catalog(DiskGraphCatalog::scan_graphar(
         root_dir,
     )?))
 }
 
-/// Lazily mount 64-byte aligned Arrow IPC graph files (`< 1 MB` initial RAM) for sliding-window out-of-core streaming.
+/// Lazily mount 64-byte aligned Arrow IPC graph files (`< 1 MB` initial RAM).
 pub fn scan_ipc(ipc_prefix: &Path, chunk_nodes: usize) -> Result<Graph> {
     Ok(Graph::from_catalog(DiskGraphCatalog::scan_ipc(
         ipc_prefix,
@@ -2161,8 +1767,7 @@ pub fn scan_features_parquet(
     load_features_parquet(path, node_col, features_col, weighted_idf)
 }
 
-/// Lazily shard and rarity-encode a multi-gigabyte CSV feature table onto Arrow IPC disk tiles
-/// (`< 1 MB` + vocabulary IDF in RAM) for out-of-core `build_jaccard`, `build_minhash`, and `implicit_ppr`.
+/// Lazily shard and rarity-encode a multi-gigabyte CSV feature table onto Arrow IPC disk tiles.
 pub fn scan_features_csv(
     path: &Path,
     has_header: bool,
@@ -2179,8 +1784,7 @@ pub fn scan_features_csv(
     )?))
 }
 
-/// Lazily shard and rarity-encode a CSV feature table onto Arrow IPC disk tiles with explicit
-/// `node_col` / `features_col`, `tile_nodes`, and optional `cache_dir`.
+/// Lazily shard and rarity-encode a CSV feature table onto Arrow IPC disk tiles with explicit options.
 pub fn scan_features_csv_with(path: &Path, opts: &CsvFeatureOpts) -> Result<FeatureSet> {
     Ok(FeatureSet::from_disk_catalog(core_scan_feat_csv_with(
         path, opts,

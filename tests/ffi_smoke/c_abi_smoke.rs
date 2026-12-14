@@ -14,14 +14,15 @@ use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema, from_ffi};
 use tidegraph_ffi::{
     TgCsvEdgeOptions, TgCsvFeatureOptions, TgEngine, TgF32Buffer, TgFeatureSet, TgGraph, TgStatus,
     TgU32Buffer, TgU64Buffer, TgVectorSet, tg_build_cosine_knn, tg_build_jaccard,
-    tg_encode_features_csr, tg_export_graphar, tg_f32_buffer_free, tg_features_dimensions,
-    tg_features_free, tg_features_implicit_ppr, tg_features_is_disk_scanned, tg_graph_as_raw_csr,
-    tg_graph_betweenness_centrality, tg_graph_bfs, tg_graph_degree, tg_graph_export_arrow_csr,
-    tg_graph_free, tg_graph_has_edge, tg_graph_is_disk_scanned, tg_graph_k_core, tg_graph_leiden,
-    tg_graph_pagerank, tg_graph_stats, tg_graph_subgraph, tg_graph_triangles, tg_graph_wcc,
-    tg_import_csv_ex, tg_import_edges, tg_last_error_message, tg_load_features_csv_ex,
-    tg_load_vectors, tg_reset_engine, tg_scan_csv, tg_scan_features_csv, tg_scan_graphar,
-    tg_u32_buffer_free, tg_u64_buffer_free, tg_vectors_free,
+    tg_current_engine_name, tg_encode_features_csr, tg_export_graphar, tg_f32_buffer_free,
+    tg_features_dimensions, tg_features_free, tg_features_implicit_ppr,
+    tg_features_is_disk_scanned, tg_graph_as_raw_csr, tg_graph_betweenness_centrality,
+    tg_graph_bfs, tg_graph_degree, tg_graph_export_arrow_csr, tg_graph_free, tg_graph_has_edge,
+    tg_graph_is_disk_scanned, tg_graph_k_core, tg_graph_leiden, tg_graph_pagerank, tg_graph_stats,
+    tg_graph_subgraph, tg_graph_triangles, tg_graph_wcc, tg_import_csv_ex, tg_import_edges,
+    tg_last_error_message, tg_list_backends_json, tg_load_features_csv_ex, tg_load_vectors,
+    tg_reset_engine, tg_scan_csv, tg_scan_features_csv, tg_scan_graphar, tg_set_engine_name,
+    tg_string_free, tg_u32_buffer_free, tg_u64_buffer_free, tg_vectors_free,
 };
 
 #[test]
@@ -337,6 +338,20 @@ fn ffi_zero_ctx_lifecycle_arrow_cdata_and_explicit_gpu_guards() {
         );
         assert_eq!(pr_buf.len, 4);
         tg_f32_buffer_free(pr_buf);
+
+        let cpu_name = CString::new("cpu").unwrap();
+        assert_eq!(tg_set_engine_name(cpu_name.as_ptr()), TgStatus::Ok);
+        let mut cur_name_ptr: *mut std::os::raw::c_char = ptr::null_mut();
+        assert_eq!(tg_current_engine_name(&mut cur_name_ptr), TgStatus::Ok);
+        assert_eq!(CStr::from_ptr(cur_name_ptr).to_string_lossy(), "cpu");
+        tg_string_free(cur_name_ptr);
+
+        let mut backends_json_ptr: *mut std::os::raw::c_char = ptr::null_mut();
+        assert_eq!(tg_list_backends_json(&mut backends_json_ptr), TgStatus::Ok);
+        let backends_json = CStr::from_ptr(backends_json_ptr).to_string_lossy();
+        assert!(backends_json.contains("\"cpu\""));
+        assert!(backends_json.contains("\"graphscope\""));
+        tg_string_free(backends_json_ptr);
 
         tg_graph_free(graph);
         tg_features_free(feats);

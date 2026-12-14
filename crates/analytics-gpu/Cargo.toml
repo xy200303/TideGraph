@@ -1,0 +1,18 @@
+[package]
+name = "tg-analytics-gpu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Physical GPU graph analytics operators with BackendCache-resident VRAM CSR/CSC buffers"
+
+[lints]
+workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+tg-backend.workspace = true
+tg-core.workspace = true
+tg-kernels-gpu.workspace = true
+tg-model.workspace = true
+wgpu.workspace = true

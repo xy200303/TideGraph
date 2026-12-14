@@ -40,6 +40,42 @@ inline void set_engine(TgEngine engine) {
     check_status(tg_set_engine(engine));
 }
 
+inline void set_engine_name(const std::string& engine_name) {
+    check_status(tg_set_engine_name(engine_name.c_str()));
+}
+
+[[nodiscard]] inline std::string current_engine_name() {
+    char* raw = nullptr;
+    check_status(tg_current_engine_name(&raw));
+    std::string out = raw != nullptr ? std::string{raw} : std::string{};
+    tg_string_free(raw);
+    return out;
+}
+
+[[nodiscard]] inline std::string list_backends_json() {
+    char* raw = nullptr;
+    check_status(tg_list_backends_json(&raw));
+    std::string out = raw != nullptr ? std::string{raw} : std::string{};
+    tg_string_free(raw);
+    return out;
+}
+
+inline void connect_cluster(
+    const std::vector<std::string>& peers,
+    const std::string& cluster_name = "distributed"
+) {
+    std::vector<const char*> ptrs;
+    ptrs.reserve(peers.size());
+    for (const auto& p : peers) {
+        ptrs.push_back(p.c_str());
+    }
+    check_status(tg_connect_cluster(
+        ptrs.empty() ? nullptr : ptrs.data(),
+        ptrs.size(),
+        cluster_name.empty() ? nullptr : cluster_name.c_str()
+    ));
+}
+
 inline void reset_engine() noexcept {
     tg_reset_engine();
 }

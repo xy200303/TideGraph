@@ -10,20 +10,22 @@ TideGraph is organized as a strict one-way Cargo Workspace enforcing `#[deny(cli
 | Directory | Cargo Package | Responsibility |
 | --- | --- | --- |
 | `crates/tidegraph` | `tidegraph` | Top-level Rust facade (`use tidegraph as tg;`) re-exporting all public types and functions without redundant `TideGraph` prefixes. |
+| `crates/model` & `crates/backend` | `tg-model` / `tg-backend` | Unified `GraphView`, type-erased `BackendCache`, `AnalyticsPlugin`, `KernelPlugin`, open `Engine`, and `BackendRegistry`. |
 | `crates/core` | `tg-core` | `CsrGraph` (+ zero-copy `petgraph::visit` traits), `DiskGraphCatalog`, `BipartiteFeatureSet`, `DenseVectorSet`, IDF encoder, zero-row-alloc CSV / GraphAr / Arrow IPC `mmap` I/O. |
-| `crates/kernels` | `tg-kernels` | Pure memory/VRAM compute kernels: `TopKHeapWorkspace`, PPJoin exact Jaccard (`*_cpu_simd`, `*_cpu_roaring`), 64B DOPH MinHash, `pulp` Tiled Cosine KNN, `cudarc` CUDA PTX & `wgpu` WGSL shaders. |
-| `crates/analytics` | `tg-analytics` | 8 centrality operators, Beamer BFS, $\Delta$-Stepping SSSP, `rustworkx-core` Brandes/A*, Afforest WCC, FW-BW Tarjan SCC, Kahn Toposort, Kruskal MST, Hopcroft-Tarjan Bridges/Cut-Vertices, Leiden, Louvain, LPA, K-Core, DAG Triangles, persistent VRAM `GpuCsrHandle`, `libloading` C plugins. |
-| `crates/runtime` | `tg-runtime` | Dual-state `Graph` (`InMemory` + `< 1 MB` `DiskScanned`), 4-level `Engine` router, 2-slot Ping-Pong streaming, Arrow Flight `RingCluster`, `governor` token-bucket QoS, atomic `CheckpointManifest`. |
-| `crates/server` | `tg-server` | Standalone `tidegraphd` Arrow Flight ring worker binary. |
-| `crates/ffi` | `tg-ffi` | Panic-guarded C99 ABI (`libtidegraph_ffi`, header `include/tidegraph.h`) + Arrow C Data Interface zero-copy exports. |
+| `crates/kernels-cpu` & `crates/kernels-gpu` | `tg-kernels-cpu` / `tg-kernels-gpu` | Physically isolated CPU (`*_cpu_simd`, `*_cpu_roaring`) and GPU (`cudarc` PTX + `wgpu` WGSL) construction kernels. |
+| `crates/analytics-cpu` & `crates/analytics-gpu` | `tg-analytics-cpu` / `tg-analytics-gpu` | 25 CPU operators + isolated physical GPU shaders (64-thread cooperative super-hub workgroups & out-of-core `DiskScanned` GPU streaming). |
+| `crates/runtime` | `tg-runtime` | Dual-state `Graph` (`InMemory` + `< 1 MB` `DiskScanned`), 4-level `Engine` router, 2-slot Ping-Pong streaming, atomic `CheckpointManifest`. |
+| `crates/distributed` & `crates/server` | `tg-distributed` / `tg-server` | Single-process `tidegraphd` P2P worker mesh, `TGD1` binary wire codec, persistent `TcpConnectionPool`, token auth, and direct `GraphAr` loading. |
+| `crates/ffi` | `tg-ffi` | Panic-guarded C99 ABI (`libtidegraph_ffi`, header `include/tidegraph.h`, 77 symbols) + Arrow C Data Interface zero-copy exports. |
 
 ## Top-Level Functions (`use tidegraph as tg;`)
 
-### 1. Engine Control & Distributed Ring
+### 1. Pluggable Backend Registry & Distributed Cluster
 
-- `tg::set_engine(engine: Engine) -> Result<()>` / `tg::reset_engine()`
+- `tg::set_engine(engine: Engine)` / `tg::set_engine_by_name(name: &str)` / `tg::reset_engine()`
 - `tg::with_engine<T, F: FnOnce() -> Result<T>>(engine: Engine, f: F) -> Result<T>`
-- `tg::connect_ring(peers: Vec<String>, local_rank: usize, max_net_bw_bps: u64) -> Result<RingCluster>`
+- `tg::list_backends() -> Vec<BackendInfo>` / `tg::register_analytics_plugin(...)`
+- `tg::connect_cluster(peers: Vec<String>, name: Option<&str>) -> Result<ClusterHandle>` / `tg::connect_cluster_with_options(opts: ClusterOptions) -> Result<ClusterHandle>`
 
 ### 2. Import, `< 1 MB` Scan, and Export (`import_*` / `scan_*` / `export_*`)
 

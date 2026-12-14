@@ -21,21 +21,24 @@ pip install maturin
 maturin develop --release
 ```
 
-## Engine Control & Distributed Ring
+## Engine Control, GraphScope & Single-Process Distributed Workers
 
 ```python
 import tidegraph as tg
 
-# Process-wide default ("auto" | "cpu" | "cpu_simd" | "cpu_roaring" | "gpu" | "cuda" | "wgpu")
-tg.set_engine("auto")
+# Inspect registered backends ("cpu", "wgpu", "cuda", "graphscope", or custom cluster names)
+for b in tg.list_backends():
+    print(b.name, b.tier, b.available)
 
-# Thread-local scoped override (guaranteed cleanup on block exit)
+# Process-wide default or thread-local scoped override
+tg.set_engine("auto")
 with tg.use_engine("cpu"):
     g = tg.import_csv("edges.csv", directed=False)
     pr = g.pagerank(alpha=0.85)
 
-# Explicit single-call override (fails fast if physical GPU is unavailable!)
-# pr_gpu = g.pagerank(alpha=0.85, engine="gpu")
+# Connect to single-process `python -m tidegraph worker` or `tidegraphd` TCP endpoints
+# cluster = tg.connect_cluster(["10.0.0.1:7687", "10.0.0.2:7687"], token="my-secret")
+# Or attach a live GraphScope session: `tg.backends.register_graphscope(sess)`
 ```
 
 ## Module-Level Loaders (`import_*`, `scan_*`, `load_*`)

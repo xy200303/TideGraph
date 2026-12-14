@@ -51,7 +51,7 @@ cmake --install build/cpp --config Release --prefix /opt/tidegraph
 This installs `tidegraph.h`, `tidegraph/tidegraph.hpp`, the shared library, `lib/cmake/tidegraph/`, `lib/pkgconfig/tidegraph.pc`, and the dual-license texts under `share/doc/tidegraph`. Then:
 
 ```cmake
-find_package(tidegraph 0.3 REQUIRED)   # add /opt/tidegraph to CMAKE_PREFIX_PATH
+find_package(tidegraph 0.4 REQUIRED)   # add /opt/tidegraph to CMAKE_PREFIX_PATH
 target_link_libraries(my_app PRIVATE tidegraph::tidegraph)
 ```
 
@@ -61,7 +61,7 @@ Or build it as part of your project:
 include(FetchContent)
 FetchContent_Declare(tidegraph
   GIT_REPOSITORY https://github.com/xy200303/TideGraph.git
-  GIT_TAG v0.3.0
+  GIT_TAG v0.4.0
   SOURCE_SUBDIR sdks/cpp)
 FetchContent_MakeAvailable(tidegraph)
 target_link_libraries(my_app PRIVATE tidegraph::tidegraph)

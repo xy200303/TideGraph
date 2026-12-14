@@ -1,0 +1,562 @@
+//! Pluggable [`AnalyticsPlugin`] and [`KernelPlugin`] traits, operator enums, and capability descriptors.
+
+use serde::{Deserialize, Serialize};
+use tg_core::{EntityTileShard, Error, Result, VectorTileShard};
+use tg_model::{BackingKind, FeatureView, GraphView};
+
+use crate::doph_sig::DophSignatureShard;
+use crate::topk_heap::TopKHeapWorkspace;
+use crate::types::{
+    CommunityResult, HitsResult, ImplicitPprResult, PageRankResult, QualityObjective,
+    TriangleResult,
+};
+
+/// Execution tier of a registered plugin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BackendTier {
+    /// Local multi-core CPU (`cpu`, `cpu_simd`, `cpu_roaring`).
+    LocalCpu,
+    /// Local physical GPU (`wgpu`, `cuda`).
+    LocalGpu,
+    /// Dynamically attached host-language or external C plugin.
+    ExternalPlugin,
+    /// Multi-worker distributed cluster (`graphscope`, `distributed`).
+    Distributed,
+}
+
+impl BackendTier {
+    /// Canonical tier label for JSON introspection.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::LocalCpu => "local_cpu",
+            Self::LocalGpu => "local_gpu",
+            Self::ExternalPlugin => "external_plugin",
+            Self::Distributed => "distributed",
+        }
+    }
+}
+
+/// Capability level declared by a plugin for a specific operator and storage residency.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Support {
+    /// Fully supported for all valid parameters.
+    Full,
+    /// Supported under a documented constraint (e.g. `"k_samples = Some(K) only"` or `"undirected only"`).
+    Partial(&'static str),
+    /// Unsupported on this backend, with a concrete actionable reason.
+    None(&'static str),
+}
+
+impl Support {
+    /// True if `Full` or `Partial`.
+    #[inline]
+    pub fn is_supported(self) -> bool {
+        !matches!(self, Self::None(_))
+    }
+
+    /// Return the human-readable reason when `None`.
+    #[inline]
+    pub fn unsupported_reason(self) -> Option<&'static str> {
+        match self {
+            Self::None(reason) => Some(reason),
+            _ => None,
+        }
+    }
+}
+
+/// Complete enumeration of TideGraph's 25 graph analysis operators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AnalyticsOp {
+    DegreeCentrality,
+    EigenvectorCentrality,
+    KatzCentrality,
+    PageRank,
+    Ppr,
+    ImplicitPpr,
+    Hits,
+    BetweennessCentrality,
+    ClosenessCentrality,
+    HarmonicCentrality,
+    Bfs,
+    Sssp,
+    Astar,
+    Wcc,
+    Scc,
+    Toposort,
+    Mst,
+    ArticulationPoints,
+    Bridges,
+    Leiden,
+    Louvain,
+    Lpa,
+    KCore,
+    Triangles,
+    ClusteringCoefficient,
+}
+
+impl AnalyticsOp {
+    /// Canonical list of all 25 analytics operators in stable declaration order.
+    pub const ALL: [Self; 25] = [
+        Self::DegreeCentrality,
+        Self::EigenvectorCentrality,
+        Self::KatzCentrality,
+        Self::PageRank,
+        Self::Ppr,
+        Self::ImplicitPpr,
+        Self::Hits,
+        Self::BetweennessCentrality,
+        Self::ClosenessCentrality,
+        Self::HarmonicCentrality,
+        Self::Bfs,
+        Self::Sssp,
+        Self::Astar,
+        Self::Wcc,
+        Self::Scc,
+        Self::Toposort,
+        Self::Mst,
+        Self::ArticulationPoints,
+        Self::Bridges,
+        Self::Leiden,
+        Self::Louvain,
+        Self::Lpa,
+        Self::KCore,
+        Self::Triangles,
+        Self::ClusteringCoefficient,
+    ];
+
+    /// Snake-case method identifier used in diagnostics and capability JSON.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DegreeCentrality => "degree_centrality",
+            Self::EigenvectorCentrality => "eigenvector_centrality",
+            Self::KatzCentrality => "katz_centrality",
+            Self::PageRank => "pagerank",
+            Self::Ppr => "ppr",
+            Self::ImplicitPpr => "implicit_ppr",
+            Self::Hits => "hits",
+            Self::BetweennessCentrality => "betweenness_centrality",
+            Self::ClosenessCentrality => "closeness_centrality",
+            Self::HarmonicCentrality => "harmonic_centrality",
+            Self::Bfs => "bfs",
+            Self::Sssp => "sssp",
+            Self::Astar => "astar",
+            Self::Wcc => "wcc",
+            Self::Scc => "scc",
+            Self::Toposort => "toposort",
+            Self::Mst => "mst",
+            Self::ArticulationPoints => "articulation_points",
+            Self::Bridges => "bridges",
+            Self::Leiden => "leiden",
+            Self::Louvain => "louvain",
+            Self::Lpa => "lpa",
+            Self::KCore => "k_core",
+            Self::Triangles => "triangles",
+            Self::ClusteringCoefficient => "clustering_coefficient",
+        }
+    }
+}
+
+/// Complete enumeration of TideGraph's tiled similarity graph construction kernels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum KernelOp {
+    /// Lossless exact weighted/unweighted Jaccard via PPJoin rarity prefix filtering (`build_jaccard`).
+    Jaccard,
+    /// Approximate Jaccard via 64-byte DOPH 4-bit MinHash signatures (`build_minhash`).
+    MinHash,
+    /// Tiled dense L2-normalized Cosine KNN (`build_cosine_knn`).
+    CosineKnn,
+}
+
+impl KernelOp {
+    /// Canonical list of all 3 graph construction kernel operators.
+    pub const ALL: [Self; 3] = [Self::Jaccard, Self::MinHash, Self::CosineKnn];
+
+    /// Snake-case method identifier used in diagnostics and capability JSON.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Jaccard => "build_jaccard",
+            Self::MinHash => "build_minhash",
+            Self::CosineKnn => "build_cosine_knn",
+        }
+    }
+}
+
+/// Construct a typed [`Error::BackendUnsupported`] for an unimplemented [`AnalyticsOp`].
+pub fn unsupported_analytics_op(backend: &str, op: AnalyticsOp, reason: &str) -> Error {
+    Error::BackendUnsupported {
+        backend: backend.to_string(),
+        algorithm: op.as_str().to_string(),
+        reason: reason.to_string(),
+    }
+}
+
+/// Construct a typed [`Error::BackendUnsupported`] for an unimplemented [`KernelOp`].
+pub fn unsupported_kernel_op(backend: &str, op: KernelOp, reason: &str) -> Error {
+    Error::BackendUnsupported {
+        backend: backend.to_string(),
+        algorithm: op.as_str().to_string(),
+        reason: reason.to_string(),
+    }
+}
+
+/// Pluggable graph analytics backend contract.
+///
+/// Every operator defaults to returning [`Error::BackendUnsupported`]. A backend overrides only the
+/// operators it genuinely implements, guaranteeing zero silent CPU fallback.
+pub trait AnalyticsPlugin: Send + Sync + 'static {
+    /// Unique lowercase plugin identifier (e.g. `"cpu"`, `"wgpu"`, `"cuda"`, `"graphscope"`, `"distributed"`).
+    fn name(&self) -> &str;
+
+    /// Execution tier (`LocalCpu`, `LocalGpu`, `ExternalPlugin`, `Distributed`).
+    fn tier(&self) -> BackendTier;
+
+    /// Probe whether hardware drivers or remote cluster sessions are ready at runtime.
+    fn check_available(&self) -> std::result::Result<(), String>;
+
+    /// Single source of truth declaring support for `op` under `backing`.
+    fn supports(&self, op: AnalyticsOp, backing: BackingKind) -> Support;
+
+    fn degree_centrality(&self, g: &GraphView<'_>, weighted: bool) -> Result<Vec<f32>> {
+        let _ = (g, weighted);
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::DegreeCentrality,
+            "operator is not implemented on this backend",
+        ))
+    }
+
+    fn eigenvector_centrality(
+        &self,
+        g: &GraphView<'_>,
+        max_iters: u32,
+        tol: f32,
+    ) -> Result<PageRankResult> {
+        let _ = (g, max_iters, tol);
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::EigenvectorCentrality,
+            "operator is not implemented on this backend",
+        ))
+    }
+
+    fn katz_centrality(
+        &self,
+        g: &GraphView<'_>,
+        alpha: f32,
+        beta: f32,
+        max_iters: u32,
+        tol: f32,
+    ) -> Result<PageRankResult> {
+        let _ = (g, alpha, beta, max_iters, tol);
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::KatzCentrality,
+            "operator is not implemented on this backend",
+        ))
+    }
+
+    fn pagerank(
+        &self,
+        g: &GraphView<'_>,
+        alpha: f32,
+        max_iters: u32,
+        tol_l1: f32,
+    ) -> Result<PageRankResult> {
+        let _ = (g, alpha, max_iters, tol_l1);
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::PageRank,
+            "operator is not implemented on this backend",
+        ))
+    }
+
+    fn ppr(
+        &self,
+        g: &GraphView<'_>,
+        seeds: &[u32],
+        alpha: f32,
+        max_iters: u32,
+        tol_l1: f32,
+    ) -> Result<PageRankResult> {
+        let _ = (g, seeds, alpha, max_iters, tol_l1);
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::Ppr,
+            "operator is not implemented on this backend",
+        ))
+    }
+
+    fn implicit_ppr(
+        &self,
+        features: &FeatureView<'_>,
+        seeds: &[u32],
+        alpha: f32,
+        max_iters: u32,
+        tol_l1: f32,
+    ) -> Result<ImplicitPprResult> {
+        let _ = (features, seeds, alpha, max_iters, tol_l1);
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::ImplicitPpr,
+            "operator is not implemented on this backend",
+        ))
+    }
+
+    fn hits(&self, g: &GraphView<'_>, max_iters: u32, tol: f32) -> Result<HitsResult> {
+        let _ = (g, max_iters, tol);
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::Hits,
+            "operator is not implemented on this backend",
+        ))
+    }
+
+    fn betweenness_centrality(
+        &self,
+        g: &GraphView<'_>,
+        k_samples: Option<usize>,
+        normalized: bool,
+    ) -> Result<Vec<f32>> {
+        let _ = (g, k_samples, normalized);
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::BetweennessCentrality,
+            "operator is not implemented on this backend",
+        ))
+    }
+
+    fn closeness_centrality(
+        &self,
+        g: &GraphView<'_>,
+        k_samples: Option<usize>,
+    ) -> Result<Vec<f32>> {
+        let _ = (g, k_samples);
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::ClosenessCentrality,
+            "operator is not implemented on this backend",
+        ))
+    }
+
+    fn harmonic_centrality(&self, g: &GraphView<'_>, k_samples: Option<usize>) -> Result<Vec<f32>> {
+        let _ = (g, k_samples);
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::HarmonicCentrality,
+            "operator is not implemented on this backend",
+        ))
+    }
+
+    fn bfs(&self, g: &GraphView<'_>, source: u32) -> Result<Vec<u32>> {
+        let _ = (g, source);
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::Bfs,
+            "operator is not implemented on this backend",
+        ))
+    }
+
+    fn sssp(&self, g: &GraphView<'_>, source: u32, delta: f32) -> Result<Vec<f32>> {
+        let _ = (g, source, delta);
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::Sssp,
+            "operator is not implemented on this backend",
+        ))
+    }
+
+    fn astar(
+        &self,
+        g: &GraphView<'_>,
+        source: u32,
+        target: u32,
+        heuristic: &mut dyn FnMut(u32) -> f32,
+    ) -> Result<Option<(f32, Vec<u32>)>> {
+        let _ = (g, source, target, heuristic);
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::Astar,
+            "point-to-point A* is a sequential priority-queue search; use sssp for parallel shortest paths",
+        ))
+    }
+
+    fn wcc(&self, g: &GraphView<'_>) -> Result<Vec<u32>> {
+        let _ = g;
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::Wcc,
+            "operator is not implemented on this backend",
+        ))
+    }
+
+    fn scc(&self, g: &GraphView<'_>) -> Result<Vec<u32>> {
+        let _ = g;
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::Scc,
+            "Tarjan SCC is CPU-exact; use wcc for parallel weak connectivity",
+        ))
+    }
+
+    fn toposort(&self, g: &GraphView<'_>) -> Result<Vec<u32>> {
+        let _ = g;
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::Toposort,
+            "operator is not implemented on this backend",
+        ))
+    }
+
+    fn mst(&self, g: &GraphView<'_>) -> Result<Vec<(u32, u32, f32)>> {
+        let _ = g;
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::Mst,
+            "Kruskal MST is CPU-only; use wcc for parallel connectivity",
+        ))
+    }
+
+    fn articulation_points(&self, g: &GraphView<'_>) -> Result<Vec<u32>> {
+        let _ = g;
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::ArticulationPoints,
+            "DFS biconnected articulation points run on CPU",
+        ))
+    }
+
+    fn bridges(&self, g: &GraphView<'_>) -> Result<Vec<(u32, u32)>> {
+        let _ = g;
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::Bridges,
+            "DFS bridge detection runs on CPU",
+        ))
+    }
+
+    fn leiden(
+        &self,
+        g: &GraphView<'_>,
+        resolution: f32,
+        objective: QualityObjective,
+    ) -> Result<CommunityResult> {
+        let _ = (g, resolution, objective);
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::Leiden,
+            "multi-level Leiden refinement runs on CPU",
+        ))
+    }
+
+    fn louvain(&self, g: &GraphView<'_>, resolution: f32) -> Result<CommunityResult> {
+        let _ = (g, resolution);
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::Louvain,
+            "operator is not implemented on this backend",
+        ))
+    }
+
+    fn lpa(&self, g: &GraphView<'_>, max_iters: u32) -> Result<CommunityResult> {
+        let _ = (g, max_iters);
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::Lpa,
+            "operator is not implemented on this backend",
+        ))
+    }
+
+    fn k_core(&self, g: &GraphView<'_>) -> Result<Vec<u32>> {
+        let _ = g;
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::KCore,
+            "degree-bucket peeling runs on CPU",
+        ))
+    }
+
+    fn triangles(&self, g: &GraphView<'_>) -> Result<TriangleResult> {
+        let _ = g;
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::Triangles,
+            "operator is not implemented on this backend",
+        ))
+    }
+
+    fn clustering_coefficient(&self, g: &GraphView<'_>) -> Result<Vec<f32>> {
+        Ok(self.triangles(g)?.local_clustering)
+    }
+}
+
+/// Pluggable similarity & embedding tile construction kernel contract.
+pub trait KernelPlugin: Send + Sync + 'static {
+    /// Unique lowercase plugin identifier (e.g. `"cpu_simd"`, `"cpu_roaring"`, `"wgpu"`, `"cuda"`).
+    fn name(&self) -> &str;
+
+    /// Execution tier (`LocalCpu`, `LocalGpu`, `ExternalPlugin`, `Distributed`).
+    fn tier(&self) -> BackendTier;
+
+    /// Probe whether hardware drivers are ready at runtime.
+    fn check_available(&self) -> std::result::Result<(), String>;
+
+    /// Declare support for a tiled construction kernel.
+    fn supports_kernel(&self, op: KernelOp) -> Support;
+
+    /// Maximum Top-K neighbors per vertex supported by this kernel (`usize::MAX` for CPU).
+    fn max_top_k(&self) -> usize {
+        usize::MAX
+    }
+
+    fn jaccard_tile(
+        &self,
+        anchor_shard: &EntityTileShard,
+        incoming_shard: &EntityTileShard,
+        idf_weights: &[f32],
+        threshold_tau: f32,
+        workspace: &mut TopKHeapWorkspace,
+    ) -> Result<()> {
+        let _ = (
+            anchor_shard,
+            incoming_shard,
+            idf_weights,
+            threshold_tau,
+            workspace,
+        );
+        Err(unsupported_kernel_op(
+            self.name(),
+            KernelOp::Jaccard,
+            "exact rarity-prefix filtered Jaccard (build_jaccard) is a CPU/Distributed algorithm; use build_minhash or build_cosine_knn for GPU execution",
+        ))
+    }
+
+    fn minhash_tile(
+        &self,
+        anchor_sigs: &DophSignatureShard,
+        incoming_sigs: &DophSignatureShard,
+        threshold_tau: f32,
+        workspace: &mut TopKHeapWorkspace,
+    ) -> Result<()> {
+        let _ = (anchor_sigs, incoming_sigs, threshold_tau, workspace);
+        Err(unsupported_kernel_op(
+            self.name(),
+            KernelOp::MinHash,
+            "DOPH MinHash tile kernel is not implemented on this backend",
+        ))
+    }
+
+    fn cosine_knn_tile(
+        &self,
+        anchor_vecs: &VectorTileShard,
+        incoming_vecs: &VectorTileShard,
+        threshold_tau: f32,
+        workspace: &mut TopKHeapWorkspace,
+    ) -> Result<()> {
+        let _ = (anchor_vecs, incoming_vecs, threshold_tau, workspace);
+        Err(unsupported_kernel_op(
+            self.name(),
+            KernelOp::CosineKnn,
+            "Cosine KNN tile kernel is not implemented on this backend",
+        ))
+    }
+}

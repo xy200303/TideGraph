@@ -50,11 +50,13 @@ All computation lives in the Rust workspace. The language SDKs only manage handl
 ```text
 tidegraph / tg-server / tg-ffi
         │
-tg-runtime     Graph handle, backend routing, out-of-core streaming, Flight ring
+tg-distributed   single-process P2P worker mesh, binary wire codec, GraphAr direct load
         │
-tg-analytics   centrality, paths, connectivity, communities
+tg-runtime       dual-state Graph handle, 4-level Engine routing, out-of-core streaming
         │
-tg-kernels     Jaccard, MinHash, cosine KNN on CPU, CUDA and wgpu
+tg-analytics-{cpu,gpu}   25 CPU operators + isolated GPU hub-cooperative & streaming shaders
         │
-tg-core        CSR storage, CSV / GraphAr / mmap readers
+tg-kernels-{cpu,gpu}     Jaccard, MinHash, cosine KNN across CPU SIMD, CUDA PTX and wgpu
+        │
+tg-backend / tg-model / tg-core   BackendRegistry, GraphView, CSR storage, CSV / GraphAr / mmap
 ```

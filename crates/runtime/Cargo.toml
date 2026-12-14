@@ -4,28 +4,23 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Zero-ctx unified Graph/FeatureSet/VectorSet handles, 4-level Engine routing, OnceLock GPU cache, out-of-core double buffering, and Flight ring"
+description = "Unified Graph/FeatureSet/VectorSet handles, BackendRegistry plugin wiring, out-of-core double buffering, and checkpointing"
 
 [lints]
 workspace = true
 
 [features]
 default = []
-gpu = ["tg-kernels/gpu", "tg-analytics/gpu"]
+gpu = ["dep:tg-kernels-gpu", "dep:tg-analytics-gpu"]
 
 [dependencies]
-arrow-array.workspace = true
-arrow-flight.workspace = true
-arrow-ipc.workspace = true
-arrow-schema.workspace = true
-futures.workspace = true
-governor.workspace = true
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tg-analytics.workspace = true
+tg-analytics-cpu.workspace = true
+tg-analytics-gpu = { workspace = true, optional = true }
+tg-backend.workspace = true
 tg-core.workspace = true
-tg-kernels.workspace = true
-tokio.workspace = true
-tokio-stream.workspace = true
-tonic.workspace = true
+tg-kernels-cpu.workspace = true
+tg-kernels-gpu = { workspace = true, optional = true }
+tg-model.workspace = true

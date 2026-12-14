@@ -21,12 +21,14 @@ use std::sync::Mutex;
 use arrow::array::Array;
 use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema, to_ffi};
 use tg_core::{CsvEdgeOpts, CsvFeatureOpts, Error};
+use tg_distributed::connect_cluster;
 use tg_runtime::{
-    BuildOpts, Engine, FeatureSet, Graph, VectorSet, encode_features_csr, export_csv,
-    export_graphar, export_ipc, import_csr, import_csv, import_csv_with, import_edges,
-    import_graphar, import_ipc_mmap, load_features_csv, load_features_csv_with,
-    load_features_parquet, load_vectors, reset_engine, resolve_engine, scan_csv_with,
-    scan_features_csv_with, scan_graphar, scan_ipc, set_engine,
+    BuildOpts, Engine, FeatureSet, Graph, VectorSet, current_engine, encode_features_csr,
+    ensure_builtin_backends, export_csv, export_graphar, export_ipc, import_csr, import_csv,
+    import_csv_with, import_edges, import_graphar, import_ipc_mmap, list_backends_json,
+    load_features_csv, load_features_csv_with, load_features_parquet, load_vectors, reset_engine,
+    resolve_engine, scan_csv_with, scan_features_csv_with, scan_graphar, scan_ipc, set_engine,
+    set_engine_by_name,
 };
 
 /// Last error text, shared by every thread.
@@ -380,6 +382,97 @@ pub extern "C" fn tg_set_engine(engine: TgEngine) -> TgStatus {
 #[unsafe(no_mangle)]
 pub extern "C" fn tg_reset_engine() {
     let _ = catch_unwind(AssertUnwindSafe(reset_engine));
+}
+
+fn alloc_c_string(text: String) -> Result<*mut c_char, Error> {
+    let clean = text.replace('\0', " ");
+    CString::new(clean)
+        .map(CString::into_raw)
+        .map_err(|e| Error::Internal(format!("NUL byte in FFI string: {}", e)))
+}
+
+/// Set the process-wide default engine by registered plugin name (e.g. `"cpu"`, `"gpu"`,
+/// `"cuda"`, `"wgpu"`, `"distributed"`, `"graphscope"`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_set_engine_name(engine_name: *const c_char) -> TgStatus {
+    ffi_guard(|| {
+        ensure_builtin_backends();
+        let name = unsafe { cstr_to_str(engine_name, "engine_name")? };
+        set_engine_by_name(name)
+    })
+}
+
+/// Query the currently active engine name on the calling thread (`*out_name` must be freed via [`tg_string_free`]).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_current_engine_name(out_name: *mut *mut c_char) -> TgStatus {
+    ffi_guard(|| {
+        if out_name.is_null() {
+            return Err(Error::InvalidArgument("null out_name pointer".into()));
+        }
+        ensure_builtin_backends();
+        let eng = current_engine()?;
+        let raw = alloc_c_string(eng.as_str().to_string())?;
+        unsafe {
+            *out_name = raw;
+        }
+        Ok(())
+    })
+}
+
+/// Serialize all registered backends, availability status, and supported operators as JSON
+/// (`*out_json` must be freed via [`tg_string_free`]).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_list_backends_json(out_json: *mut *mut c_char) -> TgStatus {
+    ffi_guard(|| {
+        if out_json.is_null() {
+            return Err(Error::InvalidArgument("null out_json pointer".into()));
+        }
+        ensure_builtin_backends();
+        let json = list_backends_json()?;
+        let raw = alloc_c_string(json)?;
+        unsafe {
+            *out_json = raw;
+        }
+        Ok(())
+    })
+}
+
+/// Register a `tg-distributed` peer-to-peer worker cluster in the global `BackendRegistry` under
+/// `cluster_name` (pass NULL or `""` for `"distributed"`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_connect_cluster(
+    peer_addrs: *const *const c_char,
+    peer_count: usize,
+    cluster_name: *const c_char,
+) -> TgStatus {
+    ffi_guard(|| {
+        if peer_addrs.is_null() || peer_count == 0 {
+            return Err(Error::InvalidArgument(
+                "peer_addrs must be non-null and peer_count >= 1".into(),
+            ));
+        }
+        let ptr_slice = unsafe { slice::from_raw_parts(peer_addrs, peer_count) };
+        let mut peers = Vec::with_capacity(peer_count);
+        for &p in ptr_slice {
+            let s = unsafe { cstr_to_str(p, "peer_addr")? };
+            peers.push(s.to_string());
+        }
+        let name_opt = parse_optional_string(cluster_name, "cluster_name")?;
+        let _ = connect_cluster(peers, name_opt.as_deref())?;
+        Ok(())
+    })
+}
+
+/// Free a heap-allocated NUL-terminated string returned by `tg_current_engine_name` or `tg_list_backends_json`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_string_free(s: *mut c_char) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !s.is_null() {
+            unsafe {
+                drop(CString::from_raw(s));
+            }
+        }
+    }));
 }
 
 /// Version of the linked library, taken from the crate manifest at compile time.
@@ -1576,7 +1669,7 @@ pub unsafe extern "C" fn tg_graph_leiden(
         let g = unsafe { &(*graph).inner };
         let res = g.leiden_on(
             resolution,
-            tg_analytics::QualityObjective::Modularity,
+            tg_runtime::QualityObjective::Modularity,
             resolve_c_engine(engine)?,
         )?;
         unsafe {

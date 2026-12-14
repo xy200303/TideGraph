@@ -14,7 +14,7 @@ import "github.com/xy200303/TideGraph/sdks/go" // package tidegraph
 
 | Mode | Build | What works |
 | --- | --- | --- |
-| Remote client | default, `CGO_ENABLED=0` is fine | `DialRing` and the ring client. Local graph functions return `ErrCgoNotEnabledBuild`. |
+| Remote client | default, `CGO_ENABLED=0` is fine | `DialCluster`, `(*Cluster).PingPeers`, `(*Cluster).PingWorkersRPC`, `ConfigSnapshot`, `Close`. Local graph functions return `ErrCgoNotEnabledBuild`. |
 | In-process | `-tags tidegraph_cgo` | Everything: import, scan, build, algorithms, through the native library `libtidegraph_ffi`. |
 
 `Version()` reports the native library version in in-process builds; the remote-client build has no

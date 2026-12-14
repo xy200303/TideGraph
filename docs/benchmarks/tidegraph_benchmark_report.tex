@@ -1,10 +1,10 @@
-% TideGraph (汐图) v0.2.0 跨库性能与数值精度技术报告
+% TideGraph (汐图) v0.4.0 分轨性能与数值精度技术报告（CPU / GPU / 分布式计算）
 % 编译引擎：XeLaTeX + ctexart
 % 编译命令：xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex
 \PassOptionsToPackage{AutoFakeBold}{xeCJK}
 \documentclass[11pt,a4paper]{ctexart}
 
-\usepackage[margin=2.5cm]{geometry}
+\usepackage[margin=2.45cm]{geometry}
 \usepackage{microtype}
 \usepackage{booktabs}
 \usepackage{colortbl}
@@ -26,7 +26,7 @@
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta,positioning,calc}
 
-\setstretch{1.42}
+\setstretch{1.40}
 \raggedbottom
 \renewcommand{\topfraction}{0.92}
 \renewcommand{\bottomfraction}{0.85}
@@ -98,15 +98,15 @@
   urlcolor=mainblue,
   citecolor=mainblue,
   bookmarksnumbered=true,
-  pdftitle={TideGraph v0.2.0 跨库性能与数值精度技术报告},
+  pdftitle={TideGraph v0.4.0 分轨性能与数值精度技术报告（CPU / GPU / 分布式计算）},
   pdfauthor={TideGraph 核心工程组 (GitHub: xy200303)}
 }
 
-\title{\vspace{-2.3cm}\bfseries\LARGE TideGraph（汐图）v0.2.0 跨库性能与数值精度技术报告\\[3pt]
-\large ——面向幂律共现构图、高维近邻检索与大规模图挖掘的速度与精度实测}
+\title{\vspace{-2.3cm}\bfseries\LARGE TideGraph（汐图）v0.4.0 分轨性能与数值精度技术报告\\[3pt]
+\large ——按 CPU 多核/核外、物理 GPU 与单进程分布式计算分轨的速度与精度实测}
 \author{\small 开源仓库：\url{https://github.com/xy200303/TideGraph}\quad 在线文档：\url{https://tg.xyun.dev}\\[1pt]
-\small 引擎栈：Rust 2024 Workspace $\cdot$ C99 ABI / Arrow 零拷贝 $\cdot$ Python / Go / C++20 多语言 SDK}
-\date{\vspace{-0.4em}\small 2026 年 12 月 11 日}
+\small 引擎栈：Rust 2024 可插拔 \texttt{BackendRegistry} $\cdot$ C99 ABI / Arrow 零拷贝 $\cdot$ Python / Go / C++20 SDK}
+\date{\vspace{-0.4em}\small 2026 年 12 月 14 日}
 
 \setlength{\emergencystretch}{2.2em}
 \clubpenalty=10000
@@ -117,27 +117,29 @@
 \thispagestyle{empty}
 \vspace{-1.3em}
 
-{\small\setstretch{1.16}
+{\small\setstretch{1.15}
 \begin{abstract}
 \raggedright
 \setlength{\parindent}{2em}
-工程级图计算库必须同时回答“算得多快”与“算得准不准”两个核心问题。本报告在同一台物理工作站（AMD Ryzen 7 H 255 8 核 16 线程 Zen 4、AMD Radeon 780M RDNA 3 显卡、48 GB DDR5）及同源确定性数据集上，对 TideGraph v0.2.0 的五条执行轨（CPU 多核 SIMD、Roaring 位图、\texttt{wgpu} 物理显卡、\texttt{<1 MB} 核外双缓冲 \texttt{scan\_graphar}/\texttt{scan\_ipc}、3 节点限速 Arrow Flight 单向环）开展吞吐性能（Suites W1--W5）与双精度真值精度（Suites A1--A4）联合评测，对标 \texttt{igraph 1.0.0}、\texttt{rustworkx 0.18.1}、\texttt{petgraph 0.8.3}、\texttt{SciPy 1.17.1}、\texttt{scikit-learn 1.9 / OpenBLAS}、\texttt{NetworkX 3.6.1} 及 \texttt{NumPy float64} 闭式线性解。
+工程级图计算库必须在不同算力形态下同时给出“算得多快”与“算得准不准”的实测依据。本报告在同一台物理工作站（AMD Ryzen 7 H 255 8 核 16 线程 Zen 4、AMD Radeon 780M RDNA 3 物理显卡、48 GB DDR5）及同源确定性数据集上，按 \textbf{CPU 计算轨}（\texttt{tg-kernels-cpu} / \texttt{tg-analytics-cpu}，含全内存 CSR 与 \texttt{<1 MB} 核外双缓冲流）、\textbf{物理 GPU 计算轨}（\texttt{tg-kernels-gpu} / \texttt{tg-analytics-gpu}，含显存常驻 64 线程超节点协作着色器与核外显存流）与\textbf{单进程分布式计算轨}（\texttt{tg-distributed} / \texttt{tidegraphd} 纯二进制 \texttt{TGD1} 协议集群，覆盖 17 个分片算子）三条独立轨道，系统评测吞吐性能与 IEEE-754 \texttt{float64} 真值精度，横向对标 C \texttt{igraph 1.0.0}、\texttt{rustworkx 0.18.1}、\texttt{petgraph 0.8.3}、\texttt{SciPy 1.17.1}、\texttt{scikit-learn 1.9 / OpenBLAS}、\texttt{NetworkX 3.6.1} 及 \texttt{numpy.linalg.solve} 双精度闭式解。
 
-\textbf{性能维度：}在 80\% 超级大户偏斜的 20,000 节点（约 2 亿对）Top-32 Jaccard 构图中，TideGraph 稀有度前缀剪枝耗时 95.31 ms（无权 469.25 ms），达 SciPy C 稀疏矩阵流水线（16,821.39 ms）的 \textbf{176.5 倍}（无权 35.8 倍），峰值中间内存从 3,033.97 MB 降至 \textbf{1.22 MB}（缩小 2,485 倍）；Radeon 780M \texttt{wgpu} 在 40K MinHash 上较 16 线程 CPU 提速 3.17 倍；$20,000 \times 256$ 余弦 Top-32 构图较 \texttt{scikit-learn} 快 3.62 倍、省内存 1,234 倍。在 100K 节点无标度网络上，PageRank（23.30 ms）、BFS（5.97 ms）、Leiden（1,075.31 ms）、\texttt{wgpu} SSSP（41.59 ms）、\texttt{wgpu} 度序 DAG 三角形（48.10 ms）与 1 MiB 栈安全非递归 SCC（47.08 ms）分别达 C \texttt{igraph} 的 \textbf{9.26、9.05、6.25、5.92、3.76 与 3.17 倍}（图~\ref{fig:headline}）。
+\textbf{一、CPU 计算轨：}在 80\% 超级大户偏斜的 20,000 节点（约 2 亿对）Top-32 Jaccard 构图中，稀有度前缀剪枝耗时 85.54 ms（无权 506.59 ms），达 SciPy C 稀疏矩阵流水线（16,157.00 ms）的 \textbf{188.9 倍}（无权 31.9 倍），峰值中间内存从 3,033.97 MB 压至 \textbf{1.22 MB}（缩小 2,485 倍）；$20,000 \times 256$ 余弦 Top-32 构图（1,786.31 ms）较 \texttt{scikit-learn} 快 \textbf{5.19 倍}、省内存 1,234 倍。在 100K 节点无标度网络上，HITS（92.57 ms）、Eigenvector（46.85 ms）、PageRank（11.91 ms）、BFS（3.82 ms）、PPR（17.42 ms）、LPA（452.09 ms）、SSSP（36.89 ms）、Leiden（986.04 ms）与 1 MiB 栈安全非递归 SCC（28.53 ms）分别达 C \texttt{igraph} 的 \textbf{38.1、26.2、17.8、16.0、14.9、10.1、7.81、7.44 与 6.65 倍}；12 项连续中心度对 \texttt{float64} 闭式解最大误差 $L_\infty \in [1.87 \times 10^{-9}, 8.66 \times 10^{-8}] < \epsilon_{\text{f32}}$，Top-100 召回率全部 \textbf{100.0\%}，构图与 12 项离散拓扑零误差。
 
-\textbf{精度维度：}12 项连续谱与中心度算子（含零物化隐式二部游走 \texttt{implicit\_ppr}）相对 \texttt{float64} 闭式真值的最大绝对误差 $L_\infty$ 落在 $1.87 \times 10^{-9} \sim 8.66 \times 10^{-8}$（低于 \texttt{f32} 单步舍入阈值 $\epsilon = 1.19 \times 10^{-7}$），Top-100 节点召回率全部为 \textbf{100.0\%}。PPJoin 剪枝与分块余弦 GEMM/\texttt{wgpu} 精确命中 \textbf{11,832 / 11,832} 与 \textbf{32,000 / 32,000} 条双精度真值边（\textbf{0 漏边、0 误报，F1 = 100.00\%}），素数跨界分块、核外双缓冲与 3 节点分布式环相对单机内存差值严格为 \textbf{0.0}；12 项离散拓扑算子零误差一致，SBM 植入社区恢复中 Leiden 模块度 $Q$ 与 C \texttt{igraph} 精确到小数点后 5 位重合。
+\textbf{二、物理 GPU 计算轨：}在 40K 节点（8 亿对）64B MinHash 构图上，Radeon 780M \texttt{wgpu}（1,326.83 ms）较 16 线程 CPU SIMD 提速 \textbf{2.31 倍}；100K 无标度图上 8 大着色器热态 SSSP（32.82 ms）、HITS（445.59 ms）、BFS（7.84 ms）、PageRank（59.08 ms，冷启动后热缓存提速 4.24 倍）分别达 C \texttt{igraph} 的 \textbf{8.78、7.91、7.81 与 3.59 倍}，且核外流式 GPU PageRank（517.74 ms）较核外 CPU 再快 \textbf{1.26 倍}。全部 10 个 GPU 算子（含核外显存流）Top-100 召回率 \textbf{100.0\%}，BFS $3,200/3,200$、WCC $\text{ARI}=1.000$、余弦近邻 $32,000/32,000$ 零漏边。
+
+\textbf{三、分布式计算轨：}单进程 \texttt{tidegraphd} 集群将每节点常驻拓扑内存按 $1/P$ 线性压缩（100K 图在 $P=8$ 时仅 1.10 MB/节点），稀疏边界交换较全向量广播节省 \textbf{40.0\%} 通信流量，Worker 直读 \texttt{GraphAr} 分片将跨网字节再缩减 \textbf{2.59--3.54 倍}；4 节点 TCP 余弦近邻（366.33 ms）较单机提速 1.24 倍，3 节点 LPA 与 HITS 分别达单机 C \texttt{igraph} 的 \textbf{8.36 与 5.77 倍}。全部 \textbf{17 个分布式算子}与单机真值精确一致，超步断点中断恢复与无中断运行差值严格为 \textbf{0.0}。
 
 \par\smallskip
-\noindent\textbf{关键词：}图计算引擎；幂律团爆炸；无损前缀剪枝；跨厂商 GPU 着色器；IEEE-754 数值精度；跨后端等价性
+\noindent\textbf{关键词：}可插拔图计算引擎；CPU 多核与核外流；超节点协作 GPU 着色器；单进程分布式集群；IEEE-754 数值精度
 \end{abstract}
 }
 \addcontentsline{toc}{section}{摘要}
 
-\vspace{-0.2em}
+\vspace{-0.25em}
 \begin{center}
-\includegraphics[width=0.79\linewidth]{fig1_headline_speedup.pdf}
+\includegraphics[width=0.81\linewidth]{fig1_headline_speedup.pdf}
 \vspace{-0.45em}
-\captionof{figure}{TideGraph v0.2.0 核心构图与图挖掘算子相对外部最优 C/Rust/BLAS 基线的实测加速比（对数坐标）\label{fig:headline}}
+\captionof{figure}{TideGraph v0.4.0 按 CPU 计算轨、物理 GPU 计算轨与单进程分布式轨分组的实测加速比（对数坐标）\label{fig:headline}}
 \end{center}
 
 % ============================================================================
@@ -147,24 +149,26 @@
 \phantomsection
 \addcontentsline{toc}{section}{Abstract}
 \begin{center}
-{\LARGE\bfseries TideGraph v0.2.0 Technical Report:\\[3pt]
-\Large Cross-Library Performance, Numerical Accuracy, and Five-Backend Parity}\\[0.85em]
+{\LARGE\bfseries TideGraph v0.4.0 Technical Report:\\[3pt]
+\Large Track-by-Track Performance and Numerical Accuracy across\\CPU, Physical GPU, and Single-Process Distributed Execution}\\[0.75em]
 {\large\bfseries Abstract}
 \end{center}
-\vspace{0.25em}
+\vspace{0.2em}
 \begin{quotation}
 \small
 \raggedright
 \setlength{\parindent}{2em}
 
-A production graph engine must deliver both high throughput and provable numerical fidelity. This unified technical report evaluates TideGraph v0.2.0 across five execution backends---multi-core CPU SIMD, Roaring bitmaps, cross-vendor \texttt{wgpu} compute shaders on an AMD Radeon 780M GPU, \texttt{<1 MB} out-of-core \texttt{scan\_graphar}/\texttt{scan\_ipc} ping-pong streaming, and a 3-node rate-limited Arrow Flight unidirectional ring---benchmarking both wall-clock performance (Suites W1--W5) and numerical precision (Suites A1--A4) against \texttt{igraph 1.0.0} (C), \texttt{rustworkx 0.18.1}, \texttt{petgraph 0.8.3}, \texttt{SciPy 1.17.1}, \texttt{scikit-learn 1.9 / OpenBLAS}, \texttt{NetworkX 3.6.1}, and closed-form IEEE-754 \texttt{float64} linear-system solvers (\texttt{numpy.linalg.solve}).
+This technical report evaluates TideGraph v0.4.0 by clearly separating its three pluggable execution tracks---\textbf{Track I: Multi-Core SIMD \& Out-of-Core CPU} (\texttt{tg-kernels-cpu} / \texttt{tg-analytics-cpu}), \textbf{Track II: Physical GPU Compute Shaders} (\texttt{tg-kernels-gpu} / \texttt{tg-analytics-gpu} on an AMD Radeon 780M RDNA 3 GPU), and \textbf{Track III: Single-Process Distributed Mesh} (\texttt{tg-distributed} / \texttt{tidegraphd} speaking 24-byte \texttt{TGD1} binary TCP frames across 17 sharded operators). Both wall-clock throughput/memory and numerical accuracy are measured on identical deterministic datasets against C \texttt{igraph 1.0.0}, \texttt{rustworkx 0.18.1}, \texttt{petgraph 0.8.3}, \texttt{SciPy 1.17.1}, \texttt{scikit-learn 1.9 / OpenBLAS}, \texttt{NetworkX 3.6.1}, and IEEE-754 \texttt{float64} closed-form linear solvers (\texttt{numpy.linalg.solve}).
 
-\textbf{Throughput \& Memory:} On 20,000-node power-law co-occurrence Top-32 Jaccard construction ($\approx 2 \times 10^8$ pairs, 80\% super-hub skew), TideGraph's smoothed-IDF ascending ordering and lossless PPJoin prefix pruning finish in 95.31 ms (469.25 ms unweighted), achieving a \textbf{176.5$\times$} speedup (35.8$\times$ unweighted) over SciPy's C sparse matrix multiplication pipeline (16,821.39 ms) while reducing peak intermediate memory from 3,033.97 MB to \textbf{1.22 MB} ($2,485\times$ smaller). At 40,000 nodes ($\approx 8 \times 10^8$ pairs), Radeon 780M \texttt{wgpu} accelerates 64-byte DOPH MinHash by 3.17$\times$ over 16-thread CPU SIMD. On $20,000 \times 256$ dense cosine Top-32 KNN construction, L2-tiled \texttt{pulp} AVX-512 micro-kernels run 3.62$\times$ faster than \texttt{scikit-learn} with $1,234\times$ less intermediate memory. On a 100,000-node, 999,945-edge Barab\'asi--Albert network, TideGraph outperforms C \texttt{igraph} by \textbf{9.26$\times$} in PageRank (23.30 ms), \textbf{9.05$\times$} in BFS (5.97 ms), \textbf{6.25$\times$} in Leiden clustering (1,075.31 ms), \textbf{5.92$\times$} in \texttt{wgpu} SSSP (41.59 ms), \textbf{3.76$\times$} in \texttt{wgpu} degree-ordered DAG triangles (48.10 ms), and \textbf{3.17$\times$} in 1 MiB stack-safe iterative SCC (47.08 ms).
+\textbf{Track I (CPU):} On 20,000-node power-law Top-32 Jaccard construction (80\% super-hub skew), smoothed-IDF PPJoin prefix pruning finishes in 85.54 ms (506.59 ms unweighted), running \textbf{188.9$\times$} faster than SciPy's C \texttt{B@B.T} pipeline (16,157.00 ms) while cutting peak intermediate RAM from 3,033.97 MB to \textbf{1.22 MB} ($2,485\times$ reduction). On $20,000 \times 256$ cosine Top-32 KNN, L2-tiled \texttt{pulp} AVX-512 micro-kernels (1,786.31 ms) outperform \texttt{scikit-learn} by \textbf{5.19$\times$} with $1,234\times$ less RAM. On a 100K-node, 1M-edge scale-free network, TideGraph CPU outperforms C \texttt{igraph} by \textbf{38.1$\times$} in HITS, \textbf{26.2$\times$} in Eigenvector, \textbf{17.8$\times$} in PageRank (11.91 ms), \textbf{16.0$\times$} in BFS (3.82 ms), \textbf{14.9$\times$} in PPR, \textbf{10.1$\times$} in LPA, \textbf{7.81$\times$} in SSSP, \textbf{7.44$\times$} in Leiden, and \textbf{6.65$\times$} in 1 MiB stack-safe iterative SCC. Across 12 continuous centralities, $L_\infty$ error against \texttt{float64} analytical solutions stays within $1.87 \times 10^{-9} \sim 8.66 \times 10^{-8} < \epsilon_{\text{f32}}$ with \textbf{100.0\%} Top-100 recall.
 
-\textbf{Numerical Accuracy \& Parity:} Across 12 continuous spectral and centrality operators (including zero-materialization bipartite \texttt{implicit\_ppr}), TideGraph's \texttt{f32} scores with \texttt{f64} internal norm accumulators bound maximum absolute error $L_\infty$ to $1.87 \times 10^{-9} \sim 8.66 \times 10^{-8}$---strictly below single-step \texttt{f32} machine epsilon ($\epsilon = 1.19 \times 10^{-7}$)---achieving \textbf{100.0\%} Top-100 hub recall across every operator. PPJoin Jaccard and tiled/GPU cosine KNN recover \textbf{11,832 / 11,832} and \textbf{32,000 / 32,000} exact \texttt{float64} oracle edges (\textbf{0 missed, 0 extra, F1 = 100.00\%}), with \textbf{0.0} weight divergence across prime multi-tile boundaries (\texttt{tile=397}), out-of-core paging, and the 3-node Flight ring. All 11 discrete combinatorial operators achieve zero-error topological equivalence, and SBM community recovery matches C \texttt{igraph} Leiden modularity $Q$ to 5 decimal places while characterizing the accuracy--speedup Pareto curves of opt-in DOPH MinHash and $K$-pivot sampled Brandes betweenness.
+\textbf{Track II (GPU):} With 64-thread cooperative workgroup shaders for high-degree hubs ($\text{deg} \ge 64$), 2D workgroup dispatch, and type-erased \texttt{BackendCache} VRAM reuse, Radeon 780M \texttt{wgpu} accelerates 40K-node MinHash by \textbf{2.31$\times$} over 16-thread CPU SIMD, runs 100K SSSP in 32.82 ms (\textbf{8.78$\times$} vs \texttt{igraph}, 1.12$\times$ faster than 16-thread CPU), and streams \texttt{<1 MB} \texttt{DiskScanned} PageRank directly through GPU ping-pong buffers 1.26$\times$ faster than out-of-core CPU. All 10 GPU operators (both VRAM-cached and out-of-core GPU) achieve 100.0\% Top-100 hub recall and zero topological discrepancies.
+
+\textbf{Track III (Distributed):} Single-process \texttt{tidegraphd} workers compress per-worker topology RAM as $1/P$ (down to 1.10 MB/worker at $P=8$), prune cross-partition boundary traffic by \textbf{40.0\%} vs full-vector broadcast, and cut client-to-worker wire bytes by \textbf{2.59--3.54$\times$} via direct worker \texttt{GraphAr} chunk loading (\texttt{OP\_LOAD\_DISK\_SHARD}). All \textbf{17 distributed operators} match single-node ground truth (0 missed construction edges, $3,200/3,200$ exact BFS/K-Core/LPA/Triangles, and \textbf{$\Delta = 0.0$} bitwise parity after superstep checkpoint interruption and resume).
 
 \par\smallskip
-\noindent\textbf{Keywords:} graph computing engine; power-law clique explosion; lossless prefix pruning; cross-vendor wgpu shaders; IEEE-754 numerical accuracy; multi-backend parity
+\noindent\textbf{Keywords:} pluggable graph engine; multi-core SIMD \& out-of-core CPU; cooperative workgroup GPU shaders; single-process distributed mesh; IEEE-754 numerical accuracy
 \end{quotation}
 
 % ============================================================================
@@ -176,12 +180,12 @@ A production graph engine must deliver both high throughput and provable numeric
 \clearpage
 
 % ============================================================================
-\section{评测平台、架构对比与双重评测方法学}\label{sec:setup}
+\section{评测平台、可插拔三轨架构与双重评测方法学}\label{sec:setup}
 % ============================================================================
 
-\subsection{软硬件测试平台}
+\subsection{软硬件测试平台与参评库版本}
 
-全部性能与精度评测均在同一台物理工作站上顺序执行，测试期间清空无关后台进程。Rust 侧通过 \texttt{cargo run --release --features gpu} 编译为原生机器码，Python 侧对比库与双精度真值求解器均采用官方预编译 C/C++/Rust/Fortran 二进制扩展包。软硬件参数列于表~\ref{tab:env}。
+全部性能与精度实验均在同一台物理工作站上清空无关后台进程后顺序运行。Rust 侧以 \texttt{cargo run --release --locked --features gpu} 编译为原生机器码；Python 侧对比库与双精度预言机均使用官方预编译 C/C++/Rust/Fortran 扩展。测试环境参数见表~\ref{tab:env}。
 
 \begin{table}[!htbp]
   \centering\small
@@ -191,64 +195,43 @@ A production graph engine must deliver both high throughput and provable numeric
     环境项 & 实测规格与软件版本 \\
     \midrule
     中央处理器（CPU） & AMD Ryzen 7 H 255（8 物理核 / 16 逻辑线程，Zen 4 微架构，支持 AVX-512 / AVX2 / POPCNT） \\
-    图形处理器（GPU） & AMD Radeon 780M Graphics（RDNA 3 物理显卡，由 \texttt{wgpu 23.0} 驱动 DirectX 12 / Vulkan 着色器） \\
-    系统内存 & 48.0 GB DDR5 双通道内存（可用物理内存 47.28 GiB） \\
-    操作系统与栈约束 & Windows x64（Build 10.0.26300），主线程默认调用栈上限 1 MiB \\
-    编译器与运行时 & \texttt{rustc 1.98 --release}（2024 Edition），CPython \texttt{3.11.0}（64-bit） \\
-    参评引擎与真值库 & \texttt{TideGraph 0.2.0}、\texttt{petgraph 0.8.3}、\texttt{igraph 1.0.0}、\texttt{rustworkx 0.18.1}、\texttt{SciPy 1.17.1}、\texttt{scikit-learn 1.9.0rc1}、\texttt{NumPy 2.3.5}（OpenBLAS \texttt{float64} 闭式解）、\texttt{NetworkX 3.6.1} \\
+    图形处理器（GPU） & AMD Radeon 780M Graphics（RDNA 3 物理显卡，由 \texttt{wgpu 23.0} 驱动 DirectX 12 / Vulkan 计算着色器） \\
+    系统内存与栈约束 & 48.0 GB DDR5 双通道内存；Windows x64（Build 10.0.26300，主线程默认调用栈上限 1 MiB） \\
+    编译器与运行时 & \texttt{rustc 1.98 --release}（Rust 2024 Edition，MSRV 1.85），CPython \texttt{3.11.0}（64-bit） \\
+    参评引擎与真值库 & \texttt{TideGraph 0.4.0}、\texttt{petgraph 0.8.3}、C \texttt{igraph 1.0.0}、\texttt{rustworkx 0.18.1}、\texttt{SciPy 1.17.1}、\texttt{scikit-learn 1.9.0rc1}、\texttt{NumPy 2.3.5}（OpenBLAS \texttt{float64} 闭式解）、\texttt{NetworkX 3.6.1} \\
     \bottomrule
   \end{tabularx}
 \end{table}
 
-\subsection{参评库架构对比与双态四级执行路由}
+\subsection{可插拔 \texttt{BackendRegistry} 三轨架构与无静默降级契约}
 
-表~\ref{tab:arch-matrix} 对比了 TideGraph 与主流图计算及稀疏矩阵库的底层架构。评测机搭载 AMD RDNA 3 显卡，强绑定 NVIDIA CUDA 驱动的 RAPIDS \texttt{cuGraph} 无法在非 NVIDIA 硬件上启动。TideGraph 默认构建仅依赖纯 CPU 组件，开启 \texttt{gpu} 特性后在运行时按需探测动态 CUDA PTX 或跨厂商 \texttt{wgpu} 物理适配器；当用户显式指定 \texttt{Engine::Gpu} 但环境仅有 \texttt{WARP / llvmpipe} 等软件模拟设备或算子无 GPU 实现时，调度器直接返回类型化错误 \texttt{Error::BackendNotAvailable} / \texttt{BackendUnsupported}，绝不发生静默 CPU 回退误导用户。
-
-\begin{table}[!htbp]
-  \centering\footnotesize
-  \caption{TideGraph 与主流图计算及稀疏矩阵库核心架构特征对比\label{tab:arch-matrix}}
-  \begin{tabularx}{\linewidth}{@{}L{2.3cm} L{2.2cm} C{1.6cm} C{1.7cm} C{1.9cm} C{1.8cm} Y@{}}
-    \toprule
-    系统名称 & 拓扑内存布局 & CPU 多核 & 核外 \texttt{<1 MB} & 防团爆炸构图 & GPU 覆盖 & 分布式流控 \\
-    \midrule
-    TideGraph v0.2 & Rust 64B 平坦 CSR & \texttt{rayon}+\texttt{pulp} & \texttt{scan\_*} 原生 & PPJoin + DOPH & CUDA + \texttt{wgpu} & Flight 单向环 + \texttt{governor} \\
-    \texttt{igraph 1.0} & C 双端索引边表 & 单线程为主 & 不支持 & 不支持 & 不支持 & 不支持 \\
-    \texttt{rustworkx 0.18} & Rust 邻接链表 & 部分 \texttt{rayon} & 不支持 & 不支持 & 不支持 & 不支持 \\
-    \texttt{petgraph 0.8} & Rust 邻接链表 & 单线程 & 不支持 & 不支持 & 不支持 & 不支持 \\
-    \texttt{SciPy csgraph} & C 32-bit CSR & 单线程 (BLAS) & 不支持 & 仅朴素 $B B^T$ & 不支持 & 不支持 \\
-    \texttt{NetworkX 3.6} & Python 嵌套字典 & 单线程 & 不支持 & 不支持 & 需外挂插件 & 不支持 \\
-    \texttt{RAPIDS cuGraph} & C++ 显存 CSR & 依赖 GPU & 受限于显存 & 无稀有度剪枝 & 仅 NVIDIA & 全网 Shuffle (NCCL) \\
-    \bottomrule
-  \end{tabularx}
-\end{table}
-
-图~\ref{fig:arch-flow} 展示了统一 \texttt{Graph} 句柄的双态存储（\texttt{InMemory} 与 \texttt{<1 MB} \texttt{DiskScanned}）与四级 \texttt{Engine} 路由路径。单机调用无需创建 \texttt{Context} 或手动调用 \texttt{.to\_gpu()}；显存 CSR 副本惰性初始化并跨算子常驻复用。
+TideGraph v0.4.0 在 Crate 层面将 CPU、GPU 与分布式计算彻底解耦，通过统一的 \texttt{BackendRegistry} 插件注册表挂载三条执行轨（图~\ref{fig:arch-flow}，表~\ref{tab:track-overview}）。默认构建仅编译纯 CPU 组件（零显卡驱动、零 \texttt{tokio}/\texttt{gRPC} 依赖）；\texttt{Engine::Auto} 仅在单机 CPU 与本机物理显卡之间按代价模型路由，绝不自动发起跨机网络请求。当用户显式指定 \texttt{Engine::Gpu}、\texttt{"cuda"}、\texttt{"wgpu"}、\texttt{"distributed"} 或 \texttt{"graphscope"} 时，调度器先校验算子能力（\texttt{supports}）再校验设备/连接可用性，一旦不满足立即返回 \texttt{Error::BackendUnsupported} 或 \texttt{Error::BackendNotAvailable}，严禁静默退回本机 CPU。
 
 \begin{figure}[!htbp]
   \centering
   \begin{tikzpicture}[node distance=0.45cm and 0.55cm]
-    \draw[reportpanel] (-0.35,-3.15) rectangle (14.75,1.55);
+    \draw[reportpanel] (-0.35,-3.25) rectangle (14.85,1.65);
 
     \node[flowbox, text width=2.45cm] (ingest) at (1.05,-0.80)
-      {\textbf{数据源与构图}\\[1pt]\scriptsize \texttt{import\_*} / \texttt{scan\_*}\\\texttt{build\_jaccard/knn}};
+      {\textbf{输入与构图}\\[1pt]\scriptsize \texttt{import\_*} / \texttt{scan\_*}\\\texttt{build\_jaccard/knn}};
 
-    \node[flowbox, text width=2.75cm] (mem) at (4.45,0.08)
-      {\textbf{\texttt{InMemory} 态}\\[1pt]\scriptsize 64B 对齐 Arrow CSR\\\texttt{OnceLock} 逆向 CSC};
+    \node[flowbox, text width=2.75cm] (mem) at (4.45,0.12)
+      {\textbf{\texttt{InMemory} 态}\\[1pt]\scriptsize 64B 对齐平坦 CSR\\\texttt{BackendCache} 句柄池};
 
-    \node[flowteal, text width=2.75cm] (disk) at (4.45,-1.68)
-      {\textbf{\texttt{DiskScanned} 态}\\[1pt]\scriptsize \texttt{<1 MB} 分块偏移目录\\\texttt{sync\_channel} 双缓冲};
+    \node[flowteal, text width=2.75cm] (disk) at (4.45,-1.72)
+      {\textbf{\texttt{DiskScanned} 态}\\[1pt]\scriptsize \texttt{<1 MB} GraphAr/IPC 目录\\双槽 Ping-Pong 流};
 
     \node[flowbox, text width=2.85cm] (router) at (8.05,-0.80)
-      {\textbf{四级 \texttt{Engine} 路由}\\[1pt]\scriptsize 单次 $>$ \texttt{use\_engine} $>$ 全局\\默认 \texttt{Auto} / 显式快速报错};
+      {\textbf{\texttt{BackendRegistry}}\\[1pt]\scriptsize 四级 \texttt{Engine} 优先级\\能力预检 $\to$ 显式快败};
 
-    \node[flowbox, text width=3.55cm] (cpu) at (12.35,0.82)
-      {\textbf{CPU 多核 / SIMD 轨}\\[1pt]\scriptsize \texttt{rayon} + \texttt{pulp} AVX-512\\零拷贝 \texttt{petgraph::visit}};
+    \node[flowbox, text width=3.65cm] (cpu) at (12.40,0.86)
+      {\textbf{第一轨：CPU 计算轨}\\[1pt]\scriptsize \texttt{tg-kernels/analytics-cpu}\\3 构图 + 25 图算子（内存/核外）};
 
-    \node[flowviolet, text width=3.55cm] (gpu) at (12.35,-0.80)
-      {\textbf{物理 GPU 着色器轨}\\[1pt]\scriptsize 常驻 \texttt{GpuCsrHandle}\\CUDA PTX $\cdot$ 跨厂商 \texttt{wgpu}};
+    \node[flowviolet, text width=3.65cm] (gpu) at (12.40,-0.80)
+      {\textbf{第二轨：物理 GPU 轨}\\[1pt]\scriptsize \texttt{tg-kernels/analytics-gpu}\\64T 超节点着色器 + 核外 GPU};
 
-    \node[flowaccent, text width=3.55cm] (ring) at (12.35,-2.42)
-      {\textbf{Flight 单向环集群}\\[1pt]\scriptsize \texttt{RingCluster} 令牌流转\\\texttt{governor} 网卡带宽限速};
+    \node[flowaccent, text width=3.65cm] (dist) at (12.40,-2.46)
+      {\textbf{第三轨：分布式计算轨}\\[1pt]\scriptsize \texttt{tidegraphd} \texttt{TGD1} 二进制网格\\17 分片算子 + \texttt{GraphScope} 桥};
 
     \draw[flowarrow] (ingest.east) -- ++(0.28,0) |- (mem.west);
     \draw[flowarrow, draw=codeteal!85] (ingest.east) -- ++(0.28,0) |- (disk.west);
@@ -256,61 +239,59 @@ A production graph engine must deliver both high throughput and provable numeric
     \draw[flowarrow, draw=codeteal!85] (disk.east) -- ++(0.22,0) |- (router.west);
     \draw[flowarrow] (router.east) -- ++(0.26,0) |- (cpu.west);
     \draw[flowarrow, draw=biviolet!85] (router.east) -- (gpu.west);
-    \draw[flowarrow, draw=accentred!85] (router.east) -- ++(0.26,0) |- (ring.west);
+    \draw[flowarrow, draw=accentred!85] (router.east) -- ++(0.26,0) |- (dist.west);
   \end{tikzpicture}
-  \caption{TideGraph 双态 \texttt{Graph} 句柄（\texttt{InMemory} 与 \texttt{<1 MB} \texttt{DiskScanned}）及四级无静默降级执行路由\label{fig:arch-flow}}
+  \caption{TideGraph v0.4.0 双态 \texttt{Graph} 句柄与可插拔三轨执行架构（CPU / 物理 GPU / 单进程分布式）\label{fig:arch-flow}}
 \end{figure}
-
-\subsection{测试数据集与性能—精度双重核验规则}
-
-本报告采用确定性 64 位 SplitMix64 伪随机种子构造性能压测集（D1--D4）与精度真值核验集（A1--A4）：
-\begin{enumerate}
-  \item \textbf{性能评测集（Suites W1--W5）}：包括 D1 大规模无标度网络（$N = 100,000, |E_{\text{dir}}| = 999,945$，无向 CSR 边 $1,999,890$，CSV 17.33 MB）、D2 中小规模无标度网络（$N = 10,000$ 与 $N = 2,000$）、D3 注入 80\% 全局超级大户偏斜的幂律二部特征集（$N \in \{5\text{K}, 10\text{K}, 20\text{K}, 40\text{K}\}$，候选对最高 $\approx 8 \times 10^8$）及 D4 高维稠密向量集（$20,000 \times 256$ \texttt{float32}）。毫秒级算子执行 1 次预热 + 5 次计时，秒级算子执行 1 次预热 + 3 次计时，统一取中位数耗时。
-  \item \textbf{数值精度与等价性评测集（Suites A1--A4）}：针对激进前缀剪枝、\texttt{f32} 并行归约舍入、跨分块余数边界与多后端执行一致性，专门构造含 4.3\% 悬空汇点的无标度图（$N = 2,000$）、含 5 个非连通孤岛与 100 组桥接挂件的复杂边界图（$N = 3,200$）、幂律相似与嵌入构图集（$N = 2,400$ / $2,000 \times 128$）及 8 簇非均匀植入随机块模型（SBM，$\mu \in [0.05, 0.45]$），逐项对标表~\ref{tab:oracles} 所列的 IEEE-754 \texttt{float64} 独立数学预言机。
-\end{enumerate}
 
 \begin{table}[!htbp]
   \centering\footnotesize
-  \caption{五大算子族对应的独立双精度真值预言机（Ground-Truth Oracles）与精度判据\label{tab:oracles}}
-  \begin{tabularx}{\linewidth}{@{}L{2.6cm} L{4.8cm} Y@{}}
+  \caption{TideGraph v0.4.0 三条执行轨的职责边界、算子覆盖度与核外支持对比\label{tab:track-overview}}
+  \begin{tabularx}{\linewidth}{@{}L{2.15cm} L{3.35cm} C{2.35cm} C{2.85cm} Y@{}}
     \toprule
-    算子类别 & 独立真值预言机（\texttt{float64} / 精确整数） & 核心定量误差与等价性指标 \\
+    执行轨 & 对应底层 Crate & 构图算子覆盖 & 图分析算子覆盖 & 存储形态与核心硬件加速机制 \\
     \midrule
-    谱与随机游走中心度 & \texttt{numpy.linalg.solve} 直接求解 $(I - \alpha M)\mathbf{r}^* = (1-\alpha)\mathbf{v}$ 闭式解；\texttt{NetworkX 3.6}、C \texttt{igraph 1.0} & 最大绝对误差 $L_\infty = \max_i |\hat{x}_i - x_i^*|$、$L_1$ 范数、RMSE、Spearman 秩相关 $\rho$、Top-100 核心节点召回率 \\
-    最短路与路径中心度 & \texttt{scipy.sparse.csgraph} \texttt{dijkstra}（\texttt{float64}）；\texttt{NetworkX} Brandes / Wasserman-Faust 紧密度 & 可达性不一致数（必须为 0）、路径长度 $L_\infty$ / RMSE、桶宽 $\Delta$ 不变性、全局排序秩相关 $\rho$ \\
-    相似构图与隐式游走 & \texttt{SciPy} 双精度稀疏精确交集矩阵 $B_{\text{idf}} B_1^T$；\texttt{NumPy} 双精度余弦矩阵 $V V^T$ & 边集准确率 Precision、召回率 Recall、F1（精确算子必须 100\%）、边权 $L_\infty$ 与五轨跨后端差值 \\
-    离散组合拓扑与树 & C \texttt{igraph}（强连通 SCC、核数 Coreness）；\texttt{NetworkX}（割点、桥边、Kruskal MST、三角形） & 逐顶点/逐边精确匹配率（必须 100\%）、分量划分调整兰德指数 $\text{ARI} = 1.0$、DAG 拓扑序违例边数 $= 0$ \\
-    社区发现（SBM） & 植入分区随机块模型（Planted-Partition SBM）先验真值标签 + C \texttt{igraph} Leiden 模块度 $Q$ & 真实簇恢复度 ARI（Adjusted Rand Index）、归一化互信息 NMI、收敛模块度 $Q$ 对齐度 \\
+    第一轨：CPU & \texttt{tg-kernels-cpu}\newline\texttt{tg-analytics-cpu} & 3 / 3 全支持 & 25 / 25 全支持 & 64B 对齐 CSR + \texttt{pulp} AVX-512 + \texttt{<1 MB} \texttt{scan\_*} 双缓冲核外流 + 1 MiB 栈安全非递归图遍历 \\
+    第二轨：GPU & \texttt{tg-kernels-gpu}\newline\texttt{tg-analytics-gpu} & 2 / 3（MinHash、Cosine） & 8 / 25（谱/路径/连通） & 64 线程协作 Workgroup 超节点着色器 + 2D 派发 + \texttt{BackendCache} 显存常驻 + 核外 Ping-Pong GPU 流 \\
+    第三轨：分布式 & \texttt{tg-distributed}\newline\texttt{tidegraphd} + \texttt{GraphScope} & 3 / 3 全支持 & 14 项（含二部 PPR，共 17 项） & 单进程零 \texttt{tokio} 持久 TCP 池 + 24B \texttt{TGD1} 二进制协议 + 稀疏边界点裁剪 + Worker 直读 \texttt{GraphAr} + 断点续算 \\
     \bottomrule
   \end{tabularx}
 \end{table}
 
+\subsection{测试数据集与性能—精度双重核验规则}
+
+评测采用 64 位 SplitMix64 确定性伪随机种子生成同源数据集，确保所有库与三条执行轨面对完全一致的图拓扑：
+\begin{enumerate}
+  \item \textbf{吞吐与内存压测集}：D1 大规模无标度网络（$N = 100,000, |E_{\text{dir}}| = 999,945$，对称化无向 CSR 边 $1,999,890$，CSV 17.33 MB）、D2 中小规模无标度网络（$N = 10,000$ 与 $N = 2,000$）、D3 注入 80\% 全局超级大户特征的幂律二部集（$N \in \{5\text{K}, 10\text{K}, 20\text{K}, 40\text{K}\}$，候选对最高 $8 \times 10^8$）及 D4 高维稠密向量集（$20,000 \times 256$ 与 $10,000 \times 128$ \texttt{float32}）。毫秒级算子取 1 次预热 + 5 次计时中位数，秒级算子取 1 次预热 + 3 次计时中位数。
+  \item \textbf{双精度真值精度核验集}：在含 4.3\% 悬空零出度汇点的无标度图（$N = 2,000$）、含 5 个非连通孤岛与 100 组桥接挂件的复杂边界图（$N = 3,200$）、幂律特征/嵌入构图集（$N = 2,400$ / $2,000 \times 128$）及 8 簇非均匀植入随机块模型（SBM，$\mu \in [0.05, 0.45]$）上，将 CPU、GPU 与分布式三条轨道的输出逐项对标 IEEE-754 \texttt{float64} 独立数学预言机（\texttt{numpy.linalg.solve} 闭式线性解、\texttt{SciPy float64} Dijkstra/精确矩阵乘、\texttt{NetworkX} 与 C \texttt{igraph}）。
+\end{enumerate}
+
 % ============================================================================
-\section{图数据导入吞吐与拓扑内存评测（Suite W1）}\label{sec:w1}
+\section{第一部分：CPU 计算轨——性能与数值精度评测}\label{sec:cpu-track}
 % ============================================================================
 
-表~\ref{tab:w1-ingest} 与图~\ref{fig:w1-ingest} 给出了各库在 D1 数据集（100,000 节点，999,945 条有向边）上的加载延迟与常驻拓扑内存对比。
+\subsection{图数据导入吞吐与拓扑常驻内存（CPU 内存态与核外挂载）}
+
+表~\ref{tab:w1-ingest} 与图~\ref{fig:w1-ingest} 给出了 D1 数据集（100K 节点 / 999,945 边）在各库下的加载延迟与单进程拓扑内存。
 
 \begin{table}[!htbp]
   \centering\small
-  \caption{100,000 节点 / 999,945 边无标度网络（D1）的加载耗时与常驻拓扑内存\label{tab:w1-ingest}}
-  \begin{tabularx}{\linewidth}{@{}L{4.9cm} R{1.9cm} R{2.2cm} R{1.9cm} Y@{}}
+  \caption{100,000 节点 / 999,945 边无标度网络（D1）加载耗时与单进程拓扑内存实测\label{tab:w1-ingest}}
+  \begin{tabularx}{\linewidth}{@{}L{4.8cm} R{1.85cm} R{2.25cm} R{1.85cm} Y@{}}
     \toprule
     库与加载入口 & 中位数 (ms) & 最小/最大 (ms) & 拓扑内存 & 加载路径与内存结构说明 \\
     \midrule
-    TideGraph \texttt{scan\_graphar}（核外挂载） & \textbf{0.47} & 0.35 / 1.03 & \textbf{0.02 MB} & 仅读取 Parquet 分块元数据目录 \\
-    TideGraph \texttt{import\_edges}（内存元组） & \textbf{21.80} & 20.17 / 23.84 & \textbf{8.77 MB} & 两趟计数排序 + 行内邻居升序排列 \\
-    TideGraph \texttt{import\_ipc\_mmap} & \textbf{22.74} & 19.79 / 23.88 & \textbf{8.77 MB} & 64B 对齐 Arrow IPC 操作系统页直映 \\
-    TideGraph \texttt{import\_graphar}（Parquet） & \textbf{44.28} & 42.25 / 45.57 & \textbf{8.77 MB} & Snappy 列式分块解压装载 \\
-    TideGraph \texttt{import\_csv}（有向 CSV） & \textbf{553.18} & 519.68 / 578.66 & \textbf{8.77 MB} & 单缓冲区 \texttt{ByteRecord} 复用解析 \\
+    TideGraph \texttt{scan\_graphar}（核外挂载） & \textbf{0.36} & 0.22 / 0.69 & \textbf{0.02 MB} & 仅读取 Parquet 分块目录，启动快 144 倍 \\
+    TideGraph \texttt{import\_edges}（内存元组） & \textbf{18.84} & 18.66 / 21.66 & \textbf{8.77 MB} & 两趟计数排序 + 行内邻居升序排列 \\
+    TideGraph \texttt{import\_ipc\_mmap} & \textbf{22.54} & 20.38 / 24.39 & \textbf{8.77 MB} & 64B 对齐 Arrow IPC 操作系统页直映 \\
+    TideGraph \texttt{import\_graphar}（Parquet） & \textbf{51.54} & 47.12 / 53.28 & \textbf{8.77 MB} & 标准 \texttt{gar/v1} 点表与边表列式分块装载 \\
+    TideGraph \texttt{import\_csv}（有向 CSV） & \textbf{475.60} & 444.11 / 494.81 & \textbf{8.77 MB} & 单缓冲区 \texttt{ByteRecord} 复用 + \texttt{fast-float2} \\
     \midrule
-    \texttt{SciPy 1.17} \texttt{csr\_matrix}（内存数组） & 10.76 & 10.24 / 13.43 & 8.01 MB & 预分词 NumPy 数组构造 32-bit CSR \\
-    \texttt{petgraph 0.8} \texttt{DiGraph}（内存边表） & 11.03 & 8.54 / 13.53 & 23.65 MB & 双向邻接链表（内存为 CSR 的 2.70 倍） \\
-    \texttt{rustworkx 0.18}（内存边表） & 130.96 & 93.87 / 140.22 & 24.0 MB & Python 元组转换至 \texttt{petgraph} 链表 \\
-    \texttt{rustworkx 0.18}（CSV $\to$ \texttt{PyDiGraph}） & 1,290.64 & 1,254.6 / 1,292.6 & 24.0 MB & 较 TideGraph \texttt{import\_csv} 慢 2.33$\times$ \\
-    \texttt{igraph 1.0}（内存边表 $\to$ C \texttt{Graph}） & 629.24 & 600.97 / 715.56 & 31.5 MB & C 层双端边索引排序与属性绑定 \\
-    \texttt{igraph 1.0}（CSV \texttt{TupleList}） & 2,664.35 & 2,632.0 / 3,032.8 & 31.5 MB & 较 TideGraph \texttt{import\_csv} 慢 4.82$\times$ \\
-    \texttt{NetworkX 3.6}（CSV $\to$ \texttt{DiGraph}） & 5,069.28 & 5,029.4 / 5,109.1 & $>$320 MB & 较 TideGraph \texttt{import\_csv} 慢 9.16$\times$ \\
+    \texttt{petgraph 0.8} \texttt{DiGraph}（内存边表） & 9.07 & 9.02 / 10.09 & 23.65 MB & 双向邻接链表（内存为 CSR 的 2.70 倍） \\
+    \texttt{SciPy 1.17} \texttt{csr\_matrix}（预解析数组） & 14.67 & 12.22 / 19.16 & 8.01 MB & 预分词 NumPy 数组构造 32-bit CSR \\
+    \texttt{rustworkx 0.18}（内存边表 / CSV） & 137.11 / 1,674.25 & 1,501.9 / 1,717.9 & 24.0 MB & CSV 导入较 TideGraph 慢 \textbf{3.52$\times$} \\
+    C \texttt{igraph 1.0}（内存边表 / CSV） & 690.35 / 1,973.10 & 1,968.0 / 2,425.8 & 31.5 MB & CSV 导入较 TideGraph 慢 \textbf{4.15$\times$} \\
+    \texttt{NetworkX 3.6}（CSV $\to$ \texttt{DiGraph}） & 6,493.13 & 5,633.2 / 7,353.1 & $>$320 MB & CSV 导入较 TideGraph 慢 \textbf{13.65$\times$} \\
     \bottomrule
   \end{tabularx}
 \end{table}
@@ -318,364 +299,146 @@ A production graph engine must deliver both high throughput and provable numeric
 \begin{figure}[!htbp]
   \centering
   \includegraphics[width=\linewidth]{fig2_ingestion_and_ram.pdf}
-  \caption{D1 无标度网络（100K 节点 / 1M 边）在不同格式与各图计算库下的加载耗时（a）及拓扑常驻内存（b）\label{fig:w1-ingest}}
+  \caption{D1 无标度网络（100K 节点 / 1M 边）在不同格式与各图库下的加载延迟（a）及单进程拓扑常驻内存（b）\label{fig:w1-ingest}}
 \end{figure}
 
-从端到端文本 CSV 导入看，\texttt{tg-core} 在循环外复用单个 \texttt{csv::ByteRecord} 缓冲区并以 \texttt{fast-float2} 原地解析权重，避免了逐行堆分配，553.18 ms 即可完成字符串/整数 ID 映射与百万边 CSR 归并，速度达到 \texttt{rustworkx} 的 2.33 倍、C 语言 \texttt{igraph} 的 4.82 倍与 \texttt{NetworkX} 的 9.16 倍。转为内部二进制格式后，Apache GraphAr（44.28 ms）与 Arrow IPC \texttt{mmap}（22.74 ms）将加载耗时再压缩 12.5 至 24.3 倍。64 字节对齐平坦 CSR 仅占 8.77 MB，比原生 Rust \texttt{petgraph} 的双向链表数组（23.65 MB）节省 62.9\% 内存；使用 \texttt{scan\_graphar} 懒加载时，挂载耗时降至 0.47 ms、初始内存仅 20 KB。
+\texttt{tg-core} 在解析 17.33 MB 文本 CSV 时复用单个 \texttt{csv::ByteRecord} 缓冲区，避免逐行字符串堆分配，475.60 ms 完成百万边构建，速度达 \texttt{rustworkx} 的 3.52 倍、C \texttt{igraph} 的 4.15 倍与 \texttt{NetworkX} 的 13.65 倍；64 字节对齐平坦 CSR 仅占 8.77 MB，比 \texttt{petgraph} 链表节省 62.9\% 内存。
 
-% ============================================================================
-\section{幂律超级大户共现构图与防团爆炸性能评测（Suite W2）}\label{sec:w2}
-% ============================================================================
+\subsection{CPU 构图性能：幂律超级大户防团爆炸 Jaccard 与 L2 分块余弦近邻}
 
-\subsection{团爆炸瓶颈与无损稀有度前缀剪枝机制}
-
-在专利实体挖掘、用户行为共现与生物分子关联网络中，特征频次普遍服从幂律（Zipf）分布。设节点-特征关联矩阵为 $B \in \{0,1\}^{N \times M}$，基于稀疏矩阵乘法的传统方案先计算 $C = B B^T$，其乘加复杂度为 $\sum_{e=1}^{M} \text{df}(e)^2$。在 D3 数据集中，80\% 的节点携带 5 个全局高频特征；当 $N = 20,000$ 时，仅这 5 个大户特征就会在 $B B^T$ 中生成 \textbf{397,659,078 个非零元（占 3,033.97 MB 连续内存）}，其中逾 99.8\% 属于无法通过阈值 $\tau = 0.35$ 的低信息量噪声。
-
-图~\ref{fig:ppjoin-flow} 对比了朴素 $B B^T$ 物化路径与 TideGraph 的融合剪枝核。TideGraph 在特征编码阶段赋予平滑逆文档频率权重 $w(e) = \ln((N+1)/(\text{df}(e)+1)) + 0.1$，并将每个节点的特征按 $\text{df}(e)$ 严格升序排列。对任意满足加权 Jaccard 阈值 $J_w(u,v) \ge \tau$ 的节点对，其交集权重必满足：
-\[
-I(u,v) \;\ge\; \frac{\tau}{1+\tau}\bigl(W(S_u) + W(S_v)\bigr) \;\ge\; \tau W(S_u).
-\]
-因此，对节点 $u$ 仅需扫描其最稀有的前缀特征直至累计权重刚超过 $(1-\tau)W(S_u)$：任何真实满足 $J_w(u,v) \ge \tau$ 的邻居必在该稀有前缀中至少共现一次。排在数组末尾的超级大户特征全部落入被跳过的后缀区间，既在数学上保证零召回损失，又把候选验证与预分配的 $O(BK)$ 小顶堆融合在单次缓存驻留循环内完成。
-
-\begin{figure}[!htbp]
-  \centering
-  \begin{tikzpicture}[node distance=0.45cm and 0.5cm]
-    \draw[reportpanel] (-0.35,-2.50) rectangle (14.75,1.15);
-
-    \node[flowaccent, text width=2.8cm] (n1) at (1.35,0.32)
-      {\textbf{传统稀疏矩阵法}\\[1pt]\scriptsize 未重排二部矩阵 $B$};
-    \node[flowaccent, text width=3.95cm] (n2) at (5.65,0.32)
-      {\textbf{物化完整 $C = B B^T$}\\[1pt]\scriptsize 大户展开 $\sum \text{df}(e)^2 = 3.98\times 10^8$ 项};
-    \node[flowaccent, text width=4.65cm] (n3) at (11.45,0.32)
-      {\textbf{3.03 GB 中间内存 + 全表扫描}\\[1pt]\scriptsize $N=20\text{K}$ 耗时 16.82 s；$40\text{K} > 12.1$ GB};
-
-    \draw[flowarrow, draw=accentred!85] (n1) -- (n2);
-    \draw[flowarrow, draw=accentred!85] (n2) -- (n3);
-
-    \node[flowbox, text width=2.8cm] (t1) at (1.35,-1.55)
-      {\textbf{TideGraph 编码}\\[1pt]\scriptsize 按 $\text{df}(e)$ 升序 + 平滑 IDF};
-    \node[flowbox, text width=3.95cm] (t2) at (5.65,-1.55)
-      {\textbf{稀有前缀过滤 $(1-\tau)W(S_u)$}\\[1pt]\scriptsize 直接跳过末尾 80\% 超级大户倒排链};
-    \node[flowviolet, text width=4.65cm] (t3) at (11.45,-1.55)
-      {\textbf{寄存器求交 + 恒定 1.22 MB 堆}\\[1pt]\scriptsize $N=20\text{K}$ 仅 95.31 ms（快 176.5$\times$，省 2,485$\times$）};
-
-    \draw[flowarrow] (t1) -- (t2);
-    \draw[flowarrow, draw=biviolet!85] (t2) -- (t3);
-  \end{tikzpicture}
-  \caption{传统 $B B^T$ 稀疏矩阵团爆炸路径（上）与 TideGraph 稀有度前缀剪枝 + 原地小顶堆融合路径（下）对比\label{fig:ppjoin-flow}}
-\end{figure}
-
-\subsection{跨规模延迟与内存水位实测}
-
-表~\ref{tab:w2-jaccard} 与图~\ref{fig:w2-scaling} 展示了节点规模从 5,000 扩展至 40,000（候选对从 1,250 万增至 8 亿）时，TideGraph 四种算子轨迹与 \texttt{SciPy 1.17} 稀疏矩阵乘法的实测数据。
+在 80\% 节点共享 5 个高频大户特征的二部矩阵 $B \in \{0,1\}^{N \times M}$ 上，传统稀疏矩阵乘法 $C = B B^T$ 在 $N = 20,000$ 时物化 \textbf{397,659,078 个中间非零元（3,033.97 MB）}。TideGraph CPU 核将节点特征按文档频率 $\text{df}(e)$ 升序排列并赋平滑逆文档频率权重 $w(e) = \ln((N+1)/(\text{df}(e)+1)) + 0.1$；由精确阈值下界 $I(u,v) \ge \tau W(S_u)$，节点 $u$ 仅需扫描累计权重刚超过 $(1-\tau)W(S_u)$ 的稀有前缀即可保证零漏边，排在末尾的超级大户直接被跳过，同时将得分原地推入恒定 \textbf{1.22 MB} 的预分配小顶堆（\texttt{tile\_nodes = 5,000, top\_k = 32}）。
 
 \begin{table}[!htbp]
   \centering\footnotesize
-  \caption{80\% 超级大户偏斜数据（D3）下 Top-32 相似图构建耗时与峰值中间工作集内存（$\tau = 0.35$）\label{tab:w2-jaccard}}
-  \begin{tabularx}{\linewidth}{@{}R{1.15cm} R{1.55cm} R{1.75cm} R{1.75cm} R{1.85cm} R{1.8cm} R{1.9cm} Y@{}}
+  \caption{80\% 超级大户偏斜（D3）下 CPU 精确 Jaccard 与 $20,000 \times 256$ 余弦近邻（D4）构图实测\label{tab:cpu-build}}
+  \begin{tabularx}{\linewidth}{@{}L{4.15cm} R{1.85cm} R{1.95cm} R{2.25cm} Y@{}}
     \toprule
-    节点 $N$ & 候选对 $\binom{N}{2}$ & TG Jaccard (IDF, ms) & TG Jaccard (无权, ms) & TG MinHash (\texttt{wgpu}, ms) & SciPy 裸 $B B^T$ (ms) & SciPy 完整 Top-K (ms) & 峰值中间内存 (TG vs SciPy) \\
+    构图任务与方案 & 中位数 (ms) & 相对加速比 & 峰值中间内存 & 保留边数与访存特征 \\
     \midrule
-    5,000 & $1.25 \times 10^7$ & \textbf{8.86} & 41.26 & 29.10 & 394.10 & 1,048.06 & \textbf{1.22 MB} vs 189.5 MB \\
-    10,000 & $5.00 \times 10^7$ & \textbf{27.61} & 126.64 & 114.30 & 1,614.97 & 3,691.92 & \textbf{1.22 MB} vs 758.2 MB \\
-    20,000 & $2.00 \times 10^8$ & \textbf{95.31} & 469.25 & 409.89 & 6,808.37 & 16,821.39 & \textbf{1.22 MB} vs \textbf{3,034.0 MB} \\
-    40,000 & $8.00 \times 10^8$ & \textbf{366.08} & --- & \textbf{1,411.90} & ($>$27,000)$^\dagger$ & ($>$65,000)$^\dagger$ & \textbf{1.22 MB} vs ($>$12.1 GB)$^\dagger$ \\
+    D3 5K 节点：TG Jaccard (IDF / 无权) & \textbf{10.34} / 37.08 & \textbf{100.4$\times$} / 28.0$\times$ & \textbf{1.22 MB} & 无权同口径与 SciPy 均输出 159,684 条边 \\
+    D3 10K 节点：TG Jaccard (IDF / 无权) & \textbf{25.20} / 120.43 & \textbf{181.3$\times$} / 37.9$\times$ & \textbf{1.22 MB} & SciPy 耗时 4,568.12 ms，占 758.23 MB \\
+    D3 20K 节点：TG Jaccard (IDF / 无权) & \textbf{85.54} / 506.59 & \textbf{188.9$\times$} / 31.9$\times$ & \textbf{1.22 MB} & SciPy 耗时 16,157.00 ms，占 \textbf{3,033.97 MB}（省 2,485$\times$） \\
+    D3 40K 节点：TG Jaccard (IDF，8 亿对) & \textbf{375.16} & $> \mathbf{170\times}$ & \textbf{1.22 MB} & SciPy $B B^T$ 非零元 $1.59\times 10^9$（需 $>12.1$ GB） \\
+    \midrule
+    D4 $20\text{K}\times 256$：TG CPU \texttt{pulp} 余弦 & \textbf{1,786.31} & \textbf{5.19$\times$} (vs sk) & \textbf{1.24 MB} & $64\times 64$ L2 微块融合小顶堆，精确输出 640,000 边 \\
+    D4 $20\text{K}\times 256$：\texttt{scikit-learn} (\texttt{n\_jobs=-1}) & 9,269.08 & 1.00$\times$ & $>$1,530 MB & 分批距离矩阵写穿主存再做行内选择 \\
+    D4 $20\text{K}\times 256$：\texttt{NumPy OpenBLAS} 全矩阵 & 9,501.77 & 0.98$\times$ & 1,525.88 MB & 物化 $20000^2$ 稠密矩阵，3 GB 主存读写往返 \\
     \bottomrule
   \end{tabularx}
-  \par\vspace{3pt}{\scriptsize\raggedright
-  注：（1）无权精确模式下，TideGraph 与 SciPy 在 $N=5\text{K}/10\text{K}/20\text{K}$ 保留的 Top-32 边数完全一致，分别为 159,684、319,502 与 638,940 条；（2）64B DOPH MinHash 在 $N=5\text{K}/10\text{K}/20\text{K}/40\text{K}$ 的纯 CPU SIMD 耗时分别为 51.35、208.25、1,069.95 与 4,468.84 ms，Radeon 780M \texttt{wgpu} 在 $N=40\text{K}$ 上提速 3.17 倍；（3）$^\dagger N=40\text{K}$ 时 $B B^T$ 非零元达 $1.59 \times 10^9$，逼近 SciPy 默认 32 位 \texttt{int32} CSR 索引上限（$2^{31}-1$）并需逾 12.1 GB 中间缓冲区。\par}
 \end{table}
 
 \begin{figure}[!htbp]
   \centering
   \includegraphics[width=\linewidth]{fig3_powerlaw_jaccard_scaling.pdf}
-  \caption{80\% 超级大户偏斜下构图延迟随节点规模扩展曲线（a）及中间峰值工作集内存对比（b）\label{fig:w2-scaling}}
+  \caption{80\% 超级大户偏斜下构图延迟扩展曲线（a）及防团爆炸中间工作集峰值内存对比（b）\label{fig:w2-scaling}}
 \end{figure}
-
-在 $N = 20,000$（2 亿候选对）下，即使关闭 IDF 加权、保持与 SciPy 完全一致的无权集合口径，TideGraph（469.25 ms）仍达到 SciPy 完整流水线（16,821.39 ms）的 35.8 倍；开启平滑 IDF 权重后耗时降至 95.31 ms（较 SciPy 快 176.5 倍）。由于分块大小固定为 \texttt{tile\_nodes = 5,000}，预分配的 \texttt{TopKHeapWorkspace} 在所有节点规模下恒定占用 1.22 MB（$5000 \times 32 \times 8\text{ B}$），彻底移除了随 $N^2$ 增长的内存墙。
-
-% ============================================================================
-\section{高维稠密向量余弦近邻构图性能评测（Suite W3）}\label{sec:w3}
-% ============================================================================
-
-表~\ref{tab:w3-knn} 与图~\ref{fig:w3-knn} 对比了 D4 数据集（$N = 20,000$，$D = 256$，$\text{Top-}K = 32$，$\tau = 0.35$）上 TideGraph \texttt{build\_cosine\_knn} 与 \texttt{NumPy 2.3.5}（OpenBLAS 全矩阵乘加 \texttt{argpartition}）及 \texttt{scikit-learn 1.9}（\texttt{NearestNeighbors(n\_jobs=-1)}）的实测表现。三种方案均精确输出 640,000 条保留近邻边。
-
-\begin{table}[!htbp]
-  \centering\small
-  \caption{$20,000 \times 256$ 稠密向量 Top-32 余弦近邻构图耗时与峰值中间内存（D4）\label{tab:w3-knn}}
-  \begin{tabularx}{\linewidth}{@{}L{5.2cm} R{1.9cm} R{2.2cm} R{1.6cm} Y@{}}
-    \toprule
-    方案与计算后端 & 中位数 (ms) & 峰值中间内存 & 加速比 & 访存行为与扩展规模上限 \\
-    \midrule
-    TideGraph \texttt{build\_cosine\_knn}（CPU \texttt{pulp}） & \textbf{2,435.56} & \textbf{1.24 MB} & \textbf{3.62$\times$} & $64\times 64$ L2 微块内点积与小顶堆融合 \\
-    \texttt{NumPy 2.3.5} OpenBLAS \texttt{X@X.T + argpartition} & 8,526.95 & 1,525.88 MB & 1.03$\times$ & 物化 $N^2$ 矩阵，$N=20\text{ 万}$ 需 160 GB OOM \\
-    \texttt{scikit-learn 1.9} \texttt{NearestNeighbors(n\_jobs=-1)} & 8,808.36 & $>$1,530 MB & 1.00$\times$ & 分批距离矩阵写回主存再做行内选择 \\
-    TideGraph \texttt{build\_cosine\_knn}（\texttt{wgpu} 核显） & 24,835.12 & 1.24 MB & 0.35$\times$ & 受限于共享内存核显非合并跨步访存 \\
-    \bottomrule
-  \end{tabularx}
-\end{table}
 
 \begin{figure}[!htbp]
   \centering
   \includegraphics[width=\linewidth]{fig4_cosine_knn_comparison.pdf}
-  \caption{$20,000 \times 256$ 稠密向量 Top-32 余弦构图延迟（a）与峰值中间矩阵/堆内存对比（b）\label{fig:w3-knn}}
+  \caption{$20,000 \times 256$ 稠密向量 Top-32 余弦近邻构图耗时（a）与 L2 微块原地建堆内存对比（b）\label{fig:w3-knn}}
 \end{figure}
 
-全矩阵方案必须将 $20,000 \times 20,000 \times 4\text{ B} = 1.53\text{ GB}$ 相似度矩阵写穿末级缓存落入 DDR5 主存，再重新读取 1.53 GB 做 Top-32 选择。TideGraph 先做一次行 $L_2$ 归一化，随后以 $64 \times 64$ 微块驻留在 L2 缓存内执行 \texttt{pulp} AVX-512 点积，得分在寄存器内立即与阈值和 32 元素小顶堆比较，未入围得分零主存写回，耗时缩短至 2.44 秒、中间内存缩小 1,234 倍。同时，对比 64B MinHash（核显提速 3.17 倍）与 1 KB 向量余弦展示了清晰的硬件 Roofline 分界：\texttt{Engine::Auto} 据此对高维稠密余弦默认路由至 AVX-512 或具有独立高带宽显存的 CUDA PTX 轨。
+如表~\ref{tab:cpu-build} 与图~\ref{fig:w2-scaling}--\ref{fig:w3-knn} 所示，在 20,000 节点幂律共现构图上，CPU 轨以 85.54 ms 达到 SciPy 稀疏矩阵流水线的 \textbf{188.9 倍}，中间内存缩小 \textbf{2,485 倍}；在 $20,000 \times 256$ 稠密向量余弦构图上，L2 微块 \texttt{pulp} AVX-512 点积融合小顶堆耗时 1.79 秒，较 \texttt{scikit-learn} 全核并行提速 \textbf{5.19 倍}、较 \texttt{NumPy OpenBLAS} 提速 \textbf{5.32 倍}，中间内存缩小 \textbf{1,234 倍}。
 
-% ============================================================================
-\section{大规模无标度网络核心图挖掘算子性能横评（Suite W4）}\label{sec:w4}
-% ============================================================================
+\subsection{CPU 图挖掘算子性能横评（100K / 10K / 2K）与 \texttt{<1 MB} 核外流式执行}
 
-\subsection{100,000 节点 / 1,000,000 边全图挖掘算子对比}
-
-表~\ref{tab:w4-100k} 与图~\ref{fig:w4-100k} 汇总了 D1 数据集上六大引擎在 10 类图挖掘算子上的中位数延迟。
+表~\ref{tab:w4-cpu-100k} 与图~\ref{fig:w4-100k}--\ref{fig:w5-ooc} 汇总了 CPU 轨在 100K、10K、2K 无标度网络上的全算子横评，以及 \texttt{<1 MB} \texttt{scan\_graphar} 核外双缓冲流式模式的实测表现。
 
 \begin{table}[!htbp]
   \centering\footnotesize
-  \caption{100,000 节点无标度网络（D1）核心图挖掘算子中位数耗时（单位：ms，越低越优）\label{tab:w4-100k}}
-  \begin{tabularx}{\linewidth}{@{}L{2.65cm} R{1.4cm} R{1.5cm} R{1.4cm} R{1.5cm} R{1.5cm} R{1.35cm} Y@{}}
+  \caption{CPU 计算轨在 100,000 节点无标度网络（D1）上与主流图计算库的中位数耗时对比（单位：ms）\label{tab:w4-cpu-100k}}
+  \begin{tabularx}{\linewidth}{@{}L{2.75cm} R{1.45cm} R{1.55cm} R{1.55cm} R{1.55cm} R{1.45cm} Y@{}}
     \toprule
-    图计算算子 & TG (CPU) & TG (\texttt{wgpu}) & \texttt{igraph} & \texttt{rustworkx} & \texttt{petgraph} & \texttt{SciPy} & \texttt{NetworkX} / 最优加速比 \\
+    图计算算子 & TG (CPU) & C \texttt{igraph} & \texttt{rustworkx} & \texttt{petgraph} & \texttt{SciPy} & \texttt{NetworkX} / CPU 轨实测加速比 \\
     \midrule
-    PageRank ($\alpha=0.85$) & \textbf{23.30} & 69.52 & 215.72 & 248.59 & --- & --- & 4,228.91（9.26$\times$ vs igraph） \\
-    BFS（单源跳数） & \textbf{5.97} & 9.65 & 54.02 & --- & --- & 13.50 & 504.37（9.05$\times$ vs igraph） \\
-    SSSP（带权最短路） & 48.67 & \textbf{41.59} & 246.31 & 225.27 & 109.03 & 71.18 & 1,794.11（5.92$\times$ vs igraph） \\
-    WCC（弱连通分量） & 8.18$^\ast$ & 7.44 & 6.20 & 177.02 & \textbf{3.91} & 46.59 & 536.62（23.8$\times$ vs rx） \\
-    SCC（强连通分量） & \textbf{47.08} & --- & 149.37 & 175.54 & 73.59$^\ddagger$ & 49.51 & 1,720.78（3.17$\times$ vs igraph） \\
-    K-Core（核分解） & \textbf{49.98} & --- & 56.45 & 818.50 & --- & --- & ---（16.4$\times$ vs rx） \\
-    Triangles（22,833） & 55.16 & \textbf{48.10} & 180.69 & 842.48 & --- & --- & ---（3.76$\times$ vs igraph） \\
-    Leiden（社区聚类） & \textbf{1,075.31} & --- & 6,718.35 & --- & --- & --- & ---（6.25$\times$ vs igraph） \\
-    MST（最小生成森林） & \textbf{48.81} & --- & --- & --- & 373.63 & --- & ---（7.66$\times$ vs petgraph） \\
-    Betweenness ($k=64$) & \textbf{720.04} & --- & --- & --- & --- & --- & 64 枢轴并行采样介数 \\
+    HITS（Hub/Auth） & \textbf{92.57} & 3,526.03 & --- & --- & --- & \textbf{38.09$\times$ vs igraph} \\
+    Eigenvector（特征向量） & \textbf{46.85} & 1,225.25 & --- & --- & --- & \textbf{26.15$\times$ vs igraph} \\
+    PageRank ($\alpha=0.85$) & \textbf{11.91} & 212.16 & 308.96 & --- & --- & 4,987.36（\textbf{17.81$\times$ vs igraph}） \\
+    BFS（双方向单源跳数） & \textbf{3.82} & 61.17 & --- & --- & 19.69 & 520.16（\textbf{16.02$\times$ vs igraph}） \\
+    PPR（个性化游走） & \textbf{17.42} & 258.81 & --- & --- & --- & \textbf{14.86$\times$ vs igraph} \\
+    LPA（带权标签传播） & \textbf{452.09} & 4,560.33 & --- & --- & --- & \textbf{10.09$\times$ vs igraph} \\
+    SSSP（带权最短路） & \textbf{36.89} & 288.16 & 248.93 & 105.54 & 79.15 & 2,305.49（\textbf{7.81$\times$ vs igraph}） \\
+    Leiden（模块度聚类） & \textbf{986.04} & 7,340.64 & --- & --- & --- & \textbf{7.44$\times$ vs igraph} \\
+    SCC（1 MiB 栈安全） & \textbf{28.53} & 189.64 & 203.87 & 74.19$^\ddagger$ & 53.95 & 1,882.15（\textbf{6.65$\times$ vs igraph}） \\
+    MST（最小生成森林） & \textbf{57.99} & --- & --- & 365.10 & --- & \textbf{6.30$\times$ vs petgraph} \\
+    Triangles（22,833 个） & \textbf{53.32} & 250.36 & 1,651.60 & --- & --- & \textbf{4.70$\times$ vs igraph / 31.0$\times$ vs rx} \\
+    WCC（Afforest 连通） & \textbf{3.47} & 6.94 & 193.02 & 4.88 & 69.81 & 556.48（\textbf{2.00$\times$ vs igraph / 55.6$\times$ vs rx}） \\
+    K-Core（核数分解） & \textbf{38.31} & 70.28 & 847.59 & --- & --- & \textbf{1.83$\times$ vs igraph / 22.1$\times$ vs rx} \\
+    Betweenness ($k=64$) & \textbf{686.29} & --- & --- & --- & --- & 64 枢轴 \texttt{rayon} 并行采样介数 \\
     \bottomrule
   \end{tabularx}
   \par\vspace{3pt}{\scriptsize\raggedright
-  注：（1）\texttt{TG (wgpu)} 为显存常驻 \texttt{GpuCsrHandle} 热态耗时；首次冷启动含 CSR 显存上传的 PageRank 总耗时为 109.61 ms，仍比 \texttt{igraph} 快 1.97 倍；（2）$^\ast$TideGraph CPU Afforest WCC 最优单轮耗时为 2.12 ms；（3）$^\ddagger$原生 \texttt{petgraph::algo::tarjan\_scc} 在默认 1 MiB 线程栈上发生 \texttt{0xc00000fd} 栈溢出崩溃，73.59 ms 为单独分配 32 MiB 线程栈后的实测耗时。\par}
+  注：$^\ddagger$在 D1 网络（含 98,871 节点巨强连通分量）上，原生 \texttt{petgraph::algo::tarjan\_scc} 因函数调用栈递归在默认 1 MiB 线程栈上直接触发 \texttt{0xc00000fd} 栈溢出崩溃；表中 74.19 ms 为单独开辟 32 MiB 线程栈后的耗时，而 TideGraph 非递归显式堆状态机在默认 1 MiB 栈上 28.53 ms 安全完成。\par}
 \end{table}
 
 \begin{figure}[!htbp]
   \centering
   \includegraphics[width=\linewidth]{fig5_analytics_100k_grouped.pdf}
-  \caption{100,000 节点无标度网络（D1）九类核心算子跨库耗时对比；红框标注 TideGraph 相对 C \texttt{igraph}（或 \texttt{rx}/\texttt{pg}）的实测加速比\label{fig:w4-100k}}
+  \caption{CPU 计算轨：100,000 节点无标度网络（D1）11 类核心图挖掘算子跨库耗时对比；顶部红框为相对 C \texttt{igraph} 的加速比\label{fig:w4-100k}}
 \end{figure}
-
-无锁入边拉取（Pull SpMV，通过 \texttt{OnceLock} 构建逆向 CSC 索引免除原子锁）、度序有向无环图（DAG）三角形定向（出度上界 $\le \sqrt{2|E|}$）以及 1 MiB 默认栈安全的非递归前向-后向剥离加显式堆状态栈 SCC，共同支撑了上述性能优势。
-
-\subsection{10,000 节点全算子对比与 2,000 节点精确 Brandes 介数中心度}
-
-表~\ref{tab:w4-10k-2k} 与图~\ref{fig:w4-10k} 给出了 D2 数据集（10K 与 2K 节点）纳入纯 Python \texttt{NetworkX} 后的实测对比。在 2K 精确 Brandes 介数中心度中，TideGraph 在 \texttt{CsrGraph} 上直接实现零拷贝 \texttt{petgraph::visit} 特征簇与紧凑位图 \texttt{BitVisitMap} 并桥接 \texttt{rustworkx-core}，节省 62.9\% 内存的同时耗时（94.40 ms）优于原生 \texttt{rustworkx}（98.15 ms），达 C \texttt{igraph}（421.70 ms）的 4.47 倍。
-
-\begin{table}[!htbp]
-  \centering\small
-  \caption{10,000 节点全算子对比及 2,000 节点精确/采样 Brandes 介数中心度耗时（单位：ms）\label{tab:w4-10k-2k}}
-  \begin{tabularx}{\linewidth}{@{}L{4.5cm} R{1.75cm} R{1.75cm} R{1.9cm} R{2.0cm} Y@{}}
-    \toprule
-    数据集与算子 & TideGraph & \texttt{igraph} & \texttt{rustworkx} & \texttt{NetworkX} & TideGraph 相对加速比 \\
-    \midrule
-    10K PageRank ($\alpha=0.85$) & \textbf{3.40} & 12.59 & 18.98 & 208.17 & 3.70$\times$ vs igraph / 61.2$\times$ vs NX \\
-    10K BFS（单源跳数） & \textbf{1.79} & 4.05 & --- & 30.47 & 2.27$\times$ vs igraph / 17.1$\times$ vs NX \\
-    10K SSSP（带权最短路） & \textbf{8.92} & 20.64 & 16.84 & 260.47 & 1.89$\times$ vs rx / 29.2$\times$ vs NX \\
-    10K SCC（强连通分量） & \textbf{1.39} & 7.78 & 5.57 & 112.54 & 4.01$\times$ vs rx / 81.1$\times$ vs NX \\
-    10K K-Core（核分解） & \textbf{2.11} & 2.76 & 40.94 & 250.03 & 19.4$\times$ vs rx / 118.8$\times$ vs NX \\
-    10K Triangles（13,106 个） & \textbf{4.47} & 8.78 & 19.61 & 287.30 & 1.96$\times$ vs igraph / 64.3$\times$ vs NX \\
-    10K Leiden / Louvain 聚类 & \textbf{80.71} & 218.13 & --- & 14,274.79 & 2.70$\times$ vs igraph / 176.9$\times$ vs NX \\
-    \midrule
-    2K Betweenness（精确 Brandes） & \textbf{94.40} & 421.70 & 98.15 & 24,679.55 & 4.47$\times$ vs igraph / 261.4$\times$ vs NX \\
-    2K Betweenness（$k=64$ 采样） & \textbf{4.16} & --- & --- & --- & 较精确 Brandes 再快 22.7$\times$ \\
-    \bottomrule
-  \end{tabularx}
-\end{table}
 
 \begin{figure}[!htbp]
   \centering
   \includegraphics[width=\linewidth]{fig6_analytics_10k_and_brandes.pdf}
-  \caption{10,000 节点无标度图全算子加速比（a）及 2,000 节点精确与 $k=64$ 采样 Brandes 介数中心度耗时（b）\label{fig:w4-10k}}
+  \caption{CPU 计算轨：10,000 节点无标度图全算子加速比（a）及 2,000 节点零拷贝精确与 $k=64$ 采样 Brandes 介数耗时（b）\label{fig:w4-10k}}
 \end{figure}
-
-% ============================================================================
-\section{核外流式执行、分布式单向环与测量稳定性评测（Suite W5）}\label{sec:ooc}
-% ============================================================================
-
-表~\ref{tab:w5-ooc} 与图~\ref{fig:w5-ooc} 对比了 D1 数据集上全内存 \texttt{InMemory} 模式与 \texttt{<1 MB} 核外 \texttt{DiskScanned} 模式的延迟、内存水位及多轮计时归一化极差分布。核心计算型算子的单轮波动半宽均收敛在 $\pm 5\%$ 阴影带附近，预分配缓冲区有效抑制了分配器抖动。
-
-\begin{table}[!htbp]
-  \centering\small
-  \caption{TideGraph 全内存模式（\texttt{import\_graphar}）与 \texttt{<1 MB} 核外分块流式模式（\texttt{scan\_graphar}）实测对比\label{tab:w5-ooc}}
-  \begin{tabularx}{\linewidth}{@{}L{4.8cm} R{2.3cm} R{2.5cm} Y@{}}
-    \toprule
-    操作与算子 & 全内存 \texttt{InMemory} & 核外 \texttt{DiskScanned} & 核外流式执行机制与资源收益 \\
-    \midrule
-    图句柄常驻内存 & 8.77 MB & \textbf{0.02 MB ($\sim$20 KB)} & 初始内存与总边数解耦，百亿边仍 $< 1\text{ MB}$ \\
-    挂载 / 导入启动耗时 & 44.28 ms & \textbf{0.47 ms} & 启动提速 94 倍，免除全图预解压等待 \\
-    2 跳子图 \texttt{subgraph([0,1024], 2)} & 3.87 ms & \textbf{35.94 ms} & 按分块索引仅按需读取命中的局部块（抽出 6,438 点 / 25,956 边，结果 100\% 一致） \\
-    全图单趟 \texttt{wcc()} & 8.18 ms & \textbf{66.20 ms} & 双槽 \texttt{sync\_channel(1)} 异步预取 + 并查集合并 \\
-    全图 12 轮 \texttt{pagerank()} & 23.30 ms & \textbf{575.76 ms} & 每轮流式扫盘解压约 48 ms，峰值内存恒定防 OOM \\
-    \bottomrule
-  \end{tabularx}
-\end{table}
 
 \begin{figure}[!htbp]
   \centering
   \includegraphics[width=\linewidth]{fig7_ooc_and_stability.pdf}
-  \caption{全内存与 \texttt{<1 MB} 核外分块流式模式延迟对比（a）及代表性算子多轮测量归一化极差分布（b）\label{fig:w5-ooc}}
+  \caption{CPU 全内存与 \texttt{<1 MB} 核外流式模式延迟对比（a）及三轨代表性算子多轮重复测量归一化极差分布（b）\label{fig:w5-ooc}}
 \end{figure}
 
-% ============================================================================
-\section{连续谱分析与七大中心度算子数值精度验证（Suite A1）}\label{sec:acc-spectral}
-% ============================================================================
+在 2,000 节点精确全源 Brandes 介数中心度上（图~\ref{fig:w4-10k}b），TideGraph 通过在平坦 CSR 上零拷贝实现 \texttt{petgraph::visit} 与紧凑位图 \texttt{BitVisitMap}（106.84 ms），速度优于原生 \texttt{rustworkx}（122.22 ms，同时省 62.9\% 拓扑内存），达 C \texttt{igraph}（545.98 ms）的 \textbf{5.11 倍}与 \texttt{NetworkX}（28,637.15 ms）的 \textbf{268.0 倍}；切换至 $k=64$ 采样模式后耗时降至 \textbf{3.26 ms}（再快 \textbf{32.8 倍}）。在核外模式下（图~\ref{fig:w5-ooc}a），\texttt{scan\_graphar} 以 0.36 ms 和 0.02 MB 常驻内存完成挂载，按块索引提取 2 跳局部子图（6,438 点 / 25,956 边）仅需 56.90 ms，全图单趟 WCC 耗时 42.81 ms。
 
-从本节起进入数值精度与跨后端等价性实测（Suites A1--A4）。在含约 4.3\% 悬空零出度汇点（Dangling Sinks）的 $N = 2,000$、$|E| = 15,964$ 有向无标度网络及 $N = 2,000$、$|E| = 11,979$ 无向无标度网络上，我们将全部连续中心度算子与零物化二部图隐式游走 \texttt{FeatureSet::implicit\_ppr} 对标 IEEE-754 \texttt{float64} 闭式线性方程直接解 $\mathbf{r}^* = (I - \alpha M)^{-1}(1-\alpha)\mathbf{v}$（\texttt{numpy.linalg.solve}，无迭代截断误差）及 \texttt{NetworkX 3.6}、C \texttt{igraph 1.0}、\texttt{rustworkx 0.18}（图~\ref{fig:acc-spectral}，表~\ref{tab:spectral-acc}）。
+\subsection{CPU 轨数值精度：双精度闭式真值对标、离散零误差与 SBM 社区恢复}
+
+在数值精度维度，CPU 轨通过以下四组独立预言机核验（图~\ref{fig:acc-spectral}--\ref{fig:brandes}，表~\ref{tab:spectral-acc}）：
+\begin{enumerate}
+  \item \textbf{12 项连续谱与中心度对标 \texttt{float64} 闭式解（表~\ref{tab:spectral-acc}，图~\ref{fig:acc-spectral}）}：向量数组采用紧凑 \texttt{f32} 提升带宽，归约范数与最短路计数内部升级为 \texttt{f64} 累加器。12 项算子相对 \texttt{numpy.linalg.solve} 双精度解析解的最大绝对误差 $L_\infty$ 全部落在 $1.87 \times 10^{-9} \sim 8.66 \times 10^{-8}$（严格低于 \texttt{f32} 单步机器精度 $\epsilon_{\text{f32}} = 1.19 \times 10^{-7}$），\textbf{Top-100 节点召回率全部为 100.0\%}；全内存与 \texttt{scan\_graphar} 核外流在 Degree、Eigenvector、HITS 上的差值严格为 \textbf{0.0}。
+  \item \textbf{融合剪枝构图 100\% 零漏边（图~\ref{fig:sim-exact}）}：80\% 大户偏斜下 PPJoin Jaccard（SIMD、Roaring 与核外双缓冲 \texttt{tile=380}）精确命中 \textbf{11,832 / 11,832} 条 \texttt{float64} 真值边（F1 $= 100.00\%$，核外对内存差值 $0.0$）；L2 分块余弦与素数跨界分块（\texttt{tile=397}）精确命中 \textbf{32,000 / 32,000} 条真值边（跨界差值 $0.0$）。
+  \item \textbf{12 项离散组合拓扑零误差}：在 $N=3,200$ 多分量桥接边界图上，BFS（$3,200/3,200$）、Delta-Stepping SSSP（$\Delta \in [0.05, 2.00]$ 恒定 $L_\infty = 3.40 \times 10^{-7}$，0 可达性误判）、A*（$6/6$）、WCC（$5/5, \text{ARI}=1.000$）、非递归 SCC（$487/487, \text{ARI}=1.000$）、Toposort（$10,931$ 边 0 逆序）、MST（$3,195$ 边权重误差 $0.0$）、割点（$272/272$）、桥边（$236/236$）、K-Core（$3,200/3,200$）、度序 DAG 三角形（$727/727$）与核外 2 跳子图（$10,400/10,400$ 边 $\Delta=0.0$）全部零误差通过。
+  \item \textbf{SBM 植入社区恢复与采样 Brandes 帕累托前沿（图~\ref{fig:sbm}--\ref{fig:brandes}）}：在 $\mu \in [0.05, 0.45]$ 全区间内，TideGraph Leiden 模块度 $Q$ 与 C \texttt{igraph} Leiden 精确到小数点后 5 位重合（$\mu=0.45$ 时 $\text{ARI}=0.98816, Q=0.48091$，耗时快 3.68 倍）；$K=256$（12.8\% 源点）采样 Brandes 达 92.0\% Top-50 召回率并提速 6.70 倍。
+\end{enumerate}
 
 \begin{figure}[!htbp]
   \centering
   \includegraphics[width=0.98\linewidth]{acc_fig1_cross_library_numerical.pdf}
-  \caption{12 项连续谱与中心度算子相对 IEEE-754 \texttt{float64} 解析解及 NetworkX 的绝对误差分布（A）与全局排序/Top-100 节点命中率（B）\label{fig:acc-spectral}}
+  \caption{CPU 计算轨：12 项连续谱与中心度算子相对 IEEE-754 \texttt{float64} 解析解的绝对误差（A）与 Top-100 命中率（B）\label{fig:acc-spectral}}
 \end{figure}
 
 \begin{table}[!htbp]
   \centering\footnotesize
   \setlength{\tabcolsep}{3.5pt}
-  \caption{连续谱分析、路径中心度与隐式二部游走对标 \texttt{float64} 真值的实测误差（$N = 2,000$，PPR 种子 \texttt{[0,7,42,128]}）\label{tab:spectral-acc}}
-  \begin{tabularx}{\linewidth}{@{}L{3.55cm} Y R{1.78cm} R{1.82cm} R{1.75cm} R{1.42cm} R{1.15cm}@{}}
+  \caption{CPU 计算轨连续谱分析、路径中心度与隐式二部游走对标 \texttt{float64} 真值的实测误差（$N = 2,000$）\label{tab:spectral-acc}}
+  \begin{tabularx}{\linewidth}{@{}L{3.55cm} Y R{1.75cm} R{1.78cm} R{1.65cm} R{1.38cm} R{1.15cm}@{}}
     \toprule
-    TideGraph 算子（\texttt{f32}） & 双精度对标真值 & $L_\infty$ 误差 & RMSE & $L_1$ 总偏差 & Spearman $\rho$ & Top-100 \\
+    CPU 轨算子（\texttt{f32}） & 双精度对标真值 & $L_\infty$ 误差 & RMSE & 核外对内存差 & Spearman $\rho$ & Top-100 \\
     \midrule
-    \texttt{degree\_centrality}(无权) & NetworkX \texttt{float64} & $1.87 \times 10^{-9}$ & $1.99 \times 10^{-10}$ & $2.70 \times 10^{-7}$ & $1.000000$ & $100.0\%$ \\
-    \texttt{degree\_centrality}(加权) & NetworkX 加权出度 & $4.38 \times 10^{-9}$ & $4.23 \times 10^{-10}$ & $5.21 \times 10^{-7}$ & $0.999999$ & $100.0\%$ \\
-    \texttt{pagerank($\alpha=0.85$)} & 闭式解 $(I-\alpha M)^{-1}$ & $2.36 \times 10^{-9}$ & $1.14 \times 10^{-10}$ & $7.68 \times 10^{-8}$ & $0.999997$ & $100.0\%$ \\
-    \texttt{pagerank($\alpha=0.85$)} & NetworkX / C \texttt{igraph} & $2.36 \times 10^{-9}$ & $1.14 \times 10^{-10}$ & $7.68 \times 10^{-8}$ & $1.000000$ & $100.0\%$ \\
-    \texttt{ppr(seeds, $\alpha=0.85$)} & 闭式线性解 / NetworkX & $6.85 \times 10^{-9}$ & $2.70 \times 10^{-10}$ & $1.03 \times 10^{-7}$ & $1.000000$ & $100.0\%$ \\
-    \texttt{implicit\_ppr}（零物化） & $2400^2$ 显式投影闭式解 & $8.35 \times 10^{-9}$ & $2.91 \times 10^{-10}$ & $2.66 \times 10^{-7}$ & $1.000000$ & $100.0\%$ \\
-    \texttt{eigenvector\_centrality} & \texttt{float64} 主特征向量 & $7.74 \times 10^{-8}$ & $3.89 \times 10^{-9}$ & $3.24 \times 10^{-6}$ & $1.000000$ & $100.0\%$ \\
-    \texttt{katz\_centrality($0.015$)} & 闭式解 $(I-\alpha A^T)^{-1}$ & $1.82 \times 10^{-8}$ & $1.19 \times 10^{-9}$ & $1.68 \times 10^{-6}$ & $1.000000$ & $100.0\%$ \\
-    \texttt{hits().hubs} & \texttt{float64} SVD / NetworkX & $5.44 \times 10^{-8}$ & $3.13 \times 10^{-9}$ & $3.10 \times 10^{-6}$ & $1.000000$ & $100.0\%$ \\
-    \texttt{hits().authorities} & \texttt{float64} SVD 主奇异向量 & $8.66 \times 10^{-8}$ & $3.70 \times 10^{-9}$ & $1.97 \times 10^{-6}$ & $1.000000$ & $100.0\%$ \\
-    \texttt{betweenness(None)} & NetworkX / \texttt{rustworkx} & $2.19 \times 10^{-9}$ & $1.12 \times 10^{-10}$ & $5.48 \times 10^{-8}$ & $1.000000$ & $100.0\%$ \\
-    \texttt{closeness(None)}（WF） & NetworkX \texttt{wf\_improved} & $2.66 \times 10^{-8}$ & $1.00 \times 10^{-8}$ & $1.65 \times 10^{-5}$ & $1.000000$ & $100.0\%$ \\
-    \texttt{harmonic\_centrality} & NetworkX \texttt{float64} & $2.85 \times 10^{-8}$ & $1.04 \times 10^{-8}$ & $1.72 \times 10^{-5}$ & $1.000000$ & $100.0\%$ \\
+    \texttt{degree\_centrality}(无权/加权) & NetworkX \texttt{float64} & $1.87\text{e-}9$ / $4.38\text{e-}9$ & $1.99\text{e-}10$ & $\mathbf{0.0}$ & $1.000000$ & $100.0\%$ \\
+    \texttt{pagerank($\alpha=0.85$)} & 闭式解 $(I-\alpha M)^{-1}$ / NX & $2.36 \times 10^{-9}$ & $1.14 \times 10^{-10}$ & $2.40 \times 10^{-9}$ & $1.000000$ & $100.0\%$ \\
+    \texttt{ppr(seeds, $\alpha=0.85$)} & 闭式线性解 / NetworkX & $6.85 \times 10^{-9}$ & $2.70 \times 10^{-10}$ & $1.50 \times 10^{-8}$ & $1.000000$ & $100.0\%$ \\
+    \texttt{implicit\_ppr}（零物化） & $2400^2$ 显式投影闭式解 & $8.35 \times 10^{-9}$ & $2.91 \times 10^{-10}$ & $\mathbf{0.0}$ & $1.000000$ & $100.0\%$ \\
+    \texttt{eigenvector\_centrality} & \texttt{float64} 主左特征向量 & $7.74 \times 10^{-8}$ & $3.89 \times 10^{-9}$ & $\mathbf{0.0}$ & $1.000000$ & $100.0\%$ \\
+    \texttt{katz\_centrality($0.015$)} & 闭式解 $(I-\alpha A^T)^{-1}$ & $1.82 \times 10^{-8}$ & $1.19 \times 10^{-9}$ & $3.00 \times 10^{-8}$ & $1.000000$ & $100.0\%$ \\
+    \texttt{hits().hubs / authorities} & \texttt{float64} SVD / NetworkX & $5.44\text{e-}8$ / $8.66\text{e-}8$ & $3.70 \times 10^{-9}$ & $\mathbf{0.0}$ & $1.000000$ & $100.0\%$ \\
+    \texttt{betweenness(None)} & NetworkX / \texttt{rustworkx} & $2.19 \times 10^{-9}$ & $1.12 \times 10^{-10}$ & --- & $1.000000$ & $100.0\%$ \\
+    \texttt{closeness / harmonic} & NetworkX \texttt{wf\_improved} & $2.66\text{e-}8$ / $2.85\text{e-}8$ & $1.04 \times 10^{-8}$ & --- & $1.000000$ & $100.0\%$ \\
     \bottomrule
   \end{tabularx}
 \end{table}
-
-\begin{itemize}
-  \item \textbf{混合精度归约抑制单精度累积误差}：TideGraph 向量数组采用紧凑 \texttt{f32} 最大化缓存带宽，但在每轮 $L_2$ 范数平方和归约（\texttt{norm\_sq}）及最短路计数回传（\texttt{sigma / delta}）内部升级为 \texttt{f64} 累加器。12 项算子的 $L_\infty$ 误差全部落在 $1.87 \times 10^{-9} \sim 8.66 \times 10^{-8}$，严格低于 \texttt{f32} 单步舍入精度 $\epsilon_{\text{f32}} \approx 1.19 \times 10^{-7}$，Top-100 节点召回率全部达 \textbf{100.0\%}。
-  \item \textbf{零物化隐式二部游走数学精确性}：在 $N = 2,400$、$M = 749$ 的幂律二部特征集上，\texttt{implicit\_ppr} 直接在原二部图上执行两步马尔可夫转移 $T = B D_E^{-1} W_{\text{idf}} B^T D_V^{-1}$，与显式展开 $2400 \times 2400$ 双精度稠密转移矩阵闭式求逆解的最大偏差仅为 $8.35 \times 10^{-9}$。
-\end{itemize}
-
-% ============================================================================
-\section{融合构图无损性、离散组合拓扑与五轨等价性验证（Suites A2 \& A3）}\label{sec:acc-parity}
-% ============================================================================
-
-\subsection{PPJoin 前缀剪枝与分块/GPU 余弦近邻零漏边验证}
-
-在注入 80\% 超级大户偏斜的 $N = 2,400$ 稀疏特征集（Top-20，$\tau = 0.32$）与 $N = 2,000, D = 128$ 稠密嵌入集（Top-16，$\tau = 0.40$）上，我们将各计算轨输出与 \texttt{SciPy/NumPy float64} 全量矩阵精确解逐边比对（图~\ref{fig:sim-exact}，表~\ref{tab:sim-exact}）。
 
 \begin{figure}[!htbp]
   \centering
   \includegraphics[width=0.97\linewidth]{acc_fig2_exact_pruning_and_gemm.pdf}
-  \caption{融合前缀剪枝 Jaccard 与分块余弦 Top-$K$ 构图在各执行轨上的边集召回 F1（A）与边权数值误差（B）\label{fig:sim-exact}}
+  \caption{三轨融合前缀剪枝 Jaccard 与分块余弦 Top-$K$ 构图的边集召回 F1（A）与对标 \texttt{float64} 边权误差（B）\label{fig:sim-exact}}
 \end{figure}
-
-\begin{table}[!htbp]
-  \centering\footnotesize
-  \caption{相似构图算子跨硬件与跨分块模式对标 \texttt{float64} 精确解的逐边核验结果\label{tab:sim-exact}}
-  \begin{tabularx}{\linewidth}{@{}Y R{1.5cm} R{1.5cm} R{1.1cm} R{1.1cm} R{1.4cm} R{1.95cm}@{}}
-    \toprule
-    构图算子与执行轨 & 输出边数 & 真值边数 & 漏边数 & 误报边 & 边集 F1 & 边权 $L_\infty$ 偏差 \\
-    \midrule
-    \texttt{build\_jaccard}（CPU SIMD PPJoin） & $11,832$ & $11,832$ & $0$ & $0$ & $100.00\%$ & $1.42 \times 10^{-7}$ \\
-    \texttt{build\_jaccard}（CPU Roaring 位图） & $11,832$ & $11,832$ & $0$ & $0$ & $100.00\%$ & $1.42 \times 10^{-7}$ \\
-    \texttt{build\_jaccard}（核外双缓冲 \texttt{tile=380}） & $11,832$ & $11,832$ & $0$ & $0$ & $100.00\%$ & $0.0$（对 SIMD） \\
-    \texttt{build\_jaccard}（3 节点限速 Flight 环） & $11,832$ & $11,832$ & $0$ & $0$ & $100.00\%$ & $0.0$（对 SIMD） \\
-    \midrule
-    \texttt{build\_cosine\_knn}（CPU 单块 \texttt{pulp}） & $32,000$ & $32,000$ & $0$ & $0$ & $100.00\%$ & $1.68 \times 10^{-7}$ \\
-    \texttt{build\_cosine\_knn}（素数分块 \texttt{tile=397}） & $32,000$ & $32,000$ & $0$ & $0$ & $100.00\%$ & $0.0$（对单块） \\
-    \texttt{build\_cosine\_knn}（Radeon 780M \texttt{wgpu}） & $32,000$ & $32,000$ & $0$ & $0$ & $100.00\%$ & $7.84 \times 10^{-7}$ \\
-    \bottomrule
-  \end{tabularx}
-\end{table}
-
-实测确认：PPJoin 剪枝与 L2 微块余弦点积在所有执行模式下均实现 \textbf{0 漏边、0 误报边（F1 = 100.00\%）}；无法整除节点数的素数分块（\texttt{tile\_nodes = 397}）、NVMe 核外双缓冲及 3 节点限速 Flight 环（实测流转 357,408 字节）与单机内存结果的边集和边权差值严格为 \textbf{0.0}。
-
-\subsection{离散组合拓扑零误差不变量与五轨跨后端等价性}
-
-在含 5 个连通分量、100 组桥接挂件与深层有向环的 $N = 3,200$ 边界拓扑图组（无向边 11,866 条、有向边 12,430 条、DAG 边 10,931 条）上，全部 12 项离散拓扑、路径与子图算子均通过零误差核验（表~\ref{tab:comb-acc}，图~\ref{fig:backend-matrix}）。特别是 \texttt{Delta-Stepping SSSP} 在桶宽 $\Delta \in \{0.05, 0.15, 0.35, 0.50, 1.00, 2.00\}$ 全区间保持恒定收敛精度（$L_\infty = 3.40 \times 10^{-7}$，可达性不一致数 $= 0$）。同时，在连续谱算子的跨轨交叉比对中，\texttt{Eigenvector}、\texttt{HITS} 与 \texttt{Degree} 在内存与核外流之间差值为 \textbf{0.0}，\texttt{PageRank} 在 CPU 与 \texttt{wgpu} 显卡之间最大偏差仅 $1.00 \times 10^{-9}$。
-
-\begin{table}[!htbp]
-  \centering\footnotesize
-  \caption{12 项离散组合拓扑、路径搜索与局部子图算子的跨库零误差核验结果（$N = 3,200$）\label{tab:comb-acc}}
-  \begin{tabularx}{\linewidth}{@{}L{3.5cm} L{2.75cm} L{3.55cm} Y@{}}
-    \toprule
-    离散/路径算子 & 参考真值库 & TideGraph 实测核验结果 & 跨后端一致性（GPU / 核外 \texttt{<1MB}） \\
-    \midrule
-    \texttt{bfs(source=0)} & NetworkX 最短跳数 & $3,200 / 3,200$ 顶点跳数 100\% 精确匹配 & \texttt{wgpu} GPU 与 \texttt{scan\_graphar} 均 $3,200 / 3,200$ 一致 \\
-    \texttt{sssp}（Dijkstra \& $\Delta$-Stepping） & \texttt{SciPy float64} Dijkstra & 可达性不一致 $= 0$；6 组桶宽 $\Delta \in [0.05, 2.00]$ 均 $L_\infty = 3.40 \times 10^{-7}$ & \texttt{wgpu} GPU 与 \texttt{scan\_graphar} 均 $L_\infty = 3.40 \times 10^{-7}$ \\
-    \texttt{astar(src, dst)} & NetworkX 最短路 & 跨分量与同分量 6 组查询 100\% 命中，代价偏差 $\le 1.0 \times 10^{-7}$ & 零拷贝复用 \texttt{rustworkx-core} 精确搜索 \\
-    \texttt{wcc()}（弱连通分量） & \texttt{SciPy csgraph} & 检出 $5 / 5$ 个连通分量，划分同构度 $\text{ARI} = 1.000000$ & \texttt{scan\_graphar}、\texttt{scan\_ipc} 与 \texttt{wgpu} 均 $\text{ARI} = 1.000$ \\
-    \texttt{scc()}（非递归强连通） & C \texttt{igraph} Tarjan & 检出 $487 / 487$ 个强连通分量，$\text{ARI} = 1.000000$ & 1 MiB 线程栈安全显式堆状态机 \\
-    \texttt{toposort()}（DAG 拓扑序） & $10,931$ 条有向边约束 & 输出完整 3,200 节点序列，有向边逆序违例数 $= \mathbf{0}$ & 遇有向环确定性返回类型化错误 \\
-    \texttt{mst()}（最小生成森林） & NetworkX Kruskal & 森林边数 $3,195 / 3,195$，总权重 $1774.6080274$（误差 $\mathbf{0.0}$） & 精确并查集路径压缩实现 \\
-    \texttt{articulation\_points()} & NetworkX Hopcroft & 检出全部 $272 / 272$ 个割点，集合精确相等（F1 $= 100.0\%$） & 非递归 DFS 低链值（Low-link）实现 \\
-    \texttt{bridges()}（桥边检测） & NetworkX Bridges & 检出全部 $236 / 236$ 条桥边，集合精确相等（F1 $= 100.0\%$） & 非递归边双连通判别 \\
-    \texttt{k\_core()}（核数分解） & C \texttt{igraph} Coreness & $3,200 / 3,200$ 顶点核数整数 100\% 逐点匹配 & 线性时间桶排序剥离算法 \\
-    \texttt{triangles()}（度序 DAG） & NetworkX Triangles & 总数 $727 / 727$，逐点计数 $3,200 / 3,200$，聚类系数误差 $\mathbf{0.0}$ & Radeon 780M \texttt{wgpu} 着色器同样精确检出 $727 / 727$ \\
-    \texttt{subgraph([0,120], 2)} & 全内存 2 跳子图 & 核外 \texttt{scan\_graphar} 按块抽取 $10,400 / 10,400$ 条边，差值 $\mathbf{0.0}$ & 仅按需读取前沿命中的 Parquet 分块 \\
-    \bottomrule
-  \end{tabularx}
-\end{table}
-
-\begin{figure}[!htbp]
-  \centering
-  \includegraphics[width=0.97\linewidth]{acc_fig3_cross_backend_parity.pdf}
-  \caption{五轨执行后端跨算子结果等价性矩阵（A）与 Delta-Stepping 不同桶宽 $\Delta$ 的最短路精度不变性（B）\label{fig:backend-matrix}}
-\end{figure}
-
-% ============================================================================
-\section{植入真值社区恢复（SBM）与可控近似算法帕累托前沿（Suite A4）}\label{sec:acc-approx}
-% ============================================================================
-
-\subsection{随机块模型（SBM）植入社区真值恢复对比}
-
-在含 8 个非均匀植入簇（规模 $80 \sim 170$，总节点 $N = 1,000$，平均度 $\approx 16$）的随机块模型（SBM）上，令跨簇混杂率 $\mu$ 从 $0.05$ 递增至 $0.45$，对比各库恢复真实标签的调整兰德指数（ARI）与收敛模块度 $Q$（图~\ref{fig:sbm}，表~\ref{tab:sbm}）。在 $\mu \in [0.05, 0.45]$ 全区间内，TideGraph Leiden 收敛模块度 $Q$ 与 C \texttt{igraph} Leiden 精确到小数点后 5 位完全一致；在强噪声 $\mu = 0.45$ 处，TideGraph Leiden（$\text{ARI} = 0.98816$）与 C \texttt{igraph} 持平并优于 \texttt{NetworkX Louvain}（$0.98360$）。
 
 \begin{figure}[!htbp]
   \centering
   \includegraphics[width=0.97\linewidth]{acc_fig4_community_sbm_recovery.pdf}
-  \caption{随机块模型（SBM，$N=1,000$，8 簇）在不同跨簇混杂率 $\mu$ 下的真实社区恢复度 ARI（A）与收敛模块度 $Q$（B）\label{fig:sbm}}
-\end{figure}
-
-\begin{table}[!htbp]
-  \centering\footnotesize
-  \caption{SBM 植入社区恢复基准实测数据（ARI 越接近 1.0 表示对先验真实簇恢复越精确）\label{tab:sbm}}
-  \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}c r r r r r r r@{}}
-    \toprule
-    混杂率 & \multicolumn{2}{c}{TideGraph Leiden} & \multicolumn{2}{c}{C \texttt{igraph} Leiden} & \multicolumn{2}{c}{NetworkX Louvain} & TG Louvain \\
-    \cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
-    $\mu$ & ARI & 模块度 $Q$ & ARI & 模块度 $Q$ & ARI & 模块度 $Q$ & ARI \\
-    \midrule
-    $0.05$ & $\mathbf{1.00000}$ & $0.82596$ & $\mathbf{1.00000}$ & $0.82596$ & $\mathbf{1.00000}$ & $0.82596$ & $\mathbf{1.00000}$ \\
-    $0.15$ & $\mathbf{1.00000}$ & $0.74677$ & $\mathbf{1.00000}$ & $0.74677$ & $\mathbf{1.00000}$ & $0.74677$ & $\mathbf{1.00000}$ \\
-    $0.25$ & $\mathbf{1.00000}$ & $0.66712$ & $\mathbf{1.00000}$ & $0.66712$ & $\mathbf{1.00000}$ & $0.66712$ & $\mathbf{1.00000}$ \\
-    $0.30$ & $\mathbf{0.99714}$ & $0.61120$ & $\mathbf{0.99714}$ & $0.61120$ & $\mathbf{0.99714}$ & $0.61120$ & $\mathbf{0.99714}$ \\
-    $0.40$ & $\mathbf{1.00000}$ & $0.52981$ & $\mathbf{1.00000}$ & $0.52980$ & $\mathbf{1.00000}$ & $0.52980$ & $\mathbf{1.00000}$ \\
-    $0.45$ & $\mathbf{0.98816}$ & $\mathbf{0.48091}$ & $\mathbf{0.98816}$ & $\mathbf{0.48091}$ & $0.98360$ & $0.48089$ & $\mathbf{0.98816}$ \\
-    \bottomrule
-  \end{tabular*}
-\end{table}
-
-\subsection{显式可选近似算子的误差界与帕累托权衡}
-
-除默认精确算子外，TideGraph 提供两项显式可选近似能力：
-\begin{enumerate}
-  \item \textbf{64 字节 DOPH MinHash（\texttt{build\_minhash}，图~\ref{fig:minhash}）}：128 桶单排列签名是对无权集合 Jaccard 的无偏估计（$\sigma = \sqrt{J(1-J)/128} \le 0.044$），且 CPU 与 \texttt{wgpu} GPU 输出在全部 6 组阈值下达 \textbf{100.00\% 逐位一致（F1 = 1.000）}。在 80\% 超级大户偏斜下，同权 MinHash 因未对公共大户降权，相对 IDF 加权真值偏高 $+0.130$——从精度层面证实了高偏斜业务应首选默认开启平滑 IDF 与无损剪枝的 \texttt{build\_jaccard}，或用较低阈值（$\tau \in [0.35, 0.45]$，候选召回率 $78.9\% \sim 96.2\%$）做 GPU 一阶段粗筛。
-  \item \textbf{$K$-枢轴采样 Brandes 介数中心度（\texttt{k\_samples=K}，图~\ref{fig:brandes}）}：全源模式（\texttt{None}）零误差（$L_\infty = 2.19 \times 10^{-9}$）；在 $N = 2,000$ 无标度图上，采样 $K = 64$（$3.2\%$ 源点）获 \textbf{21.93 倍加速}与 78.0\% Top-50 召回率；采样 $K = 256$（$12.8\%$ 源点）达 \textbf{92.0\% Top-50 召回率}、$\rho = 0.8829$（加速 \textbf{7.38 倍}）；采样 $K = 512$ 达 \textbf{94.0\% Top-50 召回率}与 $\rho = 0.9337$。
-\end{enumerate}
-
-\begin{figure}[!htbp]
-  \centering
-  \includegraphics[width=0.97\linewidth]{acc_fig5_minhash_pareto.pdf}
-  \caption{80\% 超级大户偏斜下同权 64B DOPH MinHash 相对 IDF 加权真值的高估偏移（A）及跨阈值粗筛召回率与 CPU-GPU 一致性（B）\label{fig:minhash}}
+  \caption{随机块模型（SBM，$N=1,000$，8 簇）在不同混杂率 $\mu$ 下的真实社区恢复度 ARI（A）与模块度 $Q$ 收敛曲线（B）\label{fig:sbm}}
 \end{figure}
 
 \begin{figure}[!htbp]
@@ -685,45 +448,221 @@ I(u,v) \;\ge\; \frac{\tau}{1+\tau}\bigl(W(S_u) + W(S_v)\bigr) \;\ge\; \tau W(S_u
 \end{figure}
 
 % ============================================================================
-\section{工程选型规范、适用边界与本地复现流程}\label{sec:repro}
+\section{第二部分：物理 GPU 计算轨——性能与数值精度评测}\label{sec:gpu-track}
 % ============================================================================
 
-\subsection{性能与精度联合选型规范及适用边界}
+\subsection{超节点协作 Workgroup 着色器、显存缓存与核外 GPU 流机制}
 
-表~\ref{tab:guide} 汇总了不同业务规模与精度约束下的算子选型规范。同时需注意三项客观适用边界：（1）TideGraph 采用不可变平坦 CSR 换取顺序访存带宽与零拷贝共享，若业务以每秒数万次单点单边在线动态增删为主，邻接链表结构的 \texttt{petgraph}/\texttt{rustworkx} 更新成本更低；（2）$|E| < 50,000$ 的微小图在 CPU 缓存内 1--5 ms 即可完成，\texttt{Engine::Auto} 自动留在 CPU 轨避免着色器派发开销；（3）无独立显存的核显机器对 $D \ge 128$ 稠密余弦建议使用 CPU \texttt{pulp} AVX-512 分块核，独显服务器使用 CUDA PTX 或高带宽显存着色器。
+幂律无标度网络中的少数超级大户顶点度数远超平均度，传统“单线程负责单顶点”的 GPU 着色器会产生严重的 Warp/Wavefront 分支发散与长尾停顿。TideGraph v0.4.0 的物理 GPU 轨（\texttt{tg-kernels-gpu} + \texttt{tg-analytics-gpu}）引入三项生产级优化：
+\begin{enumerate}
+  \item \textbf{度数分裂 64 线程协作 Workgroup 着色器}：对 $\text{deg} < 64$ 的普通顶点采用轻量标量线程核；对 $\text{deg} \ge 64$ 的幂律超节点（\texttt{HUB\_DEGREE\_THRESHOLD = 64}），将整组 64 线程绑定到同一超节点并行条带化扫过邻接边，并在片上共享内存 \texttt{var<workgroup>} 中完成树形归约，彻底消除超节点长尾等待；同时采用 2D Workgroup 派发突破 WebGPU 一维 65,535 工作组（419 万顶点）上限。
+  \item \textbf{零手动拷贝的 \texttt{BackendCache} 显存常驻}：\texttt{InMemory} 图首次在 GPU 上执行算子时惰性上传 CSR/CSC 缓冲并缓存在类型擦除的 \texttt{BackendCache} 中，后续同图多算子调用零主机—显存重复传输。
+  \item \textbf{\texttt{<1 MB} \texttt{DiskScanned} 核外流式 GPU（\texttt{*\_ooc\_gpu\_wgpu}）}：当图超出显存或系统内存时，显存仅常驻 $O(N)$ 顶点状态向量，CPU 预取线程与 GPU 双槽边缘分块缓冲以 Ping-Pong 方式流式扫过 \texttt{GraphAr}/IPC 分块，无需物化全图即可完成全部 8 项 GPU 图分析算子。
+\end{enumerate}
+
+\subsection{GPU 轨吞吐性能：8 大图分析着色器、核外 GPU 流与 MinHash 扩展}
+
+表~\ref{tab:gpu-perf} 与图~\ref{fig:gpu-perf} 给出了 AMD Radeon 780M 物理显卡（\texttt{wgpu} DirectX 12 / Vulkan）在 100K 无标度网络全部 8 项图分析着色器及 5K--40K 构图核上的实测耗时。
 
 \begin{table}[!htbp]
   \centering\footnotesize
-  \caption{面向不同规模与精度等级的 TideGraph 算子及执行轨选型规范\label{tab:guide}}
-  \begin{tabularx}{\linewidth}{@{}L{3.05cm} L{4.25cm} Y@{}}
+  \caption{物理 GPU 计算轨（Radeon 780M \texttt{wgpu}）全算子吞吐耗时与核外 GPU 流实测（单位：ms）\label{tab:gpu-perf}}
+  \begin{tabularx}{\linewidth}{@{}L{3.55cm} R{1.75cm} R{1.95cm} R{1.75cm} Y@{}}
     \toprule
-    业务场景与精度要求 & 推荐入口与执行轨配置 & 实测性能与数值精度双重保障 \\
+    GPU 算子与数据集 & VRAM 热态 & 核外流式 GPU & 对比基线 (ms) & GPU 轨实测加速比与硬件分析 \\
     \midrule
-    医药基因靶点 / 反欺诈共现建图（严禁漏边） & \texttt{load\_features\_*}（开启 IDF）+ \texttt{build\_jaccard}（单机/核外/环） & 较 SciPy 快 \textbf{176.5$\times$}、省内存 \textbf{2,485$\times$}；\textbf{100.00\% 精确召回（0 漏边）}，核外与分布式环逐位恒等 \\
-    高维嵌入向量精确近邻图构建 & \texttt{load\_vectors} + \texttt{build\_cosine\_knn}（\texttt{Auto}） & 较 \texttt{scikit-learn} 快 \textbf{3.62$\times$}、省内存 \textbf{1,234$\times$}；\textbf{100.00\% 命中双精度 BLAS 边集}，边权偏差 $< 10^{-6}$ \\
-    百亿边超大规模图中心度与局部子图挖掘 & \texttt{scan\_graphar} / \texttt{scan\_ipc} + \texttt{pagerank} / \texttt{bfs} / \texttt{subgraph} & 0.47 ms 挂载、初始内存 \textbf{\texttt{<1 MB}} 防 OOM；与全内存结果\textbf{逐位一致或 $L_\infty \le 3.4 \times 10^{-7}$} \\
-    网络关键桥梁节点识别 & $N \le 2\times 10^4$ 用精确全源；大图设 \texttt{k\_samples=256..512} & 全源模式较 C \texttt{igraph} 快 \textbf{4.47$\times$} 且零误差；$K=256..512$ 采样 Top-50 召回率 $> 92\%$，再快 $3.5\times \sim 22\times$ \\
+    100K SSSP（带权最短路） & \textbf{32.82} & 378.33 & 288.16 (\texttt{igraph}) & \textbf{较 igraph 快 8.78$\times$，较 16 线程 CPU (36.89 ms) 快 1.12$\times$} \\
+    100K HITS（双路 SpMV） & \textbf{445.59} & 4,015.08 & 3,526.03 (\texttt{igraph}) & \textbf{较 C igraph 快 7.91$\times$}（含超节点协作前向/逆向核） \\
+    100K BFS（分层前沿扩展） & \textbf{7.84} & 275.54 & 61.17 (\texttt{igraph}) & \textbf{较 C igraph 快 7.81$\times$}，较 \texttt{SciPy csgraph} (19.69 ms) 快 \textbf{2.51$\times$} \\
+    100K Eigenvector（特征向量） & \textbf{254.34} & 2,040.34 & 1,225.25 (\texttt{igraph}) & \textbf{较 C igraph 快 4.82$\times$} \\
+    100K PageRank ($\alpha=0.85$) & \textbf{59.08} & \textbf{517.74} & 212.16 (\texttt{igraph}) & \textbf{较 igraph 快 3.59$\times$}；冷启动 250.21 ms（\textbf{热缓存快 4.24$\times$}）；\textbf{核外 GPU 较核外 CPU (652.90 ms) 快 1.26$\times$} \\
+    100K PPR（个性化游走） & \textbf{72.89} & 645.50 & 258.81 (\texttt{igraph}) & \textbf{较 C igraph 快 3.55$\times$} \\
+    100K Katz（衰减路径中心度） & \textbf{60.23} & 1,873.07 & --- & 显存常驻 Pull-CSC 协作着色器 \\
+    100K WCC（Hook \& Jump） & \textbf{7.68} & \textbf{67.13} & 193.02 (\texttt{rx}) & \textbf{较 rustworkx 快 25.12$\times$}；核外单趟流式仅 67.13 ms \\
+    \midrule
+    40K 幂律 64B MinHash（8 亿对） & \textbf{1,326.83} & --- & 3,062.52 (16T CPU) & \textbf{较 16 线程 Zen 4 CPU SIMD 快 2.31$\times$}（恒定 1.22 MB 堆） \\
+    20K 幂律 64B MinHash（2 亿对） & \textbf{397.15} & --- & 701.66 (16T CPU) & \textbf{较 16 线程 CPU SIMD 快 1.77$\times$} \\
+    $20\text{K}\times 256$ 余弦近邻（核显） & 20,935.39 & --- & 1,786.31 (CPU \texttt{pulp}) & 共享主存核显受带宽限制；\texttt{Auto} 自动路由至 AVX-512 或独显 CUDA \\
     \bottomrule
   \end{tabularx}
 \end{table}
 
-\subsection{性能与数值精度全套一键复现命令}
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=\linewidth]{fig8_gpu_track_performance.pdf}
+  \caption{物理 GPU 计算轨：100K 无标度图 8 大着色器在 VRAM 热态、核外流式 GPU 与 C \texttt{igraph} 下的耗时对比（a）及显存 \texttt{BackendCache} 热复用与核外 GPU 加速效果（b）\label{fig:gpu-perf}}
+\end{figure}
 
-在仓库根目录顺序执行以下命令，即可完整复现本报告全部 13 组彩色矢量图表与性能/精度 JSON 实测结果：
+实测揭示了两项关键工程结论：（1）即使在共享 DDR5 主存带宽的集成显卡 Radeon 780M 上，64 线程协作着色器在 100K SSSP（32.82 ms vs CPU 36.89 ms）、40K 8 亿对 MinHash（1,326.83 ms vs CPU 3,062.52 ms）及 \textbf{核外 \texttt{scan\_graphar} PageRank（517.74 ms vs 核外 CPU 652.90 ms）}上均已超越本机 16 线程 AVX-512 CPU，并在全部可比算子上较单机 C \texttt{igraph} 提速 3.55 至 8.78 倍；（2）\texttt{BackendCache} 将 PageRank 从首次冷启动（含 CSR/CSC 显存构建上传）的 250.21 ms 降至热态 59.08 ms（提速 \textbf{4.24 倍}）。
 
-\begin{reportcode}{TideGraph v0.2.0 跨库性能压测、双精度真值核验与技术报告编译命令}
+\subsection{GPU 轨数值精度：全部 10 项 GPU 算子（含核外显存流）真值核验}
+
+表~\ref{tab:gpu-acc} 与图~\ref{fig:gpu-acc}（及图~\ref{fig:minhash}）汇总了全部 10 项 GPU 算子在 \texttt{InMemory} 显存常驻与 \texttt{DiskScanned} 核外流式双模式下对标 IEEE-754 \texttt{float64} 真值及 CPU 轨的误差结果。
+
+\begin{table}[!htbp]
+  \centering\footnotesize
+  \caption{物理 GPU 计算轨全部 10 项算子（显存常驻与核外流式 GPU）对标双精度真值的实测精度\label{tab:gpu-acc}}
+  \begin{tabularx}{\linewidth}{@{}L{3.55cm} R{2.10cm} R{2.20cm} R{1.90cm} Y@{}}
+    \toprule
+    GPU 着色器算子 & VRAM GPU vs 真值 & 核外 GPU vs 真值 & GPU vs CPU 差 & 排序召回与拓扑不变量判据 \\
+    \midrule
+    \texttt{pagerank} ($\alpha=0.85$) & $L_\infty = 9.52 \times 10^{-10}$ & $L_\infty = 2.03 \times 10^{-9}$ & $3.00 \times 10^{-9}$ & Top-100 召回 \textbf{100.0\%}；VRAM 与核外差 $2.40\text{e-}9$ \\
+    \texttt{ppr}（个性化游走） & $L_\infty = 6.18 \times 10^{-9}$ & $L_\infty = 8.82 \times 10^{-9}$ & $5.00 \times 10^{-9}$ & Top-100 召回 \textbf{100.0\%}，$\rho = 1.000000$ \\
+    \texttt{katz\_centrality} & $L_\infty = 7.22 \times 10^{-9}$ & $L_\infty = 4.43 \times 10^{-8}$ & $2.40 \times 10^{-8}$ & Top-100 召回 \textbf{100.0\%}，$\rho = 1.000000$ \\
+    \texttt{hits().authorities} & $L_\infty = 3.07 \times 10^{-8}$ & $L_\infty = 1.10 \times 10^{-7}$ & $9.00 \times 10^{-8}$ & Top-100 召回 \textbf{100.0\%}，低于 $\epsilon_{\text{f32}}$ \\
+    \texttt{hits().hubs} & $L_\infty = 3.44 \times 10^{-8}$ & $L_\infty = 5.44 \times 10^{-8}$ & $4.00 \times 10^{-8}$ & Top-100 召回 \textbf{100.0\%}，$\rho = 0.9999997$ \\
+    \texttt{eigenvector\_centrality} & $L_\infty = 1.02 \times 10^{-7}$ & $L_\infty = 7.74 \times 10^{-8}$ & $7.00 \times 10^{-8}$ & Top-100 召回 \textbf{100.0\%}，低于 $\epsilon_{\text{f32}}$ \\
+    \midrule
+    \texttt{bfs(source=0)} & \textbf{3,200 / 3,200 全中} & \textbf{3,200 / 3,200 全中} & $\mathbf{0}$ 顶点偏差 & 与 NetworkX 最短跳数 100\% 逐点恒等 \\
+    \texttt{sssp(source=0)} & $L_\infty = 3.40 \times 10^{-7}$ & $L_\infty = 3.40 \times 10^{-7}$ & $\mathbf{0.0}$ & 可达性误判数 $= \mathbf{0}$，与 CPU Dijkstra 完全一致 \\
+    \texttt{wcc()}（连通分量） & $\text{ARI} = \mathbf{1.000000}$ & $\text{ARI} = \mathbf{1.000000}$ & 同构等价 & 精确检出全部 $5 / 5$ 个连通分量 \\
+    \texttt{build\_cosine\_knn} & \textbf{32,000 / 32,000} & --- & F1 $= \mathbf{100.00\%}$ & \textbf{0 漏边、0 误报}，边权 $L_\infty = 7.84 \times 10^{-7}$ \\
+    \texttt{build\_minhash}（6 组 $\tau$） & 128 桶无偏签名 & --- & F1 $= \mathbf{100.00\%}$ & 全部 6 组阈值下 GPU 与 CPU 输出边集 \textbf{逐位一致} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=0.98\linewidth]{acc_fig7_gpu_track_accuracy.pdf}
+  \caption{物理 GPU 计算轨：6 项连续谱着色器在 VRAM 与核外流式模式下对 \texttt{float64} 闭式解的最大绝对误差（A）及离散/构图算子 100\% 精确核验（B）\label{fig:gpu-acc}}
+\end{figure}
+
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=0.97\linewidth]{acc_fig5_minhash_pareto.pdf}
+  \caption{80\% 超级大户偏斜下同权 64B DOPH MinHash 相对 IDF 加权真值的高估偏移（A）及跨阈值粗筛召回率与 CPU/GPU/分布式 100\% 逐位一致性（B）\label{fig:minhash}}
+\end{figure}
+
+% ============================================================================
+\section{第三部分：分布式计算轨——性能、流量与 17 算子精度评测}\label{sec:dist-track}
+% ============================================================================
+
+\subsection{单进程 \texttt{tidegraphd} 对等网格、稀疏边界裁剪与 GraphAr 直读机制}
+
+TideGraph v0.4.0 废弃了存在 $O(P)$ 串行跳延迟的单向环与人为令牌桶网速限制，采用两条可插拔分布式路径：（1）Python 侧通过 \texttt{tidegraph.backends.graphscope} 以内存 DataFrame 或 \texttt{Apache GraphAr} Parquet 分块零临时 CSV 直连外部 \textbf{GraphScope} 集群；（2）Rust 原生自研 \textbf{\texttt{tg-distributed}（\texttt{tidegraphd} / \texttt{python -m tidegraph worker}）}，每台机器仅需启动单个轻量进程（零 \texttt{tokio}/\texttt{gRPC}/etcd 依赖），核心设计包括：
+\begin{itemize}
+  \item \textbf{持久连接池与 24 字节 \texttt{TGD1} 纯二进制线协议}：复用 \texttt{TcpConnectionPool} 消除每超步三次握手，数值切片经 \texttt{bytemuck} 小端序直接编解码（线协议零 JSON 序列化），支持常数时间共享密钥鉴权（\texttt{OP\_AUTH}）与 RAII 远端分片自动释放。
+  \item \textbf{$1/P$ 分片内存与稀疏边界点定向交换}：每个 Worker 仅持有负责区间 $[s_r, e_r)$ 的出边 CSR 与入边 CSC（单机内存 $O(N + |E|/P)$），并可在本地零网络重排导出精确无向对称邻接表（供 \texttt{k\_core}、\texttt{lpa}、度序 DAG \texttt{triangles} 使用）；迭代步仅传输跨区边实际命中的边界顶点值（\texttt{pull\_requests\_by\_peer}）。
+  \item \textbf{核外 \texttt{GraphAr} Worker 直读（\texttt{OP\_LOAD\_DISK\_SHARD}）与超步断点续算}：对共享存储上的 \texttt{scan\_graphar} / \texttt{scan\_ipc} 图，客户端仅下发路径与区间，各 Worker 直接按块流式读取本机分片，消除客户端整图内存装载与拓扑分发流量。
+\end{itemize}
+
+\subsection{分布式轨吞吐性能：多节点 TCP 扩展、流量节省与分片内存压缩}
+
+表~\ref{tab:dist-perf} 与图~\ref{fig:dist-perf} 给出了单机多进程启动 $P \in \{2, 3, 4\}$ 个真实带 Token 鉴权的 \texttt{WorkerServer} TCP 进程及 $P \in \{2, 4, 8\}$ 个 \texttt{InProc} 分区节点时的延迟、单节点分片内存与网络通信字节实测。
+
+\begin{table}[!htbp]
+  \centering\footnotesize
+  \caption{分布式计算轨（\texttt{tidegraphd} \texttt{TGD1} 二进制 TCP 集群）多节点扩展延迟、流量与分片内存实测\label{tab:dist-perf}}
+  \begin{tabularx}{\linewidth}{@{}L{4.15cm} R{1.65cm} R{1.65cm} R{1.65cm} Y@{}}
+    \toprule
+    分布式算子 / 资源指标 & $P=2$ 节点 & $P=3$ 节点 & $P=4$ 节点 & 扩展收益与跨网流量实测分析 \\
+    \midrule
+    100K 图单节点分片拓扑内存 & 4.39 MB & 2.92 MB & \textbf{2.19 MB} & $P=8$ 时降至 \textbf{1.10 MB/节点}（较单机 8.77 MB 线性压缩 $8\times$） \\
+    \texttt{build\_cosine\_knn} ($10\text{K}\times 128$) & 480.50 ms & 447.48 ms & \textbf{366.33 ms} & 随节点增加持续提速，\textbf{4 节点 TCP 较单机 CPU (454.24 ms) 快 1.24$\times$} \\
+    \texttt{implicit\_ppr} (20K 二部特征) & 90.24 ms & 77.19 ms & \textbf{56.33 ms} & $P=2 \to 4$ 提速 \textbf{1.60$\times$}，全程零投影边表物化 \\
+    \texttt{pagerank} 100K（内存分片） & 319.12 ms & 243.04 ms & \textbf{160.42 ms} & $P=2 \to 4$ 提速 \textbf{1.99$\times$}，\textbf{较单机 C \texttt{igraph} (212.16 ms) 快 1.32$\times$} \\
+    \texttt{pagerank} 100K（GraphAr 直读） & 352.21 ms & 276.68 ms & \textbf{272.31 ms} & 客户端零全图物化；跨网发送字节从 39.29 MB 降至 \textbf{15.18 MB（省 2.59$\times$，$P=2$ 省 3.54$\times$）} \\
+    \texttt{triangles} 100K（两阶段度序 DAG） & 418.13 ms & 359.87 ms & \textbf{349.19 ms} & 仅拉取一跳跨区短 DAG 行，\textbf{较单机 \texttt{rustworkx} (1,651.6 ms) 快 4.73$\times$} \\
+    \texttt{lpa} 100K（带权标签 + 模块度） & 666.53 ms & \textbf{545.79 ms} & 586.82 ms & 分片本地零重排对称化，\textbf{较单机 C \texttt{igraph} (4,560.3 ms) 快 8.36$\times$} \\
+    \texttt{hits} 100K（GraphAr 直读） & 735.18 ms & \textbf{611.52 ms} & 646.57 ms & Pull CSC + Forward CSR，\textbf{较单机 C \texttt{igraph} (3,526.0 ms) 快 5.77$\times$} \\
+    \texttt{sssp} / \texttt{bfs} / \texttt{wcc} 100K（直读） & 282 / 176 / 193 & 208 / \textbf{165} / 215 & 247 / 202 / \textbf{184} & 含磁盘分片直读与跨进程 TCP 前沿同步的端到端总耗时 (ms) \\
+    \texttt{k\_core} 100K（分布式 $h$-index） & 1,471.32 ms & 1,030.72 ms & \textbf{969.71 ms} & $P=2 \to 4$ 提速 \textbf{1.52$\times$}，无全局串行桶队列瓶颈 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=\linewidth]{fig9_distributed_track_performance.pdf}
+  \caption{分布式计算轨：单进程 \texttt{tidegraphd} TCP 集群在 $P=2,3,4$ 节点下的算子扩展耗时（a）及稀疏边界流量裁剪与单节点 $1/P$ 分片内存压缩曲线（b）\label{fig:dist-perf}}
+\end{figure}
+
+即使在同一台机器上通过本地回环 TCP 套接字启动多个独立进程（共享同一颗 8 核 CPU），计算密集的分布式余弦近邻在 $P=4$ 时仍比单进程快 1.24 倍，4 节点 TCP PageRank（160.42 ms）、3 节点 LPA（545.79 ms）与 HITS（611.52 ms）均大幅快于单机 C \texttt{igraph}。在通信效率上（图~\ref{fig:dist-perf}b），100K 幂律图在 $P=8$ 分区下 12 轮 PageRank 的稀疏边界定向交换总流量为 \textbf{20.17 MB}，比朴素全向量广播（33.60 MB）直接减少 \textbf{40.0\%} 网络字节。
+
+\subsection{分布式轨数值精度：全部 17 个分片算子真值核验与断点续算零偏差}
+
+表~\ref{tab:dist-acc} 与图~\ref{fig:dist-acc}--\ref{fig:backend-matrix} 展示了 3 节点带鉴权 TCP \texttt{WorkerServer} 集群在全部 \textbf{17 个分布式算子}（含 \texttt{GraphAr} 直读与超步断点中断续算）上的核验结果。
+
+\begin{table}[!htbp]
+  \centering\footnotesize
+  \caption{分布式计算轨（3 节点 \texttt{tidegraphd} TCP 集群）全部 17 个支持算子的真值对标与跨轨偏差实测\label{tab:dist-acc}}
+  \begin{tabularx}{\linewidth}{@{}L{3.75cm} L{2.85cm} R{2.35cm} Y@{}}
+    \toprule
+    分布式算子（共 17 项） & 对标真值 / 单机基准 & 3 节点 TCP 实测结果 & 跨网分片与容错等价性结论 \\
+    \midrule
+    1. \texttt{build\_jaccard} & \texttt{SciPy float64} / CPU & \textbf{11,832 / 11,832} 边 & 0 漏边、0 误报（F1 $=100\%$），\textbf{对单机 CPU 边权差 $\mathbf{0.0}$} \\
+    2. \texttt{build\_minhash} & 单机 CPU DOPH & \textbf{29,306 / 29,306} 边 & \textbf{对单机 CPU 边集与权重差 $\mathbf{0.0}$（逐位一致）} \\
+    3. \texttt{build\_cosine\_knn} & \texttt{NumPy float64} / CPU & \textbf{32,000 / 32,000} 边 & 0 漏边、0 误报（F1 $=100\%$），\textbf{对单机 CPU 边权差 $\mathbf{0.0}$} \\
+    4. \texttt{implicit\_ppr} & $2400^2$ 投影闭式解 & $L_\infty = 8.35 \times 10^{-9}$ & Top-100 召回 \textbf{100.0\%}，对单机 CPU 偏差 $3.00 \times 10^{-10}$ \\
+    5. \texttt{degree\_centrality} & NetworkX \texttt{float64} & $L_\infty \le 4.38 \times 10^{-9}$ & 无权与加权模式均与单机 CPU \textbf{差值 $\mathbf{0.0}$} \\
+    6. \texttt{pagerank}（含直读 \& 断点） & 闭式解 $(I-\alpha M)^{-1}$ & $L_\infty = 2.61 \times 10^{-9}$ & \textbf{GraphAr 直读 vs 内存分片 $\Delta=\mathbf{0.0}$；第 3 步中断断点恢复 vs 无中断运行 $\Delta=\mathbf{0.0}$} \\
+    7. \texttt{ppr}（个性化游走） & 闭式解 $(I-\alpha M)^{-1}$ & $L_\infty = 9.85 \times 10^{-9}$ & Top-100 召回 \textbf{100.0\%}，对单机 CPU 偏差 $5.00 \times 10^{-9}$ \\
+    8. \texttt{eigenvector\_centrality} & \texttt{float64} 主特征向量 & $L_\infty = 7.74 \times 10^{-8}$ & Top-100 召回 \textbf{100.0\%}，对单机 CPU 偏差 $2.00 \times 10^{-8}$ \\
+    9. \texttt{katz\_centrality} & 闭式解 $(I-\alpha A^T)^{-1}$ & $L_\infty = 1.82 \times 10^{-8}$ & Top-100 召回 \textbf{100.0\%}，\textbf{对单机 CPU 差值严格为 $\mathbf{0.0}$} \\
+    10. \texttt{hits}（Hubs \& Auth） & \texttt{float64} SVD 主奇异向量 & $L_\infty \le 8.66 \times 10^{-8}$ & Top-100 召回 \textbf{100.0\%}，\textbf{Hubs 与 Auth 对 CPU 差值均为 $\mathbf{0.0}$} \\
+    11. \texttt{bfs}（内存 \& GraphAr 直读） & NetworkX 最短跳数 & \textbf{3,200 / 3,200} 顶点 & 内存分发与 Worker 直读 GraphAr 均 100\% 精确匹配 \\
+    12. \texttt{sssp}（内存 \& GraphAr 直读） & \texttt{SciPy float64} Dijkstra & $L_\infty = 3.40 \times 10^{-7}$ & 可达性误判数 $= \mathbf{0}$，与单机 CPU 逐点一致 \\
+    13. \texttt{wcc}（内存 \& GraphAr 直读） & \texttt{SciPy csgraph} & \textbf{5 / 5} 分量 ($\text{ARI}=1.0$) & 跨分片标签松弛精确收敛 \\
+    14. \texttt{k\_core}（分布式 $h$-index） & C \texttt{igraph} Coreness & \textbf{3,200 / 3,200} 顶点 & Montresor 局部 $h$-index 收敛核数与全局剥离 100\% 恒等 \\
+    15. \texttt{lpa}（带权标签 \& 模块度） & 单机 CPU 对称化 LPA & \textbf{3,200 / 3,200} 顶点 & \textbf{社区标签 100\% 逐点相同，分布式模块度差 $\Delta Q = \mathbf{0.0}$} \\
+    16. \texttt{triangles}（两阶段 DAG） & NetworkX Triangles & \textbf{727 / 727} 个三角形 & 3,200 个顶点的逐点三角形计数 100\% 匹配，传递性误差 $\mathbf{0.0}$ \\
+    17. \texttt{clustering\_coefficient} & NetworkX Clustering & $\Delta = \mathbf{0.0}$ (对 CPU) & 局部与全局平均聚类系数对真值绝对误差 $\mathbf{0.0}$ \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=0.98\linewidth]{acc_fig8_distributed_track_accuracy.pdf}
+  \caption{分布式计算轨：连续谱/游走算子对 \texttt{float64} 真值误差及断点恢复/GraphAr 直读零偏差验证（A）与其余 10 项构图/离散结构算子 100\% 精确匹配率（B）\label{fig:dist-acc}}
+\end{figure}
+
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=0.97\linewidth]{acc_fig3_cross_backend_parity.pdf}
+  \caption{CPU / 物理 GPU / 单进程分布式三轨跨算子结果等价性总矩阵（A）与 Delta-Stepping 不同桶宽 $\Delta$ 及跨轨最短路精度不变性（B）\label{fig:backend-matrix}}
+\end{figure}
+
+% ============================================================================
+\section{三轨横向选型矩阵、适用边界与一键复现流程}\label{sec:repro}
+% ============================================================================
+
+\subsection{CPU / GPU / 分布式三轨横向对比与工程选型规范}
+
+表~\ref{tab:guide} 将三条执行轨在算子覆盖度、延迟甜点区、内存水位及数值精度保障上做了横向汇总，供工程落地直接按表选型。同时需注意三项客观适用边界：（1）TideGraph 采用不可变平坦 CSR 换取顺序访存带宽与零拷贝共享，若业务以每秒数万次细粒度单边在线增删为主，邻接链表结构的 \texttt{petgraph}/\texttt{rustworkx} 更新成本更低；（2）$|E| < 50,000$ 的小图在 CPU 缓存内数毫秒即可算完，\texttt{Engine::Auto} 默认留在 CPU 轨免除 GPU 着色器派发与跨机 TCP 开销；（3）受全局串行 DFS 栈或细粒度顺序移动队列支配的算子（如 \texttt{scc}、\texttt{leiden}、\texttt{mst}、\texttt{bridges}）建议在单机 CPU 轨执行，或在 Python 侧挂载 \texttt{GraphScope} 集群插件处理。
+
+\begin{table}[!htbp]
+  \centering\footnotesize
+  \caption{TideGraph v0.4.0 CPU / 物理 GPU / 分布式三轨横向选型规范与精度保障\label{tab:guide}}
+  \begin{tabularx}{\linewidth}{@{}L{2.85cm} L{4.15cm} Y@{}}
+    \toprule
+    目标执行轨与场景 & 推荐调用入口与引擎配置 & 实测性能甜点与数值精度保障 \\
+    \midrule
+    \textbf{第一轨：CPU 多核与核外}\newline 单机通用全算子、严禁漏边共现建图、深层强连通/社区聚类 & \texttt{import\_*} / \texttt{scan\_*} + 默认 \texttt{Engine::Auto} 或 \texttt{Engine::Cpu}（共现开启 IDF \texttt{build\_jaccard}） & 全量 3 构图 + 25 图算子；20K 幂律 Jaccard 快 \textbf{188.9$\times$}、省内存 \textbf{2,485$\times$}；100K HITS/PR/BFS/Leiden 快 \textbf{7.4--38.1$\times$}；对 \texttt{float64} 闭式解 $L_\infty < \epsilon_{\text{f32}}$，Top-100 召回 \textbf{100\%} \\
+    \textbf{第二轨：物理 GPU 着色器}\newline 同一大图重复执行多轮最短路/谱分析、亿对级 MinHash 粗筛 & 开启 \texttt{--features gpu}，显式指定 \texttt{Engine::Gpu}（\texttt{"wgpu"} / \texttt{"cuda"}），支持 \texttt{scan\_graphar} 核外 GPU & 2 构图 + 8 图算子；100K SSSP/HITS/BFS 快 C \texttt{igraph} \textbf{7.8--8.8$\times$}，\texttt{BackendCache} 热态快 4.24$\times$，核外 GPU PageRank 快核外 CPU 1.26$\times$；无物理卡或不支持算子立即报错不降级 \\
+    \textbf{第三轨：分布式计算集群}\newline 单机内存装不下全图、多机并行分片构图或跨机 \texttt{GraphAr} 共享盘分析 & 每机启动单进程 \texttt{tidegraphd --token ...}，客户端 \texttt{connect\_cluster}（或挂载 \texttt{register\_graphscope}） & 自研支持 \textbf{17 个分片算子}；单机分片内存按 $1/P$ 压缩，稀疏边界省 40\% 流量，Worker 直读 \texttt{GraphAr} 省 2.6--3.5$\times$ 跨网字节；17 算子与断点续算对单机真值零偏差 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsection{三轨性能压测、精度核验与报告编译一键复现命令}
+
+在仓库根目录顺序执行以下命令，即可复现本报告全部实测 JSON 数据、17 组彩色矢量图表（PDF/SVG）与本技术报告 PDF：
+
+\begin{reportcode}{TideGraph v0.4.0 三轨性能压测、双精度真值核验与 XeLaTeX 报告编译命令}
 \begin{lstlisting}[language=bash]
-# 1. 运行跨库吞吐与内存基准评测 (Suites W1 - W5) 并生成 7 组性能矢量图
-cargo run --release -p tidegraph --features gpu --example competitor_bench -- ./bench_tmp
+# 1. 运行 CPU / 物理 GPU / 单进程分布式三轨吞吐与内存压测，并生成 9 组性能矢量图
+cargo run --release --locked -p tidegraph --features gpu --example competitor_bench -- ./bench_tmp
 python benchmarks/competitor_bench.py ./bench_tmp
 python benchmarks/make_figs_report.py
 
-# 2. 运行五轨跨后端与 IEEE-754 float64 闭式真值精度评测 (Suites A1 - A4) 并生成 6 组精度矢量图
-cargo run --release -p tidegraph --features gpu --example accuracy_eval
+# 2. 运行三轨 (含核外 GPU 与全部 17 个分布式算子/断点续算) 双精度真值核验，并生成 8 组精度矢量图
+cargo run --release --locked -p tidegraph --features gpu --example accuracy_eval
 python benchmarks/accuracy_eval.py
 python benchmarks/make_figs_accuracy.py
 
-# 3. 使用 XeLaTeX 编译性能与数值精度合一技术报告 (执行两遍以同步目录与交叉引用)
+# 3. 使用 XeLaTeX 编译技术报告 (运行两遍以同步居中目录与图表交叉引用)
 xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex
 xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex
 \end{lstlisting}
@@ -731,25 +670,24 @@ xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmark
 
 % ============================================================================
 \appendix
-\section{性能与精度评测套件及仓库源码映射清单}\label{sec:appendix}
+\section{三轨评测套件、17 组矢量图表与仓库源码映射清单}\label{sec:appendix}
 % ============================================================================
 
-表~\ref{tab:evidence-map} 列出了本技术报告各性能与精度评测套件、13 组矢量图表及仓库内核心源码的对应路径。
+表~\ref{tab:evidence-map} 列出了本报告三条执行轨、17 组彩色矢量图表与仓库内各解耦 Crate 源码的对应关系。
 
 \begin{table}[!htbp]
   \centering\footnotesize
-  \caption{技术报告评测套件、13 组矢量图表与仓库实现源码映射表\label{tab:evidence-map}}
-  \begin{tabularx}{\linewidth}{@{}L{2.3cm} L{3.3cm} Y@{}}
+  \caption{技术报告三轨评测章节、17 组矢量图表与仓库 Crate 实现源码映射表\label{tab:evidence-map}}
+  \begin{tabularx}{\linewidth}{@{}L{2.55cm} L{3.45cm} Y@{}}
     \toprule
-    评测套件 & 对应图表与表格 & 仓库内核心算子与评测脚本路径 \\
+    报告章节与执行轨 & 对应图表与表格 & 仓库内核心 Crate 与评测脚本路径 \\
     \midrule
-    封面与方法学 & 图~\ref{fig:headline}--\ref{fig:arch-flow}、表~\ref{tab:env}--\ref{tab:oracles} & \texttt{crates/runtime/src/engine.rs}、\texttt{graph\_handle.rs}、\texttt{benchmarks/make\_figs\_report.py} \\
-    Suite W1（导入） & 表~\ref{tab:w1-ingest}、图~\ref{fig:w1-ingest} & \texttt{crates/core/src/storage.rs}、\texttt{catalog.rs}、\texttt{graph.rs} \\
-    Suite W2（共现） & 图~\ref{fig:ppjoin-flow}--\ref{fig:w2-scaling}、表~\ref{tab:w2-jaccard} & \texttt{crates/core/src/encoder.rs}、\texttt{crates/kernels/src/exact\_join.rs}、\texttt{approx\_minhash.rs}、\texttt{gpu\_wgpu.rs} \\
-    Suite W3（近邻） & 表~\ref{tab:w3-knn}、图~\ref{fig:w3-knn} & \texttt{crates/kernels/src/cosine\_knn.rs}、\texttt{topk\_heap.rs}、\texttt{benchmarks/competitor\_bench.py} \\
-    Suite W4（挖掘） & 表~\ref{tab:w4-100k}--\ref{tab:w4-10k-2k}、图~\ref{fig:w4-100k}--\ref{fig:w4-10k} & \texttt{crates/analytics/src/centrality.rs}、\texttt{traversal.rs}、\texttt{community.rs}、\texttt{gpu\_analytics.rs}、\texttt{crates/core/src/petgraph\_adapter.rs} \\
-    Suite W5（流控） & 表~\ref{tab:w5-ooc}、图~\ref{fig:w5-ooc} & \texttt{crates/runtime/src/flight\_ring.rs}、\texttt{rate\_limiter.rs}、\texttt{checkpoint.rs} \\
-    Suites A1--A4（精度） & 图~\ref{fig:acc-spectral}--\ref{fig:brandes}、表~\ref{tab:spectral-acc}--\ref{tab:sbm} & \texttt{crates/analytics/src/implicit\_bi.rs}、\texttt{benchmarks/accuracy\_eval.rs}、\texttt{accuracy\_eval.py}、\texttt{make\_figs\_accuracy.py}、\texttt{tests/parity/powerlaw\_parity.rs} \\
+    封面与三轨总览（\secref{sec:setup}） & 图~\ref{fig:headline}--\ref{fig:arch-flow}、表~\ref{tab:env}--\ref{tab:track-overview} & \texttt{crates/model/}、\texttt{crates/backend/src/registry.rs}、\texttt{crates/runtime/src/graph\_handle.rs} \\
+    第一轨：CPU 性能（\secref{sec:cpu-track}） & 图~\ref{fig:w1-ingest}--\ref{fig:w5-ooc}、表~\ref{tab:w1-ingest}--\ref{tab:w4-cpu-100k} & \texttt{crates/core/}、\texttt{crates/kernels-cpu/}、\texttt{crates/analytics-cpu/}、\texttt{benchmarks/competitor\_bench.\{rs,py\}} \\
+    第一轨：CPU 精度（\secref{sec:cpu-track}） & 图~\ref{fig:acc-spectral}--\ref{fig:brandes}、表~\ref{tab:spectral-acc} & \texttt{crates/analytics-cpu/src/implicit\_bi.rs}、\texttt{benchmarks/accuracy\_eval.\{rs,py\}} \\
+    第二轨：GPU 性能与精度（\secref{sec:gpu-track}） & 图~\ref{fig:gpu-perf}--\ref{fig:minhash}、表~\ref{tab:gpu-perf}--\ref{tab:gpu-acc} & \texttt{crates/kernels-gpu/}、\texttt{crates/analytics-gpu/src/gpu\_analytics.rs}（64T 协作核）、\texttt{ooc\_gpu.rs} \\
+    第三轨：分布式性能与精度（\secref{sec:dist-track}） & 图~\ref{fig:dist-perf}--\ref{fig:backend-matrix}、表~\ref{tab:dist-perf}--\ref{tab:dist-acc} & \texttt{crates/distributed/src/\{wire,protocol,ops,cluster\}.rs}、\texttt{crates/server/}、\texttt{sdks/python/src/tidegraph/backends/graphscope.py} \\
+    矢量绘图与报告源码 & 全部 17 组 PDF/SVG 图表 & \texttt{benchmarks/make\_figs\_report.py}、\texttt{make\_figs\_accuracy.py}、\texttt{docs/benchmarks/tidegraph\_benchmark\_report.tex} \\
     \bottomrule
   \end{tabularx}
 \end{table}

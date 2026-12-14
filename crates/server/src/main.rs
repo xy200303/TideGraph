@@ -1,54 +1,48 @@
-//! `tidegraphd`: Standalone lightweight Arrow Flight ring worker daemon with token-bucket QoS limiting.
+//! `tidegraphd`: Single-process, zero-daemon peer-to-peer distributed worker (`std::net` raw TCP).
 
-use std::net::SocketAddr;
-use std::path::PathBuf;
-
-use tg_core::{Error, Result, load_tile_arrow_ipc_mmap};
-use tg_runtime::RingFlightService;
+use tg_core::{Error, Result};
+use tg_distributed::WorkerServer;
+use tg_runtime::{Engine, ensure_builtin_backends};
 
 struct CliArgs {
     listen_addr: String,
-    max_net_bw_bps: u64,
-    preload_shards: Vec<(u32, PathBuf)>,
+    local_engine: Engine,
+    auth_token: Option<String>,
 }
 
 fn parse_args() -> Result<CliArgs> {
-    let mut listen_addr = "127.0.0.1:9000".to_string();
-    let mut max_net_bw_bps: u64 = 150 * 1024 * 1024;
-    let mut preload_shards = Vec::new();
+    ensure_builtin_backends();
+    let mut listen_addr = "0.0.0.0:7687".to_string();
+    let mut local_engine = Engine::Auto;
+    let mut auth_token = std::env::var("TIDEGRAPH_CLUSTER_TOKEN")
+        .ok()
+        .filter(|s| !s.is_empty());
 
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         match flag.as_str() {
-            "--listen" => {
+            "--listen" | "-l" => {
                 listen_addr = args.next().ok_or_else(|| {
                     Error::InvalidArgument("--listen requires <host:port>".into())
                 })?;
             }
-            "--max-net-bw-bps" => {
+            "--engine" | "-e" => {
                 let raw = args.next().ok_or_else(|| {
-                    Error::InvalidArgument("--max-net-bw-bps requires <u64>".into())
+                    Error::InvalidArgument("--engine requires <auto|cpu|gpu|cuda|wgpu>".into())
                 })?;
-                max_net_bw_bps = raw.parse::<u64>().map_err(|e| {
-                    Error::InvalidArgument(format!("invalid --max-net-bw-bps: {}", e))
-                })?;
+                local_engine = Engine::parse_str(&raw)?;
             }
-            "--shard" => {
-                let spec = args.next().ok_or_else(|| {
-                    Error::InvalidArgument("--shard requires <tile_id>=<ipc_prefix>".into())
-                })?;
-                let (id_str, path_str) = spec.split_once('=').ok_or_else(|| {
-                    Error::InvalidArgument("--shard must match <id>=<path>".into())
-                })?;
-                let tile_id = id_str
-                    .parse::<u32>()
-                    .map_err(|e| Error::InvalidArgument(format!("invalid shard tile_id: {}", e)))?;
-                preload_shards.push((tile_id, PathBuf::from(path_str)));
+            "--token" | "-t" => {
+                let tok = args
+                    .next()
+                    .ok_or_else(|| Error::InvalidArgument("--token requires <secret>".into()))?;
+                auth_token = Some(tok);
             }
             "--help" | "-h" => {
                 println!(
-                    "tidegraphd — TideGraph Arrow Flight Ring Worker\n\
-                     Usage: tidegraphd [--listen 0.0.0.0:9000] [--max-net-bw-bps 157286400] [--shard 0=./shard_0]"
+                    "tidegraphd — TideGraph Single-Process Distributed Worker\n\
+                     Usage: tidegraphd [--listen 0.0.0.0:7687] [--engine auto|cpu|gpu|cuda|wgpu] [--token <secret>]\n\
+                     Env:   TIDEGRAPH_CLUSTER_TOKEN=<secret>"
                 );
                 std::process::exit(0);
             }
@@ -63,44 +57,16 @@ fn parse_args() -> Result<CliArgs> {
 
     Ok(CliArgs {
         listen_addr,
-        max_net_bw_bps,
-        preload_shards,
+        local_engine,
+        auth_token,
     })
 }
 
-#[tokio::main]
-async fn main() {
-    if let Err(err) = run_daemon().await {
+fn main() {
+    if let Err(err) = parse_args().and_then(|cli| {
+        WorkerServer::serve_blocking_with_token(&cli.listen_addr, cli.local_engine, cli.auth_token)
+    }) {
         eprintln!("tidegraphd fatal error: {}", err);
         std::process::exit(1);
     }
-}
-
-async fn run_daemon() -> Result<()> {
-    let cli = parse_args()?;
-    let addr: SocketAddr = cli
-        .listen_addr
-        .parse()
-        .map_err(|e| Error::InvalidArgument(format!("invalid socket address: {}", e)))?;
-
-    let service = RingFlightService::new(cli.max_net_bw_bps);
-    for (tile_id, path) in &cli.preload_shards {
-        let shard = load_tile_arrow_ipc_mmap(path)?;
-        service.insert_shard(*tile_id, shard)?;
-    }
-
-    println!(
-        "tidegraphd listening on {} (max_net_bw_bps={} B/s, preloaded_shards={})",
-        addr,
-        cli.max_net_bw_bps,
-        cli.preload_shards.len()
-    );
-
-    tonic::transport::Server::builder()
-        .add_service(service.into_server())
-        .serve(addr)
-        .await
-        .map_err(|e| Error::Runtime(format!("Flight server error: {}", e)))?;
-
-    Ok(())
 }

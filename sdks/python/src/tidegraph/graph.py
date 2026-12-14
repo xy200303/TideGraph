@@ -291,5 +291,8 @@ class Graph:
             transitivity=float(trans),
         )
 
-    def clustering_coefficient(self) -> list[float]:
-        return list(self._graph.clustering_coefficient())
+    def clustering_coefficient(
+        self,
+        engine: EngineName | None = None,
+    ) -> list[float]:
+        return list(self._graph.clustering_coefficient(engine))

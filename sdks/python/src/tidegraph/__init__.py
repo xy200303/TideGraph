@@ -1,13 +1,24 @@
-"""TideGraph Python SDK: zero-`ctx`, zero-`to_gpu` unified wrapper over the Rust engine."""
+"""TideGraph Python SDK: pluggable CPU/GPU/Distributed wrapper over the Rust engine."""
 
 from __future__ import annotations
 
+from tidegraph import backends
 from tidegraph._engine import (
+    BackendStatus,
+    BuiltinEngineName,
+    ClusterHandle,
     EngineName,
-    RingCluster,
-    connect_ring,
+    WorkerServer,
+    connect_cluster,
+    current_engine,
+    list_backends,
+    register_backend,
+    register_inproc_cluster,
     reset_engine,
+    serve_worker,
     set_engine,
+    start_worker,
+    unregister_backend,
     use_engine,
 )
 from tidegraph._errors import (
@@ -49,20 +60,25 @@ except ImportError:
     __version__ = "0.0.0+no-native"
 
 __all__ = [
+    "BackendStatus",
     "BackendUnavailableError",
     "BackendUnsupportedError",
+    "BuiltinEngineName",
+    "ClusterHandle",
     "EngineName",
     "FeatureSet",
     "Graph",
     "InvalidArgumentError",
     "IoError",
-    "RingCluster",
     "TideGraphError",
     "TideGraphRuntimeError",
     "TriangleStats",
     "VectorSet",
+    "WorkerServer",
     "__version__",
-    "connect_ring",
+    "backends",
+    "connect_cluster",
+    "current_engine",
     "encode_features_slice",
     "export_csv",
     "export_graphar",
@@ -73,15 +89,21 @@ __all__ = [
     "import_edges_bytes",
     "import_graphar",
     "import_ipc_mmap",
+    "list_backends",
     "load_features_csv",
     "load_features_parquet",
     "load_vectors",
+    "register_backend",
+    "register_inproc_cluster",
     "reset_engine",
     "scan_csv",
     "scan_features_csv",
     "scan_features_parquet",
     "scan_graphar",
     "scan_ipc",
+    "serve_worker",
     "set_engine",
+    "start_worker",
+    "unregister_backend",
     "use_engine",
 ]

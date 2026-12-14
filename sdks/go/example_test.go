@@ -58,19 +58,17 @@ func ExampleScanCSV() {
 	fmt.Println(local.Nodes, local.Edges)
 }
 
-// Connecting to a ring of tidegraphd workers. Works without cgo.
-func ExampleDialRing() {
-	ring, err := tidegraph.DialRing(tidegraph.RingConfig{
-		Peers:       []string{"flight://10.0.0.1:50051", "flight://10.0.0.2:50051"},
-		LocalRank:   0,
-		MaxNetBwBps: 150 * 1024 * 1024,
+// Connecting to single-process tidegraphd workers over raw TCP. Works without cgo.
+func ExampleDialCluster() {
+	cluster, err := tidegraph.DialCluster(tidegraph.ClusterConfig{
+		Peers: []string{"10.0.0.1:7687", "10.0.0.2:7687"},
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer ring.Close()
+	defer cluster.Close()
 
-	if err := ring.PingPeers(context.Background(), 2000); err != nil {
+	if err := cluster.PingPeers(context.Background(), 2000); err != nil {
 		log.Fatal(err)
 	}
 }

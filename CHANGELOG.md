@@ -9,6 +9,51 @@ module lives in a subdirectory, so its tags are prefixed: `sdks/go/vX.Y.Z`.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-14
+
+### Added
+
+- Pluggable compute and distributed backend architecture (`tg-model`, `tg-backend`,
+  `tg-kernels-cpu`, `tg-kernels-gpu`, `tg-analytics-cpu`, `tg-analytics-gpu`, `tg-distributed`):
+  dynamic `BackendRegistry`, open `Engine::Named`, type-erased per-`Graph` `BackendCache`, and
+  `list_backends` introspection across Rust, C ABI, C++20, Go and Python.
+- `tidegraph.backends.graphscope` (`register_graphscope`, `GraphScopeBackend`) in Python: attaches a
+  `graphscope.Session` directly to Rust's `BackendRegistry` (`engine="graphscope"`) via in-memory
+  DataFrames or `Apache GraphAr` Parquet chunks without staging temporary CSV files.
+- Single-process `tg-distributed` peer-to-peer distributed engine (`tidegraphd`,
+  `python -m tidegraph worker`, `connect_cluster`, `connect_cluster_with_options`,
+  `register_inproc_cluster`): 24-byte `TGD1` binary wire protocol (zero JSON on the wire),
+  persistent per-peer `TcpConnectionPool`, optional constant-time shared-secret token authentication
+  (`--token` / `TIDEGRAPH_CLUSTER_TOKEN`), atomic superstep checkpointing, `VertexCut2DGrid`, and
+  direct worker-side `GraphAr` / Arrow IPC disk shard streaming (`O(N + |E|/P)` RAM), covering 17
+  distributed operators (`build_jaccard`, `build_minhash`, `build_cosine_knn`, `implicit_ppr`,
+  `degree_centrality`, `pagerank`, `ppr`, `eigenvector_centrality`, `katz_centrality`, `hits`,
+  `bfs`, `sssp`, `wcc`, `lpa`, `k_core`, `triangles`, `clustering_coefficient`).
+- GPU analytics hardening in `tg-analytics-gpu`: degree-split 64-thread cooperative workgroup WGSL
+  shaders for high-degree power-law hubs (`degree >= 64`), 2D workgroup dispatch beyond 4.19M
+  vertices, and true out-of-core streaming GPU execution (`*_ooc_gpu_wgpu`) on `DiskScanned` graphs
+  without full-graph materialization.
+- Standard Apache GraphAr `gar/v1` `property_groups` metadata and chunked `vertex/node/id/` Parquet
+  primary-key tables in `export_graphar`, `scan_csv` and `StreamingGraphArWriter`.
+- C ABI grew to 77 functions with `tg_set_engine_name`, `tg_current_engine_name`,
+  `tg_list_backends_json`, `tg_connect_cluster` and `tg_string_free`; pure-Go `DialCluster` and
+  `(*Cluster).PingWorkersRPC` speak `TGD1` frames with `CGO_ENABLED=0`.
+- Track-separated 20-page performance and IEEE-754 `float64` precision report
+  (`docs/benchmarks/tidegraph_benchmark_report.pdf`) evaluating CPU, physical GPU and single-process
+  `tg-distributed` tracks independently with 17 publication-grade vector PDF/SVG figures.
+
+### Changed
+
+- CPU and GPU crates are physically separated (`default-members` builds pure CPU with zero
+  `wgpu`/`cudarc`/`tokio`/`tonic`/`arrow-flight`/`governor` dependencies).
+- Capability checking runs before availability checking in `BackendRegistry`, eliminating all silent
+  CPU fallbacks when an explicit GPU or distributed engine is requested on an unsupported operator.
+
+### Removed
+
+- Retired the unidirectional Arrow Flight ring (`Engine::Ring`, `RingCluster`, `connect_ring`,
+  `DialRing`) and the `governor` token-bucket network bandwidth limiter (`max_net_bw_bps`).
+
 ### Fixed
 
 - macOS wheels are built only when the `MACOS_WHEELS` repository variable is set. This repository
@@ -100,7 +145,8 @@ module lives in a subdirectory, so its tags are prefixed: `sdks/go/vX.Y.Z`.
 - First public release: Rust core with 64-byte-aligned CSR, similarity kernels, GPU and Flight ring
   tracks, and the Python, Go and C++ SDKs.
 
-[Unreleased]: https://github.com/xy200303/TideGraph/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/xy200303/TideGraph/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/xy200303/TideGraph/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/xy200303/TideGraph/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/xy200303/TideGraph/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/xy200303/TideGraph/releases/tag/v0.1.0

@@ -270,6 +270,18 @@ def main() -> None:
     print("[Python] Benchmarking W4 Core Graph Analytics on 100K nodes / 1M edges...")
     # igraph (C core)
     ig_pr_100k, _ = measure(1, 5, lambda: g_ig_dir.pagerank(damping=0.85, implementation="prpack"))
+    ppr_reset = [1.0 if i in (0, 7, 42, 1024) else 0.0 for i in range(100_000)]
+    ig_ppr_100k, _ = measure(
+        1,
+        5,
+        lambda: g_ig_dir.personalized_pagerank(damping=0.85, reset=ppr_reset, implementation="prpack"),
+    )
+    ig_eig_100k, _ = measure(1, 5, lambda: g_ig_dir.eigenvector_centrality(directed=True, weights="weight"))
+    ig_hits_100k, _ = measure(
+        1,
+        5,
+        lambda: (g_ig_dir.hub_score(weights="weight"), g_ig_dir.authority_score(weights="weight")),
+    )
     ig_bfs_100k, _ = measure(1, 5, lambda: g_ig_dir.bfs(0))
     ig_sssp_100k, _ = measure(1, 5, lambda: g_ig_dir.distances(source=[0], weights="weight", mode="out"))
     ig_wcc_100k, _ = measure(1, 5, lambda: g_ig_dir.connected_components(mode="weak"))
@@ -280,6 +292,7 @@ def main() -> None:
         3,
         lambda: g_ig_undir.transitivity_local_undirected(mode="zero"),
     )
+    ig_lpa_100k, _ = measure(1, 3, lambda: g_ig_undir.community_label_propagation(weights="weight"))
     ig_leiden_100k, ig_part = measure(
         1,
         3,
@@ -423,7 +436,7 @@ def main() -> None:
             "ram_gb": 48,
             "python_version": platform.python_version(),
             "versions": {
-                "tidegraph": "0.2.0",
+                "tidegraph": "0.4.0",
                 "petgraph": "0.8.3",
                 "igraph": ig.__version__,
                 "rustworkx": rx.__version__,
@@ -454,12 +467,16 @@ def main() -> None:
             "w4_analytics_100k": {
                 "igraph": {
                     "pagerank": ig_pr_100k,
+                    "ppr": ig_ppr_100k,
+                    "eigenvector": ig_eig_100k,
+                    "hits": ig_hits_100k,
                     "bfs": ig_bfs_100k,
                     "sssp": ig_sssp_100k,
                     "wcc": ig_wcc_100k,
                     "scc": ig_scc_100k,
                     "k_core": ig_kcore_100k,
                     "triangles": ig_tri_100k,
+                    "lpa": ig_lpa_100k,
                     "leiden": ig_leiden_100k,
                     "leiden_modularity": round(float(ig_part.modularity), 4),
                 },

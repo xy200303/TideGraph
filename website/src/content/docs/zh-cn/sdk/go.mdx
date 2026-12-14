@@ -15,8 +15,8 @@ go get github.com/xy200303/TideGraph/sdks/go@latest
 
 | 模式 | 构建方式 | 可用功能 |
 | --- | --- | --- |
-| 远程客户端 | 默认，可用 `CGO_ENABLED=0` | `DialRing`、`(*RingCluster).PingPeers`、`ConfigSnapshot`、`Close`。本地图函数返回 `ErrCgoNotEnabledBuild`。 |
-| 进程内调用 | `-tags tidegraph_cgo` | 全部功能：`ImportCSV`、`ImportCSVWithOptions`、`ScanCSV`、`ImportGraphAr`、`ScanGraphAr`、`EncodeFeaturesCSR`、`LoadVectors`、`BuildJaccard`、`BuildMinHash`、`BuildCosineKNN`、`PageRank`、`WCC`、`Leiden`、`Subgraph`、`SetEngine`。 |
+| 远程客户端 | 默认，可用 `CGO_ENABLED=0` | `DialCluster`、`(*Cluster).PingPeers`、`(*Cluster).PingWorkersRPC`、`ConfigSnapshot`、`Close`。本地图函数返回 `ErrCgoNotEnabledBuild`。 |
+| 进程内调用 | `-tags tidegraph_cgo` | 全部功能：`ImportCSV`、`ImportCSVWithOptions`、`ScanCSV`、`ImportGraphAr`、`ScanGraphAr`、`EncodeFeaturesCSR`、`LoadVectors`、`BuildJaccard`、`BuildMinHash`、`BuildCosineKNN`、`PageRank`、`WCC`、`Leiden`、`Subgraph`、`SetEngine`、`SetEngineName`、`ConnectCluster`、`ListBackendsJSON`。 |
 
 ## 远程客户端示例
 
@@ -32,19 +32,18 @@ import (
 )
 
 func main() {
-	ring, err := tidegraph.DialRing(tidegraph.RingConfig{
-		Peers:       []string{"flight://127.0.0.1:9000", "flight://127.0.0.1:9001"},
-		LocalRank:   0,
-		MaxNetBwBps: 150 * 1024 * 1024, // 每个节点最多 150 MiB/s
+	cluster, err := tidegraph.DialCluster(tidegraph.ClusterConfig{
+		Peers: []string{"127.0.0.1:7687", "127.0.0.1:7688"},
+		Name:  "distributed",
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer ring.Close()
+	defer cluster.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if err := ring.PingPeers(ctx, 2000); err != nil {
+	if _, err := cluster.PingWorkersRPC(ctx, 2000); err != nil {
 		log.Fatal(err)
 	}
 }

@@ -13,7 +13,7 @@ TideGraph 默认构建在 Windows、Linux 与 macOS 上**不链接任何私有�
 git clone https://github.com/xy200303/TideGraph.git
 cd TideGraph
 
-# 运行跨后端一致性测试、核外 scan_* 测试、分布式单向环与 C-ABI 冒烟测试
+# 运行跨后端一致性测试、核外 scan_* 测试、单进程分布式网格与 C-ABI 冒烟测试
 cargo test --workspace
 
 # 运行 20,000 节点（约 2 亿候选对、80% 超级大户偏斜）幂律构图与社区聚类基准测试
@@ -95,13 +95,13 @@ with tg.use_engine("cpu"):
 ```
   </TabItem>
   <TabItem label="Go">
-先在本机或远端启动 `tidegraphd` 工作节点（将发送网卡带宽限制在 150 MiB/s）：
+先在本机或远端启动单进程 `tidegraphd` 工作节点：
 
 ```bash
-cargo run --release -p tg-server -- --listen 127.0.0.1:9000 --max-net-bw-bps 157286400
+cargo run --release -p tg-server -- --listen 127.0.0.1:7687
 ```
 
-Go 微服务可在 `CGO_ENABLED=0` 下使用 `DialRing` 直连集群（或附加 `-tags tidegraph_cgo` 进程内嵌入调用 `ImportCSV`、`ScanGraphAr`、`BuildJaccard`）：
+Go 微服务可在 `CGO_ENABLED=0` 下使用 `DialCluster` 直连集群（或附加 `-tags tidegraph_cgo` 进程内嵌入调用 `ImportCSV`、`ScanGraphAr`、`BuildJaccard`）：
 
 ```go
 package main
@@ -115,20 +115,20 @@ import (
 )
 
 func main() {
-	ring, err := tidegraph.DialRing(tidegraph.RingConfig{
-		Peers:       []string{"flight://127.0.0.1:9000"},
-		LocalRank:   0,
-		MaxNetBwBps: 150 * 1024 * 1024,
+	cluster, err := tidegraph.DialCluster(tidegraph.ClusterConfig{
+		Peers: []string{"127.0.0.1:7687"},
+		Name:  "distributed",
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer ring.Close()
+	defer cluster.Close()
 
-	if err := ring.PingPeers(context.Background(), 2000); err != nil {
+	engines, err := cluster.PingWorkersRPC(context.Background(), 2000)
+	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println("已连通 tidegraphd 环形节点")
+	fmt.Println("已连通 tidegraphd 工作节点, engine =", engines[0])
 }
 ```
   </TabItem>

@@ -175,6 +175,15 @@ void test_missing_file_throws() {
     CHECK(threw);
 }
 
+void test_backend_registry_introspection() {
+    tidegraph::set_engine_name("cpu");
+    CHECK(tidegraph::current_engine_name() == "cpu");
+    const std::string json = tidegraph::list_backends_json();
+    CHECK(json.find("\"cpu\"") != std::string::npos);
+    CHECK(json.find("\"graphscope\"") != std::string::npos);
+    tidegraph::reset_engine();
+}
+
 }  // namespace
 
 int main() {
@@ -185,6 +194,7 @@ int main() {
     test_move_only_handle();
     test_explicit_gpu_fails_on_cpu_build();
     test_missing_file_throws();
+    test_backend_registry_introspection();
     std::puts("tidegraph C++ smoke test passed");
     return 0;
 }
