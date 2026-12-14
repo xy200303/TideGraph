@@ -4,12 +4,12 @@ package tidegraph
 
 import "unsafe"
 
-func cgoSetEngine(_ Engine) error                   { return ErrCgoNotEnabledBuild }
-func cgoSetEngineName(_ string) error               { return ErrCgoNotEnabledBuild }
-func cgoCurrentEngineName() (string, error)         { return "", ErrCgoNotEnabledBuild }
-func cgoListBackendsJSON() (string, error)          { return "", ErrCgoNotEnabledBuild }
-func cgoConnectCluster(_ []string, _ string) error  { return ErrCgoNotEnabledBuild }
-func cgoResetEngine() error                         { return ErrCgoNotEnabledBuild }
+func cgoSetEngine(_ Engine) error                  { return ErrCgoNotEnabledBuild }
+func cgoSetEngineName(_ string) error              { return ErrCgoNotEnabledBuild }
+func cgoCurrentEngineName() (string, error)        { return "", ErrCgoNotEnabledBuild }
+func cgoListBackendsJSON() (string, error)         { return "", ErrCgoNotEnabledBuild }
+func cgoConnectCluster(_ []string, _ string) error { return ErrCgoNotEnabledBuild }
+func cgoResetEngine() error                        { return ErrCgoNotEnabledBuild }
 func cgoImportCSV(_ string, _ bool, _ byte, _ bool) (*Graph, error) {
 	return nil, ErrCgoNotEnabledBuild
 }
