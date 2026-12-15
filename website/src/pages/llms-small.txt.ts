@@ -2,7 +2,7 @@ import type { APIRoute } from 'astro';
 import { toAbsoluteUrl } from '../lib/urls';
 
 export const GET: APIRoute = async ({ site }) => {
-  const content = `# TideGraph v0.4.1 — Compact LLM & Coding Agent Reference (llms-small.txt)
+  const content = `# TideGraph v0.4.2 — Compact LLM & Coding Agent Reference (llms-small.txt)
 
 > Repository: https://github.com/xy200303/TideGraph
 > Docs Index: ${toAbsoluteUrl(site, '/llms.txt')}
