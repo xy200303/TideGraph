@@ -1228,7 +1228,7 @@ template <typename PairFn>
     bool directed,
     PairFn&& pair_fn
 ) {
-    TgPairwiseWeightFn trampoline = [](uint32_t u, uint32_t v, const void* ud, float* out_w) -> bool {
+    TgPairScoreFn trampoline = [](uint32_t u, uint32_t v, const void* ud, float* out_w) -> bool {
         try {
             const auto* fn_ptr = static_cast<const std::remove_reference_t<PairFn>*>(ud);
             std::optional<float> res = (*fn_ptr)(u, v);

@@ -9,6 +9,13 @@ module lives in a subdirectory, so its tags are prefixed: `sdks/go/vX.Y.Z`.
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-15
+
+### Fixed
+
+- Fixed `TgPairScoreFn` callback typedef spelling in C++20 `tidegraph::build_pairwise` (`sdks/cpp/include/tidegraph/tidegraph.hpp`).
+- Moved blocking peer socket calls and multi-worker barriers in `tg-distributed` onto scoped OS threads (`std::thread::scope`) instead of the global Rayon pool so multi-worker clusters sharing a process on low-core (`1..=4`-vCPU) machines never starve Rayon compute workers.
+
 ## [0.4.3] - 2026-12-15
 
 ### Added
@@ -224,7 +231,8 @@ module lives in a subdirectory, so its tags are prefixed: `sdks/go/vX.Y.Z`.
 - First public release: Rust core with 64-byte-aligned CSR, similarity kernels, GPU and Flight ring
   tracks, and the Python, Go and C++ SDKs.
 
-[Unreleased]: https://github.com/xy200303/TideGraph/compare/v0.4.3...HEAD
+[Unreleased]: https://github.com/xy200303/TideGraph/compare/v0.4.4...HEAD
+[0.4.4]: https://github.com/xy200303/TideGraph/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/xy200303/TideGraph/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/xy200303/TideGraph/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/xy200303/TideGraph/compare/v0.4.0...v0.4.1

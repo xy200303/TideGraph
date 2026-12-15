@@ -224,6 +224,20 @@ void test_dynamic_temporal_and_f16_knn() {
     CHECK(ys.size() == 4);
     knn.export_html("tg_cpp_smoke_viz.html", 100, 400);
     std::remove("tg_cpp_smoke_viz.html");
+
+    auto custom_g = tidegraph::build_pairwise(4, 2, 0.1f, true, [](uint32_t u, uint32_t v) -> std::optional<float> {
+        if (v > u) {
+            return 1.0f / static_cast<float>(v - u);
+        }
+        return std::nullopt;
+    });
+    CHECK(custom_g.num_nodes() == 4);
+    CHECK(custom_g.has_edge(0, 1));
+
+    const std::vector<float> qf{0.6f, 0.2f, 0.3f, 0.7f, 0.5f, 0.5f, 0.2f, 0.8f};
+    auto ig = tidegraph::ImplicitGraph::create(4, 2, qf);
+    const auto ig_pr = ig.pagerank(0.85f, 40, 1e-6f);
+    CHECK(ig_pr.size() == 4);
 }
 
 }  // namespace

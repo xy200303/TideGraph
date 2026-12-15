@@ -1802,7 +1802,7 @@ dependencies = [
 
 [[package]]
 name = "tg-analytics-cpu"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "ahash",
  "petgraph",
@@ -1815,7 +1815,7 @@ dependencies = [
 
 [[package]]
 name = "tg-analytics-gpu"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "bytemuck",
  "pollster",
@@ -1828,7 +1828,7 @@ dependencies = [
 
 [[package]]
 name = "tg-backend"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "ahash",
  "arrow-array",
@@ -1842,7 +1842,7 @@ dependencies = [
 
 [[package]]
 name = "tg-core"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "ahash",
  "arrow-array",
@@ -1863,7 +1863,7 @@ dependencies = [
 
 [[package]]
 name = "tg-distributed"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "ahash",
  "arrow-array",
@@ -1880,7 +1880,7 @@ dependencies = [
 
 [[package]]
 name = "tg-kernels-cpu"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "ahash",
  "arrow-array",
@@ -1894,7 +1894,7 @@ dependencies = [
 
 [[package]]
 name = "tg-kernels-gpu"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "bytemuck",
  "cudarc",
@@ -1906,7 +1906,7 @@ dependencies = [
 
 [[package]]
 name = "tg-model"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -1915,7 +1915,7 @@ dependencies = [
 
 [[package]]
 name = "tg-runtime"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "ahash",
  "arrow-array",
@@ -1984,7 +1984,7 @@ dependencies = [
 
 [[package]]
 name = "tidegraph"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "tg-backend",
  "tg-core",
@@ -1995,7 +1995,7 @@ dependencies = [
 
 [[package]]
 name = "tidegraph-py"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "arrow",
  "arrow-array",

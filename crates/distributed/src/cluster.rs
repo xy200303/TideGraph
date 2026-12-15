@@ -68,6 +68,35 @@ use crate::wire::{
 
 static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(1);
 
+/// Fan out blocking peer RPCs or barrier-synchronized in-process worker rounds across `count`
+/// peers on scoped OS threads (`std::thread::scope`) rather than the global Rayon compute pool.
+/// Keeping socket reads and multi-worker barriers off Rayon prevents thread-pool starvation when
+/// in-process `WorkerServer` threads share the same global Rayon pool on `1..=4`-core machines.
+fn fanout_peers<T, F>(count: usize, f: F) -> Result<Vec<T>>
+where
+    T: Send,
+    F: Fn(usize) -> Result<T> + Sync,
+{
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    if count == 1 {
+        return Ok(vec![f(0)?]);
+    }
+    thread::scope(|s| {
+        let f_ref = &f;
+        let handles: Vec<_> = (0..count).map(|idx| s.spawn(move || f_ref(idx))).collect();
+        let mut out = Vec::with_capacity(count);
+        for h in handles {
+            let item = h
+                .join()
+                .map_err(|_| Error::Internal("distributed peer fanout thread panicked".into()))??;
+            out.push(item);
+        }
+        Ok(out)
+    })
+}
+
 #[derive(Clone)]
 enum ClusterMode {
     InProc {
@@ -346,47 +375,42 @@ impl DistributedClusterPlugin {
             GraphStorageView::InMemory(frag) => {
                 let shards = RangePartitioner.partition_csr(&frag.csr, world_size)?;
                 let metas: Vec<ShardMeta> = shards.iter().map(ShardMeta::from_shard).collect();
-                (0..world_size)
-                    .into_par_iter()
-                    .try_for_each(|r| -> Result<()> {
-                        let bytes = encode_partition_shard(&shards[r]);
-                        let _ = pool.call(
-                            r,
-                            OP_INSTALL_SHARD,
-                            job_id,
-                            &bytes,
-                            &self.tx_bytes,
-                            &self.rx_bytes,
-                            &self.messages_sent,
-                        )?;
-                        Ok(())
-                    })?;
+                let _ = fanout_peers(world_size, |r| {
+                    let bytes = encode_partition_shard(&shards[r]);
+                    let _ = pool.call(
+                        r,
+                        OP_INSTALL_SHARD,
+                        job_id,
+                        &bytes,
+                        &self.tx_bytes,
+                        &self.rx_bytes,
+                        &self.messages_sent,
+                    )?;
+                    Ok(())
+                })?;
                 Ok((job_id, guard, metas))
             }
             GraphStorageView::DiskScanned(cat) => {
                 if let Some(path_str) = cat.backing_path().to_str() {
-                    let direct_res: Result<Vec<ShardMeta>> = (0..world_size)
-                        .into_par_iter()
-                        .map(|r| -> Result<ShardMeta> {
-                            let req = encode_load_disk_shard_req(
-                                path_str,
-                                cat.is_graphar(),
-                                cat.chunk_nodes,
-                                r,
-                                world_size,
-                            );
-                            let resp = pool.call(
-                                r,
-                                OP_LOAD_DISK_SHARD,
-                                job_id,
-                                &req,
-                                &self.tx_bytes,
-                                &self.rx_bytes,
-                                &self.messages_sent,
-                            )?;
-                            decode_shard_meta(&resp)
-                        })
-                        .collect();
+                    let direct_res: Result<Vec<ShardMeta>> = fanout_peers(world_size, |r| {
+                        let req = encode_load_disk_shard_req(
+                            path_str,
+                            cat.is_graphar(),
+                            cat.chunk_nodes,
+                            r,
+                            world_size,
+                        );
+                        let resp = pool.call(
+                            r,
+                            OP_LOAD_DISK_SHARD,
+                            job_id,
+                            &req,
+                            &self.tx_bytes,
+                            &self.rx_bytes,
+                            &self.messages_sent,
+                        )?;
+                        decode_shard_meta(&resp)
+                    });
 
                     if let Ok(metas) = direct_res {
                         return Ok((job_id, guard, metas));
@@ -597,43 +621,40 @@ impl DistributedClusterPlugin {
                 PullStepMode::Katz => beta_param,
             };
 
-            let resps: Vec<PullStepResp> = (0..world_size)
-                .into_par_iter()
-                .map(|r| -> Result<PullStepResp> {
-                    let meta = &metas[r];
-                    let mirror_values: Vec<f32> = meta
-                        .mirror_gids
-                        .iter()
-                        .map(|&gid| global_scores[gid as usize])
-                        .collect();
-                    let owned_values = global_scores
-                        [meta.start_node..(meta.start_node + meta.num_local_nodes)]
-                        .to_vec();
-                    let owned_teleport = teleport.map(|tp| {
-                        tp[meta.start_node..(meta.start_node + meta.num_local_nodes)].to_vec()
-                    });
-                    let req = PullStepReq {
-                        job_id,
-                        mode,
-                        alpha,
-                        beta_base,
-                        mirror_values,
-                        owned_values,
-                        owned_teleport,
-                    };
-                    let req_bytes = encode_pull_step_req(&req);
-                    let resp_bytes = pool.call(
-                        r,
-                        OP_PULL_STEP,
-                        job_id,
-                        &req_bytes,
-                        &self.tx_bytes,
-                        &self.rx_bytes,
-                        &self.messages_sent,
-                    )?;
-                    decode_pull_step_resp(&resp_bytes)
-                })
-                .collect::<Result<Vec<_>>>()?;
+            let resps: Vec<PullStepResp> = fanout_peers(world_size, |r| {
+                let meta = &metas[r];
+                let mirror_values: Vec<f32> = meta
+                    .mirror_gids
+                    .iter()
+                    .map(|&gid| global_scores[gid as usize])
+                    .collect();
+                let owned_values = global_scores
+                    [meta.start_node..(meta.start_node + meta.num_local_nodes)]
+                    .to_vec();
+                let owned_teleport = teleport.map(|tp| {
+                    tp[meta.start_node..(meta.start_node + meta.num_local_nodes)].to_vec()
+                });
+                let req = PullStepReq {
+                    job_id,
+                    mode,
+                    alpha,
+                    beta_base,
+                    mirror_values,
+                    owned_values,
+                    owned_teleport,
+                };
+                let req_bytes = encode_pull_step_req(&req);
+                let resp_bytes = pool.call(
+                    r,
+                    OP_PULL_STEP,
+                    job_id,
+                    &req_bytes,
+                    &self.tx_bytes,
+                    &self.rx_bytes,
+                    &self.messages_sent,
+                )?;
+                decode_pull_step_resp(&resp_bytes)
+            })?;
 
             let mut next_global = vec![0.0_f32; n];
             let mut total_l1 = 0.0_f64;
@@ -945,21 +966,18 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
             ClusterMode::TcpPeers { pool } => {
                 let (job_id, _job_guard, metas) = self.install_tcp_shards(pool, g)?;
                 let arg_bytes = encode_degree_req(weighted, n);
-                let parts: Vec<(usize, Vec<f32>)> = (0..pool.len())
-                    .into_par_iter()
-                    .map(|r| -> Result<(usize, Vec<f32>)> {
-                        let resp = pool.call(
-                            r,
-                            OP_DEGREE_SHARD,
-                            job_id,
-                            &arg_bytes,
-                            &self.tx_bytes,
-                            &self.rx_bytes,
-                            &self.messages_sent,
-                        )?;
-                        Ok((metas[r].start_node, decode_f32_vec_payload(&resp)?))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
+                let parts: Vec<(usize, Vec<f32>)> = fanout_peers(pool.len(), |r| {
+                    let resp = pool.call(
+                        r,
+                        OP_DEGREE_SHARD,
+                        job_id,
+                        &arg_bytes,
+                        &self.tx_bytes,
+                        &self.rx_bytes,
+                        &self.messages_sent,
+                    )?;
+                    Ok((metas[r].start_node, decode_f32_vec_payload(&resp)?))
+                })?;
                 for (start, vec_part) in parts {
                     out[start..(start + vec_part.len())].copy_from_slice(&vec_part);
                 }
@@ -1099,21 +1117,18 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
 
                 loop {
                     let lbl_bytes = encode_u32_slice_payload(&labels);
-                    let all_props: Vec<Vec<(u32, u32)>> = (0..world_size)
-                        .into_par_iter()
-                        .map(|r| -> Result<Vec<(u32, u32)>> {
-                            let resp = pool.call(
-                                r,
-                                OP_WCC_RELAX,
-                                job_id,
-                                &lbl_bytes,
-                                &self.tx_bytes,
-                                &self.rx_bytes,
-                                &self.messages_sent,
-                            )?;
-                            decode_u32_pairs_payload(&resp)
-                        })
-                        .collect::<Result<Vec<_>>>()?;
+                    let all_props: Vec<Vec<(u32, u32)>> = fanout_peers(world_size, |r| {
+                        let resp = pool.call(
+                            r,
+                            OP_WCC_RELAX,
+                            job_id,
+                            &lbl_bytes,
+                            &self.tx_bytes,
+                            &self.rx_bytes,
+                            &self.messages_sent,
+                        )?;
+                        decode_u32_pairs_payload(&resp)
+                    })?;
 
                     let mut changed = 0_u64;
                     for props in all_props {
@@ -1206,9 +1221,9 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
                     let active_ranks: Vec<usize> = (0..world_size)
                         .filter(|&r| !per_worker_frontiers[r].is_empty())
                         .collect();
-                    let discovered_lists: Vec<Vec<u32>> = active_ranks
-                        .into_par_iter()
-                        .map(|r| -> Result<Vec<u32>> {
+                    let discovered_lists: Vec<Vec<u32>> =
+                        fanout_peers(active_ranks.len(), |idx| {
+                            let r = active_ranks[idx];
                             let req = encode_bfs_req(depth, &per_worker_frontiers[r]);
                             let resp = pool.call(
                                 r,
@@ -1220,8 +1235,7 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
                                 &self.messages_sent,
                             )?;
                             decode_u32_vec_payload(&resp)
-                        })
-                        .collect::<Result<Vec<_>>>()?;
+                        })?;
 
                     let mut next_frontier = Vec::new();
                     for list in discovered_lists {
@@ -1407,25 +1421,22 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
                     .map(|t| (t.start_node_id as usize, t.num_nodes))
                     .collect();
 
-                let dfs: Vec<Vec<u32>> = tiles
-                    .par_iter()
-                    .enumerate()
-                    .map(|(r, tile)| -> Result<Vec<u32>> {
-                        let s = tile.start_node_id as usize;
-                        let e = s + tile.num_nodes;
-                        let req = encode_install_bipartite_req(tile, idf_weights, &seed_vec[s..e]);
-                        let resp = pool.call(
-                            r % pool.len(),
-                            OP_INSTALL_BIPARTITE_SHARD,
-                            job_id,
-                            &req,
-                            &self.tx_bytes,
-                            &self.rx_bytes,
-                            &self.messages_sent,
-                        )?;
-                        decode_u32_vec_payload(&resp)
-                    })
-                    .collect::<Result<Vec<_>>>()?;
+                let dfs: Vec<Vec<u32>> = fanout_peers(tiles.len(), |r| {
+                    let tile = &tiles[r];
+                    let s = tile.start_node_id as usize;
+                    let e = s + tile.num_nodes;
+                    let req = encode_install_bipartite_req(tile, idf_weights, &seed_vec[s..e]);
+                    let resp = pool.call(
+                        r % pool.len(),
+                        OP_INSTALL_BIPARTITE_SHARD,
+                        job_id,
+                        &req,
+                        &self.tx_bytes,
+                        &self.rx_bytes,
+                        &self.messages_sent,
+                    )?;
+                    decode_u32_vec_payload(&resp)
+                })?;
 
                 let mut entity_df = vec![0_u32; num_entities];
                 for df_part in dfs {
@@ -1439,23 +1450,20 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
                     .collect();
 
                 for iter in 0..max_iters.max(1) {
-                    let scatters: Vec<(Vec<f32>, f64)> = (0..active_workers)
-                        .into_par_iter()
-                        .map(|r| -> Result<(Vec<f32>, f64)> {
-                            let (s, cnt) = ranges[r];
-                            let req = encode_f32_slice_payload(&cur_x[s..(s + cnt)]);
-                            let resp = pool.call(
-                                r % pool.len(),
-                                OP_BIPARTITE_SCATTER,
-                                job_id,
-                                &req,
-                                &self.tx_bytes,
-                                &self.rx_bytes,
-                                &self.messages_sent,
-                            )?;
-                            decode_f32_vec_and_f64(&resp)
-                        })
-                        .collect::<Result<Vec<_>>>()?;
+                    let scatters: Vec<(Vec<f32>, f64)> = fanout_peers(active_workers, |r| {
+                        let (s, cnt) = ranges[r];
+                        let req = encode_f32_slice_payload(&cur_x[s..(s + cnt)]);
+                        let resp = pool.call(
+                            r % pool.len(),
+                            OP_BIPARTITE_SCATTER,
+                            job_id,
+                            &req,
+                            &self.tx_bytes,
+                            &self.rx_bytes,
+                            &self.messages_sent,
+                        )?;
+                        decode_f32_vec_and_f64(&resp)
+                    })?;
 
                     entity_z.fill(0.0);
                     let mut dangling_mass = 0.0_f32;
@@ -1474,29 +1482,26 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
                     }
                     let restart_coeff = (1.0 - alpha) + alpha * dangling_mass;
 
-                    let gathers: Vec<(usize, Vec<f32>, f64)> = (0..active_workers)
-                        .into_par_iter()
-                        .map(|r| -> Result<(usize, Vec<f32>, f64)> {
-                            let (s, cnt) = ranges[r];
-                            let req = encode_bipartite_gather_req(
-                                restart_coeff,
-                                alpha,
-                                &cur_x[s..(s + cnt)],
-                                &z_scaled,
-                            );
-                            let resp = pool.call(
-                                r % pool.len(),
-                                OP_BIPARTITE_GATHER,
-                                job_id,
-                                &req,
-                                &self.tx_bytes,
-                                &self.rx_bytes,
-                                &self.messages_sent,
-                            )?;
-                            let (nx, diff) = decode_f32_vec_and_f64(&resp)?;
-                            Ok((s, nx, diff))
-                        })
-                        .collect::<Result<Vec<_>>>()?;
+                    let gathers: Vec<(usize, Vec<f32>, f64)> = fanout_peers(active_workers, |r| {
+                        let (s, cnt) = ranges[r];
+                        let req = encode_bipartite_gather_req(
+                            restart_coeff,
+                            alpha,
+                            &cur_x[s..(s + cnt)],
+                            &z_scaled,
+                        );
+                        let resp = pool.call(
+                            r % pool.len(),
+                            OP_BIPARTITE_GATHER,
+                            job_id,
+                            &req,
+                            &self.tx_bytes,
+                            &self.rx_bytes,
+                            &self.messages_sent,
+                        )?;
+                        let (nx, diff) = decode_f32_vec_and_f64(&resp)?;
+                        Ok((s, nx, diff))
+                    })?;
 
                     let mut total_diff = 0.0_f32;
                     for (s, nx, diff) in gathers {
@@ -1629,39 +1634,36 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
                 let (job_id, _guard, metas) = self.install_tcp_shards(pool, g)?;
 
                 for iter in 0..max_iters.max(1) {
-                    let auth_resps: Vec<PullStepResp> = (0..world_size)
-                        .into_par_iter()
-                        .map(|r| -> Result<PullStepResp> {
-                            let meta = &metas[r];
-                            let mirror_values: Vec<f32> = meta
-                                .mirror_gids
-                                .iter()
-                                .map(|&gid| hubs[gid as usize])
-                                .collect();
-                            let owned_values = hubs
-                                [meta.start_node..(meta.start_node + meta.num_local_nodes)]
-                                .to_vec();
-                            let req = PullStepReq {
-                                job_id,
-                                mode: PullStepMode::Eigenvector,
-                                alpha: 1.0,
-                                beta_base: 0.0,
-                                mirror_values,
-                                owned_values,
-                                owned_teleport: None,
-                            };
-                            let resp = pool.call(
-                                r,
-                                OP_PULL_STEP,
-                                job_id,
-                                &encode_pull_step_req(&req),
-                                &self.tx_bytes,
-                                &self.rx_bytes,
-                                &self.messages_sent,
-                            )?;
-                            decode_pull_step_resp(&resp)
-                        })
-                        .collect::<Result<Vec<_>>>()?;
+                    let auth_resps: Vec<PullStepResp> = fanout_peers(world_size, |r| {
+                        let meta = &metas[r];
+                        let mirror_values: Vec<f32> = meta
+                            .mirror_gids
+                            .iter()
+                            .map(|&gid| hubs[gid as usize])
+                            .collect();
+                        let owned_values = hubs
+                            [meta.start_node..(meta.start_node + meta.num_local_nodes)]
+                            .to_vec();
+                        let req = PullStepReq {
+                            job_id,
+                            mode: PullStepMode::Eigenvector,
+                            alpha: 1.0,
+                            beta_base: 0.0,
+                            mirror_values,
+                            owned_values,
+                            owned_teleport: None,
+                        };
+                        let resp = pool.call(
+                            r,
+                            OP_PULL_STEP,
+                            job_id,
+                            &encode_pull_step_req(&req),
+                            &self.tx_bytes,
+                            &self.rx_bytes,
+                            &self.messages_sent,
+                        )?;
+                        decode_pull_step_resp(&resp)
+                    })?;
 
                     let mut next_auth = vec![0.0_f32; n];
                     let mut auth_l2_sq = 0.0_f64;
@@ -1673,21 +1675,18 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
                     normalize_l2(&mut next_auth, auth_l2_sq);
 
                     let auth_payload = encode_f32_slice_payload(&next_auth);
-                    let hub_resps: Vec<(Vec<f32>, f64)> = (0..world_size)
-                        .into_par_iter()
-                        .map(|r| -> Result<(Vec<f32>, f64)> {
-                            let resp = pool.call(
-                                r,
-                                OP_FORWARD_SPMV_STEP,
-                                job_id,
-                                &auth_payload,
-                                &self.tx_bytes,
-                                &self.rx_bytes,
-                                &self.messages_sent,
-                            )?;
-                            decode_f32_vec_and_f64(&resp)
-                        })
-                        .collect::<Result<Vec<_>>>()?;
+                    let hub_resps: Vec<(Vec<f32>, f64)> = fanout_peers(world_size, |r| {
+                        let resp = pool.call(
+                            r,
+                            OP_FORWARD_SPMV_STEP,
+                            job_id,
+                            &auth_payload,
+                            &self.tx_bytes,
+                            &self.rx_bytes,
+                            &self.messages_sent,
+                        )?;
+                        decode_f32_vec_and_f64(&resp)
+                    })?;
 
                     let mut next_hubs = vec![0.0_f32; n];
                     let mut hub_l2_sq = 0.0_f64;
@@ -1779,20 +1778,18 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
             }
             ClusterMode::TcpPeers { pool } => {
                 let (job_id, _guard, _metas) = self.install_tcp_shards(pool, g)?;
-                (0..world_size)
-                    .into_par_iter()
-                    .try_for_each(|r| -> Result<()> {
-                        let _ = pool.call(
-                            r,
-                            OP_SSSP_CHECK_NONNEG,
-                            job_id,
-                            &[],
-                            &self.tx_bytes,
-                            &self.rx_bytes,
-                            &self.messages_sent,
-                        )?;
-                        Ok(())
-                    })?;
+                let _ = fanout_peers(world_size, |r| {
+                    let _ = pool.call(
+                        r,
+                        OP_SSSP_CHECK_NONNEG,
+                        job_id,
+                        &[],
+                        &self.tx_bytes,
+                        &self.rx_bytes,
+                        &self.messages_sent,
+                    )?;
+                    Ok(())
+                })?;
 
                 while !active.is_empty() {
                     let mut per_worker: Vec<Vec<(u32, f32)>> = vec![Vec::new(); world_size];
@@ -1803,9 +1800,9 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
                     let active_ranks: Vec<usize> = (0..world_size)
                         .filter(|&r| !per_worker[r].is_empty())
                         .collect();
-                    let proposals: Vec<Vec<(u32, f32)>> = active_ranks
-                        .into_par_iter()
-                        .map(|r| -> Result<Vec<(u32, f32)>> {
+                    let proposals: Vec<Vec<(u32, f32)>> =
+                        fanout_peers(active_ranks.len(), |idx| {
+                            let r = active_ranks[idx];
                             let req = encode_u32_f32_pairs(&per_worker[r]);
                             let resp = pool.call(
                                 r,
@@ -1817,8 +1814,7 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
                                 &self.messages_sent,
                             )?;
                             decode_u32_f32_pairs(&resp)
-                        })
-                        .collect::<Result<Vec<_>>>()?;
+                        })?;
 
                     let mut next_active = Vec::new();
                     for list in proposals {
@@ -1881,21 +1877,18 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
             ClusterMode::TcpPeers { pool } => {
                 let world_size = pool.len();
                 let (job_id, _guard, metas) = self.install_tcp_shards(pool, g)?;
-                let init_degs: Vec<Vec<u32>> = (0..world_size)
-                    .into_par_iter()
-                    .map(|r| -> Result<Vec<u32>> {
-                        let resp = pool.call(
-                            r,
-                            OP_UNDIR_DEG_SHARD,
-                            job_id,
-                            &[],
-                            &self.tx_bytes,
-                            &self.rx_bytes,
-                            &self.messages_sent,
-                        )?;
-                        decode_u32_vec_payload(&resp)
-                    })
-                    .collect::<Result<Vec<_>>>()?;
+                let init_degs: Vec<Vec<u32>> = fanout_peers(world_size, |r| {
+                    let resp = pool.call(
+                        r,
+                        OP_UNDIR_DEG_SHARD,
+                        job_id,
+                        &[],
+                        &self.tx_bytes,
+                        &self.rx_bytes,
+                        &self.messages_sent,
+                    )?;
+                    decode_u32_vec_payload(&resp)
+                })?;
                 for (r, deg_part) in init_degs.into_iter().enumerate() {
                     let s = metas[r].start_node;
                     core[s..(s + deg_part.len())].copy_from_slice(&deg_part);
@@ -1903,21 +1896,18 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
 
                 loop {
                     let payload = encode_u32_slice_payload(&core);
-                    let steps: Vec<(Vec<u32>, u64)> = (0..world_size)
-                        .into_par_iter()
-                        .map(|r| -> Result<(Vec<u32>, u64)> {
-                            let resp = pool.call(
-                                r,
-                                OP_KCORE_HINDEX_STEP,
-                                job_id,
-                                &payload,
-                                &self.tx_bytes,
-                                &self.rx_bytes,
-                                &self.messages_sent,
-                            )?;
-                            decode_u32_vec_and_u64(&resp)
-                        })
-                        .collect::<Result<Vec<_>>>()?;
+                    let steps: Vec<(Vec<u32>, u64)> = fanout_peers(world_size, |r| {
+                        let resp = pool.call(
+                            r,
+                            OP_KCORE_HINDEX_STEP,
+                            job_id,
+                            &payload,
+                            &self.tx_bytes,
+                            &self.rx_bytes,
+                            &self.messages_sent,
+                        )?;
+                        decode_u32_vec_and_u64(&resp)
+                    })?;
                     let mut total_changed = 0_u64;
                     for (r, (next_part, ch)) in steps.into_iter().enumerate() {
                         let s = metas[r].start_node;
@@ -2019,21 +2009,18 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
 
                 for iter in 0..max_iters.max(1) {
                     let req = encode_bfs_req(iter, &cur_labels);
-                    let steps: Vec<(Vec<u32>, u64)> = (0..world_size)
-                        .into_par_iter()
-                        .map(|r| -> Result<(Vec<u32>, u64)> {
-                            let resp = pool.call(
-                                r,
-                                OP_LPA_STEP,
-                                job_id,
-                                &req,
-                                &self.tx_bytes,
-                                &self.rx_bytes,
-                                &self.messages_sent,
-                            )?;
-                            decode_u32_vec_and_u64(&resp)
-                        })
-                        .collect::<Result<Vec<_>>>()?;
+                    let steps: Vec<(Vec<u32>, u64)> = fanout_peers(world_size, |r| {
+                        let resp = pool.call(
+                            r,
+                            OP_LPA_STEP,
+                            job_id,
+                            &req,
+                            &self.tx_bytes,
+                            &self.rx_bytes,
+                            &self.messages_sent,
+                        )?;
+                        decode_u32_vec_and_u64(&resp)
+                    })?;
 
                     let mut changed = 0_u64;
                     for (r, (nl, ch)) in steps.into_iter().enumerate() {
@@ -2049,21 +2036,18 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
 
                 let num_communities = compact_labels_inplace(&mut cur_labels);
                 let mod_req = encode_bfs_req(num_communities as u32, &cur_labels);
-                let mod_parts: Vec<(Vec<f64>, Vec<f64>, f64)> = (0..world_size)
-                    .into_par_iter()
-                    .map(|r| -> Result<(Vec<f64>, Vec<f64>, f64)> {
-                        let resp = pool.call(
-                            r,
-                            OP_MODULARITY_SHARD,
-                            job_id,
-                            &mod_req,
-                            &self.tx_bytes,
-                            &self.rx_bytes,
-                            &self.messages_sent,
-                        )?;
-                        decode_modularity_resp(&resp)
-                    })
-                    .collect::<Result<Vec<_>>>()?;
+                let mod_parts: Vec<(Vec<f64>, Vec<f64>, f64)> = fanout_peers(world_size, |r| {
+                    let resp = pool.call(
+                        r,
+                        OP_MODULARITY_SHARD,
+                        job_id,
+                        &mod_req,
+                        &self.tx_bytes,
+                        &self.rx_bytes,
+                        &self.messages_sent,
+                    )?;
+                    decode_modularity_resp(&resp)
+                })?;
                 let modularity = finalize_modularity(mod_parts, num_communities);
                 Ok(CommunityResult {
                     labels: cur_labels,
@@ -2145,30 +2129,26 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
                 let world_size = pool.len();
                 let (job_id, _guard, metas) = self.install_tcp_shards(pool, g)?;
 
-                let deg_parts: Vec<Vec<u32>> = (0..world_size)
-                    .into_par_iter()
-                    .map(|r| -> Result<Vec<u32>> {
-                        let resp = pool.call(
-                            r,
-                            OP_UNDIR_DEG_SHARD,
-                            job_id,
-                            &[],
-                            &self.tx_bytes,
-                            &self.rx_bytes,
-                            &self.messages_sent,
-                        )?;
-                        decode_u32_vec_payload(&resp)
-                    })
-                    .collect::<Result<Vec<_>>>()?;
+                let deg_parts: Vec<Vec<u32>> = fanout_peers(world_size, |r| {
+                    let resp = pool.call(
+                        r,
+                        OP_UNDIR_DEG_SHARD,
+                        job_id,
+                        &[],
+                        &self.tx_bytes,
+                        &self.rx_bytes,
+                        &self.messages_sent,
+                    )?;
+                    decode_u32_vec_payload(&resp)
+                })?;
                 for (r, dp) in deg_parts.into_iter().enumerate() {
                     let s = metas[r].start_node;
                     simple_deg[s..(s + dp.len())].copy_from_slice(&dp);
                 }
 
                 let deg_payload = encode_u32_slice_payload(&simple_deg);
-                let dag_exports: Vec<(Vec<usize>, Vec<u32>, Vec<u32>)> = (0..world_size)
-                    .into_par_iter()
-                    .map(|r| -> Result<(Vec<usize>, Vec<u32>, Vec<u32>)> {
+                let dag_exports: Vec<(Vec<usize>, Vec<u32>, Vec<u32>)> =
+                    fanout_peers(world_size, |r| {
                         let resp = pool.call(
                             r,
                             OP_EXPORT_DAG_SHARD,
@@ -2179,8 +2159,7 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
                             &self.messages_sent,
                         )?;
                         decode_dag_export_resp(&resp)
-                    })
-                    .collect::<Result<Vec<_>>>()?;
+                    })?;
 
                 let mut mirror_lists = Vec::with_capacity(world_size);
                 let mut all_dags = Vec::with_capacity(world_size);
@@ -2189,23 +2168,20 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
                     all_dags.push((metas[r].start_node, ip, idx));
                 }
 
-                let tri_resps: Vec<(u64, Vec<(u32, u64)>)> = (0..world_size)
-                    .into_par_iter()
-                    .map(|r| -> Result<(u64, Vec<(u32, u64)>)> {
-                        let (mip, midx) = pack_mirror_dag_rows(&mirror_lists[r], &all_dags);
-                        let req = encode_triangles_req(n, &mip, &midx);
-                        let resp = pool.call(
-                            r,
-                            OP_TRIANGLES_SHARD,
-                            job_id,
-                            &req,
-                            &self.tx_bytes,
-                            &self.rx_bytes,
-                            &self.messages_sent,
-                        )?;
-                        decode_triangles_resp(&resp)
-                    })
-                    .collect::<Result<Vec<_>>>()?;
+                let tri_resps: Vec<(u64, Vec<(u32, u64)>)> = fanout_peers(world_size, |r| {
+                    let (mip, midx) = pack_mirror_dag_rows(&mirror_lists[r], &all_dags);
+                    let req = encode_triangles_req(n, &mip, &midx);
+                    let resp = pool.call(
+                        r,
+                        OP_TRIANGLES_SHARD,
+                        job_id,
+                        &req,
+                        &self.tx_bytes,
+                        &self.rx_bytes,
+                        &self.messages_sent,
+                    )?;
+                    decode_triangles_resp(&resp)
+                })?;
 
                 for (lt, incs) in tri_resps {
                     total_triangles += lt;
@@ -2349,9 +2325,8 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
                 let mut residual = f32::MAX;
 
                 for iter in 0..spec.max_iters.max(1) {
-                    let step_outs: Vec<(usize, Vec<f32>, f64, u64)> = (0..shards.len())
-                        .into_par_iter()
-                        .map(|r| -> Result<(usize, Vec<f32>, f64, u64)> {
+                    let step_outs: Vec<(usize, Vec<f32>, f64, u64)> =
+                        fanout_peers(shards.len(), |r| {
                             let b_gids = &jobs[r].boundary_gids;
                             let mut b_vals = Vec::with_capacity(b_gids.len() * channels);
                             for &gid in b_gids {
@@ -2371,8 +2346,7 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
                             )?;
                             let _ = mesh[r].barrier();
                             Ok((shards[r].start_node, next_owned, local_diff, wire_bytes))
-                        })
-                        .collect::<Result<Vec<_>>>()?;
+                        })?;
 
                     let mut total_diff = 0.0_f64;
                     let mut round_bytes = 0_u64;
@@ -2411,52 +2385,46 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
                     &global_in_degs,
                     &global_out_wsums,
                 )?;
-                let boundary_lists: Vec<Vec<u32>> = (0..world_size)
-                    .into_par_iter()
-                    .map(|r| -> Result<Vec<u32>> {
-                        let resp = pool.call(
-                            r,
-                            OP_INSTALL_PROPAGATE_JOB,
-                            job_id,
-                            &setup_payload,
-                            &self.tx_bytes,
-                            &self.rx_bytes,
-                            &self.messages_sent,
-                        )?;
-                        decode_u32_vec_payload(&resp)
-                    })
-                    .collect::<Result<Vec<_>>>()?;
+                let boundary_lists: Vec<Vec<u32>> = fanout_peers(world_size, |r| {
+                    let resp = pool.call(
+                        r,
+                        OP_INSTALL_PROPAGATE_JOB,
+                        job_id,
+                        &setup_payload,
+                        &self.tx_bytes,
+                        &self.rx_bytes,
+                        &self.messages_sent,
+                    )?;
+                    decode_u32_vec_payload(&resp)
+                })?;
 
                 let mut global_states = spec.init_state.clone();
                 let mut executed_iters = 0_u32;
                 let mut residual = f32::MAX;
 
                 for iter in 0..spec.max_iters.max(1) {
-                    let step_outs: Vec<(usize, Vec<f32>, f64)> = (0..world_size)
-                        .into_par_iter()
-                        .map(|r| -> Result<(usize, Vec<f32>, f64)> {
-                            let b_gids = &boundary_lists[r];
-                            let mut b_vals = Vec::with_capacity(b_gids.len() * channels);
-                            for &gid in b_gids {
-                                let g_idx = gid as usize;
-                                b_vals.extend_from_slice(
-                                    &global_states[(g_idx * channels)..((g_idx + 1) * channels)],
-                                );
-                            }
-                            let req = encode_propagate_step_req(iter, &b_vals);
-                            let resp = pool.call(
-                                r,
-                                OP_PROPAGATE_STEP,
-                                job_id,
-                                &req,
-                                &self.tx_bytes,
-                                &self.rx_bytes,
-                                &self.messages_sent,
-                            )?;
-                            let (next_owned, ldiff) = decode_f32_vec_and_f64(&resp)?;
-                            Ok((metas[r].start_node, next_owned, ldiff))
-                        })
-                        .collect::<Result<Vec<_>>>()?;
+                    let step_outs: Vec<(usize, Vec<f32>, f64)> = fanout_peers(world_size, |r| {
+                        let b_gids = &boundary_lists[r];
+                        let mut b_vals = Vec::with_capacity(b_gids.len() * channels);
+                        for &gid in b_gids {
+                            let g_idx = gid as usize;
+                            b_vals.extend_from_slice(
+                                &global_states[(g_idx * channels)..((g_idx + 1) * channels)],
+                            );
+                        }
+                        let req = encode_propagate_step_req(iter, &b_vals);
+                        let resp = pool.call(
+                            r,
+                            OP_PROPAGATE_STEP,
+                            job_id,
+                            &req,
+                            &self.tx_bytes,
+                            &self.rx_bytes,
+                            &self.messages_sent,
+                        )?;
+                        let (next_owned, ldiff) = decode_f32_vec_and_f64(&resp)?;
+                        Ok((metas[r].start_node, next_owned, ldiff))
+                    })?;
 
                     let mut total_diff = 0.0_f64;
                     for (start_node, next_owned, ldiff) in step_outs {
@@ -2515,53 +2483,47 @@ impl DistributedFeatureBuilder for DistributedClusterPlugin {
             ClusterMode::InProc { local_engine, .. } => {
                 let mesh = InProcTransport::create_mesh(all_tiles.len())?;
                 let idf = features.idf_weights();
-                let tiles: Vec<CsrGraph> = all_tiles
-                    .par_iter()
-                    .enumerate()
-                    .map(|(r, anchor)| -> Result<CsrGraph> {
-                        let mut ws = TopKHeapWorkspace::new(
-                            anchor.start_node_id,
-                            anchor.num_nodes,
-                            opts.top_k,
-                        )?;
-                        let kernel_op = match mode {
-                            SimilarityMode::Exact => tg_backend::KernelOp::Jaccard,
-                            SimilarityMode::ApproxDoph => tg_backend::KernelOp::MinHash,
-                        };
-                        let kernel = tg_backend::global_registry().resolve_kernel(
-                            local_engine,
-                            kernel_op,
-                            anchor.num_nodes * anchor.num_nodes,
-                            opts.top_k,
-                        )?;
-                        for incoming in &all_tiles {
-                            match mode {
-                                SimilarityMode::Exact => kernel.jaccard_tile(
+                let tiles: Vec<CsrGraph> = fanout_peers(all_tiles.len(), |r| {
+                    let anchor = &all_tiles[r];
+                    let mut ws =
+                        TopKHeapWorkspace::new(anchor.start_node_id, anchor.num_nodes, opts.top_k)?;
+                    let kernel_op = match mode {
+                        SimilarityMode::Exact => tg_backend::KernelOp::Jaccard,
+                        SimilarityMode::ApproxDoph => tg_backend::KernelOp::MinHash,
+                    };
+                    let kernel = tg_backend::global_registry().resolve_kernel(
+                        local_engine,
+                        kernel_op,
+                        anchor.num_nodes * anchor.num_nodes,
+                        opts.top_k,
+                    )?;
+                    for incoming in &all_tiles {
+                        match mode {
+                            SimilarityMode::Exact => kernel.jaccard_tile(
+                                anchor,
+                                incoming,
+                                idf,
+                                opts.threshold_tau,
+                                &mut ws,
+                            )?,
+                            SimilarityMode::ApproxDoph => {
+                                let sa = tg_backend::encode_doph_signatures(
                                     anchor,
+                                    idf,
+                                    tg_backend::DEFAULT_DOPH_SEED,
+                                )?;
+                                let sb = tg_backend::encode_doph_signatures(
                                     incoming,
                                     idf,
-                                    opts.threshold_tau,
-                                    &mut ws,
-                                )?,
-                                SimilarityMode::ApproxDoph => {
-                                    let sa = tg_backend::encode_doph_signatures(
-                                        anchor,
-                                        idf,
-                                        tg_backend::DEFAULT_DOPH_SEED,
-                                    )?;
-                                    let sb = tg_backend::encode_doph_signatures(
-                                        incoming,
-                                        idf,
-                                        tg_backend::DEFAULT_DOPH_SEED,
-                                    )?;
-                                    kernel.minhash_tile(&sa, &sb, opts.threshold_tau, &mut ws)?;
-                                }
+                                    tg_backend::DEFAULT_DOPH_SEED,
+                                )?;
+                                kernel.minhash_tile(&sa, &sb, opts.threshold_tau, &mut ws)?;
                             }
                         }
-                        let _ = mesh[r].barrier();
-                        ws.into_csr_tile()
-                    })
-                    .collect::<Result<Vec<_>>>()?;
+                    }
+                    let _ = mesh[r].barrier();
+                    ws.into_csr_tile()
+                })?;
                 self.tx_bytes.fetch_add(
                     all_tiles.iter().map(|t| t.size_bytes() as u64).sum::<u64>(),
                     Ordering::Relaxed,
@@ -2576,37 +2538,33 @@ impl DistributedFeatureBuilder for DistributedClusterPlugin {
                     all_tiles.iter().map(FeatureShardWire::from_tile).collect();
                 let idf_vec = features.idf_weights().to_vec();
 
-                let csr_tiles: Vec<CsrGraph> = wires
-                    .par_iter()
-                    .enumerate()
-                    .map(|(idx, anchor_wire)| -> Result<CsrGraph> {
-                        let req = BuildTileReq {
-                            top_k: opts.top_k,
-                            threshold_tau: opts.threshold_tau,
-                            mode,
-                            idf_weights: idf_vec.clone(),
-                            anchor_shard: anchor_wire.clone(),
-                            all_shards: wires.clone(),
-                        };
-                        let payload = encode_build_tile_req(&req);
-                        let resp = pool.call(
-                            idx % pool.len(),
-                            OP_BUILD_SIM_TILE,
-                            job_id,
-                            &payload,
-                            &self.tx_bytes,
-                            &self.rx_bytes,
-                            &self.messages_sent,
-                        )?;
-                        let tile_wire = decode_csr_tile_wire(&resp)?;
-                        CsrGraph::new_tile(
-                            tile_wire.num_nodes,
-                            tile_wire.indptr,
-                            tile_wire.indices,
-                            tile_wire.weights,
-                        )
-                    })
-                    .collect::<Result<Vec<_>>>()?;
+                let csr_tiles: Vec<CsrGraph> = fanout_peers(wires.len(), |idx| {
+                    let req = BuildTileReq {
+                        top_k: opts.top_k,
+                        threshold_tau: opts.threshold_tau,
+                        mode,
+                        idf_weights: idf_vec.clone(),
+                        anchor_shard: wires[idx].clone(),
+                        all_shards: wires.clone(),
+                    };
+                    let payload = encode_build_tile_req(&req);
+                    let resp = pool.call(
+                        idx % pool.len(),
+                        OP_BUILD_SIM_TILE,
+                        job_id,
+                        &payload,
+                        &self.tx_bytes,
+                        &self.rx_bytes,
+                        &self.messages_sent,
+                    )?;
+                    let tile_wire = decode_csr_tile_wire(&resp)?;
+                    CsrGraph::new_tile(
+                        tile_wire.num_nodes,
+                        tile_wire.indptr,
+                        tile_wire.indices,
+                        tile_wire.weights,
+                    )
+                })?;
 
                 CsrGraph::concat_tiles(&csr_tiles)
             }
@@ -2659,34 +2617,30 @@ impl DistributedFeatureBuilder for DistributedClusterPlugin {
             }
             ClusterMode::TcpPeers { pool } => {
                 let job_id = NEXT_JOB_ID.fetch_add(1, Ordering::Relaxed);
-                let csr_tiles: Vec<CsrGraph> = all_tiles
-                    .par_iter()
-                    .enumerate()
-                    .map(|(idx, anchor)| -> Result<CsrGraph> {
-                        let payload = encode_build_cosine_req(
-                            opts.top_k,
-                            opts.threshold_tau,
-                            anchor,
-                            &all_tiles,
-                        );
-                        let resp = pool.call(
-                            idx % pool.len(),
-                            OP_BUILD_COSINE_TILE,
-                            job_id,
-                            &payload,
-                            &self.tx_bytes,
-                            &self.rx_bytes,
-                            &self.messages_sent,
-                        )?;
-                        let tile_wire = decode_csr_tile_wire(&resp)?;
-                        CsrGraph::new_tile(
-                            tile_wire.num_nodes,
-                            tile_wire.indptr,
-                            tile_wire.indices,
-                            tile_wire.weights,
-                        )
-                    })
-                    .collect::<Result<Vec<_>>>()?;
+                let csr_tiles: Vec<CsrGraph> = fanout_peers(all_tiles.len(), |idx| {
+                    let payload = encode_build_cosine_req(
+                        opts.top_k,
+                        opts.threshold_tau,
+                        &all_tiles[idx],
+                        &all_tiles,
+                    );
+                    let resp = pool.call(
+                        idx % pool.len(),
+                        OP_BUILD_COSINE_TILE,
+                        job_id,
+                        &payload,
+                        &self.tx_bytes,
+                        &self.rx_bytes,
+                        &self.messages_sent,
+                    )?;
+                    let tile_wire = decode_csr_tile_wire(&resp)?;
+                    CsrGraph::new_tile(
+                        tile_wire.num_nodes,
+                        tile_wire.indptr,
+                        tile_wire.indices,
+                        tile_wire.weights,
+                    )
+                })?;
                 CsrGraph::concat_tiles(&csr_tiles)
             }
         }
@@ -2746,24 +2700,21 @@ impl DistributedFeatureBuilder for DistributedClusterPlugin {
             }
             ClusterMode::TcpPeers { pool } => {
                 let job_id = NEXT_JOB_ID.fetch_add(1, Ordering::Relaxed);
-                let tiles: Vec<CsrGraph> = slices
-                    .par_iter()
-                    .enumerate()
-                    .map(|(idx, &(a_start, a_cnt))| -> Result<CsrGraph> {
-                        let payload = encode_build_kernel_tile_req(a_start, a_cnt, nodes, spec)?;
-                        let resp = pool.call(
-                            idx % pool.len(),
-                            OP_BUILD_KERNEL_TILE,
-                            job_id,
-                            &payload,
-                            &self.tx_bytes,
-                            &self.rx_bytes,
-                            &self.messages_sent,
-                        )?;
-                        let wire = decode_csr_tile_wire(&resp)?;
-                        CsrGraph::new_tile(wire.num_nodes, wire.indptr, wire.indices, wire.weights)
-                    })
-                    .collect::<Result<Vec<_>>>()?;
+                let tiles: Vec<CsrGraph> = fanout_peers(slices.len(), |idx| {
+                    let (a_start, a_cnt) = slices[idx];
+                    let payload = encode_build_kernel_tile_req(a_start, a_cnt, nodes, spec)?;
+                    let resp = pool.call(
+                        idx % pool.len(),
+                        OP_BUILD_KERNEL_TILE,
+                        job_id,
+                        &payload,
+                        &self.tx_bytes,
+                        &self.rx_bytes,
+                        &self.messages_sent,
+                    )?;
+                    let wire = decode_csr_tile_wire(&resp)?;
+                    CsrGraph::new_tile(wire.num_nodes, wire.indptr, wire.indices, wire.weights)
+                })?;
                 CsrGraph::concat_tiles(&tiles)?
             }
         };
