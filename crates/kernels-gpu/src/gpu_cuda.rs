@@ -408,6 +408,18 @@ extern "C" __global__ void jaccard_topk_cuda_ptx(
 "#;
 
 fn init_cuda_singleton() -> std::result::Result<Arc<CudaSharedContext>, String> {
+    // Probe dynamic library presence cleanly before `cudarc` calls `panic_no_lib_found`,
+    // avoiding spurious stderr panic-hook output on AMD/Intel/Apple Silicon GPU hosts.
+    // SAFETY: `is_culib_present` only tests `libloading::Library::new` on candidate DLL/SO names.
+    let libs_present = unsafe {
+        cudarc::driver::sys::is_culib_present() && cudarc::nvrtc::sys::is_culib_present()
+    };
+    if !libs_present {
+        return Err(
+            "NVIDIA CUDA driver (nvcuda/libcuda) or NVRTC dynamic library is not present on this host"
+                .into(),
+        );
+    }
     catch_unwind(AssertUnwindSafe(|| {
         let ctx = CudaContext::new(0)
             .map_err(|e| format!("failed to open NVIDIA CUDA device 0: {:?}", e))?;

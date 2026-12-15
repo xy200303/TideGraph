@@ -3,6 +3,8 @@
 use std::sync::{Arc, OnceLock};
 
 use tg_analytics_cpu::LocalCpuAnalyticsPlugin;
+#[cfg(feature = "gpu")]
+use tg_backend::register_shard_plugin;
 use tg_backend::{
     global_registry, register_analytics_plugin, register_kernel_plugin, set_builtin_initializer,
 };
@@ -23,6 +25,8 @@ pub fn ensure_builtin_backends() {
             register_analytics_plugin(Arc::new(tg_analytics_gpu::CudaAnalyticsPlugin));
             register_kernel_plugin(Arc::new(tg_kernels_gpu::WgpuKernelPlugin));
             register_kernel_plugin(Arc::new(tg_kernels_gpu::CudaKernelPlugin));
+            register_shard_plugin(Arc::new(tg_analytics_gpu::WgpuShardComputePlugin));
+            register_shard_plugin(Arc::new(tg_analytics_gpu::CudaShardComputePlugin));
         }
 
         set_builtin_initializer(ensure_builtin_backends);

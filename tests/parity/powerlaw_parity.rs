@@ -1846,3 +1846,391 @@ fn dynamic_delta_overlay_temporal_window_and_arrow_properties_parity() {
     assert!(std::fs::metadata(&html_file).unwrap().len() > 4_000);
     let _ = std::fs::remove_dir_all(&viz_dir);
 }
+
+#[cfg(not(feature = "gpu"))]
+#[test]
+fn distributed_gpu_workers_fail_fast_without_gpu_feature() {
+    use tidegraph::WorkerServer;
+
+    let g = tg::import_edges(
+        Some(6),
+        &[
+            (0, 1, 1.0),
+            (1, 2, 1.0),
+            (2, 0, 1.0),
+            (2, 3, 0.5),
+            (3, 4, 1.0),
+        ],
+        false,
+    )
+    .unwrap();
+    let fs = tg::encode_features_slice(
+        &["N0".into(), "N1".into(), "N2".into(), "N3".into()],
+        &[
+            vec!["a".into(), "b".into()],
+            vec!["a".into(), "b".into()],
+            vec!["b".into(), "c".into()],
+            vec!["c".into(), "d".into()],
+        ],
+        true,
+    )
+    .unwrap();
+    let vs = tg::load_vectors(&[1.0, 0.0, 0.9, 0.1, 0.0, 1.0, 0.1, 0.9], 2, None).unwrap();
+
+    // 1. In-process cluster configured with explicit `Engine::Gpu` must fail fast:
+    let inproc_gpu =
+        tg::register_inproc_cluster_with_engine(2, Some("dist_no_gpu_inproc"), Engine::Gpu)
+            .unwrap();
+    assert!(matches!(
+        g.pagerank_on(0.85, 20, 1e-6, inproc_gpu.engine())
+            .unwrap_err(),
+        Error::BackendNotAvailable { .. }
+    ));
+    assert!(matches!(
+        g.triangles_on(inproc_gpu.engine()).unwrap_err(),
+        Error::BackendNotAvailable { .. }
+    ));
+    assert!(matches!(
+        fs.implicit_ppr_on(&[0], 0.85, 10, 1e-6, inproc_gpu.engine())
+            .unwrap_err(),
+        Error::BackendNotAvailable { .. }
+    ));
+    assert!(matches!(
+        vs.build_cosine_knn_on(&BuildOpts::new(2, 0.2), inproc_gpu.engine())
+            .unwrap_err(),
+        Error::BackendNotAvailable { .. }
+    ));
+
+    // 2. TCP WorkerServer started with explicit `Engine::Gpu` must transmit typed
+    //    `Error::BackendNotAvailable` over TGD1 wire rather than silently falling back to CPU:
+    let mut w0 = WorkerServer::spawn("127.0.0.1:0", Engine::Gpu).unwrap();
+    let mut w1 = WorkerServer::spawn("127.0.0.1:0", Engine::Gpu).unwrap();
+    let tcp_gpu = tg::connect_cluster(
+        vec![w0.local_addr().to_string(), w1.local_addr().to_string()],
+        Some("dist_no_gpu_tcp"),
+    )
+    .unwrap();
+    let err_pr = g.pagerank_on(0.85, 20, 1e-6, tcp_gpu.engine()).unwrap_err();
+    assert!(
+        matches!(err_pr, Error::BackendNotAvailable { .. }),
+        "expected BackendNotAvailable for TCP GPU pagerank, got: {err_pr:?}"
+    );
+    let err_lpa = g.lpa_on(10, tcp_gpu.engine()).unwrap_err();
+    assert!(
+        matches!(err_lpa, Error::BackendNotAvailable { .. }),
+        "expected BackendNotAvailable for TCP GPU lpa, got: {err_lpa:?}"
+    );
+    let err_ippr = fs
+        .implicit_ppr_on(&[0], 0.85, 10, 1e-6, tcp_gpu.engine())
+        .unwrap_err();
+    assert!(
+        matches!(err_ippr, Error::BackendNotAvailable { .. }),
+        "expected BackendNotAvailable for TCP GPU implicit_ppr, got: {err_ippr:?}"
+    );
+    w0.shutdown();
+    w1.shutdown();
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+fn parity_distributed_gpu_workers_tcp_and_inproc_all_17_ops() {
+    use tidegraph::WorkerServer;
+
+    // Power-law super-hub graph (`in_degree(0) >= 72`, `out_degree(0) >= 72` > 64-thread hub threshold)
+    // with cross-partition triangles, weighted edges, and a dangling/isolated vertex (node 98):
+    let mut edges = Vec::new();
+    for leaf in 1..=76_u32 {
+        let w_in = 0.4 + ((leaf % 9) as f32) * 0.1;
+        let w_out = 0.3 + ((leaf % 5) as f32) * 0.15;
+        edges.push((leaf, 0, w_in));
+        edges.push((0, leaf, w_out));
+        if leaf < 76 {
+            edges.push((leaf, leaf + 1, 0.6));
+            edges.push((leaf + 1, leaf, 0.5));
+        }
+        if leaf + 2 <= 76 && leaf % 3 == 0 {
+            edges.push((leaf, leaf + 2, 0.45));
+        }
+    }
+    for extra in 77..98_u32 {
+        let anchor = (extra % 12) + 1;
+        edges.push((extra, anchor, 0.7));
+        edges.push((anchor, extra, 0.65));
+        if extra + 1 < 98 {
+            edges.push((extra, extra + 1, 0.5));
+        }
+    }
+    // Node 98 is isolated (degree 0, testing dangling mass & isolated WCC/K-Core/Triangles/LPA)!
+    let g_ref = tg::import_edges(Some(99), &edges, true).unwrap();
+
+    if !tg::has_gpu_backend() {
+        // Headless software-only environment: explicit GPU workers must fail fast with BackendNotAvailable!
+        let mut w = WorkerServer::spawn("127.0.0.1:0", Engine::Gpu).unwrap();
+        let c = tg::connect_cluster(
+            vec![w.local_addr().to_string()],
+            Some("dist_headless_no_gpu"),
+        )
+        .unwrap();
+        assert!(matches!(
+            g_ref.pagerank_on(0.85, 20, 1e-6, c.engine()).unwrap_err(),
+            Error::BackendNotAvailable { .. }
+        ));
+        w.shutdown();
+        return;
+    }
+
+    let features = generate_powerlaw_feature_dataset(72, true);
+    let mut flat_vecs = vec![0.0_f32; 54 * 16];
+    for i in 0..54 {
+        flat_vecs[i * 16 + (i % 5)] = 1.0;
+        flat_vecs[i * 16 + ((i + 2) % 16)] = 0.35;
+        flat_vecs[i * 16 + 15] = ((i % 9) as f32) * 0.06;
+    }
+    let vecs = tg::load_vectors(&flat_vecs, 16, None).unwrap();
+
+    // Precompute single-node CPU reference outputs across all 17 distributed operators:
+    let sim_opts = BuildOpts::new(6, 0.25).with_tile_nodes(24);
+    let jac_cpu = features.build_jaccard_on(&sim_opts, Engine::Cpu).unwrap();
+    let mh_cpu = features.build_minhash_on(&sim_opts, Engine::Cpu).unwrap();
+    let knn_opts = BuildOpts::new(5, 0.25).with_tile_nodes(20);
+    let knn_cpu = vecs.build_cosine_knn_on(&knn_opts, Engine::Cpu).unwrap();
+    let ippr_cpu = features
+        .implicit_ppr_on(&[0, 11], 0.85, 35, 1e-6, Engine::Cpu)
+        .unwrap();
+
+    let deg_u_cpu = g_ref.degree_centrality_on(false, Engine::Cpu).unwrap();
+    let deg_w_cpu = g_ref.degree_centrality_on(true, Engine::Cpu).unwrap();
+    let pr_cpu = g_ref.pagerank_on(0.85, 60, 1e-6, Engine::Cpu).unwrap();
+    let ppr_cpu = g_ref.ppr_on(&[0, 25], 0.85, 60, 1e-6, Engine::Cpu).unwrap();
+    let eig_cpu = g_ref
+        .eigenvector_centrality_on(80, 1e-6, Engine::Cpu)
+        .unwrap();
+    let katz_cpu = g_ref
+        .katz_centrality_on(0.01, 1.0, 60, 1e-6, Engine::Cpu)
+        .unwrap();
+    let hits_cpu = g_ref.hits_on(60, 1e-6, Engine::Cpu).unwrap();
+    let bfs_cpu = g_ref.bfs_on(1, Engine::Cpu).unwrap();
+    let sssp_cpu = g_ref.sssp_on(1, 0.5, Engine::Cpu).unwrap();
+    let wcc_cpu = g_ref.wcc_on(Engine::Cpu).unwrap();
+    let kcore_cpu = g_ref.k_core_on(Engine::Cpu).unwrap();
+    let lpa_cpu = g_ref.lpa_on(25, Engine::Cpu).unwrap();
+    let tri_cpu = g_ref.triangles_on(Engine::Cpu).unwrap();
+    let cc_cpu = g_ref.clustering_coefficient_on(Engine::Cpu).unwrap();
+
+    // Launch both 3-worker TCP GPU cluster AND 3-worker InProc GPU cluster:
+    let mut tcp_workers: Vec<WorkerServer> = (0..3)
+        .map(|_| WorkerServer::spawn("127.0.0.1:0", Engine::Gpu).unwrap())
+        .collect();
+    let tcp_addrs: Vec<String> = tcp_workers
+        .iter()
+        .map(|w| w.local_addr().to_string())
+        .collect();
+    let tcp_cluster = tg::connect_cluster(tcp_addrs, Some("dist_tcp_gpu_all17")).unwrap();
+    tcp_cluster.ping_all().unwrap();
+
+    let inproc_cluster =
+        tg::register_inproc_cluster_with_engine(3, Some("dist_inproc_gpu_all17"), Engine::Gpu)
+            .unwrap();
+
+    for (label, dist_eng) in [
+        ("3-Worker TCP GPU", tcp_cluster.engine()),
+        ("3-Worker InProc GPU", inproc_cluster.engine()),
+    ] {
+        // 1-3: Construction operators (`build_jaccard`, `build_minhash`, `build_cosine_knn`)
+        let jac_dist = features
+            .build_jaccard_on(&sim_opts, dist_eng.clone())
+            .unwrap();
+        assert_csr_graphs_equal(
+            jac_cpu.as_csr().unwrap(),
+            jac_dist.as_csr().unwrap(),
+            &format!("{label}: build_jaccard"),
+        );
+
+        let mh_dist = features
+            .build_minhash_on(&sim_opts, dist_eng.clone())
+            .unwrap();
+        assert_csr_graphs_equal(
+            mh_cpu.as_csr().unwrap(),
+            mh_dist.as_csr().unwrap(),
+            &format!("{label}: build_minhash"),
+        );
+
+        let knn_dist = vecs
+            .build_cosine_knn_on(&knn_opts, dist_eng.clone())
+            .unwrap();
+        assert_csr_graphs_equal(
+            knn_cpu.as_csr().unwrap(),
+            knn_dist.as_csr().unwrap(),
+            &format!("{label}: build_cosine_knn"),
+        );
+
+        // 4: Bipartite `implicit_ppr`
+        let ippr_dist = features
+            .implicit_ppr_on(&[0, 11], 0.85, 35, 1e-6, dist_eng.clone())
+            .unwrap();
+        assert_f32_slices_close(
+            &ippr_cpu.node_scores,
+            &ippr_dist.node_scores,
+            1e-4,
+            &format!("{label}: implicit_ppr node_scores"),
+        );
+        assert_f32_slices_close(
+            &ippr_cpu.entity_scores,
+            &ippr_dist.entity_scores,
+            1e-4,
+            &format!("{label}: implicit_ppr entity_scores"),
+        );
+
+        // 5-17: All 13 Graph topology/mining analytics operators
+        assert_f32_slices_close(
+            &deg_u_cpu,
+            &g_ref.degree_centrality_on(false, dist_eng.clone()).unwrap(),
+            1e-5,
+            &format!("{label}: unweighted degree_centrality"),
+        );
+        assert_f32_slices_close(
+            &deg_w_cpu,
+            &g_ref.degree_centrality_on(true, dist_eng.clone()).unwrap(),
+            1e-5,
+            &format!("{label}: weighted degree_centrality"),
+        );
+        assert_f32_slices_close(
+            &pr_cpu.scores,
+            &g_ref
+                .pagerank_on(0.85, 60, 1e-6, dist_eng.clone())
+                .unwrap()
+                .scores,
+            1e-4,
+            &format!("{label}: pagerank"),
+        );
+        assert_f32_slices_close(
+            &ppr_cpu.scores,
+            &g_ref
+                .ppr_on(&[0, 25], 0.85, 60, 1e-6, dist_eng.clone())
+                .unwrap()
+                .scores,
+            1e-4,
+            &format!("{label}: ppr"),
+        );
+        assert_f32_slices_close(
+            &eig_cpu.scores,
+            &g_ref
+                .eigenvector_centrality_on(80, 1e-6, dist_eng.clone())
+                .unwrap()
+                .scores,
+            1e-4,
+            &format!("{label}: eigenvector_centrality"),
+        );
+        assert_f32_slices_close(
+            &katz_cpu.scores,
+            &g_ref
+                .katz_centrality_on(0.01, 1.0, 60, 1e-6, dist_eng.clone())
+                .unwrap()
+                .scores,
+            1e-4,
+            &format!("{label}: katz_centrality"),
+        );
+        let hits_dist = g_ref.hits_on(60, 1e-6, dist_eng.clone()).unwrap();
+        assert_f32_slices_close(
+            &hits_cpu.hubs,
+            &hits_dist.hubs,
+            1e-4,
+            &format!("{label}: hits hubs"),
+        );
+        assert_f32_slices_close(
+            &hits_cpu.authorities,
+            &hits_dist.authorities,
+            1e-4,
+            &format!("{label}: hits authorities"),
+        );
+        assert_eq!(
+            bfs_cpu,
+            g_ref.bfs_on(1, dist_eng.clone()).unwrap(),
+            "{label}: bfs"
+        );
+        assert_f32_slices_close(
+            &sssp_cpu,
+            &g_ref.sssp_on(1, 0.5, dist_eng.clone()).unwrap(),
+            1e-4,
+            &format!("{label}: sssp"),
+        );
+        assert_eq!(
+            wcc_cpu,
+            g_ref.wcc_on(dist_eng.clone()).unwrap(),
+            "{label}: wcc"
+        );
+        assert_eq!(
+            kcore_cpu,
+            g_ref.k_core_on(dist_eng.clone()).unwrap(),
+            "{label}: k_core"
+        );
+
+        let lpa_dist = g_ref.lpa_on(25, dist_eng.clone()).unwrap();
+        assert_eq!(lpa_cpu.labels, lpa_dist.labels, "{label}: lpa labels");
+        assert_eq!(lpa_cpu.num_communities, lpa_dist.num_communities);
+        assert!(
+            (lpa_cpu.modularity - lpa_dist.modularity).abs() < 1e-4,
+            "{label}: lpa modularity cpu={} vs dist_gpu={}",
+            lpa_cpu.modularity,
+            lpa_dist.modularity
+        );
+
+        let tri_dist = g_ref.triangles_on(dist_eng.clone()).unwrap();
+        assert_eq!(
+            tri_cpu.total_triangles, tri_dist.total_triangles,
+            "{label}: total_triangles"
+        );
+        assert_eq!(
+            tri_cpu.per_node_triangles, tri_dist.per_node_triangles,
+            "{label}: per_node_triangles"
+        );
+        assert_f32_slices_close(
+            &tri_cpu.local_clustering,
+            &tri_dist.local_clustering,
+            1e-5,
+            &format!("{label}: local_clustering"),
+        );
+        assert!((tri_cpu.average_clustering - tri_dist.average_clustering).abs() < 1e-5);
+        assert!((tri_cpu.transitivity - tri_dist.transitivity).abs() < 1e-5);
+
+        assert_f32_slices_close(
+            &cc_cpu,
+            &g_ref.clustering_coefficient_on(dist_eng).unwrap(),
+            1e-5,
+            &format!("{label}: clustering_coefficient"),
+        );
+    }
+
+    // Also verify `DiskScanned` GraphAr direct worker loading (`OP_LOAD_DISK_SHARD` -> persistent worker VRAM):
+    let tag = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let gar_dir = std::env::temp_dir().join(format!("tidegraph_dist_gpu_gar_{}", tag));
+    g_ref.export_graphar(&gar_dir, 25).unwrap();
+    let g_scan = tg::scan_graphar(&gar_dir).unwrap();
+    assert!(g_scan.is_disk_scanned());
+    assert_f32_slices_close(
+        &pr_cpu.scores,
+        &g_scan
+            .pagerank_on(0.85, 60, 1e-6, tcp_cluster.engine())
+            .unwrap()
+            .scores,
+        1e-4,
+        "3-Worker TCP GPU DiskScanned GraphAr PageRank",
+    );
+    assert_eq!(
+        tri_cpu.total_triangles,
+        g_scan
+            .triangles_on(tcp_cluster.engine())
+            .unwrap()
+            .total_triangles,
+        "3-Worker TCP GPU DiskScanned GraphAr Triangles",
+    );
+    let _ = std::fs::remove_dir_all(&gar_dir);
+
+    assert!(tcp_cluster.stats().tx_bytes > 0);
+    for w in &mut tcp_workers {
+        w.shutdown();
+    }
+}

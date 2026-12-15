@@ -62,8 +62,13 @@ static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone)]
 enum ClusterMode {
-    InProc { world_size: usize },
-    TcpPeers { pool: Arc<TcpConnectionPool> },
+    InProc {
+        world_size: usize,
+        local_engine: Engine,
+    },
+    TcpPeers {
+        pool: Arc<TcpConnectionPool>,
+    },
 }
 
 /// Configuration options for connecting to a TCP `tidegraphd` worker cluster.
@@ -224,8 +229,19 @@ pub fn connect_cluster_with_options(opts: ClusterOptions) -> Result<ClusterHandl
 }
 
 /// Register a zero-network in-process distributed cluster of `world_size` virtual workers over
-/// [`InProcTransport`] under `name` (defaults to `"distributed"`).
+/// [`InProcTransport`] under `name` (defaults to `"distributed"`), executing each shard on CPU.
 pub fn register_inproc_cluster(world_size: usize, name: Option<&str>) -> Result<ClusterHandle> {
+    register_inproc_cluster_with_engine(world_size, name, Engine::Cpu)
+}
+
+/// Register a zero-network in-process distributed cluster of `world_size` virtual workers over
+/// [`InProcTransport`] under `name` (defaults to `"distributed"`), executing each worker shard
+/// on `local_engine` (e.g. [`Engine::Cpu`], [`Engine::Gpu`], [`Engine::GpuWgpu`], or [`Engine::Auto`]).
+pub fn register_inproc_cluster_with_engine(
+    world_size: usize,
+    name: Option<&str>,
+    local_engine: Engine,
+) -> Result<ClusterHandle> {
     ensure_builtin_backends();
     if world_size == 0 {
         return Err(Error::InvalidArgument("world_size must be >= 1".into()));
@@ -233,7 +249,10 @@ pub fn register_inproc_cluster(world_size: usize, name: Option<&str>) -> Result<
     let backend_name = name.unwrap_or("distributed").trim().to_ascii_lowercase();
     let plugin = Arc::new(DistributedClusterPlugin {
         name: backend_name,
-        mode: ClusterMode::InProc { world_size },
+        mode: ClusterMode::InProc {
+            world_size,
+            local_engine,
+        },
         checkpoint_dir: None,
         checkpoint_interval: 10,
         tx_bytes: AtomicU64::new(0),
@@ -260,7 +279,7 @@ pub struct DistributedClusterPlugin {
 impl DistributedClusterPlugin {
     fn world_size(&self) -> usize {
         match &self.mode {
-            ClusterMode::InProc { world_size } => *world_size,
+            ClusterMode::InProc { world_size, .. } => *world_size,
             ClusterMode::TcpPeers { pool } => pool.len(),
         }
     }
@@ -466,12 +485,16 @@ impl DistributedClusterPlugin {
         }
 
         match &self.mode {
-            ClusterMode::InProc { world_size } => {
+            ClusterMode::InProc {
+                world_size,
+                local_engine,
+            } => {
                 let shards = self.build_inproc_shards(g)?;
                 let mesh = InProcTransport::create_mesh(*world_size)?;
                 let res = run_inproc_pull(
                     &shards,
                     &mesh,
+                    local_engine,
                     mode,
                     teleport.as_deref(),
                     alpha,
@@ -662,6 +685,7 @@ impl DistributedClusterPlugin {
 fn run_inproc_pull(
     shards: &[GraphPartitionShard],
     mesh: &[Arc<InProcTransport>],
+    local_engine: &Engine,
     mode: PullStepMode,
     teleport: Option<&[f32]>,
     alpha: f32,
@@ -769,7 +793,7 @@ fn run_inproc_pull(
                         owned_values: owned_vals.clone(),
                         owned_teleport: owned_tp.clone(),
                     };
-                    let mut resp = execute_pull_step(shard, &step_req);
+                    let mut resp = execute_pull_step(local_engine, shard, &step_req)?;
 
                     if matches!(mode, PullStepMode::Eigenvector) {
                         let reduced =
@@ -894,12 +918,17 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
         let mut out = vec![0.0_f32; n];
 
         match &self.mode {
-            ClusterMode::InProc { .. } => {
+            ClusterMode::InProc { local_engine, .. } => {
                 let shards = self.build_inproc_shards(g)?;
                 let parts: Vec<(usize, Vec<f32>)> = shards
                     .par_iter()
-                    .map(|sh| (sh.start_node, execute_degree_shard(sh, weighted, n)))
-                    .collect();
+                    .map(|sh| -> Result<(usize, Vec<f32>)> {
+                        Ok((
+                            sh.start_node,
+                            execute_degree_shard(local_engine, sh, weighted, n)?,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
                 for (start, vec_part) in parts {
                     out[start..(start + vec_part.len())].copy_from_slice(&vec_part);
                 }
@@ -1023,14 +1052,17 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
         let mut labels: Vec<u32> = (0..(n as u32)).collect();
 
         match &self.mode {
-            ClusterMode::InProc { world_size } => {
+            ClusterMode::InProc {
+                world_size,
+                local_engine,
+            } => {
                 let shards = self.build_inproc_shards(g)?;
                 let mesh = InProcTransport::create_mesh(*world_size)?;
                 loop {
                     let all_props: Vec<Vec<(u32, u32)>> = shards
                         .par_iter()
-                        .map(|sh| execute_wcc_relax(sh, &labels))
-                        .collect();
+                        .map(|sh| execute_wcc_relax(local_engine, sh, &labels))
+                        .collect::<Result<Vec<_>>>()?;
                     let mut changed = 0_u64;
                     for props in all_props {
                         for (v, cand) in props {
@@ -1113,7 +1145,7 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
         let mut depth = 0_u32;
 
         match &self.mode {
-            ClusterMode::InProc { .. } => {
+            ClusterMode::InProc { local_engine, .. } => {
                 let shards = self.build_inproc_shards(g)?;
                 while !frontier.is_empty() {
                     let mut per_worker_frontiers = vec![Vec::new(); world_size];
@@ -1124,14 +1156,19 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
                     let discovered_lists: Vec<Vec<u32>> = shards
                         .par_iter()
                         .enumerate()
-                        .map(|(r, sh)| {
+                        .map(|(r, sh)| -> Result<Vec<u32>> {
                             if per_worker_frontiers[r].is_empty() {
-                                Vec::new()
+                                Ok(Vec::new())
                             } else {
-                                execute_bfs_expand(sh, depth, &per_worker_frontiers[r])
+                                execute_bfs_expand(
+                                    local_engine,
+                                    sh,
+                                    depth,
+                                    &per_worker_frontiers[r],
+                                )
                             }
                         })
-                        .collect();
+                        .collect::<Result<Vec<_>>>()?;
 
                     let mut next_frontier = Vec::new();
                     for list in discovered_lists {
@@ -1265,7 +1302,7 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
         let mut residual = f32::MAX;
 
         match &self.mode {
-            ClusterMode::InProc { .. } => {
+            ClusterMode::InProc { local_engine, .. } => {
                 let bshards: Vec<LocalBipartiteShard> = tiles
                     .into_iter()
                     .map(|tile| {
@@ -1275,6 +1312,7 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
                             seed_slice: seed_vec[s..e].to_vec(),
                             idf_weights: idf_weights.to_vec(),
                             tile,
+                            device_cache: Arc::new(std::sync::OnceLock::new()),
                         }
                     })
                     .collect();
@@ -1295,9 +1333,9 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
                         .map(|bsh| {
                             let s = bsh.tile.start_node_id as usize;
                             let e = s + bsh.tile.num_nodes;
-                            execute_bipartite_scatter(bsh, &cur_x[s..e])
+                            execute_bipartite_scatter(local_engine, bsh, &cur_x[s..e])
                         })
-                        .collect();
+                        .collect::<Result<Vec<_>>>()?;
                     entity_z.fill(0.0);
                     let mut dangling_mass = 0.0_f32;
                     for (part_z, d_mass) in scatters {
@@ -1316,19 +1354,20 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
                     let restart_coeff = (1.0 - alpha) + alpha * dangling_mass;
                     let gathers: Vec<(usize, Vec<f32>, f32)> = bshards
                         .par_iter()
-                        .map(|bsh| {
+                        .map(|bsh| -> Result<(usize, Vec<f32>, f32)> {
                             let s = bsh.tile.start_node_id as usize;
                             let e = s + bsh.tile.num_nodes;
                             let (nx, diff) = execute_bipartite_gather(
+                                local_engine,
                                 bsh,
                                 restart_coeff,
                                 alpha,
                                 &cur_x[s..e],
                                 &z_scaled,
-                            );
-                            (s, nx, diff)
+                            )?;
+                            Ok((s, nx, diff))
                         })
-                        .collect();
+                        .collect::<Result<Vec<_>>>()?;
                     let mut total_diff = 0.0_f32;
                     for (s, nx, diff) in gathers {
                         next_x[s..(s + nx.len())].copy_from_slice(&nx);
@@ -1501,13 +1540,16 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
         };
 
         match &self.mode {
-            ClusterMode::InProc { world_size } => {
+            ClusterMode::InProc {
+                world_size,
+                local_engine,
+            } => {
                 let shards = self.build_inproc_shards(g)?;
                 for iter in 0..max_iters.max(1) {
                     // 1. Authority step: next_auth = A^T * hubs
                     let auth_parts: Vec<(usize, PullStepResp)> = shards
                         .par_iter()
-                        .map(|sh| {
+                        .map(|sh| -> Result<(usize, PullStepResp)> {
                             let mirror_values: Vec<f32> = sh
                                 .mirror_gids
                                 .iter()
@@ -1524,9 +1566,9 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
                                 owned_values,
                                 owned_teleport: None,
                             };
-                            (sh.start_node, execute_pull_step(sh, &req))
+                            Ok((sh.start_node, execute_pull_step(local_engine, sh, &req)?))
                         })
-                        .collect();
+                        .collect::<Result<Vec<_>>>()?;
                     let mut next_auth = vec![0.0_f32; n];
                     let mut auth_l2_sq = 0.0_f64;
                     for (s, resp) in auth_parts {
@@ -1538,11 +1580,11 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
                     // 2. Hub step: next_hubs = A * next_auth
                     let hub_parts: Vec<(usize, Vec<f32>, f64)> = shards
                         .par_iter()
-                        .map(|sh| {
-                            let (nh, l2) = execute_forward_spmv_step(sh, &next_auth);
-                            (sh.start_node, nh, l2)
+                        .map(|sh| -> Result<(usize, Vec<f32>, f64)> {
+                            let (nh, l2) = execute_forward_spmv_step(local_engine, sh, &next_auth)?;
+                            Ok((sh.start_node, nh, l2))
                         })
-                        .collect();
+                        .collect::<Result<Vec<_>>>()?;
                     let mut next_hubs = vec![0.0_f32; n];
                     let mut hub_l2_sq = 0.0_f64;
                     for (s, nh, l2) in hub_parts {
@@ -1690,7 +1732,7 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
         let mut active = vec![source];
 
         match &self.mode {
-            ClusterMode::InProc { .. } => {
+            ClusterMode::InProc { local_engine, .. } => {
                 let shards = self.build_inproc_shards(g)?;
                 for sh in &shards {
                     validate_nonneg_weights(sh)?;
@@ -1704,14 +1746,14 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
                     let proposals: Vec<Vec<(u32, f32)>> = shards
                         .par_iter()
                         .enumerate()
-                        .map(|(r, sh)| {
+                        .map(|(r, sh)| -> Result<Vec<(u32, f32)>> {
                             if per_worker[r].is_empty() {
-                                Vec::new()
+                                Ok(Vec::new())
                             } else {
-                                execute_sssp_relax(sh, &per_worker[r])
+                                execute_sssp_relax(local_engine, sh, &per_worker[r])
                             }
                         })
-                        .collect();
+                        .collect::<Result<Vec<_>>>()?;
                     let mut next_active = Vec::new();
                     for list in proposals {
                         for (v, cand) in list {
@@ -1796,7 +1838,7 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
         let mut core = vec![0_u32; n];
 
         match &self.mode {
-            ClusterMode::InProc { .. } => {
+            ClusterMode::InProc { local_engine, .. } => {
                 let shards = self.build_inproc_shards(g)?;
                 let syms: Vec<LocalSymShard> = shards
                     .par_iter()
@@ -1809,11 +1851,12 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
                 loop {
                     let steps: Vec<(usize, Vec<u32>, u64)> = syms
                         .par_iter()
-                        .map(|sym| {
-                            let (next_part, ch) = execute_kcore_hindex_step(sym, &core);
-                            (sym.start_node, next_part, ch)
+                        .map(|sym| -> Result<(usize, Vec<u32>, u64)> {
+                            let (next_part, ch) =
+                                execute_kcore_hindex_step(local_engine, sym, &core)?;
+                            Ok((sym.start_node, next_part, ch))
                         })
-                        .collect();
+                        .collect::<Result<Vec<_>>>()?;
                     let mut total_changed = 0_u64;
                     for (s, next_part, ch) in steps {
                         core[s..(s + next_part.len())].copy_from_slice(&next_part);
@@ -1919,7 +1962,7 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
         };
 
         match &self.mode {
-            ClusterMode::InProc { .. } => {
+            ClusterMode::InProc { local_engine, .. } => {
                 let shards = self.build_inproc_shards(g)?;
                 let syms: Vec<LocalSymShard> = shards
                     .par_iter()
@@ -1929,11 +1972,11 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
                 for iter in 0..max_iters.max(1) {
                     let steps: Vec<(usize, Vec<u32>, u64)> = syms
                         .par_iter()
-                        .map(|sym| {
-                            let (nl, ch) = execute_lpa_step(sym, iter, &cur_labels);
-                            (sym.start_node, nl, ch)
+                        .map(|sym| -> Result<(usize, Vec<u32>, u64)> {
+                            let (nl, ch) = execute_lpa_step(local_engine, sym, iter, &cur_labels)?;
+                            Ok((sym.start_node, nl, ch))
                         })
-                        .collect();
+                        .collect::<Result<Vec<_>>>()?;
                     let mut changed = 0_u64;
                     for (s, nl, ch) in steps {
                         next_labels[s..(s + nl.len())].copy_from_slice(&nl);
@@ -1950,8 +1993,10 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
                 let num_communities = compact_labels_inplace(&mut cur_labels);
                 let mod_parts: Vec<(Vec<f64>, Vec<f64>, f64)> = syms
                     .par_iter()
-                    .map(|sym| execute_modularity_shard(sym, num_communities, &cur_labels))
-                    .collect();
+                    .map(|sym| {
+                        execute_modularity_shard(local_engine, sym, num_communities, &cur_labels)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
                 let modularity = finalize_modularity(mod_parts, num_communities);
                 Ok(CommunityResult {
                     labels: cur_labels,
@@ -2053,7 +2098,7 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
         };
 
         match &self.mode {
-            ClusterMode::InProc { .. } => {
+            ClusterMode::InProc { local_engine, .. } => {
                 let shards = self.build_inproc_shards(g)?;
                 let syms: Vec<LocalSymShard> = shards
                     .par_iter()
@@ -2075,9 +2120,9 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
                     .par_iter()
                     .map(|d| {
                         let (mip, midx) = pack_mirror_dag_rows(&d.mirror_vids, &exported);
-                        execute_triangles_shard(d, n, &mip, &midx)
+                        execute_triangles_shard(local_engine, d, n, &mip, &midx)
                     })
-                    .collect();
+                    .collect::<Result<Vec<_>>>()?;
                 for (lt, incs) in results {
                     total_triangles += lt;
                     for (vid, c) in incs {
@@ -2224,7 +2269,7 @@ impl DistributedFeatureBuilder for DistributedClusterPlugin {
             .collect::<Result<Vec<_>>>()?;
 
         match &self.mode {
-            ClusterMode::InProc { .. } => {
+            ClusterMode::InProc { local_engine, .. } => {
                 let mesh = InProcTransport::create_mesh(all_tiles.len())?;
                 let idf = features.idf_weights();
                 let tiles: Vec<CsrGraph> = all_tiles
@@ -2241,7 +2286,7 @@ impl DistributedFeatureBuilder for DistributedClusterPlugin {
                             SimilarityMode::ApproxDoph => tg_backend::KernelOp::MinHash,
                         };
                         let kernel = tg_backend::global_registry().resolve_kernel(
-                            &Engine::Cpu,
+                            local_engine,
                             kernel_op,
                             anchor.num_nodes * anchor.num_nodes,
                             opts.top_k,
@@ -2344,12 +2389,12 @@ impl DistributedFeatureBuilder for DistributedClusterPlugin {
             .collect::<Result<Vec<_>>>()?;
 
         match &self.mode {
-            ClusterMode::InProc { .. } => {
+            ClusterMode::InProc { local_engine, .. } => {
                 let tiles: Vec<CsrGraph> = all_tiles
                     .par_iter()
                     .map(|anchor| -> Result<CsrGraph> {
                         let wire = execute_build_cosine_tile(
-                            &Engine::Cpu,
+                            local_engine,
                             opts.top_k,
                             opts.threshold_tau,
                             anchor.clone(),

@@ -388,6 +388,33 @@ def test_pluggable_backend_registry_graphscope_bridge_and_single_process_workers
         assert g_knn_dist.has_edge(0, 1)
         assert g_knn_dist.has_edge(2, 3)
 
+    # 4. In-process & TCP GPU worker routing (`worker_engine="gpu"` / `start_worker(engine="gpu")`):
+    inproc_cpu = tg.register_inproc_cluster(2, name="py_inproc_cpu", worker_engine="cpu")
+    assert inproc_cpu.world_size == 2
+    assert g.wcc(engine="py_inproc_cpu") == g.wcc(engine="cpu")
+
+    has_phys_gpu = any(b.tier == "local_gpu" and b.available for b in tg.list_backends())
+    inproc_gpu = tg.register_inproc_cluster(2, name="py_inproc_gpu", worker_engine="gpu")
+    assert inproc_gpu.world_size == 2
+    if has_phys_gpu:
+        pr_inproc_gpu = g_scan.pagerank(engine="py_inproc_gpu")
+        for a, b in zip(g.pagerank(engine="cpu"), pr_inproc_gpu, strict=True):
+            assert abs(a - b) < 1e-4
+        tri_inproc_gpu = g_scan.triangles(engine="py_inproc_gpu")
+        assert tri_inproc_gpu.total_triangles == g.triangles(engine="cpu").total_triangles
+        with tg.start_worker("127.0.0.1:0", engine="gpu") as gw0, tg.start_worker(
+            "127.0.0.1:0", engine="gpu"
+        ) as gw1:
+            gcluster = tg.connect_cluster([gw0.addr, gw1.addr], name="py_tcp_gpu")
+            gcluster.ping_all()
+            pr_tcp_gpu = g_scan.pagerank(engine="py_tcp_gpu")
+            for a, b in zip(g.pagerank(engine="cpu"), pr_tcp_gpu, strict=True):
+                assert abs(a - b) < 1e-4
+            assert g_scan.k_core(engine="py_tcp_gpu") == g.k_core(engine="cpu")
+    else:
+        with pytest.raises(tg.BackendUnavailableError):
+            g.pagerank(engine="py_inproc_gpu")
+
 
 def test_zero_copy_views_arrow_pycapsule_dynamic_temporal_and_f16_knn() -> None:
     # 1. Dynamic `DeltaOverlay` + Temporal timestamps + Zero-copy `BufferView`:

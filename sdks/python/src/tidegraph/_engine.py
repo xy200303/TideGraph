@@ -205,9 +205,10 @@ def register_inproc_cluster(
     world_size: int = 4,
     *,
     name: str = "distributed",
+    worker_engine: EngineName = "cpu",
 ) -> ClusterHandle:
     """Register a zero-network in-process distributed cluster of `world_size` virtual workers."""
-    return ClusterHandle(native.py_register_inproc_cluster(world_size, name))
+    return ClusterHandle(native.py_register_inproc_cluster(world_size, name, worker_engine))
 
 
 def start_worker(

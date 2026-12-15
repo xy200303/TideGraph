@@ -556,9 +556,16 @@ pub fn py_connect_cluster(
 }
 
 #[pyfunction]
-#[pyo3(signature = (world_size, name="distributed"))]
-pub fn py_register_inproc_cluster(world_size: usize, name: &str) -> PyResult<PyClusterHandle> {
-    let inner = tg::register_inproc_cluster(world_size, Some(name)).map_err(super::to_py_err)?;
+#[pyo3(signature = (world_size, name="distributed", worker_engine="cpu"))]
+pub fn py_register_inproc_cluster(
+    world_size: usize,
+    name: &str,
+    worker_engine: &str,
+) -> PyResult<PyClusterHandle> {
+    tg::ensure_builtin_backends();
+    let local_eng = Engine::parse_str(worker_engine).map_err(super::to_py_err)?;
+    let inner = tg::register_inproc_cluster_with_engine(world_size, Some(name), local_eng)
+        .map_err(super::to_py_err)?;
     Ok(PyClusterHandle { inner })
 }
 

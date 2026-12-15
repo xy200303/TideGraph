@@ -4,6 +4,7 @@
 pub mod doph_sig;
 pub mod plugin;
 pub mod registry;
+pub mod shard;
 pub mod topk_heap;
 pub mod types;
 
@@ -19,8 +20,12 @@ pub use registry::{
     AUTO_GPU_MIN_COSINE_OPS, AUTO_GPU_MIN_EDGES, AUTO_GPU_MIN_MINHASH_PAIRS, BackendInfo,
     BackendRegistry, Engine, current_engine, global_registry, list_backends, list_backends_json,
     pop_scoped_engine, push_scoped_engine, register_analytics_plugin, register_kernel_plugin,
-    reset_engine, resolve_engine, set_builtin_initializer, set_engine, set_engine_by_name,
-    unregister_plugin, with_engine,
+    register_shard_plugin, reset_engine, resolve_engine, set_builtin_initializer, set_engine,
+    set_engine_by_name, unregister_plugin, with_engine,
+};
+pub use shard::{
+    BipartiteShardView, DagShardView, OpaqueDeviceShard, PartitionShardView, ShardComputePlugin,
+    ShardPullMode, ShardPullOutput, SymShardView,
 };
 pub use topk_heap::{
     NeighborCandidate, TopKHeapWorkspace, is_better_candidate, update_row_topk_heap_inplace,

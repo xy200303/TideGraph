@@ -8,10 +8,14 @@
 //! - `build_cosine_knn` (distributed L2-normalized `VectorTileShard` Top-$K$ Cosine KNN)
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use ahash::AHashMap;
 use rayon::prelude::*;
-use tg_backend::{Engine, KernelOp, TopKHeapWorkspace, global_registry};
+use tg_backend::{
+    BipartiteShardView, DagShardView, Engine, KernelOp, OpaqueDeviceShard, ShardComputePlugin,
+    SymShardView, TopKHeapWorkspace, global_registry,
+};
 use tg_core::{EntityTileShard, Error, Result, VectorTileShard};
 
 use crate::partitioner::GraphPartitionShard;
@@ -37,6 +41,7 @@ pub(crate) struct LocalSymShard {
     pub mod_self_loops: Vec<f64>,
     pub mod_node_strengths: Vec<f64>,
     pub mod_local_total_weight: f64,
+    pub device_cache: Arc<OnceLock<OpaqueDeviceShard>>,
 }
 
 impl LocalSymShard {
@@ -171,7 +176,37 @@ impl LocalSymShard {
             mod_self_loops,
             mod_node_strengths,
             mod_local_total_weight,
+            device_cache: Arc::new(OnceLock::new()),
         }
+    }
+
+    pub(crate) fn as_view(&self) -> SymShardView<'_> {
+        SymShardView {
+            start_node: self.start_node,
+            num_local_nodes: self.num_local_nodes,
+            sym_indptr: &self.sym_indptr,
+            sym_indices: &self.sym_indices,
+            sym_weights: &self.sym_weights,
+            simple_deg: &self.simple_deg,
+            mod_indptr: &self.mod_indptr,
+            mod_indices: &self.mod_indices,
+            mod_weights: &self.mod_weights,
+            mod_self_loops: &self.mod_self_loops,
+            mod_node_strengths: &self.mod_node_strengths,
+            mod_local_total_weight: self.mod_local_total_weight,
+        }
+    }
+
+    pub(crate) fn get_or_upload_device(
+        &self,
+        plugin: &dyn ShardComputePlugin,
+    ) -> Result<OpaqueDeviceShard> {
+        if let Some(existing) = self.device_cache.get() {
+            return Ok(Arc::clone(existing));
+        }
+        let uploaded = plugin.upload_sym_shard(&self.as_view())?;
+        let _ = self.device_cache.set(Arc::clone(&uploaded));
+        Ok(self.device_cache.get().cloned().unwrap_or(uploaded))
     }
 }
 
@@ -184,6 +219,31 @@ pub(crate) struct LocalDagShard {
     pub dag_indices: Vec<u32>,
     /// Deduplicated remote vertex IDs $v \notin [\text{start\_node}, \text{end\_node})$ appearing in `dag_indices`.
     pub mirror_vids: Vec<u32>,
+    pub device_cache: Arc<OnceLock<OpaqueDeviceShard>>,
+}
+
+impl LocalDagShard {
+    pub(crate) fn as_view(&self) -> DagShardView<'_> {
+        DagShardView {
+            start_node: self.start_node,
+            num_local_nodes: self.num_local_nodes,
+            dag_indptr: &self.dag_indptr,
+            dag_indices: &self.dag_indices,
+            mirror_vids: &self.mirror_vids,
+        }
+    }
+
+    pub(crate) fn get_or_upload_device(
+        &self,
+        plugin: &dyn ShardComputePlugin,
+    ) -> Result<OpaqueDeviceShard> {
+        if let Some(existing) = self.device_cache.get() {
+            return Ok(Arc::clone(existing));
+        }
+        let uploaded = plugin.upload_dag_shard(&self.as_view())?;
+        let _ = self.device_cache.set(Arc::clone(&uploaded));
+        Ok(self.device_cache.get().cloned().unwrap_or(uploaded))
+    }
 }
 
 /// Worker-cached bipartite feature shard for zero-materialization distributed `implicit_ppr`.
@@ -192,6 +252,29 @@ pub(crate) struct LocalBipartiteShard {
     pub tile: EntityTileShard,
     pub idf_weights: Vec<f32>,
     pub seed_slice: Vec<f32>,
+    pub device_cache: Arc<OnceLock<OpaqueDeviceShard>>,
+}
+
+impl LocalBipartiteShard {
+    pub(crate) fn as_view(&self) -> BipartiteShardView<'_> {
+        BipartiteShardView {
+            tile: &self.tile,
+            idf_weights: &self.idf_weights,
+            seed_slice: &self.seed_slice,
+        }
+    }
+
+    pub(crate) fn get_or_upload_device(
+        &self,
+        plugin: &dyn ShardComputePlugin,
+    ) -> Result<OpaqueDeviceShard> {
+        if let Some(existing) = self.device_cache.get() {
+            return Ok(Arc::clone(existing));
+        }
+        let uploaded = plugin.upload_bipartite_shard(&self.as_view())?;
+        let _ = self.device_cache.set(Arc::clone(&uploaded));
+        Ok(self.device_cache.get().cloned().unwrap_or(uploaded))
+    }
 }
 
 // ============================================================================
@@ -199,9 +282,16 @@ pub(crate) struct LocalBipartiteShard {
 // ============================================================================
 
 pub(crate) fn execute_forward_spmv_step(
+    local_engine: &Engine,
     shard: &GraphPartitionShard,
     auth_vec: &[f32],
-) -> (Vec<f32>, f64) {
+) -> Result<(Vec<f32>, f64)> {
+    if let Some(gpu) =
+        global_registry().resolve_shard_plugin(local_engine, shard.edge_work_estimate())?
+    {
+        let dev = shard.get_or_upload_device(gpu.as_ref())?;
+        return gpu.forward_spmv_step(&dev, auth_vec);
+    }
     let m = shard.num_local_nodes;
     let mut next_hub = vec![0.0_f32; m];
     next_hub
@@ -217,7 +307,7 @@ pub(crate) fn execute_forward_spmv_step(
             *slot = acc;
         });
     let local_l2_sq: f64 = next_hub.iter().map(|&x| (x as f64) * (x as f64)).sum();
-    (next_hub, local_l2_sq)
+    Ok((next_hub, local_l2_sq))
 }
 
 // ============================================================================
@@ -236,9 +326,16 @@ pub(crate) fn validate_nonneg_weights(shard: &GraphPartitionShard) -> Result<()>
 }
 
 pub(crate) fn execute_sssp_relax(
+    local_engine: &Engine,
     shard: &GraphPartitionShard,
     active_owned: &[(u32, f32)],
-) -> Vec<(u32, f32)> {
+) -> Result<Vec<(u32, f32)>> {
+    if let Some(gpu) =
+        global_registry().resolve_shard_plugin(local_engine, shard.edge_work_estimate())?
+    {
+        let dev = shard.get_or_upload_device(gpu.as_ref())?;
+        return gpu.sssp_relax(&dev, active_owned);
+    }
     let mut best_by_dst: AHashMap<u32, f32> = AHashMap::with_capacity(active_owned.len() * 4);
     let end_node = shard.start_node + shard.num_local_nodes;
     for &(gid_u, dist_u) in active_owned {
@@ -264,7 +361,7 @@ pub(crate) fn execute_sssp_relax(
     }
     let mut out: Vec<(u32, f32)> = best_by_dst.into_iter().collect();
     out.sort_unstable_by_key(|&(v, _)| v);
-    out
+    Ok(out)
 }
 
 // ============================================================================
@@ -272,9 +369,16 @@ pub(crate) fn execute_sssp_relax(
 // ============================================================================
 
 pub(crate) fn execute_kcore_hindex_step(
+    local_engine: &Engine,
     sym: &LocalSymShard,
     global_core: &[u32],
-) -> (Vec<u32>, u64) {
+) -> Result<(Vec<u32>, u64)> {
+    if let Some(gpu) =
+        global_registry().resolve_shard_plugin(local_engine, sym.sym_indices.len())?
+    {
+        let dev = sym.get_or_upload_device(gpu.as_ref())?;
+        return gpu.kcore_hindex_step(&dev, global_core);
+    }
     let m = sym.num_local_nodes;
     let mut next_owned = vec![0_u32; m];
     let changed: u64 = next_owned
@@ -310,7 +414,7 @@ pub(crate) fn execute_kcore_hindex_step(
             u64::from(new_k < cur_k)
         })
         .sum();
-    (next_owned, changed)
+    Ok((next_owned, changed))
 }
 
 // ============================================================================
@@ -318,10 +422,17 @@ pub(crate) fn execute_kcore_hindex_step(
 // ============================================================================
 
 pub(crate) fn execute_lpa_step(
+    local_engine: &Engine,
     sym: &LocalSymShard,
     iter: u32,
     cur_labels: &[u32],
-) -> (Vec<u32>, u64) {
+) -> Result<(Vec<u32>, u64)> {
+    if let Some(gpu) =
+        global_registry().resolve_shard_plugin(local_engine, sym.sym_indices.len())?
+    {
+        let dev = sym.get_or_upload_device(gpu.as_ref())?;
+        return gpu.lpa_step(&dev, iter, cur_labels);
+    }
     let m = sym.num_local_nodes;
     let mut next_owned = vec![0_u32; m];
     let changed: u64 = next_owned
@@ -370,14 +481,21 @@ pub(crate) fn execute_lpa_step(
             u64::from(chosen != cur_labels[global_u])
         })
         .sum();
-    (next_owned, changed)
+    Ok((next_owned, changed))
 }
 
 pub(crate) fn execute_modularity_shard(
+    local_engine: &Engine,
     sym: &LocalSymShard,
     num_comm: usize,
     comm_labels: &[u32],
-) -> (Vec<f64>, Vec<f64>, f64) {
+) -> Result<(Vec<f64>, Vec<f64>, f64)> {
+    if let Some(gpu) =
+        global_registry().resolve_shard_plugin(local_engine, sym.mod_indices.len())?
+    {
+        let dev = sym.get_or_upload_device(gpu.as_ref())?;
+        return gpu.modularity_shard(&dev, num_comm, comm_labels);
+    }
     let mut internal_w = vec![0.0_f64; num_comm];
     let mut tot_strength = vec![0.0_f64; num_comm];
     for local_u in 0..sym.num_local_nodes {
@@ -394,7 +512,7 @@ pub(crate) fn execute_modularity_shard(
             }
         }
     }
-    (internal_w, tot_strength, sym.mod_local_total_weight)
+    Ok((internal_w, tot_strength, sym.mod_local_total_weight))
 }
 
 // ============================================================================
@@ -455,15 +573,28 @@ pub(crate) fn build_local_dag_shard(
         dag_indptr,
         dag_indices,
         mirror_vids,
+        device_cache: Arc::new(OnceLock::new()),
     }
 }
 
 pub(crate) fn execute_triangles_shard(
+    local_engine: &Engine,
     dag: &LocalDagShard,
     global_num_nodes: usize,
     mirror_dag_indptr: &[usize],
     mirror_dag_indices: &[u32],
-) -> (u64, Vec<(u32, u64)>) {
+) -> Result<(u64, Vec<(u32, u64)>)> {
+    if let Some(gpu) =
+        global_registry().resolve_shard_plugin(local_engine, dag.dag_indices.len())?
+    {
+        let dev = dag.get_or_upload_device(gpu.as_ref())?;
+        return gpu.triangles_shard(
+            &dev,
+            global_num_nodes,
+            mirror_dag_indptr,
+            mirror_dag_indices,
+        );
+    }
     let start = dag.start_node;
     let end = start + dag.num_local_nodes;
 
@@ -532,7 +663,7 @@ pub(crate) fn execute_triangles_shard(
             non_zero.push((vid as u32, count));
         }
     }
-    (local_total, non_zero)
+    Ok((local_total, non_zero))
 }
 
 // ============================================================================
@@ -548,9 +679,16 @@ pub(crate) fn compute_bipartite_shard_df(bsh: &LocalBipartiteShard) -> Vec<u32> 
 }
 
 pub(crate) fn execute_bipartite_scatter(
+    local_engine: &Engine,
     bsh: &LocalBipartiteShard,
     cur_x_owned: &[f32],
-) -> (Vec<f32>, f32) {
+) -> Result<(Vec<f32>, f32)> {
+    if let Some(gpu) =
+        global_registry().resolve_shard_plugin(local_engine, bsh.tile.indices.len())?
+    {
+        let dev = bsh.get_or_upload_device(gpu.as_ref())?;
+        return gpu.bipartite_scatter(&dev, cur_x_owned);
+    }
     let mut entity_z = vec![0.0_f32; bsh.tile.num_entities];
     let mut dangling_mass = 0.0_f32;
 
@@ -571,16 +709,23 @@ pub(crate) fn execute_bipartite_scatter(
             entity_z[e_idx] += scaled * bsh.idf_weights[e_idx];
         }
     }
-    (entity_z, dangling_mass)
+    Ok((entity_z, dangling_mass))
 }
 
 pub(crate) fn execute_bipartite_gather(
+    local_engine: &Engine,
     bsh: &LocalBipartiteShard,
     restart_coeff: f32,
     alpha: f32,
     cur_x_owned: &[f32],
     z_scaled: &[f32],
-) -> (Vec<f32>, f32) {
+) -> Result<(Vec<f32>, f32)> {
+    if let Some(gpu) =
+        global_registry().resolve_shard_plugin(local_engine, bsh.tile.indices.len())?
+    {
+        let dev = bsh.get_or_upload_device(gpu.as_ref())?;
+        return gpu.bipartite_gather(&dev, restart_coeff, alpha, cur_x_owned, z_scaled);
+    }
     let m = bsh.tile.num_nodes;
     let mut next_x = vec![0.0_f32; m];
     let diff_sum: f32 = next_x
@@ -599,7 +744,7 @@ pub(crate) fn execute_bipartite_gather(
             diff
         })
         .sum();
-    (next_x, diff_sum)
+    Ok((next_x, diff_sum))
 }
 
 // ============================================================================

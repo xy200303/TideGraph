@@ -1,8 +1,11 @@
 //! Graph [`Partitioner`] SPI and default contiguous [`RangePartitioner`] producing sparse
 //! cross-worker boundary routing tables (zero messages between non-adjacent partitions).
 
+use std::sync::{Arc, OnceLock};
+
 use ahash::AHashMap;
 use serde::{Deserialize, Serialize};
+use tg_backend::{OpaqueDeviceShard, PartitionShardView, ShardComputePlugin};
 use tg_core::{CsrGraph, DiskGraphCatalog, Error, Result};
 
 /// Partitioned worker slice carrying both outgoing edges for `[start_node..end_node)` and
@@ -42,6 +45,9 @@ pub struct GraphPartitionShard {
     pub pull_requests_by_peer: Vec<(usize, Vec<u32>)>,
     /// Local `mirror_gids` slot positions matching each peer's response order.
     pub pull_mirror_slots_by_peer: Vec<(usize, Vec<u32>)>,
+    /// Lazy persistent VRAM shard handle reused across distributed GPU supersteps.
+    #[serde(skip, default)]
+    pub(crate) device_cache: Arc<OnceLock<OpaqueDeviceShard>>,
 }
 
 impl GraphPartitionShard {
@@ -50,6 +56,42 @@ impl GraphPartitionShard {
     pub fn owner_of(gid: u32, global_num_nodes: usize, world_size: usize) -> usize {
         let chunk = global_num_nodes.div_ceil(world_size).max(1);
         ((gid as usize) / chunk).min(world_size.saturating_sub(1))
+    }
+
+    #[inline]
+    pub(crate) fn edge_work_estimate(&self) -> usize {
+        self.out_indices
+            .len()
+            .max(self.in_local_or_mirror_srcs.len())
+    }
+
+    pub(crate) fn as_view(&self) -> PartitionShardView<'_> {
+        PartitionShardView {
+            global_num_nodes: self.global_num_nodes,
+            start_node: self.start_node,
+            num_local_nodes: self.num_local_nodes,
+            out_indptr: &self.out_indptr,
+            out_indices: &self.out_indices,
+            out_weights: &self.out_weights,
+            local_out_weight_sums: &self.local_out_weight_sums,
+            in_indptr: &self.in_indptr,
+            in_local_or_mirror_srcs: &self.in_local_or_mirror_srcs,
+            in_raw_weights: &self.in_raw_weights,
+            in_norm_weights: &self.in_norm_weights,
+            mirror_gids: &self.mirror_gids,
+        }
+    }
+
+    pub(crate) fn get_or_upload_device(
+        &self,
+        plugin: &dyn ShardComputePlugin,
+    ) -> Result<OpaqueDeviceShard> {
+        if let Some(existing) = self.device_cache.get() {
+            return Ok(Arc::clone(existing));
+        }
+        let uploaded = plugin.upload_partition_shard(&self.as_view())?;
+        let _ = self.device_cache.set(Arc::clone(&uploaded));
+        Ok(self.device_cache.get().cloned().unwrap_or(uploaded))
     }
 }
 
@@ -217,6 +259,7 @@ impl Partitioner for RangePartitioner {
                 mirror_gids,
                 pull_requests_by_peer,
                 pull_mirror_slots_by_peer,
+                device_cache: Arc::new(OnceLock::new()),
             });
         }
 
@@ -448,5 +491,6 @@ pub fn load_partition_shard_from_catalog(
         mirror_gids,
         pull_requests_by_peer,
         pull_mirror_slots_by_peer,
+        device_cache: Arc::new(OnceLock::new()),
     })
 }

@@ -10,6 +10,7 @@
 
 pub mod gpu_analytics;
 pub mod gpu_community;
+pub mod gpu_shard;
 pub mod ooc_gpu;
 
 use std::sync::Arc;
@@ -24,6 +25,7 @@ use tg_model::{BackingKind, Fragment, GraphStorageView, GraphView};
 
 pub use gpu_analytics::{GpuCsrHandle, HUB_DEGREE_THRESHOLD};
 pub use gpu_community::GpuUndirHandle;
+pub use gpu_shard::{CudaShardComputePlugin, WgpuShardComputePlugin};
 
 fn gpu_supports(op: AnalyticsOp) -> Support {
     match op {

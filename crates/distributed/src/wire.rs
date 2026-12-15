@@ -347,6 +347,7 @@ pub(crate) fn decode_partition_shard(bytes: &[u8]) -> Result<GraphPartitionShard
         mirror_gids: r.read_u32_vec()?,
         pull_requests_by_peer: r.read_peer_u32_lists()?,
         pull_mirror_slots_by_peer: r.read_peer_u32_lists()?,
+        device_cache: std::sync::Arc::new(std::sync::OnceLock::new()),
     })
 }
 
@@ -850,6 +851,7 @@ pub(crate) fn decode_install_bipartite_req(bytes: &[u8]) -> Result<LocalBipartit
         tile,
         idf_weights,
         seed_slice,
+        device_cache: std::sync::Arc::new(std::sync::OnceLock::new()),
     })
 }
 

@@ -11,13 +11,14 @@
 //!   downgrades to local CPU.
 
 pub use tg_backend::{
-    AnalyticsOp, AnalyticsPlugin, BackendInfo, BackendRegistry, BackendTier, CommunityResult,
-    Engine, HitsResult, ImplicitPprResult, KernelOp, KernelPlugin, NeighborCandidate,
-    PageRankResult, QualityObjective, SimilarityMode, Support, TopKHeapWorkspace, TriangleResult,
-    UNREACHABLE_HOP, VectorPrecision, compact_labels_inplace, current_engine, global_registry,
-    list_backends, list_backends_json, pop_scoped_engine, push_scoped_engine,
-    register_analytics_plugin, register_kernel_plugin, reset_engine, resolve_engine, set_engine,
-    set_engine_by_name, unregister_plugin, with_engine,
+    AnalyticsOp, AnalyticsPlugin, BackendInfo, BackendRegistry, BackendTier, BipartiteShardView,
+    CommunityResult, DagShardView, Engine, HitsResult, ImplicitPprResult, KernelOp, KernelPlugin,
+    NeighborCandidate, OpaqueDeviceShard, PageRankResult, PartitionShardView, QualityObjective,
+    ShardComputePlugin, ShardPullMode, ShardPullOutput, SimilarityMode, Support, SymShardView,
+    TopKHeapWorkspace, TriangleResult, UNREACHABLE_HOP, VectorPrecision, compact_labels_inplace,
+    current_engine, global_registry, list_backends, list_backends_json, pop_scoped_engine,
+    push_scoped_engine, register_analytics_plugin, register_kernel_plugin, register_shard_plugin,
+    reset_engine, resolve_engine, set_engine, set_engine_by_name, unregister_plugin, with_engine,
 };
 pub use tg_core::{
     ArrowCsrView, ArrowEdgeOpts, BipartiteFeatureSet, CsrChunk, CsrGraph, CsvEdgeOpts,
@@ -30,6 +31,7 @@ pub use tg_distributed::{
     Partitioner, RangePartitioner, ReduceOp, TrafficModel, Transport, TransportStats,
     VertexCut2DGrid, WorkerServer, connect_cluster, connect_cluster_with_options,
     load_partition_shard_from_catalog, register_inproc_cluster,
+    register_inproc_cluster_with_engine,
 };
 pub use tg_model::{
     BackendCache, BackingKind, FeatureView, Fragment, GraphSchema, GraphStorageView, GraphView,

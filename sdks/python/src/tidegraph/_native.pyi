@@ -322,6 +322,7 @@ def py_connect_cluster(
 def py_register_inproc_cluster(
     world_size: int,
     name: str = "distributed",
+    worker_engine: str = "cpu",
 ) -> NativeClusterHandle: ...
 def py_start_worker(
     listen_addr: str = "127.0.0.1:0",

@@ -10,6 +10,7 @@ use tg_core::{Error, Result};
 use tg_model::BackingKind;
 
 use crate::plugin::{AnalyticsOp, AnalyticsPlugin, BackendTier, KernelOp, KernelPlugin, Support};
+use crate::shard::ShardComputePlugin;
 
 /// Edge count threshold below which `Engine::Auto` keeps analytics on multi-core CPU.
 pub const AUTO_GPU_MIN_EDGES: usize = 50_000;
@@ -247,6 +248,7 @@ pub struct BackendRegistry {
 struct RegistryTables {
     analytics: BTreeMap<String, Arc<dyn AnalyticsPlugin>>,
     kernels: BTreeMap<String, Arc<dyn KernelPlugin>>,
+    shards: BTreeMap<String, Arc<dyn ShardComputePlugin>>,
 }
 
 impl Default for BackendRegistry {
@@ -275,7 +277,11 @@ impl BackendRegistry {
         );
 
         Self {
-            inner: RwLock::new(RegistryTables { analytics, kernels }),
+            inner: RwLock::new(RegistryTables {
+                analytics,
+                kernels,
+                shards: BTreeMap::new(),
+            }),
         }
     }
 
@@ -295,19 +301,28 @@ impl BackendRegistry {
         }
     }
 
+    /// Register or replace a worker-local GPU [`ShardComputePlugin`] under its `plugin.name()`.
+    pub fn register_shard(&self, plugin: Arc<dyn ShardComputePlugin>) {
+        let key = plugin.name().trim().to_ascii_lowercase();
+        if let Ok(mut guard) = self.inner.write() {
+            guard.shards.insert(key, plugin);
+        }
+    }
+
     /// Unregister any custom plugin matching `name` (restoring `"graphscope"` placeholder if removed).
     pub fn unregister(&self, name: &str) -> bool {
         let key = name.trim().to_ascii_lowercase();
         if let Ok(mut guard) = self.inner.write() {
             let removed_a = guard.analytics.remove(&key).is_some();
             let removed_k = guard.kernels.remove(&key).is_some();
+            let removed_s = guard.shards.remove(&key).is_some();
             if key == "graphscope" {
                 guard.analytics.insert(
                     "graphscope".to_string(),
                     Arc::new(UnattachedGraphScopePlaceholder),
                 );
             }
-            return removed_a || removed_k;
+            return removed_a || removed_k || removed_s;
         }
         false
     }
@@ -725,6 +740,67 @@ impl BackendRegistry {
             }
         }
     }
+
+    /// Resolve a worker-local [`ShardComputePlugin`] for `1/P`-partitioned distributed analytics:
+    /// - `Ok(None)` selects local multi-core Rayon CPU shard execution.
+    /// - `Ok(Some(plugin))` selects physical GPU VRAM-resident shard execution.
+    /// - Explicit GPU requests (`Gpu`, `GpuWgpu`, `GpuCuda`) fail fast with `BackendNotAvailable`
+    ///   when uncompiled or without physical GPU hardware (never silently degrading to CPU).
+    pub fn resolve_shard_plugin(
+        &self,
+        engine: &Engine,
+        shard_edges: usize,
+    ) -> Result<Option<Arc<dyn ShardComputePlugin>>> {
+        let guard = self
+            .inner
+            .read()
+            .map_err(|_| Error::Internal("poisoned BackendRegistry lock".into()))?;
+
+        let check_one = |key: &str, reported: &str| -> Result<Arc<dyn ShardComputePlugin>> {
+            let p = guard
+                .shards
+                .get(key)
+                .ok_or_else(|| Error::BackendNotAvailable {
+                    backend: reported.to_string(),
+                    reason: "binary was built without Cargo feature `--features gpu`; refusing silent CPU fallback"
+                        .into(),
+                })?;
+            if let Err(reason) = p.check_available() {
+                return Err(Error::BackendNotAvailable {
+                    backend: reported.to_string(),
+                    reason,
+                });
+            }
+            Ok(Arc::clone(p))
+        };
+
+        match engine {
+            Engine::Cpu | Engine::CpuSimd | Engine::CpuRoaring => Ok(None),
+            Engine::GpuCuda => check_one("cuda", "cuda").map(Some),
+            Engine::GpuWgpu => check_one("wgpu", "wgpu").map(Some),
+            Engine::Gpu => {
+                if let Some(cuda) = guard.shards.get("cuda")
+                    && cuda.check_available().is_ok()
+                {
+                    return Ok(Some(Arc::clone(cuda)));
+                }
+                check_one("wgpu", "gpu").map(Some)
+            }
+            Engine::Auto => {
+                if shard_edges >= AUTO_GPU_MIN_EDGES {
+                    for gpu_key in ["cuda", "wgpu"] {
+                        if let Some(gp) = guard.shards.get(gpu_key)
+                            && gp.check_available().is_ok()
+                        {
+                            return Ok(Some(Arc::clone(gp)));
+                        }
+                    }
+                }
+                Ok(None)
+            }
+            Engine::Named(name) => check_one(name.as_ref(), name.as_ref()).map(Some),
+        }
+    }
 }
 
 static REGISTRY: OnceLock<BackendRegistry> = OnceLock::new();
@@ -756,6 +832,13 @@ pub fn register_kernel_plugin(plugin: Arc<dyn KernelPlugin>) {
     REGISTRY
         .get_or_init(BackendRegistry::new)
         .register_kernel(plugin);
+}
+
+/// Register a worker-local physical GPU [`ShardComputePlugin`] in the global [`BackendRegistry`].
+pub fn register_shard_plugin(plugin: Arc<dyn ShardComputePlugin>) {
+    REGISTRY
+        .get_or_init(BackendRegistry::new)
+        .register_shard(plugin);
 }
 
 /// Unregister a dynamically mounted plugin by name.

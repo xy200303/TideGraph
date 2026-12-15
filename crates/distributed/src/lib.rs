@@ -18,7 +18,7 @@ pub mod wire;
 
 pub use cluster::{
     ClusterHandle, ClusterOptions, DistributedClusterPlugin, connect_cluster,
-    connect_cluster_with_options, register_inproc_cluster,
+    connect_cluster_with_options, register_inproc_cluster, register_inproc_cluster_with_engine,
 };
 pub use partitioner::{
     GraphPartitionShard, Partitioner, RangePartitioner, VertexCut2DGrid,

@@ -21,8 +21,8 @@ use std::time::Duration;
 
 use rayon::prelude::*;
 use tg_backend::{
-    DEFAULT_DOPH_SEED, Engine, KernelOp, SimilarityMode, TopKHeapWorkspace, encode_doph_signatures,
-    global_registry,
+    DEFAULT_DOPH_SEED, Engine, KernelOp, ShardPullMode, SimilarityMode, TopKHeapWorkspace,
+    encode_doph_signatures, global_registry,
 };
 use tg_core::{DiskGraphCatalog, EntityTileShard, Error, Result};
 use tg_runtime::ensure_builtin_backends;
@@ -76,7 +76,10 @@ pub(crate) const OP_BUILD_COSINE_TILE: u32 = 28;
 pub(crate) const OP_SHUTDOWN: u32 = 99;
 
 const RESP_OK: u32 = 200;
+const RESP_ERR_INVALID_ARG: u32 = 400;
 const RESP_ERR: u32 = 500;
+const RESP_ERR_BACKEND_UNSUPPORTED: u32 = 501;
+const RESP_ERR_BACKEND_UNAVAILABLE: u32 = 503;
 
 /// Compact coordinator-side summary of an installed worker partition shard.
 #[derive(Debug, Clone)]
@@ -377,7 +380,34 @@ impl TcpConnectionPool {
             Ok(resp)
         } else {
             let msg = String::from_utf8_lossy(&resp).into_owned();
-            Err(Error::Runtime(format!("worker '{}' error: {}", addr, msg)))
+            match status {
+                RESP_ERR_BACKEND_UNAVAILABLE => {
+                    let (backend, reason) = msg
+                        .split_once('\n')
+                        .map(|(b, r)| (b.to_string(), r.to_string()))
+                        .unwrap_or_else(|| ("gpu".to_string(), msg));
+                    Err(Error::BackendNotAvailable {
+                        backend,
+                        reason: format!("worker '{}': {}", addr, reason),
+                    })
+                }
+                RESP_ERR_BACKEND_UNSUPPORTED => {
+                    let mut parts = msg.splitn(3, '\n');
+                    let backend = parts.next().unwrap_or("gpu").to_string();
+                    let algorithm = parts.next().unwrap_or("unknown").to_string();
+                    let reason = parts.next().unwrap_or(&msg).to_string();
+                    Err(Error::BackendUnsupported {
+                        backend,
+                        algorithm,
+                        reason: format!("worker '{}': {}", addr, reason),
+                    })
+                }
+                RESP_ERR_INVALID_ARG => Err(Error::InvalidArgument(format!(
+                    "worker '{}': {}",
+                    addr, msg
+                ))),
+                _ => Err(Error::Runtime(format!("worker '{}' error: {}", addr, msg))),
+            }
         }
     }
 
@@ -622,198 +652,222 @@ fn handle_connection(
         }
 
         let mut should_close = false;
-        let result: Result<Vec<u8>> = match op_code {
-            OP_AUTH => match &state.auth_token {
-                None => {
-                    authenticated = true;
-                    Ok(b"ok".to_vec())
-                }
-                Some(expected) => {
-                    if constant_time_eq(&payload, expected.as_bytes()) {
+        let result: Result<Vec<u8>> = (|| -> Result<Vec<u8>> {
+            match op_code {
+                OP_AUTH => match &state.auth_token {
+                    None => {
                         authenticated = true;
                         Ok(b"ok".to_vec())
-                    } else {
-                        should_close = true;
-                        Err(Error::Runtime("invalid cluster auth token".into()))
                     }
+                    Some(expected) => {
+                        if constant_time_eq(&payload, expected.as_bytes()) {
+                            authenticated = true;
+                            Ok(b"ok".to_vec())
+                        } else {
+                            should_close = true;
+                            Err(Error::Runtime("invalid cluster auth token".into()))
+                        }
+                    }
+                },
+                OP_PING => Ok(state.local_engine.as_str().as_bytes().to_vec()),
+                OP_SHUTDOWN => {
+                    stop_flag.store(true, Ordering::Relaxed);
+                    should_close = true;
+                    Ok(b"bye".to_vec())
                 }
-            },
-            OP_PING => Ok(state.local_engine.as_str().as_bytes().to_vec()),
-            OP_SHUTDOWN => {
-                stop_flag.store(true, Ordering::Relaxed);
-                should_close = true;
-                Ok(b"bye".to_vec())
-            }
-            OP_INSTALL_SHARD => {
-                let shard = decode_partition_shard(&payload)?;
-                let mut guard = state
-                    .jobs
-                    .write()
-                    .map_err(|_| Error::Internal("poisoned worker job table".into()))?;
-                guard.insert(job_id, Arc::new(shard));
-                Ok(Vec::new())
-            }
-            OP_LOAD_DISK_SHARD => {
-                let (backing_path, is_graphar, chunk_nodes, rank, world_size) =
-                    decode_load_disk_shard_req(&payload)?;
-                let p = Path::new(&backing_path);
-                let catalog = if is_graphar {
-                    DiskGraphCatalog::scan_graphar(p)?
-                } else {
-                    DiskGraphCatalog::scan_ipc(p, chunk_nodes)?
-                };
-                let shard = load_partition_shard_from_catalog(&catalog, rank, world_size)?;
-                let meta = ShardMeta::from_shard(&shard);
-                let mut guard = state
-                    .jobs
-                    .write()
-                    .map_err(|_| Error::Internal("poisoned worker job table".into()))?;
-                guard.insert(job_id, Arc::new(shard));
-                Ok(encode_shard_meta(&meta))
-            }
-            OP_RELEASE_JOB => {
-                if let Ok(mut guard) = state.jobs.write() {
-                    guard.remove(&job_id);
+                OP_INSTALL_SHARD => {
+                    let shard = decode_partition_shard(&payload)?;
+                    let mut guard = state
+                        .jobs
+                        .write()
+                        .map_err(|_| Error::Internal("poisoned worker job table".into()))?;
+                    guard.insert(job_id, Arc::new(shard));
+                    Ok(Vec::new())
                 }
-                if let Ok(mut guard) = state.sym_jobs.write() {
-                    guard.remove(&job_id);
+                OP_LOAD_DISK_SHARD => {
+                    let (backing_path, is_graphar, chunk_nodes, rank, world_size) =
+                        decode_load_disk_shard_req(&payload)?;
+                    let p = Path::new(&backing_path);
+                    let catalog = if is_graphar {
+                        DiskGraphCatalog::scan_graphar(p)?
+                    } else {
+                        DiskGraphCatalog::scan_ipc(p, chunk_nodes)?
+                    };
+                    let shard = load_partition_shard_from_catalog(&catalog, rank, world_size)?;
+                    let meta = ShardMeta::from_shard(&shard);
+                    let mut guard = state
+                        .jobs
+                        .write()
+                        .map_err(|_| Error::Internal("poisoned worker job table".into()))?;
+                    guard.insert(job_id, Arc::new(shard));
+                    Ok(encode_shard_meta(&meta))
                 }
-                if let Ok(mut guard) = state.dag_jobs.write() {
-                    guard.remove(&job_id);
+                OP_RELEASE_JOB => {
+                    if let Ok(mut guard) = state.jobs.write() {
+                        guard.remove(&job_id);
+                    }
+                    if let Ok(mut guard) = state.sym_jobs.write() {
+                        guard.remove(&job_id);
+                    }
+                    if let Ok(mut guard) = state.dag_jobs.write() {
+                        guard.remove(&job_id);
+                    }
+                    if let Ok(mut guard) = state.bipartite_jobs.write() {
+                        guard.remove(&job_id);
+                    }
+                    Ok(Vec::new())
                 }
-                if let Ok(mut guard) = state.bipartite_jobs.write() {
-                    guard.remove(&job_id);
+                OP_PULL_STEP => {
+                    let req = decode_pull_step_req(&payload)?;
+                    let shard = get_shard(state, job_id)?;
+                    let resp = execute_pull_step(&state.local_engine, &shard, &req)?;
+                    Ok(encode_pull_step_resp(&resp))
                 }
-                Ok(Vec::new())
+                OP_FORWARD_SPMV_STEP => {
+                    let auth_vec = decode_f32_vec_payload(&payload)?;
+                    let shard = get_shard(state, job_id)?;
+                    let (next_hub, local_l2_sq) =
+                        execute_forward_spmv_step(&state.local_engine, &shard, &auth_vec)?;
+                    Ok(encode_f32_slice_and_f64(&next_hub, local_l2_sq))
+                }
+                OP_DEGREE_SHARD => {
+                    let (weighted, global_n) = decode_degree_req(&payload)?;
+                    let shard = get_shard(state, job_id)?;
+                    let scores =
+                        execute_degree_shard(&state.local_engine, &shard, weighted, global_n)?;
+                    Ok(encode_f32_slice_payload(&scores))
+                }
+                OP_WCC_RELAX => {
+                    let global_labels = decode_u32_vec_payload(&payload)?;
+                    let shard = get_shard(state, job_id)?;
+                    let updates = execute_wcc_relax(&state.local_engine, &shard, &global_labels)?;
+                    Ok(encode_u32_pairs_payload(&updates))
+                }
+                OP_BFS_EXPAND => {
+                    let (cur_depth, frontier) = decode_bfs_req(&payload)?;
+                    let shard = get_shard(state, job_id)?;
+                    let next_vertices =
+                        execute_bfs_expand(&state.local_engine, &shard, cur_depth, &frontier)?;
+                    Ok(encode_u32_slice_payload(&next_vertices))
+                }
+                OP_SSSP_CHECK_NONNEG => {
+                    let shard = get_shard(state, job_id)?;
+                    validate_nonneg_weights(&shard)?;
+                    Ok(Vec::new())
+                }
+                OP_SSSP_RELAX => {
+                    let active_owned = decode_u32_f32_pairs(&payload)?;
+                    let shard = get_shard(state, job_id)?;
+                    let proposals = execute_sssp_relax(&state.local_engine, &shard, &active_owned)?;
+                    Ok(encode_u32_f32_pairs(&proposals))
+                }
+                OP_UNDIR_DEG_SHARD => {
+                    let sym = get_or_build_sym_shard(state, job_id)?;
+                    Ok(encode_u32_slice_payload(&sym.simple_deg))
+                }
+                OP_KCORE_HINDEX_STEP => {
+                    let global_core = decode_u32_vec_payload(&payload)?;
+                    let sym = get_or_build_sym_shard(state, job_id)?;
+                    let (next_owned, changed) =
+                        execute_kcore_hindex_step(&state.local_engine, &sym, &global_core)?;
+                    Ok(encode_u32_slice_and_u64(&next_owned, changed))
+                }
+                OP_LPA_STEP => {
+                    let (iter, cur_labels) = decode_bfs_req(&payload)?;
+                    let sym = get_or_build_sym_shard(state, job_id)?;
+                    let (next_owned, changed) =
+                        execute_lpa_step(&state.local_engine, &sym, iter, &cur_labels)?;
+                    Ok(encode_u32_slice_and_u64(&next_owned, changed))
+                }
+                OP_MODULARITY_SHARD => {
+                    let (num_comm_u32, labels) = decode_bfs_req(&payload)?;
+                    let sym = get_or_build_sym_shard(state, job_id)?;
+                    let (iw, ts, tot) = execute_modularity_shard(
+                        &state.local_engine,
+                        &sym,
+                        num_comm_u32 as usize,
+                        &labels,
+                    )?;
+                    Ok(encode_modularity_resp(&iw, &ts, tot))
+                }
+                OP_EXPORT_DAG_SHARD => {
+                    let global_deg = decode_u32_vec_payload(&payload)?;
+                    let sym = get_or_build_sym_shard(state, job_id)?;
+                    let dag = Arc::new(build_local_dag_shard(&sym, &global_deg));
+                    let encoded =
+                        encode_dag_export_resp(&dag.dag_indptr, &dag.dag_indices, &dag.mirror_vids);
+                    let mut guard = state
+                        .dag_jobs
+                        .write()
+                        .map_err(|_| Error::Internal("poisoned worker dag table".into()))?;
+                    guard.insert(job_id, dag);
+                    Ok(encoded)
+                }
+                OP_TRIANGLES_SHARD => {
+                    let (global_n, mirror_ip, mirror_idx) = decode_triangles_req(&payload)?;
+                    let dag = get_dag_shard(state, job_id)?;
+                    let (local_total, inc) = execute_triangles_shard(
+                        &state.local_engine,
+                        &dag,
+                        global_n,
+                        &mirror_ip,
+                        &mirror_idx,
+                    )?;
+                    Ok(encode_triangles_resp(local_total, &inc))
+                }
+                OP_INSTALL_BIPARTITE_SHARD => {
+                    let bsh = Arc::new(decode_install_bipartite_req(&payload)?);
+                    let df = compute_bipartite_shard_df(&bsh);
+                    let mut guard = state
+                        .bipartite_jobs
+                        .write()
+                        .map_err(|_| Error::Internal("poisoned worker bipartite table".into()))?;
+                    guard.insert(job_id, bsh);
+                    Ok(encode_u32_slice_payload(&df))
+                }
+                OP_BIPARTITE_SCATTER => {
+                    let cur_x_owned = decode_f32_vec_payload(&payload)?;
+                    let bsh = get_bipartite_shard(state, job_id)?;
+                    let (entity_z, dangling) =
+                        execute_bipartite_scatter(&state.local_engine, &bsh, &cur_x_owned)?;
+                    Ok(encode_f32_slice_and_f64(&entity_z, dangling as f64))
+                }
+                OP_BIPARTITE_GATHER => {
+                    let (restart_coeff, alpha, cur_x_owned, z_scaled) =
+                        decode_bipartite_gather_req(&payload)?;
+                    let bsh = get_bipartite_shard(state, job_id)?;
+                    let (next_x, diff) = execute_bipartite_gather(
+                        &state.local_engine,
+                        &bsh,
+                        restart_coeff,
+                        alpha,
+                        &cur_x_owned,
+                        &z_scaled,
+                    )?;
+                    Ok(encode_f32_slice_and_f64(&next_x, diff as f64))
+                }
+                OP_BUILD_SIM_TILE => {
+                    let decoded = decode_build_tile_req(&payload)?;
+                    let wire = execute_build_sim_tile(&state.local_engine, decoded)?;
+                    Ok(encode_csr_tile_wire(&wire))
+                }
+                OP_BUILD_COSINE_TILE => {
+                    let decoded = decode_build_cosine_req(&payload)?;
+                    let wire = execute_build_cosine_tile(
+                        &state.local_engine,
+                        decoded.top_k,
+                        decoded.threshold_tau,
+                        decoded.anchor,
+                        decoded.all_shards,
+                    )?;
+                    Ok(encode_csr_tile_wire(&wire))
+                }
+                other => Err(Error::InvalidArgument(format!(
+                    "unknown worker op_code {}",
+                    other
+                ))),
             }
-            OP_PULL_STEP => {
-                let req = decode_pull_step_req(&payload)?;
-                let shard = get_shard(state, job_id)?;
-                let resp = execute_pull_step(&shard, &req);
-                Ok(encode_pull_step_resp(&resp))
-            }
-            OP_FORWARD_SPMV_STEP => {
-                let auth_vec = decode_f32_vec_payload(&payload)?;
-                let shard = get_shard(state, job_id)?;
-                let (next_hub, local_l2_sq) = execute_forward_spmv_step(&shard, &auth_vec);
-                Ok(encode_f32_slice_and_f64(&next_hub, local_l2_sq))
-            }
-            OP_DEGREE_SHARD => {
-                let (weighted, global_n) = decode_degree_req(&payload)?;
-                let shard = get_shard(state, job_id)?;
-                let scores = execute_degree_shard(&shard, weighted, global_n);
-                Ok(encode_f32_slice_payload(&scores))
-            }
-            OP_WCC_RELAX => {
-                let global_labels = decode_u32_vec_payload(&payload)?;
-                let shard = get_shard(state, job_id)?;
-                let updates = execute_wcc_relax(&shard, &global_labels);
-                Ok(encode_u32_pairs_payload(&updates))
-            }
-            OP_BFS_EXPAND => {
-                let (cur_depth, frontier) = decode_bfs_req(&payload)?;
-                let shard = get_shard(state, job_id)?;
-                let next_vertices = execute_bfs_expand(&shard, cur_depth, &frontier);
-                Ok(encode_u32_slice_payload(&next_vertices))
-            }
-            OP_SSSP_CHECK_NONNEG => {
-                let shard = get_shard(state, job_id)?;
-                validate_nonneg_weights(&shard)?;
-                Ok(Vec::new())
-            }
-            OP_SSSP_RELAX => {
-                let active_owned = decode_u32_f32_pairs(&payload)?;
-                let shard = get_shard(state, job_id)?;
-                let proposals = execute_sssp_relax(&shard, &active_owned);
-                Ok(encode_u32_f32_pairs(&proposals))
-            }
-            OP_UNDIR_DEG_SHARD => {
-                let sym = get_or_build_sym_shard(state, job_id)?;
-                Ok(encode_u32_slice_payload(&sym.simple_deg))
-            }
-            OP_KCORE_HINDEX_STEP => {
-                let global_core = decode_u32_vec_payload(&payload)?;
-                let sym = get_or_build_sym_shard(state, job_id)?;
-                let (next_owned, changed) = execute_kcore_hindex_step(&sym, &global_core);
-                Ok(encode_u32_slice_and_u64(&next_owned, changed))
-            }
-            OP_LPA_STEP => {
-                let (iter, cur_labels) = decode_bfs_req(&payload)?;
-                let sym = get_or_build_sym_shard(state, job_id)?;
-                let (next_owned, changed) = execute_lpa_step(&sym, iter, &cur_labels);
-                Ok(encode_u32_slice_and_u64(&next_owned, changed))
-            }
-            OP_MODULARITY_SHARD => {
-                let (num_comm_u32, labels) = decode_bfs_req(&payload)?;
-                let sym = get_or_build_sym_shard(state, job_id)?;
-                let (iw, ts, tot) = execute_modularity_shard(&sym, num_comm_u32 as usize, &labels);
-                Ok(encode_modularity_resp(&iw, &ts, tot))
-            }
-            OP_EXPORT_DAG_SHARD => {
-                let global_deg = decode_u32_vec_payload(&payload)?;
-                let sym = get_or_build_sym_shard(state, job_id)?;
-                let dag = Arc::new(build_local_dag_shard(&sym, &global_deg));
-                let encoded =
-                    encode_dag_export_resp(&dag.dag_indptr, &dag.dag_indices, &dag.mirror_vids);
-                let mut guard = state
-                    .dag_jobs
-                    .write()
-                    .map_err(|_| Error::Internal("poisoned worker dag table".into()))?;
-                guard.insert(job_id, dag);
-                Ok(encoded)
-            }
-            OP_TRIANGLES_SHARD => {
-                let (global_n, mirror_ip, mirror_idx) = decode_triangles_req(&payload)?;
-                let dag = get_dag_shard(state, job_id)?;
-                let (local_total, inc) =
-                    execute_triangles_shard(&dag, global_n, &mirror_ip, &mirror_idx);
-                Ok(encode_triangles_resp(local_total, &inc))
-            }
-            OP_INSTALL_BIPARTITE_SHARD => {
-                let bsh = Arc::new(decode_install_bipartite_req(&payload)?);
-                let df = compute_bipartite_shard_df(&bsh);
-                let mut guard = state
-                    .bipartite_jobs
-                    .write()
-                    .map_err(|_| Error::Internal("poisoned worker bipartite table".into()))?;
-                guard.insert(job_id, bsh);
-                Ok(encode_u32_slice_payload(&df))
-            }
-            OP_BIPARTITE_SCATTER => {
-                let cur_x_owned = decode_f32_vec_payload(&payload)?;
-                let bsh = get_bipartite_shard(state, job_id)?;
-                let (entity_z, dangling) = execute_bipartite_scatter(&bsh, &cur_x_owned);
-                Ok(encode_f32_slice_and_f64(&entity_z, dangling as f64))
-            }
-            OP_BIPARTITE_GATHER => {
-                let (restart_coeff, alpha, cur_x_owned, z_scaled) =
-                    decode_bipartite_gather_req(&payload)?;
-                let bsh = get_bipartite_shard(state, job_id)?;
-                let (next_x, diff) =
-                    execute_bipartite_gather(&bsh, restart_coeff, alpha, &cur_x_owned, &z_scaled);
-                Ok(encode_f32_slice_and_f64(&next_x, diff as f64))
-            }
-            OP_BUILD_SIM_TILE => {
-                let decoded = decode_build_tile_req(&payload)?;
-                let wire = execute_build_sim_tile(&state.local_engine, decoded)?;
-                Ok(encode_csr_tile_wire(&wire))
-            }
-            OP_BUILD_COSINE_TILE => {
-                let decoded = decode_build_cosine_req(&payload)?;
-                let wire = execute_build_cosine_tile(
-                    &state.local_engine,
-                    decoded.top_k,
-                    decoded.threshold_tau,
-                    decoded.anchor,
-                    decoded.all_shards,
-                )?;
-                Ok(encode_csr_tile_wire(&wire))
-            }
-            other => Err(Error::InvalidArgument(format!(
-                "unknown worker op_code {}",
-                other
-            ))),
-        };
+        })();
 
         match result {
             Ok(bytes) => {
@@ -823,11 +877,26 @@ fn handle_connection(
                 write_frame(stream, RESP_OK, job_id, &bytes)?;
             }
             Err(err) => {
-                let err_bytes = err.to_string().into_bytes();
+                let (status_code, err_bytes) = match &err {
+                    Error::BackendNotAvailable { backend, reason } => (
+                        RESP_ERR_BACKEND_UNAVAILABLE,
+                        format!("{backend}\n{reason}").into_bytes(),
+                    ),
+                    Error::BackendUnsupported {
+                        backend,
+                        algorithm,
+                        reason,
+                    } => (
+                        RESP_ERR_BACKEND_UNSUPPORTED,
+                        format!("{backend}\n{algorithm}\n{reason}").into_bytes(),
+                    ),
+                    Error::InvalidArgument(msg) => (RESP_ERR_INVALID_ARG, msg.clone().into_bytes()),
+                    _ => (RESP_ERR, err.to_string().into_bytes()),
+                };
                 state
                     .tx_bytes
                     .fetch_add((24 + err_bytes.len()) as u64, Ordering::Relaxed);
-                write_frame(stream, RESP_ERR, job_id, &err_bytes)?;
+                write_frame(stream, status_code, job_id, &err_bytes)?;
             }
         }
 
@@ -888,7 +957,36 @@ fn get_bipartite_shard(state: &WorkerState, job_id: u64) -> Result<Arc<LocalBipa
         .ok_or_else(|| Error::Runtime(format!("bipartite shard for job {} not installed", job_id)))
 }
 
-pub(crate) fn execute_pull_step(shard: &GraphPartitionShard, req: &PullStepReq) -> PullStepResp {
+pub(crate) fn execute_pull_step(
+    local_engine: &Engine,
+    shard: &GraphPartitionShard,
+    req: &PullStepReq,
+) -> Result<PullStepResp> {
+    if let Some(gpu) =
+        global_registry().resolve_shard_plugin(local_engine, shard.edge_work_estimate())?
+    {
+        let dev = shard.get_or_upload_device(gpu.as_ref())?;
+        let mode = match req.mode {
+            PullStepMode::PageRank => ShardPullMode::PageRank,
+            PullStepMode::Eigenvector => ShardPullMode::Eigenvector,
+            PullStepMode::Katz => ShardPullMode::Katz,
+        };
+        let out = gpu.pull_step(
+            &dev,
+            mode,
+            req.alpha,
+            req.beta_base,
+            &req.owned_values,
+            &req.mirror_values,
+            req.owned_teleport.as_deref(),
+        )?;
+        return Ok(PullStepResp {
+            next_owned: out.next_owned,
+            local_l1_diff: out.local_l1_diff,
+            local_l2_sq: out.local_l2_sq,
+            local_dangling_sum: out.local_dangling_sum,
+        });
+    }
     let m = shard.num_local_nodes;
     let mut next_owned = vec![0.0_f32; m];
 
@@ -936,22 +1034,29 @@ pub(crate) fn execute_pull_step(shard: &GraphPartitionShard, req: &PullStepReq) 
         }
     }
 
-    PullStepResp {
+    Ok(PullStepResp {
         next_owned,
         local_l1_diff,
         local_l2_sq,
         local_dangling_sum,
-    }
+    })
 }
 
 pub(crate) fn execute_degree_shard(
+    local_engine: &Engine,
     shard: &GraphPartitionShard,
     weighted: bool,
     global_n: usize,
-) -> Vec<f32> {
+) -> Result<Vec<f32>> {
+    if let Some(gpu) =
+        global_registry().resolve_shard_plugin(local_engine, shard.edge_work_estimate())?
+    {
+        let dev = shard.get_or_upload_device(gpu.as_ref())?;
+        return gpu.degree_shard(&dev, weighted, global_n);
+    }
     let m = shard.num_local_nodes;
     if global_n <= 1 {
-        return vec![0.0; m];
+        return Ok(vec![0.0; m]);
     }
     let scale = 1.0 / ((global_n - 1) as f32);
     let mut out = vec![0.0_f32; m];
@@ -963,13 +1068,20 @@ pub(crate) fn execute_degree_shard(
             *slot = deg * scale;
         }
     });
-    out
+    Ok(out)
 }
 
 pub(crate) fn execute_wcc_relax(
+    local_engine: &Engine,
     shard: &GraphPartitionShard,
     global_labels: &[u32],
-) -> Vec<(u32, u32)> {
+) -> Result<Vec<(u32, u32)>> {
+    if let Some(gpu) =
+        global_registry().resolve_shard_plugin(local_engine, shard.edge_work_estimate())?
+    {
+        let dev = shard.get_or_upload_device(gpu.as_ref())?;
+        return gpu.wcc_relax(&dev, global_labels);
+    }
     let mut proposals = Vec::new();
     for local_u in 0..shard.num_local_nodes {
         let gid_u = (shard.start_node + local_u) as u32;
@@ -985,14 +1097,21 @@ pub(crate) fn execute_wcc_relax(
             }
         }
     }
-    proposals
+    Ok(proposals)
 }
 
 pub(crate) fn execute_bfs_expand(
+    local_engine: &Engine,
     shard: &GraphPartitionShard,
-    _cur_depth: u32,
+    cur_depth: u32,
     owned_frontier: &[u32],
-) -> Vec<u32> {
+) -> Result<Vec<u32>> {
+    if let Some(gpu) =
+        global_registry().resolve_shard_plugin(local_engine, shard.edge_work_estimate())?
+    {
+        let dev = shard.get_or_upload_device(gpu.as_ref())?;
+        return gpu.bfs_expand(&dev, cur_depth, owned_frontier);
+    }
     let mut discovered = Vec::new();
     for &gid_u in owned_frontier {
         let u = gid_u as usize;
@@ -1005,7 +1124,7 @@ pub(crate) fn execute_bfs_expand(
     }
     discovered.sort_unstable();
     discovered.dedup();
-    discovered
+    Ok(discovered)
 }
 
 fn execute_build_sim_tile(local_engine: &Engine, req: DecodedBuildTileReq) -> Result<CsrTileWire> {

@@ -208,7 +208,10 @@ The fourth priority level is the `TIDEGRAPH_ENGINE` environment variable, after 
      over persistent raw TCP connections with a zero-JSON binary wire protocol, sparse boundary
      vertex exchange, optional shared-secret token auth, superstep checkpointing, and direct worker
      loading of `GraphAr` / Arrow IPC disk chunks across 17 distributed operators (all 3 `build_*`
-     construction kernels, `implicit_ppr`, and 13 graph analytics operators).
+     construction kernels, `implicit_ppr`, and 13 graph analytics operators). When workers run with
+     `--engine gpu` (or `register_inproc_cluster(..., worker_engine="gpu")`), all 17 distributed
+     operators execute on each worker's physical GPU, caching each `1/P` partition shard in VRAM
+     once per job and exchanging only sparse boundary vectors across supersteps.
   2. **`GraphScope` (`tidegraph.backends.graphscope`)**: attaches a live `graphscope.Session` to
      `BackendRegistry` and hands off topology via in-memory DataFrames or `Apache GraphAr` Parquet
      chunks without temporary CSV files.

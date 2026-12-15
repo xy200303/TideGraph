@@ -9,6 +9,16 @@ module lives in a subdirectory, so its tags are prefixed: `sdks/go/vX.Y.Z`.
 
 ## [Unreleased]
 
+### Added
+
+- Distributed GPU worker shard execution (`ShardComputePlugin` in `tg-backend`, `WgpuShardComputePlugin`
+  and `CudaShardComputePlugin` in `tg-analytics-gpu`, `register_inproc_cluster_with_engine` in Rust,
+  and `register_inproc_cluster(..., worker_engine=...)` in Python): when `tidegraphd --engine gpu`
+  (or `start_worker(..., engine="gpu")` / `worker_engine="gpu"`) is configured, all 17 distributed
+  operators (all 3 `build_*` kernels plus all 14 iterative/structural distributed analytics operators)
+  execute on each worker's physical GPU with persistent per-job `1/P` VRAM shard caching and typed
+  `TGD1` wire propagation of `BackendNotAvailable` / `BackendUnsupported`.
+
 ## [0.4.1] - 2026-12-14
 
 ### Added
