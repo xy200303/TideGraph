@@ -9,6 +9,30 @@ module lives in a subdirectory, so its tags are prefixed: `sdks/go/vX.Y.Z`.
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-15
+
+### Added
+
+- Programmable node-feature edge construction and two-stage edge refinement (`NodeFeatureTable`,
+  `EdgeKernelSpec`, `build_from_kernel` / Python `@tg.edge_kernel` + `tg.build_edges`, `Graph::map_edges_kernel`
+  / Python `Graph.map_edges`, and native closure/callback `build_pairwise`): supports candidate pruning
+  (`AllPairs`, `SameGroup`, `SlidingWindow1D`, `SpatialGrid2D`, `SharedSparseToken`) without materializing
+  dense $N \times N$ matrices, dynamic edge orientation (`Directed`, `Undirected`, `Custom`), custom Arrow
+  edge property outputs, runtime-generated `wgpu` WGSL shaders on physical GPUs, and distributed tile
+  execution across `tg-distributed` CPU/GPU worker clusters.
+- Synchronous programmable message passing and generalized semirings (`PropagateSpec`, `Graph::propagate`
+  / Python `@tg.message_kernel` + `@tg.update_kernel` + `Graph.propagate`): supports scalar and multi-channel
+  vertex states across `Sum`, `Mean`, `Max`, `Min`, `Prod`, and `NoisyOr` reducers on in-memory CPU,
+  `< 1 MB` out-of-core disk-scanned graphs, physical GPU runtime WGSL pipelines (including 64-thread
+  cooperative super-hub reduction), and distributed sparse-boundary worker clusters.
+- Zero-edge factorized virtual operator graph (`ImplicitGraph` across Rust, C99 ABI, C++20, Go, and
+  Python): executes `pagerank`, `ppr`, `hits`, `eigenvector_centrality`, `katz_centrality`, `diffuse`,
+  and bounded `materialize_topk` directly in $O(N \cdot D)$ memory over `Identity`, `ReluNormalized`,
+  `ShiftedCosine`, and `PositiveRandomRbf` feature maps without storing explicit edges.
+- Expanded C99 ABI (`include/tidegraph.h` / `tg-ffi`) from 88 to 97 exported functions, with full
+  wrappers in C++20 (`tidegraph/tidegraph.hpp`), Go (`sdks/go`), and Python (`sdks/python`, including
+  zero-GIL `ctypes.CFUNCTYPE` / Numba `@cfunc` support in `tg.build_pairwise`).
+
 ## [0.4.2] - 2026-12-15
 
 ### Added
@@ -200,7 +224,8 @@ module lives in a subdirectory, so its tags are prefixed: `sdks/go/vX.Y.Z`.
 - First public release: Rust core with 64-byte-aligned CSR, similarity kernels, GPU and Flight ring
   tracks, and the Python, Go and C++ SDKs.
 
-[Unreleased]: https://github.com/xy200303/TideGraph/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/xy200303/TideGraph/compare/v0.4.3...HEAD
+[0.4.3]: https://github.com/xy200303/TideGraph/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/xy200303/TideGraph/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/xy200303/TideGraph/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/xy200303/TideGraph/compare/v0.3.0...v0.4.0

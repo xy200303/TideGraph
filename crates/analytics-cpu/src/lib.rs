@@ -4,11 +4,12 @@
 pub mod centrality;
 pub mod community;
 pub mod implicit_bi;
+pub mod propagate;
 pub mod traversal;
 
 use tg_backend::{
     AnalyticsOp, AnalyticsPlugin, BackendTier, CommunityResult, HitsResult, ImplicitPprResult,
-    PageRankResult, QualityObjective, Support, TriangleResult,
+    PageRankResult, PropagateResult, PropagateSpec, QualityObjective, Support, TriangleResult,
 };
 use tg_core::Result;
 use tg_model::{BackingKind, FeatureView, GraphStorageView, GraphView};
@@ -29,6 +30,7 @@ pub use community::{
 pub use implicit_bi::{
     EntityAllReduceHook, compute_implicit_ppr, compute_implicit_ppr_disk_sharded,
 };
+pub use propagate::{compute_propagate_cpu_rayon, compute_propagate_ooc_stream, state_l1_diff};
 pub use traversal::{
     compute_articulation_points_and_bridges_cpu, compute_astar_cpu_rustworkx,
     compute_bfs_cpu_rayon, compute_bfs_ooc_on_demand, compute_mst_cpu, compute_scc_cpu_tarjan,
@@ -356,6 +358,13 @@ impl AnalyticsPlugin for LocalCpuAnalyticsPlugin {
                 let mem = catalog.materialize_in_memory()?;
                 compute_triangles_cpu_rayon(&mem)
             }
+        }
+    }
+
+    fn propagate(&self, g: &GraphView<'_>, spec: &PropagateSpec) -> Result<PropagateResult> {
+        match g.storage {
+            GraphStorageView::InMemory(frag) => compute_propagate_cpu_rayon(&frag.csr, spec),
+            GraphStorageView::DiskScanned(catalog) => compute_propagate_ooc_stream(catalog, spec),
         }
     }
 }

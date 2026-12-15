@@ -10,8 +10,8 @@
 /* Library version. scripts/check_versions.py keeps it equal to the workspace Cargo.toml. */
 #define TG_VERSION_MAJOR 0
 #define TG_VERSION_MINOR 4
-#define TG_VERSION_PATCH 2
-#define TG_VERSION_STRING "0.4.2"
+#define TG_VERSION_PATCH 3
+#define TG_VERSION_STRING "0.4.3"
 
 #ifdef __cplusplus
 extern "C" {
@@ -71,6 +71,10 @@ typedef enum TgEngine {
 typedef struct TgGraph TgGraph;
 typedef struct TgFeatureSet TgFeatureSet;
 typedef struct TgVectorSet TgVectorSet;
+typedef struct TgImplicitGraph TgImplicitGraph;
+
+/* Zero-allocation pairwise edge scoring callback (`true` emits edge `u -> v` with `*out_weight`). */
+typedef bool (*TgPairScoreFn)(uint32_t u, uint32_t v, const void* user_data, float* out_weight);
 
 typedef struct TgF32Buffer {
     float* data;
@@ -672,6 +676,79 @@ TgStatus tg_graph_layout_forceatlas2(
     TgF32Buffer* out_x,
     TgF32Buffer* out_y
 );
+
+/* Programmable graph construction, edge mapping, synchronous message passing, and zero-edge ImplicitGraph. */
+TgStatus tg_build_pairwise_custom(
+    size_t num_nodes,
+    size_t top_k,
+    float threshold_tau,
+    bool directed,
+    TgPairScoreFn pair_fn,
+    const void* user_data,
+    TgGraph** out_graph
+);
+
+TgStatus tg_build_from_kernel_json(
+    const char* nodes_json,
+    const char* spec_json,
+    TgEngine engine,
+    TgGraph** out_graph
+);
+
+TgStatus tg_graph_map_edges_kernel_json(
+    const TgGraph* graph,
+    const char* nodes_json,
+    const char* spec_json,
+    TgGraph** out_graph
+);
+
+TgStatus tg_graph_propagate_json(
+    const TgGraph* graph,
+    const char* spec_json,
+    TgEngine engine,
+    TgF32Buffer* out_states,
+    size_t* out_channels,
+    uint32_t* out_iterations,
+    float* out_residual_l1
+);
+
+TgStatus tg_implicit_graph_create(
+    size_t num_nodes,
+    size_t dim,
+    const float* query_factors,
+    size_t query_len,
+    const float* key_factors,
+    size_t key_len,
+    const char* feature_map_json,
+    TgImplicitGraph** out_implicit
+);
+
+TgStatus tg_implicit_graph_pagerank(
+    const TgImplicitGraph* implicit_graph,
+    const uint32_t* seeds,
+    size_t seeds_len,
+    float alpha,
+    uint32_t max_iters,
+    float tol_l1,
+    TgF32Buffer* out_scores
+);
+
+TgStatus tg_implicit_graph_hits(
+    const TgImplicitGraph* implicit_graph,
+    uint32_t max_iters,
+    float tol,
+    TgF32Buffer* out_hubs,
+    TgF32Buffer* out_authorities
+);
+
+TgStatus tg_implicit_graph_materialize_topk(
+    const TgImplicitGraph* implicit_graph,
+    size_t top_k,
+    float threshold_tau,
+    TgGraph** out_graph
+);
+
+void tg_implicit_graph_free(TgImplicitGraph* implicit_graph);
 
 void tg_graph_free(TgGraph* graph);
 void tg_f32_buffer_free(TgF32Buffer buf);

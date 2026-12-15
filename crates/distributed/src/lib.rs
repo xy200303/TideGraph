@@ -25,4 +25,7 @@ pub use partitioner::{
     load_partition_shard_from_catalog,
 };
 pub use protocol::{WorkerServer, normalize_peer_addr};
-pub use transport::{InProcTransport, ReduceOp, TrafficModel, Transport, TransportStats};
+pub use transport::{
+    InProcTransport, ReduceOp, TRAFFIC_MODEL_BUILD_CUSTOM_KERNEL,
+    TRAFFIC_MODEL_PROPAGATE_SPARSE_BOUNDARY, TrafficModel, Transport, TransportStats,
+};

@@ -7,7 +7,9 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use tg_core::{EntityTileShard, Result};
+use tg_core::{EntityTileShard, Error, Result};
+
+use crate::programmable::PropagateSpec;
 
 /// Type-erased device-resident shard handle cached per `job_id` inside distributed workers.
 pub type OpaqueDeviceShard = Arc<dyn Any + Send + Sync>;
@@ -195,4 +197,32 @@ pub trait ShardComputePlugin: Send + Sync + 'static {
         cur_x_owned: &[f32],
         z_scaled: &[f32],
     ) -> Result<(Vec<f32>, f32)>;
+
+    /// Execute one programmable `propagate` superstep over a VRAM-cached worker shard.
+    #[allow(clippy::too_many_arguments)]
+    fn propagate_step(
+        &self,
+        handle: &OpaqueDeviceShard,
+        spec: &PropagateSpec,
+        iter: u32,
+        global_states: &[f32],
+        global_out_degs: &[u32],
+        global_in_degs: &[u32],
+        global_out_wsums: &[f32],
+    ) -> Result<(Vec<f32>, f64)> {
+        let _ = (
+            handle,
+            spec,
+            iter,
+            global_states,
+            global_out_degs,
+            global_in_degs,
+            global_out_wsums,
+        );
+        Err(Error::BackendUnsupported {
+            backend: self.name().to_string(),
+            algorithm: "propagate".to_string(),
+            reason: "distributed GPU shard propagate_step is not implemented on this plugin".into(),
+        })
+    }
 }

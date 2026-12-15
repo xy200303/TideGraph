@@ -5,15 +5,21 @@
 
 pub mod approx_minhash;
 pub mod cosine_knn;
+pub mod custom_build;
 pub mod exact_join;
 
 use tg_backend::{
-    BackendTier, DophSignatureShard, KernelOp, KernelPlugin, Support, TopKHeapWorkspace,
+    BackendTier, DophSignatureShard, EdgeKernelSpec, KernelOp, KernelPlugin, NodeFeatureTable,
+    Support, TopKHeapWorkspace,
 };
 use tg_core::{EntityTileShard, Result, VectorTileShard};
 
 pub use approx_minhash::minhash_topk_cpu_simd_inplace;
 pub use cosine_knn::cosine_knn_topk_cpu_simd_inplace;
+pub use custom_build::{
+    attach_computed_edge_attrs, build_from_kernel_cpu, build_pairwise_cpu_custom,
+    custom_edge_kernel_tile_cpu_inplace, map_edges_kernel_cpu,
+};
 pub use exact_join::{
     compute_prefix_len, jaccard_topk_cpu_roaring_inplace, jaccard_topk_cpu_simd_inplace,
     sorted_weighted_intersection,
@@ -76,6 +82,27 @@ impl KernelPlugin for CpuSimdKernelPlugin {
     ) -> Result<()> {
         cosine_knn_topk_cpu_simd_inplace(anchor_vecs, incoming_vecs, threshold_tau, workspace)
     }
+
+    fn custom_edge_kernel_tile(
+        &self,
+        nodes: &NodeFeatureTable,
+        spec: &EdgeKernelSpec,
+        anchor_start: usize,
+        anchor_count: usize,
+        incoming_start: usize,
+        incoming_count: usize,
+        workspace: &mut TopKHeapWorkspace,
+    ) -> Result<()> {
+        custom_edge_kernel_tile_cpu_inplace(
+            nodes,
+            spec,
+            anchor_start,
+            anchor_count,
+            incoming_start,
+            incoming_count,
+            workspace,
+        )
+    }
 }
 
 /// Multi-core CPU CRoaring compressed bitmap construction kernel plugin (`"cpu_roaring"`).
@@ -134,5 +161,26 @@ impl KernelPlugin for CpuRoaringKernelPlugin {
         workspace: &mut TopKHeapWorkspace,
     ) -> Result<()> {
         cosine_knn_topk_cpu_simd_inplace(anchor_vecs, incoming_vecs, threshold_tau, workspace)
+    }
+
+    fn custom_edge_kernel_tile(
+        &self,
+        nodes: &NodeFeatureTable,
+        spec: &EdgeKernelSpec,
+        anchor_start: usize,
+        anchor_count: usize,
+        incoming_start: usize,
+        incoming_count: usize,
+        workspace: &mut TopKHeapWorkspace,
+    ) -> Result<()> {
+        custom_edge_kernel_tile_cpu_inplace(
+            nodes,
+            spec,
+            anchor_start,
+            anchor_count,
+            incoming_start,
+            incoming_count,
+            workspace,
+        )
     }
 }

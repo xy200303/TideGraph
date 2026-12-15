@@ -9,8 +9,8 @@ use std::sync::{Arc, OnceLock};
 
 use bytemuck::{Pod, Zeroable};
 use tg_backend::{
-    BipartiteShardView, DagShardView, OpaqueDeviceShard, PartitionShardView, ShardComputePlugin,
-    ShardPullMode, ShardPullOutput, SymShardView,
+    BipartiteShardView, DagShardView, OpaqueDeviceShard, PartitionShardView, PropagateDirection,
+    PropagateSpec, ShardComputePlugin, ShardPullMode, ShardPullOutput, SymShardView,
 };
 use tg_core::{Error, Result};
 use tg_kernels_gpu::{
@@ -22,6 +22,7 @@ use wgpu::util::DeviceExt;
 use crate::gpu_analytics::{
     HUB_DEGREE_THRESHOLD, dispatch_threads_2d, dispatch_workgroups_2d, read_back_f32, read_back_u32,
 };
+use crate::gpu_propagate::{pack_adj_and_hubs, propagate_shard_step_gpu_wgpu};
 
 const MIRROR_SLOT_BIT: u32 = 0x8000_0000;
 const POS_INF_BITS: u32 = 0x7F80_0000;
@@ -932,6 +933,9 @@ struct GpuPartitionShard {
     in_raw_w_buf: wgpu::Buffer,
     in_norm_w_buf: wgpu::Buffer,
     in_hub_vids_buf: wgpu::Buffer,
+    num_in_edges: usize,
+    prop_in_adj_buf: wgpu::Buffer,
+    prop_out_adj_buf: wgpu::Buffer,
 }
 
 impl GpuPartitionShard {
@@ -976,6 +980,21 @@ impl GpuPartitionShard {
             }
         }
 
+        let in_global_srcs: Vec<u32> = view
+            .in_local_or_mirror_srcs
+            .iter()
+            .map(|&raw| {
+                let idx = raw as usize;
+                if idx < m {
+                    (view.start_node + idx) as u32
+                } else {
+                    view.mirror_gids[idx - m]
+                }
+            })
+            .collect();
+        let (prop_in_adj, _) = pack_adj_and_hubs(&in_indptr_u32, &in_global_srcs);
+        let (prop_out_adj, _) = pack_adj_and_hubs(&out_indptr_u32, view.out_indices);
+
         Ok(Self {
             out_indptr_buf: storage_u32_buf(d, "sh_out_ip", &out_indptr_u32),
             out_indices_buf: storage_u32_buf(d, "sh_out_idx", view.out_indices),
@@ -988,6 +1007,9 @@ impl GpuPartitionShard {
             in_raw_w_buf: storage_f32_buf(d, "sh_in_raw_w", view.in_raw_weights),
             in_norm_w_buf: storage_f32_buf(d, "sh_in_norm_w", view.in_norm_weights),
             in_hub_vids_buf: storage_u32_buf(d, "sh_in_hubs", &in_hubs),
+            num_in_edges: view.in_local_or_mirror_srcs.len(),
+            prop_in_adj_buf: storage_u32_buf(d, "sh_prop_in_adj", &prop_in_adj),
+            prop_out_adj_buf: storage_u32_buf(d, "sh_prop_out_adj", &prop_out_adj),
             global_num_nodes: view.global_num_nodes,
             start_node: view.start_node,
             num_local_nodes: m,
@@ -1004,6 +1026,9 @@ struct GpuSymShard {
     ctx: Arc<WgpuSharedContext>,
     start_node: usize,
     num_local_nodes: usize,
+    num_sym_edges: usize,
+    sym_hub_count: u32,
+    prop_sym_adj_buf: wgpu::Buffer,
     sym_indptr_buf: wgpu::Buffer,
     sym_indices_buf: wgpu::Buffer,
     sym_weights_buf: wgpu::Buffer,
@@ -1024,6 +1049,7 @@ impl GpuSymShard {
         let d = &ctx.device;
 
         let sym_ip_u32: Vec<u32> = sym.sym_indptr.iter().map(|&p| p as u32).collect();
+        let (prop_sym_adj, sym_hub_count) = pack_adj_and_hubs(&sym_ip_u32, sym.sym_indices);
         let mod_ip_u32: Vec<u32> = sym.mod_indptr.iter().map(|&p| p as u32).collect();
         let mod_w_f32: Vec<f32> = sym.mod_weights.iter().map(|&w| w as f32).collect();
         let scratch_bytes = ((sym.sym_indices.len().max(1)) * 4) as u64;
@@ -1042,6 +1068,9 @@ impl GpuSymShard {
         });
 
         Ok(Self {
+            num_sym_edges: sym.sym_indices.len(),
+            sym_hub_count,
+            prop_sym_adj_buf: storage_u32_buf(d, "sh_prop_sym_adj", &prop_sym_adj),
             sym_indptr_buf: storage_u32_buf(d, "sh_sym_ip", &sym_ip_u32),
             sym_indices_buf: storage_u32_buf(d, "sh_sym_idx", sym.sym_indices),
             sym_weights_buf: storage_f32_buf(d, "sh_sym_w", sym.sym_weights),
@@ -2486,6 +2515,74 @@ impl ShardComputePlugin for WgpuShardComputePlugin {
             .sum();
         Ok((next_x, diff_sum))
     }
+
+    fn propagate_step(
+        &self,
+        handle: &OpaqueDeviceShard,
+        spec: &PropagateSpec,
+        iter: u32,
+        global_states: &[f32],
+        global_out_degs: &[u32],
+        global_in_degs: &[u32],
+        global_out_wsums: &[f32],
+    ) -> Result<(Vec<f32>, f64)> {
+        if let Some(sh) = handle.downcast_ref::<GpuPartitionShard>() {
+            let (adj_buf, w_buf, num_edges, hub_count) = match spec.direction {
+                PropagateDirection::OutToIn => (
+                    &sh.prop_in_adj_buf,
+                    &sh.in_raw_w_buf,
+                    sh.num_in_edges,
+                    sh.in_hub_count,
+                ),
+                PropagateDirection::InToOut => (
+                    &sh.prop_out_adj_buf,
+                    &sh.out_weights_buf,
+                    sh.num_out_edges,
+                    sh.out_hub_count,
+                ),
+                PropagateDirection::Undirected => {
+                    return Err(Error::Internal(
+                        "Undirected propagate_step requires GpuSymShard handle".into(),
+                    ));
+                }
+            };
+            return propagate_shard_step_gpu_wgpu(
+                &sh.ctx.device,
+                &sh.ctx.queue,
+                sh.global_num_nodes,
+                sh.start_node,
+                sh.num_local_nodes,
+                num_edges,
+                hub_count,
+                adj_buf,
+                w_buf,
+                spec,
+                iter,
+                global_states,
+                global_out_degs,
+                global_in_degs,
+                global_out_wsums,
+            );
+        }
+        let sym = downcast_sym(handle)?;
+        propagate_shard_step_gpu_wgpu(
+            &sym.ctx.device,
+            &sym.ctx.queue,
+            global_out_degs.len(),
+            sym.start_node,
+            sym.num_local_nodes,
+            sym.num_sym_edges,
+            sym.sym_hub_count,
+            &sym.prop_sym_adj_buf,
+            &sym.sym_weights_buf,
+            spec,
+            iter,
+            global_states,
+            global_out_degs,
+            global_in_degs,
+            global_out_wsums,
+        )
+    }
 }
 
 /// Explicit NVIDIA GPU worker shard executor (`"cuda"`): verifies live NVIDIA CUDA device presence
@@ -2645,6 +2742,27 @@ impl ShardComputePlugin for CudaShardComputePlugin {
             alpha,
             cur_x_owned,
             z_scaled,
+        )
+    }
+
+    fn propagate_step(
+        &self,
+        handle: &OpaqueDeviceShard,
+        spec: &PropagateSpec,
+        iter: u32,
+        global_states: &[f32],
+        global_out_degs: &[u32],
+        global_in_degs: &[u32],
+        global_out_wsums: &[f32],
+    ) -> Result<(Vec<f32>, f64)> {
+        WgpuShardComputePlugin.propagate_step(
+            handle,
+            spec,
+            iter,
+            global_states,
+            global_out_degs,
+            global_in_degs,
+            global_out_wsums,
         )
     }
 }

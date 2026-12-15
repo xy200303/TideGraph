@@ -18,6 +18,7 @@ workspace = true
 
 [dependencies]
 bytemuck.workspace = true
+pollster.workspace = true
 tg-backend.workspace = true
 tg-core.workspace = true
 tg-kernels-gpu.workspace = true

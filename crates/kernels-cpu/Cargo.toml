@@ -17,6 +17,9 @@ description = "Pure CPU similarity and embedding construction kernels (PPJoin SI
 workspace = true
 
 [dependencies]
+ahash.workspace = true
+arrow-array.workspace = true
+arrow-schema.workspace = true
 pulp.workspace = true
 rayon.workspace = true
 roaring.workspace = true

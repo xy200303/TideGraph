@@ -7,13 +7,16 @@
 //! - `implicit_ppr` (2-step bipartite `Node -> Feature -> Node` scatter/gather without $O(N^2)$ projection)
 //! - `build_cosine_knn` (distributed L2-normalized `VectorTileShard` Top-$K$ Cosine KNN)
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use ahash::AHashMap;
 use rayon::prelude::*;
 use tg_backend::{
-    BipartiteShardView, DagShardView, Engine, KernelOp, OpaqueDeviceShard, ShardComputePlugin,
+    BipartiteShardView, CandidateBlocking, CompiledExpr, DagShardView, EdgeDirectionMode,
+    EdgeFeatureTable, EdgeKernelSpec, Engine, EvalContext, KernelExpr, KernelOp, NodeFeatureTable,
+    OpaqueDeviceShard, PropagateDirection, PropagateReduceOp, PropagateSpec, ShardComputePlugin,
     SymShardView, TopKHeapWorkspace, global_registry,
 };
 use tg_core::{EntityTileShard, Error, Result, VectorTileShard};
@@ -775,4 +778,468 @@ pub(crate) fn execute_build_cosine_tile(
         indices: csr.indices,
         weights: csr.weights,
     })
+}
+
+// ============================================================================
+// 8. DISTRIBUTED PROGRAMMABLE EDGE KERNEL & SPARSE-BOUNDARY PROPAGATE
+// ============================================================================
+
+pub(crate) fn expr_uses_extra_edge_meta(expr: &KernelExpr) -> bool {
+    match expr {
+        KernelExpr::EdgeAttr { .. } | KernelExpr::EdgeTimestamp => true,
+        KernelExpr::Let { value, body, .. } => {
+            expr_uses_extra_edge_meta(value) || expr_uses_extra_edge_meta(body)
+        }
+        KernelExpr::Unary { arg, .. } => expr_uses_extra_edge_meta(arg),
+        KernelExpr::Binary { lhs, rhs, .. } => {
+            expr_uses_extra_edge_meta(lhs) || expr_uses_extra_edge_meta(rhs)
+        }
+        KernelExpr::Clamp { val, lo, hi } => {
+            expr_uses_extra_edge_meta(val)
+                || expr_uses_extra_edge_meta(lo)
+                || expr_uses_extra_edge_meta(hi)
+        }
+        KernelExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            expr_uses_extra_edge_meta(cond)
+                || expr_uses_extra_edge_meta(then_expr)
+                || expr_uses_extra_edge_meta(else_expr)
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn validate_distributed_propagate_spec(
+    backend_name: &str,
+    spec: &PropagateSpec,
+) -> Result<()> {
+    let uses_extra = spec
+        .active_expr
+        .as_ref()
+        .is_some_and(expr_uses_extra_edge_meta)
+        || expr_uses_extra_edge_meta(&spec.message_expr)
+        || expr_uses_extra_edge_meta(&spec.update_expr);
+    if uses_extra {
+        return Err(Error::BackendUnsupported {
+            backend: backend_name.to_string(),
+            algorithm: "propagate".to_string(),
+            reason: "distributed partitioned shards carry topological edge weights only; fold extra Arrow edge columns or timestamps via map_edges_kernel first, or run on Engine::Cpu / Engine::Gpu".into(),
+        });
+    }
+    Ok(())
+}
+
+/// Evaluate a `1/P` anchor vertex slice `[anchor_start .. anchor_start + anchor_count)` of [`EdgeKernelSpec`]
+/// on a worker using `local_engine` (GPU WGSL pipeline cache or multi-core CPU Rayon).
+pub(crate) fn execute_build_custom_kernel_tile(
+    local_engine: &Engine,
+    anchor_start: usize,
+    anchor_count: usize,
+    nodes: &NodeFeatureTable,
+    spec: &EdgeKernelSpec,
+) -> Result<CsrTileWire> {
+    let n = nodes.num_nodes;
+    if anchor_count == 0 || n == 0 {
+        return Ok(CsrTileWire {
+            num_nodes: 0,
+            indptr: vec![0],
+            indices: Vec::new(),
+            weights: Vec::new(),
+        });
+    }
+
+    if matches!(spec.blocking, CandidateBlocking::AllPairs) && spec.top_k > 0 {
+        let work_est = anchor_count.saturating_mul(n);
+        let kernel = global_registry().resolve_kernel(
+            local_engine,
+            KernelOp::CustomEdgeKernel,
+            work_est,
+            spec.top_k,
+        )?;
+        let mut ws = TopKHeapWorkspace::new(anchor_start as u32, anchor_count, spec.top_k)?;
+        let tile = spec.tile_nodes.max(1);
+        let num_tiles = n.div_ceil(tile);
+        for tb in 0..num_tiles {
+            let b_start = tb * tile;
+            let b_cnt = (b_start + tile).min(n) - b_start;
+            kernel.custom_edge_kernel_tile(
+                nodes,
+                spec,
+                anchor_start,
+                anchor_count,
+                b_start,
+                b_cnt,
+                &mut ws,
+            )?;
+        }
+        let csr = ws.into_csr_tile()?;
+        return Ok(CsrTileWire {
+            num_nodes: csr.num_nodes,
+            indptr: csr.indptr,
+            indices: csr.indices,
+            weights: csr.weights,
+        });
+    }
+
+    if local_engine.is_explicit_gpu() {
+        return Err(Error::BackendUnsupported {
+            backend: local_engine.as_str().to_string(),
+            algorithm: "build_from_kernel".to_string(),
+            reason: "GPU worker custom_edge_kernel requires CandidateBlocking::AllPairs and 1 <= top_k <= 128".into(),
+        });
+    }
+
+    let mut tile_spec = spec.clone();
+    tile_spec.edge_attrs.clear();
+    if tile_spec.direction == EdgeDirectionMode::Undirected {
+        // Coordinator symmetrizes `to_undirected()` after concatenating all worker tiles; keep
+        // undirected pair scoring `max(f(u,v), f(v,u))` per row via `custom_edge_kernel_tile` if `AllPairs`,
+        // or slice rows `[anchor_start .. anchor_end)` from `build_from_kernel_cpu`.
+    }
+    let full_csr = tg_runtime::build_from_kernel_cpu(nodes, &tile_spec)?;
+    let end_row = (anchor_start + anchor_count).min(n);
+    let base_edge = full_csr.indptr[anchor_start];
+    let end_edge = full_csr.indptr[end_row];
+    let indptr: Vec<i64> = full_csr.indptr[anchor_start..=end_row]
+        .iter()
+        .map(|&p| p - base_edge)
+        .collect();
+    let indices = full_csr.indices[(base_edge as usize)..(end_edge as usize)].to_vec();
+    let weights = full_csr.weights[(base_edge as usize)..(end_edge as usize)].to_vec();
+    Ok(CsrTileWire {
+        num_nodes: end_row - anchor_start,
+        indptr,
+        indices,
+        weights,
+    })
+}
+
+#[inline]
+fn prop_l1_diff(a: f32, b: f32) -> f64 {
+    if a.to_bits() == b.to_bits() {
+        return 0.0;
+    }
+    let d = (a as f64) - (b as f64);
+    if d.is_nan() { 0.0 } else { d.abs() }
+}
+
+/// Worker-cached state for [`PropagateSpec`] enabling sparse boundary mirror exchange per superstep.
+pub(crate) struct LocalPropagateJob {
+    pub spec: PropagateSpec,
+    pub active_prog: Option<CompiledExpr>,
+    pub msg_prog: CompiledExpr,
+    pub upd_prog: CompiledExpr,
+    pub global_out_degs: Vec<u32>,
+    pub global_in_degs: Vec<u32>,
+    pub global_out_wsums: Vec<f32>,
+    /// Sorted unique remote vertex IDs (`gid < start_node || gid >= start_node + num_local_nodes`)
+    /// pulled by this worker's edges.
+    pub boundary_gids: Vec<u32>,
+    /// Worker-local copy of `[global_num_nodes * channels]`, updated exclusively on `owned` + `boundary_gids` slots.
+    pub cur_global_states: Mutex<Vec<f32>>,
+}
+
+impl LocalPropagateJob {
+    pub fn new(
+        mut spec: PropagateSpec,
+        shard: &GraphPartitionShard,
+        sym: Option<&LocalSymShard>,
+        global_out_degs: Vec<u32>,
+        global_in_degs: Vec<u32>,
+        global_out_wsums: Vec<f32>,
+    ) -> Result<Self> {
+        validate_distributed_propagate_spec("distributed", &spec)?;
+        if let Some(ref mut nt) = spec.node_features {
+            nt.ensure_derived_caches()?;
+        }
+        let nodes_ref = spec.node_features.as_ref();
+        let empty_edges = EdgeFeatureTable::default();
+        let active_prog = match &spec.active_expr {
+            Some(e) => Some(CompiledExpr::compile(e, nodes_ref, Some(&empty_edges))?),
+            None => None,
+        };
+        let msg_prog = CompiledExpr::compile(&spec.message_expr, nodes_ref, Some(&empty_edges))?;
+        let upd_prog = CompiledExpr::compile(&spec.update_expr, nodes_ref, Some(&empty_edges))?;
+
+        let start = shard.start_node;
+        let end = start + shard.num_local_nodes;
+        let boundary_gids: Vec<u32> = match spec.direction {
+            PropagateDirection::OutToIn => shard.mirror_gids.clone(),
+            PropagateDirection::InToOut => {
+                let mut v: Vec<u32> = shard
+                    .out_indices
+                    .iter()
+                    .copied()
+                    .filter(|&gid| (gid as usize) < start || (gid as usize) >= end)
+                    .collect();
+                v.sort_unstable();
+                v.dedup();
+                v
+            }
+            PropagateDirection::Undirected => {
+                let sym_sh = sym.ok_or_else(|| {
+                    Error::Internal("Undirected LocalPropagateJob requires LocalSymShard".into())
+                })?;
+                let mut v: Vec<u32> = sym_sh
+                    .sym_indices
+                    .iter()
+                    .copied()
+                    .filter(|&gid| (gid as usize) < start || (gid as usize) >= end)
+                    .collect();
+                v.sort_unstable();
+                v.dedup();
+                v
+            }
+        };
+
+        let init_copy = spec.init_state.clone();
+        Ok(Self {
+            spec,
+            active_prog,
+            msg_prog,
+            upd_prog,
+            global_out_degs,
+            global_in_degs,
+            global_out_wsums,
+            boundary_gids,
+            cur_global_states: Mutex::new(init_copy),
+        })
+    }
+}
+
+pub(crate) fn execute_propagate_step(
+    local_engine: &Engine,
+    job: &LocalPropagateJob,
+    shard: &GraphPartitionShard,
+    sym: Option<&LocalSymShard>,
+    iter: u32,
+    boundary_states: &[f32],
+) -> Result<(Vec<f32>, f64)> {
+    let m = shard.num_local_nodes;
+    let channels = job.spec.channels.max(1);
+    if m == 0 {
+        return Ok((Vec::new(), 0.0));
+    }
+    if boundary_states.len() != job.boundary_gids.len() * channels {
+        return Err(Error::InvalidArgument(format!(
+            "propagate boundary_states length {} != boundary_gids ({}) * channels ({})",
+            boundary_states.len(),
+            job.boundary_gids.len(),
+            channels
+        )));
+    }
+
+    let mut states_guard = job
+        .cur_global_states
+        .lock()
+        .map_err(|_| Error::Internal("poisoned LocalPropagateJob state mutex".into()))?;
+    for (b_idx, &gid_u32) in job.boundary_gids.iter().enumerate() {
+        let gid = gid_u32 as usize;
+        let dst = &mut states_guard[(gid * channels)..((gid + 1) * channels)];
+        let src = &boundary_states[(b_idx * channels)..((b_idx + 1) * channels)];
+        dst.copy_from_slice(src);
+    }
+
+    let work_est = match job.spec.direction {
+        PropagateDirection::Undirected => sym.map_or(m, |s| s.sym_indices.len().max(m)),
+        _ => shard.edge_work_estimate(),
+    };
+
+    if let Some(gpu) = global_registry().resolve_shard_plugin(local_engine, work_est)? {
+        let dev = match job.spec.direction {
+            PropagateDirection::Undirected => {
+                let sym_sh = sym.ok_or_else(|| {
+                    Error::Internal("Undirected GPU propagate_step requires LocalSymShard".into())
+                })?;
+                sym_sh.get_or_upload_device(gpu.as_ref())?
+            }
+            _ => shard.get_or_upload_device(gpu.as_ref())?,
+        };
+        let (next_owned, local_diff) = gpu.propagate_step(
+            &dev,
+            &job.spec,
+            iter,
+            &states_guard,
+            &job.global_out_degs,
+            &job.global_in_degs,
+            &job.global_out_wsums,
+        )?;
+        let s_off = shard.start_node * channels;
+        states_guard[s_off..(s_off + m * channels)].copy_from_slice(&next_owned);
+        return Ok((next_owned, local_diff));
+    }
+
+    let cur_states: &[f32] = &states_guard;
+    let nodes_ref = job.spec.node_features.as_ref();
+    let empty_edges = EdgeFeatureTable::default();
+    let mut next_owned = vec![0.0_f32; m * channels];
+
+    next_owned
+        .par_chunks_mut(channels)
+        .enumerate()
+        .for_each(|(local_v, out_row)| {
+            let v_gid = shard.start_node + local_v;
+            for (c, out_slot) in out_row.iter_mut().enumerate() {
+                let mut acc = job.spec.reduce_op.identity();
+                let mut active_cnt = 0_u32;
+
+                match job.spec.direction {
+                    PropagateDirection::OutToIn => {
+                        let s = shard.in_indptr[local_v] as usize;
+                        let e = shard.in_indptr[local_v + 1] as usize;
+                        for pos in s..e {
+                            let raw = shard.in_local_or_mirror_srcs[pos] as usize;
+                            let u_gid = if raw < m {
+                                shard.start_node + raw
+                            } else {
+                                shard.mirror_gids[raw - m] as usize
+                            };
+                            let w = shard.in_raw_weights[pos];
+                            let ctx = EvalContext {
+                                u: u_gid,
+                                v: v_gid,
+                                nodes: nodes_ref,
+                                edges: Some(&empty_edges),
+                                edge_idx: 0,
+                                edge_weight: w,
+                                edge_ts_ms: None,
+                                states: cur_states,
+                                init_states: &job.spec.init_state,
+                                channels,
+                                cur_channel: c,
+                                agg_val: 0.0,
+                                has_msg: false,
+                                out_degrees: &job.global_out_degs,
+                                in_degrees: &job.global_in_degs,
+                                out_weight_sums: &job.global_out_wsums,
+                                iter,
+                            };
+                            if let Some(ref ap) = job.active_prog
+                                && ap.eval(&ctx) == 0.0
+                            {
+                                continue;
+                            }
+                            let msg = job.msg_prog.eval(&ctx);
+                            acc = job.spec.reduce_op.combine(acc, msg);
+                            active_cnt += 1;
+                        }
+                    }
+                    PropagateDirection::InToOut => {
+                        let s = shard.out_indptr[local_v] as usize;
+                        let e = shard.out_indptr[local_v + 1] as usize;
+                        for pos in s..e {
+                            let u_gid = shard.out_indices[pos] as usize;
+                            let w = shard.out_weights[pos];
+                            let ctx = EvalContext {
+                                u: u_gid,
+                                v: v_gid,
+                                nodes: nodes_ref,
+                                edges: Some(&empty_edges),
+                                edge_idx: 0,
+                                edge_weight: w,
+                                edge_ts_ms: None,
+                                states: cur_states,
+                                init_states: &job.spec.init_state,
+                                channels,
+                                cur_channel: c,
+                                agg_val: 0.0,
+                                has_msg: false,
+                                out_degrees: &job.global_out_degs,
+                                in_degrees: &job.global_in_degs,
+                                out_weight_sums: &job.global_out_wsums,
+                                iter,
+                            };
+                            if let Some(ref ap) = job.active_prog
+                                && ap.eval(&ctx) == 0.0
+                            {
+                                continue;
+                            }
+                            let msg = job.msg_prog.eval(&ctx);
+                            acc = job.spec.reduce_op.combine(acc, msg);
+                            active_cnt += 1;
+                        }
+                    }
+                    PropagateDirection::Undirected => {
+                        if let Some(sym_sh) = sym {
+                            let s = sym_sh.sym_indptr[local_v];
+                            let e = sym_sh.sym_indptr[local_v + 1];
+                            for pos in s..e {
+                                let u_gid = sym_sh.sym_indices[pos] as usize;
+                                let w = sym_sh.sym_weights[pos];
+                                let ctx = EvalContext {
+                                    u: u_gid,
+                                    v: v_gid,
+                                    nodes: nodes_ref,
+                                    edges: Some(&empty_edges),
+                                    edge_idx: 0,
+                                    edge_weight: w,
+                                    edge_ts_ms: None,
+                                    states: cur_states,
+                                    init_states: &job.spec.init_state,
+                                    channels,
+                                    cur_channel: c,
+                                    agg_val: 0.0,
+                                    has_msg: false,
+                                    out_degrees: &job.global_out_degs,
+                                    in_degrees: &job.global_in_degs,
+                                    out_weight_sums: &job.global_out_wsums,
+                                    iter,
+                                };
+                                if let Some(ref ap) = job.active_prog
+                                    && ap.eval(&ctx) == 0.0
+                                {
+                                    continue;
+                                }
+                                let msg = job.msg_prog.eval(&ctx);
+                                acc = job.spec.reduce_op.combine(acc, msg);
+                                active_cnt += 1;
+                            }
+                        }
+                    }
+                }
+
+                let has_msg = active_cnt > 0;
+                let agg_val = if !has_msg {
+                    0.0
+                } else if job.spec.reduce_op == PropagateReduceOp::Mean {
+                    acc / (active_cnt as f32)
+                } else {
+                    acc
+                };
+                let upd_ctx = EvalContext {
+                    u: v_gid,
+                    v: v_gid,
+                    nodes: nodes_ref,
+                    edges: Some(&empty_edges),
+                    edge_idx: 0,
+                    edge_weight: 0.0,
+                    edge_ts_ms: None,
+                    states: cur_states,
+                    init_states: &job.spec.init_state,
+                    channels,
+                    cur_channel: c,
+                    agg_val,
+                    has_msg,
+                    out_degrees: &job.global_out_degs,
+                    in_degrees: &job.global_in_degs,
+                    out_weight_sums: &job.global_out_wsums,
+                    iter,
+                };
+                *out_slot = job.upd_prog.eval(&upd_ctx);
+            }
+        });
+
+    let s_off = shard.start_node * channels;
+    let prev_owned = &states_guard[s_off..(s_off + m * channels)];
+    let local_diff: f64 = next_owned
+        .iter()
+        .zip(prev_owned.iter())
+        .map(|(&a, &b)| prop_l1_diff(a, b))
+        .sum();
+    states_guard[s_off..(s_off + m * channels)].copy_from_slice(&next_owned);
+
+    Ok((next_owned, local_diff))
 }

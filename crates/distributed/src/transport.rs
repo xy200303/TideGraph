@@ -33,6 +33,23 @@ pub struct TrafficModel {
     pub bytes_complexity: &'static str,
 }
 
+/// Declared traffic model for distributed programmable graph construction (`OP_BUILD_KERNEL_TILE`):
+/// 1 tile request + 1 Top-$K$ tile response per worker ($P$ messages total, linear in feature table & output Top-$K$ edges).
+pub const TRAFFIC_MODEL_BUILD_CUSTOM_KERNEL: TrafficModel = TrafficModel {
+    topology: "scatter-gather-tiles",
+    messages_per_round: "P",
+    bytes_complexity: "O(P * |NodeFeatureTable| + N * top_k)",
+};
+
+/// Declared traffic model for distributed programmable message passing (`OP_PROPAGATE_STEP`):
+/// 1 sparse boundary state push + 1 owned state slice pull per worker per superstep ($P$ messages/round,
+/// byte volume strictly linear in cut boundary vertices $|V_{\text{boundary}}| \cdot C$ + owned partition $(N/P) \cdot C$).
+pub const TRAFFIC_MODEL_PROPAGATE_SPARSE_BOUNDARY: TrafficModel = TrafficModel {
+    topology: "p2p-sparse-boundary",
+    messages_per_round: "P",
+    bytes_complexity: "O(|V_boundary| * C + N * C)",
+};
+
 /// Cumulative unthrottled byte and message counters observed on a transport or cluster handle.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransportStats {

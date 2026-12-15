@@ -1,7 +1,7 @@
 //! Thin PyO3 native extension binding the `tidegraph` facade to Python (`import tidegraph as tg`).
 //! Zero compute or scheduling logic is duplicated here.
 
-#![allow(clippy::too_many_arguments)]
+#![allow(clippy::too_many_arguments, linker_messages)]
 
 mod plugin_bridge;
 mod zero_copy;
@@ -13,8 +13,9 @@ use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use tidegraph::{
-    self as tg, ArrowEdgeOpts, BuildOpts, CsvEdgeOpts, CsvFeatureOpts, Engine, Error, FeatureSet,
-    Graph, QualityObjective, VectorPrecision, VectorSet, VizOpts,
+    self as tg, ArrowEdgeOpts, BuildOpts, CsvEdgeOpts, CsvFeatureOpts, EdgeKernelSpec, Engine,
+    Error, FeatureSet, Graph, ImplicitFeatureMap, ImplicitGraph, NodeFeatureTable, PropagateSpec,
+    QualityObjective, VectorPrecision, VectorSet, VizOpts,
 };
 
 use plugin_bridge::{
@@ -111,6 +112,84 @@ fn parse_py_engine(engine: Option<&str>) -> PyResult<Engine> {
         None => tg::resolve_engine(None).map_err(to_py_err),
         Some(name) => Engine::parse_str(name).map_err(to_py_err),
     }
+}
+
+fn extract_node_feature_table(
+    py: Python<'_>,
+    nodes: Option<&Bound<'_, PyAny>>,
+    node_name_col: Option<&str>,
+    vectors: Option<&Bound<'_, PyAny>>,
+    vector_dim: Option<usize>,
+    sparse_features: Option<&PyFeatureSet>,
+    num_nodes_hint: Option<usize>,
+) -> PyResult<Option<NodeFeatureTable>> {
+    let has_any = nodes.is_some_and(|n| !n.is_none())
+        || vectors.is_some_and(|v| !v.is_none())
+        || sparse_features.is_some();
+    if !has_any {
+        return Ok(num_nodes_hint.map(NodeFeatureTable::new));
+    }
+
+    let mut table = if let Some(n_obj) = nodes
+        && !n_obj.is_none()
+    {
+        let batches = extract_arrow_batches(py, n_obj)?;
+        NodeFeatureTable::from_arrow_batches(&batches, node_name_col).map_err(to_py_err)?
+    } else if let Some(v_obj) = vectors
+        && !v_obj.is_none()
+    {
+        let inferred_n = if let Ok(vs) = v_obj.downcast::<PyVectorSet>() {
+            vs.borrow().inner.num_nodes()
+        } else {
+            let dim = vector_dim.ok_or_else(|| {
+                InvalidArgumentError::new_err(
+                    "vector_dim is required when passing raw f32 vectors without a VectorSet",
+                )
+            })?;
+            if dim == 0 {
+                return Err(InvalidArgumentError::new_err("vector_dim must be >= 1"));
+            }
+            let flat = f32_payload(v_obj, "vectors")?;
+            if flat.len() % dim != 0 {
+                return Err(InvalidArgumentError::new_err(format!(
+                    "vectors length {} is not divisible by vector_dim {}",
+                    flat.len(),
+                    dim
+                )));
+            }
+            flat.len() / dim
+        };
+        NodeFeatureTable::new(inferred_n)
+    } else if let Some(fs) = sparse_features {
+        NodeFeatureTable::new(fs.inner.num_nodes())
+    } else {
+        NodeFeatureTable::new(num_nodes_hint.unwrap_or(0))
+    };
+
+    if let Some(v_obj) = vectors
+        && !v_obj.is_none()
+    {
+        if let Ok(vs) = v_obj.downcast::<PyVectorSet>() {
+            table = table
+                .with_dense_vector_set(vs.borrow().inner.as_dense_arc())
+                .map_err(to_py_err)?;
+        } else {
+            let dim = vector_dim.ok_or_else(|| {
+                InvalidArgumentError::new_err(
+                    "vector_dim is required when passing raw f32 vectors",
+                )
+            })?;
+            let flat = f32_payload(v_obj, "vectors")?;
+            table = table.with_raw_vectors(dim, flat).map_err(to_py_err)?;
+        }
+    }
+
+    if let Some(fs) = sparse_features {
+        let bip = fs.inner.to_bipartite_arc().map_err(to_py_err)?;
+        table = table.with_sparse_feature_set(bip).map_err(to_py_err)?;
+    }
+
+    Ok(Some(table))
 }
 
 #[pyclass(name = "NativeGraph")]
@@ -875,6 +954,68 @@ impl PyGraph {
         let inner = self.inner.clone();
         on_thread(py, move || inner.clustering_coefficient_on(eng))
     }
+
+    #[pyo3(signature = (spec_json, nodes=None, node_name_col=None, vectors=None, vector_dim=None, sparse_features=None))]
+    fn map_edges_kernel(
+        &self,
+        py: Python<'_>,
+        spec_json: &str,
+        nodes: Option<&Bound<'_, PyAny>>,
+        node_name_col: Option<&str>,
+        vectors: Option<&Bound<'_, PyAny>>,
+        vector_dim: Option<usize>,
+        sparse_features: Option<&PyFeatureSet>,
+    ) -> PyResult<PyGraph> {
+        let spec = EdgeKernelSpec::from_json(spec_json).map_err(to_py_err)?;
+        let nt_opt = extract_node_feature_table(
+            py,
+            nodes,
+            node_name_col,
+            vectors,
+            vector_dim,
+            sparse_features,
+            None,
+        )?;
+        let inner = self.inner.clone();
+        on_thread(py, move || {
+            let mapped = inner.map_edges_kernel(nt_opt.as_ref(), &spec)?;
+            Ok(PyGraph { inner: mapped })
+        })
+    }
+
+    #[pyo3(signature = (spec_json, init_state, channels=1, nodes=None, node_name_col=None, vectors=None, vector_dim=None, sparse_features=None, engine=None))]
+    fn propagate_kernel(
+        &self,
+        py: Python<'_>,
+        spec_json: &str,
+        init_state: &Bound<'_, PyAny>,
+        channels: usize,
+        nodes: Option<&Bound<'_, PyAny>>,
+        node_name_col: Option<&str>,
+        vectors: Option<&Bound<'_, PyAny>>,
+        vector_dim: Option<usize>,
+        sparse_features: Option<&PyFeatureSet>,
+        engine: Option<&str>,
+    ) -> PyResult<(Vec<f32>, usize, u32, f32)> {
+        let mut spec = PropagateSpec::from_json(spec_json).map_err(to_py_err)?;
+        spec.init_state = f32_payload(init_state, "init_state")?;
+        spec.channels = channels.max(1);
+        spec.node_features = extract_node_feature_table(
+            py,
+            nodes,
+            node_name_col,
+            vectors,
+            vector_dim,
+            sparse_features,
+            None,
+        )?;
+        let eng = parse_py_engine(engine)?;
+        let inner = self.inner.clone();
+        on_thread(py, move || {
+            let res = inner.propagate_on(&spec, eng)?;
+            Ok((res.states, res.channels, res.iterations, res.residual_l1))
+        })
+    }
 }
 
 #[pyclass(name = "NativeFeatureSet")]
@@ -1445,6 +1586,247 @@ fn py_import_edges_bytes(
     })
 }
 
+#[pyclass(name = "NativeImplicitGraph")]
+#[derive(Clone)]
+pub struct PyImplicitGraph {
+    inner: ImplicitGraph,
+    raw_dim: usize,
+}
+
+#[pymethods]
+impl PyImplicitGraph {
+    #[new]
+    #[pyo3(signature = (num_nodes, dim, query_factors, key_factors=None, feature_map_json=None, node_names=None))]
+    fn new(
+        py: Python<'_>,
+        num_nodes: usize,
+        dim: usize,
+        query_factors: &Bound<'_, PyAny>,
+        key_factors: Option<&Bound<'_, PyAny>>,
+        feature_map_json: Option<&str>,
+        node_names: Option<Vec<String>>,
+    ) -> PyResult<Self> {
+        let q_vec = f32_payload(query_factors, "query_factors")?;
+        let k_vec = match key_factors {
+            Some(k) if !k.is_none() => Some(f32_payload(k, "key_factors")?),
+            _ => None,
+        };
+        let fmap = match feature_map_json {
+            Some(s) if !s.trim().is_empty() => ImplicitFeatureMap::from_json(s).map_err(to_py_err)?,
+            _ => ImplicitFeatureMap::Identity,
+        };
+        on_thread(py, move || {
+            let ig = ImplicitGraph::from_factors(
+                num_nodes,
+                dim,
+                &q_vec,
+                k_vec.as_deref(),
+                fmap,
+                node_names,
+            )?;
+            Ok(Self {
+                inner: ig,
+                raw_dim: dim,
+            })
+        })
+    }
+
+    #[getter]
+    fn num_nodes(&self) -> usize {
+        self.inner.num_nodes()
+    }
+
+    #[getter]
+    fn raw_dim(&self) -> usize {
+        self.raw_dim
+    }
+
+    #[getter]
+    fn effective_dim(&self) -> usize {
+        self.inner.latent_dim()
+    }
+
+    #[getter]
+    fn is_symmetric(&self) -> bool {
+        self.inner.is_symmetric()
+    }
+
+    fn out_degrees(&self) -> Vec<f32> {
+        self.inner.out_degrees().to_vec()
+    }
+
+    fn in_degrees(&self) -> Vec<f32> {
+        self.inner.in_degrees().to_vec()
+    }
+
+    fn spmv_forward(&self, py: Python<'_>, x: &Bound<'_, PyAny>) -> PyResult<Vec<f32>> {
+        let xv = f32_payload(x, "x")?;
+        let inner = self.inner.clone();
+        on_thread(py, move || inner.spmv_forward(&xv))
+    }
+
+    fn spmv_transpose(&self, py: Python<'_>, x: &Bound<'_, PyAny>) -> PyResult<Vec<f32>> {
+        let xv = f32_payload(x, "x")?;
+        let inner = self.inner.clone();
+        on_thread(py, move || inner.spmv_transpose(&xv))
+    }
+
+    #[pyo3(signature = (alpha=0.85, max_iters=50, tol_l1=1e-6))]
+    fn pagerank(
+        &self,
+        py: Python<'_>,
+        alpha: f32,
+        max_iters: u32,
+        tol_l1: f32,
+    ) -> PyResult<Vec<f32>> {
+        let inner = self.inner.clone();
+        on_thread(py, move || Ok(inner.pagerank(alpha, max_iters, tol_l1)?.scores))
+    }
+
+    #[pyo3(signature = (seeds, alpha=0.85, max_iters=50, tol_l1=1e-6))]
+    fn ppr(
+        &self,
+        py: Python<'_>,
+        seeds: Vec<u32>,
+        alpha: f32,
+        max_iters: u32,
+        tol_l1: f32,
+    ) -> PyResult<Vec<f32>> {
+        let inner = self.inner.clone();
+        on_thread(py, move || Ok(inner.ppr(&seeds, alpha, max_iters, tol_l1)?.scores))
+    }
+
+    #[pyo3(signature = (max_iters=50, tol=1e-6))]
+    fn hits(
+        &self,
+        py: Python<'_>,
+        max_iters: u32,
+        tol: f32,
+    ) -> PyResult<(Vec<f32>, Vec<f32>)> {
+        let inner = self.inner.clone();
+        on_thread(py, move || {
+            let r = inner.hits(max_iters, tol)?;
+            Ok((r.hubs, r.authorities))
+        })
+    }
+
+    #[pyo3(signature = (max_iters=100, tol=1e-6))]
+    fn eigenvector_centrality(
+        &self,
+        py: Python<'_>,
+        max_iters: u32,
+        tol: f32,
+    ) -> PyResult<Vec<f32>> {
+        let inner = self.inner.clone();
+        on_thread(py, move || Ok(inner.eigenvector_centrality(max_iters, tol)?.scores))
+    }
+
+    #[pyo3(signature = (alpha=0.1, beta=1.0, max_iters=100, tol=1e-6))]
+    fn katz_centrality(
+        &self,
+        py: Python<'_>,
+        alpha: f32,
+        beta: f32,
+        max_iters: u32,
+        tol: f32,
+    ) -> PyResult<Vec<f32>> {
+        let inner = self.inner.clone();
+        on_thread(py, move || Ok(inner.katz_centrality(alpha, beta, max_iters, tol)?.scores))
+    }
+
+    #[pyo3(signature = (signal, channels=1, alpha=0.5, steps=3))]
+    fn diffuse(
+        &self,
+        py: Python<'_>,
+        signal: &Bound<'_, PyAny>,
+        channels: usize,
+        alpha: f32,
+        steps: u32,
+    ) -> PyResult<Vec<f32>> {
+        let sig = f32_payload(signal, "signal")?;
+        let inner = self.inner.clone();
+        on_thread(py, move || inner.diffuse(&sig, channels, alpha, steps))
+    }
+
+    #[pyo3(signature = (top_k=16, threshold_tau=0.0))]
+    fn materialize_topk(
+        &self,
+        py: Python<'_>,
+        top_k: usize,
+        threshold_tau: f32,
+    ) -> PyResult<PyGraph> {
+        let inner = self.inner.clone();
+        on_thread(py, move || {
+            let g = inner.materialize_topk(top_k, threshold_tau)?;
+            Ok(PyGraph { inner: g })
+        })
+    }
+}
+
+#[pyfunction]
+#[pyo3(signature = (spec_json, nodes=None, node_name_col=None, vectors=None, vector_dim=None, sparse_features=None, num_nodes=None, engine=None))]
+fn py_build_from_kernel(
+    py: Python<'_>,
+    spec_json: &str,
+    nodes: Option<&Bound<'_, PyAny>>,
+    node_name_col: Option<&str>,
+    vectors: Option<&Bound<'_, PyAny>>,
+    vector_dim: Option<usize>,
+    sparse_features: Option<&PyFeatureSet>,
+    num_nodes: Option<usize>,
+    engine: Option<&str>,
+) -> PyResult<PyGraph> {
+    let spec = EdgeKernelSpec::from_json(spec_json).map_err(to_py_err)?;
+    let table = extract_node_feature_table(
+        py,
+        nodes,
+        node_name_col,
+        vectors,
+        vector_dim,
+        sparse_features,
+        num_nodes,
+    )?
+    .ok_or_else(|| {
+        InvalidArgumentError::new_err(
+            "build_edges requires at least one of nodes, vectors, sparse_features, or num_nodes",
+        )
+    })?;
+    let eng = parse_py_engine(engine)?;
+    on_thread(py, move || {
+        let g = tg::build_from_kernel_on(&table, &spec, eng)?;
+        Ok(PyGraph { inner: g })
+    })
+}
+
+#[pyfunction]
+#[pyo3(signature = (num_nodes, top_k, threshold_tau, directed, fn_addr, user_data_addr=0))]
+fn py_build_pairwise_cfunc(
+    py: Python<'_>,
+    num_nodes: usize,
+    top_k: usize,
+    threshold_tau: f32,
+    directed: bool,
+    fn_addr: usize,
+    user_data_addr: usize,
+) -> PyResult<PyGraph> {
+    if fn_addr == 0 {
+        return Err(InvalidArgumentError::new_err(
+            "fn_addr must be a non-zero C / Numba cfunc function pointer",
+        ));
+    }
+    type RawPairFn =
+        unsafe extern "C" fn(u32, u32, *const std::ffi::c_void, *mut f32) -> bool;
+    on_thread(py, move || {
+        let cb: RawPairFn = unsafe { std::mem::transmute(fn_addr) };
+        let g = tg::build_pairwise(num_nodes, top_k, threshold_tau, directed, move |u, v| {
+            let mut w = 0.0_f32;
+            let keep = unsafe { cb(u, v, user_data_addr as *const std::ffi::c_void, &mut w) };
+            keep.then_some(w)
+        })?;
+        Ok(PyGraph { inner: g })
+    })
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
@@ -1468,6 +1850,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
         py.get_type::<TideGraphRuntimeError>(),
     )?;
     m.add_class::<PyGraph>()?;
+    m.add_class::<PyImplicitGraph>()?;
     m.add_class::<PyFeatureSet>()?;
     m.add_class::<PyVectorSet>()?;
     m.add_class::<PyBufferView>()?;
@@ -1502,5 +1885,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_load_features_parquet, m)?)?;
     m.add_function(wrap_pyfunction!(py_encode_features_slice, m)?)?;
     m.add_function(wrap_pyfunction!(py_load_vectors, m)?)?;
+    m.add_function(wrap_pyfunction!(py_build_from_kernel, m)?)?;
+    m.add_function(wrap_pyfunction!(py_build_pairwise_cfunc, m)?)?;
     Ok(())
 }

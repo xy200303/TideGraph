@@ -150,9 +150,7 @@ def register_backend(
 ) -> None:
     """Register a Python analytics backend plugin directly into Rust's `BackendRegistry`."""
     raw_ops: Sequence[Any] = (
-        supported_ops
-        if supported_ops is not None
-        else getattr(handler, "supported_ops", ())
+        supported_ops if supported_ops is not None else getattr(handler, "supported_ops", ())
     )
     ops: list[str] = [str(item) for item in raw_ops]
     native.py_register_backend(name, ops, handler, tier)

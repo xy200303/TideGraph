@@ -17,9 +17,10 @@ use std::thread;
 
 use rayon::prelude::*;
 use tg_backend::{
-    AnalyticsOp, AnalyticsPlugin, BackendTier, CommunityResult, Engine, HitsResult,
-    ImplicitPprResult, PageRankResult, SimilarityMode, Support, TopKHeapWorkspace, TriangleResult,
-    UNREACHABLE_HOP, compact_labels_inplace, register_analytics_plugin,
+    AnalyticsOp, AnalyticsPlugin, BackendTier, CommunityResult, CompiledExpr, EdgeDirectionMode,
+    EdgeKernelSpec, Engine, HitsResult, ImplicitPprResult, NodeFeatureTable, PageRankResult,
+    PropagateDirection, PropagateResult, PropagateSpec, SimilarityMode, Support, TopKHeapWorkspace,
+    TriangleResult, UNREACHABLE_HOP, compact_labels_inplace, register_analytics_plugin,
 };
 use tg_core::{CsrGraph, EntityTileShard, Error, Result};
 use tg_model::{BackingKind, FeatureView, GraphStorageView, GraphView};
@@ -29,31 +30,38 @@ use tg_runtime::{
 };
 
 use crate::ops::{
-    LocalBipartiteShard, LocalSymShard, build_local_dag_shard, compute_bipartite_shard_df,
-    execute_bipartite_gather, execute_bipartite_scatter, execute_build_cosine_tile,
-    execute_forward_spmv_step, execute_kcore_hindex_step, execute_lpa_step,
-    execute_modularity_shard, execute_sssp_relax, execute_triangles_shard, validate_nonneg_weights,
+    LocalBipartiteShard, LocalPropagateJob, LocalSymShard, build_local_dag_shard,
+    compute_bipartite_shard_df, execute_bipartite_gather, execute_bipartite_scatter,
+    execute_build_cosine_tile, execute_build_custom_kernel_tile, execute_forward_spmv_step,
+    execute_kcore_hindex_step, execute_lpa_step, execute_modularity_shard, execute_propagate_step,
+    execute_sssp_relax, execute_triangles_shard, validate_distributed_propagate_spec,
+    validate_nonneg_weights,
 };
 use crate::partitioner::{
     GraphPartitionShard, Partitioner, RangePartitioner, load_partition_shard_from_catalog,
 };
 use crate::protocol::{
     BuildTileReq, FeatureShardWire, OP_BFS_EXPAND, OP_BIPARTITE_GATHER, OP_BIPARTITE_SCATTER,
-    OP_BUILD_COSINE_TILE, OP_BUILD_SIM_TILE, OP_DEGREE_SHARD, OP_EXPORT_DAG_SHARD,
-    OP_FORWARD_SPMV_STEP, OP_INSTALL_BIPARTITE_SHARD, OP_INSTALL_SHARD, OP_KCORE_HINDEX_STEP,
-    OP_LOAD_DISK_SHARD, OP_LPA_STEP, OP_MODULARITY_SHARD, OP_PING, OP_PULL_STEP, OP_RELEASE_JOB,
+    OP_BUILD_COSINE_TILE, OP_BUILD_KERNEL_TILE, OP_BUILD_SIM_TILE, OP_DEGREE_SHARD,
+    OP_EXPORT_DAG_SHARD, OP_FORWARD_SPMV_STEP, OP_INSTALL_BIPARTITE_SHARD,
+    OP_INSTALL_PROPAGATE_JOB, OP_INSTALL_SHARD, OP_KCORE_HINDEX_STEP, OP_LOAD_DISK_SHARD,
+    OP_LPA_STEP, OP_MODULARITY_SHARD, OP_PING, OP_PROPAGATE_STEP, OP_PULL_STEP, OP_RELEASE_JOB,
     OP_SSSP_CHECK_NONNEG, OP_SSSP_RELAX, OP_TRIANGLES_SHARD, OP_UNDIR_DEG_SHARD, OP_WCC_RELAX,
     PullStepMode, PullStepReq, PullStepResp, ShardMeta, TcpConnectionPool, execute_bfs_expand,
     execute_degree_shard, execute_pull_step, execute_wcc_relax, normalize_peer_addr,
 };
-use crate::transport::{InProcTransport, ReduceOp, Transport, TransportStats};
+use crate::transport::{
+    InProcTransport, ReduceOp, TRAFFIC_MODEL_BUILD_CUSTOM_KERNEL,
+    TRAFFIC_MODEL_PROPAGATE_SPARSE_BOUNDARY, Transport, TransportStats,
+};
 use crate::wire::{
     decode_csr_tile_wire, decode_dag_export_resp, decode_f32_vec_and_f64, decode_f32_vec_payload,
     decode_modularity_resp, decode_pull_checkpoint, decode_pull_step_resp, decode_shard_meta,
     decode_triangles_resp, decode_u32_f32_pairs, decode_u32_pairs_payload, decode_u32_vec_and_u64,
     decode_u32_vec_payload, encode_bfs_req, encode_bipartite_gather_req, encode_build_cosine_req,
-    encode_build_tile_req, encode_degree_req, encode_f32_slice_payload,
-    encode_install_bipartite_req, encode_load_disk_shard_req, encode_partition_shard,
+    encode_build_kernel_tile_req, encode_build_tile_req, encode_degree_req,
+    encode_f32_slice_payload, encode_install_bipartite_req, encode_install_propagate_req,
+    encode_load_disk_shard_req, encode_partition_shard, encode_propagate_step_req,
     encode_pull_checkpoint, encode_pull_step_req, encode_triangles_req, encode_u32_f32_pairs,
     encode_u32_slice_payload,
 };
@@ -903,7 +911,8 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
             | AnalyticsOp::Lpa
             | AnalyticsOp::KCore
             | AnalyticsOp::Triangles
-            | AnalyticsOp::ClusteringCoefficient => Support::Full,
+            | AnalyticsOp::ClusteringCoefficient
+            | AnalyticsOp::Propagate => Support::Full,
             _ => Support::None(
                 "operator is not implemented on tg-distributed; use Engine::Cpu, Engine::Gpu, or Engine::named(\"graphscope\")",
             ),
@@ -2238,6 +2247,240 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
             transitivity,
         })
     }
+
+    fn propagate(&self, g: &GraphView<'_>, spec: &PropagateSpec) -> Result<PropagateResult> {
+        let _ = TRAFFIC_MODEL_PROPAGATE_SPARSE_BOUNDARY;
+        validate_distributed_propagate_spec(&self.name, spec)?;
+        let n = g.num_nodes();
+        let channels = spec.channels.max(1);
+        if n == 0 {
+            return Ok(PropagateResult {
+                states: Vec::new(),
+                channels,
+                iterations: 0,
+                residual_l1: 0.0,
+            });
+        }
+        if spec.init_state.len() != n * channels {
+            return Err(Error::InvalidArgument(format!(
+                "PropagateSpec init_state length {} != num_nodes ({}) * channels ({})",
+                spec.init_state.len(),
+                n,
+                channels
+            )));
+        }
+        if let Some(ref nt) = spec.node_features
+            && nt.num_nodes != n
+        {
+            return Err(Error::InvalidArgument(format!(
+                "PropagateSpec node_features num_nodes {} != graph num_nodes {}",
+                nt.num_nodes, n
+            )));
+        }
+
+        // Gather global vertex degree statistics (`out_deg`, `in_deg`, `out_wsum`) in O(N + |E|) without OOC OOM:
+        let (global_out_degs, global_in_degs, global_out_wsums) = match g.storage {
+            GraphStorageView::InMemory(frag) => {
+                let csr = &frag.csr;
+                let csc = csr.incoming_csc();
+                let mut ws = vec![0.0_f32; n];
+                for u in 0..n {
+                    let s = csr.indptr[u] as usize;
+                    let e = csr.indptr[u + 1] as usize;
+                    ws[u] = csr.weights[s..e].iter().copied().sum();
+                }
+                (csr.degrees.clone(), csc.in_degrees.clone(), ws)
+            }
+            GraphStorageView::DiskScanned(cat) => {
+                let mut od = vec![0_u32; n];
+                let mut id = vec![0_u32; n];
+                let mut ws = vec![0.0_f32; n];
+                cat.stream_chunks_ping_pong(|chunk| {
+                    for local_u in 0..chunk.num_nodes {
+                        let u = chunk.start_node + local_u;
+                        let s = chunk.indptr[local_u] as usize;
+                        let e = chunk.indptr[local_u + 1] as usize;
+                        od[u] = (e - s) as u32;
+                        let mut sum_w = 0.0_f32;
+                        for pos in s..e {
+                            id[chunk.indices[pos] as usize] += 1;
+                            sum_w += chunk.weights[pos];
+                        }
+                        ws[u] = sum_w;
+                    }
+                    Ok(())
+                })?;
+                (od, id, ws)
+            }
+        };
+
+        // Traffic model (`TRAFFIC_MODEL_PROPAGATE_SPARSE_BOUNDARY`):
+        // - Per superstep: P messages, byte volume O(|V_boundary| * C + N * C), strictly linear in
+        //   partition cut boundary vertices `boundary_gids` (never broadcasting full N * C state per worker).
+        match &self.mode {
+            ClusterMode::InProc {
+                world_size,
+                local_engine,
+            } => {
+                let shards = self.build_inproc_shards(g)?;
+                let mesh = InProcTransport::create_mesh(*world_size)?;
+                let syms: Vec<Option<LocalSymShard>> = shards
+                    .par_iter()
+                    .map(|sh| {
+                        (spec.direction == PropagateDirection::Undirected)
+                            .then(|| LocalSymShard::from_partition_shard(sh))
+                    })
+                    .collect();
+                let jobs: Vec<LocalPropagateJob> = (0..shards.len())
+                    .map(|r| {
+                        LocalPropagateJob::new(
+                            spec.clone(),
+                            &shards[r],
+                            syms[r].as_ref(),
+                            global_out_degs.clone(),
+                            global_in_degs.clone(),
+                            global_out_wsums.clone(),
+                        )
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+
+                let mut global_states = spec.init_state.clone();
+                let mut executed_iters = 0_u32;
+                let mut residual = f32::MAX;
+
+                for iter in 0..spec.max_iters.max(1) {
+                    let step_outs: Vec<(usize, Vec<f32>, f64, u64)> = (0..shards.len())
+                        .into_par_iter()
+                        .map(|r| -> Result<(usize, Vec<f32>, f64, u64)> {
+                            let b_gids = &jobs[r].boundary_gids;
+                            let mut b_vals = Vec::with_capacity(b_gids.len() * channels);
+                            for &gid in b_gids {
+                                let g_idx = gid as usize;
+                                b_vals.extend_from_slice(
+                                    &global_states[(g_idx * channels)..((g_idx + 1) * channels)],
+                                );
+                            }
+                            let wire_bytes = (b_vals.len() * 4) as u64;
+                            let (next_owned, local_diff) = execute_propagate_step(
+                                local_engine,
+                                &jobs[r],
+                                &shards[r],
+                                syms[r].as_ref(),
+                                iter,
+                                &b_vals,
+                            )?;
+                            let _ = mesh[r].barrier();
+                            Ok((shards[r].start_node, next_owned, local_diff, wire_bytes))
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+
+                    let mut total_diff = 0.0_f64;
+                    let mut round_bytes = 0_u64;
+                    for (start_node, next_owned, ldiff, wb) in step_outs {
+                        let s_off = start_node * channels;
+                        global_states[s_off..(s_off + next_owned.len())]
+                            .copy_from_slice(&next_owned);
+                        total_diff += ldiff;
+                        round_bytes += wb + (next_owned.len() * 4) as u64;
+                    }
+                    self.tx_bytes.fetch_add(round_bytes, Ordering::Relaxed);
+                    self.rx_bytes.fetch_add(round_bytes, Ordering::Relaxed);
+                    self.messages_sent
+                        .fetch_add(shards.len() as u64, Ordering::Relaxed);
+
+                    residual = total_diff as f32;
+                    executed_iters = iter + 1;
+                    if residual <= spec.tol_l1 {
+                        break;
+                    }
+                }
+                self.record_inproc_stats(&mesh);
+                Ok(PropagateResult {
+                    states: global_states,
+                    channels,
+                    iterations: executed_iters,
+                    residual_l1: residual,
+                })
+            }
+            ClusterMode::TcpPeers { pool } => {
+                let world_size = pool.len();
+                let (job_id, _job_guard, metas) = self.install_tcp_shards(pool, g)?;
+                let setup_payload = encode_install_propagate_req(
+                    spec,
+                    &global_out_degs,
+                    &global_in_degs,
+                    &global_out_wsums,
+                )?;
+                let boundary_lists: Vec<Vec<u32>> = (0..world_size)
+                    .into_par_iter()
+                    .map(|r| -> Result<Vec<u32>> {
+                        let resp = pool.call(
+                            r,
+                            OP_INSTALL_PROPAGATE_JOB,
+                            job_id,
+                            &setup_payload,
+                            &self.tx_bytes,
+                            &self.rx_bytes,
+                            &self.messages_sent,
+                        )?;
+                        decode_u32_vec_payload(&resp)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+
+                let mut global_states = spec.init_state.clone();
+                let mut executed_iters = 0_u32;
+                let mut residual = f32::MAX;
+
+                for iter in 0..spec.max_iters.max(1) {
+                    let step_outs: Vec<(usize, Vec<f32>, f64)> = (0..world_size)
+                        .into_par_iter()
+                        .map(|r| -> Result<(usize, Vec<f32>, f64)> {
+                            let b_gids = &boundary_lists[r];
+                            let mut b_vals = Vec::with_capacity(b_gids.len() * channels);
+                            for &gid in b_gids {
+                                let g_idx = gid as usize;
+                                b_vals.extend_from_slice(
+                                    &global_states[(g_idx * channels)..((g_idx + 1) * channels)],
+                                );
+                            }
+                            let req = encode_propagate_step_req(iter, &b_vals);
+                            let resp = pool.call(
+                                r,
+                                OP_PROPAGATE_STEP,
+                                job_id,
+                                &req,
+                                &self.tx_bytes,
+                                &self.rx_bytes,
+                                &self.messages_sent,
+                            )?;
+                            let (next_owned, ldiff) = decode_f32_vec_and_f64(&resp)?;
+                            Ok((metas[r].start_node, next_owned, ldiff))
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+
+                    let mut total_diff = 0.0_f64;
+                    for (start_node, next_owned, ldiff) in step_outs {
+                        let s_off = start_node * channels;
+                        global_states[s_off..(s_off + next_owned.len())]
+                            .copy_from_slice(&next_owned);
+                        total_diff += ldiff;
+                    }
+                    residual = total_diff as f32;
+                    executed_iters = iter + 1;
+                    if residual <= spec.tol_l1 {
+                        break;
+                    }
+                }
+
+                Ok(PropagateResult {
+                    states: global_states,
+                    channels,
+                    iterations: executed_iters,
+                    residual_l1: residual,
+                })
+            }
+        }
+    }
 }
 
 impl DistributedFeatureBuilder for DistributedClusterPlugin {
@@ -2447,5 +2690,93 @@ impl DistributedFeatureBuilder for DistributedClusterPlugin {
                 CsrGraph::concat_tiles(&csr_tiles)
             }
         }
+    }
+
+    fn build_custom_kernel_graph(
+        &self,
+        nodes: &NodeFeatureTable,
+        spec: &EdgeKernelSpec,
+    ) -> Result<CsrGraph> {
+        let _ = TRAFFIC_MODEL_BUILD_CUSTOM_KERNEL;
+        let total_nodes = nodes.num_nodes;
+        if total_nodes == 0 {
+            let mut g = CsrGraph::new(0, vec![0], Vec::new(), Vec::new())?;
+            g.directed = spec.direction != EdgeDirectionMode::Undirected;
+            return Ok(g);
+        }
+
+        let mut attr_progs = Vec::with_capacity(spec.edge_attrs.len());
+        for (name, expr) in &spec.edge_attrs {
+            attr_progs.push((
+                name.clone(),
+                CompiledExpr::compile(expr, Some(nodes), None)?,
+            ));
+        }
+
+        let world_size = self.world_size();
+        let part_nodes = total_nodes.div_ceil(world_size).max(1);
+        let slices: Vec<(usize, usize)> = (0..world_size)
+            .filter_map(|r| {
+                let start = r * part_nodes;
+                (start < total_nodes)
+                    .then(|| (start, (start + part_nodes).min(total_nodes) - start))
+            })
+            .collect();
+
+        // Traffic model (`TRAFFIC_MODEL_BUILD_CUSTOM_KERNEL`):
+        // - 1 tile dispatch + 1 Top-K CSR tile response per worker (P messages total, O(P * |NodeFeatureTable| + N * top_k) bytes).
+        let mut csr = match &self.mode {
+            ClusterMode::InProc { local_engine, .. } => {
+                let tiles: Vec<CsrGraph> = slices
+                    .par_iter()
+                    .map(|&(a_start, a_cnt)| -> Result<CsrGraph> {
+                        let wire = execute_build_custom_kernel_tile(
+                            local_engine,
+                            a_start,
+                            a_cnt,
+                            nodes,
+                            spec,
+                        )?;
+                        CsrGraph::new_tile(wire.num_nodes, wire.indptr, wire.indices, wire.weights)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                self.messages_sent
+                    .fetch_add(slices.len() as u64, Ordering::Relaxed);
+                CsrGraph::concat_tiles(&tiles)?
+            }
+            ClusterMode::TcpPeers { pool } => {
+                let job_id = NEXT_JOB_ID.fetch_add(1, Ordering::Relaxed);
+                let tiles: Vec<CsrGraph> = slices
+                    .par_iter()
+                    .enumerate()
+                    .map(|(idx, &(a_start, a_cnt))| -> Result<CsrGraph> {
+                        let payload = encode_build_kernel_tile_req(a_start, a_cnt, nodes, spec)?;
+                        let resp = pool.call(
+                            idx % pool.len(),
+                            OP_BUILD_KERNEL_TILE,
+                            job_id,
+                            &payload,
+                            &self.tx_bytes,
+                            &self.rx_bytes,
+                            &self.messages_sent,
+                        )?;
+                        let wire = decode_csr_tile_wire(&resp)?;
+                        CsrGraph::new_tile(wire.num_nodes, wire.indptr, wire.indices, wire.weights)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                CsrGraph::concat_tiles(&tiles)?
+            }
+        };
+
+        if spec.direction == EdgeDirectionMode::Undirected {
+            csr = csr.to_undirected()?;
+        } else {
+            csr.directed = true;
+        }
+        csr.node_names.clone_from(&nodes.node_names);
+        if !attr_progs.is_empty() {
+            tg_runtime::attach_computed_edge_attrs(&mut csr, Some(nodes), None, &attr_progs)?;
+        }
+        Ok(csr)
     }
 }

@@ -4,27 +4,34 @@
 pub mod builtin;
 pub mod checkpoint;
 pub mod graph_handle;
+pub mod implicit_graph;
 pub mod viz;
 
 pub use builtin::{ensure_builtin_backends, has_cuda_backend, has_gpu_backend, has_wgpu_backend};
 pub use checkpoint::CheckpointManifest;
 pub use graph_handle::{
-    BuildOpts, DistributedFeatureBuilder, FeatureSet, Graph, VectorSet, encode_features_csr,
-    encode_features_slice, export_csv, export_graphar, export_html, export_html_with, export_ipc,
-    import_arrow, import_csr, import_csv, import_csv_with, import_edges, import_graphar,
-    import_ipc_mmap, import_temporal_edges, load_features_csv, load_features_csv_with,
-    load_features_parquet, load_vectors, register_distributed_builder, scan_csv, scan_csv_with,
-    scan_features_csv, scan_features_csv_with, scan_features_parquet, scan_graphar, scan_ipc,
+    BuildOpts, DistributedFeatureBuilder, FeatureSet, Graph, VectorSet, build_from_kernel,
+    build_from_kernel_on, build_pairwise, encode_features_csr, encode_features_slice, export_csv,
+    export_graphar, export_html, export_html_with, export_ipc, import_arrow, import_csr,
+    import_csv, import_csv_with, import_edges, import_graphar, import_ipc_mmap,
+    import_temporal_edges, load_features_csv, load_features_csv_with, load_features_parquet,
+    load_vectors, register_distributed_builder, scan_csv, scan_csv_with, scan_features_csv,
+    scan_features_csv_with, scan_features_parquet, scan_graphar, scan_ipc,
 };
+pub use implicit_graph::ImplicitGraph;
 pub use tg_backend::{
-    AnalyticsOp, AnalyticsPlugin, BackendInfo, BackendRegistry, BackendTier, CommunityResult,
-    Engine, HitsResult, ImplicitPprResult, KernelOp, KernelPlugin, PageRankResult,
-    QualityObjective, SimilarityMode, Support, TopKHeapWorkspace, TriangleResult, UNREACHABLE_HOP,
-    VectorPrecision, current_engine, global_registry, list_backends, list_backends_json,
-    pop_scoped_engine, push_scoped_engine, register_analytics_plugin, register_kernel_plugin,
-    reset_engine, resolve_engine, set_engine, set_engine_by_name, unregister_plugin, with_engine,
+    AnalyticsOp, AnalyticsPlugin, BackendInfo, BackendRegistry, BackendTier, BinaryOp,
+    CandidateBlocking, CommunityResult, EdgeDirectionMode, EdgeKernelSpec, Engine, HitsResult,
+    ImplicitFeatureMap, ImplicitPprResult, KernelExpr, KernelOp, KernelPlugin, NodeFeatureTable,
+    NodeSide, PageRankResult, PropagateDirection, PropagateReduceOp, PropagateResult,
+    PropagateSpec, QualityObjective, SimilarityMode, Support, TopKHeapWorkspace, TriangleResult,
+    UNREACHABLE_HOP, UnaryOp, VectorPrecision, current_engine, global_registry, list_backends,
+    list_backends_json, pop_scoped_engine, push_scoped_engine, register_analytics_plugin,
+    register_kernel_plugin, reset_engine, resolve_engine, set_engine, set_engine_by_name,
+    unregister_plugin, with_engine,
 };
 pub use tg_core::{ArrowEdgeOpts, DeltaOverlay, PropertyPredicate, RecordBatch};
+pub use tg_kernels_cpu::{attach_computed_edge_attrs, build_from_kernel_cpu};
 pub use viz::{
     Layout2D, VizOpts, compute_layout_forceatlas2, export_interactive_html, render_interactive_html,
 };

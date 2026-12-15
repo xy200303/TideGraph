@@ -10,10 +10,11 @@ use std::sync::{Arc, OnceLock, RwLock, mpsc};
 use std::thread;
 
 use tg_backend::{
-    AnalyticsOp, AnalyticsPlugin, CommunityResult, DEFAULT_DOPH_SEED, Engine, HitsResult,
-    ImplicitPprResult, KernelOp, PageRankResult, QualityObjective, SimilarityMode,
-    TopKHeapWorkspace, TriangleResult, VectorPrecision, encode_doph_signatures, global_registry,
-    resolve_engine,
+    AnalyticsOp, AnalyticsPlugin, CandidateBlocking, CommunityResult, CompiledExpr,
+    DEFAULT_DOPH_SEED, EdgeDirectionMode, EdgeKernelSpec, Engine, HitsResult, ImplicitPprResult,
+    KernelOp, NodeFeatureTable, PageRankResult, PropagateResult, PropagateSpec, QualityObjective,
+    SimilarityMode, TopKHeapWorkspace, TriangleResult, VectorPrecision, encode_doph_signatures,
+    global_registry, resolve_engine,
 };
 use tg_core::{
     ArrowCsrView, ArrowEdgeOpts, BipartiteFeatureSet, CsrGraph, CsvEdgeOpts, CsvFeatureOpts,
@@ -52,6 +53,20 @@ pub trait DistributedFeatureBuilder: Send + Sync + 'static {
 
     /// Build a Top-K dense-vector Cosine KNN CSR across distributed workers.
     fn build_cosine_knn_graph(&self, vectors: &VectorSet, opts: &BuildOpts) -> Result<CsrGraph>;
+
+    /// Build a programmable [`EdgeKernelSpec`] graph across distributed workers.
+    fn build_custom_kernel_graph(
+        &self,
+        nodes: &NodeFeatureTable,
+        spec: &EdgeKernelSpec,
+    ) -> Result<CsrGraph> {
+        let _ = (nodes, spec);
+        Err(Error::BackendUnsupported {
+            backend: self.name().to_string(),
+            algorithm: "build_edge_kernel".to_string(),
+            reason: "programmable edge kernel is not supported on this distributed builder".into(),
+        })
+    }
 }
 
 static DISTRIBUTED_BUILDERS: OnceLock<
@@ -1370,6 +1385,34 @@ impl Graph {
         self.resolve_plugin(&engine, AnalyticsOp::ClusteringCoefficient, &view)?
             .clustering_coefficient(&view)
     }
+
+    /// Synchronous programmable message passing / generalized semiring (`propagate`) on current [`Engine`].
+    pub fn propagate(&self, spec: &PropagateSpec) -> Result<PropagateResult> {
+        self.propagate_on(spec, resolve_engine(None)?)
+    }
+
+    /// Synchronous programmable message passing / generalized semiring with explicit [`Engine`].
+    pub fn propagate_on(&self, spec: &PropagateSpec, engine: Engine) -> Result<PropagateResult> {
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::Propagate, &view)?
+            .propagate(&view, spec)
+    }
+
+    /// Two-stage candidate edge refinement over this graph's existing edges: evaluates `spec`
+    /// (`where_expr`, `weight_expr`, `direction`, `top_k`, `threshold_tau`, and `edge_attrs`) in $O(|E|)$.
+    pub fn map_edges_kernel(
+        &self,
+        nodes: Option<&NodeFeatureTable>,
+        spec: &EdgeKernelSpec,
+    ) -> Result<Graph> {
+        let mut owned_nodes = nodes.cloned();
+        if let Some(ref mut nt) = owned_nodes {
+            nt.ensure_derived_caches()?;
+        }
+        let csr_ref = self.as_csr()?;
+        let refined = tg_kernels_cpu::map_edges_kernel_cpu(csr_ref, owned_nodes.as_ref(), spec)?;
+        Ok(Graph::from_csr(refined))
+    }
 }
 
 // ============================================================================
@@ -1508,6 +1551,26 @@ impl FeatureSet {
             FeatureBacking::InMemory(b) => b.slice_tile(start_nodes, count_nodes),
             FeatureBacking::DiskSharded { catalog, .. } => {
                 catalog.slice_tile(start_nodes, count_nodes)
+            }
+        }
+    }
+
+    /// Return an `Arc<BipartiteFeatureSet>` (materializing disk-sharded features if necessary).
+    pub fn to_bipartite_arc(&self) -> Result<Arc<BipartiteFeatureSet>> {
+        match &self.backing {
+            FeatureBacking::InMemory(b) => Ok(Arc::clone(b)),
+            FeatureBacking::DiskSharded { catalog, .. } => {
+                let tile = catalog.slice_tile(0, catalog.num_nodes)?;
+                let fs = BipartiteFeatureSet::new(
+                    tile.num_nodes,
+                    tile.num_entities,
+                    tile.indptr,
+                    tile.indices,
+                    catalog.idf_weights.clone(),
+                    catalog.load_node_names()?,
+                    None,
+                )?;
+                Ok(Arc::new(fs))
             }
         }
     }
@@ -1958,6 +2021,12 @@ impl VectorSet {
         self.inner.dim
     }
 
+    /// Borrow underlying `Arc<DenseVectorSet>` in $O(1)$.
+    #[inline]
+    pub fn as_dense_arc(&self) -> Arc<DenseVectorSet> {
+        Arc::clone(&self.inner)
+    }
+
     /// Extract a contiguous L2-normalized vector tile `[start_nodes .. start_nodes + count_nodes)`.
     pub fn slice_tile(&self, start_nodes: usize, count_nodes: usize) -> Result<VectorTileShard> {
         self.inner.slice_tile(start_nodes, count_nodes)
@@ -2298,4 +2367,132 @@ pub fn export_html(graph: &Graph, html_path: &Path) -> Result<()> {
 /// Pure zero-compute export of an interactive Cosmograph (`@cosmograph/cosmos`) HTML viewer with [`VizOpts`].
 pub fn export_html_with(graph: &Graph, html_path: &Path, opts: &VizOpts) -> Result<()> {
     graph.export_html_with(html_path, opts)
+}
+
+/// Build a [`Graph`] from multi-modal [`NodeFeatureTable`] and programmable [`EdgeKernelSpec`] on the current [`Engine`].
+pub fn build_from_kernel(nodes: &NodeFeatureTable, spec: &EdgeKernelSpec) -> Result<Graph> {
+    build_from_kernel_on(nodes, spec, resolve_engine(None)?)
+}
+
+/// Build a [`Graph`] from multi-modal [`NodeFeatureTable`] and programmable [`EdgeKernelSpec`] on an explicit [`Engine`].
+pub fn build_from_kernel_on(
+    nodes: &NodeFeatureTable,
+    spec: &EdgeKernelSpec,
+    engine: Engine,
+) -> Result<Graph> {
+    ensure_builtin_backends();
+    let mut prepared = nodes.clone();
+    prepared.ensure_derived_caches()?;
+
+    if let Engine::Named(ref name) = engine
+        && let Some(dist_builder) = lookup_distributed_builder(name)
+    {
+        let csr = dist_builder.build_custom_kernel_graph(&prepared, spec)?;
+        return Ok(Graph::from_csr(csr));
+    }
+
+    let n = prepared.num_nodes;
+    let work_est = match spec.blocking {
+        CandidateBlocking::AllPairs => n.saturating_mul(n),
+        _ => 0,
+    };
+    let eff_topk = spec.top_k.max(1);
+    let kernel = global_registry().resolve_kernel(
+        &engine,
+        KernelOp::CustomEdgeKernel,
+        work_est,
+        eff_topk,
+    )?;
+
+    // GPU tiled path when `kernel.tier() == LocalGpu` and `spec.top_k > 0` under `AllPairs`:
+    if kernel.tier() == tg_backend::BackendTier::LocalGpu {
+        if spec.top_k == 0 {
+            return Err(Error::BackendUnsupported {
+                backend: engine.as_str().to_string(),
+                algorithm: "build_edge_kernel".into(),
+                reason: "GPU edge kernel requires bounded top_k >= 1; pass top_k >= 1 or use Engine::Cpu for unbounded output"
+                    .into(),
+            });
+        }
+        if !matches!(spec.blocking, CandidateBlocking::AllPairs) {
+            return Err(Error::BackendUnsupported {
+                backend: engine.as_str().to_string(),
+                algorithm: "build_edge_kernel".into(),
+                reason: "bucket/window/LSH candidate blocking runs on multi-core CPU; use CandidateBlocking::AllPairs for GPU tile sweep or Engine::Auto / Engine::Cpu"
+                    .into(),
+            });
+        }
+        if n == 0 {
+            let mut g = CsrGraph::new(0, vec![0], Vec::new(), Vec::new())?;
+            g.directed = spec.direction != EdgeDirectionMode::Undirected;
+            return Ok(Graph::from_csr(g));
+        }
+
+        let mut attr_progs = Vec::with_capacity(spec.edge_attrs.len());
+        for (name, expr) in &spec.edge_attrs {
+            attr_progs.push((
+                name.clone(),
+                CompiledExpr::compile(expr, Some(&prepared), None)?,
+            ));
+        }
+
+        let tile = spec.tile_nodes.max(1);
+        let num_tiles = n.div_ceil(tile);
+        let mut csr_tiles = Vec::with_capacity(num_tiles);
+        for ta in 0..num_tiles {
+            let a_start = ta * tile;
+            let a_cnt = (a_start + tile).min(n) - a_start;
+            let mut ws = TopKHeapWorkspace::new(a_start as u32, a_cnt, spec.top_k)?;
+            for tb in 0..num_tiles {
+                let b_start = tb * tile;
+                let b_cnt = (b_start + tile).min(n) - b_start;
+                kernel.custom_edge_kernel_tile(
+                    &prepared, spec, a_start, a_cnt, b_start, b_cnt, &mut ws,
+                )?;
+            }
+            csr_tiles.push(ws.into_csr_tile()?);
+        }
+        let mut csr = CsrGraph::concat_tiles(&csr_tiles)?;
+        if spec.direction == EdgeDirectionMode::Undirected {
+            csr = csr.to_undirected()?;
+        } else {
+            csr.directed = true;
+        }
+        csr.node_names.clone_from(&prepared.node_names);
+        if !attr_progs.is_empty() {
+            tg_kernels_cpu::attach_computed_edge_attrs(
+                &mut csr,
+                Some(&prepared),
+                None,
+                &attr_progs,
+            )?;
+        }
+        return Ok(Graph::from_csr(csr));
+    }
+
+    let csr = tg_kernels_cpu::build_from_kernel_cpu(&prepared, spec)?;
+    Ok(Graph::from_csr(csr))
+}
+
+/// Zero-allocation native multi-core Rayon pairwise graph builder accepting any native Rust closure
+/// or C99 / `@numba.cfunc` machine-code callback (`pair_fn(u, v) -> Option<f32>`).
+pub fn build_pairwise<F>(
+    num_nodes: usize,
+    top_k: usize,
+    threshold_tau: f32,
+    directed: bool,
+    pair_fn: F,
+) -> Result<Graph>
+where
+    F: Fn(u32, u32) -> Option<f32> + Sync,
+{
+    ensure_builtin_backends();
+    let csr = tg_kernels_cpu::build_pairwise_cpu_custom(
+        num_nodes,
+        top_k,
+        threshold_tau,
+        directed,
+        pair_fn,
+    )?;
+    Ok(Graph::from_csr(csr))
 }

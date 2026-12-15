@@ -21,25 +21,26 @@ use std::time::Duration;
 
 use rayon::prelude::*;
 use tg_backend::{
-    DEFAULT_DOPH_SEED, Engine, KernelOp, ShardPullMode, SimilarityMode, TopKHeapWorkspace,
-    encode_doph_signatures, global_registry,
+    DEFAULT_DOPH_SEED, Engine, KernelOp, PropagateDirection, ShardPullMode, SimilarityMode,
+    TopKHeapWorkspace, encode_doph_signatures, global_registry,
 };
 use tg_core::{DiskGraphCatalog, EntityTileShard, Error, Result};
 use tg_runtime::ensure_builtin_backends;
 
 use crate::ops::{
-    LocalBipartiteShard, LocalDagShard, LocalSymShard, build_local_dag_shard,
+    LocalBipartiteShard, LocalDagShard, LocalPropagateJob, LocalSymShard, build_local_dag_shard,
     compute_bipartite_shard_df, execute_bipartite_gather, execute_bipartite_scatter,
-    execute_build_cosine_tile, execute_forward_spmv_step, execute_kcore_hindex_step,
-    execute_lpa_step, execute_modularity_shard, execute_sssp_relax, execute_triangles_shard,
-    validate_nonneg_weights,
+    execute_build_cosine_tile, execute_build_custom_kernel_tile, execute_forward_spmv_step,
+    execute_kcore_hindex_step, execute_lpa_step, execute_modularity_shard, execute_propagate_step,
+    execute_sssp_relax, execute_triangles_shard, validate_nonneg_weights,
 };
 use crate::partitioner::{GraphPartitionShard, load_partition_shard_from_catalog};
 use crate::transport::TransportStats;
 use crate::wire::{
     DecodedBuildTileReq, decode_bfs_req, decode_bipartite_gather_req, decode_build_cosine_req,
-    decode_build_tile_req, decode_degree_req, decode_f32_vec_payload, decode_install_bipartite_req,
-    decode_load_disk_shard_req, decode_partition_shard, decode_pull_step_req, decode_triangles_req,
+    decode_build_kernel_tile_req, decode_build_tile_req, decode_degree_req, decode_f32_vec_payload,
+    decode_install_bipartite_req, decode_install_propagate_req, decode_load_disk_shard_req,
+    decode_partition_shard, decode_propagate_step_req, decode_pull_step_req, decode_triangles_req,
     decode_u32_f32_pairs, decode_u32_vec_payload, encode_csr_tile_wire, encode_dag_export_resp,
     encode_f32_slice_and_f64, encode_f32_slice_payload, encode_modularity_resp,
     encode_pull_step_resp, encode_shard_meta, encode_triangles_resp, encode_u32_f32_pairs,
@@ -73,6 +74,9 @@ pub(crate) const OP_INSTALL_BIPARTITE_SHARD: u32 = 25;
 pub(crate) const OP_BIPARTITE_SCATTER: u32 = 26;
 pub(crate) const OP_BIPARTITE_GATHER: u32 = 27;
 pub(crate) const OP_BUILD_COSINE_TILE: u32 = 28;
+pub(crate) const OP_BUILD_KERNEL_TILE: u32 = 29;
+pub(crate) const OP_INSTALL_PROPAGATE_JOB: u32 = 30;
+pub(crate) const OP_PROPAGATE_STEP: u32 = 31;
 pub(crate) const OP_SHUTDOWN: u32 = 99;
 
 const RESP_OK: u32 = 200;
@@ -477,6 +481,7 @@ struct WorkerState {
     sym_jobs: RwLock<HashMap<u64, Arc<LocalSymShard>>>,
     dag_jobs: RwLock<HashMap<u64, Arc<LocalDagShard>>>,
     bipartite_jobs: RwLock<HashMap<u64, Arc<LocalBipartiteShard>>>,
+    propagate_jobs: RwLock<HashMap<u64, Arc<LocalPropagateJob>>>,
     tx_bytes: AtomicU64,
     rx_bytes: AtomicU64,
     messages_handled: AtomicU64,
@@ -519,6 +524,7 @@ impl WorkerServer {
             sym_jobs: RwLock::new(HashMap::new()),
             dag_jobs: RwLock::new(HashMap::new()),
             bipartite_jobs: RwLock::new(HashMap::new()),
+            propagate_jobs: RwLock::new(HashMap::new()),
             tx_bytes: AtomicU64::new(0),
             rx_bytes: AtomicU64::new(0),
             messages_handled: AtomicU64::new(0),
@@ -715,6 +721,9 @@ fn handle_connection(
                     if let Ok(mut guard) = state.bipartite_jobs.write() {
                         guard.remove(&job_id);
                     }
+                    if let Ok(mut guard) = state.propagate_jobs.write() {
+                        guard.remove(&job_id);
+                    }
                     Ok(Vec::new())
                 }
                 OP_PULL_STEP => {
@@ -862,6 +871,59 @@ fn handle_connection(
                     )?;
                     Ok(encode_csr_tile_wire(&wire))
                 }
+                OP_BUILD_KERNEL_TILE => {
+                    let decoded = decode_build_kernel_tile_req(&payload)?;
+                    let wire = execute_build_custom_kernel_tile(
+                        &state.local_engine,
+                        decoded.anchor_start,
+                        decoded.anchor_count,
+                        &decoded.nodes,
+                        &decoded.spec,
+                    )?;
+                    Ok(encode_csr_tile_wire(&wire))
+                }
+                OP_INSTALL_PROPAGATE_JOB => {
+                    let decoded = decode_install_propagate_req(&payload)?;
+                    let shard = get_shard(state, job_id)?;
+                    let sym = if decoded.spec.direction == PropagateDirection::Undirected {
+                        Some(get_or_build_sym_shard(state, job_id)?)
+                    } else {
+                        None
+                    };
+                    let pjob = Arc::new(LocalPropagateJob::new(
+                        decoded.spec,
+                        &shard,
+                        sym.as_deref(),
+                        decoded.global_out_degs,
+                        decoded.global_in_degs,
+                        decoded.global_out_wsums,
+                    )?);
+                    let resp = encode_u32_slice_payload(&pjob.boundary_gids);
+                    let mut guard = state.propagate_jobs.write().map_err(|_| {
+                        Error::Internal("poisoned worker propagate_jobs table".into())
+                    })?;
+                    guard.insert(job_id, pjob);
+                    Ok(resp)
+                }
+                OP_PROPAGATE_STEP => {
+                    let (iter, boundary_states) = decode_propagate_step_req(&payload)?;
+                    let shard = get_shard(state, job_id)?;
+                    let pjob = get_propagate_job(state, job_id)?;
+                    let sym = if pjob.spec.direction == PropagateDirection::Undirected {
+                        Some(get_or_build_sym_shard(state, job_id)?)
+                    } else {
+                        None
+                    };
+                    let (next_owned, local_diff) = execute_propagate_step(
+                        &state.local_engine,
+                        &pjob,
+                        &shard,
+                        sym.as_deref(),
+                        iter,
+                        &boundary_states,
+                    )?;
+                    Ok(encode_f32_slice_and_f64(&next_owned, local_diff))
+                }
                 other => Err(Error::InvalidArgument(format!(
                     "unknown worker op_code {}",
                     other
@@ -955,6 +1017,17 @@ fn get_bipartite_shard(state: &WorkerState, job_id: u64) -> Result<Arc<LocalBipa
         .get(&job_id)
         .cloned()
         .ok_or_else(|| Error::Runtime(format!("bipartite shard for job {} not installed", job_id)))
+}
+
+fn get_propagate_job(state: &WorkerState, job_id: u64) -> Result<Arc<LocalPropagateJob>> {
+    let guard = state
+        .propagate_jobs
+        .read()
+        .map_err(|_| Error::Internal("poisoned worker propagate_jobs table".into()))?;
+    guard
+        .get(&job_id)
+        .cloned()
+        .ok_or_else(|| Error::Runtime(format!("propagate job {} not installed", job_id)))
 }
 
 pub(crate) fn execute_pull_step(

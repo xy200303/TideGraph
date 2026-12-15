@@ -3,6 +3,7 @@
 
 pub mod doph_sig;
 pub mod plugin;
+pub mod programmable;
 pub mod registry;
 pub mod shard;
 pub mod topk_heap;
@@ -15,6 +16,12 @@ pub use doph_sig::{
 pub use plugin::{
     AnalyticsOp, AnalyticsPlugin, BackendTier, KernelOp, KernelPlugin, Support,
     unsupported_analytics_op, unsupported_kernel_op,
+};
+pub use programmable::{
+    BinaryOp, CandidateBlocking, CompiledExpr, EdgeDirectionMode, EdgeFeatureTable, EdgeKernelSpec,
+    EvalContext, ImplicitFeatureMap, KernelExpr, MAX_KERNEL_LOCALS, MAX_VM_STACK, NodeFeatureTable,
+    NodeSide, PackedGpuNodeColumns, PropagateDirection, PropagateReduceOp, PropagateResult,
+    PropagateSpec, UnaryOp, WGSL_KERNEL_PREAMBLE, WgslTargetKind, emit_wgsl_expr_block,
 };
 pub use registry::{
     AUTO_GPU_MIN_COSINE_OPS, AUTO_GPU_MIN_EDGES, AUTO_GPU_MIN_MINHASH_PAIRS, BackendInfo,

@@ -11,14 +11,18 @@
 //!   downgrades to local CPU.
 
 pub use tg_backend::{
-    AnalyticsOp, AnalyticsPlugin, BackendInfo, BackendRegistry, BackendTier, BipartiteShardView,
-    CommunityResult, DagShardView, Engine, HitsResult, ImplicitPprResult, KernelOp, KernelPlugin,
-    NeighborCandidate, OpaqueDeviceShard, PageRankResult, PartitionShardView, QualityObjective,
+    AnalyticsOp, AnalyticsPlugin, BackendInfo, BackendRegistry, BackendTier, BinaryOp,
+    BipartiteShardView, CandidateBlocking, CommunityResult, CompiledExpr, DagShardView,
+    EdgeDirectionMode, EdgeFeatureTable, EdgeKernelSpec, Engine, EvalContext, HitsResult,
+    ImplicitFeatureMap, ImplicitPprResult, KernelExpr, KernelOp, KernelPlugin, NeighborCandidate,
+    NodeFeatureTable, NodeSide, OpaqueDeviceShard, PageRankResult, PartitionShardView,
+    PropagateDirection, PropagateReduceOp, PropagateResult, PropagateSpec, QualityObjective,
     ShardComputePlugin, ShardPullMode, ShardPullOutput, SimilarityMode, Support, SymShardView,
-    TopKHeapWorkspace, TriangleResult, UNREACHABLE_HOP, VectorPrecision, compact_labels_inplace,
-    current_engine, global_registry, list_backends, list_backends_json, pop_scoped_engine,
-    push_scoped_engine, register_analytics_plugin, register_kernel_plugin, register_shard_plugin,
-    reset_engine, resolve_engine, set_engine, set_engine_by_name, unregister_plugin, with_engine,
+    TopKHeapWorkspace, TriangleResult, UNREACHABLE_HOP, UnaryOp, VectorPrecision,
+    compact_labels_inplace, current_engine, global_registry, list_backends, list_backends_json,
+    pop_scoped_engine, push_scoped_engine, register_analytics_plugin, register_kernel_plugin,
+    register_shard_plugin, reset_engine, resolve_engine, set_engine, set_engine_by_name,
+    unregister_plugin, with_engine,
 };
 pub use tg_core::{
     ArrowCsrView, ArrowEdgeOpts, BipartiteFeatureSet, CsrChunk, CsrGraph, CsvEdgeOpts,
@@ -28,7 +32,8 @@ pub use tg_core::{
 };
 pub use tg_distributed::{
     ClusterHandle, ClusterOptions, DistributedClusterPlugin, GraphPartitionShard, InProcTransport,
-    Partitioner, RangePartitioner, ReduceOp, TrafficModel, Transport, TransportStats,
+    Partitioner, RangePartitioner, ReduceOp, TRAFFIC_MODEL_BUILD_CUSTOM_KERNEL,
+    TRAFFIC_MODEL_PROPAGATE_SPARSE_BOUNDARY, TrafficModel, Transport, TransportStats,
     VertexCut2DGrid, WorkerServer, connect_cluster, connect_cluster_with_options,
     load_partition_shard_from_catalog, register_inproc_cluster,
     register_inproc_cluster_with_engine,
@@ -38,11 +43,12 @@ pub use tg_model::{
     PropertyDef, PropertyType,
 };
 pub use tg_runtime::{
-    BuildOpts, CheckpointManifest, DistributedFeatureBuilder, FeatureSet, Graph, Layout2D,
-    VectorSet, VizOpts, encode_features_csr, encode_features_slice, ensure_builtin_backends,
-    export_csv, export_graphar, export_html, export_html_with, export_ipc, has_cuda_backend,
-    has_gpu_backend, has_wgpu_backend, import_arrow, import_csr, import_csv, import_csv_with,
-    import_edges, import_graphar, import_ipc_mmap, import_temporal_edges, load_features_csv,
+    BuildOpts, CheckpointManifest, DistributedFeatureBuilder, FeatureSet, Graph, ImplicitGraph,
+    Layout2D, VectorSet, VizOpts, build_from_kernel, build_from_kernel_on, build_pairwise,
+    encode_features_csr, encode_features_slice, ensure_builtin_backends, export_csv,
+    export_graphar, export_html, export_html_with, export_ipc, has_cuda_backend, has_gpu_backend,
+    has_wgpu_backend, import_arrow, import_csr, import_csv, import_csv_with, import_edges,
+    import_graphar, import_ipc_mmap, import_temporal_edges, load_features_csv,
     load_features_csv_with, load_features_parquet, load_vectors, register_distributed_builder,
     scan_csv, scan_csv_with, scan_features_csv, scan_features_csv_with, scan_features_parquet,
     scan_graphar, scan_ipc,

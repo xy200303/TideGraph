@@ -18,6 +18,8 @@ workspace = true
 
 [dependencies]
 ahash.workspace = true
+arrow-array.workspace = true
+arrow-schema.workspace = true
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true

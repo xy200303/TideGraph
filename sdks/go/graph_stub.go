@@ -204,3 +204,31 @@ func cgoExportHTML(_ unsafe.Pointer, _ string, _ int, _ HTMLExportOptions) error
 func cgoGraphLayoutForceAtlas2(_ unsafe.Pointer, _ uint32, _ []uint32) ([]float32, []float32, error) {
 	return nil, nil, ErrCgoNotEnabledBuild
 }
+
+func cgoBuildFromKernelJSON(_, _ string, _ Engine) (*Graph, error) {
+	return nil, ErrCgoNotEnabledBuild
+}
+
+func cgoGraphMapEdgesKernelJSON(_ unsafe.Pointer, _, _ string) (*Graph, error) {
+	return nil, ErrCgoNotEnabledBuild
+}
+
+func cgoGraphPropagateJSON(_ unsafe.Pointer, _ string, _ Engine) (*PropagateResult, error) {
+	return nil, ErrCgoNotEnabledBuild
+}
+
+func cgoNewImplicitGraph(_, _ int, _, _ []float32, _ string) (*ImplicitGraph, error) {
+	return nil, ErrCgoNotEnabledBuild
+}
+
+func cgoImplicitGraphPageRank(_ unsafe.Pointer, _ []uint32, _ float32, _ uint32, _ float32) ([]float32, error) {
+	return nil, ErrCgoNotEnabledBuild
+}
+
+func cgoImplicitGraphHITS(_ unsafe.Pointer, _ uint32, _ float32) ([]float32, []float32, error) {
+	return nil, nil, ErrCgoNotEnabledBuild
+}
+
+func cgoImplicitGraphMaterializeTopK(_ unsafe.Pointer, _ int, _ float32) (*Graph, error) {
+	return nil, ErrCgoNotEnabledBuild
+}

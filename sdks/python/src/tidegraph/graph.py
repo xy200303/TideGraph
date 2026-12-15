@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import importlib
+import json
 import webbrowser
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeAlias
@@ -12,6 +13,15 @@ from typing import TYPE_CHECKING, Any, Literal, TypeAlias
 if TYPE_CHECKING:
     from tidegraph._engine import EngineName
     from tidegraph._native import ArrowRecordBatchView, BufferView, NativeGraph
+    from tidegraph.features import FeatureSet, VectorSet
+    from tidegraph.programmable import (
+        CompiledEdgeKernel,
+        CompiledScalarKernel,
+        EdgeDirection,
+        PropagateDir,
+        PropagateOutput,
+        ReduceKind,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -699,3 +709,145 @@ class Graph:
         engine: EngineName | None = None,
     ) -> list[float]:
         return list(self._graph.clustering_coefficient(engine))
+
+    def map_edges(
+        self,
+        kernel: CompiledEdgeKernel | Callable[..., Any] | Mapping[str, Any] | str,
+        *,
+        nodes: Any = None,
+        node_name_col: str | None = None,
+        vectors: VectorSet | Any = None,
+        vector_dim: int | None = None,
+        sparse_features: FeatureSet | None = None,
+        top_k: int = 0,
+        threshold_tau: float = -3.402823e38,
+        direction: EdgeDirection = "forward",
+    ) -> Graph:
+        """Two-stage `O(|E|)` edge refinement: reweights, filters, re-orients, Top-K prunes,
+        and computes new Arrow `edge_properties` over existing graph edges."""
+        from tidegraph.programmable import (
+            CompiledEdgeKernel,
+            edge_kernel,
+            mapping_to_dict,
+            unpack_vectors_arg,
+        )
+
+        if isinstance(kernel, str):
+            spec_json = kernel
+        elif isinstance(kernel, Mapping):
+            spec_json = json.dumps(mapping_to_dict(kernel))
+        else:
+            compiled = kernel if isinstance(kernel, CompiledEdgeKernel) else edge_kernel(kernel)
+            spec_json = json.dumps(
+                compiled.to_spec_dict(
+                    top_k=top_k,
+                    threshold_tau=threshold_tau,
+                    direction=direction,
+                )
+            )
+        raw_vecs, eff_dim = unpack_vectors_arg(vectors, vector_dim)
+        raw_fs = sparse_features.native_handle if sparse_features is not None else None
+        return Graph(
+            self._graph.map_edges_kernel(
+                spec_json,
+                nodes,
+                node_name_col,
+                raw_vecs,
+                eff_dim,
+                raw_fs,
+            )
+        )
+
+    def propagate(
+        self,
+        init_state: Sequence[float] | Any,
+        *,
+        message: CompiledScalarKernel | Callable[..., Any] | Mapping[str, Any],
+        reduce: ReduceKind = "sum",
+        update: CompiledScalarKernel | Callable[..., Any] | Mapping[str, Any] | None = None,
+        active: CompiledScalarKernel | Callable[..., Any] | Mapping[str, Any] | None = None,
+        direction: PropagateDir = "out_to_in",
+        channels: int | None = None,
+        nodes: Any = None,
+        node_name_col: str | None = None,
+        vectors: VectorSet | Any = None,
+        vector_dim: int | None = None,
+        sparse_features: FeatureSet | None = None,
+        max_iters: int = 30,
+        tol_l1: float = 1e-6,
+        engine: EngineName | None = None,
+    ) -> PropagateOutput:
+        """Synchronous programmable message passing / generalized semirings across
+        CPU InMemory, `< 1 MB` Out-of-Core, physical GPU WGSL shaders, and Distributed workers."""
+        from tidegraph.programmable import (
+            CompiledScalarKernel,
+            PropagateOutput,
+            mapping_to_dict,
+            message_kernel,
+            unpack_vectors_arg,
+            update_kernel,
+        )
+
+        raw_init, inferred_c = unpack_vectors_arg(init_state, channels)
+        eff_channels = max(int(inferred_c if inferred_c is not None else (channels or 1)), 1)
+
+        active_expr: dict[str, Any] | None = None
+        if isinstance(message, Mapping):
+            msg_expr: dict[str, Any] = mapping_to_dict(message)
+        else:
+            cm = message if isinstance(message, CompiledScalarKernel) else message_kernel(message)
+            msg_expr = cm.expr
+            if cm.where_expr is not None:
+                active_expr = cm.where_expr
+
+        if active is not None:
+            if isinstance(active, Mapping):
+                act_ir: dict[str, Any] = mapping_to_dict(active)
+            else:
+                ca = active if isinstance(active, CompiledScalarKernel) else message_kernel(active)
+                act_ir = ca.expr
+            active_expr = (
+                act_ir
+                if active_expr is None
+                else {"op": "binary", "func": "and", "lhs": active_expr, "rhs": act_ir}
+            )
+
+        if update is None:
+            upd_expr: dict[str, Any] = {"op": "agg"}
+        elif isinstance(update, Mapping):
+            upd_expr = mapping_to_dict(update)
+        else:
+            cu = update if isinstance(update, CompiledScalarKernel) else update_kernel(update)
+            upd_expr = cu.expr
+
+        empty_init: list[float] = []
+        spec_dict: dict[str, Any] = {
+            "channels": eff_channels,
+            "init_state": empty_init,
+            "direction": direction,
+            "active_expr": active_expr,
+            "message_expr": msg_expr,
+            "reduce_op": reduce,
+            "update_expr": upd_expr,
+            "max_iters": max(int(max_iters), 1),
+            "tol_l1": float(tol_l1),
+        }
+        raw_vecs, eff_dim = unpack_vectors_arg(vectors, vector_dim)
+        raw_fs = sparse_features.native_handle if sparse_features is not None else None
+        states, out_c, iters, res = self._graph.propagate_kernel(
+            json.dumps(spec_dict),
+            raw_init,
+            eff_channels,
+            nodes,
+            node_name_col,
+            raw_vecs,
+            eff_dim,
+            raw_fs,
+            engine,
+        )
+        return PropagateOutput(
+            states=list(states),
+            channels=int(out_c),
+            iterations=int(iters),
+            residual_l1=float(res),
+        )

@@ -23,12 +23,14 @@ use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema, from_ffi, to_ffi};
 use tg_core::{ArrowEdgeOpts, CsvEdgeOpts, CsvFeatureOpts, Error, RecordBatch};
 use tg_distributed::connect_cluster;
 use tg_runtime::{
-    BuildOpts, Engine, FeatureSet, Graph, VectorPrecision, VectorSet, VizOpts, current_engine,
-    encode_features_csr, ensure_builtin_backends, export_csv, export_graphar, export_html_with,
-    export_ipc, import_arrow, import_csr, import_csv, import_csv_with, import_edges,
-    import_graphar, import_ipc_mmap, import_temporal_edges, list_backends_json, load_features_csv,
-    load_features_csv_with, load_features_parquet, load_vectors, reset_engine, resolve_engine,
-    scan_csv_with, scan_features_csv_with, scan_graphar, scan_ipc, set_engine, set_engine_by_name,
+    BuildOpts, EdgeKernelSpec, Engine, FeatureSet, Graph, ImplicitFeatureMap, ImplicitGraph,
+    NodeFeatureTable, PropagateSpec, VectorPrecision, VectorSet, VizOpts, build_from_kernel_on,
+    build_pairwise, current_engine, encode_features_csr, ensure_builtin_backends, export_csv,
+    export_graphar, export_html_with, export_ipc, import_arrow, import_csr, import_csv,
+    import_csv_with, import_edges, import_graphar, import_ipc_mmap, import_temporal_edges,
+    list_backends_json, load_features_csv, load_features_csv_with, load_features_parquet,
+    load_vectors, reset_engine, resolve_engine, scan_csv_with, scan_features_csv_with,
+    scan_graphar, scan_ipc, set_engine, set_engine_by_name,
 };
 
 /// Last error text, shared by every thread.
@@ -120,6 +122,21 @@ pub struct TgFeatureSet {
 pub struct TgVectorSet {
     inner: VectorSet,
 }
+
+/// Opaque FFI handle wrapping zero-edge factorized [`ImplicitGraph`].
+pub struct TgImplicitGraph {
+    inner: ImplicitGraph,
+}
+
+/// Native C99 pairwise edge scoring callback (`true` emits `u -> v` with `*out_weight`).
+pub type TgPairScoreFn = Option<
+    unsafe extern "C" fn(
+        u: u32,
+        v: u32,
+        user_data: *const std::ffi::c_void,
+        out_weight: *mut f32,
+    ) -> bool,
+>;
 
 /// Owned `f32` vector buffer allocated by Rust and freed via [`tg_f32_buffer_free`].
 #[repr(C)]
@@ -2523,6 +2540,279 @@ pub unsafe extern "C" fn tg_graph_layout_forceatlas2(
         }
         Ok(())
     })
+}
+
+/// Zero-allocation multi-core Rayon pairwise Top-$K$ graph construction via C99 callback `pair_fn`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_build_pairwise_custom(
+    num_nodes: usize,
+    top_k: usize,
+    threshold_tau: f32,
+    directed: bool,
+    pair_fn: TgPairScoreFn,
+    user_data: *const std::ffi::c_void,
+    out_graph: *mut *mut TgGraph,
+) -> TgStatus {
+    ffi_guard(|| {
+        if out_graph.is_null() {
+            return Err(Error::InvalidArgument(
+                "null out_graph in tg_build_pairwise_custom".into(),
+            ));
+        }
+        let cb = pair_fn.ok_or_else(|| {
+            Error::InvalidArgument("null pair_fn callback in tg_build_pairwise_custom".into())
+        })?;
+        let ud_addr = user_data as usize;
+        let g = build_pairwise(num_nodes, top_k, threshold_tau, directed, move |u, v| {
+            let mut w = 0.0_f32;
+            let keep = unsafe { cb(u, v, ud_addr as *const std::ffi::c_void, &mut w) };
+            keep.then_some(w)
+        })?;
+        unsafe {
+            *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
+        }
+        Ok(())
+    })
+}
+
+/// Build a [`TgGraph`] from JSON-encoded [`NodeFeatureTable`] and [`EdgeKernelSpec`] on `engine`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_build_from_kernel_json(
+    nodes_json: *const c_char,
+    spec_json: *const c_char,
+    engine: TgEngine,
+    out_graph: *mut *mut TgGraph,
+) -> TgStatus {
+    ffi_guard(|| {
+        if out_graph.is_null() {
+            return Err(Error::InvalidArgument(
+                "null out_graph in tg_build_from_kernel_json".into(),
+            ));
+        }
+        let nodes_raw = unsafe { cstr_to_str(nodes_json, "nodes_json")? };
+        let spec_raw = unsafe { cstr_to_str(spec_json, "spec_json")? };
+        let nodes = NodeFeatureTable::from_json(nodes_raw)?;
+        let spec = EdgeKernelSpec::from_json(spec_raw)?;
+        let eng = resolve_c_engine(engine)?;
+        let g = build_from_kernel_on(&nodes, &spec, eng)?;
+        unsafe {
+            *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
+        }
+        Ok(())
+    })
+}
+
+/// Refine, re-orient, filter, and attach Arrow edge attributes over an existing [`TgGraph`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_map_edges_kernel_json(
+    graph: *const TgGraph,
+    nodes_json: *const c_char,
+    spec_json: *const c_char,
+    out_graph: *mut *mut TgGraph,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_graph.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_map_edges_kernel_json".into(),
+            ));
+        }
+        let spec_raw = unsafe { cstr_to_str(spec_json, "spec_json")? };
+        let spec = EdgeKernelSpec::from_json(spec_raw)?;
+        let nodes_opt = if nodes_json.is_null() {
+            None
+        } else {
+            let s = unsafe { cstr_to_str(nodes_json, "nodes_json")? };
+            if s.trim().is_empty() {
+                None
+            } else {
+                Some(NodeFeatureTable::from_json(s)?)
+            }
+        };
+        let g = unsafe { &(*graph).inner };
+        let mapped = g.map_edges_kernel(nodes_opt.as_ref(), &spec)?;
+        unsafe {
+            *out_graph = Box::into_raw(Box::new(TgGraph { inner: mapped }));
+        }
+        Ok(())
+    })
+}
+
+/// Run synchronous programmable message passing ([`PropagateSpec`]) on [`TgGraph`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_propagate_json(
+    graph: *const TgGraph,
+    spec_json: *const c_char,
+    engine: TgEngine,
+    out_states: *mut TgF32Buffer,
+    out_channels: *mut usize,
+    out_iterations: *mut u32,
+    out_residual_l1: *mut f32,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_states.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_propagate_json".into(),
+            ));
+        }
+        let spec_raw = unsafe { cstr_to_str(spec_json, "spec_json")? };
+        let mut spec = PropagateSpec::from_json(spec_raw)?;
+        if let Some(ref mut nt) = spec.node_features {
+            nt.ensure_derived_caches()?;
+        }
+        let g = unsafe { &(*graph).inner };
+        let eng = resolve_c_engine(engine)?;
+        let res = g.propagate_on(&spec, eng)?;
+        unsafe {
+            *out_states = vec_f32_into_buf(res.states);
+            if !out_channels.is_null() {
+                *out_channels = res.channels;
+            }
+            if !out_iterations.is_null() {
+                *out_iterations = res.iterations;
+            }
+            if !out_residual_l1.is_null() {
+                *out_residual_l1 = res.residual_l1;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Create a zero-edge factorized [`TgImplicitGraph`] ($O(N \cdot D)$ RAM).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_implicit_graph_create(
+    num_nodes: usize,
+    dim: usize,
+    query_factors: *const f32,
+    query_len: usize,
+    key_factors: *const f32,
+    key_len: usize,
+    feature_map_json: *const c_char,
+    out_implicit: *mut *mut TgImplicitGraph,
+) -> TgStatus {
+    ffi_guard(|| {
+        if out_implicit.is_null() || (query_len > 0 && query_factors.is_null()) {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_implicit_graph_create".into(),
+            ));
+        }
+        let q_slice = if query_len == 0 {
+            &[]
+        } else {
+            unsafe { slice::from_raw_parts(query_factors, query_len) }
+        };
+        let k_slice = if key_factors.is_null() || key_len == 0 {
+            None
+        } else {
+            Some(unsafe { slice::from_raw_parts(key_factors, key_len) })
+        };
+        let fmap = if feature_map_json.is_null() {
+            ImplicitFeatureMap::Identity
+        } else {
+            let s = unsafe { cstr_to_str(feature_map_json, "feature_map_json")? };
+            if s.trim().is_empty() {
+                ImplicitFeatureMap::Identity
+            } else {
+                ImplicitFeatureMap::from_json(s)?
+            }
+        };
+        let ig = ImplicitGraph::from_factors(num_nodes, dim, q_slice, k_slice, fmap, None)?;
+        unsafe {
+            *out_implicit = Box::into_raw(Box::new(TgImplicitGraph { inner: ig }));
+        }
+        Ok(())
+    })
+}
+
+/// Run $O(N \cdot D)$ zero-edge PageRank (or Personalized PageRank when `seeds_len > 0`) on [`TgImplicitGraph`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_implicit_graph_pagerank(
+    implicit_graph: *const TgImplicitGraph,
+    seeds: *const u32,
+    seeds_len: usize,
+    alpha: f32,
+    max_iters: u32,
+    tol_l1: f32,
+    out_scores: *mut TgF32Buffer,
+) -> TgStatus {
+    ffi_guard(|| {
+        if implicit_graph.is_null() || out_scores.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_implicit_graph_pagerank".into(),
+            ));
+        }
+        let ig = unsafe { &(*implicit_graph).inner };
+        let res = if !seeds.is_null() && seeds_len > 0 {
+            let s = unsafe { slice::from_raw_parts(seeds, seeds_len) };
+            ig.ppr(s, alpha, max_iters, tol_l1)?
+        } else {
+            ig.pagerank(alpha, max_iters, tol_l1)?
+        };
+        unsafe {
+            *out_scores = vec_f32_into_buf(res.scores);
+        }
+        Ok(())
+    })
+}
+
+/// Run $O(N \cdot D)$ zero-edge HITS Hub & Authority iteration on [`TgImplicitGraph`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_implicit_graph_hits(
+    implicit_graph: *const TgImplicitGraph,
+    max_iters: u32,
+    tol: f32,
+    out_hubs: *mut TgF32Buffer,
+    out_authorities: *mut TgF32Buffer,
+) -> TgStatus {
+    ffi_guard(|| {
+        if implicit_graph.is_null() || out_hubs.is_null() || out_authorities.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_implicit_graph_hits".into(),
+            ));
+        }
+        let ig = unsafe { &(*implicit_graph).inner };
+        let res = ig.hits(max_iters, tol)?;
+        unsafe {
+            *out_hubs = vec_f32_into_buf(res.hubs);
+            *out_authorities = vec_f32_into_buf(res.authorities);
+        }
+        Ok(())
+    })
+}
+
+/// Materialize the Top-$K$ explicit [`TgGraph`] from a [`TgImplicitGraph`] without $O(N^2)$ memory allocation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_implicit_graph_materialize_topk(
+    implicit_graph: *const TgImplicitGraph,
+    top_k: usize,
+    threshold_tau: f32,
+    out_graph: *mut *mut TgGraph,
+) -> TgStatus {
+    ffi_guard(|| {
+        if implicit_graph.is_null() || out_graph.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_implicit_graph_materialize_topk".into(),
+            ));
+        }
+        let ig = unsafe { &(*implicit_graph).inner };
+        let g = ig.materialize_topk(top_k, threshold_tau)?;
+        unsafe {
+            *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
+        }
+        Ok(())
+    })
+}
+
+/// Free a [`TgImplicitGraph`] handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_implicit_graph_free(implicit_graph: *mut TgImplicitGraph) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !implicit_graph.is_null() {
+            unsafe {
+                drop(Box::from_raw(implicit_graph));
+            }
+        }
+    }));
 }
 
 /// Free a [`TgF32Buffer`] returned by TideGraph FFI calls.

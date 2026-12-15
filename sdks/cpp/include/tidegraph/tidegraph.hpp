@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -197,6 +198,13 @@ private:
             schema.release = nullptr;
         }
     }
+};
+
+struct PropagateResult {
+    std::vector<float> states;
+    size_t channels{1};
+    uint32_t iterations{0};
+    float residual_l1{0.0f};
 };
 
 class Graph {
@@ -713,6 +721,30 @@ public:
         return out;
     }
 
+    [[nodiscard]] Graph map_edges_kernel_json(
+        const std::string& spec_json,
+        const std::string& nodes_json = ""
+    ) const {
+        TgGraph* out = nullptr;
+        const char* nj = nodes_json.empty() ? nullptr : nodes_json.c_str();
+        check_status(tg_graph_map_edges_kernel_json(ptr_, nj, spec_json.c_str(), &out));
+        return Graph(out);
+    }
+
+    [[nodiscard]] PropagateResult propagate_json(
+        const std::string& spec_json,
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        TgF32Buffer states{};
+        size_t channels = 1;
+        uint32_t iters = 0;
+        float res = 0.0f;
+        check_status(tg_graph_propagate_json(
+            ptr_, spec_json.c_str(), engine, &states, &channels, &iters, &res
+        ));
+        return PropagateResult{take_f32(states), channels, iters, res};
+    }
+
 private:
     static std::vector<float> take_f32(TgF32Buffer buf) {
         std::vector<float> out(buf.data, buf.data + buf.len);
@@ -1087,6 +1119,139 @@ private:
     TgVectorSet* out = nullptr;
     check_status(tg_load_vectors(flat_data.data(), flat_data.size(), dim, &out));
     return VectorSet(out);
+}
+
+class ImplicitGraph {
+public:
+    explicit ImplicitGraph(TgImplicitGraph* raw) noexcept : ptr_(raw) {}
+    ~ImplicitGraph() { tg_implicit_graph_free(ptr_); }
+
+    ImplicitGraph(const ImplicitGraph&) = delete;
+    ImplicitGraph& operator=(const ImplicitGraph&) = delete;
+    ImplicitGraph(ImplicitGraph&& other) noexcept : ptr_(std::exchange(other.ptr_, nullptr)) {}
+    ImplicitGraph& operator=(ImplicitGraph&& other) noexcept {
+        if (this != &other) {
+            tg_implicit_graph_free(ptr_);
+            ptr_ = std::exchange(other.ptr_, nullptr);
+        }
+        return *this;
+    }
+
+    [[nodiscard]] static ImplicitGraph create(
+        size_t num_nodes,
+        size_t dim,
+        std::span<const float> query_factors,
+        std::span<const float> key_factors = {},
+        const std::string& feature_map_json = ""
+    ) {
+        TgImplicitGraph* out = nullptr;
+        const float* k_ptr = key_factors.empty() ? nullptr : key_factors.data();
+        const char* fm_c = feature_map_json.empty() ? nullptr : feature_map_json.c_str();
+        check_status(tg_implicit_graph_create(
+            num_nodes,
+            dim,
+            query_factors.data(),
+            query_factors.size(),
+            k_ptr,
+            key_factors.size(),
+            fm_c,
+            &out
+        ));
+        return ImplicitGraph(out);
+    }
+
+    [[nodiscard]] std::vector<float> pagerank(
+        float alpha = 0.85f,
+        uint32_t max_iters = 50,
+        float tol_l1 = 1e-6f
+    ) const {
+        TgF32Buffer scores{};
+        check_status(tg_implicit_graph_pagerank(ptr_, nullptr, 0, alpha, max_iters, tol_l1, &scores));
+        std::vector<float> out(scores.data, scores.data + scores.len);
+        tg_f32_buffer_free(scores);
+        return out;
+    }
+
+    [[nodiscard]] std::vector<float> ppr(
+        std::span<const uint32_t> seeds,
+        float alpha = 0.85f,
+        uint32_t max_iters = 50,
+        float tol_l1 = 1e-6f
+    ) const {
+        TgF32Buffer scores{};
+        check_status(tg_implicit_graph_pagerank(
+            ptr_, seeds.data(), seeds.size(), alpha, max_iters, tol_l1, &scores
+        ));
+        std::vector<float> out(scores.data, scores.data + scores.len);
+        tg_f32_buffer_free(scores);
+        return out;
+    }
+
+    [[nodiscard]] std::pair<std::vector<float>, std::vector<float>> hits(
+        uint32_t max_iters = 50,
+        float tol = 1e-6f
+    ) const {
+        TgF32Buffer h{}, a{};
+        check_status(tg_implicit_graph_hits(ptr_, max_iters, tol, &h, &a));
+        std::vector<float> hv(h.data, h.data + h.len);
+        std::vector<float> av(a.data, a.data + a.len);
+        tg_f32_buffer_free(h);
+        tg_f32_buffer_free(a);
+        return {std::move(hv), std::move(av)};
+    }
+
+    [[nodiscard]] Graph materialize_topk(size_t top_k = 16, float threshold_tau = 0.0f) const {
+        TgGraph* out = nullptr;
+        check_status(tg_implicit_graph_materialize_topk(ptr_, top_k, threshold_tau, &out));
+        return Graph(out);
+    }
+
+private:
+    TgImplicitGraph* ptr_{nullptr};
+};
+
+[[nodiscard]] inline Graph build_from_kernel_json(
+    const std::string& nodes_json,
+    const std::string& spec_json,
+    TgEngine engine = TG_ENGINE_DEFAULT
+) {
+    TgGraph* out = nullptr;
+    check_status(tg_build_from_kernel_json(nodes_json.c_str(), spec_json.c_str(), engine, &out));
+    return Graph(out);
+}
+
+template <typename PairFn>
+[[nodiscard]] inline Graph build_pairwise(
+    size_t num_nodes,
+    size_t top_k,
+    float threshold_tau,
+    bool directed,
+    PairFn&& pair_fn
+) {
+    TgPairwiseWeightFn trampoline = [](uint32_t u, uint32_t v, const void* ud, float* out_w) -> bool {
+        try {
+            const auto* fn_ptr = static_cast<const std::remove_reference_t<PairFn>*>(ud);
+            std::optional<float> res = (*fn_ptr)(u, v);
+            if (res.has_value()) {
+                *out_w = *res;
+                return true;
+            }
+        } catch (...) {
+        }
+        return false;
+    };
+    TgGraph* out = nullptr;
+    const auto& fn_ref = pair_fn;
+    check_status(tg_build_pairwise_custom(
+        num_nodes,
+        top_k,
+        threshold_tau,
+        directed,
+        trampoline,
+        static_cast<const void*>(&fn_ref),
+        &out
+    ));
+    return Graph(out);
 }
 
 } // namespace tidegraph

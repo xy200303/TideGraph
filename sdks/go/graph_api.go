@@ -3,6 +3,7 @@ package tidegraph
 import (
 	"context"
 	"fmt"
+	"sync"
 	"unsafe"
 )
 
@@ -708,4 +709,127 @@ func (v *VectorSet) BuildCosineKNNF16(ctx context.Context, opts BuildOptions) (*
 		return nil, ErrClosedHandle
 	}
 	return cgoBuildCosineKNNF16(v.rawPtr, opts)
+}
+
+// PropagateResult holds the converged vertex states, channel count, executed supersteps,
+// and final L1 residual returned by `Graph.PropagateJSON`.
+type PropagateResult struct {
+	States     []float32
+	Channels   int
+	Iterations uint32
+	ResidualL1 float32
+}
+
+// BuildFromKernelJSON constructs a Graph from JSON-encoded `NodeFeatureTable` and `EdgeKernelSpec`.
+func BuildFromKernelJSON(ctx context.Context, nodesJSON, specJSON string, engine Engine) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return cgoBuildFromKernelJSON(nodesJSON, specJSON, engine)
+}
+
+// MapEdgesKernelJSON refines, filters, re-orients, and attaches Arrow edge attributes over an existing Graph.
+func (g *Graph) MapEdgesKernelJSON(ctx context.Context, nodesJSON, specJSON string) (*Graph, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	return cgoGraphMapEdgesKernelJSON(ptr, nodesJSON, specJSON)
+}
+
+// PropagateJSON runs synchronous programmable message passing / generalized semirings on the Graph.
+func (g *Graph) PropagateJSON(ctx context.Context, specJSON string, engine Engine) (*PropagateResult, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	return cgoGraphPropagateJSON(ptr, specJSON, engine)
+}
+
+// ImplicitGraph wraps a zero-edge factorized virtual operator graph (`O(N * D)` RAM).
+type ImplicitGraph struct {
+	mu      sync.RWMutex
+	rawPtr  unsafe.Pointer
+	release func()
+	closed  bool
+	Nodes   int
+	Dim     int
+}
+
+// NewImplicitGraph creates a zero-edge factorized ImplicitGraph (`keyFactors` may be nil for symmetric graphs).
+func NewImplicitGraph(ctx context.Context, numNodes, dim int, queryFactors, keyFactors []float32, featureMapJSON string) (*ImplicitGraph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if numNodes < 0 || dim <= 0 {
+		return nil, ErrInvalidConfig
+	}
+	return cgoNewImplicitGraph(numNodes, dim, queryFactors, keyFactors, featureMapJSON)
+}
+
+// PageRank computes zero-edge `O(N * D)` PageRank on the ImplicitGraph.
+func (ig *ImplicitGraph) PageRank(ctx context.Context, alpha float32, maxIters uint32, tolL1 float32) ([]float32, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ig.mu.RLock()
+	defer ig.mu.RUnlock()
+	if ig.closed {
+		return nil, ErrClosedHandle
+	}
+	return cgoImplicitGraphPageRank(ig.rawPtr, nil, alpha, maxIters, tolL1)
+}
+
+// PPR computes zero-edge `O(N * D)` Personalized PageRank from `seeds` on the ImplicitGraph.
+func (ig *ImplicitGraph) PPR(ctx context.Context, seeds []uint32, alpha float32, maxIters uint32, tolL1 float32) ([]float32, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ig.mu.RLock()
+	defer ig.mu.RUnlock()
+	if ig.closed {
+		return nil, ErrClosedHandle
+	}
+	return cgoImplicitGraphPageRank(ig.rawPtr, seeds, alpha, maxIters, tolL1)
+}
+
+// HITS computes zero-edge `O(N * D)` Hub and Authority scores on the ImplicitGraph.
+func (ig *ImplicitGraph) HITS(ctx context.Context, maxIters uint32, tol float32) ([]float32, []float32, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	ig.mu.RLock()
+	defer ig.mu.RUnlock()
+	if ig.closed {
+		return nil, nil, ErrClosedHandle
+	}
+	return cgoImplicitGraphHITS(ig.rawPtr, maxIters, tol)
+}
+
+// MaterializeTopK materializes the explicit Top-K Graph from the ImplicitGraph without `O(N^2)` memory allocation.
+func (ig *ImplicitGraph) MaterializeTopK(ctx context.Context, topK int, thresholdTau float32) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ig.mu.RLock()
+	defer ig.mu.RUnlock()
+	if ig.closed {
+		return nil, ErrClosedHandle
+	}
+	return cgoImplicitGraphMaterializeTopK(ig.rawPtr, topK, thresholdTau)
+}
+
+// Close frees native ImplicitGraph memory idempotently.
+func (ig *ImplicitGraph) Close() error {
+	ig.mu.Lock()
+	defer ig.mu.Unlock()
+	if !ig.closed {
+		ig.closed = true
+		if ig.release != nil {
+			ig.release()
+		}
+	}
+	return nil
 }

@@ -828,3 +828,136 @@ func cgoGraphLayoutForceAtlas2(ptr unsafe.Pointer, iterations uint32, communitie
 	}
 	return takeF32(outX), takeF32(outY), nil
 }
+
+func cgoBuildFromKernelJSON(nodesJSON, specJSON string, engine Engine) (*Graph, error) {
+	cNodes := C.CString(nodesJSON)
+	defer C.free(unsafe.Pointer(cNodes))
+	cSpec := C.CString(specJSON)
+	defer C.free(unsafe.Pointer(cSpec))
+	var out *C.TgGraph
+	st := C.tg_build_from_kernel_json(cNodes, cSpec, C.TgEngine(engine), &out)
+	if st != C.TG_STATUS_OK {
+		return nil, statusErr(st)
+	}
+	return wrapGraph(out), nil
+}
+
+func cgoGraphMapEdgesKernelJSON(ptr unsafe.Pointer, nodesJSON, specJSON string) (*Graph, error) {
+	var cNodes *C.char
+	if nodesJSON != "" {
+		cNodes = C.CString(nodesJSON)
+		defer C.free(unsafe.Pointer(cNodes))
+	}
+	cSpec := C.CString(specJSON)
+	defer C.free(unsafe.Pointer(cSpec))
+	var out *C.TgGraph
+	st := C.tg_graph_map_edges_kernel_json(graphPtr(ptr), cNodes, cSpec, &out)
+	if st != C.TG_STATUS_OK {
+		return nil, statusErr(st)
+	}
+	return wrapGraph(out), nil
+}
+
+func cgoGraphPropagateJSON(ptr unsafe.Pointer, specJSON string, engine Engine) (*PropagateResult, error) {
+	cSpec := C.CString(specJSON)
+	defer C.free(unsafe.Pointer(cSpec))
+	var outStates C.TgF32Buffer
+	var outCh C.size_t
+	var outIters C.uint32_t
+	var outRes C.float
+	st := C.tg_graph_propagate_json(
+		graphPtr(ptr),
+		cSpec,
+		C.TgEngine(engine),
+		&outStates,
+		&outCh,
+		&outIters,
+		&outRes,
+	)
+	if st != C.TG_STATUS_OK {
+		return nil, statusErr(st)
+	}
+	return &PropagateResult{
+		States:     takeF32(outStates),
+		Channels:   int(outCh),
+		Iterations: uint32(outIters),
+		ResidualL1: float32(outRes),
+	}, nil
+}
+
+func cgoNewImplicitGraph(numNodes, dim int, queryFactors, keyFactors []float32, featureMapJSON string) (*ImplicitGraph, error) {
+	var qPtr, kPtr *C.float
+	if len(queryFactors) > 0 {
+		qPtr = (*C.float)(unsafe.Pointer(&queryFactors[0]))
+	}
+	if len(keyFactors) > 0 {
+		kPtr = (*C.float)(unsafe.Pointer(&keyFactors[0]))
+	}
+	var cFm *C.char
+	if featureMapJSON != "" {
+		cFm = C.CString(featureMapJSON)
+		defer C.free(unsafe.Pointer(cFm))
+	}
+	var out *C.TgImplicitGraph
+	st := C.tg_implicit_graph_create(
+		C.size_t(numNodes),
+		C.size_t(dim),
+		qPtr,
+		C.size_t(len(queryFactors)),
+		kPtr,
+		C.size_t(len(keyFactors)),
+		cFm,
+		&out,
+	)
+	if st != C.TG_STATUS_OK {
+		return nil, statusErr(st)
+	}
+	raw := unsafe.Pointer(out)
+	return &ImplicitGraph{
+		rawPtr: raw,
+		release: func() {
+			C.tg_implicit_graph_free((*C.TgImplicitGraph)(raw))
+		},
+		Nodes: numNodes,
+		Dim:   dim,
+	}, nil
+}
+
+func cgoImplicitGraphPageRank(ptr unsafe.Pointer, seeds []uint32, alpha float32, maxIters uint32, tolL1 float32) ([]float32, error) {
+	var sPtr *C.uint32_t
+	if len(seeds) > 0 {
+		sPtr = (*C.uint32_t)(unsafe.Pointer(&seeds[0]))
+	}
+	var outScores C.TgF32Buffer
+	st := C.tg_implicit_graph_pagerank(
+		(*C.TgImplicitGraph)(ptr),
+		sPtr,
+		C.size_t(len(seeds)),
+		C.float(alpha),
+		C.uint32_t(maxIters),
+		C.float(tolL1),
+		&outScores,
+	)
+	if st != C.TG_STATUS_OK {
+		return nil, statusErr(st)
+	}
+	return takeF32(outScores), nil
+}
+
+func cgoImplicitGraphHITS(ptr unsafe.Pointer, maxIters uint32, tol float32) ([]float32, []float32, error) {
+	var h, a C.TgF32Buffer
+	st := C.tg_implicit_graph_hits((*C.TgImplicitGraph)(ptr), C.uint32_t(maxIters), C.float(tol), &h, &a)
+	if st != C.TG_STATUS_OK {
+		return nil, nil, statusErr(st)
+	}
+	return takeF32(h), takeF32(a), nil
+}
+
+func cgoImplicitGraphMaterializeTopK(ptr unsafe.Pointer, topK int, thresholdTau float32) (*Graph, error) {
+	var out *C.TgGraph
+	st := C.tg_implicit_graph_materialize_topk((*C.TgImplicitGraph)(ptr), C.size_t(topK), C.float(thresholdTau), &out)
+	if st != C.TG_STATUS_OK {
+		return nil, statusErr(st)
+	}
+	return wrapGraph(out), nil
+}

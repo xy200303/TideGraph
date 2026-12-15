@@ -171,7 +171,8 @@ impl AnalyticsPlugin for UncompiledGpuPlaceholder {
             | AnalyticsOp::Lpa
             | AnalyticsOp::KCore
             | AnalyticsOp::Triangles
-            | AnalyticsOp::ClusteringCoefficient => Support::Full,
+            | AnalyticsOp::ClusteringCoefficient
+            | AnalyticsOp::Propagate => Support::Full,
             _ => {
                 Support::None("operator has no GPU shader kernel; use Engine::Auto or Engine::Cpu")
             }
@@ -713,7 +714,7 @@ impl BackendRegistry {
             Engine::Auto => {
                 let min_work = match op {
                     KernelOp::Jaccard => usize::MAX,
-                    KernelOp::MinHash => AUTO_GPU_MIN_MINHASH_PAIRS,
+                    KernelOp::MinHash | KernelOp::CustomEdgeKernel => AUTO_GPU_MIN_MINHASH_PAIRS,
                     KernelOp::CosineKnn => AUTO_GPU_MIN_COSINE_OPS,
                 };
                 if work_estimate >= min_work {

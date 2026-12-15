@@ -10,6 +10,7 @@
 
 pub mod gpu_analytics;
 pub mod gpu_community;
+pub mod gpu_propagate;
 pub mod gpu_shard;
 pub mod ooc_gpu;
 
@@ -17,7 +18,7 @@ use std::sync::Arc;
 
 use tg_backend::{
     AnalyticsOp, AnalyticsPlugin, BackendTier, CommunityResult, HitsResult, PageRankResult,
-    Support, TriangleResult,
+    PropagateResult, PropagateSpec, Support, TriangleResult,
 };
 use tg_core::Result;
 use tg_kernels_gpu::{shared_cuda_context, shared_wgpu_context};
@@ -40,7 +41,8 @@ fn gpu_supports(op: AnalyticsOp) -> Support {
         | AnalyticsOp::Lpa
         | AnalyticsOp::KCore
         | AnalyticsOp::Triangles
-        | AnalyticsOp::ClusteringCoefficient => Support::Full,
+        | AnalyticsOp::ClusteringCoefficient
+        | AnalyticsOp::Propagate => Support::Full,
         _ => Support::None("operator has no GPU shader kernel; use Engine::Auto or Engine::Cpu"),
     }
 }
@@ -215,6 +217,17 @@ impl AnalyticsPlugin for WgpuAnalyticsPlugin {
             }
         }
     }
+
+    fn propagate(&self, g: &GraphView<'_>, spec: &PropagateSpec) -> Result<PropagateResult> {
+        match g.storage {
+            GraphStorageView::InMemory(frag) => {
+                gpu_propagate::propagate_in_memory_gpu_wgpu(&frag.csr, spec)
+            }
+            GraphStorageView::DiskScanned(catalog) => {
+                gpu_propagate::propagate_ooc_gpu_wgpu(catalog, spec)
+            }
+        }
+    }
 }
 
 /// Explicit NVIDIA GPU analytics plugin (`"cuda"`): requires a live NVIDIA CUDA device before
@@ -307,5 +320,9 @@ impl AnalyticsPlugin for CudaAnalyticsPlugin {
 
     fn triangles(&self, g: &GraphView<'_>) -> Result<TriangleResult> {
         WgpuAnalyticsPlugin.triangles(g)
+    }
+
+    fn propagate(&self, g: &GraphView<'_>, spec: &PropagateSpec) -> Result<PropagateResult> {
+        WgpuAnalyticsPlugin.propagate(g, spec)
     }
 }

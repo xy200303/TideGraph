@@ -22,6 +22,10 @@ class FeatureSet:
         return int(self._features.num_nodes)
 
     @property
+    def native_handle(self) -> NativeFeatureSet:
+        return self._features
+
+    @property
     def num_features(self) -> int:
         return int(self._features.num_features)
 
@@ -100,6 +104,10 @@ class VectorSet:
     @property
     def num_nodes(self) -> int:
         return int(self._vectors.num_nodes)
+
+    @property
+    def native_handle(self) -> NativeVectorSet:
+        return self._vectors
 
     @property
     def dim(self) -> int:

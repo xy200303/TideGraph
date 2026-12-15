@@ -16,17 +16,20 @@ use arrow::datatypes::{DataType, Field, Schema};
 use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema, from_ffi, to_ffi};
 use arrow_array::RecordBatch;
 use tidegraph_ffi::{
-    TgCsvEdgeOptions, TgCsvFeatureOptions, TgEngine, TgF32Buffer, TgFeatureSet, TgGraph, TgStatus,
-    TgU32Buffer, TgU64Buffer, TgVectorSet, tg_build_cosine_knn, tg_build_cosine_knn_f16,
-    tg_build_jaccard, tg_current_engine_name, tg_encode_features_csr, tg_export_graphar,
-    tg_export_html, tg_f32_buffer_free, tg_features_dimensions, tg_features_free,
-    tg_features_implicit_ppr, tg_features_is_disk_scanned, tg_graph_add_edges,
-    tg_graph_add_temporal_edges, tg_graph_as_raw_csr, tg_graph_betweenness_centrality,
-    tg_graph_bfs, tg_graph_compact, tg_graph_degree, tg_graph_export_arrow_csr,
-    tg_graph_filter_time_window, tg_graph_free, tg_graph_has_edge, tg_graph_is_disk_scanned,
-    tg_graph_k_core, tg_graph_layout_forceatlas2, tg_graph_leiden, tg_graph_pagerank,
-    tg_graph_pending_delta_edges, tg_graph_remove_edges, tg_graph_stats, tg_graph_subgraph,
-    tg_graph_triangles, tg_graph_wcc, tg_import_arrow_batch, tg_import_csv_ex, tg_import_edges,
+    TgCsvEdgeOptions, TgCsvFeatureOptions, TgEngine, TgF32Buffer, TgFeatureSet, TgGraph,
+    TgImplicitGraph, TgStatus, TgU32Buffer, TgU64Buffer, TgVectorSet, tg_build_cosine_knn,
+    tg_build_cosine_knn_f16, tg_build_from_kernel_json, tg_build_jaccard, tg_build_pairwise_custom,
+    tg_current_engine_name, tg_encode_features_csr, tg_export_graphar, tg_export_html,
+    tg_f32_buffer_free, tg_features_dimensions, tg_features_free, tg_features_implicit_ppr,
+    tg_features_is_disk_scanned, tg_graph_add_edges, tg_graph_add_temporal_edges,
+    tg_graph_as_raw_csr, tg_graph_betweenness_centrality, tg_graph_bfs, tg_graph_compact,
+    tg_graph_degree, tg_graph_export_arrow_csr, tg_graph_filter_time_window, tg_graph_free,
+    tg_graph_has_edge, tg_graph_is_disk_scanned, tg_graph_k_core, tg_graph_layout_forceatlas2,
+    tg_graph_leiden, tg_graph_map_edges_kernel_json, tg_graph_pagerank,
+    tg_graph_pending_delta_edges, tg_graph_propagate_json, tg_graph_remove_edges, tg_graph_stats,
+    tg_graph_subgraph, tg_graph_triangles, tg_graph_wcc, tg_implicit_graph_create,
+    tg_implicit_graph_free, tg_implicit_graph_hits, tg_implicit_graph_materialize_topk,
+    tg_implicit_graph_pagerank, tg_import_arrow_batch, tg_import_csv_ex, tg_import_edges,
     tg_import_temporal_edges, tg_last_error_message, tg_list_backends_json,
     tg_load_features_csv_ex, tg_load_vectors, tg_reset_engine, tg_scan_csv, tg_scan_features_csv,
     tg_scan_graphar, tg_set_engine_name, tg_string_free, tg_u32_buffer_free, tg_u64_buffer_free,
@@ -684,5 +687,213 @@ fn ffi_dynamic_delta_temporal_arrow_batch_and_f16_knn() {
         let _ = std::fs::remove_file(&html_file);
         tg_graph_free(f16_g);
         tg_vectors_free(vs);
+    }
+}
+
+unsafe extern "C" fn test_pair_cb(
+    u: u32,
+    v: u32,
+    user_data: *const std::ffi::c_void,
+    out_weight: *mut f32,
+) -> bool {
+    let scale = if user_data.is_null() {
+        1.0_f32
+    } else {
+        unsafe { *(user_data as *const f32) }
+    };
+    if v > u {
+        unsafe {
+            *out_weight = scale / ((v - u) as f32);
+        }
+        true
+    } else {
+        false
+    }
+}
+
+#[test]
+fn ffi_programmable_pairwise_kernel_propagate_and_implicit_graph_smoke() {
+    unsafe {
+        // 1. Null-pointer safety checks:
+        assert_eq!(
+            tg_build_pairwise_custom(4, 2, 0.0, true, None, ptr::null(), ptr::null_mut()),
+            TgStatus::InvalidArgument
+        );
+
+        // 2. Native C99 callback `tg_build_pairwise_custom`:
+        let scale = 2.0_f32;
+        let mut pair_g: *mut TgGraph = ptr::null_mut();
+        assert_eq!(
+            tg_build_pairwise_custom(
+                5,
+                2,
+                0.5,
+                true,
+                Some(test_pair_cb),
+                (&raw const scale).cast(),
+                &mut pair_g
+            ),
+            TgStatus::Ok
+        );
+        let mut has_01 = false;
+        let mut w_01 = 0.0_f32;
+        assert_eq!(
+            tg_graph_has_edge(pair_g, 0, 1, &mut has_01, &mut w_01),
+            TgStatus::Ok
+        );
+        assert!(has_01 && (w_01 - 2.0).abs() < 1e-6);
+        tg_graph_free(pair_g);
+
+        // 3. JSON Kernel IR `tg_build_from_kernel_json`, `tg_graph_map_edges_kernel_json`, and `tg_graph_propagate_json`:
+        let nodes_json = CString::new(
+            r#"{"num_nodes":4,"f32_cols":[["score",[1.0,2.0,3.0,4.0]]],"i64_cols":[["grp",[1,1,2,2]]]}"#,
+        )
+        .unwrap();
+        let spec_json = CString::new(
+            r#"{
+                "blocking":{"kind":"bucket_by","col":"grp"},
+                "where_expr":null,
+                "weight_expr":{"op":"binary","func":"add","lhs":{"op":"node_attr","side":"u","col":"score"},"rhs":{"op":"node_attr","side":"v","col":"score"}},
+                "edge_attrs":[],
+                "direction":"forward",
+                "top_k":2,
+                "threshold_tau":0.0,
+                "tile_nodes":64
+            }"#,
+        )
+        .unwrap();
+        let mut kg: *mut TgGraph = ptr::null_mut();
+        assert_eq!(
+            tg_build_from_kernel_json(
+                nodes_json.as_ptr(),
+                spec_json.as_ptr(),
+                TgEngine::Cpu,
+                &mut kg
+            ),
+            TgStatus::Ok
+        );
+        let map_spec = CString::new(
+            r#"{
+                "blocking":{"kind":"all_pairs"},
+                "where_expr":null,
+                "weight_expr":{"op":"binary","func":"mul","lhs":{"op":"edge_weight"},"rhs":{"op":"const","val":0.5}},
+                "edge_attrs":[],
+                "direction":"forward",
+                "top_k":2,
+                "threshold_tau":0.0,
+                "tile_nodes":64
+            }"#,
+        )
+        .unwrap();
+        let mut mg: *mut TgGraph = ptr::null_mut();
+        assert_eq!(
+            tg_graph_map_edges_kernel_json(kg, ptr::null(), map_spec.as_ptr(), &mut mg),
+            TgStatus::Ok
+        );
+
+        let prop_spec = CString::new(
+            r#"{
+                "channels":1,
+                "init_state":[1.0,0.0,1.0,0.0],
+                "direction":"out_to_in",
+                "active_expr":null,
+                "message_expr":{"op":"binary","func":"mul","lhs":{"op":"current_state","side":"u"},"rhs":{"op":"edge_weight"}},
+                "reduce_op":"max",
+                "update_expr":{"op":"binary","func":"max","lhs":{"op":"init_state_v"},"rhs":{"op":"agg"}},
+                "max_iters":4,
+                "tol_l1":1e-6
+            }"#,
+        )
+        .unwrap();
+        let mut prop_buf = TgF32Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        let mut out_ch = 0_usize;
+        let mut out_it = 0_u32;
+        let mut out_res = 0.0_f32;
+        assert_eq!(
+            tg_graph_propagate_json(
+                mg,
+                prop_spec.as_ptr(),
+                TgEngine::Cpu,
+                &mut prop_buf,
+                &mut out_ch,
+                &mut out_it,
+                &mut out_res
+            ),
+            TgStatus::Ok
+        );
+        assert_eq!(prop_buf.len, 4);
+        assert_eq!(out_ch, 1);
+        assert!(out_it >= 1);
+        tg_f32_buffer_free(prop_buf);
+        tg_graph_free(mg);
+        tg_graph_free(kg);
+
+        // 4. Zero-Edge `TgImplicitGraph` lifecycle:
+        let factors: [f32; 8] = [0.8, 0.2, 0.7, 0.3, 0.2, 0.8, 0.1, 0.9];
+        let mut ig: *mut TgImplicitGraph = ptr::null_mut();
+        assert_eq!(
+            tg_implicit_graph_create(
+                4,
+                2,
+                factors.as_ptr(),
+                factors.len(),
+                ptr::null(),
+                0,
+                ptr::null(),
+                &mut ig
+            ),
+            TgStatus::Ok
+        );
+        let mut ig_pr = TgF32Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        assert_eq!(
+            tg_implicit_graph_pagerank(ig, ptr::null(), 0, 0.85, 30, 1e-6, &mut ig_pr),
+            TgStatus::Ok
+        );
+        assert_eq!(ig_pr.len, 4);
+        tg_f32_buffer_free(ig_pr);
+
+        let mut h_buf = TgF32Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        let mut a_buf = TgF32Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        assert_eq!(
+            tg_implicit_graph_hits(ig, 30, 1e-6, &mut h_buf, &mut a_buf),
+            TgStatus::Ok
+        );
+        assert_eq!(h_buf.len, 4);
+        assert_eq!(a_buf.len, 4);
+        tg_f32_buffer_free(h_buf);
+        tg_f32_buffer_free(a_buf);
+
+        let mut mat_g: *mut TgGraph = ptr::null_mut();
+        assert_eq!(
+            tg_implicit_graph_materialize_topk(ig, 2, 0.0, &mut mat_g),
+            TgStatus::Ok
+        );
+        let (mut mn, mut me) = (0_usize, 0_usize);
+        let mut is_dir = true;
+        assert_eq!(
+            tg_graph_stats(mat_g, &mut mn, &mut me, &mut is_dir, ptr::null_mut()),
+            TgStatus::Ok
+        );
+        assert_eq!(mn, 4);
+        assert!(!is_dir);
+        assert_eq!(me, 10); // 5 symmetrized undirected pairs = 10 stored symmetric CSR entries
+        tg_graph_free(mat_g);
+        tg_implicit_graph_free(ig);
     }
 }

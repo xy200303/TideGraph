@@ -5,6 +5,7 @@ use tg_core::{EntityTileShard, Error, Result, VectorTileShard};
 use tg_model::{BackingKind, FeatureView, GraphView};
 
 use crate::doph_sig::DophSignatureShard;
+use crate::programmable::{EdgeKernelSpec, NodeFeatureTable, PropagateResult, PropagateSpec};
 use crate::topk_heap::TopKHeapWorkspace;
 use crate::types::{
     CommunityResult, HitsResult, ImplicitPprResult, PageRankResult, QualityObjective,
@@ -92,11 +93,12 @@ pub enum AnalyticsOp {
     KCore,
     Triangles,
     ClusteringCoefficient,
+    Propagate,
 }
 
 impl AnalyticsOp {
-    /// Canonical list of all 25 analytics operators in stable declaration order.
-    pub const ALL: [Self; 25] = [
+    /// Canonical list of all 26 analytics operators in stable declaration order.
+    pub const ALL: [Self; 26] = [
         Self::DegreeCentrality,
         Self::EigenvectorCentrality,
         Self::KatzCentrality,
@@ -122,6 +124,7 @@ impl AnalyticsOp {
         Self::KCore,
         Self::Triangles,
         Self::ClusteringCoefficient,
+        Self::Propagate,
     ];
 
     /// Snake-case method identifier used in diagnostics and capability JSON.
@@ -152,6 +155,7 @@ impl AnalyticsOp {
             Self::KCore => "k_core",
             Self::Triangles => "triangles",
             Self::ClusteringCoefficient => "clustering_coefficient",
+            Self::Propagate => "propagate",
         }
     }
 }
@@ -165,11 +169,18 @@ pub enum KernelOp {
     MinHash,
     /// Tiled dense L2-normalized Cosine KNN (`build_cosine_knn`).
     CosineKnn,
+    /// Programmable feature-driven edge construction kernel (`build_from_kernel`).
+    CustomEdgeKernel,
 }
 
 impl KernelOp {
-    /// Canonical list of all 3 graph construction kernel operators.
-    pub const ALL: [Self; 3] = [Self::Jaccard, Self::MinHash, Self::CosineKnn];
+    /// Canonical list of all 4 graph construction kernel operators.
+    pub const ALL: [Self; 4] = [
+        Self::Jaccard,
+        Self::MinHash,
+        Self::CosineKnn,
+        Self::CustomEdgeKernel,
+    ];
 
     /// Snake-case method identifier used in diagnostics and capability JSON.
     pub fn as_str(self) -> &'static str {
@@ -177,6 +188,7 @@ impl KernelOp {
             Self::Jaccard => "build_jaccard",
             Self::MinHash => "build_minhash",
             Self::CosineKnn => "build_cosine_knn",
+            Self::CustomEdgeKernel => "build_edge_kernel",
         }
     }
 }
@@ -487,6 +499,15 @@ pub trait AnalyticsPlugin: Send + Sync + 'static {
     fn clustering_coefficient(&self, g: &GraphView<'_>) -> Result<Vec<f32>> {
         Ok(self.triangles(g)?.local_clustering)
     }
+
+    fn propagate(&self, g: &GraphView<'_>, spec: &PropagateSpec) -> Result<PropagateResult> {
+        let _ = (g, spec);
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::Propagate,
+            "programmable message passing is not implemented on this backend",
+        ))
+    }
 }
 
 /// Pluggable similarity & embedding tile construction kernel contract.
@@ -588,5 +609,33 @@ pub trait KernelPlugin: Send + Sync + 'static {
         let qa = quantize_shard(anchor_vecs);
         let qb = quantize_shard(incoming_vecs);
         self.cosine_knn_tile(&qa, &qb, threshold_tau, workspace)
+    }
+
+    /// Programmable feature-driven Top-$K$ edge construction over `anchor_range` $\times$ `incoming_range`.
+    #[allow(clippy::too_many_arguments)]
+    fn custom_edge_kernel_tile(
+        &self,
+        nodes: &NodeFeatureTable,
+        spec: &EdgeKernelSpec,
+        anchor_start: usize,
+        anchor_count: usize,
+        incoming_start: usize,
+        incoming_count: usize,
+        workspace: &mut TopKHeapWorkspace,
+    ) -> Result<()> {
+        let _ = (
+            nodes,
+            spec,
+            anchor_start,
+            anchor_count,
+            incoming_start,
+            incoming_count,
+            workspace,
+        );
+        Err(unsupported_kernel_op(
+            self.name(),
+            KernelOp::CustomEdgeKernel,
+            "custom edge kernel is not implemented on this backend",
+        ))
     }
 }

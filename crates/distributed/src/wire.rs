@@ -4,7 +4,8 @@
 //! little-endian byte blocks via `bytemuck` on little-endian hosts, eliminating ASCII decimal
 //! formatting overhead and shrinking network payloads by ~3x compared to JSON.
 
-use tg_backend::SimilarityMode;
+use tg_backend::programmable::RawSparseColumns;
+use tg_backend::{EdgeKernelSpec, NodeFeatureTable, PropagateSpec, SimilarityMode};
 use tg_core::{EntityTileShard, Error, Result, VectorTileShard};
 
 use crate::ops::LocalBipartiteShard;
@@ -949,4 +950,219 @@ pub(crate) fn decode_build_cosine_req(bytes: &[u8]) -> Result<DecodedBuildCosine
         anchor,
         all_shards,
     })
+}
+
+fn write_node_feature_table(w: &mut WireWriter, nt: &NodeFeatureTable) {
+    w.write_usize(nt.num_nodes);
+    if let Some(ref names) = nt.node_names {
+        w.write_bool(true);
+        w.write_usize(names.len());
+        for s in names {
+            w.write_str(s);
+        }
+    } else {
+        w.write_bool(false);
+    }
+    w.write_usize(nt.f32_cols.len());
+    for (name, col) in &nt.f32_cols {
+        w.write_str(name);
+        w.write_f32_slice(col);
+    }
+    w.write_usize(nt.i64_cols.len());
+    for (name, col) in &nt.i64_cols {
+        w.write_str(name);
+        w.write_i64_slice(col);
+    }
+    if let Some((dim, ref raw)) = nt.raw_vectors {
+        w.write_bool(true);
+        w.write_usize(dim);
+        w.write_f32_slice(raw);
+    } else if let Some(ref nv) = nt.norm_vectors {
+        w.write_bool(true);
+        w.write_usize(nv.dim);
+        w.write_f32_slice(&nv.normalized_data);
+    } else {
+        w.write_bool(false);
+    }
+    if let Some(ref fs) = nt.sparse_features {
+        w.write_bool(true);
+        w.write_usize(fs.num_entities);
+        w.write_i64_slice(&fs.indptr);
+        w.write_u32_slice(&fs.indices);
+        w.write_f32_slice(&fs.idf_weights);
+    } else if let Some(ref rs) = nt.raw_sparse {
+        w.write_bool(true);
+        w.write_usize(rs.num_entities);
+        w.write_i64_slice(&rs.indptr);
+        w.write_u32_slice(&rs.indices);
+        w.write_f32_slice(&rs.idf_weights);
+    } else {
+        w.write_bool(false);
+    }
+}
+
+fn read_node_feature_table(r: &mut WireReader<'_>) -> Result<NodeFeatureTable> {
+    let num_nodes = r.read_usize()?;
+    let node_names = if r.read_bool()? {
+        let len = r.read_usize()?;
+        let mut v = Vec::with_capacity(len);
+        for _ in 0..len {
+            v.push(r.read_string()?);
+        }
+        Some(v)
+    } else {
+        None
+    };
+    let nf = r.read_usize()?;
+    let mut f32_cols = Vec::with_capacity(nf);
+    for _ in 0..nf {
+        let name = r.read_string()?;
+        let col = r.read_f32_vec()?;
+        f32_cols.push((name, col));
+    }
+    let ni = r.read_usize()?;
+    let mut i64_cols = Vec::with_capacity(ni);
+    for _ in 0..ni {
+        let name = r.read_string()?;
+        let col = r.read_i64_vec()?;
+        i64_cols.push((name, col));
+    }
+    let raw_vectors = if r.read_bool()? {
+        let dim = r.read_usize()?;
+        let raw = r.read_f32_vec()?;
+        Some((dim, raw))
+    } else {
+        None
+    };
+    let raw_sparse = if r.read_bool()? {
+        let num_entities = r.read_usize()?;
+        let indptr = r.read_i64_vec()?;
+        let indices = r.read_u32_vec()?;
+        let idf_weights = r.read_f32_vec()?;
+        Some(RawSparseColumns {
+            num_entities,
+            indptr,
+            indices,
+            idf_weights,
+        })
+    } else {
+        None
+    };
+    let mut nt = NodeFeatureTable {
+        num_nodes,
+        node_names,
+        f32_cols,
+        i64_cols,
+        raw_vectors,
+        raw_sparse,
+        norm_vectors: None,
+        sparse_features: None,
+    };
+    nt.ensure_derived_caches()?;
+    Ok(nt)
+}
+
+pub(crate) struct DecodedBuildKernelTileReq {
+    pub anchor_start: usize,
+    pub anchor_count: usize,
+    pub nodes: NodeFeatureTable,
+    pub spec: EdgeKernelSpec,
+}
+
+pub(crate) fn encode_build_kernel_tile_req(
+    anchor_start: usize,
+    anchor_count: usize,
+    nodes: &NodeFeatureTable,
+    spec: &EdgeKernelSpec,
+) -> Result<Vec<u8>> {
+    let spec_json = spec.to_json()?;
+    let mut w = WireWriter::with_capacity(256 + spec_json.len());
+    w.write_usize(anchor_start);
+    w.write_usize(anchor_count);
+    w.write_str(&spec_json);
+    write_node_feature_table(&mut w, nodes);
+    Ok(w.into_bytes())
+}
+
+pub(crate) fn decode_build_kernel_tile_req(bytes: &[u8]) -> Result<DecodedBuildKernelTileReq> {
+    let mut r = WireReader::new(bytes);
+    let anchor_start = r.read_usize()?;
+    let anchor_count = r.read_usize()?;
+    let spec_json = r.read_string()?;
+    let spec = EdgeKernelSpec::from_json(&spec_json)?;
+    let nodes = read_node_feature_table(&mut r)?;
+    Ok(DecodedBuildKernelTileReq {
+        anchor_start,
+        anchor_count,
+        nodes,
+        spec,
+    })
+}
+
+pub(crate) struct DecodedInstallPropagateReq {
+    pub spec: PropagateSpec,
+    pub global_out_degs: Vec<u32>,
+    pub global_in_degs: Vec<u32>,
+    pub global_out_wsums: Vec<f32>,
+}
+
+pub(crate) fn encode_install_propagate_req(
+    spec: &PropagateSpec,
+    global_out_degs: &[u32],
+    global_in_degs: &[u32],
+    global_out_wsums: &[f32],
+) -> Result<Vec<u8>> {
+    let mut stripped = spec.clone();
+    stripped.init_state = Vec::new();
+    stripped.node_features = None;
+    let ast_json = stripped.to_json()?;
+
+    let mut w = WireWriter::with_capacity(256 + ast_json.len() + spec.init_state.len() * 4);
+    w.write_str(&ast_json);
+    w.write_f32_slice(&spec.init_state);
+    if let Some(ref nt) = spec.node_features {
+        w.write_bool(true);
+        write_node_feature_table(&mut w, nt);
+    } else {
+        w.write_bool(false);
+    }
+    w.write_u32_slice(global_out_degs);
+    w.write_u32_slice(global_in_degs);
+    w.write_f32_slice(global_out_wsums);
+    Ok(w.into_bytes())
+}
+
+pub(crate) fn decode_install_propagate_req(bytes: &[u8]) -> Result<DecodedInstallPropagateReq> {
+    let mut r = WireReader::new(bytes);
+    let ast_json = r.read_string()?;
+    let mut spec = PropagateSpec::from_json(&ast_json)?;
+    spec.init_state = r.read_f32_vec()?;
+    spec.node_features = if r.read_bool()? {
+        Some(read_node_feature_table(&mut r)?)
+    } else {
+        None
+    };
+    let global_out_degs = r.read_u32_vec()?;
+    let global_in_degs = r.read_u32_vec()?;
+    let global_out_wsums = r.read_f32_vec()?;
+    Ok(DecodedInstallPropagateReq {
+        spec,
+        global_out_degs,
+        global_in_degs,
+        global_out_wsums,
+    })
+}
+
+pub(crate) fn encode_propagate_step_req(iter: u32, boundary_states: &[f32]) -> Vec<u8> {
+    let mut w = WireWriter::with_capacity(16 + boundary_states.len() * 4);
+    w.write_u32(iter);
+    w.write_f32_slice(boundary_states);
+    w.into_bytes()
+}
+
+pub(crate) fn decode_propagate_step_req(bytes: &[u8]) -> Result<(u32, Vec<f32>)> {
+    let mut r = WireReader::new(bytes);
+    let iter = r.read_u32()?;
+    let boundary_states = r.read_f32_vec()?;
+    Ok((iter, boundary_states))
 }

@@ -247,6 +247,80 @@ class NativeGraph:
         engine: str | None = None,
     ) -> tuple[int, list[int], list[float], float, float]: ...
     def clustering_coefficient(self, engine: str | None = None) -> list[float]: ...
+    def map_edges_kernel(
+        self,
+        spec_json: str,
+        nodes: Any = None,
+        node_name_col: str | None = None,
+        vectors: Any = None,
+        vector_dim: int | None = None,
+        sparse_features: NativeFeatureSet | None = None,
+    ) -> NativeGraph: ...
+    def propagate_kernel(
+        self,
+        spec_json: str,
+        init_state: Any,
+        channels: int = 1,
+        nodes: Any = None,
+        node_name_col: str | None = None,
+        vectors: Any = None,
+        vector_dim: int | None = None,
+        sparse_features: NativeFeatureSet | None = None,
+        engine: str | None = None,
+    ) -> tuple[list[float], int, int, float]: ...
+
+class NativeImplicitGraph:
+    def __init__(
+        self,
+        num_nodes: int,
+        dim: int,
+        query_factors: Any,
+        key_factors: Any = None,
+        feature_map_json: str | None = None,
+        node_names: list[str] | None = None,
+    ) -> None: ...
+    @property
+    def num_nodes(self) -> int: ...
+    @property
+    def raw_dim(self) -> int: ...
+    @property
+    def effective_dim(self) -> int: ...
+    @property
+    def is_symmetric(self) -> bool: ...
+    def out_degrees(self) -> list[float]: ...
+    def in_degrees(self) -> list[float]: ...
+    def spmv_forward(self, x: Any) -> list[float]: ...
+    def spmv_transpose(self, x: Any) -> list[float]: ...
+    def pagerank(
+        self,
+        alpha: float = 0.85,
+        max_iters: int = 50,
+        tol_l1: float = 1e-6,
+    ) -> list[float]: ...
+    def ppr(
+        self,
+        seeds: list[int],
+        alpha: float = 0.85,
+        max_iters: int = 50,
+        tol_l1: float = 1e-6,
+    ) -> list[float]: ...
+    def hits(self, max_iters: int = 50, tol: float = 1e-6) -> tuple[list[float], list[float]]: ...
+    def eigenvector_centrality(self, max_iters: int = 100, tol: float = 1e-6) -> list[float]: ...
+    def katz_centrality(
+        self,
+        alpha: float = 0.1,
+        beta: float = 1.0,
+        max_iters: int = 100,
+        tol: float = 1e-6,
+    ) -> list[float]: ...
+    def diffuse(
+        self,
+        signal: Any,
+        channels: int = 1,
+        alpha: float = 0.5,
+        steps: int = 3,
+    ) -> list[float]: ...
+    def materialize_topk(self, top_k: int = 16, threshold_tau: float = 0.0) -> NativeGraph: ...
 
 class NativeFeatureSet:
     @property
@@ -435,3 +509,21 @@ def py_load_vectors(
     dim: int,
     node_names: list[str] | None = None,
 ) -> NativeVectorSet: ...
+def py_build_from_kernel(
+    spec_json: str,
+    nodes: Any = None,
+    node_name_col: str | None = None,
+    vectors: Any = None,
+    vector_dim: int | None = None,
+    sparse_features: NativeFeatureSet | None = None,
+    num_nodes: int | None = None,
+    engine: str | None = None,
+) -> NativeGraph: ...
+def py_build_pairwise_cfunc(
+    num_nodes: int,
+    top_k: int,
+    threshold_tau: float,
+    directed: bool,
+    fn_addr: int,
+    user_data_addr: int = 0,
+) -> NativeGraph: ...
