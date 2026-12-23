@@ -1,0 +1,44 @@
+---
+icon: Blocks
+title: Internals
+description: Crate layout, dependency direction, zero-copy CSR adapters, and cross-backend parity tests.
+---
+
+The workspace (`crates/{tidegraph, model, backend, core, kernels-cpu, kernels-gpu, analytics-cpu, analytics-gpu, runtime, distributed, server, ffi}`) and the language bindings follow five engineering rules.
+
+<ArchitectureDiagram lang="en" />
+
+## 1. Five Architectural Red Lines
+
+1. **Zero Compile-Time GPU Driver Coupling & Strict Explicit-GPU Fail-Fast**: Default `cargo build` compiles pure-CPU crates (`tg-kernels-cpu`, `tg-analytics-cpu`) and excludes GPU crates from `default-members`. Dynamic CUDA PTX (`cudarc`) and cross-vendor `wgpu` shaders live in `tg-kernels-gpu` and `tg-analytics-gpu` behind `--features gpu`. Explicit `Engine::Gpu` (`"gpu"`, `"cuda"`, `"wgpu"`) rejects CPU software rasterizers (`WARP` / `llvmpipe`) and fails fast without ever silently downgrading to CPU.
+2. **Panic-Proof FFI & Zero Non-Test `.unwrap()`**: Workspace `Cargo.toml` sets `unwrap_used = "deny"` and `expect_used = "deny"`. Every `extern "C"` entrypoint in `tg-ffi` runs inside `std::panic::catch_unwind` and transfers bulk CSR arrays zero-copy via the Apache Arrow C Data Interface (`ArrowArray` / `ArrowSchema`).
+3. **Pluggable Distributed Backends Without Unidirectional Rings or Rate Limiters**: CPU, GPU, external clusters (`GraphScopeBackend`), and single-process `tg-distributed` workers mount into `BackendRegistry`. Inter-worker communication uses sparse boundary-vertex P2P exchange and `O(log P)` collective reductions over pooled `TGD1` binary TCP streams, with direct worker-side `GraphAr` loading and exposed `TransportStats`.
+4. **Zero Hot-Loop Heap Allocation & No Dense Tile Matrices**: Node- and edge-level hot loops reuse pre-allocated `TopKHeapWorkspace` slabs (`tile_nodes * top_k`) and fuse intersection / dot-product evaluation, threshold `τ` filtering, and Top-`K` min-heap replacement inside registers.
+5. **Zero Compute Duplication in Language SDKs**: Python, Go, and C++20 SDKs contain only handle lifecycle management, error translation, and zero-copy buffer views.
+
+## 2. Memory Layout of `CsrGraph`, `petgraph::visit` Zero-Copy Adapter & `DiskGraphCatalog`
+
+### `CsrGraph` (`tg-core`)
+
+Every in-memory graph stores three flat, 64-byte Arrow-aligned contiguous arrays with canonically sorted ascending neighbor IDs per row:
+
+- `indptr: Vec<i64>` — row pointer array of length `N + 1`.
+- `indices: Vec<u32>` — destination vertex IDs of length `|E|` (enabling `O(log d_u)` binary search in `has_edge` and `edge_weight`).
+- `weights: Vec<f32>` — edge weights / similarity scores of length `|E|`.
+- `incoming_csc: OnceLock<IncomingCscIndex>` — lazily constructed incoming transpose index for `O(1)` `in_degree(u)` and lock-free Pull SpMV.
+
+`tg-core` implements `petgraph::visit` traits (`GraphBase`, `Visitable` with dense bitset `BitVisitMap`, `IntoNeighbors`, `IntoEdgeReferences`, `NodeCompactIndexable`) directly on `CsrGraph`, allowing `rustworkx-core` algorithms (exact Brandes `betweenness_centrality`, heuristic `astar`) to run directly over `CsrGraph` with **zero graph copying**.
+
+### `DiskGraphCatalog` (`< 1 MB` Out-of-Core Handle)
+
+For `scan_graphar` and `scan_ipc`, `DiskGraphCatalog` stores only per-chunk vertex ranges (`chunk_row_offsets`) and file paths (`< 1 MB` RAM), feeding `stream_chunks_ping_pong` (`sync_channel(1)`) and chunk-indexed `subgraph_on_demand`.
+
+## 3. Cross-Backend Parity Suite (`tests/parity/powerlaw_parity.rs`)
+
+Every similarity and analytics operator is verified on synthetic power-law graphs with 80%-skew super-hub features:
+
+- `exact_join_cpu_simd` == `exact_join_cpu_roaring` == `O(N^2)` brute-force oracle (100% identical Top-`K` edge sets and weights).
+- `cosine_knn_cpu_simd` (`pulp` Tiled GEMM) == `O(N^2 D)` brute-force cosine oracle.
+- In-memory `import_*` == `< 1 MB` `scan_graphar` & `scan_ipc` out-of-core Ping-Pong streaming (`pagerank`, `wcc`, `k_core`, `lpa`, `degree_centrality`, `subgraph`).
+- Single-node build & analytics == 3-worker `tg-distributed` TCP mesh (including direct `DiskScanned` GraphAr worker loading, token auth, and checkpoint resume) == 4-worker `InProcTransport` sparse-boundary mesh.
+- Physical GPU parity across cooperative 64-thread super-hub WGSL workgroups, out-of-core `DiskScanned` GPU streaming, and explicit `Engine::Gpu` / `Engine::named` fail-fast checks.

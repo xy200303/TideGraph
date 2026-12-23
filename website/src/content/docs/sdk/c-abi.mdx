@@ -1,26 +1,27 @@
 ---
+icon: Binary
 title: C99 ABI
-description: The C header, status codes, and Arrow C Data Interface handoff shared by every language binding.
+description: 所有语言绑定共用的 C 头文件、状态码与 Arrow C Data Interface 移交约定。
 ---
 
-`crates/ffi` (`tg-ffi`) compiles to a standalone C-compatible shared/static library (`libtidegraph_ffi`) described by `include/tidegraph.h`. Any language with a C FFI (C, C++, Go, Zig, Julia, Java Panama, Node-API, or .NET P/Invoke) can call TideGraph directly without requiring a wrapper context object.
+`crates/ffi`（`tg-ffi`）编译产出符合纯 C99 标准的共享库与静态库（`libtidegraph_ffi`，头文件 `include/tidegraph.h`）。任何具备 C FFI 能力的语言（C、C++、Go、Zig、Julia、Java Panama、Node-API 或 .NET P/Invoke）都可以直接调用。
 
-## FFI Safety Guarantees
+## FFI 边界安全保证
 
-1. **Zero Stack Unwinding Across FFI**: Every `extern "C"` function wraps execution inside `std::panic::catch_unwind`, returning `TG_STATUS_PANIC_CAUGHT (99)` on unexpected panics and storing diagnostics retrievable via `tg_last_error_message()`.
-2. **Typed Status Codes (`TgStatus`)**:
+1. **禁止跨 FFI 栈展开**：每一个 `extern "C"` 函数内部均由 `std::panic::catch_unwind` 包裹，发生意外异常时安全返回 `TG_STATUS_PANIC_CAUGHT (99)`，详细诊断文本通过线程局部 `tg_last_error_message()` 读取。
+2. **显式状态码（`TgStatus`）**：
    - `TG_STATUS_OK = 0`
    - `TG_STATUS_INVALID_ARGUMENT = 1`
    - `TG_STATUS_IO_ERROR = 2`
-   - `TG_STATUS_BACKEND_UNAVAILABLE = 3` (explicit GPU requested without physical GPU / `gpu` feature)
+   - `TG_STATUS_BACKEND_UNAVAILABLE = 3`（显式请求 GPU 但未开启 `gpu` 特性或无真实物理显卡）
    - `TG_STATUS_RUNTIME_ERROR = 4`
-   - `TG_STATUS_BACKEND_UNSUPPORTED = 5` (explicit GPU requested on a CPU-only operator)
+   - `TG_STATUS_BACKEND_UNSUPPORTED = 5`（对纯 CPU 算子显式请求 GPU）
    - `TG_STATUS_PANIC_CAUGHT = 99`
-3. **Opaque Handles & Engine Enum**: `TgGraph`, `TgFeatureSet`, `TgVectorSet`, and `TgEngine` (`TG_ENGINE_DEFAULT = -1`, `TG_ENGINE_AUTO = 0`, `TG_ENGINE_CPU = 1`, `TG_ENGINE_CPU_ROARING = 2`, `TG_ENGINE_GPU = 3`, `TG_ENGINE_GPU_CUDA = 4`, `TG_ENGINE_GPU_WGPU = 5`).
+3. **不透明句柄与后端枚举**：`TgGraph`、`TgFeatureSet`、`TgVectorSet` 以及 `TgEngine`（`TG_ENGINE_DEFAULT = -1`、`TG_ENGINE_AUTO = 0`、`TG_ENGINE_CPU = 1`、`TG_ENGINE_CPU_ROARING = 2`、`TG_ENGINE_GPU = 3`、`TG_ENGINE_GPU_CUDA = 4`、`TG_ENGINE_GPU_WGPU = 5`）。
 
-## Exported C99 Functions (`include/tidegraph.h`)
+## C99 导出函数签名（`include/tidegraph.h`）
 
-### 1. Import, `< 1 MB` Out-of-Core Scan, and Export
+### 1. 导入、`< 1 MB` 核外挂载与导出
 
 ```c
 TgStatus tg_set_engine(TgEngine engine);
@@ -45,7 +46,7 @@ TgStatus tg_export_ipc(const TgGraph* graph, const char* ipc_path);
 TgStatus tg_export_csv(const TgGraph* graph, const char* csv_path, size_t max_edges);
 ```
 
-### 2. Load Features / Embeddings & Build Graphs
+### 2. 特征集 / 稠密向量加载与算子构图
 
 ```c
 TgStatus tg_load_features_csv(
@@ -76,7 +77,7 @@ TgStatus tg_build_cosine_knn(
 );
 ```
 
-### 3. Topology, Zero-Copy Arrow CSR Views & Graph Mining
+### 3. 常规拓扑、Arrow 零拷贝视图与图挖掘算子
 
 ```c
 TgStatus tg_graph_stats(const TgGraph* g, size_t* nodes, size_t* edges, bool* directed, double* density);

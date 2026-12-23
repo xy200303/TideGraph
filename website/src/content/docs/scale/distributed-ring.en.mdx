@@ -1,0 +1,105 @@
+---
+icon: Server
+title: Distributed Backends
+description: Run multi-machine graph analytics and construction via single-process tidegraphd workers or an attached GraphScope cluster.
+---
+
+TideGraph mounts distributed execution into the same `BackendRegistry` used by local CPU and GPU plugins. `Engine::Auto` routes only across local CPU and local GPU; remote calls happen only when you explicitly request a distributed backend (`engine="distributed"`, `engine="graphscope"`, or a custom cluster name).
+
+There are no unidirectional rings and no artificial application-layer bandwidth rate-limiters. Network traffic stays bounded by sparse boundary-vertex pruning and 1:1 `Apache GraphAr` chunk alignment.
+
+## Track 1: Single-Process `tg-distributed` (`tidegraphd`)
+
+`tg-distributed` runs as a single OS process per machine with zero external daemons (`tokio`, `gRPC`, ZooKeeper, or etcd are not linked). Workers communicate over persistent pooled `std::net::TcpStream` sockets using a 24-byte `TGD1` binary wire protocol (zero JSON serialization on the wire).
+
+### 1. Start a Worker on Each Host
+
+From a compiled binary or directly from the Python wheel:
+
+```bash
+# Rust binary (optional shared-secret token via --token or TIDEGRAPH_CLUSTER_TOKEN)
+tidegraphd --listen 0.0.0.0:7687 --engine auto --token my-cluster-secret
+
+# Or directly from the Python wheel on any worker host:
+python -m tidegraph worker --listen 0.0.0.0:7687 --engine auto --token my-cluster-secret
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--listen <host:port>` | `0.0.0.0:7687` | TCP bind address for the `TGD1` binary worker service. |
+| `--engine <name>` | `auto` | Node-local compute backend on this worker (`auto`, `cpu`, `gpu`, `cuda`, `wgpu`). |
+| `--token <secret>` | `$TIDEGRAPH_CLUSTER_TOKEN` | Optional shared-secret token verified in constant time on connection setup. |
+
+### 2. Connect & Execute from Rust, Python, Go, or C++20
+
+When a graph is mounted via `scan_graphar` or `scan_ipc` on a shared path, workers load only their assigned `[start_node .. end_node)` partition directly from disk in `O(N + |E|/P)` RAM (`OP_LOAD_DISK_SHARD`), without materializing the full graph on the client.
+
+```rust
+use std::path::Path;
+use tidegraph::{self as tg, ClusterOptions};
+
+let cluster = tg::connect_cluster_with_options(ClusterOptions {
+    peers: vec!["10.0.0.1:7687".into(), "10.0.0.2:7687".into(), "10.0.0.3:7687".into()],
+    name: Some("distributed".into()),
+    auth_token: Some("my-cluster-secret".into()),
+    checkpoint_dir: Some("./pull_ckpts".into()),
+    checkpoint_interval: 10,
+})?;
+cluster.ping_all()?;
+
+let huge = tg::scan_graphar(Path::new("/shared/archive.graphar"))?;
+let pr = huge.pagerank_on(0.85, 50, 1e-6, cluster.engine())?;
+println!("Messages: {}, TX bytes: {}", cluster.stats().messages_sent, cluster.stats().tx_bytes);
+```
+
+In Python:
+
+```python
+import tidegraph as tg
+
+cluster = tg.connect_cluster(
+    ["10.0.0.1:7687", "10.0.0.2:7687", "10.0.0.3:7687"],
+    name="distributed",
+    token="my-cluster-secret",
+    checkpoint_dir="./pull_ckpts",
+)
+cluster.ping_all()
+
+huge = tg.scan_graphar("/shared/archive.graphar")
+pr = huge.pagerank(alpha=0.85, engine="distributed")
+wcc = huge.wcc(engine="distributed")
+```
+
+For single-machine testing without opening TCP sockets, call `tg.register_inproc_cluster(world_size=4)` to run 4 partitioned workers over in-memory P2P channels.
+
+### 3. Supported Operators in `tg-distributed` (17 Total)
+
+Each worker holds only its `1/P` vertex partition (`GraphPartitionShard` or `EntityTileShard` / `VectorTileShard`) for both `InMemory` and `DiskScanned` inputs:
+
+| Category | Supported Operators | Distributed Execution Model |
+| --- | --- | --- |
+| **Graph Construction (3/3)** | `build_jaccard`, `build_minhash`, `build_cosine_knn` | Row tiles dispatched across workers (`OP_BUILD_SIMILARITY_TILE` / `OP_BUILD_COSINE_TILE`), merged into sorted CSR |
+| **Implicit Bipartite Walk (1/1)** | `implicit_ppr` | Node-sharded bipartite `Node -> Feature` scatter + `all_reduce` + `Feature -> Node` gather (`InMemory` & `DiskSharded`) |
+| **Centrality (6)** | `pagerank`, `ppr`, `eigenvector_centrality`, `katz_centrality`, `hits`, `degree_centrality` | Sparse boundary vertex exchange + Pull CSC / Forward CSR power iteration |
+| **Paths & Connectivity (3)** | `bfs`, `sssp`, `wcc` | Active-frontier expansion and label-relaxation convergence |
+| **Community & Structure (4)** | `lpa`, `k_core`, `triangles`, `clustering_coefficient` | Zero-shuffle local symmetrization, Montresor `h`-index `k`-core, and 2-phase Degree-Ordered DAG 1-hop mirror wedge intersection |
+
+Operators dominated by global sequential DFS stacks, `O(N)` all-pairs shortest-path trees, or fine-grained sequential move queues (`betweenness_centrality`, `closeness_centrality`, `harmonic_centrality`, `astar`, `scc`, `toposort`, `mst`, `articulation_points`, `bridges`, `leiden`, `louvain`) immediately return `BackendUnsupported` when an explicit distributed engine is specified.
+
+## Track 2: Pluggable `GraphScope` Cluster Bridge (Python)
+
+When your organization runs an Alibaba **GraphScope** (`grape-engine` PIE) cluster, attach its session directly into TideGraph's Rust `BackendRegistry`. Topology crosses over via in-memory DataFrames or `Apache GraphAr` Parquet chunks without temporary CSV staging, and the projected handle is cached inside `Graph`'s `BackendCache` across calls:
+
+```python
+import graphscope
+import tidegraph as tg
+
+sess = graphscope.session(addr="10.0.0.10:9090")
+tg.backends.register_graphscope(sess)  # registers engine="graphscope"
+
+g = tg.scan_graphar("./archive.graphar")
+pr = g.pagerank(alpha=0.85, engine="graphscope")
+labels, modularity = g.louvain(engine="graphscope")
+```
+
+If an operator is not supported by the attached distributed plugin, TideGraph immediately raises `BackendUnsupportedError` rather than silently running it on the local CPU.

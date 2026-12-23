@@ -1,16 +1,24 @@
 ---
-title: Plain-Text Docs
-description: Markdown and plain-text versions of this documentation for scripts, editors, and coding assistants.
+icon: FileText
+title: 纯文本文档
+description: 本站文档的 Markdown 与纯文本版本，供脚本、编辑器和代码助手读取。
 ---
 
-Every page on this site is also published as Markdown. Append `.md` to a page path to get its source, for example `/guide/quickstart.md`. The **Copy Markdown** button next to each page title copies the same text.
+## 单页 Markdown 与全站索引
 
-Site-wide files:
+站内每个页面都同步发布纯 Markdown 版本。在任意页面路径后加上 `.md` 即可直接获取源文本（例如 `/guide/quickstart.md`），页面顶部的“复制 Markdown”按钮复制的也是同一份内容。
 
-| Path | Contents |
+| 路径 | 内容说明 |
 | --- | --- |
-| `/llms.txt` | Index of all pages with links to their `.md` versions, following `llmstxt.org` |
-| `/llms-small.txt` | Single-file API summary (under 12k tokens) |
-| `/llms-full.txt` | All pages concatenated as Markdown |
-| `/llms-chunks.json` | Pages split by H2/H3 heading, with URL and language fields |
-| `/SKILL.md` | Usage rules for coding assistants that load skill files |
+| `/llms.txt` | 全站中英文页面索引，附带各页 `.md` 链接 |
+| `/llms-small.txt` | 单文件核心接口速查摘要 |
+| `/llms-full.txt` | 全站所有页面合并后的完整 Markdown |
+| `/llms-chunks.json` | 按二级与三级标题切分的检索段落（含 URL 与语种） |
+| `/SKILL.md` | 供代码助手按需读取的工程与接口约定 |
+
+## 在命令行中直接读取
+
+```bash
+curl -fsSL https://tg.xyun.dev/llms-small.txt
+curl -fsSL https://tg.xyun.dev/guide/quickstart.md
+```

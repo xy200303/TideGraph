@@ -1,0 +1,255 @@
+import type { WakuRouteProps } from 'fumapress'
+import { ArrowRight, ArrowUpRight, Cpu, HardDrive, Network } from 'lucide-react'
+import type { app } from '../../press.config'
+import { Examples } from '../components/Examples'
+import { InstallCommand } from '../components/InstallCommand'
+import { KarateFigure } from '../components/KarateFigure'
+import { pypi, repo, report, version } from '../site'
+import '../styles/home.css'
+
+export default function Page({ lang }: WakuRouteProps<typeof app>) {
+  const en = lang === 'en'
+  const root = en ? '/en' : ''
+  const guide = root + '/guide'
+  const scale = root + '/scale'
+  const sdk = root + '/sdk'
+  const arch = root + '/architecture'
+
+  const workflows = [
+    {
+      icon: HardDrive,
+      href: guide + '/loading-graphs',
+      title: en ? 'Load or stream from disk' : '导图与超内存扫描',
+      body: en
+        ? 'Read multi-column CSV, GraphAr Parquet or Arrow IPC directly. Tables larger than RAM stream in disk chunks under 1 MB of resident memory.'
+        : '按列名直接读入 CSV、Parquet 或内存边表；超出内存的大文件自动分块流式读取，常驻内存不到 1 MB。',
+    },
+    {
+      icon: Network,
+      href: guide + '/algorithms',
+      title: en ? 'Build edges & custom rules' : '特征建图与自定义规则',
+      body: en
+        ? 'Turn tag sets or vectors into Top-K graphs without an N×N matrix, or write your own edge and message-passing rules over node features.'
+        : '从标签、向量或自定义节点函数直接算出 Top-K 连边，不生成稠密大矩阵；也支持自定义多轮消息传播算法。',
+    },
+    {
+      icon: Cpu,
+      href: scale + '/gpu-acceleration',
+      title: en ? 'CPU, GPU & lightweight cluster' : '多后端加速与网页图谱',
+      body: en
+        ? 'Run the same calls across multi-core CPU, physical GPUs or single-process tidegraphd workers, and export interactive WebGL HTML views.'
+        : '同一套代码切换多核 CPU、物理显卡或单进程分布式节点，算完可一键导出浏览器可交互的 Cosmograph 网页图谱。',
+    },
+  ]
+
+  const speedRows = [
+    {
+      task: en ? 'Exact Jaccard build (20K power-law nodes)' : '2 万节点幂律精确 Jaccard 建图',
+      tg: '85.5 ms',
+      base: 'SciPy 1.17 · 16,157 ms',
+      ratio: '189×',
+      pct: 85.54 / 16157.0,
+    },
+    {
+      task: en ? 'HITS centrality (100K nodes, 1M edges)' : '10 万点 100 万边 HITS 中心度',
+      tg: '92.6 ms',
+      base: 'C igraph 1.0 · 3,526 ms',
+      ratio: '38.1×',
+      pct: 92.57 / 3526.03,
+    },
+    {
+      task: en ? 'PageRank (100K nodes, 1M edges)' : '10 万点 100 万边 PageRank',
+      tg: '11.9 ms',
+      base: 'C igraph 1.0 · 212.2 ms',
+      ratio: '17.8×',
+      pct: 11.91 / 212.16,
+    },
+    {
+      task: en ? 'Direction-optimizing BFS (same graph)' : '同一张图单源最短跳数 BFS',
+      tg: '3.82 ms',
+      base: 'C igraph 1.0 · 61.2 ms',
+      ratio: '16.0×',
+      pct: 3.82 / 61.17,
+    },
+    {
+      task: en ? 'GPU SSSP shortest paths (Radeon 780M)' : '物理 GPU 带权最短路 SSSP',
+      tg: '32.8 ms',
+      base: 'C igraph 1.0 · 288.2 ms',
+      ratio: '8.8×',
+      pct: 32.82 / 288.16,
+    },
+    {
+      task: en ? 'Cosine Top-32 KNN (20K × 256 vectors)' : '2 万 × 256 维向量余弦 Top-32 建图',
+      tg: '1,786 ms',
+      base: 'scikit-learn 1.9 · 9,269 ms',
+      ratio: '5.2×',
+      pct: 1786.31 / 9269.08,
+    },
+  ]
+
+  return (
+    <main className="tg-home">
+      <section className="tg-lead">
+        <div className="tg-pitch">
+          <a className="tg-release" href={repo + '/releases/tag/v' + version}>
+            <span>v{version}</span>{en ? 'Release notes' : '查看更新'}<ArrowUpRight size={14} />
+          </a>
+          <h1>
+            {en
+              ? <>Streaming graph building<br />and analytics engine</>
+              : <>跨语言的流式构图<br />与图计算引擎</>}
+          </h1>
+          <p>
+            {en
+              ? 'Read CSV, Parquet or arrays, run 26 graph algorithms, or write custom edge and propagation rules over node features. Graphs larger than RAM stream from disk chunks across Python, Rust, Go and C++.'
+              : '直接读取 CSV、Parquet 或内存数组，运行 26 种图算法，或按节点特征自定义连边与消息传播规则。超出内存的大图按磁盘分块流式计算，Python、Rust、Go、C++ 共用同一个 Rust 核心。'}
+          </p>
+          <div className="tg-actions">
+            <a className="tg-primary" href={guide + '/quickstart'}>
+              {en ? 'Get started' : '快速开始'}<ArrowRight size={17} />
+            </a>
+            <a href={guide + '/algorithms'}>{en ? 'Browse algorithms' : '查看算法清单'}</a>
+          </div>
+          <InstallCommand version={version} en={en} />
+        </div>
+        <KarateFigure en={en} />
+      </section>
+
+      <section className="tg-workflows" aria-label={en ? 'Core workflows' : '核心用法'}>
+        {workflows.map(({ icon: Icon, title, body, href }) => (
+          <a href={href} key={href}>
+            <Icon size={23} strokeWidth={1.75} />
+            <h2>{title}<ArrowUpRight size={16} /></h2>
+            <p>{body}</p>
+          </a>
+        ))}
+      </section>
+
+      <section className="tg-sample">
+        <div>
+          <h2>{en ? 'One Graph handle from laptop files to clusters' : '一个 Graph 对象，小图大图写法一致'}</h2>
+          <p>
+            {en
+              ? 'No mandatory Context setup and no manual .to_gpu() data copying. Load an existing edge table, mount a 100 GB disk archive, or let @edge_kernel compute edges directly from node attributes.'
+              : '不需要提前初始化 Context，也不用手动把数据搬进显卡。不管是读入现成边表、挂载上百 GB 的大文件，还是用自定义函数按节点属性连边，拿到的都是同一个 Graph 对象。'}
+          </p>
+          <ul className="tg-feature-points">
+            <li>
+              <strong>{en ? '26 built-in operators: ' : '26 种内置算法：'}</strong>
+              {en
+                ? 'PageRank, PPR, HITS, Brandes, BFS, SSSP, A*, WCC, SCC, Leiden, Louvain, LPA, K-Core and Triangles.'
+                : '涵盖重要度排名、最短路、连通分量、Leiden 社区聚类与三角形计数。'}
+            </li>
+            <li>
+              <strong>{en ? 'Programmable rules: ' : '支持自定义规则：'}</strong>
+              {en
+                ? '@edge_kernel, Graph.propagate and zero-edge ImplicitGraph run across CPU, GPU and distributed workers.'
+                : '用普通函数定义连边条件、多轮消息传播，或在不建边的情况下直接按特征算排名。'}
+            </li>
+          </ul>
+          <a className="tg-link" href={guide + '/quickstart'}>
+            {en ? 'Follow the quickstart guide' : '查看四语言快速上手教程'}<ArrowRight size={16} />
+          </a>
+        </div>
+        <Examples />
+      </section>
+
+      <section className="tg-measure">
+        <div>
+          <h2>{en ? 'Measured speed and numerical accuracy' : '既看跑得多快，也核对算得准不准'}</h2>
+          <p>
+            {en
+              ? 'Measured on an AMD Ryzen 7 H 255 (8C/16T), Radeon 780M GPU and 48 GB DDR5 RAM on Windows x64, taking the median of repeated runs on deterministic power-law datasets.'
+              : '实测环境为 AMD Ryzen 7 H 255（8 核 16 线程）、Radeon 780M 核显、48 GB 内存、Windows x64，在同一批无标度网络数据上重复运行取中位数。'}
+          </p>
+          <p>
+            {en
+              ? 'All continuous centrality vectors match IEEE-754 float64 linear solvers within 8.66e-8 (100% Top-100 recall), and discrete graph topologies match reference baselines with zero edge discrepancies.'
+              : '所有排名类算法与双精度解析解的最大误差不超过 8.66e-8（前 100 名核心节点命中率 100%），路径、连通与精确建图结果与标准答案零偏差。'}
+          </p>
+          <div className="tg-link-group">
+            <a className="tg-link" href={arch + '/benchmarks'}>
+              {en ? 'Full benchmark tables & commands' : '查看分轨测试数据与复现命令'}<ArrowRight size={16} />
+            </a>
+            <a className="tg-link" href={report}>
+              {en ? '20-page PDF report' : '下载 20 页 PDF 技术报告'}<ArrowUpRight size={15} />
+            </a>
+          </div>
+          <div className="tg-stats-strip">
+            <div>
+              <strong>0.02 MB</strong>
+              <span>{en ? 'Resident RAM after mounting scan_graphar (0.36 ms)' : '核外挂载磁盘大图后的常驻内存（耗时 0.36 ms）'}</span>
+            </div>
+            <div>
+              <strong>1.22 MB</strong>
+              <span>{en ? 'Peak working memory for 20K Jaccard (SciPy uses 3,034 MB)' : '2 万节点建图峰值中间内存（SciPy 需 3,034 MB）'}</span>
+            </div>
+            <div>
+              <strong>≤ 8.66e-8</strong>
+              <span>{en ? 'Max L∞ difference against float64 exact solver' : '相对双精度解析真值的最大绝对误差'}</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="tg-bench-table-wrap">
+          <table className="tg-bench-table">
+            <thead>
+              <tr>
+                <th scope="col">{en ? 'Workload' : '测试任务'}</th>
+                <th scope="col" className="tg-num">TideGraph</th>
+                <th scope="col">{en ? 'Baseline' : '对比库耗时'}</th>
+                <th scope="col" className="tg-num">{en ? 'Speedup' : '提速'}</th>
+                <th scope="col" className="tg-bar-cell" aria-hidden="true"></th>
+              </tr>
+            </thead>
+            <tbody>
+              {speedRows.map(row => (
+                <tr key={row.task}>
+                  <th scope="row">{row.task}</th>
+                  <td className="tg-num tg-fast">{row.tg}</td>
+                  <td className="tg-base">{row.base}</td>
+                  <td className="tg-num tg-ratio">{row.ratio}</td>
+                  <td className="tg-bar-cell" aria-hidden="true">
+                    <span className="tg-bar">
+                      <span style={{ width: `${Math.max(row.pct * 100, 1.5).toFixed(1)}%` }} />
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <aside className="tg-boundary">
+        <strong>{en ? 'Execution boundary' : '硬件与降级边界'}</strong>
+        <p>
+          {en
+            ? 'Default builds depend only on CPU libraries and run on any headless server without GPU drivers. Automatic fallback occurs only in auto mode: explicitly requesting engine="gpu" or a distributed cluster fails immediately with a typed error when unavailable, never silently falling back to CPU.'
+            : '默认安装包不绑定任何显卡驱动，无显卡服务器可直接运行。只有 auto 模式会自动挑选本机硬件；一旦你显式指定显卡或分布式集群，遇到无显卡或算子不支持时会立刻报错提醒，绝不偷偷退回 CPU 误导你。'}
+        </p>
+        <a className="tg-link" href={scale + '/distributed-ring'}>
+          {en ? 'Distributed guide' : '多机部署说明'}<ArrowRight size={16} />
+        </a>
+      </aside>
+
+      <footer className="tg-foot">
+        <a className="tg-brand" href={root || '/'}>
+          <img alt="" width="32" height="32" src="/assets/logo.svg?v=mono" />
+          TideGraph
+        </a>
+        <a href={guide + '/overview'}>{en ? 'Overview' : '概览'}</a>
+        <a href={sdk + '/python'}>Python</a>
+        <a href={sdk + '/rust'}>Rust</a>
+        <a href={sdk + '/go'}>Go</a>
+        <a href={sdk + '/cpp'}>C++20</a>
+        <a href={scale + '/distributed-ring'}>{en ? 'Cluster' : '分布式'}</a>
+        <a href={repo}>GitHub</a>
+        <a href={pypi}>PyPI</a>
+        <a href={report}>{en ? 'Benchmark PDF' : 'PDF 报告'}</a>
+        <a href="/llms.txt">llms.txt</a>
+        <a href={en ? '/' : '/en'} hrefLang={en ? 'zh-CN' : 'en'}>{en ? '简体中文' : 'English'}</a>
+      </footer>
+    </main>
+  )
+}

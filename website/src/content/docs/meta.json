@@ -1,0 +1,23 @@
+{
+  "pages": [
+    "---开始使用---",
+    "guide/overview",
+    "guide/quickstart",
+    "guide/loading-graphs",
+    "guide/algorithms",
+    "---规模与加速---",
+    "scale/out-of-core",
+    "scale/gpu-acceleration",
+    "scale/distributed-ring",
+    "---多语言 SDK---",
+    "sdk/python",
+    "sdk/rust",
+    "sdk/go",
+    "sdk/cpp",
+    "sdk/c-abi",
+    "---架构与实测---",
+    "architecture/internals",
+    "architecture/benchmarks",
+    "architecture/llm-retrieval"
+  ]
+}

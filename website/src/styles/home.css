@@ -1,0 +1,676 @@
+.tg-home {
+  width: min(100% - 4rem, 75rem);
+  margin-inline: auto;
+  color: var(--tg-ink);
+  overflow-wrap: anywhere;
+}
+
+.tg-home :is(h1, h2, h3) {
+  font-family: var(--display);
+  text-wrap: balance;
+}
+
+.tg-lead {
+  display: grid;
+  grid-template-columns: minmax(0, .9fr) minmax(0, 1.15fr);
+  align-items: center;
+  gap: clamp(2rem, 4.2vw, 3.75rem);
+  padding-block: clamp(1.9rem, 3.8vw, 3.8rem) clamp(2.5rem, 4.8vw, 4.6rem);
+}
+
+.tg-pitch {
+  position: relative;
+  z-index: 1;
+  padding-block: .75rem;
+}
+
+.tg-release, .tg-actions a, .tg-link {
+  display: inline-flex;
+  align-items: center;
+  gap: .6rem;
+}
+
+.tg-release {
+  font-size: .85rem;
+  font-weight: 500;
+  color: var(--tg-muted);
+  transition: color .15s ease-out;
+}
+
+.tg-release span {
+  padding: .18rem .52rem;
+  border-radius: 6px;
+  font: 500 .78rem var(--font-mono);
+  color: var(--tg-ink);
+  border: 1px solid var(--tg-line);
+  background: var(--tg-soft);
+}
+
+.tg-release svg {
+  margin-left: -.35rem;
+}
+
+.tg-release:hover, .tg-foot a:hover {
+  color: var(--tg-ink);
+}
+
+.tg-lead h1 {
+  font-size: clamp(2.2rem, 3.7vw, 3.35rem);
+  font-weight: 700;
+  line-height: 1.16;
+  margin: 1.15rem 0 1.25rem;
+  letter-spacing: -.035em;
+}
+
+.tg-lead h1:lang(en) {
+  font-size: clamp(2.1rem, 3.4vw, 3.1rem);
+  line-height: 1.1;
+  letter-spacing: -.04em;
+}
+
+.tg-home p {
+  color: var(--tg-muted);
+  font-size: 1rem;
+  line-height: 1.82;
+  text-wrap: pretty;
+}
+
+.tg-lead > .tg-pitch > p {
+  max-width: 31em;
+  font-size: clamp(.98rem, 1.22vw, 1.08rem);
+}
+
+.tg-hero-fig {
+  margin: 0;
+  min-width: 0;
+  text-align: left;
+}
+
+.tg-hero-card {
+  border: 1px solid var(--tg-line);
+  border-radius: .75rem;
+  overflow: hidden;
+  background: var(--color-fd-background);
+}
+
+.tg-fig-code {
+  border-bottom: 1px solid var(--tg-line);
+  background: var(--tg-soft);
+}
+
+.tg-fig-code > figure {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.tg-fig-code pre {
+  font-size: .8125rem;
+  line-height: 1.65;
+  padding-inline: .15rem;
+}
+
+.tg-karate-graph {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--color-fd-background);
+}
+
+.tg-karate-edges line {
+  stroke: var(--tg-karate-edge);
+  stroke-width: 1;
+}
+
+.tg-karate-nodes circle {
+  stroke: var(--color-fd-background);
+  stroke-width: 1.5;
+}
+
+.tg-karate-nodes .c0 { fill: var(--tg-c0); }
+.tg-karate-nodes .c1 { fill: var(--tg-c1); }
+.tg-karate-nodes .c2 { fill: var(--tg-c2); }
+.tg-karate-nodes .c3 { fill: var(--tg-c3); }
+
+.tg-karate-cap {
+  margin-top: .8rem;
+  font-size: .85rem;
+  line-height: 1.62;
+  color: var(--tg-muted);
+}
+
+.tg-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .85rem;
+  margin-block: 1.7rem 1.25rem;
+}
+
+.tg-actions a {
+  border-radius: .65rem;
+  padding: .76rem 1.42rem;
+  font-size: .96rem;
+  font-weight: 580;
+  border: 1px solid var(--tg-line);
+  transition: background-color .15s ease-out, border-color .15s ease-out;
+}
+
+.tg-actions a:hover {
+  background: var(--tg-soft);
+  border-color: color-mix(in srgb, var(--tg-muted) 55%, var(--tg-line));
+}
+
+.tg-actions .tg-primary {
+  color: #ffffff;
+  border-color: #14171c;
+  background: #14171c;
+  box-shadow: inset 0 1px #ffffff24, 0 4px 12px #00000018;
+}
+
+.dark .tg-actions .tg-primary {
+  color: #0e1013;
+  border-color: #f0f2f5;
+  background: #f0f2f5;
+  box-shadow: 0 4px 14px #00000040;
+}
+
+.tg-actions .tg-primary:hover {
+  background: #272c35;
+  border-color: #272c35;
+}
+
+.dark .tg-actions .tg-primary:hover {
+  background: #d8dde5;
+  border-color: #d8dde5;
+}
+
+/* Multi-language install bar */
+.tg-install {
+  display: inline-flex;
+  flex-direction: column;
+  gap: .42rem;
+  max-width: 100%;
+}
+
+.tg-install-tabs {
+  display: inline-flex;
+  gap: .25rem;
+}
+
+.tg-install-tabs button {
+  cursor: pointer;
+  padding: .2rem .58rem;
+  border-radius: 6px;
+  font: 500 .78rem/1.4 var(--font-mono);
+  color: var(--tg-muted);
+  border: 1px solid transparent;
+  transition: color .14s ease-out, background-color .14s ease-out, border-color .14s ease-out;
+}
+
+.tg-install-tabs button:hover {
+  color: var(--tg-ink);
+  background: var(--tg-soft);
+}
+
+.tg-install-tabs button[aria-selected="true"] {
+  color: var(--tg-ink);
+  background: var(--tg-soft);
+  border-color: var(--tg-line);
+}
+
+.tg-command {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: .5rem;
+  padding: .38rem .5rem .38rem .78rem;
+  border-radius: .6rem;
+  border: 1px solid var(--tg-line);
+  background: var(--tg-soft);
+  font: .83rem/1.5 var(--font-mono);
+  color: var(--tg-ink);
+  max-width: 100%;
+}
+
+.tg-command > span:first-child {
+  color: var(--tg-muted);
+  user-select: none;
+}
+
+.tg-command code {
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.tg-command button {
+  cursor: pointer;
+  border-radius: .4rem;
+  padding: .42rem;
+  color: var(--tg-muted);
+  flex-shrink: 0;
+  transition: color .14s ease-out, background-color .14s ease-out;
+}
+
+.tg-command button:hover {
+  color: var(--tg-ink);
+  background: color-mix(in srgb, var(--tg-ink) 8%, transparent);
+}
+
+.tg-feedback {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + .35rem);
+  background: var(--tg-ink);
+  color: var(--color-fd-background);
+  padding: .26rem .55rem;
+  border-radius: .4rem;
+  font-size: .76rem;
+  white-space: nowrap;
+}
+
+/* Three workflow columns separated by hairlines */
+.tg-workflows {
+  display: grid;
+  border-block: 1px solid var(--tg-line);
+  grid-template-columns: repeat(3, 1fr);
+  padding-block: 2.5rem 2.75rem;
+}
+
+.tg-workflows a {
+  padding-inline: clamp(1.2rem, 2.8vw, 2.75rem);
+  border-left: 1px solid var(--tg-line);
+}
+
+.tg-workflows a:first-child {
+  padding-left: 0;
+  border: none;
+}
+
+.tg-workflows a:last-child {
+  padding-right: 0;
+}
+
+.tg-workflows a > svg {
+  color: var(--tg-ink);
+}
+
+.tg-workflows h2 {
+  display: flex;
+  gap: .42rem;
+  align-items: center;
+  margin: .85rem 0 .48rem;
+  font-size: 1.15rem;
+  font-weight: 650;
+  letter-spacing: -.025em;
+  transition: color .14s ease-out;
+}
+
+.tg-workflows h2 svg {
+  opacity: .4;
+  flex-shrink: 0;
+  transition: opacity .14s ease-out, transform .14s ease-out;
+}
+
+.tg-workflows a:hover h2 svg {
+  opacity: 1;
+  transform: translate(1px, -1px);
+}
+
+.tg-workflows p {
+  font-size: .95rem;
+  max-width: 22rem;
+  line-height: 1.74;
+}
+
+/* Code showcase section */
+.tg-sample {
+  display: grid;
+  grid-template-columns: .86fr 1.34fr;
+  align-items: center;
+  gap: 6.5%;
+  padding-block: clamp(3.8rem, 6.5vw, 5.8rem);
+}
+
+.tg-sample h2, .tg-measure h2 {
+  margin: 0 0 1.1rem;
+  line-height: 1.24;
+  font-size: clamp(1.68rem, 2.4vw, 2.22rem);
+  font-weight: 660;
+  letter-spacing: -.035em;
+}
+
+.tg-sample p, .tg-measure p {
+  margin-bottom: 1rem;
+}
+
+.tg-feature-points {
+  list-style: none;
+  padding: 0;
+  margin: 1.1rem 0 1.35rem;
+  display: grid;
+  gap: .55rem;
+  font-size: .94rem;
+  color: var(--tg-muted);
+}
+
+.tg-feature-points li strong {
+  color: var(--tg-ink);
+  font-weight: 600;
+}
+
+.tg-examples {
+  min-width: 0;
+  margin-block: 0;
+  border-radius: .85rem;
+}
+
+.tg-examples [role="tabpanel"] {
+  overflow: auto;
+  max-height: 27rem;
+}
+
+.tg-examples figure {
+  margin-block: 0;
+}
+
+.tg-examples figure + figure {
+  margin-top: .6rem;
+}
+
+.tg-examples pre {
+  font-size: .84rem;
+  padding-right: 3rem;
+}
+
+.tg-link {
+  font-weight: 560;
+  font-size: .95rem;
+  color: var(--tg-ink);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--tg-ink) 32%, transparent);
+  text-underline-offset: 4px;
+  transition: text-decoration-color .14s ease-out;
+}
+
+.tg-link:hover {
+  text-decoration-color: var(--tg-ink);
+}
+
+/* Measured speed & accuracy section */
+.tg-measure {
+  border-top: 1px solid var(--tg-line);
+  display: grid;
+  grid-template-columns: .84fr 1.36fr;
+  align-items: start;
+  gap: 6.5%;
+  padding-block: clamp(3.8rem, 6.5vw, 5.8rem);
+}
+
+.tg-link-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .75rem 1.4rem;
+  margin-top: 1.15rem;
+}
+
+.tg-stats-strip {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 1rem;
+  margin-top: 1.65rem;
+  padding-top: 1.35rem;
+  border-top: 1px solid var(--tg-line);
+}
+
+.tg-stats-strip div {
+  display: flex;
+  flex-direction: column;
+  gap: .2rem;
+}
+
+.tg-stats-strip strong {
+  font: 640 clamp(1.35rem, 2.1vw, 1.75rem)/1.15 var(--display);
+  letter-spacing: -.03em;
+  color: var(--tg-ink);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tg-stats-strip span {
+  font-size: .83rem;
+  color: var(--tg-muted);
+  line-height: 1.45;
+}
+
+.tg-bench-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--tg-line);
+  border-radius: .85rem;
+  background: var(--color-fd-card);
+}
+
+.tg-bench-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: .89rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.tg-bench-table th,
+.tg-bench-table td {
+  padding: .78rem 1rem;
+  text-align: left;
+  border-bottom: 1px solid var(--tg-line);
+}
+
+.tg-bench-table thead th {
+  font-weight: 560;
+  font-size: .81rem;
+  color: var(--tg-muted);
+  background: color-mix(in srgb, var(--tg-soft) 70%, transparent);
+}
+
+.tg-bench-table tbody tr:last-child th,
+.tg-bench-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.tg-bench-table thead th:first-child,
+.tg-bench-table tbody th {
+  min-width: 13.5rem;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.tg-bench-table tbody th {
+  font-weight: 520;
+  color: var(--tg-ink);
+}
+
+.tg-bench-table .tg-num {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: .84rem;
+  white-space: nowrap;
+}
+
+.tg-bench-table .tg-fast {
+  font-weight: 600;
+  color: var(--tg-ink);
+}
+
+.tg-bench-table .tg-ratio {
+  font-weight: 650;
+  color: var(--tg-ink);
+}
+
+.tg-bench-table .tg-base {
+  color: var(--tg-muted);
+  white-space: nowrap;
+}
+
+.tg-bar-cell {
+  width: 5.5rem;
+}
+
+.tg-bar {
+  display: block;
+  position: relative;
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--tg-muted) 20%, transparent);
+  overflow: hidden;
+}
+
+.tg-bar > span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 999px;
+  background: var(--tg-accent);
+}
+
+/* Boundary callout */
+.tg-boundary {
+  display: flex;
+  align-items: center;
+  gap: 2rem;
+  padding: 1.6rem 2rem;
+  border-radius: .9rem;
+  background: var(--tg-soft);
+  border: 1px solid var(--tg-line);
+}
+
+.tg-boundary strong {
+  font-family: var(--display);
+  font-size: .98rem;
+  white-space: nowrap;
+}
+
+.tg-boundary p {
+  flex: 1;
+  font-size: .92rem;
+  margin: 0;
+}
+
+/* Footer */
+.tg-foot {
+  margin-top: 4rem;
+  border-top: 1px solid var(--tg-line);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem 1.85rem;
+  color: var(--tg-muted);
+  padding: 1.9rem 0 2.2rem;
+  font-size: .91rem;
+}
+
+.tg-foot .tg-brand {
+  margin-right: auto;
+  font-size: 1.2rem;
+}
+
+.tg-foot img {
+  width: 1.65rem;
+  height: 1.65rem;
+}
+
+@media (max-width: 62rem) {
+  .tg-lead, .tg-sample, .tg-measure {
+    grid-template-columns: 1fr;
+    gap: 2.1rem;
+  }
+  .tg-foot {
+    column-gap: 1.25rem;
+  }
+}
+
+@media (max-width: 48rem) {
+  .tg-home {
+    width: min(100% - 2.5rem, 36rem);
+  }
+  .tg-lead {
+    display: block;
+    text-align: center;
+    padding-block: 1.8rem 1.8rem;
+  }
+  .tg-lead h1 {
+    font-size: clamp(2.05rem, 8.8vw, 3.1rem);
+    margin: 1rem 0;
+  }
+  .tg-lead > .tg-pitch > p {
+    margin-inline: auto;
+    line-height: 1.72;
+  }
+  .tg-actions {
+    justify-content: center;
+    margin-block: 1.35rem 1rem;
+  }
+  .tg-actions a {
+    padding: .7rem 1.05rem;
+    font-size: .92rem;
+  }
+  .tg-install {
+    align-items: center;
+  }
+  .tg-hero-fig {
+    margin-top: 1.75rem;
+  }
+  .tg-workflows {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.75rem;
+  }
+  .tg-workflows a {
+    padding: 0 0 0 2.5rem;
+    border: none;
+    position: relative;
+  }
+  .tg-workflows a:first-child {
+    padding-left: 2.5rem;
+  }
+  .tg-workflows a > svg {
+    position: absolute;
+    left: 0;
+    top: .12rem;
+  }
+  .tg-workflows h2 {
+    margin-top: 0;
+  }
+  .tg-workflows p {
+    max-width: none;
+  }
+  .tg-sample, .tg-measure {
+    padding-block: 2.8rem;
+  }
+  .tg-bar-cell {
+    display: none;
+  }
+  .tg-boundary {
+    display: block;
+    padding: 1.35rem;
+  }
+  .tg-boundary p {
+    margin: .6rem 0 .85rem;
+  }
+  .tg-foot {
+    margin-top: 2.2rem;
+    gap: .85rem 1rem;
+  }
+  .tg-foot .tg-brand {
+    width: 100%;
+  }
+}
+
+@media (max-width: 24rem) {
+  .tg-home {
+    width: calc(100% - 1.75rem);
+  }
+  .tg-command {
+    font-size: .72rem;
+  }
+  .tg-stats-strip {
+    grid-template-columns: 1fr;
+    gap: .8rem;
+  }
+}

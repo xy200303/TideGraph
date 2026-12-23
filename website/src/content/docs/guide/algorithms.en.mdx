@@ -1,0 +1,97 @@
+---
+icon: Network
+title: Algorithms
+description: Similarity graph construction, topology queries, centrality, traversal, connectivity, and community detection.
+---
+
+Graph construction from features and vectors lives in `tg-kernels`. Topology queries, centrality, traversal, and community algorithms live in `tg-analytics`.
+
+## 1. Three Graph Construction Kernels (`build_*`)
+
+### Lossless Rarity-Filtered Jaccard (`build_jaccard`)
+
+Given two nodes `u, v` with feature sets `S_u, S_v` and positive weights `w(e)`, TideGraph computes weighted (or unweighted when `w(e) = 1`) Jaccard similarity:
+
+```text
+J_w(u, v) = (∑_e ∈ S_u ∩ S_v w(e)) / (∑_e ∈ S_u ∪ S_v w(e))
+```
+
+Because `FeatureSet` sorts every node's features ascending by global frequency, any pair `(u, v)` achieving `J_w(u, v) ≥ τ` must share at least one **rare feature** inside its leading prefix of weight `> (1 - τ) W(S_u)`. High-frequency super-hub features sit in the skipped suffix, pruning 90%–99.9% of hub pairs with **zero recall loss** (`Engine::Cpu` linear SIMD merge or `Engine::CpuRoaring` compressed bitmaps).
+
+### 64-Byte DOPH 4-Bit MinHash (`build_minhash`)
+
+Encodes each weighted feature set into a **64-byte (`8 x u64`) Densified One-Permutation Hashing** signature (128 buckets `×` 4-bit fingerprints). Pairwise comparison reduces to branchless SWAR 4-bit equality `POPCNT`, fused inside CPU registers, dynamic **CUDA PTX** (`cudarc`), or cross-vendor **`wgpu`** shaders (`Vulkan` / `DirectX 12` / `Metal`).
+
+### Tiled Matrix-Multiply Cosine KNN (`build_cosine_knn`)
+
+Operates on L2-normalized `N x D` embeddings (`VectorSet`), executing 64-row L2-blocked `pulp` AVX-512/AVX2/NEON dot-product micro-kernels (or CUDA PTX / `wgpu` tiled shaders) fused directly into pre-allocated Top-`K` min-heaps without materializing dense `N × N` similarity matrices.
+
+---
+
+## 2. Routine Topology Properties & Subgraph Extraction
+
+Every `Graph` exposes `O(1)` metadata and `O(log d_u)` binary-searched neighbor queries:
+
+- **Scalar Metrics**: `num_nodes()`, `num_edges()`, `is_directed()`, `is_empty()`, `is_disk_scanned()`, `density()`, `average_degree()`, `max_degree()`.
+- **Degrees & Adjacency**: `degree(u)`, `out_degree(u)`, `in_degree(u)` (backed by a lazy `OnceLock` incoming CSC index), `weighted_degree(u)`, `degrees()`, `degree_histogram()`, `neighbors(u)`, `has_edge(u, v)`, `edge_weight(u, v)`.
+- **Subgraph Views**: `subgraph(seeds, hops)` (on `DiskScanned` graphs, reads only touched disk chunks), `induced_subgraph(nodes)`, `filter_edges(min_weight)`, `to_undirected()`, `transpose()`.
+
+---
+
+## 3. Centrality, Path, Connectivity & Community Matrix (24 Operators)
+
+| Category | Method on `Graph` / `FeatureSet` | Algorithm & Execution Backends |
+| --- | --- | --- |
+| **Centrality & Walks** | `g.degree_centrality(weighted)` | Normalized degree / strength centrality (`CPU` + `OOC Stream`). |
+| | `g.eigenvector_centrality(iters, tol)` | Power iteration with `L_2` normalization (`CPU` + `GPU SpMV` + `OOC Stream`). |
+| | `g.katz_centrality(alpha, beta, iters, tol)` | Damped walk attenuation `α A^T x + \beta` (`CPU` + `GPU SpMV` + `OOC Stream`). |
+| | `g.pagerank(alpha, iters, tol_l1)` | Lock-free Pull SpMV with dangling-node mass redistribution (`CPU` + `GPU` + `OOC` + `Plugin`). |
+| | `g.ppr(seeds, alpha, iters, tol_l1)` | Seed-biased Personalized PageRank on explicit graphs (`CPU` + `GPU` + `OOC`). |
+| | `features.implicit_ppr(seeds, alpha, iters, tol)` | Zero-materialization two-step SpMV directly over sparse `Node-Feature` bipartite sets (`CPU`). |
+| | `g.hits(iters, tol)` | Coupled Hub & Authority L2-normalized power iteration (`CPU` + `GPU` + `OOC`). |
+| | `g.betweenness_centrality(k_samples, norm)` | Zero-copy `rustworkx-core` exact Brandes (`k=None`) + parallel `k`-pivot sampling (`CPU`). |
+| | `g.closeness_centrality(k_samples)` / `g.harmonic_centrality(k_samples)` | Wasserman-Faust disconnected-safe closeness & harmonic `\sum 1/d(u,v)` (`CPU`). |
+| **Paths, Trees & Connectivity** | `g.bfs(source)` | Beamer Direction-Optimizing Top-Down / Bottom-Up BFS (`CPU` + `GPU` + `OOC`). |
+| | `g.sssp(source, delta)` | Parallel `Δ`-Stepping / Dijkstra shortest paths (`CPU` + `GPU` + `OOC` + `Plugin`). |
+| | `g.astar(source, target)` | Zero-copy `rustworkx-core` heuristic point-to-point shortest path (`CPU`). |
+| | `g.wcc()` | Afforest neighbor sampling + lock-free pointer-jumping Union-Find (`CPU` + `GPU` + `OOC`). |
+| | `g.scc()` | Forward-Backward Reachability trimming + non-recursive Tarjan SCC (`CPU`). |
+| | `g.toposort()` | Kahn parallel in-degree peeling with cycle detection (`CPU`). |
+| | `g.mst()` | Kruskal Minimum Spanning Forest over sorted weighted edges (`CPU`). |
+| | `g.articulation_points()` / `g.bridges()` | Non-recursive Hopcroft-Tarjan biconnected cut-vertex & bridge discovery (`CPU`). |
+| **Community & Cohesion** | `g.leiden(resolution)` / `g.leiden_with_objective(res, obj)` | Multi-level local moving + connected-subgraph refinement supporting `Modularity` & `CPM` (`CPU`). |
+| | `g.louvain(resolution)` | Classic multi-level modularity optimization (`CPU` + `Plugin`). |
+| | `g.lpa(max_iters)` | Parallel synchronous Label Propagation (`CPU` + `GPU` + `OOC`). |
+| | `g.k_core()` | Batagelj-Zaversnik `O(N + |E|)` bin-sort coreness decomposition (`CPU` + `GPU` + `OOC`). |
+| | `g.triangles()` / `g.clustering_coefficient()` | Degree-Ordered DAG orientation (`u → v ⇔ d(u) < d(v)`) bounding intersection work to `O(|E|^(1.5))` (`CPU` + `GPU`). |
+
+> **Explicit GPU Fail-Fast**: Calling `_on(Engine::Gpu)` (or `engine="gpu"` in Python) on CPU-only structural operators (`build_jaccard`, `leiden`, `louvain`, `betweenness_centrality`, `scc`, `astar`, `mst`, `articulation_points`, `bridges`) immediately returns `Error::BackendUnsupported` rather than silently executing on CPU.
+
+
+## Programmable Edge Rules, Message Passing & HTML Visualization (v0.4.4)
+
+Beyond the 26 built-in operators, you can express custom node-feature edge rules (`edge_kernel` / `build_edges`), iterative synchronous message-passing algorithms (`propagate` with `message_kernel` / `update_kernel`), and zero-edge factorized virtual rankings (`ImplicitGraph`), then export standalone Cosmograph WebGL views with `export_html`:
+
+```python
+import tidegraph as tg
+
+# 1. Custom node-feature edge construction (runs on CPU, physical GPU, or distributed workers)
+nodes = tg.NodeFeatures(1000, cols={"city": cities, "ts_ms": timestamps})
+
+@tg.edge_kernel(blocking=tg.Blocking.same_group("city"), top_k=16)
+def connect(u, v):
+    dt = abs(u.ts_ms - v.ts_ms)
+    return tg.emit(where=dt <= 300_000, weight=1.0 / (1.0 + dt * 0.001))
+
+g = tg.build_edges(nodes, connect, engine="auto")
+
+# 2. Synchronous programmable message passing (sum / mean / max / min / prod / noisy_or)
+@tg.message_kernel
+def msg(u, v, e):
+    return u.state * tg.clamp(e.weight, 0.0, 1.0)
+
+risk = g.propagate(init_state=seed_risk, message=msg, reduce="noisy_or", max_iters=15)
+
+# 3. Standalone Cosmograph WebGL interactive HTML export (pure serialization, zero implicit compute)
+g.export_html("network.html", node_scores=risk)
+```

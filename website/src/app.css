@@ -1,0 +1,194 @@
+@import 'tailwindcss';
+@import 'fumadocs-ui/css/generated/spacious.css';
+@import 'fumadocs-ui/css/neutral.css';
+@import 'fumadocs-ui/css/preset.css';
+@import 'fumapress/css/preset.css';
+@import '@fontsource-variable/space-grotesk';
+@import '@fontsource/ibm-plex-mono/400.css';
+@import '@fontsource/ibm-plex-mono/500.css';
+
+@theme {
+  --font-sans: system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+}
+
+:root {
+  --display: 'Space Grotesk Variable', var(--font-sans);
+  --color-fd-foreground: #14171c;
+  --color-fd-background: #ffffff;
+  --color-fd-card: #f8f9fb;
+  --color-fd-muted: #f2f4f7;
+  --color-fd-secondary: #eceff3;
+  --color-fd-muted-foreground: #525862;
+  --color-fd-border: #e2e5ea;
+  --color-fd-primary: #14171c;
+  --color-fd-primary-foreground: #ffffff;
+  --color-fd-ring: #3a404a;
+  --tg-ink: #111418;
+  --tg-muted: #525862;
+  --tg-line: #e2e5ea;
+  --tg-accent: #181b20;
+  --tg-sub-accent: #3f4652;
+  --tg-soft: #f6f7f9;
+  --tg-c0: #173f5f;
+  --tg-c1: #3f78a6;
+  --tg-c2: #8fb5d4;
+  --tg-c3: #c9a46a;
+  --tg-karate-edge: rgba(20, 25, 30, 0.16);
+}
+
+.dark {
+  --color-fd-foreground: #eceff3;
+  --color-fd-background: #0e1013;
+  --color-fd-card: #15181c;
+  --color-fd-muted: #1b1f24;
+  --color-fd-secondary: #20252b;
+  --color-fd-muted-foreground: #a0a7b2;
+  --color-fd-border: #282d34;
+  --color-fd-primary: #f0f2f5;
+  --color-fd-primary-foreground: #0e1013;
+  --color-fd-ring: #9aa2ae;
+  --tg-ink: #f2f4f7;
+  --tg-muted: #a0a7b2;
+  --tg-line: #282d34;
+  --tg-accent: #eef1f5;
+  --tg-sub-accent: #c3c9d4;
+  --tg-soft: #14171b;
+  --tg-c0: #b9d2e6;
+  --tg-c1: #84afd2;
+  --tg-c2: #4a7aa2;
+  --tg-c3: #c7a26c;
+  --tg-karate-edge: rgba(229, 233, 236, 0.16);
+}
+
+/* Browser surfaces themed to monochrome ink & paper */
+::selection {
+  background: color-mix(in srgb, var(--tg-ink) 15%, transparent);
+  color: var(--tg-ink);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-fd-ring);
+  outline-offset: 2px;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--tg-muted) 28%, transparent);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.tg-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: .55rem;
+  color: var(--tg-ink);
+  font: 700 1.38rem/1 var(--display);
+  letter-spacing: -.04em;
+}
+
+.tg-brand img {
+  width: 1.95rem;
+  height: 1.95rem;
+}
+
+#fd-spacious-layout {
+  background: var(--tg-soft);
+}
+
+.prose {
+  line-height: 1.82;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.prose :is(h1, h2, h3) {
+  color: var(--tg-ink);
+  letter-spacing: -.025em;
+}
+
+.prose :where(td, th) {
+  min-width: 5.2rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.prose a {
+  text-underline-offset: 3px;
+}
+
+/* Docs architecture diagram container */
+.tg-flow {
+  container-type: inline-size;
+  padding: 1.1rem;
+}
+
+.tg-flow figcaption {
+  font-size: .95rem;
+  font-weight: 600;
+  margin: 0 0 .8rem;
+  color: var(--tg-ink);
+}
+
+.tg-flow svg {
+  width: 100%;
+  text-anchor: middle;
+  fill: currentColor;
+}
+
+.tg-flow ol {
+  list-style: decimal;
+  padding-left: 1.35rem;
+}
+
+.tg-flow li {
+  font-size: .875rem;
+  line-height: 1.55;
+  padding: .35rem .1rem;
+}
+
+.tg-flow strong {
+  display: block;
+  font-weight: 600;
+}
+
+@container (width >= 540px) {
+  .tg-flow ol {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+}
+
+@container (width < 540px) {
+  .tg-flow svg {
+    display: none;
+  }
+}
+
+.tg-flow .tg-compute { color: var(--tg-sub-accent); }
+.tg-flow .tg-core { color: var(--tg-ink); }
+.tg-flow g text { fill: currentColor; }
+.tg-map svg { font-size: 13.5px; }
+.tg-map .tg-box { fill: var(--color-fd-background); stroke: var(--color-fd-border); }
+.tg-map .tg-node { font-size: 15.5px; font-weight: 650; }
+.tg-map g rect:not(.tg-box) { fill: currentColor; fill-opacity: .05; stroke: currentColor; stroke-opacity: .36; }
+.tg-map g path { stroke: currentColor; stroke-width: 1.8; fill: none; marker-end: url(#tg-tip); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

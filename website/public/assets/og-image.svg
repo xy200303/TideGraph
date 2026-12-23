@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-label="TideGraph — Streaming graph construction and analytics across CPU, GPU and clusters">
+  <defs>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="1" fill="#9ca3af"/>
+    </pattern>
+    <linearGradient id="paper" x2="1" y2="0">
+      <stop stop-color="#fbfcfd"/><stop offset="1" stop-color="#eef0f4"/>
+    </linearGradient>
+    <linearGradient id="depth" x2="0" y2="1">
+      <stop stop-color="#4b525e"/><stop offset="1" stop-color="#15181d"/>
+    </linearGradient>
+    <linearGradient id="badge-bg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#23262B"/><stop offset=".5" stop-color="#141619"/><stop offset="1" stop-color="#0A0B0D"/>
+    </linearGradient>
+    <g id="plane" stroke-linejoin="round">
+      <path d="m0 -86 168 86v13L0 99l-168-86V0Z" fill="#d5d9e0" stroke="#8a929e"/>
+      <path d="M0 86v13l168-86V0Z" fill="#9aa1ad"/>
+      <path d="M0-86 168 0 0 86-168 0Z" fill="white" stroke="#8a929e"/>
+      <path d="M0-72 140 0 0 72-140 0Z" fill="#f5f6f8" stroke="#b0b7c2" stroke-dasharray="5 6"/>
+    </g>
+  </defs>
+  <rect width="100%" height="100%" fill="url(#paper)"/>
+  <rect x="54%" width="46%" height="100%" fill="url(#dots)" opacity=".5"/>
+  <g transform="translate(0 150)">
+    <g transform="translate(76 66) scale(1.78)">
+      <rect x="1.25" y="1.25" width="61.5" height="61.5" rx="15" fill="url(#badge-bg)" stroke="#525863" stroke-opacity=".6" stroke-width="1.5"/>
+      <g fill="none" stroke="#E4E7EC" stroke-width="3.6" stroke-linecap="round">
+        <path d="M39.37 18.71A15.2 15.2 0 0 1 47.20 32.27"/>
+        <path d="M39.83 45.03A15.2 15.2 0 0 1 24.17 45.03"/>
+        <path d="M16.80 32.27A15.2 15.2 0 0 1 24.63 18.71"/>
+      </g>
+      <g fill="#FFFFFF">
+        <circle cx="32" cy="16.8" r="3.35"/>
+        <circle cx="45.16" cy="39.6" r="3.35"/>
+        <circle cx="18.84" cy="39.6" r="3.35"/>
+      </g>
+      <path d="M23.2 32C26.3 27.6 29.4 27.6 32 32C34.6 36.4 37.7 36.4 40.8 32" fill="none" stroke="#FFFFFF" stroke-width="3.5" stroke-linecap="round"/>
+    </g>
+    <g font-family="Segoe UI,Helvetica,Arial,sans-serif" fill="#111418">
+      <text x="216" y="162" font-weight="700" font-size="102" letter-spacing="-4.5">TideGraph</text>
+      <text x="78" y="242" font-weight="500" font-size="29" letter-spacing="-.6" fill="#4b525c">Streaming graph construction &amp; analytics across CPU, GPU and clusters</text>
+    </g>
+    <g transform="translate(932 184) scale(1.2)">
+      <use href="#plane" y="42"/><use href="#plane" y="8"/>
+      <path d="m0-128 168 86v28L0 72l-168-86v-28Z" fill="#23272e"/>
+      <path d="M0 44v28l168-86v-28Z" fill="#111317"/>
+      <path d="m0-128 168 86L0 44l-168-86Z" fill="url(#depth)"/>
+      <g fill="none" stroke="#f0f2f5" stroke-width="5" stroke-linecap="round">
+        <path d="M-42-56C-22-76-4-76 0-56 4-36 22-36 42-56"/>
+      </g>
+    </g>
+  </g>
+</svg>

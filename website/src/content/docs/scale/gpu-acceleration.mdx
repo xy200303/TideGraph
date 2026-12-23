@@ -1,48 +1,49 @@
 ---
-title: GPU Backends
-description: How CUDA and wgpu kernels are enabled, and what happens when no GPU is available.
+icon: Cpu
+title: GPU 后端
+description: CUDA 与 wgpu 计算核如何启用，以及没有可用 GPU 时的行为。
 ---
 
-GPU support follows two rules:
-1. **Default builds (`cargo build`) link zero GPU driver libraries**, running cleanly on headless CPU servers and CI runners.
-2. **Explicit GPU requests (`Engine::Gpu`, `"cuda"`, `"wgpu"`) never silently fall back to CPU** or software rasterizers (`WARP` / `llvmpipe`).
+GPU 支持遵循两条规则：
+1. **默认构建（`cargo build`）零显卡驱动依赖**，在无显卡服务器与 CI 容器上直接运行。
+2. **显式指定 GPU（`Engine::Gpu`、`"cuda"`、`"wgpu"`）时严禁静默降级至 CPU** 或 CPU 软件模拟光栅器（`WARP` / `llvmpipe`）。
 
-## Four-Level `Engine` Control
+## 四级 `Engine` 调度控制（零手动 `to_gpu`）
 
-You never call `.to_gpu()` or `.to_cpu()` on a `Graph`. Instead, `Graph` lazily caches an internal `GpuCsrHandle` in VRAM on first GPU use (`g.clear_gpu_cache()` releases VRAM on demand), and execution follows a 4-level priority hierarchy:
+用户无需对 `Graph` 手动调用 `.to_gpu()` 或 `.to_cpu()`。`Graph` 内部通过 `OnceLock` / `RwLock` 在首次命中 GPU 算子时自动将 CSR 拓扑缓存至显存（可随时调用 `g.clear_gpu_cache()` 释放显存），执行后端遵循四级优先级：
 
-1. **Single-Call Override**: `g.pagerank_on(0.85, 50, 1e-6, Engine::Cpu)` (Rust) or `g.pagerank(engine="gpu")` (Python).
-2. **Thread-Local Scope**: `tg::with_engine(Engine::Cpu, || { ... })` (Rust) or `with tg.use_engine("cpu"):` (Python).
-3. **Process-Wide Setting**: `tg::set_engine(Engine::Cpu)` / `tg.set_engine("cpu")` / `tg_set_engine(TG_ENGINE_CPU)`.
-4. **Environment Variable & Default**: `TIDEGRAPH_ENGINE=cpu` (or `auto`, `gpu`, `cuda`, `wgpu`), defaulting to `Engine::Auto`.
+1. **单次算子传参（最高优先级）**：Rust `g.pagerank_on(0.85, 50, 1e-6, Engine::Cpu)` 或 Python `g.pagerank(engine="gpu")`。
+2. **线程局部作用域**：Rust `tg::with_engine(Engine::Cpu, || { ... })` 或 Python `with tg.use_engine("cpu"):`。
+3. **进程全局默认设置**：`tg::set_engine(Engine::Cpu)` / `tg.set_engine("cpu")` / `tg_set_engine(TG_ENGINE_CPU)`。
+4. **环境变量与默认值**：`TIDEGRAPH_ENGINE=cpu`（支持 `auto`、`cpu`、`gpu`、`cuda`、`wgpu`），未设置时默认为 `Engine::Auto`。
 
-## Execution Tiers
+## 四层硬件执行栈
 
-| Tier | How to Enable | Hardware Targets | Accelerated Kernels |
+| 层级 | 启用方式 | 目标硬件 | 加速算子范围 |
 | --- | --- | --- | --- |
-| **1. Pure-CPU Default** | `cargo build --release` (`Engine::Auto` / `Cpu` / `CpuRoaring`) | x86_64 & ARM64 (`rayon` + `pulp` AVX-512/AVX2/NEON + `roaring` + `rustworkx-core`) | All 3 `build_*` kernels and all 24 topology, centrality, traversal, and community operators |
-| **2. Dynamic NVIDIA CUDA PTX (`cudarc`)** | `--features gpu` + `Engine::GpuCuda` (`"cuda"` / `"gpu"` / `"auto"`) | NVIDIA GPUs via runtime `libcuda` + `nvrtc` dynamic loading (zero compile-time CUDA SDK required) | `build_minhash` (`64B` DOPH PTX Top-`K`), `build_cosine_knn` (Tiled GEMM PTX Top-`K`) |
-| **3. Cross-Vendor `wgpu` Shaders** | `--features gpu` + `Engine::GpuWgpu` (`"wgpu"` / `"gpu"` / `"auto"`) | NVIDIA, AMD, Intel, and Apple Silicon via **Vulkan, DirectX 12, and Metal** (strictly filters out `DeviceType::Cpu` `WARP`/`llvmpipe`) | `build_minhash`, `build_cosine_knn`, plus persistent VRAM CSR `pagerank`, `ppr`, `eigenvector`, `katz`, `hits`, `bfs`, `sssp`, `wcc`, `lpa`, `k_core`, `triangles` |
-| **4. Dynamic Vendor C Plugins (`libloading`)** | Runtime discovery (`probe_external_plugins`) | `libcugraph_c`, `libhipgraph_c`, `libgraphblas` | Optional runtime C-ABI plugin probing without compile-time CMake/NVCC/HIP coupling |
+| **1. 纯 CPU 默认轨** | `cargo build --release`（`Engine::Auto` / `Cpu` / `CpuRoaring`） | x86_64 与 ARM64（`rayon` + `pulp` AVX-512/AVX2/NEON + `roaring` + `rustworkx-core`） | 全部 3 类 `build_*` 构图核与全部 24 项拓扑、中心度、路径及社区算子 |
+| **2. 动态 NVIDIA CUDA PTX（`cudarc`）** | `--features gpu` + `Engine::GpuCuda`（`"cuda"` / `"gpu"` / `"auto"`） | 运行时按需动态加载 `libcuda` 与 `nvrtc` 的 NVIDIA 物理显卡（编译机无需预装 CUDA Toolkit） | `build_minhash`（64B DOPH PTX 显存小顶堆核）、`build_cosine_knn`（分块 GEMM PTX 显存小顶堆核） |
+| **3. 跨厂商通用 `wgpu` 着色器** | `--features gpu` + `Engine::GpuWgpu`（`"wgpu"` / `"gpu"` / `"auto"`） | 通过 **Vulkan、DirectX 12 与 Metal** 驱动 NVIDIA、AMD、Intel 独显及 Apple Silicon（强制剔除 `DeviceType::Cpu` 软件适配器） | `build_minhash`、`build_cosine_knn` 以及常驻显存 CSR 上的 `pagerank`、`ppr`、`eigenvector`、`katz`、`hits`、`bfs`、`sssp`、`wcc`、`lpa`、`k_core`、`triangles` |
+| **4. 运行时动态 C 插件（`libloading`）** | `probe_external_plugins()` 按需探测 | `libcugraph_c`、`libhipgraph_c`、`libgraphblas` | 零编译期 CMake/NVCC/HIP 耦合的可选外部 C 图库探测 |
 
-## Strict Explicit-GPU Fail-Fast Contract
+## 显式 GPU 严格防静默降级契约
 
-| Requested Engine | Physical GPU Present & Supported | No `--features gpu` or Only Software Adapter (`WARP`/`llvmpipe`) | CPU-Only Operator (`build_jaccard`, `leiden`, `scc`, `astar`, `mst`, ...) |
+| 请求的 `Engine` | 存在真实物理显卡且算子支持 | 未开启 `gpu` 特性，或仅有 `WARP`/`llvmpipe` 软件模拟适配器 | 纯 CPU 算子（`build_jaccard`、`leiden`、`scc`、`astar`、`mst` 等） |
 | --- | --- | --- | --- |
-| **`Engine::Auto`** | Dispatches CUDA PTX / physical `wgpu` when graph exceeds threshold | Seamlessly executes multi-core Rust CPU kernel | Seamlessly executes multi-core Rust CPU kernel |
-| **`Engine::Cpu`** | Locked to multi-core Rust CPU | Locked to multi-core Rust CPU | Locked to multi-core Rust CPU |
-| **`Engine::Gpu` / `GpuCuda` / `GpuWgpu`** | Executes on physical GPU | **Fails fast with `Error::BackendNotAvailable`** | **Fails fast with `Error::BackendUnsupported`** |
+| **`Engine::Auto`** | 规模达标时自动派发 CUDA PTX / `wgpu` | 自动走多核 Rust CPU 算子 | 自动走多核 Rust CPU 算子 |
+| **`Engine::Cpu`** | 严格锁定多核 Rust CPU | 严格锁定多核 Rust CPU | 严格锁定多核 Rust CPU |
+| **`Engine::Gpu` / `GpuCuda` / `GpuWgpu`** | 在真实物理显卡上执行 | **立即报错 `Error::BackendNotAvailable`** | **立即报错 `Error::BackendUnsupported`** |
 
 ```bash
-# Verify CPU vs GPU parity and strict explicit-GPU fail-fast guards
+# 验证幂律数据下 CPU 与 GPU 输出一致性及显式 GPU 防降级门禁
 cargo test -p tidegraph --features gpu --test powerlaw_parity
 ```
 
-## Empirical `wgpu` Compute Shader Measurements (AMD Radeon 780M RDNA 3)
+## 物理显卡 `wgpu` 着色器实测表现（AMD Radeon 780M RDNA 3）
 
-Measured on Windows x64 (`wgpu 23.0` DX12/Vulkan, Ryzen 7 H 255 8C/16T Zen 4 host; full details in [Benchmarks & Technical Report](/architecture/benchmarks/)):
+采集环境：Windows x64（`wgpu 23.0` DX12/Vulkan，宿主 CPU 为 Ryzen 7 H 255 8 核 16 线程 Zen 4；完整数据见 [跨库性能基准与评测报告](/architecture/benchmarks)）：
 
-- **40K-Node Power-Law 64B DOPH MinHash (`~800M` candidate pairs)**: **`1,411.90 ms`** on Radeon 780M `wgpu` vs `4,468.84 ms` on 16-thread Zen 4 CPU SIMD (**3.17× physical RDNA 3 GPU speedup**).
-- **100K-Node / 1M-Edge Weighted `sssp`**: **`41.59 ms`** on `wgpu` (`48.67 ms` CPU) vs `246.31 ms` on C `igraph 1.0` (**5.92× faster**) and `109.03 ms` on native Rust `petgraph` (**2.62× faster**).
-- **100K-Node / 2M-Undirected-Edge Degree-Ordered DAG `triangles` (`22,833` exact)**: **`48.10 ms`** on `wgpu` (`55.16 ms` CPU) vs `180.69 ms` on C `igraph` (**3.76× faster**) and `842.48 ms` on `rustworkx` (**17.5× faster**).
-- **Persistent VRAM `GpuCsrHandle` Reuse**: Cold first-call 100K PageRank (including PCIe/UMA CSR buffer upload) takes `109.61 ms`, dropping to **`69.52 ms`** on subsequent cached GPU operator calls (**0 bytes of repeated CSR upload**).
+- **4 万节点幂律 64B DOPH MinHash（约 8 亿候选对）**：Radeon 780M `wgpu` 耗时 **`1,411.90 ms`**，较 16 线程 Zen 4 CPU SIMD（`4,468.84 ms`）**加速 3.17 倍**。
+- **10 万节点 / 100 万边带权最短路 `sssp`**：`wgpu` 耗时 **`41.59 ms`**（CPU `48.67 ms`），较 C 语言 `igraph 1.0`（`246.31 ms`）**提速 5.92 倍**，较原生 Rust `petgraph`（`109.03 ms`）**提速 2.62 倍**。
+- **10 万节点 / 200 万无向边度序 DAG `triangles`（精确检出 `22,833` 个）**：`wgpu` 耗时 **`48.10 ms`**（CPU `55.16 ms`），较 C `igraph`（`180.69 ms`）**快 3.76 倍**，较 `rustworkx`（`842.48 ms`）**快 17.5 倍**。
+- **常驻显存 `GpuCsrHandle` 零重复上传收益**：10 万节点 PageRank 首次冷启动（含 CSR 显存上传）总耗时 `109.61 ms`，后续命中显存缓存的算子热态执行降至 **`69.52 ms`**（**0 字节重复 CSR 传输**）。

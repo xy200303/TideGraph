@@ -1,0 +1,24 @@
+---
+icon: FileText
+title: Plain-Text Docs
+description: Markdown and plain-text versions of this documentation for scripts, editors, and coding assistants.
+---
+
+## Per-Page Markdown and Site Indexes
+
+Every page on this site is also published as plain Markdown. Append `.md` to any page URL (for example `/en/guide/quickstart.md`) or click the **Copy Markdown** button next to the page title.
+
+| Path | Contents |
+| --- | --- |
+| `/llms.txt` | Bilingual index of all pages with direct `.md` links |
+| `/llms-small.txt` | Single-file API and engine routing summary |
+| `/llms-full.txt` | All pages concatenated into one Markdown file |
+| `/llms-chunks.json` | Section chunks split by H2/H3 headings with URL and locale |
+| `/SKILL.md` | Usage specification for coding assistants that load skill files |
+
+## Fetching from the Command Line
+
+```bash
+curl -fsSL https://tg.xyun.dev/llms-small.txt
+curl -fsSL https://tg.xyun.dev/en/guide/quickstart.md
+```

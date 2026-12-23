@@ -1,59 +1,60 @@
 ---
+icon: FileCode
 title: C++20
-description: "Header-only C++20 library packaged with CMake: move-only handles, typed errors and std::span views over CSR arrays."
+description: "CMake 包装的 C++20 头文件库：仅可移动句柄、类型化异常与 CSR 数组的 std::span 视图。"
 ---
 
-The C++ SDK in `sdks/cpp` is a standard CMake package. The header `tidegraph/tidegraph.hpp` wraps the C ABI (`tidegraph.h`): `Graph`, `FeatureSet` and `VectorSet` are move-only and free native memory in their destructors, status codes become `tidegraph::Error`, and CSR arrays are borrowed as `std::span` without copying.
+C++ SDK 位于 `sdks/cpp`，是一个标准的 CMake 包。头文件 `tidegraph/tidegraph.hpp` 包装 C ABI（`tidegraph.h`）：`Graph`、`FeatureSet`、`VectorSet` 只能移动不能拷贝，析构时释放原生内存；错误状态码转换成 `tidegraph::Error`；CSR 数组以 `std::span` 直接借用，不复制。
 
-## Layout
+## 目录结构
 
 ```text
 sdks/cpp/
-├── CMakeLists.txt                  # targets tidegraph::tidegraph and tidegraph::ffi, install rules
+├── CMakeLists.txt                  # 目标 tidegraph::tidegraph 与 tidegraph::ffi，安装规则
 ├── cmake/
-│   ├── tidegraphConfig.cmake.in    # find_package(tidegraph) support
-│   └── tidegraph.pc.in             # pkg-config file for C and Go users
+│   ├── tidegraphConfig.cmake.in    # 供 find_package(tidegraph) 使用
+│   └── tidegraph.pc.in             # 供 C 与 Go 使用的 pkg-config 文件
 ├── include/tidegraph/tidegraph.hpp
-├── tests/                          # C++ and C99 smoke tests, run with ctest
+├── tests/                          # C++ 与 C99 冒烟测试，用 ctest 运行
 └── examples/quickstart.cpp
 ```
 
-## Build and test from a checkout
+## 在仓库内构建与测试
 
-Requires CMake 3.22+, a C++20 compiler and a Rust toolchain. CMake runs `cargo build -p tg-ffi --release` for you.
+需要 CMake 3.22+、支持 C++20 的编译器和 Rust 工具链。CMake 会自动调用 `cargo build -p tg-ffi --release`。
 
 ```bash
-cmake -S sdks/cpp -B build/cpp -DCMAKE_BUILD_TYPE=Release   # single-config generators only
+cmake -S sdks/cpp -B build/cpp -DCMAKE_BUILD_TYPE=Release   # 仅单配置生成器需要
 cmake --build build/cpp --config Release
 ctest --test-dir build/cpp -C Release --output-on-failure
 ```
 
-`CMAKE_BUILD_TYPE` is read by the Makefile and Ninja generators. Visual Studio and Xcode are multi-config, so they take the configuration from `--build` and `ctest -C` instead. The package version comes from the workspace `Cargo.toml`.
+`CMAKE_BUILD_TYPE` 只对 Makefile 和 Ninja 这类单配置生成器生效；Visual Studio 与 Xcode 是多配置生成器，构建配置由 `--build` 与 `ctest -C` 指定。包版本取自 workspace 的 `Cargo.toml`。
 
-| Option | Default | Meaning |
+| 选项 | 默认值 | 作用 |
 | --- | --- | --- |
-| `TIDEGRAPH_BUILD_FFI` | `ON` inside the repository | Build `libtidegraph_ffi` with cargo. `OFF` looks for a prebuilt library with `find_library`. |
-| `TIDEGRAPH_FFI_GPU` | `OFF` | Build the library with CUDA and wgpu kernels. |
-| `TIDEGRAPH_CARGO_TARGET` | empty | Rust target triple, for example `x86_64-pc-windows-gnu` when using MinGW. |
+| `TIDEGRAPH_BUILD_FFI` | 仓库内为 `ON` | 用 cargo 构建 `libtidegraph_ffi`。设为 `OFF` 时用 `find_library` 查找预编译库。 |
+| `TIDEGRAPH_FFI_GPU` | `OFF` | 构建带 CUDA 与 wgpu 计算核的库。 |
+| `TIDEGRAPH_CARGO_TARGET` | 空 | Rust 目标三元组，使用 MinGW 时设为 `x86_64-pc-windows-gnu`。 |
 
-On Windows the default Rust toolchain produces MSVC binaries, so use MSVC (`-G "Visual Studio 17 2022"` or newer), or set `TIDEGRAPH_CARGO_TARGET=x86_64-pc-windows-gnu` with MinGW.
+Windows 上 Rust 默认生成 MSVC 二进制，请用 MSVC 编译器（`-G "Visual Studio 17 2022"` 或更新版本），或配合 MinGW 设置 `TIDEGRAPH_CARGO_TARGET=x86_64-pc-windows-gnu`。
 
-## Use from another CMake project
+## 在其他 CMake 项目中使用
 
-Install once:
+先安装：
 
 ```bash
 cmake --install build/cpp --config Release --prefix /opt/tidegraph
 ```
 
-This installs `tidegraph.h`, `tidegraph/tidegraph.hpp`, the shared library, `lib/cmake/tidegraph/`, `lib/pkgconfig/tidegraph.pc`, and the dual-license texts under `share/doc/tidegraph`. Then:
+安装内容包括 `tidegraph.h`、`tidegraph/tidegraph.hpp`、动态库、`lib/cmake/tidegraph/`、`lib/pkgconfig/tidegraph.pc`，以及 `share/doc/tidegraph` 下的双许可证文本。然后：
 
 ```cmake
-find_package(tidegraph 0.4 REQUIRED)   # add /opt/tidegraph to CMAKE_PREFIX_PATH
+find_package(tidegraph 0.4 REQUIRED)   # 把 /opt/tidegraph 加入 CMAKE_PREFIX_PATH
 target_link_libraries(my_app PRIVATE tidegraph::tidegraph)
 ```
 
-Or build it as part of your project:
+也可以作为子项目直接拉取构建：
 
 ```cmake
 include(FetchContent)
@@ -65,9 +66,9 @@ FetchContent_MakeAvailable(tidegraph)
 target_link_libraries(my_app PRIVATE tidegraph::tidegraph)
 ```
 
-C programs link `tidegraph::ffi` instead, or use pkg-config: `cc app.c $(pkg-config --cflags --libs tidegraph)`.
+C 程序链接 `tidegraph::ffi`，或使用 pkg-config：`cc app.c $(pkg-config --cflags --libs tidegraph)`。
 
-## Example
+## 示例
 
 ```cpp
 #include <tidegraph/tidegraph.hpp>
@@ -86,13 +87,13 @@ int main() {
         auto [communities, modularity] = g.leiden(1.0f);
         std::vector<float> pr = g.pagerank(0.85f, 50, 1e-6f);
 
-        // Borrow the CSR arrays without copying
-        std::span<const int64_t> indptr = g.as_indptr();    // num_nodes + 1
-        std::span<const uint32_t> indices = g.as_indices(); // num_edges
+        // 直接借用 CSR 数组，不复制
+        std::span<const int64_t> indptr = g.as_indptr();    // 长度 num_nodes + 1
+        std::span<const uint32_t> indices = g.as_indices(); // 长度 num_edges
 
         std::cout << g.num_nodes() << " nodes, Q = " << modularity << "\n";
 
-        // Jaccard similarity graph from a feature table
+        // 从特征集计算 Jaccard 相似图
         tidegraph::CsvFeatureOpts fopts{};
         fopts.node_col = "doc_id";
         fopts.features_col = "entities";
@@ -106,10 +107,10 @@ int main() {
 }
 ```
 
-`examples/quickstart.cpp` is a complete program; after building, run `tidegraph_quickstart edges.csv`.
+`examples/quickstart.cpp` 是一个完整程序，构建后运行 `tidegraph_quickstart edges.csv`。
 
-## Ownership and errors
+## 所有权与错误
 
-- `Graph`, `FeatureSet` and `VectorSet` cannot be copied; their move constructors are `noexcept`, so memory is never freed twice.
-- The spans returned by `as_indptr()`, `as_indices()` and `as_weights()` borrow the graph's buffers; keep the `Graph` alive while using them.
-- Requesting `TG_ENGINE_GPU` on a library built without GPU support, or for an operator without a GPU kernel, throws `tidegraph::Error` with status `TG_STATUS_BACKEND_UNAVAILABLE` or `TG_STATUS_BACKEND_UNSUPPORTED`. It never switches to the CPU.
+- `Graph`、`FeatureSet`、`VectorSet` 禁用拷贝，移动构造为 `noexcept`，不会重复释放。
+- `as_indptr()`、`as_indices()`、`as_weights()` 返回的 `std::span` 借用 `Graph` 内部缓冲区，使用期间 `Graph` 必须存活。
+- 显式指定 `TG_ENGINE_GPU` 时，如果库未启用 GPU 或该算子没有 GPU 实现，会抛出 `tidegraph::Error`，状态为 `TG_STATUS_BACKEND_UNAVAILABLE` 或 `TG_STATUS_BACKEND_UNSUPPORTED`，不会改用 CPU。

@@ -22,45 +22,37 @@ concurrency:
 
 jobs:
   build:
-    name: Build Astro + Starlight & LLM Indexes
+    name: Build Fumapress Website & LLM Indexes
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: website
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10
-
-      - name: Setup Node.js
+      - name: Setup Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: 22
-          cache: "pnpm"
-          cache-dependency-path: website/pnpm-lock.yaml
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: website/package-lock.json
 
-      - name: Configure GitHub Pages origin & base path
-        id: pages
+      - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
         with:
           enablement: true
 
       - name: Install dependencies
-        working-directory: website
-        run: pnpm install --frozen-lockfile
+        run: npm ci
 
-      - name: Build static HTML, Pagefind WASM & LLM endpoints
-        working-directory: website
-        env:
-          ASTRO_SITE: https://tg.xyun.dev
-          ASTRO_BASE: /
-        run: pnpm build
+      - name: Typecheck, build static HTML, search index & LLM endpoints
+        run: npm run build
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: website/dist
+          path: website/dist/public
 
   deploy:
     name: Deploy to GitHub Pages

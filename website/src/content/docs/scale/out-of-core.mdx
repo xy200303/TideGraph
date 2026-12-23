@@ -1,49 +1,50 @@
 ---
-title: Out-of-Core Streaming
-description: Process graphs and feature tables larger than RAM with scan_* catalogs, double-buffered tiles, and checkpoints.
+icon: Layers
+title: 核外流式计算
+description: 用 scan_* 分块目录、双缓冲与断点续算处理超出内存的图和特征表。
 ---
 
-For graphs or similarity candidates that do not fit in RAM, TideGraph has two mechanisms. `scan_*` mounts a graph on disk with under 1 MB resident, and `build_*` streams tiles through two alternating buffers and writes `manifest.json` checkpoints so an interrupted job can resume.
+图或相似度候选超出内存时，TideGraph 提供两种机制。`scan_*` 以不到 1 MB 的常驻内存挂载磁盘上的图；`build_*` 用两个交替缓冲区分块计算，并写入 `manifest.json` 断点，任务中断后可以续算。
 
-## 1. `< 1 MB` Lazy Disk Mounting (`scan_graphar` & `scan_ipc`)
+## 一、`< 1 MB` 磁盘分块图懒加载（`scan_graphar` 与 `scan_ipc`）
 
-Unlike tensor frameworks that require fitting an entire dataset in memory before running operators, `tg::scan_graphar` and `tg::scan_ipc` read only the GraphAr YAML / chunk offset headers (`< 1 MB` RAM) and return a standard `Graph` handle (`g.is_disk_scanned() == true`):
+不同于必须先把全量张量塞进内存的深度学习框架，`tg::scan_graphar` 与 `tg::scan_ipc` 仅读取 GraphAr YAML 或分块行偏移表（内存占用 `< 1 MB`），并返回标准的 `Graph` 句柄（`g.is_disk_scanned() == true`）：
 
-- **2-Slot Ping-Pong Full-Graph Passes**: Calling `g.pagerank(...)`, `g.eigenvector_centrality(...)`, `g.katz_centrality(...)`, `g.ppr(...)`, `g.hits(...)`, `g.wcc()`, `g.lpa(...)`, or `g.k_core()` launches a background prefetch thread (`sync_channel(1)`) that reads chunk $t + 1$ from NVMe while `rayon` worker threads process chunk $t$.
-- **Chunk-Indexed Frontier Subgraphs**: Calling `g.subgraph(&seeds, hops)` binary-searches the chunk offset table and reads **only the disk chunks containing active frontier vertices**, enabling millisecond $k$-hop neighborhood extraction over multi-billion-edge archives.
+- **双槽 Ping-Pong 全图扫描**：调用 `g.pagerank(...)`、`g.eigenvector_centrality(...)`、`g.katz_centrality(...)`、`g.ppr(...)`、`g.hits(...)`、`g.wcc()`、`g.lpa(...)` 或 `g.k_core()` 时，后台 I/O 线程通过 `sync_channel(1)` 预取第 `t + 1` 个磁盘分块，`rayon` 工作线程池同时计算第 `t` 个分块，常驻内存始终不超过两个分块窗口。
+- **按分块索引按需抽取局部子图**：调用 `g.subgraph(&seeds, hops)` 时，引擎二分查找分块行偏移索引，**仅从磁盘读取当前跳数前沿命中的分块文件**，可在百亿边归档上毫秒级切出局部 `k`-hop 子图。
 
 ```rust
 use std::path::Path;
 use tidegraph as tg;
 
-// Allocates < 1 MB of chunk catalog metadata
+// 仅占用 < 1 MB 分块目录元数据内存
 let huge = tg::scan_graphar(Path::new("./billion_edges.graphar"))?;
 
-// Streams disk chunks through a bounded 2-slot Ping-Pong channel
+// 双缓冲流式扫描完成全图 PageRank 与 K-Core 分解
 let pr = huge.pagerank(0.85, 30, 1e-5)?;
 let cores = huge.k_core()?;
 
-// Reads only touched disk chunks for a 2-hop neighborhood around vertex 1024
+// 仅读取 1024 号节点 2 跳前沿触及的局部磁盘块
 let ego = huge.subgraph(&[1024], 2)?;
 ```
 
-## 2. Out-of-Core `build_*` Tiling & Memory Footprint Formula
+## 二、`build_*` 核外分块内存水位公式
 
-During `build_jaccard`, `build_minhash`, and `build_cosine_knn`, configuring `.with_tile_nodes(B)` and `.with_out_dir(path)` on `BuildOpts` bounds peak working-set heap memory to:
+在 `build_jaccard`、`build_minhash` 与 `build_cosine_knn` 中，通过 `BuildOpts` 设置 `.with_tile_nodes(B)` 与 `.with_out_dir(path)` 后，单轮锚点工作集的峰值堆内存严格受限于：
 
-$$
-\text{RAM}_{\text{heap}} \approx B \times K \times (\text{sizeof}(\texttt{u32}) + \text{sizeof}(\texttt{f32})) = 8 B K \text{ bytes}
-$$
+```text
+RAM_heap ≈ B × K × (sizeof(u32) + sizeof(f32)) = 8·B·K bytes
+```
 
-For `tile_nodes = 250,000` and `top_k = 50`, the pre-allocated `TopKHeapWorkspace` occupies **~100 MB** of RAM whether the dataset holds 1 million or 100 million vertices. Candidate scores below `threshold_tau` or below the $K$-th heap minimum are discarded in registers without ever materializing a dense `Tile x Tile` similarity matrix.
+取 `tile_nodes = 250,000`、`top_k = 50`，预分配的 `TopKHeapWorkspace` 仅占约 **100 MB** 内存，与全量节点数是 100 万还是 1 亿无关；低于阈值 `threshold_tau` 或低于当前堆顶第 `K` 大分数的候选边直接在寄存器内丢弃，绝不物化稠密 `Tile x Tile` 矩阵。
 
-## 3. Atomic Tile Checkpointing & Crash Recovery
+## 三、`manifest.json` 原子断点续算
 
-Multi-hour graph construction jobs are protected by `<out_dir>/manifest.json`:
+长耗时构图任务由 `<out_dir>/manifest.json` 提供崩溃恢复保护：
 
-1. Each completed anchor tile flushes its pruned CSR chunk to `<out_dir>/completed_tiles/tile_<id>.graphar`.
-2. `CheckpointManifest::mark_tile_completed` writes `manifest.json.tmp` and atomically renames it over `manifest.json`.
-3. Restarting `build_*` with the same `out_dir`, `tile_nodes`, `top_k`, and `threshold_tau` automatically skips completed tiles; setting `.with_return_disk_scanned(true)` mounts the completed archive directly in `< 1 MB` RAM without concatenating all tiles back into memory.
+1. 每个锚点分块比对完毕后，先将裁剪后的 CSR 分块刷盘至 `<out_dir>/completed_tiles/tile_<id>.graphar`。
+2. 仅在 Parquet 分块完整落盘后，先写临时文件 `manifest.json.tmp` 再原子重命名覆盖 `manifest.json`。
+3. 进程中断后以相同参数重启 `build_*`，会自动跳过已完成分块；若开启 `.with_return_disk_scanned(true)`，构图结束后直接以 `< 1 MB` 的 `DiskScanned` 形态挂载输出归档，无需将全部分块重新拼回内存。
 
 ```rust
 use std::path::PathBuf;
@@ -57,14 +58,14 @@ let opts = BuildOpts::new(50, 0.30)
 let scanned_sim_graph = features.build_jaccard(&opts)?;
 ```
 
-## 4. Measured Out-of-Core vs In-Memory Profile (`100K` Nodes / `1M` Directed Edges, 4 GraphAr Chunks)
+## 四、实测核外流式 vs 全内存性能对照（`100K` 节点 / `1M` 有向边，4 个 GraphAr 分块）
 
-Measured on AMD Ryzen 7 H 255 + 48 GB DDR5 (`rustc 1.98 --release`; full report in [Benchmarks & Technical Report](/architecture/benchmarks/)):
+采集环境：AMD Ryzen 7 H 255 + 48 GB DDR5（`rustc 1.98 --release`；完整数据见 [跨库性能基准与评测报告](/architecture/benchmarks)）：
 
-| Operation | Eager `InMemory` (`import_graphar`) | Out-of-Core `DiskScanned` (`scan_graphar`) | Measured Behavior |
+| 操作与算子 | 全内存 `InMemory`（`import_graphar`） | 核外 `DiskScanned`（`scan_graphar`） | 实测资源与延迟表现 |
 | --- | ---: | ---: | --- |
-| **Initial Handle RAM** | `8.77 MB` | **`0.02 MB` (`~20 KB`)** | Constant `< 1 MB` catalog regardless of edge count |
-| **Mount / Load Latency** | `44.28 ms` | **`0.47 ms`** | **94× faster startup** |
-| **2-Hop `subgraph([0,1024], 2)`** | `3.87 ms` | **`35.94 ms`** | Reads touched disk chunks only (`6,438` nodes / `25,956` edges, 100% match) |
-| **Full-Graph `wcc()`** | `8.18 ms` | **`66.20 ms`** | 2-slot `sync_channel(1)` async chunk prefetching |
-| **12-Iteration `pagerank()`** | `23.30 ms` | **`575.76 ms`** | ~48 ms per disk pass, bounded RAM without OOM |
+| **图句柄常驻内存** | `8.77 MB` | **`0.02 MB` (`~20 KB`)** | 与总边数解耦，百亿边仍 `< 1 MB` |
+| **挂载 / 导入启动耗时** | `44.28 ms` | **`0.47 ms`** | **启动提速 94 倍** |
+| **2 跳局部子图 `subgraph([0,1024], 2)`** | `3.87 ms` | **`35.94 ms`** | 仅按需读取命中分块（抽出 `6,438` 点 / `25,956` 边，100% 一致） |
+| **全图单趟 `wcc()`** | `8.18 ms` | **`66.20 ms`** | `sync_channel(1)` 异步预取 + 并查集合并 |
+| **全图 12 轮 `pagerank()`** | `23.30 ms` | **`575.76 ms`** | 每轮流式扫盘约 48 ms，内存恒定防 OOM |

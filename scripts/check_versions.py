@@ -24,9 +24,9 @@ REFERENCES = (
     ("sdks/python/Cargo.toml", r'^version = "([^"]+)"'),
     ("README.md", r"release-v([0-9]+\.[0-9]+\.[0-9]+)-"),
     ("README.zh-CN.md", r"release-v([0-9]+\.[0-9]+\.[0-9]+)-"),
-    ("website/src/components/LandingPage.astro", r"releases/tag/v([0-9]+\.[0-9]+\.[0-9]+)"),
-    ("website/src/pages/SKILL.md.ts", r"TideGraph Agent Skill \(v([0-9]+\.[0-9]+\.[0-9]+)\)"),
-    ("website/src/pages/llms-small.txt.ts", r"# TideGraph v([0-9]+\.[0-9]+\.[0-9]+)"),
+    ("website/src/site.ts", r"^export const version = '([^']+)'"),
+    ("website/src/content/docs/sdk/cpp.mdx", r"GIT_TAG v([0-9]+\.[0-9]+\.[0-9]+)"),
+    ("website/src/content/docs/sdk/cpp.en.mdx", r"GIT_TAG v([0-9]+\.[0-9]+\.[0-9]+)"),
 )
 
 # C consumers need the version at compile time, so the C header repeats it as macros.

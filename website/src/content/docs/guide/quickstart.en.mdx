@@ -1,0 +1,151 @@
+---
+icon: Rocket
+title: Quickstart
+description: Install TideGraph and run a first import, scan, and graph algorithm in Rust, Python, Go, or C++20.
+---
+
+TideGraph compiles out of the box on Windows, Linux, and macOS with **zero GPU driver dependencies** in its default build.
+
+## 1. Clone, Test, and Benchmark
+
+```bash
+git clone https://github.com/xy200303/TideGraph.git
+cd TideGraph
+
+# Run unit tests, parity suite, out-of-core scan_* tests, distributed P2P mesh, and C-ABI smoke tests
+cargo test --workspace
+
+# Run the 20,000-node (~200M candidate pairs) power-law benchmark
+cargo run --release --bin graph_mining_bench
+```
+
+To enable dynamic NVIDIA CUDA PTX (`cudarc`) and cross-vendor `wgpu` (`Vulkan` / `DirectX 12` / `Apple Metal`) compute kernels, pass `--features gpu`:
+
+```bash
+cargo test -p tidegraph --features gpu --test powerlaw_parity
+```
+
+## 2. Import, Out-of-Core Scan, or Build a Graph from Features
+
+Suppose you have an existing edge list `edges.csv`:
+
+```csv
+src,dst,weight
+node_a,node_b,0.9
+node_b,node_c,0.8
+node_a,node_c,0.7
+```
+
+or a raw node-feature table `item_features.csv`:
+
+```csv
+node_id,features
+doc_1,graph|rust|arrow|simd
+doc_2,graph|rust|arrow
+doc_3,distributed|flight|arrow
+```
+
+<Tabs items={["Rust", "Python", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
+  <Tab value="Rust">
+```rust
+use std::path::Path;
+use tidegraph::{self as tg, BuildOpts, Engine};
+
+fn main() -> tg::Result<()> {
+    // 1. Eagerly import an existing graph (CSV, GraphAr, Arrow IPC mmap, or memory edges)
+    let g = tg::import_csv(Path::new("edges.csv"), true, b',', false)?;
+    let _pr = g.pagerank(0.85, 50, 1e-6)?;
+    let leiden = g.leiden(1.0)?;
+    println!("Nodes: {}, Communities: {}, Q = {:.4}", g.num_nodes(), leiden.num_communities, leiden.modularity);
+
+    // 2. Compute a Top-K similarity graph from raw features (lock CPU inside a scope if desired)
+    let sim = tg::with_engine(Engine::Cpu, || {
+        let features = tg::load_features_csv(Path::new("item_features.csv"), true, b',', '|', true)?;
+        features.build_jaccard(&BuildOpts::new(16, 0.25))
+    })?;
+    println!("Constructed {} similarity edges (density {:.4})", sim.num_edges(), sim.density());
+    Ok(())
+}
+```
+  </Tab>
+  <Tab value="Python">
+Install the prebuilt binary wheel directly via `pip` (or run `cd sdks/python && maturin develop --release` from a local git clone):
+
+```bash
+pip install tidegraph
+```
+
+Then run in Python without any `Context` boilerplate:
+
+```python
+import tidegraph as tg
+
+# 1. Import an existing graph and run centrality / community detection
+g = tg.import_csv("edges.csv", has_header=True, directed=False)
+pr = g.pagerank(alpha=0.85)
+labels, modularity = g.leiden(resolution=1.0)
+print(f"Nodes={g.num_nodes}, AvgDegree={g.average_degree:.2f}, Q={modularity:.4f}")
+
+# 2. Build a new Top-K similarity graph from raw CSV feature sets
+with tg.use_engine("cpu"):
+    features = tg.load_features_csv("item_features.csv", item_sep="|", weighted_idf=True)
+    sim = features.build_jaccard(top_k=16, threshold_tau=0.25)
+    sim.export_csv("top_links.csv", max_edges=100)
+```
+  </Tab>
+  <Tab value="Go">
+Start a local or remote single-process `tidegraphd` worker first:
+
+```bash
+cargo run --release -p tg-server -- --listen 127.0.0.1:7687
+```
+
+Connect from Go with `CGO_ENABLED=0` (or compile with `-tags tidegraph_cgo` for in-process `ImportCSV`, `ScanGraphAr`, `BuildJaccard`, and `BuildCosineKNN`):
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	tidegraph "github.com/xy200303/TideGraph/sdks/go"
+)
+
+func main() {
+	cluster, err := tidegraph.DialCluster(tidegraph.ClusterConfig{
+		Peers: []string{"127.0.0.1:7687"},
+		Name:  "distributed",
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer cluster.Close()
+
+	engines, err := cluster.PingWorkersRPC(context.Background(), 2000)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println("Connected to tidegraphd worker, engine =", engines[0])
+}
+```
+  </Tab>
+  <Tab value="C++20">
+Build with CMake (`cmake -S sdks/cpp -B build/cpp && cmake --build build/cpp`, which also runs cargo), then link `tidegraph::tidegraph`. See [C++20](/en/sdk/cpp) for installing the package:
+
+```cpp
+#include <iostream>
+#include <tidegraph/tidegraph.hpp>
+
+int main() {
+    auto graph = tidegraph::import_csv("edges.csv", true, ',', false);
+    auto [labels, modularity] = graph.leiden(1.0f);
+
+    std::cout << "Imported " << graph.num_nodes() << " nodes and "
+              << graph.num_edges() << " edges (Q = " << modularity << ")\n";
+    return 0;
+}
+```
+  </Tab>
+</Tabs>

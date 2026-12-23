@@ -1,0 +1,23 @@
+{
+  "pages": [
+    "---Getting started---",
+    "guide/overview",
+    "guide/quickstart",
+    "guide/loading-graphs",
+    "guide/algorithms",
+    "---Scaling & backends---",
+    "scale/out-of-core",
+    "scale/gpu-acceleration",
+    "scale/distributed-ring",
+    "---Language SDKs---",
+    "sdk/python",
+    "sdk/rust",
+    "sdk/go",
+    "sdk/cpp",
+    "sdk/c-abi",
+    "---Architecture & benchmarks---",
+    "architecture/internals",
+    "architecture/benchmarks",
+    "architecture/llm-retrieval"
+  ]
+}

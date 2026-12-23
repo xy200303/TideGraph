@@ -1,0 +1,63 @@
+---
+icon: Compass
+title: Overview
+description: What TideGraph is, how the Graph handle works, and how execution backends are selected.
+---
+
+TideGraph is a graph computing library written in Rust. Python, Go, and C++20 call it through a C99 ABI (`include/tidegraph.h`) and the Apache Arrow C Data Interface, so large arrays cross language boundaries without being copied.
+
+## Functions by verb
+
+You don't create a context object or move data to the GPU by hand. Public functions are grouped by what they do, with the same names in every language.
+
+`import_*` and `export_*` load or save an existing graph in memory:
+
+- `import_csv` reads `.csv` / `.tsv` edge lists. Columns can be chosen by name, string or sparse integer IDs are mapped automatically, and an optional nodes file keeps isolated nodes.
+- `import_graphar` / `export_graphar` use Apache GraphAr (chunked Parquet), about 85% smaller than CSV.
+- `import_ipc_mmap` / `export_ipc` map 64-byte aligned Arrow IPC files straight from the page cache.
+- `import_edges`, `import_csr` and `export_csv` cover in-memory tuples, prebuilt CSR arrays and readable CSV output.
+
+`scan_*` mounts a graph that is larger than memory. `scan_csv`, `scan_graphar` and `scan_ipc` keep under 1 MB of metadata resident. Whole-graph algorithms stream chunks through two alternating buffers, and `g.subgraph(seeds, hops)` reads only the chunks it touches.
+
+`build_*` computes a new graph from features or vectors:
+
+- `build_jaccard`: exact Top-`K` Jaccard with PPJoin prefix filtering.
+- `build_minhash`: 64-byte DOPH weighted MinHash, on CPU or GPU.
+- `build_cosine_knn`: Top-`K` cosine neighbors over dense vectors from `load_vectors`.
+
+Everything else is a method on `Graph` or `FeatureSet`:
+
+| Group | Methods |
+| --- | --- |
+| Topology | `num_nodes`, `num_edges`, `density`, `degree`, `degrees`, `neighbors`, `has_edge`, `edge_weight`, `subgraph`, `induced_subgraph`, `filter_edges`, `transpose` |
+| Centrality | `degree_centrality`, `eigenvector_centrality`, `katz_centrality`, `pagerank`, `ppr`, `hits`, `betweenness_centrality`, `closeness_centrality`, `harmonic_centrality`, `implicit_ppr` |
+| Paths and connectivity | `bfs`, `sssp`, `astar`, `wcc`, `scc`, `toposort`, `mst`, `articulation_points`, `bridges` |
+| Communities | `leiden`, `louvain`, `lpa`, `k_core`, `triangles`, `clustering_coefficient` |
+
+## Choosing a backend
+
+The backend is resolved in this order, first match wins:
+
+`engine= argument > use_engine scope > set_engine > TIDEGRAPH_ENGINE > Auto`
+
+`Auto` uses a physical GPU when the build has `--features gpu` and the operator has a GPU kernel, and uses CPU threads otherwise.
+
+An explicit `Gpu` (`"gpu"`, `"cuda"`, `"wgpu"`) never falls back to CPU. If the build has no GPU support, no physical GPU is found (software adapters such as WARP and llvmpipe are ignored), or the operator has no GPU kernel, the call returns `BackendNotAvailable` or `BackendUnsupported`.
+
+## Crate layout
+
+All computation lives in the Rust workspace. The language SDKs only manage handles, convert errors and pass Arrow buffers.
+
+```text
+tidegraph / tg-server / tg-ffi
+        │
+tg-distributed   single-process P2P worker mesh, binary wire codec, GraphAr direct load
+        │
+tg-runtime       dual-state Graph handle, 4-level Engine routing, out-of-core streaming
+        │
+tg-analytics-{cpu,gpu}   25 CPU operators + isolated GPU hub-cooperative & streaming shaders
+        │
+tg-kernels-{cpu,gpu}     Jaccard, MinHash, cosine KNN across CPU SIMD, CUDA PTX and wgpu
+        │
+tg-backend / tg-model / tg-core   BackendRegistry, GraphView, CSR storage, CSV / GraphAr / mmap
+```

@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 64 64" role="img" aria-label="TideGraph">
+  <defs>
+    <linearGradient id="tg-bg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#23262B"/>
+      <stop offset=".5" stop-color="#141619"/>
+      <stop offset="1" stop-color="#0A0B0D"/>
+    </linearGradient>
+    <linearGradient id="tg-rim" x1="10" y1="2" x2="54" y2="62" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#68707C" stop-opacity=".65"/>
+      <stop offset=".5" stop-color="#343940" stop-opacity=".4"/>
+      <stop offset="1" stop-color="#1F2227" stop-opacity=".7"/>
+    </linearGradient>
+  </defs>
+  <rect x="1.25" y="1.25" width="61.5" height="61.5" rx="15" fill="url(#tg-bg)" stroke="url(#tg-rim)" stroke-width="1.5"/>
+
+  <!-- 3 Rotationally Symmetric Ring Pipeline Arcs (R = 15.2, rounded caps, pure negative-space gaps) -->
+  <g fill="none" stroke="#E4E7EC" stroke-width="3.6" stroke-linecap="round">
+    <path d="M39.37 18.71A15.2 15.2 0 0 1 47.20 32.27"/>
+    <path d="M39.83 45.03A15.2 15.2 0 0 1 24.17 45.03"/>
+    <path d="M16.80 32.27A15.2 15.2 0 0 1 24.63 18.71"/>
+  </g>
+
+  <!-- 3 Solid Graph Vertices at 120-degree Intervals -->
+  <g fill="#FFFFFF">
+    <circle cx="32" cy="16.8" r="3.35"/>
+    <circle cx="45.16" cy="39.6" r="3.35"/>
+    <circle cx="18.84" cy="39.6" r="3.35"/>
+  </g>
+
+  <!-- Center Tidal Sine Wave -->
+  <path d="M23.2 32C26.3 27.6 29.4 27.6 32 32C34.6 36.4 37.7 36.4 40.8 32" fill="none" stroke="#FFFFFF" stroke-width="3.5" stroke-linecap="round"/>
+</svg>

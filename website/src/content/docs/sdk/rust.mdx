@@ -1,33 +1,34 @@
 ---
+icon: Boxes
 title: Rust
-description: The tidegraph crate and the internal tg-* crates.
+description: tidegraph 门面 crate 与内部 tg-* crate。
 ---
 
-TideGraph is organized as a strict one-way Cargo Workspace enforcing `#[deny(clippy::unwrap_used, clippy::expect_used)]` across all non-test library code. Every fallible function returns `tidegraph::Result<T>` (`std::result::Result<T, tidegraph::Error>`).
+TideGraph 采用严格单向依赖的 Rust Cargo Workspace 组织，所有非测试代码统一开启 `#[deny(clippy::unwrap_used, clippy::expect_used)]`，所有可失败操作均返回 `tidegraph::Result<T>`（`std::result::Result<T, tidegraph::Error>`）。
 
-## Workspace Crate Layout (`crates/`)
+## Workspace 子包职责（`crates/`）
 
-| Directory | Cargo Package | Responsibility |
+| 目录 | Cargo 包名 | 核心职责 |
 | --- | --- | --- |
-| `crates/tidegraph` | `tidegraph` | Top-level Rust facade (`use tidegraph as tg;`) re-exporting all public types and functions without redundant `TideGraph` prefixes. |
-| `crates/model` & `crates/backend` | `tg-model` / `tg-backend` | Unified `GraphView`, type-erased `BackendCache`, `AnalyticsPlugin`, `KernelPlugin`, open `Engine`, and `BackendRegistry`. |
-| `crates/core` | `tg-core` | `CsrGraph` (+ zero-copy `petgraph::visit` traits), `DiskGraphCatalog`, `BipartiteFeatureSet`, `DenseVectorSet`, IDF encoder, zero-row-alloc CSV / GraphAr / Arrow IPC `mmap` I/O. |
-| `crates/kernels-cpu` & `crates/kernels-gpu` | `tg-kernels-cpu` / `tg-kernels-gpu` | Physically isolated CPU (`*_cpu_simd`, `*_cpu_roaring`) and GPU (`cudarc` PTX + `wgpu` WGSL) construction kernels. |
-| `crates/analytics-cpu` & `crates/analytics-gpu` | `tg-analytics-cpu` / `tg-analytics-gpu` | 25 CPU operators + isolated physical GPU shaders (64-thread cooperative super-hub workgroups & out-of-core `DiskScanned` GPU streaming). |
-| `crates/runtime` | `tg-runtime` | Dual-state `Graph` (`InMemory` + `< 1 MB` `DiskScanned`), 4-level `Engine` router, 2-slot Ping-Pong streaming, atomic `CheckpointManifest`. |
-| `crates/distributed` & `crates/server` | `tg-distributed` / `tg-server` | Single-process `tidegraphd` P2P worker mesh, `TGD1` binary wire codec, persistent `TcpConnectionPool`, token auth, and direct `GraphAr` loading. |
-| `crates/ffi` | `tg-ffi` | Panic-guarded C99 ABI (`libtidegraph_ffi`, header `include/tidegraph.h`, 77 symbols) + Arrow C Data Interface zero-copy exports. |
+| `crates/tidegraph` | `tidegraph` | 唯一对外顶层门面（`use tidegraph as tg;`），导出无冗余前缀的 `Graph`、`CsrGraph`、`FeatureSet`、`VectorSet`、`Engine`、`BuildOpts`、`ClusterHandle`、`Error`、`Result<T>`。 |
+| `crates/model` & `crates/backend` | `tg-model` / `tg-backend` | 统一图视图 `GraphView`、类型擦除缓存 `BackendCache`、`AnalyticsPlugin`、`KernelPlugin`、开放 `Engine` 与 `BackendRegistry`。 |
+| `crates/core` | `tg-core` | `CsrGraph`（含 `petgraph::visit` 零拷贝 Trait 适配）、`DiskGraphCatalog`、`BipartiteFeatureSet`、`DenseVectorSet`、IDF 稀有度重编码、零行堆分配 CSV / GraphAr / Arrow IPC `mmap` 读写。 |
+| `crates/kernels-cpu` & `crates/kernels-gpu` | `tg-kernels-cpu` / `tg-kernels-gpu` | 物理隔离的纯 CPU（`*_cpu_simd` / `*_cpu_roaring`）与物理 GPU（`cudarc` CUDA PTX + `wgpu` WGSL）构图计算核。 |
+| `crates/analytics-cpu` & `crates/analytics-gpu` | `tg-analytics-cpu` / `tg-analytics-gpu` | 25 个纯 CPU 算子与独立 GPU 分析插件（64 线程超节点协作 Workgroup 着色器 + `DiskScanned` 核外流式显存计算）。 |
+| `crates/runtime` | `tg-runtime` | 双态 `Graph`（`InMemory` + `< 1 MB` `DiskScanned`）、四级 `Engine` 路由、双槽 Ping-Pong 核外流与 `CheckpointManifest` 原子断点。 |
+| `crates/distributed` & `crates/server` | `tg-distributed` / `tg-server` | 单进程 `tidegraphd` 对等 Worker 网格、`TGD1` 纯二进制线协议、持久 TCP 连接池、共享密钥鉴权与 `GraphAr` 直读。 |
+| `crates/ffi` | `tg-ffi` | `catch_unwind` 保护的纯 C99 ABI（`libtidegraph_ffi`，头文件 `include/tidegraph.h`，77 个符号）与 Arrow C Data Interface 零拷贝导出。 |
 
-## Top-Level Functions (`use tidegraph as tg;`)
+## 顶层公开函数（`use tidegraph as tg;`）
 
-### 1. Pluggable Backend Registry & Distributed Cluster
+### 1. 可插拔后端调度与分布式连接
 
 - `tg::set_engine(engine: Engine)` / `tg::set_engine_by_name(name: &str)` / `tg::reset_engine()`
 - `tg::with_engine<T, F: FnOnce() -> Result<T>>(engine: Engine, f: F) -> Result<T>`
 - `tg::list_backends() -> Vec<BackendInfo>` / `tg::register_analytics_plugin(...)`
 - `tg::connect_cluster(peers: Vec<String>, name: Option<&str>) -> Result<ClusterHandle>` / `tg::connect_cluster_with_options(opts: ClusterOptions) -> Result<ClusterHandle>`
 
-### 2. Import, `< 1 MB` Scan, and Export (`import_*` / `scan_*` / `export_*`)
+### 2. 全量导入、`< 1 MB` 核外挂载与导出（`import_*` / `scan_*` / `export_*`）
 
 - `tg::import_csv(path: &Path, has_header: bool, delimiter: u8, directed: bool) -> Result<Graph>`
 - `tg::import_graphar(root_dir: &Path) -> Result<Graph>`
@@ -37,7 +38,7 @@ TideGraph is organized as a strict one-way Cargo Workspace enforcing `#[deny(cli
 - `tg::scan_graphar(root_dir: &Path) -> Result<Graph>` / `tg::scan_ipc(ipc_path: &Path, chunk_nodes: usize) -> Result<Graph>`
 - `g.export_graphar(root_dir: &Path, chunk_nodes: usize) -> Result<()>` / `g.export_ipc(ipc_path: &Path) -> Result<()>` / `g.export_csv(csv_path: &Path, max_edges: usize) -> Result<()>`
 
-### 3. Feature & Vector Graph Construction (`load_*` &rarr; `build_*`)
+### 3. 稀疏特征与稠密向量计算构图（`load_*` &rarr; `build_*`）
 
 - `tg::load_features_csv(...) -> Result<FeatureSet>` / `tg::load_features_parquet(...) -> Result<FeatureSet>`
 - `tg::encode_features_slice(...) -> Result<FeatureSet>` / `tg::encode_features_csr(...) -> Result<FeatureSet>`
@@ -46,8 +47,8 @@ TideGraph is organized as a strict one-way Cargo Workspace enforcing `#[deny(cli
 - `tg::load_vectors(flat_data: &[f32], dim: usize, node_names: Option<Vec<String>>) -> Result<VectorSet>`
 - `vectors.build_cosine_knn(&opts)` / `vectors.build_cosine_knn_on(&opts, engine) -> Result<Graph>`
 
-### 4. `Graph` Topology & 24 Graph Operators
+### 4. `Graph` 常规拓扑与 24 个图挖掘算子
 
-- **Topology & Subgraphs**: `num_nodes`, `num_edges`, `is_directed`, `is_disk_scanned`, `density`, `average_degree`, `max_degree`, `degree`, `in_degree`, `out_degree`, `weighted_degree`, `degrees`, `degree_histogram`, `neighbors`, `has_edge`, `edge_weight`, `subgraph`, `induced_subgraph`, `filter_edges`, `to_undirected`, `transpose`, `as_csr`, `clear_gpu_cache`.
-- **Centrality & Walks**: `degree_centrality`, `eigenvector_centrality`, `katz_centrality`, `pagerank`, `ppr`, `hits`, `betweenness_centrality`, `closeness_centrality`, `harmonic_centrality` (each paired with `*_on(..., engine: Engine)`), plus `features.implicit_ppr`.
-- **Paths, Connectivity & Community**: `bfs`, `sssp`, `astar`, `wcc`, `scc`, `toposort`, `mst`, `articulation_points`, `bridges`, `leiden`, `leiden_with_objective`, `louvain`, `lpa`, `k_core`, `triangles`, `clustering_coefficient`.
+- **常规属性与子图**：`num_nodes`、`num_edges`、`is_directed`、`is_disk_scanned`、`density`、`average_degree`、`max_degree`、`degree`、`in_degree`、`out_degree`、`weighted_degree`、`degrees`、`degree_histogram`、`neighbors`、`has_edge`、`edge_weight`、`subgraph`、`induced_subgraph`、`filter_edges`、`to_undirected`、`transpose`、`as_csr`、`clear_gpu_cache`。
+- **中心度与游走**：`degree_centrality`、`eigenvector_centrality`、`katz_centrality`、`pagerank`、`ppr`、`hits`、`betweenness_centrality`、`closeness_centrality`、`harmonic_centrality`（均提供 `*_on(..., engine: Engine)` 单步指定后端版本）以及 `features.implicit_ppr`。
+- **路径、连通性与社区**：`bfs`、`sssp`、`astar`、`wcc`、`scc`、`toposort`、`mst`、`articulation_points`、`bridges`、`leiden`、`leiden_with_objective`、`louvain`、`lpa`、`k_core`、`triangles`、`clustering_coefficient`。

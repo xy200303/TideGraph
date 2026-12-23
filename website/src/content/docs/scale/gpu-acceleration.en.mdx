@@ -1,0 +1,49 @@
+---
+icon: Cpu
+title: GPU Backends
+description: How CUDA and wgpu kernels are enabled, and what happens when no GPU is available.
+---
+
+GPU support follows two rules:
+1. **Default builds (`cargo build`) link zero GPU driver libraries**, running cleanly on headless CPU servers and CI runners.
+2. **Explicit GPU requests (`Engine::Gpu`, `"cuda"`, `"wgpu"`) never silently fall back to CPU** or software rasterizers (`WARP` / `llvmpipe`).
+
+## Four-Level `Engine` Control
+
+You never call `.to_gpu()` or `.to_cpu()` on a `Graph`. Instead, `Graph` lazily caches an internal `GpuCsrHandle` in VRAM on first GPU use (`g.clear_gpu_cache()` releases VRAM on demand), and execution follows a 4-level priority hierarchy:
+
+1. **Single-Call Override**: `g.pagerank_on(0.85, 50, 1e-6, Engine::Cpu)` (Rust) or `g.pagerank(engine="gpu")` (Python).
+2. **Thread-Local Scope**: `tg::with_engine(Engine::Cpu, || { ... })` (Rust) or `with tg.use_engine("cpu"):` (Python).
+3. **Process-Wide Setting**: `tg::set_engine(Engine::Cpu)` / `tg.set_engine("cpu")` / `tg_set_engine(TG_ENGINE_CPU)`.
+4. **Environment Variable & Default**: `TIDEGRAPH_ENGINE=cpu` (or `auto`, `gpu`, `cuda`, `wgpu`), defaulting to `Engine::Auto`.
+
+## Execution Tiers
+
+| Tier | How to Enable | Hardware Targets | Accelerated Kernels |
+| --- | --- | --- | --- |
+| **1. Pure-CPU Default** | `cargo build --release` (`Engine::Auto` / `Cpu` / `CpuRoaring`) | x86_64 & ARM64 (`rayon` + `pulp` AVX-512/AVX2/NEON + `roaring` + `rustworkx-core`) | All 3 `build_*` kernels and all 24 topology, centrality, traversal, and community operators |
+| **2. Dynamic NVIDIA CUDA PTX (`cudarc`)** | `--features gpu` + `Engine::GpuCuda` (`"cuda"` / `"gpu"` / `"auto"`) | NVIDIA GPUs via runtime `libcuda` + `nvrtc` dynamic loading (zero compile-time CUDA SDK required) | `build_minhash` (`64B` DOPH PTX Top-`K`), `build_cosine_knn` (Tiled GEMM PTX Top-`K`) |
+| **3. Cross-Vendor `wgpu` Shaders** | `--features gpu` + `Engine::GpuWgpu` (`"wgpu"` / `"gpu"` / `"auto"`) | NVIDIA, AMD, Intel, and Apple Silicon via **Vulkan, DirectX 12, and Metal** (strictly filters out `DeviceType::Cpu` `WARP`/`llvmpipe`) | `build_minhash`, `build_cosine_knn`, plus persistent VRAM CSR `pagerank`, `ppr`, `eigenvector`, `katz`, `hits`, `bfs`, `sssp`, `wcc`, `lpa`, `k_core`, `triangles` |
+| **4. Dynamic Vendor C Plugins (`libloading`)** | Runtime discovery (`probe_external_plugins`) | `libcugraph_c`, `libhipgraph_c`, `libgraphblas` | Optional runtime C-ABI plugin probing without compile-time CMake/NVCC/HIP coupling |
+
+## Strict Explicit-GPU Fail-Fast Contract
+
+| Requested Engine | Physical GPU Present & Supported | No `--features gpu` or Only Software Adapter (`WARP`/`llvmpipe`) | CPU-Only Operator (`build_jaccard`, `leiden`, `scc`, `astar`, `mst`, ...) |
+| --- | --- | --- | --- |
+| **`Engine::Auto`** | Dispatches CUDA PTX / physical `wgpu` when graph exceeds threshold | Seamlessly executes multi-core Rust CPU kernel | Seamlessly executes multi-core Rust CPU kernel |
+| **`Engine::Cpu`** | Locked to multi-core Rust CPU | Locked to multi-core Rust CPU | Locked to multi-core Rust CPU |
+| **`Engine::Gpu` / `GpuCuda` / `GpuWgpu`** | Executes on physical GPU | **Fails fast with `Error::BackendNotAvailable`** | **Fails fast with `Error::BackendUnsupported`** |
+
+```bash
+# Verify CPU vs GPU parity and strict explicit-GPU fail-fast guards
+cargo test -p tidegraph --features gpu --test powerlaw_parity
+```
+
+## Empirical `wgpu` Compute Shader Measurements (AMD Radeon 780M RDNA 3)
+
+Measured on Windows x64 (`wgpu 23.0` DX12/Vulkan, Ryzen 7 H 255 8C/16T Zen 4 host; full details in [Benchmarks & Technical Report](/en/architecture/benchmarks)):
+
+- **40K-Node Power-Law 64B DOPH MinHash (`~800M` candidate pairs)**: **`1,411.90 ms`** on Radeon 780M `wgpu` vs `4,468.84 ms` on 16-thread Zen 4 CPU SIMD (**3.17× physical RDNA 3 GPU speedup**).
+- **100K-Node / 1M-Edge Weighted `sssp`**: **`41.59 ms`** on `wgpu` (`48.67 ms` CPU) vs `246.31 ms` on C `igraph 1.0` (**5.92× faster**) and `109.03 ms` on native Rust `petgraph` (**2.62× faster**).
+- **100K-Node / 2M-Undirected-Edge Degree-Ordered DAG `triangles` (`22,833` exact)**: **`48.10 ms`** on `wgpu` (`55.16 ms` CPU) vs `180.69 ms` on C `igraph` (**3.76× faster**) and `842.48 ms` on `rustworkx` (**17.5× faster**).
+- **Persistent VRAM `GpuCsrHandle` Reuse**: Cold first-call 100K PageRank (including PCIe/UMA CSR buffer upload) takes `109.61 ms`, dropping to **`69.52 ms`** on subsequent cached GPU operator calls (**0 bytes of repeated CSR upload**).

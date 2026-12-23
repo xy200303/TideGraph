@@ -1,0 +1,137 @@
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { home } from '../src/home.ts'
+import { origin, pypi, repo, report, version } from '../src/site.ts'
+
+const output = new URL('../dist/public/', import.meta.url)
+const read = name => readFileSync(new URL(name, output), 'utf8')
+const write = (name, lines) => {
+  const dest = new URL(name, output)
+  mkdirSync(dirname(fileURLToPath(dest)), { recursive: true })
+  writeFileSync(dest, (Array.isArray(lines) ? lines.join('\n') : lines) + '\n')
+}
+const copyWithDir = (srcRel, dstRel) => {
+  const src = new URL(srcRel, output)
+  const dst = new URL(dstRel, output)
+  mkdirSync(dirname(fileURLToPath(dst)), { recursive: true })
+  copyFileSync(src, dst)
+}
+
+const allEntries = JSON.parse(read('search.json'))
+const pages = allEntries.filter(page => !page.href.includes('#'))
+
+const overview = [
+  '# TideGraph',
+  '',
+  '> ' + home.en.description,
+  '',
+  `Version ${version}. Dual-state Graph handle (InMemory 64B-aligned CSR + <1 MB DiskScanned out-of-core streaming), 26 built-in operators, programmable @edge_kernel and Graph.propagate rules, zero-edge ImplicitGraph, and standalone Cosmograph WebGL HTML export across Python, Rust, Go, C++20 and C99 ABI.`,
+]
+
+const references = [
+  '## Sources',
+  '',
+  `- [Release v${version}](${repo}/releases/tag/v${version})`,
+  `- [PyPI package (tidegraph)](${pypi})`,
+  `- [Quickstart](${origin}/en/guide/quickstart)`,
+  `- [Loading & Storage](${origin}/en/guide/loading-graphs)`,
+  `- [Algorithms & Programmable Kernels](${origin}/en/guide/algorithms)`,
+  `- [Out-of-Core Streaming](${origin}/en/scale/out-of-core)`,
+  `- [GPU Backends](${origin}/en/scale/gpu-acceleration)`,
+  `- [Distributed Workers & GraphScope](${origin}/en/scale/distributed-ring)`,
+  `- [Track-by-Track Benchmark Report (PDF, 20 pages)](${origin}${report})`,
+  `- [Agent Skill Specification](${origin}/SKILL.md)`,
+  `- [Compact API Summary](${origin}/llms-small.txt)`,
+]
+
+const index = [...overview]
+const full = [...overview]
+
+for (const lang of ['zh', 'en']) {
+  const en = lang === 'en'
+  const href = en ? '/en' : '/'
+  const { title, description } = home[lang]
+  const file = page => (page.href === '/' ? 'index.md' : page.href.slice(1) + '.md')
+  const docs = pages.filter(page => page.href.startsWith('/en/') === en)
+  const landing = { title, text: description, href }
+
+  write(file(landing), [
+    `# TideGraph — ${title}`,
+    '',
+    description,
+    '',
+    '```sh',
+    'pip install -U tidegraph',
+    '```',
+    '',
+    ...docs.map(doc => `- [${doc.title}](${origin}${doc.href})`),
+    `- [GitHub](${repo})`,
+  ])
+
+  index.push('', en ? '## English' : '## 简体中文', '')
+  for (const page of [landing, ...docs]) {
+    if (page.href !== '/') {
+      const path = page.href.slice(1)
+      copyWithDir(path + '/index.html', path + '.html')
+      // Keep legacy /zh-cn/* bookmarks and README links resolving cleanly to the default Chinese pages.
+      if (!en) {
+        copyWithDir(path + '/index.html', 'zh-cn/' + path + '/index.html')
+        copyWithDir(path + '/index.html', 'zh-cn/' + path + '.html')
+      }
+    } else if (!en) {
+      copyWithDir('index.html', 'zh-cn/index.html')
+    }
+    index.push(`- [${page.title}](${origin}${page.href}) ([Markdown](${origin}/${file(page)})) — ${page.text}`)
+    full.push('', read(file(page)).trim())
+  }
+}
+
+write('llms.txt', [...index, '', `- [Full text](${origin}/llms-full.txt)`, '', ...references])
+write('llms-full.txt', [...full, '', ...references])
+
+// Compact API reference & Agent Skill endpoint
+write('llms-small.txt', [
+  `# TideGraph v${version} — Compact LLM & Coding Agent Reference (llms-small.txt)`,
+  '',
+  `> Repository: ${repo}`,
+  `> Docs Index: ${origin}/llms.txt`,
+  `> Full Corpus: ${origin}/llms-full.txt`,
+  `> Benchmark Report (PDF): ${origin}${report}`,
+  '',
+  '## 1. Unified Dual-State Graph & Verb Prefixes',
+  '- `import_csv`, `import_edges`, `import_csr`, `import_arrow`, `import_graphar`, `import_ipc_mmap`: eager in-memory 64B-aligned CSR with lazy VRAM caching.',
+  '- `scan_csv`, `scan_graphar`, `scan_ipc`, `scan_features_csv`: mount chunked disk graphs/features in `< 1 MB` RAM with double-buffered out-of-core streaming.',
+  '- `build_jaccard`, `build_minhash`, `build_cosine_knn`, `build_edges` (`@tg.edge_kernel`), `build_pairwise`: build Top-K graphs without materializing dense N×N matrices.',
+  '- `Graph.propagate` (`@tg.message_kernel` / `@tg.update_kernel`): custom multi-round message passing across `sum`, `mean`, `max`, `min`, `prod`, `noisy_or` on CPU, GPU, out-of-core and distributed clusters.',
+  '- `ImplicitGraph`: zero-edge O(N·D) `pagerank`, `ppr`, `hits`, `eigenvector_centrality`, `katz_centrality`, and `materialize_topk`.',
+  '- `export_html`, `to_cosmograph`: pure zero-compute standalone WebGL HTML graph visualization.',
+  '',
+  '## 2. Explicit Engine Routing (Strict Fail-Fast)',
+  '- Priority: per-call `engine=` > `with tg.use_engine(...)` > `tg.set_engine(...)` > `TIDEGRAPH_ENGINE` > `"auto"`.',
+  '- Only `"auto"` falls back to CPU. Explicit `"gpu"`, `"cuda"`, `"wgpu"` or named distributed clusters return `BackendNotAvailableError` / `BackendUnsupportedError` immediately when unavailable.',
+])
+
+write('SKILL.md', [
+  '---',
+  'name: tidegraph',
+  'description: Streaming graph construction and analytics engine across Rust, Python, Go, C++20 and C99 ABI. Import eager graphs (import_*), stream <1 MB disk graphs (scan_*), build Top-K similarity or custom @edge_kernel graphs (build_*), run 26 graph algorithms or custom Graph.propagate rules, and export WebGL HTML views.',
+  '---',
+  '',
+  `# TideGraph Agent Skill (v${version})`,
+  '',
+  `Use this skill when writing code with TideGraph (\`import tidegraph as tg\` in Python, \`tidegraph\` crate in Rust, \`github.com/xy200303/TideGraph/sdks/go\` in Go, \`tidegraph/tidegraph.hpp\` in C++20, or \`tidegraphd\` distributed workers).`,
+  '',
+  `- Documentation Index: ${origin}/llms.txt`,
+  `- Compact Reference: ${origin}/llms-small.txt`,
+  `- Full Markdown Corpus: ${origin}/llms-full.txt`,
+  `- Benchmark Report (PDF): ${origin}${report}`,
+])
+
+const chunks = allEntries.map(entry => ({
+  title: entry.title,
+  url: origin + entry.href,
+  lang: entry.href.startsWith('/en') ? 'en' : 'zh-CN',
+  text: entry.text,
+}))
+write('llms-chunks.json', JSON.stringify(chunks, null, 2))
