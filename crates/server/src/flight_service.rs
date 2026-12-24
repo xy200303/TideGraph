@@ -1686,10 +1686,33 @@ pub fn serve_flight_blocking(listen_addr: &str, service: TideGraphFlightService)
             .layer(HealthProbeLayer { engine_name })
             .add_service(grpc_svc)
             .add_service(flight_svc)
-            .serve_with_incoming(incoming)
+            .serve_with_incoming_shutdown(incoming, shutdown_signal())
             .await
             .map_err(|e| Error::Io(std::io::Error::other(format!("Flight gRPC error: {}", e))))
     })
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let mut sigterm =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+        match sigterm.as_mut() {
+            Some(term) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = term.recv() => {}
+                }
+            }
+            None => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 struct FixedJsonBody(Option<Bytes>);

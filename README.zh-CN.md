@@ -73,6 +73,7 @@ TideGraph 用一个 `Graph` 句柄把两端接起来：
 | Rust | `tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.5.0" }` | 可选特性：`gpu`、`postgres`、`redb`、`object-store`、`flight`；尚未发布到 crates.io |
 | Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.5.0` | 默认 `CGO_ENABLED=0` 即支持 `Dial` / `DialFlight`（单连接池共享 `TideGraphService` gRPC 与 Apache Arrow Flight）及 `EncodeRoaring`；本地嵌入模式另需 `-tags tidegraph_cgo` 与 `libtidegraph_ffi` |
 | C / C++ | `cmake -S sdks/cpp -B build/cpp && cmake --build build/cpp` | GitHub Releases 提供预编译 `tidegraphd` + `libtidegraph_ffi` + CMake 归档包，也可直接从源码构建 |
+| Docker（`tidegraphd`） | `docker pull xy200303/tidegraph:latest` | 多架构（`linux/amd64`、`linux/arm64`）独立计算服务镜像，单端口同时提供 `TideGraphService` gRPC、Apache Arrow Flight 与 `/readyz` 探针（同步发布于 `ghcr.io/xy200303/tidegraph:latest`，编排示例见 [`deploy/docker-compose.yml`](deploy/docker-compose.yml)） |
 
 Python 轮子内置 CPU SIMD、`wgpu` 与动态 CUDA PTX；不显式请求 GPU 时不会碰任何驱动。
 

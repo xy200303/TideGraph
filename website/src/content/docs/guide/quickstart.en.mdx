@@ -94,13 +94,16 @@ with tg.use_engine("cpu"):
 ```
   </Tab>
   <Tab value="Go">
-Start a local or remote single-process `tidegraphd` worker first:
+Start a standalone `tidegraphd` container with Docker (or run the prebuilt `tidegraphd --listen 127.0.0.1:7687` binary directly):
 
 ```bash
-cargo run --release -p tg-server -- --listen 127.0.0.1:7687
+docker run -d --name tidegraph \
+  -p 127.0.0.1:7687:7687 \
+  -v tidegraph-data:/data \
+  xy200303/tidegraph:latest
 ```
 
-Connect from Go with `CGO_ENABLED=0` (or compile with `-tags tidegraph_cgo` for in-process `ImportCSV`, `ScanGraphAr`, `BuildJaccard`, and `BuildCosineKNN`):
+Connect from Go with `CGO_ENABLED=0` via `Dial` (sharing one gRPC connection pool across `TideGraphService` and `Apache Arrow Flight`, or compile with `-tags tidegraph_cgo` for in-process mode):
 
 ```go
 package main
@@ -114,20 +117,18 @@ import (
 )
 
 func main() {
-	cluster, err := tidegraph.DialCluster(tidegraph.ClusterConfig{
-		Peers: []string{"127.0.0.1:7687"},
-		Name:  "distributed",
-	})
+	ctx := context.Background()
+	client, err := tidegraph.Dial(ctx, "127.0.0.1:7687", tidegraph.FlightOptions{})
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer cluster.Close()
+	defer client.Close()
 
-	engines, err := cluster.PingWorkersRPC(context.Background(), 2000)
+	pong, err := client.Ping(ctx)
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println("Connected to tidegraphd worker, engine =", engines[0])
+	fmt.Printf("Connected to tidegraphd %s, engine=%s\n", pong.Version, pong.Engine)
 }
 ```
   </Tab>

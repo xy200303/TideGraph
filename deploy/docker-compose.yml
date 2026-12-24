@@ -1,0 +1,35 @@
+services:
+  tidegraph:
+    image: xy200303/tidegraph:latest
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=256m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ports:
+      - "7687:7687"
+    environment:
+      TIDEGRAPH_LISTEN: "0.0.0.0:7687"
+      TIDEGRAPH_META_DB: "/data/meta.redb"
+      TIDEGRAPH_CACHE_DIR: "/data/spaces"
+      TIDEGRAPH_MAX_RESIDENT_SPACES: "128"
+      TIDEGRAPH_IDLE_TTL_SEC: "1800"
+      TIDEGRAPH_ENGINE: "auto"
+      TIDEGRAPH_CLUSTER_TOKEN: "${TIDEGRAPH_CLUSTER_TOKEN:-}"
+    volumes:
+      - tidegraph_data:/data
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/tidegraphd", "healthcheck"]
+      interval: 15s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
+
+volumes:
+  tidegraph_data:

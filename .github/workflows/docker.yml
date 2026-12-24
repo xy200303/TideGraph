@@ -1,0 +1,275 @@
+name: Build & Publish Docker Image (Docker Hub & GHCR)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to publish (e.g. v0.5.0 -> tags :v0.5.0, :0.5.0, :latest); leave empty to publish :edge"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  build:
+    name: Build Native Image (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            platform: linux/amd64
+            slug: amd64
+          - os: ubuntu-24.04-arm
+            platform: linux/arm64
+            slug: arm64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve image names and registry state
+        id: meta
+        env:
+          RAW_OWNER: ${{ github.repository_owner }}
+          RAW_DH_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          RAW_DH_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          OWNER_LC="$(echo "${RAW_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          DH_USER_LC="$(echo "${RAW_DH_USER:-${RAW_OWNER}}" | tr '[:upper:]' '[:lower:]')"
+          echo "ghcr_image=ghcr.io/${OWNER_LC}/tidegraph" >> "$GITHUB_OUTPUT"
+          echo "dh_user=${DH_USER_LC}" >> "$GITHUB_OUTPUT"
+          echo "dh_image=docker.io/${DH_USER_LC}/tidegraph" >> "$GITHUB_OUTPUT"
+          if [[ -n "${RAW_DH_TOKEN}" ]]; then
+            echo "has_dockerhub=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_dockerhub=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub
+        if: steps.meta.outputs.has_dockerhub == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ steps.meta.outputs.dh_user }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and load native ${{ matrix.platform }} image for smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: ${{ matrix.platform }}
+          load: true
+          tags: tidegraph:smoke-${{ matrix.slug }}
+          cache-from: type=gha,scope=docker-${{ matrix.slug }}
+          cache-to: type=gha,mode=max,scope=docker-${{ matrix.slug }}
+
+      - name: Smoke-test read-only container (/readyz, healthcheck, gRPC Ping, SIGTERM stop)
+        run: |
+          docker run -d --name tg-smoke \
+            --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,size=64m \
+            -v tg-smoke-data:/data \
+            -p 127.0.0.1:17687:7687 \
+            -e TIDEGRAPH_CLUSTER_TOKEN=smoke_secret \
+            tidegraph:smoke-${{ matrix.slug }}
+          curl -fsS --retry 15 --retry-delay 1 --retry-connrefused http://127.0.0.1:17687/readyz
+          echo ""
+          docker exec tg-smoke /usr/local/bin/tidegraphd healthcheck
+          docker exec tg-smoke /usr/local/bin/tidegraphd ping --token smoke_secret
+          docker stop -t 5 tg-smoke
+          docker logs tg-smoke
+          docker rm -f tg-smoke
+          docker volume rm tg-smoke-data
+
+      - name: Push verified native ${{ matrix.platform }} digest to GHCR
+        id: build_ghcr
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ steps.meta.outputs.ghcr_image }},push-by-digest=true,name-canonical=true,push=true
+          labels: |
+            org.opencontainers.image.title=TideGraph (tidegraphd)
+            org.opencontainers.image.description=Single-port TideGraphService gRPC & Apache Arrow Flight graph compute daemon
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ inputs.release_tag || github.ref_name }}
+            org.opencontainers.image.licenses=Apache-2.0 OR MIT
+          cache-from: type=gha,scope=docker-${{ matrix.slug }}
+
+      - name: Export GHCR digest
+        run: |
+          mkdir -p /tmp/digests-ghcr
+          digest="${{ steps.build_ghcr.outputs.digest }}"
+          touch "/tmp/digests-ghcr/${digest#sha256:}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digests-ghcr-${{ matrix.slug }}
+          path: /tmp/digests-ghcr/*
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Push cached native ${{ matrix.platform }} digest to Docker Hub
+        if: steps.meta.outputs.has_dockerhub == 'true'
+        id: build_dh
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ steps.meta.outputs.dh_image }},push-by-digest=true,name-canonical=true,push=true
+          labels: |
+            org.opencontainers.image.title=TideGraph (tidegraphd)
+            org.opencontainers.image.description=Single-port TideGraphService gRPC & Apache Arrow Flight graph compute daemon
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ inputs.release_tag || github.ref_name }}
+            org.opencontainers.image.licenses=Apache-2.0 OR MIT
+          cache-from: type=gha,scope=docker-${{ matrix.slug }}
+
+      - name: Export Docker Hub digest
+        if: steps.meta.outputs.has_dockerhub == 'true'
+        run: |
+          mkdir -p /tmp/digests-dh
+          digest="${{ steps.build_dh.outputs.digest }}"
+          touch "/tmp/digests-dh/${digest#sha256:}"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.meta.outputs.has_dockerhub == 'true'
+        with:
+          name: digests-dh-${{ matrix.slug }}
+          path: /tmp/digests-dh/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    name: Publish Multi-Arch Manifest (linux/amd64 + linux/arm64)
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve image names and version tags
+        id: meta
+        env:
+          RAW_OWNER: ${{ github.repository_owner }}
+          RAW_DH_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          RAW_DH_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          OWNER_LC="$(echo "${RAW_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          DH_USER_LC="$(echo "${RAW_DH_USER:-${RAW_OWNER}}" | tr '[:upper:]' '[:lower:]')"
+          GHCR_IMG="ghcr.io/${OWNER_LC}/tidegraph"
+          DH_IMG="docker.io/${DH_USER_LC}/tidegraph"
+
+          TAG=""
+          if [[ -n "${INPUT_TAG}" ]]; then
+            TAG="${INPUT_TAG}"
+          elif [[ "${REF_TYPE}" == "tag" && "${REF_NAME}" == v* ]]; then
+            TAG="${REF_NAME}"
+          fi
+
+          if [[ -n "${TAG}" ]]; then
+            VER="${TAG#v}"
+            TAG_SUFFIXES=("${TAG}" "${VER}" "latest")
+          else
+            SHORT_SHA="${GITHUB_SHA::7}"
+            TAG_SUFFIXES=("edge" "sha-${SHORT_SHA}")
+          fi
+
+          echo "ghcr_image=${GHCR_IMG}" >> "$GITHUB_OUTPUT"
+          echo "dh_user=${DH_USER_LC}" >> "$GITHUB_OUTPUT"
+          echo "dh_image=${DH_IMG}" >> "$GITHUB_OUTPUT"
+          echo "tag_list=${TAG_SUFFIXES[*]}" >> "$GITHUB_OUTPUT"
+          echo "primary_tag=${TAG_SUFFIXES[0]}" >> "$GITHUB_OUTPUT"
+          if [[ -n "${RAW_DH_TOKEN}" ]]; then
+            echo "has_dockerhub=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_dockerhub=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download GHCR digests
+        uses: actions/download-artifact@v4
+        with:
+          pattern: digests-ghcr-*
+          path: /tmp/digests-ghcr
+          merge-multiple: true
+
+      - name: Create and verify multi-arch manifest on GHCR
+        run: |
+          cd /tmp/digests-ghcr
+          IMG="${{ steps.meta.outputs.ghcr_image }}"
+          TAG_ARGS=()
+          for suffix in ${{ steps.meta.outputs.tag_list }}; do
+            TAG_ARGS+=(-t "${IMG}:${suffix}")
+          done
+          SOURCES=()
+          for f in *; do
+            SOURCES+=("${IMG}@sha256:${f}")
+          done
+          docker buildx imagetools create "${TAG_ARGS[@]}" "${SOURCES[@]}"
+          docker buildx imagetools inspect "${IMG}:${{ steps.meta.outputs.primary_tag }}"
+
+      - name: Log in to Docker Hub
+        if: steps.meta.outputs.has_dockerhub == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ steps.meta.outputs.dh_user }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Download Docker Hub digests
+        if: steps.meta.outputs.has_dockerhub == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: digests-dh-*
+          path: /tmp/digests-dh
+          merge-multiple: true
+
+      - name: Create and verify multi-arch manifest on Docker Hub
+        if: steps.meta.outputs.has_dockerhub == 'true'
+        run: |
+          cd /tmp/digests-dh
+          IMG="${{ steps.meta.outputs.dh_image }}"
+          TAG_ARGS=()
+          for suffix in ${{ steps.meta.outputs.tag_list }}; do
+            TAG_ARGS+=(-t "${IMG}:${suffix}")
+          done
+          SOURCES=()
+          for f in *; do
+            SOURCES+=("${IMG}@sha256:${f}")
+          done
+          docker buildx imagetools create "${TAG_ARGS[@]}" "${SOURCES[@]}"
+          docker buildx imagetools inspect "${IMG}:${{ steps.meta.outputs.primary_tag }}"
+
+      - name: Notice when DOCKERHUB_TOKEN is not configured yet
+        if: steps.meta.outputs.has_dockerhub != 'true'
+        run: |
+          echo "::notice::Published multi-arch image to ${{ steps.meta.outputs.ghcr_image }}. Add repository secret DOCKERHUB_TOKEN (and optional DOCKERHUB_USERNAME, default '${{ steps.meta.outputs.dh_user }}') to also push to ${{ steps.meta.outputs.dh_image }}."

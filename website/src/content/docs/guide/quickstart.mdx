@@ -94,13 +94,16 @@ with tg.use_engine("cpu"):
 ```
   </Tab>
   <Tab value="Go">
-先在本机或远端启动单进程 `tidegraphd` 工作节点：
+用 Docker 一键启动独立 `tidegraphd` 计算服务（或直接运行预编译二进制 `tidegraphd --listen 127.0.0.1:7687`）：
 
 ```bash
-cargo run --release -p tg-server -- --listen 127.0.0.1:7687
+docker run -d --name tidegraph \
+  -p 127.0.0.1:7687:7687 \
+  -v tidegraph-data:/data \
+  xy200303/tidegraph:latest
 ```
 
-Go 微服务可在 `CGO_ENABLED=0` 下使用 `DialCluster` 直连集群（或附加 `-tags tidegraph_cgo` 进程内嵌入调用 `ImportCSV`、`ScanGraphAr`、`BuildJaccard`）：
+Go 服务可在 `CGO_ENABLED=0` 纯静态编译下通过 `Dial` 直连 `tidegraphd`（同一条连接同时支持 `TideGraphService` 强类型接口与 `Apache Arrow Flight` 列式流；也可附加 `-tags tidegraph_cgo` 进程内嵌入调用）：
 
 ```go
 package main
@@ -114,20 +117,18 @@ import (
 )
 
 func main() {
-	cluster, err := tidegraph.DialCluster(tidegraph.ClusterConfig{
-		Peers: []string{"127.0.0.1:7687"},
-		Name:  "distributed",
-	})
+	ctx := context.Background()
+	client, err := tidegraph.Dial(ctx, "127.0.0.1:7687", tidegraph.FlightOptions{})
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer cluster.Close()
+	defer client.Close()
 
-	engines, err := cluster.PingWorkersRPC(context.Background(), 2000)
+	pong, err := client.Ping(ctx)
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println("已连通 tidegraphd 工作节点, engine =", engines[0])
+	fmt.Printf("已连通 tidegraphd %s, engine=%s\n", pong.Version, pong.Engine)
 }
 ```
   </Tab>

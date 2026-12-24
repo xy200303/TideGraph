@@ -38,6 +38,7 @@ flight = [
     "dep:serde",
     "dep:serde_json",
     "dep:tokio",
+    "tokio/signal",
     "dep:tonic",
     "dep:tower",
 ]

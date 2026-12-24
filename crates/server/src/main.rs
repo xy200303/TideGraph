@@ -39,17 +39,17 @@ fn print_help() {
            tidegraphd [--listen 0.0.0.0:7687] [--meta-db ./meta.redb] [--cache-dir ./cache] [--engine auto|cpu|gpu|cuda|wgpu] [--token <secret>]\n\
            tidegraphd healthcheck [--addr 127.0.0.1:7687]\n\
            tidegraphd ping [--addr 127.0.0.1:7687] [--token <secret>]\n\n\
-         Flags:\n\
-           --listen, -l <host:port>         Bind unified TideGraphService gRPC + Arrow Flight + /readyz port (default 0.0.0.0:7687)\n\
-           --flight-listen, -f <host:port>  Alias for --listen (binds secondary port if both --listen and --flight-listen differ)\n\
-           --meta-db <path>                 Open embedded pure-Rust redb store for space UUID<->u32 dictionaries & watermarks\n\
-           --cache-dir <dir>                Directory for hibernated Arrow IPC space snapshots (default <temp>/tidegraphd_spaces)\n\
-           --max-resident-spaces <N>        Maximum simultaneously resident hot graph spaces before LRU mmap hibernation (default 128)\n\
-           --idle-ttl-sec <seconds>         Idle seconds before resident spaces hibernate to Arrow IPC (default 1800)\n\
-           --engine, -e <backend>           Default compute backend (auto|cpu|gpu|cuda|wgpu)\n\
-           --token, -t <secret>             Shared Bearer authentication token (or TIDEGRAPH_CLUSTER_TOKEN)\n\
-           --version, -V                    Print version and exit\n\
-           --help, -h                       Print usage and exit",
+           Flags (and equivalent environment variables):\n\
+             --listen, -l <host:port>         Bind unified TideGraphService gRPC + Arrow Flight + /readyz port [env: TIDEGRAPH_LISTEN, default: 0.0.0.0:7687]\n\
+             --flight-listen, -f <host:port>  Alias for --listen (binds secondary port if both differ)\n\
+             --meta-db <path>                 Embedded redb store for space UUID<->u32 dictionaries & watermarks [env: TIDEGRAPH_META_DB]\n\
+             --cache-dir <dir>                Directory for hibernated Arrow IPC space snapshots [env: TIDEGRAPH_CACHE_DIR]\n\
+             --max-resident-spaces <N>        Max resident hot graph spaces before LRU mmap hibernation [env: TIDEGRAPH_MAX_RESIDENT_SPACES, default: 128]\n\
+             --idle-ttl-sec <seconds>         Idle seconds before resident spaces hibernate to Arrow IPC [env: TIDEGRAPH_IDLE_TTL_SEC, default: 1800]\n\
+             --engine, -e <backend>           Default compute backend (auto|cpu|gpu|cuda|wgpu) [env: TIDEGRAPH_ENGINE, default: auto]\n\
+             --token, -t <secret>             Shared Bearer authentication token [env: TIDEGRAPH_CLUSTER_TOKEN / TIDEGRAPH_TOKEN]\n\
+             --version, -V                    Print version and exit\n\
+             --help, -h                       Print usage and exit",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -59,14 +59,30 @@ fn parse_cli() -> Result<CliCommand> {
     let mut args = std::env::args().skip(1).peekable();
 
     let mut auth_token = std::env::var("TIDEGRAPH_CLUSTER_TOKEN")
+        .or_else(|_| std::env::var("TIDEGRAPH_TOKEN"))
         .ok()
         .filter(|s| !s.is_empty());
+
+    let default_probe_addr = || -> String {
+        if let Ok(a) = std::env::var("TIDEGRAPH_HEALTHCHECK_ADDR")
+            && !a.trim().is_empty()
+        {
+            return a;
+        }
+        if let Ok(listen) = std::env::var("TIDEGRAPH_LISTEN") {
+            let clean = normalize_peer_addr(&listen);
+            if let Some((_, port)) = clean.rsplit_once(':') {
+                return format!("127.0.0.1:{}", port);
+            }
+        }
+        "127.0.0.1:7687".to_string()
+    };
 
     if let Some(sub) = args.peek().map(String::as_str)
         && (sub == "healthcheck" || sub == "ping")
     {
         let mode = args.next().unwrap_or_default();
-        let mut addr = "127.0.0.1:7687".to_string();
+        let mut addr = default_probe_addr();
         while let Some(flag) = args.next() {
             match flag.as_str() {
                 "--addr" | "-a" | "--listen" | "-l" | "--flight-listen" | "-f" => {
@@ -101,13 +117,35 @@ fn parse_cli() -> Result<CliCommand> {
         });
     }
 
-    let mut listen_addr: Option<String> = None;
+    let mut listen_addr: Option<String> = std::env::var("TIDEGRAPH_LISTEN")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
     let mut flight_listen_addr: Option<String> = None;
-    let mut cache_dir = std::env::temp_dir().join("tidegraphd_spaces");
-    let mut meta_db_path: Option<PathBuf> = None;
-    let mut max_resident_spaces = 128_usize;
-    let mut idle_ttl_sec = 1800_u64;
-    let mut local_engine = Engine::Auto;
+    let mut cache_dir = std::env::var("TIDEGRAPH_CACHE_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("tidegraphd_spaces"));
+    let mut meta_db_path: Option<PathBuf> = std::env::var("TIDEGRAPH_META_DB")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from);
+    let mut max_resident_spaces = match std::env::var("TIDEGRAPH_MAX_RESIDENT_SPACES") {
+        Ok(raw) if !raw.trim().is_empty() => raw.trim().parse::<usize>().map_err(|e| {
+            Error::InvalidArgument(format!("invalid TIDEGRAPH_MAX_RESIDENT_SPACES: {}", e))
+        })?,
+        _ => 128_usize,
+    };
+    let mut idle_ttl_sec = match std::env::var("TIDEGRAPH_IDLE_TTL_SEC") {
+        Ok(raw) if !raw.trim().is_empty() => raw.trim().parse::<u64>().map_err(|e| {
+            Error::InvalidArgument(format!("invalid TIDEGRAPH_IDLE_TTL_SEC: {}", e))
+        })?,
+        _ => 1800_u64,
+    };
+    let mut local_engine = match std::env::var("TIDEGRAPH_ENGINE") {
+        Ok(raw) if !raw.trim().is_empty() => Engine::parse_str(raw.trim())?,
+        _ => Engine::Auto,
+    };
 
     while let Some(flag) = args.next() {
         match flag.as_str() {
@@ -292,7 +330,14 @@ fn run_grpc_ping(_addr: &str, _token: Option<String>) -> Result<()> {
 
 fn run_serve(cli: ServeArgs) -> Result<()> {
     let meta_store = match cli.meta_db_path {
-        Some(ref path) => Some(LocalMetaStore::open(path)?),
+        Some(ref path) => {
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
+            }
+            Some(LocalMetaStore::open(path)?)
+        }
         None => None,
     };
 

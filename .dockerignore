@@ -1,0 +1,19 @@
+# Ignore everything except Rust workspace manifests and sources needed to compile tidegraphd
+*
+
+!Cargo.toml
+!Cargo.lock
+!README.md
+!LICENSE-APACHE
+!LICENSE-MIT
+!crates/
+!crates/**
+!tests/
+!tests/**/*.rs
+!benchmarks/
+!benchmarks/*.rs
+
+# Exclude nested build artifacts or caches if any exist under allowed trees
+**/target/
+**/*.pdb
+**/*.d
