@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 HEADER = Path("include/tidegraph.h")
-GO_HEADER = Path("sdks/go/include/tidegraph.h")
+GO_HEADER = Path("sdks/go/internal/ffi/include/tidegraph.h")
 FFI = Path("crates/ffi/src/lib.rs")
 
 

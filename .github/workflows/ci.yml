@@ -8,6 +8,7 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
   rust-core:
@@ -26,7 +27,7 @@ jobs:
           python3 scripts/check_versions.py
           python3 scripts/check_abi.py
       - name: C header copy in the Go module matches include/tidegraph.h
-        run: diff -u include/tidegraph.h sdks/go/include/tidegraph.h
+        run: diff -u include/tidegraph.h sdks/go/internal/ffi/include/tidegraph.h
       - name: Verify CPU-only default dependency graph (no GPU drivers or heavy RPC runtimes)
         run: |
           TREE="$(cargo tree -p tidegraph --locked)"
@@ -90,12 +91,13 @@ jobs:
         run: ctest --test-dir build/cpp --output-on-failure
       - name: Install and use from a separate project
         run: |
+          CPP_MM=$(python3 -c "import json, subprocess; v = json.loads(subprocess.check_output(['python3', 'scripts/check_versions.py', '--json']))['cpp'].split('.'); print(f'{v[0]}.{v[1]}')")
           cmake --install build/cpp --prefix "$RUNNER_TEMP/tidegraph"
           mkdir -p "$RUNNER_TEMP/consumer"
-          cat > "$RUNNER_TEMP/consumer/CMakeLists.txt" <<'EOF'
+          cat > "$RUNNER_TEMP/consumer/CMakeLists.txt" <<EOF
           cmake_minimum_required(VERSION 3.22)
           project(consumer CXX)
-          find_package(tidegraph 0.4 REQUIRED)
+          find_package(tidegraph ${CPP_MM} REQUIRED)
           add_executable(consumer main.cpp)
           target_link_libraries(consumer PRIVATE tidegraph::tidegraph)
           EOF

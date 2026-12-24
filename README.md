@@ -9,7 +9,7 @@
 
   <p>
     <a href="https://tg.xyun.dev"><img src="https://img.shields.io/badge/website-tg.xyun.dev-0a0a0a?style=flat-square" alt="Website" /></a>
-    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.4.5-18181b?style=flat-square" alt="Release v0.4.5" /></a>
+    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.4.6-18181b?style=flat-square" alt="Release v0.4.6" /></a>
     <a href="https://pypi.org/project/tidegraph/"><img src="https://img.shields.io/badge/PyPI-tidegraph-18181b?style=flat-square" alt="PyPI" /></a>
     <img src="https://img.shields.io/badge/Core-Rust_%2B_C99_ABI-18181b?style=flat-square" alt="Rust + C99 ABI" />
     <img src="https://img.shields.io/badge/GPU-CUDA_PTX_%7C_Vulkan_%7C_DX12_%7C_Metal-27272a?style=flat-square" alt="CUDA PTX | Vulkan | DX12 | Metal" />
@@ -75,7 +75,7 @@ TideGraph keeps one `Graph` handle across both scales:
 | --- | --- | --- |
 | Python | `pip install tidegraph` | 0.4.5 wheels: Linux `x86_64`/`aarch64`, Windows `x64`, plus sdist (bundles CPU SIMD, `wgpu`, dynamic CUDA PTX, and pure-Rust PostgreSQL binary `COPY` connector). macOS installs from source for now. |
 | Rust | `tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.4.5" }` | Optional Cargo features: `gpu`, `postgres`. Not on crates.io yet. |
-| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.4.5` | In-process mode adds `-tags tidegraph_cgo` and `libtidegraph_ffi`. |
+| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.4.6` | In-process mode adds `-tags tidegraph_cgo` and `libtidegraph_ffi`. |
 | C / C++ | `cmake -S sdks/cpp -B build/cpp && cmake --build build/cpp` | Prebuilt `tidegraphd` + `libtidegraph_ffi` + CMake archives on GitHub Releases, or build from source. |
 
 The Python wheel bundles CPU SIMD, `wgpu` and dynamic CUDA PTX; no driver is touched until a GPU is

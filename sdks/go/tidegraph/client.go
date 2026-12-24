@@ -1,0 +1,525 @@
+package tidegraph
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/xy200303/TideGraph/sdks/go/internal/ffi"
+)
+
+// Engine selects the target compute hardware backend (`EngineAuto`, `EngineCPU`, `EngineGPU`, `EngineCUDA`, `EngineWGPU`).
+type Engine int
+
+const (
+	EngineDefault    Engine = -1
+	EngineAuto       Engine = 0
+	EngineCPU        Engine = 1
+	EngineCPURoaring Engine = 2
+	EngineGPU        Engine = 3
+	EngineCUDA       Engine = 4
+	EngineWGPU       Engine = 5
+)
+
+// Status mirrors `TgStatus` from the C99 ABI so callers can branch on the failure class directly.
+type Status int
+
+const (
+	StatusOK                 Status = 0
+	StatusInvalidArgument    Status = 1
+	StatusIO                 Status = 2
+	StatusBackendUnavailable Status = 3
+	StatusRuntime            Status = 4
+	StatusBackendUnsupported Status = 5
+	StatusPanicCaught        Status = 99
+)
+
+// String returns the canonical snake_case name of the status.
+func (s Status) String() string {
+	switch s {
+	case StatusOK:
+		return "ok"
+	case StatusInvalidArgument:
+		return "invalid_argument"
+	case StatusIO:
+		return "io_error"
+	case StatusBackendUnavailable:
+		return "backend_unavailable"
+	case StatusRuntime:
+		return "runtime_error"
+	case StatusBackendUnsupported:
+		return "backend_unsupported"
+	case StatusPanicCaught:
+		return "panic_caught"
+	default:
+		return fmt.Sprintf("status(%d)", int(s))
+	}
+}
+
+// StatusError is returned for every failed native call. Use `errors.As` to inspect Status.
+type StatusError struct {
+	Status  Status
+	Message string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("tidegraph: %s: %s", e.Status, e.Message)
+}
+
+var (
+	ErrClosedHandle       = errors.New("tidegraph: handle is already closed")
+	ErrInvalidConfig      = ffi.ErrInvalidConfig
+	ErrCgoNotEnabledBuild = ffi.ErrNotEnabled
+)
+
+func wrapErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	var sf *ffi.StatusFailure
+	if errors.As(err, &sf) {
+		return &StatusError{Status: Status(sf.Code), Message: sf.Message}
+	}
+	return err
+}
+
+// BuildOptions configures streaming Top-K similarity graph construction (`BuildJaccard`, `BuildMinHash`, `BuildCosineKNN`).
+type BuildOptions struct {
+	TopK      uint32
+	Threshold float32
+	OutDir    string
+	Engine    Engine
+}
+
+func (o BuildOptions) toFFI() ffi.BuildOpts {
+	return ffi.BuildOpts{
+		TopK:      o.TopK,
+		Threshold: o.Threshold,
+		OutDir:    o.OutDir,
+		Engine:    int(o.Engine),
+	}
+}
+
+// CSVEdgeOptions configures explicit column names, companion `nodes.csv`, and out-of-core chunking
+// for [ImportCSVWithOptions] and [ScanCSV].
+type CSVEdgeOptions struct {
+	HasHeader      bool
+	Delimiter      byte
+	Directed       bool
+	SrcCol         string
+	DstCol         string
+	WeightCol      string
+	NodesCSVPath   string
+	NodeCol        string
+	NodesHasHeader bool
+	ChunkNodes     int
+	CacheDir       string
+}
+
+func (o CSVEdgeOptions) toFFI() ffi.CSVEdgeOpts {
+	return ffi.CSVEdgeOpts{
+		HasHeader:      o.HasHeader,
+		Delimiter:      o.Delimiter,
+		Directed:       o.Directed,
+		SrcCol:         o.SrcCol,
+		DstCol:         o.DstCol,
+		WeightCol:      o.WeightCol,
+		NodesCSVPath:   o.NodesCSVPath,
+		NodeCol:        o.NodeCol,
+		NodesHasHeader: o.NodesHasHeader,
+		ChunkNodes:     o.ChunkNodes,
+		CacheDir:       o.CacheDir,
+	}
+}
+
+// FeatureCSVOptions configures sparse feature CSV loading and scanning.
+type FeatureCSVOptions struct {
+	HasHeader   bool
+	Delimiter   byte
+	ItemSep     byte
+	WeightedIDF bool
+	NodeCol     string
+	FeaturesCol string
+	TileNodes   int
+	CacheDir    string
+}
+
+func (o FeatureCSVOptions) toFFI() ffi.FeatureCSVOpts {
+	return ffi.FeatureCSVOpts{
+		HasHeader:   o.HasHeader,
+		Delimiter:   o.Delimiter,
+		ItemSep:     o.ItemSep,
+		WeightedIDF: o.WeightedIDF,
+		NodeCol:     o.NodeCol,
+		FeaturesCol: o.FeaturesCol,
+		TileNodes:   o.TileNodes,
+		CacheDir:    o.CacheDir,
+	}
+}
+
+// PGEdgeOptions configures PostgreSQL binary `COPY` edge ingestion ([ImportPGWithOptions] and [ScanPG]).
+type PGEdgeOptions struct {
+	Directed      bool
+	DirectNodeIDs bool
+	NumNodesHint  int
+	NodesQuery    string
+	ChunkNodes    int
+	CacheDir      string
+}
+
+func (o PGEdgeOptions) toFFI() ffi.PGEdgeOpts {
+	return ffi.PGEdgeOpts{
+		Directed:      o.Directed,
+		DirectNodeIDs: o.DirectNodeIDs,
+		NumNodesHint:  o.NumNodesHint,
+		NodesQuery:    o.NodesQuery,
+		ChunkNodes:    o.ChunkNodes,
+		CacheDir:      o.CacheDir,
+	}
+}
+
+// HTMLExportOptions configures zero-compute Cosmograph (@cosmograph/cosmos) HTML export.
+// Nil slices never trigger hidden community detection, PageRank, or CPU layout iterations.
+type HTMLExportOptions struct {
+	MaxNodes    int
+	MaxEdges    int
+	CoordsX     []float32
+	CoordsY     []float32
+	Communities []uint32
+	NodeScores  []float32
+}
+
+// Edge is a weighted directed edge between two 0-based node IDs.
+type Edge struct {
+	Src    uint32
+	Dst    uint32
+	Weight float32
+}
+
+// TemporalEdge is a weighted edge carrying an epoch millisecond timestamp.
+type TemporalEdge struct {
+	Src         uint32
+	Dst         uint32
+	Weight      float32
+	TimestampMs int64
+}
+
+// TriangleStats reports the triangle total plus per-node counts and local clustering.
+type TriangleStats struct {
+	Total           uint64
+	PerNode         []uint64
+	LocalClustering []float32
+}
+
+// AStarResult is the outcome of a point-to-point `A*` search; Path is empty when Found is false.
+type AStarResult struct {
+	Found    bool
+	Distance float32
+	Path     []uint32
+}
+
+// PropagateResult holds converged vertex states, channel count, executed supersteps,
+// and final L1 residual returned by [Graph.PropagateJSON].
+type PropagateResult struct {
+	States     []float32
+	Channels   int
+	Iterations uint32
+	ResidualL1 float32
+}
+
+func edgesToFFI(edges []Edge) []ffi.EdgeItem {
+	out := make([]ffi.EdgeItem, len(edges))
+	for i, e := range edges {
+		out[i] = ffi.EdgeItem{Src: e.Src, Dst: e.Dst, Weight: e.Weight}
+	}
+	return out
+}
+
+func edgesFromFFI(items []ffi.EdgeItem) []Edge {
+	out := make([]Edge, len(items))
+	for i, e := range items {
+		out[i] = Edge{Src: e.Src, Dst: e.Dst, Weight: e.Weight}
+	}
+	return out
+}
+
+func temporalEdgesToFFI(edges []TemporalEdge) []ffi.TemporalEdgeItem {
+	out := make([]ffi.TemporalEdgeItem, len(edges))
+	for i, e := range edges {
+		out[i] = ffi.TemporalEdgeItem{Src: e.Src, Dst: e.Dst, Weight: e.Weight, TimestampMs: e.TimestampMs}
+	}
+	return out
+}
+
+// SetEngine sets the process-wide default execution backend (`EngineAuto`, `EngineCPU`, `EngineGPU`).
+func SetEngine(engine Engine) error {
+	return wrapErr(ffi.SetEngine(int(engine)))
+}
+
+// SetEngineName sets the process-wide default execution backend by registered plugin name
+// (e.g. "cpu", "gpu", "cuda", "wgpu", "distributed", "graphscope").
+func SetEngineName(name string) error {
+	return wrapErr(ffi.SetEngineName(name))
+}
+
+// CurrentEngineName returns the active engine name on the calling thread.
+func CurrentEngineName() (string, error) {
+	name, err := ffi.CurrentEngineName()
+	return name, wrapErr(err)
+}
+
+// ListBackendsJSON returns a JSON array describing all registered plugins, availability, and supported operators.
+func ListBackendsJSON() (string, error) {
+	raw, err := ffi.ListBackendsJSON()
+	return raw, wrapErr(err)
+}
+
+// ConnectCluster registers a `tg-distributed` peer-to-peer worker cluster in the native BackendRegistry.
+func ConnectCluster(peers []string, clusterName string) error {
+	return wrapErr(ffi.ConnectCluster(peers, clusterName))
+}
+
+// ResetEngine clears any process-wide SetEngine override.
+func ResetEngine() error {
+	return wrapErr(ffi.ResetEngine())
+}
+
+// ImportCSV imports an existing graph into memory from a CSV/TSV edge list.
+func ImportCSV(ctx context.Context, csvPath string, hasHeader bool, delimiter byte, directed bool) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := ffi.ImportCSV(csvPath, hasHeader, delimiter, directed)
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return newGraph(raw), nil
+}
+
+// ImportCSVWithOptions imports a CSV/TSV edge list into memory using explicit header column names
+// (`SrcCol`, `DstCol`, `WeightCol`) and/or a separate vertex CSV (`NodesCSVPath`, `NodeCol`).
+func ImportCSVWithOptions(ctx context.Context, csvPath string, opts CSVEdgeOptions) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := ffi.ImportCSVWithOptions(csvPath, opts.toFFI())
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return newGraph(raw), nil
+}
+
+// ScanCSV lazily mounts a large CSV/TSV edge list via external 2-pass bucket-sorting into chunked disk files,
+// returning a `< 1 MB` DiskScanned Graph supporting out-of-core streaming and on-demand subgraphs.
+func ScanCSV(ctx context.Context, csvPath string, opts CSVEdgeOptions) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := ffi.ScanCSV(csvPath, opts.toFFI())
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return newGraph(raw), nil
+}
+
+// ImportGraphAr imports an existing persisted graph into memory from an Apache GraphAr directory.
+func ImportGraphAr(ctx context.Context, rootDir string) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := ffi.ImportGraphAr(rootDir)
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return newGraph(raw), nil
+}
+
+// ScanGraphAr lazily mounts an Apache GraphAr directory (`< 1 MB` initial RAM) for out-of-core streaming.
+func ScanGraphAr(ctx context.Context, rootDir string) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := ffi.ScanGraphAr(rootDir)
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return newGraph(raw), nil
+}
+
+// ImportEdges builds an in-memory graph from weighted edge tuples.
+func ImportEdges(ctx context.Context, edges []Edge, directed bool, numNodes int) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := ffi.ImportEdges(edgesToFFI(edges), directed, numNodes)
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return newGraph(raw), nil
+}
+
+// ImportTemporalEdges constructs a temporal in-memory graph from `(Src, Dst, Weight, TimestampMs)` tuples.
+func ImportTemporalEdges(ctx context.Context, edges []TemporalEdge, directed bool, numNodes int) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if numNodes < 0 {
+		return nil, ErrInvalidConfig
+	}
+	raw, err := ffi.ImportTemporalEdges(temporalEdgesToFFI(edges), directed, numNodes)
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return newGraph(raw), nil
+}
+
+// ImportCSR builds a graph from CSR arrays (`indptr` has `numNodes + 1` entries).
+func ImportCSR(ctx context.Context, numNodes int, indptr []int64, indices []uint32, weights []float32) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := ffi.ImportCSR(numNodes, indptr, indices, weights)
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return newGraph(raw), nil
+}
+
+// ImportIPCMmap maps an Arrow IPC file without deserializing it.
+func ImportIPCMmap(ctx context.Context, ipcPath string) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := ffi.ImportIPCMmap(ipcPath)
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return newGraph(raw), nil
+}
+
+// ScanIPC mounts an Arrow IPC file as a `< 1 MB` out-of-core graph.
+func ScanIPC(ctx context.Context, ipcPath string, chunkNodes int) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := ffi.ScanIPC(ipcPath, chunkNodes)
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return newGraph(raw), nil
+}
+
+// ImportPG imports a graph into memory from PostgreSQL via `COPY (<query>) TO STDOUT (FORMAT BINARY)`.
+func ImportPG(ctx context.Context, dsn, query string, directed bool) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := ffi.ImportPG(dsn, query, directed)
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return newGraph(raw), nil
+}
+
+// ImportPGWithOptions imports a graph into memory from PostgreSQL with explicit PGEdgeOptions.
+func ImportPGWithOptions(ctx context.Context, dsn, query string, opts PGEdgeOptions) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := ffi.ImportPGWithOptions(dsn, query, opts.toFFI())
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return newGraph(raw), nil
+}
+
+// ScanPG streams a larger-than-RAM PostgreSQL edge query into a `< 1 MB` DiskScanned Graph.
+func ScanPG(ctx context.Context, dsn, query string, opts PGEdgeOptions) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := ffi.ScanPG(dsn, query, opts.toFFI())
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return newGraph(raw), nil
+}
+
+// EncodeFeaturesCSR encodes pre-tokenized integer CSR feature sets into a rarity-ordered FeatureSet.
+func EncodeFeaturesCSR(ctx context.Context, numNodes int, indptr []int64, indices []uint32, weightedIdf bool) (*FeatureSet, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(indptr) != numNodes+1 {
+		return nil, ErrInvalidConfig
+	}
+	raw, err := ffi.EncodeFeaturesCSR(numNodes, indptr, indices, weightedIdf)
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return newFeatureSet(raw), nil
+}
+
+// LoadFeaturesCSV loads a sparse feature CSV into memory.
+func LoadFeaturesCSV(ctx context.Context, csvPath string, opts FeatureCSVOptions) (*FeatureSet, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := ffi.LoadFeaturesCSV(csvPath, opts.toFFI())
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return newFeatureSet(raw), nil
+}
+
+// ScanFeaturesCSV mounts a sparse feature CSV as disk tiles.
+func ScanFeaturesCSV(ctx context.Context, csvPath string, opts FeatureCSVOptions) (*FeatureSet, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := ffi.ScanFeaturesCSV(csvPath, opts.toFFI())
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return newFeatureSet(raw), nil
+}
+
+// LoadFeaturesParquet loads a sparse feature set from a Parquet file.
+func LoadFeaturesParquet(ctx context.Context, parquetPath, nodeCol, featuresCol string, weightedIDF bool) (*FeatureSet, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := ffi.LoadFeaturesParquet(parquetPath, nodeCol, featuresCol, weightedIDF)
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return newFeatureSet(raw), nil
+}
+
+// LoadVectors loads and L2-normalizes a flat `numNodes x dim` embedding slice.
+func LoadVectors(ctx context.Context, flatData []float32, dim int) (*VectorSet, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if dim <= 0 || len(flatData)%dim != 0 {
+		return nil, ErrInvalidConfig
+	}
+	raw, err := ffi.LoadVectors(flatData, dim)
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return newVectorSet(raw), nil
+}
+
+// LoadVectorsPG streams `pgvector` (`vector` / `halfvec`) or `float4[]` / `float8[]` embeddings
+// from PostgreSQL via binary `COPY` into an L2-normalized VectorSet.
+func LoadVectorsPG(ctx context.Context, dsn, query string) (*VectorSet, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := ffi.LoadVectorsPG(dsn, query)
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return newVectorSet(raw), nil
+}

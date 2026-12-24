@@ -4,13 +4,25 @@ title: Go
 description: Go 绑定：进程内 cgo 调用，或用纯 Go 客户端连接远程集群。
 ---
 
-Go SDK 位于 `sdks/go`，模块路径为 `github.com/xy200303/TideGraph/sdks/go`，包名 `tidegraph`。
+Go SDK 位于 `sdks/go`，模块路径为 `github.com/xy200303/TideGraph/sdks/go`，公开包路径为 `github.com/xy200303/TideGraph/sdks/go/tidegraph`。
 
 ```bash
 go get github.com/xy200303/TideGraph/sdks/go@latest
 ```
 
-模块位于仓库子目录，所以版本标签带前缀：`sdks/go/v0.2.0` 对应 TideGraph 0.2.0。
+模块位于仓库子目录，所以版本标签带前缀：`sdks/go/v0.4.6` 对应 Go SDK `0.4.6`。
+
+## 目录结构
+
+```text
+sdks/go/
+├── go.mod
+├── tidegraph/                  # 对外公开包 (package tidegraph)
+├── internal/
+│   ├── ffi/                    # 私有 C99 ABI cgo 桥接、纯 Go 占位与 tidegraph.h
+│   └── wire/                   # 私有远程集群 TGD1 TCP 二进制帧协议
+└── examples/                   # 独立示例 (quickstart / remote_cluster)
+```
 
 ## 两种构建模式
 
@@ -29,7 +41,7 @@ import (
 	"log"
 	"time"
 
-	tidegraph "github.com/xy200303/TideGraph/sdks/go"
+	"github.com/xy200303/TideGraph/sdks/go/tidegraph"
 )
 
 func main() {
@@ -52,7 +64,7 @@ func main() {
 
 ## 进程内调用（`-tags tidegraph_cgo`）
 
-C 头文件已随模块提供（`include/tidegraph.h`），链接器和运行时仍需要找到 `libtidegraph_ffi`。在仓库内：
+C 头文件已随模块内置于 `internal/ffi/include/tidegraph.h`，链接器和运行时仍需要找到 `libtidegraph_ffi`。在仓库内：
 
 ```bash
 cargo build -p tg-ffi --release

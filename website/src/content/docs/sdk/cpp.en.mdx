@@ -29,7 +29,7 @@ cmake --build build/cpp --config Release
 ctest --test-dir build/cpp -C Release --output-on-failure
 ```
 
-`CMAKE_BUILD_TYPE` is read by the Makefile and Ninja generators. Visual Studio and Xcode are multi-config, so they take the configuration from `--build` and `ctest -C` instead. The package version comes from the workspace `Cargo.toml`.
+`CMAKE_BUILD_TYPE` is read by the Makefile and Ninja generators. Visual Studio and Xcode are multi-config, so they take the configuration from `--build` and `ctest -C` instead. The package version comes from `versions.toml` (`[sdks].cpp`) at the repository root.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -60,7 +60,7 @@ Or build it as part of your project:
 include(FetchContent)
 FetchContent_Declare(tidegraph
   GIT_REPOSITORY https://github.com/xy200303/TideGraph.git
-  GIT_TAG v0.4.5
+  GIT_TAG v0.4.6
   SOURCE_SUBDIR sdks/cpp)
 FetchContent_MakeAvailable(tidegraph)
 target_link_libraries(my_app PRIVATE tidegraph::tidegraph)

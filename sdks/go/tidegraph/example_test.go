@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"log"
 
-	tidegraph "github.com/xy200303/TideGraph/sdks/go"
+	"github.com/xy200303/TideGraph/sdks/go/tidegraph"
 )
 
 // Importing an edge list and running PageRank and Leiden. Requires -tags tidegraph_cgo.

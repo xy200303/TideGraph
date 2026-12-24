@@ -10,8 +10,8 @@
 /* Library version. scripts/check_versions.py keeps it equal to the workspace Cargo.toml. */
 #define TG_VERSION_MAJOR 0
 #define TG_VERSION_MINOR 4
-#define TG_VERSION_PATCH 5
-#define TG_VERSION_STRING "0.4.5"
+#define TG_VERSION_PATCH 6
+#define TG_VERSION_STRING "0.4.6"
 
 #ifdef __cplusplus
 extern "C" {

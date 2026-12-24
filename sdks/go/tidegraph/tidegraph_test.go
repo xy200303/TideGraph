@@ -4,9 +4,25 @@ import (
 	"context"
 	"errors"
 	"net"
+	"regexp"
 	"sync"
 	"testing"
 )
+
+func TestSDKVersionFormat(t *testing.T) {
+	if !regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`).MatchString(SDKVersion) {
+		t.Fatalf("SDKVersion = %q, want X.Y.Z", SDKVersion)
+	}
+}
+
+func TestStatusStringer(t *testing.T) {
+	if StatusBackendUnavailable.String() != "backend_unavailable" {
+		t.Fatalf("unexpected status name %q", StatusBackendUnavailable.String())
+	}
+	if Status(42).String() != "status(42)" {
+		t.Fatalf("unexpected fallback name %q", Status(42).String())
+	}
+}
 
 func TestDialClusterLifecycleAndConcurrentPing(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -80,7 +96,6 @@ func TestPingWorkersRPCWithAuthToken(t *testing.T) {
 		}
 		defer conn.Close()
 
-		// Frame 1: expect OP_AUTH (10) with token "go-sec-9"
 		var hdr [24]byte
 		if _, rErr := conn.Read(hdr[:]); rErr != nil {
 			return
@@ -96,7 +111,6 @@ func TestPingWorkersRPCWithAuthToken(t *testing.T) {
 		_, _ = conn.Write(okHdr[:])
 		_, _ = conn.Write([]byte("ok"))
 
-		// Frame 2: expect OP_PING (1), reply "cpu"
 		if _, rErr := conn.Read(hdr[:]); rErr != nil {
 			return
 		}

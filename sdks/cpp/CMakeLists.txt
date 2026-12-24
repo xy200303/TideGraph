@@ -1,25 +1,20 @@
 cmake_minimum_required(VERSION 3.22)
 
-# The Rust workspace manifest holds the version; CMake reads it so the two cannot drift.
+# versions.toml ([sdks].cpp) holds the C++ SDK version; the synced fallback keeps standalone trees working.
 get_filename_component(_tg_default_root "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 set(TIDEGRAPH_SOURCE_DIR "${_tg_default_root}" CACHE PATH
     "TideGraph repository root (contains Cargo.toml and include/tidegraph.h)")
 
+set(_tg_cpp_sdk_version "0.4.6")
 if(NOT DEFINED TIDEGRAPH_VERSION)
-  set(_tg_workspace_manifest "${TIDEGRAPH_SOURCE_DIR}/Cargo.toml")
-  if(EXISTS "${_tg_workspace_manifest}")
-    file(READ "${_tg_workspace_manifest}" _tg_manifest_text)
-    string(FIND "${_tg_manifest_text}" "[workspace.package]" _tg_package_index)
-    if(_tg_package_index GREATER -1)
-      string(SUBSTRING "${_tg_manifest_text}" ${_tg_package_index} 512 _tg_package_block)
-      string(REGEX MATCH "version = \"([0-9]+\\.[0-9]+\\.[0-9]+)\"" _ "${_tg_package_block}")
-      set(TIDEGRAPH_VERSION "${CMAKE_MATCH_1}")
-    endif()
+  set(_tg_versions_manifest "${TIDEGRAPH_SOURCE_DIR}/versions.toml")
+  if(EXISTS "${_tg_versions_manifest}")
+    file(READ "${_tg_versions_manifest}" _tg_versions_text)
+    string(REGEX MATCH "cpp = \"([0-9]+\\.[0-9]+\\.[0-9]+)\"" _ "${_tg_versions_text}")
+    set(TIDEGRAPH_VERSION "${CMAKE_MATCH_1}")
   endif()
   if(NOT TIDEGRAPH_VERSION)
-    message(FATAL_ERROR
-      "Cannot read the TideGraph version from ${_tg_workspace_manifest}. "
-      "Pass -DTIDEGRAPH_VERSION=<x.y.z> when building against a prebuilt library.")
+    set(TIDEGRAPH_VERSION "${_tg_cpp_sdk_version}")
   endif()
 endif()
 

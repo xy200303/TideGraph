@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*"
+      - "sdks/cpp/v*"
   workflow_dispatch:
     inputs:
       release_tag:
@@ -17,10 +18,43 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
+  preflight:
+    name: Verify Version, ABI & Changelog Contract
+    runs-on: ubuntu-latest
+    outputs:
+      archive_label: ${{ steps.meta.outputs.archive_label }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate versions.toml, C ABI and archive label
+        id: meta
+        run: |
+          python3 scripts/check_abi.py
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            python3 scripts/check_versions.py --verify-tag "${TAG}"
+            LABEL="${TAG//\//-}"
+            echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+            echo "archive_label=${LABEL}" >> "$GITHUB_OUTPUT"
+          elif [[ -n "${{ inputs.release_tag }}" ]]; then
+            python3 scripts/check_versions.py
+            TAG="${{ inputs.release_tag }}"
+            LABEL="${TAG//\//-}"
+            echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+            echo "archive_label=${LABEL}" >> "$GITHUB_OUTPUT"
+          else
+            python3 scripts/check_versions.py
+            VER=$(python3 -c "import json, subprocess; print(json.loads(subprocess.check_output(['python3', 'scripts/check_versions.py', '--json']))['core'])")
+            echo "release_tag=" >> "$GITHUB_OUTPUT"
+            echo "archive_label=v${VER}" >> "$GITHUB_OUTPUT"
+          fi
+
   build-linux:
     name: Build Linux Native SDK & tidegraphd (${{ matrix.target }})
+    needs: preflight
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -34,19 +68,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Determine archive label
+      - name: Determine archive stem
         id: meta
         run: |
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
-          elif [[ -n "${{ inputs.release_tag }}" ]]; then
-            TAG="${{ inputs.release_tag }}"
-          else
-            VER=$(python3 -c "import re, pathlib; m = re.search(r'^version = \"([^\"]+)\"', pathlib.Path('Cargo.toml').read_text(), re.M); print(m.group(1))")
-            TAG="v${VER}"
-          fi
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "stem=tidegraph-${TAG}-${{ matrix.target }}" >> "$GITHUB_OUTPUT"
+          echo "stem=tidegraph-${{ needs.preflight.outputs.archive_label }}-${{ matrix.target }}" >> "$GITHUB_OUTPUT"
       - name: Build tidegraphd and libtidegraph_ffi (with physical GPU & PostgreSQL support)
         run: |
           cargo build --release --locked -p tg-server -p tg-ffi --features tg-server/gpu,tg-ffi/gpu,tg-ffi/postgres
@@ -79,25 +104,17 @@ jobs:
 
   build-windows:
     name: Build Windows Native SDK & tidegraphd (x86_64-pc-windows-msvc)
+    needs: preflight
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Determine archive label
+      - name: Determine archive stem
         id: meta
         shell: bash
         run: |
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
-          elif [[ -n "${{ inputs.release_tag }}" ]]; then
-            TAG="${{ inputs.release_tag }}"
-          else
-            VER=$(python -c "import re, pathlib; m = re.search(r'^version = \"([^\"]+)\"', pathlib.Path('Cargo.toml').read_text(encoding='utf-8'), re.M); print(m.group(1))")
-            TAG="v${VER}"
-          fi
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "stem=tidegraph-${TAG}-x86_64-pc-windows-msvc" >> "$GITHUB_OUTPUT"
+          echo "stem=tidegraph-${{ needs.preflight.outputs.archive_label }}-x86_64-pc-windows-msvc" >> "$GITHUB_OUTPUT"
       - name: Build tidegraphd.exe and tidegraph_ffi.dll (with physical GPU & PostgreSQL support)
         run: |
           cargo build --release --locked -p tg-server -p tg-ffi --features tg-server/gpu,tg-ffi/gpu,tg-ffi/postgres
@@ -140,15 +157,19 @@ jobs:
 
   attach-release:
     name: Attach Native Archives to GitHub Release
-    needs: [build-linux, build-windows]
+    needs: [preflight, build-linux, build-windows]
     if: |
       always() &&
-      (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')) &&
+      needs.preflight.outputs.release_tag != '' &&
       needs.build-linux.result == 'success' && needs.build-windows.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          python3 scripts/release.py notes --tag "${{ needs.preflight.outputs.release_tag }}" --out release_notes.md
       - uses: actions/download-artifact@v4
         with:
           pattern: native-*
@@ -163,6 +184,7 @@ jobs:
       - name: Upload Native Binaries to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.release_tag || github.ref_name }}
-          generate_release_notes: true
+          tag_name: ${{ needs.preflight.outputs.release_tag }}
+          body_path: release_notes.md
+          generate_release_notes: false
           files: dist/*

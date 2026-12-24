@@ -1,0 +1,138 @@
+// Package ffi encapsulates the C99 ABI (`include/tidegraph.h`) cgo bindings and their pure-Go
+// fallback stubs when built without `-tags tidegraph_cgo`.
+package ffi
+
+import (
+	"errors"
+	"fmt"
+	"unsafe"
+)
+
+// ErrNotEnabled is returned by local native calls when built without `-tags tidegraph_cgo`.
+var ErrNotEnabled = errors.New("tidegraph: local embedded mode requires building with `-tags tidegraph_cgo` and libtidegraph_ffi")
+
+// ErrInvalidConfig marks invalid slice dimensions or empty peer lists detected before entering C.
+var ErrInvalidConfig = errors.New("tidegraph: invalid configuration")
+
+// StatusFailure carries a non-zero `TgStatus` code and error message across the internal FFI boundary.
+type StatusFailure struct {
+	Code    int
+	Message string
+}
+
+func (e *StatusFailure) Error() string {
+	return fmt.Sprintf("tidegraph: status(%d): %s", e.Code, e.Message)
+}
+
+type GraphRaw struct {
+	Ptr         unsafe.Pointer
+	Release     func()
+	Nodes       int
+	Edges       int
+	Directed    bool
+	DiskScanned bool
+	Density     float64
+}
+
+type FeatureSetRaw struct {
+	Ptr      unsafe.Pointer
+	Release  func()
+	Nodes    int
+	Features int
+}
+
+type VectorSetRaw struct {
+	Ptr     unsafe.Pointer
+	Release func()
+	Nodes   int
+	Dim     int
+}
+
+type ImplicitGraphRaw struct {
+	Ptr     unsafe.Pointer
+	Release func()
+	Nodes   int
+	Dim     int
+}
+
+type EdgeItem struct {
+	Src    uint32
+	Dst    uint32
+	Weight float32
+}
+
+type TemporalEdgeItem struct {
+	Src         uint32
+	Dst         uint32
+	Weight      float32
+	TimestampMs int64
+}
+
+type CSVEdgeOpts struct {
+	HasHeader      bool
+	Delimiter      byte
+	Directed       bool
+	SrcCol         string
+	DstCol         string
+	WeightCol      string
+	NodesCSVPath   string
+	NodeCol        string
+	NodesHasHeader bool
+	ChunkNodes     int
+	CacheDir       string
+}
+
+type FeatureCSVOpts struct {
+	HasHeader   bool
+	Delimiter   byte
+	ItemSep     byte
+	WeightedIDF bool
+	NodeCol     string
+	FeaturesCol string
+	TileNodes   int
+	CacheDir    string
+}
+
+type PGEdgeOpts struct {
+	Directed      bool
+	DirectNodeIDs bool
+	NumNodesHint  int
+	NodesQuery    string
+	ChunkNodes    int
+	CacheDir      string
+}
+
+type BuildOpts struct {
+	TopK      uint32
+	Threshold float32
+	OutDir    string
+	Engine    int
+}
+
+type HTMLExportOpts struct {
+	MaxNodes    int
+	MaxEdges    int
+	CoordsX     []float32
+	CoordsY     []float32
+	Communities []uint32
+	NodeScores  []float32
+}
+
+type TriangleStatsRaw struct {
+	Total           uint64
+	PerNode         []uint64
+	LocalClustering []float32
+}
+
+type AStarResultRaw struct {
+	Found    bool
+	Distance float32
+	Path     []uint32
+}
+
+type PropagateResultRaw struct {
+	States     []float32
+	Channels   int
+	Iterations uint32
+	ResidualL1 float32
+}

@@ -1,6 +1,6 @@
 import { ServerCodeBlock } from 'fumadocs-ui/components/codeblock.rsc'
 import { Tab, Tabs } from 'fumadocs-ui/components/tabs'
-import { version } from '../site'
+import { sdkVersions, version } from '../site'
 
 const snippets = [
   {
@@ -44,14 +44,14 @@ fn main() -> tg::Result<()> {
   {
     label: 'Go',
     lang: 'go',
-    install: `go get github.com/xy200303/TideGraph/sdks/go@v${version}`,
+    install: `go get github.com/xy200303/TideGraph/sdks/go@v${sdkVersions.go}`,
     code: `package main
 
 import (
     "context"
     "fmt"
     "log"
-    tidegraph "github.com/xy200303/TideGraph/sdks/go"
+    "github.com/xy200303/TideGraph/sdks/go/tidegraph"
 )
 
 func main() {
@@ -66,7 +66,7 @@ func main() {
 
     scores, err := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineAuto)
     if err != nil { log.Fatal(err) }
-    fmt.Printf("nodes=%d pr[0]=%.6f\\n", g.NumNodes(), scores[0])
+    fmt.Printf("nodes=%d pr[0]=%.6f\\n", g.Nodes, scores[0])
 }`,
   },
   {

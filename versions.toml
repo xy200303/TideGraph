@@ -1,0 +1,14 @@
+# Single source of truth for TideGraph core and multi-language SDK versions.
+# Edit versions here (or run `python scripts/release.py bump ...`), then run:
+#   python scripts/release.py sync
+#
+# - `core`: Rust workspace crates (`tg-*`, `tidegraph`, `tg-server`, `tg-ffi`) and C99 ABI (`include/tidegraph.h`).
+# - `[sdks]`: Language SDK versions. Usually bumped in lockstep with `core`, but any SDK may carry
+#   an independent patch/minor version when shipping SDK-only fixes.
+
+core = "0.4.6"
+
+[sdks]
+python = "0.4.6"
+go = "0.4.6"
+cpp = "0.4.6"

@@ -96,8 +96,6 @@ func TestCgoClosedHandle(t *testing.T) {
 	}
 }
 
-// The test library is built without the gpu feature, so an explicit GPU request must fail
-// instead of silently running on the CPU.
 func TestCgoExplicitGPUFailsWithoutGPUBuild(t *testing.T) {
 	ctx := context.Background()
 	g, err := ImportCSV(ctx, writeCSV(t, twoTrianglesCSV), true, ',', false)
@@ -111,8 +109,6 @@ func TestCgoExplicitGPUFailsWithoutGPUBuild(t *testing.T) {
 	}
 }
 
-// Version reports the native library version, which tracks the Cargo manifest rather than
-// being duplicated in Go source.
 func TestCgoVersion(t *testing.T) {
 	v, err := Version()
 	if err != nil {
@@ -123,7 +119,6 @@ func TestCgoVersion(t *testing.T) {
 	}
 }
 
-// The extended API mirrors the C ABI: queries, structural operators and typed status errors.
 func TestCgoExtendedAPI(t *testing.T) {
 	ctx := context.Background()
 	g, err := ImportCSV(ctx, writeCSV(t, twoTrianglesCSV), true, ',', false)
@@ -206,7 +201,6 @@ func TestCgoExtendedAPI(t *testing.T) {
 	}
 }
 
-// Same canonical graph and numbers as the Python and C++ parity suites.
 func TestCgoCrossSDKParityFixture(t *testing.T) {
 	ctx := context.Background()
 	g, err := ImportCSV(ctx, writeCSV(t, twoTrianglesCSV), true, ',', false)

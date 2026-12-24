@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// The default build has no native library, so every local entrypoint must say so instead of
-// returning zero values that look like successes.
 func TestLocalAPIRequiresCgoBuild(t *testing.T) {
 	ctx := context.Background()
 
@@ -22,19 +20,6 @@ func TestLocalAPIRequiresCgoBuild(t *testing.T) {
 	if _, err := LoadFeaturesCSV(ctx, "features.csv", FeatureCSVOptions{HasHeader: true}); !errors.Is(err, ErrCgoNotEnabledBuild) {
 		t.Fatalf("LoadFeaturesCSV error = %v, want ErrCgoNotEnabledBuild", err)
 	}
-}
-
-func TestStatusStringer(t *testing.T) {
-	if StatusBackendUnavailable.String() != "backend_unavailable" {
-		t.Fatalf("unexpected status name %q", StatusBackendUnavailable.String())
-	}
-	if Status(42).String() != "status(42)" {
-		t.Fatalf("unexpected fallback name %q", Status(42).String())
-	}
-}
-
-// Without the native library there is no version to report.
-func TestVersionWithoutNativeLibrary(t *testing.T) {
 	if _, err := Version(); !errors.Is(err, ErrCgoNotEnabledBuild) {
 		t.Fatalf("Version() error = %v, want ErrCgoNotEnabledBuild", err)
 	}

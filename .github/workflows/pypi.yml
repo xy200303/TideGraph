@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*"
+      - "sdks/python/v*"
   workflow_dispatch:
     inputs:
       publish_target:
@@ -21,10 +22,46 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
+  preflight:
+    name: Verify Version, ABI & Changelog Contract
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      release_tag: ${{ steps.check.outputs.release_tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate versions.toml, C ABI and release tag
+        id: check
+        run: |
+          python3 scripts/check_abi.py
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            python3 scripts/check_versions.py --verify-tag "${TAG}"
+            if [[ "${TAG}" == v* ]]; then
+              PY_VER=$(python3 -c "import json, subprocess; d = json.loads(subprocess.check_output(['python3', 'scripts/check_versions.py', '--json'])); print(d['python'])")
+              CORE_VER=$(python3 -c "import json, subprocess; d = json.loads(subprocess.check_output(['python3', 'scripts/check_versions.py', '--json'])); print(d['core'])")
+              if [[ "${PY_VER}" != "${CORE_VER}" ]]; then
+                echo "sdks.python (${PY_VER}) differs from core (${CORE_VER}); skipping wheel publish on core tag ${TAG} (use sdks/python/v${PY_VER})."
+                echo "should_build=false" >> "$GITHUB_OUTPUT"
+                echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            fi
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          else
+            python3 scripts/check_versions.py
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            echo "release_tag=" >> "$GITHUB_OUTPUT"
+          fi
+
   linux:
     name: Build Linux Wheel (${{ matrix.target }})
+    needs: preflight
+    if: needs.preflight.outputs.should_build == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -58,6 +95,8 @@ jobs:
 
   windows:
     name: Build Windows Wheel (x64)
+    needs: preflight
+    if: needs.preflight.outputs.should_build == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -84,21 +123,18 @@ jobs:
 
   macos:
     name: Build macOS Wheel (${{ matrix.target }})
-    runs-on: ${{ matrix.os }}
-    # Disabled until a macOS runner is available to this repository: macos-14 arm64 is rejected
-    # with "configuration 'macos-14-arm64-us-default' is not supported", and macos-13 never leaves
-    # the queue. Set the repository variable MACOS_WHEELS=1 to turn these builds back on; the
-    # release jobs do not depend on them, so a missing macOS wheel no longer blocks a release.
-    if: vars.MACOS_WHEELS == '1'
+    needs: preflight
+    if: needs.preflight.outputs.should_build == 'true' && vars.MACOS_WHEELS == '1'
+    runs-on: macos-15
+    continue-on-error: true
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-13
-            target: x86_64
+          - target: aarch64
             test: true
-          - os: macos-13
-            target: aarch64
+          - target: x86_64
             test: false
     steps:
       - uses: actions/checkout@v4
@@ -124,6 +160,8 @@ jobs:
 
   sdist:
     name: Build Source Distribution (sdist)
+    needs: preflight
+    if: needs.preflight.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -139,15 +177,20 @@ jobs:
 
   github-release:
     name: Create GitHub Release & Attach Wheels
-    needs: [linux, windows, sdist]
-    # macOS is optional: a runner configuration the repository cannot use must not block a release.
+    needs: [preflight, linux, windows, macos, sdist]
     if: |
-      always() && startsWith(github.ref, 'refs/tags/v') &&
+      always() &&
+      needs.preflight.outputs.should_build == 'true' &&
+      startsWith(github.ref, 'refs/tags/') &&
       needs.linux.result == 'success' && needs.windows.result == 'success' && needs.sdist.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          python3 scripts/release.py notes --tag "${{ needs.preflight.outputs.release_tag }}" --out release_notes.md
       - uses: actions/download-artifact@v4
         with:
           pattern: wheels-*
@@ -156,14 +199,18 @@ jobs:
       - name: Publish GitHub Release Assets
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          tag_name: ${{ needs.preflight.outputs.release_tag }}
+          body_path: release_notes.md
+          generate_release_notes: false
           files: dist/*
 
   publish-testpypi:
     name: Publish to TestPyPI (OIDC Trusted Publisher)
-    needs: [linux, windows, sdist]
+    needs: [preflight, linux, windows, macos, sdist]
     if: |
-      always() && github.event_name == 'workflow_dispatch' && inputs.publish_target == 'testpypi' &&
+      always() &&
+      needs.preflight.outputs.should_build == 'true' &&
+      github.event_name == 'workflow_dispatch' && inputs.publish_target == 'testpypi' &&
       needs.linux.result == 'success' && needs.windows.result == 'success' && needs.sdist.result == 'success'
     runs-on: ubuntu-latest
     environment:
@@ -184,10 +231,11 @@ jobs:
 
   publish-pypi:
     name: Publish to PyPI (OIDC Trusted Publisher)
-    needs: [linux, windows, sdist]
+    needs: [preflight, linux, windows, macos, sdist]
     if: |
       always() &&
-      (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_target == 'pypi')) &&
+      needs.preflight.outputs.should_build == 'true' &&
+      (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.publish_target == 'pypi')) &&
       needs.linux.result == 'success' && needs.windows.result == 'success' && needs.sdist.result == 'success'
     runs-on: ubuntu-latest
     environment:
@@ -203,6 +251,4 @@ jobs:
           merge-multiple: true
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          # A later run can add the platform that was unavailable the first time instead of failing
-          # on the files that already exist.
           skip-existing: true

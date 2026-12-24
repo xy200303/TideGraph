@@ -4,13 +4,25 @@ title: Go
 description: "Go bindings: in-process cgo, or a pure-Go client for remote tidegraphd worker clusters."
 ---
 
-The Go SDK lives in `sdks/go`. Module path `github.com/xy200303/TideGraph/sdks/go`, package name `tidegraph`.
+The Go SDK lives in `sdks/go`. Module path `github.com/xy200303/TideGraph/sdks/go`, public package import path `github.com/xy200303/TideGraph/sdks/go/tidegraph`.
 
 ```bash
 go get github.com/xy200303/TideGraph/sdks/go@latest
 ```
 
-The module sits in a subdirectory of the repository, so its version tags carry a prefix: `sdks/go/v0.2.0` is the Go release of TideGraph 0.2.0.
+The module sits in a subdirectory of the repository, so its version tags carry a prefix: `sdks/go/v0.4.6` is release `0.4.6` of the Go SDK.
+
+## Layout
+
+```text
+sdks/go/
+├── go.mod
+├── tidegraph/                  # Public SDK package (package tidegraph)
+├── internal/
+│   ├── ffi/                    # Private C99 ABI cgo bindings, pure-Go stubs & tidegraph.h
+│   └── wire/                   # Private TGD1 binary TCP framing for remote workers
+└── examples/                   # Standalone programs (quickstart / remote_cluster)
+```
 
 ## Two build modes
 
@@ -29,7 +41,7 @@ import (
 	"log"
 	"time"
 
-	tidegraph "github.com/xy200303/TideGraph/sdks/go"
+	"github.com/xy200303/TideGraph/sdks/go/tidegraph"
 )
 
 func main() {
@@ -52,7 +64,7 @@ func main() {
 
 ## In-process mode (`-tags tidegraph_cgo`)
 
-The C header ships with the module (`include/tidegraph.h`). The linker and the loader still need `libtidegraph_ffi`. From a checkout:
+The C header ships inside the module (`internal/ffi/include/tidegraph.h`). The linker and the loader still need `libtidegraph_ffi`. From a checkout:
 
 ```bash
 cargo build -p tg-ffi --release

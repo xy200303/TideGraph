@@ -3,10 +3,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, Copy } from 'lucide-react'
 
+import { sdkVersions } from '../site'
+
 const ITEMS = [
   { id: 'pip', label: 'Python', cmd: (_v: string) => 'pip install tidegraph' },
   { id: 'cargo', label: 'Rust', cmd: (v: string) => `cargo add --git https://github.com/xy200303/TideGraph --tag v${v} tidegraph` },
-  { id: 'go', label: 'Go', cmd: (v: string) => `go get github.com/xy200303/TideGraph/sdks/go@v${v}` },
+  { id: 'go', label: 'Go', cmd: (_v: string) => `go get github.com/xy200303/TideGraph/sdks/go@v${sdkVersions.go}` },
   { id: 'cmake', label: 'C++20', cmd: (_v: string) => 'cmake -S sdks/cpp -B build/cpp && cmake --build build/cpp' },
 ] as const
 

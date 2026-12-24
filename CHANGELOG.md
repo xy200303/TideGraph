@@ -4,10 +4,23 @@ Notable changes to TideGraph and its SDKs. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-Release tags: `vX.Y.Z` covers the Rust crates, the Python wheel and the C++ CMake package. The Go
-module lives in a subdirectory, so its tags are prefixed: `sdks/go/vX.Y.Z`.
+Release tags: versions are managed centrally in `versions.toml` and synchronized via
+`python scripts/release.py`. Unified releases create `vX.Y.Z` (Rust crates, C/C++ FFI & Python
+wheel when aligned with core) and `sdks/go/vX.Y.Z` (Go subdirectory module); SDK-only releases use
+`sdks/python/vX.Y.Z`, `sdks/go/vX.Y.Z`, or `sdks/cpp/vX.Y.Z` (with optional `## [python-X.Y.Z]` /
+`## [go-X.Y.Z]` / `## [cpp-X.Y.Z]` headings).
 
 ## [Unreleased]
+
+## [0.4.6] - 2026-12-24
+
+### Changed
+
+- Reorganized the Go SDK (`sdks/go`) into a clean layered layout with zero source files at the module root:
+  - Public API now lives under `sdks/go/tidegraph` (`import "github.com/xy200303/TideGraph/sdks/go/tidegraph"`), eliminating the package-vs-directory alias mismatch and exposing `tidegraph.SDKVersion` in both `CGO_ENABLED=0` and `cgo` builds.
+  - Encapsulated all C99 ABI `cgo` pointer marshaling, pure-Go fallback stubs, and the bundled `tidegraph.h` inside `sdks/go/internal/ffi`, and isolated `TGD1` binary TCP worker framing inside `sdks/go/internal/wire`.
+  - Added standalone runnable examples under `sdks/go/examples/quickstart` and `sdks/go/examples/remote_cluster`, and installed finalizers uniformly across `Graph`, `FeatureSet`, `VectorSet`, and `ImplicitGraph`.
+- Centralized core and per-SDK version management in `versions.toml` with one-command synchronization, independent or unified version bumping, changelog release-note extraction, and tag preflight verification (`scripts/release.py` and `scripts/check_versions.py`), and added standalone version fallback in `sdks/cpp/CMakeLists.txt`.
 
 ## [0.4.5] - 2026-12-24
 

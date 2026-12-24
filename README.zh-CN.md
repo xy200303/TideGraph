@@ -9,7 +9,7 @@
 
   <p>
     <a href="https://tg.xyun.dev"><img src="https://img.shields.io/badge/website-tg.xyun.dev-0a0a0a?style=flat-square" alt="Website" /></a>
-    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.4.5-18181b?style=flat-square" alt="Release v0.4.5" /></a>
+    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.4.6-18181b?style=flat-square" alt="Release v0.4.6" /></a>
     <a href="https://pypi.org/project/tidegraph/"><img src="https://img.shields.io/badge/PyPI-tidegraph-18181b?style=flat-square" alt="PyPI" /></a>
     <img src="https://img.shields.io/badge/Core-Rust_%2B_C99_ABI-18181b?style=flat-square" alt="Rust + C99 ABI" />
     <img src="https://img.shields.io/badge/GPU-CUDA_PTX_%7C_Vulkan_%7C_DX12_%7C_Metal-27272a?style=flat-square" alt="CUDA PTX | Vulkan | DX12 | Metal" />
@@ -71,7 +71,7 @@ TideGraph 用一个 `Graph` 句柄把两端接起来：
 | --- | --- | --- |
 | Python | `pip install tidegraph` | 0.4.5 轮子：Linux `x86_64`/`aarch64`、Windows `x64`，另有 sdist（内置 CPU SIMD、`wgpu`、动态 CUDA PTX 与纯 Rust PostgreSQL 二进制流连接器）；macOS 暂时从源码构建 |
 | Rust | `tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.4.5" }` | 可选特性：`gpu`、`postgres`；尚未发布到 crates.io |
-| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.4.5` | 本地嵌入模式另需 `-tags tidegraph_cgo` 与 `libtidegraph_ffi` |
+| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.4.6` | 本地嵌入模式另需 `-tags tidegraph_cgo` 与 `libtidegraph_ffi` |
 | C / C++ | `cmake -S sdks/cpp -B build/cpp && cmake --build build/cpp` | GitHub Releases 提供预编译 `tidegraphd` + `libtidegraph_ffi` + CMake 归档包，也可直接从源码构建 |
 
 Python 轮子内置 CPU SIMD、`wgpu` 与动态 CUDA PTX；不显式请求 GPU 时不会碰任何驱动。
