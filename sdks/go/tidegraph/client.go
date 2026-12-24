@@ -230,6 +230,21 @@ type TemporalEdge struct {
 	TimestampMs int64
 }
 
+// TypedEdge is a weighted edge carrying a 16-bit ontology relation type and 64-bit provenance sequence ID (`kg_edges.seq_id`).
+type TypedEdge struct {
+	Src       uint32
+	Dst       uint32
+	Weight    float32
+	EdgeType  uint16
+	EdgeSeqID int64
+}
+
+// NodeTypeUpdate assigns a 16-bit ontology vertex type (`0..63` bitmask-indexable, up to `65535`) to `NodeID`.
+type NodeTypeUpdate struct {
+	NodeID   uint32
+	NodeType uint16
+}
+
 // TriangleStats reports the triangle total plus per-node counts and local clustering.
 type TriangleStats struct {
 	Total           uint64
@@ -273,6 +288,28 @@ func temporalEdgesToFFI(edges []TemporalEdge) []ffi.TemporalEdgeItem {
 	out := make([]ffi.TemporalEdgeItem, len(edges))
 	for i, e := range edges {
 		out[i] = ffi.TemporalEdgeItem{Src: e.Src, Dst: e.Dst, Weight: e.Weight, TimestampMs: e.TimestampMs}
+	}
+	return out
+}
+
+func typedEdgesToFFI(edges []TypedEdge) []ffi.TypedEdgeItem {
+	out := make([]ffi.TypedEdgeItem, len(edges))
+	for i, e := range edges {
+		out[i] = ffi.TypedEdgeItem{
+			Src:       e.Src,
+			Dst:       e.Dst,
+			Weight:    e.Weight,
+			EdgeType:  e.EdgeType,
+			EdgeSeqID: e.EdgeSeqID,
+		}
+	}
+	return out
+}
+
+func nodeTypesToFFI(items []NodeTypeUpdate) []ffi.NodeTypeItem {
+	out := make([]ffi.NodeTypeItem, len(items))
+	for i, it := range items {
+		out[i] = ffi.NodeTypeItem{NodeID: it.NodeID, NodeType: it.NodeType}
 	}
 	return out
 }
@@ -480,6 +517,40 @@ func ScanPGWithOptions(ctx context.Context, dsn, query string, opts PGEdgeOption
 // `--features postgres` binary COPY connector. Always returns false in non-cgo builds.
 func HasPostgresBackend() bool {
 	return ffi.HasPostgresBackend()
+}
+
+// ImportGraphArURI imports an Apache GraphAr Parquet directory directly from an object store URI
+// (`s3://`, `oss://`, `cos://`, `http(s)://`, `file://`, `memory://`) when built with `--features object-store`.
+func ImportGraphArURI(ctx context.Context, uri string) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := ffi.ImportGraphArURI(uri)
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return newGraph(raw), nil
+}
+
+// ImportTypedEdges constructs a typed provenance in-memory Graph from `(Src, Dst, Weight, EdgeType, EdgeSeqID)`
+// tuples and optional per-vertex `nodeTypes`.
+func ImportTypedEdges(ctx context.Context, edges []TypedEdge, nodeTypes []uint16, directed bool, numNodes int) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if numNodes < 0 {
+		return nil, ErrInvalidConfig
+	}
+	raw, err := ffi.ImportTypedEdges(typedEdgesToFFI(edges), nodeTypes, directed, numNodes)
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return newGraph(raw), nil
+}
+
+// HasObjectStoreBackend reports whether the linked native TideGraph library was compiled with `--features object-store`.
+func HasObjectStoreBackend() bool {
+	return ffi.HasObjectStoreBackend()
 }
 
 // HasRedbBackend reports whether the linked native TideGraph library was compiled with the

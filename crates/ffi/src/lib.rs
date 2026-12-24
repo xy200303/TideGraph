@@ -20,19 +20,23 @@ use std::sync::Mutex;
 
 use arrow::array::{Array, StructArray};
 use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema, from_ffi, to_ffi};
-use tg_core::{ArrowEdgeOpts, CsvEdgeOpts, CsvFeatureOpts, Error, PgEdgeOpts, RecordBatch};
+use tg_core::{
+    ArrowEdgeOpts, CausalSubgraphOpts, CausalTimeOrder, ContextSubgraphOpts, CsvEdgeOpts,
+    CsvFeatureOpts, Error, PgEdgeOpts, RecordBatch,
+};
 use tg_distributed::connect_cluster;
 use tg_runtime::{
     BuildOpts, EdgeKernelSpec, Engine, FeatureSet, Graph, ImplicitFeatureMap, ImplicitGraph,
     LocalMetaStore, NodeFeatureTable, PropagateSpec, VectorPrecision, VectorSet, VizOpts,
     build_from_kernel_on, build_pairwise, current_engine, decode_roaring, encode_features_csr,
     encode_roaring, ensure_builtin_backends, export_csv, export_graphar, export_html_with,
-    export_ipc, export_node_labels_pg, export_node_scores_pg, export_pg, has_postgres_backend,
-    has_redb_backend, import_arrow, import_csr, import_csv, import_csv_with, import_edges,
-    import_graphar, import_ipc_mmap, import_pg, import_pg_with, import_temporal_edges,
-    list_backends_json, load_features_csv, load_features_csv_with, load_features_parquet,
-    load_vectors, load_vectors_pg, reset_engine, resolve_engine, scan_csv_with,
-    scan_features_csv_with, scan_graphar, scan_ipc, scan_pg_with, set_engine, set_engine_by_name,
+    export_ipc, export_node_labels_pg, export_node_scores_pg, export_pg, has_object_store_backend,
+    has_postgres_backend, has_redb_backend, import_arrow, import_csr, import_csv, import_csv_with,
+    import_edges, import_graphar, import_graphar_uri, import_ipc_mmap, import_pg, import_pg_with,
+    import_temporal_edges, import_typed_edges, list_backends_json, load_features_csv,
+    load_features_csv_with, load_features_parquet, load_vectors, load_vectors_pg, reset_engine,
+    resolve_engine, scan_csv_with, scan_features_csv_with, scan_graphar, scan_ipc, scan_pg_with,
+    set_engine, set_engine_by_name,
 };
 
 /// Monotonic FFI call sequence counter coordinating per-thread TLS error buffers with a
@@ -3193,6 +3197,408 @@ pub extern "C" fn tg_has_postgres_backend() -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn tg_has_redb_backend() -> bool {
     catch_unwind(has_redb_backend).unwrap_or(false)
+}
+
+/// Return `true` when `libtidegraph_ffi` was compiled with `--features object-store`.
+#[unsafe(no_mangle)]
+pub extern "C" fn tg_has_object_store_backend() -> bool {
+    catch_unwind(has_object_store_backend).unwrap_or(false)
+}
+
+fn decode_optional_hex_mask(hex_opt: Option<&str>) -> Result<Option<Vec<u8>>, Error> {
+    let Some(raw) = hex_opt else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() % 2 != 0 {
+        return Err(Error::InvalidArgument(
+            "roaring_mask_hex must have even length".into(),
+        ));
+    }
+    let mut out = Vec::with_capacity(trimmed.len() / 2);
+    for pair in trimmed.as_bytes().chunks_exact(2) {
+        let hi = (pair[0] as char).to_digit(16).ok_or_else(|| {
+            Error::InvalidArgument("invalid hex digit in roaring_mask_hex".into())
+        })?;
+        let lo = (pair[1] as char).to_digit(16).ok_or_else(|| {
+            Error::InvalidArgument("invalid hex digit in roaring_mask_hex".into())
+        })?;
+        out.push(((hi << 4) | lo) as u8);
+    }
+    Ok(Some(out))
+}
+
+fn parse_causal_order_str(
+    raw: Option<&str>,
+    default_order: CausalTimeOrder,
+) -> Result<CausalTimeOrder, Error> {
+    let Some(s) = raw else {
+        return Ok(default_order);
+    };
+    match s.trim().to_ascii_lowercase().as_str() {
+        "" => Ok(default_order),
+        "none" => Ok(CausalTimeOrder::None),
+        "non_decreasing" | "nondecreasing" | "gte" => Ok(CausalTimeOrder::NonDecreasing),
+        "strictly_increasing" | "strictlyincreasing" | "gt" => {
+            Ok(CausalTimeOrder::StrictlyIncreasing)
+        }
+        other => Err(Error::InvalidArgument(format!(
+            "invalid causal time order '{}' (expected none, non_decreasing, or strictly_increasing)",
+            other
+        ))),
+    }
+}
+
+/// Import an Apache GraphAr `gar/v1` graph directly from an `object_store` URI (`--features object-store`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_import_graphar_uri(
+    uri: *const c_char,
+    out_graph: *mut *mut TgGraph,
+) -> TgStatus {
+    ffi_guard(|| {
+        if out_graph.is_null() {
+            return Err(Error::InvalidArgument(
+                "null out_graph in tg_import_graphar_uri".into(),
+            ));
+        }
+        let uri_s = unsafe { cstr_to_str(uri, "uri")? };
+        let g = import_graphar_uri(uri_s)?;
+        unsafe {
+            *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
+        }
+        Ok(())
+    })
+}
+
+/// Import an in-memory graph with compact 16-bit vertex types, 16-bit edge types, and 64-bit `edge_seq_id`s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_import_typed_edges(
+    num_nodes_hint: usize,
+    src_ids: *const u32,
+    dst_ids: *const u32,
+    weights: *const f32,
+    edge_types: *const u16,
+    edge_seq_ids: *const i64,
+    num_edges: usize,
+    node_types: *const u16,
+    node_types_len: usize,
+    directed: bool,
+    out_graph: *mut *mut TgGraph,
+) -> TgStatus {
+    ffi_guard(|| {
+        if out_graph.is_null()
+            || (num_edges > 0 && (src_ids.is_null() || dst_ids.is_null()))
+            || (node_types_len > 0 && node_types.is_null())
+        {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_import_typed_edges".into(),
+            ));
+        }
+        let srcs = if num_edges == 0 {
+            &[][..]
+        } else {
+            unsafe { slice::from_raw_parts(src_ids, num_edges) }
+        };
+        let dsts = if num_edges == 0 {
+            &[][..]
+        } else {
+            unsafe { slice::from_raw_parts(dst_ids, num_edges) }
+        };
+        let wts = if num_edges == 0 || weights.is_null() {
+            None
+        } else {
+            Some(unsafe { slice::from_raw_parts(weights, num_edges) })
+        };
+        let ets = if num_edges == 0 || edge_types.is_null() {
+            None
+        } else {
+            Some(unsafe { slice::from_raw_parts(edge_types, num_edges) })
+        };
+        let seqs = if num_edges == 0 || edge_seq_ids.is_null() {
+            None
+        } else {
+            Some(unsafe { slice::from_raw_parts(edge_seq_ids, num_edges) })
+        };
+
+        let mut tuples = Vec::with_capacity(num_edges);
+        for i in 0..num_edges {
+            let w = wts.map_or(1.0_f32, |s| s[i]);
+            let et = ets.map_or(0_u16, |s| s[i]);
+            let sq = seqs.map_or(0_i64, |s| s[i]);
+            tuples.push((srcs[i], dsts[i], w, et, sq));
+        }
+        let nt_vec = if node_types_len == 0 {
+            None
+        } else {
+            Some(unsafe { slice::from_raw_parts(node_types, node_types_len) }.to_vec())
+        };
+        let hint = (num_nodes_hint > 0).then_some(num_nodes_hint);
+        let g = import_typed_edges(hint, &tuples, nt_vec, directed)?;
+        unsafe {
+            *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
+        }
+        Ok(())
+    })
+}
+
+/// Incrementally insert or overwrite typed provenance edges `(src, dst, weight, edge_type, edge_seq_id)` in $O(1)$ per edge.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_add_typed_edges(
+    graph: *mut TgGraph,
+    src_ids: *const u32,
+    dst_ids: *const u32,
+    weights: *const f32,
+    edge_types: *const u16,
+    edge_seq_ids: *const i64,
+    num_edges: usize,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || (num_edges > 0 && (src_ids.is_null() || dst_ids.is_null())) {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_add_typed_edges".into(),
+            ));
+        }
+        if num_edges == 0 {
+            return Ok(());
+        }
+        let srcs = unsafe { slice::from_raw_parts(src_ids, num_edges) };
+        let dsts = unsafe { slice::from_raw_parts(dst_ids, num_edges) };
+        let wts =
+            (!weights.is_null()).then(|| unsafe { slice::from_raw_parts(weights, num_edges) });
+        let ets = (!edge_types.is_null())
+            .then(|| unsafe { slice::from_raw_parts(edge_types, num_edges) });
+        let seqs = (!edge_seq_ids.is_null())
+            .then(|| unsafe { slice::from_raw_parts(edge_seq_ids, num_edges) });
+
+        let mut tuples = Vec::with_capacity(num_edges);
+        for i in 0..num_edges {
+            tuples.push((
+                srcs[i],
+                dsts[i],
+                wts.map_or(1.0_f32, |s| s[i]),
+                ets.map_or(0_u16, |s| s[i]),
+                seqs.map_or(0_i64, |s| s[i]),
+            ));
+        }
+        let g = unsafe { &mut (*graph).inner };
+        g.add_typed_edges(&tuples)
+    })
+}
+
+/// Set or override compact 16-bit vertex types `(node_id, node_type)` on `graph`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_set_node_types(
+    graph: *mut TgGraph,
+    node_ids: *const u32,
+    node_types: *const u16,
+    count: usize,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || (count > 0 && (node_ids.is_null() || node_types.is_null())) {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_set_node_types".into(),
+            ));
+        }
+        if count == 0 {
+            return Ok(());
+        }
+        let ids = unsafe { slice::from_raw_parts(node_ids, count) };
+        let nts = unsafe { slice::from_raw_parts(node_types, count) };
+        let pairs: Vec<(u32, u16)> = ids.iter().copied().zip(nts.iter().copied()).collect();
+        let g = unsafe { &mut (*graph).inner };
+        g.set_node_types(&pairs)
+    })
+}
+
+/// Execute anti-context-explosion `ContextSubgraph` retrieval from JSON options, returning
+/// JSON `{ "nodes": [...], "edges": [...] }` (freed via `tg_string_free`) and/or induced `TgGraph`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_context_subgraph_json(
+    graph: *const TgGraph,
+    opts_json: *const c_char,
+    out_result_json: *mut *mut c_char,
+    out_subgraph: *mut *mut TgGraph,
+) -> TgStatus {
+    #[derive(serde::Deserialize)]
+    struct JsonOpts {
+        anchors: Vec<(u32, f32)>,
+        #[serde(default)]
+        alpha: Option<f32>,
+        #[serde(default)]
+        eps: Option<f32>,
+        #[serde(default)]
+        degree_penalty: Option<f32>,
+        #[serde(default)]
+        reverse_weight_scale: Option<f32>,
+        #[serde(default)]
+        max_nodes: Option<usize>,
+        #[serde(default)]
+        max_edges: Option<usize>,
+        #[serde(default)]
+        max_hops: Option<usize>,
+        #[serde(default)]
+        bridge_anchors: Option<bool>,
+        #[serde(default)]
+        node_type_mask: Option<u64>,
+        #[serde(default)]
+        edge_type_mask: Option<u64>,
+        #[serde(default)]
+        roaring_mask_hex: Option<String>,
+        #[serde(default)]
+        time_half_life_ms: Option<i64>,
+        #[serde(default)]
+        reference_ts_ms: Option<i64>,
+        #[serde(default)]
+        time_window_ms: Option<(i64, i64)>,
+        #[serde(default)]
+        causal_order: Option<String>,
+        #[serde(default)]
+        max_hop_lag_ms: Option<i64>,
+    }
+
+    ffi_guard(|| {
+        if graph.is_null() || (out_result_json.is_null() && out_subgraph.is_null()) {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_context_subgraph_json".into(),
+            ));
+        }
+        let raw_s = unsafe { cstr_to_str(opts_json, "opts_json")? };
+        let parsed: JsonOpts = serde_json::from_str(raw_s).map_err(|e| {
+            Error::InvalidArgument(format!("invalid ContextSubgraph JSON options: {}", e))
+        })?;
+        let def = ContextSubgraphOpts::default();
+        let opts = ContextSubgraphOpts {
+            anchors: parsed.anchors,
+            alpha: parsed.alpha.unwrap_or(def.alpha),
+            eps: parsed.eps.unwrap_or(def.eps),
+            degree_penalty: parsed.degree_penalty.unwrap_or(def.degree_penalty),
+            reverse_weight_scale: parsed
+                .reverse_weight_scale
+                .unwrap_or(def.reverse_weight_scale),
+            max_nodes: parsed.max_nodes.unwrap_or(def.max_nodes),
+            max_edges: parsed.max_edges.unwrap_or(def.max_edges),
+            max_hops: parsed.max_hops.unwrap_or(def.max_hops),
+            bridge_anchors: parsed.bridge_anchors.unwrap_or(def.bridge_anchors),
+            node_type_mask: parsed.node_type_mask.unwrap_or(0),
+            edge_type_mask: parsed.edge_type_mask.unwrap_or(0),
+            roaring_mask: decode_optional_hex_mask(parsed.roaring_mask_hex.as_deref())?,
+            time_half_life_ms: parsed.time_half_life_ms,
+            reference_ts_ms: parsed.reference_ts_ms,
+            time_window_ms: parsed.time_window_ms,
+            causal_order: parse_causal_order_str(
+                parsed.causal_order.as_deref(),
+                CausalTimeOrder::None,
+            )?,
+            max_hop_lag_ms: parsed.max_hop_lag_ms,
+        };
+
+        let g = unsafe { &(*graph).inner };
+        let res = g.context_subgraph(&opts)?;
+        if !out_result_json.is_null() {
+            let payload = serde_json::json!({
+                "nodes": res.nodes,
+                "edges": res.edges,
+            })
+            .to_string();
+            let cstr = CString::new(payload)
+                .map_err(|_| Error::Internal("NUL byte in ContextSubgraph JSON".into()))?;
+            unsafe {
+                *out_result_json = cstr.into_raw();
+            }
+        }
+        if !out_subgraph.is_null() {
+            unsafe {
+                *out_subgraph = Box::into_raw(Box::new(TgGraph {
+                    inner: res.subgraph,
+                }));
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Execute cross-hop monotonic temporal `CausalSubgraph` retrieval from JSON options, returning
+/// JSON `{ "nodes": [...], "edges": [...] }` (freed via `tg_string_free`) and/or induced `TgGraph`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_causal_subgraph_json(
+    graph: *const TgGraph,
+    opts_json: *const c_char,
+    out_result_json: *mut *mut c_char,
+    out_subgraph: *mut *mut TgGraph,
+) -> TgStatus {
+    #[derive(serde::Deserialize)]
+    struct JsonOpts {
+        seeds: Vec<(u32, Option<i64>)>,
+        #[serde(default)]
+        max_hops: Option<usize>,
+        #[serde(default)]
+        max_nodes: Option<usize>,
+        #[serde(default)]
+        max_edges: Option<usize>,
+        #[serde(default)]
+        order: Option<String>,
+        #[serde(default)]
+        time_window_ms: Option<(i64, i64)>,
+        #[serde(default)]
+        max_hop_lag_ms: Option<i64>,
+        #[serde(default)]
+        node_type_mask: Option<u64>,
+        #[serde(default)]
+        edge_type_mask: Option<u64>,
+        #[serde(default)]
+        roaring_mask_hex: Option<String>,
+    }
+
+    ffi_guard(|| {
+        if graph.is_null() || (out_result_json.is_null() && out_subgraph.is_null()) {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_causal_subgraph_json".into(),
+            ));
+        }
+        let raw_s = unsafe { cstr_to_str(opts_json, "opts_json")? };
+        let parsed: JsonOpts = serde_json::from_str(raw_s).map_err(|e| {
+            Error::InvalidArgument(format!("invalid CausalSubgraph JSON options: {}", e))
+        })?;
+        let def = CausalSubgraphOpts::default();
+        let opts = CausalSubgraphOpts {
+            seeds: parsed.seeds,
+            max_hops: parsed.max_hops.unwrap_or(def.max_hops),
+            max_nodes: parsed.max_nodes.unwrap_or(def.max_nodes),
+            max_edges: parsed.max_edges.unwrap_or(def.max_edges),
+            order: parse_causal_order_str(parsed.order.as_deref(), CausalTimeOrder::NonDecreasing)?,
+            time_window_ms: parsed.time_window_ms,
+            max_hop_lag_ms: parsed.max_hop_lag_ms,
+            node_type_mask: parsed.node_type_mask.unwrap_or(0),
+            edge_type_mask: parsed.edge_type_mask.unwrap_or(0),
+            roaring_mask: decode_optional_hex_mask(parsed.roaring_mask_hex.as_deref())?,
+        };
+
+        let g = unsafe { &(*graph).inner };
+        let res = g.causal_subgraph(&opts)?;
+        if !out_result_json.is_null() {
+            let payload = serde_json::json!({
+                "nodes": res.nodes,
+                "edges": res.edges,
+            })
+            .to_string();
+            let cstr = CString::new(payload)
+                .map_err(|_| Error::Internal("NUL byte in CausalSubgraph JSON".into()))?;
+            unsafe {
+                *out_result_json = cstr.into_raw();
+            }
+        }
+        if !out_subgraph.is_null() {
+            unsafe {
+                *out_subgraph = Box::into_raw(Box::new(TgGraph {
+                    inner: res.subgraph,
+                }));
+            }
+        }
+        Ok(())
+    })
 }
 
 /// Serialize `u32` vertex IDs into standard portable 32-bit `RoaringBitmap` bytes.

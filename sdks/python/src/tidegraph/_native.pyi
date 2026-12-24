@@ -109,6 +109,9 @@ class NativeGraph:
     def has_timestamps(self) -> bool: ...
     def add_edges(self, edges: list[tuple[int, int, float]]) -> None: ...
     def add_temporal_edges(self, edges: list[tuple[int, int, float, int]]) -> None: ...
+    def add_typed_edges(self, edges: list[tuple[int, int, float, int, int]]) -> None: ...
+    def set_node_types(self, updates: list[tuple[int, int]]) -> None: ...
+    def node_type(self, node_id: int) -> int: ...
     def remove_edges(self, pairs: list[tuple[int, int]]) -> None: ...
     def compact(self) -> None: ...
     def compact_to_ipc(self, ipc_path: str) -> None: ...
@@ -301,6 +304,47 @@ class NativeGraph:
         sparse_features: NativeFeatureSet | None = None,
         engine: str | None = None,
     ) -> tuple[list[float], int, int, float]: ...
+    def context_subgraph(
+        self,
+        anchors: list[tuple[int, float]],
+        alpha: float = 0.85,
+        eps: float = 1e-4,
+        degree_penalty: float = 0.5,
+        reverse_weight_scale: float = 0.7,
+        max_nodes: int = 48,
+        max_edges: int = 128,
+        max_hops: int = 3,
+        bridge_anchors: bool = True,
+        node_type_mask: int = 0,
+        edge_type_mask: int = 0,
+        roaring_mask: bytes | None = None,
+        time_half_life_ms: int | None = None,
+        reference_ts_ms: int | None = None,
+        time_window_ms: tuple[int, int] | None = None,
+        causal_order: str = "none",
+        max_hop_lag_ms: int | None = None,
+    ) -> tuple[
+        list[tuple[int, str | None, int, float, float, float, int, bool, bool]],
+        list[tuple[int, int, float, int, int, int | None, bool]],
+        NativeGraph,
+    ]: ...
+    def causal_subgraph(
+        self,
+        seeds: list[tuple[int, int | None]],
+        max_hops: int = 4,
+        max_nodes: int = 64,
+        max_edges: int = 192,
+        order: str = "non_decreasing",
+        time_window_ms: tuple[int, int] | None = None,
+        max_hop_lag_ms: int | None = None,
+        node_type_mask: int = 0,
+        edge_type_mask: int = 0,
+        roaring_mask: bytes | None = None,
+    ) -> tuple[
+        list[tuple[int, str | None, int, int | None, int]],
+        list[tuple[int, int, float, int, int, int | None, bool]],
+        NativeGraph,
+    ]: ...
 
 class NativeImplicitGraph:
     def __init__(
@@ -589,6 +633,14 @@ def py_scan_pg(
 def py_load_vectors_pg(dsn: str, query: str) -> NativeVectorSet: ...
 def py_has_postgres_backend() -> bool: ...
 def py_has_redb_backend() -> bool: ...
+def py_has_object_store_backend() -> bool: ...
+def py_import_graphar_uri(uri: str) -> NativeGraph: ...
+def py_import_typed_edges(
+    edges: list[tuple[int, int, float, int, int]],
+    directed: bool = False,
+    num_nodes: int | None = None,
+    node_types: list[int] | None = None,
+) -> NativeGraph: ...
 def py_encode_roaring(nodes: list[int]) -> bytes: ...
 def py_decode_roaring(roaring_bytes: bytes) -> list[int]: ...
 def py_build_from_kernel(

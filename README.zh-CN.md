@@ -9,7 +9,7 @@
 
   <p>
     <a href="https://tg.xyun.dev"><img src="https://img.shields.io/badge/website-tg.xyun.dev-0a0a0a?style=flat-square" alt="Website" /></a>
-    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.4.7-18181b?style=flat-square" alt="Release v0.4.7" /></a>
+    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.5.0-18181b?style=flat-square" alt="Release v0.5.0" /></a>
     <a href="https://pypi.org/project/tidegraph/"><img src="https://img.shields.io/badge/PyPI-tidegraph-18181b?style=flat-square" alt="PyPI" /></a>
     <img src="https://img.shields.io/badge/Core-Rust_%2B_C99_ABI-18181b?style=flat-square" alt="Rust + C99 ABI" />
     <img src="https://img.shields.io/badge/GPU-CUDA_PTX_%7C_Vulkan_%7C_DX12_%7C_Metal-27272a?style=flat-square" alt="CUDA PTX | Vulkan | DX12 | Metal" />
@@ -31,10 +31,10 @@
 
 ---
 
-> **可插拔计算后端、PostgreSQL 二进制流直连（含 `pgvector`）、`RoaringBitmap` 位图过滤、`redb` 本地字典账本、Apache Arrow Flight + 127 函数 C ABI** —— CPU（`tg-kernels-cpu`、`tg-analytics-cpu`）、物理 GPU
+> **可插拔计算后端、单端口同源 `TideGraphService` gRPC + `Apache Arrow Flight`、PostgreSQL 二进制流直连（含 `pgvector`）、防爆窗 `ContextSubgraph` 与时序因果 `CausalSubgraph`、`RoaringBitmap` 位图过滤、`redb` 本地字典、`object_store` 对象存储分片 + 134 函数 C ABI** —— CPU（`tg-kernels-cpu`、`tg-analytics-cpu`）、物理 GPU
 > （`tg-kernels-gpu`、`tg-analytics-gpu`，覆盖精确 PPJoin `build_jaccard`、`f16` 混合精度余弦 KNN、
-> `triangles`、`k_core`、`lpa` 以及自定义连边 `@edge_kernel` 与消息传播 `propagate` 共 17 个 GPU 算子）、GraphScope（`tg.backends.register_graphscope`）与单进程轻量级
-> `tg-distributed`（`tidegraphd` / `python -m tidegraph worker`）统一挂载到 `BackendRegistry`。支持免装 `libpq` 的 PostgreSQL 原生二进制 `COPY` 流式读写（`import_pg`、`scan_pg`、`load_vectors_pg` 直拉 `pgvector` 向量、`export_pg` 秒级回写结果表）、跨语言标准 32 位 `RoaringBitmap` 零拷贝位图过滤算子（`*_roaring`）、纯 Rust 嵌入式 `redb` MVCC 节点字典与增量账本（`LocalMetaStore` / `MetaStore`）、标准 `Apache Arrow Flight`（gRPC）服务端与 Go `CGO_ENABLED=0` 客户端（`tidegraphd --flight-listen` + `DialFlight`）、按节点特征自定义规则连边（`build_edges` / `build_from_kernel`）、
+> `triangles`、`k_core`、`lpa` 以及自定义连边 `@edge_kernel` 与消息传播 `propagate` 共 17 个 GPU 算子）、GraphScope（`tg.backends.register_graphscope`）与纯 Arrow Flight 分布式网格
+> `tg-distributed`（`tidegraphd --listen` / `python -m tidegraph worker`，支持多级粗化分布式 `Leiden` 与两阶段 Hash Shuffle）统一挂载到 `BackendRegistry`。支持免装 `libpq` 的 PostgreSQL 原生二进制 `COPY` 流式读写（`import_pg`、`scan_pg`、`load_vectors_pg` 直拉 `pgvector` 向量、`export_pg` 秒级回写结果表）、多租户强一致读水位图空间（`space.head_seq` + `min_required_seq` Read-Your-Writes、`ArcSwap` 无锁 MVCC 快照与闲置 `mmap` 休眠唤醒）、面向大模型的防爆窗核心子图 `ContextSubgraph` 与跨跳单调时序因果子图 `CausalSubgraph`、直读 S3/OSS/COS 的 `import_graphar_uri`、跨语言标准 32 位 `RoaringBitmap` 零拷贝位图过滤算子（`*_roaring`）、纯 Rust 嵌入式 `redb` MVCC 节点字典与增量账本（`LocalMetaStore` / `MetaStore`）、单端口同时承载 `TideGraphService` 强类型 gRPC + `Apache Arrow Flight` + `/readyz` 探针与 Go `CGO_ENABLED=0` 同连接池客户端（`tidegraphd --listen` + `Dial` / `DialFlight`）、按节点特征自定义规则连边（`build_edges` / `build_from_kernel`）、
 > 自定义多轮消息传播算法（`Graph.propagate`）、零边内存虚拟图计算（`ImplicitGraph`）、$O(1)$
 > 增量动态图 `DeltaOverlay`（含零底图复制局部 `subgraph` 与流式快照落盘 `compact_to_ipc`）、时序窗口切片、Arrow 多列属性过滤、Python `__dlpack__` /
 > `__arrow_c_stream__` / `__array_interface__` 零拷贝桥接，以及基于 Cosmograph（`@cosmograph/cosmos` WebGL GPU）的纯零计算交互式 HTML 导出（`export_html`、`to_cosmograph`）。详见[更新日志](CHANGELOG.md)。
@@ -69,9 +69,9 @@ TideGraph 用一个 `Graph` 句柄把两端接起来：
 
 | 语言 | 命令 | 说明 |
 | --- | --- | --- |
-| Python | `pip install tidegraph` | 预编译 `abi3` 轮子覆盖 Linux `x86_64`/`aarch64`、macOS `arm64`/`x86_64`、Windows `x64` 及 sdist（内置 CPU SIMD、`wgpu`、动态 CUDA PTX、纯 Rust PostgreSQL 二进制流连接器与 `redb` `MetaStore`） |
-| Rust | `tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.4.6" }` | 可选特性：`gpu`、`postgres`、`redb`（`tg-server` 另提供 `flight`）；尚未发布到 crates.io |
-| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.4.7` | 默认 `CGO_ENABLED=0` 即支持 `DialFlight`（Apache Arrow Flight gRPC）与 `EncodeRoaring`；本地嵌入模式另需 `-tags tidegraph_cgo` 与 `libtidegraph_ffi` |
+| Python | `pip install tidegraph` | 预编译 `abi3` 轮子覆盖 Linux `x86_64`/`aarch64`、macOS `arm64`/`x86_64`、Windows `x64` 及 sdist（内置 CPU SIMD、`wgpu`、动态 CUDA PTX、PostgreSQL 二进制流连接器、`redb` `MetaStore`、`object_store` 对象存储与 Arrow Flight 分布式网格） |
+| Rust | `tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.5.0" }` | 可选特性：`gpu`、`postgres`、`redb`、`object-store`、`flight`；尚未发布到 crates.io |
+| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.5.0` | 默认 `CGO_ENABLED=0` 即支持 `Dial` / `DialFlight`（单连接池共享 `TideGraphService` gRPC 与 Apache Arrow Flight）及 `EncodeRoaring`；本地嵌入模式另需 `-tags tidegraph_cgo` 与 `libtidegraph_ffi` |
 | C / C++ | `cmake -S sdks/cpp -B build/cpp && cmake --build build/cpp` | GitHub Releases 提供预编译 `tidegraphd` + `libtidegraph_ffi` + CMake 归档包，也可直接从源码构建 |
 
 Python 轮子内置 CPU SIMD、`wgpu` 与动态 CUDA PTX；不显式请求 GPU 时不会碰任何驱动。

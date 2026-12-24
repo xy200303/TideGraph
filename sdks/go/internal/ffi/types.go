@@ -73,6 +73,19 @@ type TemporalEdgeItem struct {
 	TimestampMs int64
 }
 
+type TypedEdgeItem struct {
+	Src       uint32
+	Dst       uint32
+	Weight    float32
+	EdgeType  uint16
+	EdgeSeqID int64
+}
+
+type NodeTypeItem struct {
+	NodeID   uint32
+	NodeType uint16
+}
+
 type CSVEdgeOpts struct {
 	HasHeader      bool
 	Delimiter      byte

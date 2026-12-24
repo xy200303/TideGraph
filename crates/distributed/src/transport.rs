@@ -50,6 +50,33 @@ pub const TRAFFIC_MODEL_PROPAGATE_SPARSE_BOUNDARY: TrafficModel = TrafficModel {
     bytes_complexity: "O(|V_boundary| * C + N * C)",
 };
 
+/// Declared traffic model for 2-stage distributed hash/range edge shuffle (`OP_SHUFFLE_STAGE1` + `OP_SHUFFLE_FINALIZE`):
+/// Stage 1 routes each unpartitioned edge once to its source owner and destination owner ($P$ messages);
+/// Stage 2 sends outgoing weight sums strictly for sparse boundary `mirror_gids` ($O(|V_{\text{boundary}}|)$ bytes, zero full-$N$ broadcast).
+pub const TRAFFIC_MODEL_TWO_STAGE_HASH_SHUFFLE: TrafficModel = TrafficModel {
+    topology: "two-stage-owner-shuffle",
+    messages_per_round: "P",
+    bytes_complexity: "O(|E| + N + |V_boundary|)",
+};
+
+/// Declared traffic model for cross-shard local subgraph & `ContextSubgraph` frontier fan-out (`OP_SHARD_NEIGHBORS`):
+/// Each expansion round contacts ONLY workers owning active frontier vertices (`<= P` messages/round, zero messages to idle shards),
+/// with byte volume strictly linear in visited vertices and incident edges $O(|V_{\text{visited}}| + |E_{\text{visited}}|)$.
+pub const TRAFFIC_MODEL_DISTRIBUTED_SUBGRAPH_FANOUT: TrafficModel = TrafficModel {
+    topology: "active-owner-frontier-fanout",
+    messages_per_round: "<= active_frontier_owners(P)",
+    bytes_complexity: "O(|V_visited| + |E_visited|)",
+};
+
+/// Declared traffic model for multi-level coarsening distributed `Leiden` (`OP_LEIDEN_*`):
+/// At level $\ell$, local modularity/CPM sweeps and intra-community connectivity refinement exchange $P$ messages
+/// of size $O(N_\ell)$, followed by worker-pre-aggregated super-node contraction $N_{\ell+1} \ll N_\ell$ of size $O(|E_{\text{cut},\ell}|)$.
+pub const TRAFFIC_MODEL_MULTILEVEL_LEIDEN: TrafficModel = TrafficModel {
+    topology: "multilevel-coarsening-p2p",
+    messages_per_round: "P",
+    bytes_complexity: "O(N_level + |E_cut_level|)",
+};
+
 /// Cumulative unthrottled byte and message counters observed on a transport or cluster handle.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransportStats {

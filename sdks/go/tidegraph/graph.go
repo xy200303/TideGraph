@@ -298,6 +298,60 @@ func (g *Graph) AddTemporalEdges(ctx context.Context, edges []TemporalEdge) erro
 	return g.refreshLocked()
 }
 
+// AddTypedEdges inserts or updates typed provenance edges `(Src, Dst, Weight, EdgeType, EdgeSeqID)`
+// in O(1) per edge via the incremental delta buffer.
+func (g *Graph) AddTypedEdges(ctx context.Context, edges []TypedEdge) error {
+	ptr, unlock, err := g.accessMut(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := ffi.GraphAddTypedEdges(ptr, typedEdgesToFFI(edges)); err != nil {
+		return wrapErr(err)
+	}
+	return g.refreshLocked()
+}
+
+// SetNodeTypes sets or overrides compact 16-bit vertex ontology types on the graph.
+func (g *Graph) SetNodeTypes(ctx context.Context, updates []NodeTypeUpdate) error {
+	ptr, unlock, err := g.accessMut(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return wrapErr(ffi.GraphSetNodeTypes(ptr, nodeTypesToFFI(updates)))
+}
+
+// ContextSubgraphJSON executes local anti-context-explosion `ContextSubgraph` retrieval from JSON options,
+// returning `(resultJSON, inducedSubgraph, error)`.
+func (g *Graph) ContextSubgraphJSON(ctx context.Context, optsJSON string) (string, *Graph, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	defer unlock()
+	resJSON, rawSub, err := ffi.GraphContextSubgraphJSON(ptr, optsJSON)
+	if err != nil {
+		return "", nil, wrapErr(err)
+	}
+	return resJSON, newGraph(rawSub), nil
+}
+
+// CausalSubgraphJSON executes local cross-hop monotonic temporal `CausalSubgraph` retrieval from JSON options,
+// returning `(resultJSON, inducedSubgraph, error)`.
+func (g *Graph) CausalSubgraphJSON(ctx context.Context, optsJSON string) (string, *Graph, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	defer unlock()
+	resJSON, rawSub, err := ffi.GraphCausalSubgraphJSON(ptr, optsJSON)
+	if err != nil {
+		return "", nil, wrapErr(err)
+	}
+	return resJSON, newGraph(rawSub), nil
+}
+
 // RemoveEdges deletes `(Src, Dst)` edges via delta tombstones.
 func (g *Graph) RemoveEdges(ctx context.Context, edges []Edge) error {
 	ptr, unlock, err := g.accessMut(ctx)

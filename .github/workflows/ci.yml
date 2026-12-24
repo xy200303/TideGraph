@@ -31,21 +31,21 @@ jobs:
       - name: Verify CPU-only default dependency graph (no GPU drivers or heavy RPC runtimes)
         run: |
           TREE="$(cargo tree -p tidegraph --locked)"
-          for forbidden in wgpu cudarc tokio tonic arrow-flight governor postgres redb; do
+          for forbidden in wgpu cudarc tokio tonic arrow-flight governor postgres redb object_store; do
             if echo "$TREE" | grep -q -w "$forbidden"; then
               echo "error: default tidegraph build unexpectedly depends on '$forbidden'" >&2
               exit 1
             fi
           done
-      - name: Strict Clippy (CPU, GPU, PostgreSQL, redb & Arrow Flight features)
+      - name: Strict Clippy (CPU, GPU, PostgreSQL, redb, object_store & Arrow Flight features)
         run: |
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo clippy --workspace --all-targets --locked --features tidegraph/gpu -- -D warnings
-          cargo clippy --workspace --all-targets --locked --features tidegraph/postgres,tidegraph/redb,tg-ffi/postgres,tg-ffi/redb,tg-server/flight,tg-server/postgres,tg-server/redb -- -D warnings
+          cargo clippy --workspace --all-targets --locked --features tidegraph/postgres,tidegraph/redb,tidegraph/object-store,tidegraph/flight,tg-ffi/postgres,tg-ffi/redb,tg-ffi/object-store,tg-ffi/flight,tg-server/flight,tg-server/postgres,tg-server/redb,tg-server/object-store -- -D warnings
       - name: Run parity, C-ABI & Arrow Flight integration tests
         run: |
           cargo test --workspace --locked
-          cargo test -p tg-core -p tidegraph -p tg-ffi -p tg-server --features tg-core/postgres,tg-core/redb,tidegraph/postgres,tidegraph/redb,tg-ffi/postgres,tg-ffi/redb,tg-server/flight,tg-server/postgres,tg-server/redb --locked
+          cargo test -p tg-core -p tidegraph -p tg-ffi -p tg-server --features tg-core/postgres,tg-core/redb,tg-core/object-store,tidegraph/postgres,tidegraph/redb,tidegraph/object-store,tidegraph/flight,tg-ffi/postgres,tg-ffi/redb,tg-ffi/object-store,tg-ffi/flight,tg-server/flight,tg-server/postgres,tg-server/redb,tg-server/object-store --locked
           cargo test -p tidegraph --features gpu --test powerlaw_parity --locked
 
   go-sdk:
@@ -59,8 +59,8 @@ jobs:
           cache: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Build tidegraphd (Arrow Flight + PostgreSQL + redb) & libtidegraph_ffi
-        run: cargo build -p tg-server -p tg-ffi --features tg-server/flight,tg-server/postgres,tg-server/redb,tg-ffi/postgres,tg-ffi/redb --release --locked
+      - name: Build tidegraphd (TideGraphService gRPC + Arrow Flight + PostgreSQL + redb + object_store) & libtidegraph_ffi
+        run: cargo build -p tg-server -p tg-ffi --features tg-server/flight,tg-server/postgres,tg-server/redb,tg-server/object-store,tg-ffi/postgres,tg-ffi/redb,tg-ffi/object-store,tg-ffi/flight --release --locked
       - name: Remote client & Arrow Flight E2E mode (CGO_ENABLED=0, no native library linked)
         working-directory: sdks/go
         env:

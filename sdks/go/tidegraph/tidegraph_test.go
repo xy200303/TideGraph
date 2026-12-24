@@ -7,6 +7,12 @@ import (
 	"regexp"
 	"sync"
 	"testing"
+
+	"github.com/apache/arrow-go/v18/arrow/flight"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 func TestSDKVersionFormat(t *testing.T) {
@@ -82,6 +88,29 @@ func TestInvalidClusterConfigRejected(t *testing.T) {
 	}
 }
 
+type mockFlightWorker struct {
+	flight.BaseFlightServer
+	expectedBearer string
+	engine         string
+}
+
+func (m *mockFlightWorker) DoAction(action *flight.Action, stream flight.FlightService_DoActionServer) error {
+	md, ok := metadata.FromIncomingContext(stream.Context())
+	if !ok {
+		return status.Error(codes.Unauthenticated, "missing metadata")
+	}
+	vals := md.Get("authorization")
+	if len(vals) == 0 || vals[0] != m.expectedBearer {
+		return status.Error(codes.Unauthenticated, "invalid bearer token")
+	}
+	if action.GetType() != "ping" {
+		return status.Error(codes.Unimplemented, "unsupported action")
+	}
+	return stream.Send(&flight.Result{
+		Body: []byte(`{"status":"ok","version":"0.5.0","engine":"` + m.engine + `"}`),
+	})
+}
+
 func TestPingWorkersRPCWithAuthToken(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -89,38 +118,16 @@ func TestPingWorkersRPCWithAuthToken(t *testing.T) {
 	}
 	defer ln.Close()
 
-	go func() {
-		conn, acceptErr := ln.Accept()
-		if acceptErr != nil {
-			return
-		}
-		defer conn.Close()
-
-		var hdr [24]byte
-		if _, rErr := conn.Read(hdr[:]); rErr != nil {
-			return
-		}
-		tok := make([]byte, hdr[16])
-		if _, rErr := conn.Read(tok); rErr != nil {
-			return
-		}
-		var okHdr [24]byte
-		copy(okHdr[0:4], "TGD1")
-		okHdr[4] = 200
-		okHdr[16] = 2
-		_, _ = conn.Write(okHdr[:])
-		_, _ = conn.Write([]byte("ok"))
-
-		if _, rErr := conn.Read(hdr[:]); rErr != nil {
-			return
-		}
-		okHdr[16] = 3
-		_, _ = conn.Write(okHdr[:])
-		_, _ = conn.Write([]byte("cpu"))
-	}()
+	gs := grpc.NewServer()
+	flight.RegisterFlightServiceServer(gs, &mockFlightWorker{
+		expectedBearer: "Bearer go-sec-9",
+		engine:         "cpu",
+	})
+	defer gs.Stop()
+	go func() { _ = gs.Serve(ln) }()
 
 	cluster, err := DialCluster(ClusterConfig{
-		Peers: []string{ln.Addr().String()},
+		Peers: []string{"flight://" + ln.Addr().String()},
 		Token: "go-sec-9",
 	})
 	if err != nil {
@@ -134,5 +141,17 @@ func TestPingWorkersRPCWithAuthToken(t *testing.T) {
 	}
 	if len(engines) != 1 || engines[0] != "cpu" {
 		t.Fatalf("expected ['cpu'], got %v", engines)
+	}
+
+	badCluster, err := DialCluster(ClusterConfig{
+		Peers: []string{ln.Addr().String()},
+		Token: "wrong-token",
+	})
+	if err != nil {
+		t.Fatalf("DialCluster failed: %v", err)
+	}
+	defer badCluster.Close()
+	if _, err := badCluster.PingWorkersRPC(context.Background(), 2000); err == nil {
+		t.Fatal("expected unauthenticated error for wrong bearer token")
 	}
 }

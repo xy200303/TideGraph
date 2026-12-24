@@ -96,6 +96,8 @@ type FlightPageRankOptions struct {
 	// RoaringMask restricts traversal strictly to vertices inside standard portable 32-bit
 	// RoaringBitmap bytes (from [EncodeRoaring] or PostgreSQL `pg_roaringbitmap`).
 	RoaringMask []byte
+	// MinRequiredSeq enforces Read-Your-Writes consistency on mounted spaces (`applied_seq >= MinRequiredSeq`).
+	MinRequiredSeq int64
 }
 
 // NodeScore pairs a 0-based `NodeID` with its computed centrality / PPR `Score`.
@@ -111,18 +113,31 @@ type FlightSubgraph struct {
 	Edges    []Edge
 }
 
-// FlightClient communicates with `tidegraphd --flight-listen` using the official Apache Arrow Flight
-// gRPC protocol (`CGO_ENABLED=0` compatible).
+// FlightClient communicates with `tidegraphd --listen` using both strongly-typed
+// `tidegraph.v1.TideGraphService` Protobuf gRPC and official Apache Arrow Flight (`FlightService`)
+// over a single shared HTTP/2 `*grpc.ClientConn` (`100% CGO_ENABLED=0` compatible).
 type FlightClient struct {
 	mu     sync.RWMutex
+	addr   string
+	conn   *grpc.ClientConn
 	client flight.Client
 	token  string
 	closed bool
 }
 
-// DialFlight opens an Apache Arrow Flight gRPC client connection to `tidegraphd`.
+func normalizeDialAddr(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	for _, prefix := range []string{"http://", "https://", "grpc://", "flight://", "tcp://"} {
+		if strings.HasPrefix(trimmed, prefix) {
+			return strings.TrimPrefix(trimmed, prefix)
+		}
+	}
+	return trimmed
+}
+
+// DialFlight opens a unified gRPC + Apache Arrow Flight client connection to `tidegraphd`.
 func DialFlight(cfg FlightConfig) (*FlightClient, error) {
-	addr := strings.TrimSpace(cfg.Addr)
+	addr := normalizeDialAddr(cfg.Addr)
 	if addr == "" {
 		return nil, fmt.Errorf("%w: FlightConfig.Addr must not be empty", ErrInvalidConfig)
 	}
@@ -141,14 +156,32 @@ func DialFlight(cfg FlightConfig) (*FlightClient, error) {
 		grpc.MaxCallSendMsgSize(maxBytes),
 	))
 
-	cl, err := flight.NewClientWithMiddleware(addr, nil, nil, opts...)
+	conn, err := grpc.NewClient(addr, opts...)
 	if err != nil {
 		return nil, err
 	}
+	cl := flight.NewClientFromConn(conn, nil)
 	return &FlightClient{
+		addr:   addr,
+		conn:   conn,
 		client: cl,
 		token:  strings.TrimSpace(cfg.Token),
 	}, nil
+}
+
+func (fc *FlightClient) grpcConnCtx(ctx context.Context) (*grpc.ClientConn, context.Context, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	fc.mu.RLock()
+	defer fc.mu.RUnlock()
+	if fc.closed {
+		return nil, nil, ErrClosedHandle
+	}
+	if fc.token != "" {
+		ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+fc.token)
+	}
+	return fc.conn, ctx, nil
 }
 
 func (fc *FlightClient) authCtx(ctx context.Context) (flight.Client, context.Context, error) {
@@ -442,6 +475,9 @@ func (fc *FlightClient) queryScores(
 	}
 	if len(opts.RoaringMask) > 0 {
 		ticket["roaring_mask_hex"] = hex.EncodeToString(opts.RoaringMask)
+	}
+	if opts.MinRequiredSeq > 0 {
+		ticket["min_required_seq"] = opts.MinRequiredSeq
 	}
 	rawTicket, err := json.Marshal(ticket)
 	if err != nil {

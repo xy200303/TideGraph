@@ -9,9 +9,9 @@
 
 /* Library version. scripts/check_versions.py keeps it equal to the workspace Cargo.toml. */
 #define TG_VERSION_MAJOR 0
-#define TG_VERSION_MINOR 4
-#define TG_VERSION_PATCH 7
-#define TG_VERSION_STRING "0.4.7"
+#define TG_VERSION_MINOR 5
+#define TG_VERSION_PATCH 0
+#define TG_VERSION_STRING "0.5.0"
 
 #ifdef __cplusplus
 extern "C" {
@@ -828,6 +828,58 @@ TgStatus tg_export_node_labels_pg(
 
 bool tg_has_postgres_backend(void);
 bool tg_has_redb_backend(void);
+bool tg_has_object_store_backend(void);
+
+/* Typed provenance edges, object_store GraphAr URI reader, GraphRAG ContextSubgraph & CausalSubgraph. */
+TgStatus tg_import_graphar_uri(
+    const char* uri,
+    TgGraph** out_graph
+);
+
+TgStatus tg_import_typed_edges(
+    size_t num_nodes_hint,
+    const uint32_t* src_ids,
+    const uint32_t* dst_ids,
+    const float* weights,
+    const uint16_t* edge_types,
+    const int64_t* edge_seq_ids,
+    size_t num_edges,
+    const uint16_t* node_types,
+    size_t node_types_len,
+    bool directed,
+    TgGraph** out_graph
+);
+
+TgStatus tg_graph_add_typed_edges(
+    TgGraph* graph,
+    const uint32_t* src_ids,
+    const uint32_t* dst_ids,
+    const float* weights,
+    const uint16_t* edge_types,
+    const int64_t* edge_seq_ids,
+    size_t num_edges
+);
+
+TgStatus tg_graph_set_node_types(
+    TgGraph* graph,
+    const uint32_t* node_ids,
+    const uint16_t* node_types,
+    size_t count
+);
+
+TgStatus tg_graph_context_subgraph_json(
+    const TgGraph* graph,
+    const char* opts_json,
+    char** out_result_json,
+    TgGraph** out_subgraph
+);
+
+TgStatus tg_graph_causal_subgraph_json(
+    const TgGraph* graph,
+    const char* opts_json,
+    char** out_result_json,
+    TgGraph** out_subgraph
+);
 
 /* Portable 32-bit RoaringBitmap node-mask serialization & zero-copy masked graph analytics. */
 TgStatus tg_encode_roaring(

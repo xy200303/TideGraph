@@ -11,7 +11,6 @@ import (
 	"unsafe"
 
 	"github.com/xy200303/TideGraph/sdks/go/internal/ffi"
-	"github.com/xy200303/TideGraph/sdks/go/internal/wire"
 )
 
 // FeatureSet wraps a native rarity-ordered bipartite node-feature set handle.
@@ -337,7 +336,27 @@ type Cluster struct {
 	closed bool
 }
 
-// DialCluster validates and creates a peer-to-peer `tidegraphd` cluster handle.
+func parseClusterEndpoint(rawURL string) (string, error) {
+	trimmed := strings.TrimSpace(rawURL)
+	if strings.Contains(trimmed, "://") {
+		for _, prefix := range []string{"http://", "https://", "grpc://", "flight://", "tcp://"} {
+			if strings.HasPrefix(trimmed, prefix) {
+				hostPort := strings.TrimPrefix(trimmed, prefix)
+				if _, _, err := net.SplitHostPort(hostPort); err != nil {
+					return "", fmt.Errorf("%w: invalid host:port in %q: %v", ErrInvalidConfig, rawURL, err)
+				}
+				return hostPort, nil
+			}
+		}
+		return "", fmt.Errorf("%w: unsupported cluster scheme in %q (expected host:port or http/grpc/flight/tcp://host:port)", ErrInvalidConfig, rawURL)
+	}
+	if _, _, err := net.SplitHostPort(trimmed); err != nil {
+		return "", fmt.Errorf("%w: invalid host:port in %q: %v", ErrInvalidConfig, rawURL, err)
+	}
+	return trimmed, nil
+}
+
+// DialCluster validates and creates a peer-to-peer `tidegraphd` Arrow Flight cluster handle.
 func DialCluster(cfg ClusterConfig) (*Cluster, error) {
 	if len(cfg.Peers) == 0 {
 		return nil, fmt.Errorf("%w: Peers must be non-empty", ErrInvalidConfig)
@@ -347,7 +366,7 @@ func DialCluster(cfg ClusterConfig) (*Cluster, error) {
 	}
 	normalized := make([]string, 0, len(cfg.Peers))
 	for _, p := range cfg.Peers {
-		addr, err := wire.ParseEndpoint(p, ErrInvalidConfig)
+		addr, err := parseClusterEndpoint(p)
 		if err != nil {
 			return nil, err
 		}
@@ -382,8 +401,8 @@ func (c *Cluster) PingPeers(ctx context.Context, timeoutMs int64) error {
 	return nil
 }
 
-// PingWorkersRPC executes an authenticated `TGD1` binary `OP_PING` frame exchange against every
-// worker (`CGO_ENABLED=0`) and returns each worker's active local engine name.
+// PingWorkersRPC executes an authenticated Apache Arrow Flight `DoAction("ping")` RPC against every
+// worker (`100% CGO_ENABLED=0`) and returns each worker's active local engine name.
 func (c *Cluster) PingWorkersRPC(ctx context.Context, timeoutMs int64) ([]string, error) {
 	c.mu.RLock()
 	closed := c.closed
@@ -394,28 +413,28 @@ func (c *Cluster) PingWorkersRPC(ctx context.Context, timeoutMs int64) ([]string
 	if closed {
 		return nil, ErrClosedHandle
 	}
+	if timeoutMs <= 0 {
+		timeoutMs = 5000
+	}
 	timeout := time.Duration(timeoutMs) * time.Millisecond
-	dialer := net.Dialer{Timeout: timeout}
 	engines := make([]string, 0, len(peers))
 
 	for _, addr := range peers {
-		conn, err := dialer.DialContext(ctx, "tcp", addr)
+		fc, err := DialFlight(FlightConfig{
+			Addr:  addr,
+			Token: token,
+		})
 		if err != nil {
 			return nil, err
 		}
-		_ = conn.SetDeadline(time.Now().Add(timeout))
-		if token != "" {
-			if _, rpcErr := wire.RoundTrip(conn, wire.OpAuth, 0, []byte(token)); rpcErr != nil {
-				_ = conn.Close()
-				return nil, rpcErr
-			}
-		}
-		resp, rpcErr := wire.RoundTrip(conn, wire.OpPing, 0, nil)
-		_ = conn.Close()
+		pCtx, cancel := context.WithTimeout(ctx, timeout)
+		status, rpcErr := fc.Ping(pCtx)
+		cancel()
+		_ = fc.Close()
 		if rpcErr != nil {
 			return nil, rpcErr
 		}
-		engines = append(engines, string(resp))
+		engines = append(engines, status.Engine)
 	}
 	return engines, nil
 }

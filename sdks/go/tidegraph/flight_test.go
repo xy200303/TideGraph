@@ -11,6 +11,9 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 )
 
 func TestPureGoRoaringEncodeDecodeRoundtrip(t *testing.T) {
@@ -242,5 +245,122 @@ func TestFlightClientEndToEndWithTidegraphd(t *testing.T) {
 	dropped, err := client.DropGraph(ctx, "hub_kg")
 	if err != nil || !dropped {
 		t.Fatalf("DropGraph = (%v, %v), want (true, nil)", dropped, err)
+	}
+
+	// 6. Verify HTTP/1.1 `/readyz` health probe on the exact same port:
+	hz, err := client.Healthz(ctx)
+	if err != nil {
+		t.Fatalf("Healthz: %v", err)
+	}
+	if hz.Status != "ok" || hz.Service != "tidegraphd" {
+		t.Fatalf("Healthz = %+v, want status=ok service=tidegraphd", hz)
+	}
+
+	// 7. Verify strongly-typed `TideGraphService` Protobuf gRPC on the EXACT SAME `*FlightClient` connection:
+	svcPing, err := client.PingService(ctx)
+	if err != nil || svcPing.Status != "ok" {
+		t.Fatalf("PingService = (%+v, %v), want status=ok", svcPing, err)
+	}
+
+	const (
+		u1 = "0193f000-0000-7000-8000-0000000000a1"
+		u2 = "0193f000-0000-7000-8000-0000000000a2"
+		u3 = "0193f000-0000-7000-8000-0000000000a3"
+		u4 = "0193f000-0000-7000-8000-0000000000a4"
+	)
+	mounted, err := client.MountSpace(ctx, MountSpaceRequest{
+		SpaceID:    "tenant_go_space",
+		Format:     "edges",
+		Directed:   true,
+		AppliedSeq: 20,
+		InlineEdges: []DeltaEdge{
+			{SrcKey: u1, DstKey: u2, Weight: 2.0, HasTimestamp: true, TimestampMs: 100, EdgeType: 1, EdgeSeqID: 20},
+		},
+		NodeTypes: []NodeTypeEntry{
+			{NodeKey: u1, NodeType: 1},
+			{NodeKey: u2, NodeType: 2},
+		},
+	})
+	if err != nil || mounted.AppliedSeq != 20 || mounted.NumNodes != 2 {
+		t.Fatalf("MountSpace = (%+v, %v), want AppliedSeq=20 NumNodes=2", mounted, err)
+	}
+
+	updated, err := client.ApplyDelta(ctx, ApplyDeltaRequest{
+		SpaceID: "tenant_go_space",
+		SeqID:   21,
+		Upserts: []DeltaEdge{
+			{SrcKey: u2, DstKey: u3, Weight: 3.0, HasTimestamp: true, TimestampMs: 250, EdgeType: 2, EdgeSeqID: 21},
+			{SrcKey: u2, DstKey: u4, Weight: 1.0, HasTimestamp: true, TimestampMs: 50, EdgeType: 2, EdgeSeqID: 22},
+		},
+	})
+	if err != nil || updated.AppliedSeq != 21 || updated.NumNodes != 4 {
+		t.Fatalf("ApplyDelta = (%+v, %v), want AppliedSeq=21 NumNodes=4", updated, err)
+	}
+
+	// Read-Your-Writes `QueryContextSubgraph` (`MinRequiredSeq: 21` succeeds, `999` returns `FailedPrecondition`):
+	ctxSub, err := client.QueryContextSubgraph(ctx, ContextSubgraphRequest{
+		SpaceID:        "tenant_go_space",
+		MinRequiredSeq: 21,
+		Anchors:        []ContextAnchor{{ExternalID: u1, Score: 1.0}},
+		MaxNodes:       16,
+		MaxEdges:       16,
+		MaxHops:        3,
+	})
+	if err != nil || ctxSub.AppliedSeq != 21 || len(ctxSub.Nodes) < 3 {
+		t.Fatalf("QueryContextSubgraph = (%+v, %v), want AppliedSeq=21 and >=3 nodes", ctxSub, err)
+	}
+	if _, err := client.QueryContextSubgraph(ctx, ContextSubgraphRequest{
+		SpaceID:        "tenant_go_space",
+		MinRequiredSeq: 999,
+		Anchors:        []ContextAnchor{{ExternalID: u1, Score: 1.0}},
+	}); grpcstatus.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("expected FailedPrecondition on stale watermark, got %v", err)
+	}
+
+	// Monotonic `QueryCausalSubgraph` (`u1 --100--> u2 --250--> u3` reached, out-of-order `u2 --50--> u4` rejected!):
+	causalSub, err := client.QueryCausalSubgraph(ctx, CausalSubgraphRequest{
+		SpaceID:        "tenant_go_space",
+		MinRequiredSeq: 21,
+		Seeds:          []CausalSeed{{ExternalID: u1}},
+		Order:          CausalOrderStrictlyIncreasing,
+		MaxHops:        4,
+	})
+	if err != nil || len(causalSub.Nodes) != 3 {
+		t.Fatalf("QueryCausalSubgraph = (%+v, %v), want 3 causal nodes (excluding out-of-order u4)", causalSub, err)
+	}
+
+	// Hibernate, wake on GetSpace, CompactSpace, Cluster.PingWorkersRPC, and UnmountSpace:
+	hib, err := client.HibernateSpace(ctx, "tenant_go_space")
+	if err != nil || !hib {
+		t.Fatalf("HibernateSpace = (%v, %v), want (true, nil)", hib, err)
+	}
+	woken, err := client.GetSpace(ctx, "tenant_go_space", 21)
+	if err != nil || woken.AppliedSeq != 21 || woken.NumNodes != 4 {
+		t.Fatalf("GetSpace after HibernateSpace = (%+v, %v)", woken, err)
+	}
+	compRes, err := client.CompactSpace(ctx, CompactSpaceRequest{
+		SpaceID:      "tenant_go_space",
+		ReclaimHoles: true,
+	})
+	if err != nil || compRes.Space.PendingSegments != 0 {
+		t.Fatalf("CompactSpace = (%+v, %v)", compRes, err)
+	}
+
+	cluster, err := DialCluster(ClusterConfig{
+		Peers: []string{addr},
+		Token: token,
+	})
+	if err != nil {
+		t.Fatalf("DialCluster: %v", err)
+	}
+	defer cluster.Close()
+	engines, err := cluster.PingWorkersRPC(ctx, 2000)
+	if err != nil || len(engines) != 1 || engines[0] != "cpu" {
+		t.Fatalf("Cluster.PingWorkersRPC against tidegraphd = (%v, %v), want [cpu]", engines, err)
+	}
+
+	unmounted, err := client.UnmountSpace(ctx, "tenant_go_space")
+	if err != nil || !unmounted {
+		t.Fatalf("UnmountSpace = (%v, %v), want (true, nil)", unmounted, err)
 	}
 }

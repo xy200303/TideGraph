@@ -931,3 +931,40 @@ def test_roaring_bitmap_masks_and_redb_meta_store(tmp_path: Any) -> None:
     assert dg.edge_weight(1, 2) == 3.5
     assert store.clear_delta("kg", 42) == 1
 
+
+def test_typed_provenance_context_and_causal_subgraphs() -> None:
+    assert isinstance(tg.has_object_store_backend(), bool)
+    g = tg.import_typed_edges(
+        [
+            (0, 1, 2.0, 1, 9001),
+            (1, 2, 2.0, 2, 9002),
+            (3, 2, 2.0, 2, 9003),
+        ],
+        directed=True,
+        num_nodes=4,
+        node_types=[1, 2, 3, 1],
+    )
+    assert g.node_type(2) == 3
+    g.add_typed_edges([(2, 0, 1.0, 3, 9004)])
+    g.set_node_types([(2, 5)])
+    ctx = g.context_subgraph([(0, 1.0), (3, 1.0)], max_nodes=8, max_edges=8)
+    node_ids = {n.node_id for n in ctx.nodes}
+    assert {0, 1, 2, 3}.issubset(node_ids)
+    seq_ids = {e.edge_seq_id for e in ctx.edges}
+    assert 9001 in seq_ids and 9003 in seq_ids
+    assert ctx.subgraph.num_nodes == len(ctx.nodes)
+
+    gt = tg.import_temporal_edges(
+        [
+            (0, 1, 1.0, 100),
+            (1, 2, 1.0, 250),
+            (1, 3, 1.0, 50),
+        ],
+        directed=True,
+        num_nodes=4,
+    )
+    causal = gt.causal_subgraph([0], order="strictly_increasing")
+    c_ids = {n.node_id for n in causal.nodes}
+    assert c_ids == {0, 1, 2}
+
+

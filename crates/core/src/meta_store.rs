@@ -36,6 +36,11 @@ mod imp {
 
     const KEY_TO_ID: TableDefinition<&str, u32> = TableDefinition::new("vertex_key_to_id");
     const ID_TO_KEY: TableDefinition<u32, &str> = TableDefinition::new("vertex_id_to_key");
+    const SPACE_KEY_TO_ID: TableDefinition<(&str, &str), u32> =
+        TableDefinition::new("space_vertex_key_to_id");
+    const SPACE_ID_TO_KEY: TableDefinition<(&str, u32), &str> =
+        TableDefinition::new("space_vertex_id_to_key");
+    const SPACE_NEXT_ID: TableDefinition<&str, u32> = TableDefinition::new("space_next_vertex_id");
     const WATERMARKS: TableDefinition<&str, &[u8]> = TableDefinition::new("graph_watermarks");
     const DELTA_LOG: TableDefinition<(&str, i64), &[u8]> = TableDefinition::new("graph_delta_log");
 
@@ -161,6 +166,9 @@ mod imp {
                 let write_txn = db.begin_write().map_err(redb_err)?;
                 let _ = write_txn.open_table(KEY_TO_ID).map_err(redb_err)?;
                 let _ = write_txn.open_table(ID_TO_KEY).map_err(redb_err)?;
+                let _ = write_txn.open_table(SPACE_KEY_TO_ID).map_err(redb_err)?;
+                let _ = write_txn.open_table(SPACE_ID_TO_KEY).map_err(redb_err)?;
+                let _ = write_txn.open_table(SPACE_NEXT_ID).map_err(redb_err)?;
                 let _ = write_txn.open_table(WATERMARKS).map_err(redb_err)?;
                 let _ = write_txn.open_table(DELTA_LOG).map_err(redb_err)?;
                 write_txn.commit().map_err(redb_err)?;
@@ -244,6 +252,174 @@ mod imp {
             let read_txn = self.db.begin_read().map_err(redb_err)?;
             let k2i = read_txn.open_table(KEY_TO_ID).map_err(redb_err)?;
             Ok(k2i.len().map_err(redb_err)? as u32)
+        }
+
+        /// Intern external string/UUID vertex keys scoped to multi-tenant `space_id`.
+        pub fn intern_space_nodes(&self, space_id: &str, keys: &[&str]) -> Result<Vec<u32>> {
+            if space_id.trim().is_empty() {
+                return Err(Error::InvalidArgument("space_id must not be empty".into()));
+            }
+            if keys.is_empty() {
+                return Ok(Vec::new());
+            }
+            let mut out = vec![u32::MAX; keys.len()];
+            let mut any_missing = false;
+            {
+                let read_txn = self.db.begin_read().map_err(redb_err)?;
+                let k2i = read_txn.open_table(SPACE_KEY_TO_ID).map_err(redb_err)?;
+                for (idx, &k) in keys.iter().enumerate() {
+                    if let Some(guard) = k2i.get((space_id, k)).map_err(redb_err)? {
+                        out[idx] = guard.value();
+                    } else {
+                        any_missing = true;
+                    }
+                }
+            }
+            if !any_missing {
+                return Ok(out);
+            }
+
+            let write_txn = self.db.begin_write().map_err(redb_err)?;
+            {
+                let mut k2i = write_txn.open_table(SPACE_KEY_TO_ID).map_err(redb_err)?;
+                let mut i2k = write_txn.open_table(SPACE_ID_TO_KEY).map_err(redb_err)?;
+                let mut next_tbl = write_txn.open_table(SPACE_NEXT_ID).map_err(redb_err)?;
+                let mut next_id = next_tbl
+                    .get(space_id)
+                    .map_err(redb_err)?
+                    .map(|g| g.value())
+                    .unwrap_or(0);
+
+                for (idx, &k) in keys.iter().enumerate() {
+                    if out[idx] != u32::MAX {
+                        continue;
+                    }
+                    let assigned = if let Some(guard) = k2i.get((space_id, k)).map_err(redb_err)? {
+                        guard.value()
+                    } else {
+                        if next_id == u32::MAX {
+                            return Err(Error::InvalidArgument(
+                                "space vertex dictionary exceeded u32::MAX entries".into(),
+                            ));
+                        }
+                        let id = next_id;
+                        next_id += 1;
+                        k2i.insert((space_id, k), id).map_err(redb_err)?;
+                        i2k.insert((space_id, id), k).map_err(redb_err)?;
+                        id
+                    };
+                    out[idx] = assigned;
+                }
+                next_tbl.insert(space_id, next_id).map_err(redb_err)?;
+            }
+            write_txn.commit().map_err(redb_err)?;
+            Ok(out)
+        }
+
+        /// Lookup `u32` vertex ID for `key` inside `space_id`.
+        pub fn lookup_space_id(&self, space_id: &str, key: &str) -> Result<Option<u32>> {
+            let read_txn = self.db.begin_read().map_err(redb_err)?;
+            let k2i = read_txn.open_table(SPACE_KEY_TO_ID).map_err(redb_err)?;
+            Ok(k2i
+                .get((space_id, key))
+                .map_err(redb_err)?
+                .map(|g| g.value()))
+        }
+
+        /// Lookup external `UUID`/string key for `id` inside `space_id`.
+        pub fn lookup_space_key(&self, space_id: &str, id: u32) -> Result<Option<String>> {
+            let read_txn = self.db.begin_read().map_err(redb_err)?;
+            let i2k = read_txn.open_table(SPACE_ID_TO_KEY).map_err(redb_err)?;
+            Ok(i2k
+                .get((space_id, id))
+                .map_err(redb_err)?
+                .map(|g| g.value().to_string()))
+        }
+
+        /// Current high-water vertex count allocated inside `space_id`.
+        pub fn num_space_nodes(&self, space_id: &str) -> Result<u32> {
+            let read_txn = self.db.begin_read().map_err(redb_err)?;
+            let next_tbl = read_txn.open_table(SPACE_NEXT_ID).map_err(redb_err)?;
+            Ok(next_tbl
+                .get(space_id)
+                .map_err(redb_err)?
+                .map(|g| g.value())
+                .unwrap_or(0))
+        }
+
+        /// Export dense `0..num_space_nodes` external vertex keys for `space_id`.
+        pub fn export_space_names(&self, space_id: &str) -> Result<Vec<String>> {
+            let read_txn = self.db.begin_read().map_err(redb_err)?;
+            let next_tbl = read_txn.open_table(SPACE_NEXT_ID).map_err(redb_err)?;
+            let n = next_tbl
+                .get(space_id)
+                .map_err(redb_err)?
+                .map(|g| g.value())
+                .unwrap_or(0) as usize;
+            if n == 0 {
+                return Ok(Vec::new());
+            }
+            let mut out: Vec<String> = (0..n).map(|i| i.to_string()).collect();
+            let i2k = read_txn.open_table(SPACE_ID_TO_KEY).map_err(redb_err)?;
+            for item in i2k
+                .range((space_id, 0_u32)..=(space_id, u32::MAX))
+                .map_err(redb_err)?
+            {
+                let (k_g, v_g) = item.map_err(redb_err)?;
+                let (_, id) = k_g.value();
+                if (id as usize) < out.len() {
+                    out[id as usize] = v_g.value().to_string();
+                }
+            }
+            Ok(out)
+        }
+
+        /// Atomically rewrite the `space_id` vertex dictionary after hole-reclaiming compaction
+        /// (`ordered_keys[new_id]` becomes the canonical `0..N_alive-1` mapping).
+        pub fn replace_space_dictionary(
+            &self,
+            space_id: &str,
+            ordered_keys: &[String],
+        ) -> Result<()> {
+            if space_id.trim().is_empty() {
+                return Err(Error::InvalidArgument("space_id must not be empty".into()));
+            }
+            let write_txn = self.db.begin_write().map_err(redb_err)?;
+            {
+                let mut k2i = write_txn.open_table(SPACE_KEY_TO_ID).map_err(redb_err)?;
+                let mut i2k = write_txn.open_table(SPACE_ID_TO_KEY).map_err(redb_err)?;
+                let mut next_tbl = write_txn.open_table(SPACE_NEXT_ID).map_err(redb_err)?;
+
+                let mut old_ids = Vec::new();
+                let mut old_keys = Vec::new();
+                for item in i2k
+                    .range((space_id, 0_u32)..=(space_id, u32::MAX))
+                    .map_err(redb_err)?
+                {
+                    let (kg, vg) = item.map_err(redb_err)?;
+                    old_ids.push(kg.value().1);
+                    old_keys.push(vg.value().to_string());
+                }
+                for id in old_ids {
+                    let _ = i2k.remove((space_id, id)).map_err(redb_err)?;
+                }
+                for key in old_keys {
+                    let _ = k2i.remove((space_id, key.as_str())).map_err(redb_err)?;
+                }
+
+                for (new_id, key) in ordered_keys.iter().enumerate() {
+                    let uid = new_id as u32;
+                    k2i.insert((space_id, key.as_str()), uid)
+                        .map_err(redb_err)?;
+                    i2k.insert((space_id, uid), key.as_str())
+                        .map_err(redb_err)?;
+                }
+                next_tbl
+                    .insert(space_id, ordered_keys.len() as u32)
+                    .map_err(redb_err)?;
+            }
+            write_txn.commit().map_err(redb_err)?;
+            Ok(())
         }
 
         /// Persist the latest upstream sequence ID (`last_seq_id`) and optional snapshot file path for `graph_name`.
@@ -403,6 +579,34 @@ mod imp {
         }
 
         pub fn num_interned_nodes(&self) -> Result<u32> {
+            Err(not_enabled())
+        }
+
+        pub fn intern_space_nodes(&self, _space_id: &str, _keys: &[&str]) -> Result<Vec<u32>> {
+            Err(not_enabled())
+        }
+
+        pub fn lookup_space_id(&self, _space_id: &str, _key: &str) -> Result<Option<u32>> {
+            Err(not_enabled())
+        }
+
+        pub fn lookup_space_key(&self, _space_id: &str, _id: u32) -> Result<Option<String>> {
+            Err(not_enabled())
+        }
+
+        pub fn num_space_nodes(&self, _space_id: &str) -> Result<u32> {
+            Err(not_enabled())
+        }
+
+        pub fn export_space_names(&self, _space_id: &str) -> Result<Vec<String>> {
+            Err(not_enabled())
+        }
+
+        pub fn replace_space_dictionary(
+            &self,
+            _space_id: &str,
+            _ordered_keys: &[String],
+        ) -> Result<()> {
             Err(not_enabled())
         }
 

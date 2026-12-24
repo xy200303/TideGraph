@@ -9,12 +9,15 @@
 #![allow(clippy::result_large_err)]
 
 use std::collections::{BTreeMap, HashMap};
+use std::convert::Infallible;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, RwLock};
+use std::task::{Context, Poll};
 
-use arrow_array::{ArrayRef, Float32Array, RecordBatch, UInt32Array};
+use arrow_array::{ArrayRef, Float32Array, Int64Array, RecordBatch, UInt16Array, UInt32Array};
 use arrow_flight::decode::FlightRecordBatchStream;
 use arrow_flight::encode::FlightDataEncoderBuilder;
 use arrow_flight::error::FlightError;
@@ -28,18 +31,29 @@ use arrow_schema::{DataType, Field, Schema};
 use bytes::Bytes;
 use futures_core::Stream;
 use futures_util::{StreamExt, TryStreamExt};
+use http_body::{Body as HttpBody, Frame as HttpFrame};
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc as tokio_mpsc, oneshot};
+use tonic::body::BoxBody;
 use tonic::transport::Server;
 use tonic::{Request, Response, Status, Streaming};
+use tower::{Layer, Service};
 
-use tg_core::{ArrowEdgeOpts, CsvEdgeOpts, Error, LocalMetaStore, PgEdgeOpts, Result};
-use tg_runtime::{
-    Engine, Graph, ensure_builtin_backends, has_postgres_backend, has_redb_backend, import_arrow,
-    import_csv_with, import_edges, import_graphar, import_ipc_mmap, import_pg_with, scan_csv_with,
-    scan_graphar, scan_ipc, scan_pg_with,
+use tg_core::{
+    ArrowEdgeOpts, CsvEdgeOpts, DeltaEdgeRecord, Error, LocalMetaStore, PgEdgeOpts, Result,
+    SpaceManager,
 };
+use tg_distributed::{
+    MAX_FLIGHT_WORKER_MSG_BYTES, RESP_ERR, WorkerState, decode_exchange_meta, encode_exchange_meta,
+};
+use tg_runtime::{
+    Engine, Graph, ensure_builtin_backends, has_object_store_backend, has_postgres_backend,
+    has_redb_backend, import_arrow, import_csv_with, import_edges, import_graphar, import_ipc_mmap,
+    import_pg_with, scan_csv_with, scan_graphar, scan_ipc, scan_pg_with,
+};
+
+use crate::grpc_service::{TideGraphGrpcService, TideGraphServiceServer};
 
 type BoxFlightStream<T> = Pin<Box<dyn Stream<Item = std::result::Result<T, Status>> + Send>>;
 
@@ -201,6 +215,8 @@ struct PutEdgesSpec {
     #[serde(default)]
     append: bool,
     #[serde(default)]
+    seq_id: Option<i64>,
+    #[serde(default)]
     src_col: Option<String>,
     #[serde(default)]
     dst_col: Option<String>,
@@ -209,6 +225,10 @@ struct PutEdgesSpec {
     #[serde(default)]
     timestamp_col: Option<String>,
     #[serde(default)]
+    edge_type_col: Option<String>,
+    #[serde(default)]
+    edge_seq_id_col: Option<String>,
+    #[serde(default)]
     num_nodes_hint: Option<usize>,
 }
 
@@ -216,6 +236,8 @@ struct PutEdgesSpec {
 struct QueryTicket {
     graph: String,
     op: String,
+    #[serde(default)]
+    min_required_seq: i64,
     #[serde(default)]
     engine: Option<String>,
     #[serde(default = "default_alpha")]
@@ -260,38 +282,104 @@ impl QueryTicket {
     }
 }
 
-/// Shared state for [`TideGraphFlightService`].
+/// Shared state for co-hosted [`TideGraphFlightService`], [`TideGraphGrpcService`],
+/// and distributed peer [`WorkerState`].
 #[derive(Clone)]
 pub struct TideGraphFlightService {
     graphs: Arc<RwLock<BTreeMap<String, Arc<RwLock<Graph>>>>>,
+    space_mgr: Arc<SpaceManager>,
+    worker_state: Arc<WorkerState>,
     meta_store: Option<LocalMetaStore>,
     default_engine: Engine,
     auth_token: Option<String>,
 }
 
 impl TideGraphFlightService {
-    /// Create a new Flight service instance with optional `LocalMetaStore` and bearer token.
+    /// Create a unified service instance with default cache directory, optional `LocalMetaStore`, and bearer token.
     pub fn new(
         default_engine: Engine,
         meta_store: Option<LocalMetaStore>,
         auth_token: Option<String>,
     ) -> Self {
+        let default_cache = std::env::temp_dir().join("tidegraphd_spaces");
+        Self::with_space_config(
+            default_engine,
+            meta_store,
+            auth_token,
+            default_cache,
+            128,
+            1_800_000,
+        )
+    }
+
+    /// Create a unified service instance with explicit [`SpaceManager`] hibernation configuration.
+    pub fn with_space_config(
+        default_engine: Engine,
+        meta_store: Option<LocalMetaStore>,
+        auth_token: Option<String>,
+        cache_dir: PathBuf,
+        max_resident_spaces: usize,
+        idle_ttl_ms: i64,
+    ) -> Self {
         ensure_builtin_backends();
+        let clean_token = auth_token.filter(|s| !s.is_empty());
+        let space_mgr = Arc::new(SpaceManager::new(
+            cache_dir,
+            meta_store.clone(),
+            max_resident_spaces,
+            idle_ttl_ms,
+        ));
+        let worker_state = Arc::new(WorkerState::new(
+            default_engine.clone(),
+            clean_token.clone(),
+        ));
         Self {
             graphs: Arc::new(RwLock::new(BTreeMap::new())),
+            space_mgr,
+            worker_state,
             meta_store,
             default_engine,
-            auth_token: auth_token.filter(|s| !s.is_empty()),
+            auth_token: clean_token,
         }
     }
 
-    /// Pre-register an in-memory or disk-scanned [`Graph`] under `name`.
+    /// Borrow the multi-tenant [`SpaceManager`].
+    pub fn space_manager(&self) -> &Arc<SpaceManager> {
+        &self.space_mgr
+    }
+
+    /// Borrow the distributed peer [`WorkerState`].
+    pub fn worker_state(&self) -> &Arc<WorkerState> {
+        &self.worker_state
+    }
+
+    /// Construct the companion strongly-typed [`TideGraphGrpcService`] sharing this service's [`SpaceManager`].
+    pub fn grpc_service(&self) -> TideGraphGrpcService {
+        let graphs_map = Arc::clone(&self.graphs);
+        TideGraphGrpcService::new(
+            Arc::clone(&self.space_mgr),
+            self.default_engine.clone(),
+            self.auth_token.clone(),
+        )
+        .with_hosted_graphs_provider(move || {
+            graphs_map
+                .read()
+                .map(|g| g.keys().cloned().collect())
+                .unwrap_or_default()
+        })
+    }
+
+    /// Pre-register an in-memory or disk-scanned [`Graph`] under `name` (also mounting in `SpaceManager` if in-memory).
     pub fn insert_graph(&self, name: impl Into<String>, graph: Graph) -> Result<()> {
+        let key = name.into();
+        if let Ok(csr) = graph.as_csr() {
+            let _ = self.space_mgr.mount_space(&key, csr.clone(), 0, None, None);
+        }
         let mut guard = self
             .graphs
             .write()
             .map_err(|_| Error::Internal("Flight graph registry lock poisoned".into()))?;
-        guard.insert(name.into(), Arc::new(RwLock::new(graph)));
+        guard.insert(key, Arc::new(RwLock::new(graph)));
         Ok(())
     }
 
@@ -454,6 +542,11 @@ impl TideGraphFlightService {
         }
 
         let summary = HostedGraphSummary::from_graph(&name, &g);
+        if let Ok(csr) = g.as_csr() {
+            let _ = self
+                .space_mgr
+                .mount_space(&name, csr.clone(), 0, None, None);
+        }
         let mut guard = self
             .graphs
             .write()
@@ -506,16 +599,62 @@ impl TideGraphFlightService {
     }
 
     fn execute_query_batch(&self, ticket: QueryTicket) -> std::result::Result<RecordBatch, Status> {
-        let g_arc = self.get_graph_arc(&ticket.graph)?;
         let engine = self.resolve_ticket_engine(ticket.engine.as_deref())?;
         let mask_opt = ticket.resolve_roaring_mask()?;
+
+        // Prefer Read-Your-Writes `SpaceManager` snapshot when `ticket.graph` is a mounted space
+        // and either `min_required_seq > 0` or `graphs` does not hold a separate DiskScanned handle:
+        let hosted_opt = {
+            let guard = self
+                .graphs
+                .read()
+                .map_err(|_| Status::internal("Flight graph registry lock poisoned"))?;
+            guard.get(&ticket.graph).cloned()
+        };
+        if ticket.min_required_seq > 0 || hosted_opt.is_none() {
+            if let Ok(snap) = self
+                .space_mgr
+                .load_snapshot_at_least(&ticket.graph, ticket.min_required_seq)
+            {
+                let csr = snap
+                    .materialize_csr()
+                    .map_err(crate::grpc_service::tg_err_to_grpc_status)?;
+                let temp_g = Graph::from_csr(csr);
+                return Self::run_query_on_graph(&temp_g, &ticket, engine, mask_opt.as_deref());
+            } else if ticket.min_required_seq > 0
+                && self.space_mgr.space_info(&ticket.graph).is_ok()
+            {
+                // Propagate Read-Your-Writes stale watermark failure (`FailedPrecondition`):
+                let err = self
+                    .space_mgr
+                    .load_snapshot_at_least(&ticket.graph, ticket.min_required_seq)
+                    .err()
+                    .unwrap_or_else(|| Error::Runtime("stale watermark".into()));
+                return Err(crate::grpc_service::tg_err_to_grpc_status(err));
+            }
+        }
+
+        let g_arc = hosted_opt.ok_or_else(|| {
+            Status::not_found(format!(
+                "hosted graph or space '{}' not found",
+                ticket.graph
+            ))
+        })?;
         let g = g_arc
             .read()
             .map_err(|_| Status::internal("graph read lock poisoned"))?;
+        Self::run_query_on_graph(&g, &ticket, engine, mask_opt.as_deref())
+    }
 
+    fn run_query_on_graph(
+        g: &Graph,
+        ticket: &QueryTicket,
+        engine: Engine,
+        mask_opt: Option<&[u8]>,
+    ) -> std::result::Result<RecordBatch, Status> {
         match ticket.op.as_str() {
             "pagerank" | "ppr" => {
-                let res = if let Some(ref mask) = mask_opt {
+                let res = if let Some(mask) = mask_opt {
                     if ticket.op == "pagerank" {
                         g.pagerank_roaring(ticket.alpha, ticket.max_iters, ticket.tol_l1, mask)
                             .map_err(tg_err_to_status)?
@@ -549,7 +688,7 @@ impl TideGraphFlightService {
                 build_score_batch(&res.scores, ticket.only_nonzero, ticket.top_k, meta)
             }
             "bfs" => {
-                let hops = if let Some(ref mask) = mask_opt {
+                let hops = if let Some(mask) = mask_opt {
                     g.bfs_roaring(ticket.source, mask)
                         .map_err(tg_err_to_status)?
                 } else {
@@ -558,7 +697,7 @@ impl TideGraphFlightService {
                 build_u32_column_batch("hops", &hops, HashMap::new())
             }
             "leiden" => {
-                let comm = if let Some(ref mask) = mask_opt {
+                let comm = if let Some(mask) = mask_opt {
                     g.leiden_roaring(ticket.resolution, mask)
                         .map_err(tg_err_to_status)?
                 } else {
@@ -608,7 +747,7 @@ impl TideGraphFlightService {
             "subgraph" | "induced_subgraph" | "filter_nodes" => {
                 let sub = match ticket.op.as_str() {
                     "subgraph" => {
-                        if let Some(ref mask) = mask_opt {
+                        if let Some(mask) = mask_opt {
                             g.subgraph_roaring(&ticket.seeds, ticket.hops, mask)
                                 .map_err(tg_err_to_status)?
                         } else {
@@ -620,7 +759,7 @@ impl TideGraphFlightService {
                         .induced_subgraph(&ticket.nodes)
                         .map_err(tg_err_to_status)?,
                     _ => {
-                        let mask = mask_opt.as_deref().ok_or_else(|| {
+                        let mask = mask_opt.ok_or_else(|| {
                             Status::invalid_argument(
                                 "op 'filter_nodes' requires 'roaring_mask_hex' or 'roaring_mask'",
                             )
@@ -770,10 +909,13 @@ fn parse_put_spec(desc: Option<FlightDescriptor>) -> std::result::Result<PutEdge
                 name,
                 directed: true,
                 append: false,
+                seq_id: None,
                 src_col: None,
                 dst_col: None,
                 weight_col: None,
                 timestamp_col: None,
+                edge_type_col: None,
+                edge_seq_id_col: None,
                 num_nodes_hint: None,
             });
         }
@@ -799,10 +941,13 @@ fn parse_put_spec(desc: Option<FlightDescriptor>) -> std::result::Result<PutEdge
             name,
             directed,
             append,
+            seq_id: None,
             src_col: None,
             dst_col: None,
             weight_col: None,
             timestamp_col: None,
+            edge_type_col: None,
+            edge_seq_id_col: None,
             num_nodes_hint: None,
         });
     }
@@ -811,13 +956,17 @@ fn parse_put_spec(desc: Option<FlightDescriptor>) -> std::result::Result<PutEdge
     ))
 }
 
-fn extract_edges_from_batches(
+type ExtractedDeltaPair = (Vec<(u32, u32, f32)>, Vec<DeltaEdgeRecord>);
+
+fn extract_delta_records_from_batches(
     batches: &[RecordBatch],
     src_col: &str,
     dst_col: &str,
     weight_col: Option<&str>,
-) -> std::result::Result<Vec<(u32, u32, f32)>, Status> {
-    let mut out = Vec::new();
+    default_seq_id: i64,
+) -> std::result::Result<ExtractedDeltaPair, Status> {
+    let mut simple = Vec::new();
+    let mut records = Vec::new();
     for batch in batches {
         if batch.num_rows() == 0 {
             continue;
@@ -856,13 +1005,37 @@ fn extract_edges_from_batches(
             }
             None => None,
         };
-        out.reserve(batch.num_rows());
+        let ts_arr = schema
+            .index_of("timestamp_ms")
+            .ok()
+            .and_then(|idx| batch.column(idx).as_any().downcast_ref::<Int64Array>());
+        let et_arr = schema
+            .index_of("edge_type")
+            .ok()
+            .and_then(|idx| batch.column(idx).as_any().downcast_ref::<UInt16Array>());
+        let seq_arr = schema
+            .index_of("edge_seq_id")
+            .ok()
+            .and_then(|idx| batch.column(idx).as_any().downcast_ref::<Int64Array>());
+
+        simple.reserve(batch.num_rows());
+        records.reserve(batch.num_rows());
         for i in 0..batch.num_rows() {
+            let u = src_arr.value(i);
+            let v = dst_arr.value(i);
             let w = wt_arr.map_or(1.0_f32, |arr| arr.value(i));
-            out.push((src_arr.value(i), dst_arr.value(i), w));
+            simple.push((u, v, w));
+            records.push(DeltaEdgeRecord {
+                src: u,
+                dst: v,
+                weight: w,
+                timestamp_ms: ts_arr.map(|a| a.value(i)),
+                edge_type: et_arr.map_or(0, |a| a.value(i)),
+                edge_seq_id: seq_arr.map_or(default_seq_id, |a| a.value(i)),
+            });
         }
     }
-    Ok(out)
+    Ok((simple, records))
 }
 
 #[tonic::async_trait]
@@ -957,11 +1130,17 @@ impl FlightService for TideGraphFlightService {
 
         let parsed: QueryTicket = serde_json::from_slice(&ticket_bytes)
             .map_err(|e| Status::invalid_argument(format!("invalid query ticket JSON: {}", e)))?;
-        let g_arc = self.get_graph_arc(&parsed.graph)?;
-        let n = g_arc
-            .read()
-            .map_err(|_| Status::internal("graph read lock poisoned"))?
-            .num_nodes();
+        let n = if let Ok(info) = self.space_mgr.space_info(&parsed.graph) {
+            info.num_nodes
+        } else {
+            let g_arc = self.get_graph_arc(&parsed.graph)?;
+            let n_val = g_arc
+                .read()
+                .map_err(|_| Status::internal("graph read lock poisoned"))?
+                .num_nodes();
+            drop(g_arc);
+            n_val
+        };
 
         let info = FlightInfo::new()
             .with_descriptor(desc)
@@ -1037,20 +1216,40 @@ impl FlightService for TideGraphFlightService {
             move || -> std::result::Result<HostedGraphSummary, Status> {
                 let src_col = spec.src_col.as_deref().unwrap_or("src");
                 let dst_col = spec.dst_col.as_deref().unwrap_or("dst");
-                if spec.append
-                    && let Ok(existing_arc) = svc.get_graph_arc(&spec.name)
-                {
-                    let edges = extract_edges_from_batches(
+                if spec.append {
+                    let (edges, records) = extract_delta_records_from_batches(
                         &batches,
                         src_col,
                         dst_col,
                         spec.weight_col.as_deref(),
+                        spec.seq_id.unwrap_or(0),
                     )?;
-                    let mut g = existing_arc
-                        .write()
-                        .map_err(|_| Status::internal("graph write lock poisoned"))?;
-                    g.add_edges(&edges).map_err(tg_err_to_status)?;
-                    return Ok(HostedGraphSummary::from_graph(&spec.name, &g));
+                    if let Ok(sp) = svc.space_mgr.get_or_wake_space(&spec.name) {
+                        let next_seq = spec
+                            .seq_id
+                            .unwrap_or_else(|| sp.applied_seq())
+                            .max(sp.applied_seq());
+                        let _ = sp
+                            .apply_delta(next_seq, &records, &[], &[], None)
+                            .map_err(tg_err_to_status)?;
+                    }
+                    if let Ok(existing_arc) = svc.get_graph_arc(&spec.name) {
+                        let mut g = existing_arc
+                            .write()
+                            .map_err(|_| Status::internal("graph write lock poisoned"))?;
+                        g.add_edges(&edges).map_err(tg_err_to_status)?;
+                        return Ok(HostedGraphSummary::from_graph(&spec.name, &g));
+                    }
+                    if let Ok(info) = svc.space_mgr.space_info(&spec.name) {
+                        return Ok(HostedGraphSummary {
+                            name: info.space_id,
+                            num_nodes: info.num_nodes,
+                            num_edges: info.num_edges,
+                            directed: info.directed,
+                            disk_scanned: false,
+                            pending_delta_edges: info.pending_delta_entries,
+                        });
+                    }
                 }
 
                 let opts = ArrowEdgeOpts {
@@ -1064,12 +1263,44 @@ impl FlightService for TideGraphFlightService {
                                 .map(|_| "weight".to_string())
                         })
                     }),
-                    timestamp_col: spec.timestamp_col,
+                    timestamp_col: spec.timestamp_col.or_else(|| {
+                        batches.first().and_then(|b| {
+                            b.schema()
+                                .index_of("timestamp_ms")
+                                .ok()
+                                .map(|_| "timestamp_ms".to_string())
+                        })
+                    }),
+                    edge_type_col: spec.edge_type_col.or_else(|| {
+                        batches.first().and_then(|b| {
+                            b.schema()
+                                .index_of("edge_type")
+                                .ok()
+                                .map(|_| "edge_type".to_string())
+                        })
+                    }),
+                    edge_seq_id_col: spec.edge_seq_id_col.or_else(|| {
+                        batches.first().and_then(|b| {
+                            b.schema()
+                                .index_of("edge_seq_id")
+                                .ok()
+                                .map(|_| "edge_seq_id".to_string())
+                        })
+                    }),
                     directed: spec.directed,
                     num_nodes_hint: spec.num_nodes_hint,
                     retain_extra_properties: true,
                 };
                 let g = import_arrow(&batches, &opts).map_err(tg_err_to_status)?;
+                if let Ok(csr) = g.as_csr() {
+                    let _ = svc.space_mgr.mount_space(
+                        &spec.name,
+                        csr.clone(),
+                        spec.seq_id.unwrap_or(0),
+                        None,
+                        None,
+                    );
+                }
                 let summary = HostedGraphSummary::from_graph(&spec.name, &g);
                 let mut guard = svc
                     .graphs
@@ -1093,9 +1324,68 @@ impl FlightService for TideGraphFlightService {
 
     async fn do_exchange(
         &self,
-        _request: Request<Streaming<FlightData>>,
+        request: Request<Streaming<FlightData>>,
     ) -> std::result::Result<Response<Self::DoExchangeStream>, Status> {
-        Err(Status::unimplemented("use DoPut and DoGet"))
+        self.verify_auth(&request)?;
+        let mut inbound = request.into_inner();
+        let state = Arc::clone(&self.worker_state);
+        let (tx, mut rx) =
+            tokio_mpsc::unbounded_channel::<std::result::Result<FlightData, Status>>();
+
+        tokio::spawn(async move {
+            while let Some(frame_res) = inbound.message().await.transpose() {
+                let frame = match frame_res {
+                    Ok(f) => f,
+                    Err(e) => {
+                        let _ = tx.send(Err(e));
+                        break;
+                    }
+                };
+                let (op_code, job_id) = match decode_exchange_meta(&frame.app_metadata) {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        let _ = tx.send(Err(Status::invalid_argument(e.to_string())));
+                        break;
+                    }
+                };
+                let payload = frame.data_body;
+                let st = Arc::clone(&state);
+                let (status_code, resp_bytes) = if op_code == 1 {
+                    st.dispatch_frame(op_code, job_id, &payload)
+                } else {
+                    match tokio::task::spawn_blocking(move || {
+                        st.dispatch_frame(op_code, job_id, &payload)
+                    })
+                    .await
+                    {
+                        Ok(pair) => pair,
+                        Err(e) => (
+                            RESP_ERR,
+                            format!("worker compute task panicked: {}", e).into_bytes(),
+                        ),
+                    }
+                };
+                let meta = encode_exchange_meta(status_code, job_id);
+                let out_frame = FlightData {
+                    flight_descriptor: None,
+                    data_header: Bytes::new(),
+                    app_metadata: Bytes::copy_from_slice(&meta),
+                    data_body: Bytes::from(resp_bytes),
+                };
+                if tx.send(Ok(out_frame)).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let out_stream = futures_util::stream::unfold(
+            std::mem::replace(&mut rx, tokio_mpsc::unbounded_channel().1),
+            |mut r| async move {
+                let item = r.recv().await?;
+                Some((item, r))
+            },
+        );
+        Ok(Response::new(Box::pin(out_stream)))
     }
 
     async fn do_action(
@@ -1117,13 +1407,20 @@ impl FlightService for TideGraphFlightService {
                             .keys()
                             .cloned()
                             .collect();
+                        let space_names: Vec<String> = svc
+                            .space_mgr
+                            .list_spaces()
+                            .map(|v| v.into_iter().map(|s| s.space_id).collect())
+                            .unwrap_or_default();
                         let resp = serde_json::json!({
                             "status": "ok",
                             "version": env!("CARGO_PKG_VERSION"),
                             "engine": svc.default_engine.as_str(),
+                            "spaces": space_names,
                             "graphs": graph_names,
                             "has_postgres": has_postgres_backend(),
                             "has_redb": has_redb_backend(),
+                            "has_object_store": has_object_store_backend(),
                             "has_meta_store": svc.meta_store.is_some(),
                         });
                         serde_json::to_vec(&resp).map_err(|e| Status::internal(e.to_string()))
@@ -1170,10 +1467,11 @@ impl FlightService for TideGraphFlightService {
                             .graphs
                             .write()
                             .map_err(|_| Status::internal("lock poisoned"))?;
-                        let dropped = guard.remove(&req.name).is_some();
+                        let dropped_graph = guard.remove(&req.name).is_some();
+                        let dropped_space = svc.space_mgr.unmount_space(&req.name).unwrap_or(false);
                         serde_json::to_vec(&serde_json::json!({
                             "name": req.name,
-                            "dropped": dropped,
+                            "dropped": dropped_graph || dropped_space,
                         }))
                         .map_err(|e| Status::internal(e.to_string()))
                     }
@@ -1278,7 +1576,9 @@ impl Drop for FlightServerHandle {
     }
 }
 
-/// Spawn a non-blocking Arrow Flight gRPC server on `listen_addr` (supports `"127.0.0.1:0"`).
+/// Spawn a non-blocking single-port server co-hosting `TideGraphService` gRPC,
+/// `Apache Arrow Flight` (`FlightService` + distributed worker `DoExchange`),
+/// and HTTP `/readyz` & `/healthz` readiness probes on `listen_addr` (supports `"127.0.0.1:0"`).
 pub fn start_flight_server(
     listen_addr: &str,
     service: TideGraphFlightService,
@@ -1301,14 +1601,35 @@ pub fn start_flight_server(
                 return;
             };
             let incoming = futures_util::stream::unfold(listener, |l| async move {
-                let res = l.accept().await.map(|(stream, _)| stream);
+                let res = l.accept().await.map(|(stream, _)| {
+                    let _ = stream.set_nodelay(true);
+                    stream
+                });
                 Some((res, l))
             });
-            let svc = FlightServiceServer::new(service)
-                .max_decoding_message_size(256 * 1024 * 1024)
-                .max_encoding_message_size(256 * 1024 * 1024);
+            let engine_name = service.default_engine.as_str().to_string();
+            let space_mgr_idle = Arc::clone(service.space_manager());
+            tokio::spawn(async move {
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
+                ticker.tick().await;
+                loop {
+                    ticker.tick().await;
+                    let _ = space_mgr_idle.evict_idle_spaces();
+                }
+            });
+
+            let grpc_svc = TideGraphServiceServer::new(service.grpc_service())
+                .max_decoding_message_size(MAX_FLIGHT_WORKER_MSG_BYTES)
+                .max_encoding_message_size(MAX_FLIGHT_WORKER_MSG_BYTES);
+            let flight_svc = FlightServiceServer::new(service)
+                .max_decoding_message_size(MAX_FLIGHT_WORKER_MSG_BYTES)
+                .max_encoding_message_size(MAX_FLIGHT_WORKER_MSG_BYTES);
             let server_fut = Server::builder()
-                .add_service(svc)
+                .tcp_nodelay(true)
+                .accept_http1(true)
+                .layer(HealthProbeLayer { engine_name })
+                .add_service(grpc_svc)
+                .add_service(flight_svc)
                 .serve_with_incoming(incoming);
             tokio::select! {
                 _ = server_fut => {}
@@ -1324,7 +1645,7 @@ pub fn start_flight_server(
     })
 }
 
-/// Serve Arrow Flight gRPC blocking on the current thread until the process terminates.
+/// Serve co-hosted `TideGraphService` gRPC + `Apache Arrow Flight` + `/readyz` blocking until terminated.
 pub fn serve_flight_blocking(listen_addr: &str, service: TideGraphFlightService) -> Result<()> {
     let std_listener = std::net::TcpListener::bind(listen_addr)?;
     std_listener.set_nonblocking(true)?;
@@ -1336,16 +1657,115 @@ pub fn serve_flight_blocking(listen_addr: &str, service: TideGraphFlightService)
     rt.block_on(async move {
         let listener = TcpListener::from_std(std_listener)?;
         let incoming = futures_util::stream::unfold(listener, |l| async move {
-            let res = l.accept().await.map(|(stream, _)| stream);
+            let res = l.accept().await.map(|(stream, _)| {
+                let _ = stream.set_nodelay(true);
+                stream
+            });
             Some((res, l))
         });
-        let svc = FlightServiceServer::new(service)
-            .max_decoding_message_size(256 * 1024 * 1024)
-            .max_encoding_message_size(256 * 1024 * 1024);
+        let engine_name = service.default_engine.as_str().to_string();
+        let space_mgr_idle = Arc::clone(service.space_manager());
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                let _ = space_mgr_idle.evict_idle_spaces();
+            }
+        });
+
+        let grpc_svc = TideGraphServiceServer::new(service.grpc_service())
+            .max_decoding_message_size(MAX_FLIGHT_WORKER_MSG_BYTES)
+            .max_encoding_message_size(MAX_FLIGHT_WORKER_MSG_BYTES);
+        let flight_svc = FlightServiceServer::new(service)
+            .max_decoding_message_size(MAX_FLIGHT_WORKER_MSG_BYTES)
+            .max_encoding_message_size(MAX_FLIGHT_WORKER_MSG_BYTES);
         Server::builder()
-            .add_service(svc)
+            .tcp_nodelay(true)
+            .accept_http1(true)
+            .layer(HealthProbeLayer { engine_name })
+            .add_service(grpc_svc)
+            .add_service(flight_svc)
             .serve_with_incoming(incoming)
             .await
             .map_err(|e| Error::Io(std::io::Error::other(format!("Flight gRPC error: {}", e))))
     })
+}
+
+struct FixedJsonBody(Option<Bytes>);
+
+impl HttpBody for FixedJsonBody {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+    ) -> Poll<Option<std::result::Result<HttpFrame<Self::Data>, Self::Error>>> {
+        Poll::Ready(self.0.take().map(|b| Ok(HttpFrame::data(b))))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
+#[derive(Clone)]
+struct HealthProbeLayer {
+    engine_name: String,
+}
+
+impl<S> Layer<S> for HealthProbeLayer {
+    type Service = HealthProbeService<S>;
+
+    fn layer(&self, inner: S) -> Self::Service {
+        HealthProbeService {
+            inner,
+            engine_name: self.engine_name.clone(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct HealthProbeService<S> {
+    inner: S,
+    engine_name: String,
+}
+
+impl<S, ReqBody> Service<http::Request<ReqBody>> for HealthProbeService<S>
+where
+    S: Service<http::Request<ReqBody>, Response = http::Response<BoxBody>> + Clone + Send + 'static,
+    S::Future: Send + 'static,
+    ReqBody: Send + 'static,
+{
+    type Response = http::Response<BoxBody>;
+    type Error = S::Error;
+    type Future =
+        Pin<Box<dyn Future<Output = std::result::Result<Self::Response, Self::Error>> + Send>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<std::result::Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, req: http::Request<ReqBody>) -> Self::Future {
+        let path = req.uri().path();
+        if path == "/readyz" || path == "/healthz" {
+            let body_json = format!(
+                "{{\"status\":\"ok\",\"service\":\"tidegraphd\",\"version\":\"{}\",\"engine\":\"{}\"}}",
+                env!("CARGO_PKG_VERSION"),
+                self.engine_name
+            );
+            let boxed =
+                tonic::body::boxed(FixedJsonBody(Some(Bytes::from(body_json.into_bytes()))));
+            let mut resp = http::Response::new(boxed);
+            *resp.status_mut() = http::StatusCode::OK;
+            resp.headers_mut().insert(
+                http::header::CONTENT_TYPE,
+                http::HeaderValue::from_static("application/json"),
+            );
+            return Box::pin(async move { Ok(resp) });
+        }
+        let fut = self.inner.call(req);
+        Box::pin(fut)
+    }
 }

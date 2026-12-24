@@ -9,7 +9,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use arrow_array::{
-    Array, Float32Array, Int64Array, ListArray, RecordBatch, StringArray, UInt8Array, UInt32Array,
+    Array, Float32Array, Int64Array, ListArray, RecordBatch, StringArray, UInt8Array, UInt16Array,
+    UInt32Array,
 };
 use arrow_ipc::reader::FileReader as IpcFileReader;
 use arrow_ipc::writer::FileWriter as IpcFileWriter;
@@ -190,6 +191,63 @@ pub fn export_graph_ipc(graph: &CsrGraph, path: &Path) -> Result<()> {
         let _ = fs::remove_file(&ts_path);
     }
 
+    let nt_path = path.with_extension("node_types.arrow");
+    if let Some(ref nt) = graph.node_types {
+        let nt_schema = Arc::new(Schema::new(vec![Field::new(
+            "node_type",
+            DataType::UInt16,
+            false,
+        )]));
+        let nt_batch = RecordBatch::try_new(
+            Arc::clone(&nt_schema),
+            vec![Arc::new(UInt16Array::from(nt.clone()))],
+        )?;
+        let file = File::create(&nt_path)?;
+        let mut writer = IpcFileWriter::try_new(file, &nt_schema)?;
+        writer.write(&nt_batch)?;
+        writer.finish()?;
+    } else if nt_path.exists() {
+        let _ = fs::remove_file(&nt_path);
+    }
+
+    let et_path = path.with_extension("edge_types.arrow");
+    if let Some(ref et) = graph.edge_types {
+        let et_schema = Arc::new(Schema::new(vec![Field::new(
+            "edge_type",
+            DataType::UInt16,
+            false,
+        )]));
+        let et_batch = RecordBatch::try_new(
+            Arc::clone(&et_schema),
+            vec![Arc::new(UInt16Array::from(et.clone()))],
+        )?;
+        let file = File::create(&et_path)?;
+        let mut writer = IpcFileWriter::try_new(file, &et_schema)?;
+        writer.write(&et_batch)?;
+        writer.finish()?;
+    } else if et_path.exists() {
+        let _ = fs::remove_file(&et_path);
+    }
+
+    let seq_path = path.with_extension("edge_seq_ids.arrow");
+    if let Some(ref seqs) = graph.edge_seq_ids {
+        let seq_schema = Arc::new(Schema::new(vec![Field::new(
+            "edge_seq_id",
+            DataType::Int64,
+            false,
+        )]));
+        let seq_batch = RecordBatch::try_new(
+            Arc::clone(&seq_schema),
+            vec![Arc::new(Int64Array::from(seqs.clone()))],
+        )?;
+        let file = File::create(&seq_path)?;
+        let mut writer = IpcFileWriter::try_new(file, &seq_schema)?;
+        writer.write(&seq_batch)?;
+        writer.finish()?;
+    } else if seq_path.exists() {
+        let _ = fs::remove_file(&seq_path);
+    }
+
     Ok(())
 }
 
@@ -296,6 +354,77 @@ pub fn import_graph_ipc_mmap(path: &Path) -> Result<CsrGraph> {
         }
         if saw_ts_batch {
             graph = graph.with_timestamps_ms(Some(all_ts))?;
+        }
+    }
+
+    let nt_path = path.with_extension("node_types.arrow");
+    if nt_path.exists() {
+        let nt_file = File::open(&nt_path)?;
+        // SAFETY: Read-only memory mapping over local immutable Arrow IPC vertex type table.
+        let nt_mmap = unsafe { MmapOptions::new().map(&nt_file)? };
+        let mut nt_reader = IpcFileReader::try_new(std::io::Cursor::new(&nt_mmap[..]), None)?;
+        let mut all_nt: Vec<u16> = Vec::with_capacity(num_nodes);
+        let mut saw_nt = false;
+        for batch_res in &mut nt_reader {
+            saw_nt = true;
+            let b = batch_res?;
+            let col = b
+                .column(0)
+                .as_any()
+                .downcast_ref::<UInt16Array>()
+                .ok_or_else(|| Error::InvalidArgument("expected UInt16 node_type column".into()))?;
+            all_nt.extend_from_slice(col.values());
+        }
+        if saw_nt {
+            graph = graph.with_node_types(Some(all_nt))?;
+        }
+    }
+
+    let et_path = path.with_extension("edge_types.arrow");
+    if et_path.exists() {
+        let et_file = File::open(&et_path)?;
+        // SAFETY: Read-only memory mapping over local immutable Arrow IPC edge type table.
+        let et_mmap = unsafe { MmapOptions::new().map(&et_file)? };
+        let mut et_reader = IpcFileReader::try_new(std::io::Cursor::new(&et_mmap[..]), None)?;
+        let mut all_et: Vec<u16> = Vec::new();
+        let mut saw_et = false;
+        for batch_res in &mut et_reader {
+            saw_et = true;
+            let b = batch_res?;
+            let col = b
+                .column(0)
+                .as_any()
+                .downcast_ref::<UInt16Array>()
+                .ok_or_else(|| Error::InvalidArgument("expected UInt16 edge_type column".into()))?;
+            all_et.extend_from_slice(col.values());
+        }
+        if saw_et {
+            graph = graph.with_edge_types(Some(all_et))?;
+        }
+    }
+
+    let seq_path = path.with_extension("edge_seq_ids.arrow");
+    if seq_path.exists() {
+        let seq_file = File::open(&seq_path)?;
+        // SAFETY: Read-only memory mapping over local immutable Arrow IPC edge seq_id table.
+        let seq_mmap = unsafe { MmapOptions::new().map(&seq_file)? };
+        let mut seq_reader = IpcFileReader::try_new(std::io::Cursor::new(&seq_mmap[..]), None)?;
+        let mut all_seq: Vec<i64> = Vec::new();
+        let mut saw_seq = false;
+        for batch_res in &mut seq_reader {
+            saw_seq = true;
+            let b = batch_res?;
+            let col = b
+                .column(0)
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .ok_or_else(|| {
+                    Error::InvalidArgument("expected Int64 edge_seq_id column".into())
+                })?;
+            all_seq.extend_from_slice(col.values());
+        }
+        if saw_seq {
+            graph = graph.with_edge_seq_ids(Some(all_seq))?;
         }
     }
 
@@ -449,11 +578,31 @@ pub fn export_graph_graphar(graph: &CsrGraph, root_dir: &Path, chunk_nodes: usiz
         DataType::Int64,
         false,
     )]));
-    let adj_schema = Arc::new(Schema::new(vec![
+    let has_edge_types = graph.edge_types.is_some();
+    let has_edge_seqs = graph.edge_seq_ids.is_some();
+    let mut adj_fields = vec![
         Field::new("destination", DataType::UInt32, false),
         Field::new("weight", DataType::Float32, false),
         Field::new("weight_q8", DataType::UInt8, false),
-    ]));
+    ];
+    if has_edge_types {
+        adj_fields.push(Field::new("edge_type", DataType::UInt16, false));
+    }
+    if has_edge_seqs {
+        adj_fields.push(Field::new("edge_seq_id", DataType::Int64, false));
+    }
+    let adj_schema = Arc::new(Schema::new(adj_fields));
+
+    if let Some(ref nt) = graph.node_types {
+        let mut raw_nt = Vec::with_capacity(nt.len() * 2);
+        for &t in nt {
+            raw_nt.extend_from_slice(&t.to_le_bytes());
+        }
+        fs::write(
+            root_dir.join("vertex").join("node").join("node_types.bin"),
+            raw_nt,
+        )?;
+    }
 
     for chunk_idx in 0..num_chunks {
         let start_node = chunk_idx * chunk_nodes;
@@ -477,20 +626,24 @@ pub fn export_graph_graphar(graph: &CsrGraph, root_dir: &Path, chunk_nodes: usiz
 
         let edge_range = (base_edge as usize)..(end_edge as usize);
         let chunk_dst = &graph.indices[edge_range.clone()];
-        let chunk_w = &graph.weights[edge_range];
+        let chunk_w = &graph.weights[edge_range.clone()];
         let chunk_q8: Vec<u8> = chunk_w
             .iter()
             .map(|&w| (w.clamp(0.0, 1.0) * 255.0).round() as u8)
             .collect();
 
-        let adj_batch = RecordBatch::try_new(
-            Arc::clone(&adj_schema),
-            vec![
-                Arc::new(UInt32Array::from(chunk_dst.to_vec())),
-                Arc::new(Float32Array::from(chunk_w.to_vec())),
-                Arc::new(UInt8Array::from(chunk_q8)),
-            ],
-        )?;
+        let mut cols: Vec<Arc<dyn Array>> = vec![
+            Arc::new(UInt32Array::from(chunk_dst.to_vec())),
+            Arc::new(Float32Array::from(chunk_w.to_vec())),
+            Arc::new(UInt8Array::from(chunk_q8)),
+        ];
+        if let Some(ref et) = graph.edge_types {
+            cols.push(Arc::new(UInt16Array::from(et[edge_range.clone()].to_vec())));
+        }
+        if let Some(ref seqs) = graph.edge_seq_ids {
+            cols.push(Arc::new(Int64Array::from(seqs[edge_range].to_vec())));
+        }
+        let adj_batch = RecordBatch::try_new(Arc::clone(&adj_schema), cols)?;
         let adj_file = File::create(adj_dir.join(format!("chunk{}.parquet", chunk_idx)))?;
         let mut adj_writer =
             ArrowWriter::try_new(adj_file, Arc::clone(&adj_schema), Some(props.clone()))?;

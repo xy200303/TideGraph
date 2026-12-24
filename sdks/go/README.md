@@ -17,14 +17,14 @@ sdks/go/
 ├── go.mod
 ├── tidegraph/                  # Public SDK package (`package tidegraph`)
 │   ├── doc.go                  # Package overview, SDKVersion & native Version()
-│   ├── client.go               # Engine routing, Roaring codecs & CSV/PG/GraphAr/IPC ingestion
-│   ├── graph.go                # Graph handle, queries, 26 operators, Roaring masks & Delta updates
-│   ├── flight.go               # Pure-Go (CGO_ENABLED=0) Apache Arrow Flight gRPC client
+│   ├── client.go               # Engine routing, Roaring codecs & CSV/PG/GraphAr/URI/IPC ingestion
+│   ├── graph.go                # Graph handle, queries, 26 operators, Context/Causal subgraphs & Delta
+│   ├── flight.go               # Pure-Go (CGO_ENABLED=0) Apache Arrow Flight bulk stream client
+│   ├── grpc_service.go         # Pure-Go (CGO_ENABLED=0) TideGraphService Protobuf gRPC space/RAG client
 │   ├── meta.go                 # Embedded pure-Rust redb MVCC MetaStore wrapper
-│   └── advanced.go             # FeatureSet, VectorSet, ImplicitGraph, Kernels & Remote Cluster
+│   └── advanced.go             # FeatureSet, VectorSet, ImplicitGraph, Kernels & Arrow Flight Cluster
 ├── internal/
-│   ├── ffi/                    # Private C99 ABI cgo bindings, pure-Go stubs & tidegraph.h
-│   └── wire/                   # Private TGD1 binary TCP framing for remote workers
+│   └── ffi/                    # Private C99 ABI cgo bindings, pure-Go stubs & tidegraph.h
 └── examples/
     ├── quickstart/main.go      # In-process graph import, PageRank & Leiden
     ├── arrow_flight/main.go    # Pure-Go (CGO_ENABLED=0) Apache Arrow Flight upload & masked PPR
@@ -35,8 +35,8 @@ sdks/go/
 
 | Mode | Build | What works |
 | --- | --- | --- |
-| Remote client | default, `CGO_ENABLED=0` is fine | `DialFlight` (`*FlightClient`: Arrow `PutEdges` / `PutArrowRecords`, `LoadGraph`, `MutateDelta`, `InternNodes`, `PageRank`, `PPR`, `BFS`, `Leiden`, `WCC`, `Subgraph`, `FilterNodes`), `EncodeRoaring`, `DecodeRoaring`, `DialCluster`, `(*Cluster).PingPeers`, `(*Cluster).PingWorkersRPC`, `SDKVersion`. Local embedded graph functions return `ErrCgoNotEnabledBuild`. |
-| In-process | `-tags tidegraph_cgo` | Full 127-symbol C99 ABI: import, scan, build, 26 algorithms, `*_roaring` masked operators, `OpenMetaStore` (`redb`), incremental `DeltaOverlay` and HTML/PostgreSQL export through `libtidegraph_ffi`. |
+| Remote client | default, `CGO_ENABLED=0` is fine | Unified single-connection `Dial` / `DialFlight` (`*Client` / `*FlightClient`): strongly-typed `TideGraphService` gRPC (`Healthz`, `PingService`, `MountSpace`, `UnmountSpace`, `GetSpace`, `ListSpaces`, `HibernateSpace`, `InternSpaceNodes`, `ApplyDelta`, `SyncSpaceDelta`, `CompactSpace`, `QueryContextSubgraph`, `QueryCausalSubgraph`, `RunPGPipeline`) + Apache Arrow Flight (`PutEdges`, `PutArrowRecords`, `LoadGraph`, `MutateDelta`, `InternNodes`, `PageRank`, `PPR`, `BFS`, `Leiden`, `WCC`, `Subgraph`, `FilterNodes`), `EncodeRoaring`, `DecodeRoaring`, `DialCluster`, `(*Cluster).PingPeers`, `(*Cluster).PingWorkersRPC`, `SDKVersion`. Local embedded graph functions return `ErrCgoNotEnabledBuild`. |
+| In-process | `-tags tidegraph_cgo` | Full 134-symbol C99 ABI: import (including `ImportGraphArURI` & `ImportTypedEdges`), scan, build, 26 algorithms, `ContextSubgraphJSON` & `CausalSubgraphJSON`, `*_roaring` masked operators, `OpenMetaStore` (`redb`), incremental `DeltaOverlay` and HTML/PostgreSQL export through `libtidegraph_ffi`. |
 
 `tidegraph.SDKVersion` reports the Go SDK module version in all builds; `tidegraph.Version()` reports the linked native Rust library version in `-tags tidegraph_cgo` builds.
 

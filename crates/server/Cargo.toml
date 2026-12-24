@@ -17,21 +17,29 @@ description = "Single-process lightweight peer-to-peer distributed worker and Ap
 workspace = true
 
 [features]
-default = []
+default = ["flight", "mimalloc"]
 gpu = ["tg-runtime/gpu"]
 postgres = ["tg-runtime/postgres"]
 redb = ["tg-runtime/redb"]
+object-store = ["tg-runtime/object-store"]
+mimalloc = ["dep:mimalloc"]
 flight = [
+    "tg-distributed/flight",
+    "dep:arc-swap",
     "dep:arrow-array",
     "dep:arrow-flight",
     "dep:arrow-schema",
     "dep:bytes",
     "dep:futures-core",
     "dep:futures-util",
+    "dep:http",
+    "dep:http-body",
+    "dep:prost",
     "dep:serde",
     "dep:serde_json",
     "dep:tokio",
     "dep:tonic",
+    "dep:tower",
 ]
 
 [lib]
@@ -43,12 +51,17 @@ name = "tidegraphd"
 path = "src/main.rs"
 
 [dependencies]
+arc-swap = { workspace = true, optional = true }
 arrow-array = { workspace = true, optional = true }
 arrow-flight = { workspace = true, optional = true }
 arrow-schema = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 futures-core = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
+http = { workspace = true, optional = true }
+http-body = { workspace = true, optional = true }
+mimalloc = { workspace = true, optional = true }
+prost = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 tg-core.workspace = true
@@ -56,3 +69,4 @@ tg-distributed.workspace = true
 tg-runtime.workspace = true
 tokio = { workspace = true, optional = true }
 tonic = { workspace = true, optional = true }
+tower = { workspace = true, optional = true }

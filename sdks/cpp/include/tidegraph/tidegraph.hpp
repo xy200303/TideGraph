@@ -701,6 +701,64 @@ public:
         refresh_stats();
     }
 
+    void add_typed_edges(
+        std::span<const uint32_t> src_ids,
+        std::span<const uint32_t> dst_ids,
+        std::span<const float> weights = {},
+        std::span<const uint16_t> edge_types = {},
+        std::span<const int64_t> edge_seq_ids = {}
+    ) {
+        if (src_ids.size() != dst_ids.size()
+            || (!weights.empty() && weights.size() != src_ids.size())
+            || (!edge_types.empty() && edge_types.size() != src_ids.size())
+            || (!edge_seq_ids.empty() && edge_seq_ids.size() != src_ids.size())) {
+            throw Error(TG_STATUS_INVALID_ARGUMENT, "add_typed_edges span lengths must match");
+        }
+        check_status(tg_graph_add_typed_edges(
+            ptr_,
+            src_ids.empty() ? nullptr : src_ids.data(),
+            dst_ids.empty() ? nullptr : dst_ids.data(),
+            weights.empty() ? nullptr : weights.data(),
+            edge_types.empty() ? nullptr : edge_types.data(),
+            edge_seq_ids.empty() ? nullptr : edge_seq_ids.data(),
+            src_ids.size()
+        ));
+        refresh_stats();
+    }
+
+    void set_node_types(
+        std::span<const uint32_t> node_ids,
+        std::span<const uint16_t> node_types
+    ) {
+        if (node_ids.size() != node_types.size()) {
+            throw Error(TG_STATUS_INVALID_ARGUMENT, "set_node_types span lengths must match");
+        }
+        check_status(tg_graph_set_node_types(
+            ptr_,
+            node_ids.empty() ? nullptr : node_ids.data(),
+            node_types.empty() ? nullptr : node_types.data(),
+            node_ids.size()
+        ));
+    }
+
+    [[nodiscard]] std::pair<std::string, Graph> context_subgraph_json(const std::string& opts_json) const {
+        char* raw_json = nullptr;
+        TgGraph* out_sub = nullptr;
+        check_status(tg_graph_context_subgraph_json(ptr_, opts_json.c_str(), &raw_json, &out_sub));
+        std::string res_json = raw_json ? std::string(raw_json) : std::string{};
+        tg_string_free(raw_json);
+        return {std::move(res_json), Graph(out_sub)};
+    }
+
+    [[nodiscard]] std::pair<std::string, Graph> causal_subgraph_json(const std::string& opts_json) const {
+        char* raw_json = nullptr;
+        TgGraph* out_sub = nullptr;
+        check_status(tg_graph_causal_subgraph_json(ptr_, opts_json.c_str(), &raw_json, &out_sub));
+        std::string res_json = raw_json ? std::string(raw_json) : std::string{};
+        tg_string_free(raw_json);
+        return {std::move(res_json), Graph(out_sub)};
+    }
+
     void compact() {
         check_status(tg_graph_compact(ptr_));
         refresh_stats();
@@ -1314,6 +1372,49 @@ private:
 
 [[nodiscard]] inline bool has_redb_backend() noexcept {
     return tg_has_redb_backend();
+}
+
+[[nodiscard]] inline bool has_object_store_backend() noexcept {
+    return tg_has_object_store_backend();
+}
+
+[[nodiscard]] inline Graph import_graphar_uri(const std::string& uri) {
+    TgGraph* out = nullptr;
+    check_status(tg_import_graphar_uri(uri.c_str(), &out));
+    return Graph(out);
+}
+
+[[nodiscard]] inline Graph import_typed_edges(
+    std::span<const uint32_t> src_ids,
+    std::span<const uint32_t> dst_ids,
+    std::span<const float> weights = {},
+    std::span<const uint16_t> edge_types = {},
+    std::span<const int64_t> edge_seq_ids = {},
+    std::span<const uint16_t> node_types = {},
+    bool directed = false,
+    size_t num_nodes_hint = 0
+) {
+    if (src_ids.size() != dst_ids.size()
+        || (!weights.empty() && weights.size() != src_ids.size())
+        || (!edge_types.empty() && edge_types.size() != src_ids.size())
+        || (!edge_seq_ids.empty() && edge_seq_ids.size() != src_ids.size())) {
+        throw Error(TG_STATUS_INVALID_ARGUMENT, "import_typed_edges span lengths must match");
+    }
+    TgGraph* out = nullptr;
+    check_status(tg_import_typed_edges(
+        num_nodes_hint,
+        src_ids.empty() ? nullptr : src_ids.data(),
+        dst_ids.empty() ? nullptr : dst_ids.data(),
+        weights.empty() ? nullptr : weights.data(),
+        edge_types.empty() ? nullptr : edge_types.data(),
+        edge_seq_ids.empty() ? nullptr : edge_seq_ids.data(),
+        src_ids.size(),
+        node_types.empty() ? nullptr : node_types.data(),
+        node_types.size(),
+        directed,
+        &out
+    ));
+    return Graph(out);
 }
 
 [[nodiscard]] inline std::vector<uint8_t> encode_roaring(std::span<const uint32_t> nodes) {

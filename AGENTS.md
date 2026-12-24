@@ -17,8 +17,8 @@ TideGraph 是以 **Rust** 为原生核心（`Cargo Workspace`）、通过纯 C �
    - 核心 Crate 非测试代码严禁调用 `.unwrap()` / `.expect()` 导致 Go 或 Python 宿主服务崩溃，所有错误统一用 `thiserror` 封装为 `tidegraph::Result<T>`（`std::result::Result<T, tidegraph::Error>`）。
 3. **分布式与计算后端可插拔，跨机通信靠分区裁剪控流、显式声明且可观测（不做单向环与人为网速限制）**
    - CPU、GPU 与分布式执行引擎统一通过 `BackendRegistry` 插件契约挂载；`Engine::Auto` 仅在单机 `LocalCpu` 与 `LocalGpu` 间按代价路由，绝不自动发起跨机调用；显式指定的分布式后端（如 `"graphscope"`、`"distributed"`）不可用或不支持当前算子时必须立即返回 `Error::BackendNotAvailable` / `Error::BackendUnsupported`。
-   - 严禁采用 $O(P)$ 串行跳延迟的单向环（Ring）拓扑，也不在应用层做令牌桶人为网速限制；跨机拓扑统一采用对等 Worker 网格（稀疏边界点定向交换 + $O(\log P)$ 集合归约 `all_reduce` / scatter-gather）或委托外部分布式图引擎（如 GraphScope，通过标准 `Apache GraphAr` 零转换交接）。
-   - 允许的传输实现：内存交换网格（`inproc`）、原生 TCP、QUIC、Arrow Flight / gRPC 网格、同机共享内存（`memmap` / Vineyard）、MPI/UCX、对象存储（GraphAr / Parquet on S3）。
+   - 严禁采用 $O(P)$ 串行跳延迟的单向环（Ring）拓扑，不自研通用事务存储引擎或私有二进制 RPC 帧协议，也不在应用层做令牌桶人为网速限制；`tidegraphd` 在单一 `tonic` HTTP/2 端口（`--listen`，默认 `0.0.0.0:7687`，附 `/readyz` HTTP 探针）同源承载强类型 `TideGraphService`（`proto/tidegraph/v1/tidegraph.proto`）与标准 `Apache Arrow Flight`（`FlightService::do_exchange` 超步网格与大表流），跨机拓扑采用对等 Worker 网格（稀疏边界点定向交换 + $O(\log P)$ 集合归约）或委托外部分布式图引擎（如 GraphScope，通过标准 `Apache GraphAr` 零转换交接）。
+   - 允许的传输实现：内存交换网格（`inproc`）、`Apache Arrow Flight` / gRPC HTTP/2 网格、PostgreSQL `COPY (FORMAT BINARY)` 直连通道、同机共享内存（`memmap` / Vineyard）、对象存储（`object_store` 直读 S3/OSS/COS 上的 `GraphAr` Parquet 分片）。
    - 新增跨机路径必须在代码注释与 `TrafficModel` 中写明流量模型（每轮消息次数、总字节复杂度、是否与边界顶点数线性相关）并暴露收发字节/消息计数，靠算法分区裁剪消除无意义全网广播。
 4. **禁止热路径逐节点堆分配与物化稠密相似度矩阵**
    - 在 $O(N)$ 节点级或 $O(|E|)$ 边级热循环内，严禁每次迭代分配堆内存（如 `Vec::new()`、`Box`、`format!`）；工作缓冲区与 Top-$K$ 小顶堆必须在分块循环外预分配复用。
@@ -69,7 +69,7 @@ Crate 依赖方向严格单向：
 - `load_*` / `encode_*`：将待构图的原始稀疏特征集或稠密向量加载进内存（支持按列名指定 `node_col`/`features_col`，如 `load_features_csv`、`load_features_csv_with`、`load_features_parquet`、`encode_features_slice`、`load_vectors`）。
 - `build_*`：基于特征或稠密向量**通过算子计算生成新 `Graph`**（`build_jaccard`、`build_minhash`、`build_cosine_knn`）。
 - 常规拓扑指标、点边查询与图挖掘算法直接作为 `Graph` / `FeatureSet` 对象方法暴露：
-  - **常规属性与邻域子图**：`num_nodes`、`num_edges`、`is_directed`、`density`、`average_degree`、`max_degree`、`degree` / `in_degree` / `out_degree` / `weighted_degree`、`degrees`、`degree_histogram`、`neighbors`、`has_edge`、`edge_weight`、`subgraph`、`induced_subgraph`、`filter_edges`、`transpose`；
+  - **常规属性与邻域子图**：`num_nodes`、`num_edges`、`is_directed`、`density`、`average_degree`、`max_degree`、`degree` / `in_degree` / `out_degree` / `weighted_degree`、`degrees`、`degree_histogram`、`neighbors`、`has_edge`、`edge_weight`、`subgraph`、`context_subgraph`、`causal_subgraph`、`induced_subgraph`、`filter_edges`、`transpose`；
   - **中心度与图挖掘算法**：`degree_centrality`、`eigenvector_centrality`、`katz_centrality`、`pagerank`、`ppr`、`implicit_ppr`、`hits`、`betweenness_centrality`、`closeness_centrality`、`harmonic_centrality`、`bfs`、`sssp`、`astar`、`wcc`、`scc`、`toposort`、`mst`、`articulation_points`、`bridges`、`leiden`、`louvain`、`lpa`、`k_core`、`triangles`、`clustering_coefficient`；单步指定引擎统一用 `engine=`（Python）或 `*_on(Engine)`（Rust）。
 - `as_*`：**零拷贝借用或视图转换**，$O(1)$ 不复制底层大数组（如 `as_arrow_csr`、`as_indptr`）；`*_inplace`：原地修改预分配缓冲区或小顶堆。
 - **算子内部硬件后缀**：内部具体后端函数必须带后缀，如 `*_cpu_simd`、`*_cpu_roaring`、`*_cpu_rayon`、`*_ooc_stream`、`*_gpu_cuda_ptx`、`*_gpu_wgpu`、`*_plugin_cugraph`、`*_plugin_hipgraph`、`*_plugin_graphblas`。

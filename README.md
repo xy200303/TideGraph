@@ -9,7 +9,7 @@
 
   <p>
     <a href="https://tg.xyun.dev"><img src="https://img.shields.io/badge/website-tg.xyun.dev-0a0a0a?style=flat-square" alt="Website" /></a>
-    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.4.7-18181b?style=flat-square" alt="Release v0.4.7" /></a>
+    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.5.0-18181b?style=flat-square" alt="Release v0.5.0" /></a>
     <a href="https://pypi.org/project/tidegraph/"><img src="https://img.shields.io/badge/PyPI-tidegraph-18181b?style=flat-square" alt="PyPI" /></a>
     <img src="https://img.shields.io/badge/Core-Rust_%2B_C99_ABI-18181b?style=flat-square" alt="Rust + C99 ABI" />
     <img src="https://img.shields.io/badge/GPU-CUDA_PTX_%7C_Vulkan_%7C_DX12_%7C_Metal-27272a?style=flat-square" alt="CUDA PTX | Vulkan | DX12 | Metal" />
@@ -31,11 +31,11 @@
 
 ---
 
-> **Pluggable backends, PostgreSQL binary `COPY` + `pgvector`, `RoaringBitmap` masks, `redb` MVCC metadata, Apache Arrow Flight & 127-symbol C ABI** — CPU (`tg-kernels-cpu`, `tg-analytics-cpu`), physical GPU
+> **Pluggable backends, single-port `TideGraphService` gRPC + `Apache Arrow Flight`, PostgreSQL binary `COPY` + `pgvector`, `ContextSubgraph` & `CausalSubgraph`, `RoaringBitmap` masks, `redb` MVCC metadata, `object_store` GraphAr & 134-symbol C ABI** — CPU (`tg-kernels-cpu`, `tg-analytics-cpu`), physical GPU
 > (`tg-kernels-gpu`, `tg-analytics-gpu`, 17 GPU operators including exact PPJoin `build_jaccard`, `f16`
 > Cosine KNN, `triangles`, `k_core`, `lpa`, plus custom `@edge_kernel` construction and `propagate`), GraphScope (`tg.backends.register_graphscope`), and the
-> single-process `tg-distributed` worker mesh (`tidegraphd` / `python -m tidegraph worker`) plug into one
-> dynamic `BackendRegistry`. Supports zero-`libpq` PostgreSQL binary `COPY` streaming (`import_pg`, `scan_pg`, `load_vectors_pg` for `pgvector`/`halfvec`/`float4[]`, and `export_pg` result writeback), portable 32-bit `RoaringBitmap` zero-copy masked graph analytics (`*_roaring`), embedded pure-Rust `redb` MVCC vertex dictionaries & delta journals (`LocalMetaStore` / `MetaStore`), standard `Apache Arrow Flight` gRPC serving (`tidegraphd --flight-listen` + Go `CGO_ENABLED=0` `DialFlight`), programmable node-feature edge construction (`build_edges` / `build_from_kernel`),
+> Arrow Flight `tg-distributed` worker mesh (`tidegraphd --listen` / `python -m tidegraph worker`) plug into one
+> dynamic `BackendRegistry`. Supports zero-`libpq` PostgreSQL binary `COPY` streaming (`import_pg`, `scan_pg`, `load_vectors_pg` for `pgvector`/`halfvec`/`float4[]`, and `export_pg` result writeback), Read-Your-Writes multi-tenant MVCC graph spaces (`space.head_seq` + `min_required_seq`, lock-free `ArcSwap` micro-CSR snapshots & `mmap` hibernation), bounded GraphRAG `ContextSubgraph` & monotonic temporal `CausalSubgraph`, direct S3/OSS/COS `object_store` `GraphAr` loading (`import_graphar_uri`), portable 32-bit `RoaringBitmap` zero-copy masked graph analytics (`*_roaring`), embedded pure-Rust `redb` MVCC vertex dictionaries & delta journals (`LocalMetaStore` / `MetaStore`), co-hosted `TideGraphService` gRPC + `Apache Arrow Flight` + `/readyz` on one port (`tidegraphd --listen` + Go `CGO_ENABLED=0` `Dial` / `DialFlight`), programmable node-feature edge construction (`build_edges` / `build_from_kernel`),
 > synchronous custom message passing (`Graph.propagate`), zero-edge factorized virtual graphs (`ImplicitGraph`),
 > $O(1)$ incremental `DeltaOverlay` mutations with zero-base-copy local `subgraph` and streaming `compact_to_ipc`, temporal window slicing,
 > Arrow property filtering, Python zero-copy `__dlpack__` / `__arrow_c_stream__` / `__array_interface__`
@@ -73,9 +73,9 @@ TideGraph keeps one `Graph` handle across both scales:
 
 | Language | Command | Notes |
 | --- | --- | --- |
-| Python | `pip install tidegraph` | Prebuilt `abi3` wheels for Linux `x86_64`/`aarch64`, macOS `arm64`/`x86_64`, and Windows `x64`, plus sdist (bundles CPU SIMD, `wgpu`, dynamic CUDA PTX, pure-Rust PostgreSQL binary `COPY` connector, and `redb` `MetaStore`). |
-| Rust | `tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.4.6" }` | Optional Cargo features: `gpu`, `postgres`, `redb` (and `flight` on `tg-server`). Not on crates.io yet. |
-| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.4.7` | Default `CGO_ENABLED=0` includes `DialFlight` (Apache Arrow Flight gRPC) & `EncodeRoaring`; in-process mode adds `-tags tidegraph_cgo` and `libtidegraph_ffi`. |
+| Python | `pip install tidegraph` | Prebuilt `abi3` wheels for Linux `x86_64`/`aarch64`, macOS `arm64`/`x86_64`, and Windows `x64`, plus sdist (bundles CPU SIMD, `wgpu`, dynamic CUDA PTX, PostgreSQL binary `COPY`, `redb` `MetaStore`, `object_store` GraphAr URI, and Arrow Flight worker mesh). |
+| Rust | `tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.5.0" }` | Optional Cargo features: `gpu`, `postgres`, `redb`, `object-store`, `flight`. Not on crates.io yet. |
+| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.5.0` | Default `CGO_ENABLED=0` includes `Dial` / `DialFlight` (shared-connection `TideGraphService` gRPC + Apache Arrow Flight) & `EncodeRoaring`; in-process mode adds `-tags tidegraph_cgo` and `libtidegraph_ffi`. |
 | C / C++ | `cmake -S sdks/cpp -B build/cpp && cmake --build build/cpp` | Prebuilt `tidegraphd` + `libtidegraph_ffi` + CMake archives on GitHub Releases, or build from source. |
 
 The Python wheel bundles CPU SIMD, `wgpu` and dynamic CUDA PTX; no driver is touched until a GPU is

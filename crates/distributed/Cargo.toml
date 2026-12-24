@@ -11,16 +11,32 @@ documentation.workspace = true
 keywords.workspace = true
 categories.workspace = true
 readme = "../../README.md"
-description = "Single-process lightweight peer-to-peer distributed graph engine (Partitioner, raw TCP & InProc Transport, and WorkerServer)"
+description = "Peer-to-peer distributed graph engine (Partitioner, Apache Arrow Flight & InProc Transport, Hash Shuffle, and Coarsening Leiden)"
 
 [lints]
 workspace = true
 
+[features]
+default = []
+flight = [
+    "dep:arrow-flight",
+    "dep:bytes",
+    "dep:futures-core",
+    "dep:futures-util",
+    "dep:tokio",
+    "dep:tonic",
+]
+
 [dependencies]
 ahash.workspace = true
 arrow-array.workspace = true
+arrow-flight = { workspace = true, optional = true }
 arrow-ipc.workspace = true
+arrow-schema.workspace = true
 bytemuck.workspace = true
+bytes = { workspace = true, optional = true }
+futures-core = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -28,3 +44,5 @@ tg-backend.workspace = true
 tg-core.workspace = true
 tg-model.workspace = true
 tg-runtime.workspace = true
+tokio = { workspace = true, optional = true }
+tonic = { workspace = true, optional = true }

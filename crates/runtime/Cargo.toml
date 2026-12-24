@@ -21,6 +21,7 @@ default = []
 gpu = ["dep:tg-kernels-gpu", "dep:tg-analytics-gpu"]
 postgres = ["tg-core/postgres"]
 redb = ["tg-core/redb"]
+object-store = ["tg-core/object-store"]
 
 [dependencies]
 ahash.workspace = true

@@ -5,7 +5,7 @@ get_filename_component(_tg_default_root "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSO
 set(TIDEGRAPH_SOURCE_DIR "${_tg_default_root}" CACHE PATH
     "TideGraph repository root (contains Cargo.toml and include/tidegraph.h)")
 
-set(_tg_cpp_sdk_version "0.4.7")
+set(_tg_cpp_sdk_version "0.5.0")
 if(NOT DEFINED TIDEGRAPH_VERSION)
   set(_tg_versions_manifest "${TIDEGRAPH_SOURCE_DIR}/versions.toml")
   if(EXISTS "${_tg_versions_manifest}")
@@ -40,6 +40,7 @@ option(TIDEGRAPH_BUILD_FFI "Build libtidegraph_ffi from the Rust workspace with 
 option(TIDEGRAPH_FFI_GPU "Enable the Rust gpu feature (CUDA and wgpu kernels) in libtidegraph_ffi" OFF)
 option(TIDEGRAPH_FFI_POSTGRES "Enable the Rust postgres binary COPY connector feature in libtidegraph_ffi" OFF)
 option(TIDEGRAPH_FFI_REDB "Enable the Rust redb embedded MVCC metadata store feature in libtidegraph_ffi" OFF)
+option(TIDEGRAPH_FFI_OBJECT_STORE "Enable the Rust object-store GraphAr URI feature in libtidegraph_ffi" OFF)
 set(TIDEGRAPH_CARGO_TARGET "" CACHE STRING
     "Rust target triple passed to cargo --target; empty uses the host toolchain")
 set(TIDEGRAPH_CARGO_TARGET_DIR "${TIDEGRAPH_SOURCE_DIR}/target" CACHE PATH
@@ -99,6 +100,9 @@ if(TIDEGRAPH_BUILD_FFI)
   endif()
   if(TIDEGRAPH_FFI_REDB)
     list(APPEND _tg_ffi_features "tg-ffi/redb")
+  endif()
+  if(TIDEGRAPH_FFI_OBJECT_STORE)
+    list(APPEND _tg_ffi_features "tg-ffi/object-store")
   endif()
   set(_tg_cargo_feature_args "")
   if(_tg_ffi_features)

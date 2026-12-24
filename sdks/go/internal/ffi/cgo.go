@@ -1506,6 +1506,158 @@ func HasRedbBackend() bool {
 	return bool(C.tg_has_redb_backend())
 }
 
+func HasObjectStoreBackend() bool {
+	return bool(C.tg_has_object_store_backend())
+}
+
+func ImportGraphArURI(uri string) (GraphRaw, error) {
+	cURI := C.CString(uri)
+	defer C.free(unsafe.Pointer(cURI))
+	var out *C.TgGraph
+	st := C.tg_import_graphar_uri(cURI, &out)
+	if st != C.TG_STATUS_OK {
+		return GraphRaw{}, statusErr(st)
+	}
+	return wrapGraph(out), nil
+}
+
+func ImportTypedEdges(edges []TypedEdgeItem, nodeTypes []uint16, directed bool, numNodes int) (GraphRaw, error) {
+	count := len(edges)
+	src := make([]C.uint32_t, count)
+	dst := make([]C.uint32_t, count)
+	weights := make([]C.float, count)
+	edgeTypes := make([]C.uint16_t, count)
+	edgeSeqs := make([]C.int64_t, count)
+	for i, e := range edges {
+		src[i] = C.uint32_t(e.Src)
+		dst[i] = C.uint32_t(e.Dst)
+		weights[i] = C.float(e.Weight)
+		edgeTypes[i] = C.uint16_t(e.EdgeType)
+		edgeSeqs[i] = C.int64_t(e.EdgeSeqID)
+	}
+	var srcPtr, dstPtr *C.uint32_t
+	var wtPtr *C.float
+	var etPtr *C.uint16_t
+	var seqPtr *C.int64_t
+	if count > 0 {
+		srcPtr = &src[0]
+		dstPtr = &dst[0]
+		wtPtr = &weights[0]
+		etPtr = &edgeTypes[0]
+		seqPtr = &edgeSeqs[0]
+	}
+	var ntPtr *C.uint16_t
+	if len(nodeTypes) > 0 {
+		cNts := make([]C.uint16_t, len(nodeTypes))
+		for i, nt := range nodeTypes {
+			cNts[i] = C.uint16_t(nt)
+		}
+		ntPtr = &cNts[0]
+	}
+	var out *C.TgGraph
+	st := C.tg_import_typed_edges(
+		C.size_t(numNodes),
+		srcPtr,
+		dstPtr,
+		wtPtr,
+		etPtr,
+		seqPtr,
+		C.size_t(count),
+		ntPtr,
+		C.size_t(len(nodeTypes)),
+		C.bool(directed),
+		&out,
+	)
+	if st != C.TG_STATUS_OK {
+		return GraphRaw{}, statusErr(st)
+	}
+	return wrapGraph(out), nil
+}
+
+func GraphAddTypedEdges(ptr unsafe.Pointer, edges []TypedEdgeItem) error {
+	count := len(edges)
+	if count == 0 {
+		return nil
+	}
+	src := make([]C.uint32_t, count)
+	dst := make([]C.uint32_t, count)
+	weights := make([]C.float, count)
+	edgeTypes := make([]C.uint16_t, count)
+	edgeSeqs := make([]C.int64_t, count)
+	for i, e := range edges {
+		src[i] = C.uint32_t(e.Src)
+		dst[i] = C.uint32_t(e.Dst)
+		weights[i] = C.float(e.Weight)
+		edgeTypes[i] = C.uint16_t(e.EdgeType)
+		edgeSeqs[i] = C.int64_t(e.EdgeSeqID)
+	}
+	st := C.tg_graph_add_typed_edges(
+		graphPtr(ptr),
+		&src[0],
+		&dst[0],
+		&weights[0],
+		&edgeTypes[0],
+		&edgeSeqs[0],
+		C.size_t(count),
+	)
+	if st != C.TG_STATUS_OK {
+		return statusErr(st)
+	}
+	return nil
+}
+
+func GraphSetNodeTypes(ptr unsafe.Pointer, items []NodeTypeItem) error {
+	count := len(items)
+	if count == 0 {
+		return nil
+	}
+	ids := make([]C.uint32_t, count)
+	nts := make([]C.uint16_t, count)
+	for i, it := range items {
+		ids[i] = C.uint32_t(it.NodeID)
+		nts[i] = C.uint16_t(it.NodeType)
+	}
+	st := C.tg_graph_set_node_types(graphPtr(ptr), &ids[0], &nts[0], C.size_t(count))
+	if st != C.TG_STATUS_OK {
+		return statusErr(st)
+	}
+	return nil
+}
+
+func GraphContextSubgraphJSON(ptr unsafe.Pointer, optsJSON string) (string, GraphRaw, error) {
+	cOpts := C.CString(optsJSON)
+	defer C.free(unsafe.Pointer(cOpts))
+	var rawJSON *C.char
+	var outSub *C.TgGraph
+	st := C.tg_graph_context_subgraph_json(graphPtr(ptr), cOpts, &rawJSON, &outSub)
+	if st != C.TG_STATUS_OK {
+		return "", GraphRaw{}, statusErr(st)
+	}
+	defer C.tg_string_free(rawJSON)
+	resJSON := ""
+	if rawJSON != nil {
+		resJSON = C.GoString(rawJSON)
+	}
+	return resJSON, wrapGraph(outSub), nil
+}
+
+func GraphCausalSubgraphJSON(ptr unsafe.Pointer, optsJSON string) (string, GraphRaw, error) {
+	cOpts := C.CString(optsJSON)
+	defer C.free(unsafe.Pointer(cOpts))
+	var rawJSON *C.char
+	var outSub *C.TgGraph
+	st := C.tg_graph_causal_subgraph_json(graphPtr(ptr), cOpts, &rawJSON, &outSub)
+	if st != C.TG_STATUS_OK {
+		return "", GraphRaw{}, statusErr(st)
+	}
+	defer C.tg_string_free(rawJSON)
+	resJSON := ""
+	if rawJSON != nil {
+		resJSON = C.GoString(rawJSON)
+	}
+	return resJSON, wrapGraph(outSub), nil
+}
+
 func EncodeRoaring(nodes []uint32) ([]byte, error) {
 	var buf C.TgByteBuffer
 	st := C.tg_encode_roaring(seedsPtr(nodes), C.size_t(len(nodes)), &buf)

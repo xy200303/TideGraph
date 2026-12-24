@@ -1166,3 +1166,402 @@ pub(crate) fn decode_propagate_step_req(bytes: &[u8]) -> Result<(u32, Vec<f32>)>
     let boundary_states = r.read_f32_vec()?;
     Ok((iter, boundary_states))
 }
+
+// ============================================================================
+// 10B-EDGE SHUFFLE, OBJECT-STORE URI SHARD, FRONTIER NEIGHBORS & MULTILEVEL LEIDEN
+// ============================================================================
+
+pub(crate) fn encode_load_uri_shard_req(uri: &str, rank: usize, world_size: usize) -> Vec<u8> {
+    let mut w = WireWriter::with_capacity(uri.len() + 32);
+    w.write_str(uri);
+    w.write_usize(rank);
+    w.write_usize(world_size);
+    w.into_bytes()
+}
+
+pub(crate) fn decode_load_uri_shard_req(bytes: &[u8]) -> Result<(String, usize, usize)> {
+    let mut r = WireReader::new(bytes);
+    Ok((r.read_string()?, r.read_usize()?, r.read_usize()?))
+}
+
+fn write_weighted_triples(w: &mut WireWriter, edges: &[(u32, u32, f32)]) {
+    w.write_usize(edges.len());
+    for &(u, v, wt) in edges {
+        w.write_u32(u);
+        w.write_u32(v);
+        w.write_f32(wt);
+    }
+}
+
+fn read_weighted_triples(r: &mut WireReader<'_>) -> Result<Vec<(u32, u32, f32)>> {
+    let len = r.read_usize()?;
+    let mut out = Vec::with_capacity(len);
+    for _ in 0..len {
+        out.push((r.read_u32()?, r.read_u32()?, r.read_f32()?));
+    }
+    Ok(out)
+}
+
+pub(crate) type DecodedShuffleStage1Req = (
+    usize,
+    usize,
+    usize,
+    Vec<(u32, u32, f32)>,
+    Vec<(u32, u32, f32)>,
+);
+
+pub(crate) fn encode_shuffle_stage1_req(
+    global_num_nodes: usize,
+    rank: usize,
+    world_size: usize,
+    out_edges: &[(u32, u32, f32)],
+    in_edges: &[(u32, u32, f32)],
+) -> Vec<u8> {
+    let mut w = WireWriter::with_capacity(48 + (out_edges.len() + in_edges.len()) * 12);
+    w.write_usize(global_num_nodes);
+    w.write_usize(rank);
+    w.write_usize(world_size);
+    write_weighted_triples(&mut w, out_edges);
+    write_weighted_triples(&mut w, in_edges);
+    w.into_bytes()
+}
+
+pub(crate) fn decode_shuffle_stage1_req(bytes: &[u8]) -> Result<DecodedShuffleStage1Req> {
+    let mut r = WireReader::new(bytes);
+    Ok((
+        r.read_usize()?,
+        r.read_usize()?,
+        r.read_usize()?,
+        read_weighted_triples(&mut r)?,
+        read_weighted_triples(&mut r)?,
+    ))
+}
+
+pub(crate) fn encode_shuffle_stage1_resp(
+    start_node: usize,
+    local_out_sums: &[f32],
+    mirror_gids: &[u32],
+) -> Vec<u8> {
+    let mut w = WireWriter::with_capacity(32 + (local_out_sums.len() + mirror_gids.len()) * 4);
+    w.write_usize(start_node);
+    w.write_f32_slice(local_out_sums);
+    w.write_u32_slice(mirror_gids);
+    w.into_bytes()
+}
+
+pub(crate) fn decode_shuffle_stage1_resp(bytes: &[u8]) -> Result<(usize, Vec<f32>, Vec<u32>)> {
+    let mut r = WireReader::new(bytes);
+    Ok((r.read_usize()?, r.read_f32_vec()?, r.read_u32_vec()?))
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ShardVertexNeighborhood {
+    pub vid: u32,
+    pub total_deg: u32,
+    pub out_edges: Vec<(u32, f32)>,
+    pub in_edges: Vec<(u32, f32)>,
+}
+
+pub(crate) fn encode_shard_neighbors_req(include_incoming: bool, frontier: &[u32]) -> Vec<u8> {
+    let mut w = WireWriter::with_capacity(16 + frontier.len() * 4);
+    w.write_bool(include_incoming);
+    w.write_u32_slice(frontier);
+    w.into_bytes()
+}
+
+pub(crate) fn decode_shard_neighbors_req(bytes: &[u8]) -> Result<(bool, Vec<u32>)> {
+    let mut r = WireReader::new(bytes);
+    Ok((r.read_bool()?, r.read_u32_vec()?))
+}
+
+pub(crate) fn encode_shard_neighbors_resp(rows: &[ShardVertexNeighborhood]) -> Vec<u8> {
+    let mut w = WireWriter::with_capacity(16 + rows.len() * 32);
+    w.write_usize(rows.len());
+    for row in rows {
+        w.write_u32(row.vid);
+        w.write_u32(row.total_deg);
+        w.write_usize(row.out_edges.len());
+        for &(v, wt) in &row.out_edges {
+            w.write_u32(v);
+            w.write_f32(wt);
+        }
+        w.write_usize(row.in_edges.len());
+        for &(u, wt) in &row.in_edges {
+            w.write_u32(u);
+            w.write_f32(wt);
+        }
+    }
+    w.into_bytes()
+}
+
+pub(crate) fn decode_shard_neighbors_resp(bytes: &[u8]) -> Result<Vec<ShardVertexNeighborhood>> {
+    let mut r = WireReader::new(bytes);
+    let count = r.read_usize()?;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let vid = r.read_u32()?;
+        let total_deg = r.read_u32()?;
+        let olen = r.read_usize()?;
+        let mut out_edges = Vec::with_capacity(olen);
+        for _ in 0..olen {
+            out_edges.push((r.read_u32()?, r.read_f32()?));
+        }
+        let ilen = r.read_usize()?;
+        let mut in_edges = Vec::with_capacity(ilen);
+        for _ in 0..ilen {
+            in_edges.push((r.read_u32()?, r.read_f32()?));
+        }
+        out.push(ShardVertexNeighborhood {
+            vid,
+            total_deg,
+            out_edges,
+            in_edges,
+        });
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct LeidenLevelShard {
+    pub start_node: usize,
+    pub num_local_nodes: usize,
+    pub mod_indptr: Vec<usize>,
+    pub mod_indices: Vec<u32>,
+    pub mod_weights: Vec<f64>,
+    pub mod_self_loops: Vec<f64>,
+    pub mod_node_strengths: Vec<f64>,
+    pub node_sizes: Vec<f64>,
+    pub local_total_weight: f64,
+}
+
+pub(crate) fn encode_leiden_level_shard(sh: &LeidenLevelShard) -> Vec<u8> {
+    let mut w = WireWriter::with_capacity(64 + sh.mod_indices.len() * 12);
+    w.write_usize(sh.start_node);
+    w.write_usize(sh.num_local_nodes);
+    w.write_usize(sh.mod_indptr.len());
+    for &p in &sh.mod_indptr {
+        w.write_usize(p);
+    }
+    w.write_u32_slice(&sh.mod_indices);
+    w.write_usize(sh.mod_weights.len());
+    for &wt in &sh.mod_weights {
+        w.write_f64(wt);
+    }
+    w.write_usize(sh.mod_self_loops.len());
+    for &sl in &sh.mod_self_loops {
+        w.write_f64(sl);
+    }
+    w.write_usize(sh.mod_node_strengths.len());
+    for &st in &sh.mod_node_strengths {
+        w.write_f64(st);
+    }
+    w.write_usize(sh.node_sizes.len());
+    for &sz in &sh.node_sizes {
+        w.write_f64(sz);
+    }
+    w.write_f64(sh.local_total_weight);
+    w.into_bytes()
+}
+
+pub(crate) fn decode_leiden_level_shard(bytes: &[u8]) -> Result<LeidenLevelShard> {
+    let mut r = WireReader::new(bytes);
+    let start_node = r.read_usize()?;
+    let num_local_nodes = r.read_usize()?;
+    let ip_len = r.read_usize()?;
+    let mut mod_indptr = Vec::with_capacity(ip_len);
+    for _ in 0..ip_len {
+        mod_indptr.push(r.read_usize()?);
+    }
+    let mod_indices = r.read_u32_vec()?;
+    let mw_len = r.read_usize()?;
+    let mut mod_weights = Vec::with_capacity(mw_len);
+    for _ in 0..mw_len {
+        mod_weights.push(r.read_f64()?);
+    }
+    let sl_len = r.read_usize()?;
+    let mut mod_self_loops = Vec::with_capacity(sl_len);
+    for _ in 0..sl_len {
+        mod_self_loops.push(r.read_f64()?);
+    }
+    let ns_len = r.read_usize()?;
+    let mut mod_node_strengths = Vec::with_capacity(ns_len);
+    for _ in 0..ns_len {
+        mod_node_strengths.push(r.read_f64()?);
+    }
+    let sz_len = r.read_usize()?;
+    let mut node_sizes = Vec::with_capacity(sz_len);
+    for _ in 0..sz_len {
+        node_sizes.push(r.read_f64()?);
+    }
+    let local_total_weight = r.read_f64()?;
+    Ok(LeidenLevelShard {
+        start_node,
+        num_local_nodes,
+        mod_indptr,
+        mod_indices,
+        mod_weights,
+        mod_self_loops,
+        mod_node_strengths,
+        node_sizes,
+        local_total_weight,
+    })
+}
+
+pub(crate) struct DecodedLeidenMoveReq {
+    pub penalty_scale: f64,
+    pub is_cpm: bool,
+    pub color_bucket: u32,
+    pub color_mod: u32,
+    pub labels: Vec<u32>,
+    pub comm_mass: Vec<f64>,
+}
+
+pub(crate) fn encode_leiden_move_req(
+    penalty_scale: f64,
+    is_cpm: bool,
+    color_bucket: u32,
+    color_mod: u32,
+    labels: &[u32],
+    comm_mass: &[f64],
+) -> Vec<u8> {
+    let mut w = WireWriter::with_capacity(40 + labels.len() * 4 + comm_mass.len() * 8);
+    w.write_f64(penalty_scale);
+    w.write_bool(is_cpm);
+    w.write_u32(color_bucket);
+    w.write_u32(color_mod);
+    w.write_u32_slice(labels);
+    w.write_usize(comm_mass.len());
+    for &m in comm_mass {
+        w.write_f64(m);
+    }
+    w.into_bytes()
+}
+
+pub(crate) fn decode_leiden_move_req(bytes: &[u8]) -> Result<DecodedLeidenMoveReq> {
+    let mut r = WireReader::new(bytes);
+    let penalty_scale = r.read_f64()?;
+    let is_cpm = r.read_bool()?;
+    let color_bucket = r.read_u32()?;
+    let color_mod = r.read_u32()?;
+    let labels = r.read_u32_vec()?;
+    let mlen = r.read_usize()?;
+    let mut comm_mass = Vec::with_capacity(mlen);
+    for _ in 0..mlen {
+        comm_mass.push(r.read_f64()?);
+    }
+    Ok(DecodedLeidenMoveReq {
+        penalty_scale,
+        is_cpm,
+        color_bucket,
+        color_mod,
+        labels,
+        comm_mass,
+    })
+}
+
+pub(crate) fn encode_leiden_intra_wcc_req(comm_labels: &[u32], comp_labels: &[u32]) -> Vec<u8> {
+    let mut w = WireWriter::with_capacity(24 + (comm_labels.len() + comp_labels.len()) * 4);
+    w.write_u32_slice(comm_labels);
+    w.write_u32_slice(comp_labels);
+    w.into_bytes()
+}
+
+pub(crate) fn decode_leiden_intra_wcc_req(bytes: &[u8]) -> Result<(Vec<u32>, Vec<u32>)> {
+    let mut r = WireReader::new(bytes);
+    Ok((r.read_u32_vec()?, r.read_u32_vec()?))
+}
+
+pub(crate) type CoarsenedShardPart = (Vec<f64>, Vec<f64>, Vec<(u32, u32, f64)>);
+
+pub(crate) fn encode_leiden_coarsen_resp(
+    self_loops: &[f64],
+    super_sizes: &[f64],
+    super_edges: &[(u32, u32, f64)],
+) -> Vec<u8> {
+    let mut w = WireWriter::with_capacity(
+        32 + (self_loops.len() + super_sizes.len()) * 8 + super_edges.len() * 16,
+    );
+    w.write_usize(self_loops.len());
+    for &x in self_loops {
+        w.write_f64(x);
+    }
+    w.write_usize(super_sizes.len());
+    for &x in super_sizes {
+        w.write_f64(x);
+    }
+    w.write_usize(super_edges.len());
+    for &(cu, cv, wt) in super_edges {
+        w.write_u32(cu);
+        w.write_u32(cv);
+        w.write_f64(wt);
+    }
+    w.into_bytes()
+}
+
+pub(crate) fn decode_leiden_coarsen_resp(bytes: &[u8]) -> Result<CoarsenedShardPart> {
+    let mut r = WireReader::new(bytes);
+    let n1 = r.read_usize()?;
+    let mut self_loops = Vec::with_capacity(n1);
+    for _ in 0..n1 {
+        self_loops.push(r.read_f64()?);
+    }
+    let n2 = r.read_usize()?;
+    let mut super_sizes = Vec::with_capacity(n2);
+    for _ in 0..n2 {
+        super_sizes.push(r.read_f64()?);
+    }
+    let ne = r.read_usize()?;
+    let mut super_edges = Vec::with_capacity(ne);
+    for _ in 0..ne {
+        super_edges.push((r.read_u32()?, r.read_u32()?, r.read_f64()?));
+    }
+    Ok((self_loops, super_sizes, super_edges))
+}
+
+pub(crate) type LeidenQualityPart = (Vec<f64>, Vec<f64>, Vec<f64>, f64);
+
+pub(crate) fn encode_leiden_quality_resp(
+    internal_w: &[f64],
+    tot_strength: &[f64],
+    tot_size: &[f64],
+    local_total_2m: f64,
+) -> Vec<u8> {
+    let mut w = WireWriter::with_capacity(
+        32 + (internal_w.len() + tot_strength.len() + tot_size.len()) * 8,
+    );
+    w.write_usize(internal_w.len());
+    for &x in internal_w {
+        w.write_f64(x);
+    }
+    w.write_usize(tot_strength.len());
+    for &x in tot_strength {
+        w.write_f64(x);
+    }
+    w.write_usize(tot_size.len());
+    for &x in tot_size {
+        w.write_f64(x);
+    }
+    w.write_f64(local_total_2m);
+    w.into_bytes()
+}
+
+pub(crate) fn decode_leiden_quality_resp(bytes: &[u8]) -> Result<LeidenQualityPart> {
+    let mut r = WireReader::new(bytes);
+    let n1 = r.read_usize()?;
+    let mut internal_w = Vec::with_capacity(n1);
+    for _ in 0..n1 {
+        internal_w.push(r.read_f64()?);
+    }
+    let n2 = r.read_usize()?;
+    let mut tot_strength = Vec::with_capacity(n2);
+    for _ in 0..n2 {
+        tot_strength.push(r.read_f64()?);
+    }
+    let n3 = r.read_usize()?;
+    let mut tot_size = Vec::with_capacity(n3);
+    for _ in 0..n3 {
+        tot_size.push(r.read_f64()?);
+    }
+    let local_total_2m = r.read_f64()?;
+    Ok((internal_w, tot_strength, tot_size, local_total_2m))
+}

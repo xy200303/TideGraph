@@ -12,6 +12,29 @@ wheel when aligned with core) and `sdks/go/vX.Y.Z` (Go subdirectory module); SDK
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-24
+
+### Added
+
+- Unified single-port `tidegraphd --listen` server (`mimalloc` global allocator) co-hosting two standard `tonic` services and HTTP health probes on one HTTP/2 port with zero private framing:
+  - Strongly-typed Protobuf v3 `tidegraph.v1.TideGraphService` (`proto/tidegraph/v1/tidegraph.proto`): multi-tenant MVCC graph space lifecycle (`MountSpace`, `UnmountSpace`, `GetSpace`, `ListSpaces`, `HibernateSpace`, `InternSpaceNodes`), atomic micro-CSR delta mutations (`ApplyDelta`), PostgreSQL delta catch-up (`SyncSpaceDelta`), background compaction & `u32` hole reclamation (`CompactSpace`), single-flight Zero-ETL PostgreSQL build/analytics pipelines with streaming stage progress and cooperative cancellation (`RunPGPipeline`), and online subgraphs (`QueryContextSubgraph`, `QueryCausalSubgraph`).
+  - Co-hosted `Apache Arrow Flight` (`FlightService`): zero-copy `RecordBatch` edge/result streaming (`DoPut`, `DoGet`, `GetFlightInfo`) and multi-worker distributed superstep execution over persistent `DoExchange` streams.
+  - Co-hosted HTTP/1.1 `GET /readyz` (`GET /healthz`) `200 OK` JSON probes plus `tidegraphd healthcheck` and `tidegraphd ping` CLI subcommands.
+- Read-Your-Writes watermark consistency (`space.head_seq` + `min_required_seq`):
+  - Mounted spaces (`SnapshotSpace` / `SpaceManager`) publish lock-free `ArcSwap<GraphSnapshot>` MVCC snapshots (`L0` 64B-aligned base CSR + `L1` immutable `MicroDeltaSegment`s) with idle `mmap` Arrow IPC hibernation and instant wakeup.
+  - Read RPCs (`QueryContextSubgraph`, `QueryCausalSubgraph`, `GetSpace`, and Arrow Flight tickets) verify `applied_seq >= min_required_seq`, automatically pulling missing `seq_id > applied_seq` rows from PostgreSQL via `COPY (FORMAT BINARY)` under a single-flight lock or returning gRPC `FailedPrecondition` on unreachable watermarks.
+- Anti-context-explosion GraphRAG `ContextSubgraph` and monotonic temporal `CausalSubgraph` across Rust, C99 ABI, Go, Python, and C++20:
+  - `context_subgraph` / `QueryContextSubgraph`: sublinear bidirectional Andersen-Chung-Lang local forward push (`reverse_weight_scale` traverses zero-out-degree sink entities while outputting true edge directions), hub degree damping, exponential recency half-life, multi-anchor Steiner bridge retention (`is_bridge`), and simultaneous `RoaringBitmap` + 64-bit `node_type_mask`/`edge_type_mask` filtering under strict `max_nodes`/`max_edges` budgets.
+  - `causal_subgraph` / `QueryCausalSubgraph`: cross-hop monotonic temporal causal traversal (`NonDecreasing` `t_{k+1} >= t_k` and `StrictlyIncreasing` `t_{k+1} > t_k`) with optional `[min_ts_ms, max_ts_ms]` window and `max_hop_lag_ms` per-hop delay bounds.
+- Typed temporal provenance 64B CSR & 10B-edge distributed scale-out:
+  - Optional 64B-aligned `node_types: Option<Vec<u16>>`, `edge_types: Option<Vec<u16>>`, and `edge_seq_ids: Option<Vec<i64>>` (1:1 upstream `kg_edges.seq_id` provenance, zero RAM overhead when `None`) persisted across Arrow IPC `mmap`, `GraphAr`, and `DiskGraphCatalog`.
+  - Optional Apache `object_store` (`--features object-store`, `import_graphar_uri`) direct `GraphAr` Parquet reader (`s3://`, `oss://`, `cos://`, `http(s)://`, `file://`, `memory://`), 2-stage distributed owner edge shuffle (`pagerank_shuffled_edges`), cross-shard `distributed_subgraph` / `distributed_context_subgraph` frontier fan-out, and multi-level coarsening distributed `Leiden` community detection.
+- Expanded C99 ABI (`include/tidegraph.h` / `tg-ffi`) from 127 to 134 exported functions across all SDKs, and unified Go `tidegraph.Dial` / `DialFlight` (`100% CGO_ENABLED=0`) over a single shared `*grpc.ClientConn`.
+
+### Removed
+
+- Removed the custom 24-byte `TGD1` binary TCP framing protocol from `tg-distributed` and deleted `sdks/go/internal/wire`; all client-to-server and worker-to-worker RPCs now run exclusively over `tonic` (`TideGraphService` gRPC + `Apache Arrow Flight`).
+
 ## [0.4.7] - 2026-12-24
 
 ### Added

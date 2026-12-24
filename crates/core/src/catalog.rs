@@ -9,7 +9,7 @@ use std::sync::mpsc;
 use std::thread;
 
 use ahash::AHashMap;
-use arrow_array::{Float32Array, Int64Array, UInt32Array};
+use arrow_array::{Float32Array, Int64Array, UInt16Array, UInt32Array};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
 use crate::error::{Error, Result};
@@ -31,6 +31,10 @@ pub struct CsrChunk {
     pub indices: Vec<u32>,
     /// Edge weights (`f32`, length `num_edges_in_chunk`).
     pub weights: Vec<f32>,
+    /// Optional compact 16-bit edge type codes (`length == indices.len()`).
+    pub edge_types: Option<Vec<u16>>,
+    /// Optional upstream provenance edge sequence IDs (`length == indices.len()`).
+    pub edge_seq_ids: Option<Vec<i64>>,
 }
 
 impl CsrChunk {
@@ -41,6 +45,34 @@ impl CsrChunk {
         let s = self.indptr[local_u] as usize;
         let e = self.indptr[local_u + 1] as usize;
         (&self.indices[s..e], &self.weights[s..e])
+    }
+
+    /// Return local edge span `(start, end)` within this chunk for global vertex `global_u`.
+    #[inline]
+    pub fn row_span_of_global(&self, global_u: usize) -> (usize, usize) {
+        let local_u = global_u - self.start_node;
+        (
+            self.indptr[local_u] as usize,
+            self.indptr[local_u + 1] as usize,
+        )
+    }
+
+    /// Return compact 16-bit edge type at chunk-local `pos` (`0` when untyped).
+    #[inline]
+    pub fn edge_type_at(&self, pos: usize) -> u16 {
+        self.edge_types
+            .as_ref()
+            .and_then(|v| v.get(pos).copied())
+            .unwrap_or(0)
+    }
+
+    /// Return provenance `edge_seq_id` at chunk-local `pos` (`0` when absent).
+    #[inline]
+    pub fn edge_seq_id_at(&self, pos: usize) -> i64 {
+        self.edge_seq_ids
+            .as_ref()
+            .and_then(|v| v.get(pos).copied())
+            .unwrap_or(0)
     }
 }
 
@@ -284,8 +316,11 @@ impl DiskGraphCatalog {
                     ParquetRecordBatchReaderBuilder::try_new(File::open(&adj_path)?)?.build()?;
                 let mut indices = Vec::new();
                 let mut weights = Vec::new();
+                let mut edge_types: Option<Vec<u16>> = None;
+                let mut edge_seq_ids: Option<Vec<i64>> = None;
                 for b in adj_reader {
                     let batch = b?;
+                    let schema = batch.schema();
                     let dst_col = batch
                         .column(0)
                         .as_any()
@@ -302,6 +337,22 @@ impl DiskGraphCatalog {
                         })?;
                     indices.extend_from_slice(dst_col.values());
                     weights.extend_from_slice(w_col.values());
+                    if let Ok(et_idx) = schema.index_of("edge_type")
+                        && let Some(et_col) =
+                            batch.column(et_idx).as_any().downcast_ref::<UInt16Array>()
+                    {
+                        edge_types
+                            .get_or_insert_with(Vec::new)
+                            .extend_from_slice(et_col.values());
+                    }
+                    if let Ok(seq_idx) = schema.index_of("edge_seq_id")
+                        && let Some(seq_col) =
+                            batch.column(seq_idx).as_any().downcast_ref::<Int64Array>()
+                    {
+                        edge_seq_ids
+                            .get_or_insert_with(Vec::new)
+                            .extend_from_slice(seq_col.values());
+                    }
                 }
 
                 Ok(CsrChunk {
@@ -311,6 +362,8 @@ impl DiskGraphCatalog {
                     indptr,
                     indices,
                     weights,
+                    edge_types,
+                    edge_seq_ids,
                 })
             }
             CatalogBacking::ArrowIpcPrefix { prefix } => {
@@ -328,7 +381,12 @@ impl DiskGraphCatalog {
                     num_nodes,
                     indptr,
                     indices: full.indices[range.clone()].to_vec(),
-                    weights: full.weights[range].to_vec(),
+                    weights: full.weights[range.clone()].to_vec(),
+                    edge_types: full
+                        .edge_types
+                        .as_ref()
+                        .map(|et| et[range.clone()].to_vec()),
+                    edge_seq_ids: full.edge_seq_ids.as_ref().map(|s| s[range].to_vec()),
                 })
             }
         }
@@ -550,12 +608,37 @@ impl DiskGraphCatalog {
         }
     }
 
+    /// Read optional compact 16-bit vertex type codes persisted on disk (`vertex/node/node_types.bin`).
+    pub fn load_node_types(&self) -> Result<Option<Vec<u16>>> {
+        match &self.backing {
+            CatalogBacking::GraphArDir { root_dir } => {
+                let tp = root_dir.join("vertex").join("node").join("node_types.bin");
+                if tp.exists() {
+                    let raw = fs::read(&tp)?;
+                    if raw.len() == self.num_nodes * 2 {
+                        let out: Vec<u16> = raw
+                            .chunks_exact(2)
+                            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                            .collect();
+                        return Ok(Some(out));
+                    }
+                }
+                Ok(None)
+            }
+            CatalogBacking::ArrowIpcPrefix { prefix } => Ok(import_graph_ipc_mmap(prefix)
+                .ok()
+                .and_then(|g| g.node_types)),
+        }
+    }
+
     /// Materialize the full catalog into an in-memory [`CsrGraph`].
     pub fn materialize_in_memory(&self) -> Result<CsrGraph> {
         let mut indptr = Vec::with_capacity(self.num_nodes + 1);
         indptr.push(0_i64);
         let mut indices = Vec::with_capacity(self.num_edges);
         let mut weights = Vec::with_capacity(self.num_edges);
+        let mut edge_types: Option<Vec<u16>> = None;
+        let mut edge_seq_ids: Option<Vec<i64>> = None;
         let mut running = 0_i64;
 
         self.stream_chunks_ping_pong(|chunk| {
@@ -565,12 +648,28 @@ impl DiskGraphCatalog {
             }
             indices.extend_from_slice(&chunk.indices);
             weights.extend_from_slice(&chunk.weights);
+            if let Some(ref et) = chunk.edge_types {
+                edge_types
+                    .get_or_insert_with(|| Vec::with_capacity(self.num_edges))
+                    .extend_from_slice(et);
+            }
+            if let Some(ref seqs) = chunk.edge_seq_ids {
+                edge_seq_ids
+                    .get_or_insert_with(|| Vec::with_capacity(self.num_edges))
+                    .extend_from_slice(seqs);
+            }
             Ok(())
         })?;
 
         let names_opt = self.load_node_names()?;
+        let node_types_opt = self.load_node_types()?;
+        let edge_types_opt = edge_types.filter(|v| v.len() == indices.len());
+        let edge_seqs_opt = edge_seq_ids.filter(|v| v.len() == indices.len());
 
         CsrGraph::new_with_direction(self.num_nodes, indptr, indices, weights, self.directed)?
-            .with_node_names(names_opt)
+            .with_node_names(names_opt)?
+            .with_node_types(node_types_opt)?
+            .with_edge_types(edge_types_opt)?
+            .with_edge_seq_ids(edge_seqs_opt)
     }
 }

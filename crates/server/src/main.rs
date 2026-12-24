@@ -1,31 +1,114 @@
-//! `tidegraphd`: Single-process lightweight peer-to-peer distributed worker (`TGD1` raw TCP)
-//! and standard `Apache Arrow Flight` (gRPC) graph analytics server (`--flight-listen`).
+//! `tidegraphd`: Single-port native graph retrieval & distributed compute daemon (`mimalloc` + `tonic`)
+//! co-hosting `TideGraphService` gRPC, `Apache Arrow Flight` (`FlightService` + peer `DoExchange`),
+//! and HTTP `/readyz` & `/healthz` probes.
 
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use tg_core::{Error, LocalMetaStore, Result};
-use tg_distributed::WorkerServer;
+use tg_distributed::normalize_peer_addr;
 use tg_runtime::{Engine, ensure_builtin_backends};
 
-struct CliArgs {
-    listen_addr: Option<String>,
-    flight_listen_addr: Option<String>,
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL_MIMALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+enum CliCommand {
+    Serve(ServeArgs),
+    Healthcheck { addr: String },
+    Ping { addr: String, token: Option<String> },
+}
+
+struct ServeArgs {
+    listen_addr: String,
+    secondary_listen_addr: Option<String>,
+    cache_dir: PathBuf,
     meta_db_path: Option<PathBuf>,
+    max_resident_spaces: usize,
+    idle_ttl_sec: u64,
     local_engine: Engine,
     auth_token: Option<String>,
 }
 
-fn parse_args() -> Result<CliArgs> {
+fn print_help() {
+    println!(
+        "tidegraphd {} — TideGraph Unified gRPC & Apache Arrow Flight Compute Server\n\
+         Usage:\n\
+           tidegraphd [--listen 0.0.0.0:7687] [--meta-db ./meta.redb] [--cache-dir ./cache] [--engine auto|cpu|gpu|cuda|wgpu] [--token <secret>]\n\
+           tidegraphd healthcheck [--addr 127.0.0.1:7687]\n\
+           tidegraphd ping [--addr 127.0.0.1:7687] [--token <secret>]\n\n\
+         Flags:\n\
+           --listen, -l <host:port>         Bind unified TideGraphService gRPC + Arrow Flight + /readyz port (default 0.0.0.0:7687)\n\
+           --flight-listen, -f <host:port>  Alias for --listen (binds secondary port if both --listen and --flight-listen differ)\n\
+           --meta-db <path>                 Open embedded pure-Rust redb store for space UUID<->u32 dictionaries & watermarks\n\
+           --cache-dir <dir>                Directory for hibernated Arrow IPC space snapshots (default <temp>/tidegraphd_spaces)\n\
+           --max-resident-spaces <N>        Maximum simultaneously resident hot graph spaces before LRU mmap hibernation (default 128)\n\
+           --idle-ttl-sec <seconds>         Idle seconds before resident spaces hibernate to Arrow IPC (default 1800)\n\
+           --engine, -e <backend>           Default compute backend (auto|cpu|gpu|cuda|wgpu)\n\
+           --token, -t <secret>             Shared Bearer authentication token (or TIDEGRAPH_CLUSTER_TOKEN)\n\
+           --version, -V                    Print version and exit\n\
+           --help, -h                       Print usage and exit",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+fn parse_cli() -> Result<CliCommand> {
     ensure_builtin_backends();
-    let mut listen_addr: Option<String> = None;
-    let mut flight_listen_addr: Option<String> = None;
-    let mut meta_db_path: Option<PathBuf> = None;
-    let mut local_engine = Engine::Auto;
+    let mut args = std::env::args().skip(1).peekable();
+
     let mut auth_token = std::env::var("TIDEGRAPH_CLUSTER_TOKEN")
         .ok()
         .filter(|s| !s.is_empty());
 
-    let mut args = std::env::args().skip(1);
+    if let Some(sub) = args.peek().map(String::as_str)
+        && (sub == "healthcheck" || sub == "ping")
+    {
+        let mode = args.next().unwrap_or_default();
+        let mut addr = "127.0.0.1:7687".to_string();
+        while let Some(flag) = args.next() {
+            match flag.as_str() {
+                "--addr" | "-a" | "--listen" | "-l" | "--flight-listen" | "-f" => {
+                    addr = args.next().ok_or_else(|| {
+                        Error::InvalidArgument("--addr requires <host:port>".into())
+                    })?;
+                }
+                "--token" | "-t" => {
+                    auth_token = Some(args.next().ok_or_else(|| {
+                        Error::InvalidArgument("--token requires <secret>".into())
+                    })?);
+                }
+                "--help" | "-h" => {
+                    print_help();
+                    std::process::exit(0);
+                }
+                other => {
+                    return Err(Error::InvalidArgument(format!(
+                        "unrecognized {} argument '{}'",
+                        mode, other
+                    )));
+                }
+            }
+        }
+        return Ok(if mode == "healthcheck" {
+            CliCommand::Healthcheck { addr }
+        } else {
+            CliCommand::Ping {
+                addr,
+                token: auth_token,
+            }
+        });
+    }
+
+    let mut listen_addr: Option<String> = None;
+    let mut flight_listen_addr: Option<String> = None;
+    let mut cache_dir = std::env::temp_dir().join("tidegraphd_spaces");
+    let mut meta_db_path: Option<PathBuf> = None;
+    let mut max_resident_spaces = 128_usize;
+    let mut idle_ttl_sec = 1800_u64;
+    let mut local_engine = Engine::Auto;
+
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--listen" | "-l" => {
@@ -38,11 +121,33 @@ fn parse_args() -> Result<CliArgs> {
                     Error::InvalidArgument("--flight-listen requires <host:port>".into())
                 })?);
             }
+            "--cache-dir" => {
+                let raw = args.next().ok_or_else(|| {
+                    Error::InvalidArgument("--cache-dir requires <dir_path>".into())
+                })?;
+                cache_dir = PathBuf::from(raw);
+            }
             "--meta-db" => {
                 let raw = args.next().ok_or_else(|| {
                     Error::InvalidArgument("--meta-db requires <redb_path>".into())
                 })?;
                 meta_db_path = Some(PathBuf::from(raw));
+            }
+            "--max-resident-spaces" => {
+                let raw = args.next().ok_or_else(|| {
+                    Error::InvalidArgument("--max-resident-spaces requires <N>".into())
+                })?;
+                max_resident_spaces = raw.parse::<usize>().map_err(|e| {
+                    Error::InvalidArgument(format!("invalid --max-resident-spaces: {}", e))
+                })?;
+            }
+            "--idle-ttl-sec" => {
+                let raw = args.next().ok_or_else(|| {
+                    Error::InvalidArgument("--idle-ttl-sec requires <seconds>".into())
+                })?;
+                idle_ttl_sec = raw.parse::<u64>().map_err(|e| {
+                    Error::InvalidArgument(format!("invalid --idle-ttl-sec: {}", e))
+                })?;
             }
             "--engine" | "-e" => {
                 let raw = args.next().ok_or_else(|| {
@@ -51,29 +156,17 @@ fn parse_args() -> Result<CliArgs> {
                 local_engine = Engine::parse_str(&raw)?;
             }
             "--token" | "-t" => {
-                let tok = args
-                    .next()
-                    .ok_or_else(|| Error::InvalidArgument("--token requires <secret>".into()))?;
-                auth_token = Some(tok);
+                auth_token =
+                    Some(args.next().ok_or_else(|| {
+                        Error::InvalidArgument("--token requires <secret>".into())
+                    })?);
             }
             "--version" | "-V" => {
                 println!("tidegraphd {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
             "--help" | "-h" => {
-                println!(
-                    "tidegraphd {} — TideGraph Distributed Worker & Apache Arrow Flight Server\n\
-                     Usage: tidegraphd [--listen 0.0.0.0:7687] [--flight-listen 0.0.0.0:8815] [--meta-db ./meta.redb] [--engine auto|cpu|gpu|cuda|wgpu] [--token <secret>]\n\
-                     Flags: --listen, -l         Bind peer-to-peer distributed superstep worker (default 0.0.0.0:7687 when --flight-listen is omitted)\n\
-                            --flight-listen, -f  Bind standard Apache Arrow Flight gRPC service (`--features flight`)\n\
-                            --meta-db <path>     Open embedded pure-Rust redb store for vertex ID dictionary & delta log (`--features redb`)\n\
-                            --engine, -e         Default compute backend (auto|cpu|gpu|cuda|wgpu)\n\
-                            --token, -t          Shared authentication token (also checks Authorization: Bearer <token>)\n\
-                            --version, -V        Print version and exit\n\
-                            --help, -h           Print usage and exit\n\
-                     Env:   TIDEGRAPH_CLUSTER_TOKEN=<secret>",
-                    env!("CARGO_PKG_VERSION")
-                );
+                print_help();
                 std::process::exit(0);
             }
             other => {
@@ -85,66 +178,183 @@ fn parse_args() -> Result<CliArgs> {
         }
     }
 
-    if listen_addr.is_none() && flight_listen_addr.is_none() {
-        listen_addr = Some("0.0.0.0:7687".to_string());
-    }
+    let (primary, secondary) = match (listen_addr, flight_listen_addr) {
+        (Some(a), Some(b)) if normalize_peer_addr(&a) != normalize_peer_addr(&b) => (
+            normalize_peer_addr(&a).to_string(),
+            Some(normalize_peer_addr(&b).to_string()),
+        ),
+        (Some(a), _) => (normalize_peer_addr(&a).to_string(), None),
+        (None, Some(b)) => (normalize_peer_addr(&b).to_string(), None),
+        (None, None) => ("0.0.0.0:7687".to_string(), None),
+    };
 
-    Ok(CliArgs {
-        listen_addr,
-        flight_listen_addr,
+    Ok(CliCommand::Serve(ServeArgs {
+        listen_addr: primary,
+        secondary_listen_addr: secondary,
+        cache_dir,
         meta_db_path,
+        max_resident_spaces,
+        idle_ttl_sec,
         local_engine,
         auth_token,
+    }))
+}
+
+fn run_healthcheck(addr: &str) -> Result<()> {
+    let clean = normalize_peer_addr(addr);
+    let sock_addr: std::net::SocketAddr = clean.parse().map_err(|e| {
+        Error::InvalidArgument(format!("invalid healthcheck address '{}': {}", clean, e))
+    })?;
+    let mut stream = TcpStream::connect_timeout(&sock_addr, Duration::from_secs(3))?;
+    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(3)))?;
+    let req = format!(
+        "GET /readyz HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+        clean
+    );
+    stream.write_all(req.as_bytes())?;
+    let mut resp = String::new();
+    stream.read_to_string(&mut resp)?;
+    if !resp.starts_with("HTTP/1.1 200") && !resp.starts_with("HTTP/1.0 200") {
+        return Err(Error::Runtime(format!(
+            "readyz probe returned non-200 response: {}",
+            resp.lines().next().unwrap_or_default()
+        )));
+    }
+    let body = resp
+        .split_once("\r\n\r\n")
+        .map(|(_, b)| b.trim())
+        .unwrap_or(resp.trim());
+    println!("{}", body);
+    Ok(())
+}
+
+#[cfg(feature = "flight")]
+fn run_grpc_ping(addr: &str, token: Option<String>) -> Result<()> {
+    use tg_server::grpc_service::pb::{PingRequest, PingResponse};
+    use tonic::client::Grpc;
+    use tonic::codec::ProstCodec;
+    use tonic::metadata::MetadataValue;
+    use tonic::transport::Endpoint;
+
+    let clean = normalize_peer_addr(addr).to_string();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| Error::Runtime(e.to_string()))?;
+
+    rt.block_on(async move {
+        let ep = Endpoint::from_shared(format!("http://{}", clean))
+            .map_err(|e| Error::InvalidArgument(e.to_string()))?;
+        let channel = ep
+            .connect()
+            .await
+            .map_err(|e| Error::Runtime(format!("connect '{}' failed: {}", clean, e)))?;
+        let mut grpc = Grpc::new(channel);
+        grpc.ready()
+            .await
+            .map_err(|e| Error::Runtime(format!("gRPC channel not ready: {}", e)))?;
+        let mut req = tonic::Request::new(PingRequest {});
+        if let Some(tok) = token {
+            if let Ok(v) = MetadataValue::try_from(format!("Bearer {}", tok)) {
+                req.metadata_mut().insert("authorization", v);
+            }
+        }
+        let path = http::uri::PathAndQuery::from_static("/tidegraph.v1.TideGraphService/Ping");
+        let resp: PingResponse = grpc
+            .unary(req, path, ProstCodec::default())
+            .await
+            .map_err(|st| Error::Runtime(format!("Ping RPC failed: {}", st)))?
+            .into_inner();
+        let json = serde_json::json!({
+            "status": resp.status,
+            "version": resp.version,
+            "engine": resp.engine,
+            "spaces": resp.spaces,
+            "graphs": resp.graphs,
+            "has_postgres": resp.has_postgres,
+            "has_redb": resp.has_redb,
+            "has_object_store": resp.has_object_store,
+            "has_meta_store": resp.has_meta_store,
+        });
+        println!("{}", json);
+        Ok(())
     })
 }
 
-fn run_daemon(cli: CliArgs) -> Result<()> {
+#[cfg(not(feature = "flight"))]
+fn run_grpc_ping(_addr: &str, _token: Option<String>) -> Result<()> {
+    Err(Error::BackendNotAvailable {
+        backend: "flight".into(),
+        reason: "tidegraphd was compiled without `--features flight`".into(),
+    })
+}
+
+fn run_serve(cli: ServeArgs) -> Result<()> {
     let meta_store = match cli.meta_db_path {
         Some(ref path) => Some(LocalMetaStore::open(path)?),
         None => None,
     };
 
-    if let Some(flight_addr) = cli.flight_listen_addr {
-        #[cfg(feature = "flight")]
-        {
-            if let Some(peer_addr) = cli.listen_addr {
-                let peer_engine = cli.local_engine.clone();
-                let peer_token = cli.auth_token.clone();
-                std::thread::spawn(move || {
-                    if let Err(err) =
-                        WorkerServer::serve_blocking_with_token(&peer_addr, peer_engine, peer_token)
-                    {
-                        eprintln!("tidegraphd peer worker error: {}", err);
-                    }
-                });
+    #[cfg(feature = "flight")]
+    {
+        let svc = tg_server::flight_service::TideGraphFlightService::with_space_config(
+            cli.local_engine.clone(),
+            meta_store,
+            cli.auth_token.clone(),
+            cli.cache_dir,
+            cli.max_resident_spaces,
+            (cli.idle_ttl_sec as i64).saturating_mul(1_000),
+        );
+        let _secondary_handle = match cli.secondary_listen_addr {
+            Some(ref sec_addr) => Some(tg_server::flight_service::start_flight_server(
+                sec_addr,
+                svc.clone(),
+            )?),
+            None => None,
+        };
+        println!(
+            "tidegraphd {} listening on {} (gRPC + Arrow Flight + /readyz, engine={}, auth={})",
+            env!("CARGO_PKG_VERSION"),
+            cli.listen_addr,
+            cli.local_engine.as_str(),
+            if cli.auth_token.is_some() {
+                "bearer"
+            } else {
+                "open"
             }
-            let svc = tg_server::flight_service::TideGraphFlightService::new(
-                cli.local_engine,
-                meta_store,
-                cli.auth_token,
-            );
-            return tg_server::flight_service::serve_flight_blocking(&flight_addr, svc);
-        }
-        #[cfg(not(feature = "flight"))]
-        {
-            let _ = (&flight_addr, &meta_store);
-            return Err(Error::BackendNotAvailable {
-                backend: "flight".into(),
-                reason: "tidegraphd was compiled without `--features flight`".into(),
-            });
-        }
+        );
+        tg_server::flight_service::serve_flight_blocking(&cli.listen_addr, svc)
     }
 
-    let _ = meta_store;
-    let peer_addr = cli
-        .listen_addr
-        .unwrap_or_else(|| "0.0.0.0:7687".to_string());
-    WorkerServer::serve_blocking_with_token(&peer_addr, cli.local_engine, cli.auth_token)
+    #[cfg(not(feature = "flight"))]
+    {
+        let _ = (
+            cli.listen_addr,
+            cli.secondary_listen_addr,
+            cli.cache_dir,
+            cli.max_resident_spaces,
+            cli.idle_ttl_sec,
+            cli.local_engine,
+            cli.auth_token,
+            meta_store,
+        );
+        Err(Error::BackendNotAvailable {
+            backend: "flight".into(),
+            reason: "tidegraphd requires `--features flight` (enabled by default on tg-server)"
+                .into(),
+        })
+    }
 }
 
 fn main() {
-    if let Err(err) = parse_args().and_then(run_daemon) {
-        eprintln!("tidegraphd fatal error: {}", err);
+    let res = parse_cli().and_then(|cmd| match cmd {
+        CliCommand::Serve(args) => run_serve(args),
+        CliCommand::Healthcheck { addr } => run_healthcheck(&addr),
+        CliCommand::Ping { addr, token } => run_grpc_ping(&addr, token),
+    });
+    if let Err(err) = res {
+        eprintln!("tidegraphd error: {}", err);
         std::process::exit(1);
     }
 }

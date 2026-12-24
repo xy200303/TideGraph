@@ -29,7 +29,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.4.7"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0 OR MIT"
@@ -42,6 +42,7 @@ categories = ["algorithms", "science", "data-structures", "concurrency"]
 
 [workspace.dependencies]
 ahash = "0.8"
+arc-swap = "1.7"
 arrow = { version = "54", default-features = false, features = ["ipc", "ffi"] }
 arrow-array = { version = "54", default-features = false }
 arrow-buffer = { version = "54", default-features = false }
@@ -55,12 +56,17 @@ cudarc = { version = "0.19", default-features = false, features = ["std", "drive
 fast-float2 = "0.2"
 futures-core = "0.3"
 futures-util = "0.3"
+http = "1"
+http-body = "1"
 memchr = "2.7"
 memmap2 = "0.9"
+mimalloc = { version = "0.1", default-features = false }
+object_store = { version = "0.11", default-features = false, features = ["aws", "http"] }
 parquet = { version = "54", default-features = false, features = ["arrow", "snap", "flate2"] }
 petgraph = { version = "0.8", default-features = false, features = ["std"] }
 pollster = "0.4"
 postgres = "0.19"
+prost = "0.13"
 pulp = "0.22"
 rayon = "1.10"
 redb = "2.4"
@@ -69,19 +75,21 @@ rustworkx-core = "0.18"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
-tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "macros", "time"] }
 tonic = { version = "0.12", features = ["transport"] }
+tower = "0.4"
+url = "2.5"
 wgpu = { version = "23" }
 
-tg-core = { version = "0.4.7", path = "crates/core" }
-tg-model = { version = "0.4.7", path = "crates/model" }
-tg-backend = { version = "0.4.7", path = "crates/backend" }
-tg-kernels-cpu = { version = "0.4.7", path = "crates/kernels-cpu" }
-tg-kernels-gpu = { version = "0.4.7", path = "crates/kernels-gpu" }
-tg-analytics-cpu = { version = "0.4.7", path = "crates/analytics-cpu" }
-tg-analytics-gpu = { version = "0.4.7", path = "crates/analytics-gpu" }
-tg-distributed = { version = "0.4.7", path = "crates/distributed" }
-tg-runtime = { version = "0.4.7", path = "crates/runtime" }
+tg-core = { version = "0.5.0", path = "crates/core" }
+tg-model = { version = "0.5.0", path = "crates/model" }
+tg-backend = { version = "0.5.0", path = "crates/backend" }
+tg-kernels-cpu = { version = "0.5.0", path = "crates/kernels-cpu" }
+tg-kernels-gpu = { version = "0.5.0", path = "crates/kernels-gpu" }
+tg-analytics-cpu = { version = "0.5.0", path = "crates/analytics-cpu" }
+tg-analytics-gpu = { version = "0.5.0", path = "crates/analytics-gpu" }
+tg-distributed = { version = "0.5.0", path = "crates/distributed" }
+tg-runtime = { version = "0.5.0", path = "crates/runtime" }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"
@@ -91,10 +99,12 @@ needless_range_loop = "allow"
 [profile.dev]
 debug = false
 incremental = false
+strip = "debuginfo"
 
 [profile.test]
 debug = false
 incremental = false
+strip = "debuginfo"
 
 [profile.release]
 lto = "thin"

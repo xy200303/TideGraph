@@ -17,18 +17,22 @@ use tg_backend::{
     global_registry, resolve_engine,
 };
 use tg_core::{
-    ArrowCsrView, ArrowEdgeOpts, BipartiteFeatureSet, CsrGraph, CsvEdgeOpts, CsvFeatureOpts,
-    DeltaOverlay, DenseVectorSet, DiskFeatureCatalog, DiskGraphCatalog, EntityTileShard, Error,
-    LocalMetaStore, PgEdgeOpts, PropertyPredicate, RecordBatch, Result, StreamingGraphArWriter,
-    VectorTileShard, bfs_catalog_roaring, bfs_csr_roaring, bfs_delta_roaring,
+    ArrowCsrView, ArrowEdgeOpts, BipartiteFeatureSet, CausalNode, CausalSubgraphOpts,
+    CausalSubgraphResult, ContextEdge, ContextNode, ContextSubgraphOpts, ContextSubgraphResult,
+    CsrGraph, CsvEdgeOpts, CsvFeatureOpts, DeltaOverlay, DenseVectorSet, DiskFeatureCatalog,
+    DiskGraphCatalog, EntityTileShard, Error, LocalMetaStore, PgEdgeOpts, PropertyPredicate,
+    RecordBatch, Result, StreamingGraphArWriter, VectorTileShard, bfs_catalog_roaring,
+    bfs_csr_roaring, bfs_delta_roaring, causal_subgraph_csr, causal_subgraph_delta,
+    context_subgraph_catalog, context_subgraph_csr, context_subgraph_delta,
     core_export_node_labels_pg, core_export_node_scores_pg, core_load_vectors_pg,
     decode_roaring_bitmap, decode_roaring_nodes, encode_features_csr as core_encode_csr,
     encode_features_slice as core_encode_slice, encode_roaring_bitmap, export_catalog_pg,
     export_graph_csv, export_graph_graphar, export_graph_ipc, export_graph_pg,
-    filter_catalog_roaring, filter_csr_roaring, filter_delta_roaring, has_postgres_connector,
-    has_redb_store, import_graph_arrow_batches, import_graph_csr, import_graph_csv,
-    import_graph_csv_with, import_graph_edges, import_graph_graphar, import_graph_ipc_mmap,
-    import_graph_pg, import_graph_pg_with, load_features_csv as core_load_feat_csv,
+    filter_catalog_roaring, filter_csr_roaring, filter_delta_roaring, has_object_store_connector,
+    has_postgres_connector, has_redb_store, import_graph_arrow_batches, import_graph_csr,
+    import_graph_csv, import_graph_csv_with, import_graph_edges, import_graph_graphar,
+    import_graph_ipc_mmap, import_graph_pg, import_graph_pg_with,
+    import_graphar_uri as core_import_graphar_uri, load_features_csv as core_load_feat_csv,
     load_features_csv_with as core_load_feat_csv_with,
     load_features_parquet as core_load_feat_parquet, load_tile_arrow_ipc_mmap,
     load_vectors as core_load_vectors, ppr_catalog_roaring, ppr_csr_roaring, ppr_delta_roaring,
@@ -603,6 +607,60 @@ impl Graph {
             GraphBacking::DiskScanned { .. } => Err(Error::InvalidArgument(
                 "incremental add_temporal_edges requires an InMemory graph".into(),
             )),
+        }
+    }
+
+    /// Insert or update typed provenance edges `(src, dst, weight, edge_type, edge_seq_id)` in $O(1)$ per edge.
+    pub fn add_typed_edges(&mut self, edges: &[(u32, u32, f32, u16, i64)]) -> Result<()> {
+        match &mut self.backing {
+            GraphBacking::InMemory { state } => {
+                state.prepare_for_mutation();
+                let directed = state.base_fragment.csr.directed;
+                state.delta.add_typed_edges(edges, directed)?;
+                self.cache.clear();
+                state.maybe_auto_compact()
+            }
+            GraphBacking::DiskScanned { .. } => Err(Error::InvalidArgument(
+                "incremental add_typed_edges requires an InMemory graph".into(),
+            )),
+        }
+    }
+
+    /// Override compact 16-bit vertex type codes `(node_id, node_type)` on an `InMemory` graph.
+    pub fn set_node_types(&mut self, updates: &[(u32, u16)]) -> Result<()> {
+        match &mut self.backing {
+            GraphBacking::InMemory { state } => {
+                state.prepare_for_mutation();
+                state.delta.set_node_types(updates);
+                self.cache.clear();
+                Ok(())
+            }
+            GraphBacking::DiskScanned { .. } => Err(Error::InvalidArgument(
+                "set_node_types requires an InMemory graph".into(),
+            )),
+        }
+    }
+
+    /// Return the compact 16-bit vertex type of `node_id` (`0` when untyped).
+    pub fn node_type(&self, node_id: usize) -> Result<u16> {
+        if node_id >= self.num_nodes() {
+            return Err(Error::InvalidArgument(format!(
+                "node_id {} >= num_nodes {}",
+                node_id,
+                self.num_nodes()
+            )));
+        }
+        match &self.backing {
+            GraphBacking::InMemory { state } => {
+                if let Some(snap) = state.compacted_snapshot.get() {
+                    return Ok(snap.csr.node_type(node_id));
+                }
+                Ok(state.delta.node_type(&state.base_fragment.csr, node_id))
+            }
+            GraphBacking::DiskScanned { catalog } => Ok(catalog
+                .load_node_types()?
+                .and_then(|v| v.get(node_id).copied())
+                .unwrap_or(0)),
         }
     }
 
@@ -1242,6 +1300,54 @@ impl Graph {
             scores,
             iterations,
             residual_l1: l1_residual,
+        })
+    }
+
+    /// Extract an anti-context-explosion GraphRAG [`ContextGraphResult`] via sublinear bidirectional
+    /// degree-penalized local forward push + multi-anchor Steiner bridge retention + strict
+    /// `max_nodes` / `max_edges` / `RoaringBitmap` / `type_mask` budgets.
+    pub fn context_subgraph(&self, opts: &ContextSubgraphOpts) -> Result<ContextGraphResult> {
+        let raw: ContextSubgraphResult = match &self.backing {
+            GraphBacking::InMemory { state } => {
+                if let Some(snap) = state.compacted_snapshot.get() {
+                    context_subgraph_csr(&snap.csr, opts)?
+                } else if !state.delta.is_empty() {
+                    context_subgraph_delta(&state.base_fragment.csr, &state.delta, opts)?
+                } else {
+                    context_subgraph_csr(&state.base_fragment.csr, opts)?
+                }
+            }
+            GraphBacking::DiskScanned { catalog } => context_subgraph_catalog(catalog, opts)?,
+        };
+        Ok(ContextGraphResult {
+            nodes: raw.nodes,
+            edges: raw.edges,
+            subgraph: Self::from_csr(raw.subgraph),
+        })
+    }
+
+    /// Extract a cross-hop monotonic temporal [`CausalGraphResult`] (`edge_ts >= prev_arrival_ts`
+    /// or strictly `>`) across multi-hop causal chains.
+    pub fn causal_subgraph(&self, opts: &CausalSubgraphOpts) -> Result<CausalGraphResult> {
+        let raw: CausalSubgraphResult = match &self.backing {
+            GraphBacking::InMemory { state } => {
+                if let Some(snap) = state.compacted_snapshot.get() {
+                    causal_subgraph_csr(&snap.csr, opts)?
+                } else if !state.delta.is_empty() {
+                    causal_subgraph_delta(&state.base_fragment.csr, &state.delta, opts)?
+                } else {
+                    causal_subgraph_csr(&state.base_fragment.csr, opts)?
+                }
+            }
+            GraphBacking::DiskScanned { catalog } => {
+                let mem = catalog.materialize_in_memory()?;
+                causal_subgraph_csr(&mem, opts)?
+            }
+        };
+        Ok(CausalGraphResult {
+            nodes: raw.nodes,
+            edges: raw.edges,
+            subgraph: Self::from_csr(raw.subgraph),
         })
     }
 
@@ -2722,10 +2828,57 @@ pub fn compact_to_ipc(graph: &Graph, ipc_path: &Path) -> Result<()> {
     graph.compact_to_ipc(ipc_path)
 }
 
+/// Result of [`Graph::context_subgraph`] pairing ranked [`ContextNode`]s and [`ContextEdge`]s
+/// with an executable induced [`Graph`].
+#[derive(Debug, Clone)]
+pub struct ContextGraphResult {
+    pub nodes: Vec<ContextNode>,
+    pub edges: Vec<ContextEdge>,
+    pub subgraph: Graph,
+}
+
+/// Result of [`Graph::causal_subgraph`] pairing temporal [`CausalNode`]s and [`ContextEdge`]s
+/// with an executable induced [`Graph`].
+#[derive(Debug, Clone)]
+pub struct CausalGraphResult {
+    pub nodes: Vec<CausalNode>,
+    pub edges: Vec<ContextEdge>,
+    pub subgraph: Graph,
+}
+
 /// True when TideGraph was compiled with `--features redb` (`LocalMetaStore`).
 #[inline]
 pub const fn has_redb_backend() -> bool {
     has_redb_store()
+}
+
+/// True when TideGraph was compiled with `--features object-store` (`s3://`, `oss://`, `cos://` GraphAr).
+#[inline]
+pub const fn has_object_store_backend() -> bool {
+    has_object_store_connector()
+}
+
+/// Import a typed provenance [`Graph`] from `(src, dst, weight, edge_type, edge_seq_id)` tuples
+/// and optional per-vertex `node_types`.
+pub fn import_typed_edges(
+    num_nodes_hint: Option<usize>,
+    edges: &[(u32, u32, f32, u16, i64)],
+    node_types: Option<Vec<u16>>,
+    directed: bool,
+) -> Result<Graph> {
+    ensure_builtin_backends();
+    Ok(Graph::from_csr(CsrGraph::from_typed_edges(
+        num_nodes_hint,
+        edges,
+        node_types,
+        directed,
+    )?))
+}
+
+/// Import an Apache `GraphAr` graph directly from an object store URI (`s3://`, `oss://`, `cos://`, `http(s)://`, `file://`, `memory://`).
+pub fn import_graphar_uri(uri: &str) -> Result<Graph> {
+    ensure_builtin_backends();
+    Ok(Graph::from_csr(core_import_graphar_uri(uri)?))
 }
 
 /// Encode `u32` vertex IDs into standard portable `RoaringBitmap` bytes.

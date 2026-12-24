@@ -23,17 +23,19 @@ use tidegraph_ffi::{
     tg_encode_features_csr, tg_encode_roaring, tg_export_graphar, tg_export_html, tg_export_pg,
     tg_f32_buffer_free, tg_features_dimensions, tg_features_free, tg_features_implicit_ppr,
     tg_features_is_disk_scanned, tg_graph_add_edges, tg_graph_add_temporal_edges,
-    tg_graph_as_raw_csr, tg_graph_betweenness_centrality, tg_graph_bfs, tg_graph_bfs_roaring,
-    tg_graph_compact, tg_graph_compact_to_ipc, tg_graph_degree, tg_graph_export_arrow_csr,
+    tg_graph_add_typed_edges, tg_graph_as_raw_csr, tg_graph_betweenness_centrality, tg_graph_bfs,
+    tg_graph_bfs_roaring, tg_graph_causal_subgraph_json, tg_graph_compact, tg_graph_compact_to_ipc,
+    tg_graph_context_subgraph_json, tg_graph_degree, tg_graph_export_arrow_csr,
     tg_graph_filter_nodes_roaring, tg_graph_filter_time_window, tg_graph_free, tg_graph_has_edge,
     tg_graph_is_disk_scanned, tg_graph_k_core, tg_graph_layout_forceatlas2, tg_graph_leiden,
     tg_graph_leiden_roaring, tg_graph_map_edges_kernel_json, tg_graph_pagerank,
     tg_graph_pagerank_roaring, tg_graph_pending_delta_edges, tg_graph_ppr_roaring,
-    tg_graph_propagate_json, tg_graph_remove_edges, tg_graph_stats, tg_graph_subgraph,
-    tg_graph_subgraph_roaring, tg_graph_triangles, tg_graph_wcc, tg_has_redb_backend,
-    tg_implicit_graph_create, tg_implicit_graph_free, tg_implicit_graph_hits,
-    tg_implicit_graph_materialize_topk, tg_implicit_graph_pagerank, tg_import_arrow_batch,
-    tg_import_csv_ex, tg_import_edges, tg_import_ipc_mmap, tg_import_pg, tg_import_temporal_edges,
+    tg_graph_propagate_json, tg_graph_remove_edges, tg_graph_set_node_types, tg_graph_stats,
+    tg_graph_subgraph, tg_graph_subgraph_roaring, tg_graph_triangles, tg_graph_wcc,
+    tg_has_object_store_backend, tg_has_redb_backend, tg_implicit_graph_create,
+    tg_implicit_graph_free, tg_implicit_graph_hits, tg_implicit_graph_materialize_topk,
+    tg_implicit_graph_pagerank, tg_import_arrow_batch, tg_import_csv_ex, tg_import_edges,
+    tg_import_ipc_mmap, tg_import_pg, tg_import_temporal_edges, tg_import_typed_edges,
     tg_last_error_message, tg_list_backends_json, tg_load_features_csv_ex, tg_load_vectors,
     tg_meta_intern_nodes, tg_meta_store_free, tg_meta_store_open, tg_reset_engine, tg_scan_csv,
     tg_scan_features_csv, tg_scan_graphar, tg_set_engine_name, tg_string_free, tg_u32_buffer_free,
@@ -1177,5 +1179,108 @@ fn ffi_programmable_pairwise_kernel_propagate_and_implicit_graph_smoke() {
         }
         let _ = std::fs::remove_file(&meta_file);
         tg_graph_free(rg);
+
+        // 7. v0.5.0 C99 ABI: typed provenance edges, node types, ContextSubgraph, CausalSubgraph & object_store flag:
+        let _has_os = tg_has_object_store_backend();
+        let ts_src: [u32; 2] = [0, 1];
+        let ts_dst: [u32; 2] = [1, 2];
+        let ts_w: [f32; 2] = [1.5, 2.0];
+        let ts_et: [u16; 2] = [1, 2];
+        let ts_seq: [i64; 2] = [101, 102];
+        let ts_nt: [u16; 3] = [1, 2, 3];
+        let mut tg_typed: *mut TgGraph = ptr::null_mut();
+        assert_eq!(
+            tg_import_typed_edges(
+                3,
+                ts_src.as_ptr(),
+                ts_dst.as_ptr(),
+                ts_w.as_ptr(),
+                ts_et.as_ptr(),
+                ts_seq.as_ptr(),
+                2,
+                ts_nt.as_ptr(),
+                3,
+                true,
+                &mut tg_typed
+            ),
+            TgStatus::Ok
+        );
+        let add_ts_src: [u32; 1] = [2];
+        let add_ts_dst: [u32; 1] = [0];
+        let add_ts_w: [f32; 1] = [1.0];
+        let add_ts_et: [u16; 1] = [3];
+        let add_ts_seq: [i64; 1] = [103];
+        assert_eq!(
+            tg_graph_add_typed_edges(
+                tg_typed,
+                add_ts_src.as_ptr(),
+                add_ts_dst.as_ptr(),
+                add_ts_w.as_ptr(),
+                add_ts_et.as_ptr(),
+                add_ts_seq.as_ptr(),
+                1
+            ),
+            TgStatus::Ok
+        );
+        let upd_nid: [u32; 1] = [2];
+        let upd_nt: [u16; 1] = [5];
+        assert_eq!(
+            tg_graph_set_node_types(tg_typed, upd_nid.as_ptr(), upd_nt.as_ptr(), 1),
+            TgStatus::Ok
+        );
+        let ctx_json_opts =
+            CString::new(r#"{"anchors":[[0,1.0]],"max_nodes":8,"max_edges":8}"#).unwrap();
+        let mut out_ctx_json: *mut std::os::raw::c_char = ptr::null_mut();
+        let mut out_ctx_sub: *mut TgGraph = ptr::null_mut();
+        assert_eq!(
+            tg_graph_context_subgraph_json(
+                tg_typed,
+                ctx_json_opts.as_ptr(),
+                &mut out_ctx_json,
+                &mut out_ctx_sub
+            ),
+            TgStatus::Ok
+        );
+        assert!(!out_ctx_json.is_null() && !out_ctx_sub.is_null());
+        let ctx_str = std::ffi::CStr::from_ptr(out_ctx_json).to_string_lossy();
+        assert!(ctx_str.contains("\"edge_seq_id\":101"));
+        tg_string_free(out_ctx_json);
+        tg_graph_free(out_ctx_sub);
+        tg_graph_free(tg_typed);
+
+        let c_ts: [i64; 2] = [100, 250];
+        let mut tg_temp: *mut TgGraph = ptr::null_mut();
+        assert_eq!(
+            tg_import_temporal_edges(
+                3,
+                ts_src.as_ptr(),
+                ts_dst.as_ptr(),
+                ts_w.as_ptr(),
+                c_ts.as_ptr(),
+                2,
+                true,
+                &mut tg_temp
+            ),
+            TgStatus::Ok
+        );
+        let causal_opts =
+            CString::new(r#"{"seeds":[[0,null]],"order":"strictly_increasing"}"#).unwrap();
+        let mut out_causal_json: *mut std::os::raw::c_char = ptr::null_mut();
+        let mut out_causal_sub: *mut TgGraph = ptr::null_mut();
+        assert_eq!(
+            tg_graph_causal_subgraph_json(
+                tg_temp,
+                causal_opts.as_ptr(),
+                &mut out_causal_json,
+                &mut out_causal_sub
+            ),
+            TgStatus::Ok
+        );
+        assert!(!out_causal_json.is_null() && !out_causal_sub.is_null());
+        let causal_str = std::ffi::CStr::from_ptr(out_causal_json).to_string_lossy();
+        assert!(causal_str.contains("\"node_id\":2"));
+        tg_string_free(out_causal_json);
+        tg_graph_free(out_causal_sub);
+        tg_graph_free(tg_temp);
     }
 }

@@ -21,6 +21,8 @@ default = []
 gpu = ["tg-runtime/gpu"]
 postgres = ["tg-runtime/postgres"]
 redb = ["tg-runtime/redb"]
+object-store = ["tg-runtime/object-store"]
+flight = ["tg-distributed/flight"]
 
 [[test]]
 name = "powerlaw_parity"

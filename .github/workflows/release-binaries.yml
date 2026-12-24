@@ -72,9 +72,9 @@ jobs:
         id: meta
         run: |
           echo "stem=tidegraph-${{ needs.preflight.outputs.archive_label }}-${{ matrix.target }}" >> "$GITHUB_OUTPUT"
-      - name: Build tidegraphd and libtidegraph_ffi (with GPU, Arrow Flight, PostgreSQL & redb support)
+      - name: Build tidegraphd and libtidegraph_ffi (with GPU, Arrow Flight, PostgreSQL, redb & object_store support)
         run: |
-          cargo build --release --locked -p tg-server -p tg-ffi --features tg-server/gpu,tg-server/flight,tg-server/postgres,tg-server/redb,tg-ffi/gpu,tg-ffi/postgres,tg-ffi/redb
+          cargo build --release --locked -p tg-server -p tg-ffi --features tg-server/gpu,tg-server/flight,tg-server/postgres,tg-server/redb,tg-server/object-store,tg-ffi/gpu,tg-ffi/postgres,tg-ffi/redb,tg-ffi/object-store,tg-ffi/flight
       - name: Configure, smoke-test C/C++ SDK, and install relocatable prefix
         run: |
           cmake -S sdks/cpp -B build/cpp \
@@ -83,6 +83,7 @@ jobs:
             -DTIDEGRAPH_FFI_GPU=ON \
             -DTIDEGRAPH_FFI_POSTGRES=ON \
             -DTIDEGRAPH_FFI_REDB=ON \
+            -DTIDEGRAPH_FFI_OBJECT_STORE=ON \
             -DTIDEGRAPH_BUILD_TESTS=ON \
             -DTIDEGRAPH_BUILD_EXAMPLES=OFF
           cmake --build build/cpp --parallel
@@ -116,9 +117,9 @@ jobs:
         shell: bash
         run: |
           echo "stem=tidegraph-${{ needs.preflight.outputs.archive_label }}-x86_64-pc-windows-msvc" >> "$GITHUB_OUTPUT"
-      - name: Build tidegraphd.exe and tidegraph_ffi.dll (with GPU, Arrow Flight, PostgreSQL & redb support)
+      - name: Build tidegraphd.exe and tidegraph_ffi.dll (with GPU, Arrow Flight, PostgreSQL, redb & object_store support)
         run: |
-          cargo build --release --locked -p tg-server -p tg-ffi --features tg-server/gpu,tg-server/flight,tg-server/postgres,tg-server/redb,tg-ffi/gpu,tg-ffi/postgres,tg-ffi/redb
+          cargo build --release --locked -p tg-server -p tg-ffi --features tg-server/gpu,tg-server/flight,tg-server/postgres,tg-server/redb,tg-server/object-store,tg-ffi/gpu,tg-ffi/postgres,tg-ffi/redb,tg-ffi/object-store,tg-ffi/flight
       - name: Configure, smoke-test C/C++ SDK, and install relocatable prefix
         shell: pwsh
         run: |
@@ -129,6 +130,7 @@ jobs:
             -DTIDEGRAPH_FFI_GPU=ON `
             -DTIDEGRAPH_FFI_POSTGRES=ON `
             -DTIDEGRAPH_FFI_REDB=ON `
+            -DTIDEGRAPH_FFI_OBJECT_STORE=ON `
             -DTIDEGRAPH_BUILD_TESTS=ON `
             -DTIDEGRAPH_BUILD_EXAMPLES=OFF
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

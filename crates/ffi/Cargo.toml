@@ -25,6 +25,8 @@ default = []
 gpu = ["tg-runtime/gpu"]
 postgres = ["tg-runtime/postgres"]
 redb = ["tg-runtime/redb"]
+object-store = ["tg-runtime/object-store"]
+flight = ["tg-distributed/flight"]
 
 [[test]]
 name = "c_abi_smoke"
@@ -33,6 +35,7 @@ path = "../../tests/ffi_smoke/c_abi_smoke.rs"
 [dependencies]
 arrow.workspace = true
 arrow-array.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tg-core.workspace = true
 tg-distributed.workspace = true

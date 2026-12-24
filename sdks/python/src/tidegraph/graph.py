@@ -940,3 +940,200 @@ class Graph:
             iterations=int(iters),
             residual_l1=float(res),
         )
+
+    def add_typed_edges(self, edges: Sequence[tuple[int, int, float, int, int]]) -> None:
+        """Insert or update `(src, dst, weight, edge_type, edge_seq_id)` edges via DeltaOverlay."""
+        self._graph.add_typed_edges(
+            [(int(u), int(v), float(w), int(et), int(seq)) for (u, v, w, et, seq) in edges]
+        )
+
+    def set_node_types(self, updates: Sequence[tuple[int, int]]) -> None:
+        """Assign compact 16-bit ontology vertex types `(node_id, node_type)`."""
+        self._graph.set_node_types([(int(u), int(nt)) for (u, nt) in updates])
+
+    def node_type(self, node_id: int) -> int:
+        """Return the compact 16-bit vertex ontology type (`0` if unset)."""
+        return int(self._graph.node_type(int(node_id)))
+
+    def context_subgraph(
+        self,
+        anchors: Sequence[tuple[int, float] | int],
+        *,
+        alpha: float = 0.85,
+        eps: float = 1e-4,
+        degree_penalty: float = 0.5,
+        reverse_weight_scale: float = 0.7,
+        max_nodes: int = 48,
+        max_edges: int = 128,
+        max_hops: int = 3,
+        bridge_anchors: bool = True,
+        node_type_mask: int = 0,
+        edge_type_mask: int = 0,
+        roaring_mask: bytes | None = None,
+        time_half_life_ms: int | None = None,
+        reference_ts_ms: int | None = None,
+        time_window_ms: tuple[int, int] | None = None,
+        causal_order: Literal["none", "non_decreasing", "strictly_increasing"] = "none",
+        max_hop_lag_ms: int | None = None,
+    ) -> ContextSubgraphOutput:
+        """Extract a bounded GraphRAG core subgraph via sublinear bidirectional forward push,
+        hub damping, multi-anchor Steiner bridges, and Roaring/ontology masks.
+        """
+        norm_anchors: list[tuple[int, float]] = [
+            (int(a[0]), float(a[1])) if isinstance(a, tuple) else (int(a), 1.0)
+            for a in anchors
+        ]
+        raw_nodes, raw_edges, sub = self._graph.context_subgraph(
+            norm_anchors,
+            alpha=float(alpha),
+            eps=float(eps),
+            degree_penalty=float(degree_penalty),
+            reverse_weight_scale=float(reverse_weight_scale),
+            max_nodes=int(max_nodes),
+            max_edges=int(max_edges),
+            max_hops=int(max_hops),
+            bridge_anchors=bool(bridge_anchors),
+            node_type_mask=int(node_type_mask),
+            edge_type_mask=int(edge_type_mask),
+            roaring_mask=roaring_mask,
+            time_half_life_ms=time_half_life_ms,
+            reference_ts_ms=reference_ts_ms,
+            time_window_ms=time_window_ms,
+            causal_order=causal_order,
+            max_hop_lag_ms=max_hop_lag_ms,
+        )
+        return ContextSubgraphOutput(
+            nodes=[
+                ContextNodeInfo(
+                    node_id=int(nid),
+                    external_id=ext,
+                    node_type=int(nt),
+                    anchor_score=float(asc),
+                    ppr_score=float(psc),
+                    fused_score=float(fsc),
+                    hop=int(hop),
+                    is_anchor=bool(ia),
+                    is_bridge=bool(ib),
+                )
+                for (nid, ext, nt, asc, psc, fsc, hop, ia, ib) in raw_nodes
+            ],
+            edges=[
+                ContextEdgeInfo(
+                    src=int(s),
+                    dst=int(d),
+                    weight=float(w),
+                    edge_type=int(et),
+                    edge_seq_id=int(seq),
+                    timestamp_ms=ts,
+                    is_bridge=bool(ib),
+                )
+                for (s, d, w, et, seq, ts, ib) in raw_edges
+            ],
+            subgraph=Graph(sub),
+        )
+
+    def causal_subgraph(
+        self,
+        seeds: Sequence[tuple[int, int | None] | int],
+        *,
+        max_hops: int = 4,
+        max_nodes: int = 64,
+        max_edges: int = 192,
+        order: Literal["non_decreasing", "strictly_increasing"] = "non_decreasing",
+        time_window_ms: tuple[int, int] | None = None,
+        max_hop_lag_ms: int | None = None,
+        node_type_mask: int = 0,
+        edge_type_mask: int = 0,
+        roaring_mask: bytes | None = None,
+    ) -> CausalSubgraphOutput:
+        """Extract a cross-hop monotonic temporal causal subgraph (`t_{k+1} >= t_k` or `>`)."""
+        norm_seeds: list[tuple[int, int | None]] = [
+            (int(s[0]), int(s[1]) if s[1] is not None else None)
+            if isinstance(s, tuple)
+            else (int(s), None)
+            for s in seeds
+        ]
+        raw_nodes, raw_edges, sub = self._graph.causal_subgraph(
+            norm_seeds,
+            max_hops=int(max_hops),
+            max_nodes=int(max_nodes),
+            max_edges=int(max_edges),
+            order=order,
+            time_window_ms=time_window_ms,
+            max_hop_lag_ms=max_hop_lag_ms,
+            node_type_mask=int(node_type_mask),
+            edge_type_mask=int(edge_type_mask),
+            roaring_mask=roaring_mask,
+        )
+        return CausalSubgraphOutput(
+            nodes=[
+                CausalNodeInfo(
+                    node_id=int(nid),
+                    external_id=ext,
+                    node_type=int(nt),
+                    earliest_arrival_ts_ms=ts,
+                    hop=int(hop),
+                )
+                for (nid, ext, nt, ts, hop) in raw_nodes
+            ],
+            edges=[
+                ContextEdgeInfo(
+                    src=int(s),
+                    dst=int(d),
+                    weight=float(w),
+                    edge_type=int(et),
+                    edge_seq_id=int(seq),
+                    timestamp_ms=ts,
+                    is_bridge=bool(ib),
+                )
+                for (s, d, w, et, seq, ts, ib) in raw_edges
+            ],
+            subgraph=Graph(sub),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ContextNodeInfo:
+    node_id: int
+    external_id: str | None
+    node_type: int
+    anchor_score: float
+    ppr_score: float
+    fused_score: float
+    hop: int
+    is_anchor: bool
+    is_bridge: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ContextEdgeInfo:
+    src: int
+    dst: int
+    weight: float
+    edge_type: int
+    edge_seq_id: int
+    timestamp_ms: int | None
+    is_bridge: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ContextSubgraphOutput:
+    nodes: list[ContextNodeInfo]
+    edges: list[ContextEdgeInfo]
+    subgraph: Graph
+
+
+@dataclass(frozen=True, slots=True)
+class CausalNodeInfo:
+    node_id: int
+    external_id: str | None
+    node_type: int
+    earliest_arrival_ts_ms: int | None
+    hop: int
+
+
+@dataclass(frozen=True, slots=True)
+class CausalSubgraphOutput:
+    nodes: list[CausalNodeInfo]
+    edges: list[ContextEdgeInfo]
+    subgraph: Graph

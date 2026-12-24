@@ -451,6 +451,21 @@ impl DenseVectorSet {
     }
 }
 
+/// Test whether a compact 16-bit vertex or edge type passes a 64-bit register bitmask.
+///
+/// A mask of `0` or `u64::MAX` admits all types (`0..=u16::MAX`). For any other non-zero mask,
+/// type `ty` is admitted iff `ty < 64 && ((mask >> ty) & 1) != 0`.
+#[inline]
+pub const fn type_mask_allows(ty: u16, mask: u64) -> bool {
+    if mask == 0 || mask == u64::MAX {
+        true
+    } else if ty < 64 {
+        ((mask >> ty) & 1) != 0
+    } else {
+        false
+    }
+}
+
 /// Compressed Sparse Row (CSR) unipartite graph (`indptr`, `indices`, `weights`, `degrees`).
 #[derive(Debug)]
 pub struct CsrGraph {
@@ -472,6 +487,12 @@ pub struct CsrGraph {
     pub rows_sorted: bool,
     /// Optional external string identifiers mapped to vertex IDs `0..num_nodes`.
     pub node_names: Option<Vec<String>>,
+    /// Optional compact 16-bit vertex type codes (`length == num_nodes`).
+    pub node_types: Option<Vec<u16>>,
+    /// Optional compact 16-bit edge type codes (`length == num_edges()`).
+    pub edge_types: Option<Vec<u16>>,
+    /// Optional upstream provenance edge sequence IDs (`length == num_edges()`, e.g. PG `kg_edges.seq_id`).
+    pub edge_seq_ids: Option<Vec<i64>>,
     /// Optional per-edge epoch timestamps in milliseconds (`length == num_edges()`).
     pub timestamps_ms: Option<Vec<i64>>,
     /// Optional multi-column Apache Arrow vertex property table (`num_rows() == num_nodes`).
@@ -497,6 +518,9 @@ impl Clone for CsrGraph {
             directed: self.directed,
             rows_sorted: self.rows_sorted,
             node_names: self.node_names.clone(),
+            node_types: self.node_types.clone(),
+            edge_types: self.edge_types.clone(),
+            edge_seq_ids: self.edge_seq_ids.clone(),
             timestamps_ms: self.timestamps_ms.clone(),
             node_properties: self.node_properties.clone(),
             edge_properties: self.edge_properties.clone(),
@@ -616,6 +640,9 @@ impl CsrGraph {
             directed,
             rows_sorted,
             node_names: None,
+            node_types: None,
+            edge_types: None,
+            edge_seq_ids: None,
             timestamps_ms: None,
             node_properties: None,
             edge_properties: None,
@@ -636,6 +663,195 @@ impl CsrGraph {
         }
         self.node_names = names;
         Ok(self)
+    }
+
+    /// Attach optional compact 16-bit vertex type codes (`length == num_nodes`).
+    pub fn with_node_types(mut self, node_types: Option<Vec<u16>>) -> Result<Self> {
+        if let Some(ref nt) = node_types
+            && nt.len() != self.num_nodes
+        {
+            return Err(Error::InvalidArgument(format!(
+                "node_types length {} != num_nodes {}",
+                nt.len(),
+                self.num_nodes
+            )));
+        }
+        self.node_types = node_types;
+        Ok(self)
+    }
+
+    /// Attach optional compact 16-bit edge type codes (`length == num_edges()`).
+    pub fn with_edge_types(mut self, edge_types: Option<Vec<u16>>) -> Result<Self> {
+        if let Some(ref et) = edge_types
+            && et.len() != self.indices.len()
+        {
+            return Err(Error::InvalidArgument(format!(
+                "edge_types length {} != num_edges {}",
+                et.len(),
+                self.indices.len()
+            )));
+        }
+        self.edge_types = edge_types;
+        Ok(self)
+    }
+
+    /// Attach optional upstream provenance edge sequence IDs (`length == num_edges()`).
+    pub fn with_edge_seq_ids(mut self, edge_seq_ids: Option<Vec<i64>>) -> Result<Self> {
+        if let Some(ref seqs) = edge_seq_ids
+            && seqs.len() != self.indices.len()
+        {
+            return Err(Error::InvalidArgument(format!(
+                "edge_seq_ids length {} != num_edges {}",
+                seqs.len(),
+                self.indices.len()
+            )));
+        }
+        self.edge_seq_ids = edge_seq_ids;
+        Ok(self)
+    }
+
+    /// Return the compact 16-bit type of `node_id` (`0` when untyped or out of range).
+    #[inline]
+    pub fn node_type(&self, node_id: usize) -> u16 {
+        self.node_types
+            .as_ref()
+            .and_then(|v| v.get(node_id).copied())
+            .unwrap_or(0)
+    }
+
+    /// Return the compact 16-bit type at raw CSR `edge_pos` (`0` when untyped or out of range).
+    #[inline]
+    pub fn edge_type_at(&self, edge_pos: usize) -> u16 {
+        self.edge_types
+            .as_ref()
+            .and_then(|v| v.get(edge_pos).copied())
+            .unwrap_or(0)
+    }
+
+    /// Return the upstream provenance `seq_id` at raw CSR `edge_pos` (`0` when absent).
+    #[inline]
+    pub fn edge_seq_id_at(&self, edge_pos: usize) -> i64 {
+        self.edge_seq_ids
+            .as_ref()
+            .and_then(|v| v.get(edge_pos).copied())
+            .unwrap_or(0)
+    }
+
+    /// Build a typed [`CsrGraph`] from `(src, dst, weight, edge_type, edge_seq_id)` tuples
+    /// and optional `node_types` via two-pass counting sort + per-row destination sorting.
+    pub fn from_typed_edges(
+        num_nodes_hint: Option<usize>,
+        edges: &[(u32, u32, f32, u16, i64)],
+        node_types: Option<Vec<u16>>,
+        directed: bool,
+    ) -> Result<Self> {
+        let mut max_id: Option<u32> = None;
+        for &(u, v, w, _, _) in edges {
+            if !w.is_finite() {
+                return Err(Error::InvalidArgument(format!(
+                    "non-finite edge weight {} on ({}, {})",
+                    w, u, v
+                )));
+            }
+            let m = u.max(v);
+            max_id = Some(max_id.map_or(m, |cur| cur.max(m)));
+        }
+        let inferred_from_edges = max_id.map_or(0_usize, |m| (m as usize) + 1);
+        let inferred_nodes = node_types
+            .as_ref()
+            .map_or(inferred_from_edges, |nt| inferred_from_edges.max(nt.len()));
+        let num_nodes = match num_nodes_hint {
+            Some(hint) => {
+                if hint < inferred_nodes {
+                    return Err(Error::InvalidArgument(format!(
+                        "num_nodes_hint {} is smaller than inferred vertex count {}",
+                        hint, inferred_nodes
+                    )));
+                }
+                hint
+            }
+            None => inferred_nodes,
+        };
+
+        let padded_node_types = node_types.map(|mut nt| {
+            if nt.len() < num_nodes {
+                nt.resize(num_nodes, 0);
+            }
+            nt
+        });
+
+        if num_nodes == 0 {
+            return Self::new_with_direction(0, vec![0], Vec::new(), Vec::new(), directed)?
+                .with_node_types(padded_node_types)?
+                .with_edge_types(Some(Vec::new()))?
+                .with_edge_seq_ids(Some(Vec::new()));
+        }
+
+        let mut row_counts = vec![0_usize; num_nodes];
+        let mut any_nonzero_seq = false;
+        for &(u, v, _, _, seq) in edges {
+            row_counts[u as usize] += 1;
+            if !directed && u != v {
+                row_counts[v as usize] += 1;
+            }
+            if seq != 0 {
+                any_nonzero_seq = true;
+            }
+        }
+
+        let mut indptr = Vec::with_capacity(num_nodes + 1);
+        indptr.push(0_i64);
+        let mut total_edges = 0_usize;
+        for &c in &row_counts {
+            total_edges += c;
+            indptr.push(total_edges as i64);
+        }
+
+        let mut write_pos: Vec<usize> = indptr[..num_nodes]
+            .iter()
+            .map(|&off| off as usize)
+            .collect();
+        let mut quads = vec![(0_u32, 0.0_f32, 0_u16, 0_i64); total_edges];
+        for &(u, v, w, et, seq) in edges {
+            let pu = write_pos[u as usize];
+            quads[pu] = (v, w, et, seq);
+            write_pos[u as usize] = pu + 1;
+            if !directed && u != v {
+                let pv = write_pos[v as usize];
+                quads[pv] = (u, w, et, seq);
+                write_pos[v as usize] = pv + 1;
+            }
+        }
+
+        for u in 0..num_nodes {
+            let s = indptr[u] as usize;
+            let e = indptr[u + 1] as usize;
+            if e - s > 1 {
+                quads[s..e].sort_unstable_by_key(|a| (a.0, a.2, a.3));
+            }
+        }
+
+        let mut indices = Vec::with_capacity(total_edges);
+        let mut weights = Vec::with_capacity(total_edges);
+        let mut edge_types = Vec::with_capacity(total_edges);
+        let mut edge_seq_ids = if any_nonzero_seq {
+            Some(Vec::with_capacity(total_edges))
+        } else {
+            None
+        };
+        for (dst, w, et, seq) in quads {
+            indices.push(dst);
+            weights.push(w);
+            edge_types.push(et);
+            if let Some(ref mut sv) = edge_seq_ids {
+                sv.push(seq);
+            }
+        }
+
+        Self::new_with_direction(num_nodes, indptr, indices, weights, directed)?
+            .with_node_types(padded_node_types)?
+            .with_edge_types(Some(edge_types))?
+            .with_edge_seq_ids(edge_seq_ids)
     }
 
     /// Attach optional per-edge millisecond timestamps (`length == num_edges()`).
@@ -1157,6 +1373,24 @@ impl CsrGraph {
                 .map(|&old_id| names[old_id as usize].clone())
                 .collect()
         });
+        let sub_node_types = self.node_types.as_ref().map(|nt| {
+            unique_nodes
+                .iter()
+                .map(|&old_id| nt[old_id as usize])
+                .collect::<Vec<u16>>()
+        });
+        let sub_edge_types = self.edge_types.as_ref().map(|et| {
+            kept_edge_positions
+                .iter()
+                .map(|&pos| et[pos])
+                .collect::<Vec<u16>>()
+        });
+        let sub_edge_seqs = self.edge_seq_ids.as_ref().map(|seqs| {
+            kept_edge_positions
+                .iter()
+                .map(|&pos| seqs[pos])
+                .collect::<Vec<i64>>()
+        });
         let sub_ts = self.timestamps_ms.as_ref().map(|ts| {
             kept_edge_positions
                 .iter()
@@ -1177,6 +1411,9 @@ impl CsrGraph {
 
         Self::new_with_direction(sub_n, indptr, indices, weights, self.directed)?
             .with_node_names(sub_names)?
+            .with_node_types(sub_node_types)?
+            .with_edge_types(sub_edge_types)?
+            .with_edge_seq_ids(sub_edge_seqs)?
             .with_timestamps_ms(sub_ts)?
             .with_node_properties(sub_node_props)?
             .with_edge_properties(sub_edge_props)
@@ -1233,7 +1470,10 @@ impl CsrGraph {
         let mut indices = Vec::new();
         let mut weights = Vec::new();
         let mut kept_positions = Vec::new();
-        let track_pos = self.timestamps_ms.is_some() || self.edge_properties.is_some();
+        let track_pos = self.timestamps_ms.is_some()
+            || self.edge_properties.is_some()
+            || self.edge_types.is_some()
+            || self.edge_seq_ids.is_some();
 
         for u in 0..self.num_nodes {
             let s = self.indptr[u] as usize;
@@ -1250,6 +1490,18 @@ impl CsrGraph {
             indptr.push(indices.len() as i64);
         }
 
+        let sub_edge_types = self.edge_types.as_ref().map(|et| {
+            kept_positions
+                .iter()
+                .map(|&pos| et[pos])
+                .collect::<Vec<u16>>()
+        });
+        let sub_edge_seqs = self.edge_seq_ids.as_ref().map(|seqs| {
+            kept_positions
+                .iter()
+                .map(|&pos| seqs[pos])
+                .collect::<Vec<i64>>()
+        });
         let sub_ts = self.timestamps_ms.as_ref().map(|ts| {
             kept_positions
                 .iter()
@@ -1263,6 +1515,9 @@ impl CsrGraph {
 
         Self::new_with_direction(self.num_nodes, indptr, indices, weights, self.directed)?
             .with_node_names(self.node_names.clone())?
+            .with_node_types(self.node_types.clone())?
+            .with_edge_types(sub_edge_types)?
+            .with_edge_seq_ids(sub_edge_seqs)?
             .with_timestamps_ms(sub_ts)?
             .with_node_properties(self.node_properties.clone())?
             .with_edge_properties(sub_edge_props)
@@ -1406,10 +1661,33 @@ impl CsrGraph {
         self.induced_subgraph(&keep_nodes)
     }
 
-    /// Reverse all directed edges (`(u, v, w) -> (v, u, w)`).
+    /// Reverse all directed edges (`(u, v, w) -> (v, u, w)`), preserving vertex & edge types.
     pub fn transpose(&self) -> Result<Self> {
         if !self.directed {
             return Ok(self.clone());
+        }
+        if self.edge_types.is_some() || self.edge_seq_ids.is_some() {
+            let mut typed_edges = Vec::with_capacity(self.indices.len());
+            for u in 0..self.num_nodes {
+                let s = self.indptr[u] as usize;
+                let e = self.indptr[u + 1] as usize;
+                for pos in s..e {
+                    typed_edges.push((
+                        self.indices[pos],
+                        u as u32,
+                        self.weights[pos],
+                        self.edge_type_at(pos),
+                        self.edge_seq_id_at(pos),
+                    ));
+                }
+            }
+            return Self::from_typed_edges(
+                Some(self.num_nodes),
+                &typed_edges,
+                self.node_types.clone(),
+                true,
+            )?
+            .with_node_names(self.node_names.clone());
         }
         let mut edges = Vec::with_capacity(self.indices.len());
         for u in 0..self.num_nodes {
@@ -1420,7 +1698,8 @@ impl CsrGraph {
             }
         }
         Self::from_edges(Some(self.num_nodes), &edges, true)?
-            .with_node_names(self.node_names.clone())
+            .with_node_names(self.node_names.clone())?
+            .with_node_types(self.node_types.clone())
     }
 
     /// Symmetrize into an undirected CSR graph (merging duplicate `(u, v)` pairs by maximum weight).
@@ -1462,7 +1741,8 @@ impl CsrGraph {
         }
 
         Self::new_with_direction(n, indptr, indices, weights, false)?
-            .with_node_names(self.node_names.clone())
+            .with_node_names(self.node_names.clone())?
+            .with_node_types(self.node_types.clone())
     }
 
     /// Zero-copy $O(1)$ Arrow CSR view borrowing `self`'s contiguous memory buffers.

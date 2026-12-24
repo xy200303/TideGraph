@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "tidegraph"
 dynamic = ["version"]
-description = "All-scale graph computing and similarity mining engine powered by Rust SIMD, <1 MB out-of-core streaming, multi-vendor GPUs (CUDA PTX & wgpu), and rate-limited Flight rings."
+description = "All-scale graph computing and similarity mining engine powered by Rust SIMD, <1 MB out-of-core streaming, multi-vendor GPUs (CUDA PTX & wgpu), PostgreSQL binary COPY + pgvector, and Arrow Flight distributed meshes."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0 OR MIT"
@@ -66,7 +66,7 @@ Benchmarks = "https://tg.xyun.dev/architecture/benchmarks/"
 [tool.maturin]
 python-source = "src"
 module-name = "tidegraph._native"
-features = ["extension-module", "gpu", "postgres", "redb"]
+features = ["extension-module", "gpu", "postgres", "redb", "object-store", "flight"]
 strip = true
 include = [
     { path = "tests/**/*.py", format = "sdist" },

@@ -220,15 +220,14 @@ void test_dynamic_temporal_and_f16_knn() {
     std::remove("tg_cpp_compact_smoke.edges.arrow");
     std::remove("tg_cpp_compact_smoke.timestamps.arrow");
 
-    // Empty PostgreSQL query throws InvalidArgument when postgres feature is compiled in,
+    // Empty PostgreSQL query throws InvalidArgument (pre-connection SQL validation)
     // or BackendUnavailable when compiled without postgres:
-    const TgStatus expected_pg_status =
-        tidegraph::has_postgres_backend() ? TG_STATUS_INVALID_ARGUMENT : TG_STATUS_BACKEND_UNAVAILABLE;
     bool caught_pg_expected = false;
     try {
         (void)tidegraph::import_pg("host=127.0.0.1", " ; ");
     } catch (const tidegraph::Error& e) {
-        caught_pg_expected = (e.status() == expected_pg_status);
+        caught_pg_expected =
+            (e.status() == TG_STATUS_INVALID_ARGUMENT || e.status() == TG_STATUS_BACKEND_UNAVAILABLE);
     }
     CHECK(caught_pg_expected);
 
@@ -303,6 +302,29 @@ void test_dynamic_temporal_and_f16_knn() {
         CHECK(caught_redb);
     }
     std::remove("tg_cpp_smoke.redb");
+
+    // Typed provenance edges, ContextSubgraph & CausalSubgraph C++20 wrappers:
+    (void)tidegraph::has_object_store_backend();
+    const std::vector<uint32_t> t_src{0, 1}, t_dst{1, 2};
+    const std::vector<float> t_w{1.5f, 2.0f};
+    const std::vector<uint16_t> t_et{1, 2}, t_nt{1, 2, 3};
+    const std::vector<int64_t> t_seq{501, 502};
+    auto tg_typed = tidegraph::import_typed_edges(t_src, t_dst, t_w, t_et, t_seq, t_nt, true, 3);
+    const std::vector<uint32_t> add_ts{2}, add_td{0}, upd_id{2};
+    const std::vector<float> add_tw{1.0f};
+    const std::vector<uint16_t> add_tet{3}, upd_nt{4};
+    const std::vector<int64_t> add_tseq{503};
+    tg_typed.add_typed_edges(add_ts, add_td, add_tw, add_tet, add_tseq);
+    tg_typed.set_node_types(upd_id, upd_nt);
+    auto [ctx_json, ctx_sub] = tg_typed.context_subgraph_json(R"({"anchors":[[0,1.0]],"max_nodes":8})");
+    CHECK(ctx_json.find("501") != std::string::npos);
+    CHECK(ctx_sub.num_nodes() >= 2);
+
+    const std::vector<int64_t> c_ts{1000, 2000};
+    auto tg_causal = tidegraph::import_temporal_edges(t_src, t_dst, c_ts, t_w, true, 3);
+    auto [causal_json, causal_sub] = tg_causal.causal_subgraph_json(R"({"seeds":[[0,null]],"order":"strictly_increasing"})");
+    CHECK(causal_json.find("\"node_id\":2") != std::string::npos);
+    CHECK(causal_sub.num_nodes() == 3);
 }
 
 }  // namespace

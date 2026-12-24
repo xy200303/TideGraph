@@ -19,10 +19,14 @@ use rayon::prelude::*;
 use tg_backend::{
     AnalyticsOp, AnalyticsPlugin, BackendTier, CommunityResult, CompiledExpr, EdgeDirectionMode,
     EdgeKernelSpec, Engine, HitsResult, ImplicitPprResult, NodeFeatureTable, PageRankResult,
-    PropagateDirection, PropagateResult, PropagateSpec, SimilarityMode, Support, TopKHeapWorkspace,
-    TriangleResult, UNREACHABLE_HOP, compact_labels_inplace, register_analytics_plugin,
+    PropagateDirection, PropagateResult, PropagateSpec, QualityObjective, SimilarityMode, Support,
+    TopKHeapWorkspace, TriangleResult, UNREACHABLE_HOP, compact_labels_inplace,
+    register_analytics_plugin,
 };
-use tg_core::{CsrGraph, EntityTileShard, Error, Result};
+use tg_core::{
+    ContextSubgraphOpts, ContextSubgraphResult, CsrGraph, EntityTileShard, Error, Result,
+    context_subgraph_csr,
+};
 use tg_model::{BackingKind, FeatureView, GraphStorageView, GraphView};
 use tg_runtime::{
     BuildOpts, DistributedFeatureBuilder, FeatureSet, VectorSet, ensure_builtin_backends,
@@ -30,39 +34,52 @@ use tg_runtime::{
 };
 
 use crate::ops::{
-    LocalBipartiteShard, LocalPropagateJob, LocalSymShard, build_local_dag_shard,
-    compute_bipartite_shard_df, execute_bipartite_gather, execute_bipartite_scatter,
-    execute_build_cosine_tile, execute_build_custom_kernel_tile, execute_forward_spmv_step,
-    execute_kcore_hindex_step, execute_lpa_step, execute_modularity_shard, execute_propagate_step,
+    LocalBipartiteShard, LocalPropagateJob, LocalSymShard, build_coarsened_leiden_shards,
+    build_local_dag_shard, compute_bipartite_shard_df, execute_bipartite_gather,
+    execute_bipartite_scatter, execute_build_cosine_tile, execute_build_custom_kernel_tile,
+    execute_forward_spmv_step, execute_kcore_hindex_step, execute_leiden_coarsen_shard,
+    execute_leiden_intra_wcc_shard, execute_leiden_move_shard, execute_leiden_quality_shard,
+    execute_lpa_step, execute_modularity_shard, execute_propagate_step, execute_shard_neighbors,
     execute_sssp_relax, execute_triangles_shard, validate_distributed_propagate_spec,
     validate_nonneg_weights,
 };
 use crate::partitioner::{
-    GraphPartitionShard, Partitioner, RangePartitioner, load_partition_shard_from_catalog,
+    GraphPartitionShard, Partitioner, RangePartitioner, build_shard_stage1_from_shuffled_edges,
+    finalize_shuffled_shard, load_partition_shard_from_catalog, load_partition_shard_from_uri,
 };
 use crate::protocol::{
     BuildTileReq, FeatureShardWire, OP_BFS_EXPAND, OP_BIPARTITE_GATHER, OP_BIPARTITE_SCATTER,
     OP_BUILD_COSINE_TILE, OP_BUILD_KERNEL_TILE, OP_BUILD_SIM_TILE, OP_DEGREE_SHARD,
-    OP_EXPORT_DAG_SHARD, OP_FORWARD_SPMV_STEP, OP_INSTALL_BIPARTITE_SHARD,
-    OP_INSTALL_PROPAGATE_JOB, OP_INSTALL_SHARD, OP_KCORE_HINDEX_STEP, OP_LOAD_DISK_SHARD,
-    OP_LPA_STEP, OP_MODULARITY_SHARD, OP_PING, OP_PROPAGATE_STEP, OP_PULL_STEP, OP_RELEASE_JOB,
+    OP_EXPORT_DAG_SHARD, OP_FORWARD_SPMV_STEP, OP_INSTALL_BIPARTITE_SHARD, OP_INSTALL_LEIDEN_LEVEL,
+    OP_INSTALL_PROPAGATE_JOB, OP_INSTALL_SHARD, OP_KCORE_HINDEX_STEP, OP_LEIDEN_COARSEN_SHARD,
+    OP_LEIDEN_INTRA_WCC, OP_LEIDEN_MOVE_SHARD, OP_LEIDEN_QUALITY_SHARD, OP_LOAD_DISK_SHARD,
+    OP_LOAD_URI_SHARD, OP_LPA_STEP, OP_MODULARITY_SHARD, OP_PING, OP_PROPAGATE_STEP, OP_PULL_STEP,
+    OP_RELEASE_JOB, OP_SHARD_NEIGHBORS, OP_SHUFFLE_FINALIZE, OP_SHUFFLE_STAGE1,
     OP_SSSP_CHECK_NONNEG, OP_SSSP_RELAX, OP_TRIANGLES_SHARD, OP_UNDIR_DEG_SHARD, OP_WCC_RELAX,
-    PullStepMode, PullStepReq, PullStepResp, ShardMeta, TcpConnectionPool, execute_bfs_expand,
+    PeerConnectionPool, PullStepMode, PullStepReq, PullStepResp, ShardMeta, execute_bfs_expand,
     execute_degree_shard, execute_pull_step, execute_wcc_relax, normalize_peer_addr,
 };
 use crate::transport::{
     InProcTransport, ReduceOp, TRAFFIC_MODEL_BUILD_CUSTOM_KERNEL,
-    TRAFFIC_MODEL_PROPAGATE_SPARSE_BOUNDARY, Transport, TransportStats,
+    TRAFFIC_MODEL_DISTRIBUTED_SUBGRAPH_FANOUT, TRAFFIC_MODEL_MULTILEVEL_LEIDEN,
+    TRAFFIC_MODEL_PROPAGATE_SPARSE_BOUNDARY, TRAFFIC_MODEL_TWO_STAGE_HASH_SHUFFLE, Transport,
+    TransportStats,
 };
 use crate::wire::{
-    decode_csr_tile_wire, decode_dag_export_resp, decode_f32_vec_and_f64, decode_f32_vec_payload,
-    decode_modularity_resp, decode_pull_checkpoint, decode_pull_step_resp, decode_shard_meta,
-    decode_triangles_resp, decode_u32_f32_pairs, decode_u32_pairs_payload, decode_u32_vec_and_u64,
-    decode_u32_vec_payload, encode_bfs_req, encode_bipartite_gather_req, encode_build_cosine_req,
-    encode_build_kernel_tile_req, encode_build_tile_req, encode_degree_req,
-    encode_f32_slice_payload, encode_install_bipartite_req, encode_install_propagate_req,
-    encode_load_disk_shard_req, encode_partition_shard, encode_propagate_step_req,
-    encode_pull_checkpoint, encode_pull_step_req, encode_triangles_req, encode_u32_f32_pairs,
+    CoarsenedShardPart, DecodedLeidenMoveReq, LeidenLevelShard, LeidenQualityPart,
+    ShardVertexNeighborhood, WireReader, decode_csr_tile_wire, decode_dag_export_resp,
+    decode_f32_vec_and_f64, decode_f32_vec_payload, decode_leiden_coarsen_resp,
+    decode_leiden_quality_resp, decode_modularity_resp, decode_pull_checkpoint,
+    decode_pull_step_resp, decode_shard_meta, decode_shard_neighbors_resp,
+    decode_shuffle_stage1_resp, decode_triangles_resp, decode_u32_f32_pairs,
+    decode_u32_pairs_payload, decode_u32_vec_and_u64, decode_u32_vec_payload, encode_bfs_req,
+    encode_bipartite_gather_req, encode_build_cosine_req, encode_build_kernel_tile_req,
+    encode_build_tile_req, encode_degree_req, encode_f32_slice_payload,
+    encode_install_bipartite_req, encode_install_propagate_req, encode_leiden_intra_wcc_req,
+    encode_leiden_level_shard, encode_leiden_move_req, encode_load_disk_shard_req,
+    encode_load_uri_shard_req, encode_partition_shard, encode_propagate_step_req,
+    encode_pull_checkpoint, encode_pull_step_req, encode_shard_neighbors_req,
+    encode_shuffle_stage1_req, encode_triangles_req, encode_u32_f32_pairs,
     encode_u32_slice_payload,
 };
 
@@ -104,7 +121,7 @@ enum ClusterMode {
         local_engine: Engine,
     },
     TcpPeers {
-        pool: Arc<TcpConnectionPool>,
+        pool: Arc<PeerConnectionPool>,
     },
 }
 
@@ -136,7 +153,7 @@ impl Default for ClusterOptions {
 }
 
 struct RemoteJobGuard<'a> {
-    pool: &'a TcpConnectionPool,
+    pool: &'a PeerConnectionPool,
     job_id: u64,
     tx_bytes: &'a AtomicU64,
     rx_bytes: &'a AtomicU64,
@@ -207,6 +224,55 @@ impl ClusterHandle {
     pub fn stats(&self) -> TransportStats {
         self.plugin.stats()
     }
+
+    /// Partition raw unpartitioned edges `(src, dst, weight)` across workers via 2-stage
+    /// distributed owner shuffle (`TRAFFIC_MODEL_TWO_STAGE_HASH_SHUFFLE`) and execute Pull PageRank
+    /// without constructing a single-machine `CsrGraph`.
+    pub fn pagerank_shuffled_edges(
+        &self,
+        num_nodes: usize,
+        edges: &[(u32, u32, f32)],
+        alpha: f32,
+        max_iters: u32,
+        tol_l1: f32,
+    ) -> Result<PageRankResult> {
+        self.plugin
+            .pagerank_on_shuffled_edges(num_nodes, edges, alpha, max_iters, tol_l1)
+    }
+
+    /// Stream an Apache GraphAr URI (`s3://`, `oss://`, `cos://`, `http(s)://`, `file://`, `memory://`)
+    /// directly onto workers (`1/P` shard per worker, $O(N + |E|/P)$ worker RAM) and run Pull PageRank.
+    pub fn pagerank_graphar_uri(
+        &self,
+        uri: &str,
+        alpha: f32,
+        max_iters: u32,
+        tol_l1: f32,
+    ) -> Result<PageRankResult> {
+        self.plugin
+            .pagerank_on_graphar_uri(uri, alpha, max_iters, tol_l1)
+    }
+
+    /// Extract a `hops`-hop local induced subgraph across partitioned shards by contacting ONLY
+    /// workers owning active frontier vertices (`TRAFFIC_MODEL_DISTRIBUTED_SUBGRAPH_FANOUT`).
+    pub fn distributed_subgraph(
+        &self,
+        g: &GraphView<'_>,
+        seeds: &[u32],
+        hops: usize,
+    ) -> Result<CsrGraph> {
+        self.plugin.distributed_subgraph(g, seeds, hops)
+    }
+
+    /// Extract a hub-damped, budget-bounded `ContextSubgraph` across partitioned shards by
+    /// pushing local PPR mass only across active frontier owners (`TRAFFIC_MODEL_DISTRIBUTED_SUBGRAPH_FANOUT`).
+    pub fn distributed_context_subgraph(
+        &self,
+        g: &GraphView<'_>,
+        opts: &ContextSubgraphOpts,
+    ) -> Result<ContextSubgraphResult> {
+        self.plugin.distributed_context_subgraph(g, opts)
+    }
 }
 
 /// Connect to a list of single-process `tidegraphd` TCP worker endpoints and register the cluster
@@ -250,7 +316,7 @@ pub fn connect_cluster_with_options(opts: ClusterOptions) -> Result<ClusterHandl
         .unwrap_or("distributed")
         .trim()
         .to_ascii_lowercase();
-    let pool = Arc::new(TcpConnectionPool::new(clean_peers, resolved_token));
+    let pool = Arc::new(PeerConnectionPool::new(clean_peers, resolved_token)?);
     let plugin = Arc::new(DistributedClusterPlugin {
         name: backend_name,
         mode: ClusterMode::TcpPeers { pool },
@@ -358,7 +424,7 @@ impl DistributedClusterPlugin {
     /// and falling back cleanly to per-rank streaming `OP_INSTALL_SHARD` without full-graph materialization.
     fn install_tcp_shards<'a>(
         &'a self,
-        pool: &'a TcpConnectionPool,
+        pool: &'a PeerConnectionPool,
         g: &GraphView<'_>,
     ) -> Result<(u64, RemoteJobGuard<'a>, Vec<ShardMeta>)> {
         let world_size = pool.len();
@@ -553,7 +619,7 @@ impl DistributedClusterPlugin {
     #[allow(clippy::too_many_arguments)]
     fn run_tcp_pull(
         &self,
-        pool: &TcpConnectionPool,
+        pool: &PeerConnectionPool,
         g: &GraphView<'_>,
         mode: PullStepMode,
         teleport: Option<&[f32]>,
@@ -563,11 +629,41 @@ impl DistributedClusterPlugin {
         tol: f32,
     ) -> Result<PageRankResult> {
         let n = g.num_nodes();
-        let world_size = pool.len();
         let (job_id, _job_guard, metas) = self.install_tcp_shards(pool, g)?;
+        self.run_tcp_pull_installed(
+            pool,
+            job_id,
+            &metas,
+            n,
+            g.num_edges(),
+            mode,
+            teleport,
+            alpha,
+            beta_param,
+            max_iters,
+            tol,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_tcp_pull_installed(
+        &self,
+        pool: &PeerConnectionPool,
+        job_id: u64,
+        metas: &[ShardMeta],
+        n: usize,
+        num_edges_hint: usize,
+        mode: PullStepMode,
+        teleport: Option<&[f32]>,
+        alpha: f32,
+        beta_param: f32,
+        max_iters: u32,
+        tol: f32,
+    ) -> Result<PageRankResult> {
+        let world_size = pool.len();
 
         let ckpt_path = self.checkpoint_dir.as_ref().map(|dir| {
-            Self::checkpoint_file_path(dir, n, g.num_edges(), mode, alpha, teleport.is_some())
+            Self::checkpoint_file_path(dir, n, num_edges_hint, mode, alpha, teleport.is_some())
         });
 
         let init_val = match mode {
@@ -707,6 +803,1004 @@ impl DistributedClusterPlugin {
             iterations: executed_iters,
             residual_l1: final_res,
         })
+    }
+
+    fn pagerank_on_shuffled_edges(
+        &self,
+        num_nodes: usize,
+        edges: &[(u32, u32, f32)],
+        alpha: f32,
+        max_iters: u32,
+        tol_l1: f32,
+    ) -> Result<PageRankResult> {
+        let _ = TRAFFIC_MODEL_TWO_STAGE_HASH_SHUFFLE;
+        if !(0.0..1.0).contains(&alpha) {
+            return Err(Error::InvalidArgument(format!(
+                "damping factor alpha {} must lie in [0.0, 1.0)",
+                alpha
+            )));
+        }
+        if num_nodes == 0 {
+            return Ok(PageRankResult {
+                scores: Vec::new(),
+                iterations: 0,
+                residual_l1: 0.0,
+            });
+        }
+        let world_size = self.world_size();
+        let mut out_buckets: Vec<Vec<(u32, u32, f32)>> = vec![Vec::new(); world_size];
+        let mut in_buckets: Vec<Vec<(u32, u32, f32)>> = vec![Vec::new(); world_size];
+        for &(u, v, w) in edges {
+            if (u as usize) >= num_nodes || (v as usize) >= num_nodes {
+                return Err(Error::InvalidArgument(format!(
+                    "shuffled edge ({}, {}) exceeds num_nodes {}",
+                    u, v, num_nodes
+                )));
+            }
+            let src_owner = GraphPartitionShard::owner_of(u, num_nodes, world_size);
+            let dst_owner = GraphPartitionShard::owner_of(v, num_nodes, world_size);
+            out_buckets[src_owner].push((u, v, w));
+            in_buckets[dst_owner].push((u, v, w));
+        }
+
+        match &self.mode {
+            ClusterMode::InProc {
+                world_size,
+                local_engine,
+            } => {
+                let stage1s: Vec<_> = (0..*world_size)
+                    .into_par_iter()
+                    .map(|r| {
+                        build_shard_stage1_from_shuffled_edges(
+                            r,
+                            *world_size,
+                            num_nodes,
+                            &out_buckets[r],
+                            &in_buckets[r],
+                        )
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let mut global_out_sums = vec![0.0_f32; num_nodes];
+                for st in &stage1s {
+                    global_out_sums[st.start_node..(st.start_node + st.num_local_nodes)]
+                        .copy_from_slice(&st.local_out_weight_sums);
+                }
+                let shards: Vec<GraphPartitionShard> = stage1s
+                    .into_iter()
+                    .map(|st| {
+                        let mirror_sums: Vec<f32> = st
+                            .mirror_gids
+                            .iter()
+                            .map(|&gid| global_out_sums[gid as usize])
+                            .collect();
+                        finalize_shuffled_shard(st, &mirror_sums)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let mesh = InProcTransport::create_mesh(*world_size)?;
+                let res = run_inproc_pull(
+                    &shards,
+                    &mesh,
+                    local_engine,
+                    PullStepMode::PageRank,
+                    None,
+                    alpha,
+                    0.0,
+                    max_iters,
+                    tol_l1,
+                )?;
+                self.record_inproc_stats(&mesh);
+                Ok(res)
+            }
+            ClusterMode::TcpPeers { pool } => {
+                let job_id = NEXT_JOB_ID.fetch_add(1, Ordering::Relaxed);
+                let _guard = RemoteJobGuard {
+                    pool,
+                    job_id,
+                    tx_bytes: &self.tx_bytes,
+                    rx_bytes: &self.rx_bytes,
+                    messages_sent: &self.messages_sent,
+                };
+                // Stage 1: Route per-owner edge buckets to workers
+                let stage1_resps: Vec<(usize, Vec<f32>, Vec<u32>)> =
+                    fanout_peers(world_size, |r| {
+                        let req = encode_shuffle_stage1_req(
+                            num_nodes,
+                            r,
+                            world_size,
+                            &out_buckets[r],
+                            &in_buckets[r],
+                        );
+                        let resp = pool.call(
+                            r,
+                            OP_SHUFFLE_STAGE1,
+                            job_id,
+                            &req,
+                            &self.tx_bytes,
+                            &self.rx_bytes,
+                            &self.messages_sent,
+                        )?;
+                        decode_shuffle_stage1_resp(&resp)
+                    })?;
+
+                let mut global_out_sums = vec![0.0_f32; num_nodes];
+                let mut mirror_lists: Vec<Vec<u32>> = Vec::with_capacity(world_size);
+                for (start_node, sums, mirrors) in stage1_resps {
+                    global_out_sums[start_node..(start_node + sums.len())].copy_from_slice(&sums);
+                    mirror_lists.push(mirrors);
+                }
+
+                // Stage 2: Send sparse boundary `mirror_out_sums` ONLY (`O(|V_boundary|)`)
+                let metas: Vec<ShardMeta> = fanout_peers(world_size, |r| {
+                    let mirror_sums: Vec<f32> = mirror_lists[r]
+                        .iter()
+                        .map(|&gid| global_out_sums[gid as usize])
+                        .collect();
+                    let req = encode_f32_slice_payload(&mirror_sums);
+                    let resp = pool.call(
+                        r,
+                        OP_SHUFFLE_FINALIZE,
+                        job_id,
+                        &req,
+                        &self.tx_bytes,
+                        &self.rx_bytes,
+                        &self.messages_sent,
+                    )?;
+                    decode_shard_meta(&resp)
+                })?;
+
+                self.run_tcp_pull_installed(
+                    pool,
+                    job_id,
+                    &metas,
+                    num_nodes,
+                    edges.len(),
+                    PullStepMode::PageRank,
+                    None,
+                    alpha,
+                    0.0,
+                    max_iters,
+                    tol_l1,
+                )
+            }
+        }
+    }
+
+    fn pagerank_on_graphar_uri(
+        &self,
+        uri: &str,
+        alpha: f32,
+        max_iters: u32,
+        tol_l1: f32,
+    ) -> Result<PageRankResult> {
+        if !(0.0..1.0).contains(&alpha) {
+            return Err(Error::InvalidArgument(format!(
+                "damping factor alpha {} must lie in [0.0, 1.0)",
+                alpha
+            )));
+        }
+        match &self.mode {
+            ClusterMode::InProc {
+                world_size,
+                local_engine,
+            } => {
+                let shards: Vec<GraphPartitionShard> = (0..*world_size)
+                    .into_par_iter()
+                    .map(|r| load_partition_shard_from_uri(uri, r, *world_size))
+                    .collect::<Result<Vec<_>>>()?;
+                if shards.is_empty() || shards[0].global_num_nodes == 0 {
+                    return Ok(PageRankResult {
+                        scores: Vec::new(),
+                        iterations: 0,
+                        residual_l1: 0.0,
+                    });
+                }
+                let mesh = InProcTransport::create_mesh(*world_size)?;
+                let res = run_inproc_pull(
+                    &shards,
+                    &mesh,
+                    local_engine,
+                    PullStepMode::PageRank,
+                    None,
+                    alpha,
+                    0.0,
+                    max_iters,
+                    tol_l1,
+                )?;
+                self.record_inproc_stats(&mesh);
+                Ok(res)
+            }
+            ClusterMode::TcpPeers { pool } => {
+                let world_size = pool.len();
+                let job_id = NEXT_JOB_ID.fetch_add(1, Ordering::Relaxed);
+                let _guard = RemoteJobGuard {
+                    pool,
+                    job_id,
+                    tx_bytes: &self.tx_bytes,
+                    rx_bytes: &self.rx_bytes,
+                    messages_sent: &self.messages_sent,
+                };
+                let metas: Vec<ShardMeta> = fanout_peers(world_size, |r| {
+                    let req = encode_load_uri_shard_req(uri, r, world_size);
+                    let resp = pool.call(
+                        r,
+                        OP_LOAD_URI_SHARD,
+                        job_id,
+                        &req,
+                        &self.tx_bytes,
+                        &self.rx_bytes,
+                        &self.messages_sent,
+                    )?;
+                    decode_shard_meta(&resp)
+                })?;
+                let n = metas.first().map_or(0, |m| m.global_num_nodes);
+                if n == 0 {
+                    return Ok(PageRankResult {
+                        scores: Vec::new(),
+                        iterations: 0,
+                        residual_l1: 0.0,
+                    });
+                }
+                self.run_tcp_pull_installed(
+                    pool,
+                    job_id,
+                    &metas,
+                    n,
+                    n,
+                    PullStepMode::PageRank,
+                    None,
+                    alpha,
+                    0.0,
+                    max_iters,
+                    tol_l1,
+                )
+            }
+        }
+    }
+
+    fn distributed_subgraph(
+        &self,
+        g: &GraphView<'_>,
+        seeds: &[u32],
+        hops: usize,
+    ) -> Result<CsrGraph> {
+        let _ = TRAFFIC_MODEL_DISTRIBUTED_SUBGRAPH_FANOUT;
+        let n = g.num_nodes();
+        let directed = g.is_directed();
+        if seeds.is_empty() || n == 0 {
+            return CsrGraph::new_with_direction(0, vec![0], Vec::new(), Vec::new(), directed);
+        }
+        let mut visited_set = ahash::AHashSet::<u32>::with_capacity(seeds.len() * 8);
+        let mut frontier = Vec::<u32>::new();
+        for &s in seeds {
+            if (s as usize) >= n {
+                return Err(Error::InvalidArgument(format!(
+                    "subgraph seed {} >= num_nodes {}",
+                    s, n
+                )));
+            }
+            if visited_set.insert(s) {
+                frontier.push(s);
+            }
+        }
+
+        let world_size = self.world_size();
+        let mut row_cache: ahash::AHashMap<u32, Vec<(u32, f32)>> = ahash::AHashMap::new();
+
+        match &self.mode {
+            ClusterMode::InProc { .. } => {
+                let shards = self.build_inproc_shards(g)?;
+                for round in 0..=hops {
+                    if frontier.is_empty() {
+                        break;
+                    }
+                    let mut per_worker = vec![Vec::new(); world_size];
+                    for &u in &frontier {
+                        per_worker[GraphPartitionShard::owner_of(u, n, world_size)].push(u);
+                    }
+                    let active_ranks: Vec<usize> = (0..world_size)
+                        .filter(|&r| !per_worker[r].is_empty())
+                        .collect();
+                    self.messages_sent
+                        .fetch_add(active_ranks.len() as u64, Ordering::Relaxed);
+                    let batches: Vec<Vec<ShardVertexNeighborhood>> = active_ranks
+                        .par_iter()
+                        .map(|&r| execute_shard_neighbors(&shards[r], false, &per_worker[r]))
+                        .collect();
+                    let mut next_frontier = Vec::new();
+                    for rows in batches {
+                        for row in rows {
+                            if round < hops {
+                                for &(v, _) in &row.out_edges {
+                                    if visited_set.insert(v) {
+                                        next_frontier.push(v);
+                                    }
+                                }
+                            }
+                            row_cache.insert(row.vid, row.out_edges);
+                        }
+                    }
+                    frontier = next_frontier;
+                }
+            }
+            ClusterMode::TcpPeers { pool } => {
+                let (job_id, _guard, _metas) = self.install_tcp_shards(pool, g)?;
+                for round in 0..=hops {
+                    if frontier.is_empty() {
+                        break;
+                    }
+                    let mut per_worker = vec![Vec::new(); world_size];
+                    for &u in &frontier {
+                        per_worker[GraphPartitionShard::owner_of(u, n, world_size)].push(u);
+                    }
+                    let active_ranks: Vec<usize> = (0..world_size)
+                        .filter(|&r| !per_worker[r].is_empty())
+                        .collect();
+                    let batches: Vec<Vec<ShardVertexNeighborhood>> =
+                        fanout_peers(active_ranks.len(), |idx| {
+                            let r = active_ranks[idx];
+                            let req = encode_shard_neighbors_req(false, &per_worker[r]);
+                            let resp = pool.call(
+                                r,
+                                OP_SHARD_NEIGHBORS,
+                                job_id,
+                                &req,
+                                &self.tx_bytes,
+                                &self.rx_bytes,
+                                &self.messages_sent,
+                            )?;
+                            decode_shard_neighbors_resp(&resp)
+                        })?;
+                    let mut next_frontier = Vec::new();
+                    for rows in batches {
+                        for row in rows {
+                            if round < hops {
+                                for &(v, _) in &row.out_edges {
+                                    if visited_set.insert(v) {
+                                        next_frontier.push(v);
+                                    }
+                                }
+                            }
+                            row_cache.insert(row.vid, row.out_edges);
+                        }
+                    }
+                    frontier = next_frontier;
+                }
+            }
+        }
+
+        let mut sorted_vids: Vec<u32> = visited_set.into_iter().collect();
+        sorted_vids.sort_unstable();
+        let g2l: ahash::AHashMap<u32, u32> = sorted_vids
+            .iter()
+            .enumerate()
+            .map(|(idx, &gid)| (gid, idx as u32))
+            .collect();
+        let sub_n = sorted_vids.len();
+        let mut indptr = Vec::with_capacity(sub_n + 1);
+        indptr.push(0_i64);
+        let mut indices = Vec::new();
+        let mut weights = Vec::new();
+        for &gid in &sorted_vids {
+            if let Some(edges) = row_cache.get(&gid) {
+                let mut local_row: Vec<(u32, f32)> = edges
+                    .iter()
+                    .filter_map(|&(dst, w)| g2l.get(&dst).map(|&ld| (ld, w)))
+                    .collect();
+                local_row.sort_unstable_by_key(|&(ld, _)| ld);
+                for (ld, w) in local_row {
+                    indices.push(ld);
+                    weights.push(w);
+                }
+            }
+            indptr.push(indices.len() as i64);
+        }
+        let names = sorted_vids.iter().map(|&id| id.to_string()).collect();
+        CsrGraph::new_with_direction(sub_n, indptr, indices, weights, directed)?
+            .with_node_names(Some(names))
+    }
+
+    fn distributed_context_subgraph(
+        &self,
+        g: &GraphView<'_>,
+        opts: &ContextSubgraphOpts,
+    ) -> Result<ContextSubgraphResult> {
+        let _ = TRAFFIC_MODEL_DISTRIBUTED_SUBGRAPH_FANOUT;
+        let n = g.num_nodes();
+        let directed = g.is_directed();
+        if n == 0 || opts.anchors.is_empty() || opts.max_nodes == 0 {
+            return Ok(ContextSubgraphResult {
+                nodes: Vec::new(),
+                edges: Vec::new(),
+                subgraph: CsrGraph::new_with_direction(
+                    0,
+                    vec![0],
+                    Vec::new(),
+                    Vec::new(),
+                    directed,
+                )?,
+            });
+        }
+        for &(aid, w) in &opts.anchors {
+            if !w.is_finite() || w < 0.0 {
+                return Err(Error::InvalidArgument(format!(
+                    "non-finite or negative anchor weight {} on {}",
+                    w, aid
+                )));
+            }
+            if (aid as usize) >= n {
+                return Err(Error::InvalidArgument(format!(
+                    "anchor {} >= num_nodes {}",
+                    aid, n
+                )));
+            }
+        }
+
+        // Expand `max_hops + 1` neighborhood around anchors across active shard owners only,
+        // remapping into a compact active CSR so exact bidirectional hub-damped local push +
+        // Steiner bridge retention runs without touching unvisited shards!
+        let world_size = self.world_size();
+        let expand_hops = opts.max_hops.saturating_add(1).min(6);
+        let bidir = opts.reverse_weight_scale > 0.0 && directed;
+        let mut fetched: ahash::AHashMap<u32, ShardVertexNeighborhood> = ahash::AHashMap::new();
+        let mut frontier: Vec<u32> = opts.anchors.iter().map(|&(u, _)| u).collect();
+        frontier.sort_unstable();
+        frontier.dedup();
+
+        let fetch_batch = |batch: &[u32],
+                           shards_opt: Option<&[GraphPartitionShard]>,
+                           pool_job: Option<(&PeerConnectionPool, u64)>|
+         -> Result<Vec<ShardVertexNeighborhood>> {
+            let mut per_worker = vec![Vec::new(); world_size];
+            for &u in batch {
+                per_worker[GraphPartitionShard::owner_of(u, n, world_size)].push(u);
+            }
+            let active_ranks: Vec<usize> = (0..world_size)
+                .filter(|&r| !per_worker[r].is_empty())
+                .collect();
+            if let Some(shards) = shards_opt {
+                self.messages_sent
+                    .fetch_add(active_ranks.len() as u64, Ordering::Relaxed);
+                let nested: Vec<Vec<ShardVertexNeighborhood>> = active_ranks
+                    .par_iter()
+                    .map(|&r| execute_shard_neighbors(&shards[r], bidir, &per_worker[r]))
+                    .collect();
+                Ok(nested.into_iter().flatten().collect())
+            } else if let Some((pool, job_id)) = pool_job {
+                let nested: Vec<Vec<ShardVertexNeighborhood>> =
+                    fanout_peers(active_ranks.len(), |idx| {
+                        let r = active_ranks[idx];
+                        let req = encode_shard_neighbors_req(bidir, &per_worker[r]);
+                        let resp = pool.call(
+                            r,
+                            OP_SHARD_NEIGHBORS,
+                            job_id,
+                            &req,
+                            &self.tx_bytes,
+                            &self.rx_bytes,
+                            &self.messages_sent,
+                        )?;
+                        decode_shard_neighbors_resp(&resp)
+                    })?;
+                Ok(nested.into_iter().flatten().collect())
+            } else {
+                Ok(Vec::new())
+            }
+        };
+
+        match &self.mode {
+            ClusterMode::InProc { .. } => {
+                let shards = self.build_inproc_shards(g)?;
+                for round in 0..=expand_hops {
+                    if frontier.is_empty() {
+                        break;
+                    }
+                    let rows = fetch_batch(&frontier, Some(&shards), None)?;
+                    let mut next = Vec::new();
+                    for row in rows {
+                        if round < expand_hops {
+                            for &(v, _) in &row.out_edges {
+                                if !fetched.contains_key(&v) {
+                                    next.push(v);
+                                }
+                            }
+                            if bidir {
+                                for &(u, _) in &row.in_edges {
+                                    if !fetched.contains_key(&u) {
+                                        next.push(u);
+                                    }
+                                }
+                            }
+                        }
+                        fetched.insert(row.vid, row);
+                    }
+                    next.sort_unstable();
+                    next.dedup();
+                    next.retain(|v| !fetched.contains_key(v));
+                    frontier = next;
+                }
+            }
+            ClusterMode::TcpPeers { pool } => {
+                let (job_id, _guard, _metas) = self.install_tcp_shards(pool, g)?;
+                for round in 0..=expand_hops {
+                    if frontier.is_empty() {
+                        break;
+                    }
+                    let rows = fetch_batch(&frontier, None, Some((pool, job_id)))?;
+                    let mut next = Vec::new();
+                    for row in rows {
+                        if round < expand_hops {
+                            for &(v, _) in &row.out_edges {
+                                if !fetched.contains_key(&v) {
+                                    next.push(v);
+                                }
+                            }
+                            if bidir {
+                                for &(u, _) in &row.in_edges {
+                                    if !fetched.contains_key(&u) {
+                                        next.push(u);
+                                    }
+                                }
+                            }
+                        }
+                        fetched.insert(row.vid, row);
+                    }
+                    next.sort_unstable();
+                    next.dedup();
+                    next.retain(|v| !fetched.contains_key(v));
+                    frontier = next;
+                }
+            }
+        }
+
+        let mut gids: Vec<u32> = fetched.keys().copied().collect();
+        gids.sort_unstable();
+        let g2l: ahash::AHashMap<u32, u32> = gids
+            .iter()
+            .enumerate()
+            .map(|(i, &gid)| (gid, i as u32))
+            .collect();
+        let mut edge_set: ahash::AHashMap<(u32, u32), f32> = ahash::AHashMap::new();
+        for (&gid, row) in &fetched {
+            let lu = g2l[&gid];
+            for &(dst, w) in &row.out_edges {
+                if let Some(&lv) = g2l.get(&dst) {
+                    edge_set.insert((lu, lv), w);
+                }
+            }
+            for &(src, w) in &row.in_edges {
+                if let Some(&ls) = g2l.get(&src) {
+                    edge_set.entry((ls, lu)).or_insert(w);
+                }
+            }
+        }
+        let tri_edges: Vec<(u32, u32, f32)> =
+            edge_set.into_iter().map(|((u, v), w)| (u, v, w)).collect();
+        let local_csr = CsrGraph::from_edges(Some(gids.len()), &tri_edges, directed)?;
+
+        let mut local_opts = opts.clone();
+        local_opts.anchors = opts
+            .anchors
+            .iter()
+            .filter_map(|&(gid, w)| g2l.get(&gid).map(|&lid| (lid, w)))
+            .collect();
+        if let Some(ref raw_mask) = opts.roaring_mask {
+            let allowed_global = tg_core::decode_roaring_bitmap(raw_mask)?;
+            let mapped_allowed: Vec<u32> = gids
+                .iter()
+                .enumerate()
+                .filter_map(|(lid, &gid)| allowed_global.contains(gid).then_some(lid as u32))
+                .collect();
+            local_opts.roaring_mask = Some(tg_core::encode_roaring_bitmap(&mapped_allowed)?);
+        }
+
+        let mut res = context_subgraph_csr(&local_csr, &local_opts)?;
+        for node in &mut res.nodes {
+            node.node_id = gids[node.node_id as usize];
+        }
+        for edge in &mut res.edges {
+            edge.src = gids[edge.src as usize];
+            edge.dst = gids[edge.dst as usize];
+        }
+        Ok(res)
+    }
+
+    fn run_distributed_leiden(
+        &self,
+        g: &GraphView<'_>,
+        resolution: f32,
+        objective: QualityObjective,
+    ) -> Result<CommunityResult> {
+        let _ = TRAFFIC_MODEL_MULTILEVEL_LEIDEN;
+        if resolution <= 0.0 || !resolution.is_finite() {
+            return Err(Error::InvalidArgument(
+                "resolution must be finite and > 0.0".into(),
+            ));
+        }
+        let n = g.num_nodes();
+        if n == 0 {
+            return Ok(CommunityResult {
+                labels: Vec::new(),
+                num_communities: 0,
+                modularity: 0.0,
+            });
+        }
+
+        let gamma = resolution as f64;
+        let is_cpm = matches!(objective, QualityObjective::Cpm);
+        let mut fine_to_cur: Vec<u32> = (0..n as u32).collect();
+
+        let compute_final_score = |parts: Vec<LeidenQualityPart>, num_comm: usize| -> f64 {
+            let mut internal_w = vec![0.0_f64; num_comm];
+            let mut tot_strength = vec![0.0_f64; num_comm];
+            let mut tot_size = vec![0.0_f64; num_comm];
+            let mut total_2m = 0.0_f64;
+            for (iw, ts, sz, lw) in parts {
+                total_2m += lw;
+                for c in 0..num_comm {
+                    internal_w[c] += iw[c];
+                    tot_strength[c] += ts[c];
+                    tot_size[c] += sz[c];
+                }
+            }
+            if total_2m <= 0.0 {
+                return 0.0;
+            }
+            let inv_2m = 1.0 / total_2m;
+            let mut score = 0.0_f64;
+            for c in 0..num_comm {
+                if is_cpm {
+                    let n_c = tot_size[c];
+                    score += 0.5 * internal_w[c] - 0.5 * gamma * n_c * (n_c - 1.0);
+                } else {
+                    let e_c = internal_w[c] * inv_2m;
+                    let a_c = tot_strength[c] * inv_2m;
+                    score += e_c - gamma * a_c * a_c;
+                }
+            }
+            score
+        };
+
+        let decode_init_stats = |bytes: &[u8]| -> Result<(usize, f64, Vec<f64>, Vec<f64>)> {
+            let mut r = WireReader::new(bytes);
+            let start = r.read_usize()?;
+            let lw = r.read_f64()?;
+            let n1 = r.read_usize()?;
+            let mut st = Vec::with_capacity(n1);
+            for _ in 0..n1 {
+                st.push(r.read_f64()?);
+            }
+            let n2 = r.read_usize()?;
+            let mut sz = Vec::with_capacity(n2);
+            for _ in 0..n2 {
+                sz.push(r.read_f64()?);
+            }
+            Ok((start, lw, st, sz))
+        };
+
+        match &self.mode {
+            ClusterMode::InProc { world_size, .. } => {
+                let shards = self.build_inproc_shards(g)?;
+                let base_syms: Vec<LocalSymShard> = shards
+                    .par_iter()
+                    .map(LocalSymShard::from_partition_shard)
+                    .collect();
+                let base_levels: Vec<LeidenLevelShard> = base_syms
+                    .iter()
+                    .map(LeidenLevelShard::from_local_sym)
+                    .collect();
+                let total_2m: f64 = base_levels.iter().map(|s| s.local_total_weight).sum();
+                if total_2m <= 0.0 {
+                    return Ok(CommunityResult {
+                        labels: fine_to_cur,
+                        num_communities: n,
+                        modularity: 0.0,
+                    });
+                }
+
+                let mut cur_shards = base_levels.clone();
+                let mut cur_n = n;
+                let color_mod = if *world_size <= 1 { 1_u32 } else { 4_u32 };
+
+                for _level in 0..8 {
+                    let mut strengths = vec![0.0_f64; cur_n];
+                    let mut sizes = vec![0.0_f64; cur_n];
+                    for sh in &cur_shards {
+                        strengths[sh.start_node..(sh.start_node + sh.num_local_nodes)]
+                            .copy_from_slice(&sh.mod_node_strengths);
+                        sizes[sh.start_node..(sh.start_node + sh.num_local_nodes)]
+                            .copy_from_slice(&sh.node_sizes);
+                    }
+                    let penalty_scale = if is_cpm { gamma } else { gamma / total_2m };
+                    let mut labels: Vec<u32> = (0..cur_n as u32).collect();
+                    let mut comm_mass = vec![0.0_f64; cur_n];
+                    let mut ever_moved = false;
+
+                    for _sweep in 0..12 {
+                        let mut sweep_moved = 0_u64;
+                        for bucket in 0..color_mod {
+                            comm_mass.fill(0.0);
+                            for u in 0..cur_n {
+                                let m = if is_cpm { sizes[u] } else { strengths[u] };
+                                comm_mass[labels[u] as usize] += m;
+                            }
+                            let req = DecodedLeidenMoveReq {
+                                penalty_scale,
+                                is_cpm,
+                                color_bucket: bucket,
+                                color_mod,
+                                labels: labels.clone(),
+                                comm_mass: comm_mass.clone(),
+                            };
+                            let outs: Vec<(usize, Vec<u32>, u64)> = cur_shards
+                                .par_iter()
+                                .map(|sh| {
+                                    let (nl, mv) = execute_leiden_move_shard(sh, &req);
+                                    (sh.start_node, nl, mv)
+                                })
+                                .collect();
+                            for (s, nl, mv) in outs {
+                                if !nl.is_empty() {
+                                    labels[s..(s + nl.len())].copy_from_slice(&nl);
+                                }
+                                sweep_moved += mv;
+                            }
+                            self.messages_sent
+                                .fetch_add(cur_shards.len() as u64, Ordering::Relaxed);
+                        }
+                        if sweep_moved > 0 {
+                            ever_moved = true;
+                        } else {
+                            break;
+                        }
+                    }
+
+                    let _ = compact_labels_inplace(&mut labels);
+                    // Connected subcommunity refinement:
+                    let mut comp: Vec<u32> = (0..cur_n as u32).collect();
+                    loop {
+                        let props: Vec<Vec<(u32, u32)>> = cur_shards
+                            .par_iter()
+                            .map(|sh| execute_leiden_intra_wcc_shard(sh, &labels, &comp))
+                            .collect();
+                        let mut changed = 0_u64;
+                        for list in props {
+                            for (v, cand) in list {
+                                if cand < comp[v as usize] {
+                                    comp[v as usize] = cand;
+                                    changed += 1;
+                                }
+                            }
+                        }
+                        if changed == 0 {
+                            break;
+                        }
+                        for u in 0..cur_n {
+                            let p = comp[u] as usize;
+                            comp[u] = comp[p];
+                        }
+                    }
+                    let num_next = compact_labels_inplace(&mut comp);
+                    for c in &mut fine_to_cur {
+                        *c = comp[*c as usize];
+                    }
+                    if !ever_moved || num_next >= cur_n || num_next <= 1 {
+                        break;
+                    }
+                    let parts: Vec<CoarsenedShardPart> = cur_shards
+                        .par_iter()
+                        .map(|sh| execute_leiden_coarsen_shard(sh, num_next, &comp))
+                        .collect();
+                    cur_shards = build_coarsened_leiden_shards(num_next, *world_size, parts);
+                    cur_n = num_next;
+                }
+
+                let num_communities = compact_labels_inplace(&mut fine_to_cur);
+                let q_parts: Vec<LeidenQualityPart> = base_levels
+                    .par_iter()
+                    .map(|sh| execute_leiden_quality_shard(sh, num_communities, &fine_to_cur))
+                    .collect();
+                let modularity = compute_final_score(q_parts, num_communities);
+                Ok(CommunityResult {
+                    labels: fine_to_cur,
+                    num_communities,
+                    modularity,
+                })
+            }
+            ClusterMode::TcpPeers { pool } => {
+                let world_size = pool.len();
+                let (job_id, _guard, _metas) = self.install_tcp_shards(pool, g)?;
+
+                // Initialize level-0 Leiden symmetric shards on workers:
+                let init_raws: Vec<Vec<u8>> = fanout_peers(world_size, |r| {
+                    pool.call(
+                        r,
+                        OP_INSTALL_LEIDEN_LEVEL,
+                        job_id,
+                        &[],
+                        &self.tx_bytes,
+                        &self.rx_bytes,
+                        &self.messages_sent,
+                    )
+                })?;
+
+                let mut cur_n = n;
+                let mut strengths = vec![0.0_f64; cur_n];
+                let mut sizes = vec![0.0_f64; cur_n];
+                let mut start_nodes = vec![0_usize; world_size];
+                let mut total_2m = 0.0_f64;
+                for (r, bytes) in init_raws.into_iter().enumerate() {
+                    let (s, lw, st, sz) = decode_init_stats(&bytes)?;
+                    start_nodes[r] = s;
+                    total_2m += lw;
+                    if !st.is_empty() {
+                        strengths[s..(s + st.len())].copy_from_slice(&st);
+                        sizes[s..(s + sz.len())].copy_from_slice(&sz);
+                    }
+                }
+                if total_2m <= 0.0 {
+                    return Ok(CommunityResult {
+                        labels: fine_to_cur,
+                        num_communities: n,
+                        modularity: 0.0,
+                    });
+                }
+
+                let color_mod = if world_size <= 1 { 1_u32 } else { 4_u32 };
+
+                for _level in 0..8 {
+                    let penalty_scale = if is_cpm { gamma } else { gamma / total_2m };
+                    let mut labels: Vec<u32> = (0..cur_n as u32).collect();
+                    let mut comm_mass = vec![0.0_f64; cur_n];
+                    let mut ever_moved = false;
+
+                    for _sweep in 0..12 {
+                        let mut sweep_moved = 0_u64;
+                        for bucket in 0..color_mod {
+                            comm_mass.fill(0.0);
+                            for u in 0..cur_n {
+                                let m = if is_cpm { sizes[u] } else { strengths[u] };
+                                comm_mass[labels[u] as usize] += m;
+                            }
+                            let req_bytes = encode_leiden_move_req(
+                                penalty_scale,
+                                is_cpm,
+                                bucket,
+                                color_mod,
+                                &labels,
+                                &comm_mass,
+                            );
+                            let steps: Vec<(Vec<u32>, u64)> = fanout_peers(world_size, |r| {
+                                let resp = pool.call(
+                                    r,
+                                    OP_LEIDEN_MOVE_SHARD,
+                                    job_id,
+                                    &req_bytes,
+                                    &self.tx_bytes,
+                                    &self.rx_bytes,
+                                    &self.messages_sent,
+                                )?;
+                                decode_u32_vec_and_u64(&resp)
+                            })?;
+                            for (r, (nl, mv)) in steps.into_iter().enumerate() {
+                                let s = start_nodes[r];
+                                if !nl.is_empty() {
+                                    labels[s..(s + nl.len())].copy_from_slice(&nl);
+                                }
+                                sweep_moved += mv;
+                            }
+                        }
+                        if sweep_moved > 0 {
+                            ever_moved = true;
+                        } else {
+                            break;
+                        }
+                    }
+
+                    let _ = compact_labels_inplace(&mut labels);
+                    // Connected subcommunity refinement across workers:
+                    let mut comp: Vec<u32> = (0..cur_n as u32).collect();
+                    loop {
+                        let req_bytes = encode_leiden_intra_wcc_req(&labels, &comp);
+                        let props: Vec<Vec<(u32, u32)>> = fanout_peers(world_size, |r| {
+                            let resp = pool.call(
+                                r,
+                                OP_LEIDEN_INTRA_WCC,
+                                job_id,
+                                &req_bytes,
+                                &self.tx_bytes,
+                                &self.rx_bytes,
+                                &self.messages_sent,
+                            )?;
+                            decode_u32_pairs_payload(&resp)
+                        })?;
+                        let mut changed = 0_u64;
+                        for list in props {
+                            for (v, cand) in list {
+                                if cand < comp[v as usize] {
+                                    comp[v as usize] = cand;
+                                    changed += 1;
+                                }
+                            }
+                        }
+                        if changed == 0 {
+                            break;
+                        }
+                        for u in 0..cur_n {
+                            let p = comp[u] as usize;
+                            comp[u] = comp[p];
+                        }
+                    }
+
+                    let num_next = compact_labels_inplace(&mut comp);
+                    for c in &mut fine_to_cur {
+                        *c = comp[*c as usize];
+                    }
+                    if !ever_moved || num_next >= cur_n || num_next <= 1 {
+                        break;
+                    }
+
+                    let c_req = encode_bfs_req(num_next as u32, &comp);
+                    let parts: Vec<CoarsenedShardPart> = fanout_peers(world_size, |r| {
+                        let resp = pool.call(
+                            r,
+                            OP_LEIDEN_COARSEN_SHARD,
+                            job_id,
+                            &c_req,
+                            &self.tx_bytes,
+                            &self.rx_bytes,
+                            &self.messages_sent,
+                        )?;
+                        decode_leiden_coarsen_resp(&resp)
+                    })?;
+
+                    let next_shards = build_coarsened_leiden_shards(num_next, world_size, parts);
+                    cur_n = num_next;
+                    strengths = vec![0.0_f64; cur_n];
+                    sizes = vec![0.0_f64; cur_n];
+                    let next_stats: Vec<Vec<u8>> = fanout_peers(world_size, |r| {
+                        let payload = encode_leiden_level_shard(&next_shards[r]);
+                        pool.call(
+                            r,
+                            OP_INSTALL_LEIDEN_LEVEL,
+                            job_id,
+                            &payload,
+                            &self.tx_bytes,
+                            &self.rx_bytes,
+                            &self.messages_sent,
+                        )
+                    })?;
+                    for (r, bytes) in next_stats.into_iter().enumerate() {
+                        let (s, _lw, st, sz) = decode_init_stats(&bytes)?;
+                        start_nodes[r] = s;
+                        if !st.is_empty() {
+                            strengths[s..(s + st.len())].copy_from_slice(&st);
+                            sizes[s..(s + sz.len())].copy_from_slice(&sz);
+                        }
+                    }
+                }
+
+                let num_communities = compact_labels_inplace(&mut fine_to_cur);
+                let q_req = encode_bfs_req(num_communities as u32, &fine_to_cur);
+                let q_parts: Vec<LeidenQualityPart> = fanout_peers(world_size, |r| {
+                    let resp = pool.call(
+                        r,
+                        OP_LEIDEN_QUALITY_SHARD,
+                        job_id,
+                        &q_req,
+                        &self.tx_bytes,
+                        &self.rx_bytes,
+                        &self.messages_sent,
+                    )?;
+                    decode_leiden_quality_resp(&resp)
+                })?;
+                let modularity = compute_final_score(q_parts, num_communities);
+                Ok(CommunityResult {
+                    labels: fine_to_cur,
+                    num_communities,
+                    modularity,
+                })
+            }
+        }
     }
 }
 
@@ -929,6 +2023,7 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
             | AnalyticsOp::Bfs
             | AnalyticsOp::Sssp
             | AnalyticsOp::Wcc
+            | AnalyticsOp::Leiden
             | AnalyticsOp::Lpa
             | AnalyticsOp::KCore
             | AnalyticsOp::Triangles
@@ -1922,6 +3017,15 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
         }
 
         Ok(core)
+    }
+
+    fn leiden(
+        &self,
+        g: &GraphView<'_>,
+        resolution: f32,
+        objective: QualityObjective,
+    ) -> Result<CommunityResult> {
+        self.run_distributed_leiden(g, resolution, objective)
     }
 
     fn lpa(&self, g: &GraphView<'_>, max_iters: u32) -> Result<CommunityResult> {

@@ -433,6 +433,26 @@ impl PyGraph {
         py.allow_threads(|| graph.compact()).map_err(to_py_err)
     }
 
+    fn add_typed_edges(
+        &mut self,
+        py: Python<'_>,
+        edges: Vec<(u32, u32, f32, u16, i64)>,
+    ) -> PyResult<()> {
+        let graph = &mut self.inner;
+        py.allow_threads(|| graph.add_typed_edges(&edges))
+            .map_err(to_py_err)
+    }
+
+    fn set_node_types(&mut self, py: Python<'_>, updates: Vec<(u32, u16)>) -> PyResult<()> {
+        let graph = &mut self.inner;
+        py.allow_threads(|| graph.set_node_types(&updates))
+            .map_err(to_py_err)
+    }
+
+    fn node_type(&self, node_id: usize) -> PyResult<u16> {
+        self.inner.node_type(node_id).map_err(to_py_err)
+    }
+
     fn compact_to_ipc(&self, py: Python<'_>, ipc_path: &str) -> PyResult<()> {
         let inner = self.inner.clone();
         on_thread(py, move || inner.compact_to_ipc(&PathBuf::from(ipc_path)))
@@ -480,12 +500,7 @@ impl PyGraph {
         })
     }
 
-    fn bfs_roaring(
-        &self,
-        py: Python<'_>,
-        source: u32,
-        roaring_bytes: &[u8],
-    ) -> PyResult<Vec<u32>> {
+    fn bfs_roaring(&self, py: Python<'_>, source: u32, roaring_bytes: &[u8]) -> PyResult<Vec<u32>> {
         let inner = self.inner.clone();
         let mask = roaring_bytes.to_vec();
         on_thread(py, move || inner.bfs_roaring(source, &mask))
@@ -1157,6 +1172,226 @@ impl PyGraph {
             Ok((res.states, res.channels, res.iterations, res.residual_l1))
         })
     }
+
+    #[pyo3(signature = (
+        anchors,
+        alpha=0.85,
+        eps=1e-4,
+        degree_penalty=0.5,
+        reverse_weight_scale=0.7,
+        max_nodes=48,
+        max_edges=128,
+        max_hops=3,
+        bridge_anchors=true,
+        node_type_mask=0,
+        edge_type_mask=0,
+        roaring_mask=None,
+        time_half_life_ms=None,
+        reference_ts_ms=None,
+        time_window_ms=None,
+        causal_order="none",
+        max_hop_lag_ms=None
+    ))]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn context_subgraph(
+        &self,
+        py: Python<'_>,
+        anchors: Vec<(u32, f32)>,
+        alpha: f32,
+        eps: f32,
+        degree_penalty: f32,
+        reverse_weight_scale: f32,
+        max_nodes: usize,
+        max_edges: usize,
+        max_hops: usize,
+        bridge_anchors: bool,
+        node_type_mask: u64,
+        edge_type_mask: u64,
+        roaring_mask: Option<Vec<u8>>,
+        time_half_life_ms: Option<i64>,
+        reference_ts_ms: Option<i64>,
+        time_window_ms: Option<(i64, i64)>,
+        causal_order: &str,
+        max_hop_lag_ms: Option<i64>,
+    ) -> PyResult<(
+        Vec<(u32, Option<String>, u16, f32, f32, f32, u32, bool, bool)>,
+        Vec<(u32, u32, f32, u16, i64, Option<i64>, bool)>,
+        PyGraph,
+    )> {
+        let co = match causal_order.trim().to_ascii_lowercase().as_str() {
+            "" | "none" => tg::CausalTimeOrder::None,
+            "non_decreasing" | "nondecreasing" | "gte" | ">=" => tg::CausalTimeOrder::NonDecreasing,
+            "strictly_increasing" | "strictlyincreasing" | "gt" | ">" => {
+                tg::CausalTimeOrder::StrictlyIncreasing
+            }
+            other => {
+                return Err(to_py_err(tg::Error::InvalidArgument(format!(
+                    "unknown causal_order '{}'",
+                    other
+                ))));
+            }
+        };
+        let opts = tg::ContextSubgraphOpts {
+            anchors,
+            alpha,
+            eps,
+            degree_penalty,
+            reverse_weight_scale,
+            max_nodes,
+            max_edges,
+            max_hops,
+            bridge_anchors,
+            node_type_mask,
+            edge_type_mask,
+            roaring_mask,
+            time_half_life_ms,
+            reference_ts_ms,
+            time_window_ms,
+            causal_order: co,
+            max_hop_lag_ms,
+        };
+        let inner = self.inner.clone();
+        on_thread(py, move || {
+            let res = inner.context_subgraph(&opts)?;
+            let nodes = res
+                .nodes
+                .into_iter()
+                .map(|n| {
+                    (
+                        n.node_id,
+                        n.external_id,
+                        n.node_type,
+                        n.anchor_score,
+                        n.ppr_score,
+                        n.fused_score,
+                        n.hop,
+                        n.is_anchor,
+                        n.is_bridge,
+                    )
+                })
+                .collect();
+            let edges = res
+                .edges
+                .into_iter()
+                .map(|e| {
+                    (
+                        e.src,
+                        e.dst,
+                        e.weight,
+                        e.edge_type,
+                        e.edge_seq_id,
+                        e.timestamp_ms,
+                        e.is_bridge,
+                    )
+                })
+                .collect();
+            Ok((
+                nodes,
+                edges,
+                PyGraph {
+                    inner: res.subgraph,
+                },
+            ))
+        })
+    }
+
+    #[pyo3(signature = (
+        seeds,
+        max_hops=4,
+        max_nodes=64,
+        max_edges=192,
+        order="non_decreasing",
+        time_window_ms=None,
+        max_hop_lag_ms=None,
+        node_type_mask=0,
+        edge_type_mask=0,
+        roaring_mask=None
+    ))]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn causal_subgraph(
+        &self,
+        py: Python<'_>,
+        seeds: Vec<(u32, Option<i64>)>,
+        max_hops: usize,
+        max_nodes: usize,
+        max_edges: usize,
+        order: &str,
+        time_window_ms: Option<(i64, i64)>,
+        max_hop_lag_ms: Option<i64>,
+        node_type_mask: u64,
+        edge_type_mask: u64,
+        roaring_mask: Option<Vec<u8>>,
+    ) -> PyResult<(
+        Vec<(u32, Option<String>, u16, Option<i64>, u32)>,
+        Vec<(u32, u32, f32, u16, i64, Option<i64>, bool)>,
+        PyGraph,
+    )> {
+        let co = match order.trim().to_ascii_lowercase().as_str() {
+            "" | "non_decreasing" | "nondecreasing" | "gte" | ">=" => {
+                tg::CausalTimeOrder::NonDecreasing
+            }
+            "strictly_increasing" | "strictlyincreasing" | "gt" | ">" => {
+                tg::CausalTimeOrder::StrictlyIncreasing
+            }
+            other => {
+                return Err(to_py_err(tg::Error::InvalidArgument(format!(
+                    "unknown causal order '{}'",
+                    other
+                ))));
+            }
+        };
+        let opts = tg::CausalSubgraphOpts {
+            seeds,
+            max_hops,
+            max_nodes,
+            max_edges,
+            order: co,
+            time_window_ms,
+            max_hop_lag_ms,
+            node_type_mask,
+            edge_type_mask,
+            roaring_mask,
+        };
+        let inner = self.inner.clone();
+        on_thread(py, move || {
+            let res = inner.causal_subgraph(&opts)?;
+            let nodes = res
+                .nodes
+                .into_iter()
+                .map(|n| {
+                    (
+                        n.node_id,
+                        n.external_id,
+                        n.node_type,
+                        n.earliest_arrival_ts_ms,
+                        n.hop,
+                    )
+                })
+                .collect();
+            let edges = res
+                .edges
+                .into_iter()
+                .map(|e| {
+                    (
+                        e.src,
+                        e.dst,
+                        e.weight,
+                        e.edge_type,
+                        e.edge_seq_id,
+                        e.timestamp_ms,
+                        e.is_bridge,
+                    )
+                })
+                .collect();
+            Ok((
+                nodes,
+                edges,
+                PyGraph {
+                    inner: res.subgraph,
+                },
+            ))
+        })
+    }
 }
 
 #[pyclass(name = "NativeFeatureSet")]
@@ -1501,6 +1736,7 @@ fn py_import_arrow(
         directed,
         num_nodes_hint: num_nodes,
         retain_extra_properties,
+        ..ArrowEdgeOpts::default()
     };
     on_thread(py, move || {
         let g = tg::import_arrow(&batches, &opts)?;
@@ -2048,6 +2284,35 @@ fn py_has_redb_backend() -> bool {
 }
 
 #[pyfunction]
+fn py_has_object_store_backend() -> bool {
+    tg::has_object_store_backend()
+}
+
+#[pyfunction]
+fn py_import_graphar_uri(py: Python<'_>, uri: &str) -> PyResult<PyGraph> {
+    let uri_s = uri.to_string();
+    on_thread(py, move || {
+        let g = tg::import_graphar_uri(&uri_s)?;
+        Ok(PyGraph { inner: g })
+    })
+}
+
+#[pyfunction]
+#[pyo3(signature = (edges, directed=false, num_nodes=None, node_types=None))]
+fn py_import_typed_edges(
+    py: Python<'_>,
+    edges: Vec<(u32, u32, f32, u16, i64)>,
+    directed: bool,
+    num_nodes: Option<usize>,
+    node_types: Option<Vec<u16>>,
+) -> PyResult<PyGraph> {
+    on_thread(py, move || {
+        let g = tg::import_typed_edges(num_nodes, &edges, node_types, directed)?;
+        Ok(PyGraph { inner: g })
+    })
+}
+
+#[pyfunction]
 fn py_encode_roaring<'py>(py: Python<'py>, nodes: Vec<u32>) -> PyResult<Bound<'py, PyBytes>> {
     let encoded = tg::encode_roaring(&nodes).map_err(to_py_err)?;
     Ok(PyBytes::new(py, &encoded))
@@ -2116,6 +2381,7 @@ impl PyMetaStore {
         })
     }
 
+    #[allow(clippy::type_complexity)]
     fn get_watermark(
         &self,
         py: Python<'_>,
@@ -2222,6 +2488,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_load_vectors_pg, m)?)?;
     m.add_function(wrap_pyfunction!(py_has_postgres_backend, m)?)?;
     m.add_function(wrap_pyfunction!(py_has_redb_backend, m)?)?;
+    m.add_function(wrap_pyfunction!(py_has_object_store_backend, m)?)?;
+    m.add_function(wrap_pyfunction!(py_import_graphar_uri, m)?)?;
+    m.add_function(wrap_pyfunction!(py_import_typed_edges, m)?)?;
     m.add_function(wrap_pyfunction!(py_encode_roaring, m)?)?;
     m.add_function(wrap_pyfunction!(py_decode_roaring, m)?)?;
     m.add_function(wrap_pyfunction!(py_build_from_kernel, m)?)?;

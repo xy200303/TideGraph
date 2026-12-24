@@ -101,6 +101,25 @@ def import_temporal_edges(
     return Graph(native.py_import_temporal_edges(edges, directed, num_nodes))
 
 
+def import_typed_edges(
+    edges: list[tuple[int, int, float, int, int]],
+    directed: bool = False,
+    num_nodes: int | None = None,
+    node_types: list[int] | None = None,
+) -> Graph:
+    """Import typed provenance `(src, dst, weight, edge_type, edge_seq_id)` edges and optional
+    per-vertex `node_types` into an `InMemory` `Graph`.
+    """
+    return Graph(native.py_import_typed_edges(edges, directed, num_nodes, node_types))
+
+
+def import_graphar_uri(uri: str) -> Graph:
+    """Import an Apache GraphAr Parquet directory directly from an object store URI
+    (`s3://`, `oss://`, `cos://`, `http(s)://`, `file://`, `memory://`).
+    """
+    return Graph(native.py_import_graphar_uri(uri))
+
+
 def import_arrow(
     data: Any,
     src_col: str = "src",
@@ -404,6 +423,11 @@ def compact_to_ipc(graph: Graph, ipc_path: str) -> None:
 def has_redb_backend() -> bool:
     """Return `True` when the native TideGraph extension was compiled with `--features redb`."""
     return bool(native.py_has_redb_backend())
+
+
+def has_object_store_backend() -> bool:
+    """Return `True` when the native extension was compiled with `--features object-store`."""
+    return bool(native.py_has_object_store_backend())
 
 
 def encode_roaring(nodes: Sequence[int]) -> bytes:

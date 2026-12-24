@@ -200,8 +200,22 @@ func ImplicitGraphMaterializeTopK(_ unsafe.Pointer, _ int, _ float32) (GraphRaw,
 	return GraphRaw{}, ErrNotEnabled
 }
 
-func HasPostgresBackend() bool { return false }
-func HasRedbBackend() bool     { return false }
+func HasPostgresBackend() bool    { return false }
+func HasRedbBackend() bool        { return false }
+func HasObjectStoreBackend() bool { return false }
+
+func ImportGraphArURI(_ string) (GraphRaw, error) { return GraphRaw{}, ErrNotEnabled }
+func ImportTypedEdges(_ []TypedEdgeItem, _ []uint16, _ bool, _ int) (GraphRaw, error) {
+	return GraphRaw{}, ErrNotEnabled
+}
+func GraphAddTypedEdges(_ unsafe.Pointer, _ []TypedEdgeItem) error { return ErrNotEnabled }
+func GraphSetNodeTypes(_ unsafe.Pointer, _ []NodeTypeItem) error   { return ErrNotEnabled }
+func GraphContextSubgraphJSON(_ unsafe.Pointer, _ string) (string, GraphRaw, error) {
+	return "", GraphRaw{}, ErrNotEnabled
+}
+func GraphCausalSubgraphJSON(_ unsafe.Pointer, _ string) (string, GraphRaw, error) {
+	return "", GraphRaw{}, ErrNotEnabled
+}
 
 func EncodeRoaring(nodes []uint32) ([]byte, error) {
 	bm := roaring.BitmapOf(nodes...)
