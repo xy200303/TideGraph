@@ -1998,17 +1998,30 @@ fn parity_distributed_gpu_workers_tcp_and_inproc_all_17_ops() {
 
     if !tg::has_gpu_backend() {
         // Headless software-only environment: explicit GPU workers must fail fast with BackendNotAvailable!
-        let mut w = WorkerServer::spawn("127.0.0.1:0", Engine::Gpu).unwrap();
-        let c = tg::connect_cluster(
-            vec![w.local_addr().to_string()],
-            Some("dist_headless_no_gpu"),
-        )
-        .unwrap();
-        assert!(matches!(
-            g_ref.pagerank_on(0.85, 20, 1e-6, c.engine()).unwrap_err(),
-            Error::BackendNotAvailable { .. }
-        ));
-        w.shutdown();
+        if tg::has_flight_transport() {
+            let mut w = WorkerServer::spawn("127.0.0.1:0", Engine::Gpu).unwrap();
+            let c = tg::connect_cluster(
+                vec![w.local_addr().to_string()],
+                Some("dist_headless_no_gpu"),
+            )
+            .unwrap();
+            assert!(matches!(
+                g_ref.pagerank_on(0.85, 20, 1e-6, c.engine()).unwrap_err(),
+                Error::BackendNotAvailable { .. }
+            ));
+            w.shutdown();
+        } else {
+            let c = tg::register_inproc_cluster_with_engine(
+                1,
+                Some("dist_headless_no_gpu_inproc"),
+                Engine::Gpu,
+            )
+            .unwrap();
+            assert!(matches!(
+                g_ref.pagerank_on(0.85, 20, 1e-6, c.engine()).unwrap_err(),
+                Error::BackendNotAvailable { .. }
+            ));
+        }
         return;
     }
 
@@ -2050,25 +2063,38 @@ fn parity_distributed_gpu_workers_tcp_and_inproc_all_17_ops() {
     let tri_cpu = g_ref.triangles_on(Engine::Cpu).unwrap();
     let cc_cpu = g_ref.clustering_coefficient_on(Engine::Cpu).unwrap();
 
-    // Launch both 3-worker TCP GPU cluster AND 3-worker InProc GPU cluster:
-    let mut tcp_workers: Vec<WorkerServer> = (0..3)
-        .map(|_| WorkerServer::spawn("127.0.0.1:0", Engine::Gpu).unwrap())
-        .collect();
-    let tcp_addrs: Vec<String> = tcp_workers
-        .iter()
-        .map(|w| w.local_addr().to_string())
-        .collect();
-    let tcp_cluster = tg::connect_cluster(tcp_addrs, Some("dist_tcp_gpu_all17")).unwrap();
-    tcp_cluster.ping_all().unwrap();
+    // Launch 3-worker InProc GPU cluster and (when `flight` feature is enabled) 3-worker Flight GPU cluster:
+    let mut tcp_workers: Vec<WorkerServer> = Vec::new();
+    let tcp_cluster = if tg::has_flight_transport() {
+        tcp_workers = (0..3)
+            .map(|_| WorkerServer::spawn("127.0.0.1:0", Engine::Gpu).unwrap())
+            .collect();
+        let tcp_addrs: Vec<String> = tcp_workers
+            .iter()
+            .map(|w| w.local_addr().to_string())
+            .collect();
+        let c = tg::connect_cluster(tcp_addrs, Some("dist_tcp_gpu_all17")).unwrap();
+        c.ping_all().unwrap();
+        Some(c)
+    } else {
+        assert!(matches!(
+            WorkerServer::spawn("127.0.0.1:0", Engine::Gpu),
+            Err(Error::BackendNotAvailable { .. })
+        ));
+        None
+    };
 
     let inproc_cluster =
         tg::register_inproc_cluster_with_engine(3, Some("dist_inproc_gpu_all17"), Engine::Gpu)
             .unwrap();
 
-    for (label, dist_eng) in [
-        ("3-Worker TCP GPU", tcp_cluster.engine()),
-        ("3-Worker InProc GPU", inproc_cluster.engine()),
-    ] {
+    let mut gpu_clusters: Vec<(&str, Engine)> =
+        vec![("3-Worker InProc GPU", inproc_cluster.engine())];
+    if let Some(ref c) = tcp_cluster {
+        gpu_clusters.insert(0, ("3-Worker Flight GPU", c.engine()));
+    }
+
+    for (label, dist_eng) in gpu_clusters {
         // 1-3: Construction operators (`build_jaccard`, `build_minhash`, `build_cosine_knn`)
         let jac_dist = features
             .build_jaccard_on(&sim_opts, dist_eng.clone())
@@ -2243,26 +2269,27 @@ fn parity_distributed_gpu_workers_tcp_and_inproc_all_17_ops() {
     g_ref.export_graphar(&gar_dir, 25).unwrap();
     let g_scan = tg::scan_graphar(&gar_dir).unwrap();
     assert!(g_scan.is_disk_scanned());
+    let active_gpu_cluster = tcp_cluster.as_ref().unwrap_or(&inproc_cluster);
     assert_f32_slices_close(
         &pr_cpu.scores,
         &g_scan
-            .pagerank_on(0.85, 60, 1e-6, tcp_cluster.engine())
+            .pagerank_on(0.85, 60, 1e-6, active_gpu_cluster.engine())
             .unwrap()
             .scores,
         1e-4,
-        "3-Worker TCP GPU DiskScanned GraphAr PageRank",
+        "3-Worker Distributed GPU DiskScanned GraphAr PageRank",
     );
     assert_eq!(
         tri_cpu.total_triangles,
         g_scan
-            .triangles_on(tcp_cluster.engine())
+            .triangles_on(active_gpu_cluster.engine())
             .unwrap()
             .total_triangles,
-        "3-Worker TCP GPU DiskScanned GraphAr Triangles",
+        "3-Worker Distributed GPU DiskScanned GraphAr Triangles",
     );
     let _ = std::fs::remove_dir_all(&gar_dir);
 
-    assert!(tcp_cluster.stats().tx_bytes > 0);
+    assert!(active_gpu_cluster.stats().tx_bytes > 0);
     for w in &mut tcp_workers {
         w.shutdown();
     }
@@ -2457,20 +2484,25 @@ fn parity_programmable_edge_kernel_blocking_and_implicit_graph() {
     .unwrap();
     assert_eq!(g_pair.degree(0).unwrap(), 3);
 
-    // Distributed 3-worker TCP CPU parity on `build_from_kernel`:
-    let mut cpu_workers: Vec<WorkerServer> = (0..3)
-        .map(|_| WorkerServer::spawn("127.0.0.1:0", Engine::Cpu).unwrap())
-        .collect();
-    let cpu_addrs: Vec<String> = cpu_workers
-        .iter()
-        .map(|w| w.local_addr().to_string())
-        .collect();
-    let cpu_cluster = tg::connect_cluster(cpu_addrs, Some("dist_kernel_cpu")).unwrap();
+    // Distributed 3-worker CPU parity on `build_from_kernel`:
+    let mut cpu_workers: Vec<WorkerServer> = Vec::new();
+    let cpu_cluster = if tg::has_flight_transport() {
+        cpu_workers = (0..3)
+            .map(|_| WorkerServer::spawn("127.0.0.1:0", Engine::Cpu).unwrap())
+            .collect();
+        let cpu_addrs: Vec<String> = cpu_workers
+            .iter()
+            .map(|w| w.local_addr().to_string())
+            .collect();
+        tg::connect_cluster(cpu_addrs, Some("dist_kernel_cpu")).unwrap()
+    } else {
+        tg::register_inproc_cluster(3, Some("dist_kernel_cpu_inproc")).unwrap()
+    };
     let g_dist_cpu = tg::build_from_kernel_on(&nodes, &spec, cpu_cluster.engine()).unwrap();
     assert_csr_graphs_equal(
         g_cpu.as_csr().unwrap(),
         g_dist_cpu.as_csr().unwrap(),
-        "CPU vs 3-Worker TCP Distributed build_from_kernel",
+        "CPU vs 3-Worker Distributed build_from_kernel",
     );
     for w in &mut cpu_workers {
         w.shutdown();
@@ -2485,19 +2517,25 @@ fn parity_programmable_edge_kernel_blocking_and_implicit_graph() {
             "CPU vs Physical GPU runtime WGSL build_from_kernel",
         );
 
-        let mut gpu_workers: Vec<WorkerServer> = (0..3)
-            .map(|_| WorkerServer::spawn("127.0.0.1:0", Engine::Gpu).unwrap())
-            .collect();
-        let gpu_addrs: Vec<String> = gpu_workers
-            .iter()
-            .map(|w| w.local_addr().to_string())
-            .collect();
-        let gpu_cluster = tg::connect_cluster(gpu_addrs, Some("dist_kernel_gpu")).unwrap();
+        let mut gpu_workers: Vec<WorkerServer> = Vec::new();
+        let gpu_cluster = if tg::has_flight_transport() {
+            gpu_workers = (0..3)
+                .map(|_| WorkerServer::spawn("127.0.0.1:0", Engine::Gpu).unwrap())
+                .collect();
+            let gpu_addrs: Vec<String> = gpu_workers
+                .iter()
+                .map(|w| w.local_addr().to_string())
+                .collect();
+            tg::connect_cluster(gpu_addrs, Some("dist_kernel_gpu")).unwrap()
+        } else {
+            tg::register_inproc_cluster_with_engine(3, Some("dist_kernel_gpu_inproc"), Engine::Gpu)
+                .unwrap()
+        };
         let g_dist_gpu = tg::build_from_kernel_on(&nodes, &spec, gpu_cluster.engine()).unwrap();
         assert_csr_graphs_equal(
             g_cpu.as_csr().unwrap(),
             g_dist_gpu.as_csr().unwrap(),
-            "CPU vs 3-Worker TCP GPU build_from_kernel",
+            "CPU vs 3-Worker Distributed GPU build_from_kernel",
         );
         for w in &mut gpu_workers {
             w.shutdown();
@@ -2768,28 +2806,41 @@ fn parity_programmable_propagate_semirings_cpu_ooc_gpu_and_distributed() {
     .with_max_iters(10)
     .with_tol_l1(1e-6);
 
-    let mut cpu_workers: Vec<WorkerServer> = (0..3)
-        .map(|_| WorkerServer::spawn("127.0.0.1:0", Engine::Cpu).unwrap())
-        .collect();
-    let cpu_addrs: Vec<String> = cpu_workers
-        .iter()
-        .map(|w| w.local_addr().to_string())
-        .collect();
-    let dist_cpu = tg::connect_cluster(cpu_addrs, Some("dist_prop_cpu")).unwrap();
-
-    let mut gpu_workers: Vec<WorkerServer> = if tg::has_gpu_backend() {
-        (0..3)
-            .map(|_| WorkerServer::spawn("127.0.0.1:0", Engine::Gpu).unwrap())
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let dist_gpu = if !gpu_workers.is_empty() {
-        let addrs: Vec<String> = gpu_workers
+    let mut cpu_workers: Vec<WorkerServer> = Vec::new();
+    let dist_cpu = if tg::has_flight_transport() {
+        cpu_workers = (0..3)
+            .map(|_| WorkerServer::spawn("127.0.0.1:0", Engine::Cpu).unwrap())
+            .collect();
+        let cpu_addrs: Vec<String> = cpu_workers
             .iter()
             .map(|w| w.local_addr().to_string())
             .collect();
-        Some(tg::connect_cluster(addrs, Some("dist_prop_gpu")).unwrap())
+        tg::connect_cluster(cpu_addrs, Some("dist_prop_cpu")).unwrap()
+    } else {
+        tg::register_inproc_cluster(3, Some("dist_prop_cpu_inproc")).unwrap()
+    };
+
+    let mut gpu_workers: Vec<WorkerServer> = Vec::new();
+    let dist_gpu = if tg::has_gpu_backend() {
+        if tg::has_flight_transport() {
+            gpu_workers = (0..3)
+                .map(|_| WorkerServer::spawn("127.0.0.1:0", Engine::Gpu).unwrap())
+                .collect();
+            let addrs: Vec<String> = gpu_workers
+                .iter()
+                .map(|w| w.local_addr().to_string())
+                .collect();
+            Some(tg::connect_cluster(addrs, Some("dist_prop_gpu")).unwrap())
+        } else {
+            Some(
+                tg::register_inproc_cluster_with_engine(
+                    3,
+                    Some("dist_prop_gpu_inproc"),
+                    Engine::Gpu,
+                )
+                .unwrap(),
+            )
+        }
     } else {
         None
     };
