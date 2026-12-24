@@ -18,7 +18,9 @@ use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 use std::task::{Context, Poll};
 
-use arrow_array::{ArrayRef, Float32Array, Int64Array, RecordBatch, UInt16Array, UInt32Array};
+use arrow_array::{
+    ArrayRef, Float32Array, Int64Array, RecordBatch, StringArray, UInt16Array, UInt32Array,
+};
 use arrow_flight::decode::FlightRecordBatchStream;
 use arrow_flight::encode::FlightDataEncoderBuilder;
 use arrow_flight::error::FlightError;
@@ -49,9 +51,10 @@ use tg_distributed::{
     MAX_FLIGHT_WORKER_MSG_BYTES, RESP_ERR, WorkerState, decode_exchange_meta, encode_exchange_meta,
 };
 use tg_runtime::{
-    Engine, Graph, ensure_builtin_backends, has_object_store_backend, has_postgres_backend,
-    has_redb_backend, import_arrow, import_csv_with, import_edges, import_graphar, import_ipc_mmap,
-    import_pg_with, scan_csv_with, scan_graphar, scan_ipc, scan_pg_with,
+    Engine, Graph, PropagateSpec, ensure_builtin_backends, has_object_store_backend,
+    has_postgres_backend, has_redb_backend, import_arrow, import_csv_with, import_edges,
+    import_graphar, import_ipc_mmap, import_pg_with, scan_csv_with, scan_graphar, scan_ipc,
+    scan_pg_with,
 };
 
 use crate::grpc_service::{TideGraphGrpcService, TideGraphServiceServer};
@@ -247,12 +250,24 @@ struct QueryTicket {
     max_iters: u32,
     #[serde(default = "default_tol")]
     tol_l1: f32,
+    #[serde(default)]
+    tol: Option<f32>,
     #[serde(default, deserialize_with = "null_as_empty_vec")]
     seeds: Vec<u32>,
     #[serde(default, deserialize_with = "null_as_empty_vec")]
     nodes: Vec<u32>,
     #[serde(default)]
-    source: u32,
+    source: Option<u32>,
+    #[serde(default)]
+    delta: f32,
+    #[serde(default)]
+    k_samples: usize,
+    #[serde(default = "default_true")]
+    normalized: bool,
+    #[serde(default)]
+    spec: Option<serde_json::Value>,
+    #[serde(default)]
+    include_external_id: bool,
     #[serde(default = "default_hops")]
     hops: usize,
     #[serde(default = "default_resolution")]
@@ -268,6 +283,16 @@ struct QueryTicket {
 }
 
 impl QueryTicket {
+    fn effective_source(&self) -> u32 {
+        self.source
+            .or_else(|| self.seeds.first().copied())
+            .unwrap_or(0)
+    }
+
+    fn effective_tol(&self) -> f32 {
+        self.tol.filter(|&v| v > 0.0).unwrap_or(self.tol_l1)
+    }
+
     fn resolve_roaring_mask(&self) -> std::result::Result<Option<Vec<u8>>, Status> {
         if let Some(ref raw) = self.roaring_mask
             && !raw.is_empty()
@@ -603,8 +628,26 @@ impl TideGraphFlightService {
         let engine = self.resolve_ticket_engine(ticket.engine.as_deref())?;
         let mask_opt = ticket.resolve_roaring_mask()?;
 
-        // Prefer Read-Your-Writes `SpaceManager` snapshot when `ticket.graph` is a mounted space
-        // and either `min_required_seq > 0` or `graphs` does not hold a separate DiskScanned handle:
+        // 1. Always prioritize `SpaceManager` when `ticket.graph` is a mounted multi-tenant space
+        //    so live `ApplyDelta` mutations and `min_required_seq` Read-Your-Writes checks apply:
+        if self.space_mgr.space_info(&ticket.graph).is_ok() {
+            let snap = self
+                .space_mgr
+                .load_snapshot_at_least(&ticket.graph, ticket.min_required_seq)
+                .map_err(crate::grpc_service::tg_err_to_grpc_status)?;
+            let csr_arc = snap
+                .materialize_csr_arc()
+                .map_err(crate::grpc_service::tg_err_to_grpc_status)?;
+            let temp_g = Graph::from_csr_arc(csr_arc);
+            let batch = Self::run_query_on_graph(&temp_g, &ticket, engine, mask_opt.as_deref())?;
+            return self.maybe_attach_external_ids(
+                batch,
+                &ticket.graph,
+                ticket.include_external_id,
+            );
+        }
+
+        // 2. Fallback to standalone hosted graphs (`DoAction("load_graph")` / `DoPut`, including `DiskScanned`):
         let hosted_opt = {
             let guard = self
                 .graphs
@@ -612,39 +655,102 @@ impl TideGraphFlightService {
                 .map_err(|_| Status::internal("Flight graph registry lock poisoned"))?;
             guard.get(&ticket.graph).cloned()
         };
-        if ticket.min_required_seq > 0 || hosted_opt.is_none() {
-            if let Ok(snap) = self
-                .space_mgr
-                .load_snapshot_at_least(&ticket.graph, ticket.min_required_seq)
-            {
-                let csr = snap
-                    .materialize_csr()
-                    .map_err(crate::grpc_service::tg_err_to_grpc_status)?;
-                let temp_g = Graph::from_csr(csr);
-                return Self::run_query_on_graph(&temp_g, &ticket, engine, mask_opt.as_deref());
-            } else if ticket.min_required_seq > 0
-                && self.space_mgr.space_info(&ticket.graph).is_ok()
-            {
-                // Propagate Read-Your-Writes stale watermark failure (`FailedPrecondition`):
-                let err = self
-                    .space_mgr
-                    .load_snapshot_at_least(&ticket.graph, ticket.min_required_seq)
-                    .err()
-                    .unwrap_or_else(|| Error::Runtime("stale watermark".into()));
-                return Err(crate::grpc_service::tg_err_to_grpc_status(err));
-            }
-        }
-
         let g_arc = hosted_opt.ok_or_else(|| {
             Status::not_found(format!(
                 "hosted graph or space '{}' not found",
                 ticket.graph
             ))
         })?;
+        if ticket.min_required_seq > 0
+            && let Some(ref store) = self.meta_store
+        {
+            let applied = store
+                .get_watermark(&ticket.graph)
+                .map_err(tg_err_to_status)?
+                .map_or(0, |w| w.last_seq_id);
+            if applied < ticket.min_required_seq {
+                return Err(Status::failed_precondition(format!(
+                    "stale watermark on graph '{}': applied_seq ({}) < min_required_seq ({})",
+                    ticket.graph, applied, ticket.min_required_seq
+                )));
+            }
+        }
         let g = g_arc
             .read()
             .map_err(|_| Status::internal("graph read lock poisoned"))?;
-        Self::run_query_on_graph(&g, &ticket, engine, mask_opt.as_deref())
+        let batch = Self::run_query_on_graph(&g, &ticket, engine, mask_opt.as_deref())?;
+        let names_fallback = if ticket.include_external_id {
+            g.load_node_names().ok().flatten()
+        } else {
+            None
+        };
+        drop(g);
+        self.maybe_attach_external_ids_with_fallback(
+            batch,
+            &ticket.graph,
+            ticket.include_external_id,
+            names_fallback.as_deref(),
+        )
+    }
+
+    fn maybe_attach_external_ids(
+        &self,
+        batch: RecordBatch,
+        space_or_graph: &str,
+        include_external_id: bool,
+    ) -> std::result::Result<RecordBatch, Status> {
+        self.maybe_attach_external_ids_with_fallback(
+            batch,
+            space_or_graph,
+            include_external_id,
+            None,
+        )
+    }
+
+    fn maybe_attach_external_ids_with_fallback(
+        &self,
+        batch: RecordBatch,
+        space_or_graph: &str,
+        include_external_id: bool,
+        names_fallback: Option<&[String]>,
+    ) -> std::result::Result<RecordBatch, Status> {
+        if !include_external_id {
+            return Ok(batch);
+        }
+        let Ok(node_col_idx) = batch.schema().index_of("node_id") else {
+            return Ok(batch);
+        };
+        let Some(id_arr) = batch
+            .column(node_col_idx)
+            .as_any()
+            .downcast_ref::<UInt32Array>()
+        else {
+            return Ok(batch);
+        };
+        let ids = id_arr.values();
+        let keys: Vec<String> =
+            if let Ok(resolved) = self.space_mgr.resolve_space_nodes(space_or_graph, ids) {
+                resolved
+            } else if let Some(ns) = names_fallback {
+                ids.iter()
+                    .map(|&id| ns.get(id as usize).cloned().unwrap_or_default())
+                    .collect()
+            } else if let Some(ref store) = self.meta_store {
+                ids.iter()
+                    .map(|&id| store.lookup_key(id).ok().flatten().unwrap_or_default())
+                    .collect()
+            } else {
+                ids.iter().map(u32::to_string).collect()
+            };
+
+        let old_schema = batch.schema();
+        let mut fields: Vec<Field> = old_schema.fields().iter().map(|f| (**f).clone()).collect();
+        fields.push(Field::new("external_id", DataType::Utf8, false));
+        let new_schema = Arc::new(Schema::new(fields).with_metadata(old_schema.metadata().clone()));
+        let mut cols = batch.columns().to_vec();
+        cols.push(Arc::new(StringArray::from(keys)));
+        RecordBatch::try_new(new_schema, cols)
+            .map_err(|e| Status::internal(format!("failed to attach external_id column: {}", e)))
     }
 
     fn run_query_on_graph(
@@ -656,6 +762,22 @@ impl TideGraphFlightService {
         match ticket.op.as_str() {
             "pagerank" | "ppr" => {
                 let res = if let Some(mask) = mask_opt {
+                    if !matches!(engine, Engine::Auto | Engine::Cpu | Engine::CpuRoaring) {
+                        // Validate explicit GPU/plugin availability fail-fast (Red Line 1):
+                        let dummy = Graph::from_csr(
+                            tg_core::CsrGraph::new_with_direction(
+                                0,
+                                vec![0],
+                                Vec::new(),
+                                Vec::new(),
+                                g.is_directed(),
+                            )
+                            .map_err(tg_err_to_status)?,
+                        );
+                        let _ = dummy
+                            .pagerank_on(ticket.alpha, 1, ticket.tol_l1, engine)
+                            .map_err(tg_err_to_status)?;
+                    }
                     if ticket.op == "pagerank" {
                         g.pagerank_roaring(ticket.alpha, ticket.max_iters, ticket.tol_l1, mask)
                             .map_err(tg_err_to_status)?
@@ -689,18 +811,91 @@ impl TideGraphFlightService {
                 build_score_batch(&res.scores, ticket.only_nonzero, ticket.top_k, meta)
             }
             "bfs" => {
+                let src = ticket.effective_source();
                 let hops = if let Some(mask) = mask_opt {
-                    g.bfs_roaring(ticket.source, mask)
-                        .map_err(tg_err_to_status)?
+                    if !matches!(engine, Engine::Auto | Engine::Cpu | Engine::CpuRoaring) {
+                        let dummy = Graph::from_csr(
+                            tg_core::CsrGraph::new_with_direction(
+                                1,
+                                vec![0, 0],
+                                Vec::new(),
+                                Vec::new(),
+                                g.is_directed(),
+                            )
+                            .map_err(tg_err_to_status)?,
+                        );
+                        let _ = dummy.bfs_on(0, engine).map_err(tg_err_to_status)?;
+                    }
+                    g.bfs_roaring(src, mask).map_err(tg_err_to_status)?
                 } else {
-                    g.bfs_on(ticket.source, engine).map_err(tg_err_to_status)?
+                    g.bfs_on(src, engine).map_err(tg_err_to_status)?
                 };
                 build_u32_column_batch("hops", &hops, HashMap::new())
             }
+            "sssp" => {
+                let src = ticket.effective_source();
+                let delta = ticket.delta.max(0.0);
+                let n = g.num_nodes();
+                if (src as usize) >= n {
+                    return Err(Status::invalid_argument(format!(
+                        "sssp source {} out of bounds for num_nodes {}",
+                        src, n
+                    )));
+                }
+                let dists = if let Some(mask) = mask_opt {
+                    let (allowed, sub) = extract_masked_subgraph(g, mask)?;
+                    if let Ok(sub_src) = allowed.binary_search(&src) {
+                        let sub_dists = sub
+                            .sssp_on(sub_src as u32, delta, engine)
+                            .map_err(tg_err_to_status)?;
+                        let mut full = vec![f32::INFINITY; n];
+                        for (sub_idx, &orig_u) in allowed.iter().enumerate() {
+                            full[orig_u as usize] = sub_dists[sub_idx];
+                        }
+                        full
+                    } else {
+                        // Validate explicit engine even when `source` itself was masked out:
+                        if sub.num_nodes() > 0 {
+                            let _ = sub.sssp_on(0, delta, engine).map_err(tg_err_to_status)?;
+                        } else {
+                            let dummy = Graph::from_csr(
+                                tg_core::CsrGraph::new_with_direction(
+                                    1,
+                                    vec![0, 0],
+                                    Vec::new(),
+                                    Vec::new(),
+                                    g.is_directed(),
+                                )
+                                .map_err(tg_err_to_status)?,
+                            );
+                            let _ = dummy.sssp_on(0, delta, engine).map_err(tg_err_to_status)?;
+                        }
+                        vec![f32::INFINITY; n]
+                    }
+                } else {
+                    g.sssp_on(src, delta, engine).map_err(tg_err_to_status)?
+                };
+                build_f32_dense_column_batch("distance", &dists, HashMap::new())
+            }
             "leiden" => {
                 let comm = if let Some(mask) = mask_opt {
-                    g.leiden_roaring(ticket.resolution, mask)
-                        .map_err(tg_err_to_status)?
+                    let (allowed, sub) = extract_masked_subgraph(g, mask)?;
+                    let sub_res = sub
+                        .leiden_on(
+                            ticket.resolution,
+                            tg_runtime::QualityObjective::Modularity,
+                            engine,
+                        )
+                        .map_err(tg_err_to_status)?;
+                    let mut full_labels = vec![u32::MAX; g.num_nodes()];
+                    for (sub_idx, &orig_u) in allowed.iter().enumerate() {
+                        full_labels[orig_u as usize] = sub_res.labels[sub_idx];
+                    }
+                    tg_runtime::CommunityResult {
+                        labels: full_labels,
+                        num_communities: sub_res.num_communities,
+                        modularity: sub_res.modularity,
+                    }
                 } else {
                     g.leiden_on(
                         ticket.resolution,
@@ -718,9 +913,24 @@ impl TideGraphFlightService {
                 build_u32_column_batch("community", &comm.labels, meta)
             }
             "louvain" => {
-                let comm = g
-                    .louvain_on(ticket.resolution, engine)
-                    .map_err(tg_err_to_status)?;
+                let comm = if let Some(mask) = mask_opt {
+                    let (allowed, sub) = extract_masked_subgraph(g, mask)?;
+                    let sub_res = sub
+                        .louvain_on(ticket.resolution, engine)
+                        .map_err(tg_err_to_status)?;
+                    let mut full_labels = vec![u32::MAX; g.num_nodes()];
+                    for (sub_idx, &orig_u) in allowed.iter().enumerate() {
+                        full_labels[orig_u as usize] = sub_res.labels[sub_idx];
+                    }
+                    tg_runtime::CommunityResult {
+                        labels: full_labels,
+                        num_communities: sub_res.num_communities,
+                        modularity: sub_res.modularity,
+                    }
+                } else {
+                    g.louvain_on(ticket.resolution, engine)
+                        .map_err(tg_err_to_status)?
+                };
                 let mut meta = HashMap::new();
                 meta.insert(
                     "num_communities".to_string(),
@@ -730,16 +940,158 @@ impl TideGraphFlightService {
                 build_u32_column_batch("community", &comm.labels, meta)
             }
             "wcc" => {
-                let labels = g.wcc_on(engine).map_err(tg_err_to_status)?;
-                build_u32_column_batch("component", &labels, HashMap::new())
+                let (labels, num_comp) = if let Some(mask) = mask_opt {
+                    let (allowed, sub) = extract_masked_subgraph(g, mask)?;
+                    let sub_labels = sub.wcc_on(engine).map_err(tg_err_to_status)?;
+                    let nc = count_distinct_labels(&sub_labels);
+                    let mut full = vec![u32::MAX; g.num_nodes()];
+                    for (sub_idx, &orig_u) in allowed.iter().enumerate() {
+                        full[orig_u as usize] = sub_labels[sub_idx];
+                    }
+                    (full, nc)
+                } else {
+                    let lbs = g.wcc_on(engine).map_err(tg_err_to_status)?;
+                    let nc = count_distinct_labels(&lbs);
+                    (lbs, nc)
+                };
+                let mut meta = HashMap::new();
+                meta.insert("num_components".to_string(), num_comp.to_string());
+                build_u32_column_batch("component", &labels, meta)
             }
             "scc" => {
-                let labels = g.scc_on(engine).map_err(tg_err_to_status)?;
-                build_u32_column_batch("component", &labels, HashMap::new())
+                let (labels, num_comp) = if let Some(mask) = mask_opt {
+                    let (allowed, sub) = extract_masked_subgraph(g, mask)?;
+                    let sub_labels = sub.scc_on(engine).map_err(tg_err_to_status)?;
+                    let nc = count_distinct_labels(&sub_labels);
+                    let mut full = vec![u32::MAX; g.num_nodes()];
+                    for (sub_idx, &orig_u) in allowed.iter().enumerate() {
+                        full[orig_u as usize] = sub_labels[sub_idx];
+                    }
+                    (full, nc)
+                } else {
+                    let lbs = g.scc_on(engine).map_err(tg_err_to_status)?;
+                    let nc = count_distinct_labels(&lbs);
+                    (lbs, nc)
+                };
+                let mut meta = HashMap::new();
+                meta.insert("num_components".to_string(), num_comp.to_string());
+                build_u32_column_batch("component", &labels, meta)
             }
-            "k_core" => {
-                let cores = g.k_core_on(engine).map_err(tg_err_to_status)?;
-                build_u32_column_batch("core", &cores, HashMap::new())
+            "kcore" | "k_core" => {
+                let (cores, max_core) = if let Some(mask) = mask_opt {
+                    let (allowed, sub) = extract_masked_subgraph(g, mask)?;
+                    let sub_cores = sub.k_core_on(engine).map_err(tg_err_to_status)?;
+                    let mc = sub_cores.iter().copied().max().unwrap_or(0);
+                    let mut full = vec![u32::MAX; g.num_nodes()];
+                    for (sub_idx, &orig_u) in allowed.iter().enumerate() {
+                        full[orig_u as usize] = sub_cores[sub_idx];
+                    }
+                    (full, mc)
+                } else {
+                    let cs = g.k_core_on(engine).map_err(tg_err_to_status)?;
+                    let mc = cs.iter().copied().max().unwrap_or(0);
+                    (cs, mc)
+                };
+                let mut meta = HashMap::new();
+                meta.insert("max_core".to_string(), max_core.to_string());
+                build_u32_column_batch("coreness", &cores, meta)
+            }
+            "betweenness" | "betweenness_centrality" => {
+                let k_opt = (ticket.k_samples > 0).then_some(ticket.k_samples);
+                if let Some(mask) = mask_opt {
+                    let (allowed, sub) = extract_masked_subgraph(g, mask)?;
+                    let sub_scores = sub
+                        .betweenness_centrality_on(k_opt, ticket.normalized, engine)
+                        .map_err(tg_err_to_status)?;
+                    build_indexed_score_batch(
+                        &allowed,
+                        &sub_scores,
+                        ticket.only_nonzero,
+                        ticket.top_k,
+                        HashMap::new(),
+                    )
+                } else {
+                    let scores = g
+                        .betweenness_centrality_on(k_opt, ticket.normalized, engine)
+                        .map_err(tg_err_to_status)?;
+                    build_score_batch(&scores, ticket.only_nonzero, ticket.top_k, HashMap::new())
+                }
+            }
+            "hits" => {
+                let tol = ticket.effective_tol();
+                if let Some(mask) = mask_opt {
+                    let (allowed, sub) = extract_masked_subgraph(g, mask)?;
+                    let res = sub
+                        .hits_on(ticket.max_iters, tol, engine)
+                        .map_err(tg_err_to_status)?;
+                    let mut meta = HashMap::new();
+                    meta.insert("iterations".to_string(), res.iterations.to_string());
+                    meta.insert("residual_l1".to_string(), res.residual_l1.to_string());
+                    build_hits_batch(
+                        Some(&allowed),
+                        &res.hubs,
+                        &res.authorities,
+                        ticket.only_nonzero,
+                        ticket.top_k,
+                        meta,
+                    )
+                } else {
+                    let res = g
+                        .hits_on(ticket.max_iters, tol, engine)
+                        .map_err(tg_err_to_status)?;
+                    let mut meta = HashMap::new();
+                    meta.insert("iterations".to_string(), res.iterations.to_string());
+                    meta.insert("residual_l1".to_string(), res.residual_l1.to_string());
+                    build_hits_batch(
+                        None,
+                        &res.hubs,
+                        &res.authorities,
+                        ticket.only_nonzero,
+                        ticket.top_k,
+                        meta,
+                    )
+                }
+            }
+            "propagate" => {
+                let raw_spec = ticket.spec.as_ref().ok_or_else(|| {
+                    Status::invalid_argument("op 'propagate' requires non-empty 'spec'")
+                })?;
+                let spec = parse_propagate_ticket_spec(g, ticket, raw_spec)?;
+                if let Some(mask) = mask_opt {
+                    let (allowed, sub) = extract_masked_subgraph(g, mask)?;
+                    let sub_spec = slice_propagate_spec_for_mask(&spec, g.num_nodes(), &allowed)?;
+                    let res = sub
+                        .propagate_on(&sub_spec, engine)
+                        .map_err(tg_err_to_status)?;
+                    let mut meta = HashMap::new();
+                    meta.insert("iterations".to_string(), res.iterations.to_string());
+                    meta.insert("residual_l1".to_string(), res.residual_l1.to_string());
+                    meta.insert("channels".to_string(), res.channels.to_string());
+                    build_propagate_batch(
+                        Some(&allowed),
+                        sub.num_nodes(),
+                        res.channels,
+                        &res.states,
+                        ticket.only_nonzero,
+                        ticket.top_k,
+                        meta,
+                    )
+                } else {
+                    let res = g.propagate_on(&spec, engine).map_err(tg_err_to_status)?;
+                    let mut meta = HashMap::new();
+                    meta.insert("iterations".to_string(), res.iterations.to_string());
+                    meta.insert("residual_l1".to_string(), res.residual_l1.to_string());
+                    meta.insert("channels".to_string(), res.channels.to_string());
+                    build_propagate_batch(
+                        None,
+                        g.num_nodes(),
+                        res.channels,
+                        &res.states,
+                        ticket.only_nonzero,
+                        ticket.top_k,
+                        meta,
+                    )
+                }
             }
             "degrees" => {
                 let degs = g.degrees().map_err(tg_err_to_status)?;
@@ -776,6 +1128,372 @@ impl TideGraphFlightService {
             ))),
         }
     }
+}
+
+fn extract_masked_subgraph(
+    g: &Graph,
+    mask: &[u8],
+) -> std::result::Result<(Vec<u32>, Graph), Status> {
+    let bm = tg_core::decode_roaring_bitmap(mask).map_err(tg_err_to_status)?;
+    let limit = g.num_nodes().min(u32::MAX as usize) as u32;
+    let allowed: Vec<u32> = bm.iter().take_while(|&u| u < limit).collect();
+    let sub = g.filter_nodes_roaring(mask).map_err(tg_err_to_status)?;
+    Ok((allowed, sub))
+}
+
+fn count_distinct_labels(labels: &[u32]) -> usize {
+    let mut uniq: Vec<u32> = labels.iter().copied().filter(|&v| v != u32::MAX).collect();
+    uniq.sort_unstable();
+    uniq.dedup();
+    uniq.len()
+}
+
+fn parse_channel_init_vec(
+    val: Option<&serde_json::Value>,
+    channels: usize,
+    fallback_scalar: f32,
+    field_name: &str,
+) -> std::result::Result<Vec<f32>, Status> {
+    let Some(v) = val else {
+        return Ok(vec![fallback_scalar; channels]);
+    };
+    if let Some(num) = v.as_f64() {
+        return Ok(vec![num as f32; channels]);
+    }
+    if let Some(arr) = v.as_array() {
+        if arr.len() != channels {
+            return Err(Status::invalid_argument(format!(
+                "propagate spec '{}' length ({}) must match channels ({})",
+                field_name,
+                arr.len(),
+                channels
+            )));
+        }
+        let mut out = Vec::with_capacity(channels);
+        for item in arr {
+            let f = item.as_f64().ok_or_else(|| {
+                Status::invalid_argument(format!(
+                    "propagate spec '{}' must contain numbers",
+                    field_name
+                ))
+            })?;
+            out.push(f as f32);
+        }
+        return Ok(out);
+    }
+    Err(Status::invalid_argument(format!(
+        "propagate spec '{}' must be a number or float array",
+        field_name
+    )))
+}
+
+fn parse_propagate_ticket_spec(
+    g: &Graph,
+    ticket: &QueryTicket,
+    raw_spec: &serde_json::Value,
+) -> std::result::Result<PropagateSpec, Status> {
+    let mut spec_val: serde_json::Value = match raw_spec {
+        serde_json::Value::String(s) => serde_json::from_str(s).map_err(|e| {
+            Status::invalid_argument(format!("invalid propagate 'spec' JSON string: {}", e))
+        })?,
+        other => other.clone(),
+    };
+    let obj = spec_val
+        .as_object_mut()
+        .ok_or_else(|| Status::invalid_argument("propagate 'spec' must be a JSON object"))?;
+
+    let has_explicit_max_iters = obj.contains_key("max_iters");
+    let has_explicit_tol = obj.contains_key("tol_l1");
+
+    let channels = obj
+        .get("channels")
+        .and_then(|v| v.as_u64())
+        .map_or(1_usize, |c| c as usize);
+    if channels == 0 {
+        return Err(Status::invalid_argument(
+            "propagate 'spec.channels' must be >= 1",
+        ));
+    }
+
+    let need_auto_init = match obj.get("init_state") {
+        None | Some(serde_json::Value::Null) => true,
+        Some(serde_json::Value::Array(arr)) => arr.is_empty(),
+        _ => false,
+    };
+
+    if need_auto_init {
+        let n = g.num_nodes();
+        let default_vec =
+            parse_channel_init_vec(obj.get("default_init"), channels, 0.0, "default_init")?;
+        let seed_vec = parse_channel_init_vec(obj.get("seed_init"), channels, 1.0, "seed_init")?;
+
+        let mut init_state = Vec::with_capacity(n * channels);
+        for _ in 0..n {
+            init_state.extend_from_slice(&default_vec);
+        }
+
+        let mut seed_ids: Vec<u32> = ticket.seeds.clone();
+        if let Some(arr) = obj.get("seeds").and_then(|v| v.as_array()) {
+            for item in arr {
+                if let Some(u) = item.as_u64() {
+                    seed_ids.push(u as u32);
+                }
+            }
+        }
+        if let Some(arr) = obj.get("seed_keys").and_then(|v| v.as_array())
+            && !arr.is_empty()
+            && let Ok(Some(names)) = g.load_node_names()
+        {
+            let name_to_id: HashMap<&str, u32> = names
+                .iter()
+                .enumerate()
+                .map(|(idx, s)| (s.as_str(), idx as u32))
+                .collect();
+            for item in arr {
+                if let Some(k) = item.as_str()
+                    && let Some(&uid) = name_to_id.get(k)
+                {
+                    seed_ids.push(uid);
+                }
+            }
+        }
+
+        for uid in seed_ids {
+            let u = uid as usize;
+            if u < n {
+                let base = u * channels;
+                init_state[base..(base + channels)].copy_from_slice(&seed_vec);
+            }
+        }
+
+        let init_json: Vec<serde_json::Value> = init_state
+            .into_iter()
+            .map(|f| serde_json::Value::from(f as f64))
+            .collect();
+        obj.insert(
+            "init_state".to_string(),
+            serde_json::Value::Array(init_json),
+        );
+    }
+
+    let mut spec: PropagateSpec = serde_json::from_value(spec_val)
+        .map_err(|e| Status::invalid_argument(format!("invalid PropagateSpec: {}", e)))?;
+    if !has_explicit_max_iters {
+        spec.max_iters = ticket.max_iters.max(1);
+    }
+    if !has_explicit_tol {
+        spec.tol_l1 = ticket.effective_tol();
+    }
+    Ok(spec)
+}
+
+fn slice_propagate_spec_for_mask(
+    spec: &PropagateSpec,
+    full_num_nodes: usize,
+    allowed: &[u32],
+) -> std::result::Result<PropagateSpec, Status> {
+    let c = spec.channels.max(1);
+    let sub_n = allowed.len();
+    let mut sub_spec = spec.clone();
+    if spec.init_state.len() == full_num_nodes * c {
+        let mut sub_init = Vec::with_capacity(sub_n * c);
+        for &orig_u in allowed {
+            let start = (orig_u as usize) * c;
+            sub_init.extend_from_slice(&spec.init_state[start..(start + c)]);
+        }
+        sub_spec.init_state = sub_init;
+    } else if spec.init_state.len() != sub_n * c {
+        return Err(Status::invalid_argument(format!(
+            "propagate init_state length ({}) matches neither full graph ({}) nor masked subgraph ({}) for {} channels",
+            spec.init_state.len(),
+            full_num_nodes * c,
+            sub_n * c,
+            c
+        )));
+    }
+    if let Some(ref nf) = spec.node_features
+        && nf.num_nodes == full_num_nodes
+    {
+        sub_spec.node_features = Some(nf.select_rows(allowed));
+    }
+    Ok(sub_spec)
+}
+
+fn build_f32_dense_column_batch(
+    col_name: &str,
+    values: &[f32],
+    metadata: HashMap<String, String>,
+) -> std::result::Result<RecordBatch, Status> {
+    let ids: Vec<u32> = (0..(values.len() as u32)).collect();
+    let schema = Arc::new(
+        Schema::new(vec![
+            Field::new("node_id", DataType::UInt32, false),
+            Field::new(col_name, DataType::Float32, false),
+        ])
+        .with_metadata(metadata),
+    );
+    let cols: Vec<ArrayRef> = vec![
+        Arc::new(UInt32Array::from(ids)),
+        Arc::new(Float32Array::from(values.to_vec())),
+    ];
+    RecordBatch::try_new(schema, cols)
+        .map_err(|e| Status::internal(format!("RecordBatch construction failed: {}", e)))
+}
+
+fn build_indexed_score_batch(
+    node_ids: &[u32],
+    scores: &[f32],
+    only_nonzero: bool,
+    top_k: Option<usize>,
+    metadata: HashMap<String, String>,
+) -> std::result::Result<RecordBatch, Status> {
+    let mut pairs: Vec<(u32, f32)> = node_ids
+        .iter()
+        .copied()
+        .zip(scores.iter().copied())
+        .filter(|&(_, s)| !only_nonzero || s != 0.0)
+        .collect();
+    if let Some(k) = top_k {
+        pairs.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        if pairs.len() > k {
+            pairs.truncate(k);
+        }
+    }
+    let mut ids = Vec::with_capacity(pairs.len());
+    let mut vals = Vec::with_capacity(pairs.len());
+    for (u, s) in pairs {
+        ids.push(u);
+        vals.push(s);
+    }
+    let schema = Arc::new(
+        Schema::new(vec![
+            Field::new("node_id", DataType::UInt32, false),
+            Field::new("score", DataType::Float32, false),
+        ])
+        .with_metadata(metadata),
+    );
+    let cols: Vec<ArrayRef> = vec![
+        Arc::new(UInt32Array::from(ids)),
+        Arc::new(Float32Array::from(vals)),
+    ];
+    RecordBatch::try_new(schema, cols)
+        .map_err(|e| Status::internal(format!("RecordBatch construction failed: {}", e)))
+}
+
+fn build_hits_batch(
+    node_ids_opt: Option<&[u32]>,
+    hubs: &[f32],
+    authorities: &[f32],
+    only_nonzero: bool,
+    top_k: Option<usize>,
+    metadata: HashMap<String, String>,
+) -> std::result::Result<RecordBatch, Status> {
+    let n = hubs.len().min(authorities.len());
+    let mut rows: Vec<(u32, f32, f32)> = Vec::with_capacity(n);
+    for i in 0..n {
+        let uid = node_ids_opt.map_or(i as u32, |ids| ids[i]);
+        let h = hubs[i];
+        let a = authorities[i];
+        if only_nonzero && h == 0.0 && a == 0.0 {
+            continue;
+        }
+        rows.push((uid, h, a));
+    }
+    if let Some(k) = top_k {
+        rows.sort_unstable_by(|x, y| {
+            y.1.total_cmp(&x.1)
+                .then_with(|| y.2.total_cmp(&x.2))
+                .then_with(|| x.0.cmp(&y.0))
+        });
+        if rows.len() > k {
+            rows.truncate(k);
+        }
+    }
+    let mut ids = Vec::with_capacity(rows.len());
+    let mut h_col = Vec::with_capacity(rows.len());
+    let mut a_col = Vec::with_capacity(rows.len());
+    for (u, h, a) in rows {
+        ids.push(u);
+        h_col.push(h);
+        a_col.push(a);
+    }
+    let schema = Arc::new(
+        Schema::new(vec![
+            Field::new("node_id", DataType::UInt32, false),
+            Field::new("hub", DataType::Float32, false),
+            Field::new("authority", DataType::Float32, false),
+        ])
+        .with_metadata(metadata),
+    );
+    let cols: Vec<ArrayRef> = vec![
+        Arc::new(UInt32Array::from(ids)),
+        Arc::new(Float32Array::from(h_col)),
+        Arc::new(Float32Array::from(a_col)),
+    ];
+    RecordBatch::try_new(schema, cols)
+        .map_err(|e| Status::internal(format!("HITS RecordBatch construction failed: {}", e)))
+}
+
+fn build_propagate_batch(
+    node_ids_opt: Option<&[u32]>,
+    num_rows: usize,
+    channels: usize,
+    states: &[f32],
+    only_nonzero: bool,
+    top_k: Option<usize>,
+    metadata: HashMap<String, String>,
+) -> std::result::Result<RecordBatch, Status> {
+    let c = channels.max(1);
+    let mut selected: Vec<usize> = Vec::with_capacity(num_rows);
+    for row_idx in 0..num_rows {
+        let start = row_idx * c;
+        let slice = &states[start..(start + c)];
+        if only_nonzero && slice.iter().all(|&v| v == 0.0) {
+            continue;
+        }
+        selected.push(row_idx);
+    }
+    if let Some(k) = top_k {
+        selected.sort_unstable_by(|&a, &b| {
+            let sa = states[a * c];
+            let sb = states[b * c];
+            sb.total_cmp(&sa).then_with(|| {
+                let ua = node_ids_opt.map_or(a as u32, |ids| ids[a]);
+                let ub = node_ids_opt.map_or(b as u32, |ids| ids[b]);
+                ua.cmp(&ub)
+            })
+        });
+        if selected.len() > k {
+            selected.truncate(k);
+        }
+    }
+
+    let out_len = selected.len();
+    let mut ids = Vec::with_capacity(out_len);
+    let mut chan_vecs: Vec<Vec<f32>> = (0..c).map(|_| Vec::with_capacity(out_len)).collect();
+    for &row_idx in &selected {
+        let uid = node_ids_opt.map_or(row_idx as u32, |ids_slice| ids_slice[row_idx]);
+        ids.push(uid);
+        let base = row_idx * c;
+        for (ch, dst) in chan_vecs.iter_mut().enumerate() {
+            dst.push(states[base + ch]);
+        }
+    }
+
+    let mut fields = Vec::with_capacity(1 + c);
+    fields.push(Field::new("node_id", DataType::UInt32, false));
+    for ch in 0..c {
+        fields.push(Field::new(format!("ch_{}", ch), DataType::Float32, false));
+    }
+    let schema = Arc::new(Schema::new(fields).with_metadata(metadata));
+
+    let mut cols: Vec<ArrayRef> = Vec::with_capacity(1 + c);
+    cols.push(Arc::new(UInt32Array::from(ids)));
+    for col_data in chan_vecs {
+        cols.push(Arc::new(Float32Array::from(col_data)));
+    }
+    RecordBatch::try_new(schema, cols)
+        .map_err(|e| Status::internal(format!("propagate RecordBatch construction failed: {}", e)))
 }
 
 fn build_score_batch(

@@ -10,7 +10,7 @@ Go SDK 位于 `sdks/go`，模块路径为 `github.com/xy200303/TideGraph/sdks/go
 go get github.com/xy200303/TideGraph/sdks/go@latest
 ```
 
-模块位于仓库子目录，所以版本标签带前缀：`sdks/go/v0.5.0` 对应 Go SDK `0.5.0`。
+模块位于仓库子目录，所以版本标签带前缀：`sdks/go/v0.5.1` 对应 Go SDK `0.5.1`。
 
 ## 目录结构
 
@@ -27,7 +27,7 @@ sdks/go/
 
 | 模式 | 构建方式 | 可用功能 |
 | --- | --- | --- |
-| 远程客户端 | 默认，可用 `CGO_ENABLED=0` | 同端口共享单条 `*grpc.ClientConn` 的 **`TideGraphService` 强类型 gRPC + Apache Arrow Flight** 客户端（`Dial` / `DialFlight`：多租户图空间 `MountSpace` / `ApplyDelta` / `SyncSpaceDelta` / `CompactSpace` / `HibernateSpace`、带 `MinRequiredSeq` 读水位校验的防爆窗 `QueryContextSubgraph` 与时序因果 `QueryCausalSubgraph`、流式构图 `RunPGPipeline`、`/readyz` 探针 `Healthz`，以及 Arrow `PutEdges` / `PutArrowRecords` / `PageRank` / `PPR` / `BFS` / `Leiden` / `WCC` / `Subgraph` / `FilterNodes`）、纯 Go 标准 32 位 `RoaringBitmap` 编解码（`EncodeRoaring` / `DecodeRoaring`）与 `DialCluster`。本地 cgo 图函数返回 `ErrCgoNotEnabledBuild`。 |
+| 远程客户端 | 默认，可用 `CGO_ENABLED=0` | 同端口共享单条 `*grpc.ClientConn` 的 **`TideGraphService` 强类型 gRPC + Apache Arrow Flight** 客户端（`Dial` / `DialFlight`：多租户图空间 `MountSpace` / `InternSpaceNodes` / `ResolveSpaceNodes` / `ApplyDelta` / `SyncSpaceDelta` / `CompactSpace` / `HibernateSpace`、带 `MinRequiredSeq` 读水位校验的防爆窗 `QueryContextSubgraph` 与时序因果 `QueryCausalSubgraph`、流式构图 `RunPGPipeline`、`/readyz` 探针 `Healthz`，以及 Arrow `PutEdges` / `PutArrowRecords` / `PageRank` / `PPR` / `BFS` / `SSSP` / `Leiden` / `WCC` / `SCC` / `KCore` / `Betweenness` / `HITS` / `Propagate` / `Subgraph` / `FilterNodes`）、纯 Go 标准 32 位 `RoaringBitmap` 编解码（`EncodeRoaring` / `DecodeRoaring`）与 `DialCluster`。本地 cgo 图函数返回 `ErrCgoNotEnabledBuild`。 |
 | 进程内调用 | `-tags tidegraph_cgo` | 完整 134 符号 C99 ABI 能力：CSV / PostgreSQL 二进制 `COPY` / `object_store` GraphAr URI（`ImportGraphArURI`）/ 有类型溯源边（`ImportTypedEdges`、`AddTypedEdges`、`SetNodeTypes`）/ Arrow IPC & C Data 零拷贝导入导出、`ContextSubgraphJSON` 与 `CausalSubgraphJSON`、标准 `RoaringBitmap` 位图掩码算子、嵌入式 `redb` 本地字典与水位线存储（`OpenMetaStore`）、零底图拷贝 `DeltaOverlay` 增量与 `CompactToIPC`、26 种中心度与社区算子以及 Cosmograph WebGL `ExportHTML`。 |
 
 ## Arrow Flight 远程客户端示例（`CGO_ENABLED=0`）
@@ -53,7 +53,7 @@ import (
 func main() {
 	ctx := context.Background()
 	fc, err := tidegraph.DialFlight(tidegraph.FlightConfig{
-		Addr:  "127.0.0.1:8815",
+		Addr:  "127.0.0.1:7687",
 		Token: "my-secret",
 	})
 	if err != nil {

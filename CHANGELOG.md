@@ -12,6 +12,25 @@ wheel when aligned with core) and `sdks/go/vX.Y.Z` (Go subdirectory module); SDK
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-25
+
+### Added
+
+- Expanded `Apache Arrow Flight` (`FlightService::do_get` / `get_flight_info`) in-place operator dispatcher across multi-tenant `SpaceManager` snapshots (`<tenant_id>:<space_id>`) and hosted graphs, with Read-Your-Writes `min_required_seq` enforcement (`FailedPrecondition` on stale watermarks), portable 32-bit `roaring_mask_hex` pushdown, explicit `engine` fail-fast validation, zero-copy `GraphSnapshot::materialize_csr_arc` / `Graph::from_csr_arc` base CSR borrowing, and optional `"include_external_id": true` `Utf8` column attachment:
+  - `"propagate"`: synchronous single- and multi-channel generalized semiring / message passing (`(node_id: UInt32, ch_0..ch_{C-1}: Float32)`, Schema Metadata `"iterations"`, `"residual_l1"`, `"channels"`), supporting both full `init_state` vectors and ergonomic `"seed_keys"` / `"seeds"` + `"seed_init"` / `"default_init"` initialization as well as `"func"` / `"bin_op"` expression aliases.
+  - `"sssp"`: weighted Single-Source Shortest Paths (`(node_id: UInt32, distance: Float32)`, `+Inf` on unreachable or masked-out vertices).
+  - `"kcore"` (`"k_core"`): K-Core decomposition (`(node_id: UInt32, coreness: UInt32)`, Schema Metadata `"max_core"`, `u32::MAX` outside `RoaringBitmap` mask).
+  - `"scc"` (and masked `"wcc"`): iterative stack-safe Strongly / Weakly Connected Components (`(node_id: UInt32, component: UInt32)`, Schema Metadata `"num_components"`, `u32::MAX` outside `RoaringBitmap` mask).
+  - `"betweenness"` (`"betweenness_centrality"`): exact (`k_samples = 0`) and parallel $K$-pivot sampled (`k_samples > 0`) Brandes Betweenness Centrality (`(node_id: UInt32, score: Float32)`, optional `only_nonzero` & `top_k`).
+  - `"hits"`: Kleinberg Hub & Authority centrality (`(node_id: UInt32, hub: Float32, authority: Float32)`, Schema Metadata `"iterations"`, `"residual_l1"`).
+- Added symmetric $O(K)$ reverse vertex dictionary RPC `TideGraphService.ResolveSpaceNodes(space_id, ids: []uint32) -> keys: []string` (`LocalMetaStore::resolve_space_nodes` & `SpaceManager::resolve_space_nodes`, resolving in $O(1)$ slice indexing when resident or in a single lock-free `redb` read transaction even while hibernated) and typed Go `CGO_ENABLED=0` SDK methods (`ResolveSpaceNodes`, `SSSP`, `KCore`, `SCC`, `Betweenness`, `HITS`, `Propagate`).
+- Multi-arch (`linux/amd64`, `linux/arm64`) `tidegraphd` container image (`Dockerfile`, `deploy/docker-compose.yml`, `.github/workflows/docker.yml`) published to Docker Hub (`xy200303/tidegraph`) and GHCR (`ghcr.io/xy200303/tidegraph`) with `TIDEGRAPH_*` environment variable configuration and Unix `SIGTERM`/`SIGINT` graceful shutdown.
+- Added 134-case adversarial dirty-data, degenerate boundary, 8-shape pathological topology, and online MVCC/GraphRAG torture benchmark suite (`benchmarks/robustness_eval.rs`) and upgraded the 26-page PDF technical report (`docs/benchmarks/tidegraph_benchmark_report.pdf`).
+
+### Fixed
+
+- Hardened `CsrGraph::build_validated` to reject non-finite (`NaN` / `±Inf`) edge weights in microseconds before iterative analytics propagation, upgraded inner PageRank / PPR / distributed Pull accumulators to `f64` to eliminate 50K-degree hub mantissa summation drift, and eliminated full-`N` buffer clears on sparse `RoaringBitmap` masked PageRank/PPR walks.
+
 ## [0.5.0] - 2026-12-24
 
 ### Added

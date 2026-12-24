@@ -10,7 +10,7 @@ The Go SDK lives in `sdks/go`. Module path `github.com/xy200303/TideGraph/sdks/g
 go get github.com/xy200303/TideGraph/sdks/go@latest
 ```
 
-The module sits in a subdirectory of the repository, so its version tags carry a prefix: `sdks/go/v0.5.0` is release `0.5.0` of the Go SDK.
+The module sits in a subdirectory of the repository, so its version tags carry a prefix: `sdks/go/v0.5.1` is release `0.5.1` of the Go SDK.
 
 ## Layout
 
@@ -27,7 +27,7 @@ sdks/go/
 
 | Mode | Build | What works |
 | --- | --- | --- |
-| Remote client | default, `CGO_ENABLED=0` is fine | Unified single-connection **`TideGraphService` Protobuf gRPC + Apache Arrow Flight** client (`Dial` / `DialFlight`: multi-tenant graph spaces `MountSpace` / `ApplyDelta` / `SyncSpaceDelta` / `CompactSpace` / `HibernateSpace`, Read-Your-Writes `MinRequiredSeq` GraphRAG `QueryContextSubgraph` & monotonic `QueryCausalSubgraph`, single-flight `RunPGPipeline`, `/readyz` `Healthz`, plus Arrow `PutEdges` / `PutArrowRecords` / `PageRank` / `PPR` / `BFS` / `Leiden` / `WCC` / `Subgraph` / `FilterNodes`), pure-Go portable 32-bit `RoaringBitmap` codecs (`EncodeRoaring` / `DecodeRoaring`), and `DialCluster`. Local cgo graph functions return `ErrCgoNotEnabledBuild`. |
+| Remote client | default, `CGO_ENABLED=0` is fine | Unified single-connection **`TideGraphService` Protobuf gRPC + Apache Arrow Flight** client (`Dial` / `DialFlight`: multi-tenant graph spaces `MountSpace` / `InternSpaceNodes` / `ResolveSpaceNodes` / `ApplyDelta` / `SyncSpaceDelta` / `CompactSpace` / `HibernateSpace`, Read-Your-Writes `MinRequiredSeq` GraphRAG `QueryContextSubgraph` & monotonic `QueryCausalSubgraph`, single-flight `RunPGPipeline`, `/readyz` `Healthz`, plus Arrow `PutEdges` / `PutArrowRecords` / `PageRank` / `PPR` / `BFS` / `SSSP` / `Leiden` / `WCC` / `SCC` / `KCore` / `Betweenness` / `HITS` / `Propagate` / `Subgraph` / `FilterNodes`), pure-Go portable 32-bit `RoaringBitmap` codecs (`EncodeRoaring` / `DecodeRoaring`), and `DialCluster`. Local cgo graph functions return `ErrCgoNotEnabledBuild`. |
 | In-process | `-tags tidegraph_cgo` | Full 134-symbol C99 ABI coverage: CSV / PostgreSQL binary `COPY` / `object_store` GraphAr URI (`ImportGraphArURI`) / typed provenance edges (`ImportTypedEdges`, `AddTypedEdges`, `SetNodeTypes`) / Arrow IPC & C Data zero-copy I/O, `ContextSubgraphJSON` & `CausalSubgraphJSON`, portable `RoaringBitmap` masked operators, embedded `redb` ACID `MetaStore`, zero-base-copy `DeltaOverlay` mutations & streaming `CompactToIPC`, 26 analytics operators, and Cosmograph WebGL `ExportHTML`. |
 
 ## Arrow Flight Remote Client Example (`CGO_ENABLED=0`)
@@ -53,7 +53,7 @@ import (
 func main() {
 	ctx := context.Background()
 	fc, err := tidegraph.DialFlight(tidegraph.FlightConfig{
-		Addr:  "127.0.0.1:8815",
+		Addr:  "127.0.0.1:7687",
 		Token: "my-secret",
 	})
 	if err != nil {

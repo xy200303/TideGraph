@@ -559,6 +559,18 @@ impl GraphSnapshot {
         }
     }
 
+    /// Borrow `base` zero-copy when no L1 delta segments or overrides are pending; otherwise
+    /// materialize `base + segments` into a fresh `Arc<CsrGraph>`.
+    pub fn materialize_csr_arc(&self) -> Result<Arc<CsrGraph>> {
+        if self.segments.is_empty()
+            && self.effective_num_nodes == self.base.num_nodes
+            && self.node_names_override.is_none()
+        {
+            return Ok(Arc::clone(&self.base));
+        }
+        Ok(Arc::new(self.materialize_csr()?))
+    }
+
     /// Materialize `base + segments` into a single compact [`CsrGraph`] without altering vertex IDs.
     pub fn materialize_csr(&self) -> Result<CsrGraph> {
         if self.segments.is_empty() && self.effective_num_nodes == self.base.num_nodes {
@@ -1330,6 +1342,84 @@ impl SpaceManager {
             hibernated: false,
             has_pg_sync,
         }
+    }
+
+    /// Batch-resolve dense `u32` vertex IDs back to external `UUID`/string keys for `space_id` in
+    /// $O(K)$ (resident in-memory names) or $O(K \log N)$ (`redb` dictionary without waking disk).
+    /// Unmapped or out-of-bounds IDs resolve to `""`, preserving 1:1 positional alignment with `ids`.
+    pub fn resolve_space_nodes(&self, space_id: &str, ids: &[u32]) -> Result<Vec<String>> {
+        let sid = space_id.trim();
+        if sid.is_empty() {
+            return Err(Error::InvalidArgument("space_id must not be empty".into()));
+        }
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // 1. Fast lock-free O(1)-per-id slice lookup when `space_id` is currently resident in RAM:
+        let resident_opt = {
+            let guard = self
+                .spaces
+                .read()
+                .map_err(|_| Error::Internal("SpaceManager lock poisoned".into()))?;
+            guard.get(sid).and_then(|e| match e.residency {
+                SpaceResidency::Resident(ref sp) => Some(Arc::clone(sp)),
+                SpaceResidency::Hibernated { .. } => None,
+            })
+        };
+        if let Some(sp) = resident_opt {
+            let snap = sp.load();
+            if let Some(names) = snap
+                .node_names_override
+                .as_deref()
+                .map(Vec::as_slice)
+                .or(snap.base.node_names.as_deref())
+            {
+                let mut out = Vec::with_capacity(ids.len());
+                let mut missing_indices = Vec::new();
+                for (pos, &id) in ids.iter().enumerate() {
+                    if let Some(k) = names.get(id as usize) {
+                        out.push(k.clone());
+                    } else {
+                        out.push(String::new());
+                        missing_indices.push((pos, id));
+                    }
+                }
+                if !missing_indices.is_empty()
+                    && let Some(ref store) = self.meta_store
+                {
+                    let extra_ids: Vec<u32> = missing_indices.iter().map(|&(_, id)| id).collect();
+                    if let Ok(extra_keys) = store.resolve_space_nodes(sid, &extra_ids) {
+                        for ((pos, _), k) in missing_indices.into_iter().zip(extra_keys) {
+                            out[pos] = k;
+                        }
+                    }
+                }
+                return Ok(out);
+            }
+        }
+
+        // 2. O(K log N) single-transaction `redb` lookup (works even while `space_id` is hibernated):
+        if let Some(ref store) = self.meta_store {
+            return store.resolve_space_nodes(sid, ids);
+        }
+
+        // 3. Fallback when running without `--meta-db` and `space_id` is hibernated:
+        let sp = self.get_or_wake_space(sid)?;
+        let snap = sp.load();
+        let names = snap
+            .node_names_override
+            .as_deref()
+            .map(Vec::as_slice)
+            .or(snap.base.node_names.as_deref());
+        Ok(ids
+            .iter()
+            .map(|&id| {
+                names
+                    .and_then(|ns| ns.get(id as usize).cloned())
+                    .unwrap_or_default()
+            })
+            .collect())
     }
 
     /// Return metadata for a single `space_id`.

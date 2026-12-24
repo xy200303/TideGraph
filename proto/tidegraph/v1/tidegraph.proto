@@ -16,6 +16,7 @@ service TideGraphService {
   rpc ListSpaces(ListSpacesRequest) returns (ListSpacesResponse);
   rpc HibernateSpace(HibernateSpaceRequest) returns (HibernateSpaceResponse);
   rpc InternSpaceNodes(InternSpaceNodesRequest) returns (InternSpaceNodesResponse);
+  rpc ResolveSpaceNodes(ResolveSpaceNodesRequest) returns (ResolveSpaceNodesResponse);
   rpc ApplyDelta(ApplyDeltaRequest) returns (SpaceInfo);
   rpc SyncSpaceDelta(SyncSpaceDeltaRequest) returns (SpaceInfo);
   rpc CompactSpace(CompactSpaceRequest) returns (CompactSpaceResponse);
@@ -128,6 +129,15 @@ message InternSpaceNodesRequest {
 
 message InternSpaceNodesResponse {
   repeated uint32 ids = 1;
+}
+
+message ResolveSpaceNodesRequest {
+  string space_id = 1;
+  repeated uint32 ids = 2;
+}
+
+message ResolveSpaceNodesResponse {
+  repeated string keys = 1;
 }
 
 message ApplyDeltaRequest {

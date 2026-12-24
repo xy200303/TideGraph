@@ -220,6 +220,20 @@ pub mod pb {
     }
 
     #[derive(Clone, PartialEq, ::prost::Message)]
+    pub struct ResolveSpaceNodesRequest {
+        #[prost(string, tag = "1")]
+        pub space_id: String,
+        #[prost(uint32, repeated, tag = "2")]
+        pub ids: Vec<u32>,
+    }
+
+    #[derive(Clone, PartialEq, ::prost::Message)]
+    pub struct ResolveSpaceNodesResponse {
+        #[prost(string, repeated, tag = "1")]
+        pub keys: Vec<String>,
+    }
+
+    #[derive(Clone, PartialEq, ::prost::Message)]
     pub struct ApplyDeltaRequest {
         #[prost(string, tag = "1")]
         pub space_id: String,
@@ -971,14 +985,59 @@ impl TideGraphGrpcService {
     ) -> Result<Response<pb::InternSpaceNodesResponse>, Status> {
         self.verify_auth(&req)?;
         let inner = req.into_inner();
-        let store = self.space_mgr.meta_store().ok_or_else(|| {
-            Status::failed_precondition("tidegraphd was started without --meta-db <redb_path>")
-        })?;
-        let refs: Vec<&str> = inner.keys.iter().map(String::as_str).collect();
-        let ids = store
-            .intern_space_nodes(&inner.space_id, &refs)
-            .map_err(tg_err_to_grpc_status)?;
-        Ok(Response::new(pb::InternSpaceNodesResponse { ids }))
+        if let Some(store) = self.space_mgr.meta_store() {
+            let refs: Vec<&str> = inner.keys.iter().map(String::as_str).collect();
+            let ids = store
+                .intern_space_nodes(&inner.space_id, &refs)
+                .map_err(tg_err_to_grpc_status)?;
+            return Ok(Response::new(pb::InternSpaceNodesResponse { ids }));
+        }
+        // Ephemeral in-memory fallback when started without `--meta-db` and `space_id` is mounted:
+        if let Ok(space) = self.space_mgr.get_or_wake_space(&inner.space_id) {
+            let snap = space.load();
+            if let Some(names) = snap
+                .node_names_override
+                .as_deref()
+                .map(Vec::as_slice)
+                .or(snap.base.node_names.as_deref())
+            {
+                let map: HashMap<&str, u32> = names
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, s)| (s.as_str(), idx as u32))
+                    .collect();
+                let mut next = names.len() as u32;
+                let mut ids = Vec::with_capacity(inner.keys.len());
+                for k in &inner.keys {
+                    if let Some(&id) = map.get(k.as_str()) {
+                        ids.push(id);
+                    } else {
+                        ids.push(next);
+                        next = next.saturating_add(1);
+                    }
+                }
+                return Ok(Response::new(pb::InternSpaceNodesResponse { ids }));
+            }
+        }
+        Err(Status::failed_precondition(
+            "tidegraphd was started without --meta-db <redb_path>",
+        ))
+    }
+
+    pub async fn handle_resolve_space_nodes(
+        &self,
+        req: Request<pb::ResolveSpaceNodesRequest>,
+    ) -> Result<Response<pb::ResolveSpaceNodesResponse>, Status> {
+        self.verify_auth(&req)?;
+        let inner = req.into_inner();
+        let mgr = Arc::clone(&self.space_mgr);
+        let keys = tokio::task::spawn_blocking(move || {
+            mgr.resolve_space_nodes(&inner.space_id, &inner.ids)
+        })
+        .await
+        .map_err(|e| Status::internal(format!("ResolveSpaceNodes worker panicked: {}", e)))?
+        .map_err(tg_err_to_grpc_status)?;
+        Ok(Response::new(pb::ResolveSpaceNodesResponse { keys }))
     }
 
     pub async fn handle_apply_delta(
@@ -1871,6 +1930,17 @@ impl Service<http::Request<BoxBody>> for TideGraphServiceServer {
                     pb::InternSpaceNodesRequest,
                     pb::InternSpaceNodesResponse,
                     handle_intern_space_nodes
+                )
+            }
+            "/tidegraph.v1.TideGraphService/ResolveSpaceNodes" => {
+                dispatch_unary!(
+                    inner,
+                    max_dec,
+                    max_enc,
+                    req,
+                    pb::ResolveSpaceNodesRequest,
+                    pb::ResolveSpaceNodesResponse,
+                    handle_resolve_space_nodes
                 )
             }
             "/tidegraph.v1.TideGraphService/ApplyDelta" => {

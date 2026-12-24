@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use arrow_array::{ArrayRef, Float32Array, RecordBatch, UInt32Array};
+use arrow_array::{ArrayRef, Float32Array, RecordBatch, StringArray, UInt32Array};
 use arrow_flight::decode::FlightRecordBatchStream;
 use arrow_flight::encode::FlightDataEncoderBuilder;
 use arrow_flight::error::FlightError;
@@ -364,6 +364,405 @@ fn arrow_flight_put_edges_roaring_ppr_and_delta_roundtrip() {
         .unwrap();
         assert_eq!(woken_info.applied_seq, 11);
         assert_eq!(woken_info.num_nodes, 3);
+    });
+    drop(rt);
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn flight_doget_v051_operators_roaring_mask_and_resolve_space_nodes() {
+    let tag = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let tmp_dir = std::env::temp_dir().join(format!("tg_flight_ops_{}", tag));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    let meta_store = if tg_runtime::has_redb_backend() {
+        Some(LocalMetaStore::open(&tmp_dir.join("ops_meta.redb")).unwrap())
+    } else {
+        None
+    };
+
+    let svc = TideGraphFlightService::new(Engine::Cpu, meta_store, Some("ops-secret".to_string()));
+    let mut handle = start_flight_server("127.0.0.1:0", svc).unwrap();
+    let endpoint = format!("http://{}", handle.addr());
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        fn authed<T>(mut req: Request<T>) -> Request<T> {
+            req.metadata_mut()
+                .insert("authorization", "Bearer ops-secret".parse().unwrap());
+            req
+        }
+
+        async fn unary_call<Req, Resp>(
+            grpc: &mut tonic::client::Grpc<tonic::transport::Channel>,
+            path: &'static str,
+            msg: Req,
+        ) -> std::result::Result<Resp, tonic::Status>
+        where
+            Req: prost::Message + 'static,
+            Resp: prost::Message + Default + 'static,
+        {
+            grpc.ready()
+                .await
+                .map_err(|e| tonic::Status::unavailable(e.to_string()))?;
+            let resp = grpc
+                .unary(
+                    authed(Request::new(msg)),
+                    http::uri::PathAndQuery::from_static(path),
+                    ProstCodec::<Req, Resp>::default(),
+                )
+                .await?;
+            Ok(resp.into_inner())
+        }
+
+        async fn query_single_batch(
+            flight: &mut FlightServiceClient<tonic::transport::Channel>,
+            ticket_val: serde_json::Value,
+        ) -> std::result::Result<RecordBatch, tonic::Status> {
+            let raw = serde_json::to_vec(&ticket_val).unwrap();
+            let resp = flight
+                .do_get(authed(Request::new(Ticket::new(raw))))
+                .await?;
+            let batches: Vec<RecordBatch> = FlightRecordBatchStream::new_from_flight_data(
+                resp.into_inner().map_err(Into::into),
+            )
+            .try_collect()
+            .await
+            .map_err(|e| match e {
+                FlightError::Tonic(st) => st,
+                other => tonic::Status::internal(other.to_string()),
+            })?;
+            assert_eq!(batches.len(), 1);
+            Ok(batches.into_iter().next().unwrap())
+        }
+
+        fn to_hex(bytes: &[u8]) -> String {
+            bytes.iter().map(|b| format!("{:02x}", b)).collect()
+        }
+
+        let channel = tonic::transport::Channel::from_shared(endpoint.clone())
+            .unwrap()
+            .connect()
+            .await
+            .unwrap();
+        let mut grpc = tonic::client::Grpc::new(channel);
+        let mut flight = FlightServiceClient::connect(endpoint).await.unwrap();
+
+        // Mount tenant-scoped space `tenant1:cmdb` (`0<->1<->2->0` cycle + bridge `2->3` + isolated `3->4`):
+        let space_key = "tenant1:cmdb";
+        let keys = [
+            "svc:gateway",
+            "svc:auth",
+            "svc:payment",
+            "db:analytics",
+            "job:batch",
+        ];
+        let _: pb::SpaceInfo = unary_call(
+            &mut grpc,
+            "/tidegraph.v1.TideGraphService/MountSpace",
+            pb::MountSpaceRequest {
+                space_id: space_key.into(),
+                format: "edges".into(),
+                directed: true,
+                applied_seq: 10,
+                node_keys: keys.iter().map(|s| (*s).to_string()).collect(),
+                inline_edges: vec![
+                    pb::DeltaEdge {
+                        src_key: keys[0].into(),
+                        dst_key: keys[1].into(),
+                        weight: 1.5,
+                        ..Default::default()
+                    },
+                    pb::DeltaEdge {
+                        src_key: keys[1].into(),
+                        dst_key: keys[2].into(),
+                        weight: 2.0,
+                        ..Default::default()
+                    },
+                    pb::DeltaEdge {
+                        src_key: keys[2].into(),
+                        dst_key: keys[0].into(),
+                        weight: 1.0,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        // ApplyDelta advancing watermark to `12` (`svc:payment -> db:analytics -> job:batch`):
+        let after_delta: pb::SpaceInfo = unary_call(
+            &mut grpc,
+            "/tidegraph.v1.TideGraphService/ApplyDelta",
+            pb::ApplyDeltaRequest {
+                space_id: space_key.into(),
+                seq_id: 12,
+                upserts: vec![
+                    pb::DeltaEdge {
+                        src_key: keys[2].into(),
+                        dst_key: keys[3].into(),
+                        weight: 4.0,
+                        ..Default::default()
+                    },
+                    pb::DeltaEdge {
+                        src_key: keys[3].into(),
+                        dst_key: keys[4].into(),
+                        weight: 5.0,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(after_delta.applied_seq, 12);
+
+        // 1. Symmetric `ResolveSpaceNodes` O(K) reverse dictionary lookup (including ID 0 & unmapped 999 -> ""):
+        let resolved: pb::ResolveSpaceNodesResponse = unary_call(
+            &mut grpc,
+            "/tidegraph.v1.TideGraphService/ResolveSpaceNodes",
+            pb::ResolveSpaceNodesRequest {
+                space_id: space_key.into(),
+                ids: vec![0, 2, 999, 4],
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            resolved.keys,
+            vec!["svc:gateway", "svc:payment", "", "job:batch"]
+        );
+
+        // 2. Stale watermark check on Flight DoGet (`min_required_seq = 99` -> `FailedPrecondition`):
+        let stale = query_single_batch(
+            &mut flight,
+            serde_json::json!({
+                "graph": space_key,
+                "op": "sssp",
+                "source": 0,
+                "min_required_seq": 99,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(stale.code(), tonic::Code::FailedPrecondition);
+
+        // Core mask `{0, 1, 2}` blocking `db:analytics` (3) and `job:batch` (4):
+        let core_mask_hex = to_hex(&encode_roaring_bitmap(&[0, 1, 2]).unwrap());
+
+        // 3. `op = "sssp"` (full & masked):
+        let sssp_masked = query_single_batch(
+            &mut flight,
+            serde_json::json!({
+                "graph": space_key,
+                "op": "sssp",
+                "source": 0,
+                "min_required_seq": 12,
+                "roaring_mask_hex": core_mask_hex,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sssp_masked.num_columns(), 2);
+        let dist_arr = sssp_masked
+            .column(1)
+            .as_any()
+            .downcast_ref::<Float32Array>()
+            .unwrap();
+        assert!((dist_arr.value(0) - 0.0).abs() < 1e-6);
+        assert!((dist_arr.value(1) - 1.5).abs() < 1e-6);
+        assert!((dist_arr.value(2) - 3.5).abs() < 1e-6);
+        assert!(dist_arr.value(3).is_infinite());
+        assert!(dist_arr.value(4).is_infinite());
+
+        // 4. `op = "kcore"` (with `"max_core"` metadata & `u32::MAX` masked-out sentinels):
+        let kcore_batch = query_single_batch(
+            &mut flight,
+            serde_json::json!({
+                "graph": space_key,
+                "op": "kcore",
+                "min_required_seq": 12,
+                "roaring_mask_hex": core_mask_hex,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(kcore_batch.schema().field(1).name(), "coreness");
+        assert_eq!(
+            kcore_batch
+                .schema()
+                .metadata()
+                .get("max_core")
+                .map(String::as_str),
+            Some("2")
+        );
+        let core_arr = kcore_batch
+            .column(1)
+            .as_any()
+            .downcast_ref::<UInt32Array>()
+            .unwrap();
+        assert_eq!(core_arr.value(0), 2);
+        assert_eq!(core_arr.value(3), u32::MAX);
+
+        // 5. `op = "scc"` (with `"num_components"` metadata, `u32::MAX` outside mask, & explicit GPU fail-fast):
+        let scc_batch = query_single_batch(
+            &mut flight,
+            serde_json::json!({
+                "graph": space_key,
+                "op": "scc",
+                "min_required_seq": 12,
+                "roaring_mask_hex": core_mask_hex,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            scc_batch
+                .schema()
+                .metadata()
+                .get("num_components")
+                .map(String::as_str),
+            Some("1")
+        );
+        let scc_arr = scc_batch
+            .column(1)
+            .as_any()
+            .downcast_ref::<UInt32Array>()
+            .unwrap();
+        assert_eq!(scc_arr.value(0), scc_arr.value(2));
+        assert_eq!(scc_arr.value(3), u32::MAX);
+
+        let scc_gpu_err = query_single_batch(
+            &mut flight,
+            serde_json::json!({
+                "graph": space_key,
+                "op": "scc",
+                "engine": "gpu",
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            scc_gpu_err.code(),
+            tonic::Code::Unimplemented | tonic::Code::FailedPrecondition
+        ));
+
+        // 6. `op = "betweenness"` (exact Brandes `k_samples = 0` + `"include_external_id": true`):
+        let btw_batch = query_single_batch(
+            &mut flight,
+            serde_json::json!({
+                "graph": space_key,
+                "op": "betweenness",
+                "k_samples": 0,
+                "normalized": true,
+                "top_k": 2,
+                "include_external_id": true,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(btw_batch.num_columns(), 3);
+        assert_eq!(btw_batch.num_rows(), 2);
+        let ext_col = btw_batch
+            .column(2)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        // Bridge vertex `svc:payment` has the highest betweenness centrality:
+        assert_eq!(ext_col.value(0), "svc:payment");
+
+        // 7. `op = "hits"` (`(node_id, hub, authority)` + `"iterations"` metadata):
+        let hits_batch = query_single_batch(
+            &mut flight,
+            serde_json::json!({
+                "graph": space_key,
+                "op": "hits",
+                "max_iters": 40,
+                "tol": 1e-6,
+                "roaring_mask_hex": core_mask_hex,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(hits_batch.num_columns(), 3);
+        assert_eq!(hits_batch.num_rows(), 3);
+        assert_eq!(hits_batch.schema().field(1).name(), "hub");
+        assert_eq!(hits_batch.schema().field(2).name(), "authority");
+        assert!(hits_batch.schema().metadata().contains_key("iterations"));
+
+        // 8. `op = "propagate"` (multi-channel `channels = 2` with `seed_keys` convenience init & `roaring_mask_hex`):
+        let prop_batch = query_single_batch(
+            &mut flight,
+            serde_json::json!({
+                "graph": space_key,
+                "op": "propagate",
+                "min_required_seq": 12,
+                "roaring_mask_hex": core_mask_hex,
+                "max_iters": 15,
+                "tol_l1": 1e-6,
+                "spec": {
+                    "channels": 2,
+                    "seed_keys": ["svc:gateway"],
+                    "seed_init": [1.0, 0.5],
+                    "default_init": [0.0, 0.0],
+                    "reduce_op": "max",
+                    "message_expr": {
+                        "op": "binary",
+                        "bin_op": "mul",
+                        "lhs": {"op": "current_state", "side": "u"},
+                        "rhs": {"op": "const", "val": 0.5}
+                    },
+                    "update_expr": {
+                        "op": "binary",
+                        "bin_op": "max",
+                        "lhs": {"op": "current_state", "side": "v"},
+                        "rhs": {"op": "agg"}
+                    }
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(prop_batch.num_columns(), 3); // node_id, ch_0, ch_1
+        assert_eq!(prop_batch.num_rows(), 3); // strictly masked to {0, 1, 2}
+        assert_eq!(prop_batch.schema().field(1).name(), "ch_0");
+        assert_eq!(prop_batch.schema().field(2).name(), "ch_1");
+        assert_eq!(
+            prop_batch
+                .schema()
+                .metadata()
+                .get("channels")
+                .map(String::as_str),
+            Some("2")
+        );
+        let ch0 = prop_batch
+            .column(1)
+            .as_any()
+            .downcast_ref::<Float32Array>()
+            .unwrap();
+        let ch1 = prop_batch
+            .column(2)
+            .as_any()
+            .downcast_ref::<Float32Array>()
+            .unwrap();
+        assert!((ch0.value(0) - 1.0).abs() < 1e-6);
+        assert!((ch0.value(1) - 0.5).abs() < 1e-6);
+        assert!((ch0.value(2) - 0.25).abs() < 1e-6);
+        assert!((ch1.value(0) - 0.5).abs() < 1e-6);
+        assert!((ch1.value(1) - 0.25).abs() < 1e-6);
+        assert!((ch1.value(2) - 0.125).abs() < 1e-6);
     });
     drop(rt);
 

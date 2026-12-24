@@ -329,10 +329,73 @@ func TestFlightClientEndToEndWithTidegraphd(t *testing.T) {
 		t.Fatalf("QueryCausalSubgraph = (%+v, %v), want 3 causal nodes (excluding out-of-order u4)", causalSub, err)
 	}
 
-	// Hibernate, wake on GetSpace, CompactSpace, Cluster.PingWorkersRPC, and UnmountSpace:
+	// 8. Verify `ResolveSpaceNodes` symmetric reverse lookup (`O(K)`) and Flight `DoGet` operators (`sssp`, `kcore`, `scc`, `betweenness`, `hits`, `propagate`) on the mounted space:
+	resolvedKeys, err := client.ResolveSpaceNodes(ctx, "tenant_go_space", []uint32{0, 2, 999, 1})
+	if err != nil || len(resolvedKeys) != 4 || resolvedKeys[0] != u1 || resolvedKeys[2] != "" || resolvedKeys[3] != u2 {
+		t.Fatalf("ResolveSpaceNodes = (%v, %v), want [%s <u3> \"\" %s]", resolvedKeys, err, u1, u2)
+	}
+
+	spaceMask, err := EncodeRoaring([]uint32{0, 1, 2})
+	if err != nil {
+		t.Fatalf("EncodeRoaring spaceMask: %v", err)
+	}
+
+	ssspDists, err := client.SSSP(ctx, "tenant_go_space", 0, 0, spaceMask, "cpu")
+	if err != nil || len(ssspDists) != 4 || math.Abs(float64(ssspDists[2]-5.0)) > 1e-5 || !math.IsInf(float64(ssspDists[3]), 1) {
+		t.Fatalf("masked SSSP = (%v, %v), want dist[2]=5.0 and dist[3]=+Inf", ssspDists, err)
+	}
+
+	kcores, maxCore, err := client.KCore(ctx, "tenant_go_space", spaceMask, "cpu")
+	if err != nil || len(kcores) != 4 || maxCore != 1 || kcores[3] != math.MaxUint32 {
+		t.Fatalf("masked KCore = (%v, max=%d, %v), want max=1 and kcores[3]=MaxUint32", kcores, maxCore, err)
+	}
+
+	sccLabels, numSCC, err := client.SCC(ctx, "tenant_go_space", spaceMask, "cpu")
+	if err != nil || len(sccLabels) != 4 || numSCC != 3 || sccLabels[3] != math.MaxUint32 {
+		t.Fatalf("masked SCC = (%v, num=%d, %v), want 3 DAG SCCs and sccLabels[3]=MaxUint32", sccLabels, numSCC, err)
+	}
+
+	btwScores, err := client.Betweenness(ctx, "tenant_go_space", 0, true, spaceMask, "cpu")
+	if err != nil || len(btwScores) != 3 {
+		t.Fatalf("masked Betweenness = (%+v, %v), want 3 allowed nodes", btwScores, err)
+	}
+
+	hitsNodes, err := client.HITS(ctx, "tenant_go_space", 40, 1e-6, spaceMask, "cpu")
+	if err != nil || len(hitsNodes) != 3 {
+		t.Fatalf("masked HITS = (%+v, %v), want 3 allowed nodes", hitsNodes, err)
+	}
+
+	propRes, err := client.Propagate(ctx, "tenant_go_space", map[string]any{
+		"channels":     2,
+		"seed_keys":    []string{u1},
+		"seed_init":    []float32{1.0, 2.0},
+		"default_init": []float32{0.0, 0.0},
+		"reduce_op":    "max",
+		"message_expr": map[string]any{
+			"op":   "binary",
+			"func": "mul",
+			"lhs":  map[string]any{"op": "current_state", "side": "u"},
+			"rhs":  map[string]any{"op": "const", "val": 0.5},
+		},
+		"update_expr": map[string]any{
+			"op":   "binary",
+			"func": "max",
+			"lhs":  map[string]any{"op": "current_state", "side": "v"},
+			"rhs":  map[string]any{"op": "agg"},
+		},
+	}, 20, 1e-6, spaceMask, "cpu")
+	if err != nil || propRes.Channels != 2 || len(propRes.Nodes) != 3 || math.Abs(float64(propRes.Nodes[2].Channels[1]-0.5)) > 1e-5 {
+		t.Fatalf("masked Propagate = (%+v, %v), want 2 channels, 3 nodes, node[2].ch[1]=0.5", propRes, err)
+	}
+
+	// Hibernate, verify `ResolveSpaceNodes` still resolves from `redb` while hibernated, wake on GetSpace, CompactSpace, Cluster.PingWorkersRPC, and UnmountSpace:
 	hib, err := client.HibernateSpace(ctx, "tenant_go_space")
 	if err != nil || !hib {
 		t.Fatalf("HibernateSpace = (%v, %v), want (true, nil)", hib, err)
+	}
+	hibResolved, err := client.ResolveSpaceNodes(ctx, "tenant_go_space", []uint32{0, 1})
+	if err != nil || len(hibResolved) != 2 || hibResolved[0] != u1 || hibResolved[1] != u2 {
+		t.Fatalf("ResolveSpaceNodes while hibernated = (%v, %v), want [%s %s]", hibResolved, err, u1, u2)
 	}
 	woken, err := client.GetSpace(ctx, "tenant_go_space", 21)
 	if err != nil || woken.AppliedSeq != 21 || woken.NumNodes != 4 {

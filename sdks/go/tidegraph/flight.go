@@ -106,6 +106,27 @@ type NodeScore struct {
 	Score  float32
 }
 
+// FlightHITSNode holds Kleinberg `HITS` Hub and Authority centrality scores for `NodeID`.
+type FlightHITSNode struct {
+	NodeID    uint32
+	Hub       float32
+	Authority float32
+}
+
+// FlightPropagateNode holds converged single- or multi-channel `propagate` state for `NodeID`.
+type FlightPropagateNode struct {
+	NodeID   uint32
+	Channels []float32
+}
+
+// FlightPropagateResult holds converged `propagate` states and superstep metadata streamed via Arrow Flight.
+type FlightPropagateResult struct {
+	Channels   int
+	Iterations uint32
+	ResidualL1 float32
+	Nodes      []FlightPropagateNode
+}
+
 // FlightSubgraph holds an extracted local subgraph streamed back as an Arrow edge table.
 type FlightSubgraph struct {
 	NumNodes int
@@ -595,7 +616,7 @@ func (fc *FlightClient) Leiden(ctx context.Context, graphName string, resolution
 	return labels, mod, nil
 }
 
-// WCC executes remote Weakly Connected Components over Arrow Flight.
+// WCC executes remote Weakly Connected Components over Arrow Flight (optionally masked by `roaringMask`).
 func (fc *FlightClient) WCC(ctx context.Context, graphName string, engine string) ([]uint32, error) {
 	t := map[string]any{
 		"graph": graphName,
@@ -606,6 +627,289 @@ func (fc *FlightClient) WCC(ctx context.Context, graphName string, engine string
 	}
 	vals, _, err := fc.queryU32Column(ctx, t)
 	return vals, err
+}
+
+// SSSP executes remote Single-Source Shortest Paths (`Delta-Stepping` / `Dijkstra`) from `source`
+// (optionally restricted to `roaringMask`), returning `0..N` distances (`+Inf` for unreachable or masked-out vertices).
+func (fc *FlightClient) SSSP(ctx context.Context, graphName string, source uint32, delta float32, roaringMask []byte, engine string) ([]float32, error) {
+	t := map[string]any{
+		"graph":  graphName,
+		"op":     "sssp",
+		"source": source,
+	}
+	if delta > 0 {
+		t["delta"] = delta
+	}
+	if engine != "" {
+		t["engine"] = engine
+	}
+	if len(roaringMask) > 0 {
+		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)
+	}
+	rawTicket, err := json.Marshal(t)
+	if err != nil {
+		return nil, err
+	}
+	rdr, err := fc.QueryRecordReader(ctx, rawTicket)
+	if err != nil {
+		return nil, err
+	}
+	defer rdr.Release()
+
+	var out []float32
+	for rdr.Next() {
+		rec := rdr.Record()
+		valCol, ok := rec.Column(1).(*array.Float32)
+		if !ok {
+			return nil, fmt.Errorf("tidegraph flight: unexpected Arrow float32 schema %s", rec.Schema())
+		}
+		out = append(out, valCol.Float32Values()...)
+	}
+	if err := rdr.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// KCore executes remote K-Core decomposition (`op="kcore"`, optionally restricted to `roaringMask`),
+// returning `(coreness, maxCore)` (`math.MaxUint32` for masked-out vertices).
+func (fc *FlightClient) KCore(ctx context.Context, graphName string, roaringMask []byte, engine string) ([]uint32, uint32, error) {
+	t := map[string]any{
+		"graph": graphName,
+		"op":    "kcore",
+	}
+	if engine != "" {
+		t["engine"] = engine
+	}
+	if len(roaringMask) > 0 {
+		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)
+	}
+	cores, meta, err := fc.queryU32Column(ctx, t)
+	if err != nil {
+		return nil, 0, err
+	}
+	var maxCore uint32
+	if idx := meta.FindKey("max_core"); idx >= 0 {
+		if v, pErr := strconv.ParseUint(meta.Values()[idx], 10, 32); pErr == nil {
+			maxCore = uint32(v)
+		}
+	}
+	return cores, maxCore, nil
+}
+
+// SCC executes remote Strongly Connected Components (`op="scc"`, optionally restricted to `roaringMask`),
+// returning `(componentLabels, numComponents)` (`math.MaxUint32` for masked-out vertices).
+func (fc *FlightClient) SCC(ctx context.Context, graphName string, roaringMask []byte, engine string) ([]uint32, int, error) {
+	t := map[string]any{
+		"graph": graphName,
+		"op":    "scc",
+	}
+	if engine != "" {
+		t["engine"] = engine
+	}
+	if len(roaringMask) > 0 {
+		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)
+	}
+	labels, meta, err := fc.queryU32Column(ctx, t)
+	if err != nil {
+		return nil, 0, err
+	}
+	var numComp int
+	if idx := meta.FindKey("num_components"); idx >= 0 {
+		numComp, _ = strconv.Atoi(meta.Values()[idx])
+	}
+	return labels, numComp, nil
+}
+
+// Betweenness executes remote exact (`kSamples == 0`) or K-pivot sampled (`kSamples > 0`) Brandes
+// Betweenness Centrality (`op="betweenness"`, optionally restricted to `roaringMask`).
+func (fc *FlightClient) Betweenness(ctx context.Context, graphName string, kSamples int, normalized bool, roaringMask []byte, engine string) ([]NodeScore, error) {
+	t := map[string]any{
+		"graph":      graphName,
+		"op":         "betweenness",
+		"k_samples":  kSamples,
+		"normalized": normalized,
+	}
+	if engine != "" {
+		t["engine"] = engine
+	}
+	if len(roaringMask) > 0 {
+		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)
+	}
+	rawTicket, err := json.Marshal(t)
+	if err != nil {
+		return nil, err
+	}
+	rdr, err := fc.QueryRecordReader(ctx, rawTicket)
+	if err != nil {
+		return nil, err
+	}
+	defer rdr.Release()
+
+	var out []NodeScore
+	for rdr.Next() {
+		rec := rdr.Record()
+		idsCol, ok1 := rec.Column(0).(*array.Uint32)
+		scCol, ok2 := rec.Column(1).(*array.Float32)
+		if !ok1 || !ok2 {
+			return nil, fmt.Errorf("tidegraph flight: unexpected betweenness schema %s", rec.Schema())
+		}
+		n := int(rec.NumRows())
+		for i := 0; i < n; i++ {
+			out = append(out, NodeScore{
+				NodeID: idsCol.Value(i),
+				Score:  scCol.Value(i),
+			})
+		}
+	}
+	if err := rdr.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// HITS executes remote Kleinberg Hub & Authority centrality (`op="hits"`, optionally restricted to `roaringMask`).
+func (fc *FlightClient) HITS(ctx context.Context, graphName string, maxIters uint32, tol float32, roaringMask []byte, engine string) ([]FlightHITSNode, error) {
+	if maxIters == 0 {
+		maxIters = 50
+	}
+	if tol <= 0 {
+		tol = 1e-6
+	}
+	t := map[string]any{
+		"graph":     graphName,
+		"op":        "hits",
+		"max_iters": maxIters,
+		"tol":       tol,
+	}
+	if engine != "" {
+		t["engine"] = engine
+	}
+	if len(roaringMask) > 0 {
+		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)
+	}
+	rawTicket, err := json.Marshal(t)
+	if err != nil {
+		return nil, err
+	}
+	rdr, err := fc.QueryRecordReader(ctx, rawTicket)
+	if err != nil {
+		return nil, err
+	}
+	defer rdr.Release()
+
+	var out []FlightHITSNode
+	for rdr.Next() {
+		rec := rdr.Record()
+		if rec.NumCols() < 3 {
+			return nil, fmt.Errorf("tidegraph flight: unexpected HITS column count %d", rec.NumCols())
+		}
+		idsCol, ok1 := rec.Column(0).(*array.Uint32)
+		hubCol, ok2 := rec.Column(1).(*array.Float32)
+		authCol, ok3 := rec.Column(2).(*array.Float32)
+		if !ok1 || !ok2 || !ok3 {
+			return nil, fmt.Errorf("tidegraph flight: unexpected HITS schema %s", rec.Schema())
+		}
+		n := int(rec.NumRows())
+		for i := 0; i < n; i++ {
+			out = append(out, FlightHITSNode{
+				NodeID:    idsCol.Value(i),
+				Hub:       hubCol.Value(i),
+				Authority: authCol.Value(i),
+			})
+		}
+	}
+	if err := rdr.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Propagate executes declarative generalized semiring / synchronous message passing (`op="propagate"`,
+// optionally restricted to `roaringMask`) and decodes single- or multi-channel `ch_0..ch_{C-1}` outputs.
+func (fc *FlightClient) Propagate(ctx context.Context, graphName string, spec any, maxIters uint32, tolL1 float32, roaringMask []byte, engine string) (FlightPropagateResult, error) {
+	if maxIters == 0 {
+		maxIters = 50
+	}
+	if tolL1 <= 0 {
+		tolL1 = 1e-6
+	}
+	t := map[string]any{
+		"graph":     graphName,
+		"op":        "propagate",
+		"spec":      spec,
+		"max_iters": maxIters,
+		"tol_l1":    tolL1,
+	}
+	if engine != "" {
+		t["engine"] = engine
+	}
+	if len(roaringMask) > 0 {
+		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)
+	}
+	rawTicket, err := json.Marshal(t)
+	if err != nil {
+		return FlightPropagateResult{}, err
+	}
+	rdr, err := fc.QueryRecordReader(ctx, rawTicket)
+	if err != nil {
+		return FlightPropagateResult{}, err
+	}
+	defer rdr.Release()
+
+	meta := rdr.Schema().Metadata()
+	var res FlightPropagateResult
+	if idx := meta.FindKey("channels"); idx >= 0 {
+		res.Channels, _ = strconv.Atoi(meta.Values()[idx])
+	}
+	if idx := meta.FindKey("iterations"); idx >= 0 {
+		if v, pErr := strconv.ParseUint(meta.Values()[idx], 10, 32); pErr == nil {
+			res.Iterations = uint32(v)
+		}
+	}
+	if idx := meta.FindKey("residual_l1"); idx >= 0 {
+		if v, pErr := strconv.ParseFloat(meta.Values()[idx], 32); pErr == nil {
+			res.ResidualL1 = float32(v)
+		}
+	}
+
+	for rdr.Next() {
+		rec := rdr.Record()
+		if rec.NumCols() < 2 {
+			return FlightPropagateResult{}, fmt.Errorf("tidegraph flight: unexpected propagate column count %d", rec.NumCols())
+		}
+		idsCol, ok := rec.Column(0).(*array.Uint32)
+		if !ok {
+			return FlightPropagateResult{}, fmt.Errorf("tidegraph flight: propagate col 0 is %T", rec.Column(0))
+		}
+		numCh := int(rec.NumCols()) - 1
+		if res.Channels == 0 {
+			res.Channels = numCh
+		}
+		chCols := make([]*array.Float32, numCh)
+		for c := 0; c < numCh; c++ {
+			fcCol, cOK := rec.Column(c + 1).(*array.Float32)
+			if !cOK {
+				return FlightPropagateResult{}, fmt.Errorf("tidegraph flight: propagate col %d is %T", c+1, rec.Column(c+1))
+			}
+			chCols[c] = fcCol
+		}
+		n := int(rec.NumRows())
+		for i := 0; i < n; i++ {
+			ch := make([]float32, numCh)
+			for c := 0; c < numCh; c++ {
+				ch[c] = chCols[c].Value(i)
+			}
+			res.Nodes = append(res.Nodes, FlightPropagateNode{
+				NodeID:   idsCol.Value(i),
+				Channels: ch,
+			})
+		}
+	}
+	if err := rdr.Err(); err != nil {
+		return FlightPropagateResult{}, err
+	}
+	return res, nil
 }
 
 func (fc *FlightClient) queryEdgeSubgraph(ctx context.Context, ticket map[string]any) (FlightSubgraph, error) {

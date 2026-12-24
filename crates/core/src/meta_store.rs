@@ -336,6 +336,31 @@ mod imp {
                 .map(|g| g.value().to_string()))
         }
 
+        /// Batch-resolve `ids` (`u32`) back to external `UUID`/string keys inside `space_id` in a
+        /// single lock-free MVCC read transaction ($O(K \log N)$ time, $O(K)$ memory).
+        /// Unmapped IDs resolve to `""`, preserving 1:1 positional alignment with `ids`.
+        pub fn resolve_space_nodes(&self, space_id: &str, ids: &[u32]) -> Result<Vec<String>> {
+            let sid = space_id.trim();
+            if sid.is_empty() {
+                return Err(Error::InvalidArgument("space_id must not be empty".into()));
+            }
+            if ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            let read_txn = self.db.begin_read().map_err(redb_err)?;
+            let i2k = read_txn.open_table(SPACE_ID_TO_KEY).map_err(redb_err)?;
+            let mut out = Vec::with_capacity(ids.len());
+            for &id in ids {
+                let key = i2k
+                    .get((sid, id))
+                    .map_err(redb_err)?
+                    .map(|g| g.value().to_string())
+                    .unwrap_or_default();
+                out.push(key);
+            }
+            Ok(out)
+        }
+
         /// Current high-water vertex count allocated inside `space_id`.
         pub fn num_space_nodes(&self, space_id: &str) -> Result<u32> {
             let read_txn = self.db.begin_read().map_err(redb_err)?;
@@ -591,6 +616,10 @@ mod imp {
         }
 
         pub fn lookup_space_key(&self, _space_id: &str, _id: u32) -> Result<Option<String>> {
+            Err(not_enabled())
+        }
+
+        pub fn resolve_space_nodes(&self, _space_id: &str, _ids: &[u32]) -> Result<Vec<String>> {
             Err(not_enabled())
         }
 

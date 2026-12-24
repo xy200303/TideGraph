@@ -97,12 +97,11 @@ impl BinaryOp {
 pub enum KernelExpr {
     /// Scalar floating-point literal.
     Const {
+        #[serde(alias = "value")]
         val: f32,
     },
     /// Read local register `slot` (`0..16`) bound by [`KernelExpr::Let`].
-    Local {
-        slot: u8,
-    },
+    Local { slot: u8 },
     /// Bind `value` into register `slot` (`0..16`) and evaluate `body`.
     Let {
         slot: u8,
@@ -110,15 +109,9 @@ pub enum KernelExpr {
         body: Box<KernelExpr>,
     },
     /// Read a named vertex feature column (`f32`, `i64` timestamp/integer, boolean, or dictionary string ID).
-    NodeAttr {
-        side: NodeSide,
-        col: String,
-    },
+    NodeAttr { side: NodeSide, col: String },
     /// Read coordinate `dim_idx` of a vertex's dense vector.
-    VecElem {
-        side: NodeSide,
-        dim_idx: usize,
-    },
+    VecElem { side: NodeSide, dim_idx: usize },
 
     // ---- Multi-modal pairwise primitives (for `EdgeKernelSpec` & `map_edges_kernel`) ----
     /// L2-normalized cosine similarity $\frac{\langle x_u, x_v \rangle}{\|x_u\|_2 \|x_v\|_2}$.
@@ -130,9 +123,7 @@ pub enum KernelExpr {
     /// Manhattan distance $\|x_u - x_v\|_1$.
     VecL1,
     /// Gaussian RBF similarity $\exp(-\gamma \|x_u - x_v\|_2^2)$.
-    VecRbf {
-        gamma: f32,
-    },
+    VecRbf { gamma: f32 },
     /// Exact IDF-weighted (or unweighted) Jaccard similarity on sparse feature sets.
     SimJaccard,
     /// Szymkiewicz-Simpson overlap coefficient $\frac{w(A_u \cap A_v)}{\min(w(A_u), w(A_v))}$.
@@ -140,28 +131,17 @@ pub enum KernelExpr {
     /// Sorensen-Dice coefficient $\frac{2 w(A_u \cap A_v)}{w(A_u) + w(A_v)}$.
     SimDice,
     /// Asymmetric Tversky similarity $\frac{w(A_u \cap A_v)}{w(A_u \cap A_v) + \alpha w(A_u \setminus A_v) + \beta w(A_v \setminus A_u)}$.
-    SimTversky {
-        alpha: f32,
-        beta: f32,
-    },
+    SimTversky { alpha: f32, beta: f32 },
     /// Intersection weight / shared feature count $w(A_u \cap A_v)$.
     SharedFeatures,
     /// Great-circle Haversine distance in kilometers between `(u.lat, u.lon)` and `(v.lat, v.lon)`.
-    DistHaversine {
-        lat_col: String,
-        lon_col: String,
-    },
+    DistHaversine { lat_col: String, lon_col: String },
 
     // ---- Message-passing & edge primitives (for `PropagateSpec` & `map_edges_kernel`) ----
     /// Read current vertex state for the active channel being propagated (`u` or `v`).
-    CurrentState {
-        side: NodeSide,
-    },
+    CurrentState { side: NodeSide },
     /// Read current vertex state for an explicit channel index `channel`.
-    State {
-        side: NodeSide,
-        channel: u16,
-    },
+    State { side: NodeSide, channel: u16 },
     /// Read `init_state[v, current_channel]` (for residual / teleport updates).
     InitStateV,
     /// Aggregated incoming message value for vertex $v$ (`update_expr` only).
@@ -173,30 +153,24 @@ pub enum KernelExpr {
     /// Existing edge timestamp `ts_ms` (`i64` converted or compared exactly).
     EdgeTimestamp,
     /// Read a named extra Arrow edge property column.
-    EdgeAttr {
-        col: String,
-    },
+    EdgeAttr { col: String },
     /// Unweighted out-degree of `u` or `v`.
-    OutDegree {
-        side: NodeSide,
-    },
+    OutDegree { side: NodeSide },
     /// Unweighted in-degree of `u` or `v`.
-    InDegree {
-        side: NodeSide,
-    },
+    InDegree { side: NodeSide },
     /// Sum of outgoing edge weights of `u` or `v`.
-    OutWeightSum {
-        side: NodeSide,
-    },
+    OutWeightSum { side: NodeSide },
     /// Current 0-based superstep iteration index as `f32`.
     Iter,
 
     // ---- Algebra & branching ----
     Unary {
+        #[serde(alias = "unary_op", alias = "fn")]
         func: UnaryOp,
         arg: Box<KernelExpr>,
     },
     Binary {
+        #[serde(alias = "bin_op", alias = "fn")]
         func: BinaryOp,
         lhs: Box<KernelExpr>,
         rhs: Box<KernelExpr>,
@@ -671,6 +645,84 @@ impl NodeFeatureTable {
         let mut nt: Self = serde_json::from_str(raw)?;
         nt.ensure_derived_caches()?;
         Ok(nt)
+    }
+
+    /// Project a compact subset of rows (`allowed` 0-based vertex IDs) when executing masked operators.
+    pub fn select_rows(&self, allowed: &[u32]) -> Self {
+        let sub_n = allowed.len();
+        let node_names = self.node_names.as_ref().map(|ns| {
+            allowed
+                .iter()
+                .map(|&u| ns.get(u as usize).cloned().unwrap_or_default())
+                .collect()
+        });
+        let f32_cols = self
+            .f32_cols
+            .iter()
+            .map(|(name, col)| {
+                let sliced: Vec<f32> = allowed
+                    .iter()
+                    .map(|&u| col.get(u as usize).copied().unwrap_or(0.0))
+                    .collect();
+                (name.clone(), sliced)
+            })
+            .collect();
+        let i64_cols = self
+            .i64_cols
+            .iter()
+            .map(|(name, col)| {
+                let sliced: Vec<i64> = allowed
+                    .iter()
+                    .map(|&u| col.get(u as usize).copied().unwrap_or(0))
+                    .collect();
+                (name.clone(), sliced)
+            })
+            .collect();
+        let raw_vectors = self.raw_vectors.as_ref().map(|(dim, flat)| {
+            let d = *dim;
+            let mut out = Vec::with_capacity(sub_n * d);
+            for &u in allowed {
+                let start = (u as usize) * d;
+                if start + d <= flat.len() {
+                    out.extend_from_slice(&flat[start..(start + d)]);
+                } else {
+                    out.resize(out.len() + d, 0.0);
+                }
+            }
+            (d, out)
+        });
+        let raw_sparse = self.raw_sparse.as_ref().map(|sp| {
+            let mut indptr = Vec::with_capacity(sub_n + 1);
+            indptr.push(0_i64);
+            let mut indices = Vec::new();
+            for &u in allowed {
+                let idx = u as usize;
+                if idx + 1 < sp.indptr.len() {
+                    let s = sp.indptr[idx].max(0) as usize;
+                    let e = sp.indptr[idx + 1].max(0) as usize;
+                    if s <= e && e <= sp.indices.len() {
+                        indices.extend_from_slice(&sp.indices[s..e]);
+                    }
+                }
+                indptr.push(indices.len() as i64);
+            }
+            RawSparseColumns {
+                num_entities: sub_n,
+                indptr,
+                indices,
+                idf_weights: sp.idf_weights.clone(),
+            }
+        });
+        Self {
+            num_nodes: sub_n,
+            node_names,
+            f32_cols,
+            i64_cols,
+            raw_vectors,
+            raw_sparse,
+            norm_vectors: None,
+            sparse_features: None,
+        }
     }
 
     pub fn with_node_names(mut self, names: Vec<String>) -> Result<Self> {

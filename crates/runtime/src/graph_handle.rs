@@ -300,17 +300,20 @@ impl std::fmt::Debug for Graph {
 }
 
 impl Graph {
-    /// Wrap an in-memory [`CsrGraph`] into a unified [`Graph`] handle.
-    pub fn from_csr(csr: CsrGraph) -> Self {
+    ///Wrap an already-shared `Arc<CsrGraph>` into a unified [`Graph`] handle with zero CSR array copying.
+    pub fn from_csr_arc(csr: Arc<CsrGraph>) -> Self {
         ensure_builtin_backends();
         Self {
             backing: GraphBacking::InMemory {
-                state: Box::new(InMemoryGraphState::new(Fragment::from_single_csr(
-                    Arc::new(csr),
-                ))),
+                state: Box::new(InMemoryGraphState::new(Fragment::from_single_csr(csr))),
             },
             cache: BackendCache::new(),
         }
+    }
+
+    /// Wrap an in-memory [`CsrGraph`] into a unified [`Graph`] handle.
+    pub fn from_csr(csr: CsrGraph) -> Self {
+        Self::from_csr_arc(Arc::new(csr))
     }
 
     /// Wrap a partitioned [`Fragment`] into a unified [`Graph`] handle.

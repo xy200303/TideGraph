@@ -29,7 +29,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0 OR MIT"
@@ -81,15 +81,15 @@ tower = "0.4"
 url = "2.5"
 wgpu = { version = "23" }
 
-tg-core = { version = "0.5.0", path = "crates/core" }
-tg-model = { version = "0.5.0", path = "crates/model" }
-tg-backend = { version = "0.5.0", path = "crates/backend" }
-tg-kernels-cpu = { version = "0.5.0", path = "crates/kernels-cpu" }
-tg-kernels-gpu = { version = "0.5.0", path = "crates/kernels-gpu" }
-tg-analytics-cpu = { version = "0.5.0", path = "crates/analytics-cpu" }
-tg-analytics-gpu = { version = "0.5.0", path = "crates/analytics-gpu" }
-tg-distributed = { version = "0.5.0", path = "crates/distributed" }
-tg-runtime = { version = "0.5.0", path = "crates/runtime" }
+tg-core = { version = "0.5.1", path = "crates/core" }
+tg-model = { version = "0.5.1", path = "crates/model" }
+tg-backend = { version = "0.5.1", path = "crates/backend" }
+tg-kernels-cpu = { version = "0.5.1", path = "crates/kernels-cpu" }
+tg-kernels-gpu = { version = "0.5.1", path = "crates/kernels-gpu" }
+tg-analytics-cpu = { version = "0.5.1", path = "crates/analytics-cpu" }
+tg-analytics-gpu = { version = "0.5.1", path = "crates/analytics-gpu" }
+tg-distributed = { version = "0.5.1", path = "crates/distributed" }
+tg-runtime = { version = "0.5.1", path = "crates/runtime" }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"

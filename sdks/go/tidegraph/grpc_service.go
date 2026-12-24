@@ -483,6 +483,25 @@ func (r internNodesWireReq) marshalWire() []byte {
 	return b
 }
 
+type resolveNodesWireReq struct {
+	spaceID string
+	ids     []uint32
+}
+
+func (r resolveNodesWireReq) marshalWire() []byte {
+	var b []byte
+	b = appendString(b, 1, r.spaceID)
+	if len(r.ids) > 0 {
+		var packed []byte
+		for _, id := range r.ids {
+			packed = protowire.AppendVarint(packed, uint64(id))
+		}
+		b = protowire.AppendTag(b, 2, protowire.BytesType)
+		b = protowire.AppendBytes(b, packed)
+	}
+	return b
+}
+
 func (r ApplyDeltaRequest) marshalWire() []byte {
 	var b []byte
 	b = appendString(b, 1, r.SpaceID)
@@ -829,6 +848,24 @@ func (r *internNodesWireResp) unmarshalWire(data []byte) error {
 	})
 }
 
+type resolveNodesWireResp struct {
+	keys []string
+}
+
+func (r *resolveNodesWireResp) unmarshalWire(data []byte) error {
+	return walkWire(data, func(num protowire.Number, _ protowire.Type, val []byte) error {
+		if num != 1 {
+			return nil
+		}
+		s, err := readString(val)
+		if err != nil {
+			return err
+		}
+		r.keys = append(r.keys, s)
+		return nil
+	})
+}
+
 func (r *CompactSpaceResult) unmarshalWire(data []byte) error {
 	return walkWire(data, func(num protowire.Number, _ protowire.Type, val []byte) error {
 		switch num {
@@ -1159,6 +1196,14 @@ func (fc *FlightClient) InternSpaceNodes(ctx context.Context, spaceID string, ke
 	var out internNodesWireResp
 	err := fc.invokeProto(ctx, "InternSpaceNodes", internNodesWireReq{spaceID: spaceID, keys: keys}, &out)
 	return out.ids, err
+}
+
+// ResolveSpaceNodes batch-resolves dense `u32` vertex IDs back to their external string/UUIDv7 keys
+// in `O(len(ids))` without scanning the full space dictionary. Unmapped IDs return `""`.
+func (fc *FlightClient) ResolveSpaceNodes(ctx context.Context, spaceID string, ids []uint32) ([]string, error) {
+	var out resolveNodesWireResp
+	err := fc.invokeProto(ctx, "ResolveSpaceNodes", resolveNodesWireReq{spaceID: spaceID, ids: ids}, &out)
+	return out.keys, err
 }
 
 // ApplyDelta applies an atomic micro-CSR delta batch (upserts, tombstones, node types) and advances
