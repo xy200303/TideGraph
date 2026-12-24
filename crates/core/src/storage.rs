@@ -225,27 +225,31 @@ pub fn import_graph_ipc_mmap(path: &Path) -> Result<CsrGraph> {
     // SAFETY: Read-only memory mapping over local immutable Arrow IPC graph buffers.
     let edges_mmap = unsafe { MmapOptions::new().map(&edges_file)? };
     let mut edges_reader = IpcFileReader::try_new(std::io::Cursor::new(&edges_mmap[..]), None)?;
-    let edges_batch = edges_reader
-        .next()
-        .ok_or_else(|| Error::InvalidArgument("empty graph edges IPC file".into()))??;
-    let indices_col = edges_batch
-        .column(0)
-        .as_any()
-        .downcast_ref::<UInt32Array>()
-        .ok_or_else(|| Error::InvalidArgument("expected UInt32 indices column".into()))?;
-    let weights_col = edges_batch
-        .column(1)
-        .as_any()
-        .downcast_ref::<Float32Array>()
-        .ok_or_else(|| Error::InvalidArgument("expected Float32 weights column".into()))?;
+    let mut all_indices: Vec<u32> = Vec::new();
+    let mut all_weights: Vec<f32> = Vec::new();
+    let mut saw_edges_batch = false;
+    for batch_res in &mut edges_reader {
+        saw_edges_batch = true;
+        let edges_batch = batch_res?;
+        let indices_col = edges_batch
+            .column(0)
+            .as_any()
+            .downcast_ref::<UInt32Array>()
+            .ok_or_else(|| Error::InvalidArgument("expected UInt32 indices column".into()))?;
+        let weights_col = edges_batch
+            .column(1)
+            .as_any()
+            .downcast_ref::<Float32Array>()
+            .ok_or_else(|| Error::InvalidArgument("expected Float32 weights column".into()))?;
+        all_indices.extend_from_slice(indices_col.values());
+        all_weights.extend_from_slice(weights_col.values());
+    }
+    if !saw_edges_batch {
+        return Err(Error::InvalidArgument("empty graph edges IPC file".into()));
+    }
 
-    let mut graph = CsrGraph::new_with_direction(
-        num_nodes,
-        indptr,
-        indices_col.values().to_vec(),
-        weights_col.values().to_vec(),
-        directed,
-    )?;
+    let mut graph =
+        CsrGraph::new_with_direction(num_nodes, indptr, all_indices, all_weights, directed)?;
 
     let names_path = path.with_extension("names.arrow");
     if names_path.exists() {
@@ -253,17 +257,19 @@ pub fn import_graph_ipc_mmap(path: &Path) -> Result<CsrGraph> {
         // SAFETY: Read-only memory mapping over local immutable Arrow IPC node name table.
         let names_mmap = unsafe { MmapOptions::new().map(&names_file)? };
         let mut names_reader = IpcFileReader::try_new(std::io::Cursor::new(&names_mmap[..]), None)?;
-        if let Some(batch_res) = names_reader.next() {
+        let mut names = Vec::with_capacity(num_nodes);
+        for batch_res in &mut names_reader {
             let names_batch = batch_res?;
             let names_col = names_batch
                 .column(0)
                 .as_any()
                 .downcast_ref::<StringArray>()
                 .ok_or_else(|| Error::InvalidArgument("expected Utf8 node name column".into()))?;
-            let mut names = Vec::with_capacity(names_col.len());
             for i in 0..names_col.len() {
                 names.push(names_col.value(i).to_string());
             }
+        }
+        if !names.is_empty() || num_nodes == 0 {
             graph = graph.with_node_names(Some(names))?;
         }
     }
@@ -274,7 +280,10 @@ pub fn import_graph_ipc_mmap(path: &Path) -> Result<CsrGraph> {
         // SAFETY: Read-only memory mapping over local immutable Arrow IPC edge timestamp table.
         let ts_mmap = unsafe { MmapOptions::new().map(&ts_file)? };
         let mut ts_reader = IpcFileReader::try_new(std::io::Cursor::new(&ts_mmap[..]), None)?;
-        if let Some(batch_res) = ts_reader.next() {
+        let mut all_ts: Vec<i64> = Vec::new();
+        let mut saw_ts_batch = false;
+        for batch_res in &mut ts_reader {
+            saw_ts_batch = true;
             let ts_batch = batch_res?;
             let ts_col = ts_batch
                 .column(0)
@@ -283,7 +292,10 @@ pub fn import_graph_ipc_mmap(path: &Path) -> Result<CsrGraph> {
                 .ok_or_else(|| {
                     Error::InvalidArgument("expected Int64 timestamp_ms column".into())
                 })?;
-            graph = graph.with_timestamps_ms(Some(ts_col.values().to_vec()))?;
+            all_ts.extend_from_slice(ts_col.values());
+        }
+        if saw_ts_batch {
+            graph = graph.with_timestamps_ms(Some(all_ts))?;
         }
     }
 

@@ -232,3 +232,19 @@ func cgoImplicitGraphHITS(_ unsafe.Pointer, _ uint32, _ float32) ([]float32, []f
 func cgoImplicitGraphMaterializeTopK(_ unsafe.Pointer, _ int, _ float32) (*Graph, error) {
 	return nil, ErrCgoNotEnabledBuild
 }
+
+func cgoGraphCompactToIPC(_ unsafe.Pointer, _ string) error {
+	return ErrCgoNotEnabledBuild
+}
+
+func cgoExportPG(_ unsafe.Pointer, _, _ string) (int, error) {
+	return 0, ErrCgoNotEnabledBuild
+}
+
+func cgoExportNodeScoresPG(_ unsafe.Pointer, _, _ string, _ []float32) (int, error) {
+	return 0, ErrCgoNotEnabledBuild
+}
+
+func cgoExportNodeLabelsPG(_ unsafe.Pointer, _, _ string, _ []uint32) (int, error) {
+	return 0, ErrCgoNotEnabledBuild
+}

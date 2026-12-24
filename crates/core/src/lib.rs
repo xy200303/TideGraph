@@ -9,6 +9,7 @@ pub mod encoder;
 pub mod error;
 pub mod graph;
 pub mod petgraph_adapter;
+pub mod pg_stream;
 pub mod storage;
 
 pub use arrow_array::RecordBatch;
@@ -29,6 +30,16 @@ pub use graph::{
     EntityTileShard, IncomingCscIndex, VectorTileShard,
 };
 pub use petgraph_adapter::{BitVisitMap, CsrEdgeRef};
+pub use pg_stream::{
+    DEFAULT_PG_CHUNK_NODES, PG_COPY_BINARY_SIGNATURE, PgColKind, PgEdgeOpts,
+    encode_pg_copy_catalog_edges_binary, encode_pg_copy_edges_binary,
+    encode_pg_copy_node_labels_binary, encode_pg_copy_node_scores_binary, export_catalog_pg,
+    export_graph_pg, export_node_labels_pg as core_export_node_labels_pg,
+    export_node_scores_pg as core_export_node_scores_pg, has_postgres_connector, import_graph_pg,
+    import_graph_pg_with, load_vectors_pg as core_load_vectors_pg, parse_pg_copy_edges_binary,
+    parse_pg_copy_nodes_binary, parse_pg_copy_target, parse_pg_copy_vectors_binary,
+    sanitize_pg_select_query, scan_graph_pg, scan_graph_pg_with,
+};
 pub use storage::{
     export_graph_csv, export_graph_graphar, export_graph_ipc, import_graph_csr, import_graph_csv,
     import_graph_edges, import_graph_graphar, import_graph_ipc_mmap, load_features_csv,

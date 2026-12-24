@@ -1656,4 +1656,408 @@ impl DeltaOverlay {
             .with_node_properties(node_props)?
             .with_edge_properties(edge_props)
     }
+
+    /// Visit merged destination-sorted `(dst, weight, timestamp_ms, base_edge_pos)` entries for
+    /// `node_id` using a reusable `delta_buf` scratch vector (zero allocation on clean base rows).
+    fn visit_merged_row_with_scratch<F>(
+        &self,
+        base: &CsrGraph,
+        node_id: usize,
+        delta_buf: &mut Vec<(u32, f32, Option<i64>)>,
+        mut f: F,
+    ) where
+        F: FnMut(u32, f32, Option<i64>, usize),
+    {
+        let u = node_id as u32;
+        let tset = self.tombstones.get(&u);
+        let umap = self.upserts.get(&u);
+
+        let (b_start, b_end) = if node_id < base.num_nodes {
+            (
+                base.indptr[node_id] as usize,
+                base.indptr[node_id + 1] as usize,
+            )
+        } else {
+            (0, 0)
+        };
+
+        if tset.is_none_or(|s| s.is_empty()) && umap.is_none_or(|m| m.is_empty()) {
+            for pos in b_start..b_end {
+                let ts = base.timestamps_ms.as_ref().map(|t| t[pos]);
+                f(base.indices[pos], base.weights[pos], ts, pos);
+            }
+            return;
+        }
+
+        delta_buf.clear();
+        if let Some(m) = umap {
+            delta_buf.extend(m.iter().map(|(&v, &(w, ts))| (v, w, ts)));
+            delta_buf.sort_unstable_by_key(|&(v, _, _)| v);
+        }
+
+        let mut i = b_start;
+        let mut j = 0_usize;
+        while i < b_end || j < delta_buf.len() {
+            if i < b_end {
+                let bv = base.indices[i];
+                if tset.is_some_and(|s| s.contains(&bv))
+                    || umap.is_some_and(|m| m.contains_key(&bv))
+                {
+                    i += 1;
+                    continue;
+                }
+                if j < delta_buf.len() && delta_buf[j].0 < bv {
+                    let (dv, dw, dts) = delta_buf[j];
+                    f(dv, dw, dts, usize::MAX);
+                    j += 1;
+                } else {
+                    let bts = base.timestamps_ms.as_ref().map(|t| t[i]);
+                    f(bv, base.weights[i], bts, i);
+                    i += 1;
+                }
+            } else {
+                let (dv, dw, dts) = delta_buf[j];
+                f(dv, dw, dts, usize::MAX);
+                j += 1;
+            }
+        }
+    }
+
+    /// Extract the induced subgraph over `keep_nodes` directly from `base` + `self` without
+    /// compacting unvisited rows of `base` ($O(|V_{\text{keep}}| + \sum_{u \in V_{\text{keep}}} d(u))$).
+    pub fn induced_subgraph(&self, base: &CsrGraph, keep_nodes: &[u32]) -> Result<CsrGraph> {
+        if self.is_empty() {
+            return base.induced_subgraph(keep_nodes);
+        }
+        let n = self.effective_num_nodes(base);
+        let mut unique_nodes: Vec<u32> = Vec::with_capacity(keep_nodes.len());
+        for &u in keep_nodes {
+            if (u as usize) >= n {
+                return Err(Error::InvalidArgument(format!(
+                    "induced_subgraph vertex {} exceeds num_nodes {}",
+                    u, n
+                )));
+            }
+            unique_nodes.push(u);
+        }
+        unique_nodes.sort_unstable();
+        unique_nodes.dedup();
+
+        let sub_n = unique_nodes.len();
+        if sub_n == 0 {
+            return CsrGraph::new_with_direction(0, vec![0], Vec::new(), Vec::new(), base.directed);
+        }
+
+        let mut old_to_new: AHashMap<u32, u32> = AHashMap::with_capacity(sub_n);
+        for (new_id, &old_id) in unique_nodes.iter().enumerate() {
+            old_to_new.insert(old_id, new_id as u32);
+        }
+
+        let keep_ts = base.timestamps_ms.is_some() || self.has_timestamps;
+        let keep_edge_props = base.edge_properties.is_some();
+
+        let mut indptr = Vec::with_capacity(sub_n + 1);
+        indptr.push(0_i64);
+        let mut indices = Vec::new();
+        let mut weights = Vec::new();
+        let mut sub_ts = if keep_ts { Some(Vec::new()) } else { None };
+        let mut edge_prop_gather = if keep_edge_props {
+            Some(Vec::new())
+        } else {
+            None
+        };
+        let mut delta_buf: Vec<(u32, f32, Option<i64>)> = Vec::new();
+
+        for &old_u in &unique_nodes {
+            let start_out = indices.len();
+            self.visit_merged_row_with_scratch(
+                base,
+                old_u as usize,
+                &mut delta_buf,
+                |old_v, w, ts, base_pos| {
+                    if let Some(&new_v) = old_to_new.get(&old_v) {
+                        indices.push(new_v);
+                        weights.push(w);
+                        if let Some(ref mut t_vec) = sub_ts {
+                            t_vec.push(ts.unwrap_or(0));
+                        }
+                        if let Some(ref mut ep_vec) = edge_prop_gather {
+                            ep_vec.push(base_pos);
+                        }
+                    }
+                },
+            );
+            if !base.rows_sorted && indices.len() - start_out > 1 {
+                let len = indices.len() - start_out;
+                let mut perm: Vec<usize> = (0..len).collect();
+                perm.sort_unstable_by_key(|&k| indices[start_out + k]);
+                let orig_idx = indices[start_out..].to_vec();
+                let orig_w = weights[start_out..].to_vec();
+                let orig_ts = sub_ts.as_ref().map(|t| t[start_out..].to_vec());
+                let orig_ep = edge_prop_gather.as_ref().map(|ep| ep[start_out..].to_vec());
+                for (dst_k, src_k) in perm.into_iter().enumerate() {
+                    indices[start_out + dst_k] = orig_idx[src_k];
+                    weights[start_out + dst_k] = orig_w[src_k];
+                    if let (Some(t_vec), Some(ot)) = (sub_ts.as_mut(), orig_ts.as_ref()) {
+                        t_vec[start_out + dst_k] = ot[src_k];
+                    }
+                    if let (Some(ep_vec), Some(oep)) = (edge_prop_gather.as_mut(), orig_ep.as_ref())
+                    {
+                        ep_vec[start_out + dst_k] = oep[src_k];
+                    }
+                }
+            }
+            indptr.push(indices.len() as i64);
+        }
+
+        let sub_names = base.node_names.as_ref().map(|names| {
+            unique_nodes
+                .iter()
+                .map(|&old_id| {
+                    let idx = old_id as usize;
+                    if idx < names.len() {
+                        names[idx].clone()
+                    } else {
+                        idx.to_string()
+                    }
+                })
+                .collect()
+        });
+
+        let sub_node_props = match base.node_properties {
+            Some(ref np) => {
+                let np_rows = np.num_rows();
+                let node_rows: Vec<usize> = unique_nodes
+                    .iter()
+                    .map(|&id| {
+                        let idx = id as usize;
+                        if idx < np_rows { idx } else { usize::MAX }
+                    })
+                    .collect();
+                Some(take_record_batch_rows(np, &node_rows)?)
+            }
+            None => None,
+        };
+
+        let sub_edge_props = match (&base.edge_properties, &edge_prop_gather) {
+            (Some(ep), Some(gather)) => Some(take_record_batch_rows(ep, gather)?),
+            _ => None,
+        };
+
+        CsrGraph::new_with_direction(sub_n, indptr, indices, weights, base.directed)?
+            .with_node_names(sub_names)?
+            .with_timestamps_ms(sub_ts)?
+            .with_node_properties(sub_node_props)?
+            .with_edge_properties(sub_edge_props)
+    }
+
+    /// Extract the $k$-hop outgoing neighborhood induced subgraph around `seeds` by merging
+    /// `base` and `self` only on visited local vertices (zero full-graph compaction).
+    pub fn subgraph(&self, base: &CsrGraph, seeds: &[u32], hops: usize) -> Result<CsrGraph> {
+        if self.is_empty() {
+            return base.subgraph(seeds, hops);
+        }
+        let n = self.effective_num_nodes(base);
+        let mut visited = AHashMap::<u32, usize>::new();
+        let mut queue = std::collections::VecDeque::<(u32, usize)>::new();
+
+        for &s in seeds {
+            if (s as usize) >= n {
+                return Err(Error::InvalidArgument(format!(
+                    "seed {} exceeds num_nodes {}",
+                    s, n
+                )));
+            }
+            if !visited.contains_key(&s) {
+                visited.insert(s, 0);
+                queue.push_back((s, 0));
+            }
+        }
+
+        let mut delta_buf: Vec<(u32, f32, Option<i64>)> = Vec::new();
+        while let Some((u, depth)) = queue.pop_front() {
+            if depth >= hops {
+                continue;
+            }
+            self.visit_merged_row_with_scratch(
+                base,
+                u as usize,
+                &mut delta_buf,
+                |v, _w, _ts, _pos| {
+                    if !visited.contains_key(&v) {
+                        visited.insert(v, depth + 1);
+                        queue.push_back((v, depth + 1));
+                    }
+                },
+            );
+        }
+
+        let keep: Vec<u32> = visited.into_keys().collect();
+        self.induced_subgraph(base, &keep)
+    }
+
+    /// Stream a single-pass two-pointer linear merge of `base` + `self` directly into 64-byte
+    /// aligned Arrow IPC files (`<path>.indptr.arrow`, `<path>.edges.arrow`, and optional
+    /// `<path>.names.arrow` / `<path>.timestamps.arrow`) in bounded `1_048_576`-edge batches,
+    /// avoiding a second full in-memory copy of `base`.
+    pub fn compact_to_ipc(&self, base: &CsrGraph, path: &std::path::Path) -> Result<()> {
+        if self.is_empty() {
+            return crate::storage::export_graph_ipc(base, path);
+        }
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+
+        const EDGE_FLUSH_BATCH: usize = 1_048_576;
+        let n = self.effective_num_nodes(base);
+        let keep_ts = base.timestamps_ms.is_some() || self.has_timestamps;
+
+        let edges_schema = Arc::new(Schema::new(vec![
+            Field::new("indices", DataType::UInt32, false),
+            Field::new("weights", DataType::Float32, false),
+        ]));
+        let edges_file = std::fs::File::create(path.with_extension("edges.arrow"))?;
+        let mut edges_writer = arrow_ipc::writer::FileWriter::try_new(edges_file, &edges_schema)?;
+
+        let ts_path = path.with_extension("timestamps.arrow");
+        let ts_schema = Arc::new(Schema::new(vec![Field::new(
+            "timestamp_ms",
+            DataType::Int64,
+            false,
+        )]));
+        let mut ts_writer = if keep_ts {
+            let f = std::fs::File::create(&ts_path)?;
+            Some(arrow_ipc::writer::FileWriter::try_new(f, &ts_schema)?)
+        } else {
+            if ts_path.exists() {
+                let _ = std::fs::remove_file(&ts_path);
+            }
+            None
+        };
+
+        let mut indptr = Vec::with_capacity(n + 1);
+        indptr.push(0_i64);
+        let mut total_edges = 0_i64;
+
+        let mut chunk_indices: Vec<u32> = Vec::with_capacity(EDGE_FLUSH_BATCH);
+        let mut chunk_weights: Vec<f32> = Vec::with_capacity(EDGE_FLUSH_BATCH);
+        let mut chunk_ts: Vec<i64> = if keep_ts {
+            Vec::with_capacity(EDGE_FLUSH_BATCH)
+        } else {
+            Vec::new()
+        };
+        let mut delta_buf: Vec<(u32, f32, Option<i64>)> = Vec::new();
+        let mut wrote_edge_batch = false;
+
+        let flush_edges = |c_idx: &mut Vec<u32>,
+                           c_wt: &mut Vec<f32>,
+                           c_ts: &mut Vec<i64>,
+                           ew: &mut arrow_ipc::writer::FileWriter<std::fs::File>,
+                           tw: &mut Option<arrow_ipc::writer::FileWriter<std::fs::File>>,
+                           wrote: &mut bool|
+         -> Result<()> {
+            let batch = RecordBatch::try_new(
+                Arc::clone(&edges_schema),
+                vec![
+                    Arc::new(UInt32Array::from(std::mem::take(c_idx))),
+                    Arc::new(Float32Array::from(std::mem::take(c_wt))),
+                ],
+            )?;
+            ew.write(&batch)?;
+            if let Some(ref mut t_writer) = *tw {
+                let tb = RecordBatch::try_new(
+                    Arc::clone(&ts_schema),
+                    vec![Arc::new(Int64Array::from(std::mem::take(c_ts)))],
+                )?;
+                t_writer.write(&tb)?;
+            }
+            *wrote = true;
+            Ok(())
+        };
+
+        for u_idx in 0..n {
+            let mut row_deg = 0_i64;
+            self.visit_merged_row_with_scratch(base, u_idx, &mut delta_buf, |v, w, ts, _pos| {
+                chunk_indices.push(v);
+                chunk_weights.push(w);
+                if keep_ts {
+                    chunk_ts.push(ts.unwrap_or(0));
+                }
+                row_deg += 1;
+            });
+            total_edges += row_deg;
+            indptr.push(total_edges);
+
+            if chunk_indices.len() >= EDGE_FLUSH_BATCH {
+                flush_edges(
+                    &mut chunk_indices,
+                    &mut chunk_weights,
+                    &mut chunk_ts,
+                    &mut edges_writer,
+                    &mut ts_writer,
+                    &mut wrote_edge_batch,
+                )?;
+                chunk_indices.reserve(EDGE_FLUSH_BATCH);
+                chunk_weights.reserve(EDGE_FLUSH_BATCH);
+                if keep_ts {
+                    chunk_ts.reserve(EDGE_FLUSH_BATCH);
+                }
+            }
+        }
+
+        if !chunk_indices.is_empty() || !wrote_edge_batch {
+            flush_edges(
+                &mut chunk_indices,
+                &mut chunk_weights,
+                &mut chunk_ts,
+                &mut edges_writer,
+                &mut ts_writer,
+                &mut wrote_edge_batch,
+            )?;
+        }
+        edges_writer.finish()?;
+        if let Some(mut tw) = ts_writer {
+            tw.finish()?;
+        }
+
+        let mut meta = std::collections::HashMap::new();
+        meta.insert("directed".to_string(), base.directed.to_string());
+        let indptr_schema = Arc::new(
+            Schema::new(vec![Field::new("indptr", DataType::Int64, false)]).with_metadata(meta),
+        );
+        let indptr_batch = RecordBatch::try_new(
+            Arc::clone(&indptr_schema),
+            vec![Arc::new(Int64Array::from(indptr))],
+        )?;
+        {
+            let file = std::fs::File::create(path.with_extension("indptr.arrow"))?;
+            let mut writer = arrow_ipc::writer::FileWriter::try_new(file, &indptr_schema)?;
+            writer.write(&indptr_batch)?;
+            writer.finish()?;
+        }
+
+        let names_path = path.with_extension("names.arrow");
+        if let Some(ref base_names) = base.node_names {
+            let mut names = base_names.clone();
+            while names.len() < n {
+                names.push(names.len().to_string());
+            }
+            let names_schema =
+                Arc::new(Schema::new(vec![Field::new("name", DataType::Utf8, false)]));
+            let names_batch = RecordBatch::try_new(
+                Arc::clone(&names_schema),
+                vec![Arc::new(StringArray::from(names))],
+            )?;
+            let file = std::fs::File::create(&names_path)?;
+            let mut writer = arrow_ipc::writer::FileWriter::try_new(file, &names_schema)?;
+            writer.write(&names_batch)?;
+            writer.finish()?;
+        } else if names_path.exists() {
+            let _ = std::fs::remove_file(&names_path);
+        }
+
+        Ok(())
+    }
 }

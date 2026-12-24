@@ -118,6 +118,15 @@ struct CsvFeatureOpts {
     std::string cache_dir{};
 };
 
+struct PgEdgeOpts {
+    bool directed{true};
+    bool direct_node_ids{false};
+    size_t num_nodes_hint{0};
+    std::string nodes_query{};
+    size_t chunk_nodes{65536};
+    std::string cache_dir{};
+};
+
 struct AStarResult {
     bool found{false};
     float distance{0.0f};
@@ -606,6 +615,42 @@ public:
     void compact() {
         check_status(tg_graph_compact(ptr_));
         refresh_stats();
+    }
+
+    void compact_to_ipc(const std::string& ipc_path) const {
+        check_status(tg_graph_compact_to_ipc(ptr_, ipc_path.c_str()));
+    }
+
+    size_t export_pg(const std::string& dsn, const std::string& table) const {
+        size_t rows = 0;
+        check_status(tg_export_pg(ptr_, dsn.c_str(), table.c_str(), &rows));
+        return rows;
+    }
+
+    size_t export_node_scores_pg(
+        const std::string& dsn,
+        const std::string& table,
+        std::span<const float> scores
+    ) const {
+        size_t rows = 0;
+        check_status(tg_export_node_scores_pg(
+            ptr_, dsn.c_str(), table.c_str(),
+            scores.empty() ? nullptr : scores.data(), scores.size(), &rows
+        ));
+        return rows;
+    }
+
+    size_t export_node_labels_pg(
+        const std::string& dsn,
+        const std::string& table,
+        std::span<const uint32_t> labels
+    ) const {
+        size_t rows = 0;
+        check_status(tg_export_node_labels_pg(
+            ptr_, dsn.c_str(), table.c_str(),
+            labels.empty() ? nullptr : labels.data(), labels.size(), &rows
+        ));
+        return rows;
     }
 
     [[nodiscard]] size_t pending_delta_edges() const {
@@ -1118,6 +1163,59 @@ private:
 [[nodiscard]] inline VectorSet load_vectors(std::span<const float> flat_data, size_t dim) {
     TgVectorSet* out = nullptr;
     check_status(tg_load_vectors(flat_data.data(), flat_data.size(), dim, &out));
+    return VectorSet(out);
+}
+
+[[nodiscard]] inline Graph import_pg(
+    const std::string& dsn,
+    const std::string& query,
+    bool directed = true
+) {
+    TgGraph* out = nullptr;
+    check_status(tg_import_pg(dsn.c_str(), query.c_str(), directed, &out));
+    return Graph(out);
+}
+
+[[nodiscard]] inline Graph import_pg(
+    const std::string& dsn,
+    const std::string& query,
+    const PgEdgeOpts& opts
+) {
+    TgPgEdgeOptions c_opts{};
+    c_opts.directed = opts.directed;
+    c_opts.direct_node_ids = opts.direct_node_ids;
+    c_opts.num_nodes_hint = opts.num_nodes_hint;
+    c_opts.nodes_query = opts.nodes_query.empty() ? nullptr : opts.nodes_query.c_str();
+    c_opts.chunk_nodes = opts.chunk_nodes;
+    c_opts.cache_dir = opts.cache_dir.empty() ? nullptr : opts.cache_dir.c_str();
+    TgGraph* out = nullptr;
+    check_status(tg_import_pg_ex(dsn.c_str(), query.c_str(), &c_opts, &out));
+    return Graph(out);
+}
+
+[[nodiscard]] inline Graph scan_pg(
+    const std::string& dsn,
+    const std::string& query,
+    const PgEdgeOpts& opts = {}
+) {
+    TgPgEdgeOptions c_opts{};
+    c_opts.directed = opts.directed;
+    c_opts.direct_node_ids = opts.direct_node_ids;
+    c_opts.num_nodes_hint = opts.num_nodes_hint;
+    c_opts.nodes_query = opts.nodes_query.empty() ? nullptr : opts.nodes_query.c_str();
+    c_opts.chunk_nodes = opts.chunk_nodes;
+    c_opts.cache_dir = opts.cache_dir.empty() ? nullptr : opts.cache_dir.c_str();
+    TgGraph* out = nullptr;
+    check_status(tg_scan_pg(dsn.c_str(), query.c_str(), &c_opts, &out));
+    return Graph(out);
+}
+
+[[nodiscard]] inline VectorSet load_vectors_pg(
+    const std::string& dsn,
+    const std::string& query
+) {
+    TgVectorSet* out = nullptr;
+    check_status(tg_load_vectors_pg(dsn.c_str(), query.c_str(), &out, nullptr, nullptr));
     return VectorSet(out);
 }
 

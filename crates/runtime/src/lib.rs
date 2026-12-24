@@ -12,11 +12,13 @@ pub use checkpoint::CheckpointManifest;
 pub use graph_handle::{
     BuildOpts, DistributedFeatureBuilder, FeatureSet, Graph, VectorSet, build_from_kernel,
     build_from_kernel_on, build_pairwise, encode_features_csr, encode_features_slice, export_csv,
-    export_graphar, export_html, export_html_with, export_ipc, import_arrow, import_csr,
-    import_csv, import_csv_with, import_edges, import_graphar, import_ipc_mmap,
+    export_graphar, export_html, export_html_with, export_ipc, export_node_labels_pg,
+    export_node_scores_pg, export_pg, has_postgres_backend, import_arrow, import_csr, import_csv,
+    import_csv_with, import_edges, import_graphar, import_ipc_mmap, import_pg, import_pg_with,
     import_temporal_edges, load_features_csv, load_features_csv_with, load_features_parquet,
-    load_vectors, register_distributed_builder, scan_csv, scan_csv_with, scan_features_csv,
-    scan_features_csv_with, scan_features_parquet, scan_graphar, scan_ipc,
+    load_vectors, load_vectors_pg, register_distributed_builder, scan_csv, scan_csv_with,
+    scan_features_csv, scan_features_csv_with, scan_features_parquet, scan_graphar, scan_ipc,
+    scan_pg, scan_pg_with,
 };
 pub use implicit_graph::ImplicitGraph;
 pub use tg_backend::{
@@ -30,7 +32,9 @@ pub use tg_backend::{
     register_kernel_plugin, reset_engine, resolve_engine, set_engine, set_engine_by_name,
     unregister_plugin, with_engine,
 };
-pub use tg_core::{ArrowEdgeOpts, DeltaOverlay, PropertyPredicate, RecordBatch};
+pub use tg_core::{
+    ArrowEdgeOpts, DeltaOverlay, PgColKind, PgEdgeOpts, PropertyPredicate, RecordBatch,
+};
 pub use tg_kernels_cpu::{attach_computed_edge_attrs, build_from_kernel_cpu};
 pub use viz::{
     Layout2D, VizOpts, compute_layout_forceatlas2, export_interactive_html, render_interactive_html,

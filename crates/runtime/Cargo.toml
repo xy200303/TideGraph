@@ -19,6 +19,7 @@ workspace = true
 [features]
 default = []
 gpu = ["dep:tg-kernels-gpu", "dep:tg-analytics-gpu"]
+postgres = ["tg-core/postgres"]
 
 [dependencies]
 ahash.workspace = true

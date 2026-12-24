@@ -13,17 +13,18 @@ You don't create a context object or move data to the GPU by hand. Public functi
 `import_*` and `export_*` load or save an existing graph in memory:
 
 - `import_csv` reads `.csv` / `.tsv` edge lists. Columns can be chosen by name, string or sparse integer IDs are mapped automatically, and an optional nodes file keeps isolated nodes.
+- `import_pg` / `export_pg` (plus `export_node_scores_pg` and `export_node_labels_pg`) stream edges from and write computed results back to PostgreSQL via binary `COPY` with zero `libpq` dependency.
 - `import_graphar` / `export_graphar` use Apache GraphAr (chunked Parquet), about 85% smaller than CSV.
-- `import_ipc_mmap` / `export_ipc` map 64-byte aligned Arrow IPC files straight from the page cache.
+- `import_ipc_mmap` / `export_ipc` map 64-byte aligned Arrow IPC files straight from the page cache; paired with `add_edges`, `remove_edges` and `compact_to_ipc`, live incremental mutations answer local `subgraph` queries without copying the base CSR and merge linearly into fresh snapshots.
 - `import_edges`, `import_csr` and `export_csv` cover in-memory tuples, prebuilt CSR arrays and readable CSV output.
 
-`scan_*` mounts a graph that is larger than memory. `scan_csv`, `scan_graphar` and `scan_ipc` keep under 1 MB of metadata resident. Whole-graph algorithms stream chunks through two alternating buffers, and `g.subgraph(seeds, hops)` reads only the chunks it touches.
+`scan_*` mounts a graph that is larger than memory. `scan_csv`, `scan_pg`, `scan_graphar` and `scan_ipc` keep under 1 MB of metadata resident. Whole-graph algorithms stream chunks through two alternating buffers, and `g.subgraph(seeds, hops)` reads only the chunks it touches.
 
 `build_*` computes a new graph from features or vectors:
 
 - `build_jaccard`: exact Top-`K` Jaccard with PPJoin prefix filtering.
 - `build_minhash`: 64-byte DOPH weighted MinHash, on CPU or GPU.
-- `build_cosine_knn`: Top-`K` cosine neighbors over dense vectors from `load_vectors`.
+- `build_cosine_knn`: Top-`K` cosine neighbors over dense vectors from `load_vectors` or `load_vectors_pg` (direct `pgvector` binary streaming).
 
 Everything else is a method on `Graph` or `FeatureSet`:
 

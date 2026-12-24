@@ -175,9 +175,7 @@ fn extract_node_feature_table(
                 .map_err(to_py_err)?;
         } else {
             let dim = vector_dim.ok_or_else(|| {
-                InvalidArgumentError::new_err(
-                    "vector_dim is required when passing raw f32 vectors",
-                )
+                InvalidArgumentError::new_err("vector_dim is required when passing raw f32 vectors")
             })?;
             let flat = f32_payload(v_obj, "vectors")?;
             table = table.with_raw_vectors(dim, flat).map_err(to_py_err)?;
@@ -435,6 +433,11 @@ impl PyGraph {
         py.allow_threads(|| graph.compact()).map_err(to_py_err)
     }
 
+    fn compact_to_ipc(&self, py: Python<'_>, ipc_path: &str) -> PyResult<()> {
+        let inner = self.inner.clone();
+        on_thread(py, move || inner.compact_to_ipc(&PathBuf::from(ipc_path)))
+    }
+
     fn set_auto_compact_threshold(&mut self, threshold_edges: usize) {
         self.inner.set_auto_compact_threshold(threshold_edges);
     }
@@ -546,6 +549,43 @@ impl PyGraph {
         let inner = self.inner.clone();
         on_thread(py, move || {
             inner.export_csv(&PathBuf::from(csv_path), max_edges)
+        })
+    }
+
+    fn export_pg(&self, py: Python<'_>, dsn: &str, table: &str) -> PyResult<usize> {
+        let inner = self.inner.clone();
+        let dsn_s = dsn.to_string();
+        let table_s = table.to_string();
+        on_thread(py, move || inner.export_pg(&dsn_s, &table_s))
+    }
+
+    fn export_node_scores_pg(
+        &self,
+        py: Python<'_>,
+        dsn: &str,
+        table: &str,
+        scores: Vec<f32>,
+    ) -> PyResult<usize> {
+        let inner = self.inner.clone();
+        let dsn_s = dsn.to_string();
+        let table_s = table.to_string();
+        on_thread(py, move || {
+            inner.export_node_scores_pg(&dsn_s, &table_s, &scores)
+        })
+    }
+
+    fn export_node_labels_pg(
+        &self,
+        py: Python<'_>,
+        dsn: &str,
+        table: &str,
+        labels: Vec<u32>,
+    ) -> PyResult<usize> {
+        let inner = self.inner.clone();
+        let dsn_s = dsn.to_string();
+        let table_s = table.to_string();
+        on_thread(py, move || {
+            inner.export_node_labels_pg(&dsn_s, &table_s, &labels)
         })
     }
 
@@ -1612,7 +1652,9 @@ impl PyImplicitGraph {
             _ => None,
         };
         let fmap = match feature_map_json {
-            Some(s) if !s.trim().is_empty() => ImplicitFeatureMap::from_json(s).map_err(to_py_err)?,
+            Some(s) if !s.trim().is_empty() => {
+                ImplicitFeatureMap::from_json(s).map_err(to_py_err)?
+            }
             _ => ImplicitFeatureMap::Identity,
         };
         on_thread(py, move || {
@@ -1680,7 +1722,9 @@ impl PyImplicitGraph {
         tol_l1: f32,
     ) -> PyResult<Vec<f32>> {
         let inner = self.inner.clone();
-        on_thread(py, move || Ok(inner.pagerank(alpha, max_iters, tol_l1)?.scores))
+        on_thread(py, move || {
+            Ok(inner.pagerank(alpha, max_iters, tol_l1)?.scores)
+        })
     }
 
     #[pyo3(signature = (seeds, alpha=0.85, max_iters=50, tol_l1=1e-6))]
@@ -1693,16 +1737,13 @@ impl PyImplicitGraph {
         tol_l1: f32,
     ) -> PyResult<Vec<f32>> {
         let inner = self.inner.clone();
-        on_thread(py, move || Ok(inner.ppr(&seeds, alpha, max_iters, tol_l1)?.scores))
+        on_thread(py, move || {
+            Ok(inner.ppr(&seeds, alpha, max_iters, tol_l1)?.scores)
+        })
     }
 
     #[pyo3(signature = (max_iters=50, tol=1e-6))]
-    fn hits(
-        &self,
-        py: Python<'_>,
-        max_iters: u32,
-        tol: f32,
-    ) -> PyResult<(Vec<f32>, Vec<f32>)> {
+    fn hits(&self, py: Python<'_>, max_iters: u32, tol: f32) -> PyResult<(Vec<f32>, Vec<f32>)> {
         let inner = self.inner.clone();
         on_thread(py, move || {
             let r = inner.hits(max_iters, tol)?;
@@ -1718,7 +1759,9 @@ impl PyImplicitGraph {
         tol: f32,
     ) -> PyResult<Vec<f32>> {
         let inner = self.inner.clone();
-        on_thread(py, move || Ok(inner.eigenvector_centrality(max_iters, tol)?.scores))
+        on_thread(py, move || {
+            Ok(inner.eigenvector_centrality(max_iters, tol)?.scores)
+        })
     }
 
     #[pyo3(signature = (alpha=0.1, beta=1.0, max_iters=100, tol=1e-6))]
@@ -1731,7 +1774,9 @@ impl PyImplicitGraph {
         tol: f32,
     ) -> PyResult<Vec<f32>> {
         let inner = self.inner.clone();
-        on_thread(py, move || Ok(inner.katz_centrality(alpha, beta, max_iters, tol)?.scores))
+        on_thread(py, move || {
+            Ok(inner.katz_centrality(alpha, beta, max_iters, tol)?.scores)
+        })
     }
 
     #[pyo3(signature = (signal, channels=1, alpha=0.5, steps=3))]
@@ -1814,8 +1859,7 @@ fn py_build_pairwise_cfunc(
             "fn_addr must be a non-zero C / Numba cfunc function pointer",
         ));
     }
-    type RawPairFn =
-        unsafe extern "C" fn(u32, u32, *const std::ffi::c_void, *mut f32) -> bool;
+    type RawPairFn = unsafe extern "C" fn(u32, u32, *const std::ffi::c_void, *mut f32) -> bool;
     on_thread(py, move || {
         let cb: RawPairFn = unsafe { std::mem::transmute(fn_addr) };
         let g = tg::build_pairwise(num_nodes, top_k, threshold_tau, directed, move |u, v| {
@@ -1825,6 +1869,76 @@ fn py_build_pairwise_cfunc(
         })?;
         Ok(PyGraph { inner: g })
     })
+}
+
+#[pyfunction]
+#[pyo3(signature = (dsn, query, directed=true, direct_node_ids=false, num_nodes_hint=None, nodes_query=None))]
+fn py_import_pg(
+    py: Python<'_>,
+    dsn: &str,
+    query: &str,
+    directed: bool,
+    direct_node_ids: bool,
+    num_nodes_hint: Option<usize>,
+    nodes_query: Option<String>,
+) -> PyResult<PyGraph> {
+    let opts = tg::PgEdgeOpts::new()
+        .with_directed(directed)
+        .with_direct_node_ids(direct_node_ids)
+        .with_num_nodes_hint(num_nodes_hint)
+        .with_nodes_query(nodes_query);
+    let dsn_s = dsn.to_string();
+    let query_s = query.to_string();
+    on_thread(py, move || {
+        let g = tg::import_pg_with(&dsn_s, &query_s, &opts)?;
+        Ok(PyGraph { inner: g })
+    })
+}
+
+#[pyfunction]
+#[pyo3(signature = (dsn, query, cache_dir=None, directed=true, direct_node_ids=false, num_nodes_hint=None, nodes_query=None, chunk_nodes=65_536))]
+#[allow(clippy::too_many_arguments)]
+fn py_scan_pg(
+    py: Python<'_>,
+    dsn: &str,
+    query: &str,
+    cache_dir: Option<String>,
+    directed: bool,
+    direct_node_ids: bool,
+    num_nodes_hint: Option<usize>,
+    nodes_query: Option<String>,
+    chunk_nodes: usize,
+) -> PyResult<PyGraph> {
+    let mut opts = tg::PgEdgeOpts::new()
+        .with_directed(directed)
+        .with_direct_node_ids(direct_node_ids)
+        .with_num_nodes_hint(num_nodes_hint)
+        .with_nodes_query(nodes_query)
+        .with_chunk_nodes(chunk_nodes);
+    if let Some(dir) = cache_dir {
+        opts = opts.with_cache_dir(dir);
+    }
+    let dsn_s = dsn.to_string();
+    let query_s = query.to_string();
+    on_thread(py, move || {
+        let g = tg::scan_pg_with(&dsn_s, &query_s, &opts)?;
+        Ok(PyGraph { inner: g })
+    })
+}
+
+#[pyfunction]
+fn py_load_vectors_pg(py: Python<'_>, dsn: &str, query: &str) -> PyResult<PyVectorSet> {
+    let dsn_s = dsn.to_string();
+    let query_s = query.to_string();
+    on_thread(py, move || {
+        let vs = tg::load_vectors_pg(&dsn_s, &query_s)?;
+        Ok(PyVectorSet { inner: vs })
+    })
+}
+
+#[pyfunction]
+fn py_has_postgres_backend() -> bool {
+    tg::has_postgres_backend()
 }
 
 #[pymodule]
@@ -1885,6 +1999,10 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_load_features_parquet, m)?)?;
     m.add_function(wrap_pyfunction!(py_encode_features_slice, m)?)?;
     m.add_function(wrap_pyfunction!(py_load_vectors, m)?)?;
+    m.add_function(wrap_pyfunction!(py_import_pg, m)?)?;
+    m.add_function(wrap_pyfunction!(py_scan_pg, m)?)?;
+    m.add_function(wrap_pyfunction!(py_load_vectors_pg, m)?)?;
+    m.add_function(wrap_pyfunction!(py_has_postgres_backend, m)?)?;
     m.add_function(wrap_pyfunction!(py_build_from_kernel, m)?)?;
     m.add_function(wrap_pyfunction!(py_build_pairwise_cfunc, m)?)?;
     Ok(())

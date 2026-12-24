@@ -23,6 +23,7 @@ workspace = true
 [features]
 default = []
 gpu = ["tg-runtime/gpu"]
+postgres = ["tg-runtime/postgres"]
 
 [[test]]
 name = "c_abi_smoke"

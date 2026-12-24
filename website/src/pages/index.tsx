@@ -19,10 +19,10 @@ export default function Page({ lang }: WakuRouteProps<typeof app>) {
     {
       icon: HardDrive,
       href: guide + '/loading-graphs',
-      title: en ? 'Load or stream from disk' : '导图与超内存扫描',
+      title: en ? 'Files, PostgreSQL & disk stream' : '文件、PG 直连与超内存扫描',
       body: en
-        ? 'Read multi-column CSV, GraphAr Parquet or Arrow IPC directly. Tables larger than RAM stream in disk chunks under 1 MB of resident memory.'
-        : '按列名直接读入 CSV、Parquet 或内存边表；超出内存的大文件自动分块流式读取，常驻内存不到 1 MB。',
+        ? 'Read CSV, GraphAr Parquet, Arrow IPC or PostgreSQL (binary COPY & pgvector) directly. Tables larger than RAM stream in disk chunks under 1 MB of resident memory.'
+        : '直接读取 CSV、Parquet、Arrow 或 PostgreSQL（二进制 COPY 流与 pgvector 向量）；超出内存的大表自动分块流式读取，常驻内存不到 1 MB。',
     },
     {
       icon: Network,
@@ -101,8 +101,8 @@ export default function Page({ lang }: WakuRouteProps<typeof app>) {
           </h1>
           <p>
             {en
-              ? 'Read CSV, Parquet or arrays, run 26 graph algorithms, or write custom edge and propagation rules over node features. Graphs larger than RAM stream from disk chunks across Python, Rust, Go and C++.'
-              : '直接读取 CSV、Parquet 或内存数组，运行 26 种图算法，或按节点特征自定义连边与消息传播规则。超出内存的大图按磁盘分块流式计算，Python、Rust、Go、C++ 共用同一个 Rust 核心。'}
+              ? 'Read CSV, Parquet, PostgreSQL (binary COPY & pgvector) or arrays, run 26 graph algorithms, or write custom edge and propagation rules. Graphs larger than RAM stream from disk chunks across Python, Rust, Go and C++.'
+              : '直接读取 CSV、Parquet、PostgreSQL（二进制 COPY 与 pgvector）或内存数组，运行 26 种图算法，或按节点特征自定义连边与消息传播规则。超出内存的大图按磁盘分块流式计算，Python、Rust、Go、C++ 共用同一个 Rust 核心。'}
           </p>
           <div className="tg-actions">
             <a className="tg-primary" href={guide + '/quickstart'}>
@@ -130,8 +130,8 @@ export default function Page({ lang }: WakuRouteProps<typeof app>) {
           <h2>{en ? 'One Graph handle from laptop files to clusters' : '一个 Graph 对象，小图大图写法一致'}</h2>
           <p>
             {en
-              ? 'No mandatory Context setup and no manual .to_gpu() data copying. Load an existing edge table, mount a 100 GB disk archive, or let @edge_kernel compute edges directly from node attributes.'
-              : '不需要提前初始化 Context，也不用手动把数据搬进显卡。不管是读入现成边表、挂载上百 GB 的大文件，还是用自定义函数按节点属性连边，拿到的都是同一个 Graph 对象。'}
+              ? 'No mandatory Context setup and no manual .to_gpu() data copying. Load an edge table or PostgreSQL query, layer live incremental Delta edits without copying the base graph, or let @edge_kernel build edges directly from node attributes.'
+              : '不需要提前初始化 Context，也不用手动把数据搬进显卡。不管是直拉 CSV / PostgreSQL 数据、在千万边底图上做实时增量加减边，还是用自定义函数按节点属性连边，拿到的都是同一个 Graph 对象。'}
           </p>
           <ul className="tg-feature-points">
             <li>
@@ -139,6 +139,12 @@ export default function Page({ lang }: WakuRouteProps<typeof app>) {
               {en
                 ? 'PageRank, PPR, HITS, Brandes, BFS, SSSP, A*, WCC, SCC, Leiden, Louvain, LPA, K-Core and Triangles.'
                 : '涵盖重要度排名、最短路、连通分量、Leiden 社区聚类与三角形计数。'}
+            </li>
+            <li>
+              <strong>{en ? 'PostgreSQL & incremental Delta: ' : 'PG 直连与实时增量：'}</strong>
+              {en
+                ? 'Stream edges and pgvector columns via binary COPY, query k-hop subgraphs over live Delta edits with zero base copy, and write results back in seconds.'
+                : '免装驱动通过二进制流直拉边表与 pgvector 向量、批量回写计算结果；在线增删边后查局部子图无需复制底图。'}
             </li>
             <li>
               <strong>{en ? 'Programmable rules: ' : '支持自定义规则：'}</strong>

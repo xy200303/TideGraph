@@ -309,3 +309,88 @@ def load_vectors(
     `numpy.asarray(matrix, dtype="<f4").tobytes()` skips the per-element conversion entirely.
     """
     return VectorSet(native.py_load_vectors(flat_data, dim, node_names))
+
+
+def import_pg(
+    dsn: str,
+    query: str,
+    *,
+    directed: bool = True,
+    direct_node_ids: bool = False,
+    num_nodes_hint: int | None = None,
+    nodes_query: str | None = None,
+) -> Graph:
+    """Import a graph into memory from PostgreSQL via `COPY (<query>) TO STDOUT (FORMAT BINARY)`."""
+    return Graph(
+        native.py_import_pg(
+            dsn,
+            query,
+            directed,
+            direct_node_ids,
+            num_nodes_hint,
+            nodes_query,
+        )
+    )
+
+
+def scan_pg(
+    dsn: str,
+    query: str,
+    *,
+    cache_dir: str | None = None,
+    directed: bool = True,
+    direct_node_ids: bool = False,
+    num_nodes_hint: int | None = None,
+    nodes_query: str | None = None,
+    chunk_nodes: int = 65_536,
+) -> Graph:
+    """Stream a larger-than-RAM PostgreSQL edge query into an out-of-core `DiskScanned` `Graph`."""
+    return Graph(
+        native.py_scan_pg(
+            dsn,
+            query,
+            cache_dir,
+            directed,
+            direct_node_ids,
+            num_nodes_hint,
+            nodes_query,
+            chunk_nodes,
+        )
+    )
+
+
+def load_vectors_pg(dsn: str, query: str) -> VectorSet:
+    """Stream `pgvector` (`vector` / `halfvec`) or `float4[]` / `float8[]` embeddings from
+    PostgreSQL via binary `COPY` into an L2-normalized `VectorSet`.
+    """
+    return VectorSet(native.py_load_vectors_pg(dsn, query))
+
+
+def export_pg(graph: Graph, dsn: str, table: str) -> int:
+    """Bulk-write edges of `graph` into PostgreSQL `table` via binary `COPY FROM STDIN`."""
+    return graph.export_pg(dsn, table)
+
+
+def export_node_scores_pg(
+    graph: Graph,
+    dsn: str,
+    table: str,
+    scores: Sequence[float],
+) -> int:
+    """Bulk-write per-vertex float scores (`(node_id, score)`) into PostgreSQL `table`."""
+    return graph.export_node_scores_pg(dsn, table, scores)
+
+
+def export_node_labels_pg(
+    graph: Graph,
+    dsn: str,
+    table: str,
+    labels: Sequence[int],
+) -> int:
+    """Bulk-write per-vertex integer labels (`(node_id, label)`) into PostgreSQL `table`."""
+    return graph.export_node_labels_pg(dsn, table, labels)
+
+
+def has_postgres_backend() -> bool:
+    """Return `True` when the native TideGraph extension was compiled with `--features postgres`."""
+    return bool(native.py_has_postgres_backend())

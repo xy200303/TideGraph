@@ -19,16 +19,19 @@ use tg_backend::{
 use tg_core::{
     ArrowCsrView, ArrowEdgeOpts, BipartiteFeatureSet, CsrGraph, CsvEdgeOpts, CsvFeatureOpts,
     DeltaOverlay, DenseVectorSet, DiskFeatureCatalog, DiskGraphCatalog, EntityTileShard, Error,
-    PropertyPredicate, RecordBatch, Result, StreamingGraphArWriter, VectorTileShard,
+    PgEdgeOpts, PropertyPredicate, RecordBatch, Result, StreamingGraphArWriter, VectorTileShard,
+    core_export_node_labels_pg, core_export_node_scores_pg, core_load_vectors_pg,
     encode_features_csr as core_encode_csr, encode_features_slice as core_encode_slice,
-    export_graph_csv, export_graph_graphar, export_graph_ipc, import_graph_arrow_batches,
-    import_graph_csr, import_graph_csv, import_graph_csv_with, import_graph_edges,
-    import_graph_graphar, import_graph_ipc_mmap, load_features_csv as core_load_feat_csv,
+    export_catalog_pg, export_graph_csv, export_graph_graphar, export_graph_ipc, export_graph_pg,
+    has_postgres_connector, import_graph_arrow_batches, import_graph_csr, import_graph_csv,
+    import_graph_csv_with, import_graph_edges, import_graph_graphar, import_graph_ipc_mmap,
+    import_graph_pg, import_graph_pg_with, load_features_csv as core_load_feat_csv,
     load_features_csv_with as core_load_feat_csv_with,
     load_features_parquet as core_load_feat_parquet, load_tile_arrow_ipc_mmap,
     load_vectors as core_load_vectors, save_tile_arrow_ipc,
     scan_features_csv_sharded as core_scan_feat_csv_sharded,
     scan_features_csv_with as core_scan_feat_csv_with, scan_graph_csv, scan_graph_csv_with,
+    scan_graph_pg, scan_graph_pg_with,
 };
 use tg_model::{BackendCache, FeatureView, Fragment, GraphView};
 
@@ -479,6 +482,43 @@ impl Graph {
         }
     }
 
+    /// Bulk-write graph edges (`(src, dst[, weight])`) into PostgreSQL `table` via binary `COPY`.
+    pub fn export_pg(&self, dsn: &str, table: &str) -> Result<usize> {
+        match &self.backing {
+            GraphBacking::InMemory { state } => {
+                let csr = &state.active_fragment()?.csr;
+                export_graph_pg(csr, dsn, table)
+            }
+            GraphBacking::DiskScanned { catalog } => export_catalog_pg(catalog, dsn, table),
+        }
+    }
+
+    /// Bulk-write per-vertex `f32` scores (`(node_id, score)`) into PostgreSQL `table` via binary `COPY`.
+    pub fn export_node_scores_pg(&self, dsn: &str, table: &str, scores: &[f32]) -> Result<usize> {
+        let num_nodes = self.num_nodes();
+        let names = match &self.backing {
+            GraphBacking::InMemory { state } => {
+                let csr = &state.active_fragment()?.csr;
+                csr.node_names.clone()
+            }
+            GraphBacking::DiskScanned { .. } => None,
+        };
+        core_export_node_scores_pg(num_nodes, names.as_deref(), scores, dsn, table)
+    }
+
+    /// Bulk-write per-vertex `u32` discrete labels (`(node_id, label)`) into PostgreSQL `table` via binary `COPY`.
+    pub fn export_node_labels_pg(&self, dsn: &str, table: &str, labels: &[u32]) -> Result<usize> {
+        let num_nodes = self.num_nodes();
+        let names = match &self.backing {
+            GraphBacking::InMemory { state } => {
+                let csr = &state.active_fragment()?.csr;
+                csr.node_names.clone()
+            }
+            GraphBacking::DiskScanned { .. } => None,
+        };
+        core_export_node_labels_pg(num_nodes, names.as_deref(), labels, dsn, table)
+    }
+
     pub(crate) fn disk_catalog(&self) -> Result<&DiskGraphCatalog> {
         match &self.backing {
             GraphBacking::DiskScanned { catalog } => Ok(catalog),
@@ -588,6 +628,24 @@ impl Graph {
                 state.compact_now()
             }
             GraphBacking::DiskScanned { .. } => Ok(()),
+        }
+    }
+
+    /// Stream a single-pass two-pointer linear merge of the base CSR and any pending delta
+    /// insertions/tombstones directly to 64-byte aligned Arrow IPC files (`<path>.indptr.arrow`,
+    /// `<path>.edges.arrow`) without duplicating the base CSR in memory.
+    pub fn compact_to_ipc(&self, path: &Path) -> Result<()> {
+        match &self.backing {
+            GraphBacking::InMemory { state } => {
+                if let Some(snap) = state.compacted_snapshot.get() {
+                    return export_graph_ipc(&snap.csr, path);
+                }
+                state.delta.compact_to_ipc(&state.base_fragment.csr, path)
+            }
+            GraphBacking::DiskScanned { catalog } => {
+                let mem = catalog.materialize_in_memory()?;
+                export_graph_ipc(&mem, path)
+            }
         }
     }
 
@@ -960,23 +1018,52 @@ impl Graph {
     }
 
     /// Extract the $k$-hop neighborhood subgraph around `seeds` into an in-memory [`Graph`].
+    ///
+    /// When incremental delta mutations are buffered and uncompacted, traverses only the local
+    /// visited frontier ($O(|V_{\text{local}}| + |E_{\text{local}}|)$) without copying or compacting
+    /// the full base CSR.
     pub fn subgraph(&self, seeds: &[u32], hops: usize) -> Result<Self> {
         match &self.backing {
-            GraphBacking::InMemory { state } => Ok(Self::from_csr(
-                state.active_fragment()?.csr.subgraph(seeds, hops)?,
-            )),
+            GraphBacking::InMemory { state } => {
+                if let Some(snap) = state.compacted_snapshot.get() {
+                    return Ok(Self::from_csr(snap.csr.subgraph(seeds, hops)?));
+                }
+                if !state.delta.is_empty() {
+                    return Ok(Self::from_csr(state.delta.subgraph(
+                        &state.base_fragment.csr,
+                        seeds,
+                        hops,
+                    )?));
+                }
+                Ok(Self::from_csr(
+                    state.base_fragment.csr.subgraph(seeds, hops)?,
+                ))
+            }
             GraphBacking::DiskScanned { catalog } => {
                 Ok(Self::from_csr(catalog.subgraph_on_demand(seeds, hops)?))
             }
         }
     }
 
-    /// Extract the induced subgraph over `keep_nodes`.
+    /// Extract the induced subgraph over `keep_nodes` without full-graph compaction when delta
+    /// mutations are buffered.
     pub fn induced_subgraph(&self, keep_nodes: &[u32]) -> Result<Self> {
         match &self.backing {
-            GraphBacking::InMemory { state } => Ok(Self::from_csr(
-                state.active_fragment()?.csr.induced_subgraph(keep_nodes)?,
-            )),
+            GraphBacking::InMemory { state } => {
+                if let Some(snap) = state.compacted_snapshot.get() {
+                    return Ok(Self::from_csr(snap.csr.induced_subgraph(keep_nodes)?));
+                }
+                if !state.delta.is_empty() {
+                    return Ok(Self::from_csr(
+                        state
+                            .delta
+                            .induced_subgraph(&state.base_fragment.csr, keep_nodes)?,
+                    ));
+                }
+                Ok(Self::from_csr(
+                    state.base_fragment.csr.induced_subgraph(keep_nodes)?,
+                ))
+            }
             GraphBacking::DiskScanned { catalog } => {
                 Ok(Self::from_csr(catalog.subgraph_on_demand(keep_nodes, 0)?))
             }
@@ -2247,6 +2334,65 @@ pub fn export_ipc(graph: &Graph, ipc_prefix: &Path) -> Result<()> {
 /// Export top `max_edges` highest-weight edges of a [`Graph`] to CSV.
 pub fn export_csv(graph: &Graph, csv_path: &Path, max_edges: usize) -> Result<()> {
     graph.export_csv(csv_path, max_edges)
+}
+
+/// Import an existing graph into memory from PostgreSQL via `COPY (<query>) TO STDOUT (FORMAT BINARY)`.
+pub fn import_pg(dsn: &str, query: &str, directed: bool) -> Result<Graph> {
+    Ok(Graph::from_csr(import_graph_pg(dsn, query, directed)?))
+}
+
+/// Import an existing graph into memory from PostgreSQL with [`PgEdgeOpts`].
+pub fn import_pg_with(dsn: &str, query: &str, opts: &PgEdgeOpts) -> Result<Graph> {
+    Ok(Graph::from_csr(import_graph_pg_with(dsn, query, opts)?))
+}
+
+/// Stream a larger-than-RAM PostgreSQL edge query into an out-of-core disk-scanned [`Graph`] (`< 1 MB` RAM).
+pub fn scan_pg(dsn: &str, query: &str, cache_dir: Option<&Path>, directed: bool) -> Result<Graph> {
+    Ok(Graph::from_catalog(scan_graph_pg(
+        dsn, query, cache_dir, directed,
+    )?))
+}
+
+/// Stream a larger-than-RAM PostgreSQL edge query into an out-of-core [`Graph`] with [`PgEdgeOpts`].
+pub fn scan_pg_with(dsn: &str, query: &str, opts: &PgEdgeOpts) -> Result<Graph> {
+    Ok(Graph::from_catalog(scan_graph_pg_with(dsn, query, opts)?))
+}
+
+/// Stream `pgvector` (`vector` / `halfvec`) or `float4[]` / `float8[]` embeddings from PostgreSQL
+/// via binary `COPY` into an L2-normalized [`VectorSet`].
+pub fn load_vectors_pg(dsn: &str, query: &str) -> Result<VectorSet> {
+    Ok(VectorSet::from_raw(core_load_vectors_pg(dsn, query)?))
+}
+
+/// Bulk-write edges of `graph` into PostgreSQL `table` via `COPY ... FROM STDIN (FORMAT BINARY)`.
+pub fn export_pg(graph: &Graph, dsn: &str, table: &str) -> Result<usize> {
+    graph.export_pg(dsn, table)
+}
+
+/// Bulk-write per-vertex `f32` scores (`(node_id, score)`) into PostgreSQL `table` via binary `COPY`.
+pub fn export_node_scores_pg(
+    graph: &Graph,
+    dsn: &str,
+    table: &str,
+    scores: &[f32],
+) -> Result<usize> {
+    graph.export_node_scores_pg(dsn, table, scores)
+}
+
+/// Bulk-write per-vertex `u32` labels (`(node_id, label)`) into PostgreSQL `table` via binary `COPY`.
+pub fn export_node_labels_pg(
+    graph: &Graph,
+    dsn: &str,
+    table: &str,
+    labels: &[u32],
+) -> Result<usize> {
+    graph.export_node_labels_pg(dsn, table, labels)
+}
+
+/// Return `true` when TideGraph was compiled with `--features postgres`.
+#[inline]
+pub const fn has_postgres_backend() -> bool {
+    has_postgres_connector()
 }
 
 /// Load and rarity-encode sparse node-feature sets from a CSV (`node_id,f1|f2|f3`).

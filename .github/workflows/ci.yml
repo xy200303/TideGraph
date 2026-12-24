@@ -30,19 +30,21 @@ jobs:
       - name: Verify CPU-only default dependency graph (no GPU drivers or heavy RPC runtimes)
         run: |
           TREE="$(cargo tree -p tidegraph --locked)"
-          for forbidden in wgpu cudarc tokio tonic arrow-flight governor; do
+          for forbidden in wgpu cudarc tokio tonic arrow-flight governor postgres; do
             if echo "$TREE" | grep -q -w "$forbidden"; then
               echo "error: default tidegraph build unexpectedly depends on '$forbidden'" >&2
               exit 1
             fi
           done
-      - name: Strict Clippy (CPU & GPU features)
+      - name: Strict Clippy (CPU, GPU & PostgreSQL features)
         run: |
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo clippy --workspace --all-targets --locked --features tidegraph/gpu -- -D warnings
-      - name: Run parity & C-ABI smoke tests (CPU & GPU features)
+          cargo clippy --workspace --all-targets --locked --features tidegraph/postgres,tg-ffi/postgres -- -D warnings
+      - name: Run parity & C-ABI smoke tests (CPU, GPU & PostgreSQL features)
         run: |
           cargo test --workspace --locked
+          cargo test -p tg-core -p tidegraph -p tg-ffi --features tg-core/postgres,tidegraph/postgres,tg-ffi/postgres --locked
           cargo test -p tidegraph --features gpu --test powerlaw_parity --locked
 
   go-sdk:

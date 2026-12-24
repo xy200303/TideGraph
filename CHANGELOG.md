@@ -9,6 +9,19 @@ module lives in a subdirectory, so its tags are prefixed: `sdks/go/vX.Y.Z`.
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-24
+
+### Added
+
+- Optional pure-Rust PostgreSQL binary `COPY (FORMAT BINARY)` streaming connector (`--features postgres`, bundled in prebuilt Python wheels and release shared libraries with zero `libpq` dependency):
+  - `import_pg` / `import_pg_with` and out-of-core `< 1 MB` `scan_pg` / `scan_pg_with` execute inside a database-enforced `READ ONLY` transaction, automatically interning `INT2`/`INT4`/`INT8`/`OID`/`UUID`/`TEXT` vertex keys (or accepting compact `0..N-1` `u32` IDs via `direct_node_ids`), with optional `nodes_query` to preserve isolated vertices.
+  - `load_vectors_pg` streams `pgvector` (`vector` and `halfvec`) as well as native PostgreSQL `real[]` / `float8[]` columns directly into an L2-normalized `VectorSet` for `build_cosine_knn` and `@edge_kernel`.
+  - `export_pg`, `export_node_scores_pg`, and `export_node_labels_pg` bulk-write edges, centrality scores, and community labels back to PostgreSQL via `COPY ... FROM STDIN (FORMAT BINARY)` with strict SQL identifier validation and automatic external vertex ID mapping.
+- Zero-base-copy incremental `DeltaOverlay` local subgraph traversal and streaming snapshot compaction:
+  - `Graph::subgraph` and `Graph::induced_subgraph` now merge buffered `add_edges` / `remove_edges` mutations only across visited local frontier vertices without compacting or duplicating the base CSR.
+  - Added `Graph::compact_to_ipc` across Rust, C99 ABI (`tg_graph_compact_to_ipc`), Go (`CompactToIPC`), Python (`compact_to_ipc`), and C++20 (`compact_to_ipc`) to stream a single-pass two-pointer linear merge directly to 64-byte aligned Arrow IPC files in bounded batches.
+- Expanded C99 ABI (`include/tidegraph.h` / `tg-ffi`) from 97 to 105 exported functions across all SDKs, and rebuilt the bilingual documentation website (`website/`) on Fumapress with full-text search and monochrome ink-on-paper design.
+
 ## [0.4.4] - 2026-12-15
 
 ### Fixed
@@ -231,7 +244,8 @@ module lives in a subdirectory, so its tags are prefixed: `sdks/go/vX.Y.Z`.
 - First public release: Rust core with 64-byte-aligned CSR, similarity kernels, GPU and Flight ring
   tracks, and the Python, Go and C++ SDKs.
 
-[Unreleased]: https://github.com/xy200303/TideGraph/compare/v0.4.4...HEAD
+[Unreleased]: https://github.com/xy200303/TideGraph/compare/v0.4.5...HEAD
+[0.4.5]: https://github.com/xy200303/TideGraph/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/xy200303/TideGraph/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/xy200303/TideGraph/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/xy200303/TideGraph/compare/v0.4.1...v0.4.2

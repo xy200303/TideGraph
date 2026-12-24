@@ -300,6 +300,12 @@ class Graph:
         """Explicitly compact buffered delta upserts and tombstones into the sorted base CSR."""
         self._graph.compact()
 
+    def compact_to_ipc(self, ipc_path: str) -> None:
+        """Stream a single-pass two-pointer linear merge of the base CSR and any pending delta
+        insertions/tombstones directly into Arrow IPC files without duplicating the base CSR in RAM.
+        """
+        self._graph.compact_to_ipc(ipc_path)
+
     def set_auto_compact_threshold(self, threshold_edges: int) -> None:
         """Set buffered delta entry threshold triggering automatic CSR compaction."""
         self._graph.set_auto_compact_threshold(threshold_edges)
@@ -356,6 +362,18 @@ class Graph:
 
     def export_csv(self, csv_path: str, max_edges: int = 1_000) -> None:
         self._graph.export_csv(csv_path, max_edges)
+
+    def export_pg(self, dsn: str, table: str) -> int:
+        """Bulk-write graph edges (`(src, dst[, weight])`) into PostgreSQL via binary `COPY`."""
+        return int(self._graph.export_pg(dsn, table))
+
+    def export_node_scores_pg(self, dsn: str, table: str, scores: Sequence[float]) -> int:
+        """Bulk-write per-vertex float scores (`(node_id, score)`) into PostgreSQL `table`."""
+        return int(self._graph.export_node_scores_pg(dsn, table, list(scores)))
+
+    def export_node_labels_pg(self, dsn: str, table: str, labels: Sequence[int]) -> int:
+        """Bulk-write per-vertex integer labels (`(node_id, label)`) into PostgreSQL `table`."""
+        return int(self._graph.export_node_labels_pg(dsn, table, list(labels)))
 
     def layout_forceatlas2(
         self,

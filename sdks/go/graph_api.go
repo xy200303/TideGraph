@@ -294,6 +294,48 @@ func (g *Graph) PendingDeltaEdges(ctx context.Context) (int, error) {
 	return cgoGraphPendingDeltaEdges(ptr)
 }
 
+// CompactToIPC streams a single-pass linear merge of the base CSR and any pending delta mutations
+// directly into 64-byte aligned Arrow IPC files (`<ipcPath>.indptr.arrow`, `<ipcPath>.edges.arrow`)
+// without duplicating the base CSR in memory.
+func (g *Graph) CompactToIPC(ctx context.Context, ipcPath string) error {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return cgoGraphCompactToIPC(ptr, ipcPath)
+}
+
+// ExportPG bulk-writes graph edges (`(src, dst[, weight])`) into PostgreSQL `table` via binary `COPY`.
+func (g *Graph) ExportPG(ctx context.Context, dsn, table string) (int, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	return cgoExportPG(ptr, dsn, table)
+}
+
+// ExportNodeScoresPG bulk-writes per-vertex `float32` scores (`(node_id, score)`) into PostgreSQL `table` via binary `COPY`.
+func (g *Graph) ExportNodeScoresPG(ctx context.Context, dsn, table string, scores []float32) (int, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	return cgoExportNodeScoresPG(ptr, dsn, table, scores)
+}
+
+// ExportNodeLabelsPG bulk-writes per-vertex `uint32` labels (`(node_id, label)`) into PostgreSQL `table` via binary `COPY`.
+func (g *Graph) ExportNodeLabelsPG(ctx context.Context, dsn, table string, labels []uint32) (int, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	return cgoExportNodeLabelsPG(ptr, dsn, table, labels)
+}
+
 // HTMLExportOptions configures pure zero-compute Cosmograph (@cosmograph/cosmos) HTML export.
 // Only explicitly populated CoordsX/CoordsY, Communities, or NodeScores are serialized;
 // nil slices never trigger hidden community detection, PageRank, or CPU layout iterations.

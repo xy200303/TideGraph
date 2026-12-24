@@ -148,3 +148,35 @@ use tidegraph::{self as tg, BuildOpts};
 let vectors = tg::load_vectors(&flat_embeddings, /*dim=*/768, None)?;
 let knn_graph = vectors.build_cosine_knn(&BuildOpts::new(32, 0.45))?;
 ```
+
+---
+
+## 四、PostgreSQL 二进制流直连与 `Delta` 增量快照（`--features postgres`）
+
+启用可选 `postgres` 特性（Python 预编译安装包与官方发布动态库已默认内置，无需本机安装 `libpq`）后，可直接通过 PostgreSQL 原生 `COPY ... (FORMAT BINARY)` 二进制流读写边表、`pgvector` 向量与算法结果，无需落地中间 CSV：
+
+- **只读流式导图与核外扫描（`import_pg` / `scan_pg`）**：在只读事务内直接拉取 `INT2/INT4/INT8`、`UUID` 或 `TEXT` 节点边表，支持 `nodes_query` 保留 0 度孤立节点。
+- **`pgvector` 直连构图（`load_vectors_pg`）**：自动识别 `pgvector` 的 `vector` / `halfvec` 列以及原生 `real[]` / `float8[]` 数组，拉流即做行向量归一化，一行衔接 `build_cosine_knn`。
+- **结果秒级回写（`export_pg` / `export_node_scores_pg` / `export_node_labels_pg`）**：将新建的边表、PageRank 得分或 Leiden 社区编号通过二进制 `COPY FROM STDIN` 批量灌回结果表，并自动还原外部节点 ID。
+- **零底图复制增量层（`add_edges` / `remove_edges` + `subgraph` + `compact_to_ipc`）**：千万边底图可通过 `import_ipc_mmap` 常驻页缓存，在线零星增删边写入内存 `Delta` 层后，调用 `subgraph(seeds, hops)` 仅按局部访问到的节点动态合并增量边，不触发全图复制；攒够一批变更后调用 `compact_to_ipc` 即可一趟双指针线性归并流式写出新版本 `.arrow` 快照。
+
+```python
+import tidegraph as tg
+
+dsn = "host=127.0.0.1 port=5432 user=readonly dbname=app sslmode=disable"
+
+# 1. 二进制流直拉 pgvector 向量并构建余弦近邻图 + Leiden 社区
+vecs = tg.load_vectors_pg(dsn, "SELECT doc_id, embedding FROM doc_chunks WHERE tenant_id = 'acme'")
+g = vecs.build_cosine_knn(top_k=16, threshold_tau=0.35)
+labels, modularity = g.leiden(resolution=1.0)
+
+# 2. 二进制 COPY 批量回写边表与社区结果表
+write_dsn = "host=127.0.0.1 port=5432 user=writer dbname=app sslmode=disable"
+g.export_pg(write_dsn, "doc_knn_edges (src_id, dst_id, similarity)")
+g.export_node_labels_pg(write_dsn, "doc_communities (doc_id, community_id)", labels)
+
+# 3. 在线增量增删边 + 局部零复制查子图 + 线性归并写出新快照
+g.add_edges([(0, 10, 0.92)])
+local_sub = g.subgraph(seeds=[0], hops=2)
+g.compact_to_ipc("./snapshots/doc_graph_v2")
+```

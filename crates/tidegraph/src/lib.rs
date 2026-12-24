@@ -27,8 +27,8 @@ pub use tg_backend::{
 pub use tg_core::{
     ArrowCsrView, ArrowEdgeOpts, BipartiteFeatureSet, CsrChunk, CsrGraph, CsvEdgeOpts,
     CsvFeatureOpts, DeltaOverlay, DenseVectorSet, DiskFeatureCatalog, DiskGraphCatalog,
-    EntityTileShard, Error, PropertyPredicate, RecordBatch, Result, StreamingGraphArWriter,
-    VectorTileShard, concat_record_batches,
+    EntityTileShard, Error, PgColKind, PgEdgeOpts, PropertyPredicate, RecordBatch, Result,
+    StreamingGraphArWriter, VectorTileShard, concat_record_batches,
 };
 pub use tg_distributed::{
     ClusterHandle, ClusterOptions, DistributedClusterPlugin, GraphPartitionShard, InProcTransport,
@@ -46,10 +46,11 @@ pub use tg_runtime::{
     BuildOpts, CheckpointManifest, DistributedFeatureBuilder, FeatureSet, Graph, ImplicitGraph,
     Layout2D, VectorSet, VizOpts, build_from_kernel, build_from_kernel_on, build_pairwise,
     encode_features_csr, encode_features_slice, ensure_builtin_backends, export_csv,
-    export_graphar, export_html, export_html_with, export_ipc, has_cuda_backend, has_gpu_backend,
+    export_graphar, export_html, export_html_with, export_ipc, export_node_labels_pg,
+    export_node_scores_pg, export_pg, has_cuda_backend, has_gpu_backend, has_postgres_backend,
     has_wgpu_backend, import_arrow, import_csr, import_csv, import_csv_with, import_edges,
-    import_graphar, import_ipc_mmap, import_temporal_edges, load_features_csv,
-    load_features_csv_with, load_features_parquet, load_vectors, register_distributed_builder,
-    scan_csv, scan_csv_with, scan_features_csv, scan_features_csv_with, scan_features_parquet,
-    scan_graphar, scan_ipc,
+    import_graphar, import_ipc_mmap, import_pg, import_pg_with, import_temporal_edges,
+    load_features_csv, load_features_csv_with, load_features_parquet, load_vectors,
+    load_vectors_pg, register_distributed_builder, scan_csv, scan_csv_with, scan_features_csv,
+    scan_features_csv_with, scan_features_parquet, scan_graphar, scan_ipc, scan_pg, scan_pg_with,
 };

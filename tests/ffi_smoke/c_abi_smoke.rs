@@ -20,16 +20,17 @@ use tidegraph_ffi::{
     TgImplicitGraph, TgStatus, TgU32Buffer, TgU64Buffer, TgVectorSet, tg_build_cosine_knn,
     tg_build_cosine_knn_f16, tg_build_from_kernel_json, tg_build_jaccard, tg_build_pairwise_custom,
     tg_current_engine_name, tg_encode_features_csr, tg_export_graphar, tg_export_html,
-    tg_f32_buffer_free, tg_features_dimensions, tg_features_free, tg_features_implicit_ppr,
-    tg_features_is_disk_scanned, tg_graph_add_edges, tg_graph_add_temporal_edges,
-    tg_graph_as_raw_csr, tg_graph_betweenness_centrality, tg_graph_bfs, tg_graph_compact,
-    tg_graph_degree, tg_graph_export_arrow_csr, tg_graph_filter_time_window, tg_graph_free,
-    tg_graph_has_edge, tg_graph_is_disk_scanned, tg_graph_k_core, tg_graph_layout_forceatlas2,
-    tg_graph_leiden, tg_graph_map_edges_kernel_json, tg_graph_pagerank,
-    tg_graph_pending_delta_edges, tg_graph_propagate_json, tg_graph_remove_edges, tg_graph_stats,
-    tg_graph_subgraph, tg_graph_triangles, tg_graph_wcc, tg_implicit_graph_create,
-    tg_implicit_graph_free, tg_implicit_graph_hits, tg_implicit_graph_materialize_topk,
-    tg_implicit_graph_pagerank, tg_import_arrow_batch, tg_import_csv_ex, tg_import_edges,
+    tg_export_pg, tg_f32_buffer_free, tg_features_dimensions, tg_features_free,
+    tg_features_implicit_ppr, tg_features_is_disk_scanned, tg_graph_add_edges,
+    tg_graph_add_temporal_edges, tg_graph_as_raw_csr, tg_graph_betweenness_centrality,
+    tg_graph_bfs, tg_graph_compact, tg_graph_compact_to_ipc, tg_graph_degree,
+    tg_graph_export_arrow_csr, tg_graph_filter_time_window, tg_graph_free, tg_graph_has_edge,
+    tg_graph_is_disk_scanned, tg_graph_k_core, tg_graph_layout_forceatlas2, tg_graph_leiden,
+    tg_graph_map_edges_kernel_json, tg_graph_pagerank, tg_graph_pending_delta_edges,
+    tg_graph_propagate_json, tg_graph_remove_edges, tg_graph_stats, tg_graph_subgraph,
+    tg_graph_triangles, tg_graph_wcc, tg_implicit_graph_create, tg_implicit_graph_free,
+    tg_implicit_graph_hits, tg_implicit_graph_materialize_topk, tg_implicit_graph_pagerank,
+    tg_import_arrow_batch, tg_import_csv_ex, tg_import_edges, tg_import_ipc_mmap, tg_import_pg,
     tg_import_temporal_edges, tg_last_error_message, tg_list_backends_json,
     tg_load_features_csv_ex, tg_load_vectors, tg_reset_engine, tg_scan_csv, tg_scan_features_csv,
     tg_scan_graphar, tg_set_engine_name, tg_string_free, tg_u32_buffer_free, tg_u64_buffer_free,
@@ -895,5 +896,89 @@ fn ffi_programmable_pairwise_kernel_propagate_and_implicit_graph_smoke() {
         assert_eq!(me, 10); // 5 symmetrized undirected pairs = 10 stored symmetric CSR entries
         tg_graph_free(mat_g);
         tg_implicit_graph_free(ig);
+
+        // 5. Streaming `tg_graph_compact_to_ipc` + PostgreSQL C99 ABI contract:
+        let base_s: [u32; 2] = [0, 1];
+        let base_d: [u32; 2] = [1, 2];
+        let mut dg: *mut TgGraph = ptr::null_mut();
+        assert_eq!(
+            tg_import_edges(
+                3,
+                base_s.as_ptr(),
+                base_d.as_ptr(),
+                ptr::null(),
+                2,
+                true,
+                &mut dg
+            ),
+            TgStatus::Ok
+        );
+        let add_s: [u32; 1] = [2];
+        let add_d: [u32; 1] = [3];
+        assert_eq!(
+            tg_graph_add_edges(dg, add_s.as_ptr(), add_d.as_ptr(), ptr::null(), 1),
+            TgStatus::Ok
+        );
+        let seed: [u32; 1] = [1];
+        let mut sub_dg: *mut TgGraph = ptr::null_mut();
+        assert_eq!(
+            tg_graph_subgraph(dg, seed.as_ptr(), 1, 2, &mut sub_dg),
+            TgStatus::Ok
+        );
+        let mut pend_after_sub = 0_usize;
+        assert_eq!(
+            tg_graph_pending_delta_edges(dg, &mut pend_after_sub),
+            TgStatus::Ok
+        );
+        assert_eq!(pend_after_sub, 1);
+        tg_graph_free(sub_dg);
+
+        let ipc_tmp = std::env::temp_dir().join("tg_ffi_compact_ipc_smoke");
+        let ipc_c = CString::new(ipc_tmp.to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(tg_graph_compact_to_ipc(dg, ipc_c.as_ptr()), TgStatus::Ok);
+        let mut mmap_g: *mut TgGraph = ptr::null_mut();
+        assert_eq!(
+            tg_import_ipc_mmap(ipc_c.as_ptr(), &mut mmap_g),
+            TgStatus::Ok
+        );
+        let (mut rn, mut re) = (0_usize, 0_usize);
+        assert_eq!(
+            tg_graph_stats(mmap_g, &mut rn, &mut re, ptr::null_mut(), ptr::null_mut()),
+            TgStatus::Ok
+        );
+        assert_eq!((rn, re), (4, 3));
+        tg_graph_free(mmap_g);
+        tg_graph_free(dg);
+        let _ = std::fs::remove_file(ipc_tmp.with_extension("indptr.arrow"));
+        let _ = std::fs::remove_file(ipc_tmp.with_extension("edges.arrow"));
+
+        // Empty query -> InvalidArgument across both feature builds:
+        let dsn_c = CString::new("host=127.0.0.1 user=tg").unwrap();
+        let empty_q = CString::new(" ; ").unwrap();
+        let mut pg_g: *mut TgGraph = ptr::null_mut();
+        assert_eq!(
+            tg_import_pg(dsn_c.as_ptr(), empty_q.as_ptr(), true, &mut pg_g),
+            TgStatus::InvalidArgument
+        );
+        // SQL injection target table -> InvalidArgument:
+        let bad_tbl = CString::new("edges; DROP TABLE x").unwrap();
+        let mut dummy_g: *mut TgGraph = ptr::null_mut();
+        assert_eq!(
+            tg_import_edges(
+                2,
+                base_s.as_ptr(),
+                base_d.as_ptr(),
+                ptr::null(),
+                1,
+                true,
+                &mut dummy_g
+            ),
+            TgStatus::Ok
+        );
+        assert_eq!(
+            tg_export_pg(dummy_g, dsn_c.as_ptr(), bad_tbl.as_ptr(), ptr::null_mut()),
+            TgStatus::InvalidArgument
+        );
+        tg_graph_free(dummy_g);
     }
 }

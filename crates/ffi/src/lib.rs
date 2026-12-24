@@ -20,17 +20,18 @@ use std::sync::Mutex;
 
 use arrow::array::{Array, StructArray};
 use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema, from_ffi, to_ffi};
-use tg_core::{ArrowEdgeOpts, CsvEdgeOpts, CsvFeatureOpts, Error, RecordBatch};
+use tg_core::{ArrowEdgeOpts, CsvEdgeOpts, CsvFeatureOpts, Error, PgEdgeOpts, RecordBatch};
 use tg_distributed::connect_cluster;
 use tg_runtime::{
     BuildOpts, EdgeKernelSpec, Engine, FeatureSet, Graph, ImplicitFeatureMap, ImplicitGraph,
     NodeFeatureTable, PropagateSpec, VectorPrecision, VectorSet, VizOpts, build_from_kernel_on,
     build_pairwise, current_engine, encode_features_csr, ensure_builtin_backends, export_csv,
-    export_graphar, export_html_with, export_ipc, import_arrow, import_csr, import_csv,
-    import_csv_with, import_edges, import_graphar, import_ipc_mmap, import_temporal_edges,
-    list_backends_json, load_features_csv, load_features_csv_with, load_features_parquet,
-    load_vectors, reset_engine, resolve_engine, scan_csv_with, scan_features_csv_with,
-    scan_graphar, scan_ipc, set_engine, set_engine_by_name,
+    export_graphar, export_html_with, export_ipc, export_node_labels_pg, export_node_scores_pg,
+    export_pg, import_arrow, import_csr, import_csv, import_csv_with, import_edges, import_graphar,
+    import_ipc_mmap, import_pg, import_pg_with, import_temporal_edges, list_backends_json,
+    load_features_csv, load_features_csv_with, load_features_parquet, load_vectors,
+    load_vectors_pg, reset_engine, resolve_engine, scan_csv_with, scan_features_csv_with,
+    scan_graphar, scan_ipc, scan_pg_with, set_engine, set_engine_by_name,
 };
 
 /// Last error text, shared by every thread.
@@ -216,6 +217,23 @@ pub struct TgCsvFeatureOptions {
     /// Nodes per disk tile shard for `tg_scan_features_csv` (`0` defaults to `250_000`).
     pub tile_nodes: usize,
     /// Optional persistent cache directory for `tg_scan_features_csv`.
+    pub cache_dir: *const c_char,
+}
+
+/// PostgreSQL binary `COPY` edge ingestion options (`tg_import_pg_ex`, `tg_scan_pg`).
+#[repr(C)]
+pub struct TgPgEdgeOptions {
+    /// Whether edges are directed.
+    pub directed: bool,
+    /// When `true`, treat integer `src`/`dst` columns directly as compact `0..N-1` `u32` IDs.
+    pub direct_node_ids: bool,
+    /// Minimum vertex count hint when `direct_node_ids == true` (`0` infers automatically).
+    pub num_nodes_hint: usize,
+    /// Optional companion `SELECT node_id FROM ...` SQL query preserving isolated vertices.
+    pub nodes_query: *const c_char,
+    /// Source vertices per disk chunk for `tg_scan_pg` (`0` defaults to `65_536`).
+    pub chunk_nodes: usize,
+    /// Optional persistent GraphAr cache directory for `tg_scan_pg`.
     pub cache_dir: *const c_char,
 }
 
@@ -2849,4 +2867,245 @@ pub unsafe extern "C" fn tg_u64_buffer_free(buf: TgU64Buffer) {
             }
         }
     }));
+}
+
+unsafe fn parse_pg_edge_opts(opts: *const TgPgEdgeOptions) -> Result<PgEdgeOpts, Error> {
+    if opts.is_null() {
+        return Ok(PgEdgeOpts::default());
+    }
+    let o = unsafe { &*opts };
+    Ok(PgEdgeOpts {
+        directed: o.directed,
+        direct_node_ids: o.direct_node_ids,
+        num_nodes_hint: if o.num_nodes_hint == 0 {
+            None
+        } else {
+            Some(o.num_nodes_hint)
+        },
+        nodes_query: parse_optional_string(o.nodes_query, "nodes_query")?,
+        chunk_nodes: if o.chunk_nodes == 0 {
+            65_536
+        } else {
+            o.chunk_nodes
+        },
+        cache_dir: parse_optional_path(o.cache_dir, "cache_dir")?,
+    })
+}
+
+/// Stream a single-pass linear merge of base CSR + pending delta mutations directly to Arrow IPC files.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_compact_to_ipc(
+    graph: *const TgGraph,
+    ipc_path: *const c_char,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() {
+            return Err(Error::InvalidArgument(
+                "null graph in tg_graph_compact_to_ipc".into(),
+            ));
+        }
+        let p = unsafe { cstr_to_str(ipc_path, "ipc_path")? };
+        let g = unsafe { &(*graph).inner };
+        g.compact_to_ipc(Path::new(p))
+    })
+}
+
+/// Import an existing graph into memory from PostgreSQL via `COPY (<query>) TO STDOUT (FORMAT BINARY)`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_import_pg(
+    dsn: *const c_char,
+    query: *const c_char,
+    directed: bool,
+    out_graph: *mut *mut TgGraph,
+) -> TgStatus {
+    ffi_guard(|| {
+        if out_graph.is_null() {
+            return Err(Error::InvalidArgument(
+                "null out_graph in tg_import_pg".into(),
+            ));
+        }
+        let dsn_s = unsafe { cstr_to_str(dsn, "dsn")? };
+        let query_s = unsafe { cstr_to_str(query, "query")? };
+        let g = import_pg(dsn_s, query_s, directed)?;
+        unsafe {
+            *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
+        }
+        Ok(())
+    })
+}
+
+/// Import an existing graph into memory from PostgreSQL with [`TgPgEdgeOptions`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_import_pg_ex(
+    dsn: *const c_char,
+    query: *const c_char,
+    opts: *const TgPgEdgeOptions,
+    out_graph: *mut *mut TgGraph,
+) -> TgStatus {
+    ffi_guard(|| {
+        if out_graph.is_null() {
+            return Err(Error::InvalidArgument(
+                "null out_graph in tg_import_pg_ex".into(),
+            ));
+        }
+        let dsn_s = unsafe { cstr_to_str(dsn, "dsn")? };
+        let query_s = unsafe { cstr_to_str(query, "query")? };
+        let pg_opts = unsafe { parse_pg_edge_opts(opts)? };
+        let g = import_pg_with(dsn_s, query_s, &pg_opts)?;
+        unsafe {
+            *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
+        }
+        Ok(())
+    })
+}
+
+/// Stream a larger-than-RAM PostgreSQL edge query into an out-of-core [`TgGraph`] (`< 1 MB` RAM).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_scan_pg(
+    dsn: *const c_char,
+    query: *const c_char,
+    opts: *const TgPgEdgeOptions,
+    out_graph: *mut *mut TgGraph,
+) -> TgStatus {
+    ffi_guard(|| {
+        if out_graph.is_null() {
+            return Err(Error::InvalidArgument(
+                "null out_graph in tg_scan_pg".into(),
+            ));
+        }
+        let dsn_s = unsafe { cstr_to_str(dsn, "dsn")? };
+        let query_s = unsafe { cstr_to_str(query, "query")? };
+        let pg_opts = unsafe { parse_pg_edge_opts(opts)? };
+        let g = scan_pg_with(dsn_s, query_s, &pg_opts)?;
+        unsafe {
+            *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
+        }
+        Ok(())
+    })
+}
+
+/// Stream `pgvector` or `float4[]` / `float8[]` embeddings from PostgreSQL into [`TgVectorSet`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_load_vectors_pg(
+    dsn: *const c_char,
+    query: *const c_char,
+    out_vectors: *mut *mut TgVectorSet,
+    out_num_nodes: *mut usize,
+    out_dim: *mut usize,
+) -> TgStatus {
+    ffi_guard(|| {
+        if out_vectors.is_null() {
+            return Err(Error::InvalidArgument(
+                "null out_vectors in tg_load_vectors_pg".into(),
+            ));
+        }
+        let dsn_s = unsafe { cstr_to_str(dsn, "dsn")? };
+        let query_s = unsafe { cstr_to_str(query, "query")? };
+        let vs = load_vectors_pg(dsn_s, query_s)?;
+        let n = vs.num_nodes();
+        let d = vs.dim();
+        unsafe {
+            if !out_num_nodes.is_null() {
+                *out_num_nodes = n;
+            }
+            if !out_dim.is_null() {
+                *out_dim = d;
+            }
+            *out_vectors = Box::into_raw(Box::new(TgVectorSet { inner: vs }));
+        }
+        Ok(())
+    })
+}
+
+/// Bulk-write edges of `graph` into PostgreSQL `table` via `COPY ... FROM STDIN (FORMAT BINARY)`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_export_pg(
+    graph: *const TgGraph,
+    dsn: *const c_char,
+    table: *const c_char,
+    out_rows: *mut usize,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() {
+            return Err(Error::InvalidArgument("null graph in tg_export_pg".into()));
+        }
+        let g = unsafe { &(*graph).inner };
+        let dsn_s = unsafe { cstr_to_str(dsn, "dsn")? };
+        let table_s = unsafe { cstr_to_str(table, "table")? };
+        let rows = export_pg(g, dsn_s, table_s)?;
+        if !out_rows.is_null() {
+            unsafe {
+                *out_rows = rows;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Bulk-write per-vertex `f32` scores (`(node_id, score)`) into PostgreSQL `table` via binary `COPY`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_export_node_scores_pg(
+    graph: *const TgGraph,
+    dsn: *const c_char,
+    table: *const c_char,
+    scores: *const f32,
+    scores_len: usize,
+    out_rows: *mut usize,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || (scores.is_null() && scores_len > 0) {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_export_node_scores_pg".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let dsn_s = unsafe { cstr_to_str(dsn, "dsn")? };
+        let table_s = unsafe { cstr_to_str(table, "table")? };
+        let score_slice = if scores_len == 0 {
+            &[][..]
+        } else {
+            unsafe { slice::from_raw_parts(scores, scores_len) }
+        };
+        let rows = export_node_scores_pg(g, dsn_s, table_s, score_slice)?;
+        if !out_rows.is_null() {
+            unsafe {
+                *out_rows = rows;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Bulk-write per-vertex `u32` labels (`(node_id, label)`) into PostgreSQL `table` via binary `COPY`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_export_node_labels_pg(
+    graph: *const TgGraph,
+    dsn: *const c_char,
+    table: *const c_char,
+    labels: *const u32,
+    labels_len: usize,
+    out_rows: *mut usize,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || (labels.is_null() && labels_len > 0) {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_export_node_labels_pg".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let dsn_s = unsafe { cstr_to_str(dsn, "dsn")? };
+        let table_s = unsafe { cstr_to_str(table, "table")? };
+        let label_slice = if labels_len == 0 {
+            &[][..]
+        } else {
+            unsafe { slice::from_raw_parts(labels, labels_len) }
+        };
+        let rows = export_node_labels_pg(g, dsn_s, table_s, label_slice)?;
+        if !out_rows.is_null() {
+            unsafe {
+                *out_rows = rows;
+            }
+        }
+        Ok(())
+    })
 }

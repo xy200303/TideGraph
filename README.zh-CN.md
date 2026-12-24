@@ -3,13 +3,13 @@
   <h1>TideGraph 汐图</h1>
   <p><strong>全尺度图计算与信息挖掘引擎。</strong></p>
   <p>
-    一个 <code>Graph</code> 句柄同时接住 6 个节点的玩具图和 100 亿条边的归档；读 CSV / GraphAr / Arrow IPC，<br />
-    在 CPU 或 GPU 上跑 25 个算子，Rust、Python、C/C++、Go 四种语言用的是同一个引擎。
+    一个 <code>Graph</code> 句柄同时接住 6 个节点的玩具图和 100 亿条边的归档；直读 CSV / PostgreSQL（<code>COPY</code> 与 <code>pgvector</code>）/ GraphAr / Arrow IPC，<br />
+    在 CPU 或 GPU 上跑 26 个内置算子或自定义连边与消息传播规则，Rust、Python、C/C++、Go 四种语言共用同一个引擎。
   </p>
 
   <p>
     <a href="https://tg.xyun.dev"><img src="https://img.shields.io/badge/website-tg.xyun.dev-0a0a0a?style=flat-square" alt="Website" /></a>
-    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.4.4-18181b?style=flat-square" alt="Release v0.4.4" /></a>
+    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.4.5-18181b?style=flat-square" alt="Release v0.4.5" /></a>
     <a href="https://pypi.org/project/tidegraph/"><img src="https://img.shields.io/badge/PyPI-tidegraph-18181b?style=flat-square" alt="PyPI" /></a>
     <img src="https://img.shields.io/badge/Core-Rust_%2B_C99_ABI-18181b?style=flat-square" alt="Rust + C99 ABI" />
     <img src="https://img.shields.io/badge/GPU-CUDA_PTX_%7C_Vulkan_%7C_DX12_%7C_Metal-27272a?style=flat-square" alt="CUDA PTX | Vulkan | DX12 | Metal" />
@@ -18,10 +18,10 @@
   </p>
 
   <p>
-    <a href="https://tg.xyun.dev/zh-cn/guide/quickstart/">快速开始</a> ·
-    <a href="https://tg.xyun.dev/zh-cn/guide/loading-graphs/">图数据加载</a> ·
-    <a href="https://tg.xyun.dev/zh-cn/guide/algorithms/">算法清单</a> ·
-    <a href="https://tg.xyun.dev/zh-cn/architecture/benchmarks/">性能基准</a> ·
+    <a href="https://tg.xyun.dev/guide/quickstart">快速开始</a> ·
+    <a href="https://tg.xyun.dev/guide/loading-graphs">图数据加载</a> ·
+    <a href="https://tg.xyun.dev/guide/algorithms">算法清单</a> ·
+    <a href="https://tg.xyun.dev/architecture/benchmarks">性能基准</a> ·
     <a href="docs/benchmarks/tidegraph_benchmark_report.pdf">技术报告</a> ·
     <a href="CHANGELOG.md">更新日志</a>
   </p>
@@ -31,13 +31,13 @@
 
 ---
 
-> **可插拔计算与分布式后端 + 97 函数 C ABI** —— CPU（`tg-kernels-cpu`、`tg-analytics-cpu`）、物理 GPU
+> **可插拔计算后端、PostgreSQL 二进制流直连（含 `pgvector`）+ 105 函数 C ABI** —— CPU（`tg-kernels-cpu`、`tg-analytics-cpu`）、物理 GPU
 > （`tg-kernels-gpu`、`tg-analytics-gpu`，覆盖精确 PPJoin `build_jaccard`、`f16` 混合精度余弦 KNN、
 > `triangles`、`k_core`、`lpa` 以及自定义连边 `@edge_kernel` 与消息传播 `propagate` 共 17 个 GPU 算子）、GraphScope（`tg.backends.register_graphscope`）与单进程轻量级
-> `tg-distributed`（`tidegraphd` / `python -m tidegraph worker`）统一挂载到 `BackendRegistry`。支持按节点特征自定义规则连边（`build_edges` / `build_from_kernel`）、
+> `tg-distributed`（`tidegraphd` / `python -m tidegraph worker`）统一挂载到 `BackendRegistry`。支持免装 `libpq` 的 PostgreSQL 原生二进制 `COPY` 流式读写（`import_pg`、`scan_pg`、`load_vectors_pg` 直拉 `pgvector` 向量、`export_pg` 秒级回写结果表）、按节点特征自定义规则连边（`build_edges` / `build_from_kernel`）、
 > 自定义多轮消息传播算法（`Graph.propagate`）、零边内存虚拟图计算（`ImplicitGraph`）、$O(1)$
-> 增量动态图 `DeltaOverlay`、时序窗口切片、Arrow 多列属性过滤、Python `__dlpack__` /
-> `__arrow_c_stream__` / `__array_interface__` 零拷贝桥接，以及基于 Cosmograph（`@cosmograph/cosmos` WebGL GPU 力导向引擎）的纯零计算交互式 HTML 导出（`export_html`、`to_cosmograph`）。详见[更新日志](CHANGELOG.md)。
+> 增量动态图 `DeltaOverlay`（含零底图复制局部 `subgraph` 与流式快照落盘 `compact_to_ipc`）、时序窗口切片、Arrow 多列属性过滤、Python `__dlpack__` /
+> `__arrow_c_stream__` / `__array_interface__` 零拷贝桥接，以及基于 Cosmograph（`@cosmograph/cosmos` WebGL GPU）的纯零计算交互式 HTML 导出（`export_html`、`to_cosmograph`）。详见[更新日志](CHANGELOG.md)。
 
 ## 目录
 
@@ -69,9 +69,9 @@ TideGraph 用一个 `Graph` 句柄把两端接起来：
 
 | 语言 | 命令 | 说明 |
 | --- | --- | --- |
-| Python | `pip install tidegraph` | 0.4.4 轮子：Linux `x86_64`/`aarch64`、Windows `x64`，另有 sdist；macOS 暂时从源码构建 |
-| Rust | `tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.4.4" }` | 尚未发布到 crates.io |
-| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.4.4` | 本地嵌入模式另需 `-tags tidegraph_cgo` 与 `libtidegraph_ffi` |
+| Python | `pip install tidegraph` | 0.4.5 轮子：Linux `x86_64`/`aarch64`、Windows `x64`，另有 sdist（内置 CPU SIMD、`wgpu`、动态 CUDA PTX 与纯 Rust PostgreSQL 二进制流连接器）；macOS 暂时从源码构建 |
+| Rust | `tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.4.5" }` | 可选特性：`gpu`、`postgres`；尚未发布到 crates.io |
+| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.4.5` | 本地嵌入模式另需 `-tags tidegraph_cgo` 与 `libtidegraph_ffi` |
 | C / C++ | `cmake -S sdks/cpp -B build/cpp && cmake --build build/cpp` | GitHub Releases 提供预编译 `tidegraphd` + `libtidegraph_ffi` + CMake 归档包，也可直接从源码构建 |
 
 Python 轮子内置 CPU SIMD、`wgpu` 与动态 CUDA PTX；不显式请求 GPU 时不会碰任何驱动。
@@ -153,12 +153,12 @@ std::span<const int64_t> indptr = g.as_indptr();
 
 | 函数族 | 函数 | 行为 |
 | --- | --- | --- |
-| `import_*` | `import_csv`、`import_csv_with`、`import_edges`、`import_temporal_edges`、`import_arrow`、`import_csr`、`import_graphar`、`import_ipc_mmap` | 直接构建内存 CSR；支持显式列名（`src_col`/`dst_col`/`weight_col`/`timestamp_col`）、Arrow 零拷贝表（`pyarrow`/`polars`/`duckdb`）与独立 `nodes.csv` |
-| `scan_*` | `scan_csv`、`scan_graphar`、`scan_ipc`、`scan_features_csv`、`scan_features_parquet` | 懒加载分块，常驻拓扑内存小于 1 MB；大 CSV 走两趟有界内存外部归并分桶 |
-| `export_*` | `export_csv`、`export_graphar`、`export_ipc`、`export_html` | 纯序列化回写 CSV、分块 Parquet、Arrow IPC，或导出 `@cosmograph/cosmos` WebGL GPU 2D/3D 交互式 HTML 页面（仅按需附带调用方显式传入的 `communities`、`node_scores` 或 `coords`） |
-| `load_*` / `encode_*` | `load_features_csv`、`load_features_parquet`、`encode_features_slice`、`load_vectors` | 稀疏特征集与稠密向量，支持 IDF 加权 |
-| `build_*` | `build_jaccard`、`build_minhash`、`build_cosine_knn`（`f32` / `f16`） | 原地小顶堆裁剪的 Top-K 相似度图（CPU、物理 GPU 与 `tg-distributed` 三轨全支持） |
-| 动态与时序属性 | `add_edges`、`add_temporal_edges`、`remove_edges`、`compact`、`filter_time_window`、`filter_nodes_by_properties`、`filter_edges_by_properties` | $O(1)$ 增量 `DeltaOverlay` 增删改、毫秒级时间窗切片与 Arrow 多列属性谓词过滤 |
+| `import_*` | `import_csv`、`import_csv_with`、`import_pg`、`import_edges`、`import_temporal_edges`、`import_arrow`、`import_csr`、`import_graphar`、`import_ipc_mmap` | 直接构建内存 CSR；支持显式 CSV 列名、PostgreSQL 只读二进制 `COPY` 流（`--features postgres`）、Arrow 零拷贝表（`pyarrow`/`polars`/`duckdb`）与独立节点表 |
+| `scan_*` | `scan_csv`、`scan_pg`、`scan_graphar`、`scan_ipc`、`scan_features_csv`、`scan_features_parquet` | 懒加载分块，常驻拓扑内存小于 1 MB；超大 CSV 与 PG 查询走 `< 16 MiB` 有界内存外部归并分桶 |
+| `export_*` | `export_csv`、`export_pg`、`export_node_scores_pg`、`export_node_labels_pg`、`export_graphar`、`export_ipc`、`export_html` | 纯序列化回写 CSV、PostgreSQL 二进制 `COPY FROM STDIN` 结果表（边、节点分数或社区编号）、分块 Parquet、Arrow IPC，或导出 `@cosmograph/cosmos` WebGL 交互式 HTML |
+| `load_*` / `encode_*` | `load_features_csv`、`load_features_parquet`、`encode_features_slice`、`load_vectors`、`load_vectors_pg` | 稀疏特征集（IDF 加权）与稠密向量（含直拉 `pgvector` `vector`/`halfvec` 与 `float4[]` 数组） |
+| `build_*` | `build_jaccard`、`build_minhash`、`build_cosine_knn`（`f32` / `f16`）、`build_edges`（`@edge_kernel`）、`build_pairwise` | 原地小顶堆裁剪的 Top-K 相似度图与自定义节点规则连边（CPU、物理 GPU 与 `tg-distributed` 全支持） |
+| 动态与时序属性 | `add_edges`、`add_temporal_edges`、`remove_edges`、`compact`、`compact_to_ipc`、`filter_time_window`、`filter_nodes_by_properties`、`filter_edges_by_properties` | $O(1)$ 增量 `DeltaOverlay` 增删改、零底图复制局部 `subgraph`、流式快照落盘 `compact_to_ipc`、毫秒级时间窗切片与 Arrow 属性过滤 |
 
 ### 算子
 
@@ -242,7 +242,7 @@ CPU、`wgpu`、核外流式三条轨道在 `tests/parity/` 里互相对照；Pyt
 | 长耗时调用 | 原生 | 释放 GIL | 原生 | 原生 | 原生 |
 | 句柄释放 | `Drop` | `Drop` | `tg_*_free` | 只可移动的 RAII | `Close()` + finalizer |
 
-每次失败都带类型化状态码，只有错误文本是字符串。C ABI 共 88 个函数，`scripts/check_abi.py` 保证头
+每次失败都带类型化状态码，只有错误文本是字符串。C ABI 共 105 个函数，`scripts/check_abi.py` 保证头
 文件、Rust 导出和 Go 里的头文件副本三者一致。
 
 ## 仓库结构
@@ -250,7 +250,7 @@ CPU、`wgpu`、核外流式三条轨道在 `tests/parity/` 里互相对照；Pyt
 ```text
 TideGraph/
 ├── Cargo.toml                  # workspace、严格 clippy 门禁与纯 CPU 默认构建成员
-├── include/tidegraph.h         # C99 ABI，88 个函数，与 tg-ffi 逐符号对齐
+├── include/tidegraph.h         # C99 ABI，105 个函数，与 tg-ffi 逐符号对齐
 ├── crates/
 │   ├── tidegraph/              # 对外 Rust 门面（use tidegraph as tg）
 │   ├── model/                  # GraphView、Fragment、BackingKind、类型擦除 BackendCache
@@ -271,7 +271,7 @@ TideGraph/
 ├── scripts/                    # 版本与 ABI 一致性检查
 ├── tests/                      # 跨后端一致性、C ABI 冒烟测试
 ├── docs/benchmarks/            # LaTeX 报告与矢量图
-└── website/                    # Astro + Starlight 文档站
+└── website/                    # Fumapress 中英双语文档站与全文搜索
 ```
 
 依赖方向严格单向：`tidegraph / tg-server / tg-ffi` → `tg-distributed` → `tg-runtime` →

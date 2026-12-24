@@ -25,6 +25,12 @@ func cgoEncodeFeaturesCSR(_ int, _ []int64, _ []uint32, _ bool) (*FeatureSet, er
 	return nil, ErrCgoNotEnabledBuild
 }
 func cgoLoadVectors(_ []float32, _ int) (*VectorSet, error) { return nil, ErrCgoNotEnabledBuild }
+func cgoImportPG(_, _ string, _ bool) (*Graph, error)       { return nil, ErrCgoNotEnabledBuild }
+func cgoImportPGWithOptions(_, _ string, _ PGEdgeOptions) (*Graph, error) {
+	return nil, ErrCgoNotEnabledBuild
+}
+func cgoScanPG(_, _ string, _ PGEdgeOptions) (*Graph, error) { return nil, ErrCgoNotEnabledBuild }
+func cgoLoadVectorsPG(_, _ string) (*VectorSet, error)       { return nil, ErrCgoNotEnabledBuild }
 func cgoBuildJaccard(_ unsafe.Pointer, _ BuildOptions) (*Graph, error) {
 	return nil, ErrCgoNotEnabledBuild
 }

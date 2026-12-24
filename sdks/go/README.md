@@ -40,17 +40,17 @@ call; `Status` always describes yours.
 
 ## In-process API (`-tags tidegraph_cgo`)
 
-- Ingestion: `ImportCSV`, `ImportCSVWithOptions`, `ImportEdges`, `ImportCSR`, `ImportGraphAr`,
-  `ImportIPCMmap`, `ScanCSV`, `ScanGraphAR`, `ScanIPC`, `LoadFeaturesCSV`, `ScanFeaturesCSV`,
-  `LoadFeaturesParquet`, `EncodeFeaturesCSR`, `LoadVectors`.
-- Queries: `Degree`, `HasEdge`, `EdgeWeight`, `Neighbors`, `DegreeHistogram`, `IndPtr`, `Indices`,
-  `Weights`, `Transpose`, `InducedSubgraph`, `FilterEdges`, `NodeNames`.
+- Ingestion: `ImportCSV`, `ImportCSVWithOptions`, `ImportPG`, `ImportPGWithOptions`, `ImportEdges`, `ImportCSR`, `ImportGraphAr`,
+  `ImportIPCMmap`, `ScanCSV`, `ScanPG`, `ScanGraphAR`, `ScanIPC`, `LoadFeaturesCSV`, `ScanFeaturesCSV`,
+  `LoadFeaturesParquet`, `EncodeFeaturesCSR`, `LoadVectors`, `LoadVectorsPG`.
+- Queries & incremental delta: `Degree`, `HasEdge`, `EdgeWeight`, `Neighbors`, `DegreeHistogram`, `IndPtr`, `Indices`,
+  `Weights`, `Transpose`, `InducedSubgraph`, `FilterEdges`, `NodeNames`, `AddEdges`, `RemoveEdges`, `Compact`, `CompactToIPC`.
 - Algorithms: `PageRank`, `PPR`, `HITS`, `DegreeCentrality`, `EigenvectorCentrality`,
   `KatzCentrality`, `BetweennessCentrality`, `ClosenessCentrality`, `HarmonicCentrality`, `BFS`,
   `SSSP`, `AStar`, `WCC`, `SCC`, `Toposort`, `MST`, `ArticulationPoints`, `Bridges`, `Leiden`,
   `Louvain`, `LPA`, `KCore`, `Triangles`, `ClusteringCoefficient`, `Subgraph`.
 - Construction and export: `BuildJaccard`, `BuildMinHash`, `BuildCosineKNN`, `ExportCSV`,
-  `ExportGraphAr`, `ExportIPC`.
+  `ExportPG`, `ExportNodeScoresPG`, `ExportNodeLabelsPG`, `ExportGraphAr`, `ExportIPC`, `ExportHTML`.
 
 `Graph`, `FeatureSet` and `VectorSet` install a finalizer, so a dropped handle still frees native
 memory, but calling `Close` explicitly is still the right thing in long-running services.

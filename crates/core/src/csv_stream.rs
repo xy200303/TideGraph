@@ -806,14 +806,14 @@ pub fn load_features_csv_with(path: &Path, opts: &CsvFeatureOpts) -> Result<Bipa
 // 2. OUT-OF-CORE EXTERNAL BUCKET-SORTED `scan_graph_csv_with` (`< 1 MB` CATALOG)
 // ============================================================================
 
-struct BoundedBucketWriter {
+pub(crate) struct BoundedBucketWriter {
     tmp_dir: PathBuf,
     buffers: Vec<Vec<u8>>,
     total_buffered: usize,
 }
 
 impl BoundedBucketWriter {
-    fn new(tmp_dir: PathBuf) -> Result<Self> {
+    pub(crate) fn new(tmp_dir: PathBuf) -> Result<Self> {
         fs::create_dir_all(&tmp_dir)?;
         Ok(Self {
             tmp_dir,
@@ -823,7 +823,7 @@ impl BoundedBucketWriter {
     }
 
     #[inline]
-    fn push(&mut self, chunk_idx: usize, src: u32, dst: u32, weight: f32) -> Result<()> {
+    pub(crate) fn push(&mut self, chunk_idx: usize, src: u32, dst: u32, weight: f32) -> Result<()> {
         if chunk_idx >= self.buffers.len() {
             self.buffers.resize_with(chunk_idx + 1, Vec::new);
         }
@@ -854,7 +854,7 @@ impl BoundedBucketWriter {
         Ok(())
     }
 
-    fn flush_all(&mut self) -> Result<()> {
+    pub(crate) fn flush_all(&mut self) -> Result<()> {
         for idx in 0..self.buffers.len() {
             if !self.buffers[idx].is_empty() {
                 self.flush_bucket(idx)?;
@@ -865,7 +865,7 @@ impl BoundedBucketWriter {
 }
 
 #[inline]
-fn intern_stream_node(
+pub(crate) fn intern_stream_node(
     raw: &[u8],
     map: &mut AHashMap<Vec<u8>, u32>,
     names_writer: &mut BufWriter<File>,
@@ -1084,6 +1084,37 @@ pub fn scan_graph_csv_with(path: &Path, opts: &CsvEdgeOpts) -> Result<DiskGraphC
         total_nodes = next_id as usize;
     }
 
+    finalize_buckets_to_graphar_catalog(
+        &cache_dir,
+        &tmp_bucket_dir,
+        total_nodes,
+        chunk_nodes,
+        opts.directed,
+        Some((&fp_path, &fingerprint)),
+    )
+}
+
+pub(crate) fn finalize_buckets_to_graphar_catalog(
+    cache_dir: &Path,
+    tmp_bucket_dir: &Path,
+    total_nodes: usize,
+    chunk_nodes: usize,
+    directed: bool,
+    fingerprint: Option<(&Path, &str)>,
+) -> Result<DiskGraphCatalog> {
+    let offset_dir = cache_dir
+        .join("edge")
+        .join("node_sim_node")
+        .join("ordered_by_source")
+        .join("offset");
+    let adj_dir = cache_dir
+        .join("edge")
+        .join("node_sim_node")
+        .join("ordered_by_source")
+        .join("adj_list");
+    fs::create_dir_all(&offset_dir)?;
+    fs::create_dir_all(&adj_dir)?;
+
     // Pass 2: Sort one bucket (`chunk_nodes` vertices) at a time into GraphAr Snappy Parquet chunks.
     let num_chunks = if total_nodes == 0 {
         0
@@ -1219,21 +1250,23 @@ pub fn scan_graph_csv_with(path: &Path, opts: &CsvEdgeOpts) -> Result<DiskGraphC
         adj_writer.close()?;
     }
 
-    let _ = fs::remove_dir_all(&tmp_bucket_dir);
+    let _ = fs::remove_dir_all(tmp_bucket_dir);
 
     crate::storage::write_standard_graphar_metadata_and_vertices(
-        &cache_dir,
+        cache_dir,
         total_nodes,
         global_edges,
         chunk_nodes,
         num_chunks,
-        opts.directed,
+        directed,
         global_max_deg,
         None,
     )?;
-    fs::write(&fp_path, fingerprint)?;
+    if let Some((fp_file, fp_val)) = fingerprint {
+        fs::write(fp_file, fp_val)?;
+    }
 
-    DiskGraphCatalog::scan_graphar(&cache_dir)
+    DiskGraphCatalog::scan_graphar(cache_dir)
 }
 
 // ============================================================================

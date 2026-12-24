@@ -60,6 +60,16 @@ type FeatureCSVOptions struct {
 	CacheDir    string
 }
 
+// PGEdgeOptions configures PostgreSQL binary `COPY` edge ingestion (`ImportPGWithOptions` and `ScanPG`).
+type PGEdgeOptions struct {
+	Directed      bool
+	DirectNodeIDs bool
+	NumNodesHint  int
+	NodesQuery    string
+	ChunkNodes    int
+	CacheDir      string
+}
+
 // ClusterConfig configures a remote `tidegraphd` peer-to-peer distributed worker cluster.
 type ClusterConfig struct {
 	Peers []string
@@ -354,6 +364,39 @@ func LoadVectors(ctx context.Context, flatData []float32, dim int) (*VectorSet, 
 		return nil, ErrInvalidConfig
 	}
 	return cgoLoadVectors(flatData, dim)
+}
+
+// ImportPG imports a graph into memory from PostgreSQL via `COPY (<query>) TO STDOUT (FORMAT BINARY)`.
+func ImportPG(ctx context.Context, dsn, query string, directed bool) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return cgoImportPG(dsn, query, directed)
+}
+
+// ImportPGWithOptions imports a graph into memory from PostgreSQL with explicit PGEdgeOptions.
+func ImportPGWithOptions(ctx context.Context, dsn, query string, opts PGEdgeOptions) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return cgoImportPGWithOptions(dsn, query, opts)
+}
+
+// ScanPG streams a larger-than-RAM PostgreSQL edge query into a `< 1 MB` DiskScanned Graph.
+func ScanPG(ctx context.Context, dsn, query string, opts PGEdgeOptions) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return cgoScanPG(dsn, query, opts)
+}
+
+// LoadVectorsPG streams `pgvector` (`vector` / `halfvec`) or `float4[]` / `float8[]` embeddings
+// from PostgreSQL via binary `COPY` into an L2-normalized VectorSet.
+func LoadVectorsPG(ctx context.Context, dsn, query string) (*VectorSet, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return cgoLoadVectorsPG(dsn, query)
 }
 
 // Graph wraps a native unified TideGraph handle (`InMemory` or `DiskScanned`).

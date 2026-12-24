@@ -2886,3 +2886,87 @@ fn parity_programmable_propagate_semirings_cpu_ooc_gpu_and_distributed() {
     }
     let _ = std::fs::remove_dir_all(&gar_dir);
 }
+
+#[test]
+fn delta_overlay_zero_compaction_subgraph_and_streaming_compact_to_ipc_parity() {
+    // Power-law base graph with a super-hub (vertex 0 connected to 40 leaves) + incremental delta:
+    let mut base_edges = Vec::new();
+    for v in 1..=40_u32 {
+        base_edges.push((0, v, 1.0));
+        if v < 40 {
+            base_edges.push((v, v + 1, 0.5));
+        }
+    }
+    let mut g = tg::import_edges(Some(41), &base_edges, true).unwrap();
+    // Raise auto-compact threshold so mutations stay buffered in `DeltaOverlay`:
+    g.set_auto_compact_threshold(100_000);
+
+    // Mutate: delete (0, 2), overwrite (1, 2) weight, and add edges introducing brand-new nodes 41 and 42!
+    g.remove_edges(&[(0, 2), (3, 4)]).unwrap();
+    g.add_edges(&[(1, 2, 3.75), (2, 41, 0.9), (41, 42, 0.8)])
+        .unwrap();
+    let pending_before = g.pending_delta_edges();
+    assert!(pending_before > 0);
+
+    // 1. `subgraph` & `induced_subgraph` must traverse only local frontier WITHOUT triggering full compaction!
+    let sub_delta = g.subgraph(&[1], 2).unwrap();
+    let ind_delta = g.induced_subgraph(&[0, 1, 2, 41]).unwrap();
+    assert_eq!(
+        g.pending_delta_edges(),
+        pending_before,
+        "local subgraph traversal must not materialize full compacted_snapshot"
+    );
+
+    // Compare against a fully compacted clone:
+    let mut g_compacted = g.clone();
+    g_compacted.compact().unwrap();
+    assert_eq!(g_compacted.pending_delta_edges(), 0);
+    let sub_ref = g_compacted.subgraph(&[1], 2).unwrap();
+    let ind_ref = g_compacted.induced_subgraph(&[0, 1, 2, 41]).unwrap();
+    assert_csr_graphs_equal(
+        sub_delta.as_csr().unwrap(),
+        sub_ref.as_csr().unwrap(),
+        "Zero-compaction DeltaOverlay 2-hop subgraph vs Compacted CSR",
+    );
+    assert_csr_graphs_equal(
+        ind_delta.as_csr().unwrap(),
+        ind_ref.as_csr().unwrap(),
+        "Zero-compaction DeltaOverlay induced_subgraph vs Compacted CSR",
+    );
+
+    // 2. Streaming `compact_to_ipc` writes exact merged snapshot without mutating `g`:
+    let tag = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let ipc_dir = std::env::temp_dir().join(format!("tg_delta_compact_ipc_{}", tag));
+    std::fs::create_dir_all(&ipc_dir).unwrap();
+    let ipc_prefix = ipc_dir.join("snapshot");
+
+    g.compact_to_ipc(&ipc_prefix).unwrap();
+    assert_eq!(
+        g.pending_delta_edges(),
+        pending_before,
+        "compact_to_ipc must stream without mutating in-memory delta state"
+    );
+
+    let g_reloaded = tg::import_ipc_mmap(&ipc_prefix).unwrap();
+    assert_csr_graphs_equal(
+        g_reloaded.as_csr().unwrap(),
+        g_compacted.as_csr().unwrap(),
+        "Streaming compact_to_ipc -> import_ipc_mmap vs Compacted CSR",
+    );
+    let _ = std::fs::remove_dir_all(&ipc_dir);
+
+    // 3. Verify PostgreSQL connector contract (InvalidArgument on empty query, BackendNotAvailable when feature disabled):
+    assert!(matches!(
+        tg::import_pg("host=127.0.0.1", "   ;  ", true).unwrap_err(),
+        Error::InvalidArgument(_)
+    ));
+    if !tg::has_postgres_backend() {
+        assert!(matches!(
+            tg::import_pg("host=127.0.0.1", "SELECT src, dst FROM edges", true).unwrap_err(),
+            Error::BackendNotAvailable { .. }
+        ));
+    }
+}

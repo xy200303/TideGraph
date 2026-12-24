@@ -149,3 +149,35 @@ use tidegraph::{self as tg, BuildOpts};
 let vectors = tg::load_vectors(&flat_embeddings, /*dim=*/768, None)?;
 let knn_graph = vectors.build_cosine_knn(&BuildOpts::new(32, 0.45))?;
 ```
+
+---
+
+## 4. PostgreSQL Binary `COPY` Streaming & Incremental `Delta` Snapshots (`--features postgres`)
+
+With the optional `postgres` Cargo feature (enabled out of the box in prebuilt PyPI wheels and release shared libraries, with zero system `libpq` dependency), TideGraph streams edges, `pgvector` embeddings, and computed results directly over PostgreSQL's binary `COPY` wire protocol without intermediate CSV files:
+
+- **Read-only graph ingestion & out-of-core scan (`import_pg` / `scan_pg`)**: Streams `INT2/INT4/INT8`, `UUID`, or `TEXT` endpoints inside a `READ ONLY` transaction, with optional `nodes_query` to preserve degree-0 isolated vertices.
+- **Direct `pgvector` loading (`load_vectors_pg`)**: Decodes `pgvector` (`vector` and `halfvec`) as well as native `real[]` / `float8[]` columns directly into an L2-normalized `VectorSet` ready for `build_cosine_knn`.
+- **High-throughput writeback (`export_pg` / `export_node_scores_pg` / `export_node_labels_pg`)**: Streams computed edges, PageRank scores, or Leiden community labels back into PostgreSQL tables via `COPY ... FROM STDIN (FORMAT BINARY)`, automatically mapping internal `0..N-1` indices back to original external IDs.
+- **Zero-base-copy incremental overlay (`add_edges` / `remove_edges` + `subgraph` + `compact_to_ipc`)**: Keep a multi-million-edge base snapshot memory-mapped via `import_ipc_mmap`, buffer live edge mutations in `DeltaOverlay`, run `subgraph(seeds, hops)` merging only visited local frontier vertices without full-graph compaction, and periodically stream a single-pass two-pointer linear merge to disk via `compact_to_ipc`.
+
+```python
+import tidegraph as tg
+
+dsn = "host=127.0.0.1 port=5432 user=readonly dbname=app sslmode=disable"
+
+# 1. Stream pgvector embeddings directly into Cosine KNN + Leiden
+vecs = tg.load_vectors_pg(dsn, "SELECT doc_id, embedding FROM doc_chunks WHERE tenant_id = 'acme'")
+g = vecs.build_cosine_knn(top_k=16, threshold_tau=0.35)
+labels, modularity = g.leiden(resolution=1.0)
+
+# 2. Bulk-write edges and community labels back to PostgreSQL via binary COPY
+write_dsn = "host=127.0.0.1 port=5432 user=writer dbname=app sslmode=disable"
+g.export_pg(write_dsn, "doc_knn_edges (src_id, dst_id, similarity)")
+g.export_node_labels_pg(write_dsn, "doc_communities (doc_id, community_id)", labels)
+
+# 3. Online delta mutations + zero-compaction local subgraph + streaming IPC snapshot
+g.add_edges([(0, 10, 0.92)])
+local_sub = g.subgraph(seeds=[0], hops=2)
+g.compact_to_ipc("./snapshots/doc_graph_v2")
+```

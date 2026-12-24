@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/xy200303/TideGraph/main/docs/assets/logo.svg" alt="TideGraph Logo" width="88" height="88" />
+<img src="https://raw.githubusercontent.com/xy200303/TideGraph/main/assets/logo.svg" alt="TideGraph Logo" width="72" height="72" />
 
 # TideGraph (`tidegraph`)
 
-**All-scale graph computing and similarity mining engine for Python, powered by Rust 2024 SIMD, `< 1 MB` out-of-core streaming, multi-vendor GPUs (NVIDIA CUDA PTX & Vulkan/Metal/DX12 `wgpu`), and rate-limited Arrow Flight rings.**
+**All-scale graph computing and similarity mining engine for Python, powered by Rust 2024 SIMD, `< 1 MB` out-of-core streaming, PostgreSQL binary `COPY` + `pgvector` streaming, multi-vendor GPUs (CUDA PTX & Vulkan/Metal/DX12 `wgpu`), and single-process `tidegraphd` worker clusters.**
 
 [Website](https://tg.xyun.dev) · [Python SDK Docs](https://tg.xyun.dev/sdk/python/) · [Benchmark Report (PDF)](https://tg.xyun.dev/benchmarks/tidegraph_benchmark_report.pdf) · [GitHub](https://github.com/xy200303/TideGraph)
 

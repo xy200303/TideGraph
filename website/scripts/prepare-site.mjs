@@ -26,7 +26,7 @@ const overview = [
   '',
   '> ' + home.en.description,
   '',
-  `Version ${version}. Dual-state Graph handle (InMemory 64B-aligned CSR + <1 MB DiskScanned out-of-core streaming), 26 built-in operators, programmable @edge_kernel and Graph.propagate rules, zero-edge ImplicitGraph, and standalone Cosmograph WebGL HTML export across Python, Rust, Go, C++20 and C99 ABI.`,
+  `Version ${version}. Dual-state Graph handle (InMemory 64B-aligned CSR + <1 MB DiskScanned out-of-core streaming), zero-libpq PostgreSQL binary COPY & pgvector streaming (import_pg, scan_pg, load_vectors_pg, export_pg), zero-base-copy DeltaOverlay local subgraphs & compact_to_ipc snapshots, 26 built-in operators, programmable @edge_kernel and Graph.propagate rules, zero-edge ImplicitGraph, and standalone Cosmograph WebGL HTML export across Python, Rust, Go, C++20 and 105-symbol C99 ABI.`,
 ]
 
 const references = [
@@ -100,12 +100,13 @@ write('llms-small.txt', [
   `> Benchmark Report (PDF): ${origin}${report}`,
   '',
   '## 1. Unified Dual-State Graph & Verb Prefixes',
-  '- `import_csv`, `import_edges`, `import_csr`, `import_arrow`, `import_graphar`, `import_ipc_mmap`: eager in-memory 64B-aligned CSR with lazy VRAM caching.',
-  '- `scan_csv`, `scan_graphar`, `scan_ipc`, `scan_features_csv`: mount chunked disk graphs/features in `< 1 MB` RAM with double-buffered out-of-core streaming.',
+  '- `import_csv`, `import_pg`, `import_edges`, `import_csr`, `import_arrow`, `import_graphar`, `import_ipc_mmap`: eager in-memory 64B-aligned CSR with lazy VRAM caching and incremental `DeltaOverlay` (`add_edges`, `remove_edges`, zero-base-copy `subgraph`, `compact_to_ipc`).',
+  '- `scan_csv`, `scan_pg`, `scan_graphar`, `scan_ipc`, `scan_features_csv`: mount chunked disk graphs/features in `< 1 MB` RAM with double-buffered out-of-core streaming.',
+  '- `load_vectors`, `load_vectors_pg`: load dense embeddings from memory or stream `pgvector` (`vector` / `halfvec`) and `float4[]` directly from PostgreSQL via binary `COPY`.',
   '- `build_jaccard`, `build_minhash`, `build_cosine_knn`, `build_edges` (`@tg.edge_kernel`), `build_pairwise`: build Top-K graphs without materializing dense N×N matrices.',
   '- `Graph.propagate` (`@tg.message_kernel` / `@tg.update_kernel`): custom multi-round message passing across `sum`, `mean`, `max`, `min`, `prod`, `noisy_or` on CPU, GPU, out-of-core and distributed clusters.',
   '- `ImplicitGraph`: zero-edge O(N·D) `pagerank`, `ppr`, `hits`, `eigenvector_centrality`, `katz_centrality`, and `materialize_topk`.',
-  '- `export_html`, `to_cosmograph`: pure zero-compute standalone WebGL HTML graph visualization.',
+  '- `export_pg`, `export_node_scores_pg`, `export_node_labels_pg`, `export_html`, `to_cosmograph`: binary `COPY FROM STDIN` writeback to PostgreSQL and standalone WebGL HTML graph visualization.',
   '',
   '## 2. Explicit Engine Routing (Strict Fail-Fast)',
   '- Priority: per-call `engine=` > `with tg.use_engine(...)` > `tg.set_engine(...)` > `TIDEGRAPH_ENGINE` > `"auto"`.',

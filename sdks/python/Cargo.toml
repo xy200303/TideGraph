@@ -1,6 +1,6 @@
 [package]
 name = "tidegraph-py"
-version = "0.4.4"
+version = "0.4.5"
 edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0 OR MIT"
@@ -15,6 +15,7 @@ crate-type = ["cdylib"]
 default = []
 extension-module = ["pyo3/extension-module"]
 gpu = ["tidegraph/gpu"]
+postgres = ["tidegraph/postgres"]
 
 [dependencies]
 arrow = { version = "54", default-features = false, features = ["ffi"] }

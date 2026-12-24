@@ -837,3 +837,34 @@ def test_programmable_edge_kernel_implicit_graph_and_propagate_semirings(tmp_pat
         )
         for a, b in zip(res_cpu.states, res_gpu.states, strict=True):
             assert abs(a - b) < 1e-4
+
+
+def test_delta_zero_copy_subgraph_compact_to_ipc_and_postgres_api(tmp_path: Any) -> None:
+    import pytest
+
+    g = tg.import_edges([(0, 1, 1.0), (1, 2, 1.0), (2, 3, 1.0)], directed=True, num_nodes=4)
+    g.set_auto_compact_threshold(100_000)
+    g.add_edges([(2, 4, 2.5), (4, 5, 1.5)])
+    g.remove_edges([(2, 3)])
+    pending = g.pending_delta_edges
+    assert pending > 0
+
+    sub = g.subgraph([1], hops=2)
+    assert g.pending_delta_edges == pending
+    assert sub.num_nodes == 3  # {1, 2, 4} since (2, 3) was tombstoned!
+
+    ipc_prefix = str(tmp_path / "delta_snap")
+    g.compact_to_ipc(ipc_prefix)
+    assert g.pending_delta_edges == pending
+    reloaded = tg.import_ipc_mmap(ipc_prefix)
+    assert reloaded.num_nodes == 6
+    assert reloaded.has_edge(2, 4)
+    assert not reloaded.has_edge(2, 3)
+
+    with pytest.raises(tg.InvalidArgumentError):
+        tg.import_pg("host=127.0.0.1", " ; ")
+    with pytest.raises(tg.InvalidArgumentError):
+        g.export_pg("host=127.0.0.1", "edges; DROP TABLE users")
+    if not tg.has_postgres_backend():
+        with pytest.raises(tg.BackendUnavailableError):
+            tg.load_vectors_pg("host=127.0.0.1", "SELECT id, emb FROM docs")

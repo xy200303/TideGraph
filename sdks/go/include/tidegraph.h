@@ -10,8 +10,8 @@
 /* Library version. scripts/check_versions.py keeps it equal to the workspace Cargo.toml. */
 #define TG_VERSION_MAJOR 0
 #define TG_VERSION_MINOR 4
-#define TG_VERSION_PATCH 4
-#define TG_VERSION_STRING "0.4.4"
+#define TG_VERSION_PATCH 5
+#define TG_VERSION_STRING "0.4.5"
 
 #ifdef __cplusplus
 extern "C" {
@@ -118,6 +118,15 @@ typedef struct TgCsvFeatureOptions {
     size_t tile_nodes;
     const char* cache_dir;
 } TgCsvFeatureOptions;
+
+typedef struct TgPgEdgeOptions {
+    bool directed;
+    bool direct_node_ids;
+    size_t num_nodes_hint;
+    const char* nodes_query;
+    size_t chunk_nodes;
+    const char* cache_dir;
+} TgPgEdgeOptions;
 
 const char* tg_last_error_message(void);
 TgStatus tg_set_engine(TgEngine engine);
@@ -749,6 +758,66 @@ TgStatus tg_implicit_graph_materialize_topk(
 );
 
 void tg_implicit_graph_free(TgImplicitGraph* implicit_graph);
+
+/* Streaming delta snapshot compaction & PostgreSQL binary COPY connector (`--features postgres`). */
+TgStatus tg_graph_compact_to_ipc(
+    const TgGraph* graph,
+    const char* ipc_path
+);
+
+TgStatus tg_import_pg(
+    const char* dsn,
+    const char* query,
+    bool directed,
+    TgGraph** out_graph
+);
+
+TgStatus tg_import_pg_ex(
+    const char* dsn,
+    const char* query,
+    const TgPgEdgeOptions* opts,
+    TgGraph** out_graph
+);
+
+TgStatus tg_scan_pg(
+    const char* dsn,
+    const char* query,
+    const TgPgEdgeOptions* opts,
+    TgGraph** out_graph
+);
+
+TgStatus tg_load_vectors_pg(
+    const char* dsn,
+    const char* query,
+    TgVectorSet** out_vectors,
+    size_t* out_num_nodes,
+    size_t* out_dim
+);
+
+TgStatus tg_export_pg(
+    const TgGraph* graph,
+    const char* dsn,
+    const char* table,
+    size_t* out_rows
+);
+
+TgStatus tg_export_node_scores_pg(
+    const TgGraph* graph,
+    const char* dsn,
+    const char* table,
+    const float* scores,
+    size_t scores_len,
+    size_t* out_rows
+);
+
+TgStatus tg_export_node_labels_pg(
+    const TgGraph* graph,
+    const char* dsn,
+    const char* table,
+    const uint32_t* labels,
+    size_t labels_len,
+    size_t* out_rows
+);
 
 void tg_graph_free(TgGraph* graph);
 void tg_f32_buffer_free(TgF32Buffer buf);

@@ -737,6 +737,63 @@ func cgoGraphPendingDeltaEdges(ptr unsafe.Pointer) (int, error) {
 	return int(pending), nil
 }
 
+func cgoGraphCompactToIPC(ptr unsafe.Pointer, ipcPath string) error {
+	cPath := C.CString(ipcPath)
+	defer C.free(unsafe.Pointer(cPath))
+	st := C.tg_graph_compact_to_ipc(graphPtr(ptr), cPath)
+	if st != C.TG_STATUS_OK {
+		return statusErr(st)
+	}
+	return nil
+}
+
+func cgoExportPG(ptr unsafe.Pointer, dsn, table string) (int, error) {
+	cDSN := C.CString(dsn)
+	defer C.free(unsafe.Pointer(cDSN))
+	cTable := C.CString(table)
+	defer C.free(unsafe.Pointer(cTable))
+	var rows C.size_t
+	st := C.tg_export_pg(graphPtr(ptr), cDSN, cTable, &rows)
+	if st != C.TG_STATUS_OK {
+		return 0, statusErr(st)
+	}
+	return int(rows), nil
+}
+
+func cgoExportNodeScoresPG(ptr unsafe.Pointer, dsn, table string, scores []float32) (int, error) {
+	cDSN := C.CString(dsn)
+	defer C.free(unsafe.Pointer(cDSN))
+	cTable := C.CString(table)
+	defer C.free(unsafe.Pointer(cTable))
+	var scoresPtr *C.float
+	if len(scores) > 0 {
+		scoresPtr = (*C.float)(unsafe.Pointer(&scores[0]))
+	}
+	var rows C.size_t
+	st := C.tg_export_node_scores_pg(graphPtr(ptr), cDSN, cTable, scoresPtr, C.size_t(len(scores)), &rows)
+	if st != C.TG_STATUS_OK {
+		return 0, statusErr(st)
+	}
+	return int(rows), nil
+}
+
+func cgoExportNodeLabelsPG(ptr unsafe.Pointer, dsn, table string, labels []uint32) (int, error) {
+	cDSN := C.CString(dsn)
+	defer C.free(unsafe.Pointer(cDSN))
+	cTable := C.CString(table)
+	defer C.free(unsafe.Pointer(cTable))
+	var labelsPtr *C.uint32_t
+	if len(labels) > 0 {
+		labelsPtr = (*C.uint32_t)(unsafe.Pointer(&labels[0]))
+	}
+	var rows C.size_t
+	st := C.tg_export_node_labels_pg(graphPtr(ptr), cDSN, cTable, labelsPtr, C.size_t(len(labels)), &rows)
+	if st != C.TG_STATUS_OK {
+		return 0, statusErr(st)
+	}
+	return int(rows), nil
+}
+
 func cgoGraphRefreshStats(ptr unsafe.Pointer) (int, int, bool, float64, error) {
 	var n, e C.size_t
 	var dir C.bool

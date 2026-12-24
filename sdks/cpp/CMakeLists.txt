@@ -43,6 +43,7 @@ endif()
 
 option(TIDEGRAPH_BUILD_FFI "Build libtidegraph_ffi from the Rust workspace with cargo" ${_tg_build_ffi_default})
 option(TIDEGRAPH_FFI_GPU "Enable the Rust gpu feature (CUDA and wgpu kernels) in libtidegraph_ffi" OFF)
+option(TIDEGRAPH_FFI_POSTGRES "Enable the Rust postgres binary COPY connector feature in libtidegraph_ffi" OFF)
 set(TIDEGRAPH_CARGO_TARGET "" CACHE STRING
     "Rust target triple passed to cargo --target; empty uses the host toolchain")
 set(TIDEGRAPH_CARGO_TARGET_DIR "${TIDEGRAPH_SOURCE_DIR}/target" CACHE PATH
@@ -93,9 +94,17 @@ if(TIDEGRAPH_BUILD_FFI)
     set(_tg_ffi_implib "")
   endif()
 
-  set(_tg_cargo_feature_args "")
+  set(_tg_ffi_features "")
   if(TIDEGRAPH_FFI_GPU)
-    set(_tg_cargo_feature_args --features tg-ffi/gpu)
+    list(APPEND _tg_ffi_features "tg-ffi/gpu")
+  endif()
+  if(TIDEGRAPH_FFI_POSTGRES)
+    list(APPEND _tg_ffi_features "tg-ffi/postgres")
+  endif()
+  set(_tg_cargo_feature_args "")
+  if(_tg_ffi_features)
+    list(JOIN _tg_ffi_features "," _tg_ffi_features_csv)
+    set(_tg_cargo_feature_args --features "${_tg_ffi_features_csv}")
   endif()
 
   # cargo decides what to rebuild, so the step always runs and is a no-op when up to date.

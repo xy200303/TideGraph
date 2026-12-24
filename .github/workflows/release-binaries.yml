@@ -47,15 +47,16 @@ jobs:
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "stem=tidegraph-${TAG}-${{ matrix.target }}" >> "$GITHUB_OUTPUT"
-      - name: Build tidegraphd and libtidegraph_ffi (with physical GPU support)
+      - name: Build tidegraphd and libtidegraph_ffi (with physical GPU & PostgreSQL support)
         run: |
-          cargo build --release --locked -p tg-server -p tg-ffi --features tg-server/gpu,tg-ffi/gpu
+          cargo build --release --locked -p tg-server -p tg-ffi --features tg-server/gpu,tg-ffi/gpu,tg-ffi/postgres
       - name: Configure, smoke-test C/C++ SDK, and install relocatable prefix
         run: |
           cmake -S sdks/cpp -B build/cpp \
             -DCMAKE_BUILD_TYPE=Release \
             -DTIDEGRAPH_BUILD_FFI=ON \
             -DTIDEGRAPH_FFI_GPU=ON \
+            -DTIDEGRAPH_FFI_POSTGRES=ON \
             -DTIDEGRAPH_BUILD_TESTS=ON \
             -DTIDEGRAPH_BUILD_EXAMPLES=OFF
           cmake --build build/cpp --parallel
@@ -97,9 +98,9 @@ jobs:
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "stem=tidegraph-${TAG}-x86_64-pc-windows-msvc" >> "$GITHUB_OUTPUT"
-      - name: Build tidegraphd.exe and tidegraph_ffi.dll (with physical GPU support)
+      - name: Build tidegraphd.exe and tidegraph_ffi.dll (with physical GPU & PostgreSQL support)
         run: |
-          cargo build --release --locked -p tg-server -p tg-ffi --features tg-server/gpu,tg-ffi/gpu
+          cargo build --release --locked -p tg-server -p tg-ffi --features tg-server/gpu,tg-ffi/gpu,tg-ffi/postgres
       - name: Configure, smoke-test C/C++ SDK, and install relocatable prefix
         shell: pwsh
         run: |
@@ -108,6 +109,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release `
             -DTIDEGRAPH_BUILD_FFI=ON `
             -DTIDEGRAPH_FFI_GPU=ON `
+            -DTIDEGRAPH_FFI_POSTGRES=ON `
             -DTIDEGRAPH_BUILD_TESTS=ON `
             -DTIDEGRAPH_BUILD_EXAMPLES=OFF
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

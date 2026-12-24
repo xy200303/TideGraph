@@ -204,6 +204,29 @@ void test_dynamic_temporal_and_f16_knn() {
     g.remove_edges(rs, rd);
     CHECK(!g.has_edge(0, 1));
 
+    // Zero-compaction subgraph & streaming compact_to_ipc before in-place compact():
+    std::vector<uint32_t> sub_seeds{2};
+    auto sub_before = g.subgraph(sub_seeds, 1);
+    CHECK(sub_before.num_nodes() >= 2);
+    CHECK(g.pending_delta_edges() > 0);
+    g.compact_to_ipc("tg_cpp_compact_smoke");
+    auto g_reloaded = tidegraph::import_ipc_mmap("tg_cpp_compact_smoke");
+    CHECK(g_reloaded.num_nodes() == 4);
+    CHECK(g_reloaded.has_edge(2, 3));
+    CHECK(!g_reloaded.has_edge(0, 1));
+    std::remove("tg_cpp_compact_smoke.indptr.arrow");
+    std::remove("tg_cpp_compact_smoke.edges.arrow");
+    std::remove("tg_cpp_compact_smoke.timestamps.arrow");
+
+    // Empty PostgreSQL query throws InvalidArgument cleanly:
+    bool caught_pg_invalid = false;
+    try {
+        (void)tidegraph::import_pg("host=127.0.0.1", " ; ");
+    } catch (const tidegraph::Error& e) {
+        caught_pg_invalid = (e.status() == TG_STATUS_INVALID_ARGUMENT);
+    }
+    CHECK(caught_pg_invalid);
+
     g.compact();
     CHECK(g.pending_delta_edges() == 0);
 

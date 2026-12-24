@@ -392,3 +392,96 @@ func cgoVersion() (string, error) {
 	}
 	return C.GoString(raw), nil
 }
+
+func withCgoPGEdgeOptions(opts PGEdgeOptions, fn func(*C.TgPgEdgeOptions) C.TgStatus) C.TgStatus {
+	var cNodesQuery, cCacheDir *C.char
+	if opts.NodesQuery != "" {
+		cNodesQuery = C.CString(opts.NodesQuery)
+		defer C.free(unsafe.Pointer(cNodesQuery))
+	}
+	if opts.CacheDir != "" {
+		cCacheDir = C.CString(opts.CacheDir)
+		defer C.free(unsafe.Pointer(cCacheDir))
+	}
+	var hint C.size_t
+	if opts.NumNodesHint > 0 {
+		hint = C.size_t(opts.NumNodesHint)
+	}
+	var chunk C.size_t
+	if opts.ChunkNodes > 0 {
+		chunk = C.size_t(opts.ChunkNodes)
+	}
+	cOpts := C.TgPgEdgeOptions{
+		directed:        C.bool(opts.Directed),
+		direct_node_ids: C.bool(opts.DirectNodeIDs),
+		num_nodes_hint:  hint,
+		nodes_query:     cNodesQuery,
+		chunk_nodes:     chunk,
+		cache_dir:       cCacheDir,
+	}
+	return fn(&cOpts)
+}
+
+func cgoImportPG(dsn, query string, directed bool) (*Graph, error) {
+	cDSN := C.CString(dsn)
+	defer C.free(unsafe.Pointer(cDSN))
+	cQuery := C.CString(query)
+	defer C.free(unsafe.Pointer(cQuery))
+	var outG *C.TgGraph
+	st := C.tg_import_pg(cDSN, cQuery, C.bool(directed), &outG)
+	if st != C.TG_STATUS_OK {
+		return nil, statusErr(st)
+	}
+	return wrapGraph(outG), nil
+}
+
+func cgoImportPGWithOptions(dsn, query string, opts PGEdgeOptions) (*Graph, error) {
+	cDSN := C.CString(dsn)
+	defer C.free(unsafe.Pointer(cDSN))
+	cQuery := C.CString(query)
+	defer C.free(unsafe.Pointer(cQuery))
+	var outG *C.TgGraph
+	st := withCgoPGEdgeOptions(opts, func(cOpts *C.TgPgEdgeOptions) C.TgStatus {
+		return C.tg_import_pg_ex(cDSN, cQuery, cOpts, &outG)
+	})
+	if st != C.TG_STATUS_OK {
+		return nil, statusErr(st)
+	}
+	return wrapGraph(outG), nil
+}
+
+func cgoScanPG(dsn, query string, opts PGEdgeOptions) (*Graph, error) {
+	cDSN := C.CString(dsn)
+	defer C.free(unsafe.Pointer(cDSN))
+	cQuery := C.CString(query)
+	defer C.free(unsafe.Pointer(cQuery))
+	var outG *C.TgGraph
+	st := withCgoPGEdgeOptions(opts, func(cOpts *C.TgPgEdgeOptions) C.TgStatus {
+		return C.tg_scan_pg(cDSN, cQuery, cOpts, &outG)
+	})
+	if st != C.TG_STATUS_OK {
+		return nil, statusErr(st)
+	}
+	return wrapGraph(outG), nil
+}
+
+func cgoLoadVectorsPG(dsn, query string) (*VectorSet, error) {
+	cDSN := C.CString(dsn)
+	defer C.free(unsafe.Pointer(cDSN))
+	cQuery := C.CString(query)
+	defer C.free(unsafe.Pointer(cQuery))
+	var outVec *C.TgVectorSet
+	var nNodes, dim C.size_t
+	st := C.tg_load_vectors_pg(cDSN, cQuery, &outVec, &nNodes, &dim)
+	if st != C.TG_STATUS_OK {
+		return nil, statusErr(st)
+	}
+	return &VectorSet{
+		rawPtr: unsafe.Pointer(outVec),
+		Nodes:  int(nNodes),
+		Dim:    int(dim),
+		release: func() {
+			C.tg_vectors_free(outVec)
+		},
+	}, nil
+}

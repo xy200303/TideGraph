@@ -16,6 +16,10 @@ description = "Core 64B-aligned CSR/Bipartite structures, zero-copy petgraph ada
 [lints]
 workspace = true
 
+[features]
+default = []
+postgres = ["dep:postgres"]
+
 [dependencies]
 ahash.workspace = true
 arrow-array.workspace = true
@@ -28,6 +32,7 @@ memchr.workspace = true
 memmap2.workspace = true
 parquet.workspace = true
 petgraph.workspace = true
+postgres = { workspace = true, optional = true }
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
