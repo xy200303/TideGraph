@@ -16,8 +16,8 @@ TideGraph 采用严格单向依赖的 Rust Cargo Workspace 组织，所有非测
 | `crates/kernels-cpu` & `crates/kernels-gpu` | `tg-kernels-cpu` / `tg-kernels-gpu` | 物理隔离的纯 CPU（`*_cpu_simd` / `*_cpu_roaring`）与物理 GPU（`cudarc` CUDA PTX + `wgpu` WGSL）构图计算核。 |
 | `crates/analytics-cpu` & `crates/analytics-gpu` | `tg-analytics-cpu` / `tg-analytics-gpu` | 26 个纯 CPU 算子与独立 GPU 分析插件（64 线程超节点协作 Workgroup 着色器 + `DiskScanned` 核外流式显存计算）。 |
 | `crates/runtime` | `tg-runtime` | 双态 `Graph`（`InMemory` + `< 1 MB` `DiskScanned` + `DeltaOverlay`）、四级 `Engine` 路由、双槽 Ping-Pong 核外流与 `CheckpointManifest` 原子断点。 |
-| `crates/distributed` & `crates/server` | `tg-distributed` / `tg-server` | 单进程 `tidegraphd`：标准 `Apache Arrow Flight`（gRPC，`--features flight`）业务 RPC 服务 + 内部对等 Worker 网格 `TGD1` 超步交换协议。 |
-| `crates/ffi` | `tg-ffi` | `catch_unwind` 保护的纯 C99 ABI（`libtidegraph_ffi`，头文件 `include/tidegraph.h`，127 个符号）与 Arrow C Data Interface 零拷贝导出。 |
+| `crates/distributed` & `crates/server` | `tg-distributed` / `tg-server` | 单端口同源 `tidegraphd`：`TideGraphService` 强类型 gRPC + 标准 `Apache Arrow Flight`（`DoPut`/`DoGet` 数据流与 `DoExchange` 对等 Worker 网格超步流）+ `/readyz` 探针。 |
+| `crates/ffi` | `tg-ffi` | `catch_unwind` 保护的纯 C99 ABI（`libtidegraph_ffi`，头文件 `include/tidegraph.h`，134 个符号）与 Arrow C Data Interface 零拷贝导出。 |
 
 ## 顶层公开函数（`use tidegraph as tg;`）
 

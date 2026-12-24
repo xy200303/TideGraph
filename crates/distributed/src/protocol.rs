@@ -2,7 +2,6 @@
 //! worker transport, persistent [`PeerConnectionPool`], shared [`WorkerState`] superstep engine,
 //! and standalone [`WorkerServer`].
 //!
-//! Replaces the legacy private `TGD1` raw TCP protocol completely:
 //! - Both standalone [`WorkerServer`] and `tidegraphd` expose `FlightService::do_exchange`
 //!   (`FlightDescriptor.cmd = "tg.worker.exchange"`) and `FlightService::do_action("ping")`
 //!   on one standard Arrow Flight port.
@@ -1665,7 +1664,7 @@ pub(crate) fn execute_pull_step(
         .for_each(|(local_v, out_val)| {
             let s = shard.in_indptr[local_v] as usize;
             let e = shard.in_indptr[local_v + 1] as usize;
-            let mut acc = 0.0_f32;
+            let mut acc = 0.0_f64;
             for pos in s..e {
                 let idx = shard.in_local_or_mirror_srcs[pos] as usize;
                 let src_score = if idx < m {
@@ -1677,18 +1676,19 @@ pub(crate) fn execute_pull_step(
                     PullStepMode::PageRank => shard.in_norm_weights[pos],
                     PullStepMode::Eigenvector | PullStepMode::Katz => shard.in_raw_weights[pos],
                 };
-                acc += src_score * w;
+                acc += (src_score as f64) * (w as f64);
             }
             *out_val = match req.mode {
                 PullStepMode::PageRank => {
                     if let Some(tp) = &req.owned_teleport {
-                        req.beta_base * tp[local_v] + req.alpha * acc
+                        ((req.beta_base as f64) * (tp[local_v] as f64) + (req.alpha as f64) * acc)
+                            as f32
                     } else {
-                        req.beta_base + req.alpha * acc
+                        ((req.beta_base as f64) + (req.alpha as f64) * acc) as f32
                     }
                 }
-                PullStepMode::Eigenvector => acc,
-                PullStepMode::Katz => req.beta_base + req.alpha * acc,
+                PullStepMode::Eigenvector => acc as f32,
+                PullStepMode::Katz => ((req.beta_base as f64) + (req.alpha as f64) * acc) as f32,
             };
         });
 

@@ -866,7 +866,7 @@ fn run_all() -> Result<()> {
         feats_20k.implicit_ppr_on(&[0, 7, 42], 0.85, 30, 1e-6, Engine::Cpu)
     })?;
 
-    // 1. Scaling across P = 2, 3, 4 real single-process TCP `WorkerServer` processes (`TGD1` binary frames):
+    // 1. Scaling across P = 2, 3, 4 real single-process Arrow Flight `WorkerServer` instances:
     let mut tcp_worker_scaling = Vec::new();
     for &p_workers in &[2_usize, 3, 4] {
         let mut workers: Vec<WorkerServer> = (0..p_workers)

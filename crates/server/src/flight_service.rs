@@ -4,7 +4,8 @@
 //! & `RoaringBitmap`-masked retrieval (`DoGet` / `GetFlightInfo`), and JSON control actions
 //! (`DoAction`: `ping`, `list_graphs`, `load_graph`, `mutate_delta`, `drop_graph`, `intern_nodes`).
 //! Compatible out of the box with Go `github.com/apache/arrow-go/v18/arrow/flight` (`CGO_ENABLED=0`),
-//! Python `pyarrow.flight`, and C++/Java Flight clients while keeping `TGD1` internal to peer workers.
+//! Python `pyarrow.flight`, and C++/Java Flight clients, as well as persistent inter-worker
+//! `DoExchange` superstep streaming across `tg-distributed` peer nodes.
 
 #![allow(clippy::result_large_err)]
 

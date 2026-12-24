@@ -253,9 +253,9 @@ GraphScope 适合已有容器集群的场景，但依赖 Linux、Docker 与 Vine
    - 每台机器只需运行一条命令启动单个对等 Worker 进程（同一套逻辑同时提供独立二进制 `tidegraphd --listen 0.0.0.0:7687` 与 Python 内置入口 `python -m tidegraph worker --listen 0.0.0.0:7687`）；
    - **单进程吃满整机硬件**：不在单机拆一堆子进程，进程内直接交由 `rayon` 线程池跑满多核 CPU 或调用本机 `LocalGpuPlugin`，共享同一份进程内 `CsrGraph` 内存，消除同机进程间拷贝；
    - **按作业临时组网**：客户端调用 `tg.connect_cluster(["10.0.0.1:7687", "10.0.0.2:7687"])` 提交任务时，把节点列表随作业头下发，列表首节点（Rank 0）自动兼任该次作业的轻量协调者，各 Worker 建立点对点网格连接，算完即释放该次作业内存。
-2. **极简传输协议（`std::net` 原生 TCP + 定长二进制帧头 + Arrow 64B 对齐裸缓冲）**：
-   - 彻底舍弃 `tonic` / `arrow-flight` / HTTP2 / Protobuf 重型依赖栈，`tg-distributed` 默认传输层仅用 Rust 标准库 TCP（加进程内测试用的 `InProcTransport`），跨 Windows / Linux / macOS 原生编译且二进制体积只有几 MB；
-   - 帧格式固定为 24 字节头（`magic + job_id + step_tag + src_rank + msg_kind + payload_len`）接 Arrow IPC / 原始列数组连续内存块，零 Protobuf 二次拷贝。
+2. **统一标准网络协议（单端口同源 `TideGraphService` gRPC + `Apache Arrow Flight` `DoExchange`）**：
+   - 默认构建（`cargo build -p tidegraph`）保持 100% 纯同步 CPU 零网络依赖；开启分布式与远程服务（`tidegraphd` / `--features flight`）后，不再维护私有定长 TCP 二进制协议，统一基于同一套 `tonic` HTTP/2 运行时在单一端口同时承载强类型 `TideGraphService`（`tidegraph.proto`）与标准 `Apache Arrow Flight`（`FlightService::do_exchange` 持久双向二进制流）；
+   - Worker 间通过 `PeerConnectionPool` 保持打开的 `DoExchange` 长连接双向流直接交换连续数值数组与 Arrow 列缓冲，零每轮超步建连开销、零 JSON 序列化。
 3. **双路径数据加载（小图免共享盘、大图免主节点中转）**：
    - **主节点直推分片（Scatter）**：几千万至上亿边的中小图无需配置 NFS 或对象存储，客户端切好 `Fragment` 后通过并行 TCP 流直接推入各 Worker 内存开算；
    - **各节点并行直读（Shared / Local GraphAr）**：百亿边大图由协调者只下发几百字节的分块区间指令，各 Worker 按自身 `rank` 直接从本地盘或共享存储并行读取对应的 `GraphAr` Parquet 分块。
@@ -277,7 +277,7 @@ GraphScope 适合已有容器集群的场景，但依赖 Linux、Docker 与 Vine
    }
 
    pub trait Transport: Send + Sync + 'static {
-       fn scheme(&self) -> &'static str;     // "inproc" | "tcp" | "quic" | "shm" | "mpi"
+       fn scheme(&self) -> &'static str;     // "inproc" | "flight" | "shm"
        fn rank(&self) -> usize;
        fn world_size(&self) -> usize;
        fn traffic_model(&self) -> TrafficModel;

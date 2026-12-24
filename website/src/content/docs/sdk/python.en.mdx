@@ -37,7 +37,7 @@ with tg.use_engine("cpu"):
     g = tg.import_csv("edges.csv", directed=False)
     pr = g.pagerank(alpha=0.85)
 
-# Connect to single-process `python -m tidegraph worker` or `tidegraphd` TCP endpoints
+# Connect to single-process `python -m tidegraph worker` or `tidegraphd` Arrow Flight endpoints
 # cluster = tg.connect_cluster(["10.0.0.1:7687", "10.0.0.2:7687"], token="my-secret")
 # Or attach a live GraphScope session: `tg.backends.register_graphscope(sess)`
 ```

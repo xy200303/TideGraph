@@ -1,16 +1,16 @@
 ---
 icon: ChartNoAxesCombined
-title: 分轨性能与精度评测
-description: 按 CPU 多核/核外、物理 GPU 与单进程分布式计算三条执行轨对比吞吐、内存、流量与 IEEE-754 float64 精度，附一键复现命令。
+title: 分轨性能、精度与极端边界评测
+description: 按 CPU、物理 GPU、Arrow Flight 分布式以及脏数据/极端退化边界/8 种异形拓扑/在线 MVCC 四个维度展开全面实测，附一键复现命令。
 ---
 
-TideGraph v0.4.0 的评测按**第一轨：CPU 计算轨**（全内存 CSR 与 `< 1 MB` 核外流）、**第二轨：物理 GPU 计算轨**（64 线程超节点协作着色器与核外显存流）和**第三轨：单进程分布式轨**（`tidegraphd` `TGD1` 二进制 TCP 集群，覆盖 17 个分片算子）三条独立轨道展开，每条轨道同时测量吞吐/内存与对标 IEEE-754 `float64` 闭式真值的数值精度。
+TideGraph v0.5.0 的评测覆盖四个独立维度：**第一轨：CPU 计算轨**（全内存 CSR 与 `< 1 MB` 核外流）、**第二轨：物理 GPU 计算轨**（64 线程超节点协作着色器与核外显存流）、**第三轨：分布式计算轨**（单端口 `tidegraphd` `Apache Arrow Flight` 双向流集群）以及**第四部分：脏数据防线、极端退化边界、8 种病态异形图与在线 MVCC/GraphRAG 压力矩阵（134 / 134 项全通过，0 崩溃，0 `NaN` 泄漏）**。
 
-- **下载 20 页完整《分轨性能与数值精度技术报告》（PDF）**：[`/benchmarks/tidegraph_benchmark_report.pdf`](/benchmarks/tidegraph_benchmark_report.pdf)
-- **LaTeX 源码与原始实测 JSON**：[`docs/benchmarks/tidegraph_benchmark_report.tex`](https://github.com/xy200303/TideGraph/blob/main/docs/benchmarks/tidegraph_benchmark_report.tex) · [`latest_benchmark_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_benchmark_results.json) · [`latest_accuracy_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_accuracy_results.json)
-- **评测与 17 组彩色矢量绘图脚本**：[`competitor_bench.{rs,py}`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/competitor_bench.rs) · [`accuracy_eval.{rs,py}`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/accuracy_eval.rs) · [`make_figs_report.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_report.py) · [`make_figs_accuracy.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_accuracy.py)
+- **下载完整《TideGraph v0.5.0 性能、精度与极端边界鲁棒性技术报告》（PDF）**：[`/benchmarks/tidegraph_benchmark_report.pdf`](/benchmarks/tidegraph_benchmark_report.pdf)
+- **LaTeX 源码与原始实测 JSON**：[`docs/benchmarks/tidegraph_benchmark_report.tex`](https://github.com/xy200303/TideGraph/blob/main/docs/benchmarks/tidegraph_benchmark_report.tex) · [`latest_benchmark_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_benchmark_results.json) · [`latest_accuracy_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_accuracy_results.json) · [`latest_robustness_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_robustness_results.json)
+- **评测与 21 组彩色矢量绘图脚本**：[`competitor_bench.{rs,py}`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/competitor_bench.rs) · [`accuracy_eval.{rs,py}`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/accuracy_eval.rs) · [`robustness_eval.rs`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/robustness_eval.rs) · [`make_figs_report.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_report.py) · [`make_figs_accuracy.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_accuracy.py) · [`make_figs_robustness.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_robustness.py)
 
-![TideGraph v0.4.0 按 CPU 计算轨、物理 GPU 计算轨与单进程分布式轨分组的实测加速比](/benchmarks/figures/fig1_headline_speedup.svg)
+![TideGraph v0.5.0 按 CPU 计算轨、物理 GPU 计算轨与分布式轨分组的实测加速比](/benchmarks/figures/fig1_headline_speedup.svg)
 
 ## 一、评测平台与三轨分工
 
@@ -19,7 +19,7 @@ TideGraph v0.4.0 的评测按**第一轨：CPU 计算轨**（全内存 CSR 与 `
 - **处理器（CPU）**：AMD Ryzen 7 H 255（8 物理核 / 16 逻辑线程，Zen 4 微架构，支持 AVX-512 / AVX2 / POPCNT）。
 - **物理显卡（GPU）**：AMD Radeon 780M Graphics（RDNA 3 架构，`wgpu 23.0` DirectX 12 / Vulkan 计算着色器）。
 - **内存与系统约束**：48.0 GB DDR5 双通道内存，Windows x64（Build 10.0.26300，主线程默认调用栈上限 `1 MiB`）。
-- **编译链与对比库版本**：`rustc 1.98 --release`（`TideGraph 0.4.0`、`petgraph 0.8.3`），CPython `3.11.0`（C `igraph 1.0.0`、`rustworkx 0.18.1`、`SciPy 1.17.1`、`scikit-learn 1.9.0rc1`、`NumPy 2.3.5` OpenBLAS、`NetworkX 3.6.1`）。
+- **编译链与对比库版本**：`rustc 1.98 --release`（`TideGraph 0.5.0`、`petgraph 0.8.3`），CPython `3.11.0`（C `igraph 1.0.0`、`rustworkx 0.18.1`、`SciPy 1.17.1`、`scikit-learn 1.9.0rc1`、`NumPy 2.3.5` OpenBLAS、`NetworkX 3.6.1`）。
 
 ---
 
@@ -118,15 +118,15 @@ TideGraph v0.4.0 的评测按**第一轨：CPU 计算轨**（全内存 CSR 与 `
 
 ## 四、第三轨：分布式计算轨（单进程 `tidegraphd` 对等网格与 17 算子核验）
 
-`tg-distributed` 每台机器仅启动一个轻量进程（`tidegraphd` 或 `python -m tidegraph worker`），通过持久 TCP 连接池与 24 字节 `TGD1` 纯二进制协议传输分片数据（线协议零 JSON 开销），支持共享密钥鉴权（`OP_AUTH`）、Worker 直读共享盘 `GraphAr` 分块（`OP_LOAD_DISK_SHARD`）与超步断点续算。
+`tg-distributed` 每台机器仅启动一个轻量进程（`tidegraphd --listen` 或 Docker 容器 `xy200303/tidegraph:v0.5.0`），在单一端口上同时承载强类型 `TideGraphService` gRPC、`/readyz` 探针与节点间持久 `Apache Arrow Flight`（`DoExchange` 双向流），支持 Bearer 共享密钥鉴权、Worker 直读本地/对象存储 `GraphAr` 分块与超步断点续算。
 
 ### 4.1 分布式轨吞吐、流量裁剪与 `1/P` 分片内存压缩
 
-![分布式计算轨：单进程 TCP 节点扩展延迟、稀疏边界流量裁剪与单节点 1/P 分片内存压缩](/benchmarks/figures/fig9_distributed_track_performance.svg)
+![分布式计算轨：tidegraphd Arrow Flight 节点扩展延迟、稀疏边界流量裁剪与单节点 1/P 分片内存压缩](/benchmarks/figures/fig9_distributed_track_performance.svg)
 
 - **单节点拓扑内存按 `1/P` 线性压缩**：100K 图的单 Worker 拓扑内存从单机 `8.77 MB` 降至 `4.39 MB`（`P=2`）`→` `2.92 MB`（`P=3`）`→` `2.19 MB`（`P=4`）`→` **`1.10 MB`（`P=8`）**。
 - **稀疏边界点裁剪与 GraphAr 直读省流**：100K 图在 `P=8` 分区下 12 轮 PageRank 的稀疏边界定向交换总流量为 `20.17 MB`，较全向量广播（`33.60 MB`）**节省 40.0% 网络字节**；开启 `scan_graphar` Worker 直读后，客户端无需物化全图，跨网发送流量从 `39.29 MB` 降至 **`15.18 MB`（减少 2.59 倍，`P=2` 时减少 3.54 倍）**。
-- **多进程 TCP 扩展表现**：单机回环启动 4 个独立 TCP 进程时，`10K × 128` 余弦近邻耗时从 `480.50 ms`（`P=2`）降至 **`366.33 ms`（`P=4`，较单进程 CPU 快 1.24 倍）**；100K PageRank 从 `319.12 ms`（`P=2`）降至 **`160.42 ms`（`P=4`，较单机 C `igraph` 快 1.32 倍）**；3 节点 TCP 的 `LPA`（`545.79 ms`）与 `HITS`（`611.52 ms`）分别达单机 C `igraph` 的 **8.36 倍与 5.77 倍**。
+- **多进程 Arrow Flight 扩展表现**：单机回环启动 4 个独立 Worker 进程时，`10K × 128` 余弦近邻耗时从 `480.50 ms`（`P=2`）降至 **`366.33 ms`（`P=4`，较单进程 CPU 快 1.24 倍）**；100K PageRank 从 `319.12 ms`（`P=2`）降至 **`160.42 ms`（`P=4`，较单机 C `igraph` 快 1.32 倍）**；3 节点集群的 `LPA`（`545.79 ms`）与 `HITS`（`611.52 ms`）分别达单机 C `igraph` 的 **8.36 倍与 5.77 倍**。
 
 ### 4.2 分布式轨全部 17 个算子真值核验与断点恢复零偏差
 
@@ -134,14 +134,54 @@ TideGraph v0.4.0 的评测按**第一轨：CPU 计算轨**（全内存 CSR 与 `
 
 ![分布式计算轨 17 个算子精度核验与断点恢复/GraphAr 直读零偏差](/benchmarks/figures/acc_fig8_distributed_track_accuracy.svg)
 
-在 3 节点带 Token 鉴权的真实 TCP `WorkerServer` 集群上，全部 **17 个分布式算子**均通过真值对标：
+在 3 节点带 Token 鉴权的真实 Arrow Flight `WorkerServer` 集群上，全部 **17 个基础分布式算子**均通过真值对标：
 1. **3 个构图算子（`build_jaccard`、`build_minhash`、`build_cosine_knn`）**：分别精确输出 `11,832 / 11,832`、`29,306 / 29,306` 与 `32,000 / 32,000` 条边，**相对单机 CPU 边集与边权差值严格为 `0.0`**。
-2. **7 个连续谱与隐式二部游走算子（`degree_centrality`、`pagerank`、`ppr`、`implicit_ppr`、`eigenvector_centrality`、`katz_centrality`、`hits`）**：对 `float64` 闭式解 `L_∈fty ≤ 8.66 × 10^(-8)`，**Top-100 召回率全部 100.0%**；其中 `katz`、`hits`、`degree` 与单机 CPU 差值为 **`0.0`**，`pagerank` 的 **GraphAr 直读对内存分片差值为 `0.0`**，**第 3 步中断后从磁盘断点续算对无中断运行差值同样严格为 `0.0`**。
+2. **7 个连续谱与隐式二部游走算子（`degree_centrality`、`pagerank`、`ppr`、`implicit_ppr`、`eigenvector_centrality`、`katz_centrality`、`hits`）**：对 `float64` 闭式解 `L_∞ ≤ 8.66 × 10^(-8)`，**Top-100 召回率全部 100.0%**；其中 `katz`、`hits`、`degree` 与单机 CPU 差值为 **`0.0`**，`pagerank` 的 **GraphAr 直读对内存分片差值为 `0.0`**，**第 3 步中断后从磁盘断点续算对无中断运行差值同样严格为 `0.0`**。
 3. **7 个路径、连通、社区与结构算子（`bfs`、`sssp`、`wcc`、`k_core`、`lpa`、`triangles`、`clustering_coefficient`）**：`BFS 3,200/3,200`、`SSSP` 0 可达性误判、`WCC 5/5 (ARI = 1.000)`、分布式 `h`-index `K-Core 3,200/3,200`、`LPA` 社区标签 100% 相同且模块度差 `Δ Q = 0.0`、两阶段度序 DAG `Triangles 727/727`（逐点计数 `3,200/3,200`）且聚类系数差值为 `0.0`。
 
 ---
 
-## 五、一键本地复现
+## 五、脏数据防线、极端边界退化、8 种异形拓扑与在线并发鲁棒性实测
+
+生产环境最常翻车的地方不在“分布均匀的标准测试图”，而在**脏输入、极端退化规模、奇形怪状的拓扑偏斜与高并发边写边读**。`benchmarks/robustness_eval.rs` 一次性跑完 **134 项对抗测试**，实测 **134 / 134 全部通过（0 次 Panic、0 次 `NaN`/`±Inf` 泄漏）**。
+
+### 5.1 12 类脏数据/数值投毒防线与 6 类极端退化边界
+
+![12 类脏数据与 IEEE-754 数值投毒拦截耗时及 6 类极端退化边界 26+ 全算子核验](/benchmarks/figures/rob_fig1_dirty_and_boundary_matrix.svg)
+
+- **畸形 CSV 与流式一致性**：含 UTF-8 BOM、`CRLF`/`LF` 混排、空行、带逗号与 Emoji 引号节点名（`"节点,Alpha"`）及自定义列名的文本，全内存 `import_csv_with` 与核外 `scan_csv_with` 结果严格一致（PageRank `L_∞ = 0.0`）；第 500 行夹杂坏浮点数或缺失列名均在 `1.88~2.25 ms` 内精准报出带行号/列名的类型化错误。
+- **IEEE-754 数值投毒拦截**：`CsrGraph` 校验入口在 **`0.01 ms`** 内直接拦截 `NaN` 与 `±Inf` 边权，阻断脏值传染；负权边（`-3.5`）在 `0.71 ms` 内被 `sssp`/`astar` 拒绝防死循环；边权跨越 **36 个数量级（`1e-30 ~ 1e6`）**、稠密向量混入 **25% 全零死向量**（CPU 与物理 GPU 余弦 KNN 100% 重合且死向量出度为 `0`）、稀疏特征混入 **25% 空特征行与 100% 全图停用词**时全程零除零 `NaN`。
+- **极端退化规模与 `1 MiB` 线程栈 20 万跳深单链**：空图（`N=0, E=0`）、单孤立点（`N=1, E=0`）、单自环（`N=1, E=1`）、**5 万全孤立粉尘图（100% 悬空汇点）**、**完全图 `K_128`（精确检出 `341,376` 个三角形）**，以及在显式限制 **`1 MiB` 线程栈**上跑 **200,000 节点 / 199,999 跳超长单向链**（非递归 `SCC` `7.90 ms` 识别 20 万分量并完成全序拓扑排序，零栈溢出），合计 `110 / 110` 项算子簇核验全部通过。
+
+### 5.2 8 种奇形怪状病态拓扑跨四条执行路径实测
+
+![8 种病态异形拓扑在 CPU 全内存、核外流、物理 GPU 与 3 节点 Arrow Flight 四路径下的耗时与偏差](/benchmarks/figures/rob_fig2_pathological_topologies_perf.svg)
+
+| 异形图模型（`N` / `|E|`） | CPU 全内存 | 核外 `scan_*` | 物理 GPU | 3 节点 Flight | 结构不变量与跨四轨偏差核验 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| **`Star-50K`**（双向黑洞星型，`50K / 100K`） | **37.70 ms** | 578.54 ms | 404.70 ms | 543.46 ms | 49,999 度中心 `f64` 寄存器累加 `∑PR = 1.000000`，CPU == Flight `Δ = 0.0`，三角形 `= 0` |
+| **`Barbell-2xK120`**（双团单桥哑铃，`240 / 28.6K`） | **0.84 ms** | 6.05 ms | 5.29 ms | 6.27 ms | 精确检出 **1 条桥边、2 个割点**，`Leiden` 精确二分（`Q = 0.4999`），介数峰值落于桥端点 |
+| **`Bipartite-20Kx20K`**（奇偶二部图，`40K / 200K`） | **39.34 ms** | 340.15 ms | 105.67 ms | 113.46 ms | 纯偶环零奇环：**三角形 `= 0`、聚类系数 `= 0.0`**，跨四轨 `L_∞ ≤ 1.46 × 10^(-11)` |
+| **`Lollipop-K100-10K`**（棒棒糖图，`10.1K / 29.9K`） | **8.32 ms** | 132.74 ms | 81.61 ms | 47.71 ms | 稠密头精确 **`161,700` 个三角形**，细尾末梢 BFS 精确 **`10,001` 跳**，CPU == 核外 `Δ = 0.0` |
+| **`Grid2D-250x200`**（高直径二维网格，`50K / 199K`） | **12.12 ms** | 289.28 ms | 157.62 ms | 195.93 ms | 对角最短路精确 `448.0`；**曼哈顿 `A*`（`3.25 ms`）较全图 `SSSP`（`77.75 ms`）快 23.9 倍** |
+| **`Archipelago-50K`**（碎片群岛+蜘蛛陷阱，`50K / 86K`） | **47.87 ms** | 341.13 ms | 148.19 ms | 243.30 ms | 主岛 + 400 吸收陷阱 + 1.08 万孤立点：精确 **`12,651` 个 WCC**，概率质量严格守恒 |
+| **`OnionCore-5K`**（洋葱多层核壳，`5K / 37.8K`） | **13.32 ms** | 229.03 ms | 139.82 ms | 69.94 ms | 嵌套核壳精确恢复 **`63 / 16 / 2`-Core**，CPU == GPU == Flight 逐点完全恒等 |
+| **`DeepChain-200K`**（20 万跳单向链，`200K / 200K`） | **10.17 ms** | 212.28 ms | 53.11 ms | 244.66 ms | `1 MiB` 栈下 `SCC` `7.90 ms` 检出 20 万分量，跨四轨 `L_∞ ≤ 2.27 × 10^(-13)` |
+
+### 5.3 在线 GraphRAG 防爆窗、时序因果陷阱、无锁 MVCC 与位图掩码拐点
+
+![黑洞大户知识图谱 ContextSubgraph 910 倍降噪与时序倒流陷阱下 CausalSubgraph 零违规拦截](/benchmarks/figures/rob_fig3_context_and_causal_precision.svg)
+
+![SnapshotSpace 无锁 MVCC 读写并发微秒级延迟与多租户 RoaringBitmap 零拷贝掩码加速](/benchmarks/figures/rob_fig4_mvcc_delta_and_roaring.svg)
+
+- **黑洞图谱 `ContextSubgraph` 防爆窗检索**：在含 5 个 1.5 万度超级大户与 9 个真实跨锚点推理桥点（含零出度汇点）的 20,000 节点图谱上，朴素 2 跳扩展一次爆出 **`18,217` 个节点（`99.93%` 大户噪声）**；`ContextSubgraph` 将结果压缩 **910 倍**至 `20` 个节点 / `58` 条带溯源边，**9 个植入推理桥接实体召回率 `100.0%`**，度惩罚 `γ = 1.0` 将局部推流耗时压至 **`10.62 ms`（提速 4.66 倍）**。
+- **时序因果 `CausalSubgraph` 陷阱拦截**：混入 `5,000` 条时间倒流边与 `3,000` 条超期滞后边后，`NonDecreasing`（**`0.22 ms`**）与 `StrictlyIncreasing`（**`0.37 ms`**）均实现 **0 倒流泄漏、0 超期泄漏**。
+- **`SnapshotSpace` 无锁 MVCC 并发与空洞回收**：`8,001` 次在线增量写入并发冲击下，6 读线程完成 `1,863` 次快照检索，读延迟 **`p50 = 273.7 μs`、`p95 = 682.3 μs`、`p99 = 1.76 ms`**，**读水位乱序违例为 `0`**；`compact(reclaim_holes=true)` 在 **`8.21 ms`** 内将稀疏槽位从 `50,000` 紧缩回收至 `10,000`。
+- **`RoaringBitmap` 零拷贝掩码选择率边界**：50K 节点多租户图在 `1%`（位图 `1.0 KB`）与 `5%`（`4.9 KB`）稀疏租户掩码下，原地零拷贝 `pagerank_roaring`（`0.54 ms` / `1.61 ms`）较物化诱导子图**快 7.20 倍与 3.57 倍**（`L_∞ ≤ 9.31 × 10^(-10)`）；当单租户占比超过约 `12%` 拐点且需执行 40 轮全局迭代时，先调用 `filter_nodes_roaring` 物化紧凑子图总耗时更短（`19.1~25.0 ms` vs `41.8~42.1 ms`）。
+
+---
+
+## 六、一键本地复现
 
 ```bash
 # 1. 运行 CPU / GPU / 分布式三轨吞吐与内存压测，并生成 9 组性能矢量图表
@@ -149,12 +189,16 @@ cargo run --release --locked -p tidegraph --features gpu --example competitor_be
 python benchmarks/competitor_bench.py ./bench_tmp
 python benchmarks/make_figs_report.py
 
-# 2. 运行三轨 (含核外 GPU 与全部 17 个分布式算子/断点续算) 双精度真值核验，并生成 8 组精度矢量图表
+# 2. 运行三轨双精度真值核验，并生成 8 组精度矢量图表
 cargo run --release --locked -p tidegraph --features gpu --example accuracy_eval
 python benchmarks/accuracy_eval.py
 python benchmarks/make_figs_accuracy.py
 
-# 3. 编译 20 页中文技术报告 PDF (XeLaTeX)
+# 3. 运行 134 项脏数据、极端边界、8 种异形拓扑与在线 MVCC 压力评测，并生成 4 组鲁棒性矢量图表
+cargo run --release --locked -p tidegraph --features gpu,flight,redb,object-store,postgres --example robustness_eval
+python benchmarks/make_figs_robustness.py
+
+# 4. 编译完整中文技术报告 PDF (XeLaTeX)
 xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex
 xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex
 ```

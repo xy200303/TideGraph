@@ -208,13 +208,16 @@ The fourth priority level is the `TIDEGRAPH_ENGINE` environment variable, after 
 - Distributed execution has two pluggable tracks with no unidirectional rings and no artificial
   token-bucket bandwidth throttling:
   1. **`tg-distributed` (`tidegraphd` / `python -m tidegraph worker`)**: starts in a single process
-     over persistent raw TCP connections with a zero-JSON binary wire protocol, sparse boundary
-     vertex exchange, optional shared-secret token auth, superstep checkpointing, and direct worker
-     loading of `GraphAr` / Arrow IPC disk chunks across 17 distributed operators (all 3 `build_*`
-     construction kernels, `implicit_ppr`, and 13 graph analytics operators). When workers run with
-     `--engine gpu` (or `register_inproc_cluster(..., worker_engine="gpu")`), all 17 distributed
-     operators execute on each worker's physical GPU, caching each `1/P` partition shard in VRAM
-     once per job and exchanging only sparse boundary vectors across supersteps.
+     co-hosting strongly-typed `TideGraphService` gRPC and persistent `Apache Arrow Flight`
+     (`FlightService::do_exchange`) bidirectional streams on one HTTP/2 port, with sparse boundary
+     vertex exchange, optional shared-secret Bearer token auth, superstep checkpointing, and direct
+     worker loading of local or `object_store` `GraphAr` / Arrow IPC chunks (covering all 3 `build_*`
+     construction kernels, `implicit_ppr`, 2-stage Hash Shuffle, cross-shard `subgraph` /
+     `context_subgraph`, multi-level coarsening distributed `leiden`, and 13 core analytics
+     operators). When workers run with `--engine gpu` (or
+     `register_inproc_cluster(..., worker_engine="gpu")`), GPU-supported distributed operators
+     execute on each worker's physical GPU, caching each `1/P` partition shard in VRAM once per job
+     and exchanging only sparse boundary vectors across supersteps.
   2. **`GraphScope` (`tidegraph.backends.graphscope`)**: attaches a live `graphscope.Session` to
      `BackendRegistry` and hands off topology via in-memory DataFrames or `Apache GraphAr` Parquet
      chunks without temporary CSV files.
@@ -222,7 +225,7 @@ The fourth priority level is the `TIDEGRAPH_ENGINE` environment variable, after 
 ## Performance (by Execution Track)
 
 Measured on one workstation: AMD Ryzen 7 H 255 (8C/16T, Zen 4 AVX-512), Radeon 780M (RDNA 3, `wgpu`),
-48 GB DDR5, Windows x64, `rustc 1.98 --release`. Full 20-page track-organized report:
+48 GB DDR5, Windows x64, `rustc 1.98 --release`. Full 26-page track-organized & adversarial robustness report:
 [`docs/benchmarks/tidegraph_benchmark_report.pdf`](docs/benchmarks/tidegraph_benchmark_report.pdf).
 
 | Track | Workload | TideGraph | Baseline | Result |
@@ -233,7 +236,7 @@ Measured on one workstation: AMD Ryzen 7 H 255 (8C/16T, Zen 4 AVX-512), Radeon 7
 | **CPU** | HITS / PageRank / BFS / Leiden, 100K / 1M | 92.6 / 11.9 / 3.82 / 986 ms | C igraph 3,526 / 212 / 61 / 7,341 ms | **38.1× / 17.8× / 16.0× / 7.4× faster** |
 | **GPU** | SSSP / HITS / BFS (`wgpu` VRAM hot), 100K / 1M | 32.8 / 445.6 / 7.84 ms | C igraph 288 / 3,526 / 61.2 ms | **8.8× / 7.9× / 7.8× faster** (`4.24×` hot cache gain) |
 | **GPU** | 64B MinHash (`wgpu`), 40K nodes / 800M pairs | 1,327 ms | 16T CPU SIMD 3,063 ms | **2.31× faster**; OOC GPU PageRank beats OOC CPU by **1.26×** |
-| **Distributed** | `tidegraphd` TCP mesh (2–8 partitions), 100K | `1/P` shard RAM (`1.10 MB`@P=8) | Full-vector broadcast / C igraph | **−40% boundary traffic**; **2.6–3.5× less wire bytes** via direct `GraphAr`; 4-worker Cosine KNN **1.24× faster than 1-node** |
+| **Distributed** | `tidegraphd` Arrow Flight mesh (2–8 partitions), 100K | `1/P` shard RAM (`1.10 MB`@P=8) | Full-vector broadcast / C igraph | **−40% boundary traffic**; **2.6–3.5× less wire bytes** via direct `GraphAr`; 4-worker Cosine KNN **1.24× faster than 1-node** |
 
 ## Accuracy (by Execution Track)
 
@@ -241,7 +244,7 @@ Measured on one workstation: AMD Ryzen 7 H 255 (8C/16T, Zen 4 AVX-512), Radeon 7
 | --- | --- | --- | --- |
 | **CPU** | 12 spectral & centrality + 12 discrete + SBM | `numpy.linalg.solve` (`float64`), NetworkX, C igraph | `L∞ ≤ 8.66e-8 < ε_f32`, **100% Top-100 recall**; Jaccard `11,832/11,832` & Cosine `32,000/32,000` (`F1 = 100%`); SBM `Q` matches to 5 decimals |
 | **GPU** | All 10 GPU operators (VRAM cached & OOC GPU) | `float64` closed form, SciPy, CPU reference | `L∞ ≤ 1.10e-7`, **100% Top-100 recall**; `BFS 3200/3200`, `WCC ARI = 1.0`, `Cosine F1 = 100%`, `MinHash` 100% bitwise equal to CPU |
-| **Distributed** | All 17 sharded operators (`tidegraphd` 3-worker TCP) | `float64` closed form & single-node CPU | **0.0 divergence** on all 3 `build_*`, `Katz`, `HITS`, `K-Core`, `LPA (ΔQ = 0)`, `Triangles 727/727`, direct `GraphAr` load, and **checkpoint interruption/resume (`Δ = 0.0`)** |
+| **Distributed** | All 17 sharded operators (`tidegraphd` 3-worker Arrow Flight) | `float64` closed form & single-node CPU | **0.0 divergence** on all 3 `build_*`, `Katz`, `HITS`, `K-Core`, `LPA (ΔQ = 0)`, `Triangles 727/727`, direct `GraphAr` load, and **checkpoint interruption/resume (`Δ = 0.0`)** |
 
 CPU, `wgpu` and the out-of-core stream are checked against each other in `tests/parity/`; the
 Python, Go and C++ suites assert the same canonical numbers for one fixture.
@@ -257,7 +260,7 @@ Python, Go and C++ suites assert the same canonical numbers for one fixture.
 | Handles | `Drop` | `Drop` | `tg_*_free` | move-only RAII | `Close()` plus finalizer |
 
 Every failed call carries a typed status; nothing is stringly-typed except the message. The C ABI
-declares 105 functions, and `scripts/check_abi.py` keeps the header, the Rust exports and the Go copy
+declares 134 functions, and `scripts/check_abi.py` keeps the header, the Rust exports and the Go copy
 in step.
 
 ## Repository layout
@@ -265,19 +268,19 @@ in step.
 ```text
 TideGraph/
 ├── Cargo.toml                  # workspace, strict clippy gates, CPU-only default-members
-├── include/tidegraph.h         # C99 ABI, 105 functions, checked against tg-ffi
+├── include/tidegraph.h         # C99 ABI, 134 functions, checked against tg-ffi
 ├── crates/
 │   ├── tidegraph/              # public Rust facade (use tidegraph as tg)
 │   ├── model/                  # GraphView, Fragment, BackingKind, type-erased BackendCache
 │   ├── backend/                # AnalyticsPlugin, KernelPlugin, BackendRegistry, open Engine
-│   ├── core/                   # 64B CSR, petgraph adapters, CSV/GraphAr/Arrow IPC
+│   ├── core/                   # 64B CSR, SnapshotSpace MVCC, Context/CausalSubgraph, PG/GraphAr/IPC
 │   ├── kernels-cpu/            # PPJoin Jaccard, DOPH MinHash, pulp tiled cosine GEMM
 │   ├── kernels-gpu/            # isolated GPU construction kernels (cudarc PTX + wgpu WGSL)
-│   ├── analytics-cpu/          # 25 CPU operators, centrality suite, Leiden/Louvain/LPA
+│   ├── analytics-cpu/          # 26+ CPU operators, centrality suite, Leiden/Louvain/LPA
 │   ├── analytics-gpu/          # isolated GPU analytics (hub-cooperative WGSL + out-of-core stream)
 │   ├── runtime/                # dual-state Graph handle, 4-level Engine routing, checkpoints
-│   ├── distributed/            # single-process P2P mesh, binary wire codec, TCP pool, GraphAr load
-│   ├── server/                 # tidegraphd single-process raw-TCP distributed worker
+│   ├── distributed/            # Arrow Flight DoExchange P2P mesh, 2-stage shuffle, coarsened Leiden
+│   ├── server/                 # tidegraphd single-port TideGraphService gRPC + Arrow Flight + /readyz
 │   └── ffi/                    # extern "C" layer, libtidegraph_ffi
 ├── sdks/
 │   ├── python/                 # PyO3 + maturin, PEP 517 src layout, GraphScope backend bridge

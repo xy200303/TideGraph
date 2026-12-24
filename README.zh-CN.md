@@ -198,18 +198,19 @@ std::span<const int64_t> indptr = g.as_indptr();
 - 核外算子在 CPU 与 GPU 上均通过双槽 Ping-Pong 窗口流式扫过磁盘分块；`subgraph(seeds, hops)` 靠分块
   索引解出局部子图，无需将整图装入内存或显存。
 - 分布式提供双轨可插拔实现，不做单向环，也不在应用层做令牌桶人为网速限制：
-  1. **单进程自研分布式（`tg-distributed` / `tidegraphd` / `python -m tidegraph worker`）**：零外部守护依赖，
-     基于持久连接池与零 JSON 二进制帧协议，支持稀疏边界点定向交换、可选共享密钥鉴权、超步断点续算，以及
-     Worker 直接流式读取磁盘 `GraphAr` / Arrow IPC 分片，覆盖 17 个分布式算子（全部 3 个 `build_*` 构图算子、
-     `implicit_ppr` 与 13 个图分析算子）；当 Worker 以 `--engine gpu`（或 `register_inproc_cluster(..., worker_engine="gpu")`）
-     运行时，全部 17 个分布式算子均在各 Worker 物理显卡上执行，`1/P` 拓扑分片一次驻留显存，每轮超步仅传输稀疏边界向量。
+  1. **单进程自研分布式（`tg-distributed` / `tidegraphd` / `python -m tidegraph worker`）**：无中心 Master 与外部协调守护进程，
+     单端口同时承载 `TideGraphService` gRPC 与持久 `Apache Arrow Flight`（`DoExchange` 双向二进制流），支持稀疏边界点定向交换、
+     可选 Bearer 共享密钥鉴权、超步断点续算，以及 Worker 直接流式读取本地或对象存储 `GraphAr` / Arrow IPC 分片（覆盖全部 3 个
+     `build_*` 构图算子、`implicit_ppr`、两阶段 Hash Shuffle、跨分片 `subgraph` / `context_subgraph`、多级粗化分布式 `leiden`
+     与 13 个核心图分析算子）；当 Worker 以 `--engine gpu`（或 `register_inproc_cluster(..., worker_engine="gpu")`）
+     运行时，支持 GPU 的分片算子直接在各 Worker 物理显卡上执行，`1/P` 拓扑分片一次驻留显存，每轮超步仅传输稀疏边界向量。
   2. **GraphScope 集群直连（`tidegraph.backends.graphscope`）**：在 Python 中将现有 `graphscope.Session`
      注册进 `BackendRegistry`，直接传递内存 DataFrame 或读取 `GraphAr` Parquet 分块，零临时 CSV 开销。
 
 ## 分轨性能（CPU / GPU / 分布式）
 
 单机实测：AMD Ryzen 7 H 255（8C/16T，Zen 4 AVX-512）、Radeon 780M（RDNA 3，`wgpu`）、48 GB DDR5、
-Windows x64、`rustc 1.98 --release`。完整 20 页分轨技术报告见
+Windows x64、`rustc 1.98 --release`。完整 26 页分轨与极端边界鲁棒性技术报告见
 [`docs/benchmarks/tidegraph_benchmark_report.pdf`](docs/benchmarks/tidegraph_benchmark_report.pdf)。
 
 | 执行轨 | 负载 | TideGraph | 基线 | 实测结果 |
@@ -220,7 +221,7 @@ Windows x64、`rustc 1.98 --release`。完整 20 页分轨技术报告见
 | **CPU** | HITS / PageRank / BFS / Leiden，10 万点 | 92.6 / 11.9 / 3.82 / 986 ms | C igraph 3,526 / 212 / 61 / 7,341 ms | **快 38.1 / 17.8 / 16.0 / 7.4 倍** |
 | **GPU** | SSSP / HITS / BFS（`wgpu` 热态），10 万点 | 32.8 / 445.6 / 7.84 ms | C igraph 288 / 3,526 / 61.2 ms | **快 8.8 / 7.9 / 7.8 倍**（显存缓存热态快 `4.24×`） |
 | **GPU** | 64B MinHash（`wgpu`），4 万点 / 8 亿对 | 1,327 ms | 16 线程 CPU 3,063 ms | **快 2.31 倍**；核外 GPU PageRank 较核外 CPU 快 **1.26 倍** |
-| **分布式** | `tidegraphd` TCP 集群（2–8 分区），10 万点 | 单机 `1/P` 内存（P=8 仅 `1.10 MB`） | 全向量广播 / 单机 igraph | **边界裁剪省 40% 流量**；`GraphAr` 直读**省 2.6–3.5 倍跨网字节**；4 节点余弦 KNN **较单机快 1.24 倍** |
+| **分布式** | `tidegraphd` Arrow Flight 集群（2–8 分区），10 万点 | 单机 `1/P` 内存（P=8 仅 `1.10 MB`） | 全向量广播 / 单机 igraph | **边界裁剪省 40% 流量**；`GraphAr` 直读**省 2.6–3.5 倍跨网字节**；4 节点余弦 KNN **较单机快 1.24 倍** |
 
 ## 分轨精度（CPU / GPU / 分布式）
 
@@ -228,7 +229,7 @@ Windows x64、`rustc 1.98 --release`。完整 20 页分轨技术报告见
 | --- | --- | --- | --- |
 | **CPU** | 12 个谱与中心度 + 12 个离散算子 + SBM | `numpy.linalg.solve`（`float64`）、NetworkX、C igraph | `L∞ ≤ 8.66e-8 < ε_f32`，**Top-100 召回 100%**；Jaccard `11,832/11,832` 与余弦 `32,000/32,000`（`F1 = 100%`）；SBM 模块度对齐 5 位小数 |
 | **GPU** | 全部 10 个 GPU 算子（VRAM 常驻与核外 GPU） | `float64` 闭式解、SciPy、CPU 基准 | `L∞ ≤ 1.10e-7`，**Top-100 召回 100%**；`BFS 3200/3200`、`WCC ARI = 1.0`、`Cosine F1 = 100%`、`MinHash` 与 CPU 100% 逐位一致 |
-| **分布式** | 全部 17 个分片算子（3 节点 `tidegraphd` TCP） | `float64` 闭式解与单机 CPU | 全部 3 个构图算子、`Katz`、`HITS`、`K-Core`、`LPA (ΔQ = 0)`、`Triangles 727/727`、`GraphAr` 直读以及**超步断点中断恢复（`Δ = 0.0`）**零偏差 |
+| **分布式** | 全部 17 个分片算子（3 节点 `tidegraphd` Arrow Flight） | `float64` 闭式解与单机 CPU | 全部 3 个构图算子、`Katz`、`HITS`、`K-Core`、`LPA (ΔQ = 0)`、`Triangles 727/727`、`GraphAr` 直读以及**超步断点中断恢复（`Δ = 0.0`）**零偏差 |
 
 CPU、`wgpu`、核外流式三条轨道在 `tests/parity/` 里互相对照；Python、Go、C++ 三个测试套件对同一份
 规范图断言同一组数字。
@@ -243,7 +244,7 @@ CPU、`wgpu`、核外流式三条轨道在 `tests/parity/` 里互相对照；Pyt
 | 长耗时调用 | 原生 | 释放 GIL | 原生 | 原生 | 原生 |
 | 句柄释放 | `Drop` | `Drop` | `tg_*_free` | 只可移动的 RAII | `Close()` + finalizer |
 
-每次失败都带类型化状态码，只有错误文本是字符串。C ABI 共 105 个函数，`scripts/check_abi.py` 保证头
+每次失败都带类型化状态码，只有错误文本是字符串。C ABI 共 134 个函数，`scripts/check_abi.py` 保证头
 文件、Rust 导出和 Go 里的头文件副本三者一致。
 
 ## 仓库结构
@@ -251,19 +252,19 @@ CPU、`wgpu`、核外流式三条轨道在 `tests/parity/` 里互相对照；Pyt
 ```text
 TideGraph/
 ├── Cargo.toml                  # workspace、严格 clippy 门禁与纯 CPU 默认构建成员
-├── include/tidegraph.h         # C99 ABI，105 个函数，与 tg-ffi 逐符号对齐
+├── include/tidegraph.h         # C99 ABI，134 个函数，与 tg-ffi 逐符号对齐
 ├── crates/
 │   ├── tidegraph/              # 对外 Rust 门面（use tidegraph as tg）
 │   ├── model/                  # GraphView、Fragment、BackingKind、类型擦除 BackendCache
 │   ├── backend/                # AnalyticsPlugin、KernelPlugin、BackendRegistry、开放 Engine
-│   ├── core/                   # 64B CSR、petgraph 适配、CSV/GraphAr/Arrow IPC
+│   ├── core/                   # 64B CSR、SnapshotSpace MVCC、Context/CausalSubgraph、PG/GraphAr/IPC
 │   ├── kernels-cpu/            # PPJoin Jaccard、DOPH MinHash、pulp 分块余弦 GEMM
 │   ├── kernels-gpu/            # 独立 GPU 构图核（cudarc PTX + wgpu WGSL）
-│   ├── analytics-cpu/          # 25 个纯 CPU 算子、中心度套件、Leiden/Louvain/LPA
+│   ├── analytics-cpu/          # 26+ 个纯 CPU 算子、中心度套件、Leiden/Louvain/LPA
 │   ├── analytics-gpu/          # 独立 GPU 分析核（超节点协作 Workgroup WGSL + 核外流式）
 │   ├── runtime/                # 双态 Graph 句柄、四级 Engine 路由、原子断点
-│   ├── distributed/            # 单进程 P2P 网格、二进制线协议、TCP 连接池、GraphAr 直读
-│   ├── server/                 # tidegraphd 单进程分布式工作节点
+│   ├── distributed/            # Arrow Flight DoExchange 对等网格、两阶段 Shuffle、多级分布式 Leiden
+│   ├── server/                 # tidegraphd 单端口 TideGraphService gRPC + Arrow Flight + /readyz
 │   └── ffi/                    # extern "C" 层，产出 libtidegraph_ffi
 ├── sdks/
 │   ├── python/                 # PyO3 + maturin，PEP 517 src 布局，内置 GraphScope 后端桥

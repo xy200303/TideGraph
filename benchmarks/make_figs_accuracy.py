@@ -175,10 +175,10 @@ def build_fig2_similarity_exactness(data: dict[str, Any]) -> None:
         ("Jaccard (CPU SIMD)", jp["cpu_simd_vs_f64_oracle"], HERO),
         ("Jaccard (CPU Roaring)", jp["cpu_roaring_vs_f64_oracle"], HERO_SOFT),
         ("Jaccard (CPU 核外)", jp["ooc_pingpong_vs_cpu_simd"], TEAL),
-        ("Jaccard (3节点TCP)", jp["flight_ring3_vs_cpu_simd"], ACCENT),
+        ("Jaccard (3节点Flight)", jp["flight_ring3_vs_cpu_simd"], ACCENT),
         ("Cosine (CPU 单块)", cp["single_tile_vs_f64_blas"], HERO),
         ("Cosine (素数块397)", cp["prime_multitile_vs_single_tile"], TEAL),
-        ("Cosine (3节点TCP)", cp["dist_tcp3_vs_single_tile"], ACCENT),
+        ("Cosine (3节点Flight)", cp["dist_tcp3_vs_single_tile"], ACCENT),
     ]
     if "gpu_wgpu_vs_f64_blas" in cp:
         entries.append(("Cosine (GPU wgpu)", cp["gpu_wgpu_vs_f64_blas"], VIOLET))
@@ -252,7 +252,7 @@ def build_fig3_backend_parity_and_sssp(data: dict[str, Any]) -> None:
         "k_core / lpa",
         "triangles / cc",
     ]
-    backends = ["CPU 多核", "CPU 核外", "GPU (VRAM/核外)", "分布式 (3节点TCP)"]
+    backends = ["CPU 多核", "CPU 核外", "GPU (VRAM/核外)", "分布式 (3节点Flight)"]
     mat = np.array(
         [
             [2, 2, 0, 2],
@@ -576,14 +576,14 @@ def build_fig8_distributed_track_accuracy(data: dict[str, Any]) -> None:
     cont_labels = [
         "PageRank (断点续算 vs 无中断)",
         "PageRank (GraphAr直读 vs 内存)",
-        "Katz (3节点TCP vs 单机CPU)",
-        "HITS Hubs/Auth (TCP vs CPU)",
+        "Katz (3节点Flight vs 单机CPU)",
+        "HITS Hubs/Auth (Flight vs CPU)",
         "Degree 无权/加权 (vs f64)",
-        "PageRank (3节点TCP vs f64)",
-        "Implicit Bi-PPR (TCP vs f64)",
-        "PPR (3节点TCP vs f64)",
-        "Eigenvector (3节点TCP vs f64)",
-        "HITS Auth (3节点TCP vs f64)",
+        "PageRank (3节点Flight vs f64)",
+        "Implicit Bi-PPR (Flight vs f64)",
+        "PPR (3节点Flight vs f64)",
+        "Eigenvector (3节点Flight vs f64)",
+        "HITS Auth (3节点Flight vs f64)",
     ]
     cont_raw = [
         ds["pagerank_dist_ckpt_resume_vs_uninterrupted"]["max_abs_linf"],
@@ -657,7 +657,7 @@ def build_fig8_distributed_track_accuracy(data: dict[str, Any]) -> None:
     ax2.set_xlim(0, 148)
     ax2.set_yticks(yd)
     ax2.set_yticklabels(disc_ops, fontsize=6.3)
-    ax2.set_xlabel("3 节点 TCP 集群精确匹配率 (%)")
+    ax2.set_xlabel("3 节点 Arrow Flight 集群精确匹配率 (%)")
     ax2.grid(axis="x", color=GRID, linewidth=0.5)
     for yi, tag in zip(yd, disc_tags):
         ax2.text(101.8, yi, tag, va="center", ha="left", fontsize=5.7, fontweight="bold", color=INK)

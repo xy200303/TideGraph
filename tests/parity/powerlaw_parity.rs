@@ -1934,8 +1934,8 @@ fn distributed_gpu_workers_fail_fast_without_gpu_feature() {
         Error::BackendNotAvailable { .. }
     ));
 
-    // 2. TCP WorkerServer started with explicit `Engine::Gpu` must transmit typed
-    //    `Error::BackendNotAvailable` over TGD1 wire rather than silently falling back to CPU:
+    // 2. Arrow Flight WorkerServer started with explicit `Engine::Gpu` must transmit typed
+    //    `Error::BackendNotAvailable` over `DoExchange` rather than silently falling back to CPU:
     let mut w0 = WorkerServer::spawn("127.0.0.1:0", Engine::Gpu).unwrap();
     let mut w1 = WorkerServer::spawn("127.0.0.1:0", Engine::Gpu).unwrap();
     let tcp_gpu = tg::connect_cluster(

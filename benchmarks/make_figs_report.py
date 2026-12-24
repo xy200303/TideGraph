@@ -166,7 +166,7 @@ def build_fig1_headline(data: dict[str, Any]) -> None:
         "100K SSSP\n(wgpu)",
         "100K HITS\n(wgpu)",
         "40K MinHash\n(vs 16T CPU)",
-        "100K LPA\n(3节点TCP)",
+        "100K LPA\n(3节点集群)",
         "100K HITS\n(3节点直读)",
         "10K×128 KNN\n(4节点vs单机)",
     ]
@@ -213,7 +213,7 @@ def build_fig1_headline(data: dict[str, Any]) -> None:
     legend_handles = [
         Patch(facecolor=HERO, label="第一轨：CPU 多核/SIMD 轨 (vs SciPy/igraph/sklearn)"),
         Patch(facecolor=VIOLET, label="第二轨：物理 GPU 着色器轨 (Radeon 780M wgpu)"),
-        Patch(facecolor=ACCENT, label="第三轨：单进程分布式轨 (tidegraphd TCP 集群)"),
+        Patch(facecolor=ACCENT, label="第三轨：Arrow Flight 分布式轨 (tidegraphd 集群)"),
     ]
     ax.legend(
         handles=legend_handles,
@@ -922,7 +922,7 @@ def build_fig7_ooc_and_stability(data: dict[str, Any]) -> None:
         ("Leiden 100K (CPU)", w4["tidegraph_cpu"]["leiden"], HERO),
         ("MinHash 40K (wgpu)", r["w2_jaccard_powerlaw"][3]["build_minhash_gpu_wgpu"], VIOLET),
         ("PageRank Hot (wgpu)", w4["tidegraph_gpu_wgpu"]["pagerank"]["hot_cached"], VIOLET),
-        ("Cosine 4-Node TCP", r["w6_distributed_track"]["tcp_worker_scaling"][2]["cosine_knn_10k_d128"], ACCENT),
+        ("Cosine 4-Node Flight", r["w6_distributed_track"]["tcp_worker_scaling"][2]["cosine_knn_10k_d128"], ACCENT),
     ]
 
     ys = np.arange(len(stab_items))
@@ -1135,9 +1135,9 @@ def build_fig9_distributed_track(data: dict[str, Any]) -> None:
 
     x = np.arange(len(op_labels))
     bw = 0.25
-    ax1.bar(x - bw, p2_vals, width=bw * 0.92, color=RED_SOFT, edgecolor=ACCENT, linewidth=0.4, label="P = 2 TCP 节点 (4.39 MB/节点)", zorder=3)
-    ax1.bar(x, p3_vals, width=bw * 0.92, color="#D66B68", label="P = 3 TCP 节点 (2.92 MB/节点)", zorder=3)
-    ax1.bar(x + bw, p4_vals, width=bw * 0.92, color=ACCENT, label="P = 4 TCP 节点 (2.19 MB/节点)", zorder=3)
+    ax1.bar(x - bw, p2_vals, width=bw * 0.92, color=RED_SOFT, edgecolor=ACCENT, linewidth=0.4, label="P = 2 节点 (4.39 MB/节点)", zorder=3)
+    ax1.bar(x, p3_vals, width=bw * 0.92, color="#D66B68", label="P = 3 节点 (2.92 MB/节点)", zorder=3)
+    ax1.bar(x + bw, p4_vals, width=bw * 0.92, color=ACCENT, label="P = 4 节点 (2.19 MB/节点)", zorder=3)
 
     for idx in range(len(op_labels)):
         gain = p2_vals[idx] / p4_vals[idx]
@@ -1157,13 +1157,13 @@ def build_fig9_distributed_track(data: dict[str, Any]) -> None:
     ax1.set_ylim(30, 3200)
     ax1.set_xticks(x)
     ax1.set_xticklabels(op_labels, fontsize=6.1)
-    ax1.set_ylabel("单进程 tidegraphd TCP 集群耗时（ms）")
+    ax1.set_ylabel("单进程 tidegraphd 集群耗时（ms）")
     ax1.yaxis.set_major_locator(FixedLocator([30, 100, 300, 1000]))
     ax1.yaxis.set_minor_locator(NullLocator())
     ax1.yaxis.set_major_formatter(FuncFormatter(lambda val, _: f"{val:g}"))
     ax1.grid(axis="y", color=GRID, linewidth=0.45, zorder=0)
     ax1.legend(loc="upper left", fontsize=6.0)
-    panel_label(ax1, "a", "分布式轨：单进程 TCP 节点数扩展延迟 (TGD1 二进制帧)")
+    panel_label(ax1, "a", "分布式轨：tidegraphd 节点数扩展延迟 (Arrow Flight 双向流)")
 
     # Panel b: Network Traffic Reduction — Direct GraphAr Load & Sparse Boundary Pruning
     p_in = [row["num_partitions"] for row in inproc]

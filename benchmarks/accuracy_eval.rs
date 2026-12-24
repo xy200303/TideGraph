@@ -5,7 +5,7 @@
 //! and planted-partition SBM graphs alongside TideGraph outputs across all three execution tracks:
 //! 1. CPU Track (`CpuSimd`, `CpuRoaring`, `< 1 MB` `scan_graphar`/`scan_ipc` Out-of-Core),
 //! 2. GPU Track (`wgpu` persistent VRAM + `< 1 MB` Out-of-Core `*_ooc_gpu_wgpu` across all 10 GPU ops),
-//! 3. Distributed Track (3-worker `tidegraphd` `TGD1` binary TCP cluster across all 17 distributed ops,
+//! 3. Distributed Track (3-worker `tidegraphd` `Apache Arrow Flight` `DoExchange` cluster across all 17 distributed ops,
 //!    including direct worker `GraphAr` loading and superstep checkpoint interruption/resume).
 
 use std::fs::{self, File};
@@ -508,7 +508,7 @@ fn main() -> Result<()> {
         gpu_ok
     );
 
-    // Spawn 3 real token-authenticated TCP `WorkerServer` processes (`TGD1` binary frames)
+    // Spawn 3 real token-authenticated Arrow Flight `WorkerServer` instances
     // shared across all 4 accuracy suites to verify all 17 distributed operators:
     let mut dist_workers: Vec<WorkerServer> = (0..3)
         .map(|_| {

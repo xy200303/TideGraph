@@ -584,6 +584,12 @@ impl CsrGraph {
                 weights.len()
             )));
         }
+        if let Some((idx, &bad_w)) = weights.iter().enumerate().find(|(_, w)| !w.is_finite()) {
+            return Err(Error::InvalidArgument(format!(
+                "non-finite edge weight {} at CSR edge index {}",
+                bad_w, idx
+            )));
+        }
         let expected_edges = *indptr.last().unwrap_or(&0);
         if expected_edges < 0 || (expected_edges as usize) != indices.len() {
             return Err(Error::InvalidArgument(format!(

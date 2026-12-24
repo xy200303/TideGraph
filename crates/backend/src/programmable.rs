@@ -6,7 +6,7 @@
 //! `@tg.message_kernel`, Rust builders, or JSON over C-ABI) executes identically across:
 //! 1. Multi-core Rayon CPU stack-VM (zero heap allocation inside hot loops),
 //! 2. Runtime-compiled physical GPU WGSL compute shaders (`wgpu`), and
-//! 3. Remote `tidegraphd` distributed workers over `TGD1` binary frames (zero Python dependency on workers).
+//! 3. Remote `tidegraphd` distributed workers over `Apache Arrow Flight` `DoExchange` streams (zero Python dependency on workers).
 
 use std::collections::HashMap;
 use std::sync::Arc;

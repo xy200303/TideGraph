@@ -12,10 +12,10 @@ export function ArchitectureDiagram({ lang }: { lang: 'zh' | 'en' }) {
   const storage = t('零拷贝内存与分块存储', 'Zero-Copy CSR & Chunked Disk')
 
   const paths = [
-    [sdks, 'tg-ffi / PyO3', t('97 个 C99 接口与 Arrow 零拷贝移交', '97 C99 symbols + Arrow C Data handoff')],
-    [runtime, cpuTrack, t('SIMD 交集剪枝、26 种图算法、核外双缓冲流', 'SIMD pruning, 26 operators, <1 MB out-of-core streaming')],
+    [sdks, 'tg-ffi / PyO3', t('134 个 C99 接口与 Arrow 零拷贝移交', '134 C99 symbols + Arrow C Data handoff')],
+    [runtime, cpuTrack, t('SIMD 交集剪枝、26+ 种图算法、核外双缓冲流', 'SIMD pruning, 26+ operators, <1 MB out-of-core streaming')],
     [runtime, gpuTrack, t('wgpu (Vulkan/DX12/Metal) 与动态 CUDA PTX', 'wgpu shaders & dynamic CUDA PTX (fail-fast)')],
-    [runtime, distTrack, t('单进程 tidegraphd 二进制网格与 GraphScope 桥接', 'Single-process tidegraphd TGD1 mesh & GraphScope')],
+    [runtime, distTrack, t('单端口 tidegraphd Arrow Flight 网格与 GraphScope 桥接', 'Single-port tidegraphd Arrow Flight mesh & GraphScope')],
     ['tg-core', storage, t('64B 对齐 CSR、CSV 分桶、GraphAr Parquet 与 Arrow IPC', '64B-aligned CSR, CSV bucketing, GraphAr & Arrow IPC')],
   ]
   if (asMarkdown()) {
@@ -39,7 +39,7 @@ export function ArchitectureDiagram({ lang }: { lang: 'zh' | 'en' }) {
             <path d="M0 0L10 5L0 10Z" fill="context-stroke" />
           </marker>
         </defs>
-        {block(16, 8, 688, sdks, 'Python (PyO3 abi3)  ·  Rust (tidegraph)  ·  Go (cgo / TCP)  ·  C++20 / C99 ABI')}
+        {block(16, 8, 688, sdks, 'Python (PyO3 abi3)  ·  Rust (tidegraph)  ·  Go (cgo / gRPC+Flight)  ·  C++20 / C99 ABI')}
         <g className="tg-core">
           <path d="M360 78V114" />
         </g>
@@ -60,7 +60,7 @@ export function ArchitectureDiagram({ lang }: { lang: 'zh' | 'en' }) {
 
           <rect x="486" y="230" width="218" height="86" rx="12" />
           <text x="595" y="259" className="tg-node">{distTrack}</text>
-          <text x="595" y="283">tidegraphd (TGD1 TCP)</text>
+          <text x="595" y="283">tidegraphd (gRPC + Flight)</text>
           <text x="595" y="303">GraphScope Bridge</text>
         </g>
         <g className="tg-core">

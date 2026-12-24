@@ -12,7 +12,7 @@ description: Crate 分层、依赖方向、零拷贝 CSR 适配与跨后端一�
 
 1. **禁止默认核心强绑定 GPU 驱动，且显式指定 GPU 时严禁静默降级至 CPU**：默认 `cargo build` 仅编译纯 CPU 子包（`tg-kernels-cpu`、`tg-analytics-cpu`），GPU 子包移出 `default-members`。动态 CUDA PTX（`cudarc`）与跨厂商 `wgpu` 着色器物理隔离在 `tg-kernels-gpu` 与 `tg-analytics-gpu`（`--features gpu`）。仅 `Engine::Auto` 允许回退 CPU；一旦显式指定 `Engine::Gpu`（`"gpu"`、`"cuda"`、`"wgpu"`），主动剔除 `WARP`/`llvmpipe` 软件模拟适配器并在不可用时立即报错。
 2. **禁止跨 FFI 栈展开与非测试 `.unwrap()`**：Workspace 根 `Cargo.toml` 强制 `unwrap_used = "deny"` 与 `expect_used = "deny"`。`tg-ffi` 所有 `extern "C"` 入口均经 `std::panic::catch_unwind` 保护，跨语言大数组统一通过 Arrow C Data Interface（`ArrowArray` / `ArrowSchema`）零拷贝移交。
-3. **可插拔分布式与边界裁剪控流（不做单向环与人为网速限制）**：CPU、GPU、外部集群（`GraphScopeBackend`）与单进程自研分布式（`tg-distributed`）统一挂载进 `BackendRegistry`。跨机采用持久 TCP 连接池与 `TGD1` 纯二进制线协议做稀疏边界点交换及 `O(log P)` 归约，支持 Worker 直接流式读取磁盘 `GraphAr` 分片并暴露 `TransportStats`。
+3. **可插拔分布式与边界裁剪控流（不做单向环与人为网速限制）**：CPU、GPU、外部集群（`GraphScopeBackend`）与单进程自研分布式（`tg-distributed`）统一挂载进 `BackendRegistry`。跨机通过单端口同源 `tonic` HTTP/2（`TideGraphService` gRPC + `Apache Arrow Flight` `DoExchange` 持久双向二进制流）做稀疏边界点交换及 `O(log P)` 归约，支持 Worker 直接流式读取本地或对象存储 `GraphAr` 分片并暴露 `TransportStats`。
 4. **禁止热路径逐节点堆分配与物化稠密矩阵**：节点与边级热循环在分块外预分配复用 `TopKHeapWorkspace`，并在寄存器内融合求交/点积、阈值 `τ` 过滤与 Top-`K` 小顶堆更新。
 5. **禁止在多语言 SDK 层重复实现计算与流控逻辑**：Python、Go 与 C++20 SDK 仅负责句柄生命周期管理、错误转换与零拷贝内存视图。
 
@@ -40,5 +40,5 @@ description: Crate 分层、依赖方向、零拷贝 CSR 适配与跨后端一�
 - `exact_join_cpu_simd` == `exact_join_cpu_roaring` == `O(N^2)` 暴力精确基准（Top-`K` 边集与相似度权重完全一致）。
 - `cosine_knn_cpu_simd`（`pulp` 分块 GEMM）== `O(N^2 D)` 暴力余弦基准。
 - 全内存 `import_*` == `< 1 MB` `scan_graphar` / `scan_ipc` 核外双缓冲流（`pagerank`、`wcc`、`k_core`、`lpa`、`degree_centrality`、`subgraph`）。
-- 单机构图与图分析 == 3 节点单进程 `tg-distributed` 二进制 TCP 网格（含 Worker 直接流式读 `GraphAr`、密钥鉴权与超步断点续算）== 4 节点 `InProcTransport` 稀疏边界网格。
+- 单机构图与图分析 == 3 节点单进程 `tg-distributed` Arrow Flight `DoExchange` 网格（含 Worker 直接流式读 `GraphAr`、Bearer 密钥鉴权与超步断点续算）== 4 节点 `InProcTransport` 稀疏边界网格。
 - 实机物理 GPU 一致性（含 64 线程超节点协作 Workgroup 着色器、`DiskScanned` 核外流式显存计算及显式后端防静默降级断言）。

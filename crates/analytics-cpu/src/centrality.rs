@@ -444,34 +444,36 @@ fn compute_random_walk_pull_cpu(
     let mut residual = f32::MAX;
 
     for iter in 0..max_iters.max(1) {
-        let dangling_sum: f32 = cur_pr
+        let dangling_sum: f64 = cur_pr
             .par_iter()
             .zip(out_weight_sums.par_iter())
-            .map(|(&pr, &w_sum)| if w_sum <= 0.0 { pr } else { 0.0 })
+            .map(|(&pr, &w_sum)| if w_sum <= 0.0 { pr as f64 } else { 0.0 })
             .sum();
 
-        let restart_mass = (1.0 - alpha) + alpha * dangling_sum;
+        let alpha_f64 = alpha as f64;
+        let restart_mass = (1.0 - alpha_f64) + alpha_f64 * dangling_sum;
 
-        residual = next_pr
+        let res_f64: f64 = next_pr
             .par_iter_mut()
             .enumerate()
             .map(|(v, dst_slot)| {
                 let s = csc.indptr[v];
                 let e = csc.indptr[v + 1];
-                let mut incoming = 0.0_f32;
+                let mut incoming = 0.0_f64;
                 for pos in s..e {
-                    incoming += cur_pr[csc.srcs[pos] as usize] * csc_norm_w[pos];
+                    incoming += (cur_pr[csc.srcs[pos] as usize] as f64) * (csc_norm_w[pos] as f64);
                 }
                 let base_t = match &teleport_vec {
-                    Some(tv) => restart_mass * tv[v],
-                    None => restart_mass * inv_n,
+                    Some(tv) => restart_mass * (tv[v] as f64),
+                    None => restart_mass * (inv_n as f64),
                 };
-                let val = base_t + alpha * incoming;
-                let diff = (val - cur_pr[v]).abs();
+                let val = (base_t + alpha_f64 * incoming) as f32;
+                let diff = ((val as f64) - (cur_pr[v] as f64)).abs();
                 *dst_slot = val;
                 diff
             })
             .sum();
+        residual = res_f64 as f32;
 
         std::mem::swap(&mut cur_pr, &mut next_pr);
         iterations = iter + 1;
@@ -570,55 +572,63 @@ fn compute_random_walk_ooc_stream(
         Some(tv) => tv.clone(),
         None => vec![inv_n; n],
     };
+    let mut next_pr_f64 = vec![0.0_f64; n];
     let mut next_pr = vec![0.0_f32; n];
     let mut iterations = 0_u32;
     let mut residual = f32::MAX;
+    let alpha_f64 = alpha as f64;
 
     for iter in 0..max_iters.max(1) {
-        let dangling_sum: f32 = cur_pr
+        let dangling_sum: f64 = cur_pr
             .par_iter()
             .zip(out_weight_sums.par_iter())
-            .map(|(&pr, &w_sum)| if w_sum <= 0.0 { pr } else { 0.0 })
+            .map(|(&pr, &w_sum)| if w_sum <= 0.0 { pr as f64 } else { 0.0 })
             .sum();
 
-        let restart_mass = (1.0 - alpha) + alpha * dangling_sum;
+        let restart_mass = (1.0 - alpha_f64) + alpha_f64 * dangling_sum;
         match &teleport_vec {
             Some(tv) => {
-                next_pr
+                next_pr_f64
                     .par_iter_mut()
                     .zip(tv.par_iter())
-                    .for_each(|(slot, &t)| *slot = restart_mass * t);
+                    .for_each(|(slot, &t)| *slot = restart_mass * (t as f64));
             }
             None => {
-                next_pr.fill(restart_mass * inv_n);
+                next_pr_f64.fill(restart_mass * (inv_n as f64));
             }
         }
 
         catalog.stream_chunks_ping_pong(|chunk| {
             for local_u in 0..chunk.num_nodes {
                 let u = chunk.start_node + local_u;
-                let ow = out_weight_sums[u];
+                let ow = out_weight_sums[u] as f64;
                 if ow <= 0.0 {
                     continue;
                 }
-                let coeff = alpha * cur_pr[u] / ow;
+                let coeff = alpha_f64 * (cur_pr[u] as f64) / ow;
                 if coeff == 0.0 {
                     continue;
                 }
                 let s = chunk.indptr[local_u] as usize;
                 let e = chunk.indptr[local_u + 1] as usize;
                 for pos in s..e {
-                    next_pr[chunk.indices[pos] as usize] += coeff * chunk.weights[pos];
+                    next_pr_f64[chunk.indices[pos] as usize] += coeff * (chunk.weights[pos] as f64);
                 }
             }
             Ok(())
         })?;
 
-        residual = next_pr
-            .par_iter()
+        let res_f64: f64 = next_pr
+            .par_iter_mut()
+            .zip(next_pr_f64.par_iter())
             .zip(cur_pr.par_iter())
-            .map(|(&nx, &cx)| (nx - cx).abs())
+            .map(|((dst, &nx64), &cx)| {
+                let nx = nx64 as f32;
+                *dst = nx;
+                ((nx as f64) - (cx as f64)).abs()
+            })
             .sum();
+        residual = res_f64 as f32;
 
         std::mem::swap(&mut cur_pr, &mut next_pr);
         iterations = iter + 1;

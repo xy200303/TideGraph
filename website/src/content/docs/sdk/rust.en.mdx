@@ -16,8 +16,8 @@ TideGraph is organized as a strict one-way Cargo Workspace enforcing `#[deny(cli
 | `crates/kernels-cpu` & `crates/kernels-gpu` | `tg-kernels-cpu` / `tg-kernels-gpu` | Physically isolated CPU (`*_cpu_simd`, `*_cpu_roaring`) and GPU (`cudarc` PTX + `wgpu` WGSL) construction kernels. |
 | `crates/analytics-cpu` & `crates/analytics-gpu` | `tg-analytics-cpu` / `tg-analytics-gpu` | 26 CPU operators + isolated physical GPU shaders (64-thread cooperative super-hub workgroups & out-of-core `DiskScanned` GPU streaming). |
 | `crates/runtime` | `tg-runtime` | Dual-state `Graph` (`InMemory` + `< 1 MB` `DiskScanned` + `DeltaOverlay`), 4-level `Engine` router, 2-slot Ping-Pong streaming, atomic `CheckpointManifest`. |
-| `crates/distributed` & `crates/server` | `tg-distributed` / `tg-server` | Single-process `tidegraphd`: official `Apache Arrow Flight` gRPC service (`--features flight`) for application clients + internal `TGD1` TCP peer worker mesh. |
-| `crates/ffi` | `tg-ffi` | Panic-guarded C99 ABI (`libtidegraph_ffi`, header `include/tidegraph.h`, 127 symbols) + Arrow C Data Interface zero-copy exports. |
+| `crates/distributed` & `crates/server` | `tg-distributed` / `tg-server` | Single-port `tidegraphd`: co-hosted `TideGraphService` Protobuf gRPC + `Apache Arrow Flight` (`DoPut`/`DoGet` streams & persistent `DoExchange` peer worker superstep mesh) + `/readyz` probe. |
+| `crates/ffi` | `tg-ffi` | Panic-guarded C99 ABI (`libtidegraph_ffi`, header `include/tidegraph.h`, 134 symbols) + Arrow C Data Interface zero-copy exports. |
 
 ## Top-Level Functions (`use tidegraph as tg;`)
 

@@ -10,7 +10,7 @@ There are no unidirectional rings and no artificial application-layer bandwidth 
 
 ## Track 1: Single-Process `tg-distributed` (`tidegraphd`)
 
-`tg-distributed` runs as a single OS process per machine with zero external daemons (`tokio`, `gRPC`, ZooKeeper, or etcd are not linked). Workers communicate over persistent pooled `std::net::TcpStream` sockets using a 24-byte `TGD1` binary wire protocol (zero JSON serialization on the wire).
+`tg-distributed` runs as a single stateless peer process per machine with no central Master and no external ZooKeeper or etcd daemons. `tidegraphd` co-hosts strongly-typed `TideGraphService` gRPC, `/readyz` HTTP probes, and persistent `Apache Arrow Flight` (`FlightService::do_exchange`) bidirectional streams on one `tonic` HTTP/2 port (default `0.0.0.0:7687`), streaming binary numeric arrays across supersteps with zero per-superstep connection setup and zero JSON on the wire.
 
 ### 1. Start a Worker on Each Host
 
@@ -26,7 +26,7 @@ python -m tidegraph worker --listen 0.0.0.0:7687 --engine auto --token my-cluste
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--listen <host:port>` | `0.0.0.0:7687` | TCP bind address for the `TGD1` binary worker service. |
+| `--listen <host:port>` | `0.0.0.0:7687` | Co-hosted `TideGraphService` gRPC, `Apache Arrow Flight` & `/readyz` bind address. |
 | `--engine <name>` | `auto` | Node-local compute backend on this worker (`auto`, `cpu`, `gpu`, `cuda`, `wgpu`). |
 | `--token <secret>` | `$TIDEGRAPH_CLUSTER_TOKEN` | Optional shared-secret token verified in constant time on connection setup. |
 
@@ -72,19 +72,19 @@ wcc = huge.wcc(engine="distributed")
 
 For single-machine testing without opening TCP sockets, call `tg.register_inproc_cluster(world_size=4)` to run 4 partitioned workers over in-memory P2P channels.
 
-### 3. Supported Operators in `tg-distributed` (17 Total)
+### 3. Supported Operators & Scale-Out Primitives in `tg-distributed`
 
-Each worker holds only its `1/P` vertex partition (`GraphPartitionShard` or `EntityTileShard` / `VectorTileShard`) for both `InMemory` and `DiskScanned` inputs:
+Each worker holds only its `1/P` vertex partition (`GraphPartitionShard` or `EntityTileShard` / `VectorTileShard`) across `InMemory`, `DiskScanned`, and direct `object_store` (`s3://` / `oss://` / `cos://`) `GraphAr` inputs:
 
 | Category | Supported Operators | Distributed Execution Model |
 | --- | --- | --- |
 | **Graph Construction (3/3)** | `build_jaccard`, `build_minhash`, `build_cosine_knn` | Row tiles dispatched across workers (`OP_BUILD_SIMILARITY_TILE` / `OP_BUILD_COSINE_TILE`), merged into sorted CSR |
 | **Implicit Bipartite Walk (1/1)** | `implicit_ppr` | Node-sharded bipartite `Node -> Feature` scatter + `all_reduce` + `Feature -> Node` gather (`InMemory` & `DiskSharded`) |
-| **Centrality (6)** | `pagerank`, `ppr`, `eigenvector_centrality`, `katz_centrality`, `hits`, `degree_centrality` | Sparse boundary vertex exchange + Pull CSC / Forward CSR power iteration |
-| **Paths & Connectivity (3)** | `bfs`, `sssp`, `wcc` | Active-frontier expansion and label-relaxation convergence |
-| **Community & Structure (4)** | `lpa`, `k_core`, `triangles`, `clustering_coefficient` | Zero-shuffle local symmetrization, Montresor `h`-index `k`-core, and 2-phase Degree-Ordered DAG 1-hop mirror wedge intersection |
+| **Centrality (6)** | `pagerank` (+ 2-stage Hash Shuffle), `ppr`, `eigenvector_centrality`, `katz_centrality`, `hits`, `degree_centrality` | Sparse boundary vertex exchange + Pull CSC / Forward CSR power iteration |
+| **Paths, Connectivity & Subgraphs (5)** | `bfs`, `sssp`, `wcc`, `distributed_subgraph`, `distributed_context_subgraph` | Active-frontier expansion, label-relaxation convergence, and cross-shard multi-hop frontier fan-out |
+| **Community & Structure (5)** | `leiden` (multi-level coarsening), `lpa`, `k_core`, `triangles`, `clustering_coefficient` | Multi-level coarsening distributed modularity refinement, zero-shuffle local symmetrization, Montresor `h`-index `k`-core, and 2-phase Degree-Ordered DAG wedge intersection |
 
-Operators dominated by global sequential DFS stacks, `O(N)` all-pairs shortest-path trees, or fine-grained sequential move queues (`betweenness_centrality`, `closeness_centrality`, `harmonic_centrality`, `astar`, `scc`, `toposort`, `mst`, `articulation_points`, `bridges`, `leiden`, `louvain`) immediately return `BackendUnsupported` when an explicit distributed engine is specified.
+Single-node operators dominated by global sequential DFS stacks, `O(N)` all-pairs shortest-path trees, or fine-grained sequential queues (`betweenness_centrality`, `closeness_centrality`, `harmonic_centrality`, `astar`, `scc`, `toposort`, `mst`, `articulation_points`, `bridges`, `louvain`) immediately return `BackendUnsupported` when `engine="distributed"` is requested.
 
 ## Track 2: Pluggable `GraphScope` Cluster Bridge (Python)
 

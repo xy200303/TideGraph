@@ -44,6 +44,10 @@ path = "../../benchmarks/accuracy_eval.rs"
 name = "site_figure"
 path = "../../benchmarks/site_figure.rs"
 
+[[example]]
+name = "robustness_eval"
+path = "../../benchmarks/robustness_eval.rs"
+
 [dependencies]
 tg-backend.workspace = true
 tg-core.workspace = true

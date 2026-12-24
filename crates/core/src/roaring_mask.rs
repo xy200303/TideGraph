@@ -558,55 +558,125 @@ pub fn ppr_csr_roaring(
     for &(s, prob) in &teleport_dist {
         ranks[s as usize] = prob;
     }
-    let mut next_ranks = vec![0.0_f64; n];
     let alpha_f64 = alpha as f64;
 
     let mut iters = 0_u32;
     let mut residual = 0.0_f32;
     let mut converged = false;
 
-    for iter in 1..=max_iters {
-        iters = iter;
-        next_ranks.fill(0.0);
+    if allowed.len() >= 4_096 {
+        // Parallel Rayon Pull over cached CSC for medium/high-selectivity tenant masks:
+        // avoids single-threaded scatter bottleneck and never clears inactive `0..n` slots.
+        let csc = csr.incoming_csc();
+        let mut teleport_dense = vec![0.0_f64; n];
+        for &(t, prob) in &teleport_dist {
+            teleport_dense[t as usize] = prob;
+        }
+        let mut out_coeff = vec![0.0_f64; n];
+        let mut next_allowed = vec![0.0_f64; allowed.len()];
 
-        let mut dangling_mass = 0.0_f64;
-        for &u in &allowed {
-            let ui = u as usize;
-            let r = ranks[ui];
-            if r == 0.0 {
-                continue;
+        for iter in 1..=max_iters {
+            iters = iter;
+            let dangling_mass: f64 = allowed
+                .par_iter()
+                .map(|&u| {
+                    let ui = u as usize;
+                    if masked_out_wsum[ui] <= 0.0 {
+                        ranks[ui]
+                    } else {
+                        0.0
+                    }
+                })
+                .sum();
+            for &u in &allowed {
+                let ui = u as usize;
+                let wsum = masked_out_wsum[ui];
+                out_coeff[ui] = if wsum > 0.0 {
+                    alpha_f64 * ranks[ui] / wsum
+                } else {
+                    0.0
+                };
             }
-            let wsum = masked_out_wsum[ui];
-            if wsum <= 0.0 {
-                dangling_mass += r;
-            } else {
-                let scale = alpha_f64 * r / wsum;
-                let s = csr.indptr[ui] as usize;
-                let e = csr.indptr[ui + 1] as usize;
-                for pos in s..e {
-                    let v = csr.indices[pos];
-                    if is_allowed(v) {
-                        next_ranks[v as usize] += scale * (csr.weights[pos] as f64);
+            let restart_mass = (1.0 - alpha_f64) + alpha_f64 * dangling_mass;
+
+            let l1: f64 = next_allowed
+                .par_iter_mut()
+                .zip(allowed.par_iter())
+                .map(|(dst_slot, &v_u32)| {
+                    let v = v_u32 as usize;
+                    let s = csc.indptr[v];
+                    let e = csc.indptr[v + 1];
+                    let mut incoming = 0.0_f64;
+                    for pos in s..e {
+                        let u = csc.srcs[pos];
+                        if is_allowed(u) {
+                            incoming +=
+                                out_coeff[u as usize] * (csr.weights[csc.edge_ids[pos]] as f64);
+                        }
+                    }
+                    let val = restart_mass * teleport_dense[v] + incoming;
+                    *dst_slot = val;
+                    (val - ranks[v]).abs()
+                })
+                .sum();
+
+            for (&u, &val) in allowed.iter().zip(next_allowed.iter()) {
+                ranks[u as usize] = val;
+            }
+            residual = l1 as f32;
+            if residual <= tol_l1 {
+                converged = true;
+                break;
+            }
+        }
+    } else {
+        // Sparse forward scatter touching ONLY `allowed` rows (never `next_ranks.fill(0.0)` over `n`).
+        let mut next_ranks = vec![0.0_f64; n];
+        for iter in 1..=max_iters {
+            iters = iter;
+            for &u in &allowed {
+                next_ranks[u as usize] = 0.0;
+            }
+
+            let mut dangling_mass = 0.0_f64;
+            for &u in &allowed {
+                let ui = u as usize;
+                let r = ranks[ui];
+                if r == 0.0 {
+                    continue;
+                }
+                let wsum = masked_out_wsum[ui];
+                if wsum <= 0.0 {
+                    dangling_mass += r;
+                } else {
+                    let scale = alpha_f64 * r / wsum;
+                    let s = csr.indptr[ui] as usize;
+                    let e = csr.indptr[ui + 1] as usize;
+                    for pos in s..e {
+                        let v = csr.indices[pos];
+                        if is_allowed(v) {
+                            next_ranks[v as usize] += scale * (csr.weights[pos] as f64);
+                        }
                     }
                 }
             }
-        }
 
-        let restart_mass = (1.0 - alpha_f64) + alpha_f64 * dangling_mass;
-        for &(t, prob) in &teleport_dist {
-            next_ranks[t as usize] += restart_mass * prob;
-        }
+            let restart_mass = (1.0 - alpha_f64) + alpha_f64 * dangling_mass;
+            for &(t, prob) in &teleport_dist {
+                next_ranks[t as usize] += restart_mass * prob;
+            }
 
-        let mut l1 = 0.0_f64;
-        for &u in &allowed {
-            let ui = u as usize;
-            l1 += (next_ranks[ui] - ranks[ui]).abs();
-            ranks[ui] = next_ranks[ui];
-        }
-        residual = l1 as f32;
-        if residual <= tol_l1 {
-            converged = true;
-            break;
+            let mut l1 = 0.0_f64;
+            for &u in &allowed {
+                let ui = u as usize;
+                l1 += (next_ranks[ui] - ranks[ui]).abs();
+                ranks[ui] = next_ranks[ui];
+            }
+            residual = l1 as f32;
+            if residual <= tol_l1 {
+                converged = true;
+                break;
+            }
         }
     }
 
