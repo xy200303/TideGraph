@@ -658,10 +658,7 @@ fn node_allowed(
     {
         return false;
     }
-    if !is_anchor && !type_mask_allows(nt, node_type_mask) {
-        return false;
-    }
-    true
+    is_anchor || type_mask_allows(nt, node_type_mask)
 }
 
 #[inline]
