@@ -66,7 +66,7 @@ Benchmarks = "https://tg.xyun.dev/architecture/benchmarks/"
 [tool.maturin]
 python-source = "src"
 module-name = "tidegraph._native"
-features = ["extension-module", "gpu", "postgres"]
+features = ["extension-module", "gpu", "postgres", "redb"]
 strip = true
 include = [
     { path = "tests/**/*.py", format = "sdist" },

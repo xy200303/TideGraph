@@ -85,6 +85,29 @@ func (g *Graph) Close() error {
 	return nil
 }
 
+// NumNodes returns the number of vertices in the graph in O(1).
+func (g *Graph) NumNodes() int { return g.Nodes }
+
+// NumEdges returns the number of stored CSR edges in the graph in O(1).
+func (g *Graph) NumEdges() int { return g.Edges }
+
+// IsEmpty reports whether the graph has zero vertices or zero edges in O(1).
+func (g *Graph) IsEmpty() bool { return g.Nodes == 0 || g.Edges == 0 }
+
+// IsDirected reports whether the graph topology is directed in O(1).
+func (g *Graph) IsDirected() bool { return g.Directed }
+
+// IsDiskScanned reports whether the graph streams chunks out-of-core from disk in O(1).
+func (g *Graph) IsDiskScanned() bool { return g.DiskScanned }
+
+// AverageDegree returns `float64(Edges) / float64(Nodes)` in O(1).
+func (g *Graph) AverageDegree() float64 {
+	if g.Nodes == 0 {
+		return 0
+	}
+	return float64(g.Edges) / float64(g.Nodes)
+}
+
 // Degree returns the number of incident edges of `node`.
 func (g *Graph) Degree(ctx context.Context, node uint32) (uint32, error) {
 	ptr, unlock, err := g.access(ctx)
@@ -351,6 +374,23 @@ func (g *Graph) ExportIPC(ctx context.Context, path string) error {
 	}
 	defer unlock()
 	return wrapErr(ffi.GraphExportIPC(ptr, path))
+}
+
+// ExportArrowCSR exports the CSR arrays (`indptr`, `indices`, `weights`) zero-copy via the Arrow C Data Interface.
+func (g *Graph) ExportArrowCSR(ctx context.Context, out ArrowCSRExport) error {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return wrapErr(ffi.GraphExportArrowCSR(ptr, ffi.ArrowCSROut{
+		IndptrArray:   out.IndptrArray,
+		IndptrSchema:  out.IndptrSchema,
+		IndicesArray:  out.IndicesArray,
+		IndicesSchema: out.IndicesSchema,
+		WeightsArray:  out.WeightsArray,
+		WeightsSchema: out.WeightsSchema,
+	}))
 }
 
 // ExportPG bulk-writes graph edges (`(src, dst[, weight])`) into PostgreSQL `table` via binary `COPY`.
@@ -733,4 +773,112 @@ func (g *Graph) PropagateJSON(ctx context.Context, specJSON string, engine Engin
 		Iterations: res.Iterations,
 		ResidualL1: res.ResidualL1,
 	}, nil
+}
+
+// FilterNodesRoaring extracts the induced subgraph over vertices present in standard portable
+// 32-bit RoaringBitmap bytes, without compacting buffered DeltaOverlay edges and pruning disk chunks on `Scan*`.
+func (g *Graph) FilterNodesRoaring(ctx context.Context, roaringBytes []byte) (*Graph, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	raw, err := ffi.GraphFilterNodesRoaring(ptr, roaringBytes)
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return newGraph(raw), nil
+}
+
+// SubgraphRoaring extracts the `hops`-hop neighborhood around `seeds` restricted strictly to
+// vertices inside `roaringBytes`. Disallowed vertices are never traversed.
+func (g *Graph) SubgraphRoaring(ctx context.Context, seeds []uint32, hops int, roaringBytes []byte) (*Graph, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	raw, err := ffi.GraphSubgraphRoaring(ptr, seeds, hops, roaringBytes)
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return newGraph(raw), nil
+}
+
+// BFSRoaring returns hop distances from `source` (`math.MaxUint32` if unreachable or masked out)
+// restricted strictly to vertices in `roaringBytes`.
+func (g *Graph) BFSRoaring(ctx context.Context, source uint32, roaringBytes []byte) ([]uint32, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	hops, err := ffi.GraphBFSRoaring(ptr, source, roaringBytes)
+	return hops, wrapErr(err)
+}
+
+// PageRankRoaring computes zero-copy PageRank restricted strictly to vertices in `roaringBytes`
+// (`0.0` outside the bitmap).
+func (g *Graph) PageRankRoaring(ctx context.Context, roaringBytes []byte, alpha float32, maxIters uint32, tolL1 float32) ([]float32, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	scores, err := ffi.GraphPageRankRoaring(ptr, alpha, maxIters, tolL1, roaringBytes)
+	return scores, wrapErr(err)
+}
+
+// PPRRoaring computes zero-copy Personalized PageRank from `seeds` restricted strictly to vertices
+// in `roaringBytes` (`0.0` outside the bitmap).
+func (g *Graph) PPRRoaring(ctx context.Context, seeds []uint32, roaringBytes []byte, alpha float32, maxIters uint32, tolL1 float32) ([]float32, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	scores, err := ffi.GraphPPRRoaring(ptr, seeds, alpha, maxIters, tolL1, roaringBytes)
+	return scores, wrapErr(err)
+}
+
+// LeidenRoaring runs Leiden community clustering restricted to vertices in `roaringBytes`,
+// mapping community IDs back to `0..Nodes-1` (`math.MaxUint32` outside the bitmap).
+func (g *Graph) LeidenRoaring(ctx context.Context, roaringBytes []byte, resolution float32) ([]uint32, float64, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer unlock()
+	labels, mod, err := ffi.GraphLeidenRoaring(ptr, resolution, roaringBytes)
+	return labels, mod, wrapErr(err)
+}
+
+// ApplyMetaDelta replays all uncompacted delta batches persisted in `store` for `graphName`
+// directly into `g`'s in-memory DeltaOverlay without compacting the base CSR.
+func (g *Graph) ApplyMetaDelta(ctx context.Context, store *MetaStore, graphName string) (int64, bool, error) {
+	if store == nil {
+		return 0, false, ErrInvalidConfig
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, false, err
+	}
+	storePtr, unlockStore, err := store.access(ctx)
+	if err != nil {
+		return 0, false, err
+	}
+	defer unlockStore()
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return 0, false, ErrClosedHandle
+	}
+	maxSeq, applied, err := ffi.MetaApplyDeltaToGraph(storePtr, g.rawPtr, graphName)
+	if err != nil {
+		return 0, false, wrapErr(err)
+	}
+	if err := g.refreshLocked(); err != nil {
+		return 0, false, err
+	}
+	return maxSeq, applied, nil
 }

@@ -10,8 +10,8 @@
 /* Library version. scripts/check_versions.py keeps it equal to the workspace Cargo.toml. */
 #define TG_VERSION_MAJOR 0
 #define TG_VERSION_MINOR 4
-#define TG_VERSION_PATCH 6
-#define TG_VERSION_STRING "0.4.6"
+#define TG_VERSION_PATCH 7
+#define TG_VERSION_STRING "0.4.7"
 
 #ifdef __cplusplus
 extern "C" {
@@ -72,9 +72,16 @@ typedef struct TgGraph TgGraph;
 typedef struct TgFeatureSet TgFeatureSet;
 typedef struct TgVectorSet TgVectorSet;
 typedef struct TgImplicitGraph TgImplicitGraph;
+typedef struct TgMetaStore TgMetaStore;
 
 /* Zero-allocation pairwise edge scoring callback (`true` emits edge `u -> v` with `*out_weight`). */
 typedef bool (*TgPairScoreFn)(uint32_t u, uint32_t v, const void* user_data, float* out_weight);
+
+typedef struct TgByteBuffer {
+    uint8_t* data;
+    size_t len;
+    size_t cap;
+} TgByteBuffer;
 
 typedef struct TgF32Buffer {
     float* data;
@@ -819,7 +826,156 @@ TgStatus tg_export_node_labels_pg(
     size_t* out_rows
 );
 
+bool tg_has_postgres_backend(void);
+bool tg_has_redb_backend(void);
+
+/* Portable 32-bit RoaringBitmap node-mask serialization & zero-copy masked graph analytics. */
+TgStatus tg_encode_roaring(
+    const uint32_t* nodes,
+    size_t nodes_len,
+    TgByteBuffer* out_bytes
+);
+
+TgStatus tg_decode_roaring(
+    const uint8_t* roaring_bytes,
+    size_t bytes_len,
+    TgU32Buffer* out_nodes
+);
+
+TgStatus tg_graph_filter_nodes_roaring(
+    const TgGraph* graph,
+    const uint8_t* roaring_bytes,
+    size_t bytes_len,
+    TgGraph** out_graph
+);
+
+TgStatus tg_graph_subgraph_roaring(
+    const TgGraph* graph,
+    const uint32_t* seeds,
+    size_t seeds_len,
+    size_t hops,
+    const uint8_t* roaring_bytes,
+    size_t bytes_len,
+    TgGraph** out_graph
+);
+
+TgStatus tg_graph_bfs_roaring(
+    const TgGraph* graph,
+    uint32_t source,
+    const uint8_t* roaring_bytes,
+    size_t bytes_len,
+    TgU32Buffer* out_hops
+);
+
+TgStatus tg_graph_pagerank_roaring(
+    const TgGraph* graph,
+    float alpha,
+    uint32_t max_iters,
+    float tol_l1,
+    const uint8_t* roaring_bytes,
+    size_t bytes_len,
+    TgF32Buffer* out_scores
+);
+
+TgStatus tg_graph_ppr_roaring(
+    const TgGraph* graph,
+    const uint32_t* seeds,
+    size_t seeds_len,
+    float alpha,
+    uint32_t max_iters,
+    float tol_l1,
+    const uint8_t* roaring_bytes,
+    size_t bytes_len,
+    TgF32Buffer* out_scores
+);
+
+TgStatus tg_graph_leiden_roaring(
+    const TgGraph* graph,
+    float resolution,
+    const uint8_t* roaring_bytes,
+    size_t bytes_len,
+    TgU32Buffer* out_labels,
+    size_t* out_num_communities,
+    double* out_modularity
+);
+
+/* Embedded pure-Rust redb MVCC vertex dictionary, watermark & crash-safe delta journal (`--features redb`). */
+TgStatus tg_meta_store_open(
+    const char* db_path,
+    TgMetaStore** out_store
+);
+
+void tg_meta_store_free(TgMetaStore* store);
+
+TgStatus tg_meta_intern_nodes(
+    const TgMetaStore* store,
+    const char* const* keys,
+    size_t keys_len,
+    TgU32Buffer* out_ids
+);
+
+TgStatus tg_meta_lookup_id(
+    const TgMetaStore* store,
+    const char* key,
+    bool* out_found,
+    uint32_t* out_id
+);
+
+TgStatus tg_meta_lookup_key(
+    const TgMetaStore* store,
+    uint32_t node_id,
+    bool* out_found,
+    char** out_key
+);
+
+TgStatus tg_meta_num_nodes(
+    const TgMetaStore* store,
+    uint32_t* out_num_nodes
+);
+
+TgStatus tg_meta_set_watermark(
+    const TgMetaStore* store,
+    const char* graph_name,
+    int64_t last_seq_id,
+    const char* snapshot_path
+);
+
+TgStatus tg_meta_get_watermark_json(
+    const TgMetaStore* store,
+    const char* graph_name,
+    char** out_json
+);
+
+TgStatus tg_meta_append_delta(
+    const TgMetaStore* store,
+    const char* graph_name,
+    int64_t seq_id,
+    const uint32_t* add_src,
+    const uint32_t* add_dst,
+    const float* add_weights,
+    size_t num_add,
+    const uint32_t* rem_src,
+    const uint32_t* rem_dst,
+    size_t num_rem
+);
+
+TgStatus tg_meta_apply_delta_to_graph(
+    const TgMetaStore* store,
+    const char* graph_name,
+    TgGraph* graph,
+    bool* out_applied,
+    int64_t* out_max_seq_id
+);
+
+TgStatus tg_meta_clear_delta(
+    const TgMetaStore* store,
+    const char* graph_name,
+    int64_t max_seq_id,
+    size_t* out_removed_batches
+);
+
 void tg_graph_free(TgGraph* graph);
+void tg_byte_buffer_free(TgByteBuffer buf);
 void tg_f32_buffer_free(TgF32Buffer buf);
 void tg_u32_buffer_free(TgU32Buffer buf);
 void tg_u64_buffer_free(TgU64Buffer buf);

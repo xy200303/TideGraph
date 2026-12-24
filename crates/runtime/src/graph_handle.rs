@@ -19,19 +19,23 @@ use tg_backend::{
 use tg_core::{
     ArrowCsrView, ArrowEdgeOpts, BipartiteFeatureSet, CsrGraph, CsvEdgeOpts, CsvFeatureOpts,
     DeltaOverlay, DenseVectorSet, DiskFeatureCatalog, DiskGraphCatalog, EntityTileShard, Error,
-    PgEdgeOpts, PropertyPredicate, RecordBatch, Result, StreamingGraphArWriter, VectorTileShard,
+    LocalMetaStore, PgEdgeOpts, PropertyPredicate, RecordBatch, Result, StreamingGraphArWriter,
+    VectorTileShard, bfs_catalog_roaring, bfs_csr_roaring, bfs_delta_roaring,
     core_export_node_labels_pg, core_export_node_scores_pg, core_load_vectors_pg,
-    encode_features_csr as core_encode_csr, encode_features_slice as core_encode_slice,
-    export_catalog_pg, export_graph_csv, export_graph_graphar, export_graph_ipc, export_graph_pg,
-    has_postgres_connector, import_graph_arrow_batches, import_graph_csr, import_graph_csv,
+    decode_roaring_bitmap, decode_roaring_nodes, encode_features_csr as core_encode_csr,
+    encode_features_slice as core_encode_slice, encode_roaring_bitmap, export_catalog_pg,
+    export_graph_csv, export_graph_graphar, export_graph_ipc, export_graph_pg,
+    filter_catalog_roaring, filter_csr_roaring, filter_delta_roaring, has_postgres_connector,
+    has_redb_store, import_graph_arrow_batches, import_graph_csr, import_graph_csv,
     import_graph_csv_with, import_graph_edges, import_graph_graphar, import_graph_ipc_mmap,
     import_graph_pg, import_graph_pg_with, load_features_csv as core_load_feat_csv,
     load_features_csv_with as core_load_feat_csv_with,
     load_features_parquet as core_load_feat_parquet, load_tile_arrow_ipc_mmap,
-    load_vectors as core_load_vectors, save_tile_arrow_ipc,
-    scan_features_csv_sharded as core_scan_feat_csv_sharded,
+    load_vectors as core_load_vectors, ppr_catalog_roaring, ppr_csr_roaring, ppr_delta_roaring,
+    save_tile_arrow_ipc, scan_features_csv_sharded as core_scan_feat_csv_sharded,
     scan_features_csv_with as core_scan_feat_csv_with, scan_graph_csv, scan_graph_csv_with,
-    scan_graph_pg, scan_graph_pg_with,
+    scan_graph_pg, scan_graph_pg_with, subgraph_catalog_roaring, subgraph_csr_roaring,
+    subgraph_delta_roaring,
 };
 use tg_model::{BackendCache, FeatureView, Fragment, GraphView};
 
@@ -670,6 +674,34 @@ impl Graph {
         }
     }
 
+    /// Replay all uncompacted delta mutations persisted in `store` for `graph_name` directly into
+    /// this graph's in-memory [`DeltaOverlay`] without compacting the base CSR.
+    /// Returns the highest replayed `seq_id`, or `None` if no delta entries were pending.
+    pub fn apply_meta_delta(
+        &mut self,
+        store: &LocalMetaStore,
+        graph_name: &str,
+    ) -> Result<Option<i64>> {
+        let directed = self.is_directed();
+        let (max_seq, replayed) = store.load_delta_overlay_with_direction(graph_name, directed)?;
+        if replayed.is_empty() {
+            return Ok(max_seq);
+        }
+        match &mut self.backing {
+            GraphBacking::InMemory { state } => {
+                state.prepare_for_mutation();
+                state.delta.merge_from(&replayed);
+                self.cache.clear();
+                state.maybe_auto_compact()?;
+                Ok(max_seq)
+            }
+            GraphBacking::DiskScanned { .. } => Err(Error::InvalidArgument(
+                "apply_meta_delta requires an InMemory graph (use import_ipc_mmap or import_*)"
+                    .into(),
+            )),
+        }
+    }
+
     /// True if per-edge millisecond timestamps are attached to this graph.
     pub fn has_timestamps(&self) -> bool {
         match &self.backing {
@@ -1068,6 +1100,176 @@ impl Graph {
                 Ok(Self::from_csr(catalog.subgraph_on_demand(keep_nodes, 0)?))
             }
         }
+    }
+
+    /// Extract the induced subgraph over vertices present in standard portable `RoaringBitmap`
+    /// bytes (`roaring_bytes`), without full-graph compaction when delta mutations are buffered
+    /// and reading only touched chunks on `< 1 MB` `DiskScanned` graphs.
+    pub fn filter_nodes_roaring(&self, roaring_bytes: &[u8]) -> Result<Self> {
+        let bm = decode_roaring_bitmap(roaring_bytes)?;
+        match &self.backing {
+            GraphBacking::InMemory { state } => {
+                if let Some(snap) = state.compacted_snapshot.get() {
+                    return Ok(Self::from_csr(filter_csr_roaring(&snap.csr, &bm)?));
+                }
+                if !state.delta.is_empty() {
+                    return Ok(Self::from_csr(filter_delta_roaring(
+                        &state.base_fragment.csr,
+                        &state.delta,
+                        &bm,
+                    )?));
+                }
+                Ok(Self::from_csr(filter_csr_roaring(
+                    &state.base_fragment.csr,
+                    &bm,
+                )?))
+            }
+            GraphBacking::DiskScanned { catalog } => {
+                Ok(Self::from_csr(filter_catalog_roaring(catalog, &bm)?))
+            }
+        }
+    }
+
+    /// Extract the $k$-hop neighborhood subgraph around `seeds` restricted strictly to vertices
+    /// in portable `RoaringBitmap` bytes (`roaring_bytes`). Disallowed vertices are never entered.
+    pub fn subgraph_roaring(
+        &self,
+        seeds: &[u32],
+        hops: usize,
+        roaring_bytes: &[u8],
+    ) -> Result<Self> {
+        let bm = decode_roaring_bitmap(roaring_bytes)?;
+        match &self.backing {
+            GraphBacking::InMemory { state } => {
+                if let Some(snap) = state.compacted_snapshot.get() {
+                    return Ok(Self::from_csr(subgraph_csr_roaring(
+                        &snap.csr, seeds, hops, &bm,
+                    )?));
+                }
+                if !state.delta.is_empty() {
+                    return Ok(Self::from_csr(subgraph_delta_roaring(
+                        &state.base_fragment.csr,
+                        &state.delta,
+                        seeds,
+                        hops,
+                        &bm,
+                    )?));
+                }
+                Ok(Self::from_csr(subgraph_csr_roaring(
+                    &state.base_fragment.csr,
+                    seeds,
+                    hops,
+                    &bm,
+                )?))
+            }
+            GraphBacking::DiskScanned { catalog } => Ok(Self::from_csr(subgraph_catalog_roaring(
+                catalog, seeds, hops, &bm,
+            )?)),
+        }
+    }
+
+    /// Breadth-First Search hop distances (`0..num_nodes`, `u32::MAX` if unreachable or masked out)
+    /// restricted strictly to vertices in portable `RoaringBitmap` bytes (`roaring_bytes`).
+    pub fn bfs_roaring(&self, source: u32, roaring_bytes: &[u8]) -> Result<Vec<u32>> {
+        let bm = decode_roaring_bitmap(roaring_bytes)?;
+        match &self.backing {
+            GraphBacking::InMemory { state } => {
+                if let Some(snap) = state.compacted_snapshot.get() {
+                    return bfs_csr_roaring(&snap.csr, source, &bm);
+                }
+                if !state.delta.is_empty() {
+                    return bfs_delta_roaring(&state.base_fragment.csr, &state.delta, source, &bm);
+                }
+                bfs_csr_roaring(&state.base_fragment.csr, source, &bm)
+            }
+            GraphBacking::DiskScanned { catalog } => bfs_catalog_roaring(catalog, source, &bm),
+        }
+    }
+
+    /// Zero-copy PageRank restricted strictly to vertices in portable `RoaringBitmap` bytes
+    /// (`roaring_bytes`), preserving `0..num_nodes` indexing (`0.0` outside the bitmap).
+    pub fn pagerank_roaring(
+        &self,
+        alpha: f32,
+        max_iters: u32,
+        tol_l1: f32,
+        roaring_bytes: &[u8],
+    ) -> Result<PageRankResult> {
+        self.ppr_roaring(&[], alpha, max_iters, tol_l1, roaring_bytes)
+    }
+
+    /// Zero-copy Personalized PageRank from `seeds` restricted strictly to vertices in portable
+    /// `RoaringBitmap` bytes (`roaring_bytes`), preserving `0..num_nodes` indexing (`0.0` outside).
+    pub fn ppr_roaring(
+        &self,
+        seeds: &[u32],
+        alpha: f32,
+        max_iters: u32,
+        tol_l1: f32,
+        roaring_bytes: &[u8],
+    ) -> Result<PageRankResult> {
+        let bm = decode_roaring_bitmap(roaring_bytes)?;
+        let (scores, iterations, l1_residual, _converged) = match &self.backing {
+            GraphBacking::InMemory { state } => {
+                if let Some(snap) = state.compacted_snapshot.get() {
+                    ppr_csr_roaring(&snap.csr, seeds, alpha, max_iters, tol_l1, &bm)?
+                } else if !state.delta.is_empty() {
+                    ppr_delta_roaring(
+                        &state.base_fragment.csr,
+                        &state.delta,
+                        seeds,
+                        alpha,
+                        max_iters,
+                        tol_l1,
+                        &bm,
+                    )?
+                } else {
+                    ppr_csr_roaring(
+                        &state.base_fragment.csr,
+                        seeds,
+                        alpha,
+                        max_iters,
+                        tol_l1,
+                        &bm,
+                    )?
+                }
+            }
+            GraphBacking::DiskScanned { catalog } => {
+                ppr_catalog_roaring(catalog, seeds, alpha, max_iters, tol_l1, &bm)?
+            }
+        };
+        Ok(PageRankResult {
+            scores,
+            iterations,
+            residual_l1: l1_residual,
+        })
+    }
+
+    /// Leiden community detection restricted to vertices in portable `RoaringBitmap` bytes
+    /// (`roaring_bytes`), mapping community IDs back to `0..num_nodes` (`u32::MAX` outside mask).
+    pub fn leiden_roaring(&self, resolution: f32, roaring_bytes: &[u8]) -> Result<CommunityResult> {
+        let bm = decode_roaring_bitmap(roaring_bytes)?;
+        let n = self.num_nodes();
+        let limit = n.min(u32::MAX as usize) as u32;
+        let allowed: Vec<u32> = bm.iter().take_while(|&u| u < limit).collect();
+        if allowed.is_empty() {
+            return Ok(CommunityResult {
+                labels: vec![u32::MAX; n],
+                num_communities: 0,
+                modularity: 0.0,
+            });
+        }
+        let sub = self.filter_nodes_roaring(roaring_bytes)?;
+        let sub_res = sub.leiden(resolution)?;
+        let mut full_labels = vec![u32::MAX; n];
+        for (sub_idx, &orig_u) in allowed.iter().enumerate() {
+            full_labels[orig_u as usize] = sub_res.labels[sub_idx];
+        }
+        Ok(CommunityResult {
+            labels: full_labels,
+            num_communities: sub_res.num_communities,
+            modularity: sub_res.modularity,
+        })
     }
 
     /// Filter edges retaining `weight >= min_weight`.
@@ -2513,6 +2715,27 @@ pub fn export_html(graph: &Graph, html_path: &Path) -> Result<()> {
 /// Pure zero-compute export of an interactive Cosmograph (`@cosmograph/cosmos`) HTML viewer with [`VizOpts`].
 pub fn export_html_with(graph: &Graph, html_path: &Path, opts: &VizOpts) -> Result<()> {
     graph.export_html_with(html_path, opts)
+}
+
+/// Stream a single-pass linear merge of `graph`'s base CSR and pending delta mutations directly into Arrow IPC files.
+pub fn compact_to_ipc(graph: &Graph, ipc_path: &Path) -> Result<()> {
+    graph.compact_to_ipc(ipc_path)
+}
+
+/// True when TideGraph was compiled with `--features redb` (`LocalMetaStore`).
+#[inline]
+pub const fn has_redb_backend() -> bool {
+    has_redb_store()
+}
+
+/// Encode `u32` vertex IDs into standard portable `RoaringBitmap` bytes.
+pub fn encode_roaring(nodes: &[u32]) -> Result<Vec<u8>> {
+    encode_roaring_bitmap(nodes)
+}
+
+/// Decode standard portable `RoaringBitmap` bytes into sorted `u32` vertex IDs.
+pub fn decode_roaring(roaring_bytes: &[u8]) -> Result<Vec<u32>> {
+    decode_roaring_nodes(roaring_bytes)
 }
 
 /// Build a [`Graph`] from multi-modal [`NodeFeatureTable`] and programmable [`EdgeKernelSpec`] on the current [`Engine`].

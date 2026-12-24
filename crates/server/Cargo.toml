@@ -11,7 +11,7 @@ documentation.workspace = true
 keywords.workspace = true
 categories.workspace = true
 readme = "../../README.md"
-description = "Single-process lightweight peer-to-peer distributed worker daemon (`tidegraphd`)"
+description = "Single-process lightweight peer-to-peer distributed worker and Apache Arrow Flight gRPC daemon (`tidegraphd`)"
 
 [lints]
 workspace = true
@@ -19,12 +19,40 @@ workspace = true
 [features]
 default = []
 gpu = ["tg-runtime/gpu"]
+postgres = ["tg-runtime/postgres"]
+redb = ["tg-runtime/redb"]
+flight = [
+    "dep:arrow-array",
+    "dep:arrow-flight",
+    "dep:arrow-schema",
+    "dep:bytes",
+    "dep:futures-core",
+    "dep:futures-util",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:tokio",
+    "dep:tonic",
+]
+
+[lib]
+name = "tg_server"
+path = "src/lib.rs"
 
 [[bin]]
 name = "tidegraphd"
 path = "src/main.rs"
 
 [dependencies]
+arrow-array = { workspace = true, optional = true }
+arrow-flight = { workspace = true, optional = true }
+arrow-schema = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
+futures-core = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 tg-core.workspace = true
 tg-distributed.workspace = true
 tg-runtime.workspace = true
+tokio = { workspace = true, optional = true }
+tonic = { workspace = true, optional = true }

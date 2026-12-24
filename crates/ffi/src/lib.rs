@@ -24,37 +24,61 @@ use tg_core::{ArrowEdgeOpts, CsvEdgeOpts, CsvFeatureOpts, Error, PgEdgeOpts, Rec
 use tg_distributed::connect_cluster;
 use tg_runtime::{
     BuildOpts, EdgeKernelSpec, Engine, FeatureSet, Graph, ImplicitFeatureMap, ImplicitGraph,
-    NodeFeatureTable, PropagateSpec, VectorPrecision, VectorSet, VizOpts, build_from_kernel_on,
-    build_pairwise, current_engine, encode_features_csr, ensure_builtin_backends, export_csv,
-    export_graphar, export_html_with, export_ipc, export_node_labels_pg, export_node_scores_pg,
-    export_pg, import_arrow, import_csr, import_csv, import_csv_with, import_edges, import_graphar,
-    import_ipc_mmap, import_pg, import_pg_with, import_temporal_edges, list_backends_json,
-    load_features_csv, load_features_csv_with, load_features_parquet, load_vectors,
-    load_vectors_pg, reset_engine, resolve_engine, scan_csv_with, scan_features_csv_with,
-    scan_graphar, scan_ipc, scan_pg_with, set_engine, set_engine_by_name,
+    LocalMetaStore, NodeFeatureTable, PropagateSpec, VectorPrecision, VectorSet, VizOpts,
+    build_from_kernel_on, build_pairwise, current_engine, decode_roaring, encode_features_csr,
+    encode_roaring, ensure_builtin_backends, export_csv, export_graphar, export_html_with,
+    export_ipc, export_node_labels_pg, export_node_scores_pg, export_pg, has_postgres_backend,
+    has_redb_backend, import_arrow, import_csr, import_csv, import_csv_with, import_edges,
+    import_graphar, import_ipc_mmap, import_pg, import_pg_with, import_temporal_edges,
+    list_backends_json, load_features_csv, load_features_csv_with, load_features_parquet,
+    load_vectors, load_vectors_pg, reset_engine, resolve_engine, scan_csv_with,
+    scan_features_csv_with, scan_graphar, scan_ipc, scan_pg_with, set_engine, set_engine_by_name,
 };
 
-/// Last error text, shared by every thread.
-///
-/// It is process-wide on purpose: the Go binding performs the failing call and reads the message
-/// through two separate `cgo` calls, and a goroutine may resume on a different OS thread in
-/// between, so thread-local storage would hand back an empty or unrelated message. The buffer is
-/// cleared at the start of every guarded call, which makes a stale message unreadable after a
-/// successful call.
-static LAST_FFI_ERROR: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+/// Monotonic FFI call sequence counter coordinating per-thread TLS error buffers with a
+/// process-wide fallback for Go goroutines that migrate OS threads between a failing `cgo`
+/// call and `tg_last_error_message()`.
+static FFI_CALL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static LAST_FFI_ERROR: Mutex<(u64, String)> = Mutex::new((0, String::new()));
+
+struct TlsFfiError {
+    err_seq: u64,
+    ok_seq: u64,
+    buf: Vec<u8>,
+}
+
+std::thread_local! {
+    static TLS_FFI_ERROR: std::cell::RefCell<TlsFfiError> = const {
+        std::cell::RefCell::new(TlsFfiError {
+            err_seq: 0,
+            ok_seq: 0,
+            buf: Vec::new(),
+        })
+    };
+}
 
 fn set_last_error(msg: impl Into<String>) {
+    let clean: String = msg.into().chars().filter(|&c| c != '\0').collect();
+    let seq = FFI_CALL_SEQ.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    TLS_FFI_ERROR.with(|cell| {
+        let mut tls = cell.borrow_mut();
+        tls.err_seq = seq;
+        tls.buf.clear();
+        tls.buf.extend_from_slice(clean.as_bytes());
+        tls.buf.push(0);
+    });
     if let Ok(mut slot) = LAST_FFI_ERROR.lock() {
-        slot.clear();
-        slot.extend(msg.into().bytes().filter(|byte| *byte != 0));
-        slot.push(0);
+        *slot = (seq, clean);
     }
 }
 
-fn clear_last_error() {
-    if let Ok(mut slot) = LAST_FFI_ERROR.lock() {
-        slot.clear();
-    }
+fn mark_call_ok() {
+    let seq = FFI_CALL_SEQ.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    TLS_FFI_ERROR.with(|cell| {
+        let mut tls = cell.borrow_mut();
+        tls.ok_seq = seq;
+        tls.buf.clear();
+    });
 }
 
 /// C-ABI return status codes (`TgStatus`).
@@ -127,6 +151,19 @@ pub struct TgVectorSet {
 /// Opaque FFI handle wrapping zero-edge factorized [`ImplicitGraph`].
 pub struct TgImplicitGraph {
     inner: ImplicitGraph,
+}
+
+/// Opaque FFI handle wrapping embedded pure-Rust `redb` [`LocalMetaStore`].
+pub struct TgMetaStore {
+    inner: LocalMetaStore,
+}
+
+/// Owned `u8` byte buffer allocated by Rust and freed via [`tg_byte_buffer_free`].
+#[repr(C)]
+pub struct TgByteBuffer {
+    pub data: *mut u8,
+    pub len: usize,
+    pub cap: usize,
 }
 
 /// Native C99 pairwise edge scoring callback (`true` emits `u -> v` with `*out_weight`).
@@ -252,9 +289,11 @@ fn ffi_guard<F>(f: F) -> TgStatus
 where
     F: FnOnce() -> Result<(), Error>,
 {
-    clear_last_error();
     match catch_unwind(AssertUnwindSafe(f)) {
-        Ok(Ok(())) => TgStatus::Ok,
+        Ok(Ok(())) => {
+            mark_call_ok();
+            TgStatus::Ok
+        }
         Ok(Err(e)) => map_err_to_status(e),
         Err(_) => {
             set_last_error("caught unexpected panic across C-ABI boundary");
@@ -389,16 +428,28 @@ fn vec_u64_into_buf(mut v: Vec<u64>) -> TgU64Buffer {
 
 /// Return the message for the most recent failed call, as a NUL-terminated UTF-8 string.
 ///
-/// The pointer is never null and stays readable until the next TideGraph call that sets or clears
-/// the message. The text is process-wide: when several threads fail at the same time it may
-/// describe another thread's error, so read it together with the `TgStatus` you just received.
+/// The returned pointer lives in the calling thread's TLS buffer (never null, immune to concurrent
+/// reallocation on other threads) and falls back to the latest global error when a Go goroutine
+/// migrates OS threads between the failing `cgo` call and `tg_last_error_message()`.
 #[unsafe(no_mangle)]
 pub extern "C" fn tg_last_error_message() -> *const c_char {
     static EMPTY: &[u8] = b"\0";
-    match LAST_FFI_ERROR.lock() {
-        Ok(slot) if !slot.is_empty() => slot.as_ptr().cast::<c_char>(),
-        _ => EMPTY.as_ptr().cast::<c_char>(),
-    }
+    TLS_FFI_ERROR.with(|cell| {
+        let mut tls = cell.borrow_mut();
+        if tls.err_seq > tls.ok_seq && !tls.buf.is_empty() {
+            return tls.buf.as_ptr().cast::<c_char>();
+        }
+        if let Ok(global) = LAST_FFI_ERROR.lock()
+            && global.0 > tls.ok_seq
+            && !global.1.is_empty()
+        {
+            tls.buf.clear();
+            tls.buf.extend_from_slice(global.1.as_bytes());
+            tls.buf.push(0);
+            return tls.buf.as_ptr().cast::<c_char>();
+        }
+        EMPTY.as_ptr().cast::<c_char>()
+    })
 }
 
 /// Set the process-wide default execution engine (`tg_set_engine`).
@@ -3104,6 +3155,582 @@ pub unsafe extern "C" fn tg_export_node_labels_pg(
         if !out_rows.is_null() {
             unsafe {
                 *out_rows = rows;
+            }
+        }
+        Ok(())
+    })
+}
+
+fn vec_u8_into_buf(mut v: Vec<u8>) -> TgByteBuffer {
+    let buf = TgByteBuffer {
+        data: v.as_mut_ptr(),
+        len: v.len(),
+        cap: v.capacity(),
+    };
+    std::mem::forget(v);
+    buf
+}
+
+/// Free a [`TgByteBuffer`] returned by TideGraph FFI calls.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_byte_buffer_free(buf: TgByteBuffer) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !buf.data.is_null() && buf.cap > 0 {
+            unsafe {
+                drop(Vec::from_raw_parts(buf.data, buf.len, buf.cap));
+            }
+        }
+    }));
+}
+
+/// Return `true` when `libtidegraph_ffi` was compiled with `--features postgres`.
+#[unsafe(no_mangle)]
+pub extern "C" fn tg_has_postgres_backend() -> bool {
+    catch_unwind(has_postgres_backend).unwrap_or(false)
+}
+
+/// Return `true` when `libtidegraph_ffi` was compiled with `--features redb`.
+#[unsafe(no_mangle)]
+pub extern "C" fn tg_has_redb_backend() -> bool {
+    catch_unwind(has_redb_backend).unwrap_or(false)
+}
+
+/// Serialize `u32` vertex IDs into standard portable 32-bit `RoaringBitmap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_encode_roaring(
+    nodes: *const u32,
+    nodes_len: usize,
+    out_bytes: *mut TgByteBuffer,
+) -> TgStatus {
+    ffi_guard(|| {
+        if out_bytes.is_null() || (nodes.is_null() && nodes_len > 0) {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_encode_roaring".into(),
+            ));
+        }
+        let slice = if nodes_len == 0 {
+            &[][..]
+        } else {
+            unsafe { slice::from_raw_parts(nodes, nodes_len) }
+        };
+        let encoded = encode_roaring(slice)?;
+        unsafe {
+            *out_bytes = vec_u8_into_buf(encoded);
+        }
+        Ok(())
+    })
+}
+
+/// Deserialize standard portable 32-bit `RoaringBitmap` bytes into sorted `u32` vertex IDs.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_decode_roaring(
+    roaring_bytes: *const u8,
+    bytes_len: usize,
+    out_nodes: *mut TgU32Buffer,
+) -> TgStatus {
+    ffi_guard(|| {
+        if out_nodes.is_null() || roaring_bytes.is_null() || bytes_len == 0 {
+            return Err(Error::InvalidArgument(
+                "null or empty buffer in tg_decode_roaring".into(),
+            ));
+        }
+        let bytes = unsafe { slice::from_raw_parts(roaring_bytes, bytes_len) };
+        let nodes = decode_roaring(bytes)?;
+        unsafe {
+            *out_nodes = vec_u32_into_buf(nodes);
+        }
+        Ok(())
+    })
+}
+
+/// Extract induced subgraph over vertices present in portable `RoaringBitmap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_filter_nodes_roaring(
+    graph: *const TgGraph,
+    roaring_bytes: *const u8,
+    bytes_len: usize,
+    out_graph: *mut *mut TgGraph,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_graph.is_null() || roaring_bytes.is_null() || bytes_len == 0 {
+            return Err(Error::InvalidArgument(
+                "null or empty argument in tg_graph_filter_nodes_roaring".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let bytes = unsafe { slice::from_raw_parts(roaring_bytes, bytes_len) };
+        let sub = g.filter_nodes_roaring(bytes)?;
+        unsafe {
+            *out_graph = Box::into_raw(Box::new(TgGraph { inner: sub }));
+        }
+        Ok(())
+    })
+}
+
+/// Extract $k$-hop neighborhood subgraph around `seeds` restricted strictly to `roaring_bytes`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_subgraph_roaring(
+    graph: *const TgGraph,
+    seeds: *const u32,
+    seeds_len: usize,
+    hops: usize,
+    roaring_bytes: *const u8,
+    bytes_len: usize,
+    out_graph: *mut *mut TgGraph,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null()
+            || out_graph.is_null()
+            || roaring_bytes.is_null()
+            || bytes_len == 0
+            || (seeds.is_null() && seeds_len > 0)
+        {
+            return Err(Error::InvalidArgument(
+                "null or empty argument in tg_graph_subgraph_roaring".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let seed_slice = if seeds_len == 0 {
+            &[][..]
+        } else {
+            unsafe { slice::from_raw_parts(seeds, seeds_len) }
+        };
+        let bytes = unsafe { slice::from_raw_parts(roaring_bytes, bytes_len) };
+        let sub = g.subgraph_roaring(seed_slice, hops, bytes)?;
+        unsafe {
+            *out_graph = Box::into_raw(Box::new(TgGraph { inner: sub }));
+        }
+        Ok(())
+    })
+}
+
+/// Breadth-First Search hop distances restricted strictly to vertices in `roaring_bytes`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_bfs_roaring(
+    graph: *const TgGraph,
+    source: u32,
+    roaring_bytes: *const u8,
+    bytes_len: usize,
+    out_hops: *mut TgU32Buffer,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_hops.is_null() || roaring_bytes.is_null() || bytes_len == 0 {
+            return Err(Error::InvalidArgument(
+                "null or empty argument in tg_graph_bfs_roaring".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let bytes = unsafe { slice::from_raw_parts(roaring_bytes, bytes_len) };
+        let hops = g.bfs_roaring(source, bytes)?;
+        unsafe {
+            *out_hops = vec_u32_into_buf(hops);
+        }
+        Ok(())
+    })
+}
+
+/// Zero-copy PageRank restricted strictly to vertices in `roaring_bytes` (`0.0` outside).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_pagerank_roaring(
+    graph: *const TgGraph,
+    alpha: f32,
+    max_iters: u32,
+    tol_l1: f32,
+    roaring_bytes: *const u8,
+    bytes_len: usize,
+    out_scores: *mut TgF32Buffer,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_scores.is_null() || roaring_bytes.is_null() || bytes_len == 0 {
+            return Err(Error::InvalidArgument(
+                "null or empty argument in tg_graph_pagerank_roaring".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let bytes = unsafe { slice::from_raw_parts(roaring_bytes, bytes_len) };
+        let res = g.pagerank_roaring(alpha, max_iters, tol_l1, bytes)?;
+        unsafe {
+            *out_scores = vec_f32_into_buf(res.scores);
+        }
+        Ok(())
+    })
+}
+
+/// Zero-copy Personalized PageRank restricted strictly to vertices in `roaring_bytes`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_ppr_roaring(
+    graph: *const TgGraph,
+    seeds: *const u32,
+    seeds_len: usize,
+    alpha: f32,
+    max_iters: u32,
+    tol_l1: f32,
+    roaring_bytes: *const u8,
+    bytes_len: usize,
+    out_scores: *mut TgF32Buffer,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null()
+            || out_scores.is_null()
+            || roaring_bytes.is_null()
+            || bytes_len == 0
+            || (seeds.is_null() && seeds_len > 0)
+        {
+            return Err(Error::InvalidArgument(
+                "null or empty argument in tg_graph_ppr_roaring".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let seed_slice = if seeds_len == 0 {
+            &[][..]
+        } else {
+            unsafe { slice::from_raw_parts(seeds, seeds_len) }
+        };
+        let bytes = unsafe { slice::from_raw_parts(roaring_bytes, bytes_len) };
+        let res = g.ppr_roaring(seed_slice, alpha, max_iters, tol_l1, bytes)?;
+        unsafe {
+            *out_scores = vec_f32_into_buf(res.scores);
+        }
+        Ok(())
+    })
+}
+
+/// Leiden community detection restricted to vertices in `roaring_bytes` (`u32::MAX` outside).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_leiden_roaring(
+    graph: *const TgGraph,
+    resolution: f32,
+    roaring_bytes: *const u8,
+    bytes_len: usize,
+    out_labels: *mut TgU32Buffer,
+    out_num_communities: *mut usize,
+    out_modularity: *mut f64,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_labels.is_null() || roaring_bytes.is_null() || bytes_len == 0 {
+            return Err(Error::InvalidArgument(
+                "null or empty argument in tg_graph_leiden_roaring".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let bytes = unsafe { slice::from_raw_parts(roaring_bytes, bytes_len) };
+        let res = g.leiden_roaring(resolution, bytes)?;
+        unsafe {
+            if !out_num_communities.is_null() {
+                *out_num_communities = res.num_communities;
+            }
+            if !out_modularity.is_null() {
+                *out_modularity = res.modularity;
+            }
+            *out_labels = vec_u32_into_buf(res.labels);
+        }
+        Ok(())
+    })
+}
+
+/// Open or create an embedded pure-Rust `redb` [`TgMetaStore`] at `db_path` (`--features redb`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_meta_store_open(
+    db_path: *const c_char,
+    out_store: *mut *mut TgMetaStore,
+) -> TgStatus {
+    ffi_guard(|| {
+        if out_store.is_null() {
+            return Err(Error::InvalidArgument(
+                "null out_store in tg_meta_store_open".into(),
+            ));
+        }
+        let p = unsafe { cstr_to_str(db_path, "db_path")? };
+        let store = LocalMetaStore::open(Path::new(p))?;
+        unsafe {
+            *out_store = Box::into_raw(Box::new(TgMetaStore { inner: store }));
+        }
+        Ok(())
+    })
+}
+
+/// Free a [`TgMetaStore`] handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_meta_store_free(store: *mut TgMetaStore) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !store.is_null() {
+            unsafe {
+                drop(Box::from_raw(store));
+            }
+        }
+    }));
+}
+
+/// Intern external string/UUID vertex keys into dense `0..N-1` `u32` IDs.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_meta_intern_nodes(
+    store: *const TgMetaStore,
+    keys: *const *const c_char,
+    keys_len: usize,
+    out_ids: *mut TgU32Buffer,
+) -> TgStatus {
+    ffi_guard(|| {
+        if store.is_null() || out_ids.is_null() || (keys.is_null() && keys_len > 0) {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_meta_intern_nodes".into(),
+            ));
+        }
+        let s = unsafe { &(*store).inner };
+        let mut refs = Vec::with_capacity(keys_len);
+        if keys_len > 0 {
+            let ptrs = unsafe { slice::from_raw_parts(keys, keys_len) };
+            for &kp in ptrs {
+                refs.push(unsafe { cstr_to_str(kp, "key")? });
+            }
+        }
+        let ids = s.intern_nodes(&refs)?;
+        unsafe {
+            *out_ids = vec_u32_into_buf(ids);
+        }
+        Ok(())
+    })
+}
+
+/// Resolve an external vertex key to its dense `u32` ID (`*out_found == false` if absent).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_meta_lookup_id(
+    store: *const TgMetaStore,
+    key: *const c_char,
+    out_found: *mut bool,
+    out_id: *mut u32,
+) -> TgStatus {
+    ffi_guard(|| {
+        if store.is_null() || out_found.is_null() || out_id.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_meta_lookup_id".into(),
+            ));
+        }
+        let s = unsafe { &(*store).inner };
+        let k = unsafe { cstr_to_str(key, "key")? };
+        match s.lookup_id(k)? {
+            Some(id) => unsafe {
+                *out_found = true;
+                *out_id = id;
+            },
+            None => unsafe {
+                *out_found = false;
+                *out_id = 0;
+            },
+        }
+        Ok(())
+    })
+}
+
+/// Resolve a dense `u32` vertex ID back to its external key (`*out_key` freed via [`tg_string_free`]).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_meta_lookup_key(
+    store: *const TgMetaStore,
+    node_id: u32,
+    out_found: *mut bool,
+    out_key: *mut *mut c_char,
+) -> TgStatus {
+    ffi_guard(|| {
+        if store.is_null() || out_found.is_null() || out_key.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_meta_lookup_key".into(),
+            ));
+        }
+        let s = unsafe { &(*store).inner };
+        match s.lookup_key(node_id)? {
+            Some(k) => {
+                let raw = alloc_c_string(k)?;
+                unsafe {
+                    *out_found = true;
+                    *out_key = raw;
+                }
+            }
+            None => unsafe {
+                *out_found = false;
+                *out_key = ptr::null_mut();
+            },
+        }
+        Ok(())
+    })
+}
+
+/// Total number of unique vertices currently interned in `store`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_meta_num_nodes(
+    store: *const TgMetaStore,
+    out_num_nodes: *mut u32,
+) -> TgStatus {
+    ffi_guard(|| {
+        if store.is_null() || out_num_nodes.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_meta_num_nodes".into(),
+            ));
+        }
+        let s = unsafe { &(*store).inner };
+        let count = s.num_interned_nodes()?;
+        unsafe {
+            *out_num_nodes = count;
+        }
+        Ok(())
+    })
+}
+
+/// Persist the latest upstream change sequence (`last_seq_id`) and optional snapshot file path.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_meta_set_watermark(
+    store: *const TgMetaStore,
+    graph_name: *const c_char,
+    last_seq_id: i64,
+    snapshot_path: *const c_char,
+) -> TgStatus {
+    ffi_guard(|| {
+        if store.is_null() {
+            return Err(Error::InvalidArgument(
+                "null store in tg_meta_set_watermark".into(),
+            ));
+        }
+        let s = unsafe { &(*store).inner };
+        let gname = unsafe { cstr_to_str(graph_name, "graph_name")? };
+        let snap = parse_optional_string(snapshot_path, "snapshot_path")?;
+        s.set_watermark(gname, last_seq_id, snap.as_deref())
+    })
+}
+
+/// Read persisted watermark JSON for `graph_name` (`*out_json == NULL` if absent; free via [`tg_string_free`]).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_meta_get_watermark_json(
+    store: *const TgMetaStore,
+    graph_name: *const c_char,
+    out_json: *mut *mut c_char,
+) -> TgStatus {
+    ffi_guard(|| {
+        if store.is_null() || out_json.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_meta_get_watermark_json".into(),
+            ));
+        }
+        let s = unsafe { &(*store).inner };
+        let gname = unsafe { cstr_to_str(graph_name, "graph_name")? };
+        match s.get_watermark(gname)? {
+            Some(wm) => {
+                let json = serde_json::to_string(&wm).map_err(|e| {
+                    Error::InvalidArgument(format!("failed to serialize watermark JSON: {}", e))
+                })?;
+                let raw = alloc_c_string(json)?;
+                unsafe {
+                    *out_json = raw;
+                }
+            }
+            None => unsafe {
+                *out_json = ptr::null_mut();
+            },
+        }
+        Ok(())
+    })
+}
+
+/// Durably append an incremental delta batch (`added` / `removed` edges) at `seq_id`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_meta_append_delta(
+    store: *const TgMetaStore,
+    graph_name: *const c_char,
+    seq_id: i64,
+    add_src: *const u32,
+    add_dst: *const u32,
+    add_weights: *const f32,
+    num_add: usize,
+    rem_src: *const u32,
+    rem_dst: *const u32,
+    num_rem: usize,
+) -> TgStatus {
+    ffi_guard(|| {
+        if store.is_null()
+            || (num_add > 0 && (add_src.is_null() || add_dst.is_null()))
+            || (num_rem > 0 && (rem_src.is_null() || rem_dst.is_null()))
+        {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_meta_append_delta".into(),
+            ));
+        }
+        let s = unsafe { &(*store).inner };
+        let gname = unsafe { cstr_to_str(graph_name, "graph_name")? };
+        let mut added = Vec::with_capacity(num_add);
+        if num_add > 0 {
+            let srcs = unsafe { slice::from_raw_parts(add_src, num_add) };
+            let dsts = unsafe { slice::from_raw_parts(add_dst, num_add) };
+            if add_weights.is_null() {
+                for i in 0..num_add {
+                    added.push((srcs[i], dsts[i], 1.0_f32));
+                }
+            } else {
+                let wts = unsafe { slice::from_raw_parts(add_weights, num_add) };
+                for i in 0..num_add {
+                    added.push((srcs[i], dsts[i], wts[i]));
+                }
+            }
+        }
+        let mut removed = Vec::with_capacity(num_rem);
+        if num_rem > 0 {
+            let srcs = unsafe { slice::from_raw_parts(rem_src, num_rem) };
+            let dsts = unsafe { slice::from_raw_parts(rem_dst, num_rem) };
+            for i in 0..num_rem {
+                removed.push((srcs[i], dsts[i]));
+            }
+        }
+        s.append_delta(gname, seq_id, &added, &removed)
+    })
+}
+
+/// Replay all uncompacted delta batches persisted for `graph_name` into `graph`'s in-memory `DeltaOverlay`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_meta_apply_delta_to_graph(
+    store: *const TgMetaStore,
+    graph_name: *const c_char,
+    graph: *mut TgGraph,
+    out_applied: *mut bool,
+    out_max_seq_id: *mut i64,
+) -> TgStatus {
+    ffi_guard(|| {
+        if store.is_null() || graph.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_meta_apply_delta_to_graph".into(),
+            ));
+        }
+        let s = unsafe { &(*store).inner };
+        let gname = unsafe { cstr_to_str(graph_name, "graph_name")? };
+        let g = unsafe { &mut (*graph).inner };
+        let max_seq = g.apply_meta_delta(s, gname)?;
+        unsafe {
+            if !out_applied.is_null() {
+                *out_applied = max_seq.is_some();
+            }
+            if !out_max_seq_id.is_null() {
+                *out_max_seq_id = max_seq.unwrap_or(0);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Prune persisted delta batches for `graph_name` with `seq_id <= max_seq_id`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_meta_clear_delta(
+    store: *const TgMetaStore,
+    graph_name: *const c_char,
+    max_seq_id: i64,
+    out_removed_batches: *mut usize,
+) -> TgStatus {
+    ffi_guard(|| {
+        if store.is_null() {
+            return Err(Error::InvalidArgument(
+                "null store in tg_meta_clear_delta".into(),
+            ));
+        }
+        let s = unsafe { &(*store).inner };
+        let gname = unsafe { cstr_to_str(graph_name, "graph_name")? };
+        let removed = s.clear_delta_up_to(gname, max_seq_id)?;
+        if !out_removed_batches.is_null() {
+            unsafe {
+                *out_removed_batches = removed;
             }
         }
         Ok(())

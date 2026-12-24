@@ -12,12 +12,12 @@ TideGraph 采用严格单向依赖的 Rust Cargo Workspace 组织，所有非测
 | --- | --- | --- |
 | `crates/tidegraph` | `tidegraph` | 唯一对外顶层门面（`use tidegraph as tg;`），导出无冗余前缀的 `Graph`、`CsrGraph`、`FeatureSet`、`VectorSet`、`Engine`、`BuildOpts`、`ClusterHandle`、`Error`、`Result<T>`。 |
 | `crates/model` & `crates/backend` | `tg-model` / `tg-backend` | 统一图视图 `GraphView`、类型擦除缓存 `BackendCache`、`AnalyticsPlugin`、`KernelPlugin`、开放 `Engine` 与 `BackendRegistry`。 |
-| `crates/core` | `tg-core` | `CsrGraph`（含 `petgraph::visit` 零拷贝 Trait 适配）、`DiskGraphCatalog`、`BipartiteFeatureSet`、`DenseVectorSet`、IDF 稀有度重编码、零行堆分配 CSV / GraphAr / Arrow IPC `mmap` 读写。 |
+| `crates/core` | `tg-core` | `CsrGraph`（含 `petgraph::visit` 零拷贝 Trait 适配）、`DiskGraphCatalog`、标准 32 位 `RoaringBitmap` 掩码算子、可选 `redb` `LocalMetaStore`（`--features redb`）、`BipartiteFeatureSet`、`DenseVectorSet`、IDF 稀有度重编码、CSV / PostgreSQL 二进制 `COPY` / GraphAr / Arrow IPC `mmap` 读写。 |
 | `crates/kernels-cpu` & `crates/kernels-gpu` | `tg-kernels-cpu` / `tg-kernels-gpu` | 物理隔离的纯 CPU（`*_cpu_simd` / `*_cpu_roaring`）与物理 GPU（`cudarc` CUDA PTX + `wgpu` WGSL）构图计算核。 |
-| `crates/analytics-cpu` & `crates/analytics-gpu` | `tg-analytics-cpu` / `tg-analytics-gpu` | 25 个纯 CPU 算子与独立 GPU 分析插件（64 线程超节点协作 Workgroup 着色器 + `DiskScanned` 核外流式显存计算）。 |
-| `crates/runtime` | `tg-runtime` | 双态 `Graph`（`InMemory` + `< 1 MB` `DiskScanned`）、四级 `Engine` 路由、双槽 Ping-Pong 核外流与 `CheckpointManifest` 原子断点。 |
-| `crates/distributed` & `crates/server` | `tg-distributed` / `tg-server` | 单进程 `tidegraphd` 对等 Worker 网格、`TGD1` 纯二进制线协议、持久 TCP 连接池、共享密钥鉴权与 `GraphAr` 直读。 |
-| `crates/ffi` | `tg-ffi` | `catch_unwind` 保护的纯 C99 ABI（`libtidegraph_ffi`，头文件 `include/tidegraph.h`，77 个符号）与 Arrow C Data Interface 零拷贝导出。 |
+| `crates/analytics-cpu` & `crates/analytics-gpu` | `tg-analytics-cpu` / `tg-analytics-gpu` | 26 个纯 CPU 算子与独立 GPU 分析插件（64 线程超节点协作 Workgroup 着色器 + `DiskScanned` 核外流式显存计算）。 |
+| `crates/runtime` | `tg-runtime` | 双态 `Graph`（`InMemory` + `< 1 MB` `DiskScanned` + `DeltaOverlay`）、四级 `Engine` 路由、双槽 Ping-Pong 核外流与 `CheckpointManifest` 原子断点。 |
+| `crates/distributed` & `crates/server` | `tg-distributed` / `tg-server` | 单进程 `tidegraphd`：标准 `Apache Arrow Flight`（gRPC，`--features flight`）业务 RPC 服务 + 内部对等 Worker 网格 `TGD1` 超步交换协议。 |
+| `crates/ffi` | `tg-ffi` | `catch_unwind` 保护的纯 C99 ABI（`libtidegraph_ffi`，头文件 `include/tidegraph.h`，127 个符号）与 Arrow C Data Interface 零拷贝导出。 |
 
 ## 顶层公开函数（`use tidegraph as tg;`）
 
@@ -30,13 +30,17 @@ TideGraph 采用严格单向依赖的 Rust Cargo Workspace 组织，所有非测
 
 ### 2. 全量导入、`< 1 MB` 核外挂载与导出（`import_*` / `scan_*` / `export_*`）
 
-- `tg::import_csv(path: &Path, has_header: bool, delimiter: u8, directed: bool) -> Result<Graph>`
+- `tg::import_csv(...)` / `tg::import_csv_with(...) -> Result<Graph>`
+- `tg::import_pg(dsn, query, directed)` / `tg::import_pg_with(dsn, query, &opts) -> Result<Graph>`（`--features postgres`）
 - `tg::import_graphar(root_dir: &Path) -> Result<Graph>`
 - `tg::import_ipc_mmap(ipc_path: &Path) -> Result<Graph>`
-- `tg::import_edges(num_nodes_hint: Option<usize>, edges: &[(u32, u32, f32)], directed: bool) -> Result<Graph>`
-- `tg::import_csr(num_nodes: usize, indptr: Vec<i64>, indices: Vec<u32>, weights: Vec<f32>) -> Result<Graph>`
-- `tg::scan_graphar(root_dir: &Path) -> Result<Graph>` / `tg::scan_ipc(ipc_path: &Path, chunk_nodes: usize) -> Result<Graph>`
-- `g.export_graphar(root_dir: &Path, chunk_nodes: usize) -> Result<()>` / `g.export_ipc(ipc_path: &Path) -> Result<()>` / `g.export_csv(csv_path: &Path, max_edges: usize) -> Result<()>`
+- `tg::import_edges(...)` / `tg::import_temporal_edges(...)` / `tg::import_csr(...)` / `tg::import_arrow(...) -> Result<Graph>`
+- `tg::scan_csv(...)` / `tg::scan_pg(...)` / `tg::scan_pg_with(...)` / `tg::scan_graphar(...)` / `tg::scan_ipc(...) -> Result<Graph>`
+- `g.add_edges(...)` / `g.remove_edges(...)` / `g.apply_meta_delta(&meta_store, "graph")` / `g.compact()` / `g.compact_to_ipc(ipc_path: &Path) -> Result<()>`
+- `tg::LocalMetaStore::open(db_path: &Path) -> Result<LocalMetaStore>`（`--features redb`）
+- `tg::encode_roaring_bitmap(nodes: &[u32]) -> Result<Vec<u8>>` / `tg::decode_roaring_nodes(bytes: &[u8]) -> Result<Vec<u32>>`
+- `g.filter_nodes_roaring(mask)` / `g.subgraph_roaring(seeds, hops, mask)` / `g.bfs_roaring(source, mask)` / `g.pagerank_roaring(...)` / `g.ppr_roaring(...)` / `g.leiden_roaring(...)`
+- `g.export_pg(dsn, table)` / `g.export_node_scores_pg(dsn, table, scores)` / `g.export_node_labels_pg(dsn, table, labels)` / `g.export_graphar(...)` / `g.export_ipc(...)` / `g.export_csv(...)` / `g.export_html(...)`
 
 ### 3. 稀疏特征与稠密向量计算构图（`load_*` &rarr; `build_*`）
 
@@ -44,7 +48,7 @@ TideGraph 采用严格单向依赖的 Rust Cargo Workspace 组织，所有非测
 - `tg::encode_features_slice(...) -> Result<FeatureSet>` / `tg::encode_features_csr(...) -> Result<FeatureSet>`
 - `features.build_jaccard(&opts)` / `features.build_jaccard_on(&opts, engine) -> Result<Graph>`
 - `features.build_minhash(&opts)` / `features.build_minhash_on(&opts, engine) -> Result<Graph>`
-- `tg::load_vectors(flat_data: &[f32], dim: usize, node_names: Option<Vec<String>>) -> Result<VectorSet>`
+- `tg::load_vectors(flat_data: &[f32], dim: usize, node_names: Option<Vec<String>>) -> Result<VectorSet>` / `tg::load_vectors_pg(dsn: &str, query: &str) -> Result<VectorSet>`
 - `vectors.build_cosine_knn(&opts)` / `vectors.build_cosine_knn_on(&opts, engine) -> Result<Graph>`
 
 ### 4. `Graph` 常规拓扑与 24 个图挖掘算子

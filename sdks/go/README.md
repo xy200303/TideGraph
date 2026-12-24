@@ -17,14 +17,17 @@ sdks/go/
 ├── go.mod
 ├── tidegraph/                  # Public SDK package (`package tidegraph`)
 │   ├── doc.go                  # Package overview, SDKVersion & native Version()
-│   ├── client.go               # Engine routing, typed errors & CSV/PG/GraphAr/IPC ingestion
-│   ├── graph.go                # Graph handle, queries, 26 analytics operators & Delta updates
+│   ├── client.go               # Engine routing, Roaring codecs & CSV/PG/GraphAr/IPC ingestion
+│   ├── graph.go                # Graph handle, queries, 26 operators, Roaring masks & Delta updates
+│   ├── flight.go               # Pure-Go (CGO_ENABLED=0) Apache Arrow Flight gRPC client
+│   ├── meta.go                 # Embedded pure-Rust redb MVCC MetaStore wrapper
 │   └── advanced.go             # FeatureSet, VectorSet, ImplicitGraph, Kernels & Remote Cluster
 ├── internal/
 │   ├── ffi/                    # Private C99 ABI cgo bindings, pure-Go stubs & tidegraph.h
 │   └── wire/                   # Private TGD1 binary TCP framing for remote workers
 └── examples/
     ├── quickstart/main.go      # In-process graph import, PageRank & Leiden
+    ├── arrow_flight/main.go    # Pure-Go (CGO_ENABLED=0) Apache Arrow Flight upload & masked PPR
     └── remote_cluster/main.go  # Pure-Go (CGO_ENABLED=0) remote worker cluster ping
 ```
 
@@ -32,8 +35,8 @@ sdks/go/
 
 | Mode | Build | What works |
 | --- | --- | --- |
-| Remote client | default, `CGO_ENABLED=0` is fine | `DialCluster`, `(*Cluster).PingPeers`, `(*Cluster).PingWorkersRPC`, `ConfigSnapshot`, `Close`, `SDKVersion`. Local graph functions return `ErrCgoNotEnabledBuild`. |
-| In-process | `-tags tidegraph_cgo` | Everything: import, scan, build, algorithms, incremental delta and HTML/PostgreSQL export through `libtidegraph_ffi`. |
+| Remote client | default, `CGO_ENABLED=0` is fine | `DialFlight` (`*FlightClient`: Arrow `PutEdges` / `PutArrowRecords`, `LoadGraph`, `MutateDelta`, `InternNodes`, `PageRank`, `PPR`, `BFS`, `Leiden`, `WCC`, `Subgraph`, `FilterNodes`), `EncodeRoaring`, `DecodeRoaring`, `DialCluster`, `(*Cluster).PingPeers`, `(*Cluster).PingWorkersRPC`, `SDKVersion`. Local embedded graph functions return `ErrCgoNotEnabledBuild`. |
+| In-process | `-tags tidegraph_cgo` | Full 127-symbol C99 ABI: import, scan, build, 26 algorithms, `*_roaring` masked operators, `OpenMetaStore` (`redb`), incremental `DeltaOverlay` and HTML/PostgreSQL export through `libtidegraph_ffi`. |
 
 `tidegraph.SDKVersion` reports the Go SDK module version in all builds; `tidegraph.Version()` reports the linked native Rust library version in `-tags tidegraph_cgo` builds.
 
@@ -53,10 +56,10 @@ Statuses: `StatusInvalidArgument`, `StatusIO`, `StatusBackendUnavailable`, `Stat
 
 ## In-process API (`-tags tidegraph_cgo`)
 
-- Ingestion: `ImportCSV`, `ImportCSVWithOptions`, `ImportPG`, `ImportPGWithOptions`, `ImportEdges`, `ImportTemporalEdges`, `ImportCSR`, `ImportGraphAr`, `ImportIPCMmap`, `ScanCSV`, `ScanPG`, `ScanGraphAr`, `ScanIPC`, `LoadFeaturesCSV`, `ScanFeaturesCSV`, `LoadFeaturesParquet`, `EncodeFeaturesCSR`, `LoadVectors`, `LoadVectorsPG`.
-- Queries & incremental delta: `Degree`, `HasEdge`, `EdgeWeight`, `Neighbors`, `DegreeHistogram`, `IndPtr`, `Indices`, `Weights`, `Transpose`, `InducedSubgraph`, `FilterEdges`, `FilterTimeWindow`, `NodeNames`, `AddEdges`, `AddTemporalEdges`, `RemoveEdges`, `Compact`, `PendingDeltaEdges`, `CompactToIPC`.
+- Ingestion & PostgreSQL binary `COPY`: `ImportCSV`, `ImportCSVWithOptions`, `ImportPG`, `ImportPGWithOptions`, `ImportEdges`, `ImportTemporalEdges`, `ImportCSR`, `ImportArrowBatch`, `ImportGraphAr`, `ImportIPCMmap`, `ScanCSV`, `ScanPG`, `ScanPGWithOptions`, `ScanGraphAr`, `ScanIPC`, `LoadFeaturesCSV`, `ScanFeaturesCSV`, `LoadFeaturesParquet`, `EncodeFeaturesCSR`, `LoadVectors`, `LoadVectorsPG`, `HasPostgresBackend`.
+- Queries & zero-base-copy incremental `DeltaOverlay`: `Degree`, `HasEdge`, `EdgeWeight`, `Neighbors`, `DegreeHistogram`, `IndPtr`, `Indices`, `Weights`, `Transpose`, `InducedSubgraph`, `FilterEdges`, `FilterTimeWindow`, `NodeNames`, `AddEdges`, `AddTemporalEdges`, `RemoveEdges`, `PendingDeltaEdges`, `Compact`, `CompactToIPC` (both top-level `tidegraph.CompactToIPC(ctx, g, path)` and `g.CompactToIPC(ctx, path)`).
 - Algorithms: `PageRank`, `PPR`, `HITS`, `DegreeCentrality`, `EigenvectorCentrality`, `KatzCentrality`, `BetweennessCentrality`, `ClosenessCentrality`, `HarmonicCentrality`, `BFS`, `SSSP`, `AStar`, `WCC`, `SCC`, `Toposort`, `MST`, `ArticulationPoints`, `Bridges`, `Leiden`, `Louvain`, `LPA`, `KCore`, `Triangles`, `ClusteringCoefficient`, `Subgraph`.
-- Construction, programmable kernels & export: `BuildJaccard`, `BuildMinHash`, `BuildCosineKNN`, `BuildCosineKNNF16`, `BuildFromKernelJSON`, `MapEdgesKernelJSON`, `PropagateJSON`, `NewImplicitGraph`, `ExportCSV`, `ExportPG`, `ExportNodeScoresPG`, `ExportNodeLabelsPG`, `ExportGraphAr`, `ExportIPC`, `ExportHTML`, `LayoutForceAtlas2`.
+- Construction, programmable kernels & export: `BuildJaccard`, `BuildMinHash`, `BuildCosineKNN`, `BuildCosineKNNF16`, `BuildPairwise`, `BuildFromKernelJSON`, `MapEdgesKernelJSON`, `PropagateJSON`, `NewImplicitGraph`, `ExportCSV`, `ExportPG`, `ExportNodeScoresPG`, `ExportNodeLabelsPG`, `ExportGraphAr`, `ExportIPC`, `ExportArrowCSR`, `ExportHTML`, `LayoutForceAtlas2` (every `Export*` is available both as a package-level function `tidegraph.Export*(ctx, g, ...)` and as a `(*Graph)` method).
 
 `Graph`, `FeatureSet`, `VectorSet` and `ImplicitGraph` install a finalizer as a safety net, and `Close()` frees native memory immediately and idempotently.
 

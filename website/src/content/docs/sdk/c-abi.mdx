@@ -107,3 +107,43 @@ TgStatus tg_graph_k_core(const TgGraph* g, TgEngine engine, TgU32Buffer* out_cor
 TgStatus tg_graph_triangles(const TgGraph* g, TgEngine engine, uint64_t* total, TgU64Buffer* per_node, TgF32Buffer* local_cc);
 void tg_graph_free(TgGraph* graph);
 ```
+
+### 4. PostgreSQL 二进制 `COPY` 连接器与 `DeltaOverlay` 增量快照
+
+```c
+TgStatus tg_import_pg(const char* dsn, const char* query, bool directed, TgGraph** out_graph);
+TgStatus tg_import_pg_ex(const char* dsn, const char* query, const TgPgEdgeOptions* opts, TgGraph** out_graph);
+TgStatus tg_scan_pg(const char* dsn, const char* query, const TgPgEdgeOptions* opts, TgGraph** out_graph);
+TgStatus tg_load_vectors_pg(const char* dsn, const char* query, TgVectorSet** out_vectors, size_t* out_nodes, size_t* out_dim);
+TgStatus tg_export_pg(const TgGraph* graph, const char* dsn, const char* table, size_t* out_rows);
+TgStatus tg_export_node_scores_pg(const TgGraph* graph, const char* dsn, const char* table, const float* scores, size_t len, size_t* out_rows);
+TgStatus tg_export_node_labels_pg(const TgGraph* graph, const char* dsn, const char* table, const uint32_t* labels, size_t len, size_t* out_rows);
+
+TgStatus tg_graph_add_edges(TgGraph* g, const uint32_t* src, const uint32_t* dst, const float* weights, size_t count);
+TgStatus tg_graph_remove_edges(TgGraph* g, const uint32_t* src, const uint32_t* dst, size_t count);
+TgStatus tg_graph_pending_delta_edges(const TgGraph* g, size_t* out_pending);
+TgStatus tg_graph_compact(TgGraph* g);
+TgStatus tg_graph_compact_to_ipc(const TgGraph* g, const char* ipc_path);
+```
+
+### 5. 标准 `RoaringBitmap` 位图掩码过滤与嵌入式 `redb` `TgMetaStore`
+
+```c
+TgStatus tg_roaring_encode(const uint32_t* node_ids, size_t len, TgByteBuffer* out_bytes);
+TgStatus tg_roaring_decode(const uint8_t* roaring_bytes, size_t bytes_len, TgU32Buffer* out_node_ids);
+TgStatus tg_graph_filter_nodes_roaring(const TgGraph* g, const uint8_t* mask, size_t mask_len, TgGraph** out_sub);
+TgStatus tg_graph_subgraph_roaring(const TgGraph* g, const uint32_t* seeds, size_t seeds_len, size_t hops, const uint8_t* mask, size_t mask_len, TgGraph** out_sub);
+TgStatus tg_graph_bfs_roaring(const TgGraph* g, uint32_t source, const uint8_t* mask, size_t mask_len, TgU32Buffer* out_hops);
+TgStatus tg_graph_pagerank_roaring(const TgGraph* g, float alpha, uint32_t max_iters, float tol_l1, const uint8_t* mask, size_t mask_len, TgF32Buffer* out_scores);
+TgStatus tg_graph_ppr_roaring(const TgGraph* g, const uint32_t* seeds, size_t seeds_len, float alpha, uint32_t max_iters, float tol_l1, const uint8_t* mask, size_t mask_len, TgF32Buffer* out_scores);
+TgStatus tg_graph_leiden_roaring(const TgGraph* g, float res, const uint8_t* mask, size_t mask_len, TgU32Buffer* out_labels, size_t* out_comm, double* out_q);
+
+bool tg_has_redb_backend(void);
+TgStatus tg_meta_store_open(const char* db_path, TgMetaStore** out_store);
+void tg_meta_store_free(TgMetaStore* store);
+TgStatus tg_meta_store_intern_nodes(const TgMetaStore* store, const char* const* keys, size_t count, TgU32Buffer* out_ids);
+TgStatus tg_meta_store_set_watermark(const TgMetaStore* store, const char* graph_name, int64_t last_seq_id, const char* ipc_path);
+TgStatus tg_meta_store_get_watermark(const TgMetaStore* store, const char* graph_name, bool* out_found, int64_t* out_seq_id, TgByteBuffer* out_ipc_utf8);
+TgStatus tg_meta_store_append_delta(const TgMetaStore* store, const char* graph_name, int64_t seq_id, const uint32_t* add_src, const uint32_t* add_dst, const float* add_w, size_t add_len, const uint32_t* rem_src, const uint32_t* rem_dst, size_t rem_len);
+TgStatus tg_graph_apply_meta_delta(TgGraph* g, const TgMetaStore* store, const char* graph_name);
+```

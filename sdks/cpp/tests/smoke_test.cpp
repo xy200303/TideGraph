@@ -208,8 +208,10 @@ void test_dynamic_temporal_and_f16_knn() {
     std::vector<uint32_t> sub_seeds{2};
     auto sub_before = g.subgraph(sub_seeds, 1);
     CHECK(sub_before.num_nodes() >= 2);
+    CHECK(!g.is_empty());
+    CHECK(g.average_degree() > 0.0);
     CHECK(g.pending_delta_edges() > 0);
-    g.compact_to_ipc("tg_cpp_compact_smoke");
+    tidegraph::compact_to_ipc(g, "tg_cpp_compact_smoke");
     auto g_reloaded = tidegraph::import_ipc_mmap("tg_cpp_compact_smoke");
     CHECK(g_reloaded.num_nodes() == 4);
     CHECK(g_reloaded.has_edge(2, 3));
@@ -218,14 +220,17 @@ void test_dynamic_temporal_and_f16_knn() {
     std::remove("tg_cpp_compact_smoke.edges.arrow");
     std::remove("tg_cpp_compact_smoke.timestamps.arrow");
 
-    // Empty PostgreSQL query throws InvalidArgument cleanly:
-    bool caught_pg_invalid = false;
+    // Empty PostgreSQL query throws InvalidArgument when postgres feature is compiled in,
+    // or BackendUnavailable when compiled without postgres:
+    const TgStatus expected_pg_status =
+        tidegraph::has_postgres_backend() ? TG_STATUS_INVALID_ARGUMENT : TG_STATUS_BACKEND_UNAVAILABLE;
+    bool caught_pg_expected = false;
     try {
         (void)tidegraph::import_pg("host=127.0.0.1", " ; ");
     } catch (const tidegraph::Error& e) {
-        caught_pg_invalid = (e.status() == TG_STATUS_INVALID_ARGUMENT);
+        caught_pg_expected = (e.status() == expected_pg_status);
     }
-    CHECK(caught_pg_invalid);
+    CHECK(caught_pg_expected);
 
     g.compact();
     CHECK(g.pending_delta_edges() == 0);
@@ -261,6 +266,43 @@ void test_dynamic_temporal_and_f16_knn() {
     auto ig = tidegraph::ImplicitGraph::create(4, 2, qf);
     const auto ig_pr = ig.pagerank(0.85f, 40, 1e-6f);
     CHECK(ig_pr.size() == 4);
+
+    // Portable RoaringBitmap node-mask analytics & MetaStore contract:
+    auto rg = two_triangles();
+    const std::vector<uint32_t> mask_nodes{0, 1, 2};
+    const auto mask_bytes = tidegraph::encode_roaring(mask_nodes);
+    CHECK(!mask_bytes.empty());
+    CHECK(tidegraph::decode_roaring(mask_bytes) == mask_nodes);
+    auto r_sub = rg.filter_nodes_roaring(mask_bytes);
+    CHECK(r_sub.num_nodes() == 3);
+    const std::vector<uint32_t> r_seed{2};
+    auto r_khop = rg.subgraph_roaring(r_seed, 2, mask_bytes);
+    CHECK(r_khop.num_nodes() == 3);  // bridge 2->3 blocked by mask!
+    const auto r_bfs = rg.bfs_roaring(0, mask_bytes);
+    CHECK(r_bfs[3] == UINT32_MAX);
+    const auto r_pr = rg.pagerank_roaring(mask_bytes);
+    CHECK(r_pr[3] == 0.0f && r_pr[0] > 0.0f);
+    const auto r_ppr = rg.ppr_roaring(r_seed, mask_bytes);
+    CHECK(r_ppr[3] == 0.0f && r_ppr[2] > 0.0f);
+    const auto [r_labels, r_mod] = rg.leiden_roaring(mask_bytes);
+    (void)r_mod;
+    CHECK(r_labels[3] == UINT32_MAX);
+
+    if (tidegraph::has_redb_backend()) {
+        auto ms = tidegraph::MetaStore::open("tg_cpp_smoke.redb");
+        const std::vector<std::string> keys{"node_a", "node_b"};
+        const auto ids = ms.intern_nodes(keys);
+        CHECK(ids.size() == 2 && ids[0] == 0 && ids[1] == 1);
+    } else {
+        bool caught_redb = false;
+        try {
+            (void)tidegraph::MetaStore::open("tg_cpp_smoke.redb");
+        } catch (const tidegraph::Error& e) {
+            caught_redb = (e.status() == TG_STATUS_BACKEND_UNAVAILABLE);
+        }
+        CHECK(caught_redb);
+    }
+    std::remove("tg_cpp_smoke.redb");
 }
 
 }  // namespace

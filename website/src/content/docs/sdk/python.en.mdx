@@ -8,7 +8,7 @@ The Python SDK (`sdks/python`) is a thin PyO3 + `maturin` binding over `tg-runti
 
 ## Installing
 
-Install the precompiled `abi3` wheel from PyPI (Python 3.10+ on Linux `x86_64`/`aarch64` and Windows `x64`, with CPU SIMD, cross-vendor `wgpu`, and dynamic NVIDIA CUDA PTX enabled out of the box, no Rust toolchain required). macOS builds from source until the release workflow can schedule a macOS runner:
+Install the precompiled `abi3` wheel from PyPI (Python 3.10+ across Linux `x86_64`/`aarch64`, macOS `arm64`/`x86_64`, and Windows `x64`, with CPU SIMD, zero-`libpq` PostgreSQL binary `COPY` streaming, cross-vendor `wgpu`, and dynamic NVIDIA CUDA PTX enabled out of the box, no Rust toolchain required):
 
 ```bash
 pip install tidegraph
@@ -44,17 +44,17 @@ with tg.use_engine("cpu"):
 
 ## Module-Level Loaders (`import_*`, `scan_*`, `load_*`)
 
-- **Eager Import**: `tg.import_csv(csv_path, has_header=True, delimiter=",", directed=False, src_col=None, dst_col=None, weight_col=None, nodes_csv=None, node_col=None)`, `tg.import_graphar(root_dir)`, `tg.import_ipc_mmap(ipc_path)`, `tg.import_edges(edges, directed=False, num_nodes=None)`, `tg.import_csr(num_nodes, indptr, indices, weights)`.
-- **`< 1 MB` Out-of-Core Lazy Scan**: `tg.scan_csv(csv_path, ..., src_col=None, dst_col=None, weight_col=None, nodes_csv=None, node_col=None, chunk_nodes=250_000, cache_dir=None)`, `tg.scan_graphar(root_dir)`, `tg.scan_ipc(ipc_path, chunk_nodes=250_000)`.
-- **Features & Embeddings**: `tg.load_features_csv(csv_path, ..., node_col=None, features_col=None)`, `tg.scan_features_csv(csv_path, ..., node_col=None, features_col=None, tile_nodes=250_000, cache_dir=None)`, `tg.load_features_parquet(...)`, `tg.encode_features_slice(...)`, `tg.load_vectors(flat_data, dim, node_names=None)`.
+- **Eager Import**: `tg.import_csv(...)`, `tg.import_pg(dsn, query, *, directed=True, direct_node_ids=False, num_nodes_hint=None, nodes_query=None)`, `tg.import_graphar(root_dir)`, `tg.import_ipc_mmap(ipc_path)`, `tg.import_arrow(table_or_batch, ...)`, `tg.import_edges(edges, directed=False, num_nodes=None)`, `tg.import_temporal_edges(...)`, `tg.import_csr(num_nodes, indptr, indices, weights)`.
+- **`< 1 MB` Out-of-Core Lazy Scan**: `tg.scan_csv(csv_path, ..., chunk_nodes=250_000, cache_dir=None)`, `tg.scan_pg(dsn, query, *, cache_dir=None, directed=True, chunk_nodes=65_536, ...)`, `tg.scan_graphar(root_dir)`, `tg.scan_ipc(ipc_path, chunk_nodes=250_000)`.
+- **Features, Embeddings, Portable `RoaringBitmap` & Embedded `MetaStore`**: `tg.load_features_csv(...)`, `tg.scan_features_csv(...)`, `tg.load_features_parquet(...)`, `tg.encode_features_slice(...)`, `tg.load_vectors(flat_data, dim, node_names=None)`, `tg.load_vectors_pg(dsn, query)`, `tg.has_postgres_backend()`, `tg.encode_roaring(node_ids)`, `tg.decode_roaring(roaring_bytes)`, `tg.MetaStore(db_path)` (embedded pure-Rust `redb` vertex dictionary `intern_nodes` / `lookup_id` / `lookup_key`, PG sequence watermarks `set_watermark` / `get_watermark`, and crash-safe delta journal `append_delta` / `clear_delta_up_to`), `tg.has_redb_backend()`.
 
 ## `tg.Graph` Methods
 
 - **Properties & Queries**: `g.num_nodes`, `g.num_edges`, `g.is_directed`, `g.is_disk_scanned`, `g.density`, `g.average_degree`, `g.max_degree`, `g.degree(u)`, `g.in_degree(u)`, `g.out_degree(u)`, `g.weighted_degree(u)`, `g.degrees()`, `g.degree_histogram()`, `g.neighbors(u)`, `g.has_edge(u, v)`, `g.edge_weight(u, v)`.
-- **Subgraphs & Transforms**: `g.subgraph(seeds, hops=1)`, `g.induced_subgraph(nodes)`, `g.filter_edges(min_weight)`, `g.to_undirected()`, `g.transpose()`, `g.csr_arrays()`, `g.clear_gpu_cache()`.
+- **Subgraphs, Transforms & Portable `RoaringBitmap` Masks**: `g.subgraph(seeds, hops=1)`, `g.induced_subgraph(nodes)`, `g.filter_edges(min_weight)`, `g.filter_nodes_roaring(roaring_bytes)`, `g.subgraph_roaring(seeds, roaring_bytes, hops=1)`, `g.bfs_roaring(source, roaring_bytes)`, `g.pagerank_roaring(roaring_bytes, ...)`, `g.ppr_roaring(seeds, roaring_bytes, ...)`, `g.leiden_roaring(roaring_bytes, resolution=1.0)`, `g.to_undirected()`, `g.transpose()`, `g.csr_arrays()`, `g.clear_gpu_cache()`.
 - **Centralities**: `g.degree_centrality(weighted=False, engine=None)`, `g.eigenvector_centrality(...)`, `g.katz_centrality(...)`, `g.pagerank(...)`, `g.ppr(seeds, ...)`, `g.hits(...)`, `g.betweenness_centrality(k_samples=None, normalized=True, engine=None)`, `g.closeness_centrality(k_samples=None, engine=None)`, `g.harmonic_centrality(k_samples=None, engine=None)`.
 - **Paths, Connectivity & Community**: `g.bfs(source, engine=None)`, `g.sssp(source, delta=0.5, engine=None)`, `g.astar(source, target, engine=None)`, `g.wcc(engine=None)`, `g.scc(engine=None)`, `g.toposort(engine=None)`, `g.mst(engine=None)`, `g.articulation_points(engine=None)`, `g.bridges(engine=None)`, `g.leiden(resolution=1.0, objective="modularity", engine=None)`, `g.louvain(resolution=1.0, engine=None)`, `g.lpa(max_iters=30, engine=None)`, `g.k_core(engine=None)`, `g.triangles(engine=None)`, `g.clustering_coefficient()`.
-- **Export**: `g.export_graphar(root_dir, chunk_nodes=250_000)`, `g.export_ipc(ipc_path)`, `g.export_csv(csv_path, max_edges=1_000)`.
+- **Incremental `DeltaOverlay`, Export & Visualization**: `g.add_edges(edges)`, `g.add_temporal_edges(edges)`, `g.remove_edges(pairs)`, `g.apply_meta_delta(meta_store, graph_name)`, `g.pending_delta_edges`, `g.compact()`, `g.compact_to_ipc(ipc_path)`, `g.export_pg(dsn, table)`, `g.export_node_scores_pg(dsn, table, scores)`, `g.export_node_labels_pg(dsn, table, labels)`, `g.export_graphar(root_dir, chunk_nodes=250_000)`, `g.export_ipc(ipc_path)`, `g.export_csv(csv_path, max_edges=1_000)`, `g.export_html(html_path, ...)`.
 
 ## `tg.FeatureSet` & `tg.VectorSet`
 

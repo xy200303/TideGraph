@@ -2970,3 +2970,274 @@ fn delta_overlay_zero_compaction_subgraph_and_streaming_compact_to_ipc_parity() 
         ));
     }
 }
+
+#[test]
+fn roaring_bitmap_masked_powerlaw_inmemory_delta_and_disk_scanned_parity() {
+    // Build a power-law directed graph with super-hub 0 (connected to 36 vertices),
+    // two dense cliques (1..=12 and 13..=24), and bridge vertex 12 -> 13:
+    let mut base_edges = Vec::new();
+    for v in 1..=36_u32 {
+        base_edges.push((0, v, 1.0));
+        if v % 3 == 0 {
+            base_edges.push((v, 0, 0.5));
+        }
+    }
+    for u in 1..=12_u32 {
+        for v in 1..=12_u32 {
+            if u != v && ((u + v) % 2 == 0) {
+                base_edges.push((u, v, 0.8));
+            }
+        }
+    }
+    for u in 13..=24_u32 {
+        for v in 13..=24_u32 {
+            if u != v && ((u + v) % 2 == 1) {
+                base_edges.push((u, v, 0.9));
+            }
+        }
+    }
+    // Bridge edge across cliques that will be added via DeltaOverlay on `g_delta`:
+    let mut full_edges = base_edges.clone();
+    full_edges.push((12, 13, 2.0));
+    full_edges.push((24, 37, 1.5)); // expands vertex count to 38
+    // Remove (0, 5) in final logical graph:
+    full_edges.retain(|&(u, v, _)| !(u == 0 && v == 5));
+
+    // 1. Compacted InMemory reference graph:
+    let g_mem = tg::import_edges(Some(38), &full_edges, true).unwrap();
+
+    // 2. Uncompacted DeltaOverlay graph holding the exact same logical topology:
+    let mut g_delta = tg::import_edges(Some(37), &base_edges, true).unwrap();
+    g_delta.set_auto_compact_threshold(100_000);
+    g_delta.remove_edges(&[(0, 5)]).unwrap();
+    g_delta.add_edges(&[(12, 13, 2.0), (24, 37, 1.5)]).unwrap();
+    let pending_before = g_delta.pending_delta_edges();
+    assert!(pending_before > 0);
+
+    // 3. `< 1 MB` DiskScanned GraphAr with small 10-vertex chunks:
+    let tag = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let tmp_dir = std::env::temp_dir().join(format!("tg_roaring_parity_{}", tag));
+    let gar_dir = tmp_dir.join("powerlaw_roaring.graphar");
+    g_mem.export_graphar(&gar_dir, 10).unwrap();
+    let g_scan = tg::scan_graphar(&gar_dir).unwrap();
+    assert!(g_scan.is_disk_scanned());
+
+    // Mask out super-hub `0` AND bridge `13` (allowing `1..=12`, `14..=24`, and `37`):
+    let mut allowed_nodes: Vec<u32> = (1..=12).chain(14..=24).collect();
+    allowed_nodes.push(37);
+    let mask_bytes = tg::encode_roaring(&allowed_nodes).unwrap();
+    assert_eq!(tg::decode_roaring(&mask_bytes).unwrap(), allowed_nodes);
+
+    // A. `filter_nodes_roaring` parity across InMemory, uncompacted DeltaOverlay, and DiskScanned:
+    let sub_mem = g_mem.filter_nodes_roaring(&mask_bytes).unwrap();
+    let sub_delta = g_delta.filter_nodes_roaring(&mask_bytes).unwrap();
+    let sub_scan = g_scan.filter_nodes_roaring(&mask_bytes).unwrap();
+    assert_eq!(g_delta.pending_delta_edges(), pending_before);
+    assert_csr_graphs_equal(
+        sub_mem.as_csr().unwrap(),
+        sub_delta.as_csr().unwrap(),
+        "filter_nodes_roaring InMemory vs DeltaOverlay",
+    );
+    assert_csr_graphs_equal(
+        sub_mem.as_csr().unwrap(),
+        sub_scan.as_csr().unwrap(),
+        "filter_nodes_roaring InMemory vs DiskScanned",
+    );
+
+    // B. `subgraph_roaring`: starting at even node 12 with 3 hops MUST NOT cross masked-out node 13 or hub 0,
+    //    staying strictly inside the 6 even vertices `{2, 4, 6, 8, 10, 12}`!
+    let khop_mem = g_mem.subgraph_roaring(&[12], 3, &mask_bytes).unwrap();
+    let khop_delta = g_delta.subgraph_roaring(&[12], 3, &mask_bytes).unwrap();
+    let khop_scan = g_scan.subgraph_roaring(&[12], 3, &mask_bytes).unwrap();
+    assert_eq!(khop_mem.num_nodes(), 6);
+    assert_csr_graphs_equal(
+        khop_mem.as_csr().unwrap(),
+        khop_delta.as_csr().unwrap(),
+        "subgraph_roaring InMemory vs DeltaOverlay",
+    );
+    assert_csr_graphs_equal(
+        khop_mem.as_csr().unwrap(),
+        khop_scan.as_csr().unwrap(),
+        "subgraph_roaring InMemory vs DiskScanned",
+    );
+
+    // C. `bfs_roaring` parity across all 3 backings:
+    let bfs_mem = g_mem.bfs_roaring(1, &mask_bytes).unwrap();
+    let bfs_delta = g_delta.bfs_roaring(1, &mask_bytes).unwrap();
+    let bfs_scan = g_scan.bfs_roaring(1, &mask_bytes).unwrap();
+    assert_eq!(bfs_mem, bfs_delta, "bfs_roaring InMemory vs DeltaOverlay");
+    assert_eq!(bfs_mem, bfs_scan, "bfs_roaring InMemory vs DiskScanned");
+    assert_eq!(bfs_mem[0], u32::MAX, "masked-out hub 0 must be unreachable");
+    assert_eq!(
+        bfs_mem[13],
+        u32::MAX,
+        "masked-out bridge 13 must be unreachable"
+    );
+    assert_eq!(
+        bfs_mem[14],
+        u32::MAX,
+        "second clique must be unreachable when bridge 13 is masked"
+    );
+
+    // D. Zero-copy `pagerank_roaring` & `ppr_roaring` parity across all 3 backings AND exact match
+    //    against running `pagerank` / `ppr` on the materialized `sub_mem` induced subgraph!
+    let pr_mem = g_mem.pagerank_roaring(0.85, 60, 1e-7, &mask_bytes).unwrap();
+    let pr_delta = g_delta
+        .pagerank_roaring(0.85, 60, 1e-7, &mask_bytes)
+        .unwrap();
+    let pr_scan = g_scan
+        .pagerank_roaring(0.85, 60, 1e-7, &mask_bytes)
+        .unwrap();
+    assert_f32_slices_close(
+        &pr_mem.scores,
+        &pr_delta.scores,
+        1e-6,
+        "pagerank_roaring InMemory vs DeltaOverlay",
+    );
+    assert_f32_slices_close(
+        &pr_mem.scores,
+        &pr_scan.scores,
+        1e-6,
+        "pagerank_roaring InMemory vs DiskScanned",
+    );
+    assert_eq!(pr_mem.scores[0], 0.0);
+    assert_eq!(pr_mem.scores[13], 0.0);
+    let pr_sub_exact = sub_mem.pagerank_on(0.85, 60, 1e-7, Engine::Cpu).unwrap();
+    let gathered_pr: Vec<f32> = allowed_nodes
+        .iter()
+        .map(|&u| pr_mem.scores[u as usize])
+        .collect();
+    assert_f32_slices_close(
+        &gathered_pr,
+        &pr_sub_exact.scores,
+        1e-5,
+        "zero-copy pagerank_roaring vs induced subgraph pagerank",
+    );
+
+    let ppr_mem = g_mem
+        .ppr_roaring(&[1, 14], 0.85, 60, 1e-7, &mask_bytes)
+        .unwrap();
+    let ppr_delta = g_delta
+        .ppr_roaring(&[1, 14], 0.85, 60, 1e-7, &mask_bytes)
+        .unwrap();
+    let ppr_scan = g_scan
+        .ppr_roaring(&[1, 14], 0.85, 60, 1e-7, &mask_bytes)
+        .unwrap();
+    assert_f32_slices_close(
+        &ppr_mem.scores,
+        &ppr_delta.scores,
+        1e-6,
+        "ppr_roaring InMemory vs DeltaOverlay",
+    );
+    assert_f32_slices_close(
+        &ppr_mem.scores,
+        &ppr_scan.scores,
+        1e-6,
+        "ppr_roaring InMemory vs DiskScanned",
+    );
+    // Node 1 is index 0 in `allowed_nodes`, node 14 is index 12 in `allowed_nodes`:
+    let ppr_sub_exact = sub_mem
+        .ppr_on(&[0, 12], 0.85, 60, 1e-7, Engine::Cpu)
+        .unwrap();
+    let gathered_ppr: Vec<f32> = allowed_nodes
+        .iter()
+        .map(|&u| ppr_mem.scores[u as usize])
+        .collect();
+    assert_f32_slices_close(
+        &gathered_ppr,
+        &ppr_sub_exact.scores,
+        1e-5,
+        "zero-copy ppr_roaring vs induced subgraph ppr",
+    );
+
+    // E. `leiden_roaring` on undirected graph:
+    let ug_mem = g_mem.to_undirected().unwrap();
+    let comm_masked = ug_mem.leiden_roaring(1.0, &mask_bytes).unwrap();
+    assert_eq!(comm_masked.labels[0], u32::MAX);
+    assert_eq!(comm_masked.labels[13], u32::MAX);
+    assert!(comm_masked.num_communities >= 2);
+    assert_eq!(
+        g_delta.pending_delta_edges(),
+        pending_before,
+        "no roaring operator may force full base CSR compaction"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn redb_local_meta_store_dictionary_watermark_and_delta_replay() {
+    let tag = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let tmp_dir = std::env::temp_dir().join(format!("tg_redb_meta_{}", tag));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db_path = tmp_dir.join("meta.redb");
+
+    if !tg::has_redb_backend() {
+        assert!(matches!(
+            tg::LocalMetaStore::open(&db_path).unwrap_err(),
+            Error::BackendNotAvailable { .. }
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return;
+    }
+
+    // 1. Open store, intern UUIDs, persist watermark and two incremental delta batches:
+    {
+        let store = tg::LocalMetaStore::open(&db_path).unwrap();
+        let ids = store
+            .intern_nodes(&["doc-uuid-a", "doc-uuid-b", "doc-uuid-a", "doc-uuid-c"])
+            .unwrap();
+        assert_eq!(ids, vec![0, 1, 0, 2]);
+        assert_eq!(store.num_interned_nodes().unwrap(), 3);
+        assert_eq!(store.lookup_id("doc-uuid-b").unwrap(), Some(1));
+        assert_eq!(store.lookup_id("missing").unwrap(), None);
+        assert_eq!(store.lookup_key(2).unwrap().as_deref(), Some("doc-uuid-c"));
+
+        store
+            .set_watermark("tenant_kg", 100, Some("snap_v100"))
+            .unwrap();
+        store
+            .append_delta("tenant_kg", 101, &[(1, 2, 2.5)], &[(0, 1)])
+            .unwrap();
+        store
+            .append_delta("tenant_kg", 102, &[(2, 3, 1.25)], &[])
+            .unwrap();
+    }
+
+    // 2. Reopen store from disk (simulating process restart) and replay delta onto base graph:
+    {
+        let reopened = tg::LocalMetaStore::open(&db_path).unwrap();
+        assert_eq!(reopened.num_interned_nodes().unwrap(), 3);
+        let wm = reopened.get_watermark("tenant_kg").unwrap().unwrap();
+        assert_eq!(wm.last_seq_id, 100);
+        assert_eq!(wm.snapshot_path.as_deref(), Some("snap_v100"));
+
+        let mut g = tg::import_edges(Some(3), &[(0, 1, 1.0), (0, 2, 1.0)], true).unwrap();
+        g.set_auto_compact_threshold(100_000);
+        let max_seq = g.apply_meta_delta(&reopened, "tenant_kg").unwrap();
+        assert_eq!(max_seq, Some(102));
+        assert!(!g.has_edge(0, 1).unwrap());
+        assert_eq!(g.edge_weight(1, 2).unwrap(), Some(2.5));
+        assert_eq!(g.edge_weight(2, 3).unwrap(), Some(1.25));
+        assert!(g.pending_delta_edges() > 0);
+
+        // 3. Compact to IPC and prune delta log up to 102:
+        let ipc_snap = tmp_dir.join("snap_v102");
+        g.compact_to_ipc(&ipc_snap).unwrap();
+        reopened
+            .set_watermark("tenant_kg", 102, Some(&ipc_snap.to_string_lossy()))
+            .unwrap();
+        let pruned = reopened.clear_delta_up_to("tenant_kg", 102).unwrap();
+        assert_eq!(pruned, 2);
+        let (rem_seq, rem_overlay) = reopened.load_delta_overlay("tenant_kg").unwrap();
+        assert!(rem_seq.is_none() && rem_overlay.is_empty());
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

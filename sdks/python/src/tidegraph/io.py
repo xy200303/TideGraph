@@ -394,3 +394,26 @@ def export_node_labels_pg(
 def has_postgres_backend() -> bool:
     """Return `True` when the native TideGraph extension was compiled with `--features postgres`."""
     return bool(native.py_has_postgres_backend())
+
+
+def compact_to_ipc(graph: Graph, ipc_path: str) -> None:
+    """Stream a single-pass linear merge of `graph` and pending delta mutations to Arrow IPC."""
+    graph.compact_to_ipc(ipc_path)
+
+
+def has_redb_backend() -> bool:
+    """Return `True` when the native TideGraph extension was compiled with `--features redb`."""
+    return bool(native.py_has_redb_backend())
+
+
+def encode_roaring(nodes: Sequence[int]) -> bytes:
+    """Serialize `u32` vertex IDs into standard portable 32-bit `RoaringBitmap` bytes,
+    compatible with PostgreSQL `pg_roaringbitmap`, Go `roaring`, Python `pyroaring`, and `CRoaring`.
+    """
+    return bytes(native.py_encode_roaring([int(u) for u in nodes]))
+
+
+def decode_roaring(roaring_bytes: bytes) -> list[int]:
+    """Deserialize standard portable 32-bit `RoaringBitmap` bytes into sorted vertex IDs."""
+    return [int(u) for u in native.py_decode_roaring(roaring_bytes)]
+

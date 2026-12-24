@@ -35,6 +35,8 @@ ctest --test-dir build/cpp -C Release --output-on-failure
 | --- | --- | --- |
 | `TIDEGRAPH_BUILD_FFI` | `ON` inside the repository | Build `libtidegraph_ffi` with cargo. `OFF` looks for a prebuilt library with `find_library`. |
 | `TIDEGRAPH_FFI_GPU` | `OFF` | Build the library with CUDA and wgpu kernels. |
+| `TIDEGRAPH_FFI_POSTGRES` | `OFF` | Build the library with the PostgreSQL binary `COPY` and `pgvector` streaming connector (enabled in prebuilt release archives). |
+| `TIDEGRAPH_FFI_REDB` | `OFF` | Build the library with the embedded pure-Rust `redb` ACID `MetaStore` for vertex ID dictionaries and delta watermarks (enabled in prebuilt release archives). |
 | `TIDEGRAPH_CARGO_TARGET` | empty | Rust target triple, for example `x86_64-pc-windows-gnu` when using MinGW. |
 
 On Windows the default Rust toolchain produces MSVC binaries, so use MSVC (`-G "Visual Studio 17 2022"` or newer), or set `TIDEGRAPH_CARGO_TARGET=x86_64-pc-windows-gnu` with MinGW.
@@ -60,7 +62,7 @@ Or build it as part of your project:
 include(FetchContent)
 FetchContent_Declare(tidegraph
   GIT_REPOSITORY https://github.com/xy200303/TideGraph.git
-  GIT_TAG v0.4.6
+  GIT_TAG v0.4.7
   SOURCE_SUBDIR sdks/cpp)
 FetchContent_MakeAvailable(tidegraph)
 target_link_libraries(my_app PRIVATE tidegraph::tidegraph)
@@ -99,6 +101,24 @@ int main() {
         fopts.features_col = "entities";
         auto features = tidegraph::scan_features_csv("features.csv", fopts);
         auto sim = features.build_jaccard(/*top_k=*/32, /*threshold_tau=*/0.30f);
+
+        // PostgreSQL binary COPY & pgvector streaming (when built with TIDEGRAPH_FFI_POSTGRES)
+        if (tidegraph::has_postgres_backend()) {
+            // auto vecs = tidegraph::load_vectors_pg(dsn, "SELECT id, emb FROM docs");
+            // tidegraph::export_node_labels_pg(g, dsn, "communities (node_id, label)", communities);
+        }
+
+        // Zero-base-copy Delta overlay, portable RoaringBitmap masked PPR & streaming IPC snapshot
+        std::vector<uint32_t> add_s{0}, add_d{2};
+        std::vector<float> add_w{1.5f};
+        g.add_edges(add_s, add_d, add_w);
+
+        std::vector<uint32_t> allow_nodes{0, 1, 2};
+        std::vector<uint8_t> mask = tidegraph::encode_roaring(allow_nodes);
+        std::vector<uint32_t> seeds{0};
+        std::vector<float> masked_ppr = g.ppr_roaring(seeds, mask);
+
+        tidegraph::compact_to_ipc(g, "./snapshots/edges_v2");
     } catch (const tidegraph::Error& err) {
         std::cerr << "TideGraph error " << err.status() << ": " << err.what() << "\n";
         return 1;

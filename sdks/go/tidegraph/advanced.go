@@ -201,6 +201,19 @@ func BuildFromKernelJSON(ctx context.Context, nodesJSON, specJSON string, engine
 	return newGraph(raw), nil
 }
 
+// BuildPairwise constructs a Top-K Graph by evaluating `pairFn(u, v)` over candidate pairs while
+// maintaining bounded per-node min-heaps in Rust without materializing an O(N^2) matrix.
+func BuildPairwise(ctx context.Context, numNodes, topK int, thresholdTau float32, directed bool, pairFn PairScoreFunc) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := ffi.BuildPairwise(numNodes, topK, thresholdTau, directed, pairFn)
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return newGraph(raw), nil
+}
+
 // ImplicitGraph wraps a zero-edge factorized virtual operator graph (`O(N * D)` RAM).
 type ImplicitGraph struct {
 	mu      sync.RWMutex

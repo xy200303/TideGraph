@@ -868,3 +868,66 @@ def test_delta_zero_copy_subgraph_compact_to_ipc_and_postgres_api(tmp_path: Any)
     if not tg.has_postgres_backend():
         with pytest.raises(tg.BackendUnavailableError):
             tg.load_vectors_pg("host=127.0.0.1", "SELECT id, emb FROM docs")
+
+
+def test_roaring_bitmap_masks_and_redb_meta_store(tmp_path: Any) -> None:
+    # Two triangles (0-1-2) and (3-4-5) joined by bridge (2-3):
+    g = tg.import_edges(
+        [
+            (0, 1, 1.0),
+            (1, 2, 1.0),
+            (0, 2, 1.0),
+            (2, 3, 1.0),
+            (3, 4, 1.0),
+            (4, 5, 1.0),
+            (3, 5, 1.0),
+        ],
+        directed=False,
+        num_nodes=6,
+    )
+    mask = tg.encode_roaring([0, 1, 2])
+    assert isinstance(mask, bytes) and len(mask) > 0
+    assert tg.decode_roaring(mask) == [0, 1, 2]
+
+    sub = g.filter_nodes_roaring(mask)
+    assert sub.num_nodes == 3 and sub.num_edges == 6
+
+    khop = g.subgraph_roaring([2], mask, hops=2)
+    assert khop.num_nodes == 3  # bridge 2-3 excluded by mask!
+
+    hops = g.bfs_roaring(0, mask)
+    assert hops[:3] == [0, 1, 1]
+    assert hops[3] == 0xFFFFFFFF
+
+    pr = g.pagerank_roaring(mask)
+    assert pr[3] == 0.0 and abs(sum(pr[:3]) - 1.0) < 1e-4
+
+    ppr = g.ppr_roaring([0], mask)
+    assert ppr[3] == 0.0 and ppr[0] > ppr[1]
+
+    labels, _mod = g.leiden_roaring(mask)
+    assert labels[0] == labels[1] == labels[2]
+    assert labels[3] == 0xFFFFFFFF
+
+    assert tg.has_redb_backend()
+    db_file = str(tmp_path / "local_meta.redb")
+    store = tg.MetaStore.open(db_file)
+    ids = store.intern_nodes(["u:alice", "u:bob", "u:alice", "u:carol"])
+    assert ids == [0, 1, 0, 2]
+    assert store.num_nodes == 3
+    assert store.lookup_id("u:bob") == 1
+    assert store.lookup_key(2) == "u:carol"
+
+    store.set_watermark("kg", 41, snapshot_path="snap_41")
+    wm = store.get_watermark("kg")
+    assert wm is not None and wm.last_seq_id == 41 and wm.snapshot_path == "snap_41"
+
+    dg = tg.import_edges([(0, 1, 1.0)], directed=True, num_nodes=3)
+    dg.set_auto_compact_threshold(100_000)
+    store.append_delta("kg", 42, added=[(1, 2, 3.5)], removed=[(0, 1)])
+    replayed_seq = dg.apply_meta_delta(store, "kg")
+    assert replayed_seq == 42
+    assert not dg.has_edge(0, 1)
+    assert dg.edge_weight(1, 2) == 3.5
+    assert store.clear_delta("kg", 42) == 1
+

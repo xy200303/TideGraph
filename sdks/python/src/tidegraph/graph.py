@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from tidegraph._engine import EngineName
     from tidegraph._native import ArrowRecordBatchView, BufferView, NativeGraph
     from tidegraph.features import FeatureSet, VectorSet
+    from tidegraph.meta import MetaStore
     from tidegraph.programmable import (
         CompiledEdgeKernel,
         CompiledScalarKernel,
@@ -309,6 +310,76 @@ class Graph:
     def set_auto_compact_threshold(self, threshold_edges: int) -> None:
         """Set buffered delta entry threshold triggering automatic CSR compaction."""
         self._graph.set_auto_compact_threshold(threshold_edges)
+
+    def apply_meta_delta(self, store: MetaStore, graph_name: str) -> int | None:
+        """Replay all uncompacted delta batches persisted in `store` for `graph_name` directly
+        into this graph's in-memory `DeltaOverlay` without rewriting the base CSR.
+        """
+        res = self._graph.apply_meta_delta(store.native_handle, graph_name)
+        return None if res is None else int(res)
+
+    def filter_nodes_roaring(self, roaring_bytes: bytes) -> Graph:
+        """Extract induced subgraph over vertices present in standard portable `RoaringBitmap`
+        bytes (`roaring_bytes`), avoiding full compaction on `DeltaOverlay` and pruning `scan_*`.
+        """
+        return Graph(self._graph.filter_nodes_roaring(roaring_bytes))
+
+    def subgraph_roaring(
+        self,
+        seeds: Sequence[int],
+        roaring_bytes: bytes,
+        hops: int = 1,
+    ) -> Graph:
+        """Extract `hops`-hop neighborhood around `seeds` restricted strictly to `roaring_bytes`."""
+        return Graph(
+            self._graph.subgraph_roaring([int(s) for s in seeds], roaring_bytes, int(hops))
+        )
+
+    def bfs_roaring(self, source: int, roaring_bytes: bytes) -> list[int]:
+        """BFS hop distances (`0..num_nodes`, `0xFFFFFFFF` if unreachable or outside mask)."""
+        return [int(d) for d in self._graph.bfs_roaring(int(source), roaring_bytes)]
+
+    def pagerank_roaring(
+        self,
+        roaring_bytes: bytes,
+        alpha: float = 0.85,
+        max_iters: int = 50,
+        tol_l1: float = 1e-6,
+    ) -> list[float]:
+        """Zero-copy PageRank restricted strictly to `roaring_bytes` (`0.0` outside mask)."""
+        return [
+            float(s)
+            for s in self._graph.pagerank_roaring(roaring_bytes, alpha, max_iters, tol_l1)
+        ]
+
+    def ppr_roaring(
+        self,
+        seeds: Sequence[int],
+        roaring_bytes: bytes,
+        alpha: float = 0.85,
+        max_iters: int = 50,
+        tol_l1: float = 1e-6,
+    ) -> list[float]:
+        """Zero-copy Personalized PageRank from `seeds` restricted strictly to `roaring_bytes`."""
+        return [
+            float(s)
+            for s in self._graph.ppr_roaring(
+                [int(u) for u in seeds],
+                roaring_bytes,
+                alpha,
+                max_iters,
+                tol_l1,
+            )
+        ]
+
+    def leiden_roaring(
+        self,
+        roaring_bytes: bytes,
+        resolution: float = 1.0,
+    ) -> tuple[list[int], float]:
+        """Leiden community detection restricted to `roaring_bytes` (`0xFFFFFFFF` outside mask)."""
+        labels, mod = self._graph.leiden_roaring(roaring_bytes, resolution)
+        return [int(c) for c in labels], float(mod)
 
     def edge_timestamp_ms(self, src: int, dst: int) -> int | None:
         """Query millisecond timestamp of edge `(src, dst)`."""

@@ -328,3 +328,188 @@ func TestCgoDynamicTemporalAndF16KNN(t *testing.T) {
 		t.Fatalf("BuildCosineKNNF16 HasEdge(0,1) = (%v, %v), want (true, nil)", has, err)
 	}
 }
+
+func TestCgoDeltaOverlaySubgraphAndCompactToIPC(t *testing.T) {
+	ctx := context.Background()
+	g, err := ImportEdges(ctx, []Edge{
+		{Src: 0, Dst: 1, Weight: 1.0},
+		{Src: 1, Dst: 2, Weight: 1.0},
+	}, true, 4)
+	if err != nil {
+		t.Fatalf("ImportEdges: %v", err)
+	}
+	defer g.Close()
+
+	// Buffer mutations in DeltaOverlay without calling Compact().
+	if err := g.AddEdges(ctx, []Edge{{Src: 2, Dst: 3, Weight: 2.5}}); err != nil {
+		t.Fatalf("AddEdges: %v", err)
+	}
+	if err := g.RemoveEdges(ctx, []Edge{{Src: 0, Dst: 1}}); err != nil {
+		t.Fatalf("RemoveEdges: %v", err)
+	}
+
+	// Local Subgraph must see added (2->3) and skip tombstoned (0->1) without compacting base CSR.
+	sub, err := g.Subgraph(ctx, []uint32{1}, 2)
+	if err != nil {
+		t.Fatalf("Subgraph on uncompacted delta: %v", err)
+	}
+	defer sub.Close()
+	if sub.Nodes != 3 || sub.Edges != 2 {
+		t.Fatalf("Subgraph nodes/edges = (%d, %d), want (3, 2)", sub.Nodes, sub.Edges)
+	}
+	if pending, err := g.PendingDeltaEdges(ctx); err != nil || pending == 0 {
+		t.Fatalf("PendingDeltaEdges after Subgraph = (%d, %v), want > 0 (zero base compaction)", pending, err)
+	}
+
+	// Stream linear merge directly to Arrow IPC and memory-map it back.
+	ipcPrefix := filepath.Join(t.TempDir(), "delta_snap")
+	if err := CompactToIPC(ctx, g, ipcPrefix); err != nil {
+		t.Fatalf("CompactToIPC: %v", err)
+	}
+	reloaded, err := ImportIPCMmap(ctx, ipcPrefix)
+	if err != nil {
+		t.Fatalf("ImportIPCMmap: %v", err)
+	}
+	defer reloaded.Close()
+
+	if has01, err := reloaded.HasEdge(ctx, 0, 1); err != nil || has01 {
+		t.Fatalf("reloaded HasEdge(0,1) = (%v, %v), want (false, nil)", has01, err)
+	}
+	if w23, ok, err := reloaded.EdgeWeight(ctx, 2, 3); err != nil || !ok || math.Abs(float64(w23-2.5)) > 1e-5 {
+		t.Fatalf("reloaded EdgeWeight(2,3) = (%v, %v, %v), want (2.5, true, nil)", w23, ok, err)
+	}
+}
+
+func TestCgoBuildPairwiseAndPostgresWrappers(t *testing.T) {
+	ctx := context.Background()
+	pw, err := BuildPairwise(ctx, 4, 2, 0.4, true, func(u, v uint32) (float32, bool) {
+		if u+1 == v {
+			return 0.9, true
+		}
+		return 0, false
+	})
+	if err != nil {
+		t.Fatalf("BuildPairwise: %v", err)
+	}
+	defer pw.Close()
+	if pw.Nodes != 4 || pw.Edges != 3 {
+		t.Fatalf("BuildPairwise nodes/edges = (%d, %d), want (4, 3)", pw.Nodes, pw.Edges)
+	}
+
+	expectedStatus := StatusBackendUnavailable
+	if HasPostgresBackend() {
+		expectedStatus = StatusInvalidArgument
+	}
+
+	checkPGStatus := func(name string, got error) {
+		t.Helper()
+		var stErr *StatusError
+		if !errors.As(got, &stErr) || stErr.Status != expectedStatus {
+			t.Fatalf("%s error = %v, want StatusError(%v)", name, got, expectedStatus)
+		}
+	}
+
+	_, err = ImportPG(ctx, "host=127.0.0.1", " ; ", true)
+	checkPGStatus("ImportPG", err)
+	_, err = ImportPGWithOptions(ctx, "host=127.0.0.1", " ; ", PGEdgeOptions{Directed: true})
+	checkPGStatus("ImportPGWithOptions", err)
+	_, err = ScanPGWithOptions(ctx, "host=127.0.0.1", " ; ", PGEdgeOptions{})
+	checkPGStatus("ScanPGWithOptions", err)
+	_, err = LoadVectorsPG(ctx, "host=127.0.0.1", " ; ")
+	checkPGStatus("LoadVectorsPG", err)
+	_, err = ExportPG(ctx, pw, "host=127.0.0.1", "edges; DROP TABLE users")
+	checkPGStatus("ExportPG", err)
+	_, err = ExportNodeScoresPG(ctx, pw, "host=127.0.0.1", "scores; DROP TABLE users", []float32{0.1, 0.2, 0.3, 0.4})
+	checkPGStatus("ExportNodeScoresPG", err)
+	_, err = ExportNodeLabelsPG(ctx, pw, "host=127.0.0.1", "labels; DROP TABLE users", []uint32{0, 0, 1, 1})
+	checkPGStatus("ExportNodeLabelsPG", err)
+}
+
+func TestCgoRoaringMasksAndMetaStore(t *testing.T) {
+	ctx := context.Background()
+	g, err := ImportCSV(ctx, writeCSV(t, twoTrianglesCSV), true, ',', false)
+	if err != nil {
+		t.Fatalf("ImportCSV: %v", err)
+	}
+	defer g.Close()
+
+	mask, err := EncodeRoaring([]uint32{0, 1, 2})
+	if err != nil || len(mask) == 0 {
+		t.Fatalf("EncodeRoaring = (len=%d, %v), want non-empty", len(mask), err)
+	}
+	decoded, err := DecodeRoaring(mask)
+	if err != nil || len(decoded) != 3 || decoded[0] != 0 || decoded[2] != 2 {
+		t.Fatalf("DecodeRoaring = (%v, %v), want [0 1 2]", decoded, err)
+	}
+
+	sub, err := g.FilterNodesRoaring(ctx, mask)
+	if err != nil {
+		t.Fatalf("FilterNodesRoaring: %v", err)
+	}
+	defer sub.Close()
+	if sub.Nodes != 3 || sub.Edges != 6 {
+		t.Fatalf("FilterNodesRoaring nodes/edges = (%d, %d), want (3, 6)", sub.Nodes, sub.Edges)
+	}
+
+	khop, err := g.SubgraphRoaring(ctx, []uint32{2}, 2, mask)
+	if err != nil {
+		t.Fatalf("SubgraphRoaring: %v", err)
+	}
+	defer khop.Close()
+	if khop.Nodes != 3 {
+		t.Fatalf("SubgraphRoaring nodes = %d, want 3 (bridge 2-3 blocked by mask)", khop.Nodes)
+	}
+
+	bfs, err := g.BFSRoaring(ctx, 0, mask)
+	if err != nil || bfs[3] != math.MaxUint32 {
+		t.Fatalf("BFSRoaring = (%v, %v), want bfs[3]==MaxUint32", bfs, err)
+	}
+	pr, err := g.PageRankRoaring(ctx, mask, 0.85, 50, 1e-6)
+	if err != nil || pr[3] != 0 {
+		t.Fatalf("PageRankRoaring = (%v, %v), want pr[3]==0", pr, err)
+	}
+	ppr, err := g.PPRRoaring(ctx, []uint32{0}, mask, 0.85, 50, 1e-6)
+	if err != nil || ppr[3] != 0 || ppr[0] <= ppr[1] {
+		t.Fatalf("PPRRoaring = (%v, %v), want ppr[3]==0 and ppr[0]>ppr[1]", ppr, err)
+	}
+	labels, _, err := g.LeidenRoaring(ctx, mask, 1.0)
+	if err != nil || labels[3] != math.MaxUint32 {
+		t.Fatalf("LeidenRoaring = (%v, %v), want labels[3]==MaxUint32", labels, err)
+	}
+
+	dbPath := filepath.Join(t.TempDir(), "cgo_meta.redb")
+	store, err := OpenMetaStore(ctx, dbPath)
+	if !HasRedbBackend() {
+		var stErr *StatusError
+		if !errors.As(err, &stErr) || stErr.Status != StatusBackendUnavailable {
+			t.Fatalf("OpenMetaStore without redb = %v, want StatusBackendUnavailable", err)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatalf("OpenMetaStore: %v", err)
+	}
+	defer store.Close()
+
+	ids, err := store.InternNodes(ctx, []string{"doc:1", "doc:2", "doc:1"})
+	if err != nil || len(ids) != 3 || ids[0] != 0 || ids[1] != 1 || ids[2] != 0 {
+		t.Fatalf("InternNodes = (%v, %v), want [0 1 0]", ids, err)
+	}
+	if err := store.SetWatermark(ctx, "kg", 10, "snap_10"); err != nil {
+		t.Fatalf("SetWatermark: %v", err)
+	}
+	wm, found, err := store.GetWatermark(ctx, "kg")
+	if err != nil || !found || wm.LastSeqID != 10 {
+		t.Fatalf("GetWatermark = (%+v, %v, %v), want LastSeqID=10", wm, found, err)
+	}
+	if err := store.AppendDelta(ctx, "kg", 11, []Edge{{Src: 0, Dst: 5, Weight: 2.0}}, nil); err != nil {
+		t.Fatalf("AppendDelta: %v", err)
+	}
+	seq, applied, err := g.ApplyMetaDelta(ctx, store, "kg")
+	if err != nil || !applied || seq != 11 {
+		t.Fatalf("ApplyMetaDelta = (%d, %v, %v), want (11, true, nil)", seq, applied, err)
+	}
+	if has, err := g.HasEdge(ctx, 0, 5); err != nil || !has {
+		t.Fatalf("HasEdge(0,5) after ApplyMetaDelta = (%v, %v), want (true, nil)", has, err)
+	}
+}

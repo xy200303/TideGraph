@@ -8,8 +8,10 @@ pub mod dynamic;
 pub mod encoder;
 pub mod error;
 pub mod graph;
+pub mod meta_store;
 pub mod petgraph_adapter;
 pub mod pg_stream;
+pub mod roaring_mask;
 pub mod storage;
 
 pub use arrow_array::RecordBatch;
@@ -29,6 +31,7 @@ pub use graph::{
     ArrowCsrView, BipartiteEntitySets, BipartiteFeatureSet, CsrGraph, CsrSimGraph, DenseVectorSet,
     EntityTileShard, IncomingCscIndex, VectorTileShard,
 };
+pub use meta_store::{LocalMetaStore, SnapshotWatermark, has_redb_store};
 pub use petgraph_adapter::{BitVisitMap, CsrEdgeRef};
 pub use pg_stream::{
     DEFAULT_PG_CHUNK_NODES, PG_COPY_BINARY_SIGNATURE, PgColKind, PgEdgeOpts,
@@ -39,6 +42,12 @@ pub use pg_stream::{
     import_graph_pg_with, load_vectors_pg as core_load_vectors_pg, parse_pg_copy_edges_binary,
     parse_pg_copy_nodes_binary, parse_pg_copy_target, parse_pg_copy_vectors_binary,
     sanitize_pg_select_query, scan_graph_pg, scan_graph_pg_with,
+};
+pub use roaring_mask::{
+    UNREACHABLE_MASKED_HOP, bfs_catalog_roaring, bfs_csr_roaring, bfs_delta_roaring,
+    decode_roaring_bitmap, decode_roaring_nodes, encode_roaring_bitmap, filter_catalog_roaring,
+    filter_csr_roaring, filter_delta_roaring, ppr_catalog_roaring, ppr_csr_roaring,
+    ppr_delta_roaring, subgraph_catalog_roaring, subgraph_csr_roaring, subgraph_delta_roaring,
 };
 pub use storage::{
     export_graph_csv, export_graph_graphar, export_graph_ipc, import_graph_csr, import_graph_csv,

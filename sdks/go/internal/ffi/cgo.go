@@ -9,13 +9,40 @@ package ffi
 /*
 #cgo CFLAGS: -I${SRCDIR}/include
 #cgo LDFLAGS: -ltidegraph_ffi
+#include <stdint.h>
 #include <stdlib.h>
 #include "tidegraph.h"
+
+extern bool tgGoPairScoreCallback(uint32_t u, uint32_t v, uintptr_t handle, float* out_w);
+
+static bool tg_go_pair_bridge(uint32_t u, uint32_t v, const void* ud, float* out_w) {
+    return tgGoPairScoreCallback(u, v, (uintptr_t)ud, out_w);
+}
+
+static TgStatus tg_go_build_pairwise(
+    size_t num_nodes,
+    size_t top_k,
+    float threshold_tau,
+    bool directed,
+    uintptr_t handle,
+    TgGraph** out_graph
+) {
+    return tg_build_pairwise_custom(
+        num_nodes,
+        top_k,
+        threshold_tau,
+        directed,
+        tg_go_pair_bridge,
+        (const void*)handle,
+        out_graph
+    );
+}
 */
 import "C"
 
 import (
 	"fmt"
+	"runtime/cgo"
 	"unsafe"
 )
 
@@ -52,6 +79,22 @@ func takeU64(buf C.TgU64Buffer) []uint64 {
 	}
 	C.tg_u64_buffer_free(buf)
 	return out
+}
+
+func takeBytes(buf C.TgByteBuffer) []byte {
+	out := make([]byte, int(buf.len))
+	if buf.len > 0 {
+		copy(out, unsafe.Slice((*byte)(unsafe.Pointer(buf.data)), int(buf.len)))
+	}
+	C.tg_byte_buffer_free(buf)
+	return out
+}
+
+func bytesPtr(values []byte) *C.uint8_t {
+	if len(values) == 0 {
+		return nil
+	}
+	return (*C.uint8_t)(unsafe.Pointer(&values[0]))
 }
 
 func seedsPtr(values []uint32) *C.uint32_t {
@@ -1449,6 +1492,384 @@ func ImplicitGraphHITS(ptr unsafe.Pointer, maxIters uint32, tol float32) ([]floa
 func ImplicitGraphMaterializeTopK(ptr unsafe.Pointer, topK int, thresholdTau float32) (GraphRaw, error) {
 	var out *C.TgGraph
 	st := C.tg_implicit_graph_materialize_topk((*C.TgImplicitGraph)(ptr), C.size_t(topK), C.float(thresholdTau), &out)
+	if st != C.TG_STATUS_OK {
+		return GraphRaw{}, statusErr(st)
+	}
+	return wrapGraph(out), nil
+}
+
+func HasPostgresBackend() bool {
+	return bool(C.tg_has_postgres_backend())
+}
+
+func HasRedbBackend() bool {
+	return bool(C.tg_has_redb_backend())
+}
+
+func EncodeRoaring(nodes []uint32) ([]byte, error) {
+	var buf C.TgByteBuffer
+	st := C.tg_encode_roaring(seedsPtr(nodes), C.size_t(len(nodes)), &buf)
+	if st != C.TG_STATUS_OK {
+		return nil, statusErr(st)
+	}
+	return takeBytes(buf), nil
+}
+
+func DecodeRoaring(roaringBytes []byte) ([]uint32, error) {
+	if len(roaringBytes) == 0 {
+		return nil, ErrInvalidConfig
+	}
+	var buf C.TgU32Buffer
+	st := C.tg_decode_roaring(bytesPtr(roaringBytes), C.size_t(len(roaringBytes)), &buf)
+	if st != C.TG_STATUS_OK {
+		return nil, statusErr(st)
+	}
+	return takeU32(buf), nil
+}
+
+func GraphFilterNodesRoaring(ptr unsafe.Pointer, roaringBytes []byte) (GraphRaw, error) {
+	var out *C.TgGraph
+	st := C.tg_graph_filter_nodes_roaring(graphPtr(ptr), bytesPtr(roaringBytes), C.size_t(len(roaringBytes)), &out)
+	if st != C.TG_STATUS_OK {
+		return GraphRaw{}, statusErr(st)
+	}
+	return wrapGraph(out), nil
+}
+
+func GraphSubgraphRoaring(ptr unsafe.Pointer, seeds []uint32, hops int, roaringBytes []byte) (GraphRaw, error) {
+	var out *C.TgGraph
+	st := C.tg_graph_subgraph_roaring(
+		graphPtr(ptr),
+		seedsPtr(seeds),
+		C.size_t(len(seeds)),
+		C.size_t(hops),
+		bytesPtr(roaringBytes),
+		C.size_t(len(roaringBytes)),
+		&out,
+	)
+	if st != C.TG_STATUS_OK {
+		return GraphRaw{}, statusErr(st)
+	}
+	return wrapGraph(out), nil
+}
+
+func GraphBFSRoaring(ptr unsafe.Pointer, source uint32, roaringBytes []byte) ([]uint32, error) {
+	var buf C.TgU32Buffer
+	st := C.tg_graph_bfs_roaring(
+		graphPtr(ptr),
+		C.uint32_t(source),
+		bytesPtr(roaringBytes),
+		C.size_t(len(roaringBytes)),
+		&buf,
+	)
+	if st != C.TG_STATUS_OK {
+		return nil, statusErr(st)
+	}
+	return takeU32(buf), nil
+}
+
+func GraphPageRankRoaring(ptr unsafe.Pointer, alpha float32, maxIters uint32, tolL1 float32, roaringBytes []byte) ([]float32, error) {
+	var buf C.TgF32Buffer
+	st := C.tg_graph_pagerank_roaring(
+		graphPtr(ptr),
+		C.float(alpha),
+		C.uint32_t(maxIters),
+		C.float(tolL1),
+		bytesPtr(roaringBytes),
+		C.size_t(len(roaringBytes)),
+		&buf,
+	)
+	if st != C.TG_STATUS_OK {
+		return nil, statusErr(st)
+	}
+	return takeF32(buf), nil
+}
+
+func GraphPPRRoaring(ptr unsafe.Pointer, seeds []uint32, alpha float32, maxIters uint32, tolL1 float32, roaringBytes []byte) ([]float32, error) {
+	var buf C.TgF32Buffer
+	st := C.tg_graph_ppr_roaring(
+		graphPtr(ptr),
+		seedsPtr(seeds),
+		C.size_t(len(seeds)),
+		C.float(alpha),
+		C.uint32_t(maxIters),
+		C.float(tolL1),
+		bytesPtr(roaringBytes),
+		C.size_t(len(roaringBytes)),
+		&buf,
+	)
+	if st != C.TG_STATUS_OK {
+		return nil, statusErr(st)
+	}
+	return takeF32(buf), nil
+}
+
+func GraphLeidenRoaring(ptr unsafe.Pointer, resolution float32, roaringBytes []byte) ([]uint32, float64, error) {
+	var buf C.TgU32Buffer
+	var numComm C.size_t
+	var mod C.double
+	st := C.tg_graph_leiden_roaring(
+		graphPtr(ptr),
+		C.float(resolution),
+		bytesPtr(roaringBytes),
+		C.size_t(len(roaringBytes)),
+		&buf,
+		&numComm,
+		&mod,
+	)
+	if st != C.TG_STATUS_OK {
+		return nil, 0, statusErr(st)
+	}
+	return takeU32(buf), float64(mod), nil
+}
+
+func metaStorePtr(ptr unsafe.Pointer) *C.TgMetaStore {
+	return (*C.TgMetaStore)(ptr)
+}
+
+func MetaStoreOpen(dbPath string) (MetaStoreRaw, error) {
+	cPath := C.CString(dbPath)
+	defer C.free(unsafe.Pointer(cPath))
+	var out *C.TgMetaStore
+	st := C.tg_meta_store_open(cPath, &out)
+	if st != C.TG_STATUS_OK {
+		return MetaStoreRaw{}, statusErr(st)
+	}
+	raw := unsafe.Pointer(out)
+	return MetaStoreRaw{
+		Ptr: raw,
+		Release: func() {
+			C.tg_meta_store_free((*C.TgMetaStore)(raw))
+		},
+	}, nil
+}
+
+func MetaInternNodes(ptr unsafe.Pointer, keys []string) ([]uint32, error) {
+	cPtrs := make([]*C.char, len(keys))
+	for i, k := range keys {
+		cs := C.CString(k)
+		cPtrs[i] = cs
+		defer C.free(unsafe.Pointer(cs))
+	}
+	var keysPtr **C.char
+	if len(cPtrs) > 0 {
+		keysPtr = &cPtrs[0]
+	}
+	var buf C.TgU32Buffer
+	st := C.tg_meta_intern_nodes(metaStorePtr(ptr), keysPtr, C.size_t(len(cPtrs)), &buf)
+	if st != C.TG_STATUS_OK {
+		return nil, statusErr(st)
+	}
+	return takeU32(buf), nil
+}
+
+func MetaLookupID(ptr unsafe.Pointer, key string) (uint32, bool, error) {
+	ck := C.CString(key)
+	defer C.free(unsafe.Pointer(ck))
+	var found C.bool
+	var id C.uint32_t
+	st := C.tg_meta_lookup_id(metaStorePtr(ptr), ck, &found, &id)
+	if st != C.TG_STATUS_OK {
+		return 0, false, statusErr(st)
+	}
+	return uint32(id), bool(found), nil
+}
+
+func MetaLookupKey(ptr unsafe.Pointer, nodeID uint32) (string, bool, error) {
+	var found C.bool
+	var rawKey *C.char
+	st := C.tg_meta_lookup_key(metaStorePtr(ptr), C.uint32_t(nodeID), &found, &rawKey)
+	if st != C.TG_STATUS_OK {
+		return "", false, statusErr(st)
+	}
+	if !bool(found) || rawKey == nil {
+		return "", false, nil
+	}
+	defer C.tg_string_free(rawKey)
+	return C.GoString(rawKey), true, nil
+}
+
+func MetaNumNodes(ptr unsafe.Pointer) (uint32, error) {
+	var count C.uint32_t
+	st := C.tg_meta_num_nodes(metaStorePtr(ptr), &count)
+	if st != C.TG_STATUS_OK {
+		return 0, statusErr(st)
+	}
+	return uint32(count), nil
+}
+
+func MetaSetWatermark(ptr unsafe.Pointer, graphName string, lastSeqID int64, snapshotPath string) error {
+	cName := C.CString(graphName)
+	defer C.free(unsafe.Pointer(cName))
+	var cSnap *C.char
+	if snapshotPath != "" {
+		cSnap = C.CString(snapshotPath)
+		defer C.free(unsafe.Pointer(cSnap))
+	}
+	st := C.tg_meta_set_watermark(metaStorePtr(ptr), cName, C.int64_t(lastSeqID), cSnap)
+	if st != C.TG_STATUS_OK {
+		return statusErr(st)
+	}
+	return nil
+}
+
+func MetaGetWatermarkJSON(ptr unsafe.Pointer, graphName string) (string, bool, error) {
+	cName := C.CString(graphName)
+	defer C.free(unsafe.Pointer(cName))
+	var rawJSON *C.char
+	st := C.tg_meta_get_watermark_json(metaStorePtr(ptr), cName, &rawJSON)
+	if st != C.TG_STATUS_OK {
+		return "", false, statusErr(st)
+	}
+	if rawJSON == nil {
+		return "", false, nil
+	}
+	defer C.tg_string_free(rawJSON)
+	return C.GoString(rawJSON), true, nil
+}
+
+func MetaAppendDelta(ptr unsafe.Pointer, graphName string, seqID int64, added, removed []EdgeItem) error {
+	cName := C.CString(graphName)
+	defer C.free(unsafe.Pointer(cName))
+	addSrc := make([]C.uint32_t, len(added))
+	addDst := make([]C.uint32_t, len(added))
+	addW := make([]C.float, len(added))
+	for i, e := range added {
+		addSrc[i] = C.uint32_t(e.Src)
+		addDst[i] = C.uint32_t(e.Dst)
+		addW[i] = C.float(e.Weight)
+	}
+	remSrc := make([]C.uint32_t, len(removed))
+	remDst := make([]C.uint32_t, len(removed))
+	for i, e := range removed {
+		remSrc[i] = C.uint32_t(e.Src)
+		remDst[i] = C.uint32_t(e.Dst)
+	}
+	var asPtr, adPtr, rsPtr, rdPtr *C.uint32_t
+	var awPtr *C.float
+	if len(added) > 0 {
+		asPtr = &addSrc[0]
+		adPtr = &addDst[0]
+		awPtr = &addW[0]
+	}
+	if len(removed) > 0 {
+		rsPtr = &remSrc[0]
+		rdPtr = &remDst[0]
+	}
+	st := C.tg_meta_append_delta(
+		metaStorePtr(ptr),
+		cName,
+		C.int64_t(seqID),
+		asPtr,
+		adPtr,
+		awPtr,
+		C.size_t(len(added)),
+		rsPtr,
+		rdPtr,
+		C.size_t(len(removed)),
+	)
+	if st != C.TG_STATUS_OK {
+		return statusErr(st)
+	}
+	return nil
+}
+
+func MetaApplyDeltaToGraph(storePtr, gPtr unsafe.Pointer, graphName string) (int64, bool, error) {
+	cName := C.CString(graphName)
+	defer C.free(unsafe.Pointer(cName))
+	var applied C.bool
+	var maxSeq C.int64_t
+	st := C.tg_meta_apply_delta_to_graph(metaStorePtr(storePtr), cName, graphPtr(gPtr), &applied, &maxSeq)
+	if st != C.TG_STATUS_OK {
+		return 0, false, statusErr(st)
+	}
+	return int64(maxSeq), bool(applied), nil
+}
+
+func MetaClearDelta(ptr unsafe.Pointer, graphName string, maxSeqID int64) (int, error) {
+	cName := C.CString(graphName)
+	defer C.free(unsafe.Pointer(cName))
+	var removed C.size_t
+	st := C.tg_meta_clear_delta(metaStorePtr(ptr), cName, C.int64_t(maxSeqID), &removed)
+	if st != C.TG_STATUS_OK {
+		return 0, statusErr(st)
+	}
+	return int(removed), nil
+}
+
+func ImportArrowBatch(batchArray, batchSchema unsafe.Pointer, opts ArrowEdgeOpts) (GraphRaw, error) {
+	if batchArray == nil || batchSchema == nil {
+		return GraphRaw{}, ErrInvalidConfig
+	}
+	srcCol := opts.SrcCol
+	if srcCol == "" {
+		srcCol = "src"
+	}
+	dstCol := opts.DstCol
+	if dstCol == "" {
+		dstCol = "dst"
+	}
+	cSrc := C.CString(srcCol)
+	defer C.free(unsafe.Pointer(cSrc))
+	cDst := C.CString(dstCol)
+	defer C.free(unsafe.Pointer(cDst))
+	var cWeight, cTs *C.char
+	if opts.WeightCol != "" {
+		cWeight = C.CString(opts.WeightCol)
+		defer C.free(unsafe.Pointer(cWeight))
+	}
+	if opts.TimestampCol != "" {
+		cTs = C.CString(opts.TimestampCol)
+		defer C.free(unsafe.Pointer(cTs))
+	}
+	var out *C.TgGraph
+	st := C.tg_import_arrow_batch(
+		(*C.struct_ArrowArray)(batchArray),
+		(*C.struct_ArrowSchema)(batchSchema),
+		cSrc,
+		cDst,
+		cWeight,
+		cTs,
+		C.bool(opts.Directed),
+		&out,
+	)
+	if st != C.TG_STATUS_OK {
+		return GraphRaw{}, statusErr(st)
+	}
+	return wrapGraph(out), nil
+}
+
+func GraphExportArrowCSR(ptr unsafe.Pointer, out ArrowCSROut) error {
+	st := C.tg_graph_export_arrow_csr(
+		graphPtr(ptr),
+		(*C.struct_ArrowArray)(out.IndptrArray),
+		(*C.struct_ArrowSchema)(out.IndptrSchema),
+		(*C.struct_ArrowArray)(out.IndicesArray),
+		(*C.struct_ArrowSchema)(out.IndicesSchema),
+		(*C.struct_ArrowArray)(out.WeightsArray),
+		(*C.struct_ArrowSchema)(out.WeightsSchema),
+	)
+	if st != C.TG_STATUS_OK {
+		return statusErr(st)
+	}
+	return nil
+}
+
+func BuildPairwise(numNodes, topK int, thresholdTau float32, directed bool, pairFn func(uint32, uint32) (float32, bool)) (GraphRaw, error) {
+	if pairFn == nil || numNodes < 0 || topK <= 0 {
+		return GraphRaw{}, ErrInvalidConfig
+	}
+	h := cgo.NewHandle(pairFn)
+	defer h.Delete()
+	var out *C.TgGraph
+	st := C.tg_go_build_pairwise(
+		C.size_t(numNodes),
+		C.size_t(topK),
+		C.float(thresholdTau),
+		C.bool(directed),
+		C.uintptr_t(h),
+		&out,
+	)
 	if st != C.TG_STATUS_OK {
 		return GraphRaw{}, statusErr(st)
 	}

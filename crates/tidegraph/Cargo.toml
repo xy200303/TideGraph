@@ -20,6 +20,7 @@ workspace = true
 default = []
 gpu = ["tg-runtime/gpu"]
 postgres = ["tg-runtime/postgres"]
+redb = ["tg-runtime/redb"]
 
 [[test]]
 name = "powerlaw_parity"

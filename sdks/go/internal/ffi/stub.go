@@ -2,7 +2,12 @@
 
 package ffi
 
-import "unsafe"
+import (
+	"bytes"
+	"unsafe"
+
+	"github.com/RoaringBitmap/roaring"
+)
 
 func Version() (string, error)                  { return "", ErrNotEnabled }
 func SetEngine(_ int) error                     { return ErrNotEnabled }
@@ -192,5 +197,90 @@ func ImplicitGraphHITS(_ unsafe.Pointer, _ uint32, _ float32) ([]float32, []floa
 	return nil, nil, ErrNotEnabled
 }
 func ImplicitGraphMaterializeTopK(_ unsafe.Pointer, _ int, _ float32) (GraphRaw, error) {
+	return GraphRaw{}, ErrNotEnabled
+}
+
+func HasPostgresBackend() bool { return false }
+func HasRedbBackend() bool     { return false }
+
+func EncodeRoaring(nodes []uint32) ([]byte, error) {
+	bm := roaring.BitmapOf(nodes...)
+	var buf bytes.Buffer
+	if _, err := bm.WriteTo(&buf); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func DecodeRoaring(roaringBytes []byte) ([]uint32, error) {
+	if len(roaringBytes) == 0 {
+		return nil, ErrInvalidConfig
+	}
+	bm := roaring.New()
+	if _, err := bm.ReadFrom(bytes.NewReader(roaringBytes)); err != nil {
+		return nil, err
+	}
+	return bm.ToArray(), nil
+}
+
+func GraphFilterNodesRoaring(_ unsafe.Pointer, _ []byte) (GraphRaw, error) {
+	return GraphRaw{}, ErrNotEnabled
+}
+func GraphSubgraphRoaring(_ unsafe.Pointer, _ []uint32, _ int, _ []byte) (GraphRaw, error) {
+	return GraphRaw{}, ErrNotEnabled
+}
+func GraphBFSRoaring(_ unsafe.Pointer, _ uint32, _ []byte) ([]uint32, error) {
+	return nil, ErrNotEnabled
+}
+func GraphPageRankRoaring(_ unsafe.Pointer, _ float32, _ uint32, _ float32, _ []byte) ([]float32, error) {
+	return nil, ErrNotEnabled
+}
+func GraphPPRRoaring(_ unsafe.Pointer, _ []uint32, _ float32, _ uint32, _ float32, _ []byte) ([]float32, error) {
+	return nil, ErrNotEnabled
+}
+func GraphLeidenRoaring(_ unsafe.Pointer, _ float32, _ []byte) ([]uint32, float64, error) {
+	return nil, 0, ErrNotEnabled
+}
+
+func MetaStoreOpen(_ string) (MetaStoreRaw, error) {
+	return MetaStoreRaw{}, ErrNotEnabled
+}
+func MetaInternNodes(_ unsafe.Pointer, _ []string) ([]uint32, error) {
+	return nil, ErrNotEnabled
+}
+func MetaLookupID(_ unsafe.Pointer, _ string) (uint32, bool, error) {
+	return 0, false, ErrNotEnabled
+}
+func MetaLookupKey(_ unsafe.Pointer, _ uint32) (string, bool, error) {
+	return "", false, ErrNotEnabled
+}
+func MetaNumNodes(_ unsafe.Pointer) (uint32, error) {
+	return 0, ErrNotEnabled
+}
+func MetaSetWatermark(_ unsafe.Pointer, _ string, _ int64, _ string) error {
+	return ErrNotEnabled
+}
+func MetaGetWatermarkJSON(_ unsafe.Pointer, _ string) (string, bool, error) {
+	return "", false, ErrNotEnabled
+}
+func MetaAppendDelta(_ unsafe.Pointer, _ string, _ int64, _, _ []EdgeItem) error {
+	return ErrNotEnabled
+}
+func MetaApplyDeltaToGraph(_, _ unsafe.Pointer, _ string) (int64, bool, error) {
+	return 0, false, ErrNotEnabled
+}
+func MetaClearDelta(_ unsafe.Pointer, _ string, _ int64) (int, error) {
+	return 0, ErrNotEnabled
+}
+
+func ImportArrowBatch(_, _ unsafe.Pointer, _ ArrowEdgeOpts) (GraphRaw, error) {
+	return GraphRaw{}, ErrNotEnabled
+}
+
+func GraphExportArrowCSR(_ unsafe.Pointer, _ ArrowCSROut) error {
+	return ErrNotEnabled
+}
+
+func BuildPairwise(_, _ int, _ float32, _ bool, _ func(uint32, uint32) (float32, bool)) (GraphRaw, error) {
 	return GraphRaw{}, ErrNotEnabled
 }

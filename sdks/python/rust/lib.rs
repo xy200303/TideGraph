@@ -14,8 +14,8 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use tidegraph::{
     self as tg, ArrowEdgeOpts, BuildOpts, CsvEdgeOpts, CsvFeatureOpts, EdgeKernelSpec, Engine,
-    Error, FeatureSet, Graph, ImplicitFeatureMap, ImplicitGraph, NodeFeatureTable, PropagateSpec,
-    QualityObjective, VectorPrecision, VectorSet, VizOpts,
+    Error, FeatureSet, Graph, ImplicitFeatureMap, ImplicitGraph, LocalMetaStore, NodeFeatureTable,
+    PropagateSpec, QualityObjective, VectorPrecision, VectorSet, VizOpts,
 };
 
 use plugin_bridge::{
@@ -440,6 +440,107 @@ impl PyGraph {
 
     fn set_auto_compact_threshold(&mut self, threshold_edges: usize) {
         self.inner.set_auto_compact_threshold(threshold_edges);
+    }
+
+    fn apply_meta_delta(
+        &mut self,
+        py: Python<'_>,
+        store: &PyMetaStore,
+        graph_name: &str,
+    ) -> PyResult<Option<i64>> {
+        let s = store.inner.clone();
+        let gname = graph_name.to_string();
+        let graph = &mut self.inner;
+        py.allow_threads(|| graph.apply_meta_delta(&s, &gname))
+            .map_err(to_py_err)
+    }
+
+    fn filter_nodes_roaring(&self, py: Python<'_>, roaring_bytes: &[u8]) -> PyResult<Self> {
+        let inner = self.inner.clone();
+        let mask = roaring_bytes.to_vec();
+        on_thread(py, move || {
+            let sub = inner.filter_nodes_roaring(&mask)?;
+            Ok(Self { inner: sub })
+        })
+    }
+
+    #[pyo3(signature = (seeds, roaring_bytes, hops=1))]
+    fn subgraph_roaring(
+        &self,
+        py: Python<'_>,
+        seeds: Vec<u32>,
+        roaring_bytes: &[u8],
+        hops: usize,
+    ) -> PyResult<Self> {
+        let inner = self.inner.clone();
+        let mask = roaring_bytes.to_vec();
+        on_thread(py, move || {
+            let sub = inner.subgraph_roaring(&seeds, hops, &mask)?;
+            Ok(Self { inner: sub })
+        })
+    }
+
+    fn bfs_roaring(
+        &self,
+        py: Python<'_>,
+        source: u32,
+        roaring_bytes: &[u8],
+    ) -> PyResult<Vec<u32>> {
+        let inner = self.inner.clone();
+        let mask = roaring_bytes.to_vec();
+        on_thread(py, move || inner.bfs_roaring(source, &mask))
+    }
+
+    #[pyo3(signature = (roaring_bytes, alpha=0.85, max_iters=50, tol_l1=1e-6))]
+    fn pagerank_roaring(
+        &self,
+        py: Python<'_>,
+        roaring_bytes: &[u8],
+        alpha: f32,
+        max_iters: u32,
+        tol_l1: f32,
+    ) -> PyResult<Vec<f32>> {
+        let inner = self.inner.clone();
+        let mask = roaring_bytes.to_vec();
+        on_thread(py, move || {
+            Ok(inner
+                .pagerank_roaring(alpha, max_iters, tol_l1, &mask)?
+                .scores)
+        })
+    }
+
+    #[pyo3(signature = (seeds, roaring_bytes, alpha=0.85, max_iters=50, tol_l1=1e-6))]
+    fn ppr_roaring(
+        &self,
+        py: Python<'_>,
+        seeds: Vec<u32>,
+        roaring_bytes: &[u8],
+        alpha: f32,
+        max_iters: u32,
+        tol_l1: f32,
+    ) -> PyResult<Vec<f32>> {
+        let inner = self.inner.clone();
+        let mask = roaring_bytes.to_vec();
+        on_thread(py, move || {
+            Ok(inner
+                .ppr_roaring(&seeds, alpha, max_iters, tol_l1, &mask)?
+                .scores)
+        })
+    }
+
+    #[pyo3(signature = (roaring_bytes, resolution=1.0))]
+    fn leiden_roaring(
+        &self,
+        py: Python<'_>,
+        roaring_bytes: &[u8],
+        resolution: f32,
+    ) -> PyResult<(Vec<u32>, f64)> {
+        let inner = self.inner.clone();
+        let mask = roaring_bytes.to_vec();
+        on_thread(py, move || {
+            let res = inner.leiden_roaring(resolution, &mask)?;
+            Ok((res.labels, res.modularity))
+        })
     }
 
     fn edge_timestamp_ms(&self, py: Python<'_>, src: usize, dst: usize) -> PyResult<Option<i64>> {
@@ -1941,6 +2042,122 @@ fn py_has_postgres_backend() -> bool {
     tg::has_postgres_backend()
 }
 
+#[pyfunction]
+fn py_has_redb_backend() -> bool {
+    tg::has_redb_backend()
+}
+
+#[pyfunction]
+fn py_encode_roaring<'py>(py: Python<'py>, nodes: Vec<u32>) -> PyResult<Bound<'py, PyBytes>> {
+    let encoded = tg::encode_roaring(&nodes).map_err(to_py_err)?;
+    Ok(PyBytes::new(py, &encoded))
+}
+
+#[pyfunction]
+fn py_decode_roaring(py: Python<'_>, roaring_bytes: &[u8]) -> PyResult<Vec<u32>> {
+    let raw = roaring_bytes.to_vec();
+    on_thread(py, move || tg::decode_roaring(&raw))
+}
+
+#[pyclass(name = "NativeMetaStore")]
+#[derive(Clone)]
+pub struct PyMetaStore {
+    inner: LocalMetaStore,
+}
+
+#[pymethods]
+impl PyMetaStore {
+    #[new]
+    fn new(py: Python<'_>, db_path: &str) -> PyResult<Self> {
+        let p = PathBuf::from(db_path);
+        on_thread(py, move || {
+            let store = LocalMetaStore::open(&p)?;
+            Ok(Self { inner: store })
+        })
+    }
+
+    fn intern_nodes(&self, py: Python<'_>, keys: Vec<String>) -> PyResult<Vec<u32>> {
+        let store = self.inner.clone();
+        on_thread(py, move || {
+            let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+            store.intern_nodes(&refs)
+        })
+    }
+
+    fn lookup_id(&self, py: Python<'_>, key: &str) -> PyResult<Option<u32>> {
+        let store = self.inner.clone();
+        let k = key.to_string();
+        on_thread(py, move || store.lookup_id(&k))
+    }
+
+    fn lookup_key(&self, py: Python<'_>, node_id: u32) -> PyResult<Option<String>> {
+        let store = self.inner.clone();
+        on_thread(py, move || store.lookup_key(node_id))
+    }
+
+    #[getter]
+    fn num_nodes(&self, py: Python<'_>) -> PyResult<u32> {
+        let store = self.inner.clone();
+        on_thread(py, move || store.num_interned_nodes())
+    }
+
+    #[pyo3(signature = (graph_name, last_seq_id, snapshot_path=None))]
+    fn set_watermark(
+        &self,
+        py: Python<'_>,
+        graph_name: &str,
+        last_seq_id: i64,
+        snapshot_path: Option<String>,
+    ) -> PyResult<()> {
+        let store = self.inner.clone();
+        let gname = graph_name.to_string();
+        on_thread(py, move || {
+            store.set_watermark(&gname, last_seq_id, snapshot_path.as_deref())
+        })
+    }
+
+    fn get_watermark(
+        &self,
+        py: Python<'_>,
+        graph_name: &str,
+    ) -> PyResult<Option<(String, i64, Option<String>, i64)>> {
+        let store = self.inner.clone();
+        let gname = graph_name.to_string();
+        on_thread(py, move || {
+            Ok(store.get_watermark(&gname)?.map(|w| {
+                (
+                    w.graph_name,
+                    w.last_seq_id,
+                    w.snapshot_path,
+                    w.updated_at_ms,
+                )
+            }))
+        })
+    }
+
+    #[pyo3(signature = (graph_name, seq_id, added=vec![], removed=vec![]))]
+    fn append_delta(
+        &self,
+        py: Python<'_>,
+        graph_name: &str,
+        seq_id: i64,
+        added: Vec<(u32, u32, f32)>,
+        removed: Vec<(u32, u32)>,
+    ) -> PyResult<()> {
+        let store = self.inner.clone();
+        let gname = graph_name.to_string();
+        on_thread(py, move || {
+            store.append_delta(&gname, seq_id, &added, &removed)
+        })
+    }
+
+    fn clear_delta(&self, py: Python<'_>, graph_name: &str, max_seq_id: i64) -> PyResult<usize> {
+        let store = self.inner.clone();
+        let gname = graph_name.to_string();
+        on_thread(py, move || store.clear_delta_up_to(&gname, max_seq_id))
+    }
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
@@ -1967,6 +2184,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyImplicitGraph>()?;
     m.add_class::<PyFeatureSet>()?;
     m.add_class::<PyVectorSet>()?;
+    m.add_class::<PyMetaStore>()?;
     m.add_class::<PyBufferView>()?;
     m.add_class::<PyArrowRecordBatchView>()?;
     m.add_class::<PyClusterHandle>()?;
@@ -2003,6 +2221,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_scan_pg, m)?)?;
     m.add_function(wrap_pyfunction!(py_load_vectors_pg, m)?)?;
     m.add_function(wrap_pyfunction!(py_has_postgres_backend, m)?)?;
+    m.add_function(wrap_pyfunction!(py_has_redb_backend, m)?)?;
+    m.add_function(wrap_pyfunction!(py_encode_roaring, m)?)?;
+    m.add_function(wrap_pyfunction!(py_decode_roaring, m)?)?;
     m.add_function(wrap_pyfunction!(py_build_from_kernel, m)?)?;
     m.add_function(wrap_pyfunction!(py_build_pairwise_cfunc, m)?)?;
     Ok(())

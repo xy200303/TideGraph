@@ -1267,6 +1267,20 @@ impl DeltaOverlay {
         self.has_timestamps = false;
     }
 
+    /// Merge all tombstones and upserts from `other` into `self` in $O(|E_{\text{other}}|)$.
+    pub fn merge_from(&mut self, other: &Self) {
+        for (&src, tset) in &other.tombstones {
+            for &dst in tset {
+                self.remove_directed_one(src, dst);
+            }
+        }
+        for (&src, umap) in &other.upserts {
+            for (&dst, &(w, ts)) in umap {
+                self.upsert_directed_one(src, dst, w, ts);
+            }
+        }
+    }
+
     #[inline]
     fn upsert_directed_one(&mut self, src: u32, dst: u32, weight: f32, ts_ms: Option<i64>) {
         let req_nodes = (src.max(dst) as usize) + 1;
@@ -1659,7 +1673,7 @@ impl DeltaOverlay {
 
     /// Visit merged destination-sorted `(dst, weight, timestamp_ms, base_edge_pos)` entries for
     /// `node_id` using a reusable `delta_buf` scratch vector (zero allocation on clean base rows).
-    fn visit_merged_row_with_scratch<F>(
+    pub(crate) fn visit_merged_row_with_scratch<F>(
         &self,
         base: &CsrGraph,
         node_id: usize,

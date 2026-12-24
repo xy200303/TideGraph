@@ -246,6 +246,7 @@ public:
     // Routine O(1) Topology Properties (safe on both InMemory and <1MB DiskScanned graphs)
     [[nodiscard]] size_t num_nodes() const noexcept { return num_nodes_; }
     [[nodiscard]] size_t num_edges() const noexcept { return num_edges_; }
+    [[nodiscard]] bool is_empty() const noexcept { return num_nodes_ == 0 || num_edges_ == 0; }
     [[nodiscard]] bool is_directed() const noexcept { return directed_; }
     [[nodiscard]] bool is_disk_scanned() const {
         bool out = false;
@@ -253,6 +254,9 @@ public:
         return out;
     }
     [[nodiscard]] double density() const noexcept { return density_; }
+    [[nodiscard]] double average_degree() const noexcept {
+        return num_nodes_ == 0 ? 0.0 : static_cast<double>(num_edges_) / static_cast<double>(num_nodes_);
+    }
     [[nodiscard]] const TgGraph* raw() const noexcept { return ptr_; }
 
     [[nodiscard]] uint32_t degree(size_t node_id) const {
@@ -558,6 +562,91 @@ public:
         check_status(tg_graph_induced_subgraph(ptr_, nodes.data(), nodes.size(), &out));
         return Graph(out);
     }
+
+    [[nodiscard]] Graph filter_nodes_roaring(std::span<const uint8_t> roaring_bytes) const {
+        TgGraph* out = nullptr;
+        check_status(tg_graph_filter_nodes_roaring(
+            ptr_, roaring_bytes.data(), roaring_bytes.size(), &out
+        ));
+        return Graph(out);
+    }
+
+    [[nodiscard]] Graph subgraph_roaring(
+        std::span<const uint32_t> seeds,
+        size_t hops,
+        std::span<const uint8_t> roaring_bytes
+    ) const {
+        TgGraph* out = nullptr;
+        check_status(tg_graph_subgraph_roaring(
+            ptr_, seeds.data(), seeds.size(), hops, roaring_bytes.data(), roaring_bytes.size(), &out
+        ));
+        return Graph(out);
+    }
+
+    [[nodiscard]] std::vector<uint32_t> bfs_roaring(
+        uint32_t source,
+        std::span<const uint8_t> roaring_bytes
+    ) const {
+        TgU32Buffer buf{};
+        check_status(tg_graph_bfs_roaring(
+            ptr_, source, roaring_bytes.data(), roaring_bytes.size(), &buf
+        ));
+        return take_u32(buf);
+    }
+
+    [[nodiscard]] std::vector<float> pagerank_roaring(
+        std::span<const uint8_t> roaring_bytes,
+        float alpha = 0.85f,
+        uint32_t max_iters = 50,
+        float tol_l1 = 1e-6f
+    ) const {
+        TgF32Buffer buf{};
+        check_status(tg_graph_pagerank_roaring(
+            ptr_, alpha, max_iters, tol_l1, roaring_bytes.data(), roaring_bytes.size(), &buf
+        ));
+        return take_f32(buf);
+    }
+
+    [[nodiscard]] std::vector<float> ppr_roaring(
+        std::span<const uint32_t> seeds,
+        std::span<const uint8_t> roaring_bytes,
+        float alpha = 0.85f,
+        uint32_t max_iters = 50,
+        float tol_l1 = 1e-6f
+    ) const {
+        TgF32Buffer buf{};
+        check_status(tg_graph_ppr_roaring(
+            ptr_, seeds.data(), seeds.size(), alpha, max_iters, tol_l1,
+            roaring_bytes.data(), roaring_bytes.size(), &buf
+        ));
+        return take_f32(buf);
+    }
+
+    [[nodiscard]] std::pair<std::vector<uint32_t>, double> leiden_roaring(
+        std::span<const uint8_t> roaring_bytes,
+        float resolution = 1.0f
+    ) const {
+        TgU32Buffer buf{};
+        size_t num_comm = 0;
+        double q = 0.0;
+        check_status(tg_graph_leiden_roaring(
+            ptr_, resolution, roaring_bytes.data(), roaring_bytes.size(), &buf, &num_comm, &q
+        ));
+        return {take_u32(buf), q};
+    }
+
+    std::optional<int64_t> apply_meta_delta(const TgMetaStore* raw_store, const std::string& graph_name) {
+        bool applied = false;
+        int64_t max_seq = 0;
+        check_status(tg_meta_apply_delta_to_graph(raw_store, graph_name.c_str(), ptr_, &applied, &max_seq));
+        refresh_stats();
+        if (!applied) {
+            return std::nullopt;
+        }
+        return max_seq;
+    }
+
+    std::optional<int64_t> apply_meta_delta(const class MetaStore& store, const std::string& graph_name);
 
     [[nodiscard]] Graph filter_edges(float min_weight) const {
         TgGraph* out = nullptr;
@@ -1217,6 +1306,213 @@ private:
     TgVectorSet* out = nullptr;
     check_status(tg_load_vectors_pg(dsn.c_str(), query.c_str(), &out, nullptr, nullptr));
     return VectorSet(out);
+}
+
+[[nodiscard]] inline bool has_postgres_backend() noexcept {
+    return tg_has_postgres_backend();
+}
+
+[[nodiscard]] inline bool has_redb_backend() noexcept {
+    return tg_has_redb_backend();
+}
+
+[[nodiscard]] inline std::vector<uint8_t> encode_roaring(std::span<const uint32_t> nodes) {
+    TgByteBuffer buf{};
+    check_status(tg_encode_roaring(nodes.empty() ? nullptr : nodes.data(), nodes.size(), &buf));
+    std::vector<uint8_t> out(buf.data, buf.data + buf.len);
+    tg_byte_buffer_free(buf);
+    return out;
+}
+
+[[nodiscard]] inline std::vector<uint32_t> decode_roaring(std::span<const uint8_t> roaring_bytes) {
+    TgU32Buffer buf{};
+    check_status(tg_decode_roaring(
+        roaring_bytes.empty() ? nullptr : roaring_bytes.data(), roaring_bytes.size(), &buf
+    ));
+    std::vector<uint32_t> out(buf.data, buf.data + buf.len);
+    tg_u32_buffer_free(buf);
+    return out;
+}
+
+class MetaStore {
+public:
+    explicit MetaStore(TgMetaStore* raw) noexcept : ptr_(raw) {}
+    ~MetaStore() { tg_meta_store_free(ptr_); }
+
+    MetaStore(const MetaStore&) = delete;
+    MetaStore& operator=(const MetaStore&) = delete;
+    MetaStore(MetaStore&& other) noexcept : ptr_(std::exchange(other.ptr_, nullptr)) {}
+    MetaStore& operator=(MetaStore&& other) noexcept {
+        if (this != &other) {
+            tg_meta_store_free(ptr_);
+            ptr_ = std::exchange(other.ptr_, nullptr);
+        }
+        return *this;
+    }
+
+    [[nodiscard]] static MetaStore open(const std::string& db_path) {
+        TgMetaStore* out = nullptr;
+        check_status(tg_meta_store_open(db_path.c_str(), &out));
+        return MetaStore(out);
+    }
+
+    [[nodiscard]] std::vector<uint32_t> intern_nodes(std::span<const std::string> keys) const {
+        std::vector<const char*> ptrs;
+        ptrs.reserve(keys.size());
+        for (const auto& k : keys) {
+            ptrs.push_back(k.c_str());
+        }
+        TgU32Buffer buf{};
+        check_status(tg_meta_intern_nodes(
+            ptr_, ptrs.empty() ? nullptr : ptrs.data(), ptrs.size(), &buf
+        ));
+        std::vector<uint32_t> out(buf.data, buf.data + buf.len);
+        tg_u32_buffer_free(buf);
+        return out;
+    }
+
+    [[nodiscard]] std::optional<uint32_t> lookup_id(const std::string& key) const {
+        bool found = false;
+        uint32_t id = 0;
+        check_status(tg_meta_lookup_id(ptr_, key.c_str(), &found, &id));
+        if (!found) return std::nullopt;
+        return id;
+    }
+
+    [[nodiscard]] std::optional<std::string> lookup_key(uint32_t node_id) const {
+        bool found = false;
+        char* raw_k = nullptr;
+        check_status(tg_meta_lookup_key(ptr_, node_id, &found, &raw_k));
+        if (!found || raw_k == nullptr) return std::nullopt;
+        std::string out(raw_k);
+        tg_string_free(raw_k);
+        return out;
+    }
+
+    [[nodiscard]] uint32_t num_nodes() const {
+        uint32_t count = 0;
+        check_status(tg_meta_num_nodes(ptr_, &count));
+        return count;
+    }
+
+    void set_watermark(
+        const std::string& graph_name,
+        int64_t last_seq_id,
+        const std::string& snapshot_path = ""
+    ) const {
+        const char* snap_c = snapshot_path.empty() ? nullptr : snapshot_path.c_str();
+        check_status(tg_meta_set_watermark(ptr_, graph_name.c_str(), last_seq_id, snap_c));
+    }
+
+    [[nodiscard]] std::optional<std::string> get_watermark_json(const std::string& graph_name) const {
+        char* raw_j = nullptr;
+        check_status(tg_meta_get_watermark_json(ptr_, graph_name.c_str(), &raw_j));
+        if (raw_j == nullptr) return std::nullopt;
+        std::string out(raw_j);
+        tg_string_free(raw_j);
+        return out;
+    }
+
+    void append_delta(
+        const std::string& graph_name,
+        int64_t seq_id,
+        std::span<const uint32_t> add_src,
+        std::span<const uint32_t> add_dst,
+        std::span<const float> add_weights = {},
+        std::span<const uint32_t> rem_src = {},
+        std::span<const uint32_t> rem_dst = {}
+    ) const {
+        if (add_src.size() != add_dst.size()
+            || (!add_weights.empty() && add_weights.size() != add_src.size())
+            || rem_src.size() != rem_dst.size()) {
+            throw Error(TG_STATUS_INVALID_ARGUMENT, "append_delta span lengths must match");
+        }
+        check_status(tg_meta_append_delta(
+            ptr_,
+            graph_name.c_str(),
+            seq_id,
+            add_src.empty() ? nullptr : add_src.data(),
+            add_dst.empty() ? nullptr : add_dst.data(),
+            add_weights.empty() ? nullptr : add_weights.data(),
+            add_src.size(),
+            rem_src.empty() ? nullptr : rem_src.data(),
+            rem_dst.empty() ? nullptr : rem_dst.data(),
+            rem_src.size()
+        ));
+    }
+
+    std::optional<int64_t> apply_delta_to_graph(Graph& graph, const std::string& graph_name) const {
+        return graph.apply_meta_delta(ptr_, graph_name);
+    }
+
+    size_t clear_delta(const std::string& graph_name, int64_t max_seq_id) const {
+        size_t removed = 0;
+        check_status(tg_meta_clear_delta(ptr_, graph_name.c_str(), max_seq_id, &removed));
+        return removed;
+    }
+
+    [[nodiscard]] const TgMetaStore* raw() const noexcept { return ptr_; }
+
+private:
+    TgMetaStore* ptr_{nullptr};
+};
+
+inline std::optional<int64_t> Graph::apply_meta_delta(
+    const MetaStore& store,
+    const std::string& graph_name
+) {
+    return apply_meta_delta(store.raw(), graph_name);
+}
+
+inline size_t export_pg(const Graph& graph, const std::string& dsn, const std::string& table) {
+    return graph.export_pg(dsn, table);
+}
+
+inline size_t export_node_scores_pg(
+    const Graph& graph,
+    const std::string& dsn,
+    const std::string& table,
+    std::span<const float> scores
+) {
+    return graph.export_node_scores_pg(dsn, table, scores);
+}
+
+inline size_t export_node_labels_pg(
+    const Graph& graph,
+    const std::string& dsn,
+    const std::string& table,
+    std::span<const uint32_t> labels
+) {
+    return graph.export_node_labels_pg(dsn, table, labels);
+}
+
+inline void compact_to_ipc(const Graph& graph, const std::string& ipc_path) {
+    graph.compact_to_ipc(ipc_path);
+}
+
+inline void export_csv(const Graph& graph, const std::string& csv_path, size_t max_edges = 1000) {
+    graph.export_csv(csv_path, max_edges);
+}
+
+inline void export_graphar(const Graph& graph, const std::string& root_dir, size_t chunk_nodes = 250000) {
+    graph.export_graphar(root_dir, chunk_nodes);
+}
+
+inline void export_ipc(const Graph& graph, const std::string& ipc_path) {
+    graph.export_ipc(ipc_path);
+}
+
+inline void export_html(
+    const Graph& graph,
+    const std::string& html_path,
+    size_t max_nodes = 100000,
+    size_t max_edges = 500000,
+    std::span<const uint32_t> communities = {},
+    std::span<const float> node_scores = {},
+    std::span<const float> coords_x = {},
+    std::span<const float> coords_y = {}
+) {
+    graph.export_html(html_path, max_nodes, max_edges, communities, node_scores, coords_x, coords_y);
 }
 
 class ImplicitGraph {

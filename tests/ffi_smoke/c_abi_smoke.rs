@@ -16,25 +16,28 @@ use arrow::datatypes::{DataType, Field, Schema};
 use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema, from_ffi, to_ffi};
 use arrow_array::RecordBatch;
 use tidegraph_ffi::{
-    TgCsvEdgeOptions, TgCsvFeatureOptions, TgEngine, TgF32Buffer, TgFeatureSet, TgGraph,
-    TgImplicitGraph, TgStatus, TgU32Buffer, TgU64Buffer, TgVectorSet, tg_build_cosine_knn,
-    tg_build_cosine_knn_f16, tg_build_from_kernel_json, tg_build_jaccard, tg_build_pairwise_custom,
-    tg_current_engine_name, tg_encode_features_csr, tg_export_graphar, tg_export_html,
-    tg_export_pg, tg_f32_buffer_free, tg_features_dimensions, tg_features_free,
-    tg_features_implicit_ppr, tg_features_is_disk_scanned, tg_graph_add_edges,
-    tg_graph_add_temporal_edges, tg_graph_as_raw_csr, tg_graph_betweenness_centrality,
-    tg_graph_bfs, tg_graph_compact, tg_graph_compact_to_ipc, tg_graph_degree,
-    tg_graph_export_arrow_csr, tg_graph_filter_time_window, tg_graph_free, tg_graph_has_edge,
+    TgByteBuffer, TgCsvEdgeOptions, TgCsvFeatureOptions, TgEngine, TgF32Buffer, TgFeatureSet,
+    TgGraph, TgImplicitGraph, TgMetaStore, TgStatus, TgU32Buffer, TgU64Buffer, TgVectorSet,
+    tg_build_cosine_knn, tg_build_cosine_knn_f16, tg_build_from_kernel_json, tg_build_jaccard,
+    tg_build_pairwise_custom, tg_byte_buffer_free, tg_current_engine_name, tg_decode_roaring,
+    tg_encode_features_csr, tg_encode_roaring, tg_export_graphar, tg_export_html, tg_export_pg,
+    tg_f32_buffer_free, tg_features_dimensions, tg_features_free, tg_features_implicit_ppr,
+    tg_features_is_disk_scanned, tg_graph_add_edges, tg_graph_add_temporal_edges,
+    tg_graph_as_raw_csr, tg_graph_betweenness_centrality, tg_graph_bfs, tg_graph_bfs_roaring,
+    tg_graph_compact, tg_graph_compact_to_ipc, tg_graph_degree, tg_graph_export_arrow_csr,
+    tg_graph_filter_nodes_roaring, tg_graph_filter_time_window, tg_graph_free, tg_graph_has_edge,
     tg_graph_is_disk_scanned, tg_graph_k_core, tg_graph_layout_forceatlas2, tg_graph_leiden,
-    tg_graph_map_edges_kernel_json, tg_graph_pagerank, tg_graph_pending_delta_edges,
+    tg_graph_leiden_roaring, tg_graph_map_edges_kernel_json, tg_graph_pagerank,
+    tg_graph_pagerank_roaring, tg_graph_pending_delta_edges, tg_graph_ppr_roaring,
     tg_graph_propagate_json, tg_graph_remove_edges, tg_graph_stats, tg_graph_subgraph,
-    tg_graph_triangles, tg_graph_wcc, tg_implicit_graph_create, tg_implicit_graph_free,
-    tg_implicit_graph_hits, tg_implicit_graph_materialize_topk, tg_implicit_graph_pagerank,
-    tg_import_arrow_batch, tg_import_csv_ex, tg_import_edges, tg_import_ipc_mmap, tg_import_pg,
-    tg_import_temporal_edges, tg_last_error_message, tg_list_backends_json,
-    tg_load_features_csv_ex, tg_load_vectors, tg_reset_engine, tg_scan_csv, tg_scan_features_csv,
-    tg_scan_graphar, tg_set_engine_name, tg_string_free, tg_u32_buffer_free, tg_u64_buffer_free,
-    tg_vectors_free,
+    tg_graph_subgraph_roaring, tg_graph_triangles, tg_graph_wcc, tg_has_redb_backend,
+    tg_implicit_graph_create, tg_implicit_graph_free, tg_implicit_graph_hits,
+    tg_implicit_graph_materialize_topk, tg_implicit_graph_pagerank, tg_import_arrow_batch,
+    tg_import_csv_ex, tg_import_edges, tg_import_ipc_mmap, tg_import_pg, tg_import_temporal_edges,
+    tg_last_error_message, tg_list_backends_json, tg_load_features_csv_ex, tg_load_vectors,
+    tg_meta_intern_nodes, tg_meta_store_free, tg_meta_store_open, tg_reset_engine, tg_scan_csv,
+    tg_scan_features_csv, tg_scan_graphar, tg_set_engine_name, tg_string_free, tg_u32_buffer_free,
+    tg_u64_buffer_free, tg_vectors_free,
 };
 
 #[test]
@@ -980,5 +983,199 @@ fn ffi_programmable_pairwise_kernel_propagate_and_implicit_graph_smoke() {
             TgStatus::InvalidArgument
         );
         tg_graph_free(dummy_g);
+
+        // 6. Portable RoaringBitmap C99 ABI (`tg_encode_roaring`, `tg_decode_roaring`, `tg_graph_*_roaring`)
+        //    & `tg_meta_*` redb embedded store contract:
+        let r_src: [u32; 4] = [0, 1, 2, 1];
+        let r_dst: [u32; 4] = [1, 2, 0, 3];
+        let mut rg: *mut TgGraph = ptr::null_mut();
+        assert_eq!(
+            tg_import_edges(
+                4,
+                r_src.as_ptr(),
+                r_dst.as_ptr(),
+                ptr::null(),
+                4,
+                false,
+                &mut rg
+            ),
+            TgStatus::Ok
+        );
+        let allow: [u32; 3] = [0, 1, 2];
+        let mut mask_buf = TgByteBuffer {
+            data: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        assert_eq!(
+            tg_encode_roaring(allow.as_ptr(), allow.len(), &mut mask_buf),
+            TgStatus::Ok
+        );
+        assert!(mask_buf.len > 0);
+
+        let mut decoded_buf = TgU32Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        assert_eq!(
+            tg_decode_roaring(mask_buf.data, mask_buf.len, &mut decoded_buf),
+            TgStatus::Ok
+        );
+        assert_eq!(
+            std::slice::from_raw_parts(decoded_buf.data, decoded_buf.len),
+            &allow
+        );
+        tg_u32_buffer_free(decoded_buf);
+
+        let mut sub_rg: *mut TgGraph = ptr::null_mut();
+        assert_eq!(
+            tg_graph_filter_nodes_roaring(rg, mask_buf.data, mask_buf.len, &mut sub_rg),
+            TgStatus::Ok
+        );
+        let (mut sn, mut se) = (0_usize, 0_usize);
+        assert_eq!(
+            tg_graph_stats(sub_rg, &mut sn, &mut se, ptr::null_mut(), ptr::null_mut()),
+            TgStatus::Ok
+        );
+        assert_eq!((sn, se), (3, 6));
+        tg_graph_free(sub_rg);
+
+        let s_one: [u32; 1] = [1];
+        let mut khop_rg: *mut TgGraph = ptr::null_mut();
+        assert_eq!(
+            tg_graph_subgraph_roaring(
+                rg,
+                s_one.as_ptr(),
+                1,
+                2,
+                mask_buf.data,
+                mask_buf.len,
+                &mut khop_rg
+            ),
+            TgStatus::Ok
+        );
+        assert_eq!(
+            tg_graph_stats(khop_rg, &mut sn, &mut se, ptr::null_mut(), ptr::null_mut()),
+            TgStatus::Ok
+        );
+        assert_eq!(sn, 3);
+        tg_graph_free(khop_rg);
+
+        let mut bfs_buf = TgU32Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        assert_eq!(
+            tg_graph_bfs_roaring(rg, 0, mask_buf.data, mask_buf.len, &mut bfs_buf),
+            TgStatus::Ok
+        );
+        assert_eq!(
+            std::slice::from_raw_parts(bfs_buf.data, bfs_buf.len)[3],
+            u32::MAX
+        );
+        tg_u32_buffer_free(bfs_buf);
+
+        let mut pr_rbuf = TgF32Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        assert_eq!(
+            tg_graph_pagerank_roaring(
+                rg,
+                0.85,
+                40,
+                1e-6,
+                mask_buf.data,
+                mask_buf.len,
+                &mut pr_rbuf
+            ),
+            TgStatus::Ok
+        );
+        assert_eq!(
+            std::slice::from_raw_parts(pr_rbuf.data, pr_rbuf.len)[3],
+            0.0
+        );
+        tg_f32_buffer_free(pr_rbuf);
+
+        let mut ppr_rbuf = TgF32Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        assert_eq!(
+            tg_graph_ppr_roaring(
+                rg,
+                s_one.as_ptr(),
+                1,
+                0.85,
+                40,
+                1e-6,
+                mask_buf.data,
+                mask_buf.len,
+                &mut ppr_rbuf
+            ),
+            TgStatus::Ok
+        );
+        assert_eq!(
+            std::slice::from_raw_parts(ppr_rbuf.data, ppr_rbuf.len)[3],
+            0.0
+        );
+        tg_f32_buffer_free(ppr_rbuf);
+
+        let mut l_rbuf = TgU32Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+            cap: 0,
+        };
+        let mut num_comm = 0_usize;
+        let mut mod_q = 0.0_f64;
+        assert_eq!(
+            tg_graph_leiden_roaring(
+                rg,
+                1.0,
+                mask_buf.data,
+                mask_buf.len,
+                &mut l_rbuf,
+                &mut num_comm,
+                &mut mod_q
+            ),
+            TgStatus::Ok
+        );
+        assert_eq!(
+            std::slice::from_raw_parts(l_rbuf.data, l_rbuf.len)[3],
+            u32::MAX
+        );
+        tg_u32_buffer_free(l_rbuf);
+        tg_byte_buffer_free(mask_buf);
+
+        let meta_file = std::env::temp_dir().join("tg_ffi_meta_smoke.redb");
+        let meta_c = CString::new(meta_file.to_string_lossy().as_bytes()).unwrap();
+        let mut store: *mut TgMetaStore = ptr::null_mut();
+        let st_open = tg_meta_store_open(meta_c.as_ptr(), &mut store);
+        if tg_has_redb_backend() {
+            assert_eq!(st_open, TgStatus::Ok);
+            let k0 = CString::new("user:alice").unwrap();
+            let k1 = CString::new("user:bob").unwrap();
+            let keys = [k0.as_ptr(), k1.as_ptr()];
+            let mut id_buf = TgU32Buffer {
+                data: ptr::null_mut(),
+                len: 0,
+                cap: 0,
+            };
+            assert_eq!(
+                tg_meta_intern_nodes(store, keys.as_ptr(), 2, &mut id_buf),
+                TgStatus::Ok
+            );
+            assert_eq!(std::slice::from_raw_parts(id_buf.data, id_buf.len), &[0, 1]);
+            tg_u32_buffer_free(id_buf);
+            tg_meta_store_free(store);
+        } else {
+            assert_eq!(st_open, TgStatus::BackendUnavailable);
+        }
+        let _ = std::fs::remove_file(&meta_file);
+        tg_graph_free(rg);
     }
 }

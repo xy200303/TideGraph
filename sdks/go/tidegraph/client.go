@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"unsafe"
 
 	"github.com/xy200303/TideGraph/sdks/go/internal/ffi"
 )
@@ -188,6 +189,31 @@ type HTMLExportOptions struct {
 	Communities []uint32
 	NodeScores  []float32
 }
+
+// ArrowEdgeOptions configures zero-copy Arrow C Data Interface (`ArrowArray` + `ArrowSchema`)
+// edge ingestion via [ImportArrowBatch].
+type ArrowEdgeOptions struct {
+	SrcCol       string
+	DstCol       string
+	WeightCol    string
+	TimestampCol string
+	Directed     bool
+}
+
+// ArrowCSRExport holds destination C pointers to `struct ArrowArray` and `struct ArrowSchema`
+// populated via zero-copy Arrow C Data Interface transfer in [Graph.ExportArrowCSR] / [ExportArrowCSR].
+type ArrowCSRExport struct {
+	IndptrArray   unsafe.Pointer
+	IndptrSchema  unsafe.Pointer
+	IndicesArray  unsafe.Pointer
+	IndicesSchema unsafe.Pointer
+	WeightsArray  unsafe.Pointer
+	WeightsSchema unsafe.Pointer
+}
+
+// PairScoreFunc scores candidate node pair `(u, v)` in [BuildPairwise]; return `(weight, true)` to
+// emit an edge candidate or `(0, false)` to skip it.
+type PairScoreFunc func(u, v uint32) (weight float32, keep bool)
 
 // Edge is a weighted directed edge between two 0-based node IDs.
 type Edge struct {
@@ -443,6 +469,128 @@ func ScanPG(ctx context.Context, dsn, query string, opts PGEdgeOptions) (*Graph,
 		return nil, wrapErr(err)
 	}
 	return newGraph(raw), nil
+}
+
+// ScanPGWithOptions is an explicit alias for [ScanPG], symmetric with [ImportPGWithOptions] and [ImportCSVWithOptions].
+func ScanPGWithOptions(ctx context.Context, dsn, query string, opts PGEdgeOptions) (*Graph, error) {
+	return ScanPG(ctx, dsn, query, opts)
+}
+
+// HasPostgresBackend reports whether the linked native TideGraph library was compiled with the
+// `--features postgres` binary COPY connector. Always returns false in non-cgo builds.
+func HasPostgresBackend() bool {
+	return ffi.HasPostgresBackend()
+}
+
+// HasRedbBackend reports whether the linked native TideGraph library was compiled with the
+// `--features redb` embedded MVCC metadata store. Always returns false in non-cgo builds.
+func HasRedbBackend() bool {
+	return ffi.HasRedbBackend()
+}
+
+// EncodeRoaring serializes 0-based vertex IDs into standard portable 32-bit RoaringBitmap bytes,
+// byte-for-byte compatible with PostgreSQL `pg_roaringbitmap`, Rust `roaring`, Python `pyroaring`,
+// and `tidegraphd` Arrow Flight `RoaringMask` filters. Works in both `CGO_ENABLED=0` and `cgo` builds.
+func EncodeRoaring(nodes []uint32) ([]byte, error) {
+	out, err := ffi.EncodeRoaring(nodes)
+	return out, wrapErr(err)
+}
+
+// DecodeRoaring deserializes standard portable 32-bit RoaringBitmap bytes into sorted vertex IDs.
+// Works in both `CGO_ENABLED=0` and `cgo` builds.
+func DecodeRoaring(roaringBytes []byte) ([]uint32, error) {
+	out, err := ffi.DecodeRoaring(roaringBytes)
+	return out, wrapErr(err)
+}
+
+// ExportPG bulk-writes edges of `g` (`(src, dst[, weight])`) into PostgreSQL `table` via binary `COPY FROM STDIN`.
+func ExportPG(ctx context.Context, g *Graph, dsn, table string) (int, error) {
+	if g == nil {
+		return 0, ErrInvalidConfig
+	}
+	return g.ExportPG(ctx, dsn, table)
+}
+
+// ExportNodeScoresPG bulk-writes per-vertex `float32` scores (`(node_id, score)`) for `g` into PostgreSQL `table` via binary `COPY`.
+func ExportNodeScoresPG(ctx context.Context, g *Graph, dsn, table string, scores []float32) (int, error) {
+	if g == nil {
+		return 0, ErrInvalidConfig
+	}
+	return g.ExportNodeScoresPG(ctx, dsn, table, scores)
+}
+
+// ExportNodeLabelsPG bulk-writes per-vertex `uint32` labels (`(node_id, label)`) for `g` into PostgreSQL `table` via binary `COPY`.
+func ExportNodeLabelsPG(ctx context.Context, g *Graph, dsn, table string, labels []uint32) (int, error) {
+	if g == nil {
+		return 0, ErrInvalidConfig
+	}
+	return g.ExportNodeLabelsPG(ctx, dsn, table, labels)
+}
+
+// CompactToIPC streams a single-pass linear merge of `g`'s base CSR and pending delta mutations into Arrow IPC files.
+func CompactToIPC(ctx context.Context, g *Graph, ipcPath string) error {
+	if g == nil {
+		return ErrInvalidConfig
+	}
+	return g.CompactToIPC(ctx, ipcPath)
+}
+
+// ExportCSV writes at most `maxEdges` edges of `g` to a CSV file.
+func ExportCSV(ctx context.Context, g *Graph, path string, maxEdges int) error {
+	if g == nil {
+		return ErrInvalidConfig
+	}
+	return g.ExportCSV(ctx, path, maxEdges)
+}
+
+// ExportGraphAr writes `g` as chunked Apache GraphAr Parquet tiles.
+func ExportGraphAr(ctx context.Context, g *Graph, dir string, chunkNodes int) error {
+	if g == nil {
+		return ErrInvalidConfig
+	}
+	return g.ExportGraphAr(ctx, dir, chunkNodes)
+}
+
+// ExportIPC writes the CSR arrays of `g` as 64-byte aligned Arrow IPC files.
+func ExportIPC(ctx context.Context, g *Graph, path string) error {
+	if g == nil {
+		return ErrInvalidConfig
+	}
+	return g.ExportIPC(ctx, path)
+}
+
+// ExportHTML serializes `g` into a standalone Cosmograph WebGL GPU interactive HTML file.
+func ExportHTML(ctx context.Context, g *Graph, htmlPath string, opts HTMLExportOptions) error {
+	if g == nil {
+		return ErrInvalidConfig
+	}
+	return g.ExportHTML(ctx, htmlPath, opts)
+}
+
+// ImportArrowBatch imports an edge table zero-copy from an Arrow C Data Interface `ArrowArray` + `ArrowSchema` pair.
+func ImportArrowBatch(ctx context.Context, batchArray, batchSchema unsafe.Pointer, opts ArrowEdgeOptions) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := ffi.ImportArrowBatch(batchArray, batchSchema, ffi.ArrowEdgeOpts{
+		SrcCol:       opts.SrcCol,
+		DstCol:       opts.DstCol,
+		WeightCol:    opts.WeightCol,
+		TimestampCol: opts.TimestampCol,
+		Directed:     opts.Directed,
+	})
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return newGraph(raw), nil
+}
+
+// ExportArrowCSR exports `g`'s underlying CSR buffers (`indptr`, `indices`, `weights`) zero-copy via the Arrow C Data Interface.
+func ExportArrowCSR(ctx context.Context, g *Graph, out ArrowCSRExport) error {
+	if g == nil {
+		return ErrInvalidConfig
+	}
+	return g.ExportArrowCSR(ctx, out)
 }
 
 // EncodeFeaturesCSR encodes pre-tokenized integer CSR feature sets into a rarity-ordered FeatureSet.

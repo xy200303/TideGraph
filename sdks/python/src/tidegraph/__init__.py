@@ -34,7 +34,10 @@ from tidegraph._errors import (
 from tidegraph.features import FeatureSet, VectorSet
 from tidegraph.graph import Graph, PropertyFilter, TriangleStats
 from tidegraph.io import (
+    compact_to_ipc,
+    decode_roaring,
     encode_features_slice,
+    encode_roaring,
     export_csv,
     export_graphar,
     export_html,
@@ -43,6 +46,7 @@ from tidegraph.io import (
     export_node_scores_pg,
     export_pg,
     has_postgres_backend,
+    has_redb_backend,
     import_arrow,
     import_csr,
     import_csv,
@@ -63,6 +67,7 @@ from tidegraph.io import (
     scan_ipc,
     scan_pg,
 )
+from tidegraph.meta import MetaStore, SnapshotWatermark
 from tidegraph.programmable import (
     CompiledEdgeKernel,
     CompiledScalarKernel,
@@ -125,8 +130,10 @@ __all__ = [
     "ImplicitGraph",
     "InvalidArgumentError",
     "IoError",
+    "MetaStore",
     "PropagateOutput",
     "PropertyFilter",
+    "SnapshotWatermark",
     "TideGraphError",
     "TideGraphRuntimeError",
     "TriangleStats",
@@ -142,14 +149,17 @@ __all__ = [
     "build_edges",
     "build_pairwise",
     "clamp",
+    "compact_to_ipc",
     "connect_cluster",
     "cosine",
     "current_engine",
+    "decode_roaring",
     "dice",
     "dot",
     "edge",
     "edge_kernel",
     "encode_features_slice",
+    "encode_roaring",
     "export_csv",
     "export_graphar",
     "export_html",
@@ -158,6 +168,7 @@ __all__ = [
     "export_node_scores_pg",
     "export_pg",
     "has_postgres_backend",
+    "has_redb_backend",
     "haversine",
     "import_arrow",
     "import_csr",

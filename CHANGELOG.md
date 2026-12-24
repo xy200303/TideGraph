@@ -12,6 +12,19 @@ wheel when aligned with core) and `sdks/go/vX.Y.Z` (Go subdirectory module); SDK
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-12-24
+
+### Added
+
+- Standard portable 32-bit `RoaringBitmap` node-mask filtering and zero-copy masked graph analytics across `InMemory`, uncompacted `DeltaOverlay`, and `< 1 MB` `DiskScanned` graphs:
+  - Added `encode_roaring`, `decode_roaring`, and `Graph::{filter_nodes_roaring, subgraph_roaring, bfs_roaring, pagerank_roaring, ppr_roaring, leiden_roaring}` across Rust, C99 ABI, Python, Go, and C++20, byte-for-byte compatible with PostgreSQL `pg_roaringbitmap`, Go `github.com/RoaringBitmap/roaring`, Python `pyroaring`, and C/C++ `CRoaring`.
+  - Masked `pagerank_roaring` and `ppr_roaring` evaluate exact edge-weighted transitions strictly inside the allowed bitmap without copying or compacting the underlying CSR (`0.0` outside the bitmap).
+- Pure-Rust embedded `redb` ACID MVCC local metadata & delta store (`--features redb`, bundled in prebuilt Python wheels and release binaries):
+  - Added `LocalMetaStore` / `MetaStore` (`intern_nodes`, `lookup_id`, `lookup_key`, `num_interned_nodes` / `num_nodes`, `set_watermark`, `get_watermark`, `append_delta`, `clear_delta`, and `Graph::apply_meta_delta`) for lock-free MVCC `external_key <-> u32` vertex dictionaries, upstream PostgreSQL `last_seq_id` snapshot watermarks, and crash-safe uncompacted `DeltaOverlay` replay.
+- Standard `Apache Arrow Flight` (gRPC / HTTP2) service in `tidegraphd` (`--features flight`, `--flight-listen <host:port>`, `--meta-db <redb_path>`) and pure-Go (`CGO_ENABLED=0`) `tidegraph.FlightClient` (`DialFlight`) built on official `github.com/apache/arrow-go/v18/arrow/flight`:
+  - Supports streaming Arrow `RecordBatch` edge uploads (`DoPut` / `PutEdges` / `PutArrowRecords`), Arrow `RecordBatch` analytics and `RoaringBitmap`-masked retrieval (`DoGet` / `PageRank`, `PPR`, `BFS`, `Leiden`, `WCC`, `Subgraph`, `FilterNodes`), and control actions (`DoAction`: `ping`, `list_graphs`, `load_graph` [CSV/GraphAr/IPC/PostgreSQL], `mutate_delta`, `drop_graph`, `intern_nodes`), keeping raw `TGD1` TCP framing internal to distributed worker supersteps.
+- Expanded C99 ABI (`include/tidegraph.h` / `tg-ffi`) from 105 to 127 exported functions across all SDKs.
+
 ## [0.4.6] - 2026-12-24
 
 ### Changed

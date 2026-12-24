@@ -35,6 +35,8 @@ ctest --test-dir build/cpp -C Release --output-on-failure
 | --- | --- | --- |
 | `TIDEGRAPH_BUILD_FFI` | 仓库内为 `ON` | 用 cargo 构建 `libtidegraph_ffi`。设为 `OFF` 时用 `find_library` 查找预编译库。 |
 | `TIDEGRAPH_FFI_GPU` | `OFF` | 构建带 CUDA 与 wgpu 计算核的库。 |
+| `TIDEGRAPH_FFI_POSTGRES` | `OFF` | 构建带 PostgreSQL 二进制 `COPY` 与 `pgvector` 流式连接器的库（发布版预编译动态库默认开启）。 |
+| `TIDEGRAPH_FFI_REDB` | `OFF` | 构建带纯 Rust 嵌入式 `redb` ACID `MetaStore`（节点字典与水位线增量日志）的库（发布版预编译动态库默认开启）。 |
 | `TIDEGRAPH_CARGO_TARGET` | 空 | Rust 目标三元组，使用 MinGW 时设为 `x86_64-pc-windows-gnu`。 |
 
 Windows 上 Rust 默认生成 MSVC 二进制，请用 MSVC 编译器（`-G "Visual Studio 17 2022"` 或更新版本），或配合 MinGW 设置 `TIDEGRAPH_CARGO_TARGET=x86_64-pc-windows-gnu`。
@@ -60,7 +62,7 @@ target_link_libraries(my_app PRIVATE tidegraph::tidegraph)
 include(FetchContent)
 FetchContent_Declare(tidegraph
   GIT_REPOSITORY https://github.com/xy200303/TideGraph.git
-  GIT_TAG v0.4.6
+  GIT_TAG v0.4.7
   SOURCE_SUBDIR sdks/cpp)
 FetchContent_MakeAvailable(tidegraph)
 target_link_libraries(my_app PRIVATE tidegraph::tidegraph)
@@ -99,6 +101,24 @@ int main() {
         fopts.features_col = "entities";
         auto features = tidegraph::scan_features_csv("features.csv", fopts);
         auto sim = features.build_jaccard(/*top_k=*/32, /*threshold_tau=*/0.30f);
+
+        // PostgreSQL 二进制 COPY 直读 pgvector 向量或回写结果（启用 TIDEGRAPH_FFI_POSTGRES 时）
+        if (tidegraph::has_postgres_backend()) {
+            // auto vecs = tidegraph::load_vectors_pg(dsn, "SELECT id, emb FROM docs");
+            // tidegraph::export_node_labels_pg(g, dsn, "communities (node_id, label)", communities);
+        }
+
+        // 零底图拷贝 Delta 增量叠加、RoaringBitmap 节点掩码查询与流式线性归并快照
+        std::vector<uint32_t> add_s{0}, add_d{2};
+        std::vector<float> add_w{1.5f};
+        g.add_edges(add_s, add_d, add_w);
+
+        std::vector<uint32_t> allow_nodes{0, 1, 2};
+        std::vector<uint8_t> mask = tidegraph::encode_roaring(allow_nodes);
+        std::vector<uint32_t> seeds{0};
+        std::vector<float> masked_ppr = g.ppr_roaring(seeds, mask);
+
+        tidegraph::compact_to_ipc(g, "./snapshots/edges_v2");
     } catch (const tidegraph::Error& err) {
         std::cerr << "TideGraph error " << err.status() << ": " << err.what() << "\n";
         return 1;

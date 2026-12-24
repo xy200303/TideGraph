@@ -10,7 +10,7 @@ The Go SDK lives in `sdks/go`. Module path `github.com/xy200303/TideGraph/sdks/g
 go get github.com/xy200303/TideGraph/sdks/go@latest
 ```
 
-The module sits in a subdirectory of the repository, so its version tags carry a prefix: `sdks/go/v0.4.6` is release `0.4.6` of the Go SDK.
+The module sits in a subdirectory of the repository, so its version tags carry a prefix: `sdks/go/v0.4.7` is release `0.4.7` of the Go SDK.
 
 ## Layout
 
@@ -19,19 +19,27 @@ sdks/go/
 ├── go.mod
 ├── tidegraph/                  # Public SDK package (package tidegraph)
 ├── internal/
-│   ├── ffi/                    # Private C99 ABI cgo bindings, pure-Go stubs & tidegraph.h
-│   └── wire/                   # Private TGD1 binary TCP framing for remote workers
-└── examples/                   # Standalone programs (quickstart / remote_cluster)
+│   ├── ffi/                    # Private C99 ABI cgo bindings, pure-Go Roaring/stubs & tidegraph.h
+│   └── wire/                   # Private TGD1 binary TCP framing for peer worker supersteps
+└── examples/                   # Standalone programs (quickstart / arrow_flight / remote_cluster)
 ```
 
 ## Two build modes
 
 | Mode | Build | What works |
 | --- | --- | --- |
-| Remote client | default, `CGO_ENABLED=0` is fine | `DialCluster`, `(*Cluster).PingPeers`, `(*Cluster).PingWorkersRPC`, `ConfigSnapshot`, `Close`. Local graph functions return `ErrCgoNotEnabledBuild`. |
-| In-process | `-tags tidegraph_cgo` | Everything: `ImportCSV`, `ImportCSVWithOptions`, `ScanCSV`, `ImportGraphAr`, `ScanGraphAr`, `EncodeFeaturesCSR`, `LoadVectors`, `BuildJaccard`, `BuildMinHash`, `BuildCosineKNN`, `PageRank`, `WCC`, `Leiden`, `Subgraph`, `SetEngine`, `SetEngineName`, `ConnectCluster`, `ListBackendsJSON`. |
+| Remote client | default, `CGO_ENABLED=0` is fine | Official **Apache Arrow Flight (`gRPC`)** client (`DialFlight`, `(*FlightClient).PutEdges` / `PutArrowRecords` / `QueryRecordReader` / `PageRank` / `PPR` / `BFS` / `Leiden` / `WCC` / `Subgraph` / `FilterNodes` / `LoadGraph` / `MutateDelta` / `InternNodes`), pure-Go portable 32-bit `RoaringBitmap` codecs (`EncodeRoaring` / `DecodeRoaring`, byte-compatible with PostgreSQL `pg_roaringbitmap`), and `DialCluster`. Local cgo graph functions return `ErrCgoNotEnabledBuild`. |
+| In-process | `-tags tidegraph_cgo` | Full 127-symbol C99 ABI coverage: CSV / PostgreSQL binary `COPY` (`ImportPG`, `ScanPG`, `LoadVectorsPG`, `ExportPG`, `ExportNodeScoresPG`, `ExportNodeLabelsPG`) / GraphAr / Arrow IPC & C Data zero-copy I/O, portable `RoaringBitmap` masked operators (`FilterNodesRoaring`, `SubgraphRoaring`, `BFSRoaring`, `PageRankRoaring`, `PPRRoaring`, `LeidenRoaring`), embedded `redb` ACID `MetaStore` (`OpenMetaStore`, `ApplyMetaDelta`), zero-base-copy `DeltaOverlay` mutations & streaming `CompactToIPC`, 26 analytics operators, and Cosmograph WebGL `ExportHTML`. |
 
-## Remote client example
+## Arrow Flight Remote Client Example (`CGO_ENABLED=0`)
+
+Start `tidegraphd` with its standard Arrow Flight gRPC endpoint enabled:
+
+```bash
+tidegraphd --flight-listen 127.0.0.1:8815 --meta-db ./meta.redb --token my-secret
+```
+
+Connect from any pure-Go service (`CGO_ENABLED=0`) over official `apache/arrow-go/v18` Flight streams:
 
 ```go
 package main
@@ -39,26 +47,42 @@ package main
 import (
 	"context"
 	"log"
-	"time"
 
 	"github.com/xy200303/TideGraph/sdks/go/tidegraph"
 )
 
 func main() {
-	cluster, err := tidegraph.DialCluster(tidegraph.ClusterConfig{
-		Peers: []string{"127.0.0.1:7687", "127.0.0.1:7688"},
-		Name:  "distributed",
+	ctx := context.Background()
+	fc, err := tidegraph.DialFlight(tidegraph.FlightConfig{
+		Addr:  "127.0.0.1:8815",
+		Token: "my-secret",
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer cluster.Close()
+	defer fc.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if _, err := cluster.PingWorkersRPC(ctx, 2000); err != nil {
+	// Stream an Arrow RecordBatch edge table via DoPut
+	_, err = fc.PutEdges(ctx, "tenant_kg", []tidegraph.Edge{
+		{Src: 0, Dst: 1, Weight: 1.0},
+		{Src: 1, Dst: 2, Weight: 1.0},
+		{Src: 2, Dst: 3, Weight: 1.0},
+	}, true, false)
+	if err != nil {
 		log.Fatal(err)
 	}
+
+	// Portable 32-bit RoaringBitmap allowlist (accepts PG pg_roaringbitmap rb_to_varlena bytes directly)
+	mask, _ := tidegraph.EncodeRoaring([]uint32{0, 1, 2})
+	scores, err := fc.PPR(ctx, "tenant_kg", []uint32{0}, tidegraph.FlightPageRankOptions{
+		Alpha:       0.85,
+		RoaringMask: mask,
+		OnlyNonzero: true,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("masked PPR hits: %+v", scores)
 }
 ```
 
@@ -90,7 +114,30 @@ defer g.Close()
 
 scores, err := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineAuto)
 labels, modularity, err := g.Leiden(ctx, 1.0, tidegraph.EngineCPU)
+
+// Stream pgvector embeddings from PostgreSQL via binary COPY and bulk-write KNN edges back
+if tidegraph.HasPostgresBackend() {
+	vecs, err := tidegraph.LoadVectorsPG(ctx, readDSN, "SELECT doc_id, embedding FROM docs WHERE tenant_id = 'acme'")
+	if err == nil {
+		defer vecs.Close()
+		knn, _ := vecs.BuildCosineKNN(ctx, tidegraph.BuildOptions{TopK: 32, Threshold: 0.45})
+		defer knn.Close()
+		_, _ = tidegraph.ExportPG(ctx, knn, writeDSN, "doc_knn_edges (src_id, dst_id, similarity)")
+	}
+}
+
+// Zero-base-copy Delta mutations, uncompacted local Subgraph traversal & streaming IPC snapshot
+_ = g.AddEdges(ctx, []tidegraph.Edge{{Src: 10, Dst: 42, Weight: 1.5}})
+sub, _ := g.Subgraph(ctx, []uint32{10}, 2) // merges Delta on visited frontier without compacting base CSR
+defer sub.Close()
+_ = tidegraph.CompactToIPC(ctx, g, "./snapshots/graph_v2")
 ```
+
+## Public Package High-Level API (`package tidegraph`)
+
+- **Ingestion, Apache Arrow Flight & PostgreSQL Binary `COPY`**: `DialFlight` (`*FlightClient`), `ImportCSV`, `ImportCSVWithOptions`, `ScanCSV`, `ImportPG`, `ImportPGWithOptions`, `ScanPG`, `ScanPGWithOptions`, `LoadVectorsPG`, `HasPostgresBackend`, `ImportGraphAr`, `ScanGraphAr`, `ImportIPCMmap`, `ScanIPC`, `ImportEdges`, `ImportTemporalEdges`, `ImportCSR`, `ImportArrowBatch`, `LoadFeaturesCSV`, `ScanFeaturesCSV`, `LoadFeaturesParquet`, `EncodeFeaturesCSR`, `LoadVectors`.
+- **`RoaringBitmap` Masks, Embedded `redb` `MetaStore` & Incremental `DeltaOverlay`**: `EncodeRoaring`, `DecodeRoaring`, `(*Graph).FilterNodesRoaring`, `SubgraphRoaring`, `BFSRoaring`, `PageRankRoaring`, `PPRRoaring`, `LeidenRoaring`; `HasRedbBackend`, `OpenMetaStore` (`InternNodes`, `LookupID`, `LookupKey`, `SetWatermark`, `GetWatermark`, `AppendDelta`, `ClearDeltaUpTo`), `(*Graph).ApplyMetaDelta`, `AddEdges`, `AddTemporalEdges`, `RemoveEdges`, `PendingDeltaEdges`, `Compact`, `CompactToIPC`; `ExportPG`, `ExportNodeScoresPG`, `ExportNodeLabelsPG`, `ExportCSV`, `ExportGraphAr`, `ExportIPC`, `ExportArrowCSR`, `ExportHTML`.
+- **Construction, Programmable Kernels & 26 Operators**: `BuildJaccard`, `BuildMinHash`, `BuildCosineKNN`, `BuildCosineKNNF16`, `BuildPairwise`, `BuildFromKernelJSON`, `MapEdgesKernelJSON`, `PropagateJSON`, `NewImplicitGraph`, `PageRank`, `PPR`, `HITS`, `Leiden`, `Louvain`, `LPA`, `WCC`, `SCC`, `BFS`, `SSSP`, `AStar`, `BetweennessCentrality`, `ClosenessCentrality`, `HarmonicCentrality`, `KCore`, `Triangles`, `MST`, `ArticulationPoints`, `Bridges`, `LayoutForceAtlas2`.
 
 Every method takes a `context.Context` first and checks it before starting native work. `Graph`, `FeatureSet` and `VectorSet` own native memory: call `Close()` when done. `Close()` is idempotent, and methods on a closed handle return `ErrClosedHandle`. Passing `EngineGPU` to a library built without GPU support returns an error rather than running on the CPU.
 

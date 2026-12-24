@@ -55,6 +55,11 @@ type ImplicitGraphRaw struct {
 	Dim     int
 }
 
+type MetaStoreRaw struct {
+	Ptr     unsafe.Pointer
+	Release func()
+}
+
 type EdgeItem struct {
 	Src    uint32
 	Dst    uint32
@@ -135,4 +140,21 @@ type PropagateResultRaw struct {
 	Channels   int
 	Iterations uint32
 	ResidualL1 float32
+}
+
+type ArrowEdgeOpts struct {
+	SrcCol       string
+	DstCol       string
+	WeightCol    string
+	TimestampCol string
+	Directed     bool
+}
+
+type ArrowCSROut struct {
+	IndptrArray   unsafe.Pointer
+	IndptrSchema  unsafe.Pointer
+	IndicesArray  unsafe.Pointer
+	IndicesSchema unsafe.Pointer
+	WeightsArray  unsafe.Pointer
+	WeightsSchema unsafe.Pointer
 }
