@@ -36,6 +36,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag }}
 
       - name: Resolve image names and registry state
         id: meta
@@ -84,6 +86,13 @@ jobs:
 
       - name: Smoke-test read-only container (/readyz, healthcheck, gRPC Ping, SIGTERM stop)
         run: |
+          cleanup() {
+            docker logs tg-smoke || true
+            docker rm -f tg-smoke >/dev/null 2>&1 || true
+            docker volume rm tg-smoke-data >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
           docker run -d --name tg-smoke \
             --read-only \
             --tmpfs /tmp:rw,nosuid,nodev,size=64m \
@@ -91,14 +100,24 @@ jobs:
             -p 127.0.0.1:17687:7687 \
             -e TIDEGRAPH_CLUSTER_TOKEN=smoke_secret \
             tidegraph:smoke-${{ matrix.slug }}
-          curl -fsS --retry 15 --retry-delay 1 --retry-connrefused http://127.0.0.1:17687/readyz
+
+          ready=0
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:17687/readyz; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
           echo ""
+          if [[ "${ready}" != "1" ]]; then
+            echo "::error::tidegraphd /readyz did not become ready within 30s"
+            exit 1
+          fi
+
           docker exec tg-smoke /usr/local/bin/tidegraphd healthcheck
           docker exec tg-smoke /usr/local/bin/tidegraphd ping --token smoke_secret
           docker stop -t 5 tg-smoke
-          docker logs tg-smoke
-          docker rm -f tg-smoke
-          docker volume rm tg-smoke-data
 
       - name: Push verified native ${{ matrix.platform }} digest to GHCR
         id: build_ghcr
