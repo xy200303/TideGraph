@@ -277,14 +277,11 @@ func MetaSetWatermark(_ unsafe.Pointer, _ string, _ int64, _ string) error {
 func MetaGetWatermarkJSON(_ unsafe.Pointer, _ string) (string, bool, error) {
 	return "", false, ErrNotEnabled
 }
-func MetaAppendDelta(_ unsafe.Pointer, _ string, _ int64, _, _ []EdgeItem) error {
-	return ErrNotEnabled
+func MetaInternSpaceNodes(_ unsafe.Pointer, _ string, _ []string) ([]uint32, error) {
+	return nil, ErrNotEnabled
 }
-func MetaApplyDeltaToGraph(_, _ unsafe.Pointer, _ string) (int64, bool, error) {
-	return 0, false, ErrNotEnabled
-}
-func MetaClearDelta(_ unsafe.Pointer, _ string, _ int64) (int, error) {
-	return 0, ErrNotEnabled
+func MetaResolveSpaceNodes(_ unsafe.Pointer, _ string, _ []uint32) ([]string, error) {
+	return nil, ErrNotEnabled
 }
 
 func ImportArrowBatch(_, _ unsafe.Pointer, _ ArrowEdgeOpts) (GraphRaw, error) {
@@ -293,8 +290,4 @@ func ImportArrowBatch(_, _ unsafe.Pointer, _ ArrowEdgeOpts) (GraphRaw, error) {
 
 func GraphExportArrowCSR(_ unsafe.Pointer, _ ArrowCSROut) error {
 	return ErrNotEnabled
-}
-
-func BuildPairwise(_, _ int, _ float32, _ bool, _ func(uint32, uint32) (float32, bool)) (GraphRaw, error) {
-	return GraphRaw{}, ErrNotEnabled
 }

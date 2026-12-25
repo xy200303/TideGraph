@@ -6,10 +6,20 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, '..', '..');
 const srcBenchDir = join(repoRoot, 'docs', 'benchmarks');
 const srcFigDir = join(srcBenchDir, 'figures');
-const dstBenchDir = resolve(__dirname, '..', 'public', 'benchmarks');
+const srcAssetsDir = join(repoRoot, 'assets');
+const dstPublicDir = resolve(__dirname, '..', 'public');
+const dstAssetsDir = join(dstPublicDir, 'assets');
+const dstBenchDir = join(dstPublicDir, 'benchmarks');
 const dstFigDir = join(dstBenchDir, 'figures');
 
+mkdirSync(dstAssetsDir, { recursive: true });
 mkdirSync(dstFigDir, { recursive: true });
+
+const logoPath = join(srcAssetsDir, 'logo.svg');
+if (existsSync(logoPath)) {
+  copyFileSync(logoPath, join(dstAssetsDir, 'logo.svg'));
+  copyFileSync(logoPath, join(dstPublicDir, 'favicon.svg'));
+}
 
 const pdfPath = join(srcBenchDir, 'tidegraph_benchmark_report.pdf');
 if (existsSync(pdfPath)) {

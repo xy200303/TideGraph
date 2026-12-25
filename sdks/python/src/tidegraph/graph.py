@@ -8,13 +8,12 @@ import webbrowser
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, TypeAlias
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from tidegraph._engine import EngineName
     from tidegraph._native import ArrowRecordBatchView, BufferView, NativeGraph
     from tidegraph.features import FeatureSet, VectorSet
-    from tidegraph.meta import MetaStore
     from tidegraph.programmable import (
         CompiledEdgeKernel,
         CompiledScalarKernel,
@@ -23,96 +22,6 @@ if TYPE_CHECKING:
         PropagateOutput,
         ReduceKind,
     )
-
-
-@dataclass(frozen=True, slots=True)
-class PropertyFilter:
-    """Typed column filter predicate evaluated against vertex or edge Arrow property tables."""
-
-    op: str
-    column: str
-    value: Any = None
-    max_value: Any = None
-
-    @classmethod
-    def eq(cls, column: str, value: str | int | bool) -> PropertyFilter:
-        if isinstance(value, bool):
-            return cls(op="eq_bool", column=column, value=value)
-        if isinstance(value, int):
-            return cls(op="eq_i64", column=column, value=value)
-        return cls(op="eq_str", column=column, value=str(value))
-
-    @classmethod
-    def isin(cls, column: str, values: Sequence[str]) -> PropertyFilter:
-        return cls(op="in_strs", column=column, value=[str(v) for v in values])
-
-    @classmethod
-    def between(
-        cls,
-        column: str,
-        min_value: int | float,
-        max_value: int | float,
-    ) -> PropertyFilter:
-        if (
-            isinstance(min_value, int)
-            and not isinstance(min_value, bool)
-            and isinstance(max_value, int)
-            and not isinstance(max_value, bool)
-        ):
-            return cls(
-                op="range_i64",
-                column=column,
-                value=int(min_value),
-                max_value=int(max_value),
-            )
-        return cls(
-            op="range_f64",
-            column=column,
-            value=float(min_value),
-            max_value=float(max_value),
-        )
-
-    @classmethod
-    def not_null(cls, column: str) -> PropertyFilter:
-        return cls(op="not_null", column=column)
-
-    def to_native_tuple(self) -> tuple[Any, ...]:
-        if self.op == "not_null":
-            return (self.op, self.column)
-        if self.op in ("range_i64", "range_f64"):
-            return (self.op, self.column, self.value, self.max_value)
-        return (self.op, self.column, self.value)
-
-
-PropertyFilterInput: TypeAlias = (
-    PropertyFilter
-    | str
-    | int
-    | bool
-    | tuple[int | float, int | float]
-    | list[str]
-    | set[str]
-    | frozenset[str]
-)
-
-
-def _normalize_predicates(
-    predicates: Sequence[PropertyFilter] | Mapping[str, PropertyFilterInput],
-) -> list[tuple[Any, ...]]:
-    if isinstance(predicates, Mapping):
-        specs: list[tuple[Any, ...]] = []
-        for col, raw in predicates.items():
-            if isinstance(raw, PropertyFilter):
-                specs.append(raw.to_native_tuple())
-            elif isinstance(raw, tuple):
-                lo, hi = raw
-                specs.append(PropertyFilter.between(col, lo, hi).to_native_tuple())
-            elif isinstance(raw, (list, set, frozenset)):
-                specs.append(PropertyFilter.isin(col, sorted(raw)).to_native_tuple())
-            else:
-                specs.append(PropertyFilter.eq(col, raw).to_native_tuple())
-        return specs
-    return [item.to_native_tuple() for item in predicates]
 
 
 @dataclass(frozen=True, slots=True)
@@ -311,13 +220,6 @@ class Graph:
         """Set buffered delta entry threshold triggering automatic CSR compaction."""
         self._graph.set_auto_compact_threshold(threshold_edges)
 
-    def apply_meta_delta(self, store: MetaStore, graph_name: str) -> int | None:
-        """Replay all uncompacted delta batches persisted in `store` for `graph_name` directly
-        into this graph's in-memory `DeltaOverlay` without rewriting the base CSR.
-        """
-        res = self._graph.apply_meta_delta(store.native_handle, graph_name)
-        return None if res is None else int(res)
-
     def filter_nodes_roaring(self, roaring_bytes: bytes) -> Graph:
         """Extract induced subgraph over vertices present in standard portable `RoaringBitmap`
         bytes (`roaring_bytes`), avoiding full compaction on `DeltaOverlay` and pruning `scan_*`.
@@ -405,20 +307,6 @@ class Graph:
     def edge_properties(self) -> ArrowRecordBatchView | None:
         """Return attached edge properties as a zero-copy `ArrowRecordBatchView`."""
         return self._graph.edge_properties()
-
-    def filter_nodes_by_properties(
-        self,
-        predicates: Sequence[PropertyFilter] | Mapping[str, PropertyFilterInput],
-    ) -> Graph:
-        """Filter vertices conjunctively (`AND`) across Arrow vertex property columns."""
-        return Graph(self._graph.filter_nodes_by_properties(_normalize_predicates(predicates)))
-
-    def filter_edges_by_properties(
-        self,
-        predicates: Sequence[PropertyFilter] | Mapping[str, PropertyFilterInput],
-    ) -> Graph:
-        """Filter edges conjunctively (`AND`) across Arrow edge property columns."""
-        return Graph(self._graph.filter_edges_by_properties(_normalize_predicates(predicates)))
 
     def node_names(self) -> list[str] | None:
         """Return canonical `0..N-1` vertex ID names loaded from CSV or GraphAr, if present."""

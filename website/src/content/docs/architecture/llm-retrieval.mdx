@@ -1,24 +1,29 @@
 ---
 icon: FileText
-title: 纯文本文档
-description: 本站文档的 Markdown 与纯文本版本，供脚本、编辑器和代码助手读取。
+title: 纯文本文档与 AI 检索接口
+description: 全站文档的纯 Markdown 导出路径与 AI 编程助手（Cursor / Claude Code / Codex / Antigravity）检索索引。
 ---
 
-## 单页 Markdown 与全站索引
+为了方便开发者在命令行、IDE 或 AI 编程助手（Cursor、Claude Code、Codex、Antigravity 等）中直接查阅最新接口，官网所有中英文页面在构建时都会自动生成对应的纯文本 Markdown 文件与结构化检索分块。
 
-站内每个页面都同步发布纯 Markdown 版本。在任意页面路径后加上 `.md` 即可直接获取源文本（例如 `/guide/quickstart.md`），页面顶部的“复制 Markdown”按钮复制的也是同一份内容。
+## 一、全站纯文本与检索端点一览
 
-| 路径 | 内容说明 |
-| --- | --- |
-| `/llms.txt` | 全站中英文页面索引，附带各页 `.md` 链接 |
-| `/llms-small.txt` | 单文件核心接口速查摘要 |
-| `/llms-full.txt` | 全站所有页面合并后的完整 Markdown |
-| `/llms-chunks.json` | 按二级与三级标题切分的检索段落（含 URL 与语种） |
-| `/SKILL.md` | 供代码助手按需读取的工程与接口约定 |
+| 路径 | 适用对象 | 内容说明 |
+| --- | --- | --- |
+| [`/llms.txt`](/llms.txt) | AI 助手 / 搜索引擎 | 全站 40 个中英文页面的目录索引，附带每页的 `.md` 直链与一句话摘要 |
+| [`/llms-small.txt`](/llms-small.txt) | AI 助手上下文首读 | 单文件浓缩版核心 API 速查表（体积小，最适合直接塞进系统提示词） |
+| [`/llms-full.txt`](/llms-full.txt) | 本地 RAG / 全量离线查阅 | 全站所有中英文指南、API 手册、架构设计与评测报告合并后的完整 Markdown 语料 |
+| [`/llms-chunks.json`](/llms-chunks.json) | 向量数据库切块入库 | 按二级与三级标题切分好的 JSON 段落数组（含标题、跳转 URL、语种和正文） |
+| [`/SKILL.md`](/SKILL.md) | Coding Agent Skill | 供智能体按需加载的 TideGraph 工程约定与文档入口说明 |
+| `<任意页面路径>.md` | 命令行 / 脚本 | 在任意文档 URL 末尾加上 `.md`（例如 `/guide/algorithms.md` 或 `/sdk/python.md`）即可获取该页干净的 Markdown 源文 |
 
-## 在命令行中直接读取
+## 二、命令行与编辑器直接读取示例
 
 ```bash
+# 查看浓缩版全量动词与引擎规则速查
 curl -fsSL https://tg.xyun.dev/llms-small.txt
-curl -fsSL https://tg.xyun.dev/guide/quickstart.md
+
+# 直接读取 Python 完整 API 手册或技术选型章节的纯 Markdown
+curl -fsSL https://tg.xyun.dev/sdk/python.md
+curl -fsSL https://tg.xyun.dev/architecture/tech-stack.md
 ```

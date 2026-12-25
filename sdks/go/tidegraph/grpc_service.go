@@ -14,19 +14,6 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
-// Client is an alias for [FlightClient] representing the unified single-port `CGO_ENABLED=0`
-// gRPC client speaking both strongly-typed `tidegraph.v1.TideGraphService` and `Apache Arrow Flight`
-// over a single shared `*grpc.ClientConn`.
-type Client = FlightClient
-
-// ClientConfig is an alias for [FlightConfig].
-type ClientConfig = FlightConfig
-
-// Dial opens a unified single-port `CGO_ENABLED=0` gRPC + Apache Arrow Flight client connection to `tidegraphd`.
-func Dial(cfg ClientConfig) (*Client, error) {
-	return DialFlight(cfg)
-}
-
 // HealthStatus is returned by `GET /readyz` (`GET /healthz`) on `tidegraphd`'s unified port.
 type HealthStatus struct {
 	Status       string `json:"status"`
@@ -36,7 +23,7 @@ type HealthStatus struct {
 	HostedGraphs int    `json:"hosted_graphs"`
 }
 
-// ServicePingStatus reports capabilities, hosted spaces, and named graphs returned by `TideGraphService.Ping`.
+// ServicePingStatus reports capabilities and hosted spaces returned by `TideGraphService.Ping`.
 type ServicePingStatus struct {
 	Status         string
 	Version        string
@@ -51,15 +38,15 @@ type ServicePingStatus struct {
 
 // SpaceInfo describes a multi-tenant MVCC graph space hosted in `tidegraphd`.
 type SpaceInfo struct {
-	SpaceID             string
-	NumNodes            uint64
-	NumEdges            uint64
-	PendingSegments     uint64
-	PendingDeltaEntries uint64
-	AppliedSeq          int64
-	Directed            bool
-	Hibernated          bool
-	HasPGSync           bool
+	SpaceID             string `json:"space_id"`
+	NumNodes            uint64 `json:"num_nodes"`
+	NumEdges            uint64 `json:"num_edges"`
+	PendingSegments     uint64 `json:"pending_segments"`
+	PendingDeltaEntries uint64 `json:"pending_delta_entries"`
+	AppliedSeq          int64  `json:"applied_seq"`
+	Directed            bool   `json:"directed"`
+	Hibernated          bool   `json:"hibernated"`
+	HasPGSync           bool   `json:"has_pg_sync"`
 }
 
 // DeltaEdge represents an incremental typed/temporal provenance edge upsert (`kg_edges` row).
@@ -288,7 +275,7 @@ type RunPGPipelineRequest struct {
 	StageDelayMs         uint32
 }
 
-// PipelineProgress is streamed after each stage of [FlightClient.RunPGPipeline].
+// PipelineProgress is streamed after each stage of [Client.RunPGPipeline].
 type PipelineProgress struct {
 	Stage          string
 	Percent        uint32
@@ -1100,13 +1087,13 @@ func (p *PipelineProgress) unmarshalWire(data []byte) error {
 }
 
 // ============================================================================
-// STRONGLY-TYPED `tidegraph.v1.TideGraphService` CLIENT METHODS ON FlightClient
+// STRONGLY-TYPED `tidegraph.v1.TideGraphService` CLIENT METHODS ON Client
 // ============================================================================
 
 const tideGraphSvcPrefix = "/tidegraph.v1.TideGraphService/"
 
-func (fc *FlightClient) invokeProto(ctx context.Context, method string, req protoWireMarshal, resp protoWireUnmarshal) error {
-	conn, rpcCtx, err := fc.grpcConnCtx(ctx)
+func (c *Client) invokeProto(ctx context.Context, method string, req protoWireMarshal, resp protoWireUnmarshal) error {
+	conn, rpcCtx, err := c.grpcConnCtx(ctx)
 	if err != nil {
 		return err
 	}
@@ -1114,11 +1101,11 @@ func (fc *FlightClient) invokeProto(ctx context.Context, method string, req prot
 }
 
 // Healthz queries the co-hosted HTTP/1.1 `GET /readyz` probe on `tidegraphd`'s unified port.
-func (fc *FlightClient) Healthz(ctx context.Context) (HealthStatus, error) {
-	fc.mu.RLock()
-	closed := fc.closed
-	addr := fc.addr
-	fc.mu.RUnlock()
+func (c *Client) Healthz(ctx context.Context) (HealthStatus, error) {
+	c.mu.RLock()
+	closed := c.closed
+	addr := c.addr
+	c.mu.RUnlock()
 	if closed {
 		return HealthStatus{}, ErrClosedHandle
 	}
@@ -1148,111 +1135,111 @@ func (fc *FlightClient) Healthz(ctx context.Context) (HealthStatus, error) {
 }
 
 // PingService invokes `TideGraphService.Ping` over Protobuf gRPC.
-func (fc *FlightClient) PingService(ctx context.Context) (ServicePingStatus, error) {
+func (c *Client) PingService(ctx context.Context) (ServicePingStatus, error) {
 	var out ServicePingStatus
-	err := fc.invokeProto(ctx, "Ping", emptyWireReq{}, &out)
+	err := c.invokeProto(ctx, "Ping", emptyWireReq{}, &out)
 	return out, err
 }
 
 // MountSpace mounts or replaces a multi-tenant MVCC graph space in `tidegraphd`.
-func (fc *FlightClient) MountSpace(ctx context.Context, req MountSpaceRequest) (SpaceInfo, error) {
+func (c *Client) MountSpace(ctx context.Context, req MountSpaceRequest) (SpaceInfo, error) {
 	var out SpaceInfo
-	err := fc.invokeProto(ctx, "MountSpace", req, &out)
+	err := c.invokeProto(ctx, "MountSpace", req, &out)
 	return out, err
 }
 
 // UnmountSpace unloads a mounted graph space and frees its memory / cached segments.
-func (fc *FlightClient) UnmountSpace(ctx context.Context, spaceID string) (bool, error) {
+func (c *Client) UnmountSpace(ctx context.Context, spaceID string) (bool, error) {
 	var out boolFlagWireResp
-	err := fc.invokeProto(ctx, "UnmountSpace", spaceIDWireReq{spaceID: spaceID}, &out)
+	err := c.invokeProto(ctx, "UnmountSpace", spaceIDWireReq{spaceID: spaceID}, &out)
 	return out.flag, err
 }
 
 // GetSpace returns metadata and current watermark for `spaceID`, ensuring `applied_seq >= minRequiredSeq`
 // via Read-Your-Writes catch-up when `minRequiredSeq > 0`.
-func (fc *FlightClient) GetSpace(ctx context.Context, spaceID string, minRequiredSeq int64) (SpaceInfo, error) {
+func (c *Client) GetSpace(ctx context.Context, spaceID string, minRequiredSeq int64) (SpaceInfo, error) {
 	var out SpaceInfo
-	err := fc.invokeProto(ctx, "GetSpace", spaceIDWireReq{spaceID: spaceID, minRequiredSeq: minRequiredSeq}, &out)
+	err := c.invokeProto(ctx, "GetSpace", spaceIDWireReq{spaceID: spaceID, minRequiredSeq: minRequiredSeq}, &out)
 	return out, err
 }
 
 // ListSpaces lists all multi-tenant graph spaces currently managed by `tidegraphd`.
-func (fc *FlightClient) ListSpaces(ctx context.Context) ([]SpaceInfo, error) {
+func (c *Client) ListSpaces(ctx context.Context) ([]SpaceInfo, error) {
 	var out listSpacesWireResp
-	err := fc.invokeProto(ctx, "ListSpaces", emptyWireReq{}, &out)
+	err := c.invokeProto(ctx, "ListSpaces", emptyWireReq{}, &out)
 	return out.spaces, err
 }
 
 // HibernateSpace flushes `spaceID` to a 64B-aligned Arrow IPC snapshot on disk and releases RAM
 // until the next read or write transparently `mmap`-wakes it.
-func (fc *FlightClient) HibernateSpace(ctx context.Context, spaceID string) (bool, error) {
+func (c *Client) HibernateSpace(ctx context.Context, spaceID string) (bool, error) {
 	var out boolFlagWireResp
-	err := fc.invokeProto(ctx, "HibernateSpace", spaceIDWireReq{spaceID: spaceID}, &out)
+	err := c.invokeProto(ctx, "HibernateSpace", spaceIDWireReq{spaceID: spaceID}, &out)
 	return out.flag, err
 }
 
 // InternSpaceNodes interns external string/UUIDv7 vertex keys into `spaceID`'s persistent `u32` dictionary.
-func (fc *FlightClient) InternSpaceNodes(ctx context.Context, spaceID string, keys []string) ([]uint32, error) {
+func (c *Client) InternSpaceNodes(ctx context.Context, spaceID string, keys []string) ([]uint32, error) {
 	var out internNodesWireResp
-	err := fc.invokeProto(ctx, "InternSpaceNodes", internNodesWireReq{spaceID: spaceID, keys: keys}, &out)
+	err := c.invokeProto(ctx, "InternSpaceNodes", internNodesWireReq{spaceID: spaceID, keys: keys}, &out)
 	return out.ids, err
 }
 
 // ResolveSpaceNodes batch-resolves dense `u32` vertex IDs back to their external string/UUIDv7 keys
 // in `O(len(ids))` without scanning the full space dictionary. Unmapped IDs return `""`.
-func (fc *FlightClient) ResolveSpaceNodes(ctx context.Context, spaceID string, ids []uint32) ([]string, error) {
+func (c *Client) ResolveSpaceNodes(ctx context.Context, spaceID string, ids []uint32) ([]string, error) {
 	var out resolveNodesWireResp
-	err := fc.invokeProto(ctx, "ResolveSpaceNodes", resolveNodesWireReq{spaceID: spaceID, ids: ids}, &out)
+	err := c.invokeProto(ctx, "ResolveSpaceNodes", resolveNodesWireReq{spaceID: spaceID, ids: ids}, &out)
 	return out.keys, err
 }
 
 // ApplyDelta applies an atomic micro-CSR delta batch (upserts, tombstones, node types) and advances
 // `spaceID`'s watermark to `req.SeqID`.
-func (fc *FlightClient) ApplyDelta(ctx context.Context, req ApplyDeltaRequest) (SpaceInfo, error) {
+func (c *Client) ApplyDelta(ctx context.Context, req ApplyDeltaRequest) (SpaceInfo, error) {
 	var out SpaceInfo
-	err := fc.invokeProto(ctx, "ApplyDelta", req, &out)
+	err := c.invokeProto(ctx, "ApplyDelta", req, &out)
 	return out, err
 }
 
 // SyncSpaceDelta pulls missing `seq_id > applied_seq` rows from PostgreSQL up to `req.MinRequiredSeq`.
-func (fc *FlightClient) SyncSpaceDelta(ctx context.Context, req SyncSpaceDeltaRequest) (SpaceInfo, error) {
+func (c *Client) SyncSpaceDelta(ctx context.Context, req SyncSpaceDeltaRequest) (SpaceInfo, error) {
 	var out SpaceInfo
-	err := fc.invokeProto(ctx, "SyncSpaceDelta", req, &out)
+	err := c.invokeProto(ctx, "SyncSpaceDelta", req, &out)
 	return out, err
 }
 
 // CompactSpace merges pending L1 micro-CSR segments into the L0 base CSR (optionally reclaiming `u32` vertex ID holes).
-func (fc *FlightClient) CompactSpace(ctx context.Context, req CompactSpaceRequest) (CompactSpaceResult, error) {
+func (c *Client) CompactSpace(ctx context.Context, req CompactSpaceRequest) (CompactSpaceResult, error) {
 	var out CompactSpaceResult
-	err := fc.invokeProto(ctx, "CompactSpace", req, &out)
+	err := c.invokeProto(ctx, "CompactSpace", req, &out)
 	return out, err
 }
 
 // QueryContextSubgraph extracts a bounded GraphRAG core subgraph (sublinear bidirectional ACL push +
 // hub damping + Steiner bridges + Roaring/type masks) after verifying `applied_seq >= req.MinRequiredSeq`.
-func (fc *FlightClient) QueryContextSubgraph(ctx context.Context, req ContextSubgraphRequest) (ContextSubgraphResponse, error) {
+func (c *Client) QueryContextSubgraph(ctx context.Context, req ContextSubgraphRequest) (ContextSubgraphResponse, error) {
 	var out ContextSubgraphResponse
-	err := fc.invokeProto(ctx, "QueryContextSubgraph", req, &out)
+	err := c.invokeProto(ctx, "QueryContextSubgraph", req, &out)
 	return out, err
 }
 
 // QueryCausalSubgraph extracts a cross-hop monotonic temporal causal subgraph (`t_{k+1} >= t_k` or `>`)
 // after verifying `applied_seq >= req.MinRequiredSeq`.
-func (fc *FlightClient) QueryCausalSubgraph(ctx context.Context, req CausalSubgraphRequest) (CausalSubgraphResponse, error) {
+func (c *Client) QueryCausalSubgraph(ctx context.Context, req CausalSubgraphRequest) (CausalSubgraphResponse, error) {
 	var out CausalSubgraphResponse
-	err := fc.invokeProto(ctx, "QueryCausalSubgraph", req, &out)
+	err := c.invokeProto(ctx, "QueryCausalSubgraph", req, &out)
 	return out, err
 }
 
 // RunPGPipeline executes a single-flight Zero-ETL PostgreSQL graph build & analytics pipeline on `tidegraphd`,
 // invoking `onProgress` (when non-nil) for each streamed stage and returning the final stage snapshot.
 // Cancelling `ctx` aborts the in-flight pipeline at the next stage boundary and releases the per-space lock.
-func (fc *FlightClient) RunPGPipeline(
+func (c *Client) RunPGPipeline(
 	ctx context.Context,
 	req RunPGPipelineRequest,
 	onProgress func(PipelineProgress),
 ) (PipelineProgress, error) {
-	conn, rpcCtx, err := fc.grpcConnCtx(ctx)
+	conn, rpcCtx, err := c.grpcConnCtx(ctx)
 	if err != nil {
 		return PipelineProgress{}, err
 	}

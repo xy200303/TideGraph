@@ -39,7 +39,6 @@ from tidegraph.graph import (
     ContextNodeInfo,
     ContextSubgraphOutput,
     Graph,
-    PropertyFilter,
     TriangleStats,
 )
 from tidegraph.io import (
@@ -91,7 +90,6 @@ from tidegraph.programmable import (
     block_shared_features,
     block_window,
     build_edges,
-    build_pairwise,
     clamp,
     cosine,
     dice,
@@ -149,7 +147,6 @@ __all__ = [
     "IoError",
     "MetaStore",
     "PropagateOutput",
-    "PropertyFilter",
     "SnapshotWatermark",
     "TideGraphError",
     "TideGraphRuntimeError",
@@ -164,7 +161,6 @@ __all__ = [
     "block_shared_features",
     "block_window",
     "build_edges",
-    "build_pairwise",
     "clamp",
     "compact_to_ipc",
     "connect_cluster",

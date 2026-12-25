@@ -58,17 +58,20 @@ func ExampleScanCSV() {
 	fmt.Println(local.Nodes, local.Edges)
 }
 
-// Connecting to single-process tidegraphd workers over raw TCP. Works without cgo.
-func ExampleDialCluster() {
-	cluster, err := tidegraph.DialCluster(tidegraph.ClusterConfig{
-		Peers: []string{"10.0.0.1:7687", "10.0.0.2:7687"},
+// Connecting to `tidegraphd --listen` over unified single-port gRPC + Apache Arrow Flight (`CGO_ENABLED=0`).
+func ExampleDial() {
+	client, err := tidegraph.Dial(tidegraph.ClientConfig{
+		Addr:  "127.0.0.1:7687",
+		Token: "my-cluster-token",
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer cluster.Close()
+	defer client.Close()
 
-	if err := cluster.PingPeers(context.Background(), 2000); err != nil {
+	status, err := client.PingService(context.Background())
+	if err != nil {
 		log.Fatal(err)
 	}
+	fmt.Println(status.Status, status.Engine)
 }

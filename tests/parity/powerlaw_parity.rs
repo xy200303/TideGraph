@@ -1667,7 +1667,7 @@ fn named_column_features_csv_and_out_of_core_scan_features_parity() {
 fn dynamic_delta_overlay_temporal_window_and_arrow_properties_parity() {
     use arrow_array::{BooleanArray, Float64Array, Int64Array, StringArray};
     use arrow_schema::{DataType, Field, Schema};
-    use tidegraph::{ArrowEdgeOpts, PropertyPredicate, RecordBatch};
+    use tidegraph::{ArrowEdgeOpts, RecordBatch};
 
     // 1. Dynamic `DeltaOverlay`: incremental O(1) add/update/tombstone before & after compaction
     let mut g = tg::import_temporal_edges(
@@ -1806,20 +1806,12 @@ fn dynamic_delta_overlay_temporal_window_and_arrow_properties_parity() {
     )
     .unwrap();
     g_arrow.set_node_properties(Some(node_batch)).unwrap();
-
-    let e_filtered = g_arrow
-        .filter_edges_by_properties(&[
-            PropertyPredicate::in_strs("rel_kind", ["binds", "inhibits"]),
-            PropertyPredicate::range_i64("ts_ms", 100, 350),
-        ])
-        .unwrap();
-    assert_eq!(e_filtered.num_edges(), 3);
-
-    let n_filtered = e_filtered
-        .filter_nodes_by_properties(&[
-            PropertyPredicate::eq_bool("validated", true),
-            PropertyPredicate::range_f64("confidence", 0.80, 1.0),
-        ])
+    assert!(g_arrow.node_properties().unwrap().is_some());
+    let mask = tg::encode_roaring(&[0, 1, 2]).unwrap();
+    let n_filtered = g_arrow
+        .filter_time_window(100, 350)
+        .unwrap()
+        .filter_nodes_roaring(&mask)
         .unwrap();
     assert_eq!(n_filtered.num_nodes(), 3);
     assert_eq!(n_filtered.num_edges(), 3);
@@ -2457,7 +2449,7 @@ fn parity_programmable_edge_kernel_blocking_and_implicit_graph() {
     let g_lsh = tg::build_from_kernel_on(&nodes, &spec_lsh, Engine::Cpu).unwrap();
     assert!(g_lsh.num_edges() > 0);
 
-    // Two-stage `map_edges_kernel` refinement & `build_pairwise` native closure:
+    // Two-stage `map_edges_kernel` refinement:
     let refine_spec = EdgeKernelSpec::new(KernelExpr::binary(
         BinaryOp::Mul,
         KernelExpr::EdgeWeight,
@@ -2473,16 +2465,6 @@ fn parity_programmable_edge_kernel_blocking_and_implicit_graph() {
     .with_top_k(3);
     let g_refined = g_cpu.map_edges_kernel(Some(&nodes), &refine_spec).unwrap();
     assert!(g_refined.num_edges() <= g_cpu.num_edges());
-
-    let g_pair = tg::build_pairwise(20, 3, 0.2, true, |u, v| {
-        if v > u {
-            Some(1.0 / ((v - u) as f32))
-        } else {
-            None
-        }
-    })
-    .unwrap();
-    assert_eq!(g_pair.degree(0).unwrap(), 3);
 
     // Distributed 3-worker CPU parity on `build_from_kernel`:
     let mut cpu_workers: Vec<WorkerServer> = Vec::new();
@@ -3286,41 +3268,47 @@ fn redb_local_meta_store_dictionary_watermark_and_delta_replay() {
         store
             .set_watermark("tenant_kg", 100, Some("snap_v100"))
             .unwrap();
-        store
-            .append_delta("tenant_kg", 101, &[(1, 2, 2.5)], &[(0, 1)])
+        let sp_ids = store
+            .intern_space_nodes("tenant1:space", &["svc:a", "svc:b", "svc:a", "svc:c"])
             .unwrap();
-        store
-            .append_delta("tenant_kg", 102, &[(2, 3, 1.25)], &[])
-            .unwrap();
+        assert_eq!(sp_ids, vec![0, 1, 0, 2]);
     }
 
-    // 2. Reopen store from disk (simulating process restart) and replay delta onto base graph:
+    // 2. Reopen store from disk (simulating process restart) and verify watermarks + space dictionary:
     {
         let reopened = tg::LocalMetaStore::open(&db_path).unwrap();
         assert_eq!(reopened.num_interned_nodes().unwrap(), 3);
         let wm = reopened.get_watermark("tenant_kg").unwrap().unwrap();
         assert_eq!(wm.last_seq_id, 100);
         assert_eq!(wm.snapshot_path.as_deref(), Some("snap_v100"));
+        assert_eq!(
+            reopened
+                .resolve_space_nodes("tenant1:space", &[2, 999, 0])
+                .unwrap(),
+            vec!["svc:c".to_string(), String::new(), "svc:a".to_string()]
+        );
 
         let mut g = tg::import_edges(Some(3), &[(0, 1, 1.0), (0, 2, 1.0)], true).unwrap();
         g.set_auto_compact_threshold(100_000);
-        let max_seq = g.apply_meta_delta(&reopened, "tenant_kg").unwrap();
-        assert_eq!(max_seq, Some(102));
+        g.add_edges(&[(1, 2, 2.5), (2, 3, 1.25)]).unwrap();
+        g.remove_edges(&[(0, 1)]).unwrap();
         assert!(!g.has_edge(0, 1).unwrap());
         assert_eq!(g.edge_weight(1, 2).unwrap(), Some(2.5));
         assert_eq!(g.edge_weight(2, 3).unwrap(), Some(1.25));
-        assert!(g.pending_delta_edges() > 0);
 
-        // 3. Compact to IPC and prune delta log up to 102:
         let ipc_snap = tmp_dir.join("snap_v102");
         g.compact_to_ipc(&ipc_snap).unwrap();
         reopened
             .set_watermark("tenant_kg", 102, Some(&ipc_snap.to_string_lossy()))
             .unwrap();
-        let pruned = reopened.clear_delta_up_to("tenant_kg", 102).unwrap();
-        assert_eq!(pruned, 2);
-        let (rem_seq, rem_overlay) = reopened.load_delta_overlay("tenant_kg").unwrap();
-        assert!(rem_seq.is_none() && rem_overlay.is_empty());
+        assert_eq!(
+            reopened
+                .get_watermark("tenant_kg")
+                .unwrap()
+                .unwrap()
+                .last_seq_id,
+            102
+        );
     }
 
     let _ = std::fs::remove_dir_all(&tmp_dir);

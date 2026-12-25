@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Fail when `include/tidegraph.h` and the `tg-ffi` exports disagree.
 
-The header is generated with cbindgen but checked in, and the Go SDK ships a byte-identical copy of
-it for cgo. A new export that skips one of those three files compiles fine and then fails at link
-or run time, so this compares the symbol sets and the copy before that happens.
+`include/tidegraph.h` is maintained in lockstep with `crates/ffi/src/lib.rs`, and the Go SDK ships
+a byte-identical copy of it for cgo. A new export that skips one of those three files compiles fine
+and then fails at link or run time, so this compares the symbol sets and the copy before that
+happens.
 
-The check is textual on purpose: it does not need cbindgen, a compiler or the target triple, so it
-runs in the first CI job on any platform.
+The check is textual on purpose: it does not need a C compiler or the target triple, so it runs in
+the first CI job on any platform.
 """
 
 from __future__ import annotations

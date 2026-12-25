@@ -1,0 +1,134 @@
+---
+icon: Share2
+title: Distributed Computing & GraphScope
+description: Scale across machines with stateless single-process tidegraphd peer workers (supporting GPU shards, direct S3/GraphAr loading, and superstep checkpoints) or attach an Alibaba GraphScope cluster.
+---
+
+When a graph outgrows a single server's compute or RAM budget, TideGraph offers two pluggable distributed tracks:
+1. **Built-in Stateless Peer Mesh (`tg-distributed` / `tidegraphd`)**: One lightweight native binary per host—**no central Master, no ZooKeeper/etcd, and no JVM**;
+2. **External `GraphScope` Cluster Bridge (Python)**: Attach an existing Alibaba GraphScope (`grape-engine`) session under `engine="graphscope"` in one line.
+
+> **Zero implicit network calls**: `engine="auto"` routes strictly between local CPU and local GPU. Remote execution happens only when you explicitly request `engine="distributed"` (or a named cluster).
+
+---
+
+## 1. How `tidegraphd` Keeps Network Traffic Small
+
+Traditional distributed frameworks (such as Spark GraphX) bog down on power-law graphs because all-to-all edge shuffles saturate shared datacenter switches. `tg-distributed` avoids that in three ways:
+- **`1/P` vertex-partitioned shards + direct `GraphAr` loading**: Each of the `P` workers holds only `1/P` of the edge array (`1.10 MB` per worker at `P=8` on our 100K-node graph). When reading from a shared disk or `s3://` / `oss://` / `cos://` `GraphAr` directory, workers load only their assigned `[start_node..end_node)` chunks directly—cutting wire bytes by **2.6×–3.5×**.
+- **Sparse boundary-vertex exchange over `Apache Arrow Flight`**: Workers keep persistent HTTP/2 `DoExchange` streams open and exchange only vertices with cross-partition edges (**40%+ traffic reduction** over full-vector broadcast).
+- **Distributed GPU workers (`--engine gpu`)**: Starting workers with `--engine gpu` caches each worker's `1/P` partition shard in its local GPU VRAM across supersteps while exchanging only compact boundary vectors over the network.
+
+### A. Start a Worker on Each Host
+
+```bash
+# Option A: Native binary (pass --engine gpu for multi-node GPU execution)
+tidegraphd --listen 0.0.0.0:7687 --engine auto --token my-cluster-secret
+
+# Option B: Directly from the prebuilt Python wheel
+python -m tidegraph worker --listen 0.0.0.0:7687 --engine auto --token my-cluster-secret
+```
+
+### B. Connect & Execute Across Languages (with Superstep Checkpoints)
+
+<Tabs items={["Python", "Rust", "C++20", "Single-Host In-Process Mesh"]} groupId="tidegraph-sdk" persist>
+  <Tab value="Python">
+```python
+import tidegraph as tg
+
+cluster = tg.connect_cluster(
+    ["10.0.0.1:7687", "10.0.0.2:7687", "10.0.0.3:7687"],
+    name="distributed",
+    token="my-cluster-secret",
+    checkpoint_dir="./cluster_ckpts",
+    checkpoint_interval=10,
+)
+cluster.ping_all()
+
+huge = tg.scan_graphar("/shared/archive.graphar")
+pr = huge.pagerank(alpha=0.85, engine="distributed")
+labels, q = huge.leiden(resolution=1.0, engine="distributed")
+
+print("Wire traffic stats:", cluster.stats())
+```
+  </Tab>
+  <Tab value="Rust">
+```rust
+use std::path::Path;
+use tidegraph::{self as tg, ClusterOptions};
+
+fn main() -> tg::Result<()> {
+    let cluster = tg::connect_cluster_with_options(ClusterOptions {
+        peers: vec![
+            "10.0.0.1:7687".into(),
+            "10.0.0.2:7687".into(),
+            "10.0.0.3:7687".into(),
+        ],
+        name: Some("distributed".into()),
+        auth_token: Some("my-cluster-secret".into()),
+        checkpoint_dir: Some("./cluster_ckpts".into()),
+        checkpoint_interval: 10,
+    })?;
+    cluster.ping_all()?;
+
+    let huge = tg::scan_graphar(Path::new("/shared/archive.graphar"))?;
+    let pr = huge.pagerank_on(0.85, 50, 1e-6, cluster.engine())?;
+    println!("PR[0]={:.6}, TX bytes={}", pr.scores[0], cluster.stats().tx_bytes);
+    Ok(())
+}
+```
+  </Tab>
+  <Tab value="C++20">
+```cpp
+#include <tidegraph/tidegraph.hpp>
+
+tidegraph::connect_cluster({"10.0.0.1:7687", "10.0.0.2:7687", "10.0.0.3:7687"}, "distributed");
+tidegraph::set_engine_name("distributed");
+
+auto huge = tidegraph::scan_graphar("/shared/archive.graphar");
+auto pr = huge.pagerank(0.85f);
+```
+  </Tab>
+  <Tab value="Single-Host In-Process Mesh">
+Test multi-partition boundary exchange in memory without opening TCP sockets (`worker_engine` can be `"cpu"` or `"gpu"`):
+
+```python
+import tidegraph as tg
+
+cluster = tg.register_inproc_cluster(world_size=4, name="local_dist", worker_engine="cpu")
+g = tg.import_edges([(0, 1, 1.0), (1, 2, 1.0), (2, 3, 1.0)], directed=False, num_nodes=4)
+pr = g.pagerank(engine="local_dist")
+print(cluster.stats())
+```
+  </Tab>
+</Tabs>
+
+---
+
+## 2. Distributed Operator Support Matrix
+
+| Category | Supported Distributed Capabilities | Execution Mechanism |
+| --- | --- | --- |
+| **Graph Construction (4)** | `build_jaccard`, `build_minhash`, `build_cosine_knn`, `build_edges` (`@edge_kernel`) | Row tiles dispatched across workers with fused Top-K heap pruning and sorted CSR merge |
+| **Zero-Edge Bipartite Walk (1)** | `FeatureSet.implicit_ppr` | Sharded `Node -> Feature` scatter + `all_reduce` + `Feature -> Node` gather |
+| **Centrality & Custom Propagation (7)** | `pagerank` (+ 2-stage Hash Shuffle), `ppr`, `hits`, `eigenvector_centrality`, `katz_centrality`, `degree_centrality`, `propagate` | `1/P` local edge shards + sparse boundary-vertex `DoExchange` supersteps |
+| **Paths, Connectivity & Subgraphs (5)** | `bfs`, `sssp`, `wcc`, `distributed_subgraph`, `distributed_context_subgraph` | Active-frontier fan-out and cross-shard label relaxation |
+| **Communities & Local Structure (5)** | `leiden` (multi-level coarsening), `lpa`, `k_core`, `triangles`, `clustering_coefficient` | Coarsened distributed modularity refinement, Montresor `h`-index `k`-core, 2-phase DAG wedge intersection |
+
+Sequential DFS / all-pairs shortest-path operators (`astar`, `scc`, `toposort`, `mst`, `articulation_points`, `bridges`, `louvain`, `betweenness_centrality`) return `BackendUnsupported` immediately when `engine="distributed"` is requested.
+
+---
+
+## 3. Attaching an Alibaba `GraphScope` Cluster (Python)
+
+```python
+import graphscope
+import tidegraph as tg
+
+sess = graphscope.session(addr="10.0.0.10:9090")
+tg.backends.register_graphscope(sess)  # registers engine="graphscope"
+
+g = tg.scan_graphar("./archive.graphar")
+pr = g.pagerank(alpha=0.85, engine="graphscope")
+labels, modularity = g.louvain(engine="graphscope")
+```

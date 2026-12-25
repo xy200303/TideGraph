@@ -1,44 +1,87 @@
 ---
 icon: Blocks
-title: Internals
-description: Crate layout, dependency direction, zero-copy CSR adapters, and cross-backend parity tests.
+title: System Architecture
+description: Why TideGraph is architected the way it is—the four physical bottlenecks it solves, its 12-crate one-way Rust workspace, 64B-aligned CSR & lock-free MVCC spaces, the cross-hardware Kernel IR compiler, and five engineering red lines.
 ---
 
-The workspace (`crates/{tidegraph, model, backend, core, kernels-cpu, kernels-gpu, analytics-cpu, analytics-gpu, runtime, distributed, server, ffi}`) and the language bindings follow five engineering rules.
+To understand how TideGraph works under the hood, start with the four physical bottlenecks that break traditional graph tools, then follow how TideGraph organizes RAM, disk chunks, GPUs, and network streams into one pipeline. Pair this chapter with [Technology Stack & Trade-offs](/en/architecture/tech-stack) for the rationale behind every storage, protocol, and library choice.
 
 <ArchitectureDiagram lang="en" />
 
-## 1. Five Architectural Red Lines
+---
 
-1. **Zero Compile-Time GPU Driver Coupling & Strict Explicit-GPU Fail-Fast**: Default `cargo build` compiles pure-CPU crates (`tg-kernels-cpu`, `tg-analytics-cpu`) and excludes GPU crates from `default-members`. Dynamic CUDA PTX (`cudarc`) and cross-vendor `wgpu` shaders live in `tg-kernels-gpu` and `tg-analytics-gpu` behind `--features gpu`. Explicit `Engine::Gpu` (`"gpu"`, `"cuda"`, `"wgpu"`) rejects CPU software rasterizers (`WARP` / `llvmpipe`) and fails fast without ever silently downgrading to CPU.
-2. **Panic-Proof FFI & Zero Non-Test `.unwrap()`**: Workspace `Cargo.toml` sets `unwrap_used = "deny"` and `expect_used = "deny"`. Every `extern "C"` entrypoint in `tg-ffi` runs inside `std::panic::catch_unwind` and transfers bulk CSR arrays zero-copy via the Apache Arrow C Data Interface (`ArrowArray` / `ArrowSchema`).
-3. **Pluggable Distributed Backends Without Unidirectional Rings or Rate Limiters**: CPU, GPU, external clusters (`GraphScopeBackend`), and single-process `tg-distributed` workers mount into `BackendRegistry`. Inter-worker communication uses sparse boundary-vertex P2P exchange and `O(log P)` collective reductions over persistent `Apache Arrow Flight` (`FlightService::do_exchange`) bidirectional HTTP/2 streams co-hosted with `TideGraphService` gRPC, with direct worker-side local or `object_store` `GraphAr` loading and exposed `TransportStats`.
-4. **Zero Hot-Loop Heap Allocation & No Dense Tile Matrices**: Node- and edge-level hot loops reuse pre-allocated `TopKHeapWorkspace` slabs (`tile_nodes * top_k`) and fuse intersection / dot-product evaluation, threshold `τ` filtering, and Top-`K` min-heap replacement inside registers.
-5. **Zero Compute Duplication in Language SDKs**: Python, Go, and C++20 SDKs contain only handle lifecycle management, error translation, and zero-copy buffer views.
+## 1. The Four Physical Bottlenecks TideGraph Solves
 
-## 2. Memory Layout of `CsrGraph`, `petgraph::visit` Zero-Copy Adapter & `DiskGraphCatalog`
+1. **Power-Law Super-Hub Clique Explosion**
+   Real-world tags, keywords, and knowledge-graph entities follow steep power-law distributions. A single high-frequency tag attached to `1,000,000` items creates `~5 × 10^11` (`500 billion`) candidate pairs under naive inverted-index expansion. TideGraph reorders features by global rarity for lossless PPJoin prefix pruning and fuses thresholding + Top-K min-heap updates inside registers so an `N × N` dense matrix never exists.
+2. **Vertex-vs-Edge Asymmetry Causing OOM**
+   On a graph with `100M` vertices and `5B` directed edges, a per-vertex `f32` score vector takes just **`400 MB`**, whereas the edge topology takes **`40 GB–80 GB`**. TideGraph's dual-state `Graph` handle unifies `InMemory` CSR with `< 1 MB` `DiskScanned` out-of-core streaming—keeping compact vertex states in RAM/VRAM while streaming disk edge chunks through a two-slot ping-pong window.
+3. **All-to-All Distributed Shuffles Saturating Datacenter Networks**
+   Instead of broadcasting massive intermediate edge tuples across all workers, `tg-distributed` (`tidegraphd`) runs as a stateless peer mesh where each worker holds `1/P` of the topology (loaded directly from shared disk or S3/OSS/COS `GraphAr` chunks) and exchanges only sparse cross-partition boundary vertices over persistent `Apache Arrow Flight` `DoExchange` HTTP/2 streams.
+4. **Dual-Database Complexity in Online Applications**
+   Rather than forcing teams to run and sync a heavy transactional graph database alongside PostgreSQL, TideGraph acts as **PostgreSQL's Zero-ETL in-memory compute projection**: transactions stay in PG, TideGraph streams snapshots via binary `COPY`, absorbs live edits in lock-free MVCC micro-deltas, and enforces strict **Read-Your-Writes** consistency via `space.head_seq` + `MinRequiredSeq`.
 
-### `CsrGraph` (`tg-core`)
+---
 
-Every in-memory graph stores three flat, 64-byte Arrow-aligned contiguous arrays with canonically sorted ascending neighbor IDs per row:
+## 2. The 12-Crate One-Way Rust Workspace
 
-- `indptr: Vec<i64>` — row pointer array of length `N + 1`.
-- `indices: Vec<u32>` — destination vertex IDs of length `|E|` (enabling `O(log d_u)` binary search in `has_edge` and `edge_weight`).
-- `weights: Vec<f32>` — edge weights / similarity scores of length `|E|`.
-- `incoming_csc: OnceLock<IncomingCscIndex>` — lazily constructed incoming transpose index for `O(1)` `in_degree(u)` and lock-free Pull SpMV.
+All core computation lives in a strict DAG of **12 Rust crates**, wrapped by thin lifecycle/zero-copy bindings for Python, Go, and C++20:
 
-`tg-core` implements `petgraph::visit` traits (`GraphBase`, `Visitable` with dense bitset `BitVisitMap`, `IntoNeighbors`, `IntoEdgeReferences`, `NodeCompactIndexable`) directly on `CsrGraph`, allowing `rustworkx-core` algorithms (exact Brandes `betweenness_centrality`, heuristic `astar`) to run directly over `CsrGraph` with **zero graph copying**.
+`tidegraph / tg-server / tg-ffi` → `tg-distributed` → `tg-runtime` → `tg-analytics-{cpu,gpu}` → `tg-kernels-{cpu,gpu}` → `tg-backend` → `tg-model` → `tg-core`
 
-### `DiskGraphCatalog` (`< 1 MB` Out-of-Core Handle)
+| Layer | Crates | Responsibility |
+| --- | --- | --- |
+| **1. Storage & Core Data Structures** | `crates/core` (`tg-core`) | 64-byte-aligned `CsrGraph` (implementing zero-copy `petgraph::visit` traits), `< 1 MB` `DiskGraphCatalog`, lock-free `SnapshotSpace` & `SpaceManager`, `ContextSubgraph`, `CausalSubgraph`, 32-bit `RoaringBitmap` masked operators, embedded `redb` `LocalMetaStore`, and CSV / PostgreSQL binary `COPY` / GraphAr / S3 `object_store` / Arrow IPC `mmap` I/O |
+| **2. Views & Plugin Contracts** | `crates/model` (`tg-model`)<br/>`crates/backend` (`tg-backend`) | Type-erased `BackendCache` (attaching lazy VRAM handles without generic pollution), open `Engine` routing, `AnalyticsPlugin` / `KernelPlugin` registry, and the portable **Kernel IR** AST |
+| **3. Isolated Graph Builders** | `crates/kernels-cpu`<br/>`crates/kernels-gpu` | **CPU** (default build): PPJoin exact Jaccard, 64B DOPH MinHash, `pulp` AVX-512/AVX2/NEON tiled Cosine GEMM, `@edge_kernel` evaluator;<br/>**GPU** (`--features gpu`): dynamic `cudarc` CUDA PTX & cross-vendor `wgpu` WGSL construction shaders |
+| **4. Isolated Analytics Kernels** | `crates/analytics-cpu`<br/>`crates/analytics-gpu` | **CPU** (default build): 26 centrality, shortest-path, connectivity, Leiden/Louvain/LPA, and DAG triangle kernels + out-of-core streams;<br/>**GPU** (`--features gpu`): 64-thread cooperative super-hub workgroups, out-of-core GPU streams, and runtime WGSL `propagate` shaders |
+| **5. Unified Handle & Router** | `crates/runtime` (`tg-runtime`) | Dual-state `Graph`, `FeatureSet`, `VectorSet`, and `ImplicitGraph` handles, 4-level `Engine` priority router, atomic `manifest.json` checkpoints, and Cosmograph HTML serializer |
+| **6. Peer Distributed Mesh** | `crates/distributed` (`tg-distributed`) | Stateless `Apache Arrow Flight` `DoExchange` peer mesh, 2-stage Hash Shuffle, multi-level coarsening distributed Leiden, cross-shard subgraph fan-out, and `TransportStats` |
+| **7. Facade, Daemon & C99 FFI** | `crates/tidegraph`<br/>`crates/server` (`tidegraphd`)<br/>`crates/ffi` (`tg-ffi`) | Public Rust facade `tidegraph`; single-port `tidegraphd` co-hosting `TideGraphService` gRPC + `Arrow Flight` + `/readyz`; panic-guarded 132-symbol C99 ABI `libtidegraph_ffi` |
 
-For `scan_graphar` and `scan_ipc`, `DiskGraphCatalog` stores only per-chunk vertex ranges (`chunk_row_offsets`) and file paths (`< 1 MB` RAM), feeding `stream_chunks_ping_pong` (`sync_channel(1)`) and chunk-indexed `subgraph_on_demand`.
+> **Why keep `*-gpu` in separate crates excluded from `default-members`?**
+> Pure-CPU builds (`cargo build`) don't even compile `wgpu` or `cudarc` dependencies—shrinking compile times, binary size, and physically guaranteeing zero accidental GPU driver linkage on headless servers.
 
-## 3. Cross-Backend Parity Suite (`tests/parity/powerlaw_parity.rs`)
+---
 
-Every similarity and analytics operator is verified on synthetic power-law graphs with 80%-skew super-hub features:
+## 3. Memory Layout & Lock-Free MVCC Concurrency
 
-- `exact_join_cpu_simd` == `exact_join_cpu_roaring` == `O(N^2)` brute-force oracle (100% identical Top-`K` edge sets and weights).
-- `cosine_knn_cpu_simd` (`pulp` Tiled GEMM) == `O(N^2 D)` brute-force cosine oracle.
-- In-memory `import_*` == `< 1 MB` `scan_graphar` & `scan_ipc` out-of-core Ping-Pong streaming (`pagerank`, `wcc`, `k_core`, `lpa`, `degree_centrality`, `subgraph`).
-- Single-node build & analytics == 3-worker `tg-distributed` Arrow Flight `DoExchange` mesh (including direct `DiskScanned` GraphAr worker loading, Bearer token auth, and checkpoint resume) == 4-worker `InProcTransport` sparse-boundary mesh.
-- Physical GPU parity across cooperative 64-thread super-hub WGSL workgroups, out-of-core `DiskScanned` GPU streaming, and explicit `Engine::Gpu` / `Engine::named` fail-fast checks.
+### A. 64-Byte-Aligned Pay-for-What-You-Use `CsrGraph`
+
+Every in-memory graph stores neighbors sorted ascending per row in 64-byte-aligned arrays compatible with AVX-512 cache lines and Apache Arrow:
+- **Core arrays**: `indptr: Vec<i64>` (`N + 1`), `indices: Vec<u32>` (`|E|`), and `weights: Vec<f32>` (`|E|`)—taking just **`8.77 MB`** for 100K nodes / 1M edges (vs `> 320 MB` in `NetworkX`).
+- **Optional zero-overhead columns**: `node_types: Option<Vec<u16>>`, `edge_types: Option<Vec<u16>>`, `timestamps_ms: Option<Vec<i64>>`, `edge_seq_ids: Option<Vec<i64>>`, and passive Arrow `RecordBatch` attachments cost **zero bytes** when unused and keep temporal/ontology scans contiguous when present.
+- **Lazy O(1) caches**: Incoming CSC transpose (`OnceLock<IncomingCscIndex>`) and external name lookup (`OnceLock<AHashMap<String, u32>>`) build once on demand.
+
+### B. Lock-Free `ArcSwap` Snapshots & Zero-Allocation Delta Row Merging
+
+Inside `tidegraphd`, `SnapshotSpace` serves concurrent readers and live writers without lock contention:
+- **Wait-free reads via `ArcSwap<GraphSnapshot>`**: Readers atomically load an immutable `Arc<GraphSnapshot>` without blocking concurrent `ApplyDelta` calls.
+- **Zero per-vertex heap allocation (`SnapshotRowScratch`)**: Each `MicroDeltaSegment` precomputes `RoaringBitmap` touched-vertex bitmaps (`touched_out` / `touched_in`). Untouched vertices stream directly from the base CSR slice with zero binary searches and zero allocations; touched vertices merge base and delta segments inside a reusable caller-owned `SnapshotRowScratch` buffer (`p50 = 273.7 μs` read latency under 6 reader threads + continuous delta writes).
+- **Gapless Read-Your-Writes watermarks (`space.head_seq` + `MinRequiredSeq`)**: Because PostgreSQL `BIGSERIAL` `nextval` order does not match transaction commit order, polling `WHERE seq_id > last_seq` silently drops out-of-order commits. Incrementing a space-scoped `head_seq` row watermark in PG and passing `MinRequiredSeq = head_seq` on reads lets `tidegraphd` catch up any missing rows before answering—eliminating stale reads and dropped edges.
+
+---
+
+## 4. Cross-Hardware Programmable Kernel IR Pipeline
+
+```text
+Python @edge_kernel / @message_kernel AST   or   Rust / Go / C++ JSON KernelExpr
+                                   │
+                 Static validation & bounded-expression check
+                                   ▼
+                      Hardware-Agnostic Kernel IR
+       ├──▶ Multi-core CPU: flat bytecode evaluator over Rayon tiles (zero per-node alloc)
+       ├──▶ Physical GPU: runtime transpilation to WGSL compute shaders via wgpu
+       ├──▶ Out-of-Core: streaming evaluation over 2-slot ping-pong disk chunks
+       └──▶ Distributed Mesh: dispatched to tidegraphd workers with sparse boundary reduction
+```
+
+---
+
+## 5. Five Non-Negotiable Engineering Red Lines
+
+1. **Zero mandatory GPU drivers in default builds, and zero silent CPU fallback on explicit GPU/distributed requests** (`WARP`/`llvmpipe` software adapters are rejected);
+2. **Zero panics across FFI and zero `.unwrap()` / `.expect()` in non-test library code** (enforced workspace-wide via Clippy `deny` and `catch_unwind` across all 132 C99 symbols);
+3. **Single-port standard protocols (`tonic` gRPC + `Apache Arrow Flight`) with partition-pruned wire traffic** (no unidirectional rings, no custom framing black boxes, no artificial bandwidth throttles);
+4. **Zero per-vertex heap allocation in hot loops and zero dense `N × N` similarity matrix materialization**;
+5. **Thin language SDKs with 100% of compute and scheduling in Rust**, continuously verified across `tests/parity/powerlaw_parity.rs` and the 134-test adversarial suite `benchmarks/robustness_eval.rs`.

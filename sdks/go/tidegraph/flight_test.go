@@ -39,22 +39,22 @@ func TestPureGoRoaringEncodeDecodeRoundtrip(t *testing.T) {
 	}
 }
 
-func TestFlightClientInvalidConfigAndClosedHandle(t *testing.T) {
-	if _, err := DialFlight(FlightConfig{Addr: "   "}); !errors.Is(err, ErrInvalidConfig) {
-		t.Fatalf("DialFlight(empty) = %v, want ErrInvalidConfig", err)
+func TestClientInvalidConfigAndClosedHandle(t *testing.T) {
+	if _, err := Dial(ClientConfig{Addr: "   "}); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("Dial(empty) = %v, want ErrInvalidConfig", err)
 	}
-	fc, err := DialFlight(FlightConfig{Addr: "127.0.0.1:19999"})
+	cl, err := Dial(ClientConfig{Addr: "127.0.0.1:19999"})
 	if err != nil {
-		t.Fatalf("DialFlight: %v", err)
+		t.Fatalf("Dial: %v", err)
 	}
-	if err := fc.Close(); err != nil {
+	if err := cl.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if err := fc.Close(); err != nil {
+	if err := cl.Close(); err != nil {
 		t.Fatalf("second Close: %v", err)
 	}
-	if _, err := fc.Ping(context.Background()); !errors.Is(err, ErrClosedHandle) {
-		t.Fatalf("Ping after Close = %v, want ErrClosedHandle", err)
+	if _, err := cl.PingService(context.Background()); !errors.Is(err, ErrClosedHandle) {
+		t.Fatalf("PingService after Close = %v, want ErrClosedHandle", err)
 	}
 }
 
@@ -95,10 +95,10 @@ func freeLocalAddr(t *testing.T) string {
 	return addr
 }
 
-func TestFlightClientEndToEndWithTidegraphd(t *testing.T) {
+func TestClientEndToEndWithTidegraphd(t *testing.T) {
 	bin := locateTidegraphdBinary()
 	if bin == "" {
-		t.Skip("tidegraphd binary not found (set TIDEGRAPHD_BIN or build `cargo build -p tg-server --features flight,redb`); skipping live Flight integration")
+		t.Skip("tidegraphd binary not found (set TIDEGRAPHD_BIN or build `cargo build -p tg-server --features flight,redb`); skipping live integration")
 	}
 
 	addr := freeLocalAddr(t)
@@ -111,7 +111,7 @@ func TestFlightClientEndToEndWithTidegraphd(t *testing.T) {
 	cmd := exec.CommandContext(
 		ctxSrv,
 		bin,
-		"--flight-listen", addr,
+		"--listen", addr,
 		"--meta-db", metaDB,
 		"--engine", "cpu",
 		"--token", token,
@@ -124,59 +124,58 @@ func TestFlightClientEndToEndWithTidegraphd(t *testing.T) {
 		_ = cmd.Wait()
 	}()
 
-	client, err := DialFlight(FlightConfig{
+	client, err := Dial(ClientConfig{
 		Addr:  addr,
 		Token: token,
 	})
 	if err != nil {
-		t.Fatalf("DialFlight: %v", err)
+		t.Fatalf("Dial: %v", err)
 	}
 	defer client.Close()
 
 	// Wait up to 4s for tidegraphd gRPC listener to accept connections.
-	var status FlightPingStatus
+	var status ServicePingStatus
 	var pingErr error
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		pCtx, pCancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
-		status, pingErr = client.Ping(pCtx)
+		status, pingErr = client.PingService(pCtx)
 		pCancel()
 		if pingErr == nil {
 			break
 		}
-		// If tidegraphd exited early because it was built without `--features flight` or `--features redb`, skip cleanly.
 		if cmd.ProcessState != nil && cmd.ProcessState.Exited() {
 			t.Skipf("tidegraphd exited early (likely compiled without --features flight,redb): %v", pingErr)
 		}
 		time.Sleep(60 * time.Millisecond)
 	}
 	if pingErr != nil {
-		t.Skipf("tidegraphd did not serve Flight on %s (likely compiled without --features flight,redb): %v", addr, pingErr)
+		t.Skipf("tidegraphd did not serve on %s (likely compiled without --features flight,redb): %v", addr, pingErr)
 	}
 	if status.Status != "ok" || !status.HasMetaStore {
-		t.Fatalf("Ping status = %+v, want status=ok and HasMetaStore=true", status)
+		t.Fatalf("PingService status = %+v, want status=ok and HasMetaStore=true", status)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	// 1. Wrong token must be rejected by tidegraphd!
-	badClient, err := DialFlight(FlightConfig{Addr: addr, Token: "wrong-token"})
+	badClient, err := Dial(ClientConfig{Addr: addr, Token: "wrong-token"})
 	if err != nil {
-		t.Fatalf("DialFlight(bad): %v", err)
+		t.Fatalf("Dial(bad): %v", err)
 	}
 	defer badClient.Close()
-	if _, err := badClient.Ping(ctx); err == nil {
-		t.Fatal("expected unauthenticated Ping with wrong token to fail")
+	if _, err := badClient.PingService(ctx); err == nil {
+		t.Fatal("expected unauthenticated PingService with wrong token to fail")
 	}
 
-	// 2. Embedded redb InternNodes RPC:
-	ids, err := client.InternNodes(ctx, []string{"tenant1:alice", "tenant1:bob", "tenant1:alice", "tenant1:carol"})
+	// 2. Space-scoped embedded redb InternSpaceNodes RPC:
+	ids, err := client.InternSpaceNodes(ctx, "tenant1:dict", []string{"alice", "bob", "alice", "carol"})
 	if err != nil {
-		t.Fatalf("InternNodes: %v", err)
+		t.Fatalf("InternSpaceNodes: %v", err)
 	}
 	if len(ids) != 4 || ids[0] != 0 || ids[1] != 1 || ids[2] != 0 || ids[3] != 2 {
-		t.Fatalf("InternNodes = %v, want [0 1 0 2]", ids)
+		t.Fatalf("InternSpaceNodes = %v, want [0 1 0 2]", ids)
 	}
 
 	// 3. Stream Arrow RecordBatch edges via DoPut (`0-1-2` triangle + bridge `2-3` + `3-4-5` triangle):
@@ -193,7 +192,7 @@ func TestFlightClientEndToEndWithTidegraphd(t *testing.T) {
 		t.Fatalf("PutEdges: %v", err)
 	}
 	if info.NumNodes != 6 || info.NumEdges != 14 {
-		t.Fatalf("PutEdges HostedGraphInfo = %+v, want 6 nodes / 14 undirected CSR edges", info)
+		t.Fatalf("PutEdges SpaceInfo = %+v, want 6 nodes / 14 undirected CSR edges", info)
 	}
 
 	// 4. Encode a portable RoaringBitmap in Go (`{0, 1, 2}`) and execute masked PPR, BFS, Subgraph & Leiden in Rust!
@@ -227,24 +226,23 @@ func TestFlightClientEndToEndWithTidegraphd(t *testing.T) {
 		t.Fatalf("masked Leiden = (%v, %v), want labels[3]==MaxUint32", labels, err)
 	}
 
-	// 5. Incremental DeltaOverlay mutation with redb journal seq_id + DropGraph:
-	seq := int64(501)
-	mutInfo, err := client.MutateDelta(ctx, FlightDeltaRequest{
-		Name:     "hub_kg",
-		AddEdges: []Edge{{Src: 5, Dst: 6, Weight: 2.0}},
-		SeqID:    &seq,
+	// 5. Incremental micro-CSR ApplyDelta + ListSpaces + UnmountSpace:
+	mutInfo, err := client.ApplyDelta(ctx, ApplyDeltaRequest{
+		SpaceID: "hub_kg",
+		SeqID:   501,
+		Upserts: []DeltaEdge{{Src: 5, Dst: 6, Weight: 2.0}},
 	})
 	if err != nil || mutInfo.NumNodes != 7 {
-		t.Fatalf("MutateDelta = (%+v, %v), want 7 nodes", mutInfo, err)
+		t.Fatalf("ApplyDelta = (%+v, %v), want 7 nodes", mutInfo, err)
 	}
 
-	hosted, err := client.ListGraphs(ctx)
-	if err != nil || len(hosted) != 1 || hosted[0].Name != "hub_kg" {
-		t.Fatalf("ListGraphs = (%+v, %v), want [hub_kg]", hosted, err)
+	spaces, err := client.ListSpaces(ctx)
+	if err != nil || len(spaces) != 1 || spaces[0].SpaceID != "hub_kg" {
+		t.Fatalf("ListSpaces = (%+v, %v), want [hub_kg]", spaces, err)
 	}
-	dropped, err := client.DropGraph(ctx, "hub_kg")
+	dropped, err := client.UnmountSpace(ctx, "hub_kg")
 	if err != nil || !dropped {
-		t.Fatalf("DropGraph = (%v, %v), want (true, nil)", dropped, err)
+		t.Fatalf("UnmountSpace(hub_kg) = (%v, %v), want (true, nil)", dropped, err)
 	}
 
 	// 6. Verify HTTP/1.1 `/readyz` health probe on the exact same port:
@@ -256,12 +254,7 @@ func TestFlightClientEndToEndWithTidegraphd(t *testing.T) {
 		t.Fatalf("Healthz = %+v, want status=ok service=tidegraphd", hz)
 	}
 
-	// 7. Verify strongly-typed `TideGraphService` Protobuf gRPC on the EXACT SAME `*FlightClient` connection:
-	svcPing, err := client.PingService(ctx)
-	if err != nil || svcPing.Status != "ok" {
-		t.Fatalf("PingService = (%+v, %v), want status=ok", svcPing, err)
-	}
-
+	// 7. Verify UUIDv7 multi-tenant space lifecycle & Read-Your-Writes consistency on the same `*Client`:
 	const (
 		u1 = "0193f000-0000-7000-8000-0000000000a1"
 		u2 = "0193f000-0000-7000-8000-0000000000a2"
@@ -297,7 +290,6 @@ func TestFlightClientEndToEndWithTidegraphd(t *testing.T) {
 		t.Fatalf("ApplyDelta = (%+v, %v), want AppliedSeq=21 NumNodes=4", updated, err)
 	}
 
-	// Read-Your-Writes `QueryContextSubgraph` (`MinRequiredSeq: 21` succeeds, `999` returns `FailedPrecondition`):
 	ctxSub, err := client.QueryContextSubgraph(ctx, ContextSubgraphRequest{
 		SpaceID:        "tenant_go_space",
 		MinRequiredSeq: 21,
@@ -317,7 +309,6 @@ func TestFlightClientEndToEndWithTidegraphd(t *testing.T) {
 		t.Fatalf("expected FailedPrecondition on stale watermark, got %v", err)
 	}
 
-	// Monotonic `QueryCausalSubgraph` (`u1 --100--> u2 --250--> u3` reached, out-of-order `u2 --50--> u4` rejected!):
 	causalSub, err := client.QueryCausalSubgraph(ctx, CausalSubgraphRequest{
 		SpaceID:        "tenant_go_space",
 		MinRequiredSeq: 21,
@@ -329,7 +320,6 @@ func TestFlightClientEndToEndWithTidegraphd(t *testing.T) {
 		t.Fatalf("QueryCausalSubgraph = (%+v, %v), want 3 causal nodes (excluding out-of-order u4)", causalSub, err)
 	}
 
-	// 8. Verify `ResolveSpaceNodes` symmetric reverse lookup (`O(K)`) and Flight `DoGet` operators (`sssp`, `kcore`, `scc`, `betweenness`, `hits`, `propagate`) on the mounted space:
 	resolvedKeys, err := client.ResolveSpaceNodes(ctx, "tenant_go_space", []uint32{0, 2, 999, 1})
 	if err != nil || len(resolvedKeys) != 4 || resolvedKeys[0] != u1 || resolvedKeys[2] != "" || resolvedKeys[3] != u2 {
 		t.Fatalf("ResolveSpaceNodes = (%v, %v), want [%s <u3> \"\" %s]", resolvedKeys, err, u1, u2)
@@ -388,7 +378,7 @@ func TestFlightClientEndToEndWithTidegraphd(t *testing.T) {
 		t.Fatalf("masked Propagate = (%+v, %v), want 2 channels, 3 nodes, node[2].ch[1]=0.5", propRes, err)
 	}
 
-	// Hibernate, verify `ResolveSpaceNodes` still resolves from `redb` while hibernated, wake on GetSpace, CompactSpace, Cluster.PingWorkersRPC, and UnmountSpace:
+	// Hibernate, verify `ResolveSpaceNodes` still resolves from `redb` while hibernated, wake on GetSpace, CompactSpace, and UnmountSpace:
 	hib, err := client.HibernateSpace(ctx, "tenant_go_space")
 	if err != nil || !hib {
 		t.Fatalf("HibernateSpace = (%v, %v), want (true, nil)", hib, err)
@@ -407,19 +397,6 @@ func TestFlightClientEndToEndWithTidegraphd(t *testing.T) {
 	})
 	if err != nil || compRes.Space.PendingSegments != 0 {
 		t.Fatalf("CompactSpace = (%+v, %v)", compRes, err)
-	}
-
-	cluster, err := DialCluster(ClusterConfig{
-		Peers: []string{addr},
-		Token: token,
-	})
-	if err != nil {
-		t.Fatalf("DialCluster: %v", err)
-	}
-	defer cluster.Close()
-	engines, err := cluster.PingWorkersRPC(ctx, 2000)
-	if err != nil || len(engines) != 1 || engines[0] != "cpu" {
-		t.Fatalf("Cluster.PingWorkersRPC against tidegraphd = (%v, %v), want [cpu]", engines, err)
 	}
 
 	unmounted, err := client.UnmountSpace(ctx, "tenant_go_space")

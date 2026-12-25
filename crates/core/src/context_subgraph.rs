@@ -32,7 +32,7 @@ use crate::dynamic::DeltaOverlay;
 use crate::error::{Error, Result};
 use crate::graph::{CsrGraph, type_mask_allows};
 use crate::roaring_mask::decode_roaring_bitmap;
-use crate::snapshot::GraphSnapshot;
+use crate::snapshot::{GraphSnapshot, SnapshotRowScratch};
 
 /// Cross-hop temporal ordering constraint along multi-hop paths.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -489,6 +489,17 @@ impl LocalGraphAccess for DeltaAccess<'_> {
 
 struct SnapshotAccess<'a> {
     snap: &'a GraphSnapshot,
+    scratch: SnapshotRowScratch,
+}
+
+impl<'a> SnapshotAccess<'a> {
+    #[inline]
+    fn new(snap: &'a GraphSnapshot) -> Self {
+        Self {
+            snap,
+            scratch: SnapshotRowScratch::new(),
+        }
+    }
 }
 
 impl LocalGraphAccess for SnapshotAccess<'_> {
@@ -525,9 +536,10 @@ impl LocalGraphAccess for SnapshotAccess<'_> {
         if u >= self.snap.effective_num_nodes {
             return Ok(());
         }
-        self.snap.visit_outgoing_row(u, |v, w, ts, et, seq| {
-            out.push((v, w, ts, et, seq));
-        });
+        self.snap
+            .visit_outgoing_row_with_scratch(u, &mut self.scratch, |v, w, ts, et, seq| {
+                out.push((v, w, ts, et, seq));
+            });
         Ok(())
     }
     fn incoming_edges(
@@ -539,9 +551,10 @@ impl LocalGraphAccess for SnapshotAccess<'_> {
         if u >= self.snap.effective_num_nodes {
             return Ok(());
         }
-        self.snap.visit_incoming_row(u, |src, w, ts, et, seq| {
-            out.push((src, w, ts, et, seq));
-        });
+        self.snap
+            .visit_incoming_row_with_scratch(u, &mut self.scratch, |src, w, ts, et, seq| {
+                out.push((src, w, ts, et, seq));
+            });
         Ok(())
     }
 }
@@ -1425,7 +1438,7 @@ pub fn context_subgraph_snapshot(
     snap: &GraphSnapshot,
     opts: &ContextSubgraphOpts,
 ) -> Result<ContextSubgraphResult> {
-    let mut acc = SnapshotAccess { snap };
+    let mut acc = SnapshotAccess::new(snap);
     execute_context_subgraph(&mut acc, opts)
 }
 
@@ -1716,6 +1729,15 @@ pub fn causal_subgraph_snapshot(
     snap: &GraphSnapshot,
     opts: &CausalSubgraphOpts,
 ) -> Result<CausalSubgraphResult> {
-    let mut acc = SnapshotAccess { snap };
+    let mut acc = SnapshotAccess::new(snap);
+    execute_causal_subgraph(&mut acc, opts)
+}
+
+/// Extract a cross-hop monotonic temporal [`CausalSubgraphResult`] over a `< 1 MB` [`DiskGraphCatalog`].
+pub fn causal_subgraph_catalog(
+    catalog: &DiskGraphCatalog,
+    opts: &CausalSubgraphOpts,
+) -> Result<CausalSubgraphResult> {
+    let mut acc = CatalogAccess::new(catalog)?;
     execute_causal_subgraph(&mut acc, opts)
 }

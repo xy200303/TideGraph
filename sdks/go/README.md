@@ -19,24 +19,23 @@ sdks/go/
 │   ├── doc.go                  # Package overview, SDKVersion & native Version()
 │   ├── client.go               # Engine routing, Roaring codecs & CSV/PG/GraphAr/URI/IPC ingestion
 │   ├── graph.go                # Graph handle, queries, 26 operators, Context/Causal subgraphs & Delta
-│   ├── flight.go               # Pure-Go (CGO_ENABLED=0) Apache Arrow Flight bulk stream client
-│   ├── grpc_service.go         # Pure-Go (CGO_ENABLED=0) TideGraphService Protobuf gRPC space/RAG client
+│   ├── flight.go               # Pure-Go (CGO_ENABLED=0) Client & Apache Arrow Flight bulk stream methods
+│   ├── grpc_service.go         # Pure-Go (CGO_ENABLED=0) TideGraphService Protobuf gRPC space/RAG methods
 │   ├── meta.go                 # Embedded pure-Rust redb MVCC MetaStore wrapper
-│   └── advanced.go             # FeatureSet, VectorSet, ImplicitGraph, Kernels & Arrow Flight Cluster
+│   └── advanced.go             # FeatureSet, VectorSet, ImplicitGraph & Kernel builders
 ├── internal/
 │   └── ffi/                    # Private C99 ABI cgo bindings, pure-Go stubs & tidegraph.h
 └── examples/
-    ├── quickstart/main.go      # In-process graph import, PageRank & Leiden
-    ├── arrow_flight/main.go    # Pure-Go (CGO_ENABLED=0) Apache Arrow Flight upload & masked PPR
-    └── remote_cluster/main.go  # Pure-Go (CGO_ENABLED=0) remote worker cluster ping
+    ├── quickstart/main.go      # In-process graph import, PageRank & Leiden (-tags tidegraph_cgo)
+    └── remote_space/main.go    # Pure-Go (CGO_ENABLED=0) unified Dial, MountSpace, ContextSubgraph & Flight PPR
 ```
 
 ## Two build modes
 
 | Mode | Build | What works |
 | --- | --- | --- |
-| Remote client | default, `CGO_ENABLED=0` is fine | Unified single-connection `Dial` / `DialFlight` (`*Client` / `*FlightClient`): strongly-typed `TideGraphService` gRPC (`Healthz`, `PingService`, `MountSpace`, `UnmountSpace`, `GetSpace`, `ListSpaces`, `HibernateSpace`, `InternSpaceNodes`, `ApplyDelta`, `SyncSpaceDelta`, `CompactSpace`, `QueryContextSubgraph`, `QueryCausalSubgraph`, `RunPGPipeline`) + Apache Arrow Flight (`PutEdges`, `PutArrowRecords`, `LoadGraph`, `MutateDelta`, `InternNodes`, `PageRank`, `PPR`, `BFS`, `Leiden`, `WCC`, `Subgraph`, `FilterNodes`), `EncodeRoaring`, `DecodeRoaring`, `DialCluster`, `(*Cluster).PingPeers`, `(*Cluster).PingWorkersRPC`, `SDKVersion`. Local embedded graph functions return `ErrCgoNotEnabledBuild`. |
-| In-process | `-tags tidegraph_cgo` | Full 134-symbol C99 ABI: import (including `ImportGraphArURI` & `ImportTypedEdges`), scan, build, 26 algorithms, `ContextSubgraphJSON` & `CausalSubgraphJSON`, `*_roaring` masked operators, `OpenMetaStore` (`redb`), incremental `DeltaOverlay` and HTML/PostgreSQL export through `libtidegraph_ffi`. |
+| Remote client | default, `CGO_ENABLED=0` is fine | Unified single-connection `Dial` (`*Client`): strongly-typed `TideGraphService` gRPC (`Healthz`, `PingService`, `MountSpace`, `UnmountSpace`, `GetSpace`, `ListSpaces`, `HibernateSpace`, `InternSpaceNodes`, `ResolveSpaceNodes`, `ApplyDelta`, `SyncSpaceDelta`, `CompactSpace`, `QueryContextSubgraph`, `QueryCausalSubgraph`, `RunPGPipeline`) + Apache Arrow Flight (`PutEdges`, `PutArrowRecords`, `QueryRecordReader`, `PageRank`, `PPR`, `BFS`, `SSSP`, `KCore`, `SCC`, `Betweenness`, `HITS`, `Propagate`, `Leiden`, `WCC`, `Subgraph`, `FilterNodes`), `EncodeRoaring`, `DecodeRoaring`, `SDKVersion`. Local embedded graph functions return `ErrCgoNotEnabledBuild`. |
+| In-process | `-tags tidegraph_cgo` | Full 132-symbol C99 ABI: import (including `ImportGraphArURI` & `ImportTypedEdges`), scan, build, 26 algorithms, `ContextSubgraphJSON` & `CausalSubgraphJSON`, `*_roaring` masked operators, `OpenMetaStore` (`redb`), incremental `DeltaOverlay` and HTML/PostgreSQL export through `libtidegraph_ffi`. |
 
 `tidegraph.SDKVersion` reports the Go SDK module version in all builds; `tidegraph.Version()` reports the linked native Rust library version in `-tags tidegraph_cgo` builds.
 
@@ -59,7 +58,7 @@ Statuses: `StatusInvalidArgument`, `StatusIO`, `StatusBackendUnavailable`, `Stat
 - Ingestion & PostgreSQL binary `COPY`: `ImportCSV`, `ImportCSVWithOptions`, `ImportPG`, `ImportPGWithOptions`, `ImportEdges`, `ImportTemporalEdges`, `ImportCSR`, `ImportArrowBatch`, `ImportGraphAr`, `ImportIPCMmap`, `ScanCSV`, `ScanPG`, `ScanPGWithOptions`, `ScanGraphAr`, `ScanIPC`, `LoadFeaturesCSV`, `ScanFeaturesCSV`, `LoadFeaturesParquet`, `EncodeFeaturesCSR`, `LoadVectors`, `LoadVectorsPG`, `HasPostgresBackend`.
 - Queries & zero-base-copy incremental `DeltaOverlay`: `Degree`, `HasEdge`, `EdgeWeight`, `Neighbors`, `DegreeHistogram`, `IndPtr`, `Indices`, `Weights`, `Transpose`, `InducedSubgraph`, `FilterEdges`, `FilterTimeWindow`, `NodeNames`, `AddEdges`, `AddTemporalEdges`, `RemoveEdges`, `PendingDeltaEdges`, `Compact`, `CompactToIPC` (both top-level `tidegraph.CompactToIPC(ctx, g, path)` and `g.CompactToIPC(ctx, path)`).
 - Algorithms: `PageRank`, `PPR`, `HITS`, `DegreeCentrality`, `EigenvectorCentrality`, `KatzCentrality`, `BetweennessCentrality`, `ClosenessCentrality`, `HarmonicCentrality`, `BFS`, `SSSP`, `AStar`, `WCC`, `SCC`, `Toposort`, `MST`, `ArticulationPoints`, `Bridges`, `Leiden`, `Louvain`, `LPA`, `KCore`, `Triangles`, `ClusteringCoefficient`, `Subgraph`.
-- Construction, programmable kernels & export: `BuildJaccard`, `BuildMinHash`, `BuildCosineKNN`, `BuildCosineKNNF16`, `BuildPairwise`, `BuildFromKernelJSON`, `MapEdgesKernelJSON`, `PropagateJSON`, `NewImplicitGraph`, `ExportCSV`, `ExportPG`, `ExportNodeScoresPG`, `ExportNodeLabelsPG`, `ExportGraphAr`, `ExportIPC`, `ExportArrowCSR`, `ExportHTML`, `LayoutForceAtlas2` (every `Export*` is available both as a package-level function `tidegraph.Export*(ctx, g, ...)` and as a `(*Graph)` method).
+- Construction, programmable kernels & export: `BuildJaccard`, `BuildMinHash`, `BuildCosineKNN`, `BuildCosineKNNF16`, `BuildFromKernelJSON`, `MapEdgesKernelJSON`, `PropagateJSON`, `NewImplicitGraph`, `ExportCSV`, `ExportPG`, `ExportNodeScoresPG`, `ExportNodeLabelsPG`, `ExportGraphAr`, `ExportIPC`, `ExportArrowCSR`, `ExportHTML`, `LayoutForceAtlas2` (every `Export*` is available both as a package-level function `tidegraph.Export*(ctx, g, ...)` and as a `(*Graph)` method).
 
 `Graph`, `FeatureSet`, `VectorSet` and `ImplicitGraph` install a finalizer as a safety net, and `Close()` frees native memory immediately and idempotently.
 

@@ -1,0 +1,380 @@
+---
+icon: Braces
+title: Programmable Rules & ImplicitGraph
+description: Define custom edge-building rules (@edge_kernel / build_edges), refine existing graphs (map_edges), write multi-round message-passing algorithms (Graph.propagate), or run rankings in zero edge memory (ImplicitGraph).
+---
+
+TideGraph's 26 built-in operators cover standard graph analytics, while three programmable primitives handle domain-specific rules without sacrificing native performance:
+- **Custom edge construction (`@edge_kernel` + `build_edges`)**: Pair nodes using arbitrary formulas over tabular columns, dense vectors, sparse tags, and geographic coordinates;
+- **Custom multi-round message passing (`Graph.propagate`)**: Run your own iterative propagation rules (`sum`, `mean`, `max`, `min`, `prod`, `noisy_or`) across single- or multi-channel node states;
+- **Zero-edge virtual graphs (`ImplicitGraph`)**: Run exact PageRank, PPR, HITS, and diffusion over `W_{u->v} = <φ(x_u), ψ(x_v)>` in `O(N · D)` time without allocating a single edge.
+
+Instead of calling back into the Python interpreter `O(N^2)` times, TideGraph compiles your function into a portable **Kernel IR** that executes in parallel across **multi-core CPU Rayon threads, runtime GPU WGSL compute shaders, out-of-core disk streams, and `tidegraphd` distributed clusters**.
+
+---
+
+## 1. Custom Edge Construction (`@edge_kernel` & `build_edges`)
+
+### A. Five Candidate-Blocking Modes (Skip `N × N` Brute-Force Pairing)
+
+Pass `blocking=` to `build_edges` so only meaningful candidate pairs `(u, v)` ever enter your scoring rule:
+
+| Python Helper | Rust `CandidateBlocking` | What Pairs Are Evaluated |
+| --- | --- | --- |
+| `tg.block_bucket("city")` | `CandidateBlocking::BucketBy { col }` | **Exact group match**: only vertices sharing the exact same value in `col` (e.g., city, tenant, category) |
+| `tg.block_window("ts_ms", 300_000, forward_only=True)` | `CandidateBlocking::WindowBy { col, window, forward_only }` | **Sliding numeric/time window**: sorts by `col` and pairs vertices within `window` (`forward_only=True` emits only `u.col <= v.col`) |
+| `tg.block_shared_features(min_shared=2)` | `CandidateBlocking::SharedFeatures { min_shared }` | **Inverted-index pruning**: requires `sparse_features=`; pairs only vertices sharing at least `min_shared` tags |
+| `tg.block_lsh(num_tables=4, bits_per_table=8)` | `CandidateBlocking::SimHashLsh { ... }` | **Multi-table SimHash LSH**: requires `vectors=`; pairs high-dimensional vectors hashing into the same angular bucket |
+| `tg.block_all_pairs()` | `CandidateBlocking::AllPairs` | **Tiled all-pairs**: evaluates all `N × (N - 1)` pairs in cache-friendly tiles with in-place Top-K min-heap pruning |
+
+### B. Built-in Intrinsics Inside `@tg.edge_kernel`
+
+Inside `def rule(u, v):`:
+- **Vertex columns**: `u.city`, `v.ts_ms`, or `u["price"]` (reads from `nodes=`, which accepts dicts, Arrow `Table`/`RecordBatch`, Polars, or Pandas DataFrames);
+- **Vector, tag & geographic intrinsics**:
+  - Dense vectors (`vectors=`): `tg.cosine(u, v)`, `tg.dot(u, v)`, `tg.l2(u, v)`, `tg.l1(u, v)`, `tg.rbf(u, v, gamma=1.0)`, or element access `u.vec[0]`;
+  - Sparse feature sets (`sparse_features=`): `tg.jaccard(u, v)`, `tg.overlap(u, v)`, `tg.dice(u, v)`, `tg.tversky(u, v, alpha=0.5, beta=0.5)`, `tg.shared_features(u, v)`;
+  - Great-circle distance in km: `tg.haversine(u, v, lat_col="lat", lon_col="lon")`;
+- **Math & control flow**: `abs`, `sqrt`, `exp`, `log` / `ln`, `log1p`, `sin`, `cos`, `tanh`, `floor`, `ceil`, `min`, `max`, `tg.sigmoid(x)`, `tg.relu(x)`, `tg.clamp(x, lo, hi)`, local variables `dt = ...`, and `if / else`;
+- **Return values**:
+  - `tg.no_edge()` (or `None`): skip this pair;
+  - A float weight, or `tg.edge(weight, attr1=..., attr2=...)`: emit the edge and simultaneously attach computed `f32` Arrow `edge_properties`!
+
+<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
+  <Tab value="Python">
+```python
+import tidegraph as tg
+
+events = {
+    "event_id": ["e0", "e1", "e2", "e3"],
+    "city": [1, 1, 1, 2],
+    "ts_ms": [1000.0, 1120.0, 9000.0, 1050.0],
+    "lat": [31.2304, 31.2350, 31.2400, 39.9042],
+    "lon": [121.4737, 121.4780, 121.4800, 116.4074],
+}
+embeddings = [
+    [0.9, 0.1, 0.0, 0.0],
+    [0.85, 0.15, 0.0, 0.0],
+    [0.1, 0.9, 0.0, 0.0],
+    [0.9, 0.1, 0.0, 0.0],
+]
+
+@tg.edge_kernel
+def connect_events(u, v):
+    dt = abs(u.ts_ms - v.ts_ms)
+    km = tg.haversine(u, v, lat_col="lat", lon_col="lon")
+    sim = tg.cosine(u, v)
+    if dt <= 500.0 and km <= 5.0 and sim >= 0.5:
+        score = sim / (1.0 + dt * 0.001)
+        return tg.edge(score, distance_km=km, time_gap=dt)
+    return tg.no_edge()
+
+g = tg.build_edges(
+    connect_events,
+    nodes=events,
+    node_name_col="event_id",
+    vectors=embeddings,
+    blocking=tg.block_bucket("city"),
+    top_k=16,
+    direction="forward",               # "forward" | "reverse" | "undirected"
+    engine="auto",                     # "auto" | "cpu" | "gpu" | "distributed"
+)
+print("Edges:", g.num_edges, "Computed edge columns:", g.edge_properties().column_names)
+```
+  </Tab>
+  <Tab value="Rust">
+```rust
+use tidegraph::{
+    self as tg, BinaryOp, CandidateBlocking, EdgeDirectionMode, EdgeKernelSpec, Engine, KernelExpr,
+    NodeFeatureTable, NodeSide,
+};
+
+fn main() -> tg::Result<()> {
+    let mut nodes = NodeFeatureTable::new(4);
+    nodes.insert_numeric_column("city", vec![1.0, 1.0, 1.0, 2.0])?;
+    nodes.insert_numeric_column("ts_ms", vec![1000.0, 1120.0, 9000.0, 1050.0])?;
+
+    let dt = KernelExpr::unary(
+        tg::UnaryOp::Abs,
+        KernelExpr::binary(
+            BinaryOp::Sub,
+            KernelExpr::node_attr(NodeSide::U, "ts_ms"),
+            KernelExpr::node_attr(NodeSide::V, "ts_ms"),
+        ),
+    );
+    let weight = KernelExpr::binary(
+        BinaryOp::Div,
+        KernelExpr::constant(1.0),
+        KernelExpr::binary(
+            BinaryOp::Add,
+            KernelExpr::constant(1.0),
+            KernelExpr::binary(BinaryOp::Mul, dt.clone(), KernelExpr::constant(0.001)),
+        ),
+    );
+    let spec = EdgeKernelSpec::new(weight)
+        .with_blocking(CandidateBlocking::BucketBy { col: "city".into() })
+        .with_where(KernelExpr::binary(BinaryOp::Le, dt, KernelExpr::constant(500.0)))
+        .with_direction(EdgeDirectionMode::Forward)
+        .with_top_k(16);
+
+    let g = tg::build_from_kernel_on(&nodes, &spec, Engine::Auto)?;
+    println!("Constructed edges: {}", g.num_edges());
+    Ok(())
+}
+```
+  </Tab>
+  <Tab value="Go">
+```go
+ctx := context.Background()
+nodesJSON := `{"num_nodes":3,"columns":{"city":[1,1,2],"ts_ms":[1000,1120,1050]}}`
+specJSON := `{
+  "blocking": {"kind": "bucket_by", "col": "city"},
+  "where_expr": {
+    "op": "binary", "func": "le",
+    "lhs": {"op": "unary", "func": "abs", "arg": {
+      "op": "binary", "func": "sub",
+      "lhs": {"op": "node_attr", "side": "u", "col": "ts_ms"},
+      "rhs": {"op": "node_attr", "side": "v", "col": "ts_ms"}
+    }},
+    "rhs": {"op": "const", "val": 500.0}
+  },
+  "weight_expr": {"op": "const", "val": 1.0},
+  "direction": "forward",
+  "top_k": 16,
+  "threshold_tau": 0.0
+}`
+
+g, err := tidegraph.BuildFromKernelJSON(ctx, nodesJSON, specJSON, tidegraph.EngineAuto)
+if err != nil {
+	log.Fatal(err)
+}
+defer g.Close()
+```
+  </Tab>
+  <Tab value="C++20">
+```cpp
+TgGraph* raw = nullptr;
+tidegraph::check_status(tg_build_from_kernel_json(
+    nodes_json.c_str(),
+    spec_json.c_str(),
+    TG_ENGINE_AUTO,
+    &raw
+));
+tidegraph::Graph g(raw);
+```
+  </Tab>
+</Tabs>
+
+---
+
+## 2. Two-Stage `O(|E|)` Edge Refinement (`Graph.map_edges`)
+
+After building a fast candidate graph (for example via `build_cosine_knn` or `import_csv`), call `g.map_edges(rule)` to re-score, filter, re-orient, or Top-K prune **only the existing `|E|` edges** in `O(|E|)` time:
+
+```python
+import tidegraph as tg
+
+g = tg.import_edges([(0, 1, 0.8), (0, 2, 0.2), (1, 2, 0.9)], directed=True, num_nodes=3)
+
+@tg.edge_kernel
+def refine(u, v, e):
+    return tg.edge(e.weight * 2.0) if e.weight >= 0.5 else tg.no_edge()
+
+clean_g = g.map_edges(refine, top_k=8)
+print("Refined edges:", clean_g.num_edges)
+```
+
+---
+
+## 3. Custom Multi-Round Message Passing (`Graph.propagate`)
+
+`Graph.propagate` expresses iterative graph algorithms in three pieces:
+1. **`message(u, v, e[, iter_step])`** (`@tg.message_kernel`): computes the message sent along each active edge using `u.state`, `v.state`, `u.out_deg`, `u.in_deg`, `u.out_weight_sum`, `e.weight`, `e.ts_ms`, or vertex attributes;
+2. **`reduce`**: aggregates incoming messages per vertex via `"sum"`, `"mean"`, `"max"`, `"min"`, `"prod"`, or `"noisy_or"`;
+3. **`update(v, agg[, has_msg[, iter_step]])`** (`@tg.update_kernel`): updates each vertex's state from `v.state`, `v.init`, `agg`, and `has_msg` until the L1 change drops below `tol_l1`.
+
+It runs across **in-memory CPU, `< 1 MB` out-of-core disk streams, physical GPU WGSL shaders, and `tidegraphd` distributed/remote Flight endpoints**.
+
+<Tabs items={["Python", "Rust", "Go (Remote Flight / Local)", "C++20"]} groupId="tidegraph-sdk" persist>
+  <Tab value="Python">
+```python
+import tidegraph as tg
+
+g = tg.import_edges([(0, 1, 0.8), (1, 2, 0.6), (0, 2, 0.3)], directed=True, num_nodes=3)
+
+# Independent probabilistic fault propagation (Noisy-OR: 1 - prod(1 - p_i))
+@tg.message_kernel
+def risk_msg(u, v, e):
+    return u.state * tg.clamp(e.weight, 0.0, 1.0)
+
+@tg.update_kernel
+def risk_upd(v, agg, has_msg):
+    return max(v.init, agg) if has_msg else v.init
+
+res = g.propagate(
+    init_state=[1.0, 0.0, 0.0],
+    message=risk_msg,
+    reduce="noisy_or",
+    update=risk_upd,
+    direction="out_to_in",
+    max_iters=15,
+    tol_l1=1e-6,
+    engine="auto",
+)
+print(f"Converged in {res.iterations} iterations: {res.states}")
+```
+  </Tab>
+  <Tab value="Rust">
+```rust
+use tidegraph::{
+    self as tg, BinaryOp, Engine, KernelExpr, NodeSide, PropagateDirection, PropagateReduceOp,
+    PropagateSpec,
+};
+
+fn main() -> tg::Result<()> {
+    let g = tg::import_edges(Some(3), &[(0, 1, 0.8), (1, 2, 0.6), (0, 2, 0.3)], true)?;
+
+    let spec = PropagateSpec {
+        channels: 1,
+        init_state: vec![1.0, 0.0, 0.0],
+        direction: PropagateDirection::OutToIn,
+        active_expr: None,
+        message_expr: KernelExpr::binary(
+            BinaryOp::Mul,
+            KernelExpr::current_state(NodeSide::U),
+            KernelExpr::EdgeWeight,
+        ),
+        reduce_op: PropagateReduceOp::NoisyOr,
+        update_expr: KernelExpr::binary(BinaryOp::Max, KernelExpr::InitStateV, KernelExpr::Agg),
+        max_iters: 15,
+        tol_l1: 1e-6,
+    };
+    let res = g.propagate_on(&spec, Engine::Auto)?;
+    println!("Iterations={}, states={:?}", res.iterations, res.states);
+    Ok(())
+}
+```
+  </Tab>
+  <Tab value="Go (Remote Flight / Local)">
+```go
+ctx := context.Background()
+specJSON := `{
+  "channels": 1,
+  "init_state": [1.0, 0.0, 0.0],
+  "direction": "out_to_in",
+  "message_expr": {
+    "op": "binary", "func": "mul",
+    "lhs": {"op": "current_state", "side": "u"},
+    "rhs": {"op": "edge_weight"}
+  },
+  "reduce_op": "noisy_or",
+  "update_expr": {
+    "op": "binary", "func": "max",
+    "lhs": {"op": "init_state_v"},
+    "rhs": {"op": "agg"}
+  },
+  "max_iters": 15,
+  "tol_l1": 1e-6
+}`
+
+// CGO_ENABLED=0 remote Arrow Flight execution:
+out, err := client.Propagate(ctx, "demo:social", json.RawMessage(specJSON), tidegraph.FlightPropagateOptions{
+	MaxIters: 15,
+	TolL1:    1e-6,
+})
+if err == nil {
+	fmt.Printf("Converged in %d rounds: %+v\n", out.Iterations, out.Nodes)
+}
+```
+  </Tab>
+  <Tab value="C++20">
+```cpp
+auto res = g.propagate_json(spec_json, TG_ENGINE_AUTO);
+std::cout << "Iterations=" << res.iterations << ", node[2]=" << res.states[2] << "\n";
+```
+  </Tab>
+</Tabs>
+
+---
+
+## 4. Zero-Edge Factorized Virtual Graphs (`ImplicitGraph`)
+
+When every vertex carries a `D`-dimensional vector `x_u` and edge weights follow an inner-product kernel `W_{u->v} = <φ(x_u), ψ(x_v)>` (`W_{uu} = 0`), materializing all `N × (N - 1)` edges takes `O(N^2)` memory. `ImplicitGraph` evaluates `(Φ Ψ^T) x = Φ (Ψ^T x)` directly in **`O(N · D)` time and zero edge memory** for `pagerank`, `ppr`, `hits`, `eigenvector_centrality`, `katz_centrality`, and `diffuse`, and can optionally extract an explicit Top-K `Graph` via `materialize_topk`.
+
+Supported `feature_map` kernels: `"identity"`, `"relu_normalized"`, `"shifted_cosine"` (`(1 + cos(u, v)) / 2`), and `tg.random_rbf_map(out_dim=64, gamma=0.5)` (FAVOR+ positive random RBF features).
+
+<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
+  <Tab value="Python">
+```python
+import tidegraph as tg
+
+vectors = [
+    [0.9, 0.1, 0.0, 0.0],
+    [0.8, 0.2, 0.0, 0.0],
+    [0.0, 0.1, 0.9, 0.0],
+    [0.0, 0.0, 0.85, 0.15],
+]
+
+ig = tg.ImplicitGraph(vectors, feature_map="shifted_cosine")
+pr = ig.pagerank(alpha=0.85)
+ppr = ig.ppr(seeds=[0], alpha=0.85)
+hubs, auths = ig.hits()
+smoothed = ig.diffuse([1.0, 0.0, 0.0, 0.0], alpha=0.5, steps=3)
+
+explicit_g = ig.materialize_topk(top_k=2, threshold_tau=0.5)
+```
+  </Tab>
+  <Tab value="Rust">
+```rust
+use tidegraph::{ImplicitFeatureMap, ImplicitGraph};
+
+fn main() -> tidegraph::Result<()> {
+    let flat = [
+        0.9_f32, 0.1, 0.0, 0.0,
+        0.8, 0.2, 0.0, 0.0,
+        0.0, 0.1, 0.9, 0.0,
+        0.0, 0.0, 0.85, 0.15,
+    ];
+    let ig = ImplicitGraph::new(4, 4, &flat, None, ImplicitFeatureMap::ShiftedCosine, None)?;
+    let pr = ig.pagerank(0.85, 50, 1e-6)?;
+    let ppr = ig.ppr(&[0], 0.85, 50, 1e-6)?;
+    let explicit_g = ig.materialize_topk(2, 0.5)?;
+    println!("PR={:?}, PPR[1]={:.4}, edges={}", pr.scores, ppr.scores[1], explicit_g.num_edges());
+    Ok(())
+}
+```
+  </Tab>
+  <Tab value="Go">
+```go
+ctx := context.Background()
+ig, err := tidegraph.NewImplicitGraph(ctx, 4, 4, []float32{
+	0.9, 0.1, 0.0, 0.0,
+	0.8, 0.2, 0.0, 0.0,
+	0.0, 0.1, 0.9, 0.0,
+	0.0, 0.0, 0.85, 0.15,
+}, nil, `{"kind":"shifted_cosine"}`)
+if err != nil {
+	log.Fatal(err)
+}
+defer ig.Close()
+
+pr, _ := ig.PageRank(ctx, 0.85, 50, 1e-6)
+ppr, _ := ig.PPR(ctx, []uint32{0}, 0.85, 50, 1e-6)
+explicitG, _ := ig.MaterializeTopK(ctx, 2, 0.5)
+defer explicitG.Close()
+fmt.Println(pr, ppr)
+```
+  </Tab>
+  <Tab value="C++20">
+```cpp
+TgImplicitGraph* ig = nullptr;
+tidegraph::check_status(tg_implicit_graph_create(
+    4, 4, flat.data(), flat.size(), nullptr, 0, R"({"kind":"shifted_cosine"})", &ig
+));
+TgF32Buffer scores{};
+tidegraph::check_status(tg_implicit_graph_pagerank(ig, nullptr, 0, 0.85f, 50, 1e-6f, &scores));
+tg_f32_buffer_free(scores);
+tg_implicit_graph_free(ig);
+```
+  </Tab>
+</Tabs>

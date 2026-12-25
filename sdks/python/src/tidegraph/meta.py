@@ -1,4 +1,4 @@
-"""Embedded pure-Rust `redb` MVCC vertex ID dictionary, snapshot watermarks, and delta log."""
+"""Embedded pure-Rust `redb` MVCC space-scoped vertex ID dictionary and snapshot watermarks."""
 
 from __future__ import annotations
 
@@ -11,12 +11,11 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from tidegraph._native import NativeMetaStore
-    from tidegraph.graph import Graph
 
 
 @dataclass(frozen=True, slots=True)
 class SnapshotWatermark:
-    """Persisted upstream sequence watermark (`last_seq_id`) for a named graph snapshot."""
+    """Persisted upstream sequence watermark (`last_seq_id`) for a named graph snapshot or space."""
 
     graph_name: str
     last_seq_id: int
@@ -41,12 +40,26 @@ class MetaStore:
 
     @property
     def num_nodes(self) -> int:
-        """Total number of unique external vertex keys currently interned."""
+        """Total number of unique external vertex keys currently interned in the default space."""
         return int(self._store.num_nodes)
 
     def intern_nodes(self, keys: Sequence[str]) -> list[int]:
         """Intern external string/UUID vertex keys into dense `0..N-1` integer IDs."""
         return [int(i) for i in self._store.intern_nodes([str(k) for k in keys])]
+
+    def intern_space_nodes(self, space_id: str, keys: Sequence[str]) -> list[int]:
+        """Intern external string/UUID vertex keys scoped to multi-tenant `space_id`."""
+        return [
+            int(i)
+            for i in self._store.intern_space_nodes(str(space_id), [str(k) for k in keys])
+        ]
+
+    def resolve_space_nodes(self, space_id: str, ids: Sequence[int]) -> list[str]:
+        """Batch-resolve dense `0..N-1` IDs back to external keys inside `space_id`."""
+        return [
+            str(k)
+            for k in self._store.resolve_space_nodes(str(space_id), [int(i) for i in ids])
+        ]
 
     def lookup_id(self, key: str) -> int | None:
         """Resolve an external vertex key to its dense `0..N-1` integer ID."""
@@ -78,23 +91,3 @@ class MetaStore:
             snapshot_path=snap_path,
             updated_at_ms=int(updated_ms),
         )
-
-    def append_delta(
-        self,
-        graph_name: str,
-        seq_id: int,
-        added: Sequence[tuple[int, int, float]] = (),
-        removed: Sequence[tuple[int, int]] = (),
-    ) -> None:
-        """Durably append an incremental delta batch (`added` / `removed` edges) at `seq_id`."""
-        add_list = [(int(u), int(v), float(w)) for (u, v, w) in added]
-        rem_list = [(int(u), int(v)) for (u, v) in removed]
-        self._store.append_delta(graph_name, int(seq_id), add_list, rem_list)
-
-    def apply_delta(self, graph: Graph, graph_name: str) -> int | None:
-        """Replay all uncompacted delta batches for `graph_name` into `graph`'s `DeltaOverlay`."""
-        return graph.apply_meta_delta(self, graph_name)
-
-    def clear_delta(self, graph_name: str, max_seq_id: int) -> int:
-        """Prune persisted delta batches for `graph_name` with `seq_id <= max_seq_id`."""
-        return int(self._store.clear_delta(graph_name, int(max_seq_id)))

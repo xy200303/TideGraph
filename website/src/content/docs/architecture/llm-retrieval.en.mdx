@@ -1,24 +1,29 @@
 ---
 icon: FileText
-title: Plain-Text Docs
-description: Markdown and plain-text versions of this documentation for scripts, editors, and coding assistants.
+title: Plain-Text Docs & AI Retrieval
+description: Direct Markdown endpoints and structured LLM / coding-agent retrieval indexes for every bilingual page on the TideGraph documentation site.
 ---
 
-## Per-Page Markdown and Site Indexes
+Every Chinese and English page on this site ships with a clean Markdown twin and pre-chunked JSON indexes so CLI tools, local RAG pipelines, and AI coding assistants (Cursor, Claude Code, Codex, Antigravity) can read exact signatures without scraping HTML.
 
-Every page on this site is also published as plain Markdown. Append `.md` to any page URL (for example `/en/guide/quickstart.md`) or click the **Copy Markdown** button next to the page title.
+## 1. Published Plain-Text & Agent Endpoints
 
-| Path | Contents |
-| --- | --- |
-| `/llms.txt` | Bilingual index of all pages with direct `.md` links |
-| `/llms-small.txt` | Single-file API and engine routing summary |
-| `/llms-full.txt` | All pages concatenated into one Markdown file |
-| `/llms-chunks.json` | Section chunks split by H2/H3 headings with URL and locale |
-| `/SKILL.md` | Usage specification for coding assistants that load skill files |
+| Endpoint | Best For | Contents |
+| --- | --- | --- |
+| [`/llms.txt`](/llms.txt) | Coding agents & crawlers | Bilingual directory of all 40 pages with direct `.md` links and one-line summaries |
+| [`/llms-small.txt`](/llms-small.txt) | Compact system-prompt context | Single-file cheat sheet covering TideGraph's verb families and fail-fast engine rules |
+| [`/llms-full.txt`](/llms-full.txt) | Offline reading & full-corpus RAG | Every guide, SDK API reference, architecture chapter, and benchmark summary concatenated in clean Markdown |
+| [`/llms-chunks.json`](/llms-chunks.json) | Vector indexing | Pre-split H2/H3 section chunks with `title`, canonical `url`, `lang`, and `text` |
+| [`/SKILL.md`](/SKILL.md) | Agent Skill discovery | Entry specification for coding agents working with TideGraph across Python, Rust, Go, and C++20 |
+| `<any-page-path>.md` | `curl` & scripts | Append `.md` to any documentation URL (e.g. `/en/guide/algorithms.md` or `/en/sdk/python.md`) to fetch its raw Markdown |
 
-## Fetching from the Command Line
+## 2. Fetch Directly from the Terminal
 
 ```bash
+# Compact API cheat sheet
 curl -fsSL https://tg.xyun.dev/llms-small.txt
-curl -fsSL https://tg.xyun.dev/en/guide/quickstart.md
+
+# Fetch the full Python SDK reference or Technology Stack chapter as raw Markdown
+curl -fsSL https://tg.xyun.dev/en/sdk/python.md
+curl -fsSL https://tg.xyun.dev/en/architecture/tech-stack.md
 ```

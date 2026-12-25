@@ -1,21 +1,19 @@
-//! Standard `Apache Arrow Flight` (gRPC / HTTP2) service for `tidegraphd` (`--features flight`).
+//! Standard `Apache Arrow Flight` (gRPC / HTTP2) data-plane service for `tidegraphd` (`--features flight`).
 //!
-//! Exposes zero-copy Arrow `RecordBatch` edge upload (`DoPut`), Arrow `RecordBatch` analytics
-//! & `RoaringBitmap`-masked retrieval (`DoGet` / `GetFlightInfo`), and JSON control actions
-//! (`DoAction`: `ping`, `list_graphs`, `load_graph`, `mutate_delta`, `drop_graph`, `intern_nodes`).
-//! Compatible out of the box with Go `github.com/apache/arrow-go/v18/arrow/flight` (`CGO_ENABLED=0`),
-//! Python `pyarrow.flight`, and C++/Java Flight clients, as well as persistent inter-worker
-//! `DoExchange` superstep streaming across `tg-distributed` peer nodes.
+//! Co-hosted on the same `tonic` port as strongly-typed `TideGraphService` gRPC and `/readyz`:
+//! - Zero-copy Arrow `RecordBatch` edge upload & incremental delta append (`DoPut`) directly into [`SpaceManager`],
+//! - Zero-copy Arrow `RecordBatch` analytics & `RoaringBitmap`-masked operator streaming (`DoGet` / `GetFlightInfo`),
+//! - Inter-worker `DoExchange` superstep streaming & `DoAction("ping")` health checks across `tg-distributed` peer nodes.
 
 #![allow(clippy::result_large_err)]
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::future::Future;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use arrow_array::{
@@ -35,7 +33,7 @@ use bytes::Bytes;
 use futures_core::Stream;
 use futures_util::{StreamExt, TryStreamExt};
 use http_body::{Body as HttpBody, Frame as HttpFrame};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc as tokio_mpsc, oneshot};
 use tonic::body::BoxBody;
@@ -43,18 +41,13 @@ use tonic::transport::Server;
 use tonic::{Request, Response, Status, Streaming};
 use tower::{Layer, Service};
 
-use tg_core::{
-    ArrowEdgeOpts, CsvEdgeOpts, DeltaEdgeRecord, Error, LocalMetaStore, PgEdgeOpts, Result,
-    SpaceManager,
-};
+use tg_core::{ArrowEdgeOpts, DeltaEdgeRecord, Error, LocalMetaStore, Result, SpaceManager};
 use tg_distributed::{
     MAX_FLIGHT_WORKER_MSG_BYTES, RESP_ERR, WorkerState, decode_exchange_meta, encode_exchange_meta,
 };
 use tg_runtime::{
     Engine, Graph, PropagateSpec, ensure_builtin_backends, has_object_store_backend,
-    has_postgres_backend, has_redb_backend, import_arrow, import_csv_with, import_edges,
-    import_graphar, import_ipc_mmap, import_pg_with, scan_csv_with, scan_graphar, scan_ipc,
-    scan_pg_with,
+    has_postgres_backend, has_redb_backend, import_arrow,
 };
 
 use crate::grpc_service::{TideGraphGrpcService, TideGraphServiceServer};
@@ -125,90 +118,6 @@ fn decode_hex_bytes(hex_str: &str) -> std::result::Result<Vec<u8>, Status> {
         out.push(((hi << 4) | lo) as u8);
     }
     Ok(out)
-}
-
-/// Summary metadata describing a named [`Graph`] hosted inside [`TideGraphFlightService`].
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct HostedGraphSummary {
-    pub name: String,
-    pub num_nodes: usize,
-    pub num_edges: usize,
-    pub directed: bool,
-    pub disk_scanned: bool,
-    pub pending_delta_edges: usize,
-}
-
-impl HostedGraphSummary {
-    fn from_graph(name: &str, g: &Graph) -> Self {
-        Self {
-            name: name.to_string(),
-            num_nodes: g.num_nodes(),
-            num_edges: g.num_edges(),
-            directed: g.is_directed(),
-            disk_scanned: g.is_disk_scanned(),
-            pending_delta_edges: g.pending_delta_edges(),
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct LoadGraphReq {
-    name: String,
-    format: String,
-    #[serde(default)]
-    path: Option<String>,
-    #[serde(default)]
-    dsn: Option<String>,
-    #[serde(default)]
-    query: Option<String>,
-    #[serde(default = "default_true")]
-    directed: bool,
-    #[serde(default = "default_true")]
-    has_header: bool,
-    #[serde(default)]
-    src_col: Option<String>,
-    #[serde(default)]
-    dst_col: Option<String>,
-    #[serde(default)]
-    weight_col: Option<String>,
-    #[serde(default)]
-    cache_dir: Option<String>,
-    #[serde(default)]
-    chunk_nodes: Option<usize>,
-    #[serde(default)]
-    num_nodes_hint: Option<usize>,
-    #[serde(default)]
-    direct_node_ids: bool,
-    #[serde(default, deserialize_with = "null_as_empty_vec")]
-    edges: Vec<(u32, u32, f32)>,
-    #[serde(default)]
-    replay_meta_delta: bool,
-}
-
-#[derive(Debug, Deserialize)]
-struct MutateDeltaReq {
-    name: String,
-    #[serde(default, deserialize_with = "null_as_empty_vec")]
-    add_edges: Vec<(u32, u32, f32)>,
-    #[serde(default, deserialize_with = "null_as_empty_vec")]
-    remove_edges: Vec<(u32, u32)>,
-    #[serde(default)]
-    seq_id: Option<i64>,
-    #[serde(default)]
-    compact: bool,
-    #[serde(default)]
-    compact_to_ipc: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct DropGraphReq {
-    name: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct InternNodesReq {
-    #[serde(default, deserialize_with = "null_as_empty_vec")]
-    keys: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -312,7 +221,6 @@ impl QueryTicket {
 /// and distributed peer [`WorkerState`].
 #[derive(Clone)]
 pub struct TideGraphFlightService {
-    graphs: Arc<RwLock<BTreeMap<String, Arc<RwLock<Graph>>>>>,
     space_mgr: Arc<SpaceManager>,
     worker_state: Arc<WorkerState>,
     meta_store: Option<LocalMetaStore>,
@@ -360,7 +268,6 @@ impl TideGraphFlightService {
             clean_token.clone(),
         ));
         Self {
-            graphs: Arc::new(RwLock::new(BTreeMap::new())),
             space_mgr,
             worker_state,
             meta_store,
@@ -381,31 +288,24 @@ impl TideGraphFlightService {
 
     /// Construct the companion strongly-typed [`TideGraphGrpcService`] sharing this service's [`SpaceManager`].
     pub fn grpc_service(&self) -> TideGraphGrpcService {
-        let graphs_map = Arc::clone(&self.graphs);
         TideGraphGrpcService::new(
             Arc::clone(&self.space_mgr),
             self.default_engine.clone(),
             self.auth_token.clone(),
         )
-        .with_hosted_graphs_provider(move || {
-            graphs_map
-                .read()
-                .map(|g| g.keys().cloned().collect())
-                .unwrap_or_default()
-        })
     }
 
-    /// Pre-register an in-memory or disk-scanned [`Graph`] under `name` (also mounting in `SpaceManager` if in-memory).
+    /// Pre-register an in-memory or disk-scanned [`Graph`] directly in [`SpaceManager`].
     pub fn insert_graph(&self, name: impl Into<String>, graph: Graph) -> Result<()> {
         let key = name.into();
-        if let Ok(csr) = graph.as_csr() {
-            let _ = self.space_mgr.mount_space(&key, csr.clone(), 0, None, None);
+        if let Some(catalog) = graph.as_disk_catalog_arc() {
+            let _ = self.space_mgr.mount_disk_catalog(&key, catalog, 0)?;
+        } else {
+            let csr = graph.as_csr()?;
+            let _ = self
+                .space_mgr
+                .mount_space(&key, csr.clone(), 0, None, None)?;
         }
-        let mut guard = self
-            .graphs
-            .write()
-            .map_err(|_| Error::Internal("Flight graph registry lock poisoned".into()))?;
-        guard.insert(key, Arc::new(RwLock::new(graph)));
         Ok(())
     }
 
@@ -434,17 +334,6 @@ impl TideGraphFlightService {
         ))
     }
 
-    fn get_graph_arc(&self, name: &str) -> std::result::Result<Arc<RwLock<Graph>>, Status> {
-        let guard = self
-            .graphs
-            .read()
-            .map_err(|_| Status::internal("Flight graph registry lock poisoned"))?;
-        guard
-            .get(name)
-            .cloned()
-            .ok_or_else(|| Status::not_found(format!("hosted graph '{}' not found", name)))
-    }
-
     fn resolve_ticket_engine(&self, raw: Option<&str>) -> std::result::Result<Engine, Status> {
         match raw {
             Some(s) if !s.trim().is_empty() => Engine::parse_str(s).map_err(tg_err_to_status),
@@ -452,193 +341,29 @@ impl TideGraphFlightService {
         }
     }
 
-    fn handle_load_graph(
-        &self,
-        req: LoadGraphReq,
-    ) -> std::result::Result<HostedGraphSummary, Status> {
-        let name = req.name.trim().to_string();
-        if name.is_empty() {
-            return Err(Status::invalid_argument("graph 'name' must not be empty"));
-        }
-        let chunk_nodes = req.chunk_nodes.unwrap_or(250_000).max(1);
-        let mut g =
-            match req.format.as_str() {
-                "edges" => import_edges(req.num_nodes_hint, &req.edges, req.directed)
-                    .map_err(tg_err_to_status)?,
-                "csv" => {
-                    let p = req
-                        .path
-                        .as_deref()
-                        .ok_or_else(|| Status::invalid_argument("format 'csv' requires 'path'"))?;
-                    let opts = CsvEdgeOpts {
-                        has_header: req.has_header,
-                        directed: req.directed,
-                        src_col: req.src_col,
-                        dst_col: req.dst_col,
-                        weight_col: req.weight_col,
-                        ..CsvEdgeOpts::default()
-                    };
-                    import_csv_with(Path::new(p), &opts).map_err(tg_err_to_status)?
-                }
-                "scan_csv" => {
-                    let p = req.path.as_deref().ok_or_else(|| {
-                        Status::invalid_argument("format 'scan_csv' requires 'path'")
-                    })?;
-                    let opts = CsvEdgeOpts {
-                        has_header: req.has_header,
-                        directed: req.directed,
-                        src_col: req.src_col,
-                        dst_col: req.dst_col,
-                        weight_col: req.weight_col,
-                        chunk_nodes,
-                        cache_dir: req.cache_dir.map(PathBuf::from),
-                        ..CsvEdgeOpts::default()
-                    };
-                    scan_csv_with(Path::new(p), &opts).map_err(tg_err_to_status)?
-                }
-                "graphar" => {
-                    let p = req.path.as_deref().ok_or_else(|| {
-                        Status::invalid_argument("format 'graphar' requires 'path'")
-                    })?;
-                    import_graphar(Path::new(p)).map_err(tg_err_to_status)?
-                }
-                "scan_graphar" => {
-                    let p = req.path.as_deref().ok_or_else(|| {
-                        Status::invalid_argument("format 'scan_graphar' requires 'path'")
-                    })?;
-                    scan_graphar(Path::new(p)).map_err(tg_err_to_status)?
-                }
-                "ipc" => {
-                    let p = req
-                        .path
-                        .as_deref()
-                        .ok_or_else(|| Status::invalid_argument("format 'ipc' requires 'path'"))?;
-                    import_ipc_mmap(Path::new(p)).map_err(tg_err_to_status)?
-                }
-                "scan_ipc" => {
-                    let p = req.path.as_deref().ok_or_else(|| {
-                        Status::invalid_argument("format 'scan_ipc' requires 'path'")
-                    })?;
-                    scan_ipc(Path::new(p), chunk_nodes).map_err(tg_err_to_status)?
-                }
-                "pg" => {
-                    let dsn = req
-                        .dsn
-                        .as_deref()
-                        .ok_or_else(|| Status::invalid_argument("format 'pg' requires 'dsn'"))?;
-                    let query = req
-                        .query
-                        .as_deref()
-                        .ok_or_else(|| Status::invalid_argument("format 'pg' requires 'query'"))?;
-                    let opts = PgEdgeOpts::new()
-                        .with_directed(req.directed)
-                        .with_direct_node_ids(req.direct_node_ids)
-                        .with_num_nodes_hint(req.num_nodes_hint);
-                    import_pg_with(dsn, query, &opts).map_err(tg_err_to_status)?
-                }
-                "scan_pg" => {
-                    let dsn = req.dsn.as_deref().ok_or_else(|| {
-                        Status::invalid_argument("format 'scan_pg' requires 'dsn'")
-                    })?;
-                    let query = req.query.as_deref().ok_or_else(|| {
-                        Status::invalid_argument("format 'scan_pg' requires 'query'")
-                    })?;
-                    let mut opts = PgEdgeOpts::new()
-                        .with_directed(req.directed)
-                        .with_direct_node_ids(req.direct_node_ids)
-                        .with_num_nodes_hint(req.num_nodes_hint)
-                        .with_chunk_nodes(req.chunk_nodes.unwrap_or(65_536).max(1));
-                    if let Some(dir) = req.cache_dir {
-                        opts = opts.with_cache_dir(dir);
-                    }
-                    scan_pg_with(dsn, query, &opts).map_err(tg_err_to_status)?
-                }
-                other => {
-                    return Err(Status::invalid_argument(format!(
-                        "unsupported load_graph format '{}'",
-                        other
-                    )));
-                }
-            };
-
-        if req.replay_meta_delta
-            && let Some(ref store) = self.meta_store
-        {
-            g.apply_meta_delta(store, &name).map_err(tg_err_to_status)?;
-        }
-
-        let summary = HostedGraphSummary::from_graph(&name, &g);
-        if let Ok(csr) = g.as_csr() {
-            let _ = self
-                .space_mgr
-                .mount_space(&name, csr.clone(), 0, None, None);
-        }
-        let mut guard = self
-            .graphs
-            .write()
-            .map_err(|_| Status::internal("Flight graph registry lock poisoned"))?;
-        guard.insert(name, Arc::new(RwLock::new(g)));
-        Ok(summary)
-    }
-
-    fn handle_mutate_delta(
-        &self,
-        req: MutateDeltaReq,
-    ) -> std::result::Result<HostedGraphSummary, Status> {
-        let g_arc = self.get_graph_arc(&req.name)?;
-        let mut g = g_arc
-            .write()
-            .map_err(|_| Status::internal("graph write lock poisoned"))?;
-
-        if let Some(seq_id) = req.seq_id
-            && let Some(ref store) = self.meta_store
-        {
-            store
-                .append_delta(&req.name, seq_id, &req.add_edges, &req.remove_edges)
-                .map_err(tg_err_to_status)?;
-        }
-
-        if !req.add_edges.is_empty() {
-            g.add_edges(&req.add_edges).map_err(tg_err_to_status)?;
-        }
-        if !req.remove_edges.is_empty() {
-            g.remove_edges(&req.remove_edges)
-                .map_err(tg_err_to_status)?;
-        }
-        if let Some(ref ipc_path) = req.compact_to_ipc {
-            g.compact_to_ipc(Path::new(ipc_path))
-                .map_err(tg_err_to_status)?;
-            if let (Some(seq_id), Some(store)) = (req.seq_id, self.meta_store.as_ref()) {
-                store
-                    .set_watermark(&req.name, seq_id, Some(ipc_path.as_str()))
-                    .map_err(tg_err_to_status)?;
-                let _ = store
-                    .clear_delta_up_to(&req.name, seq_id)
-                    .map_err(tg_err_to_status)?;
-            }
-        }
-        if req.compact {
-            g.compact().map_err(tg_err_to_status)?;
-        }
-
-        Ok(HostedGraphSummary::from_graph(&req.name, &g))
-    }
-
     fn execute_query_batch(&self, ticket: QueryTicket) -> std::result::Result<RecordBatch, Status> {
         let engine = self.resolve_ticket_engine(ticket.engine.as_deref())?;
         let mask_opt = ticket.resolve_roaring_mask()?;
 
-        // 1. Always prioritize `SpaceManager` when `ticket.graph` is a mounted multi-tenant space
-        //    so live `ApplyDelta` mutations and `min_required_seq` Read-Your-Writes checks apply:
-        if self.space_mgr.space_info(&ticket.graph).is_ok() {
-            let snap = self
-                .space_mgr
-                .load_snapshot_at_least(&ticket.graph, ticket.min_required_seq)
-                .map_err(crate::grpc_service::tg_err_to_grpc_status)?;
-            let csr_arc = snap
-                .materialize_csr_arc()
-                .map_err(crate::grpc_service::tg_err_to_grpc_status)?;
-            let temp_g = Graph::from_csr_arc(csr_arc);
+        if self.space_mgr.space_info(&ticket.graph).is_err() {
+            return Err(Status::not_found(format!(
+                "space '{}' is not mounted",
+                ticket.graph
+            )));
+        }
+
+        if let Some((catalog, applied_seq)) = self
+            .space_mgr
+            .get_disk_catalog(&ticket.graph)
+            .map_err(tg_err_to_status)?
+        {
+            if ticket.min_required_seq > 0 && applied_seq < ticket.min_required_seq {
+                return Err(Status::failed_precondition(format!(
+                    "stale watermark on space '{}': applied_seq ({}) < min_required_seq ({})",
+                    ticket.graph, applied_seq, ticket.min_required_seq
+                )));
+            }
+            let temp_g = Graph::from_catalog_arc(catalog);
             let batch = Self::run_query_on_graph(&temp_g, &ticket, engine, mask_opt.as_deref())?;
             return self.maybe_attach_external_ids(
                 batch,
@@ -647,72 +372,23 @@ impl TideGraphFlightService {
             );
         }
 
-        // 2. Fallback to standalone hosted graphs (`DoAction("load_graph")` / `DoPut`, including `DiskScanned`):
-        let hosted_opt = {
-            let guard = self
-                .graphs
-                .read()
-                .map_err(|_| Status::internal("Flight graph registry lock poisoned"))?;
-            guard.get(&ticket.graph).cloned()
-        };
-        let g_arc = hosted_opt.ok_or_else(|| {
-            Status::not_found(format!(
-                "hosted graph or space '{}' not found",
-                ticket.graph
-            ))
-        })?;
-        if ticket.min_required_seq > 0
-            && let Some(ref store) = self.meta_store
-        {
-            let applied = store
-                .get_watermark(&ticket.graph)
-                .map_err(tg_err_to_status)?
-                .map_or(0, |w| w.last_seq_id);
-            if applied < ticket.min_required_seq {
-                return Err(Status::failed_precondition(format!(
-                    "stale watermark on graph '{}': applied_seq ({}) < min_required_seq ({})",
-                    ticket.graph, applied, ticket.min_required_seq
-                )));
-            }
-        }
-        let g = g_arc
-            .read()
-            .map_err(|_| Status::internal("graph read lock poisoned"))?;
-        let batch = Self::run_query_on_graph(&g, &ticket, engine, mask_opt.as_deref())?;
-        let names_fallback = if ticket.include_external_id {
-            g.load_node_names().ok().flatten()
-        } else {
-            None
-        };
-        drop(g);
-        self.maybe_attach_external_ids_with_fallback(
-            batch,
-            &ticket.graph,
-            ticket.include_external_id,
-            names_fallback.as_deref(),
-        )
+        let snap = self
+            .space_mgr
+            .load_snapshot_at_least(&ticket.graph, ticket.min_required_seq)
+            .map_err(crate::grpc_service::tg_err_to_grpc_status)?;
+        let csr_arc = snap
+            .materialize_csr_arc()
+            .map_err(crate::grpc_service::tg_err_to_grpc_status)?;
+        let temp_g = Graph::from_csr_arc(csr_arc);
+        let batch = Self::run_query_on_graph(&temp_g, &ticket, engine, mask_opt.as_deref())?;
+        self.maybe_attach_external_ids(batch, &ticket.graph, ticket.include_external_id)
     }
 
     fn maybe_attach_external_ids(
         &self,
         batch: RecordBatch,
-        space_or_graph: &str,
+        space_id: &str,
         include_external_id: bool,
-    ) -> std::result::Result<RecordBatch, Status> {
-        self.maybe_attach_external_ids_with_fallback(
-            batch,
-            space_or_graph,
-            include_external_id,
-            None,
-        )
-    }
-
-    fn maybe_attach_external_ids_with_fallback(
-        &self,
-        batch: RecordBatch,
-        space_or_graph: &str,
-        include_external_id: bool,
-        names_fallback: Option<&[String]>,
     ) -> std::result::Result<RecordBatch, Status> {
         if !include_external_id {
             return Ok(batch);
@@ -728,20 +404,10 @@ impl TideGraphFlightService {
             return Ok(batch);
         };
         let ids = id_arr.values();
-        let keys: Vec<String> =
-            if let Ok(resolved) = self.space_mgr.resolve_space_nodes(space_or_graph, ids) {
-                resolved
-            } else if let Some(ns) = names_fallback {
-                ids.iter()
-                    .map(|&id| ns.get(id as usize).cloned().unwrap_or_default())
-                    .collect()
-            } else if let Some(ref store) = self.meta_store {
-                ids.iter()
-                    .map(|&id| store.lookup_key(id).ok().flatten().unwrap_or_default())
-                    .collect()
-            } else {
-                ids.iter().map(u32::to_string).collect()
-            };
+        let keys: Vec<String> = self
+            .space_mgr
+            .resolve_space_nodes(space_id, ids)
+            .unwrap_or_else(|_| ids.iter().map(u32::to_string).collect());
 
         let old_schema = batch.schema();
         let mut fields: Vec<Field> = old_schema.fields().iter().map(|f| (**f).clone()).collect();
@@ -1221,7 +887,8 @@ fn parse_propagate_ticket_spec(
         _ => false,
     };
 
-    if need_auto_init {
+    let auto_init_state = if need_auto_init {
+        obj.remove("init_state");
         let n = g.num_nodes();
         let default_vec =
             parse_channel_init_vec(obj.get("default_init"), channels, 0.0, "default_init")?;
@@ -1242,18 +909,27 @@ fn parse_propagate_ticket_spec(
         }
         if let Some(arr) = obj.get("seed_keys").and_then(|v| v.as_array())
             && !arr.is_empty()
-            && let Ok(Some(names)) = g.load_node_names()
         {
-            let name_to_id: HashMap<&str, u32> = names
-                .iter()
-                .enumerate()
-                .map(|(idx, s)| (s.as_str(), idx as u32))
-                .collect();
-            for item in arr {
-                if let Some(k) = item.as_str()
-                    && let Some(&uid) = name_to_id.get(k)
-                {
-                    seed_ids.push(uid);
+            if let Ok(csr) = g.as_csr() {
+                for item in arr {
+                    if let Some(k) = item.as_str()
+                        && let Some(uid) = csr.lookup_node_id(k)
+                    {
+                        seed_ids.push(uid);
+                    }
+                }
+            } else if let Ok(Some(names)) = g.load_node_names() {
+                let name_to_id: HashMap<&str, u32> = names
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, s)| (s.as_str(), idx as u32))
+                    .collect();
+                for item in arr {
+                    if let Some(k) = item.as_str()
+                        && let Some(&uid) = name_to_id.get(k)
+                    {
+                        seed_ids.push(uid);
+                    }
                 }
             }
         }
@@ -1265,19 +941,16 @@ fn parse_propagate_ticket_spec(
                 init_state[base..(base + channels)].copy_from_slice(&seed_vec);
             }
         }
-
-        let init_json: Vec<serde_json::Value> = init_state
-            .into_iter()
-            .map(|f| serde_json::Value::from(f as f64))
-            .collect();
-        obj.insert(
-            "init_state".to_string(),
-            serde_json::Value::Array(init_json),
-        );
-    }
+        Some(init_state)
+    } else {
+        None
+    };
 
     let mut spec: PropagateSpec = serde_json::from_value(spec_val)
         .map_err(|e| Status::invalid_argument(format!("invalid PropagateSpec: {}", e)))?;
+    if let Some(init_state) = auto_init_state {
+        spec.init_state = init_state;
+    }
     if !has_explicit_max_iters {
         spec.max_iters = ticket.max_iters.max(1);
     }
@@ -1675,16 +1348,13 @@ fn parse_put_spec(desc: Option<FlightDescriptor>) -> std::result::Result<PutEdge
     ))
 }
 
-type ExtractedDeltaPair = (Vec<(u32, u32, f32)>, Vec<DeltaEdgeRecord>);
-
 fn extract_delta_records_from_batches(
     batches: &[RecordBatch],
     src_col: &str,
     dst_col: &str,
     weight_col: Option<&str>,
     default_seq_id: i64,
-) -> std::result::Result<ExtractedDeltaPair, Status> {
-    let mut simple = Vec::new();
+) -> std::result::Result<Vec<DeltaEdgeRecord>, Status> {
     let mut records = Vec::new();
     for batch in batches {
         if batch.num_rows() == 0 {
@@ -1737,13 +1407,11 @@ fn extract_delta_records_from_batches(
             .ok()
             .and_then(|idx| batch.column(idx).as_any().downcast_ref::<Int64Array>());
 
-        simple.reserve(batch.num_rows());
         records.reserve(batch.num_rows());
         for i in 0..batch.num_rows() {
             let u = src_arr.value(i);
             let v = dst_arr.value(i);
             let w = wt_arr.map_or(1.0_f32, |arr| arr.value(i));
-            simple.push((u, v, w));
             records.push(DeltaEdgeRecord {
                 src: u,
                 dst: v,
@@ -1754,7 +1422,7 @@ fn extract_delta_records_from_batches(
             });
         }
     }
-    Ok((simple, records))
+    Ok(records)
 }
 
 #[tonic::async_trait]
@@ -1792,31 +1460,18 @@ impl FlightService for TideGraphFlightService {
         request: Request<Criteria>,
     ) -> std::result::Result<Response<Self::ListFlightsStream>, Status> {
         self.verify_auth(&request)?;
-        let summaries: Vec<HostedGraphSummary> = {
-            let guard = self
-                .graphs
-                .read()
-                .map_err(|_| Status::internal("Flight graph registry lock poisoned"))?;
-            let mut list = Vec::with_capacity(guard.len());
-            for (name, g_arc) in guard.iter() {
-                let g = g_arc
-                    .read()
-                    .map_err(|_| Status::internal("graph read lock poisoned"))?;
-                list.push(HostedGraphSummary::from_graph(name, &g));
-            }
-            list
-        };
+        let spaces = self.space_mgr.list_spaces().map_err(tg_err_to_status)?;
 
-        let infos: Vec<std::result::Result<FlightInfo, Status>> = summaries
+        let infos: Vec<std::result::Result<FlightInfo, Status>> = spaces
             .into_iter()
             .map(|s| {
                 let ticket_json = serde_json::json!({
-                    "graph": s.name,
+                    "graph": s.space_id,
                     "op": "degrees",
                 })
                 .to_string();
                 Ok(FlightInfo::new()
-                    .with_descriptor(FlightDescriptor::new_path(vec![s.name]))
+                    .with_descriptor(FlightDescriptor::new_path(vec![s.space_id]))
                     .with_total_records(s.num_nodes as i64)
                     .with_endpoint(
                         FlightEndpoint::new().with_ticket(Ticket::new(ticket_json.into_bytes())),
@@ -1849,21 +1504,14 @@ impl FlightService for TideGraphFlightService {
 
         let parsed: QueryTicket = serde_json::from_slice(&ticket_bytes)
             .map_err(|e| Status::invalid_argument(format!("invalid query ticket JSON: {}", e)))?;
-        let n = if let Ok(info) = self.space_mgr.space_info(&parsed.graph) {
-            info.num_nodes
-        } else {
-            let g_arc = self.get_graph_arc(&parsed.graph)?;
-            let n_val = g_arc
-                .read()
-                .map_err(|_| Status::internal("graph read lock poisoned"))?
-                .num_nodes();
-            drop(g_arc);
-            n_val
-        };
+        let info_meta = self
+            .space_mgr
+            .space_info(&parsed.graph)
+            .map_err(|_| Status::not_found(format!("space '{}' is not mounted", parsed.graph)))?;
 
         let info = FlightInfo::new()
             .with_descriptor(desc)
-            .with_total_records(n as i64)
+            .with_total_records(info_meta.num_nodes as i64)
             .with_endpoint(FlightEndpoint::new().with_ticket(Ticket::new(ticket_bytes)));
         Ok(Response::new(info))
     }
@@ -1931,44 +1579,36 @@ impl FlightService for TideGraphFlightService {
         }
 
         let svc = self.clone();
-        let summary = tokio::task::spawn_blocking(
-            move || -> std::result::Result<HostedGraphSummary, Status> {
+        let space_info = tokio::task::spawn_blocking(
+            move || -> std::result::Result<tg_core::ManagedSpaceInfo, Status> {
                 let src_col = spec.src_col.as_deref().unwrap_or("src");
                 let dst_col = spec.dst_col.as_deref().unwrap_or("dst");
-                if spec.append {
-                    let (edges, records) = extract_delta_records_from_batches(
+                if spec.append && svc.space_mgr.space_info(&spec.name).is_ok() {
+                    let records = extract_delta_records_from_batches(
                         &batches,
                         src_col,
                         dst_col,
                         spec.weight_col.as_deref(),
                         spec.seq_id.unwrap_or(0),
                     )?;
-                    if let Ok(sp) = svc.space_mgr.get_or_wake_space(&spec.name) {
-                        let next_seq = spec
-                            .seq_id
-                            .unwrap_or_else(|| sp.applied_seq())
-                            .max(sp.applied_seq());
-                        let _ = sp
-                            .apply_delta(next_seq, &records, &[], &[], None)
-                            .map_err(tg_err_to_status)?;
+                    let sp = svc
+                        .space_mgr
+                        .get_or_wake_space(&spec.name)
+                        .map_err(tg_err_to_status)?;
+                    let next_seq = spec
+                        .seq_id
+                        .unwrap_or_else(|| sp.applied_seq())
+                        .max(sp.applied_seq());
+                    let _ = sp
+                        .apply_delta(next_seq, &records, &[], &[], None)
+                        .map_err(tg_err_to_status)?;
+                    if let Some(ref store) = svc.meta_store {
+                        let _ = store.set_watermark(&spec.name, next_seq, None);
                     }
-                    if let Ok(existing_arc) = svc.get_graph_arc(&spec.name) {
-                        let mut g = existing_arc
-                            .write()
-                            .map_err(|_| Status::internal("graph write lock poisoned"))?;
-                        g.add_edges(&edges).map_err(tg_err_to_status)?;
-                        return Ok(HostedGraphSummary::from_graph(&spec.name, &g));
-                    }
-                    if let Ok(info) = svc.space_mgr.space_info(&spec.name) {
-                        return Ok(HostedGraphSummary {
-                            name: info.space_id,
-                            num_nodes: info.num_nodes,
-                            num_edges: info.num_edges,
-                            directed: info.directed,
-                            disk_scanned: false,
-                            pending_delta_edges: info.pending_delta_entries,
-                        });
-                    }
+                    return svc
+                        .space_mgr
+                        .space_info(&spec.name)
+                        .map_err(tg_err_to_status);
                 }
 
                 let opts = ArrowEdgeOpts {
@@ -2011,28 +1651,17 @@ impl FlightService for TideGraphFlightService {
                     retain_extra_properties: true,
                 };
                 let g = import_arrow(&batches, &opts).map_err(tg_err_to_status)?;
-                if let Ok(csr) = g.as_csr() {
-                    let _ = svc.space_mgr.mount_space(
-                        &spec.name,
-                        csr.clone(),
-                        spec.seq_id.unwrap_or(0),
-                        None,
-                        None,
-                    );
-                }
-                let summary = HostedGraphSummary::from_graph(&spec.name, &g);
-                let mut guard = svc
-                    .graphs
-                    .write()
-                    .map_err(|_| Status::internal("Flight graph registry lock poisoned"))?;
-                guard.insert(spec.name, Arc::new(RwLock::new(g)));
-                Ok(summary)
+                let csr = g.as_csr().map_err(tg_err_to_status)?.clone();
+                svc.space_mgr
+                    .mount_space(&spec.name, csr, spec.seq_id.unwrap_or(0), None, None)
+                    .map_err(tg_err_to_status)
             },
         )
         .await
         .map_err(|e| Status::internal(format!("DoPut worker panicked: {}", e)))??;
 
-        let payload = serde_json::to_vec(&summary).map_err(|e| Status::internal(e.to_string()))?;
+        let payload =
+            serde_json::to_vec(&space_info).map_err(|e| Status::internal(e.to_string()))?;
         let res = PutResult {
             app_metadata: Bytes::from(payload),
         };
@@ -2119,13 +1748,6 @@ impl FlightService for TideGraphFlightService {
             tokio::task::spawn_blocking(move || -> std::result::Result<Vec<u8>, Status> {
                 match action.r#type.as_str() {
                     "ping" => {
-                        let graph_names: Vec<String> = svc
-                            .graphs
-                            .read()
-                            .map_err(|_| Status::internal("lock poisoned"))?
-                            .keys()
-                            .cloned()
-                            .collect();
                         let space_names: Vec<String> = svc
                             .space_mgr
                             .list_spaces()
@@ -2136,7 +1758,6 @@ impl FlightService for TideGraphFlightService {
                             "version": env!("CARGO_PKG_VERSION"),
                             "engine": svc.default_engine.as_str(),
                             "spaces": space_names,
-                            "graphs": graph_names,
                             "has_postgres": has_postgres_backend(),
                             "has_redb": has_redb_backend(),
                             "has_object_store": has_object_store_backend(),
@@ -2144,76 +1765,8 @@ impl FlightService for TideGraphFlightService {
                         });
                         serde_json::to_vec(&resp).map_err(|e| Status::internal(e.to_string()))
                     }
-                    "list_graphs" => {
-                        let guard = svc
-                            .graphs
-                            .read()
-                            .map_err(|_| Status::internal("lock poisoned"))?;
-                        let mut list = Vec::with_capacity(guard.len());
-                        for (name, g_arc) in guard.iter() {
-                            let g = g_arc
-                                .read()
-                                .map_err(|_| Status::internal("graph lock poisoned"))?;
-                            list.push(HostedGraphSummary::from_graph(name, &g));
-                        }
-                        serde_json::to_vec(&list).map_err(|e| Status::internal(e.to_string()))
-                    }
-                    "load_graph" => {
-                        let req: LoadGraphReq =
-                            serde_json::from_slice(&action.body).map_err(|e| {
-                                Status::invalid_argument(format!("invalid load_graph JSON: {}", e))
-                            })?;
-                        let summary = svc.handle_load_graph(req)?;
-                        serde_json::to_vec(&summary).map_err(|e| Status::internal(e.to_string()))
-                    }
-                    "mutate_delta" => {
-                        let req: MutateDeltaReq =
-                            serde_json::from_slice(&action.body).map_err(|e| {
-                                Status::invalid_argument(format!(
-                                    "invalid mutate_delta JSON: {}",
-                                    e
-                                ))
-                            })?;
-                        let summary = svc.handle_mutate_delta(req)?;
-                        serde_json::to_vec(&summary).map_err(|e| Status::internal(e.to_string()))
-                    }
-                    "drop_graph" => {
-                        let req: DropGraphReq =
-                            serde_json::from_slice(&action.body).map_err(|e| {
-                                Status::invalid_argument(format!("invalid drop_graph JSON: {}", e))
-                            })?;
-                        let mut guard = svc
-                            .graphs
-                            .write()
-                            .map_err(|_| Status::internal("lock poisoned"))?;
-                        let dropped_graph = guard.remove(&req.name).is_some();
-                        let dropped_space = svc.space_mgr.unmount_space(&req.name).unwrap_or(false);
-                        serde_json::to_vec(&serde_json::json!({
-                            "name": req.name,
-                            "dropped": dropped_graph || dropped_space,
-                        }))
-                        .map_err(|e| Status::internal(e.to_string()))
-                    }
-                    "intern_nodes" => {
-                        let store = svc.meta_store.as_ref().ok_or_else(|| {
-                            Status::failed_precondition(
-                                "tidegraphd was started without --meta-db <redb_path>",
-                            )
-                        })?;
-                        let req: InternNodesReq =
-                            serde_json::from_slice(&action.body).map_err(|e| {
-                                Status::invalid_argument(format!(
-                                    "invalid intern_nodes JSON: {}",
-                                    e
-                                ))
-                            })?;
-                        let refs: Vec<&str> = req.keys.iter().map(String::as_str).collect();
-                        let ids = store.intern_nodes(&refs).map_err(tg_err_to_status)?;
-                        serde_json::to_vec(&serde_json::json!({ "ids": ids }))
-                            .map_err(|e| Status::internal(e.to_string()))
-                    }
                     other => Err(Status::unimplemented(format!(
-                        "unknown TideGraph Flight action '{}'",
+                        "Flight DoAction '{}' is not supported; use strongly-typed TideGraphService gRPC on the same port",
                         other
                     ))),
                 }
@@ -2234,32 +1787,11 @@ impl FlightService for TideGraphFlightService {
         request: Request<Empty>,
     ) -> std::result::Result<Response<Self::ListActionsStream>, Status> {
         self.verify_auth(&request)?;
-        let actions = vec![
-            Ok(ActionType {
-                r#type: "ping".into(),
-                description: "Return server version, active engine, capabilities, and hosted graph names".into(),
-            }),
-            Ok(ActionType {
-                r#type: "list_graphs".into(),
-                description: "List all hosted graphs and their node/edge/delta counts".into(),
-            }),
-            Ok(ActionType {
-                r#type: "load_graph".into(),
-                description: "Load or lazy-scan a graph from CSV, GraphAr, Arrow IPC, PostgreSQL, or edges JSON".into(),
-            }),
-            Ok(ActionType {
-                r#type: "mutate_delta".into(),
-                description: "Insert/delete edges in O(1) via DeltaOverlay and optionally compact to Arrow IPC".into(),
-            }),
-            Ok(ActionType {
-                r#type: "drop_graph".into(),
-                description: "Unload a hosted graph by name".into(),
-            }),
-            Ok(ActionType {
-                r#type: "intern_nodes".into(),
-                description: "Intern external string/UUID vertex keys into dense u32 IDs via embedded redb".into(),
-            }),
-        ];
+        let actions = vec![Ok(ActionType {
+            r#type: "ping".into(),
+            description:
+                "Return server version, active engine, capabilities, and mounted space IDs".into(),
+        })];
         Ok(Response::new(Box::pin(futures_util::stream::iter(actions))))
     }
 }

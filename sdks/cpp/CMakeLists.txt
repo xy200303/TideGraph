@@ -5,7 +5,7 @@ get_filename_component(_tg_default_root "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSO
 set(TIDEGRAPH_SOURCE_DIR "${_tg_default_root}" CACHE PATH
     "TideGraph repository root (contains Cargo.toml and include/tidegraph.h)")
 
-set(_tg_cpp_sdk_version "0.5.1")
+set(_tg_cpp_sdk_version "0.5.2")
 if(NOT DEFINED TIDEGRAPH_VERSION)
   set(_tg_versions_manifest "${TIDEGRAPH_SOURCE_DIR}/versions.toml")
   if(EXISTS "${_tg_versions_manifest}")

@@ -1,71 +1,153 @@
 ---
 icon: Layers
-title: 核外流式计算
-description: 用 scan_* 分块目录、双缓冲与断点续算处理超出内存的图和特征表。
+title: 核外流式计算（单机跑超大图）
+description: 当图数据或特征表大到单机内存放不下时，用 scan_* 以不到 1 MB 常驻内存挂载磁盘分块，双缓冲流式跑全图算法或毫秒级按需切局部子图。
 ---
 
-图或相似度候选超出内存时，TideGraph 提供两种机制。`scan_*` 以不到 1 MB 的常驻内存挂载磁盘上的图；`build_*` 用两个交替缓冲区分块计算，并写入 `manifest.json` 断点，任务中断后可以续算。
+为什么普通图计算库一遇到几十亿条边就会直接报 OOM（内存溢出）？
 
-## 一、`< 1 MB` 磁盘分块图懒加载（`scan_graphar` 与 `scan_ipc`）
+算一笔简单的账就明白了：假设一张图有 **1 亿个节点、50 亿条有向边**。
+- 每个节点存一个 `f32` 分数（比如 PageRank 得分），`1 亿 × 4 字节` 只要 **400 MB** 内存，普通笔记本都装得下；
+- 但存 50 亿条边（`u32` 目标节点 + `f32` 权重），`50 亿 × 8 字节` 足足要 **40 GB**（如果是无向图双向展开就是 **80 GB**）。
 
-不同于必须先把全量张量塞进内存的深度学习框架，`tg::scan_graphar` 与 `tg::scan_ipc` 仅读取 GraphAr YAML 或分块行偏移表（内存占用 `< 1 MB`），并返回标准的 `Graph` 句柄（`g.is_disk_scanned() == true`）：
+绝大多数机器根本不是装不下“节点状态”，而是装不下“整张边表”。TideGraph 的核外流式计算（`scan_*`）正是抓住了这一点：**只把几百 MB 的节点状态留在内存（或显存）里，把几十 GB 的边表留在硬盘分块里，算到哪一块就换入哪一块，算完立刻释放。**
 
-- **双槽 Ping-Pong 全图扫描**：调用 `g.pagerank(...)`、`g.eigenvector_centrality(...)`、`g.katz_centrality(...)`、`g.ppr(...)`、`g.hits(...)`、`g.wcc()`、`g.lpa(...)` 或 `g.k_core()` 时，后台 I/O 线程通过 `sync_channel(1)` 预取第 `t + 1` 个磁盘分块，`rayon` 工作线程池同时计算第 `t` 个分块，常驻内存始终不超过两个分块窗口。
-- **按分块索引按需抽取局部子图**：调用 `g.subgraph(&seeds, hops)` 时，引擎二分查找分块行偏移索引，**仅从磁盘读取当前跳数前沿命中的分块文件**，可在百亿边归档上毫秒级切出局部 `k`-hop 子图。
+---
 
+## 一、所有 `scan_*` 入口一览
+
+不管你的大文件是 CSV、PostgreSQL 大表、GraphAr Parquet 还是 Arrow IPC，调用 `scan_*` 拿到的都是**同一个 `Graph`（或 `FeatureSet`）对象**，初始常驻内存不到 `1 MB`（`g.is_disk_scanned == True`）：
+
+| 函数 | 数据源 | 底层怎么做到的 |
+| --- | --- | --- |
+| **`scan_csv`** | 百 GB 级超大 `.csv` / `.tsv` 边表 | 用 `< 16 MiB` 固定内存做两趟外部归并分桶，生成磁盘分块缓存；文件没变时第二次打开只需几毫秒 |
+| **`scan_pg`** | PostgreSQL 千万 / 亿行边表 | 通过只读二进制 `COPY` 流式拉取并直接落盘分块，无需先导出巨大 CSV |
+| **`scan_graphar`** | `Apache GraphAr` 分块 Parquet 目录 | 仅读取 `graph.yml` 与分块起止节点号目录（实测 `0.36 ms` 挂载完成，内存仅 `20 KB`） |
+| **`scan_ipc`** | `Arrow IPC` 图文件 | 按 `chunk_nodes` 切分行区间懒加载 |
+| **`scan_features_csv`** | 超大“节点—标签”特征宽表 | 按 `tile_nodes` 切片落盘并完成全局词频稀有度编码，直接喂给核外 `build_jaccard` / `build_minhash` / `implicit_ppr` |
+
+---
+
+## 二、四种语言调用 `scan_*` 跑全图算法与局部子图
+
+对 `scan_*` 返回的图，你有两种最常用的玩法：
+1. **跑全图算法（双缓冲流水线）**：后台读盘线程提前预读第 `t + 1` 块，CPU 多线程（或物理显卡）同时计算第 `t` 块，内存始终只占两个分块窗口（支持 `pagerank`、`ppr`、`hits`、`eigenvector_centrality`、`katz_centrality`、`degree_centrality`、`bfs`、`sssp`、`wcc`、`lpa`、`k_core`、`propagate` 以及 `*_roaring` 位图掩码过滤）。
+2. **切局部 `k` 跳子图（用到哪块读哪块）**：调用 `g.subgraph(seeds, hops)`、`context_subgraph` 或 `causal_subgraph` 时，引擎按 `chunk_id = node_id / chunk_nodes` 直接定位分块，**只从硬盘读取种子节点周围真正碰到的那几个分块**，抽出的局部小图自动变成内存态 `Graph`，接着就能跑精细的 `leiden` 或 `export_html`！
+
+<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
+  <Tab value="Python">
+```python
+import tidegraph as tg
+
+# 1. 挂载磁盘上的超大图（常驻内存 < 1 MB）
+huge = tg.scan_graphar("./billion_edges.graphar")
+print("是否为核外磁盘扫描态:", huge.is_disk_scanned)
+
+# 2. 双缓冲流式跑完一轮全图 PageRank 与弱连通分量，全程内存恒定不涨
+pr = huge.pagerank(alpha=0.85, max_iters=30, tol_l1=1e-5)
+wcc = huge.wcc()
+
+# 3. 只读取 42 号和 1024 号节点周围 2 跳碰到的磁盘分块，切出内存态局部子图
+local_sub = huge.subgraph(seeds=[42, 1024], hops=2)
+labels, q = local_sub.leiden(resolution=1.0)
+local_sub.export_html("local_ego.html", communities=labels)
+```
+  </Tab>
+  <Tab value="Rust">
 ```rust
 use std::path::Path;
 use tidegraph as tg;
 
-// 仅占用 < 1 MB 分块目录元数据内存
-let huge = tg::scan_graphar(Path::new("./billion_edges.graphar"))?;
+fn main() -> tg::Result<()> {
+    let huge = tg::scan_graphar(Path::new("./billion_edges.graphar"))?;
+    assert!(huge.is_disk_scanned());
 
-// 双缓冲流式扫描完成全图 PageRank 与 K-Core 分解
-let pr = huge.pagerank(0.85, 30, 1e-5)?;
-let cores = huge.k_core()?;
+    let _pr = huge.pagerank(0.85, 30, 1e-5)?;
+    let _cores = huge.k_core()?;
 
-// 仅读取 1024 号节点 2 跳前沿触及的局部磁盘块
-let ego = huge.subgraph(&[1024], 2)?;
+    // 按分块索引仅读取触及的局部块，返回内存态 Graph
+    let local_sub = huge.subgraph(&[42, 1024], 2)?;
+    let comm = local_sub.leiden(1.0)?;
+    println!("局部子图节点={}, 社区数={}", local_sub.num_nodes(), comm.num_communities);
+    Ok(())
+}
+```
+  </Tab>
+  <Tab value="Go">
+```go
+ctx := context.Background()
+
+// 1. 本地 cgo 模式（远程模式可在 client.MountSpace 中设置 Format: "scan_graphar" / "scan_csv" / "scan_pg"）
+huge, err := tidegraph.ScanGraphAr(ctx, "./billion_edges.graphar")
+if err != nil {
+	log.Fatal(err)
+}
+defer huge.Close()
+
+pr, _ := huge.PageRank(ctx, 0.85, 30, 1e-5, tidegraph.EngineAuto)
+localSub, _ := huge.Subgraph(ctx, []uint32{42, 1024}, 2)
+defer localSub.Close()
+labels, q, _ := localSub.Leiden(ctx, 1.0, tidegraph.EngineAuto)
+fmt.Println(pr[0], len(labels), q)
+```
+  </Tab>
+  <Tab value="C++20">
+```cpp
+#include <iostream>
+#include <vector>
+#include <tidegraph/tidegraph.hpp>
+
+auto huge = tidegraph::scan_graphar("./billion_edges.graphar");
+auto pr = huge.pagerank(0.85f, 30, 1e-5f);
+
+std::vector<uint32_t> seeds{42, 1024};
+auto local_sub = huge.subgraph(seeds, /*hops=*/2);
+auto [labels, q] = local_sub.leiden(1.0f);
+std::cout << "Local nodes=" << local_sub.num_nodes() << ", Q=" << q << "\n";
+```
+  </Tab>
+</Tabs>
+
+---
+
+## 三、超大规模建图的内存估算与 `manifest.json` 断点续算
+
+当你要给几千万个节点算 `build_jaccard`、`build_minhash` 或 `build_cosine_knn` 时，可以通过 `tile_nodes` 精确控制单批堆内存上限，并通过 `out_dir` 开启崩溃自动续算：
+
+- **工作内存公式**：`峰值小顶堆内存 ≈ 8 × tile_nodes × top_k 字节`。例如 `tile_nodes = 250,000`、`top_k = 50`，小顶堆只占约 **100 MB** 内存，不管总节点数是 500 万还是 1 亿都不会变大。
+- **原子断点续算**：传入 `out_dir="./build_ckpt"` 后，每算完一个分块就先写出 Parquet 文件，再通过临时文件原子覆盖 `manifest.json`。就算机器中途断电或任务被杀，下次用相同参数重新调用会自动跳过已算完的分块继续往下跑；加上 `return_disk_scanned=True`，算完直接以 `< 1 MB` 核外图挂载返回。
+
+```python
+import tidegraph as tg
+
+huge_feats = tg.scan_features_csv(
+    "50m_items.csv",
+    node_col="item_id",
+    features_col="tags",
+    tile_nodes=250_000,
+    cache_dir="./feat_tiles",
+)
+
+# 边算边落盘，支持断点续算，算完直接以 < 1 MB 核外形态挂载
+sim_huge = huge_feats.build_jaccard(
+    top_k=32,
+    threshold_tau=0.30,
+    tile_nodes=250_000,
+    out_dir="./sim_output.graphar",
+    return_disk_scanned=True,
+)
 ```
 
-## 二、`build_*` 核外分块内存水位公式
+---
 
-在 `build_jaccard`、`build_minhash` 与 `build_cosine_knn` 中，通过 `BuildOpts` 设置 `.with_tile_nodes(B)` 与 `.with_out_dir(path)` 后，单轮锚点工作集的峰值堆内存严格受限于：
+## 四、全内存 vs 核外流式实测开销对比（10 万点 / 100 万边，4 分块）
 
-```text
-RAM_heap ≈ B × K × (sizeof(u32) + sizeof(f32)) = 8·B·K bytes
-```
+测试环境：AMD Ryzen 7 H 255 + 48 GB DDR5，Windows x64，`rustc 1.98 --release`：
 
-取 `tile_nodes = 250,000`、`top_k = 50`，预分配的 `TopKHeapWorkspace` 仅占约 **100 MB** 内存，与全量节点数是 100 万还是 1 亿无关；低于阈值 `threshold_tau` 或低于当前堆顶第 `K` 大分数的候选边直接在寄存器内丢弃，绝不物化稠密 `Tile x Tile` 矩阵。
-
-## 三、`manifest.json` 原子断点续算
-
-长耗时构图任务由 `<out_dir>/manifest.json` 提供崩溃恢复保护：
-
-1. 每个锚点分块比对完毕后，先将裁剪后的 CSR 分块刷盘至 `<out_dir>/completed_tiles/tile_<id>.graphar`。
-2. 仅在 Parquet 分块完整落盘后，先写临时文件 `manifest.json.tmp` 再原子重命名覆盖 `manifest.json`。
-3. 进程中断后以相同参数重启 `build_*`，会自动跳过已完成分块；若开启 `.with_return_disk_scanned(true)`，构图结束后直接以 `< 1 MB` 的 `DiskScanned` 形态挂载输出归档，无需将全部分块重新拼回内存。
-
-```rust
-use std::path::PathBuf;
-use tidegraph::BuildOpts;
-
-let opts = BuildOpts::new(50, 0.30)
-    .with_tile_nodes(100_000)
-    .with_out_dir(PathBuf::from("./nvme_build_ckpt"))
-    .with_return_disk_scanned(true);
-
-let scanned_sim_graph = features.build_jaccard(&opts)?;
-```
-
-## 四、实测核外流式 vs 全内存性能对照（`100K` 节点 / `1M` 有向边，4 个 GraphAr 分块）
-
-采集环境：AMD Ryzen 7 H 255 + 48 GB DDR5（`rustc 1.98 --release`；完整数据见 [跨库性能基准与评测报告](/architecture/benchmarks)）：
-
-| 操作与算子 | 全内存 `InMemory`（`import_graphar`） | 核外 `DiskScanned`（`scan_graphar`） | 实测资源与延迟表现 |
+| 操作 | 全内存 `import_graphar` | 核外 `scan_graphar` | 直观对比 |
 | --- | ---: | ---: | --- |
-| **图句柄常驻内存** | `8.77 MB` | **`0.02 MB` (`~20 KB`)** | 与总边数解耦，百亿边仍 `< 1 MB` |
-| **挂载 / 导入启动耗时** | `44.28 ms` | **`0.47 ms`** | **启动提速 94 倍** |
-| **2 跳局部子图 `subgraph([0,1024], 2)`** | `3.87 ms` | **`35.94 ms`** | 仅按需读取命中分块（抽出 `6,438` 点 / `25,956` 边，100% 一致） |
-| **全图单趟 `wcc()`** | `8.18 ms` | **`66.20 ms`** | `sync_channel(1)` 异步预取 + 并查集合并 |
-| **全图 12 轮 `pagerank()`** | `23.30 ms` | **`575.76 ms`** | 每轮流式扫盘约 48 ms，内存恒定防 OOM |
+| **图对象常驻内存** | `8.77 MB` | **`0.02 MB`（约 20 KB）** | 与图总边数解耦，百亿边依然不到 1 MB |
+| **打开 / 挂载耗时** | `51.54 ms` | **`0.36 ms`** | **启动快 143 倍**，适合随用随开 |
+| **切 2 跳局部子图** | `3.87 ms` | **`35.94 ms`** | 只读命中分块，抽出结果与全内存 100% 一致 |
+| **全图弱连通分量 `wcc()`** | `3.47 ms` | **`66.20 ms`** | 异步预读单趟扫盘完成 |
+| **全图 12 轮 `pagerank()`** | `11.91 ms` | **`575.76 ms`** | 物理 GPU 核外流仅需 **`517.74 ms`**，永不 OOM |

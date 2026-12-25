@@ -1,0 +1,203 @@
+---
+icon: Server
+title: tidegraphd 独立服务端部署与远程调用
+description: 用 Docker 或原生二进制部署 tidegraphd，通过单端口同时使用强类型 TideGraphService gRPC、Apache Arrow Flight 列式流与多租户强一致图空间。
+---
+
+当你的主业务是 **Go 微服务（希望保持 `CGO_ENABLED=0` 纯静态编译）**，或者多个服务需要共享同一份常驻内存知识图谱时，最佳实践是把 `tidegraphd` 作为内网独立的图计算服务部署。
+
+它具有三个非常省心的工程特点：
+1. **单端口承载全部协议（默认 `0.0.0.0:7687`）**：同一个端口同时提供强类型 **`TideGraphService` Protobuf gRPC**（管图空间挂载、字典映射、增量写边、在线子图检索）、标准 **`Apache Arrow Flight`**（管大批量边表上传、全算子列式结果流与分布式节点交换）以及 **`GET /readyz`（`/healthz`）** HTTP 健康探针，不需要配置多个端口。
+2. **PostgreSQL 是唯一持久化事实源**：你不需要维护复杂的双库同步事务。业务写入 PostgreSQL 时递增该空间的连续序号 `head_seq`；查询 `tidegraphd` 时带上 `MinRequiredSeq = head_seq`，一旦 `tidegraphd` 发现自己本地序号落后，会在查询前自动从 PG 补齐差额增量，保证**绝对不漏边、刚写就能查到（Read-Your-Writes）**。
+3. **无锁并发读与闲置自动省内存**：内部用 `ArcSwap` 实现无锁 MVCC 快照读（前台增量写入绝不阻塞正在跑的图算法），不活跃租户可调用 `HibernateSpace` 落盘为 `mmap` 释放堆内存，下次查询自动毫秒级唤醒。
+
+---
+
+## 一、部署 `tidegraphd`（Docker Compose 或原生二进制）
+
+### 1. Docker / `docker-compose.yml` 与 PostgreSQL 18 联调部署
+
+官方多架构镜像（`linux/amd64` 与 `linux/arm64`）同步发布在 Docker Hub（`xy200303/tidegraph`）与 GHCR（`ghcr.io/xy200303/tidegraph`）：
+
+```yaml
+services:
+  postgres:
+    image: pgvector/pgvector:pg18
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: secret
+      POSTGRES_DB: app
+    ports:
+      - "5432:5432"
+
+  tidegraph:
+    image: xy200303/tidegraph:v0.5.2
+    command:
+      - "--listen"
+      - "0.0.0.0:7687"
+      - "--engine"
+      - "auto"
+      - "--meta-db"
+      - "/data/meta.redb"
+    environment:
+      TIDEGRAPH_CLUSTER_TOKEN: "replace-with-internal-secret"
+    volumes:
+      - tidegraph-data:/data
+    ports:
+      - "127.0.0.1:7687:7687"
+    healthcheck:
+      test: ["CMD", "tidegraphd", "--healthcheck", "127.0.0.1:7687"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+volumes:
+  tidegraph-data:
+```
+
+### 2. 命令行参数与环境变量全集
+
+| 参数 | 对应环境变量 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `--listen <host:port>`（`-l`） | `TIDEGRAPH_LISTEN` | `0.0.0.0:7687` | 单端口同源监听地址（同时承载 `TideGraphService` gRPC、`Apache Arrow Flight` 与 `/readyz`） |
+| `--engine <name>`（`-e`） | `TIDEGRAPH_ENGINE` | `auto` | 本地计算引擎：`auto`、`cpu`、`gpu`、`cuda`、`wgpu` |
+| `--token <secret>`（`-t`） | `TIDEGRAPH_CLUSTER_TOKEN` | 无（不鉴权） | 可选共享密钥；设置后所有 gRPC / Flight 请求须带 `Authorization: Bearer <secret>` |
+| `--meta-db <path>` | `TIDEGRAPH_META_DB` | `./data/meta.redb`（容器内 `/data/meta.redb`） | 可选嵌入式 `redb` 文件路径，持久化多空间 `UUID <-> u32` 节点字典与快照水位线 |
+
+---
+
+## 二、强类型控制与在线检索接口（`TideGraphService` gRPC）
+
+协议定义位于仓库 [`proto/tidegraph/v1/tidegraph.proto`](https://github.com/xy200303/TideGraph/blob/main/proto/tidegraph/v1/tidegraph.proto)，Go SDK 的 `*tidegraph.Client` 已全部封装为强类型方法：
+
+| Go `(*Client)` 方法 / RPC 名 | 作用说明 |
+| --- | --- |
+| **`PingService` / `Healthz`** | 返回服务端版本、当前计算引擎、特性开关与已挂载图空间列表；`Healthz` 请求 HTTP `/readyz` |
+| **`MountSpace`** | 挂载或替换一个多租户图空间。`Format` 支持内存态 `"empty"`、`"edges"`、`"csv"`、`"graphar"`、`"graphar_uri"`（直读 S3/OSS/COS）、`"ipc"`、`"pg"`，以及 `< 1 MB` 核外磁盘扫描态 `"scan_csv"`、`"scan_graphar"`、`"scan_ipc"`、`"scan_pg"` |
+| **`InternSpaceNodes` / `ResolveSpaceNodes`** | 批量把业务字符串 `UUID` 编码为空间内连续的 `uint32` 节点号，或把 Top-K 结果里的 `uint32` 批量反查回原始 `UUID`（让千万节点空间的 Top-50 查询只需反查 50 个 ID） |
+| **`ApplyDelta` / `SyncSpaceDelta`** | 推送一批在线增删边（支持直接传字符串 `SrcKey`/`DstKey`、边类型、时间戳与 `SeqID`）；或触发 `tidegraphd` 按模板 SQL 主动去 PG 补拉 `seq_id > applied_seq` 的差额增量 |
+| **`QueryContextSubgraph`** | 带 `MinRequiredSeq` 强一致水位校验的防爆窗核心子图提取（自动完成度惩罚局部推流、多锚点推理桥保留、类型位掩码与 `RoaringBitmap` 过滤） |
+| **`QueryCausalSubgraph`** | 带 `MinRequiredSeq` 校验的跨跳单调时序因果子图追踪（支持 `NonDecreasing` 与 `StrictlyIncreasing` 及单跳最大时延 `MaxHopLagMs`） |
+| **`RunPGPipeline`** | 让 `tidegraphd` 直接连内网 PG 拉取边表或 `pgvector` 向量，执行 `build_cosine_knn` / `pagerank` / `leiden`，再把结果通过二进制 `COPY` 灌回 PG 目标表（单飞防重合并发保护，海量数据不绕道业务网关） |
+| **`CompactSpace` / `HibernateSpace` / `UnmountSpace` / `ListSpaces`** | 合并增量段（可选 `ReclaimHoles: true` 回收空洞编号并写出 IPC 快照）、将闲置空间休眠为 `mmap` 省内存、卸载空间或列出所有空间状态 |
+
+---
+
+## 三、`Apache Arrow Flight` 列式上传与 13 种远程算子票据
+
+除了 `TideGraphService`，同一条 `tidegraph.Dial` 连接还支持标准 `Apache Arrow Flight`：
+- **`DoPut`（`client.PutEdges` / `client.PutArrowRecords`）**：零 JSON 开销流式上传百万行 Arrow `RecordBatch` 边表（Descriptor 路径传空间名，或传 JSON `{"graph":"tenant:kg","directed":true,"append":true}` 追加增量）。
+- **`DoGet`（`client.PageRank` / `PPR` / `BFS` / `SSSP` / `Leiden` / `WCC` / `SCC` / `KCore` / `Betweenness` / `HITS` / `Propagate` / `Subgraph` / `FilterNodes` 或通用列式读取器 `QueryRecordReader`）**：发送 JSON Ticket，直接流式返回 Arrow `RecordBatch` 结果列！
+
+### Flight `DoGet` Ticket 全算子速查表
+
+所有 `op` 统一支持公共字段：`"graph"`（空间 ID）、`"min_required_seq"`（强一致读水位校验）、`"roaring_mask_hex"`（可选 32 位 `RoaringBitmap` 十六进制掩码）、`"engine"`（可选引擎名）。
+
+| Ticket `"op"` | Go 封装方法 | 专有 Ticket 参数 | 返回 Arrow `RecordBatch` 列结构 |
+| --- | --- | --- | --- |
+| `"pagerank"` | `client.PageRank` | `alpha`, `max_iters`, `tol_l1`, `top_k`, `only_nonzero` | `(node_id: UInt32, score: Float32)` |
+| `"ppr"` | `client.PPR` | `seeds: [u32]`, `alpha`, `max_iters`, `tol_l1`, `top_k`, `only_nonzero` | `(node_id: UInt32, score: Float32)` |
+| `"bfs"` | `client.BFS` | `source: u32` | `(node_id: UInt32, distance: UInt32)`（不可达 `0xFFFFFFFF`） |
+| `"sssp"` | `client.SSSP` | `source: u32`, `delta: f32` | `(node_id: UInt32, distance: Float32)`（不可达 `+Inf`） |
+| `"leiden"` | `client.Leiden` | `resolution: f32` | `(node_id: UInt32, community: UInt32)` + Schema Metadata `"modularity"` |
+| `"wcc"` / `"scc"` | `client.WCC` / `client.SCC` | — | `(node_id: UInt32, component: UInt32)` |
+| `"kcore"` | `client.KCore` | — | `(node_id: UInt32, coreness: UInt32)` + Metadata `"max_core"` |
+| `"betweenness"` | `client.Betweenness` | `k_samples: usize`（`0` 为精确 Brandes）, `normalized: bool` | `(node_id: UInt32, score: Float32)` |
+| `"hits"` | `client.HITS` | `max_iters: u32`, `tol: f32` | `(node_id: UInt32, hub: Float32, authority: Float32)` |
+| `"propagate"` | `client.Propagate` | `spec: <PropagateSpec JSON>`, `max_iters`, `tol_l1` | `(node_id: UInt32, ch_0..ch_{C-1}: Float32)` + Metadata `"iterations"`, `"residual_l1"` |
+| `"subgraph"` / `"filter_nodes"` | `client.Subgraph` / `client.FilterNodes` | `seeds: [u32]`, `hops: usize` | `(src: UInt32, dst: UInt32, weight: Float32)` 边表 |
+
+---
+
+## 四、Go 微服务（`CGO_ENABLED=0`）完整接入示例
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	"github.com/xy200303/TideGraph/sdks/go/tidegraph"
+)
+
+func main() {
+	ctx := context.Background()
+	client, err := tidegraph.Dial(tidegraph.ClientConfig{
+		Addr:  "127.0.0.1:7687",
+		Token: "replace-with-internal-secret",
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer client.Close()
+
+	// 1. 挂载空的多租户图空间并注册业务实体 UUID
+	const space = "acme:cmdb"
+	_, err = client.MountSpace(ctx, tidegraph.MountSpaceRequest{
+		SpaceID:  space,
+		Format:   "empty",
+		Directed: true,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	ids, err := client.InternSpaceNodes(ctx, space, []string{
+		"svc:gateway", "svc:payment", "db:ledger", "svc:marketing-noise",
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	// 2. 推送带时间戳、关系类型和单调序号 SeqID=1 的在线变更
+	_, err = client.ApplyDelta(ctx, tidegraph.ApplyDeltaRequest{
+		SpaceID: space,
+		SeqID:   1,
+		Upserts: []tidegraph.DeltaEdge{
+			{SrcKey: "svc:gateway", DstKey: "svc:payment", Weight: 1.0, HasTimestamp: true, TimestampMs: 1000},
+			{SrcKey: "svc:payment", DstKey: "db:ledger", Weight: 1.0, HasTimestamp: true, TimestampMs: 1450},
+			{SrcKey: "svc:gateway", DstKey: "svc:marketing-noise", Weight: 0.2, HasTimestamp: true, TimestampMs: 900},
+		},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	// 3. 构造核心服务白名单 RoaringBitmap，原地执行带读水位保护的个性化风险扩散 PPR
+	coreMask, _ := tidegraph.EncodeRoaring(ids[:3]) // 只允许前 3 个核心节点参与扩散
+	hits, err := client.PPR(ctx, space, []uint32{ids[0]}, tidegraph.FlightPageRankOptions{
+		Alpha:          0.85,
+		TopK:           10,
+		OnlyNonzero:    true,
+		RoaringMask:    coreMask,
+		MinRequiredSeq: 1,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	// 4. 仅将 Top-K 命中的 uint32 节点号反查回业务 UUID（O(K) 开销）
+	hitIDs := make([]uint32, 0, len(hits))
+	for _, h := range hits {
+		hitIDs = append(hitIDs, h.NodeID)
+	}
+	names, _ := client.ResolveSpaceNodes(ctx, space, hitIDs)
+	fmt.Printf("核心风险扩散命中实体: %v (分数: %+v)\n", names, hits)
+
+	// 5. 追踪严格按时间先后传导的因果链路（900ms 的逆时噪声边会被自动过滤）
+	causal, err := client.QueryCausalSubgraph(ctx, tidegraph.CausalSubgraphRequest{
+		SpaceID:        space,
+		MinRequiredSeq: 1,
+		Seeds:          []tidegraph.CausalSeed{{NodeKey: "svc:gateway", HasStartTs: true, StartTsMs: 1000}},
+		Order:          tidegraph.CausalOrderStrictlyIncreasing,
+		MaxHopLagMs:    5000,
+		HasMaxHopLag:   true,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("时序因果链节点数: %d\n", len(causal.Nodes))
+}
+```

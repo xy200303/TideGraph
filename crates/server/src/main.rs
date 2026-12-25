@@ -23,7 +23,6 @@ enum CliCommand {
 
 struct ServeArgs {
     listen_addr: String,
-    secondary_listen_addr: Option<String>,
     cache_dir: PathBuf,
     meta_db_path: Option<PathBuf>,
     max_resident_spaces: usize,
@@ -41,7 +40,6 @@ fn print_help() {
            tidegraphd ping [--addr 127.0.0.1:7687] [--token <secret>]\n\n\
            Flags (and equivalent environment variables):\n\
              --listen, -l <host:port>         Bind unified TideGraphService gRPC + Arrow Flight + /readyz port [env: TIDEGRAPH_LISTEN, default: 0.0.0.0:7687]\n\
-             --flight-listen, -f <host:port>  Alias for --listen (binds secondary port if both differ)\n\
              --meta-db <path>                 Embedded redb store for space UUID<->u32 dictionaries & watermarks [env: TIDEGRAPH_META_DB]\n\
              --cache-dir <dir>                Directory for hibernated Arrow IPC space snapshots [env: TIDEGRAPH_CACHE_DIR]\n\
              --max-resident-spaces <N>        Max resident hot graph spaces before LRU mmap hibernation [env: TIDEGRAPH_MAX_RESIDENT_SPACES, default: 128]\n\
@@ -85,7 +83,7 @@ fn parse_cli() -> Result<CliCommand> {
         let mut addr = default_probe_addr();
         while let Some(flag) = args.next() {
             match flag.as_str() {
-                "--addr" | "-a" | "--listen" | "-l" | "--flight-listen" | "-f" => {
+                "--addr" | "-a" | "--listen" | "-l" => {
                     addr = args.next().ok_or_else(|| {
                         Error::InvalidArgument("--addr requires <host:port>".into())
                     })?;
@@ -120,7 +118,6 @@ fn parse_cli() -> Result<CliCommand> {
     let mut listen_addr: Option<String> = std::env::var("TIDEGRAPH_LISTEN")
         .ok()
         .filter(|s| !s.trim().is_empty());
-    let mut flight_listen_addr: Option<String> = None;
     let mut cache_dir = std::env::var("TIDEGRAPH_CACHE_DIR")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -152,11 +149,6 @@ fn parse_cli() -> Result<CliCommand> {
             "--listen" | "-l" => {
                 listen_addr = Some(args.next().ok_or_else(|| {
                     Error::InvalidArgument("--listen requires <host:port>".into())
-                })?);
-            }
-            "--flight-listen" | "-f" => {
-                flight_listen_addr = Some(args.next().ok_or_else(|| {
-                    Error::InvalidArgument("--flight-listen requires <host:port>".into())
                 })?);
             }
             "--cache-dir" => {
@@ -216,19 +208,12 @@ fn parse_cli() -> Result<CliCommand> {
         }
     }
 
-    let (primary, secondary) = match (listen_addr, flight_listen_addr) {
-        (Some(a), Some(b)) if normalize_peer_addr(&a) != normalize_peer_addr(&b) => (
-            normalize_peer_addr(&a).to_string(),
-            Some(normalize_peer_addr(&b).to_string()),
-        ),
-        (Some(a), _) => (normalize_peer_addr(&a).to_string(), None),
-        (None, Some(b)) => (normalize_peer_addr(&b).to_string(), None),
-        (None, None) => ("0.0.0.0:7687".to_string(), None),
-    };
+    let primary = listen_addr
+        .map(|a| normalize_peer_addr(&a).to_string())
+        .unwrap_or_else(|| "0.0.0.0:7687".to_string());
 
     Ok(CliCommand::Serve(ServeArgs {
         listen_addr: primary,
-        secondary_listen_addr: secondary,
         cache_dir,
         meta_db_path,
         max_resident_spaces,
@@ -351,13 +336,6 @@ fn run_serve(cli: ServeArgs) -> Result<()> {
             cli.max_resident_spaces,
             (cli.idle_ttl_sec as i64).saturating_mul(1_000),
         );
-        let _secondary_handle = match cli.secondary_listen_addr {
-            Some(ref sec_addr) => Some(tg_server::flight_service::start_flight_server(
-                sec_addr,
-                svc.clone(),
-            )?),
-            None => None,
-        };
         println!(
             "tidegraphd {} listening on {} (gRPC + Arrow Flight + /readyz, engine={}, auth={})",
             env!("CARGO_PKG_VERSION"),
@@ -376,7 +354,6 @@ fn run_serve(cli: ServeArgs) -> Result<()> {
     {
         let _ = (
             cli.listen_addr,
-            cli.secondary_listen_addr,
             cli.cache_dir,
             cli.max_resident_spaces,
             cli.idle_ttl_sec,

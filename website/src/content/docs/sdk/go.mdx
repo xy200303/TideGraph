@@ -1,148 +1,138 @@
 ---
 icon: Terminal
-title: Go
-description: Go 绑定：进程内 cgo 调用，或用纯 Go 客户端连接远程集群。
+title: Go SDK 完整 API 手册
+description: github.com/xy200303/TideGraph/sdks/go/tidegraph 完整接口文档：涵盖 CGO_ENABLED=0 单连接池 gRPC + Arrow Flight 远程客户端与 -tags tidegraph_cgo 进程内全量绑定。
 ---
 
-Go SDK 位于 `sdks/go`，模块路径为 `github.com/xy200303/TideGraph/sdks/go`，公开包路径为 `github.com/xy200303/TideGraph/sdks/go/tidegraph`。
+Go SDK 模块路径为 `github.com/xy200303/TideGraph/sdks/go`，唯一公开导入包为 `github.com/xy200303/TideGraph/sdks/go/tidegraph`（内部 cgo 符号与纯 Go 占位代码全部收拢在私有 `internal/ffi` 中，对外接口保持极简干净）。
 
 ```bash
-go get github.com/xy200303/TideGraph/sdks/go@latest
+go get github.com/xy200303/TideGraph/sdks/go@v0.5.2
 ```
 
-模块位于仓库子目录，所以版本标签带前缀：`sdks/go/v0.5.1` 对应 Go SDK `0.5.1`。
+Go 模块位于仓库子目录，Git 版本标签带前缀：`sdks/go/v0.5.2` 对应 Go SDK `0.5.2`。
 
-## 目录结构
+## 一、两种编译模式怎么选？
 
-```text
-sdks/go/
-├── go.mod
-├── tidegraph/                  # 对外公开包 (package tidegraph)
-├── internal/
-│   └── ffi/                    # 私有 C99 ABI cgo 桥接、纯 Go Roaring/占位与 tidegraph.h
-└── examples/                   # 独立示例 (quickstart / arrow_flight / remote_cluster)
-```
-
-## 两种构建模式
-
-| 模式 | 构建方式 | 可用功能 |
+| 模式 | 编译命令 | 适用场景与包含能力 |
 | --- | --- | --- |
-| 远程客户端 | 默认，可用 `CGO_ENABLED=0` | 同端口共享单条 `*grpc.ClientConn` 的 **`TideGraphService` 强类型 gRPC + Apache Arrow Flight** 客户端（`Dial` / `DialFlight`：多租户图空间 `MountSpace` / `InternSpaceNodes` / `ResolveSpaceNodes` / `ApplyDelta` / `SyncSpaceDelta` / `CompactSpace` / `HibernateSpace`、带 `MinRequiredSeq` 读水位校验的防爆窗 `QueryContextSubgraph` 与时序因果 `QueryCausalSubgraph`、流式构图 `RunPGPipeline`、`/readyz` 探针 `Healthz`，以及 Arrow `PutEdges` / `PutArrowRecords` / `PageRank` / `PPR` / `BFS` / `SSSP` / `Leiden` / `WCC` / `SCC` / `KCore` / `Betweenness` / `HITS` / `Propagate` / `Subgraph` / `FilterNodes`）、纯 Go 标准 32 位 `RoaringBitmap` 编解码（`EncodeRoaring` / `DecodeRoaring`）与 `DialCluster`。本地 cgo 图函数返回 `ErrCgoNotEnabledBuild`。 |
-| 进程内调用 | `-tags tidegraph_cgo` | 完整 134 符号 C99 ABI 能力：CSV / PostgreSQL 二进制 `COPY` / `object_store` GraphAr URI（`ImportGraphArURI`）/ 有类型溯源边（`ImportTypedEdges`、`AddTypedEdges`、`SetNodeTypes`）/ Arrow IPC & C Data 零拷贝导入导出、`ContextSubgraphJSON` 与 `CausalSubgraphJSON`、标准 `RoaringBitmap` 位图掩码算子、嵌入式 `redb` 本地字典与水位线存储（`OpenMetaStore`）、零底图拷贝 `DeltaOverlay` 增量与 `CompactToIPC`、26 种中心度与社区算子以及 Cosmograph WebGL `ExportHTML`。 |
+| **模式 A：纯 Go 远程客户端（推荐服务端使用）** | 默认 `go build`（100% 兼容 **`CGO_ENABLED=0` + `FROM scratch`** 极小静态镜像） | 通过 `tidegraph.Dial(ClientConfig)` 建立单条 `*grpc.ClientConn` 连接池，同时调用 `tidegraphd` 的 **`TideGraphService` 强类型 gRPC** 与 **`Apache Arrow Flight`** 列式流，外加纯 Go 标准 32 位 **`EncodeRoaring` / `DecodeRoaring`** 位图编解码。 |
+| **模式 B：进程内原生嵌入** | `go build -tags tidegraph_cgo`（需链接 `libtidegraph_ffi`） | 在 Go 进程内直接调用 132 符号 C99 ABI 的全部 `Graph`、`FeatureSet`、`VectorSet`、`ImplicitGraph`、`MetaStore` 与零拷贝 `ArrowCSR` 能力。 |
 
-## Arrow Flight 远程客户端示例（`CGO_ENABLED=0`）
+---
 
-先启动开启 Arrow Flight 的 `tidegraphd` 服务进程：
+## 二、模式 A：`CGO_ENABLED=0` 远程客户端（`*tidegraph.Client`）完整方法表
 
-```bash
-tidegraphd --listen 127.0.0.1:7687 --meta-db ./meta.redb --token my-secret
-```
-
-Go 业务服务无需开启 cgo，直接通过官方 `apache/arrow-go/v18` Flight 协议推拉 Arrow 边表并携带 `RoaringBitmap` 权限位图查询：
+### 1. 连接与探针
 
 ```go
-package main
-
-import (
-	"context"
-	"log"
-
-	"github.com/xy200303/TideGraph/sdks/go/tidegraph"
-)
-
-func main() {
-	ctx := context.Background()
-	fc, err := tidegraph.DialFlight(tidegraph.FlightConfig{
-		Addr:  "127.0.0.1:7687",
-		Token: "my-secret",
-	})
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer fc.Close()
-
-	// DoPut 流式上传 Arrow RecordBatch 边表
-	_, err = fc.PutEdges(ctx, "tenant_kg", []tidegraph.Edge{
-		{Src: 0, Dst: 1, Weight: 1.0},
-		{Src: 1, Dst: 2, Weight: 1.0},
-		{Src: 2, Dst: 3, Weight: 1.0},
-	}, true, false)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	// 标准 32-bit RoaringBitmap 节点白名单（可直接传 PG pg_roaringbitmap rb_to_varlena 字节）
-	mask, _ := tidegraph.EncodeRoaring([]uint32{0, 1, 2})
-	scores, err := fc.PPR(ctx, "tenant_kg", []uint32{0}, tidegraph.FlightPageRankOptions{
-		Alpha:       0.85,
-		RoaringMask: mask,
-		OnlyNonzero: true,
-	})
-	if err != nil {
-		log.Fatal(err)
-	}
-	log.Printf("masked PPR hits: %+v", scores)
+type ClientConfig struct {
+    Addr        string            // tidegraphd 地址，如 "127.0.0.1:7687"（自动兼容 http:// 或 grpc:// 前缀）
+    Token       string            // 可选 Bearer 共享密钥
+    MaxMsgBytes int               // 单帧最大字节数（默认 256 MiB）
+    DialOpts    []grpc.DialOption // 可选自定义 TLS / Keepalive 等 gRPC 拨号项
 }
+
+client, err := tidegraph.Dial(cfg)
+defer client.Close()
+
+// 健康与能力探针
+health, err := client.Healthz(ctx)     // GET /readyz -> HealthStatus
+pong, err := client.PingService(ctx)   // TideGraphService.Ping -> ServicePingStatus
+err = client.Ping(ctx)                 // Arrow Flight DoAction("ping")
 ```
 
-## 进程内调用（`-tags tidegraph_cgo`）
-
-C 头文件已随模块内置于 `internal/ffi/include/tidegraph.h`，链接器和运行时仍需要找到 `libtidegraph_ffi`。在仓库内：
-
-```bash
-cargo build -p tg-ffi --release
-export CGO_LDFLAGS="-L$PWD/target/release"
-export LD_LIBRARY_PATH="$PWD/target/release"   # macOS 用 DYLD_LIBRARY_PATH，Windows 加入 PATH
-go build -tags tidegraph_cgo ./...
-```
-
-也可以先用 C++ SDK 的 CMake 安装步骤（见 [C++20](/sdk/cpp)）把库安装到系统库目录，之后不再需要设置环境变量。Windows 上 cgo 使用 MinGW gcc，库需按 `x86_64-pc-windows-gnu` 目标构建。
+### 2. 多租户图空间管理、增量同步与在线 GraphRAG / 因果检索（`TideGraphService`）
 
 ```go
-ctx := context.Background()
-g, err := tidegraph.ImportCSVWithOptions(ctx, "edges.csv", tidegraph.CSVEdgeOptions{
-	HasHeader: true,
-	SrcCol:    "from_id",
-	DstCol:    "to_id",
-	WeightCol: "score",
+// 图空间挂载、列表、归并、休眠与卸载
+info, err := client.MountSpace(ctx, tidegraph.MountSpaceRequest{
+    SpaceID:              "acme:kg",
+    Format:               "pg", // "empty"|"edges"|"csv"|"graphar"|"graphar_uri"|"ipc"|"pg"|"scan_csv"|"scan_graphar"|"scan_ipc"|"scan_pg"
+    DSN:                  readDSN,
+    Query:                "SELECT src_id, dst_id, weight FROM kg_edges WHERE tenant_id='acme'",
+    Directed:             true,
+    AppliedSeq:           100,
+    PGDeltaQueryTemplate: "SELECT seq_id, op, src_id, dst_id, weight, edge_type, ts_ms FROM kg_edge_log WHERE tenant_id='acme' AND seq_id > $1 ORDER BY seq_id ASC",
 })
-if err != nil {
-	log.Fatal(err)
-}
-defer g.Close()
+spaces, err := client.ListSpaces(ctx)
+compactRep, err := client.CompactSpace(ctx, tidegraph.CompactSpaceRequest{SpaceID: "acme:kg", ReclaimHoles: true, ExportIPCPath: "/data/acme_v2"})
+info, err = client.HibernateSpace(ctx, "acme:kg", "/data/acme_hibernated")
+removed, err := client.UnmountSpace(ctx, "acme:kg")
 
-scores, err := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineAuto)
-labels, modularity, err := g.Leiden(ctx, 1.0, tidegraph.EngineCPU)
+// UUID <-> uint32 双向空间字典（Top-K 结果只需 O(K) 反查）
+ids, err := client.InternSpaceNodes(ctx, "acme:kg", []string{"uuid-1", "uuid-2"})
+keys, err := client.ResolveSpaceNodes(ctx, "acme:kg", ids)
 
-// PostgreSQL 二进制 COPY 直拉 pgvector 向量构图并秒级回写结果表（顶层函数与 Graph 方法均支持）
-if tidegraph.HasPostgresBackend() {
-	vecs, err := tidegraph.LoadVectorsPG(ctx, readDSN, "SELECT doc_id, embedding FROM docs WHERE tenant_id = 'acme'")
-	if err == nil {
-		defer vecs.Close()
-		knn, _ := vecs.BuildCosineKNN(ctx, tidegraph.BuildOptions{TopK: 32, Threshold: 0.45})
-		defer knn.Close()
-		_, _ = tidegraph.ExportPG(ctx, knn, writeDSN, "doc_knn_edges (src_id, dst_id, similarity)")
-	}
-}
+// 在线增量推送与 PG 差额补拉
+info, err = client.ApplyDelta(ctx, tidegraph.ApplyDeltaRequest{
+    SpaceID:  "acme:kg",
+    SeqID:    101,
+    Upserts:  []tidegraph.DeltaEdge{{SrcKey: "uuid-1", DstKey: "uuid-2", Weight: 0.9, EdgeType: 1, HasTimestamp: true, TimestampMs: 1700000000000}},
+    Removals: []tidegraph.EdgeKey{},
+})
+info, err = client.SyncSpaceDelta(ctx, tidegraph.SyncSpaceDeltaRequest{SpaceID: "acme:kg", MinRequiredSeq: 101})
 
-// 零底图拷贝 Delta 增量叠加、局部子图直查与流式线性归并快照
-_ = g.AddEdges(ctx, []tidegraph.Edge{{Src: 10, Dst: 42, Weight: 1.5}})
-sub, _ := g.Subgraph(ctx, []uint32{10}, 2) // 不触发整张底图重压缩
-defer sub.Close()
-_ = tidegraph.CompactToIPC(ctx, g, "./snapshots/graph_v2")
+// 带 MinRequiredSeq 读水位保护的防爆窗核心子图 & 单调时序因果子图
+ctxSub, err := client.QueryContextSubgraph(ctx, tidegraph.ContextSubgraphRequest{
+    SpaceID:        "acme:kg",
+    MinRequiredSeq: 101,
+    Anchors:        []tidegraph.ContextAnchor{{NodeKey: "uuid-1", Weight: 1.0}},
+    MaxNodes:       48,
+    MaxEdges:       128,
+    DegreePenalty:  0.5,
+    BridgeAnchors:  true,
+    RoaringMask:    maskBytes,
+})
+causalSub, err := client.QueryCausalSubgraph(ctx, tidegraph.CausalSubgraphRequest{
+    SpaceID:        "acme:kg",
+    MinRequiredSeq: 101,
+    Seeds:          []tidegraph.CausalSeed{{NodeKey: "uuid-1", HasStartTs: true, StartTsMs: 1700000000000}},
+    Order:          tidegraph.CausalOrderNonDecreasing,
+    MaxHops:        4,
+})
+
+// 触发 tidegraphd 直连 PG 执行“拉取 -> 构图/算法 -> COPY 回写”流水线
+pipeOut, err := client.RunPGPipeline(ctx, tidegraph.RunPGPipelineRequest{...})
 ```
 
-## 公开包高层 API 速览（`package tidegraph`）
+### 3. `Apache Arrow Flight` 列式边上传与 13 种远程图分析算子
 
-- **数据接入、Apache Arrow Flight 与 PostgreSQL 二进制流**：`DialFlight`（`*FlightClient`）、`ImportCSV`、`ImportCSVWithOptions`、`ScanCSV`、`ImportPG`、`ImportPGWithOptions`、`ScanPG`、`ScanPGWithOptions`、`LoadVectorsPG`、`HasPostgresBackend`、`ImportGraphAr`、`ScanGraphAr`、`ImportIPCMmap`、`ScanIPC`、`ImportEdges`、`ImportTemporalEdges`、`ImportCSR`、`ImportArrowBatch`、`LoadFeaturesCSV`、`ScanFeaturesCSV`、`LoadFeaturesParquet`、`EncodeFeaturesCSR`、`LoadVectors`。
-- **`RoaringBitmap` 位图过滤、嵌入式 `redb` `MetaStore` 与增量 `DeltaOverlay`**：`EncodeRoaring`、`DecodeRoaring`、`(*Graph).FilterNodesRoaring`、`SubgraphRoaring`、`BFSRoaring`、`PageRankRoaring`、`PPRRoaring`、`LeidenRoaring`；`HasRedbBackend`、`OpenMetaStore`（`InternNodes`、`LookupID`、`LookupKey`、`SetWatermark`、`GetWatermark`、`AppendDelta`、`ClearDeltaUpTo`）、`(*Graph).ApplyMetaDelta`、`AddEdges`、`AddTemporalEdges`、`RemoveEdges`、`PendingDeltaEdges`、`Compact`、`CompactToIPC`；`ExportPG`、`ExportNodeScoresPG`、`ExportNodeLabelsPG`、`ExportCSV`、`ExportGraphAr`、`ExportIPC`、`ExportArrowCSR`、`ExportHTML`。
-- **构图、可编程算子与 26 种图挖掘算法**：`BuildJaccard`、`BuildMinHash`、`BuildCosineKNN`、`BuildCosineKNNF16`、`BuildPairwise`、`BuildFromKernelJSON`、`MapEdgesKernelJSON`、`PropagateJSON`、`NewImplicitGraph`、`PageRank`、`PPR`、`HITS`、`Leiden`、`Louvain`、`LPA`、`WCC`、`SCC`、`BFS`、`SSSP`、`AStar`、`BetweennessCentrality`、`ClosenessCentrality`、`HarmonicCentrality`、`KCore`、`Triangles`、`MST`、`ArticulationPoints`、`Bridges`、`LayoutForceAtlas2`。
+```go
+// DoPut 列式流上传边切片或原生 arrow.Record
+info, err := client.PutEdges(ctx, "acme:kg", edges, /*directed=*/true, /*appendDelta=*/false)
+info, err = client.PutArrowRecords(ctx, "acme:kg", records, /*directed=*/true, /*appendDelta=*/true)
 
-每个方法第一个参数是 `context.Context`，开始原生计算前会检查是否已取消。`Graph`、`FeatureSet`、`VectorSet` 持有原生内存，用完调用 `Close()`；重复调用 `Close()` 没有副作用，关闭后再调用方法会返回 `ErrClosedHandle`。显式传入 `EngineGPU` 而库未启用 GPU 时返回错误，不会改用 CPU。
+// DoGet 13 种内置封装算子（全部支持 RoaringMask 与 MinRequiredSeq）
+scores, err := client.PageRank(ctx, "acme:kg", tidegraph.FlightPageRankOptions{Alpha: 0.85, TopK: 50, RoaringMask: mask})
+scores, err = client.PPR(ctx, "acme:kg", []uint32{0}, tidegraph.FlightPageRankOptions{Alpha: 0.85, OnlyNonzero: true})
+hops, err := client.BFS(ctx, "acme:kg", 0, tidegraph.FlightBFSOptions{RoaringMask: mask})
+dists, err := client.SSSP(ctx, "acme:kg", 0, tidegraph.FlightSSSPOptions{Delta: 0.5})
+labels, modularity, err := client.Leiden(ctx, "acme:kg", tidegraph.FlightLeidenOptions{Resolution: 1.0})
+wcc, err := client.WCC(ctx, "acme:kg", tidegraph.FlightMaskOptions{})
+scc, err := client.SCC(ctx, "acme:kg", tidegraph.FlightMaskOptions{})
+cores, maxCore, err := client.KCore(ctx, "acme:kg", tidegraph.FlightMaskOptions{})
+betw, err := client.Betweenness(ctx, "acme:kg", tidegraph.FlightBetweennessOptions{KSamples: 128, Normalized: true})
+hitsNodes, iters, err := client.HITS(ctx, "acme:kg", tidegraph.FlightHITSOptions{MaxIters: 100, Tol: 1e-6})
+propOut, err := client.Propagate(ctx, "acme:kg", specJSON, tidegraph.FlightPropagateOptions{MaxIters: 20, TolL1: 1e-6})
+subOut, err := client.Subgraph(ctx, "acme:kg", []uint32{0}, 2, mask)
+filteredOut, err := client.FilterNodes(ctx, "acme:kg", mask)
 
-## 测试
+// 通用低层 Arrow RecordReader（直接消费任意自定义 Ticket 的列式流）
+reader, err := client.QueryRecordReader(ctx, ticketMap)
+defer reader.Release()
 
-```bash
-go test -race ./...                       # 远程客户端，不需要原生库
-go test -race -tags tidegraph_cgo ./...   # 进程内调用，需要按上文配置原生库
+// 纯 Go 标准 32 位 RoaringBitmap 编解码（无需 cgo）
+maskBytes, err := tidegraph.EncodeRoaring([]uint32{0, 2, 5})
+nodeIDs, err := tidegraph.DecodeRoaring(maskBytes)
 ```
+
+---
+
+## 三、模式 B：进程内 cgo 模式（`-tags tidegraph_cgo`）完整方法表
+
+进程内模式下所有长耗时方法首参数均为 `ctx context.Context`，支持在启动原生计算前响应超时取消；所有持有原生内存的对象（`*Graph`、`*FeatureSet`、`*VectorSet`、`*ImplicitGraph`、`*MetaStore`）均实现幂等 `Close() error`。
+
+- **顶层加载与引擎函数**：`Version()`、`SetEngine(Engine)`、`SetEngineByName(name)`、`CurrentEngineName()`、`ResetEngine()`、`ListBackendsJSON()`、`ConnectCluster(peers, name)`、`HasPostgresBackend()`、`HasRedbBackend()`、`HasObjectStoreBackend()`、`ImportCSV`、`ImportCSVWithOptions`、`ScanCSV`、`ImportPG`、`ImportPGWithOptions`、`ScanPG`、`ScanPGWithOptions`、`ImportGraphAr`、`ImportGraphArURI`、`ScanGraphAr`、`ImportIPCMmap`、`ScanIPC`、`ImportEdges`、`ImportTemporalEdges`、`ImportTypedEdges`、`ImportCSR`、`ImportArrowBatch`、`LoadFeaturesCSV`、`LoadFeaturesCSVWithOptions`、`ScanFeaturesCSV`、`LoadFeaturesParquet`、`EncodeFeaturesCSR`、`LoadVectors`、`LoadVectorsPG`、`BuildFromKernelJSON`、`NewImplicitGraph`、`OpenMetaStore`、`CompactToIPC`、`ExportPG`、`ExportNodeScoresPG`、`ExportNodeLabelsPG`。
+- **`(*Graph)` 方法**：`IsDiskScanned`、`Degree`、`HasEdge`、`Neighbors`、`NodeNames`、`DegreeHistogram`、`Subgraph`、`InducedSubgraph`、`FilterEdges`、`FilterTimeWindow`、`Transpose`、`AddEdges`、`AddTemporalEdges`、`AddTypedEdges`、`SetNodeTypes`、`RemoveEdges`、`PendingDeltaEdges`、`Compact`、`CompactToIPC`、`FilterNodesRoaring`、`SubgraphRoaring`、`BFSRoaring`、`PageRankRoaring`、`PPRRoaring`、`LeidenRoaring`、`ContextSubgraphJSON`、`CausalSubgraphJSON`、`DegreeCentrality`、`EigenvectorCentrality`、`KatzCentrality`、`PageRank`、`PPR`、`HITS`、`BetweennessCentrality`、`ClosenessCentrality`、`HarmonicCentrality`、`BFS`、`SSSP`、`AStar`、`WCC`、`SCC`、`Toposort`、`MST`、`ArticulationPoints`、`Bridges`、`Leiden`、`Louvain`、`LPA`、`KCore`、`Triangles`、`ClusteringCoefficient`、`MapEdgesKernelJSON`、`PropagateJSON`、`LayoutForceAtlas2`、`ExportCSV`、`ExportGraphAr`、`ExportIPC`、`ExportPG`、`ExportNodeScoresPG`、`ExportNodeLabelsPG`、`ExportArrowCSR`、`ExportHTML`、`Close`。
+- **`(*MetaStore)` 方法**：`InternNodes`、`InternSpaceNodes`、`ResolveSpaceNodes`、`LookupID`、`LookupKey`、`NumNodes`、`SetWatermark`、`GetWatermark`、`Close`。

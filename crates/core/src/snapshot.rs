@@ -20,13 +20,15 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ahash::{AHashMap, AHashSet};
 use arc_swap::ArcSwap;
+use roaring::RoaringBitmap;
 use serde::{Deserialize, Serialize};
 
+use crate::catalog::DiskGraphCatalog;
 use crate::error::{Error, Result};
 use crate::graph::CsrGraph;
 use crate::meta_store::LocalMetaStore;
@@ -78,6 +80,11 @@ pub struct MicroDeltaSegment {
     pub rev_tombstones: Vec<(u32, u32)>,
     /// Sorted `(node_id, node_type)` overrides.
     pub node_types: Vec<(u32, u16)>,
+    /// Precomputed bitmap of source vertices with outgoing upserts or tombstones in this segment,
+    /// enabling $O(1)$ zero-allocation bypass on clean base CSR rows.
+    pub touched_out: RoaringBitmap,
+    /// Precomputed bitmap of destination vertices with incoming upserts or tombstones in this segment.
+    pub touched_in: RoaringBitmap,
 }
 
 impl MicroDeltaSegment {
@@ -203,6 +210,22 @@ impl MicroDeltaSegment {
         let mut rev_tombstones: Vec<(u32, u32)> = tombstones.iter().map(|&(u, v)| (v, u)).collect();
         rev_tombstones.sort_unstable();
 
+        let mut touched_out = RoaringBitmap::new();
+        for &u in &out_srcs {
+            touched_out.insert(u);
+        }
+        for &(u, _) in &tombstones {
+            touched_out.insert(u);
+        }
+
+        let mut touched_in = RoaringBitmap::new();
+        for &v in &in_dsts {
+            touched_in.insert(v);
+        }
+        for &(v, _) in &rev_tombstones {
+            touched_in.insert(v);
+        }
+
         Ok(Self {
             seq_id,
             min_num_nodes: max_id.map_or(0, |m| (m as usize) + 1),
@@ -220,6 +243,8 @@ impl MicroDeltaSegment {
             tombstones,
             rev_tombstones,
             node_types,
+            touched_out,
+            touched_in,
         })
     }
 
@@ -274,6 +299,21 @@ pub struct CompactionReport {
     pub reindexed_old_ids: Option<Vec<u32>>,
 }
 
+/// Reusable thread-local scratch buffers for zero-allocation multi-vertex [`GraphSnapshot`] traversal.
+#[derive(Debug, Default)]
+pub struct SnapshotRowScratch {
+    seen_or_deleted: AHashSet<u32>,
+    merged: Vec<(u32, f32, Option<i64>, u16, i64)>,
+}
+
+impl SnapshotRowScratch {
+    /// Allocate an empty reusable [`SnapshotRowScratch`].
+    #[inline]
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
 /// Wait-free immutable MVCC graph snapshot (`L0 base CSR + L1 MicroDeltaSegment stack`).
 #[derive(Debug, Clone)]
 pub struct GraphSnapshot {
@@ -282,6 +322,7 @@ pub struct GraphSnapshot {
     pub applied_seq: i64,
     pub effective_num_nodes: usize,
     pub node_names_override: Option<Arc<Vec<String>>>,
+    override_name_to_id: Arc<OnceLock<AHashMap<String, u32>>>,
 }
 
 impl GraphSnapshot {
@@ -294,6 +335,7 @@ impl GraphSnapshot {
             applied_seq,
             effective_num_nodes: n,
             node_names_override: None,
+            override_name_to_id: Arc::new(OnceLock::new()),
         }
     }
 
@@ -339,6 +381,22 @@ impl GraphSnapshot {
             .map(String::as_str)
     }
 
+    /// Resolve an external string/UUID vertex key to its dense `u32` ID in $O(1)$ (building the
+    /// reverse hash map lazily at most once per snapshot version).
+    pub fn lookup_node_id(&self, key: &str) -> Option<u32> {
+        if let Some(ref ov) = self.node_names_override {
+            let map = self.override_name_to_id.get_or_init(|| {
+                let mut m = AHashMap::with_capacity(ov.len());
+                for (idx, name) in ov.iter().enumerate() {
+                    m.entry(name.clone()).or_insert(idx as u32);
+                }
+                m
+            });
+            return map.get(key).copied();
+        }
+        self.base.lookup_node_id(key)
+    }
+
     /// Resolve compact 16-bit `node_type` for `node_id` (newest segment override wins).
     #[inline]
     pub fn node_type(&self, node_id: usize) -> u16 {
@@ -363,13 +421,21 @@ impl GraphSnapshot {
             .effective_num_nodes
             .max(seg.min_num_nodes)
             .max(names_override.as_ref().map_or(0, |v| v.len()));
+        let (next_names, next_cache) = match names_override {
+            Some(ov) => (Some(ov), Arc::new(OnceLock::new())),
+            None => (
+                self.node_names_override.clone(),
+                Arc::clone(&self.override_name_to_id),
+            ),
+        };
         next_segs.push(seg);
         Self {
             base: Arc::clone(&self.base),
             segments: Arc::new(next_segs),
             applied_seq: next_seq,
             effective_num_nodes: next_n,
-            node_names_override: names_override.or_else(|| self.node_names_override.clone()),
+            node_names_override: next_names,
+            override_name_to_id: next_cache,
         }
     }
 
@@ -379,7 +445,39 @@ impl GraphSnapshot {
     where
         F: FnMut(u32, f32, Option<i64>, u16, i64),
     {
-        if self.segments.is_empty() {
+        let u = node_id as u32;
+        if self.segments.is_empty() || !self.segments.iter().any(|s| s.touched_out.contains(u)) {
+            if node_id < self.base.num_nodes {
+                let s = self.base.indptr[node_id] as usize;
+                let e = self.base.indptr[node_id + 1] as usize;
+                for pos in s..e {
+                    let ts = self.base.timestamps_ms.as_ref().map(|t| t[pos]);
+                    f(
+                        self.base.indices[pos],
+                        self.base.weights[pos],
+                        ts,
+                        self.base.edge_type_at(pos),
+                        self.base.edge_seq_id_at(pos),
+                    );
+                }
+            }
+            return;
+        }
+        let mut scratch = SnapshotRowScratch::new();
+        self.visit_outgoing_row_with_scratch(node_id, &mut scratch, f);
+    }
+
+    /// Zero-allocation variant of [`GraphSnapshot::visit_outgoing_row`] reusing `scratch` across vertices.
+    pub fn visit_outgoing_row_with_scratch<F>(
+        &self,
+        node_id: usize,
+        scratch: &mut SnapshotRowScratch,
+        mut f: F,
+    ) where
+        F: FnMut(u32, f32, Option<i64>, u16, i64),
+    {
+        let u = node_id as u32;
+        if self.segments.is_empty() || !self.segments.iter().any(|s| s.touched_out.contains(u)) {
             if node_id < self.base.num_nodes {
                 let s = self.base.indptr[node_id] as usize;
                 let e = self.base.indptr[node_id + 1] as usize;
@@ -397,17 +495,19 @@ impl GraphSnapshot {
             return;
         }
 
-        let u = node_id as u32;
-        let mut seen_or_deleted: AHashSet<u32> = AHashSet::new();
-        let mut merged: Vec<(u32, f32, Option<i64>, u16, i64)> = Vec::new();
+        scratch.seen_or_deleted.clear();
+        scratch.merged.clear();
 
         for seg in self.segments.iter().rev() {
+            if !seg.touched_out.contains(u) {
+                continue;
+            }
             if let Some((s, e)) = seg.outgoing_range(u) {
                 for pos in s..e {
                     let dst = seg.dsts[pos];
-                    if seen_or_deleted.insert(dst) {
+                    if scratch.seen_or_deleted.insert(dst) {
                         let ts = seg.timestamps_ms.as_ref().map(|t| t[pos]);
-                        merged.push((
+                        scratch.merged.push((
                             dst,
                             seg.weights[pos],
                             ts,
@@ -422,14 +522,14 @@ impl GraphSnapshot {
                 if su != u {
                     break;
                 }
-                seen_or_deleted.insert(dv);
+                scratch.seen_or_deleted.insert(dv);
             }
         }
 
         if node_id < self.base.num_nodes {
             let bs = self.base.indptr[node_id] as usize;
             let be = self.base.indptr[node_id + 1] as usize;
-            if seen_or_deleted.is_empty() && merged.is_empty() {
+            if scratch.seen_or_deleted.is_empty() && scratch.merged.is_empty() {
                 for pos in bs..be {
                     let ts = self.base.timestamps_ms.as_ref().map(|t| t[pos]);
                     f(
@@ -444,9 +544,9 @@ impl GraphSnapshot {
             }
             for pos in bs..be {
                 let dst = self.base.indices[pos];
-                if !seen_or_deleted.contains(&dst) {
+                if !scratch.seen_or_deleted.contains(&dst) {
                     let ts = self.base.timestamps_ms.as_ref().map(|t| t[pos]);
-                    merged.push((
+                    scratch.merged.push((
                         dst,
                         self.base.weights[pos],
                         ts,
@@ -457,8 +557,8 @@ impl GraphSnapshot {
             }
         }
 
-        merged.sort_unstable_by_key(|&(v, _, _, _, _)| v);
-        for (v, w, ts, et, seq) in merged {
+        scratch.merged.sort_unstable_by_key(|&(v, _, _, _, _)| v);
+        for &(v, w, ts, et, seq) in &scratch.merged {
             f(v, w, ts, et, seq);
         }
     }
@@ -474,7 +574,47 @@ impl GraphSnapshot {
             return;
         }
         let dst_u32 = node_id as u32;
-        if self.segments.is_empty() {
+        if self.segments.is_empty() || !self.segments.iter().any(|s| s.touched_in.contains(dst_u32))
+        {
+            if node_id < self.base.num_nodes {
+                let csc = self.base.incoming_csc();
+                let s = csc.indptr[node_id];
+                let e = csc.indptr[node_id + 1];
+                for slot in s..e {
+                    let src = csc.srcs[slot];
+                    let pos = csc.edge_ids[slot];
+                    let ts = self.base.timestamps_ms.as_ref().map(|t| t[pos]);
+                    f(
+                        src,
+                        self.base.weights[pos],
+                        ts,
+                        self.base.edge_type_at(pos),
+                        self.base.edge_seq_id_at(pos),
+                    );
+                }
+            }
+            return;
+        }
+        let mut scratch = SnapshotRowScratch::new();
+        self.visit_incoming_row_with_scratch(node_id, &mut scratch, f);
+    }
+
+    /// Zero-allocation variant of [`GraphSnapshot::visit_incoming_row`] reusing `scratch` across vertices.
+    pub fn visit_incoming_row_with_scratch<F>(
+        &self,
+        node_id: usize,
+        scratch: &mut SnapshotRowScratch,
+        mut f: F,
+    ) where
+        F: FnMut(u32, f32, Option<i64>, u16, i64),
+    {
+        if !self.base.directed {
+            self.visit_outgoing_row_with_scratch(node_id, scratch, f);
+            return;
+        }
+        let dst_u32 = node_id as u32;
+        if self.segments.is_empty() || !self.segments.iter().any(|s| s.touched_in.contains(dst_u32))
+        {
             if node_id < self.base.num_nodes {
                 let csc = self.base.incoming_csc();
                 let s = csc.indptr[node_id];
@@ -495,13 +635,16 @@ impl GraphSnapshot {
             return;
         }
 
-        let mut seen_or_deleted: AHashSet<u32> = AHashSet::new();
+        scratch.seen_or_deleted.clear();
         for seg in self.segments.iter().rev() {
+            if !seg.touched_in.contains(dst_u32) {
+                continue;
+            }
             if let Some((s, e)) = seg.incoming_range(dst_u32) {
                 for slot in s..e {
                     let pos = seg.in_edge_pos[slot] as usize;
                     let src = seg.edge_srcs[pos];
-                    if seen_or_deleted.insert(src) {
+                    if scratch.seen_or_deleted.insert(src) {
                         let ts = seg.timestamps_ms.as_ref().map(|t| t[pos]);
                         f(
                             src,
@@ -518,7 +661,7 @@ impl GraphSnapshot {
                 if dv != dst_u32 {
                     break;
                 }
-                seen_or_deleted.insert(su);
+                scratch.seen_or_deleted.insert(su);
             }
         }
 
@@ -528,7 +671,7 @@ impl GraphSnapshot {
             let e = csc.indptr[node_id + 1];
             for slot in s..e {
                 let src = csc.srcs[slot];
-                if !seen_or_deleted.contains(&src) {
+                if !scratch.seen_or_deleted.contains(&src) {
                     let pos = csc.edge_ids[slot];
                     let ts = self.base.timestamps_ms.as_ref().map(|t| t[pos]);
                     f(
@@ -623,9 +766,9 @@ impl GraphSnapshot {
         };
 
         let mut active_mask = vec![false; n];
+        let mut row_scratch = SnapshotRowScratch::new();
         for u in 0..n {
-            let s_before = indices.len();
-            self.visit_outgoing_row(u, |v, w, ts, et, seq| {
+            self.visit_outgoing_row_with_scratch(u, &mut row_scratch, |v, w, ts, et, seq| {
                 if (v as usize) < n {
                     active_mask[u] = true;
                     active_mask[v as usize] = true;
@@ -642,7 +785,6 @@ impl GraphSnapshot {
                     }
                 }
             });
-            let _ = s_before;
             indptr.push(indices.len() as i64);
         }
 
@@ -938,6 +1080,8 @@ pub struct ManagedSpaceInfo {
     pub directed: bool,
     pub hibernated: bool,
     pub has_pg_sync: bool,
+    #[serde(default)]
+    pub disk_scanned: bool,
 }
 
 #[derive(Clone)]
@@ -955,6 +1099,10 @@ enum SpaceResidency {
         num_nodes: usize,
         num_edges: usize,
         directed: bool,
+    },
+    DiskScanned {
+        catalog: Arc<DiskGraphCatalog>,
+        applied_seq: i64,
     },
 }
 
@@ -1069,6 +1217,71 @@ impl SpaceManager {
         Ok(info)
     }
 
+    /// Mount or replace a named read-only `< 1 MB` out-of-core [`DiskGraphCatalog`] space (`scan_csv`, `scan_graphar`, `scan_ipc`, `scan_pg`).
+    pub fn mount_disk_catalog(
+        &self,
+        space_id: &str,
+        catalog: Arc<DiskGraphCatalog>,
+        applied_seq: i64,
+    ) -> Result<ManagedSpaceInfo> {
+        let sid = space_id.trim();
+        if sid.is_empty() {
+            return Err(Error::InvalidArgument("space_id must not be empty".into()));
+        }
+        if let Some(ref store) = self.meta_store {
+            if let Ok(Some(names)) = catalog.load_node_names()
+                && !names.is_empty()
+            {
+                store.replace_space_dictionary(sid, &names)?;
+            }
+            store.set_watermark(sid, applied_seq, None)?;
+        }
+        let info = ManagedSpaceInfo {
+            space_id: sid.to_string(),
+            num_nodes: catalog.num_nodes,
+            num_edges: catalog.num_edges,
+            pending_segments: 0,
+            pending_delta_entries: 0,
+            applied_seq,
+            directed: catalog.directed,
+            hibernated: false,
+            has_pg_sync: false,
+            disk_scanned: true,
+        };
+        let mut guard = self
+            .spaces
+            .write()
+            .map_err(|_| Error::Internal("SpaceManager lock poisoned".into()))?;
+        guard.insert(
+            sid.to_string(),
+            ManagedSpaceEntry {
+                residency: SpaceResidency::DiskScanned {
+                    catalog,
+                    applied_seq,
+                },
+                pg_sync: None,
+                pipeline_lock: Arc::new(Mutex::new(())),
+            },
+        );
+        Ok(info)
+    }
+
+    /// If `space_id` is mounted as an out-of-core `< 1 MB` [`DiskGraphCatalog`], return `(catalog, applied_seq)`.
+    pub fn get_disk_catalog(&self, space_id: &str) -> Result<Option<(Arc<DiskGraphCatalog>, i64)>> {
+        let sid = space_id.trim();
+        let guard = self
+            .spaces
+            .read()
+            .map_err(|_| Error::Internal("SpaceManager lock poisoned".into()))?;
+        Ok(guard.get(sid).and_then(|e| match e.residency {
+            SpaceResidency::DiskScanned {
+                ref catalog,
+                applied_seq,
+            } => Some((Arc::clone(catalog), applied_seq)),
+            _ => None,
+        }))
+    }
+
     /// Unmount and drop `space_id` (removing any hibernated Arrow IPC cache files).
     pub fn unmount_space(&self, space_id: &str) -> Result<bool> {
         let mut guard = self
@@ -1136,6 +1349,12 @@ impl SpaceManager {
             if let SpaceResidency::Resident(ref sp) = entry.residency {
                 return Ok(Arc::clone(sp));
             }
+            if matches!(entry.residency, SpaceResidency::DiskScanned { .. }) {
+                return Err(Error::InvalidArgument(format!(
+                    "space '{}' is mounted in read-only out-of-core scan_* mode",
+                    sid
+                )));
+            }
         }
 
         // Wake hibernated space under write lock via Arrow IPC `mmap`:
@@ -1148,6 +1367,10 @@ impl SpaceManager {
             .ok_or_else(|| Error::InvalidArgument(format!("space '{}' is not mounted", sid)))?;
         match entry.residency {
             SpaceResidency::Resident(ref sp) => Ok(Arc::clone(sp)),
+            SpaceResidency::DiskScanned { .. } => Err(Error::InvalidArgument(format!(
+                "space '{}' is mounted in read-only out-of-core scan_* mode",
+                sid
+            ))),
             SpaceResidency::Hibernated {
                 ref ipc_prefix,
                 applied_seq,
@@ -1341,6 +1564,7 @@ impl SpaceManager {
             directed: snap.base.directed,
             hibernated: false,
             has_pg_sync,
+            disk_scanned: false,
         }
     }
 
@@ -1364,7 +1588,7 @@ impl SpaceManager {
                 .map_err(|_| Error::Internal("SpaceManager lock poisoned".into()))?;
             guard.get(sid).and_then(|e| match e.residency {
                 SpaceResidency::Resident(ref sp) => Some(Arc::clone(sp)),
-                SpaceResidency::Hibernated { .. } => None,
+                SpaceResidency::Hibernated { .. } | SpaceResidency::DiskScanned { .. } => None,
             })
         };
         if let Some(sp) = resident_opt {
@@ -1402,6 +1626,20 @@ impl SpaceManager {
         // 2. O(K log N) single-transaction `redb` lookup (works even while `space_id` is hibernated):
         if let Some(ref store) = self.meta_store {
             return store.resolve_space_nodes(sid, ids);
+        }
+
+        // 2b. DiskScanned catalog fallback when running without `--meta-db`:
+        if let Some((catalog, _)) = self.get_disk_catalog(sid)? {
+            let names = catalog.load_node_names()?;
+            return Ok(ids
+                .iter()
+                .map(|&id| {
+                    names
+                        .as_deref()
+                        .and_then(|ns| ns.get(id as usize).cloned())
+                        .unwrap_or_default()
+                })
+                .collect());
         }
 
         // 3. Fallback when running without `--meta-db` and `space_id` is hibernated:
@@ -1451,6 +1689,22 @@ impl SpaceManager {
                 directed,
                 hibernated: true,
                 has_pg_sync: has_pg,
+                disk_scanned: false,
+            },
+            SpaceResidency::DiskScanned {
+                ref catalog,
+                applied_seq,
+            } => ManagedSpaceInfo {
+                space_id: sid.to_string(),
+                num_nodes: catalog.num_nodes,
+                num_edges: catalog.num_edges,
+                pending_segments: 0,
+                pending_delta_entries: 0,
+                applied_seq,
+                directed: catalog.directed,
+                hibernated: false,
+                has_pg_sync: false,
+                disk_scanned: true,
             },
         })
     }
@@ -1485,6 +1739,24 @@ impl SpaceManager {
                         directed,
                         hibernated: true,
                         has_pg_sync: has_pg,
+                        disk_scanned: false,
+                    });
+                }
+                SpaceResidency::DiskScanned {
+                    ref catalog,
+                    applied_seq,
+                } => {
+                    out.push(ManagedSpaceInfo {
+                        space_id: sid.clone(),
+                        num_nodes: catalog.num_nodes,
+                        num_edges: catalog.num_edges,
+                        pending_segments: 0,
+                        pending_delta_entries: 0,
+                        applied_seq,
+                        directed: catalog.directed,
+                        hibernated: false,
+                        has_pg_sync: false,
+                        disk_scanned: true,
                     });
                 }
             }
@@ -1530,7 +1802,7 @@ impl SpaceManager {
                 .map_err(|_| Error::Internal("SpaceManager lock poisoned".into()))?;
             guard.get(sid).and_then(|e| match e.residency {
                 SpaceResidency::Resident(ref sp) => Some(Arc::clone(sp)),
-                SpaceResidency::Hibernated { .. } => None,
+                SpaceResidency::Hibernated { .. } | SpaceResidency::DiskScanned { .. } => None,
             })
         };
         let Some(sp) = sp_opt else {
@@ -1569,7 +1841,7 @@ impl SpaceManager {
                     SpaceResidency::Resident(ref sp) => {
                         Some((sp.last_access_unix_ms(), sid.clone()))
                     }
-                    SpaceResidency::Hibernated { .. } => None,
+                    SpaceResidency::Hibernated { .. } | SpaceResidency::DiskScanned { .. } => None,
                 })
                 .collect()
         };

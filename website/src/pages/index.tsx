@@ -178,7 +178,7 @@ export default function Page({ lang }: WakuRouteProps<typeof app>) {
               {en ? 'Full benchmark tables & commands' : '查看分轨测试数据与复现命令'}<ArrowRight size={16} />
             </a>
             <a className="tg-link" href={report}>
-              {en ? '20-page PDF report' : '下载 20 页 PDF 技术报告'}<ArrowUpRight size={15} />
+              {en ? '26-page PDF report' : '下载 26 页 PDF 技术报告'}<ArrowUpRight size={15} />
             </a>
           </div>
           <div className="tg-stats-strip">
@@ -234,7 +234,7 @@ export default function Page({ lang }: WakuRouteProps<typeof app>) {
             ? 'Default builds depend only on CPU libraries and run on any headless server without GPU drivers. Automatic fallback occurs only in auto mode: explicitly requesting engine="gpu" or a distributed cluster fails immediately with a typed error when unavailable, never silently falling back to CPU.'
             : '默认安装包不绑定任何显卡驱动，无显卡服务器可直接运行。只有 auto 模式会自动挑选本机硬件；一旦你显式指定显卡或分布式集群，遇到无显卡或算子不支持时会立刻报错提醒，绝不偷偷退回 CPU 误导你。'}
         </p>
-        <a className="tg-link" href={scale + '/distributed-ring'}>
+        <a className="tg-link" href={scale + '/distributed'}>
           {en ? 'Distributed guide' : '多机部署说明'}<ArrowRight size={16} />
         </a>
       </aside>
@@ -249,7 +249,7 @@ export default function Page({ lang }: WakuRouteProps<typeof app>) {
         <a href={sdk + '/rust'}>Rust</a>
         <a href={sdk + '/go'}>Go</a>
         <a href={sdk + '/cpp'}>C++20</a>
-        <a href={scale + '/distributed-ring'}>{en ? 'Cluster' : '分布式'}</a>
+        <a href={scale + '/distributed'}>{en ? 'Cluster' : '分布式'}</a>
         <a href={repo}>GitHub</a>
         <a href={pypi}>PyPI</a>
         <a href={report}>{en ? 'Benchmark PDF' : 'PDF 报告'}</a>

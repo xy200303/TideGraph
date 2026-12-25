@@ -1,44 +1,91 @@
 ---
 icon: Blocks
-title: 架构设计
-description: Crate 分层、依赖方向、零拷贝 CSR 适配与跨后端一致性测试。
+title: 项目整体架构设计
+description: TideGraph 为什么这样设计：四个物理性能瓶颈、12 个 Rust 子包的单向分层、64B 对齐 CSR 与无锁 MVCC 图空间、可编程算子编译器以及五条架构安全红线。
 ---
 
-整个 Rust workspace（`crates/{tidegraph, model, backend, core, kernels-cpu, kernels-gpu, analytics-cpu, analytics-gpu, runtime, distributed, server, ffi}`）与各语言绑定遵守以下五条工程规则。
+理解一个底层计算库最直接的方式，是先看它要解决哪几个把现有工具卡死的问题，再看它怎么把内存、硬盘、显卡和网络组织成一条顺畅的流水线。关于每个第三方库和存储/协议方案为什么这样挑，请结合下一章 [核心技术选型与方案对比](/architecture/tech-stack) 一起阅读。
 
 <ArchitectureDiagram lang="zh" />
 
-## 一、五条架构安全红线
+---
 
-1. **禁止默认核心强绑定 GPU 驱动，且显式指定 GPU 时严禁静默降级至 CPU**：默认 `cargo build` 仅编译纯 CPU 子包（`tg-kernels-cpu`、`tg-analytics-cpu`），GPU 子包移出 `default-members`。动态 CUDA PTX（`cudarc`）与跨厂商 `wgpu` 着色器物理隔离在 `tg-kernels-gpu` 与 `tg-analytics-gpu`（`--features gpu`）。仅 `Engine::Auto` 允许回退 CPU；一旦显式指定 `Engine::Gpu`（`"gpu"`、`"cuda"`、`"wgpu"`），主动剔除 `WARP`/`llvmpipe` 软件模拟适配器并在不可用时立即报错。
-2. **禁止跨 FFI 栈展开与非测试 `.unwrap()`**：Workspace 根 `Cargo.toml` 强制 `unwrap_used = "deny"` 与 `expect_used = "deny"`。`tg-ffi` 所有 `extern "C"` 入口均经 `std::panic::catch_unwind` 保护，跨语言大数组统一通过 Arrow C Data Interface（`ArrowArray` / `ArrowSchema`）零拷贝移交。
-3. **可插拔分布式与边界裁剪控流（不做单向环与人为网速限制）**：CPU、GPU、外部集群（`GraphScopeBackend`）与单进程自研分布式（`tg-distributed`）统一挂载进 `BackendRegistry`。跨机通过单端口同源 `tonic` HTTP/2（`TideGraphService` gRPC + `Apache Arrow Flight` `DoExchange` 持久双向二进制流）做稀疏边界点交换及 `O(log P)` 归约，支持 Worker 直接流式读取本地或对象存储 `GraphAr` 分片并暴露 `TransportStats`。
-4. **禁止热路径逐节点堆分配与物化稠密矩阵**：节点与边级热循环在分块外预分配复用 `TopKHeapWorkspace`，并在寄存器内融合求交/点积、阈值 `τ` 过滤与 Top-`K` 小顶堆更新。
-5. **禁止在多语言 SDK 层重复实现计算与流控逻辑**：Python、Go 与 C++20 SDK 仅负责句柄生命周期管理、错误转换与零拷贝内存视图。
+## 一、为什么要做 TideGraph？（真实场景里的四个卡点）
 
-## 二、`CsrGraph`、`petgraph::visit` 零拷贝适配与 `DiskGraphCatalog`
+1. **热门大户节点引发的“候选对爆炸”**
+   真实业务数据（商品标签、文章关键词、知识图谱实体）几乎都呈幂律分布：绝大多数词只出现几十次，但少数热门大词会挂在 100 万个节点上。如果按普通倒排索引两两展开，仅 **1 个挂了 100 万节点的热门词就会产生约 5000 亿对候选比较**，瞬间把内存冲垮。TideGraph 在特征层按全局稀有度排序做前缀剪枝（PPJoin），并在算子核内边算边用小顶堆只留 Top-K，让 `N × N` 稠密矩阵从头到尾不落地。
+2. **点少边多导致的“全量加载爆内存”**
+   一张 1 亿节点、50 亿有向边的图，每个节点存一个 `f32` 分数只要 **400 MB**，但存边表却要 **40 GB ~ 80 GB**。TideGraph 设计了统一的 `Graph` 句柄，内部同时兼容 `InMemory`（全内存极速扫描）与 `DiskScanned`（常驻内存 `< 1 MB`，节点状态留内存、边分块走双缓冲流式扫盘），让普通单机也能跑百亿边图算法。
+3. **分布式全网洗牌（Shuffle）打满共享交换机**
+   传统分布式框架每轮迭代都在全集群交叉广播海量边消息。TideGraph 采用无中心 Master 的对等 Worker 网格（`tidegraphd`），每台机器只存 `1/P` 的顶点分片（可直接从共享盘或 S3 对象存储读取自己那一份 `GraphAr` 分块），每轮超步只通过持久 `Apache Arrow Flight` 二进制流定向交换跨分区的稀疏边界节点。
+4. **在线业务既要“改得快、查得准”，又不想维护笨重的独立图数据库**
+   很多线上应用的主数据已经在 PostgreSQL 里。如果为了跑图检索再引一套重型分布式图数据库，就要长期承受双库双写一致性成本。TideGraph 把自己定位为 **PostgreSQL 的零 ETL 内存计算投影与检索加速层**：主事务留在 PG，TideGraph 通过二进制 `COPY` 秒级挂载底图、用无锁 MVCC 快照承接实时增量边，并用读水位线（`MinRequiredSeq`）在跨进程场景下照样保证强一致读取（Read-Your-Writes）。
 
-### `CsrGraph`（`tg-core`）
+---
 
-内存中的每张图由三段 64 字节对齐的平坦数组组成，且每行的邻居节点 ID 严格按升序规范化排列：
+## 二、12 个 Rust Crate 的分层职责与严格单向依赖
 
-- `indptr: Vec<i64>` — 长度为 `N + 1` 的行偏移数组。
-- `indices: Vec<u32>` — 长度为 `|E|` 的目标邻居 ID 数组（支持 `has_edge` 与 `edge_weight` 执行 `O(log d_u)` 二分查找）。
-- `weights: Vec<f32>` — 长度为 `|E|` 的边权数组。
-- `incoming_csc: OnceLock<IncomingCscIndex>` — 惰性构建的入边转置索引，供 `O(1)` `in_degree(u)` 与无锁 Pull SpMV 复用。
+整个内核位于一个 Rust Cargo Workspace 中，按职责拆分为 **12 个内部无环依赖的 Crate**，再通过零逻辑重复的薄绑定层向 Python、Go、C++20 暴露接口。
 
-`tg-core` 直接在 `CsrGraph` 上实现了 `petgraph::visit` 全套只读访问 Trait（含基于紧凑位图的 `BitVisitMap`），使 `rustworkx-core` 的精确 Brandes 介数中心度与启发式 `astar` 直接在 `CsrGraph` 连续数组上零拷贝运行，无需额外构造邻接表副本。
+依赖方向严格自上而下，绝不反向引用：
+`tidegraph / tg-server / tg-ffi` → `tg-distributed` → `tg-runtime` → `tg-analytics-{cpu,gpu}` → `tg-kernels-{cpu,gpu}` → `tg-backend` → `tg-model` → `tg-core`
 
-### `DiskGraphCatalog`（`< 1 MB` 核外分块目录）
+| 层级 | 目录与包名 | 核心职责说明 |
+| --- | --- | --- |
+| **1. 数据结构与存储底座** | `crates/core`（`tg-core`） | 64 字节对齐 `CsrGraph`（零拷贝实现 `petgraph::visit`）、`< 1 MB` `DiskGraphCatalog`、`SnapshotSpace` & `SpaceManager` 无锁 MVCC 图空间、防爆窗 `ContextSubgraph`、时序因果 `CausalSubgraph`、32 位 `RoaringBitmap` 掩码算子、嵌入式 `redb` `LocalMetaStore`、CSV / PostgreSQL 二进制 `COPY` / GraphAr / S3 `object_store` / Arrow IPC `mmap` 读写 |
+| **2. 抽象视图与插件契约** | `crates/model`（`tg-model`）<br/>`crates/backend`（`tg-backend`） | 类型擦除硬件缓存槽 `BackendCache`（让 `Graph` 无需泛型污染即可透明挂载显存句柄）、开放 `Engine` 路由标识、`AnalyticsPlugin` / `KernelPlugin` 插件注册表，以及跨后端统一的 **可编程算子中间表示（Kernel IR）** |
+| **3. 物理隔离的建图核** | `crates/kernels-cpu`<br/>`crates/kernels-gpu` | **CPU 核**（默认编译）：PPJoin 稀有度前缀剪枝 Jaccard、64B DOPH MinHash、`pulp` AVX-512/AVX2/NEON 分块余弦 GEMM、自定义 `@edge_kernel` 多线程求值器；<br/>**GPU 核**（`--features gpu` 独立隔离）：`cudarc` 动态 CUDA PTX 核与 `wgpu` 跨厂商 WGSL 建图着色器 |
+| **4. 物理隔离的图算法核** | `crates/analytics-cpu`<br/>`crates/analytics-gpu` | **CPU 核**（默认编译）：26 种中心度、最短路、连通性、多级 Leiden/Louvain/LPA、度序 DAG 三角形与核外流式执行核；<br/>**GPU 核**（`--features gpu` 独立隔离）：64 线程超节点协作 Workgroup 着色器、核外双缓冲显存流与运行时编译的 `propagate` WGSL 着色器 |
+| **5. 统一句柄与调度运行时** | `crates/runtime`（`tg-runtime`） | 对外双态 `Graph`、`FeatureSet`、`VectorSet`、`ImplicitGraph` 句柄，四级 `Engine` 优先级路由，核外双槽 Ping-Pong 调度器，`manifest.json` 原子断点续算与 Cosmograph HTML 序列化器 |
+| **6. 对等分布式网格** | `crates/distributed`（`tg-distributed`） | 基于 `Apache Arrow Flight` `DoExchange` 的无状态对等 Worker 网格、两阶段 Hash Shuffle、多级粗化分布式 Leiden、跨分片子图扇出与网络流量计数器 `TransportStats` |
+| **7. 对外门面、服务端与 FFI** | `crates/tidegraph`（Rust 门面）<br/>`crates/server`（`tidegraphd`）<br/>`crates/ffi`（`tg-ffi`） | `tidegraph` 汇总导出干净的 Rust API；`tidegraphd` 在单端口同源承载 `TideGraphService` gRPC、`Arrow Flight` 与 `/readyz`；`tg-ffi` 导出 `catch_unwind` 保护的 132 函数纯 C99 ABI |
 
-调用 `scan_graphar` 与 `scan_ipc` 时，`DiskGraphCatalog` 仅在内存中保存各分块的起止行偏移与文件路径（`< 1 MB`），驱动 `stream_chunks_ping_pong` 双槽异步预取与按需读取局部块的 `subgraph_on_demand`。
+> **为什么要把 `*-gpu` 拆成独立 Crate 并移出默认编译成员（`default-members`）？**
+> 这样任何人在无显卡服务器上直接运行 `cargo build` 或编译纯 CPU 服务时，连 `wgpu` / `cudarc` 的依赖树都不会编译，编译速度更快，产出的二进制体积更小，且从物理上杜绝了默认核心意外链接显卡驱动的可能。
 
-## 三、跨后端一致性测试（`tests/parity/powerlaw_parity.rs`）
+---
 
-所有构图与挖掘算子均在注入 80% 超级大户偏斜的合成幂律数据上持续校验：
+## 三、核心内存布局与并发读写机制
 
-- `exact_join_cpu_simd` == `exact_join_cpu_roaring` == `O(N^2)` 暴力精确基准（Top-`K` 边集与相似度权重完全一致）。
-- `cosine_knn_cpu_simd`（`pulp` 分块 GEMM）== `O(N^2 D)` 暴力余弦基准。
-- 全内存 `import_*` == `< 1 MB` `scan_graphar` / `scan_ipc` 核外双缓冲流（`pagerank`、`wcc`、`k_core`、`lpa`、`degree_centrality`、`subgraph`）。
-- 单机构图与图分析 == 3 节点单进程 `tg-distributed` Arrow Flight `DoExchange` 网格（含 Worker 直接流式读 `GraphAr`、Bearer 密钥鉴权与超步断点续算）== 4 节点 `InProcTransport` 稀疏边界网格。
-- 实机物理 GPU 一致性（含 64 线程超节点协作 Workgroup 着色器、`DiskScanned` 核外流式显存计算及显式后端防静默降级断言）。
+### 1. 64 字节对齐的按需列式 `CsrGraph`
+
+内存里的底图不采用指针满天飞的邻接链表，而是采用与 CPU AVX-512 缓存行和 Apache Arrow 内存规范一致的 **64 字节对齐压缩稀疏行（CSR）**，且每一行的邻居节点 ID 严格按升序排好：
+- **必选核心三列**：`indptr: Vec<i64>`（长度 `N + 1`）、`indices: Vec<u32>`（长度 `|E|`）、`weights: Vec<f32>`（长度 `|E|`）。10 万节点、100 万条有向边仅占 **`8.77 MB`**（同数据在 `NetworkX` 中超过 `320 MB`）。
+- **按需零开销扩展列**：`node_types: Option<Vec<u16>>`（实体类型）、`edge_types: Option<Vec<u16>>`（关系类型）、`timestamps_ms: Option<Vec<i64>>`（毫秒时间戳）、`edge_seq_ids: Option<Vec<i64>>`（数据库溯源序号）以及被动携带的 Arrow `RecordBatch` 属性表。普通图不启用这些字段时**一分钱额外内存都不占**；启用后仍保持连续数组扫描，做时序因果与类型掩码过滤只需几条寄存器指令。
+- **惰性缓存索引**：入边转置索引 `OnceLock<IncomingCscIndex>` 与名称反查哈希表 `OnceLock<AHashMap<String, u32>>` 均在首次需要时构建一次，后续 `O(1)` 复用。
+
+### 2. 无锁 MVCC 图空间与零分配 `DeltaOverlay` 归并
+
+在 `tidegraphd` 在线服务中，同一个图空间往往一边接收实时增删边，一边服务高并发的 `ContextSubgraph` 或 `PPR` 查询：
+- **读写完全无锁（`ArcSwap<GraphSnapshot>`）**：当前生效的图快照放在 `ArcSwap` 原子指针中。读请求进来时无锁拿走当前 `Arc<GraphSnapshot>`，哪怕计算跑 5 秒钟也不会阻塞前台写入；前台写入 `ApplyDelta` 生成追加了新 `MicroDeltaSegment` 的轻量快照版本并原子替换指针，旧快照在最后一个读者读完后自动释放。
+- **热点遍历零堆分配（`SnapshotRowScratch`）**：每个增量段内部预计算好 `RoaringBitmap` 改动顶点位图（`touched_out` / `touched_in`）。遍历一个未发生增量改动的顶点时，直接零拷贝直读底图 CSR 切片（0 次二分查找、0 次内存分配）；遍历有增量改动的顶点时，复用调用方栈外预分配的 `SnapshotRowScratch` 工作区原地完成底图与增量段的合并和删除墓碑跳过，实测 6 读线程 + 持续并发写下读延迟 **`p50 = 273.7 μs`**。
+- **数学级强一致读水位（`space.head_seq` + `MinRequiredSeq`）**：PostgreSQL 自增序列 `BIGSERIAL` 的取号顺序不等于事务提交顺序，直接按 `seq_id > last_seq` 轮询在高并发下一定会漏边。TideGraph 配合空间级连续提交水位 `head_seq` 与查询请求携带的 `MinRequiredSeq`，一旦发现本地 `applied_seq < min_required_seq`，立即在执行查询前补齐差额增量，从根源上消除了跨进程脏读与漏边。
+
+---
+
+## 四、可编程算子编译器（Kernel IR）是如何跨硬件运行的？
+
+当用户在 Python 里写 `@tg.edge_kernel` 或 `@tg.message_kernel` 时，TideGraph 不会在循环里反复回调 Python 解释器：
+
+```text
+Python 装饰器函数 AST  /  Rust & Go & C++ JSON KernelExpr
+                        │
+          前端静态类型与无界循环安全校验
+                        ▼
+        平台无关的表达式中间表示（Kernel IR）
+         ├──▶ 多核 CPU 轨：编译为扁平字节码指令流 + Rayon 分块并行求值（零逐点分配）
+         ├──▶ 物理 GPU 轨：运行时直接转译生成 WGSL 计算着色器源码，提交显卡硬件并行执行
+         ├──▶ 核外流式轨：绑定双槽 Ping-Pong 分块窗口，流式滑过超出内存的磁盘分片
+         └──▶ 分布式网格：序列化分发至各台 tidegraphd Worker，本地分片并行计算 + 稀疏边界归约
+```
+
+---
+
+## 五、五条不可违背的工程安全红线
+
+为了保证 TideGraph 嵌入到任何 Python / Go / C++ 生产服务中都足够稳固，全仓在 CI 门禁中强制执行五条规则：
+1. **默认构建零显卡驱动依赖，显式指定 GPU/分布式时严禁静默退回 CPU**（软件模拟显卡 `WARP`/`llvmpipe` 一律剔除并报错）；
+2. **禁止 FFI 边界崩溃栈展开，核心非测试代码严禁 `.unwrap()` / `.expect()`**（Workspace 级 Clippy `deny` 锁死，全部 132 个 C 接口包裹 `catch_unwind`）；
+3. **单端口标准协议通信，靠算法分区与边界裁剪省流量**（无单向环、无私有封包黑盒、无应用层人为限速）；
+4. **热路径零逐节点堆分配，严禁物化未裁剪的 `N × N` 稠密相似度矩阵**；
+5. **多语言 SDK 极薄封装，核心算法与调度 100% 下沉在 Rust 内核**，并通过 `tests/parity/powerlaw_parity.rs` 与 `benchmarks/robustness_eval.rs`（134 项脏数据、极端退化与异形拓扑测试）验证所有轨道输出一致。

@@ -1,0 +1,400 @@
+---
+icon: Braces
+title: 自定义连边、消息传播与虚拟图
+description: 当内置算法不够用时，用自定义函数定义连边规则（@edge_kernel / build_edges）、在已有图上二次精炼边（map_edges）、编写多轮消息传播算法（Graph.propagate），或在零边内存下直接算排名（ImplicitGraph）。
+---
+
+内置的 26 种算法覆盖了常规图分析，但真实业务里经常遇到更灵活的规则：
+- **自定义怎么连边**：比如“同一个城市、发生时间相差不超过 5 分钟、且语义向量余弦大于 0.6 的两个事件才连一条边，边权同时考虑时间衰减和地理位置距离”；
+- **自定义图上怎么传播分数**：比如故障风险按概率做“或门”（`noisy_or`）传导，或者多通道状态在每轮迭代时按自定义公式衰减；
+- **甚至根本不想建边**：100 万个节点每个带一个 64 维特征向量，想直接按内积相似度跑 PageRank 或个性化推荐，连 Top-K 边都不想存。
+
+如果你在 Python 里写一个双重 `for` 循环去跑两两节点函数，在 10 万个节点上要回调 Python 解释器 100 亿次，根本跑不动。TideGraph 的做法是：**把你写的函数编译成统一的算子表达式（Kernel IR），直接下沉到多核 CPU、显卡 WGSL 着色器或 `tidegraphd` 分布式集群里全速并行执行**——既保留了写普通公式的自由度，又拿到了原生编译代码的吞吐。
+
+---
+
+## 一、按节点特征自定义连边（`@edge_kernel` & `build_edges`）
+
+### 1. 五种候选分桶剪枝策略（避免 `N × N` 盲目两两配对）
+
+在调 `build_edges` 时，先通过 `blocking=` 告诉引擎“哪些节点对才有资格进入你的函数比较”，可以把几百亿无意义的配对直接砍掉：
+
+| Python 分桶辅助函数 | Rust `CandidateBlocking` | 适用场景举例 |
+| --- | --- | --- |
+| `tg.block_bucket("city")` | `CandidateBlocking::BucketBy { col }` | **同组才配对**：只有 `"city"`（或租户 ID、商品类目）完全相同的两个节点才进入函数 |
+| `tg.block_window("ts_ms", 300_000, forward_only=True)` | `CandidateBlocking::WindowBy { col, window, forward_only }` | **滑动窗口配对**：按时间戳或价格排序，只配对差值在窗口内的节点（`forward_only=True` 只往后看，适合时序因果建边） |
+| `tg.block_shared_features(min_shared=2)` | `CandidateBlocking::SharedFeatures { min_shared }` | **共同标签倒排配对**：配合 `sparse_features` 使用，至少共享 2 个标签的节点才比较 |
+| `tg.block_lsh(num_tables=4, bits_per_table=8)` | `CandidateBlocking::SimHashLsh { ... }` | **高维向量局部敏感哈希**：配合 `vectors` 使用，方向相近的向量落入同一哈希桶才精算 |
+| `tg.block_all_pairs()` | `CandidateBlocking::AllPairs` | **全量分块配对**：小中规模数据，自动按缓存友好的分块遍历所有 `(u, v)` 并维护 Top-K 小顶堆 |
+
+### 2. 函数里可以直接用的内置变量与数学函数
+
+在 `@tg.edge_kernel` 装饰的函数 `def rule(u, v):` 中：
+- **读取节点属性列**：`u.city`、`v.ts_ms` 或 `u["price"]`（对应传入 `nodes=` 的字典、Arrow 表、Polars 或 Pandas DataFrame 列）；
+- **读取节点稠密向量与稀疏标签相似度**：
+  - 向量类（需传 `vectors=`）：`tg.cosine(u, v)`、`tg.dot(u, v)`、`tg.l2(u, v)`、`tg.l1(u, v)`、`tg.rbf(u, v, gamma=1.0)`，或读取单维 `u.vec[0]`；
+  - 稀疏标签类（需传 `sparse_features=`）：`tg.jaccard(u, v)`、`tg.overlap(u, v)`、`tg.dice(u, v)`、`tg.tversky(u, v, alpha=0.5, beta=0.5)`、`tg.shared_features(u, v)`；
+  - 经纬度球面距离（单位公里）：`tg.haversine(u, v, lat_col="lat", lon_col="lon")`；
+- **数学函数与分支**：`abs`、`sqrt`、`exp`、`log` / `ln`、`log1p`、`sin`、`cos`、`tanh`、`floor`、`ceil`、`min`、`max`、`tg.sigmoid(x)`、`tg.relu(x)`、`tg.clamp(x, lo, hi)`、局部变量赋值 `dt = ...` 以及 `if ... else ...`；
+- **返回连边或跳过**：
+  - 返回 `tg.no_edge()`（或 `None`）：这对节点不连边；
+  - 直接返回浮点数（或 `tg.edge(weight, attr1=..., attr2=...)`）：建立一条边，并可顺手计算出任意多个附加边属性列存进图的 Arrow `edge_properties` 里！
+
+<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
+  <Tab value="Python">
+```python
+import tidegraph as tg
+
+events = {
+    "event_id": ["e0", "e1", "e2", "e3"],
+    "city": [1, 1, 1, 2],
+    "ts_ms": [1000.0, 1120.0, 9000.0, 1050.0],
+    "lat": [31.2304, 31.2350, 31.2400, 39.9042],
+    "lon": [121.4737, 121.4780, 121.4800, 116.4074],
+}
+embeddings = [
+    [0.9, 0.1, 0.0, 0.0],
+    [0.85, 0.15, 0.0, 0.0],
+    [0.1, 0.9, 0.0, 0.0],
+    [0.9, 0.1, 0.0, 0.0],
+]
+
+@tg.edge_kernel
+def connect_events(u, v):
+    dt = abs(u.ts_ms - v.ts_ms)
+    km = tg.haversine(u, v, lat_col="lat", lon_col="lon")
+    sim = tg.cosine(u, v)
+    if dt <= 500.0 and km <= 5.0 and sim >= 0.5:
+        score = sim / (1.0 + dt * 0.001)
+        # 同时生成边权重，并附带算出 distance_km 和 time_gap 两个边属性列！
+        return tg.edge(score, distance_km=km, time_gap=dt)
+    return tg.no_edge()
+
+g = tg.build_edges(
+    connect_events,
+    nodes=events,
+    node_name_col="event_id",
+    vectors=embeddings,
+    blocking=tg.block_bucket("city"),  # 只比较同城市的事件
+    top_k=16,
+    direction="forward",               # 可选 "forward" | "reverse" | "undirected"
+    engine="auto",                     # 支持 "auto" | "cpu" | "gpu" | "distributed"
+)
+print("构建边数:", g.num_edges, "附带边属性列:", g.edge_properties().column_names)
+```
+  </Tab>
+  <Tab value="Rust">
+```rust
+use tidegraph::{
+    self as tg, BinaryOp, CandidateBlocking, EdgeDirectionMode, EdgeKernelSpec, Engine, KernelExpr,
+    NodeFeatureTable, NodeSide,
+};
+
+fn main() -> tg::Result<()> {
+    let mut nodes = NodeFeatureTable::new(4);
+    nodes.insert_numeric_column("city", vec![1.0, 1.0, 1.0, 2.0])?;
+    nodes.insert_numeric_column("ts_ms", vec![1000.0, 1120.0, 9000.0, 1050.0])?;
+
+    // dt = |u.ts_ms - v.ts_ms| <= 500 时连边，权重 = 1 / (1 + 0.001 * dt)
+    let dt = KernelExpr::unary(
+        tg::UnaryOp::Abs,
+        KernelExpr::binary(
+            BinaryOp::Sub,
+            KernelExpr::node_attr(NodeSide::U, "ts_ms"),
+            KernelExpr::node_attr(NodeSide::V, "ts_ms"),
+        ),
+    );
+    let weight = KernelExpr::binary(
+        BinaryOp::Div,
+        KernelExpr::constant(1.0),
+        KernelExpr::binary(
+            BinaryOp::Add,
+            KernelExpr::constant(1.0),
+            KernelExpr::binary(BinaryOp::Mul, dt.clone(), KernelExpr::constant(0.001)),
+        ),
+    );
+    let spec = EdgeKernelSpec::new(weight)
+        .with_blocking(CandidateBlocking::BucketBy { col: "city".into() })
+        .with_where(KernelExpr::binary(BinaryOp::Le, dt, KernelExpr::constant(500.0)))
+        .with_direction(EdgeDirectionMode::Forward)
+        .with_top_k(16);
+
+    let g = tg::build_from_kernel_on(&nodes, &spec, Engine::Auto)?;
+    println!("构建边数: {}", g.num_edges());
+    Ok(())
+}
+```
+  </Tab>
+  <Tab value="Go">
+```go
+ctx := context.Background()
+nodesJSON := `{"num_nodes":3,"columns":{"city":[1,1,2],"ts_ms":[1000,1120,1050]}}`
+specJSON := `{
+  "blocking": {"kind": "bucket_by", "col": "city"},
+  "where_expr": {
+    "op": "binary", "func": "le",
+    "lhs": {"op": "unary", "func": "abs", "arg": {
+      "op": "binary", "func": "sub",
+      "lhs": {"op": "node_attr", "side": "u", "col": "ts_ms"},
+      "rhs": {"op": "node_attr", "side": "v", "col": "ts_ms"}
+    }},
+    "rhs": {"op": "const", "val": 500.0}
+  },
+  "weight_expr": {"op": "const", "val": 1.0},
+  "direction": "forward",
+  "top_k": 16,
+  "threshold_tau": 0.0
+}`
+
+g, err := tidegraph.BuildFromKernelJSON(ctx, nodesJSON, specJSON, tidegraph.EngineAuto)
+if err != nil {
+	log.Fatal(err)
+}
+defer g.Close()
+```
+  </Tab>
+  <Tab value="C++20">
+```cpp
+// C++20 可直接通过 C99 ABI tg_build_from_kernel_json 传入 JSON Kernel IR 构建自定义图
+TgGraph* raw = nullptr;
+tidegraph::check_status(tg_build_from_kernel_json(
+    nodes_json.c_str(),
+    spec_json.c_str(),
+    TG_ENGINE_AUTO,
+    &raw
+));
+tidegraph::Graph g(raw);
+```
+  </Tab>
+</Tabs>
+
+---
+
+## 二、在已有图上二次精炼与重算边权（`Graph.map_edges`）
+
+很多时候可以先用高速的 `build_cosine_knn` 或 `import_csv` 拿到一张粗筛图，再用 `g.map_edges(rule)` 只对**已经存在的 `|E|` 条边**做精细过滤、重算权重、调整方向或再截断一次 Top-K（复杂度严格为 `O(|E|)`）：
+
+```python
+import tidegraph as tg
+
+g = tg.import_edges([(0, 1, 0.8), (0, 2, 0.2), (1, 2, 0.9)], directed=True, num_nodes=3)
+
+@tg.edge_kernel
+def refine(u, v, e):
+    # e.weight 读取原有边权，也可读取 e.ts_ms 或 e.<边属性列名>
+    return tg.edge(e.weight * 2.0) if e.weight >= 0.5 else tg.no_edge()
+
+clean_g = g.map_edges(refine, top_k=8)
+print("精炼后剩余边数:", clean_g.num_edges)
+```
+
+---
+
+## 三、自定义多轮消息传播算法（`Graph.propagate`）
+
+PageRank、风险传染、标签扩散、带权最短路松弛，本质上都是同一个流程：**每轮迭代中，节点沿边给邻居发一条消息（`message`），邻居把收到的消息汇总起来（`reduce`），再更新自己的状态（`update`），直到全图变化量小于 `tol_l1` 收敛。**
+
+`Graph.propagate` 支持 **6 种聚合方式**（`"sum"`、`"mean"`、`"max"`、`"min"`、`"prod"`、`"noisy_or"`）、**单通道或多通道状态向量**，并且同一份规则能在 **CPU 内存、`< 1 MB` 核外流、物理 GPU 着色器、以及 `tidegraphd` 分布式集群（含 Arrow Flight 远程票据）** 上运行。
+
+- `@tg.message_kernel` 函数参数 `(u, v, e[, iter_step])`：
+  - `u.state` / `v.state`：当前通道状态（多通道时也可用 `u.state[0]` 读取指定通道）；
+  - `u.out_deg` / `u.in_deg` / `u.out_weight_sum`：节点度数与出边总权重；
+  - `e.weight` / `e.ts_ms`：边权重与时间戳。
+- `@tg.update_kernel` 函数参数 `(v, agg[, has_msg[, iter_step]])`：
+  - `v.state`：上一轮状态；`v.init`：传入 `init_state` 的初始锚点值；
+  - `agg`：本轮邻居消息按 `reduce` 聚合后的结果；`has_msg`：本轮是否收到至少一条消息（`> 0` 为真）。
+
+<Tabs items={["Python", "Rust", "Go (远程 Flight / 本地)", "C++20"]} groupId="tidegraph-sdk" persist>
+  <Tab value="Python">
+```python
+import tidegraph as tg
+
+g = tg.import_edges([(0, 1, 0.8), (1, 2, 0.6), (0, 2, 0.3)], directed=True, num_nodes=3)
+
+# 示例：故障风险独立概率传导（Noisy-OR：1 - ∏(1 - p_i)，保留初始故障源风险 v.init）
+@tg.message_kernel
+def risk_msg(u, v, e):
+    return u.state * tg.clamp(e.weight, 0.0, 1.0)
+
+@tg.update_kernel
+def risk_upd(v, agg, has_msg):
+    return max(v.init, agg) if has_msg else v.init
+
+res = g.propagate(
+    init_state=[1.0, 0.0, 0.0],  # 0 号服务发生故障，初始风险 1.0
+    message=risk_msg,
+    reduce="noisy_or",
+    update=risk_upd,
+    direction="out_to_in",
+    max_iters=15,
+    tol_l1=1e-6,
+    engine="auto",
+)
+print(f"迭代 {res.iterations} 轮收敛，各节点风险: {res.states}")
+```
+  </Tab>
+  <Tab value="Rust">
+```rust
+use tidegraph::{
+    self as tg, BinaryOp, Engine, KernelExpr, NodeSide, PropagateDirection, PropagateReduceOp,
+    PropagateSpec,
+};
+
+fn main() -> tg::Result<()> {
+    let g = tg::import_edges(Some(3), &[(0, 1, 0.8), (1, 2, 0.6), (0, 2, 0.3)], true)?;
+
+    let spec = PropagateSpec {
+        channels: 1,
+        init_state: vec![1.0, 0.0, 0.0],
+        direction: PropagateDirection::OutToIn,
+        active_expr: None,
+        message_expr: KernelExpr::binary(
+            BinaryOp::Mul,
+            KernelExpr::current_state(NodeSide::U),
+            KernelExpr::EdgeWeight,
+        ),
+        reduce_op: PropagateReduceOp::NoisyOr,
+        update_expr: KernelExpr::binary(BinaryOp::Max, KernelExpr::InitStateV, KernelExpr::Agg),
+        max_iters: 15,
+        tol_l1: 1e-6,
+    };
+    let res = g.propagate_on(&spec, Engine::Auto)?;
+    println!("收敛轮数={}, 状态={:?}", res.iterations, res.states);
+    Ok(())
+}
+```
+  </Tab>
+  <Tab value="Go (远程 Flight / 本地)">
+```go
+ctx := context.Background()
+specJSON := `{
+  "channels": 1,
+  "init_state": [1.0, 0.0, 0.0],
+  "direction": "out_to_in",
+  "message_expr": {
+    "op": "binary", "func": "mul",
+    "lhs": {"op": "current_state", "side": "u"},
+    "rhs": {"op": "edge_weight"}
+  },
+  "reduce_op": "noisy_or",
+  "update_expr": {
+    "op": "binary", "func": "max",
+    "lhs": {"op": "init_state_v"},
+    "rhs": {"op": "agg"}
+  },
+  "max_iters": 15,
+  "tol_l1": 1e-6
+}`
+
+// 1. 本地嵌入模式（-tags tidegraph_cgo）：
+// states, ch, iters, res, err := g.PropagateJSON(ctx, specJSON, tidegraph.EngineAuto)
+
+// 2. CGO_ENABLED=0 远程 Arrow Flight 模式：
+out, err := client.Propagate(ctx, "demo:social", json.RawMessage(specJSON), tidegraph.FlightPropagateOptions{
+	MaxIters: 15,
+	TolL1:    1e-6,
+})
+if err == nil {
+	fmt.Printf("收敛轮数=%d, 节点状态=%+v\n", out.Iterations, out.Nodes)
+}
+```
+  </Tab>
+  <Tab value="C++20">
+```cpp
+auto res = g.propagate_json(spec_json, TG_ENGINE_AUTO);
+std::cout << "Iterations=" << res.iterations << ", node[2]=" << res.states[2] << "\n";
+```
+  </Tab>
+</Tabs>
+
+---
+
+## 四、零边内存虚拟图（`ImplicitGraph`）
+
+假设你有 50 万个文档，每个文档有一个 64 维向量 `x_u`，你想在“任意两篇文档之间的边权等于 `<φ(x_u), ψ(x_v)>`（不含自环）”这张隐含的全连接图上算 PageRank、PPR 或信号平滑扩散。
+
+如果真去建这张全连接图，需要存 2500 亿条边，任何机器都会爆内存。`ImplicitGraph` 利用线性代数结合律 `((Φ Ψ^T) x = Φ (Ψ^T x))`，**一条边都不存**，在 `O(N × D)` 时间内算出与全连接图完全一致的精确结果；算完如果你想把最强的边真正落盘，再调 `materialize_topk(top_k)` 即可。
+
+支持的核特征映射 `feature_map`：
+- `"identity"`：直接取原始非负特征内积；
+- `"relu_normalized"`：先过 ReLU 截断负值再做 L2 归一化（保证转移权重非负）；
+- `"shifted_cosine"`：`(1 + cos(u, v)) / 2`，将任意余弦相似度映射到 `[0, 1]` 非负权重；
+- `tg.random_rbf_map(out_dim=64, gamma=0.5)`：随机傅里叶正定特征近似高斯 RBF 核 `exp(-γ ||x_u - x_v||²) `。
+
+<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
+  <Tab value="Python">
+```python
+import tidegraph as tg
+
+vectors = [
+    [0.9, 0.1, 0.0, 0.0],
+    [0.8, 0.2, 0.0, 0.0],
+    [0.0, 0.1, 0.9, 0.0],
+    [0.0, 0.0, 0.85, 0.15],
+]
+
+# 0 条边常驻内存，直接在隐式全连接余弦相似图上算 PageRank、PPR、HITS 和信号扩散
+ig = tg.ImplicitGraph(vectors, feature_map="shifted_cosine")
+pr = ig.pagerank(alpha=0.85)
+ppr = ig.ppr(seeds=[0], alpha=0.85)
+hubs, auths = ig.hits()
+smoothed = ig.diffuse([1.0, 0.0, 0.0, 0.0], alpha=0.5, steps=3)
+
+# 需要显式边时，再按需提取 Top-K 实体图
+explicit_g = ig.materialize_topk(top_k=2, threshold_tau=0.5)
+```
+  </Tab>
+  <Tab value="Rust">
+```rust
+use tidegraph::{ImplicitFeatureMap, ImplicitGraph};
+
+fn main() -> tidegraph::Result<()> {
+    let flat = [
+        0.9_f32, 0.1, 0.0, 0.0,
+        0.8, 0.2, 0.0, 0.0,
+        0.0, 0.1, 0.9, 0.0,
+        0.0, 0.0, 0.85, 0.15,
+    ];
+    let ig = ImplicitGraph::new(4, 4, &flat, None, ImplicitFeatureMap::ShiftedCosine, None)?;
+    let pr = ig.pagerank(0.85, 50, 1e-6)?;
+    let ppr = ig.ppr(&[0], 0.85, 50, 1e-6)?;
+    let explicit_g = ig.materialize_topk(2, 0.5)?;
+    println!("PR={:?}, PPR[1]={:.4}, 物化边数={}", pr.scores, ppr.scores[1], explicit_g.num_edges());
+    Ok(())
+}
+```
+  </Tab>
+  <Tab value="Go">
+```go
+ctx := context.Background()
+ig, err := tidegraph.NewImplicitGraph(ctx, 4, 4, []float32{
+	0.9, 0.1, 0.0, 0.0,
+	0.8, 0.2, 0.0, 0.0,
+	0.0, 0.1, 0.9, 0.0,
+	0.0, 0.0, 0.85, 0.15,
+}, nil, `{"kind":"shifted_cosine"}`)
+if err != nil {
+	log.Fatal(err)
+}
+defer ig.Close()
+
+pr, _ := ig.PageRank(ctx, 0.85, 50, 1e-6)
+ppr, _ := ig.PPR(ctx, []uint32{0}, 0.85, 50, 1e-6)
+explicitG, _ := ig.MaterializeTopK(ctx, 2, 0.5)
+defer explicitG.Close()
+fmt.Println(pr, ppr)
+```
+  </Tab>
+  <Tab value="C++20">
+```cpp
+TgImplicitGraph* ig = nullptr;
+tidegraph::check_status(tg_implicit_graph_create(
+    4, 4, flat.data(), flat.size(), nullptr, 0, R"({"kind":"shifted_cosine"})", &ig
+));
+TgF32Buffer scores{};
+tidegraph::check_status(tg_implicit_graph_pagerank(ig, nullptr, 0, 0.85f, 50, 1e-6f, &scores));
+tg_f32_buffer_free(scores);
+tg_implicit_graph_free(ig);
+```
+  </Tab>
+</Tabs>

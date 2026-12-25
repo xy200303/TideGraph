@@ -10,7 +10,7 @@ use arrow_buffer::{Buffer, ScalarBuffer};
 use arrow_schema::{DataType, Field, Schema};
 use rayon::prelude::*;
 
-use crate::dynamic::{PropertyPredicate, apply_predicate_to_array, take_record_batch_rows};
+use crate::dynamic::take_record_batch_rows;
 use crate::error::{Error, Result};
 
 /// Zero-copy Arrow buffer view over a CSR graph (`indptr`, `indices`, `weights`).
@@ -501,6 +501,8 @@ pub struct CsrGraph {
     pub edge_properties: Option<RecordBatch>,
     /// Lazy cached incoming CSC index for $O(1)$ `in_degree` and incoming neighbor queries.
     csc_cache: OnceLock<IncomingCscIndex>,
+    /// Lazy cached reverse vertex name index (`external_key -> u32`) for $O(1)$ key lookups.
+    name_to_id_cache: OnceLock<AHashMap<String, u32>>,
 }
 
 /// Compatibility alias for [`CsrGraph`].
@@ -525,6 +527,7 @@ impl Clone for CsrGraph {
             node_properties: self.node_properties.clone(),
             edge_properties: self.edge_properties.clone(),
             csc_cache: OnceLock::new(),
+            name_to_id_cache: OnceLock::new(),
         }
     }
 }
@@ -653,6 +656,7 @@ impl CsrGraph {
             node_properties: None,
             edge_properties: None,
             csc_cache: OnceLock::new(),
+            name_to_id_cache: OnceLock::new(),
         })
     }
 
@@ -668,7 +672,22 @@ impl CsrGraph {
             }
         }
         self.node_names = names;
+        self.name_to_id_cache = OnceLock::new();
         Ok(self)
+    }
+
+    /// Resolve an external string/UUID vertex key to its dense `u32` ID in $O(1)$ (building the
+    /// reverse hash map lazily at most once per [`CsrGraph`]).
+    pub fn lookup_node_id(&self, key: &str) -> Option<u32> {
+        let names = self.node_names.as_ref()?;
+        let map = self.name_to_id_cache.get_or_init(|| {
+            let mut m = AHashMap::with_capacity(names.len());
+            for (idx, name) in names.iter().enumerate() {
+                m.entry(name.clone()).or_insert(idx as u32);
+            }
+            m
+        });
+        map.get(key).copied()
     }
 
     /// Attach optional compact 16-bit vertex type codes (`length == num_nodes`).
@@ -1553,118 +1572,10 @@ impl CsrGraph {
                 .collect();
             return self.filter_edges_by_mask(&mask);
         }
-        if let Some(ref ep) = self.edge_properties {
-            for candidate in ["timestamp_ms", "timestamp", "ts_ms", "ts"] {
-                if ep.schema().index_of(candidate).is_ok() {
-                    return self.filter_edges_by_properties(&[PropertyPredicate::range_i64(
-                        candidate, min_ts_ms, max_ts_ms,
-                    )]);
-                }
-            }
-        }
         Err(Error::InvalidArgument(
             "graph has no edge timestamps attached (provide timestamps_ms or a timestamp_col)"
                 .into(),
         ))
-    }
-
-    /// Filter edges conjunctively (`AND`) across built-in fields (`"weight"`, `"timestamp_ms"`, `"dst"`)
-    /// and multi-column Arrow `edge_properties`.
-    pub fn filter_edges_by_properties(&self, predicates: &[PropertyPredicate]) -> Result<Self> {
-        if predicates.is_empty() {
-            return Ok(self.clone());
-        }
-        let mut mask = vec![true; self.indices.len()];
-        for pred in predicates {
-            let col_name = pred.column_name();
-            if let Some(ref ep) = self.edge_properties {
-                if let Ok(cidx) = ep.schema().index_of(col_name) {
-                    apply_predicate_to_array(ep.column(cidx), pred, &mut mask)?;
-                    continue;
-                }
-            }
-            match col_name {
-                "weight" => {
-                    let arr: Arc<dyn arrow_array::Array> =
-                        Arc::new(Float32Array::from(self.weights.clone()));
-                    apply_predicate_to_array(&arr, pred, &mut mask)?;
-                }
-                "timestamp_ms" => {
-                    let ts = self.timestamps_ms.as_ref().ok_or_else(|| {
-                        Error::InvalidArgument(
-                            "graph has no timestamps_ms attached for predicate on 'timestamp_ms'"
-                                .into(),
-                        )
-                    })?;
-                    let arr: Arc<dyn arrow_array::Array> = Arc::new(Int64Array::from(ts.clone()));
-                    apply_predicate_to_array(&arr, pred, &mut mask)?;
-                }
-                "dst" => {
-                    let arr: Arc<dyn arrow_array::Array> =
-                        Arc::new(UInt32Array::from(self.indices.clone()));
-                    apply_predicate_to_array(&arr, pred, &mut mask)?;
-                }
-                other => {
-                    return Err(Error::InvalidArgument(format!(
-                        "unknown edge property column '{}'",
-                        other
-                    )));
-                }
-            }
-        }
-        self.filter_edges_by_mask(&mask)
-    }
-
-    /// Filter vertices conjunctively (`AND`) across built-in fields (`"id"`, `"name"`, `"degree"`)
-    /// and multi-column Arrow `node_properties`, returning the induced subgraph.
-    pub fn filter_nodes_by_properties(&self, predicates: &[PropertyPredicate]) -> Result<Self> {
-        if predicates.is_empty() {
-            return Ok(self.clone());
-        }
-        let mut mask = vec![true; self.num_nodes];
-        for pred in predicates {
-            let col_name = pred.column_name();
-            if let Some(ref np) = self.node_properties {
-                if let Ok(cidx) = np.schema().index_of(col_name) {
-                    apply_predicate_to_array(np.column(cidx), pred, &mut mask)?;
-                    continue;
-                }
-            }
-            match col_name {
-                "id" => {
-                    let ids: Vec<u32> = (0..self.num_nodes as u32).collect();
-                    let arr: Arc<dyn arrow_array::Array> = Arc::new(UInt32Array::from(ids));
-                    apply_predicate_to_array(&arr, pred, &mut mask)?;
-                }
-                "degree" => {
-                    let arr: Arc<dyn arrow_array::Array> =
-                        Arc::new(UInt32Array::from(self.degrees.clone()));
-                    apply_predicate_to_array(&arr, pred, &mut mask)?;
-                }
-                "name" => {
-                    let names = self.node_names.as_ref().ok_or_else(|| {
-                        Error::InvalidArgument(
-                            "graph has no node_names attached for predicate on 'name'".into(),
-                        )
-                    })?;
-                    let arr: Arc<dyn arrow_array::Array> =
-                        Arc::new(arrow_array::StringArray::from(names.clone()));
-                    apply_predicate_to_array(&arr, pred, &mut mask)?;
-                }
-                other => {
-                    return Err(Error::InvalidArgument(format!(
-                        "unknown node property column '{}'",
-                        other
-                    )));
-                }
-            }
-        }
-        let keep_nodes: Vec<u32> = mask
-            .into_iter()
-            .enumerate()
-            .filter_map(|(u, keep)| if keep { Some(u as u32) } else { None })
-            .collect();
-        self.induced_subgraph(&keep_nodes)
     }
 
     /// Reverse all directed edges (`(u, v, w) -> (v, u, w)`), preserving vertex & edge types.

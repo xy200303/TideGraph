@@ -19,8 +19,7 @@ type SnapshotWatermark struct {
 }
 
 // MetaStore wraps an embedded pure-Rust `redb` ACID MVCC metadata store (`--features redb`, `-tags tidegraph_cgo`)
-// managing `external_key <-> uint32` vertex ID dictionaries, PostgreSQL `last_seq_id` snapshot watermarks,
-// and crash-safe uncompacted DeltaOverlay journals.
+// managing space-scoped `external_key <-> uint32` vertex ID dictionaries and PostgreSQL `last_seq_id` watermarks.
 type MetaStore struct {
 	mu      sync.RWMutex
 	rawPtr  unsafe.Pointer
@@ -136,33 +135,26 @@ func (s *MetaStore) GetWatermark(ctx context.Context, graphName string) (Snapsho
 	return wm, true, nil
 }
 
-// AppendDelta durably appends an incremental delta batch (`added` / `removed` edges) at `seqID` for `graphName`.
-func (s *MetaStore) AppendDelta(ctx context.Context, graphName string, seqID int64, added, removed []Edge) error {
+// InternSpaceNodes interns external string/UUID vertex keys scoped to multi-tenant `spaceID`.
+func (s *MetaStore) InternSpaceNodes(ctx context.Context, spaceID string, keys []string) ([]uint32, error) {
 	ptr, unlock, err := s.access(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer unlock()
-	return wrapErr(ffi.MetaAppendDelta(ptr, graphName, seqID, edgesToFFI(added), edgesToFFI(removed)))
+	ids, err := ffi.MetaInternSpaceNodes(ptr, spaceID, keys)
+	return ids, wrapErr(err)
 }
 
-// ApplyDeltaToGraph replays all uncompacted delta batches for `graphName` into `g`.
-func (s *MetaStore) ApplyDeltaToGraph(ctx context.Context, g *Graph, graphName string) (int64, bool, error) {
-	if g == nil {
-		return 0, false, ErrInvalidConfig
-	}
-	return g.ApplyMetaDelta(ctx, s, graphName)
-}
-
-// ClearDelta prunes persisted delta batches for `graphName` with `seq_id <= maxSeqID`.
-func (s *MetaStore) ClearDelta(ctx context.Context, graphName string, maxSeqID int64) (int, error) {
+// ResolveSpaceNodes batch-resolves dense `uint32` vertex IDs back to external keys inside `spaceID` in `O(K log N)`.
+func (s *MetaStore) ResolveSpaceNodes(ctx context.Context, spaceID string, ids []uint32) ([]string, error) {
 	ptr, unlock, err := s.access(ctx)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	defer unlock()
-	n, err := ffi.MetaClearDelta(ptr, graphName, maxSeqID)
-	return n, wrapErr(err)
+	keys, err := ffi.MetaResolveSpaceNodes(ptr, spaceID, ids)
+	return keys, wrapErr(err)
 }
 
 // Close releases the native MetaStore handle idempotently.

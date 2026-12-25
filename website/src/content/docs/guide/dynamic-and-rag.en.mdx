@@ -1,0 +1,385 @@
+---
+icon: Sparkles
+title: Dynamic Delta, GraphRAG, Causal & Visualization
+description: Live zero-base-copy edge mutations (DeltaOverlay), portable RoaringBitmap tenant masks, embedded redb MetaStore dictionaries, hub-damped GraphRAG context_subgraph, monotonic temporal causal_subgraph, and WebGL HTML visualization.
+---
+
+Shipping graph analytics in live production systems—such as enterprise GraphRAG, agent memory, or financial/incident root-cause tracing—raises five practical requirements:
+1. **Continuous live edits**: Dozens of edges arrive or disappear every minute, and re-importing 50 million edges on every edit is far too slow;
+2. **Multi-tenant & ACL filtering**: Different users or tenants are allowed to traverse different vertex subsets of the same shared graph;
+3. **LLM context-window blowup**: Naive 2-hop expansion around an anchor immediately hits a 50,000-degree super-hub and dumps tens of thousands of irrelevant entities into the prompt;
+4. **Time cannot run backward**: Along a causal chain (money flow or cascading microservice alerts), hop `k + 1` must not happen earlier than hop `k`;
+5. **Instant visual inspection**: Engineers need a one-line export to inspect communities and rankings interactively in a browser.
+
+---
+
+## 1. Zero-Base-Copy Incremental Updates (`DeltaOverlay` & `compact_to_ipc`)
+
+When a 50-million-edge base graph is mapped via `import_ipc_mmap`, live mutations go into an in-memory **`DeltaOverlay`** (`add_edges`, `add_temporal_edges`, `add_typed_edges`, `remove_edges`) in under a millisecond **without copying or re-sorting the base CSR**:
+- Local queries (`neighbors`, `has_edge`, `edge_weight`, `subgraph`) dynamically merge the base CSR row with any touched delta entries on the fly; untouched vertices pay zero overhead.
+- Once `g.pending_delta_edges` reaches a batch threshold, `g.compact_to_ipc("./snap_v2")` runs a single-pass `O(N + |E|)` two-pointer streaming merge directly to disk without duplicating the base graph in RAM (or call `g.compact()` to merge in place).
+- Pair with **`MetaStore`** (embedded pure-Rust ACID `redb`) to persist space-scoped `UUID <-> u32` vertex dictionaries and PostgreSQL sequence watermarks (`last_seq_id`):
+
+<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
+  <Tab value="Python">
+```python
+import tidegraph as tg
+
+# 1. Persistent space-scoped UUID <-> u32 dictionary & PG watermark in pure-Rust redb
+store = tg.MetaStore("./graph_meta.redb")
+ids = store.intern_space_nodes("tenant_acme", ["doc:a", "doc:b", "doc:c", "doc:d"])
+keys = store.resolve_space_nodes("tenant_acme", ids)
+
+# 2. Sub-millisecond live delta additions and tombstones
+g = tg.import_edges([(ids[0], ids[1], 1.0), (ids[1], ids[2], 0.8)], directed=True, num_nodes=4)
+g.add_edges([(ids[2], ids[3], 1.5)])
+g.remove_edges([(ids[0], ids[1])])
+print("Pending delta entries:", g.pending_delta_edges)
+
+# 3. Query local 2-hop subgraph without compacting the whole base graph
+sub = g.subgraph(seeds=[ids[1]], hops=2)
+
+# 4. Stream a single-pass linear merge into a new Arrow IPC snapshot
+g.compact_to_ipc("./snapshots/acme_v2")
+store.set_watermark("tenant_acme", last_seq_id=1024, snapshot_path="./snapshots/acme_v2")
+```
+  </Tab>
+  <Tab value="Rust">
+```rust
+use std::path::Path;
+use tidegraph::{self as tg, LocalMetaStore};
+
+fn main() -> tg::Result<()> {
+    let store = LocalMetaStore::open(Path::new("./graph_meta.redb"))?;
+    let ids = store.intern_space_nodes("tenant_acme", &["doc:a", "doc:b", "doc:c", "doc:d"])?;
+
+    let g = tg::import_edges(Some(4), &[(ids[0], ids[1], 1.0), (ids[1], ids[2], 0.8)], true)?;
+    g.add_edges(&[(ids[2], ids[3], 1.5)])?;
+    g.remove_edges(&[(ids[0], ids[1])])?;
+
+    let _sub = g.subgraph(&[ids[1]], 2)?;
+    g.compact_to_ipc(Path::new("./snapshots/acme_v2"))?;
+    store.set_watermark("tenant_acme", 1024, Some("./snapshots/acme_v2"))?;
+    Ok(())
+}
+```
+  </Tab>
+  <Tab value="Go">
+```go
+ctx := context.Background()
+store, err := tidegraph.OpenMetaStore(ctx, "./graph_meta.redb")
+if err != nil {
+	log.Fatal(err)
+}
+defer store.Close()
+
+ids, _ := store.InternSpaceNodes(ctx, "tenant_acme", []string{"doc:a", "doc:b", "doc:c", "doc:d"})
+
+g, _ := tidegraph.ImportEdges(ctx, []tidegraph.Edge{
+	{Src: ids[0], Dst: ids[1], Weight: 1.0},
+	{Src: ids[1], Dst: ids[2], Weight: 0.8},
+}, true, 4)
+defer g.Close()
+
+_ = g.AddEdges(ctx, []tidegraph.Edge{{Src: ids[2], Dst: ids[3], Weight: 1.5}})
+_ = g.RemoveEdges(ctx, []tidegraph.Edge{{Src: ids[0], Dst: ids[1]}})
+_ = tidegraph.CompactToIPC(ctx, g, "./snapshots/acme_v2")
+_ = store.SetWatermark(ctx, "tenant_acme", 1024, "./snapshots/acme_v2")
+```
+  </Tab>
+  <Tab value="C++20">
+```cpp
+#include <string>
+#include <vector>
+#include <tidegraph/tidegraph.hpp>
+
+auto store = tidegraph::MetaStore::open("./graph_meta.redb");
+std::vector<std::string> raw_keys{"doc:a", "doc:b", "doc:c", "doc:d"};
+auto ids = store.intern_space_nodes("tenant_acme", raw_keys);
+
+std::vector<uint32_t> s{ids[0], ids[1]}, d{ids[1], ids[2]};
+std::vector<float> w{1.0f, 0.8f};
+auto g = tidegraph::import_edges(s, d, w, /*directed=*/true, /*num_nodes_hint=*/4);
+
+std::vector<uint32_t> add_s{ids[2]}, add_d{ids[3]};
+std::vector<float> add_w{1.5f};
+g.add_edges(add_s, add_d, add_w);
+
+g.compact_to_ipc("./snapshots/acme_v2");
+store.set_watermark("tenant_acme", 1024, "./snapshots/acme_v2");
+```
+  </Tab>
+</Tabs>
+
+---
+
+## 2. Zero-Copy `RoaringBitmap` Permission & Attribute Masks (`*_roaring`)
+
+Instead of reinventing a slow SQL/JSON expression engine inside the graph kernel, evaluate rich attribute and tenant ACL filters in PostgreSQL and pass the allowed vertex set as a standard portable **32-bit `RoaringBitmap`** (byte-compatible with PostgreSQL `pg_roaringbitmap`, Go `roaring`, Python `pyroaring`, and `CRoaring`):
+- **In-place zero-copy masked operators**: `pagerank_roaring`, `ppr_roaring`, `bfs_roaring`, `leiden_roaring`, `subgraph_roaring`;
+- **Materialized induced subgraph**: `filter_nodes_roaring` (recommended when the mask selects `> 12%` of the graph and you plan to run dozens of global iterations).
+
+<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
+  <Tab value="Python">
+```python
+import tidegraph as tg
+
+g = tg.import_edges([(0, 1, 1.0), (1, 2, 1.0), (2, 3, 1.0)], directed=True, num_nodes=4)
+allow_mask = tg.encode_roaring([0, 1, 2])
+
+# Traversal stays strictly inside {0, 1, 2}; vertex 3 is never visited (score = 0.0)
+scores = g.ppr_roaring(seeds=[0], roaring_bytes=allow_mask, alpha=0.85)
+hops = g.bfs_roaring(source=0, roaring_bytes=allow_mask)
+labels, q = g.leiden_roaring(roaring_bytes=allow_mask, resolution=1.0)
+```
+  </Tab>
+  <Tab value="Rust">
+```rust
+use tidegraph as tg;
+
+fn main() -> tg::Result<()> {
+    let g = tg::import_edges(Some(4), &[(0, 1, 1.0), (1, 2, 1.0), (2, 3, 1.0)], true)?;
+    let mask = tg::encode_roaring(&[0, 1, 2])?;
+
+    let scores = g.ppr_roaring(&[0], 0.85, 50, 1e-6, &mask)?;
+    let hops = g.bfs_roaring(0, &mask)?;
+    println!("Masked PPR={:?}, BFS={:?}", scores.scores, hops);
+    Ok(())
+}
+```
+  </Tab>
+  <Tab value="Go">
+```go
+// EncodeRoaring / DecodeRoaring work in pure Go (CGO_ENABLED=0) as well as cgo mode
+mask, _ := tidegraph.EncodeRoaring([]uint32{0, 1, 2})
+
+// Remote Flight query with RoaringMask:
+// scores, err := client.PPR(ctx, "tenant_kg", []uint32{0}, tidegraph.FlightPageRankOptions{RoaringMask: mask})
+
+// Local cgo query:
+scores, _ := g.PPRRoaring(ctx, []uint32{0}, mask, 0.85, 50, 1e-6)
+```
+  </Tab>
+  <Tab value="C++20">
+```cpp
+std::vector<uint32_t> allow{0, 1, 2}, seeds{0};
+std::vector<uint8_t> mask = tidegraph::encode_roaring(allow);
+std::vector<float> scores = g.ppr_roaring(seeds, mask, 0.85f);
+```
+  </Tab>
+</Tabs>
+
+---
+
+## 3. Bounded GraphRAG Subgraph Extraction (`context_subgraph`)
+
+`g.context_subgraph` extracts a compact, high-signal subgraph around one or more vector-retrieved anchor entities for LLM prompts:
+1. **Hub-damped sublinear push (`degree_penalty`)**: penalizes high-degree generic hubs (`910×` noise reduction in our 20K-node black-hole benchmark);
+2. **Multi-anchor Steiner bridges (`bridge_anchors=True`)**: preserves high-scoring reasoning paths connecting multiple anchors (`is_bridge=True`), including zero-out-degree sink bridges;
+3. **Hard token budgets & masks**: strictly caps `max_nodes` and `max_edges` while enforcing 64-bit `node_type_mask` / `edge_type_mask`, `roaring_mask`, and optional `time_half_life_ms` recency decay.
+
+### `context_subgraph` Parameters
+
+| Parameter | Default | Description |
+| --- | --- | --- |
+| `anchors` | required | `[node_id, ...]` or weighted `[(node_id, weight), ...]` seed entities |
+| `max_nodes` / `max_edges` | `48` / `128` | Hard upper bounds on returned vertices and edges |
+| `max_hops` | `3` | Maximum hop radius around anchors |
+| `degree_penalty` | `0.5` | Super-hub damping exponent (`0.0` = none, `0.5..1.0` = strong hub suppression) |
+| `alpha` / `eps` | `0.85` / `1e-4` | Forward-push damping factor and local residual cutoff |
+| `reverse_weight_scale` | `0.7` | Weight multiplier on incoming edges so upstream causes are retrieved too |
+| `bridge_anchors` | `True` | Preserves highest-scoring bridge paths connecting distinct anchors |
+| `node_type_mask` / `edge_type_mask` | `0` (all) | 64-bit bitmask of allowed ontology types (`1 << type_id`; `0` disables filtering) |
+| `roaring_mask` | `None` | Optional 32-bit `RoaringBitmap` vertex allowlist |
+| `time_half_life_ms` / `reference_ts_ms` | `None` | Optional exponential recency decay over edge timestamps |
+
+<Tabs items={["Python", "Rust", "Go (Remote / Local)", "C++20"]} groupId="tidegraph-sdk" persist>
+  <Tab value="Python">
+```python
+import tidegraph as tg
+
+# Typed provenance edges: (src, dst, weight, edge_type, edge_seq_id)
+g = tg.import_typed_edges(
+    [
+        (0, 1, 1.0, 1, 101),  # anchor 0 -> bridge 1
+        (1, 2, 1.0, 1, 102),  # bridge 1 -> anchor 2
+        (0, 3, 1.0, 2, 103),  # anchor 0 -> noisy node 3
+    ],
+    directed=True,
+    num_nodes=4,
+    node_types=[1, 2, 1, 9],
+)
+
+ctx_out = g.context_subgraph(
+    anchors=[(0, 1.0), (2, 1.0)],
+    max_nodes=16,
+    max_edges=32,
+    degree_penalty=0.6,
+    bridge_anchors=True,
+    node_type_mask=(1 << 1) | (1 << 2),
+)
+
+for n in ctx_out.nodes:
+    print(f"node={n.node_id} type={n.node_type} score={n.fused_score:.4f} bridge={n.is_bridge}")
+```
+  </Tab>
+  <Tab value="Rust">
+```rust
+use tidegraph::{self as tg, ContextSubgraphOpts};
+
+fn main() -> tg::Result<()> {
+    let g = tg::import_typed_edges(
+        Some(4),
+        &[(0, 1, 1.0, 1, 101), (1, 2, 1.0, 1, 102), (0, 3, 1.0, 2, 103)],
+        Some(&[1, 2, 1, 9]),
+        true,
+    )?;
+
+    let mut opts = ContextSubgraphOpts::new(vec![(0, 1.0), (2, 1.0)]);
+    opts.max_nodes = 16;
+    opts.max_edges = 32;
+    opts.degree_penalty = 0.6;
+    opts.node_type_mask = (1 << 1) | (1 << 2);
+
+    let out = g.context_subgraph(&opts)?;
+    println!("Nodes={}, Edges={}", out.result.nodes.len(), out.result.edges.len());
+    Ok(())
+}
+```
+  </Tab>
+  <Tab value="Go (Remote / Local)">
+```go
+// CGO_ENABLED=0 remote query against tidegraphd with Read-Your-Writes MinRequiredSeq check:
+res, err := client.QueryContextSubgraph(ctx, tidegraph.ContextSubgraphRequest{
+	SpaceID:        "tenant:kg",
+	MinRequiredSeq: latestHeadSeq,
+	Anchors: []tidegraph.ContextAnchor{
+		{NodeKey: "entity:api-gw", Weight: 1.0},
+		{NodeKey: "entity:ledger-db", Weight: 1.0},
+	},
+	MaxNodes:      24,
+	MaxEdges:      64,
+	DegreePenalty: 0.6,
+	BridgeAnchors: true,
+})
+```
+  </Tab>
+  <Tab value="C++20">
+```cpp
+auto [result_json, sub_graph] = g.context_subgraph_json(R"({
+  "anchors": [[0, 1.0], [2, 1.0]],
+  "max_nodes": 16,
+  "max_edges": 32,
+  "degree_penalty": 0.6,
+  "bridge_anchors": true
+})");
+```
+  </Tab>
+</Tabs>
+
+---
+
+## 4. Monotonic Temporal Causal Tracing (`causal_subgraph` & `filter_time_window`)
+
+Static vertex masks cannot express cross-hop temporal causality (`t_{k+1} >= t_k`). TideGraph provides:
+1. **`g.filter_time_window(min_ts_ms, max_ts_ms)`**: slices a graph to edges inside `[min_ts_ms, max_ts_ms]`;
+2. **`g.causal_subgraph(...)`**: traverses outward from `(seed, start_ts_ms)` enforcing `"non_decreasing"` (`t_{next} >= t_{curr}`) or `"strictly_increasing"` (`t_{next} > t_{curr}`) timestamps and an optional maximum per-hop delay `max_hop_lag_ms`.
+
+```python
+import tidegraph as tg
+
+g = tg.import_temporal_edges(
+    [
+        (0, 1, 1.0, 1_000),  # t=1.0s: 0 -> 1
+        (1, 2, 1.0, 2_500),  # t=2.5s: 1 -> 2 (valid causal follow-up, lag = 1.5s)
+        (1, 3, 1.0, 500),    # t=0.5s: 1 -> 3 (time reversal! rejected)
+        (2, 4, 1.0, 99_000), # t=99s:  2 -> 4 (exceeds max_hop_lag_ms=5000ms! rejected)
+    ],
+    directed=True,
+    num_nodes=5,
+)
+
+causal = g.causal_subgraph(
+    seeds=[(0, 1_000)],
+    order="strictly_increasing",
+    max_hop_lag_ms=5_000,
+    max_hops=4,
+)
+print("Valid causal chain:", [(n.node_id, n.earliest_arrival_ts_ms) for n in causal.nodes])
+# Only [(0, 1000), (1, 1000), (2, 2500)] are returned!
+```
+
+---
+
+## 5. Interactive Cosmograph WebGL Visualization (`export_html`)
+
+`export_html` serializes a graph into a standalone single-file `@cosmograph/cosmos` WebGL GPU viewer supporting 100K+ vertices, search, community coloring, score sizing, and hover tooltips.
+
+**Pure serialization contract**: `export_html` never triggers hidden layout or clustering computations behind your back—it serializes only the `communities`, `node_scores`, and `coords` (optionally precomputed via `g.layout_forceatlas2()`) that you explicitly pass.
+
+<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
+  <Tab value="Python">
+```python
+import tidegraph as tg
+
+g = tg.import_csv("edges.csv", directed=False)
+scores = g.pagerank(alpha=0.85)
+labels, _ = g.leiden(resolution=1.0)
+xs, ys = g.layout_forceatlas2(iterations=120, communities=labels)
+
+g.export_html(
+    "communities.html",
+    title="Community & Centrality Explorer",
+    coords=(xs, ys),
+    communities=labels,
+    node_scores=scores,
+    max_nodes=100_000,
+    max_edges=500_000,
+    dark_mode=True,
+    open_browser=False,
+)
+```
+  </Tab>
+  <Tab value="Rust">
+```rust
+use std::path::Path;
+use tidegraph::VizOpts;
+
+let pr = g.pagerank(0.85, 50, 1e-6)?;
+let comm = g.leiden(1.0)?;
+let layout = g.layout_forceatlas2(120, Some(&comm.labels))?;
+
+let viz = VizOpts::new()
+    .with_title("Community & Centrality Explorer")
+    .with_coords(&layout.xs, &layout.ys)
+    .with_communities(&comm.labels)
+    .with_node_scores(&pr.scores);
+g.export_html_with(Path::new("communities.html"), &viz)?;
+```
+  </Tab>
+  <Tab value="Go">
+```go
+scores, _ := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineAuto)
+labels, _, _ := g.Leiden(ctx, 1.0, tidegraph.EngineAuto)
+xs, ys, _ := g.LayoutForceAtlas2(ctx, 120, labels)
+
+_ = g.ExportHTML(ctx, "communities.html", tidegraph.HTMLExportOptions{
+	MaxNodes:    100_000,
+	MaxEdges:    500_000,
+	Communities: labels,
+	NodeScores:  scores,
+	CoordsX:     xs,
+	CoordsY:     ys,
+})
+```
+  </Tab>
+  <Tab value="C++20">
+```cpp
+auto scores = g.pagerank(0.85f);
+auto [labels, q] = g.leiden(1.0f);
+auto [xs, ys] = g.layout_forceatlas2(120, labels);
+
+g.export_html("communities.html", 100000, 500000, labels, scores, xs, ys);
+```
+  </Tab>
+</Tabs>

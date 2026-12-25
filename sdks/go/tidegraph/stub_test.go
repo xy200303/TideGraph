@@ -44,9 +44,6 @@ func TestLocalAPIRequiresCgoBuild(t *testing.T) {
 	if _, err := LoadVectorsPG(ctx, "host=127.0.0.1", "SELECT id, emb FROM docs"); !errors.Is(err, ErrCgoNotEnabledBuild) {
 		t.Fatalf("LoadVectorsPG error = %v, want ErrCgoNotEnabledBuild", err)
 	}
-	if _, err := BuildPairwise(ctx, 4, 2, 0.0, true, func(u, v uint32) (float32, bool) { return 1, u != v }); !errors.Is(err, ErrCgoNotEnabledBuild) {
-		t.Fatalf("BuildPairwise error = %v, want ErrCgoNotEnabledBuild", err)
-	}
 	if _, err := ExportPG(ctx, nil, "host=127.0.0.1", "edges"); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("ExportPG(nil) error = %v, want ErrInvalidConfig", err)
 	}

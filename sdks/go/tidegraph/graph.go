@@ -906,33 +906,3 @@ func (g *Graph) LeidenRoaring(ctx context.Context, roaringBytes []byte, resoluti
 	labels, mod, err := ffi.GraphLeidenRoaring(ptr, resolution, roaringBytes)
 	return labels, mod, wrapErr(err)
 }
-
-// ApplyMetaDelta replays all uncompacted delta batches persisted in `store` for `graphName`
-// directly into `g`'s in-memory DeltaOverlay without compacting the base CSR.
-func (g *Graph) ApplyMetaDelta(ctx context.Context, store *MetaStore, graphName string) (int64, bool, error) {
-	if store == nil {
-		return 0, false, ErrInvalidConfig
-	}
-	if err := ctx.Err(); err != nil {
-		return 0, false, err
-	}
-	storePtr, unlockStore, err := store.access(ctx)
-	if err != nil {
-		return 0, false, err
-	}
-	defer unlockStore()
-
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.closed {
-		return 0, false, ErrClosedHandle
-	}
-	maxSeq, applied, err := ffi.MetaApplyDeltaToGraph(storePtr, g.rawPtr, graphName)
-	if err != nil {
-		return 0, false, wrapErr(err)
-	}
-	if err := g.refreshLocked(); err != nil {
-		return 0, false, err
-	}
-	return maxSeq, applied, nil
-}

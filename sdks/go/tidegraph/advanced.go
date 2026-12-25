@@ -2,12 +2,8 @@ package tidegraph
 
 import (
 	"context"
-	"fmt"
-	"net"
 	"runtime"
-	"strings"
 	"sync"
-	"time"
 	"unsafe"
 
 	"github.com/xy200303/TideGraph/sdks/go/internal/ffi"
@@ -200,19 +196,6 @@ func BuildFromKernelJSON(ctx context.Context, nodesJSON, specJSON string, engine
 	return newGraph(raw), nil
 }
 
-// BuildPairwise constructs a Top-K Graph by evaluating `pairFn(u, v)` over candidate pairs while
-// maintaining bounded per-node min-heaps in Rust without materializing an O(N^2) matrix.
-func BuildPairwise(ctx context.Context, numNodes, topK int, thresholdTau float32, directed bool, pairFn PairScoreFunc) (*Graph, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	raw, err := ffi.BuildPairwise(numNodes, topK, thresholdTau, directed, pairFn)
-	if err != nil {
-		return nil, wrapErr(err)
-	}
-	return newGraph(raw), nil
-}
-
 // ImplicitGraph wraps a zero-edge factorized virtual operator graph (`O(N * D)` RAM).
 type ImplicitGraph struct {
 	mu      sync.RWMutex
@@ -318,138 +301,5 @@ func (ig *ImplicitGraph) Close() error {
 			ig.release()
 		}
 	}
-	return nil
-}
-
-// ClusterConfig configures a remote `tidegraphd` peer-to-peer distributed worker cluster.
-type ClusterConfig struct {
-	Peers []string
-	Name  string
-	Token string
-}
-
-// Cluster manages remote `tidegraphd` TCP worker endpoints (`CGO_ENABLED=0` compatible).
-type Cluster struct {
-	mu     sync.RWMutex
-	cfg    ClusterConfig
-	peers  []string
-	closed bool
-}
-
-func parseClusterEndpoint(rawURL string) (string, error) {
-	trimmed := strings.TrimSpace(rawURL)
-	if strings.Contains(trimmed, "://") {
-		for _, prefix := range []string{"http://", "https://", "grpc://", "flight://", "tcp://"} {
-			if strings.HasPrefix(trimmed, prefix) {
-				hostPort := strings.TrimPrefix(trimmed, prefix)
-				if _, _, err := net.SplitHostPort(hostPort); err != nil {
-					return "", fmt.Errorf("%w: invalid host:port in %q: %v", ErrInvalidConfig, rawURL, err)
-				}
-				return hostPort, nil
-			}
-		}
-		return "", fmt.Errorf("%w: unsupported cluster scheme in %q (expected host:port or http/grpc/flight/tcp://host:port)", ErrInvalidConfig, rawURL)
-	}
-	if _, _, err := net.SplitHostPort(trimmed); err != nil {
-		return "", fmt.Errorf("%w: invalid host:port in %q: %v", ErrInvalidConfig, rawURL, err)
-	}
-	return trimmed, nil
-}
-
-// DialCluster validates and creates a peer-to-peer `tidegraphd` Arrow Flight cluster handle.
-func DialCluster(cfg ClusterConfig) (*Cluster, error) {
-	if len(cfg.Peers) == 0 {
-		return nil, fmt.Errorf("%w: Peers must be non-empty", ErrInvalidConfig)
-	}
-	if strings.TrimSpace(cfg.Name) == "" {
-		cfg.Name = "distributed"
-	}
-	normalized := make([]string, 0, len(cfg.Peers))
-	for _, p := range cfg.Peers {
-		addr, err := parseClusterEndpoint(p)
-		if err != nil {
-			return nil, err
-		}
-		normalized = append(normalized, addr)
-	}
-	return &Cluster{
-		cfg:   cfg,
-		peers: normalized,
-	}, nil
-}
-
-// PingPeers checks TCP reachability of all cluster peers respecting ctx cancellation.
-func (c *Cluster) PingPeers(ctx context.Context, timeoutMs int64) error {
-	c.mu.RLock()
-	closed := c.closed
-	peers := append([]string(nil), c.peers...)
-	c.mu.RUnlock()
-
-	if closed {
-		return ErrClosedHandle
-	}
-	dialer := net.Dialer{
-		Timeout: time.Duration(timeoutMs) * time.Millisecond,
-	}
-	for _, addr := range peers {
-		conn, err := dialer.DialContext(ctx, "tcp", addr)
-		if err != nil {
-			return err
-		}
-		_ = conn.Close()
-	}
-	return nil
-}
-
-// PingWorkersRPC executes an authenticated Apache Arrow Flight `DoAction("ping")` RPC against every
-// worker (`100% CGO_ENABLED=0`) and returns each worker's active local engine name.
-func (c *Cluster) PingWorkersRPC(ctx context.Context, timeoutMs int64) ([]string, error) {
-	c.mu.RLock()
-	closed := c.closed
-	peers := append([]string(nil), c.peers...)
-	token := c.cfg.Token
-	c.mu.RUnlock()
-
-	if closed {
-		return nil, ErrClosedHandle
-	}
-	if timeoutMs <= 0 {
-		timeoutMs = 5000
-	}
-	timeout := time.Duration(timeoutMs) * time.Millisecond
-	engines := make([]string, 0, len(peers))
-
-	for _, addr := range peers {
-		fc, err := DialFlight(FlightConfig{
-			Addr:  addr,
-			Token: token,
-		})
-		if err != nil {
-			return nil, err
-		}
-		pCtx, cancel := context.WithTimeout(ctx, timeout)
-		status, rpcErr := fc.Ping(pCtx)
-		cancel()
-		_ = fc.Close()
-		if rpcErr != nil {
-			return nil, rpcErr
-		}
-		engines = append(engines, status.Engine)
-	}
-	return engines, nil
-}
-
-// ConfigSnapshot returns a copy of the normalized ClusterConfig.
-func (c *Cluster) ConfigSnapshot() ClusterConfig {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.cfg
-}
-
-// Close marks the Cluster handle closed idempotently.
-func (c *Cluster) Close() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.closed = true
 	return nil
 }

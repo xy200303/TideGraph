@@ -20,20 +20,19 @@ use tg_core::{
     ArrowCsrView, ArrowEdgeOpts, BipartiteFeatureSet, CausalNode, CausalSubgraphOpts,
     CausalSubgraphResult, ContextEdge, ContextNode, ContextSubgraphOpts, ContextSubgraphResult,
     CsrGraph, CsvEdgeOpts, CsvFeatureOpts, DeltaOverlay, DenseVectorSet, DiskFeatureCatalog,
-    DiskGraphCatalog, EntityTileShard, Error, LocalMetaStore, PgEdgeOpts, PropertyPredicate,
-    RecordBatch, Result, StreamingGraphArWriter, VectorTileShard, bfs_catalog_roaring,
-    bfs_csr_roaring, bfs_delta_roaring, causal_subgraph_csr, causal_subgraph_delta,
-    context_subgraph_catalog, context_subgraph_csr, context_subgraph_delta,
-    core_export_node_labels_pg, core_export_node_scores_pg, core_load_vectors_pg,
-    decode_roaring_bitmap, decode_roaring_nodes, encode_features_csr as core_encode_csr,
-    encode_features_slice as core_encode_slice, encode_roaring_bitmap, export_catalog_pg,
-    export_graph_csv, export_graph_graphar, export_graph_ipc, export_graph_pg,
-    filter_catalog_roaring, filter_csr_roaring, filter_delta_roaring, has_object_store_connector,
-    has_postgres_connector, has_redb_store, import_graph_arrow_batches, import_graph_csr,
-    import_graph_csv, import_graph_csv_with, import_graph_edges, import_graph_graphar,
-    import_graph_ipc_mmap, import_graph_pg, import_graph_pg_with,
-    import_graphar_uri as core_import_graphar_uri, load_features_csv as core_load_feat_csv,
-    load_features_csv_with as core_load_feat_csv_with,
+    DiskGraphCatalog, EntityTileShard, Error, PgEdgeOpts, RecordBatch, Result,
+    StreamingGraphArWriter, VectorTileShard, bfs_catalog_roaring, bfs_csr_roaring,
+    bfs_delta_roaring, causal_subgraph_csr, causal_subgraph_delta, context_subgraph_catalog,
+    context_subgraph_csr, context_subgraph_delta, core_export_node_labels_pg,
+    core_export_node_scores_pg, core_load_vectors_pg, decode_roaring_bitmap, decode_roaring_nodes,
+    encode_features_csr as core_encode_csr, encode_features_slice as core_encode_slice,
+    encode_roaring_bitmap, export_catalog_pg, export_graph_csv, export_graph_graphar,
+    export_graph_ipc, export_graph_pg, filter_catalog_roaring, filter_csr_roaring,
+    filter_delta_roaring, has_object_store_connector, has_postgres_connector, has_redb_store,
+    import_graph_arrow_batches, import_graph_csr, import_graph_csv, import_graph_csv_with,
+    import_graph_edges, import_graph_graphar, import_graph_ipc_mmap, import_graph_pg,
+    import_graph_pg_with, import_graphar_uri as core_import_graphar_uri,
+    load_features_csv as core_load_feat_csv, load_features_csv_with as core_load_feat_csv_with,
     load_features_parquet as core_load_feat_parquet, load_tile_arrow_ipc_mmap,
     load_vectors as core_load_vectors, ppr_catalog_roaring, ppr_csr_roaring, ppr_delta_roaring,
     save_tile_arrow_ipc, scan_features_csv_sharded as core_scan_feat_csv_sharded,
@@ -327,14 +326,25 @@ impl Graph {
         }
     }
 
-    /// Wrap an out-of-core [`DiskGraphCatalog`] into a unified `< 1 MB` [`Graph`] handle.
-    pub fn from_catalog(catalog: DiskGraphCatalog) -> Self {
+    /// Wrap an already-shared `Arc<DiskGraphCatalog>` into a unified `< 1 MB` [`Graph`] handle.
+    pub fn from_catalog_arc(catalog: Arc<DiskGraphCatalog>) -> Self {
         ensure_builtin_backends();
         Self {
-            backing: GraphBacking::DiskScanned {
-                catalog: Arc::new(catalog),
-            },
+            backing: GraphBacking::DiskScanned { catalog },
             cache: BackendCache::new(),
+        }
+    }
+
+    /// Wrap an out-of-core [`DiskGraphCatalog`] into a unified `< 1 MB` [`Graph`] handle.
+    pub fn from_catalog(catalog: DiskGraphCatalog) -> Self {
+        Self::from_catalog_arc(Arc::new(catalog))
+    }
+
+    /// Clone the underlying `Arc<DiskGraphCatalog>` when this [`Graph`] is out-of-core (`DiskScanned`).
+    pub fn as_disk_catalog_arc(&self) -> Option<Arc<DiskGraphCatalog>> {
+        match &self.backing {
+            GraphBacking::DiskScanned { catalog } => Some(Arc::clone(catalog)),
+            GraphBacking::InMemory { .. } => None,
         }
     }
 
@@ -735,34 +745,6 @@ impl Graph {
         }
     }
 
-    /// Replay all uncompacted delta mutations persisted in `store` for `graph_name` directly into
-    /// this graph's in-memory [`DeltaOverlay`] without compacting the base CSR.
-    /// Returns the highest replayed `seq_id`, or `None` if no delta entries were pending.
-    pub fn apply_meta_delta(
-        &mut self,
-        store: &LocalMetaStore,
-        graph_name: &str,
-    ) -> Result<Option<i64>> {
-        let directed = self.is_directed();
-        let (max_seq, replayed) = store.load_delta_overlay_with_direction(graph_name, directed)?;
-        if replayed.is_empty() {
-            return Ok(max_seq);
-        }
-        match &mut self.backing {
-            GraphBacking::InMemory { state } => {
-                state.prepare_for_mutation();
-                state.delta.merge_from(&replayed);
-                self.cache.clear();
-                state.maybe_auto_compact()?;
-                Ok(max_seq)
-            }
-            GraphBacking::DiskScanned { .. } => Err(Error::InvalidArgument(
-                "apply_meta_delta requires an InMemory graph (use import_ipc_mmap or import_*)"
-                    .into(),
-            )),
-        }
-    }
-
     /// True if per-edge millisecond timestamps are attached to this graph.
     pub fn has_timestamps(&self) -> bool {
         match &self.backing {
@@ -867,18 +849,6 @@ impl Graph {
     /// Borrow attached multi-column Apache Arrow edge property table if present.
     pub fn edge_properties(&self) -> Result<Option<&RecordBatch>> {
         Ok(self.as_csr()?.edge_properties.as_ref())
-    }
-
-    /// Filter vertices conjunctively (`AND`) across built-in and Arrow vertex property columns.
-    pub fn filter_nodes_by_properties(&self, predicates: &[PropertyPredicate]) -> Result<Self> {
-        let csr = self.as_csr()?;
-        Ok(Self::from_csr(csr.filter_nodes_by_properties(predicates)?))
-    }
-
-    /// Filter edges conjunctively (`AND`) across built-in and Arrow edge property columns.
-    pub fn filter_edges_by_properties(&self, predicates: &[PropertyPredicate]) -> Result<Self> {
-        let csr = self.as_csr()?;
-        Ok(Self::from_csr(csr.filter_edges_by_properties(predicates)?))
     }
 
     // ========================================================================
@@ -2996,28 +2966,5 @@ pub fn build_from_kernel_on(
     }
 
     let csr = tg_kernels_cpu::build_from_kernel_cpu(&prepared, spec)?;
-    Ok(Graph::from_csr(csr))
-}
-
-/// Zero-allocation native multi-core Rayon pairwise graph builder accepting any native Rust closure
-/// or C99 / `@numba.cfunc` machine-code callback (`pair_fn(u, v) -> Option<f32>`).
-pub fn build_pairwise<F>(
-    num_nodes: usize,
-    top_k: usize,
-    threshold_tau: f32,
-    directed: bool,
-    pair_fn: F,
-) -> Result<Graph>
-where
-    F: Fn(u32, u32) -> Option<f32> + Sync,
-{
-    ensure_builtin_backends();
-    let csr = tg_kernels_cpu::build_pairwise_cpu_custom(
-        num_nodes,
-        top_k,
-        threshold_tau,
-        directed,
-        pair_fn,
-    )?;
     Ok(Graph::from_csr(csr))
 }

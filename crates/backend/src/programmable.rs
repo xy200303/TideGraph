@@ -454,6 +454,7 @@ pub struct PropagateSpec {
     #[serde(default = "default_one_usize")]
     pub channels: usize,
     /// Flattened initial vertex state (`length == num_nodes * channels`, row-major `[v * channels + c]`).
+    #[serde(default)]
     pub init_state: Vec<f32>,
     /// Optional vertex feature columns accessible via `NodeAttr` inside `active_expr`, `message_expr`, and `update_expr`.
     #[serde(default)]

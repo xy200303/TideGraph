@@ -1,6 +1,6 @@
-//! Programmable feature-driven graph construction kernels (`build_from_kernel`, `build_pairwise`,
-//! `map_edges_kernel`) supporting `AllPairs`, `BucketBy`, `WindowBy`, `SharedFeatures`, and
-//! `SimHashLsh` candidate pruning with zero per-node heap allocations in hot loops.
+//! Programmable feature-driven graph construction kernels (`build_from_kernel`, `map_edges_kernel`)
+//! supporting `AllPairs`, `BucketBy`, `WindowBy`, `SharedFeatures`, and `SimHashLsh` candidate
+//! pruning with zero per-node heap allocations in hot loops.
 
 use std::sync::Arc;
 
@@ -759,102 +759,6 @@ pub fn attach_computed_edge_attrs(
     let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays)?;
     csr.edge_properties = Some(batch);
     Ok(())
-}
-
-/// Zero-allocation multi-core Rayon pairwise Top-$K$ builder taking any native Rust closure or
-/// C99 / `@numba.cfunc` machine-code function pointer (`pair_fn(u, v) -> Option<f32>`).
-pub fn build_pairwise_cpu_custom<F>(
-    num_nodes: usize,
-    top_k: usize,
-    threshold_tau: f32,
-    directed: bool,
-    pair_fn: F,
-) -> Result<CsrGraph>
-where
-    F: Fn(u32, u32) -> Option<f32> + Sync,
-{
-    if num_nodes == 0 {
-        let mut g = CsrGraph::new(0, vec![0], Vec::new(), Vec::new())?;
-        g.directed = directed;
-        return Ok(g);
-    }
-
-    if top_k > 0 {
-        let mut ws = TopKHeapWorkspace::new(0, num_nodes, top_k)?;
-        let (entries, lengths) = ws.row_slices_mut();
-        entries
-            .par_chunks_mut(top_k)
-            .zip(lengths.par_iter_mut())
-            .enumerate()
-            .for_each(|(u, (row_heap, row_len))| {
-                let u_u32 = u as u32;
-                for v in 0..num_nodes {
-                    if u == v {
-                        continue;
-                    }
-                    let v_u32 = v as u32;
-                    let score = if directed {
-                        pair_fn(u_u32, v_u32)
-                    } else {
-                        match (pair_fn(u_u32, v_u32), pair_fn(v_u32, u_u32)) {
-                            (Some(a), Some(b)) => Some(a.max(b)),
-                            (Some(a), None) => Some(a),
-                            (None, Some(b)) => Some(b),
-                            (None, None) => None,
-                        }
-                    };
-                    if let Some(w) = score
-                        && w.is_finite()
-                        && w >= threshold_tau
-                    {
-                        update_row_topk_heap_inplace(
-                            top_k,
-                            row_heap,
-                            row_len,
-                            u_u32,
-                            v_u32,
-                            w,
-                            threshold_tau,
-                        );
-                    }
-                }
-            });
-        let mut csr = ws.into_csr_tile()?;
-        if !directed {
-            csr = csr.to_undirected()?;
-        } else {
-            csr.directed = true;
-        }
-        return Ok(csr);
-    }
-
-    let rows: Vec<Vec<(u32, f32)>> = (0..num_nodes)
-        .into_par_iter()
-        .map(|u| {
-            let u_u32 = u as u32;
-            let mut row = Vec::new();
-            for v in 0..num_nodes {
-                if u == v {
-                    continue;
-                }
-                let v_u32 = v as u32;
-                if let Some(w) = pair_fn(u_u32, v_u32)
-                    && w.is_finite()
-                    && w >= threshold_tau
-                {
-                    row.push((v_u32, w));
-                }
-            }
-            row
-        })
-        .collect();
-    let mut csr = assemble_rows_to_csr(num_nodes, rows, 0)?;
-    if !directed {
-        csr = csr.to_undirected()?;
-    } else {
-        csr.directed = true;
-    }
-    Ok(csr)
 }
 
 /// Two-stage candidate edge refinement over an existing [`CsrGraph`]: reweights, filters (`where_expr` & `threshold_tau`),

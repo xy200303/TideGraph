@@ -12,6 +12,24 @@ wheel when aligned with core) and `sdks/go/vX.Y.Z` (Go subdirectory module); SDK
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-26
+
+### Added
+
+- Exposed space-scoped `redb` dictionary FFI and SDK methods (`tg_meta_intern_space_nodes`, `tg_meta_resolve_space_nodes`, Python `MetaStore.intern_space_nodes` / `resolve_space_nodes`, Go `(*MetaStore).InternSpaceNodes` / `ResolveSpaceNodes`, and C++20 `MetaStore::intern_space_nodes` / `resolve_space_nodes`).
+- Extended `SpaceManager` (`SpaceResidency::DiskScanned`) and `TideGraphService.MountSpace` to natively host `< 1 MB` out-of-core disk-scanned spaces (`scan_csv`, `scan_graphar`, `scan_ipc`, `scan_pg`) with on-demand `QueryContextSubgraph` and `QueryCausalSubgraph` traversal.
+- Expanded the bilingual documentation site (`https://tg.xyun.dev`) to 40 pages (285 full-text search entries) with plain-language guides, side-by-side Python / Rust / Go / C++20 examples, dedicated chapters on `tidegraphd` server deployment, programmable kernels, GraphRAG/causal subgraphs, system architecture, and technology stack trade-offs, plus complete 132-symbol C99 ABI and multi-language SDK API references.
+
+### Changed
+
+- Eliminated per-vertex heap allocations in `GraphSnapshot` / `ContextSubgraph` / `CausalSubgraph` / `compact_with_hole_reclaim` by precomputing `RoaringBitmap` touched-vertex indexes on `MicroDeltaSegment` and reusing `SnapshotRowScratch` row-merge workspaces (`0` allocations and `0` binary searches on untouched vertices).
+- Added lazy `OnceLock<AHashMap<String, u32>>` vertex-key lookup caches on `CsrGraph` and `GraphSnapshot`, reducing external node-key resolution during `MountSpace` and online queries from $O(N)$ linear scans to $O(1)$.
+- Unified `tidegraphd` onto a single `--listen` port and single `SpaceManager` graph registry across `TideGraphService` gRPC and `Apache Arrow Flight` (`DoPut` / `DoGet`), and consolidated Go remote clients onto `tidegraph.Dial(ClientConfig) -> *Client`.
+
+### Removed
+
+- Removed legacy transitional APIs superseded by faster, cross-backend primitives: Python-callback `build_pairwise` (use `@edge_kernel` / `build_edges`), in-graph mini-SQL `PropertyPredicate` filtering (use portable 32-bit `RoaringBitmap` masks), hand-rolled binary `redb` `DELTA_LOG` WAL (upstream PostgreSQL watermarks remain the single source of truth), `tidegraphd --flight-listen` secondary port, and Go `FlightClient` / `DialFlight` / `DialCluster` aliases.
+
 ## [0.5.1] - 2026-12-25
 
 ### Added

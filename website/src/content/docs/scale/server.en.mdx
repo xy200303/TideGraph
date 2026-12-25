@@ -1,0 +1,203 @@
+---
+icon: Server
+title: tidegraphd Server & Remote API
+description: Deploy tidegraphd via Docker or binary, manage multi-tenant Read-Your-Writes MVCC graph spaces over TideGraphService gRPC, and stream columnar analytics over Apache Arrow Flight on one port.
+---
+
+When your backend is a **pure-Go microservice (`CGO_ENABLED=0`)** or multiple services share one warm in-memory knowledge graph, deploy **`tidegraphd`** as an internal standalone compute service.
+
+Three architectural choices keep `tidegraphd` simple to operate:
+1. **One port for everything (default `0.0.0.0:7687`)**: A single HTTP/2 port co-hosts strongly-typed **`TideGraphService` Protobuf gRPC** (space lifecycle, UUID dictionaries, live deltas, GraphRAG & causal subgraphs), standard **`Apache Arrow Flight`** (`DoPut` bulk ingestion, `DoGet` columnar analytics, and `DoExchange` distributed worker meshes), and **`GET /readyz` (`/healthz`)** readiness probes.
+2. **PostgreSQL stays the single source of truth**: Every space tracks its applied sequence watermark (`applied_seq`). When your service increments `space.head_seq` in PostgreSQL and passes `MinRequiredSeq = head_seq` on reads, `tidegraphd` automatically catches up any missing PG delta rows before executing the query—guaranteeing strict **Read-Your-Writes consistency** without dual-database distributed transactions.
+3. **Lock-free MVCC reads & `mmap` hibernation**: Readers grab lock-free `ArcSwap` graph snapshots so concurrent delta writes never block in-flight analytics; idle tenant spaces can hibernate to `mmap` files via `HibernateSpace` and wake transparently on the next query.
+
+---
+
+## 1. Deploying `tidegraphd` (Docker Compose or Native Binary)
+
+### A. `docker-compose.yml` Paired with PostgreSQL 18 + `pgvector`
+
+Multi-arch images (`linux/amd64`, `linux/arm64`) are published to both Docker Hub (`xy200303/tidegraph`) and GHCR (`ghcr.io/xy200303/tidegraph`):
+
+```yaml
+services:
+  postgres:
+    image: pgvector/pgvector:pg18
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: secret
+      POSTGRES_DB: app
+    ports:
+      - "5432:5432"
+
+  tidegraph:
+    image: xy200303/tidegraph:v0.5.2
+    command:
+      - "--listen"
+      - "0.0.0.0:7687"
+      - "--engine"
+      - "auto"
+      - "--meta-db"
+      - "/data/meta.redb"
+    environment:
+      TIDEGRAPH_CLUSTER_TOKEN: "replace-with-internal-secret"
+    volumes:
+      - tidegraph-data:/data
+    ports:
+      - "127.0.0.1:7687:7687"
+    healthcheck:
+      test: ["CMD", "tidegraphd", "--healthcheck", "127.0.0.1:7687"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+volumes:
+  tidegraph-data:
+```
+
+### B. CLI Flags & Environment Variables
+
+| CLI Flag | Environment Variable | Default | Description |
+| --- | --- | --- | --- |
+| `--listen <host:port>` (`-l`) | `TIDEGRAPH_LISTEN` | `0.0.0.0:7687` | Unified bind address for `TideGraphService` gRPC, `Apache Arrow Flight`, and `/readyz` |
+| `--engine <name>` (`-e`) | `TIDEGRAPH_ENGINE` | `auto` | Node-local compute backend: `auto`, `cpu`, `gpu`, `cuda`, `wgpu` |
+| `--token <secret>` (`-t`) | `TIDEGRAPH_CLUSTER_TOKEN` | unset (open) | Optional shared secret verified in constant time via `Authorization: Bearer <secret>` |
+| `--meta-db <path>` | `TIDEGRAPH_META_DB` | `./data/meta.redb` (`/data/meta.redb` in Docker) | Embedded `redb` file persisting space-scoped `UUID <-> u32` dictionaries and watermarks |
+
+---
+
+## 2. Strongly-Typed Space & Retrieval RPCs (`TideGraphService` gRPC)
+
+Defined in [`proto/tidegraph/v1/tidegraph.proto`](https://github.com/xy200303/TideGraph/blob/main/proto/tidegraph/v1/tidegraph.proto) and wrapped directly on `*tidegraph.Client` in Go:
+
+| Go `(*Client)` Method / RPC | Purpose |
+| --- | --- |
+| **`PingService` / `Healthz`** | Inspect server version, active engine, compiled capabilities, and mounted spaces; `Healthz` queries HTTP `/readyz` |
+| **`MountSpace`** | Mount or replace a multi-tenant graph space. `Format` accepts in-memory `"empty"`, `"edges"`, `"csv"`, `"graphar"`, `"graphar_uri"` (S3/OSS/COS), `"ipc"`, `"pg"`, plus `< 1 MB` out-of-core `"scan_csv"`, `"scan_graphar"`, `"scan_ipc"`, `"scan_pg"` |
+| **`InternSpaceNodes` / `ResolveSpaceNodes`** | Batch-map external string UUIDs to dense `0..N-1` `uint32` IDs inside `space_id`, or batch-resolve Top-K `uint32` IDs back to external UUID strings in `O(K)` |
+| **`ApplyDelta` / `SyncSpaceDelta`** | Push live typed/temporal edge upserts and tombstones (accepting either numeric IDs or external string keys) and advance `applied_seq`; or pull `seq_id > applied_seq` rows directly from PostgreSQL |
+| **`QueryContextSubgraph`** | Bounded GraphRAG core subgraph retrieval with `MinRequiredSeq` Read-Your-Writes enforcement, hub damping, Steiner bridges, 64-bit ontology masks, and `RoaringBitmap` masks |
+| **`QueryCausalSubgraph`** | Monotonic cross-hop temporal causal tracing (`NonDecreasing` / `StrictlyIncreasing` + `MaxHopLagMs`) with `MinRequiredSeq` enforcement |
+| **`RunPGPipeline`** | Single-flight PostgreSQL binary `COPY` pipeline: streams edges or `pgvector` embeddings directly from PG, runs `build_cosine_knn` / `pagerank` / `leiden`, and bulk-writes results back to PG |
+| **`CompactSpace` / `HibernateSpace` / `UnmountSpace` / `ListSpaces`** | Compact pending delta segments (with optional `ReclaimHoles: true` and IPC snapshot export), hibernate idle spaces to `mmap`, unmount, or list spaces |
+
+---
+
+## 3. `Apache Arrow Flight` Streams & All 13 `DoGet` Operator Tickets
+
+Over the exact same `tidegraph.Dial` connection pool:
+- **`DoPut` (`client.PutEdges` / `client.PutArrowRecords`)**: streams Arrow `RecordBatch` edge tables directly into `SpaceManager` (pass space name as Flight path, or JSON `{"graph":"tenant:kg","directed":true,"append":true}` for incremental delta appends).
+- **`DoGet` (`client.PageRank`, `PPR`, `BFS`, `SSSP`, `Leiden`, `WCC`, `SCC`, `KCore`, `Betweenness`, `HITS`, `Propagate`, `Subgraph`, `FilterNodes`, or raw `QueryRecordReader`)**: executes graph operators and streams back columnar Arrow `RecordBatch` results.
+
+### Flight `DoGet` Ticket Reference
+
+Every ticket accepts common fields `"graph"` (space ID), `"min_required_seq"` (Read-Your-Writes watermark check), `"roaring_mask_hex"` (optional 32-bit `RoaringBitmap` hex bytes), and `"engine"`.
+
+| Ticket `"op"` | Go Client Method | Operator-Specific Ticket Fields | Returned Arrow `RecordBatch` Schema |
+| --- | --- | --- | --- |
+| `"pagerank"` | `client.PageRank` | `alpha`, `max_iters`, `tol_l1`, `top_k`, `only_nonzero` | `(node_id: UInt32, score: Float32)` |
+| `"ppr"` | `client.PPR` | `seeds: [u32]`, `alpha`, `max_iters`, `tol_l1`, `top_k`, `only_nonzero` | `(node_id: UInt32, score: Float32)` |
+| `"bfs"` | `client.BFS` | `source: u32` | `(node_id: UInt32, distance: UInt32)` (`0xFFFFFFFF` if unreachable) |
+| `"sssp"` | `client.SSSP` | `source: u32`, `delta: f32` | `(node_id: UInt32, distance: Float32)` (`+Inf` if unreachable) |
+| `"leiden"` | `client.Leiden` | `resolution: f32` | `(node_id: UInt32, community: UInt32)` + Metadata `"modularity"` |
+| `"wcc"` / `"scc"` | `client.WCC` / `client.SCC` | — | `(node_id: UInt32, component: UInt32)` |
+| `"kcore"` | `client.KCore` | — | `(node_id: UInt32, coreness: UInt32)` + Metadata `"max_core"` |
+| `"betweenness"` | `client.Betweenness` | `k_samples: usize` (`0` = exact Brandes), `normalized: bool` | `(node_id: UInt32, score: Float32)` |
+| `"hits"` | `client.HITS` | `max_iters: u32`, `tol: f32` | `(node_id: UInt32, hub: Float32, authority: Float32)` |
+| `"propagate"` | `client.Propagate` | `spec: <PropagateSpec JSON>`, `max_iters`, `tol_l1` | `(node_id: UInt32, ch_0..ch_{C-1}: Float32)` + Metadata `"iterations"`, `"residual_l1"` |
+| `"subgraph"` / `"filter_nodes"` | `client.Subgraph` / `client.FilterNodes` | `seeds: [u32]`, `hops: usize` | `(src: UInt32, dst: UInt32, weight: Float32)` |
+
+---
+
+## 4. End-to-End Pure-Go (`CGO_ENABLED=0`) Client Example
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	"github.com/xy200303/TideGraph/sdks/go/tidegraph"
+)
+
+func main() {
+	ctx := context.Background()
+	client, err := tidegraph.Dial(tidegraph.ClientConfig{
+		Addr:  "127.0.0.1:7687",
+		Token: "replace-with-internal-secret",
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer client.Close()
+
+	// 1. Mount an empty multi-tenant space and intern external entity UUIDs
+	const space = "acme:cmdb"
+	_, err = client.MountSpace(ctx, tidegraph.MountSpaceRequest{
+		SpaceID:  space,
+		Format:   "empty",
+		Directed: true,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	ids, err := client.InternSpaceNodes(ctx, space, []string{
+		"svc:gateway", "svc:payment", "db:ledger", "svc:marketing-noise",
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	// 2. Apply timestamped delta edges at sequence watermark SeqID=1
+	_, err = client.ApplyDelta(ctx, tidegraph.ApplyDeltaRequest{
+		SpaceID: space,
+		SeqID:   1,
+		Upserts: []tidegraph.DeltaEdge{
+			{SrcKey: "svc:gateway", DstKey: "svc:payment", Weight: 1.0, HasTimestamp: true, TimestampMs: 1000},
+			{SrcKey: "svc:payment", DstKey: "db:ledger", Weight: 1.0, HasTimestamp: true, TimestampMs: 1450},
+			{SrcKey: "svc:gateway", DstKey: "svc:marketing-noise", Weight: 0.2, HasTimestamp: true, TimestampMs: 900},
+		},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	// 3. Run masked Personalized PageRank with Read-Your-Writes MinRequiredSeq=1
+	coreMask, _ := tidegraph.EncodeRoaring(ids[:3])
+	hits, err := client.PPR(ctx, space, []uint32{ids[0]}, tidegraph.FlightPageRankOptions{
+		Alpha:          0.85,
+		TopK:           10,
+		OnlyNonzero:    true,
+		RoaringMask:    coreMask,
+		MinRequiredSeq: 1,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	// 4. Resolve only the Top-K uint32 IDs back to business UUIDs in O(K)
+	hitIDs := make([]uint32, 0, len(hits))
+	for _, h := range hits {
+		hitIDs = append(hitIDs, h.NodeID)
+	}
+	names, _ := client.ResolveSpaceNodes(ctx, space, hitIDs)
+	fmt.Printf("Core blast-radius entities: %v (scores: %+v)\n", names, hits)
+
+	// 5. Trace strictly increasing temporal causal paths (the 900ms backward edge is rejected)
+	causal, err := client.QueryCausalSubgraph(ctx, tidegraph.CausalSubgraphRequest{
+		SpaceID:        space,
+		MinRequiredSeq: 1,
+		Seeds:          []tidegraph.CausalSeed{{NodeKey: "svc:gateway", HasStartTs: true, StartTsMs: 1000}},
+		Order:          tidegraph.CausalOrderStrictlyIncreasing,
+		MaxHopLagMs:    5000,
+		HasMaxHopLag:   true,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("Causal chain nodes: %d\n", len(causal.Nodes))
+}
+```

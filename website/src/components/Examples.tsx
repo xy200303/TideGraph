@@ -16,10 +16,12 @@ labels, modularity = g.leiden(resolution=1.0)
 g.export_html("communities.html", communities=labels, node_scores=scores)
 
 # 2. Or define your own edge-building rule over node features (CPU / GPU / Cluster)
-@tg.edge_kernel(blocking=tg.Blocking.same_group("city"), top_k=16)
+@tg.edge_kernel
 def connect(u, v):
     dt = abs(u.ts_ms - v.ts_ms)
-    return tg.emit(where=dt <= 300_000, weight=1.0 / (1.0 + dt * 0.001))`,
+    return tg.edge(1.0 / (1.0 + dt * 0.001)) if dt <= 300_000 else tg.no_edge()
+
+sim = tg.build_edges(connect, nodes=events, blocking=tg.block_bucket("city"), top_k=16)`,
   },
   {
     label: 'Rust',

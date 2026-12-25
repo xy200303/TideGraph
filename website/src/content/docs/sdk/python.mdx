@@ -1,64 +1,311 @@
 ---
 icon: Code
-title: Python
-description: Python 包的安装与使用。
+title: Python SDK 完整 API 手册
+description: tidegraph Python 包全部公开函数、Graph / FeatureSet / VectorSet / ImplicitGraph / MetaStore 类签名、参数默认值、返回类型与异常层次速查手册。
 ---
 
-Python SDK（`sdks/python`）是基于 PyO3 与 `maturin` 构建的薄绑定，计算、核外换页与 GPU 调度都在 Rust `tg-runtime` 中执行。
+Python SDK（`import tidegraph as tg`）是基于 PyO3 `abi3`（兼容 Python 3.10+）与 `maturin` 构建的原生绑定。所有重度计算都在释放 Python GIL 的后台 Rust 线程池或显卡上执行，不会卡死你的 Python 异步事件循环。
 
-## 安装与本地编译
-
-直接通过 `pip` 安装预编译 `abi3` 二进制轮子（Python 3.10+，覆盖 Linux `x86_64`/`aarch64`、macOS `arm64`/`x86_64` 与 Windows `x64`，无需预装 Rust 编译器或系统 `libpq`，开箱内置 CPU 多核 SIMD、PostgreSQL 二进制 `COPY` 连接器、跨厂商 `wgpu` 与动态 NVIDIA CUDA PTX）：
+## 一、安装与环境探测
 
 ```bash
-pip install tidegraph
+pip install -U tidegraph
+# 可选安装 Arrow / DataFrame / Jupyter 可视化生态包：
+# pip install pyarrow polars numpy scipy torch cosmograph
 ```
 
-若需从本地源码构建开发版：
+| 常量 / 探测函数 | 返回类型 | 说明 |
+| --- | --- | --- |
+| `tg.__version__` | `str` | 当前原生扩展版本号（如 `"0.5.1"`） |
+| `tg.list_backends()` | `list[BackendStatus]` | 列出所有已注册后端：`name`、`tier`、`available`、`status_detail`、`analytics_ops`、`kernel_ops` |
+| `tg.has_postgres_backend()` | `bool` | 是否内置 PostgreSQL 二进制 `COPY` 连接器（官方轮子为 `True`） |
+| `tg.has_redb_backend()` | `bool` | 是否内置纯 Rust `redb` 本地 `MetaStore`（官方轮子为 `True`） |
+| `tg.has_object_store_backend()` | `bool` | 是否内置 S3/OSS/COS `object_store` 支持（官方轮子为 `True`） |
 
-```bash
-cd sdks/python
-pip install maturin
-maturin develop --release
-```
+---
 
-## 引擎控制、GraphScope 接入与单进程分布式 Worker
+## 二、计算引擎控制与分布式集群
+
+支持引擎名：`EngineName = "auto" | "cpu" | "cpu_simd" | "cpu_roaring" | "gpu" | "cuda" | "wgpu" | "distributed" | "graphscope" | str`。
+
+| 函数签名 | 返回值 | 说明 |
+| --- | --- | --- |
+| `tg.set_engine(engine: EngineName)` | `None` | 设置当前进程默认计算后端 |
+| `tg.current_engine()` | `str` | 查询当前线程生效的计算后端名称 |
+| `tg.reset_engine()` | `None` | 清除 `set_engine` 覆盖，恢复读取 `TIDEGRAPH_ENGINE` 或 `"auto"` |
+| `with tg.use_engine(engine: EngineName):` | 上下文管理器 | 在 `with` 代码块内临时切换当前线程的计算后端 |
+| `tg.connect_cluster(peers, *, name="distributed", token=None, checkpoint_dir=None, checkpoint_interval=10)` | `ClusterHandle` | 连接多台 `tidegraphd` Worker（提供 `.name`、`.world_size`、`.peers`、`.ping_all()`、`.stats()`） |
+| `tg.register_inproc_cluster(world_size=4, *, name="distributed", worker_engine="cpu")` | `ClusterHandle` | 在单进程内存中虚拟出 `world_size` 个分区节点做分布式测试 |
+| `tg.start_worker(listen_addr="127.0.0.1:0", *, engine="auto", token=None)` | `WorkerServer` | 在当前进程后台线程启动一个 Worker（支持 `with` 自动 `.shutdown()`） |
+| `tg.serve_worker(listen_addr="0.0.0.0:7687", *, engine="auto", token=None)` | `None` | 阻塞运行独立 Worker（等同命令行 `python -m tidegraph worker`） |
+| `tg.register_backend(name, handler, *, supported_ops=None, tier="distributed")` / `tg.unregister_backend(name)` | `None` / `bool` | 向 Rust `BackendRegistry` 注册或卸载自定义 Python 后端插件（如 `tg.backends.register_graphscope(sess)`） |
+
+---
+
+## 三、顶层数据导入、核外扫描与导出函数
+
+### 1. 图导入与 `< 1 MB` 核外挂载（`import_*` & `scan_*`）
 
 ```python
-import tidegraph as tg
+# CSV / TSV 边表（全内存导入 vs <1 MB 核外分块挂载）
+tg.import_csv(
+    csv_path: str,
+    has_header: bool = True,
+    delimiter: str = ",",
+    directed: bool = False,
+    src_col: str | None = None,
+    dst_col: str | None = None,
+    weight_col: str | None = None,
+    nodes_csv: str | None = None,
+    node_col: str | None = None,
+    nodes_has_header: bool = True,
+    timestamp_col: str | None = None,
+) -> Graph
 
-# 查看已注册后端 ("cpu", "wgpu", "cuda", "graphscope" 或自定义集群名)
-for b in tg.list_backends():
-    print(b.name, b.tier, b.available)
+tg.scan_csv(
+    csv_path: str,
+    ...,  # 同 import_csv 全部参数
+    chunk_nodes: int = 250_000,
+    cache_dir: str | None = None,
+) -> Graph
 
-# 进程级默认引擎与线程局部作用域切换
-tg.set_engine("auto")
-with tg.use_engine("cpu"):
-    g = tg.import_csv("edges.csv", directed=False)
-    pr = g.pagerank(alpha=0.85)
+# PostgreSQL 只读二进制 COPY 流（全内存 vs <1 MB 核外分块）
+tg.import_pg(
+    dsn: str,
+    query: str,
+    *,
+    directed: bool = True,
+    direct_node_ids: bool = False,
+    num_nodes_hint: int | None = None,
+    nodes_query: str | None = None,
+) -> Graph
 
-# 连接单进程 `python -m tidegraph worker` 或 `tidegraphd` 节点：
-# cluster = tg.connect_cluster(["10.0.0.1:7687", "10.0.0.2:7687"], token="my-secret")
-# 或挂载现有 GraphScope 会话：`tg.backends.register_graphscope(sess)`
+tg.scan_pg(
+    dsn: str,
+    query: str,
+    *,
+    cache_dir: str | None = None,
+    directed: bool = True,
+    direct_node_ids: bool = False,
+    num_nodes_hint: int | None = None,
+    nodes_query: str | None = None,
+    chunk_nodes: int = 65_536,
+) -> Graph
+
+# 内存边列表、二进制字节数组、Arrow/Polars/Pandas 表与现成 CSR
+tg.import_edges(edges: list[tuple[int, int, float]], directed: bool = False, num_nodes: int | None = None) -> Graph
+tg.import_temporal_edges(edges: list[tuple[int, int, float, int]], directed: bool = False, num_nodes: int | None = None) -> Graph
+tg.import_typed_edges(edges: list[tuple[int, int, float, int, int]], directed: bool = False, num_nodes: int | None = None, node_types: list[int] | None = None) -> Graph
+tg.import_edges_bytes(src: bytes, dst: bytes, weights: bytes | None = None, directed: bool = False, num_nodes: int | None = None) -> Graph
+tg.import_arrow(data: Any, src_col: str = "src", dst_col: str = "dst", weight_col: str | None = None, timestamp_col: str | None = None, directed: bool = True, num_nodes: int | None = None, retain_extra_properties: bool = True) -> Graph
+tg.import_csr(num_nodes: int, indptr: list[int], indices: list[int], weights: list[float]) -> Graph
+
+# Apache GraphAr（本地与 s3:// / oss:// / cos:// 对象存储）及 Arrow IPC mmap
+tg.import_graphar(root_dir: str) -> Graph
+tg.import_graphar_uri(uri: str) -> Graph
+tg.scan_graphar(root_dir: str) -> Graph
+tg.import_ipc_mmap(ipc_path: str) -> Graph
+tg.scan_ipc(ipc_path: str, chunk_nodes: int = 250_000) -> Graph
 ```
 
-## 顶层加载函数（`import_*`、`scan_*`、`load_*`）
+### 2. 稀疏特征、稠密向量、`RoaringBitmap` 与 `MetaStore`
 
-- **全量导入内存**：`tg.import_csv(...)`、`tg.import_pg(dsn, query, *, directed=True, direct_node_ids=False, num_nodes_hint=None, nodes_query=None)`、`tg.import_graphar(root_dir)`、`tg.import_ipc_mmap(ipc_path)`、`tg.import_arrow(table_or_batch, ...)`、`tg.import_edges(edges, directed=False, num_nodes=None)`、`tg.import_temporal_edges(...)`、`tg.import_csr(num_nodes, indptr, indices, weights)`。
-- **`< 1 MB` 核外懒加载挂载**：`tg.scan_csv(csv_path, ..., chunk_nodes=250_000, cache_dir=None)`、`tg.scan_pg(dsn, query, *, cache_dir=None, directed=True, chunk_nodes=65_536, ...)`、`tg.scan_graphar(root_dir)`、`tg.scan_ipc(ipc_path, chunk_nodes=250_000)`。
-- **特征集、稠密向量、`RoaringBitmap` 编解码与本地 `MetaStore`**：`tg.load_features_csv(...)`、`tg.scan_features_csv(...)`、`tg.load_features_parquet(...)`、`tg.encode_features_slice(...)`、`tg.load_vectors(flat_data, dim, node_names=None)`、`tg.load_vectors_pg(dsn, query)`、`tg.has_postgres_backend()`、`tg.encode_roaring(node_ids)`、`tg.decode_roaring(roaring_bytes)`、`tg.MetaStore(db_path)`（纯 Rust `redb` 本地字典 `intern_nodes` / `lookup_id` / `lookup_key`、PG 水位线 `set_watermark` / `get_watermark` 与崩溃安全增量日志 `append_delta` / `clear_delta_up_to`）、`tg.has_redb_backend()`。
+```python
+# 稀疏特征表 -> FeatureSet
+tg.load_features_csv(csv_path: str, has_header: bool = True, delimiter: str = ",", item_sep: str = "|", weighted_idf: bool = True, node_col: str | None = None, features_col: str | None = None) -> FeatureSet
+tg.scan_features_csv(csv_path: str, ..., tile_nodes: int = 250_000, cache_dir: str | None = None) -> FeatureSet
+tg.load_features_parquet(parquet_path: str, node_col: str, features_col: str, weighted_idf: bool = True) -> FeatureSet
+tg.scan_features_parquet(parquet_path: str, node_col: str, features_col: str, weighted_idf: bool = True) -> FeatureSet
+tg.encode_features_slice(node_names: list[str], feature_sets: list[list[str]], weighted_idf: bool = True) -> FeatureSet
 
-## `tg.Graph` 对象方法
+# 稠密向量矩阵（内存或 pgvector 二进制流） -> VectorSet
+tg.load_vectors(flat_data: Sequence[float] | bytes, dim: int, node_names: list[str] | None = None) -> VectorSet
+tg.load_vectors_pg(dsn: str, query: str) -> VectorSet
 
-- **拓扑属性与查询**：`g.num_nodes`、`g.num_edges`、`g.is_directed`、`g.is_disk_scanned`、`g.density`、`g.average_degree`、`g.max_degree`、`g.degree(u)`、`g.in_degree(u)`、`g.out_degree(u)`、`g.weighted_degree(u)`、`g.degrees()`、`g.degree_histogram()`、`g.neighbors(u)`、`g.has_edge(u, v)`、`g.edge_weight(u, v)`。
-- **子图、变换与标准 `RoaringBitmap` 掩码过滤**：`g.subgraph(seeds, hops=1)`、`g.induced_subgraph(nodes)`、`g.filter_edges(min_weight)`、`g.filter_nodes_roaring(roaring_bytes)`、`g.subgraph_roaring(seeds, roaring_bytes, hops=1)`、`g.bfs_roaring(source, roaring_bytes)`、`g.pagerank_roaring(roaring_bytes, ...)`、`g.ppr_roaring(seeds, roaring_bytes, ...)`、`g.leiden_roaring(roaring_bytes, resolution=1.0)`、`g.to_undirected()`、`g.transpose()`、`g.csr_arrays()`、`g.clear_gpu_cache()`。
-- **中心度家族**：`g.degree_centrality(weighted=False, engine=None)`、`g.eigenvector_centrality(...)`、`g.katz_centrality(...)`、`g.pagerank(...)`、`g.ppr(seeds, ...)`、`g.hits(...)`、`g.betweenness_centrality(k_samples=None, normalized=True, engine=None)`、`g.closeness_centrality(k_samples=None, engine=None)`、`g.harmonic_centrality(k_samples=None, engine=None)`。
-- **路径、连通性与社区**：`g.bfs(source, engine=None)`、`g.sssp(source, delta=0.5, engine=None)`、`g.astar(source, target, engine=None)`、`g.wcc(engine=None)`、`g.scc(engine=None)`、`g.toposort(engine=None)`、`g.mst(engine=None)`、`g.articulation_points(engine=None)`、`g.bridges(engine=None)`、`g.leiden(resolution=1.0, objective="modularity", engine=None)`、`g.louvain(resolution=1.0, engine=None)`、`g.lpa(max_iters=30, engine=None)`、`g.k_core(engine=None)`、`g.triangles(engine=None)`、`g.clustering_coefficient()`。
-- **增量 `DeltaOverlay`、导出与可视化**：`g.add_edges(edges)`、`g.add_temporal_edges(edges)`、`g.remove_edges(pairs)`、`g.apply_meta_delta(meta_store, graph_name)`、`g.pending_delta_edges`、`g.compact()`、`g.compact_to_ipc(ipc_path)`、`g.export_pg(dsn, table)`、`g.export_node_scores_pg(dsn, table, scores)`、`g.export_node_labels_pg(dsn, table, labels)`、`g.export_graphar(root_dir, chunk_nodes=250_000)`、`g.export_ipc(ipc_path)`、`g.export_csv(csv_path, max_edges=1_000)`、`g.export_html(html_path, ...)`。
+# 标准 32 位 RoaringBitmap 编解码（与 PG pg_roaringbitmap 二进制兼容）
+tg.encode_roaring(nodes: Sequence[int]) -> bytes
+tg.decode_roaring(roaring_bytes: bytes) -> list[int]
 
-## `tg.FeatureSet` 与 `tg.VectorSet`
+# 嵌入式纯 Rust redb 本地多空间节点字典与水位线存储
+store = tg.MetaStore(db_path: str)
+store.num_nodes -> int
+store.intern_nodes(keys: Sequence[str]) -> list[int]
+store.intern_space_nodes(space_id: str, keys: Sequence[str]) -> list[int]
+store.resolve_space_nodes(space_id: str, ids: Sequence[int]) -> list[str]
+store.lookup_id(key: str) -> int | None
+store.lookup_key(node_id: int) -> str | None
+store.set_watermark(graph_name: str, last_seq_id: int, snapshot_path: str | None = None) -> None
+store.get_watermark(graph_name: str) -> SnapshotWatermark | None  # (.graph_name, .last_seq_id, .snapshot_path, .updated_at_ms)
+```
 
-- `features.implicit_ppr(seeds, alpha=0.85, max_iters=30, tol_l1=1e-6, engine=None) -> tuple[list[float], list[float]]`
-- `features.build_jaccard(top_k=32, threshold_tau=0.30, tile_nodes=250_000, out_dir=None, return_disk_scanned=False, engine=None) -> Graph`
-- `features.build_minhash(top_k=32, threshold_tau=0.30, tile_nodes=250_000, out_dir=None, return_disk_scanned=False, engine=None) -> Graph`
-- `vectors.build_cosine_knn(top_k=32, threshold_tau=0.45, tile_nodes=250_000, out_dir=None, return_disk_scanned=False, engine=None) -> Graph`
+---
+
+## 四、`tg.Graph` 类完整方法清单
+
+### 1. 基础属性、点边查询与零拷贝内存视图
+
+| 属性或方法 | 返回类型 | 说明 |
+| --- | --- | --- |
+| `g.num_nodes` / `g.num_edges` / `g.is_directed` / `g.is_empty` / `g.is_disk_scanned` | `int` / `bool` | 基础标量统计与核外状态 |
+| `g.density` / `g.average_degree` / `g.max_degree` | `float` / `int` | 稠密度、平均度数、最大度数 |
+| `g.has_timestamps` / `g.pending_delta_edges` | `bool` / `int` | 是否携带边时间戳、当前未归并增量条数 |
+| `g.degree(u)` / `g.out_degree(u)` / `g.in_degree(u)` / `g.weighted_degree(u)` | `int` / `float` | 单点度数与加权强度 |
+| `g.degrees()` / `g.degree_histogram()` | `list[int]` | 全图节点度数列表与度分布频次直方图 |
+| `g.neighbors(u)` | `tuple[list[int], list[float]]` | 返回有序 `(邻居 ID 列表, 权重列表)` |
+| `g.has_edge(src, dst)` / `g.edge_weight(src, dst)` / `g.edge_timestamp_ms(src, dst)` | `bool` / `float \| None` / `int \| None` | 二分查找边存在性、权重与毫秒时间戳 |
+| `g.node_names()` / `g.node_type(u)` | `list[str] \| None` / `int` | 原始字符串节点名列表与 16 位节点类型编号 |
+| `g.set_node_properties(table)` / `g.set_edge_properties(table)` | `None` | 挂载或清除 Arrow 节点属性表 / 边属性表 |
+| `g.node_properties()` / `g.edge_properties()` | `ArrowRecordBatchView \| None` | 零拷贝 Arrow PyCapsule 属性表视图（`.num_rows`、`.num_columns`、`.column_names`） |
+| `g.csr_views()` / `g.timestamps_view()` / `g.edge_index_view()` | `BufferView` | 真正的零拷贝内存视图，同时实现 `__array_interface__`（NumPy）、`__dlpack__`（PyTorch）与 `__arrow_c_array__`（PyArrow / Polars） |
+| `g.csr_arrays()` / `g.csr_buffers()` | `tuple` | Python 列表副本或小端 `bytes` 缓冲区 |
+| `g.to_scipy_csr()` / `g.to_pyg_data(node_features=None)` | `scipy.sparse.csr_array` / `torch_geometric.data.Data` | 一键零拷贝桥接 SciPy 稀疏矩阵与 PyTorch Geometric 图对象 |
+| `g.clear_gpu_cache()` | `None` | 释放该图缓存在物理显存中的 CSR 副本 |
+
+### 2. 动态增量更新、子图变换、权限掩码、GraphRAG 与时序因果
+
+```python
+# 增量更新与流式快照归并
+g.add_edges(edges: list[tuple[int, int, float]]) -> None
+g.add_temporal_edges(edges: list[tuple[int, int, float, int]]) -> None
+g.add_typed_edges(edges: Sequence[tuple[int, int, float, int, int]]) -> None
+g.set_node_types(updates: Sequence[tuple[int, int]]) -> None
+g.remove_edges(pairs: list[tuple[int, int]]) -> None
+g.set_auto_compact_threshold(threshold_edges: int) -> None
+g.compact() -> None
+g.compact_to_ipc(ipc_path: str) -> None  # 顶层亦有 tg.compact_to_ipc(g, ipc_path)
+
+# 子图与结构变换
+g.subgraph(seeds: list[int], hops: int = 1) -> Graph
+g.induced_subgraph(nodes: list[int]) -> Graph
+g.filter_edges(min_weight: float) -> Graph
+g.filter_time_window(min_ts_ms: int, max_ts_ms: int) -> Graph
+g.to_undirected() -> Graph
+g.transpose() -> Graph
+
+# RoaringBitmap 零拷贝节点掩码算子
+g.filter_nodes_roaring(roaring_bytes: bytes) -> Graph
+g.subgraph_roaring(seeds: Sequence[int], roaring_bytes: bytes, hops: int = 1) -> Graph
+g.bfs_roaring(source: int, roaring_bytes: bytes) -> list[int]
+g.pagerank_roaring(roaring_bytes: bytes, alpha: float = 0.85, max_iters: int = 50, tol_l1: float = 1e-6) -> list[float]
+g.ppr_roaring(seeds: Sequence[int], roaring_bytes: bytes, alpha: float = 0.85, max_iters: int = 50, tol_l1: float = 1e-6) -> list[float]
+g.leiden_roaring(roaring_bytes: bytes, resolution: float = 1.0) -> tuple[list[int], float]
+
+# 大模型防爆窗核心子图 & 跨跳单调时序因果子图
+g.context_subgraph(
+    anchors: Sequence[tuple[int, float] | int],
+    *,
+    alpha: float = 0.85,
+    eps: float = 1e-4,
+    degree_penalty: float = 0.5,
+    reverse_weight_scale: float = 0.7,
+    max_nodes: int = 48,
+    max_edges: int = 128,
+    max_hops: int = 3,
+    bridge_anchors: bool = True,
+    node_type_mask: int = 0,
+    edge_type_mask: int = 0,
+    roaring_mask: bytes | None = None,
+    time_half_life_ms: int | None = None,
+    reference_ts_ms: int | None = None,
+    time_window_ms: tuple[int, int] | None = None,
+    causal_order: Literal["none", "non_decreasing", "strictly_increasing"] = "none",
+    max_hop_lag_ms: int | None = None,
+) -> ContextSubgraphOutput  # (.nodes: list[ContextNodeInfo], .edges: list[ContextEdgeInfo], .subgraph: Graph)
+
+g.causal_subgraph(
+    seeds: Sequence[tuple[int, int | None] | int],
+    *,
+    max_hops: int = 4,
+    max_nodes: int = 64,
+    max_edges: int = 192,
+    order: Literal["non_decreasing", "strictly_increasing"] = "non_decreasing",
+    time_window_ms: tuple[int, int] | None = None,
+    max_hop_lag_ms: int | None = None,
+    node_type_mask: int = 0,
+    edge_type_mask: int = 0,
+    roaring_mask: bytes | None = None,
+) -> CausalSubgraphOutput   # (.nodes: list[CausalNodeInfo], .edges: list[ContextEdgeInfo], .subgraph: Graph)
+```
+
+### 3. 25 个 `Graph` 图挖掘算子、可编程算子与导出可视化
+
+```python
+# 中心度
+g.degree_centrality(weighted: bool = False, engine: EngineName | None = None) -> list[float]
+g.eigenvector_centrality(max_iters: int = 100, tol: float = 1e-6, engine: EngineName | None = None) -> list[float]
+g.katz_centrality(alpha: float = 0.1, beta: float = 1.0, max_iters: int = 100, tol: float = 1e-6, engine: EngineName | None = None) -> list[float]
+g.pagerank(alpha: float = 0.85, max_iters: int = 50, tol_l1: float = 1e-6, engine: EngineName | None = None) -> list[float]
+g.ppr(seeds: list[int], alpha: float = 0.85, max_iters: int = 50, tol_l1: float = 1e-6, engine: EngineName | None = None) -> list[float]
+g.hits(max_iters: int = 100, tol: float = 1e-6, engine: EngineName | None = None) -> tuple[list[float], list[float]]
+g.betweenness_centrality(k_samples: int | None = None, normalized: bool = True, engine: EngineName | None = None) -> list[float]
+g.closeness_centrality(k_samples: int | None = None, engine: EngineName | None = None) -> list[float]
+g.harmonic_centrality(k_samples: int | None = None, engine: EngineName | None = None) -> list[float]
+
+# 路径、连通性与树
+g.bfs(source: int, engine: EngineName | None = None) -> list[int]
+g.sssp(source: int, delta: float = 0.5, engine: EngineName | None = None) -> list[float]
+g.astar(source: int, target: int, engine: EngineName | None = None) -> tuple[float, list[int]] | None
+g.wcc(engine: EngineName | None = None) -> list[int]
+g.scc(engine: EngineName | None = None) -> list[int]
+g.toposort(engine: EngineName | None = None) -> list[int]
+g.mst(engine: EngineName | None = None) -> list[tuple[int, int, float]]
+g.articulation_points(engine: EngineName | None = None) -> list[int]
+g.bridges(engine: EngineName | None = None) -> list[tuple[int, int]]
+
+# 社区与凝聚结构
+g.leiden(resolution: float = 1.0, objective: Literal["modularity", "cpm"] = "modularity", engine: EngineName | None = None) -> tuple[list[int], float]
+g.louvain(resolution: float = 1.0, engine: EngineName | None = None) -> tuple[list[int], float]
+g.lpa(max_iters: int = 30, engine: EngineName | None = None) -> tuple[list[int], int]
+g.k_core(engine: EngineName | None = None) -> list[int]
+g.triangles(engine: EngineName | None = None) -> TriangleStats
+g.clustering_coefficient(engine: EngineName | None = None) -> list[float]
+
+# 可编程边精炼与同步多通道消息传播
+g.map_edges(kernel, *, nodes=None, node_name_col=None, vectors=None, vector_dim=None, sparse_features=None, top_k=0, threshold_tau=-3.4e38, direction="forward") -> Graph
+g.propagate(init_state, *, message, reduce="sum", update=None, active=None, direction="out_to_in", channels=None, nodes=None, node_name_col=None, vectors=None, vector_dim=None, sparse_features=None, max_iters=30, tol_l1=1e-6, engine=None) -> PropagateOutput
+
+# 持久化导出、PG 批量回写与 Cosmograph WebGL 可视化（顶层亦有同名 tg.export_* 函数）
+g.export_graphar(root_dir: str, chunk_nodes: int = 250_000) -> None
+g.export_ipc(ipc_path: str) -> None
+g.export_csv(csv_path: str, max_edges: int = 1_000) -> None
+g.export_pg(dsn: str, table: str) -> int
+g.export_node_scores_pg(dsn: str, table: str, scores: Sequence[float]) -> int
+g.export_node_labels_pg(dsn: str, table: str, labels: Sequence[int]) -> int
+g.layout_forceatlas2(iterations: int = 120, communities: Sequence[int] | None = None) -> tuple[list[float], list[float]]
+g.to_html(*, title="TideGraph Network Explorer", coords=None, communities=None, node_scores=None, max_nodes=100_000, max_edges=500_000, dark_mode=True) -> str
+g.export_html(html_path: str, *, title="TideGraph Network Explorer", coords=None, communities=None, node_scores=None, max_nodes=100_000, max_edges=500_000, dark_mode=True, open_browser=False) -> str
+g.to_cosmograph(*, coords=None, communities=None, node_scores=None, max_edges=None, **cosmo_kwargs) -> Any
+```
+
+---
+
+## 五、`FeatureSet`、`VectorSet`、`ImplicitGraph` 与异常体系
+
+```python
+# FeatureSet
+feats.num_nodes -> int
+feats.num_features -> int
+feats.is_disk_scanned -> bool
+feats.node_names() -> list[str] | None
+feats.implicit_ppr(seeds: list[int], alpha: float = 0.85, max_iters: int = 30, tol_l1: float = 1e-6, engine: EngineName | None = None) -> tuple[list[float], list[float]]
+feats.build_jaccard(top_k: int = 32, threshold_tau: float = 0.30, tile_nodes: int = 250_000, out_dir: str | None = None, return_disk_scanned: bool = False, engine: EngineName | None = None) -> Graph
+feats.build_minhash(top_k: int = 32, threshold_tau: float = 0.30, tile_nodes: int = 250_000, out_dir: str | None = None, return_disk_scanned: bool = False, engine: EngineName | None = None) -> Graph
+
+# VectorSet
+vecs.num_nodes -> int
+vecs.dim -> int
+vecs.build_cosine_knn(top_k: int = 32, threshold_tau: float = 0.45, tile_nodes: int = 250_000, out_dir: str | None = None, return_disk_scanned: bool = False, precision: Literal["f32", "f16"] = "f32", engine: EngineName | None = None) -> Graph
+
+# 自定义建边与零边虚拟图
+tg.build_edges(kernel, *, nodes=None, node_name_col=None, vectors=None, vector_dim=None, sparse_features=None, num_nodes=None, top_k=32, threshold_tau=0.0, direction="forward", blocking="all_pairs", tile_nodes=2048, engine=None) -> Graph
+ig = tg.ImplicitGraph(query_factors, *, dim=None, num_nodes=None, key_factors=None, feature_map="identity", node_names=None)
+# ig 支持: .num_nodes, .raw_dim, .effective_dim, .is_symmetric, .out_degrees(), .in_degrees(), .spmv_forward(x), .spmv_transpose(x), .pagerank(...), .ppr(seeds, ...), .hits(...), .eigenvector_centrality(...), .katz_centrality(...), .diffuse(signal, ...), .materialize_topk(top_k=16, threshold_tau=0.0)
+```
+
+### 类型化异常类层次（全部继承自 `tg.TideGraphError`）
+
+- `tg.InvalidArgumentError`：参数越界、列名不存在、包含 `NaN`/`Inf`/负权边、有向图含环无法拓扑排序等；
+- `tg.IoError`：文件不存在、Parquet/IPC/PostgreSQL/S3 读写失败；
+- `tg.BackendUnavailableError`：显式请求 `"gpu"` / `"cuda"` / `"distributed"` 但无物理显卡、未启用对应特性或集群不可达；
+- `tg.BackendUnsupportedError`：显式指定的后端不支持当前算子（如对 `leiden` 显式请求 `engine="gpu"`）；
+- `tg.TideGraphRuntimeError`：其他运行时错误。

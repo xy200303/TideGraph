@@ -10,8 +10,8 @@
 /* Library version. scripts/check_versions.py keeps it equal to the workspace Cargo.toml. */
 #define TG_VERSION_MAJOR 0
 #define TG_VERSION_MINOR 5
-#define TG_VERSION_PATCH 1
-#define TG_VERSION_STRING "0.5.1"
+#define TG_VERSION_PATCH 2
+#define TG_VERSION_STRING "0.5.2"
 
 #ifdef __cplusplus
 extern "C" {
@@ -73,9 +73,6 @@ typedef struct TgFeatureSet TgFeatureSet;
 typedef struct TgVectorSet TgVectorSet;
 typedef struct TgImplicitGraph TgImplicitGraph;
 typedef struct TgMetaStore TgMetaStore;
-
-/* Zero-allocation pairwise edge scoring callback (`true` emits edge `u -> v` with `*out_weight`). */
-typedef bool (*TgPairScoreFn)(uint32_t u, uint32_t v, const void* user_data, float* out_weight);
 
 typedef struct TgByteBuffer {
     uint8_t* data;
@@ -694,16 +691,6 @@ TgStatus tg_graph_layout_forceatlas2(
 );
 
 /* Programmable graph construction, edge mapping, synchronous message passing, and zero-edge ImplicitGraph. */
-TgStatus tg_build_pairwise_custom(
-    size_t num_nodes,
-    size_t top_k,
-    float threshold_tau,
-    bool directed,
-    TgPairScoreFn pair_fn,
-    const void* user_data,
-    TgGraph** out_graph
-);
-
 TgStatus tg_build_from_kernel_json(
     const char* nodes_json,
     const char* spec_json,
@@ -951,7 +938,7 @@ TgStatus tg_graph_leiden_roaring(
     double* out_modularity
 );
 
-/* Embedded pure-Rust redb MVCC vertex dictionary, watermark & crash-safe delta journal (`--features redb`). */
+/* Embedded pure-Rust redb MVCC space-scoped vertex dictionary & watermarks (`--features redb`). */
 TgStatus tg_meta_store_open(
     const char* db_path,
     TgMetaStore** out_store
@@ -998,32 +985,22 @@ TgStatus tg_meta_get_watermark_json(
     char** out_json
 );
 
-TgStatus tg_meta_append_delta(
+TgStatus tg_meta_intern_space_nodes(
     const TgMetaStore* store,
-    const char* graph_name,
-    int64_t seq_id,
-    const uint32_t* add_src,
-    const uint32_t* add_dst,
-    const float* add_weights,
-    size_t num_add,
-    const uint32_t* rem_src,
-    const uint32_t* rem_dst,
-    size_t num_rem
+    const char* space_id,
+    const char* const* keys,
+    size_t keys_len,
+    TgU32Buffer* out_ids
 );
 
-TgStatus tg_meta_apply_delta_to_graph(
+/* Resolve `ids` (`u32`) back to external vertex keys inside `space_id`; free `*out_keys` via `tg_node_names_free`. */
+TgStatus tg_meta_resolve_space_nodes(
     const TgMetaStore* store,
-    const char* graph_name,
-    TgGraph* graph,
-    bool* out_applied,
-    int64_t* out_max_seq_id
-);
-
-TgStatus tg_meta_clear_delta(
-    const TgMetaStore* store,
-    const char* graph_name,
-    int64_t max_seq_id,
-    size_t* out_removed_batches
+    const char* space_id,
+    const uint32_t* ids,
+    size_t ids_len,
+    char*** out_keys,
+    size_t* out_count
 );
 
 void tg_graph_free(TgGraph* graph);

@@ -21,8 +21,8 @@ pub use arrow_array::RecordBatch;
 pub use catalog::{CsrChunk, DiskGraphCatalog};
 pub use context_subgraph::{
     CausalNode, CausalSubgraphOpts, CausalSubgraphResult, CausalTimeOrder, ContextEdge,
-    ContextNode, ContextSubgraphOpts, ContextSubgraphResult, causal_subgraph_csr,
-    causal_subgraph_delta, causal_subgraph_snapshot, context_subgraph_catalog,
+    ContextNode, ContextSubgraphOpts, ContextSubgraphResult, causal_subgraph_catalog,
+    causal_subgraph_csr, causal_subgraph_delta, causal_subgraph_snapshot, context_subgraph_catalog,
     context_subgraph_csr, context_subgraph_delta, context_subgraph_snapshot,
 };
 pub use csv_stream::{
@@ -31,8 +31,8 @@ pub use csv_stream::{
     scan_graph_csv_with,
 };
 pub use dynamic::{
-    ArrowEdgeOpts, DeltaOverlay, PropertyPredicate, apply_predicate_to_array,
-    concat_record_batches, import_graph_arrow_batches, take_record_batch_rows,
+    ArrowEdgeOpts, DeltaOverlay, concat_record_batches, import_graph_arrow_batches,
+    take_record_batch_rows,
 };
 pub use encoder::{encode_features_csr, encode_features_slice};
 pub use error::{Error, Result};
@@ -40,7 +40,7 @@ pub use graph::{
     ArrowCsrView, BipartiteEntitySets, BipartiteFeatureSet, CsrGraph, CsrSimGraph, DenseVectorSet,
     EntityTileShard, IncomingCscIndex, VectorTileShard, type_mask_allows,
 };
-pub use meta_store::{LocalMetaStore, SnapshotWatermark, has_redb_store};
+pub use meta_store::{DEFAULT_META_SPACE_ID, LocalMetaStore, SnapshotWatermark, has_redb_store};
 pub use object_store_io::{
     RemoteGraphArMeta, clear_memory_objects, has_object_store_connector, import_graphar_uri,
     load_graphar_chunk_uri, put_memory_object, read_graphar_meta_uri,
@@ -65,7 +65,7 @@ pub use roaring_mask::{
 };
 pub use snapshot::{
     CompactionReport, DeltaEdgeRecord, GraphSnapshot, ManagedSpaceInfo, MicroDeltaSegment,
-    SnapshotSpace, SpaceManager,
+    SnapshotRowScratch, SnapshotSpace, SpaceManager,
 };
 pub use storage::{
     export_graph_csv, export_graph_graphar, export_graph_ipc, import_graph_csr, import_graph_csv,

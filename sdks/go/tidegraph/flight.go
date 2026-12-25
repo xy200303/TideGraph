@@ -20,10 +20,10 @@ import (
 	"google.golang.org/grpc/metadata"
 )
 
-// FlightConfig configures a pure-Go (`CGO_ENABLED=0` compatible) Apache Arrow Flight gRPC connection
-// to `tidegraphd --flight-listen <host:port>`.
-type FlightConfig struct {
-	// Addr is the `host:port` of `tidegraphd --flight-listen` (e.g. "127.0.0.1:8815").
+// ClientConfig configures a pure-Go (`CGO_ENABLED=0` compatible) unified gRPC + Apache Arrow Flight
+// connection to `tidegraphd --listen <host:port>`.
+type ClientConfig struct {
+	// Addr is the `host:port` of `tidegraphd --listen` (e.g. "127.0.0.1:7687").
 	Addr string
 	// Token is an optional shared authentication token sent via `Authorization: Bearer <token>`.
 	Token string
@@ -31,58 +31,6 @@ type FlightConfig struct {
 	MaxMsgBytes int
 	// DialOpts overrides or extends gRPC dial options (defaults to insecure transport when omitted).
 	DialOpts []grpc.DialOption
-}
-
-// FlightPingStatus reports capabilities and hosted graphs returned by `DoAction("ping")`.
-type FlightPingStatus struct {
-	Status       string   `json:"status"`
-	Version      string   `json:"version"`
-	Engine       string   `json:"engine"`
-	Graphs       []string `json:"graphs"`
-	HasPostgres  bool     `json:"has_postgres"`
-	HasRedb      bool     `json:"has_redb"`
-	HasMetaStore bool     `json:"has_meta_store"`
-}
-
-// HostedGraphInfo describes a named Graph hosted inside `tidegraphd`.
-type HostedGraphInfo struct {
-	Name              string `json:"name"`
-	NumNodes          int    `json:"num_nodes"`
-	NumEdges          int    `json:"num_edges"`
-	Directed          bool   `json:"directed"`
-	DiskScanned       bool   `json:"disk_scanned"`
-	PendingDeltaEdges int    `json:"pending_delta_edges"`
-}
-
-// FlightLoadRequest instructs `tidegraphd` to import or lazy-scan a named graph (`DoAction("load_graph")`).
-type FlightLoadRequest struct {
-	Name            string `json:"name"`
-	Format          string `json:"format"` // "csv", "scan_csv", "graphar", "scan_graphar", "ipc", "scan_ipc", "pg", "scan_pg", "edges"
-	Path            string `json:"path,omitempty"`
-	DSN             string `json:"dsn,omitempty"`
-	Query           string `json:"query,omitempty"`
-	Directed        bool   `json:"directed"`
-	HasHeader       bool   `json:"has_header"`
-	SrcCol          string `json:"src_col,omitempty"`
-	DstCol          string `json:"dst_col,omitempty"`
-	WeightCol       string `json:"weight_col,omitempty"`
-	CacheDir        string `json:"cache_dir,omitempty"`
-	ChunkNodes      int    `json:"chunk_nodes,omitempty"`
-	NumNodesHint    int    `json:"num_nodes_hint,omitempty"`
-	DirectNodeIDs   bool   `json:"direct_node_ids,omitempty"`
-	Edges           []Edge `json:"-"`
-	ReplayMetaDelta bool   `json:"replay_meta_delta,omitempty"`
-}
-
-// FlightDeltaRequest applies incremental `DeltaOverlay` mutations and optional Arrow IPC compaction
-// (`DoAction("mutate_delta")`).
-type FlightDeltaRequest struct {
-	Name         string
-	AddEdges     []Edge
-	RemoveEdges  [][2]uint32
-	SeqID        *int64
-	Compact      bool
-	CompactToIPC string
 }
 
 // FlightPageRankOptions configures remote `PageRank` or `PPR` over Arrow Flight (`DoGet`).
@@ -134,10 +82,10 @@ type FlightSubgraph struct {
 	Edges    []Edge
 }
 
-// FlightClient communicates with `tidegraphd --listen` using both strongly-typed
+// Client communicates with `tidegraphd --listen` using both strongly-typed
 // `tidegraph.v1.TideGraphService` Protobuf gRPC and official Apache Arrow Flight (`FlightService`)
 // over a single shared HTTP/2 `*grpc.ClientConn` (`100% CGO_ENABLED=0` compatible).
-type FlightClient struct {
+type Client struct {
 	mu     sync.RWMutex
 	addr   string
 	conn   *grpc.ClientConn
@@ -156,11 +104,11 @@ func normalizeDialAddr(raw string) string {
 	return trimmed
 }
 
-// DialFlight opens a unified gRPC + Apache Arrow Flight client connection to `tidegraphd`.
-func DialFlight(cfg FlightConfig) (*FlightClient, error) {
+// Dial opens a unified single-port `CGO_ENABLED=0` gRPC + Apache Arrow Flight client connection to `tidegraphd`.
+func Dial(cfg ClientConfig) (*Client, error) {
 	addr := normalizeDialAddr(cfg.Addr)
 	if addr == "" {
-		return nil, fmt.Errorf("%w: FlightConfig.Addr must not be empty", ErrInvalidConfig)
+		return nil, fmt.Errorf("%w: ClientConfig.Addr must not be empty", ErrInvalidConfig)
 	}
 	maxBytes := cfg.MaxMsgBytes
 	if maxBytes <= 0 {
@@ -182,7 +130,7 @@ func DialFlight(cfg FlightConfig) (*FlightClient, error) {
 		return nil, err
 	}
 	cl := flight.NewClientFromConn(conn, nil)
-	return &FlightClient{
+	return &Client{
 		addr:   addr,
 		conn:   conn,
 		client: cl,
@@ -190,180 +138,65 @@ func DialFlight(cfg FlightConfig) (*FlightClient, error) {
 	}, nil
 }
 
-func (fc *FlightClient) grpcConnCtx(ctx context.Context) (*grpc.ClientConn, context.Context, error) {
+func (c *Client) grpcConnCtx(ctx context.Context) (*grpc.ClientConn, context.Context, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	fc.mu.RLock()
-	defer fc.mu.RUnlock()
-	if fc.closed {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.closed {
 		return nil, nil, ErrClosedHandle
 	}
-	if fc.token != "" {
-		ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+fc.token)
+	if c.token != "" {
+		ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+c.token)
 	}
-	return fc.conn, ctx, nil
+	return c.conn, ctx, nil
 }
 
-func (fc *FlightClient) authCtx(ctx context.Context) (flight.Client, context.Context, error) {
+func (c *Client) authCtx(ctx context.Context) (flight.Client, context.Context, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	fc.mu.RLock()
-	defer fc.mu.RUnlock()
-	if fc.closed {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.closed {
 		return nil, nil, ErrClosedHandle
 	}
-	if fc.token != "" {
-		ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+fc.token)
+	if c.token != "" {
+		ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+c.token)
 	}
-	return fc.client, ctx, nil
-}
-
-func (fc *FlightClient) doActionJSON(ctx context.Context, actionType string, reqBody any, out any) error {
-	cl, rpcCtx, err := fc.authCtx(ctx)
-	if err != nil {
-		return err
-	}
-	var payload []byte
-	if reqBody != nil {
-		payload, err = json.Marshal(reqBody)
-		if err != nil {
-			return err
-		}
-	}
-	stream, err := cl.DoAction(rpcCtx, &flight.Action{
-		Type: actionType,
-		Body: payload,
-	})
-	if err != nil {
-		return err
-	}
-	res, err := stream.Recv()
-	if err != nil {
-		return err
-	}
-	// Drain trailing EOF cleanly so the HTTP/2 stream returns to the pool immediately.
-	_, _ = stream.Recv()
-	if out != nil {
-		if err := json.Unmarshal(res.GetBody(), out); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// Ping queries `tidegraphd` status, version, active engine, capabilities, and hosted graph names.
-func (fc *FlightClient) Ping(ctx context.Context) (FlightPingStatus, error) {
-	var out FlightPingStatus
-	err := fc.doActionJSON(ctx, "ping", nil, &out)
-	return out, err
-}
-
-// ListGraphs lists all named graphs currently hosted in `tidegraphd`.
-func (fc *FlightClient) ListGraphs(ctx context.Context) ([]HostedGraphInfo, error) {
-	var out []HostedGraphInfo
-	err := fc.doActionJSON(ctx, "list_graphs", nil, &out)
-	return out, err
-}
-
-// LoadGraph loads or lazy-scans a graph inside `tidegraphd` from CSV, GraphAr, Arrow IPC, PostgreSQL, or inline edges.
-func (fc *FlightClient) LoadGraph(ctx context.Context, req FlightLoadRequest) (HostedGraphInfo, error) {
-	type wireLoad struct {
-		FlightLoadRequest
-		WireEdges [][3]any `json:"edges,omitempty"`
-	}
-	w := wireLoad{FlightLoadRequest: req}
-	if len(req.Edges) > 0 {
-		w.WireEdges = make([][3]any, len(req.Edges))
-		for i, e := range req.Edges {
-			w.WireEdges[i] = [3]any{e.Src, e.Dst, e.Weight}
-		}
-	}
-	var out HostedGraphInfo
-	err := fc.doActionJSON(ctx, "load_graph", w, &out)
-	return out, err
-}
-
-// MutateDelta inserts or removes edges in `O(1)` per edge via `DeltaOverlay` on a hosted graph,
-// optionally streaming a linear-merged snapshot to Arrow IPC (`CompactToIPC`).
-func (fc *FlightClient) MutateDelta(ctx context.Context, req FlightDeltaRequest) (HostedGraphInfo, error) {
-	addWire := make([][3]any, len(req.AddEdges))
-	for i, e := range req.AddEdges {
-		addWire[i] = [3]any{e.Src, e.Dst, e.Weight}
-	}
-	removeWire := req.RemoveEdges
-	if removeWire == nil {
-		removeWire = [][2]uint32{}
-	}
-	body := map[string]any{
-		"name":         req.Name,
-		"add_edges":    addWire,
-		"remove_edges": removeWire,
-		"compact":      req.Compact,
-	}
-	if req.SeqID != nil {
-		body["seq_id"] = *req.SeqID
-	}
-	if req.CompactToIPC != "" {
-		body["compact_to_ipc"] = req.CompactToIPC
-	}
-	var out HostedGraphInfo
-	err := fc.doActionJSON(ctx, "mutate_delta", body, &out)
-	return out, err
-}
-
-// DropGraph unloads a named graph from `tidegraphd`.
-func (fc *FlightClient) DropGraph(ctx context.Context, graphName string) (bool, error) {
-	var out struct {
-		Dropped bool `json:"dropped"`
-	}
-	err := fc.doActionJSON(ctx, "drop_graph", map[string]string{"name": graphName}, &out)
-	return out.Dropped, err
-}
-
-// InternNodes interns external string/UUID vertex keys into dense `uint32` IDs when `tidegraphd`
-// was started with `--meta-db <redb_path>`.
-func (fc *FlightClient) InternNodes(ctx context.Context, keys []string) ([]uint32, error) {
-	if keys == nil {
-		keys = []string{}
-	}
-	var out struct {
-		IDs []uint32 `json:"ids"`
-	}
-	err := fc.doActionJSON(ctx, "intern_nodes", map[string]any{"keys": keys}, &out)
-	return out.IDs, err
+	return c.client, ctx, nil
 }
 
 // PutArrowRecords streams pre-built Apache Arrow `RecordBatch`es to `tidegraphd` via `DoPut`
-// to create, replace, or incrementally append (`appendDelta == true`) edges on `graphName`.
-func (fc *FlightClient) PutArrowRecords(
+// to mount, replace, or incrementally append (`appendDelta == true`) edges on `spaceID`.
+func (c *Client) PutArrowRecords(
 	ctx context.Context,
-	graphName string,
+	spaceID string,
 	directed bool,
 	appendDelta bool,
 	schema *arrow.Schema,
 	records []arrow.Record,
-) (HostedGraphInfo, error) {
-	if strings.TrimSpace(graphName) == "" || schema == nil {
-		return HostedGraphInfo{}, ErrInvalidConfig
+) (SpaceInfo, error) {
+	if strings.TrimSpace(spaceID) == "" || schema == nil {
+		return SpaceInfo{}, ErrInvalidConfig
 	}
-	cl, rpcCtx, err := fc.authCtx(ctx)
+	cl, rpcCtx, err := c.authCtx(ctx)
 	if err != nil {
-		return HostedGraphInfo{}, err
+		return SpaceInfo{}, err
 	}
 	putStream, err := cl.DoPut(rpcCtx)
 	if err != nil {
-		return HostedGraphInfo{}, err
+		return SpaceInfo{}, err
 	}
 
 	cmdBytes, err := json.Marshal(map[string]any{
-		"name":     graphName,
+		"name":     spaceID,
 		"directed": directed,
 		"append":   appendDelta,
 	})
 	if err != nil {
-		return HostedGraphInfo{}, err
+		return SpaceInfo{}, err
 	}
 
 	writer := flight.NewRecordWriter(putStream, ipc.WithSchema(schema))
@@ -374,26 +207,26 @@ func (fc *FlightClient) PutArrowRecords(
 	for _, rec := range records {
 		if err := writer.Write(rec); err != nil {
 			_ = writer.Close()
-			return HostedGraphInfo{}, err
+			return SpaceInfo{}, err
 		}
 	}
 	if err := writer.Close(); err != nil {
-		return HostedGraphInfo{}, err
+		return SpaceInfo{}, err
 	}
 	if err := putStream.CloseSend(); err != nil {
-		return HostedGraphInfo{}, err
+		return SpaceInfo{}, err
 	}
 
 	putRes, err := putStream.Recv()
 	if err != nil && err != io.EOF {
-		return HostedGraphInfo{}, err
+		return SpaceInfo{}, err
 	}
 	_, _ = putStream.Recv()
 
-	var info HostedGraphInfo
+	var info SpaceInfo
 	if putRes != nil && len(putRes.GetAppMetadata()) > 0 {
 		if err := json.Unmarshal(putRes.GetAppMetadata(), &info); err != nil {
-			return HostedGraphInfo{}, err
+			return SpaceInfo{}, err
 		}
 	}
 	return info, nil
@@ -401,13 +234,13 @@ func (fc *FlightClient) PutArrowRecords(
 
 // PutEdges builds an Apache Arrow `RecordBatch` (`src: uint32, dst: uint32, weight: float32`)
 // and streams it to `tidegraphd` over `DoPut`.
-func (fc *FlightClient) PutEdges(
+func (c *Client) PutEdges(
 	ctx context.Context,
-	graphName string,
+	spaceID string,
 	edges []Edge,
 	directed bool,
 	appendDelta bool,
-) (HostedGraphInfo, error) {
+) (SpaceInfo, error) {
 	mem := memory.DefaultAllocator
 	schema := arrow.NewSchema([]arrow.Field{
 		{Name: "src", Type: arrow.PrimitiveTypes.Uint32, Nullable: false},
@@ -441,13 +274,13 @@ func (fc *FlightClient) PutEdges(
 	rec := array.NewRecord(schema, []arrow.Array{srcArr, dstArr, wtArr}, int64(len(edges)))
 	defer rec.Release()
 
-	return fc.PutArrowRecords(ctx, graphName, directed, appendDelta, schema, []arrow.Record{rec})
+	return c.PutArrowRecords(ctx, spaceID, directed, appendDelta, schema, []arrow.Record{rec})
 }
 
 // QueryRecordReader executes an arbitrary JSON query ticket via `DoGet` and returns a streaming
 // Apache Arrow `*flight.Reader` (caller must call `reader.Release()` when done).
-func (fc *FlightClient) QueryRecordReader(ctx context.Context, ticketJSON []byte) (*flight.Reader, error) {
-	cl, rpcCtx, err := fc.authCtx(ctx)
+func (c *Client) QueryRecordReader(ctx context.Context, ticketJSON []byte) (*flight.Reader, error) {
+	cl, rpcCtx, err := c.authCtx(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -458,10 +291,10 @@ func (fc *FlightClient) QueryRecordReader(ctx context.Context, ticketJSON []byte
 	return flight.NewRecordReader(stream)
 }
 
-func (fc *FlightClient) queryScores(
+func (c *Client) queryScores(
 	ctx context.Context,
 	op string,
-	graphName string,
+	spaceID string,
 	seeds []uint32,
 	opts FlightPageRankOptions,
 ) ([]NodeScore, error) {
@@ -478,7 +311,7 @@ func (fc *FlightClient) queryScores(
 		tol = 1e-6
 	}
 	ticket := map[string]any{
-		"graph":        graphName,
+		"graph":        spaceID,
 		"op":           op,
 		"alpha":        alpha,
 		"max_iters":    maxIters,
@@ -505,7 +338,7 @@ func (fc *FlightClient) queryScores(
 		return nil, err
 	}
 
-	rdr, err := fc.QueryRecordReader(ctx, rawTicket)
+	rdr, err := c.QueryRecordReader(ctx, rawTicket)
 	if err != nil {
 		return nil, err
 	}
@@ -534,22 +367,22 @@ func (fc *FlightClient) queryScores(
 }
 
 // PageRank executes remote PageRank (optionally masked by `opts.RoaringMask`) and streams back Arrow scores.
-func (fc *FlightClient) PageRank(ctx context.Context, graphName string, opts FlightPageRankOptions) ([]NodeScore, error) {
-	return fc.queryScores(ctx, "pagerank", graphName, nil, opts)
+func (c *Client) PageRank(ctx context.Context, spaceID string, opts FlightPageRankOptions) ([]NodeScore, error) {
+	return c.queryScores(ctx, "pagerank", spaceID, nil, opts)
 }
 
 // PPR executes remote Personalized PageRank from `seeds` (optionally masked by `opts.RoaringMask`)
 // and streams back Arrow scores.
-func (fc *FlightClient) PPR(ctx context.Context, graphName string, seeds []uint32, opts FlightPageRankOptions) ([]NodeScore, error) {
-	return fc.queryScores(ctx, "ppr", graphName, seeds, opts)
+func (c *Client) PPR(ctx context.Context, spaceID string, seeds []uint32, opts FlightPageRankOptions) ([]NodeScore, error) {
+	return c.queryScores(ctx, "ppr", spaceID, seeds, opts)
 }
 
-func (fc *FlightClient) queryU32Column(ctx context.Context, ticket map[string]any) ([]uint32, arrow.Metadata, error) {
+func (c *Client) queryU32Column(ctx context.Context, ticket map[string]any) ([]uint32, arrow.Metadata, error) {
 	rawTicket, err := json.Marshal(ticket)
 	if err != nil {
 		return nil, arrow.Metadata{}, err
 	}
-	rdr, err := fc.QueryRecordReader(ctx, rawTicket)
+	rdr, err := c.QueryRecordReader(ctx, rawTicket)
 	if err != nil {
 		return nil, arrow.Metadata{}, err
 	}
@@ -572,9 +405,9 @@ func (fc *FlightClient) queryU32Column(ctx context.Context, ticket map[string]an
 }
 
 // BFS executes remote Breadth-First Search from `source` (optionally masked by `roaringMask`).
-func (fc *FlightClient) BFS(ctx context.Context, graphName string, source uint32, roaringMask []byte, engine string) ([]uint32, error) {
+func (c *Client) BFS(ctx context.Context, spaceID string, source uint32, roaringMask []byte, engine string) ([]uint32, error) {
 	t := map[string]any{
-		"graph":  graphName,
+		"graph":  spaceID,
 		"op":     "bfs",
 		"source": source,
 	}
@@ -584,18 +417,18 @@ func (fc *FlightClient) BFS(ctx context.Context, graphName string, source uint32
 	if len(roaringMask) > 0 {
 		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)
 	}
-	vals, _, err := fc.queryU32Column(ctx, t)
+	vals, _, err := c.queryU32Column(ctx, t)
 	return vals, err
 }
 
 // Leiden executes remote Leiden community detection (optionally masked by `roaringMask`),
 // returning `(labels, modularity)`.
-func (fc *FlightClient) Leiden(ctx context.Context, graphName string, resolution float32, roaringMask []byte, engine string) ([]uint32, float64, error) {
+func (c *Client) Leiden(ctx context.Context, spaceID string, resolution float32, roaringMask []byte, engine string) ([]uint32, float64, error) {
 	if resolution <= 0 {
 		resolution = 1.0
 	}
 	t := map[string]any{
-		"graph":      graphName,
+		"graph":      spaceID,
 		"op":         "leiden",
 		"resolution": resolution,
 	}
@@ -605,7 +438,7 @@ func (fc *FlightClient) Leiden(ctx context.Context, graphName string, resolution
 	if len(roaringMask) > 0 {
 		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)
 	}
-	labels, meta, err := fc.queryU32Column(ctx, t)
+	labels, meta, err := c.queryU32Column(ctx, t)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -616,24 +449,24 @@ func (fc *FlightClient) Leiden(ctx context.Context, graphName string, resolution
 	return labels, mod, nil
 }
 
-// WCC executes remote Weakly Connected Components over Arrow Flight (optionally masked by `roaringMask`).
-func (fc *FlightClient) WCC(ctx context.Context, graphName string, engine string) ([]uint32, error) {
+// WCC executes remote Weakly Connected Components over Arrow Flight.
+func (c *Client) WCC(ctx context.Context, spaceID string, engine string) ([]uint32, error) {
 	t := map[string]any{
-		"graph": graphName,
+		"graph": spaceID,
 		"op":    "wcc",
 	}
 	if engine != "" {
 		t["engine"] = engine
 	}
-	vals, _, err := fc.queryU32Column(ctx, t)
+	vals, _, err := c.queryU32Column(ctx, t)
 	return vals, err
 }
 
 // SSSP executes remote Single-Source Shortest Paths (`Delta-Stepping` / `Dijkstra`) from `source`
 // (optionally restricted to `roaringMask`), returning `0..N` distances (`+Inf` for unreachable or masked-out vertices).
-func (fc *FlightClient) SSSP(ctx context.Context, graphName string, source uint32, delta float32, roaringMask []byte, engine string) ([]float32, error) {
+func (c *Client) SSSP(ctx context.Context, spaceID string, source uint32, delta float32, roaringMask []byte, engine string) ([]float32, error) {
 	t := map[string]any{
-		"graph":  graphName,
+		"graph":  spaceID,
 		"op":     "sssp",
 		"source": source,
 	}
@@ -650,7 +483,7 @@ func (fc *FlightClient) SSSP(ctx context.Context, graphName string, source uint3
 	if err != nil {
 		return nil, err
 	}
-	rdr, err := fc.QueryRecordReader(ctx, rawTicket)
+	rdr, err := c.QueryRecordReader(ctx, rawTicket)
 	if err != nil {
 		return nil, err
 	}
@@ -673,9 +506,9 @@ func (fc *FlightClient) SSSP(ctx context.Context, graphName string, source uint3
 
 // KCore executes remote K-Core decomposition (`op="kcore"`, optionally restricted to `roaringMask`),
 // returning `(coreness, maxCore)` (`math.MaxUint32` for masked-out vertices).
-func (fc *FlightClient) KCore(ctx context.Context, graphName string, roaringMask []byte, engine string) ([]uint32, uint32, error) {
+func (c *Client) KCore(ctx context.Context, spaceID string, roaringMask []byte, engine string) ([]uint32, uint32, error) {
 	t := map[string]any{
-		"graph": graphName,
+		"graph": spaceID,
 		"op":    "kcore",
 	}
 	if engine != "" {
@@ -684,7 +517,7 @@ func (fc *FlightClient) KCore(ctx context.Context, graphName string, roaringMask
 	if len(roaringMask) > 0 {
 		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)
 	}
-	cores, meta, err := fc.queryU32Column(ctx, t)
+	cores, meta, err := c.queryU32Column(ctx, t)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -699,9 +532,9 @@ func (fc *FlightClient) KCore(ctx context.Context, graphName string, roaringMask
 
 // SCC executes remote Strongly Connected Components (`op="scc"`, optionally restricted to `roaringMask`),
 // returning `(componentLabels, numComponents)` (`math.MaxUint32` for masked-out vertices).
-func (fc *FlightClient) SCC(ctx context.Context, graphName string, roaringMask []byte, engine string) ([]uint32, int, error) {
+func (c *Client) SCC(ctx context.Context, spaceID string, roaringMask []byte, engine string) ([]uint32, int, error) {
 	t := map[string]any{
-		"graph": graphName,
+		"graph": spaceID,
 		"op":    "scc",
 	}
 	if engine != "" {
@@ -710,7 +543,7 @@ func (fc *FlightClient) SCC(ctx context.Context, graphName string, roaringMask [
 	if len(roaringMask) > 0 {
 		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)
 	}
-	labels, meta, err := fc.queryU32Column(ctx, t)
+	labels, meta, err := c.queryU32Column(ctx, t)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -723,9 +556,9 @@ func (fc *FlightClient) SCC(ctx context.Context, graphName string, roaringMask [
 
 // Betweenness executes remote exact (`kSamples == 0`) or K-pivot sampled (`kSamples > 0`) Brandes
 // Betweenness Centrality (`op="betweenness"`, optionally restricted to `roaringMask`).
-func (fc *FlightClient) Betweenness(ctx context.Context, graphName string, kSamples int, normalized bool, roaringMask []byte, engine string) ([]NodeScore, error) {
+func (c *Client) Betweenness(ctx context.Context, spaceID string, kSamples int, normalized bool, roaringMask []byte, engine string) ([]NodeScore, error) {
 	t := map[string]any{
-		"graph":      graphName,
+		"graph":      spaceID,
 		"op":         "betweenness",
 		"k_samples":  kSamples,
 		"normalized": normalized,
@@ -740,7 +573,7 @@ func (fc *FlightClient) Betweenness(ctx context.Context, graphName string, kSamp
 	if err != nil {
 		return nil, err
 	}
-	rdr, err := fc.QueryRecordReader(ctx, rawTicket)
+	rdr, err := c.QueryRecordReader(ctx, rawTicket)
 	if err != nil {
 		return nil, err
 	}
@@ -769,7 +602,7 @@ func (fc *FlightClient) Betweenness(ctx context.Context, graphName string, kSamp
 }
 
 // HITS executes remote Kleinberg Hub & Authority centrality (`op="hits"`, optionally restricted to `roaringMask`).
-func (fc *FlightClient) HITS(ctx context.Context, graphName string, maxIters uint32, tol float32, roaringMask []byte, engine string) ([]FlightHITSNode, error) {
+func (c *Client) HITS(ctx context.Context, spaceID string, maxIters uint32, tol float32, roaringMask []byte, engine string) ([]FlightHITSNode, error) {
 	if maxIters == 0 {
 		maxIters = 50
 	}
@@ -777,7 +610,7 @@ func (fc *FlightClient) HITS(ctx context.Context, graphName string, maxIters uin
 		tol = 1e-6
 	}
 	t := map[string]any{
-		"graph":     graphName,
+		"graph":     spaceID,
 		"op":        "hits",
 		"max_iters": maxIters,
 		"tol":       tol,
@@ -792,7 +625,7 @@ func (fc *FlightClient) HITS(ctx context.Context, graphName string, maxIters uin
 	if err != nil {
 		return nil, err
 	}
-	rdr, err := fc.QueryRecordReader(ctx, rawTicket)
+	rdr, err := c.QueryRecordReader(ctx, rawTicket)
 	if err != nil {
 		return nil, err
 	}
@@ -827,7 +660,7 @@ func (fc *FlightClient) HITS(ctx context.Context, graphName string, maxIters uin
 
 // Propagate executes declarative generalized semiring / synchronous message passing (`op="propagate"`,
 // optionally restricted to `roaringMask`) and decodes single- or multi-channel `ch_0..ch_{C-1}` outputs.
-func (fc *FlightClient) Propagate(ctx context.Context, graphName string, spec any, maxIters uint32, tolL1 float32, roaringMask []byte, engine string) (FlightPropagateResult, error) {
+func (c *Client) Propagate(ctx context.Context, spaceID string, spec any, maxIters uint32, tolL1 float32, roaringMask []byte, engine string) (FlightPropagateResult, error) {
 	if maxIters == 0 {
 		maxIters = 50
 	}
@@ -835,7 +668,7 @@ func (fc *FlightClient) Propagate(ctx context.Context, graphName string, spec an
 		tolL1 = 1e-6
 	}
 	t := map[string]any{
-		"graph":     graphName,
+		"graph":     spaceID,
 		"op":        "propagate",
 		"spec":      spec,
 		"max_iters": maxIters,
@@ -851,7 +684,7 @@ func (fc *FlightClient) Propagate(ctx context.Context, graphName string, spec an
 	if err != nil {
 		return FlightPropagateResult{}, err
 	}
-	rdr, err := fc.QueryRecordReader(ctx, rawTicket)
+	rdr, err := c.QueryRecordReader(ctx, rawTicket)
 	if err != nil {
 		return FlightPropagateResult{}, err
 	}
@@ -887,18 +720,18 @@ func (fc *FlightClient) Propagate(ctx context.Context, graphName string, spec an
 			res.Channels = numCh
 		}
 		chCols := make([]*array.Float32, numCh)
-		for c := 0; c < numCh; c++ {
-			fcCol, cOK := rec.Column(c + 1).(*array.Float32)
+		for ch := 0; ch < numCh; ch++ {
+			fcCol, cOK := rec.Column(ch + 1).(*array.Float32)
 			if !cOK {
-				return FlightPropagateResult{}, fmt.Errorf("tidegraph flight: propagate col %d is %T", c+1, rec.Column(c+1))
+				return FlightPropagateResult{}, fmt.Errorf("tidegraph flight: propagate col %d is %T", ch+1, rec.Column(ch+1))
 			}
-			chCols[c] = fcCol
+			chCols[ch] = fcCol
 		}
 		n := int(rec.NumRows())
 		for i := 0; i < n; i++ {
 			ch := make([]float32, numCh)
-			for c := 0; c < numCh; c++ {
-				ch[c] = chCols[c].Value(i)
+			for k := 0; k < numCh; k++ {
+				ch[k] = chCols[k].Value(i)
 			}
 			res.Nodes = append(res.Nodes, FlightPropagateNode{
 				NodeID:   idsCol.Value(i),
@@ -912,12 +745,12 @@ func (fc *FlightClient) Propagate(ctx context.Context, graphName string, spec an
 	return res, nil
 }
 
-func (fc *FlightClient) queryEdgeSubgraph(ctx context.Context, ticket map[string]any) (FlightSubgraph, error) {
+func (c *Client) queryEdgeSubgraph(ctx context.Context, ticket map[string]any) (FlightSubgraph, error) {
 	rawTicket, err := json.Marshal(ticket)
 	if err != nil {
 		return FlightSubgraph{}, err
 	}
-	rdr, err := fc.QueryRecordReader(ctx, rawTicket)
+	rdr, err := c.QueryRecordReader(ctx, rawTicket)
 	if err != nil {
 		return FlightSubgraph{}, err
 	}
@@ -957,9 +790,9 @@ func (fc *FlightClient) queryEdgeSubgraph(ctx context.Context, ticket map[string
 
 // Subgraph extracts a `hops`-hop local neighborhood around `seeds` (optionally restricted to `roaringMask`)
 // and streams back its Arrow edge batch.
-func (fc *FlightClient) Subgraph(ctx context.Context, graphName string, seeds []uint32, hops int, roaringMask []byte) (FlightSubgraph, error) {
+func (c *Client) Subgraph(ctx context.Context, spaceID string, seeds []uint32, hops int, roaringMask []byte) (FlightSubgraph, error) {
 	t := map[string]any{
-		"graph": graphName,
+		"graph": spaceID,
 		"op":    "subgraph",
 		"seeds": seeds,
 		"hops":  hops,
@@ -967,29 +800,29 @@ func (fc *FlightClient) Subgraph(ctx context.Context, graphName string, seeds []
 	if len(roaringMask) > 0 {
 		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)
 	}
-	return fc.queryEdgeSubgraph(ctx, t)
+	return c.queryEdgeSubgraph(ctx, t)
 }
 
 // FilterNodes extracts the induced subgraph over vertices in portable `roaringMask` bytes.
-func (fc *FlightClient) FilterNodes(ctx context.Context, graphName string, roaringMask []byte) (FlightSubgraph, error) {
+func (c *Client) FilterNodes(ctx context.Context, spaceID string, roaringMask []byte) (FlightSubgraph, error) {
 	if len(roaringMask) == 0 {
 		return FlightSubgraph{}, ErrInvalidConfig
 	}
-	return fc.queryEdgeSubgraph(ctx, map[string]any{
-		"graph":            graphName,
+	return c.queryEdgeSubgraph(ctx, map[string]any{
+		"graph":            spaceID,
 		"op":               "filter_nodes",
 		"roaring_mask_hex": hex.EncodeToString(roaringMask),
 	})
 }
 
-// Close closes the underlying Arrow Flight gRPC connection idempotently.
-func (fc *FlightClient) Close() error {
-	fc.mu.Lock()
-	defer fc.mu.Unlock()
-	if !fc.closed {
-		fc.closed = true
-		if fc.client != nil {
-			return fc.client.Close()
+// Close closes the underlying unified gRPC + Arrow Flight connection idempotently.
+func (c *Client) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.closed {
+		c.closed = true
+		if c.client != nil {
+			return c.client.Close()
 		}
 	}
 	return nil

@@ -61,7 +61,8 @@ export default app.config({
         links: [
           { url: base + '/guide/quickstart', text: en ? 'Guides' : '使用指南', on: 'nav' },
           { url: base + '/guide/algorithms', text: en ? 'Algorithms' : '构图与算法', on: 'nav' },
-          { url: base + '/sdk/python', text: 'SDK', on: 'nav' },
+          { url: base + '/sdk/python', text: 'SDK & API', on: 'nav' },
+          { url: base + '/architecture/internals', text: en ? 'Architecture' : '架构与选型', on: 'nav' },
           { url: base + '/architecture/benchmarks', text: en ? 'Benchmarks' : '实测报告', on: 'nav' },
         ],
       }

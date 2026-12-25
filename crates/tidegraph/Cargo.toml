@@ -28,10 +28,6 @@ flight = ["tg-distributed/flight"]
 name = "powerlaw_parity"
 path = "../../tests/parity/powerlaw_parity.rs"
 
-[[bin]]
-name = "graph_mining_bench"
-path = "../../benchmarks/graph_mining_bench.rs"
-
 [[example]]
 name = "competitor_bench"
 path = "../../benchmarks/competitor_bench.rs"

@@ -26,7 +26,7 @@ const overview = [
   '',
   '> ' + home.en.description,
   '',
-  `Version ${version}. Dual-state Graph handle (InMemory 64B-aligned CSR + <1 MB DiskScanned out-of-core streaming), zero-libpq PostgreSQL binary COPY & pgvector streaming (import_pg, scan_pg, load_vectors_pg, export_pg), zero-base-copy DeltaOverlay local subgraphs & compact_to_ipc snapshots, 26 built-in operators, programmable @edge_kernel and Graph.propagate rules, zero-edge ImplicitGraph, and standalone Cosmograph WebGL HTML export across Python, Rust, Go, C++20 and 105-symbol C99 ABI.`,
+  `Version ${version}. Dual-state Graph handle (InMemory 64B-aligned CSR + <1 MB DiskScanned out-of-core streaming), zero-libpq PostgreSQL binary COPY & pgvector streaming (import_pg, scan_pg, load_vectors_pg, export_pg), lock-free MVCC SnapshotSpace & zero-base-copy DeltaOverlay subgraphs, ContextSubgraph & CausalSubgraph, RoaringBitmap masks, 26 built-in operators, programmable @edge_kernel and Graph.propagate rules, zero-edge ImplicitGraph, and standalone Cosmograph WebGL HTML export across Python, Rust, Go, C++20 and 132-symbol C99 ABI.`,
 ]
 
 const references = [
@@ -36,11 +36,16 @@ const references = [
   `- [PyPI package (tidegraph)](${pypi})`,
   `- [Quickstart](${origin}/en/guide/quickstart)`,
   `- [Loading & Storage](${origin}/en/guide/loading-graphs)`,
-  `- [Algorithms & Programmable Kernels](${origin}/en/guide/algorithms)`,
+  `- [Algorithms & Construction](${origin}/en/guide/algorithms)`,
+  `- [Programmable Rules & ImplicitGraph](${origin}/en/guide/programmable)`,
+  `- [Dynamic Delta, GraphRAG, Causal & Visualization](${origin}/en/guide/dynamic-and-rag)`,
   `- [Out-of-Core Streaming](${origin}/en/scale/out-of-core)`,
   `- [GPU Backends](${origin}/en/scale/gpu-acceleration)`,
-  `- [Distributed Workers & GraphScope](${origin}/en/scale/distributed-ring)`,
-  `- [Track-by-Track Benchmark Report (PDF, 20 pages)](${origin}${report})`,
+  `- [tidegraphd Server & Remote API](${origin}/en/scale/server)`,
+  `- [Distributed Workers & GraphScope](${origin}/en/scale/distributed)`,
+  `- [System Architecture](${origin}/en/architecture/internals)`,
+  `- [Technology Stack & Trade-offs](${origin}/en/architecture/tech-stack)`,
+  `- [Track-by-Track Benchmark Report (PDF, 26 pages)](${origin}${report})`,
   `- [Agent Skill Specification](${origin}/SKILL.md)`,
   `- [Compact API Summary](${origin}/llms-small.txt)`,
 ]
@@ -103,7 +108,7 @@ write('llms-small.txt', [
   '- `import_csv`, `import_pg`, `import_edges`, `import_csr`, `import_arrow`, `import_graphar`, `import_ipc_mmap`: eager in-memory 64B-aligned CSR with lazy VRAM caching and incremental `DeltaOverlay` (`add_edges`, `remove_edges`, zero-base-copy `subgraph`, `compact_to_ipc`).',
   '- `scan_csv`, `scan_pg`, `scan_graphar`, `scan_ipc`, `scan_features_csv`: mount chunked disk graphs/features in `< 1 MB` RAM with double-buffered out-of-core streaming.',
   '- `load_vectors`, `load_vectors_pg`: load dense embeddings from memory or stream `pgvector` (`vector` / `halfvec`) and `float4[]` directly from PostgreSQL via binary `COPY`.',
-  '- `build_jaccard`, `build_minhash`, `build_cosine_knn`, `build_edges` (`@tg.edge_kernel`), `build_pairwise`: build Top-K graphs without materializing dense N×N matrices.',
+  '- `build_jaccard`, `build_minhash`, `build_cosine_knn`, `build_edges` (`@tg.edge_kernel`): build Top-K graphs without materializing dense N×N matrices.',
   '- `Graph.propagate` (`@tg.message_kernel` / `@tg.update_kernel`): custom multi-round message passing across `sum`, `mean`, `max`, `min`, `prod`, `noisy_or` on CPU, GPU, out-of-core and distributed clusters.',
   '- `ImplicitGraph`: zero-edge O(N·D) `pagerank`, `ppr`, `hits`, `eigenvector_centrality`, `katz_centrality`, and `materialize_topk`.',
   '- `export_pg`, `export_node_scores_pg`, `export_node_labels_pg`, `export_html`, `to_cosmograph`: binary `COPY FROM STDIN` writeback to PostgreSQL and standalone WebGL HTML graph visualization.',

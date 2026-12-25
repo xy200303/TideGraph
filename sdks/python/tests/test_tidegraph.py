@@ -544,14 +544,8 @@ def test_zero_copy_views_arrow_pycapsule_dynamic_temporal_and_f16_knn() -> None:
     g_copy.set_node_properties(ArrayOnlyAdapter(np_view))
     assert g_copy.node_properties() is not None
 
-    sub_e = g_arrow.filter_edges_by_properties(
-        [
-            tg.PropertyFilter.isin("rel_type", ["binds", "inhibits"]),
-            tg.PropertyFilter.between("ts_ms", 100, 350),
-        ]
-    )
-    assert sub_e.num_edges == 3
-    sub_n = sub_e.filter_nodes_by_properties({"validated": True, "confidence": (0.80, 1.0)})
+    mask_sub = tg.encode_roaring([0, 1, 2])
+    sub_n = g_arrow.filter_time_window(100, 350).filter_nodes_roaring(mask_sub)
     assert sub_n.num_nodes == 3
     assert sub_n.num_edges == 3
 
@@ -602,7 +596,6 @@ def test_zero_copy_views_arrow_pycapsule_dynamic_temporal_and_f16_knn() -> None:
 
 
 def test_programmable_edge_kernel_implicit_graph_and_propagate_semirings(tmp_path: Any) -> None:
-    import ctypes
     from math import exp
 
     decay_rate = 0.05
@@ -695,35 +688,6 @@ def test_programmable_edge_kernel_implicit_graph_and_propagate_semirings(tmp_pat
 
     g_mapped = g_cpu.map_edges(boost_recent, nodes=nodes)
     assert 0 < g_mapped.num_edges <= g_cpu.num_edges
-
-    # Native zero-GIL C callback via `ctypes` AND Python callable via `tg.build_pairwise`:
-    c_proto = ctypes.CFUNCTYPE(
-        ctypes.c_bool,
-        ctypes.c_uint32,
-        ctypes.c_uint32,
-        ctypes.c_void_p,
-        ctypes.POINTER(ctypes.c_float),
-    )
-
-    @c_proto
-    def c_upper_decay(u: int, v: int, _ud: int, out_w: Any) -> bool:
-        if v > u:
-            out_w[0] = 1.0 / float(v - u)
-            return True
-        return False
-
-    def py_upper_decay(u: int, v: int) -> float | None:
-        return (1.0 / float(v - u)) if v > u else None
-
-    g_cfunc = tg.build_pairwise(5, c_upper_decay, top_k=2, threshold_tau=0.4, directed=True)
-    g_pyfn = tg.build_pairwise(
-        5,
-        py_upper_decay,
-        top_k=2,
-        threshold_tau=0.4,
-        directed=True,
-    )
-    assert g_cfunc.csr_arrays() == g_pyfn.csr_arrays()
 
     # Zero-edge `ImplicitGraph` exact parity vs explicit N*(N-1) directed graph:
     q_fac = [0.8, 0.2, 0.6, 0.4, 0.3, 0.7, 0.1, 0.9]
@@ -922,14 +886,9 @@ def test_roaring_bitmap_masks_and_redb_meta_store(tmp_path: Any) -> None:
     wm = store.get_watermark("kg")
     assert wm is not None and wm.last_seq_id == 41 and wm.snapshot_path == "snap_41"
 
-    dg = tg.import_edges([(0, 1, 1.0)], directed=True, num_nodes=3)
-    dg.set_auto_compact_threshold(100_000)
-    store.append_delta("kg", 42, added=[(1, 2, 3.5)], removed=[(0, 1)])
-    replayed_seq = dg.apply_meta_delta(store, "kg")
-    assert replayed_seq == 42
-    assert not dg.has_edge(0, 1)
-    assert dg.edge_weight(1, 2) == 3.5
-    assert store.clear_delta("kg", 42) == 1
+    sp_ids = store.intern_space_nodes("tenant1:kg", ["svc:a", "svc:b", "svc:a", "svc:c"])
+    assert sp_ids == [0, 1, 0, 2]
+    assert store.resolve_space_nodes("tenant1:kg", [2, 999, 0]) == ["svc:c", "", "svc:a"]
 
 
 def test_typed_provenance_context_and_causal_subgraphs() -> None:

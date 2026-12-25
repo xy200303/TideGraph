@@ -1,109 +1,179 @@
 ---
 icon: Rocket
 title: 快速上手
-description: 安装 TideGraph，并用 Rust、Python、Go 或 C++20 跑通第一次导图、扫描与图算法。
+description: 5 分钟安装 TideGraph，并用 Python、Rust、Go 或 C++20 跑通导图、算法计算、特征建图与网页可视化。
 ---
 
-TideGraph 默认构建在 Windows、Linux 与 macOS 上**不链接任何私有显卡驱动库**，任何无显卡服务器均可直接编译运行。
+TideGraph 的默认包**不依赖任何显卡驱动，也不需要本机安装 `libpq` 或复杂的 C++ 编译环境**。哪怕在一台没有任何显卡的普通云服务器或笔记本上，也能装好即用。
 
-## 1. 克隆、测试与压测
+## 一、按语言安装
+
+<Tabs items={["Python", "Rust", "Go", "C++20", "Docker 服务端"]} groupId="tidegraph-install" persist>
+  <Tab value="Python">
+支持 Python 3.10 及以上版本，官方预编译二进制包覆盖 Windows `x64`、Linux `x86_64/aarch64` 与 macOS `arm64/x86_64`（无需本机安装 Rust 编译器，已内置 CPU 多核加速、跨厂商 `wgpu`、动态 CUDA PTX、PostgreSQL 连接器、`redb` 本地字典和对象存储支持）：
+
+```bash
+pip install -U tidegraph
+```
+
+验证安装是否成功：
+
+```bash
+python -c "import tidegraph as tg; print(tg.__version__, [b.name for b in tg.list_backends()])"
+```
+  </Tab>
+  <Tab value="Rust">
+在你的 `Cargo.toml` 中添加依赖（默认只编译纯 CPU 核心，零驱动依赖）：
+
+```toml
+[dependencies]
+tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.5.2" }
+
+# 如需显卡加速、PostgreSQL 直连、redb 本地字典、S3 对象存储或 Arrow Flight 分布式，按需开启 features：
+# tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.5.2", features = ["gpu", "postgres", "redb", "object-store", "flight"] }
+```
+  </Tab>
+  <Tab value="Go">
+在你的 Go 项目中拉取 SDK：
+
+```bash
+go get github.com/xy200303/TideGraph/sdks/go@v0.5.2
+```
+
+Go SDK 支持两种使用模式：
+- **纯 Go 远程客户端模式（默认，支持 `CGO_ENABLED=0` 静态编译）**：通过 `tidegraph.Dial` 连接本地或内网的 `tidegraphd` 服务，最适合微服务与容器化部署。
+- **进程内 cgo 嵌入模式（编译时加 `-tags tidegraph_cgo`）**：在同一进程内直接链接 `libtidegraph_ffi` 动态库。
+
+</Tab>
+<Tab value="C++20">
+需要 CMake 3.22+、C++20 编译器与 Rust 工具链（或直接从 GitHub Releases 下载预编译包）：
 
 ```bash
 git clone https://github.com/xy200303/TideGraph.git
 cd TideGraph
-
-# 运行跨后端一致性测试、核外 scan_* 测试、单进程分布式网格与 C-ABI 冒烟测试
-cargo test --workspace
-
-# 运行 20,000 节点（约 2 亿候选对、80% 超级大户偏斜）幂律构图与社区聚类基准测试
-cargo run --release --bin graph_mining_bench
+cmake -S sdks/cpp -B build/cpp -DCMAKE_BUILD_TYPE=Release
+cmake --build build/cpp --config Release
+ctest --test-dir build/cpp -C Release --output-on-failure
 ```
 
-如需启用运行时动态加载的 NVIDIA CUDA PTX（`cudarc`）与跨厂商 `wgpu`（`Vulkan` / `DirectX 12` / `Apple Metal`）计算核，附加 `--features gpu`：
-
-```bash
-cargo test -p tidegraph --features gpu --test powerlaw_parity
-```
-
-## 2. 导入现有图 vs 从原始特征计算生成新图
-
-准备一份现有边表 `edges.csv`：
-
-```csv
-src,dst,weight
-node_a,node_b,0.9
-node_b,node_c,0.8
-node_a,node_c,0.7
-```
-
-或一份原始“节点-特征集合”表 `item_features.csv`：
-
-```csv
-node_id,features
-doc_1,graph|rust|arrow|simd
-doc_2,graph|rust|arrow
-doc_3,distributed|flight|arrow
-```
-
-<Tabs items={["Rust", "Python", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
-  <Tab value="Rust">
-```rust
-use std::path::Path;
-use tidegraph::{self as tg, BuildOpts, Engine};
-
-fn main() -> tg::Result<()> {
-    // 1. 零 Context 直接导入现有图 (CSV、GraphAr、Arrow IPC mmap 或内存边元组)
-    let g = tg::import_csv(Path::new("edges.csv"), true, b',', false)?;
-    let _pr = g.pagerank(0.85, 50, 1e-6)?;
-    let leiden = g.leiden(1.0)?;
-    println!("节点数: {}, 社区数: {}, 模块度 Q = {:.4}", g.num_nodes(), leiden.num_communities, leiden.modularity);
-
-    // 2. 从原始特征集计算生成 Top-K 关联图（可用 with_engine 在作用域内锁定 CPU）
-    let sim = tg::with_engine(Engine::Cpu, || {
-        let features = tg::load_features_csv(Path::new("item_features.csv"), true, b',', '|', true)?;
-        features.build_jaccard(&BuildOpts::new(16, 0.25))
-    })?;
-    println!("生成相似边数: {} (图密度 {:.4})", sim.num_edges(), sim.density());
-    Ok(())
-}
-```
+在其他 CMake 项目中可通过 `find_package(tidegraph REQUIRED)` 链接 `tidegraph::tidegraph`。
   </Tab>
-  <Tab value="Python">
-通过 `pip` 直接安装预编译二进制包（或在 `sdks/python` 目录执行 `maturin develop --release`）：
-
-```bash
-pip install tidegraph
-```
-
-在 Python 中直接调用（无需 `with tg.Context(...)` 样板代码）：
-
-```python
-import tidegraph as tg
-
-# 1. 导入现有图并直接计算中心度与社区聚类
-g = tg.import_csv("edges.csv", has_header=True, directed=False)
-pr = g.pagerank(alpha=0.85)
-labels, modularity = g.leiden(resolution=1.0)
-print(f"Nodes={g.num_nodes}, AvgDegree={g.average_degree:.2f}, Q={modularity:.4f}")
-
-# 2. 在作用域内锁定纯 CPU，从原始特征表构建 Top-K 关联图
-with tg.use_engine("cpu"):
-    features = tg.load_features_csv("item_features.csv", item_sep="|", weighted_idf=True)
-    sim = features.build_jaccard(top_k=16, threshold_tau=0.25)
-    sim.export_csv("top_links.csv", max_edges=100)
-```
-  </Tab>
-  <Tab value="Go">
-用 Docker 一键启动独立 `tidegraphd` 计算服务（或直接运行预编译二进制 `tidegraphd --listen 127.0.0.1:7687`）：
+  <Tab value="Docker 服务端">
+一行命令启动独立图计算服务 `tidegraphd`（单端口 `7687` 同时提供强类型 `TideGraphService` gRPC、`Apache Arrow Flight` 高速数据流与 `/readyz` 健康检查）：
 
 ```bash
 docker run -d --name tidegraph \
   -p 127.0.0.1:7687:7687 \
   -v tidegraph-data:/data \
   xy200303/tidegraph:latest
+
+# 验证服务就绪
+curl http://127.0.0.1:7687/readyz
+```
+  </Tab>
+</Tabs>
+
+---
+
+## 二、准备两份测试数据
+
+先在工作目录下新建两个小文件，方便直接复制运行下面的例子。
+
+第一份是已有的关系边表 `edges.csv`（记录谁和谁有连接、权重是多少）：
+
+```csv
+src,dst,weight
+alice,bob,0.9
+bob,charlie,0.8
+alice,charlie,0.7
+charlie,david,0.4
+david,eve,0.95
 ```
 
-Go 服务可在 `CGO_ENABLED=0` 纯静态编译下通过 `Dial` 直连 `tidegraphd`（同一条连接同时支持 `TideGraphService` 强类型接口与 `Apache Arrow Flight` 列式流；也可附加 `-tags tidegraph_cgo` 进程内嵌入调用）：
+第二份是还没连成边的“节点—标签表” `item_features.csv`（每个文档带一组用竖线 `|` 分隔的特征词）：
+
+```csv
+node_id,features
+doc_1,graph|rust|arrow|simd
+doc_2,graph|rust|arrow
+doc_3,postgres|pgvector|arrow
+doc_4,postgres|pgvector|sql
+```
+
+---
+
+## 三、5 分钟完整体验（四种语言对照）
+
+下面的代码做完三件最常见的事：
+1. 读取 `edges.csv`，算出每个节点的 **PageRank 重要度** 和 **Leiden 社区分组**；
+2. 读取 `item_features.csv`，自动算出文档之间的 **Top-K Jaccard 相似关系图**；
+3. 把算好的图导出成 **浏览器双击即可交互缩放的 HTML 网页**（或在 Go 远程模式下通过 `tidegraphd` 完成图空间挂载与核心子图检索）。
+
+<Tabs items={["Python", "Rust", "Go (CGO_ENABLED=0 远程)", "Go (cgo 本地嵌入)", "C++20"]} groupId="tidegraph-sdk" persist>
+  <Tab value="Python">
+```python
+import tidegraph as tg
+
+# 1. 导入现有边表，算重要度和社区划分
+g = tg.import_csv("edges.csv", has_header=True, directed=False)
+scores = g.pagerank(alpha=0.85)
+labels, modularity = g.leiden(resolution=1.0)
+print(f"节点数={g.num_nodes}, 边数={g.num_edges}, 模块度={modularity:.4f}")
+
+# 查 0 号节点的直接邻居
+nbrs, weights = g.neighbors(0)
+print("0 号节点的邻居:", nbrs, "对应权重:", weights)
+
+# 2. 导出浏览器可交互的 WebGL 网页图谱（节点大小代表重要度，颜色代表社区）
+html_path = g.export_html(
+    "network.html",
+    title="社交关系社区图",
+    communities=labels,
+    node_scores=scores,
+)
+print("已生成交互式网页:", html_path)
+
+# 3. 从原始标签表直接计算 Top-K 相似文档图
+features = tg.load_features_csv("item_features.csv", item_sep="|", weighted_idf=True)
+sim_graph = features.build_jaccard(top_k=5, threshold_tau=0.20)
+print(f"自动构建出 {sim_graph.num_edges} 条相似连边")
+```
+  </Tab>
+  <Tab value="Rust">
+```rust
+use std::path::Path;
+use tidegraph::{self as tg, BuildOpts, VizOpts};
+
+fn main() -> tg::Result<()> {
+    // 1. 导入现有边表，算 PageRank 和 Leiden 社区
+    let g = tg::import_csv(Path::new("edges.csv"), true, b',', false)?;
+    let pr = g.pagerank(0.85, 50, 1e-6)?;
+    let comm = g.leiden(1.0)?;
+    println!(
+        "节点数={}, 边数={}, 社区数={}, Q={:.4}",
+        g.num_nodes(),
+        g.num_edges(),
+        comm.num_communities,
+        comm.modularity
+    );
+
+    // 2. 导出独立可交互 HTML 网页
+    let viz = VizOpts::new()
+        .with_title("社交关系社区图")
+        .with_communities(&comm.labels)
+        .with_node_scores(&pr.scores);
+    g.export_html_with(Path::new("network.html"), &viz)?;
+
+    // 3. 从标签表计算生成 Top-K Jaccard 相似图
+    let features = tg::load_features_csv(Path::new("item_features.csv"), true, b',', '|', true)?;
+    let sim_graph = features.build_jaccard(&BuildOpts::new(5, 0.20))?;
+    println!("自动构建出 {} 条相似连边", sim_graph.num_edges());
+    Ok(())
+}
+```
+  </Tab>
+  <Tab value="Go (CGO_ENABLED=0 远程)">
+先确保 `tidegraphd` 已在 `127.0.0.1:7687` 启动（见上方 Docker 安装步骤），然后纯静态编译运行：
 
 ```go
 package main
@@ -118,35 +188,143 @@ import (
 
 func main() {
 	ctx := context.Background()
-	client, err := tidegraph.Dial(ctx, "127.0.0.1:7687", tidegraph.FlightOptions{})
+	client, err := tidegraph.Dial(tidegraph.ClientConfig{
+		Addr: "127.0.0.1:7687",
+	})
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer client.Close()
 
-	pong, err := client.Ping(ctx)
+	// 1. 挂载一个多租户图空间并写入初始边
+	_, err = client.MountSpace(ctx, tidegraph.MountSpaceRequest{
+		SpaceID:  "demo:social",
+		Format:   "edges",
+		Directed: false,
+		NodeKeys: []string{"alice", "bob", "charlie", "david", "eve"},
+		InlineEdges: []tidegraph.DeltaEdge{
+			{SrcKey: "alice", DstKey: "bob", Weight: 0.9},
+			{SrcKey: "bob", DstKey: "charlie", Weight: 0.8},
+			{SrcKey: "alice", DstKey: "charlie", Weight: 0.7},
+			{SrcKey: "charlie", DstKey: "david", Weight: 0.4},
+			{SrcKey: "david", DstKey: "eve", Weight: 0.95},
+		},
+	})
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Printf("已连通 tidegraphd %s, engine=%s\n", pong.Version, pong.Engine)
+
+	// 2. 通过 Arrow Flight 流式拉取 PageRank 得分
+	scores, err := client.PageRank(ctx, "demo:social", tidegraph.FlightPageRankOptions{
+		Alpha: 0.85,
+		TopK:  5,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("PageRank Top 节点: %+v\n", scores)
+
+	// 3. 查询以 alice 为锚点的防爆窗核心子图
+	sub, err := client.QueryContextSubgraph(ctx, tidegraph.ContextSubgraphRequest{
+		SpaceID:  "demo:social",
+		Anchors:  []tidegraph.ContextAnchor{{NodeKey: "alice", Weight: 1.0}},
+		MaxNodes: 10,
+		MaxHops:  2,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("核心子图命中 %d 个节点、%d 条边\n", len(sub.Nodes), len(sub.Edges))
+}
+```
+  </Tab>
+  <Tab value="Go (cgo 本地嵌入)">
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	"github.com/xy200303/TideGraph/sdks/go/tidegraph"
+)
+
+func main() {
+	ctx := context.Background()
+	g, err := tidegraph.ImportCSV(ctx, "edges.csv", true, ',', false)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer g.Close()
+
+	scores, err := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineAuto)
+	if err != nil {
+		log.Fatal(err)
+	}
+	labels, q, err := g.Leiden(ctx, 1.0, tidegraph.EngineAuto)
+	if err != nil {
+		log.Fatal(err)
+	}
+	_ = g.ExportHTML(ctx, "network.html", tidegraph.HTMLExportOptions{
+		Communities: labels,
+		NodeScores:  scores,
+	})
+
+	feats, err := tidegraph.LoadFeaturesCSV(ctx, "item_features.csv", true, ',', '|', true)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer feats.Close()
+
+	sim, err := feats.BuildJaccard(ctx, tidegraph.BuildOptions{TopK: 5, Threshold: 0.20})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer sim.Close()
+	fmt.Printf("Q=%.4f, 构建相似边数=%d\n", q, sim.Edges)
 }
 ```
   </Tab>
   <Tab value="C++20">
-用 CMake 构建（`cmake -S sdks/cpp -B build/cpp && cmake --build build/cpp`，会自动调用 cargo），再链接 `tidegraph::tidegraph`。安装方式见 [C++20](/sdk/cpp)：
-
 ```cpp
 #include <iostream>
 #include <tidegraph/tidegraph.hpp>
 
 int main() {
-    auto graph = tidegraph::import_csv("edges.csv", true, ',', false);
-    auto [labels, modularity] = graph.leiden(1.0f);
+    // 1. 导入边表并计算 PageRank 与 Leiden 社区
+    auto g = tidegraph::import_csv("edges.csv", /*has_header=*/true, ',', /*directed=*/false);
+    auto scores = g.pagerank(0.85f);
+    auto [labels, modularity] = g.leiden(1.0f);
+    std::cout << "节点数=" << g.num_nodes() << ", Q=" << modularity << "\n";
 
-    std::cout << "Nodes: " << graph.num_nodes() << ", Edges: "
-              << graph.num_edges() << ", Q = " << modularity << "\n";
+    // 2. 导出交互式 HTML 图谱
+    g.export_html("network.html", 100000, 500000, labels, scores);
+
+    // 3. 从标签表构建 Top-K Jaccard 相似图
+    auto features = tidegraph::load_features_csv("item_features.csv", true, ',', '|', true);
+    auto sim = features.build_jaccard(/*top_k=*/5, /*threshold_tau=*/0.20f);
+    std::cout << "构建相似边数=" << sim.num_edges() << "\n";
     return 0;
 }
 ```
   </Tab>
 </Tabs>
+
+---
+
+## 四、新手最常问的三个细节
+
+1. **我的节点 ID 是 UUID 或中文名字，需要先自己转成 `0, 1, 2` 吗？**
+   不需要。`import_csv`、`scan_csv`、`import_pg`、`import_arrow` 都会自动把字符串 ID 映射成连续的 `0..N-1` 整数编号。你可以随时调用 `g.node_names()` 拿回编号对应的原始名字，导出 CSV 或回写 PostgreSQL 时也会自动还原原始 ID。
+2. **无向图和有向图有什么区别？**
+   当 `directed=False`（无向图）时，每条边 `a — b` 在底层 CSR 里会自动存成 `a -> b` 和 `b -> a` 两条对称有向记录，因此 `g.num_edges` 返回的是底层有向存储槽位数（即无向边数的 2 倍，自环算 1 条）。
+3. **如何在仓库里跑完整的测试与性能基准？**
+   克隆源码后可直接运行：
+   ```bash
+   # 运行全仓单元测试与跨后端一致性测试
+   cargo test --workspace --locked
+
+   # 运行跨引擎性能与内存对比基准
+   cargo run --release -p tidegraph --example competitor_bench
+   ```

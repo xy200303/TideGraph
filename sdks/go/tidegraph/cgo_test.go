@@ -380,21 +380,17 @@ func TestCgoDeltaOverlaySubgraphAndCompactToIPC(t *testing.T) {
 	}
 }
 
-func TestCgoBuildPairwiseAndPostgresWrappers(t *testing.T) {
+func TestCgoPostgresWrappersValidation(t *testing.T) {
 	ctx := context.Background()
-	pw, err := BuildPairwise(ctx, 4, 2, 0.4, true, func(u, v uint32) (float32, bool) {
-		if u+1 == v {
-			return 0.9, true
-		}
-		return 0, false
-	})
+	pw, err := ImportEdges(ctx, []Edge{
+		{Src: 0, Dst: 1, Weight: 0.9},
+		{Src: 1, Dst: 2, Weight: 0.9},
+		{Src: 2, Dst: 3, Weight: 0.9},
+	}, true, 4)
 	if err != nil {
-		t.Fatalf("BuildPairwise: %v", err)
+		t.Fatalf("ImportEdges: %v", err)
 	}
 	defer pw.Close()
-	if pw.Nodes != 4 || pw.Edges != 3 {
-		t.Fatalf("BuildPairwise nodes/edges = (%d, %d), want (4, 3)", pw.Nodes, pw.Edges)
-	}
 
 	expectedStatus := StatusBackendUnavailable
 	if HasPostgresBackend() {
@@ -502,14 +498,12 @@ func TestCgoRoaringMasksAndMetaStore(t *testing.T) {
 	if err != nil || !found || wm.LastSeqID != 10 {
 		t.Fatalf("GetWatermark = (%+v, %v, %v), want LastSeqID=10", wm, found, err)
 	}
-	if err := store.AppendDelta(ctx, "kg", 11, []Edge{{Src: 0, Dst: 5, Weight: 2.0}}, nil); err != nil {
-		t.Fatalf("AppendDelta: %v", err)
+	spIDs, err := store.InternSpaceNodes(ctx, "tenant1:kg", []string{"svc:a", "svc:b", "svc:a"})
+	if err != nil || len(spIDs) != 3 || spIDs[0] != 0 || spIDs[1] != 1 || spIDs[2] != 0 {
+		t.Fatalf("InternSpaceNodes = (%v, %v), want [0 1 0]", spIDs, err)
 	}
-	seq, applied, err := g.ApplyMetaDelta(ctx, store, "kg")
-	if err != nil || !applied || seq != 11 {
-		t.Fatalf("ApplyMetaDelta = (%d, %v, %v), want (11, true, nil)", seq, applied, err)
-	}
-	if has, err := g.HasEdge(ctx, 0, 5); err != nil || !has {
-		t.Fatalf("HasEdge(0,5) after ApplyMetaDelta = (%v, %v), want (true, nil)", has, err)
+	spKeys, err := store.ResolveSpaceNodes(ctx, "tenant1:kg", []uint32{1, 99, 0})
+	if err != nil || len(spKeys) != 3 || spKeys[0] != "svc:b" || spKeys[1] != "" || spKeys[2] != "svc:a" {
+		t.Fatalf("ResolveSpaceNodes = (%v, %v), want [svc:b \"\" svc:a]", spKeys, err)
 	}
 }

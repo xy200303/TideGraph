@@ -19,9 +19,9 @@ use tidegraph_ffi::{
     TgByteBuffer, TgCsvEdgeOptions, TgCsvFeatureOptions, TgEngine, TgF32Buffer, TgFeatureSet,
     TgGraph, TgImplicitGraph, TgMetaStore, TgStatus, TgU32Buffer, TgU64Buffer, TgVectorSet,
     tg_build_cosine_knn, tg_build_cosine_knn_f16, tg_build_from_kernel_json, tg_build_jaccard,
-    tg_build_pairwise_custom, tg_byte_buffer_free, tg_current_engine_name, tg_decode_roaring,
-    tg_encode_features_csr, tg_encode_roaring, tg_export_graphar, tg_export_html, tg_export_pg,
-    tg_f32_buffer_free, tg_features_dimensions, tg_features_free, tg_features_implicit_ppr,
+    tg_byte_buffer_free, tg_current_engine_name, tg_decode_roaring, tg_encode_features_csr,
+    tg_encode_roaring, tg_export_graphar, tg_export_html, tg_export_pg, tg_f32_buffer_free,
+    tg_features_dimensions, tg_features_free, tg_features_implicit_ppr,
     tg_features_is_disk_scanned, tg_graph_add_edges, tg_graph_add_temporal_edges,
     tg_graph_add_typed_edges, tg_graph_as_raw_csr, tg_graph_betweenness_centrality, tg_graph_bfs,
     tg_graph_bfs_roaring, tg_graph_causal_subgraph_json, tg_graph_compact, tg_graph_compact_to_ipc,
@@ -37,7 +37,8 @@ use tidegraph_ffi::{
     tg_implicit_graph_pagerank, tg_import_arrow_batch, tg_import_csv_ex, tg_import_edges,
     tg_import_ipc_mmap, tg_import_pg, tg_import_temporal_edges, tg_import_typed_edges,
     tg_last_error_message, tg_list_backends_json, tg_load_features_csv_ex, tg_load_vectors,
-    tg_meta_intern_nodes, tg_meta_store_free, tg_meta_store_open, tg_reset_engine, tg_scan_csv,
+    tg_meta_intern_nodes, tg_meta_intern_space_nodes, tg_meta_resolve_space_nodes,
+    tg_meta_store_free, tg_meta_store_open, tg_node_names_free, tg_reset_engine, tg_scan_csv,
     tg_scan_features_csv, tg_scan_graphar, tg_set_engine_name, tg_string_free, tg_u32_buffer_free,
     tg_u64_buffer_free, tg_vectors_free,
 };
@@ -696,61 +697,16 @@ fn ffi_dynamic_delta_temporal_arrow_batch_and_f16_knn() {
     }
 }
 
-unsafe extern "C" fn test_pair_cb(
-    u: u32,
-    v: u32,
-    user_data: *const std::ffi::c_void,
-    out_weight: *mut f32,
-) -> bool {
-    let scale = if user_data.is_null() {
-        1.0_f32
-    } else {
-        unsafe { *(user_data as *const f32) }
-    };
-    if v > u {
-        unsafe {
-            *out_weight = scale / ((v - u) as f32);
-        }
-        true
-    } else {
-        false
-    }
-}
-
 #[test]
-fn ffi_programmable_pairwise_kernel_propagate_and_implicit_graph_smoke() {
+fn ffi_programmable_kernel_propagate_and_implicit_graph_smoke() {
     unsafe {
-        // 1. Null-pointer safety checks:
+        // 1. Null-pointer safety check on `tg_build_from_kernel_json`:
         assert_eq!(
-            tg_build_pairwise_custom(4, 2, 0.0, true, None, ptr::null(), ptr::null_mut()),
+            tg_build_from_kernel_json(ptr::null(), ptr::null(), TgEngine::Cpu, ptr::null_mut()),
             TgStatus::InvalidArgument
         );
 
-        // 2. Native C99 callback `tg_build_pairwise_custom`:
-        let scale = 2.0_f32;
-        let mut pair_g: *mut TgGraph = ptr::null_mut();
-        assert_eq!(
-            tg_build_pairwise_custom(
-                5,
-                2,
-                0.5,
-                true,
-                Some(test_pair_cb),
-                (&raw const scale).cast(),
-                &mut pair_g
-            ),
-            TgStatus::Ok
-        );
-        let mut has_01 = false;
-        let mut w_01 = 0.0_f32;
-        assert_eq!(
-            tg_graph_has_edge(pair_g, 0, 1, &mut has_01, &mut w_01),
-            TgStatus::Ok
-        );
-        assert!(has_01 && (w_01 - 2.0).abs() < 1e-6);
-        tg_graph_free(pair_g);
-
-        // 3. JSON Kernel IR `tg_build_from_kernel_json`, `tg_graph_map_edges_kernel_json`, and `tg_graph_propagate_json`:
+        // 2. JSON Kernel IR `tg_build_from_kernel_json`, `tg_graph_map_edges_kernel_json`, and `tg_graph_propagate_json`:
         let nodes_json = CString::new(
             r#"{"num_nodes":4,"f32_cols":[["score",[1.0,2.0,3.0,4.0]]],"i64_cols":[["grp",[1,1,2,2]]]}"#,
         )
@@ -1173,6 +1129,50 @@ fn ffi_programmable_pairwise_kernel_propagate_and_implicit_graph_smoke() {
             );
             assert_eq!(std::slice::from_raw_parts(id_buf.data, id_buf.len), &[0, 1]);
             tg_u32_buffer_free(id_buf);
+
+            let space_c = CString::new("tenant1:space_a").unwrap();
+            let mut sp_id_buf = TgU32Buffer {
+                data: ptr::null_mut(),
+                len: 0,
+                cap: 0,
+            };
+            assert_eq!(
+                tg_meta_intern_space_nodes(
+                    store,
+                    space_c.as_ptr(),
+                    keys.as_ptr(),
+                    2,
+                    &mut sp_id_buf
+                ),
+                TgStatus::Ok
+            );
+            assert_eq!(
+                std::slice::from_raw_parts(sp_id_buf.data, sp_id_buf.len),
+                &[0, 1]
+            );
+            tg_u32_buffer_free(sp_id_buf);
+
+            let query_ids: [u32; 3] = [1, 99, 0];
+            let mut out_keys: *mut *mut std::os::raw::c_char = ptr::null_mut();
+            let mut out_count = 0_usize;
+            assert_eq!(
+                tg_meta_resolve_space_nodes(
+                    store,
+                    space_c.as_ptr(),
+                    query_ids.as_ptr(),
+                    query_ids.len(),
+                    &mut out_keys,
+                    &mut out_count
+                ),
+                TgStatus::Ok
+            );
+            assert_eq!(out_count, 3);
+            let k_slice = std::slice::from_raw_parts(out_keys, out_count);
+            assert_eq!(CStr::from_ptr(k_slice[0]).to_string_lossy(), "user:bob");
+            assert_eq!(CStr::from_ptr(k_slice[1]).to_string_lossy(), "");
+            assert_eq!(CStr::from_ptr(k_slice[2]).to_string_lossy(), "user:alice");
+            tg_node_names_free(out_keys, out_count);
+
             tg_meta_store_free(store);
         } else {
             assert_eq!(st_open, TgStatus::BackendUnavailable);

@@ -1,71 +1,149 @@
 ---
 icon: Layers
-title: Out-of-Core Streaming
-description: Process graphs and feature tables larger than RAM with scan_* catalogs, double-buffered tiles, and checkpoints.
+title: Out-of-Core Streaming (Larger-than-RAM Graphs)
+description: Mount multi-billion-edge graphs in under 1 MB of RAM via scan_*, stream full-graph analytics through double-buffered sliding windows, and resume interrupted graph builds with atomic manifest.json checkpoints.
 ---
 
-For graphs or similarity candidates that do not fit in RAM, TideGraph has two mechanisms. `scan_*` mounts a graph on disk with under 1 MB resident, and `build_*` streams tiles through two alternating buffers and writes `manifest.json` checkpoints so an interrupted job can resume.
+Why do in-memory graph libraries crash with OOM on multi-billion-edge graphs?
 
-## 1. `< 1 MB` Lazy Disk Mounting (`scan_graphar` & `scan_ipc`)
+Consider a graph with **100 million vertices and 5 billion directed edges**:
+- A per-vertex `f32` score vector (such as PageRank) takes only `100M × 4 B ≈ 400 MB`—easily fitting on a laptop;
+- The edge arrays (`u32` neighbor ID + `f32` weight) take `5B × 8 B = 40 GB` (`80 GB` if undirected).
 
-Unlike tensor frameworks that require fitting an entire dataset in memory before running operators, `tg::scan_graphar` and `tg::scan_ipc` read only the GraphAr YAML / chunk offset headers (`< 1 MB` RAM) and return a standard `Graph` handle (`g.is_disk_scanned() == true`):
+Your machine doesn't run out of RAM because of the vertices—it runs out because of the edges. TideGraph's `scan_*` handles keep only the compact vertex state vector in RAM (or VRAM) while streaming edge chunks from disk through a two-slot ping-pong buffer.
 
-- **2-Slot Ping-Pong Full-Graph Passes**: Calling `g.pagerank(...)`, `g.eigenvector_centrality(...)`, `g.katz_centrality(...)`, `g.ppr(...)`, `g.hits(...)`, `g.wcc()`, `g.lpa(...)`, or `g.k_core()` launches a background prefetch thread (`sync_channel(1)`) that reads chunk `t + 1` from NVMe while `rayon` worker threads process chunk `t`.
-- **Chunk-Indexed Frontier Subgraphs**: Calling `g.subgraph(&seeds, hops)` binary-searches the chunk offset table and reads **only the disk chunks containing active frontier vertices**, enabling millisecond `k`-hop neighborhood extraction over multi-billion-edge archives.
+---
 
+## 1. All `scan_*` Out-of-Core Entrypoints
+
+Every `scan_*` loader returns the **exact same `Graph` (or `FeatureSet`) type** with `< 1 MB` of resident metadata (`g.is_disk_scanned == True`):
+
+| Function | Data Source | Under the Hood |
+| --- | --- | --- |
+| **`scan_csv`** | Multi-100-GB `.csv` / `.tsv` edge lists | Runs a `< 16 MiB` bounded-memory 2-pass external bucket sort into cached disk chunks; subsequent opens reuse the cache in milliseconds |
+| **`scan_pg`** | Massive PostgreSQL edge queries | Streams read-only binary `COPY` rows directly into disk chunks without staging a giant CSV |
+| **`scan_graphar`** | `Apache GraphAr` Parquet directories | Reads only `graph.yml` and chunk row-offset headers (`0.36 ms` mount latency, `~20 KB` RAM) |
+| **`scan_ipc`** | `Arrow IPC` graph files | Lazily slices vertex ranges of `chunk_nodes` rows |
+| **`scan_features_csv`** | Wide item-feature CSV tables | Shards and IDF-encodes feature rows onto Arrow IPC tiles for out-of-core `build_jaccard`, `build_minhash`, and `implicit_ppr` |
+
+---
+
+## 2. Full-Graph Streaming & On-Demand Local Subgraphs Across 4 Languages
+
+Once mounted via `scan_*`, you can:
+1. **Run full-graph streaming operators**: A background reader prefetches chunk `t + 1` while CPU threads (or physical GPU shaders) compute on chunk `t` (supports `pagerank`, `ppr`, `hits`, `eigenvector_centrality`, `katz_centrality`, `degree_centrality`, `bfs`, `sssp`, `wcc`, `lpa`, `k_core`, `propagate`, and `*_roaring`).
+2. **Slice local `k`-hop subgraphs in milliseconds**: `g.subgraph(seeds, hops)`, `context_subgraph`, and `causal_subgraph` look up `chunk_id = node_id / chunk_nodes` and **read only the few disk chunks touched by the seed frontier**, returning an in-memory `Graph` ready for `leiden` or `export_html`.
+
+<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
+  <Tab value="Python">
+```python
+import tidegraph as tg
+
+huge = tg.scan_graphar("./billion_edges.graphar")
+print("Out-of-core mode:", huge.is_disk_scanned)
+
+# Double-buffered streaming passes with bounded memory
+pr = huge.pagerank(alpha=0.85, max_iters=30, tol_l1=1e-5)
+wcc = huge.wcc()
+
+# Reads only the disk chunks touched within 2 hops of seeds 42 and 1024
+local_sub = huge.subgraph(seeds=[42, 1024], hops=2)
+labels, q = local_sub.leiden(resolution=1.0)
+local_sub.export_html("local_ego.html", communities=labels)
+```
+  </Tab>
+  <Tab value="Rust">
 ```rust
 use std::path::Path;
 use tidegraph as tg;
 
-// Allocates < 1 MB of chunk catalog metadata
-let huge = tg::scan_graphar(Path::new("./billion_edges.graphar"))?;
+fn main() -> tg::Result<()> {
+    let huge = tg::scan_graphar(Path::new("./billion_edges.graphar"))?;
+    assert!(huge.is_disk_scanned());
 
-// Streams disk chunks through a bounded 2-slot Ping-Pong channel
-let pr = huge.pagerank(0.85, 30, 1e-5)?;
-let cores = huge.k_core()?;
+    let _pr = huge.pagerank(0.85, 30, 1e-5)?;
+    let _cores = huge.k_core()?;
 
-// Reads only touched disk chunks for a 2-hop neighborhood around vertex 1024
-let ego = huge.subgraph(&[1024], 2)?;
+    let local_sub = huge.subgraph(&[42, 1024], 2)?;
+    let comm = local_sub.leiden(1.0)?;
+    println!("Local nodes={}, communities={}", local_sub.num_nodes(), comm.num_communities);
+    Ok(())
+}
+```
+  </Tab>
+  <Tab value="Go">
+```go
+ctx := context.Background()
+
+// Note: In remote CGO_ENABLED=0 mode, pass Format: "scan_graphar" / "scan_csv" / "scan_pg" to client.MountSpace
+huge, err := tidegraph.ScanGraphAr(ctx, "./billion_edges.graphar")
+if err != nil {
+	log.Fatal(err)
+}
+defer huge.Close()
+
+pr, _ := huge.PageRank(ctx, 0.85, 30, 1e-5, tidegraph.EngineAuto)
+localSub, _ := huge.Subgraph(ctx, []uint32{42, 1024}, 2)
+defer localSub.Close()
+labels, q, _ := localSub.Leiden(ctx, 1.0, tidegraph.EngineAuto)
+fmt.Println(pr[0], len(labels), q)
+```
+  </Tab>
+  <Tab value="C++20">
+```cpp
+#include <iostream>
+#include <vector>
+#include <tidegraph/tidegraph.hpp>
+
+auto huge = tidegraph::scan_graphar("./billion_edges.graphar");
+auto pr = huge.pagerank(0.85f, 30, 1e-5f);
+
+std::vector<uint32_t> seeds{42, 1024};
+auto local_sub = huge.subgraph(seeds, /*hops=*/2);
+auto [labels, q] = local_sub.leiden(1.0f);
+std::cout << "Local nodes=" << local_sub.num_nodes() << ", Q=" << q << "\n";
+```
+  </Tab>
+</Tabs>
+
+---
+
+## 3. Working-Memory Formula & Crash-Safe `manifest.json` Checkpoints
+
+For massive `build_jaccard`, `build_minhash`, and `build_cosine_knn` jobs:
+- **Peak heap formula**: `RAM_heap ≈ 8 × tile_nodes × top_k` bytes. With `tile_nodes = 250,000` and `top_k = 50`, the preallocated Top-K heap workspace takes `~100 MB` regardless of whether the dataset has 5 million or 100 million vertices.
+- **Atomic crash recovery**: Setting `out_dir="./sim_output.graphar"` flushes each finished tile to Parquet before atomically renaming `manifest.json.tmp` over `manifest.json`. Restarting with the same arguments skips already-completed tiles; adding `return_disk_scanned=True` returns a `< 1 MB` `DiskScanned` handle immediately upon completion.
+
+```python
+import tidegraph as tg
+
+huge_feats = tg.scan_features_csv(
+    "50m_items.csv",
+    node_col="item_id",
+    features_col="tags",
+    tile_nodes=250_000,
+    cache_dir="./feat_tiles",
+)
+
+sim_huge = huge_feats.build_jaccard(
+    top_k=32,
+    threshold_tau=0.30,
+    tile_nodes=250_000,
+    out_dir="./sim_output.graphar",
+    return_disk_scanned=True,
+)
 ```
 
-## 2. Out-of-Core `build_*` Tiling & Memory Footprint Formula
+---
 
-During `build_jaccard`, `build_minhash`, and `build_cosine_knn`, configuring `.with_tile_nodes(B)` and `.with_out_dir(path)` on `BuildOpts` bounds peak working-set heap memory to:
+## 4. Measured In-Memory vs Out-of-Core Overhead (`100K` Nodes / `1M` Edges)
 
-```text
-RAM_heap ≈ B × K × (sizeof(u32) + sizeof(f32)) = 8·B·K bytes
-```
+Measured on AMD Ryzen 7 H 255 + 48 GB DDR5, Windows x64, `rustc 1.98 --release`:
 
-For `tile_nodes = 250,000` and `top_k = 50`, the pre-allocated `TopKHeapWorkspace` occupies **~100 MB** of RAM whether the dataset holds 1 million or 100 million vertices. Candidate scores below `threshold_tau` or below the `K`-th heap minimum are discarded in registers without ever materializing a dense `Tile x Tile` similarity matrix.
-
-## 3. Atomic Tile Checkpointing & Crash Recovery
-
-Multi-hour graph construction jobs are protected by `<out_dir>/manifest.json`:
-
-1. Each completed anchor tile flushes its pruned CSR chunk to `<out_dir>/completed_tiles/tile_<id>.graphar`.
-2. `CheckpointManifest::mark_tile_completed` writes `manifest.json.tmp` and atomically renames it over `manifest.json`.
-3. Restarting `build_*` with the same `out_dir`, `tile_nodes`, `top_k`, and `threshold_tau` automatically skips completed tiles; setting `.with_return_disk_scanned(true)` mounts the completed archive directly in `< 1 MB` RAM without concatenating all tiles back into memory.
-
-```rust
-use std::path::PathBuf;
-use tidegraph::BuildOpts;
-
-let opts = BuildOpts::new(50, 0.30)
-    .with_tile_nodes(100_000)
-    .with_out_dir(PathBuf::from("./nvme_build_ckpt"))
-    .with_return_disk_scanned(true);
-
-let scanned_sim_graph = features.build_jaccard(&opts)?;
-```
-
-## 4. Measured Out-of-Core vs In-Memory Profile (`100K` Nodes / `1M` Directed Edges, 4 GraphAr Chunks)
-
-Measured on AMD Ryzen 7 H 255 + 48 GB DDR5 (`rustc 1.98 --release`; full report in [Benchmarks & Technical Report](/en/architecture/benchmarks)):
-
-| Operation | Eager `InMemory` (`import_graphar`) | Out-of-Core `DiskScanned` (`scan_graphar`) | Measured Behavior |
+| Operation | In-Memory (`import_graphar`) | Out-of-Core (`scan_graphar`) | Takeaway |
 | --- | ---: | ---: | --- |
-| **Initial Handle RAM** | `8.77 MB` | **`0.02 MB` (`~20 KB`)** | Constant `< 1 MB` catalog regardless of edge count |
-| **Mount / Load Latency** | `44.28 ms` | **`0.47 ms`** | **94× faster startup** |
-| **2-Hop `subgraph([0,1024], 2)`** | `3.87 ms` | **`35.94 ms`** | Reads touched disk chunks only (`6,438` nodes / `25,956` edges, 100% match) |
-| **Full-Graph `wcc()`** | `8.18 ms` | **`66.20 ms`** | 2-slot `sync_channel(1)` async chunk prefetching |
-| **12-Iteration `pagerank()`** | `23.30 ms` | **`575.76 ms`** | ~48 ms per disk pass, bounded RAM without OOM |
+| **Resident handle RAM** | `8.77 MB` | **`0.02 MB` (`~20 KB`)** | Decoupled from total edge count (`< 1 MB` at 10B edges) |
+| **Open / mount latency** | `51.54 ms` | **`0.36 ms`** | **143× faster startup** |
+| **2-hop local `subgraph`** | `3.87 ms` | **`35.94 ms`** | Reads only touched chunks; output 100% identical |
+| **Full-graph `wcc()`** | `3.47 ms` | **`66.20 ms`** | Single-pass async prefetch |
+| **Full-graph 12-iter `pagerank()`** | `11.91 ms` | **`575.76 ms`** | Out-of-core GPU runs in **`517.74 ms`** with constant RAM |

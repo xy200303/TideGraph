@@ -28,9 +28,9 @@ use tg_distributed::connect_cluster;
 use tg_runtime::{
     BuildOpts, EdgeKernelSpec, Engine, FeatureSet, Graph, ImplicitFeatureMap, ImplicitGraph,
     LocalMetaStore, NodeFeatureTable, PropagateSpec, VectorPrecision, VectorSet, VizOpts,
-    build_from_kernel_on, build_pairwise, current_engine, decode_roaring, encode_features_csr,
-    encode_roaring, ensure_builtin_backends, export_csv, export_graphar, export_html_with,
-    export_ipc, export_node_labels_pg, export_node_scores_pg, export_pg, has_object_store_backend,
+    build_from_kernel_on, current_engine, decode_roaring, encode_features_csr, encode_roaring,
+    ensure_builtin_backends, export_csv, export_graphar, export_html_with, export_ipc,
+    export_node_labels_pg, export_node_scores_pg, export_pg, has_object_store_backend,
     has_postgres_backend, has_redb_backend, import_arrow, import_csr, import_csv, import_csv_with,
     import_edges, import_graphar, import_graphar_uri, import_ipc_mmap, import_pg, import_pg_with,
     import_temporal_edges, import_typed_edges, list_backends_json, load_features_csv,
@@ -169,16 +169,6 @@ pub struct TgByteBuffer {
     pub len: usize,
     pub cap: usize,
 }
-
-/// Native C99 pairwise edge scoring callback (`true` emits `u -> v` with `*out_weight`).
-pub type TgPairScoreFn = Option<
-    unsafe extern "C" fn(
-        u: u32,
-        v: u32,
-        user_data: *const std::ffi::c_void,
-        out_weight: *mut f32,
-    ) -> bool,
->;
 
 /// Owned `f32` vector buffer allocated by Rust and freed via [`tg_f32_buffer_free`].
 #[repr(C)]
@@ -2615,39 +2605,6 @@ pub unsafe extern "C" fn tg_graph_layout_forceatlas2(
     })
 }
 
-/// Zero-allocation multi-core Rayon pairwise Top-$K$ graph construction via C99 callback `pair_fn`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_build_pairwise_custom(
-    num_nodes: usize,
-    top_k: usize,
-    threshold_tau: f32,
-    directed: bool,
-    pair_fn: TgPairScoreFn,
-    user_data: *const std::ffi::c_void,
-    out_graph: *mut *mut TgGraph,
-) -> TgStatus {
-    ffi_guard(|| {
-        if out_graph.is_null() {
-            return Err(Error::InvalidArgument(
-                "null out_graph in tg_build_pairwise_custom".into(),
-            ));
-        }
-        let cb = pair_fn.ok_or_else(|| {
-            Error::InvalidArgument("null pair_fn callback in tg_build_pairwise_custom".into())
-        })?;
-        let ud_addr = user_data as usize;
-        let g = build_pairwise(num_nodes, top_k, threshold_tau, directed, move |u, v| {
-            let mut w = 0.0_f32;
-            let keep = unsafe { cb(u, v, ud_addr as *const std::ffi::c_void, &mut w) };
-            keep.then_some(w)
-        })?;
-        unsafe {
-            *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
-        }
-        Ok(())
-    })
-}
-
 /// Build a [`TgGraph`] from JSON-encoded [`NodeFeatureTable`] and [`EdgeKernelSpec`] on `engine`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_build_from_kernel_json(
@@ -4034,110 +3991,88 @@ pub unsafe extern "C" fn tg_meta_get_watermark_json(
     })
 }
 
-/// Durably append an incremental delta batch (`added` / `removed` edges) at `seq_id`.
+/// Intern external string/UUID vertex keys scoped to multi-tenant `space_id`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_meta_append_delta(
+pub unsafe extern "C" fn tg_meta_intern_space_nodes(
     store: *const TgMetaStore,
-    graph_name: *const c_char,
-    seq_id: i64,
-    add_src: *const u32,
-    add_dst: *const u32,
-    add_weights: *const f32,
-    num_add: usize,
-    rem_src: *const u32,
-    rem_dst: *const u32,
-    num_rem: usize,
+    space_id: *const c_char,
+    keys: *const *const c_char,
+    keys_len: usize,
+    out_ids: *mut TgU32Buffer,
 ) -> TgStatus {
     ffi_guard(|| {
-        if store.is_null()
-            || (num_add > 0 && (add_src.is_null() || add_dst.is_null()))
-            || (num_rem > 0 && (rem_src.is_null() || rem_dst.is_null()))
-        {
+        if store.is_null() || out_ids.is_null() || (keys_len > 0 && keys.is_null()) {
             return Err(Error::InvalidArgument(
-                "null pointer in tg_meta_append_delta".into(),
+                "null pointer in tg_meta_intern_space_nodes".into(),
             ));
         }
         let s = unsafe { &(*store).inner };
-        let gname = unsafe { cstr_to_str(graph_name, "graph_name")? };
-        let mut added = Vec::with_capacity(num_add);
-        if num_add > 0 {
-            let srcs = unsafe { slice::from_raw_parts(add_src, num_add) };
-            let dsts = unsafe { slice::from_raw_parts(add_dst, num_add) };
-            if add_weights.is_null() {
-                for i in 0..num_add {
-                    added.push((srcs[i], dsts[i], 1.0_f32));
-                }
-            } else {
-                let wts = unsafe { slice::from_raw_parts(add_weights, num_add) };
-                for i in 0..num_add {
-                    added.push((srcs[i], dsts[i], wts[i]));
-                }
+        let sid = unsafe { cstr_to_str(space_id, "space_id")? };
+        let mut refs = Vec::with_capacity(keys_len);
+        if keys_len > 0 {
+            let raw_slice = unsafe { slice::from_raw_parts(keys, keys_len) };
+            for &ptr_k in raw_slice {
+                refs.push(unsafe { cstr_to_str(ptr_k, "keys[i]")? });
             }
         }
-        let mut removed = Vec::with_capacity(num_rem);
-        if num_rem > 0 {
-            let srcs = unsafe { slice::from_raw_parts(rem_src, num_rem) };
-            let dsts = unsafe { slice::from_raw_parts(rem_dst, num_rem) };
-            for i in 0..num_rem {
-                removed.push((srcs[i], dsts[i]));
-            }
-        }
-        s.append_delta(gname, seq_id, &added, &removed)
-    })
-}
-
-/// Replay all uncompacted delta batches persisted for `graph_name` into `graph`'s in-memory `DeltaOverlay`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_meta_apply_delta_to_graph(
-    store: *const TgMetaStore,
-    graph_name: *const c_char,
-    graph: *mut TgGraph,
-    out_applied: *mut bool,
-    out_max_seq_id: *mut i64,
-) -> TgStatus {
-    ffi_guard(|| {
-        if store.is_null() || graph.is_null() {
-            return Err(Error::InvalidArgument(
-                "null pointer in tg_meta_apply_delta_to_graph".into(),
-            ));
-        }
-        let s = unsafe { &(*store).inner };
-        let gname = unsafe { cstr_to_str(graph_name, "graph_name")? };
-        let g = unsafe { &mut (*graph).inner };
-        let max_seq = g.apply_meta_delta(s, gname)?;
+        let ids = s.intern_space_nodes(sid, &refs)?;
         unsafe {
-            if !out_applied.is_null() {
-                *out_applied = max_seq.is_some();
-            }
-            if !out_max_seq_id.is_null() {
-                *out_max_seq_id = max_seq.unwrap_or(0);
-            }
+            *out_ids = vec_u32_into_buf(ids);
         }
         Ok(())
     })
 }
 
-/// Prune persisted delta batches for `graph_name` with `seq_id <= max_seq_id`.
+/// Batch-resolve `ids` (`u32`) back to external vertex keys inside `space_id` (`O(K log N)`).
+/// Free `*out_keys` via [`tg_node_names_free`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_meta_clear_delta(
+pub unsafe extern "C" fn tg_meta_resolve_space_nodes(
     store: *const TgMetaStore,
-    graph_name: *const c_char,
-    max_seq_id: i64,
-    out_removed_batches: *mut usize,
+    space_id: *const c_char,
+    ids: *const u32,
+    ids_len: usize,
+    out_keys: *mut *mut *mut c_char,
+    out_count: *mut usize,
 ) -> TgStatus {
     ffi_guard(|| {
-        if store.is_null() {
+        if store.is_null()
+            || out_keys.is_null()
+            || out_count.is_null()
+            || (ids_len > 0 && ids.is_null())
+        {
             return Err(Error::InvalidArgument(
-                "null store in tg_meta_clear_delta".into(),
+                "null pointer in tg_meta_resolve_space_nodes".into(),
             ));
         }
         let s = unsafe { &(*store).inner };
-        let gname = unsafe { cstr_to_str(graph_name, "graph_name")? };
-        let removed = s.clear_delta_up_to(gname, max_seq_id)?;
-        if !out_removed_batches.is_null() {
+        let sid = unsafe { cstr_to_str(space_id, "space_id")? };
+        let id_slice = if ids_len == 0 {
+            &[][..]
+        } else {
+            unsafe { slice::from_raw_parts(ids, ids_len) }
+        };
+        let keys = s.resolve_space_nodes(sid, id_slice)?;
+        let count = keys.len();
+        if count == 0 {
             unsafe {
-                *out_removed_batches = removed;
+                *out_count = 0;
+                *out_keys = ptr::null_mut();
             }
+            return Ok(());
+        }
+        let mut pointers: Vec<*mut c_char> = keys
+            .into_iter()
+            .map(|k| {
+                CString::new(k.replace('\0', " "))
+                    .map(CString::into_raw)
+                    .unwrap_or(ptr::null_mut())
+            })
+            .collect();
+        pointers.shrink_to_fit();
+        let raw = Box::into_raw(pointers.into_boxed_slice()) as *mut *mut c_char;
+        unsafe {
+            *out_count = count;
+            *out_keys = raw;
         }
         Ok(())
     })

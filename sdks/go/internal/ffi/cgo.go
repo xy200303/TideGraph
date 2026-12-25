@@ -12,37 +12,11 @@ package ffi
 #include <stdint.h>
 #include <stdlib.h>
 #include "tidegraph.h"
-
-extern bool tgGoPairScoreCallback(uint32_t u, uint32_t v, uintptr_t handle, float* out_w);
-
-static bool tg_go_pair_bridge(uint32_t u, uint32_t v, const void* ud, float* out_w) {
-    return tgGoPairScoreCallback(u, v, (uintptr_t)ud, out_w);
-}
-
-static TgStatus tg_go_build_pairwise(
-    size_t num_nodes,
-    size_t top_k,
-    float threshold_tau,
-    bool directed,
-    uintptr_t handle,
-    TgGraph** out_graph
-) {
-    return tg_build_pairwise_custom(
-        num_nodes,
-        top_k,
-        threshold_tau,
-        directed,
-        tg_go_pair_bridge,
-        (const void*)handle,
-        out_graph
-    );
-}
 */
 import "C"
 
 import (
 	"fmt"
-	"runtime/cgo"
 	"unsafe"
 )
 
@@ -1880,73 +1854,52 @@ func MetaGetWatermarkJSON(ptr unsafe.Pointer, graphName string) (string, bool, e
 	return C.GoString(rawJSON), true, nil
 }
 
-func MetaAppendDelta(ptr unsafe.Pointer, graphName string, seqID int64, added, removed []EdgeItem) error {
-	cName := C.CString(graphName)
-	defer C.free(unsafe.Pointer(cName))
-	addSrc := make([]C.uint32_t, len(added))
-	addDst := make([]C.uint32_t, len(added))
-	addW := make([]C.float, len(added))
-	for i, e := range added {
-		addSrc[i] = C.uint32_t(e.Src)
-		addDst[i] = C.uint32_t(e.Dst)
-		addW[i] = C.float(e.Weight)
+func MetaInternSpaceNodes(ptr unsafe.Pointer, spaceID string, keys []string) ([]uint32, error) {
+	cSpace := C.CString(spaceID)
+	defer C.free(unsafe.Pointer(cSpace))
+	cPtrs := make([]*C.char, len(keys))
+	for i, k := range keys {
+		cs := C.CString(k)
+		cPtrs[i] = cs
+		defer C.free(unsafe.Pointer(cs))
 	}
-	remSrc := make([]C.uint32_t, len(removed))
-	remDst := make([]C.uint32_t, len(removed))
-	for i, e := range removed {
-		remSrc[i] = C.uint32_t(e.Src)
-		remDst[i] = C.uint32_t(e.Dst)
+	var keysPtr **C.char
+	if len(cPtrs) > 0 {
+		keysPtr = &cPtrs[0]
 	}
-	var asPtr, adPtr, rsPtr, rdPtr *C.uint32_t
-	var awPtr *C.float
-	if len(added) > 0 {
-		asPtr = &addSrc[0]
-		adPtr = &addDst[0]
-		awPtr = &addW[0]
-	}
-	if len(removed) > 0 {
-		rsPtr = &remSrc[0]
-		rdPtr = &remDst[0]
-	}
-	st := C.tg_meta_append_delta(
-		metaStorePtr(ptr),
-		cName,
-		C.int64_t(seqID),
-		asPtr,
-		adPtr,
-		awPtr,
-		C.size_t(len(added)),
-		rsPtr,
-		rdPtr,
-		C.size_t(len(removed)),
-	)
+	var buf C.TgU32Buffer
+	st := C.tg_meta_intern_space_nodes(metaStorePtr(ptr), cSpace, keysPtr, C.size_t(len(cPtrs)), &buf)
 	if st != C.TG_STATUS_OK {
-		return statusErr(st)
+		return nil, statusErr(st)
 	}
-	return nil
+	return takeU32(buf), nil
 }
 
-func MetaApplyDeltaToGraph(storePtr, gPtr unsafe.Pointer, graphName string) (int64, bool, error) {
-	cName := C.CString(graphName)
-	defer C.free(unsafe.Pointer(cName))
-	var applied C.bool
-	var maxSeq C.int64_t
-	st := C.tg_meta_apply_delta_to_graph(metaStorePtr(storePtr), cName, graphPtr(gPtr), &applied, &maxSeq)
-	if st != C.TG_STATUS_OK {
-		return 0, false, statusErr(st)
+func MetaResolveSpaceNodes(ptr unsafe.Pointer, spaceID string, ids []uint32) ([]string, error) {
+	cSpace := C.CString(spaceID)
+	defer C.free(unsafe.Pointer(cSpace))
+	var idsPtr *C.uint32_t
+	if len(ids) > 0 {
+		idsPtr = (*C.uint32_t)(unsafe.Pointer(&ids[0]))
 	}
-	return int64(maxSeq), bool(applied), nil
-}
-
-func MetaClearDelta(ptr unsafe.Pointer, graphName string, maxSeqID int64) (int, error) {
-	cName := C.CString(graphName)
-	defer C.free(unsafe.Pointer(cName))
-	var removed C.size_t
-	st := C.tg_meta_clear_delta(metaStorePtr(ptr), cName, C.int64_t(maxSeqID), &removed)
+	var rawKeys **C.char
+	var count C.size_t
+	st := C.tg_meta_resolve_space_nodes(metaStorePtr(ptr), cSpace, idsPtr, C.size_t(len(ids)), &rawKeys, &count)
 	if st != C.TG_STATUS_OK {
-		return 0, statusErr(st)
+		return nil, statusErr(st)
 	}
-	return int(removed), nil
+	if rawKeys == nil || count == 0 {
+		return []string{}, nil
+	}
+	defer C.tg_node_names_free(rawKeys, count)
+	ptrs := unsafe.Slice(rawKeys, int(count))
+	out := make([]string, int(count))
+	for i, p := range ptrs {
+		if p != nil {
+			out[i] = C.GoString(p)
+		}
+	}
+	return out, nil
 }
 
 func ImportArrowBatch(batchArray, batchSchema unsafe.Pointer, opts ArrowEdgeOpts) (GraphRaw, error) {
@@ -2005,25 +1958,4 @@ func GraphExportArrowCSR(ptr unsafe.Pointer, out ArrowCSROut) error {
 		return statusErr(st)
 	}
 	return nil
-}
-
-func BuildPairwise(numNodes, topK int, thresholdTau float32, directed bool, pairFn func(uint32, uint32) (float32, bool)) (GraphRaw, error) {
-	if pairFn == nil || numNodes < 0 || topK <= 0 {
-		return GraphRaw{}, ErrInvalidConfig
-	}
-	h := cgo.NewHandle(pairFn)
-	defer h.Delete()
-	var out *C.TgGraph
-	st := C.tg_go_build_pairwise(
-		C.size_t(numNodes),
-		C.size_t(topK),
-		C.float(thresholdTau),
-		C.bool(directed),
-		C.uintptr_t(h),
-		&out,
-	)
-	if st != C.TG_STATUS_OK {
-		return GraphRaw{}, statusErr(st)
-	}
-	return wrapGraph(out), nil
 }

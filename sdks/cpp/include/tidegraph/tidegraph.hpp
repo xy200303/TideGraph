@@ -635,19 +635,6 @@ public:
         return {take_u32(buf), q};
     }
 
-    std::optional<int64_t> apply_meta_delta(const TgMetaStore* raw_store, const std::string& graph_name) {
-        bool applied = false;
-        int64_t max_seq = 0;
-        check_status(tg_meta_apply_delta_to_graph(raw_store, graph_name.c_str(), ptr_, &applied, &max_seq));
-        refresh_stats();
-        if (!applied) {
-            return std::nullopt;
-        }
-        return max_seq;
-    }
-
-    std::optional<int64_t> apply_meta_delta(const class MetaStore& store, const std::string& graph_name);
-
     [[nodiscard]] Graph filter_edges(float min_weight) const {
         TgGraph* out = nullptr;
         check_status(tg_graph_filter_edges(ptr_, min_weight, &out));
@@ -1514,42 +1501,45 @@ public:
         return out;
     }
 
-    void append_delta(
-        const std::string& graph_name,
-        int64_t seq_id,
-        std::span<const uint32_t> add_src,
-        std::span<const uint32_t> add_dst,
-        std::span<const float> add_weights = {},
-        std::span<const uint32_t> rem_src = {},
-        std::span<const uint32_t> rem_dst = {}
+    [[nodiscard]] std::vector<uint32_t> intern_space_nodes(
+        const std::string& space_id,
+        std::span<const std::string> keys
     ) const {
-        if (add_src.size() != add_dst.size()
-            || (!add_weights.empty() && add_weights.size() != add_src.size())
-            || rem_src.size() != rem_dst.size()) {
-            throw Error(TG_STATUS_INVALID_ARGUMENT, "append_delta span lengths must match");
+        std::vector<const char*> ptrs;
+        ptrs.reserve(keys.size());
+        for (const auto& k : keys) {
+            ptrs.push_back(k.c_str());
         }
-        check_status(tg_meta_append_delta(
-            ptr_,
-            graph_name.c_str(),
-            seq_id,
-            add_src.empty() ? nullptr : add_src.data(),
-            add_dst.empty() ? nullptr : add_dst.data(),
-            add_weights.empty() ? nullptr : add_weights.data(),
-            add_src.size(),
-            rem_src.empty() ? nullptr : rem_src.data(),
-            rem_dst.empty() ? nullptr : rem_dst.data(),
-            rem_src.size()
+        TgU32Buffer buf{};
+        check_status(tg_meta_intern_space_nodes(
+            ptr_, space_id.c_str(), ptrs.empty() ? nullptr : ptrs.data(), ptrs.size(), &buf
         ));
+        std::vector<uint32_t> out(buf.data, buf.data + buf.len);
+        tg_u32_buffer_free(buf);
+        return out;
     }
 
-    std::optional<int64_t> apply_delta_to_graph(Graph& graph, const std::string& graph_name) const {
-        return graph.apply_meta_delta(ptr_, graph_name);
-    }
-
-    size_t clear_delta(const std::string& graph_name, int64_t max_seq_id) const {
-        size_t removed = 0;
-        check_status(tg_meta_clear_delta(ptr_, graph_name.c_str(), max_seq_id, &removed));
-        return removed;
+    [[nodiscard]] std::vector<std::string> resolve_space_nodes(
+        const std::string& space_id,
+        std::span<const uint32_t> ids
+    ) const {
+        char** raw_keys = nullptr;
+        size_t count = 0;
+        check_status(tg_meta_resolve_space_nodes(
+            ptr_, space_id.c_str(), ids.empty() ? nullptr : ids.data(), ids.size(), &raw_keys, &count
+        ));
+        std::vector<std::string> out;
+        try {
+            out.reserve(count);
+            for (size_t i = 0; i < count; ++i) {
+                out.emplace_back(raw_keys[i] != nullptr ? raw_keys[i] : "");
+            }
+        } catch (...) {
+            tg_node_names_free(raw_keys, count);
+            throw;
+        }
+        tg_node_names_free(raw_keys, count);
+        return out;
     }
 
     [[nodiscard]] const TgMetaStore* raw() const noexcept { return ptr_; }
@@ -1557,13 +1547,6 @@ public:
 private:
     TgMetaStore* ptr_{nullptr};
 };
-
-inline std::optional<int64_t> Graph::apply_meta_delta(
-    const MetaStore& store,
-    const std::string& graph_name
-) {
-    return apply_meta_delta(store.raw(), graph_name);
-}
 
 inline size_t export_pg(const Graph& graph, const std::string& dsn, const std::string& table) {
     return graph.export_pg(dsn, table);
@@ -1712,40 +1695,6 @@ private:
 ) {
     TgGraph* out = nullptr;
     check_status(tg_build_from_kernel_json(nodes_json.c_str(), spec_json.c_str(), engine, &out));
-    return Graph(out);
-}
-
-template <typename PairFn>
-[[nodiscard]] inline Graph build_pairwise(
-    size_t num_nodes,
-    size_t top_k,
-    float threshold_tau,
-    bool directed,
-    PairFn&& pair_fn
-) {
-    TgPairScoreFn trampoline = [](uint32_t u, uint32_t v, const void* ud, float* out_w) -> bool {
-        try {
-            const auto* fn_ptr = static_cast<const std::remove_reference_t<PairFn>*>(ud);
-            std::optional<float> res = (*fn_ptr)(u, v);
-            if (res.has_value()) {
-                *out_w = *res;
-                return true;
-            }
-        } catch (...) {
-        }
-        return false;
-    };
-    TgGraph* out = nullptr;
-    const auto& fn_ref = pair_fn;
-    check_status(tg_build_pairwise_custom(
-        num_nodes,
-        top_k,
-        threshold_tau,
-        directed,
-        trampoline,
-        static_cast<const void*>(&fn_ref),
-        &out
-    ));
     return Graph(out);
 }
 

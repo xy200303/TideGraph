@@ -26,7 +26,7 @@ use pyo3::exceptions::{PyBufferError, PyNotImplementedError};
 use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyString, PyTuple};
-use tidegraph::{CsrGraph, PropertyPredicate};
+use tidegraph::CsrGraph;
 
 use crate::{InvalidArgumentError, TideGraphRuntimeError};
 
@@ -883,55 +883,4 @@ pub fn try_extract_array_interface_u32(value: &Bound<'_, PyAny>) -> PyResult<Opt
     }
     let slice = unsafe { slice::from_raw_parts(ptr_usize as *const u32, count) };
     Ok(Some(slice.to_vec()))
-}
-
-/// Parse normalized Python predicate tuples `(op, column, payload)` into [`PropertyPredicate`]s.
-pub fn parse_py_predicates(specs: &Bound<'_, PyAny>) -> PyResult<Vec<PropertyPredicate>> {
-    let items: Vec<Bound<'_, PyTuple>> = specs.extract()?;
-    let mut out = Vec::with_capacity(items.len());
-    for tup in items {
-        if tup.len() < 2 {
-            return Err(InvalidArgumentError::new_err(
-                "predicate tuple must contain at least (op, column)",
-            ));
-        }
-        let op: String = tup.get_item(0)?.extract()?;
-        let col: String = tup.get_item(1)?.extract()?;
-        let pred = match op.as_str() {
-            "eq_str" => {
-                let val: String = tup.get_item(2)?.extract()?;
-                PropertyPredicate::eq_str(col, val)
-            }
-            "in_strs" => {
-                let vals: Vec<String> = tup.get_item(2)?.extract()?;
-                PropertyPredicate::in_strs(col, vals)
-            }
-            "eq_i64" => {
-                let val: i64 = tup.get_item(2)?.extract()?;
-                PropertyPredicate::eq_i64(col, val)
-            }
-            "range_i64" => {
-                let min_v: i64 = tup.get_item(2)?.extract()?;
-                let max_v: i64 = tup.get_item(3)?.extract()?;
-                PropertyPredicate::range_i64(col, min_v, max_v)
-            }
-            "range_f64" => {
-                let min_v: f64 = tup.get_item(2)?.extract()?;
-                let max_v: f64 = tup.get_item(3)?.extract()?;
-                PropertyPredicate::range_f64(col, min_v, max_v)
-            }
-            "eq_bool" => {
-                let val: bool = tup.get_item(2)?.extract()?;
-                PropertyPredicate::eq_bool(col, val)
-            }
-            "not_null" => PropertyPredicate::not_null(col),
-            other => {
-                return Err(InvalidArgumentError::new_err(format!(
-                    "unknown PropertyFilter kind `{other}`"
-                )));
-            }
-        };
-        out.push(pred);
-    }
-    Ok(out)
 }

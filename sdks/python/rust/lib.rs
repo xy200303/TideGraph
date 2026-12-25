@@ -24,8 +24,8 @@ use plugin_bridge::{
     py_unregister_backend,
 };
 use zero_copy::{
-    PyArrowRecordBatchView, PyBufferView, extract_arrow_batches, parse_py_predicates,
-    try_extract_array_interface_f32, try_extract_array_interface_u32,
+    PyArrowRecordBatchView, PyBufferView, extract_arrow_batches, try_extract_array_interface_f32,
+    try_extract_array_interface_u32,
 };
 
 create_exception!(_native, TideGraphError, PyException);
@@ -462,19 +462,6 @@ impl PyGraph {
         self.inner.set_auto_compact_threshold(threshold_edges);
     }
 
-    fn apply_meta_delta(
-        &mut self,
-        py: Python<'_>,
-        store: &PyMetaStore,
-        graph_name: &str,
-    ) -> PyResult<Option<i64>> {
-        let s = store.inner.clone();
-        let gname = graph_name.to_string();
-        let graph = &mut self.inner;
-        py.allow_threads(|| graph.apply_meta_delta(&s, &gname))
-            .map_err(to_py_err)
-    }
-
     fn filter_nodes_roaring(&self, py: Python<'_>, roaring_bytes: &[u8]) -> PyResult<Self> {
         let inner = self.inner.clone();
         let mask = roaring_bytes.to_vec();
@@ -619,32 +606,6 @@ impl PyGraph {
         let inner = self.inner.clone();
         let opt = on_thread(py, move || Ok(inner.edge_properties()?.cloned()))?;
         Ok(opt.map(PyArrowRecordBatchView::new))
-    }
-
-    fn filter_nodes_by_properties(
-        &self,
-        py: Python<'_>,
-        specs: &Bound<'_, PyAny>,
-    ) -> PyResult<Self> {
-        let predicates = parse_py_predicates(specs)?;
-        let inner = self.inner.clone();
-        on_thread(py, move || {
-            let sub = inner.filter_nodes_by_properties(&predicates)?;
-            Ok(Self { inner: sub })
-        })
-    }
-
-    fn filter_edges_by_properties(
-        &self,
-        py: Python<'_>,
-        specs: &Bound<'_, PyAny>,
-    ) -> PyResult<Self> {
-        let predicates = parse_py_predicates(specs)?;
-        let inner = self.inner.clone();
-        on_thread(py, move || {
-            let sub = inner.filter_edges_by_properties(&predicates)?;
-            Ok(Self { inner: sub })
-        })
     }
 
     #[pyo3(signature = (root_dir, chunk_nodes=250_000))]
@@ -2181,34 +2142,6 @@ fn py_build_from_kernel(
 }
 
 #[pyfunction]
-#[pyo3(signature = (num_nodes, top_k, threshold_tau, directed, fn_addr, user_data_addr=0))]
-fn py_build_pairwise_cfunc(
-    py: Python<'_>,
-    num_nodes: usize,
-    top_k: usize,
-    threshold_tau: f32,
-    directed: bool,
-    fn_addr: usize,
-    user_data_addr: usize,
-) -> PyResult<PyGraph> {
-    if fn_addr == 0 {
-        return Err(InvalidArgumentError::new_err(
-            "fn_addr must be a non-zero C / Numba cfunc function pointer",
-        ));
-    }
-    type RawPairFn = unsafe extern "C" fn(u32, u32, *const std::ffi::c_void, *mut f32) -> bool;
-    on_thread(py, move || {
-        let cb: RawPairFn = unsafe { std::mem::transmute(fn_addr) };
-        let g = tg::build_pairwise(num_nodes, top_k, threshold_tau, directed, move |u, v| {
-            let mut w = 0.0_f32;
-            let keep = unsafe { cb(u, v, user_data_addr as *const std::ffi::c_void, &mut w) };
-            keep.then_some(w)
-        })?;
-        Ok(PyGraph { inner: g })
-    })
-}
-
-#[pyfunction]
 #[pyo3(signature = (dsn, query, directed=true, direct_node_ids=false, num_nodes_hint=None, nodes_query=None))]
 fn py_import_pg(
     py: Python<'_>,
@@ -2401,26 +2334,29 @@ impl PyMetaStore {
         })
     }
 
-    #[pyo3(signature = (graph_name, seq_id, added=vec![], removed=vec![]))]
-    fn append_delta(
+    fn intern_space_nodes(
         &self,
         py: Python<'_>,
-        graph_name: &str,
-        seq_id: i64,
-        added: Vec<(u32, u32, f32)>,
-        removed: Vec<(u32, u32)>,
-    ) -> PyResult<()> {
+        space_id: &str,
+        keys: Vec<String>,
+    ) -> PyResult<Vec<u32>> {
         let store = self.inner.clone();
-        let gname = graph_name.to_string();
+        let sid = space_id.to_string();
         on_thread(py, move || {
-            store.append_delta(&gname, seq_id, &added, &removed)
+            let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+            store.intern_space_nodes(&sid, &refs)
         })
     }
 
-    fn clear_delta(&self, py: Python<'_>, graph_name: &str, max_seq_id: i64) -> PyResult<usize> {
+    fn resolve_space_nodes(
+        &self,
+        py: Python<'_>,
+        space_id: &str,
+        ids: Vec<u32>,
+    ) -> PyResult<Vec<String>> {
         let store = self.inner.clone();
-        let gname = graph_name.to_string();
-        on_thread(py, move || store.clear_delta_up_to(&gname, max_seq_id))
+        let sid = space_id.to_string();
+        on_thread(py, move || store.resolve_space_nodes(&sid, &ids))
     }
 }
 
@@ -2494,6 +2430,5 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_encode_roaring, m)?)?;
     m.add_function(wrap_pyfunction!(py_decode_roaring, m)?)?;
     m.add_function(wrap_pyfunction!(py_build_from_kernel, m)?)?;
-    m.add_function(wrap_pyfunction!(py_build_pairwise_cfunc, m)?)?;
     Ok(())
 }

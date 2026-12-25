@@ -1,97 +1,325 @@
 ---
 icon: Network
-title: 构图与图算法
-description: 相似图构建、拓扑查询、中心度、遍历、连通性与社区发现。
+title: 构图与 26 种内置图算法
+description: 从标签或向量自动构建 Top-K 相似图，以及 26 种内置中心度、路径、连通性与社区发现算法的通俗说明、参数表与四种语言调用示例。
 ---
 
-从特征和向量构图的计算核位于 `tg-kernels`，拓扑查询、中心度、遍历与社区算法位于 `tg-analytics`。
+在 TideGraph 里，所有算法都围绕两步展开：
+- 如果你手里只有“节点特征”或“向量”，还没有边，先用 **`build_*`** 算出每个节点最相关的 Top-K 邻居；
+- 拿到 `Graph` 对象后，直接调它的方法就能完成 **拓扑查询、节点重要度排名、最短路径、连通分量和社区聚类**。
 
-## 一、三大图构建算子（`build_*`）
-
-### 1. 无损稀有度前缀过滤 Jaccard（`build_jaccard`）
-
-给定节点 `u, v` 的特征集合 `S_u, S_v` 及正权重 `w(e)`，加权 Jaccard（当 `w(e)=1` 时退化为标准无权 Jaccard）定义为：
-
-```text
-J_w(u, v) = (∑_e ∈ S_u ∩ S_v w(e)) / (∑_e ∈ S_u ∪ S_v w(e))
-```
-
-由于 `FeatureSet` 将所有节点的特征按全局出现频率升序排列，任何满足 `J_w(u, v) ≥ τ` 的候选对 `(u, v)` 必然在累计权重超过 `(1 - τ) W(S_u)` 的稀有前缀中共享至少一个特征。高频超级大户特征全部落入被跳过的后缀区间，从而在**零召回损失**前提下剪除 90%–99.9% 的大户冗余组合（提供 `Engine::Cpu` 线性 SIMD 归并与 `Engine::CpuRoaring` 压缩位图两套实现）。
-
-### 2. 64 字节 DOPH 4-Bit 签名（`build_minhash`）
-
-将任意长度的特征集合压缩为固定 **64 字节（`8 x u64`，128 桶 `×` 4-bit 指纹）** 的致密化单置换哈希（DOPH）签名。节点对相似度转化为无分支 SWAR 位掩码 + 硬件 `POPCNT` 计数，可在多核 CPU 寄存器、动态 **CUDA PTX**（`cudarc`）或跨厂商 **`wgpu` 着色器**（`Vulkan` / `DX12` / `Metal`）内直接完成求交与 Top-`K` 小顶堆更新。
-
-### 3. 分块矩阵乘余弦近邻（`build_cosine_knn`）
-
-在 `L_2` 归一化的 `N x D` 稠密向量集（`VectorSet`）上执行 64 行 L2 分块 `pulp` AVX-512/AVX2/NEON 点积微核（或 CUDA PTX / `wgpu` 分块着色器），在寄存器内完成阈值 `τ` 过滤与 Top-`K` 小顶堆替换，绝不物化 `N × N` 稠密相似度矩阵。
+如果你希望用自己的公式决定两个节点之间连不连边、或者写自己的消息传播规则，请看下一章 [自定义连边、消息传播与虚拟图](/guide/programmable)。
 
 ---
 
-## 二、常规拓扑属性与子图抽取
+## 一、三种内置特征 / 向量建图（`build_*`）
 
-所有 `Graph` 句柄均支持 `O(1)` 元数据查询与 `O(log d_u)` 二分邻居探测：
+传统做法算相似图时，往往先算出一张 `N × N` 的大矩阵再挑每行前 `K` 大。一旦节点数到几万，内存就会涨到几 GB 甚至爆掉。TideGraph 在比较每一对候选节点时，直接在寄存器和小顶堆里淘汰低于阈值 `threshold_tau` 的边，**全程不生成 `N × N` 稠密矩阵**。
 
-- **基础标量指标**：`num_nodes()`、`num_edges()`、`is_directed()`、`is_empty()`、`is_disk_scanned()`、`density()`、`average_degree()`、`max_degree()`。
-- **度数与邻接查询**：`degree(u)`、`out_degree(u)`、`in_degree(u)`（内部 `OnceLock` 按需构建入边 CSC 索引）、`weighted_degree(u)`、`degrees()`、`degree_histogram()`、`neighbors(u)`、`has_edge(u, v)`、`edge_weight(u, v)`。
-- **子图与变换**：`subgraph(seeds, hops)`（在 `DiskScanned` 图上仅按需读取触及的磁盘分块）、`induced_subgraph(nodes)`、`filter_edges(min_weight)`、`to_undirected()`、`transpose()`。
+### 该选哪一种建图方法？
 
----
+| 函数 | 输入数据 | 适合什么场景 | 支持的计算硬件 |
+| --- | --- | --- | --- |
+| **`build_jaccard`** | 稀疏标签集合（`FeatureSet`，如商品标签、文章关键词、用户点击过的物品） | **需要 100% 精确相似度**。自动按词频给稀有词更高权重（可关），跳过热门大词带来的无效配对，2 万节点仅需 `85.5 ms` | CPU（默认 SIMD / `cpu_roaring` 位图）、核外磁盘分块、分布式集群 |
+| **`build_minhash`** | 稀疏标签集合（`FeatureSet`） | **追求更高吞吐的近似相似建图**。把每个节点的任意多个标签压缩成固定 64 字节指纹，非常适合上显卡跑几亿候选对 | CPU、物理 GPU（CUDA PTX / `wgpu`）、核外磁盘分块、分布式集群 |
+| **`build_cosine_knn`** | 稠密向量矩阵（`VectorSet`，如 OpenAI / BGE 文本向量、图神经网络向量、`pgvector` 列） | **语义向量近邻建图**。加载时自动做 L2 归一化，支持标准 `f32` 与省一半带宽的 `f16` 半精度模式 | CPU（AVX-512/AVX2/NEON）、物理 GPU（CUDA PTX / `wgpu`）、核外分块、分布式集群 |
 
-## 三、中心度、路径、连通性与社区算子矩阵（共 24 项）
+### 建图参数说明
 
-| 类别 | `Graph` / `FeatureSet` 方法 | 算法内核与支持后端 |
+| 参数 | 默认值 | 作用说明 |
 | --- | --- | --- |
-| **中心度与游走** | `g.degree_centrality(weighted)` | 归一化度中心度 / 加权强度中心度（`CPU` + `OOC 核外流`）。 |
-| | `g.eigenvector_centrality(iters, tol)` | `L_2` 归一化幂迭代特征向量中心度（`CPU` + `GPU SpMV` + `OOC`）。 |
-| | `g.katz_centrality(alpha, beta, iters, tol)` | 衰减步长路径中心度 `α A^T x + \beta`（`CPU` + `GPU SpMV` + `OOC`）。 |
-| | `g.pagerank(alpha, iters, tol_l1)` | 无锁 Pull SpMV + 悬挂节点质量均匀回流（`CPU` + `GPU` + `OOC` + `Plugin`）。 |
-| | `g.ppr(seeds, alpha, iters, tol_l1)` | 显式图种子个性化 PageRank（`CPU` + `GPU` + `OOC`）。 |
-| | `features.implicit_ppr(seeds, alpha, iters, tol)` | 免投影物化的稀疏“节点-特征”二部图双步交替随机游走（`CPU`）。 |
-| | `g.hits(iters, tol)` | Hub / Authority 耦合归一化幂迭代（`CPU` + `GPU` + `OOC`）。 |
-| | `g.betweenness_centrality(k_samples, norm)` | `rustworkx-core` 零拷贝精确 Brandes（`k=None`）+ 并行 `k` 枢轴采样近似（`CPU`）。 |
-| | `g.closeness_centrality(k_samples)` / `g.harmonic_centrality(k_samples)` | Wasserman-Faust 非连通图安全接近中心度与调和中心度 `\sum 1/d(u,v)`（`CPU`）。 |
-| **路径、连通与树** | `g.bfs(source)` | Beamer 方向优化（Top-Down / Bottom-Up 双态切换）广度优先搜索（`CPU` + `GPU` + `OOC`）。 |
-| | `g.sssp(source, delta)` | 并行 `Δ`-Stepping 分桶松弛与 Dijkstra 最短路（`CPU` + `GPU` + `OOC` + `Plugin`）。 |
-| | `g.astar(source, target)` | `rustworkx-core` 零拷贝启发式点对点最短路径（`CPU`）。 |
-| | `g.wcc()` | Afforest 邻居采样预合并 + 原子指针跳跃并查集弱连通分量（`CPU` + `GPU` + `OOC`）。 |
-| | `g.scc()` | 前向-后向可达性剪枝 + 非递归 Tarjan 强连通分量（`CPU`）。 |
-| | `g.toposort()` | Kahn 并行入度剥离拓扑排序，含环图精确报错（`CPU`）。 |
-| | `g.mst()` | Kruskal 最小生成森林（`CPU`）。 |
-| | `g.articulation_points()` / `g.bridges()` | 非递归 Hopcroft-Tarjan 双连通割点与桥边识别（`CPU`）。 |
-| **社区与凝聚子图** | `g.leiden(resolution)` / `g.leiden_with_objective(res, obj)` | 多级局部移动 + 连通子图精炼，支持 `Modularity` 与 `CPM` 双目标函数（`CPU`）。 |
-| | `g.louvain(resolution)` | 经典多级模块度层次聚类（`CPU` + `Plugin`）。 |
-| | `g.lpa(max_iters)` | 并行同步标签传播社区发现（`CPU` + `GPU` + `OOC`）。 |
-| | `g.k_core()` | Batagelj-Zaversnik `O(N + |E|)` 桶排序核分解（`CPU` + `GPU` + `OOC`）。 |
-| | `g.triangles()` / `g.clustering_coefficient()` | 度序有向无环图（DAG）定向求交，复杂度严格受限于 `O(|E|^(1.5))`（`CPU` + `GPU`）。 |
+| `top_k` | `32` | 每个节点最多保留相似度最高的前 `K` 条出边 |
+| `threshold_tau` | Jaccard/MinHash `0.30`，余弦 `0.45` | 最低相似度门槛；低于该分数的节点对直接丢弃，不连边 |
+| `tile_nodes` | `250_000` | 分块大小；超大规模建图时控制单批工作内存（峰值堆内存约为 `8 × tile_nodes × top_k` 字节） |
+| `out_dir` | `None` / 空 | 可选输出目录；填了之后每算完一块就落盘为 GraphAr 分块并记录 `manifest.json` 断点，中途断电重启可续算 |
+| `return_disk_scanned` | `False` | 配合 `out_dir` 使用；设为 `True` 时建图结束后不把整图拼回内存，直接返回 `< 1 MB` 核外 `Graph` |
+| `precision`（仅余弦） | `"f32"` | 可选 `"f32"` 或 `"f16"`（Go/C++ 对应 `BuildCosineKNNF16` / `build_cosine_knn_f16`） |
 
-> **显式 GPU 防静默降级**：对纯 CPU 结构化算子（如 `build_jaccard`、`leiden`、`louvain`、`betweenness_centrality`、`scc`、`astar`、`mst`、`articulation_points`、`bridges`）显式指定 `_on(Engine::Gpu)` 或 `engine="gpu"` 时，TideGraph 会立即返回 `Error::BackendUnsupported`，绝不偷偷回退至 CPU 执行。
-
-
-## 自定义连边、消息传播与交互式网页导出（v0.4.4）
-
-除了内置的 26 种固定算法，还可以通过 `edge_kernel` / `build_edges` 按节点特征自定义连边规则、通过 `propagate`（`message_kernel` / `update_kernel`）定义多轮同步消息传播算法、通过 `ImplicitGraph` 在零显式边内存下运行排名计算，并用 `export_html` 导出基于 Cosmograph 的交互式网页图谱：
-
+<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
+  <Tab value="Python">
 ```python
 import tidegraph as tg
 
-# 1. 按节点属性自定义连边（自动分桶剪枝，支持 CPU / GPU / 分布式集群）
-nodes = tg.NodeFeatures(1000, cols={"city": cities, "ts_ms": timestamps})
+# 1. 从标签集合构建精确 Jaccard 图或高速 MinHash 图
+feats = tg.encode_features_slice(
+    ["item_a", "item_b", "item_c"],
+    [["rust", "graph", "simd"], ["rust", "graph"], ["python", "rag"]],
+    weighted_idf=True,
+)
+exact_g = feats.build_jaccard(top_k=16, threshold_tau=0.25)
+approx_g = feats.build_minhash(top_k=16, threshold_tau=0.25)
 
-@tg.edge_kernel(blocking=tg.Blocking.same_group("city"), top_k=16)
-def connect(u, v):
-    dt = abs(u.ts_ms - v.ts_ms)
-    return tg.emit(where=dt <= 300_000, weight=1.0 / (1.0 + dt * 0.001))
-
-g = tg.build_edges(nodes, connect, engine="auto")
-
-# 2. 自定义多轮消息传播（支持 sum / mean / max / min / prod / noisy_or）
-@tg.message_kernel
-def msg(u, v, e):
-    return u.state * tg.clamp(e.weight, 0.0, 1.0)
-
-risk = g.propagate(init_state=seed_risk, message=msg, reduce="noisy_or", max_iters=15)
-
-# 3. 导出基于 Cosmograph WebGL 的纯静态交互式 HTML 图谱（导出不触发隐式计算）
-g.export_html("network.html", node_scores=risk)
+# 2. 从 N x D 稠密向量构建 Top-K 余弦近邻图（也可传 numpy.ndarray(..., dtype="<f4").tobytes()）
+flat_vecs = [1.0, 0.0, 0.0, 0.9, 0.1, 0.0, 0.0, 1.0, 0.0]
+vecs = tg.load_vectors(flat_vecs, dim=3, node_names=["doc_1", "doc_2", "doc_3"])
+knn_g = vecs.build_cosine_knn(top_k=8, threshold_tau=0.40, precision="f32")
 ```
+  </Tab>
+  <Tab value="Rust">
+```rust
+use tidegraph::{self as tg, BuildOpts};
+
+fn main() -> tg::Result<()> {
+    let names = vec!["item_a".into(), "item_b".into(), "item_c".into()];
+    let sets = vec![
+        vec!["rust".into(), "graph".into(), "simd".into()],
+        vec!["rust".into(), "graph".into()],
+        vec!["python".into(), "rag".into()],
+    ];
+    let feats = tg::encode_features_slice(&names, &sets, true)?;
+    let _exact_g = feats.build_jaccard(&BuildOpts::new(16, 0.25))?;
+    let _approx_g = feats.build_minhash(&BuildOpts::new(16, 0.25))?;
+
+    let flat_vecs = [1.0_f32, 0.0, 0.0, 0.9, 0.1, 0.0, 0.0, 1.0, 0.0];
+    let vecs = tg::load_vectors(&flat_vecs, 3, None)?;
+    let _knn_g = vecs.build_cosine_knn(&BuildOpts::new(8, 0.40))?;
+    Ok(())
+}
+```
+  </Tab>
+  <Tab value="Go">
+```go
+ctx := context.Background()
+
+// 1. 稀疏特征建图（-tags tidegraph_cgo）
+feats, err := tidegraph.LoadFeaturesCSV(ctx, "item_features.csv", true, ',', '|', true)
+if err != nil {
+	log.Fatal(err)
+}
+defer feats.Close()
+
+exactG, _ := feats.BuildJaccard(ctx, tidegraph.BuildOptions{TopK: 16, Threshold: 0.25})
+defer exactG.Close()
+
+// 2. 稠密向量余弦建图（支持 BuildCosineKNN 与半精度 BuildCosineKNNF16）
+vecs, err := tidegraph.LoadVectors(ctx, []float32{
+	1.0, 0.0, 0.0,
+	0.9, 0.1, 0.0,
+	0.0, 1.0, 0.0,
+}, 3)
+if err != nil {
+	log.Fatal(err)
+}
+defer vecs.Close()
+
+knnG, _ := vecs.BuildCosineKNN(ctx, tidegraph.BuildOptions{TopK: 8, Threshold: 0.40})
+defer knnG.Close()
+```
+  </Tab>
+  <Tab value="C++20">
+```cpp
+#include <vector>
+#include <tidegraph/tidegraph.hpp>
+
+auto feats = tidegraph::load_features_csv("item_features.csv", true, ',', '|', true);
+auto exact_g = feats.build_jaccard(/*top_k=*/16, /*threshold_tau=*/0.25f);
+auto approx_g = feats.build_minhash(/*top_k=*/16, /*threshold_tau=*/0.25f);
+
+std::vector<float> flat_vecs{1.0f, 0.0f, 0.0f, 0.9f, 0.1f, 0.0f, 0.0f, 1.0f, 0.0f};
+auto vecs = tidegraph::load_vectors(flat_vecs, /*dim=*/3);
+auto knn_g = vecs.build_cosine_knn(/*top_k=*/8, /*threshold_tau=*/0.40f);
+```
+  </Tab>
+</Tabs>
+
+---
+
+## 二、基础拓扑属性、查边与切子图
+
+所有 `Graph` 对象（无论是内存态还是 `< 1 MB` 磁盘扫描态）都提供高速结构查询：
+
+| 方法 | 返回结果与用途 | 时间复杂度 |
+| --- | --- | --- |
+| `num_nodes` / `num_edges` / `is_directed` / `is_empty` / `is_disk_scanned` | 节点总数、边槽位数、是否有向图、是否空图、是否为磁盘扫描图 | `O(1)` |
+| `density` / `average_degree` / `max_degree` | 图稠密度、平均度数、最大单点度数 | `O(1)` |
+| `degree(u)` / `out_degree(u)` / `in_degree(u)` / `weighted_degree(u)` | 节点 `u` 的出度、入度（首次调用自动建入边索引）与出边权重总和 | `O(1)` |
+| `degrees()` / `degree_histogram()` | 全图所有节点的度数列表；以及度为 `0, 1, 2, ...` 的节点频次统计直方图 | `O(N)` |
+| `neighbors(u)` | 返回节点 `u` 的 `(邻居 ID 数组, 对应边权数组)`，邻居 ID 已按升序排好 | `O(d_u)` |
+| `has_edge(u, v)` / `edge_weight(u, v)` | 判断边 `u -> v` 是否存在，或读取它的权重（不存在返回 `None` / `nullopt`） | `O(log d_u)` 二分查找 |
+| `subgraph(seeds, hops)` | 从一组起点向外扩展 `hops` 跳切出局部子图（在磁盘大图上只读取命中的分块） | 与局部子图大小成正比 |
+| `induced_subgraph(nodes)` | 只保留给定节点列表，以及这些节点内部互相连接的所有边 | `O(|S| + |E_S|)` |
+| `filter_edges(min_weight)` | 删除所有权重低于 `min_weight` 的弱连接边，返回过滤后的新图 | `O(N + |E|)` |
+| `to_undirected()` / `transpose()` | 转成对称无向图；或把所有有向边方向倒转（`u -> v` 变成 `v -> u`） | `O(N + |E|)` |
+
+---
+
+## 三、26 种内置图算法全景速查表
+
+按你要解决的业务问题，内置算法分为四大类：
+
+### 1. 算“谁最重要”（10 种中心度与随机游走算法）
+
+| 方法名 | 大白话解释（什么时候用它） | 主要参数（Python 默认值） | 返回值 | 支持后端 |
+| --- | --- | --- | --- | --- |
+| **`degree_centrality`** | **连接广度**：看谁直接认识的邻居最多（或连接总权重最高），最简单直接的活跃度指标 | `weighted=False` | 长度 `N` 的 `float` 列表 | CPU、GPU、核外、分布式 |
+| **`pagerank`** | **全局权威度**：被重要节点指向的节点更重要（适合网页、论文引用、核心服务识别） | `alpha=0.85, max_iters=50, tol_l1=1e-6` | 长度 `N` 的概率得分（总和为 1） | CPU、GPU、核外、分布式 |
+| **`ppr`** | **个性化相关性（Personalized PageRank）**：从你指定的几个种子节点出发游走，找和它们关系最近的一批节点（推荐系统、风险扩散最常用） | `seeds, alpha=0.85, max_iters=50, tol_l1=1e-6` | 长度 `N` 的个性化相关性得分 | CPU、GPU、核外、分布式 |
+| **`FeatureSet.implicit_ppr`** | **免建边二部图相关性**：在“用户—标签”表上直接做“节点 ↔ 标签”交替游走，不用先建图就能同时给节点和标签打分 | `seeds, alpha=0.85, max_iters=30, tol_l1=1e-6` | `(节点得分列表, 特征得分列表)` | CPU、核外、分布式 |
+| **`hits`** | **导航枢纽与权威（Hub & Authority）**：区分“爱引用好内容的聚合目录页（Hub）”和“被大家引用的高质量内容页（Authority）” | `max_iters=100, tol=1e-6` | `(hubs 列表, authorities 列表)` | CPU、GPU、核外、分布式 |
+| **`eigenvector_centrality`** | **圈层影响力**：邻居影响力越大，你的分数越高（适合无向社交网络核心人物识别） | `max_iters=100, tol=1e-6` | 长度 `N` 的 L2 归一化分数 | CPU、GPU、核外、分布式 |
+| **`katz_centrality`** | **带基础分的影响力**：给所有节点加一点保底权重 `beta`，解决有向无环图（DAG）里起点特征向量得分为 0 的问题 | `alpha=0.1, beta=1.0, max_iters=100, tol=1e-6` | 长度 `N` 的分数列表 | CPU、GPU、核外、分布式 |
+| **`betweenness_centrality`** | **咽喉要道（介数中心度）**：看多少条最短路径必须经过该节点，最适合找跨圈子的桥梁人物或网络瓶颈；大图可设 `k_samples=256` 采样提速百倍 | `k_samples=None, normalized=True` | 长度 `N` 的介数得分 | CPU（精确 + 采样） |
+| **`closeness_centrality`** | **到达全网的平均快慢（接近中心度）**：离其他可达节点平均跳数越短，分数越高 | `k_samples=None` | 长度 `N` 的接近度得分 | CPU（精确 + 采样） |
+| **`harmonic_centrality`** | **非连通图友好的接近度（调和中心度）**：用距离倒数 `1/d` 求和，图里有孤岛也不会算崩或归零 | `k_samples=None` | 长度 `N` 的调和中心度得分 | CPU（精确 + 采样） |
+
+### 2. 找“怎么走最近”与“网络连不连通”（10 种路径、连通与脆弱点算法）
+
+| 方法名 | 大白话解释（什么时候用它） | 主要参数 | 返回值 | 支持后端 |
+| --- | --- | --- | --- | --- |
+| **`bfs`** | **最少跳数**：从起点 `source` 到全图所有节点最少需要几跳（不可达节点返回 `0xFFFFFFFF` / `4294967295`） | `source` | 长度 `N` 的整数跳数列表 | CPU、GPU、核外、分布式 |
+| **`sssp`** | **单源带权最短路**：边权代表耗时或距离（需非负），算起点 `source` 到所有点的最短总距离（不可达为 `+inf`） | `source, delta=0.5` | 长度 `N` 的浮点距离列表 | CPU、GPU、核外、分布式 |
+| **`astar`** | **两点之间最短路径**：只关心从 `source` 到 `target` 怎么走最近，直接返回总代价和经过的完整节点序列 | `source, target` | `(总距离, 路径节点列表)`，不可达为 `None` | CPU |
+| **`wcc`** | **弱连通分量**：忽略边的箭头方向，看整张图裂成了几块互不相连的岛屿 | — | 长度 `N` 的岛屿编号列表 | CPU、GPU、核外、分布式 |
+| **`scc`** | **强连通分量**：严格按有向边方向，找出能“互相走到彼此”的环形回路组（如循环依赖、资金回流圈；采用非递归实现，20 万跳长链也不会栈溢出） | — | 长度 `N` 的强连通组编号列表 | CPU |
+| **`toposort`** | **拓扑排序**：给有向无环图（任务依赖 DAG、编译顺序）排出合法的先后执行顺序；如果图里有死循环环路会直接报错提醒 | — | 长度为 `N` 的执行顺序节点 ID 列表 | CPU |
+| **`mst`** | **最小生成树 / 森林**：用总权重最小的一批边把所有连通节点串起来，常用来给稠密相似图抽主干骨架 | — | `[(u, v, weight), ...]` 树边列表 | CPU |
+| **`articulation_points`** | **关键脆弱节点（割点）**：一旦删掉这个节点，原本连通的网络就会断成两截（单点故障排查利器） | — | 割点节点 ID 列表 | CPU |
+| **`bridges`** | **关键脆弱连边（桥边）**：一旦断开这条边，网络就会分裂成两块（跨集群唯一专线识别） | — | `[(u, v), ...]` 桥边列表 | CPU |
+
+### 3. 找“小圈子与紧密团伙”（6 种社区发现与凝聚度算法）
+
+| 方法名 | 大白话解释（什么时候用它） | 主要参数 | 返回值 | 支持后端 |
+| --- | --- | --- | --- | --- |
+| **`leiden`** | **首选高质量社区划分**：比传统 Louvain 更准，保证划出来的每个社区内部一定连通（支持 `"modularity"` 模块度与 `"cpm"` 固定密度两种目标；`resolution` 越大划出的圈子越细） | `resolution=1.0, objective="modularity"` | `(每个节点的社区编号, 模块度 Q)` | CPU、分布式（多级粗化） |
+| **`louvain`** | **经典多级模块度社区划分**：速度极快的层次化贪心聚类，适合快速粗看全图团块分布 | `resolution=1.0` | `(每个节点的社区编号, 模块度 Q)` | CPU、外部 GraphScope |
+| **`lpa`** | **超高速标签传播聚类（Label Propagation）**：每个节点按邻居权重投票决定自己归属哪个社区，适合在千万/亿边大图、GPU 或分布式集群上极速分群 | `max_iters=30` | `(每个节点的社区编号, 社区总数)` | CPU、GPU、核外、分布式 |
+| **`k_core`** | **剥洋葱找核心圈（K-Core 核数）**：层层剥掉边缘低度节点，算出每个节点最高能留在“每个人都至少认识 K 个圈内人”的第几层核心里 | — | 长度 `N` 的整数核心层数列表 | CPU、GPU、核外、分布式 |
+| **`triangles`** | **三角形计数与抱团程度**：统计图里有多少个“A-B-C 两两认识”的铁三角（欺诈团伙与社交紧密度核心特征） | — | `TriangleStats`（总三角形数、每点三角形数、局部/平均聚类系数、传递性） | CPU、GPU、分布式 |
+| **`clustering_coefficient`** | **局部聚类系数**：单独返回每个节点的邻居之间互相认识的比例（取值 `0.0 ~ 1.0`） | — | 长度 `N` 的浮点系数列表 | CPU、GPU、分布式 |
+
+---
+
+## 四、四种语言调用常用算法完整示例
+
+下面在同一份代码里展示 **重要度排名（PageRank + PPR）、最短路径（BFS + A*）、连通与单点故障（WCC + 割点）、社区与铁三角（Leiden + K-Core + Triangles）** 的四种语言写法：
+
+<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
+  <Tab value="Python">
+```python
+import tidegraph as tg
+
+# 构建一个哑铃形状的测试图：左边铁三角 (0,1,2)，右边铁三角 (3,4,5)，中间靠 (2,3) 单线桥接
+g = tg.import_edges(
+    [
+        (0, 1, 1.0), (1, 2, 1.0), (0, 2, 1.0),
+        (2, 3, 0.5),
+        (3, 4, 1.0), (4, 5, 1.0), (3, 5, 1.0),
+    ],
+    directed=False,
+    num_nodes=6,
+)
+
+# 1. 重要度与个性化扩散
+pr = g.pagerank(alpha=0.85)
+ppr_from_0 = g.ppr(seeds=[0], alpha=0.85)
+betw = g.betweenness_centrality()  # 桥接点 2 和 3 的介数最高！
+
+# 2. 跳数与点对点最短路
+hops = g.bfs(source=0)
+route = g.astar(source=0, target=5)  # 返回 (总距离, [0, 2, 3, 5])
+
+# 3. 连通分量与单点故障排查
+comps = g.wcc()
+cut_nodes = g.articulation_points()  # [2, 3]
+cut_edges = g.bridges()              # [(2, 3)]
+
+# 4. 社区聚类、核心层与铁三角统计
+labels, modularity = g.leiden(resolution=1.0)
+cores = g.k_core()
+tri = g.triangles()
+print(f"总三角形={tri.total_triangles}, 割点={cut_nodes}, 桥边={cut_edges}, 最短路={route}")
+```
+  </Tab>
+  <Tab value="Rust">
+```rust
+use tidegraph as tg;
+
+fn main() -> tg::Result<()> {
+    let edges = [
+        (0, 1, 1.0), (1, 2, 1.0), (0, 2, 1.0),
+        (2, 3, 0.5),
+        (3, 4, 1.0), (4, 5, 1.0), (3, 5, 1.0),
+    ];
+    let g = tg::import_edges(Some(6), &edges, false)?;
+
+    // 1. 中心度
+    let _pr = g.pagerank(0.85, 50, 1e-6)?;
+    let _ppr = g.ppr(&[0], 0.85, 50, 1e-6)?;
+    let _betw = g.betweenness_centrality(None, true)?;
+
+    // 2. 最短路径
+    let _hops = g.bfs(0)?;
+    let route = g.astar(0, 5)?;
+
+    // 3. 连通性与脆弱点
+    let _comps = g.wcc()?;
+    let cut_nodes = g.articulation_points()?;
+    let cut_edges = g.bridges()?;
+
+    // 4. 社区与三角形
+    let comm = g.leiden(1.0)?;
+    let _cores = g.k_core()?;
+    let tri = g.triangles()?;
+    println!(
+        "总三角形={}, 社区数={}, 割点={:?}, 桥边={:?}, 最短路={:?}",
+        tri.total_triangles, comm.num_communities, cut_nodes, cut_edges, route
+    );
+    Ok(())
+}
+```
+  </Tab>
+  <Tab value="Go">
+```go
+ctx := context.Background()
+g, err := tidegraph.ImportEdges(ctx, []tidegraph.Edge{
+	{Src: 0, Dst: 1, Weight: 1.0}, {Src: 1, Dst: 2, Weight: 1.0}, {Src: 0, Dst: 2, Weight: 1.0},
+	{Src: 2, Dst: 3, Weight: 0.5},
+	{Src: 3, Dst: 4, Weight: 1.0}, {Src: 4, Dst: 5, Weight: 1.0}, {Src: 3, Dst: 5, Weight: 1.0},
+}, false, 6)
+if err != nil {
+	log.Fatal(err)
+}
+defer g.Close()
+
+pr, _ := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineAuto)
+ppr, _ := g.PPR(ctx, []uint32{0}, 0.85, 50, 1e-6, tidegraph.EngineAuto)
+hops, _ := g.BFS(ctx, 0, tidegraph.EngineAuto)
+path, dist, found, _ := g.AStar(ctx, 0, 5, tidegraph.EngineAuto)
+cutNodes, _ := g.ArticulationPoints(ctx, tidegraph.EngineAuto)
+labels, q, _ := g.Leiden(ctx, 1.0, tidegraph.EngineAuto)
+tri, _ := g.Triangles(ctx, tidegraph.EngineAuto)
+
+fmt.Printf("PR[2]=%.4f PPR[0]=%.4f hops[5]=%d found=%v dist=%.2f path=%v cuts=%v labels=%v Q=%.4f tris=%d\n",
+	pr[2], ppr[0], hops[5], found, dist, path, cutNodes, labels, q, tri.Total)
+```
+  </Tab>
+  <Tab value="C++20">
+```cpp
+#include <iostream>
+#include <vector>
+#include <tidegraph/tidegraph.hpp>
+
+int main() {
+    std::vector<uint32_t> src{0, 1, 0, 2, 3, 4, 3};
+    std::vector<uint32_t> dst{1, 2, 2, 3, 4, 5, 5};
+    std::vector<float> wt{1.0f, 1.0f, 1.0f, 0.5f, 1.0f, 1.0f, 1.0f};
+    auto g = tidegraph::import_edges(src, dst, wt, /*directed=*/false, /*num_nodes_hint=*/6);
+
+    auto pr = g.pagerank(0.85f);
+    std::vector<uint32_t> seeds{0};
+    auto ppr = g.ppr(seeds, 0.85f);
+    auto hops = g.bfs(0);
+    auto route = g.astar(0, 5);
+    auto cut_nodes = g.articulation_points();
+    auto [labels, q] = g.leiden(1.0f);
+    auto tri = g.triangles();
+
+    std::cout << "Triangles=" << tri.total_triangles
+              << ", CutNodes=" << cut_nodes.size()
+              << ", PathDist=" << route.distance
+              << ", Q=" << q << "\n";
+    return 0;
+}
+```
+  </Tab>
+</Tabs>

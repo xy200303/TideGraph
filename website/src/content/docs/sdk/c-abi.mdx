@@ -1,149 +1,217 @@
 ---
 icon: Binary
-title: C99 ABI
-description: 所有语言绑定共用的 C 头文件、状态码与 Arrow C Data Interface 移交约定。
+title: C99 ABI 完整 132 函数速查手册
+description: include/tidegraph.h 全部 132 个纯 C99 导出函数、状态码、内存释放契约与 Arrow C Data Interface 零拷贝规范。
 ---
 
-`crates/ffi`（`tg-ffi`）编译产出符合纯 C99 标准的共享库与静态库（`libtidegraph_ffi`，头文件 `include/tidegraph.h`）。任何具备 C FFI 能力的语言（C、C++、Go、Zig、Julia、Java Panama、Node-API 或 .NET P/Invoke）都可以直接调用。
+`crates/ffi`（`tg-ffi`）编译产出纯 C99 兼容动态库与静态库（`libtidegraph_ffi`，头文件 [`include/tidegraph.h`](https://github.com/xy200303/TideGraph/blob/main/include/tidegraph.h)）。`scripts/check_abi.py` 在每次 CI 构建时逐符号比对头文件、`crates/ffi/src/lib.rs` 与 Go SDK 内置头文件副本，确保 **132 个导出函数** 100% 同步。
 
-## FFI 边界安全保证
+任何具备 C FFI 的语言（C、C++、Go、Zig、Rust、Julia、Java Project Panama、Node-API、C# P/Invoke）均可直接调用。
 
-1. **禁止跨 FFI 栈展开**：每一个 `extern "C"` 函数内部均由 `std::panic::catch_unwind` 包裹，发生意外异常时安全返回 `TG_STATUS_PANIC_CAUGHT (99)`，详细诊断文本通过线程局部 `tg_last_error_message()` 读取。
-2. **显式状态码（`TgStatus`）**：
-   - `TG_STATUS_OK = 0`
-   - `TG_STATUS_INVALID_ARGUMENT = 1`
-   - `TG_STATUS_IO_ERROR = 2`
-   - `TG_STATUS_BACKEND_UNAVAILABLE = 3`（显式请求 GPU 但未开启 `gpu` 特性或无真实物理显卡）
-   - `TG_STATUS_RUNTIME_ERROR = 4`
-   - `TG_STATUS_BACKEND_UNSUPPORTED = 5`（对纯 CPU 算子显式请求 GPU）
-   - `TG_STATUS_PANIC_CAUGHT = 99`
-3. **不透明句柄与后端枚举**：`TgGraph`、`TgFeatureSet`、`TgVectorSet` 以及 `TgEngine`（`TG_ENGINE_DEFAULT = -1`、`TG_ENGINE_AUTO = 0`、`TG_ENGINE_CPU = 1`、`TG_ENGINE_CPU_ROARING = 2`、`TG_ENGINE_GPU = 3`、`TG_ENGINE_GPU_CUDA = 4`、`TG_ENGINE_GPU_WGPU = 5`）。
+## 一、异常安全与内存所有权四条铁律
 
-## C99 导出函数签名（`include/tidegraph.h`）
+1. **绝不跨 FFI 边界崩溃栈展开**：全部 132 个 `extern "C"` 函数内部均由 `std::panic::catch_unwind` 保护。错误返回非零 `TgStatus`，线程局部详细错误信息通过 `tg_last_error_message()` 读取（无需释放该返回指针）。
+2. **句柄谁申请谁释放**：`TgGraph*` -> `tg_graph_free`；`TgFeatureSet*` -> `tg_features_free`；`TgVectorSet*` -> `tg_vectors_free`；`TgImplicitGraph*` -> `tg_implicit_graph_free`；`TgMetaStore*` -> `tg_meta_store_free`（全部对 `NULL` 安全幂等）。
+3. **动态缓冲区配对释放**：`TgByteBuffer` / `TgF32Buffer` / `TgU32Buffer` / `TgU64Buffer` 用完调用对应 `tg_*_buffer_free`；动态分配的 `char*` JSON/字符串调用 `tg_string_free`；字符串数组 `char**` 调用 `tg_node_names_free(names, count)`。
+4. **零拷贝视图生命周期**：`tg_graph_as_raw_csr` 返回裸指针借用 `TgGraph` 内部数组；`tg_graph_export_arrow_csr` 填充标准 `ArrowArray` / `ArrowSchema` 结构体（用完调用结构体自带的 `array.release(&array)` 回调）。
 
-### 1. 导入、`< 1 MB` 核外挂载与导出
+---
+
+## 二、状态码、引擎枚举与全局控制（12 个符号）
 
 ```c
+// TgStatus: TG_STATUS_OK(0), INVALID_ARGUMENT(1), IO_ERROR(2), BACKEND_UNAVAILABLE(3),
+//           RUNTIME_ERROR(4), BACKEND_UNSUPPORTED(5), PANIC_CAUGHT(99)
+// TgEngine: TG_ENGINE_DEFAULT(-1), AUTO(0), CPU(1), CPU_ROARING(2), GPU(3), GPU_CUDA(4), GPU_WGPU(5)
+
+const char* tg_version_string(void);
+const char* tg_last_error_message(void);
 TgStatus tg_set_engine(TgEngine engine);
+TgStatus tg_set_engine_name(const char* engine_name);
+TgStatus tg_current_engine_name(char** out_name);
 void tg_reset_engine(void);
+TgStatus tg_list_backends_json(char** out_json);
+TgStatus tg_connect_cluster(const char* const* peer_addrs, size_t peer_count, const char* cluster_name);
+bool tg_has_postgres_backend(void);
+bool tg_has_redb_backend(void);
+bool tg_has_object_store_backend(void);
+void tg_string_free(char* s);
+```
 
+---
+
+## 三、图导入、`< 1 MB` 核外挂载与导出（24 个符号）
+
+```c
+// CSV / GraphAr / S3 URI / Arrow IPC mmap / Arrow C Data / 内存边（普通、时序、有类型）
 TgStatus tg_import_csv(const char* csv_path, bool has_header, uint8_t delimiter, bool directed, TgGraph** out_graph);
+TgStatus tg_import_csv_ex(const char* csv_path, const TgCsvEdgeOptions* opts, TgGraph** out_graph);
+TgStatus tg_scan_csv(const char* csv_path, const TgCsvEdgeOptions* opts, TgGraph** out_graph);
 TgStatus tg_import_graphar(const char* root_dir, TgGraph** out_graph);
-TgStatus tg_import_ipc_mmap(const char* ipc_path, TgGraph** out_graph);
+TgStatus tg_import_graphar_uri(const char* uri, TgGraph** out_graph);
 TgStatus tg_scan_graphar(const char* root_dir, TgGraph** out_graph);
+TgStatus tg_import_ipc_mmap(const char* ipc_path, TgGraph** out_graph);
 TgStatus tg_scan_ipc(const char* ipc_path, size_t chunk_nodes, TgGraph** out_graph);
-TgStatus tg_import_edges(
-    size_t num_nodes_hint, const uint32_t* src_ids, const uint32_t* dst_ids,
-    const float* weights, size_t num_edges, bool directed, TgGraph** out_graph
-);
-TgStatus tg_import_csr(
-    size_t num_nodes, const int64_t* indptr, size_t indptr_len,
-    const uint32_t* indices, const float* weights, size_t num_edges, TgGraph** out_graph
-);
+TgStatus tg_import_edges(size_t num_nodes_hint, const uint32_t* src_ids, const uint32_t* dst_ids, const float* weights, size_t num_edges, bool directed, TgGraph** out_graph);
+TgStatus tg_import_temporal_edges(size_t num_nodes_hint, const uint32_t* src_ids, const uint32_t* dst_ids, const float* weights, const int64_t* timestamps_ms, size_t num_edges, bool directed, TgGraph** out_graph);
+TgStatus tg_import_typed_edges(size_t num_nodes_hint, const uint32_t* src_ids, const uint32_t* dst_ids, const float* weights, const uint16_t* edge_types, const int64_t* edge_seq_ids, size_t num_edges, const uint16_t* node_types, size_t node_types_len, bool directed, TgGraph** out_graph);
+TgStatus tg_import_arrow_batch(struct ArrowArray* batch_array, struct ArrowSchema* batch_schema, const char* src_col, const char* dst_col, const char* weight_col, const char* timestamp_col, bool directed, TgGraph** out_graph);
+TgStatus tg_import_csr(size_t num_nodes, const int64_t* indptr, size_t indptr_len, const uint32_t* indices, const float* weights, size_t num_edges, TgGraph** out_graph);
 
-TgStatus tg_export_graphar(const TgGraph* graph, const char* root_dir, size_t chunk_nodes);
-TgStatus tg_export_ipc(const TgGraph* graph, const char* ipc_path);
-TgStatus tg_export_csv(const TgGraph* graph, const char* csv_path, size_t max_edges);
-```
-
-### 2. 特征集 / 稠密向量加载与算子构图
-
-```c
-TgStatus tg_load_features_csv(
-    const char* csv_path, bool has_header, uint8_t delimiter, uint8_t item_sep,
-    bool weighted_idf, TgFeatureSet** out_features
-);
-TgStatus tg_load_features_parquet(
-    const char* parquet_path, const char* node_col, const char* features_col,
-    bool weighted_idf, TgFeatureSet** out_features
-);
-TgStatus tg_encode_features_csr(
-    size_t num_nodes, const int64_t* indptr, size_t indptr_len,
-    const uint32_t* indices, size_t indices_len, bool weighted_idf, TgFeatureSet** out_features
-);
-TgStatus tg_load_vectors(const float* flat_data, size_t total_floats, size_t dim, TgVectorSet** out_vectors);
-
-TgStatus tg_build_jaccard(
-    const TgFeatureSet* features, size_t top_k, float threshold_tau,
-    const char* out_dir, TgEngine engine, TgGraph** out_graph
-);
-TgStatus tg_build_minhash(
-    const TgFeatureSet* features, size_t top_k, float threshold_tau,
-    const char* out_dir, TgEngine engine, TgGraph** out_graph
-);
-TgStatus tg_build_cosine_knn(
-    const TgVectorSet* vectors, size_t top_k, float threshold_tau,
-    const char* out_dir, TgEngine engine, TgGraph** out_graph
-);
-```
-
-### 3. 常规拓扑、Arrow 零拷贝视图与图挖掘算子
-
-```c
-TgStatus tg_graph_stats(const TgGraph* g, size_t* nodes, size_t* edges, bool* directed, double* density);
-TgStatus tg_graph_degree(const TgGraph* g, size_t node_id, uint32_t* out_degree);
-TgStatus tg_graph_has_edge(const TgGraph* g, size_t src, size_t dst, bool* out_exists, float* out_weight);
-TgStatus tg_graph_subgraph(const TgGraph* g, const uint32_t* seeds, size_t seeds_len, size_t hops, TgGraph** out_sub);
-
-TgStatus tg_graph_as_raw_csr(
-    const TgGraph* graph, size_t* out_num_nodes, size_t* out_num_edges,
-    const int64_t** out_indptr, const uint32_t** out_indices, const float** out_weights
-);
-TgStatus tg_graph_export_arrow_csr(
-    const TgGraph* graph,
-    struct ArrowArray* out_indptr_array, struct ArrowSchema* out_indptr_schema,
-    struct ArrowArray* out_indices_array, struct ArrowSchema* out_indices_schema,
-    struct ArrowArray* out_weights_array, struct ArrowSchema* out_weights_schema
-);
-
-TgStatus tg_graph_pagerank(const TgGraph* g, float alpha, uint32_t max_iters, float tol_l1, TgEngine engine, TgF32Buffer* out);
-TgStatus tg_graph_betweenness_centrality(const TgGraph* g, size_t k_samples, bool normalized, TgEngine engine, TgF32Buffer* out);
-TgStatus tg_graph_bfs(const TgGraph* g, uint32_t source, TgEngine engine, TgU32Buffer* out_hops);
-TgStatus tg_graph_sssp(const TgGraph* g, uint32_t source, float delta, TgEngine engine, TgF32Buffer* out_dist);
-TgStatus tg_graph_wcc(const TgGraph* g, TgEngine engine, TgU32Buffer* out_components);
-TgStatus tg_graph_scc(const TgGraph* g, TgEngine engine, TgU32Buffer* out_components);
-TgStatus tg_graph_leiden(const TgGraph* g, float res, TgEngine engine, TgU32Buffer* out_labels, size_t* out_comm, double* out_q);
-TgStatus tg_graph_k_core(const TgGraph* g, TgEngine engine, TgU32Buffer* out_cores);
-TgStatus tg_graph_triangles(const TgGraph* g, TgEngine engine, uint64_t* total, TgU64Buffer* per_node, TgF32Buffer* local_cc);
-void tg_graph_free(TgGraph* graph);
-```
-
-### 4. PostgreSQL 二进制 `COPY` 连接器与 `DeltaOverlay` 增量快照
-
-```c
+// PostgreSQL 二进制 COPY 导图与批量回写
 TgStatus tg_import_pg(const char* dsn, const char* query, bool directed, TgGraph** out_graph);
 TgStatus tg_import_pg_ex(const char* dsn, const char* query, const TgPgEdgeOptions* opts, TgGraph** out_graph);
 TgStatus tg_scan_pg(const char* dsn, const char* query, const TgPgEdgeOptions* opts, TgGraph** out_graph);
-TgStatus tg_load_vectors_pg(const char* dsn, const char* query, TgVectorSet** out_vectors, size_t* out_nodes, size_t* out_dim);
 TgStatus tg_export_pg(const TgGraph* graph, const char* dsn, const char* table, size_t* out_rows);
-TgStatus tg_export_node_scores_pg(const TgGraph* graph, const char* dsn, const char* table, const float* scores, size_t len, size_t* out_rows);
-TgStatus tg_export_node_labels_pg(const TgGraph* graph, const char* dsn, const char* table, const uint32_t* labels, size_t len, size_t* out_rows);
+TgStatus tg_export_node_scores_pg(const TgGraph* graph, const char* dsn, const char* table, const float* scores, size_t scores_len, size_t* out_rows);
+TgStatus tg_export_node_labels_pg(const TgGraph* graph, const char* dsn, const char* table, const uint32_t* labels, size_t labels_len, size_t* out_rows);
 
-TgStatus tg_graph_add_edges(TgGraph* g, const uint32_t* src, const uint32_t* dst, const float* weights, size_t count);
-TgStatus tg_graph_remove_edges(TgGraph* g, const uint32_t* src, const uint32_t* dst, size_t count);
-TgStatus tg_graph_pending_delta_edges(const TgGraph* g, size_t* out_pending);
-TgStatus tg_graph_compact(TgGraph* g);
-TgStatus tg_graph_compact_to_ipc(const TgGraph* g, const char* ipc_path);
+// 文件导出与 Cosmograph WebGL HTML
+TgStatus tg_export_graphar(const TgGraph* graph, const char* root_dir, size_t chunk_nodes);
+TgStatus tg_export_ipc(const TgGraph* graph, const char* ipc_path);
+TgStatus tg_export_csv(const TgGraph* graph, const char* csv_path, size_t max_edges);
+TgStatus tg_export_html(const TgGraph* graph, const char* html_path, size_t max_nodes, size_t max_edges, const float* coords_x, const float* coords_y, const uint32_t* communities, const float* node_scores, size_t attr_len);
+TgStatus tg_graph_layout_forceatlas2(const TgGraph* graph, uint32_t iterations, const uint32_t* communities, size_t communities_len, TgF32Buffer* out_x, TgF32Buffer* out_y);
 ```
 
-### 5. 标准 `RoaringBitmap` 位图掩码过滤与嵌入式 `redb` `TgMetaStore`
+---
+
+## 四、稀疏特征、稠密向量与相似图构建（15 个符号）
 
 ```c
-TgStatus tg_roaring_encode(const uint32_t* node_ids, size_t len, TgByteBuffer* out_bytes);
-TgStatus tg_roaring_decode(const uint8_t* roaring_bytes, size_t bytes_len, TgU32Buffer* out_node_ids);
-TgStatus tg_graph_filter_nodes_roaring(const TgGraph* g, const uint8_t* mask, size_t mask_len, TgGraph** out_sub);
-TgStatus tg_graph_subgraph_roaring(const TgGraph* g, const uint32_t* seeds, size_t seeds_len, size_t hops, const uint8_t* mask, size_t mask_len, TgGraph** out_sub);
-TgStatus tg_graph_bfs_roaring(const TgGraph* g, uint32_t source, const uint8_t* mask, size_t mask_len, TgU32Buffer* out_hops);
-TgStatus tg_graph_pagerank_roaring(const TgGraph* g, float alpha, uint32_t max_iters, float tol_l1, const uint8_t* mask, size_t mask_len, TgF32Buffer* out_scores);
-TgStatus tg_graph_ppr_roaring(const TgGraph* g, const uint32_t* seeds, size_t seeds_len, float alpha, uint32_t max_iters, float tol_l1, const uint8_t* mask, size_t mask_len, TgF32Buffer* out_scores);
-TgStatus tg_graph_leiden_roaring(const TgGraph* g, float res, const uint8_t* mask, size_t mask_len, TgU32Buffer* out_labels, size_t* out_comm, double* out_q);
+TgStatus tg_load_features_csv(const char* csv_path, bool has_header, uint8_t delimiter, uint8_t item_sep, bool weighted_idf, TgFeatureSet** out_features);
+TgStatus tg_load_features_csv_ex(const char* csv_path, const TgCsvFeatureOptions* opts, TgFeatureSet** out_features);
+TgStatus tg_scan_features_csv(const char* csv_path, const TgCsvFeatureOptions* opts, TgFeatureSet** out_features);
+TgStatus tg_load_features_parquet(const char* parquet_path, const char* node_col, const char* features_col, bool weighted_idf, TgFeatureSet** out_features);
+TgStatus tg_encode_features_csr(size_t num_nodes, const int64_t* indptr, size_t indptr_len, const uint32_t* indices, size_t indices_len, bool weighted_idf, TgFeatureSet** out_features);
+TgStatus tg_features_dimensions(const TgFeatureSet* features, size_t* out_num_nodes, size_t* out_num_features);
+TgStatus tg_features_is_disk_scanned(const TgFeatureSet* features, bool* out_disk_scanned);
+void tg_features_free(TgFeatureSet* features);
 
-bool tg_has_redb_backend(void);
+TgStatus tg_load_vectors(const float* flat_data, size_t total_floats, size_t dim, TgVectorSet** out_vectors);
+TgStatus tg_load_vectors_pg(const char* dsn, const char* query, TgVectorSet** out_vectors, size_t* out_num_nodes, size_t* out_dim);
+void tg_vectors_free(TgVectorSet* vectors);
+
+TgStatus tg_build_jaccard(const TgFeatureSet* features, size_t top_k, float threshold_tau, const char* out_dir, TgEngine engine, TgGraph** out_graph);
+TgStatus tg_build_minhash(const TgFeatureSet* features, size_t top_k, float threshold_tau, const char* out_dir, TgEngine engine, TgGraph** out_graph);
+TgStatus tg_build_cosine_knn(const TgVectorSet* vectors, size_t top_k, float threshold_tau, const char* out_dir, TgEngine engine, TgGraph** out_graph);
+TgStatus tg_build_cosine_knn_f16(const TgVectorSet* vectors, size_t top_k, float threshold_tau, const char* out_dir, TgEngine engine, TgGraph** out_graph);
+```
+
+---
+
+## 五、拓扑查询、零拷贝视图、增量 `DeltaOverlay`、GraphRAG 与因果子图（27 个符号）
+
+```c
+TgStatus tg_graph_is_disk_scanned(const TgGraph* graph, bool* out_disk_scanned);
+TgStatus tg_graph_stats(const TgGraph* graph, size_t* out_num_nodes, size_t* out_num_edges, bool* out_directed, double* out_density);
+TgStatus tg_graph_degree(const TgGraph* graph, size_t node_id, uint32_t* out_degree);
+TgStatus tg_graph_degree_histogram(const TgGraph* graph, TgU64Buffer* out_histogram);
+TgStatus tg_graph_has_edge(const TgGraph* graph, size_t src, size_t dst, bool* out_exists, float* out_weight);
+TgStatus tg_graph_neighbors(const TgGraph* graph, size_t node_id, TgU32Buffer* out_indices, TgF32Buffer* out_weights);
+TgStatus tg_graph_node_names(const TgGraph* graph, char*** out_names, size_t* out_count);
+void tg_node_names_free(char** names, size_t count);
+
+TgStatus tg_graph_as_raw_csr(const TgGraph* graph, size_t* out_num_nodes, size_t* out_num_edges, const int64_t** out_indptr, const uint32_t** out_indices, const float** out_weights);
+TgStatus tg_graph_export_arrow_csr(const TgGraph* graph, struct ArrowArray* out_indptr_array, struct ArrowSchema* out_indptr_schema, struct ArrowArray* out_indices_array, struct ArrowSchema* out_indices_schema, struct ArrowArray* out_weights_array, struct ArrowSchema* out_weights_schema);
+
+TgStatus tg_graph_subgraph(const TgGraph* graph, const uint32_t* seeds, size_t seeds_len, size_t hops, TgGraph** out_subgraph);
+TgStatus tg_graph_induced_subgraph(const TgGraph* graph, const uint32_t* nodes, size_t nodes_len, TgGraph** out_graph);
+TgStatus tg_graph_filter_edges(const TgGraph* graph, float min_weight, TgGraph** out_graph);
+TgStatus tg_graph_filter_time_window(const TgGraph* graph, int64_t min_ts_ms, int64_t max_ts_ms, TgGraph** out_graph);
+TgStatus tg_graph_transpose(const TgGraph* graph, TgGraph** out_graph);
+
+TgStatus tg_graph_add_edges(TgGraph* graph, const uint32_t* src_ids, const uint32_t* dst_ids, const float* weights, size_t num_edges);
+TgStatus tg_graph_add_temporal_edges(TgGraph* graph, const uint32_t* src_ids, const uint32_t* dst_ids, const float* weights, const int64_t* timestamps_ms, size_t num_edges);
+TgStatus tg_graph_add_typed_edges(TgGraph* graph, const uint32_t* src_ids, const uint32_t* dst_ids, const float* weights, const uint16_t* edge_types, const int64_t* edge_seq_ids, size_t num_edges);
+TgStatus tg_graph_set_node_types(TgGraph* graph, const uint32_t* node_ids, const uint16_t* node_types, size_t count);
+TgStatus tg_graph_remove_edges(TgGraph* graph, const uint32_t* src_ids, const uint32_t* dst_ids, size_t num_edges);
+TgStatus tg_graph_pending_delta_edges(const TgGraph* graph, size_t* out_pending_edges);
+TgStatus tg_graph_compact(TgGraph* graph);
+TgStatus tg_graph_compact_to_ipc(const TgGraph* graph, const char* ipc_path);
+
+TgStatus tg_graph_context_subgraph_json(const TgGraph* graph, const char* opts_json, char** out_result_json, TgGraph** out_subgraph);
+TgStatus tg_graph_causal_subgraph_json(const TgGraph* graph, const char* opts_json, char** out_result_json, TgGraph** out_subgraph);
+```
+
+---
+
+## 六、25 个内置图挖掘算子与二部游走（25 个符号）
+
+```c
+// 中心度与二部游走 (10)
+TgStatus tg_graph_degree_centrality(const TgGraph* g, bool weighted, TgEngine engine, TgF32Buffer* out_scores);
+TgStatus tg_graph_eigenvector_centrality(const TgGraph* g, uint32_t max_iters, float tol, TgEngine engine, TgF32Buffer* out_scores);
+TgStatus tg_graph_katz_centrality(const TgGraph* g, float alpha, float beta, uint32_t max_iters, float tol, TgEngine engine, TgF32Buffer* out_scores);
+TgStatus tg_graph_pagerank(const TgGraph* g, float alpha, uint32_t max_iters, float tol_l1, TgEngine engine, TgF32Buffer* out_scores);
+TgStatus tg_graph_ppr(const TgGraph* g, const uint32_t* seeds, size_t seeds_len, float alpha, uint32_t max_iters, float tol_l1, TgEngine engine, TgF32Buffer* out_scores);
+TgStatus tg_features_implicit_ppr(const TgFeatureSet* f, const uint32_t* seeds, size_t seed_len, float alpha, uint32_t max_iters, float tol_l1, TgEngine engine, TgF32Buffer* out_node_scores, TgF32Buffer* out_feature_scores);
+TgStatus tg_graph_hits(const TgGraph* g, uint32_t max_iters, float tol, TgEngine engine, TgF32Buffer* out_hubs, TgF32Buffer* out_authorities);
+TgStatus tg_graph_betweenness_centrality(const TgGraph* g, size_t k_samples, bool normalized, TgEngine engine, TgF32Buffer* out_scores);
+TgStatus tg_graph_closeness_centrality(const TgGraph* g, size_t k_samples, bool harmonic, TgEngine engine, TgF32Buffer* out_scores);
+TgStatus tg_graph_harmonic_centrality(const TgGraph* g, size_t k_samples, TgEngine engine, TgF32Buffer* out_scores);
+
+// 路径、连通性与脆弱点 (9)
+TgStatus tg_graph_bfs(const TgGraph* g, uint32_t source, TgEngine engine, TgU32Buffer* out_hops);
+TgStatus tg_graph_sssp(const TgGraph* g, uint32_t source, float delta, TgEngine engine, TgF32Buffer* out_distances);
+TgStatus tg_graph_astar(const TgGraph* g, uint32_t source, uint32_t target, TgEngine engine, bool* out_found, float* out_distance, TgU32Buffer* out_path);
+TgStatus tg_graph_wcc(const TgGraph* g, TgEngine engine, TgU32Buffer* out_components);
+TgStatus tg_graph_scc(const TgGraph* g, TgEngine engine, TgU32Buffer* out_components);
+TgStatus tg_graph_toposort(const TgGraph* g, TgEngine engine, TgU32Buffer* out_order);
+TgStatus tg_graph_mst(const TgGraph* g, TgEngine engine, TgU32Buffer* out_src, TgU32Buffer* out_dst, TgF32Buffer* out_weights);
+TgStatus tg_graph_articulation_points(const TgGraph* g, TgEngine engine, TgU32Buffer* out_points);
+TgStatus tg_graph_bridges(const TgGraph* g, TgEngine engine, TgU32Buffer* out_src, TgU32Buffer* out_dst);
+
+// 社区与凝聚结构 (6)
+TgStatus tg_graph_leiden(const TgGraph* g, float resolution, TgEngine engine, TgU32Buffer* out_labels, size_t* out_num_communities, double* out_modularity);
+TgStatus tg_graph_louvain(const TgGraph* g, float resolution, TgEngine engine, TgU32Buffer* out_labels, size_t* out_num_communities, double* out_modularity);
+TgStatus tg_graph_lpa(const TgGraph* g, uint32_t max_iters, TgEngine engine, TgU32Buffer* out_labels, size_t* out_num_communities);
+TgStatus tg_graph_k_core(const TgGraph* g, TgEngine engine, TgU32Buffer* out_cores);
+TgStatus tg_graph_triangles(const TgGraph* g, TgEngine engine, uint64_t* out_total, TgU64Buffer* out_per_node, TgF32Buffer* out_local_cc);
+TgStatus tg_graph_clustering_coefficient(const TgGraph* g, TgEngine engine, TgF32Buffer* out_coefficients);
+```
+
+---
+
+## 七、可编程算子、`ImplicitGraph`、`RoaringBitmap`、`MetaStore` 与析构（29 个符号）
+
+```c
+// 可编程 Kernel IR 与零边 ImplicitGraph (8)
+TgStatus tg_build_from_kernel_json(const char* nodes_json, const char* spec_json, TgEngine engine, TgGraph** out_graph);
+TgStatus tg_graph_map_edges_kernel_json(const TgGraph* graph, const char* nodes_json, const char* spec_json, TgGraph** out_graph);
+TgStatus tg_graph_propagate_json(const TgGraph* graph, const char* spec_json, TgEngine engine, TgF32Buffer* out_states, size_t* out_channels, uint32_t* out_iterations, float* out_residual_l1);
+TgStatus tg_implicit_graph_create(size_t num_nodes, size_t dim, const float* query_factors, size_t query_len, const float* key_factors, size_t key_len, const char* feature_map_json, TgImplicitGraph** out_implicit);
+TgStatus tg_implicit_graph_pagerank(const TgImplicitGraph* ig, const uint32_t* seeds, size_t seeds_len, float alpha, uint32_t max_iters, float tol_l1, TgF32Buffer* out_scores);
+TgStatus tg_implicit_graph_hits(const TgImplicitGraph* ig, uint32_t max_iters, float tol, TgF32Buffer* out_hubs, TgF32Buffer* out_authorities);
+TgStatus tg_implicit_graph_materialize_topk(const TgImplicitGraph* ig, size_t top_k, float threshold_tau, TgGraph** out_graph);
+void tg_implicit_graph_free(TgImplicitGraph* ig);
+
+// 标准 32 位 RoaringBitmap 位图编解码与掩码算子 (8)
+TgStatus tg_encode_roaring(const uint32_t* nodes, size_t nodes_len, TgByteBuffer* out_bytes);
+TgStatus tg_decode_roaring(const uint8_t* roaring_bytes, size_t bytes_len, TgU32Buffer* out_nodes);
+TgStatus tg_graph_filter_nodes_roaring(const TgGraph* g, const uint8_t* mask, size_t len, TgGraph** out_graph);
+TgStatus tg_graph_subgraph_roaring(const TgGraph* g, const uint32_t* seeds, size_t seeds_len, size_t hops, const uint8_t* mask, size_t len, TgGraph** out_graph);
+TgStatus tg_graph_bfs_roaring(const TgGraph* g, uint32_t source, const uint8_t* mask, size_t len, TgU32Buffer* out_hops);
+TgStatus tg_graph_pagerank_roaring(const TgGraph* g, float alpha, uint32_t max_iters, float tol_l1, const uint8_t* mask, size_t len, TgF32Buffer* out_scores);
+TgStatus tg_graph_ppr_roaring(const TgGraph* g, const uint32_t* seeds, size_t seeds_len, float alpha, uint32_t max_iters, float tol_l1, const uint8_t* mask, size_t len, TgF32Buffer* out_scores);
+TgStatus tg_graph_leiden_roaring(const TgGraph* g, float resolution, const uint8_t* mask, size_t len, TgU32Buffer* out_labels, size_t* out_comm, double* out_q);
+
+// 嵌入式纯 Rust redb 多空间 MetaStore (10)
 TgStatus tg_meta_store_open(const char* db_path, TgMetaStore** out_store);
 void tg_meta_store_free(TgMetaStore* store);
-TgStatus tg_meta_store_intern_nodes(const TgMetaStore* store, const char* const* keys, size_t count, TgU32Buffer* out_ids);
-TgStatus tg_meta_store_set_watermark(const TgMetaStore* store, const char* graph_name, int64_t last_seq_id, const char* ipc_path);
-TgStatus tg_meta_store_get_watermark(const TgMetaStore* store, const char* graph_name, bool* out_found, int64_t* out_seq_id, TgByteBuffer* out_ipc_utf8);
-TgStatus tg_meta_store_append_delta(const TgMetaStore* store, const char* graph_name, int64_t seq_id, const uint32_t* add_src, const uint32_t* add_dst, const float* add_w, size_t add_len, const uint32_t* rem_src, const uint32_t* rem_dst, size_t rem_len);
-TgStatus tg_graph_apply_meta_delta(TgGraph* g, const TgMetaStore* store, const char* graph_name);
+TgStatus tg_meta_intern_nodes(const TgMetaStore* store, const char* const* keys, size_t keys_len, TgU32Buffer* out_ids);
+TgStatus tg_meta_intern_space_nodes(const TgMetaStore* store, const char* space_id, const char* const* keys, size_t keys_len, TgU32Buffer* out_ids);
+TgStatus tg_meta_resolve_space_nodes(const TgMetaStore* store, const char* space_id, const uint32_t* ids, size_t ids_len, char*** out_keys, size_t* out_count);
+TgStatus tg_meta_lookup_id(const TgMetaStore* store, const char* key, bool* out_found, uint32_t* out_id);
+TgStatus tg_meta_lookup_key(const TgMetaStore* store, uint32_t node_id, bool* out_found, char** out_key);
+TgStatus tg_meta_num_nodes(const TgMetaStore* store, uint32_t* out_num_nodes);
+TgStatus tg_meta_set_watermark(const TgMetaStore* store, const char* graph_name, int64_t last_seq_id, const char* snapshot_path);
+TgStatus tg_meta_get_watermark_json(const TgMetaStore* store, const char* graph_name, char** out_json);
+
+// 图句柄与类型化数值缓冲区释放 (5)
+void tg_graph_free(TgGraph* graph);
+void tg_byte_buffer_free(TgByteBuffer buf);
+void tg_f32_buffer_free(TgF32Buffer buf);
+void tg_u32_buffer_free(TgU32Buffer buf);
+void tg_u64_buffer_free(TgU64Buffer buf);
 ```

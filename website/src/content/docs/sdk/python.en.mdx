@@ -1,64 +1,311 @@
 ---
 icon: Code
-title: Python
-description: Installing and using the Python package.
+title: Python SDK Full API Reference
+description: Complete API reference for the tidegraph Python package—every module function, Graph / FeatureSet / VectorSet / ImplicitGraph / MetaStore class signature, parameter defaults, return types, zero-copy views, and typed exceptions.
 ---
 
-The Python SDK (`sdks/python`) is a thin PyO3 + `maturin` binding over `tg-runtime`. All computation, out-of-core paging, and GPU shaders execute natively in Rust.
+The Python SDK (`import tidegraph as tg`) is a thin PyO3 `abi3` (Python 3.10+) binding over `tg-runtime`. Heavy compute releases the Python GIL so asyncio loops and sibling threads stay responsive.
 
-## Installing
-
-Install the precompiled `abi3` wheel from PyPI (Python 3.10+ across Linux `x86_64`/`aarch64`, macOS `arm64`/`x86_64`, and Windows `x64`, with CPU SIMD, zero-`libpq` PostgreSQL binary `COPY` streaming, cross-vendor `wgpu`, and dynamic NVIDIA CUDA PTX enabled out of the box, no Rust toolchain required):
+## 1. Installation & Capability Introspection
 
 ```bash
-pip install tidegraph
+pip install -U tidegraph
+# Optional zero-copy / widget ecosystem companions:
+# pip install pyarrow polars numpy scipy torch cosmograph
 ```
 
-To build directly from a local git checkout during development:
+| Constant / Function | Return Type | Description |
+| --- | --- | --- |
+| `tg.__version__` | `str` | Installed native package version (e.g. `"0.5.1"`) |
+| `tg.list_backends()` | `list[BackendStatus]` | Lists registered backends: `name`, `tier`, `available`, `status_detail`, `analytics_ops`, `kernel_ops` |
+| `tg.has_postgres_backend()` | `bool` | Whether PostgreSQL binary `COPY` support is compiled in (`True` in official wheels) |
+| `tg.has_redb_backend()` | `bool` | Whether embedded pure-Rust `redb` `MetaStore` is compiled in (`True` in official wheels) |
+| `tg.has_object_store_backend()` | `bool` | Whether S3/OSS/COS `object_store` URI support is compiled in (`True` in official wheels) |
 
-```bash
-cd sdks/python
-pip install maturin
-maturin develop --release
-```
+---
 
-## Engine Control, GraphScope & Single-Process Distributed Workers
+## 2. Engine Routing & Distributed Cluster Controls
+
+`EngineName = "auto" | "cpu" | "cpu_simd" | "cpu_roaring" | "gpu" | "cuda" | "wgpu" | "distributed" | "graphscope" | str`.
+
+| Signature | Returns | Description |
+| --- | --- | --- |
+| `tg.set_engine(engine: EngineName)` | `None` | Set process-wide default compute backend |
+| `tg.current_engine()` | `str` | Inspect active compute backend on the current thread |
+| `tg.reset_engine()` | `None` | Clear `set_engine` override back to `TIDEGRAPH_ENGINE` / `"auto"` |
+| `with tg.use_engine(engine: EngineName):` | context manager | Thread-local scoped backend override |
+| `tg.connect_cluster(peers, *, name="distributed", token=None, checkpoint_dir=None, checkpoint_interval=10)` | `ClusterHandle` | Connect to `tidegraphd` workers (`.name`, `.world_size`, `.peers`, `.ping_all()`, `.stats()`) |
+| `tg.register_inproc_cluster(world_size=4, *, name="distributed", worker_engine="cpu")` | `ClusterHandle` | Register an in-memory multi-partition test cluster |
+| `tg.start_worker(listen_addr="127.0.0.1:0", *, engine="auto", token=None)` | `WorkerServer` | Start a background worker thread (`.addr`, `.stats()`, `.shutdown()`, supports `with`) |
+| `tg.serve_worker(listen_addr="0.0.0.0:7687", *, engine="auto", token=None)` | `None` | Blocking worker daemon (`python -m tidegraph worker`) |
+| `tg.register_backend(name, handler, *, supported_ops=None, tier="distributed")` / `tg.unregister_backend(name)` | `None` / `bool` | Register/remove custom Python backend plugins (e.g. `tg.backends.register_graphscope(sess)`) |
+
+---
+
+## 3. Top-Level Ingestion, Out-of-Core Scan & Feature Loaders
+
+### A. Graph Import & `< 1 MB` Out-of-Core Mounts (`import_*` & `scan_*`)
 
 ```python
-import tidegraph as tg
+# CSV / TSV edge lists (eager RAM vs <1 MB out-of-core chunks)
+tg.import_csv(
+    csv_path: str,
+    has_header: bool = True,
+    delimiter: str = ",",
+    directed: bool = False,
+    src_col: str | None = None,
+    dst_col: str | None = None,
+    weight_col: str | None = None,
+    nodes_csv: str | None = None,
+    node_col: str | None = None,
+    nodes_has_header: bool = True,
+    timestamp_col: str | None = None,
+) -> Graph
 
-# Inspect registered backends ("cpu", "wgpu", "cuda", "graphscope", or custom cluster names)
-for b in tg.list_backends():
-    print(b.name, b.tier, b.available)
+tg.scan_csv(
+    csv_path: str,
+    ...,  # all parameters of import_csv
+    chunk_nodes: int = 250_000,
+    cache_dir: str | None = None,
+) -> Graph
 
-# Process-wide default or thread-local scoped override
-tg.set_engine("auto")
-with tg.use_engine("cpu"):
-    g = tg.import_csv("edges.csv", directed=False)
-    pr = g.pagerank(alpha=0.85)
+# PostgreSQL read-only binary COPY streams
+tg.import_pg(
+    dsn: str,
+    query: str,
+    *,
+    directed: bool = True,
+    direct_node_ids: bool = False,
+    num_nodes_hint: int | None = None,
+    nodes_query: str | None = None,
+) -> Graph
 
-# Connect to single-process `python -m tidegraph worker` or `tidegraphd` Arrow Flight endpoints
-# cluster = tg.connect_cluster(["10.0.0.1:7687", "10.0.0.2:7687"], token="my-secret")
-# Or attach a live GraphScope session: `tg.backends.register_graphscope(sess)`
+tg.scan_pg(
+    dsn: str,
+    query: str,
+    *,
+    cache_dir: str | None = None,
+    directed: bool = True,
+    direct_node_ids: bool = False,
+    num_nodes_hint: int | None = None,
+    nodes_query: str | None = None,
+    chunk_nodes: int = 65_536,
+) -> Graph
+
+# In-memory tuples, raw little-endian bytes, Arrow/Polars/Pandas tables, and raw CSR arrays
+tg.import_edges(edges: list[tuple[int, int, float]], directed: bool = False, num_nodes: int | None = None) -> Graph
+tg.import_temporal_edges(edges: list[tuple[int, int, float, int]], directed: bool = False, num_nodes: int | None = None) -> Graph
+tg.import_typed_edges(edges: list[tuple[int, int, float, int, int]], directed: bool = False, num_nodes: int | None = None, node_types: list[int] | None = None) -> Graph
+tg.import_edges_bytes(src: bytes, dst: bytes, weights: bytes | None = None, directed: bool = False, num_nodes: int | None = None) -> Graph
+tg.import_arrow(data: Any, src_col: str = "src", dst_col: str = "dst", weight_col: str | None = None, timestamp_col: str | None = None, directed: bool = True, num_nodes: int | None = None, retain_extra_properties: bool = True) -> Graph
+tg.import_csr(num_nodes: int, indptr: list[int], indices: list[int], weights: list[float]) -> Graph
+
+# Apache GraphAr (local & s3:// / oss:// / cos:// URIs) and mmap Arrow IPC
+tg.import_graphar(root_dir: str) -> Graph
+tg.import_graphar_uri(uri: str) -> Graph
+tg.scan_graphar(root_dir: str) -> Graph
+tg.import_ipc_mmap(ipc_path: str) -> Graph
+tg.scan_ipc(ipc_path: str, chunk_nodes: int = 250_000) -> Graph
 ```
 
-## Module-Level Loaders (`import_*`, `scan_*`, `load_*`)
+### B. Sparse Features, Embeddings, `RoaringBitmap` & `MetaStore`
 
-- **Eager Import**: `tg.import_csv(...)`, `tg.import_pg(dsn, query, *, directed=True, direct_node_ids=False, num_nodes_hint=None, nodes_query=None)`, `tg.import_graphar(root_dir)`, `tg.import_ipc_mmap(ipc_path)`, `tg.import_arrow(table_or_batch, ...)`, `tg.import_edges(edges, directed=False, num_nodes=None)`, `tg.import_temporal_edges(...)`, `tg.import_csr(num_nodes, indptr, indices, weights)`.
-- **`< 1 MB` Out-of-Core Lazy Scan**: `tg.scan_csv(csv_path, ..., chunk_nodes=250_000, cache_dir=None)`, `tg.scan_pg(dsn, query, *, cache_dir=None, directed=True, chunk_nodes=65_536, ...)`, `tg.scan_graphar(root_dir)`, `tg.scan_ipc(ipc_path, chunk_nodes=250_000)`.
-- **Features, Embeddings, Portable `RoaringBitmap` & Embedded `MetaStore`**: `tg.load_features_csv(...)`, `tg.scan_features_csv(...)`, `tg.load_features_parquet(...)`, `tg.encode_features_slice(...)`, `tg.load_vectors(flat_data, dim, node_names=None)`, `tg.load_vectors_pg(dsn, query)`, `tg.has_postgres_backend()`, `tg.encode_roaring(node_ids)`, `tg.decode_roaring(roaring_bytes)`, `tg.MetaStore(db_path)` (embedded pure-Rust `redb` vertex dictionary `intern_nodes` / `lookup_id` / `lookup_key`, PG sequence watermarks `set_watermark` / `get_watermark`, and crash-safe delta journal `append_delta` / `clear_delta_up_to`), `tg.has_redb_backend()`.
+```python
+# Sparse feature tables -> FeatureSet
+tg.load_features_csv(csv_path: str, has_header: bool = True, delimiter: str = ",", item_sep: str = "|", weighted_idf: bool = True, node_col: str | None = None, features_col: str | None = None) -> FeatureSet
+tg.scan_features_csv(csv_path: str, ..., tile_nodes: int = 250_000, cache_dir: str | None = None) -> FeatureSet
+tg.load_features_parquet(parquet_path: str, node_col: str, features_col: str, weighted_idf: bool = True) -> FeatureSet
+tg.scan_features_parquet(parquet_path: str, node_col: str, features_col: str, weighted_idf: bool = True) -> FeatureSet
+tg.encode_features_slice(node_names: list[str], feature_sets: list[list[str]], weighted_idf: bool = True) -> FeatureSet
 
-## `tg.Graph` Methods
+# Dense embeddings (memory or pgvector binary COPY) -> VectorSet
+tg.load_vectors(flat_data: Sequence[float] | bytes, dim: int, node_names: list[str] | None = None) -> VectorSet
+tg.load_vectors_pg(dsn: str, query: str) -> VectorSet
 
-- **Properties & Queries**: `g.num_nodes`, `g.num_edges`, `g.is_directed`, `g.is_disk_scanned`, `g.density`, `g.average_degree`, `g.max_degree`, `g.degree(u)`, `g.in_degree(u)`, `g.out_degree(u)`, `g.weighted_degree(u)`, `g.degrees()`, `g.degree_histogram()`, `g.neighbors(u)`, `g.has_edge(u, v)`, `g.edge_weight(u, v)`.
-- **Subgraphs, Transforms & Portable `RoaringBitmap` Masks**: `g.subgraph(seeds, hops=1)`, `g.induced_subgraph(nodes)`, `g.filter_edges(min_weight)`, `g.filter_nodes_roaring(roaring_bytes)`, `g.subgraph_roaring(seeds, roaring_bytes, hops=1)`, `g.bfs_roaring(source, roaring_bytes)`, `g.pagerank_roaring(roaring_bytes, ...)`, `g.ppr_roaring(seeds, roaring_bytes, ...)`, `g.leiden_roaring(roaring_bytes, resolution=1.0)`, `g.to_undirected()`, `g.transpose()`, `g.csr_arrays()`, `g.clear_gpu_cache()`.
-- **Centralities**: `g.degree_centrality(weighted=False, engine=None)`, `g.eigenvector_centrality(...)`, `g.katz_centrality(...)`, `g.pagerank(...)`, `g.ppr(seeds, ...)`, `g.hits(...)`, `g.betweenness_centrality(k_samples=None, normalized=True, engine=None)`, `g.closeness_centrality(k_samples=None, engine=None)`, `g.harmonic_centrality(k_samples=None, engine=None)`.
-- **Paths, Connectivity & Community**: `g.bfs(source, engine=None)`, `g.sssp(source, delta=0.5, engine=None)`, `g.astar(source, target, engine=None)`, `g.wcc(engine=None)`, `g.scc(engine=None)`, `g.toposort(engine=None)`, `g.mst(engine=None)`, `g.articulation_points(engine=None)`, `g.bridges(engine=None)`, `g.leiden(resolution=1.0, objective="modularity", engine=None)`, `g.louvain(resolution=1.0, engine=None)`, `g.lpa(max_iters=30, engine=None)`, `g.k_core(engine=None)`, `g.triangles(engine=None)`, `g.clustering_coefficient()`.
-- **Incremental `DeltaOverlay`, Export & Visualization**: `g.add_edges(edges)`, `g.add_temporal_edges(edges)`, `g.remove_edges(pairs)`, `g.apply_meta_delta(meta_store, graph_name)`, `g.pending_delta_edges`, `g.compact()`, `g.compact_to_ipc(ipc_path)`, `g.export_pg(dsn, table)`, `g.export_node_scores_pg(dsn, table, scores)`, `g.export_node_labels_pg(dsn, table, labels)`, `g.export_graphar(root_dir, chunk_nodes=250_000)`, `g.export_ipc(ipc_path)`, `g.export_csv(csv_path, max_edges=1_000)`, `g.export_html(html_path, ...)`.
+# Portable 32-bit RoaringBitmap codecs (compatible with PG pg_roaringbitmap)
+tg.encode_roaring(nodes: Sequence[int]) -> bytes
+tg.decode_roaring(roaring_bytes: bytes) -> list[int]
 
-## `tg.FeatureSet` & `tg.VectorSet`
+# Embedded pure-Rust redb space-scoped vertex dictionary & watermarks
+store = tg.MetaStore(db_path: str)
+store.num_nodes -> int
+store.intern_nodes(keys: Sequence[str]) -> list[int]
+store.intern_space_nodes(space_id: str, keys: Sequence[str]) -> list[int]
+store.resolve_space_nodes(space_id: str, ids: Sequence[int]) -> list[str]
+store.lookup_id(key: str) -> int | None
+store.lookup_key(node_id: int) -> str | None
+store.set_watermark(graph_name: str, last_seq_id: int, snapshot_path: str | None = None) -> None
+store.get_watermark(graph_name: str) -> SnapshotWatermark | None  # (.graph_name, .last_seq_id, .snapshot_path, .updated_at_ms)
+```
 
-- `features.implicit_ppr(seeds, alpha=0.85, max_iters=30, tol_l1=1e-6, engine=None) -> tuple[list[float], list[float]]`
-- `features.build_jaccard(top_k=32, threshold_tau=0.30, tile_nodes=250_000, out_dir=None, return_disk_scanned=False, engine=None) -> Graph`
-- `features.build_minhash(top_k=32, threshold_tau=0.30, tile_nodes=250_000, out_dir=None, return_disk_scanned=False, engine=None) -> Graph`
-- `vectors.build_cosine_knn(top_k=32, threshold_tau=0.45, tile_nodes=250_000, out_dir=None, return_disk_scanned=False, engine=None) -> Graph`
+---
+
+## 4. `tg.Graph` Complete Method Reference
+
+### A. Topology Properties, Lookups & Zero-Copy Buffer Views
+
+| Property / Method | Return Type | Description |
+| --- | --- | --- |
+| `g.num_nodes`, `g.num_edges`, `g.is_directed`, `g.is_empty`, `g.is_disk_scanned` | `int` / `bool` | Core dimensions and residency state |
+| `g.density`, `g.average_degree`, `g.max_degree` | `float` / `int` | Graph density, mean degree, max degree |
+| `g.has_timestamps`, `g.pending_delta_edges` | `bool` / `int` | Timestamp presence and buffered uncompacted delta count |
+| `g.degree(u)`, `g.out_degree(u)`, `g.in_degree(u)`, `g.weighted_degree(u)` | `int` / `float` | Per-vertex out-degree, in-degree, and outgoing weight sum |
+| `g.degrees()`, `g.degree_histogram()` | `list[int]` | All vertex degrees and degree frequency histogram |
+| `g.neighbors(u)` | `tuple[list[int], list[float]]` | Sorted `(neighbor_ids, weights)` |
+| `g.has_edge(src, dst)`, `g.edge_weight(src, dst)`, `g.edge_timestamp_ms(src, dst)` | `bool` / `float \| None` / `int \| None` | `O(log d_u)` edge existence, weight, and timestamp lookup |
+| `g.node_names()`, `g.node_type(u)` | `list[str] \| None` / `int` | External vertex names and 16-bit ontology type |
+| `g.set_node_properties(table)`, `g.set_edge_properties(table)` | `None` | Attach or clear Arrow vertex / edge property tables |
+| `g.node_properties()`, `g.edge_properties()` | `ArrowRecordBatchView \| None` | Zero-copy Arrow PyCapsule views (`.num_rows`, `.num_columns`, `.column_names`) |
+| `g.csr_views()`, `g.timestamps_view()`, `g.edge_index_view()` | `BufferView` | Zero-copy views implementing `__array_interface__` (NumPy), `__dlpack__` (PyTorch), and `__arrow_c_array__` (PyArrow / Polars) |
+| `g.csr_arrays()`, `g.csr_buffers()` | `tuple` | Copied Python lists or little-endian `bytes` payloads |
+| `g.to_scipy_csr()`, `g.to_pyg_data(node_features=None)` | `scipy.sparse.csr_array` / `Data` | Zero-copy SciPy sparse matrix and PyTorch Geometric `Data` bridge |
+| `g.clear_gpu_cache()` | `None` | Release cached VRAM CSR buffers |
+
+### B. Dynamic Delta, Transforms, Masked Analytics, GraphRAG & Causal Subgraphs
+
+```python
+# Live DeltaOverlay mutations & streaming snapshot compaction
+g.add_edges(edges: list[tuple[int, int, float]]) -> None
+g.add_temporal_edges(edges: list[tuple[int, int, float, int]]) -> None
+g.add_typed_edges(edges: Sequence[tuple[int, int, float, int, int]]) -> None
+g.set_node_types(updates: Sequence[tuple[int, int]]) -> None
+g.remove_edges(pairs: list[tuple[int, int]]) -> None
+g.set_auto_compact_threshold(threshold_edges: int) -> None
+g.compact() -> None
+g.compact_to_ipc(ipc_path: str) -> None  # also available at module level tg.compact_to_ipc(g, ipc_path)
+
+# Subgraphs & structural transforms
+g.subgraph(seeds: list[int], hops: int = 1) -> Graph
+g.induced_subgraph(nodes: list[int]) -> Graph
+g.filter_edges(min_weight: float) -> Graph
+g.filter_time_window(min_ts_ms: int, max_ts_ms: int) -> Graph
+g.to_undirected() -> Graph
+g.transpose() -> Graph
+
+# Zero-copy RoaringBitmap masked analytics
+g.filter_nodes_roaring(roaring_bytes: bytes) -> Graph
+g.subgraph_roaring(seeds: Sequence[int], roaring_bytes: bytes, hops: int = 1) -> Graph
+g.bfs_roaring(source: int, roaring_bytes: bytes) -> list[int]
+g.pagerank_roaring(roaring_bytes: bytes, alpha: float = 0.85, max_iters: int = 50, tol_l1: float = 1e-6) -> list[float]
+g.ppr_roaring(seeds: Sequence[int], roaring_bytes: bytes, alpha: float = 0.85, max_iters: int = 50, tol_l1: float = 1e-6) -> list[float]
+g.leiden_roaring(roaring_bytes: bytes, resolution: float = 1.0) -> tuple[list[int], float]
+
+# Bounded GraphRAG context_subgraph & monotonic temporal causal_subgraph
+g.context_subgraph(
+    anchors: Sequence[tuple[int, float] | int],
+    *,
+    alpha: float = 0.85,
+    eps: float = 1e-4,
+    degree_penalty: float = 0.5,
+    reverse_weight_scale: float = 0.7,
+    max_nodes: int = 48,
+    max_edges: int = 128,
+    max_hops: int = 3,
+    bridge_anchors: bool = True,
+    node_type_mask: int = 0,
+    edge_type_mask: int = 0,
+    roaring_mask: bytes | None = None,
+    time_half_life_ms: int | None = None,
+    reference_ts_ms: int | None = None,
+    time_window_ms: tuple[int, int] | None = None,
+    causal_order: Literal["none", "non_decreasing", "strictly_increasing"] = "none",
+    max_hop_lag_ms: int | None = None,
+) -> ContextSubgraphOutput  # (.nodes: list[ContextNodeInfo], .edges: list[ContextEdgeInfo], .subgraph: Graph)
+
+g.causal_subgraph(
+    seeds: Sequence[tuple[int, int | None] | int],
+    *,
+    max_hops: int = 4,
+    max_nodes: int = 64,
+    max_edges: int = 192,
+    order: Literal["non_decreasing", "strictly_increasing"] = "non_decreasing",
+    time_window_ms: tuple[int, int] | None = None,
+    max_hop_lag_ms: int | None = None,
+    node_type_mask: int = 0,
+    edge_type_mask: int = 0,
+    roaring_mask: bytes | None = None,
+) -> CausalSubgraphOutput   # (.nodes: list[CausalNodeInfo], .edges: list[ContextEdgeInfo], .subgraph: Graph)
+```
+
+### C. 25 `Graph` Analytics Operators, Programmable Rules & Exports
+
+```python
+# Centrality
+g.degree_centrality(weighted: bool = False, engine: EngineName | None = None) -> list[float]
+g.eigenvector_centrality(max_iters: int = 100, tol: float = 1e-6, engine: EngineName | None = None) -> list[float]
+g.katz_centrality(alpha: float = 0.1, beta: float = 1.0, max_iters: int = 100, tol: float = 1e-6, engine: EngineName | None = None) -> list[float]
+g.pagerank(alpha: float = 0.85, max_iters: int = 50, tol_l1: float = 1e-6, engine: EngineName | None = None) -> list[float]
+g.ppr(seeds: list[int], alpha: float = 0.85, max_iters: int = 50, tol_l1: float = 1e-6, engine: EngineName | None = None) -> list[float]
+g.hits(max_iters: int = 100, tol: float = 1e-6, engine: EngineName | None = None) -> tuple[list[float], list[float]]
+g.betweenness_centrality(k_samples: int | None = None, normalized: bool = True, engine: EngineName | None = None) -> list[float]
+g.closeness_centrality(k_samples: int | None = None, engine: EngineName | None = None) -> list[float]
+g.harmonic_centrality(k_samples: int | None = None, engine: EngineName | None = None) -> list[float]
+
+# Traversal, connectivity & trees
+g.bfs(source: int, engine: EngineName | None = None) -> list[int]
+g.sssp(source: int, delta: float = 0.5, engine: EngineName | None = None) -> list[float]
+g.astar(source: int, target: int, engine: EngineName | None = None) -> tuple[float, list[int]] | None
+g.wcc(engine: EngineName | None = None) -> list[int]
+g.scc(engine: EngineName | None = None) -> list[int]
+g.toposort(engine: EngineName | None = None) -> list[int]
+g.mst(engine: EngineName | None = None) -> list[tuple[int, int, float]]
+g.articulation_points(engine: EngineName | None = None) -> list[int]
+g.bridges(engine: EngineName | None = None) -> list[tuple[int, int]]
+
+# Community & cohesion
+g.leiden(resolution: float = 1.0, objective: Literal["modularity", "cpm"] = "modularity", engine: EngineName | None = None) -> tuple[list[int], float]
+g.louvain(resolution: float = 1.0, engine: EngineName | None = None) -> tuple[list[int], float]
+g.lpa(max_iters: int = 30, engine: EngineName | None = None) -> tuple[list[int], int]
+g.k_core(engine: EngineName | None = None) -> list[int]
+g.triangles(engine: EngineName | None = None) -> TriangleStats
+g.clustering_coefficient(engine: EngineName | None = None) -> list[float]
+
+# Programmable O(|E|) edge mapping & multi-channel message passing
+g.map_edges(kernel, *, nodes=None, node_name_col=None, vectors=None, vector_dim=None, sparse_features=None, top_k=0, threshold_tau=-3.4e38, direction="forward") -> Graph
+g.propagate(init_state, *, message, reduce="sum", update=None, active=None, direction="out_to_in", channels=None, nodes=None, node_name_col=None, vectors=None, vector_dim=None, sparse_features=None, max_iters=30, tol_l1=1e-6, engine=None) -> PropagateOutput
+
+# Exports, PostgreSQL writeback & Cosmograph WebGL visualization (also exposed as tg.export_*)
+g.export_graphar(root_dir: str, chunk_nodes: int = 250_000) -> None
+g.export_ipc(ipc_path: str) -> None
+g.export_csv(csv_path: str, max_edges: int = 1_000) -> None
+g.export_pg(dsn: str, table: str) -> int
+g.export_node_scores_pg(dsn: str, table: str, scores: Sequence[float]) -> int
+g.export_node_labels_pg(dsn: str, table: str, labels: Sequence[int]) -> int
+g.layout_forceatlas2(iterations: int = 120, communities: Sequence[int] | None = None) -> tuple[list[float], list[float]]
+g.to_html(*, title="TideGraph Network Explorer", coords=None, communities=None, node_scores=None, max_nodes=100_000, max_edges=500_000, dark_mode=True) -> str
+g.export_html(html_path: str, *, title="TideGraph Network Explorer", coords=None, communities=None, node_scores=None, max_nodes=100_000, max_edges=500_000, dark_mode=True, open_browser=False) -> str
+g.to_cosmograph(*, coords=None, communities=None, node_scores=None, max_edges=None, **cosmo_kwargs) -> Any
+```
+
+---
+
+## 5. `FeatureSet`, `VectorSet`, `ImplicitGraph` & Exception Hierarchy
+
+```python
+# FeatureSet
+feats.num_nodes -> int
+feats.num_features -> int
+feats.is_disk_scanned -> bool
+feats.node_names() -> list[str] | None
+feats.implicit_ppr(seeds: list[int], alpha: float = 0.85, max_iters: int = 30, tol_l1: float = 1e-6, engine: EngineName | None = None) -> tuple[list[float], list[float]]
+feats.build_jaccard(top_k: int = 32, threshold_tau: float = 0.30, tile_nodes: int = 250_000, out_dir: str | None = None, return_disk_scanned: bool = False, engine: EngineName | None = None) -> Graph
+feats.build_minhash(top_k: int = 32, threshold_tau: float = 0.30, tile_nodes: int = 250_000, out_dir: str | None = None, return_disk_scanned: bool = False, engine: EngineName | None = None) -> Graph
+
+# VectorSet
+vecs.num_nodes -> int
+vecs.dim -> int
+vecs.build_cosine_knn(top_k: int = 32, threshold_tau: float = 0.45, tile_nodes: int = 250_000, out_dir: str | None = None, return_disk_scanned: bool = False, precision: Literal["f32", "f16"] = "f32", engine: EngineName | None = None) -> Graph
+
+# Programmable builder & zero-edge ImplicitGraph
+tg.build_edges(kernel, *, nodes=None, node_name_col=None, vectors=None, vector_dim=None, sparse_features=None, num_nodes=None, top_k=32, threshold_tau=0.0, direction="forward", blocking="all_pairs", tile_nodes=2048, engine=None) -> Graph
+ig = tg.ImplicitGraph(query_factors, *, dim=None, num_nodes=None, key_factors=None, feature_map="identity", node_names=None)
+# ig supports: .num_nodes, .raw_dim, .effective_dim, .is_symmetric, .out_degrees(), .in_degrees(), .spmv_forward(x), .spmv_transpose(x), .pagerank(...), .ppr(seeds, ...), .hits(...), .eigenvector_centrality(...), .katz_centrality(...), .diffuse(signal, ...), .materialize_topk(top_k=16, threshold_tau=0.0)
+```
+
+### Typed Exception Subclasses (All Inheriting from `tg.TideGraphError`)
+
+- `tg.InvalidArgumentError`: out-of-range node IDs, missing column names, `NaN`/`Inf`/negative weights, or cycles in `toposort`;
+- `tg.IoError`: file, Parquet/IPC, PostgreSQL, or object-store I/O errors;
+- `tg.BackendUnavailableError`: explicit GPU or distributed cluster requested when unavailable;
+- `tg.BackendUnsupportedError`: explicit backend does not implement the requested operator;
+- `tg.TideGraphRuntimeError`: general native runtime failures.

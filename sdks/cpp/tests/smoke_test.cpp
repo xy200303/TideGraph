@@ -252,15 +252,6 @@ void test_dynamic_temporal_and_f16_knn() {
     knn.export_html("tg_cpp_smoke_viz.html", 100, 400);
     std::remove("tg_cpp_smoke_viz.html");
 
-    auto custom_g = tidegraph::build_pairwise(4, 2, 0.1f, true, [](uint32_t u, uint32_t v) -> std::optional<float> {
-        if (v > u) {
-            return 1.0f / static_cast<float>(v - u);
-        }
-        return std::nullopt;
-    });
-    CHECK(custom_g.num_nodes() == 4);
-    CHECK(custom_g.has_edge(0, 1));
-
     const std::vector<float> qf{0.6f, 0.2f, 0.3f, 0.7f, 0.5f, 0.5f, 0.2f, 0.8f};
     auto ig = tidegraph::ImplicitGraph::create(4, 2, qf);
     const auto ig_pr = ig.pagerank(0.85f, 40, 1e-6f);
@@ -292,6 +283,11 @@ void test_dynamic_temporal_and_f16_knn() {
         const std::vector<std::string> keys{"node_a", "node_b"};
         const auto ids = ms.intern_nodes(keys);
         CHECK(ids.size() == 2 && ids[0] == 0 && ids[1] == 1);
+        const auto sp_ids = ms.intern_space_nodes("tenant1:space", keys);
+        CHECK(sp_ids.size() == 2 && sp_ids[0] == 0 && sp_ids[1] == 1);
+        const std::vector<uint32_t> q_ids{1, 99, 0};
+        const auto resolved = ms.resolve_space_nodes("tenant1:space", q_ids);
+        CHECK(resolved.size() == 3 && resolved[0] == "node_b" && resolved[1].empty() && resolved[2] == "node_a");
     } else {
         bool caught_redb = false;
         try {

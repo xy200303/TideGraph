@@ -12,7 +12,7 @@ export function ArchitectureDiagram({ lang }: { lang: 'zh' | 'en' }) {
   const storage = t('零拷贝内存与分块存储', 'Zero-Copy CSR & Chunked Disk')
 
   const paths = [
-    [sdks, 'tg-ffi / PyO3', t('134 个 C99 接口与 Arrow 零拷贝移交', '134 C99 symbols + Arrow C Data handoff')],
+    [sdks, 'tg-ffi / PyO3', t('132 个 C99 接口与 Arrow 零拷贝移交', '132 C99 symbols + Arrow C Data handoff')],
     [runtime, cpuTrack, t('SIMD 交集剪枝、26+ 种图算法、核外双缓冲流', 'SIMD pruning, 26+ operators, <1 MB out-of-core streaming')],
     [runtime, gpuTrack, t('wgpu (Vulkan/DX12/Metal) 与动态 CUDA PTX', 'wgpu shaders & dynamic CUDA PTX (fail-fast)')],
     [runtime, distTrack, t('单端口 tidegraphd Arrow Flight 网格与 GraphScope 桥接', 'Single-port tidegraphd Arrow Flight mesh & GraphScope')],

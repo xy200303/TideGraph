@@ -4,8 +4,6 @@ zero-edge `ImplicitGraph`, and synchronous generalized-semiring `Graph.propagate
 from __future__ import annotations
 
 import ast
-import ctypes
-import heapq
 import inspect
 import json
 import textwrap
@@ -877,126 +875,6 @@ def build_edges(
         engine,
     )
     return Graph(native_g)
-
-
-_CFUNC_PAIR_PROTO = ctypes.CFUNCTYPE(
-    ctypes.c_bool,
-    ctypes.c_uint32,
-    ctypes.c_uint32,
-    ctypes.c_void_p,
-    ctypes.POINTER(ctypes.c_float),
-)
-
-
-def build_pairwise(
-    num_nodes: int,
-    pair_fn: CompiledEdgeKernel | Callable[..., Any] | int,
-    *,
-    top_k: int = 32,
-    threshold_tau: float = 0.0,
-    directed: bool = True,
-    nodes: Any = None,
-    vectors: Any = None,
-    vector_dim: int | None = None,
-    sparse_features: FeatureSet | None = None,
-    user_data_addr: int = 0,
-    engine: EngineName | None = None,
-) -> Graph:
-    """Build a Top-K graph from any pairwise rule:
-    1. `@tg.edge_kernel` -> compiles to native Rust Stack-VM / GPU WGSL / Distributed tiles.
-    2. `@numba.cfunc` / `ctypes` C callback / int pointer -> zero-GIL multi-core Rayon.
-    3. Arbitrary Python `fn(u, v) -> float | None` -> bounded Top-K heap without O(N^2) RAM."""
-    from tidegraph.graph import Graph
-    from tidegraph.io import import_edges
-
-    if isinstance(pair_fn, CompiledEdgeKernel):
-        return build_edges(
-            pair_fn,
-            nodes=nodes,
-            vectors=vectors,
-            vector_dim=vector_dim,
-            sparse_features=sparse_features,
-            num_nodes=num_nodes,
-            top_k=top_k,
-            threshold_tau=threshold_tau,
-            direction="forward" if directed else "undirected",
-            engine=engine,
-        )
-
-    # Raw integer address, `@numba.cfunc` `.address`, or `ctypes` function pointer:
-    fn_addr: int | None = None
-    keepalive_ref: Any = None
-    fn_any: Any = pair_fn
-    if isinstance(pair_fn, int):
-        fn_addr = pair_fn
-    else:
-        addr_attr: Any = getattr(fn_any, "address", None)
-        if isinstance(addr_attr, int):
-            fn_addr = int(addr_attr)
-            keepalive_ref = pair_fn
-        else:
-            try:
-                cast_val = ctypes.cast(fn_any, ctypes.c_void_p).value
-            except (ctypes.ArgumentError, TypeError):
-                cast_val = None
-            if isinstance(cast_val, int) and cast_val != 0:
-                fn_addr = cast_val
-                keepalive_ref = pair_fn
-
-    if fn_addr is not None:
-        native_g = native.py_build_pairwise_cfunc(
-            int(num_nodes),
-            max(int(top_k), 0),
-            float(threshold_tau),
-            bool(directed),
-            int(fn_addr),
-            int(user_data_addr),
-        )
-        _ = keepalive_ref
-        return Graph(native_g)
-
-    if not callable(pair_fn):
-        raise InvalidArgumentError(
-            "pair_fn must be an @edge_kernel, C/Numba cfunc, or Python callable"
-        )
-
-    # Pure Python callable fallback using per-vertex bounded Top-K min-heap (O(N * top_k) memory):
-    n = int(num_nodes)
-    k = max(int(top_k), 0)
-    tau = float(threshold_tau)
-    edges_out: list[tuple[int, int, float]] = []
-    for u in range(n):
-        row_candidates: list[tuple[float, int]] = []
-        for v in range(n):
-            if u == v:
-                continue
-            if directed:
-                raw = pair_fn(u, v)
-            else:
-                a = pair_fn(u, v)
-                b = pair_fn(v, u)
-                if a is not None and b is not None:
-                    raw = max(float(a), float(b))
-                else:
-                    raw = a if a is not None else b
-            if raw is None:
-                continue
-            w = float(raw)
-            if w != w or abs(w) == float("inf") or w < tau:
-                continue
-            if k > 0:
-                item = (w, -v)
-                if len(row_candidates) < k:
-                    heapq.heappush(row_candidates, item)
-                elif item > row_candidates[0]:
-                    heapq.heapreplace(row_candidates, item)
-            else:
-                edges_out.append((u, v, w))
-        if k > 0:
-            for w, neg_v in row_candidates:
-                edges_out.append((u, -neg_v, w))
-
-    return import_edges(edges_out, directed=directed, num_nodes=n)
 
 
 class ImplicitGraph:

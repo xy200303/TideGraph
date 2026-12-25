@@ -1,0 +1,143 @@
+---
+icon: Share2
+title: 多机分布式计算与 GraphScope 接入
+description: 通过无中心 Master 的 tidegraphd 对等网格（支持多机 GPU Worker、对象存储直读与断点续算）或外接阿里云 GraphScope 集群横向扩展。
+---
+
+当单台机器的算力或内存仍然不够，想把一张巨型图拆到多台服务器上并排跑时，TideGraph 提供两条可插拔分布式路径：
+1. **内置轻量对等网格（`tg-distributed` / `tidegraphd`）**：每台机器只起一个进程，**不需要部署中心 Master、ZooKeeper 或 etcd，也不用装 JVM**；
+2. **外接 `GraphScope` 集群（Python）**：如果公司里已经有现成的阿里云 GraphScope 集群，一行代码就能注册成 `engine="graphscope"` 直接调用。
+
+> **绝不自动偷发跨网请求**：默认 `auto` 模式只会在本机 CPU 和本机显卡之间挑，绝不会自己发起网络请求。只有你明确传了 `engine="distributed"`（或自定义集群名）时才会走多机执行。
+
+---
+
+## 一、轻量对等分布式网格（`tidegraphd`）是怎么省流量的？
+
+传统大数据图框架（比如 Spark GraphX）在幂律图上慢，是因为每轮迭代都把大量冗余边消息在全集群做交叉洗牌（Shuffle），瞬间把机房网卡打满。
+
+`tg-distributed` 换了一种干净的做法：
+- **每个 Worker 只存 `1/P` 的拓扑分片**：8 台机器分摊下来，每台机器只占单机 `1/8` 的边表内存；如果图放在共享盘或 S3/OSS/COS 对象存储的 `GraphAr` 目录里，每个 Worker 直接去读自己负责的那一段分块，连客户端发图都省了（实测跨网流量再减 **2.6 ~ 3.5 倍**）。
+- **只传跨机器边界的节点状态**：通过单端口 `Apache Arrow Flight`（`DoExchange` 持久双向 HTTP/2 二进制流），每轮迭代只向真正有跨分区连边的对端发送稀疏边界数值数组（实测节省 **40%+** 流量）。
+- **分布式也能用显卡（Distributed + GPU）**：启动 Worker 时加上 `--engine gpu`，每台机器负责的 `1/P` 拓扑分片会直接常驻在该机器的物理显存里计算，机器之间只传极小的边界向量。
+
+### 1. 在每台工作机器上启动 Worker
+
+可以用原生 `tidegraphd`、Docker 容器，或者直接用装了 `pip install tidegraph` 的 Python 命令启动：
+
+```bash
+# 方式 A：原生二进制（需要多机显卡协同就传 --engine gpu）
+tidegraphd --listen 0.0.0.0:7687 --engine auto --token my-cluster-secret
+
+# 方式 B：直接通过 Python 包一键启动 Worker
+python -m tidegraph worker --listen 0.0.0.0:7687 --engine auto --token my-cluster-secret
+```
+
+### 2. 在业务端连接集群并跑算法（支持超步断点续算）
+
+<Tabs items={["Python", "Rust", "C++20", "单机进程内模拟"]} groupId="tidegraph-sdk" persist>
+  <Tab value="Python">
+```python
+import tidegraph as tg
+
+# 1. 连接多台 Worker 并注册为 engine="distributed"（支持超步磁盘断点续算 checkpoint_dir）
+cluster = tg.connect_cluster(
+    ["10.0.0.1:7687", "10.0.0.2:7687", "10.0.0.3:7687"],
+    name="distributed",
+    token="my-cluster-secret",
+    checkpoint_dir="./cluster_ckpts",
+    checkpoint_interval=10,
+)
+cluster.ping_all()
+
+# 2. 挂载共享 GraphAr 图（各 Worker 直接按分片读盘，不在客户端全量加载）
+huge = tg.scan_graphar("/shared/archive.graphar")
+pr = huge.pagerank(alpha=0.85, engine="distributed")
+labels, q = huge.leiden(resolution=1.0, engine="distributed")
+
+# 3. 查看真实跨网收发字节与消息次数
+print("网络通信统计:", cluster.stats())
+```
+  </Tab>
+  <Tab value="Rust">
+```rust
+use std::path::Path;
+use tidegraph::{self as tg, ClusterOptions};
+
+fn main() -> tg::Result<()> {
+    let cluster = tg::connect_cluster_with_options(ClusterOptions {
+        peers: vec![
+            "10.0.0.1:7687".into(),
+            "10.0.0.2:7687".into(),
+            "10.0.0.3:7687".into(),
+        ],
+        name: Some("distributed".into()),
+        auth_token: Some("my-cluster-secret".into()),
+        checkpoint_dir: Some("./cluster_ckpts".into()),
+        checkpoint_interval: 10,
+    })?;
+    cluster.ping_all()?;
+
+    let huge = tg::scan_graphar(Path::new("/shared/archive.graphar"))?;
+    let pr = huge.pagerank_on(0.85, 50, 1e-6, cluster.engine())?;
+    println!("PR[0]={:.6}, 发送字节={}", pr.scores[0], cluster.stats().tx_bytes);
+    Ok(())
+}
+```
+  </Tab>
+  <Tab value="C++20">
+```cpp
+#include <tidegraph/tidegraph.hpp>
+
+tidegraph::connect_cluster({"10.0.0.1:7687", "10.0.0.2:7687", "10.0.0.3:7687"}, "distributed");
+tidegraph::set_engine_name("distributed");
+
+auto huge = tidegraph::scan_graphar("/shared/archive.graphar");
+auto pr = huge.pagerank(0.85f);
+```
+  </Tab>
+  <Tab value="单机进程内模拟">
+如果想在笔记本单进程里直接测试分布式分片边界逻辑（无需开端口），一行代码即可虚拟出 4 个分区节点（`worker_engine` 甚至可设为 `"gpu"`）：
+
+```python
+import tidegraph as tg
+
+cluster = tg.register_inproc_cluster(world_size=4, name="local_dist", worker_engine="cpu")
+g = tg.import_edges([(0, 1, 1.0), (1, 2, 1.0), (2, 3, 1.0)], directed=False, num_nodes=4)
+pr = g.pagerank(engine="local_dist")
+print(cluster.stats())
+```
+  </Tab>
+</Tabs>
+
+---
+
+## 二、`tg-distributed` 分布式已支持算子全景清单
+
+| 算子类别 | 分布式已支持能力 | 多机协同方式 |
+| --- | --- | --- |
+| **相似度与自定义建图（4）** | `build_jaccard`、`build_minhash`、`build_cosine_knn`、`build_edges`（`@edge_kernel`） | 按行 Tile 分发到各台机器并行求交/点积 + 原地 Top-K 裁剪，汇总拼装有序 CSR |
+| **零建边二部图游走（1）** | `FeatureSet.implicit_ppr` | 节点分片 `Node -> Feature` 稀疏散射 + 特征向量归约 + `Feature -> Node` 聚合 |
+| **中心度与自定义传播（7）** | `pagerank`（含两阶段 Hash Shuffle）、`ppr`、`hits`、`eigenvector_centrality`、`katz_centrality`、`degree_centrality`、`propagate` | 每台机器只存 `1/P` 边分片，超步间仅交换跨分区稀疏边界点 |
+| **路径、连通与跨片子图（5）** | `bfs`、`sssp`、`wcc`、跨分片 `distributed_subgraph`、`distributed_context_subgraph` | 活跃前沿跨分片扇出扩展与连通标签松弛收敛 |
+| **社区与局部结构（5）** | `leiden`（多级粗化缩图）、`lpa`、`k_core`、`triangles`、`clustering_coefficient` | 多级粗化分布式模块度聚合、Montresor `h`-index 核数剥离、两阶段度序 DAG 三角形求交 |
+
+像 `astar`、`scc`、`toposort`、`mst`、`articulation_points`、`bridges`、`louvain`、`betweenness_centrality` 这类强依赖全局串行深度优先栈或全源最短路树的算子，在显式传 `engine="distributed"` 时会立即返回 `BackendUnsupported`，不会假跑。
+
+---
+
+## 三、直连外部 `GraphScope` 集群（Python）
+
+如果你已有阿里云 **GraphScope** 集群会话，直接将它挂载进 TideGraph 的后端注册表，数据直接通过内存 DataFrame 或 `Apache GraphAr` Parquet 分块交接，不落临时 CSV：
+
+```python
+import graphscope
+import tidegraph as tg
+
+sess = graphscope.session(addr="10.0.0.10:9090")
+tg.backends.register_graphscope(sess)  # 注册 engine="graphscope"
+
+g = tg.scan_graphar("./archive.graphar")
+pr = g.pagerank(alpha=0.85, engine="graphscope")
+labels, modularity = g.louvain(engine="graphscope")
+```

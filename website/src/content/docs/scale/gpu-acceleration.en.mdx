@@ -1,49 +1,128 @@
 ---
 icon: Cpu
-title: GPU Backends
-description: How CUDA and wgpu kernels are enabled, and what happens when no GPU is available.
+title: GPU Backends (CUDA PTX & Cross-Vendor wgpu)
+description: Transparent VRAM CSR caching without manual .to_gpu() calls, all 17 GPU-accelerated operators, 4-level engine routing, and strict fail-fast protection against silent CPU fallback.
 ---
 
-GPU support follows two rules:
-1. **Default builds (`cargo build`) link zero GPU driver libraries**, running cleanly on headless CPU servers and CI runners.
-2. **Explicit GPU requests (`Engine::Gpu`, `"cuda"`, `"wgpu"`) never silently fall back to CPU** or software rasterizers (`WARP` / `llvmpipe`).
+TideGraph's GPU layer avoids two common traps in data libraries:
+1. **Zero GPU driver dependency by default**: Default Rust builds link zero GPU libraries, and Python wheels lazy-load GPU drivers only when a GPU kernel is actually invoked—headless CPU servers never fail at startup.
+2. **Zero manual `.to_gpu()` / `.to_cpu()` boilerplate**: `Graph` caches its CSR buffers in VRAM lazily on the first GPU call (`0` duplicate PCIe transfers across subsequent GPU operators), while CPU-only calls on the same `Graph` read host RAM directly. Call `g.clear_gpu_cache()` anytime to reclaim VRAM.
+3. **Strict fail-fast when GPU is requested explicitly**: Only `"auto"` is allowed to fall back to CPU. Explicitly passing `"gpu"`, `"cuda"`, or `"wgpu"` rejects CPU software rasterizers (`Microsoft Basic Render Driver / WARP`, `llvmpipe`) and **immediately raises `BackendUnavailableError` or `BackendUnsupportedError`** whenever no physical GPU or GPU kernel exists.
 
-## Four-Level `Engine` Control
+---
 
-You never call `.to_gpu()` or `.to_cpu()` on a `Graph`. Instead, `Graph` lazily caches an internal `GpuCsrHandle` in VRAM on first GPU use (`g.clear_gpu_cache()` releases VRAM on demand), and execution follows a 4-level priority hierarchy:
+## 1. Dual-Track Physical GPU Stack
 
-1. **Single-Call Override**: `g.pagerank_on(0.85, 50, 1e-6, Engine::Cpu)` (Rust) or `g.pagerank(engine="gpu")` (Python).
-2. **Thread-Local Scope**: `tg::with_engine(Engine::Cpu, || { ... })` (Rust) or `with tg.use_engine("cpu"):` (Python).
-3. **Process-Wide Setting**: `tg::set_engine(Engine::Cpu)` / `tg.set_engine("cpu")` / `tg_set_engine(TG_ENGINE_CPU)`.
-4. **Environment Variable & Default**: `TIDEGRAPH_ENGINE=cpu` (or `auto`, `gpu`, `cuda`, `wgpu`), defaulting to `Engine::Auto`.
+With `--features gpu` (enabled out of the box in prebuilt Python wheels), TideGraph provides two native GPU tracks:
 
-## Execution Tiers
-
-| Tier | How to Enable | Hardware Targets | Accelerated Kernels |
+| GPU Track | `engine` Value | Hardware Covered | Key Capabilities |
 | --- | --- | --- | --- |
-| **1. Pure-CPU Default** | `cargo build --release` (`Engine::Auto` / `Cpu` / `CpuRoaring`) | x86_64 & ARM64 (`rayon` + `pulp` AVX-512/AVX2/NEON + `roaring` + `rustworkx-core`) | All 3 `build_*` kernels and all 24 topology, centrality, traversal, and community operators |
-| **2. Dynamic NVIDIA CUDA PTX (`cudarc`)** | `--features gpu` + `Engine::GpuCuda` (`"cuda"` / `"gpu"` / `"auto"`) | NVIDIA GPUs via runtime `libcuda` + `nvrtc` dynamic loading (zero compile-time CUDA SDK required) | `build_minhash` (`64B` DOPH PTX Top-`K`), `build_cosine_knn` (Tiled GEMM PTX Top-`K`) |
-| **3. Cross-Vendor `wgpu` Shaders** | `--features gpu` + `Engine::GpuWgpu` (`"wgpu"` / `"gpu"` / `"auto"`) | NVIDIA, AMD, Intel, and Apple Silicon via **Vulkan, DirectX 12, and Metal** (strictly filters out `DeviceType::Cpu` `WARP`/`llvmpipe`) | `build_minhash`, `build_cosine_knn`, plus persistent VRAM CSR `pagerank`, `ppr`, `eigenvector`, `katz`, `hits`, `bfs`, `sssp`, `wcc`, `lpa`, `k_core`, `triangles` |
-| **4. Dynamic Vendor C Plugins (`libloading`)** | Runtime discovery (`probe_external_plugins`) | `libcugraph_c`, `libhipgraph_c`, `libgraphblas` | Optional runtime C-ABI plugin probing without compile-time CMake/NVCC/HIP coupling |
+| **Dynamic CUDA PTX (`cudarc`)** | `"cuda"` (or preferred under `"gpu"`) | NVIDIA GPUs | Dynamically loads `nvcuda.dll` / `libcuda.so` at runtime without requiring `nvcc` or the CUDA Toolkit at build time |
+| **Cross-Vendor `wgpu` Shaders** | `"wgpu"` (or `"gpu"`) | NVIDIA, AMD, Intel discrete/integrated GPUs & Apple Silicon (M1–M4) | Native **Vulkan / DirectX 12 / Metal** compute shaders, 64-thread cooperative super-hub workgroups for power-law graphs, plus `< 1 MB` `scan_*` out-of-core GPU streaming! |
 
-## Strict Explicit-GPU Fail-Fast Contract
+---
 
-| Requested Engine | Physical GPU Present & Supported | No `--features gpu` or Only Software Adapter (`WARP`/`llvmpipe`) | CPU-Only Operator (`build_jaccard`, `leiden`, `scc`, `astar`, `mst`, ...) |
-| --- | --- | --- | --- |
-| **`Engine::Auto`** | Dispatches CUDA PTX / physical `wgpu` when graph exceeds threshold | Seamlessly executes multi-core Rust CPU kernel | Seamlessly executes multi-core Rust CPU kernel |
-| **`Engine::Cpu`** | Locked to multi-core Rust CPU | Locked to multi-core Rust CPU | Locked to multi-core Rust CPU |
-| **`Engine::Gpu` / `GpuCuda` / `GpuWgpu`** | Executes on physical GPU | **Fails fast with `Error::BackendNotAvailable`** | **Fails fast with `Error::BackendUnsupported`** |
+## 2. All 17 GPU-Accelerated Operators vs CPU-Only Structural Operators
 
-```bash
-# Verify CPU vs GPU parity and strict explicit-GPU fail-fast guards
-cargo test -p tidegraph --features gpu --test powerlaw_parity
+| Category | Physical GPU Operators (17 Total) | CPU-Only Structural Operators (Fail-Fast on Explicit `engine="gpu"`) |
+| --- | --- | --- |
+| **Graph Construction (4)** | `build_jaccard` (exact PPJoin GPU), `build_minhash` (64B DOPH), `build_cosine_knn` (`f32` & `f16`), `build_edges` (`@edge_kernel` transpiled to runtime WGSL) | — |
+| **Centrality & Propagation (7)** | `degree_centrality`, `pagerank`, `ppr`, `hits`, `eigenvector_centrality`, `katz_centrality`, `propagate` (runtime WGSL semiring shader) | `implicit_ppr`, `betweenness_centrality`, `closeness_centrality`, `harmonic_centrality` |
+| **Paths, Connectivity & Structure (6)** | `bfs`, `sssp`, `wcc`, `lpa` (Label Propagation), `k_core`, `triangles` / `clustering_coefficient` | `leiden`, `louvain`, `astar`, `scc`, `toposort`, `mst`, `articulation_points`, `bridges` |
+
+---
+
+## 3. Selecting & Locking CPU / GPU Backends Across All 4 Languages
+
+Priority order from highest to lowest: **per-call argument > `use_engine` / `with_engine` scope > `set_engine` global > `TIDEGRAPH_ENGINE` env var > `"auto"`**.
+
+<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
+  <Tab value="Python">
+```python
+import tidegraph as tg
+
+# 1. Inspect available compute backends on this machine
+for b in tg.list_backends():
+    print(f"name={b.name}, tier={b.tier}, available={b.available}, detail={b.status_detail}")
+
+g = tg.import_csv("edges.csv", directed=False)
+
+# 2. Per-call override (e.g., lock pure CPU so VRAM stays free for LLM inference)
+pr_cpu = g.pagerank(alpha=0.85, engine="cpu")
+
+# 3. Thread-local scoped override
+with tg.use_engine("cpu"):
+    wcc = g.wcc()
+    tris = g.triangles()
+
+# 4. Explicit physical GPU execution (raises BackendUnavailableError immediately if no GPU exists)
+try:
+    pr_gpu = g.pagerank(alpha=0.85, engine="gpu")
+    # Reuses cached VRAM CSR—zero duplicate PCIe upload!
+    dist_gpu = g.sssp(source=0, engine="gpu")
+    g.clear_gpu_cache()
+except tg.BackendUnavailableError as err:
+    print("No physical GPU available:", err)
 ```
+  </Tab>
+  <Tab value="Rust">
+```rust
+use std::path::Path;
+use tidegraph::{self as tg, Engine, Error};
 
-## Empirical `wgpu` Compute Shader Measurements (AMD Radeon 780M RDNA 3)
+fn main() -> tg::Result<()> {
+    for info in tg::list_backends() {
+        println!("{} (available={})", info.name, info.available);
+    }
 
-Measured on Windows x64 (`wgpu 23.0` DX12/Vulkan, Ryzen 7 H 255 8C/16T Zen 4 host; full details in [Benchmarks & Technical Report](/en/architecture/benchmarks)):
+    let g = tg::import_csv(Path::new("edges.csv"), true, b',', false)?;
+    let _pr_cpu = g.pagerank_on(0.85, 50, 1e-6, Engine::Cpu)?;
+    let _tris = tg::with_engine(Engine::Cpu, || g.triangles())?;
 
-- **40K-Node Power-Law 64B DOPH MinHash (`~800M` candidate pairs)**: **`1,411.90 ms`** on Radeon 780M `wgpu` vs `4,468.84 ms` on 16-thread Zen 4 CPU SIMD (**3.17× physical RDNA 3 GPU speedup**).
-- **100K-Node / 1M-Edge Weighted `sssp`**: **`41.59 ms`** on `wgpu` (`48.67 ms` CPU) vs `246.31 ms` on C `igraph 1.0` (**5.92× faster**) and `109.03 ms` on native Rust `petgraph` (**2.62× faster**).
-- **100K-Node / 2M-Undirected-Edge Degree-Ordered DAG `triangles` (`22,833` exact)**: **`48.10 ms`** on `wgpu` (`55.16 ms` CPU) vs `180.69 ms` on C `igraph` (**3.76× faster**) and `842.48 ms` on `rustworkx` (**17.5× faster**).
-- **Persistent VRAM `GpuCsrHandle` Reuse**: Cold first-call 100K PageRank (including PCIe/UMA CSR buffer upload) takes `109.61 ms`, dropping to **`69.52 ms`** on subsequent cached GPU operator calls (**0 bytes of repeated CSR upload**).
+    match g.pagerank_on(0.85, 50, 1e-6, Engine::Gpu) {
+        Ok(pr) => println!("GPU PageRank[0] = {:.6}", pr.scores[0]),
+        Err(Error::BackendNotAvailable { reason, .. }) => println!("No physical GPU: {reason}"),
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+```
+  </Tab>
+  <Tab value="Go">
+```go
+ctx := context.Background()
+
+backendsJSON, _ := tidegraph.ListBackendsJSON()
+fmt.Println(backendsJSON)
+
+_ = tidegraph.SetEngine(tidegraph.EngineAuto)
+
+scoresCPU, _ := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineCPU)
+scoresGPU, errGPU := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineGPU)
+if errGPU != nil {
+	// Typed StatusBackendUnavailable error when no physical GPU exists
+	fmt.Println("GPU unavailable:", errGPU)
+}
+_ = scoresCPU
+_ = scoresGPU
+```
+  </Tab>
+  <Tab value="C++20">
+```cpp
+#include <iostream>
+#include <tidegraph/tidegraph.hpp>
+
+std::cout << tidegraph::list_backends_json() << "\n";
+
+auto pr_cpu = g.pagerank(0.85f, 50, 1e-6f, TG_ENGINE_CPU);
+
+try {
+    auto pr_gpu = g.pagerank(0.85f, 50, 1e-6f, TG_ENGINE_GPU);
+} catch (const tidegraph::Error& err) {
+    if (err.status() == TG_STATUS_BACKEND_UNAVAILABLE) {
+        std::cout << "No physical GPU available: " << err.what() << "\n";
+    }
+}
+```
+  </Tab>
+</Tabs>

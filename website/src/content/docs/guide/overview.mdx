@@ -1,64 +1,159 @@
 ---
 icon: Compass
 title: 概览
-description: TideGraph 是什么、Graph 句柄如何工作、执行后端如何选择。
+description: TideGraph 解决什么实际问题、什么时候该用它、六组核心函数怎么记。
 ---
 
-TideGraph（汐图）是用 Rust 编写的图计算库。Python、Go 与 C++20 通过 C99 ABI（`include/tidegraph.h`）和 Apache Arrow C Data Interface 调用它，大数组跨语言传递时不复制。
+TideGraph（汐图）是一个用 Rust 编写的高性能构图与图计算库，同时提供 **Python、Rust、Go、C++20** 四种语言接口，以及开箱即用的独立服务进程 `tidegraphd`（Docker 镜像 `xy200303/tidegraph`）。
 
-## 按动词划分的函数
+它主要帮你解决两件事：
+1. **把“还没连成边的数据”算成一张图**：比如手里只有“商品—标签表”“用户—行为表”或 `pgvector` 里的文档向量，TideGraph 可以直接在内存或磁盘分块上算出每个节点最相似的 Top-K 邻居，不会先生成一张巨大的 `N × N` 相似度矩阵把内存撑爆。
+2. **在已有的图上跑算法或查局部子图**：内置 26 种常用图算法（重要度排名 PageRank / PPR / HITS、最短路径 BFS / SSSP / A*、连通分量 WCC / SCC、社区划分 Leiden / Louvain / LPA、三角形计数等），还支持大模型知识图谱防爆窗检索（`context_subgraph`）、按时间先后追踪因果链路（`causal_subgraph`）、自定义连边和消息传播规则，以及一键导出浏览器可交互的 3D/2D WebGL 网页图谱。
 
-使用时不需要创建上下文对象，也不需要手动把数据搬到 GPU。公开函数按用途分组，各语言命名一致。
+## 什么时候适合用 TideGraph？
 
-`import_*` 与 `export_*` 在内存中载入或保存现有图：
+| 你的场景 | 常见工具的痛点 | TideGraph 怎么处理 |
+| --- | --- | --- |
+| **几万到几千万条边的单机图分析** | `NetworkX` 纯 Python 对象占内存极大，100 万条边往往就要几百 MB 甚至几秒加载时间 | 底层用紧凑的连续数组（CSR）存图，10 万点 100 万边仅占 `8.77 MB` 内存，PageRank 只需 `11.9 ms` |
+| **从标签或向量构建相似关系图** | `SciPy` / `scikit-learn` 容易先算出 `N × N` 稠密矩阵，2 万个节点就要占 3 GB 中间内存 | 边算相似度边筛选 Top-K，中间内存固定在几 MB，2 万节点精确 Jaccard 建图只需 `85.5 ms` |
+| **几百 GB、内存装不下的超大图** | 传统内存图库直接报 OOM（内存溢出）；上 Spark / JVM 集群又太重 | 用 `scan_*` 挂载磁盘分块文件，常驻内存不到 `1 MB`，需要算全图就双缓冲流式读盘，需要查局部邻居只读命中的那几块 |
+| **数据存在 PostgreSQL + `pgvector` 里** | 先导成 CSV 再读进图库既慢又占双倍磁盘；或者自己再维护一套图数据库形成双写 | 免装驱动直连 PG 二进制 `COPY` 流，几秒拉取千万边或 `pgvector` 向量，算完再批量写回 PG 结果表 |
+| **Go / Python 后端在线知识图谱与 GraphRAG** | 普通 2 跳查询遇到热门大户节点会一次拉出几万个无关节点，把大模型上下文撑爆 | `tidegraphd` 支持在线增量加减边、多租户 `RoaringBitmap` 权限位图过滤，以及自动压制大户噪声的 `context_subgraph` |
 
-- `import_csv` 读取 `.csv` / `.tsv` 边表。可以按列名指定字段，字符串或不连续的整数 ID 会自动映射，附带节点表时保留孤立节点。
-- `import_pg` / `export_pg`（以及 `export_node_scores_pg`、`export_node_labels_pg`）通过 PostgreSQL 原生二进制 `COPY` 流高速拉取边表与批量回写算法结果表，无需中间 CSV 或本机 `libpq`。
-- `import_graphar` / `export_graphar` 使用 Apache GraphAr（分块 Parquet），体积约为 CSV 的 15%。
-- `import_ipc_mmap` / `export_ipc` 直接从页缓存映射 64 字节对齐的 Arrow IPC 文件；配合 `add_edges`、`remove_edges` 与 `compact_to_ipc` 可在不复制千万边底图的前提下完成实时增量查询与线性归并快照落盘。
-- `import_edges`、`import_csr` 与 `export_csv` 分别处理内存边元组、现成的 CSR 数组和可读的 CSV 输出。
+如果你需要的是高并发单条记录的 ACID 事务增删改（比如社交 App 的关注关系主库），请继续用 **PostgreSQL** 做主存储，把 TideGraph 当作它的**高速内存图计算与检索搭档**，不要把 TideGraph 当作替代关系型事务数据库的存储系统。
 
-`scan_*` 挂载超出内存的图。`scan_csv`、`scan_pg`、`scan_graphar` 与 `scan_ipc` 常驻元数据不到 1 MB。全图算法通过两个交替缓冲区按块读取，`g.subgraph(seeds, hops)` 只读取涉及的分块。
+## 六组函数动词：看名字就知道怎么用
 
-`build_*` 从特征或向量计算出新图：
+TideGraph 在四种语言里保持统一的命名习惯。你不需要提前创建 `Context`，也不用手动调用 `.to_gpu()` 搬运数据。
 
-- `build_jaccard`：基于 PPJoin 前缀过滤的精确 Top-`K` Jaccard。
-- `build_minhash`：64 字节 DOPH 加权 MinHash，可在 CPU 或 GPU 上运行。
-- `build_cosine_knn`：对 `load_vectors` 或 `load_vectors_pg`（直连 `pgvector`）载入的稠密向量计算 Top-`K` 余弦近邻。
+| 函数前缀 | 一句话含义 | 常用函数 |
+| --- | --- | --- |
+| **`import_*`** | 把整张图读进内存（适合内存放得下的中小图，算得最快） | `import_csv`、`import_pg`、`import_edges`、`import_typed_edges`、`import_temporal_edges`、`import_arrow`、`import_csr`、`import_graphar`、`import_graphar_uri`、`import_ipc_mmap` |
+| **`scan_*`** | 只挂载磁盘分块目录，不把整图读进内存（常驻内存 `< 1 MB`，防 OOM） | `scan_csv`、`scan_pg`、`scan_graphar`、`scan_ipc`、`scan_features_csv`、`scan_features_parquet` |
+| **`load_*` / `encode_*`** | 加载还没连成边的“节点特征表”或“稠密向量表” | `load_features_csv`、`load_features_parquet`、`encode_features_slice`、`load_vectors`、`load_vectors_pg` |
+| **`build_*`** | 根据特征、向量或自定义函数，计算出每个节点的 Top-K 连边生成新 `Graph` | `build_jaccard`、`build_minhash`、`build_cosine_knn`、`build_edges`（Rust/Go/C++ 为 `build_from_kernel`） |
+| **`export_*`** | 把图或计算结果保存到文件、PostgreSQL 或交互式 HTML 网页 | `export_csv`、`export_pg`、`export_node_scores_pg`、`export_node_labels_pg`、`export_graphar`、`export_ipc`、`export_html` |
+| **`Graph` 对象方法** | 查邻居、在线增删边、抽子图、跑 26 种内置图算法或自定义消息传播 | `num_nodes`、`neighbors`、`add_edges`、`subgraph`、`context_subgraph`、`causal_subgraph`、`pagerank`、`ppr`、`bfs`、`sssp`、`leiden`、`k_core`、`triangles`、`propagate` 等 |
 
-其余功能都是 `Graph` 或 `FeatureSet` 的方法：
+## 四种语言用起来长什么样？
 
-| 类别 | 方法 |
-| --- | --- |
-| 拓扑查询 | `num_nodes`、`num_edges`、`density`、`degree`、`degrees`、`neighbors`、`has_edge`、`edge_weight`、`subgraph`、`induced_subgraph`、`filter_edges`、`transpose` |
-| 中心度 | `degree_centrality`、`eigenvector_centrality`、`katz_centrality`、`pagerank`、`ppr`、`hits`、`betweenness_centrality`、`closeness_centrality`、`harmonic_centrality`、`implicit_ppr` |
-| 路径与连通性 | `bfs`、`sssp`、`astar`、`wcc`、`scc`、`toposort`、`mst`、`articulation_points`、`bridges` |
-| 社区 | `leiden`、`louvain`、`lpa`、`k_core`、`triangles`、`clustering_coefficient` |
+不管你用哪种语言，核心流程都是完全一致的。下面以“加载一张边表、算 PageRank 重要度、跑 Leiden 社区划分”为例：
 
-## 选择执行后端
+<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
+  <Tab value="Python">
+```python
+import tidegraph as tg
 
-后端按以下顺序确定，先匹配者生效：
+# 1. 导入边表（字符串 ID 会自动编码成 0..N-1 的连续编号）
+g = tg.import_csv("edges.csv", src_col="from_id", dst_col="to_id", directed=False)
 
-`engine= 参数 > use_engine 作用域 > set_engine > TIDEGRAPH_ENGINE > Auto`
+# 2. 算每个节点的重要度得分和社区归属
+scores = g.pagerank(alpha=0.85)
+labels, modularity = g.leiden(resolution=1.0)
 
-`Auto` 在构建启用了 `--features gpu` 且算子有 GPU 实现时使用物理显卡，否则使用 CPU 多线程。
-
-显式指定 `Gpu`（`"gpu"`、`"cuda"`、`"wgpu"`）时不会退回 CPU。如果构建未启用 GPU、找不到物理显卡（WARP、llvmpipe 等软件适配器不算），或算子没有 GPU 实现，调用会返回 `BackendNotAvailable` 或 `BackendUnsupported`。
-
-## Crate 分层
-
-计算全部在 Rust workspace 内完成。各语言 SDK 只负责句柄生命周期、错误转换和 Arrow 缓冲区传递。
-
-```text
-tidegraph / tg-server / tg-ffi
-        │
-tg-distributed   单进程对等 Worker 网格、Arrow Flight DoExchange 超步流、GraphAr 直读
-        │
-tg-runtime       双态 Graph 句柄、四级 Engine 路由、核外双缓冲流式
-        │
-tg-analytics-{cpu,gpu}   25 个纯 CPU 算子 + 独立 GPU 超节点协作与核外着色器
-        │
-tg-kernels-{cpu,gpu}     Jaccard、MinHash、余弦近邻（CPU SIMD / CUDA PTX / wgpu）
-        │
-tg-backend / tg-model / tg-core   BackendRegistry、GraphView、CSR 存储与 CSV / GraphAr / mmap
+print(f"节点数: {g.num_nodes}, 边数: {g.num_edges}, 模块度: {modularity:.4f}")
 ```
+  </Tab>
+  <Tab value="Rust">
+```rust
+use std::path::Path;
+use tidegraph::{self as tg, CsvEdgeOpts};
+
+fn main() -> tg::Result<()> {
+    let opts = CsvEdgeOpts::new()
+        .with_directed(false)
+        .with_columns("from_id", "to_id", None);
+    let g = tg::import_csv_with(Path::new("edges.csv"), &opts)?;
+
+    let pr = g.pagerank(0.85, 50, 1e-6)?;
+    let comm = g.leiden(1.0)?;
+    println!("节点数: {}, 社区数: {}, Q={:.4}", g.num_nodes(), comm.num_communities, comm.modularity);
+    Ok(())
+}
+```
+  </Tab>
+  <Tab value="Go">
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	"github.com/xy200303/TideGraph/sdks/go/tidegraph"
+)
+
+func main() {
+	ctx := context.Background()
+	// Go 支持两种方式：
+	// 方式 A（推荐后端服务，CGO_ENABLED=0）：tidegraph.Dial 连接独立 tidegraphd 容器
+	// 方式 B（进程内嵌入，-tags tidegraph_cgo）：直接调用本地动态库，如下：
+	g, err := tidegraph.ImportCSVWithOptions(ctx, "edges.csv", tidegraph.CSVEdgeOptions{
+		HasHeader: true,
+		Directed:  false,
+		SrcCol:    "from_id",
+		DstCol:    "to_id",
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer g.Close()
+
+	scores, err := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineAuto)
+	if err != nil {
+		log.Fatal(err)
+	}
+	labels, q, err := g.Leiden(ctx, 1.0, tidegraph.EngineAuto)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("节点数=%d, 首节点得分=%.6f, 首节点社区=%d, Q=%.4f\n", g.Nodes, scores[0], labels[0], q)
+}
+```
+  </Tab>
+  <Tab value="C++20">
+```cpp
+#include <iostream>
+#include <tidegraph/tidegraph.hpp>
+
+int main() {
+    tidegraph::CsvEdgeOpts opts{};
+    opts.directed = false;
+    opts.src_col = "from_id";
+    opts.dst_col = "to_id";
+
+    auto g = tidegraph::import_csv("edges.csv", opts);
+    auto scores = g.pagerank(0.85f);
+    auto [labels, modularity] = g.leiden(1.0f);
+
+    std::cout << "节点数: " << g.num_nodes()
+              << ", 首节点得分: " << scores[0]
+              << ", Q = " << modularity << "\n";
+    return 0;
+}
+```
+  </Tab>
+</Tabs>
+
+## 计算硬件（CPU / GPU / 分布式）怎么选？
+
+默认情况下你什么都不用管（即 `engine="auto"`）：
+- 图比较小，或者当前算法只适合 CPU（比如 Leiden 社区划分），它自动用多核 CPU 跑；
+- 图比较大、机器上有真实显卡且编译开启了 GPU 支持，它会自动把图缓存进显存加速，后续算子直接复用显存数据。
+
+如果你想手动控制硬件，优先级从高到低如下：
+
+`单次函数传参 engine=  >  use_engine 临时代码块  >  set_engine 全局默认  >  环境变量 TIDEGRAPH_ENGINE  >  默认 auto`
+
+**一条重要的安全承诺**：只有 `auto` 模式允许自动挑 CPU。一旦你明确写了 `engine="gpu"`、`"cuda"`、`"wgpu"` 或 `"distributed"`，只要当前机器没显卡、驱动不可用、或者该算法不支持显卡，TideGraph **一定会立刻报错**，绝不会悄悄退回 CPU 让你误以为用上了显卡加速。
+
+## 接下来看哪一章？
+
+- 想立刻装好跑通第一个例子：看 [快速上手](/guide/quickstart)
+- 想了解 CSV、PostgreSQL + `pgvector`、Parquet、S3 对象存储怎么读写：看 [导图、PostgreSQL 与存储格式](/guide/loading-graphs)
+- 想查 3 种特征建图与 26 种内置算法的参数和四语言示例：看 [构图与 26 种内置图算法](/guide/algorithms)
+- 想用自定义函数连边或写自己的消息传播算法：看 [自定义连边、消息传播与虚拟图](/guide/programmable)
+- 想做实时增量加减边、大模型 GraphRAG 防爆窗检索、时序因果追踪或网页可视化：看 [动态图、GraphRAG、时序因果与可视化](/guide/dynamic-and-rag)
+- 想用 Docker 部署 `tidegraphd` 给 Go / Python 后端远程调用：看 [`tidegraphd` 独立服务端部署与远程调用](/scale/server)
+- 想深入了解底层架构与为什么这样选型：看 [项目整体架构设计](/architecture/internals) 与 [核心技术选型与方案对比](/architecture/tech-stack)

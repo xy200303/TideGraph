@@ -152,22 +152,46 @@ fn arrow_flight_put_edges_roaring_ppr_and_delta_roundtrip() {
         assert!(scores.value(0) > 0.0 && scores.value(1) > 0.0 && scores.value(2) > 0.0);
         assert_eq!(scores.value(3), 0.0, "masked-out node 3 must receive 0.0");
 
-        // 5. Mutate Delta (`add_edges: [[3, 4, 2.0]]`):
-        let mut delta_resp = client
+        // 5. Append delta batch via Arrow Flight DoPut (`"append": true`, `3 -> 4, w=2.0`) & verify legacy control DoAction is disabled:
+        let legacy_err = client
             .do_action(authed(Request::new(Action {
-                r#type: "mutate_delta".into(),
-                body: serde_json::to_vec(&serde_json::json!({
-                    "name": "g_flight",
-                    "add_edges": [[3, 4, 2.0]],
-                }))
-                .unwrap()
-                .into(),
+                r#type: "load_graph".into(),
+                body: Default::default(),
             })))
+            .await
+            .unwrap_err();
+        assert_eq!(legacy_err.code(), tonic::Code::Unimplemented);
+
+        let delta_schema = Arc::new(Schema::new(vec![
+            Field::new("src", DataType::UInt32, false),
+            Field::new("dst", DataType::UInt32, false),
+            Field::new("weight", DataType::Float32, false),
+        ]));
+        let delta_batch = RecordBatch::try_new(
+            Arc::clone(&delta_schema),
+            vec![
+                Arc::new(UInt32Array::from(vec![3])) as ArrayRef,
+                Arc::new(UInt32Array::from(vec![4])) as ArrayRef,
+                Arc::new(Float32Array::from(vec![2.0])) as ArrayRef,
+            ],
+        )
+        .unwrap();
+        let delta_stream = FlightDataEncoderBuilder::new()
+            .with_schema(delta_schema)
+            .with_flight_descriptor(Some(FlightDescriptor::new_cmd(
+                r#"{"name":"g_flight","append":true,"seq_id":1}"#,
+            )))
+            .build(futures_util::stream::once(async { Ok(delta_batch) }))
+            .map_ok(|fd| fd)
+            .into_stream();
+        let delta_vec: Vec<_> = delta_stream.try_collect().await.unwrap();
+        let mut delta_resp = client
+            .do_put(authed(Request::new(futures_util::stream::iter(delta_vec))))
             .await
             .unwrap()
             .into_inner();
         let delta_msg = delta_resp.message().await.unwrap().unwrap();
-        let delta_sum: serde_json::Value = serde_json::from_slice(&delta_msg.body).unwrap();
+        let delta_sum: serde_json::Value = serde_json::from_slice(&delta_msg.app_metadata).unwrap();
         assert_eq!(delta_sum["num_nodes"], 5);
         assert_eq!(delta_sum["num_edges"], 5);
 

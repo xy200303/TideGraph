@@ -211,10 +211,6 @@ type ArrowCSRExport struct {
 	WeightsSchema unsafe.Pointer
 }
 
-// PairScoreFunc scores candidate node pair `(u, v)` in [BuildPairwise]; return `(weight, true)` to
-// emit an edge candidate or `(0, false)` to skip it.
-type PairScoreFunc func(u, v uint32) (weight float32, keep bool)
-
 // Edge is a weighted directed edge between two 0-based node IDs.
 type Edge struct {
 	Src    uint32

@@ -17,8 +17,8 @@ use tg_core::{EntityTileShard, Result, VectorTileShard};
 pub use approx_minhash::minhash_topk_cpu_simd_inplace;
 pub use cosine_knn::cosine_knn_topk_cpu_simd_inplace;
 pub use custom_build::{
-    attach_computed_edge_attrs, build_from_kernel_cpu, build_pairwise_cpu_custom,
-    custom_edge_kernel_tile_cpu_inplace, map_edges_kernel_cpu,
+    attach_computed_edge_attrs, build_from_kernel_cpu, custom_edge_kernel_tile_cpu_inplace,
+    map_edges_kernel_cpu,
 };
 pub use exact_join::{
     compute_prefix_len, jaccard_topk_cpu_roaring_inplace, jaccard_topk_cpu_simd_inplace,

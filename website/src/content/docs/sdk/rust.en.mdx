@@ -1,58 +1,115 @@
 ---
 icon: Boxes
-title: Rust
-description: The tidegraph crate and the internal tg-* crates.
+title: Rust Crate Full API Reference
+description: Complete API reference for the tidegraph Rust facade crate—Cargo feature flags, exported functions, option builders, Graph / FeatureSet / VectorSet / ImplicitGraph / LocalMetaStore / SpaceManager methods, and typed errors.
 ---
 
-TideGraph is organized as a strict one-way Cargo Workspace enforcing `#[deny(clippy::unwrap_used, clippy::expect_used)]` across all non-test library code. Every fallible function returns `tidegraph::Result<T>` (`std::result::Result<T, tidegraph::Error>`).
+`crates/tidegraph` (package `tidegraph`, imported via `use tidegraph as tg;`) is the single public Rust facade over the workspace. All non-test library code enforces `#[deny(clippy::unwrap_used, clippy::expect_used)]`, returning `tg::Result<T>` (`std::result::Result<T, tg::Error>`), with clean type names free of redundant `TideGraph` prefixes.
 
-## Workspace Crate Layout (`crates/`)
+## 1. Cargo Dependency & Optional Features
 
-| Directory | Cargo Package | Responsibility |
-| --- | --- | --- |
-| `crates/tidegraph` | `tidegraph` | Top-level Rust facade (`use tidegraph as tg;`) re-exporting all public types and functions without redundant `TideGraph` prefixes. |
-| `crates/model` & `crates/backend` | `tg-model` / `tg-backend` | Unified `GraphView`, type-erased `BackendCache`, `AnalyticsPlugin`, `KernelPlugin`, open `Engine`, and `BackendRegistry`. |
-| `crates/core` | `tg-core` | `CsrGraph` (+ zero-copy `petgraph::visit` traits), `DiskGraphCatalog`, portable 32-bit `RoaringBitmap` masked operators, optional `redb` `LocalMetaStore` (`--features redb`), `BipartiteFeatureSet`, `DenseVectorSet`, IDF encoder, CSV / PostgreSQL binary `COPY` / GraphAr / Arrow IPC `mmap` I/O. |
-| `crates/kernels-cpu` & `crates/kernels-gpu` | `tg-kernels-cpu` / `tg-kernels-gpu` | Physically isolated CPU (`*_cpu_simd`, `*_cpu_roaring`) and GPU (`cudarc` PTX + `wgpu` WGSL) construction kernels. |
-| `crates/analytics-cpu` & `crates/analytics-gpu` | `tg-analytics-cpu` / `tg-analytics-gpu` | 26 CPU operators + isolated physical GPU shaders (64-thread cooperative super-hub workgroups & out-of-core `DiskScanned` GPU streaming). |
-| `crates/runtime` | `tg-runtime` | Dual-state `Graph` (`InMemory` + `< 1 MB` `DiskScanned` + `DeltaOverlay`), 4-level `Engine` router, 2-slot Ping-Pong streaming, atomic `CheckpointManifest`. |
-| `crates/distributed` & `crates/server` | `tg-distributed` / `tg-server` | Single-port `tidegraphd`: co-hosted `TideGraphService` Protobuf gRPC + `Apache Arrow Flight` (`DoPut`/`DoGet` streams & persistent `DoExchange` peer worker superstep mesh) + `/readyz` probe. |
-| `crates/ffi` | `tg-ffi` | Panic-guarded C99 ABI (`libtidegraph_ffi`, header `include/tidegraph.h`, 134 symbols) + Arrow C Data Interface zero-copy exports. |
+```toml
+[dependencies]
+tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.5.2", features = ["gpu", "postgres", "redb", "object-store", "flight"] }
+```
 
-## Top-Level Functions (`use tidegraph as tg;`)
+| Feature | Default | Capabilities Enabled |
+| --- | :---: | --- |
+| *(default)* | Yes | Multi-core CPU SIMD builders, 26 graph algorithms, CSV / GraphAr Parquet / Arrow IPC `mmap`, `< 1 MB` out-of-core streaming, `RoaringBitmap` masks, programmable Kernel IR, and Cosmograph HTML export (**zero GPU driver or system library dependencies**) |
+| `gpu` | No | Dynamic NVIDIA CUDA PTX (`cudarc`) and cross-vendor `wgpu` (Vulkan / DX12 / Metal) across 17 GPU operators |
+| `postgres` | No | Zero-`libpq` PostgreSQL binary `COPY` ingestion, `pgvector` embedding streaming, and bulk result writeback |
+| `redb` | No | Embedded pure-Rust ACID `LocalMetaStore` (space-scoped `UUID <-> u32` dictionaries and PG sequence watermarks) |
+| `object-store` | No | Direct `s3://`, `oss://`, `cos://`, and `http(s)://` `GraphAr` loading (`import_graphar_uri`) |
+| `flight` | No | `Apache Arrow Flight` (`tonic` HTTP/2 `DoExchange`) peer-to-peer distributed worker transport |
 
-### 1. Pluggable Backend Registry & Distributed Cluster
+---
 
-- `tg::set_engine(engine: Engine)` / `tg::set_engine_by_name(name: &str)` / `tg::reset_engine()`
-- `tg::with_engine<T, F: FnOnce() -> Result<T>>(engine: Engine, f: F) -> Result<T>`
-- `tg::list_backends() -> Vec<BackendInfo>` / `tg::register_analytics_plugin(...)`
-- `tg::connect_cluster(peers: Vec<String>, name: Option<&str>) -> Result<ClusterHandle>` / `tg::connect_cluster_with_options(opts: ClusterOptions) -> Result<ClusterHandle>`
+## 2. Top-Level Functions (`use tidegraph as tg;`)
 
-### 2. Import, `< 1 MB` Scan, and Export (`import_*` / `scan_*` / `export_*`)
+### A. Engine Routing, Plugin Registry & Distributed Clusters
 
-- `tg::import_csv(...)` / `tg::import_csv_with(...) -> Result<Graph>`
-- `tg::import_pg(dsn, query, directed)` / `tg::import_pg_with(dsn, query, &opts) -> Result<Graph>` (`--features postgres`)
-- `tg::import_graphar(root_dir: &Path) -> Result<Graph>`
-- `tg::import_ipc_mmap(ipc_path: &Path) -> Result<Graph>`
-- `tg::import_edges(...)` / `tg::import_temporal_edges(...)` / `tg::import_csr(...)` / `tg::import_arrow(...) -> Result<Graph>`
-- `tg::scan_csv(...)` / `tg::scan_pg(...)` / `tg::scan_pg_with(...)` / `tg::scan_graphar(...)` / `tg::scan_ipc(...) -> Result<Graph>`
-- `g.add_edges(...)` / `g.remove_edges(...)` / `g.apply_meta_delta(&meta_store, "graph")` / `g.compact()` / `g.compact_to_ipc(ipc_path: &Path) -> Result<()>`
-- `tg::LocalMetaStore::open(db_path: &Path) -> Result<LocalMetaStore>` (`--features redb`)
-- `tg::encode_roaring_bitmap(nodes: &[u32]) -> Result<Vec<u8>>` / `tg::decode_roaring_nodes(bytes: &[u8]) -> Result<Vec<u32>>`
-- `g.filter_nodes_roaring(mask)` / `g.subgraph_roaring(seeds, hops, mask)` / `g.bfs_roaring(source, mask)` / `g.pagerank_roaring(...)` / `g.ppr_roaring(...)` / `g.leiden_roaring(...)`
-- `g.export_pg(dsn, table)` / `g.export_node_scores_pg(dsn, table, scores)` / `g.export_node_labels_pg(dsn, table, labels)` / `g.export_graphar(...)` / `g.export_ipc(...)` / `g.export_csv(...)` / `g.export_html(...)`
+```rust
+// 4-level Engine routing (Engine::Auto | Cpu | CpuRoaring | Gpu | GpuCuda | GpuWgpu | Custom(String))
+tg::set_engine(engine: Engine);
+tg::set_engine_by_name(name: &str) -> Result<()>;
+tg::current_engine() -> Engine;
+tg::reset_engine();
+tg::with_engine<T, F: FnOnce() -> Result<T>>(engine: Engine, f: F) -> Result<T>;
 
-### 3. Feature & Vector Graph Construction (`load_*` &rarr; `build_*`)
+// Capability inspection & plugin registration
+tg::list_backends() -> Vec<BackendInfo>;
+tg::has_gpu_backend() -> bool;       // plus has_cuda_backend / has_wgpu_backend
+tg::has_postgres_backend() -> bool;  // plus has_redb_backend / has_object_store_backend
+tg::register_analytics_plugin(plugin: Arc<dyn AnalyticsPlugin>);
+tg::register_kernel_plugin(plugin: Arc<dyn KernelPlugin>);
+tg::unregister_plugin(name: &str) -> bool;
 
-- `tg::load_features_csv(...) -> Result<FeatureSet>` / `tg::load_features_parquet(...) -> Result<FeatureSet>`
-- `tg::encode_features_slice(...) -> Result<FeatureSet>` / `tg::encode_features_csr(...) -> Result<FeatureSet>`
-- `features.build_jaccard(&opts)` / `features.build_jaccard_on(&opts, engine) -> Result<Graph>`
-- `features.build_minhash(&opts)` / `features.build_minhash_on(&opts, engine) -> Result<Graph>`
-- `tg::load_vectors(flat_data: &[f32], dim: usize, node_names: Option<Vec<String>>) -> Result<VectorSet>` / `tg::load_vectors_pg(dsn: &str, query: &str) -> Result<VectorSet>`
-- `vectors.build_cosine_knn(&opts)` / `vectors.build_cosine_knn_on(&opts, engine) -> Result<Graph>`
+// Peer-to-peer distributed cluster & in-process virtual mesh
+tg::connect_cluster(peers: Vec<String>, name: Option<&str>) -> Result<ClusterHandle>;
+tg::connect_cluster_with_options(opts: ClusterOptions) -> Result<ClusterHandle>;
+tg::register_inproc_cluster(world_size: usize, name: Option<&str>) -> Result<ClusterHandle>;
+tg::register_inproc_cluster_with_engine(world_size: usize, name: Option<&str>, worker_engine: Engine) -> Result<ClusterHandle>;
+```
 
-### 4. `Graph` Topology & 24 Graph Operators
+### B. Graph Import, `< 1 MB` Out-of-Core Scan, Feature Loaders & Codecs
 
-- **Topology & Subgraphs**: `num_nodes`, `num_edges`, `is_directed`, `is_disk_scanned`, `density`, `average_degree`, `max_degree`, `degree`, `in_degree`, `out_degree`, `weighted_degree`, `degrees`, `degree_histogram`, `neighbors`, `has_edge`, `edge_weight`, `subgraph`, `induced_subgraph`, `filter_edges`, `to_undirected`, `transpose`, `as_csr`, `clear_gpu_cache`.
-- **Centrality & Walks**: `degree_centrality`, `eigenvector_centrality`, `katz_centrality`, `pagerank`, `ppr`, `hits`, `betweenness_centrality`, `closeness_centrality`, `harmonic_centrality` (each paired with `*_on(..., engine: Engine)`), plus `features.implicit_ppr`.
-- **Paths, Connectivity & Community**: `bfs`, `sssp`, `astar`, `wcc`, `scc`, `toposort`, `mst`, `articulation_points`, `bridges`, `leiden`, `leiden_with_objective`, `louvain`, `lpa`, `k_core`, `triangles`, `clustering_coefficient`.
+```rust
+// Eager in-memory loaders (InMemory Graph)
+tg::import_csv(path: &Path, has_header: bool, delimiter: u8, directed: bool) -> Result<Graph>;
+tg::import_csv_with(path: &Path, opts: &CsvEdgeOpts) -> Result<Graph>;
+tg::import_pg(dsn: &str, query: &str, directed: bool) -> Result<Graph>;
+tg::import_pg_with(dsn: &str, query: &str, opts: &PgEdgeOpts) -> Result<Graph>;
+tg::import_edges(num_nodes_hint: Option<usize>, edges: &[(u32, u32, f32)], directed: bool) -> Result<Graph>;
+tg::import_temporal_edges(num_nodes_hint: Option<usize>, edges: &[(u32, u32, f32, i64)], directed: bool) -> Result<Graph>;
+tg::import_typed_edges(num_nodes_hint: Option<usize>, edges: &[(u32, u32, f32, u16, i64)], node_types: Option<&[u16]>, directed: bool) -> Result<Graph>;
+tg::import_arrow(batches: &[RecordBatch], opts: &ArrowEdgeOpts) -> Result<Graph>;
+tg::import_csr(num_nodes: usize, indptr: Vec<i64>, indices: Vec<u32>, weights: Vec<f32>) -> Result<Graph>;
+tg::import_graphar(root_dir: &Path) -> Result<Graph>;
+tg::import_graphar_uri(uri: &str) -> Result<Graph>;
+tg::import_ipc_mmap(ipc_path: &Path) -> Result<Graph>;
+
+// < 1 MB out-of-core mounts (DiskScanned Graph)
+tg::scan_csv(path: &Path, has_header: bool, delimiter: u8, directed: bool) -> Result<Graph>;
+tg::scan_csv_with(path: &Path, opts: &CsvEdgeOpts) -> Result<Graph>;
+tg::scan_pg(dsn: &str, query: &str, directed: bool) -> Result<Graph>;
+tg::scan_pg_with(dsn: &str, query: &str, opts: &PgEdgeOpts) -> Result<Graph>;
+tg::scan_graphar(root_dir: &Path) -> Result<Graph>;
+tg::scan_ipc(ipc_path: &Path, chunk_nodes: usize) -> Result<Graph>;
+
+// FeatureSet, VectorSet & programmable EdgeKernelSpec builder
+tg::load_features_csv(path: &Path, has_header: bool, delimiter: u8, item_sep: char, weighted_idf: bool) -> Result<FeatureSet>;
+tg::load_features_csv_with(path: &Path, opts: &CsvFeatureOpts) -> Result<FeatureSet>;
+tg::scan_features_csv_with(path: &Path, opts: &CsvFeatureOpts) -> Result<FeatureSet>;
+tg::load_features_parquet(path: &Path, node_col: &str, features_col: &str, weighted_idf: bool) -> Result<FeatureSet>;
+tg::encode_features_slice(node_names: &[String], feature_sets: &[Vec<String>], weighted_idf: bool) -> Result<FeatureSet>;
+tg::encode_features_csr(num_nodes: usize, indptr: &[i64], indices: &[u32], weighted_idf: bool) -> Result<FeatureSet>;
+tg::load_vectors(flat_data: &[f32], dim: usize, node_names: Option<Vec<String>>) -> Result<VectorSet>;
+tg::load_vectors_pg(dsn: &str, query: &str) -> Result<VectorSet>;
+tg::build_from_kernel(nodes: &NodeFeatureTable, spec: &EdgeKernelSpec) -> Result<Graph>;
+tg::build_from_kernel_on(nodes: &NodeFeatureTable, spec: &EdgeKernelSpec, engine: Engine) -> Result<Graph>;
+
+// Portable 32-bit RoaringBitmap codecs
+tg::encode_roaring(nodes: &[u32]) -> Result<Vec<u8>>;
+tg::decode_roaring(roaring_bytes: &[u8]) -> Result<Vec<u32>>;
+```
+
+---
+
+## 3. `Graph` Method Reference
+
+Every analytics operator exposes both a default-routed method (e.g. `g.pagerank(...)`) and a per-call explicit-engine variant (`g.pagerank_on(..., engine: Engine)`):
+
+- **Topology & Zero-Copy Borrow**: `num_nodes()`, `num_edges()`, `is_directed()`, `is_empty()`, `is_disk_scanned()`, `density()`, `average_degree()`, `max_degree()`, `degree(u)`, `out_degree(u)`, `in_degree(u)`, `weighted_degree(u)`, `degrees()`, `degree_histogram()`, `neighbors(u)`, `has_edge(u, v)`, `edge_weight(u, v)`, `edge_timestamp_ms(u, v)`, `load_node_names()`, `node_type(u)`, `as_csr() -> Option<Arc<CsrGraph>>` (`CsrGraph` implements `petgraph::visit` zero-copy read traits and `O(1)` `lookup_node_id`), `clear_gpu_cache()`.
+- **Live `DeltaOverlay` & Transforms**: `add_edges(&[(u32, u32, f32)])`, `add_temporal_edges(&[(u32, u32, f32, i64)])`, `add_typed_edges(&[(u32, u32, f32, u16, i64)])`, `set_node_types(&[(u32, u16)])`, `remove_edges(&[(u32, u32)])`, `pending_delta_edges()`, `compact()`, `compact_to_ipc(path)`, `subgraph(seeds, hops)`, `induced_subgraph(nodes)`, `filter_edges(min_weight)`, `filter_time_window(min_ts_ms, max_ts_ms)`, `to_undirected()`, `transpose()`.
+- **`RoaringBitmap` Masks, GraphRAG & Causal**: `filter_nodes_roaring(mask)`, `subgraph_roaring(seeds, hops, mask)`, `bfs_roaring(source, mask)`, `pagerank_roaring(alpha, iters, tol, mask)`, `ppr_roaring(seeds, alpha, iters, tol, mask)`, `leiden_roaring(resolution, mask)`, `context_subgraph(&ContextSubgraphOpts)`, `causal_subgraph(&CausalSubgraphOpts)`.
+- **25 Analytics Operators & Programmable Propagation**: `degree_centrality`, `eigenvector_centrality`, `katz_centrality`, `pagerank` (`PageRankResult { scores, iterations, residual_l1 }`), `ppr`, `hits` (`HitsResult { hubs, authorities, iterations }`), `betweenness_centrality`, `closeness_centrality`, `harmonic_centrality`, `bfs`, `sssp`, `astar`, `wcc`, `scc`, `toposort`, `mst`, `articulation_points`, `bridges`, `leiden` / `leiden_with_objective` (`CommunityResult { labels, num_communities, modularity }`), `louvain`, `lpa`, `k_core`, `triangles` (`TriangleResult`), `clustering_coefficient`, `map_edges_kernel`, `propagate` / `propagate_on`.
+- **Exports & Visualization**: `export_csv`, `export_graphar`, `export_ipc`, `export_pg`, `export_node_scores_pg`, `export_node_labels_pg`, `layout_forceatlas2`, `to_html`, `export_html`, `export_html_with(&VizOpts)`.
+
+---
+
+## 4. Embedded Multi-Tenant MVCC Storage Primitives & `Error` Enum
+
+When embedding TideGraph directly inside a Rust backend service:
+- **`SnapshotSpace` & `SpaceManager`**: lock-free `ArcSwap<GraphSnapshot>` readers, `MicroDeltaSegment` overlays, `compact_with_hole_reclaim`, and `mmap` hibernation;
+- **`LocalMetaStore`** (`--features redb`): `open(path)`, `intern_nodes`, `intern_space_nodes`, `resolve_space_nodes`, `lookup_id`, `lookup_key`, `set_watermark`, `get_watermark`;
+- **`tg::Error` variants**: `InvalidArgument(String)`, `Io(std::io::Error)`, `Arrow(String)`, `BackendNotAvailable { backend, reason }`, `BackendUnsupported { backend, op, hint }`, `Runtime(String)`.

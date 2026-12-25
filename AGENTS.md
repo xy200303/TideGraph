@@ -99,7 +99,7 @@ pub extern "C" fn tg_scan_ipc(
 ## 4. 质量门禁与注释要求
 
 - **提交前检查**：
-  - Rust：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`，并确保 `include/tidegraph.h` 与 `crates/ffi` 的导出同步（`python scripts/check_abi.py`；cbindgen 无法单独复现该头文件，原因见 `cbindgen.toml` 注释）。
+  - Rust：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`，并确保 `include/tidegraph.h`、`sdks/go/internal/ffi/include/tidegraph.h` 与 `crates/ffi` 的导出逐符号同步（`python scripts/check_abi.py`）。
   - 契约与版本：全仓唯一版本源为根目录 `versions.toml`（统一管理 `core` 与 `sdks.python` / `sdks.go` / `sdks.cpp`，支持统一升版或单 SDK 独立升版），变更版本号通过 `python scripts/release.py bump ...` 或编辑后执行 `python scripts/release.py sync` 自动同步全仓配置、C 头文件与锁文件；提交前运行 `python scripts/check_versions.py` 与 `python scripts/check_abi.py`（头文件、`tg-ffi` 导出、Go 模块内的头文件副本三者一致），打标签走 `python scripts/release.py tag --apply --push`。
   - 依赖锁定：根 `Cargo.lock` 与 `sdks/python/Cargo.lock` 均需提交，CI 与发布构建一律带 `--locked`；改动依赖后先更新 lock 再提交，否则构建会直接失败。发布版本号变更后同样要刷新 `sdks/python/Cargo.lock`（其中的 path 依赖版本会跟着变）。
   - Go SDK：`go test -race ./...`；Python SDK：`ruff check`、`pyright`、`pytest`。
