@@ -1,5 +1,5 @@
 ---
-title: Go SDK
+title: "7.3 Go SDK"
 description: Complete API reference for github.com/xy200303/TideGraph/sdks/go/tidegraph covering both CGO_ENABLED=0 single-connection gRPC + Arrow Flight remote clients and -tags tidegraph_cgo in-process bindings.
 ---
 
@@ -11,7 +11,7 @@ go get github.com/xy200303/TideGraph/sdks/go@v0.5.2
 
 Because the module lives in a repository subdirectory, its Git release tags carry a prefix: `sdks/go/v0.5.2` is release `0.5.2` of the Go SDK.
 
-## 1. Choosing Between the Two Build Modes
+## 7.3.1 Choosing Between the Two Build Modes
 
 | Mode | Build Command | Capabilities |
 | --- | --- | --- |
@@ -20,7 +20,7 @@ Because the module lives in a repository subdirectory, its Git release tags carr
 
 ---
 
-## 2. Mode A: `CGO_ENABLED=0` Remote Client (`*tidegraph.Client`) Reference
+## 7.3.2 Mode A: `CGO_ENABLED=0` Remote Client (`*tidegraph.Client`) Reference
 
 ### A. Connection & Readiness Probes
 
@@ -127,7 +127,7 @@ nodeIDs, err := tidegraph.DecodeRoaring(maskBytes)
 
 ---
 
-## 3. Mode B: In-Process `cgo` (`-tags tidegraph_cgo`) Reference
+## 7.3.3 Mode B: In-Process `cgo` (`-tags tidegraph_cgo`) Reference
 
 Every long-running method takes `ctx context.Context` first; every native handle (`*Graph`, `*FeatureSet`, `*VectorSet`, `*ImplicitGraph`, `*MetaStore`) implements idempotent `Close() error`.
 

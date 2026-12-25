@@ -1,3 +1,12 @@
 {
-  "pages": ["guide", "scale", "sdk", "architecture"]
+  "pages": [
+    "(1-overview)",
+    "(2-storage)",
+    "(3-operators)",
+    "(4-programmable)",
+    "(5-dynamic)",
+    "(6-cluster)",
+    "(7-reference)",
+    "(8-evaluation)"
+  ]
 }

@@ -1,5 +1,5 @@
 ---
-title: Technology Trade-offs
+title: "1.4 Technology Trade-offs"
 description: Why TideGraph chose each storage format, RPC protocol, FFI boundary, CPU SIMD & graph crate, dual-track GPU runtime, bitmap filter, and WebGL renderer—and which alternatives were rejected.
 ---
 
@@ -9,7 +9,7 @@ TideGraph enforces a strict boundary: **wherever battle-tested open industry sta
 
 ---
 
-## 1. Graph Storage Architecture: Why PostgreSQL 18 + Segmented 64B CSR Instead of RocksDB?
+## 1.4.1 Graph Storage Architecture: Why PostgreSQL 18 + Segmented 64B CSR Instead of RocksDB?
 
 We evaluated four common storage architectures for graphs requiring both live updates and high-throughput multi-hop analytics:
 
@@ -29,7 +29,7 @@ Every persistent representation TideGraph touches is an open standard:
 
 ---
 
-## 2. Network RPC & Cross-Language FFI Trade-offs
+## 1.4.2 Network RPC & Cross-Language FFI Trade-offs
 
 ### A. Why Co-Host `TideGraphService` gRPC + `Apache Arrow Flight` on One `tonic` Port?
 
@@ -48,7 +48,7 @@ Every persistent representation TideGraph touches is an open standard:
 
 ---
 
-## 3. CPU, GPU, Bitmap Filtering & Visualization Choices
+## 1.4.3 CPU, GPU, Bitmap Filtering & Visualization Choices
 
 ### A. CPU Compute & Permissive-License Hygiene (Zero `GPL` Dependencies)
 
@@ -68,7 +68,7 @@ Every persistent representation TideGraph touches is an open standard:
 
 ---
 
-## 4. Complete Core Dependency & License Matrix
+## 1.4.4 Complete Core Dependency & License Matrix
 
 | Subsystem | Crates Used | License | Role in TideGraph |
 | --- | --- | :---: | --- |

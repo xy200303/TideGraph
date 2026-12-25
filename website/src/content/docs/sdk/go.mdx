@@ -1,5 +1,5 @@
 ---
-title: Go SDK
+title: "7.3 Go SDK"
 description: github.com/xy200303/TideGraph/sdks/go/tidegraph 完整接口文档：涵盖 CGO_ENABLED=0 单连接池 gRPC + Arrow Flight 远程客户端与 -tags tidegraph_cgo 进程内全量绑定。
 ---
 
@@ -11,7 +11,7 @@ go get github.com/xy200303/TideGraph/sdks/go@v0.5.2
 
 Go 模块位于仓库子目录，Git 版本标签带前缀：`sdks/go/v0.5.2` 对应 Go SDK `0.5.2`。
 
-## 一、两种编译模式怎么选？
+## 7.3.1 两种编译模式怎么选？
 
 | 模式 | 编译命令 | 适用场景与包含能力 |
 | --- | --- | --- |
@@ -20,7 +20,7 @@ Go 模块位于仓库子目录，Git 版本标签带前缀：`sdks/go/v0.5.2` �
 
 ---
 
-## 二、模式 A：`CGO_ENABLED=0` 远程客户端（`*tidegraph.Client`）完整方法表
+## 7.3.2 模式 A：`CGO_ENABLED=0` 远程客户端（`*tidegraph.Client`）完整方法表
 
 ### 1. 连接与探针
 
@@ -128,7 +128,7 @@ nodeIDs, err := tidegraph.DecodeRoaring(maskBytes)
 
 ---
 
-## 三、模式 B：进程内 cgo 模式（`-tags tidegraph_cgo`）完整方法表
+## 7.3.3 模式 B：进程内 cgo 模式（`-tags tidegraph_cgo`）完整方法表
 
 进程内模式下所有长耗时方法首参数均为 `ctx context.Context`，支持在启动原生计算前响应超时取消；所有持有原生内存的对象（`*Graph`、`*FeatureSet`、`*VectorSet`、`*ImplicitGraph`、`*MetaStore`）均实现幂等 `Close() error`。
 

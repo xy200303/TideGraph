@@ -1,11 +1,11 @@
 ---
-title: Python SDK
+title: "7.1 Python SDK"
 description: tidegraph Python 包全部公开函数、Graph / FeatureSet / VectorSet / ImplicitGraph / MetaStore 类签名、参数默认值、返回类型与异常层次速查手册。
 ---
 
 Python SDK（`import tidegraph as tg`）是基于 PyO3 `abi3`（兼容 Python 3.10+）与 `maturin` 构建的原生绑定。所有重度计算都在释放 Python GIL 的后台 Rust 线程池或显卡上执行，不会卡死你的 Python 异步事件循环。
 
-## 一、安装与环境探测
+## 7.1.1 安装与环境探测
 
 ```bash
 pip install -U tidegraph
@@ -23,7 +23,7 @@ pip install -U tidegraph
 
 ---
 
-## 二、计算引擎控制与分布式集群
+## 7.1.2 计算引擎控制与分布式集群
 
 支持引擎名：`EngineName = "auto" | "cpu" | "cpu_simd" | "cpu_roaring" | "gpu" | "cuda" | "wgpu" | "distributed" | "graphscope" | str`。
 
@@ -41,7 +41,7 @@ pip install -U tidegraph
 
 ---
 
-## 三、顶层数据导入、核外扫描与导出函数
+## 7.1.3 顶层数据导入、核外扫描与导出函数
 
 ### 1. 图导入与 `< 1 MB` 核外挂载（`import_*` & `scan_*`）
 
@@ -139,7 +139,7 @@ store.get_watermark(graph_name: str) -> SnapshotWatermark | None  # (.graph_name
 
 ---
 
-## 四、`tg.Graph` 类完整方法清单
+## 7.1.4 `tg.Graph` 类完整方法清单
 
 ### 1. 基础属性、点边查询与零拷贝内存视图
 
@@ -278,7 +278,7 @@ g.to_cosmograph(*, coords=None, communities=None, node_scores=None, max_edges=No
 
 ---
 
-## 五、`FeatureSet`、`VectorSet`、`ImplicitGraph` 与异常体系
+## 7.1.5 `FeatureSet`、`VectorSet`、`ImplicitGraph` 与异常体系
 
 ```python
 # FeatureSet

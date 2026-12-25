@@ -1,5 +1,5 @@
 ---
-title: Benchmarks & Robustness
+title: "8.1 Benchmarks & Robustness"
 description: Track-by-track throughput, memory, IEEE-754 float64 accuracy, and 134-test dirty-data / boundary-degeneracy / pathological-topology / online MVCC torture results.
 ---
 
@@ -11,7 +11,7 @@ TideGraph v0.5.0 organizes its empirical evaluation across four independent dime
 
 ![TideGraph v0.5.0 Speedup Grouped by CPU, Physical GPU, and Distributed Execution Tracks](/benchmarks/figures/fig1_headline_speedup.svg)
 
-## 1. Testbed & Methodology
+## 8.1.1 Testbed & Methodology
 
 All experiments ran sequentially on a single workstation with background load cleared, reading identical deterministic SplitMix64 datasets:
 
@@ -22,7 +22,7 @@ All experiments ran sequentially on a single workstation with background load cl
 
 ---
 
-## 2. Track I — CPU Engine (In-Memory CSR & `< 1 MB` Out-of-Core Streaming)
+## 8.1.2 Track I — CPU Engine (In-Memory CSR & `< 1 MB` Out-of-Core Streaming)
 
 ### 2.1 Graph Ingestion & Resident Topology Memory (`100K` Nodes / `999,945` Directed Edges)
 
@@ -85,7 +85,7 @@ All experiments ran sequentially on a single workstation with background load cl
 
 ---
 
-## 3. Track II — Physical GPU Engine (Cooperative Workgroup Shaders & Out-of-Core GPU)
+## 8.1.3 Track II — Physical GPU Engine (Cooperative Workgroup Shaders & Out-of-Core GPU)
 
 `tg-analytics-gpu` dispatches **64-thread cooperative workgroup WGSL shaders** onto power-law super-hubs (`deg ≥ 64`) with 2D workgroup dispatch (`> 4.19M` vertices), caches VRAM CSR/CSC buffers automatically in `BackendCache`, and streams `< 1 MB` `DiskScanned` graphs through **out-of-core Ping-Pong GPU buffers (`*_ooc_gpu_wgpu`)** without full-graph materialization.
 
@@ -115,7 +115,7 @@ All experiments ran sequentially on a single workstation with background load cl
 
 ---
 
-## 4. Track III — Distributed Engine (Single-Process `tidegraphd` & 17 Sharded Operators)
+## 8.1.4 Track III — Distributed Engine (Single-Process `tidegraphd` & 17 Sharded Operators)
 
 `tg-distributed` starts as a single OS process or container per host (`tidegraphd --listen` / `xy200303/tidegraph:v0.5.0`), co-hosting strongly-typed `TideGraphService` gRPC, `/readyz` probes, and persistent `Apache Arrow Flight` (`DoExchange` bidirectional streams) on one port with Bearer token auth, direct worker `GraphAr` local/object-store shard loading, and superstep checkpoint resume.
 
@@ -140,7 +140,7 @@ Evaluated on a 3-worker token-authenticated Arrow Flight `WorkerServer` cluster,
 
 ---
 
-## 5. Suite IV — Dirty Data, Degenerate Boundaries, 8 Pathological Topologies & Online MVCC Torture
+## 8.1.5 Suite IV — Dirty Data, Degenerate Boundaries, 8 Pathological Topologies & Online MVCC Torture
 
 Real-world graph systems fail far more often on malformed inputs, degenerate vertex counts, extreme structural skew, and concurrent delta mutations than on uniform synthetic benchmarks. `benchmarks/robustness_eval.rs` executes **134 automated adversarial torture tests**, achieving **134 / 134 passed (`0` panics, `0` `NaN`/`±Inf` leaks)**.
 
@@ -180,7 +180,7 @@ Real-world graph systems fail far more often on malformed inputs, degenerate ver
 
 ---
 
-## 6. Reproducing Locally
+## 8.1.6 Reproducing Locally
 
 ```bash
 # 1. CPU / GPU / Distributed throughput & memory benchmarks + 9 vector performance charts

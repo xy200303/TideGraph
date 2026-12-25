@@ -1,0 +1,10 @@
+{
+  "title": "4. Programmable & Implicit Graphs",
+  "defaultOpen": true,
+  "collapsible": true,
+  "pages": [
+    "../guide/programmable",
+    "../guide/propagation",
+    "../guide/implicit-graphs"
+  ]
+}

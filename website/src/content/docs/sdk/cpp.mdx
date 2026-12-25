@@ -1,11 +1,11 @@
 ---
-title: C++20 SDK
+title: "7.4 C++20 SDK"
 description: CMake 包 tidegraph::tidegraph 完整接口文档：RAII 仅可移动句柄、std::span 零拷贝 CSR 视图、Graph / FeatureSet / VectorSet / MetaStore 全方法签名与异常状态码。
 ---
 
 C++20 SDK 位于 `sdks/cpp`，提供头文件 `tidegraph/tidegraph.hpp` 与标准 CMake 包配置（目标 `tidegraph::tidegraph` 与纯 C 目标 `tidegraph::ffi`）。所有句柄均采用只可移动（Move-Only）RAII 管理原生内存，错误自动转换为携带 `TgStatus` 的 `tidegraph::Error` 异常，CSR 数组以 `std::span` 零拷贝借用。
 
-## 一、CMake 构建选项与项目接入
+## 7.4.1 CMake 构建选项与项目接入
 
 ```bash
 cmake -S sdks/cpp -B build/cpp -DCMAKE_BUILD_TYPE=Release
@@ -43,7 +43,7 @@ target_link_libraries(my_app PRIVATE tidegraph::tidegraph)
 
 ---
 
-## 二、命名空间级函数与配置结构体（`namespace tidegraph`）
+## 7.4.2 命名空间级函数与配置结构体（`namespace tidegraph`）
 
 ```cpp
 // 版本、引擎路由与集群连接
@@ -123,7 +123,7 @@ std::vector<uint32_t> decode_roaring(std::span<const uint8_t> roaring_bytes);
 
 ---
 
-## 三、`tidegraph::Graph` 完整成员方法
+## 7.4.3 `tidegraph::Graph` 完整成员方法
 
 ```cpp
 // 常规属性与零拷贝 CSR 视图（使用 std::span 期间须保持 Graph 存活）
@@ -212,7 +212,7 @@ void export_html(const std::string& html_path, size_t max_nodes = 100000, size_t
 
 ---
 
-## 四、`FeatureSet`、`VectorSet` 与 `MetaStore`
+## 7.4.4 `FeatureSet`、`VectorSet` 与 `MetaStore`
 
 ```cpp
 // FeatureSet

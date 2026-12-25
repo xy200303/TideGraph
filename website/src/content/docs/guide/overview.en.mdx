@@ -1,5 +1,5 @@
 ---
-title: System Overview
+title: "1.1 System Overview"
 description: What problems TideGraph solves, when to use it, and how its six verb families work across Python, Rust, Go, and C++20.
 ---
 
@@ -9,7 +9,7 @@ It focuses on two everyday engineering tasks:
 1. **Turning raw features or embeddings into a graph**: If you start with item-tag tables, user-event logs, or `pgvector` embeddings rather than explicit edges, TideGraph computes each node's Top-K neighbors directly in memory or disk tiles without ever building a giant `N × N` similarity matrix.
 2. **Running fast graph analytics and extracting clean subgraphs**: TideGraph ships 26 built-in graph algorithms (PageRank, PPR, HITS, BFS, SSSP, A*, WCC, SCC, Leiden, Louvain, LPA, K-Core, Triangles, and more), bounded GraphRAG subgraph extraction (`context_subgraph`), monotonic temporal causal tracing (`causal_subgraph`), custom edge and message-passing rules, and one-line WebGL interactive HTML visualization.
 
-## When Should You Use TideGraph?
+## 1.1.1 When Should You Use TideGraph?
 
 | Your Workload | Pain Point with Existing Tools | How TideGraph Handles It |
 | --- | --- | --- |
@@ -21,7 +21,7 @@ It focuses on two everyday engineering tasks:
 
 If your primary workload is high-concurrency single-row OLTP transactions with ACID row locking, keep **PostgreSQL** as your source of truth and pair it with TideGraph as your **in-memory/streaming graph compute and retrieval engine**.
 
-## Six Verb Families: Predictable Names Across Languages
+## 1.1.2 Six Verb Families: Predictable Names Across Languages
 
 Every SDK follows the same naming pattern. You never have to create a boilerplate `Context` object or manually call `.to_gpu()`.
 
@@ -34,7 +34,7 @@ Every SDK follows the same naming pattern. You never have to create a boilerplat
 | **`export_*`** | Save graph edges, node scores/labels, or standalone WebGL HTML | `export_csv`, `export_pg`, `export_node_scores_pg`, `export_node_labels_pg`, `export_graphar`, `export_ipc`, `export_html` |
 | **`Graph` methods** | Query neighbors, apply live delta edits, extract subgraphs, or run 26 algorithms | `num_nodes`, `neighbors`, `add_edges`, `subgraph`, `context_subgraph`, `causal_subgraph`, `pagerank`, `ppr`, `bfs`, `sssp`, `leiden`, `k_core`, `triangles`, `propagate`, etc. |
 
-## Side-by-Side Across All Four Languages
+## 1.1.3 Side-by-Side Across All Four Languages
 
 Here is the exact same workflow—loading an edge CSV by column name, computing PageRank scores, and finding Leiden communities—in Python, Rust, Go, and C++20:
 
@@ -135,7 +135,7 @@ int main() {
   </Tab>
 </Tabs>
 
-## How Execution Backends (CPU / GPU / Distributed) Are Chosen
+## 1.1.4 How Execution Backends (CPU / GPU / Distributed) Are Chosen
 
 By default (`engine="auto"`), TideGraph picks the fastest local backend automatically:
 - Small graphs or CPU-only structural algorithms (such as Leiden) run on multi-core CPU;
@@ -147,7 +147,7 @@ When you want explicit control, priority goes from specific to global:
 
 **Fail-fast guarantee**: Only `auto` is allowed to fall back to CPU. If you explicitly ask for `engine="gpu"`, `"cuda"`, `"wgpu"`, or `"distributed"`, TideGraph **fails immediately with a typed error** whenever no physical GPU is present, the feature wasn't enabled, or the operator doesn't support that backend. It never silently runs on CPU behind your back.
 
-## Where to Go Next
+## 1.1.5 Where to Go Next
 
 - Run your first example in 5 minutes: [Quickstart](/en/guide/quickstart)
 - Load CSVs, PostgreSQL + `pgvector`, Parquet, Arrow, or S3 GraphAr: [Loading, PostgreSQL & Storage](/en/guide/loading-graphs)

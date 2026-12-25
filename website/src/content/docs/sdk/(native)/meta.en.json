@@ -1,6 +1,0 @@
-{
-  "title": "Native Core & ABI",
-  "defaultOpen": true,
-  "collapsible": true,
-  "pages": ["../rust", "../c-abi"]
-}

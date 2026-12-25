@@ -1,5 +1,5 @@
 ---
-title: GPU Acceleration
+title: "6.1 GPU Acceleration"
 description: Transparent VRAM CSR caching without manual .to_gpu() calls, all 17 GPU-accelerated operators, 4-level engine routing, and strict fail-fast protection against silent CPU fallback.
 ---
 
@@ -10,7 +10,7 @@ TideGraph's GPU layer avoids two common traps in data libraries:
 
 ---
 
-## 1. Dual-Track Physical GPU Stack
+## 6.1.1 Dual-Track Physical GPU Stack
 
 With `--features gpu` (enabled out of the box in prebuilt Python wheels), TideGraph provides two native GPU tracks:
 
@@ -21,7 +21,7 @@ With `--features gpu` (enabled out of the box in prebuilt Python wheels), TideGr
 
 ---
 
-## 2. All 17 GPU-Accelerated Operators vs CPU-Only Structural Operators
+## 6.1.2 All 17 GPU-Accelerated Operators vs CPU-Only Structural Operators
 
 | Category | Physical GPU Operators (17 Total) | CPU-Only Structural Operators (Fail-Fast on Explicit `engine="gpu"`) |
 | --- | --- | --- |
@@ -31,7 +31,7 @@ With `--features gpu` (enabled out of the box in prebuilt Python wheels), TideGr
 
 ---
 
-## 3. Selecting & Locking CPU / GPU Backends Across All 4 Languages
+## 6.1.3 Selecting & Locking CPU / GPU Backends Across All 4 Languages
 
 Priority order from highest to lowest: **per-call argument > `use_engine` / `with_engine` scope > `set_engine` global > `TIDEGRAPH_ENGINE` env var > `"auto"`**.
 

@@ -106,26 +106,31 @@
   background: var(--tg-soft);
 }
 
-/* Monograph-style hierarchy for Notebook top tabs & multi-level chapter tree */
-#nd-subnav [data-header-tabs] a {
-  font-size: .875rem;
-  letter-spacing: -.01em;
+@media (min-width: 768px) {
+  #nd-sidebar {
+    --fd-sidebar-width: 284px;
+  }
 }
 
-#nd-sidebar button[aria-expanded] {
+:is(#nd-sidebar, #nd-sidebar-mobile, #nd-toc) {
+  font-variant-numeric: tabular-nums;
+}
+
+:is(#nd-sidebar, #nd-sidebar-mobile) button[aria-expanded]:not([data-search-full]):not([aria-controls]) {
+  font-weight: 600;
   color: var(--tg-ink);
-  font-weight: 600;
-  font-size: .84rem;
   letter-spacing: -.01em;
-  margin-top: .35rem;
 }
 
-#nd-sidebar div:first-child > button[aria-expanded] {
-  margin-top: 0;
+:is(#nd-sidebar, #nd-sidebar-mobile) a[href] {
+  font-size: .865rem;
+  line-height: 1.45;
+  padding-block: .42rem;
 }
 
-#nd-sidebar a[data-active='true'] {
-  font-weight: 600;
+#nd-toc a[href] {
+  font-size: .83rem;
+  line-height: 1.45;
 }
 
 .prose {

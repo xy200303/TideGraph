@@ -1,5 +1,5 @@
 ---
-title: Out-of-Core Streaming
+title: "2.3 Out-of-Core Streaming"
 description: Mount multi-billion-edge graphs in under 1 MB of RAM via scan_*, stream full-graph analytics through double-buffered sliding windows, and resume interrupted graph builds with atomic manifest.json checkpoints.
 ---
 
@@ -13,7 +13,7 @@ Your machine doesn't run out of RAM because of the vertices—it runs out becaus
 
 ---
 
-## 1. All `scan_*` Out-of-Core Entrypoints
+## 2.3.1 All `scan_*` Out-of-Core Entrypoints
 
 Every `scan_*` loader returns the **exact same `Graph` (or `FeatureSet`) type** with `< 1 MB` of resident metadata (`g.is_disk_scanned == True`):
 
@@ -27,7 +27,7 @@ Every `scan_*` loader returns the **exact same `Graph` (or `FeatureSet`) type** 
 
 ---
 
-## 2. Full-Graph Streaming & On-Demand Local Subgraphs Across 4 Languages
+## 2.3.2 Full-Graph Streaming & On-Demand Local Subgraphs Across 4 Languages
 
 Once mounted via `scan_*`, you can:
 1. **Run full-graph streaming operators**: A background reader prefetches chunk `t + 1` while CPU threads (or physical GPU shaders) compute on chunk `t` (supports `pagerank`, `ppr`, `hits`, `eigenvector_centrality`, `katz_centrality`, `degree_centrality`, `bfs`, `sssp`, `wcc`, `lpa`, `k_core`, `propagate`, and `*_roaring`).
@@ -107,7 +107,7 @@ std::cout << "Local nodes=" << local_sub.num_nodes() << ", Q=" << q << "\n";
 
 ---
 
-## 3. Working-Memory Formula & Crash-Safe `manifest.json` Checkpoints
+## 2.3.3 Working-Memory Formula & Crash-Safe `manifest.json` Checkpoints
 
 For massive `build_jaccard`, `build_minhash`, and `build_cosine_knn` jobs:
 - **Peak heap formula**: `RAM_heap ≈ 8 × tile_nodes × top_k` bytes. With `tile_nodes = 250,000` and `top_k = 50`, the preallocated Top-K heap workspace takes `~100 MB` regardless of whether the dataset has 5 million or 100 million vertices.
@@ -135,7 +135,7 @@ sim_huge = huge_feats.build_jaccard(
 
 ---
 
-## 4. Measured In-Memory vs Out-of-Core Overhead (`100K` Nodes / `1M` Edges)
+## 2.3.4 Measured In-Memory vs Out-of-Core Overhead (`100K` Nodes / `1M` Edges)
 
 Measured on AMD Ryzen 7 H 255 + 48 GB DDR5, Windows x64, `rustc 1.98 --release`:
 

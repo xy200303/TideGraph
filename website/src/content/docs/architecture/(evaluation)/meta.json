@@ -1,6 +1,0 @@
-{
-  "title": "实验评测与索引",
-  "defaultOpen": true,
-  "collapsible": true,
-  "pages": ["../benchmarks", "../llm-retrieval"]
-}

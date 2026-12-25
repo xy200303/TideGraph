@@ -1,5 +1,5 @@
 ---
-title: C99 ABI
+title: "7.5 C99 ABI Specification"
 description: Complete 132-function reference for include/tidegraph.h—panic-guarded status codes, memory ownership rules, Arrow C Data Interface zero-copy handoff, and every exported C99 signature.
 ---
 
@@ -7,7 +7,7 @@ description: Complete 132-function reference for include/tidegraph.h—panic-gua
 
 Any language with C FFI support (C, C++, Go, Zig, Rust, Julia, Java Project Panama, Node-API, or .NET P/Invoke) can call TideGraph directly.
 
-## 1. FFI Safety & Memory Ownership Rules
+## 7.5.1 FFI Safety & Memory Ownership Rules
 
 1. **Zero stack unwinding across FFI**: Every `extern "C"` function wraps execution inside `std::panic::catch_unwind`, returning a typed `TgStatus` and storing thread-local diagnostic text retrievable via `tg_last_error_message()` (borrowed pointer; do not free).
 2. **Opaque handle destructors**: Free `TgGraph*` with `tg_graph_free`, `TgFeatureSet*` with `tg_features_free`, `TgVectorSet*` with `tg_vectors_free`, `TgImplicitGraph*` with `tg_implicit_graph_free`, and `TgMetaStore*` with `tg_meta_store_free` (all null-safe).
@@ -16,7 +16,7 @@ Any language with C FFI support (C, C++, Go, Zig, Rust, Julia, Java Project Pana
 
 ---
 
-## 2. Status Codes, Engine Enum & Global Controls (12 Symbols)
+## 7.5.2 Status Codes, Engine Enum & Global Controls (12 Symbols)
 
 ```c
 // TgStatus: TG_STATUS_OK(0), INVALID_ARGUMENT(1), IO_ERROR(2), BACKEND_UNAVAILABLE(3),
@@ -39,7 +39,7 @@ void tg_string_free(char* s);
 
 ---
 
-## 3. Graph Import, `< 1 MB` Out-of-Core Scan & Exports (24 Symbols)
+## 7.5.3 Graph Import, `< 1 MB` Out-of-Core Scan & Exports (24 Symbols)
 
 ```c
 // CSV / GraphAr / S3 URI / Arrow IPC mmap / Arrow C Data / in-memory edges
@@ -75,7 +75,7 @@ TgStatus tg_graph_layout_forceatlas2(const TgGraph* graph, uint32_t iterations, 
 
 ---
 
-## 4. Sparse Features, Embeddings & Similarity Builders (15 Symbols)
+## 7.5.4 Sparse Features, Embeddings & Similarity Builders (15 Symbols)
 
 ```c
 TgStatus tg_load_features_csv(const char* csv_path, bool has_header, uint8_t delimiter, uint8_t item_sep, bool weighted_idf, TgFeatureSet** out_features);
@@ -99,7 +99,7 @@ TgStatus tg_build_cosine_knn_f16(const TgVectorSet* vectors, size_t top_k, float
 
 ---
 
-## 5. Topology Queries, Zero-Copy Views, `DeltaOverlay`, GraphRAG & Causal (27 Symbols)
+## 7.5.5 Topology Queries, Zero-Copy Views, `DeltaOverlay`, GraphRAG & Causal (27 Symbols)
 
 ```c
 TgStatus tg_graph_is_disk_scanned(const TgGraph* graph, bool* out_disk_scanned);
@@ -135,7 +135,7 @@ TgStatus tg_graph_causal_subgraph_json(const TgGraph* graph, const char* opts_js
 
 ---
 
-## 6. 25 Graph Analytics Operators & Bipartite Walk (25 Symbols)
+## 7.5.6 25 Graph Analytics Operators & Bipartite Walk (25 Symbols)
 
 ```c
 // Centralities & bipartite walk (10)
@@ -172,7 +172,7 @@ TgStatus tg_graph_clustering_coefficient(const TgGraph* g, TgEngine engine, TgF3
 
 ---
 
-## 7. Programmable Kernels, `ImplicitGraph`, `RoaringBitmap`, `MetaStore` & Destructors (29 Symbols)
+## 7.5.7 Programmable Kernels, `ImplicitGraph`, `RoaringBitmap`, `MetaStore` & Destructors (29 Symbols)
 
 ```c
 // Programmable Kernel IR & zero-edge ImplicitGraph (8)

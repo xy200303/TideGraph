@@ -46,7 +46,7 @@ export default app.config({
     translations: i18n.translations().preset('zh', zhCN()).add({
       zh: { displayName: '简体中文' }, en: { displayName: 'English' },
     }),
-    layoutProps({ lang, page }) {
+    layoutProps({ lang }) {
       const en = lang === 'en'
       const base = en ? '/en' : ''
       return {
@@ -58,26 +58,17 @@ export default app.config({
           </span>,
         },
         githubUrl: repo,
-        links: page
-          ? []
-          : [
-              { url: base + '/guide/overview', text: en ? 'User Guide' : '使用指南', on: 'nav' },
-              { url: base + '/scale/out-of-core', text: en ? 'Scaling & Deployment' : '规模与部署', on: 'nav' },
-              { url: base + '/sdk/python', text: en ? 'API Reference' : '接口参考', on: 'nav' },
-              { url: base + '/architecture/internals', text: en ? 'Architecture & Benchmarks' : '架构与评测', on: 'nav' },
-            ],
+        links: [
+          { url: base + '/guide/quickstart', text: en ? 'Documentation' : '文档指南', on: 'nav' },
+          { url: base + '/architecture/internals', text: en ? 'Architecture' : '系统架构', on: 'nav' },
+          { url: base + '/sdk/python', text: en ? 'API Reference' : '接口规范', on: 'nav' },
+          { url: base + '/architecture/benchmarks', text: en ? 'Evaluation' : '基准评测', on: 'nav' },
+        ],
       }
     },
     renderPage(props) {
       return props.type === 'docs'
-        ? props.renderDefault({
-            layout: 'notebook',
-            layoutProps: {
-              tabMode: 'navbar',
-              nav: { mode: 'top' },
-              sidebar: { defaultOpenLevel: 2, collapsible: true },
-            },
-          })
+        ? props.renderDefault({ layout: 'spacious' })
         : props.renderDefault()
     },
   },

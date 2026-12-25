@@ -1,7 +1,0 @@
-{
-  "title": "接口参考",
-  "description": "Python、Go、C++20、Rust 与 C99 ABI",
-  "icon": "Code",
-  "root": true,
-  "pages": ["(languages)", "(native)"]
-}

@@ -1,0 +1,139 @@
+---
+title: "3.3 连通性与社区发现"
+description: 弱/强连通分量、DAG 拓扑排序、单点故障割点与桥边检测，以及 Leiden、Louvain、LPA 社区聚类、K-Core 核数剥离与度序三角形计数的完整规范。
+---
+
+除了节点排名与最短路径外，识别网络中的**孤岛分量、环形死循环、单点故障瓶颈**以及**高内聚团伙社区**是图分析的另一半核心任务。
+
+## 3.3.1 连通分量、拓扑序与脆弱点识别
+
+| 方法名 | 适用场景与工程特性 | 返回值 | 支持后端 |
+| --- | --- | --- | --- |
+| **`wcc`** | **弱连通分量**（Shiloach-Vishkin 并查集跳指针压缩）：忽略有向边方向，识别整张图分裂成了多少块互不连通的岛屿 | 长度 `N` 的分量编号列表 | CPU、GPU、核外、分布式 |
+| **`scc`** | **强连通分量**（显式堆栈非递归 Tarjan 算法，20 万跳深链零栈溢出）：严格沿有向边找出互相可达的循环回路（循环依赖、资金回流圈） | 长度 `N` 的强连通编号列表 | CPU |
+| **`toposort`** | **DAG 拓扑排序**：为有向无环图（任务编排、编译依赖）输出合法先后执行序列；若存在有向环路则立即返回环检测错误 | 长度 `N` 的有序节点 ID 列表 | CPU |
+| **`articulation_points`** | **关键脆弱节点（割点）**：一旦移除该节点，所在连通分量即断成多个子块（微服务与通信网单点故障排查） | 割点节点 ID 列表 | CPU |
+| **`bridges`** | **关键脆弱连边（桥边）**：一旦断开该条边，所在连通分量即分裂（跨网段唯一链路识别） | `[(u, v), ...]` 桥边列表 | CPU |
+
+---
+
+## 3.3.2 社区聚类、核数剥离与铁三角计数
+
+| 方法名 | 适用场景与工程特性 | 主要参数 | 返回值 | 支持后端 |
+| --- | --- | --- | --- | --- |
+| **`leiden`** | **首选高质量社区发现**：在移动阶段后引入连通性细化，严格保证划出的每个社区内部连通；支持 `"modularity"` 模块度与 `"cpm"` 常数密度目标（`resolution` 越大社区越细） | `resolution=1.0, objective="modularity"` | `(社区标签列表, 质量得分 Q)` | CPU、分布式（多级粗化） |
+| **`louvain`** | **经典层次模块度聚类**：极速贪心多级聚合，适合快速粗看宏观团块分布 | `resolution=1.0` | `(社区标签列表, 模块度 Q)` | CPU、GraphScope |
+| **`lpa`** | **标签传播聚类（Label Propagation）**：按邻居边权投票快速收敛，适合亿边大图、物理 GPU 或分布式集群极速分群 | `max_iters=30` | `(社区标签列表, 社区总数)` | CPU、GPU、核外、分布式 |
+| **`k_core`** | **核数剥离（K-Core）**：层层剥除低度边缘点，计算每个节点所能留驻的最高核心层 `K`（圈内每人至少有 `K` 个圈内邻居） | — | 长度 `N` 的整数核数列表 | CPU、GPU、核外、分布式 |
+| **`triangles`** | **度序有向化三角形计数**：将无向边定向为低度指向高度的 DAG 消除大户平方级开销，一次算出总三角形数、每点三角形数、局部/平均聚类系数与全局传递性 | — | `TriangleStats` 结构体 | CPU、GPU、分布式 |
+| **`clustering_coefficient`** | **局部聚类系数**：返回每个节点的邻居之间彼此直接相连的比例（`0.0 ~ 1.0`） | — | 长度 `N` 的浮点系数列表 | CPU、GPU、分布式 |
+
+---
+
+## 3.3.3 四语言连通性与社区聚类示例
+
+下面在由单条桥边 `(2, 3)` 连接两个三角形团簇的哑铃网络上，演示连通性、割点/桥边排查、Leiden 社区划分、K-Core 与三角形统计：
+
+<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
+<Tab value="Python">
+```python
+import tidegraph as tg
+
+g = tg.import_edges(
+    [
+        (0, 1, 1.0), (1, 2, 1.0), (0, 2, 1.0),
+        (2, 3, 0.5),
+        (3, 4, 1.0), (4, 5, 1.0), (3, 5, 1.0),
+    ],
+    directed=False,
+    num_nodes=6,
+)
+
+# 1. 连通分量与单点故障排查
+comps = g.wcc()
+cut_nodes = g.articulation_points()  # [2, 3]
+cut_edges = g.bridges()              # [(2, 3)]
+
+# 2. Leiden 社区聚类、K-Core 核心层与铁三角统计
+labels, modularity = g.leiden(resolution=1.0, objective="modularity")
+cores = g.k_core()
+tri = g.triangles()
+print(f"社区标签={labels}, Q={modularity:.4f}, 割点={cut_nodes}, 桥边={cut_edges}, 总三角形={tri.total_triangles}")
+```
+</Tab>
+<Tab value="Rust">
+```rust
+use tidegraph as tg;
+
+fn main() -> tg::Result<()> {
+    let edges = [
+        (0, 1, 1.0), (1, 2, 1.0), (0, 2, 1.0),
+        (2, 3, 0.5),
+        (3, 4, 1.0), (4, 5, 1.0), (3, 5, 1.0),
+    ];
+    let g = tg::import_edges(Some(6), &edges, false)?;
+
+    let _comps = g.wcc()?;
+    let cut_nodes = g.articulation_points()?;
+    let cut_edges = g.bridges()?;
+
+    let comm = g.leiden(1.0)?;
+    let _cores = g.k_core()?;
+    let tri = g.triangles()?;
+    println!(
+        "社区数={}, Q={:.4}, 割点={:?}, 桥边={:?}, 三角形={}",
+        comm.num_communities, comm.modularity, cut_nodes, cut_edges, tri.total_triangles
+    );
+    Ok(())
+}
+```
+</Tab>
+<Tab value="Go">
+```go
+ctx := context.Background()
+g, err := tidegraph.ImportEdges(ctx, []tidegraph.Edge{
+	{Src: 0, Dst: 1, Weight: 1.0}, {Src: 1, Dst: 2, Weight: 1.0}, {Src: 0, Dst: 2, Weight: 1.0},
+	{Src: 2, Dst: 3, Weight: 0.5},
+	{Src: 3, Dst: 4, Weight: 1.0}, {Src: 4, Dst: 5, Weight: 1.0}, {Src: 3, Dst: 5, Weight: 1.0},
+}, false, 6)
+if err != nil {
+	log.Fatal(err)
+}
+defer g.Close()
+
+comps, _ := g.WCC(ctx, tidegraph.EngineAuto)
+cutNodes, _ := g.ArticulationPoints(ctx, tidegraph.EngineAuto)
+cutEdges, _ := g.Bridges(ctx, tidegraph.EngineAuto)
+labels, q, _ := g.Leiden(ctx, 1.0, tidegraph.EngineAuto)
+cores, _ := g.KCore(ctx, tidegraph.EngineAuto)
+tri, _ := g.Triangles(ctx, tidegraph.EngineAuto)
+
+fmt.Printf("wcc=%v cuts=%v bridges=%v labels=%v Q=%.4f cores=%v tris=%d\n",
+	comps, cutNodes, cutEdges, labels, q, cores, tri.Total)
+```
+</Tab>
+<Tab value="C++20">
+```cpp
+#include <iostream>
+#include <vector>
+#include <tidegraph/tidegraph.hpp>
+
+std::vector<uint32_t> src{0, 1, 0, 2, 3, 4, 3};
+std::vector<uint32_t> dst{1, 2, 2, 3, 4, 5, 5};
+std::vector<float> wt{1.0f, 1.0f, 1.0f, 0.5f, 1.0f, 1.0f, 1.0f};
+auto g = tidegraph::import_edges(src, dst, wt, /*directed=*/false, /*num_nodes_hint=*/6);
+
+auto comps = g.wcc();
+auto cut_nodes = g.articulation_points();
+auto cut_edges = g.bridges();
+auto [labels, q] = g.leiden(1.0f);
+auto cores = g.k_core();
+auto tri = g.triangles();
+
+std::cout << "Triangles=" << tri.total_triangles
+          << ", CutNodes=" << cut_nodes.size()
+          << ", Bridges=" << cut_edges.size()
+          << ", Q=" << q << "\n";
+```
+</Tab>
+</Tabs>

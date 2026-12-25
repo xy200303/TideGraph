@@ -1,0 +1,136 @@
+---
+title: "4.2 Message Propagation"
+description: Express custom single- or multi-channel iterative algorithms via generalized semiring message passing (Graph.propagate) across CPU, out-of-core disk streams, physical GPUs, and distributed clusters.
+---
+
+PageRank, Noisy-OR probabilistic fault cascades, Bellman-Ford shortest-path relaxation, and multi-channel belief propagation all share one synchronous superstep loop: **active vertices emit messages along incident edges (`message`), target vertices reduce incoming messages (`reduce`), and states update (`update`) until the global `L1` residual drops below `tol_l1`.**
+
+## 4.2.1 Generalized Semiring Message-Passing Model
+
+`Graph.propagate` compiles `@tg.message_kernel` and `@tg.update_kernel` into the same portable **Kernel IR** as `build_edges`, running unchanged across:
+1. **Multi-core CPU in-memory CSR** (`engine="cpu"` / `"auto"`);
+2. **`< 1 MB` out-of-core double-buffered disk streams** (`scan_*` handles);
+3. **Physical GPU WGSL compute shaders** (`engine="gpu"`);
+4. **`tidegraphd` remote Arrow Flight endpoints and distributed worker meshes** (`op="propagate"`).
+
+---
+
+## 4.2.2 Message, Aggregator & Update Specification
+
+### Six Built-in Aggregators (`reduce`)
+
+| `reduce` | Definition | Canonical Workloads |
+| --- | --- | --- |
+| `"sum"` | `sum_{u in N(v)} m_{u -> v}` | PageRank, Katz path counting, linear heat diffusion |
+| `"mean"` | `(1 / deg(v)) * sum m_{u -> v}` | Feature smoothing, neighborhood averaging |
+| `"max"` | `max_{u in N(v)} m_{u -> v}` | Bottleneck capacity, worst-case risk propagation, label extrema |
+| `"min"` | `min_{u in N(v)} m_{u -> v}` | Shortest-path distance relaxation, earliest arrival timestamps |
+| `"prod"` | `prod_{u in N(v)} m_{u -> v}` | Joint survival probability along series links |
+| `"noisy_or"` | `1 - prod_{u in N(v)} (1 - clamp(m_{u -> v}, 0, 1))` | Independent fault cascades, contagion & credit default risk |
+
+### Available Kernel Fields
+
+- **`@tg.message_kernel` `(u, v, e[, iter_step])`**: `u.state`, `v.state` (or `u.state[c]` for multi-channel states), `u.out_deg`, `u.in_deg`, `u.out_weight_sum`, `e.weight`, `e.ts_ms`, plus vertex columns.
+- **`@tg.update_kernel` `(v, agg[, has_msg[, iter_step]])`**: `v.state` (previous round), `v.init` (`init_state` seed anchor), `agg` (reduced incoming messages), and `has_msg`.
+
+---
+
+## 4.2.3 Multi-Language Propagation Examples
+
+<Tabs items={["Python", "Rust", "Go (Remote Flight / Local)", "C++20"]} groupId="tidegraph-sdk" persist>
+<Tab value="Python">
+```python
+import tidegraph as tg
+
+g = tg.import_edges([(0, 1, 0.8), (1, 2, 0.6), (0, 2, 0.3)], directed=True, num_nodes=3)
+
+@tg.message_kernel
+def risk_msg(u, v, e):
+    return u.state * tg.clamp(e.weight, 0.0, 1.0)
+
+@tg.update_kernel
+def risk_upd(v, agg, has_msg):
+    return max(v.init, agg) if has_msg else v.init
+
+res = g.propagate(
+    init_state=[1.0, 0.0, 0.0],
+    message=risk_msg,
+    reduce="noisy_or",
+    update=risk_upd,
+    direction="out_to_in",
+    max_iters=15,
+    tol_l1=1e-6,
+    engine="auto",
+)
+print(f"Converged in {res.iterations} rounds: {res.states}")
+```
+</Tab>
+<Tab value="Rust">
+```rust
+use tidegraph::{
+    self as tg, BinaryOp, Engine, KernelExpr, NodeSide, PropagateDirection, PropagateReduceOp,
+    PropagateSpec,
+};
+
+fn main() -> tg::Result<()> {
+    let g = tg::import_edges(Some(3), &[(0, 1, 0.8), (1, 2, 0.6), (0, 2, 0.3)], true)?;
+
+    let spec = PropagateSpec {
+        channels: 1,
+        init_state: vec![1.0, 0.0, 0.0],
+        direction: PropagateDirection::OutToIn,
+        active_expr: None,
+        message_expr: KernelExpr::binary(
+            BinaryOp::Mul,
+            KernelExpr::current_state(NodeSide::U),
+            KernelExpr::EdgeWeight,
+        ),
+        reduce_op: PropagateReduceOp::NoisyOr,
+        update_expr: KernelExpr::binary(BinaryOp::Max, KernelExpr::InitStateV, KernelExpr::Agg),
+        max_iters: 15,
+        tol_l1: 1e-6,
+    };
+    let res = g.propagate_on(&spec, Engine::Auto)?;
+    println!("Iterations={}, states={:?}", res.iterations, res.states);
+    Ok(())
+}
+```
+</Tab>
+<Tab value="Go (Remote Flight / Local)">
+```go
+ctx := context.Background()
+specJSON := `{
+  "channels": 1,
+  "init_state": [1.0, 0.0, 0.0],
+  "direction": "out_to_in",
+  "message_expr": {
+    "op": "binary", "func": "mul",
+    "lhs": {"op": "current_state", "side": "u"},
+    "rhs": {"op": "edge_weight"}
+  },
+  "reduce_op": "noisy_or",
+  "update_expr": {
+    "op": "binary", "func": "max",
+    "lhs": {"op": "init_state_v"},
+    "rhs": {"op": "agg"}
+  },
+  "max_iters": 15,
+  "tol_l1": 1e-6
+}`
+
+out, err := client.Propagate(ctx, "demo:cmdb", json.RawMessage(specJSON), tidegraph.FlightPropagateOptions{
+	MaxIters: 15,
+	TolL1:    1e-6,
+})
+if err == nil {
+	fmt.Printf("Converged in %d rounds: %+v\n", out.Iterations, out.Nodes)
+}
+```
+</Tab>
+<Tab value="C++20">
+```cpp
+auto res = g.propagate_json(spec_json, TG_ENGINE_AUTO);
+std::cout << "Iterations=" << res.iterations << ", node[2]=" << res.states[2] << "\n";
+```
+</Tab>
+</Tabs>

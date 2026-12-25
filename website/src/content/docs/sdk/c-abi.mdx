@@ -1,5 +1,5 @@
 ---
-title: C99 ABI
+title: "7.5 C99 ABI 规范"
 description: include/tidegraph.h 全部 132 个纯 C99 导出函数、状态码、内存释放契约与 Arrow C Data Interface 零拷贝规范。
 ---
 
@@ -7,7 +7,7 @@ description: include/tidegraph.h 全部 132 个纯 C99 导出函数、状态码�
 
 任何具备 C FFI 的语言（C、C++、Go、Zig、Rust、Julia、Java Project Panama、Node-API、C# P/Invoke）均可直接调用。
 
-## 一、异常安全与内存所有权四条铁律
+## 7.5.1 异常安全与内存所有权四条铁律
 
 1. **绝不跨 FFI 边界崩溃栈展开**：全部 132 个 `extern "C"` 函数内部均由 `std::panic::catch_unwind` 保护。错误返回非零 `TgStatus`，线程局部详细错误信息通过 `tg_last_error_message()` 读取（无需释放该返回指针）。
 2. **句柄谁申请谁释放**：`TgGraph*` -> `tg_graph_free`；`TgFeatureSet*` -> `tg_features_free`；`TgVectorSet*` -> `tg_vectors_free`；`TgImplicitGraph*` -> `tg_implicit_graph_free`；`TgMetaStore*` -> `tg_meta_store_free`（全部对 `NULL` 安全幂等）。
@@ -16,7 +16,7 @@ description: include/tidegraph.h 全部 132 个纯 C99 导出函数、状态码�
 
 ---
 
-## 二、状态码、引擎枚举与全局控制（12 个符号）
+## 7.5.2 状态码、引擎枚举与全局控制（12 个符号）
 
 ```c
 // TgStatus: TG_STATUS_OK(0), INVALID_ARGUMENT(1), IO_ERROR(2), BACKEND_UNAVAILABLE(3),
@@ -39,7 +39,7 @@ void tg_string_free(char* s);
 
 ---
 
-## 三、图导入、`< 1 MB` 核外挂载与导出（24 个符号）
+## 7.5.3 图导入、`< 1 MB` 核外挂载与导出（24 个符号）
 
 ```c
 // CSV / GraphAr / S3 URI / Arrow IPC mmap / Arrow C Data / 内存边（普通、时序、有类型）
@@ -75,7 +75,7 @@ TgStatus tg_graph_layout_forceatlas2(const TgGraph* graph, uint32_t iterations, 
 
 ---
 
-## 四、稀疏特征、稠密向量与相似图构建（15 个符号）
+## 7.5.4 稀疏特征、稠密向量与相似图构建（15 个符号）
 
 ```c
 TgStatus tg_load_features_csv(const char* csv_path, bool has_header, uint8_t delimiter, uint8_t item_sep, bool weighted_idf, TgFeatureSet** out_features);
@@ -99,7 +99,7 @@ TgStatus tg_build_cosine_knn_f16(const TgVectorSet* vectors, size_t top_k, float
 
 ---
 
-## 五、拓扑查询、零拷贝视图、增量 `DeltaOverlay`、GraphRAG 与因果子图（27 个符号）
+## 7.5.5 拓扑查询、零拷贝视图、增量 `DeltaOverlay`、GraphRAG 与因果子图（27 个符号）
 
 ```c
 TgStatus tg_graph_is_disk_scanned(const TgGraph* graph, bool* out_disk_scanned);
@@ -135,7 +135,7 @@ TgStatus tg_graph_causal_subgraph_json(const TgGraph* graph, const char* opts_js
 
 ---
 
-## 六、25 个内置图挖掘算子与二部游走（25 个符号）
+## 7.5.6 25 个内置图挖掘算子与二部游走（25 个符号）
 
 ```c
 // 中心度与二部游走 (10)
@@ -172,7 +172,7 @@ TgStatus tg_graph_clustering_coefficient(const TgGraph* g, TgEngine engine, TgF3
 
 ---
 
-## 七、可编程算子、`ImplicitGraph`、`RoaringBitmap`、`MetaStore` 与析构（29 个符号）
+## 7.5.7 可编程算子、`ImplicitGraph`、`RoaringBitmap`、`MetaStore` 与析构（29 个符号）
 
 ```c
 // 可编程 Kernel IR 与零边 ImplicitGraph (8)

@@ -1,199 +1,62 @@
 ---
-title: Graph Algorithms
-description: Plain-English guide, parameter tables, backend support matrix, and four-language examples for TideGraph's 3 similarity graph builders and 26 built-in centrality, path, connectivity, and community algorithms.
+title: "3.2 Centrality & Path Finding"
+description: Structural Graph queries, binary-search edge lookups, subgraph slicing, 10 centrality and random-walk operators, and 4 shortest-path and spanning-tree operators across four SDKs.
 ---
 
-Every graph workflow in TideGraph has at most two steps:
-- If you start from raw item tags or dense embeddings instead of explicit edges, call **`build_*`** to construct a Top-K similarity graph without allocating an `N × N` matrix;
-- Once you have a `Graph`, call its methods directly for **topology lookups, centrality rankings, shortest paths, connected components, and community detection**.
+Every `Graph` handle (both `InMemory` and `< 1 MB` `DiskScanned`) exposes structural lookups, centrality rankings, and shortest-path solvers directly. For connected components, cut detection, and community clustering, see [3.3 Connectivity & Communities](/en/guide/communities).
 
-If you want to define your own edge formula over node attributes or write custom multi-round message passing, see the next chapter: [Programmable Rules & ImplicitGraph](/en/guide/programmable).
+## 3.2.1 Topology Inspection & Subgraph Slicing
 
----
-
-## 1. Three Built-in Feature & Vector Graph Builders (`build_*`)
-
-Traditional libraries often compute a full `N × N` similarity matrix before keeping each row's top `K` entries, burning gigabytes of RAM at tens of thousands of nodes. TideGraph fuses similarity scoring, threshold filtering (`threshold_tau`), and Top-K min-heap maintenance inside registers—**the `N × N` dense matrix is never materialized**.
-
-### Which Builder Should You Pick?
-
-| Method | Input Handle | When to Use It | Supported Hardware |
-| --- | --- | --- | --- |
-| **`build_jaccard`** | Sparse tag sets (`FeatureSet`, e.g., product tags, document keywords, clicked items) | **100% exact similarity**. Uses IDF rarity prefix filtering (PPJoin) to skip high-frequency stop-words without losing any true edges (`85.5 ms` on 20K power-law nodes) | CPU (`cpu_simd` / `cpu_roaring`), Out-of-Core tiles, Distributed cluster |
-| **`build_minhash`** | Sparse tag sets (`FeatureSet`) | **Maximum-throughput approximate similarity**. Compresses arbitrary-length tag sets into fixed 64-byte DOPH fingerprints for fast GPU/CPU bitwise comparison | CPU, Physical GPU (CUDA PTX / `wgpu`), Out-of-Core tiles, Distributed cluster |
-| **`build_cosine_knn`** | Dense embeddings (`VectorSet`, e.g., OpenAI / BGE text embeddings, GNN vectors, `pgvector` columns) | **Semantic embedding KNN graphs**. Automatically L2-normalizes vectors on load; supports both `f32` and half-bandwidth `f16` modes | CPU (AVX-512/AVX2/NEON), Physical GPU (CUDA PTX / `wgpu`), Out-of-Core tiles, Distributed cluster |
-
-### Builder Parameters
-
-| Parameter | Default | Meaning |
+| Method | Return Value & Behavior | Complexity |
 | --- | --- | --- |
-| `top_k` | `32` | Maximum number of highest-scoring outgoing neighbors kept per vertex |
-| `threshold_tau` | `0.30` (Jaccard/MinHash), `0.45` (Cosine) | Minimum similarity cutoff; pairs scoring below `threshold_tau` are discarded immediately |
-| `tile_nodes` | `250_000` | Row tile size controlling working memory (`~8 × tile_nodes × top_k` bytes) |
-| `out_dir` | `None` / empty | Optional checkpoint directory: flushes completed tiles as GraphAr chunks with atomic `manifest.json` crash recovery |
-| `return_disk_scanned` | `False` | When `out_dir` is set, mounts the output archive directly in `< 1 MB` `DiskScanned` mode instead of loading all tiles back into RAM |
-| `precision` (Cosine) | `"f32"` | `"f32"` or `"f16"` (`BuildCosineKNNF16` / `build_cosine_knn_f16` in Go/C++) |
-
-<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
-  <Tab value="Python">
-```python
-import tidegraph as tg
-
-# 1. Exact Jaccard or fast 64-byte MinHash graph from sparse tag lists
-feats = tg.encode_features_slice(
-    ["item_a", "item_b", "item_c"],
-    [["rust", "graph", "simd"], ["rust", "graph"], ["python", "rag"]],
-    weighted_idf=True,
-)
-exact_g = feats.build_jaccard(top_k=16, threshold_tau=0.25)
-approx_g = feats.build_minhash(top_k=16, threshold_tau=0.25)
-
-# 2. Top-K Cosine KNN graph from N x D embeddings (also accepts numpy.ndarray(..., dtype="<f4").tobytes())
-flat_vecs = [1.0, 0.0, 0.0, 0.9, 0.1, 0.0, 0.0, 1.0, 0.0]
-vecs = tg.load_vectors(flat_vecs, dim=3, node_names=["doc_1", "doc_2", "doc_3"])
-knn_g = vecs.build_cosine_knn(top_k=8, threshold_tau=0.40, precision="f32")
-```
-  </Tab>
-  <Tab value="Rust">
-```rust
-use tidegraph::{self as tg, BuildOpts};
-
-fn main() -> tg::Result<()> {
-    let names = vec!["item_a".into(), "item_b".into(), "item_c".into()];
-    let sets = vec![
-        vec!["rust".into(), "graph".into(), "simd".into()],
-        vec!["rust".into(), "graph".into()],
-        vec!["python".into(), "rag".into()],
-    ];
-    let feats = tg::encode_features_slice(&names, &sets, true)?;
-    let _exact_g = feats.build_jaccard(&BuildOpts::new(16, 0.25))?;
-    let _approx_g = feats.build_minhash(&BuildOpts::new(16, 0.25))?;
-
-    let flat_vecs = [1.0_f32, 0.0, 0.0, 0.9, 0.1, 0.0, 0.0, 1.0, 0.0];
-    let vecs = tg::load_vectors(&flat_vecs, 3, None)?;
-    let _knn_g = vecs.build_cosine_knn(&BuildOpts::new(8, 0.40))?;
-    Ok(())
-}
-```
-  </Tab>
-  <Tab value="Go">
-```go
-ctx := context.Background()
-
-feats, err := tidegraph.LoadFeaturesCSV(ctx, "item_features.csv", true, ',', '|', true)
-if err != nil {
-	log.Fatal(err)
-}
-defer feats.Close()
-
-exactG, _ := feats.BuildJaccard(ctx, tidegraph.BuildOptions{TopK: 16, Threshold: 0.25})
-defer exactG.Close()
-
-vecs, err := tidegraph.LoadVectors(ctx, []float32{
-	1.0, 0.0, 0.0,
-	0.9, 0.1, 0.0,
-	0.0, 1.0, 0.0,
-}, 3)
-if err != nil {
-	log.Fatal(err)
-}
-defer vecs.Close()
-
-knnG, _ := vecs.BuildCosineKNN(ctx, tidegraph.BuildOptions{TopK: 8, Threshold: 0.40})
-defer knnG.Close()
-```
-  </Tab>
-  <Tab value="C++20">
-```cpp
-#include <vector>
-#include <tidegraph/tidegraph.hpp>
-
-auto feats = tidegraph::load_features_csv("item_features.csv", true, ',', '|', true);
-auto exact_g = feats.build_jaccard(/*top_k=*/16, /*threshold_tau=*/0.25f);
-auto approx_g = feats.build_minhash(/*top_k=*/16, /*threshold_tau=*/0.25f);
-
-std::vector<float> flat_vecs{1.0f, 0.0f, 0.0f, 0.9f, 0.1f, 0.0f, 0.0f, 1.0f, 0.0f};
-auto vecs = tidegraph::load_vectors(flat_vecs, /*dim=*/3);
-auto knn_g = vecs.build_cosine_knn(/*top_k=*/8, /*threshold_tau=*/0.40f);
-```
-  </Tab>
-</Tabs>
-
----
-
-## 2. Topology Inspection, Edge Lookups & Subgraph Slicing
-
-Every `Graph` handle (both `InMemory` and `< 1 MB` `DiskScanned`) supports fast structural queries:
-
-| Method | What It Returns | Complexity |
-| --- | --- | --- |
-| `num_nodes`, `num_edges`, `is_directed`, `is_empty`, `is_disk_scanned` | Vertex count, CSR edge slot count, directionality, emptiness, and storage residency | `O(1)` |
+| `num_nodes`, `num_edges`, `is_directed`, `is_empty`, `is_disk_scanned` | Vertex count, CSR edge slot count, directionality, emptiness, and residency mode | `O(1)` |
 | `density`, `average_degree`, `max_degree` | Graph density, mean out-degree, and maximum vertex degree | `O(1)` |
-| `degree(u)`, `out_degree(u)`, `in_degree(u)`, `weighted_degree(u)` | Out-degree, in-degree (lazily builds & caches incoming CSC index), and sum of outgoing weights | `O(1)` |
-| `degrees()`, `degree_histogram()` | Per-vertex degree vector, and frequency histogram of degrees `0, 1, 2, ...` | `O(N)` |
+| `degree(u)`, `out_degree(u)`, `in_degree(u)`, `weighted_degree(u)` | Out-degree, lazy cached CSC in-degree, and sum of outgoing weights | `O(1)` |
+| `degrees()`, `degree_histogram()` | Per-vertex degree array and frequency histogram for degrees `0, 1, 2, ...` | `O(N)` |
 | `neighbors(u)` | `(sorted_neighbor_ids, weights)` for vertex `u` | `O(d_u)` |
-| `has_edge(u, v)`, `edge_weight(u, v)` | Checks whether `u -> v` exists or returns its weight (`None` / `nullopt` if absent) | `O(log d_u)` binary search |
-| `subgraph(seeds, hops)` | Extracts the `hops`-hop ego network around `seeds` (reads only touched chunks on `DiskScanned` graphs) | Proportional to local frontier |
-| `induced_subgraph(nodes)` | Keeps only `nodes` and edges whose endpoints both belong to `nodes` | `O(|S| + |E_S|)` |
-| `filter_edges(min_weight)` | Drops edges with `weight < min_weight` and returns a new compacted `Graph` | `O(N + |E|)` |
-| `to_undirected()`, `transpose()` | Symmetrizes into an undirected graph, or reverses all directed edge orientations | `O(N + |E|)` |
+| `has_edge(u, v)`, `edge_weight(u, v)` | Binary-searches `u -> v` or returns its weight (`None` / `nullopt` if absent) | `O(log d_u)` |
+| `subgraph(seeds, hops)` | Extracts the `hops`-hop ego network around `seeds` (reads touched chunks only on `DiskScanned` graphs) | Proportional to frontier |
+| `induced_subgraph(nodes)` | Retains `nodes` and all internal edges among them | `O(|S| + |E_S|)` |
+| `filter_edges(min_weight)` | Drops edges with `weight < min_weight` and returns a compacted `Graph` | `O(N + |E|)` |
+| `to_undirected()`, `transpose()` | Symmetrizes into an undirected graph or reverses all directed edges | `O(N + |E|)` |
 
 ---
 
-## 3. Complete Reference of All 26 Built-in Graph Algorithms
+## 3.2.2 Centrality & Random-Walk Operators
 
-### A. Ranking & Importance (10 Centrality & Random-Walk Operators)
-
-| Method | Plain-English Purpose | Key Parameters (Python Defaults) | Return Value | Backends |
+| Method | Purpose | Key Parameters (Python Defaults) | Return Value | Backends |
 | --- | --- | --- | --- | --- |
-| **`degree_centrality`** | **Direct reach**: normalized neighbor count (or total weight) per node | `weighted=False` | `list[float]` of length `N` | CPU, GPU, OOC, Distributed |
-| **`pagerank`** | **Global authority**: nodes endorsed by other high-ranking nodes score higher (citations, services, web graphs) | `alpha=0.85, max_iters=50, tol_l1=1e-6` | `list[float]` summing to `1.0` | CPU, GPU, OOC, Distributed |
-| **`ppr`** | **Personalized PageRank**: random walk biased toward your `seeds`—ideal for recommendations and fault/risk blast-radius ranking | `seeds, alpha=0.85, max_iters=50, tol_l1=1e-6` | `list[float]` of length `N` | CPU, GPU, OOC, Distributed |
-| **`FeatureSet.implicit_ppr`** | **Zero-edge bipartite walk**: walks `Node ↔ Feature` directly on a `FeatureSet` without building a projected graph, scoring both nodes and features | `seeds, alpha=0.85, max_iters=30, tol_l1=1e-6` | `(node_scores, feature_scores)` | CPU, OOC, Distributed |
-| **`hits`** | **Hubs & Authorities**: separates curator/aggregator nodes (Hubs) from authoritative target nodes (Authorities) | `max_iters=100, tol=1e-6` | `(hubs, authorities)` | CPU, GPU, OOC, Distributed |
-| **`eigenvector_centrality`** | **Influence via influential neighbors**: principal eigenvector of the adjacency matrix | `max_iters=100, tol=1e-6` | L2-normalized `list[float]` | CPU, GPU, OOC, Distributed |
-| **`katz_centrality`** | **Attenuated path influence**: adds baseline `beta` per node so source nodes in DAGs don't collapse to zero | `alpha=0.1, beta=1.0, max_iters=100, tol=1e-6` | `list[float]` of length `N` | CPU, GPU, OOC, Distributed |
-| **`betweenness_centrality`** | **Bottlenecks & bridges**: fraction of shortest paths passing through each node; set `k_samples=256` on large graphs for fast pivot approximation | `k_samples=None, normalized=True` | `list[float]` of length `N` | CPU (exact + sampled) |
-| **`closeness_centrality`** | **Average proximity**: inverse average shortest distance to reachable nodes (Wasserman-Faust normalized) | `k_samples=None` | `list[float]` of length `N` | CPU (exact + sampled) |
-| **`harmonic_centrality`** | **Disconnected-safe proximity**: sums `1 / d(u, v)` so isolated islands never distort scores | `k_samples=None` | `list[float]` of length `N` | CPU (exact + sampled) |
-
-### B. Shortest Paths, Connectivity & Single Points of Failure (9 Operators)
-
-| Method | Plain-English Purpose | Key Parameters | Return Value | Backends |
-| --- | --- | --- | --- | --- |
-| **`bfs`** | **Minimum hop count** from `source` to every vertex (`0xFFFFFFFF` if unreachable) | `source` | `list[int]` of length `N` | CPU, GPU, OOC, Distributed |
-| **`sssp`** | **Weighted shortest-path distances** from `source` over non-negative edge weights (`+inf` if unreachable) | `source, delta=0.5` | `list[float]` of length `N` | CPU, GPU, OOC, Distributed |
-| **`astar`** | **Point-to-point shortest route** from `source` to `target`, returning total cost and the exact vertex path | `source, target` | `(cost, path_nodes)` or `None` | CPU |
-| **`wcc`** | **Weakly Connected Components**: island IDs when ignoring edge arrow directions | — | `list[int]` component IDs | CPU, GPU, OOC, Distributed |
-| **`scc`** | **Strongly Connected Components**: mutually reachable directed cycles (non-recursive Tarjan, safe on 200K-deep chains) | — | `list[int]` component IDs | CPU |
-| **`toposort`** | **Topological ordering** for DAG dependency scheduling; raises an error if a directed cycle exists | — | `list[int]` ordered vertex IDs | CPU |
-| **`mst`** | **Minimum Spanning Forest**: lowest-cost backbone tree connecting each component | — | `[(u, v, weight), ...]` | CPU |
-| **`articulation_points`** | **Cut vertices**: single nodes whose removal splits a connected component | — | `list[int]` vertex IDs | CPU |
-| **`bridges`** | **Bridge edges**: single links whose removal splits a connected component | — | `[(u, v), ...]` | CPU |
-
-### C. Communities, Cores & Tight Clusters (6 Operators)
-
-| Method | Plain-English Purpose | Key Parameters | Return Value | Backends |
-| --- | --- | --- | --- | --- |
-| **`leiden`** | **Recommended community detection**: guarantees internally connected communities; supports `"modularity"` and `"cpm"` objectives (higher `resolution` yields smaller clusters) | `resolution=1.0, objective="modularity"` | `(labels, quality_score)` | CPU, Distributed (coarsened) |
-| **`louvain`** | **Classic hierarchical modularity clustering** for fast coarse exploration | `resolution=1.0` | `(labels, modularity)` | CPU, GraphScope |
-| **`lpa`** | **Ultra-fast Label Propagation**: weighted neighbor voting ideal for massive GPU or distributed graphs | `max_iters=30` | `(labels, num_communities)` | CPU, GPU, OOC, Distributed |
-| **`k_core`** | **Coreness peeling**: highest `K` shell where every member has at least `K` neighbors inside that shell | — | `list[int]` core numbers | CPU, GPU, OOC, Distributed |
-| **`triangles`** | **Triangle counting & clustering**: counts closed `A-B-C` triads globally and per node | — | `TriangleStats` (`total_triangles`, `per_node_triangles`, `local_clustering`, `average_clustering`, `transitivity`) | CPU, GPU, Distributed |
-| **`clustering_coefficient`** | **Local triad density**: fraction of each node's neighbors that are also connected to each other (`0.0..1.0`) | — | `list[float]` of length `N` | CPU, GPU, Distributed |
+| **`degree_centrality`** | **Direct reach**: normalized neighbor count or total outgoing weight | `weighted=False` | `list[float]` (`N`) | CPU, GPU, OOC, Distributed |
+| **`pagerank`** | **Global authority**: endorsement by high-ranking predecessors | `alpha=0.85, max_iters=50, tol_l1=1e-6` | `list[float]` summing to `1.0` | CPU, GPU, OOC, Distributed |
+| **`ppr`** | **Personalized PageRank**: seed-biased walk for recommendations and blast-radius scoring | `seeds, alpha=0.85, max_iters=50, tol_l1=1e-6` | `list[float]` (`N`) | CPU, GPU, OOC, Distributed |
+| **`FeatureSet.implicit_ppr`** | **Zero-edge bipartite walk**: alternates `Node ↔ Feature` without building a projected graph | `seeds, alpha=0.85, max_iters=30, tol_l1=1e-6` | `(node_scores, feature_scores)` | CPU, OOC, Distributed |
+| **`hits`** | **Hubs & Authorities**: separates curator/index hubs from authoritative targets | `max_iters=100, tol=1e-6` | `(hubs, authorities)` | CPU, GPU, OOC, Distributed |
+| **`eigenvector_centrality`** | **Spectral influence**: principal eigenvector of the adjacency matrix | `max_iters=100, tol=1e-6` | L2-normalized `list[float]` | CPU, GPU, OOC, Distributed |
+| **`katz_centrality`** | **Attenuated path influence**: baseline `beta` prevents DAG source collapse | `alpha=0.1, beta=1.0, max_iters=100, tol=1e-6` | `list[float]` (`N`) | CPU, GPU, OOC, Distributed |
+| **`betweenness_centrality`** | **Shortest-path bottlenecks**: Brandes exact or `k_samples` pivot approximation | `k_samples=None, normalized=True` | `list[float]` (`N`) | CPU (exact + sampled) |
+| **`closeness_centrality`** | **Average proximity**: Wasserman-Faust normalized inverse shortest distance | `k_samples=None` | `list[float]` (`N`) | CPU (exact + sampled) |
+| **`harmonic_centrality`** | **Disconnected-safe proximity**: sums `1 / d(u, v)` safely across isolated components | `k_samples=None` | `list[float]` (`N`) | CPU (exact + sampled) |
 
 ---
 
-## 4. Complete Multi-Language Example
+## 3.2.3 Shortest-Path & Spanning-Tree Operators
 
-The snippet below runs **PageRank, Personalized PageRank, Betweenness, BFS, A*, WCC, Articulation Points, Bridges, Leiden, K-Core, and Triangles** on a two-clique barbell graph across all four SDKs:
+| Method | Purpose | Key Parameters | Return Value | Backends |
+| --- | --- | --- | --- | --- |
+| **`bfs`** | **Direction-optimizing BFS**: minimum hop count from `source` (`0xFFFFFFFF` if unreachable) | `source` | `list[int]` (`N`) | CPU, GPU, OOC, Distributed |
+| **`sssp`** | **Parallel $\Delta$-stepping SSSP**: weighted shortest distance over non-negative weights (`+inf` if unreachable) | `source, delta=0.5` | `list[float]` (`N`) | CPU, GPU, OOC, Distributed |
+| **`astar`** | **Point-to-point shortest route**: exact minimum cost and path sequence from `source` to `target` | `source, target` | `(cost, path_nodes)` or `None` | CPU |
+| **`mst`** | **Minimum Spanning Forest**: lowest-weight backbone tree across each connected component | — | `[(u, v, weight), ...]` | CPU |
+
+---
+
+## 3.2.4 Multi-Language Ranking & Path Examples
 
 <Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
-  <Tab value="Python">
+<Tab value="Python">
 ```python
 import tidegraph as tg
 
-# Two triangles (0,1,2) and (3,4,5) joined by a single bridge edge (2,3)
 g = tg.import_edges(
     [
         (0, 1, 1.0), (1, 2, 1.0), (0, 2, 1.0),
@@ -206,22 +69,16 @@ g = tg.import_edges(
 
 pr = g.pagerank(alpha=0.85)
 ppr_from_0 = g.ppr(seeds=[0], alpha=0.85)
-betw = g.betweenness_centrality()  # bridge endpoints 2 and 3 have peak betweenness
+betw = g.betweenness_centrality()
 
 hops = g.bfs(source=0)
+dists = g.sssp(source=0, delta=0.5)
 route = g.astar(source=0, target=5)  # (2.5, [0, 2, 3, 5])
-
-comps = g.wcc()
-cut_nodes = g.articulation_points()  # [2, 3]
-cut_edges = g.bridges()              # [(2, 3)]
-
-labels, modularity = g.leiden(resolution=1.0)
-cores = g.k_core()
-tri = g.triangles()
-print(f"Triangles={tri.total_triangles}, Cuts={cut_nodes}, Bridges={cut_edges}, Route={route}")
+backbone = g.mst()
+print(f"betw[2]={betw[2]:.4f}, route={route}, mst_edges={len(backbone)}")
 ```
-  </Tab>
-  <Tab value="Rust">
+</Tab>
+<Tab value="Rust">
 ```rust
 use tidegraph as tg;
 
@@ -235,23 +92,18 @@ fn main() -> tg::Result<()> {
 
     let _pr = g.pagerank(0.85, 50, 1e-6)?;
     let _ppr = g.ppr(&[0], 0.85, 50, 1e-6)?;
-    let _betw = g.betweenness_centrality(None, true)?;
+    let betw = g.betweenness_centrality(None, true)?;
     let _hops = g.bfs(0)?;
+    let _dists = g.sssp(0, 0.5)?;
     let route = g.astar(0, 5)?;
-    let cut_nodes = g.articulation_points()?;
-    let cut_edges = g.bridges()?;
-    let comm = g.leiden(1.0)?;
-    let tri = g.triangles()?;
+    let backbone = g.mst()?;
 
-    println!(
-        "Triangles={}, Communities={}, Cuts={:?}, Bridges={:?}, Route={:?}",
-        tri.total_triangles, comm.num_communities, cut_nodes, cut_edges, route
-    );
+    println!("betw[2]={:.4}, route={:?}, mst_edges={}", betw[2], route, backbone.len());
     Ok(())
 }
 ```
-  </Tab>
-  <Tab value="Go">
+</Tab>
+<Tab value="Go">
 ```go
 ctx := context.Background()
 g, err := tidegraph.ImportEdges(ctx, []tidegraph.Edge{
@@ -267,42 +119,30 @@ defer g.Close()
 pr, _ := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineAuto)
 ppr, _ := g.PPR(ctx, []uint32{0}, 0.85, 50, 1e-6, tidegraph.EngineAuto)
 hops, _ := g.BFS(ctx, 0, tidegraph.EngineAuto)
-path, dist, found, _ := g.AStar(ctx, 0, 5, tidegraph.EngineAuto)
-cutNodes, _ := g.ArticulationPoints(ctx, tidegraph.EngineAuto)
-labels, q, _ := g.Leiden(ctx, 1.0, tidegraph.EngineAuto)
-tri, _ := g.Triangles(ctx, tidegraph.EngineAuto)
-
-fmt.Printf("PR[2]=%.4f PPR[0]=%.4f hops[5]=%d found=%v dist=%.2f path=%v cuts=%v labels=%v Q=%.4f tris=%d\n",
-	pr[2], ppr[0], hops[5], found, dist, path, cutNodes, labels, q, tri.Total)
+dists, _ := g.SSSP(ctx, 0, 0.5, tidegraph.EngineAuto)
+path, cost, found, _ := g.AStar(ctx, 0, 5, tidegraph.EngineAuto)
+fmt.Printf("PR[2]=%.4f PPR[0]=%.4f hops[5]=%d dist[5]=%.2f found=%v cost=%.2f path=%v\n",
+	pr[2], ppr[0], hops[5], dists[5], found, cost, path)
 ```
-  </Tab>
-  <Tab value="C++20">
+</Tab>
+<Tab value="C++20">
 ```cpp
 #include <iostream>
 #include <vector>
 #include <tidegraph/tidegraph.hpp>
 
-int main() {
-    std::vector<uint32_t> src{0, 1, 0, 2, 3, 4, 3};
-    std::vector<uint32_t> dst{1, 2, 2, 3, 4, 5, 5};
-    std::vector<float> wt{1.0f, 1.0f, 1.0f, 0.5f, 1.0f, 1.0f, 1.0f};
-    auto g = tidegraph::import_edges(src, dst, wt, /*directed=*/false, /*num_nodes_hint=*/6);
+std::vector<uint32_t> src{0, 1, 0, 2, 3, 4, 3};
+std::vector<uint32_t> dst{1, 2, 2, 3, 4, 5, 5};
+std::vector<float> wt{1.0f, 1.0f, 1.0f, 0.5f, 1.0f, 1.0f, 1.0f};
+auto g = tidegraph::import_edges(src, dst, wt, /*directed=*/false, /*num_nodes_hint=*/6);
 
-    auto pr = g.pagerank(0.85f);
-    std::vector<uint32_t> seeds{0};
-    auto ppr = g.ppr(seeds, 0.85f);
-    auto hops = g.bfs(0);
-    auto route = g.astar(0, 5);
-    auto cut_nodes = g.articulation_points();
-    auto [labels, q] = g.leiden(1.0f);
-    auto tri = g.triangles();
-
-    std::cout << "Triangles=" << tri.total_triangles
-              << ", CutNodes=" << cut_nodes.size()
-              << ", PathDist=" << route.distance
-              << ", Q=" << q << "\n";
-    return 0;
-}
+auto pr = g.pagerank(0.85f);
+std::vector<uint32_t> seeds{0};
+auto ppr = g.ppr(seeds, 0.85f);
+auto hops = g.bfs(0);
+auto dists = g.sssp(0, 0.5f);
+auto route = g.astar(0, 5);
+std::cout << "PR[2]=" << pr[2] << ", hops[5]=" << hops[5] << ", cost=" << route.distance << "\n";
 ```
-  </Tab>
+</Tab>
 </Tabs>

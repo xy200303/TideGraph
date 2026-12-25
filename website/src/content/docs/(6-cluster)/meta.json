@@ -1,0 +1,10 @@
+{
+  "title": "6. 异构加速与集群部署",
+  "defaultOpen": true,
+  "collapsible": true,
+  "pages": [
+    "../scale/gpu-acceleration",
+    "../scale/server",
+    "../scale/distributed"
+  ]
+}

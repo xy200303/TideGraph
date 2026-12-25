@@ -1,0 +1,120 @@
+---
+title: "3.1 Similarity Graph Building"
+description: Construct Top-K similarity graphs from sparse tag sets (FeatureSet) or dense embeddings (VectorSet) via fused register/tile kernels without materializing an N×N matrix.
+---
+
+When starting from raw item tags, user interaction sets, or dense text/GNN embeddings without explicit edges, TideGraph provides three built-in Top-K graph builders (`build_jaccard`, `build_minhash`, `build_cosine_knn`). For custom multi-column formulas combining tabular attributes, vectors, and geospatial distance, see [4.1 Custom Edge Kernels](/en/guide/programmable).
+
+## 3.1.1 Matrix-Free Fused Construction
+
+Conventional libraries materialize a dense `N × N` similarity matrix before selecting each row's top `K` entries, consuming over `3 GB` of RAM on 20,000 power-law nodes.
+
+TideGraph fuses **candidate scoring $\rightarrow$ `threshold_tau` filtering $\rightarrow$ in-place preallocated Top-$K$ min-heap updates** inside cache-resident tiles. Exact Jaccard construction on 20,000 power-law nodes peaks at **`1.22 MB`** of working memory (`85.5 ms`, **189× faster** and **2,485× leaner** than SciPy).
+
+---
+
+## 3.1.2 Builders & Parameter Specification
+
+| Builder | Input Handle | Mechanism & Best Fit | Supported Backends |
+| --- | --- | --- | --- |
+| **`build_jaccard`** | `FeatureSet` (sparse tag sets) | **100% exact set similarity**. Applies IDF rarity weighting and PPJoin positional/length upper-bound pruning to skip stop-word hub pairs | CPU (SIMD / `cpu_roaring`), Out-of-Core tiles, Distributed cluster |
+| **`build_minhash`** | `FeatureSet` (sparse tag sets) | **High-throughput approximate similarity**. Compresses variable-length tag sets into fixed 64-byte DOPH sketches ideal for GPU compute shaders | CPU, Physical GPU (CUDA PTX / `wgpu`), Out-of-Core tiles, Distributed cluster |
+| **`build_cosine_knn`** | `VectorSet` (dense embeddings) | **Semantic embedding KNN**. Automatically L2-normalizes vectors on load; supports both `f32` and half-bandwidth `f16` tiled inner products | CPU (AVX-512/AVX2/NEON), Physical GPU (CUDA PTX / `wgpu`), Out-of-Core tiles, Distributed cluster |
+
+### `BuildOpts` Parameters
+
+| Parameter | Default | Description |
+| --- | --- | --- |
+| `top_k` | `32` | Maximum number of highest-scoring outgoing neighbors retained per vertex |
+| `threshold_tau` | `0.30` (Jaccard/MinHash), `0.45` (Cosine) | Minimum similarity cutoff; pairs below `threshold_tau` are discarded immediately |
+| `tile_nodes` | `250_000` | Row tile size bounding working heap memory (`~8 × tile_nodes × top_k` bytes) |
+| `out_dir` | `None` / empty | Optional checkpoint directory flushing completed tiles as GraphAr chunks with atomic `manifest.json` resume |
+| `return_disk_scanned` | `False` | When `out_dir` is set, mounts the completed GraphAr archive directly in `< 1 MB` `DiskScanned` mode |
+| `precision` (Cosine) | `"f32"` | `"f32"` or `"f16"` (`BuildCosineKNNF16` / `build_cosine_knn_f16` in Go / C++) |
+
+---
+
+## 3.1.3 Multi-Language Construction Examples
+
+<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
+<Tab value="Python">
+```python
+import tidegraph as tg
+
+feats = tg.encode_features_slice(
+    ["item_a", "item_b", "item_c"],
+    [["rust", "graph", "simd"], ["rust", "graph"], ["python", "rag"]],
+    weighted_idf=True,
+)
+exact_g = feats.build_jaccard(top_k=16, threshold_tau=0.25)
+approx_g = feats.build_minhash(top_k=16, threshold_tau=0.25)
+
+flat_vecs = [1.0, 0.0, 0.0, 0.9, 0.1, 0.0, 0.0, 1.0, 0.0]
+vecs = tg.load_vectors(flat_vecs, dim=3, node_names=["doc_1", "doc_2", "doc_3"])
+knn_g = vecs.build_cosine_knn(top_k=8, threshold_tau=0.40, precision="f32")
+```
+</Tab>
+<Tab value="Rust">
+```rust
+use tidegraph::{self as tg, BuildOpts};
+
+fn main() -> tg::Result<()> {
+    let names = vec!["item_a".into(), "item_b".into(), "item_c".into()];
+    let sets = vec![
+        vec!["rust".into(), "graph".into(), "simd".into()],
+        vec!["rust".into(), "graph".into()],
+        vec!["python".into(), "rag".into()],
+    ];
+    let feats = tg::encode_features_slice(&names, &sets, true)?;
+    let _exact_g = feats.build_jaccard(&BuildOpts::new(16, 0.25))?;
+    let _approx_g = feats.build_minhash(&BuildOpts::new(16, 0.25))?;
+
+    let flat_vecs = [1.0_f32, 0.0, 0.0, 0.9, 0.1, 0.0, 0.0, 1.0, 0.0];
+    let vecs = tg::load_vectors(&flat_vecs, 3, None)?;
+    let _knn_g = vecs.build_cosine_knn(&BuildOpts::new(8, 0.40))?;
+    Ok(())
+}
+```
+</Tab>
+<Tab value="Go">
+```go
+ctx := context.Background()
+
+feats, err := tidegraph.LoadFeaturesCSV(ctx, "item_features.csv", true, ',', '|', true)
+if err != nil {
+	log.Fatal(err)
+}
+defer feats.Close()
+
+exactG, _ := feats.BuildJaccard(ctx, tidegraph.BuildOptions{TopK: 16, Threshold: 0.25})
+defer exactG.Close()
+
+vecs, err := tidegraph.LoadVectors(ctx, []float32{
+	1.0, 0.0, 0.0,
+	0.9, 0.1, 0.0,
+	0.0, 1.0, 0.0,
+}, 3)
+if err != nil {
+	log.Fatal(err)
+}
+defer vecs.Close()
+
+knnG, _ := vecs.BuildCosineKNN(ctx, tidegraph.BuildOptions{TopK: 8, Threshold: 0.40})
+defer knnG.Close()
+```
+</Tab>
+<Tab value="C++20">
+```cpp
+#include <vector>
+#include <tidegraph/tidegraph.hpp>
+
+auto feats = tidegraph::load_features_csv("item_features.csv", true, ',', '|', true);
+auto exact_g = feats.build_jaccard(/*top_k=*/16, /*threshold_tau=*/0.25f);
+auto approx_g = feats.build_minhash(/*top_k=*/16, /*threshold_tau=*/0.25f);
+
+std::vector<float> flat_vecs{1.0f, 0.0f, 0.0f, 0.9f, 0.1f, 0.0f, 0.0f, 1.0f, 0.0f};
+auto vecs = tidegraph::load_vectors(flat_vecs, /*dim=*/3);
+auto knn_g = vecs.build_cosine_knn(/*top_k=*/8, /*threshold_tau=*/0.40f);
+```
+</Tab>
+</Tabs>

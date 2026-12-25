@@ -1,11 +1,11 @@
 ---
-title: 快速开始
+title: "1.2 快速开始"
 description: 5 分钟安装 TideGraph，并用 Python、Rust、Go 或 C++20 跑通导图、算法计算、特征建图与网页可视化。
 ---
 
 TideGraph 的默认包**不依赖任何显卡驱动，也不需要本机安装 `libpq` 或复杂的 C++ 编译环境**。哪怕在一台没有任何显卡的普通云服务器或笔记本上，也能装好即用。
 
-## 一、按语言安装
+## 1.2.1 按语言安装
 
 <Tabs items={["Python", "Rust", "Go", "C++20", "Docker 服务端"]} groupId="tidegraph-install" persist>
   <Tab value="Python">
@@ -74,7 +74,7 @@ curl http://127.0.0.1:7687/readyz
 
 ---
 
-## 二、准备两份测试数据
+## 1.2.2 准备两份测试数据
 
 先在工作目录下新建两个小文件，方便直接复制运行下面的例子。
 
@@ -101,7 +101,7 @@ doc_4,postgres|pgvector|sql
 
 ---
 
-## 三、5 分钟完整体验（四种语言对照）
+## 1.2.3 5 分钟完整体验（四种语言对照）
 
 下面的代码做完三件最常见的事：
 1. 读取 `edges.csv`，算出每个节点的 **PageRank 重要度** 和 **Leiden 社区分组**；
@@ -312,7 +312,7 @@ int main() {
 
 ---
 
-## 四、新手最常问的三个细节
+## 1.2.4 新手最常问的三个细节
 
 1. **我的节点 ID 是 UUID 或中文名字，需要先自己转成 `0, 1, 2` 吗？**
    不需要。`import_csv`、`scan_csv`、`import_pg`、`import_arrow` 都会自动把字符串 ID 映射成连续的 `0..N-1` 整数编号。你可以随时调用 `g.node_names()` 拿回编号对应的原始名字，导出 CSV 或回写 PostgreSQL 时也会自动还原原始 ID。

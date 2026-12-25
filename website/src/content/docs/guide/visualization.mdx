@@ -1,5 +1,5 @@
 ---
-title: 交互式图可视化
+title: "5.3 交互式图可视化"
 description: 显式预计算多核 ForceAtlas2 二维力导向坐标（layout_forceatlas2），并将十万级节点图谱导出为独立单文件 Cosmograph WebGL 交互网页（export_html）或 Jupyter 内嵌组件（to_cosmograph）。
 ---
 
@@ -9,7 +9,7 @@ TideGraph 内置了基于 `@cosmograph/cosmos`（WebGL GPU 加速渲染）的图
 
 ---
 
-## 一、纯序列化原则：导出绝不偷偷跑算法
+## 5.3.1 纯序列化原则：导出绝不偷偷跑算法
 
 很多图工具在调“画图”函数时会在后台悄悄跑几十秒力导向布局或社区聚类，图稍微大一点就会卡死。TideGraph 严格把**计算**和**导出**拆开：
 
@@ -21,7 +21,7 @@ TideGraph 内置了基于 `@cosmograph/cosmos`（WebGL GPU 加速渲染）的图
 
 ---
 
-## 二、多核 ForceAtlas2 二维布局预计算（`layout_forceatlas2`）
+## 5.3.2 多核 ForceAtlas2 二维布局预计算（`layout_forceatlas2`）
 
 如果你希望打开网页时节点已经按社区团簇排布好，可以先显式调用 `g.layout_forceatlas2` 在 Rust 多核 CPU 上预计算二维坐标 `(xs, ys)`：
 
@@ -32,7 +32,7 @@ TideGraph 内置了基于 `@cosmograph/cosmos`（WebGL GPU 加速渲染）的图
 
 ---
 
-## 三、导出独立单文件 HTML 与 Jupyter 组件
+## 5.3.3 导出独立单文件 HTML 与 Jupyter 组件
 
 ### `export_html` 参数说明
 

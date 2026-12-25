@@ -1,6 +1,0 @@
-{
-  "title": "Single-Node Scaling",
-  "defaultOpen": true,
-  "collapsible": true,
-  "pages": ["../out-of-core", "../gpu-acceleration"]
-}

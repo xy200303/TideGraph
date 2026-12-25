@@ -1,0 +1,12 @@
+{
+  "title": "7. SDKs & C99 ABI Reference",
+  "defaultOpen": true,
+  "collapsible": true,
+  "pages": [
+    "../sdk/python",
+    "../sdk/rust",
+    "../sdk/go",
+    "../sdk/cpp",
+    "../sdk/c-abi"
+  ]
+}

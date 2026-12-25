@@ -1,7 +1,0 @@
-{
-  "title": "Scaling & Deployment",
-  "description": "Out-of-core, GPU, tidegraphd server & cluster",
-  "icon": "Layers",
-  "root": true,
-  "pages": ["(single-node)", "(cluster)"]
-}

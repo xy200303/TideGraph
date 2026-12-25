@@ -1,11 +1,11 @@
 ---
-title: Rust Crate
+title: "7.2 Rust Crate"
 description: tidegraph 顶层门面 Crate 的 Cargo Features、12 个内部子包职责、全部公开函数与结构体方法参考手册。
 ---
 
 `crates/tidegraph`（包名 `tidegraph`）是整个 Rust Workspace 唯一的对外门面包（`use tidegraph as tg;`）。全仓所有非测试代码开启 `#[deny(clippy::unwrap_used, clippy::expect_used)]`，所有可失败函数统一返回 `tg::Result<T>`（`std::result::Result<T, tg::Error>`），公开类型不堆叠冗余 `TideGraph` 前缀。
 
-## 一、Cargo 依赖与可选特性（Features）
+## 7.2.1 Cargo 依赖与可选特性（Features）
 
 ```toml
 [dependencies]
@@ -23,7 +23,7 @@ tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.5.2", fea
 
 ---
 
-## 二、顶层公开函数（`use tidegraph as tg;`）
+## 7.2.2 顶层公开函数（`use tidegraph as tg;`）
 
 ### 1. 引擎调度、插件注册与分布式集群
 
@@ -94,7 +94,7 @@ tg::decode_roaring(roaring_bytes: &[u8]) -> Result<Vec<u32>>;
 
 ---
 
-## 三、`Graph` 核心方法参考
+## 7.2.3 `Graph` 核心方法参考
 
 所有图挖掘算子均提供默认路由方法（如 `g.pagerank(...)`）与单次显式指定引擎版本（如 `g.pagerank_on(..., engine: Engine)`）：
 
@@ -106,7 +106,7 @@ tg::decode_roaring(roaring_bytes: &[u8]) -> Result<Vec<u32>>;
 
 ---
 
-## 四、多租户无锁 MVCC 存储核与错误类型
+## 7.2.4 多租户无锁 MVCC 存储核与错误类型
 
 如果你在自己的 Rust 服务端直接嵌入 TideGraph（不走网络进程），还可以直接使用 `tg-core` 导出的无锁并发存储组件：
 - **`SnapshotSpace` & `SpaceManager`**：基于 `ArcSwap<GraphSnapshot>` 的无锁读快照 + 微型 CSR 增量段（`MicroDeltaSegment`）+ 空洞回收 `compact_with_hole_reclaim` + `mmap` 休眠唤醒；

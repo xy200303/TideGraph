@@ -1,6 +1,0 @@
-{
-  "title": "原生内核与 ABI",
-  "defaultOpen": true,
-  "collapsible": true,
-  "pages": ["../rust", "../c-abi"]
-}

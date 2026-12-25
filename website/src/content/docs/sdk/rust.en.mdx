@@ -1,11 +1,11 @@
 ---
-title: Rust Crate
+title: "7.2 Rust Crate"
 description: Complete API reference for the tidegraph Rust facade crate—Cargo feature flags, exported functions, option builders, Graph / FeatureSet / VectorSet / ImplicitGraph / LocalMetaStore / SpaceManager methods, and typed errors.
 ---
 
 `crates/tidegraph` (package `tidegraph`, imported via `use tidegraph as tg;`) is the single public Rust facade over the workspace. All non-test library code enforces `#[deny(clippy::unwrap_used, clippy::expect_used)]`, returning `tg::Result<T>` (`std::result::Result<T, tg::Error>`), with clean type names free of redundant `TideGraph` prefixes.
 
-## 1. Cargo Dependency & Optional Features
+## 7.2.1 Cargo Dependency & Optional Features
 
 ```toml
 [dependencies]
@@ -23,7 +23,7 @@ tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.5.2", fea
 
 ---
 
-## 2. Top-Level Functions (`use tidegraph as tg;`)
+## 7.2.2 Top-Level Functions (`use tidegraph as tg;`)
 
 ### A. Engine Routing, Plugin Registry & Distributed Clusters
 
@@ -94,7 +94,7 @@ tg::decode_roaring(roaring_bytes: &[u8]) -> Result<Vec<u32>>;
 
 ---
 
-## 3. `Graph` Method Reference
+## 7.2.3 `Graph` Method Reference
 
 Every analytics operator exposes both a default-routed method (e.g. `g.pagerank(...)`) and a per-call explicit-engine variant (`g.pagerank_on(..., engine: Engine)`):
 
@@ -106,7 +106,7 @@ Every analytics operator exposes both a default-routed method (e.g. `g.pagerank(
 
 ---
 
-## 4. Embedded Multi-Tenant MVCC Storage Primitives & `Error` Enum
+## 7.2.4 Embedded Multi-Tenant MVCC Storage Primitives & `Error` Enum
 
 When embedding TideGraph directly inside a Rust backend service:
 - **`SnapshotSpace` & `SpaceManager`**: lock-free `ArcSwap<GraphSnapshot>` readers, `MicroDeltaSegment` overlays, `compact_with_hole_reclaim`, and `mmap` hibernation;

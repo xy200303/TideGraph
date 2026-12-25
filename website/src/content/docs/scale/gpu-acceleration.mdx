@@ -1,5 +1,5 @@
 ---
-title: GPU 异构加速
+title: "6.1 GPU 异构加速"
 description: 免手动 .to_gpu() 的显存透明缓存、17 个 GPU 加速算子清单、四级引擎控制优先级与严格的显式 GPU 防静默降级保护。
 ---
 
@@ -12,7 +12,7 @@ TideGraph 的 GPU 设计定下了三条铁规矩：
 
 ---
 
-## 一、双轨物理 GPU 架构：NVIDIA、AMD、Intel、Apple M 系全覆盖
+## 6.1.1 双轨物理 GPU 架构：NVIDIA、AMD、Intel、Apple M 系全覆盖
 
 开启 `--features gpu`（Python 安装包已默认开启）后，TideGraph 同时支持两条原生显卡轨道：
 
@@ -23,7 +23,7 @@ TideGraph 的 GPU 设计定下了三条铁规矩：
 
 ---
 
-## 二、全部 17 项支持 GPU 加速的算子清单
+## 6.1.2 全部 17 项支持 GPU 加速的算子清单
 
 | 类别 | 支持物理 GPU 的算子（共 17 项） | 仅在 CPU 上运行的精确结构算子（显式传 `engine="gpu"` 会立即报错） |
 | --- | --- | --- |
@@ -33,7 +33,7 @@ TideGraph 的 GPU 设计定下了三条铁规矩：
 
 ---
 
-## 三、四种语言切换与锁定 CPU / GPU 后端示例
+## 6.1.3 四种语言切换与锁定 CPU / GPU 后端示例
 
 引擎优先级从高到低为：**单次函数传参 > `use_engine` / `with_engine` 局部作用域 > `set_engine` 全局设置 > 环境变量 `TIDEGRAPH_ENGINE` > 默认 `auto`**。
 

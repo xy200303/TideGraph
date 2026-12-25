@@ -1,6 +1,0 @@
-{
-  "title": "Online & Visualization",
-  "defaultOpen": true,
-  "collapsible": true,
-  "pages": ["../dynamic-and-rag", "../visualization"]
-}

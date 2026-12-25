@@ -1,0 +1,119 @@
+---
+title: "4.3 零边隐式图计算"
+description: 利用线性代数结合律在不存储任何一条边（0 字节边内存、O(N·D) 时间复杂度）的前提下，对全连接特征相似图执行精确 PageRank、PPR、HITS 与特征平滑扩散。
+---
+
+假设你有 50 万篇文档，每篇文档带一个 64 维向量 `x_u`，希望在“任意两篇文档边权等于核内积 `W_{u -> v} = <φ(x_u), ψ(x_v)>`（且去自环 `W_{uu} = 0`）”的全连接隐式图上计算全局权威度或个性化推荐得分。
+
+若显式实例化这张全连接图，需存储 2500 亿条边（逾 TB 内存）。TideGraph 的 **`ImplicitGraph`** 一条边都不分配，直接以 `O(N · D)` 复杂度算出与显式全连接图在数学上完全一致的精确解。
+
+## 4.3.1 因子化矩阵向量乘原理
+
+对于核转移权重 `W = Φ Ψ^T - diag(Φ ⊙ Ψ)`，任意幂迭代向量乘法 `y = W x` 可通过矩阵结合律重排为两步低维规约：
+
+```text
+y = Φ (Ψ^T x) - diag(Φ ⊙ Ψ) x
+```
+
+1. 先汇总长度仅为 `D`（例如 `64`）的全局潜空间向量 `z = Ψ^T x`（耗时 `O(N · D)`）；
+2. 再对每个节点做一次 `D` 维点积并精确扣除自身对角自环项（耗时 `O(N · D)`）。
+
+单轮迭代从 `O(N^2)` 降至严格线性 `O(N · D)`，且边内存开销恒为 **`0 Bytes`**。
+
+---
+
+## 4.3.2 正定核特征映射与支持算子
+
+| 特征核映射（`feature_map`） | 隐式边权公式 `W_{u -> v}` | 适用特征分布 |
+| --- | --- | --- |
+| `"identity"` | `<x_u, x_v>` | 原始非负词频、TF-IDF 或概率分布向量 |
+| `"relu_normalized"` | `<norm(ReLU(x_u)), norm(ReLU(x_v))>` | 含负值的神经网络隐藏层特征，截断负半轴后做 L2 归一化 |
+| `"shifted_cosine"` | `(1 + cos(x_u, x_v)) / 2`（取值 `[0, 1]`） | 通用语义嵌入向量（OpenAI / BGE），将任意余弦相似度平滑平移至非负区间 |
+| `tg.random_rbf_map(out_dim=64, gamma=0.5)` | `≈ exp(-γ ||x_u - x_v||²)` | 基于 FAVOR+ 正定随机傅里叶特征的高斯径向基核近似 |
+
+### `ImplicitGraph` 支持的全部方法
+
+- **零边精确谱排名与扩散**：`pagerank`、`ppr`、`hits`、`eigenvector_centrality`、`katz_centrality`、`diffuse`、`degrees`；
+- **按需显式化 Top-K 实体图**：`materialize_topk(top_k, threshold_tau)`——当后续需要跑 Leiden 社区划分或导出网页可视化时，再按需提取最强的前 `K` 条边生成标准 `Graph`。
+
+---
+
+## 4.3.3 四语言零边排名与按需物化示例
+
+<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
+<Tab value="Python">
+```python
+import tidegraph as tg
+
+vectors = [
+    [0.9, 0.1, 0.0, 0.0],
+    [0.8, 0.2, 0.0, 0.0],
+    [0.0, 0.1, 0.9, 0.0],
+    [0.0, 0.0, 0.85, 0.15],
+]
+
+# 0 字节边内存：直接在隐式余弦全连接图上计算 PageRank、PPR、HITS 与多步信号平滑
+ig = tg.ImplicitGraph(vectors, feature_map="shifted_cosine")
+pr = ig.pagerank(alpha=0.85)
+ppr = ig.ppr(seeds=[0], alpha=0.85)
+hubs, auths = ig.hits()
+smoothed = ig.diffuse([1.0, 0.0, 0.0, 0.0], alpha=0.5, steps=3)
+
+# 需要显式拓扑时，再按需提取 Top-K 实体图
+explicit_g = ig.materialize_topk(top_k=2, threshold_tau=0.5)
+```
+</Tab>
+<Tab value="Rust">
+```rust
+use tidegraph::{ImplicitFeatureMap, ImplicitGraph};
+
+fn main() -> tidegraph::Result<()> {
+    let flat = [
+        0.9_f32, 0.1, 0.0, 0.0,
+        0.8, 0.2, 0.0, 0.0,
+        0.0, 0.1, 0.9, 0.0,
+        0.0, 0.0, 0.85, 0.15,
+    ];
+    let ig = ImplicitGraph::new(4, 4, &flat, None, ImplicitFeatureMap::ShiftedCosine, None)?;
+    let pr = ig.pagerank(0.85, 50, 1e-6)?;
+    let ppr = ig.ppr(&[0], 0.85, 50, 1e-6)?;
+    let explicit_g = ig.materialize_topk(2, 0.5)?;
+    println!("PR={:?}, PPR[1]={:.4}, 物化边数={}", pr.scores, ppr.scores[1], explicit_g.num_edges());
+    Ok(())
+}
+```
+</Tab>
+<Tab value="Go">
+```go
+ctx := context.Background()
+ig, err := tidegraph.NewImplicitGraph(ctx, 4, 4, []float32{
+	0.9, 0.1, 0.0, 0.0,
+	0.8, 0.2, 0.0, 0.0,
+	0.0, 0.1, 0.9, 0.0,
+	0.0, 0.0, 0.85, 0.15,
+}, nil, `{"kind":"shifted_cosine"}`)
+if err != nil {
+	log.Fatal(err)
+}
+defer ig.Close()
+
+pr, _ := ig.PageRank(ctx, 0.85, 50, 1e-6)
+ppr, _ := ig.PPR(ctx, []uint32{0}, 0.85, 50, 1e-6)
+explicitG, _ := ig.MaterializeTopK(ctx, 2, 0.5)
+defer explicitG.Close()
+fmt.Println(pr, ppr)
+```
+</Tab>
+<Tab value="C++20">
+```cpp
+TgImplicitGraph* ig = nullptr;
+tidegraph::check_status(tg_implicit_graph_create(
+    4, 4, flat.data(), flat.size(), nullptr, 0, R"({"kind":"shifted_cosine"})", &ig
+));
+TgF32Buffer scores{};
+tidegraph::check_status(tg_implicit_graph_pagerank(ig, nullptr, 0, 0.85f, 50, 1e-6f, &scores));
+tg_f32_buffer_free(scores);
+tg_implicit_graph_free(ig);
+```
+</Tab>
+</Tabs>

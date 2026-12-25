@@ -1,5 +1,5 @@
 ---
-title: System Architecture
+title: "1.3 System Architecture"
 description: Why TideGraph is architected the way it is—the four physical bottlenecks it solves, its 12-crate one-way Rust workspace, 64B-aligned CSR & lock-free MVCC spaces, the cross-hardware Kernel IR compiler, and five engineering red lines.
 ---
 
@@ -9,7 +9,7 @@ To understand how TideGraph works under the hood, start with the four physical b
 
 ---
 
-## 1. The Four Physical Bottlenecks TideGraph Solves
+## 1.3.1 The Four Physical Bottlenecks TideGraph Solves
 
 1. **Power-Law Super-Hub Clique Explosion**
    Real-world tags, keywords, and knowledge-graph entities follow steep power-law distributions. A single high-frequency tag attached to `1,000,000` items creates `~5 × 10^11` (`500 billion`) candidate pairs under naive inverted-index expansion. TideGraph reorders features by global rarity for lossless PPJoin prefix pruning and fuses thresholding + Top-K min-heap updates inside registers so an `N × N` dense matrix never exists.
@@ -22,7 +22,7 @@ To understand how TideGraph works under the hood, start with the four physical b
 
 ---
 
-## 2. The 12-Crate One-Way Rust Workspace
+## 1.3.2 The 12-Crate One-Way Rust Workspace
 
 All core computation lives in a strict DAG of **12 Rust crates**, wrapped by thin lifecycle/zero-copy bindings for Python, Go, and C++20:
 
@@ -43,7 +43,7 @@ All core computation lives in a strict DAG of **12 Rust crates**, wrapped by thi
 
 ---
 
-## 3. Memory Layout & Lock-Free MVCC Concurrency
+## 1.3.3 Memory Layout & Lock-Free MVCC Concurrency
 
 ### A. 64-Byte-Aligned Pay-for-What-You-Use `CsrGraph`
 
@@ -61,7 +61,7 @@ Inside `tidegraphd`, `SnapshotSpace` serves concurrent readers and live writers 
 
 ---
 
-## 4. Cross-Hardware Programmable Kernel IR Pipeline
+## 1.3.4 Cross-Hardware Programmable Kernel IR Pipeline
 
 ```text
 Python @edge_kernel / @message_kernel AST   or   Rust / Go / C++ JSON KernelExpr
@@ -77,7 +77,7 @@ Python @edge_kernel / @message_kernel AST   or   Rust / Go / C++ JSON KernelExpr
 
 ---
 
-## 5. Five Non-Negotiable Engineering Red Lines
+## 1.3.5 Five Non-Negotiable Engineering Red Lines
 
 1. **Zero mandatory GPU drivers in default builds, and zero silent CPU fallback on explicit GPU/distributed requests** (`WARP`/`llvmpipe` software adapters are rejected);
 2. **Zero panics across FFI and zero `.unwrap()` / `.expect()` in non-test library code** (enforced workspace-wide via Clippy `deny` and `catch_unwind` across all 132 C99 symbols);

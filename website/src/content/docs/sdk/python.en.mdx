@@ -1,11 +1,11 @@
 ---
-title: Python SDK
+title: "7.1 Python SDK"
 description: Complete API reference for the tidegraph Python package—every module function, Graph / FeatureSet / VectorSet / ImplicitGraph / MetaStore class signature, parameter defaults, return types, zero-copy views, and typed exceptions.
 ---
 
 The Python SDK (`import tidegraph as tg`) is a thin PyO3 `abi3` (Python 3.10+) binding over `tg-runtime`. Heavy compute releases the Python GIL so asyncio loops and sibling threads stay responsive.
 
-## 1. Installation & Capability Introspection
+## 7.1.1 Installation & Capability Introspection
 
 ```bash
 pip install -U tidegraph
@@ -23,7 +23,7 @@ pip install -U tidegraph
 
 ---
 
-## 2. Engine Routing & Distributed Cluster Controls
+## 7.1.2 Engine Routing & Distributed Cluster Controls
 
 `EngineName = "auto" | "cpu" | "cpu_simd" | "cpu_roaring" | "gpu" | "cuda" | "wgpu" | "distributed" | "graphscope" | str`.
 
@@ -41,7 +41,7 @@ pip install -U tidegraph
 
 ---
 
-## 3. Top-Level Ingestion, Out-of-Core Scan & Feature Loaders
+## 7.1.3 Top-Level Ingestion, Out-of-Core Scan & Feature Loaders
 
 ### A. Graph Import & `< 1 MB` Out-of-Core Mounts (`import_*` & `scan_*`)
 
@@ -139,7 +139,7 @@ store.get_watermark(graph_name: str) -> SnapshotWatermark | None  # (.graph_name
 
 ---
 
-## 4. `tg.Graph` Complete Method Reference
+## 7.1.4 `tg.Graph` Complete Method Reference
 
 ### A. Topology Properties, Lookups & Zero-Copy Buffer Views
 
@@ -278,7 +278,7 @@ g.to_cosmograph(*, coords=None, communities=None, node_scores=None, max_edges=No
 
 ---
 
-## 5. `FeatureSet`, `VectorSet`, `ImplicitGraph` & Exception Hierarchy
+## 7.1.5 `FeatureSet`, `VectorSet`, `ImplicitGraph` & Exception Hierarchy
 
 ```python
 # FeatureSet

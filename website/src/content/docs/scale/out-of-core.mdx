@@ -1,5 +1,5 @@
 ---
-title: 核外流式计算
+title: "2.3 核外流式计算"
 description: 当图数据或特征表大到单机内存放不下时，用 scan_* 以不到 1 MB 常驻内存挂载磁盘分块，双缓冲流式跑全图算法或毫秒级按需切局部子图。
 ---
 
@@ -13,7 +13,7 @@ description: 当图数据或特征表大到单机内存放不下时，用 scan_*
 
 ---
 
-## 一、所有 `scan_*` 入口一览
+## 2.3.1 所有 `scan_*` 入口一览
 
 不管你的大文件是 CSV、PostgreSQL 大表、GraphAr Parquet 还是 Arrow IPC，调用 `scan_*` 拿到的都是**同一个 `Graph`（或 `FeatureSet`）对象**，初始常驻内存不到 `1 MB`（`g.is_disk_scanned == True`）：
 
@@ -27,7 +27,7 @@ description: 当图数据或特征表大到单机内存放不下时，用 scan_*
 
 ---
 
-## 二、四种语言调用 `scan_*` 跑全图算法与局部子图
+## 2.3.2 四种语言调用 `scan_*` 跑全图算法与局部子图
 
 对 `scan_*` 返回的图，你有两种最常用的玩法：
 1. **跑全图算法（双缓冲流水线）**：后台读盘线程提前预读第 `t + 1` 块，CPU 多线程（或物理显卡）同时计算第 `t` 块，内存始终只占两个分块窗口（支持 `pagerank`、`ppr`、`hits`、`eigenvector_centrality`、`katz_centrality`、`degree_centrality`、`bfs`、`sssp`、`wcc`、`lpa`、`k_core`、`propagate` 以及 `*_roaring` 位图掩码过滤）。
@@ -109,7 +109,7 @@ std::cout << "Local nodes=" << local_sub.num_nodes() << ", Q=" << q << "\n";
 
 ---
 
-## 三、超大规模建图的内存估算与 `manifest.json` 断点续算
+## 2.3.3 超大规模建图的内存估算与 `manifest.json` 断点续算
 
 当你要给几千万个节点算 `build_jaccard`、`build_minhash` 或 `build_cosine_knn` 时，可以通过 `tile_nodes` 精确控制单批堆内存上限，并通过 `out_dir` 开启崩溃自动续算：
 
@@ -139,7 +139,7 @@ sim_huge = huge_feats.build_jaccard(
 
 ---
 
-## 四、全内存 vs 核外流式实测开销对比（10 万点 / 100 万边，4 分块）
+## 2.3.4 全内存 vs 核外流式实测开销对比（10 万点 / 100 万边，4 分块）
 
 测试环境：AMD Ryzen 7 H 255 + 48 GB DDR5，Windows x64，`rustc 1.98 --release`：
 

@@ -1,5 +1,5 @@
 ---
-title: 多机分布式计算
+title: "6.3 多机分布式集群"
 description: 通过无中心 Master 的 tidegraphd 对等网格（支持多机 GPU Worker、对象存储直读与断点续算）或外接阿里云 GraphScope 集群横向扩展。
 ---
 
@@ -11,7 +11,7 @@ description: 通过无中心 Master 的 tidegraphd 对等网格（支持多机 G
 
 ---
 
-## 一、轻量对等分布式网格（`tidegraphd`）是怎么省流量的？
+## 6.3.1 轻量对等分布式网格（`tidegraphd`）是怎么省流量的？
 
 传统大数据图框架（比如 Spark GraphX）在幂律图上慢，是因为每轮迭代都把大量冗余边消息在全集群做交叉洗牌（Shuffle），瞬间把机房网卡打满。
 
@@ -111,7 +111,7 @@ print(cluster.stats())
 
 ---
 
-## 二、`tg-distributed` 分布式已支持算子全景清单
+## 6.3.2 `tg-distributed` 分布式已支持算子全景清单
 
 | 算子类别 | 分布式已支持能力 | 多机协同方式 |
 | --- | --- | --- |
@@ -125,7 +125,7 @@ print(cluster.stats())
 
 ---
 
-## 三、直连外部 `GraphScope` 集群（Python）
+## 6.3.3 直连外部 `GraphScope` 集群（Python）
 
 如果你已有阿里云 **GraphScope** 集群会话，直接将它挂载进 TideGraph 的后端注册表，数据直接通过内存 DataFrame 或 `Apache GraphAr` Parquet 分块交接，不落临时 CSV：
 

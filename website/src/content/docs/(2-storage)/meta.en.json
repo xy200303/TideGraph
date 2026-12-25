@@ -1,0 +1,10 @@
+{
+  "title": "2. Data Ingestion & Storage",
+  "defaultOpen": true,
+  "collapsible": true,
+  "pages": [
+    "../guide/loading-graphs",
+    "../guide/postgresql",
+    "../scale/out-of-core"
+  ]
+}

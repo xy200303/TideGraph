@@ -1,11 +1,11 @@
 ---
-title: Quickstart
+title: "1.2 Quickstart"
 description: Install TideGraph in 5 minutes and run your first graph import, centrality & community analysis, similarity graph build, and interactive HTML export across Python, Rust, Go, and C++20.
 ---
 
 TideGraph's default builds have **zero GPU driver dependencies and require no system `libpq` or external C++ libraries**. They run out of the box on any laptop, container, or headless cloud VM.
 
-## 1. Install for Your Language
+## 1.2.1 Install for Your Language
 
 <Tabs items={["Python", "Rust", "Go", "C++20", "Docker Server"]} groupId="tidegraph-install" persist>
   <Tab value="Python">
@@ -74,7 +74,7 @@ curl http://127.0.0.1:7687/readyz
 
 ---
 
-## 2. Create Two Sample Files
+## 1.2.2 Create Two Sample Files
 
 Save two small CSV files in your working directory so you can run the snippets below directly.
 
@@ -101,7 +101,7 @@ doc_4,postgres|pgvector|sql
 
 ---
 
-## 3. Five-Minute Walkthrough Across Languages
+## 1.2.3 Five-Minute Walkthrough Across Languages
 
 The program below performs three core workflows:
 1. Loads `edges.csv` and runs **PageRank** centrality plus **Leiden** community detection;
@@ -312,7 +312,7 @@ int main() {
 
 ---
 
-## 4. Three Common Beginner Questions
+## 1.2.4 Three Common Beginner Questions
 
 1. **Do I need to map UUIDs or string names to `0..N-1` integers myself first?**
    No. `import_csv`, `scan_csv`, `import_pg`, and `import_arrow` automatically assign contiguous `0..N-1` integer IDs and remember the original names. Call `g.node_names()` anytime to map IDs back to names; `export_csv` and `export_*_pg` also restore original external IDs automatically.

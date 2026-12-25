@@ -1,0 +1,10 @@
+{
+  "title": "5. 动态图谱与视觉分析",
+  "defaultOpen": true,
+  "collapsible": true,
+  "pages": [
+    "../guide/dynamic-and-rag",
+    "../guide/subgraph-rag",
+    "../guide/visualization"
+  ]
+}

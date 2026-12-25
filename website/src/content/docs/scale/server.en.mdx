@@ -1,5 +1,5 @@
 ---
-title: Server Deployment
+title: "6.2 Server Deployment"
 description: Deploy tidegraphd via Docker or binary, manage multi-tenant Read-Your-Writes MVCC graph spaces over TideGraphService gRPC, and stream columnar analytics over Apache Arrow Flight on one port.
 ---
 
@@ -12,7 +12,7 @@ Three architectural choices keep `tidegraphd` simple to operate:
 
 ---
 
-## 1. Deploying `tidegraphd` (Docker Compose or Native Binary)
+## 6.2.1 Deploying `tidegraphd` (Docker Compose or Native Binary)
 
 ### A. `docker-compose.yml` Paired with PostgreSQL 18 + `pgvector`
 
@@ -65,7 +65,7 @@ volumes:
 
 ---
 
-## 2. Strongly-Typed Space & Retrieval RPCs (`TideGraphService` gRPC)
+## 6.2.2 Strongly-Typed Space & Retrieval RPCs (`TideGraphService` gRPC)
 
 Defined in [`proto/tidegraph/v1/tidegraph.proto`](https://github.com/xy200303/TideGraph/blob/main/proto/tidegraph/v1/tidegraph.proto) and wrapped directly on `*tidegraph.Client` in Go:
 
@@ -82,7 +82,7 @@ Defined in [`proto/tidegraph/v1/tidegraph.proto`](https://github.com/xy200303/Ti
 
 ---
 
-## 3. `Apache Arrow Flight` Streams & All 13 `DoGet` Operator Tickets
+## 6.2.3 `Apache Arrow Flight` Streams & All 13 `DoGet` Operator Tickets
 
 Over the exact same `tidegraph.Dial` connection pool:
 - **`DoPut` (`client.PutEdges` / `client.PutArrowRecords`)**: streams Arrow `RecordBatch` edge tables directly into `SpaceManager` (pass space name as Flight path, or JSON `{"graph":"tenant:kg","directed":true,"append":true}` for incremental delta appends).
@@ -108,7 +108,7 @@ Every ticket accepts common fields `"graph"` (space ID), `"min_required_seq"` (R
 
 ---
 
-## 4. End-to-End Pure-Go (`CGO_ENABLED=0`) Client Example
+## 6.2.4 End-to-End Pure-Go (`CGO_ENABLED=0`) Client Example
 
 ```go
 package main

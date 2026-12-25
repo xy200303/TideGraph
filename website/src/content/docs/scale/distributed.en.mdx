@@ -1,5 +1,5 @@
 ---
-title: Distributed Computing
+title: "6.3 Distributed Cluster"
 description: Scale across machines with stateless single-process tidegraphd peer workers (supporting GPU shards, direct S3/GraphAr loading, and superstep checkpoints) or attach an Alibaba GraphScope cluster.
 ---
 
@@ -11,7 +11,7 @@ When a graph outgrows a single server's compute or RAM budget, TideGraph offers 
 
 ---
 
-## 1. How `tidegraphd` Keeps Network Traffic Small
+## 6.3.1 How `tidegraphd` Keeps Network Traffic Small
 
 Traditional distributed frameworks (such as Spark GraphX) bog down on power-law graphs because all-to-all edge shuffles saturate shared datacenter switches. `tg-distributed` avoids that in three ways:
 - **`1/P` vertex-partitioned shards + direct `GraphAr` loading**: Each of the `P` workers holds only `1/P` of the edge array (`1.10 MB` per worker at `P=8` on our 100K-node graph). When reading from a shared disk or `s3://` / `oss://` / `cos://` `GraphAr` directory, workers load only their assigned `[start_node..end_node)` chunks directly—cutting wire bytes by **2.6×–3.5×**.
@@ -104,7 +104,7 @@ print(cluster.stats())
 
 ---
 
-## 2. Distributed Operator Support Matrix
+## 6.3.2 Distributed Operator Support Matrix
 
 | Category | Supported Distributed Capabilities | Execution Mechanism |
 | --- | --- | --- |
@@ -118,7 +118,7 @@ Sequential DFS / all-pairs shortest-path operators (`astar`, `scc`, `toposort`, 
 
 ---
 
-## 3. Attaching an Alibaba `GraphScope` Cluster (Python)
+## 6.3.3 Attaching an Alibaba `GraphScope` Cluster (Python)
 
 ```python
 import graphscope

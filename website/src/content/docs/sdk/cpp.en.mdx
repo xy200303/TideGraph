@@ -1,11 +1,11 @@
 ---
-title: C++20 SDK
+title: "7.4 C++20 SDK"
 description: Complete C++20 reference for tidegraph::tidegraph—CMake build flags, move-only RAII handles, zero-copy std::span & ArrowCsr views, and every Graph / FeatureSet / VectorSet / MetaStore method signature.
 ---
 
 The header-only C++20 wrapper in `sdks/cpp` (`#include <tidegraph/tidegraph.hpp>`, CMake target `tidegraph::tidegraph`) wraps the C99 ABI (`tidegraph.h`) with move-only RAII handles, typed `tidegraph::Error` exceptions holding `TgStatus`, and zero-copy `std::span` views over CSR arrays.
 
-## 1. CMake Build Flags & Downstream Integration
+## 7.4.1 CMake Build Flags & Downstream Integration
 
 ```bash
 cmake -S sdks/cpp -B build/cpp -DCMAKE_BUILD_TYPE=Release
@@ -43,7 +43,7 @@ target_link_libraries(my_app PRIVATE tidegraph::tidegraph)
 
 ---
 
-## 2. Namespace Functions & Option Structs (`namespace tidegraph`)
+## 7.4.2 Namespace Functions & Option Structs (`namespace tidegraph`)
 
 ```cpp
 // Version, engine routing & cluster connection
@@ -122,7 +122,7 @@ std::vector<uint32_t> decode_roaring(std::span<const uint8_t> roaring_bytes);
 
 ---
 
-## 3. `tidegraph::Graph` Complete Method Reference
+## 7.4.3 `tidegraph::Graph` Complete Method Reference
 
 ```cpp
 // Topology & zero-copy CSR borrows (keep Graph alive while using returned spans)
@@ -211,7 +211,7 @@ void export_html(const std::string& html_path, size_t max_nodes = 100000, size_t
 
 ---
 
-## 4. `FeatureSet`, `VectorSet` & `MetaStore`
+## 7.4.4 `FeatureSet`, `VectorSet` & `MetaStore`
 
 ```cpp
 // FeatureSet

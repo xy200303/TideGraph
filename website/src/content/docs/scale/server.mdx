@@ -1,5 +1,5 @@
 ---
-title: 独立服务端部署
+title: "6.2 独立服务端部署"
 description: 用 Docker 或原生二进制部署 tidegraphd，通过单端口同时使用强类型 TideGraphService gRPC、Apache Arrow Flight 列式流与多租户强一致图空间。
 ---
 
@@ -12,7 +12,7 @@ description: 用 Docker 或原生二进制部署 tidegraphd，通过单端口同
 
 ---
 
-## 一、部署 `tidegraphd`（Docker Compose 或原生二进制）
+## 6.2.1 部署 `tidegraphd`（Docker Compose 或原生二进制）
 
 ### 1. Docker / `docker-compose.yml` 与 PostgreSQL 18 联调部署
 
@@ -65,7 +65,7 @@ volumes:
 
 ---
 
-## 二、强类型控制与在线检索接口（`TideGraphService` gRPC）
+## 6.2.2 强类型控制与在线检索接口（`TideGraphService` gRPC）
 
 协议定义位于仓库 [`proto/tidegraph/v1/tidegraph.proto`](https://github.com/xy200303/TideGraph/blob/main/proto/tidegraph/v1/tidegraph.proto)，Go SDK 的 `*tidegraph.Client` 已全部封装为强类型方法：
 
@@ -82,7 +82,7 @@ volumes:
 
 ---
 
-## 三、`Apache Arrow Flight` 列式上传与 13 种远程算子票据
+## 6.2.3 `Apache Arrow Flight` 列式上传与 13 种远程算子票据
 
 除了 `TideGraphService`，同一条 `tidegraph.Dial` 连接还支持标准 `Apache Arrow Flight`：
 - **`DoPut`（`client.PutEdges` / `client.PutArrowRecords`）**：零 JSON 开销流式上传百万行 Arrow `RecordBatch` 边表（Descriptor 路径传空间名，或传 JSON `{"graph":"tenant:kg","directed":true,"append":true}` 追加增量）。
@@ -108,7 +108,7 @@ volumes:
 
 ---
 
-## 四、Go 微服务（`CGO_ENABLED=0`）完整接入示例
+## 6.2.4 Go 微服务（`CGO_ENABLED=0`）完整接入示例
 
 ```go
 package main

@@ -1,0 +1,11 @@
+{
+  "title": "1. Overview & Architecture",
+  "defaultOpen": true,
+  "collapsible": true,
+  "pages": [
+    "../guide/overview",
+    "../guide/quickstart",
+    "../architecture/internals",
+    "../architecture/tech-stack"
+  ]
+}

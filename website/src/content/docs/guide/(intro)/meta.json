@@ -1,6 +1,0 @@
-{
-  "title": "导论与入门",
-  "defaultOpen": true,
-  "collapsible": true,
-  "pages": ["../overview", "../quickstart"]
-}

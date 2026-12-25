@@ -1,0 +1,10 @@
+{
+  "title": "5. Dynamic Graphs, RAG & Visuals",
+  "defaultOpen": true,
+  "collapsible": true,
+  "pages": [
+    "../guide/dynamic-and-rag",
+    "../guide/subgraph-rag",
+    "../guide/visualization"
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "title": "8. 实验评测与检索附录",
+  "defaultOpen": true,
+  "collapsible": true,
+  "pages": [
+    "../architecture/benchmarks",
+    "../architecture/llm-retrieval"
+  ]
+}

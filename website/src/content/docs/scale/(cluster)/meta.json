@@ -1,6 +1,0 @@
-{
-  "title": "服务化与分布式",
-  "defaultOpen": true,
-  "collapsible": true,
-  "pages": ["../server", "../distributed"]
-}

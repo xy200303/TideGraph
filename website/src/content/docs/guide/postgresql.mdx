@@ -1,0 +1,176 @@
+---
+title: "2.2 PostgreSQL 与向量流"
+description: 免安装 libpq 系统库，基于 PostgreSQL 原生 COPY (FORMAT BINARY) 二进制流直读边表与 pgvector 向量列，并将新边、PageRank 分数与 Leiden 社区批量回写数据库。
+---
+
+线上应用的关系边和语义向量大多已经存放在 PostgreSQL（及 `pgvector`）中。TideGraph 内置纯 Rust 实现的 PostgreSQL 二进制 `COPY` 流连接器（Python 轮子、预编译动态库与 `tidegraphd` 镜像默认开启，宿主机零 `libpq` 依赖），省去导出临时 CSV 或维护第二套双写图数据库的负担。
+
+## 2.2.1 二进制 COPY 零驱动架构与租户边界
+
+TideGraph 不接管业务 OLTP 事务，而是把 PostgreSQL 作为唯一持久化事实源：
+
+| 函数 | 线协议通道 | 支持的数据列类型 | 用途 |
+| --- | --- | --- | --- |
+| `import_pg` | `COPY (<query>) TO STDOUT (FORMAT BINARY)` | 节点 ID：`INT2/4/8`、`UUID`、`TEXT/VARCHAR`；权重：`FLOAT4/8`、`NUMERIC` | 全内存极速拉取边表并生成 64B 对齐 CSR（支持 `nodes_query` 保留孤立点） |
+| `scan_pg` | `COPY (<query>) TO STDOUT (FORMAT BINARY)` | 同上 | 超内存边表流式落入 `< 16 MiB` 有界外部桶，以 `< 1 MB` 内存挂载 |
+| `load_vectors_pg` | `COPY (<query>) TO STDOUT (FORMAT BINARY)` | `pgvector` 的 `vector` / `halfvec`，以及原生 `real[]` / `float8[]` | 边拉流边完成行向量 L2 归一化，直连 `build_cosine_knn` 构图 |
+| `export_pg` | `COPY <table> FROM STDIN (FORMAT BINARY)` | `(src_id, dst_id, weight)`（自动还原原始 UUID / 字符串 / 整数主键） | 千万条新边秒级灌回 PG 结果表 |
+| `export_node_scores_pg` / `export_node_labels_pg` | `COPY <table> FROM STDIN (FORMAT BINARY)` | `(node_id, float4)` / `(node_id, int4)` | 将 PageRank、PPR 得分或 Leiden 社区标签批量回写 PG |
+
+> 多租户安全边界：`query` 始终由上层业务拼好受控的 `WHERE tenant_id = '...'` 并使用只读数据库角色连接；TideGraph 在 `READ ONLY` 事务中执行二进制拉流，绝不触碰业务鉴权表。
+
+---
+
+## 2.2.2 边表直读、核外扫描与指标回写
+
+下面演示直接从 PostgreSQL 拉取租户知识图谱边表（同时通过 `nodes_query` 补齐无边孤立实体），计算 PageRank 后直接以二进制 `COPY` 灌回评分表；若边表超过单机内存，将 `import_pg` 替换为 `scan_pg` 并指定 `cache_dir` 即可。
+
+<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
+<Tab value="Python">
+```python
+import tidegraph as tg
+
+read_dsn = "host=127.0.0.1 port=5432 user=readonly password=secret dbname=app sslmode=disable"
+write_dsn = "host=127.0.0.1 port=5432 user=writer password=secret dbname=app sslmode=disable"
+
+# 1. 全内存拉取边表（超内存大表可换为 tg.scan_pg(..., cache_dir="./pg_cache")）
+g = tg.import_pg(
+    read_dsn,
+    "SELECT src_uuid, dst_uuid, weight FROM kg_edges WHERE tenant_id = 'acme'",
+    directed=True,
+    nodes_query="SELECT id FROM kg_nodes WHERE tenant_id = 'acme'",
+)
+
+# 2. 计算 PageRank 并自动按原始 UUID 主键批量写回 PG
+pr = g.pagerank(alpha=0.85)
+g.export_node_scores_pg(write_dsn, "kg_node_scores (node_id, pagerank)", pr)
+```
+</Tab>
+<Tab value="Rust">
+```rust
+use tidegraph::{self as tg, PgEdgeOpts};
+
+fn main() -> tg::Result<()> {
+    let read_dsn = "host=127.0.0.1 port=5432 user=readonly password=secret dbname=app";
+    let write_dsn = "host=127.0.0.1 port=5432 user=writer password=secret dbname=app";
+
+    let pg_opts = PgEdgeOpts::new(true)
+        .with_nodes_query("SELECT id FROM kg_nodes WHERE tenant_id = 'acme'");
+    let g = tg::import_pg_with(
+        read_dsn,
+        "SELECT src_uuid, dst_uuid, weight FROM kg_edges WHERE tenant_id = 'acme'",
+        &pg_opts,
+    )?;
+
+    let pr = g.pagerank(0.85, 50, 1e-6)?;
+    g.export_node_scores_pg(write_dsn, "kg_node_scores (node_id, pagerank)", &pr.scores)?;
+    Ok(())
+}
+```
+</Tab>
+<Tab value="Go">
+```go
+ctx := context.Background()
+
+// 注：在 CGO_ENABLED=0 远程模式下可直接调用 client.MountSpace(Format: "pg") 或 client.RunPGPipeline
+g, err := tidegraph.ImportPGWithOptions(
+	ctx,
+	readDSN,
+	"SELECT src_uuid, dst_uuid, weight FROM kg_edges WHERE tenant_id = 'acme'",
+	tidegraph.PGEdgeOptions{
+		Directed:   true,
+		NodesQuery: "SELECT id FROM kg_nodes WHERE tenant_id = 'acme'",
+	},
+)
+if err != nil {
+	log.Fatal(err)
+}
+defer g.Close()
+
+scores, _ := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineAuto)
+_, _ = g.ExportNodeScoresPG(ctx, writeDSN, "kg_node_scores (node_id, pagerank)", scores)
+```
+</Tab>
+<Tab value="C++20">
+```cpp
+#include <tidegraph/tidegraph.hpp>
+
+tidegraph::PgEdgeOpts pg_opts{};
+pg_opts.directed = true;
+pg_opts.nodes_query = "SELECT id FROM kg_nodes WHERE tenant_id = 'acme'";
+
+auto g = tidegraph::import_pg(
+    read_dsn,
+    "SELECT src_uuid, dst_uuid, weight FROM kg_edges WHERE tenant_id = 'acme'",
+    pg_opts
+);
+auto scores = g.pagerank(0.85f);
+g.export_node_scores_pg(write_dsn, "kg_node_scores (node_id, pagerank)", scores);
+```
+</Tab>
+</Tabs>
+
+---
+
+## 2.2.3 pgvector 向量拉流与结果批量回写
+
+当文档块或实体的语义向量存储在 `pgvector` 列中时，调用 `load_vectors_pg` 即可直接拉取二进制浮点数组，在内存或 GPU 上构建余弦 Top-K 近邻图并执行 Leiden 社区聚类，最后一次性写回关系表与社区归属表。
+
+<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
+<Tab value="Python">
+```python
+import tidegraph as tg
+
+vecs = tg.load_vectors_pg(
+    read_dsn,
+    "SELECT chunk_id, embedding FROM doc_chunks WHERE tenant_id = 'acme'",
+)
+knn = vecs.build_cosine_knn(top_k=16, threshold_tau=0.40)
+labels, _ = knn.leiden(resolution=1.0)
+
+knn.export_pg(write_dsn, "doc_knn_edges (src_id, dst_id, similarity)")
+knn.export_node_labels_pg(write_dsn, "doc_communities (chunk_id, community_id)", labels)
+```
+</Tab>
+<Tab value="Rust">
+```rust
+use tidegraph::{self as tg, BuildOpts};
+
+let vecs = tg::load_vectors_pg(
+    read_dsn,
+    "SELECT chunk_id, embedding FROM doc_chunks WHERE tenant_id = 'acme'",
+)?;
+let knn = vecs.build_cosine_knn(&BuildOpts::new(16, 0.40))?;
+let comm = knn.leiden(1.0)?;
+
+knn.export_pg(write_dsn, "doc_knn_edges (src_id, dst_id, similarity)")?;
+knn.export_node_labels_pg(write_dsn, "doc_communities (chunk_id, community_id)", &comm.labels)?;
+```
+</Tab>
+<Tab value="Go">
+```go
+vecs, err := tidegraph.LoadVectorsPG(ctx, readDSN, "SELECT chunk_id, embedding FROM doc_chunks")
+if err != nil {
+	log.Fatal(err)
+}
+defer vecs.Close()
+
+knn, _ := vecs.BuildCosineKNN(ctx, tidegraph.BuildOptions{TopK: 16, Threshold: 0.40})
+defer knn.Close()
+labels, _, _ := knn.Leiden(ctx, 1.0, tidegraph.EngineAuto)
+
+_, _ = knn.ExportPG(ctx, writeDSN, "doc_knn_edges (src_id, dst_id, similarity)")
+_, _ = knn.ExportNodeLabelsPG(ctx, writeDSN, "doc_communities (chunk_id, community_id)", labels)
+```
+</Tab>
+<Tab value="C++20">
+```cpp
+auto vecs = tidegraph::load_vectors_pg(read_dsn, "SELECT chunk_id, embedding FROM doc_chunks");
+auto knn = vecs.build_cosine_knn(16, 0.40f);
+auto [labels, q] = knn.leiden(1.0f);
+
+knn.export_pg(write_dsn, "doc_knn_edges (src_id, dst_id, similarity)");
+knn.export_node_labels_pg(write_dsn, "doc_communities (chunk_id, community_id)", labels);
+```
+</Tab>
+</Tabs>

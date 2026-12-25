@@ -1,5 +1,5 @@
 ---
-title: 系统概览
+title: "1.1 系统概览"
 description: TideGraph 解决什么实际问题、什么时候该用它、六组核心函数怎么记。
 ---
 
@@ -9,7 +9,7 @@ TideGraph（汐图）是一个用 Rust 编写的高性能构图与图计算库�
 1. **把“还没连成边的数据”算成一张图**：比如手里只有“商品—标签表”“用户—行为表”或 `pgvector` 里的文档向量，TideGraph 可以直接在内存或磁盘分块上算出每个节点最相似的 Top-K 邻居，不会先生成一张巨大的 `N × N` 相似度矩阵把内存撑爆。
 2. **在已有的图上跑算法或查局部子图**：内置 26 种常用图算法（重要度排名 PageRank / PPR / HITS、最短路径 BFS / SSSP / A*、连通分量 WCC / SCC、社区划分 Leiden / Louvain / LPA、三角形计数等），还支持大模型知识图谱防爆窗检索（`context_subgraph`）、按时间先后追踪因果链路（`causal_subgraph`）、自定义连边和消息传播规则，以及一键导出浏览器可交互的 3D/2D WebGL 网页图谱。
 
-## 什么时候适合用 TideGraph？
+## 1.1.1 什么时候适合用 TideGraph？
 
 | 你的场景 | 常见工具的痛点 | TideGraph 怎么处理 |
 | --- | --- | --- |
@@ -21,7 +21,7 @@ TideGraph（汐图）是一个用 Rust 编写的高性能构图与图计算库�
 
 如果你需要的是高并发单条记录的 ACID 事务增删改（比如社交 App 的关注关系主库），请继续用 **PostgreSQL** 做主存储，把 TideGraph 当作它的**高速内存图计算与检索搭档**，不要把 TideGraph 当作替代关系型事务数据库的存储系统。
 
-## 六组函数动词：看名字就知道怎么用
+## 1.1.2 六组函数动词：看名字就知道怎么用
 
 TideGraph 在四种语言里保持统一的命名习惯。你不需要提前创建 `Context`，也不用手动调用 `.to_gpu()` 搬运数据。
 
@@ -34,7 +34,7 @@ TideGraph 在四种语言里保持统一的命名习惯。你不需要提前创�
 | **`export_*`** | 把图或计算结果保存到文件、PostgreSQL 或交互式 HTML 网页 | `export_csv`、`export_pg`、`export_node_scores_pg`、`export_node_labels_pg`、`export_graphar`、`export_ipc`、`export_html` |
 | **`Graph` 对象方法** | 查邻居、在线增删边、抽子图、跑 26 种内置图算法或自定义消息传播 | `num_nodes`、`neighbors`、`add_edges`、`subgraph`、`context_subgraph`、`causal_subgraph`、`pagerank`、`ppr`、`bfs`、`sssp`、`leiden`、`k_core`、`triangles`、`propagate` 等 |
 
-## 四种语言用起来长什么样？
+## 1.1.3 四种语言用起来长什么样？
 
 不管你用哪种语言，核心流程都是完全一致的。下面以“加载一张边表、算 PageRank 重要度、跑 Leiden 社区划分”为例：
 
@@ -135,7 +135,7 @@ int main() {
   </Tab>
 </Tabs>
 
-## 计算硬件（CPU / GPU / 分布式）怎么选？
+## 1.1.4 计算硬件（CPU / GPU / 分布式）怎么选？
 
 默认情况下你什么都不用管（即 `engine="auto"`）：
 - 图比较小，或者当前算法只适合 CPU（比如 Leiden 社区划分），它自动用多核 CPU 跑；
@@ -147,7 +147,7 @@ int main() {
 
 **一条重要的安全承诺**：只有 `auto` 模式允许自动挑 CPU。一旦你明确写了 `engine="gpu"`、`"cuda"`、`"wgpu"` 或 `"distributed"`，只要当前机器没显卡、驱动不可用、或者该算法不支持显卡，TideGraph **一定会立刻报错**，绝不会悄悄退回 CPU 让你误以为用上了显卡加速。
 
-## 接下来看哪一章？
+## 1.1.5 接下来看哪一章？
 
 - 想立刻装好跑通第一个例子：看 [快速上手](/guide/quickstart)
 - 想了解 CSV、PostgreSQL + `pgvector`、Parquet、S3 对象存储怎么读写：看 [导图、PostgreSQL 与存储格式](/guide/loading-graphs)

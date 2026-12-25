@@ -1,0 +1,12 @@
+{
+  "title": "7. 多语言 SDK 与 ABI 规范",
+  "defaultOpen": true,
+  "collapsible": true,
+  "pages": [
+    "../sdk/python",
+    "../sdk/rust",
+    "../sdk/go",
+    "../sdk/cpp",
+    "../sdk/c-abi"
+  ]
+}

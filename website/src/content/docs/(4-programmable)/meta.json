@@ -1,0 +1,10 @@
+{
+  "title": "4. 可编程算子与隐式图",
+  "defaultOpen": true,
+  "collapsible": true,
+  "pages": [
+    "../guide/programmable",
+    "../guide/propagation",
+    "../guide/implicit-graphs"
+  ]
+}

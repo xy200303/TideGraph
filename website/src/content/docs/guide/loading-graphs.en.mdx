@@ -1,35 +1,35 @@
 ---
-title: Data & Storage
-description: Read and write graphs from CSV/TSV, in-memory arrays, Arrow/Polars/PyTorch, PostgreSQL + pgvector, Apache GraphAr Parquet, S3/OSS/COS object storage, and mmap Arrow IPC across all four languages.
+title: "2.1 File & Columnar Formats"
+description: Read and write graphs across CSV/TSV wide tables, in-memory arrays, Arrow/Polars/PyTorch zero-copy buffers, Apache GraphAr Parquet, cloud object storage, and mmap Arrow IPC.
 ---
 
-TideGraph turns your existing files, database queries, or in-memory tables into a single `Graph` handle. Choosing the right loader comes down to two questions: **where does your data live today**, and **does the full graph fit in RAM**?
+TideGraph turns files and columnar memory buffers into a unified `Graph` handle. Picking a loader depends on two questions: **where does your data live today**, and **does the full graph fit in RAM**?
 
-## 1. Quick Selector Table
+## 2.1.1 Loader & Format Matrix
 
-| Data Source | Fits in RAM (Fastest) | Larger than RAM (`< 1 MB` Resident) | Best For |
+| Source & Medium | Eager In-Memory (Fastest) | Out-of-Core (`< 1 MB` Resident) | Best For |
 | --- | --- | --- | --- |
-| **CSV / TSV files** | `import_csv` | `scan_csv` | Ad-hoc exploration and exported business tables; supports named columns, timestamps, and a separate vertex table |
-| **PostgreSQL + `pgvector`** | `import_pg` / `load_vectors_pg` | `scan_pg` | Production databases: streams edges and `pgvector` embeddings via binary `COPY` with zero CSV staging and bulk-writes results back |
-| **In-memory edge lists (plain / typed / temporal)** | `import_edges` / `import_typed_edges` / `import_temporal_edges` | — | Edges assembled in application code, knowledge graphs with ontology types, and timestamped event streams |
-| **Arrow / Polars / DuckDB / Pandas** | `import_arrow` / `import_csr` | — | Zero-copy conversion from columnar tables, plus zero-copy export back to NumPy, SciPy, and PyTorch Geometric (`DLPack`) |
-| **Apache GraphAr (chunked Parquet)** | `import_graphar` / `import_graphar_uri` | `scan_graphar` | Compact archival (~85% smaller than CSV), direct `s3://` / `oss://` / `cos://` loading, and interoperability with DuckDB / Spark |
-| **Arrow IPC `mmap`** | `import_ipc_mmap` | `scan_ipc` | Instant hot restarts: maps 64-byte-aligned CSR arrays directly from the OS page cache with zero deserialization cost |
+| **CSV / TSV tables** | `import_csv` | `scan_csv` | Exported business tables with named columns, timestamps, and optional isolated-vertex files |
+| **PostgreSQL + `pgvector`** | `import_pg` / `load_vectors_pg` | `scan_pg` | Live databases over binary `COPY` without intermediate CSV files (see [2.2 PostgreSQL & pgvector](/en/guide/postgresql)) |
+| **In-memory edges (plain / typed / temporal)** | `import_edges` / `import_typed_edges` / `import_temporal_edges` | — | Edges assembled in code, ontology-typed knowledge graphs, and timestamped event streams |
+| **Arrow / Polars / DuckDB / Pandas** | `import_arrow` / `import_csr` | — | Zero-copy conversion from columnar tables and zero-copy export to NumPy, SciPy, and PyTorch Geometric |
+| **Apache GraphAr (chunked Parquet)** | `import_graphar` / `import_graphar_uri` | `scan_graphar` | Compact archival (`~85%` smaller than CSV), direct `s3://` / `oss://` / `cos://` reads, and DuckDB / Spark interop |
+| **Arrow IPC `mmap`** | `import_ipc_mmap` | `scan_ipc` | Zero-deserialization hot restarts straight from OS virtual memory pages |
 
 ---
 
-## 2. Wide CSV / TSV Tables & Companion Vertex Files (`import_csv` & `scan_csv`)
+## 2.1.2 Wide CSV Tables & Vertex Files
 
-Real-world CSV exports rarely have just two clean integer columns—they often look like `order_id, buyer_id, seller_id, amount, pay_time_ms`, and isolated users with zero orders only appear in a separate `users.csv` table.
+Real CSV exports often carry many columns (`order_id, buyer_id, seller_id, amount, pay_time_ms`), while degree-0 isolated users appear only in a companion `users.csv` file.
 
-You can select columns by header name and attach a companion vertex CSV so degree-0 isolated nodes are preserved. If the CSV is 100 GB and larger than RAM, swap `import_csv` for `scan_csv`: TideGraph runs a bounded `< 16 MiB` two-pass external bucket sort into cached disk chunks and mounts the result in `< 1 MB` of RAM.
+Select columns by header name and attach `nodes_csv` to preserve every isolated vertex. For 100 GB CSVs exceeding physical memory, swap `import_csv` for `scan_csv` to partition the table into cached disk buckets within `< 16 MiB` of working memory and mount it in `< 1 MB` of resident RAM.
 
 <Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
-  <Tab value="Python">
+<Tab value="Python">
 ```python
 import tidegraph as tg
 
-# 1. Load a multi-column CSV by column names and preserve isolated users from users.csv
+# 1. Eager named-column CSV import with isolated vertices preserved from users.csv
 g = tg.import_csv(
     "orders.csv",
     has_header=True,
@@ -43,9 +43,8 @@ g = tg.import_csv(
     node_col="user_id",
 )
 print("Total users (including isolated):", g.num_nodes, "Edges:", g.num_edges)
-print("First 3 original user IDs:", (g.node_names() or [])[:3])
 
-# 2. If the CSV is 100 GB and larger than RAM, use scan_csv (< 1 MB resident RAM)
+# 2. Out-of-core < 1 MB disk-bucketed mount for 100 GB tables
 huge = tg.scan_csv(
     "100gb_orders.csv",
     src_col="buyer_id",
@@ -53,10 +52,10 @@ huge = tg.scan_csv(
     weight_col="amount",
     cache_dir="./orders_cache",
 )
-sub = huge.subgraph(seeds=[0, 42], hops=2)  # reads only the touched disk chunks
+sub = huge.subgraph(seeds=[0, 42], hops=2)
 ```
-  </Tab>
-  <Tab value="Rust">
+</Tab>
+<Tab value="Rust">
 ```rust
 use std::path::Path;
 use tidegraph::{self as tg, CsvEdgeOpts};
@@ -68,19 +67,17 @@ fn main() -> tg::Result<()> {
         .with_timestamp_col("pay_time_ms")
         .with_nodes_csv("users.csv", Some("user_id"));
 
-    // Eager in-memory import
     let g = tg::import_csv_with(Path::new("orders.csv"), &opts)?;
     println!("Nodes={}, Edges={}", g.num_nodes(), g.num_edges());
 
-    // Out-of-core < 1 MB disk-chunked mount
     let scan_opts = opts.with_cache_dir("./orders_cache");
     let huge = tg::scan_csv_with(Path::new("100gb_orders.csv"), &scan_opts)?;
     let _sub = huge.subgraph(&[0, 42], 2)?;
     Ok(())
 }
 ```
-  </Tab>
-  <Tab value="Go">
+</Tab>
+<Tab value="Go">
 ```go
 ctx := context.Background()
 opts := tidegraph.CSVEdgeOptions{
@@ -108,8 +105,8 @@ if err != nil {
 }
 defer huge.Close()
 ```
-  </Tab>
-  <Tab value="C++20">
+</Tab>
+<Tab value="C++20">
 ```cpp
 #include <tidegraph/tidegraph.hpp>
 
@@ -125,152 +122,22 @@ opts.cache_dir = "./orders_cache";
 auto g = tidegraph::import_csv("orders.csv", opts);
 auto huge = tidegraph::scan_csv("100gb_orders.csv", opts);
 ```
-  </Tab>
+</Tab>
 </Tabs>
 
 ---
 
-## 3. PostgreSQL & `pgvector` Binary `COPY` Streaming (Zero `libpq`)
+## 2.1.3 Arrow, NumPy & PyTorch Zero-Copy Interop
 
-If your application data lives in PostgreSQL, exporting temporary CSVs or syncing a second graph database adds unnecessary latency and maintenance burden.
-
-TideGraph includes a pure-Rust PostgreSQL `COPY ... (FORMAT BINARY)` connector (enabled out of the box in Python wheels, release archives, and `tidegraphd` Docker images—no system `libpq` needed):
-- **Stream edge tables (`import_pg` / `scan_pg`)**: Pass any read-only `SELECT` returning `INT2/INT4/INT8`, `UUID`, or `TEXT` vertex IDs and optional `FLOAT4/FLOAT8/NUMERIC` weights, plus an optional `nodes_query` for isolated vertices.
-- **Stream `pgvector` embeddings (`load_vectors_pg`)**: Pass `SELECT id, embedding FROM ...`. TideGraph automatically decodes `pgvector` `vector` and `halfvec` columns as well as `real[]` / `float8[]` arrays, L2-normalizes each row on the fly, and feeds `build_cosine_knn`.
-- **Bulk writeback (`export_pg`, `export_node_scores_pg`, `export_node_labels_pg`)**: Streams new edges, float scores, or integer community labels back via `COPY ... FROM STDIN (FORMAT BINARY)`—an order of magnitude faster than batched `INSERT` statements—while restoring original external vertex IDs automatically.
-
-> Multi-tenant safety tip: Always scope `query` with `WHERE tenant_id = '...'` in your application layer using a read-only database role. TideGraph executes `COPY (<query>) TO STDOUT (FORMAT BINARY)` inside a read-only transaction.
-
-<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
-  <Tab value="Python">
-```python
-import tidegraph as tg
-
-read_dsn = "host=127.0.0.1 port=5432 user=readonly password=secret dbname=app sslmode=disable"
-write_dsn = "host=127.0.0.1 port=5432 user=writer password=secret dbname=app sslmode=disable"
-
-# 1. Stream edges directly from PG (use tg.scan_pg for larger-than-RAM tables)
-g = tg.import_pg(
-    read_dsn,
-    "SELECT src_uuid, dst_uuid, weight FROM kg_edges WHERE tenant_id = 'acme'",
-    directed=True,
-    nodes_query="SELECT id FROM kg_nodes WHERE tenant_id = 'acme'",
-)
-pr = g.pagerank(alpha=0.85)
-g.export_node_scores_pg(write_dsn, "kg_node_scores (node_id, pagerank)", pr)
-
-# 2. Stream pgvector embeddings -> build Top-16 Cosine KNN -> Leiden -> write back to PG
-vecs = tg.load_vectors_pg(
-    read_dsn,
-    "SELECT chunk_id, embedding FROM doc_chunks WHERE tenant_id = 'acme'",
-)
-knn = vecs.build_cosine_knn(top_k=16, threshold_tau=0.40)
-labels, _ = knn.leiden(resolution=1.0)
-
-knn.export_pg(write_dsn, "doc_knn_edges (src_id, dst_id, similarity)")
-knn.export_node_labels_pg(write_dsn, "doc_communities (chunk_id, community_id)", labels)
-```
-  </Tab>
-  <Tab value="Rust">
-```rust
-use tidegraph::{self as tg, BuildOpts, PgEdgeOpts};
-
-fn main() -> tg::Result<()> {
-    let read_dsn = "host=127.0.0.1 port=5432 user=readonly password=secret dbname=app";
-    let write_dsn = "host=127.0.0.1 port=5432 user=writer password=secret dbname=app";
-
-    let pg_opts = PgEdgeOpts::new(true)
-        .with_nodes_query("SELECT id FROM kg_nodes WHERE tenant_id = 'acme'");
-    let g = tg::import_pg_with(
-        read_dsn,
-        "SELECT src_uuid, dst_uuid, weight FROM kg_edges WHERE tenant_id = 'acme'",
-        &pg_opts,
-    )?;
-    let pr = g.pagerank(0.85, 50, 1e-6)?;
-    g.export_node_scores_pg(write_dsn, "kg_node_scores (node_id, pagerank)", &pr.scores)?;
-
-    let vecs = tg::load_vectors_pg(
-        read_dsn,
-        "SELECT chunk_id, embedding FROM doc_chunks WHERE tenant_id = 'acme'",
-    )?;
-    let knn = vecs.build_cosine_knn(&BuildOpts::new(16, 0.40))?;
-    let comm = knn.leiden(1.0)?;
-    knn.export_pg(write_dsn, "doc_knn_edges (src_id, dst_id, similarity)")?;
-    knn.export_node_labels_pg(write_dsn, "doc_communities (chunk_id, community_id)", &comm.labels)?;
-    Ok(())
-}
-```
-  </Tab>
-  <Tab value="Go">
-```go
-ctx := context.Background()
-
-// Note: In CGO_ENABLED=0 remote mode, call client.MountSpace(Format: "pg") or client.RunPGPipeline
-g, err := tidegraph.ImportPGWithOptions(
-	ctx,
-	readDSN,
-	"SELECT src_uuid, dst_uuid, weight FROM kg_edges WHERE tenant_id = 'acme'",
-	tidegraph.PGEdgeOptions{
-		Directed:   true,
-		NodesQuery: "SELECT id FROM kg_nodes WHERE tenant_id = 'acme'",
-	},
-)
-if err != nil {
-	log.Fatal(err)
-}
-defer g.Close()
-
-scores, _ := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineAuto)
-_, _ = g.ExportNodeScoresPG(ctx, writeDSN, "kg_node_scores (node_id, pagerank)", scores)
-
-vecs, err := tidegraph.LoadVectorsPG(ctx, readDSN, "SELECT chunk_id, embedding FROM doc_chunks")
-if err != nil {
-	log.Fatal(err)
-}
-defer vecs.Close()
-
-knn, _ := vecs.BuildCosineKNN(ctx, tidegraph.BuildOptions{TopK: 16, Threshold: 0.40})
-defer knn.Close()
-_, _ = knn.ExportPG(ctx, writeDSN, "doc_knn_edges (src_id, dst_id, similarity)")
-```
-  </Tab>
-  <Tab value="C++20">
-```cpp
-#include <tidegraph/tidegraph.hpp>
-
-tidegraph::PgEdgeOpts pg_opts{};
-pg_opts.directed = true;
-pg_opts.nodes_query = "SELECT id FROM kg_nodes WHERE tenant_id = 'acme'";
-
-auto g = tidegraph::import_pg(
-    read_dsn,
-    "SELECT src_uuid, dst_uuid, weight FROM kg_edges WHERE tenant_id = 'acme'",
-    pg_opts
-);
-auto scores = g.pagerank(0.85f);
-g.export_node_scores_pg(write_dsn, "kg_node_scores (node_id, pagerank)", scores);
-
-auto vecs = tidegraph::load_vectors_pg(read_dsn, "SELECT chunk_id, embedding FROM doc_chunks");
-auto knn = vecs.build_cosine_knn(16, 0.40f);
-knn.export_pg(write_dsn, "doc_knn_edges (src_id, dst_id, similarity)");
-```
-  </Tab>
-</Tabs>
-
----
-
-## 4. In-Memory Arrays, Arrow / Polars / DuckDB & Zero-Copy PyTorch Interop
-
-When edges already live in memory—queried via DuckDB, Polars, or PyArrow, or destined for SciPy / PyTorch Geometric—TideGraph exchanges buffers directly via the **Apache Arrow C Data Interface** and **DLPack** without per-edge object allocation.
+When edges already live in DuckDB, Polars, or PyArrow—or feed SciPy and PyTorch Geometric downstream—TideGraph hands off pointers directly over the **Apache Arrow C Data Interface** and **DLPack** without per-edge object allocation.
 
 <Tabs items={["Python (Arrow / NumPy / PyG)", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
-  <Tab value="Python (Arrow / NumPy / PyG)">
+<Tab value="Python (Arrow / NumPy / PyG)">
 ```python
 import numpy as np
 import tidegraph as tg
 
-# 1. Zero-copy import from pyarrow.Table, polars.DataFrame, duckdb, pandas, or column dicts
-#    Extra columns (such as rel_type) stay attached as Arrow edge_properties
+# 1. Zero-copy import from pyarrow.Table, polars.DataFrame, duckdb, pandas, or dicts
 g = tg.import_arrow(
     {
         "src": ["u1", "u2", "u3"],
@@ -286,7 +153,7 @@ g = tg.import_arrow(
     directed=True,
 )
 
-# 2. Or load raw little-endian NumPy bytes directly (skips building millions of Python tuples)
+# 2. Raw little-endian NumPy bytes import
 src_bytes = np.array([0, 1, 2], dtype="<u4").tobytes()
 dst_bytes = np.array([1, 2, 0], dtype="<u4").tobytes()
 wt_bytes = np.array([1.0, 0.8, 0.5], dtype="<f4").tobytes()
@@ -294,20 +161,15 @@ g_fast = tg.import_edges_bytes(src_bytes, dst_bytes, wt_bytes, directed=True, nu
 
 # 3. Zero-copy views back to NumPy, SciPy, PyArrow, and PyTorch Geometric
 indptr_view, indices_view, weights_view = g.csr_views()
-np_indices = np.asarray(indices_view)   # zero-copy NumPy view!
-# sp_mat = g.to_scipy_csr()             # scipy.sparse.csr_array
-# pyg_data = g.to_pyg_data(x=node_x)    # zero-copy DLPack torch_geometric.data.Data
+np_indices = np.asarray(indices_view)
 ```
-  </Tab>
-  <Tab value="Rust">
+</Tab>
+<Tab value="Rust">
 ```rust
 use tidegraph as tg;
 
 fn main() -> tg::Result<()> {
-    // 1. Plain (src, dst, weight) edges
     let _g1 = tg::import_edges(Some(4), &[(0, 1, 1.0), (1, 2, 0.8), (2, 3, 0.5)], true)?;
-
-    // 2. Typed provenance edges (src, dst, weight, edge_type, seq_id) + vertex ontology types
     let _g2 = tg::import_typed_edges(
         Some(3),
         &[(0, 1, 1.0, 1, 101), (1, 2, 0.9, 2, 102)],
@@ -315,7 +177,6 @@ fn main() -> tg::Result<()> {
         true,
     )?;
 
-    // 3. Direct CSR import & O(1) slice borrow
     let g3 = tg::import_csr(2, vec![0, 1, 2], vec![1, 0], vec![1.0, 1.0])?;
     if let Some(csr) = g3.as_csr() {
         println!("indptr={:?}, indices={:?}", csr.indptr, csr.indices);
@@ -323,11 +184,10 @@ fn main() -> tg::Result<()> {
     Ok(())
 }
 ```
-  </Tab>
-  <Tab value="Go">
+</Tab>
+<Tab value="Go">
 ```go
 ctx := context.Background()
-
 g, err := tidegraph.ImportTypedEdges(ctx, []tidegraph.TypedEdge{
 	{Src: 0, Dst: 1, Weight: 1.0, EdgeType: 1, EdgeSeqID: 101},
 	{Src: 1, Dst: 2, Weight: 0.8, EdgeType: 2, EdgeSeqID: 102},
@@ -342,43 +202,33 @@ if err == nil {
 	defer arrowCSR.Release()
 }
 ```
-  </Tab>
-  <Tab value="C++20">
+</Tab>
+<Tab value="C++20">
 ```cpp
 #include <span>
 #include <vector>
 #include <tidegraph/tidegraph.hpp>
 
-std::vector<uint32_t> src{0, 1, 2};
-std::vector<uint32_t> dst{1, 2, 0};
+std::vector<uint32_t> src{0, 1, 2}, dst{1, 2, 0};
 std::vector<float> wt{1.0f, 0.8f, 0.5f};
-
 auto g = tidegraph::import_edges(src, dst, wt, /*directed=*/true, /*num_nodes_hint=*/3);
 
-// Zero-copy std::span views (valid while g is alive)
 std::span<const int64_t> indptr = g.as_indptr();
 std::span<const uint32_t> indices = g.as_indices();
 std::span<const float> weights = g.as_weights();
-
 tidegraph::ArrowCsr arrow_csr = g.export_arrow_csr();
 ```
-  </Tab>
+</Tab>
 </Tabs>
 
 ---
 
-## 5. Apache GraphAr Parquet, Cloud Object Storage & `mmap` Arrow IPC
+## 2.1.4 GraphAr, Cloud Object Storage & IPC mmap
 
-For durable storage, multi-machine sharing, or instant server restarts, avoid re-parsing text CSVs:
-
-1. **Apache GraphAr (`export_graphar` / `import_graphar` / `scan_graphar` / `import_graphar_uri`)**
-   - Writes standard `graph.yml` metadata + Snappy-compressed Parquet chunks partitioned by source vertex ranges (`~85%` smaller than CSV, directly readable by DuckDB, Polars, and Spark).
-   - `import_graphar_uri("s3://bucket/path")` reads GraphAr directories straight from AWS S3, Alibaba Cloud OSS, Tencent COS, MinIO, or `http(s)://` using standard `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_ENDPOINT` / `AWS_REGION` credentials.
-2. **Arrow IPC `mmap` (`export_ipc` / `import_ipc_mmap` / `scan_ipc`)**
-   - Persists 64-byte-aligned CSR buffers directly to disk so `import_ipc_mmap` maps them from the OS page cache with near-zero startup latency.
+For durable archival, S3/OSS/COS object-store sharing, or sub-millisecond restarts, use **Apache GraphAr** (`export_graphar`, `import_graphar`, `scan_graphar`, `import_graphar_uri`) or **64B-aligned Arrow IPC** (`export_ipc`, `import_ipc_mmap`, `scan_ipc`).
 
 <Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
-  <Tab value="Python">
+<Tab value="Python">
 ```python
 import tidegraph as tg
 
@@ -392,8 +242,8 @@ g_ooc = tg.scan_graphar("./archive.graphar")
 g.export_ipc("./hot_snapshot/network")
 g_fast = tg.import_ipc_mmap("./hot_snapshot/network")
 ```
-  </Tab>
-  <Tab value="Rust">
+</Tab>
+<Tab value="Rust">
 ```rust
 use std::path::Path;
 use tidegraph as tg;
@@ -404,15 +254,14 @@ fn main() -> tg::Result<()> {
     g.export_graphar(Path::new("./archive.graphar"), 250_000)?;
     let _g_mem = tg::import_graphar(Path::new("./archive.graphar"))?;
     let _g_ooc = tg::scan_graphar(Path::new("./archive.graphar"))?;
-    // let _g_s3 = tg::import_graphar_uri("s3://my-bucket/graphs/archive.graphar")?;
 
     g.export_ipc(Path::new("./hot_snapshot/network"))?;
     let _g_fast = tg::import_ipc_mmap(Path::new("./hot_snapshot/network"))?;
     Ok(())
 }
 ```
-  </Tab>
-  <Tab value="Go">
+</Tab>
+<Tab value="Go">
 ```go
 ctx := context.Background()
 _ = g.ExportGraphAr(ctx, "./archive.graphar", 250_000)
@@ -423,8 +272,8 @@ _ = g.ExportIPC(ctx, "./hot_snapshot/network")
 gFast, _ := tidegraph.ImportIPCMmap(ctx, "./hot_snapshot/network")
 defer gFast.Close()
 ```
-  </Tab>
-  <Tab value="C++20">
+</Tab>
+<Tab value="C++20">
 ```cpp
 g.export_graphar("./archive.graphar", 250000);
 auto g_ooc = tidegraph::scan_graphar("./archive.graphar");
@@ -432,5 +281,5 @@ auto g_ooc = tidegraph::scan_graphar("./archive.graphar");
 g.export_ipc("./hot_snapshot/network");
 auto g_fast = tidegraph::import_ipc_mmap("./hot_snapshot/network");
 ```
-  </Tab>
+</Tab>
 </Tabs>

@@ -1,0 +1,10 @@
+{
+  "title": "3. 相似构图与经典算子",
+  "defaultOpen": true,
+  "collapsible": true,
+  "pages": [
+    "../guide/construction",
+    "../guide/algorithms",
+    "../guide/communities"
+  ]
+}

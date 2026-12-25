@@ -1,7 +1,0 @@
-{
-  "title": "API Reference",
-  "description": "Python, Go, C++20, Rust & C99 ABI",
-  "icon": "Code",
-  "root": true,
-  "pages": ["(languages)", "(native)"]
-}

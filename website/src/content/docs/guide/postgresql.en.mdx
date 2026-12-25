@@ -1,0 +1,173 @@
+---
+title: "2.2 PostgreSQL & pgvector"
+description: Zero-libpq PostgreSQL COPY (FORMAT BINARY) connector for streaming edge tables and pgvector embeddings directly into TideGraph and bulk-writing edges, scores, and community labels back.
+---
+
+Production knowledge graphs and AI embeddings frequently live in PostgreSQL with `pgvector`. TideGraph embeds a pure-Rust PostgreSQL binary `COPY` connector (enabled by default in Python wheels, prebuilt binaries, and `tidegraphd` images with zero system `libpq` dependency), eliminating temporary CSV staging and dual-database sync pipelines.
+
+## 2.2.1 Zero-libpq Binary COPY & Tenant Safety
+
+PostgreSQL remains your single transactional source of truth while TideGraph acts as a fast streaming projection and compute engine:
+
+| Function | Wire Protocol | Supported Column Types | Purpose |
+| --- | --- | --- | --- |
+| `import_pg` | `COPY (<query>) TO STDOUT (FORMAT BINARY)` | IDs: `INT2/4/8`, `UUID`, `TEXT/VARCHAR`; Weights: `FLOAT4/8`, `NUMERIC` | Streams edges directly into an in-memory 64B-aligned CSR (with optional `nodes_query` for degree-0 vertices) |
+| `scan_pg` | `COPY (<query>) TO STDOUT (FORMAT BINARY)` | Same as `import_pg` | Partitions larger-than-RAM tables into `< 16 MiB` disk buckets and mounts them in `< 1 MB` RAM |
+| `load_vectors_pg` | `COPY (<query>) TO STDOUT (FORMAT BINARY)` | `pgvector` `vector` / `halfvec`, plus `real[]` / `float8[]` | L2-normalizes embedding rows on the fly for `build_cosine_knn` |
+| `export_pg` | `COPY <table> FROM STDIN (FORMAT BINARY)` | `(src_id, dst_id, weight)` restoring original DB keys | Bulk-writes millions of constructed edges back in seconds |
+| `export_node_scores_pg` / `export_node_labels_pg` | `COPY <table> FROM STDIN (FORMAT BINARY)` | `(node_id, float4)` / `(node_id, int4)` | Bulk-writes PageRank/PPR scores or Leiden cluster IDs back to PG |
+
+> Multi-tenant safety: Always bind `WHERE tenant_id = '...'` in your application layer using a read-only database role. TideGraph executes `COPY (<query>) TO STDOUT` inside a `READ ONLY` transaction.
+
+---
+
+## 2.2.2 Streaming Edge Tables & Score Writeback
+
+Stream an edge query directly into `Graph` (preserving isolated vertices via `nodes_query`), run PageRank, and bulk-write scores back with original `UUID` keys preserved. For larger-than-RAM tables, swap `import_pg` for `scan_pg(..., cache_dir="./pg_cache")`.
+
+<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
+<Tab value="Python">
+```python
+import tidegraph as tg
+
+read_dsn = "host=127.0.0.1 port=5432 user=readonly password=secret dbname=app sslmode=disable"
+write_dsn = "host=127.0.0.1 port=5432 user=writer password=secret dbname=app sslmode=disable"
+
+g = tg.import_pg(
+    read_dsn,
+    "SELECT src_uuid, dst_uuid, weight FROM kg_edges WHERE tenant_id = 'acme'",
+    directed=True,
+    nodes_query="SELECT id FROM kg_nodes WHERE tenant_id = 'acme'",
+)
+pr = g.pagerank(alpha=0.85)
+g.export_node_scores_pg(write_dsn, "kg_node_scores (node_id, pagerank)", pr)
+```
+</Tab>
+<Tab value="Rust">
+```rust
+use tidegraph::{self as tg, PgEdgeOpts};
+
+fn main() -> tg::Result<()> {
+    let read_dsn = "host=127.0.0.1 port=5432 user=readonly password=secret dbname=app";
+    let write_dsn = "host=127.0.0.1 port=5432 user=writer password=secret dbname=app";
+
+    let pg_opts = PgEdgeOpts::new(true)
+        .with_nodes_query("SELECT id FROM kg_nodes WHERE tenant_id = 'acme'");
+    let g = tg::import_pg_with(
+        read_dsn,
+        "SELECT src_uuid, dst_uuid, weight FROM kg_edges WHERE tenant_id = 'acme'",
+        &pg_opts,
+    )?;
+
+    let pr = g.pagerank(0.85, 50, 1e-6)?;
+    g.export_node_scores_pg(write_dsn, "kg_node_scores (node_id, pagerank)", &pr.scores)?;
+    Ok(())
+}
+```
+</Tab>
+<Tab value="Go">
+```go
+ctx := context.Background()
+
+// Note: In CGO_ENABLED=0 remote mode, call client.MountSpace(Format: "pg") or client.RunPGPipeline
+g, err := tidegraph.ImportPGWithOptions(
+	ctx,
+	readDSN,
+	"SELECT src_uuid, dst_uuid, weight FROM kg_edges WHERE tenant_id = 'acme'",
+	tidegraph.PGEdgeOptions{
+		Directed:   true,
+		NodesQuery: "SELECT id FROM kg_nodes WHERE tenant_id = 'acme'",
+	},
+)
+if err != nil {
+	log.Fatal(err)
+}
+defer g.Close()
+
+scores, _ := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineAuto)
+_, _ = g.ExportNodeScoresPG(ctx, writeDSN, "kg_node_scores (node_id, pagerank)", scores)
+```
+</Tab>
+<Tab value="C++20">
+```cpp
+#include <tidegraph/tidegraph.hpp>
+
+tidegraph::PgEdgeOpts pg_opts{};
+pg_opts.directed = true;
+pg_opts.nodes_query = "SELECT id FROM kg_nodes WHERE tenant_id = 'acme'";
+
+auto g = tidegraph::import_pg(
+    read_dsn,
+    "SELECT src_uuid, dst_uuid, weight FROM kg_edges WHERE tenant_id = 'acme'",
+    pg_opts
+);
+auto scores = g.pagerank(0.85f);
+g.export_node_scores_pg(write_dsn, "kg_node_scores (node_id, pagerank)", scores);
+```
+</Tab>
+</Tabs>
+
+---
+
+## 2.2.3 pgvector Streaming & Bulk Writeback
+
+Pull `pgvector` embeddings directly into a `VectorSet`, build a Top-K Cosine similarity graph, run Leiden community detection, and stream both new KNN edges and cluster assignments back into PostgreSQL.
+
+<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
+<Tab value="Python">
+```python
+import tidegraph as tg
+
+vecs = tg.load_vectors_pg(
+    read_dsn,
+    "SELECT chunk_id, embedding FROM doc_chunks WHERE tenant_id = 'acme'",
+)
+knn = vecs.build_cosine_knn(top_k=16, threshold_tau=0.40)
+labels, _ = knn.leiden(resolution=1.0)
+
+knn.export_pg(write_dsn, "doc_knn_edges (src_id, dst_id, similarity)")
+knn.export_node_labels_pg(write_dsn, "doc_communities (chunk_id, community_id)", labels)
+```
+</Tab>
+<Tab value="Rust">
+```rust
+use tidegraph::{self as tg, BuildOpts};
+
+let vecs = tg::load_vectors_pg(
+    read_dsn,
+    "SELECT chunk_id, embedding FROM doc_chunks WHERE tenant_id = 'acme'",
+)?;
+let knn = vecs.build_cosine_knn(&BuildOpts::new(16, 0.40))?;
+let comm = knn.leiden(1.0)?;
+
+knn.export_pg(write_dsn, "doc_knn_edges (src_id, dst_id, similarity)")?;
+knn.export_node_labels_pg(write_dsn, "doc_communities (chunk_id, community_id)", &comm.labels)?;
+```
+</Tab>
+<Tab value="Go">
+```go
+vecs, err := tidegraph.LoadVectorsPG(ctx, readDSN, "SELECT chunk_id, embedding FROM doc_chunks")
+if err != nil {
+	log.Fatal(err)
+}
+defer vecs.Close()
+
+knn, _ := vecs.BuildCosineKNN(ctx, tidegraph.BuildOptions{TopK: 16, Threshold: 0.40})
+defer knn.Close()
+labels, _, _ := knn.Leiden(ctx, 1.0, tidegraph.EngineAuto)
+
+_, _ = knn.ExportPG(ctx, writeDSN, "doc_knn_edges (src_id, dst_id, similarity)")
+_, _ = knn.ExportNodeLabelsPG(ctx, writeDSN, "doc_communities (chunk_id, community_id)", labels)
+```
+</Tab>
+<Tab value="C++20">
+```cpp
+auto vecs = tidegraph::load_vectors_pg(read_dsn, "SELECT chunk_id, embedding FROM doc_chunks");
+auto knn = vecs.build_cosine_knn(16, 0.40f);
+auto [labels, q] = knn.leiden(1.0f);
+
+knn.export_pg(write_dsn, "doc_knn_edges (src_id, dst_id, similarity)");
+knn.export_node_labels_pg(write_dsn, "doc_communities (chunk_id, community_id)", labels);
+```
+</Tab>
+</Tabs>

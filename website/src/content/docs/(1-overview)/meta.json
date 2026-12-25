@@ -1,0 +1,11 @@
+{
+  "title": "1. 概览与核心架构",
+  "defaultOpen": true,
+  "collapsible": true,
+  "pages": [
+    "../guide/overview",
+    "../guide/quickstart",
+    "../architecture/internals",
+    "../architecture/tech-stack"
+  ]
+}

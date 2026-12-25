@@ -1,0 +1,10 @@
+{
+  "title": "3. Graph Construction & Operators",
+  "defaultOpen": true,
+  "collapsible": true,
+  "pages": [
+    "../guide/construction",
+    "../guide/algorithms",
+    "../guide/communities"
+  ]
+}

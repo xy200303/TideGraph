@@ -1,6 +1,0 @@
-{
-  "title": "单机扩展与加速",
-  "defaultOpen": true,
-  "collapsible": true,
-  "pages": ["../out-of-core", "../gpu-acceleration"]
-}
