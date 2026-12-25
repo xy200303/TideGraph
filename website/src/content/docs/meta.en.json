@@ -1,27 +1,3 @@
 {
-  "pages": [
-    "---Getting started---",
-    "guide/overview",
-    "guide/quickstart",
-    "guide/loading-graphs",
-    "guide/algorithms",
-    "guide/programmable",
-    "guide/dynamic-and-rag",
-    "---Scaling, GPU & server---",
-    "scale/out-of-core",
-    "scale/gpu-acceleration",
-    "scale/server",
-    "scale/distributed",
-    "---Language SDKs & full API---",
-    "sdk/python",
-    "sdk/rust",
-    "sdk/go",
-    "sdk/cpp",
-    "sdk/c-abi",
-    "---Architecture, tech stack & benchmarks---",
-    "architecture/internals",
-    "architecture/tech-stack",
-    "architecture/benchmarks",
-    "architecture/llm-retrieval"
-  ]
+  "pages": ["guide", "scale", "sdk", "architecture"]
 }

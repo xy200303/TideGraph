@@ -1,0 +1,7 @@
+{
+  "title": "规模与部署",
+  "description": "核外流式、GPU 加速、服务端与分布式",
+  "icon": "Layers",
+  "root": true,
+  "pages": ["(single-node)", "(cluster)"]
+}

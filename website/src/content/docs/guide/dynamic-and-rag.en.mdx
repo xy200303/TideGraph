@@ -1,15 +1,15 @@
 ---
-icon: Sparkles
-title: Dynamic Delta, GraphRAG, Causal & Visualization
-description: Live zero-base-copy edge mutations (DeltaOverlay), portable RoaringBitmap tenant masks, embedded redb MetaStore dictionaries, hub-damped GraphRAG context_subgraph, monotonic temporal causal_subgraph, and WebGL HTML visualization.
+title: Dynamic & Subgraph RAG
+description: Live zero-base-copy edge mutations (DeltaOverlay), embedded redb MetaStore dictionaries, portable RoaringBitmap tenant masks, hub-damped GraphRAG context_subgraph, and monotonic temporal causal_subgraph.
 ---
 
-Shipping graph analytics in live production systems—such as enterprise GraphRAG, agent memory, or financial/incident root-cause tracing—raises five practical requirements:
+Shipping graph analytics in live production systems—such as enterprise GraphRAG, agent memory, or financial and incident root-cause tracing—raises four core online requirements:
 1. **Continuous live edits**: Dozens of edges arrive or disappear every minute, and re-importing 50 million edges on every edit is far too slow;
 2. **Multi-tenant & ACL filtering**: Different users or tenants are allowed to traverse different vertex subsets of the same shared graph;
 3. **LLM context-window blowup**: Naive 2-hop expansion around an anchor immediately hits a 50,000-degree super-hub and dumps tens of thousands of irrelevant entities into the prompt;
-4. **Time cannot run backward**: Along a causal chain (money flow or cascading microservice alerts), hop `k + 1` must not happen earlier than hop `k`;
-5. **Instant visual inspection**: Engineers need a one-line export to inspect communities and rankings interactively in a browser.
+4. **Time cannot run backward**: Along a causal chain (money flow or cascading microservice alerts), hop `k + 1` must not happen earlier than hop `k`.
+
+(For standalone WebGL HTML and Jupyter graph rendering, see the next section: [Graph Visualization](/en/guide/visualization).)
 
 ---
 
@@ -308,78 +308,3 @@ causal = g.causal_subgraph(
 print("Valid causal chain:", [(n.node_id, n.earliest_arrival_ts_ms) for n in causal.nodes])
 # Only [(0, 1000), (1, 1000), (2, 2500)] are returned!
 ```
-
----
-
-## 5. Interactive Cosmograph WebGL Visualization (`export_html`)
-
-`export_html` serializes a graph into a standalone single-file `@cosmograph/cosmos` WebGL GPU viewer supporting 100K+ vertices, search, community coloring, score sizing, and hover tooltips.
-
-**Pure serialization contract**: `export_html` never triggers hidden layout or clustering computations behind your back—it serializes only the `communities`, `node_scores`, and `coords` (optionally precomputed via `g.layout_forceatlas2()`) that you explicitly pass.
-
-<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
-  <Tab value="Python">
-```python
-import tidegraph as tg
-
-g = tg.import_csv("edges.csv", directed=False)
-scores = g.pagerank(alpha=0.85)
-labels, _ = g.leiden(resolution=1.0)
-xs, ys = g.layout_forceatlas2(iterations=120, communities=labels)
-
-g.export_html(
-    "communities.html",
-    title="Community & Centrality Explorer",
-    coords=(xs, ys),
-    communities=labels,
-    node_scores=scores,
-    max_nodes=100_000,
-    max_edges=500_000,
-    dark_mode=True,
-    open_browser=False,
-)
-```
-  </Tab>
-  <Tab value="Rust">
-```rust
-use std::path::Path;
-use tidegraph::VizOpts;
-
-let pr = g.pagerank(0.85, 50, 1e-6)?;
-let comm = g.leiden(1.0)?;
-let layout = g.layout_forceatlas2(120, Some(&comm.labels))?;
-
-let viz = VizOpts::new()
-    .with_title("Community & Centrality Explorer")
-    .with_coords(&layout.xs, &layout.ys)
-    .with_communities(&comm.labels)
-    .with_node_scores(&pr.scores);
-g.export_html_with(Path::new("communities.html"), &viz)?;
-```
-  </Tab>
-  <Tab value="Go">
-```go
-scores, _ := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineAuto)
-labels, _, _ := g.Leiden(ctx, 1.0, tidegraph.EngineAuto)
-xs, ys, _ := g.LayoutForceAtlas2(ctx, 120, labels)
-
-_ = g.ExportHTML(ctx, "communities.html", tidegraph.HTMLExportOptions{
-	MaxNodes:    100_000,
-	MaxEdges:    500_000,
-	Communities: labels,
-	NodeScores:  scores,
-	CoordsX:     xs,
-	CoordsY:     ys,
-})
-```
-  </Tab>
-  <Tab value="C++20">
-```cpp
-auto scores = g.pagerank(0.85f);
-auto [labels, q] = g.leiden(1.0f);
-auto [xs, ys] = g.layout_forceatlas2(120, labels);
-
-g.export_html("communities.html", 100000, 500000, labels, scores, xs, ys);
-```
-  </Tab>
-</Tabs>

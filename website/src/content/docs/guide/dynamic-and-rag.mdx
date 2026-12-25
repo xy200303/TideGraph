@@ -1,17 +1,15 @@
 ---
-icon: Sparkles
-title: 动态图、GraphRAG、时序因果与可视化
-description: 在线增量加减边（DeltaOverlay）、RoaringBitmap 多租户权限过滤、嵌入式 redb 节点字典、大模型防爆窗核心子图（context_subgraph）、时序因果路径追踪（causal_subgraph）以及 WebGL 交互式网页导出。
+title: 动态更新与子图检索
+description: 在线零底图复制增量加减边（DeltaOverlay）、嵌入式 redb 节点字典、RoaringBitmap 多租户权限掩码、GraphRAG 防爆窗核心子图（context_subgraph）与时序单调因果追踪（causal_subgraph）。
 ---
 
-把图计算放进真实线上业务（比如企业知识图谱、智能体记忆检索、风控资金追踪）时，往往会碰到五个非常具体的问题：
+把图计算放进真实线上业务（比如企业知识图谱、智能体记忆检索、风控资金追踪）时，往往会碰到四个核心工程问题：
 1. **图一直在变**：每分钟都有几十条新边进来或旧边删掉，每次都重导几千万条边太慢；
 2. **多租户与权限隔离**：不同部门或不同租户能看到的节点范围不一样，但又不想给每个查询复制一份子图；
 3. **大模型爆窗（Super-Hub Explosion）**：知识图谱里只要碰到一个挂了 5 万条边的热门大户节点（比如“北京市”“核心网关”），普通 2 跳查询就会拉出几万个无关节点把 Prompt 撑爆；
-4. **时间不能倒流**：查风险传导或资金流向时，后一跳发生的时间绝不能早于前一跳；
-5. **结果要能给人看**：算完社区和重要度，最好一行代码就能打开网页拖拽查看。
+4. **时间不能倒流**：查风险传导或资金流向时，后一跳发生的时间绝不能早于前一跳。
 
-这一章把 TideGraph 针对这五个场景准备的接口一次讲清楚。
+这一章把 TideGraph 针对这四个在线检索场景准备的接口一次讲清楚（如需将检索或社区结果导出为交互式网页，请参见下一节 [交互式图可视化](/guide/visualization)）。
 
 ---
 
@@ -328,85 +326,3 @@ causal = g.causal_subgraph(
 print("合法因果到达节点:", [(n.node_id, n.earliest_arrival_ts_ms) for n in causal.nodes])
 # 输出只包含 [(0, 1000), (1, 1000), (2, 2500)]，节点 3 和 4 被精准挡在门外！
 ```
-
----
-
-## 五、Cosmograph WebGL 交互式网页可视化（`export_html`）
-
-TideGraph 内置了基于 `@cosmograph/cosmos`（WebGL GPU 加速渲染）的独立 HTML 导出器，十万级节点也能在浏览器里流畅缩放、搜索节点名称、悬停查看度数/社区/得分与节点属性。
-
-**设计原则：导出就是纯序列化导出，绝不偷偷在后台跑隐藏算法**。如果你传了 `communities` 就按社区上色，传了 `node_scores` 就按分数缩放节点大小，传了 `coords`（可由 `g.layout_forceatlas2()` 显式计算）就按给定坐标落位；没传的参数不做多余计算，毫秒级写完 HTML 文件。
-
-<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
-  <Tab value="Python">
-```python
-import tidegraph as tg
-
-g = tg.import_csv("edges.csv", directed=False)
-scores = g.pagerank(alpha=0.85)
-labels, _ = g.leiden(resolution=1.0)
-
-# 可选：显式在 Rust 多核 CPU 上预计算 2D ForceAtlas2 初始布局坐标
-xs, ys = g.layout_forceatlas2(iterations=120, communities=labels)
-
-# 1. 导出独立单文件 HTML（open_browser=True 会自动打开系统默认浏览器）
-g.export_html(
-    "communities.html",
-    title="社区发现与核心节点视图",
-    coords=(xs, ys),
-    communities=labels,
-    node_scores=scores,
-    max_nodes=100_000,
-    max_edges=500_000,
-    dark_mode=True,
-    open_browser=False,
-)
-
-# 2. 若在 Jupyter Notebook 中且安装了 `pip install cosmograph`，也可直接生成内嵌交互组件：
-# widget = g.to_cosmograph(communities=labels, node_scores=scores)
-```
-  </Tab>
-  <Tab value="Rust">
-```rust
-use std::path::Path;
-use tidegraph::VizOpts;
-
-let pr = g.pagerank(0.85, 50, 1e-6)?;
-let comm = g.leiden(1.0)?;
-let layout = g.layout_forceatlas2(120, Some(&comm.labels))?;
-
-let viz = VizOpts::new()
-    .with_title("社区发现与核心节点视图")
-    .with_coords(&layout.xs, &layout.ys)
-    .with_communities(&comm.labels)
-    .with_node_scores(&pr.scores)
-    .with_dark_mode(true);
-g.export_html_with(Path::new("communities.html"), &viz)?;
-```
-  </Tab>
-  <Tab value="Go">
-```go
-scores, _ := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineAuto)
-labels, _, _ := g.Leiden(ctx, 1.0, tidegraph.EngineAuto)
-xs, ys, _ := g.LayoutForceAtlas2(ctx, 120, labels)
-
-_ = g.ExportHTML(ctx, "communities.html", tidegraph.HTMLExportOptions{
-	MaxNodes:    100_000,
-	MaxEdges:    500_000,
-	Communities: labels,
-	NodeScores:  scores,
-	CoordsX:     xs,
-	CoordsY:     ys,
-})
-```
-  </Tab>
-  <Tab value="C++20">
-```cpp
-auto scores = g.pagerank(0.85f);
-auto [labels, q] = g.leiden(1.0f);
-auto [xs, ys] = g.layout_forceatlas2(120, labels);
-
-g.export_html("communities.html", 100000, 500000, labels, scores, xs, ys);
-```
-  </Tab>
-</Tabs>

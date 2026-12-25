@@ -1,27 +1,3 @@
 {
-  "pages": [
-    "---开始使用---",
-    "guide/overview",
-    "guide/quickstart",
-    "guide/loading-graphs",
-    "guide/algorithms",
-    "guide/programmable",
-    "guide/dynamic-and-rag",
-    "---规模、加速与服务端---",
-    "scale/out-of-core",
-    "scale/gpu-acceleration",
-    "scale/server",
-    "scale/distributed",
-    "---多语言 SDK 与完整 API---",
-    "sdk/python",
-    "sdk/rust",
-    "sdk/go",
-    "sdk/cpp",
-    "sdk/c-abi",
-    "---项目架构、技术选型与评测---",
-    "architecture/internals",
-    "architecture/tech-stack",
-    "architecture/benchmarks",
-    "architecture/llm-retrieval"
-  ]
+  "pages": ["guide", "scale", "sdk", "architecture"]
 }

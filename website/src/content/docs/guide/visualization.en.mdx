@@ -1,0 +1,128 @@
+---
+title: Graph Visualization
+description: Precompute multi-core 2D ForceAtlas2 coordinates (layout_forceatlas2) and serialize 100K-vertex graphs into standalone Cosmograph WebGL HTML explorers (export_html) or Jupyter widgets (to_cosmograph).
+---
+
+After running community detection, centrality ranking, or subgraph retrieval, inspecting the topology visually helps verify cluster boundaries, bridge vertices, and unexpected anomalies.
+
+TideGraph includes a built-in WebGL graph exporter powered by `@cosmograph/cosmos`, rendering 100,000+ vertices and 500,000+ edges smoothly in a standard browser with vertex search, 1-hop neighborhood highlighting, and hover tooltips showing degree, community label, score, and attached Arrow properties.
+
+---
+
+## 1. Pure Serialization Contract (No Hidden Compute)
+
+Many graph libraries silently trigger expensive force-directed layouts or clustering passes when you call a plotting function. TideGraph strictly separates **computation** from **serialization**:
+
+- **`export_html` performs pure serialization only**:
+  - Pass `communities` to color vertices by cluster ID;
+  - Pass `node_scores` to scale vertex radii by centrality score;
+  - Pass `coords=(xs, ys)` to place vertices immediately at precomputed 2D coordinates;
+  - Omitted arguments never trigger hidden background algorithms, writing the standalone `.html` file in milliseconds.
+
+---
+
+## 2. Multi-Core ForceAtlas2 Layout Precomputation (`layout_forceatlas2`)
+
+To open the viewer with clusters already settled into clean 2D positions, call `g.layout_forceatlas2` explicitly on multi-core Rust CPU threads first:
+
+| Parameter | Default | Description |
+| --- | --- | --- |
+| `iterations` | `100` | Number of ForceAtlas2 iterations (`80..150` converges cleanly on medium graphs) |
+| `communities` | `None` | Optional cluster label array (such as `leiden` output) adding intra-community attraction |
+
+---
+
+## 3. Standalone HTML Export & Jupyter Widget
+
+### `export_html` Parameters
+
+| Parameter | Default | Description |
+| --- | --- | --- |
+| `path` | required | Destination `.html` file path (single self-contained file shareable across machines) |
+| `title` | `"TideGraph Explorer"` | Top header title displayed inside the viewer |
+| `coords` | `None` | Optional `(xs, ys)` initial 2D coordinates; if omitted, browser WebGL runs live layout |
+| `communities` | `None` | Optional discrete vertex labels controlling color groups |
+| `node_scores` | `None` | Optional continuous vertex scores (e.g. `pagerank` / `ppr`) controlling node size |
+| `max_nodes` / `max_edges` | `100_000` / `500_000` | Safety caps preventing accidental browser GPU memory exhaustion |
+| `dark_mode` | `True` | Dark or light canvas theme |
+| `open_browser` | `False` | Automatically launch the system default browser after writing the file |
+
+### Four-Language Examples
+
+<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
+<Tab value="Python">
+```python
+import tidegraph as tg
+
+g = tg.import_csv("edges.csv", directed=False)
+scores = g.pagerank(alpha=0.85)
+labels, _ = g.leiden(resolution=1.0)
+
+# 1. Optional: precompute 2D ForceAtlas2 layout coordinates on multi-core Rust CPU
+xs, ys = g.layout_forceatlas2(iterations=120, communities=labels)
+
+# 2. Export a standalone single-file HTML viewer
+g.export_html(
+    "communities.html",
+    title="Community & Centrality Explorer",
+    coords=(xs, ys),
+    communities=labels,
+    node_scores=scores,
+    max_nodes=100_000,
+    max_edges=500_000,
+    dark_mode=True,
+    open_browser=False,
+)
+
+# 3. Inside JupyterLab / Notebook (with `pip install cosmograph` installed):
+# widget = g.to_cosmograph(communities=labels, node_scores=scores)
+```
+</Tab>
+<Tab value="Rust">
+```rust
+use std::path::Path;
+use tidegraph::{self as tg, VizOpts};
+
+fn main() -> tg::Result<()> {
+    let g = tg::import_csv(Path::new("edges.csv"), true, b',', false)?;
+    let pr = g.pagerank(0.85, 50, 1e-6)?;
+    let comm = g.leiden(1.0)?;
+    let layout = g.layout_forceatlas2(120, Some(&comm.labels))?;
+
+    let viz = VizOpts::new()
+        .with_title("Community & Centrality Explorer")
+        .with_coords(&layout.xs, &layout.ys)
+        .with_communities(&comm.labels)
+        .with_node_scores(&pr.scores)
+        .with_dark_mode(true);
+    g.export_html_with(Path::new("communities.html"), &viz)?;
+    Ok(())
+}
+```
+</Tab>
+<Tab value="Go">
+```go
+scores, _ := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineAuto)
+labels, _, _ := g.Leiden(ctx, 1.0, tidegraph.EngineAuto)
+xs, ys, _ := g.LayoutForceAtlas2(ctx, 120, labels)
+
+err := g.ExportHTML(ctx, "communities.html", tidegraph.HTMLExportOptions{
+	MaxNodes:    100_000,
+	MaxEdges:    500_000,
+	Communities: labels,
+	NodeScores:  scores,
+	CoordsX:     xs,
+	CoordsY:     ys,
+})
+```
+</Tab>
+<Tab value="C++20">
+```cpp
+auto scores = g.pagerank(0.85f);
+auto [labels, q] = g.leiden(1.0f);
+auto [xs, ys] = g.layout_forceatlas2(120, labels);
+
+g.export_html("communities.html", 100000, 500000, labels, scores, xs, ys);
+```
+</Tab>
+</Tabs>

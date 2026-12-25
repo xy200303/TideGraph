@@ -1,0 +1,6 @@
+{
+  "title": "在线图谱与可视化",
+  "defaultOpen": true,
+  "collapsible": true,
+  "pages": ["../dynamic-and-rag", "../visualization"]
+}

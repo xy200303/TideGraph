@@ -29,6 +29,7 @@ const expectedPaths = [
   '/guide/algorithms',
   '/guide/programmable',
   '/guide/dynamic-and-rag',
+  '/guide/visualization',
   '/scale/out-of-core',
   '/scale/gpu-acceleration',
   '/scale/server',

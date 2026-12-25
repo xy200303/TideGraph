@@ -1,0 +1,6 @@
+{
+  "title": "System Design",
+  "defaultOpen": true,
+  "collapsible": true,
+  "pages": ["../internals", "../tech-stack"]
+}

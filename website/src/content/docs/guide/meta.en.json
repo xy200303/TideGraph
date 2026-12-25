@@ -1,0 +1,7 @@
+{
+  "title": "User Guide",
+  "description": "Quickstart, storage, algorithms & visualization",
+  "icon": "BookOpen",
+  "root": true,
+  "pages": ["(intro)", "(computation)", "(online)"]
+}

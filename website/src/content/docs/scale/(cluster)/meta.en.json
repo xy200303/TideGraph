@@ -1,0 +1,6 @@
+{
+  "title": "Server & Distributed",
+  "defaultOpen": true,
+  "collapsible": true,
+  "pages": ["../server", "../distributed"]
+}

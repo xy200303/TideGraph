@@ -1,0 +1,6 @@
+{
+  "title": "系统设计与选型",
+  "defaultOpen": true,
+  "collapsible": true,
+  "pages": ["../internals", "../tech-stack"]
+}

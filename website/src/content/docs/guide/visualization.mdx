@@ -1,0 +1,128 @@
+---
+title: 交互式图可视化
+description: 显式预计算多核 ForceAtlas2 二维力导向坐标（layout_forceatlas2），并将十万级节点图谱导出为独立单文件 Cosmograph WebGL 交互网页（export_html）或 Jupyter 内嵌组件（to_cosmograph）。
+---
+
+做完社区发现、重要度排名或子图抽取后，往往需要把图直接打开看一眼：社区分得合不合理、核心桥梁节点落在什么位置、邻域里有哪些异常连接。
+
+TideGraph 内置了基于 `@cosmograph/cosmos`（WebGL GPU 加速渲染）的图可视化导出器，十万级节点与五十万条边也能在普通浏览器里流畅缩放、按名称搜索节点、点击高亮一度邻域，以及悬停查看度数、社区编号、算子得分与附加属性。
+
+---
+
+## 一、纯序列化原则：导出绝不偷偷跑算法
+
+很多图工具在调“画图”函数时会在后台悄悄跑几十秒力导向布局或社区聚类，图稍微大一点就会卡死。TideGraph 严格把**计算**和**导出**拆开：
+
+- **`export_html` 只做纯序列化写出**：
+  - 传入了 `communities` 就按社区编号自动配色；
+  - 传入了 `node_scores` 就按分数值线性/对数缩放节点半径；
+  - 传入了 `coords=(xs, ys)` 就直接按给定二维坐标落位（打开网页即刻成型，无需重新收敛）；
+  - 没传的字段绝不在后台偷偷触发隐藏计算，毫秒级写完独立 `.html` 文件。
+
+---
+
+## 二、多核 ForceAtlas2 二维布局预计算（`layout_forceatlas2`）
+
+如果你希望打开网页时节点已经按社区团簇排布好，可以先显式调用 `g.layout_forceatlas2` 在 Rust 多核 CPU 上预计算二维坐标 `(xs, ys)`：
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `iterations` | `100` | 力导向迭代轮数；几千节点取 `80 ~ 150` 即可稳定收敛 |
+| `communities` | `None` | 可选社区标签数组（如 `leiden` 的输出），传入后同社区节点会获得额外内聚引力，团簇边界更清晰 |
+
+---
+
+## 三、导出独立单文件 HTML 与 Jupyter 组件
+
+### `export_html` 参数说明
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `path` | 必填 | 输出 `.html` 文件路径（单文件自包含，可直接发给同事在浏览器双击打开） |
+| `title` | `"TideGraph Explorer"` | 网页顶部标题栏文字 |
+| `coords` | `None` | 可选 `(xs, ys)` 初始二维坐标数组；不传则由浏览器端 WebGL 实时跑力导向 |
+| `communities` | `None` | 可选节点离散分类/社区标签数组（决定节点颜色分组） |
+| `node_scores` | `None` | 可选节点连续得分数组（如 `pagerank` / `ppr`，决定节点半径大小） |
+| `max_nodes` / `max_edges` | `100_000` / `500_000` | 最大导出节点与边上限，防止超大底图一次性撑爆浏览器显存 |
+| `dark_mode` | `True` | 默认深色画布或浅色画布 |
+| `open_browser` | `False` | 写完文件后是否自动唤起系统默认浏览器打开 |
+
+### 四语言完整调用示例
+
+<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
+<Tab value="Python">
+```python
+import tidegraph as tg
+
+g = tg.import_csv("edges.csv", directed=False)
+scores = g.pagerank(alpha=0.85)
+labels, _ = g.leiden(resolution=1.0)
+
+# 1. 可选：在 Rust 多核 CPU 上显式预计算 2D ForceAtlas2 布局坐标
+xs, ys = g.layout_forceatlas2(iterations=120, communities=labels)
+
+# 2. 导出独立单文件 HTML（open_browser=True 会直接打开默认浏览器）
+g.export_html(
+    "communities.html",
+    title="社区结构与核心节点视图",
+    coords=(xs, ys),
+    communities=labels,
+    node_scores=scores,
+    max_nodes=100_000,
+    max_edges=500_000,
+    dark_mode=True,
+    open_browser=False,
+)
+
+# 3. 在 JupyterLab / Notebook 中（安装 `pip install cosmograph` 后）可直接生成内嵌交互画布：
+# widget = g.to_cosmograph(communities=labels, node_scores=scores)
+```
+</Tab>
+<Tab value="Rust">
+```rust
+use std::path::Path;
+use tidegraph::{self as tg, VizOpts};
+
+fn main() -> tg::Result<()> {
+    let g = tg::import_csv(Path::new("edges.csv"), true, b',', false)?;
+    let pr = g.pagerank(0.85, 50, 1e-6)?;
+    let comm = g.leiden(1.0)?;
+    let layout = g.layout_forceatlas2(120, Some(&comm.labels))?;
+
+    let viz = VizOpts::new()
+        .with_title("社区结构与核心节点视图")
+        .with_coords(&layout.xs, &layout.ys)
+        .with_communities(&comm.labels)
+        .with_node_scores(&pr.scores)
+        .with_dark_mode(true);
+    g.export_html_with(Path::new("communities.html"), &viz)?;
+    Ok(())
+}
+```
+</Tab>
+<Tab value="Go">
+```go
+scores, _ := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineAuto)
+labels, _, _ := g.Leiden(ctx, 1.0, tidegraph.EngineAuto)
+xs, ys, _ := g.LayoutForceAtlas2(ctx, 120, labels)
+
+err := g.ExportHTML(ctx, "communities.html", tidegraph.HTMLExportOptions{
+	MaxNodes:    100_000,
+	MaxEdges:    500_000,
+	Communities: labels,
+	NodeScores:  scores,
+	CoordsX:     xs,
+	CoordsY:     ys,
+})
+```
+</Tab>
+<Tab value="C++20">
+```cpp
+auto scores = g.pagerank(0.85f);
+auto [labels, q] = g.leiden(1.0f);
+auto [xs, ys] = g.layout_forceatlas2(120, labels);
+
+g.export_html("communities.html", 100000, 500000, labels, scores, xs, ys);
+```
+</Tab>
+</Tabs>

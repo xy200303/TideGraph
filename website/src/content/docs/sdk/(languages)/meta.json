@@ -1,0 +1,6 @@
+{
+  "title": "多语言 SDK",
+  "defaultOpen": true,
+  "collapsible": true,
+  "pages": ["../python", "../go", "../cpp"]
+}

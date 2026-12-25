@@ -1,0 +1,7 @@
+{
+  "title": "架构与评测",
+  "description": "系统架构、技术选型与实验评测报告",
+  "icon": "Blocks",
+  "root": true,
+  "pages": ["(design)", "(evaluation)"]
+}

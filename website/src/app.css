@@ -106,6 +106,28 @@
   background: var(--tg-soft);
 }
 
+/* Monograph-style hierarchy for Notebook top tabs & multi-level chapter tree */
+#nd-subnav [data-header-tabs] a {
+  font-size: .875rem;
+  letter-spacing: -.01em;
+}
+
+#nd-sidebar button[aria-expanded] {
+  color: var(--tg-ink);
+  font-weight: 600;
+  font-size: .84rem;
+  letter-spacing: -.01em;
+  margin-top: .35rem;
+}
+
+#nd-sidebar div:first-child > button[aria-expanded] {
+  margin-top: 0;
+}
+
+#nd-sidebar a[data-active='true'] {
+  font-weight: 600;
+}
+
 .prose {
   line-height: 1.82;
   overflow-wrap: anywhere;

@@ -1,0 +1,6 @@
+{
+  "title": "Evaluation & Index",
+  "defaultOpen": true,
+  "collapsible": true,
+  "pages": ["../benchmarks", "../llm-retrieval"]
+}

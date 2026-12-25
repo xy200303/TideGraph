@@ -1,0 +1,7 @@
+{
+  "title": "Architecture & Benchmarks",
+  "description": "Internals, trade-offs & empirical evaluation",
+  "icon": "Blocks",
+  "root": true,
+  "pages": ["(design)", "(evaluation)"]
+}

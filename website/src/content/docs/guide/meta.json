@@ -1,0 +1,7 @@
+{
+  "title": "使用指南",
+  "description": "从入门、数据接入到图算子与可视化",
+  "icon": "BookOpen",
+  "root": true,
+  "pages": ["(intro)", "(computation)", "(online)"]
+}

@@ -1,0 +1,6 @@
+{
+  "title": "Data & Computation",
+  "defaultOpen": true,
+  "collapsible": true,
+  "pages": ["../loading-graphs", "../algorithms", "../programmable"]
+}
