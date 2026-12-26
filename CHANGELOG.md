@@ -12,6 +12,20 @@ wheel when aligned with core) and `sdks/go/vX.Y.Z` (Go subdirectory module); SDK
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-12-26
+
+### Added
+
+- Upgraded built-in single-file interactive HTML graph visualization (`export_html`, `to_html`, `crates/runtime/src/viz_template.html`) to the `@cosmos.gl/graph@3.6.2` (MIT / Apache-2.0) WebGL2 Nebula Atlas workspace:
+  - Continuous swirling cosmic nebula particle synthesis (`~240K` WebGL2 GPU particles combining 3-arm logarithmic spiral cluster clouds with cross-community quadratic-arch filament streams), crisp white-ringed hub beacons (`○`) with minimum-separation anti-clumping relaxation, breathing star-core halos, curved Bezier comet pulses, and collision-free haloed HiDPI Canvas2D typography.
+  - Multi-view exploration header (`全景` overview, `局部邻域` 1–2 hop concentric orbit inspection, `探索路径` client-side CSR unweighted BFS & weighted Dijkstra shortest-path solver, and `社区超图` community coupling supergraph drill-down), `/` instant search combobox, single-row community filter pills, and non-disruptive floating right-hand hub/property inspector sheet.
+  - Floating bottom control dock with live statistics receipt, 3-tier density toggle (`核心骨架` / `拓扑网络` / `星云视图`), `深空` / `浅色` theme toggle, `动效` simulation switch, visual tuning sliders, composite HiDPI PNG snapshot export, `< 30 ms` synchronous Canvas2D first-paint preview, and offline air-gapped Canvas2D fallback.
+- Added multi-community Nebula Atlas example (`crates/tidegraph/examples/viz_atlas.rs`).
+
+### Changed
+
+- Balanced `layout_forceatlas2` (`crates/runtime/src/viz.rs`) short-range personal-space repulsion, closed-form annular cluster seeding, and linear ForceAtlas2 central gravity so multi-community topologies form cohesive interlocking galaxies without intra-cluster hub overlap while strictly preserving zero-compute `export_html` serialization.
+
 ## [0.5.4] - 2026-12-26
 
 ### Added
@@ -373,7 +387,14 @@ wheel when aligned with core) and `sdks/go/vX.Y.Z` (Go subdirectory module); SDK
 - First public release: Rust core with 64-byte-aligned CSR, similarity kernels, GPU and Flight ring
   tracks, and the Python, Go and C++ SDKs.
 
-[Unreleased]: https://github.com/xy200303/TideGraph/compare/v0.4.5...HEAD
+[Unreleased]: https://github.com/xy200303/TideGraph/compare/v0.5.5...HEAD
+[0.5.5]: https://github.com/xy200303/TideGraph/compare/v0.5.4...v0.5.5
+[0.5.4]: https://github.com/xy200303/TideGraph/compare/v0.5.3...v0.5.4
+[0.5.3]: https://github.com/xy200303/TideGraph/compare/v0.5.2...v0.5.3
+[0.5.2]: https://github.com/xy200303/TideGraph/compare/v0.5.1...v0.5.2
+[0.5.1]: https://github.com/xy200303/TideGraph/compare/v0.5.0...v0.5.1
+[0.5.0]: https://github.com/xy200303/TideGraph/compare/v0.4.6...v0.5.0
+[0.4.6]: https://github.com/xy200303/TideGraph/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/xy200303/TideGraph/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/xy200303/TideGraph/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/xy200303/TideGraph/compare/v0.4.2...v0.4.3

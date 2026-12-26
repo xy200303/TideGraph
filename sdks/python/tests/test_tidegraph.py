@@ -560,7 +560,7 @@ def test_zero_copy_views_arrow_pycapsule_dynamic_temporal_and_f16_knn() -> None:
 
     # Pure zero-compute HTML export: no hidden community or layout algorithm runs automatically
     raw_html = g_arrow.to_html(title="Raw Graph View", dark_mode=True)
-    assert "@cosmograph/cosmos@2.6.1" in raw_html
+    assert "@cosmos.gl/graph@3.6.2" in raw_html
     assert '"has_communities":false' in raw_html
     assert '"has_coords":false' in raw_html
     assert "Raw Graph View" in raw_html
@@ -577,7 +577,7 @@ def test_zero_copy_views_arrow_pycapsule_dynamic_temporal_and_f16_knn() -> None:
         communities=labels,
         dark_mode=True,
     )
-    assert "@cosmograph/cosmos@2.6.1" in comm_html
+    assert "@cosmos.gl/graph@3.6.2" in comm_html
     assert '"has_communities":true' in comm_html
     assert '"has_coords":true' in comm_html
 

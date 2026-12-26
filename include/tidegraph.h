@@ -10,8 +10,8 @@
 /* Library version. scripts/check_versions.py keeps it equal to the workspace Cargo.toml. */
 #define TG_VERSION_MAJOR 0
 #define TG_VERSION_MINOR 5
-#define TG_VERSION_PATCH 4
-#define TG_VERSION_STRING "0.5.4"
+#define TG_VERSION_PATCH 5
+#define TG_VERSION_STRING "0.5.5"
 
 #ifdef __cplusplus
 extern "C" {
@@ -760,7 +760,7 @@ TgStatus tg_graph_node_names(
 
 void tg_node_names_free(char** names, size_t count);
 
-/* Pure zero-compute Cosmograph (@cosmograph/cosmos) HTML export & explicit 2D ForceAtlas2 layout.
+/* Pure zero-compute Cosmos.gl (@cosmos.gl/graph) HTML export & explicit 2D ForceAtlas2 layout.
    Optional `coords_x`/`coords_y`, `communities`, and `node_scores` may be NULL or length `attr_len == num_nodes`. */
 TgStatus tg_export_html(
     const TgGraph* graph,

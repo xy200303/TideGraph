@@ -222,8 +222,8 @@ def export_html(
     dark_mode: bool = True,
     open_browser: bool = False,
 ) -> str:
-    """Pure zero-compute export of `graph` as a standalone Cosmograph
-    (`@cosmograph/cosmos`) HTML file.
+    """Pure zero-compute export of `graph` as a standalone Cosmos.gl
+    (`@cosmos.gl/graph` WebGL2 GPU Nebula Atlas) HTML file.
     """
     return graph.export_html(
         html_path,

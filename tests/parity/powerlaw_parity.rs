@@ -1816,7 +1816,7 @@ fn dynamic_delta_overlay_temporal_window_and_arrow_properties_parity() {
     assert_eq!(n_filtered.num_nodes(), 3);
     assert_eq!(n_filtered.num_edges(), 3);
 
-    // 4. Pure zero-compute Cosmograph (`@cosmograph/cosmos`) HTML export + explicit standalone
+    // 4. Pure zero-compute Cosmos.gl (`@cosmos.gl/graph`) HTML export + explicit standalone
     //    2D Barnes-Hut ForceAtlas2 layout (`InMemory`, `DiskScanned`, and `</script>` escaping):
     let feats = generate_powerlaw_feature_dataset(96, true);
     let mut complex_g = feats
@@ -1830,7 +1830,7 @@ fn dynamic_delta_overlay_temporal_window_and_arrow_properties_parity() {
 
     // Raw pure export: must NOT run hidden community detection or ForceAtlas2 coordinates:
     let raw_html = complex_g.to_html().unwrap();
-    assert!(raw_html.contains("@cosmograph/cosmos@2.6.1"));
+    assert!(raw_html.contains("@cosmos.gl/graph@3.6.2"));
     assert!(raw_html.contains("\"has_communities\":false"));
     assert!(raw_html.contains("\"has_coords\":false"));
     assert!(!raw_html.contains("</script><script>alert(1)"));
@@ -1857,7 +1857,7 @@ fn dynamic_delta_overlay_temporal_window_and_arrow_properties_parity() {
                 .with_communities(comm_res.labels.clone()),
         )
         .unwrap();
-    assert!(html_sampled.contains("@cosmograph/cosmos@2.6.1"));
+    assert!(html_sampled.contains("@cosmos.gl/graph@3.6.2"));
     assert!(html_sampled.contains("\"has_communities\":true"));
     assert!(html_sampled.contains("\"has_coords\":true"));
     assert!(html_sampled.contains("Power-Law Community Demo"));

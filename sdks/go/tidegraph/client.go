@@ -179,7 +179,7 @@ func (o PGEdgeOptions) toFFI() ffi.PGEdgeOpts {
 	}
 }
 
-// HTMLExportOptions configures zero-compute Cosmograph (@cosmograph/cosmos) HTML export.
+// HTMLExportOptions configures zero-compute Cosmos.gl (@cosmos.gl/graph) Nebula Atlas HTML export.
 // Nil slices never trigger hidden community detection, PageRank, or CPU layout iterations.
 type HTMLExportOptions struct {
 	MaxNodes    int

@@ -9,7 +9,7 @@
 
   <p>
     <a href="https://tg.xyun.dev"><img src="https://img.shields.io/badge/website-tg.xyun.dev-0a0a0a?style=flat-square" alt="Website" /></a>
-    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.5.4-18181b?style=flat-square" alt="Release v0.5.4" /></a>
+    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.5.5-18181b?style=flat-square" alt="Release v0.5.5" /></a>
     <a href="https://pypi.org/project/tidegraph/"><img src="https://img.shields.io/badge/PyPI-tidegraph-18181b?style=flat-square" alt="PyPI" /></a>
     <img src="https://img.shields.io/badge/Core-Rust_%2B_C99_ABI-18181b?style=flat-square" alt="Rust + C99 ABI" />
     <img src="https://img.shields.io/badge/GPU-CUDA_PTX_%7C_Vulkan_%7C_DX12_%7C_Metal-27272a?style=flat-square" alt="CUDA PTX | Vulkan | DX12 | Metal" />
@@ -37,7 +37,7 @@
 > `tg-distributed`（`tidegraphd --listen` / `python -m tidegraph worker`，支持多级粗化分布式 `Leiden` 与两阶段 Hash Shuffle）统一挂载到 `BackendRegistry`。支持免装 `libpq` 的 PostgreSQL 原生二进制 `COPY` 流式读写（`import_pg`、`scan_pg`、`load_vectors_pg` 直拉 `pgvector` 向量、`export_pg` 秒级回写结果表）、多租户强一致读水位图空间（`space.head_seq` + `min_required_seq` Read-Your-Writes、`ArcSwap` 无锁 MVCC 快照与闲置 `mmap` 休眠唤醒）、面向大模型的防爆窗核心子图 `ContextSubgraph` 与跨跳单调时序因果子图 `CausalSubgraph`、直读 S3/OSS/COS 的 `import_graphar_uri`、跨语言标准 32 位 `RoaringBitmap` 零拷贝位图过滤算子（`*_roaring`）、纯 Rust 嵌入式 `redb` MVCC 多空间节点字典与水位线（`LocalMetaStore` / `MetaStore`）、单端口同时承载 `TideGraphService` 强类型 gRPC + `Apache Arrow Flight` + `/readyz` 探针与 Go `CGO_ENABLED=0` 同连接池客户端（`tidegraphd --listen` + `Dial`）、按节点特征自定义规则连边（`build_edges` / `build_from_kernel`）、
 > 自定义多轮消息传播算法（`Graph.propagate`）、零边内存虚拟图计算（`ImplicitGraph`）、$O(1)$
 > 增量动态图 `DeltaOverlay`（含零底图复制局部 `subgraph` 与流式快照落盘 `compact_to_ipc`）、时序窗口切片、Python `__dlpack__` /
-> `__arrow_c_stream__` / `__array_interface__` 零拷贝桥接，以及基于 Cosmograph（`@cosmograph/cosmos` WebGL GPU）的纯零计算交互式 HTML 导出（`export_html`、`to_cosmograph`）。详见[更新日志](CHANGELOG.md)。
+> `__arrow_c_stream__` / `__array_interface__` 零拷贝桥接，以及基于 `@cosmos.gl/graph`（WebGL2 GPU 星云图谱工作台）的纯零计算交互式 HTML 导出（`export_html`、`to_cosmograph`）。详见[更新日志](CHANGELOG.md)。
 
 ## 目录
 
@@ -74,7 +74,7 @@
 | --- | --- | --- |
 | Python | `pip install tidegraph` | 预编译 `abi3` 轮子覆盖 Linux `x86_64`/`aarch64`、macOS `arm64`/`x86_64`、Windows `x64` 及 sdist（内置 CPU SIMD、`wgpu`、动态 CUDA PTX、PostgreSQL 二进制流连接器、`redb` `MetaStore`、`object_store` 对象存储与 Arrow Flight 分布式网格） |
 | Rust | `tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.5.4" }` | 可选特性：`gpu`、`postgres`、`redb`、`object-store`、`flight`；尚未发布到 crates.io |
-| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.5.4` | 默认 `CGO_ENABLED=0` 即支持 `Dial`（单连接池共享 `TideGraphService` gRPC 与 Apache Arrow Flight）及 `EncodeRoaring`；本地嵌入模式另需 `-tags tidegraph_cgo` 与 `libtidegraph_ffi` |
+| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.5.5` | 默认 `CGO_ENABLED=0` 即支持 `Dial`（单连接池共享 `TideGraphService` gRPC 与 Apache Arrow Flight）及 `EncodeRoaring`；本地嵌入模式另需 `-tags tidegraph_cgo` 与 `libtidegraph_ffi` |
 | C / C++ | `cmake -S sdks/cpp -B build/cpp && cmake --build build/cpp` | GitHub Releases 提供预编译 `tidegraphd` + `libtidegraph_ffi` + CMake 归档包，也可直接从源码构建 |
 | Docker（`tidegraphd`） | `docker pull xy200303/tidegraph:latest` | 多架构（`linux/amd64`、`linux/arm64`）独立计算服务镜像，单端口同时提供 `TideGraphService` gRPC、Apache Arrow Flight 与 `/readyz` 探针（同步发布于 `ghcr.io/xy200303/tidegraph:latest`，编排示例见 [`deploy/docker-compose.yml`](deploy/docker-compose.yml)） |
 
@@ -159,7 +159,7 @@ std::span<const int64_t> indptr = g.as_indptr();
 | --- | --- | --- |
 | `import_*` | `import_csv`、`import_csv_with`、`import_pg`、`import_edges`、`import_temporal_edges`、`import_arrow`、`import_csr`、`import_graphar`、`import_ipc_mmap` | 直接构建内存 CSR；支持显式 CSV 列名、PostgreSQL 只读二进制 `COPY` 流（`--features postgres`）、Arrow 零拷贝表（`pyarrow`/`polars`/`duckdb`）与独立节点表 |
 | `scan_*` | `scan_csv`、`scan_pg`、`scan_graphar`、`scan_ipc`、`scan_features_csv`、`scan_features_parquet` | 懒加载分块，常驻拓扑内存小于 1 MB；超大 CSV 与 PG 查询走 `< 16 MiB` 有界内存外部归并分桶 |
-| `export_*` | `export_csv`、`export_pg`、`export_node_scores_pg`、`export_node_labels_pg`、`export_graphar`、`export_ipc`、`export_html` | 纯序列化回写 CSV、PostgreSQL 二进制 `COPY FROM STDIN` 结果表（边、节点分数或社区编号）、分块 Parquet、Arrow IPC，或导出 `@cosmograph/cosmos` WebGL 交互式 HTML |
+| `export_*` | `export_csv`、`export_pg`、`export_node_scores_pg`、`export_node_labels_pg`、`export_graphar`、`export_ipc`、`export_html` | 纯序列化回写 CSV、PostgreSQL 二进制 `COPY FROM STDIN` 结果表（边、节点分数或社区编号）、分块 Parquet、Arrow IPC，或导出 `@cosmos.gl/graph` WebGL2 星云图谱交互式 HTML |
 | `load_*` / `encode_*` | `load_features_csv`、`load_features_parquet`、`encode_features_slice`、`load_vectors`、`load_vectors_pg` | 稀疏特征集（IDF 加权）与稠密向量（含直拉 `pgvector` `vector`/`halfvec` 与 `float4[]` 数组） |
 | `build_*` | `build_jaccard`、`build_minhash`、`build_cosine_knn`（`f32` / `f16`）、`build_edges`（`@edge_kernel`） | 原地小顶堆裁剪的 Top-K 相似度图与自定义节点规则连边（CPU、物理 GPU 与 `tg-distributed` 全支持） |
 | 动态与时序掩码 | `add_edges`、`add_temporal_edges`、`remove_edges`、`compact`、`compact_to_ipc`、`filter_time_window`、`*_roaring` | $O(1)$ 增量 `DeltaOverlay` 增删改、零底图复制局部 `subgraph`、流式快照落盘 `compact_to_ipc`、毫秒级时间窗切片与 `RoaringBitmap` 位图掩码过滤 |

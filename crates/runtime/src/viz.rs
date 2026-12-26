@@ -1,4 +1,4 @@
-//! Pure zero-compute interactive Cosmograph (`@cosmograph/cosmos`) HTML serialization
+//! Pure zero-compute interactive Cosmos.gl (`@cosmos.gl/graph` WebGL GPU) HTML serialization
 //! (`export_html` / `to_html_with`) and explicit standalone 2D Barnes-Hut ForceAtlas2 layout
 //! (`layout_forceatlas2`).
 //!
@@ -274,7 +274,9 @@ fn eval_bh_repulsion(
         let width = node.half_size * 2.0;
 
         if node.leaf_vertex != -2 || (width * width) < BH_THETA_SQ * dist_sq {
-            let coeff = (k_rep * pmass * node.mass) / dist_sq;
+            // ForceAtlas2 1/d repulsion with short-range personal-space boost to prevent hub clumping
+            let personal = 1.0 + 3.6 / (dist_sq + 0.36);
+            let coeff = (k_rep * pmass * node.mass * personal) / dist_sq;
             fx += dx * coeff;
             fy += dy * coeff;
         } else {
@@ -322,6 +324,9 @@ fn normalize_coords_inplace(xs: &mut [f32], ys: &mut [f32], target_extent: f32) 
 }
 
 /// Closed-form $O(N)$ initial coordinates (`[-0.92, 0.92]`) with zero iterative computation.
+///
+/// Places communities in an organic overlapping rosette with soft Gaussian-like radial falloff
+/// so cluster cores stay distinct while outer halos blend naturally into a continuous nebula.
 fn closed_form_seed_positions(
     num_nodes: usize,
     communities: Option<&[u32]>,
@@ -357,23 +362,39 @@ fn closed_form_seed_positions(
             let (cx, cy) = if num_c == 1 {
                 (0.0, 0.0)
             } else {
-                let cr = 0.65 * (((c_idx as f32) + 0.5) / (num_c as f32)).sqrt();
-                let ca = (c_idx as f32) * GOLDEN_ANGLE_RAD;
+                // Arrange cluster centers around a cohesive annular ring so neighboring halos interlock
+                let ring_t = ((c_idx as f32) + 0.5) / (num_c as f32);
+                let wobble = 0.86 + 0.20 * ((c_idx as f32) * 1.732_050_8).sin();
+                let cr = (0.20 + 0.26 * ring_t.sqrt()) * wobble;
+                let ca = if num_c <= 10 {
+                    TAU * (c_idx as f32) / (num_c as f32) + 0.37
+                } else {
+                    (c_idx as f32) * GOLDEN_ANGLE_RAD
+                };
                 (cr * ca.cos(), cr * ca.sin())
             };
-            let disk_r = 0.28 * ((c_cnt as f32) / n_f).sqrt().max(0.03);
-            let lr = disk_r * (((k as f32) + 0.5) / (c_cnt.max(1) as f32)).sqrt();
-            let la = ((k as f32) * GOLDEN_ANGLE_RAD) % TAU;
+            let share = ((c_cnt as f32) / n_f).sqrt().clamp(0.28, 0.76);
+            let disk_r = 0.54 * share;
+            let u_frac = (((k as f32) + 0.5) / (c_cnt.max(1) as f32)).clamp(0.001, 0.995);
+            // Soft Rayleigh/Gaussian radial falloff: well-spaced core, feathered outer nebula halo
+            let gaussian_r = 0.16 + (-((1.0 - u_frac * 0.88).ln())).sqrt() * 0.58;
+            let la = ((k as f32) * GOLDEN_ANGLE_RAD + (c_idx as f32) * 0.83) % TAU;
+            let aniso = 1.0 + 0.14 * (la * 2.0 + (c_idx as f32)).cos();
+            let lr = disk_r * gaussian_r * aniso;
             xs[i] = cx + lr * la.cos();
             ys[i] = cy + lr * la.sin();
         }
+        normalize_coords_inplace(&mut xs, &mut ys, 0.90);
     } else {
         for i in 0..num_nodes {
-            let r = 0.90 * (((i as f32) + 0.5) / n_f).sqrt();
+            let u_frac = (((i as f32) + 0.5) / n_f).clamp(0.001, 0.995);
+            let r = (-((1.0 - u_frac * 0.90).ln())).sqrt() * 0.56;
             let a = ((i as f32) * GOLDEN_ANGLE_RAD) % TAU;
-            xs[i] = r * a.cos();
-            ys[i] = r * a.sin();
+            let wobble = 1.0 + 0.10 * (a * 3.0).sin();
+            xs[i] = r * wobble * a.cos();
+            ys[i] = r * wobble * a.sin();
         }
+        normalize_coords_inplace(&mut xs, &mut ys, 0.90);
     }
     (xs, ys)
 }
@@ -562,11 +583,11 @@ pub fn compute_layout_forceatlas2(
                 let ux = xs_ref[u];
                 let uy = ys_ref[u];
                 let um = masses_ref[u];
-                let (mut rx, mut ry) = eval_bh_repulsion(arena_ref, u, ux, uy, um, 2.0);
+                let (mut rx, mut ry) = eval_bh_repulsion(arena_ref, u, ux, uy, um, 2.5);
 
-                let dist_center = (ux * ux + uy * uy).sqrt() + 1e-3;
-                rx -= (ux / dist_center) * 0.065 * um * dist_center.sqrt();
-                ry -= (uy / dist_center) * 0.065 * um * dist_center.sqrt();
+                // Linear ForceAtlas2 gravity balances 1/d cluster repulsion at O(sqrt(N)) galaxy radius
+                rx -= ux * 1.65 * um;
+                ry -= uy * 1.65 * um;
 
                 let start = indptr_ref[u];
                 let end = indptr_ref[u + 1];
@@ -579,8 +600,9 @@ pub fn compute_layout_forceatlas2(
                     let d = (dx * dx + dy * dy).sqrt();
                     if d > 1e-5 {
                         let same_c = communities.is_some_and(|c| c[u] == c[v]);
-                        let cohesion = if same_c { 1.45 } else { 0.75 };
-                        let att = w * cohesion * deg_norm * (1.0 + d).ln() / d * 3.0;
+                        let cohesion = if same_c { 1.14 } else { 0.88 };
+                        let att =
+                            w * cohesion * deg_norm * (1.0 + d * 0.65).ln() / (d + 1.8) * 2.15;
                         rx += dx * att;
                         ry += dy * att;
                     }

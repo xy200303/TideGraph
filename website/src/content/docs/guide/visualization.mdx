@@ -1,51 +1,64 @@
 ---
 title: "5.3 交互式图可视化"
-description: 显式预计算多核 ForceAtlas2 二维力导向坐标（layout_forceatlas2），并将十万级节点图谱导出为独立单文件 Cosmograph WebGL 交互网页（export_html）或 Jupyter 内嵌组件（to_cosmograph）。
+description: 显式预计算多核 ForceAtlas2 二维力导向坐标（layout_forceatlas2），并将十万级节点图谱导出为独立单文件 @cosmos.gl/graph WebGL2 星云图谱工作台（export_html）或 Jupyter 内嵌组件（to_cosmograph）。
 ---
 
-做完社区发现、重要度排名或子图抽取后，往往需要把图直接打开看一眼：社区分得合不合理、核心桥梁节点落在什么位置、邻域里有哪些异常连接。
+做完社区发现、重要度排名或子图抽取后，往往需要打开图谱直接核验：社区边界是否清晰、跨团簇桥接节点落在哪里、局部邻域和最短路径是否符合业务预期。
 
-TideGraph 内置了基于 `@cosmograph/cosmos`（WebGL GPU 加速渲染）的图可视化导出器，十万级节点与五十万条边也能在普通浏览器里流畅缩放、按名称搜索节点、点击高亮一度邻域，以及悬停查看度数、社区编号、算子得分与附加属性。
+TideGraph 内置基于 `@cosmos.gl/graph`（MIT / Apache-2.0，WebGL2 GPU 着色器加速）的单文件星云图谱导出器。导出后的独立 `.html` 文件无需后端服务即可在浏览器双击打开，首屏 `< 30 ms` 先完成 Canvas2D 拓扑快绘，随后平滑接管至 60 FPS WebGL2 物理仿真，无外网环境下自动降级为离线高清 Canvas2D 渲染。
 
 ---
 
 ## 5.3.1 纯序列化原则：导出绝不偷偷跑算法
 
-很多图工具在调“画图”函数时会在后台悄悄跑几十秒力导向布局或社区聚类，图稍微大一点就会卡死。TideGraph 严格把**计算**和**导出**拆开：
+不少图库在调用“画图”接口时会在后台隐式执行力导向布局或社区聚类，大图动辄卡顿数十秒。TideGraph 严格将**计算**与**序列化**解耦：
 
-- **`export_html` 只做纯序列化写出**：
-  - 传入了 `communities` 就按社区编号自动配色；
-  - 传入了 `node_scores` 就按分数值线性/对数缩放节点半径；
-  - 传入了 `coords=(xs, ys)` 就直接按给定二维坐标落位（打开网页即刻成型，无需重新收敛）；
-  - 没传的字段绝不在后台偷偷触发隐藏计算，毫秒级写完独立 `.html` 文件。
+- **`export_html` 仅做纯拓扑序列化写出**：
+  - 传入 `communities` 时按社区编号自动分配群落色盘，并生成顶部单行群落筛选条与社区超图；
+  - 传入 `node_scores` 时按分数值缩放白环核心枢纽（`○`）尺寸与右侧枢纽排行榜；
+  - 传入 `coords=(xs, ys)` 时直接按预计算二维坐标落位；
+  - 未传入的可选字段绝不在后台触发隐藏算子，毫秒级写完独立 `.html` 文件。
 
 ---
 
-## 5.3.2 多核 ForceAtlas2 二维布局预计算（`layout_forceatlas2`）
+## 5.3.2 星云图谱工作台内置交互能力
 
-如果你希望打开网页时节点已经按社区团簇排布好，可以先显式调用 `g.layout_forceatlas2` 在 Rust 多核 CPU 上预计算二维坐标 `(xs, ys)`：
+导出的单文件网页内置四类探索视图与三级渲染密度，适合从宏观群落一直下钻到单条因果链路：
+
+| 区域 | 内置功能 | 用途 |
+| --- | --- | --- |
+| 顶部探索标签 | `全景` / `局部邻域` / `探索路径` / `社区超图` | 全图星云总览、1~2 跳同心轨道邻域聚焦、基于 CSR 的无权 BFS / 加权 Dijkstra 最短路径交互求解、跨社区耦合超图下钻 |
+| 顶部检索与枢纽抽屉 | 关键词 / ID 搜索框（快捷键 `/`）+ `核心枢纽` 面板 | 按名称或原始节点 ID 即时定位；右侧悬浮检视抽屉展示节点度数、算子得分、Arrow 附加属性表与直连邻居权重，展开时不挤压画布中心 |
+| 底部悬浮控制栏 | `核心骨架` / `拓扑网络` / `星云视图` | 一键在 Top 枢纽骨架、显式点边网络、三臂对数螺旋星团 + 跨社区桥接星流（约 24 万粒子连续星云）之间切换 |
+| 主题、动效与截图 | `深空` / `浅色` 主题、`动效` 开关、参数调节与 `导出 PNG` | 支持深空观星台与浅色白底报告两种配色，实时调节节点尺寸、连边透明度、边权重下限、防碰撞光晕标签密度，并一键合成导出高清 PNG |
+
+---
+
+## 5.3.3 多核 ForceAtlas2 二维布局预计算（`layout_forceatlas2`）
+
+希望打开网页时各社区团簇已均衡排布且节点互不堆叠，可先显式调用 `layout_forceatlas2` 在 Rust 多核 CPU 上预计算二维坐标 `(xs, ys)`（基于 Barnes-Hut 四叉树 $O(N \log N)$ 斥力、近距防堆叠斥力与线性中心引力）：
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `iterations` | `100` | 力导向迭代轮数；几千节点取 `80 ~ 150` 即可稳定收敛 |
-| `communities` | `None` | 可选社区标签数组（如 `leiden` 的输出），传入后同社区节点会获得额外内聚引力，团簇边界更清晰 |
+| `iterations` | `120` | 力导向迭代轮数；几百至几万节点取 `80 ~ 160` 即可稳定收敛到 `[-1.0, 1.0]` |
+| `communities` | `None` | 可选社区标签数组（如 `leiden` 输出），传入后同社区节点适度内聚、跨社区桥接边自然牵引相邻星团融合 |
 
 ---
 
-## 5.3.3 导出独立单文件 HTML 与 Jupyter 组件
+## 5.3.4 导出独立单文件 HTML 与 Jupyter 组件
 
 ### `export_html` 参数说明
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `path` | 必填 | 输出 `.html` 文件路径（单文件自包含，可直接发给同事在浏览器双击打开） |
-| `title` | `"TideGraph Explorer"` | 网页顶部标题栏文字 |
-| `coords` | `None` | 可选 `(xs, ys)` 初始二维坐标数组；不传则由浏览器端 WebGL 实时跑力导向 |
-| `communities` | `None` | 可选节点离散分类/社区标签数组（决定节点颜色分组） |
-| `node_scores` | `None` | 可选节点连续得分数组（如 `pagerank` / `ppr`，决定节点半径大小） |
-| `max_nodes` / `max_edges` | `100_000` / `500_000` | 最大导出节点与边上限，防止超大底图一次性撑爆浏览器显存 |
-| `dark_mode` | `True` | 默认深色画布或浅色画布 |
-| `open_browser` | `False` | 写完文件后是否自动唤起系统默认浏览器打开 |
+| `path` | 必填 | 输出 `.html` 文件路径（单文件自包含，可直接发送并在任意现代浏览器打开） |
+| `title` | `"TideGraph Network Explorer"` | 页面顶部标题栏与浏览器标签页名称 |
+| `coords` | `None` | 可选 `(xs, ys)` 初始二维坐标数组；不传则采用 $O(N)$ 闭式团簇分布加前端快速弹簧收敛 |
+| `communities` | `None` | 可选节点社区标签数组（控制群落色彩、筛选胶囊与 `社区超图` 视图） |
+| `node_scores` | `None` | 可选节点连续得分数组（如 `pagerank` / `ppr`，控制核心枢纽排序与尺寸） |
+| `max_nodes` / `max_edges` | `100_000` / `500_000` | 最大导出节点与连边上限，防止超大底图一次性占满浏览器显存 |
+| `dark_mode` | `True` | 默认启用 `深空`（`True`）或 `浅色`（`False`）主题（页面内可随时切换） |
+| `open_browser` | `False` | 写出文件后是否自动唤起系统默认浏览器 |
 
 ### 四语言完整调用示例
 
@@ -58,24 +71,24 @@ g = tg.import_csv("edges.csv", directed=False)
 scores = g.pagerank(alpha=0.85)
 labels, _ = g.leiden(resolution=1.0)
 
-# 1. 可选：在 Rust 多核 CPU 上显式预计算 2D ForceAtlas2 布局坐标
+# 1. 可选：在 Rust 多核 CPU 上显式预计算 2D Barnes-Hut ForceAtlas2 坐标
 xs, ys = g.layout_forceatlas2(iterations=120, communities=labels)
 
-# 2. 导出独立单文件 HTML（open_browser=True 会直接打开默认浏览器）
+# 2. 导出独立单文件星云图谱 HTML（open_browser=True 会直接打开默认浏览器）
 g.export_html(
-    "communities.html",
-    title="社区结构与核心节点视图",
+    "atlas.html",
+    title="技术生态星云图谱",
     coords=(xs, ys),
     communities=labels,
     node_scores=scores,
     max_nodes=100_000,
     max_edges=500_000,
-    dark_mode=True,
+    dark_mode=False,
     open_browser=False,
 )
 
-# 3. 在 JupyterLab / Notebook 中（安装 `pip install cosmograph` 后）可直接生成内嵌交互画布：
-# widget = g.to_cosmograph(communities=labels, node_scores=scores)
+# 3. 在 JupyterLab / Notebook 中（安装 `pip install cosmograph` 后）可直接生成内嵌组件：
+# widget = g.to_cosmograph(coords=(xs, ys), communities=labels, node_scores=scores)
 ```
 </Tab>
 <Tab value="Rust">
@@ -87,15 +100,15 @@ fn main() -> tg::Result<()> {
     let g = tg::import_csv(Path::new("edges.csv"), true, b',', false)?;
     let pr = g.pagerank(0.85, 50, 1e-6)?;
     let comm = g.leiden(1.0)?;
-    let layout = g.layout_forceatlas2(120, Some(&comm.labels))?;
+    let layout = g.layout_forceatlas2_with(120, Some(&comm.labels))?;
 
     let viz = VizOpts::new()
-        .with_title("社区结构与核心节点视图")
-        .with_coords(&layout.xs, &layout.ys)
-        .with_communities(&comm.labels)
-        .with_node_scores(&pr.scores)
-        .with_dark_mode(true);
-    g.export_html_with(Path::new("communities.html"), &viz)?;
+        .with_title("技术生态星云图谱")
+        .with_layout(&layout)
+        .with_communities(comm.labels)
+        .with_node_scores(pr.scores)
+        .with_dark_mode(false);
+    g.export_html_with(Path::new("atlas.html"), &viz)?;
     Ok(())
 }
 ```
@@ -106,7 +119,7 @@ scores, _ := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineAuto)
 labels, _, _ := g.Leiden(ctx, 1.0, tidegraph.EngineAuto)
 xs, ys, _ := g.LayoutForceAtlas2(ctx, 120, labels)
 
-err := g.ExportHTML(ctx, "communities.html", tidegraph.HTMLExportOptions{
+err := g.ExportHTML(ctx, "atlas.html", tidegraph.HTMLExportOptions{
 	MaxNodes:    100_000,
 	MaxEdges:    500_000,
 	Communities: labels,
@@ -122,7 +135,7 @@ auto scores = g.pagerank(0.85f);
 auto [labels, q] = g.leiden(1.0f);
 auto [xs, ys] = g.layout_forceatlas2(120, labels);
 
-g.export_html("communities.html", 100000, 500000, labels, scores, xs, ys);
+g.export_html("atlas.html", 100000, 500000, labels, scores, xs, ys);
 ```
 </Tab>
 </Tabs>

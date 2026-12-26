@@ -564,22 +564,22 @@ impl Graph {
         compute_layout_forceatlas2(self, iterations, communities)
     }
 
-    /// Pure zero-compute serialization into an interactive Cosmograph (`@cosmograph/cosmos`) HTML string.
+    /// Pure zero-compute serialization into an interactive Cosmos.gl (`@cosmos.gl/graph`) HTML string.
     pub fn to_html(&self) -> Result<String> {
         render_interactive_html(self, &VizOpts::default())
     }
 
-    /// Pure zero-compute serialization into an interactive Cosmograph (`@cosmograph/cosmos`) HTML string with [`VizOpts`].
+    /// Pure zero-compute serialization into an interactive Cosmos.gl (`@cosmos.gl/graph`) HTML string with [`VizOpts`].
     pub fn to_html_with(&self, opts: &VizOpts) -> Result<String> {
         render_interactive_html(self, opts)
     }
 
-    /// Pure zero-compute export of an interactive Cosmograph (`@cosmograph/cosmos`) HTML file to `html_path`.
+    /// Pure zero-compute export of an interactive Cosmos.gl (`@cosmos.gl/graph`) HTML file to `html_path`.
     pub fn export_html(&self, html_path: &Path) -> Result<()> {
         export_interactive_html(self, html_path, &VizOpts::default())
     }
 
-    /// Pure zero-compute export of an interactive Cosmograph (`@cosmograph/cosmos`) HTML file with [`VizOpts`].
+    /// Pure zero-compute export of an interactive Cosmos.gl (`@cosmos.gl/graph`) HTML file with [`VizOpts`].
     pub fn export_html_with(&self, html_path: &Path, opts: &VizOpts) -> Result<()> {
         export_interactive_html(self, html_path, opts)
     }
@@ -2923,12 +2923,12 @@ pub fn load_vectors(
     )?))
 }
 
-/// Pure zero-compute export of an interactive Cosmograph (`@cosmograph/cosmos`) HTML viewer to `html_path`.
+/// Pure zero-compute export of an interactive Cosmos.gl (`@cosmos.gl/graph`) HTML viewer to `html_path`.
 pub fn export_html(graph: &Graph, html_path: &Path) -> Result<()> {
     graph.export_html(html_path)
 }
 
-/// Pure zero-compute export of an interactive Cosmograph (`@cosmograph/cosmos`) HTML viewer with [`VizOpts`].
+/// Pure zero-compute export of an interactive Cosmos.gl (`@cosmos.gl/graph`) HTML viewer with [`VizOpts`].
 pub fn export_html_with(graph: &Graph, html_path: &Path, opts: &VizOpts) -> Result<()> {
     graph.export_html_with(html_path, opts)
 }

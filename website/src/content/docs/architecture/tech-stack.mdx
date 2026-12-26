@@ -77,7 +77,7 @@ TideGraph 没有发明任何只有自己能读的私有磁盘格式：
 ### 3. 属性过滤与网页可视化选型
 
 - **复杂业务过滤 → 标准 32 位 `RoaringBitmap`（`roaring`）**：不在图计算核里造半吊子 SQL/Cypher 解析器。业务属性和权限在 PostgreSQL 里用 SQL 查完（可直接利用 PG 插件 `pg_roaringbitmap`），生成几 KB 全球统一格式的 `RoaringBitmap` 字节传给 TideGraph，CSR 遍历时一条位图探测指令即可完成零拷贝权限隔离。
-- **大规模交互式可视化 → `@cosmograph/cosmos` WebGL GPU**：普通基于 SVG 或 Canvas 2D（如传统 D3 / 普通 DOM 图库）的网页渲染超过 3000 个节点就会掉帧卡死。TideGraph 接入基于 WebGL GPU 着色器的 Cosmograph，单 HTML 文件即可在浏览器中流畅交互浏览十万级节点与五十万条边。
+- **大规模交互式可视化 → `@cosmos.gl/graph` WebGL2 星云图谱**：普通基于 SVG 或纯 DOM 的网页图库渲染超过 3000 个节点就会掉帧卡死。TideGraph 接入宽松开源协议（MIT / Apache-2.0）的 `@cosmos.gl/graph` WebGL2 GPU 引擎，单 HTML 文件即可支持二十余万星云粒子、十万级拓扑节点与五十万条边的 60 FPS 流畅缩放、邻域聚焦、最短路探索与深浅双主题切换，并在离线环境自动降级为高清 Canvas2D 渲染。
 
 ---
 

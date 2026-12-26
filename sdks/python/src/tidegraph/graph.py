@@ -413,8 +413,8 @@ class Graph:
         max_edges: int = 500_000,
         dark_mode: bool = True,
     ) -> str:
-        """Pure zero-compute serialization of this graph into a standalone Cosmograph
-        (`@cosmograph/cosmos` WebGL GPU) interactive HTML string.
+        """Pure zero-compute serialization of this graph into a standalone Cosmos.gl
+        (`@cosmos.gl/graph` WebGL2 GPU Nebula Atlas) interactive HTML string.
 
         Does not execute hidden community detection, centrality, or layout iterations:
         only attaches `coords`, `communities`, or `node_scores` explicitly passed by the caller.
@@ -449,8 +449,8 @@ class Graph:
         dark_mode: bool = True,
         open_browser: bool = False,
     ) -> str:
-        """Pure zero-compute export of this graph into a standalone Cosmograph
-        (`@cosmograph/cosmos` WebGL GPU) interactive HTML file, optionally opening it in
+        """Pure zero-compute export of this graph into a standalone Cosmos.gl
+        (`@cosmos.gl/graph` WebGL2 GPU Nebula Atlas) interactive HTML file, optionally opening it in
         the default browser (`open_browser=True`).
 
         Does not execute hidden community detection, centrality, or layout iterations:
