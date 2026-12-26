@@ -50,9 +50,17 @@ use tg_runtime::{
     has_postgres_backend, has_redb_backend, import_arrow,
 };
 
+use crate::auth::{ApiPermissions, AuthManager};
 use crate::grpc_service::{TideGraphGrpcService, TideGraphServiceServer};
 
 type BoxFlightStream<T> = Pin<Box<dyn Stream<Item = std::result::Result<T, Status>> + Send>>;
+
+/// Hard ceiling on total uncompressed Arrow batch bytes buffered in a single `DoPut` stream (`512 MiB`).
+const MAX_DOPUT_BUFFERED_BYTES: usize = 512 * 1024 * 1024;
+/// Hard ceiling on iterative solver steps per online `DoGet` query (`10_000`).
+const MAX_ONLINE_QUERY_ITERS: u32 = 10_000;
+/// Bounded backpressure queue depth for distributed worker `DoExchange` frames.
+const WORKER_EXCHANGE_CHANNEL_CAP: usize = 32;
 
 fn default_true() -> bool {
     true
@@ -164,9 +172,15 @@ struct QueryTicket {
     #[serde(default, deserialize_with = "null_as_empty_vec")]
     seeds: Vec<u32>,
     #[serde(default, deserialize_with = "null_as_empty_vec")]
+    seed_keys: Vec<String>,
+    #[serde(default, deserialize_with = "null_as_empty_vec")]
     nodes: Vec<u32>,
+    #[serde(default, deserialize_with = "null_as_empty_vec")]
+    node_keys: Vec<String>,
     #[serde(default)]
     source: Option<u32>,
+    #[serde(default)]
+    source_key: Option<String>,
     #[serde(default)]
     delta: f32,
     #[serde(default)]
@@ -198,6 +212,10 @@ impl QueryTicket {
             .unwrap_or(0)
     }
 
+    fn effective_max_iters(&self) -> u32 {
+        self.max_iters.clamp(1, MAX_ONLINE_QUERY_ITERS)
+    }
+
     fn effective_tol(&self) -> f32 {
         self.tol.filter(|&v| v > 0.0).unwrap_or(self.tol_l1)
     }
@@ -218,14 +236,14 @@ impl QueryTicket {
 }
 
 /// Shared state for co-hosted [`TideGraphFlightService`], [`TideGraphGrpcService`],
-/// and distributed peer [`WorkerState`].
+/// [`AuthManager`], and distributed peer [`WorkerState`].
 #[derive(Clone)]
 pub struct TideGraphFlightService {
     space_mgr: Arc<SpaceManager>,
     worker_state: Arc<WorkerState>,
     meta_store: Option<LocalMetaStore>,
     default_engine: Engine,
-    auth_token: Option<String>,
+    auth: Arc<AuthManager>,
 }
 
 impl TideGraphFlightService {
@@ -255,24 +273,51 @@ impl TideGraphFlightService {
         max_resident_spaces: usize,
         idle_ttl_ms: i64,
     ) -> Self {
-        ensure_builtin_backends();
         let clean_token = auth_token.filter(|s| !s.is_empty());
-        let space_mgr = Arc::new(SpaceManager::new(
+        let auth = AuthManager::from_optional_token(clean_token.clone(), meta_store.clone());
+        Self::with_production_config(
+            default_engine,
+            meta_store,
+            auth,
+            clean_token,
+            cache_dir,
+            max_resident_spaces,
+            None,
+            idle_ttl_ms,
+        )
+    }
+
+    /// Create a production service instance with full multi-tier [`AuthManager`], independent
+    /// cluster `worker_join_token`, and optional byte-level resident memory budget (`max_resident_bytes`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_production_config(
+        default_engine: Engine,
+        meta_store: Option<LocalMetaStore>,
+        auth: Arc<AuthManager>,
+        worker_join_token: Option<String>,
+        cache_dir: PathBuf,
+        max_resident_spaces: usize,
+        max_resident_bytes: Option<usize>,
+        idle_ttl_ms: i64,
+    ) -> Self {
+        ensure_builtin_backends();
+        let space_mgr = Arc::new(SpaceManager::with_memory_budget(
             cache_dir,
             meta_store.clone(),
             max_resident_spaces,
+            max_resident_bytes,
             idle_ttl_ms,
         ));
         let worker_state = Arc::new(WorkerState::new(
             default_engine.clone(),
-            clean_token.clone(),
+            worker_join_token.filter(|s| !s.is_empty()),
         ));
         Self {
             space_mgr,
             worker_state,
             meta_store,
             default_engine,
-            auth_token: clean_token,
+            auth,
         }
     }
 
@@ -281,17 +326,23 @@ impl TideGraphFlightService {
         &self.space_mgr
     }
 
+    /// Borrow the multi-tier [`AuthManager`].
+    pub fn auth_manager(&self) -> &Arc<AuthManager> {
+        &self.auth
+    }
+
     /// Borrow the distributed peer [`WorkerState`].
     pub fn worker_state(&self) -> &Arc<WorkerState> {
         &self.worker_state
     }
 
-    /// Construct the companion strongly-typed [`TideGraphGrpcService`] sharing this service's [`SpaceManager`].
+    /// Construct the companion strongly-typed [`TideGraphGrpcService`] sharing this service's
+    /// [`SpaceManager`] and [`AuthManager`].
     pub fn grpc_service(&self) -> TideGraphGrpcService {
-        TideGraphGrpcService::new(
+        TideGraphGrpcService::with_auth(
             Arc::clone(&self.space_mgr),
             self.default_engine.clone(),
-            self.auth_token.clone(),
+            Arc::clone(&self.auth),
         )
     }
 
@@ -309,31 +360,6 @@ impl TideGraphFlightService {
         Ok(())
     }
 
-    fn verify_auth<T>(&self, req: &Request<T>) -> std::result::Result<(), Status> {
-        let Some(ref expected) = self.auth_token else {
-            return Ok(());
-        };
-        if let Some(val) = req.metadata().get("x-tidegraph-token")
-            && val.to_str().ok() == Some(expected.as_str())
-        {
-            return Ok(());
-        }
-        if let Some(val) = req.metadata().get("authorization")
-            && let Ok(raw) = val.to_str()
-        {
-            let token = raw
-                .strip_prefix("Bearer ")
-                .or_else(|| raw.strip_prefix("bearer "))
-                .unwrap_or(raw);
-            if token == expected {
-                return Ok(());
-            }
-        }
-        Err(Status::unauthenticated(
-            "missing or invalid TideGraph bearer token",
-        ))
-    }
-
     fn resolve_ticket_engine(&self, raw: Option<&str>) -> std::result::Result<Engine, Status> {
         match raw {
             Some(s) if !s.trim().is_empty() => Engine::parse_str(s).map_err(tg_err_to_status),
@@ -341,9 +367,100 @@ impl TideGraphFlightService {
         }
     }
 
-    fn execute_query_batch(&self, ticket: QueryTicket) -> std::result::Result<RecordBatch, Status> {
+    fn resolve_single_key(
+        &self,
+        space_id: &str,
+        key: &str,
+        snap_opt: Option<&tg_core::GraphSnapshot>,
+        cat_names_opt: Option<&HashMap<&str, u32>>,
+    ) -> Option<u32> {
+        if let Some(ref store) = self.meta_store
+            && let Ok(Some(uid)) = store.lookup_space_id(space_id, key)
+        {
+            return Some(uid);
+        }
+        if let Some(snap) = snap_opt
+            && let Some(uid) = snap.lookup_node_id(key)
+        {
+            return Some(uid);
+        }
+        if let Some(cmap) = cat_names_opt
+            && let Some(&uid) = cmap.get(key)
+        {
+            return Some(uid);
+        }
+        key.parse::<u32>().ok()
+    }
+
+    fn resolve_ticket_string_keys(
+        &self,
+        ticket: &mut QueryTicket,
+        snap_opt: Option<&tg_core::GraphSnapshot>,
+        cat_opt: Option<&tg_core::DiskGraphCatalog>,
+    ) -> std::result::Result<(), Status> {
+        if ticket.source_key.is_none() && ticket.seed_keys.is_empty() && ticket.node_keys.is_empty()
+        {
+            return Ok(());
+        }
+        let cat_loaded = match cat_opt {
+            Some(c) => c.load_node_names().map_err(tg_err_to_status)?,
+            None => None,
+        };
+        let cat_map: Option<HashMap<&str, u32>> = cat_loaded.as_ref().map(|ns| {
+            ns.iter()
+                .enumerate()
+                .map(|(idx, s)| (s.as_str(), idx as u32))
+                .collect()
+        });
+
+        if let Some(ref sk) = ticket.source_key
+            && !sk.trim().is_empty()
+        {
+            let uid = self
+                .resolve_single_key(&ticket.graph, sk.trim(), snap_opt, cat_map.as_ref())
+                .ok_or_else(|| {
+                    Status::not_found(format!(
+                        "source_key '{}' not found in space '{}'",
+                        sk.trim(),
+                        ticket.graph
+                    ))
+                })?;
+            ticket.source = Some(uid);
+        }
+
+        for key in &ticket.seed_keys {
+            let k = key.trim();
+            if k.is_empty() {
+                continue;
+            }
+            if let Some(uid) = self.resolve_single_key(&ticket.graph, k, snap_opt, cat_map.as_ref())
+                && !ticket.seeds.contains(&uid)
+            {
+                ticket.seeds.push(uid);
+            }
+        }
+
+        for key in &ticket.node_keys {
+            let k = key.trim();
+            if k.is_empty() {
+                continue;
+            }
+            if let Some(uid) = self.resolve_single_key(&ticket.graph, k, snap_opt, cat_map.as_ref())
+                && !ticket.nodes.contains(&uid)
+            {
+                ticket.nodes.push(uid);
+            }
+        }
+        Ok(())
+    }
+
+    fn execute_query_batch(
+        &self,
+        mut ticket: QueryTicket,
+    ) -> std::result::Result<RecordBatch, Status> {
         let engine = self.resolve_ticket_engine(ticket.engine.as_deref())?;
         let mask_opt = ticket.resolve_roaring_mask()?;
+        ticket.max_iters = ticket.effective_max_iters();
 
         if self.space_mgr.space_info(&ticket.graph).is_err() {
             return Err(Status::not_found(format!(
@@ -363,6 +480,7 @@ impl TideGraphFlightService {
                     ticket.graph, applied_seq, ticket.min_required_seq
                 )));
             }
+            self.resolve_ticket_string_keys(&mut ticket, None, Some(&catalog))?;
             let temp_g = Graph::from_catalog_arc(catalog);
             let batch = Self::run_query_on_graph(&temp_g, &ticket, engine, mask_opt.as_deref())?;
             return self.maybe_attach_external_ids(
@@ -376,6 +494,7 @@ impl TideGraphFlightService {
             .space_mgr
             .load_snapshot_at_least(&ticket.graph, ticket.min_required_seq)
             .map_err(crate::grpc_service::tg_err_to_grpc_status)?;
+        self.resolve_ticket_string_keys(&mut ticket, Some(&snap), None)?;
         let csr_arc = snap
             .materialize_csr_arc()
             .map_err(crate::grpc_service::tg_err_to_grpc_status)?;
@@ -1439,7 +1558,7 @@ impl FlightService for TideGraphFlightService {
         &self,
         request: Request<Streaming<HandshakeRequest>>,
     ) -> std::result::Result<Response<Self::HandshakeStream>, Status> {
-        self.verify_auth(&request)?;
+        let _ = self.auth.authorize_ping(&request)?;
         let mut inbound = request.into_inner();
         let payload = if let Some(first) = inbound.message().await? {
             first.payload
@@ -1459,11 +1578,14 @@ impl FlightService for TideGraphFlightService {
         &self,
         request: Request<Criteria>,
     ) -> std::result::Result<Response<Self::ListFlightsStream>, Status> {
-        self.verify_auth(&request)?;
+        let principal = self
+            .auth
+            .authenticate_business(&request, ApiPermissions::READ)?;
         let spaces = self.space_mgr.list_spaces().map_err(tg_err_to_status)?;
 
         let infos: Vec<std::result::Result<FlightInfo, Status>> = spaces
             .into_iter()
+            .filter(|s| principal.allows_space(&s.space_id))
             .map(|s| {
                 let ticket_json = serde_json::json!({
                     "graph": s.space_id,
@@ -1486,7 +1608,9 @@ impl FlightService for TideGraphFlightService {
         &self,
         request: Request<FlightDescriptor>,
     ) -> std::result::Result<Response<FlightInfo>, Status> {
-        self.verify_auth(&request)?;
+        let principal = self
+            .auth
+            .authenticate_business(&request, ApiPermissions::READ)?;
         let desc = request.into_inner();
         let ticket_bytes = if !desc.cmd.is_empty() {
             desc.cmd.to_vec()
@@ -1504,6 +1628,12 @@ impl FlightService for TideGraphFlightService {
 
         let parsed: QueryTicket = serde_json::from_slice(&ticket_bytes)
             .map_err(|e| Status::invalid_argument(format!("invalid query ticket JSON: {}", e)))?;
+        if !principal.allows_space(&parsed.graph) {
+            return Err(Status::permission_denied(format!(
+                "principal '{}' is not authorized to access space '{}'",
+                principal.principal_id, parsed.graph
+            )));
+        }
         let info_meta = self
             .space_mgr
             .space_info(&parsed.graph)
@@ -1518,15 +1648,21 @@ impl FlightService for TideGraphFlightService {
 
     async fn poll_flight_info(
         &self,
-        _request: Request<FlightDescriptor>,
+        request: Request<FlightDescriptor>,
     ) -> std::result::Result<Response<PollInfo>, Status> {
+        let _ = self
+            .auth
+            .authenticate_business(&request, ApiPermissions::READ)?;
         Err(Status::unimplemented("poll_flight_info is not used"))
     }
 
     async fn get_schema(
         &self,
-        _request: Request<FlightDescriptor>,
+        request: Request<FlightDescriptor>,
     ) -> std::result::Result<Response<SchemaResult>, Status> {
+        let _ = self
+            .auth
+            .authenticate_business(&request, ApiPermissions::READ)?;
         Err(Status::unimplemented("use DoGet or GetFlightInfo"))
     }
 
@@ -1534,10 +1670,18 @@ impl FlightService for TideGraphFlightService {
         &self,
         request: Request<Ticket>,
     ) -> std::result::Result<Response<Self::DoGetStream>, Status> {
-        self.verify_auth(&request)?;
+        let principal = self
+            .auth
+            .authenticate_business(&request, ApiPermissions::READ)?;
         let raw_ticket = request.into_inner().ticket;
         let parsed: QueryTicket = serde_json::from_slice(&raw_ticket)
             .map_err(|e| Status::invalid_argument(format!("invalid Ticket JSON: {}", e)))?;
+        if !principal.allows_space(&parsed.graph) {
+            return Err(Status::permission_denied(format!(
+                "principal '{}' is not authorized to access space '{}'",
+                principal.principal_id, parsed.graph
+            )));
+        }
 
         let svc = self.clone();
         let batch = tokio::task::spawn_blocking(move || svc.execute_query_batch(parsed))
@@ -1557,7 +1701,10 @@ impl FlightService for TideGraphFlightService {
         &self,
         request: Request<Streaming<FlightData>>,
     ) -> std::result::Result<Response<Self::DoPutStream>, Status> {
-        self.verify_auth(&request)?;
+        // Pre-authenticate caller before reading payload stream:
+        let principal = self
+            .auth
+            .authenticate_business(&request, ApiPermissions::WRITE)?;
         let mut peekable = request.into_inner().peekable();
         let first = Pin::new(&mut peekable)
             .peek()
@@ -1567,14 +1714,36 @@ impl FlightService for TideGraphFlightService {
             .map_err(|e| Status::invalid_argument(format!("DoPut transport error: {}", e)))?;
         let spec = parse_put_spec(first.flight_descriptor.clone())?;
 
+        // Enforce space scope and full-replace ADMIN requirement BEFORE buffering incoming RecordBatches:
+        if !principal.allows_space(&spec.name) {
+            return Err(Status::permission_denied(format!(
+                "principal '{}' is not authorized to write to space '{}'",
+                principal.principal_id, spec.name
+            )));
+        }
+        if !spec.append && !principal.has_permission(ApiPermissions::ADMIN) {
+            return Err(Status::permission_denied(format!(
+                "principal '{}' has 'write' permission (append=true allowed), but mounting or replacing space '{}' requires 'admin'",
+                principal.principal_id, spec.name
+            )));
+        }
+
         let mapped = peekable.map_err(|e| FlightError::ExternalError(Box::new(e)));
         let mut reader = FlightRecordBatchStream::new_from_flight_data(mapped);
         let mut batches = Vec::new();
+        let mut buffered_bytes: usize = 0;
         while let Some(batch) =
             reader.next().await.transpose().map_err(|e| {
                 Status::invalid_argument(format!("invalid Arrow Flight stream: {}", e))
             })?
         {
+            buffered_bytes = buffered_bytes.saturating_add(batch.get_array_memory_size());
+            if buffered_bytes > MAX_DOPUT_BUFFERED_BYTES {
+                return Err(Status::resource_exhausted(format!(
+                    "DoPut batch stream exceeded {} MiB single-request memory cap; stream smaller delta chunks",
+                    MAX_DOPUT_BUFFERED_BYTES / (1024 * 1024)
+                )));
+            }
             batches.push(batch);
         }
 
@@ -1605,6 +1774,7 @@ impl FlightService for TideGraphFlightService {
                     if let Some(ref store) = svc.meta_store {
                         let _ = store.set_watermark(&spec.name, next_seq, None);
                     }
+                    let _ = svc.space_mgr.enforce_memory_budget(Some(&spec.name));
                     return svc
                         .space_mgr
                         .space_info(&spec.name)
@@ -1674,25 +1844,26 @@ impl FlightService for TideGraphFlightService {
         &self,
         request: Request<Streaming<FlightData>>,
     ) -> std::result::Result<Response<Self::DoExchangeStream>, Status> {
-        self.verify_auth(&request)?;
+        self.auth.authorize_worker_exchange(&request)?;
         let mut inbound = request.into_inner();
         let state = Arc::clone(&self.worker_state);
-        let (tx, mut rx) =
-            tokio_mpsc::unbounded_channel::<std::result::Result<FlightData, Status>>();
+        let (tx, mut rx) = tokio_mpsc::channel::<std::result::Result<FlightData, Status>>(
+            WORKER_EXCHANGE_CHANNEL_CAP,
+        );
 
         tokio::spawn(async move {
             while let Some(frame_res) = inbound.message().await.transpose() {
                 let frame = match frame_res {
                     Ok(f) => f,
                     Err(e) => {
-                        let _ = tx.send(Err(e));
+                        let _ = tx.send(Err(e)).await;
                         break;
                     }
                 };
                 let (op_code, job_id) = match decode_exchange_meta(&frame.app_metadata) {
                     Ok(pair) => pair,
                     Err(e) => {
-                        let _ = tx.send(Err(Status::invalid_argument(e.to_string())));
+                        let _ = tx.send(Err(Status::invalid_argument(e.to_string()))).await;
                         break;
                     }
                 };
@@ -1720,14 +1891,14 @@ impl FlightService for TideGraphFlightService {
                     app_metadata: Bytes::copy_from_slice(&meta),
                     data_body: Bytes::from(resp_bytes),
                 };
-                if tx.send(Ok(out_frame)).is_err() {
+                if tx.send(Ok(out_frame)).await.is_err() {
                     break;
                 }
             }
         });
 
         let out_stream = futures_util::stream::unfold(
-            std::mem::replace(&mut rx, tokio_mpsc::unbounded_channel().1),
+            std::mem::replace(&mut rx, tokio_mpsc::channel(1).1),
             |mut r| async move {
                 let item = r.recv().await?;
                 Some((item, r))
@@ -1740,7 +1911,7 @@ impl FlightService for TideGraphFlightService {
         &self,
         request: Request<Action>,
     ) -> std::result::Result<Response<Self::DoActionStream>, Status> {
-        self.verify_auth(&request)?;
+        let principal_opt = self.auth.authorize_ping(&request)?;
         let action = request.into_inner();
         let svc = self.clone();
 
@@ -1748,11 +1919,19 @@ impl FlightService for TideGraphFlightService {
             tokio::task::spawn_blocking(move || -> std::result::Result<Vec<u8>, Status> {
                 match action.r#type.as_str() {
                     "ping" => {
-                        let space_names: Vec<String> = svc
-                            .space_mgr
-                            .list_spaces()
-                            .map(|v| v.into_iter().map(|s| s.space_id).collect())
-                            .unwrap_or_default();
+                        let space_names: Vec<String> = match principal_opt {
+                            Some(ref p) => svc
+                                .space_mgr
+                                .list_spaces()
+                                .map(|v| {
+                                    v.into_iter()
+                                        .filter(|s| p.allows_space(&s.space_id))
+                                        .map(|s| s.space_id)
+                                        .collect()
+                                })
+                                .unwrap_or_default(),
+                            None => Vec::new(),
+                        };
                         let resp = serde_json::json!({
                             "status": "ok",
                             "version": env!("CARGO_PKG_VERSION"),
@@ -1786,7 +1965,7 @@ impl FlightService for TideGraphFlightService {
         &self,
         request: Request<Empty>,
     ) -> std::result::Result<Response<Self::ListActionsStream>, Status> {
-        self.verify_auth(&request)?;
+        let _ = self.auth.authorize_ping(&request)?;
         let actions = vec![Ok(ActionType {
             r#type: "ping".into(),
             description:
@@ -1859,6 +2038,12 @@ pub fn start_flight_server(
                 Some((res, l))
             });
             let engine_name = service.default_engine.as_str().to_string();
+            let probe_layer = HealthProbeLayer {
+                engine_name,
+                space_mgr: Arc::clone(service.space_manager()),
+                auth: Arc::clone(service.auth_manager()),
+                worker_state: Arc::clone(service.worker_state()),
+            };
             let space_mgr_idle = Arc::clone(service.space_manager());
             tokio::spawn(async move {
                 let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
@@ -1878,7 +2063,7 @@ pub fn start_flight_server(
             let server_fut = Server::builder()
                 .tcp_nodelay(true)
                 .accept_http1(true)
-                .layer(HealthProbeLayer { engine_name })
+                .layer(probe_layer)
                 .add_service(grpc_svc)
                 .add_service(flight_svc)
                 .serve_with_incoming(incoming);
@@ -1915,6 +2100,12 @@ pub fn serve_flight_blocking(listen_addr: &str, service: TideGraphFlightService)
             Some((res, l))
         });
         let engine_name = service.default_engine.as_str().to_string();
+        let probe_layer = HealthProbeLayer {
+            engine_name,
+            space_mgr: Arc::clone(service.space_manager()),
+            auth: Arc::clone(service.auth_manager()),
+            worker_state: Arc::clone(service.worker_state()),
+        };
         let space_mgr_idle = Arc::clone(service.space_manager());
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
@@ -1934,7 +2125,7 @@ pub fn serve_flight_blocking(listen_addr: &str, service: TideGraphFlightService)
         Server::builder()
             .tcp_nodelay(true)
             .accept_http1(true)
-            .layer(HealthProbeLayer { engine_name })
+            .layer(probe_layer)
             .add_service(grpc_svc)
             .add_service(flight_svc)
             .serve_with_incoming_shutdown(incoming, shutdown_signal())
@@ -1987,6 +2178,9 @@ impl HttpBody for FixedJsonBody {
 #[derive(Clone)]
 struct HealthProbeLayer {
     engine_name: String,
+    space_mgr: Arc<SpaceManager>,
+    auth: Arc<AuthManager>,
+    worker_state: Arc<WorkerState>,
 }
 
 impl<S> Layer<S> for HealthProbeLayer {
@@ -1996,6 +2190,9 @@ impl<S> Layer<S> for HealthProbeLayer {
         HealthProbeService {
             inner,
             engine_name: self.engine_name.clone(),
+            space_mgr: Arc::clone(&self.space_mgr),
+            auth: Arc::clone(&self.auth),
+            worker_state: Arc::clone(&self.worker_state),
         }
     }
 }
@@ -2004,6 +2201,87 @@ impl<S> Layer<S> for HealthProbeLayer {
 struct HealthProbeService<S> {
     inner: S,
     engine_name: String,
+    space_mgr: Arc<SpaceManager>,
+    auth: Arc<AuthManager>,
+    worker_state: Arc<WorkerState>,
+}
+
+fn render_prometheus_metrics(
+    engine_name: &str,
+    space_mgr: &SpaceManager,
+    auth: &AuthManager,
+    worker_state: &WorkerState,
+) -> String {
+    let spaces = space_mgr.list_spaces().unwrap_or_default();
+    let mut resident = 0_usize;
+    let mut hibernated = 0_usize;
+    let mut disk_scanned = 0_usize;
+    let mut total_nodes = 0_u64;
+    let mut total_edges = 0_u64;
+    let mut resident_bytes = 0_usize;
+    for s in &spaces {
+        total_nodes = total_nodes.saturating_add(s.num_nodes as u64);
+        total_edges = total_edges.saturating_add(s.num_edges as u64);
+        resident_bytes = resident_bytes.saturating_add(s.resident_bytes);
+        if s.disk_scanned {
+            disk_scanned += 1;
+        } else if s.hibernated {
+            hibernated += 1;
+        } else {
+            resident += 1;
+        }
+    }
+    let max_bytes = space_mgr.max_resident_bytes().unwrap_or(0);
+    let wstats = worker_state.stats();
+    format!(
+        "# HELP tidegraph_info Static daemon version and default compute engine.\n\
+         # TYPE tidegraph_info gauge\n\
+         tidegraph_info{{version=\"{ver}\",engine=\"{eng}\",auth=\"{auth_mode}\"}} 1\n\
+         # HELP tidegraph_spaces_total Number of mounted graph spaces by residency state.\n\
+         # TYPE tidegraph_spaces_total gauge\n\
+         tidegraph_spaces_total{{state=\"resident\"}} {resident}\n\
+         tidegraph_spaces_total{{state=\"hibernated\"}} {hibernated}\n\
+         tidegraph_spaces_total{{state=\"disk_scanned\"}} {disk_scanned}\n\
+         # HELP tidegraph_resident_memory_bytes Estimated heap bytes occupied by resident CSR spaces.\n\
+         # TYPE tidegraph_resident_memory_bytes gauge\n\
+         tidegraph_resident_memory_bytes {resident_bytes}\n\
+         # HELP tidegraph_max_resident_memory_bytes Configured byte budget before automatic LRU mmap hibernation (0 = unlimited).\n\
+         # TYPE tidegraph_max_resident_memory_bytes gauge\n\
+         tidegraph_max_resident_memory_bytes {max_bytes}\n\
+         # HELP tidegraph_space_nodes_total Total vertices across all mounted spaces.\n\
+         # TYPE tidegraph_space_nodes_total gauge\n\
+         tidegraph_space_nodes_total {total_nodes}\n\
+         # HELP tidegraph_space_edges_total Total edges across all mounted spaces.\n\
+         # TYPE tidegraph_space_edges_total gauge\n\
+         tidegraph_space_edges_total {total_edges}\n\
+         # HELP tidegraph_scoped_tokens_active Number of active scoped tg_... API tokens.\n\
+         # TYPE tidegraph_scoped_tokens_active gauge\n\
+         tidegraph_scoped_tokens_active {toks}\n\
+         # HELP tidegraph_rpc_requests_total Cumulative RPC authorization checks evaluated.\n\
+         # TYPE tidegraph_rpc_requests_total counter\n\
+         tidegraph_rpc_requests_total {reqs}\n\
+         # HELP tidegraph_rpc_auth_denied_total Cumulative unauthenticated or permission-denied RPC rejections.\n\
+         # TYPE tidegraph_rpc_auth_denied_total counter\n\
+         tidegraph_rpc_auth_denied_total {denied}\n\
+         # HELP tidegraph_worker_tx_bytes_total Cumulative distributed worker DoExchange bytes sent.\n\
+         # TYPE tidegraph_worker_tx_bytes_total counter\n\
+         tidegraph_worker_tx_bytes_total {tx}\n\
+         # HELP tidegraph_worker_rx_bytes_total Cumulative distributed worker DoExchange bytes received.\n\
+         # TYPE tidegraph_worker_rx_bytes_total counter\n\
+         tidegraph_worker_rx_bytes_total {rx}\n\
+         # HELP tidegraph_worker_messages_total Cumulative distributed worker DoExchange frames handled.\n\
+         # TYPE tidegraph_worker_messages_total counter\n\
+         tidegraph_worker_messages_total {msgs}\n",
+        ver = env!("CARGO_PKG_VERSION"),
+        eng = engine_name,
+        auth_mode = auth.mode_summary(),
+        toks = auth.num_scoped_tokens(),
+        reqs = auth.rpc_requests_total(),
+        denied = auth.rpc_auth_denied_total(),
+        tx = wstats.tx_bytes,
+        rx = wstats.rx_bytes,
+        msgs = wstats.messages_sent,
+    )
 }
 
 impl<S, ReqBody> Service<http::Request<ReqBody>> for HealthProbeService<S>
@@ -2024,10 +2302,13 @@ where
     fn call(&mut self, req: http::Request<ReqBody>) -> Self::Future {
         let path = req.uri().path();
         if path == "/readyz" || path == "/healthz" {
+            let space_count = self.space_mgr.list_spaces().map(|v| v.len()).unwrap_or(0);
             let body_json = format!(
-                "{{\"status\":\"ok\",\"service\":\"tidegraphd\",\"version\":\"{}\",\"engine\":\"{}\"}}",
+                "{{\"status\":\"ok\",\"service\":\"tidegraphd\",\"version\":\"{}\",\"engine\":\"{}\",\"auth\":\"{}\",\"spaces\":{}}}",
                 env!("CARGO_PKG_VERSION"),
-                self.engine_name
+                self.engine_name,
+                self.auth.mode_summary(),
+                space_count,
             );
             let boxed =
                 tonic::body::boxed(FixedJsonBody(Some(Bytes::from(body_json.into_bytes()))));
@@ -2036,6 +2317,22 @@ where
             resp.headers_mut().insert(
                 http::header::CONTENT_TYPE,
                 http::HeaderValue::from_static("application/json"),
+            );
+            return Box::pin(async move { Ok(resp) });
+        }
+        if path == "/metrics" {
+            let body_txt = render_prometheus_metrics(
+                &self.engine_name,
+                &self.space_mgr,
+                &self.auth,
+                &self.worker_state,
+            );
+            let boxed = tonic::body::boxed(FixedJsonBody(Some(Bytes::from(body_txt.into_bytes()))));
+            let mut resp = http::Response::new(boxed);
+            *resp.status_mut() = http::StatusCode::OK;
+            resp.headers_mut().insert(
+                http::header::CONTENT_TYPE,
+                http::HeaderValue::from_static("text/plain; version=0.0.4; charset=utf-8"),
             );
             return Box::pin(async move { Ok(resp) });
         }

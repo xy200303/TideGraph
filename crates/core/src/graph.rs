@@ -63,9 +63,6 @@ pub struct BipartiteFeatureSet {
     pub entity_names: Option<Vec<String>>,
 }
 
-/// Compatibility alias for [`BipartiteFeatureSet`].
-pub type BipartiteEntitySets = BipartiteFeatureSet;
-
 impl BipartiteFeatureSet {
     /// Validate CSR invariants and construct a [`BipartiteFeatureSet`].
     pub fn new(
@@ -505,9 +502,6 @@ pub struct CsrGraph {
     name_to_id_cache: OnceLock<AHashMap<String, u32>>,
 }
 
-/// Compatibility alias for [`CsrGraph`].
-pub type CsrSimGraph = CsrGraph;
-
 impl Clone for CsrGraph {
     fn clone(&self) -> Self {
         Self {
@@ -533,6 +527,49 @@ impl Clone for CsrGraph {
 }
 
 impl CsrGraph {
+    /// Estimate total heap memory occupied by this CSR graph in bytes (topology arrays,
+    /// optional vertex names, typed/temporal attribute columns, and cached CSC/lookup indexes).
+    pub fn estimated_heap_bytes(&self) -> usize {
+        let mut total = self.indptr.capacity() * std::mem::size_of::<i64>()
+            + self.indices.capacity() * std::mem::size_of::<u32>()
+            + self.weights.capacity() * std::mem::size_of::<f32>()
+            + self.degrees.capacity() * std::mem::size_of::<u32>();
+        if let Some(ref ns) = self.node_names {
+            total += ns.capacity() * std::mem::size_of::<String>();
+            for s in ns {
+                total += s.capacity();
+            }
+        }
+        if let Some(ref nt) = self.node_types {
+            total += nt.capacity() * std::mem::size_of::<u16>();
+        }
+        if let Some(ref et) = self.edge_types {
+            total += et.capacity() * std::mem::size_of::<u16>();
+        }
+        if let Some(ref sq) = self.edge_seq_ids {
+            total += sq.capacity() * std::mem::size_of::<i64>();
+        }
+        if let Some(ref ts) = self.timestamps_ms {
+            total += ts.capacity() * std::mem::size_of::<i64>();
+        }
+        if let Some(ref np) = self.node_properties {
+            total += np.get_array_memory_size();
+        }
+        if let Some(ref ep) = self.edge_properties {
+            total += ep.get_array_memory_size();
+        }
+        if let Some(csc) = self.csc_cache.get() {
+            total += csc.indptr.capacity() * std::mem::size_of::<usize>()
+                + csc.srcs.capacity() * std::mem::size_of::<u32>()
+                + csc.edge_ids.capacity() * std::mem::size_of::<usize>()
+                + csc.in_degrees.capacity() * std::mem::size_of::<u32>();
+        }
+        if let Some(map) = self.name_to_id_cache.get() {
+            total += map.capacity() * (std::mem::size_of::<String>() + std::mem::size_of::<u32>());
+        }
+        total
+    }
+
     /// Validate CSR invariants and construct a directed [`CsrGraph`].
     pub fn new(
         num_nodes: usize,

@@ -530,6 +530,70 @@
   background: var(--tg-accent);
 }
 
+/* Pain-point comparison grid */
+.tg-why {
+  border-top: 1px solid var(--tg-line);
+  padding-block: clamp(3.4rem, 6vw, 5.2rem);
+}
+
+.tg-why-head {
+  max-width: 44rem;
+  margin-bottom: 2rem;
+}
+
+.tg-why-head h2 {
+  margin: 0 0 .85rem;
+  line-height: 1.24;
+  font-size: clamp(1.62rem, 2.35vw, 2.15rem);
+  font-weight: 660;
+  letter-spacing: -.035em;
+}
+
+.tg-why-head p {
+  margin: 0;
+}
+
+.tg-why-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.15rem;
+}
+
+.tg-why-card {
+  padding: 1.45rem 1.6rem;
+  border-radius: .85rem;
+  border: 1px solid var(--tg-line);
+  background: var(--color-fd-card);
+  display: flex;
+  flex-direction: column;
+  gap: .55rem;
+}
+
+.tg-why-peer {
+  align-self: flex-start;
+  padding: .16rem .52rem;
+  border-radius: 6px;
+  font: 500 .76rem/1.4 var(--font-mono);
+  color: var(--tg-muted);
+  background: var(--tg-soft);
+  border: 1px solid var(--tg-line);
+}
+
+.tg-why-card h3 {
+  margin: .15rem 0 0;
+  font-size: 1.05rem;
+  font-weight: 640;
+  line-height: 1.38;
+  letter-spacing: -.02em;
+  color: var(--tg-ink);
+}
+
+.tg-why-card p {
+  margin: 0;
+  font-size: .92rem;
+  line-height: 1.72;
+}
+
 /* Boundary callout */
 .tg-boundary {
   display: flex;
@@ -577,9 +641,12 @@
 }
 
 @media (max-width: 62rem) {
-  .tg-lead, .tg-sample, .tg-measure {
+  .tg-lead, .tg-sample, .tg-measure, .tg-why-grid {
     grid-template-columns: 1fr;
     gap: 2.1rem;
+  }
+  .tg-why-grid {
+    gap: 1rem;
   }
   .tg-foot {
     column-gap: 1.25rem;

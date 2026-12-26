@@ -42,11 +42,22 @@ TideGraph 没有发明任何只有自己能读的私有磁盘格式：
 | **方案 C：只用裸 `Arrow Flight`，把所有业务接口硬塞进 `DoAction(bytes)`** | Flight 的 `Action.body` 和 `Ticket` 只是无类型的裸字节流；把复杂的图空间挂载、增量变更、因果查询全塞进裸 `bytes`，等于放弃了 `.proto` 强类型契约校验与协议演进能力。 | **不削足适履**。控制面与在线小查询应当保留强类型 Protobuf 契约。 |
 | **方案 D（最终选型）：单端口 `tonic` 同源挂载 `TideGraphService` gRPC + `FlightService`** | **零缺点兼容**：`arrow-flight` 底层本来就是 `tonic + prost`！在同一个 `tonic::transport::Server`（同一端口 `7687`）上并排 `add_service` 强类型 `TideGraphService` 与标准 `FlightService`，外加 `/readyz` 探针。 | **最终采用**。Go 侧用同一条 `*grpc.ClientConn` 连接池（`100% CGO_ENABLED=0`）同时跑强类型控制/子图 RPC 和百万行零拷贝 Arrow 列式流，多机 Worker 也复用同一套 Flight `DoExchange` 通道。 |
 
-### 本地跨语言绑定选型：纯 C99 ABI + Arrow C Data Interface
+### B. 本地跨语言绑定选型：纯 C99 ABI + Arrow C Data Interface
 
 - **为什么不走 C++ ABI 做跨语言底座？** C++ 存在编译器名字修饰（Name Mangling）、STL 内存布局不兼容和跨边界异常崩溃问题。TideGraph 统一收敛到 **132 符号纯 C99 头文件（`include/tidegraph.h`）+ `std::panic::catch_unwind` 隔离**。
 - **大数组怎么避免跨语言拷贝？** 统一走 ABI 永久冻结的工业标准 **`Apache Arrow C Data Interface`**（`ArrowArray` / `ArrowSchema`）以及深度学习标准 **`DLPack`**，让 Rust 算出的数组可以直接零拷贝变成 Python 的 `numpy.ndarray`、`pyarrow.Array`、`polars.Series`、`torch.Tensor` 或 C++20 的 `std::span`。
 - **Python 打包为什么选 `PyO3 abi3 + maturin`？** 开启 `abi3-py310` 后，每个操作系统只需构建**唯一一个通用二进制轮子**，即可同时运行在 Python 3.10、3.11、3.12、3.13、3.14 上，彻底告别每个 Python 小版本重新编译的发布负担。
+
+### C. 多级权限与集群安全架构：为什么不用 `Casbin` / `JWT`，而用结构化短密钥（`bitflags + globset + RustCrypto + ArcSwap`）？
+
+在 `tidegraphd` 的多租户与分布式集群鉴权上，我们对比了网站后台常见的策略引擎与数据库基础设施的工业标准（如 Meilisearch、InfluxDB 3、Redis 7 ACL）：
+
+| 候选鉴权方案 | 为什么不适合（或适合）高性能图计算引擎 | TideGraph 取舍 |
+| --- | --- | --- |
+| **1. 单一全局静态 Token** | 只读 AI Agent、业务写接口和多机集群内部节点共用同一把密钥；任何一处泄露就等于全租户可删改且集群计算平面被接管，更换密钥还必须重启进程。 | **淘汰单一密钥模式**。仅保留可选 `TIDEGRAPH_READONLY_TOKEN` 方便简单容器场景零命令开启只读。 |
+| **2. 通用 Web 后台策略解释器**<br/>（`Casbin` / `Cedar`） | 每次微秒级子图 RPC 都要跑字符串规则 AST 求值，还要维护外部 `.conf` 模型文件与异步数据库 Adapter，对只管 `{空间前缀 × 读/写/管理}` 的基础设施属于杀鸡用牛刀。 | **不采用**。避免把重型 Web 后台解释器塞进高频图计算热路径。 |
+| **3. 自签名长凭证**<br/>（`JWT` / `Biscuit`） | Token 长达几百字符，业务方必须额外部署公私钥签发工具；一旦发出去，在过期前无法在服务端一键改权限或秒级吊销。 | **不采用**。运维门槛过高且吊销困难。 |
+| **4. 1 个主密钥 + 在线结构化短密钥 + 独立集群 `Join Token`**<br/>（`bitflags` + `globset` + `sha2`/`subtle` + `ArcSwap`） | 管理员只配 1 个 `TIDEGRAPH_TOKEN`，随时在线签发或吊销 `tg_<8位ID>_<32位密钥>`：`redb` 只存 SHA-256 哈希（不落明文），`ArcSwap` 无锁查表 + `subtle` 常量时间比对 + `bitflags` 单指令验权 + `globset` 预编译自动机匹配 `tenant_a:*` 空间前缀，**单次鉴权开销 `< 50 ns`**；多机 Worker 超步通道物理隔离为独立 `TIDEGRAPH_JOIN_TOKEN`（`tgj_...`）。 | **最终采用**。同时配合未设密钥默认仅绑 `127.0.0.1`、`--data-dir` 路径沙箱、云元数据 SSRF 拦截与 `--max-resident-bytes` 自动 `mmap` 休眠防 OOM。 |
 
 ---
 
@@ -80,4 +91,5 @@ TideGraph 没有发明任何只有自己能读的私有磁盘格式：
 | **嵌入式元数据与位图** | `redb`、`roaring` | MIT / Apache-2.0 | 纯 Rust CoW B+ 树 ACID 多空间 `UUID <-> u32` 节点字典与水位线、跨语言兼容 32 位 `RoaringBitmap` 集合求交与权限掩码 |
 | **SIMD 与图论基石** | `pulp`、`bytemuck`、`petgraph`、`rustworkx-core` | MIT / Apache-2.0 | 运行时 AVX-512/AVX2/NEON 自动派发、零拷贝切片类型转换、零拷贝 `petgraph::visit` 精确图论算法复用 |
 | **双轨物理 GPU** | `cudarc`（动态加载）、`wgpu`、`pollster` | MIT / Apache-2.0 | 免编译期 Toolkit 的 NVIDIA CUDA PTX 动态加载、跨厂商 Vulkan / DirectX 12 / Apple Metal 计算着色器 |
-| **单端口网络与序列化** | `tokio`、`tonic`、`prost`、`arrow-flight`、`serde_json` | MIT / Apache-2.0 | 单端口 HTTP/2 同源承载 `TideGraphService` 强类型 gRPC、标准 `Apache Arrow Flight` 列式流与对等分布式超步网格 |
+| **单端口网络与序列化** | `tokio`、`tonic`、`prost`、`arrow-flight`、`serde_json` | MIT / Apache-2.0 | 单端口 HTTP/2 同源承载 `TideGraphService` 强类型 gRPC、标准 `Apache Arrow Flight` 列式流、对等分布式超步网格与 `/metrics` |
+| **分级密钥与安全隔离** | `sha2`、`subtle`、`zeroize`、`getrandom`、`bitflags`、`globset` | MIT / Apache-2.0 / BSD-3-Clause | `tg_<id>_<secret>` 子密钥 SHA-256 哈希持久化、常量时间防侧信道比对、内存密钥擦除、单指令权限位运算与租户空间前缀自动机隔离 |

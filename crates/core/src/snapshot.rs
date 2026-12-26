@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use crate::catalog::DiskGraphCatalog;
 use crate::error::{Error, Result};
 use crate::graph::CsrGraph;
-use crate::meta_store::LocalMetaStore;
+use crate::meta_store::{LocalMetaStore, StoredSpaceManifest};
 use crate::storage::{export_graph_ipc, import_graph_ipc_mmap};
 
 fn now_unix_ms() -> i64 {
@@ -254,6 +254,29 @@ impl MicroDeltaSegment {
         self.dsts.len() + self.tombstones.len()
     }
 
+    /// Approximate heap memory occupied by this micro-segment in bytes.
+    pub fn estimated_heap_bytes(&self) -> usize {
+        let mut total = self.out_srcs.capacity() * std::mem::size_of::<u32>()
+            + self.out_offsets.capacity() * std::mem::size_of::<u32>()
+            + self.dsts.capacity() * std::mem::size_of::<u32>()
+            + self.weights.capacity() * std::mem::size_of::<f32>()
+            + self.edge_types.capacity() * std::mem::size_of::<u16>()
+            + self.edge_seq_ids.capacity() * std::mem::size_of::<i64>()
+            + self.edge_srcs.capacity() * std::mem::size_of::<u32>()
+            + self.in_dsts.capacity() * std::mem::size_of::<u32>()
+            + self.in_offsets.capacity() * std::mem::size_of::<u32>()
+            + self.in_edge_pos.capacity() * std::mem::size_of::<u32>()
+            + self.tombstones.capacity() * std::mem::size_of::<(u32, u32)>()
+            + self.rev_tombstones.capacity() * std::mem::size_of::<(u32, u32)>()
+            + self.node_types.capacity() * std::mem::size_of::<(u32, u16)>()
+            + self.touched_out.serialized_size()
+            + self.touched_in.serialized_size();
+        if let Some(ref ts) = self.timestamps_ms {
+            total += ts.capacity() * std::mem::size_of::<i64>();
+        }
+        total
+    }
+
     /// True if `(src, dst)` is tombstoned in this segment ($O(\log k)$).
     #[inline]
     pub fn has_tombstone(&self, src: u32, dst: u32) -> bool {
@@ -342,6 +365,21 @@ impl GraphSnapshot {
     /// Total buffered micro-segment entries across `segments`.
     pub fn pending_delta_entries(&self) -> usize {
         self.segments.iter().map(|s| s.entry_count()).sum()
+    }
+
+    /// Estimate total heap bytes occupied by this snapshot (`base` CSR + L1 micro-segments + name overrides).
+    pub fn estimated_heap_bytes(&self) -> usize {
+        let mut total = self.base.estimated_heap_bytes();
+        for seg in self.segments.iter() {
+            total += seg.estimated_heap_bytes();
+        }
+        if let Some(ref ov) = self.node_names_override {
+            total += ov.capacity() * std::mem::size_of::<String>();
+            for s in ov.iter() {
+                total += s.capacity();
+            }
+        }
+        total
     }
 
     /// True when any timestamp column is present on `base` or any micro-segment.
@@ -1082,6 +1120,17 @@ pub struct ManagedSpaceInfo {
     pub has_pg_sync: bool,
     #[serde(default)]
     pub disk_scanned: bool,
+    #[serde(default)]
+    pub resident_bytes: usize,
+}
+
+fn fnv1a64_hex(raw: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in raw.as_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{:016x}", h)
 }
 
 #[derive(Clone)]
@@ -1113,12 +1162,14 @@ struct ManagedSpaceEntry {
 }
 
 /// Multi-tenant graph space manager with `ArcSwap` lock-free reads, Read-Your-Writes PG delta
-/// catch-up, single-flight per-space pipeline locks, and idle `mmap` hibernation.
+/// catch-up, single-flight per-space pipeline locks, byte-budgeted LRU `mmap` hibernation,
+/// and automatic restart manifest recovery from `redb`.
 pub struct SpaceManager {
     spaces: RwLock<BTreeMap<String, ManagedSpaceEntry>>,
     cache_dir: PathBuf,
     meta_store: Option<LocalMetaStore>,
     max_resident_spaces: usize,
+    max_resident_bytes: Option<usize>,
     idle_ttl_ms: i64,
 }
 
@@ -1130,13 +1181,84 @@ impl SpaceManager {
         max_resident_spaces: usize,
         idle_ttl_ms: i64,
     ) -> Self {
+        Self::with_memory_budget(
+            cache_dir,
+            meta_store,
+            max_resident_spaces,
+            None,
+            idle_ttl_ms,
+        )
+    }
+
+    /// Construct a [`SpaceManager`] with an optional hard resident heap byte budget (`max_resident_bytes`)
+    /// and automatically recover any previously hibernated spaces recorded in `meta_store`.
+    pub fn with_memory_budget(
+        cache_dir: PathBuf,
+        meta_store: Option<LocalMetaStore>,
+        max_resident_spaces: usize,
+        max_resident_bytes: Option<usize>,
+        idle_ttl_ms: i64,
+    ) -> Self {
+        let mut recovered = BTreeMap::new();
+        if let Some(ref store) = meta_store
+            && let Ok(manifests) = store.list_space_manifests()
+        {
+            for m in manifests {
+                let prefix = PathBuf::from(&m.ipc_prefix);
+                if prefix.with_extension("indptr.arrow").exists()
+                    && prefix.with_extension("edges.arrow").exists()
+                {
+                    recovered.insert(
+                        m.space_id,
+                        ManagedSpaceEntry {
+                            residency: SpaceResidency::Hibernated {
+                                ipc_prefix: prefix,
+                                applied_seq: m.applied_seq,
+                                num_nodes: m.num_nodes,
+                                num_edges: m.num_edges,
+                                directed: m.directed,
+                            },
+                            pg_sync: None,
+                            pipeline_lock: Arc::new(Mutex::new(())),
+                        },
+                    );
+                }
+            }
+        }
         Self {
-            spaces: RwLock::new(BTreeMap::new()),
+            spaces: RwLock::new(recovered),
             cache_dir,
             meta_store,
             max_resident_spaces: max_resident_spaces.max(1),
+            max_resident_bytes: max_resident_bytes.filter(|&b| b > 0),
             idle_ttl_ms: idle_ttl_ms.max(1_000),
         }
+    }
+
+    /// Configured cache directory root for hibernated Arrow IPC space files.
+    #[inline]
+    pub fn cache_dir(&self) -> &Path {
+        &self.cache_dir
+    }
+
+    /// Configured maximum resident byte budget, if any.
+    #[inline]
+    pub fn max_resident_bytes(&self) -> Option<usize> {
+        self.max_resident_bytes
+    }
+
+    /// Total estimated heap memory currently occupied by all resident graph spaces in bytes.
+    pub fn resident_memory_bytes(&self) -> usize {
+        let Ok(guard) = self.spaces.read() else {
+            return 0;
+        };
+        guard
+            .values()
+            .map(|e| match e.residency {
+                SpaceResidency::Resident(ref sp) => sp.load().estimated_heap_bytes(),
+                SpaceResidency::Hibernated { .. } | SpaceResidency::DiskScanned { .. } => 0,
+            })
+            .sum()
     }
 
     /// Borrow the optional embedded `redb` [`LocalMetaStore`].
@@ -1145,9 +1267,13 @@ impl SpaceManager {
         self.meta_store.as_ref()
     }
 
+    /// Collision-free Arrow IPC filename prefix inside `self.cache_dir` (`space_<sanitized>_<fnv1a64>`),
+    /// preventing distinct multi-tenant IDs such as `"tenant_a:space_1"` and `"tenant_a_space:1"`
+    /// from overwriting each other on disk.
     fn space_ipc_prefix(&self, space_id: &str) -> PathBuf {
         let sanitized: String = space_id
             .chars()
+            .take(48)
             .map(|c| {
                 if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
                     c
@@ -1156,7 +1282,8 @@ impl SpaceManager {
                 }
             })
             .collect();
-        self.cache_dir.join(format!("space_{}", sanitized))
+        self.cache_dir
+            .join(format!("space_{}_{}", sanitized, fnv1a64_hex(space_id)))
     }
 
     /// Mount or replace a named `space_id` with `base_csr`, `applied_seq`, and optional PG delta sync config.
@@ -1247,6 +1374,7 @@ impl SpaceManager {
             hibernated: false,
             has_pg_sync: false,
             disk_scanned: true,
+            resident_bytes: 0,
         };
         let mut guard = self
             .spaces
@@ -1282,26 +1410,44 @@ impl SpaceManager {
         }))
     }
 
-    /// Unmount and drop `space_id` (removing any hibernated Arrow IPC cache files).
+    /// Unmount and drop `space_id` (removing any hibernated Arrow IPC cache files and persisted manifest).
     pub fn unmount_space(&self, space_id: &str) -> Result<bool> {
+        let sid = space_id.trim();
         let mut guard = self
             .spaces
             .write()
             .map_err(|_| Error::Internal("SpaceManager lock poisoned".into()))?;
-        let existed = guard.remove(space_id.trim()).is_some();
-        let prefix = self.space_ipc_prefix(space_id.trim());
-        for ext in [
-            "indptr.arrow",
-            "edges.arrow",
-            "names.arrow",
-            "timestamps.arrow",
-            "node_types.arrow",
-            "edge_types.arrow",
-            "edge_seq_ids.arrow",
-        ] {
-            let p = prefix.with_extension(ext);
-            if p.exists() {
-                let _ = fs::remove_file(p);
+        let removed_entry = guard.remove(sid);
+        let existed = removed_entry.is_some();
+        drop(guard);
+
+        if let Some(ref store) = self.meta_store {
+            let _ = store.delete_space_manifest(sid);
+        }
+
+        let mut prefixes = vec![self.space_ipc_prefix(sid)];
+        if let Some(ManagedSpaceEntry {
+            residency: SpaceResidency::Hibernated { ipc_prefix, .. },
+            ..
+        }) = removed_entry
+            && !prefixes.contains(&ipc_prefix)
+        {
+            prefixes.push(ipc_prefix);
+        }
+        for prefix in prefixes {
+            for ext in [
+                "indptr.arrow",
+                "edges.arrow",
+                "names.arrow",
+                "timestamps.arrow",
+                "node_types.arrow",
+                "edge_types.arrow",
+                "edge_seq_ids.arrow",
+            ] {
+                let p = prefix.with_extension(ext);
+                if p.exists() {
+                    let _ = fs::remove_file(p);
+                }
             }
         }
         Ok(existed)
@@ -1565,6 +1711,7 @@ impl SpaceManager {
             hibernated: false,
             has_pg_sync,
             disk_scanned: false,
+            resident_bytes: snap.estimated_heap_bytes(),
         }
     }
 
@@ -1690,6 +1837,7 @@ impl SpaceManager {
                 hibernated: true,
                 has_pg_sync: has_pg,
                 disk_scanned: false,
+                resident_bytes: 0,
             },
             SpaceResidency::DiskScanned {
                 ref catalog,
@@ -1705,6 +1853,7 @@ impl SpaceManager {
                 hibernated: false,
                 has_pg_sync: false,
                 disk_scanned: true,
+                resident_bytes: 0,
             },
         })
     }
@@ -1740,6 +1889,7 @@ impl SpaceManager {
                         hibernated: true,
                         has_pg_sync: has_pg,
                         disk_scanned: false,
+                        resident_bytes: 0,
                     });
                 }
                 SpaceResidency::DiskScanned {
@@ -1757,6 +1907,7 @@ impl SpaceManager {
                         hibernated: false,
                         has_pg_sync: false,
                         disk_scanned: true,
+                        resident_bytes: 0,
                     });
                 }
             }
@@ -1812,6 +1963,17 @@ impl SpaceManager {
         let ipc_prefix = self.space_ipc_prefix(sid);
         let (compacted, _) =
             sp.compact(false, 0.5, 64, self.meta_store.as_ref(), Some(&ipc_prefix))?;
+        if let Some(ref store) = self.meta_store {
+            let _ = store.save_space_manifest(&StoredSpaceManifest {
+                space_id: sid.to_string(),
+                ipc_prefix: ipc_prefix.to_string_lossy().into_owned(),
+                applied_seq: compacted.applied_seq,
+                num_nodes: compacted.base.num_nodes,
+                num_edges: compacted.base.num_edges(),
+                directed: compacted.base.directed,
+                updated_at_ms: now_unix_ms(),
+            });
+        }
         let mut guard = self
             .spaces
             .write()
@@ -1829,8 +1991,14 @@ impl SpaceManager {
         Ok(false)
     }
 
+    /// Enforce both `max_resident_spaces` count limit and `max_resident_bytes` memory budget
+    /// by hibernating the least-recently-accessed resident spaces onto `mmap`-ready Arrow IPC files.
+    pub fn enforce_memory_budget(&self, pin_space_id: Option<&str>) -> Result<()> {
+        self.enforce_resident_cap(pin_space_id)
+    }
+
     fn enforce_resident_cap(&self, pin_space_id: Option<&str>) -> Result<()> {
-        let mut resident_lru: Vec<(i64, String)> = {
+        let mut resident_lru: Vec<(i64, usize, String)> = {
             let guard = self
                 .spaces
                 .read()
@@ -1838,28 +2006,35 @@ impl SpaceManager {
             guard
                 .iter()
                 .filter_map(|(sid, entry)| match entry.residency {
-                    SpaceResidency::Resident(ref sp) => {
-                        Some((sp.last_access_unix_ms(), sid.clone()))
-                    }
+                    SpaceResidency::Resident(ref sp) => Some((
+                        sp.last_access_unix_ms(),
+                        sp.load().estimated_heap_bytes(),
+                        sid.clone(),
+                    )),
                     SpaceResidency::Hibernated { .. } | SpaceResidency::DiskScanned { .. } => None,
                 })
                 .collect()
         };
-        if resident_lru.len() <= self.max_resident_spaces {
+        let mut cur_count = resident_lru.len();
+        let mut cur_bytes: usize = resident_lru.iter().map(|&(_, b, _)| b).sum();
+        let over_count = cur_count > self.max_resident_spaces;
+        let over_bytes = self.max_resident_bytes.is_some_and(|cap| cur_bytes > cap);
+        if !over_count && !over_bytes {
             return Ok(());
         }
-        resident_lru.sort_unstable_by_key(|&(ts, _)| ts);
-        let excess = resident_lru.len() - self.max_resident_spaces;
-        let mut evicted = 0;
-        for (_, sid) in resident_lru {
-            if evicted >= excess {
+        resident_lru.sort_unstable_by_key(|&(ts, _, _)| ts);
+        for (_, bytes, sid) in resident_lru {
+            let still_over_count = cur_count > self.max_resident_spaces;
+            let still_over_bytes = self.max_resident_bytes.is_some_and(|cap| cur_bytes > cap);
+            if !still_over_count && !still_over_bytes {
                 break;
             }
             if pin_space_id == Some(sid.as_str()) {
                 continue;
             }
             if self.hibernate_space(&sid)? {
-                evicted += 1;
+                cur_count = cur_count.saturating_sub(1);
+                cur_bytes = cur_bytes.saturating_sub(bytes);
             }
         }
         Ok(())

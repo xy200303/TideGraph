@@ -16,11 +16,12 @@ import (
 
 // HealthStatus is returned by `GET /readyz` (`GET /healthz`) on `tidegraphd`'s unified port.
 type HealthStatus struct {
-	Status       string `json:"status"`
-	Service      string `json:"service"`
-	Version      string `json:"version"`
-	Spaces       int    `json:"spaces"`
-	HostedGraphs int    `json:"hosted_graphs"`
+	Status  string `json:"status"`
+	Service string `json:"service"`
+	Version string `json:"version"`
+	Engine  string `json:"engine"`
+	Auth    string `json:"auth"`
+	Spaces  int    `json:"spaces"`
 }
 
 // ServicePingStatus reports capabilities and hosted spaces returned by `TideGraphService.Ping`.
@@ -29,7 +30,6 @@ type ServicePingStatus struct {
 	Version        string
 	Engine         string
 	Spaces         []string
-	Graphs         []string
 	HasPostgres    bool
 	HasRedb        bool
 	HasObjectStore bool
@@ -47,6 +47,34 @@ type SpaceInfo struct {
 	Directed            bool   `json:"directed"`
 	Hibernated          bool   `json:"hibernated"`
 	HasPGSync           bool   `json:"has_pg_sync"`
+	ResidentBytes       uint64 `json:"resident_bytes"`
+}
+
+// CreateTokenRequest mints a scoped `tg_<8hex_id>_<32hex_secret>` API key via `TideGraphService.CreateToken`
+// (requires the primary Master Token `TIDEGRAPH_TOKEN`).
+type CreateTokenRequest struct {
+	Name          string
+	Role          string   // "read", "write", or "admin"
+	SpacePatterns []string // glob scopes such as []string{"tenant_a:*"} or []string{"acme:cmdb", "shared:*"}
+	TTLSec        uint64   // 0 = never expires
+}
+
+// TokenInfo describes a registered scoped API token (`tg_<id>_••••`) without exposing its secret.
+type TokenInfo struct {
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	TokenPreview  string   `json:"token_preview"`
+	Role          string   `json:"role"`
+	SpacePatterns []string `json:"space_patterns"`
+	CreatedAtMs   int64    `json:"created_at_ms"`
+	HasExpiry     bool     `json:"has_expiry"`
+	ExpiresAtMs   int64    `json:"expires_at_ms"`
+}
+
+// IssuedToken holds the one-time raw `tg_<8hex_id>_<32hex_secret>` credential and its persisted metadata.
+type IssuedToken struct {
+	Token string    `json:"token"`
+	Info  TokenInfo `json:"info"`
 }
 
 // DeltaEdge represents an incremental typed/temporal provenance edge upsert (`kg_edges` row).
@@ -609,6 +637,27 @@ func (r RunPGPipelineRequest) marshalWire() []byte {
 	return b
 }
 
+func (r CreateTokenRequest) marshalWire() []byte {
+	var b []byte
+	b = appendString(b, 1, r.Name)
+	b = appendString(b, 2, r.Role)
+	for _, pat := range r.SpacePatterns {
+		b = protowire.AppendTag(b, 3, protowire.BytesType)
+		b = protowire.AppendString(b, pat)
+	}
+	b = appendU64(b, 4, r.TTLSec)
+	return b
+}
+
+type revokeTokenWireReq struct {
+	tokenID string
+}
+
+func (r revokeTokenWireReq) marshalWire() []byte {
+	var b []byte
+	return appendString(b, 1, r.tokenID)
+}
+
 func walkWire(data []byte, visit func(num protowire.Number, typ protowire.Type, val []byte) error) error {
 	for len(data) > 0 {
 		num, typ, tagLen := protowire.ConsumeTag(data)
@@ -690,24 +739,18 @@ func (s *ServicePingStatus) unmarshalWire(data []byte) error {
 			}
 			s.Spaces = append(s.Spaces, v)
 		case 5:
-			v, err := readString(val)
-			if err != nil {
-				return err
-			}
-			s.Graphs = append(s.Graphs, v)
-		case 6:
 			v, err := readVarint(val)
 			s.HasPostgres = v != 0
 			return err
-		case 7:
+		case 6:
 			v, err := readVarint(val)
 			s.HasRedb = v != 0
 			return err
-		case 8:
+		case 7:
 			v, err := readVarint(val)
 			s.HasObjectStore = v != 0
 			return err
-		case 9:
+		case 8:
 			v, err := readVarint(val)
 			s.HasMetaStore = v != 0
 			return err
@@ -755,6 +798,91 @@ func (s *SpaceInfo) unmarshalWire(data []byte) error {
 			v, err := readVarint(val)
 			s.HasPGSync = v != 0
 			return err
+		case 10:
+			v, err := readVarint(val)
+			s.ResidentBytes = v
+			return err
+		}
+		return nil
+	})
+}
+
+func (t *TokenInfo) unmarshalWire(data []byte) error {
+	return walkWire(data, func(num protowire.Number, _ protowire.Type, val []byte) error {
+		switch num {
+		case 1:
+			v, err := readString(val)
+			t.ID = v
+			return err
+		case 2:
+			v, err := readString(val)
+			t.Name = v
+			return err
+		case 3:
+			v, err := readString(val)
+			t.TokenPreview = v
+			return err
+		case 4:
+			v, err := readString(val)
+			t.Role = v
+			return err
+		case 5:
+			v, err := readString(val)
+			if err != nil {
+				return err
+			}
+			t.SpacePatterns = append(t.SpacePatterns, v)
+		case 6:
+			v, err := readVarint(val)
+			t.CreatedAtMs = int64(v)
+			return err
+		case 7:
+			v, err := readVarint(val)
+			t.HasExpiry = v != 0
+			return err
+		case 8:
+			v, err := readVarint(val)
+			t.ExpiresAtMs = int64(v)
+			return err
+		}
+		return nil
+	})
+}
+
+func (r *IssuedToken) unmarshalWire(data []byte) error {
+	return walkWire(data, func(num protowire.Number, _ protowire.Type, val []byte) error {
+		switch num {
+		case 1:
+			v, err := readString(val)
+			r.Token = v
+			return err
+		case 2:
+			sub, err := readBytes(val)
+			if err != nil {
+				return err
+			}
+			return r.Info.unmarshalWire(sub)
+		}
+		return nil
+	})
+}
+
+type listTokensWireResp struct {
+	tokens []TokenInfo
+}
+
+func (r *listTokensWireResp) unmarshalWire(data []byte) error {
+	return walkWire(data, func(num protowire.Number, _ protowire.Type, val []byte) error {
+		if num == 1 {
+			sub, err := readBytes(val)
+			if err != nil {
+				return err
+			}
+			var info TokenInfo
+			if err := info.unmarshalWire(sub); err != nil {
+				return err
+			}
+			r.tokens = append(r.tokens, info)
 		}
 		return nil
 	})
@@ -1132,6 +1260,59 @@ func (c *Client) Healthz(ctx context.Context) (HealthStatus, error) {
 		return HealthStatus{}, err
 	}
 	return out, nil
+}
+
+// Metrics fetches the co-hosted Prometheus text exposition endpoint (`GET /metrics`) on `tidegraphd`'s unified port.
+func (c *Client) Metrics(ctx context.Context) (string, error) {
+	c.mu.RLock()
+	closed := c.closed
+	addr := c.addr
+	c.mu.RUnlock()
+	if closed {
+		return "", ErrClosedHandle
+	}
+	url := "http://" + addr + "/metrics"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	httpClient := &http.Client{Timeout: 5 * time.Second}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("tidegraph metrics HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return string(body), nil
+}
+
+// CreateToken mints a new scoped `tg_<8hex_id>_<32hex_secret>` API token online without restarting `tidegraphd`
+// (requires Master Token `TIDEGRAPH_TOKEN`). The raw `IssuedToken.Token` is returned only once.
+func (c *Client) CreateToken(ctx context.Context, req CreateTokenRequest) (IssuedToken, error) {
+	var out IssuedToken
+	err := c.invokeProto(ctx, "CreateToken", req, &out)
+	return out, err
+}
+
+// ListTokens lists metadata for all registered scoped `tg_...` API tokens (requires Master Token `TIDEGRAPH_TOKEN`).
+func (c *Client) ListTokens(ctx context.Context) ([]TokenInfo, error) {
+	var out listTokensWireResp
+	err := c.invokeProto(ctx, "ListTokens", emptyWireReq{}, &out)
+	return out.tokens, err
+}
+
+// RevokeToken immediately revokes a scoped API token by its 8-hex ID or `tg_<id>` prefix
+// (requires Master Token `TIDEGRAPH_TOKEN`).
+func (c *Client) RevokeToken(ctx context.Context, tokenID string) (bool, error) {
+	var out boolFlagWireResp
+	err := c.invokeProto(ctx, "RevokeToken", revokeTokenWireReq{tokenID: tokenID}, &out)
+	return out.flag, err
 }
 
 // PingService invokes `TideGraphService.Ping` over Protobuf gRPC.

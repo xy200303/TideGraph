@@ -37,10 +37,13 @@ pub use dynamic::{
 pub use encoder::{encode_features_csr, encode_features_slice};
 pub use error::{Error, Result};
 pub use graph::{
-    ArrowCsrView, BipartiteEntitySets, BipartiteFeatureSet, CsrGraph, CsrSimGraph, DenseVectorSet,
-    EntityTileShard, IncomingCscIndex, VectorTileShard, type_mask_allows,
+    ArrowCsrView, BipartiteFeatureSet, CsrGraph, DenseVectorSet, EntityTileShard, IncomingCscIndex,
+    VectorTileShard, type_mask_allows,
 };
-pub use meta_store::{DEFAULT_META_SPACE_ID, LocalMetaStore, SnapshotWatermark, has_redb_store};
+pub use meta_store::{
+    DEFAULT_META_SPACE_ID, LocalMetaStore, SnapshotWatermark, StoredApiToken, StoredSpaceManifest,
+    has_redb_store,
+};
 pub use object_store_io::{
     RemoteGraphArMeta, clear_memory_objects, has_object_store_connector, import_graphar_uri,
     load_graphar_chunk_uri, put_memory_object, read_graphar_meta_uri,

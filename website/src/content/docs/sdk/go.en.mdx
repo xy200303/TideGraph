@@ -9,7 +9,7 @@ The Go SDK module path is `github.com/xy200303/TideGraph/sdks/go` with a single 
 go get github.com/xy200303/TideGraph/sdks/go@v0.5.2
 ```
 
-Because the module lives in a repository subdirectory, its Git release tags carry a prefix: `sdks/go/v0.5.2` is release `0.5.2` of the Go SDK.
+Because the module lives in a repository subdirectory, its Git release tags carry a prefix: `sdks/go/v0.5.3` is release `0.5.3` of the Go SDK.
 
 ## 7.3.1 Choosing Between the Two Build Modes
 
@@ -36,8 +36,17 @@ client, err := tidegraph.Dial(cfg)
 defer client.Close()
 
 health, err := client.Healthz(ctx)     // GET /readyz -> HealthStatus
+metrics, err := client.Metrics(ctx)    // GET /metrics -> Prometheus exposition text
 pong, err := client.PingService(ctx)   // TideGraphService.Ping -> ServicePingStatus
-err = client.Ping(ctx)                 // Arrow Flight DoAction("ping")
+
+// Online scoped API token management (requires Master Token TIDEGRAPH_TOKEN; zero restart)
+issued, err := client.CreateToken(ctx, tidegraph.CreateTokenRequest{
+    Name:          "tenant-acme-reader",
+    Role:          "read",                  // "read" | "write" | "admin"
+    SpacePatterns: []string{"acme:*"},      // other tenants are invisible to this key
+})
+tokens, err := client.ListTokens(ctx)
+revoked, err := client.RevokeToken(ctx, issued.Info.ID)
 ```
 
 ### B. Multi-Tenant Graph Spaces, Live Deltas & GraphRAG / Causal RPCs (`TideGraphService`)
@@ -53,9 +62,9 @@ info, err := client.MountSpace(ctx, tidegraph.MountSpaceRequest{
     AppliedSeq:           100,
     PGDeltaQueryTemplate: "SELECT seq_id, op, src_id, dst_id, weight, edge_type, ts_ms FROM kg_edge_log WHERE tenant_id='acme' AND seq_id > $1 ORDER BY seq_id ASC",
 })
-spaces, err := client.ListSpaces(ctx)
-compactRep, err := client.CompactSpace(ctx, tidegraph.CompactSpaceRequest{SpaceID: "acme:kg", ReclaimHoles: true, ExportIPCPath: "/data/acme_v2"})
-info, err = client.HibernateSpace(ctx, "acme:kg", "/data/acme_hibernated")
+spaces, err := client.ListSpaces(ctx) // SpaceInfo includes ResidentBytes heap footprint
+compactRep, err := client.CompactSpace(ctx, tidegraph.CompactSpaceRequest{SpaceID: "acme:kg", ReclaimHoles: true, IPCOutputPath: "acme_v2.ipc"})
+hibernated, err := client.HibernateSpace(ctx, "acme:kg")
 removed, err := client.UnmountSpace(ctx, "acme:kg")
 
 // Space-scoped UUID <-> uint32 dictionary (O(K) Top-K reverse resolution)
@@ -101,19 +110,19 @@ pipeOut, err := client.RunPGPipeline(ctx, tidegraph.RunPGPipelineRequest{...})
 info, err := client.PutEdges(ctx, "acme:kg", edges, /*directed=*/true, /*appendDelta=*/false)
 info, err = client.PutArrowRecords(ctx, "acme:kg", records, /*directed=*/true, /*appendDelta=*/true)
 
-// DoGet 13 typed operator wrappers (all honoring RoaringMask and MinRequiredSeq)
+// DoGet 13 typed operator wrappers (including string-key PPRByKeys / BFSByKey / SSSPByKey / SubgraphByKeys, RoaringMask & MinRequiredSeq)
 scores, err := client.PageRank(ctx, "acme:kg", tidegraph.FlightPageRankOptions{Alpha: 0.85, TopK: 50, RoaringMask: mask})
-scores, err = client.PPR(ctx, "acme:kg", []uint32{0}, tidegraph.FlightPageRankOptions{Alpha: 0.85, OnlyNonzero: true})
-hops, err := client.BFS(ctx, "acme:kg", 0, tidegraph.FlightBFSOptions{RoaringMask: mask})
-dists, err := client.SSSP(ctx, "acme:kg", 0, tidegraph.FlightSSSPOptions{Delta: 0.5})
-labels, modularity, err := client.Leiden(ctx, "acme:kg", tidegraph.FlightLeidenOptions{Resolution: 1.0})
-wcc, err := client.WCC(ctx, "acme:kg", tidegraph.FlightMaskOptions{})
-scc, err := client.SCC(ctx, "acme:kg", tidegraph.FlightMaskOptions{})
-cores, maxCore, err := client.KCore(ctx, "acme:kg", tidegraph.FlightMaskOptions{})
-betw, err := client.Betweenness(ctx, "acme:kg", tidegraph.FlightBetweennessOptions{KSamples: 128, Normalized: true})
-hitsNodes, iters, err := client.HITS(ctx, "acme:kg", tidegraph.FlightHITSOptions{MaxIters: 100, Tol: 1e-6})
-propOut, err := client.Propagate(ctx, "acme:kg", specJSON, tidegraph.FlightPropagateOptions{MaxIters: 20, TolL1: 1e-6})
-subOut, err := client.Subgraph(ctx, "acme:kg", []uint32{0}, 2, mask)
+scores, err = client.PPRByKeys(ctx, "acme:kg", []string{"uuid-1"}, tidegraph.FlightPageRankOptions{Alpha: 0.85, OnlyNonzero: true})
+hops, err := client.BFSByKey(ctx, "acme:kg", "uuid-1", mask, "auto")
+dists, err := client.SSSPByKey(ctx, "acme:kg", "uuid-1", 0.5, mask, "auto")
+labels, modularity, err := client.Leiden(ctx, "acme:kg", 1.0, mask, "auto")
+wcc, err := client.WCC(ctx, "acme:kg", "auto")
+scc, numSCC, err := client.SCC(ctx, "acme:kg", mask, "auto")
+cores, maxCore, err := client.KCore(ctx, "acme:kg", mask, "auto")
+betw, err := client.Betweenness(ctx, "acme:kg", 128, true, mask, "auto")
+hitsNodes, err := client.HITS(ctx, "acme:kg", 100, 1e-6, mask, "auto")
+propOut, err := client.Propagate(ctx, "acme:kg", specMap, 20, 1e-6, mask, "auto")
+subOut, err := client.SubgraphByKeys(ctx, "acme:kg", []string{"uuid-1"}, 2, mask)
 filteredOut, err := client.FilterNodes(ctx, "acme:kg", mask)
 
 // Generic Arrow Flight RecordReader for custom columnar consumers

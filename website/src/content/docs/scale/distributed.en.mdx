@@ -21,11 +21,14 @@ Traditional distributed frameworks (such as Spark GraphX) bog down on power-law 
 ### A. Start a Worker on Each Host
 
 ```bash
+# Generate a dedicated 192-bit cluster Join Token (tgj_..., isolated from business API TIDEGRAPH_TOKEN)
+export TIDEGRAPH_JOIN_TOKEN="$(tidegraphd join-token)"
+
 # Option A: Native binary (pass --engine gpu for multi-node GPU execution)
-tidegraphd --listen 0.0.0.0:7687 --engine auto --token my-cluster-secret
+tidegraphd --listen 0.0.0.0:7687 --engine auto --join-token "$TIDEGRAPH_JOIN_TOKEN"
 
 # Option B: Directly from the prebuilt Python wheel
-python -m tidegraph worker --listen 0.0.0.0:7687 --engine auto --token my-cluster-secret
+python -m tidegraph worker --listen 0.0.0.0:7687 --engine auto --token "$TIDEGRAPH_JOIN_TOKEN"
 ```
 
 ### B. Connect & Execute Across Languages (with Superstep Checkpoints)
@@ -38,7 +41,7 @@ import tidegraph as tg
 cluster = tg.connect_cluster(
     ["10.0.0.1:7687", "10.0.0.2:7687", "10.0.0.3:7687"],
     name="distributed",
-    token="my-cluster-secret",
+    token="tgj_replace_with_join_token",
     checkpoint_dir="./cluster_ckpts",
     checkpoint_interval=10,
 )
@@ -64,7 +67,7 @@ fn main() -> tg::Result<()> {
             "10.0.0.3:7687".into(),
         ],
         name: Some("distributed".into()),
-        auth_token: Some("my-cluster-secret".into()),
+        auth_token: Some("tgj_replace_with_join_token".into()),
         checkpoint_dir: Some("./cluster_ckpts".into()),
         checkpoint_interval: 10,
     })?;

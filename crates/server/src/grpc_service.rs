@@ -10,7 +10,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
 use std::future::Future;
-use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -26,7 +25,7 @@ use tower::Service;
 use tg_core::{
     CausalSubgraphOpts, CausalTimeOrder, ContextEdge, ContextSubgraphOpts, CsrGraph, CsvEdgeOpts,
     DeltaEdgeRecord, Error, GraphSnapshot, ManagedSpaceInfo, PgEdgeOpts, SpaceManager,
-    causal_subgraph_catalog, causal_subgraph_snapshot, context_subgraph_catalog,
+    StoredApiToken, causal_subgraph_catalog, causal_subgraph_snapshot, context_subgraph_catalog,
     context_subgraph_snapshot, import_graph_csv_with, import_graph_graphar, import_graph_ipc_mmap,
     import_graph_pg_with, import_graphar_uri,
 };
@@ -35,6 +34,8 @@ use tg_runtime::{
     export_pg, has_object_store_backend, has_postgres_backend, has_redb_backend, load_vectors_pg,
     scan_csv_with, scan_graphar, scan_ipc, scan_pg_with,
 };
+
+use crate::auth::{ApiPermissions, AuthManager};
 
 // ============================================================================
 // PROTOBUF V3 WIRE MESSAGES (`proto/tidegraph/v1/tidegraph.proto`)
@@ -54,15 +55,13 @@ pub mod pb {
         pub engine: String,
         #[prost(string, repeated, tag = "4")]
         pub spaces: Vec<String>,
-        #[prost(string, repeated, tag = "5")]
-        pub graphs: Vec<String>,
-        #[prost(bool, tag = "6")]
+        #[prost(bool, tag = "5")]
         pub has_postgres: bool,
-        #[prost(bool, tag = "7")]
+        #[prost(bool, tag = "6")]
         pub has_redb: bool,
-        #[prost(bool, tag = "8")]
+        #[prost(bool, tag = "7")]
         pub has_object_store: bool,
-        #[prost(bool, tag = "9")]
+        #[prost(bool, tag = "8")]
         pub has_meta_store: bool,
     }
 
@@ -86,6 +85,8 @@ pub mod pb {
         pub hibernated: bool,
         #[prost(bool, tag = "9")]
         pub has_pg_sync: bool,
+        #[prost(uint64, tag = "10")]
+        pub resident_bytes: u64,
     }
 
     #[derive(Clone, PartialEq, ::prost::Message)]
@@ -534,6 +535,82 @@ pub mod pb {
         #[prost(bool, tag = "8")]
         pub done: bool,
     }
+
+    #[derive(Clone, PartialEq, ::prost::Message)]
+    pub struct CreateTokenRequest {
+        #[prost(string, tag = "1")]
+        pub name: String,
+        #[prost(string, tag = "2")]
+        pub role: String,
+        #[prost(string, repeated, tag = "3")]
+        pub space_patterns: Vec<String>,
+        #[prost(uint64, tag = "4")]
+        pub ttl_sec: u64,
+    }
+
+    #[derive(Clone, PartialEq, ::prost::Message)]
+    pub struct TokenInfoProto {
+        #[prost(string, tag = "1")]
+        pub id: String,
+        #[prost(string, tag = "2")]
+        pub name: String,
+        #[prost(string, tag = "3")]
+        pub token_preview: String,
+        #[prost(string, tag = "4")]
+        pub role: String,
+        #[prost(string, repeated, tag = "5")]
+        pub space_patterns: Vec<String>,
+        #[prost(int64, tag = "6")]
+        pub created_at_ms: i64,
+        #[prost(bool, tag = "7")]
+        pub has_expiry: bool,
+        #[prost(int64, tag = "8")]
+        pub expires_at_ms: i64,
+    }
+
+    #[derive(Clone, PartialEq, ::prost::Message)]
+    pub struct CreateTokenResponse {
+        #[prost(string, tag = "1")]
+        pub token: String,
+        #[prost(message, optional, tag = "2")]
+        pub info: Option<TokenInfoProto>,
+    }
+
+    #[derive(Clone, PartialEq, ::prost::Message)]
+    pub struct ListTokensRequest {}
+
+    #[derive(Clone, PartialEq, ::prost::Message)]
+    pub struct ListTokensResponse {
+        #[prost(message, repeated, tag = "1")]
+        pub tokens: Vec<TokenInfoProto>,
+    }
+
+    #[derive(Clone, PartialEq, ::prost::Message)]
+    pub struct RevokeTokenRequest {
+        #[prost(string, tag = "1")]
+        pub token_id: String,
+    }
+
+    #[derive(Clone, PartialEq, ::prost::Message)]
+    pub struct RevokeTokenResponse {
+        #[prost(string, tag = "1")]
+        pub token_id: String,
+        #[prost(bool, tag = "2")]
+        pub revoked: bool,
+    }
+}
+
+fn to_token_info_proto(rec: StoredApiToken) -> pb::TokenInfoProto {
+    pb::TokenInfoProto {
+        id: rec.id,
+        name: rec.name,
+        token_preview: rec.token_preview,
+        role: rec.role,
+        space_patterns: rec.space_patterns,
+        created_at_ms: rec.created_at_ms,
+        has_expiry: rec.expires_at_ms.is_some(),
+        expires_at_ms: rec.expires_at_ms.unwrap_or(0),
+    }
 }
 
 fn to_space_proto(info: ManagedSpaceInfo) -> pb::SpaceInfo {
@@ -547,6 +624,7 @@ fn to_space_proto(info: ManagedSpaceInfo) -> pb::SpaceInfo {
         directed: info.directed,
         hibernated: info.hibernated,
         has_pg_sync: info.has_pg_sync,
+        resident_bytes: info.resident_bytes as u64,
     }
 }
 
@@ -609,12 +687,17 @@ fn resolve_snapshot_key(
     key.parse::<u32>().ok()
 }
 
-/// Core `TideGraphService` gRPC implementation backed by [`SpaceManager`].
+/// Hard upper caps on online subgraph query parameters to prevent single-request memory exhaustion.
+const MAX_ONLINE_SUBGRAPH_NODES: usize = 50_000;
+const MAX_ONLINE_SUBGRAPH_EDGES: usize = 250_000;
+const MAX_ONLINE_SUBGRAPH_HOPS: usize = 32;
+
+/// Core `TideGraphService` gRPC implementation backed by [`SpaceManager`] and [`AuthManager`].
 #[derive(Clone)]
 pub struct TideGraphGrpcService {
     space_mgr: Arc<SpaceManager>,
     default_engine: Engine,
-    auth_token: Option<String>,
+    auth: Arc<AuthManager>,
     /// Per-space async single-flight pipeline locks (`try_lock_owned()` rejects duplicate PG rebuilds).
     pipeline_locks: Arc<Mutex<BTreeMap<String, Arc<AsyncMutex<()>>>>>,
 }
@@ -625,10 +708,20 @@ impl TideGraphGrpcService {
         default_engine: Engine,
         auth_token: Option<String>,
     ) -> Self {
+        let meta = space_mgr.meta_store().cloned();
+        let auth = AuthManager::from_optional_token(auth_token, meta);
+        Self::with_auth(space_mgr, default_engine, auth)
+    }
+
+    pub fn with_auth(
+        space_mgr: Arc<SpaceManager>,
+        default_engine: Engine,
+        auth: Arc<AuthManager>,
+    ) -> Self {
         Self {
             space_mgr,
             default_engine,
-            auth_token: auth_token.filter(|s| !s.is_empty()),
+            auth,
             pipeline_locks: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
@@ -637,29 +730,8 @@ impl TideGraphGrpcService {
         &self.space_mgr
     }
 
-    fn verify_auth<T>(&self, req: &Request<T>) -> Result<(), Status> {
-        let Some(ref expected) = self.auth_token else {
-            return Ok(());
-        };
-        if let Some(val) = req.metadata().get("x-tidegraph-token")
-            && val.to_str().ok() == Some(expected.as_str())
-        {
-            return Ok(());
-        }
-        if let Some(val) = req.metadata().get("authorization")
-            && let Ok(raw) = val.to_str()
-        {
-            let token = raw
-                .strip_prefix("Bearer ")
-                .or_else(|| raw.strip_prefix("bearer "))
-                .unwrap_or(raw);
-            if token == expected {
-                return Ok(());
-            }
-        }
-        Err(Status::unauthenticated(
-            "missing or invalid TideGraph bearer token",
-        ))
+    pub fn auth_manager(&self) -> &Arc<AuthManager> {
+        &self.auth
     }
 
     fn space_pipeline_mutex(&self, space_id: &str) -> Result<Arc<AsyncMutex<()>>, Status> {
@@ -678,21 +750,22 @@ impl TideGraphGrpcService {
         &self,
         req: Request<pb::PingRequest>,
     ) -> Result<Response<pb::PingResponse>, Status> {
-        self.verify_auth(&req)?;
+        let principal = self
+            .auth
+            .authenticate_business(&req, ApiPermissions::READ)?;
         let spaces: Vec<String> = self
             .space_mgr
             .list_spaces()
             .map_err(tg_err_to_grpc_status)?
             .into_iter()
+            .filter(|s| principal.allows_space(&s.space_id))
             .map(|s| s.space_id)
             .collect();
-        let graphs = spaces.clone();
         Ok(Response::new(pb::PingResponse {
             status: "ok".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             engine: self.default_engine.as_str().into(),
             spaces,
-            graphs,
             has_postgres: has_postgres_backend(),
             has_redb: has_redb_backend(),
             has_object_store: has_object_store_backend(),
@@ -704,14 +777,16 @@ impl TideGraphGrpcService {
         &self,
         req: Request<pb::MountSpaceRequest>,
     ) -> Result<Response<pb::SpaceInfo>, Status> {
-        self.verify_auth(&req)?;
+        let sid_check = req.get_ref().space_id.trim();
+        if sid_check.is_empty() {
+            return Err(Status::invalid_argument("space_id must not be empty"));
+        }
+        self.auth
+            .authorize_space(&req, ApiPermissions::ADMIN, sid_check)?;
         let inner = req.into_inner();
         let svc = self.clone();
         let info = tokio::task::spawn_blocking(move || -> Result<ManagedSpaceInfo, Status> {
             let sid = inner.space_id.trim().to_string();
-            if sid.is_empty() {
-                return Err(Status::invalid_argument("space_id must not be empty"));
-            }
             let fmt = if inner.format.trim().is_empty() {
                 if !inner.inline_edges.is_empty()
                     || inner.node_keys.is_empty() && inner.path.is_empty() && inner.dsn.is_empty()
@@ -818,21 +893,27 @@ impl TideGraphGrpcService {
                     g
                 }
                 "csv" => {
+                    let safe_path = svc.auth.validate_local_path(&inner.path, false)?;
                     let opts = CsvEdgeOpts {
                         directed: inner.directed,
                         ..CsvEdgeOpts::default()
                     };
-                    import_graph_csv_with(Path::new(&inner.path), &opts)
-                        .map_err(tg_err_to_grpc_status)?
+                    import_graph_csv_with(&safe_path, &opts).map_err(tg_err_to_grpc_status)?
                 }
                 "graphar" => {
-                    import_graph_graphar(Path::new(&inner.path)).map_err(tg_err_to_grpc_status)?
+                    let safe_path = svc.auth.validate_local_path(&inner.path, false)?;
+                    import_graph_graphar(&safe_path).map_err(tg_err_to_grpc_status)?
                 }
-                "graphar_uri" => import_graphar_uri(&inner.path).map_err(tg_err_to_grpc_status)?,
+                "graphar_uri" => {
+                    svc.auth.validate_remote_target(&inner.path)?;
+                    import_graphar_uri(&inner.path).map_err(tg_err_to_grpc_status)?
+                }
                 "ipc" => {
-                    import_graph_ipc_mmap(Path::new(&inner.path)).map_err(tg_err_to_grpc_status)?
+                    let safe_path = svc.auth.validate_local_path(&inner.path, false)?;
+                    import_graph_ipc_mmap(&safe_path).map_err(tg_err_to_grpc_status)?
                 }
                 "pg" => {
+                    svc.auth.validate_remote_target(&inner.dsn)?;
                     let opts = PgEdgeOpts::new()
                         .with_directed(inner.directed)
                         .with_direct_node_ids(inner.direct_node_ids)
@@ -845,26 +926,28 @@ impl TideGraphGrpcService {
                 "scan_csv" | "scan_graphar" | "scan_ipc" | "scan_pg" => {
                     let scanned_g = match fmt {
                         "scan_csv" => {
+                            let safe_path = svc.auth.validate_local_path(&inner.path, false)?;
                             let opts = CsvEdgeOpts {
                                 directed: inner.directed,
                                 ..CsvEdgeOpts::default()
                             };
-                            scan_csv_with(Path::new(&inner.path), &opts)
-                                .map_err(tg_err_to_grpc_status)?
+                            scan_csv_with(&safe_path, &opts).map_err(tg_err_to_grpc_status)?
                         }
                         "scan_graphar" => {
-                            scan_graphar(Path::new(&inner.path)).map_err(tg_err_to_grpc_status)?
+                            let safe_path = svc.auth.validate_local_path(&inner.path, false)?;
+                            scan_graphar(&safe_path).map_err(tg_err_to_grpc_status)?
                         }
                         "scan_ipc" => {
+                            let safe_path = svc.auth.validate_local_path(&inner.path, false)?;
                             let chunk_nodes = if inner.num_nodes_hint > 0 {
                                 (inner.num_nodes_hint as usize).max(1)
                             } else {
                                 250_000
                             };
-                            scan_ipc(Path::new(&inner.path), chunk_nodes)
-                                .map_err(tg_err_to_grpc_status)?
+                            scan_ipc(&safe_path, chunk_nodes).map_err(tg_err_to_grpc_status)?
                         }
                         _ => {
+                            svc.auth.validate_remote_target(&inner.dsn)?;
                             let opts = PgEdgeOpts::new()
                                 .with_directed(inner.directed)
                                 .with_direct_node_ids(inner.direct_node_ids)
@@ -931,7 +1014,8 @@ impl TideGraphGrpcService {
         &self,
         req: Request<pb::UnmountSpaceRequest>,
     ) -> Result<Response<pb::UnmountSpaceResponse>, Status> {
-        self.verify_auth(&req)?;
+        self.auth
+            .authorize_space(&req, ApiPermissions::ADMIN, &req.get_ref().space_id)?;
         let sid = req.into_inner().space_id;
         let unmounted = self
             .space_mgr
@@ -947,7 +1031,8 @@ impl TideGraphGrpcService {
         &self,
         req: Request<pb::GetSpaceRequest>,
     ) -> Result<Response<pb::SpaceInfo>, Status> {
-        self.verify_auth(&req)?;
+        self.auth
+            .authorize_space(&req, ApiPermissions::READ, &req.get_ref().space_id)?;
         let inner = req.into_inner();
         let svc = self.clone();
         let info = tokio::task::spawn_blocking(move || -> Result<ManagedSpaceInfo, Status> {
@@ -983,12 +1068,15 @@ impl TideGraphGrpcService {
         &self,
         req: Request<pb::ListSpacesRequest>,
     ) -> Result<Response<pb::ListSpacesResponse>, Status> {
-        self.verify_auth(&req)?;
+        let principal = self
+            .auth
+            .authenticate_business(&req, ApiPermissions::READ)?;
         let spaces = self
             .space_mgr
             .list_spaces()
             .map_err(tg_err_to_grpc_status)?
             .into_iter()
+            .filter(|s| principal.allows_space(&s.space_id))
             .map(to_space_proto)
             .collect();
         Ok(Response::new(pb::ListSpacesResponse { spaces }))
@@ -998,7 +1086,8 @@ impl TideGraphGrpcService {
         &self,
         req: Request<pb::HibernateSpaceRequest>,
     ) -> Result<Response<pb::HibernateSpaceResponse>, Status> {
-        self.verify_auth(&req)?;
+        self.auth
+            .authorize_space(&req, ApiPermissions::ADMIN, &req.get_ref().space_id)?;
         let sid = req.into_inner().space_id;
         let mgr = Arc::clone(&self.space_mgr);
         let sid_cl = sid.clone();
@@ -1016,7 +1105,8 @@ impl TideGraphGrpcService {
         &self,
         req: Request<pb::InternSpaceNodesRequest>,
     ) -> Result<Response<pb::InternSpaceNodesResponse>, Status> {
-        self.verify_auth(&req)?;
+        self.auth
+            .authorize_space(&req, ApiPermissions::WRITE, &req.get_ref().space_id)?;
         let inner = req.into_inner();
         if let Some(store) = self.space_mgr.meta_store() {
             let refs: Vec<&str> = inner.keys.iter().map(String::as_str).collect();
@@ -1061,7 +1151,8 @@ impl TideGraphGrpcService {
         &self,
         req: Request<pb::ResolveSpaceNodesRequest>,
     ) -> Result<Response<pb::ResolveSpaceNodesResponse>, Status> {
-        self.verify_auth(&req)?;
+        self.auth
+            .authorize_space(&req, ApiPermissions::READ, &req.get_ref().space_id)?;
         let inner = req.into_inner();
         let mgr = Arc::clone(&self.space_mgr);
         let keys = tokio::task::spawn_blocking(move || {
@@ -1077,7 +1168,8 @@ impl TideGraphGrpcService {
         &self,
         req: Request<pb::ApplyDeltaRequest>,
     ) -> Result<Response<pb::SpaceInfo>, Status> {
-        self.verify_auth(&req)?;
+        self.auth
+            .authorize_space(&req, ApiPermissions::WRITE, &req.get_ref().space_id)?;
         let inner = req.into_inner();
         let svc = self.clone();
         let info = tokio::task::spawn_blocking(move || -> Result<ManagedSpaceInfo, Status> {
@@ -1202,6 +1294,7 @@ impl TideGraphGrpcService {
                     .compact(false, 0.5, 64, svc.space_mgr.meta_store(), None)
                     .map_err(tg_err_to_grpc_status)?;
             }
+            let _ = svc.space_mgr.enforce_memory_budget(Some(&inner.space_id));
             svc.space_mgr
                 .space_info(&inner.space_id)
                 .map_err(tg_err_to_grpc_status)
@@ -1216,8 +1309,12 @@ impl TideGraphGrpcService {
         &self,
         req: Request<pb::SyncSpaceDeltaRequest>,
     ) -> Result<Response<pb::SpaceInfo>, Status> {
-        self.verify_auth(&req)?;
+        self.auth
+            .authorize_space(&req, ApiPermissions::WRITE, &req.get_ref().space_id)?;
         let inner = req.into_inner();
+        if !inner.override_dsn.trim().is_empty() {
+            self.auth.validate_remote_target(&inner.override_dsn)?;
+        }
         let mgr = Arc::clone(&self.space_mgr);
         let info = tokio::task::spawn_blocking(move || -> Result<ManagedSpaceInfo, Status> {
             let dsn_opt =
@@ -1227,6 +1324,7 @@ impl TideGraphGrpcService {
             let info = mgr
                 .sync_space_from_pg(&inner.space_id, dsn_opt, qry_opt)
                 .map_err(tg_err_to_grpc_status)?;
+            let _ = mgr.enforce_memory_budget(Some(&inner.space_id));
             if inner.min_required_seq > 0 && info.applied_seq < inner.min_required_seq {
                 return Err(Status::failed_precondition(format!(
                     "stale watermark on space '{}': applied_seq ({}) < min_required_seq ({})",
@@ -1245,8 +1343,17 @@ impl TideGraphGrpcService {
         &self,
         req: Request<pb::CompactSpaceRequest>,
     ) -> Result<Response<pb::CompactSpaceResponse>, Status> {
-        self.verify_auth(&req)?;
+        self.auth
+            .authorize_space(&req, ApiPermissions::ADMIN, &req.get_ref().space_id)?;
         let inner = req.into_inner();
+        let validated_ipc_out = if !inner.ipc_output_path.trim().is_empty() {
+            Some(
+                self.auth
+                    .validate_local_path(&inner.ipc_output_path, true)?,
+            )
+        } else {
+            None
+        };
         let mgr = Arc::clone(&self.space_mgr);
         let (info, reindexed) =
             tokio::task::spawn_blocking(move || -> Result<(ManagedSpaceInfo, bool), Status> {
@@ -1263,8 +1370,7 @@ impl TideGraphGrpcService {
                 } else {
                     16
                 };
-                let ipc_path = (!inner.ipc_output_path.trim().is_empty())
-                    .then(|| Path::new(inner.ipc_output_path.trim()));
+                let ipc_path = validated_ipc_out.as_deref();
                 let (_, did_reindex) = space
                     .compact(
                         inner.reclaim_holes,
@@ -1292,7 +1398,8 @@ impl TideGraphGrpcService {
         &self,
         req: Request<pb::ContextSubgraphRequest>,
     ) -> Result<Response<pb::ContextSubgraphResponse>, Status> {
-        self.verify_auth(&req)?;
+        self.auth
+            .authorize_space(&req, ApiPermissions::READ, &req.get_ref().space_id)?;
         let inner = req.into_inner();
         let mgr = Arc::clone(&self.space_mgr);
         let resp =
@@ -1359,17 +1466,17 @@ impl TideGraphGrpcService {
                             0.7
                         },
                         max_nodes: if inner.max_nodes > 0 {
-                            inner.max_nodes as usize
+                            (inner.max_nodes as usize).min(MAX_ONLINE_SUBGRAPH_NODES)
                         } else {
                             48
                         },
                         max_edges: if inner.max_edges > 0 {
-                            inner.max_edges as usize
+                            (inner.max_edges as usize).min(MAX_ONLINE_SUBGRAPH_EDGES)
                         } else {
                             128
                         },
                         max_hops: if inner.max_hops > 0 {
-                            inner.max_hops as usize
+                            (inner.max_hops as usize).min(MAX_ONLINE_SUBGRAPH_HOPS)
                         } else {
                             3
                         },
@@ -1466,17 +1573,17 @@ impl TideGraphGrpcService {
                         0.7
                     },
                     max_nodes: if inner.max_nodes > 0 {
-                        inner.max_nodes as usize
+                        (inner.max_nodes as usize).min(MAX_ONLINE_SUBGRAPH_NODES)
                     } else {
                         48
                     },
                     max_edges: if inner.max_edges > 0 {
-                        inner.max_edges as usize
+                        (inner.max_edges as usize).min(MAX_ONLINE_SUBGRAPH_EDGES)
                     } else {
                         128
                     },
                     max_hops: if inner.max_hops > 0 {
-                        inner.max_hops as usize
+                        (inner.max_hops as usize).min(MAX_ONLINE_SUBGRAPH_HOPS)
                     } else {
                         3
                     },
@@ -1532,7 +1639,8 @@ impl TideGraphGrpcService {
         &self,
         req: Request<pb::CausalSubgraphRequest>,
     ) -> Result<Response<pb::CausalSubgraphResponse>, Status> {
-        self.verify_auth(&req)?;
+        self.auth
+            .authorize_space(&req, ApiPermissions::READ, &req.get_ref().space_id)?;
         let inner = req.into_inner();
         let mgr = Arc::clone(&self.space_mgr);
         let resp =
@@ -1586,17 +1694,17 @@ impl TideGraphGrpcService {
                     let opts = CausalSubgraphOpts {
                         seeds,
                         max_hops: if inner.max_hops > 0 {
-                            inner.max_hops as usize
+                            (inner.max_hops as usize).min(MAX_ONLINE_SUBGRAPH_HOPS)
                         } else {
                             4
                         },
                         max_nodes: if inner.max_nodes > 0 {
-                            inner.max_nodes as usize
+                            (inner.max_nodes as usize).min(MAX_ONLINE_SUBGRAPH_NODES)
                         } else {
                             64
                         },
                         max_edges: if inner.max_edges > 0 {
-                            inner.max_edges as usize
+                            (inner.max_edges as usize).min(MAX_ONLINE_SUBGRAPH_EDGES)
                         } else {
                             192
                         },
@@ -1674,17 +1782,17 @@ impl TideGraphGrpcService {
                 let opts = CausalSubgraphOpts {
                     seeds,
                     max_hops: if inner.max_hops > 0 {
-                        inner.max_hops as usize
+                        (inner.max_hops as usize).min(MAX_ONLINE_SUBGRAPH_HOPS)
                     } else {
                         4
                     },
                     max_nodes: if inner.max_nodes > 0 {
-                        inner.max_nodes as usize
+                        (inner.max_nodes as usize).min(MAX_ONLINE_SUBGRAPH_NODES)
                     } else {
                         64
                     },
                     max_edges: if inner.max_edges > 0 {
-                        inner.max_edges as usize
+                        (inner.max_edges as usize).min(MAX_ONLINE_SUBGRAPH_EDGES)
                     } else {
                         192
                     },
@@ -1737,12 +1845,17 @@ impl TideGraphGrpcService {
         Response<Pin<Box<dyn Stream<Item = Result<pb::PipelineProgress, Status>> + Send>>>,
         Status,
     > {
-        self.verify_auth(&req)?;
-        let inner = req.into_inner();
-        let sid = inner.space_id.trim().to_string();
-        if sid.is_empty() {
+        let sid_check = req.get_ref().space_id.trim();
+        if sid_check.is_empty() {
             return Err(Status::invalid_argument("space_id must not be empty"));
         }
+        self.auth
+            .authorize_space(&req, ApiPermissions::ADMIN, sid_check)?;
+        let inner = req.into_inner();
+        if !inner.dsn.trim().is_empty() {
+            self.auth.validate_remote_target(&inner.dsn)?;
+        }
+        let sid = inner.space_id.trim().to_string();
 
         // Single-flight per-space guard: reject duplicate concurrent pipeline clicks immediately!
         let lock = self.space_pipeline_mutex(&sid)?;
@@ -2057,6 +2170,56 @@ impl TideGraphGrpcService {
         );
         Ok(Response::new(Box::pin(out_stream)))
     }
+
+    pub async fn handle_create_token(
+        &self,
+        req: Request<pb::CreateTokenRequest>,
+    ) -> Result<Response<pb::CreateTokenResponse>, Status> {
+        self.auth
+            .authenticate_business(&req, ApiPermissions::TOKEN_MANAGE)?;
+        let inner = req.into_inner();
+        let ttl = (inner.ttl_sec > 0).then_some(inner.ttl_sec);
+        let issued = self
+            .auth
+            .create_scoped_token(&inner.name, &inner.role, &inner.space_patterns, ttl)
+            .map_err(tg_err_to_grpc_status)?;
+        Ok(Response::new(pb::CreateTokenResponse {
+            token: issued.raw_token,
+            info: Some(to_token_info_proto(issued.record)),
+        }))
+    }
+
+    pub async fn handle_list_tokens(
+        &self,
+        req: Request<pb::ListTokensRequest>,
+    ) -> Result<Response<pb::ListTokensResponse>, Status> {
+        self.auth
+            .authenticate_business(&req, ApiPermissions::TOKEN_MANAGE)?;
+        let tokens = self
+            .auth
+            .list_scoped_tokens()
+            .into_iter()
+            .map(to_token_info_proto)
+            .collect();
+        Ok(Response::new(pb::ListTokensResponse { tokens }))
+    }
+
+    pub async fn handle_revoke_token(
+        &self,
+        req: Request<pb::RevokeTokenRequest>,
+    ) -> Result<Response<pb::RevokeTokenResponse>, Status> {
+        self.auth
+            .authenticate_business(&req, ApiPermissions::TOKEN_MANAGE)?;
+        let tid = req.into_inner().token_id;
+        let revoked = self
+            .auth
+            .revoke_scoped_token(&tid)
+            .map_err(tg_err_to_grpc_status)?;
+        Ok(Response::new(pb::RevokeTokenResponse {
+            token_id: tid,
+            revoked,
+        }))
+    }
 }
 
 // ============================================================================
@@ -2269,6 +2432,39 @@ impl Service<http::Request<BoxBody>> for TideGraphServiceServer {
                     pb::CausalSubgraphRequest,
                     pb::CausalSubgraphResponse,
                     handle_query_causal_subgraph
+                )
+            }
+            "/tidegraph.v1.TideGraphService/CreateToken" => {
+                dispatch_unary!(
+                    inner,
+                    max_dec,
+                    max_enc,
+                    req,
+                    pb::CreateTokenRequest,
+                    pb::CreateTokenResponse,
+                    handle_create_token
+                )
+            }
+            "/tidegraph.v1.TideGraphService/ListTokens" => {
+                dispatch_unary!(
+                    inner,
+                    max_dec,
+                    max_enc,
+                    req,
+                    pb::ListTokensRequest,
+                    pb::ListTokensResponse,
+                    handle_list_tokens
+                )
+            }
+            "/tidegraph.v1.TideGraphService/RevokeToken" => {
+                dispatch_unary!(
+                    inner,
+                    max_dec,
+                    max_enc,
+                    req,
+                    pb::RevokeTokenRequest,
+                    pb::RevokeTokenResponse,
+                    handle_revoke_token
                 )
             }
             "/tidegraph.v1.TideGraphService/RunPGPipeline" => {

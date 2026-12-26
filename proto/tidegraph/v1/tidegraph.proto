@@ -23,6 +23,9 @@ service TideGraphService {
   rpc QueryContextSubgraph(ContextSubgraphRequest) returns (ContextSubgraphResponse);
   rpc QueryCausalSubgraph(CausalSubgraphRequest) returns (CausalSubgraphResponse);
   rpc RunPGPipeline(RunPGPipelineRequest) returns (stream PipelineProgress);
+  rpc CreateToken(CreateTokenRequest) returns (CreateTokenResponse);
+  rpc ListTokens(ListTokensRequest) returns (ListTokensResponse);
+  rpc RevokeToken(RevokeTokenRequest) returns (RevokeTokenResponse);
 }
 
 message PingRequest {}
@@ -32,11 +35,10 @@ message PingResponse {
   string version = 2;
   string engine = 3;
   repeated string spaces = 4;
-  repeated string graphs = 5;
-  bool has_postgres = 6;
-  bool has_redb = 7;
-  bool has_object_store = 8;
-  bool has_meta_store = 9;
+  bool has_postgres = 5;
+  bool has_redb = 6;
+  bool has_object_store = 7;
+  bool has_meta_store = 8;
 }
 
 message SpaceInfo {
@@ -49,6 +51,7 @@ message SpaceInfo {
   bool directed = 7;
   bool hibernated = 8;
   bool has_pg_sync = 9;
+  uint64 resident_bytes = 10;
 }
 
 message DeltaEdge {
@@ -306,4 +309,46 @@ message PipelineProgress {
   uint32 num_communities = 6;
   double modularity = 7;
   bool done = 8;
+}
+
+message CreateTokenRequest {
+  string name = 1;
+  // "read", "write", or "admin"
+  string role = 2;
+  // Allowed glob patterns (e.g. ["tenant_a:*"], ["acme:cmdb", "shared:*"], or ["*"])
+  repeated string space_patterns = 3;
+  // Optional TTL in seconds (0 = never expires)
+  uint64 ttl_sec = 4;
+}
+
+message TokenInfoProto {
+  string id = 1;
+  string name = 2;
+  string token_preview = 3;
+  string role = 4;
+  repeated string space_patterns = 5;
+  int64 created_at_ms = 6;
+  bool has_expiry = 7;
+  int64 expires_at_ms = 8;
+}
+
+message CreateTokenResponse {
+  // Raw `tg_<8hex_id>_<32hex_secret>` credential returned once at creation time.
+  string token = 1;
+  TokenInfoProto info = 2;
+}
+
+message ListTokensRequest {}
+
+message ListTokensResponse {
+  repeated TokenInfoProto tokens = 1;
+}
+
+message RevokeTokenRequest {
+  string token_id = 1;
+}
+
+message RevokeTokenResponse {
+  string token_id = 1;
+  bool revoked = 2;
 }

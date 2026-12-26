@@ -35,7 +35,7 @@ def main(argv: list[str] | None = None) -> int:
         "--token",
         "-t",
         default=None,
-        help="Optional shared-secret cluster token (or TIDEGRAPH_CLUSTER_TOKEN)",
+        help="Optional cluster worker join token (or TIDEGRAPH_JOIN_TOKEN)",
     )
 
     sub.add_parser(

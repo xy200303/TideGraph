@@ -132,7 +132,7 @@ pub struct ClusterOptions {
     pub peers: Vec<String>,
     /// Backend registry name (defaults to `"distributed"`).
     pub name: Option<String>,
-    /// Optional shared-secret token; falls back to `TIDEGRAPH_CLUSTER_TOKEN` env var when `None`.
+    /// Optional cluster worker join token; falls back to `TIDEGRAPH_JOIN_TOKEN` env var when `None`.
     pub auth_token: Option<String>,
     /// Optional directory for atomic superstep checkpoint files (`pull_ckpt_*.bin`).
     pub checkpoint_dir: Option<PathBuf>,
@@ -305,9 +305,9 @@ pub fn connect_cluster_with_options(opts: ClusterOptions) -> Result<ClusterHandl
     }
 
     let resolved_token = opts.auth_token.or_else(|| {
-        std::env::var("TIDEGRAPH_CLUSTER_TOKEN")
+        std::env::var("TIDEGRAPH_JOIN_TOKEN")
             .ok()
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.trim().is_empty())
     });
 
     let backend_name = opts

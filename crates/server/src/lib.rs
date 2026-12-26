@@ -5,6 +5,8 @@
 //! - HTTP `/readyz` & `/healthz` readiness probes.
 
 #[cfg(feature = "flight")]
+pub mod auth;
+#[cfg(feature = "flight")]
 pub mod flight_service;
 #[cfg(feature = "flight")]
 pub mod grpc_service;

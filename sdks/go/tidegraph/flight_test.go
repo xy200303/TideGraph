@@ -325,6 +325,75 @@ func TestClientEndToEndWithTidegraphd(t *testing.T) {
 		t.Fatalf("ResolveSpaceNodes = (%v, %v), want [%s <u3> \"\" %s]", resolvedKeys, err, u1, u2)
 	}
 
+	// Verify ergonomic string-key Flight queries (`PPRByKeys`, `BFSByKey`, `SSSPByKey`, `SubgraphByKeys`):
+	pprByKey, err := client.PPRByKeys(ctx, "tenant_go_space", []string{u1}, FlightPageRankOptions{
+		Alpha:       0.85,
+		OnlyNonzero: true,
+	})
+	if err != nil || len(pprByKey) == 0 {
+		t.Fatalf("PPRByKeys = (%+v, %v), want non-empty scores", pprByKey, err)
+	}
+	bfsByKey, err := client.BFSByKey(ctx, "tenant_go_space", u1, nil, "cpu")
+	if err != nil || len(bfsByKey) != 4 || bfsByKey[0] != 0 || bfsByKey[1] != 1 {
+		t.Fatalf("BFSByKey = (%v, %v), want hops [0, 1, ...]", bfsByKey, err)
+	}
+	ssspByKey, err := client.SSSPByKey(ctx, "tenant_go_space", u1, 0, nil, "cpu")
+	if err != nil || len(ssspByKey) != 4 || math.Abs(float64(ssspByKey[1]-2.0)) > 1e-5 {
+		t.Fatalf("SSSPByKey = (%v, %v), want dist[1]=2.0", ssspByKey, err)
+	}
+
+	// Verify online scoped API token minting, multi-tenant isolation, Prometheus /metrics, and instant revocation:
+	issuedRead, err := client.CreateToken(ctx, CreateTokenRequest{
+		Name:          "tenant-go-reader",
+		Role:          "read",
+		SpacePatterns: []string{"tenant_go_*"},
+	})
+	if err != nil || issuedRead.Token == "" || issuedRead.Info.Role != "read" {
+		t.Fatalf("CreateToken = (%+v, %v), want non-empty tg_... read token", issuedRead, err)
+	}
+	listedTokens, err := client.ListTokens(ctx)
+	if err != nil || len(listedTokens) != 1 || listedTokens[0].ID != issuedRead.Info.ID {
+		t.Fatalf("ListTokens = (%+v, %v), want [%s]", listedTokens, err, issuedRead.Info.ID)
+	}
+
+	scopedClient, err := Dial(ClientConfig{Addr: addr, Token: issuedRead.Token})
+	if err != nil {
+		t.Fatalf("Dial(scopedClient): %v", err)
+	}
+	defer scopedClient.Close()
+
+	// Scoped read token can read `tenant_go_space`...
+	if spInfo, err := scopedClient.GetSpace(ctx, "tenant_go_space", 21); err != nil || spInfo.ResidentBytes == 0 {
+		t.Fatalf("scopedClient.GetSpace(tenant_go_space) = (%+v, %v), want ResidentBytes > 0", spInfo, err)
+	}
+	// ...but cannot write deltas (`PermissionDenied`) and cannot access outside `tenant_go_*` (`PermissionDenied`)
+	// and cannot mint sub-tokens (`PermissionDenied`)!
+	if _, err := scopedClient.ApplyDelta(ctx, ApplyDeltaRequest{
+		SpaceID: "tenant_go_space",
+		SeqID:   22,
+	}); grpcstatus.Code(err) != codes.PermissionDenied {
+		t.Fatalf("expected PermissionDenied on read token ApplyDelta, got %v", err)
+	}
+	if _, err := scopedClient.GetSpace(ctx, "other_tenant:secret", 0); grpcstatus.Code(err) != codes.PermissionDenied {
+		t.Fatalf("expected PermissionDenied on cross-tenant GetSpace, got %v", err)
+	}
+	if _, err := scopedClient.CreateToken(ctx, CreateTokenRequest{Name: "escalate", Role: "admin"}); grpcstatus.Code(err) != codes.PermissionDenied {
+		t.Fatalf("expected PermissionDenied on sub-token CreateToken, got %v", err)
+	}
+
+	metricsTxt, err := client.Metrics(ctx)
+	if err != nil || len(metricsTxt) == 0 {
+		t.Fatalf("Metrics = (%q, %v), want Prometheus text output", metricsTxt, err)
+	}
+
+	revoked, err := client.RevokeToken(ctx, issuedRead.Info.ID)
+	if err != nil || !revoked {
+		t.Fatalf("RevokeToken = (%v, %v), want (true, nil)", revoked, err)
+	}
+	if _, err := scopedClient.GetSpace(ctx, "tenant_go_space", 0); grpcstatus.Code(err) != codes.Unauthenticated {
+		t.Fatalf("expected Unauthenticated after RevokeToken, got %v", err)
+	}
+
 	spaceMask, err := EncodeRoaring([]uint32{0, 1, 2})
 	if err != nil {
 		t.Fatalf("EncodeRoaring spaceMask: %v", err)

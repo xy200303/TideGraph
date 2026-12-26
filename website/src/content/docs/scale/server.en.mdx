@@ -6,9 +6,10 @@ description: Deploy tidegraphd via Docker or binary, manage multi-tenant Read-Yo
 When your backend is a **pure-Go microservice (`CGO_ENABLED=0`)** or multiple services share one warm in-memory knowledge graph, deploy **`tidegraphd`** as an internal standalone compute service.
 
 Three architectural choices keep `tidegraphd` simple to operate:
-1. **One port for everything (default `0.0.0.0:7687`)**: A single HTTP/2 port co-hosts strongly-typed **`TideGraphService` Protobuf gRPC** (space lifecycle, UUID dictionaries, live deltas, GraphRAG & causal subgraphs), standard **`Apache Arrow Flight`** (`DoPut` bulk ingestion, `DoGet` columnar analytics, and `DoExchange` distributed worker meshes), and **`GET /readyz` (`/healthz`)** readiness probes.
+1. **One port for everything (`0.0.0.0:7687` when authenticated; `127.0.0.1:7687` loopback-only when unauthenticated)**: A single HTTP/2 port co-hosts strongly-typed **`TideGraphService` Protobuf gRPC** (space lifecycle, UUID dictionaries, live deltas, GraphRAG & causal subgraphs, and online API token management), standard **`Apache Arrow Flight`** (`DoPut` bulk ingestion, `DoGet` columnar analytics, and `DoExchange` distributed worker meshes), **`GET /readyz` (`/healthz`)**, and **`GET /metrics`** Prometheus exposition.
 2. **PostgreSQL stays the single source of truth**: Every space tracks its applied sequence watermark (`applied_seq`). When your service increments `space.head_seq` in PostgreSQL and passes `MinRequiredSeq = head_seq` on reads, `tidegraphd` automatically catches up any missing PG delta rows before executing the query—guaranteeing strict **Read-Your-Writes consistency** without dual-database distributed transactions.
-3. **Lock-free MVCC reads & `mmap` hibernation**: Readers grab lock-free `ArcSwap` graph snapshots so concurrent delta writes never block in-flight analytics; idle tenant spaces can hibernate to `mmap` files via `HibernateSpace` and wake transparently on the next query.
+3. **Byte-budgeted OOM protection & lock-free MVCC reads**: Readers grab lock-free `ArcSwap` graph snapshots so concurrent delta writes never block in-flight analytics; setting `--max-resident-bytes 4GB` automatically hibernates least-recently-used spaces to `mmap` Arrow IPC snapshots (and auto-recovers them across restarts) so sudden tenant traffic never OOM-kills your host.
+4. **Master-minted scoped API keys + separate cluster `Join Token`**: Configure one `TIDEGRAPH_TOKEN` master key and mint or revoke `tg_<8hex_id>_<32hex_secret>` keys online (`read`/`write`/`admin` + `tenant_a:*` space globs, SHA-256 hashed in `redb`) without restarting `tidegraphd`; distributed worker `DoExchange` is physically isolated behind `TIDEGRAPH_JOIN_TOKEN` (`tgj_...`).
 
 ---
 
@@ -30,22 +31,25 @@ services:
       - "5432:5432"
 
   tidegraph:
-    image: xy200303/tidegraph:v0.5.2
-    command:
-      - "--listen"
-      - "0.0.0.0:7687"
-      - "--engine"
-      - "auto"
-      - "--meta-db"
-      - "/data/meta.redb"
+    image: xy200303/tidegraph:v0.5.3
     environment:
-      TIDEGRAPH_CLUSTER_TOKEN: "replace-with-internal-secret"
+      TIDEGRAPH_LISTEN: "0.0.0.0:7687"
+      TIDEGRAPH_ENGINE: "auto"
+      TIDEGRAPH_META_DB: "/data/meta.redb"
+      TIDEGRAPH_CACHE_DIR: "/data/spaces"
+      TIDEGRAPH_DATA_DIR: "/data"
+      TIDEGRAPH_MAX_RESIDENT_BYTES: "4GB"
+      TIDEGRAPH_TOKEN: "replace-with-master-secret"
+      # Optional zero-command global read-only token:
+      # TIDEGRAPH_READONLY_TOKEN: "replace-with-readonly-secret"
+      # Optional dedicated distributed worker mesh token (generate via `tidegraphd join-token`):
+      # TIDEGRAPH_JOIN_TOKEN: "tgj_..."
     volumes:
       - tidegraph-data:/data
     ports:
       - "127.0.0.1:7687:7687"
     healthcheck:
-      test: ["CMD", "tidegraphd", "--healthcheck", "127.0.0.1:7687"]
+      test: ["CMD", "tidegraphd", "healthcheck", "--addr", "127.0.0.1:7687"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -54,14 +58,41 @@ volumes:
   tidegraph-data:
 ```
 
-### B. CLI Flags & Environment Variables
+### B. Online Scoped API Token Management (Zero Restart Required)
+
+Once `tidegraphd` is running, mint, inspect, or revoke least-privilege sub-tokens via CLI or Go SDK (`client.CreateToken` / `ListTokens` / `RevokeToken`):
+
+```bash
+# 1. Mint a read-only token scoped strictly to tenant_a:* spaces (other tenants are completely invisible)
+tidegraphd token create --role read --space "tenant_a:*" --name "agent-reader-a" --token "$TIDEGRAPH_TOKEN"
+# -> Prints one-time tg_<8hex>_<32hex> credential; redb persists only the SHA-256 hash
+
+# 2. Mint a write token (allows ApplyDelta & DoPut append=true; blocks UnmountSpace / full overwrites)
+tidegraphd token create --role write --space "tenant_a:cmdb,tenant_a:kg" --name "ingestor-a" --token "$TIDEGRAPH_TOKEN"
+
+# 3. List masked token metadata (tg_a81f02c9_••••) or revoke immediately
+tidegraphd token list --token "$TIDEGRAPH_TOKEN"
+tidegraphd token revoke a81f02c9 --token "$TIDEGRAPH_TOKEN"
+
+# 4. Generate a 192-bit cluster worker Join Token (tgj_...)
+tidegraphd join-token
+```
+
+### C. CLI Flags & Environment Variables
 
 | CLI Flag | Environment Variable | Default | Description |
 | --- | --- | --- | --- |
-| `--listen <host:port>` (`-l`) | `TIDEGRAPH_LISTEN` | `0.0.0.0:7687` | Unified bind address for `TideGraphService` gRPC, `Apache Arrow Flight`, and `/readyz` |
+| `--listen <host:port>` (`-l`) | `TIDEGRAPH_LISTEN` | `0.0.0.0:7687` with token; `127.0.0.1:7687` without token | Unified bind address for `TideGraphService` gRPC, `Apache Arrow Flight`, `/readyz`, and `/metrics` (non-loopback without token requires `--insecure-no-auth`) |
 | `--engine <name>` (`-e`) | `TIDEGRAPH_ENGINE` | `auto` | Node-local compute backend: `auto`, `cpu`, `gpu`, `cuda`, `wgpu` |
-| `--token <secret>` (`-t`) | `TIDEGRAPH_CLUSTER_TOKEN` | unset (open) | Optional shared secret verified in constant time via `Authorization: Bearer <secret>` |
-| `--meta-db <path>` | `TIDEGRAPH_META_DB` | `./data/meta.redb` (`/data/meta.redb` in Docker) | Embedded `redb` file persisting space-scoped `UUID <-> u32` dictionaries and watermarks |
+| `--token <secret>` (`-t`) | `TIDEGRAPH_TOKEN` | unset | Primary Master API Token (full space admin + exclusive `CreateToken` / `ListTokens` / `RevokeToken` authority) |
+| `--readonly-token <secret>` | `TIDEGRAPH_READONLY_TOKEN` | unset | Optional static global read-only token for zero-command Docker setups |
+| `--join-token <tgj_...>` | `TIDEGRAPH_JOIN_TOKEN` | unset (`DoExchange` locked) | Independent cluster worker mesh token dedicated strictly to `FlightService::do_exchange` |
+| `--meta-db <path>` | `TIDEGRAPH_META_DB` | `/data/meta.redb` in Docker | Embedded `redb` file persisting space dictionaries, watermarks, hibernated space manifests, and SHA-256 token hashes |
+| `--cache-dir <dir>` | `TIDEGRAPH_CACHE_DIR` | OS temp (`/data/spaces` in Docker) | Directory for hibernated Arrow IPC space snapshots (auto-recovered on restart) |
+| `--data-dir <dir>` | `TIDEGRAPH_DATA_DIR` | defaults to `--cache-dir` | Filesystem sandbox root constraining RPC local file paths (blocks `..` traversal & cloud-metadata SSRF) |
+| `--max-resident-bytes <size>` | `TIDEGRAPH_MAX_RESIDENT_BYTES` | unlimited | Resident CSR heap budget (e.g. `4GB`, `512MB`) before automatic LRU `mmap` hibernation |
+| `--max-resident-spaces <N>` | `TIDEGRAPH_MAX_RESIDENT_SPACES` | `128` | Maximum hot resident spaces before LRU `mmap` hibernation |
+| `--idle-ttl-sec <sec>` | `TIDEGRAPH_IDLE_TTL_SEC` | `1800` | Idle seconds before resident spaces hibernate to Arrow IPC |
 
 ---
 
@@ -71,7 +102,8 @@ Defined in [`proto/tidegraph/v1/tidegraph.proto`](https://github.com/xy200303/Ti
 
 | Go `(*Client)` Method / RPC | Purpose |
 | --- | --- |
-| **`PingService` / `Healthz`** | Inspect server version, active engine, compiled capabilities, and mounted spaces; `Healthz` queries HTTP `/readyz` |
+| **`PingService` / `Healthz` / `Metrics`** | Inspect server version, active engine, capabilities, and spaces visible to the caller's token; `Healthz` queries `/readyz`, `Metrics` fetches Prometheus `/metrics` |
+| **`CreateToken` / `ListTokens` / `RevokeToken`** | Master-token-only online scoped API key management (`read`/`write`/`admin` + `SpacePatterns` globs such as `["tenant_a:*"]`) |
 | **`MountSpace`** | Mount or replace a multi-tenant graph space. `Format` accepts in-memory `"empty"`, `"edges"`, `"csv"`, `"graphar"`, `"graphar_uri"` (S3/OSS/COS), `"ipc"`, `"pg"`, plus `< 1 MB` out-of-core `"scan_csv"`, `"scan_graphar"`, `"scan_ipc"`, `"scan_pg"` |
 | **`InternSpaceNodes` / `ResolveSpaceNodes`** | Batch-map external string UUIDs to dense `0..N-1` `uint32` IDs inside `space_id`, or batch-resolve Top-K `uint32` IDs back to external UUID strings in `O(K)` |
 | **`ApplyDelta` / `SyncSpaceDelta`** | Push live typed/temporal edge upserts and tombstones (accepting either numeric IDs or external string keys) and advance `applied_seq`; or pull `seq_id > applied_seq` rows directly from PostgreSQL |
@@ -95,9 +127,9 @@ Every ticket accepts common fields `"graph"` (space ID), `"min_required_seq"` (R
 | Ticket `"op"` | Go Client Method | Operator-Specific Ticket Fields | Returned Arrow `RecordBatch` Schema |
 | --- | --- | --- | --- |
 | `"pagerank"` | `client.PageRank` | `alpha`, `max_iters`, `tol_l1`, `top_k`, `only_nonzero` | `(node_id: UInt32, score: Float32)` |
-| `"ppr"` | `client.PPR` | `seeds: [u32]`, `alpha`, `max_iters`, `tol_l1`, `top_k`, `only_nonzero` | `(node_id: UInt32, score: Float32)` |
-| `"bfs"` | `client.BFS` | `source: u32` | `(node_id: UInt32, distance: UInt32)` (`0xFFFFFFFF` if unreachable) |
-| `"sssp"` | `client.SSSP` | `source: u32`, `delta: f32` | `(node_id: UInt32, distance: Float32)` (`+Inf` if unreachable) |
+| `"ppr"` | `client.PPR` / `PPRByKeys` | `seeds: [u32]` or `seed_keys: [string]`, `alpha`, `max_iters`, `tol_l1`, `top_k`, `only_nonzero` | `(node_id: UInt32, score: Float32)` |
+| `"bfs"` | `client.BFS` / `BFSByKey` | `source: u32` or `source_key: string` | `(node_id: UInt32, distance: UInt32)` (`0xFFFFFFFF` if unreachable) |
+| `"sssp"` | `client.SSSP` / `SSSPByKey` | `source: u32` or `source_key: string`, `delta: f32` | `(node_id: UInt32, distance: Float32)` (`+Inf` if unreachable) |
 | `"leiden"` | `client.Leiden` | `resolution: f32` | `(node_id: UInt32, community: UInt32)` + Metadata `"modularity"` |
 | `"wcc"` / `"scc"` | `client.WCC` / `client.SCC` | — | `(node_id: UInt32, component: UInt32)` |
 | `"kcore"` | `client.KCore` | — | `(node_id: UInt32, coreness: UInt32)` + Metadata `"max_core"` |
@@ -189,7 +221,7 @@ func main() {
 	causal, err := client.QueryCausalSubgraph(ctx, tidegraph.CausalSubgraphRequest{
 		SpaceID:        space,
 		MinRequiredSeq: 1,
-		Seeds:          []tidegraph.CausalSeed{{NodeKey: "svc:gateway", HasStartTs: true, StartTsMs: 1000}},
+		Seeds:          []tidegraph.CausalSeed{{ExternalID: "svc:gateway", HasInitialTs: true, InitialTsMs: 1000}},
 		Order:          tidegraph.CausalOrderStrictlyIncreasing,
 		MaxHopLagMs:    5000,
 		HasMaxHopLag:   true,

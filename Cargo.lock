@@ -432,6 +432,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bstr"
+version = "1.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a680398c10c7bc0488067c4612226ea905a85f607134b69f3068d505d58c4214"
+dependencies = [
+ "memchr",
+ "serde_core",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -766,7 +776,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1001,6 +1011,19 @@ dependencies = [
  "khronos_api",
  "log",
  "xml-rs",
+]
+
+[[package]]
+name = "globset"
+version = "0.4.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e47d37d2ae4464254884b60ab7071be2b876a9c35b696bd018ddcc76847309cd"
+dependencies = [
+ "aho-corasick",
+ "bstr",
+ "log",
+ "regex-automata",
+ "regex-syntax",
 ]
 
 [[package]]
@@ -3014,7 +3037,7 @@ dependencies = [
 
 [[package]]
 name = "tg-analytics-cpu"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "ahash",
  "petgraph",
@@ -3027,7 +3050,7 @@ dependencies = [
 
 [[package]]
 name = "tg-analytics-gpu"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "bytemuck",
  "pollster",
@@ -3040,7 +3063,7 @@ dependencies = [
 
 [[package]]
 name = "tg-backend"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "ahash",
  "arrow-array",
@@ -3054,7 +3077,7 @@ dependencies = [
 
 [[package]]
 name = "tg-core"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "ahash",
  "arc-swap",
@@ -3083,7 +3106,7 @@ dependencies = [
 
 [[package]]
 name = "tg-distributed"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "ahash",
  "arrow-array",
@@ -3107,7 +3130,7 @@ dependencies = [
 
 [[package]]
 name = "tg-ffi"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "arrow",
  "arrow-array",
@@ -3120,7 +3143,7 @@ dependencies = [
 
 [[package]]
 name = "tg-kernels-cpu"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "ahash",
  "arrow-array",
@@ -3134,7 +3157,7 @@ dependencies = [
 
 [[package]]
 name = "tg-kernels-gpu"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "bytemuck",
  "cudarc",
@@ -3146,7 +3169,7 @@ dependencies = [
 
 [[package]]
 name = "tg-model"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -3155,7 +3178,7 @@ dependencies = [
 
 [[package]]
 name = "tg-runtime"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "ahash",
  "arrow-array",
@@ -3173,27 +3196,34 @@ dependencies = [
 
 [[package]]
 name = "tg-server"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
+ "ahash",
  "arc-swap",
  "arrow-array",
  "arrow-flight",
  "arrow-schema",
+ "bitflags 2.13.2",
  "bytes",
  "futures-core",
  "futures-util",
+ "getrandom 0.2.17",
+ "globset",
  "http",
  "http-body",
  "mimalloc",
  "prost",
  "serde",
  "serde_json",
+ "sha2",
+ "subtle",
  "tg-core",
  "tg-distributed",
  "tg-runtime",
  "tokio",
  "tonic",
  "tower 0.4.13",
+ "zeroize",
 ]
 
 [[package]]
@@ -3249,7 +3279,7 @@ dependencies = [
 
 [[package]]
 name = "tidegraph"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "arrow-array",
  "arrow-schema",

@@ -987,13 +987,10 @@ mod flight_transport {
                 let (out_tx, mut out_rx) = tokio_mpsc::unbounded_channel::<FlightData>();
                 let outbound_stream = async_stream_from_rx(&mut out_rx);
                 let mut req = Request::new(outbound_stream);
-                if let Some(ref tok) = token {
-                    if let Ok(v) = MetadataValue::try_from(format!("Bearer {}", tok)) {
-                        req.metadata_mut().insert("authorization", v);
-                    }
-                    if let Ok(v) = MetadataValue::try_from(tok.as_str()) {
-                        req.metadata_mut().insert("x-tidegraph-token", v);
-                    }
+                if let Some(ref tok) = token
+                    && let Ok(v) = MetadataValue::try_from(format!("Bearer {}", tok))
+                {
+                    req.metadata_mut().insert("authorization", v);
                 }
 
                 //Note: Tonic begins `do_exchange` as soon as headers are exchanged or first frame arrives;
@@ -1198,18 +1195,13 @@ mod flight_transport {
         fn check_auth<T>(&self, req: &Request<T>) -> std::result::Result<(), Status> {
             let tok = req
                 .metadata()
-                .get("x-tidegraph-token")
-                .and_then(|v| v.to_str().ok())
-                .or_else(|| {
-                    req.metadata()
-                        .get("authorization")
-                        .and_then(|v| v.to_str().ok())
-                });
+                .get("authorization")
+                .and_then(|v| v.to_str().ok());
             if self.state.verify_token(tok) {
                 Ok(())
             } else {
                 Err(Status::unauthenticated(
-                    "missing or invalid TideGraph cluster token",
+                    "missing or invalid TideGraph worker join token",
                 ))
             }
         }
@@ -1300,22 +1292,21 @@ mod flight_transport {
             self.check_auth(&request)?;
             let mut inbound = request.into_inner();
             let state = Arc::clone(&self.state);
-            let (tx, mut rx) =
-                tokio_mpsc::unbounded_channel::<std::result::Result<FlightData, Status>>();
+            let (tx, mut rx) = tokio_mpsc::channel::<std::result::Result<FlightData, Status>>(32);
 
             tokio::spawn(async move {
                 while let Some(frame_res) = inbound.message().await.transpose() {
                     let frame = match frame_res {
                         Ok(f) => f,
                         Err(e) => {
-                            let _ = tx.send(Err(e));
+                            let _ = tx.send(Err(e)).await;
                             break;
                         }
                     };
                     let (op_code, job_id) = match decode_exchange_meta(&frame.app_metadata) {
                         Ok(pair) => pair,
                         Err(e) => {
-                            let _ = tx.send(Err(Status::invalid_argument(e.to_string())));
+                            let _ = tx.send(Err(Status::invalid_argument(e.to_string()))).await;
                             break;
                         }
                     };
@@ -1343,14 +1334,14 @@ mod flight_transport {
                         app_metadata: Bytes::copy_from_slice(&meta),
                         data_body: Bytes::from(resp_bytes),
                     };
-                    if tx.send(Ok(out_frame)).is_err() {
+                    if tx.send(Ok(out_frame)).await.is_err() {
                         break;
                     }
                 }
             });
 
             let out_stream = futures_util::stream::unfold(
-                std::mem::replace(&mut rx, tokio_mpsc::unbounded_channel().1),
+                std::mem::replace(&mut rx, tokio_mpsc::channel(1).1),
                 |mut r| async move {
                     let item = r.recv().await?;
                     Some((item, r))
@@ -1411,9 +1402,9 @@ mod flight_transport {
         /// Start a background Arrow Flight worker listening on `bind_addr` (pass `"127.0.0.1:0"` for ephemeral port)
         /// and dispatching node-local computations onto `local_engine`.
         pub fn spawn(bind_addr: &str, local_engine: Engine) -> Result<Self> {
-            let env_token = std::env::var("TIDEGRAPH_CLUSTER_TOKEN")
+            let env_token = std::env::var("TIDEGRAPH_JOIN_TOKEN")
                 .ok()
-                .filter(|s| !s.is_empty());
+                .filter(|s| !s.trim().is_empty());
             Self::spawn_with_token(bind_addr, local_engine, env_token)
         }
 
@@ -1473,9 +1464,9 @@ mod flight_transport {
 
         /// Run a foreground blocking Arrow Flight worker daemon until interrupted.
         pub fn serve_blocking(bind_addr: &str, local_engine: Engine) -> Result<()> {
-            let env_token = std::env::var("TIDEGRAPH_CLUSTER_TOKEN")
+            let env_token = std::env::var("TIDEGRAPH_JOIN_TOKEN")
                 .ok()
-                .filter(|s| !s.is_empty());
+                .filter(|s| !s.trim().is_empty());
             Self::serve_blocking_with_token(bind_addr, local_engine, env_token)
         }
 

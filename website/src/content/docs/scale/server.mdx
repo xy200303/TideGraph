@@ -6,9 +6,10 @@ description: 用 Docker 或原生二进制部署 tidegraphd，通过单端口同
 当你的主业务是 **Go 微服务（希望保持 `CGO_ENABLED=0` 纯静态编译）**，或者多个服务需要共享同一份常驻内存知识图谱时，最佳实践是把 `tidegraphd` 作为内网独立的图计算服务部署。
 
 它具有三个非常省心的工程特点：
-1. **单端口承载全部协议（默认 `0.0.0.0:7687`）**：同一个端口同时提供强类型 **`TideGraphService` Protobuf gRPC**（管图空间挂载、字典映射、增量写边、在线子图检索）、标准 **`Apache Arrow Flight`**（管大批量边表上传、全算子列式结果流与分布式节点交换）以及 **`GET /readyz`（`/healthz`）** HTTP 健康探针，不需要配置多个端口。
+1. **单端口承载全部协议（默认有密钥绑 `0.0.0.0:7687`，无密钥防裸奔绑 `127.0.0.1:7687`）**：同一个端口同时提供强类型 **`TideGraphService` Protobuf gRPC**（管图空间挂载、字典映射、增量写边、在线子图检索与令牌管理）、标准 **`Apache Arrow Flight`**（管大批量边表上传、全算子列式结果流与分布式节点交换）、**`GET /readyz`（`/healthz`）** 健康探针，以及 **`GET /metrics`** Prometheus 监控指标。
 2. **PostgreSQL 是唯一持久化事实源**：你不需要维护复杂的双库同步事务。业务写入 PostgreSQL 时递增该空间的连续序号 `head_seq`；查询 `tidegraphd` 时带上 `MinRequiredSeq = head_seq`，一旦 `tidegraphd` 发现自己本地序号落后，会在查询前自动从 PG 补齐差额增量，保证**绝对不漏边、刚写就能查到（Read-Your-Writes）**。
-3. **无锁并发读与闲置自动省内存**：内部用 `ArcSwap` 实现无锁 MVCC 快照读（前台增量写入绝不阻塞正在跑的图算法），不活跃租户可调用 `HibernateSpace` 落盘为 `mmap` 释放堆内存，下次查询自动毫秒级唤醒。
+3. **字节级内存防 OOM 与无锁并发读**：内部用 `ArcSwap` 实现无锁 MVCC 快照读（前台增量写入绝不阻塞正在跑的图算法）；配置 `--max-resident-bytes 4GB` 后，总内存超预算时最久未访问的空间会自动无损休眠为 `mmap` Arrow IPC 快照（且在进程重启后自动恢复挂载），彻底杜绝突发大图把宿主机拖进 OOM。
+4. **主密钥在线签发租户短密钥 + 独立集群 `Join Token`**：运维只需配置 1 个 `TIDEGRAPH_TOKEN` 主密钥，即可免重启通过 CLI 或 SDK 在线签发/吊销按 `read`/`write`/`admin` 和 `tenant_a:*` 空间前缀隔离的 `tg_<8位ID>_<32位密钥>`（`redb` 仅存 SHA-256 哈希）；多机 Worker 之间使用物理隔离的 `TIDEGRAPH_JOIN_TOKEN`（`tgj_...`），业务令牌与集群内部通道互不可越权。
 
 ---
 
@@ -30,22 +31,25 @@ services:
       - "5432:5432"
 
   tidegraph:
-    image: xy200303/tidegraph:v0.5.2
-    command:
-      - "--listen"
-      - "0.0.0.0:7687"
-      - "--engine"
-      - "auto"
-      - "--meta-db"
-      - "/data/meta.redb"
+    image: xy200303/tidegraph:v0.5.3
     environment:
-      TIDEGRAPH_CLUSTER_TOKEN: "replace-with-internal-secret"
+      TIDEGRAPH_LISTEN: "0.0.0.0:7687"
+      TIDEGRAPH_ENGINE: "auto"
+      TIDEGRAPH_META_DB: "/data/meta.redb"
+      TIDEGRAPH_CACHE_DIR: "/data/spaces"
+      TIDEGRAPH_DATA_DIR: "/data"
+      TIDEGRAPH_MAX_RESIDENT_BYTES: "4GB"
+      TIDEGRAPH_TOKEN: "replace-with-master-secret"
+      # 可选：零命令全局只读密钥（适合简单单租户只读服务）
+      # TIDEGRAPH_READONLY_TOKEN: "replace-with-readonly-secret"
+      # 可选：多机分布式 Worker 超步交换专用密钥（可用 `tidegraphd join-token` 生成）
+      # TIDEGRAPH_JOIN_TOKEN: "tgj_..."
     volumes:
       - tidegraph-data:/data
     ports:
       - "127.0.0.1:7687:7687"
     healthcheck:
-      test: ["CMD", "tidegraphd", "--healthcheck", "127.0.0.1:7687"]
+      test: ["CMD", "tidegraphd", "healthcheck", "--addr", "127.0.0.1:7687"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -54,14 +58,41 @@ volumes:
   tidegraph-data:
 ```
 
-### 2. 命令行参数与环境变量全集
+### 2. 在线签发、查看与吊销多租户权限密钥（无需重启服务）
+
+启动 `tidegraphd` 后，随时可以通过内置子命令（或 Go SDK 的 `client.CreateToken` / `ListTokens` / `RevokeToken`）为不同服务或 AI Agent 签发最小权限子密钥：
+
+```bash
+# 1. 为租户 A 的在线问答 Agent 签发「只读 + 仅限 tenant_a:* 空间」的子密钥（其它租户空间对它完全不可见）
+tidegraphd token create --role read --space "tenant_a:*" --name "agent-reader-a" --token "$TIDEGRAPH_TOKEN"
+# -> 输出一次性密钥（如 tg_a81f02c9_9b71c44e...），redb 仅持久化保存 SHA-256 哈希
+
+# 2. 为业务写入服务签发「可增量写边（write）+ 指定空间」的子密钥（允许 ApplyDelta/DoPut 追加，禁止删库 UnmountSpace）
+tidegraphd token create --role write --space "tenant_a:cmdb,tenant_a:kg" --name "ingestor-a" --token "$TIDEGRAPH_TOKEN"
+
+# 3. 查看当前生效的所有子密钥（仅显示脱敏前缀 tg_a81f02c9_•••• 与权限范围）或秒级吊销
+tidegraphd token list --token "$TIDEGRAPH_TOKEN"
+tidegraphd token revoke a81f02c9 --token "$TIDEGRAPH_TOKEN"
+
+# 4. 生成多机分布式 Worker 专用的高熵 Join Token（192 bit，tgj_...）
+tidegraphd join-token
+```
+
+### 3. 命令行参数与环境变量全集
 
 | 参数 | 对应环境变量 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `--listen <host:port>`（`-l`） | `TIDEGRAPH_LISTEN` | `0.0.0.0:7687` | 单端口同源监听地址（同时承载 `TideGraphService` gRPC、`Apache Arrow Flight` 与 `/readyz`） |
+| `--listen <host:port>`（`-l`） | `TIDEGRAPH_LISTEN` | 有密钥 `0.0.0.0:7687`；无密钥 `127.0.0.1:7687` | 单端口同源监听地址（承载 `TideGraphService` gRPC、`Apache Arrow Flight`、`/readyz` 与 `/metrics`）；无密钥绑非回环网卡需显式加 `--insecure-no-auth` |
 | `--engine <name>`（`-e`） | `TIDEGRAPH_ENGINE` | `auto` | 本地计算引擎：`auto`、`cpu`、`gpu`、`cuda`、`wgpu` |
-| `--token <secret>`（`-t`） | `TIDEGRAPH_CLUSTER_TOKEN` | 无（不鉴权） | 可选共享密钥；设置后所有 gRPC / Flight 请求须带 `Authorization: Bearer <secret>` |
-| `--meta-db <path>` | `TIDEGRAPH_META_DB` | `./data/meta.redb`（容器内 `/data/meta.redb`） | 可选嵌入式 `redb` 文件路径，持久化多空间 `UUID <-> u32` 节点字典与快照水位线 |
+| `--token <secret>`（`-t`） | `TIDEGRAPH_TOKEN` | 无 | 主管理员密钥（拥有全部空间权限，且唯一拥有 `CreateToken` / `ListTokens` / `RevokeToken` 令牌签发权） |
+| `--readonly-token <secret>` | `TIDEGRAPH_READONLY_TOKEN` | 无 | 可选静态全局只读密钥，免命令行签发即可给只读查询端使用 |
+| `--join-token <tgj_...>` | `TIDEGRAPH_JOIN_TOKEN` | 无（默认关闭外部 `DoExchange`） | 独立集群内部 Worker 通信密钥，仅允许访问 `FlightService::do_exchange`，严禁访问任何业务读写与管理接口 |
+| `--meta-db <path>` | `TIDEGRAPH_META_DB` | 容器内 `/data/meta.redb` | 嵌入式 `redb` 文件，持久化多空间 `UUID <-> u32` 字典、水位线、休眠空间清单与子密钥 SHA-256 哈希 |
+| `--cache-dir <dir>` | `TIDEGRAPH_CACHE_DIR` | 系统临时目录（容器内 `/data/spaces`） | 闲置或超内存图空间自动休眠落盘的 Arrow IPC 快照目录（重启后自动恢复） |
+| `--data-dir <dir>` | `TIDEGRAPH_DATA_DIR` | 同 `--cache-dir` | RPC 本地文件读写路径沙箱根目录（拦截 `..` 目录穿越与越界读写，同时自动拦截云元数据 SSRF） |
+| `--max-resident-bytes <size>` | `TIDEGRAPH_MAX_RESIDENT_BYTES` | 无限制 | 常驻 CSR 内存字节上限（如 `4GB`、`512MB`），超出后按 LRU 自动把旧空间休眠为 `mmap` 防 OOM |
+| `--max-resident-spaces <N>` | `TIDEGRAPH_MAX_RESIDENT_SPACES` | `128` | 最大常驻热空间数量上限 |
+| `--idle-ttl-sec <sec>` | `TIDEGRAPH_IDLE_TTL_SEC` | `1800` | 闲置多少秒后自动触发后台休眠落盘 |
 
 ---
 
@@ -71,7 +102,8 @@ volumes:
 
 | Go `(*Client)` 方法 / RPC 名 | 作用说明 |
 | --- | --- |
-| **`PingService` / `Healthz`** | 返回服务端版本、当前计算引擎、特性开关与已挂载图空间列表；`Healthz` 请求 HTTP `/readyz` |
+| **`PingService` / `Healthz` / `Metrics`** | 返回服务端版本、计算引擎、特性开关与当前令牌可见的图空间列表；`Healthz` 请求 HTTP `/readyz`，`Metrics` 拉取 HTTP `/metrics` Prometheus 指标（常驻内存字节数、空间状态、鉴权计数与分布式流量） |
+| **`CreateToken` / `ListTokens` / `RevokeToken`** | 仅限主密钥 `TIDEGRAPH_TOKEN` 调用：在线签发按 `read`/`write`/`admin` 与 `SpacePatterns`（如 `["tenant_a:*"]`）隔离的 `tg_<ID>_<密钥>`，查看脱敏列表或秒级吊销 |
 | **`MountSpace`** | 挂载或替换一个多租户图空间。`Format` 支持内存态 `"empty"`、`"edges"`、`"csv"`、`"graphar"`、`"graphar_uri"`（直读 S3/OSS/COS）、`"ipc"`、`"pg"`，以及 `< 1 MB` 核外磁盘扫描态 `"scan_csv"`、`"scan_graphar"`、`"scan_ipc"`、`"scan_pg"` |
 | **`InternSpaceNodes` / `ResolveSpaceNodes`** | 批量把业务字符串 `UUID` 编码为空间内连续的 `uint32` 节点号，或把 Top-K 结果里的 `uint32` 批量反查回原始 `UUID`（让千万节点空间的 Top-50 查询只需反查 50 个 ID） |
 | **`ApplyDelta` / `SyncSpaceDelta`** | 推送一批在线增删边（支持直接传字符串 `SrcKey`/`DstKey`、边类型、时间戳与 `SeqID`）；或触发 `tidegraphd` 按模板 SQL 主动去 PG 补拉 `seq_id > applied_seq` 的差额增量 |
@@ -95,9 +127,9 @@ volumes:
 | Ticket `"op"` | Go 封装方法 | 专有 Ticket 参数 | 返回 Arrow `RecordBatch` 列结构 |
 | --- | --- | --- | --- |
 | `"pagerank"` | `client.PageRank` | `alpha`, `max_iters`, `tol_l1`, `top_k`, `only_nonzero` | `(node_id: UInt32, score: Float32)` |
-| `"ppr"` | `client.PPR` | `seeds: [u32]`, `alpha`, `max_iters`, `tol_l1`, `top_k`, `only_nonzero` | `(node_id: UInt32, score: Float32)` |
-| `"bfs"` | `client.BFS` | `source: u32` | `(node_id: UInt32, distance: UInt32)`（不可达 `0xFFFFFFFF`） |
-| `"sssp"` | `client.SSSP` | `source: u32`, `delta: f32` | `(node_id: UInt32, distance: Float32)`（不可达 `+Inf`） |
+| `"ppr"` | `client.PPR` / `PPRByKeys` | `seeds: [u32]` 或 `seed_keys: [string]`, `alpha`, `max_iters`, `tol_l1`, `top_k`, `only_nonzero` | `(node_id: UInt32, score: Float32)` |
+| `"bfs"` | `client.BFS` / `BFSByKey` | `source: u32` 或 `source_key: string` | `(node_id: UInt32, distance: UInt32)`（不可达 `0xFFFFFFFF`） |
+| `"sssp"` | `client.SSSP` / `SSSPByKey` | `source: u32` 或 `source_key: string`, `delta: f32` | `(node_id: UInt32, distance: Float32)`（不可达 `+Inf`） |
 | `"leiden"` | `client.Leiden` | `resolution: f32` | `(node_id: UInt32, community: UInt32)` + Schema Metadata `"modularity"` |
 | `"wcc"` / `"scc"` | `client.WCC` / `client.SCC` | — | `(node_id: UInt32, component: UInt32)` |
 | `"kcore"` | `client.KCore` | — | `(node_id: UInt32, coreness: UInt32)` + Metadata `"max_core"` |
@@ -189,7 +221,7 @@ func main() {
 	causal, err := client.QueryCausalSubgraph(ctx, tidegraph.CausalSubgraphRequest{
 		SpaceID:        space,
 		MinRequiredSeq: 1,
-		Seeds:          []tidegraph.CausalSeed{{NodeKey: "svc:gateway", HasStartTs: true, StartTsMs: 1000}},
+		Seeds:          []tidegraph.CausalSeed{{ExternalID: "svc:gateway", HasInitialTs: true, InitialTsMs: 1000}},
 		Order:          tidegraph.CausalOrderStrictlyIncreasing,
 		MaxHopLagMs:    5000,
 		HasMaxHopLag:   true,

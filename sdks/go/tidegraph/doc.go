@@ -32,7 +32,7 @@ import "github.com/xy200303/TideGraph/sdks/go/internal/ffi"
 
 // SDKVersion is the Go SDK module version synced from versions.toml ([sdks].go).
 // Unlike [Version], SDKVersion is available in both remote-client (CGO_ENABLED=0) and cgo builds.
-const SDKVersion = "0.5.2"
+const SDKVersion = "0.5.3"
 
 // Version reports the version of the native TideGraph library this process is linked against.
 // In remote-client builds without -tags tidegraph_cgo, Version returns [ErrCgoNotEnabledBuild].

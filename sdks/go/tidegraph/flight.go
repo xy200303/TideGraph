@@ -41,6 +41,9 @@ type FlightPageRankOptions struct {
 	Engine      string
 	TopK        int
 	OnlyNonzero bool
+	// SeedKeys resolves external UUIDv7 / string vertex keys directly inside `tidegraphd`
+	// without requiring a prior `InternSpaceNodes` round-trip.
+	SeedKeys []string
 	// RoaringMask restricts traversal strictly to vertices inside standard portable 32-bit
 	// RoaringBitmap bytes (from [EncodeRoaring] or PostgreSQL `pg_roaringbitmap`).
 	RoaringMask []byte
@@ -321,6 +324,9 @@ func (c *Client) queryScores(
 	if len(seeds) > 0 {
 		ticket["seeds"] = seeds
 	}
+	if len(opts.SeedKeys) > 0 {
+		ticket["seed_keys"] = opts.SeedKeys
+	}
 	if opts.Engine != "" {
 		ticket["engine"] = opts.Engine
 	}
@@ -377,6 +383,13 @@ func (c *Client) PPR(ctx context.Context, spaceID string, seeds []uint32, opts F
 	return c.queryScores(ctx, "ppr", spaceID, seeds, opts)
 }
 
+// PPRByKeys executes remote Personalized PageRank directly from external string/UUIDv7 `seedKeys`
+// without a separate `InternSpaceNodes` call.
+func (c *Client) PPRByKeys(ctx context.Context, spaceID string, seedKeys []string, opts FlightPageRankOptions) ([]NodeScore, error) {
+	opts.SeedKeys = seedKeys
+	return c.queryScores(ctx, "ppr", spaceID, nil, opts)
+}
+
 func (c *Client) queryU32Column(ctx context.Context, ticket map[string]any) ([]uint32, arrow.Metadata, error) {
 	rawTicket, err := json.Marshal(ticket)
 	if err != nil {
@@ -410,6 +423,23 @@ func (c *Client) BFS(ctx context.Context, spaceID string, source uint32, roaring
 		"graph":  spaceID,
 		"op":     "bfs",
 		"source": source,
+	}
+	if engine != "" {
+		t["engine"] = engine
+	}
+	if len(roaringMask) > 0 {
+		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)
+	}
+	vals, _, err := c.queryU32Column(ctx, t)
+	return vals, err
+}
+
+// BFSByKey executes remote Breadth-First Search directly from an external string/UUIDv7 `sourceKey`.
+func (c *Client) BFSByKey(ctx context.Context, spaceID string, sourceKey string, roaringMask []byte, engine string) ([]uint32, error) {
+	t := map[string]any{
+		"graph":      spaceID,
+		"op":         "bfs",
+		"source_key": sourceKey,
 	}
 	if engine != "" {
 		t["engine"] = engine
@@ -469,6 +499,47 @@ func (c *Client) SSSP(ctx context.Context, spaceID string, source uint32, delta 
 		"graph":  spaceID,
 		"op":     "sssp",
 		"source": source,
+	}
+	if delta > 0 {
+		t["delta"] = delta
+	}
+	if engine != "" {
+		t["engine"] = engine
+	}
+	if len(roaringMask) > 0 {
+		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)
+	}
+	rawTicket, err := json.Marshal(t)
+	if err != nil {
+		return nil, err
+	}
+	rdr, err := c.QueryRecordReader(ctx, rawTicket)
+	if err != nil {
+		return nil, err
+	}
+	defer rdr.Release()
+
+	var out []float32
+	for rdr.Next() {
+		rec := rdr.Record()
+		valCol, ok := rec.Column(1).(*array.Float32)
+		if !ok {
+			return nil, fmt.Errorf("tidegraph flight: unexpected Arrow float32 schema %s", rec.Schema())
+		}
+		out = append(out, valCol.Float32Values()...)
+	}
+	if err := rdr.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// SSSPByKey executes remote Single-Source Shortest Paths directly from an external string/UUIDv7 `sourceKey`.
+func (c *Client) SSSPByKey(ctx context.Context, spaceID string, sourceKey string, delta float32, roaringMask []byte, engine string) ([]float32, error) {
+	t := map[string]any{
+		"graph":      spaceID,
+		"op":         "sssp",
+		"source_key": sourceKey,
 	}
 	if delta > 0 {
 		t["delta"] = delta
@@ -796,6 +867,20 @@ func (c *Client) Subgraph(ctx context.Context, spaceID string, seeds []uint32, h
 		"op":    "subgraph",
 		"seeds": seeds,
 		"hops":  hops,
+	}
+	if len(roaringMask) > 0 {
+		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)
+	}
+	return c.queryEdgeSubgraph(ctx, t)
+}
+
+// SubgraphByKeys extracts a `hops`-hop local neighborhood around external string/UUIDv7 `seedKeys`.
+func (c *Client) SubgraphByKeys(ctx context.Context, spaceID string, seedKeys []string, hops int, roaringMask []byte) (FlightSubgraph, error) {
+	t := map[string]any{
+		"graph":     spaceID,
+		"op":        "subgraph",
+		"seed_keys": seedKeys,
+		"hops":      hops,
 	}
 	if len(roaringMask) > 0 {
 		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)

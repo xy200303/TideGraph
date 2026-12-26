@@ -9,7 +9,7 @@
 
   <p>
     <a href="https://tg.xyun.dev"><img src="https://img.shields.io/badge/website-tg.xyun.dev-0a0a0a?style=flat-square" alt="Website" /></a>
-    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.5.2-18181b?style=flat-square" alt="Release v0.5.2" /></a>
+    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.5.3-18181b?style=flat-square" alt="Release v0.5.3" /></a>
     <a href="https://pypi.org/project/tidegraph/"><img src="https://img.shields.io/badge/PyPI-tidegraph-18181b?style=flat-square" alt="PyPI" /></a>
     <img src="https://img.shields.io/badge/Core-Rust_%2B_C99_ABI-18181b?style=flat-square" alt="Rust + C99 ABI" />
     <img src="https://img.shields.io/badge/GPU-CUDA_PTX_%7C_Vulkan_%7C_DX12_%7C_Metal-27272a?style=flat-square" alt="CUDA PTX | Vulkan | DX12 | Metal" />
@@ -55,19 +55,20 @@
 
 ## Why TideGraph
 
-Most graph libraries force a choice. In-memory libraries (`NetworkX`, `petgraph`) are pleasant on
-small inputs and die on tens of millions of edges. Distributed frameworks (`GraphX`) bring a JVM and
-an all-to-all shuffle that power-law data turns into a network storm. Construction libraries make you
-materialise an `N x N` similarity matrix before you can keep the top 32 neighbours per node.
+Developers building production graph analytics and GraphRAG systems repeatedly hit five painful walls with existing tools:
 
-TideGraph keeps one `Graph` handle across both scales:
+| Common Pain Point in Peer Engines | Typical Consequence | How TideGraph Solves It |
+| --- | --- | --- |
+| **Heavy standalone graph DBs & dual-write sync** (`Neo4j`, `NebulaGraph`, `JanusGraph`) | Tens of GBs of JVM/cluster overhead, fragile PG-to-Graph sync pipelines, and sudden OOM crashes on wide multi-hop traversals | **Zero-ETL over PostgreSQL 18 + `pgvector`**: PG stays your single ACID source of truth (`space.head_seq` + `MinRequiredSeq` Read-Your-Writes). `tidegraphd` enforces `--max-resident-bytes`, automatically hibernating cold spaces to `mmap` instead of OOM-killing the host. |
+| **Open-by-default ports & single all-powerful tokens** (`Redis`, `Chroma`, `Qdrant`, single-key daemons) | Accidental public exposure on `0.0.0.0`, or one leaked token granting every tenant's data plus internal cluster takeover | **Loopback-only when unauthenticated**, `--data-dir` path sandbox + cloud-metadata SSRF block, **1 Master `TIDEGRAPH_TOKEN`** minting revocable `tg_<id>_<secret>` (`read`/`write`/`admin` + `tenant_a:*` space globs in `< 50 ns`), and a physically separate **`TIDEGRAPH_JOIN_TOKEN` (`tgj_...`)** restricted strictly to worker `DoExchange`. |
+| **`N × N` dense matrix OOM & RAM ceiling** (`NetworkX`, `SciPy`, `scikit-learn`) | Building Top-32 neighbors on 20K nodes materializes a `3.03 GB` matrix; graphs larger than RAM crash immediately | **`build_*` fuses scoring + thresholding + Top-K min-heap in registers** (`1.22 MB` peak RAM, **188.9× faster**); **`scan_*` mounts 10B-edge disk chunks in `< 1 MB` RAM** and reads only touched chunks for local `k`-hop subgraphs. |
+| **`0..N-1` integer-ID friction & supernode prompt explosion** (`rustworkx`, `cuGraph`, naive 2-hop GraphRAG) | Manual `UUID <-> int` tables break on deletions, and 100K-degree hub nodes flood LLM context windows with noise | **Space-scoped `redb` `UUID <-> u32` dictionaries** accept string keys (`SrcKey`, `SeedKeys`, `SourceKey`) directly over gRPC & Arrow Flight; **`ContextSubgraph`** damps super-hubs while preserving multi-anchor bridges, and **`CausalSubgraph`** enforces monotonic cross-hop timestamps. |
+| **CUDA-only lock-in & silent CPU fallback** (`cuGraph`, GPU wrappers) | Fails to install without a multi-GB NVIDIA Linux CUDA toolkit, or silently drops back to 1-core CPU when VRAM/driver fails | **Zero GPU driver dependency by default**; dual-track runtime (`cudarc` dynamic PTX + cross-vendor `wgpu` Vulkan/DX12/Metal). Only `auto` picks hardware—explicit `engine="gpu"` or `"distributed"` fails fast with a typed error, never silently falling back. |
 
-- **`import_*`** loads a small or medium graph into a 64-byte-aligned CSR with a lazily cached VRAM
-  copy. No `Context`, no manual `.to_gpu()`.
-- **`scan_*`** mounts chunked disk graphs in under 1 MB of RAM and answers queries by streaming
-  chunks or reading only the chunks a k-hop neighbourhood touches.
-- **`build_*`** turns sparse feature sets or dense embeddings into a Top-K graph by fusing
-  intersection, thresholding and heap update inside the kernel. The dense matrix never exists.
+One `Graph` handle spans every scale without boilerplate `Context` objects or manual `.to_gpu()` transfers:
+- **`import_*`** loads small/medium graphs into 64-byte-aligned CSR arrays (`Arrow IPC mmap` ready, lazy VRAM cache).
+- **`scan_*`** mounts multi-hundred-GB disk graphs in `< 1 MB` RAM with two-slot ping-pong streaming.
+- **`build_*`** turns sparse feature sets, `pgvector` embeddings, or custom `@edge_kernel` rules directly into Top-K graphs.
 
 ## Install
 
@@ -75,7 +76,7 @@ TideGraph keeps one `Graph` handle across both scales:
 | --- | --- | --- |
 | Python | `pip install tidegraph` | Prebuilt `abi3` wheels for Linux `x86_64`/`aarch64`, macOS `arm64`/`x86_64`, and Windows `x64`, plus sdist (bundles CPU SIMD, `wgpu`, dynamic CUDA PTX, PostgreSQL binary `COPY`, `redb` `MetaStore`, `object_store` GraphAr URI, and Arrow Flight worker mesh). |
 | Rust | `tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.5.2" }` | Optional Cargo features: `gpu`, `postgres`, `redb`, `object-store`, `flight`. Not on crates.io yet. |
-| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.5.2` | Default `CGO_ENABLED=0` includes `Dial` (shared-connection `TideGraphService` gRPC + Apache Arrow Flight) & `EncodeRoaring`; in-process mode adds `-tags tidegraph_cgo` and `libtidegraph_ffi`. |
+| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.5.3` | Default `CGO_ENABLED=0` includes `Dial` (shared-connection `TideGraphService` gRPC + Apache Arrow Flight) & `EncodeRoaring`; in-process mode adds `-tags tidegraph_cgo` and `libtidegraph_ffi`. |
 | C / C++ | `cmake -S sdks/cpp -B build/cpp && cmake --build build/cpp` | Prebuilt `tidegraphd` + `libtidegraph_ffi` + CMake archives on GitHub Releases, or build from source. |
 | Docker (`tidegraphd`) | `docker pull xy200303/tidegraph:latest` | Multi-arch (`linux/amd64`, `linux/arm64`) single-port `TideGraphService` gRPC + Apache Arrow Flight + `/readyz` server (also on `ghcr.io/xy200303/tidegraph:latest`; see [`deploy/docker-compose.yml`](deploy/docker-compose.yml)). |
 
@@ -208,9 +209,11 @@ The fourth priority level is the `TIDEGRAPH_ENGINE` environment variable, after 
 - Distributed execution has two pluggable tracks with no unidirectional rings and no artificial
   token-bucket bandwidth throttling:
   1. **`tg-distributed` (`tidegraphd` / `python -m tidegraph worker`)**: starts in a single process
-     co-hosting strongly-typed `TideGraphService` gRPC and persistent `Apache Arrow Flight`
-     (`FlightService::do_exchange`) bidirectional streams on one HTTP/2 port, with sparse boundary
-     vertex exchange, optional shared-secret Bearer token auth, superstep checkpointing, and direct
+     co-hosting strongly-typed `TideGraphService` gRPC, persistent `Apache Arrow Flight`
+     (`FlightService::do_exchange`) bidirectional streams, `/readyz`, and Prometheus `/metrics` on one HTTP/2 port.
+     Client/tenant access uses `TIDEGRAPH_TOKEN` + scoped `tg_<id>_<secret>` API keys (`read`/`write`/`admin` + space globs)
+     or `TIDEGRAPH_READONLY_TOKEN`, isolated from internal worker communication (`TIDEGRAPH_JOIN_TOKEN`). Supports sparse boundary
+     vertex exchange, superstep checkpointing, byte-budgeted LRU `mmap` hibernation (`--max-resident-bytes`) with automatic restart recovery, and direct
      worker loading of local or `object_store` `GraphAr` / Arrow IPC chunks (covering all 3 `build_*`
      construction kernels, `implicit_ppr`, 2-stage Hash Shuffle, cross-shard `subgraph` /
      `context_subgraph`, multi-level coarsening distributed `leiden`, and 13 core analytics

@@ -100,12 +100,6 @@ impl Engine {
         }
     }
 
-    /// Legacy alias for [`Engine::as_str`] returning a string slice.
-    #[inline]
-    pub fn label(&self) -> &str {
-        self.as_str()
-    }
-
     /// True if this selector explicitly demands a physical GPU (`Gpu`, `GpuCuda`, `GpuWgpu`).
     #[inline]
     pub fn is_explicit_gpu(&self) -> bool {

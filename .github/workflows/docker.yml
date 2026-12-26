@@ -98,7 +98,7 @@ jobs:
             --tmpfs /tmp:rw,nosuid,nodev,size=64m \
             -v tg-smoke-data:/data \
             -p 127.0.0.1:17687:7687 \
-            -e TIDEGRAPH_CLUSTER_TOKEN=smoke_secret \
+            -e TIDEGRAPH_TOKEN=smoke_secret \
             tidegraph:smoke-${{ matrix.slug }}
 
           ready=0

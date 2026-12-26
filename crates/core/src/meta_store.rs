@@ -31,6 +31,35 @@ pub struct SnapshotWatermark {
     pub updated_at_ms: i64,
 }
 
+/// Persisted scoped API token metadata stored in `redb` (only the SHA-256 digest of the secret
+/// portion is persisted; the raw `tg_<id>_<secret>` token is never written to disk).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredApiToken {
+    pub id: String,
+    pub name: String,
+    pub secret_sha256_hex: String,
+    pub token_preview: String,
+    /// `"read"`, `"write"`, or `"admin"`.
+    pub role: String,
+    /// Allowed `globset` space patterns (`["*"]`, `["tenant_a:*"]`, or `["acme:cmdb", "shared:*"]`).
+    pub space_patterns: Vec<String>,
+    pub created_at_ms: i64,
+    pub expires_at_ms: Option<i64>,
+}
+
+/// Persisted local Arrow IPC hibernated space manifest enabling instant `< 1 ms` auto-remount
+/// when `tidegraphd` restarts (never stores plaintext database DSNs or credentials).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredSpaceManifest {
+    pub space_id: String,
+    pub ipc_prefix: String,
+    pub applied_seq: i64,
+    pub num_nodes: usize,
+    pub num_edges: usize,
+    pub directed: bool,
+    pub updated_at_ms: i64,
+}
+
 #[cfg(feature = "redb")]
 mod imp {
     use super::*;
@@ -42,6 +71,8 @@ mod imp {
         TableDefinition::new("space_vertex_id_to_key");
     const SPACE_NEXT_ID: TableDefinition<&str, u32> = TableDefinition::new("space_next_vertex_id");
     const WATERMARKS: TableDefinition<&str, &[u8]> = TableDefinition::new("graph_watermarks");
+    const API_TOKENS: TableDefinition<&str, &[u8]> = TableDefinition::new("api_tokens");
+    const SPACE_MANIFESTS: TableDefinition<&str, &[u8]> = TableDefinition::new("space_manifests");
 
     fn redb_err(err: impl std::fmt::Display) -> Error {
         Error::Io(std::io::Error::other(format!("redb error: {}", err)))
@@ -75,6 +106,8 @@ mod imp {
                 let _ = write_txn.open_table(SPACE_ID_TO_KEY).map_err(redb_err)?;
                 let _ = write_txn.open_table(SPACE_NEXT_ID).map_err(redb_err)?;
                 let _ = write_txn.open_table(WATERMARKS).map_err(redb_err)?;
+                let _ = write_txn.open_table(API_TOKENS).map_err(redb_err)?;
+                let _ = write_txn.open_table(SPACE_MANIFESTS).map_err(redb_err)?;
                 write_txn.commit().map_err(redb_err)?;
             }
             Ok(Self { db: Arc::new(db) })
@@ -339,6 +372,104 @@ mod imp {
             })?;
             Ok(Some(wm))
         }
+
+        /// Persist or update a hashed [`StoredApiToken`] record in `redb`.
+        pub fn save_api_token(&self, token: &StoredApiToken) -> Result<()> {
+            let tid = token.id.trim();
+            if tid.is_empty() {
+                return Err(Error::InvalidArgument("token id must not be empty".into()));
+            }
+            let payload = serde_json::to_vec(token).map_err(|e| {
+                Error::InvalidArgument(format!("failed to serialize API token: {}", e))
+            })?;
+            let write_txn = self.db.begin_write().map_err(redb_err)?;
+            {
+                let mut tbl = write_txn.open_table(API_TOKENS).map_err(redb_err)?;
+                tbl.insert(tid, payload.as_slice()).map_err(redb_err)?;
+            }
+            write_txn.commit().map_err(redb_err)?;
+            Ok(())
+        }
+
+        /// List all persisted [`StoredApiToken`] records ordered by token ID.
+        pub fn list_api_tokens(&self) -> Result<Vec<StoredApiToken>> {
+            let read_txn = self.db.begin_read().map_err(redb_err)?;
+            let tbl = read_txn.open_table(API_TOKENS).map_err(redb_err)?;
+            let mut out = Vec::new();
+            for item in tbl.iter().map_err(redb_err)? {
+                let (_, vg) = item.map_err(redb_err)?;
+                let tok: StoredApiToken = serde_json::from_slice(vg.value()).map_err(|e| {
+                    Error::InvalidArgument(format!("corrupted API token JSON in redb: {}", e))
+                })?;
+                out.push(tok);
+            }
+            Ok(out)
+        }
+
+        /// Remove a persisted [`StoredApiToken`] by `token_id`, returning `true` if it existed.
+        pub fn delete_api_token(&self, token_id: &str) -> Result<bool> {
+            let tid = token_id.trim();
+            if tid.is_empty() {
+                return Ok(false);
+            }
+            let write_txn = self.db.begin_write().map_err(redb_err)?;
+            let existed = {
+                let mut tbl = write_txn.open_table(API_TOKENS).map_err(redb_err)?;
+                let prev = tbl.remove(tid).map_err(redb_err)?;
+                prev.is_some()
+            };
+            write_txn.commit().map_err(redb_err)?;
+            Ok(existed)
+        }
+
+        /// Persist or update a local Arrow IPC [`StoredSpaceManifest`] for restart auto-recovery.
+        pub fn save_space_manifest(&self, manifest: &StoredSpaceManifest) -> Result<()> {
+            let sid = manifest.space_id.trim();
+            if sid.is_empty() {
+                return Err(Error::InvalidArgument("space_id must not be empty".into()));
+            }
+            let payload = serde_json::to_vec(manifest).map_err(|e| {
+                Error::InvalidArgument(format!("failed to serialize space manifest: {}", e))
+            })?;
+            let write_txn = self.db.begin_write().map_err(redb_err)?;
+            {
+                let mut tbl = write_txn.open_table(SPACE_MANIFESTS).map_err(redb_err)?;
+                tbl.insert(sid, payload.as_slice()).map_err(redb_err)?;
+            }
+            write_txn.commit().map_err(redb_err)?;
+            Ok(())
+        }
+
+        /// List all persisted [`StoredSpaceManifest`] records for automatic startup re-registration.
+        pub fn list_space_manifests(&self) -> Result<Vec<StoredSpaceManifest>> {
+            let read_txn = self.db.begin_read().map_err(redb_err)?;
+            let tbl = read_txn.open_table(SPACE_MANIFESTS).map_err(redb_err)?;
+            let mut out = Vec::new();
+            for item in tbl.iter().map_err(redb_err)? {
+                let (_, vg) = item.map_err(redb_err)?;
+                let m: StoredSpaceManifest = serde_json::from_slice(vg.value()).map_err(|e| {
+                    Error::InvalidArgument(format!("corrupted space manifest JSON in redb: {}", e))
+                })?;
+                out.push(m);
+            }
+            Ok(out)
+        }
+
+        /// Delete a persisted [`StoredSpaceManifest`] when a space is explicitly unmounted.
+        pub fn delete_space_manifest(&self, space_id: &str) -> Result<bool> {
+            let sid = space_id.trim();
+            if sid.is_empty() {
+                return Ok(false);
+            }
+            let write_txn = self.db.begin_write().map_err(redb_err)?;
+            let existed = {
+                let mut tbl = write_txn.open_table(SPACE_MANIFESTS).map_err(redb_err)?;
+                let prev = tbl.remove(sid).map_err(redb_err)?;
+                prev.is_some()
+            };
+            write_txn.commit().map_err(redb_err)?;
+            Ok(existed)
+        }
     }
 }
 
@@ -421,6 +552,30 @@ mod imp {
         }
 
         pub fn get_watermark(&self, _graph_name: &str) -> Result<Option<SnapshotWatermark>> {
+            Err(not_enabled())
+        }
+
+        pub fn save_api_token(&self, _token: &StoredApiToken) -> Result<()> {
+            Err(not_enabled())
+        }
+
+        pub fn list_api_tokens(&self) -> Result<Vec<StoredApiToken>> {
+            Err(not_enabled())
+        }
+
+        pub fn delete_api_token(&self, _token_id: &str) -> Result<bool> {
+            Err(not_enabled())
+        }
+
+        pub fn save_space_manifest(&self, _manifest: &StoredSpaceManifest) -> Result<()> {
+            Err(not_enabled())
+        }
+
+        pub fn list_space_manifests(&self) -> Result<Vec<StoredSpaceManifest>> {
+            Err(not_enabled())
+        }
+
+        pub fn delete_space_manifest(&self, _space_id: &str) -> Result<bool> {
             Err(not_enabled())
         }
     }

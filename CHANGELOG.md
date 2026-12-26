@@ -12,6 +12,29 @@ wheel when aligned with core) and `sdks/go/vX.Y.Z` (Go subdirectory module); SDK
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-26
+
+### Added
+
+- Infrastructure-native multi-tier scoped API keys and independent cluster `Join Token` plane separation in `tidegraphd` (`tg-server`):
+  - Primary Master Token (`--token` / `TIDEGRAPH_TOKEN`) mints, lists, and revokes scoped sub-tokens (`tg_<8hex_id>_<32hex_secret>`) online with zero restart via `TideGraphService` (`CreateToken`, `ListTokens`, `RevokeToken`), `tidegraphd token create|list|revoke`, or Go SDK `(*Client).CreateToken` / `ListTokens` / `RevokeToken`.
+  - Lock-free `< 50 ns` verification combining `arc-swap`, `RustCrypto` (`sha2::Sha256` hash-only persistence in `redb` `api_tokens` + `subtle::ConstantTimeEq` + `zeroize` + `getrandom`), `bitflags` roles (`read`, `write`, `admin`), and `globset` multi-tenant space patterns (e.g. `["tenant_a:*"]`, automatically hiding unauthorized spaces from `Ping`, `ListSpaces`, and `ListFlights`), plus optional static `--readonly-token` (`TIDEGRAPH_READONLY_TOKEN`).
+  - Independent cluster worker token (`--join-token` / `TIDEGRAPH_JOIN_TOKEN`, generated via `tidegraphd join-token` as `tgj_<48hex>`) restricted strictly to `FlightService::do_exchange` superstep streams and rejected on all business/admin endpoints.
+- Default-safe network & filesystem sandboxing and OOM-proof space hibernation:
+  - Unauthenticated `tidegraphd` now binds loopback `127.0.0.1:7687` by default and refuses non-loopback exposure without a token unless `--insecure-no-auth` (`TIDEGRAPH_INSECURE_NO_AUTH=1`) is explicitly set; RPC local file paths are constrained inside `--data-dir` (`TIDEGRAPH_DATA_DIR`) and remote URIs/DSNs block cloud-metadata SSRF targets (`169.254.169.254`, `fd00:ec2::254`, `metadata.google.internal`).
+  - Added `--max-resident-bytes` (`TIDEGRAPH_MAX_RESIDENT_BYTES`) byte-budgeted LRU `mmap` hibernation (`CsrGraph::estimated_heap_bytes`, `SpaceInfo.resident_bytes`), bounded `DoExchange` backpressure channels, pre-stream `DoPut` authorization & `512 MiB` batch caps, collision-free FNV-1a64 snapshot filenames, and automatic recovery of hibernated spaces across `tidegraphd` restarts via `redb` `space_manifests`.
+- Ergonomic string vertex keys on Arrow Flight & Prometheus observability:
+  - Flight `DoGet` tickets now resolve external string/UUID vertex keys directly (`seed_keys`, `node_keys`, `source_key`), paired with new Go `CGO_ENABLED=0` helpers (`PPRByKeys`, `BFSByKey`, `SSSPByKey`, `SubgraphByKeys`).
+  - Co-hosted `GET /metrics` Prometheus exposition endpoint on `tidegraphd`'s unified port (Go `(*Client).Metrics`), reporting resident memory bytes, space states, active scoped tokens, RPC authorization counters, and distributed worker traffic.
+
+### Fixed
+
+- Fixed a race condition in `.github/workflows/docker.yml` multi-arch container smoke test where `docker-proxy` reset early `curl` probes before `tidegraphd` finished binding `:7687`.
+
+### Removed
+
+- Removed legacy `TIDEGRAPH_CLUSTER_TOKEN` environment variable, non-standard `x-tidegraph-token` metadata header, `TIDEGRAPH_HEALTHCHECK_ADDR`, duplicate `PingResponse.graphs` / `HealthStatus.HostedGraphs` fields, and unused Rust compatibility aliases (`BipartiteEntitySets`, `CsrSimGraph`, `Engine::label`) in favor of `TIDEGRAPH_TOKEN` (business/admin API), `TIDEGRAPH_READONLY_TOKEN` (optional static read-only API), `TIDEGRAPH_JOIN_TOKEN` (worker `DoExchange`), and standard `Authorization: Bearer <token>`.
+
 ## [0.5.2] - 2026-12-26
 
 ### Added

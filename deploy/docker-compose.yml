@@ -13,15 +13,19 @@ services:
     cap_drop:
       - ALL
     ports:
-      - "7687:7687"
+      - "127.0.0.1:7687:7687"
     environment:
       TIDEGRAPH_LISTEN: "0.0.0.0:7687"
       TIDEGRAPH_META_DB: "/data/meta.redb"
       TIDEGRAPH_CACHE_DIR: "/data/spaces"
+      TIDEGRAPH_DATA_DIR: "/data/spaces"
       TIDEGRAPH_MAX_RESIDENT_SPACES: "128"
+      TIDEGRAPH_MAX_RESIDENT_BYTES: "${TIDEGRAPH_MAX_RESIDENT_BYTES:-4GB}"
       TIDEGRAPH_IDLE_TTL_SEC: "1800"
       TIDEGRAPH_ENGINE: "auto"
-      TIDEGRAPH_CLUSTER_TOKEN: "${TIDEGRAPH_CLUSTER_TOKEN:-}"
+      TIDEGRAPH_TOKEN: "${TIDEGRAPH_TOKEN:?set TIDEGRAPH_TOKEN in .env}"
+      TIDEGRAPH_READONLY_TOKEN: "${TIDEGRAPH_READONLY_TOKEN:-}"
+      TIDEGRAPH_JOIN_TOKEN: "${TIDEGRAPH_JOIN_TOKEN:-}"
     volumes:
       - tidegraph_data:/data
     healthcheck:

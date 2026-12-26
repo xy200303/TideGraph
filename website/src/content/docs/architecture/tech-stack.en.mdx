@@ -46,6 +46,17 @@ Every persistent representation TideGraph touches is an open standard:
 - **`Apache Arrow C Data Interface` & `DLPack`** transfer CSR arrays and tensors across Rust, Python (`NumPy`, `PyArrow`, `Polars`, `PyTorch`), Go, and C++20 (`std::span`) with zero buffer copies.
 - **PyO3 `abi3-py310` + `maturin`** produces a single forward-compatible wheel per OS/architecture covering Python 3.10 through 3.14+.
 
+### C. Multi-Tier Access Control & Plane Isolation: Why Structured Scoped Keys (`bitflags + globset + RustCrypto + ArcSwap`) Instead of `Casbin` or `JWT`?
+
+For multi-tenant authorization and distributed cluster security in `tidegraphd`, we compared web-backend RBAC engines against infrastructure-native API key designs (Meilisearch, InfluxDB 3, Redis 7 ACL):
+
+| Candidate Auth Design | Fit for a Microsecond-Latency Graph Engine | TideGraph's Decision |
+| --- | --- | --- |
+| **1. Single Static Global Token** | Forces read-only AI agents, backend writers, and internal cluster workers to share one secret—any leak exposes every tenant and internal worker channels, and rotation requires restarting the daemon. | **Replaced** (kept optional `TIDEGRAPH_READONLY_TOKEN` solely for zero-command static read-only containers). |
+| **2. Web-Backend Policy Interpreters**<br/>(`Casbin` / `Cedar`) | Evaluates string policy ASTs on every microsecond subgraph RPC and requires external `.conf` models and async adapters—heavy overkill for `{space glob × read/write/admin}`. | **Rejected**. Keeps hot-path RPC authorization free of policy interpreter overhead. |
+| **3. Asymmetric Long Bearer Tokens**<br/>(`JWT` / `Biscuit`) | Produces 200+ char strings requiring keypair tooling, and issued tokens cannot have scopes edited or be revoked instantly server-side before expiry. | **Rejected**. Operational friction and revocation lag hurt incidents. |
+| **4. 1 Master Key + Structured Scoped Keys + Separate `Join Token`**<br/>(`bitflags` + `globset` + `sha2`/`subtle` + `ArcSwap`) | Operators configure 1 `TIDEGRAPH_TOKEN` and mint/revoke `tg_<8hex_id>_<32hex_secret>` online: `redb` stores only SHA-256 hashes, `ArcSwap` + `subtle` + `bitflags` + `globset` (`tenant_a:*`) verify calls lock-free in **`< 50 ns`**, and worker `DoExchange` is physically isolated behind `TIDEGRAPH_JOIN_TOKEN` (`tgj_...`). | **Adopted**, paired with loopback-only unauthenticated binding (`127.0.0.1`), `--data-dir` path sandboxing, cloud-metadata SSRF blocking, and `--max-resident-bytes` `mmap` hibernation. |
+
 ---
 
 ## 1.4.3 CPU, GPU, Bitmap Filtering & Visualization Choices
@@ -78,4 +89,5 @@ Every persistent representation TideGraph touches is an open standard:
 | **Embedded Metadata & Bitmaps** | `redb`, `roaring` | MIT / Apache-2.0 | Pure-Rust CoW B+ tree ACID space dictionaries & watermarks, portable 32-bit `RoaringBitmap` masks |
 | **SIMD & Graph Foundations** | `pulp`, `bytemuck`, `petgraph`, `rustworkx-core` | MIT / Apache-2.0 | Runtime AVX-512/AVX2/NEON dispatch, zero-copy slice casting, zero-copy `petgraph::visit` exact graph algorithms |
 | **Dual-Track Physical GPUs** | `cudarc` (`dynamic-loading`), `wgpu`, `pollster` | MIT / Apache-2.0 | Runtime NVIDIA CUDA PTX loading and cross-vendor Vulkan / DirectX 12 / Apple Metal compute shaders |
-| **Single-Port RPC & Flight** | `tokio`, `tonic`, `prost`, `arrow-flight`, `serde_json` | MIT / Apache-2.0 | Single-port HTTP/2 `TideGraphService` gRPC, standard `Apache Arrow Flight` columnar streams, and peer distributed mesh |
+| **Single-Port RPC & Flight** | `tokio`, `tonic`, `prost`, `arrow-flight`, `serde_json` | MIT / Apache-2.0 | Single-port HTTP/2 `TideGraphService` gRPC, standard `Apache Arrow Flight` columnar streams, peer distributed mesh, and `/metrics` |
+| **Scoped Auth & Security** | `sha2`, `subtle`, `zeroize`, `getrandom`, `bitflags`, `globset` | MIT / Apache-2.0 / BSD-3-Clause | SHA-256 hashed `tg_<id>_<secret>` persistence, constant-time secret verification, secret zeroization, single-instruction permission bits, and compiled DFA tenant space globs |

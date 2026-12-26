@@ -25,22 +25,29 @@ object-store = ["tg-runtime/object-store"]
 mimalloc = ["dep:mimalloc"]
 flight = [
     "tg-distributed/flight",
+    "dep:ahash",
     "dep:arc-swap",
     "dep:arrow-array",
     "dep:arrow-flight",
     "dep:arrow-schema",
+    "dep:bitflags",
     "dep:bytes",
     "dep:futures-core",
     "dep:futures-util",
+    "dep:getrandom",
+    "dep:globset",
     "dep:http",
     "dep:http-body",
     "dep:prost",
     "dep:serde",
     "dep:serde_json",
+    "dep:sha2",
+    "dep:subtle",
     "dep:tokio",
     "tokio/signal",
     "dep:tonic",
     "dep:tower",
+    "dep:zeroize",
 ]
 
 [lib]
@@ -52,22 +59,29 @@ name = "tidegraphd"
 path = "src/main.rs"
 
 [dependencies]
+ahash = { workspace = true, optional = true }
 arc-swap = { workspace = true, optional = true }
 arrow-array = { workspace = true, optional = true }
 arrow-flight = { workspace = true, optional = true }
 arrow-schema = { workspace = true, optional = true }
+bitflags = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 futures-core = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
+globset = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
 http-body = { workspace = true, optional = true }
 mimalloc = { workspace = true, optional = true }
 prost = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+subtle = { workspace = true, optional = true }
 tg-core.workspace = true
 tg-distributed.workspace = true
 tg-runtime.workspace = true
 tokio = { workspace = true, optional = true }
 tonic = { workspace = true, optional = true }
 tower = { workspace = true, optional = true }
+zeroize = { workspace = true, optional = true }

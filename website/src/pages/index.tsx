@@ -87,6 +87,37 @@ export default function Page({ lang }: WakuRouteProps<typeof app>) {
     },
   ]
 
+  const painPoints = [
+    {
+      bad: en ? 'Heavy JVM / multi-daemon graph DBs & dual-write drift' : '重型独立图库运维重、双写易脏、大查询直接 OOM',
+      peer: en ? 'Neo4j · NebulaGraph · JanusGraph' : 'Neo4j · NebulaGraph · JanusGraph',
+      good: en
+        ? 'PostgreSQL 18 + pgvector stays your single ACID source of truth (Read-Your-Writes watermarks). Single-binary tidegraphd caps RAM via --max-resident-bytes and hibernates cold spaces to mmap.'
+        : 'PostgreSQL 18 + pgvector 就是唯一事实源（水位校验保证刚写就能查到）；单二进制无 JVM，配好 --max-resident-bytes 后冷空间自动休眠为 mmap，绝不撑爆机器内存。',
+    },
+    {
+      bad: en ? 'Open-by-default ports & one static token for everything' : '默认公网裸奔，或全系统共用一把静态万能密钥',
+      peer: en ? 'Redis · Chroma · Qdrant · single-key daemons' : 'Redis · Chroma · Qdrant · 单密钥服务',
+      good: en
+        ? 'Binds 127.0.0.1 by default when unauthenticated, sandboxes file paths, mints/revokes scoped tg_<id>_<secret> keys (read/write/admin + tenant_a:* globs in <50 ns), and isolates cluster TIDEGRAPH_JOIN_TOKEN.'
+        : '未设密钥默认只绑本机 127.0.0.1 并隔离文件沙箱；1 个主密钥在线签发/吊销 tg_<ID>_<密钥>（按读写角色与 tenant_a:* 空间隔离），集群内部通信使用独立 TIDEGRAPH_JOIN_TOKEN。',
+    },
+    {
+      bad: en ? '0..N-1 integer-ID boilerplate & supernode prompt floods' : '强迫业务自己映射 0..N-1 整数 ID，大户节点撑爆大模型上下文',
+      peer: en ? 'rustworkx · cuGraph · naive 2-hop GraphRAG' : 'rustworkx · cuGraph · 朴素 2 跳 GraphRAG',
+      good: en
+        ? 'Pass UUID/string keys directly over gRPC and Arrow Flight (backed by embedded redb dictionaries). ContextSubgraph damps 100K-degree hubs while keeping multi-anchor bridges and causal order.'
+        : 'gRPC 与 Arrow Flight 直接收发业务字符串 UUID（内置 redb 持久化字典）；ContextSubgraph 自动压制几万度的大户噪声并保留多锚点推理桥与时序因果顺序。',
+    },
+    {
+      bad: en ? 'N×N matrix memory spikes, CUDA lock-in & silent CPU fallback' : '建图先占 N×N 巨型矩阵、强绑 NVIDIA 驱动或静默退回 CPU',
+      peer: en ? 'NetworkX · SciPy · cuGraph' : 'NetworkX · SciPy · cuGraph',
+      good: en
+        ? 'Fuses Top-K pruning in registers (1.22 MB vs 3.03 GB), streams 10B-edge disk graphs in <1 MB RAM, runs on CPU + CUDA PTX + Vulkan/DX12/Metal, and fails fast if an explicit GPU is missing.'
+        : '寄存器内边算边筛 Top-K（1.22 MB 对比 3.03 GB），<1 MB 常驻内存流式扫百亿边磁盘图；默认免装显卡驱动，支持 CUDA 与跨厂商 wgpu，显式指定显卡不可用时立刻报错绝不偷偷降级。',
+    },
+  ]
+
   return (
     <main className="tg-home">
       <section className="tg-lead">
@@ -224,6 +255,30 @@ export default function Page({ lang }: WakuRouteProps<typeof app>) {
               ))}
             </tbody>
           </table>
+        </div>
+      </section>
+
+      <section className="tg-why" aria-label={en ? 'Why developers switch to TideGraph' : '解决同类图引擎的常见痛点'}>
+        <div className="tg-why-head">
+          <h2>
+            {en
+              ? 'Built around what frustrates engineers in existing graph stacks'
+              : '专门解决同类图数据库与图计算库最让人头疼的四个痛点'}
+          </h2>
+          <p>
+            {en
+              ? 'Fast benchmarks are useless if a service leaks tenant data, OOM-kills your host at 3 AM, or forces you to maintain a fragile dual-write pipeline alongside PostgreSQL.'
+              : '光跑分快远远不够。真正上生产时，最折磨人的往往是双库同步脏数据、半夜突发 OOM 崩服务、一把密钥泄露全库裸奔，以及手搓字符串 ID 映射表。'}
+          </p>
+        </div>
+        <div className="tg-why-grid">
+          {painPoints.map(item => (
+            <article className="tg-why-card" key={item.bad}>
+              <span className="tg-why-peer">{item.peer}</span>
+              <h3>{item.bad}</h3>
+              <p>{item.good}</p>
+            </article>
+          ))}
         </div>
       </section>
 

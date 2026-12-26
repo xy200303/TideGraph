@@ -9,7 +9,7 @@
 
   <p>
     <a href="https://tg.xyun.dev"><img src="https://img.shields.io/badge/website-tg.xyun.dev-0a0a0a?style=flat-square" alt="Website" /></a>
-    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.5.2-18181b?style=flat-square" alt="Release v0.5.2" /></a>
+    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.5.3-18181b?style=flat-square" alt="Release v0.5.3" /></a>
     <a href="https://pypi.org/project/tidegraph/"><img src="https://img.shields.io/badge/PyPI-tidegraph-18181b?style=flat-square" alt="PyPI" /></a>
     <img src="https://img.shields.io/badge/Core-Rust_%2B_C99_ABI-18181b?style=flat-square" alt="Rust + C99 ABI" />
     <img src="https://img.shields.io/badge/GPU-CUDA_PTX_%7C_Vulkan_%7C_DX12_%7C_Metal-27272a?style=flat-square" alt="CUDA PTX | Vulkan | DX12 | Metal" />
@@ -53,17 +53,20 @@
 
 ## 为什么是 TideGraph
 
-图计算库通常逼你二选一。内存库（`NetworkX`、`petgraph`）用起来顺手，几千万条边就 OOM；分布式框架
-（`GraphX`）要拖一个 JVM，幂律数据上的全对全 Shuffle 还会把共享交换机打满；构图层更麻烦，往往先
-物化一个 `N × N` 相似度矩阵，才能给每个节点留 Top-32 邻居。
+在实际落地大规模图分析与知识图谱（GraphRAG）时，现有工具最容易让开发者踩进五个坑：
 
-TideGraph 用一个 `Graph` 句柄把两端接起来：
+| 同类产品常见痛点 | 实际踩坑后果 | TideGraph 的解法 |
+| --- | --- | --- |
+| **重型独立图库与双写同步噩梦**（`Neo4j`、`NebulaGraph`、`JanusGraph`） | 动辄吃掉几十 GB JVM 内存或维护多组件集群；业务数据在 PostgreSQL 还要再搭一套双写管道，多跳查询极易触发 GC 卡顿或直接 OOM 崩进程 | **以 PostgreSQL 18 + `pgvector` 为唯一事实源**：免装非标插件直连 PG 二进制 `COPY` 流，靠 `space.head_seq` + `MinRequiredSeq` 保证刚写就能查到（Read-Your-Writes）；内置 `--max-resident-bytes` 字节级内存上限，超预算冷空间自动无损休眠为 `mmap`，绝不拖垮宿主机。 |
+| **默认公网裸奔与“一把密钥管所有”**（`Redis`、`Chroma`、`Qdrant` 等单密钥服务） | 默认绑 `0.0.0.0` 无鉴权导致全库暴露；或全服务共用一个静态 Token，只读 Agent 泄露密钥就等于全租户可删改、集群内部节点被接管 | **未配密钥默认仅绑本机 `127.0.0.1`**，自带 `--data-dir` 路径沙箱与云元数据 SSRF 拦截；**1 个主密钥 `TIDEGRAPH_TOKEN`** 免重启在线签发/吊销 `tg_<ID>_<密钥>`（按 `read`/`write`/`admin` 与 `tenant_a:*` 空间前缀硬隔离，`< 50 ns` 无锁校验），并物理隔离集群内部专用的 **`TIDEGRAPH_JOIN_TOKEN`（`tgj_...`）**。 |
+| **建图先物化 `N × N` 大矩阵与内存天花板**（`NetworkX`、`SciPy`、`scikit-learn`） | 2 万节点算 Top-32 邻居先占 `3.03 GB` 稠密矩阵；边表一超内存直接 OOM | **`build_*` 在寄存器内融合相似度、阈值过滤与 Top-K 小顶堆**（2 万节点仅占 `1.22 MB`，**快 188.9 倍**）；**`scan_*` 以 `< 1 MB` 常驻内存挂载百亿边磁盘分块**，局部 `k` 跳查询只读命中的分块。 |
+| **强制 `0..N-1` 整数编号与超节点撑爆上下文**（`rustworkx`、`cuGraph`、朴素 2 跳 GraphRAG） | 业务层得自己维护 `UUID <-> int` 映射表且删点就错位；2 跳扩展碰到几万度的大户节点会瞬间拉出几万条噪声撑爆大模型窗口 | **内置 `redb` 多空间 `UUID <-> u32` 字典**，gRPC 与 Arrow Flight 直接传业务字符串 ID（`SrcKey`、`SeedKeys`、`SourceKey`）；**`ContextSubgraph`** 自动压制大户噪声并保留多锚点桥接路径，**`CausalSubgraph`** 严格校验跨跳时间先后顺序。 |
+| **强绑 NVIDIA 驱动与静默降级陷阱**（`cuGraph`、各类 GPU 封装库） | 没装十几个 GB CUDA SDK 连包都装不上；或者显存/算子不支持时悄悄退回单核 CPU，让你误以为显卡就这么慢 | **默认安装零显卡驱动依赖**；双轨支持动态加载 CUDA PTX 与跨厂商 `wgpu`（Vulkan / DX12 / Apple Metal）。只有 `auto` 允许自动挑硬件，显式指定 `gpu` 或 `distributed` 不可用时**立刻返回类型化错误，绝不静默降级**。 |
 
-- **`import_*`** 把小中型图装进 64 字节对齐的 CSR，显存副本按需懒加载。没有 `Context`，没有手动
-  `.to_gpu()`。
-- **`scan_*`** 以不到 1 MB 的常驻内存挂载磁盘分块图，按块流式读取，或只读 k 跳邻域真正碰到的那些块。
-- **`build_*`** 把稀疏特征或稠密向量算成 Top-K 图：求交、阈值过滤、堆更新在算子核内融合完成，
-  稠密矩阵从不落地。
+一个 `Graph` 句柄同时覆盖单机内存、核外磁盘分块与多机集群，无需初始化 `Context`，也不用手动调用 `.to_gpu()`：
+- **`import_*`** 把中小图装进 64 字节对齐的 CSR 数组（支持 `Arrow IPC mmap` 秒开与显存按需缓存）。
+- **`scan_*`** 以不到 `1 MB` 的常驻内存挂载磁盘分块大图，双槽滑动窗口流式计算。
+- **`build_*`** 把稀疏标签、`pgvector` 向量或自定义 `@edge_kernel` 规则直接算成 Top-K 关系图。
 
 ## 安装
 
@@ -71,7 +74,7 @@ TideGraph 用一个 `Graph` 句柄把两端接起来：
 | --- | --- | --- |
 | Python | `pip install tidegraph` | 预编译 `abi3` 轮子覆盖 Linux `x86_64`/`aarch64`、macOS `arm64`/`x86_64`、Windows `x64` 及 sdist（内置 CPU SIMD、`wgpu`、动态 CUDA PTX、PostgreSQL 二进制流连接器、`redb` `MetaStore`、`object_store` 对象存储与 Arrow Flight 分布式网格） |
 | Rust | `tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.5.2" }` | 可选特性：`gpu`、`postgres`、`redb`、`object-store`、`flight`；尚未发布到 crates.io |
-| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.5.2` | 默认 `CGO_ENABLED=0` 即支持 `Dial`（单连接池共享 `TideGraphService` gRPC 与 Apache Arrow Flight）及 `EncodeRoaring`；本地嵌入模式另需 `-tags tidegraph_cgo` 与 `libtidegraph_ffi` |
+| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.5.3` | 默认 `CGO_ENABLED=0` 即支持 `Dial`（单连接池共享 `TideGraphService` gRPC 与 Apache Arrow Flight）及 `EncodeRoaring`；本地嵌入模式另需 `-tags tidegraph_cgo` 与 `libtidegraph_ffi` |
 | C / C++ | `cmake -S sdks/cpp -B build/cpp && cmake --build build/cpp` | GitHub Releases 提供预编译 `tidegraphd` + `libtidegraph_ffi` + CMake 归档包，也可直接从源码构建 |
 | Docker（`tidegraphd`） | `docker pull xy200303/tidegraph:latest` | 多架构（`linux/amd64`、`linux/arm64`）独立计算服务镜像，单端口同时提供 `TideGraphService` gRPC、Apache Arrow Flight 与 `/readyz` 探针（同步发布于 `ghcr.io/xy200303/tidegraph:latest`，编排示例见 [`deploy/docker-compose.yml`](deploy/docker-compose.yml)） |
 
@@ -199,8 +202,9 @@ std::span<const int64_t> indptr = g.as_indptr();
   索引解出局部子图，无需将整图装入内存或显存。
 - 分布式提供双轨可插拔实现，不做单向环，也不在应用层做令牌桶人为网速限制：
   1. **单进程自研分布式（`tg-distributed` / `tidegraphd` / `python -m tidegraph worker`）**：无中心 Master 与外部协调守护进程，
-     单端口同时承载 `TideGraphService` gRPC 与持久 `Apache Arrow Flight`（`DoExchange` 双向二进制流），支持稀疏边界点定向交换、
-     可选 Bearer 共享密钥鉴权、超步断点续算，以及 Worker 直接流式读取本地或对象存储 `GraphAr` / Arrow IPC 分片（覆盖全部 3 个
+     单端口同时承载 `TideGraphService` gRPC、持久 `Apache Arrow Flight`（`DoExchange` 双向二进制流）、`/readyz` 与 Prometheus `/metrics`。
+     业务侧采用 `TIDEGRAPH_TOKEN` 主密钥 + 在线签发/吊销的 `tg_<ID>_<密钥>` 分级租户令牌（或零命令只读 `TIDEGRAPH_READONLY_TOKEN`），与集群内部专用 `TIDEGRAPH_JOIN_TOKEN` 彻底隔离；支持 `--max-resident-bytes` 内存上限自动 `mmap` 休眠与重启自愈、稀疏边界点定向交换、
+     超步断点续算，以及 Worker 直接流式读取本地或对象存储 `GraphAr` / Arrow IPC 分片（覆盖全部 3 个
      `build_*` 构图算子、`implicit_ppr`、两阶段 Hash Shuffle、跨分片 `subgraph` / `context_subgraph`、多级粗化分布式 `leiden`
      与 13 个核心图分析算子）；当 Worker 以 `--engine gpu`（或 `register_inproc_cluster(..., worker_engine="gpu")`）
      运行时，支持 GPU 的分片算子直接在各 Worker 物理显卡上执行，`1/P` 拓扑分片一次驻留显存，每轮超步仅传输稀疏边界向量。
