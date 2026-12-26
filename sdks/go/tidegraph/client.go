@@ -360,18 +360,18 @@ type ERGMGofBin struct {
 
 // ERGMGofResult holds the complete ERGM Goodness-of-Fit diagnostic report.
 type ERGMGofResult struct {
-	NSim               int          `json:"nsim"`
-	BurnIn             int          `json:"burn_in"`
-	Interval           int          `json:"interval"`
-	NumNodes           int          `json:"num_nodes"`
-	NumEdges           int          `json:"num_edges"`
-	IsDirected         bool         `json:"is_directed"`
-	IsApproximate      bool         `json:"is_approximate"`
-	PrecisionNote      string       `json:"precision_note"`
-	MaxModelAbsTRatio  float64      `json:"max_model_abs_t_ratio"`
-	MinPValue          float64      `json:"min_p_value"`
-	PassRate05         float64      `json:"pass_rate_05"`
-	Bins               []ERGMGofBin `json:"bins"`
+	NSim              int          `json:"nsim"`
+	BurnIn            int          `json:"burn_in"`
+	Interval          int          `json:"interval"`
+	NumNodes          int          `json:"num_nodes"`
+	NumEdges          int          `json:"num_edges"`
+	IsDirected        bool         `json:"is_directed"`
+	IsApproximate     bool         `json:"is_approximate"`
+	PrecisionNote     string       `json:"precision_note"`
+	MaxModelAbsTRatio float64      `json:"max_model_abs_t_ratio"`
+	MinPValue         float64      `json:"min_p_value"`
+	PassRate05        float64      `json:"pass_rate_05"`
+	Bins              []ERGMGofBin `json:"bins"`
 }
 
 func edgesToFFI(edges []Edge) []ffi.EdgeItem {
