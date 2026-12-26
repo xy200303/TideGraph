@@ -17,7 +17,7 @@ import numpy as np  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 JSON_PATH = ROOT / "benchmarks" / "results" / "latest_rustworkx_head_to_head.json"
 PDF_OUT = ROOT / "docs" / "benchmarks" / "figures" / "fig10_native_csr_vs_rustworkx.pdf"
-SVG_OUT = ROOT / "website" / "public" / "benchmarks" / "figures" / "fig10_native_csr_vs_rustworkx.svg"
+SVG_OUT = ROOT / "docs" / "benchmarks" / "figures" / "fig10_native_csr_vs_rustworkx.svg"
 CM = 1.0 / 2.54
 
 HERO = "#0F4D92"
