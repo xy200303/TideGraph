@@ -9,7 +9,7 @@
 
   <p>
     <a href="https://tg.xyun.dev"><img src="https://img.shields.io/badge/website-tg.xyun.dev-0a0a0a?style=flat-square" alt="Website" /></a>
-    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.5.5-18181b?style=flat-square" alt="Release v0.5.5" /></a>
+    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.5.6-18181b?style=flat-square" alt="Release v0.5.6" /></a>
     <a href="https://pypi.org/project/tidegraph/"><img src="https://img.shields.io/badge/PyPI-tidegraph-18181b?style=flat-square" alt="PyPI" /></a>
     <img src="https://img.shields.io/badge/Core-Rust_%2B_C99_ABI-18181b?style=flat-square" alt="Rust + C99 ABI" />
     <img src="https://img.shields.io/badge/GPU-CUDA_PTX_%7C_Vulkan_%7C_DX12_%7C_Metal-27272a?style=flat-square" alt="CUDA PTX | Vulkan | DX12 | Metal" />
@@ -21,6 +21,7 @@
     <a href="https://tg.xyun.dev/guide/quickstart">快速开始</a> ·
     <a href="https://tg.xyun.dev/guide/loading-graphs">图数据加载</a> ·
     <a href="https://tg.xyun.dev/guide/algorithms">算法清单</a> ·
+    <a href="https://tg.xyun.dev/guide/ergm">ERGM 推断</a> ·
     <a href="https://tg.xyun.dev/architecture/benchmarks">性能基准</a> ·
     <a href="docs/benchmarks/tidegraph_benchmark_report.pdf">技术报告</a> ·
     <a href="CHANGELOG.md">更新日志</a>
@@ -73,8 +74,8 @@
 | 语言 | 命令 | 说明 |
 | --- | --- | --- |
 | Python | `pip install tidegraph` | 预编译 `abi3` 轮子覆盖 Linux `x86_64`/`aarch64`、macOS `arm64`/`x86_64`、Windows `x64` 及 sdist（内置 CPU SIMD、`wgpu`、动态 CUDA PTX、PostgreSQL 二进制流连接器、`redb` `MetaStore`、`object_store` 对象存储与 Arrow Flight 分布式网格） |
-| Rust | `tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.5.4" }` | 可选特性：`gpu`、`postgres`、`redb`、`object-store`、`flight`；尚未发布到 crates.io |
-| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.5.5` | 默认 `CGO_ENABLED=0` 即支持 `Dial`（单连接池共享 `TideGraphService` gRPC 与 Apache Arrow Flight）及 `EncodeRoaring`；本地嵌入模式另需 `-tags tidegraph_cgo` 与 `libtidegraph_ffi` |
+| Rust | `tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.5.6" }` | 可选特性：`gpu`、`postgres`、`redb`、`object-store`、`flight`；尚未发布到 crates.io |
+| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.5.6` | 默认 `CGO_ENABLED=0` 即支持 `Dial`（单连接池共享 `TideGraphService` gRPC 与 Apache Arrow Flight）及 `EncodeRoaring`；本地嵌入模式另需 `-tags tidegraph_cgo` 与 `libtidegraph_ffi` |
 | C / C++ | `cmake -S sdks/cpp -B build/cpp && cmake --build build/cpp` | GitHub Releases 提供预编译 `tidegraphd` + `libtidegraph_ffi` + CMake 归档包，也可直接从源码构建 |
 | Docker（`tidegraphd`） | `docker pull xy200303/tidegraph:latest` | 多架构（`linux/amd64`、`linux/arm64`）独立计算服务镜像，单端口同时提供 `TideGraphService` gRPC、Apache Arrow Flight 与 `/readyz` 探针（同步发布于 `ghcr.io/xy200303/tidegraph:latest`，编排示例见 [`deploy/docker-compose.yml`](deploy/docker-compose.yml)） |
 

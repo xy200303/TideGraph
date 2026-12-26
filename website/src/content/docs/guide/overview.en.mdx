@@ -7,7 +7,7 @@ TideGraph is a high-performance graph construction and analytics engine written 
 
 It focuses on two everyday engineering tasks:
 1. **Turning raw features or embeddings into a graph**: If you start with item-tag tables, user-event logs, or `pgvector` embeddings rather than explicit edges, TideGraph computes each node's Top-K neighbors directly in memory or disk tiles without ever building a giant `N × N` similarity matrix.
-2. **Running fast graph analytics and extracting clean subgraphs**: TideGraph ships 26 built-in graph algorithms (PageRank, PPR, HITS, BFS, SSSP, A*, WCC, SCC, Leiden, Louvain, LPA, K-Core, Triangles, and more), bounded GraphRAG subgraph extraction (`context_subgraph`), monotonic temporal causal tracing (`causal_subgraph`), custom edge and message-passing rules, and one-line WebGL interactive HTML visualization.
+2. **Running fast graph analytics, statistical inference, and clean subgraph extraction**: TideGraph ships 37 native CSR operators (PageRank, PPR, HITS, BFS, SSSP, Bellman-Ford, Yen Top-K paths, WCC, SCC, Dinic max-flow, Edmonds Blossom matching, Leiden, Louvain, K-Core, K-Truss, Triangles, and native Exponential Random Graph Model inference `ergm_fit` / `ergm_simulate`), bounded GraphRAG subgraph extraction (`context_subgraph`), monotonic temporal causal tracing (`causal_subgraph`), custom edge and message-passing rules, and one-line WebGL2 Nebula Atlas interactive HTML visualization.
 
 ## 1.1.1 When Should You Use TideGraph? (Solving Peer Pain Points)
 
@@ -32,7 +32,7 @@ Every SDK follows the same naming pattern. You never have to create a boilerplat
 | **`load_*` / `encode_*`** | Load raw sparse node features or dense embeddings before building a graph | `load_features_csv`, `load_features_parquet`, `encode_features_slice`, `load_vectors`, `load_vectors_pg` |
 | **`build_*`** | Compute a new Top-K `Graph` from features, embeddings, or a custom rule | `build_jaccard`, `build_minhash`, `build_cosine_knn`, `build_edges` (`build_from_kernel` in Rust/Go/C++) |
 | **`export_*`** | Save graph edges, node scores/labels, or standalone WebGL HTML | `export_csv`, `export_pg`, `export_node_scores_pg`, `export_node_labels_pg`, `export_graphar`, `export_ipc`, `export_html` |
-| **`Graph` methods** | Query neighbors, apply live delta edits, extract subgraphs, or run 26 algorithms | `num_nodes`, `neighbors`, `add_edges`, `subgraph`, `context_subgraph`, `causal_subgraph`, `pagerank`, `ppr`, `bfs`, `sssp`, `leiden`, `k_core`, `triangles`, `propagate`, etc. |
+| **`Graph` methods** | Query neighbors, apply live delta edits, extract subgraphs, or run 37 operators (including ERGM) | `num_nodes`, `neighbors`, `add_edges`, `subgraph`, `context_subgraph`, `causal_subgraph`, `pagerank`, `ppr`, `bfs`, `sssp`, `leiden`, `k_core`, `k_truss`, `ergm_fit`, `ergm_simulate`, `propagate`, etc. |
 
 ## 1.1.3 Side-by-Side Across All Four Languages
 
@@ -151,8 +151,8 @@ When you want explicit control, priority goes from specific to global:
 
 - Run your first example in 5 minutes: [Quickstart](/en/guide/quickstart)
 - Load CSVs, PostgreSQL + `pgvector`, Parquet, Arrow, or S3 GraphAr: [Loading, PostgreSQL & Storage](/en/guide/loading-graphs)
-- Explore the 3 graph builders and all 26 built-in algorithms: [Graph Construction & 26 Algorithms](/en/guide/algorithms)
+- Explore similarity builders, 37 native operators, communities, and ERGM network inference: [Similarity Graph Construction](/en/guide/construction), [Centrality, Paths & Connectivity](/en/guide/algorithms), [Community Detection & Local Cohesion](/en/guide/communities), and [Exponential Random Graph Models (ERGM)](/en/guide/ergm)
 - Write custom edge rules, message passing, or zero-edge virtual graphs: [Programmable Rules & ImplicitGraph](/en/guide/programmable)
-- Live Delta updates, GraphRAG `context_subgraph`, temporal `causal_subgraph`, and WebGL HTML views: [Dynamic Delta, GraphRAG, Causal & Visualization](/en/guide/dynamic-and-rag)
+- Live Delta updates, GraphRAG `context_subgraph`, temporal `causal_subgraph`, and WebGL2 Nebula Atlas views: [Live Delta Mutations & Compaction](/en/guide/dynamic-delta), [GraphRAG & Temporal Causal Subgraphs](/en/guide/subgraph-rag), and [Interactive WebGL Visualization](/en/guide/visualization)
 - Deploy `tidegraphd` via Docker for Go / Python services: [`tidegraphd` Server & Remote API](/en/scale/server)
 - Deep dive into internals and why every library/protocol was chosen: [System Architecture](/en/architecture/internals) & [Technology Stack & Trade-offs](/en/architecture/tech-stack)

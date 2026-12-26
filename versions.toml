@@ -6,9 +6,9 @@
 # - `[sdks]`: Language SDK versions. Usually bumped in lockstep with `core`, but any SDK may carry
 #   an independent patch/minor version when shipping SDK-only fixes.
 
-core = "0.5.5"
+core = "0.5.6"
 
 [sdks]
-python = "0.5.5"
-go = "0.5.5"
-cpp = "0.5.5"
+python = "0.5.6"
+go = "0.5.6"
+cpp = "0.5.6"

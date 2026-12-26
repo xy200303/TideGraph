@@ -12,6 +12,16 @@ wheel when aligned with core) and `sdks/go/vX.Y.Z` (Go subdirectory module); SDK
 
 ## [Unreleased]
 
+## [0.5.6] - 2026-12-26
+
+### Added
+
+- Native 64B-CSR Exponential Random Graph Model (`ERGM`) statistical inference (`ergm_fit`) and Tie-No-Tie (`TNT`) Markov chain network simulation (`ergm_simulate`) across Rust (`tidegraph`), 143-symbol C99 ABI (`tg_graph_ergm_fit_json`, `tg_graph_ergm_simulate_json`), `tidegraphd` `Apache Arrow Flight` `DoGet` (`op = "ergm" | "ergm_fit"` with `RoaringBitmap` covariate slicing), Python (`Graph.ergm_fit`, `Graph.ergm_simulate`), Go (`(*Graph).ERGMFit`, `(*Graph).ERGMSimulate`, and `CGO_ENABLED=0` `(*Client).ERGMFit`), and C++20 (`Graph::ergm_fit_json`, `Graph::ergm_simulate_json`):
+  - **15 structural & vertex covariate terms** (shorthand strings and tagged JSON specs): `Edges`, `Mutual`, `TwoStar`, `OutStar2`, `InStar2`, `TwoPath`, `Triangles` (`ttriad`), `CyclicTriads` (`ctriad`), curved `Gwdegree { decay }`, curved `Gwesp { decay }` (undirected common neighbors & directed outgoing two-path shared partners `OTP`), categorical homophily `NodeMatch` (auto-reusing built-in `CsrGraph::node_types` when `values` is omitted), `NodeCov`, `NodeOutCov`, `NodeInCov`, and `AbsDiff`.
+  - **3 statistical estimation modes**: full-dyad damped Newton-Raphson Maximum Pseudolikelihood (`"exact_mple"`, matching `f64` brute-force dyad-flip ground truth within `<= 2.29e-14`, plus optional parallel vertex-cluster bootstrap SEs via `bootstrap_reps`), Raftery Horvitz-Thompson inverse-probability weighted (`N_0 / M`) Case-Control pseudolikelihood with Huber-White Godambe sandwich covariance and zero-matrix streaming normal equations (`"sampled_mple"`, fitting a 4-term curved `GWESP` model on `100,000` nodes / `4,999,950,000` dyads in `1.69 s` and `33.64 MB` RAM—`6,803×` less memory than a `223.52 GiB` dense GLM matrix), and 8-chain parallel detailed-balance `TNT` Geyer-Thompson `MCMC-MLE` (`"mcmc_mle"`) with Hummel partial stepping, 5-point thermodynamic path bridge log-likelihood, `mcmc_t_ratio`, and `degeneracy_warning`.
+- Added programmatic 6-tier `OpPrecision` classification (`Exact`, `IterativeConvergent`, `ExactOrSampled`, `ApproximationBound`, `Heuristic`, `StatisticalEstimator`) on `AnalyticsOp` (37 operators) and `KernelOp` (4 construction kernels), paired with explicit precision labeling across Rust, Python, Go, C/C++ docstrings and bilingual operator documentation.
+- Added standalone bilingual ERGM guide chapter (`/guide/ergm` & `/en/guide/ergm`), 15-term + `2^10 = 1,024`-graph exact partition-function parity suite (`tests/parity/ergm_parity.rs`), 100K-node accuracy & scaling benchmark (`benchmarks/ergm_eval.rs`, `docs/benchmarks/figures/fig11_ergm_accuracy_and_scaling.{pdf,svg}`), and updated 30-page PDF technical report (`docs/benchmarks/tidegraph_benchmark_report.pdf`).
+
 ## [0.5.5] - 2026-12-26
 
 ### Added

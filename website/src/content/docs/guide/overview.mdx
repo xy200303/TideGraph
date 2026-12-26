@@ -7,7 +7,7 @@ TideGraph（汐图）是一个用 Rust 编写的高性能构图与图计算库�
 
 它主要帮你解决两件事：
 1. **把“还没连成边的数据”算成一张图**：比如手里只有“商品—标签表”“用户—行为表”或 `pgvector` 里的文档向量，TideGraph 可以直接在内存或磁盘分块上算出每个节点最相似的 Top-K 邻居，不会先生成一张巨大的 `N × N` 相似度矩阵把内存撑爆。
-2. **在已有的图上跑算法或查局部子图**：内置 26 种常用图算法（重要度排名 PageRank / PPR / HITS、最短路径 BFS / SSSP / A*、连通分量 WCC / SCC、社区划分 Leiden / Louvain / LPA、三角形计数等），还支持大模型知识图谱防爆窗检索（`context_subgraph`）、按时间先后追踪因果链路（`causal_subgraph`）、自定义连边和消息传播规则，以及一键导出浏览器可交互的 3D/2D WebGL 网页图谱。
+2. **在已有的图上跑算法、统计推断或查局部子图**：内置 37 种原生 CSR 图算子（重要度排名 PageRank / PPR / HITS、最短路径 BFS / SSSP / Bellman-Ford / Yen Top-K、连通与流匹配 WCC / SCC / Dinic 最大流 / Edmonds 一般图带权匹配、社区与凝聚子图 Leiden / Louvain / K-Truss、指数随机图统计推断 ERGM `ergm_fit` / `ergm_simulate` 等），还支持大模型知识图谱防爆窗检索（`context_subgraph`）、按时间先后追踪因果链路（`causal_subgraph`）、自定义连边和消息传播规则，以及一键导出浏览器可交互的 3D/2D WebGL 星云图谱工作台。
 
 ## 1.1.1 什么时候适合用 TideGraph？（直击同类产品痛点）
 
@@ -32,7 +32,7 @@ TideGraph 在四种语言里保持统一的命名习惯。你不需要提前创�
 | **`load_*` / `encode_*`** | 加载还没连成边的“节点特征表”或“稠密向量表” | `load_features_csv`、`load_features_parquet`、`encode_features_slice`、`load_vectors`、`load_vectors_pg` |
 | **`build_*`** | 根据特征、向量或自定义函数，计算出每个节点的 Top-K 连边生成新 `Graph` | `build_jaccard`、`build_minhash`、`build_cosine_knn`、`build_edges`（Rust/Go/C++ 为 `build_from_kernel`） |
 | **`export_*`** | 把图或计算结果保存到文件、PostgreSQL 或交互式 HTML 网页 | `export_csv`、`export_pg`、`export_node_scores_pg`、`export_node_labels_pg`、`export_graphar`、`export_ipc`、`export_html` |
-| **`Graph` 对象方法** | 查邻居、在线增删边、抽子图、跑 26 种内置图算法或自定义消息传播 | `num_nodes`、`neighbors`、`add_edges`、`subgraph`、`context_subgraph`、`causal_subgraph`、`pagerank`、`ppr`、`bfs`、`sssp`、`leiden`、`k_core`、`triangles`、`propagate` 等 |
+| **`Graph` 对象方法** | 查邻居、在线增删边、抽子图、跑 37 种内置图算子（含 ERGM 推断）或自定义消息传播 | `num_nodes`、`neighbors`、`add_edges`、`subgraph`、`context_subgraph`、`causal_subgraph`、`pagerank`、`ppr`、`bfs`、`sssp`、`leiden`、`k_core`、`k_truss`、`ergm_fit`、`ergm_simulate`、`propagate` 等 |
 
 ## 1.1.3 四种语言用起来长什么样？
 
@@ -151,8 +151,8 @@ int main() {
 
 - 想立刻装好跑通第一个例子：看 [快速上手](/guide/quickstart)
 - 想了解 CSV、PostgreSQL + `pgvector`、Parquet、S3 对象存储怎么读写：看 [导图、PostgreSQL 与存储格式](/guide/loading-graphs)
-- 想查 3 种特征建图与 26 种内置算法的参数和四语言示例：看 [构图与 26 种内置图算法](/guide/algorithms)
+- 想查 3 种特征建图、中心度/路径/流匹配、社区凝聚与 ERGM 指数随机图推断：看 [特征与向量相似构图](/guide/construction)、[中心度、最短路径与连通性](/guide/algorithms)、[社区发现与局部凝聚指标](/guide/communities) 与 [指数随机图模型（ERGM）](/guide/ergm)
 - 想用自定义函数连边或写自己的消息传播算法：看 [自定义连边、消息传播与虚拟图](/guide/programmable)
-- 想做实时增量加减边、大模型 GraphRAG 防爆窗检索、时序因果追踪或网页可视化：看 [动态图、GraphRAG、时序因果与可视化](/guide/dynamic-and-rag)
+- 想做实时增量加减边、大模型 GraphRAG 防爆窗检索、时序因果追踪或网页可视化：看 [实时增量更新与快照归并](/guide/dynamic-delta)、[GraphRAG 防爆窗与时序因果子图](/guide/subgraph-rag) 与 [交互式 WebGL 图谱可视化](/guide/visualization)
 - 想用 Docker 部署 `tidegraphd` 给 Go / Python 后端远程调用：看 [`tidegraphd` 独立服务端部署与远程调用](/scale/server)
 - 想深入了解底层架构与为什么这样选型：看 [项目整体架构设计](/architecture/internals) 与 [核心技术选型与方案对比](/architecture/tech-stack)
