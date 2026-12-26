@@ -11,18 +11,19 @@
 //!   downgrades to local CPU.
 
 pub use tg_backend::{
-    AnalyticsOp, AnalyticsPlugin, BackendInfo, BackendRegistry, BackendTier, BinaryOp,
-    BipartiteShardView, CandidateBlocking, CommunityResult, CompiledExpr, DagShardView,
-    EdgeDirectionMode, EdgeFeatureTable, EdgeKernelSpec, Engine, EvalContext, HitsResult,
-    ImplicitFeatureMap, ImplicitPprResult, KernelExpr, KernelOp, KernelPlugin, NeighborCandidate,
+    AnalyticsOp, AnalyticsPlugin, BackendInfo, BackendRegistry, BackendTier, BellmanFordResult,
+    BinaryOp, BipartiteShardView, CandidateBlocking, ColoringResult, CommunityResult, CompiledExpr,
+    DagShardView, EdgeDirectionMode, EdgeFeatureTable, EdgeKernelSpec, Engine, EvalContext,
+    HitsResult, ImplicitFeatureMap, ImplicitPprResult, KTrussResult, KernelExpr, KernelOp,
+    KernelPlugin, LinkPredictionMetric, MatchingResult, MaxFlowResult, NeighborCandidate,
     NodeFeatureTable, NodeSide, OpaqueDeviceShard, PageRankResult, PartitionShardView,
     PropagateDirection, PropagateReduceOp, PropagateResult, PropagateSpec, QualityObjective,
-    ShardComputePlugin, ShardPullMode, ShardPullOutput, SimilarityMode, Support, SymShardView,
-    TopKHeapWorkspace, TriangleResult, UNREACHABLE_HOP, UnaryOp, VectorPrecision,
-    compact_labels_inplace, current_engine, global_registry, list_backends, list_backends_json,
-    pop_scoped_engine, push_scoped_engine, register_analytics_plugin, register_kernel_plugin,
-    register_shard_plugin, reset_engine, resolve_engine, set_engine, set_engine_by_name,
-    unregister_plugin, with_engine,
+    ShardComputePlugin, ShardPullMode, ShardPullOutput, ShortestPath, SimilarityMode, Support,
+    SymShardView, TopKHeapWorkspace, TriangleResult, TrussEdge, UNREACHABLE_HOP, UnaryOp,
+    VectorPrecision, compact_labels_inplace, current_engine, global_registry, list_backends,
+    list_backends_json, pop_scoped_engine, push_scoped_engine, register_analytics_plugin,
+    register_kernel_plugin, register_shard_plugin, reset_engine, resolve_engine, set_engine,
+    set_engine_by_name, unregister_plugin, with_engine,
 };
 pub use tg_core::{
     ArrowCsrView, ArrowEdgeOpts, BipartiteFeatureSet, CausalNode, CausalSubgraphOpts,
@@ -32,9 +33,10 @@ pub use tg_core::{
     DiskGraphCatalog, EntityTileShard, Error, GraphSnapshot, LocalMetaStore, ManagedSpaceInfo,
     MicroDeltaSegment, PgColKind, PgDeltaRow, PgEdgeOpts, RecordBatch, RemoteGraphArMeta, Result,
     SnapshotRowScratch, SnapshotSpace, SnapshotWatermark, SpaceManager, StreamingGraphArWriter,
-    VectorTileShard, causal_subgraph_catalog, causal_subgraph_snapshot, clear_memory_objects,
-    concat_record_batches, context_subgraph_catalog, context_subgraph_snapshot,
-    load_graphar_chunk_uri, put_memory_object, read_graphar_meta_uri, type_mask_allows,
+    UndirectedCsrView, VectorTileShard, causal_subgraph_catalog, causal_subgraph_snapshot,
+    clear_memory_objects, concat_record_batches, context_subgraph_catalog,
+    context_subgraph_snapshot, load_graphar_chunk_uri, put_memory_object, read_graphar_meta_uri,
+    type_mask_allows,
 };
 pub use tg_distributed::{
     ClusterHandle, ClusterOptions, DistributedClusterPlugin, GraphPartitionShard, InProcTransport,

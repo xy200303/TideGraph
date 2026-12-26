@@ -27,10 +27,10 @@ use tg_core::{
 use tg_distributed::connect_cluster;
 use tg_runtime::{
     BuildOpts, EdgeKernelSpec, Engine, FeatureSet, Graph, ImplicitFeatureMap, ImplicitGraph,
-    LocalMetaStore, NodeFeatureTable, PropagateSpec, VectorPrecision, VectorSet, VizOpts,
-    build_from_kernel_on, current_engine, decode_roaring, encode_features_csr, encode_roaring,
-    ensure_builtin_backends, export_csv, export_graphar, export_html_with, export_ipc,
-    export_node_labels_pg, export_node_scores_pg, export_pg, has_object_store_backend,
+    LinkPredictionMetric, LocalMetaStore, NodeFeatureTable, PropagateSpec, VectorPrecision,
+    VectorSet, VizOpts, build_from_kernel_on, current_engine, decode_roaring, encode_features_csr,
+    encode_roaring, ensure_builtin_backends, export_csv, export_graphar, export_html_with,
+    export_ipc, export_node_labels_pg, export_node_scores_pg, export_pg, has_object_store_backend,
     has_postgres_backend, has_redb_backend, import_arrow, import_csr, import_csv, import_csv_with,
     import_edges, import_graphar, import_graphar_uri, import_ipc_mmap, import_pg, import_pg_with,
     import_temporal_edges, import_typed_edges, list_backends_json, load_features_csv,
@@ -134,6 +134,29 @@ fn resolve_c_engine(eng: TgEngine) -> Result<Engine, Error> {
         TgEngine::Gpu => Ok(Engine::Gpu),
         TgEngine::GpuCuda => Ok(Engine::GpuCuda),
         TgEngine::GpuWgpu => Ok(Engine::GpuWgpu),
+    }
+}
+
+/// C-ABI link prediction similarity metric (`TgLinkPredictionMetric`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TgLinkPredictionMetric {
+    /// Count of shared neighbors $|N(u) \cap N(v)|$.
+    CommonNeighbors = 0,
+    /// Jaccard similarity $|N(u) \cap N(v)| / |N(u) \cup N(v)|$.
+    Jaccard = 1,
+    /// Adamic-Adar score $\sum_{w \in N(u) \cap N(v)} 1 / \ln d(w)$.
+    AdamicAdar = 2,
+    /// Resource-Allocation score $\sum_{w \in N(u) \cap N(v)} 1 / d(w)$.
+    ResourceAllocation = 3,
+}
+
+fn resolve_c_lp_metric(m: TgLinkPredictionMetric) -> LinkPredictionMetric {
+    match m {
+        TgLinkPredictionMetric::CommonNeighbors => LinkPredictionMetric::CommonNeighbors,
+        TgLinkPredictionMetric::Jaccard => LinkPredictionMetric::Jaccard,
+        TgLinkPredictionMetric::AdamicAdar => LinkPredictionMetric::AdamicAdar,
+        TgLinkPredictionMetric::ResourceAllocation => LinkPredictionMetric::ResourceAllocation,
     }
 }
 
@@ -4073,6 +4096,341 @@ pub unsafe extern "C" fn tg_meta_resolve_space_nodes(
         unsafe {
             *out_count = count;
             *out_keys = raw;
+        }
+        Ok(())
+    })
+}
+
+/// Single-source negative-weight shortest paths + reachable negative-cycle detection (`bellman_ford`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_bellman_ford(
+    graph: *const TgGraph,
+    source: u32,
+    engine: TgEngine,
+    out_has_negative_cycle: *mut bool,
+    out_distances: *mut TgF32Buffer,
+    out_predecessors: *mut TgU32Buffer,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null()
+            || out_has_negative_cycle.is_null()
+            || out_distances.is_null()
+            || out_predecessors.is_null()
+        {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_bellman_ford".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let eng = resolve_c_engine(engine)?;
+        let res = g.bellman_ford_on(source, eng)?;
+        unsafe {
+            *out_has_negative_cycle = res.has_negative_cycle;
+            *out_distances = vec_f32_into_buf(res.distances);
+            *out_predecessors = vec_u32_into_buf(res.predecessors);
+        }
+        Ok(())
+    })
+}
+
+/// Yen's Top-$K$ loopless simple shortest paths packed into CSR-style flat buffers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_k_shortest_paths(
+    graph: *const TgGraph,
+    source: u32,
+    target: u32,
+    k: usize,
+    engine: TgEngine,
+    out_distances: *mut TgF32Buffer,
+    out_path_offsets: *mut TgU32Buffer,
+    out_path_nodes: *mut TgU32Buffer,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null()
+            || out_distances.is_null()
+            || out_path_offsets.is_null()
+            || out_path_nodes.is_null()
+        {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_k_shortest_paths".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let eng = resolve_c_engine(engine)?;
+        let paths = g.k_shortest_paths_on(source, target, k, eng)?;
+        let mut distances = Vec::with_capacity(paths.len());
+        let mut offsets = Vec::with_capacity(paths.len() + 1);
+        let total_nodes: usize = paths.iter().map(|p| p.nodes.len()).sum();
+        let mut flat_nodes = Vec::with_capacity(total_nodes);
+        offsets.push(0_u32);
+        for p in paths {
+            distances.push(p.distance);
+            flat_nodes.extend_from_slice(&p.nodes);
+            offsets.push(flat_nodes.len() as u32);
+        }
+        unsafe {
+            *out_distances = vec_f32_into_buf(distances);
+            *out_path_offsets = vec_u32_into_buf(offsets);
+            *out_path_nodes = vec_u32_into_buf(flat_nodes);
+        }
+        Ok(())
+    })
+}
+
+/// Iterative cycle witness extraction (`*out_has_cycle == false` when acyclic).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_find_cycle(
+    graph: *const TgGraph,
+    has_source: bool,
+    source: u32,
+    engine: TgEngine,
+    out_has_cycle: *mut bool,
+    out_cycle: *mut TgU32Buffer,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_has_cycle.is_null() || out_cycle.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_find_cycle".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let eng = resolve_c_engine(engine)?;
+        let src_opt = has_source.then_some(source);
+        match g.find_cycle_on(src_opt, eng)? {
+            Some(nodes) => unsafe {
+                *out_has_cycle = true;
+                *out_cycle = vec_u32_into_buf(nodes);
+            },
+            None => unsafe {
+                *out_has_cycle = false;
+                *out_cycle = vec_u32_into_buf(Vec::new());
+            },
+        }
+        Ok(())
+    })
+}
+
+/// Dinic maximum `s-t` flow and minimum `s-t` cut partition (`1` for `S`, `0` for `V \ S`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_max_flow(
+    graph: *const TgGraph,
+    source: u32,
+    sink: u32,
+    engine: TgEngine,
+    out_max_flow: *mut f64,
+    out_source_partition: *mut TgByteBuffer,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_max_flow.is_null() || out_source_partition.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_max_flow".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let eng = resolve_c_engine(engine)?;
+        let res = g.max_flow_on(source, sink, eng)?;
+        let part_bytes: Vec<u8> = res.source_partition.into_iter().map(u8::from).collect();
+        unsafe {
+            *out_max_flow = res.max_flow;
+            *out_source_partition = vec_u8_into_buf(part_bytes);
+        }
+        Ok(())
+    })
+}
+
+/// Wang-Cheng triangle-support K-Truss edge decomposition.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_k_truss(
+    graph: *const TgGraph,
+    engine: TgEngine,
+    out_max_truss: *mut u32,
+    out_src: *mut TgU32Buffer,
+    out_dst: *mut TgU32Buffer,
+    out_trussness: *mut TgU32Buffer,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null()
+            || out_max_truss.is_null()
+            || out_src.is_null()
+            || out_dst.is_null()
+            || out_trussness.is_null()
+        {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_k_truss".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let eng = resolve_c_engine(engine)?;
+        let res = g.k_truss_on(eng)?;
+        let m = res.edges.len();
+        let mut srcs = Vec::with_capacity(m);
+        let mut dsts = Vec::with_capacity(m);
+        let mut truss = Vec::with_capacity(m);
+        for e in res.edges {
+            srcs.push(e.src);
+            dsts.push(e.dst);
+            truss.push(e.trussness);
+        }
+        unsafe {
+            *out_max_truss = res.max_truss;
+            *out_src = vec_u32_into_buf(srcs);
+            *out_dst = vec_u32_into_buf(dsts);
+            *out_trussness = vec_u32_into_buf(truss);
+        }
+        Ok(())
+    })
+}
+
+/// Welsh-Powell degree-descending greedy proper vertex coloring.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_greedy_coloring(
+    graph: *const TgGraph,
+    engine: TgEngine,
+    out_num_colors: *mut u32,
+    out_colors: *mut TgU32Buffer,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_num_colors.is_null() || out_colors.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_greedy_coloring".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let eng = resolve_c_engine(engine)?;
+        let res = g.greedy_coloring_on(eng)?;
+        unsafe {
+            *out_num_colors = res.num_colors;
+            *out_colors = vec_u32_into_buf(res.colors);
+        }
+        Ok(())
+    })
+}
+
+/// Parallel topological link prediction scores over `(src_ids[i], dst_ids[i])` candidate pairs.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_link_prediction(
+    graph: *const TgGraph,
+    src_ids: *const u32,
+    dst_ids: *const u32,
+    num_pairs: usize,
+    metric: TgLinkPredictionMetric,
+    engine: TgEngine,
+    out_scores: *mut TgF32Buffer,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null()
+            || out_scores.is_null()
+            || (num_pairs > 0 && (src_ids.is_null() || dst_ids.is_null()))
+        {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_link_prediction".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let eng = resolve_c_engine(engine)?;
+        let m = resolve_c_lp_metric(metric);
+        let pairs: Vec<(u32, u32)> = if num_pairs == 0 {
+            Vec::new()
+        } else {
+            let s = unsafe { slice::from_raw_parts(src_ids, num_pairs) };
+            let d = unsafe { slice::from_raw_parts(dst_ids, num_pairs) };
+            s.iter().copied().zip(d.iter().copied()).collect()
+        };
+        let scores = g.link_prediction_on(&pairs, m, eng)?;
+        unsafe {
+            *out_scores = vec_f32_into_buf(scores);
+        }
+        Ok(())
+    })
+}
+
+/// Edmonds Blossom general-graph maximum-weight matching.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_max_weight_matching(
+    graph: *const TgGraph,
+    max_cardinality: bool,
+    engine: TgEngine,
+    out_total_weight: *mut f64,
+    out_src: *mut TgU32Buffer,
+    out_dst: *mut TgU32Buffer,
+    out_weights: *mut TgF32Buffer,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null()
+            || out_total_weight.is_null()
+            || out_src.is_null()
+            || out_dst.is_null()
+            || out_weights.is_null()
+        {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_max_weight_matching".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let eng = resolve_c_engine(engine)?;
+        let res = g.max_weight_matching_on(max_cardinality, eng)?;
+        let m = res.pairs.len();
+        let mut srcs = Vec::with_capacity(m);
+        let mut dsts = Vec::with_capacity(m);
+        let mut wts = Vec::with_capacity(m);
+        for (u, v, w) in res.pairs {
+            srcs.push(u);
+            dsts.push(v);
+            wts.push(w);
+        }
+        unsafe {
+            *out_total_weight = res.total_weight;
+            *out_src = vec_u32_into_buf(srcs);
+            *out_dst = vec_u32_into_buf(dsts);
+            *out_weights = vec_f32_into_buf(wts);
+        }
+        Ok(())
+    })
+}
+
+/// Kou-Markowsky-Berman 2-approximation Steiner Minimum Tree over `terminals`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_steiner_tree(
+    graph: *const TgGraph,
+    terminals: *const u32,
+    terminals_len: usize,
+    engine: TgEngine,
+    out_src: *mut TgU32Buffer,
+    out_dst: *mut TgU32Buffer,
+    out_weights: *mut TgF32Buffer,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null()
+            || out_src.is_null()
+            || out_dst.is_null()
+            || out_weights.is_null()
+            || (terminals_len > 0 && terminals.is_null())
+        {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_steiner_tree".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let eng = resolve_c_engine(engine)?;
+        let term_slice = if terminals_len == 0 {
+            &[][..]
+        } else {
+            unsafe { slice::from_raw_parts(terminals, terminals_len) }
+        };
+        let edges = g.steiner_tree_on(term_slice, eng)?;
+        let m = edges.len();
+        let mut srcs = Vec::with_capacity(m);
+        let mut dsts = Vec::with_capacity(m);
+        let mut wts = Vec::with_capacity(m);
+        for (u, v, w) in edges {
+            srcs.push(u);
+            dsts.push(v);
+            wts.push(w);
+        }
+        unsafe {
+            *out_src = vec_u32_into_buf(srcs);
+            *out_dst = vec_u32_into_buf(dsts);
+            *out_weights = vec_f32_into_buf(wts);
         }
         Ok(())
     })

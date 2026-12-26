@@ -927,3 +927,50 @@ def test_typed_provenance_context_and_causal_subgraphs() -> None:
     assert c_ids == {0, 1, 2}
 
 
+def test_nine_advanced_native_csr_algorithms() -> None:
+    # Diamond graph {0-1, 1-2, 2-3, 0-2, 1-3}
+    g = tg.import_edges(
+        [
+            (0, 1, 1.0),
+            (1, 2, 2.0),
+            (2, 3, 1.5),
+            (0, 2, 2.5),
+            (1, 3, 3.0),
+        ],
+        directed=False,
+        num_nodes=4,
+    )
+
+    bf = g.bellman_ford(0)
+    assert not bf.has_negative_cycle
+    assert abs(bf.distances[3] - 4.0) < 1e-5
+
+    paths = g.k_shortest_paths(0, 3, k=3)
+    assert len(paths) == 3
+    assert abs(paths[0][0] - 4.0) < 1e-5
+    assert paths[0][1][0] == 0 and paths[0][1][-1] == 3
+
+    cyc = g.find_cycle()
+    assert cyc is not None and len(cyc) >= 3
+
+    mf = g.max_flow(0, 3)
+    assert abs(mf.max_flow - 3.5) < 1e-4
+    assert mf.source_partition[0] is True and mf.source_partition[3] is False
+
+    kt = g.k_truss()
+    assert kt.max_truss == 3 and len(kt.edges) == 5
+
+    col = g.greedy_coloring()
+    assert col.num_colors == 3 and len(col.colors) == 4
+
+    lp = g.link_prediction([(0, 3)], metric="common_neighbors")
+    assert lp == [2.0]
+
+    mwm = g.max_weight_matching(max_cardinality=True)
+    assert len(mwm.pairs) == 2 and abs(mwm.total_weight - 5.5) < 1e-4
+
+    st = g.steiner_tree([0, 2, 3])
+    assert len(st) == 2
+
+
+

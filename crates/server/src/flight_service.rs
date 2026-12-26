@@ -182,6 +182,28 @@ struct QueryTicket {
     #[serde(default)]
     source_key: Option<String>,
     #[serde(default)]
+    target: Option<u32>,
+    #[serde(default)]
+    target_key: Option<String>,
+    #[serde(default)]
+    sink: Option<u32>,
+    #[serde(default)]
+    sink_key: Option<String>,
+    #[serde(default)]
+    k: Option<usize>,
+    #[serde(default)]
+    metric: Option<String>,
+    #[serde(default)]
+    max_cardinality: bool,
+    #[serde(default, deserialize_with = "null_as_empty_vec")]
+    terminals: Vec<u32>,
+    #[serde(default, deserialize_with = "null_as_empty_vec")]
+    terminal_keys: Vec<String>,
+    #[serde(default, deserialize_with = "null_as_empty_vec")]
+    pairs: Vec<[u32; 2]>,
+    #[serde(default, deserialize_with = "null_as_empty_vec")]
+    pair_keys: Vec<[String; 2]>,
+    #[serde(default)]
     delta: f32,
     #[serde(default)]
     k_samples: usize,
@@ -426,6 +448,76 @@ impl TideGraphFlightService {
                     ))
                 })?;
             ticket.source = Some(uid);
+        }
+
+        if let Some(ref tk) = ticket.target_key
+            && !tk.trim().is_empty()
+        {
+            let uid = self
+                .resolve_single_key(&ticket.graph, tk.trim(), snap_opt, cat_map.as_ref())
+                .ok_or_else(|| {
+                    Status::not_found(format!(
+                        "target_key '{}' not found in space '{}'",
+                        tk.trim(),
+                        ticket.graph
+                    ))
+                })?;
+            ticket.target = Some(uid);
+        }
+
+        if let Some(ref sk) = ticket.sink_key
+            && !sk.trim().is_empty()
+        {
+            let uid = self
+                .resolve_single_key(&ticket.graph, sk.trim(), snap_opt, cat_map.as_ref())
+                .ok_or_else(|| {
+                    Status::not_found(format!(
+                        "sink_key '{}' not found in space '{}'",
+                        sk.trim(),
+                        ticket.graph
+                    ))
+                })?;
+            ticket.sink = Some(uid);
+        }
+
+        for key in &ticket.terminal_keys {
+            let k = key.trim();
+            if k.is_empty() {
+                continue;
+            }
+            let uid = self
+                .resolve_single_key(&ticket.graph, k, snap_opt, cat_map.as_ref())
+                .ok_or_else(|| {
+                    Status::not_found(format!(
+                        "terminal_key '{}' not found in space '{}'",
+                        k, ticket.graph
+                    ))
+                })?;
+            if !ticket.terminals.contains(&uid) {
+                ticket.terminals.push(uid);
+            }
+        }
+
+        for [ku, kv] in &ticket.pair_keys {
+            let uid = self
+                .resolve_single_key(&ticket.graph, ku.trim(), snap_opt, cat_map.as_ref())
+                .ok_or_else(|| {
+                    Status::not_found(format!(
+                        "pair_key '{}' not found in space '{}'",
+                        ku.trim(),
+                        ticket.graph
+                    ))
+                })?;
+            let vid = self
+                .resolve_single_key(&ticket.graph, kv.trim(), snap_opt, cat_map.as_ref())
+                .ok_or_else(|| {
+                    Status::not_found(format!(
+                        "pair_key '{}' not found in space '{}'",
+                        kv.trim(),
+                        ticket.graph
+                    ))
+                })?;
+            ticket.pairs.push([uid, vid]);
         }
 
         for key in &ticket.seed_keys {
@@ -881,6 +973,419 @@ impl TideGraphFlightService {
             "degrees" => {
                 let degs = g.degrees().map_err(tg_err_to_status)?;
                 build_u32_column_batch("degree", &degs, HashMap::new())
+            }
+            "bellman_ford" => {
+                let src = ticket.effective_source();
+                let n = g.num_nodes();
+                let (has_neg_cycle, dists, preds) = if let Some(mask) = mask_opt {
+                    let (allowed, sub) = extract_masked_subgraph(g, mask)?;
+                    if let Ok(sub_src) = allowed.binary_search(&src) {
+                        let sub_res = sub
+                            .bellman_ford_on(sub_src as u32, engine)
+                            .map_err(tg_err_to_status)?;
+                        let mut full_d = vec![f32::INFINITY; n];
+                        let mut full_p = vec![u32::MAX; n];
+                        for (sub_idx, &orig_u) in allowed.iter().enumerate() {
+                            full_d[orig_u as usize] = sub_res.distances[sub_idx];
+                            let p = sub_res.predecessors[sub_idx];
+                            if p != u32::MAX {
+                                full_p[orig_u as usize] = allowed[p as usize];
+                            }
+                        }
+                        (sub_res.has_negative_cycle, full_d, full_p)
+                    } else {
+                        (false, vec![f32::INFINITY; n], vec![u32::MAX; n])
+                    }
+                } else {
+                    let res = g.bellman_ford_on(src, engine).map_err(tg_err_to_status)?;
+                    (res.has_negative_cycle, res.distances, res.predecessors)
+                };
+                let mut meta = HashMap::new();
+                meta.insert("has_negative_cycle".to_string(), has_neg_cycle.to_string());
+                let ids: Vec<u32> = (0..(n as u32)).collect();
+                let schema = Arc::new(
+                    Schema::new(vec![
+                        Field::new("node_id", DataType::UInt32, false),
+                        Field::new("distance", DataType::Float32, false),
+                        Field::new("predecessor", DataType::UInt32, false),
+                    ])
+                    .with_metadata(meta),
+                );
+                RecordBatch::try_new(
+                    schema,
+                    vec![
+                        Arc::new(UInt32Array::from(ids)),
+                        Arc::new(Float32Array::from(dists)),
+                        Arc::new(UInt32Array::from(preds)),
+                    ],
+                )
+                .map_err(|e| Status::internal(format!("RecordBatch construction failed: {}", e)))
+            }
+            "k_shortest_paths" => {
+                let src = ticket.effective_source();
+                let dst = ticket.target.or(ticket.sink).ok_or_else(|| {
+                    Status::invalid_argument("k_shortest_paths requires 'target'")
+                })?;
+                let k = ticket.k.or(ticket.top_k).unwrap_or(5);
+                let paths = if let Some(mask) = mask_opt {
+                    let (allowed, sub) = extract_masked_subgraph(g, mask)?;
+                    if let (Ok(sub_src), Ok(sub_dst)) =
+                        (allowed.binary_search(&src), allowed.binary_search(&dst))
+                    {
+                        let sub_paths = sub
+                            .k_shortest_paths_on(sub_src as u32, sub_dst as u32, k, engine)
+                            .map_err(tg_err_to_status)?;
+                        sub_paths
+                            .into_iter()
+                            .map(|p| tg_runtime::ShortestPath {
+                                distance: p.distance,
+                                nodes: p.nodes.into_iter().map(|u| allowed[u as usize]).collect(),
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    }
+                } else {
+                    g.k_shortest_paths_on(src, dst, k, engine)
+                        .map_err(tg_err_to_status)?
+                };
+                let mut meta = HashMap::new();
+                meta.insert("num_paths".to_string(), paths.len().to_string());
+                let total_rows: usize = paths.iter().map(|p| p.nodes.len()).sum();
+                let mut rank_col = Vec::with_capacity(total_rows);
+                let mut step_col = Vec::with_capacity(total_rows);
+                let mut node_col = Vec::with_capacity(total_rows);
+                let mut dist_col = Vec::with_capacity(total_rows);
+                for (r_idx, p) in paths.iter().enumerate() {
+                    for (s_idx, &u) in p.nodes.iter().enumerate() {
+                        rank_col.push(r_idx as u32);
+                        step_col.push(s_idx as u32);
+                        node_col.push(u);
+                        dist_col.push(p.distance);
+                    }
+                }
+                let schema = Arc::new(
+                    Schema::new(vec![
+                        Field::new("path_rank", DataType::UInt32, false),
+                        Field::new("step", DataType::UInt32, false),
+                        Field::new("node_id", DataType::UInt32, false),
+                        Field::new("distance", DataType::Float32, false),
+                    ])
+                    .with_metadata(meta),
+                );
+                RecordBatch::try_new(
+                    schema,
+                    vec![
+                        Arc::new(UInt32Array::from(rank_col)),
+                        Arc::new(UInt32Array::from(step_col)),
+                        Arc::new(UInt32Array::from(node_col)),
+                        Arc::new(Float32Array::from(dist_col)),
+                    ],
+                )
+                .map_err(|e| Status::internal(format!("RecordBatch construction failed: {}", e)))
+            }
+            "find_cycle" => {
+                let cyc = if let Some(mask) = mask_opt {
+                    let (allowed, sub) = extract_masked_subgraph(g, mask)?;
+                    let sub_src = match ticket.source {
+                        Some(s) => match allowed.binary_search(&s) {
+                            Ok(idx) => Some(Some(idx as u32)),
+                            Err(_) => None,
+                        },
+                        None => Some(None),
+                    };
+                    match sub_src {
+                        Some(src_opt) => sub
+                            .find_cycle_on(src_opt, engine)
+                            .map_err(tg_err_to_status)?
+                            .map(|v| {
+                                v.into_iter()
+                                    .map(|u| allowed[u as usize])
+                                    .collect::<Vec<_>>()
+                            }),
+                        None => None,
+                    }
+                } else {
+                    g.find_cycle_on(ticket.source, engine)
+                        .map_err(tg_err_to_status)?
+                };
+                let mut meta = HashMap::new();
+                let nodes = cyc.unwrap_or_default();
+                meta.insert("has_cycle".to_string(), (!nodes.is_empty()).to_string());
+                let steps: Vec<u32> = (0..(nodes.len() as u32)).collect();
+                let schema = Arc::new(
+                    Schema::new(vec![
+                        Field::new("step", DataType::UInt32, false),
+                        Field::new("node_id", DataType::UInt32, false),
+                    ])
+                    .with_metadata(meta),
+                );
+                RecordBatch::try_new(
+                    schema,
+                    vec![
+                        Arc::new(UInt32Array::from(steps)),
+                        Arc::new(UInt32Array::from(nodes)),
+                    ],
+                )
+                .map_err(|e| Status::internal(format!("RecordBatch construction failed: {}", e)))
+            }
+            "max_flow" => {
+                let src = ticket.effective_source();
+                let sink = ticket.sink.or(ticket.target).ok_or_else(|| {
+                    Status::invalid_argument("max_flow requires 'sink' or 'target'")
+                })?;
+                let n = g.num_nodes();
+                let (flow, cut_col) = if let Some(mask) = mask_opt {
+                    let (allowed, sub) = extract_masked_subgraph(g, mask)?;
+                    let sub_src = allowed.binary_search(&src).map_err(|_| {
+                        Status::invalid_argument("max_flow source is excluded by roaring_mask")
+                    })?;
+                    let sub_sink = allowed.binary_search(&sink).map_err(|_| {
+                        Status::invalid_argument("max_flow sink is excluded by roaring_mask")
+                    })?;
+                    let res = sub
+                        .max_flow_on(sub_src as u32, sub_sink as u32, engine)
+                        .map_err(tg_err_to_status)?;
+                    let mut full = vec![u32::MAX; n];
+                    for (sub_idx, &orig_u) in allowed.iter().enumerate() {
+                        full[orig_u as usize] = u32::from(res.source_partition[sub_idx]);
+                    }
+                    (res.max_flow, full)
+                } else {
+                    let res = g.max_flow_on(src, sink, engine).map_err(tg_err_to_status)?;
+                    let col: Vec<u32> = res.source_partition.into_iter().map(u32::from).collect();
+                    (res.max_flow, col)
+                };
+                let mut meta = HashMap::new();
+                meta.insert("max_flow".to_string(), flow.to_string());
+                build_u32_column_batch("in_source_cut", &cut_col, meta)
+            }
+            "k_truss" | "ktruss" => {
+                let (max_truss, edges) = if let Some(mask) = mask_opt {
+                    let (allowed, sub) = extract_masked_subgraph(g, mask)?;
+                    let res = sub.k_truss_on(engine).map_err(tg_err_to_status)?;
+                    let mapped: Vec<tg_runtime::TrussEdge> = res
+                        .edges
+                        .into_iter()
+                        .map(|e| tg_runtime::TrussEdge {
+                            src: allowed[e.src as usize],
+                            dst: allowed[e.dst as usize],
+                            trussness: e.trussness,
+                        })
+                        .collect();
+                    (res.max_truss, mapped)
+                } else {
+                    let res = g.k_truss_on(engine).map_err(tg_err_to_status)?;
+                    (res.max_truss, res.edges)
+                };
+                let mut meta = HashMap::new();
+                meta.insert("max_truss".to_string(), max_truss.to_string());
+                let mut srcs = Vec::with_capacity(edges.len());
+                let mut dsts = Vec::with_capacity(edges.len());
+                let mut trs = Vec::with_capacity(edges.len());
+                for e in edges {
+                    srcs.push(e.src);
+                    dsts.push(e.dst);
+                    trs.push(e.trussness);
+                }
+                let schema = Arc::new(
+                    Schema::new(vec![
+                        Field::new("src", DataType::UInt32, false),
+                        Field::new("dst", DataType::UInt32, false),
+                        Field::new("trussness", DataType::UInt32, false),
+                    ])
+                    .with_metadata(meta),
+                );
+                RecordBatch::try_new(
+                    schema,
+                    vec![
+                        Arc::new(UInt32Array::from(srcs)),
+                        Arc::new(UInt32Array::from(dsts)),
+                        Arc::new(UInt32Array::from(trs)),
+                    ],
+                )
+                .map_err(|e| Status::internal(format!("RecordBatch construction failed: {}", e)))
+            }
+            "greedy_coloring" | "coloring" => {
+                let (num_colors, colors) = if let Some(mask) = mask_opt {
+                    let (allowed, sub) = extract_masked_subgraph(g, mask)?;
+                    let res = sub.greedy_coloring_on(engine).map_err(tg_err_to_status)?;
+                    let mut full = vec![u32::MAX; g.num_nodes()];
+                    for (sub_idx, &orig_u) in allowed.iter().enumerate() {
+                        full[orig_u as usize] = res.colors[sub_idx];
+                    }
+                    (res.num_colors, full)
+                } else {
+                    let res = g.greedy_coloring_on(engine).map_err(tg_err_to_status)?;
+                    (res.num_colors, res.colors)
+                };
+                let mut meta = HashMap::new();
+                meta.insert("num_colors".to_string(), num_colors.to_string());
+                build_u32_column_batch("color", &colors, meta)
+            }
+            "link_prediction" => {
+                let metric_raw = ticket.metric.as_deref().unwrap_or("adamic_adar");
+                let metric = tg_runtime::LinkPredictionMetric::parse_str(metric_raw)
+                    .map_err(tg_err_to_status)?;
+                let pair_tuples: Vec<(u32, u32)> =
+                    ticket.pairs.iter().map(|&[u, v]| (u, v)).collect();
+                let scores = if let Some(mask) = mask_opt {
+                    let (allowed, sub) = extract_masked_subgraph(g, mask)?;
+                    let mut sub_pairs = Vec::new();
+                    let mut valid_indices = Vec::new();
+                    for (idx, &(u, v)) in pair_tuples.iter().enumerate() {
+                        if let (Ok(su), Ok(sv)) =
+                            (allowed.binary_search(&u), allowed.binary_search(&v))
+                        {
+                            sub_pairs.push((su as u32, sv as u32));
+                            valid_indices.push(idx);
+                        }
+                    }
+                    let sub_scores = sub
+                        .link_prediction_on(&sub_pairs, metric, engine)
+                        .map_err(tg_err_to_status)?;
+                    let mut full_scores = vec![0.0_f32; pair_tuples.len()];
+                    for (idx, sc) in valid_indices.into_iter().zip(sub_scores) {
+                        full_scores[idx] = sc;
+                    }
+                    full_scores
+                } else {
+                    g.link_prediction_on(&pair_tuples, metric, engine)
+                        .map_err(tg_err_to_status)?
+                };
+                let mut meta = HashMap::new();
+                meta.insert("metric".to_string(), metric.as_str().to_string());
+                let srcs: Vec<u32> = pair_tuples.iter().map(|p| p.0).collect();
+                let dsts: Vec<u32> = pair_tuples.iter().map(|p| p.1).collect();
+                let schema = Arc::new(
+                    Schema::new(vec![
+                        Field::new("src", DataType::UInt32, false),
+                        Field::new("dst", DataType::UInt32, false),
+                        Field::new("score", DataType::Float32, false),
+                    ])
+                    .with_metadata(meta),
+                );
+                RecordBatch::try_new(
+                    schema,
+                    vec![
+                        Arc::new(UInt32Array::from(srcs)),
+                        Arc::new(UInt32Array::from(dsts)),
+                        Arc::new(Float32Array::from(scores)),
+                    ],
+                )
+                .map_err(|e| Status::internal(format!("RecordBatch construction failed: {}", e)))
+            }
+            "max_weight_matching" | "matching" => {
+                let res = if let Some(mask) = mask_opt {
+                    let (allowed, sub) = extract_masked_subgraph(g, mask)?;
+                    let sub_res = sub
+                        .max_weight_matching_on(ticket.max_cardinality, engine)
+                        .map_err(tg_err_to_status)?;
+                    tg_runtime::MatchingResult {
+                        total_weight: sub_res.total_weight,
+                        pairs: sub_res
+                            .pairs
+                            .into_iter()
+                            .map(|(u, v, w)| {
+                                let ou = allowed[u as usize];
+                                let ov = allowed[v as usize];
+                                if ou < ov { (ou, ov, w) } else { (ov, ou, w) }
+                            })
+                            .collect(),
+                    }
+                } else {
+                    g.max_weight_matching_on(ticket.max_cardinality, engine)
+                        .map_err(tg_err_to_status)?
+                };
+                let mut meta = HashMap::new();
+                meta.insert("total_weight".to_string(), res.total_weight.to_string());
+                meta.insert("num_matches".to_string(), res.pairs.len().to_string());
+                let mut srcs = Vec::with_capacity(res.pairs.len());
+                let mut dsts = Vec::with_capacity(res.pairs.len());
+                let mut wts = Vec::with_capacity(res.pairs.len());
+                for (u, v, w) in res.pairs {
+                    srcs.push(u);
+                    dsts.push(v);
+                    wts.push(w);
+                }
+                let schema = Arc::new(
+                    Schema::new(vec![
+                        Field::new("src", DataType::UInt32, false),
+                        Field::new("dst", DataType::UInt32, false),
+                        Field::new("weight", DataType::Float32, false),
+                    ])
+                    .with_metadata(meta),
+                );
+                RecordBatch::try_new(
+                    schema,
+                    vec![
+                        Arc::new(UInt32Array::from(srcs)),
+                        Arc::new(UInt32Array::from(dsts)),
+                        Arc::new(Float32Array::from(wts)),
+                    ],
+                )
+                .map_err(|e| Status::internal(format!("RecordBatch construction failed: {}", e)))
+            }
+            "steiner_tree" => {
+                let terms: &[u32] = if !ticket.terminals.is_empty() {
+                    &ticket.terminals
+                } else {
+                    &ticket.seeds
+                };
+                let edges = if let Some(mask) = mask_opt {
+                    let (allowed, sub) = extract_masked_subgraph(g, mask)?;
+                    let mut sub_terms = Vec::with_capacity(terms.len());
+                    for &t in terms {
+                        let idx = allowed.binary_search(&t).map_err(|_| {
+                            Status::invalid_argument(format!(
+                                "steiner_tree terminal {} is excluded by roaring_mask",
+                                t
+                            ))
+                        })?;
+                        sub_terms.push(idx as u32);
+                    }
+                    let sub_edges = sub
+                        .steiner_tree_on(&sub_terms, engine)
+                        .map_err(tg_err_to_status)?;
+                    sub_edges
+                        .into_iter()
+                        .map(|(u, v, w)| {
+                            let ou = allowed[u as usize];
+                            let ov = allowed[v as usize];
+                            if ou < ov { (ou, ov, w) } else { (ov, ou, w) }
+                        })
+                        .collect()
+                } else {
+                    g.steiner_tree_on(terms, engine).map_err(tg_err_to_status)?
+                };
+                let total_w: f64 = edges.iter().map(|e| e.2 as f64).sum();
+                let mut meta = HashMap::new();
+                meta.insert("total_weight".to_string(), total_w.to_string());
+                let mut srcs = Vec::with_capacity(edges.len());
+                let mut dsts = Vec::with_capacity(edges.len());
+                let mut wts = Vec::with_capacity(edges.len());
+                for (u, v, w) in edges {
+                    srcs.push(u);
+                    dsts.push(v);
+                    wts.push(w);
+                }
+                let schema = Arc::new(
+                    Schema::new(vec![
+                        Field::new("src", DataType::UInt32, false),
+                        Field::new("dst", DataType::UInt32, false),
+                        Field::new("weight", DataType::Float32, false),
+                    ])
+                    .with_metadata(meta),
+                );
+                RecordBatch::try_new(
+                    schema,
+                    vec![
+                        Arc::new(UInt32Array::from(srcs)),
+                        Arc::new(UInt32Array::from(dsts)),
+                        Arc::new(Float32Array::from(wts)),
+                    ],
+                )
+                .map_err(|e| Status::internal(format!("RecordBatch construction failed: {}", e)))
             }
             "subgraph" | "induced_subgraph" | "filter_nodes" => {
                 let sub = match ticket.op.as_str() {

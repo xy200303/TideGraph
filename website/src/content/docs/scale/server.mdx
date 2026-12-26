@@ -31,7 +31,7 @@ services:
       - "5432:5432"
 
   tidegraph:
-    image: xy200303/tidegraph:v0.5.3
+    image: xy200303/tidegraph:v0.5.4
     environment:
       TIDEGRAPH_LISTEN: "0.0.0.0:7687"
       TIDEGRAPH_ENGINE: "auto"
@@ -114,11 +114,11 @@ tidegraphd join-token
 
 ---
 
-## 6.2.3 `Apache Arrow Flight` 列式上传与 13 种远程算子票据
+## 6.2.3 `Apache Arrow Flight` 列式上传与 22 种远程算子票据
 
 除了 `TideGraphService`，同一条 `tidegraph.Dial` 连接还支持标准 `Apache Arrow Flight`：
 - **`DoPut`（`client.PutEdges` / `client.PutArrowRecords`）**：零 JSON 开销流式上传百万行 Arrow `RecordBatch` 边表（Descriptor 路径传空间名，或传 JSON `{"graph":"tenant:kg","directed":true,"append":true}` 追加增量）。
-- **`DoGet`（`client.PageRank` / `PPR` / `BFS` / `SSSP` / `Leiden` / `WCC` / `SCC` / `KCore` / `Betweenness` / `HITS` / `Propagate` / `Subgraph` / `FilterNodes` 或通用列式读取器 `QueryRecordReader`）**：发送 JSON Ticket，直接流式返回 Arrow `RecordBatch` 结果列！
+- **`DoGet`（`client.PageRank` / `PPR` / `BFS` / `SSSP` / `BellmanFord` / `KShortestPaths` / `FindCycle` / `Leiden` / `WCC` / `SCC` / `KCore` / `KTruss` / `MaxFlow` / `MaxWeightMatching` / `GreedyColoring` / `LinkPrediction` / `SteinerTree` / `Betweenness` / `HITS` / `Propagate` / `Subgraph` / `FilterNodes` 或通用列式读取器 `QueryRecordReader`）**：发送 JSON Ticket，直接流式返回 Arrow `RecordBatch` 结果列！
 
 ### Flight `DoGet` Ticket 全算子速查表
 
@@ -130,9 +130,18 @@ tidegraphd join-token
 | `"ppr"` | `client.PPR` / `PPRByKeys` | `seeds: [u32]` 或 `seed_keys: [string]`, `alpha`, `max_iters`, `tol_l1`, `top_k`, `only_nonzero` | `(node_id: UInt32, score: Float32)` |
 | `"bfs"` | `client.BFS` / `BFSByKey` | `source: u32` 或 `source_key: string` | `(node_id: UInt32, distance: UInt32)`（不可达 `0xFFFFFFFF`） |
 | `"sssp"` | `client.SSSP` / `SSSPByKey` | `source: u32` 或 `source_key: string`, `delta: f32` | `(node_id: UInt32, distance: Float32)`（不可达 `+Inf`） |
+| `"bellman_ford"` | `client.BellmanFord` | `source: u32` 或 `source_key: string` | `(node_id: UInt32, distance: Float32, predecessor: UInt32)` + Metadata `"has_negative_cycle"` |
+| `"k_shortest_paths"` | `client.KShortestPaths` | `source` / `source_key`, `target` / `target_key`, `k: usize` | `(path_rank: UInt32, step: UInt32, node_id: UInt32, distance: Float32)` |
+| `"find_cycle"` | `client.FindCycle` | 可选 `source: u32` 或 `source_key: string` | `(step: UInt32, node_id: UInt32)` + Metadata `"has_cycle"` |
 | `"leiden"` | `client.Leiden` | `resolution: f32` | `(node_id: UInt32, community: UInt32)` + Schema Metadata `"modularity"` |
 | `"wcc"` / `"scc"` | `client.WCC` / `client.SCC` | — | `(node_id: UInt32, component: UInt32)` |
 | `"kcore"` | `client.KCore` | — | `(node_id: UInt32, coreness: UInt32)` + Metadata `"max_core"` |
+| `"k_truss"` | `client.KTruss` | — | `(src: UInt32, dst: UInt32, trussness: UInt32)` + Metadata `"max_truss"` |
+| `"max_flow"` | `client.MaxFlow` | `source` / `source_key`, `sink` / `sink_key` | `(node_id: UInt32, in_source_cut: UInt32)` + Metadata `"max_flow"` |
+| `"max_weight_matching"` | `client.MaxWeightMatching` | `max_cardinality: bool` | `(src: UInt32, dst: UInt32, weight: Float32)` + Metadata `"total_weight"` |
+| `"greedy_coloring"` | `client.GreedyColoring` | — | `(node_id: UInt32, color: UInt32)` + Metadata `"num_colors"` |
+| `"link_prediction"` | `client.LinkPrediction` | `pairs: [[u32,u32]]` 或 `pair_keys`, `metric` | `(src: UInt32, dst: UInt32, score: Float32)` |
+| `"steiner_tree"` | `client.SteinerTree` | `terminals: [u32]` 或 `terminal_keys: [string]` | `(src: UInt32, dst: UInt32, weight: Float32)` + Metadata `"total_weight"` |
 | `"betweenness"` | `client.Betweenness` | `k_samples: usize`（`0` 为精确 Brandes）, `normalized: bool` | `(node_id: UInt32, score: Float32)` |
 | `"hits"` | `client.HITS` | `max_iters: u32`, `tol: f32` | `(node_id: UInt32, hub: Float32, authority: Float32)` |
 | `"propagate"` | `client.Propagate` | `spec: <PropagateSpec JSON>`, `max_iters`, `tol_l1` | `(node_id: UInt32, ch_0..ch_{C-1}: Float32)` + Metadata `"iterations"`, `"residual_l1"` |

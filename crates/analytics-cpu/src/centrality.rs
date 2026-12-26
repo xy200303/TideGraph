@@ -845,7 +845,32 @@ pub(crate) fn select_pivot_samples(num_nodes: usize, k_samples: Option<usize>) -
     }
 }
 
-/// Betweenness Centrality (`*_cpu_rustworkx` for exact full-graph Brandes, `*_cpu_rayon` for $K$-pivot approximation).
+struct BrandesThreadWorkspace {
+    stack: Vec<u32>,
+    queue: VecDeque<u32>,
+    dist: Vec<i32>,
+    sigma: Vec<f64>,
+    delta: Vec<f64>,
+    preds: Vec<Vec<u32>>,
+    accum: Vec<f64>,
+}
+
+impl BrandesThreadWorkspace {
+    fn new(n: usize) -> Self {
+        Self {
+            stack: Vec::with_capacity(n),
+            queue: VecDeque::with_capacity(256.min(n)),
+            dist: vec![-1_i32; n],
+            sigma: vec![0.0_f64; n],
+            delta: vec![0.0_f64; n],
+            preds: vec![Vec::new(); n],
+            accum: vec![0.0_f64; n],
+        }
+    }
+}
+
+/// Lock-free parallel Brandes Betweenness Centrality (`k_samples = None` for exact full-graph Brandes,
+/// `Some(K)` for parallel $K$-pivot approximation).
 pub fn compute_betweenness_centrality_cpu(
     graph: &CsrGraph,
     k_samples: Option<usize>,
@@ -861,74 +886,75 @@ pub fn compute_betweenness_centrality_cpu(
         ));
     }
 
-    // Exact full-graph path: zero-copy delegate directly to IBM Qiskit `rustworkx_core` over `&CsrGraph`!
-    if k_samples.is_none() || k_samples.unwrap_or(n) >= n {
-        let raw = rustworkx_core::centrality::betweenness_centrality(graph, false, normalized, 50);
-        return Ok(raw
-            .into_iter()
-            .map(|opt| opt.unwrap_or(0.0) as f32)
-            .collect());
-    }
+    let full_exact = k_samples.is_none() || k_samples.unwrap_or(n) >= n;
+    let pivots: Vec<u32> = if full_exact {
+        (0..(n as u32)).collect()
+    } else {
+        select_pivot_samples(n, k_samples)
+    };
 
-    // Scalable K-pivot parallel Brandes approximation:
-    let pivots = select_pivot_samples(n, k_samples);
-    let partial_vecs: Vec<Vec<f64>> = pivots
+    // Lock-free parallel Brandes (2001) reusing one preallocated flat workspace per Rayon worker thread
+    // and resetting only visited vertices in O(|V_reached|) per source:
+    let total = pivots
         .par_iter()
-        .map(|&src_u32| {
-            let s = src_u32 as usize;
-            let mut stack = Vec::with_capacity(n);
-            let mut preds: Vec<Vec<u32>> = vec![Vec::new(); n];
-            let mut sigma = vec![0.0_f64; n];
-            let mut dist = vec![-1_i32; n];
-            let mut queue = VecDeque::with_capacity(256);
+        .fold(
+            || BrandesThreadWorkspace::new(n),
+            |mut ws, &src_u32| {
+                let s = src_u32 as usize;
+                ws.sigma[s] = 1.0;
+                ws.dist[s] = 0;
+                ws.queue.push_back(src_u32);
 
-            sigma[s] = 1.0;
-            dist[s] = 0;
-            queue.push_back(src_u32);
-
-            while let Some(v_u32) = queue.pop_front() {
-                stack.push(v_u32);
-                let v = v_u32 as usize;
-                let dv = dist[v];
-                let rs = graph.indptr[v] as usize;
-                let re = graph.indptr[v + 1] as usize;
-                for &w_u32 in &graph.indices[rs..re] {
-                    let w = w_u32 as usize;
-                    if dist[w] < 0 {
-                        dist[w] = dv + 1;
-                        queue.push_back(w_u32);
-                    }
-                    if dist[w] == dv + 1 {
-                        sigma[w] += sigma[v];
-                        preds[w].push(v_u32);
-                    }
-                }
-            }
-
-            let mut delta = vec![0.0_f64; n];
-            let mut local_cb = vec![0.0_f64; n];
-            while let Some(w_u32) = stack.pop() {
-                let w = w_u32 as usize;
-                for &v_u32 in &preds[w] {
+                while let Some(v_u32) = ws.queue.pop_front() {
+                    ws.stack.push(v_u32);
                     let v = v_u32 as usize;
-                    if sigma[w] > 0.0 {
-                        delta[v] += (sigma[v] / sigma[w]) * (1.0 + delta[w]);
+                    let dv = ws.dist[v];
+                    let rs = graph.indptr[v] as usize;
+                    let re = graph.indptr[v + 1] as usize;
+                    for &w_u32 in &graph.indices[rs..re] {
+                        let w = w_u32 as usize;
+                        if ws.dist[w] < 0 {
+                            ws.dist[w] = dv + 1;
+                            ws.queue.push_back(w_u32);
+                        }
+                        if ws.dist[w] == dv + 1 {
+                            ws.sigma[w] += ws.sigma[v];
+                            ws.preds[w].push(v_u32);
+                        }
                     }
                 }
-                if w != s {
-                    local_cb[w] += delta[w];
-                }
-            }
-            local_cb
-        })
-        .collect();
 
-    let mut total = vec![0.0_f64; n];
-    for part in &partial_vecs {
-        for (i, &val) in part.iter().enumerate() {
-            total[i] += val;
-        }
-    }
+                while let Some(w_u32) = ws.stack.pop() {
+                    let w = w_u32 as usize;
+                    let sw = ws.sigma[w];
+                    let dw = ws.delta[w];
+                    if sw > 0.0 {
+                        for &v_u32 in &ws.preds[w] {
+                            let v = v_u32 as usize;
+                            ws.delta[v] += (ws.sigma[v] / sw) * (1.0 + dw);
+                        }
+                    }
+                    if w != s {
+                        ws.accum[w] += dw;
+                    }
+                    ws.preds[w].clear();
+                    ws.dist[w] = -1;
+                    ws.sigma[w] = 0.0;
+                    ws.delta[w] = 0.0;
+                }
+                ws
+            },
+        )
+        .map(|ws| ws.accum)
+        .reduce(
+            || vec![0.0_f64; n],
+            |mut a, b| {
+                for (slot, &val) in a.iter_mut().zip(b.iter()) {
+                    *slot += val;
+                }
+                a
+            },
+        );
 
     let sample_scale = (n as f64) / (pivots.len() as f64);
     let mut scale = sample_scale;
@@ -967,22 +993,22 @@ pub fn compute_closeness_or_harmonic_cpu(
         ));
     }
 
-    // Exact closeness when full graph & non-harmonic can run parallel outgoing BFS from every vertex,
-    // or transpose incoming BFS from `k_samples` pivots when sampled!
     if k_samples.is_none() || k_samples.unwrap_or(n) >= n {
-        let scores: Vec<f32> = (0..n)
-            .into_par_iter()
-            .map(|u| {
-                let mut dist = vec![-1_i32; n];
-                let mut queue = VecDeque::with_capacity(128);
+        let mut scores = vec![0.0_f32; n];
+        scores.par_iter_mut().enumerate().for_each_init(
+            || (vec![-1_i32; n], Vec::with_capacity(n)),
+            |(dist, bfs_q), (u, out_slot)| {
+                bfs_q.clear();
                 dist[u] = 0;
-                queue.push_back(u as u32);
+                bfs_q.push(u as u32);
+                let mut head = 0_usize;
                 let mut reached = 0_usize;
                 let mut sum_dist = 0_u64;
                 let mut sum_inv = 0.0_f64;
 
-                while let Some(cur_u32) = queue.pop_front() {
-                    let cur = cur_u32 as usize;
+                while head < bfs_q.len() {
+                    let cur = bfs_q[head] as usize;
+                    head += 1;
                     let d = dist[cur];
                     if cur != u {
                         reached += 1;
@@ -995,22 +1021,25 @@ pub fn compute_closeness_or_harmonic_cpu(
                         let nb = nbr as usize;
                         if dist[nb] < 0 {
                             dist[nb] = d + 1;
-                            queue.push_back(nbr);
+                            bfs_q.push(nbr);
                         }
                     }
                 }
 
-                if harmonic {
+                for &visited in bfs_q.iter() {
+                    dist[visited as usize] = -1;
+                }
+
+                *out_slot = if harmonic {
                     (sum_inv / ((n - 1) as f64)) as f32
                 } else if sum_dist > 0 && reached > 0 {
-                    // Wasserman-Faust disconnected-component normalized closeness:
                     let r = reached as f64;
                     ((r / ((n - 1) as f64)) * (r / (sum_dist as f64))) as f32
                 } else {
                     0.0
-                }
-            })
-            .collect();
+                };
+            },
+        );
         return Ok(scores);
     }
 

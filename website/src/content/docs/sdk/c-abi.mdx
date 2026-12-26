@@ -1,15 +1,15 @@
 ---
 title: "7.5 C99 ABI 规范"
-description: include/tidegraph.h 全部 132 个纯 C99 导出函数、状态码、内存释放契约与 Arrow C Data Interface 零拷贝规范。
+description: include/tidegraph.h 全部 141 个纯 C99 导出函数、状态码、内存释放契约与 Arrow C Data Interface 零拷贝规范。
 ---
 
-`crates/ffi`（`tg-ffi`）编译产出纯 C99 兼容动态库与静态库（`libtidegraph_ffi`，头文件 [`include/tidegraph.h`](https://github.com/xy200303/TideGraph/blob/main/include/tidegraph.h)）。`scripts/check_abi.py` 在每次 CI 构建时逐符号比对头文件、`crates/ffi/src/lib.rs` 与 Go SDK 内置头文件副本，确保 **132 个导出函数** 100% 同步。
+`crates/ffi`（`tg-ffi`）编译产出纯 C99 兼容动态库与静态库（`libtidegraph_ffi`，头文件 [`include/tidegraph.h`](https://github.com/xy200303/TideGraph/blob/main/include/tidegraph.h)）。`scripts/check_abi.py` 在每次 CI 构建时逐符号比对头文件、`crates/ffi/src/lib.rs` 与 Go SDK 内置头文件副本，确保 **141 个导出函数** 100% 同步。
 
 任何具备 C FFI 的语言（C、C++、Go、Zig、Rust、Julia、Java Project Panama、Node-API、C# P/Invoke）均可直接调用。
 
 ## 7.5.1 异常安全与内存所有权四条铁律
 
-1. **绝不跨 FFI 边界崩溃栈展开**：全部 132 个 `extern "C"` 函数内部均由 `std::panic::catch_unwind` 保护。错误返回非零 `TgStatus`，线程局部详细错误信息通过 `tg_last_error_message()` 读取（无需释放该返回指针）。
+1. **绝不跨 FFI 边界崩溃栈展开**：全部 141 个 `extern "C"` 函数内部均由 `std::panic::catch_unwind` 保护。错误返回非零 `TgStatus`，线程局部详细错误信息通过 `tg_last_error_message()` 读取（无需释放该返回指针）。
 2. **句柄谁申请谁释放**：`TgGraph*` -> `tg_graph_free`；`TgFeatureSet*` -> `tg_features_free`；`TgVectorSet*` -> `tg_vectors_free`；`TgImplicitGraph*` -> `tg_implicit_graph_free`；`TgMetaStore*` -> `tg_meta_store_free`（全部对 `NULL` 安全幂等）。
 3. **动态缓冲区配对释放**：`TgByteBuffer` / `TgF32Buffer` / `TgU32Buffer` / `TgU64Buffer` 用完调用对应 `tg_*_buffer_free`；动态分配的 `char*` JSON/字符串调用 `tg_string_free`；字符串数组 `char**` 调用 `tg_node_names_free(names, count)`。
 4. **零拷贝视图生命周期**：`tg_graph_as_raw_csr` 返回裸指针借用 `TgGraph` 内部数组；`tg_graph_export_arrow_csr` 填充标准 `ArrowArray` / `ArrowSchema` 结构体（用完调用结构体自带的 `array.release(&array)` 回调）。
@@ -135,9 +135,12 @@ TgStatus tg_graph_causal_subgraph_json(const TgGraph* graph, const char* opts_js
 
 ---
 
-## 7.5.6 25 个内置图挖掘算子与二部游走（25 个符号）
+## 7.5.6 34 个内置图挖掘算子与二部游走（34 个符号）
 
 ```c
+// TgLinkPredictionMetric: TG_LINK_PRED_COMMON_NEIGHBORS(0), JACCARD(1),
+//                         ADAMIC_ADAR(2), RESOURCE_ALLOCATION(3)
+
 // 中心度与二部游走 (10)
 TgStatus tg_graph_degree_centrality(const TgGraph* g, bool weighted, TgEngine engine, TgF32Buffer* out_scores);
 TgStatus tg_graph_eigenvector_centrality(const TgGraph* g, uint32_t max_iters, float tol, TgEngine engine, TgF32Buffer* out_scores);
@@ -150,24 +153,33 @@ TgStatus tg_graph_betweenness_centrality(const TgGraph* g, size_t k_samples, boo
 TgStatus tg_graph_closeness_centrality(const TgGraph* g, size_t k_samples, bool harmonic, TgEngine engine, TgF32Buffer* out_scores);
 TgStatus tg_graph_harmonic_centrality(const TgGraph* g, size_t k_samples, TgEngine engine, TgF32Buffer* out_scores);
 
-// 路径、连通性与脆弱点 (9)
+// 路径、负权环、连通性、生成树与脆弱点 (13)
 TgStatus tg_graph_bfs(const TgGraph* g, uint32_t source, TgEngine engine, TgU32Buffer* out_hops);
 TgStatus tg_graph_sssp(const TgGraph* g, uint32_t source, float delta, TgEngine engine, TgF32Buffer* out_distances);
+TgStatus tg_graph_bellman_ford(const TgGraph* g, uint32_t source, TgEngine engine, bool* out_has_negative_cycle, TgF32Buffer* out_distances, TgU32Buffer* out_predecessors);
 TgStatus tg_graph_astar(const TgGraph* g, uint32_t source, uint32_t target, TgEngine engine, bool* out_found, float* out_distance, TgU32Buffer* out_path);
+TgStatus tg_graph_k_shortest_paths(const TgGraph* g, uint32_t source, uint32_t target, size_t k, TgEngine engine, TgF32Buffer* out_distances, TgU32Buffer* out_path_offsets, TgU32Buffer* out_path_nodes);
 TgStatus tg_graph_wcc(const TgGraph* g, TgEngine engine, TgU32Buffer* out_components);
 TgStatus tg_graph_scc(const TgGraph* g, TgEngine engine, TgU32Buffer* out_components);
 TgStatus tg_graph_toposort(const TgGraph* g, TgEngine engine, TgU32Buffer* out_order);
+TgStatus tg_graph_find_cycle(const TgGraph* g, bool has_source, uint32_t source, TgEngine engine, bool* out_has_cycle, TgU32Buffer* out_cycle);
 TgStatus tg_graph_mst(const TgGraph* g, TgEngine engine, TgU32Buffer* out_src, TgU32Buffer* out_dst, TgF32Buffer* out_weights);
+TgStatus tg_graph_steiner_tree(const TgGraph* g, const uint32_t* terminals, size_t terminals_len, TgEngine engine, TgU32Buffer* out_src, TgU32Buffer* out_dst, TgF32Buffer* out_weights);
 TgStatus tg_graph_articulation_points(const TgGraph* g, TgEngine engine, TgU32Buffer* out_points);
 TgStatus tg_graph_bridges(const TgGraph* g, TgEngine engine, TgU32Buffer* out_src, TgU32Buffer* out_dst);
 
-// 社区与凝聚结构 (6)
+// 社区、核桁凝聚、网络流、匹配、着色与链路预测 (11)
 TgStatus tg_graph_leiden(const TgGraph* g, float resolution, TgEngine engine, TgU32Buffer* out_labels, size_t* out_num_communities, double* out_modularity);
 TgStatus tg_graph_louvain(const TgGraph* g, float resolution, TgEngine engine, TgU32Buffer* out_labels, size_t* out_num_communities, double* out_modularity);
 TgStatus tg_graph_lpa(const TgGraph* g, uint32_t max_iters, TgEngine engine, TgU32Buffer* out_labels, size_t* out_num_communities);
 TgStatus tg_graph_k_core(const TgGraph* g, TgEngine engine, TgU32Buffer* out_cores);
+TgStatus tg_graph_k_truss(const TgGraph* g, TgEngine engine, uint32_t* out_max_truss, TgU32Buffer* out_src, TgU32Buffer* out_dst, TgU32Buffer* out_trussness);
 TgStatus tg_graph_triangles(const TgGraph* g, TgEngine engine, uint64_t* out_total, TgU64Buffer* out_per_node, TgF32Buffer* out_local_cc);
 TgStatus tg_graph_clustering_coefficient(const TgGraph* g, TgEngine engine, TgF32Buffer* out_coefficients);
+TgStatus tg_graph_max_flow(const TgGraph* g, uint32_t source, uint32_t sink, TgEngine engine, double* out_max_flow, TgByteBuffer* out_source_partition);
+TgStatus tg_graph_max_weight_matching(const TgGraph* g, bool max_cardinality, TgEngine engine, double* out_total_weight, TgU32Buffer* out_src, TgU32Buffer* out_dst, TgF32Buffer* out_weights);
+TgStatus tg_graph_greedy_coloring(const TgGraph* g, TgEngine engine, uint32_t* out_num_colors, TgU32Buffer* out_colors);
+TgStatus tg_graph_link_prediction(const TgGraph* g, const uint32_t* src_ids, const uint32_t* dst_ids, size_t num_pairs, TgLinkPredictionMetric metric, TgEngine engine, TgF32Buffer* out_scores);
 ```
 
 ---

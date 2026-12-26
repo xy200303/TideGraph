@@ -1,8 +1,9 @@
 //! Zero-copy read-only `petgraph::visit` trait implementation over [`CsrGraph`].
 //!
-//! Enables `rustworkx-core` and `petgraph` algorithms (Brandes betweenness, closeness, A*,
-//! Bellman-Ford, Kruskal MST, articulation points) to operate directly on 64-byte aligned
-//! TideGraph CSR buffers without copying edges into an adjacency list.
+//! All 35 built-in TideGraph operators run natively on 64-byte aligned CSR buffers without
+//! runtime delegation to external graph crates. These adapters allow downstream Rust applications
+//! and CI ground-truth parity benchmarks (`petgraph` / `rustworkx-core`) to traverse a [`CsrGraph`]
+//! zero-copy without converting edges into an adjacency list.
 
 use petgraph::visit::{
     Data, EdgeCount, EdgeIndexable, EdgeRef, GraphBase, GraphProp, IntoEdgeReferences, IntoEdges,
@@ -500,6 +501,204 @@ impl<'a> IntoEdgeReferences for &'a CsrGraph {
             cur_node: 0,
             cur_edge: 0,
             total_edges: self.indices.len(),
+        }
+    }
+}
+
+/// Zero-copy [`petgraph::Undirected`] adapter view over a symmetric [`CsrGraph`].
+///
+/// Useful for downstream `petgraph` ecosystem functions constrained by
+/// `GraphProp<EdgeType = petgraph::Undirected>`. For each undirected edge `{u, v}`,
+/// [`IntoEdgeReferences`] emits only the canonical half `u <= v` once while [`IntoEdges`]
+/// emits all incident edges of a queried vertex.
+#[derive(Debug, Clone, Copy)]
+pub struct UndirectedCsrView<'a>(pub &'a CsrGraph);
+
+impl<'a> GraphBase for UndirectedCsrView<'a> {
+    type NodeId = u32;
+    type EdgeId = usize;
+}
+
+impl<'a> Data for UndirectedCsrView<'a> {
+    type NodeWeight = ();
+    type EdgeWeight = f32;
+}
+
+impl<'a> GraphProp for UndirectedCsrView<'a> {
+    type EdgeType = petgraph::Undirected;
+
+    #[inline]
+    fn is_directed(&self) -> bool {
+        false
+    }
+}
+
+impl<'a> NodeCount for UndirectedCsrView<'a> {
+    #[inline]
+    fn node_count(&self) -> usize {
+        self.0.num_nodes
+    }
+}
+
+impl<'a> NodeIndexable for UndirectedCsrView<'a> {
+    #[inline]
+    fn node_bound(&self) -> usize {
+        self.0.num_nodes
+    }
+
+    #[inline]
+    fn to_index(&self, a: Self::NodeId) -> usize {
+        a as usize
+    }
+
+    #[inline]
+    fn from_index(&self, i: usize) -> Self::NodeId {
+        i as u32
+    }
+}
+
+impl<'a> NodeCompactIndexable for UndirectedCsrView<'a> {}
+
+impl<'a> EdgeCount for UndirectedCsrView<'a> {
+    #[inline]
+    fn edge_count(&self) -> usize {
+        self.0.indices.len() / 2
+    }
+}
+
+impl<'a> EdgeIndexable for UndirectedCsrView<'a> {
+    #[inline]
+    fn edge_bound(&self) -> usize {
+        self.0.indices.len()
+    }
+
+    #[inline]
+    fn to_index(&self, a: Self::EdgeId) -> usize {
+        a
+    }
+
+    #[inline]
+    fn from_index(&self, i: usize) -> Self::EdgeId {
+        i
+    }
+}
+
+impl<'a> Visitable for UndirectedCsrView<'a> {
+    type Map = BitVisitMap;
+
+    #[inline]
+    fn visit_map(&self) -> Self::Map {
+        self.0.visit_map()
+    }
+
+    #[inline]
+    fn reset_map(&self, map: &mut Self::Map) {
+        self.0.reset_map(map);
+    }
+}
+
+impl IntoNodeIdentifiers for &UndirectedCsrView<'_> {
+    type NodeIdentifiers = std::ops::Range<u32>;
+
+    #[inline]
+    fn node_identifiers(self) -> Self::NodeIdentifiers {
+        0..(self.0.num_nodes as u32)
+    }
+}
+
+impl IntoNodeReferences for &UndirectedCsrView<'_> {
+    type NodeRef = (u32, &'static ());
+    type NodeReferences = CsrNodeRefs;
+
+    #[inline]
+    fn node_references(self) -> Self::NodeReferences {
+        self.0.node_references()
+    }
+}
+
+impl<'a> IntoNeighbors for &UndirectedCsrView<'a> {
+    type Neighbors = std::iter::Copied<std::slice::Iter<'a, u32>>;
+
+    #[inline]
+    fn neighbors(self, a: Self::NodeId) -> Self::Neighbors {
+        <&'a CsrGraph as IntoNeighbors>::neighbors(self.0, a)
+    }
+}
+
+impl<'a> IntoNeighborsDirected for &UndirectedCsrView<'a> {
+    type NeighborsDirected = CsrDirectedNeighbors<'a>;
+
+    #[inline]
+    fn neighbors_directed(self, n: Self::NodeId, d: Direction) -> Self::NeighborsDirected {
+        self.0.neighbors_directed(n, d)
+    }
+}
+
+impl<'a> IntoEdges for &UndirectedCsrView<'a> {
+    type Edges = CsrVertexEdges<'a>;
+
+    #[inline]
+    fn edges(self, a: Self::NodeId) -> Self::Edges {
+        self.0.edges(a)
+    }
+}
+
+impl<'a> IntoEdgesDirected for &UndirectedCsrView<'a> {
+    type EdgesDirected = CsrVertexEdges<'a>;
+
+    #[inline]
+    fn edges_directed(self, a: Self::NodeId, dir: Direction) -> Self::EdgesDirected {
+        self.0.edges_directed(a, dir)
+    }
+}
+
+/// Canonical undirected edge iterator emitting only `src <= dst` entries from a symmetric CSR.
+pub struct CsrUndirectedCanonicalEdges<'a> {
+    graph: &'a CsrGraph,
+    cur_node: usize,
+    cur_edge: usize,
+    total_edges: usize,
+}
+
+impl<'a> Iterator for CsrUndirectedCanonicalEdges<'a> {
+    type Item = CsrEdgeRef<'a>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.cur_edge < self.total_edges {
+            while self.cur_node < self.graph.num_nodes
+                && (self.graph.indptr[self.cur_node + 1] as usize) <= self.cur_edge
+            {
+                self.cur_node += 1;
+            }
+            let p = self.cur_edge;
+            self.cur_edge += 1;
+            let src = self.cur_node as u32;
+            let dst = self.graph.indices[p];
+            if src <= dst {
+                return Some(CsrEdgeRef {
+                    edge_idx: p,
+                    src,
+                    dst,
+                    weight: &self.graph.weights[p],
+                });
+            }
+        }
+        None
+    }
+}
+
+impl<'a> IntoEdgeReferences for &UndirectedCsrView<'a> {
+    type EdgeRef = CsrEdgeRef<'a>;
+    type EdgeReferences = CsrUndirectedCanonicalEdges<'a>;
+
+    #[inline]
+    fn edge_references(self) -> Self::EdgeReferences {
+        CsrUndirectedCanonicalEdges {
+            graph: self.0,
+            cur_node: 0,
+            cur_edge: 0,
+            total_edges: self.0.indices.len(),
         }
     }
 }

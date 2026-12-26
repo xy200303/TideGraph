@@ -8,8 +8,9 @@ use crate::doph_sig::DophSignatureShard;
 use crate::programmable::{EdgeKernelSpec, NodeFeatureTable, PropagateResult, PropagateSpec};
 use crate::topk_heap::TopKHeapWorkspace;
 use crate::types::{
-    CommunityResult, HitsResult, ImplicitPprResult, PageRankResult, QualityObjective,
-    TriangleResult,
+    BellmanFordResult, ColoringResult, CommunityResult, HitsResult, ImplicitPprResult,
+    KTrussResult, LinkPredictionMetric, MatchingResult, MaxFlowResult, PageRankResult,
+    QualityObjective, ShortestPath, TriangleResult,
 };
 
 /// Execution tier of a registered plugin.
@@ -65,7 +66,7 @@ impl Support {
     }
 }
 
-/// Complete enumeration of TideGraph's 25 graph analysis operators.
+/// Complete enumeration of TideGraph's 35 graph analysis operators.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AnalyticsOp {
     DegreeCentrality,
@@ -80,25 +81,34 @@ pub enum AnalyticsOp {
     HarmonicCentrality,
     Bfs,
     Sssp,
+    BellmanFord,
     Astar,
+    KShortestPaths,
     Wcc,
     Scc,
     Toposort,
+    FindCycle,
     Mst,
+    SteinerTree,
     ArticulationPoints,
     Bridges,
+    MaxFlow,
+    MaxWeightMatching,
+    GreedyColoring,
     Leiden,
     Louvain,
     Lpa,
     KCore,
+    KTruss,
     Triangles,
     ClusteringCoefficient,
+    LinkPrediction,
     Propagate,
 }
 
 impl AnalyticsOp {
-    /// Canonical list of all 26 analytics operators in stable declaration order.
-    pub const ALL: [Self; 26] = [
+    /// Canonical list of all 35 analytics operators in stable declaration order.
+    pub const ALL: [Self; 35] = [
         Self::DegreeCentrality,
         Self::EigenvectorCentrality,
         Self::KatzCentrality,
@@ -111,19 +121,28 @@ impl AnalyticsOp {
         Self::HarmonicCentrality,
         Self::Bfs,
         Self::Sssp,
+        Self::BellmanFord,
         Self::Astar,
+        Self::KShortestPaths,
         Self::Wcc,
         Self::Scc,
         Self::Toposort,
+        Self::FindCycle,
         Self::Mst,
+        Self::SteinerTree,
         Self::ArticulationPoints,
         Self::Bridges,
+        Self::MaxFlow,
+        Self::MaxWeightMatching,
+        Self::GreedyColoring,
         Self::Leiden,
         Self::Louvain,
         Self::Lpa,
         Self::KCore,
+        Self::KTruss,
         Self::Triangles,
         Self::ClusteringCoefficient,
+        Self::LinkPrediction,
         Self::Propagate,
     ];
 
@@ -142,19 +161,28 @@ impl AnalyticsOp {
             Self::HarmonicCentrality => "harmonic_centrality",
             Self::Bfs => "bfs",
             Self::Sssp => "sssp",
+            Self::BellmanFord => "bellman_ford",
             Self::Astar => "astar",
+            Self::KShortestPaths => "k_shortest_paths",
             Self::Wcc => "wcc",
             Self::Scc => "scc",
             Self::Toposort => "toposort",
+            Self::FindCycle => "find_cycle",
             Self::Mst => "mst",
+            Self::SteinerTree => "steiner_tree",
             Self::ArticulationPoints => "articulation_points",
             Self::Bridges => "bridges",
+            Self::MaxFlow => "max_flow",
+            Self::MaxWeightMatching => "max_weight_matching",
+            Self::GreedyColoring => "greedy_coloring",
             Self::Leiden => "leiden",
             Self::Louvain => "louvain",
             Self::Lpa => "lpa",
             Self::KCore => "k_core",
+            Self::KTruss => "k_truss",
             Self::Triangles => "triangles",
             Self::ClusteringCoefficient => "clustering_coefficient",
+            Self::LinkPrediction => "link_prediction",
             Self::Propagate => "propagate",
         }
     }
@@ -506,6 +534,102 @@ pub trait AnalyticsPlugin: Send + Sync + 'static {
             self.name(),
             AnalyticsOp::Propagate,
             "programmable message passing is not implemented on this backend",
+        ))
+    }
+
+    fn bellman_ford(&self, g: &GraphView<'_>, source: u32) -> Result<BellmanFordResult> {
+        let _ = (g, source);
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::BellmanFord,
+            "Bellman-Ford negative-weight shortest paths run on CPU",
+        ))
+    }
+
+    fn k_shortest_paths(
+        &self,
+        g: &GraphView<'_>,
+        source: u32,
+        target: u32,
+        k: usize,
+    ) -> Result<Vec<ShortestPath>> {
+        let _ = (g, source, target, k);
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::KShortestPaths,
+            "Yen's K-shortest loopless paths run on CPU",
+        ))
+    }
+
+    fn find_cycle(&self, g: &GraphView<'_>, source: Option<u32>) -> Result<Option<Vec<u32>>> {
+        let _ = (g, source);
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::FindCycle,
+            "iterative DFS cycle extraction runs on CPU",
+        ))
+    }
+
+    fn max_flow(&self, g: &GraphView<'_>, source: u32, sink: u32) -> Result<MaxFlowResult> {
+        let _ = (g, source, sink);
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::MaxFlow,
+            "Dinic blocking-flow maximum s-t flow runs on CPU",
+        ))
+    }
+
+    fn k_truss(&self, g: &GraphView<'_>) -> Result<KTrussResult> {
+        let _ = g;
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::KTruss,
+            "triangle-support K-Truss edge peeling runs on CPU",
+        ))
+    }
+
+    fn greedy_coloring(&self, g: &GraphView<'_>) -> Result<ColoringResult> {
+        let _ = g;
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::GreedyColoring,
+            "Welsh-Powell greedy vertex coloring runs on CPU",
+        ))
+    }
+
+    fn link_prediction(
+        &self,
+        g: &GraphView<'_>,
+        pairs: &[(u32, u32)],
+        metric: LinkPredictionMetric,
+    ) -> Result<Vec<f32>> {
+        let _ = (g, pairs, metric);
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::LinkPrediction,
+            "sorted-CSR pairwise link prediction runs on CPU",
+        ))
+    }
+
+    fn max_weight_matching(
+        &self,
+        g: &GraphView<'_>,
+        max_cardinality: bool,
+    ) -> Result<MatchingResult> {
+        let _ = (g, max_cardinality);
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::MaxWeightMatching,
+            "Edmonds Blossom maximum-weight matching runs on CPU",
+        ))
+    }
+
+    fn steiner_tree(&self, g: &GraphView<'_>, terminals: &[u32]) -> Result<Vec<(u32, u32, f32)>> {
+        let _ = (g, terminals);
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::SteinerTree,
+            "KMB terminal-closure Steiner minimum tree runs on CPU",
         ))
     }
 }

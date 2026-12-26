@@ -15,7 +15,7 @@ pip install -U tidegraph
 
 | Constant / Function | Return Type | Description |
 | --- | --- | --- |
-| `tg.__version__` | `str` | Installed native package version (e.g. `"0.5.1"`) |
+| `tg.__version__` | `str` | Installed native package version (e.g. `"0.5.4"`) |
 | `tg.list_backends()` | `list[BackendStatus]` | Lists registered backends: `name`, `tier`, `available`, `status_detail`, `analytics_ops`, `kernel_ops` |
 | `tg.has_postgres_backend()` | `bool` | Whether PostgreSQL binary `COPY` support is compiled in (`True` in official wheels) |
 | `tg.has_redb_backend()` | `bool` | Whether embedded pure-Rust `redb` `MetaStore` is compiled in (`True` in official wheels) |
@@ -226,10 +226,10 @@ g.causal_subgraph(
 ) -> CausalSubgraphOutput   # (.nodes: list[CausalNodeInfo], .edges: list[ContextEdgeInfo], .subgraph: Graph)
 ```
 
-### C. 25 `Graph` Analytics Operators, Programmable Rules & Exports
+### C. 34 `Graph` Analytics Operators (+ `FeatureSet.implicit_ppr` = 35), Programmable Rules & Exports
 
 ```python
-# Centrality
+# Centrality (9 + FeatureSet.implicit_ppr)
 g.degree_centrality(weighted: bool = False, engine: EngineName | None = None) -> list[float]
 g.eigenvector_centrality(max_iters: int = 100, tol: float = 1e-6, engine: EngineName | None = None) -> list[float]
 g.katz_centrality(alpha: float = 0.1, beta: float = 1.0, max_iters: int = 100, tol: float = 1e-6, engine: EngineName | None = None) -> list[float]
@@ -240,24 +240,33 @@ g.betweenness_centrality(k_samples: int | None = None, normalized: bool = True, 
 g.closeness_centrality(k_samples: int | None = None, engine: EngineName | None = None) -> list[float]
 g.harmonic_centrality(k_samples: int | None = None, engine: EngineName | None = None) -> list[float]
 
-# Traversal, connectivity & trees
+# Traversal, negative-weight paths, connectivity & spanning trees (13)
 g.bfs(source: int, engine: EngineName | None = None) -> list[int]
 g.sssp(source: int, delta: float = 0.5, engine: EngineName | None = None) -> list[float]
+g.bellman_ford(source: int, engine: EngineName | None = None) -> BellmanFordOutput  # (.distances, .predecessors, .has_negative_cycle)
 g.astar(source: int, target: int, engine: EngineName | None = None) -> tuple[float, list[int]] | None
+g.k_shortest_paths(source: int, target: int, k: int = 5, engine: EngineName | None = None) -> list[tuple[float, list[int]]]
 g.wcc(engine: EngineName | None = None) -> list[int]
 g.scc(engine: EngineName | None = None) -> list[int]
 g.toposort(engine: EngineName | None = None) -> list[int]
+g.find_cycle(engine: EngineName | None = None) -> list[int] | None
 g.mst(engine: EngineName | None = None) -> list[tuple[int, int, float]]
+g.steiner_tree(terminals: Sequence[int], engine: EngineName | None = None) -> SteinerTreeOutput  # (.edges, .total_weight)
 g.articulation_points(engine: EngineName | None = None) -> list[int]
 g.bridges(engine: EngineName | None = None) -> list[tuple[int, int]]
 
-# Community & cohesion
+# Communities, core/truss cohesion, flows, matching, coloring & link prediction (12)
 g.leiden(resolution: float = 1.0, objective: Literal["modularity", "cpm"] = "modularity", engine: EngineName | None = None) -> tuple[list[int], float]
 g.louvain(resolution: float = 1.0, engine: EngineName | None = None) -> tuple[list[int], float]
 g.lpa(max_iters: int = 30, engine: EngineName | None = None) -> tuple[list[int], int]
 g.k_core(engine: EngineName | None = None) -> list[int]
+g.k_truss(engine: EngineName | None = None) -> KTrussOutput  # (.edges: list[tuple[int, int, int]], .max_trussness: int)
 g.triangles(engine: EngineName | None = None) -> TriangleStats
 g.clustering_coefficient(engine: EngineName | None = None) -> list[float]
+g.max_flow(source: int, sink: int, engine: EngineName | None = None) -> MaxFlowOutput  # (.max_flow: float, .source_partition: list[int])
+g.max_weight_matching(max_cardinality: bool = False, engine: EngineName | None = None) -> MatchingOutput  # (.mates: list[tuple[int, int, float]], .total_weight: float)
+g.greedy_coloring(engine: EngineName | None = None) -> ColoringOutput  # (.colors: list[int], .num_colors: int)
+g.link_prediction(pairs: Sequence[tuple[int, int]], metric: Literal["common_neighbors", "jaccard", "adamic_adar", "resource_allocation"] = "adamic_adar", engine: EngineName | None = None) -> list[float]
 
 # Programmable O(|E|) edge mapping & multi-channel message passing
 g.map_edges(kernel, *, nodes=None, node_name_col=None, vectors=None, vector_dim=None, sparse_features=None, top_k=0, threshold_tau=-3.4e38, direction="forward") -> Graph

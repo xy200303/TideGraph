@@ -10,8 +10,8 @@
 /* Library version. scripts/check_versions.py keeps it equal to the workspace Cargo.toml. */
 #define TG_VERSION_MAJOR 0
 #define TG_VERSION_MINOR 5
-#define TG_VERSION_PATCH 3
-#define TG_VERSION_STRING "0.5.3"
+#define TG_VERSION_PATCH 4
+#define TG_VERSION_STRING "0.5.4"
 
 #ifdef __cplusplus
 extern "C" {
@@ -67,6 +67,13 @@ typedef enum TgEngine {
     TG_ENGINE_GPU_CUDA = 4,
     TG_ENGINE_GPU_WGPU = 5,
 } TgEngine;
+
+typedef enum TgLinkPredictionMetric {
+    TG_LINK_PRED_COMMON_NEIGHBORS = 0,
+    TG_LINK_PRED_JACCARD = 1,
+    TG_LINK_PRED_ADAMIC_ADAR = 2,
+    TG_LINK_PRED_RESOURCE_ALLOCATION = 3,
+} TgLinkPredictionMetric;
 
 typedef struct TgGraph TgGraph;
 typedef struct TgFeatureSet TgFeatureSet;
@@ -656,6 +663,92 @@ TgStatus tg_graph_clustering_coefficient(
     const TgGraph* graph,
     TgEngine engine,
     TgF32Buffer* out_coefficients
+);
+
+/* Negative-weight shortest paths, Top-K loopless simple paths, cycle extraction, Dinic max-flow/min-cut,
+   K-Truss edge peeling, Welsh-Powell coloring, link prediction, Edmonds Blossom matching & Steiner tree. */
+TgStatus tg_graph_bellman_ford(
+    const TgGraph* graph,
+    uint32_t source,
+    TgEngine engine,
+    bool* out_has_negative_cycle,
+    TgF32Buffer* out_distances,
+    TgU32Buffer* out_predecessors
+);
+
+TgStatus tg_graph_k_shortest_paths(
+    const TgGraph* graph,
+    uint32_t source,
+    uint32_t target,
+    size_t k,
+    TgEngine engine,
+    TgF32Buffer* out_distances,
+    TgU32Buffer* out_path_offsets,
+    TgU32Buffer* out_path_nodes
+);
+
+TgStatus tg_graph_find_cycle(
+    const TgGraph* graph,
+    bool has_source,
+    uint32_t source,
+    TgEngine engine,
+    bool* out_has_cycle,
+    TgU32Buffer* out_cycle
+);
+
+TgStatus tg_graph_max_flow(
+    const TgGraph* graph,
+    uint32_t source,
+    uint32_t sink,
+    TgEngine engine,
+    double* out_max_flow,
+    TgByteBuffer* out_source_partition
+);
+
+TgStatus tg_graph_k_truss(
+    const TgGraph* graph,
+    TgEngine engine,
+    uint32_t* out_max_truss,
+    TgU32Buffer* out_src,
+    TgU32Buffer* out_dst,
+    TgU32Buffer* out_trussness
+);
+
+TgStatus tg_graph_greedy_coloring(
+    const TgGraph* graph,
+    TgEngine engine,
+    uint32_t* out_num_colors,
+    TgU32Buffer* out_colors
+);
+
+TgStatus tg_graph_link_prediction(
+    const TgGraph* graph,
+    const uint32_t* src_ids,
+    const uint32_t* dst_ids,
+    size_t num_pairs,
+    TgLinkPredictionMetric metric,
+    TgEngine engine,
+    TgF32Buffer* out_scores
+);
+
+TgStatus tg_graph_max_weight_matching(
+    const TgGraph* graph,
+    bool max_cardinality,
+    TgEngine engine,
+    double* out_total_weight,
+    TgU32Buffer* out_src,
+    TgU32Buffer* out_dst,
+    TgF32Buffer* out_weights
+);
+
+TgStatus tg_graph_steiner_tree(
+    const TgGraph* graph,
+    const uint32_t* terminals,
+    size_t terminals_len,
+    TgEngine engine,
+    TgU32Buffer* out_src,
+    TgU32Buffer* out_dst,
+    TgF32Buffer* out_weights
 );
 
 /* Vertex names passed to `import_*`; `*out_names` is null and `*out_count` is 0 when absent. */

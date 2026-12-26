@@ -1339,6 +1339,170 @@ func GraphBridges(ptr unsafe.Pointer, engine int) ([]EdgeItem, error) {
 	return edges, nil
 }
 
+func GraphBellmanFord(ptr unsafe.Pointer, source uint32, engine int) (BellmanFordResultRaw, error) {
+	var hasNeg C.bool
+	var dists C.TgF32Buffer
+	var preds C.TgU32Buffer
+	st := C.tg_graph_bellman_ford(graphPtr(ptr), C.uint32_t(source), C.TgEngine(engine), &hasNeg, &dists, &preds)
+	if st != C.TG_STATUS_OK {
+		return BellmanFordResultRaw{}, statusErr(st)
+	}
+	return BellmanFordResultRaw{
+		HasNegativeCycle: bool(hasNeg),
+		Distances:        takeF32(dists),
+		Predecessors:     takeU32(preds),
+	}, nil
+}
+
+func GraphKShortestPaths(ptr unsafe.Pointer, source, target uint32, k int, engine int) ([]ShortestPathRaw, error) {
+	if k < 0 {
+		return nil, ErrInvalidConfig
+	}
+	var dists C.TgF32Buffer
+	var offsets, nodes C.TgU32Buffer
+	st := C.tg_graph_k_shortest_paths(
+		graphPtr(ptr),
+		C.uint32_t(source),
+		C.uint32_t(target),
+		C.size_t(k),
+		C.TgEngine(engine),
+		&dists,
+		&offsets,
+		&nodes,
+	)
+	if st != C.TG_STATUS_OK {
+		return nil, statusErr(st)
+	}
+	distVals := takeF32(dists)
+	offVals := takeU32(offsets)
+	nodeVals := takeU32(nodes)
+	out := make([]ShortestPathRaw, len(distVals))
+	for i, d := range distVals {
+		s := offVals[i]
+		e := offVals[i+1]
+		seg := make([]uint32, e-s)
+		copy(seg, nodeVals[s:e])
+		out[i] = ShortestPathRaw{Distance: d, Nodes: seg}
+	}
+	return out, nil
+}
+
+func GraphFindCycle(ptr unsafe.Pointer, hasSource bool, source uint32, engine int) ([]uint32, bool, error) {
+	var hasCycle C.bool
+	var cyc C.TgU32Buffer
+	st := C.tg_graph_find_cycle(graphPtr(ptr), C.bool(hasSource), C.uint32_t(source), C.TgEngine(engine), &hasCycle, &cyc)
+	if st != C.TG_STATUS_OK {
+		return nil, false, statusErr(st)
+	}
+	return takeU32(cyc), bool(hasCycle), nil
+}
+
+func GraphMaxFlow(ptr unsafe.Pointer, source, sink uint32, engine int) (MaxFlowResultRaw, error) {
+	var flow C.double
+	var part C.TgByteBuffer
+	st := C.tg_graph_max_flow(graphPtr(ptr), C.uint32_t(source), C.uint32_t(sink), C.TgEngine(engine), &flow, &part)
+	if st != C.TG_STATUS_OK {
+		return MaxFlowResultRaw{}, statusErr(st)
+	}
+	rawBytes := takeBytes(part)
+	bools := make([]bool, len(rawBytes))
+	for i, b := range rawBytes {
+		bools[i] = b != 0
+	}
+	return MaxFlowResultRaw{MaxFlow: float64(flow), SourcePartition: bools}, nil
+}
+
+func GraphKTruss(ptr unsafe.Pointer, engine int) (KTrussResultRaw, error) {
+	var maxTruss C.uint32_t
+	var src, dst, truss C.TgU32Buffer
+	st := C.tg_graph_k_truss(graphPtr(ptr), C.TgEngine(engine), &maxTruss, &src, &dst, &truss)
+	if st != C.TG_STATUS_OK {
+		return KTrussResultRaw{}, statusErr(st)
+	}
+	sv := takeU32(src)
+	dv := takeU32(dst)
+	tv := takeU32(truss)
+	edges := make([]TrussEdgeRaw, len(sv))
+	for i := range sv {
+		edges[i] = TrussEdgeRaw{Src: sv[i], Dst: dv[i], Trussness: tv[i]}
+	}
+	return KTrussResultRaw{MaxTruss: uint32(maxTruss), Edges: edges}, nil
+}
+
+func GraphGreedyColoring(ptr unsafe.Pointer, engine int) (ColoringResultRaw, error) {
+	var numColors C.uint32_t
+	var colors C.TgU32Buffer
+	st := C.tg_graph_greedy_coloring(graphPtr(ptr), C.TgEngine(engine), &numColors, &colors)
+	if st != C.TG_STATUS_OK {
+		return ColoringResultRaw{}, statusErr(st)
+	}
+	return ColoringResultRaw{NumColors: uint32(numColors), Colors: takeU32(colors)}, nil
+}
+
+func GraphLinkPrediction(ptr unsafe.Pointer, srcIDs, dstIDs []uint32, metric int, engine int) ([]float32, error) {
+	if len(srcIDs) != len(dstIDs) {
+		return nil, ErrInvalidConfig
+	}
+	var srcPtr, dstPtr *C.uint32_t
+	if len(srcIDs) > 0 {
+		srcPtr = (*C.uint32_t)(unsafe.Pointer(&srcIDs[0]))
+		dstPtr = (*C.uint32_t)(unsafe.Pointer(&dstIDs[0]))
+	}
+	var scores C.TgF32Buffer
+	st := C.tg_graph_link_prediction(
+		graphPtr(ptr),
+		srcPtr,
+		dstPtr,
+		C.size_t(len(srcIDs)),
+		C.TgLinkPredictionMetric(metric),
+		C.TgEngine(engine),
+		&scores,
+	)
+	if st != C.TG_STATUS_OK {
+		return nil, statusErr(st)
+	}
+	return takeF32(scores), nil
+}
+
+func GraphMaxWeightMatching(ptr unsafe.Pointer, maxCardinality bool, engine int) (MatchingResultRaw, error) {
+	var total C.double
+	var src, dst C.TgU32Buffer
+	var weights C.TgF32Buffer
+	st := C.tg_graph_max_weight_matching(graphPtr(ptr), C.bool(maxCardinality), C.TgEngine(engine), &total, &src, &dst, &weights)
+	if st != C.TG_STATUS_OK {
+		return MatchingResultRaw{}, statusErr(st)
+	}
+	sv := takeU32(src)
+	dv := takeU32(dst)
+	wv := takeF32(weights)
+	pairs := make([]EdgeItem, len(sv))
+	for i := range sv {
+		pairs[i] = EdgeItem{Src: sv[i], Dst: dv[i], Weight: wv[i]}
+	}
+	return MatchingResultRaw{TotalWeight: float64(total), Pairs: pairs}, nil
+}
+
+func GraphSteinerTree(ptr unsafe.Pointer, terminals []uint32, engine int) ([]EdgeItem, error) {
+	var termPtr *C.uint32_t
+	if len(terminals) > 0 {
+		termPtr = (*C.uint32_t)(unsafe.Pointer(&terminals[0]))
+	}
+	var src, dst C.TgU32Buffer
+	var weights C.TgF32Buffer
+	st := C.tg_graph_steiner_tree(graphPtr(ptr), termPtr, C.size_t(len(terminals)), C.TgEngine(engine), &src, &dst, &weights)
+	if st != C.TG_STATUS_OK {
+		return nil, statusErr(st)
+	}
+	sv := takeU32(src)
+	dv := takeU32(dst)
+	wv := takeF32(weights)
+	edges := make([]EdgeItem, len(sv))
+	for i := range sv {
+		edges[i] = EdgeItem{Src: sv[i], Dst: dv[i], Weight: wv[i]}
+	}
+	return edges, nil
+}
+
 func BuildFromKernelJSON(nodesJSON, specJSON string, engine int) (GraphRaw, error) {
 	cNodes := C.CString(nodesJSON)
 	defer C.free(unsafe.Pointer(cNodes))

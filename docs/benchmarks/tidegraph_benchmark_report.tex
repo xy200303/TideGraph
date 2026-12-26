@@ -1,4 +1,4 @@
-% TideGraph (汐图) v0.5.0 分轨性能、数值精度与极端边界鲁棒性技术报告
+% TideGraph (汐图) v0.5.4 分轨性能、数值精度与极端边界鲁棒性技术报告
 % 编译引擎：XeLaTeX + ctexart
 % 编译命令：xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex
 \PassOptionsToPackage{AutoFakeBold}{xeCJK}
@@ -98,15 +98,15 @@
   urlcolor=mainblue,
   citecolor=mainblue,
   bookmarksnumbered=true,
-  pdftitle={TideGraph v0.5.0 分轨性能、数值精度与极端边界鲁棒性技术报告},
+  pdftitle={TideGraph v0.5.4 分轨性能、数值精度与极端边界鲁棒性技术报告},
   pdfauthor={TideGraph 核心工程组 (GitHub: xy200303)}
 }
 
-\title{\vspace{-2.3cm}\bfseries\LARGE TideGraph（汐图）v0.5.0 性能、精度与极端边界鲁棒性技术报告\\[3pt]
-\large ——按 CPU、物理 GPU、Arrow Flight 分布式及脏数据/异形图压力矩阵的全面实测}
+\title{\vspace{-2.3cm}\bfseries\LARGE TideGraph（汐图）v0.5.4 性能、精度与极端边界鲁棒性技术报告\\[3pt]
+\large ——35 项原生 CSR 算子、物理 GPU、Arrow Flight 分布式及脏数据/异形图压力矩阵实测}
 \author{\small 开源仓库：\url{https://github.com/xy200303/TideGraph}\quad 在线文档：\url{https://tg.xyun.dev}\\[1pt]
-\small 引擎栈：Rust 2024 可插拔 \texttt{BackendRegistry} $\cdot$ 单端口 gRPC / Arrow Flight $\cdot$ Python / Go / C++20 SDK}
-\date{\vspace{-0.4em}\small 2026 年 12 月 24 日}
+\small 引擎栈：Rust 2024 可插拔 \texttt{BackendRegistry} $\cdot$ 单端口 gRPC / Arrow Flight $\cdot$ 141 符号 C99 ABI $\cdot$ 四语言 SDK}
+\date{\vspace{-0.4em}\small 2026 年 12 月 26 日}
 
 \setlength{\emergencystretch}{2.2em}
 \clubpenalty=10000
@@ -123,7 +123,7 @@
 \setlength{\parindent}{2em}
 工程级图计算引擎不仅要在常规分布图上算得快、算得准，还必须在各种脏数据、极端退化规模、奇形怪状的病态拓扑与高并发在线读写冲击下保持零崩溃与零 \texttt{NaN} 污染。本报告在同一台物理工作站（AMD Ryzen 7 H 255 8 核 16 线程 Zen 4、AMD Radeon 780M RDNA 3 物理显卡、48 GB DDR5）上，按 \textbf{CPU 计算轨}、\textbf{物理 GPU 计算轨}、\textbf{Arrow Flight 分布式计算轨}以及新增的\textbf{脏数据/极端边界/异形图与在线 MVCC 鲁棒性矩阵}四个维度展开实测，横向对标 C \texttt{igraph 1.0.0}、\texttt{rustworkx 0.18.1}、\texttt{petgraph 0.8.3}、\texttt{SciPy 1.17.1}、\texttt{scikit-learn 1.9}、\texttt{NetworkX 3.6.1} 及 \texttt{numpy.linalg.solve} \texttt{float64} 闭式解。
 
-\textbf{一、CPU 计算轨：}20K 节点（80\% 大户偏斜）Top-32 Jaccard 构图耗时 85.54 ms，达 SciPy C 稀疏矩阵的 \textbf{188.9 倍}，峰值中间内存压至 \textbf{1.22 MB}（省 2,485 倍）；$20\text{K}\times 256$ 余弦 Top-32 较 \texttt{scikit-learn} 快 \textbf{5.19 倍}。100K 无标度图上 HITS（92.57 ms）、Eigenvector（46.85 ms）、PageRank（11.91 ms）、BFS（3.82 ms）、PPR（17.42 ms）、LPA（452.09 ms）、SSSP（36.89 ms）、Leiden（986.04 ms）与 1 MiB 栈安全 SCC（28.53 ms）分别达 C \texttt{igraph} 的 \textbf{38.1--6.65 倍}；12 项连续中心度对 \texttt{float64} 闭式解 $L_\infty \le 8.66 \times 10^{-8} < \epsilon_{\text{f32}}$，Top-100 召回率 \textbf{100.0\%}。
+\textbf{一、CPU 计算轨（35 项零第三方运行时依赖原生 CSR 算子）：}20K 节点（80\% 大户偏斜）Top-32 Jaccard 构图耗时 85.54 ms，达 SciPy C 稀疏矩阵的 \textbf{188.9 倍}，峰值中间内存压至 \textbf{1.22 MB}（省 2,485 倍）；$20\text{K}\times 256$ 余弦 Top-32 较 \texttt{scikit-learn} 快 \textbf{5.19 倍}。100K 无标度图上 HITS（92.57 ms）、Eigenvector（46.85 ms）、PageRank（11.91 ms）、BFS（3.82 ms）、PPR（17.42 ms）、LPA（452.09 ms）、SSSP（36.89 ms）、Leiden（986.04 ms）与 1 MiB 栈安全 SCC（28.53 ms）分别达 C \texttt{igraph} 的 \textbf{38.1--6.65 倍}；在同一 Rust \texttt{--release} 进程内对标 \texttt{rustworkx-core 0.18.1} 与 \texttt{petgraph 0.8.3}，全部 17 项同口径算子（含 \texttt{k\_core} \textbf{22.46 倍}、\texttt{steiner\_tree} \textbf{8.94 倍}、\texttt{toposort} \textbf{5.52 倍}、\texttt{bellman\_ford} \textbf{5.47 倍}、\texttt{greedy\_coloring} \textbf{4.99 倍}、\texttt{closeness} \textbf{3.88 倍}、\texttt{mst} \textbf{3.71 倍}、\texttt{find\_cycle} \textbf{3.67 倍}、\texttt{bridges} \textbf{3.43 倍}、\texttt{astar} \textbf{2.60 倍}、Dinic \texttt{max\_flow} \textbf{2.03 倍}、无锁 Brandes \texttt{betweenness} \textbf{1.33 倍}、Yen+A* \texttt{k\_shortest\_paths} \textbf{1.19 倍}及一般图 Edmonds Blossom \texttt{max\_weight\_matching} \textbf{1.10 倍}）均更快，并额外提供 \texttt{k\_truss}（100K 图 143.61 ms）与并行 \texttt{link\_prediction}（10 万对 9.20 ms）；12 项连续中心度对 \texttt{float64} 闭式解 $L_\infty \le 8.66 \times 10^{-8} < \epsilon_{\text{f32}}$，11 组随机图与精确组合求解器（含 220 组非二分图 Blossom 对偶认证解）对拍 100\% 通过。
 
 \textbf{二、物理 GPU 与分布式轨：}40K 节点 64B MinHash GPU 较 16 线程 CPU 提速 \textbf{2.31 倍}，100K 图 SSSP/HITS/BFS/PR 着色器热态达 C \texttt{igraph} 的 \textbf{8.78--3.59 倍}，核外流式 GPU PageRank 较核外 CPU 快 1.26 倍；分布式集群按 $1/P$ 线性压缩单机内存（$P=8$ 仅 1.10 MB/节点），稀疏边界裁剪省 \textbf{40.0\%} 流量，Worker 直读 \texttt{GraphAr} 省 \textbf{2.59--3.54 倍}跨网字节，全部 17 个分片算子与断点续算零偏差。
 
@@ -139,7 +139,7 @@
 \begin{center}
 \includegraphics[width=0.81\linewidth]{fig1_headline_speedup.pdf}
 \vspace{-0.45em}
-\captionof{figure}{TideGraph v0.5.0 按 CPU 计算轨、物理 GPU 计算轨与分布式轨分组的实测加速比（对数坐标）\label{fig:headline}}
+\captionof{figure}{TideGraph v0.5.4 按 CPU 计算轨、物理 GPU 计算轨与分布式轨分组的实测加速比（对数坐标）\label{fig:headline}}
 \end{center}
 
 % ============================================================================
@@ -149,8 +149,8 @@
 \phantomsection
 \addcontentsline{toc}{section}{Abstract}
 \begin{center}
-{\LARGE\bfseries TideGraph v0.5.0 Technical Report:\\[3pt]
-\Large Track-by-Track Performance, Numerical Accuracy, and Adversarial\\Robustness across Dirty Data, Degenerate Boundaries, and Pathological Graphs}\\[0.75em]
+{\LARGE\bfseries TideGraph v0.5.4 Technical Report:\\[3pt]
+\Large Track-by-Track Performance, Numerical Accuracy, and Adversarial\\Robustness across 35 Native CSR Operators, Dirty Data, and Pathological Graphs}\\[0.75em]
 {\large\bfseries Abstract}
 \end{center}
 \vspace{0.2em}
@@ -159,9 +159,9 @@
 \raggedright
 \setlength{\parindent}{2em}
 
-This technical report evaluates TideGraph v0.5.0 across four dimensions: \textbf{Track I: Multi-Core SIMD \& Out-of-Core CPU} (\texttt{tg-kernels-cpu} / \texttt{tg-analytics-cpu}), \textbf{Track II: Physical GPU Compute Shaders} (\texttt{tg-kernels-gpu} / \texttt{tg-analytics-gpu} on an AMD Radeon 780M RDNA 3 GPU), \textbf{Track III: Single-Port Apache Arrow Flight Distributed Mesh} (\texttt{tg-distributed} / \texttt{tidegraphd} co-hosting \texttt{TideGraphService} gRPC and \texttt{FlightService::do\_exchange}), and \textbf{Suite IV: Adversarial Dirty-Data, Boundary Degeneracy, Pathological Topology \& Online MVCC Torture Testing}. Throughput, memory footprint, wire traffic, and numerical precision are benchmarked against C \texttt{igraph 1.0.0}, \texttt{rustworkx 0.18.1}, \texttt{petgraph 0.8.3}, \texttt{SciPy 1.17.1}, \texttt{scikit-learn 1.9 / OpenBLAS}, \texttt{NetworkX 3.6.1}, and IEEE-754 \texttt{float64} closed-form solvers.
+This technical report evaluates TideGraph v0.5.4 across four dimensions: \textbf{Track I: Multi-Core SIMD \& Out-of-Core CPU} (\texttt{tg-kernels-cpu} / \texttt{tg-analytics-cpu}, 35 native CSR operators with zero runtime dependency on external graph crates), \textbf{Track II: Physical GPU Compute Shaders} (\texttt{tg-kernels-gpu} / \texttt{tg-analytics-gpu} on an AMD Radeon 780M RDNA 3 GPU), \textbf{Track III: Single-Port Apache Arrow Flight Distributed Mesh} (\texttt{tg-distributed} / \texttt{tidegraphd} co-hosting \texttt{TideGraphService} gRPC and \texttt{FlightService::do\_exchange}), and \textbf{Suite IV: Adversarial Dirty-Data, Boundary Degeneracy, Pathological Topology \& Online MVCC Torture Testing}. Throughput, memory footprint, wire traffic, and numerical precision are benchmarked against C \texttt{igraph 1.0.0}, \texttt{rustworkx-core 0.18.1}, \texttt{petgraph 0.8.3}, \texttt{SciPy 1.17.1}, \texttt{scikit-learn 1.9 / OpenBLAS}, \texttt{NetworkX 3.6.1}, and IEEE-754 \texttt{float64} / exact combinatorial solvers.
 
-\textbf{Tracks I--III (CPU, Physical GPU \& Distributed):} On 20K-node power-law Top-32 Jaccard construction (80\% hub skew), smoothed-IDF PPJoin finishes in 85.54 ms---\textbf{188.9$\times$} faster than SciPy \texttt{B@B.T} while cutting intermediate RAM from 3,033.97 MB to \textbf{1.22 MB} ($2,485\times$ less). On 100K scale-free graphs, TideGraph CPU outperforms C \texttt{igraph} by \textbf{6.65--38.1$\times$} across HITS, Eigenvector, PageRank, BFS, PPR, LPA, SSSP, Leiden, and 1 MiB stack-safe SCC ($L_\infty < \epsilon_{\text{f32}}$, \textbf{100.0\%} Top-100 recall). Radeon 780M \texttt{wgpu} accelerates 40K MinHash by \textbf{2.31$\times$} over 16-thread CPU and runs 100K SSSP in 32.82 ms (\textbf{8.78$\times$} vs \texttt{igraph}). Distributed \texttt{tidegraphd} workers compress shard RAM as $1/P$ (1.10 MB/worker at $P=8$), prune boundary traffic by \textbf{40.0\%}, and match single-node truth across all \textbf{17 distributed operators} ($\Delta = 0.0$ on checkpoint resume).
+\textbf{Tracks I--III (CPU, Physical GPU \& Distributed):} On 20K-node power-law Top-32 Jaccard construction (80\% hub skew), smoothed-IDF PPJoin finishes in 85.54 ms---\textbf{188.9$\times$} faster than SciPy \texttt{B@B.T} while cutting intermediate RAM from 3,033.97 MB to \textbf{1.22 MB} ($2,485\times$ less). On 100K scale-free graphs, TideGraph CPU outperforms C \texttt{igraph} by \textbf{6.65--38.1$\times$} across HITS, Eigenvector, PageRank, BFS, PPR, LPA, SSSP, Leiden, and 1 MiB stack-safe SCC ($L_\infty < \epsilon_{\text{f32}}$, \textbf{100.0\%} Top-100 recall). In a same-process Rust \texttt{--release} head-to-head benchmark against \texttt{rustworkx-core 0.18.1} and \texttt{petgraph 0.8.3}, TideGraph's flat 64B CSR kernels win across all 17 comparable operators by \textbf{1.10--22.46$\times$} (\texttt{k\_core} \textbf{22.46$\times$}, \texttt{steiner\_tree} \textbf{8.94$\times$}, \texttt{toposort} \textbf{5.52$\times$}, \texttt{bellman\_ford} \textbf{5.47$\times$}, \texttt{greedy\_coloring} \textbf{4.99$\times$}, \texttt{closeness} \textbf{3.88$\times$}, \texttt{mst} \textbf{3.71$\times$}, \texttt{find\_cycle} \textbf{3.67$\times$}, \texttt{bridges} \textbf{3.43$\times$}, \texttt{astar} \textbf{2.60$\times$}, Dinic \texttt{max\_flow} \textbf{2.03$\times$}, lock-free Brandes \textbf{1.33$\times$}, Yen+A* loopless \texttt{k\_shortest\_paths} \textbf{1.19$\times$}, and float-capable Edmonds Blossom \texttt{max\_weight\_matching} \textbf{1.10$\times$}), while adding native \texttt{k\_truss} (143.61 ms on 100K BA) and parallel \texttt{link\_prediction} (9.20 ms for 100K pairs). Radeon 780M \texttt{wgpu} accelerates 40K MinHash by \textbf{2.31$\times$} over 16-thread CPU and runs 100K SSSP in 32.82 ms (\textbf{8.78$\times$} vs \texttt{igraph}). Distributed \texttt{tidegraphd} workers compress shard RAM as $1/P$ (1.10 MB/worker at $P=8$), prune boundary traffic by \textbf{40.0\%}, and match single-node truth across all \textbf{17 distributed operators} ($\Delta = 0.0$ on checkpoint resume).
 
 \textbf{Suite IV (Adversarial Robustness \& Online MVCC --- 134/134 Passed, 0 Panics, 0 \texttt{NaN} Leaks):} Across 12 malformed/poisoned input classes (UTF-8 BOM/CRLF/Emoji CSVs, corrupted floats, 35\% duplicate edges + 2,000 self-loops, \texttt{NaN}/$\pm\infty$/negative edge weights, $10^{-30}\!\sim\!10^{6}$ dynamic range, 25\% zero-norm dead embeddings, 25\% empty feature rows + 100\% universal stopwords, corrupted \texttt{RoaringBitmap} bytes, \texttt{u32::MAX} seeds, and 10$\times$ dynamic delta vertex expansion), TideGraph enforces deterministic sanitization or microsecond typed rejection with zero panics and zero \texttt{NaN} propagation. Across 6 degenerate boundaries ($N=0$, $N=1$, 50K 100\%-dangling dust, $K_{128}$ clique, and a \textbf{200,000-hop deep chain under a strict 1 MiB thread stack}) and 8 pathological graph shapes (50K black-hole star with \texttt{f64} hub accumulation, single-bridge barbell, $20\text{K}\times 20\text{K}$ bipartite trap, lollipop, $250\times 200$ grid where Manhattan \texttt{A*} runs \textbf{23.9$\times$} faster than SSSP, spider-trap archipelago, and nested onion $k$-cores), all invariants hold across CPU, OOC, GPU, and 3-worker Arrow Flight. On a 20K black-hole KG, \texttt{ContextSubgraph} compresses 18,217 2-hop noisy nodes by \textbf{910$\times$} to 20 nodes with \textbf{100.0\%} bridge recall; \texttt{CausalSubgraph} blocks 8,000 backward/stale temporal traps with \textbf{0 leaks} in 0.22 ms; lock-free \texttt{SnapshotSpace} MVCC serves concurrent reads at $p_{50}=273.7\ \mu\text{s}$ (0 watermark violations) while compacting 50K sparse slots to 10K in 8.21 ms; and zero-copy \texttt{RoaringBitmap} masking accelerates sparse 1\%--5\% tenant PageRank by \textbf{3.57--7.20$\times$}.
 
@@ -196,7 +196,7 @@ This technical report evaluates TideGraph v0.5.0 across four dimensions: \textbf
     图形处理器（GPU） & AMD Radeon 780M Graphics（RDNA 3 物理显卡，由 \texttt{wgpu 23.0} 驱动 DirectX 12 / Vulkan 计算着色器） \\
     系统内存与栈约束 & 48.0 GB DDR5 双通道内存；Windows x64（Build 10.0.26300，主线程默认调用栈上限 1 MiB） \\
     编译器与运行时 & \texttt{rustc 1.98 --release}（Rust 2024 Edition，MSRV 1.85），CPython \texttt{3.11.0}（64-bit） \\
-    参评引擎与真值库 & \texttt{TideGraph 0.5.0}、\texttt{petgraph 0.8.3}、C \texttt{igraph 1.0.0}、\texttt{rustworkx 0.18.1}、\texttt{SciPy 1.17.1}、\texttt{scikit-learn 1.9.0rc1}、\texttt{NumPy 2.3.5}（OpenBLAS \texttt{float64} 闭式解）、\texttt{NetworkX 3.6.1} \\
+    参评引擎与真值库 & \texttt{TideGraph 0.5.4}（35 项原生 CSR 算子）、\texttt{rustworkx-core 0.18.1}、\texttt{petgraph 0.8.3}、C \texttt{igraph 1.0.0}、\texttt{SciPy 1.17.1}、\texttt{scikit-learn 1.9.0rc1}、\texttt{NumPy 2.3.5}（OpenBLAS \texttt{float64} 闭式解）、\texttt{NetworkX 3.6.1} \\
     \bottomrule
   \end{tabularx}
 \end{table}
@@ -223,7 +223,7 @@ TideGraph v0.4.0 在 Crate 层面将 CPU、GPU 与分布式计算彻底解耦，
       {\textbf{\texttt{BackendRegistry}}\\[1pt]\scriptsize 四级 \texttt{Engine} 优先级\\能力预检 $\to$ 显式快败};
 
     \node[flowbox, text width=3.65cm] (cpu) at (12.40,0.86)
-      {\textbf{第一轨：CPU 计算轨}\\[1pt]\scriptsize \texttt{tg-kernels/analytics-cpu}\\3 构图 + 25 图算子（内存/核外）};
+      {\textbf{第一轨：CPU 计算轨}\\[1pt]\scriptsize \texttt{tg-kernels/analytics-cpu}\\3 构图 + 35 原生 CSR 算子};
 
     \node[flowviolet, text width=3.65cm] (gpu) at (12.40,-0.80)
       {\textbf{第二轨：物理 GPU 轨}\\[1pt]\scriptsize \texttt{tg-kernels/analytics-gpu}\\64T 超节点着色器 + 核外 GPU};
@@ -249,7 +249,7 @@ TideGraph v0.4.0 在 Crate 层面将 CPU、GPU 与分布式计算彻底解耦，
     \toprule
     执行轨 & 对应底层 Crate & 构图算子覆盖 & 图分析算子覆盖 & 存储形态与核心硬件加速机制 \\
     \midrule
-    第一轨：CPU & \texttt{tg-kernels-cpu}\newline\texttt{tg-analytics-cpu} & 3 / 3 + 自定义连边 & 26+ 全支持（含 Context/Causal 子图） & 64B 对齐 CSR + \texttt{pulp} AVX-512 + \texttt{<1 MB} \texttt{scan\_*} 核外流 + 无锁 MVCC 快照 + 1 MiB 栈安全非递归遍历 \\
+    第一轨：CPU & \texttt{tg-kernels-cpu}\newline\texttt{tg-analytics-cpu} & 3 / 3 + 自定义连边 & 35 项原生 CSR 全支持（含 Context/Causal 子图） & 64B 对齐 CSR + \texttt{pulp} AVX-512 + \texttt{<1 MB} \texttt{scan\_*} 核外流 + 无锁 MVCC 快照 + 零外部图库运行时依赖 \\
     第二轨：GPU & \texttt{tg-kernels-gpu}\newline\texttt{tg-analytics-gpu} & 3 / 3 + 自定义 WGSL & 17 项算子（谱/路径/连通/三角/核数/传播） & 64 线程协作 Workgroup 超节点着色器 + 2D 派发 + \texttt{BackendCache} 显存常驻 + 核外 Ping-Pong GPU 流 \\
     第三轨：分布式 & \texttt{tg-distributed}\newline\texttt{tidegraphd} + \texttt{GraphScope} & 3 / 3 + 两阶段 Shuffle & 18+ 项（含多级粗化 Leiden 与跨片子图） & 单端口同源 \texttt{TideGraphService} gRPC + \texttt{Apache Arrow Flight} \texttt{DoExchange} + \texttt{object\_store} 分片直读 + 断点续算 \\
     \bottomrule
@@ -444,6 +444,44 @@ TideGraph v0.4.0 在 Crate 层面将 CPU、GPU 与分布式计算彻底解耦，
   \includegraphics[width=0.97\linewidth]{acc_fig6_sampled_brandes_convergence.pdf}
   \caption{$K$-枢轴并行采样 Brandes 介数中心度的 Top-50 枢纽召回率收敛曲线（A）与“误差—加速比”帕累托前沿（B）\label{fig:brandes}}
 \end{figure}
+
+\subsection{35 项原生 CSR 算子与 \texttt{rustworkx-core} / \texttt{petgraph} 同进程对拍及耗时横评}
+
+\texttt{tg-analytics-cpu} 的全部 35 项算子均直接构建在 64 字节对齐的连续 CSR 数组之上，运行时不依赖 \texttt{rustworkx-core} 或 \texttt{petgraph} 算法实现，而是将这两套成熟图库放在 \texttt{[dev-dependencies]} 中承担两项客观职责：（1）作为独立第三方真值预言机（\texttt{tests/parity/rustworkx\_parity.rs}），对随机生成的非二分图带权匹配、负权 DAG/负权环、最大流—最小割对偶、固定点三角形剥离与全简单路径 DFS 穷举逐项对拍；（2）在同一 Rust \texttt{--release} 进程内消除跨语言与容器差异，直接对比底层数据结构与工作区设计（\texttt{benchmarks/rustworkx\_head\_to\_head.rs}，1 次预热 + 5 次计时中位数，结果见图~\ref{fig:native-vs-rx} 与表~\ref{tab:native-vs-rx}）。
+
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=0.95\linewidth]{fig10_native_csr_vs_rustworkx.pdf}
+  \caption{同一 Rust \texttt{--release} 进程内 TideGraph 原生 64B CSR 算子相对 \texttt{rustworkx-core 0.18.1} 与 \texttt{petgraph 0.8.3} 的实测加速比（a）与代表性组合图论算子延迟对比（b）\label{fig:native-vs-rx}}
+\end{figure}
+
+\begin{table}[!htbp]
+  \centering\scriptsize
+  \setlength{\tabcolsep}{3.5pt}
+  \renewcommand{\arraystretch}{0.96}
+  \caption{同进程 Rust \texttt{--release} 下 TideGraph 原生 CSR 与 \texttt{rustworkx-core 0.18.1} / \texttt{petgraph 0.8.3} 横评（1 次预热 + 5 次中位数）\label{tab:native-vs-rx}}
+  \begin{tabularx}{\linewidth}{@{}L{2.85cm} L{2.45cm} R{1.55cm} L{2.75cm} R{1.15cm} Y@{}}
+    \toprule
+    算子名称 & 测试图 ($N, |E|$) & TideGraph & 同进程对比基线 & 加速比 & 关键数据结构与精度对拍结果 \\
+    \midrule
+    \texttt{k\_core} & BA (100K, 400K) & \textbf{15.97 ms} & \texttt{rx::core\_number} 358.57 ms & \textbf{22.46$\times$} & 平坦桶排序数组 vs \texttt{DictMap}；50 组零误差 \\
+    \texttt{steiner\_tree} ($|T|=8$) & BA (50K, 200K) & \textbf{46.66 ms} & \texttt{rx::steiner\_tree} 417.25 ms & \textbf{8.94$\times$} & $|T|$ 路并行 Dijkstra + XOR 剪枝；满足 $2(1-1/|T|)$ 界 \\
+    \texttt{toposort} & DAG (100K, 400K) & \textbf{3.32 ms} & \texttt{pg::toposort} 18.33 ms & \textbf{5.52$\times$} & 连续 CSR 入度队列，零链表跳转 \\
+    \texttt{bellman\_ford} & NegDAG (20K, 80K) & \textbf{91.52 ms} & \texttt{rx::bellman\_ford} 500.53 ms & \textbf{5.47$\times$} & 活跃位图前沿队列 + 核外流一致；精确检出可达负环 \\
+    \texttt{greedy\_coloring} & BA (100K, 400K) & \textbf{19.88 ms} & \texttt{rx::greedy\_color} 99.14 ms & \textbf{4.99$\times$} & 64 位字 \texttt{trailing\_ones} 选色 vs \texttt{HashSet}；零同色邻边 \\
+    \texttt{closeness}（精确） & BA (2K, 7,990) & \textbf{17.73 ms} & \texttt{rx::closeness} 68.84 ms & \textbf{3.88$\times$} & 线程局部 BFS 缓冲仅重置已访问点；$L_\infty \le 10^{-5}$ \\
+    \texttt{mst} & BA (100K, 400K) & \textbf{24.39 ms} & \texttt{pg::mst} 90.49 ms & \textbf{3.71$\times$} & 单向边切片排序 + 平坦并查集；总树权精确相等 \\
+    \texttt{find\_cycle} & DAG (100K, 400K) & \textbf{4.54 ms} & \texttt{rx::find\_cycle} 16.67 ms & \textbf{3.67$\times$} & 非递归显式栈（6 万跳深链零栈溢出），有向/无向环一致 \\
+    \texttt{bridges} / \texttt{art\_pts} & BA (100K, 400K) & \textbf{21.90 / 26.34 ms} & \texttt{rx} 75.13 / 69.62 ms & \textbf{3.43 / 2.64$\times$} & 非递归 Tarjan lowlink，50 组随机图集合 100\% 重合 \\
+    \texttt{astar} / \texttt{scc} & BA (100K, 400K) & \textbf{26.77 / 12.55 ms} & \texttt{rx} 69.70 / \texttt{pg} 29.13 ms & \textbf{2.60 / 2.32$\times$} & 平坦 \texttt{g\_score} 堆（零 \texttt{DictMap}）与度 0 预剪枝 Tarjan \\
+    \texttt{max\_flow}（Dinic） & DAG (100K, 400K) & \textbf{1,160.97 ms} & \texttt{pg::ford\_fulk} 2,354.66 ms & \textbf{2.03$\times$} & 阻塞流 + 当前弧剪枝；100 组最大流严格等于最小割容量 \\
+    \texttt{betweenness}（精确） & BA (2K, 7,990) & \textbf{67.34 ms} & \texttt{rx::betweenness} 89.61 ms & \textbf{1.33$\times$} & 无锁 Rayon \texttt{fold/reduce} 消除全局 \texttt{RwLock} 争用 \\
+    \texttt{k\_shortest\_paths} & BA (100K, $K=5$) & \textbf{159.69 ms} & \texttt{rx::k\_short}* 190.28 ms & \textbf{1.19$\times$} & 反向 Dijkstra 下界引导 Yen 无环路径序列（\texttt{rx}* 含环标量） \\
+    \texttt{sssp} / \texttt{matching} & 100K / BA 400 & \textbf{79.59 / 6.32 ms} & \texttt{pg} 90.66 / \texttt{rx} 6.95 ms & \textbf{1.14 / 1.10$\times$} & 平坦原对偶 Edmonds Blossom 支持浮点权；220 组零误差 \\
+    \texttt{k\_truss} / \texttt{link\_pred} & BA (100K, 400K) & \textbf{143.61 / 9.20 ms} & \texttt{rx / pg} 未内置 & \textbf{原生独有} & $O(1)$ 双向槽交叉索引三角形剥离与 10 万对并行双指针求交 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
 
 % ============================================================================
 \section{第二部分：物理 GPU 计算轨——性能与数值精度评测}\label{sec:gpu-track}
@@ -749,7 +787,7 @@ TideGraph 废弃了存在 $O(P)$ 串行跳延迟的单向环与人为令牌桶�
     \toprule
     目标执行轨与场景 & 推荐调用入口与引擎配置 & 实测性能甜点与数值精度保障 \\
     \midrule
-    \textbf{第一轨：CPU 多核与核外}\newline 单机通用全算子、严禁漏边共现建图、深层强连通/社区聚类 & \texttt{import\_*} / \texttt{scan\_*} + 默认 \texttt{Engine::Auto} 或 \texttt{Engine::Cpu}（共现开启 IDF \texttt{build\_jaccard}） & 全量 3 构图 + 25 图算子；20K 幂律 Jaccard 快 \textbf{188.9$\times$}、省内存 \textbf{2,485$\times$}；100K HITS/PR/BFS/Leiden 快 \textbf{7.4--38.1$\times$}；对 \texttt{float64} 闭式解 $L_\infty < \epsilon_{\text{f32}}$，Top-100 召回 \textbf{100\%} \\
+    \textbf{第一轨：CPU 多核与核外}\newline 单机通用全算子、严禁漏边共现建图、深层强连通/组合优化/社区聚类 & \texttt{import\_*} / \texttt{scan\_*} + 默认 \texttt{Engine::Auto} 或 \texttt{Engine::Cpu}（共现开启 IDF \texttt{build\_jaccard}） & 全量 3 构图 + 35 原生 CSR 算子；20K 幂律 Jaccard 快 \textbf{188.9$\times$}、省内存 \textbf{2,485$\times$}；同进程较 \texttt{rustworkx-core}/\texttt{petgraph} 快 \textbf{1.10--22.46$\times$}；对 \texttt{float64} 闭式解 $L_\infty < \epsilon_{\text{f32}}$，Top-100 召回 \textbf{100\%} \\
     \textbf{第二轨：物理 GPU 着色器}\newline 同一大图重复执行多轮最短路/谱分析、亿对级 MinHash 粗筛 & 开启 \texttt{--features gpu}，显式指定 \texttt{Engine::Gpu}（\texttt{"wgpu"} / \texttt{"cuda"}），支持 \texttt{scan\_graphar} 核外 GPU & 2 构图 + 8 图算子；100K SSSP/HITS/BFS 快 C \texttt{igraph} \textbf{7.8--8.8$\times$}，\texttt{BackendCache} 热态快 4.24$\times$，核外 GPU PageRank 快核外 CPU 1.26$\times$；无物理卡或不支持算子立即报错不降级 \\
     \textbf{第三轨：分布式计算集群}\newline 单机内存装不下全图、多机并行分片构图或跨机 \texttt{GraphAr} 共享盘分析 & 每机启动单进程 \texttt{tidegraphd --token ...}，客户端 \texttt{connect\_cluster}（或挂载 \texttt{register\_graphscope}） & 自研支持 \textbf{17 个分片算子}；单机分片内存按 $1/P$ 压缩，稀疏边界省 40\% 流量，Worker 直读 \texttt{GraphAr} 省 2.6--3.5$\times$ 跨网字节；17 算子与断点续算对单机真值零偏差 \\
     \bottomrule
@@ -776,7 +814,12 @@ python benchmarks/make_figs_accuracy.py
 cargo run --release --locked -p tidegraph --features gpu,flight,redb,object-store,postgres --example robustness_eval
 python benchmarks/make_figs_robustness.py
 
-# 4. 使用 XeLaTeX 编译技术报告 (运行两遍以同步居中目录与图表交叉引用)
+# 4. 运行 35 项原生 CSR 算子与 rustworkx-core / petgraph 数学对拍（11 组）及同进程 Release 耗时横评
+cargo test --locked -p tidegraph --test rustworkx_parity
+cargo run --release --locked -p tidegraph --example rustworkx_head_to_head
+python benchmarks/make_fig_native_csr.py
+
+# 5. 使用 XeLaTeX 编译技术报告 (运行两遍以同步居中目录与图表交叉引用)
 xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex
 xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex
 \end{lstlisting}

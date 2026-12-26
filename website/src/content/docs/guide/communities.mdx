@@ -1,6 +1,6 @@
 ---
 title: "3.3 连通性与社区发现"
-description: 弱/强连通分量、DAG 拓扑排序、单点故障割点与桥边检测，以及 Leiden、Louvain、LPA 社区聚类、K-Core 核数剥离与度序三角形计数的完整规范。
+description: 弱/强连通分量、DAG 拓扑排序、环路见证提取、割点与桥边检测，以及 Leiden/Louvain/LPA 社区聚类、K-Core/K-Truss 凝聚剥离、贪心顶点着色、链路预测与一般图 Blossom 带权匹配的完整规范。
 ---
 
 除了节点排名与最短路径外，识别网络中的**孤岛分量、环形死循环、单点故障瓶颈**以及**高内聚团伙社区**是图分析的另一半核心任务。
@@ -11,7 +11,8 @@ description: 弱/强连通分量、DAG 拓扑排序、单点故障割点与桥�
 | --- | --- | --- | --- |
 | **`wcc`** | **弱连通分量**（Shiloach-Vishkin 并查集跳指针压缩）：忽略有向边方向，识别整张图分裂成了多少块互不连通的岛屿 | 长度 `N` 的分量编号列表 | CPU、GPU、核外、分布式 |
 | **`scc`** | **强连通分量**（显式堆栈非递归 Tarjan 算法，20 万跳深链零栈溢出）：严格沿有向边找出互相可达的循环回路（循环依赖、资金回流圈） | 长度 `N` 的强连通编号列表 | CPU |
-| **`toposort`** | **DAG 拓扑排序**：为有向无环图（任务编排、编译依赖）输出合法先后执行序列；若存在有向环路则立即返回环检测错误 | 长度 `N` 的有序节点 ID 列表 | CPU |
+| **`toposort`** | **DAG 拓扑排序**：为有向无环图（任务编排、编译依赖）输出合法先后执行序列；若存在有向环路则立即返回环检测错误 | 长度 `N` 的有序节点 ID 列表 | CPU、核外 |
+| **`find_cycle`** | **非递归环路见证提取**：直接提取一条具体的有向或无向简单环路顶点序列（无环时返回 `None` / `nullopt`），6 万跳深链零栈溢出 | `list[int] \| None` | CPU、Flight |
 | **`articulation_points`** | **关键脆弱节点（割点）**：一旦移除该节点，所在连通分量即断成多个子块（微服务与通信网单点故障排查） | 割点节点 ID 列表 | CPU |
 | **`bridges`** | **关键脆弱连边（桥边）**：一旦断开该条边，所在连通分量即分裂（跨网段唯一链路识别） | `[(u, v), ...]` 桥边列表 | CPU |
 
@@ -25,8 +26,12 @@ description: 弱/强连通分量、DAG 拓扑排序、单点故障割点与桥�
 | **`louvain`** | **经典层次模块度聚类**：极速贪心多级聚合，适合快速粗看宏观团块分布 | `resolution=1.0` | `(社区标签列表, 模块度 Q)` | CPU、GraphScope |
 | **`lpa`** | **标签传播聚类（Label Propagation）**：按邻居边权投票快速收敛，适合亿边大图、物理 GPU 或分布式集群极速分群 | `max_iters=30` | `(社区标签列表, 社区总数)` | CPU、GPU、核外、分布式 |
 | **`k_core`** | **核数剥离（K-Core）**：层层剥除低度边缘点，计算每个节点所能留驻的最高核心层 `K`（圈内每人至少有 `K` 个圈内邻居） | — | 长度 `N` 的整数核数列表 | CPU、GPU、核外、分布式 |
+| **`k_truss`** | **边级三角形支撑剥离（K-Truss）**：基于 `O(1)` 双向槽交叉索引计算每条边所属的最大 `k`-truss（圈内每条边至少参与 `k-2` 个圈内三角形，反欺诈紧密团伙提取比 K-Core 更严格） | — | `KTrussOutput`（`max_truss`、`edges`） | CPU、Flight |
 | **`triangles`** | **度序有向化三角形计数**：将无向边定向为低度指向高度的 DAG 消除大户平方级开销，一次算出总三角形数、每点三角形数、局部/平均聚类系数与全局传递性 | — | `TriangleStats` 结构体 | CPU、GPU、分布式 |
 | **`clustering_coefficient`** | **局部聚类系数**：返回每个节点的邻居之间彼此直接相连的比例（`0.0 ~ 1.0`） | — | 长度 `N` 的浮点系数列表 | CPU、GPU、分布式 |
+| **`greedy_coloring`** | **Welsh-Powell 贪心顶点着色**：按度数降序配合 64 位位图指令为相邻节点分配互不冲突的最小颜色编号（并发批次无冲突调度、寄存器分配） | — | `ColoringOutput`（`num_colors`、`colors`） | CPU、Flight |
+| **`link_prediction`** | **并行拓扑链路预测**：在升序 CSR 上并行双指针扫描候选对 `(u, v)`，支持 `"common_neighbors"`、`"jaccard"`、`"adamic_adar"` 与 `"resource_allocation"` 四种经典指标 | `pairs, metric="adamic_adar"` | 与 `pairs` 等长的浮点得分列表 | CPU、Flight |
+| **`max_weight_matching`** | **一般图 Edmonds Blossom 最大权匹配**：在任意非二分图（含奇环与嵌套花）上精确求解总边权最大的一对一配对；`max_cardinality=True` 在最大基数匹配中最大化总权重 | `max_cardinality=False` | `MatchingOutput`（`total_weight`、`pairs`） | CPU、Flight |
 
 ---
 
@@ -54,11 +59,13 @@ comps = g.wcc()
 cut_nodes = g.articulation_points()  # [2, 3]
 cut_edges = g.bridges()              # [(2, 3)]
 
-# 2. Leiden 社区聚类、K-Core 核心层与铁三角统计
+# 2. Leiden 社区聚类、K-Core/K-Truss 凝聚核、贪心着色、链路预测与 Blossom 带权匹配
 labels, modularity = g.leiden(resolution=1.0, objective="modularity")
-cores = g.k_core()
-tri = g.triangles()
-print(f"社区标签={labels}, Q={modularity:.4f}, 割点={cut_nodes}, 桥边={cut_edges}, 总三角形={tri.total_triangles}")
+truss = g.k_truss()
+coloring = g.greedy_coloring()
+pred_scores = g.link_prediction([(0, 4), (1, 3)], metric="adamic_adar")
+matching = g.max_weight_matching(max_cardinality=True)
+print(f"社区={labels}, max_truss={truss.max_truss}, 颜色数={coloring.num_colors}, 匹配权={matching.total_weight}")
 ```
 </Tab>
 <Tab value="Rust">

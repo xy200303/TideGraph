@@ -24,6 +24,14 @@ if TYPE_CHECKING:
     )
 
 
+LinkPredictionMetricName = Literal[
+    "common_neighbors",
+    "jaccard",
+    "adamic_adar",
+    "resource_allocation",
+]
+
+
 @dataclass(frozen=True, slots=True)
 class TriangleStats:
     """Triangle counts and local/global clustering metrics returned by `Graph.triangles()`."""
@@ -33,6 +41,56 @@ class TriangleStats:
     local_clustering: list[float]
     average_clustering: float
     transitivity: float
+
+
+@dataclass(frozen=True, slots=True)
+class BellmanFordOutput:
+    """Negative-weight single-source shortest paths and reachable negative-cycle indicator."""
+
+    has_negative_cycle: bool
+    distances: list[float]
+    predecessors: list[int]
+
+
+@dataclass(frozen=True, slots=True)
+class MaxFlowOutput:
+    """Maximum `s-t` flow value and minimum `s-t` cut source-side vertex membership."""
+
+    max_flow: float
+    source_partition: list[bool]
+
+
+@dataclass(frozen=True, slots=True)
+class TrussEdgeInfo:
+    """Undirected edge `(src < dst)` annotated with its maximum `k`-truss level (`>= 2`)."""
+
+    src: int
+    dst: int
+    trussness: int
+
+
+@dataclass(frozen=True, slots=True)
+class KTrussOutput:
+    """Wang-Cheng triangle-support K-Truss edge decomposition output."""
+
+    max_truss: int
+    edges: list[TrussEdgeInfo]
+
+
+@dataclass(frozen=True, slots=True)
+class ColoringOutput:
+    """Welsh-Powell greedy vertex coloring assignment (`0..num_colors-1`)."""
+
+    num_colors: int
+    colors: list[int]
+
+
+@dataclass(frozen=True, slots=True)
+class MatchingOutput:
+    """General-graph Edmonds Blossom maximum-weight matching output."""
+
+    total_weight: float
+    pairs: list[tuple[int, int, float]]
 
 
 class Graph:
@@ -686,6 +744,100 @@ class Graph:
         engine: EngineName | None = None,
     ) -> list[float]:
         return list(self._graph.clustering_coefficient(engine))
+
+    def bellman_ford(
+        self,
+        source: int,
+        engine: EngineName | None = None,
+    ) -> BellmanFordOutput:
+        has_neg, dists, preds = self._graph.bellman_ford(source, engine)
+        return BellmanFordOutput(
+            has_negative_cycle=bool(has_neg),
+            distances=list(dists),
+            predecessors=list(preds),
+        )
+
+    def k_shortest_paths(
+        self,
+        source: int,
+        target: int,
+        k: int = 5,
+        engine: EngineName | None = None,
+    ) -> list[tuple[float, list[int]]]:
+        raw = self._graph.k_shortest_paths(source, target, k, engine)
+        return [(float(d), list(nodes)) for (d, nodes) in raw]
+
+    def find_cycle(
+        self,
+        source: int | None = None,
+        engine: EngineName | None = None,
+    ) -> list[int] | None:
+        cyc = self._graph.find_cycle(source, engine)
+        return None if cyc is None else list(cyc)
+
+    def max_flow(
+        self,
+        source: int,
+        sink: int,
+        engine: EngineName | None = None,
+    ) -> MaxFlowOutput:
+        flow, part = self._graph.max_flow(source, sink, engine)
+        return MaxFlowOutput(
+            max_flow=float(flow),
+            source_partition=[bool(b) for b in part],
+        )
+
+    def k_truss(
+        self,
+        engine: EngineName | None = None,
+    ) -> KTrussOutput:
+        max_truss, edges = self._graph.k_truss(engine)
+        return KTrussOutput(
+            max_truss=int(max_truss),
+            edges=[
+                TrussEdgeInfo(src=int(u), dst=int(v), trussness=int(tr))
+                for (u, v, tr) in edges
+            ],
+        )
+
+    def greedy_coloring(
+        self,
+        engine: EngineName | None = None,
+    ) -> ColoringOutput:
+        num_colors, colors = self._graph.greedy_coloring(engine)
+        return ColoringOutput(
+            num_colors=int(num_colors),
+            colors=list(colors),
+        )
+
+    def link_prediction(
+        self,
+        pairs: Sequence[tuple[int, int]],
+        metric: LinkPredictionMetricName = "adamic_adar",
+        engine: EngineName | None = None,
+    ) -> list[float]:
+        norm_pairs = [(int(u), int(v)) for (u, v) in pairs]
+        return list(self._graph.link_prediction(norm_pairs, metric, engine))
+
+    def max_weight_matching(
+        self,
+        max_cardinality: bool = False,
+        engine: EngineName | None = None,
+    ) -> MatchingOutput:
+        total_w, pairs = self._graph.max_weight_matching(max_cardinality, engine)
+        return MatchingOutput(
+            total_weight=float(total_w),
+            pairs=[(int(u), int(v), float(w)) for (u, v, w) in pairs],
+        )
+
+    def steiner_tree(
+        self,
+        terminals: Sequence[int],
+        engine: EngineName | None = None,
+    ) -> list[tuple[int, int, float]]:
+        norm_terms = [int(t) for t in terminals]
+        raw = self._graph.steiner_tree(norm_terms, engine)
+        return [(int(u), int(v), float(w)) for (u, v, w) in raw]
 
     def map_edges(
         self,

@@ -4,12 +4,12 @@
   <p><strong>全尺度图计算与信息挖掘引擎。</strong></p>
   <p>
     一个 <code>Graph</code> 句柄同时接住 6 个节点的玩具图和 100 亿条边的归档；直读 CSV / PostgreSQL（<code>COPY</code> 与 <code>pgvector</code>）/ GraphAr / Arrow IPC，<br />
-    在 CPU 或 GPU 上跑 26 个内置算子或自定义连边与消息传播规则，Rust、Python、C/C++、Go 四种语言共用同一个引擎。
+    在 CPU 或 GPU 上跑 35 个原生 CSR 算子或自定义连边与消息传播规则，Rust、Python、C/C++、Go 四种语言共用同一个引擎。
   </p>
 
   <p>
     <a href="https://tg.xyun.dev"><img src="https://img.shields.io/badge/website-tg.xyun.dev-0a0a0a?style=flat-square" alt="Website" /></a>
-    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.5.3-18181b?style=flat-square" alt="Release v0.5.3" /></a>
+    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.5.4-18181b?style=flat-square" alt="Release v0.5.4" /></a>
     <a href="https://pypi.org/project/tidegraph/"><img src="https://img.shields.io/badge/PyPI-tidegraph-18181b?style=flat-square" alt="PyPI" /></a>
     <img src="https://img.shields.io/badge/Core-Rust_%2B_C99_ABI-18181b?style=flat-square" alt="Rust + C99 ABI" />
     <img src="https://img.shields.io/badge/GPU-CUDA_PTX_%7C_Vulkan_%7C_DX12_%7C_Metal-27272a?style=flat-square" alt="CUDA PTX | Vulkan | DX12 | Metal" />
@@ -31,7 +31,7 @@
 
 ---
 
-> **可插拔计算后端、单端口同源 `TideGraphService` gRPC + `Apache Arrow Flight`、PostgreSQL 二进制流直连（含 `pgvector`）、防爆窗 `ContextSubgraph` 与时序因果 `CausalSubgraph`、`RoaringBitmap` 位图过滤、`redb` 本地字典、`object_store` 对象存储分片 + 132 函数 C ABI** —— CPU（`tg-kernels-cpu`、`tg-analytics-cpu`）、物理 GPU
+> **可插拔计算后端、单端口同源 `TideGraphService` gRPC + `Apache Arrow Flight`、PostgreSQL 二进制流直连（含 `pgvector`）、防爆窗 `ContextSubgraph` 与时序因果 `CausalSubgraph`、`RoaringBitmap` 位图过滤、`redb` 本地字典、`object_store` 对象存储分片 + 141 函数 C ABI** —— CPU（`tg-kernels-cpu`、`tg-analytics-cpu` 35 个零外部算法依赖原生 CSR 算子）、物理 GPU
 > （`tg-kernels-gpu`、`tg-analytics-gpu`，覆盖精确 PPJoin `build_jaccard`、`f16` 混合精度余弦 KNN、
 > `triangles`、`k_core`、`lpa` 以及自定义连边 `@edge_kernel` 与消息传播 `propagate` 共 17 个 GPU 算子）、GraphScope（`tg.backends.register_graphscope`）与纯 Arrow Flight 分布式网格
 > `tg-distributed`（`tidegraphd --listen` / `python -m tidegraph worker`，支持多级粗化分布式 `Leiden` 与两阶段 Hash Shuffle）统一挂载到 `BackendRegistry`。支持免装 `libpq` 的 PostgreSQL 原生二进制 `COPY` 流式读写（`import_pg`、`scan_pg`、`load_vectors_pg` 直拉 `pgvector` 向量、`export_pg` 秒级回写结果表）、多租户强一致读水位图空间（`space.head_seq` + `min_required_seq` Read-Your-Writes、`ArcSwap` 无锁 MVCC 快照与闲置 `mmap` 休眠唤醒）、面向大模型的防爆窗核心子图 `ContextSubgraph` 与跨跳单调时序因果子图 `CausalSubgraph`、直读 S3/OSS/COS 的 `import_graphar_uri`、跨语言标准 32 位 `RoaringBitmap` 零拷贝位图过滤算子（`*_roaring`）、纯 Rust 嵌入式 `redb` MVCC 多空间节点字典与水位线（`LocalMetaStore` / `MetaStore`）、单端口同时承载 `TideGraphService` 强类型 gRPC + `Apache Arrow Flight` + `/readyz` 探针与 Go `CGO_ENABLED=0` 同连接池客户端（`tidegraphd --listen` + `Dial`）、按节点特征自定义规则连边（`build_edges` / `build_from_kernel`）、
@@ -73,8 +73,8 @@
 | 语言 | 命令 | 说明 |
 | --- | --- | --- |
 | Python | `pip install tidegraph` | 预编译 `abi3` 轮子覆盖 Linux `x86_64`/`aarch64`、macOS `arm64`/`x86_64`、Windows `x64` 及 sdist（内置 CPU SIMD、`wgpu`、动态 CUDA PTX、PostgreSQL 二进制流连接器、`redb` `MetaStore`、`object_store` 对象存储与 Arrow Flight 分布式网格） |
-| Rust | `tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.5.2" }` | 可选特性：`gpu`、`postgres`、`redb`、`object-store`、`flight`；尚未发布到 crates.io |
-| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.5.3` | 默认 `CGO_ENABLED=0` 即支持 `Dial`（单连接池共享 `TideGraphService` gRPC 与 Apache Arrow Flight）及 `EncodeRoaring`；本地嵌入模式另需 `-tags tidegraph_cgo` 与 `libtidegraph_ffi` |
+| Rust | `tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.5.4" }` | 可选特性：`gpu`、`postgres`、`redb`、`object-store`、`flight`；尚未发布到 crates.io |
+| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.5.4` | 默认 `CGO_ENABLED=0` 即支持 `Dial`（单连接池共享 `TideGraphService` gRPC 与 Apache Arrow Flight）及 `EncodeRoaring`；本地嵌入模式另需 `-tags tidegraph_cgo` 与 `libtidegraph_ffi` |
 | C / C++ | `cmake -S sdks/cpp -B build/cpp && cmake --build build/cpp` | GitHub Releases 提供预编译 `tidegraphd` + `libtidegraph_ffi` + CMake 归档包，也可直接从源码构建 |
 | Docker（`tidegraphd`） | `docker pull xy200303/tidegraph:latest` | 多架构（`linux/amd64`、`linux/arm64`）独立计算服务镜像，单端口同时提供 `TideGraphService` gRPC、Apache Arrow Flight 与 `/readyz` 探针（同步发布于 `ghcr.io/xy200303/tidegraph:latest`，编排示例见 [`deploy/docker-compose.yml`](deploy/docker-compose.yml)） |
 
@@ -166,15 +166,16 @@ std::span<const int64_t> indptr = g.as_indptr();
 
 ### 算子
 
-25 个算子，四种 SDK 都能调：
+35 个原生 CSR 算子，四种 SDK 都能调：
 
 - **中心度**：`degree_centrality`、`eigenvector_centrality`、`katz_centrality`、`pagerank`、`ppr`、
   `implicit_ppr`、`hits`、`betweenness_centrality`、`closeness_centrality`、`harmonic_centrality`。
-- **遍历与路径**：`bfs`、`sssp`、`astar`。
-- **连通与结构**：`wcc`、`scc`、`toposort`、`mst`、`articulation_points`、`bridges`、`k_core`、
+- **遍历与路径**：`bfs`、`sssp`、`bellman_ford`（负权最短路与可达负权环检测，支持内存与核外流）、`astar`、`k_shortest_paths`（反向 Dijkstra 下界加速 Yen 精确无环前 K 短路）。
+- **连通、环路与结构**：`wcc`、`scc`、`toposort`、`find_cycle`（显式栈安全有向/无向环路提取）、`mst`、`steiner_tree`、`articulation_points`、`bridges`、`k_core`、`k_truss`、
   `triangles`、`clustering_coefficient`。
+- **网络流、匹配、着色与链路预测**：`max_flow`（Dinic 阻塞流与最小割划分）、`max_weight_matching`（一般非二分图 Edmonds Blossom 最大权匹配）、`greedy_coloring`（Welsh-Powell 位集顶点着色）、`link_prediction`（`CommonNeighbors`、`Jaccard`、`AdamicAdar`、`ResourceAllocation` 并行双指针评分）。
 - **社区发现**：`leiden`（Modularity 或 CPM）、`louvain`、`lpa`。
-- **拓扑查询**：`degree`、`degrees`、`neighbors`、`has_edge`、`edge_weight`、`subgraph`、`transpose`、
+- **拓扑查询**：`degree`、`degrees`、`neighbors`、`has_edge`、`edge_weight`、`subgraph`、`context_subgraph`、`causal_subgraph`、`transpose`、
   `induced_subgraph`、`filter_edges`、`degree_histogram`。
 
 度数、ego 网络和边查询在排序 CSR 上是 `O(1)` 或 `O(log d)`；对磁盘分块图做 `subgraph` 时只读种子
@@ -214,7 +215,7 @@ std::span<const int64_t> indptr = g.as_indptr();
 ## 分轨性能（CPU / GPU / 分布式）
 
 单机实测：AMD Ryzen 7 H 255（8C/16T，Zen 4 AVX-512）、Radeon 780M（RDNA 3，`wgpu`）、48 GB DDR5、
-Windows x64、`rustc 1.98 --release`。完整 26 页分轨与极端边界鲁棒性技术报告见
+Windows x64、`rustc 1.98 --release`。完整 28 页分轨与极端边界鲁棒性技术报告见
 [`docs/benchmarks/tidegraph_benchmark_report.pdf`](docs/benchmarks/tidegraph_benchmark_report.pdf)。
 
 | 执行轨 | 负载 | TideGraph | 基线 | 实测结果 |
@@ -223,6 +224,7 @@ Windows x64、`rustc 1.98 --release`。完整 26 页分轨与极端边界鲁棒�
 | **CPU** | 幂律 Jaccard，2 万点 / 2 亿对 | 85.5 ms | SciPy `B@B.T` 16,157 ms | **快 188.9 倍，峰值内存省 2,485 倍**（`1.22 MB` vs `3.03 GB`） |
 | **CPU** | 余弦 KNN，2 万 × 256，Top-32 | 1,786 ms | scikit-learn 9,269 ms | **快 5.2 倍，内存省 1,234 倍** |
 | **CPU** | HITS / PageRank / BFS / Leiden，10 万点 | 92.6 / 11.9 / 3.82 / 986 ms | C igraph 3,526 / 212 / 61 / 7,341 ms | **快 38.1 / 17.8 / 16.0 / 7.4 倍** |
+| **CPU** | 同进程原生 CSR 对标 `rustworkx-core 0.18` / `petgraph 0.8`（17 算子） | `k_core` 16.0 / `steiner` 46.7 / `bf` 91.5 ms | `rx` 358.6 / 417.3 / 500.5 ms | **17 项全部更快（`1.10×–22.46×`）**，运行时零 `rustworkx` 依赖 |
 | **GPU** | SSSP / HITS / BFS（`wgpu` 热态），10 万点 | 32.8 / 445.6 / 7.84 ms | C igraph 288 / 3,526 / 61.2 ms | **快 8.8 / 7.9 / 7.8 倍**（显存缓存热态快 `4.24×`） |
 | **GPU** | 64B MinHash（`wgpu`），4 万点 / 8 亿对 | 1,327 ms | 16 线程 CPU 3,063 ms | **快 2.31 倍**；核外 GPU PageRank 较核外 CPU 快 **1.26 倍** |
 | **分布式** | `tidegraphd` Arrow Flight 集群（2–8 分区），10 万点 | 单机 `1/P` 内存（P=8 仅 `1.10 MB`） | 全向量广播 / 单机 igraph | **边界裁剪省 40% 流量**；`GraphAr` 直读**省 2.6–3.5 倍跨网字节**；4 节点余弦 KNN **较单机快 1.24 倍** |
@@ -231,7 +233,7 @@ Windows x64、`rustc 1.98 --release`。完整 26 页分轨与极端边界鲁棒�
 
 | 执行轨 | 覆盖范围 | 基准答案 | 实测结果 |
 | --- | --- | --- | --- |
-| **CPU** | 12 个谱与中心度 + 12 个离散算子 + SBM | `numpy.linalg.solve`（`float64`）、NetworkX、C igraph | `L∞ ≤ 8.66e-8 < ε_f32`，**Top-100 召回 100%**；Jaccard `11,832/11,832` 与余弦 `32,000/32,000`（`F1 = 100%`）；SBM 模块度对齐 5 位小数 |
+| **CPU** | 35 个原生 CSR 算子（连续中心度、Blossom、Dinic、K-Truss、Yen） | `numpy.linalg.solve`（`float64`）、`rustworkx-core`、NetworkX、C igraph | `L∞ ≤ 8.66e-8 < ε_f32`，**Top-100 召回 100%**；220 组非二分图 Blossom 对偶认证解、100 组最大流最小割、60 组 K-Truss 与 35 组 Yen 全路径穷举 **100% 精确一致** |
 | **GPU** | 全部 10 个 GPU 算子（VRAM 常驻与核外 GPU） | `float64` 闭式解、SciPy、CPU 基准 | `L∞ ≤ 1.10e-7`，**Top-100 召回 100%**；`BFS 3200/3200`、`WCC ARI = 1.0`、`Cosine F1 = 100%`、`MinHash` 与 CPU 100% 逐位一致 |
 | **分布式** | 全部 17 个分片算子（3 节点 `tidegraphd` Arrow Flight） | `float64` 闭式解与单机 CPU | 全部 3 个构图算子、`Katz`、`HITS`、`K-Core`、`LPA (ΔQ = 0)`、`Triangles 727/727`、`GraphAr` 直读以及**超步断点中断恢复（`Δ = 0.0`）**零偏差 |
 
@@ -242,13 +244,13 @@ CPU、`wgpu`、核外流式三条轨道在 `tests/parity/` 里互相对照；Pyt
 
 | | Rust | Python | C ABI | C++ | Go |
 | --- | --- | --- | --- | --- | --- |
-| 算子 | 25 | 25 | 25 | 25 | 25 |
+| 算子 | 35 | 35 | 35 | 35 | 35 |
 | 错误 | `tidegraph::Error` | `TideGraphError` + 5 个子类 | `TgStatus` | `tidegraph::Error`（带 `TgStatus`） | `*StatusError` |
 | 批量传输 | 零拷贝 `&[f32]` | 零拷贝 `BufferView`（`__dlpack__`、`__array_interface__`、`__arrow_c_array__`）、`import_arrow`、`to_scipy_csr`、`to_pyg_data` | Arrow C Data Interface、`Tg*Buffer` | `std::span` 视图 | 拷进 Go 切片 |
 | 长耗时调用 | 原生 | 释放 GIL | 原生 | 原生 | 原生 |
 | 句柄释放 | `Drop` | `Drop` | `tg_*_free` | 只可移动的 RAII | `Close()` + finalizer |
 
-每次失败都带类型化状态码，只有错误文本是字符串。C ABI 共 132 个函数，`scripts/check_abi.py` 保证头
+每次失败都带类型化状态码，只有错误文本是字符串。C ABI 共 141 个函数，`scripts/check_abi.py` 保证头
 文件、Rust 导出和 Go 里的头文件副本三者一致。
 
 ## 仓库结构
@@ -256,7 +258,7 @@ CPU、`wgpu`、核外流式三条轨道在 `tests/parity/` 里互相对照；Pyt
 ```text
 TideGraph/
 ├── Cargo.toml                  # workspace、严格 clippy 门禁与纯 CPU 默认构建成员
-├── include/tidegraph.h         # C99 ABI，132 个函数，与 tg-ffi 逐符号对齐
+├── include/tidegraph.h         # C99 ABI，141 个函数，与 tg-ffi 逐符号对齐
 ├── crates/
 │   ├── tidegraph/              # 对外 Rust 门面（use tidegraph as tg）
 │   ├── model/                  # GraphView、Fragment、BackingKind、类型擦除 BackendCache
@@ -264,7 +266,7 @@ TideGraph/
 │   ├── core/                   # 64B CSR、SnapshotSpace MVCC、Context/CausalSubgraph、PG/GraphAr/IPC
 │   ├── kernels-cpu/            # PPJoin Jaccard、DOPH MinHash、pulp 分块余弦 GEMM
 │   ├── kernels-gpu/            # 独立 GPU 构图核（cudarc PTX + wgpu WGSL）
-│   ├── analytics-cpu/          # 26+ 个纯 CPU 算子、中心度套件、Leiden/Louvain/LPA
+│   ├── analytics-cpu/          # 35 个原生 CSR 算子、中心度、Blossom、Dinic、Leiden/Louvain/LPA
 │   ├── analytics-gpu/          # 独立 GPU 分析核（超节点协作 Workgroup WGSL + 核外流式）
 │   ├── runtime/                # 双态 Graph 句柄、四级 Engine 路由、原子断点
 │   ├── distributed/            # Arrow Flight DoExchange 对等网格、两阶段 Shuffle、多级分布式 Leiden

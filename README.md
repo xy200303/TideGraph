@@ -4,12 +4,12 @@
   <p><strong>All-scale graph computing and information mining engine.</strong></p>
   <p>
     One <code>Graph</code> type for a 6-node toy and a 10-billion-edge archive. Load CSV, PostgreSQL (<code>COPY</code> &amp; <code>pgvector</code>), GraphAr or Arrow IPC,<br />
-    run 26 operators or custom edge/message kernels on CPU or GPU, and reach the same engine from Rust, Python, C/C++ and Go.
+    run 35 native CSR operators or custom edge/message kernels on CPU or GPU, and reach the same engine from Rust, Python, C/C++ and Go.
   </p>
 
   <p>
     <a href="https://tg.xyun.dev"><img src="https://img.shields.io/badge/website-tg.xyun.dev-0a0a0a?style=flat-square" alt="Website" /></a>
-    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.5.3-18181b?style=flat-square" alt="Release v0.5.3" /></a>
+    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.5.4-18181b?style=flat-square" alt="Release v0.5.4" /></a>
     <a href="https://pypi.org/project/tidegraph/"><img src="https://img.shields.io/badge/PyPI-tidegraph-18181b?style=flat-square" alt="PyPI" /></a>
     <img src="https://img.shields.io/badge/Core-Rust_%2B_C99_ABI-18181b?style=flat-square" alt="Rust + C99 ABI" />
     <img src="https://img.shields.io/badge/GPU-CUDA_PTX_%7C_Vulkan_%7C_DX12_%7C_Metal-27272a?style=flat-square" alt="CUDA PTX | Vulkan | DX12 | Metal" />
@@ -31,7 +31,7 @@
 
 ---
 
-> **Pluggable backends, single-port `TideGraphService` gRPC + `Apache Arrow Flight`, PostgreSQL binary `COPY` + `pgvector`, `ContextSubgraph` & `CausalSubgraph`, `RoaringBitmap` masks, `redb` MVCC metadata, `object_store` GraphAr & 132-symbol C ABI** — CPU (`tg-kernels-cpu`, `tg-analytics-cpu`), physical GPU
+> **Pluggable backends, single-port `TideGraphService` gRPC + `Apache Arrow Flight`, PostgreSQL binary `COPY` + `pgvector`, `ContextSubgraph` & `CausalSubgraph`, `RoaringBitmap` masks, `redb` MVCC metadata, `object_store` GraphAr & 141-symbol C ABI** — CPU (`tg-kernels-cpu`, `tg-analytics-cpu` with 35 native CSR operators and zero external algorithm dependencies), physical GPU
 > (`tg-kernels-gpu`, `tg-analytics-gpu`, 17 GPU operators including exact PPJoin `build_jaccard`, `f16`
 > Cosine KNN, `triangles`, `k_core`, `lpa`, plus custom `@edge_kernel` construction and `propagate`), GraphScope (`tg.backends.register_graphscope`), and the
 > Arrow Flight `tg-distributed` worker mesh (`tidegraphd --listen` / `python -m tidegraph worker`) plug into one
@@ -75,8 +75,8 @@ One `Graph` handle spans every scale without boilerplate `Context` objects or ma
 | Language | Command | Notes |
 | --- | --- | --- |
 | Python | `pip install tidegraph` | Prebuilt `abi3` wheels for Linux `x86_64`/`aarch64`, macOS `arm64`/`x86_64`, and Windows `x64`, plus sdist (bundles CPU SIMD, `wgpu`, dynamic CUDA PTX, PostgreSQL binary `COPY`, `redb` `MetaStore`, `object_store` GraphAr URI, and Arrow Flight worker mesh). |
-| Rust | `tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.5.2" }` | Optional Cargo features: `gpu`, `postgres`, `redb`, `object-store`, `flight`. Not on crates.io yet. |
-| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.5.3` | Default `CGO_ENABLED=0` includes `Dial` (shared-connection `TideGraphService` gRPC + Apache Arrow Flight) & `EncodeRoaring`; in-process mode adds `-tags tidegraph_cgo` and `libtidegraph_ffi`. |
+| Rust | `tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.5.4" }` | Optional Cargo features: `gpu`, `postgres`, `redb`, `object-store`, `flight`. Not on crates.io yet. |
+| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.5.4` | Default `CGO_ENABLED=0` includes `Dial` (shared-connection `TideGraphService` gRPC + Apache Arrow Flight) & `EncodeRoaring`; in-process mode adds `-tags tidegraph_cgo` and `libtidegraph_ffi`. |
 | C / C++ | `cmake -S sdks/cpp -B build/cpp && cmake --build build/cpp` | Prebuilt `tidegraphd` + `libtidegraph_ffi` + CMake archives on GitHub Releases, or build from source. |
 | Docker (`tidegraphd`) | `docker pull xy200303/tidegraph:latest` | Multi-arch (`linux/amd64`, `linux/arm64`) single-port `TideGraphService` gRPC + Apache Arrow Flight + `/readyz` server (also on `ghcr.io/xy200303/tidegraph:latest`; see [`deploy/docker-compose.yml`](deploy/docker-compose.yml)). |
 
@@ -168,17 +168,18 @@ std::span<const int64_t> indptr = g.as_indptr();
 
 ### Operators
 
-25 operators, available from all four SDKs:
+35 native CSR operators, available from all four SDKs:
 
 - **Centrality**: `degree_centrality`, `eigenvector_centrality`, `katz_centrality`, `pagerank`,
   `ppr`, `implicit_ppr`, `hits`, `betweenness_centrality`, `closeness_centrality`,
   `harmonic_centrality`.
-- **Traversal and paths**: `bfs`, `sssp`, `astar`.
-- **Connectivity and structure**: `wcc`, `scc`, `toposort`, `mst`, `articulation_points`, `bridges`,
-  `k_core`, `triangles`, `clustering_coefficient`.
+- **Traversal and paths**: `bfs`, `sssp`, `bellman_ford` (negative weights & negative-cycle detection, RAM + out-of-core), `astar`, `k_shortest_paths` (Reverse-Dijkstra guided Yen loopless Top-K).
+- **Connectivity, cycles and structure**: `wcc`, `scc`, `toposort`, `find_cycle` (stack-safe directed & undirected witness), `mst`, `steiner_tree`, `articulation_points`, `bridges`,
+  `k_core`, `k_truss`, `triangles`, `clustering_coefficient`.
+- **Flows, matching, coloring and link prediction**: `max_flow` (Dinic + min `s-t` cut), `max_weight_matching` (general-graph Edmonds Blossom), `greedy_coloring` (Welsh-Powell bitset), `link_prediction` (`CommonNeighbors`, `Jaccard`, `AdamicAdar`, `ResourceAllocation`).
 - **Community**: `leiden` (modularity or CPM), `louvain`, `lpa`.
 - **Topology queries**: `degree`, `degrees`, `neighbors`, `has_edge`, `edge_weight`, `subgraph`,
-  `transpose`, `induced_subgraph`, `filter_edges`, `degree_histogram`.
+  `context_subgraph`, `causal_subgraph`, `transpose`, `induced_subgraph`, `filter_edges`, `degree_histogram`.
 
 Degrees, ego networks and edge lookups are `O(1)` or `O(log d)` on the sorted CSR; `subgraph` on a
 disk-scanned graph reads only the chunks the seed frontier touches.
@@ -228,7 +229,7 @@ The fourth priority level is the `TIDEGRAPH_ENGINE` environment variable, after 
 ## Performance (by Execution Track)
 
 Measured on one workstation: AMD Ryzen 7 H 255 (8C/16T, Zen 4 AVX-512), Radeon 780M (RDNA 3, `wgpu`),
-48 GB DDR5, Windows x64, `rustc 1.98 --release`. Full 26-page track-organized & adversarial robustness report:
+48 GB DDR5, Windows x64, `rustc 1.98 --release`. Full 28-page track-organized & adversarial robustness report:
 [`docs/benchmarks/tidegraph_benchmark_report.pdf`](docs/benchmarks/tidegraph_benchmark_report.pdf).
 
 | Track | Workload | TideGraph | Baseline | Result |
@@ -237,6 +238,7 @@ Measured on one workstation: AMD Ryzen 7 H 255 (8C/16T, Zen 4 AVX-512), Radeon 7
 | **CPU** | Power-law Jaccard, 20K nodes / 200M pairs | 85.5 ms | SciPy `B@B.T` 16,157 ms | **188.9× faster, 2,485× less peak RAM** (`1.22 MB` vs `3.03 GB`) |
 | **CPU** | Cosine KNN, 20K × 256, Top-32 | 1,786 ms | scikit-learn 9,269 ms | **5.2× faster, 1,234× less RAM** |
 | **CPU** | HITS / PageRank / BFS / Leiden, 100K / 1M | 92.6 / 11.9 / 3.82 / 986 ms | C igraph 3,526 / 212 / 61 / 7,341 ms | **38.1× / 17.8× / 16.0× / 7.4× faster** |
+| **CPU** | Same-process native CSR vs `rustworkx-core 0.18` / `petgraph 0.8` (17 ops) | `k_core` 16.0 / `steiner` 46.7 / `bf` 91.5 ms | `rx` 358.6 / 417.3 / 500.5 ms | **All 17 faster (`1.10×–22.46×`)**; zero runtime `rustworkx` dependency |
 | **GPU** | SSSP / HITS / BFS (`wgpu` VRAM hot), 100K / 1M | 32.8 / 445.6 / 7.84 ms | C igraph 288 / 3,526 / 61.2 ms | **8.8× / 7.9× / 7.8× faster** (`4.24×` hot cache gain) |
 | **GPU** | 64B MinHash (`wgpu`), 40K nodes / 800M pairs | 1,327 ms | 16T CPU SIMD 3,063 ms | **2.31× faster**; OOC GPU PageRank beats OOC CPU by **1.26×** |
 | **Distributed** | `tidegraphd` Arrow Flight mesh (2–8 partitions), 100K | `1/P` shard RAM (`1.10 MB`@P=8) | Full-vector broadcast / C igraph | **−40% boundary traffic**; **2.6–3.5× less wire bytes** via direct `GraphAr`; 4-worker Cosine KNN **1.24× faster than 1-node** |
@@ -245,7 +247,7 @@ Measured on one workstation: AMD Ryzen 7 H 255 (8C/16T, Zen 4 AVX-512), Radeon 7
 
 | Track | Scope | Oracle | Result |
 | --- | --- | --- | --- |
-| **CPU** | 12 spectral & centrality + 12 discrete + SBM | `numpy.linalg.solve` (`float64`), NetworkX, C igraph | `L∞ ≤ 8.66e-8 < ε_f32`, **100% Top-100 recall**; Jaccard `11,832/11,832` & Cosine `32,000/32,000` (`F1 = 100%`); SBM `Q` matches to 5 decimals |
+| **CPU** | 35 native CSR ops (spectral, discrete, Blossom, Dinic, K-Truss, Yen) | `numpy.linalg.solve` (`float64`), `rustworkx-core`, NetworkX, C igraph | `L∞ ≤ 8.66e-8 < ε_f32`, **100% Top-100 recall**; 220 certified non-bipartite Blossom trials, 100 Dinic Max-Flow == Min-Cut proofs, 60 K-Truss & 35 Yen DFS oracles **100% exact** |
 | **GPU** | All 10 GPU operators (VRAM cached & OOC GPU) | `float64` closed form, SciPy, CPU reference | `L∞ ≤ 1.10e-7`, **100% Top-100 recall**; `BFS 3200/3200`, `WCC ARI = 1.0`, `Cosine F1 = 100%`, `MinHash` 100% bitwise equal to CPU |
 | **Distributed** | All 17 sharded operators (`tidegraphd` 3-worker Arrow Flight) | `float64` closed form & single-node CPU | **0.0 divergence** on all 3 `build_*`, `Katz`, `HITS`, `K-Core`, `LPA (ΔQ = 0)`, `Triangles 727/727`, direct `GraphAr` load, and **checkpoint interruption/resume (`Δ = 0.0`)** |
 
@@ -256,14 +258,14 @@ Python, Go and C++ suites assert the same canonical numbers for one fixture.
 
 | | Rust | Python | C ABI | C++ | Go |
 | --- | --- | --- | --- | --- | --- |
-| Operators | 25 | 25 | 25 | 25 | 25 |
+| Operators | 35 | 35 | 35 | 35 | 35 |
 | Errors | `tidegraph::Error` | `TideGraphError` + 5 subclasses | `TgStatus` | `tidegraph::Error` (holds `TgStatus`) | `*StatusError` |
 | Bulk transfer | zero-copy `&[f32]` | zero-copy `BufferView` (`__dlpack__`, `__array_interface__`, `__arrow_c_array__`), `import_arrow`, `to_scipy_csr`, `to_pyg_data` | Arrow C Data Interface, `Tg*Buffer` | `std::span` views | CUDA-free copies into Go slices |
 | Long calls | native | release the GIL | native | native | native |
 | Handles | `Drop` | `Drop` | `tg_*_free` | move-only RAII | `Close()` plus finalizer |
 
 Every failed call carries a typed status; nothing is stringly-typed except the message. The C ABI
-declares 132 functions, and `scripts/check_abi.py` keeps the header, the Rust exports and the Go copy
+declares 141 functions, and `scripts/check_abi.py` keeps the header, the Rust exports and the Go copy
 in step.
 
 ## Repository layout
@@ -271,7 +273,7 @@ in step.
 ```text
 TideGraph/
 ├── Cargo.toml                  # workspace, strict clippy gates, CPU-only default-members
-├── include/tidegraph.h         # C99 ABI, 132 functions, checked against tg-ffi
+├── include/tidegraph.h         # C99 ABI, 141 functions, checked against tg-ffi
 ├── crates/
 │   ├── tidegraph/              # public Rust facade (use tidegraph as tg)
 │   ├── model/                  # GraphView, Fragment, BackingKind, type-erased BackendCache
@@ -279,7 +281,7 @@ TideGraph/
 │   ├── core/                   # 64B CSR, SnapshotSpace MVCC, Context/CausalSubgraph, PG/GraphAr/IPC
 │   ├── kernels-cpu/            # PPJoin Jaccard, DOPH MinHash, pulp tiled cosine GEMM
 │   ├── kernels-gpu/            # isolated GPU construction kernels (cudarc PTX + wgpu WGSL)
-│   ├── analytics-cpu/          # 26+ CPU operators, centrality suite, Leiden/Louvain/LPA
+│   ├── analytics-cpu/          # 35 native CSR operators, centrality, Blossom, Dinic, Leiden/Louvain/LPA
 │   ├── analytics-gpu/          # isolated GPU analytics (hub-cooperative WGSL + out-of-core stream)
 │   ├── runtime/                # dual-state Graph handle, 4-level Engine routing, checkpoints
 │   ├── distributed/            # Arrow Flight DoExchange P2P mesh, 2-stage shuffle, coarsened Leiden

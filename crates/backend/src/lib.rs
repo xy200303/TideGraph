@@ -38,7 +38,9 @@ pub use topk_heap::{
     NeighborCandidate, TopKHeapWorkspace, is_better_candidate, update_row_topk_heap_inplace,
 };
 pub use types::{
-    CommunityResult, EntityAllReduceHook, HitsResult, ImplicitPprResult, PageRankResult,
-    QualityObjective, SimilarityMode, TriangleResult, UNREACHABLE_HOP, VectorPrecision,
-    compact_labels_inplace, f16_bits_to_f32, f32_to_f16_bits, pack_f16x2_rows,
+    BellmanFordResult, ColoringResult, CommunityResult, EntityAllReduceHook, HitsResult,
+    ImplicitPprResult, KTrussResult, LinkPredictionMetric, MatchingResult, MaxFlowResult,
+    PageRankResult, QualityObjective, ShortestPath, SimilarityMode, TriangleResult, TrussEdge,
+    UNREACHABLE_HOP, VectorPrecision, compact_labels_inplace, f16_bits_to_f32, f32_to_f16_bits,
+    pack_f16x2_rows,
 };

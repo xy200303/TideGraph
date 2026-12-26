@@ -44,7 +44,7 @@ TideGraph 没有发明任何只有自己能读的私有磁盘格式：
 
 ### B. 本地跨语言绑定选型：纯 C99 ABI + Arrow C Data Interface
 
-- **为什么不走 C++ ABI 做跨语言底座？** C++ 存在编译器名字修饰（Name Mangling）、STL 内存布局不兼容和跨边界异常崩溃问题。TideGraph 统一收敛到 **132 符号纯 C99 头文件（`include/tidegraph.h`）+ `std::panic::catch_unwind` 隔离**。
+- **为什么走纯 C99 ABI 而不走 C++ ABI？** C++ 存在编译器名字修饰（Name Mangling）、STL 内存布局不兼容和跨边界异常崩溃问题。TideGraph 统一收敛到 **141 符号纯 C99 头文件（`include/tidegraph.h`）+ `std::panic::catch_unwind` 隔离**。
 - **大数组怎么避免跨语言拷贝？** 统一走 ABI 永久冻结的工业标准 **`Apache Arrow C Data Interface`**（`ArrowArray` / `ArrowSchema`）以及深度学习标准 **`DLPack`**，让 Rust 算出的数组可以直接零拷贝变成 Python 的 `numpy.ndarray`、`pyarrow.Array`、`polars.Series`、`torch.Tensor` 或 C++20 的 `std::span`。
 - **Python 打包为什么选 `PyO3 abi3 + maturin`？** 开启 `abi3-py310` 后，每个操作系统只需构建**唯一一个通用二进制轮子**，即可同时运行在 Python 3.10、3.11、3.12、3.13、3.14 上，彻底告别每个 Python 小版本重新编译的发布负担。
 
@@ -66,7 +66,7 @@ TideGraph 没有发明任何只有自己能读的私有磁盘格式：
 ### 1. CPU 计算与经典图论算法（100% 纯 Rust + 严格剔除 `GPL` 传染性依赖）
 
 - **许可证洁癖（排除 C `igraph` 与 `libleidenalg`）**：著名的 C 语言 `igraph` 和 `libleidenalg` 均采用具有强传染性的 **`GPL` 许可证**，一旦静态或动态链接就会污染商业闭源服务与 `Apache-2.0 / MIT` 发行版。TideGraph 全仓依赖严格限制为 **`MIT` / `Apache-2.0` / `BSD`**。
-- **零拷贝复用 `rustworkx-core` + `petgraph::visit`**：对于精确 Brandes 介数中心度、启发式 `A*`、Kruskal 最小生成树、Hopcroft-Tarjan 割点与桥边这类串行边界条件极多、已有成熟工业实现的算法，我们在 `CsrGraph` 上直接实现了 `petgraph::visit` 访问 Trait，**0 字节内存拷贝**直接驱动 IBM Qiskit 团队维护的 `rustworkx-core`（`Apache-2.0`）；而把自研精力全部投入到 `rustworkx` 没有的 **多核并行 Pull-CSC PageRank/PPR/HITS、方向优化 BFS、并行 `Δ`-Stepping SSSP、Afforest WCC、多级并行 Leiden（Modularity/CPM）、度序 DAG 三角形与核外流式核** 上。
+- **35 项算子 100% 原生 CSR 实现（零外部图库运行时委托）**：通用图算法库（如 `rustworkx-core` 与 `petgraph`）基于双向邻接链表设计，在热路径中大量依赖 `HashMap`/`HashSet` 分配与全局锁（例如 `rustworkx-core` 的 `betweenness_centrality` 在每个源点结束后争用同一把全局 `RwLock`，`core_number` 构造 `DictMap<NodeId, HashSet>` 且不支持自环与重边）。`tg-analytics-cpu` 的全部 35 项算子均直接在 64 字节对齐的连续 CSR 数组上用预分配平坦工作区实现，同进程实测在 17 项同口径算子上较 `rustworkx-core 0.18` / `petgraph 0.8` 快 **1.10 ~ 22.46 倍**（如 `k_core` 快 **22.46 倍**、`steiner_tree` 快 **8.94 倍**、`bellman_ford` 快 **5.47 倍**、`greedy_coloring` 快 **4.99 倍**、无锁 Brandes `betweenness` 快 **1.33 倍**）；同时在 `tg-core` 上保留零拷贝只读 `petgraph::visit` Trait 适配层供下游 Rust 应用互通，并将 `rustworkx-core` 放在 `[dev-dependencies]` 作为 CI 随机图数学真值预言机。
 - **免 OpenBLAS 的纯 Rust SIMD 矩阵核（`pulp` + `rayon`）**：传统科学计算库依赖 C/Fortran 的 OpenBLAS 或 MKL，跨 Windows / Linux ARM64 / macOS 交叉编译极其痛苦。TideGraph 使用纯 Rust 的 `pulp` 库在运行时自动检测 CPU 指令集（AVX-512 / AVX2 / ARM NEON），配合 64×64 L2 缓存分块矩阵乘与寄存器内融合 Top-K 小顶堆，比 `scikit-learn` 快 **5.2 倍**且省 **1,234 倍**内存。
 
 ### 2. 双轨物理 GPU 选型（`cudarc` 动态 PTX + `wgpu` 跨厂商着色器）
@@ -89,7 +89,7 @@ TideGraph 没有发明任何只有自己能读的私有磁盘格式：
 | **列式内存与持久化** | `arrow-*`、`parquet`、`memmap2`、`object_store` | Apache-2.0 / MIT | 64B 对齐 Arrow CSR、零拷贝 C Data Interface、GraphAr Snappy Parquet 读写、`mmap` 页缓存直映、S3/OSS/COS 云存储直读 |
 | **极速文本与数据库流** | `csv`、`memchr`、`fast-float2`、`postgres` | MIT / Apache-2.0 | 零行分配 `ByteRecord` CSV 解析、SIMD 分隔符查找、高速浮点解析、免 `libpq` 的 PostgreSQL 二进制 `COPY` 与 `pgvector` 流 |
 | **嵌入式元数据与位图** | `redb`、`roaring` | MIT / Apache-2.0 | 纯 Rust CoW B+ 树 ACID 多空间 `UUID <-> u32` 节点字典与水位线、跨语言兼容 32 位 `RoaringBitmap` 集合求交与权限掩码 |
-| **SIMD 与图论基石** | `pulp`、`bytemuck`、`petgraph`、`rustworkx-core` | MIT / Apache-2.0 | 运行时 AVX-512/AVX2/NEON 自动派发、零拷贝切片类型转换、零拷贝 `petgraph::visit` 精确图论算法复用 |
+| **SIMD 与图生态互通** | `pulp`、`bytemuck`、`petgraph`（仅 `visit` Trait 零拷贝互通；`rustworkx-core` 仅用于 CI 对拍测试） | MIT / Apache-2.0 | 运行时 AVX-512/AVX2/NEON 自动派发、零拷贝切片转换、下游 `petgraph::visit` 生态互通与 CI 独立真值对拍 |
 | **双轨物理 GPU** | `cudarc`（动态加载）、`wgpu`、`pollster` | MIT / Apache-2.0 | 免编译期 Toolkit 的 NVIDIA CUDA PTX 动态加载、跨厂商 Vulkan / DirectX 12 / Apple Metal 计算着色器 |
 | **单端口网络与序列化** | `tokio`、`tonic`、`prost`、`arrow-flight`、`serde_json` | MIT / Apache-2.0 | 单端口 HTTP/2 同源承载 `TideGraphService` 强类型 gRPC、标准 `Apache Arrow Flight` 列式流、对等分布式超步网格与 `/metrics` |
 | **分级密钥与安全隔离** | `sha2`、`subtle`、`zeroize`、`getrandom`、`bitflags`、`globset` | MIT / Apache-2.0 / BSD-3-Clause | `tg_<id>_<secret>` 子密钥 SHA-256 哈希持久化、常量时间防侧信道比对、内存密钥擦除、单指令权限位运算与租户空间前缀自动机隔离 |

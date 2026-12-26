@@ -28,9 +28,17 @@ flight = ["tg-distributed/flight"]
 name = "powerlaw_parity"
 path = "../../tests/parity/powerlaw_parity.rs"
 
+[[test]]
+name = "rustworkx_parity"
+path = "../../tests/parity/rustworkx_parity.rs"
+
 [[example]]
 name = "competitor_bench"
 path = "../../benchmarks/competitor_bench.rs"
+
+[[example]]
+name = "rustworkx_head_to_head"
+path = "../../benchmarks/rustworkx_head_to_head.rs"
 
 [[example]]
 name = "accuracy_eval"
@@ -56,5 +64,6 @@ arrow-array.workspace = true
 arrow-schema.workspace = true
 bytemuck.workspace = true
 petgraph.workspace = true
+rustworkx-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -239,6 +239,43 @@ func TestCgoCrossSDKParityFixture(t *testing.T) {
 	if err != nil || !path.Found || len(path.Path) != 4 || path.Path[1] != 2 {
 		t.Fatalf("astar = (%+v, %v), want 0-2-3-5", path, err)
 	}
+
+	bf, err := g.BellmanFord(ctx, 0, EngineCPU)
+	if err != nil || bf.HasNegativeCycle || len(bf.Distances) != 6 {
+		t.Fatalf("BellmanFord = (%+v, %v)", bf, err)
+	}
+	ksp, err := g.KShortestPaths(ctx, 0, 5, 3, EngineCPU)
+	if err != nil || len(ksp) < 2 {
+		t.Fatalf("KShortestPaths = (%+v, %v)", ksp, err)
+	}
+	cyc, hasCyc, err := g.FindCycle(ctx, nil, EngineCPU)
+	if err != nil || !hasCyc || len(cyc) < 3 {
+		t.Fatalf("FindCycle = (%v, %v, %v)", cyc, hasCyc, err)
+	}
+	mf, err := g.MaxFlow(ctx, 0, 5, EngineCPU)
+	if err != nil || mf.MaxFlow <= 0 || len(mf.SourcePartition) != 6 {
+		t.Fatalf("MaxFlow = (%+v, %v)", mf, err)
+	}
+	kt, err := g.KTruss(ctx, EngineCPU)
+	if err != nil || kt.MaxTruss != 3 {
+		t.Fatalf("KTruss = (%+v, %v), want MaxTruss=3", kt, err)
+	}
+	col, err := g.GreedyColoring(ctx, EngineCPU)
+	if err != nil || col.NumColors != 3 || len(col.Colors) != 6 {
+		t.Fatalf("GreedyColoring = (%+v, %v), want 3 colors", col, err)
+	}
+	lp, err := g.LinkPrediction(ctx, []NodePair{{Src: 0, Dst: 1}}, LinkPredCommonNeighbors, EngineCPU)
+	if err != nil || len(lp) != 1 || lp[0] != 1 {
+		t.Fatalf("LinkPrediction = (%v, %v), want [1]", lp, err)
+	}
+	mwm, err := g.MaxWeightMatching(ctx, true, EngineCPU)
+	if err != nil || len(mwm.Pairs) != 3 {
+		t.Fatalf("MaxWeightMatching = (%+v, %v), want 3 matched pairs", mwm, err)
+	}
+	st, err := g.SteinerTree(ctx, []uint32{0, 5}, EngineCPU)
+	if err != nil || len(st) != 3 {
+		t.Fatalf("SteinerTree = (%+v, %v), want 3 tree edges", st, err)
+	}
 }
 
 func uniqueU32(values []uint32) map[uint32]struct{} {

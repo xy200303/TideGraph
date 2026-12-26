@@ -906,3 +906,221 @@ func (g *Graph) LeidenRoaring(ctx context.Context, roaringBytes []byte, resoluti
 	labels, mod, err := ffi.GraphLeidenRoaring(ptr, resolution, roaringBytes)
 	return labels, mod, wrapErr(err)
 }
+
+// LinkPredictionMetric selects the pairwise neighborhood similarity formula for [Graph.LinkPrediction] and [Client.LinkPrediction].
+type LinkPredictionMetric int
+
+const (
+	LinkPredCommonNeighbors    LinkPredictionMetric = 0
+	LinkPredJaccard            LinkPredictionMetric = 1
+	LinkPredAdamicAdar         LinkPredictionMetric = 2
+	LinkPredResourceAllocation LinkPredictionMetric = 3
+)
+
+func (m LinkPredictionMetric) String() string {
+	switch m {
+	case LinkPredCommonNeighbors:
+		return "common_neighbors"
+	case LinkPredJaccard:
+		return "jaccard"
+	case LinkPredAdamicAdar:
+		return "adamic_adar"
+	case LinkPredResourceAllocation:
+		return "resource_allocation"
+	default:
+		return "adamic_adar"
+	}
+}
+
+// NodePair represents a candidate vertex pair `(Src, Dst)` for link prediction.
+type NodePair struct {
+	Src uint32
+	Dst uint32
+}
+
+// BellmanFordResult holds negative-weight single-source shortest path distances, predecessors, and negative-cycle detection.
+type BellmanFordResult struct {
+	HasNegativeCycle bool
+	Distances        []float32
+	Predecessors     []uint32
+}
+
+// ShortestPath holds a simple loopless `source -> target` vertex sequence and its total distance.
+type ShortestPath struct {
+	Distance float32
+	Nodes    []uint32
+}
+
+// MaxFlowResult holds the maximum `s-t` flow value and the minimum `s-t` cut source-side vertex partition.
+type MaxFlowResult struct {
+	MaxFlow         float64
+	SourcePartition []bool
+}
+
+// TrussEdge pairs an undirected edge `(Src < Dst)` with its maximum `k`-truss level (`>= 2`).
+type TrussEdge struct {
+	Src       uint32
+	Dst       uint32
+	Trussness uint32
+}
+
+// KTrussResult holds the maximum truss level in the graph and per-edge trussness values.
+type KTrussResult struct {
+	MaxTruss uint32
+	Edges    []TrussEdge
+}
+
+// ColoringResult holds the total color count and per-vertex color assignment (`0..NumColors-1`).
+type ColoringResult struct {
+	NumColors uint32
+	Colors    []uint32
+}
+
+// MatchingResult holds the total matched edge weight and matched undirected edges (`Src < Dst`).
+type MatchingResult struct {
+	TotalWeight float64
+	Pairs       []Edge
+}
+
+// BellmanFord computes single-source shortest paths supporting negative edge weights and reachable negative-cycle detection.
+func (g *Graph) BellmanFord(ctx context.Context, source uint32, engine Engine) (BellmanFordResult, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return BellmanFordResult{}, err
+	}
+	defer unlock()
+	raw, err := ffi.GraphBellmanFord(ptr, source, int(engine))
+	if err != nil {
+		return BellmanFordResult{}, wrapErr(err)
+	}
+	return BellmanFordResult{
+		HasNegativeCycle: raw.HasNegativeCycle,
+		Distances:        raw.Distances,
+		Predecessors:     raw.Predecessors,
+	}, nil
+}
+
+// KShortestPaths computes Yen's Top-K loopless simple shortest paths from `source` to `target`.
+func (g *Graph) KShortestPaths(ctx context.Context, source, target uint32, k int, engine Engine) ([]ShortestPath, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	raw, err := ffi.GraphKShortestPaths(ptr, source, target, k, int(engine))
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	out := make([]ShortestPath, len(raw))
+	for i, p := range raw {
+		out[i] = ShortestPath{Distance: p.Distance, Nodes: p.Nodes}
+	}
+	return out, nil
+}
+
+// FindCycle extracts a concrete simple cycle (`found == false` when the graph or reachable subgraph is acyclic).
+func (g *Graph) FindCycle(ctx context.Context, source *uint32, engine Engine) ([]uint32, bool, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer unlock()
+	hasSrc := source != nil
+	var src uint32
+	if hasSrc {
+		src = *source
+	}
+	cyc, ok, err := ffi.GraphFindCycle(ptr, hasSrc, src, int(engine))
+	return cyc, ok, wrapErr(err)
+}
+
+// MaxFlow computes Dinic maximum `s-t` flow and the companion minimum `s-t` cut source partition.
+func (g *Graph) MaxFlow(ctx context.Context, source, sink uint32, engine Engine) (MaxFlowResult, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return MaxFlowResult{}, err
+	}
+	defer unlock()
+	raw, err := ffi.GraphMaxFlow(ptr, source, sink, int(engine))
+	if err != nil {
+		return MaxFlowResult{}, wrapErr(err)
+	}
+	return MaxFlowResult{MaxFlow: raw.MaxFlow, SourcePartition: raw.SourcePartition}, nil
+}
+
+// KTruss computes Wang-Cheng triangle-support K-Truss edge decomposition.
+func (g *Graph) KTruss(ctx context.Context, engine Engine) (KTrussResult, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return KTrussResult{}, err
+	}
+	defer unlock()
+	raw, err := ffi.GraphKTruss(ptr, int(engine))
+	if err != nil {
+		return KTrussResult{}, wrapErr(err)
+	}
+	edges := make([]TrussEdge, len(raw.Edges))
+	for i, e := range raw.Edges {
+		edges[i] = TrussEdge{Src: e.Src, Dst: e.Dst, Trussness: e.Trussness}
+	}
+	return KTrussResult{MaxTruss: raw.MaxTruss, Edges: edges}, nil
+}
+
+// GreedyColoring computes Welsh-Powell degree-descending greedy proper vertex coloring.
+func (g *Graph) GreedyColoring(ctx context.Context, engine Engine) (ColoringResult, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return ColoringResult{}, err
+	}
+	defer unlock()
+	raw, err := ffi.GraphGreedyColoring(ptr, int(engine))
+	if err != nil {
+		return ColoringResult{}, wrapErr(err)
+	}
+	return ColoringResult{NumColors: raw.NumColors, Colors: raw.Colors}, nil
+}
+
+// LinkPrediction computes parallel topological link prediction scores over `pairs`.
+func (g *Graph) LinkPrediction(ctx context.Context, pairs []NodePair, metric LinkPredictionMetric, engine Engine) ([]float32, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	srcs := make([]uint32, len(pairs))
+	dsts := make([]uint32, len(pairs))
+	for i, p := range pairs {
+		srcs[i] = p.Src
+		dsts[i] = p.Dst
+	}
+	scores, err := ffi.GraphLinkPrediction(ptr, srcs, dsts, int(metric), int(engine))
+	return scores, wrapErr(err)
+}
+
+// MaxWeightMatching computes general-graph Edmonds Blossom maximum-weight matching.
+func (g *Graph) MaxWeightMatching(ctx context.Context, maxCardinality bool, engine Engine) (MatchingResult, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return MatchingResult{}, err
+	}
+	defer unlock()
+	raw, err := ffi.GraphMaxWeightMatching(ptr, maxCardinality, int(engine))
+	if err != nil {
+		return MatchingResult{}, wrapErr(err)
+	}
+	return MatchingResult{TotalWeight: raw.TotalWeight, Pairs: edgesFromFFI(raw.Pairs)}, nil
+}
+
+// SteinerTree computes a Kou-Markowsky-Berman 2-approximation Steiner Minimum Tree over `terminals`.
+func (g *Graph) SteinerTree(ctx context.Context, terminals []uint32, engine Engine) ([]Edge, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	items, err := ffi.GraphSteinerTree(ptr, terminals, int(engine))
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return edgesFromFFI(items), nil
+}

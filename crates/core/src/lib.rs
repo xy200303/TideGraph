@@ -48,7 +48,7 @@ pub use object_store_io::{
     RemoteGraphArMeta, clear_memory_objects, has_object_store_connector, import_graphar_uri,
     load_graphar_chunk_uri, put_memory_object, read_graphar_meta_uri,
 };
-pub use petgraph_adapter::{BitVisitMap, CsrEdgeRef};
+pub use petgraph_adapter::{BitVisitMap, CsrEdgeRef, UndirectedCsrView};
 pub use pg_stream::{
     DEFAULT_PG_CHUNK_NODES, PG_COPY_BINARY_SIGNATURE, PgColKind, PgDeltaRow, PgEdgeOpts,
     encode_pg_copy_catalog_edges_binary, encode_pg_copy_edges_binary,

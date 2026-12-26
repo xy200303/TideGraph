@@ -148,6 +148,43 @@ type AStarResultRaw struct {
 	Path     []uint32
 }
 
+type BellmanFordResultRaw struct {
+	HasNegativeCycle bool
+	Distances        []float32
+	Predecessors     []uint32
+}
+
+type ShortestPathRaw struct {
+	Distance float32
+	Nodes    []uint32
+}
+
+type MaxFlowResultRaw struct {
+	MaxFlow         float64
+	SourcePartition []bool
+}
+
+type TrussEdgeRaw struct {
+	Src       uint32
+	Dst       uint32
+	Trussness uint32
+}
+
+type KTrussResultRaw struct {
+	MaxTruss uint32
+	Edges    []TrussEdgeRaw
+}
+
+type ColoringResultRaw struct {
+	NumColors uint32
+	Colors    []uint32
+}
+
+type MatchingResultRaw struct {
+	TotalWeight float64
+	Pairs       []EdgeItem
+}
+
 type PropagateResultRaw struct {
 	States     []float32
 	Channels   int

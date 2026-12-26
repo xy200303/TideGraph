@@ -132,8 +132,8 @@ export default function Page({ lang }: WakuRouteProps<typeof app>) {
           </h1>
           <p>
             {en
-              ? 'Read CSV, Parquet, PostgreSQL (binary COPY & pgvector) or arrays, run 26 graph algorithms, or write custom edge and propagation rules. Graphs larger than RAM stream from disk chunks across Python, Rust, Go and C++.'
-              : '直接读取 CSV、Parquet、PostgreSQL（二进制 COPY 与 pgvector）或内存数组，运行 26 种图算法，或按节点特征自定义连边与消息传播规则。超出内存的大图按磁盘分块流式计算，Python、Rust、Go、C++ 共用同一个 Rust 核心。'}
+              ? 'Read CSV, Parquet, PostgreSQL (binary COPY & pgvector) or arrays, run 35 native CSR graph algorithms, or write custom edge and propagation rules. Graphs larger than RAM stream from disk chunks across Python, Rust, Go and C++.'
+              : '直接读取 CSV、Parquet、PostgreSQL（二进制 COPY 与 pgvector）或内存数组，运行 35 种原生 CSR 图算法，或按节点特征自定义连边与消息传播规则。超出内存的大图按磁盘分块流式计算，Python、Rust、Go、C++ 共用同一个 Rust 核心。'}
           </p>
           <div className="tg-actions">
             <a className="tg-primary" href={guide + '/quickstart'}>
@@ -166,10 +166,10 @@ export default function Page({ lang }: WakuRouteProps<typeof app>) {
           </p>
           <ul className="tg-feature-points">
             <li>
-              <strong>{en ? '26 built-in operators: ' : '26 种内置算法：'}</strong>
+              <strong>{en ? '35 built-in operators: ' : '35 种内置算法：'}</strong>
               {en
-                ? 'PageRank, PPR, HITS, Brandes, BFS, SSSP, A*, WCC, SCC, Leiden, Louvain, LPA, K-Core and Triangles.'
-                : '涵盖重要度排名、最短路、连通分量、Leiden 社区聚类与三角形计数。'}
+                ? 'PageRank, PPR, HITS, Brandes, BFS, SSSP, Bellman-Ford, A*, Yen K-Shortest, Dinic Max-Flow, Edmonds Blossom Matching, Steiner Tree, Leiden, K-Core, K-Truss and Link Prediction.'
+                : '涵盖重要度排名、负权与前 K 短路、最大流最小割、一般图 Blossom 最大权匹配、Leiden 社区、K-Truss 与链路预测。'}
             </li>
             <li>
               <strong>{en ? 'PostgreSQL & incremental Delta: ' : 'PG 直连与实时增量：'}</strong>
@@ -209,7 +209,7 @@ export default function Page({ lang }: WakuRouteProps<typeof app>) {
               {en ? 'Full benchmark tables & commands' : '查看分轨测试数据与复现命令'}<ArrowRight size={16} />
             </a>
             <a className="tg-link" href={report}>
-              {en ? '26-page PDF report' : '下载 26 页 PDF 技术报告'}<ArrowUpRight size={15} />
+              {en ? '28-page PDF report' : '下载 28 页 PDF 技术报告'}<ArrowUpRight size={15} />
             </a>
           </div>
           <div className="tg-stats-strip">

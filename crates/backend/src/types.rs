@@ -204,6 +204,113 @@ pub struct ImplicitPprResult {
     pub residual_l1: f32,
 }
 
+/// Output of single-source negative-weight shortest paths (`bellman_ford`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BellmanFordResult {
+    /// True if a negative-weight cycle is reachable from `source` (distances/predecessors are empty when `true`).
+    pub has_negative_cycle: bool,
+    /// Shortest distance from `source` to each vertex (`length == num_nodes`, `f32::INFINITY` if unreachable).
+    pub distances: Vec<f32>,
+    /// Predecessor vertex on the shortest-path tree (`u32::MAX` for `source` or unreachable).
+    pub predecessors: Vec<u32>,
+}
+
+/// A simple (loopless) weighted path returned by `k_shortest_paths`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShortestPath {
+    /// Total sum of edge weights along `nodes`.
+    pub distance: f32,
+    /// Ordered vertex sequence `[source, ..., target]`.
+    pub nodes: Vec<u32>,
+}
+
+/// Output of Dinic maximum `s-t` flow & minimum cut (`max_flow`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MaxFlowResult {
+    /// Maximum `source -> sink` flow value accumulated in IEEE-754 `f64`.
+    pub max_flow: f64,
+    /// Boolean mask of vertices on the `source` side of the minimum `s-t` cut (`length == num_nodes`).
+    pub source_partition: Vec<bool>,
+}
+
+/// Canonical undirected edge `(src < dst)` annotated with its maximum $k$-truss membership (`>= 2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrussEdge {
+    /// Lower vertex ID (`src < dst`).
+    pub src: u32,
+    /// Higher vertex ID (`src < dst`).
+    pub dst: u32,
+    /// Maximum $k \ge 2$ such that `(src, dst)` belongs to a subgraph where every edge participates in $\ge k - 2$ triangles.
+    pub trussness: u32,
+}
+
+/// Output of triangle-support edge peeling (`k_truss`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KTrussResult {
+    /// Highest `trussness` across all edges (`0` when the graph contains no non-self edges).
+    pub max_truss: u32,
+    /// Sorted canonical undirected edges (`src < dst`) and their `trussness`.
+    pub edges: Vec<TrussEdge>,
+}
+
+/// Output of Welsh-Powell degree-ordered greedy vertex coloring (`greedy_coloring`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColoringResult {
+    /// Number of distinct colors used (`0` on an empty graph).
+    pub num_colors: u32,
+    /// Assigned 0-based color class per vertex (`length == num_nodes`).
+    pub colors: Vec<u32>,
+}
+
+/// Neighborhood similarity score formula for pairwise [`AnalyticsPlugin::link_prediction`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LinkPredictionMetric {
+    /// Number of shared neighbors $|N(u) \cap N(v)|$.
+    CommonNeighbors,
+    /// Jaccard coefficient $\frac{|N(u) \cap N(v)|}{|N(u) \cup N(v)|}$.
+    Jaccard,
+    /// Adamic-Adar index $\sum_{w \in N(u) \cap N(v)} \frac{1}{\ln |N(w)|}$.
+    #[default]
+    AdamicAdar,
+    /// Resource Allocation index $\sum_{w \in N(u) \cap N(v)} \frac{1}{|N(w)|}$.
+    ResourceAllocation,
+}
+
+impl LinkPredictionMetric {
+    /// Parse a case-insensitive metric name (`"adamic_adar"`, `"jaccard"`, `"common_neighbors"`, `"resource_allocation"`).
+    pub fn parse_str(raw: &str) -> tg_core::Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "adamic_adar" | "adamic-adar" | "aa" => Ok(Self::AdamicAdar),
+            "jaccard" => Ok(Self::Jaccard),
+            "common_neighbors" | "common-neighbors" | "cn" => Ok(Self::CommonNeighbors),
+            "resource_allocation" | "resource-allocation" | "ra" => Ok(Self::ResourceAllocation),
+            other => Err(tg_core::Error::InvalidArgument(format!(
+                "unknown link_prediction metric '{}' (expected 'adamic_adar', 'jaccard', 'common_neighbors', or 'resource_allocation')",
+                other
+            ))),
+        }
+    }
+
+    /// Canonical snake_case identifier.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CommonNeighbors => "common_neighbors",
+            Self::Jaccard => "jaccard",
+            Self::AdamicAdar => "adamic_adar",
+            Self::ResourceAllocation => "resource_allocation",
+        }
+    }
+}
+
+/// Output of Edmonds Blossom maximum-weight general-graph matching (`max_weight_matching`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MatchingResult {
+    /// Exact sum of weights of all matched edges (`f64`).
+    pub total_weight: f64,
+    /// Canonical matched vertex pairs `(u, v, weight)` with `u < v`, sorted ascending by `u`.
+    pub pairs: Vec<(u32, u32, f32)>,
+}
+
 /// Compact arbitrary vertex component/community IDs into contiguous `0..num_groups` in first-seen order.
 pub fn compact_labels_inplace(labels: &mut [u32]) -> usize {
     let mut map = AHashMap::<u32, u32>::new();

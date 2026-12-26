@@ -280,6 +280,53 @@ class NativeGraph:
         engine: str | None = None,
     ) -> tuple[int, list[int], list[float], float, float]: ...
     def clustering_coefficient(self, engine: str | None = None) -> list[float]: ...
+    def bellman_ford(
+        self,
+        source: int,
+        engine: str | None = None,
+    ) -> tuple[bool, list[float], list[int]]: ...
+    def k_shortest_paths(
+        self,
+        source: int,
+        target: int,
+        k: int = 5,
+        engine: str | None = None,
+    ) -> list[tuple[float, list[int]]]: ...
+    def find_cycle(
+        self,
+        source: int | None = None,
+        engine: str | None = None,
+    ) -> list[int] | None: ...
+    def max_flow(
+        self,
+        source: int,
+        sink: int,
+        engine: str | None = None,
+    ) -> tuple[float, list[bool]]: ...
+    def k_truss(
+        self,
+        engine: str | None = None,
+    ) -> tuple[int, list[tuple[int, int, int]]]: ...
+    def greedy_coloring(
+        self,
+        engine: str | None = None,
+    ) -> tuple[int, list[int]]: ...
+    def link_prediction(
+        self,
+        pairs: Sequence[tuple[int, int]],
+        metric: str = "adamic_adar",
+        engine: str | None = None,
+    ) -> list[float]: ...
+    def max_weight_matching(
+        self,
+        max_cardinality: bool = False,
+        engine: str | None = None,
+    ) -> tuple[float, list[tuple[int, int, float]]]: ...
+    def steiner_tree(
+        self,
+        terminals: Sequence[int],
+        engine: str | None = None,
+    ) -> list[tuple[int, int, float]]: ...
     def map_edges_kernel(
         self,
         spec_json: str,

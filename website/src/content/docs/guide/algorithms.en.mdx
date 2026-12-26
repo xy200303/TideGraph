@@ -1,6 +1,6 @@
 ---
 title: "3.2 Centrality & Path Finding"
-description: Structural Graph queries, binary-search edge lookups, subgraph slicing, 10 centrality and random-walk operators, and 4 shortest-path and spanning-tree operators across four SDKs.
+description: Structural Graph queries, binary-search edge lookups, subgraph slicing, 10 centrality and random-walk operators, and 8 shortest-path, negative-cycle, Top-K loopless path, Dinic max-flow/min-cut, and Steiner tree operators across four SDKs.
 ---
 
 Every `Graph` handle (both `InMemory` and `< 1 MB` `DiskScanned`) exposes structural lookups, centrality rankings, and shortest-path solvers directly. For connected components, cut detection, and community clustering, see [3.3 Connectivity & Communities](/en/guide/communities).
@@ -39,14 +39,18 @@ Every `Graph` handle (both `InMemory` and `< 1 MB` `DiskScanned`) exposes struct
 
 ---
 
-## 3.2.3 Shortest-Path & Spanning-Tree Operators
+## 3.2.3 Shortest-Path, Network-Flow & Spanning-Tree Operators
 
 | Method | Purpose | Key Parameters | Return Value | Backends |
 | --- | --- | --- | --- | --- |
 | **`bfs`** | **Direction-optimizing BFS**: minimum hop count from `source` (`0xFFFFFFFF` if unreachable) | `source` | `list[int]` (`N`) | CPU, GPU, OOC, Distributed |
 | **`sssp`** | **Parallel $\Delta$-stepping SSSP**: weighted shortest distance over non-negative weights (`+inf` if unreachable) | `source, delta=0.5` | `list[float]` (`N`) | CPU, GPU, OOC, Distributed |
+| **`bellman_ford`** | **Negative-weight SSSP & reachable negative-cycle detection** (active-bitset frontier + `< 1 MB` OOC streaming) | `source` | `BellmanFordOutput` (`has_negative_cycle`, `distances`, `predecessors`) | CPU, OOC, Flight |
 | **`astar`** | **Point-to-point shortest route**: exact minimum cost and path sequence from `source` to `target` | `source, target` | `(cost, path_nodes)` or `None` | CPU |
+| **`k_shortest_paths`** | **Yen Top-K loopless simple paths** guided by Reverse-Dijkstra consistent A* lower bounds | `source, target, k=5` | `[(distance, path_nodes), ...]` | CPU, Flight |
+| **`max_flow`** | **Dinic maximum `s-t` flow & minimum `s-t` cut** using edge weights as capacities | `source, sink` | `MaxFlowOutput` (`max_flow`, `source_partition`) | CPU, Flight |
 | **`mst`** | **Minimum Spanning Forest**: lowest-weight backbone tree across each connected component | — | `[(u, v, weight), ...]` | CPU |
+| **`steiner_tree`** | **Kou-Markowsky-Berman 2-approx Steiner Minimum Tree** running `|T|` parallel Dijkstras + XOR leaf pruning | `terminals` | `[(u, v, weight), ...]` | CPU, Flight |
 
 ---
 
@@ -73,9 +77,11 @@ betw = g.betweenness_centrality()
 
 hops = g.bfs(source=0)
 dists = g.sssp(source=0, delta=0.5)
-route = g.astar(source=0, target=5)  # (2.5, [0, 2, 3, 5])
-backbone = g.mst()
-print(f"betw[2]={betw[2]:.4f}, route={route}, mst_edges={len(backbone)}")
+bf = g.bellman_ford(source=0)
+top3_routes = g.k_shortest_paths(source=0, target=5, k=3)
+flow = g.max_flow(source=0, sink=5)
+st_edges = g.steiner_tree([0, 4, 5])
+print(f"betw[2]={betw[2]:.4f}, top3={top3_routes}, max_flow={flow.max_flow}, steiner={len(st_edges)}")
 ```
 </Tab>
 <Tab value="Rust">

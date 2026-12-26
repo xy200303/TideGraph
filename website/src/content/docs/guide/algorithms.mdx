@@ -1,6 +1,6 @@
 ---
 title: "3.2 中心度与路径搜索"
-description: Graph 句柄的基础拓扑属性、二分查边、局部子图切片，以及 10 种中心度/随机游走算子和 4 种最短路径/最小生成树算子的参数规范与四语言示例。
+description: Graph 句柄的基础拓扑属性、二分查边、局部子图切片，以及 10 种中心度/随机游走算子和 8 种最短路、负权环检测、Top-K 无环路径、Dinic 最大流/最小割与 Steiner 树算子的参数规范与四语言示例。
 ---
 
 拿到 `Graph` 对象（无论是内存态还是 `< 1 MB` 磁盘扫描态）后，无需转换格式即可直接执行拓扑查询、节点重要度排名与最短路径搜索。关于连通分量、脆弱割点与社区聚类算子，请参见下一节 [3.3 连通性与社区发现](/guide/communities)。
@@ -39,14 +39,18 @@ description: Graph 句柄的基础拓扑属性、二分查边、局部子图切�
 
 ---
 
-## 3.2.3 最短路径与最小生成树算子
+## 3.2.3 最短路径、网络流与生成树算子
 
 | 方法名 | 适用场景与直观含义 | 主要参数 | 返回值 | 支持后端 |
 | --- | --- | --- | --- | --- |
 | **`bfs`** | **单源最少跳数**（Beamer 方向优化 Push/Pull 双模式切换）：不可达节点返回哨兵值 `0xFFFFFFFF` | `source` | 长度 `N` 的无符号整数跳数列表 | CPU、GPU、核外、分布式 |
 | **`sssp`** | **单源非负带权最短路**（并行 $\Delta$-Stepping 分桶松弛）：不可达节点返回 `+inf` | `source, delta=0.5` | 长度 `N` 的浮点最短距离列表 | CPU、GPU、核外、分布式 |
+| **`bellman_ford`** | **单源负权最短路与可达负权环检测**（活跃位图前沿队列 + 核外分块流）：支持负权边（套利环路、差分约束），精确区分源点可达与不可达负环 | `source` | `BellmanFordOutput`（`has_negative_cycle`、`distances`、`predecessors`） | CPU、核外、Flight |
 | **`astar`** | **点对点最短路径还原**：精确求解 `source -> target` 最小总代价及沿途完整顶点序列 | `source, target` | `(总代价, 路径节点列表)`，不可达为 `None` | CPU |
+| **`k_shortest_paths`** | **Top-K 无环备选最短路**（反向 Dijkstra 一致下界 A* 引导的 Yen 算法）：按代价升序返回前 `k` 条不含重复节点的简单路径 | `source, target, k=5` | `[(距离, 路径节点列表), ...]` | CPU、Flight |
+| **`max_flow`** | **最大流与最小割**（非递归 Dinic 分层阻塞流 + 当前弧剪枝）：以边权为容量计算 `source -> sink` 最大吞吐流量及最小割源侧节点集 `S` | `source, sink` | `MaxFlowOutput`（`max_flow`、`source_partition`） | CPU、Flight |
 | **`mst`** | **最小生成树 / 森林**：用总权重最小的一组边连通各分量，常用于提取高密度相似图的主干骨架 | — | `[(u, v, weight), ...]` 树边列表 | CPU |
+| **`steiner_tree`** | **关键终端最小连接树（Steiner Tree）**：仅运行 `|T|` 路并行 Dijkstra + XOR 叶子剪枝，以最小代价连通指定的 `terminals` 核心节点集 | `terminals` | `[(u, v, weight), ...]` 树边列表 | CPU、Flight |
 
 ---
 
@@ -72,12 +76,14 @@ pr = g.pagerank(alpha=0.85)
 ppr_from_0 = g.ppr(seeds=[0], alpha=0.85)
 betw = g.betweenness_centrality()  # 桥接端点 2 和 3 的介数最高
 
-# 2. 最少跳数、带权单源距离、点对点路径还原与最小生成树
+# 2. 最少跳数、带权单源距离、Top-K 备选无环路径、最大流最小割与 Steiner 树
 hops = g.bfs(source=0)
 dists = g.sssp(source=0, delta=0.5)
-route = g.astar(source=0, target=5)  # (2.5, [0, 2, 3, 5])
-backbone = g.mst()
-print(f"节点 2 介数={betw[2]:.4f}, 0->5 最短路={route}, 主干树边数={len(backbone)}")
+bf = g.bellman_ford(source=0)
+top3_routes = g.k_shortest_paths(source=0, target=5, k=3)
+flow = g.max_flow(source=0, sink=5)     # flow.max_flow == 0.5, flow.source_partition == [True, True, True, False, False, False]
+st_edges = g.steiner_tree([0, 4, 5])
+print(f"节点 2 介数={betw[2]:.4f}, Top-3 路径={top3_routes}, 最大流={flow.max_flow}, Steiner 边={len(st_edges)}")
 ```
 </Tab>
 <Tab value="Rust">

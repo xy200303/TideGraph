@@ -10,11 +10,12 @@ use std::sync::{Arc, OnceLock, RwLock, mpsc};
 use std::thread;
 
 use tg_backend::{
-    AnalyticsOp, AnalyticsPlugin, CandidateBlocking, CommunityResult, CompiledExpr,
-    DEFAULT_DOPH_SEED, EdgeDirectionMode, EdgeKernelSpec, Engine, HitsResult, ImplicitPprResult,
-    KernelOp, NodeFeatureTable, PageRankResult, PropagateResult, PropagateSpec, QualityObjective,
-    SimilarityMode, TopKHeapWorkspace, TriangleResult, VectorPrecision, encode_doph_signatures,
-    global_registry, resolve_engine,
+    AnalyticsOp, AnalyticsPlugin, BellmanFordResult, CandidateBlocking, ColoringResult,
+    CommunityResult, CompiledExpr, DEFAULT_DOPH_SEED, EdgeDirectionMode, EdgeKernelSpec, Engine,
+    HitsResult, ImplicitPprResult, KTrussResult, KernelOp, LinkPredictionMetric, MatchingResult,
+    MaxFlowResult, NodeFeatureTable, PageRankResult, PropagateResult, PropagateSpec,
+    QualityObjective, ShortestPath, SimilarityMode, TopKHeapWorkspace, TriangleResult,
+    VectorPrecision, encode_doph_signatures, global_registry, resolve_engine,
 };
 use tg_core::{
     ArrowCsrView, ArrowEdgeOpts, BipartiteFeatureSet, CausalNode, CausalSubgraphOpts,
@@ -1391,7 +1392,7 @@ impl Graph {
     }
 
     // ========================================================================
-    // PLUGGABLE ANALYTICS DISPATCH (25 OPERATORS VIA BackendRegistry)
+    // PLUGGABLE ANALYTICS DISPATCH (35 OPERATORS VIA BackendRegistry)
     // ========================================================================
 
     /// Normalized out-degree centrality ($\frac{d(u)}{N-1}$).
@@ -1580,7 +1581,7 @@ impl Graph {
             .sssp(&view, source, delta)
     }
 
-    /// Point-to-point shortest path via zero-copy `rustworkx-core` `A*` (`heuristic = 0.0`).
+    /// Point-to-point shortest path via native CSR binary-heap `A*` (`heuristic = 0.0`).
     pub fn astar(&self, source: u32, target: u32) -> Result<Option<(f32, Vec<u32>)>> {
         self.astar_with_heuristic_on(source, target, |_| 0.0, resolve_engine(None)?)
     }
@@ -1764,6 +1765,142 @@ impl Graph {
         let view = self.view();
         self.resolve_plugin(&engine, AnalyticsOp::Propagate, &view)?
             .propagate(&view, spec)
+    }
+
+    /// Single-source negative-weight shortest paths + reachable negative-cycle detection (`bellman_ford`).
+    pub fn bellman_ford(&self, source: u32) -> Result<BellmanFordResult> {
+        self.bellman_ford_on(source, resolve_engine(None)?)
+    }
+
+    /// Bellman-Ford shortest paths with explicit [`Engine`].
+    pub fn bellman_ford_on(&self, source: u32, engine: Engine) -> Result<BellmanFordResult> {
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::BellmanFord, &view)?
+            .bellman_ford(&view, source)
+    }
+
+    /// Yen's Top-$K$ loopless simple shortest paths from `source` to `target`.
+    pub fn k_shortest_paths(
+        &self,
+        source: u32,
+        target: u32,
+        k: usize,
+    ) -> Result<Vec<ShortestPath>> {
+        self.k_shortest_paths_on(source, target, k, resolve_engine(None)?)
+    }
+
+    /// Yen's Top-$K$ loopless simple shortest paths with explicit [`Engine`].
+    pub fn k_shortest_paths_on(
+        &self,
+        source: u32,
+        target: u32,
+        k: usize,
+        engine: Engine,
+    ) -> Result<Vec<ShortestPath>> {
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::KShortestPaths, &view)?
+            .k_shortest_paths(&view, source, target, k)
+    }
+
+    /// Iterative cycle witness extraction (`None` if acyclic; `Some(vertices)` if a cycle exists).
+    pub fn find_cycle(&self, source: Option<u32>) -> Result<Option<Vec<u32>>> {
+        self.find_cycle_on(source, resolve_engine(None)?)
+    }
+
+    /// Cycle witness extraction with explicit [`Engine`].
+    pub fn find_cycle_on(&self, source: Option<u32>, engine: Engine) -> Result<Option<Vec<u32>>> {
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::FindCycle, &view)?
+            .find_cycle(&view, source)
+    }
+
+    /// Dinic maximum `s-t` flow and minimum `s-t` cut partition using edge weights as capacities.
+    pub fn max_flow(&self, source: u32, sink: u32) -> Result<MaxFlowResult> {
+        self.max_flow_on(source, sink, resolve_engine(None)?)
+    }
+
+    /// Dinic maximum `s-t` flow and minimum `s-t` cut with explicit [`Engine`].
+    pub fn max_flow_on(&self, source: u32, sink: u32, engine: Engine) -> Result<MaxFlowResult> {
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::MaxFlow, &view)?
+            .max_flow(&view, source, sink)
+    }
+
+    /// Wang-Cheng $O(|E|^{1.5})$ triangle-support edge peeling (`k_truss`).
+    pub fn k_truss(&self) -> Result<KTrussResult> {
+        self.k_truss_on(resolve_engine(None)?)
+    }
+
+    /// K-Truss edge decomposition with explicit [`Engine`].
+    pub fn k_truss_on(&self, engine: Engine) -> Result<KTrussResult> {
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::KTruss, &view)?
+            .k_truss(&view)
+    }
+
+    /// Welsh-Powell degree-descending greedy proper vertex coloring.
+    pub fn greedy_coloring(&self) -> Result<ColoringResult> {
+        self.greedy_coloring_on(resolve_engine(None)?)
+    }
+
+    /// Greedy vertex coloring with explicit [`Engine`].
+    pub fn greedy_coloring_on(&self, engine: Engine) -> Result<ColoringResult> {
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::GreedyColoring, &view)?
+            .greedy_coloring(&view)
+    }
+
+    /// Parallel topological link prediction scores over `(u, v)` candidate pairs.
+    pub fn link_prediction(
+        &self,
+        pairs: &[(u32, u32)],
+        metric: LinkPredictionMetric,
+    ) -> Result<Vec<f32>> {
+        self.link_prediction_on(pairs, metric, resolve_engine(None)?)
+    }
+
+    /// Link prediction scores with explicit [`Engine`].
+    pub fn link_prediction_on(
+        &self,
+        pairs: &[(u32, u32)],
+        metric: LinkPredictionMetric,
+        engine: Engine,
+    ) -> Result<Vec<f32>> {
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::LinkPrediction, &view)?
+            .link_prediction(&view, pairs, metric)
+    }
+
+    /// General-graph Edmonds Blossom maximum-weight matching.
+    pub fn max_weight_matching(&self, max_cardinality: bool) -> Result<MatchingResult> {
+        self.max_weight_matching_on(max_cardinality, resolve_engine(None)?)
+    }
+
+    /// Edmonds Blossom maximum-weight matching with explicit [`Engine`].
+    pub fn max_weight_matching_on(
+        &self,
+        max_cardinality: bool,
+        engine: Engine,
+    ) -> Result<MatchingResult> {
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::MaxWeightMatching, &view)?
+            .max_weight_matching(&view, max_cardinality)
+    }
+
+    /// Kou-Markowsky-Berman 2-approximation Steiner Minimum Tree over `terminals`.
+    pub fn steiner_tree(&self, terminals: &[u32]) -> Result<Vec<(u32, u32, f32)>> {
+        self.steiner_tree_on(terminals, resolve_engine(None)?)
+    }
+
+    /// Steiner Minimum Tree with explicit [`Engine`].
+    pub fn steiner_tree_on(
+        &self,
+        terminals: &[u32],
+        engine: Engine,
+    ) -> Result<Vec<(u32, u32, f32)>> {
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::SteinerTree, &view)?
+            .steiner_tree(&view, terminals)
     }
 
     /// Two-stage candidate edge refinement over this graph's existing edges: evaluates `spec`

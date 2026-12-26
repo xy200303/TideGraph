@@ -12,6 +12,26 @@ wheel when aligned with core) and `sdks/go/vX.Y.Z` (Go subdirectory module); SDK
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-12-26
+
+### Added
+
+- Expanded built-in native 64B CSR analytics operators from 26 to **35** across Rust (`tidegraph`), 141-symbol C99 ABI (`include/tidegraph.h`), `tidegraphd` `Apache Arrow Flight` `DoGet` (with portable `RoaringBitmap` masks & external string-key resolution), Python, Go (`CGO_ENABLED=0` Flight + `cgo`), and C++20 SDKs:
+  - `bellman_ford`: single-source negative-weight shortest paths and reachable negative-cycle detection supporting both `InMemory` active-bitmap frontier queues and `< 1 MB` `DiskScanned` out-of-core chunk streaming (`5.47×` faster than `rustworkx-core`).
+  - `k_shortest_paths`: Reverse-Dijkstra consistent A\* lower-bound guided Yen Top-$K$ loopless simple shortest paths returning full vertex sequences (`1.19×` faster than `rustworkx-core`'s scalar non-simple walk distance).
+  - `find_cycle`: iterative 3-color stack-safe directed and undirected cycle witness extraction (`3.67×` faster than `rustworkx-core`, zero stack overflow on 60,000-hop chains).
+  - `max_flow`: iterative Dinic level-graph blocking flow with current-arc pruning, returning both `max_flow` and minimum `s-t` cut `source_partition` (`2.03×` faster than `petgraph::ford_fulkerson`).
+  - `k_truss`: Wang-Cheng $O(|E|^{1.5})$ bin-sort triangle-support edge peeling with $O(1)$ cross-linked CSR slot IDs (`143.61 ms` on 100K-node scale-free graphs).
+  - `greedy_coloring`: Welsh-Powell degree-descending 64-bit word `trailing_ones` bitset vertex coloring (`4.99×` faster than `rustworkx-core`).
+  - `link_prediction`: Rayon parallel sorted-CSR two-pointer scoring supporting `CommonNeighbors`, `Jaccard`, `AdamicAdar`, and `ResourceAllocation` (`9.20 ms` for 100,000 vertex pairs).
+  - `max_weight_matching`: primal-dual Edmonds Blossom general non-bipartite graph matching over flat `Vec` workspaces supporting native `f32`/`f64` weights and `max_cardinality` (`1.10×` faster than `rustworkx-core`, verified across 220 randomized certified-optimum trials).
+  - `steiner_tree`: $|T|$-terminal parallel CSR Dijkstras, Kruskal terminal closure, and XOR-linked non-terminal leaf pruning (`8.94×` faster than `rustworkx-core`).
+- Added 11-suite mathematical ground-truth parity suite (`tests/parity/rustworkx_parity.rs`), same-process Rust `--release` head-to-head benchmark (`benchmarks/rustworkx_head_to_head.rs`, `1.10×–22.46×` speedup across all 17 comparable operators), and updated the 28-page PDF technical report (`docs/benchmarks/tidegraph_benchmark_report.pdf`) and bilingual documentation site.
+
+### Changed
+
+- Replaced the last two runtime `rustworkx-core` delegations in `tg-analytics-cpu` (`betweenness_centrality` via lock-free Rayon `fold/reduce` Brandes, `1.33×` faster; `astar` via flat `g_score` binary heap, `2.60×` faster) with 100% native 64B CSR implementations and removed `rustworkx-core` / `petgraph` from `tg-analytics-cpu` runtime dependencies (retaining them strictly in `[dev-dependencies]` as third-party verification oracles).
+
 ## [0.5.3] - 2026-12-26
 
 ### Added

@@ -900,6 +900,436 @@ func (c *Client) FilterNodes(ctx context.Context, spaceID string, roaringMask []
 	})
 }
 
+// BellmanFord executes remote negative-weight single-source shortest paths (`op="bellman_ford"`) via Arrow Flight.
+func (c *Client) BellmanFord(ctx context.Context, spaceID string, source uint32, roaringMask []byte, engine string) (BellmanFordResult, error) {
+	t := map[string]any{
+		"graph":  spaceID,
+		"op":     "bellman_ford",
+		"source": source,
+	}
+	if engine != "" {
+		t["engine"] = engine
+	}
+	if len(roaringMask) > 0 {
+		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)
+	}
+	rawTicket, err := json.Marshal(t)
+	if err != nil {
+		return BellmanFordResult{}, err
+	}
+	rdr, err := c.QueryRecordReader(ctx, rawTicket)
+	if err != nil {
+		return BellmanFordResult{}, err
+	}
+	defer rdr.Release()
+
+	meta := rdr.Schema().Metadata()
+	var res BellmanFordResult
+	if idx := meta.FindKey("has_negative_cycle"); idx >= 0 {
+		res.HasNegativeCycle = meta.Values()[idx] == "true"
+	}
+	for rdr.Next() {
+		rec := rdr.Record()
+		if rec.NumCols() < 3 {
+			return BellmanFordResult{}, fmt.Errorf("tidegraph flight: unexpected bellman_ford cols %d", rec.NumCols())
+		}
+		distCol, ok1 := rec.Column(1).(*array.Float32)
+		predCol, ok2 := rec.Column(2).(*array.Uint32)
+		if !ok1 || !ok2 {
+			return BellmanFordResult{}, fmt.Errorf("tidegraph flight: unexpected bellman_ford schema %s", rec.Schema())
+		}
+		n := int(rec.NumRows())
+		for i := 0; i < n; i++ {
+			res.Distances = append(res.Distances, distCol.Value(i))
+			res.Predecessors = append(res.Predecessors, predCol.Value(i))
+		}
+	}
+	if err := rdr.Err(); err != nil {
+		return BellmanFordResult{}, err
+	}
+	return res, nil
+}
+
+// KShortestPaths executes remote Yen Top-K loopless simple shortest paths (`op="k_shortest_paths"`) via Arrow Flight.
+func (c *Client) KShortestPaths(ctx context.Context, spaceID string, source, target uint32, k int, roaringMask []byte, engine string) ([]ShortestPath, error) {
+	t := map[string]any{
+		"graph":  spaceID,
+		"op":     "k_shortest_paths",
+		"source": source,
+		"target": target,
+		"k":      k,
+	}
+	if engine != "" {
+		t["engine"] = engine
+	}
+	if len(roaringMask) > 0 {
+		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)
+	}
+	rawTicket, err := json.Marshal(t)
+	if err != nil {
+		return nil, err
+	}
+	rdr, err := c.QueryRecordReader(ctx, rawTicket)
+	if err != nil {
+		return nil, err
+	}
+	defer rdr.Release()
+
+	var out []ShortestPath
+	for rdr.Next() {
+		rec := rdr.Record()
+		if rec.NumCols() < 4 {
+			return nil, fmt.Errorf("tidegraph flight: unexpected k_shortest_paths cols %d", rec.NumCols())
+		}
+		rankCol, ok1 := rec.Column(0).(*array.Uint32)
+		nodeCol, ok2 := rec.Column(2).(*array.Uint32)
+		distCol, ok3 := rec.Column(3).(*array.Float32)
+		if !ok1 || !ok2 || !ok3 {
+			return nil, fmt.Errorf("tidegraph flight: unexpected k_shortest_paths schema %s", rec.Schema())
+		}
+		n := int(rec.NumRows())
+		for i := 0; i < n; i++ {
+			r := int(rankCol.Value(i))
+			for len(out) <= r {
+				out = append(out, ShortestPath{})
+			}
+			out[r].Distance = distCol.Value(i)
+			out[r].Nodes = append(out[r].Nodes, nodeCol.Value(i))
+		}
+	}
+	if err := rdr.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// FindCycle executes remote cycle witness extraction (`op="find_cycle"`) via Arrow Flight.
+func (c *Client) FindCycle(ctx context.Context, spaceID string, source *uint32, roaringMask []byte, engine string) ([]uint32, bool, error) {
+	t := map[string]any{
+		"graph": spaceID,
+		"op":    "find_cycle",
+	}
+	if source != nil {
+		t["source"] = *source
+	}
+	if engine != "" {
+		t["engine"] = engine
+	}
+	if len(roaringMask) > 0 {
+		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)
+	}
+	rawTicket, err := json.Marshal(t)
+	if err != nil {
+		return nil, false, err
+	}
+	rdr, err := c.QueryRecordReader(ctx, rawTicket)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rdr.Release()
+
+	meta := rdr.Schema().Metadata()
+	hasCycle := false
+	if idx := meta.FindKey("has_cycle"); idx >= 0 {
+		hasCycle = meta.Values()[idx] == "true"
+	}
+	var nodes []uint32
+	for rdr.Next() {
+		rec := rdr.Record()
+		if rec.NumCols() < 2 {
+			return nil, false, fmt.Errorf("tidegraph flight: unexpected find_cycle cols %d", rec.NumCols())
+		}
+		nodeCol, ok := rec.Column(1).(*array.Uint32)
+		if !ok {
+			return nil, false, fmt.Errorf("tidegraph flight: unexpected find_cycle schema %s", rec.Schema())
+		}
+		n := int(rec.NumRows())
+		for i := 0; i < n; i++ {
+			nodes = append(nodes, nodeCol.Value(i))
+		}
+	}
+	if err := rdr.Err(); err != nil {
+		return nil, false, err
+	}
+	return nodes, hasCycle && len(nodes) > 0, nil
+}
+
+// MaxFlow executes remote Dinic maximum `s-t` flow and minimum cut (`op="max_flow"`) via Arrow Flight.
+func (c *Client) MaxFlow(ctx context.Context, spaceID string, source, sink uint32, roaringMask []byte, engine string) (MaxFlowResult, error) {
+	t := map[string]any{
+		"graph":  spaceID,
+		"op":     "max_flow",
+		"source": source,
+		"sink":   sink,
+	}
+	if engine != "" {
+		t["engine"] = engine
+	}
+	if len(roaringMask) > 0 {
+		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)
+	}
+	rawTicket, err := json.Marshal(t)
+	if err != nil {
+		return MaxFlowResult{}, err
+	}
+	rdr, err := c.QueryRecordReader(ctx, rawTicket)
+	if err != nil {
+		return MaxFlowResult{}, err
+	}
+	defer rdr.Release()
+
+	var res MaxFlowResult
+	meta := rdr.Schema().Metadata()
+	if idx := meta.FindKey("max_flow"); idx >= 0 {
+		res.MaxFlow, _ = strconv.ParseFloat(meta.Values()[idx], 64)
+	}
+	for rdr.Next() {
+		rec := rdr.Record()
+		if rec.NumCols() < 2 {
+			return MaxFlowResult{}, fmt.Errorf("tidegraph flight: unexpected max_flow cols %d", rec.NumCols())
+		}
+		cutCol, ok := rec.Column(1).(*array.Uint32)
+		if !ok {
+			return MaxFlowResult{}, fmt.Errorf("tidegraph flight: unexpected max_flow schema %s", rec.Schema())
+		}
+		n := int(rec.NumRows())
+		for i := 0; i < n; i++ {
+			res.SourcePartition = append(res.SourcePartition, cutCol.Value(i) == 1)
+		}
+	}
+	if err := rdr.Err(); err != nil {
+		return MaxFlowResult{}, err
+	}
+	return res, nil
+}
+
+// KTruss executes remote triangle-support K-Truss edge decomposition (`op="k_truss"`) via Arrow Flight.
+func (c *Client) KTruss(ctx context.Context, spaceID string, roaringMask []byte, engine string) (KTrussResult, error) {
+	t := map[string]any{
+		"graph": spaceID,
+		"op":    "k_truss",
+	}
+	if engine != "" {
+		t["engine"] = engine
+	}
+	if len(roaringMask) > 0 {
+		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)
+	}
+	rawTicket, err := json.Marshal(t)
+	if err != nil {
+		return KTrussResult{}, err
+	}
+	rdr, err := c.QueryRecordReader(ctx, rawTicket)
+	if err != nil {
+		return KTrussResult{}, err
+	}
+	defer rdr.Release()
+
+	var res KTrussResult
+	meta := rdr.Schema().Metadata()
+	if idx := meta.FindKey("max_truss"); idx >= 0 {
+		if v, pErr := strconv.ParseUint(meta.Values()[idx], 10, 32); pErr == nil {
+			res.MaxTruss = uint32(v)
+		}
+	}
+	for rdr.Next() {
+		rec := rdr.Record()
+		if rec.NumCols() < 3 {
+			return KTrussResult{}, fmt.Errorf("tidegraph flight: unexpected k_truss cols %d", rec.NumCols())
+		}
+		srcCol, ok1 := rec.Column(0).(*array.Uint32)
+		dstCol, ok2 := rec.Column(1).(*array.Uint32)
+		trCol, ok3 := rec.Column(2).(*array.Uint32)
+		if !ok1 || !ok2 || !ok3 {
+			return KTrussResult{}, fmt.Errorf("tidegraph flight: unexpected k_truss schema %s", rec.Schema())
+		}
+		n := int(rec.NumRows())
+		for i := 0; i < n; i++ {
+			res.Edges = append(res.Edges, TrussEdge{
+				Src:       srcCol.Value(i),
+				Dst:       dstCol.Value(i),
+				Trussness: trCol.Value(i),
+			})
+		}
+	}
+	if err := rdr.Err(); err != nil {
+		return KTrussResult{}, err
+	}
+	return res, nil
+}
+
+// GreedyColoring executes remote Welsh-Powell greedy vertex coloring (`op="greedy_coloring"`) via Arrow Flight.
+func (c *Client) GreedyColoring(ctx context.Context, spaceID string, roaringMask []byte, engine string) (ColoringResult, error) {
+	t := map[string]any{
+		"graph": spaceID,
+		"op":    "greedy_coloring",
+	}
+	if engine != "" {
+		t["engine"] = engine
+	}
+	if len(roaringMask) > 0 {
+		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)
+	}
+	rawTicket, err := json.Marshal(t)
+	if err != nil {
+		return ColoringResult{}, err
+	}
+	rdr, err := c.QueryRecordReader(ctx, rawTicket)
+	if err != nil {
+		return ColoringResult{}, err
+	}
+	defer rdr.Release()
+
+	var res ColoringResult
+	meta := rdr.Schema().Metadata()
+	if idx := meta.FindKey("num_colors"); idx >= 0 {
+		if v, pErr := strconv.ParseUint(meta.Values()[idx], 10, 32); pErr == nil {
+			res.NumColors = uint32(v)
+		}
+	}
+	for rdr.Next() {
+		rec := rdr.Record()
+		if rec.NumCols() < 2 {
+			return ColoringResult{}, fmt.Errorf("tidegraph flight: unexpected greedy_coloring cols %d", rec.NumCols())
+		}
+		colArr, ok := rec.Column(1).(*array.Uint32)
+		if !ok {
+			return ColoringResult{}, fmt.Errorf("tidegraph flight: unexpected greedy_coloring schema %s", rec.Schema())
+		}
+		n := int(rec.NumRows())
+		for i := 0; i < n; i++ {
+			res.Colors = append(res.Colors, colArr.Value(i))
+		}
+	}
+	if err := rdr.Err(); err != nil {
+		return ColoringResult{}, err
+	}
+	return res, nil
+}
+
+// LinkPrediction executes remote pairwise topological link prediction (`op="link_prediction"`) via Arrow Flight.
+func (c *Client) LinkPrediction(ctx context.Context, spaceID string, pairs []NodePair, metric LinkPredictionMetric, roaringMask []byte, engine string) ([]float32, error) {
+	wirePairs := make([][2]uint32, len(pairs))
+	for i, p := range pairs {
+		wirePairs[i] = [2]uint32{p.Src, p.Dst}
+	}
+	t := map[string]any{
+		"graph":  spaceID,
+		"op":     "link_prediction",
+		"pairs":  wirePairs,
+		"metric": metric.String(),
+	}
+	if engine != "" {
+		t["engine"] = engine
+	}
+	if len(roaringMask) > 0 {
+		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)
+	}
+	rawTicket, err := json.Marshal(t)
+	if err != nil {
+		return nil, err
+	}
+	rdr, err := c.QueryRecordReader(ctx, rawTicket)
+	if err != nil {
+		return nil, err
+	}
+	defer rdr.Release()
+
+	var scores []float32
+	for rdr.Next() {
+		rec := rdr.Record()
+		if rec.NumCols() < 3 {
+			return nil, fmt.Errorf("tidegraph flight: unexpected link_prediction cols %d", rec.NumCols())
+		}
+		scCol, ok := rec.Column(2).(*array.Float32)
+		if !ok {
+			return nil, fmt.Errorf("tidegraph flight: unexpected link_prediction schema %s", rec.Schema())
+		}
+		n := int(rec.NumRows())
+		for i := 0; i < n; i++ {
+			scores = append(scores, scCol.Value(i))
+		}
+	}
+	if err := rdr.Err(); err != nil {
+		return nil, err
+	}
+	return scores, nil
+}
+
+// MaxWeightMatching executes remote Edmonds Blossom maximum-weight matching (`op="max_weight_matching"`) via Arrow Flight.
+func (c *Client) MaxWeightMatching(ctx context.Context, spaceID string, maxCardinality bool, roaringMask []byte, engine string) (MatchingResult, error) {
+	t := map[string]any{
+		"graph":           spaceID,
+		"op":              "max_weight_matching",
+		"max_cardinality": maxCardinality,
+	}
+	if engine != "" {
+		t["engine"] = engine
+	}
+	if len(roaringMask) > 0 {
+		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)
+	}
+	rawTicket, err := json.Marshal(t)
+	if err != nil {
+		return MatchingResult{}, err
+	}
+	rdr, err := c.QueryRecordReader(ctx, rawTicket)
+	if err != nil {
+		return MatchingResult{}, err
+	}
+	defer rdr.Release()
+
+	var res MatchingResult
+	meta := rdr.Schema().Metadata()
+	if idx := meta.FindKey("total_weight"); idx >= 0 {
+		res.TotalWeight, _ = strconv.ParseFloat(meta.Values()[idx], 64)
+	}
+	for rdr.Next() {
+		rec := rdr.Record()
+		if rec.NumCols() < 3 {
+			return MatchingResult{}, fmt.Errorf("tidegraph flight: unexpected max_weight_matching cols %d", rec.NumCols())
+		}
+		srcCol, ok1 := rec.Column(0).(*array.Uint32)
+		dstCol, ok2 := rec.Column(1).(*array.Uint32)
+		wtCol, ok3 := rec.Column(2).(*array.Float32)
+		if !ok1 || !ok2 || !ok3 {
+			return MatchingResult{}, fmt.Errorf("tidegraph flight: unexpected max_weight_matching schema %s", rec.Schema())
+		}
+		n := int(rec.NumRows())
+		for i := 0; i < n; i++ {
+			res.Pairs = append(res.Pairs, Edge{
+				Src:    srcCol.Value(i),
+				Dst:    dstCol.Value(i),
+				Weight: wtCol.Value(i),
+			})
+		}
+	}
+	if err := rdr.Err(); err != nil {
+		return MatchingResult{}, err
+	}
+	return res, nil
+}
+
+// SteinerTree executes remote Kou-Markowsky-Berman Steiner Minimum Tree (`op="steiner_tree"`) via Arrow Flight.
+func (c *Client) SteinerTree(ctx context.Context, spaceID string, terminals []uint32, roaringMask []byte, engine string) ([]Edge, error) {
+	t := map[string]any{
+		"graph":     spaceID,
+		"op":        "steiner_tree",
+		"terminals": terminals,
+	}
+	if engine != "" {
+		t["engine"] = engine
+	}
+	if len(roaringMask) > 0 {
+		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)
+	}
+	sub, err := c.queryEdgeSubgraph(ctx, t)
+	if err != nil {
+		return nil, err
+	}
+	return sub.Edges, nil
+}
+
 // Close closes the underlying unified gRPC + Arrow Flight connection idempotently.
 func (c *Client) Close() error {
 	c.mu.Lock()

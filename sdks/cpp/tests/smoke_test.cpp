@@ -321,6 +321,31 @@ void test_dynamic_temporal_and_f16_knn() {
     auto [causal_json, causal_sub] = tg_causal.causal_subgraph_json(R"({"seeds":[[0,null]],"order":"strictly_increasing"})");
     CHECK(causal_json.find("\"node_id\":2") != std::string::npos);
     CHECK(causal_sub.num_nodes() == 3);
+
+    // 9 new native CSR operators in C++20:
+    const std::vector<uint32_t> a_src{0, 1, 2, 0, 1}, a_dst{1, 2, 3, 2, 3};
+    const std::vector<float> a_w{1.0f, 2.0f, 1.5f, 2.5f, 3.0f};
+    auto ag = tidegraph::import_edges(a_src, a_dst, a_w, false, 4);
+    const auto bf = ag.bellman_ford(0, TG_ENGINE_CPU);
+    CHECK(!bf.has_negative_cycle && bf.distances.size() == 4);
+    const auto ksp = ag.k_shortest_paths(0, 3, 3, TG_ENGINE_CPU);
+    CHECK(ksp.size() >= 2 && ksp[0].nodes.front() == 0 && ksp[0].nodes.back() == 3);
+    const auto cyc = ag.find_cycle(std::nullopt, TG_ENGINE_CPU);
+    CHECK(cyc.has_value() && cyc->size() >= 3);
+    const auto mf = ag.max_flow(0, 3, TG_ENGINE_CPU);
+    CHECK(mf.max_flow > 3.4 && mf.max_flow < 3.6 && mf.source_partition.size() == 4);
+    const auto kt = ag.k_truss(TG_ENGINE_CPU);
+    CHECK(kt.max_truss == 3 && kt.edges.size() == 5);
+    const auto col = ag.greedy_coloring(TG_ENGINE_CPU);
+    CHECK(col.num_colors == 3 && col.colors.size() == 4);
+    const std::vector<uint32_t> lp_u{0}, lp_v{3};
+    const auto lp = ag.link_prediction(lp_u, lp_v, TG_LINK_PRED_COMMON_NEIGHBORS, TG_ENGINE_CPU);
+    CHECK(lp.size() == 1 && lp[0] == 2.0f);
+    const auto mwm = ag.max_weight_matching(true, TG_ENGINE_CPU);
+    CHECK(mwm.pairs.size() == 2 && mwm.total_weight > 5.4);
+    const std::vector<uint32_t> terms{0, 2, 3};
+    const auto st = ag.steiner_tree(terms, TG_ENGINE_CPU);
+    CHECK(st.size() == 2);
 }
 
 }  // namespace

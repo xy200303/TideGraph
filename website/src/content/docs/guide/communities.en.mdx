@@ -1,6 +1,6 @@
 ---
 title: "3.3 Connectivity & Communities"
-description: Weakly and strongly connected components, DAG topological sorting, articulation points and bridges, Leiden/Louvain/LPA community detection, K-Core peeling, and degree-ordered triangle counting.
+description: Weakly and strongly connected components, DAG topological sorting, cycle witness extraction, articulation points and bridges, Leiden/Louvain/LPA communities, K-Core/K-Truss peeling, greedy coloring, link prediction, and Edmonds Blossom matching.
 ---
 
 Beyond vertex rankings and shortest paths, uncovering **disconnected islands, directed cycles, single-point-of-failure bottlenecks**, and **tightly knit communities** forms the structural backbone of graph analytics.
@@ -11,7 +11,8 @@ Beyond vertex rankings and shortest paths, uncovering **disconnected islands, di
 | --- | --- | --- | --- |
 | **`wcc`** | **Weakly Connected Components** (pointer-jumping union-find ignoring edge direction) | `list[int]` component IDs (`N`) | CPU, GPU, OOC, Distributed |
 | **`scc`** | **Strongly Connected Components** (iterative heap-stack Tarjan; zero stack overflow even on 200K-deep chains) | `list[int]` component IDs (`N`) | CPU |
-| **`toposort`** | **DAG Topological Sort**: produces valid dependency execution order or raises a cycle-detection error | `list[int]` ordered vertex IDs | CPU |
+| **`toposort`** | **DAG Topological Sort**: produces valid dependency execution order or raises a cycle-detection error | `list[int]` ordered vertex IDs | CPU, OOC |
+| **`find_cycle`** | **Iterative Cycle Witness**: extracts a concrete simple directed or undirected cycle vertex list (`None` if acyclic; stack-safe on 60K+ chains) | `list[int] \| None` | CPU, Flight |
 | **`articulation_points`** | **Cut Vertices**: single vertices whose removal splits a connected component | `list[int]` vertex IDs | CPU |
 | **`bridges`** | **Bridge Edges**: single links whose removal splits a connected component | `[(u, v), ...]` edge pairs | CPU |
 
@@ -25,8 +26,12 @@ Beyond vertex rankings and shortest paths, uncovering **disconnected islands, di
 | **`louvain`** | **Hierarchical modularity clustering** for rapid coarse-grained partitioning | `resolution=1.0` | `(labels, modularity)` | CPU, GraphScope |
 | **`lpa`** | **Label Propagation**: fast weighted neighbor voting suited for massive GPU or distributed graphs | `max_iters=30` | `(labels, num_communities)` | CPU, GPU, OOC, Distributed |
 | **`k_core`** | **Coreness peeling**: maximal `K`-shell number for every vertex | — | `list[int]` core numbers (`N`) | CPU, GPU, OOC, Distributed |
+| **`k_truss`** | **Triangle-support edge peeling**: maximal `k`-truss (`≥ k - 2` intra-subgraph triangles per edge) via `O(1)` cross-linked CSR slots | — | `KTrussOutput` (`max_truss`, `edges`) | CPU, Flight |
 | **`triangles`** | **Degree-ordered DAG triangle counting**: bounds super-hub work and computes total/per-node triangles, clustering, and transitivity | — | `TriangleStats` | CPU, GPU, Distributed |
 | **`clustering_coefficient`** | **Local triad density**: fraction of each vertex's neighbors connected to one another (`0.0..1.0`) | — | `list[float]` (`N`) | CPU, GPU, Distributed |
+| **`greedy_coloring`** | **Welsh-Powell bitset vertex coloring**: assigns conflict-free colors (`0..num_colors-1`) in descending-degree order | — | `ColoringOutput` (`num_colors`, `colors`) | CPU, Flight |
+| **`link_prediction`** | **Parallel sorted-CSR link prediction**: evaluates `"common_neighbors"`, `"jaccard"`, `"adamic_adar"`, or `"resource_allocation"` across `(u, v)` pairs | `pairs, metric="adamic_adar"` | `list[float]` (`len(pairs)`) | CPU, Flight |
+| **`max_weight_matching`** | **General-graph Edmonds Blossom matching**: exact optimal matching across arbitrary non-bipartite graphs with odd cycles and float weights | `max_cardinality=False` | `MatchingOutput` (`total_weight`, `pairs`) | CPU, Flight |
 
 ---
 
@@ -52,9 +57,11 @@ cut_nodes = g.articulation_points()  # [2, 3]
 cut_edges = g.bridges()              # [(2, 3)]
 
 labels, modularity = g.leiden(resolution=1.0, objective="modularity")
-cores = g.k_core()
-tri = g.triangles()
-print(f"Labels={labels}, Q={modularity:.4f}, Cuts={cut_nodes}, Bridges={cut_edges}, Triangles={tri.total_triangles}")
+truss = g.k_truss()
+coloring = g.greedy_coloring()
+pred_scores = g.link_prediction([(0, 4), (1, 3)], metric="adamic_adar")
+matching = g.max_weight_matching(max_cardinality=True)
+print(f"Labels={labels}, max_truss={truss.max_truss}, colors={coloring.num_colors}, match_w={matching.total_weight}")
 ```
 </Tab>
 <Tab value="Rust">

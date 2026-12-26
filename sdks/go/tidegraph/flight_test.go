@@ -447,6 +447,44 @@ func TestClientEndToEndWithTidegraphd(t *testing.T) {
 		t.Fatalf("masked Propagate = (%+v, %v), want 2 channels, 3 nodes, node[2].ch[1]=0.5", propRes, err)
 	}
 
+	// Verify all 9 new operators over remote Arrow Flight (`CGO_ENABLED=0` client -> `tidegraphd`):
+	bfRes, err := client.BellmanFord(ctx, "tenant_go_space", 0, spaceMask, "cpu")
+	if err != nil || bfRes.HasNegativeCycle || len(bfRes.Distances) != 4 || math.Abs(float64(bfRes.Distances[2]-5.0)) > 1e-5 {
+		t.Fatalf("Flight BellmanFord = (%+v, %v), want dist[2]=5.0", bfRes, err)
+	}
+	kspRes, err := client.KShortestPaths(ctx, "tenant_go_space", 0, 2, 3, spaceMask, "cpu")
+	if err != nil || len(kspRes) == 0 || math.Abs(float64(kspRes[0].Distance-5.0)) > 1e-5 {
+		t.Fatalf("Flight KShortestPaths = (%+v, %v), want path 0->...->2 of cost 5.0", kspRes, err)
+	}
+	cycNodes, hasCyc, err := client.FindCycle(ctx, "tenant_go_space", nil, spaceMask, "cpu")
+	if err != nil || hasCyc || len(cycNodes) != 0 {
+		t.Fatalf("Flight FindCycle on DAG = (%v, %v, %v), want acyclic", cycNodes, hasCyc, err)
+	}
+	mfRes, err := client.MaxFlow(ctx, "tenant_go_space", 0, 2, spaceMask, "cpu")
+	if err != nil || mfRes.MaxFlow <= 0 || len(mfRes.SourcePartition) != 4 {
+		t.Fatalf("Flight MaxFlow = (%+v, %v), want flow > 0", mfRes, err)
+	}
+	ktRes, err := client.KTruss(ctx, "tenant_go_space", nil, "cpu")
+	if err != nil || ktRes.MaxTruss < 2 {
+		t.Fatalf("Flight KTruss = (%+v, %v), want MaxTruss >= 2", ktRes, err)
+	}
+	colRes, err := client.GreedyColoring(ctx, "tenant_go_space", nil, "cpu")
+	if err != nil || colRes.NumColors < 2 || len(colRes.Colors) != 4 {
+		t.Fatalf("Flight GreedyColoring = (%+v, %v), want NumColors >= 2", colRes, err)
+	}
+	lpScores, err := client.LinkPrediction(ctx, "tenant_go_space", []NodePair{{Src: 0, Dst: 2}}, LinkPredCommonNeighbors, nil, "cpu")
+	if err != nil || len(lpScores) != 1 || lpScores[0] < 1.0 {
+		t.Fatalf("Flight LinkPrediction = (%v, %v), want common neighbor >= 1", lpScores, err)
+	}
+	mwmRes, err := client.MaxWeightMatching(ctx, "tenant_go_space", true, nil, "cpu")
+	if err != nil || len(mwmRes.Pairs) == 0 || mwmRes.TotalWeight <= 0 {
+		t.Fatalf("Flight MaxWeightMatching = (%+v, %v), want non-empty matching", mwmRes, err)
+	}
+	stEdges, err := client.SteinerTree(ctx, "tenant_go_space", []uint32{0, 2}, nil, "cpu")
+	if err != nil || len(stEdges) == 0 {
+		t.Fatalf("Flight SteinerTree = (%+v, %v), want connecting tree edges", stEdges, err)
+	}
+
 	// Hibernate, verify `ResolveSpaceNodes` still resolves from `redb` while hibernated, wake on GetSpace, CompactSpace, and UnmountSpace:
 	hib, err := client.HibernateSpace(ctx, "tenant_go_space")
 	if err != nil || !hib {

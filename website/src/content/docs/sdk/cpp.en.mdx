@@ -35,7 +35,7 @@ Or pull directly via CMake `FetchContent`:
 include(FetchContent)
 FetchContent_Declare(tidegraph
   GIT_REPOSITORY https://github.com/xy200303/TideGraph.git
-  GIT_TAG v0.5.3
+  GIT_TAG v0.5.4
   SOURCE_SUBDIR sdks/cpp)
 FetchContent_MakeAvailable(tidegraph)
 target_link_libraries(my_app PRIVATE tidegraph::tidegraph)
@@ -170,7 +170,7 @@ std::pair<std::vector<uint32_t>, double> leiden_roaring(std::span<const uint8_t>
 std::pair<std::string, Graph> context_subgraph_json(const std::string& opts_json) const;
 std::pair<std::string, Graph> causal_subgraph_json(const std::string& opts_json) const;
 
-// 25 analytics operators & programmable propagation
+// 34 Graph analytics operators (+ FeatureSet::implicit_ppr = 35) & programmable propagation
 std::vector<float> degree_centrality(bool weighted = false, TgEngine engine = TG_ENGINE_DEFAULT) const;
 std::vector<float> eigenvector_centrality(uint32_t max_iters = 100, float tol = 1e-6f, TgEngine engine = TG_ENGINE_DEFAULT) const;
 std::vector<float> katz_centrality(float alpha = 0.1f, float beta = 1.0f, uint32_t max_iters = 100, float tol = 1e-6f, TgEngine engine = TG_ENGINE_DEFAULT) const;
@@ -182,19 +182,28 @@ std::vector<float> closeness_centrality(size_t k_samples = 0, bool harmonic = fa
 std::vector<float> harmonic_centrality(size_t k_samples = 0, TgEngine engine = TG_ENGINE_DEFAULT) const;
 std::vector<uint32_t> bfs(uint32_t source, TgEngine engine = TG_ENGINE_DEFAULT) const;
 std::vector<float> sssp(uint32_t source, float delta = 0.5f, TgEngine engine = TG_ENGINE_DEFAULT) const;
+BellmanFordResult bellman_ford(uint32_t source, TgEngine engine = TG_ENGINE_DEFAULT) const;
 AStarResult astar(uint32_t source, uint32_t target, TgEngine engine = TG_ENGINE_DEFAULT) const;
+std::vector<ShortestPath> k_shortest_paths(uint32_t source, uint32_t target, size_t k = 5, TgEngine engine = TG_ENGINE_DEFAULT) const;
 std::vector<uint32_t> wcc(TgEngine engine = TG_ENGINE_DEFAULT) const;
 std::vector<uint32_t> scc(TgEngine engine = TG_ENGINE_DEFAULT) const;
 std::vector<uint32_t> toposort(TgEngine engine = TG_ENGINE_DEFAULT) const;
+std::optional<std::vector<uint32_t>> find_cycle(std::optional<uint32_t> source = std::nullopt, TgEngine engine = TG_ENGINE_DEFAULT) const;
 std::vector<std::tuple<uint32_t, uint32_t, float>> mst(TgEngine engine = TG_ENGINE_DEFAULT) const;
+std::vector<std::tuple<uint32_t, uint32_t, float>> steiner_tree(std::span<const uint32_t> terminals, TgEngine engine = TG_ENGINE_DEFAULT) const;
 std::vector<uint32_t> articulation_points(TgEngine engine = TG_ENGINE_DEFAULT) const;
 std::vector<std::pair<uint32_t, uint32_t>> bridges(TgEngine engine = TG_ENGINE_DEFAULT) const;
 std::pair<std::vector<uint32_t>, double> leiden(float resolution = 1.0f, TgEngine engine = TG_ENGINE_DEFAULT) const;
 std::pair<std::vector<uint32_t>, double> louvain(float resolution = 1.0f, TgEngine engine = TG_ENGINE_DEFAULT) const;
 std::vector<uint32_t> lpa(uint32_t max_iters = 30, TgEngine engine = TG_ENGINE_DEFAULT) const;
 std::vector<uint32_t> k_core(TgEngine engine = TG_ENGINE_DEFAULT) const;
+KTrussResult k_truss(TgEngine engine = TG_ENGINE_DEFAULT) const;
 TriangleStats triangles(TgEngine engine = TG_ENGINE_DEFAULT) const;
 std::vector<float> clustering_coefficient(TgEngine engine = TG_ENGINE_DEFAULT) const;
+MaxFlowResult max_flow(uint32_t source, uint32_t sink, TgEngine engine = TG_ENGINE_DEFAULT) const;
+MatchingResult max_weight_matching(bool max_cardinality = false, TgEngine engine = TG_ENGINE_DEFAULT) const;
+ColoringResult greedy_coloring(TgEngine engine = TG_ENGINE_DEFAULT) const;
+std::vector<float> link_prediction(std::span<const uint32_t> src_ids, std::span<const uint32_t> dst_ids, TgLinkPredictionMetric metric = TG_LINK_PRED_ADAMIC_ADAR, TgEngine engine = TG_ENGINE_DEFAULT) const;
 Graph map_edges_kernel_json(const std::string& spec_json, const std::string& nodes_json = "") const;
 PropagateResult propagate_json(const std::string& spec_json, TgEngine engine = TG_ENGINE_DEFAULT) const;
 

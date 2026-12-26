@@ -291,3 +291,31 @@ func ImportArrowBatch(_, _ unsafe.Pointer, _ ArrowEdgeOpts) (GraphRaw, error) {
 func GraphExportArrowCSR(_ unsafe.Pointer, _ ArrowCSROut) error {
 	return ErrNotEnabled
 }
+
+func GraphBellmanFord(_ unsafe.Pointer, _ uint32, _ int) (BellmanFordResultRaw, error) {
+	return BellmanFordResultRaw{}, ErrNotEnabled
+}
+func GraphKShortestPaths(_ unsafe.Pointer, _, _ uint32, _ int, _ int) ([]ShortestPathRaw, error) {
+	return nil, ErrNotEnabled
+}
+func GraphFindCycle(_ unsafe.Pointer, _ bool, _ uint32, _ int) ([]uint32, bool, error) {
+	return nil, false, ErrNotEnabled
+}
+func GraphMaxFlow(_ unsafe.Pointer, _, _ uint32, _ int) (MaxFlowResultRaw, error) {
+	return MaxFlowResultRaw{}, ErrNotEnabled
+}
+func GraphKTruss(_ unsafe.Pointer, _ int) (KTrussResultRaw, error) {
+	return KTrussResultRaw{}, ErrNotEnabled
+}
+func GraphGreedyColoring(_ unsafe.Pointer, _ int) (ColoringResultRaw, error) {
+	return ColoringResultRaw{}, ErrNotEnabled
+}
+func GraphLinkPrediction(_ unsafe.Pointer, _, _ []uint32, _ int, _ int) ([]float32, error) {
+	return nil, ErrNotEnabled
+}
+func GraphMaxWeightMatching(_ unsafe.Pointer, _ bool, _ int) (MatchingResultRaw, error) {
+	return MatchingResultRaw{}, ErrNotEnabled
+}
+func GraphSteinerTree(_ unsafe.Pointer, _ []uint32, _ int) ([]EdgeItem, error) {
+	return nil, ErrNotEnabled
+}

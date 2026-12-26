@@ -23,15 +23,16 @@ pub use graph_handle::{
 };
 pub use implicit_graph::ImplicitGraph;
 pub use tg_backend::{
-    AnalyticsOp, AnalyticsPlugin, BackendInfo, BackendRegistry, BackendTier, BinaryOp,
-    CandidateBlocking, CommunityResult, EdgeDirectionMode, EdgeKernelSpec, Engine, HitsResult,
-    ImplicitFeatureMap, ImplicitPprResult, KernelExpr, KernelOp, KernelPlugin, NodeFeatureTable,
-    NodeSide, PageRankResult, PropagateDirection, PropagateReduceOp, PropagateResult,
-    PropagateSpec, QualityObjective, SimilarityMode, Support, TopKHeapWorkspace, TriangleResult,
-    UNREACHABLE_HOP, UnaryOp, VectorPrecision, current_engine, global_registry, list_backends,
-    list_backends_json, pop_scoped_engine, push_scoped_engine, register_analytics_plugin,
-    register_kernel_plugin, reset_engine, resolve_engine, set_engine, set_engine_by_name,
-    unregister_plugin, with_engine,
+    AnalyticsOp, AnalyticsPlugin, BackendInfo, BackendRegistry, BackendTier, BellmanFordResult,
+    BinaryOp, CandidateBlocking, ColoringResult, CommunityResult, EdgeDirectionMode,
+    EdgeKernelSpec, Engine, HitsResult, ImplicitFeatureMap, ImplicitPprResult, KTrussResult,
+    KernelExpr, KernelOp, KernelPlugin, LinkPredictionMetric, MatchingResult, MaxFlowResult,
+    NodeFeatureTable, NodeSide, PageRankResult, PropagateDirection, PropagateReduceOp,
+    PropagateResult, PropagateSpec, QualityObjective, ShortestPath, SimilarityMode, Support,
+    TopKHeapWorkspace, TriangleResult, TrussEdge, UNREACHABLE_HOP, UnaryOp, VectorPrecision,
+    current_engine, global_registry, list_backends, list_backends_json, pop_scoped_engine,
+    push_scoped_engine, register_analytics_plugin, register_kernel_plugin, reset_engine,
+    resolve_engine, set_engine, set_engine_by_name, unregister_plugin, with_engine,
 };
 pub use tg_core::{
     ArrowEdgeOpts, CausalNode, CausalSubgraphOpts, CausalSubgraphResult, CausalTimeOrder,
@@ -39,7 +40,7 @@ pub use tg_core::{
     DEFAULT_META_SPACE_ID, DeltaEdgeRecord, DeltaOverlay, GraphSnapshot, LocalMetaStore,
     ManagedSpaceInfo, MicroDeltaSegment, PgColKind, PgDeltaRow, PgEdgeOpts, RecordBatch,
     RemoteGraphArMeta, SnapshotRowScratch, SnapshotSpace, SnapshotWatermark, SpaceManager,
-    causal_subgraph_catalog, causal_subgraph_snapshot, clear_memory_objects,
+    UndirectedCsrView, causal_subgraph_catalog, causal_subgraph_snapshot, clear_memory_objects,
     context_subgraph_catalog, context_subgraph_snapshot, load_graphar_chunk_uri, put_memory_object,
     read_graphar_meta_uri, type_mask_allows,
 };

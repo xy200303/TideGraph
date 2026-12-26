@@ -1,0 +1,184 @@
+{
+  "environment": {
+    "cpu": "AMD Ryzen 7 H 255 (8C/16T, Zen 4 AVX-512)",
+    "ram_gb": 48.0,
+    "os": "Windows x64 (Build 10.0.26300)",
+    "profile": "rustc 1.98 --release (lto=thin, codegen-units=1)",
+    "runs_per_op": 5,
+    "warmup_runs": 1,
+    "baselines": {
+      "rustworkx_core": "0.18.1",
+      "petgraph": "0.8.3"
+    }
+  },
+  "comparisons": [
+    {
+      "operator": "k_core",
+      "dataset": "BA (100K, 399,990)",
+      "tidegraph_ms": 15.968,
+      "baseline_name": "rustworkx::core_number",
+      "baseline_ms": 358.565,
+      "speedup": 22.46,
+      "reason": "Flat bin-sort array peeling vs HashMap<NodeId, HashSet<NodeId>>"
+    },
+    {
+      "operator": "steiner_tree (|T|=8)",
+      "dataset": "BA (50K, 199,990)",
+      "tidegraph_ms": 46.659,
+      "baseline_name": "rustworkx::steiner_tree",
+      "baseline_ms": 417.251,
+      "speedup": 8.94,
+      "reason": "|T|-terminal parallel CSR Dijkstras + XOR leaf pruning"
+    },
+    {
+      "operator": "toposort",
+      "dataset": "DAG (100K, 399,996)",
+      "tidegraph_ms": 3.322,
+      "baseline_name": "petgraph::toposort",
+      "baseline_ms": 18.334,
+      "speedup": 5.52,
+      "reason": "Contiguous CSR in-degree Kahn queue without NodeIndex indirection"
+    },
+    {
+      "operator": "bellman_ford",
+      "dataset": "NegDAG (20K, 79,996)",
+      "tidegraph_ms": 91.517,
+      "baseline_name": "rustworkx::bellman_ford",
+      "baseline_ms": 500.534,
+      "speedup": 5.47,
+      "reason": "Active-frontier bitset queue relaxation vs full-graph DictMap passes"
+    },
+    {
+      "operator": "greedy_coloring",
+      "dataset": "BA (100K, 399,990)",
+      "tidegraph_ms": 19.880,
+      "baseline_name": "rustworkx::greedy_node_color",
+      "baseline_ms": 99.137,
+      "speedup": 4.99,
+      "reason": "64-bit word trailing_ones bitset vs HashSet neighbor color tracking"
+    },
+    {
+      "operator": "closeness_centrality",
+      "dataset": "BA (2K, 7,990, exact)",
+      "tidegraph_ms": 17.726,
+      "baseline_name": "rustworkx::closeness",
+      "baseline_ms": 68.841,
+      "speedup": 3.88,
+      "reason": "Thread-local flat BFS workspace reset only on visited vertices"
+    },
+    {
+      "operator": "mst",
+      "dataset": "BA (100K, 399,990)",
+      "tidegraph_ms": 24.393,
+      "baseline_name": "petgraph::min_spanning_tree",
+      "baseline_ms": 90.488,
+      "speedup": 3.71,
+      "reason": "Canonical CSR edge slice unstable sort + flat DSU"
+    },
+    {
+      "operator": "find_cycle",
+      "dataset": "DAG (100K, 399,996)",
+      "tidegraph_ms": 4.541,
+      "baseline_name": "rustworkx::find_cycle",
+      "baseline_ms": 16.666,
+      "speedup": 3.67,
+      "reason": "Iterative flat 3-color CSR stack without HashMap parent map"
+    },
+    {
+      "operator": "bridges",
+      "dataset": "BA (100K, 399,990)",
+      "tidegraph_ms": 21.904,
+      "baseline_name": "rustworkx::bridges",
+      "baseline_ms": 75.128,
+      "speedup": 3.43,
+      "reason": "Iterative Tarjan lowlink over contiguous CSR indices"
+    },
+    {
+      "operator": "articulation_points",
+      "dataset": "BA (100K, 399,990)",
+      "tidegraph_ms": 26.341,
+      "baseline_name": "rustworkx::articulation_points",
+      "baseline_ms": 69.618,
+      "speedup": 2.64,
+      "reason": "Iterative Tarjan lowlink without HashSet output hashing"
+    },
+    {
+      "operator": "astar",
+      "dataset": "BA (100K, 399,990)",
+      "tidegraph_ms": 26.769,
+      "baseline_name": "rustworkx::astar",
+      "baseline_ms": 69.700,
+      "speedup": 2.60,
+      "reason": "Flat g_score/parent/closed Vecs vs DictMap hashing"
+    },
+    {
+      "operator": "scc",
+      "dataset": "BA (100K, 399,990)",
+      "tidegraph_ms": 12.549,
+      "baseline_name": "petgraph::tarjan_scc",
+      "baseline_ms": 29.125,
+      "speedup": 2.32,
+      "reason": "Degree-0 trim + iterative 1 MiB stack-safe Tarjan on CSR"
+    },
+    {
+      "operator": "max_flow (Dinic+MinCut)",
+      "dataset": "DAG (100K, 399,996)",
+      "tidegraph_ms": 1160.970,
+      "baseline_name": "petgraph::ford_fulkerson",
+      "baseline_ms": 2354.658,
+      "speedup": 2.03,
+      "reason": "Iterative Dinic level-graph + current-arc blocking flow"
+    },
+    {
+      "operator": "betweenness_centrality",
+      "dataset": "BA (2K, 7,990, exact)",
+      "tidegraph_ms": 67.337,
+      "baseline_name": "rustworkx::betweenness",
+      "baseline_ms": 89.614,
+      "speedup": 1.33,
+      "reason": "Lock-free Rayon fold/reduce vs global RwLock per source vertex"
+    },
+    {
+      "operator": "k_shortest_paths (K=5)",
+      "dataset": "BA (100K, 399,990)",
+      "tidegraph_ms": 159.693,
+      "baseline_name": "rustworkx::k_shortest_path*",
+      "baseline_ms": 190.279,
+      "speedup": 1.19,
+      "reason": "Exact loopless Yen + Reverse-Dijkstra consistent A* vs non-simple walk count"
+    },
+    {
+      "operator": "sssp",
+      "dataset": "BA (100K, 399,990)",
+      "tidegraph_ms": 79.587,
+      "baseline_name": "petgraph::dijkstra",
+      "baseline_ms": 90.662,
+      "speedup": 1.14,
+      "reason": "Flat distance Vec + cache-aligned CSR edge scan"
+    },
+    {
+      "operator": "max_weight_matching",
+      "dataset": "BA (400, 1,194)",
+      "tidegraph_ms": 6.315,
+      "baseline_name": "rustworkx::max_weight_matching",
+      "baseline_ms": 6.949,
+      "speedup": 1.10,
+      "reason": "Flat Vec primal-dual Blossom supporting native f32/f64 weights"
+    }
+  ],
+  "native_only": [
+    {
+      "operator": "k_truss",
+      "dataset": "BA (100K, 399,990)",
+      "tidegraph_ms": 143.611,
+      "note": "Wang-Cheng bin-sort triangle-support peeling with O(1) cross-linked CSR slots"
+    },
+    {
+      "operator": "link_prediction (100K pairs)",
+      "dataset": "BA (100K, 399,990)",
+      "tidegraph_ms": 9.196,
+      "note": "Rayon two-pointer sorted-CSR Adamic-Adar over 100,000 candidate pairs"
+    }
+  ],
+  "parity_suites_passed": 11
+}

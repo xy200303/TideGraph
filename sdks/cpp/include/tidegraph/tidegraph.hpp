@@ -133,6 +133,43 @@ struct AStarResult {
     std::vector<uint32_t> path;
 };
 
+struct BellmanFordResult {
+    bool has_negative_cycle{false};
+    std::vector<float> distances;
+    std::vector<uint32_t> predecessors;
+};
+
+struct ShortestPath {
+    float distance{0.0f};
+    std::vector<uint32_t> nodes;
+};
+
+struct MaxFlowResult {
+    double max_flow{0.0};
+    std::vector<uint8_t> source_partition;
+};
+
+struct TrussEdge {
+    uint32_t src{0};
+    uint32_t dst{0};
+    uint32_t trussness{2};
+};
+
+struct KTrussResult {
+    uint32_t max_truss{0};
+    std::vector<TrussEdge> edges;
+};
+
+struct ColoringResult {
+    uint32_t num_colors{0};
+    std::vector<uint32_t> colors;
+};
+
+struct MatchingResult {
+    double total_weight{0.0};
+    std::vector<std::tuple<uint32_t, uint32_t, float>> pairs;
+};
+
 /// One Arrow C Data Interface export of the CSR arrays.
 ///
 /// The buffers stay owned by the graph, so the exported arrays are valid while the graph handle
@@ -882,6 +919,176 @@ public:
         TgF32Buffer buf{};
         check_status(tg_graph_clustering_coefficient(ptr_, engine, &buf));
         return take_f32(buf);
+    }
+
+    [[nodiscard]] BellmanFordResult bellman_ford(
+        uint32_t source,
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        BellmanFordResult res;
+        TgF32Buffer dists{};
+        TgU32Buffer preds{};
+        check_status(tg_graph_bellman_ford(
+            ptr_, source, engine, &res.has_negative_cycle, &dists, &preds
+        ));
+        res.distances = take_f32(dists);
+        res.predecessors = take_u32(preds);
+        return res;
+    }
+
+    [[nodiscard]] std::vector<ShortestPath> k_shortest_paths(
+        uint32_t source,
+        uint32_t target,
+        size_t k = 5,
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        TgF32Buffer dists{};
+        TgU32Buffer offsets{};
+        TgU32Buffer nodes{};
+        check_status(tg_graph_k_shortest_paths(
+            ptr_, source, target, k, engine, &dists, &offsets, &nodes
+        ));
+        auto d_vec = take_f32(dists);
+        auto o_vec = take_u32(offsets);
+        auto n_vec = take_u32(nodes);
+        std::vector<ShortestPath> out;
+        out.reserve(d_vec.size());
+        for (size_t i = 0; i < d_vec.size(); ++i) {
+            uint32_t s = o_vec[i];
+            uint32_t e = o_vec[i + 1];
+            out.push_back(ShortestPath{
+                d_vec[i],
+                std::vector<uint32_t>(n_vec.begin() + s, n_vec.begin() + e)
+            });
+        }
+        return out;
+    }
+
+    [[nodiscard]] std::optional<std::vector<uint32_t>> find_cycle(
+        std::optional<uint32_t> source = std::nullopt,
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        bool has_cyc = false;
+        TgU32Buffer cyc{};
+        check_status(tg_graph_find_cycle(
+            ptr_, source.has_value(), source.value_or(0), engine, &has_cyc, &cyc
+        ));
+        auto nodes = take_u32(cyc);
+        if (!has_cyc) {
+            return std::nullopt;
+        }
+        return nodes;
+    }
+
+    [[nodiscard]] MaxFlowResult max_flow(
+        uint32_t source,
+        uint32_t sink,
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        MaxFlowResult res;
+        TgByteBuffer part{};
+        check_status(tg_graph_max_flow(ptr_, source, sink, engine, &res.max_flow, &part));
+        res.source_partition.assign(part.data, part.data + part.len);
+        tg_byte_buffer_free(part);
+        return res;
+    }
+
+    [[nodiscard]] KTrussResult k_truss(
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        KTrussResult res;
+        TgU32Buffer src{};
+        TgU32Buffer dst{};
+        TgU32Buffer tr{};
+        check_status(tg_graph_k_truss(ptr_, engine, &res.max_truss, &src, &dst, &tr));
+        res.edges.reserve(src.len);
+        for (size_t i = 0; i < src.len; ++i) {
+            res.edges.push_back(TrussEdge{src.data[i], dst.data[i], tr.data[i]});
+        }
+        tg_u32_buffer_free(src);
+        tg_u32_buffer_free(dst);
+        tg_u32_buffer_free(tr);
+        return res;
+    }
+
+    [[nodiscard]] ColoringResult greedy_coloring(
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        ColoringResult res;
+        TgU32Buffer cols{};
+        check_status(tg_graph_greedy_coloring(ptr_, engine, &res.num_colors, &cols));
+        res.colors = take_u32(cols);
+        return res;
+    }
+
+    [[nodiscard]] std::vector<float> link_prediction(
+        std::span<const uint32_t> src_ids,
+        std::span<const uint32_t> dst_ids,
+        TgLinkPredictionMetric metric = TG_LINK_PRED_ADAMIC_ADAR,
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        if (src_ids.size() != dst_ids.size()) {
+            throw Error(TG_STATUS_INVALID_ARGUMENT, "link_prediction span lengths must match");
+        }
+        TgF32Buffer scores{};
+        check_status(tg_graph_link_prediction(
+            ptr_,
+            src_ids.empty() ? nullptr : src_ids.data(),
+            dst_ids.empty() ? nullptr : dst_ids.data(),
+            src_ids.size(),
+            metric,
+            engine,
+            &scores
+        ));
+        return take_f32(scores);
+    }
+
+    [[nodiscard]] MatchingResult max_weight_matching(
+        bool max_cardinality = false,
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        MatchingResult res;
+        TgU32Buffer src{};
+        TgU32Buffer dst{};
+        TgF32Buffer wts{};
+        check_status(tg_graph_max_weight_matching(
+            ptr_, max_cardinality, engine, &res.total_weight, &src, &dst, &wts
+        ));
+        res.pairs.reserve(src.len);
+        for (size_t i = 0; i < src.len; ++i) {
+            res.pairs.emplace_back(src.data[i], dst.data[i], wts.data[i]);
+        }
+        tg_u32_buffer_free(src);
+        tg_u32_buffer_free(dst);
+        tg_f32_buffer_free(wts);
+        return res;
+    }
+
+    [[nodiscard]] std::vector<std::tuple<uint32_t, uint32_t, float>> steiner_tree(
+        std::span<const uint32_t> terminals,
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        TgU32Buffer src{};
+        TgU32Buffer dst{};
+        TgF32Buffer wts{};
+        check_status(tg_graph_steiner_tree(
+            ptr_,
+            terminals.empty() ? nullptr : terminals.data(),
+            terminals.size(),
+            engine,
+            &src,
+            &dst,
+            &wts
+        ));
+        std::vector<std::tuple<uint32_t, uint32_t, float>> edges;
+        edges.reserve(src.len);
+        for (size_t i = 0; i < src.len; ++i) {
+            edges.emplace_back(src.data[i], dst.data[i], wts.data[i]);
+        }
+        tg_u32_buffer_free(src);
+        tg_u32_buffer_free(dst);
+        tg_f32_buffer_free(wts);
+        return edges;
     }
 
     /// Arrow C Data Interface export of the CSR arrays. Buffers stay owned by the graph, so the

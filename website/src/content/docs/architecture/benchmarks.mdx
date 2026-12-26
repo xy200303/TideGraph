@@ -3,10 +3,10 @@ title: "8.1 性能与边界评测"
 description: 按 CPU、物理 GPU、Arrow Flight 分布式以及脏数据/极端退化边界/8 种异形拓扑/在线 MVCC 四个维度展开全面实测，附一键复现命令。
 ---
 
-TideGraph v0.5.0 的评测覆盖四个独立维度：**第一轨：CPU 计算轨**（全内存 CSR 与 `< 1 MB` 核外流）、**第二轨：物理 GPU 计算轨**（64 线程超节点协作着色器与核外显存流）、**第三轨：分布式计算轨**（单端口 `tidegraphd` `Apache Arrow Flight` 双向流集群）以及**第四部分：脏数据防线、极端退化边界、8 种病态异形图与在线 MVCC/GraphRAG 压力矩阵（134 / 134 项全通过，0 崩溃，0 `NaN` 泄漏）**。
+TideGraph v0.5.4 的评测覆盖四个独立视角：**第一轨：CPU 计算轨**（35 项零第三方运行时依赖原生 CSR 算子与 `< 1 MB` 核外流）、**第二轨：物理 GPU 计算轨**（64 线程超节点协作着色器与核外显存流）、**第三轨：分布式计算轨**（单端口 `tidegraphd` `Apache Arrow Flight` 双向流集群）以及**第四部分：脏数据防线、极端退化边界、8 种病态异形图与在线 MVCC/GraphRAG 压力矩阵（134 / 134 项全通过，0 崩溃，0 `NaN` 泄漏）**。
 
-- **下载完整《TideGraph v0.5.0 性能、精度与极端边界鲁棒性技术报告》（PDF）**：[`/benchmarks/tidegraph_benchmark_report.pdf`](/benchmarks/tidegraph_benchmark_report.pdf)
-- **LaTeX 源码与原始实测 JSON**：[`docs/benchmarks/tidegraph_benchmark_report.tex`](https://github.com/xy200303/TideGraph/blob/main/docs/benchmarks/tidegraph_benchmark_report.tex) · [`latest_benchmark_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_benchmark_results.json) · [`latest_accuracy_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_accuracy_results.json) · [`latest_robustness_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_robustness_results.json)
+- **下载完整《TideGraph v0.5.4 性能、精度与极端边界鲁棒性技术报告》（PDF）**：[`/benchmarks/tidegraph_benchmark_report.pdf`](/benchmarks/tidegraph_benchmark_report.pdf)
+- **LaTeX 源码与原始实测 JSON**：[`docs/benchmarks/tidegraph_benchmark_report.tex`](https://github.com/xy200303/TideGraph/blob/main/docs/benchmarks/tidegraph_benchmark_report.tex) · [`latest_benchmark_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_benchmark_results.json) · [`latest_rustworkx_head_to_head.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_rustworkx_head_to_head.json) · [`latest_accuracy_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_accuracy_results.json) · [`latest_robustness_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_robustness_results.json)
 - **评测与 21 组彩色矢量绘图脚本**：[`competitor_bench.{rs,py}`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/competitor_bench.rs) · [`accuracy_eval.{rs,py}`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/accuracy_eval.rs) · [`robustness_eval.rs`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/robustness_eval.rs) · [`make_figs_report.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_report.py) · [`make_figs_accuracy.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_accuracy.py) · [`make_figs_robustness.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_robustness.py)
 
 ![TideGraph v0.5.0 按 CPU 计算轨、物理 GPU 计算轨与分布式轨分组的实测加速比](/benchmarks/figures/fig1_headline_speedup.svg)
@@ -82,6 +82,32 @@ TideGraph v0.5.0 的评测覆盖四个独立维度：**第一轨：CPU 计算轨
 ![SBM 植入真值社区恢复精度与模块度 Q 收敛曲线](/benchmarks/figures/acc_fig4_community_sbm_recovery.svg)
 
 ![采样 Brandes 介数中心度收敛曲线与误差—加速比帕累托前沿](/benchmarks/figures/acc_fig6_sampled_brandes_convergence.svg)
+
+### 2.5 35 项原生 CSR 算子与 `rustworkx-core 0.18` / `petgraph 0.8` 同进程对拍与耗时横评
+
+`tg-analytics-cpu` 的全部 35 项图算子均直接构建在 64 字节对齐的平坦 CSR 数组上，运行时不依赖 `rustworkx-core` 或 `petgraph` 算法实现，而是将它们放入测试依赖（`[dev-dependencies]`）做两项核验：
+1. **11 组随机图与精确组合预言机对拍（`tests/parity/rustworkx_parity.rs`）**：覆盖 220 组随机非二分图 Edmonds Blossom 一般图带权匹配（含奇环、嵌套花与负权边，对标开启 `verify_optimum_flag=true` 的 `rustworkx-core` 整数对偶最优认证解）、100 组随机容量网 Dinic 最大流与最小割容量等式核验、60 组随机图 `k_truss` 对固定点三角形重算剥离逐边相等、35 组全简单路径 DFS 穷举对拍 `k_shortest_paths`、30 组含负权边及可达/不可达负权环的 `bellman_ford`（全内存 == 核外 `scan_ipc`）以及 6 万跳深链零栈溢出的非递归 `find_cycle`，11 组全部零误差通过。
+2. **同进程 Rust `--release` 性能横评（`benchmarks/rustworkx_head_to_head.rs`）**：在同一进程、同一编译优化等级下，1 次预热 + 5 次计时取中位数，消除 Python/FFI 包装差异直接对比底层数据结构：
+
+![同进程 Rust Release 下 TideGraph 原生 64B CSR 相对 rustworkx-core 0.18 与 petgraph 0.8 的加速比与绝对延迟](/benchmarks/figures/fig10_native_csr_vs_rustworkx.svg)
+
+| 图算子 | 测试图 (`N`, `|E|`) | TideGraph 原生 CSR | 同进程 `rustworkx` / `petgraph` 基线 | 加速比 | 底层结构差异与对拍结论 |
+| --- | --- | ---: | ---: | ---: | --- |
+| **`k_core`** | BA (`100K`, `400K`) | **15.97 ms** | `rx::core_number` `358.57 ms` | **22.46×** | 平坦桶排序数组剥离 vs `DictMap<NodeId, HashSet>` |
+| **`steiner_tree`** (`|T|=8`) | BA (`50K`, `200K`) | **46.66 ms** | `rx::steiner_tree` `417.25 ms` | **8.94×** | `|T|` 路并行 CSR Dijkstra + XOR 叶子剪枝，满足 `2(1 - 1/|T|)` 界 |
+| **`toposort`** | DAG (`100K`, `400K`) | **3.32 ms** | `pg::toposort` `18.33 ms` | **5.52×** | 连续 CSR 入度队列，无邻接链表跳转 |
+| **`bellman_ford`** | 负权 DAG (`20K`, `80K`) | **91.52 ms** | `rx::bellman_ford` `500.53 ms` | **5.47×** | 活跃位图前沿队列 + 核外流支持，精确区分可达/不可达负环 |
+| **`greedy_coloring`** | BA (`100K`, `400K`) | **19.88 ms** | `rx::greedy_node_color` `99.14 ms` | **4.99×** | 64 位字 `trailing_ones` 位图选色 vs `HashSet` 邻色表 |
+| **`closeness_centrality`** | BA (`2K`, `7,990` 精确) | **17.73 ms** | `rx::closeness` `68.84 ms` | **3.88×** | 线程局部 BFS 缓冲仅重置已访问顶点 |
+| **`mst`** | BA (`100K`, `400K`) | **24.39 ms** | `pg::min_spanning_tree` `90.49 ms` | **3.71×** | 单向 CSR 边切片不稳定排序 + 平坦并查集 |
+| **`find_cycle`** | DAG (`100K`, `400K`) | **4.54 ms** | `rx::find_cycle` `16.67 ms` | **3.67×** | 非递归三色显式栈，同时覆盖有向环与无向简单环/重边 |
+| **`bridges` / `articulation_points`** | BA (`100K`, `400K`) | **21.90 / 26.34 ms** | `rx` `75.13 / 69.62 ms` | **3.43 / 2.64×** | 非递归 Tarjan lowlink，50 组随机图集合 100% 重合 |
+| **`astar` / `scc`** | BA (`100K`, `400K`) | **26.77 / 12.55 ms** | `rx` `69.70` / `pg` `29.13 ms` | **2.60 / 2.32×** | 平坦 `g_score` 二叉堆（零 `DictMap`）与度 0 预剪枝 Tarjan |
+| **`max_flow`** (Dinic + 最小割) | DAG (`100K`, `400K`) | **1,160.97 ms** | `pg::ford_fulkerson` `2,354.66 ms` | **2.03×** | 分层阻塞流 + 当前弧剪枝，同步输出 `s-t` 最小割分区 |
+| **`betweenness_centrality`** | BA (`2K`, `7,990` 精确) | **67.34 ms** | `rx::betweenness` `89.61 ms` | **1.33×** | 无锁 Rayon `fold/reduce` 消除 `rustworkx` 全局 `RwLock` 锁争用 |
+| **`k_shortest_paths`** (`K=5`) | BA (`100K`, `400K`) | **159.69 ms** | `rx::k_shortest_path`* `190.28 ms` | **1.19×** | 反向 Dijkstra 一致下界引导 Yen 精确无环路径序列（`rx`* 仅算含环标量） |
+| **`sssp` / `max_weight_matching`** | `100K` / BA `400` | **79.59 / 6.32 ms** | `pg` `90.66` / `rx` `6.95 ms` | **1.14 / 1.10×** | 平坦原对偶 Edmonds Blossom 原生支持 `f32`/`f64` 浮点权（220 组零误差） |
+| **`k_truss` / `link_prediction`** | BA (`100K`, `400K`) | **143.61 / 9.20 ms** | `rustworkx` / `petgraph` 未内置 | **原生提供** | `O(1)` 双向槽交叉索引三角形剥离与 10 万候选对并行双指针求交 |
 
 ---
 
@@ -197,7 +223,12 @@ python benchmarks/make_figs_accuracy.py
 cargo run --release --locked -p tidegraph --features gpu,flight,redb,object-store,postgres --example robustness_eval
 python benchmarks/make_figs_robustness.py
 
-# 4. 编译完整中文技术报告 PDF (XeLaTeX)
+# 4. 运行 35 项原生 CSR 算子对 rustworkx-core / petgraph 的数学对拍（11 组）与同进程 Release 横评
+cargo test --locked -p tidegraph --test rustworkx_parity
+cargo run --release --locked -p tidegraph --example rustworkx_head_to_head
+python benchmarks/make_fig_native_csr.py
+
+# 5. 编译完整中文技术报告 PDF (XeLaTeX)
 xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex
 xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex
 ```

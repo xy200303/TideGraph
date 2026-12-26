@@ -1072,6 +1072,136 @@ impl PyGraph {
         on_thread(py, move || inner.clustering_coefficient_on(eng))
     }
 
+    #[pyo3(signature = (source, engine=None))]
+    fn bellman_ford(
+        &self,
+        py: Python<'_>,
+        source: u32,
+        engine: Option<&str>,
+    ) -> PyResult<(bool, Vec<f32>, Vec<u32>)> {
+        let eng = parse_py_engine(engine)?;
+        let inner = self.inner.clone();
+        on_thread(py, move || {
+            let res = inner.bellman_ford_on(source, eng)?;
+            Ok((res.has_negative_cycle, res.distances, res.predecessors))
+        })
+    }
+
+    #[pyo3(signature = (source, target, k=5, engine=None))]
+    fn k_shortest_paths(
+        &self,
+        py: Python<'_>,
+        source: u32,
+        target: u32,
+        k: usize,
+        engine: Option<&str>,
+    ) -> PyResult<Vec<(f32, Vec<u32>)>> {
+        let eng = parse_py_engine(engine)?;
+        let inner = self.inner.clone();
+        on_thread(py, move || {
+            let paths = inner.k_shortest_paths_on(source, target, k, eng)?;
+            Ok(paths.into_iter().map(|p| (p.distance, p.nodes)).collect())
+        })
+    }
+
+    #[pyo3(signature = (source=None, engine=None))]
+    fn find_cycle(
+        &self,
+        py: Python<'_>,
+        source: Option<u32>,
+        engine: Option<&str>,
+    ) -> PyResult<Option<Vec<u32>>> {
+        let eng = parse_py_engine(engine)?;
+        let inner = self.inner.clone();
+        on_thread(py, move || inner.find_cycle_on(source, eng))
+    }
+
+    #[pyo3(signature = (source, sink, engine=None))]
+    fn max_flow(
+        &self,
+        py: Python<'_>,
+        source: u32,
+        sink: u32,
+        engine: Option<&str>,
+    ) -> PyResult<(f64, Vec<bool>)> {
+        let eng = parse_py_engine(engine)?;
+        let inner = self.inner.clone();
+        on_thread(py, move || {
+            let res = inner.max_flow_on(source, sink, eng)?;
+            Ok((res.max_flow, res.source_partition))
+        })
+    }
+
+    #[pyo3(signature = (engine=None))]
+    fn k_truss(
+        &self,
+        py: Python<'_>,
+        engine: Option<&str>,
+    ) -> PyResult<(u32, Vec<(u32, u32, u32)>)> {
+        let eng = parse_py_engine(engine)?;
+        let inner = self.inner.clone();
+        on_thread(py, move || {
+            let res = inner.k_truss_on(eng)?;
+            let edges = res
+                .edges
+                .into_iter()
+                .map(|e| (e.src, e.dst, e.trussness))
+                .collect();
+            Ok((res.max_truss, edges))
+        })
+    }
+
+    #[pyo3(signature = (engine=None))]
+    fn greedy_coloring(&self, py: Python<'_>, engine: Option<&str>) -> PyResult<(u32, Vec<u32>)> {
+        let eng = parse_py_engine(engine)?;
+        let inner = self.inner.clone();
+        on_thread(py, move || {
+            let res = inner.greedy_coloring_on(eng)?;
+            Ok((res.num_colors, res.colors))
+        })
+    }
+
+    #[pyo3(signature = (pairs, metric="adamic_adar", engine=None))]
+    fn link_prediction(
+        &self,
+        py: Python<'_>,
+        pairs: Vec<(u32, u32)>,
+        metric: &str,
+        engine: Option<&str>,
+    ) -> PyResult<Vec<f32>> {
+        let eng = parse_py_engine(engine)?;
+        let m = tidegraph::LinkPredictionMetric::parse_str(metric).map_err(to_py_err)?;
+        let inner = self.inner.clone();
+        on_thread(py, move || inner.link_prediction_on(&pairs, m, eng))
+    }
+
+    #[pyo3(signature = (max_cardinality=false, engine=None))]
+    fn max_weight_matching(
+        &self,
+        py: Python<'_>,
+        max_cardinality: bool,
+        engine: Option<&str>,
+    ) -> PyResult<(f64, Vec<(u32, u32, f32)>)> {
+        let eng = parse_py_engine(engine)?;
+        let inner = self.inner.clone();
+        on_thread(py, move || {
+            let res = inner.max_weight_matching_on(max_cardinality, eng)?;
+            Ok((res.total_weight, res.pairs))
+        })
+    }
+
+    #[pyo3(signature = (terminals, engine=None))]
+    fn steiner_tree(
+        &self,
+        py: Python<'_>,
+        terminals: Vec<u32>,
+        engine: Option<&str>,
+    ) -> PyResult<Vec<(u32, u32, f32)>> {
+        let eng = parse_py_engine(engine)?;
+        let inner = self.inner.clone();
+        on_thread(py, move || inner.steiner_tree_on(&terminals, eng))
+    }
+
     #[pyo3(signature = (spec_json, nodes=None, node_name_col=None, vectors=None, vector_dim=None, sparse_features=None))]
     fn map_edges_kernel(
         &self,

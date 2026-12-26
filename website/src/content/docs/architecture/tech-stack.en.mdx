@@ -42,7 +42,7 @@ Every persistent representation TideGraph touches is an open standard:
 
 ### B. Local FFI Boundary: Pure C99 ABI + Arrow C Data Interface + PyO3 `abi3`
 
-- **Pure C99 ABI (`include/tidegraph.h`, 132 symbols)** instead of C++ ABI avoids name-mangling and STL ABI breakage while isolating panics via `catch_unwind`.
+- **Pure C99 ABI (`include/tidegraph.h`, 141 symbols)** instead of C++ ABI avoids name-mangling and STL ABI breakage while isolating panics via `catch_unwind`.
 - **`Apache Arrow C Data Interface` & `DLPack`** transfer CSR arrays and tensors across Rust, Python (`NumPy`, `PyArrow`, `Polars`, `PyTorch`), Go, and C++20 (`std::span`) with zero buffer copies.
 - **PyO3 `abi3-py310` + `maturin`** produces a single forward-compatible wheel per OS/architecture covering Python 3.10 through 3.14+.
 
@@ -64,7 +64,7 @@ For multi-tenant authorization and distributed cluster security in `tidegraphd`,
 ### A. CPU Compute & Permissive-License Hygiene (Zero `GPL` Dependencies)
 
 - **Excluding `GPL` libraries (`C igraph`, `libleidenalg`)**: Both C `igraph` and `libleidenalg` are licensed under contagious `GPL` terms that restrict embedding in commercial or `Apache-2.0 / MIT` software. Every dependency in TideGraph is strictly **`MIT` / `Apache-2.0` / `BSD`**.
-- **Zero-copy `rustworkx-core` + `petgraph::visit` integration**: By implementing `petgraph::visit` directly on `CsrGraph` without copying adjacency lists, TideGraph reuses IBM Qiskit's battle-tested `rustworkx-core` (`Apache-2.0`) for sequential exact Brandes, `A*`, Kruskal MST, and Hopcroft-Tarjan cut/bridge detection—focusing custom Rust kernels on parallel Pull-CSC PageRank/PPR/HITS, direction-optimizing BFS, `Δ`-Stepping SSSP, Afforest WCC, multi-level Leiden (Modularity & CPM), and degree-ordered DAG triangles.
+- **100% Native 64B CSR Implementation Across All 35 Operators (Zero Runtime `rustworkx-core` Delegation)**: General-purpose adjacency-list crates (`rustworkx-core`, `petgraph`) allocate `HashMap`/`HashSet` structures in hot loops and synchronize parallel Brandes through a global `RwLock`. `tg-analytics-cpu` implements all 35 operators natively over 64B-aligned CSR arrays with preallocated thread-local flat workspaces—running **1.10×–22.46× faster** than `rustworkx-core 0.18` / `petgraph 0.8` in same-process `--release` benchmarks (`k_core` **22.46×**, `steiner_tree` **8.94×**, `bellman_ford` **5.47×**, `greedy_coloring` **4.99×**, lock-free Brandes **1.33×**). `tg-core` still implements read-only `petgraph::visit` traits for zero-copy downstream Rust interop, while `rustworkx-core` serves in `[dev-dependencies]` as an independent CI ground-truth oracle.
 - **Pure-Rust runtime SIMD (`pulp` + `rayon`) without OpenBLAS**: Eliminates C/Fortran BLAS cross-compilation headaches while dispatching AVX-512, AVX2, and ARM NEON tiled dot-product micro-kernels fused with in-register Top-K heaps (**5.2× faster and 1,234× less RAM** than `scikit-learn`).
 
 ### B. Dual-Track Physical GPUs (`cudarc` Dynamic PTX + `wgpu` Shaders)
@@ -87,7 +87,7 @@ For multi-tenant authorization and distributed cluster security in `tidegraphd`,
 | **Columnar Memory & Storage** | `arrow-*`, `parquet`, `memmap2`, `object_store` | Apache-2.0 / MIT | 64B-aligned Arrow CSR, C Data FFI, GraphAr Snappy Parquet, `mmap` IPC snapshots, S3/OSS/COS cloud readers |
 | **Fast Text & PostgreSQL Wire** | `csv`, `memchr`, `fast-float2`, `postgres` | MIT / Apache-2.0 | Zero-allocation `ByteRecord` CSV scanner, SIMD delimiter search, fast float parser, zero-`libpq` PG binary `COPY` & `pgvector` |
 | **Embedded Metadata & Bitmaps** | `redb`, `roaring` | MIT / Apache-2.0 | Pure-Rust CoW B+ tree ACID space dictionaries & watermarks, portable 32-bit `RoaringBitmap` masks |
-| **SIMD & Graph Foundations** | `pulp`, `bytemuck`, `petgraph`, `rustworkx-core` | MIT / Apache-2.0 | Runtime AVX-512/AVX2/NEON dispatch, zero-copy slice casting, zero-copy `petgraph::visit` exact graph algorithms |
+| **SIMD & Graph Interop** | `pulp`, `bytemuck`, `petgraph` (`visit` traits only; `rustworkx-core` in `[dev-dependencies]` only) | MIT / Apache-2.0 | Runtime AVX-512/AVX2/NEON dispatch, zero-copy slice casting, downstream `petgraph::visit` interop, and CI ground-truth parity |
 | **Dual-Track Physical GPUs** | `cudarc` (`dynamic-loading`), `wgpu`, `pollster` | MIT / Apache-2.0 | Runtime NVIDIA CUDA PTX loading and cross-vendor Vulkan / DirectX 12 / Apple Metal compute shaders |
 | **Single-Port RPC & Flight** | `tokio`, `tonic`, `prost`, `arrow-flight`, `serde_json` | MIT / Apache-2.0 | Single-port HTTP/2 `TideGraphService` gRPC, standard `Apache Arrow Flight` columnar streams, peer distributed mesh, and `/metrics` |
 | **Scoped Auth & Security** | `sha2`, `subtle`, `zeroize`, `getrandom`, `bitflags`, `globset` | MIT / Apache-2.0 / BSD-3-Clause | SHA-256 hashed `tg_<id>_<secret>` persistence, constant-time secret verification, secret zeroization, single-instruction permission bits, and compiled DFA tenant space globs |
