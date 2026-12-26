@@ -32,6 +32,10 @@ path = "../../tests/parity/powerlaw_parity.rs"
 name = "rustworkx_parity"
 path = "../../tests/parity/rustworkx_parity.rs"
 
+[[test]]
+name = "ergm_parity"
+path = "../../tests/parity/ergm_parity.rs"
+
 [[example]]
 name = "competitor_bench"
 path = "../../benchmarks/competitor_bench.rs"
@@ -51,6 +55,10 @@ path = "../../benchmarks/site_figure.rs"
 [[example]]
 name = "robustness_eval"
 path = "../../benchmarks/robustness_eval.rs"
+
+[[example]]
+name = "ergm_eval"
+path = "../../benchmarks/ergm_eval.rs"
 
 [dependencies]
 tg-backend.workspace = true

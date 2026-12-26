@@ -4,7 +4,7 @@
   <p><strong>All-scale graph computing and information mining engine.</strong></p>
   <p>
     One <code>Graph</code> type for a 6-node toy and a 10-billion-edge archive. Load CSV, PostgreSQL (<code>COPY</code> &amp; <code>pgvector</code>), GraphAr or Arrow IPC,<br />
-    run 35 native CSR operators or custom edge/message kernels on CPU or GPU, and reach the same engine from Rust, Python, C/C++ and Go.
+    run 37 native CSR operators (including native ERGM inference) or custom edge/message kernels on CPU or GPU, and reach the same engine from Rust, Python, C/C++ and Go.
   </p>
 
   <p>
@@ -31,7 +31,7 @@
 
 ---
 
-> **Pluggable backends, single-port `TideGraphService` gRPC + `Apache Arrow Flight`, PostgreSQL binary `COPY` + `pgvector`, `ContextSubgraph` & `CausalSubgraph`, `RoaringBitmap` masks, `redb` MVCC metadata, `object_store` GraphAr & 141-symbol C ABI** — CPU (`tg-kernels-cpu`, `tg-analytics-cpu` with 35 native CSR operators and zero external algorithm dependencies), physical GPU
+> **Pluggable backends, single-port `TideGraphService` gRPC + `Apache Arrow Flight`, PostgreSQL binary `COPY` + `pgvector`, native ERGM statistical inference, `ContextSubgraph` & `CausalSubgraph`, `RoaringBitmap` masks, `redb` MVCC metadata, `object_store` GraphAr & 143-symbol C ABI** — CPU (`tg-kernels-cpu`, `tg-analytics-cpu` with 37 native CSR operators and zero external algorithm dependencies), physical GPU
 > (`tg-kernels-gpu`, `tg-analytics-gpu`, 17 GPU operators including exact PPJoin `build_jaccard`, `f16`
 > Cosine KNN, `triangles`, `k_core`, `lpa`, plus custom `@edge_kernel` construction and `propagate`), GraphScope (`tg.backends.register_graphscope`), and the
 > Arrow Flight `tg-distributed` worker mesh (`tidegraphd --listen` / `python -m tidegraph worker`) plug into one
@@ -166,20 +166,30 @@ std::span<const int64_t> indptr = g.as_indptr();
 | `build_*` | `build_jaccard`, `build_minhash`, `build_cosine_knn` (`f32` / `f16`), `build_edges` (`@edge_kernel`) | Top-K similarity and programmable node-feature graphs with in-place heap pruning on CPU, physical GPU, and `tg-distributed`. |
 | Dynamic & Temporal | `add_edges`, `add_temporal_edges`, `remove_edges`, `compact`, `compact_to_ipc`, `filter_time_window`, `*_roaring` | $O(1)$ incremental `DeltaOverlay` upserts/tombstones, zero-base-copy local `subgraph` traversal, single-pass streaming `compact_to_ipc` snapshots, temporal window slicing, and `RoaringBitmap` node-mask filtering. |
 
-### Operators
+### Operators & Precision Contract (`OpPrecision`)
 
-35 native CSR operators, available from all four SDKs:
+37 native CSR operators, available from all four SDKs, each explicitly tagged with its mathematical precision tier (`AnalyticsOp::precision()` / `KernelOp::precision()`):
 
 - **Centrality**: `degree_centrality`, `eigenvector_centrality`, `katz_centrality`, `pagerank`,
   `ppr`, `implicit_ppr`, `hits`, `betweenness_centrality`, `closeness_centrality`,
   `harmonic_centrality`.
 - **Traversal and paths**: `bfs`, `sssp`, `bellman_ford` (negative weights & negative-cycle detection, RAM + out-of-core), `astar`, `k_shortest_paths` (Reverse-Dijkstra guided Yen loopless Top-K).
-- **Connectivity, cycles and structure**: `wcc`, `scc`, `toposort`, `find_cycle` (stack-safe directed & undirected witness), `mst`, `steiner_tree`, `articulation_points`, `bridges`,
+- **Connectivity, cycles and structure**: `wcc`, `scc`, `toposort`, `find_cycle` (stack-safe directed & undirected witness), `mst`, `steiner_tree` (KMB `2(1 - 1/|L|)`-approx), `articulation_points`, `bridges`,
   `k_core`, `k_truss`, `triangles`, `clustering_coefficient`.
-- **Flows, matching, coloring and link prediction**: `max_flow` (Dinic + min `s-t` cut), `max_weight_matching` (general-graph Edmonds Blossom), `greedy_coloring` (Welsh-Powell bitset), `link_prediction` (`CommonNeighbors`, `Jaccard`, `AdamicAdar`, `ResourceAllocation`).
+- **Flows, matching, coloring and link prediction**: `max_flow` (Dinic + min `s-t` cut), `max_weight_matching` (general-graph Edmonds Blossom), `greedy_coloring` (Welsh-Powell greedy upper bound), `link_prediction` (`CommonNeighbors`, `Jaccard`, `AdamicAdar`, `ResourceAllocation`).
 - **Community**: `leiden` (modularity or CPM), `louvain`, `lpa`.
+- **Statistical network modeling (ERGM)**: `ergm_fit` (`exact_mple`, Raftery Horvitz-Thompson Case-Control `sampled_mple`, and parallel multi-chain Tie-No-Tie `mcmc_mle` across 15 structural & covariate terms) and `ergm_simulate`.
 - **Topology queries**: `degree`, `degrees`, `neighbors`, `has_edge`, `edge_weight`, `subgraph`,
   `context_subgraph`, `causal_subgraph`, `transpose`, `induced_subgraph`, `filter_edges`, `degree_histogram`.
+
+| Precision Tier (`OpPrecision`) | Operators & Builders | Mathematical Guarantee |
+| --- | --- | --- |
+| **`Exact`** | `build_jaccard` (PPJoin), `degree_centrality`, `bfs`, `sssp`, `bellman_ford`, `astar`, `k_shortest_paths`, `wcc`, `scc`, `toposort`, `find_cycle`, `mst`, `articulation_points`, `bridges`, `k_core`, `k_truss`, `triangles`, `clustering_coefficient`, `max_flow`, `max_weight_matching`, `link_prediction`, `causal_subgraph` | 100% exact combinatorial or floating-point closed-form solution |
+| **`IterativeConvergent`** | `pagerank`, `ppr`, `implicit_ppr`, `hits`, `eigenvector_centrality`, `katz_centrality`, `propagate` | Fixed-point / spectral iteration stopping at residual $\le$ `tol` (`iterations` & `residual_l1` reported) |
+| **`ExactOrSampled`** | `betweenness_centrality`, `closeness_centrality`, `harmonic_centrality` (`k_samples`), `build_cosine_knn` (`f32` vs `f16`), `build_edges` (`block_all_pairs` vs candidate blocking) | Exact by default (`k_samples=None`, `f32`); opt-in $K$-pivot sampling ($O(1/\sqrt{K})$) or `f16` quantization |
+| **`ApproximationBound`** | `steiner_tree` | General Steiner Tree is NP-hard; Kou-Markowsky-Berman guarantees cost $\le 2(1 - 1/|L|) \cdot \text{OPT}$ |
+| **`Heuristic`** | `leiden`, `louvain`, `lpa`, `greedy_coloring` (upper bound $\ge \chi(G)$), `build_minhash` (64B DOPH sketch), `context_subgraph` ($\varepsilon$-push + greedy bridges) | Fast polynomial heuristic / randomized sketch for NP-hard objectives or bounded-budget GraphRAG |
+| **`StatisticalEstimator`** | `ergm_fit`, `ergm_simulate` | Composite pseudolikelihood (`exact_mple`), Horvitz-Thompson IPW case-control (`sampled_mple`), or TNT Markov chain (`mcmc_mle`) |
 
 Degrees, ego networks and edge lookups are `O(1)` or `O(log d)` on the sorted CSR; `subgraph` on a
 disk-scanned graph reads only the chunks the seed frontier touches.
@@ -229,7 +239,7 @@ The fourth priority level is the `TIDEGRAPH_ENGINE` environment variable, after 
 ## Performance (by Execution Track)
 
 Measured on one workstation: AMD Ryzen 7 H 255 (8C/16T, Zen 4 AVX-512), Radeon 780M (RDNA 3, `wgpu`),
-48 GB DDR5, Windows x64, `rustc 1.98 --release`. Full 28-page track-organized & adversarial robustness report:
+48 GB DDR5, Windows x64, `rustc 1.98 --release`. Full 30-page track-organized & adversarial robustness report:
 [`docs/benchmarks/tidegraph_benchmark_report.pdf`](docs/benchmarks/tidegraph_benchmark_report.pdf).
 
 | Track | Workload | TideGraph | Baseline | Result |
@@ -237,6 +247,7 @@ Measured on one workstation: AMD Ryzen 7 H 255 (8C/16T, Zen 4 AVX-512), Radeon 7
 | **CPU** | `import_csv`, 100K nodes / 1M edges | 476 ms | NetworkX 6,493 ms | **13.7× faster, >36× less RAM** (`8.77 MB` CSR) |
 | **CPU** | Power-law Jaccard, 20K nodes / 200M pairs | 85.5 ms | SciPy `B@B.T` 16,157 ms | **188.9× faster, 2,485× less peak RAM** (`1.22 MB` vs `3.03 GB`) |
 | **CPU** | Cosine KNN, 20K × 256, Top-32 | 1,786 ms | scikit-learn 9,269 ms | **5.2× faster, 1,234× less RAM** |
+| **CPU** | Curved `GWESP` ERGM (`ergm_fit`), 100K nodes / 5B dyads | 1,688 ms | Dense GLM matrix `223.5 GiB` OOM | **6,803× less RAM (`33.6 MB`)**; `2.27M` TNT proposals/s; `12.7×` faster than full MPLE@2K |
 | **CPU** | HITS / PageRank / BFS / Leiden, 100K / 1M | 92.6 / 11.9 / 3.82 / 986 ms | C igraph 3,526 / 212 / 61 / 7,341 ms | **38.1× / 17.8× / 16.0× / 7.4× faster** |
 | **CPU** | Same-process native CSR vs `rustworkx-core 0.18` / `petgraph 0.8` (17 ops) | `k_core` 16.0 / `steiner` 46.7 / `bf` 91.5 ms | `rx` 358.6 / 417.3 / 500.5 ms | **All 17 faster (`1.10×–22.46×`)**; zero runtime `rustworkx` dependency |
 | **GPU** | SSSP / HITS / BFS (`wgpu` VRAM hot), 100K / 1M | 32.8 / 445.6 / 7.84 ms | C igraph 288 / 3,526 / 61.2 ms | **8.8× / 7.9× / 7.8× faster** (`4.24×` hot cache gain) |
@@ -247,7 +258,7 @@ Measured on one workstation: AMD Ryzen 7 H 255 (8C/16T, Zen 4 AVX-512), Radeon 7
 
 | Track | Scope | Oracle | Result |
 | --- | --- | --- | --- |
-| **CPU** | 35 native CSR ops (spectral, discrete, Blossom, Dinic, K-Truss, Yen) | `numpy.linalg.solve` (`float64`), `rustworkx-core`, NetworkX, C igraph | `L∞ ≤ 8.66e-8 < ε_f32`, **100% Top-100 recall**; 220 certified non-bipartite Blossom trials, 100 Dinic Max-Flow == Min-Cut proofs, 60 K-Truss & 35 Yen DFS oracles **100% exact** |
+| **CPU** | 37 native CSR ops (spectral, discrete, Blossom, Dinic, K-Truss, Yen, ERGM) | `numpy.linalg.solve` (`float64`), `rustworkx-core`, NetworkX, C igraph, $2^{10}$-graph exact ERGM partition function | `L∞ ≤ 8.66e-8 < ε_f32`, **100% Top-100 recall**; 220 Blossom, 100 Dinic, 60 K-Truss, 35 Yen DFS, 15-term ERGM MPLE (`L∞ ≤ 2.29e-14`) & $2^{10}$-graph MCMLE (`Δθ = 0.0294`) verified |
 | **GPU** | All 10 GPU operators (VRAM cached & OOC GPU) | `float64` closed form, SciPy, CPU reference | `L∞ ≤ 1.10e-7`, **100% Top-100 recall**; `BFS 3200/3200`, `WCC ARI = 1.0`, `Cosine F1 = 100%`, `MinHash` 100% bitwise equal to CPU |
 | **Distributed** | All 17 sharded operators (`tidegraphd` 3-worker Arrow Flight) | `float64` closed form & single-node CPU | **0.0 divergence** on all 3 `build_*`, `Katz`, `HITS`, `K-Core`, `LPA (ΔQ = 0)`, `Triangles 727/727`, direct `GraphAr` load, and **checkpoint interruption/resume (`Δ = 0.0`)** |
 
@@ -258,14 +269,14 @@ Python, Go and C++ suites assert the same canonical numbers for one fixture.
 
 | | Rust | Python | C ABI | C++ | Go |
 | --- | --- | --- | --- | --- | --- |
-| Operators | 35 | 35 | 35 | 35 | 35 |
+| Operators | 37 | 37 | 37 | 37 | 37 |
 | Errors | `tidegraph::Error` | `TideGraphError` + 5 subclasses | `TgStatus` | `tidegraph::Error` (holds `TgStatus`) | `*StatusError` |
 | Bulk transfer | zero-copy `&[f32]` | zero-copy `BufferView` (`__dlpack__`, `__array_interface__`, `__arrow_c_array__`), `import_arrow`, `to_scipy_csr`, `to_pyg_data` | Arrow C Data Interface, `Tg*Buffer` | `std::span` views | CUDA-free copies into Go slices |
 | Long calls | native | release the GIL | native | native | native |
 | Handles | `Drop` | `Drop` | `tg_*_free` | move-only RAII | `Close()` plus finalizer |
 
 Every failed call carries a typed status; nothing is stringly-typed except the message. The C ABI
-declares 141 functions, and `scripts/check_abi.py` keeps the header, the Rust exports and the Go copy
+declares 143 functions, and `scripts/check_abi.py` keeps the header, the Rust exports and the Go copy
 in step.
 
 ## Repository layout
@@ -273,7 +284,7 @@ in step.
 ```text
 TideGraph/
 ├── Cargo.toml                  # workspace, strict clippy gates, CPU-only default-members
-├── include/tidegraph.h         # C99 ABI, 141 functions, checked against tg-ffi
+├── include/tidegraph.h         # C99 ABI, 143 functions, checked against tg-ffi
 ├── crates/
 │   ├── tidegraph/              # public Rust facade (use tidegraph as tg)
 │   ├── model/                  # GraphView, Fragment, BackingKind, type-erased BackendCache
@@ -281,7 +292,7 @@ TideGraph/
 │   ├── core/                   # 64B CSR, SnapshotSpace MVCC, Context/CausalSubgraph, PG/GraphAr/IPC
 │   ├── kernels-cpu/            # PPJoin Jaccard, DOPH MinHash, pulp tiled cosine GEMM
 │   ├── kernels-gpu/            # isolated GPU construction kernels (cudarc PTX + wgpu WGSL)
-│   ├── analytics-cpu/          # 35 native CSR operators, centrality, Blossom, Dinic, Leiden/Louvain/LPA
+│   ├── analytics-cpu/          # 37 native CSR operators, centrality, Blossom, Dinic, ERGM, Leiden/Louvain/LPA
 │   ├── analytics-gpu/          # isolated GPU analytics (hub-cooperative WGSL + out-of-core stream)
 │   ├── runtime/                # dual-state Graph handle, 4-level Engine routing, checkpoints
 │   ├── distributed/            # Arrow Flight DoExchange P2P mesh, 2-stage shuffle, coarsened Leiden

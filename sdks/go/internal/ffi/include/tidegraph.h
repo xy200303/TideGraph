@@ -714,6 +714,7 @@ TgStatus tg_graph_k_truss(
     TgU32Buffer* out_trussness
 );
 
+/* Welsh-Powell greedy proper vertex coloring (heuristic upper bound `num_colors >= chi(G)`). */
 TgStatus tg_graph_greedy_coloring(
     const TgGraph* graph,
     TgEngine engine,
@@ -741,6 +742,7 @@ TgStatus tg_graph_max_weight_matching(
     TgF32Buffer* out_weights
 );
 
+/* Kou-Markowsky-Berman `2(1 - 1/|L|)`-approximation Steiner Tree (NP-hard on general graphs). */
 TgStatus tg_graph_steiner_tree(
     const TgGraph* graph,
     const uint32_t* terminals,
@@ -1094,6 +1096,23 @@ TgStatus tg_meta_resolve_space_nodes(
     size_t ids_len,
     char*** out_keys,
     size_t* out_count
+);
+
+/* Exponential Random Graph Model (ERGM) parameter inference (`exact_mple`, Raftery `sampled_mple`,
+   or parallel multi-chain `mcmc_mle`) and Tie-No-Tie (`TNT`) network simulation.
+   Free `*out_result_json` via `tg_string_free`, and `*out_sim_graph` via `tg_graph_free`. */
+TgStatus tg_graph_ergm_fit_json(
+    const TgGraph* graph,
+    const char* opts_json,
+    TgEngine engine,
+    char** out_result_json
+);
+
+TgStatus tg_graph_ergm_simulate_json(
+    const TgGraph* graph,
+    const char* opts_json,
+    TgEngine engine,
+    TgGraph** out_sim_graph
 );
 
 void tg_graph_free(TgGraph* graph);

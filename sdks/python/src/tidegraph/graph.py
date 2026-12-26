@@ -643,6 +643,7 @@ class Graph:
         normalized: bool = True,
         engine: EngineName | None = None,
     ) -> list[float]:
+        """Brandes betweenness centrality (`k_samples=None` exact; `K` sampled pivots)."""
         return list(self._graph.betweenness_centrality(k_samples, normalized, engine))
 
     def closeness_centrality(
@@ -650,6 +651,7 @@ class Graph:
         k_samples: int | None = None,
         engine: EngineName | None = None,
     ) -> list[float]:
+        """Wasserman-Faust closeness centrality (`k_samples=None` exact; `K` sampled pivots)."""
         return list(self._graph.closeness_centrality(k_samples, engine))
 
     def harmonic_centrality(
@@ -657,6 +659,7 @@ class Graph:
         k_samples: int | None = None,
         engine: EngineName | None = None,
     ) -> list[float]:
+        """Harmonic centrality (`k_samples=None` exact; `K` sampled pivots)."""
         return list(self._graph.harmonic_centrality(k_samples, engine))
 
     # Traversal, Connectivity, Trees & Community
@@ -707,6 +710,7 @@ class Graph:
         objective: Literal["modularity", "cpm"] = "modularity",
         engine: EngineName | None = None,
     ) -> tuple[list[int], float]:
+        """Heuristic Leiden community detection (NP-hard objective; connected clusters)."""
         labels, score = self._graph.leiden(resolution, objective, engine)
         return list(labels), float(score)
 
@@ -715,6 +719,7 @@ class Graph:
         resolution: float = 1.0,
         engine: EngineName | None = None,
     ) -> tuple[list[int], float]:
+        """Heuristic multi-level Louvain modularity clustering."""
         labels, score = self._graph.louvain(resolution, engine)
         return list(labels), float(score)
 
@@ -723,6 +728,7 @@ class Graph:
         max_iters: int = 30,
         engine: EngineName | None = None,
     ) -> tuple[list[int], int]:
+        """Heuristic weighted Label Propagation community clustering."""
         labels, count = self._graph.lpa(max_iters, engine)
         return list(labels), int(count)
 
@@ -804,6 +810,7 @@ class Graph:
         self,
         engine: EngineName | None = None,
     ) -> ColoringOutput:
+        """Welsh-Powell greedy vertex coloring (heuristic upper bound `num_colors >= chi(G)`)."""
         num_colors, colors = self._graph.greedy_coloring(engine)
         return ColoringOutput(
             num_colors=int(num_colors),
@@ -835,9 +842,107 @@ class Graph:
         terminals: Sequence[int],
         engine: EngineName | None = None,
     ) -> list[tuple[int, int, float]]:
+        """Kou-Markowsky-Berman `2(1 - 1/|L|)`-approximation Steiner Tree over `terminals`
+        (general graph Steiner Tree is NP-hard; returns a bounded-ratio approximate tree)."""
         norm_terms = [int(t) for t in terminals]
         raw = self._graph.steiner_tree(norm_terms, engine)
         return [(int(u), int(v), float(w)) for (u, v, w) in raw]
+
+    def ergm_fit(
+        self,
+        terms: Sequence[str | Mapping[str, Any]],
+        *,
+        method: Literal["auto", "mple", "mcmc_mle"] = "auto",
+        neg_sample_ratio: int = 10,
+        bootstrap_reps: int = 0,
+        max_iters: int = 50,
+        tol: float = 1e-7,
+        l2_penalty: float = 0.0,
+        mcmc_phases: int = 6,
+        mcmc_burn_in: int = 20_000,
+        mcmc_samples: int = 2_048,
+        mcmc_interval: int = 64,
+        mcmc_chains: int = 8,
+        seed: int = 42,
+        engine: EngineName | None = None,
+    ) -> ErgmFitOutput:
+        """Fit an Exponential Random Graph Model (`ERGM`, `statistical_estimator`).
+
+        Supports `"exact_mple"` (`neg_sample_ratio=0`), Raftery Horvitz-Thompson Case-Control
+        `"sampled_mple"` (`neg_sample_ratio > 0`), and parallel multi-chain Tie-No-Tie
+        `"mcmc_mle"` (`method="mcmc_mle"`).
+        """
+        norm_terms = [dict(t) if isinstance(t, Mapping) else str(t) for t in terms]
+        payload: dict[str, Any] = {
+            "terms": norm_terms,
+            "method": method,
+            "neg_sample_ratio": int(neg_sample_ratio),
+            "bootstrap_reps": int(bootstrap_reps),
+            "max_iters": int(max_iters),
+            "tol": float(tol),
+            "l2_penalty": float(l2_penalty),
+            "mcmc_phases": int(mcmc_phases),
+            "mcmc_burn_in": int(mcmc_burn_in),
+            "mcmc_samples": int(mcmc_samples),
+            "mcmc_interval": int(mcmc_interval),
+            "mcmc_chains": int(mcmc_chains),
+            "seed": int(seed),
+        }
+        raw_json = self._graph.ergm_fit_json(json.dumps(payload), engine)
+        data = json.loads(raw_json)
+        return ErgmFitOutput(
+            method_used=str(data["method_used"]),
+            is_approximate=bool(data["is_approximate"]),
+            precision_note=str(data["precision_note"]),
+            estimates=[
+                ErgmTermResult(
+                    name=str(item["name"]),
+                    theta=float(item["theta"]),
+                    std_error=float(item["std_error"]),
+                    z_score=float(item["z_score"]),
+                    p_value=float(item["p_value"]),
+                    observed_stat=float(item["observed_stat"]),
+                    mcmc_t_ratio=(
+                        None
+                        if item.get("mcmc_t_ratio") is None
+                        else float(item["mcmc_t_ratio"])
+                    ),
+                )
+                for item in data["estimates"]
+            ],
+            covariance=[float(v) for v in data["covariance"]],
+            log_likelihood=float(data["log_likelihood"]),
+            aic=float(data["aic"]),
+            bic=float(data["bic"]),
+            num_nodes=int(data["num_nodes"]),
+            num_edges=int(data["num_edges"]),
+            evaluated_dyads=int(data["evaluated_dyads"]),
+            iterations=int(data["iterations"]),
+            converged=bool(data["converged"]),
+            degeneracy_warning=bool(data["degeneracy_warning"]),
+        )
+
+    def ergm_simulate(
+        self,
+        terms: Sequence[str | Mapping[str, Any]],
+        theta: Sequence[float],
+        *,
+        burn_in: int = 25_000,
+        start_from_observed: bool = False,
+        seed: int = 42,
+        engine: EngineName | None = None,
+    ) -> Graph:
+        """Simulate a binary simple `Graph` from an Exponential Random Graph Model via
+        Tie-No-Tie (`TNT`) Metropolis-Hastings MCMC (`statistical_estimator`)."""
+        norm_terms = [dict(t) if isinstance(t, Mapping) else str(t) for t in terms]
+        payload: dict[str, Any] = {
+            "terms": norm_terms,
+            "theta": [float(v) for v in theta],
+            "burn_in": int(burn_in),
+            "start_from_observed": bool(start_from_observed),
+            "seed": int(seed),
+        }
+        return Graph(self._graph.ergm_simulate_json(json.dumps(payload), engine))
 
     def map_edges(
         self,
@@ -1016,8 +1121,8 @@ class Graph:
         causal_order: Literal["none", "non_decreasing", "strictly_increasing"] = "none",
         max_hop_lag_ms: int | None = None,
     ) -> ContextSubgraphOutput:
-        """Extract a bounded GraphRAG core subgraph via sublinear bidirectional forward push,
-        hub damping, multi-anchor Steiner bridges, and Roaring/ontology masks.
+        """Extract a bounded GraphRAG core subgraph (heuristic: `eps`-truncated local forward-push
+        approximate PPR, hub damping, greedy multi-anchor bridges, and Roaring/ontology masks).
         """
         norm_anchors: list[tuple[int, float]] = [
             (int(a[0]), float(a[1])) if isinstance(a, tuple) else (int(a), 1.0)
@@ -1177,3 +1282,32 @@ class CausalSubgraphOutput:
     nodes: list[CausalNodeInfo]
     edges: list[ContextEdgeInfo]
     subgraph: Graph
+
+
+@dataclass(frozen=True, slots=True)
+class ErgmTermResult:
+    name: str
+    theta: float
+    std_error: float
+    z_score: float
+    p_value: float
+    observed_stat: float
+    mcmc_t_ratio: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class ErgmFitOutput:
+    method_used: str
+    is_approximate: bool
+    precision_note: str
+    estimates: list[ErgmTermResult]
+    covariance: list[float]
+    log_likelihood: float
+    aic: float
+    bic: float
+    num_nodes: int
+    num_edges: int
+    evaluated_dyads: int
+    iterations: int
+    converged: bool
+    degeneracy_warning: bool

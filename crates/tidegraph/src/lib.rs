@@ -13,10 +13,11 @@
 pub use tg_backend::{
     AnalyticsOp, AnalyticsPlugin, BackendInfo, BackendRegistry, BackendTier, BellmanFordResult,
     BinaryOp, BipartiteShardView, CandidateBlocking, ColoringResult, CommunityResult, CompiledExpr,
-    DagShardView, EdgeDirectionMode, EdgeFeatureTable, EdgeKernelSpec, Engine, EvalContext,
+    DagShardView, EdgeDirectionMode, EdgeFeatureTable, EdgeKernelSpec, Engine, ErgmFitOpts,
+    ErgmFitResult, ErgmMethod, ErgmSimulateOpts, ErgmTerm, ErgmTermEstimate, EvalContext,
     HitsResult, ImplicitFeatureMap, ImplicitPprResult, KTrussResult, KernelExpr, KernelOp,
     KernelPlugin, LinkPredictionMetric, MatchingResult, MaxFlowResult, NeighborCandidate,
-    NodeFeatureTable, NodeSide, OpaqueDeviceShard, PageRankResult, PartitionShardView,
+    NodeFeatureTable, NodeSide, OpPrecision, OpaqueDeviceShard, PageRankResult, PartitionShardView,
     PropagateDirection, PropagateReduceOp, PropagateResult, PropagateSpec, QualityObjective,
     ShardComputePlugin, ShardPullMode, ShardPullOutput, ShortestPath, SimilarityMode, Support,
     SymShardView, TopKHeapWorkspace, TriangleResult, TrussEdge, UNREACHABLE_HOP, UnaryOp,

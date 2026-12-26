@@ -3,7 +3,11 @@ title: "3.2 中心度与路径搜索"
 description: Graph 句柄的基础拓扑属性、二分查边、局部子图切片，以及 10 种中心度/随机游走算子和 8 种最短路、负权环检测、Top-K 无环路径、Dinic 最大流/最小割与 Steiner 树算子的参数规范与四语言示例。
 ---
 
-拿到 `Graph` 对象（无论是内存态还是 `< 1 MB` 磁盘扫描态）后，无需转换格式即可直接执行拓扑查询、节点重要度排名与最短路径搜索。关于连通分量、脆弱割点与社区聚类算子，请参见下一节 [3.3 连通性与社区发现](/guide/communities)。
+拿到 `Graph` 对象（无论是内存态还是 `< 1 MB` 磁盘扫描态）后，无需转换格式即可直接执行拓扑查询、节点重要度排名与最短路径搜索。连通分量、社区聚类与着色算子见 [3.3 连通性与社区发现](/guide/communities)，指数随机图统计推断见 [3.4 指数随机图模型（ERGM）](/guide/ergm)。
+
+> [!NOTE]
+> **全仓算子六档精度分类契约（`AnalyticsOp::precision()` / `KernelOp::precision()`）**
+> 为防止把 NP-hard 问题的近似或启发式算法误当作 100% 组合精确解，TideGraph 在代码类型系统与文档表格中对全部 37 个图分析算子及 4 个构图核逐一标注精度等级：**精确解（Exact）**、**数值迭代收敛（Convergent，受 `tol` 与 `max_iters` 控制）**、**默认精确·可选采样近似（Exact / Sampled）**、**有界比近似解（Bounded Approx）**、**启发式解（Heuristic）** 与 **统计似然/MCMC 估计解（Statistical）**。
 
 ## 3.2.1 基础拓扑查询与子图切片
 
@@ -24,33 +28,33 @@ description: Graph 句柄的基础拓扑属性、二分查边、局部子图切�
 
 ## 3.2.2 十种中心度与随机游走算子
 
-| 方法名 | 适用场景与直观含义 | 主要参数（Python 默认值） | 返回值 | 支持后端 |
+| 方法名 | 精度属性 | 适用场景与直观含义 | 主要参数（Python 默认值） | 支持后端 |
 | --- | --- | --- | --- | --- |
-| **`degree_centrality`** | **直接连接广度**：归一化邻居数量（或加权总度数），衡量局部直接活跃度 | `weighted=False` | 长度 `N` 的 `float` 列表 | CPU、GPU、核外、分布式 |
-| **`pagerank`** | **全局权威排名**：被高权威节点指向的节点得分更高（网页、论文引用、核心微服务识别） | `alpha=0.85, max_iters=50, tol_l1=1e-6` | 长度 `N` 的概率分布（和为 `1.0`） | CPU、GPU、核外、分布式 |
-| **`ppr`** | **个性化相关性（Personalized PageRank）**：从指定 `seeds` 出发偏置游走，定位局部高相关邻域（推荐与风险扩散首选） | `seeds, alpha=0.85, max_iters=50, tol_l1=1e-6` | 长度 `N` 的相关性得分 | CPU、GPU、核外、分布式 |
-| **`FeatureSet.implicit_ppr`** | **免建边二部图游走**：在“节点—特征”表上直接交替推流，同时输出节点与特征得分 | `seeds, alpha=0.85, max_iters=30, tol_l1=1e-6` | `(节点得分, 特征得分)` | CPU、核外、分布式 |
-| **`hits`** | **枢纽与权威分解（Hub & Authority）**：区分“聚合引流节点（Hub）”与“被广泛依赖的权威节点（Authority）” | `max_iters=100, tol=1e-6` | `(hubs, authorities)` | CPU、GPU、核外、分布式 |
-| **`eigenvector_centrality`** | **圈层谱影响力**：邻接矩阵主特征向量，适合无向网络核心人物识别 | `max_iters=100, tol=1e-6` | L2 归一化的长度 `N` 列表 | CPU、GPU、核外、分布式 |
-| **`katz_centrality`** | **带基线衰减路径影响力**：赋予每个节点基础权重 `beta`，避免 DAG 源点特征向量塌缩为零 | `alpha=0.1, beta=1.0, max_iters=100, tol=1e-6` | 长度 `N` 的分数列表 | CPU、GPU、核外、分布式 |
-| **`betweenness_centrality`** | **最短路咽喉要道（介数中心度）**：统计经过每个节点的最短路比例；大图可设 `k_samples=256` 采样近似提速百倍 | `k_samples=None, normalized=True` | 长度 `N` 的介数得分 | CPU（精确 + 采样） |
-| **`closeness_centrality`** | **全网平均可达快慢（接近中心度）**：到所有可达节点平均最短距离的倒数（含 Wasserman-Faust 修正） | `k_samples=None` | 长度 `N` 的接近度得分 | CPU（精确 + 采样） |
-| **`harmonic_centrality`** | **非连通图安全接近度（调和中心度）**：对距离倒数 `1 / d(u, v)` 求和，天然兼容含大量孤岛的稀疏图 | `k_samples=None` | 长度 `N` 的调和得分 | CPU（精确 + 采样） |
+| **`degree_centrality`** | **精确解** | 直接连接广度：归一化邻居数量或加权总度数 | `weighted=False` | CPU、GPU、核外、分布式 |
+| **`pagerank`** | **数值迭代收敛** | 全局权威排名：不动点幂迭代直至 L1 残差 `<= tol_l1` | `alpha=0.85, max_iters=50, tol_l1=1e-6` | CPU、GPU、核外、分布式 |
+| **`ppr`** | **数值迭代收敛** | 个性化相关性（Personalized PageRank）：从 `seeds` 偏置游走定位局部高相关邻域 | `seeds, alpha=0.85, max_iters=50, tol_l1=1e-6` | CPU、GPU、核外、分布式 |
+| **`FeatureSet.implicit_ppr`** | **数值迭代收敛** | 免建边二部图游走：在“节点—特征”表上交替推流，同时输出节点与特征得分 | `seeds, alpha=0.85, max_iters=30, tol_l1=1e-6` | CPU、核外、分布式 |
+| **`hits`** | **数值迭代收敛** | 枢纽与权威分解（Hub & Authority）：幂迭代直至残差 `<= tol` | `max_iters=100, tol=1e-6` | CPU、GPU、核外、分布式 |
+| **`eigenvector_centrality`** | **数值迭代收敛** | 圈层谱影响力：邻接矩阵主特征向量幂迭代 | `max_iters=100, tol=1e-6` | CPU、GPU、核外、分布式 |
+| **`katz_centrality`** | **数值迭代收敛** | 带基线衰减路径影响力：赋予每个节点基础权重 `beta`，避免 DAG 源点特征向量塌缩为零 | `alpha=0.1, beta=1.0, max_iters=100, tol=1e-6` | CPU、GPU、核外、分布式 |
+| **`betweenness_centrality`** | **默认精确 / `k_samples` 采样近似** | 最短路咽喉要道：`k_samples=None` 为精确 Brandes；`k_samples=K` 为 `K` 枢轴无偏采样近似（误差 `O(1 / sqrt(K))`） | `k_samples=None, normalized=True` | CPU（精确 + 采样）、Flight |
+| **`closeness_centrality`** | **默认精确 / `k_samples` 采样近似** | 全网平均可达快慢（含 Wasserman-Faust 修正）：`k_samples=None` 精确全源；`k_samples=K` 枢轴采样近似 | `k_samples=None` | CPU（精确 + 采样） |
+| **`harmonic_centrality`** | **默认精确 / `k_samples` 采样近似** | 非连通图安全接近度（对 `1 / d(u, v)` 求和）：`k_samples=None` 精确全源；`k_samples=K` 枢轴采样近似 | `k_samples=None` | CPU（精确 + 采样） |
 
 ---
 
 ## 3.2.3 最短路径、网络流与生成树算子
 
-| 方法名 | 适用场景与直观含义 | 主要参数 | 返回值 | 支持后端 |
+| 方法名 | 精度属性 | 适用场景与直观含义 | 主要参数 | 支持后端 |
 | --- | --- | --- | --- | --- |
-| **`bfs`** | **单源最少跳数**（Beamer 方向优化 Push/Pull 双模式切换）：不可达节点返回哨兵值 `0xFFFFFFFF` | `source` | 长度 `N` 的无符号整数跳数列表 | CPU、GPU、核外、分布式 |
-| **`sssp`** | **单源非负带权最短路**（并行 $\Delta$-Stepping 分桶松弛）：不可达节点返回 `+inf` | `source, delta=0.5` | 长度 `N` 的浮点最短距离列表 | CPU、GPU、核外、分布式 |
-| **`bellman_ford`** | **单源负权最短路与可达负权环检测**（活跃位图前沿队列 + 核外分块流）：支持负权边（套利环路、差分约束），精确区分源点可达与不可达负环 | `source` | `BellmanFordOutput`（`has_negative_cycle`、`distances`、`predecessors`） | CPU、核外、Flight |
-| **`astar`** | **点对点最短路径还原**：精确求解 `source -> target` 最小总代价及沿途完整顶点序列 | `source, target` | `(总代价, 路径节点列表)`，不可达为 `None` | CPU |
-| **`k_shortest_paths`** | **Top-K 无环备选最短路**（反向 Dijkstra 一致下界 A* 引导的 Yen 算法）：按代价升序返回前 `k` 条不含重复节点的简单路径 | `source, target, k=5` | `[(距离, 路径节点列表), ...]` | CPU、Flight |
-| **`max_flow`** | **最大流与最小割**（非递归 Dinic 分层阻塞流 + 当前弧剪枝）：以边权为容量计算 `source -> sink` 最大吞吐流量及最小割源侧节点集 `S` | `source, sink` | `MaxFlowOutput`（`max_flow`、`source_partition`） | CPU、Flight |
-| **`mst`** | **最小生成树 / 森林**：用总权重最小的一组边连通各分量，常用于提取高密度相似图的主干骨架 | — | `[(u, v, weight), ...]` 树边列表 | CPU |
-| **`steiner_tree`** | **关键终端最小连接树（Steiner Tree）**：仅运行 `|T|` 路并行 Dijkstra + XOR 叶子剪枝，以最小代价连通指定的 `terminals` 核心节点集 | `terminals` | `[(u, v, weight), ...]` 树边列表 | CPU、Flight |
+| **`bfs`** | **精确解** | 单源最少跳数（Beamer 方向优化 Push/Pull 双模式切换）：不可达节点返回哨兵值 `0xFFFFFFFF` | `source` | CPU、GPU、核外、分布式 |
+| **`sssp`** | **精确解** | 单源非负带权最短路（并行 $\Delta$-Stepping 分桶松弛至不动点）：不可达节点返回 `+inf` | `source, delta=0.5` | CPU、GPU、核外、分布式 |
+| **`bellman_ford`** | **精确解** | 单源负权最短路与源点可达负权环检测（活跃位图前沿队列 + 核外分块流） | `source` | CPU、核外、Flight |
+| **`astar`** | **精确解** | 点对点最短路径还原（零启发函数或可采纳下界启发函数下保证全局最短路） | `source, target` | CPU |
+| **`k_shortest_paths`** | **精确解** | Top-K 无环简单最短路（反向 Dijkstra 一致下界引导的 Yen 算法，精确按代价升序输出前 `k` 条简单路径） | `source, target, k=5` | CPU、Flight |
+| **`max_flow`** | **精确解** | 最大流与最小割（非递归 Dinic 阻塞流 + 最大流最小割定理对偶划分） | `source, sink` | CPU、Flight |
+| **`mst`** | **精确解** | 最小生成树 / 森林（Kruskal / Borůvka 全局最小边权生成森林） | — | CPU |
+| **`steiner_tree`** | **`2(1 - 1/\|L\|)` 有界近似解** | 关键终端连接树（一般图 Steiner 树为 **NP-hard**；采用 Kou-Markowsky-Berman 度量闭包算法，保证总边权不超过全局最优解的 `2(1 - 1/\|L\|)` 倍） | `terminals` | CPU、Flight |
 
 ---
 

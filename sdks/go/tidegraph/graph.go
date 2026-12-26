@@ -2,6 +2,7 @@ package tidegraph
 
 import (
 	"context"
+	"encoding/json"
 	"runtime"
 	"sync"
 	"unsafe"
@@ -593,7 +594,7 @@ func (g *Graph) BetweennessCentrality(ctx context.Context, kSamples int, normali
 	return scores, wrapErr(err)
 }
 
-// ClosenessCentrality computes closeness centrality, exactly or with K pivots.
+// ClosenessCentrality computes Wasserman-Faust closeness centrality (`kSamples == 0` exact; `kSamples > 0` K-pivot sampling approximation).
 func (g *Graph) ClosenessCentrality(ctx context.Context, kSamples int, engine Engine) ([]float32, error) {
 	ptr, unlock, err := g.access(ctx)
 	if err != nil {
@@ -684,7 +685,7 @@ func (g *Graph) Toposort(ctx context.Context, engine Engine) ([]uint32, error) {
 	return order, wrapErr(err)
 }
 
-// Leiden runs multi-level Leiden community detection returning `(labels, modularity)`.
+// Leiden runs heuristic multi-level Leiden community detection returning `(labels, modularity)` (NP-hard objective; guarantees connected clusters).
 func (g *Graph) Leiden(ctx context.Context, resolution float32, engine Engine) ([]uint32, float64, error) {
 	ptr, unlock, err := g.access(ctx)
 	if err != nil {
@@ -695,7 +696,7 @@ func (g *Graph) Leiden(ctx context.Context, resolution float32, engine Engine) (
 	return labels, mod, wrapErr(err)
 }
 
-// Louvain returns community labels and modularity.
+// Louvain runs heuristic multi-level Louvain modularity clustering returning `(labels, modularity)`.
 func (g *Graph) Louvain(ctx context.Context, resolution float32, engine Engine) ([]uint32, float64, error) {
 	ptr, unlock, err := g.access(ctx)
 	if err != nil {
@@ -706,7 +707,7 @@ func (g *Graph) Louvain(ctx context.Context, resolution float32, engine Engine) 
 	return labels, mod, wrapErr(err)
 }
 
-// LPA returns label-propagation communities.
+// LPA runs heuristic weighted Label Propagation community clustering.
 func (g *Graph) LPA(ctx context.Context, maxIters uint32, engine Engine) ([]uint32, int, error) {
 	ptr, unlock, err := g.access(ctx)
 	if err != nil {
@@ -1066,7 +1067,8 @@ func (g *Graph) KTruss(ctx context.Context, engine Engine) (KTrussResult, error)
 	return KTrussResult{MaxTruss: raw.MaxTruss, Edges: edges}, nil
 }
 
-// GreedyColoring computes Welsh-Powell degree-descending greedy proper vertex coloring.
+// GreedyColoring computes Welsh-Powell degree-descending greedy proper vertex coloring
+// (heuristic upper bound `NumColors >= chi(G)`; minimum chromatic number is NP-hard).
 func (g *Graph) GreedyColoring(ctx context.Context, engine Engine) (ColoringResult, error) {
 	ptr, unlock, err := g.access(ctx)
 	if err != nil {
@@ -1111,7 +1113,8 @@ func (g *Graph) MaxWeightMatching(ctx context.Context, maxCardinality bool, engi
 	return MatchingResult{TotalWeight: raw.TotalWeight, Pairs: edgesFromFFI(raw.Pairs)}, nil
 }
 
-// SteinerTree computes a Kou-Markowsky-Berman 2-approximation Steiner Minimum Tree over `terminals`.
+// SteinerTree computes a Kou-Markowsky-Berman 2(1 - 1/|L|)-approximation Steiner Tree over `terminals`
+// (general graph Steiner Tree is NP-hard; returns a bounded-ratio approximate tree).
 func (g *Graph) SteinerTree(ctx context.Context, terminals []uint32, engine Engine) ([]Edge, error) {
 	ptr, unlock, err := g.access(ctx)
 	if err != nil {
@@ -1123,4 +1126,44 @@ func (g *Graph) SteinerTree(ctx context.Context, terminals []uint32, engine Engi
 		return nil, wrapErr(err)
 	}
 	return edgesFromFFI(items), nil
+}
+
+// ERGMFit fits an Exponential Random Graph Model (`exact_mple`, Raftery `sampled_mple`, or `mcmc_mle`).
+func (g *Graph) ERGMFit(ctx context.Context, opts ERGMFitOptions, engine Engine) (ERGMFitResult, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return ERGMFitResult{}, err
+	}
+	defer unlock()
+	rawOpts, err := json.Marshal(opts)
+	if err != nil {
+		return ERGMFitResult{}, err
+	}
+	rawOut, err := ffi.GraphERGMFitJSON(ptr, string(rawOpts), int(engine))
+	if err != nil {
+		return ERGMFitResult{}, wrapErr(err)
+	}
+	var res ERGMFitResult
+	if err := json.Unmarshal([]byte(rawOut), &res); err != nil {
+		return ERGMFitResult{}, err
+	}
+	return res, nil
+}
+
+// ERGMSimulate samples a binary simple Graph from an Exponential Random Graph Model via Tie-No-Tie MCMC.
+func (g *Graph) ERGMSimulate(ctx context.Context, opts ERGMSimulateOptions, engine Engine) (*Graph, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	rawOpts, err := json.Marshal(opts)
+	if err != nil {
+		return nil, err
+	}
+	rawGraph, err := ffi.GraphERGMSimulateJSON(ptr, string(rawOpts), int(engine))
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return newGraph(rawGraph), nil
 }

@@ -1483,6 +1483,33 @@ impl PyGraph {
             ))
         })
     }
+
+    #[pyo3(signature = (opts_json, engine=None))]
+    fn ergm_fit_json(
+        &self,
+        py: Python<'_>,
+        opts_json: String,
+        engine: Option<&str>,
+    ) -> PyResult<String> {
+        let eng = parse_py_engine(engine)?;
+        let inner = self.inner.clone();
+        on_thread(py, move || inner.ergm_fit_json(&opts_json, eng))
+    }
+
+    #[pyo3(signature = (opts_json, engine=None))]
+    fn ergm_simulate_json(
+        &self,
+        py: Python<'_>,
+        opts_json: String,
+        engine: Option<&str>,
+    ) -> PyResult<PyGraph> {
+        let eng = parse_py_engine(engine)?;
+        let inner = self.inner.clone();
+        on_thread(py, move || {
+            let g = inner.ergm_simulate_json(&opts_json, eng)?;
+            Ok(PyGraph { inner: g })
+        })
+    }
 }
 
 #[pyclass(name = "NativeFeatureSet")]

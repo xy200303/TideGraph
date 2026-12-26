@@ -7,31 +7,31 @@ Beyond vertex rankings and shortest paths, uncovering **disconnected islands, di
 
 ## 3.3.1 Components, DAG Ordering & Cut Detection
 
-| Method | Mechanism & Engineering Guarantees | Return Value | Backends |
-| --- | --- | --- | --- |
-| **`wcc`** | **Weakly Connected Components** (pointer-jumping union-find ignoring edge direction) | `list[int]` component IDs (`N`) | CPU, GPU, OOC, Distributed |
-| **`scc`** | **Strongly Connected Components** (iterative heap-stack Tarjan; zero stack overflow even on 200K-deep chains) | `list[int]` component IDs (`N`) | CPU |
-| **`toposort`** | **DAG Topological Sort**: produces valid dependency execution order or raises a cycle-detection error | `list[int]` ordered vertex IDs | CPU, OOC |
-| **`find_cycle`** | **Iterative Cycle Witness**: extracts a concrete simple directed or undirected cycle vertex list (`None` if acyclic; stack-safe on 60K+ chains) | `list[int] \| None` | CPU, Flight |
-| **`articulation_points`** | **Cut Vertices**: single vertices whose removal splits a connected component | `list[int]` vertex IDs | CPU |
-| **`bridges`** | **Bridge Edges**: single links whose removal splits a connected component | `[(u, v), ...]` edge pairs | CPU |
+| Method | Precision | Mechanism & Engineering Guarantees | Return Value | Backends |
+| --- | --- | --- | --- | --- |
+| **`wcc`** | **Exact** | Weakly Connected Components (pointer-jumping union-find ignoring edge direction) | `list[int]` component IDs (`N`) | CPU, GPU, OOC, Distributed |
+| **`scc`** | **Exact** | Strongly Connected Components (iterative heap-stack Tarjan; stack-safe on 200K-deep chains) | `list[int]` component IDs (`N`) | CPU, Flight |
+| **`toposort`** | **Exact** | DAG Topological Sort: valid dependency execution order or immediate cycle error | `list[int]` ordered vertex IDs | CPU, OOC |
+| **`find_cycle`** | **Exact** | Iterative Cycle Witness: guaranteed simple cycle witness when cyclic (`None` if acyclic) | `list[int] \| None` | CPU, Flight |
+| **`articulation_points`** | **Exact** | Exact Hopcroft-Tarjan cut vertices whose removal splits a connected component | `list[int]` vertex IDs | CPU |
+| **`bridges`** | **Exact** | Exact bridge edges whose removal splits a connected component | `[(u, v), ...]` edge pairs | CPU |
 
 ---
 
 ## 3.3.2 Community Clustering, K-Core & Triangles
 
-| Method | Mechanism & Engineering Guarantees | Key Parameters | Return Value | Backends |
+| Method | Precision | Mechanism & Engineering Guarantees | Key Parameters | Backends |
 | --- | --- | --- | --- | --- |
-| **`leiden`** | **Recommended community detection**: guarantees internally connected clusters; supports `"modularity"` and `"cpm"` objectives | `resolution=1.0, objective="modularity"` | `(labels, quality_score)` | CPU, Distributed (coarsened) |
-| **`louvain`** | **Hierarchical modularity clustering** for rapid coarse-grained partitioning | `resolution=1.0` | `(labels, modularity)` | CPU, GraphScope |
-| **`lpa`** | **Label Propagation**: fast weighted neighbor voting suited for massive GPU or distributed graphs | `max_iters=30` | `(labels, num_communities)` | CPU, GPU, OOC, Distributed |
-| **`k_core`** | **Coreness peeling**: maximal `K`-shell number for every vertex | — | `list[int]` core numbers (`N`) | CPU, GPU, OOC, Distributed |
-| **`k_truss`** | **Triangle-support edge peeling**: maximal `k`-truss (`≥ k - 2` intra-subgraph triangles per edge) via `O(1)` cross-linked CSR slots | — | `KTrussOutput` (`max_truss`, `edges`) | CPU, Flight |
-| **`triangles`** | **Degree-ordered DAG triangle counting**: bounds super-hub work and computes total/per-node triangles, clustering, and transitivity | — | `TriangleStats` | CPU, GPU, Distributed |
-| **`clustering_coefficient`** | **Local triad density**: fraction of each vertex's neighbors connected to one another (`0.0..1.0`) | — | `list[float]` (`N`) | CPU, GPU, Distributed |
-| **`greedy_coloring`** | **Welsh-Powell bitset vertex coloring**: assigns conflict-free colors (`0..num_colors-1`) in descending-degree order | — | `ColoringOutput` (`num_colors`, `colors`) | CPU, Flight |
-| **`link_prediction`** | **Parallel sorted-CSR link prediction**: evaluates `"common_neighbors"`, `"jaccard"`, `"adamic_adar"`, or `"resource_allocation"` across `(u, v)` pairs | `pairs, metric="adamic_adar"` | `list[float]` (`len(pairs)`) | CPU, Flight |
-| **`max_weight_matching`** | **General-graph Edmonds Blossom matching**: exact optimal matching across arbitrary non-bipartite graphs with odd cycles and float weights | `max_cardinality=False` | `MatchingOutput` (`total_weight`, `pairs`) | CPU, Flight |
+| **`leiden`** | **Heuristic** | Local-move + connectivity-refinement community clustering (modularity/CPM optimization is **NP-hard**; guarantees connected clusters; coarsened in distributed mode) | `resolution=1.0, objective="modularity"` | CPU, Distributed (coarsened), Flight |
+| **`louvain`** | **Heuristic** | Multi-level greedy modularity aggregation heuristic | `resolution=1.0` | CPU, GraphScope |
+| **`lpa`** | **Heuristic** | Weighted neighbor-voting Label Propagation heuristic | `max_iters=30` | CPU, GPU, OOC, Distributed |
+| **`k_core`** | **Exact** | Exact Batagelj-Zaveršnik `O(N + \|E\|)` maximal `K`-shell decomposition | — | CPU, GPU, OOC, Distributed, Flight |
+| **`k_truss`** | **Exact** | Exact maximal `k`-truss edge peeling (`>= k - 2` intra-subgraph triangles per edge) | — | CPU, Flight |
+| **`triangles`** | **Exact** | Exact degree-ordered DAG triangle counts, clustering coefficients, and transitivity | — | CPU, GPU, Distributed |
+| **`clustering_coefficient`** | **Exact** | Exact per-vertex local triad density (`0.0..1.0`) | — | CPU, GPU, Distributed |
+| **`greedy_coloring`** | **Heuristic Upper Bound (`>= χ(G)`)** | Welsh-Powell bitset proper vertex coloring (minimum chromatic number `χ(G)` is **NP-hard**; guarantees conflict-free colors as an upper bound) | — | CPU, Flight |
+| **`link_prediction`** | **Exact** | Exact parallel sorted-CSR evaluation of `"common_neighbors"`, `"jaccard"`, `"adamic_adar"`, or `"resource_allocation"` | `pairs, metric="adamic_adar"` | CPU, Flight |
+| **`max_weight_matching`** | **Exact** | General-graph Edmonds Blossom dual-certified optimal maximum-weight matching | `max_cardinality=False` | CPU, Flight |
 
 ---
 

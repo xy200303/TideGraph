@@ -5,6 +5,9 @@ description: 面向大模型 GraphRAG 检索的度惩罚防爆窗核心子图提
 
 传统图检索在面向大模型知识图谱（GraphRAG）与风险溯源时面临两大失效模式：一是碰到挂接数万条边的超级大户节点导致上下文瞬间“爆窗”；二是静态节点过滤无法阻止跨跳路径出现“后一跳早于前一跳”的时间倒流。TideGraph 在内核层原生提供 `context_subgraph` 与 `causal_subgraph` 两大检索原语。
 
+> [!NOTE]
+> **检索精度边界**：`context_subgraph` 属于**局部近似检索启发式**（采用残差阈值 `eps` 截断的亚线性双向 Forward-Push 近似 PPR 与贪心多锚点桥接剪枝，专为预算受限的大模型上下文设计）；`causal_subgraph` 对每个可达节点求解**精确最早单调因果到达时间**（仅在命中 `max_nodes` / `max_edges` 上限时按跳数预算截断）。
+
 ## 5.2.1 度惩罚防爆窗核心子图（`context_subgraph`）
 
 `g.context_subgraph` 围绕向量检索召回的一个或多个种子锚点，在毫秒级内抽出高信噪比连通子图：
@@ -67,7 +70,7 @@ fn main() -> tg::Result<()> {
     let g = tg::import_typed_edges(
         Some(4),
         &[(0, 1, 1.0, 1, 101), (1, 2, 1.0, 1, 102), (0, 3, 1.0, 2, 103)],
-        Some(&[1, 2, 1, 9]),
+        Some(vec![1, 2, 1, 9]),
         true,
     )?;
 

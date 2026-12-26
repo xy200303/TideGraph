@@ -63,6 +63,7 @@ class FeatureSet:
         return_disk_scanned: bool = False,
         engine: EngineName | None = None,
     ) -> Graph:
+        """Build a 100% exact Top-K IDF-weighted Jaccard graph via lossless PPJoin pruning."""
         return Graph(
             self._features.build_jaccard(
                 top_k=top_k,
@@ -83,6 +84,7 @@ class FeatureSet:
         return_disk_scanned: bool = False,
         engine: EngineName | None = None,
     ) -> Graph:
+        """Build an approximate Top-K Jaccard graph using fixed 64-byte DOPH MinHash sketches."""
         return Graph(
             self._features.build_minhash(
                 top_k=top_k,
@@ -123,6 +125,8 @@ class VectorSet:
         precision: Literal["f32", "f16"] = "f32",
         engine: EngineName | None = None,
     ) -> Graph:
+        """Build a Top-K Cosine KNN graph (`precision='f32'` exact tiled scan;
+        `precision='f16'` half-precision quantized approximation)."""
         return Graph(
             self._vectors.build_cosine_knn(
                 top_k=top_k,

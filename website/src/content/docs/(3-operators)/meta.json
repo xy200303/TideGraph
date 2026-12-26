@@ -5,6 +5,7 @@
   "pages": [
     "../guide/construction",
     "../guide/algorithms",
-    "../guide/communities"
+    "../guide/communities",
+    "../guide/ergm"
   ]
 }

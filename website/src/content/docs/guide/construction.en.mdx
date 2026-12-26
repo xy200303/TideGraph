@@ -15,11 +15,11 @@ TideGraph fuses **candidate scoring $\rightarrow$ `threshold_tau` filtering $\ri
 
 ## 3.1.2 Builders & Parameter Specification
 
-| Builder | Input Handle | Mechanism & Best Fit | Supported Backends |
-| --- | --- | --- | --- |
-| **`build_jaccard`** | `FeatureSet` (sparse tag sets) | **100% exact set similarity**. Applies IDF rarity weighting and PPJoin positional/length upper-bound pruning to skip stop-word hub pairs | CPU (SIMD / `cpu_roaring`), Out-of-Core tiles, Distributed cluster |
-| **`build_minhash`** | `FeatureSet` (sparse tag sets) | **High-throughput approximate similarity**. Compresses variable-length tag sets into fixed 64-byte DOPH sketches ideal for GPU compute shaders | CPU, Physical GPU (CUDA PTX / `wgpu`), Out-of-Core tiles, Distributed cluster |
-| **`build_cosine_knn`** | `VectorSet` (dense embeddings) | **Semantic embedding KNN**. Automatically L2-normalizes vectors on load; supports both `f32` and half-bandwidth `f16` tiled inner products | CPU (AVX-512/AVX2/NEON), Physical GPU (CUDA PTX / `wgpu`), Out-of-Core tiles, Distributed cluster |
+| Builder | Input Handle | Precision | Mechanism & Best Fit | Supported Backends |
+| --- | --- | --- | --- | --- |
+| **`build_jaccard`** | `FeatureSet` (sparse tag sets) | **Exact** | Lossless IDF-weighted set similarity using PPJoin positional and length upper-bound pruning (100% identical to brute-force all-pairs intersection) | CPU (SIMD / `cpu_roaring`), Physical GPU, Out-of-Core tiles, Distributed cluster |
+| **`build_minhash`** | `FeatureSet` (sparse tag sets) | **Sketch Approx** | Compresses variable-length tag sets into fixed 64-byte DOPH 4-bit randomized sketches for high-throughput candidate screening | CPU, Physical GPU (CUDA PTX / `wgpu`), Out-of-Core tiles, Distributed cluster |
+| **`build_cosine_knn`** | `VectorSet` (dense embeddings) | **Exact (`f32`) / Quantized Approx (`f16`)** | `precision="f32"` computes exact brute-force tiled Top-K inner products with zero ANN recall loss; `precision="f16"` applies IEEE-754 half-precision quantization | CPU (AVX-512/AVX2/NEON), Physical GPU (CUDA PTX / `wgpu`), Out-of-Core tiles, Distributed cluster |
 
 ### `BuildOpts` Parameters
 

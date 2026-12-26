@@ -12,10 +12,11 @@ use std::thread;
 use tg_backend::{
     AnalyticsOp, AnalyticsPlugin, BellmanFordResult, CandidateBlocking, ColoringResult,
     CommunityResult, CompiledExpr, DEFAULT_DOPH_SEED, EdgeDirectionMode, EdgeKernelSpec, Engine,
-    HitsResult, ImplicitPprResult, KTrussResult, KernelOp, LinkPredictionMetric, MatchingResult,
-    MaxFlowResult, NodeFeatureTable, PageRankResult, PropagateResult, PropagateSpec,
-    QualityObjective, ShortestPath, SimilarityMode, TopKHeapWorkspace, TriangleResult,
-    VectorPrecision, encode_doph_signatures, global_registry, resolve_engine,
+    ErgmFitOpts, ErgmFitResult, ErgmSimulateOpts, HitsResult, ImplicitPprResult, KTrussResult,
+    KernelOp, LinkPredictionMetric, MatchingResult, MaxFlowResult, NodeFeatureTable,
+    PageRankResult, PropagateResult, PropagateSpec, QualityObjective, ShortestPath, SimilarityMode,
+    TopKHeapWorkspace, TriangleResult, VectorPrecision, encode_doph_signatures, global_registry,
+    resolve_engine,
 };
 use tg_core::{
     ArrowCsrView, ArrowEdgeOpts, BipartiteFeatureSet, CausalNode, CausalSubgraphOpts,
@@ -1277,9 +1278,9 @@ impl Graph {
         })
     }
 
-    /// Extract an anti-context-explosion GraphRAG [`ContextGraphResult`] via sublinear bidirectional
-    /// degree-penalized local forward push + multi-anchor Steiner bridge retention + strict
-    /// `max_nodes` / `max_edges` / `RoaringBitmap` / `type_mask` budgets.
+    /// Extract an anti-context-explosion GraphRAG [`ContextGraphResult`] (`[Heuristic / Local Push Approx]`:
+    /// $\varepsilon$-truncated bidirectional degree-penalized forward push + greedy multi-anchor
+    /// bridge retention under strict `max_nodes` / `max_edges` / `RoaringBitmap` / `type_mask` budgets).
     pub fn context_subgraph(&self, opts: &ContextSubgraphOpts) -> Result<ContextGraphResult> {
         let raw: ContextSubgraphResult = match &self.backing {
             GraphBacking::InMemory { state } => {
@@ -1392,7 +1393,7 @@ impl Graph {
     }
 
     // ========================================================================
-    // PLUGGABLE ANALYTICS DISPATCH (35 OPERATORS VIA BackendRegistry)
+    // PLUGGABLE ANALYTICS DISPATCH (37 OPERATORS VIA BackendRegistry; SEE AnalyticsOp::precision())
     // ========================================================================
 
     /// Normalized out-degree centrality ($\frac{d(u)}{N-1}$).
@@ -1525,7 +1526,8 @@ impl Graph {
             .betweenness_centrality(&view, k_samples, normalized)
     }
 
-    /// Wasserman-Faust disconnected-safe Closeness Centrality.
+    /// Wasserman-Faust disconnected-safe Closeness Centrality (`k_samples = None` exact all-pairs;
+    /// `Some(K)` unbiased $K$-pivot sampling approximation with $O(1/\sqrt{K})$ error).
     pub fn closeness_centrality(&self, k_samples: Option<usize>) -> Result<Vec<f32>> {
         self.closeness_centrality_on(k_samples, resolve_engine(None)?)
     }
@@ -1541,7 +1543,8 @@ impl Graph {
             .closeness_centrality(&view, k_samples)
     }
 
-    /// Harmonic Centrality ($\frac{1}{N-1} \sum_{v \neq u} \frac{1}{d(u, v)}$).
+    /// Harmonic Centrality ($\frac{1}{N-1} \sum_{v \neq u} \frac{1}{d(u, v)}$; `k_samples = None`
+    /// exact all-pairs, `Some(K)` $K$-pivot sampling approximation).
     pub fn harmonic_centrality(&self, k_samples: Option<usize>) -> Result<Vec<f32>> {
         self.harmonic_centrality_on(k_samples, resolve_engine(None)?)
     }
@@ -1674,7 +1677,8 @@ impl Graph {
             .bridges(&view)
     }
 
-    /// Multi-level Leiden community clustering with Modularity ($Q$).
+    /// Multi-level Leiden community clustering with Modularity ($Q$) (`[Heuristic]`: modularity/CPM
+    /// maximization is NP-hard; uses local moving + connectivity-guaranteed refinement).
     pub fn leiden(&self, resolution: f32) -> Result<CommunityResult> {
         self.leiden_on(
             resolution,
@@ -1695,7 +1699,7 @@ impl Graph {
             .leiden(&view, resolution, objective)
     }
 
-    /// Fast multi-level Louvain modularity community clustering.
+    /// Multi-level Louvain modularity community clustering (`[Heuristic]` local modularity aggregation).
     pub fn louvain(&self, resolution: f32) -> Result<CommunityResult> {
         self.louvain_on(resolution, resolve_engine(None)?)
     }
@@ -1707,7 +1711,7 @@ impl Graph {
             .louvain(&view, resolution)
     }
 
-    /// Parallel weighted Label Propagation (`lpa`).
+    /// Parallel weighted Label Propagation (`lpa`, `[Heuristic]` iterative neighbor-weight voting).
     pub fn lpa(&self, max_iters: u32) -> Result<CommunityResult> {
         self.lpa_on(max_iters, resolve_engine(None)?)
     }
@@ -1838,7 +1842,8 @@ impl Graph {
             .k_truss(&view)
     }
 
-    /// Welsh-Powell degree-descending greedy proper vertex coloring.
+    /// Welsh-Powell degree-descending greedy proper vertex coloring (`[Heuristic Upper Bound]`:
+    /// minimum chromatic number $\chi(G)$ is NP-hard; guarantees conflict-free coloring with `num_colors >= χ(G)`).
     pub fn greedy_coloring(&self) -> Result<ColoringResult> {
         self.greedy_coloring_on(resolve_engine(None)?)
     }
@@ -1887,12 +1892,13 @@ impl Graph {
             .max_weight_matching(&view, max_cardinality)
     }
 
-    /// Kou-Markowsky-Berman 2-approximation Steiner Minimum Tree over `terminals`.
+    /// Kou-Markowsky-Berman $2(1 - 1/|L|)$-approximation Steiner Tree over `terminals`
+    /// (general graph Steiner Tree is NP-hard; returns a bounded-ratio approximate tree).
     pub fn steiner_tree(&self, terminals: &[u32]) -> Result<Vec<(u32, u32, f32)>> {
         self.steiner_tree_on(terminals, resolve_engine(None)?)
     }
 
-    /// Steiner Minimum Tree with explicit [`Engine`].
+    /// Kou-Markowsky-Berman $2(1 - 1/|L|)$-approximation Steiner Tree with explicit [`Engine`].
     pub fn steiner_tree_on(
         &self,
         terminals: &[u32],
@@ -1901,6 +1907,49 @@ impl Graph {
         let view = self.view();
         self.resolve_plugin(&engine, AnalyticsOp::SteinerTree, &view)?
             .steiner_tree(&view, terminals)
+    }
+
+    /// Fit an Exponential Random Graph Model (`ERGM`) using Exact MPLE, Raftery Horvitz-Thompson
+    /// Case-Control Sampled MPLE, or parallel multi-chain Tie-No-Tie (`TNT`) MCMC-MLE (`statistical_estimator`).
+    pub fn ergm_fit(&self, opts: &ErgmFitOpts) -> Result<ErgmFitResult> {
+        self.ergm_fit_on(opts, resolve_engine(None)?)
+    }
+
+    /// Fit an Exponential Random Graph Model (`ERGM`) with explicit [`Engine`].
+    pub fn ergm_fit_on(&self, opts: &ErgmFitOpts, engine: Engine) -> Result<ErgmFitResult> {
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::ErgmFit, &view)?
+            .ergm_fit(&view, opts)
+    }
+
+    /// Fit an Exponential Random Graph Model from a JSON [`ErgmFitOpts`] payload, returning JSON [`ErgmFitResult`].
+    pub fn ergm_fit_json(&self, opts_json: &str, engine: Engine) -> Result<String> {
+        let opts: ErgmFitOpts = serde_json::from_str(opts_json)
+            .map_err(|e| Error::InvalidArgument(format!("invalid ErgmFitOpts JSON: {e}")))?;
+        let res = self.ergm_fit_on(&opts, engine)?;
+        serde_json::to_string(&res)
+            .map_err(|e| Error::InvalidArgument(format!("ErgmFitResult JSON serialize error: {e}")))
+    }
+
+    /// Simulate a new binary simple [`Graph`] from an Exponential Random Graph Model via Tie-No-Tie (`TNT`) MCMC.
+    pub fn ergm_simulate(&self, opts: &ErgmSimulateOpts) -> Result<Graph> {
+        self.ergm_simulate_on(opts, resolve_engine(None)?)
+    }
+
+    /// Simulate an Exponential Random Graph Model network with explicit [`Engine`].
+    pub fn ergm_simulate_on(&self, opts: &ErgmSimulateOpts, engine: Engine) -> Result<Graph> {
+        let view = self.view();
+        let csr = self
+            .resolve_plugin(&engine, AnalyticsOp::ErgmSimulate, &view)?
+            .ergm_simulate(&view, opts)?;
+        Ok(Graph::from_csr(csr))
+    }
+
+    /// Simulate an Exponential Random Graph Model network from a JSON [`ErgmSimulateOpts`] payload.
+    pub fn ergm_simulate_json(&self, opts_json: &str, engine: Engine) -> Result<Graph> {
+        let opts: ErgmSimulateOpts = serde_json::from_str(opts_json)
+            .map_err(|e| Error::InvalidArgument(format!("invalid ErgmSimulateOpts JSON: {e}")))?;
+        self.ergm_simulate_on(&opts, engine)
     }
 
     /// Two-stage candidate edge refinement over this graph's existing edges: evaluates `spec`

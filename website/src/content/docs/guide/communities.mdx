@@ -7,31 +7,31 @@ description: 弱/强连通分量、DAG 拓扑排序、环路见证提取、割�
 
 ## 3.3.1 连通分量、拓扑序与脆弱点识别
 
-| 方法名 | 适用场景与工程特性 | 返回值 | 支持后端 |
-| --- | --- | --- | --- |
-| **`wcc`** | **弱连通分量**（Shiloach-Vishkin 并查集跳指针压缩）：忽略有向边方向，识别整张图分裂成了多少块互不连通的岛屿 | 长度 `N` 的分量编号列表 | CPU、GPU、核外、分布式 |
-| **`scc`** | **强连通分量**（显式堆栈非递归 Tarjan 算法，20 万跳深链零栈溢出）：严格沿有向边找出互相可达的循环回路（循环依赖、资金回流圈） | 长度 `N` 的强连通编号列表 | CPU |
-| **`toposort`** | **DAG 拓扑排序**：为有向无环图（任务编排、编译依赖）输出合法先后执行序列；若存在有向环路则立即返回环检测错误 | 长度 `N` 的有序节点 ID 列表 | CPU、核外 |
-| **`find_cycle`** | **非递归环路见证提取**：直接提取一条具体的有向或无向简单环路顶点序列（无环时返回 `None` / `nullopt`），6 万跳深链零栈溢出 | `list[int] \| None` | CPU、Flight |
-| **`articulation_points`** | **关键脆弱节点（割点）**：一旦移除该节点，所在连通分量即断成多个子块（微服务与通信网单点故障排查） | 割点节点 ID 列表 | CPU |
-| **`bridges`** | **关键脆弱连边（桥边）**：一旦断开该条边，所在连通分量即分裂（跨网段唯一链路识别） | `[(u, v), ...]` 桥边列表 | CPU |
+| 方法名 | 精度属性 | 适用场景与工程特性 | 返回值 | 支持后端 |
+| --- | --- | --- | --- | --- |
+| **`wcc`** | **精确解** | 弱连通分量（Shiloach-Vishkin 并查集跳指针压缩）：忽略有向边方向识别孤岛 | 长度 `N` 的分量编号列表 | CPU、GPU、核外、分布式 |
+| **`scc`** | **精确解** | 强连通分量（显式堆栈非递归 Tarjan 算法，20 万跳深链零栈溢出） | 长度 `N` 的强连通编号列表 | CPU、Flight |
+| **`toposort`** | **精确解** | DAG 拓扑排序：输出合法依赖执行序列；存在有向环路时立即返回环检测错误 | 长度 `N` 的有序节点 ID 列表 | CPU、核外 |
+| **`find_cycle`** | **精确解** | 非递归环路见证提取：存在环路时必返回一条简单环顶点序列（无环返回 `None`） | `list[int] \| None` | CPU、Flight |
+| **`articulation_points`** | **精确解** | 关键脆弱节点（Hopcroft-Tarjan 割点）：移除后所在连通分量即分裂 | 割点节点 ID 列表 | CPU |
+| **`bridges`** | **精确解** | 关键脆弱连边（桥边）：断开后所在连通分量即分裂 | `[(u, v), ...]` 桥边列表 | CPU |
 
 ---
 
 ## 3.3.2 社区聚类、核数剥离与铁三角计数
 
-| 方法名 | 适用场景与工程特性 | 主要参数 | 返回值 | 支持后端 |
+| 方法名 | 精度属性 | 适用场景与工程特性 | 主要参数 | 支持后端 |
 | --- | --- | --- | --- | --- |
-| **`leiden`** | **首选高质量社区发现**：在移动阶段后引入连通性细化，严格保证划出的每个社区内部连通；支持 `"modularity"` 模块度与 `"cpm"` 常数密度目标（`resolution` 越大社区越细） | `resolution=1.0, objective="modularity"` | `(社区标签列表, 质量得分 Q)` | CPU、分布式（多级粗化） |
-| **`louvain`** | **经典层次模块度聚类**：极速贪心多级聚合，适合快速粗看宏观团块分布 | `resolution=1.0` | `(社区标签列表, 模块度 Q)` | CPU、GraphScope |
-| **`lpa`** | **标签传播聚类（Label Propagation）**：按邻居边权投票快速收敛，适合亿边大图、物理 GPU 或分布式集群极速分群 | `max_iters=30` | `(社区标签列表, 社区总数)` | CPU、GPU、核外、分布式 |
-| **`k_core`** | **核数剥离（K-Core）**：层层剥除低度边缘点，计算每个节点所能留驻的最高核心层 `K`（圈内每人至少有 `K` 个圈内邻居） | — | 长度 `N` 的整数核数列表 | CPU、GPU、核外、分布式 |
-| **`k_truss`** | **边级三角形支撑剥离（K-Truss）**：基于 `O(1)` 双向槽交叉索引计算每条边所属的最大 `k`-truss（圈内每条边至少参与 `k-2` 个圈内三角形，反欺诈紧密团伙提取比 K-Core 更严格） | — | `KTrussOutput`（`max_truss`、`edges`） | CPU、Flight |
-| **`triangles`** | **度序有向化三角形计数**：将无向边定向为低度指向高度的 DAG 消除大户平方级开销，一次算出总三角形数、每点三角形数、局部/平均聚类系数与全局传递性 | — | `TriangleStats` 结构体 | CPU、GPU、分布式 |
-| **`clustering_coefficient`** | **局部聚类系数**：返回每个节点的邻居之间彼此直接相连的比例（`0.0 ~ 1.0`） | — | 长度 `N` 的浮点系数列表 | CPU、GPU、分布式 |
-| **`greedy_coloring`** | **Welsh-Powell 贪心顶点着色**：按度数降序配合 64 位位图指令为相邻节点分配互不冲突的最小颜色编号（并发批次无冲突调度、寄存器分配） | — | `ColoringOutput`（`num_colors`、`colors`） | CPU、Flight |
-| **`link_prediction`** | **并行拓扑链路预测**：在升序 CSR 上并行双指针扫描候选对 `(u, v)`，支持 `"common_neighbors"`、`"jaccard"`、`"adamic_adar"` 与 `"resource_allocation"` 四种经典指标 | `pairs, metric="adamic_adar"` | 与 `pairs` 等长的浮点得分列表 | CPU、Flight |
-| **`max_weight_matching`** | **一般图 Edmonds Blossom 最大权匹配**：在任意非二分图（含奇环与嵌套花）上精确求解总边权最大的一对一配对；`max_cardinality=True` 在最大基数匹配中最大化总权重 | `max_cardinality=False` | `MatchingOutput`（`total_weight`、`pairs`） | CPU、Flight |
+| **`leiden`** | **启发式解** | 高质量社区发现（模块度/CPM 最大化为 **NP-hard**）：局部移动后引入连通性细化，保证每个社区内部连通；分布式采用多级图粗化启发式 | `resolution=1.0, objective="modularity"` | CPU、分布式（多级粗化）、Flight |
+| **`louvain`** | **启发式解** | 层次模块度贪心聚合启发式，适合快速观察宏观团块分布 | `resolution=1.0` | CPU、GraphScope |
+| **`lpa`** | **启发式解** | 标签传播启发式聚类：按邻居边权迭代投票，适合亿边大图、物理 GPU 或分布式分群 | `max_iters=30` | CPU、GPU、核外、分布式 |
+| **`k_core`** | **精确解** | 核数剥离（Batagelj-Zaveršnik `O(N + \|E\|)` 精确最大 `K`-shell） | — | CPU、GPU、核外、分布式、Flight |
+| **`k_truss`** | **精确解** | 边级三角形支撑剥离（精确计算每条边所属的最大 `k`-truss，圈内每条边至少参与 `k-2` 个圈内三角形） | — | CPU、Flight |
+| **`triangles`** | **精确解** | 度序有向化精确三角形计数、每点三角形数、局部/平均聚类系数与全局传递性 | — | CPU、GPU、分布式 |
+| **`clustering_coefficient`** | **精确解** | 精确局部聚类系数（每个节点的邻居间直接相连比例 `0.0 ~ 1.0`） | — | CPU、GPU、分布式 |
+| **`greedy_coloring`** | **贪心上界解（`>= χ(G)`）** | Welsh-Powell 贪心合法顶点着色（最小色数 `χ(G)` 为 **NP-hard**；按度数降序保证相邻节点绝不撞色，输出色数为合法上界） | — | CPU、Flight |
+| **`link_prediction`** | **精确解** | 并行双指针精确计算 `"common_neighbors"`、`"jaccard"`、`"adamic_adar"` 或 `"resource_allocation"` 拓扑得分 | `pairs, metric="adamic_adar"` | CPU、Flight |
+| **`max_weight_matching`** | **精确解** | 一般非二分图 Edmonds Blossom 最大权匹配（对偶线性规划精确最优一对一配对，支持奇环与嵌套花） | `max_cardinality=False` | CPU、Flight |
 
 ---
 

@@ -319,3 +319,9 @@ func GraphMaxWeightMatching(_ unsafe.Pointer, _ bool, _ int) (MatchingResultRaw,
 func GraphSteinerTree(_ unsafe.Pointer, _ []uint32, _ int) ([]EdgeItem, error) {
 	return nil, ErrNotEnabled
 }
+func GraphERGMFitJSON(_ unsafe.Pointer, _ string, _ int) (string, error) {
+	return "", ErrNotEnabled
+}
+func GraphERGMSimulateJSON(_ unsafe.Pointer, _ string, _ int) (GraphRaw, error) {
+	return GraphRaw{}, ErrNotEnabled
+}

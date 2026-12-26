@@ -484,6 +484,19 @@ func TestClientEndToEndWithTidegraphd(t *testing.T) {
 	if err != nil || len(stEdges) == 0 {
 		t.Fatalf("Flight SteinerTree = (%+v, %v), want connecting tree edges", stEdges, err)
 	}
+	ergmRes, err := client.ERGMFit(ctx, "tenant_go_space", ERGMFitOptions{
+		Terms: []any{
+			"edges",
+			"mutual",
+			map[string]any{"term": "nodeoutcov", "name": "tier", "values": []float64{1.0, 2.0, 3.0, 4.0}},
+		},
+		Method:         "mple",
+		NegSampleRatio: 0,
+		L2Penalty:      1e-2,
+	}, spaceMask, "cpu")
+	if err != nil || !ergmRes.Converged || ergmRes.NumNodes != 3 || len(ergmRes.Estimates) != 3 {
+		t.Fatalf("Flight ERGMFit (Roaring-masked) = (%+v, %v), want Converged=true NumNodes=3 len(Estimates)=3", ergmRes, err)
+	}
 
 	// Hibernate, verify `ResolveSpaceNodes` still resolves from `redb` while hibernated, wake on GetSpace, CompactSpace, and UnmountSpace:
 	hib, err := client.HibernateSpace(ctx, "tenant_go_space")

@@ -3,11 +3,11 @@ title: "8.1 性能与边界评测"
 description: 按 CPU、物理 GPU、Arrow Flight 分布式以及脏数据/极端退化边界/8 种异形拓扑/在线 MVCC 四个维度展开全面实测，附一键复现命令。
 ---
 
-TideGraph v0.5.4 的评测覆盖四个独立视角：**第一轨：CPU 计算轨**（35 项零第三方运行时依赖原生 CSR 算子与 `< 1 MB` 核外流）、**第二轨：物理 GPU 计算轨**（64 线程超节点协作着色器与核外显存流）、**第三轨：分布式计算轨**（单端口 `tidegraphd` `Apache Arrow Flight` 双向流集群）以及**第四部分：脏数据防线、极端退化边界、8 种病态异形图与在线 MVCC/GraphRAG 压力矩阵（134 / 134 项全通过，0 崩溃，0 `NaN` 泄漏）**。
+TideGraph v0.5.5 的评测覆盖四个独立视角：**第一轨：CPU 计算轨**（37 项零第三方运行时依赖原生 CSR 算子、10 万节点 / 50 亿点对原生 ERGM 统计推断、六档 `OpPrecision` 精度契约与 `< 1 MB` 核外流）、**第二轨：物理 GPU 计算轨**（64 线程超节点协作着色器与核外显存流）、**第三轨：分布式计算轨**（单端口 `tidegraphd` `Apache Arrow Flight` 双向流集群）以及**第四部分：脏数据防线、极端退化边界、8 种病态异形图与在线 MVCC/GraphRAG 压力矩阵（134 / 134 项全通过，0 崩溃，0 `NaN` 泄漏）**。
 
-- **下载完整《TideGraph v0.5.4 性能、精度与极端边界鲁棒性技术报告》（PDF）**：[`/benchmarks/tidegraph_benchmark_report.pdf`](/benchmarks/tidegraph_benchmark_report.pdf)
-- **LaTeX 源码与原始实测 JSON**：[`docs/benchmarks/tidegraph_benchmark_report.tex`](https://github.com/xy200303/TideGraph/blob/main/docs/benchmarks/tidegraph_benchmark_report.tex) · [`latest_benchmark_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_benchmark_results.json) · [`latest_rustworkx_head_to_head.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_rustworkx_head_to_head.json) · [`latest_accuracy_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_accuracy_results.json) · [`latest_robustness_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_robustness_results.json)
-- **评测与 21 组彩色矢量绘图脚本**：[`competitor_bench.{rs,py}`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/competitor_bench.rs) · [`accuracy_eval.{rs,py}`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/accuracy_eval.rs) · [`robustness_eval.rs`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/robustness_eval.rs) · [`make_figs_report.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_report.py) · [`make_figs_accuracy.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_accuracy.py) · [`make_figs_robustness.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_robustness.py)
+- **下载完整《TideGraph v0.5.5 性能、精度与极端边界鲁棒性技术报告》（PDF）**：[`/benchmarks/tidegraph_benchmark_report.pdf`](/benchmarks/tidegraph_benchmark_report.pdf)
+- **LaTeX 源码与原始实测 JSON**：[`docs/benchmarks/tidegraph_benchmark_report.tex`](https://github.com/xy200303/TideGraph/blob/main/docs/benchmarks/tidegraph_benchmark_report.tex) · [`latest_benchmark_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_benchmark_results.json) · [`latest_rustworkx_head_to_head.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_rustworkx_head_to_head.json) · [`latest_ergm_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_ergm_results.json) · [`latest_accuracy_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_accuracy_results.json) · [`latest_robustness_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_robustness_results.json)
+- **评测与 22 组彩色矢量绘图脚本**：[`competitor_bench.{rs,py}`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/competitor_bench.rs) · [`ergm_eval.rs`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/ergm_eval.rs) · [`accuracy_eval.{rs,py}`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/accuracy_eval.rs) · [`robustness_eval.rs`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/robustness_eval.rs) · [`make_figs_report.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_report.py) · [`make_fig_ergm.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_fig_ergm.py) · [`make_figs_accuracy.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_accuracy.py) · [`make_figs_robustness.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_robustness.py)
 
 ![TideGraph v0.5.0 按 CPU 计算轨、物理 GPU 计算轨与分布式轨分组的实测加速比](/benchmarks/figures/fig1_headline_speedup.svg)
 
@@ -108,6 +108,40 @@ TideGraph v0.5.4 的评测覆盖四个独立视角：**第一轨：CPU 计算轨
 | **`k_shortest_paths`** (`K=5`) | BA (`100K`, `400K`) | **159.69 ms** | `rx::k_shortest_path`* `190.28 ms` | **1.19×** | 反向 Dijkstra 一致下界引导 Yen 精确无环路径序列（`rx`* 仅算含环标量） |
 | **`sssp` / `max_weight_matching`** | `100K` / BA `400` | **79.59 / 6.32 ms** | `pg` `90.66` / `rx` `6.95 ms` | **1.14 / 1.10×** | 平坦原对偶 Edmonds Blossom 原生支持 `f32`/`f64` 浮点权（220 组零误差） |
 | **`k_truss` / `link_prediction`** | BA (`100K`, `400K`) | **143.61 / 9.20 ms** | `rustworkx` / `petgraph` 未内置 | **原生提供** | `O(1)` 双向槽交叉索引三角形剥离与 10 万候选对并行双指针求交 |
+
+### 2.6 原生 64B CSR 指数随机图模型（ERGM）真值对拍与 50 亿点对扩展实测
+
+传统 R `statnet::ergm` 在单线程解释器上构建全点对变化统计量矩阵，在 10 万节点无向图（`4,999,950,000` 个总点对）上仅 4 列 `float64` 设计矩阵加响应权重向量就需要 **`223.52 GiB` 内存**。TideGraph 在 64B 升序 CSR 与预计算边级共享伙伴槽位上直接执行零分配双指针求值，配合 Raftery Horvitz-Thompson 逆概率加权负采样（`sampled_mple`）与 8 链并行细致平衡 Tie-No-Tie 马尔可夫链（`mcmc_mle`）：
+
+![原生 64B CSR ERGM 线性扩展至 10 万节点（50 亿点对）与 Raftery 逆概率加权负采样收敛曲线](/benchmarks/figures/fig11_ergm_accuracy_and_scaling.svg)
+
+- **三重数学真值对拍（`tests/parity/ergm_parity.rs` & `benchmarks/ergm_eval.rs`）**：
+  1. **15 项全点对 `exact_mple` 暴力翻转对拍**：佛罗伦萨家族联姻网（`N = 16`，5 项弯曲 `GWESP + GWDegree`）参数误差 **`2.29 × 10^(-14)`**（耗时 **`0.43 ms`**）；有向多模体网络（`N = 18`，7 项 `Mutual + OTP-GWESP + CyclicTriads`）参数误差 **`7.77 × 10^(-15)`**（耗时 **`1.13 ms`**），全部 15 种无向/有向观测统计量误差严格为 **`0.0`**。
+  2. **`2^10 = 1,024` 全图穷举精确配分函数 `κ(θ)` 对拍（`N = 5`）**：`3,200` 次独立 TNT 仿真经验矩相对解析期望最大标准化 `Z` 误差仅 **`0.91`**；8 链并行 `mcmc_mle` 相对解析真值极大似然估计误差 **`0.0294`**、收敛诊断 `max |t_ratio| = 0.0550 < 0.15`、5 点热力学桥接对数似然误差 **`0.0486`**（耗时 **`37.67 ms`**）；`N = 1,000` 单链弯曲 `GWESP` TNT 采样吞吐达 **`2.27 × 10^6` 次提议/秒**。
+  3. **Raftery 逆概率加权负采样无偏收敛（`N = 2,000`，`199.9` 万点对，11 组独立随机种子均值）**：负正采样比从 `2:1`（`10.59 ms`，**快 `21.69×`**）增至 `5:1`（`14.47 ms`，**快 `15.87×`**）、`10:1`（`22.63 ms`，**快 `10.15×`**）、`20:1`（`40.41 ms`，**快 `5.68×`**）与 `40:1`（`73.12 ms`），参数偏差单调收敛：`0.1165 → 0.0613 → 0.0482 → 0.0288 → 0.0221`。
+
+| 节点规模 `N` | 无向边数 `\|E\|` | 总点对数 `D` | 传统稠密矩阵内存 | TideGraph 工作集 | `sampled_mple` (`5:1`) | 全点对 `exact_mple` 对比与内存收益 |
+| ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `500` | `2,293` | `124,750` | `5.71 MB` | **`0.58 MB`** | **`8.68 ms`** | 全量 `21.84 ms`（**快 `2.52×`**），参数差 `0.0209` |
+| `1,000` | `4,765` | `499,500` | `22.87 MB` | **`1.20 MB`** | **`9.99 ms`** | 全量 `64.48 ms`（**快 `6.45×`**），参数差 `0.0246` |
+| `2,000` | `9,679` | `1,999,000` | `91.51 MB` | **`2.44 MB`** | **`18.08 ms`** | 全量 `229.64 ms`（**快 `12.70×`**），参数差 `0.0166` |
+| `5,000` | `24,478` | `12,497,500` | `572.09 MB` | **`6.16 MB`** | **`37.28 ms`** | **省内存 `92.8×`**（含 Huber-White 三明治标准误） |
+| `20,000` | `98,051` | `199,990,000` | `8.94 GiB` | **`24.69 MB`** | **`175.86 ms`** | **省内存 `370.8×`**，亚秒级完成 2 亿点对弯曲 ERGM |
+| `50,000` | `245,034` | `1,249,975,000` | `55.88 GiB` | **`61.69 MB`** | **`465.44 ms`** | 突破单机 48 GB 物理内存上限（**省 `927.5×`**） |
+| `100,000` | `489,951` | **`4,999,950,000`** | **`223.52 GiB`** | **`33.64 MB`** | **`1,687.68 ms`** | 超 200 万采样对自动切流式 IRLS，**省内存 `6,803×`** |
+
+### 2.7 全仓算子六档数学精度契约审计（`OpPrecision`）
+
+为防止把 NP-hard / #P-hard 问题的近似、启发式或统计估计算法误认为 100% 组合精确解，TideGraph 在 `AnalyticsOp::precision()` 与 `KernelOp::precision()` 中对全仓算子实施六档强制分类：
+
+| 精度等级（`OpPrecision`） | 算子数量 | 覆盖算子与构图核 | 数学最优性边界 |
+| --- | :---: | --- | --- |
+| **`Exact`（精确解）** | `20 + 1 + 1` | `build_jaccard`、`degree_centrality`、`bfs`、`sssp`、`bellman_ford`、`astar`、`k_shortest_paths`、`wcc`、`scc`、`toposort`、`find_cycle`、`mst`、`articulation_points`、`bridges`、`k_core`、`k_truss`、`triangles`、`clustering_coefficient`、`max_flow`、`max_weight_matching`、`link_prediction`、`causal_subgraph` | 100% 组合精确最优解或代数闭式解 |
+| **`IterativeConvergent`** | `7` | `pagerank`、`ppr`、`implicit_ppr`、`hits`、`eigenvector_centrality`、`katz_centrality`、`propagate` | 不动点迭代至残差 `<= tol`，显式返回 `iterations` 与 `residual_l1` |
+| **`ExactOrSampled`** | `3 + 2` | `betweenness`、`closeness`、`harmonic`（`k_samples`）；`build_cosine_knn`（`f32`/`f16`）；`build_edges`（全对/分桶） | 默认参数严格精确；显式传参开启 `O(1/sqrt(K))` 采样或 `f16` 量化 |
+| **`ApproximationBound`** | `1` | `steiner_tree` | 一般图 Steiner 树为 NP-hard；KMB 度量闭包保证树权 `<= 2(1 - 1/\|L\|) * OPT` |
+| **`Heuristic`（启发式）** | `4 + 1 + 1` | `leiden`、`louvain`、`lpa`、`greedy_coloring`（合法色数上界 `>= χ(G)`）、`build_minhash`（64B DOPH 指纹）、`context_subgraph` | NP-hard 局部移动/贪心上界启发式、随机指纹近似或预算受限局部推流 |
+| **`StatisticalEstimator`** | `2` | `ergm_fit`（`exact_mple` / `sampled_mple` / `mcmc_mle`）、`ergm_simulate` | 显式标记 `is_approximate=True`、`precision_note`、标准误、`p` 值与 `mcmc_t_ratio` |
 
 ---
 
@@ -223,12 +257,17 @@ python benchmarks/make_figs_accuracy.py
 cargo run --release --locked -p tidegraph --features gpu,flight,redb,object-store,postgres --example robustness_eval
 python benchmarks/make_figs_robustness.py
 
-# 4. 运行 35 项原生 CSR 算子对 rustworkx-core / petgraph 的数学对拍（11 组）与同进程 Release 横评
+# 4. 运行原生 CSR 算子对 rustworkx-core / petgraph 的数学对拍（11 组）与同进程 Release 横评
 cargo test --locked -p tidegraph --test rustworkx_parity
 cargo run --release --locked -p tidegraph --example rustworkx_head_to_head
 python benchmarks/make_fig_native_csr.py
 
-# 5. 编译完整中文技术报告 PDF (XeLaTeX)
+# 5. 运行原生 64B CSR ERGM 真值对拍（15 项 + 1,024 图配分函数）与 10 万节点（50 亿点对）扩展评测
+cargo test --locked -p tidegraph --test ergm_parity
+cargo run --release --locked -p tidegraph --example ergm_eval
+python benchmarks/make_fig_ergm.py
+
+# 6. 编译完整中文技术报告 PDF (XeLaTeX)
 xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex
 xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex
 ```

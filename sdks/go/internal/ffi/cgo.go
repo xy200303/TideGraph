@@ -2123,3 +2123,29 @@ func GraphExportArrowCSR(ptr unsafe.Pointer, out ArrowCSROut) error {
 	}
 	return nil
 }
+
+func GraphERGMFitJSON(ptr unsafe.Pointer, optsJSON string, engine int) (string, error) {
+	cOpts := C.CString(optsJSON)
+	defer C.free(unsafe.Pointer(cOpts))
+	var rawOut *C.char
+	st := C.tg_graph_ergm_fit_json(graphPtr(ptr), cOpts, C.TgEngine(engine), &rawOut)
+	if st != C.TG_STATUS_OK {
+		return "", statusErr(st)
+	}
+	if rawOut == nil {
+		return "{}", nil
+	}
+	defer C.tg_string_free(rawOut)
+	return C.GoString(rawOut), nil
+}
+
+func GraphERGMSimulateJSON(ptr unsafe.Pointer, optsJSON string, engine int) (GraphRaw, error) {
+	cOpts := C.CString(optsJSON)
+	defer C.free(unsafe.Pointer(cOpts))
+	var out *C.TgGraph
+	st := C.tg_graph_ergm_simulate_json(graphPtr(ptr), cOpts, C.TgEngine(engine), &out)
+	if st != C.TG_STATUS_OK {
+		return GraphRaw{}, statusErr(st)
+	}
+	return wrapGraph(out), nil
+}

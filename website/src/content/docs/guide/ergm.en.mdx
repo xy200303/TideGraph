@@ -1,0 +1,166 @@
+---
+title: "3.4 Exponential Random Graph Models (ERGM)"
+description: Native 64B-CSR Exponential Random Graph Model inference (ergm_fit) and Tie-No-Tie MCMC network simulation (ergm_simulate) across 15 structural and covariate terms.
+---
+
+Exponential Random Graph Models (ERGMs) estimate the joint statistical contribution of **reciprocity, transitive triadic closure, degree centralization, and vertex homophily** to tie formation (`theta`, standard errors, Wald `Z`-scores, and two-sided `p`-values):
+
+```text
+P_θ(Y = y) = exp(θᵀ g(y)) / κ(θ),    κ(θ) = Σ_{y' ∈ Y} exp(θᵀ g(y'))
+```
+
+Traditional R `statnet::ergm` evaluates dyadic change statistics `Δg(y)_ij = g(y⁺_ij) - g(y⁻_ij)` in single-threaded edge-list loops, hitting `O(N²)` memory limits and slow MCMC mixing beyond a few thousand nodes. TideGraph evaluates zero-allocation two-pointer change statistics directly on 64-byte-aligned sorted CSR arrays, pairing Raftery Horvitz-Thompson inverse-probability case-control sampling with parallel multi-chain Tie-No-Tie (`TNT`) MCMC-MLE.
+
+---
+
+## 3.4.1 Statistical Precision Tiers
+
+Because evaluating the normalizing partition function `κ(θ)` over `2^(N(N-1)/2)` graphs is `#P-hard`, `ergm_fit` always sets `is_approximate = True` with an explicit `precision_note` (`AnalyticsOp::ErgmFit.precision() == StatisticalEstimator`) across three estimation modes:
+
+| Mode (`method_used`) | Trigger | Mechanism & Complexity | Statistical Guarantees & Scale |
+| --- | --- | --- | --- |
+| **`exact_mple`** | `method="mple", neg_sample_ratio=0` (or `auto` when dyads `<= 500,000`) | Evaluates exact `Δg(y)_ij` across all `D` dyads with `f64` damped Newton-Raphson log-pseudolikelihood maximization | **Exact composite pseudolikelihood optimum** (matches R `ergm(..., estimate="MPLE")` within `< 1e-8`). Reports inverse-Hessian SEs by default, or vertex-cluster bootstrap SEs when `bootstrap_reps >= 2`. Best for `N <= 2,000` |
+| **`sampled_mple`** | `method="mple", neg_sample_ratio=m` (`m > 0`, or `auto` default `m=10` on large graphs) | Keeps 100% of observed edges (weight `1`) and draws `M = m * E` uniform non-edges weighted by **Raftery Horvitz-Thompson IPW `N_0 / M`** with Huber-White sandwich covariance | **Unbiased case-control pseudolikelihood estimator** (eliminates unweighted offset bias under model misspecification) in linear `O(E · d_avg)` time with zero dense design matrix. Scales to `N = 10³ .. 10⁷` |
+| **`mcmc_mle`** | `method="mcmc_mle"` | Warm-starts from MPLE, runs parallel detailed-balance **Tie-No-Tie (`TNT`)** chains with Hummel partial-stepping Geyer-Thompson updates, and estimates log-likelihood via 5-point thermodynamic path bridge sampling | **Monte Carlo Maximum Likelihood approximation** (verified against exact `2^10 = 1,024`-graph analytical MLE on `N = 5`). Reports per-term `mcmc_t_ratio` (`abs(t) < 0.15` indicates convergence) and `degeneracy_warning`. Best for `N <= 5,000` |
+
+> [!IMPORTANT]
+> Prefer geometrically weighted shared partners (**`"gwesp:0.5"`**) over raw `"triangles"` or `"two_star"` when modeling triadic closure. Raw triangle counts frequently trigger phase-transition degeneracy (collapsing onto empty or complete graphs), whereas `GWESP` applies diminishing returns to higher-order shared partners.
+
+---
+
+## 3.4.2 15 Built-In Structural & Covariate Terms
+
+`terms` accepts concise shorthand strings (`"edges"`, `"gwesp:0.5"`, `"nodematch"`) as well as tagged dictionaries / JSON objects carrying external vertex covariate arrays:
+
+| Shorthand / JSON `term` | Directionality | Sufficient Statistic `g_k(y)` & Meaning |
+| --- | --- | --- |
+| `"edges"` | Undirected / Directed | Edge count `\|E\|` (baseline network density intercept) |
+| `"mutual"` | Directed only | Reciprocated dyads `Σ_(i < j) y_ij · y_ji` |
+| `"two_star"` | Undirected only | Undirected 2-stars `Σ_u d_u(d_u - 1) / 2` |
+| `"ostar2"` / `"istar2"` | Directed only | Out-2-stars `Σ_u d⁺_u(d⁺_u - 1) / 2` and in-2-stars `Σ_u d⁻_u(d⁻_u - 1) / 2` |
+| `"twopath"` | Directed only | Directed 2-paths `Σ_u (d⁻_u · d⁺_u) - 2 · mutual` |
+| `"triangles"` (alias `"ttriad"`) | Undirected / Directed | Undirected triangles or directed transitive triads `Σ y_ij · y_ik · y_kj` |
+| `"ctriad"` | Directed only | Directed cyclic triads `(1/3) Σ y_ij · y_jk · y_ki` |
+| `"gwdegree:0.5"` | Undirected / Directed | Geometrically weighted degree distribution (`decay >= 0`) |
+| `"gwesp:0.5"` | Undirected / Directed | Geometrically weighted edgewise shared partners (undirected common neighbors or directed OTP) |
+| `"nodematch"` / `node_match` | Undirected / Directed | Categorical homophily `Σ_((i,j)∈E) I(c_i == c_j)` (defaults to `graph.node_types` when `values` is omitted) |
+| `nodecov` (with `values`) | Undirected / Directed | Continuous vertex main effect `Σ_((i,j)∈E) (x_i + x_j)` |
+| `nodeocov` / `nodeicov` | Directed only | Directed sender effect `Σ y_ij · x_i` and receiver effect `Σ y_ij · x_j` |
+| `absdiff` (with `values`) | Undirected / Directed | Absolute attribute difference `Σ_((i,j)∈E) abs(x_i - x_j)` |
+
+---
+
+## 3.4.3 Multi-Language ERGM Inference & Simulation Examples
+
+<Tabs items={["Python", "Rust", "Go (Local / Flight)", "C++20"]} groupId="tidegraph-sdk" persist>
+<Tab value="Python">
+```python
+import tidegraph as tg
+
+# 1. Build the 16-node Florentine Families marriage network with faction node_types
+g = tg.import_typed_edges(
+    [
+        (0, 8, 1.0, 1, 1), (1, 5, 1.0, 1, 2), (1, 6, 1.0, 1, 3), (1, 8, 1.0, 1, 4),
+        (2, 4, 1.0, 1, 5), (2, 8, 1.0, 1, 6), (3, 6, 1.0, 1, 7), (3, 10, 1.0, 1, 8),
+        (3, 14, 1.0, 1, 9), (4, 10, 1.0, 1, 10), (4, 13, 1.0, 1, 11), (6, 7, 1.0, 1, 12),
+        (6, 15, 1.0, 1, 13), (8, 12, 1.0, 1, 14), (8, 13, 1.0, 1, 15), (8, 15, 1.0, 1, 16),
+        (9, 13, 1.0, 1, 17), (10, 14, 1.0, 1, 18), (12, 14, 1.0, 1, 19), (12, 15, 1.0, 1, 20),
+    ],
+    directed=False,
+    num_nodes=16,
+    node_types=[0, 0, 1, 1, 1, 0, 1, 1, 0, 1, 1, 0, 0, 1, 1, 0],
+)
+wealth = [0.10, 0.36, 0.55, 0.44, 0.20, 0.32, 0.08, 0.42, 1.03, 0.48, 0.49, 0.03, 0.27, 0.10, 1.46, 0.48]
+terms = [
+    "edges",
+    "gwesp:0.5",
+    "nodematch",
+    {"term": "absdiff", "name": "wealth", "values": wealth},
+]
+
+# 2. Multi-chain TNT MCMC-MLE inference (use method="mple", neg_sample_ratio=10 on million-node graphs)
+fit = g.ergm_fit(terms, method="mcmc_mle", mcmc_chains=8, seed=42)
+print(f"method={fit.method_used}, logLik={fit.log_likelihood:.2f}, AIC={fit.aic:.2f}")
+for e in fit.estimates:
+    print(f"  {e.name:16s} theta={e.theta:+.4f} SE={e.std_error:.4f} p={e.p_value:.4g} t_ratio={e.mcmc_t_ratio}")
+
+# 3. Simulate synthetic networks from the fitted distribution (e.g. for Goodness-of-Fit checks)
+sim_g = g.ergm_simulate(terms, theta=[e.theta for e in fit.estimates], burn_in=20_000, seed=101)
+print("Simulated undirected edges:", sim_g.num_edges // 2)
+```
+</Tab>
+<Tab value="Rust">
+```rust
+use tidegraph::{self as tg, ErgmFitOpts, ErgmMethod, ErgmSimulateOpts, ErgmTerm};
+
+fn main() -> tg::Result<()> {
+    let edges = [
+        (0, 1, 1.0, 1, 1), (1, 2, 1.0, 1, 2), (0, 2, 1.0, 1, 3),
+        (2, 3, 1.0, 1, 4),
+        (3, 4, 1.0, 1, 5), (4, 5, 1.0, 1, 6), (3, 5, 1.0, 1, 7),
+    ];
+    let g = tg::import_typed_edges(Some(6), &edges, Some(vec![0, 0, 0, 1, 1, 1]), false)?;
+
+    let terms = vec![
+        ErgmTerm::Edges,
+        ErgmTerm::Gwesp { decay: 0.5 },
+        ErgmTerm::NodeMatch { name: Some("group".into()), values: None },
+    ];
+    let mut opts = ErgmFitOpts::new(terms.clone());
+    opts.method = ErgmMethod::Mple;
+    opts.neg_sample_ratio = 0; // Exact full-dyad MPLE; set > 0 for Raftery case-control sampling
+    let fit = g.ergm_fit(&opts)?;
+    for est in &fit.estimates {
+        println!("{}: theta={:.4}, se={:.4}, p={:.4}", est.name, est.theta, est.std_error, est.p_value);
+    }
+
+    let theta: Vec<f64> = fit.estimates.iter().map(|e| e.theta).collect();
+    let sim = g.ergm_simulate(&ErgmSimulateOpts::new(terms, theta))?;
+    println!("simulated edges={}", sim.num_edges());
+    Ok(())
+}
+```
+</Tab>
+<Tab value="Go (Local / Flight)">
+```go
+// CGO_ENABLED=0 remote Arrow Flight ERGM inference on a RoaringBitmap-masked tenant space:
+res, err := client.ERGMFit(ctx, "tenant:social_kg", tidegraph.ERGMFitOptions{
+	Terms: []any{
+		"edges",
+		"mutual",
+		"gwesp:0.5",
+		"nodematch",
+	},
+	Method:         "mple",
+	NegSampleRatio: 10, // 10:1 Raftery IPW case-control sampling; 0 evaluates all dyads
+}, roaringMask, "cpu")
+if err != nil {
+	log.Fatal(err)
+}
+for _, est := range res.Estimates {
+	fmt.Printf("%s: theta=%+.4f se=%.4f p=%.4g\n", est.Name, est.Theta, est.StdError, est.PValue)
+}
+```
+</Tab>
+<Tab value="C++20">
+```cpp
+#include <iostream>
+#include <tidegraph/tidegraph.hpp>
+
+auto fit_json = g.ergm_fit_json(R"({
+  "terms": ["edges", "gwesp:0.5", "nodematch"],
+  "method": "mple",
+  "neg_sample_ratio": 10,
+  "bootstrap_reps": 50
+})");
+std::cout << fit_json << "\n";
+
+auto sim_g = g.ergm_simulate_json(R"({
+  "terms": ["edges", "gwesp:0.5", "nodematch"],
+  "theta": [-2.1, 0.65, 1.10],
+  "burn_in": 25000,
+  "seed": 42
+})");
+```
+</Tab>
+</Tabs>

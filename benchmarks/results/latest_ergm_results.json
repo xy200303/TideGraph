@@ -1,0 +1,248 @@
+{
+  "mple_oracle": [
+    {
+      "dataset": "Florentine Families (N=16, 5-term Curved Undirected)",
+      "num_nodes": 16,
+      "total_dyads": 120,
+      "num_terms": 5,
+      "observed_stat_linf": 0.0,
+      "theta_linf": 2.2870594307278225e-14,
+      "se_linf": 3.28911342606375e-11,
+      "log_pl_abs_err": 5.684341886080802e-14,
+      "median_ms": 0.4251
+    },
+    {
+      "dataset": "Directed Multi-Motif (N=18, 7-term OTP-GWESP/Cyclic)",
+      "num_nodes": 18,
+      "total_dyads": 306,
+      "num_terms": 7,
+      "observed_stat_linf": 0.0,
+      "theta_linf": 7.771561172376096e-15,
+      "se_linf": 8.864131650909712e-12,
+      "log_pl_abs_err": 5.684341886080802e-14,
+      "median_ms": 1.1332
+    }
+  ],
+  "partition_1024_oracle": {
+    "num_nodes": 5,
+    "enumerated_graphs": 1024,
+    "tnt_sim_draws": 3200,
+    "tnt_max_z_error": 0.9051896300413904,
+    "mcmle_theta_linf": 0.029416075980531975,
+    "mcmle_max_abs_t_ratio": 0.05501476171886217,
+    "bridge_log_lik_abs_err": 0.048585657845356955,
+    "exact_log_lik": -6.0663729044950925,
+    "bridge_log_lik": -6.0177872466497355,
+    "mcmle_median_ms": 37.6744,
+    "sim_per_chain_ms": 44.017100000000006,
+    "sim_proposals_per_sec": 2271844.3513997965
+  },
+  "scaling_4term_curved": [
+    {
+      "num_nodes": 500,
+      "num_edges": 2293,
+      "total_dyads": 124750,
+      "dense_r_matrix_mb": 5.710601806640625,
+      "sampled_dyads": 13758,
+      "sampled_workspace_mb": 0.5773086547851562,
+      "sampled_mple_ms": 8.6791,
+      "exact_mple_ms": 21.8386,
+      "speedup_vs_exact": 2.5162286412185595,
+      "theta_linf_vs_exact": 0.020909676543487438
+    },
+    {
+      "num_nodes": 1000,
+      "num_edges": 4765,
+      "total_dyads": 499500,
+      "dense_r_matrix_mb": 22.86529541015625,
+      "sampled_dyads": 28590,
+      "sampled_workspace_mb": 1.1996841430664062,
+      "sampled_mple_ms": 9.9907,
+      "exact_mple_ms": 64.48429999999999,
+      "speedup_vs_exact": 6.454432622338774,
+      "theta_linf_vs_exact": 0.02463605649876255
+    },
+    {
+      "num_nodes": 2000,
+      "num_edges": 9679,
+      "total_dyads": 1999000,
+      "dense_r_matrix_mb": 91.5069580078125,
+      "sampled_dyads": 58074,
+      "sampled_workspace_mb": 2.4368820190429688,
+      "sampled_mple_ms": 18.0797,
+      "exact_mple_ms": 229.6396,
+      "speedup_vs_exact": 12.701516064978955,
+      "theta_linf_vs_exact": 0.016601725920838195
+    },
+    {
+      "num_nodes": 5000,
+      "num_edges": 24478,
+      "total_dyads": 12497500,
+      "dense_r_matrix_mb": 572.0901489257812,
+      "sampled_dyads": 146868,
+      "sampled_workspace_mb": 6.1628265380859375,
+      "sampled_mple_ms": 37.2807,
+      "exact_mple_ms": null,
+      "speedup_vs_exact": null,
+      "theta_linf_vs_exact": null
+    },
+    {
+      "num_nodes": 20000,
+      "num_edges": 98051,
+      "total_dyads": 199990000,
+      "dense_r_matrix_mb": 9154.815673828125,
+      "sampled_dyads": 588306,
+      "sampled_workspace_mb": 24.686302185058594,
+      "sampled_mple_ms": 175.8611,
+      "exact_mple_ms": null,
+      "speedup_vs_exact": null,
+      "theta_linf_vs_exact": null
+    },
+    {
+      "num_nodes": 50000,
+      "num_edges": 245034,
+      "total_dyads": 1249975000,
+      "dense_r_matrix_mb": 57219.31457519531,
+      "sampled_dyads": 1470204,
+      "sampled_workspace_mb": 61.69221496582031,
+      "sampled_mple_ms": 465.4444,
+      "exact_mple_ms": null,
+      "speedup_vs_exact": null,
+      "theta_linf_vs_exact": null
+    },
+    {
+      "num_nodes": 100000,
+      "num_edges": 489951,
+      "total_dyads": 4999950000,
+      "dense_r_matrix_mb": 228879.54711914062,
+      "sampled_dyads": 2939706,
+      "sampled_workspace_mb": 33.64226531982422,
+      "sampled_mple_ms": 1687.6782,
+      "exact_mple_ms": null,
+      "speedup_vs_exact": null,
+      "theta_linf_vs_exact": null
+    }
+  ],
+  "case_control_ratio_convergence_n2000": [
+    {
+      "neg_sample_ratio": 2,
+      "evaluated_dyads": 29037,
+      "median_ms": 10.587299999999999,
+      "speedup_vs_exact": 21.690100403313405,
+      "theta_linf_vs_exact": 0.11650468762882192
+    },
+    {
+      "neg_sample_ratio": 5,
+      "evaluated_dyads": 58074,
+      "median_ms": 14.474,
+      "speedup_vs_exact": 15.865662567362167,
+      "theta_linf_vs_exact": 0.06127682490177883
+    },
+    {
+      "neg_sample_ratio": 10,
+      "evaluated_dyads": 106469,
+      "median_ms": 22.634,
+      "speedup_vs_exact": 10.145780683926835,
+      "theta_linf_vs_exact": 0.048215314137540155
+    },
+    {
+      "neg_sample_ratio": 20,
+      "evaluated_dyads": 203259,
+      "median_ms": 40.4093,
+      "speedup_vs_exact": 5.682840336259227,
+      "theta_linf_vs_exact": 0.028846557920302114
+    },
+    {
+      "neg_sample_ratio": 40,
+      "evaluated_dyads": 396839,
+      "median_ms": 73.1243,
+      "speedup_vs_exact": 3.1404006602456365,
+      "theta_linf_vs_exact": 0.022095670928747143
+    }
+  ],
+  "precision_census": [
+    {
+      "tier": "exact",
+      "analytics_count": 20,
+      "kernel_count": 1,
+      "operators": [
+        "kernel:build_jaccard",
+        "degree_centrality",
+        "bfs",
+        "sssp",
+        "bellman_ford",
+        "astar",
+        "k_shortest_paths",
+        "wcc",
+        "scc",
+        "toposort",
+        "find_cycle",
+        "mst",
+        "articulation_points",
+        "bridges",
+        "max_flow",
+        "max_weight_matching",
+        "k_core",
+        "k_truss",
+        "triangles",
+        "clustering_coefficient",
+        "link_prediction"
+      ]
+    },
+    {
+      "tier": "iterative_convergent",
+      "analytics_count": 7,
+      "kernel_count": 0,
+      "operators": [
+        "eigenvector_centrality",
+        "katz_centrality",
+        "pagerank",
+        "ppr",
+        "implicit_ppr",
+        "hits",
+        "propagate"
+      ]
+    },
+    {
+      "tier": "exact_or_sampled",
+      "analytics_count": 3,
+      "kernel_count": 2,
+      "operators": [
+        "kernel:build_cosine_knn",
+        "kernel:build_edge_kernel",
+        "betweenness_centrality",
+        "closeness_centrality",
+        "harmonic_centrality"
+      ]
+    },
+    {
+      "tier": "approximation_bound",
+      "analytics_count": 1,
+      "kernel_count": 0,
+      "operators": [
+        "steiner_tree"
+      ]
+    },
+    {
+      "tier": "heuristic",
+      "analytics_count": 4,
+      "kernel_count": 1,
+      "operators": [
+        "kernel:build_minhash",
+        "greedy_coloring",
+        "leiden",
+        "louvain",
+        "lpa"
+      ]
+    },
+    {
+      "tier": "statistical_estimator",
+      "analytics_count": 2,
+      "kernel_count": 0,
+      "operators": [
+        "ergm_fit",
+        "ergm_simulate"
+      ]
+    }
+  ]
+}

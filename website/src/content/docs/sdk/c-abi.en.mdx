@@ -1,9 +1,9 @@
 ---
 title: "7.5 C99 ABI Specification"
-description: Complete 141-function reference for include/tidegraph.h—panic-guarded status codes, memory ownership rules, Arrow C Data Interface zero-copy handoff, and every exported C99 signature.
+description: Complete 143-function reference for include/tidegraph.h—panic-guarded status codes, memory ownership rules, Arrow C Data Interface zero-copy handoff, and every exported C99 signature.
 ---
 
-`crates/ffi` (`tg-ffi`) compiles to a pure C99 shared/static library (`libtidegraph_ffi`, header [`include/tidegraph.h`](https://github.com/xy200303/TideGraph/blob/main/include/tidegraph.h)). `scripts/check_abi.py` verifies in CI that all **141 exported symbols** stay byte-aligned across `include/tidegraph.h`, `crates/ffi/src/lib.rs`, and the Go SDK's embedded header copy.
+`crates/ffi` (`tg-ffi`) compiles to a pure C99 shared/static library (`libtidegraph_ffi`, header [`include/tidegraph.h`](https://github.com/xy200303/TideGraph/blob/main/include/tidegraph.h)). `scripts/check_abi.py` verifies in CI that all **143 exported symbols** stay byte-aligned across `include/tidegraph.h`, `crates/ffi/src/lib.rs`, and the Go SDK's embedded header copy.
 
 Any language with C FFI support (C, C++, Go, Zig, Rust, Julia, Java Project Panama, Node-API, or .NET P/Invoke) can call TideGraph directly.
 
@@ -135,7 +135,7 @@ TgStatus tg_graph_causal_subgraph_json(const TgGraph* graph, const char* opts_js
 
 ---
 
-## 7.5.6 34 Graph Analytics Operators & Bipartite Walk (34 Symbols)
+## 7.5.6 36 Graph Analytics Operators, ERGM & Bipartite Walk (36 Symbols)
 
 ```c
 // TgLinkPredictionMetric: TG_LINK_PRED_COMMON_NEIGHBORS(0), JACCARD(1),
@@ -180,6 +180,10 @@ TgStatus tg_graph_max_flow(const TgGraph* g, uint32_t source, uint32_t sink, TgE
 TgStatus tg_graph_max_weight_matching(const TgGraph* g, bool max_cardinality, TgEngine engine, double* out_total_weight, TgU32Buffer* out_src, TgU32Buffer* out_dst, TgF32Buffer* out_weights);
 TgStatus tg_graph_greedy_coloring(const TgGraph* g, TgEngine engine, uint32_t* out_num_colors, TgU32Buffer* out_colors);
 TgStatus tg_graph_link_prediction(const TgGraph* g, const uint32_t* src_ids, const uint32_t* dst_ids, size_t num_pairs, TgLinkPredictionMetric metric, TgEngine engine, TgF32Buffer* out_scores);
+
+// Exponential Random Graph Model (ERGM) inference & TNT Markov chain simulation (2)
+TgStatus tg_graph_ergm_fit_json(const TgGraph* g, const char* opts_json, TgEngine engine, char** out_result_json);
+TgStatus tg_graph_ergm_simulate_json(const TgGraph* g, const char* opts_json, TgEngine engine, TgGraph** out_graph);
 ```
 
 ---

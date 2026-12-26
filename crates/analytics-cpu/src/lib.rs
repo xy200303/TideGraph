@@ -1,20 +1,21 @@
-//! `tg-analytics-cpu`: Pure multi-core native CSR CPU implementation of all 35 graph analytics
+//! `tg-analytics-cpu`: Pure multi-core native CSR CPU implementation of all 37 graph analytics
 //! operators across `InMemory` and `DiskScanned` graphs, exposed via [`LocalCpuAnalyticsPlugin`].
 
 pub mod advanced;
 pub mod centrality;
 pub mod community;
+pub mod ergm;
 pub mod implicit_bi;
 pub mod propagate;
 pub mod traversal;
 
 use tg_backend::{
     AnalyticsOp, AnalyticsPlugin, BackendTier, BellmanFordResult, ColoringResult, CommunityResult,
-    HitsResult, ImplicitPprResult, KTrussResult, LinkPredictionMetric, MatchingResult,
-    MaxFlowResult, PageRankResult, PropagateResult, PropagateSpec, QualityObjective, ShortestPath,
-    Support, TriangleResult,
+    ErgmFitOpts, ErgmFitResult, ErgmSimulateOpts, HitsResult, ImplicitPprResult, KTrussResult,
+    LinkPredictionMetric, MatchingResult, MaxFlowResult, PageRankResult, PropagateResult,
+    PropagateSpec, QualityObjective, ShortestPath, Support, TriangleResult,
 };
-use tg_core::Result;
+use tg_core::{CsrGraph, Result};
 use tg_model::{BackingKind, FeatureView, GraphStorageView, GraphView};
 
 pub use advanced::{
@@ -36,6 +37,7 @@ pub use community::{
     compute_leiden_with_objective_cpu_rayon, compute_louvain_cpu_rayon, compute_lpa_cpu_rayon,
     compute_lpa_ooc_stream, compute_triangles_cpu_rayon,
 };
+pub use ergm::{compute_ergm_fit_cpu, compute_ergm_simulate_cpu};
 pub use implicit_bi::{
     EntityAllReduceHook, compute_implicit_ppr, compute_implicit_ppr_disk_sharded,
 };
@@ -483,6 +485,26 @@ impl AnalyticsPlugin for LocalCpuAnalyticsPlugin {
             GraphStorageView::DiskScanned(catalog) => {
                 let mem = catalog.materialize_in_memory()?;
                 compute_steiner_tree_cpu(&mem, terminals)
+            }
+        }
+    }
+
+    fn ergm_fit(&self, g: &GraphView<'_>, opts: &ErgmFitOpts) -> Result<ErgmFitResult> {
+        match g.storage {
+            GraphStorageView::InMemory(frag) => compute_ergm_fit_cpu(&frag.csr, opts),
+            GraphStorageView::DiskScanned(catalog) => {
+                let mem = catalog.materialize_in_memory()?;
+                compute_ergm_fit_cpu(&mem, opts)
+            }
+        }
+    }
+
+    fn ergm_simulate(&self, g: &GraphView<'_>, opts: &ErgmSimulateOpts) -> Result<CsrGraph> {
+        match g.storage {
+            GraphStorageView::InMemory(frag) => compute_ergm_simulate_cpu(&frag.csr, opts),
+            GraphStorageView::DiskScanned(catalog) => {
+                let mem = catalog.materialize_in_memory()?;
+                compute_ergm_simulate_cpu(&mem, opts)
             }
         }
     }

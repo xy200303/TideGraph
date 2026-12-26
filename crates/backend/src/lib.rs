@@ -14,7 +14,7 @@ pub use doph_sig::{
     estimate_doph_jaccard_simd,
 };
 pub use plugin::{
-    AnalyticsOp, AnalyticsPlugin, BackendTier, KernelOp, KernelPlugin, Support,
+    AnalyticsOp, AnalyticsPlugin, BackendTier, KernelOp, KernelPlugin, OpPrecision, Support,
     unsupported_analytics_op, unsupported_kernel_op,
 };
 pub use programmable::{
@@ -38,7 +38,8 @@ pub use topk_heap::{
     NeighborCandidate, TopKHeapWorkspace, is_better_candidate, update_row_topk_heap_inplace,
 };
 pub use types::{
-    BellmanFordResult, ColoringResult, CommunityResult, EntityAllReduceHook, HitsResult,
+    BellmanFordResult, ColoringResult, CommunityResult, EntityAllReduceHook, ErgmFitOpts,
+    ErgmFitResult, ErgmMethod, ErgmSimulateOpts, ErgmTerm, ErgmTermEstimate, HitsResult,
     ImplicitPprResult, KTrussResult, LinkPredictionMetric, MatchingResult, MaxFlowResult,
     PageRankResult, QualityObjective, ShortestPath, SimilarityMode, TriangleResult, TrussEdge,
     UNREACHABLE_HOP, VectorPrecision, compact_labels_inplace, f16_bits_to_f32, f32_to_f16_bits,

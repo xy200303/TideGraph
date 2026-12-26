@@ -17,7 +17,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use arrow_array::{
-    ArrayRef, Float32Array, Int64Array, RecordBatch, StringArray, UInt16Array, UInt32Array,
+    ArrayRef, Float32Array, Float64Array, Int64Array, RecordBatch, StringArray, UInt16Array,
+    UInt32Array,
 };
 use arrow_flight::decode::FlightRecordBatchStream;
 use arrow_flight::encode::FlightDataEncoderBuilder;
@@ -46,8 +47,8 @@ use tg_distributed::{
     MAX_FLIGHT_WORKER_MSG_BYTES, RESP_ERR, WorkerState, decode_exchange_meta, encode_exchange_meta,
 };
 use tg_runtime::{
-    Engine, Graph, PropagateSpec, ensure_builtin_backends, has_object_store_backend,
-    has_postgres_backend, has_redb_backend, import_arrow,
+    Engine, ErgmFitOpts, ErgmTerm, Graph, PropagateSpec, ensure_builtin_backends,
+    has_object_store_backend, has_postgres_backend, has_redb_backend, import_arrow,
 };
 
 use crate::auth::{ApiPermissions, AuthManager};
@@ -1387,6 +1388,87 @@ impl TideGraphFlightService {
                 )
                 .map_err(|e| Status::internal(format!("RecordBatch construction failed: {}", e)))
             }
+            "ergm" | "ergm_fit" => {
+                let spec_val = ticket.spec.as_ref().ok_or_else(|| {
+                    Status::invalid_argument(
+                        "op 'ergm_fit' requires a 'spec' object containing ERGM 'terms'",
+                    )
+                })?;
+                let mut opts: ErgmFitOpts =
+                    serde_json::from_value(spec_val.clone()).map_err(|e| {
+                        Status::invalid_argument(format!("invalid ErgmFitOpts in ticket.spec: {e}"))
+                    })?;
+                let res = if let Some(mask) = mask_opt {
+                    let (allowed, sub) = extract_masked_subgraph(g, mask)?;
+                    let full_n = g.num_nodes();
+                    slice_ergm_opts_for_mask(&mut opts, full_n, &allowed)?;
+                    sub.ergm_fit_on(&opts, engine).map_err(tg_err_to_status)?
+                } else {
+                    g.ergm_fit_on(&opts, engine).map_err(tg_err_to_status)?
+                };
+                let mut meta = HashMap::new();
+                meta.insert("method_used".to_string(), res.method_used);
+                meta.insert("is_approximate".to_string(), res.is_approximate.to_string());
+                meta.insert("precision_note".to_string(), res.precision_note);
+                meta.insert("log_likelihood".to_string(), res.log_likelihood.to_string());
+                meta.insert("aic".to_string(), res.aic.to_string());
+                meta.insert("bic".to_string(), res.bic.to_string());
+                meta.insert("num_nodes".to_string(), res.num_nodes.to_string());
+                meta.insert("num_edges".to_string(), res.num_edges.to_string());
+                meta.insert(
+                    "evaluated_dyads".to_string(),
+                    res.evaluated_dyads.to_string(),
+                );
+                meta.insert("iterations".to_string(), res.iterations.to_string());
+                meta.insert("converged".to_string(), res.converged.to_string());
+                meta.insert(
+                    "degeneracy_warning".to_string(),
+                    res.degeneracy_warning.to_string(),
+                );
+
+                let m = res.estimates.len();
+                let mut names = Vec::with_capacity(m);
+                let mut thetas = Vec::with_capacity(m);
+                let mut ses = Vec::with_capacity(m);
+                let mut zs = Vec::with_capacity(m);
+                let mut ps = Vec::with_capacity(m);
+                let mut obs = Vec::with_capacity(m);
+                let mut trs: Vec<Option<f64>> = Vec::with_capacity(m);
+                for est in res.estimates {
+                    names.push(est.name);
+                    thetas.push(est.theta);
+                    ses.push(est.std_error);
+                    zs.push(est.z_score);
+                    ps.push(est.p_value);
+                    obs.push(est.observed_stat);
+                    trs.push(est.mcmc_t_ratio);
+                }
+                let schema = Arc::new(
+                    Schema::new(vec![
+                        Field::new("term", DataType::Utf8, false),
+                        Field::new("estimate", DataType::Float64, false),
+                        Field::new("std_error", DataType::Float64, false),
+                        Field::new("z_score", DataType::Float64, false),
+                        Field::new("p_value", DataType::Float64, false),
+                        Field::new("observed_stat", DataType::Float64, false),
+                        Field::new("mcmc_t_ratio", DataType::Float64, true),
+                    ])
+                    .with_metadata(meta),
+                );
+                RecordBatch::try_new(
+                    schema,
+                    vec![
+                        Arc::new(StringArray::from(names)),
+                        Arc::new(Float64Array::from(thetas)),
+                        Arc::new(Float64Array::from(ses)),
+                        Arc::new(Float64Array::from(zs)),
+                        Arc::new(Float64Array::from(ps)),
+                        Arc::new(Float64Array::from(obs)),
+                        Arc::new(Float64Array::from(trs)),
+                    ],
+                )
+                .map_err(|e| Status::internal(format!("ERGM RecordBatch construction failed: {e}")))
+            }
             "subgraph" | "induced_subgraph" | "filter_nodes" => {
                 let sub = match ticket.op.as_str() {
                     "subgraph" => {
@@ -1429,6 +1511,45 @@ fn extract_masked_subgraph(
     let allowed: Vec<u32> = bm.iter().take_while(|&u| u < limit).collect();
     let sub = g.filter_nodes_roaring(mask).map_err(tg_err_to_status)?;
     Ok((allowed, sub))
+}
+
+fn slice_ergm_opts_for_mask(
+    opts: &mut ErgmFitOpts,
+    full_num_nodes: usize,
+    allowed: &[u32],
+) -> std::result::Result<(), Status> {
+    let sub_n = allowed.len();
+    for term in &mut opts.terms {
+        match term {
+            ErgmTerm::NodeMatch {
+                values: Some(vals), ..
+            } => {
+                if vals.len() == full_num_nodes {
+                    *vals = allowed.iter().map(|&u| vals[u as usize]).collect();
+                } else if vals.len() != sub_n {
+                    return Err(Status::invalid_argument(format!(
+                        "ERGM nodematch values length ({}) matches neither full graph ({full_num_nodes}) nor masked subgraph ({sub_n})",
+                        vals.len()
+                    )));
+                }
+            }
+            ErgmTerm::NodeCov { values, .. }
+            | ErgmTerm::NodeOutCov { values, .. }
+            | ErgmTerm::NodeInCov { values, .. }
+            | ErgmTerm::AbsDiff { values, .. } => {
+                if values.len() == full_num_nodes {
+                    *values = allowed.iter().map(|&u| values[u as usize]).collect();
+                } else if values.len() != sub_n {
+                    return Err(Status::invalid_argument(format!(
+                        "ERGM covariate values length ({}) matches neither full graph ({full_num_nodes}) nor masked subgraph ({sub_n})",
+                        values.len()
+                    )));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn count_distinct_labels(labels: &[u32]) -> usize {

@@ -327,6 +327,16 @@ class NativeGraph:
         terminals: Sequence[int],
         engine: str | None = None,
     ) -> list[tuple[int, int, float]]: ...
+    def ergm_fit_json(
+        self,
+        opts_json: str,
+        engine: str | None = None,
+    ) -> str: ...
+    def ergm_simulate_json(
+        self,
+        opts_json: str,
+        engine: str | None = None,
+    ) -> NativeGraph: ...
     def map_edges_kernel(
         self,
         spec_json: str,

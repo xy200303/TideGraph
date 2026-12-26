@@ -3,11 +3,11 @@ title: "8.1 Benchmarks & Robustness"
 description: Track-by-track throughput, memory, IEEE-754 float64 accuracy, and 134-test dirty-data / boundary-degeneracy / pathological-topology / online MVCC torture results.
 ---
 
-TideGraph v0.5.0 organizes its empirical evaluation across four independent dimensions: **Track I — CPU Engine** (in-memory CSR and `< 1 MB` out-of-core streaming), **Track II — Physical GPU Engine** (64-thread cooperative workgroup WGSL shaders and out-of-core streaming GPU), **Track III — Distributed Engine** (single-port `tidegraphd` `Apache Arrow Flight` `DoExchange` mesh), and **Suite IV — Adversarial Dirty-Data, Degenerate Boundaries, 8 Pathological Topologies & Online MVCC Torture Matrix (`134 / 134` passed, `0` panics, `0` `NaN` leaks)**.
+TideGraph v0.5.5 organizes its empirical evaluation across four independent dimensions: **Track I — CPU Engine** (37 zero-external-crate native CSR operators, 100K-node / 5-billion-dyad native ERGM statistical inference, explicit 6-tier `OpPrecision` classification, and `< 1 MB` out-of-core streaming), **Track II — Physical GPU Engine** (64-thread cooperative workgroup WGSL shaders and out-of-core streaming GPU), **Track III — Distributed Engine** (single-port `tidegraphd` `Apache Arrow Flight` `DoExchange` mesh), and **Suite IV — Adversarial Dirty-Data, Degenerate Boundaries, 8 Pathological Topologies & Online MVCC Torture Matrix (`134 / 134` passed, `0` panics, `0` `NaN` leaks)**.
 
-- **Download Complete v0.5.0 Performance, Accuracy & Adversarial Robustness Technical Report (PDF)**: [`/benchmarks/tidegraph_benchmark_report.pdf`](/benchmarks/tidegraph_benchmark_report.pdf)
-- **LaTeX Source & Raw Measured JSONs**: [`docs/benchmarks/tidegraph_benchmark_report.tex`](https://github.com/xy200303/TideGraph/blob/main/docs/benchmarks/tidegraph_benchmark_report.tex) · [`latest_benchmark_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_benchmark_results.json) · [`latest_accuracy_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_accuracy_results.json) · [`latest_robustness_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_robustness_results.json)
-- **Evaluation & 21-Chart Vector Plot Scripts**: [`competitor_bench.{rs,py}`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/competitor_bench.rs) · [`accuracy_eval.{rs,py}`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/accuracy_eval.rs) · [`robustness_eval.rs`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/robustness_eval.rs) · [`make_figs_report.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_report.py) · [`make_figs_accuracy.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_accuracy.py) · [`make_figs_robustness.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_robustness.py)
+- **Download Complete v0.5.5 Performance, Accuracy & Adversarial Robustness Technical Report (PDF)**: [`/benchmarks/tidegraph_benchmark_report.pdf`](/benchmarks/tidegraph_benchmark_report.pdf)
+- **LaTeX Source & Raw Measured JSONs**: [`docs/benchmarks/tidegraph_benchmark_report.tex`](https://github.com/xy200303/TideGraph/blob/main/docs/benchmarks/tidegraph_benchmark_report.tex) · [`latest_benchmark_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_benchmark_results.json) · [`latest_rustworkx_head_to_head.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_rustworkx_head_to_head.json) · [`latest_ergm_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_ergm_results.json) · [`latest_accuracy_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_accuracy_results.json) · [`latest_robustness_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_robustness_results.json)
+- **Evaluation & 22-Chart Vector Plot Scripts**: [`competitor_bench.{rs,py}`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/competitor_bench.rs) · [`ergm_eval.rs`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/ergm_eval.rs) · [`accuracy_eval.{rs,py}`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/accuracy_eval.rs) · [`robustness_eval.rs`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/robustness_eval.rs) · [`make_figs_report.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_report.py) · [`make_fig_ergm.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_fig_ergm.py) · [`make_figs_accuracy.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_accuracy.py) · [`make_figs_robustness.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/make_figs_robustness.py)
 
 ![TideGraph v0.5.0 Speedup Grouped by CPU, Physical GPU, and Distributed Execution Tracks](/benchmarks/figures/fig1_headline_speedup.svg)
 
@@ -108,6 +108,40 @@ All 35 analytics operators in `tg-analytics-cpu` run natively on 64-byte-aligned
 | **`k_shortest_paths`** (`K=5`) | BA (`100K`, `400K`) | **159.69 ms** | `rx::k_shortest_path`* `190.28 ms` | **1.19×** | Reverse-Dijkstra consistent A*-guided Yen loopless paths (`rx`* counts walks) |
 | **`sssp` / `max_weight_matching`** | `100K` / BA `400` | **79.59 / 6.32 ms** | `pg` `90.66` / `rx` `6.95 ms` | **1.14 / 1.10×** | Flat primal-dual Edmonds Blossom supporting native `f32`/`f64` floats |
 | **`k_truss` / `link_prediction`** | BA (`100K`, `400K`) | **143.61 / 9.20 ms** | Not in `rustworkx` / `petgraph` | **Native** | `O(1)` cross-linked CSR triangle peeling & 100K-pair Rayon 2-pointer scan |
+
+### 2.6 Native 64B-CSR Exponential Random Graph Models (ERGM): Exact Partition-Function Parity & 5-Billion-Dyad Scaling
+
+Conventional statistical network packages (such as R `statnet::ergm`) evaluate dyadic change statistics in single-threaded loops; on an undirected 100,000-node network (`4,999,950,000` dyads), materializing even a 4-column `float64` design matrix plus response/weight vectors requires **`223.52 GiB` of RAM**. TideGraph evaluates zero-allocation two-pointer change statistics directly on 64B sorted CSR arrays and precomputed shared-partner slots, pairing Raftery Horvitz-Thompson inverse-probability weighted case-control sampling (`sampled_mple`) with 8-chain detailed-balance Tie-No-Tie MCMC-MLE (`mcmc_mle`):
+
+![Native 64B-CSR ERGM Scaling to 100,000 Nodes (5 Billion Dyads) and Raftery Horvitz-Thompson Case-Control Convergence](/benchmarks/figures/fig11_ergm_accuracy_and_scaling.svg)
+
+- **Three-Tier Ground-Truth Verification (`tests/parity/ergm_parity.rs` & `benchmarks/ergm_eval.rs`)**:
+  1. **15-Term Brute-Force `exact_mple` Oracle**: Florentine Families (`N = 16`, 5-term curved `GWESP + GWDegree`) matches an independent `float64` adjacency-flip Newton-Raphson solver within **`2.29 × 10^(-14)`** (**`0.43 ms`**); Directed Multi-Motif (`N = 18`, 7-term `Mutual + OTP-GWESP + CyclicTriads`) matches within **`7.77 × 10^(-15)`** (**`1.13 ms`**), with **`0.0`** observed-statistic error across all 15 undirected and directed terms.
+  2. **Exact `2^10 = 1,024`-Graph Enumerated Partition Function `κ(θ)` (`N = 5`)**: `3,200` independent TNT simulation draws match analytical moments with max `|Z| = 0.91`; 8-chain `mcmc_mle` recovers exact analytical MLE within **`0.0294`** (`max |t_ratio| = 0.0550 < 0.15`, 5-point bridge log-likelihood error **`0.0486`**, **`37.67 ms`**); single-chain curved `GWESP` TNT reaches **`2.27 × 10^6` proposals/sec** on `N = 1,000`.
+  3. **Raftery Horvitz-Thompson Case-Control Convergence (`N = 2,000`, `1.999M` dyads, 11-seed mean)**: Across `neg_sample_ratio` `2:1` (`10.59 ms`, **`21.69×` faster**), `5:1` (`14.47 ms`, **`15.87×`**), `10:1` (`22.63 ms`, **`10.15×`**), `20:1` (`40.41 ms`, **`5.68×`**), and `40:1` (`73.12 ms`), parameter error against full-dyad `exact_mple` converges monotonically: `0.1165 → 0.0613 → 0.0482 → 0.0288 → 0.0221`.
+
+| Nodes `N` | Edges `\|E\|` | Total Dyads `D` | Dense GLM Matrix RAM | TideGraph Workspace | `sampled_mple` (`5:1`) | Full-Dyad `exact_mple` & Memory Savings |
+| ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `500` | `2,293` | `124,750` | `5.71 MB` | **`0.58 MB`** | **`8.68 ms`** | Exact `21.84 ms` (**`2.52×` faster**), `\|\|Δθ\|\|_∞ = 0.0209` |
+| `1,000` | `4,765` | `499,500` | `22.87 MB` | **`1.20 MB`** | **`9.99 ms`** | Exact `64.48 ms` (**`6.45×` faster**), `\|\|Δθ\|\|_∞ = 0.0246` |
+| `2,000` | `9,679` | `1,999,000` | `91.51 MB` | **`2.44 MB`** | **`18.08 ms`** | Exact `229.64 ms` (**`12.70×` faster**), `\|\|Δθ\|\|_∞ = 0.0166` |
+| `5,000` | `24,478` | `12,497,500` | `572.09 MB` | **`6.16 MB`** | **`37.28 ms`** | **`92.8×` less RAM** (with Huber-White sandwich SEs) |
+| `20,000` | `98,051` | `199,990,000` | `8.94 GiB` | **`24.69 MB`** | **`175.86 ms`** | **`370.8×` less RAM**, sub-second 200M-dyad curved ERGM |
+| `50,000` | `245,034` | `1,249,975,000` | `55.88 GiB` | **`61.69 MB`** | **`465.44 ms`** | Exceeds 48 GB host RAM ceiling (**`927.5×` less RAM**) |
+| `100,000` | `489,951` | **`4,999,950,000`** | **`223.52 GiB`** | **`33.64 MB`** | **`1,687.68 ms`** | Auto-switches to streaming IRLS >2M rows (**`6,803×` less RAM**) |
+
+### 2.7 Six-Tier Mathematical Precision Contract Audit (`OpPrecision`)
+
+To ensure NP-hard and `#P-hard` approximations, heuristics, and statistical estimators are never mistaken for 100% exact combinatorial solvers, every operator and builder declares an explicit `OpPrecision` tier (`AnalyticsOp::precision()` / `KernelOp::precision()`):
+
+| Precision Tier (`OpPrecision`) | Count | Covered Operators & Builders | Optimality & Error Contract |
+| --- | :---: | --- | --- |
+| **`Exact`** | `20 + 1 + 1` | `build_jaccard`, `degree_centrality`, `bfs`, `sssp`, `bellman_ford`, `astar`, `k_shortest_paths`, `wcc`, `scc`, `toposort`, `find_cycle`, `mst`, `articulation_points`, `bridges`, `k_core`, `k_truss`, `triangles`, `clustering_coefficient`, `max_flow`, `max_weight_matching`, `link_prediction`, `causal_subgraph` | 100% exact combinatorial or algebraic closed-form solution |
+| **`IterativeConvergent`** | `7` | `pagerank`, `ppr`, `implicit_ppr`, `hits`, `eigenvector_centrality`, `katz_centrality`, `propagate` | Fixed-point / spectral iteration stopping at residual `<= tol` (`iterations` & `residual_l1` reported) |
+| **`ExactOrSampled`** | `3 + 2` | `betweenness`, `closeness`, `harmonic` (`k_samples`); `build_cosine_knn` (`f32`/`f16`); `build_edges` (`AllPairs`/blocking) | Strictly exact under default parameters; opt-in `O(1/sqrt(K))` pivot sampling or `f16` quantization |
+| **`ApproximationBound`** | `1` | `steiner_tree` | General Steiner Tree is NP-hard; KMB metric closure guarantees cost `<= 2(1 - 1/\|L\|) * OPT` |
+| **`Heuristic`** | `4 + 1 + 1` | `leiden`, `louvain`, `lpa`, `greedy_coloring` (proper upper bound `>= χ(G)`), `build_minhash` (64B DOPH sketch), `context_subgraph` | Polynomial local-move / greedy upper-bound heuristic, randomized sketch, or budgeted local push |
+| **`StatisticalEstimator`** | `2` | `ergm_fit` (`exact_mple` / `sampled_mple` / `mcmc_mle`), `ergm_simulate` | Explicitly emits `is_approximate=True`, `precision_note`, SEs, `p`-values, and `mcmc_t_ratio` |
 
 ---
 
@@ -223,12 +257,17 @@ python benchmarks/make_figs_accuracy.py
 cargo run --release --locked -p tidegraph --features gpu,flight,redb,object-store,postgres --example robustness_eval
 python benchmarks/make_figs_robustness.py
 
-# 4. 35-operator mathematical parity vs rustworkx-core / petgraph (11 suites) & same-process Release benchmark
+# 4. Native CSR mathematical parity vs rustworkx-core / petgraph (11 suites) & same-process Release benchmark
 cargo test --locked -p tidegraph --test rustworkx_parity
 cargo run --release --locked -p tidegraph --example rustworkx_head_to_head
 python benchmarks/make_fig_native_csr.py
 
-# 5. Compile complete v0.5.4 technical report PDF (XeLaTeX)
+# 5. Native 64B-CSR ERGM ground-truth parity (15 terms + 1,024-graph partition function) & 100K-node (5B-dyad) benchmark
+cargo test --locked -p tidegraph --test ergm_parity
+cargo run --release --locked -p tidegraph --example ergm_eval
+python benchmarks/make_fig_ergm.py
+
+# 6. Compile complete v0.5.5 technical report PDF (XeLaTeX)
 xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex
 xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex
 ```

@@ -4435,3 +4435,56 @@ pub unsafe extern "C" fn tg_graph_steiner_tree(
         Ok(())
     })
 }
+
+/// Fit an Exponential Random Graph Model (`ERGM`) from JSON [`ErgmFitOpts`], writing JSON
+/// [`ErgmFitResult`] into `*out_result_json` (free via `tg_string_free`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_ergm_fit_json(
+    graph: *const TgGraph,
+    opts_json: *const c_char,
+    engine: TgEngine,
+    out_result_json: *mut *mut c_char,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || opts_json.is_null() || out_result_json.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_ergm_fit_json".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let opts_str = unsafe { cstr_to_str(opts_json, "opts_json")? };
+        let eng = resolve_c_engine(engine)?;
+        let json_out = g.ergm_fit_json(opts_str, eng)?;
+        let c_str = CString::new(json_out)
+            .map_err(|_| Error::InvalidArgument("ErgmFitResult contained interior NUL".into()))?;
+        unsafe {
+            *out_result_json = c_str.into_raw();
+        }
+        Ok(())
+    })
+}
+
+/// Simulate a new binary simple [`TgGraph`] from an Exponential Random Graph Model via Tie-No-Tie (`TNT`) MCMC.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_ergm_simulate_json(
+    graph: *const TgGraph,
+    opts_json: *const c_char,
+    engine: TgEngine,
+    out_sim_graph: *mut *mut TgGraph,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || opts_json.is_null() || out_sim_graph.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_ergm_simulate_json".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let opts_str = unsafe { cstr_to_str(opts_json, "opts_json")? };
+        let eng = resolve_c_engine(engine)?;
+        let sim_g = g.ergm_simulate_json(opts_str, eng)?;
+        unsafe {
+            *out_sim_graph = Box::into_raw(Box::new(TgGraph { inner: sim_g }));
+        }
+        Ok(())
+    })
+}

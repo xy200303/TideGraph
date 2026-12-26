@@ -15,11 +15,11 @@ TideGraph 在算子核内部将 **候选求交 / 矩阵乘 $\rightarrow$ 阈值 
 
 ## 3.1.2 三种构图算子与参数规范
 
-| 构图函数 | 输入句柄 | 适用场景与算法机制 | 支持硬件后端 |
-| --- | --- | --- | --- |
-| **`build_jaccard`** | `FeatureSet`（稀疏标签集） | **100% 精确集合相似度**。支持 IDF 稀有词加权，利用 PPJoin 前缀与长度上界剪枝直接跳过高频大词带来的无效配对 | CPU（SIMD / `cpu_roaring`）、核外分块、分布式集群 |
-| **`build_minhash`** | `FeatureSet`（稀疏标签集） | **高吞吐近似集合构图**。将任意长度标签集压缩为定长 64 字节 DOPH 指纹，极适合 GPU 着色器并行比对亿级候选对 | CPU、物理 GPU（CUDA PTX / `wgpu`）、核外分块、分布式集群 |
-| **`build_cosine_knn`** | `VectorSet`（稠密向量矩阵） | **语义向量 Top-K 近邻构图**。加载时自动完成 L2 归一化，支持 `f32` 全精度与省一半带宽的 `f16` 半精度分块核 | CPU（AVX-512/AVX2/NEON）、物理 GPU（CUDA PTX / `wgpu`）、核外分块、分布式集群 |
+| 构图函数 | 输入句柄 | 精度属性 | 适用场景与算法机制 | 支持硬件后端 |
+| --- | --- | --- | --- | --- |
+| **`build_jaccard`** | `FeatureSet`（稀疏标签集） | **精确解** | 无损集合相似度。支持 IDF 稀有词加权，利用 PPJoin 前缀与长度上界剪枝跳过高频大词无效配对，与暴力全对求交结果 100% 一致 | CPU（SIMD / `cpu_roaring`）、物理 GPU、核外分块、分布式集群 |
+| **`build_minhash`** | `FeatureSet`（稀疏标签集） | **指纹近似解** | 高吞吐随机指纹近似构图。将变长标签集压缩为定长 64 字节 DOPH 4-bit 签名，适合亿级候选对快速粗筛 | CPU、物理 GPU（CUDA PTX / `wgpu`）、核外分块、分布式集群 |
+| **`build_cosine_knn`** | `VectorSet`（稠密向量矩阵） | **`f32` 精确解 / `f16` 量化近似解** | 语义向量 Top-K 近邻构图。`precision="f32"` 为无 ANN 漏召回的精确分块内积 Top-K；`precision="f16"` 为半精度量化近似 | CPU（AVX-512/AVX2/NEON）、物理 GPU（CUDA PTX / `wgpu`）、核外分块、分布式集群 |
 
 ### 统一构图参数（`BuildOpts`）
 

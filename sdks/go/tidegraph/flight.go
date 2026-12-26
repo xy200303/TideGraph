@@ -1310,7 +1310,7 @@ func (c *Client) MaxWeightMatching(ctx context.Context, spaceID string, maxCardi
 	return res, nil
 }
 
-// SteinerTree executes remote Kou-Markowsky-Berman Steiner Minimum Tree (`op="steiner_tree"`) via Arrow Flight.
+// SteinerTree executes remote Kou-Markowsky-Berman 2(1 - 1/|L|)-approximation Steiner Tree (`op="steiner_tree"`) via Arrow Flight.
 func (c *Client) SteinerTree(ctx context.Context, spaceID string, terminals []uint32, roaringMask []byte, engine string) ([]Edge, error) {
 	t := map[string]any{
 		"graph":     spaceID,
@@ -1328,6 +1328,92 @@ func (c *Client) SteinerTree(ctx context.Context, spaceID string, terminals []ui
 		return nil, err
 	}
 	return sub.Edges, nil
+}
+
+// ERGMFit executes remote Exponential Random Graph Model parameter inference (`op="ergm_fit"`) via Arrow Flight.
+func (c *Client) ERGMFit(ctx context.Context, spaceID string, opts ERGMFitOptions, roaringMask []byte, engine string) (ERGMFitResult, error) {
+	t := map[string]any{
+		"graph": spaceID,
+		"op":    "ergm_fit",
+		"spec":  opts,
+	}
+	if engine != "" {
+		t["engine"] = engine
+	}
+	if len(roaringMask) > 0 {
+		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)
+	}
+	rawTicket, err := json.Marshal(t)
+	if err != nil {
+		return ERGMFitResult{}, err
+	}
+	rdr, err := c.QueryRecordReader(ctx, rawTicket)
+	if err != nil {
+		return ERGMFitResult{}, err
+	}
+	defer rdr.Release()
+
+	meta := rdr.Schema().Metadata()
+	findStr := func(key string) string {
+		if idx := meta.FindKey(key); idx >= 0 {
+			return meta.Values()[idx]
+		}
+		return ""
+	}
+	res := ERGMFitResult{
+		MethodUsed:        findStr("method_used"),
+		IsApproximate:     findStr("is_approximate") == "true",
+		PrecisionNote:     findStr("precision_note"),
+		Converged:         findStr("converged") == "true",
+		DegeneracyWarning: findStr("degeneracy_warning") == "true",
+	}
+	res.LogLikelihood, _ = strconv.ParseFloat(findStr("log_likelihood"), 64)
+	res.AIC, _ = strconv.ParseFloat(findStr("aic"), 64)
+	res.BIC, _ = strconv.ParseFloat(findStr("bic"), 64)
+	res.NumNodes, _ = strconv.Atoi(findStr("num_nodes"))
+	res.NumEdges, _ = strconv.Atoi(findStr("num_edges"))
+	res.EvaluatedDyads, _ = strconv.ParseUint(findStr("evaluated_dyads"), 10, 64)
+	if it, pErr := strconv.ParseUint(findStr("iterations"), 10, 32); pErr == nil {
+		res.Iterations = uint32(it)
+	}
+
+	for rdr.Next() {
+		rec := rdr.Record()
+		if rec.NumCols() < 7 {
+			return ERGMFitResult{}, fmt.Errorf("tidegraph flight: unexpected ergm_fit cols %d", rec.NumCols())
+		}
+		termCol, ok0 := rec.Column(0).(*array.String)
+		thCol, ok1 := rec.Column(1).(*array.Float64)
+		seCol, ok2 := rec.Column(2).(*array.Float64)
+		zCol, ok3 := rec.Column(3).(*array.Float64)
+		pCol, ok4 := rec.Column(4).(*array.Float64)
+		obsCol, ok5 := rec.Column(5).(*array.Float64)
+		trCol, ok6 := rec.Column(6).(*array.Float64)
+		if !ok0 || !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 {
+			return ERGMFitResult{}, fmt.Errorf("tidegraph flight: unexpected ergm_fit schema %s", rec.Schema())
+		}
+		n := int(rec.NumRows())
+		for i := 0; i < n; i++ {
+			var trPtr *float64
+			if !trCol.IsNull(i) {
+				v := trCol.Value(i)
+				trPtr = &v
+			}
+			res.Estimates = append(res.Estimates, ERGMTermEstimate{
+				Name:         termCol.Value(i),
+				Theta:        thCol.Value(i),
+				StdError:     seCol.Value(i),
+				ZScore:       zCol.Value(i),
+				PValue:       pCol.Value(i),
+				ObservedStat: obsCol.Value(i),
+				MCMCTRatio:   trPtr,
+			})
+		}
+	}
+	if err := rdr.Err(); err != nil {
+		return ERGMFitResult{}, err
+	}
+	return res, nil
 }
 
 // Close closes the underlying unified gRPC + Arrow Flight connection idempotently.

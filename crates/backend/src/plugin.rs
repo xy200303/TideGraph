@@ -8,9 +8,9 @@ use crate::doph_sig::DophSignatureShard;
 use crate::programmable::{EdgeKernelSpec, NodeFeatureTable, PropagateResult, PropagateSpec};
 use crate::topk_heap::TopKHeapWorkspace;
 use crate::types::{
-    BellmanFordResult, ColoringResult, CommunityResult, HitsResult, ImplicitPprResult,
-    KTrussResult, LinkPredictionMetric, MatchingResult, MaxFlowResult, PageRankResult,
-    QualityObjective, ShortestPath, TriangleResult,
+    BellmanFordResult, ColoringResult, CommunityResult, ErgmFitOpts, ErgmFitResult,
+    ErgmSimulateOpts, HitsResult, ImplicitPprResult, KTrussResult, LinkPredictionMetric,
+    MatchingResult, MaxFlowResult, PageRankResult, QualityObjective, ShortestPath, TriangleResult,
 };
 
 /// Execution tier of a registered plugin.
@@ -66,7 +66,53 @@ impl Support {
     }
 }
 
-/// Complete enumeration of TideGraph's 35 graph analysis operators.
+/// Mathematical precision & optimality guarantee class of a TideGraph operator.
+///
+/// Explicitly distinguishes polynomial-time exact algorithms from numerical fixed-point iterations,
+/// parameter-controlled sampling/quantization modes, bounded-ratio NP-hard approximations,
+/// local-search heuristics, and composite/MCMC statistical estimators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpPrecision {
+    /// Exact combinatorial or algebraic solution (floating-point weights subject only to IEEE-754 rounding).
+    Exact,
+    /// Fixed-point / spectral power iteration converging to user-specified residual `tol` (`iterations` & `residual_l1` reported).
+    IterativeConvergent,
+    /// Exact by default (`k_samples = None` or `precision = F32`), switching to unbiased statistical sampling
+    /// or `f16` quantization only when explicitly requested by caller parameters.
+    ExactOrSampled,
+    /// Polynomial-time bounded-factor approximation to an NP-hard optimization problem (e.g. KMB $2(1 - 1/|L|)$ `steiner_tree`).
+    ApproximationBound,
+    /// Greedy or multi-level local-move heuristic without global NP-hard optimality guarantee
+    /// (e.g. `greedy_coloring`, `leiden`, `louvain`, `lpa`, `build_minhash`).
+    Heuristic,
+    /// Statistical likelihood / Markov chain estimator (`ergm_fit` MPLE / Case-Control MPLE / TNT MCMLE & `ergm_simulate`).
+    StatisticalEstimator,
+}
+
+impl OpPrecision {
+    /// Canonical snake_case precision category label.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Exact => "exact",
+            Self::IterativeConvergent => "iterative_convergent",
+            Self::ExactOrSampled => "exact_or_sampled",
+            Self::ApproximationBound => "approximation_bound",
+            Self::Heuristic => "heuristic",
+            Self::StatisticalEstimator => "statistical_estimator",
+        }
+    }
+
+    /// True if default parameters produce a non-heuristic exact or tolerance-convergent solution.
+    pub fn is_exact_by_default(self) -> bool {
+        matches!(
+            self,
+            Self::Exact | Self::IterativeConvergent | Self::ExactOrSampled
+        )
+    }
+}
+
+/// Complete enumeration of TideGraph's 37 graph analysis operators.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AnalyticsOp {
     DegreeCentrality,
@@ -104,11 +150,13 @@ pub enum AnalyticsOp {
     ClusteringCoefficient,
     LinkPrediction,
     Propagate,
+    ErgmFit,
+    ErgmSimulate,
 }
 
 impl AnalyticsOp {
-    /// Canonical list of all 35 analytics operators in stable declaration order.
-    pub const ALL: [Self; 35] = [
+    /// Canonical list of all 37 analytics operators in stable declaration order.
+    pub const ALL: [Self; 37] = [
         Self::DegreeCentrality,
         Self::EigenvectorCentrality,
         Self::KatzCentrality,
@@ -144,6 +192,8 @@ impl AnalyticsOp {
         Self::ClusteringCoefficient,
         Self::LinkPrediction,
         Self::Propagate,
+        Self::ErgmFit,
+        Self::ErgmSimulate,
     ];
 
     /// Snake-case method identifier used in diagnostics and capability JSON.
@@ -184,6 +234,87 @@ impl AnalyticsOp {
             Self::ClusteringCoefficient => "clustering_coefficient",
             Self::LinkPrediction => "link_prediction",
             Self::Propagate => "propagate",
+            Self::ErgmFit => "ergm_fit",
+            Self::ErgmSimulate => "ergm_simulate",
+        }
+    }
+
+    /// Mathematical precision / approximation class of this analytics operator.
+    pub fn precision(self) -> OpPrecision {
+        match self {
+            Self::DegreeCentrality
+            | Self::Bfs
+            | Self::Sssp
+            | Self::BellmanFord
+            | Self::Astar
+            | Self::KShortestPaths
+            | Self::Wcc
+            | Self::Scc
+            | Self::Toposort
+            | Self::FindCycle
+            | Self::Mst
+            | Self::ArticulationPoints
+            | Self::Bridges
+            | Self::MaxFlow
+            | Self::MaxWeightMatching
+            | Self::KCore
+            | Self::KTruss
+            | Self::Triangles
+            | Self::ClusteringCoefficient
+            | Self::LinkPrediction => OpPrecision::Exact,
+            Self::EigenvectorCentrality
+            | Self::KatzCentrality
+            | Self::PageRank
+            | Self::Ppr
+            | Self::ImplicitPpr
+            | Self::Hits
+            | Self::Propagate => OpPrecision::IterativeConvergent,
+            Self::BetweennessCentrality | Self::ClosenessCentrality | Self::HarmonicCentrality => {
+                OpPrecision::ExactOrSampled
+            }
+            Self::SteinerTree => OpPrecision::ApproximationBound,
+            Self::GreedyColoring | Self::Leiden | Self::Louvain | Self::Lpa => {
+                OpPrecision::Heuristic
+            }
+            Self::ErgmFit | Self::ErgmSimulate => OpPrecision::StatisticalEstimator,
+        }
+    }
+
+    /// Concise factual note describing the exactness or approximation bound of this operator.
+    pub fn precision_note(self) -> &'static str {
+        match self {
+            Self::SteinerTree => {
+                "2(1 - 1/|L|) polynomial approximation (Kou-Markowsky-Berman metric-closure MST + leaf pruning; general Steiner Tree is NP-hard)"
+            }
+            Self::GreedyColoring => {
+                "Welsh-Powell greedy upper-bound proper coloring (valid conflict-free coloring; minimum chromatic number is NP-hard)"
+            }
+            Self::Leiden => {
+                "Multi-level local-move + connected-refinement heuristic for NP-hard Modularity / CPM maximization"
+            }
+            Self::Louvain => {
+                "Multi-level greedy modularity aggregation heuristic for NP-hard Modularity maximization"
+            }
+            Self::Lpa => "Iterative neighborhood majority-vote label propagation heuristic",
+            Self::BetweennessCentrality | Self::ClosenessCentrality | Self::HarmonicCentrality => {
+                "Exact when k_samples is None/0; K-pivot unbiased Monte Carlo approximation (O(1/sqrt(K)) error) when k_samples = Some(K)"
+            }
+            Self::Astar => {
+                "Exact shortest path when heuristic h(u) is admissible (built-in default h(u)=0 is exact Dijkstra)"
+            }
+            Self::ErgmFit => {
+                "Composite pseudolikelihood (exact_mple / Raftery offset-corrected sampled_mple) or Tie-No-Tie MCMC maximum likelihood (mcmc_mle)"
+            }
+            Self::ErgmSimulate => {
+                "Tie-No-Tie (TNT) Metropolis-Hastings Markov chain sampler converging to ERGM distribution as burn_in increases"
+            }
+            _ => match self.precision() {
+                OpPrecision::Exact => "Exact polynomial-time combinatorial/algebraic algorithm",
+                OpPrecision::IterativeConvergent => {
+                    "Fixed-point power/semiring iteration converging to user tolerance `tol` (check `iterations` & `residual_l1`)"
+                }
+                _ => "See operator documentation",
+            },
         }
     }
 }
@@ -217,6 +348,31 @@ impl KernelOp {
             Self::MinHash => "build_minhash",
             Self::CosineKnn => "build_cosine_knn",
             Self::CustomEdgeKernel => "build_edge_kernel",
+        }
+    }
+
+    /// Mathematical precision / approximation class of this graph construction kernel.
+    pub fn precision(self) -> OpPrecision {
+        match self {
+            Self::Jaccard => OpPrecision::Exact,
+            Self::MinHash => OpPrecision::Heuristic,
+            Self::CosineKnn | Self::CustomEdgeKernel => OpPrecision::ExactOrSampled,
+        }
+    }
+
+    /// Concise factual note describing exactness vs sketch/quantization/blocking approximations.
+    pub fn precision_note(self) -> &'static str {
+        match self {
+            Self::Jaccard => {
+                "Lossless exact weighted/unweighted Jaccard Top-K via PPJoin prefix filtering"
+            }
+            Self::MinHash => "Randomized 64-byte DOPH 4-bit MinHash sketch approximation",
+            Self::CosineKnn => {
+                "Exact brute-force L2-normalized Top-K in F32 (default); quantized mixed-precision approximation in F16"
+            }
+            Self::CustomEdgeKernel => {
+                "Exact over all pairs under CandidateBlocking::AllPairs; candidate-pruned under HashBucket or SortedWindow"
+            }
         }
     }
 }
@@ -629,7 +785,29 @@ pub trait AnalyticsPlugin: Send + Sync + 'static {
         Err(unsupported_analytics_op(
             self.name(),
             AnalyticsOp::SteinerTree,
-            "KMB terminal-closure Steiner minimum tree runs on CPU",
+            "KMB terminal-closure 2-approximation Steiner tree runs on CPU",
+        ))
+    }
+
+    fn ergm_fit(&self, g: &GraphView<'_>, opts: &ErgmFitOpts) -> Result<ErgmFitResult> {
+        let _ = (g, opts);
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::ErgmFit,
+            "Exponential Random Graph Model (ERGM) inference runs on multi-core CPU",
+        ))
+    }
+
+    fn ergm_simulate(
+        &self,
+        g: &GraphView<'_>,
+        opts: &ErgmSimulateOpts,
+    ) -> Result<tg_core::CsrGraph> {
+        let _ = (g, opts);
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::ErgmSimulate,
+            "Exponential Random Graph Model (ERGM) TNT simulation runs on CPU",
         ))
     }
 }

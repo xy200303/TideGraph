@@ -5,6 +5,9 @@ description: Bounded hub-damped LLM subgraph retrieval with multi-anchor Steiner
 
 Naive multi-hop expansion fails in production GraphRAG and root-cause analysis for two reasons: encountering a 50,000-degree super-hub overflows the LLM prompt window with noise, while static vertex filters cannot prevent backward-in-time hops along a causal chain. TideGraph provides `context_subgraph` and `causal_subgraph` directly on CSR and live MVCC snapshots.
 
+> [!NOTE]
+> **Precision Boundary**: `context_subgraph` is a **budgeted local heuristic** (`eps`-truncated sublinear bidirectional forward-push approximate PPR + greedy multi-anchor bridge selection designed for bounded LLM context windows). `causal_subgraph` computes **exact earliest monotonic causal arrival timestamps** within `max_hops` (truncating only if `max_nodes` or `max_edges` budgets are reached).
+
 ## 5.2.1 Hub-Damped GraphRAG Context Subgraphs (`context_subgraph`)
 
 `g.context_subgraph` extracts a compact, connected subgraph around vector-retrieved anchor entities in milliseconds:
@@ -66,7 +69,7 @@ fn main() -> tg::Result<()> {
     let g = tg::import_typed_edges(
         Some(4),
         &[(0, 1, 1.0, 1, 101), (1, 2, 1.0, 1, 102), (0, 3, 1.0, 2, 103)],
-        Some(&[1, 2, 1, 9]),
+        Some(vec![1, 2, 1, 9]),
         true,
     )?;
 

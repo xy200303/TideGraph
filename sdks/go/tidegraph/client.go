@@ -264,6 +264,64 @@ type PropagateResult struct {
 	ResidualL1 float32
 }
 
+// ERGMFitOptions configures Exponential Random Graph Model (`ERGM`) parameter inference.
+// Terms may be shorthand strings (e.g. `"edges"`, `"mutual"`, `"gwesp:0.5"`, `"nodematch"`)
+// or structured maps (e.g. `map[string]any{"term": "nodematch", "values": []uint32{...}}`).
+type ERGMFitOptions struct {
+	Terms          []any   `json:"terms"`
+	Method         string  `json:"method,omitempty"`
+	NegSampleRatio int     `json:"neg_sample_ratio"`
+	BootstrapReps  int     `json:"bootstrap_reps,omitempty"`
+	MaxIters       uint32  `json:"max_iters,omitempty"`
+	Tol            float64 `json:"tol,omitempty"`
+	L2Penalty      float64 `json:"l2_penalty,omitempty"`
+	MCMCPhases     uint32  `json:"mcmc_phases,omitempty"`
+	MCMCBurnIn     int     `json:"mcmc_burn_in,omitempty"`
+	MCMCSamples    int     `json:"mcmc_samples,omitempty"`
+	MCMCInterval   int     `json:"mcmc_interval,omitempty"`
+	MCMCChains     int     `json:"mcmc_chains,omitempty"`
+	Seed           uint64  `json:"seed,omitempty"`
+}
+
+// ERGMTermEstimate holds the fitted coefficient, standard error, Wald test, and MCMC convergence
+// bias for one sufficient-statistic term in an ERGM.
+type ERGMTermEstimate struct {
+	Name         string   `json:"name"`
+	Theta        float64  `json:"theta"`
+	StdError     float64  `json:"std_error"`
+	ZScore       float64  `json:"z_score"`
+	PValue       float64  `json:"p_value"`
+	ObservedStat float64  `json:"observed_stat"`
+	MCMCTRatio   *float64 `json:"mcmc_t_ratio,omitempty"`
+}
+
+// ERGMFitResult holds the statistical output of local or remote ERGM parameter estimation.
+type ERGMFitResult struct {
+	MethodUsed        string             `json:"method_used"`
+	IsApproximate     bool               `json:"is_approximate"`
+	PrecisionNote     string             `json:"precision_note"`
+	Estimates         []ERGMTermEstimate `json:"estimates"`
+	Covariance        []float64          `json:"covariance,omitempty"`
+	LogLikelihood     float64            `json:"log_likelihood"`
+	AIC               float64            `json:"aic"`
+	BIC               float64            `json:"bic"`
+	NumNodes          int                `json:"num_nodes"`
+	NumEdges          int                `json:"num_edges"`
+	EvaluatedDyads    uint64             `json:"evaluated_dyads"`
+	Iterations        uint32             `json:"iterations"`
+	Converged         bool               `json:"converged"`
+	DegeneracyWarning bool               `json:"degeneracy_warning"`
+}
+
+// ERGMSimulateOptions configures Tie-No-Tie (`TNT`) Markov chain ERGM graph simulation.
+type ERGMSimulateOptions struct {
+	Terms             []any     `json:"terms"`
+	Theta             []float64 `json:"theta"`
+	BurnIn            int       `json:"burn_in,omitempty"`
+	StartFromObserved bool      `json:"start_from_observed,omitempty"`
+	Seed              uint64    `json:"seed,omitempty"`
+}
+
 func edgesToFFI(edges []Edge) []ffi.EdgeItem {
 	out := make([]ffi.EdgeItem, len(edges))
 	for i, e := range edges {

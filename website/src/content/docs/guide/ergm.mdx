@@ -1,0 +1,166 @@
+---
+title: "3.4 指数随机图模型（ERGM）"
+description: 原生 64B CSR 指数随机图模型参数推断（ergm_fit）与 Tie-No-Tie 马尔可夫链网络仿真（ergm_simulate），覆盖 15 种结构与协变量统计项及三档统计估计精度。
+---
+
+指数随机图模型（Exponential Random Graph Model，简称 ERGM）用于量化**互惠性、传递闭合三角、星形度分布与节点同质性**对连边生成概率的独立统计贡献（回归系数 `theta`、标准误、`Z` 统计量与双侧 `p` 值）：
+
+```text
+P_θ(Y = y) = exp(θᵀ g(y)) / κ(θ),    κ(θ) = Σ_{y' ∈ Y} exp(θᵀ g(y'))
+```
+
+传统 R `statnet::ergm` 在单线程解释器与边列表上评估变化统计量 `Δg(y)_ij = g(y⁺_ij) - g(y⁻_ij)`，当节点数突破数千时即遭遇 `O(N²)` 稠密设计矩阵内存耗尽与马尔可夫链混洗停滞。TideGraph 在 Rust 64B 升序 CSR 内核上直接执行双指针无分配 `Δg(y)_ij` 求值、Raftery 逆概率加权分层负采样与多线程 Tie-No-Tie（TNT）马尔可夫链蒙特卡洛极大似然估计。
+
+---
+
+## 3.4.1 三种估计器的统计精度边界
+
+由于全图配分函数 `κ(θ)` 涉及 `2^(N(N-1)/2)` 种图状态的求和，在大图上属于 `#P-hard` 不可精确穷举问题。`ergm_fit` 在返回结构中显式标记 `is_approximate = True` 与 `precision_note`，并提供三种统计估计模式（`AnalyticsOp::ErgmFit.precision() == StatisticalEstimator`）：
+
+| 模式（`method_used`） | 触发参数 | 算法原理与时间复杂度 | 统计精度与适用规模 |
+| --- | --- | --- | --- |
+| **`exact_mple`** | `method="mple", neg_sample_ratio=0`（或 `auto` 且总点对 `<= 500,000`） | 遍历全部 `D` 个有向/无向点对精确计算 `Δg(y)_ij`，执行 `f64` 阻尼 Newton-Raphson 对数伪似然最大化 | **精确复合伪似然最优解**（与 R `ergm(..., estimate="MPLE")` 误差 `< 1e-8`）。默认给出伪似然逆海森标准误；设 `bootstrap_reps=100` 可启用并行顶点簇自助法修正点对相关性。适合 `N <= 2,000` |
+| **`sampled_mple`** | `method="mple", neg_sample_ratio=m`（`m > 0`，或 `auto` 大图默认 `m=10`） | 保留 100% 观测正边（权重 `1`），均匀无放回抽取 `M = m * E` 条负点对并施加 **Raftery Horvitz-Thompson 逆概率权重 `N_0 / M`** 与 Huber-White 三明治协方差 | **无偏分层负采样伪似然近似解**（消除未加权偏移在模型误设下的斜率偏差），复杂度降至线性 `O(E · d_avg)`，零稠密矩阵物化。适合 `N = 10³ ~ 10⁷` 超大稀疏图 |
+| **`mcmc_mle`** | `method="mcmc_mle"` | 以 MPLE 热启动，并行运行多条满足严格细致平衡的 **Tie-No-Tie（TNT）** 马尔可夫链，经 Hummel 部分步长 Geyer-Thompson 重要性采样迭代收敛，并用 5 点热力学路径桥接积分估算对数似然 | **蒙特卡洛极大似然近似解**（在 `N = 5` 全 `1,024` 图精确配分函数基准上逼近真实 MLE）。输出每项收敛诊断 `mcmc_t_ratio`（绝对值 `< 0.15` 代表充分收敛）与近退化告警 `degeneracy_warning`。适合 `N <= 5,000` 严谨统计推断 |
+
+> [!IMPORTANT]
+> 当模型包含内生三角闭合项时，优先使用几何衰减共享伙伴项 **`"gwesp:0.5"`** 替代裸 `"triangles"` 或 `"two_star"`。裸三角形项在真实网络上极易引发指数族相变退化（概率质量坍缩至全空图或全连通团），而 `GWESP` 对高阶共享邻居施加边际递减权重，兼顾传递闭合建模与马尔可夫链稳定性。
+
+---
+
+## 3.4.2 内置 15 种结构与协变量统计项
+
+`terms` 参数同时支持**简写字符串**（如 `"edges"`、`"gwesp:0.5"`、`"nodematch"`）与**结构化字典 / JSON 对象**（用于传入外部连续或离散节点协变量数组）：
+
+| 统计项简写 / JSON `term` | 适用图方向 | 充分统计量 `g_k(y)` 与统计含义 |
+| --- | --- | --- |
+| `"edges"` | 无向 / 有向 | 总边数 `\|E\|`（控制网络基准稀疏度，相当于逻辑回归截距项） |
+| `"mutual"` | 仅限有向 | 双向互惠边对数 `Σ_(i < j) y_ij · y_ji`（衡量礼尚往来或双向关注倾向） |
+| `"two_star"` | 仅限无向 | 无向二星结构总数 `Σ_u d_u(d_u - 1) / 2`（衡量度数集中与马太效应） |
+| `"ostar2"` / `"istar2"` | 仅限有向 | 有向出二星 `Σ_u d⁺_u(d⁺_u - 1) / 2` 与入二星 `Σ_u d⁻_u(d⁻_u - 1) / 2` |
+| `"twopath"` | 仅限有向 | 有向二跳开路径数 `Σ_u (d⁻_u · d⁺_u) - 2 · mutual` |
+| `"triangles"`（别名 `"ttriad"`） | 无向 / 有向 | 无向闭合三角形数，或有向传递三元组数 `Σ y_ij · y_ik · y_kj` |
+| `"ctriad"` | 仅限有向 | 有向三元环数 `(1/3) Σ y_ij · y_jk · y_ki`（衡量循环互锁或套利环倾向） |
+| `"gwdegree:0.5"` | 无向 / 有向 | 几何加权度分布（衰减参数 `decay >= 0`），抑制星形项退化 |
+| `"gwesp:0.5"` | 无向 / 有向 | 几何加权边共享伙伴（无向共享邻居，或有向传递共享伙伴 OTP），建模稳定社区闭合 |
+| `"nodematch"` / `node_match` | 无向 / 有向 | 类别同质性（Homophily）`Σ_((i,j)∈E) I(c_i == c_j)`；省略 `values` 时直接复用图内置 `node_types` |
+| `nodecov`（传 `values` 数组） | 无向 / 有向 | 节点连续协变量主效应 `Σ_((i,j)∈E) (x_i + x_j)` |
+| `nodeocov` / `nodeicov` | 仅限有向 | 有向发送方协变量效应 `Σ y_ij · x_i` 与接收方协变量效应 `Σ y_ij · x_j` |
+| `absdiff`（传 `values` 数组） | 无向 / 有向 | 节点连续属性绝对差异效应 `Σ_((i,j)∈E) abs(x_i - x_j)`（负系数代表实力/财富相近更易连边） |
+
+---
+
+## 3.4.3 四语言 ERGM 参数推断与网络仿真示例
+
+<Tabs items={["Python", "Rust", "Go (本地 / Flight 远程)", "C++20"]} groupId="tidegraph-sdk" persist>
+<Tab value="Python">
+```python
+import tidegraph as tg
+
+# 1. 构建带派系类型（node_types）的 16 节点佛罗伦萨家族联姻网络
+g = tg.import_typed_edges(
+    [
+        (0, 8, 1.0, 1, 1), (1, 5, 1.0, 1, 2), (1, 6, 1.0, 1, 3), (1, 8, 1.0, 1, 4),
+        (2, 4, 1.0, 1, 5), (2, 8, 1.0, 1, 6), (3, 6, 1.0, 1, 7), (3, 10, 1.0, 1, 8),
+        (3, 14, 1.0, 1, 9), (4, 10, 1.0, 1, 10), (4, 13, 1.0, 1, 11), (6, 7, 1.0, 1, 12),
+        (6, 15, 1.0, 1, 13), (8, 12, 1.0, 1, 14), (8, 13, 1.0, 1, 15), (8, 15, 1.0, 1, 16),
+        (9, 13, 1.0, 1, 17), (10, 14, 1.0, 1, 18), (12, 14, 1.0, 1, 19), (12, 15, 1.0, 1, 20),
+    ],
+    directed=False,
+    num_nodes=16,
+    node_types=[0, 0, 1, 1, 1, 0, 1, 1, 0, 1, 1, 0, 0, 1, 1, 0],
+)
+wealth = [0.10, 0.36, 0.55, 0.44, 0.20, 0.32, 0.08, 0.42, 1.03, 0.48, 0.49, 0.03, 0.27, 0.10, 1.46, 0.48]
+terms = [
+    "edges",
+    "gwesp:0.5",
+    "nodematch",
+    {"term": "absdiff", "name": "wealth", "values": wealth},
+]
+
+# 2. 小图 MCMC-MLE 极大似然推断（百万边大图将 method 设为 "mple", neg_sample_ratio=10 即可）
+fit = g.ergm_fit(terms, method="mcmc_mle", mcmc_chains=8, seed=42)
+print(f"模式={fit.method_used}, 对数似然={fit.log_likelihood:.2f}, AIC={fit.aic:.2f}")
+for e in fit.estimates:
+    print(f"  {e.name:16s} theta={e.theta:+.4f} SE={e.std_error:.4f} p={e.p_value:.4g} t_ratio={e.mcmc_t_ratio}")
+
+# 3. 从拟合得到的参数生成同分布合成随机网络（可用于 GOF 拟合优度检验）
+sim_g = g.ergm_simulate(terms, theta=[e.theta for e in fit.estimates], burn_in=20_000, seed=101)
+print("仿真网络边数:", sim_g.num_edges // 2)
+```
+</Tab>
+<Tab value="Rust">
+```rust
+use tidegraph::{self as tg, ErgmFitOpts, ErgmMethod, ErgmSimulateOpts, ErgmTerm};
+
+fn main() -> tg::Result<()> {
+    let edges = [
+        (0, 1, 1.0, 1, 1), (1, 2, 1.0, 1, 2), (0, 2, 1.0, 1, 3),
+        (2, 3, 1.0, 1, 4),
+        (3, 4, 1.0, 1, 5), (4, 5, 1.0, 1, 6), (3, 5, 1.0, 1, 7),
+    ];
+    let g = tg::import_typed_edges(Some(6), &edges, Some(vec![0, 0, 0, 1, 1, 1]), false)?;
+
+    let terms = vec![
+        ErgmTerm::Edges,
+        ErgmTerm::Gwesp { decay: 0.5 },
+        ErgmTerm::NodeMatch { name: Some("group".into()), values: None },
+    ];
+    let mut opts = ErgmFitOpts::new(terms.clone());
+    opts.method = ErgmMethod::Mple;
+    opts.neg_sample_ratio = 0; // 全点对精确伪似然；大图设 > 0 走 Raftery 分层负采样
+    let fit = g.ergm_fit(&opts)?;
+    for est in &fit.estimates {
+        println!("{}: theta={:.4}, se={:.4}, p={:.4}", est.name, est.theta, est.std_error, est.p_value);
+    }
+
+    let theta: Vec<f64> = fit.estimates.iter().map(|e| e.theta).collect();
+    let sim = g.ergm_simulate(&ErgmSimulateOpts::new(terms, theta))?;
+    println!("simulated edges={}", sim.num_edges());
+    Ok(())
+}
+```
+</Tab>
+<Tab value="Go (本地 / Flight 远程)">
+```go
+// CGO_ENABLED=0 远程通过 Arrow Flight 对 tidegraphd 挂载的租户子图（支持 RoaringMask 权限裁剪）执行 ERGM 推断：
+res, err := client.ERGMFit(ctx, "tenant:social_kg", tidegraph.ERGMFitOptions{
+	Terms: []any{
+		"edges",
+		"mutual",
+		"gwesp:0.5",
+		"nodematch",
+	},
+	Method:         "mple",
+	NegSampleRatio: 10, // 大图 10:1 Raftery 逆概率加权负采样；设为 0 则评估全部点对
+}, roaringMask, "cpu")
+if err != nil {
+	log.Fatal(err)
+}
+for _, est := range res.Estimates {
+	fmt.Printf("%s: theta=%+.4f se=%.4f p=%.4g\n", est.Name, est.Theta, est.StdError, est.PValue)
+}
+```
+</Tab>
+<Tab value="C++20">
+```cpp
+#include <iostream>
+#include <tidegraph/tidegraph.hpp>
+
+auto fit_json = g.ergm_fit_json(R"({
+  "terms": ["edges", "gwesp:0.5", "nodematch"],
+  "method": "mple",
+  "neg_sample_ratio": 10,
+  "bootstrap_reps": 50
+})");
+std::cout << fit_json << "\n";
+
+auto sim_g = g.ergm_simulate_json(R"({
+  "terms": ["edges", "gwesp:0.5", "nodematch"],
+  "theta": [-2.1, 0.65, 1.10],
+  "burn_in": 25000,
+  "seed": 42
+})");
+```
+</Tab>
+</Tabs>

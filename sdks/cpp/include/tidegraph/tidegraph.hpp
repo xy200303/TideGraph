@@ -1011,6 +1011,8 @@ public:
         return res;
     }
 
+    /// Welsh-Powell greedy proper vertex coloring (heuristic upper bound `num_colors >= chi(G)`;
+    /// minimum chromatic number is NP-hard).
     [[nodiscard]] ColoringResult greedy_coloring(
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
@@ -1064,6 +1066,8 @@ public:
         return res;
     }
 
+    /// Kou-Markowsky-Berman `2(1 - 1/|L|)`-approximation Steiner Tree over `terminals`
+    /// (general graph Steiner Tree is NP-hard; returns a bounded-ratio approximate tree).
     [[nodiscard]] std::vector<std::tuple<uint32_t, uint32_t, float>> steiner_tree(
         std::span<const uint32_t> terminals,
         TgEngine engine = TG_ENGINE_DEFAULT
@@ -1131,6 +1135,30 @@ public:
         return PropagateResult{take_f32(states), channels, iters, res};
     }
 
+    /// Fit an Exponential Random Graph Model (`ERGM`) from JSON `ErgmFitOpts` (`exact_mple`,
+    /// Raftery `sampled_mple`, or multi-chain `mcmc_mle`), returning JSON `ErgmFitResult`.
+    [[nodiscard]] std::string ergm_fit_json(
+        const std::string& opts_json,
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        char* raw_json = nullptr;
+        check_status(tg_graph_ergm_fit_json(ptr_, opts_json.c_str(), engine, &raw_json));
+        if (raw_json == nullptr) return "{}";
+        std::string out(raw_json);
+        tg_string_free(raw_json);
+        return out;
+    }
+
+    /// Simulate a binary simple `Graph` from an Exponential Random Graph Model via Tie-No-Tie MCMC.
+    [[nodiscard]] Graph ergm_simulate_json(
+        const std::string& opts_json,
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        TgGraph* out = nullptr;
+        check_status(tg_graph_ergm_simulate_json(ptr_, opts_json.c_str(), engine, &out));
+        return Graph(out);
+    }
+
 private:
     static std::vector<float> take_f32(TgF32Buffer buf) {
         std::vector<float> out(buf.data, buf.data + buf.len);
@@ -1178,6 +1206,7 @@ public:
         return {n, m};
     }
 
+    /// Build an exact Top-K Jaccard similarity graph via lossless PPJoin prefix pruning.
     [[nodiscard]] Graph build_jaccard(
         size_t top_k = 32,
         float threshold_tau = 0.30f,
@@ -1190,6 +1219,7 @@ public:
         return Graph(out);
     }
 
+    /// Build an approximate Top-K Jaccard similarity graph using 64-byte DOPH MinHash sketches.
     [[nodiscard]] Graph build_minhash(
         size_t top_k = 32,
         float threshold_tau = 0.30f,
@@ -1248,6 +1278,7 @@ public:
         return *this;
     }
 
+    /// Build an exact `f32` brute-force tiled Top-K Cosine KNN graph.
     [[nodiscard]] Graph build_cosine_knn(
         size_t top_k = 32,
         float threshold_tau = 0.45f,
@@ -1260,6 +1291,7 @@ public:
         return Graph(out);
     }
 
+    /// Build an IEEE-754 `f16` half-precision quantized approximate Top-K Cosine KNN graph.
     [[nodiscard]] Graph build_cosine_knn_f16(
         size_t top_k = 32,
         float threshold_tau = 0.45f,

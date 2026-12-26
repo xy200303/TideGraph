@@ -3,7 +3,11 @@ title: "3.2 Centrality & Path Finding"
 description: Structural Graph queries, binary-search edge lookups, subgraph slicing, 10 centrality and random-walk operators, and 8 shortest-path, negative-cycle, Top-K loopless path, Dinic max-flow/min-cut, and Steiner tree operators across four SDKs.
 ---
 
-Every `Graph` handle (both `InMemory` and `< 1 MB` `DiskScanned`) exposes structural lookups, centrality rankings, and shortest-path solvers directly. For connected components, cut detection, and community clustering, see [3.3 Connectivity & Communities](/en/guide/communities).
+Every `Graph` handle (both `InMemory` and `< 1 MB` `DiskScanned`) exposes structural lookups, centrality rankings, and shortest-path solvers directly. For connected components, cut detection, and community clustering, see [3.3 Connectivity & Communities](/en/guide/communities); for statistical network modeling, see [3.4 Exponential Random Graph Models (ERGM)](/en/guide/ergm).
+
+> [!NOTE]
+> **Six-Tier Operator Precision Contract (`AnalyticsOp::precision()` / `KernelOp::precision()`)**
+> So NP-hard approximations and heuristics are never mistaken for 100% exact combinatorial solvers, every one of TideGraph's 37 analytics operators and 4 construction kernels declares an explicit precision tier in both the Rust type system and every operator table: **Exact**, **Iterative Convergent** (governed by `tol` and `max_iters`), **Exact or Sampled** (`k_samples`), **Bounded Approximation**, **Heuristic**, and **Statistical Estimator**.
 
 ## 3.2.1 Topology Inspection & Subgraph Slicing
 
@@ -24,33 +28,33 @@ Every `Graph` handle (both `InMemory` and `< 1 MB` `DiskScanned`) exposes struct
 
 ## 3.2.2 Centrality & Random-Walk Operators
 
-| Method | Purpose | Key Parameters (Python Defaults) | Return Value | Backends |
+| Method | Precision | Purpose | Key Parameters (Python Defaults) | Backends |
 | --- | --- | --- | --- | --- |
-| **`degree_centrality`** | **Direct reach**: normalized neighbor count or total outgoing weight | `weighted=False` | `list[float]` (`N`) | CPU, GPU, OOC, Distributed |
-| **`pagerank`** | **Global authority**: endorsement by high-ranking predecessors | `alpha=0.85, max_iters=50, tol_l1=1e-6` | `list[float]` summing to `1.0` | CPU, GPU, OOC, Distributed |
-| **`ppr`** | **Personalized PageRank**: seed-biased walk for recommendations and blast-radius scoring | `seeds, alpha=0.85, max_iters=50, tol_l1=1e-6` | `list[float]` (`N`) | CPU, GPU, OOC, Distributed |
-| **`FeatureSet.implicit_ppr`** | **Zero-edge bipartite walk**: alternates `Node ↔ Feature` without building a projected graph | `seeds, alpha=0.85, max_iters=30, tol_l1=1e-6` | `(node_scores, feature_scores)` | CPU, OOC, Distributed |
-| **`hits`** | **Hubs & Authorities**: separates curator/index hubs from authoritative targets | `max_iters=100, tol=1e-6` | `(hubs, authorities)` | CPU, GPU, OOC, Distributed |
-| **`eigenvector_centrality`** | **Spectral influence**: principal eigenvector of the adjacency matrix | `max_iters=100, tol=1e-6` | L2-normalized `list[float]` | CPU, GPU, OOC, Distributed |
-| **`katz_centrality`** | **Attenuated path influence**: baseline `beta` prevents DAG source collapse | `alpha=0.1, beta=1.0, max_iters=100, tol=1e-6` | `list[float]` (`N`) | CPU, GPU, OOC, Distributed |
-| **`betweenness_centrality`** | **Shortest-path bottlenecks**: Brandes exact or `k_samples` pivot approximation | `k_samples=None, normalized=True` | `list[float]` (`N`) | CPU (exact + sampled) |
-| **`closeness_centrality`** | **Average proximity**: Wasserman-Faust normalized inverse shortest distance | `k_samples=None` | `list[float]` (`N`) | CPU (exact + sampled) |
-| **`harmonic_centrality`** | **Disconnected-safe proximity**: sums `1 / d(u, v)` safely across isolated components | `k_samples=None` | `list[float]` (`N`) | CPU (exact + sampled) |
+| **`degree_centrality`** | **Exact** | Normalized neighbor count or outgoing strength | `weighted=False` | CPU, GPU, OOC, Distributed |
+| **`pagerank`** | **Convergent** | Global authority fixed-point iteration to L1 residual `<= tol_l1` | `alpha=0.85, max_iters=50, tol_l1=1e-6` | CPU, GPU, OOC, Distributed |
+| **`ppr`** | **Convergent** | Seed-biased Personalized PageRank fixed-point iteration | `seeds, alpha=0.85, max_iters=50, tol_l1=1e-6` | CPU, GPU, OOC, Distributed |
+| **`FeatureSet.implicit_ppr`** | **Convergent** | Zero-edge bipartite `Node ↔ Feature` alternating walk | `seeds, alpha=0.85, max_iters=30, tol_l1=1e-6` | CPU, OOC, Distributed |
+| **`hits`** | **Convergent** | Kleinberg Hub & Authority power iteration to residual `<= tol` | `max_iters=100, tol=1e-6` | CPU, GPU, OOC, Distributed |
+| **`eigenvector_centrality`** | **Convergent** | Principal adjacency eigenvector power iteration | `max_iters=100, tol=1e-6` | CPU, GPU, OOC, Distributed |
+| **`katz_centrality`** | **Convergent** | Attenuated path centrality with baseline `beta` | `alpha=0.1, beta=1.0, max_iters=100, tol=1e-6` | CPU, GPU, OOC, Distributed |
+| **`betweenness_centrality`** | **Exact (`None`) / Sampled (`K`)** | Exact all-pairs Brandes when `k_samples=None`; unbiased `K`-pivot sampling (`O(1 / sqrt(K))` error) when `k_samples=K` | `k_samples=None, normalized=True` | CPU (exact + sampled), Flight |
+| **`closeness_centrality`** | **Exact (`None`) / Sampled (`K`)** | Wasserman-Faust normalized inverse distance (`None` exact; `K` sampled pivots) | `k_samples=None` | CPU (exact + sampled) |
+| **`harmonic_centrality`** | **Exact (`None`) / Sampled (`K`)** | Disconnected-safe sum of `1 / d(u, v)` (`None` exact; `K` sampled pivots) | `k_samples=None` | CPU (exact + sampled) |
 
 ---
 
 ## 3.2.3 Shortest-Path, Network-Flow & Spanning-Tree Operators
 
-| Method | Purpose | Key Parameters | Return Value | Backends |
+| Method | Precision | Purpose | Key Parameters | Backends |
 | --- | --- | --- | --- | --- |
-| **`bfs`** | **Direction-optimizing BFS**: minimum hop count from `source` (`0xFFFFFFFF` if unreachable) | `source` | `list[int]` (`N`) | CPU, GPU, OOC, Distributed |
-| **`sssp`** | **Parallel $\Delta$-stepping SSSP**: weighted shortest distance over non-negative weights (`+inf` if unreachable) | `source, delta=0.5` | `list[float]` (`N`) | CPU, GPU, OOC, Distributed |
-| **`bellman_ford`** | **Negative-weight SSSP & reachable negative-cycle detection** (active-bitset frontier + `< 1 MB` OOC streaming) | `source` | `BellmanFordOutput` (`has_negative_cycle`, `distances`, `predecessors`) | CPU, OOC, Flight |
-| **`astar`** | **Point-to-point shortest route**: exact minimum cost and path sequence from `source` to `target` | `source, target` | `(cost, path_nodes)` or `None` | CPU |
-| **`k_shortest_paths`** | **Yen Top-K loopless simple paths** guided by Reverse-Dijkstra consistent A* lower bounds | `source, target, k=5` | `[(distance, path_nodes), ...]` | CPU, Flight |
-| **`max_flow`** | **Dinic maximum `s-t` flow & minimum `s-t` cut** using edge weights as capacities | `source, sink` | `MaxFlowOutput` (`max_flow`, `source_partition`) | CPU, Flight |
-| **`mst`** | **Minimum Spanning Forest**: lowest-weight backbone tree across each connected component | — | `[(u, v, weight), ...]` | CPU |
-| **`steiner_tree`** | **Kou-Markowsky-Berman 2-approx Steiner Minimum Tree** running `|T|` parallel Dijkstras + XOR leaf pruning | `terminals` | `[(u, v, weight), ...]` | CPU, Flight |
+| **`bfs`** | **Exact** | Direction-optimizing BFS minimum hop count (`0xFFFFFFFF` if unreachable) | `source` | CPU, GPU, OOC, Distributed |
+| **`sssp`** | **Exact** | Parallel $\Delta$-stepping SSSP relaxed to fixed point over non-negative weights | `source, delta=0.5` | CPU, GPU, OOC, Distributed |
+| **`bellman_ford`** | **Exact** | Negative-weight SSSP & reachable negative-cycle detection (RAM + `< 1 MB` OOC streaming) | `source` | CPU, OOC, Flight |
+| **`astar`** | **Exact** | Exact shortest `source -> target` path under zero or admissible lower-bound heuristic | `source, target` | CPU |
+| **`k_shortest_paths`** | **Exact** | Yen Top-K loopless simple shortest paths guided by Reverse-Dijkstra consistent lower bounds | `source, target, k=5` | CPU, Flight |
+| **`max_flow`** | **Exact** | Dinic maximum `s-t` flow and dual minimum `s-t` cut partition | `source, sink` | CPU, Flight |
+| **`mst`** | **Exact** | Minimum Spanning Forest across every connected component | — | CPU |
+| **`steiner_tree`** | **`2(1 - 1/\|L\|)` Bounded Approx** | Kou-Markowsky-Berman metric-closure tree over `terminals` (general Steiner Tree is **NP-hard**; guarantees cost `<= 2(1 - 1/\|L\|) * OPT`) | `terminals` | CPU, Flight |
 
 ---
 
