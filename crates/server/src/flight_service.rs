@@ -47,7 +47,7 @@ use tg_distributed::{
     MAX_FLIGHT_WORKER_MSG_BYTES, RESP_ERR, WorkerState, decode_exchange_meta, encode_exchange_meta,
 };
 use tg_runtime::{
-    Engine, ErgmFitOpts, ErgmTerm, Graph, PropagateSpec, ensure_builtin_backends,
+    Engine, ErgmFitOpts, ErgmGofOpts, ErgmTerm, Graph, PropagateSpec, ensure_builtin_backends,
     has_object_store_backend, has_postgres_backend, has_redb_backend, import_arrow,
 };
 
@@ -1401,7 +1401,7 @@ impl TideGraphFlightService {
                 let res = if let Some(mask) = mask_opt {
                     let (allowed, sub) = extract_masked_subgraph(g, mask)?;
                     let full_n = g.num_nodes();
-                    slice_ergm_opts_for_mask(&mut opts, full_n, &allowed)?;
+                    slice_ergm_terms_for_mask(&mut opts.terms, full_n, &allowed)?;
                     sub.ergm_fit_on(&opts, engine).map_err(tg_err_to_status)?
                 } else {
                     g.ergm_fit_on(&opts, engine).map_err(tg_err_to_status)?
@@ -1434,6 +1434,8 @@ impl TideGraphFlightService {
                 let mut ps = Vec::with_capacity(m);
                 let mut obs = Vec::with_capacity(m);
                 let mut trs: Vec<Option<f64>> = Vec::with_capacity(m);
+                let mut lag1s: Vec<Option<f64>> = Vec::with_capacity(m);
+                let mut ess_vec: Vec<Option<f64>> = Vec::with_capacity(m);
                 for est in res.estimates {
                     names.push(est.name);
                     thetas.push(est.theta);
@@ -1442,6 +1444,8 @@ impl TideGraphFlightService {
                     ps.push(est.p_value);
                     obs.push(est.observed_stat);
                     trs.push(est.mcmc_t_ratio);
+                    lag1s.push(est.mcmc_lag1_autocorr);
+                    ess_vec.push(est.mcmc_ess);
                 }
                 let schema = Arc::new(
                     Schema::new(vec![
@@ -1452,6 +1456,8 @@ impl TideGraphFlightService {
                         Field::new("p_value", DataType::Float64, false),
                         Field::new("observed_stat", DataType::Float64, false),
                         Field::new("mcmc_t_ratio", DataType::Float64, true),
+                        Field::new("mcmc_lag1_autocorr", DataType::Float64, true),
+                        Field::new("mcmc_ess", DataType::Float64, true),
                     ])
                     .with_metadata(meta),
                 );
@@ -1465,9 +1471,115 @@ impl TideGraphFlightService {
                         Arc::new(Float64Array::from(ps)),
                         Arc::new(Float64Array::from(obs)),
                         Arc::new(Float64Array::from(trs)),
+                        Arc::new(Float64Array::from(lag1s)),
+                        Arc::new(Float64Array::from(ess_vec)),
                     ],
                 )
                 .map_err(|e| Status::internal(format!("ERGM RecordBatch construction failed: {e}")))
+            }
+            "ergm_gof" => {
+                let spec_val = ticket.spec.as_ref().ok_or_else(|| {
+                    Status::invalid_argument(
+                        "op 'ergm_gof' requires 'spec' JSON object (ErgmGofOpts with 'terms' and 'theta')",
+                    )
+                })?;
+                let mut opts: ErgmGofOpts =
+                    serde_json::from_value(spec_val.clone()).map_err(|e| {
+                        Status::invalid_argument(format!("invalid ErgmGofOpts in ticket.spec: {e}"))
+                    })?;
+                let res = if let Some(mask) = mask_opt {
+                    let (allowed, sub) = extract_masked_subgraph(g, mask)?;
+                    let full_n = g.num_nodes();
+                    slice_ergm_terms_for_mask(&mut opts.terms, full_n, &allowed)?;
+                    sub.ergm_gof_on(&opts, engine).map_err(tg_err_to_status)?
+                } else {
+                    g.ergm_gof_on(&opts, engine).map_err(tg_err_to_status)?
+                };
+
+                let mut meta = HashMap::new();
+                meta.insert("nsim".to_string(), res.nsim.to_string());
+                meta.insert("burn_in".to_string(), res.burn_in.to_string());
+                meta.insert("interval".to_string(), res.interval.to_string());
+                meta.insert("num_nodes".to_string(), res.num_nodes.to_string());
+                meta.insert("num_edges".to_string(), res.num_edges.to_string());
+                meta.insert("is_directed".to_string(), res.is_directed.to_string());
+                meta.insert("is_approximate".to_string(), res.is_approximate.to_string());
+                meta.insert("precision_note".to_string(), res.precision_note);
+                meta.insert(
+                    "max_model_abs_t_ratio".to_string(),
+                    res.max_model_abs_t_ratio.to_string(),
+                );
+                meta.insert("min_p_value".to_string(), res.min_p_value.to_string());
+                meta.insert("pass_rate_05".to_string(), res.pass_rate_05.to_string());
+
+                let m = res.bins.len();
+                let mut cats = Vec::with_capacity(m);
+                let mut labels = Vec::with_capacity(m);
+                let mut idxs = Vec::with_capacity(m);
+                let mut obs = Vec::with_capacity(m);
+                let mut means = Vec::with_capacity(m);
+                let mut sds = Vec::with_capacity(m);
+                let mut mins = Vec::with_capacity(m);
+                let mut q025s = Vec::with_capacity(m);
+                let mut medians = Vec::with_capacity(m);
+                let mut q975s = Vec::with_capacity(m);
+                let mut maxs = Vec::with_capacity(m);
+                let mut zs = Vec::with_capacity(m);
+                let mut ps = Vec::with_capacity(m);
+                for b in res.bins {
+                    cats.push(b.category);
+                    labels.push(b.label);
+                    idxs.push(b.bin_index);
+                    obs.push(b.observed);
+                    means.push(b.sim_mean);
+                    sds.push(b.sim_sd);
+                    mins.push(b.sim_min);
+                    q025s.push(b.sim_q025);
+                    medians.push(b.sim_median);
+                    q975s.push(b.sim_q975);
+                    maxs.push(b.sim_max);
+                    zs.push(b.z_score);
+                    ps.push(b.p_value);
+                }
+                let schema = Arc::new(
+                    Schema::new(vec![
+                        Field::new("category", DataType::Utf8, false),
+                        Field::new("label", DataType::Utf8, false),
+                        Field::new("bin_index", DataType::UInt32, false),
+                        Field::new("observed", DataType::Float64, false),
+                        Field::new("sim_mean", DataType::Float64, false),
+                        Field::new("sim_sd", DataType::Float64, false),
+                        Field::new("sim_min", DataType::Float64, false),
+                        Field::new("sim_q025", DataType::Float64, false),
+                        Field::new("sim_median", DataType::Float64, false),
+                        Field::new("sim_q975", DataType::Float64, false),
+                        Field::new("sim_max", DataType::Float64, false),
+                        Field::new("z_score", DataType::Float64, false),
+                        Field::new("p_value", DataType::Float64, false),
+                    ])
+                    .with_metadata(meta),
+                );
+                RecordBatch::try_new(
+                    schema,
+                    vec![
+                        Arc::new(StringArray::from(cats)),
+                        Arc::new(StringArray::from(labels)),
+                        Arc::new(UInt32Array::from(idxs)),
+                        Arc::new(Float64Array::from(obs)),
+                        Arc::new(Float64Array::from(means)),
+                        Arc::new(Float64Array::from(sds)),
+                        Arc::new(Float64Array::from(mins)),
+                        Arc::new(Float64Array::from(q025s)),
+                        Arc::new(Float64Array::from(medians)),
+                        Arc::new(Float64Array::from(q975s)),
+                        Arc::new(Float64Array::from(maxs)),
+                        Arc::new(Float64Array::from(zs)),
+                        Arc::new(Float64Array::from(ps)),
+                    ],
+                )
+                .map_err(|e| {
+                    Status::internal(format!("ERGM GOF RecordBatch construction failed: {e}"))
+                })
             }
             "subgraph" | "induced_subgraph" | "filter_nodes" => {
                 let sub = match ticket.op.as_str() {
@@ -1513,13 +1625,13 @@ fn extract_masked_subgraph(
     Ok((allowed, sub))
 }
 
-fn slice_ergm_opts_for_mask(
-    opts: &mut ErgmFitOpts,
+fn slice_ergm_terms_for_mask(
+    terms: &mut [ErgmTerm],
     full_num_nodes: usize,
     allowed: &[u32],
 ) -> std::result::Result<(), Status> {
     let sub_n = allowed.len();
-    for term in &mut opts.terms {
+    for term in terms {
         match term {
             ErgmTerm::NodeMatch {
                 values: Some(vals), ..

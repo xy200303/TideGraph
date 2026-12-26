@@ -1167,3 +1167,25 @@ func (g *Graph) ERGMSimulate(ctx context.Context, opts ERGMSimulateOptions, engi
 	}
 	return newGraph(rawGraph), nil
 }
+
+// ERGMGof evaluates parallel Tie-No-Tie Monte Carlo Goodness-of-Fit diagnostics (`degree`, `esp`, `distance`).
+func (g *Graph) ERGMGof(ctx context.Context, opts ERGMGofOptions, engine Engine) (ERGMGofResult, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return ERGMGofResult{}, err
+	}
+	defer unlock()
+	rawOpts, err := json.Marshal(opts)
+	if err != nil {
+		return ERGMGofResult{}, err
+	}
+	rawOut, err := ffi.GraphERGMGofJSON(ptr, string(rawOpts), int(engine))
+	if err != nil {
+		return ERGMGofResult{}, wrapErr(err)
+	}
+	var res ERGMGofResult
+	if err := json.Unmarshal([]byte(rawOut), &res); err != nil {
+		return ERGMGofResult{}, err
+	}
+	return res, nil
+}

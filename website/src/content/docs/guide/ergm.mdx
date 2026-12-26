@@ -1,6 +1,6 @@
 ---
 title: "3.4 指数随机图模型（ERGM）"
-description: 原生 64B CSR 指数随机图模型参数推断（ergm_fit）与 Tie-No-Tie 马尔可夫链网络仿真（ergm_simulate），覆盖原理直觉、15 种结构与协变量统计项、防退化建模配方、10 万节点性能实测与四语言完整代码。
+description: 原生 64B CSR 指数随机图模型参数推断（ergm_fit）、多核拟合优度诊断检验（ergm_gof）与 Tie-No-Tie 马尔可夫链网络仿真（ergm_simulate），覆盖原理直觉、15 种结构与协变量统计项、R statnet 对照表、10 万节点性能实测与四语言完整代码。
 ---
 
 指数随机图模型（Exponential Random Graph Model，简称 ERGM）是社会网络分析、金融交易环识别、组织协作研究与因果图谱建模的核心统计推断工具。它直接把整张观测图 `y` 看作指数族随机变量的一次实现，同时量化**互惠性、传递闭合三角、星形度集中与节点属性同质性**对连边生成概率的独立统计效应（输出回归系数 `theta`、标准误、Wald `Z` 统计量与双侧 `p` 值）。
@@ -124,31 +124,52 @@ TideGraph 在 `crates/analytics-cpu/src/ergm.rs` 中完全基于 64 字节对齐
 | --- | --- | --- |
 | `method_used` | `str` | 实际执行的估计器名称：`"exact_mple"`、`"sampled_mple"` 或 `"mcmc_mle"` |
 | `is_approximate` / `precision_note` | `bool` / `str` | 恒为 `true`，附带当前估计模式的似然近似机制与标准误口径说明 |
-| `estimates[k]` | `ErgmTermResult` | 含 `name`、`theta`（对数赔率系数）、`std_error`、`z_score`、`p_value`（双侧正态检验）、`observed_stat`（观测图真实充分统计量 `g_k(y_obs)`）及 `mcmc_t_ratio` |
+| `estimates[k]` | `ErgmTermResult` | 含 `name`、`theta`（对数赔率系数）、`std_error`、`z_score`、`p_value`（双侧正态检验）、`observed_stat`（观测图真实充分统计量 `g_k(y_obs)`），以及 MCMC 链诊断 `mcmc_t_ratio`、链内一阶自相关 `mcmc_lag1_autocorr` 与有效样本量 `mcmc_ess` |
 | `covariance` | `list[float]` | 行主序展开的 `p × p` 参数协方差矩阵，可用于计算多参数联合置信椭圆或线性对比检验 |
 | `log_likelihood` / `aic` / `bic` | `float` | 对数伪似然（MPLE）或 5 点热力学路径桥接对数似然（MCMC-MLE），以及对应的 `AIC` 与 `BIC`（越小代表模型拟合与复杂度平衡越优） |
 | `evaluated_dyads` / `iterations` | `int` | 实际参与评估的点对总数与迭代轮数 |
 | `converged` / `degeneracy_warning` | `bool` | 是否在 `tol` 内收敛，以及 MCMC 模拟均值是否偏离观测图过大（`max abs(t_ratio) > 0.35`） |
 
-### 3. `ergm_simulate` 输入配置（`ErgmSimulateOpts`）
+### 3. `ergm_gof` 一键拟合优度检测（对标 R `gof(fit)`）
+
+拟合出参数 `fit` 后，直接调用 **`g.ergm_gof(fit, nsim=100)`**（或传入 `(terms, theta)`），引擎会在多线程 CSR 上并行抽取 `nsim` 张合成图，一次性对比四大类结构分布（Hunter, Goodreau & Handcock, *JASA* 2008）：
+
+- **`"model"`**：入模充分统计量 `g_k(Y)`（检验模拟均值是否落在真实观测值上，`max_model_abs_t_ratio < 0.15` 代表无偏差）；
+- **`"degree"`**（无向图）或 **`"out_degree"` + `"in_degree"`**（有向图）：各度数节点的频次分布；
+- **`"esp"`**：边共享伙伴分布（Edgewise Shared Partners，无向共同邻居或有向出向二跳传递伙伴 `OTP`，专门捕捉高阶三角聚团拟合度）；
+- **`"distance"`**：节点对最短路跳数分布（`dist=1, 2, ...` 及不可达点对 `"unreachable"`；`N <= 512` 默认跑全源精确 BFS，大图自动跑无偏分层枢轴采样）。
+
+每个分箱（`ErgmGofBin`）输出观测值 `observed`、仿真均值 `sim_mean`、标准差 `sim_sd`、**95% 蒙特卡洛包络（`sim_q025` ~ `sim_q975`）**、中位数 `sim_median` 以及双侧经验蒙特卡洛 **`p_value`**（`>= 0.05` 代表模型能复现该局部/全局结构；顶层 `pass_rate_05` 汇总结构分箱达标率）。Python 返回对象自带 `fit.summary_text()` 与 `gof.summary_text()`，一键打印 R 风格诊断表。
+
+### 4. `ergm_simulate` 输入配置（`ErgmSimulateOpts`）
 
 | 参数名 | 类型与默认值 | 约束与用途说明 |
 | --- | --- | --- |
-| `terms` / `theta` | `list` / `list[float]`（必填） | 统计项列表与等长的参数向量 `θ`，节点数、有向性与 `node_types` 自动继承自调用该方法的模板 `Graph` |
+| `terms` / `theta` | `ErgmFitOutput` 或 `(terms, theta)` | Python 支持直接传 `g.ergm_simulate(fit)`；显式传参时 `theta` 与 `terms` 等长 |
 | `burn_in` | `int = 25_000` | 输出合成图前执行的细致平衡 TNT 马尔可夫链转移步数（图越大建议设得越高，如 `10 * num_edges`） |
 | `start_from_observed` | `bool = False` | `False` 从按基准边密度独立初始化的随机图起步（检验全局平稳分布）；`True` 从当前观测图连边起步 |
-| `seed` | `int = 42` | 随机种子；循环改变 `seed` 即可并行生成数百张独立同分布合成网络用于拟合优度（GOF）检验 |
+| `seed` | `int = 42` | 随机种子；循环改变 `seed` 即可并行生成数百张独立同分布合成网络 |
+
+### 5. 与 R `statnet::ergm` 对照速查表
+
+| R `statnet::ergm` 调用 / 诊断字段 | TideGraph 对应写法 | 对账说明 |
+| --- | --- | --- |
+| `ergm(net ~ ..., estimate="MPLE")` | `g.ergm_fit(terms, method="mple", neg_sample_ratio=0)` | 确定性全点对凸优化，两边 `theta` 与标准误可对齐至 `< 1e-8` |
+| `ergm(net ~ ..., estimate="MLE")` | `g.ergm_fit(terms, method="mcmc_mle")` | 多链并行 TNT + Geyer-Thompson + 5 点路径桥接对数似然 |
+| `gwesp(0.5, fixed=TRUE)` / `gwdegree(0.5, fixed=TRUE)` | `"gwesp:0.5"` / `"gwdegree:0.5"` | R 侧须显式指定 `fixed=TRUE` 才等价于固定衰减率 |
+| `mcmc.diagnostics(fit)` | `e.mcmc_t_ratio`、`e.mcmc_lag1_autocorr`、`e.mcmc_ess`、`fit.degeneracy_warning` | 直接随 `ergm_fit` 返回链偏差比、一阶自相关与有效样本量 |
+| `gof(fit)` / `summary(gof(fit))` | `gof = g.ergm_gof(fit, nsim=100)` / `gof.summary_text()` | 多核并行输出 `model`、`degree`、`esp`、`distance` 的 95% 包络与 `MC p-value` |
+| `simulate(fit, seed=101)` | `g.ergm_simulate(fit, seed=101)` | 返回标准 `Graph` 句柄，可继续跑任意图算子或导出 HTML |
 
 ---
 
-## 3.4.6 四语言完整实战：推断、GOF 拟合优度检验与远程多租户调用
+## 3.4.6 四语言完整实战：推断、`ergm_gof` 一键拟合优度检测与远程多租户调用
 
-下面的示例展示了完整的统计工作流：**导入带属性网络 -> 拟合弯曲 ERGM -> 解读赔率倍数 -> 用 `ergm_simulate` 抽样合成网络做三角形与度分布拟合优度（Goodness-of-Fit）核验**，以及在 Go 微服务中通过 `Apache Arrow Flight` 对 `tidegraphd` 租户子空间执行带 `RoaringBitmap` 权限掩码的在线推断。
+下面的示例展示完整统计工作流：**导入带属性网络 -> 拟合弯曲 ERGM 并查看 MCMC 链诊断 -> 一行 `g.ergm_gof(fit)` 执行度分布/ESP/最短距离拟合优度检验**，以及在 Go 微服务中通过 `Apache Arrow Flight` 对 `tidegraphd` 租户子空间执行带 `RoaringBitmap` 权限掩码的在线推断与 GOF 检验。
 
-<Tabs items={["Python (含 GOF 检验)", "Rust", "Go (Flight 远程 + 本地 cgo)", "C++20"]} groupId="tidegraph-sdk" persist>
-<Tab value="Python (含 GOF 检验)">
+<Tabs items={["Python (含一键 ergm_gof)", "Rust", "Go (Flight 远程 + 本地 cgo)", "C++20"]} groupId="tidegraph-sdk" persist>
+<Tab value="Python (含一键 ergm_gof)">
 ```python
-import math
 import tidegraph as tg
 
 # 1. 构建 16 节点佛罗伦萨文艺复兴家族联姻网（node_types 表示美第奇派系 vs 斯特罗齐派系）
@@ -172,30 +193,22 @@ terms = [
     {"term": "absdiff", "name": "wealth", "values": wealth},
 ]
 
-# 2. 8 链并行 TNT MCMC-MLE 推断（若为十万节点大图，改为 method="mple", neg_sample_ratio=10 即可）
+# 2. 8 链并行 TNT MCMC-MLE 推断，直接打印 R 风格参数与链收敛表（含 t-ratio、Lag1 自相关、ESS）
 fit = g.ergm_fit(terms, method="mcmc_mle", mcmc_chains=8, seed=42)
-print(f"模式={fit.method_used} | 收敛={fit.converged} | logLik={fit.log_likelihood:.2f} | AIC={fit.aic:.2f}")
-for e in fit.estimates:
-    odds_mult = math.exp(e.theta)
-    print(
-        f"  {e.name:16s} theta={e.theta:+.4f} (赔率×{odds_mult:.2f}) "
-        f"SE={e.std_error:.4f} p={e.p_value:.4g} t_ratio={e.mcmc_t_ratio:+.3f}"
-    )
+print(fit.summary_text())
 
-# 3. 拟合优度检验（GOF）：从拟合模型独立生成 20 张合成网络，对比未直接入模的全局三角形数与平均度
-theta_hat = [e.theta for e in fit.estimates]
-obs_tris = g.triangles().total_triangles
-sim_tris = []
-for rep in range(20):
-    sim_g = g.ergm_simulate(terms, theta=theta_hat, burn_in=25_000, seed=1000 + rep)
-    sim_tris.append(sim_g.triangles().total_triangles)
+# 3. 一键拟合优度检测（对标 R `gof(fit)`）：多核并行仿真 100 张图，检验度分布、ESP 共享伙伴与最短距离
+gof = g.ergm_gof(fit, nsim=100, seed=101)
+print(gof.summary_text())
 
-print(f"观测图三角形数={obs_tris}, 仿真均值={sum(sim_tris) / len(sim_tris):.2f}")
+# 4. 从拟合结果直接生成一张同分布合成网络
+sim_g = g.ergm_simulate(fit, seed=202)
+print("合成无向图边数:", sim_g.num_edges // 2)
 ```
 </Tab>
 <Tab value="Rust">
 ```rust
-use tidegraph::{self as tg, ErgmFitOpts, ErgmMethod, ErgmSimulateOpts, ErgmTerm};
+use tidegraph::{self as tg, ErgmFitOpts, ErgmGofOpts, ErgmMethod, ErgmSimulateOpts, ErgmTerm};
 
 fn main() -> tg::Result<()> {
     let edges = [
@@ -212,18 +225,16 @@ fn main() -> tg::Result<()> {
     ];
     let mut opts = ErgmFitOpts::new(terms.clone());
     opts.method = ErgmMethod::Mple;
-    opts.neg_sample_ratio = 0; // 0 = 全点对精确伪似然；大图设 10 走 Raftery 逆概率加权负采样
-    opts.bootstrap_reps = 100; // 并行顶点簇 Bootstrap 修正标准误
+    opts.neg_sample_ratio = 0;
+    opts.bootstrap_reps = 100;
 
     let fit = g.ergm_fit(&opts)?;
-    for est in &fit.estimates {
-        println!(
-            "{:18} theta={:+.4} se={:.4} z={:+.2} p={:.4}",
-            est.name, est.theta, est.std_error, est.z_score, est.p_value
-        );
-    }
-
     let theta: Vec<f64> = fit.estimates.iter().map(|e| e.theta).collect();
+
+    // 多核并行拟合优度检验（model + degree + esp + distance）
+    let gof = g.ergm_gof(&ErgmGofOpts::new(terms.clone(), theta.clone()))?;
+    println!("GOF pass_rate(p>=0.05) = {:.1}%, min_p = {:.4}", gof.pass_rate_05 * 100.0, gof.min_p_value);
+
     let sim = g.ergm_simulate(&ErgmSimulateOpts::new(terms, theta))?;
     println!("合成无向图边数: {}", sim.num_edges() / 2);
     Ok(())
@@ -243,25 +254,32 @@ import (
 )
 
 func runRemoteERGM(ctx context.Context, client *tidegraph.Client, maskBytes []byte) {
-	// 方式 A（CGO_ENABLED=0）：通过 Apache Arrow Flight 对 tidegraphd 挂载的多租户图空间执行在线推断。
-	// 若传入 roaringMask，服务端会自动把图与节点协变量数组同步裁剪到掩码诱导子图后再拟合！
+	terms := []any{"edges", "mutual", "gwesp:0.5", "nodematch"}
+
+	// 1. CGO_ENABLED=0 通过 Apache Arrow Flight 在线拟合多租户掩码子图 ERGM
 	res, err := client.ERGMFit(ctx, "acme:org_collab", tidegraph.ERGMFitOptions{
-		Terms: []any{
-			"edges",
-			"mutual",
-			"gwesp:0.5",
-			"nodematch",
-		},
+		Terms:          terms,
 		Method:         "mple",
 		NegSampleRatio: 10,
 	}, maskBytes, "cpu")
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Printf("method=%s dyads=%d AIC=%.2f\n", res.MethodUsed, res.EvaluatedDyads, res.AIC)
-	for _, est := range res.Estimates {
-		fmt.Printf("  %-16s theta=%+.4f se=%.4f p=%.4g\n", est.Name, est.Theta, est.StdError, est.PValue)
+
+	// 2. 远程多核并行执行 GOF 拟合优度检测（自动沿用同一 RoaringBitmap 裁剪）
+	theta := make([]float64, len(res.Estimates))
+	for i, est := range res.Estimates {
+		theta[i] = est.Theta
 	}
+	gof, err := client.ERGMGof(ctx, "acme:org_collab", tidegraph.ERGMGofOptions{
+		Terms: terms,
+		Theta: theta,
+		NSim:  100,
+	}, maskBytes, "cpu")
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("method=%s AIC=%.2f GOF_pass=%.1f%%\n", res.MethodUsed, res.AIC, gof.PassRate05*100)
 }
 ```
 </Tab>
@@ -273,26 +291,21 @@ func runRemoteERGM(ctx context.Context, client *tidegraph.Client, maskBytes []by
 void run_ergm_demo(const tidegraph::Graph& g) {
     // 1. 10:1 Raftery 逆概率加权负采样伪似然推断（返回完整 ErgmFitResult JSON）
     auto fit_json = g.ergm_fit_json(R"({
-      "terms": [
-        "edges",
-        "gwdegree:0.5",
-        "gwesp:0.5",
-        "nodematch"
-      ],
+      "terms": ["edges", "gwdegree:0.5", "gwesp:0.5", "nodematch"],
       "method": "mple",
       "neg_sample_ratio": 10,
       "seed": 42
     })");
     std::cout << fit_json << "\n";
 
-    // 2. 基于给定参数执行 Tie-No-Tie 马尔可夫链网络仿真，产出新 tidegraph::Graph
-    auto sim_g = g.ergm_simulate_json(R"({
+    // 2. 多核并行 GOF 拟合优度检测（返回含 degree / esp / distance 分位数与 p_value 的 JSON）
+    auto gof_json = g.ergm_gof_json(R"({
       "terms": ["edges", "gwdegree:0.5", "gwesp:0.5", "nodematch"],
       "theta": [-2.80, -0.35, 0.70, 1.15],
-      "burn_in": 30000,
+      "nsim": 100,
       "seed": 101
     })");
-    std::cout << "Simulated edges: " << sim_g.num_edges() << "\n";
+    std::cout << gof_json << "\n";
 }
 ```
 </Tab>

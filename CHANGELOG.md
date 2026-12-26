@@ -12,6 +12,18 @@ wheel when aligned with core) and `sdks/go/vX.Y.Z` (Go subdirectory module); SDK
 
 ## [Unreleased]
 
+## [0.5.7] - 2026-12-26
+
+### Added
+
+- Native 64B-CSR multi-core parallel ERGM Goodness-of-Fit diagnostics (`ergm_gof`, Hunter, Goodreau & Handcock, *JASA* 2008, matching R `statnet::ergm::gof(fit)`) across Rust (`Graph::ergm_gof`, `ErgmGofOpts`, `ErgmGofResult`, `ErgmGofBin`), 144-symbol C99 ABI (`tg_graph_ergm_gof_json`), `tidegraphd` `Apache Arrow Flight` `DoGet` (`op = "ergm_gof"` with `RoaringBitmap` tenant subgraph & covariate slicing), Python (`Graph.ergm_gof`, `ErgmGofOutput`, `ErgmGofBin`), Go (`(*Graph).ERGMGof`, and `CGO_ENABLED=0` `(*Client).ERGMGof`), and C++20 (`Graph::ergm_gof_json`):
+  - Simulates `nsim` synthetic networks across parallel Rayon Tie-No-Tie (`TNT`) Markov chains with zero hot-loop heap allocations and evaluates four structural diagnostic families: `"model"` sufficient statistics (`max_model_abs_t_ratio`), `"degree"` (or directed `"out_degree"` + `"in_degree"`), `"esp"` Edgewise Shared Partners (undirected common neighbors or directed `OTP`), and `"distance"` geodesic shortest-path hop distribution (exact all-sources CSR BFS for `N <= 512`, unbiased stratified pivot BFS above, plus `"unreachable"` dyads).
+  - Outputs `observed`, `sim_mean`, `sim_sd`, 95% Monte Carlo confidence envelopes (`sim_q025`, `sim_median`, `sim_q975`), `z_score`, and two-sided empirical Monte Carlo `p_value` per bin, plus top-level `pass_rate_05` and `min_p_value`.
+- Enhanced `mcmc_mle` chain convergence diagnostics (`mcmc.diagnostics(fit)` parity) and Python R-style ergonomics:
+  - `ErgmTermEstimate` / `ErgmTermResult` now reports pooled within-chain lag-1 sample autocorrelation (`mcmc_lag1_autocorr`) and effective sample size (`mcmc_ess`) alongside `mcmc_t_ratio` at zero extra MCMC cost.
+  - Python `g.ergm_gof(fit, nsim=100)` and `g.ergm_simulate(fit)` accept a fitted `ErgmFitOutput` directly, and both `ErgmFitOutput.summary_text()` and `ErgmGofOutput.summary_text()` format R-style diagnostic tables.
+- Added well-specified curved ERGM & misspecified caveman-clique GOF parity tests in `tests/parity/ergm_parity.rs`, live Go Arrow Flight `ERGMGof` tests, and R `statnet::ergm` cross-reference documentation on `/guide/ergm`.
+
 ## [0.5.6] - 2026-12-26
 
 ### Added

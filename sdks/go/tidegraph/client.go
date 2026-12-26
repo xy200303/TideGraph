@@ -286,13 +286,15 @@ type ERGMFitOptions struct {
 // ERGMTermEstimate holds the fitted coefficient, standard error, Wald test, and MCMC convergence
 // bias for one sufficient-statistic term in an ERGM.
 type ERGMTermEstimate struct {
-	Name         string   `json:"name"`
-	Theta        float64  `json:"theta"`
-	StdError     float64  `json:"std_error"`
-	ZScore       float64  `json:"z_score"`
-	PValue       float64  `json:"p_value"`
-	ObservedStat float64  `json:"observed_stat"`
-	MCMCTRatio   *float64 `json:"mcmc_t_ratio,omitempty"`
+	Name             string   `json:"name"`
+	Theta            float64  `json:"theta"`
+	StdError         float64  `json:"std_error"`
+	ZScore           float64  `json:"z_score"`
+	PValue           float64  `json:"p_value"`
+	ObservedStat     float64  `json:"observed_stat"`
+	MCMCTRatio       *float64 `json:"mcmc_t_ratio,omitempty"`
+	MCMCLag1Autocorr *float64 `json:"mcmc_lag1_autocorr,omitempty"`
+	MCMCESS          *float64 `json:"mcmc_ess,omitempty"`
 }
 
 // ERGMFitResult holds the statistical output of local or remote ERGM parameter estimation.
@@ -320,6 +322,56 @@ type ERGMSimulateOptions struct {
 	BurnIn            int       `json:"burn_in,omitempty"`
 	StartFromObserved bool      `json:"start_from_observed,omitempty"`
 	Seed              uint64    `json:"seed,omitempty"`
+}
+
+// ERGMGofOptions configures parallel Tie-No-Tie (`TNT`) Monte Carlo Goodness-of-Fit diagnostics.
+type ERGMGofOptions struct {
+	Terms             []any     `json:"terms"`
+	Theta             []float64 `json:"theta"`
+	NSim              int       `json:"nsim,omitempty"`
+	BurnIn            int       `json:"burn_in,omitempty"`
+	Interval          int       `json:"interval,omitempty"`
+	MCMCChains        int       `json:"mcmc_chains,omitempty"`
+	MaxDegreeBin      int       `json:"max_degree_bin,omitempty"`
+	MaxESPBin         int       `json:"max_esp_bin,omitempty"`
+	MaxDistanceBin    int       `json:"max_distance_bin,omitempty"`
+	IncludeDistance   *bool     `json:"include_distance,omitempty"`
+	DistancePivots    int       `json:"distance_pivots,omitempty"`
+	StartFromObserved bool      `json:"start_from_observed,omitempty"`
+	Seed              uint64    `json:"seed,omitempty"`
+}
+
+// ERGMGofBin holds observed vs. simulated summary quantiles and empirical MC p-value for one GOF statistic.
+type ERGMGofBin struct {
+	Category  string  `json:"category"`
+	Label     string  `json:"label"`
+	BinIndex  uint32  `json:"bin_index"`
+	Observed  float64 `json:"observed"`
+	SimMean   float64 `json:"sim_mean"`
+	SimSD     float64 `json:"sim_sd"`
+	SimMin    float64 `json:"sim_min"`
+	SimQ025   float64 `json:"sim_q025"`
+	SimMedian float64 `json:"sim_median"`
+	SimQ975   float64 `json:"sim_q975"`
+	SimMax    float64 `json:"sim_max"`
+	ZScore    float64 `json:"z_score"`
+	PValue    float64 `json:"p_value"`
+}
+
+// ERGMGofResult holds the complete ERGM Goodness-of-Fit diagnostic report.
+type ERGMGofResult struct {
+	NSim               int          `json:"nsim"`
+	BurnIn             int          `json:"burn_in"`
+	Interval           int          `json:"interval"`
+	NumNodes           int          `json:"num_nodes"`
+	NumEdges           int          `json:"num_edges"`
+	IsDirected         bool         `json:"is_directed"`
+	IsApproximate      bool         `json:"is_approximate"`
+	PrecisionNote      string       `json:"precision_note"`
+	MaxModelAbsTRatio  float64      `json:"max_model_abs_t_ratio"`
+	MinPValue          float64      `json:"min_p_value"`
+	PassRate05         float64      `json:"pass_rate_05"`
+	Bins               []ERGMGofBin `json:"bins"`
 }
 
 func edgesToFFI(edges []Edge) []ffi.EdgeItem {

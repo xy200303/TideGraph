@@ -11,9 +11,10 @@ pub mod traversal;
 
 use tg_backend::{
     AnalyticsOp, AnalyticsPlugin, BackendTier, BellmanFordResult, ColoringResult, CommunityResult,
-    ErgmFitOpts, ErgmFitResult, ErgmSimulateOpts, HitsResult, ImplicitPprResult, KTrussResult,
-    LinkPredictionMetric, MatchingResult, MaxFlowResult, PageRankResult, PropagateResult,
-    PropagateSpec, QualityObjective, ShortestPath, Support, TriangleResult,
+    ErgmFitOpts, ErgmFitResult, ErgmGofOpts, ErgmGofResult, ErgmSimulateOpts, HitsResult,
+    ImplicitPprResult, KTrussResult, LinkPredictionMetric, MatchingResult, MaxFlowResult,
+    PageRankResult, PropagateResult, PropagateSpec, QualityObjective, ShortestPath, Support,
+    TriangleResult,
 };
 use tg_core::{CsrGraph, Result};
 use tg_model::{BackingKind, FeatureView, GraphStorageView, GraphView};
@@ -37,7 +38,7 @@ pub use community::{
     compute_leiden_with_objective_cpu_rayon, compute_louvain_cpu_rayon, compute_lpa_cpu_rayon,
     compute_lpa_ooc_stream, compute_triangles_cpu_rayon,
 };
-pub use ergm::{compute_ergm_fit_cpu, compute_ergm_simulate_cpu};
+pub use ergm::{compute_ergm_fit_cpu, compute_ergm_gof_cpu, compute_ergm_simulate_cpu};
 pub use implicit_bi::{
     EntityAllReduceHook, compute_implicit_ppr, compute_implicit_ppr_disk_sharded,
 };
@@ -505,6 +506,16 @@ impl AnalyticsPlugin for LocalCpuAnalyticsPlugin {
             GraphStorageView::DiskScanned(catalog) => {
                 let mem = catalog.materialize_in_memory()?;
                 compute_ergm_simulate_cpu(&mem, opts)
+            }
+        }
+    }
+
+    fn ergm_gof(&self, g: &GraphView<'_>, opts: &ErgmGofOpts) -> Result<ErgmGofResult> {
+        match g.storage {
+            GraphStorageView::InMemory(frag) => compute_ergm_gof_cpu(&frag.csr, opts),
+            GraphStorageView::DiskScanned(catalog) => {
+                let mem = catalog.materialize_in_memory()?;
+                compute_ergm_gof_cpu(&mem, opts)
             }
         }
     }

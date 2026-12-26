@@ -497,6 +497,26 @@ func TestClientEndToEndWithTidegraphd(t *testing.T) {
 	if err != nil || !ergmRes.Converged || ergmRes.NumNodes != 3 || len(ergmRes.Estimates) != 3 {
 		t.Fatalf("Flight ERGMFit (Roaring-masked) = (%+v, %v), want Converged=true NumNodes=3 len(Estimates)=3", ergmRes, err)
 	}
+	gofRes, err := client.ERGMGof(ctx, "tenant_go_space", ERGMGofOptions{
+		Terms: []any{
+			"edges",
+			"mutual",
+			map[string]any{"term": "nodeoutcov", "name": "tier", "values": []float64{1.0, 2.0, 3.0, 4.0}},
+		},
+		Theta: []float64{
+			ergmRes.Estimates[0].Theta,
+			ergmRes.Estimates[1].Theta,
+			ergmRes.Estimates[2].Theta,
+		},
+		NSim:       24,
+		BurnIn:     600,
+		Interval:   32,
+		MCMCChains: 4,
+		Seed:       42,
+	}, spaceMask, "cpu")
+	if err != nil || gofRes.NSim != 24 || gofRes.NumNodes != 3 || !gofRes.IsDirected || len(gofRes.Bins) < 6 {
+		t.Fatalf("Flight ERGMGof (Roaring-masked) = (%+v, %v), want NSim=24 NumNodes=3 IsDirected=true", gofRes, err)
+	}
 
 	// Hibernate, verify `ResolveSpaceNodes` still resolves from `redb` while hibernated, wake on GetSpace, CompactSpace, and UnmountSpace:
 	hib, err := client.HibernateSpace(ctx, "tenant_go_space")

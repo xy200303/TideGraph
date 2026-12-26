@@ -9,7 +9,7 @@ The Go SDK module path is `github.com/xy200303/TideGraph/sdks/go` with a single 
 go get github.com/xy200303/TideGraph/sdks/go@v0.5.4
 ```
 
-Because the module lives in a repository subdirectory, its Git release tags carry a prefix: `sdks/go/v0.5.6` is release `0.5.6` of the Go SDK.
+Because the module lives in a repository subdirectory, its Git release tags carry a prefix: `sdks/go/v0.5.7` is release `0.5.7` of the Go SDK.
 
 ## 7.3.1 Choosing Between the Two Build Modes
 
@@ -103,14 +103,14 @@ causalSub, err := client.QueryCausalSubgraph(ctx, tidegraph.CausalSubgraphReques
 pipeOut, err := client.RunPGPipeline(ctx, tidegraph.RunPGPipelineRequest{...})
 ```
 
-### C. `Apache Arrow Flight` Streams & 23 Remote Analytics Operators
+### C. `Apache Arrow Flight` Streams & 24 Remote Analytics Operators
 
 ```go
 // DoPut columnar edge ingestion
 info, err := client.PutEdges(ctx, "acme:kg", edges, /*directed=*/true, /*appendDelta=*/false)
 info, err = client.PutArrowRecords(ctx, "acme:kg", records, /*directed=*/true, /*appendDelta=*/true)
 
-// DoGet 23 typed operator wrappers (including string-key PPRByKeys / BFSByKey / SSSPByKey / SubgraphByKeys, RoaringMask & MinRequiredSeq)
+// DoGet 24 typed operator wrappers (including string-key PPRByKeys / BFSByKey / SSSPByKey / SubgraphByKeys, RoaringMask & MinRequiredSeq)
 scores, err := client.PageRank(ctx, "acme:kg", tidegraph.FlightPageRankOptions{Alpha: 0.85, TopK: 50, RoaringMask: mask})
 scores, err = client.PPRByKeys(ctx, "acme:kg", []string{"uuid-1"}, tidegraph.FlightPageRankOptions{Alpha: 0.85, OnlyNonzero: true})
 hops, err := client.BFSByKey(ctx, "acme:kg", "uuid-1", mask, "auto")
@@ -134,6 +134,7 @@ propOut, err := client.Propagate(ctx, "acme:kg", specMap, 20, 1e-6, mask, "auto"
 subOut, err := client.SubgraphByKeys(ctx, "acme:kg", []string{"uuid-1"}, 2, mask)
 filteredOut, err := client.FilterNodes(ctx, "acme:kg", mask)
 ergmRes, err := client.ERGMFit(ctx, "acme:kg", tidegraph.ERGMFitOptions{Terms: []any{"edges", "gwesp:0.5", "nodematch"}, Method: "mple", NegSampleRatio: 10}, mask, "cpu")
+gofRes, err := client.ERGMGof(ctx, "acme:kg", tidegraph.ERGMGofOptions{Terms: []any{"edges", "gwesp:0.5", "nodematch"}, Theta: []float64{-2.1, 0.5, 1.0}, NSim: 100}, mask, "cpu")
 
 // Generic Arrow Flight RecordReader for custom columnar consumers
 reader, err := client.QueryRecordReader(ctx, ticketMap)
@@ -151,5 +152,5 @@ nodeIDs, err := tidegraph.DecodeRoaring(maskBytes)
 Every long-running method takes `ctx context.Context` first; every native handle (`*Graph`, `*FeatureSet`, `*VectorSet`, `*ImplicitGraph`, `*MetaStore`) implements idempotent `Close() error`.
 
 - **Package-level loaders & controls**: `Version()`, `SetEngine(Engine)`, `SetEngineByName(name)`, `CurrentEngineName()`, `ResetEngine()`, `ListBackendsJSON()`, `ConnectCluster(peers, name)`, `HasPostgresBackend()`, `HasRedbBackend()`, `HasObjectStoreBackend()`, `ImportCSV`, `ImportCSVWithOptions`, `ScanCSV`, `ImportPG`, `ImportPGWithOptions`, `ScanPG`, `ScanPGWithOptions`, `ImportGraphAr`, `ImportGraphArURI`, `ScanGraphAr`, `ImportIPCMmap`, `ScanIPC`, `ImportEdges`, `ImportTemporalEdges`, `ImportTypedEdges`, `ImportCSR`, `ImportArrowBatch`, `LoadFeaturesCSV`, `LoadFeaturesCSVWithOptions`, `ScanFeaturesCSV`, `LoadFeaturesParquet`, `EncodeFeaturesCSR`, `LoadVectors`, `LoadVectorsPG`, `BuildFromKernelJSON`, `NewImplicitGraph`, `OpenMetaStore`, `CompactToIPC`, `ExportPG`, `ExportNodeScoresPG`, `ExportNodeLabelsPG`.
-- **`(*Graph)` methods**: `IsDiskScanned`, `Degree`, `HasEdge`, `Neighbors`, `NodeNames`, `DegreeHistogram`, `Subgraph`, `InducedSubgraph`, `FilterEdges`, `FilterTimeWindow`, `Transpose`, `AddEdges`, `AddTemporalEdges`, `AddTypedEdges`, `SetNodeTypes`, `RemoveEdges`, `PendingDeltaEdges`, `Compact`, `CompactToIPC`, `FilterNodesRoaring`, `SubgraphRoaring`, `BFSRoaring`, `PageRankRoaring`, `PPRRoaring`, `LeidenRoaring`, `ContextSubgraphJSON`, `CausalSubgraphJSON`, `DegreeCentrality`, `EigenvectorCentrality`, `KatzCentrality`, `PageRank`, `PPR`, `HITS`, `BetweennessCentrality`, `ClosenessCentrality`, `HarmonicCentrality`, `BFS`, `SSSP`, `BellmanFord`, `AStar`, `KShortestPaths`, `WCC`, `SCC`, `Toposort`, `FindCycle`, `MST`, `SteinerTree`, `ArticulationPoints`, `Bridges`, `Leiden`, `Louvain`, `LPA`, `KCore`, `KTruss`, `Triangles`, `ClusteringCoefficient`, `MaxFlow`, `MaxWeightMatching`, `GreedyColoring`, `LinkPrediction`, `ERGMFit`, `ERGMSimulate`, `MapEdgesKernelJSON`, `PropagateJSON`, `LayoutForceAtlas2`, `ExportCSV`, `ExportGraphAr`, `ExportIPC`, `ExportPG`, `ExportNodeScoresPG`, `ExportNodeLabelsPG`, `ExportArrowCSR`, `ExportHTML`, `Close`.
+- **`(*Graph)` methods**: `IsDiskScanned`, `Degree`, `HasEdge`, `Neighbors`, `NodeNames`, `DegreeHistogram`, `Subgraph`, `InducedSubgraph`, `FilterEdges`, `FilterTimeWindow`, `Transpose`, `AddEdges`, `AddTemporalEdges`, `AddTypedEdges`, `SetNodeTypes`, `RemoveEdges`, `PendingDeltaEdges`, `Compact`, `CompactToIPC`, `FilterNodesRoaring`, `SubgraphRoaring`, `BFSRoaring`, `PageRankRoaring`, `PPRRoaring`, `LeidenRoaring`, `ContextSubgraphJSON`, `CausalSubgraphJSON`, `DegreeCentrality`, `EigenvectorCentrality`, `KatzCentrality`, `PageRank`, `PPR`, `HITS`, `BetweennessCentrality`, `ClosenessCentrality`, `HarmonicCentrality`, `BFS`, `SSSP`, `BellmanFord`, `AStar`, `KShortestPaths`, `WCC`, `SCC`, `Toposort`, `FindCycle`, `MST`, `SteinerTree`, `ArticulationPoints`, `Bridges`, `Leiden`, `Louvain`, `LPA`, `KCore`, `KTruss`, `Triangles`, `ClusteringCoefficient`, `MaxFlow`, `MaxWeightMatching`, `GreedyColoring`, `LinkPrediction`, `ERGMFit`, `ERGMGof`, `ERGMSimulate`, `MapEdgesKernelJSON`, `PropagateJSON`, `LayoutForceAtlas2`, `ExportCSV`, `ExportGraphAr`, `ExportIPC`, `ExportPG`, `ExportNodeScoresPG`, `ExportNodeLabelsPG`, `ExportArrowCSR`, `ExportHTML`, `Close`.
 - **`(*MetaStore)` methods**: `InternNodes`, `InternSpaceNodes`, `ResolveSpaceNodes`, `LookupID`, `LookupKey`, `NumNodes`, `SetWatermark`, `GetWatermark`, `Close`.

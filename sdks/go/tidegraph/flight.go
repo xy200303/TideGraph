@@ -1392,26 +1392,131 @@ func (c *Client) ERGMFit(ctx context.Context, spaceID string, opts ERGMFitOption
 		if !ok0 || !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 {
 			return ERGMFitResult{}, fmt.Errorf("tidegraph flight: unexpected ergm_fit schema %s", rec.Schema())
 		}
+		var lag1Col, essCol *array.Float64
+		if rec.NumCols() >= 9 {
+			lag1Col, _ = rec.Column(7).(*array.Float64)
+			essCol, _ = rec.Column(8).(*array.Float64)
+		}
 		n := int(rec.NumRows())
 		for i := 0; i < n; i++ {
-			var trPtr *float64
+			var trPtr, lag1Ptr, essPtr *float64
 			if !trCol.IsNull(i) {
 				v := trCol.Value(i)
 				trPtr = &v
 			}
+			if lag1Col != nil && !lag1Col.IsNull(i) {
+				v := lag1Col.Value(i)
+				lag1Ptr = &v
+			}
+			if essCol != nil && !essCol.IsNull(i) {
+				v := essCol.Value(i)
+				essPtr = &v
+			}
 			res.Estimates = append(res.Estimates, ERGMTermEstimate{
-				Name:         termCol.Value(i),
-				Theta:        thCol.Value(i),
-				StdError:     seCol.Value(i),
-				ZScore:       zCol.Value(i),
-				PValue:       pCol.Value(i),
-				ObservedStat: obsCol.Value(i),
-				MCMCTRatio:   trPtr,
+				Name:             termCol.Value(i),
+				Theta:            thCol.Value(i),
+				StdError:         seCol.Value(i),
+				ZScore:           zCol.Value(i),
+				PValue:           pCol.Value(i),
+				ObservedStat:     obsCol.Value(i),
+				MCMCTRatio:       trPtr,
+				MCMCLag1Autocorr: lag1Ptr,
+				MCMCESS:          essPtr,
 			})
 		}
 	}
 	if err := rdr.Err(); err != nil {
 		return ERGMFitResult{}, err
+	}
+	return res, nil
+}
+
+// ERGMGof executes remote parallel Tie-No-Tie Monte Carlo Goodness-of-Fit diagnostics (`op="ergm_gof"`) via Arrow Flight.
+func (c *Client) ERGMGof(ctx context.Context, spaceID string, opts ERGMGofOptions, roaringMask []byte, engine string) (ERGMGofResult, error) {
+	t := map[string]any{
+		"graph": spaceID,
+		"op":    "ergm_gof",
+		"spec":  opts,
+	}
+	if engine != "" {
+		t["engine"] = engine
+	}
+	if len(roaringMask) > 0 {
+		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)
+	}
+	rawTicket, err := json.Marshal(t)
+	if err != nil {
+		return ERGMGofResult{}, err
+	}
+	rdr, err := c.QueryRecordReader(ctx, rawTicket)
+	if err != nil {
+		return ERGMGofResult{}, err
+	}
+	defer rdr.Release()
+
+	meta := rdr.Schema().Metadata()
+	findStr := func(key string) string {
+		if idx := meta.FindKey(key); idx >= 0 {
+			return meta.Values()[idx]
+		}
+		return ""
+	}
+	res := ERGMGofResult{
+		IsDirected:    findStr("is_directed") == "true",
+		IsApproximate: findStr("is_approximate") == "true",
+		PrecisionNote: findStr("precision_note"),
+	}
+	res.NSim, _ = strconv.Atoi(findStr("nsim"))
+	res.BurnIn, _ = strconv.Atoi(findStr("burn_in"))
+	res.Interval, _ = strconv.Atoi(findStr("interval"))
+	res.NumNodes, _ = strconv.Atoi(findStr("num_nodes"))
+	res.NumEdges, _ = strconv.Atoi(findStr("num_edges"))
+	res.MaxModelAbsTRatio, _ = strconv.ParseFloat(findStr("max_model_abs_t_ratio"), 64)
+	res.MinPValue, _ = strconv.ParseFloat(findStr("min_p_value"), 64)
+	res.PassRate05, _ = strconv.ParseFloat(findStr("pass_rate_05"), 64)
+
+	for rdr.Next() {
+		rec := rdr.Record()
+		if rec.NumCols() < 13 {
+			return ERGMGofResult{}, fmt.Errorf("tidegraph flight: unexpected ergm_gof cols %d", rec.NumCols())
+		}
+		catCol, ok0 := rec.Column(0).(*array.String)
+		lblCol, ok1 := rec.Column(1).(*array.String)
+		idxCol, ok2 := rec.Column(2).(*array.Uint32)
+		obsCol, ok3 := rec.Column(3).(*array.Float64)
+		meanCol, ok4 := rec.Column(4).(*array.Float64)
+		sdCol, ok5 := rec.Column(5).(*array.Float64)
+		minCol, ok6 := rec.Column(6).(*array.Float64)
+		q025Col, ok7 := rec.Column(7).(*array.Float64)
+		medCol, ok8 := rec.Column(8).(*array.Float64)
+		q975Col, ok9 := rec.Column(9).(*array.Float64)
+		maxCol, ok10 := rec.Column(10).(*array.Float64)
+		zCol, ok11 := rec.Column(11).(*array.Float64)
+		pCol, ok12 := rec.Column(12).(*array.Float64)
+		if !ok0 || !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 || !ok7 || !ok8 || !ok9 || !ok10 || !ok11 || !ok12 {
+			return ERGMGofResult{}, fmt.Errorf("tidegraph flight: unexpected ergm_gof schema %s", rec.Schema())
+		}
+		n := int(rec.NumRows())
+		for i := 0; i < n; i++ {
+			res.Bins = append(res.Bins, ERGMGofBin{
+				Category:  catCol.Value(i),
+				Label:     lblCol.Value(i),
+				BinIndex:  idxCol.Value(i),
+				Observed:  obsCol.Value(i),
+				SimMean:   meanCol.Value(i),
+				SimSD:     sdCol.Value(i),
+				SimMin:    minCol.Value(i),
+				SimQ025:   q025Col.Value(i),
+				SimMedian: medCol.Value(i),
+				SimQ975:   q975Col.Value(i),
+				SimMax:    maxCol.Value(i),
+				ZScore:    zCol.Value(i),
+				PValue:    pCol.Value(i),
+			})
+		}
+	}
+	if err := rdr.Err(); err != nil {
+		return ERGMGofResult{}, err
 	}
 	return res, nil
 }

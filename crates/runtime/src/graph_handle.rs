@@ -12,11 +12,11 @@ use std::thread;
 use tg_backend::{
     AnalyticsOp, AnalyticsPlugin, BellmanFordResult, CandidateBlocking, ColoringResult,
     CommunityResult, CompiledExpr, DEFAULT_DOPH_SEED, EdgeDirectionMode, EdgeKernelSpec, Engine,
-    ErgmFitOpts, ErgmFitResult, ErgmSimulateOpts, HitsResult, ImplicitPprResult, KTrussResult,
-    KernelOp, LinkPredictionMetric, MatchingResult, MaxFlowResult, NodeFeatureTable,
-    PageRankResult, PropagateResult, PropagateSpec, QualityObjective, ShortestPath, SimilarityMode,
-    TopKHeapWorkspace, TriangleResult, VectorPrecision, encode_doph_signatures, global_registry,
-    resolve_engine,
+    ErgmFitOpts, ErgmFitResult, ErgmGofOpts, ErgmGofResult, ErgmSimulateOpts, HitsResult,
+    ImplicitPprResult, KTrussResult, KernelOp, LinkPredictionMetric, MatchingResult, MaxFlowResult,
+    NodeFeatureTable, PageRankResult, PropagateResult, PropagateSpec, QualityObjective,
+    ShortestPath, SimilarityMode, TopKHeapWorkspace, TriangleResult, VectorPrecision,
+    encode_doph_signatures, global_registry, resolve_engine,
 };
 use tg_core::{
     ArrowCsrView, ArrowEdgeOpts, BipartiteFeatureSet, CausalNode, CausalSubgraphOpts,
@@ -1950,6 +1950,29 @@ impl Graph {
         let opts: ErgmSimulateOpts = serde_json::from_str(opts_json)
             .map_err(|e| Error::InvalidArgument(format!("invalid ErgmSimulateOpts JSON: {e}")))?;
         self.ergm_simulate_on(&opts, engine)
+    }
+
+    /// Run parallel Tie-No-Tie (`TNT`) Monte Carlo Goodness-of-Fit diagnostics (`ergm_gof`)
+    /// comparing observed degree, edgewise shared partner (`ESP`), and geodesic distance
+    /// distributions against `opts.nsim` simulated ERGM networks (`statistical_estimator`).
+    pub fn ergm_gof(&self, opts: &ErgmGofOpts) -> Result<ErgmGofResult> {
+        self.ergm_gof_on(opts, resolve_engine(None)?)
+    }
+
+    /// Run ERGM Goodness-of-Fit diagnostics (`ergm_gof`) with explicit [`Engine`].
+    pub fn ergm_gof_on(&self, opts: &ErgmGofOpts, engine: Engine) -> Result<ErgmGofResult> {
+        let view = self.view();
+        self.resolve_plugin(&engine, AnalyticsOp::ErgmGof, &view)?
+            .ergm_gof(&view, opts)
+    }
+
+    /// Run ERGM Goodness-of-Fit diagnostics from a JSON [`ErgmGofOpts`] payload, returning JSON [`ErgmGofResult`].
+    pub fn ergm_gof_json(&self, opts_json: &str, engine: Engine) -> Result<String> {
+        let opts: ErgmGofOpts = serde_json::from_str(opts_json)
+            .map_err(|e| Error::InvalidArgument(format!("invalid ErgmGofOpts JSON: {e}")))?;
+        let res = self.ergm_gof_on(&opts, engine)?;
+        serde_json::to_string(&res)
+            .map_err(|e| Error::InvalidArgument(format!("ErgmGofResult JSON serialize error: {e}")))
     }
 
     /// Two-stage candidate edge refinement over this graph's existing edges: evaluates `spec`

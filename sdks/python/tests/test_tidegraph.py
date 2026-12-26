@@ -1018,6 +1018,19 @@ def test_ergm_fit_and_simulate_statistical_network_inference() -> None:
     assert mcmle.method_used == "mcmc_mle"
     assert len(mcmle.estimates) == 3
     assert mcmle.estimates[0].mcmc_t_ratio is not None
+    assert mcmle.estimates[0].mcmc_lag1_autocorr is not None
+    assert mcmle.estimates[0].mcmc_ess is not None
+    assert "ERGM Fit (mcmc_mle)" in mcmle.summary_text()
+
+    # One-line R-style `g.ergm_gof(fit)` and `g.ergm_simulate(fit)` directly from ErgmFitOutput
+    gof = g.ergm_gof(mcmle, nsim=32, burn_in=600, interval=32, mcmc_chains=4, seed=123)
+    assert gof.nsim == 32
+    assert gof.num_nodes == 6
+    assert len(gof.bins) >= 8
+    assert "ERGM Goodness-of-Fit" in gof.summary_text()
+
+    sim_from_fit = g.ergm_simulate(mcmle, burn_in=600, seed=77)
+    assert sim_from_fit.num_nodes == 6
 
     sim_g = g.ergm_simulate(
         ["edges", "gwesp:0.5", "nodematch"],
@@ -1030,6 +1043,8 @@ def test_ergm_fit_and_simulate_statistical_network_inference() -> None:
 
     with pytest.raises(tg.BackendUnsupportedError):
         g.ergm_fit(["edges"], engine="gpu")
+    with pytest.raises(tg.BackendUnsupportedError):
+        g.ergm_gof(mcmle, engine="gpu")
 
 
 

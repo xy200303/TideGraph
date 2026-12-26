@@ -8,9 +8,10 @@ use crate::doph_sig::DophSignatureShard;
 use crate::programmable::{EdgeKernelSpec, NodeFeatureTable, PropagateResult, PropagateSpec};
 use crate::topk_heap::TopKHeapWorkspace;
 use crate::types::{
-    BellmanFordResult, ColoringResult, CommunityResult, ErgmFitOpts, ErgmFitResult,
-    ErgmSimulateOpts, HitsResult, ImplicitPprResult, KTrussResult, LinkPredictionMetric,
-    MatchingResult, MaxFlowResult, PageRankResult, QualityObjective, ShortestPath, TriangleResult,
+    BellmanFordResult, ColoringResult, CommunityResult, ErgmFitOpts, ErgmFitResult, ErgmGofOpts,
+    ErgmGofResult, ErgmSimulateOpts, HitsResult, ImplicitPprResult, KTrussResult,
+    LinkPredictionMetric, MatchingResult, MaxFlowResult, PageRankResult, QualityObjective,
+    ShortestPath, TriangleResult,
 };
 
 /// Execution tier of a registered plugin.
@@ -112,7 +113,7 @@ impl OpPrecision {
     }
 }
 
-/// Complete enumeration of TideGraph's 37 graph analysis operators.
+/// Complete enumeration of TideGraph's 38 graph analysis operators.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AnalyticsOp {
     DegreeCentrality,
@@ -152,11 +153,12 @@ pub enum AnalyticsOp {
     Propagate,
     ErgmFit,
     ErgmSimulate,
+    ErgmGof,
 }
 
 impl AnalyticsOp {
-    /// Canonical list of all 37 analytics operators in stable declaration order.
-    pub const ALL: [Self; 37] = [
+    /// Canonical list of all 38 analytics operators in stable declaration order.
+    pub const ALL: [Self; 38] = [
         Self::DegreeCentrality,
         Self::EigenvectorCentrality,
         Self::KatzCentrality,
@@ -194,6 +196,7 @@ impl AnalyticsOp {
         Self::Propagate,
         Self::ErgmFit,
         Self::ErgmSimulate,
+        Self::ErgmGof,
     ];
 
     /// Snake-case method identifier used in diagnostics and capability JSON.
@@ -236,6 +239,7 @@ impl AnalyticsOp {
             Self::Propagate => "propagate",
             Self::ErgmFit => "ergm_fit",
             Self::ErgmSimulate => "ergm_simulate",
+            Self::ErgmGof => "ergm_gof",
         }
     }
 
@@ -276,7 +280,7 @@ impl AnalyticsOp {
             Self::GreedyColoring | Self::Leiden | Self::Louvain | Self::Lpa => {
                 OpPrecision::Heuristic
             }
-            Self::ErgmFit | Self::ErgmSimulate => OpPrecision::StatisticalEstimator,
+            Self::ErgmFit | Self::ErgmSimulate | Self::ErgmGof => OpPrecision::StatisticalEstimator,
         }
     }
 
@@ -307,6 +311,9 @@ impl AnalyticsOp {
             }
             Self::ErgmSimulate => {
                 "Tie-No-Tie (TNT) Metropolis-Hastings Markov chain sampler converging to ERGM distribution as burn_in increases"
+            }
+            Self::ErgmGof => {
+                "Multi-chain Tie-No-Tie (TNT) Monte Carlo Goodness-of-Fit test across degree, edgewise shared partners (ESP), and geodesic distance distributions"
             }
             _ => match self.precision() {
                 OpPrecision::Exact => "Exact polynomial-time combinatorial/algebraic algorithm",
@@ -808,6 +815,15 @@ pub trait AnalyticsPlugin: Send + Sync + 'static {
             self.name(),
             AnalyticsOp::ErgmSimulate,
             "Exponential Random Graph Model (ERGM) TNT simulation runs on CPU",
+        ))
+    }
+
+    fn ergm_gof(&self, g: &GraphView<'_>, opts: &ErgmGofOpts) -> Result<ErgmGofResult> {
+        let _ = (g, opts);
+        Err(unsupported_analytics_op(
+            self.name(),
+            AnalyticsOp::ErgmGof,
+            "Exponential Random Graph Model (ERGM) Goodness-of-Fit runs on multi-core CPU",
         ))
     }
 }

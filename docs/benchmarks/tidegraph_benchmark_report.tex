@@ -1,4 +1,4 @@
-% TideGraph (汐图) v0.5.6 分轨性能、数值精度与极端边界鲁棒性技术报告
+% TideGraph (汐图) v0.5.7 分轨性能、数值精度与极端边界鲁棒性技术报告
 % 编译引擎：XeLaTeX + ctexart
 % 编译命令：xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex
 \PassOptionsToPackage{AutoFakeBold}{xeCJK}
@@ -98,14 +98,14 @@
   urlcolor=mainblue,
   citecolor=mainblue,
   bookmarksnumbered=true,
-  pdftitle={TideGraph v0.5.6 分轨性能、数值精度与极端边界鲁棒性技术报告},
+  pdftitle={TideGraph v0.5.7 分轨性能、数值精度与极端边界鲁棒性技术报告},
   pdfauthor={TideGraph 核心工程组 (GitHub: xy200303)}
 }
 
-\title{\vspace{-2.3cm}\bfseries\LARGE TideGraph（汐图）v0.5.6 性能、精度与极端边界鲁棒性技术报告\\[3pt]
-\large ——37 项原生 CSR 算子（含 ERGM）、物理 GPU、Arrow Flight 分布式及脏数据/异形图压力实测}
+\title{\vspace{-2.3cm}\bfseries\LARGE TideGraph（汐图）v0.5.7 性能、精度与极端边界鲁棒性技术报告\\[3pt]
+\large ——38 项原生 CSR 算子（含 ERGM 与 GOF）、物理 GPU、Arrow Flight 分布式及脏数据/异形图压力实测}
 \author{\small 开源仓库：\url{https://github.com/xy200303/TideGraph}\quad 在线文档：\url{https://tg.xyun.dev}\\[1pt]
-\small 引擎栈：Rust 2024 可插拔 \texttt{BackendRegistry} $\cdot$ 单端口 gRPC / Arrow Flight $\cdot$ 143 符号 C99 ABI $\cdot$ 四语言 SDK}
+\small 引擎栈：Rust 2024 可插拔 \texttt{BackendRegistry} $\cdot$ 单端口 gRPC / Arrow Flight $\cdot$ 144 符号 C99 ABI $\cdot$ 四语言 SDK}
 \date{\vspace{-0.4em}\small 2026 年 12 月 26 日}
 
 \setlength{\emergencystretch}{2.2em}
@@ -123,7 +123,7 @@
 \setlength{\parindent}{2em}
 工程级图计算引擎不仅要在常规分布图上算得快、算得准，还必须在各种脏数据、极端退化规模、奇形怪状的病态拓扑与高并发在线读写冲击下保持零崩溃与零 \texttt{NaN} 污染。本报告在同一台物理工作站（AMD Ryzen 7 H 255 8 核 16 线程 Zen 4、AMD Radeon 780M RDNA 3 物理显卡、48 GB DDR5）上，按 \textbf{CPU 计算轨}、\textbf{物理 GPU 计算轨}、\textbf{Arrow Flight 分布式计算轨}以及新增的\textbf{脏数据/极端边界/异形图与在线 MVCC 鲁棒性矩阵}四个维度展开实测，横向对标 C \texttt{igraph 1.0.0}、\texttt{rustworkx 0.18.1}、\texttt{petgraph 0.8.3}、\texttt{SciPy 1.17.1}、\texttt{scikit-learn 1.9}、\texttt{NetworkX 3.6.1} 及 \texttt{numpy.linalg.solve} \texttt{float64} 闭式解。
 
-\textbf{一、CPU 计算轨（37 项零第三方运行时依赖原生 CSR 算子与六档 \texttt{OpPrecision} 精度契约）：}20K 节点（80\% 大户偏斜）Top-32 Jaccard 构图耗时 85.54 ms，达 SciPy C 稀疏矩阵的 \textbf{188.9 倍}，峰值中间内存压至 \textbf{1.22 MB}（省 2,485 倍）；$20\text{K}\times 256$ 余弦 Top-32 较 \texttt{scikit-learn} 快 \textbf{5.19 倍}。100K 无标度图上 HITS（92.57 ms）、Eigenvector（46.85 ms）、PageRank（11.91 ms）、BFS（3.82 ms）、PPR（17.42 ms）、LPA（452.09 ms）、SSSP（36.89 ms）、Leiden（986.04 ms）与 1 MiB 栈安全 SCC（28.53 ms）分别达 C \texttt{igraph} 的 \textbf{38.1--6.65 倍}；在同一 Rust \texttt{--release} 进程内对标 \texttt{rustworkx-core 0.18.1} 与 \texttt{petgraph 0.8.3}，全部 17 项同口径算子（含 \texttt{k\_core} \textbf{22.46 倍}、\texttt{steiner\_tree} \textbf{8.94 倍}、\texttt{toposort} \textbf{5.52 倍}、\texttt{bellman\_ford} \textbf{5.47 倍}、\texttt{greedy\_coloring} \textbf{4.99 倍}、\texttt{closeness} \textbf{3.88 倍}、\texttt{mst} \textbf{3.71 倍}、\texttt{find\_cycle} \textbf{3.67 倍}、\texttt{bridges} \textbf{3.43 倍}、\texttt{astar} \textbf{2.60 倍}、Dinic \texttt{max\_flow} \textbf{2.03 倍}、无锁 Brandes \texttt{betweenness} \textbf{1.33 倍}、Yen+A* \texttt{k\_shortest\_paths} \textbf{1.19 倍}及一般图 Edmonds Blossom \texttt{max\_weight\_matching} \textbf{1.10 倍}）均更快，并额外提供 \texttt{k\_truss}（100K 图 143.61 ms）、并行 \texttt{link\_prediction}（10 万对 9.20 ms）与原生 64B CSR \textbf{指数随机图模型（ERGM）}：全点对 \texttt{exact\_mple} 对双精度暴力翻转真值误差 $\le \mathbf{2.29 \times 10^{-14}}$，$N=5$ 全 $2^{10}=1,024$ 图精确配分函数下 8 链 TNT \texttt{mcmc\_mle} 参数误差 $\mathbf{0.0294}$、桥接对数似然误差 $\mathbf{0.0486}$（吞吐 $\mathbf{2.27\times 10^6}$ 次提议/秒），Raftery 逆概率加权 \texttt{sampled\_mple} 在 \textbf{10 万节点 / 50 亿总点对}弯曲 \texttt{GWESP} 模型上仅耗时 \textbf{1,687.68 ms}、工作集 \textbf{33.64 MB}（较传统 223.5 GiB 稠密设计矩阵省内存 \textbf{6,803 倍}）；同时通过 \texttt{OpPrecision} 对全仓算子显式区分精确解、数值迭代收敛、有界比近似、启发式与统计估计。
+\textbf{一、CPU 计算轨（38 项零第三方运行时依赖原生 CSR 算子与六档 \texttt{OpPrecision} 精度契约）：}20K 节点（80\% 大户偏斜）Top-32 Jaccard 构图耗时 85.54 ms，达 SciPy C 稀疏矩阵的 \textbf{188.9 倍}，峰值中间内存压至 \textbf{1.22 MB}（省 2,485 倍）；$20\text{K}\times 256$ 余弦 Top-32 较 \texttt{scikit-learn} 快 \textbf{5.19 倍}。100K 无标度图上 HITS（92.57 ms）、Eigenvector（46.85 ms）、PageRank（11.91 ms）、BFS（3.82 ms）、PPR（17.42 ms）、LPA（452.09 ms）、SSSP（36.89 ms）、Leiden（986.04 ms）与 1 MiB 栈安全 SCC（28.53 ms）分别达 C \texttt{igraph} 的 \textbf{38.1--6.65 倍}；在同一 Rust \texttt{--release} 进程内对标 \texttt{rustworkx-core 0.18.1} 与 \texttt{petgraph 0.8.3}，全部 17 项同口径算子（含 \texttt{k\_core} \textbf{22.46 倍}、\texttt{steiner\_tree} \textbf{8.94 倍}、\texttt{toposort} \textbf{5.52 倍}、\texttt{bellman\_ford} \textbf{5.47 倍}、\texttt{greedy\_coloring} \textbf{4.99 倍}、\texttt{closeness} \textbf{3.88 倍}、\texttt{mst} \textbf{3.71 倍}、\texttt{find\_cycle} \textbf{3.67 倍}、\texttt{bridges} \textbf{3.43 倍}、\texttt{astar} \textbf{2.60 倍}、Dinic \texttt{max\_flow} \textbf{2.03 倍}、无锁 Brandes \texttt{betweenness} \textbf{1.33 倍}、Yen+A* \texttt{k\_shortest\_paths} \textbf{1.19 倍}及一般图 Edmonds Blossom \texttt{max\_weight\_matching} \textbf{1.10 倍}）均更快，并额外提供 \texttt{k\_truss}（100K 图 143.61 ms）、并行 \texttt{link\_prediction}（10 万对 9.20 ms）与原生 64B CSR \textbf{指数随机图模型（ERGM）}：全点对 \texttt{exact\_mple} 对双精度暴力翻转真值误差 $\le \mathbf{2.29 \times 10^{-14}}$，$N=5$ 全 $2^{10}=1,024$ 图精确配分函数下 8 链 TNT \texttt{mcmc\_mle} 参数误差 $\mathbf{0.0294}$、桥接对数似然误差 $\mathbf{0.0486}$（吞吐 $\mathbf{2.27\times 10^6}$ 次提议/秒），Raftery 逆概率加权 \texttt{sampled\_mple} 在 \textbf{10 万节点 / 50 亿总点对}弯曲 \texttt{GWESP} 模型上仅耗时 \textbf{1,687.68 ms}、工作集 \textbf{33.64 MB}（较传统 223.5 GiB 稠密设计矩阵省内存 \textbf{6,803 倍}）；同时通过 \texttt{OpPrecision} 对全仓算子显式区分精确解、数值迭代收敛、有界比近似、启发式与统计估计。
 
 \textbf{二、物理 GPU 与分布式轨：}40K 节点 64B MinHash GPU 较 16 线程 CPU 提速 \textbf{2.31 倍}，100K 图 SSSP/HITS/BFS/PR 着色器热态达 C \texttt{igraph} 的 \textbf{8.78--3.59 倍}，核外流式 GPU PageRank 较核外 CPU 快 1.26 倍；分布式集群按 $1/P$ 线性压缩单机内存（$P=8$ 仅 1.10 MB/节点），稀疏边界裁剪省 \textbf{40.0\%} 流量，Worker 直读 \texttt{GraphAr} 省 \textbf{2.59--3.54 倍}跨网字节，全部 17 个分片算子与断点续算零偏差。
 

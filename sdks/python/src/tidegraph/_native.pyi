@@ -337,6 +337,11 @@ class NativeGraph:
         opts_json: str,
         engine: str | None = None,
     ) -> NativeGraph: ...
+    def ergm_gof_json(
+        self,
+        opts_json: str,
+        engine: str | None = None,
+    ) -> str: ...
     def map_edges_kernel(
         self,
         spec_json: str,

@@ -1159,6 +1159,19 @@ public:
         return Graph(out);
     }
 
+    /// Evaluate ERGM Goodness-of-Fit diagnostics (`ergm_gof`) from JSON `ErgmGofOpts`, returning JSON `ErgmGofResult`.
+    [[nodiscard]] std::string ergm_gof_json(
+        const std::string& opts_json,
+        TgEngine engine = TG_ENGINE_DEFAULT
+    ) const {
+        char* raw_json = nullptr;
+        check_status(tg_graph_ergm_gof_json(ptr_, opts_json.c_str(), engine, &raw_json));
+        if (raw_json == nullptr) return "{}";
+        std::string out(raw_json);
+        tg_string_free(raw_json);
+        return out;
+    }
+
 private:
     static std::vector<float> take_f32(TgF32Buffer buf) {
         std::vector<float> out(buf.data, buf.data + buf.len);

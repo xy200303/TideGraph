@@ -325,3 +325,6 @@ func GraphERGMFitJSON(_ unsafe.Pointer, _ string, _ int) (string, error) {
 func GraphERGMSimulateJSON(_ unsafe.Pointer, _ string, _ int) (GraphRaw, error) {
 	return GraphRaw{}, ErrNotEnabled
 }
+func GraphERGMGofJSON(_ unsafe.Pointer, _ string, _ int) (string, error) {
+	return "", ErrNotEnabled
+}

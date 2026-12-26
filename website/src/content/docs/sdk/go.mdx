@@ -9,7 +9,7 @@ Go SDK 模块路径为 `github.com/xy200303/TideGraph/sdks/go`，唯一公开导
 go get github.com/xy200303/TideGraph/sdks/go@v0.5.4
 ```
 
-Go 模块位于仓库子目录，Git 版本标签带前缀：`sdks/go/v0.5.6` 对应 Go SDK `0.5.6`。
+Go 模块位于仓库子目录，Git 版本标签带前缀：`sdks/go/v0.5.7` 对应 Go SDK `0.5.7`。
 
 ## 7.3.1 两种编译模式怎么选？
 
@@ -104,14 +104,14 @@ causalSub, err := client.QueryCausalSubgraph(ctx, tidegraph.CausalSubgraphReques
 pipeOut, err := client.RunPGPipeline(ctx, tidegraph.RunPGPipelineRequest{...})
 ```
 
-### 3. `Apache Arrow Flight` 列式边上传与 23 种远程图分析算子
+### 3. `Apache Arrow Flight` 列式边上传与 24 种远程图分析算子
 
 ```go
 // DoPut 列式流上传边切片或原生 arrow.Record
 info, err := client.PutEdges(ctx, "acme:kg", edges, /*directed=*/true, /*appendDelta=*/false)
 info, err = client.PutArrowRecords(ctx, "acme:kg", records, /*directed=*/true, /*appendDelta=*/true)
 
-// DoGet 23 种内置封装算子（支持直接传业务字符串 ID 如 PPRByKeys / BFSByKey / SSSPByKey / SubgraphByKeys，以及 RoaringMask 与 MinRequiredSeq）
+// DoGet 24 种内置封装算子（支持直接传业务字符串 ID 如 PPRByKeys / BFSByKey / SSSPByKey / SubgraphByKeys，以及 RoaringMask 与 MinRequiredSeq）
 scores, err := client.PageRank(ctx, "acme:kg", tidegraph.FlightPageRankOptions{Alpha: 0.85, TopK: 50, RoaringMask: mask})
 scores, err = client.PPRByKeys(ctx, "acme:kg", []string{"uuid-1"}, tidegraph.FlightPageRankOptions{Alpha: 0.85, OnlyNonzero: true})
 hops, err := client.BFSByKey(ctx, "acme:kg", "uuid-1", mask, "auto")
@@ -135,6 +135,7 @@ propOut, err := client.Propagate(ctx, "acme:kg", specMap, 20, 1e-6, mask, "auto"
 subOut, err := client.SubgraphByKeys(ctx, "acme:kg", []string{"uuid-1"}, 2, mask)
 filteredOut, err := client.FilterNodes(ctx, "acme:kg", mask)
 ergmRes, err := client.ERGMFit(ctx, "acme:kg", tidegraph.ERGMFitOptions{Terms: []any{"edges", "gwesp:0.5", "nodematch"}, Method: "mple", NegSampleRatio: 10}, mask, "cpu")
+gofRes, err := client.ERGMGof(ctx, "acme:kg", tidegraph.ERGMGofOptions{Terms: []any{"edges", "gwesp:0.5", "nodematch"}, Theta: []float64{-2.1, 0.5, 1.0}, NSim: 100}, mask, "cpu")
 
 // 通用低层 Arrow RecordReader（直接消费任意自定义 Ticket 的列式流）
 reader, err := client.QueryRecordReader(ctx, ticketMap)
@@ -152,5 +153,5 @@ nodeIDs, err := tidegraph.DecodeRoaring(maskBytes)
 进程内模式下所有长耗时方法首参数均为 `ctx context.Context`，支持在启动原生计算前响应超时取消；所有持有原生内存的对象（`*Graph`、`*FeatureSet`、`*VectorSet`、`*ImplicitGraph`、`*MetaStore`）均实现幂等 `Close() error`。
 
 - **顶层加载与引擎函数**：`Version()`、`SetEngine(Engine)`、`SetEngineByName(name)`、`CurrentEngineName()`、`ResetEngine()`、`ListBackendsJSON()`、`ConnectCluster(peers, name)`、`HasPostgresBackend()`、`HasRedbBackend()`、`HasObjectStoreBackend()`、`ImportCSV`、`ImportCSVWithOptions`、`ScanCSV`、`ImportPG`、`ImportPGWithOptions`、`ScanPG`、`ScanPGWithOptions`、`ImportGraphAr`、`ImportGraphArURI`、`ScanGraphAr`、`ImportIPCMmap`、`ScanIPC`、`ImportEdges`、`ImportTemporalEdges`、`ImportTypedEdges`、`ImportCSR`、`ImportArrowBatch`、`LoadFeaturesCSV`、`LoadFeaturesCSVWithOptions`、`ScanFeaturesCSV`、`LoadFeaturesParquet`、`EncodeFeaturesCSR`、`LoadVectors`、`LoadVectorsPG`、`BuildFromKernelJSON`、`NewImplicitGraph`、`OpenMetaStore`、`CompactToIPC`、`ExportPG`、`ExportNodeScoresPG`、`ExportNodeLabelsPG`。
-- **`(*Graph)` 方法**：`IsDiskScanned`、`Degree`、`HasEdge`、`Neighbors`、`NodeNames`、`DegreeHistogram`、`Subgraph`、`InducedSubgraph`、`FilterEdges`、`FilterTimeWindow`、`Transpose`、`AddEdges`、`AddTemporalEdges`、`AddTypedEdges`、`SetNodeTypes`、`RemoveEdges`、`PendingDeltaEdges`、`Compact`、`CompactToIPC`、`FilterNodesRoaring`、`SubgraphRoaring`、`BFSRoaring`、`PageRankRoaring`、`PPRRoaring`、`LeidenRoaring`、`ContextSubgraphJSON`、`CausalSubgraphJSON`、`DegreeCentrality`、`EigenvectorCentrality`、`KatzCentrality`、`PageRank`、`PPR`、`HITS`、`BetweennessCentrality`、`ClosenessCentrality`、`HarmonicCentrality`、`BFS`、`SSSP`、`BellmanFord`、`AStar`、`KShortestPaths`、`WCC`、`SCC`、`Toposort`、`FindCycle`、`MST`、`SteinerTree`、`ArticulationPoints`、`Bridges`、`Leiden`、`Louvain`、`LPA`、`KCore`、`KTruss`、`Triangles`、`ClusteringCoefficient`、`MaxFlow`、`MaxWeightMatching`、`GreedyColoring`、`LinkPrediction`、`ERGMFit`、`ERGMSimulate`、`MapEdgesKernelJSON`、`PropagateJSON`、`LayoutForceAtlas2`、`ExportCSV`、`ExportGraphAr`、`ExportIPC`、`ExportPG`、`ExportNodeScoresPG`、`ExportNodeLabelsPG`、`ExportArrowCSR`、`ExportHTML`、`Close`。
+- **`(*Graph)` 方法**：`IsDiskScanned`、`Degree`、`HasEdge`、`Neighbors`、`NodeNames`、`DegreeHistogram`、`Subgraph`、`InducedSubgraph`、`FilterEdges`、`FilterTimeWindow`、`Transpose`、`AddEdges`、`AddTemporalEdges`、`AddTypedEdges`、`SetNodeTypes`、`RemoveEdges`、`PendingDeltaEdges`、`Compact`、`CompactToIPC`、`FilterNodesRoaring`、`SubgraphRoaring`、`BFSRoaring`、`PageRankRoaring`、`PPRRoaring`、`LeidenRoaring`、`ContextSubgraphJSON`、`CausalSubgraphJSON`、`DegreeCentrality`、`EigenvectorCentrality`、`KatzCentrality`、`PageRank`、`PPR`、`HITS`、`BetweennessCentrality`、`ClosenessCentrality`、`HarmonicCentrality`、`BFS`、`SSSP`、`BellmanFord`、`AStar`、`KShortestPaths`、`WCC`、`SCC`、`Toposort`、`FindCycle`、`MST`、`SteinerTree`、`ArticulationPoints`、`Bridges`、`Leiden`、`Louvain`、`LPA`、`KCore`、`KTruss`、`Triangles`、`ClusteringCoefficient`、`MaxFlow`、`MaxWeightMatching`、`GreedyColoring`、`LinkPrediction`、`ERGMFit`、`ERGMGof`、`ERGMSimulate`、`MapEdgesKernelJSON`、`PropagateJSON`、`LayoutForceAtlas2`、`ExportCSV`、`ExportGraphAr`、`ExportIPC`、`ExportPG`、`ExportNodeScoresPG`、`ExportNodeLabelsPG`、`ExportArrowCSR`、`ExportHTML`、`Close`。
 - **`(*MetaStore)` 方法**：`InternNodes`、`InternSpaceNodes`、`ResolveSpaceNodes`、`LookupID`、`LookupKey`、`NumNodes`、`SetWatermark`、`GetWatermark`、`Close`。

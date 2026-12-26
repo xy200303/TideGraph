@@ -39,9 +39,9 @@ pub use topk_heap::{
 };
 pub use types::{
     BellmanFordResult, ColoringResult, CommunityResult, EntityAllReduceHook, ErgmFitOpts,
-    ErgmFitResult, ErgmMethod, ErgmSimulateOpts, ErgmTerm, ErgmTermEstimate, HitsResult,
-    ImplicitPprResult, KTrussResult, LinkPredictionMetric, MatchingResult, MaxFlowResult,
-    PageRankResult, QualityObjective, ShortestPath, SimilarityMode, TriangleResult, TrussEdge,
-    UNREACHABLE_HOP, VectorPrecision, compact_labels_inplace, f16_bits_to_f32, f32_to_f16_bits,
-    pack_f16x2_rows,
+    ErgmFitResult, ErgmGofBin, ErgmGofOpts, ErgmGofResult, ErgmMethod, ErgmSimulateOpts, ErgmTerm,
+    ErgmTermEstimate, HitsResult, ImplicitPprResult, KTrussResult, LinkPredictionMetric,
+    MatchingResult, MaxFlowResult, PageRankResult, QualityObjective, ShortestPath, SimilarityMode,
+    TriangleResult, TrussEdge, UNREACHABLE_HOP, VectorPrecision, compact_labels_inplace,
+    f16_bits_to_f32, f32_to_f16_bits, pack_f16x2_rows,
 };

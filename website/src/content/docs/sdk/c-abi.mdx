@@ -1,15 +1,15 @@
 ---
 title: "7.5 C99 ABI 规范"
-description: include/tidegraph.h 全部 143 个纯 C99 导出函数、状态码、内存释放契约与 Arrow C Data Interface 零拷贝规范。
+description: include/tidegraph.h 全部 144 个纯 C99 导出函数、状态码、内存释放契约与 Arrow C Data Interface 零拷贝规范。
 ---
 
-`crates/ffi`（`tg-ffi`）编译产出纯 C99 兼容动态库与静态库（`libtidegraph_ffi`，头文件 [`include/tidegraph.h`](https://github.com/xy200303/TideGraph/blob/main/include/tidegraph.h)）。`scripts/check_abi.py` 在每次 CI 构建时逐符号比对头文件、`crates/ffi/src/lib.rs` 与 Go SDK 内置头文件副本，确保 **143 个导出函数** 100% 同步。
+`crates/ffi`（`tg-ffi`）编译产出纯 C99 兼容动态库与静态库（`libtidegraph_ffi`，头文件 [`include/tidegraph.h`](https://github.com/xy200303/TideGraph/blob/main/include/tidegraph.h)）。`scripts/check_abi.py` 在每次 CI 构建时逐符号比对头文件、`crates/ffi/src/lib.rs` 与 Go SDK 内置头文件副本，确保 **144 个导出函数** 100% 同步。
 
 任何具备 C FFI 的语言（C、C++、Go、Zig、Rust、Julia、Java Project Panama、Node-API、C# P/Invoke）均可直接调用。
 
 ## 7.5.1 异常安全与内存所有权四条铁律
 
-1. **绝不跨 FFI 边界崩溃栈展开**：全部 143 个 `extern "C"` 函数内部均由 `std::panic::catch_unwind` 保护。错误返回非零 `TgStatus`，线程局部详细错误信息通过 `tg_last_error_message()` 读取（无需释放该返回指针）。
+1. **绝不跨 FFI 边界崩溃栈展开**：全部 144 个 `extern "C"` 函数内部均由 `std::panic::catch_unwind` 保护。错误返回非零 `TgStatus`，线程局部详细错误信息通过 `tg_last_error_message()` 读取（无需释放该返回指针）。
 2. **句柄谁申请谁释放**：`TgGraph*` -> `tg_graph_free`；`TgFeatureSet*` -> `tg_features_free`；`TgVectorSet*` -> `tg_vectors_free`；`TgImplicitGraph*` -> `tg_implicit_graph_free`；`TgMetaStore*` -> `tg_meta_store_free`（全部对 `NULL` 安全幂等）。
 3. **动态缓冲区配对释放**：`TgByteBuffer` / `TgF32Buffer` / `TgU32Buffer` / `TgU64Buffer` 用完调用对应 `tg_*_buffer_free`；动态分配的 `char*` JSON/字符串调用 `tg_string_free`；字符串数组 `char**` 调用 `tg_node_names_free(names, count)`。
 4. **零拷贝视图生命周期**：`tg_graph_as_raw_csr` 返回裸指针借用 `TgGraph` 内部数组；`tg_graph_export_arrow_csr` 填充标准 `ArrowArray` / `ArrowSchema` 结构体（用完调用结构体自带的 `array.release(&array)` 回调）。
@@ -135,7 +135,7 @@ TgStatus tg_graph_causal_subgraph_json(const TgGraph* graph, const char* opts_js
 
 ---
 
-## 7.5.6 36 个内置图挖掘算子、ERGM 与二部游走（36 个符号）
+## 7.5.6 37 个内置图挖掘算子、ERGM 与二部游走（37 个符号）
 
 ```c
 // TgLinkPredictionMetric: TG_LINK_PRED_COMMON_NEIGHBORS(0), JACCARD(1),
@@ -181,9 +181,10 @@ TgStatus tg_graph_max_weight_matching(const TgGraph* g, bool max_cardinality, Tg
 TgStatus tg_graph_greedy_coloring(const TgGraph* g, TgEngine engine, uint32_t* out_num_colors, TgU32Buffer* out_colors);
 TgStatus tg_graph_link_prediction(const TgGraph* g, const uint32_t* src_ids, const uint32_t* dst_ids, size_t num_pairs, TgLinkPredictionMetric metric, TgEngine engine, TgF32Buffer* out_scores);
 
-// 指数随机图模型 ERGM 参数推断与 TNT 马尔可夫链网络仿真 (2)
+// 指数随机图模型 ERGM 参数推断、拟合优度诊断与 TNT 马尔可夫链网络仿真 (3)
 TgStatus tg_graph_ergm_fit_json(const TgGraph* g, const char* opts_json, TgEngine engine, char** out_result_json);
 TgStatus tg_graph_ergm_simulate_json(const TgGraph* g, const char* opts_json, TgEngine engine, TgGraph** out_graph);
+TgStatus tg_graph_ergm_gof_json(const TgGraph* g, const char* opts_json, TgEngine engine, char** out_result_json);
 ```
 
 ---

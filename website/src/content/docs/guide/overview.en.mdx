@@ -7,7 +7,7 @@ TideGraph is a high-performance graph construction and analytics engine written 
 
 It focuses on two everyday engineering tasks:
 1. **Turning raw features or embeddings into a graph**: If you start with item-tag tables, user-event logs, or `pgvector` embeddings rather than explicit edges, TideGraph computes each node's Top-K neighbors directly in memory or disk tiles without ever building a giant `N × N` similarity matrix.
-2. **Running fast graph analytics, statistical inference, and clean subgraph extraction**: TideGraph ships 37 native CSR operators (PageRank, PPR, HITS, BFS, SSSP, Bellman-Ford, Yen Top-K paths, WCC, SCC, Dinic max-flow, Edmonds Blossom matching, Leiden, Louvain, K-Core, K-Truss, Triangles, and native Exponential Random Graph Model inference `ergm_fit` / `ergm_simulate`), bounded GraphRAG subgraph extraction (`context_subgraph`), monotonic temporal causal tracing (`causal_subgraph`), custom edge and message-passing rules, and one-line WebGL2 Nebula Atlas interactive HTML visualization.
+2. **Running fast graph analytics, statistical inference, and clean subgraph extraction**: TideGraph ships 38 native CSR operators (PageRank, PPR, HITS, BFS, SSSP, Bellman-Ford, Yen Top-K paths, WCC, SCC, Dinic max-flow, Edmonds Blossom matching, Leiden, Louvain, K-Core, K-Truss, Triangles, and native Exponential Random Graph Model inference & Goodness-of-Fit diagnostics `ergm_fit` / `ergm_gof` / `ergm_simulate`), bounded GraphRAG subgraph extraction (`context_subgraph`), monotonic temporal causal tracing (`causal_subgraph`), custom edge and message-passing rules, and one-line WebGL2 Nebula Atlas interactive HTML visualization.
 
 ## 1.1.1 When Should You Use TideGraph? (Solving Peer Pain Points)
 
@@ -32,7 +32,7 @@ Every SDK follows the same naming pattern. You never have to create a boilerplat
 | **`load_*` / `encode_*`** | Load raw sparse node features or dense embeddings before building a graph | `load_features_csv`, `load_features_parquet`, `encode_features_slice`, `load_vectors`, `load_vectors_pg` |
 | **`build_*`** | Compute a new Top-K `Graph` from features, embeddings, or a custom rule | `build_jaccard`, `build_minhash`, `build_cosine_knn`, `build_edges` (`build_from_kernel` in Rust/Go/C++) |
 | **`export_*`** | Save graph edges, node scores/labels, or standalone WebGL HTML | `export_csv`, `export_pg`, `export_node_scores_pg`, `export_node_labels_pg`, `export_graphar`, `export_ipc`, `export_html` |
-| **`Graph` methods** | Query neighbors, apply live delta edits, extract subgraphs, or run 37 operators (including ERGM) | `num_nodes`, `neighbors`, `add_edges`, `subgraph`, `context_subgraph`, `causal_subgraph`, `pagerank`, `ppr`, `bfs`, `sssp`, `leiden`, `k_core`, `k_truss`, `ergm_fit`, `ergm_simulate`, `propagate`, etc. |
+| **`Graph` methods** | Query neighbors, apply live delta edits, extract subgraphs, or run 38 operators (including ERGM & GOF) | `num_nodes`, `neighbors`, `add_edges`, `subgraph`, `context_subgraph`, `causal_subgraph`, `pagerank`, `ppr`, `bfs`, `sssp`, `leiden`, `k_core`, `k_truss`, `ergm_fit`, `ergm_gof`, `ergm_simulate`, `propagate`, etc. |
 
 ## 1.1.3 Side-by-Side Across All Four Languages
 

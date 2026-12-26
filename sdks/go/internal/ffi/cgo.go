@@ -2149,3 +2149,18 @@ func GraphERGMSimulateJSON(ptr unsafe.Pointer, optsJSON string, engine int) (Gra
 	}
 	return wrapGraph(out), nil
 }
+
+func GraphERGMGofJSON(ptr unsafe.Pointer, optsJSON string, engine int) (string, error) {
+	cOpts := C.CString(optsJSON)
+	defer C.free(unsafe.Pointer(cOpts))
+	var rawOut *C.char
+	st := C.tg_graph_ergm_gof_json(graphPtr(ptr), cOpts, C.TgEngine(engine), &rawOut)
+	if st != C.TG_STATUS_OK {
+		return "", statusErr(st)
+	}
+	if rawOut == nil {
+		return "{}", nil
+	}
+	defer C.tg_string_free(rawOut)
+	return C.GoString(rawOut), nil
+}

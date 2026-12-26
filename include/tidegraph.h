@@ -10,8 +10,8 @@
 /* Library version. scripts/check_versions.py keeps it equal to the workspace Cargo.toml. */
 #define TG_VERSION_MAJOR 0
 #define TG_VERSION_MINOR 5
-#define TG_VERSION_PATCH 6
-#define TG_VERSION_STRING "0.5.6"
+#define TG_VERSION_PATCH 7
+#define TG_VERSION_STRING "0.5.7"
 
 #ifdef __cplusplus
 extern "C" {
@@ -1113,6 +1113,13 @@ TgStatus tg_graph_ergm_simulate_json(
     const char* opts_json,
     TgEngine engine,
     TgGraph** out_sim_graph
+);
+
+TgStatus tg_graph_ergm_gof_json(
+    const TgGraph* graph,
+    const char* opts_json,
+    TgEngine engine,
+    char** out_result_json
 );
 
 void tg_graph_free(TgGraph* graph);

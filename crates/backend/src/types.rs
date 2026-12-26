@@ -730,6 +730,14 @@ pub struct ErgmTermEstimate {
     /// Standardized MCMC simulation bias $(\bar{g}_k(\hat{\theta}) - g_k(y_{\text{obs}})) / \text{SD}(g_k)$
     /// (`Some` for `McmcMle`, `None` for `Mple`; `|t| < 0.15` indicates strong MCMC convergence).
     pub mcmc_t_ratio: Option<f64>,
+    /// Pooled within-chain lag-1 sample autocorrelation $\rho_1 \in [-1, 1]$ across thinned MCMC draws
+    /// (`Some` for `McmcMle`, `None` for `Mple`; `|\rho_1| < 0.4` indicates adequate thinning).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcmc_lag1_autocorr: Option<f64>,
+    /// Effective MCMC sample size $\text{ESS} \in [1, S]$ estimated from within-chain lag-1 autocorrelation
+    /// (`Some` for `McmcMle`, `None` for `Mple`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcmc_ess: Option<f64>,
 }
 
 /// Complete statistical output of [`AnalyticsPlugin::ergm_fit`].
@@ -796,4 +804,148 @@ impl ErgmSimulateOpts {
             seed: default_ergm_seed(),
         }
     }
+}
+
+fn default_ergm_gof_nsim() -> usize {
+    100
+}
+fn default_ergm_gof_interval() -> usize {
+    512
+}
+fn default_ergm_gof_max_deg_bin() -> usize {
+    16
+}
+fn default_ergm_gof_max_esp_bin() -> usize {
+    12
+}
+fn default_ergm_gof_max_dist_bin() -> usize {
+    10
+}
+fn default_true_flag() -> bool {
+    true
+}
+
+/// Configuration options for ERGM Goodness-of-Fit diagnostics (`ergm_gof`, Hunter-Goodreau-Handcock 2008).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ErgmGofOpts {
+    /// Sufficient-statistic terms $g_1(y), \dots, g_p(y)$.
+    pub terms: Vec<ErgmTerm>,
+    /// Fitted parameter vector $\hat{\theta} \in \mathbb{R}^p$ (`theta.len() == terms.len()`).
+    pub theta: Vec<f64>,
+    /// Number of synthetic networks simulated across parallel TNT Markov chains (`>= 2`).
+    #[serde(default = "default_ergm_gof_nsim")]
+    pub nsim: usize,
+    /// Initial TNT burn-in proposals per parallel chain before collecting GOF draws.
+    #[serde(default = "default_ergm_burn_in")]
+    pub burn_in: usize,
+    /// Proposal thinning interval between consecutive GOF graph draws on each chain.
+    #[serde(default = "default_ergm_gof_interval")]
+    pub interval: usize,
+    /// Number of parallel Rayon TNT Markov chains.
+    #[serde(default = "default_ergm_chains")]
+    pub mcmc_chains: usize,
+    /// Tail cap bin for degree histograms (`0..max_degree_bin` plus `">={max_degree_bin}"`).
+    #[serde(default = "default_ergm_gof_max_deg_bin")]
+    pub max_degree_bin: usize,
+    /// Tail cap bin for edgewise shared partners (`0..max_esp_bin` plus `">={max_esp_bin}"`).
+    #[serde(default = "default_ergm_gof_max_esp_bin")]
+    pub max_esp_bin: usize,
+    /// Tail cap bin for geodesic shortest-path hop distances (`1..max_distance_bin`, `">={max_distance_bin}"`, `"unreachable"`).
+    #[serde(default = "default_ergm_gof_max_dist_bin")]
+    pub max_distance_bin: usize,
+    /// Whether to evaluate geodesic shortest-path distance distribution (`"distance"`).
+    #[serde(default = "default_true_flag")]
+    pub include_distance: bool,
+    /// Number of BFS source pivots per graph for `"distance"` (`0` runs exact all-sources BFS when
+    /// `N <= 512` and `128` stratified pivots scaled unbiasedly to total dyads when `N > 512`).
+    #[serde(default)]
+    pub distance_pivots: usize,
+    /// Start all chains from the observed graph (`true`) or mix observed and independent baseline density starts (`false`).
+    #[serde(default)]
+    pub start_from_observed: bool,
+    /// Deterministic PRNG seed.
+    #[serde(default = "default_ergm_seed")]
+    pub seed: u64,
+}
+
+impl ErgmGofOpts {
+    /// Construct default [`ErgmGofOpts`] (`nsim = 100`, `burn_in = 20_000`, `interval = 512`, `mcmc_chains = 8`).
+    pub fn new(terms: Vec<ErgmTerm>, theta: Vec<f64>) -> Self {
+        Self {
+            terms,
+            theta,
+            nsim: default_ergm_gof_nsim(),
+            burn_in: default_ergm_burn_in(),
+            interval: default_ergm_gof_interval(),
+            mcmc_chains: default_ergm_chains(),
+            max_degree_bin: default_ergm_gof_max_deg_bin(),
+            max_esp_bin: default_ergm_gof_max_esp_bin(),
+            max_distance_bin: default_ergm_gof_max_dist_bin(),
+            include_distance: true,
+            distance_pivots: 0,
+            start_from_observed: false,
+            seed: default_ergm_seed(),
+        }
+    }
+}
+
+/// One Goodness-of-Fit diagnostic bin comparing observed network structure against `nsim` simulated ERGM draws.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ErgmGofBin {
+    /// Diagnostic family: `"model"`, `"degree"`, `"out_degree"`, `"in_degree"`, `"esp"`, or `"distance"`.
+    pub category: String,
+    /// Human-readable bin label (e.g. `"edges"`, `"deg=2"`, `"esp=1"`, `"dist=3"`, `"unreachable"`).
+    pub label: String,
+    /// Non-negative bin index within `category` (`u32::MAX` for `"unreachable"`).
+    pub bin_index: u32,
+    /// Observed count or statistic on the input graph.
+    pub observed: f64,
+    /// Mean across `nsim` simulated ERGM graphs.
+    pub sim_mean: f64,
+    /// Sample standard deviation across `nsim` simulated ERGM graphs.
+    pub sim_sd: f64,
+    /// Minimum across `nsim` simulated ERGM graphs.
+    pub sim_min: f64,
+    /// 2.5th percentile (lower bound of 95% Monte Carlo confidence envelope).
+    pub sim_q025: f64,
+    /// Median (50th percentile) across `nsim` simulated ERGM graphs.
+    pub sim_median: f64,
+    /// 97.5th percentile (upper bound of 95% Monte Carlo confidence envelope).
+    pub sim_q975: f64,
+    /// Maximum across `nsim` simulated ERGM graphs.
+    pub sim_max: f64,
+    /// Standardized simulation deviation `(sim_mean - observed) / sim_sd`.
+    pub z_score: f64,
+    /// Two-sided empirical Monte Carlo $p$-value `min(1.0, 2 * min(P(sim <= obs), P(sim >= obs)))`
+    /// (`p_value >= 0.05` indicates no significant discrepancy between observed and simulated structure).
+    pub p_value: f64,
+}
+
+/// Complete Goodness-of-Fit diagnostic report produced by [`AnalyticsPlugin::ergm_gof`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ErgmGofResult {
+    /// Number of simulated synthetic networks evaluated.
+    pub nsim: usize,
+    /// TNT burn-in proposals executed per chain.
+    pub burn_in: usize,
+    /// TNT thinning proposals executed between draws.
+    pub interval: usize,
+    /// Number of vertices $N$ in the evaluated simple graph.
+    pub num_nodes: usize,
+    /// Number of unique non-self edges $|E|$ in the observed graph.
+    pub num_edges: usize,
+    /// Whether the evaluated graph is directed.
+    pub is_directed: bool,
+    /// Always `true` (`OpPrecision::StatisticalEstimator`).
+    pub is_approximate: bool,
+    /// Human-readable description of the MCMC simulation & geodesic evaluation regime.
+    pub precision_note: String,
+    /// Worst `|z_score|` (`|t-ratio|`) across `"model"` sufficient statistics (`< 0.15` indicates strong MCMC centering).
+    pub max_model_abs_t_ratio: f64,
+    /// Minimum Monte Carlo `p_value` across auxiliary structural GOF bins (`degree` / `esp` / `distance`).
+    pub min_p_value: f64,
+    /// Fraction (`0.0..=1.0`) of auxiliary structural GOF bins with empirical `p_value >= 0.05`.
+    pub pass_rate_05: f64,
+    /// Ordered diagnostic bins across `"model"`, `"degree"` (or `"out_degree"` + `"in_degree"`), `"esp"`, and `"distance"`.
+    pub bins: Vec<ErgmGofBin>,
 }
