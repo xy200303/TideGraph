@@ -3,9 +3,10 @@
 use super::{BackendCache, DiskGraphCatalog, Error, Graph, GraphBacking, Result};
 use std::{path::Path, sync::Arc};
 use tg_core::{
-    CancellationToken, CatalogSource, EdgeIdentity, GraphEdit, Headroom, Resource,
-    dynamic::FullDeltaEdge,
+    CancellationToken, CatalogSource, EdgeIdentity, GraphEdit, Headroom, RecordBatch, Resource,
+    dynamic::FullDeltaEdge, export_graph_ipc,
 };
+use tg_model::Fragment;
 
 /// Completed immutable files and the exact parent from which they were written.
 pub struct DiskCompaction {
@@ -132,4 +133,119 @@ impl Graph {
         self.cache = BackendCache::new();
         Ok(())
     }
+}
+
+impl Graph {
+    /// Explicitly compact buffered delta insertions and tombstones into the base 64B-aligned CSR.
+    pub fn compact(&mut self) -> Result<()> {
+        match &mut self.backing {
+            GraphBacking::InMemory { state } => {
+                // Physical compaction leaves the logical snapshot unchanged.
+                state.compact_now()
+            }
+            GraphBacking::DiskScanned { catalog } if catalog.has_pending_changes() => Err(Error::InvalidArgument(
+                "disk compaction needs a fresh IPC destination, use compact_to_ipc or prepare_disk_compaction".into(),
+            )),
+            GraphBacking::DiskScanned { .. } => Ok(()),
+        }
+    }
+
+    /// Stream a single-pass two-pointer linear merge of the base CSR and any pending delta
+    /// insertions/tombstones directly to 64-byte aligned Arrow IPC files (`<path>.indptr.arrow`,
+    /// `<path>.edges.arrow`) without duplicating the base CSR in memory.
+    pub fn compact_to_ipc(&self, path: &Path) -> Result<()> {
+        match &self.backing {
+            GraphBacking::InMemory { state } => {
+                if let Some(snap) = state.compacted_snapshot.get() {
+                    return export_graph_ipc(&snap.csr, path);
+                }
+                state.delta.compact_to_ipc(&state.base_fragment.csr, path)
+            }
+            GraphBacking::DiskScanned { catalog } => catalog.export_ipc(path),
+        }
+    }
+
+    /// Only a mutable resident overlay requires constructing a complete CSR
+    /// before a consumer can pin its contents. Disk batches are already sealed.
+    pub(crate) fn needs_csr_compaction(&self) -> bool {
+        matches!(&self.backing,GraphBacking::InMemory {state} if state.compacted_snapshot.get().is_none() && !state.delta.is_empty())
+    }
+
+    /// Number of uncompacted delta upsert and tombstone entries currently buffered.
+    pub fn pending_delta_edges(&self) -> usize {
+        match &self.backing {
+            GraphBacking::InMemory { state } => {
+                if state.compacted_snapshot.get().is_some() {
+                    0
+                } else {
+                    state.delta.pending_entries()
+                }
+            }
+            GraphBacking::DiskScanned { catalog } => catalog.pending_delta_edges(),
+        }
+    }
+
+    /// Configure the buffered delta entry threshold triggering automatic background CSR compaction.
+    pub fn set_auto_compact_threshold(&mut self, threshold_edges: usize) {
+        if let GraphBacking::InMemory { state } = &mut self.backing {
+            state.auto_compact_threshold_edges = threshold_edges.max(1);
+        }
+    }
+
+    /// Attach or replace multi-column Apache Arrow vertex properties (`num_rows == num_nodes`).
+    pub fn set_node_properties(&mut self, batch: Option<RecordBatch>) -> Result<()> {
+        self.compact()?;
+        match &mut self.backing {
+            GraphBacking::InMemory { state } => {
+                let updated = state
+                    .base_fragment
+                    .csr
+                    .as_ref()
+                    .clone()
+                    .with_node_properties(batch)?;
+                state.base_fragment = Fragment::from_single_csr(Arc::new(updated));
+                Ok(())
+            }
+            GraphBacking::DiskScanned { .. } => Err(Error::InvalidArgument(
+                "set_node_properties requires an InMemory graph".into(),
+            )),
+        }
+    }
+
+    /// Builder-style attachment of multi-column Apache Arrow vertex properties.
+    pub fn with_node_properties(mut self, batch: Option<RecordBatch>) -> Result<Self> {
+        self.set_node_properties(batch)?;
+        Ok(self)
+    }
+
+    /// Attach or replace multi-column Apache Arrow edge properties (`num_rows == num_edges`).
+    pub fn set_edge_properties(&mut self, batch: Option<RecordBatch>) -> Result<()> {
+        self.compact()?;
+        match &mut self.backing {
+            GraphBacking::InMemory { state } => {
+                let updated = state
+                    .base_fragment
+                    .csr
+                    .as_ref()
+                    .clone()
+                    .with_edge_properties(batch)?;
+                state.base_fragment = Fragment::from_single_csr(Arc::new(updated));
+                Ok(())
+            }
+            GraphBacking::DiskScanned { .. } => Err(Error::InvalidArgument(
+                "set_edge_properties requires an InMemory graph".into(),
+            )),
+        }
+    }
+
+    /// Builder-style attachment of multi-column Apache Arrow edge properties.
+    pub fn with_edge_properties(mut self, batch: Option<RecordBatch>) -> Result<Self> {
+        self.set_edge_properties(batch)?;
+        Ok(self)
+    }
+}
+
+/// Stream a single-pass linear merge of `graph`'s base CSR and pending delta mutations directly into Arrow IPC files.
+pub fn compact_to_ipc(graph: &Graph, ipc_path: &Path) -> Result<()> {
+    graph.compact_to_ipc(ipc_path)
 }

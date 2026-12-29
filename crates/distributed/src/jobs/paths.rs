@@ -1,6 +1,7 @@
 //! The controller routes nonempty batch receipts and reduces activity.
 //! Vertex IDs and distances cross the controller only in the final export.
-use super::{ClusterMode, DistributedClusterPlugin, fanout_peers};
+use crate::cluster::{ClusterMode, DistributedClusterPlugin};
+use crate::coordinator::fanout_peers;
 use crate::{
     PullStats,
     memory::reserve,
@@ -13,7 +14,7 @@ use tg_core::{Error, Result};
 use tg_model::GraphView;
 
 impl DistributedClusterPlugin {
-    pub(super) fn run_paths<T>(
+    pub(crate) fn run_paths<T>(
         &self,
         g: &GraphView<'_>,
         source: u32,

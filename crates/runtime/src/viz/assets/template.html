@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>__TG_TITLE__</title>
+<style>
+__TG_STYLE__
+</style>
+</head>
+<body data-theme="__TG_THEME__">
+<div class="atlas-app">
+  <header class="atlas-header">
+    <div class="atlas-brand">
+      <span class="atlas-brand-dot" aria-hidden="true"></span>
+      <span class="atlas-title" id="graph-title"></span>
+    </div>
+
+    <nav class="atlas-tabs" role="tablist" aria-label="图谱探索模式">
+      <button type="button" role="tab" class="atlas-tab" id="tab-overview" aria-selected="true">全景</button>
+      <button type="button" role="tab" class="atlas-tab" id="tab-ego" aria-selected="false">局部邻域</button>
+      <button type="button" role="tab" class="atlas-tab" id="tab-path" aria-selected="false">探索路径</button>
+      <button type="button" role="tab" class="atlas-tab" id="tab-super" aria-selected="false" style="display:none;">社区超图</button>
+    </nav>
+
+    <div class="atlas-header-right">
+      <div class="search-wrap">
+        <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path>
+        </svg>
+        <input
+          type="search"
+          id="search-input"
+          class="search-input"
+          placeholder="搜索节点名称或 ID"
+          aria-label="搜索节点名称或 ID"
+          autocomplete="off"
+        />
+        <span class="search-kbd" aria-hidden="true">/</span>
+        <div id="search-results" class="search-results" role="listbox"></div>
+      </div>
+
+      <button type="button" class="ghost-btn" id="btn-hubs" aria-pressed="false">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"></path>
+        </svg>
+        <span>核心枢纽</span>
+      </button>
+    </div>
+  </header>
+
+  <div class="atlas-body">
+    <main class="atlas-stage" id="stage">
+      <div id="cosmo-container"></div>
+      <canvas id="fallback-canvas"></canvas>
+      <canvas id="label-canvas"></canvas>
+
+      <div class="atlas-comm-bar" id="comm-bar" aria-label="社区筛选"></div>
+
+      <div class="stage-context-pill" id="context-pill">
+        <span id="context-pill-text"></span>
+        <button type="button" class="text-action-btn" id="btn-back-overview">返回全景</button>
+      </div>
+
+      <aside class="atlas-drawer" id="drawer" aria-label="图谱检视面板">
+        <div class="drawer-head">
+          <h2 id="drawer-title">核心枢纽</h2>
+          <button type="button" class="icon-btn" id="btn-drawer-close" aria-label="关闭面板">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6 6 18"></path><path d="m6 6 12 12"></path>
+            </svg>
+          </button>
+        </div>
+        <div class="drawer-body" id="drawer-body"></div>
+      </aside>
+
+      <footer class="atlas-dock" aria-label="画布状态与控制栏">
+        <div class="atlas-stats">
+          <i class="atlas-live-dot" id="live-dot" aria-hidden="true"></i>
+          <div class="info-wrap">
+            <button type="button" class="icon-btn" aria-label="操作与视觉说明">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4"></path><path d="M12 8h.01"></path>
+              </svg>
+            </button>
+            <div class="info-popover" role="tooltip">
+              左键拖拽平移 · 滚轮缩放深潜星系 · 按住右键拨动引力波 · 点击任意星核查看一度邻域与属性。<br />
+              白环圆点为核心拓扑节点，色彩区分社区群落，螺旋星云与桥接星流反映群落耦合密度。
+            </div>
+          </div>
+          <span class="stats-text" id="stats-receipt"></span>
+        </div>
+
+        <div class="atlas-layers" id="density-group" role="group" aria-label="图谱渲染层级">
+          <button type="button" class="atlas-layer-btn" id="layer-backbone" aria-pressed="false">
+            <span>核心骨架</span>
+            <small id="count-backbone"></small>
+          </button>
+          <button type="button" class="atlas-layer-btn" id="layer-network" aria-pressed="false">
+            <span>拓扑网络</span>
+            <small id="count-network"></small>
+          </button>
+          <button type="button" class="atlas-layer-btn" id="layer-nebula" aria-pressed="true">
+            <span>星云视图</span>
+            <small id="count-nebula"></small>
+          </button>
+        </div>
+
+        <div class="atlas-layers" role="group" aria-label="画布主题">
+          <button type="button" class="atlas-layer-btn" id="theme-dark" aria-pressed="true">
+            <span>深空</span>
+          </button>
+          <button type="button" class="atlas-layer-btn" id="theme-light" aria-pressed="false">
+            <span>浅色</span>
+          </button>
+        </div>
+
+        <label class="motion-toggle" for="btn-motion">
+          <span>动效</span>
+          <button type="button" role="switch" id="btn-motion" class="switch-btn" aria-checked="true" aria-label="开启或暂停星云动效">
+            <span class="switch-thumb"></span>
+          </button>
+        </label>
+
+        <div class="atlas-tools">
+          <div class="tune-wrap">
+            <button type="button" class="icon-btn" id="btn-tune" aria-label="视觉参数调节" aria-expanded="false">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="4" x2="4" y1="21" y2="14"></line><line x1="4" x2="4" y1="10" y2="3"></line>
+                <line x1="12" x2="12" y1="21" y2="12"></line><line x1="12" x2="12" y1="8" y2="3"></line>
+                <line x1="20" x2="20" y1="21" y2="16"></line><line x1="20" x2="20" y1="12" y2="3"></line>
+                <line x1="2" x2="6" y1="14" y2="14"></line><line x1="10" x2="14" y1="8" y2="8"></line>
+                <line x1="18" x2="22" y1="16" y2="16"></line>
+              </svg>
+            </button>
+            <div class="tune-popover" id="tune-popover" role="dialog" aria-label="渲染参数调节">
+              <div class="tune-head">
+                <span>渲染与过滤参数</span>
+                <button type="button" class="text-action-btn" id="btn-png">导出 PNG</button>
+              </div>
+              <div class="ctrl-grid">
+                <label class="ctrl-row">
+                  <span>节点尺寸</span>
+                  <input type="range" id="ctrl-size" min="0.5" max="2.4" step="0.1" value="1.0" />
+                  <span class="ctrl-val" id="val-size">1.0×</span>
+                </label>
+                <label class="ctrl-row">
+                  <span>连边透明度</span>
+                  <input type="range" id="ctrl-alpha" min="0.03" max="0.85" step="0.02" value="0.22" />
+                  <span class="ctrl-val" id="val-alpha">0.22</span>
+                </label>
+                <label class="ctrl-row">
+                  <span>边权重下限</span>
+                  <input type="range" id="ctrl-weight" min="0" max="1" step="0.01" value="0" />
+                  <span class="ctrl-val" id="val-weight">0.00</span>
+                </label>
+                <label class="ctrl-row">
+                  <span>标签密度</span>
+                  <input type="range" id="ctrl-labels" min="0" max="44" step="2" value="24" />
+                  <span class="ctrl-val" id="val-labels">24</span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <button type="button" class="icon-btn" id="btn-zoom-out" aria-label="缩小">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 12h14"></path>
+            </svg>
+          </button>
+          <button type="button" class="icon-btn" id="btn-zoom-in" aria-label="放大">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 12h14"></path><path d="M12 5v14"></path>
+            </svg>
+          </button>
+          <button type="button" class="icon-btn" id="btn-fit" aria-label="回到中心">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="2" x2="5" y1="12" y2="12"></line><line x1="19" x2="22" y1="12" y2="12"></line>
+              <line x1="12" x2="12" y1="2" y2="5"></line><line x1="12" x2="12" y1="19" y2="22"></line>
+              <circle cx="12" cy="12" r="7"></circle><circle cx="12" cy="12" r="3"></circle>
+            </svg>
+          </button>
+        </div>
+      </footer>
+    </main>
+  </div>
+</div>
+
+<script type="application/json" id="tg-graph-data">__TG_JSON_DATA__</script>
+<script type="module">
+__TG_SCRIPT__
+</script>
+</body>
+</html>

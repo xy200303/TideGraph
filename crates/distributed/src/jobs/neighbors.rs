@@ -1,6 +1,7 @@
 //! No vertex column in the step command. Each phase reduces scalar
 //! reports. Final columns are consumed in partition order, one page at a time.
-use super::{ClusterMode, DistributedClusterPlugin, fanout_peers};
+use crate::cluster::{ClusterMode, DistributedClusterPlugin};
+use crate::coordinator::{fanout_peers, symmetric_peers};
 use crate::{
     PullStats,
     neighbors::{Action, Algorithm, Report, Request, Values, Worker},
@@ -13,7 +14,7 @@ use tg_core::{Error, Result};
 use tg_model::GraphView;
 
 impl DistributedClusterPlugin {
-    pub(super) fn run_neighbors(
+    pub(crate) fn run_neighbors(
         &self,
         g: &GraphView<'_>,
         algorithm: Algorithm,
@@ -55,7 +56,7 @@ impl DistributedClusterPlugin {
             }
             ClusterMode::TcpPeers { pool } => {
                 let (job, _guard, metas) = self.install_tcp_shards(pool, g)?;
-                let adjacent = super::symmetric_peers(&metas, job, pool.len(), n)?;
+                let adjacent = symmetric_peers(&metas, job, pool.len(), n)?;
                 let call = |rank, req: &Request| {
                     pool.call(
                         rank,

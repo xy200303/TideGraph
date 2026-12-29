@@ -1,9 +1,8 @@
 //! Select one partition installation path per job. Successful installations
 //! return a guard to the algorithm driver. Partial installations release here.
-mod cleanup;
-pub(super) use cleanup::{RemoteJobGuard, controls};
 
-use super::{DistributedClusterPlugin, fanout_items, fanout_peers, next_job_id};
+use super::{RemoteJobGuard, fanout_items, fanout_peers, next_job_id};
+use crate::cluster::DistributedClusterPlugin;
 use crate::partitioner::{
     GraphPartitionShard, Partitioner, RangePartitioner, disk, load_partition_shard_from_catalog,
 };
@@ -14,7 +13,7 @@ use tg_model::{GraphStorageView, GraphView};
 
 impl DistributedClusterPlugin {
     /// Build `world_size` local partition shards without materializing full `DiskScanned` graphs.
-    pub(super) fn build_inproc_shards(
+    pub(crate) fn build_inproc_shards(
         &self,
         g: &GraphView<'_>,
     ) -> Result<Vec<GraphPartitionShard>> {
@@ -34,7 +33,7 @@ impl DistributedClusterPlugin {
 
     /// One bounded control request and receipt per worker. Direct reads
     /// are verified as a group before the first algorithm command.
-    pub(super) fn mount_all(
+    pub(crate) fn mount_all(
         &self,
         pool: &PeerConnectionPool,
         job: u64,
@@ -58,7 +57,7 @@ impl DistributedClusterPlugin {
     }
 
     /// Select a single installation path before any worker receives data.
-    pub(super) fn install_tcp_shards<'a>(
+    pub(crate) fn install_tcp_shards<'a>(
         &'a self,
         pool: &'a PeerConnectionPool,
         g: &GraphView<'_>,
