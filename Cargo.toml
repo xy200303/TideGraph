@@ -1,10 +1,12 @@
 [workspace]
 resolver = "3"
-exclude = ["sdks/python"]
+exclude = ["sdks/python", "benchmarks"]
 members = [
     "crates/tidegraph",
     "crates/core",
     "crates/model",
+    "crates/statistics",
+    "crates/statistics-cpu",
     "crates/backend",
     "crates/kernels-cpu",
     "crates/kernels-gpu",
@@ -19,6 +21,8 @@ default-members = [
     "crates/tidegraph",
     "crates/core",
     "crates/model",
+    "crates/statistics",
+    "crates/statistics-cpu",
     "crates/backend",
     "crates/kernels-cpu",
     "crates/analytics-cpu",
@@ -31,7 +35,7 @@ default-members = [
 [workspace.package]
 version = "0.5.7"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.89"
 license = "Apache-2.0 OR MIT"
 authors = ["TideGraph Contributors"]
 repository = "https://github.com/xy200303/TideGraph"
@@ -45,6 +49,7 @@ ahash = "0.8"
 arc-swap = "1.7"
 arrow = { version = "54", default-features = false, features = ["ipc", "ffi"] }
 arrow-array = { version = "54", default-features = false }
+arrow-select = { version = "54", default-features = false }
 arrow-buffer = { version = "54", default-features = false }
 arrow-flight = { version = "54", default-features = false }
 arrow-ipc = { version = "54", default-features = false }
@@ -53,6 +58,9 @@ bitflags = "2.6"
 bytemuck = { version = "1.19", features = ["derive"] }
 bytes = "1"
 csv = "1.3"
+csv-core = "0.1.13"
+libc = "0.2"
+windows-sys = "0.61"
 cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-12000"] }
 fast-float2 = "0.2"
 futures-core = "0.3"
@@ -63,6 +71,7 @@ http = "1"
 http-body = "1"
 memchr = "2.7"
 memmap2 = "0.9"
+lru = { version = "=0.19.2", default-features = false }
 mimalloc = { version = "0.1", default-features = false }
 object_store = { version = "0.11", default-features = false, features = ["aws", "http"] }
 parquet = { version = "54", default-features = false, features = ["arrow", "snap", "flate2"] }
@@ -89,6 +98,8 @@ zeroize = "1.8"
 
 tg-core = { version = "0.5.7", path = "crates/core" }
 tg-model = { version = "0.5.7", path = "crates/model" }
+tg-statistics = { version = "0.5.7", path = "crates/statistics" }
+tg-statistics-cpu = { version = "0.5.7", path = "crates/statistics-cpu" }
 tg-backend = { version = "0.5.7", path = "crates/backend" }
 tg-kernels-cpu = { version = "0.5.7", path = "crates/kernels-cpu" }
 tg-kernels-gpu = { version = "0.5.7", path = "crates/kernels-gpu" }

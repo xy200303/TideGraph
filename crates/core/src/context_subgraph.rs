@@ -1,24 +1,6 @@
-//! Anti-context-explosion LLM GraphRAG retrieval (`ContextSubgraph`) and cross-hop monotonic
-//! temporal causal subgraph extraction (`CausalSubgraph`).
-//!
-//! Capabilities:
-//! 1. **Sublinear Local Forward Push (Andersen-Chung-Lang)**: expands strictly from weighted query
-//!    anchors (`(node_id, anchor_score)`) until local residual drops below `eps`, touching only
-//!    relevant local neighborhoods (`1..3 ms` even on 100M-edge graphs).
-//! 2. **Bidirectional Scoring, True-Direction Output**: traverses both outgoing edges (`1.0`) and
-//!    incoming edges (`reverse_weight_scale`, default `0.7`) so zero-out-degree sink entities
-//!    (such as `"Company"` or `"Project"`) never hit a dead end, while outputting every selected
-//!    edge in its original direction, `edge_type`, `edge_seq_id`, and `timestamp_ms`.
-//! 3. **Degree-Penalized Hub Damping & Optional Time-Freshness Decay**: damps transitions through
-//!    high-degree generic hubs by `(deg(v) + 1)^(-degree_penalty)` and optionally boosts newer
-//!    edges via exponential half-life `time_half_life_ms`.
-//! 4. **Multi-Anchor Steiner Bridge Retention**: connects multiple anchor components via
-//!    hub-penalized highest-affinity bridge paths (`is_bridge = true`).
-//! 5. **Cross-Hop Monotonic Temporal Causal Traversal (`CausalTimeOrder` & `causal_subgraph`)**:
-//!    enforces `t(e_{k+1}) >= t(e_k)` (or strictly `>`) across multi-hop paths in CSR /
-//!    `DeltaOverlay` / `GraphSnapshot` / `DiskGraphCatalog` for fund-flow and causal risk chains.
-//! 6. **Simultaneous `RoaringBitmap` + `node_type_mask` + `edge_type_mask` Register Filtering** and
-//!    strict `max_nodes` / `max_edges` connected spanning-forest budget enforcement.
+//! Ranked neighborhoods and time-ordered paths over one graph snapshot.
+//! Adjacency is consumed in source order. Retained edges keep their attributes
+//! and original direction, including parallel observations.
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, VecDeque};
@@ -27,12 +9,22 @@ use ahash::{AHashMap, AHashSet};
 use roaring::RoaringBitmap;
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::{CsrChunk, DiskGraphCatalog};
+mod access;
+mod catalog;
+mod expansion;
+mod memory;
+use crate::ResultBuffer;
+use memory::Buffer;
+mod selection;
+use crate::catalog::DiskGraphCatalog;
 use crate::dynamic::DeltaOverlay;
 use crate::error::{Error, Result};
 use crate::graph::{CsrGraph, type_mask_allows};
 use crate::roaring_mask::decode_roaring_bitmap;
-use crate::snapshot::{GraphSnapshot, SnapshotRowScratch};
+use crate::snapshot::GraphSnapshot;
+use access::{CsrAccess, DeltaAccess, LocalGraphAccess, SnapshotAccess};
+use catalog::CatalogAccess;
+use expansion::{Expansion, Neighborhood};
 
 /// Cross-hop temporal ordering constraint along multi-hop paths.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -186,12 +178,12 @@ pub struct ContextEdge {
 }
 
 /// Connected, budget-bounded GraphRAG context subgraph output.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct ContextSubgraphResult {
     /// Selected vertices ordered by descending `fused_score` (anchors & high-relevance context first).
-    pub nodes: Vec<ContextNode>,
+    pub nodes: ResultBuffer<ContextNode>,
     /// Selected true-direction edges among `nodes` (`len <= opts.max_edges`).
-    pub edges: Vec<ContextEdge>,
+    pub edges: ResultBuffer<ContextEdge>,
     /// Compact induced [`CsrGraph`] over `0..nodes.len()` (preserving `node_names`, `node_types`,
     /// `edge_types`, `edge_seq_ids`, and `timestamps_ms`).
     pub subgraph: CsrGraph,
@@ -250,409 +242,73 @@ pub struct CausalNode {
     pub hop: u32,
 }
 
-/// Abstract neighborhood accessor unifying `CsrGraph`, `DeltaOverlay`, `GraphSnapshot`, and `DiskGraphCatalog`.
-trait LocalGraphAccess {
-    fn num_nodes(&self) -> usize;
-    fn is_directed(&self) -> bool;
-    fn has_timestamps(&self) -> bool;
-    fn node_type(&self, u: usize) -> u16;
-    fn node_name(&self, u: usize) -> Option<String>;
-    fn approx_degree(&mut self, u: usize) -> Result<u32>;
-    fn outgoing_edges(
-        &mut self,
-        u: usize,
-        out: &mut Vec<(u32, f32, Option<i64>, u16, i64)>,
-    ) -> Result<()>;
-    fn incoming_edges(
-        &mut self,
-        u: usize,
-        out: &mut Vec<(u32, f32, Option<i64>, u16, i64)>,
-    ) -> Result<()>;
+#[derive(Clone, Copy)]
+struct Degree {
+    total: u32,
+    damping: f32,
 }
 
-struct CsrAccess<'a> {
-    csr: &'a CsrGraph,
+impl Degree {
+    fn new(total: u32, gamma: f32) -> Self {
+        Self {
+            total,
+            damping: (total as f32 + 1.0).powf(-gamma),
+        }
+    }
 }
 
-impl LocalGraphAccess for CsrAccess<'_> {
-    #[inline]
-    fn num_nodes(&self) -> usize {
-        self.csr.num_nodes
-    }
-    #[inline]
-    fn is_directed(&self) -> bool {
-        self.csr.directed
-    }
-    #[inline]
-    fn has_timestamps(&self) -> bool {
-        self.csr.timestamps_ms.is_some()
-    }
-    #[inline]
-    fn node_type(&self, u: usize) -> u16 {
-        self.csr.node_type(u)
-    }
-    #[inline]
-    fn node_name(&self, u: usize) -> Option<String> {
-        self.csr.node_names.as_ref().and_then(|v| v.get(u)).cloned()
-    }
-    #[inline]
-    fn approx_degree(&mut self, u: usize) -> Result<u32> {
-        if u >= self.csr.num_nodes {
-            return Ok(0);
+enum DegreeState {
+    Counting(u32),
+    Ready(Degree),
+}
+
+struct DegreeCache {
+    gamma: f32,
+    nodes: AHashMap<u32, DegreeState>,
+    pending: Vec<u32>,
+}
+
+impl DegreeCache {
+    fn new(gamma: f32) -> Self {
+        Self {
+            gamma,
+            nodes: AHashMap::new(),
+            pending: Vec::new(),
         }
-        let od = self.csr.degrees[u];
-        let id = if self.csr.directed {
-            self.csr.incoming_csc().in_degrees[u]
-        } else {
-            0
-        };
-        Ok(od.saturating_add(id))
     }
-    fn outgoing_edges(
-        &mut self,
-        u: usize,
-        out: &mut Vec<(u32, f32, Option<i64>, u16, i64)>,
-    ) -> Result<()> {
-        out.clear();
-        if u >= self.csr.num_nodes {
-            return Ok(());
+
+    fn request(&mut self, id: u32) {
+        if self.gamma != 0.0
+            && let std::collections::hash_map::Entry::Vacant(slot) = self.nodes.entry(id)
+        {
+            slot.insert(DegreeState::Counting(0));
+            self.pending.push(id);
         }
-        let s = self.csr.indptr[u] as usize;
-        let e = self.csr.indptr[u + 1] as usize;
-        out.reserve(e - s);
-        for pos in s..e {
-            let ts = self.csr.timestamps_ms.as_ref().map(|t| t[pos]);
-            out.push((
-                self.csr.indices[pos],
-                self.csr.weights[pos],
-                ts,
-                self.csr.edge_type_at(pos),
-                self.csr.edge_seq_id_at(pos),
-            ));
+    }
+
+    fn fill_with(&mut self, mut lookup: impl FnMut(u32) -> Result<u32>) -> Result<()> {
+        for id in self.pending.drain(..) {
+            let value = Degree::new(lookup(id)?, self.gamma);
+            self.nodes.insert(id, DegreeState::Ready(value));
         }
         Ok(())
     }
-    fn incoming_edges(
-        &mut self,
-        u: usize,
-        out: &mut Vec<(u32, f32, Option<i64>, u16, i64)>,
-    ) -> Result<()> {
-        if !self.csr.directed {
-            return self.outgoing_edges(u, out);
+
+    fn get(&self, node: u32) -> Result<Degree> {
+        if self.gamma == 0.0 {
+            return Ok(Degree {
+                total: 0,
+                damping: 1.0,
+            });
         }
-        out.clear();
-        if u >= self.csr.num_nodes {
-            return Ok(());
+        match self.nodes.get(&node) {
+            Some(DegreeState::Ready(value)) => Ok(*value),
+            _ => Err(Error::Internal("unresolved neighborhood degree".into())),
         }
-        let csc = self.csr.incoming_csc();
-        let s = csc.indptr[u];
-        let e = csc.indptr[u + 1];
-        out.reserve(e - s);
-        for slot in s..e {
-            let src = csc.srcs[slot];
-            let pos = csc.edge_ids[slot];
-            let ts = self.csr.timestamps_ms.as_ref().map(|t| t[pos]);
-            out.push((
-                src,
-                self.csr.weights[pos],
-                ts,
-                self.csr.edge_type_at(pos),
-                self.csr.edge_seq_id_at(pos),
-            ));
-        }
-        Ok(())
     }
 }
 
 type TypedNeighborEntry = (u32, f32, Option<i64>, u16, i64);
-
-struct DeltaAccess<'a> {
-    base: &'a CsrGraph,
-    delta: &'a DeltaOverlay,
-    rev_delta: Option<AHashMap<u32, Vec<TypedNeighborEntry>>>,
-    scratch: Vec<TypedNeighborEntry>,
-}
-
-impl<'a> DeltaAccess<'a> {
-    fn new(base: &'a CsrGraph, delta: &'a DeltaOverlay) -> Self {
-        Self {
-            base,
-            delta,
-            rev_delta: None,
-            scratch: Vec::new(),
-        }
-    }
-
-    fn ensure_rev_delta(&mut self) {
-        if self.rev_delta.is_none() {
-            let mut map: AHashMap<u32, Vec<TypedNeighborEntry>> = AHashMap::new();
-            for (u, v, w, ts, et, seq) in self.delta.iter_upserts() {
-                map.entry(v).or_default().push((u, w, ts, et, seq));
-            }
-            self.rev_delta = Some(map);
-        }
-    }
-}
-
-impl LocalGraphAccess for DeltaAccess<'_> {
-    fn num_nodes(&self) -> usize {
-        self.delta.effective_num_nodes(self.base)
-    }
-    fn is_directed(&self) -> bool {
-        self.base.directed
-    }
-    fn has_timestamps(&self) -> bool {
-        self.base.timestamps_ms.is_some()
-    }
-    fn node_type(&self, u: usize) -> u16 {
-        self.delta.node_type(self.base, u)
-    }
-    fn node_name(&self, u: usize) -> Option<String> {
-        self.base
-            .node_names
-            .as_ref()
-            .and_then(|v| v.get(u))
-            .cloned()
-    }
-    fn approx_degree(&mut self, u: usize) -> Result<u32> {
-        if u < self.base.num_nodes {
-            let od = self.base.degrees[u];
-            let id = if self.base.directed {
-                self.base.incoming_csc().in_degrees[u]
-            } else {
-                0
-            };
-            Ok(od.saturating_add(id).max(1))
-        } else {
-            Ok(1)
-        }
-    }
-    fn outgoing_edges(
-        &mut self,
-        u: usize,
-        out: &mut Vec<(u32, f32, Option<i64>, u16, i64)>,
-    ) -> Result<()> {
-        out.clear();
-        if u >= self.num_nodes() {
-            return Ok(());
-        }
-        self.delta.visit_merged_row_typed_with_scratch(
-            self.base,
-            u,
-            &mut self.scratch,
-            |v, w, ts, et, seq, _| {
-                out.push((v, w, ts, et, seq));
-            },
-        );
-        Ok(())
-    }
-    fn incoming_edges(
-        &mut self,
-        u: usize,
-        out: &mut Vec<(u32, f32, Option<i64>, u16, i64)>,
-    ) -> Result<()> {
-        if !self.base.directed {
-            return self.outgoing_edges(u, out);
-        }
-        out.clear();
-        if u >= self.num_nodes() {
-            return Ok(());
-        }
-        self.ensure_rev_delta();
-        if let Some(ref rmap) = self.rev_delta
-            && let Some(entries) = rmap.get(&(u as u32))
-        {
-            out.extend_from_slice(entries);
-        }
-        if u < self.base.num_nodes {
-            let csc = self.base.incoming_csc();
-            let s = csc.indptr[u];
-            let e = csc.indptr[u + 1];
-            for slot in s..e {
-                let src = csc.srcs[slot];
-                if !self.delta.overrides_base_edge(src, u as u32) {
-                    let pos = csc.edge_ids[slot];
-                    let ts = self.base.timestamps_ms.as_ref().map(|t| t[pos]);
-                    out.push((
-                        src,
-                        self.base.weights[pos],
-                        ts,
-                        self.base.edge_type_at(pos),
-                        self.base.edge_seq_id_at(pos),
-                    ));
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-struct SnapshotAccess<'a> {
-    snap: &'a GraphSnapshot,
-    scratch: SnapshotRowScratch,
-}
-
-impl<'a> SnapshotAccess<'a> {
-    #[inline]
-    fn new(snap: &'a GraphSnapshot) -> Self {
-        Self {
-            snap,
-            scratch: SnapshotRowScratch::new(),
-        }
-    }
-}
-
-impl LocalGraphAccess for SnapshotAccess<'_> {
-    #[inline]
-    fn num_nodes(&self) -> usize {
-        self.snap.effective_num_nodes
-    }
-    #[inline]
-    fn is_directed(&self) -> bool {
-        self.snap.base.directed
-    }
-    #[inline]
-    fn has_timestamps(&self) -> bool {
-        self.snap.has_timestamps()
-    }
-    #[inline]
-    fn node_type(&self, u: usize) -> u16 {
-        self.snap.node_type(u)
-    }
-    #[inline]
-    fn node_name(&self, u: usize) -> Option<String> {
-        self.snap.node_name(u).map(ToOwned::to_owned)
-    }
-    #[inline]
-    fn approx_degree(&mut self, u: usize) -> Result<u32> {
-        Ok(self.snap.approx_total_degree(u))
-    }
-    fn outgoing_edges(
-        &mut self,
-        u: usize,
-        out: &mut Vec<(u32, f32, Option<i64>, u16, i64)>,
-    ) -> Result<()> {
-        out.clear();
-        if u >= self.snap.effective_num_nodes {
-            return Ok(());
-        }
-        self.snap
-            .visit_outgoing_row_with_scratch(u, &mut self.scratch, |v, w, ts, et, seq| {
-                out.push((v, w, ts, et, seq));
-            });
-        Ok(())
-    }
-    fn incoming_edges(
-        &mut self,
-        u: usize,
-        out: &mut Vec<(u32, f32, Option<i64>, u16, i64)>,
-    ) -> Result<()> {
-        out.clear();
-        if u >= self.snap.effective_num_nodes {
-            return Ok(());
-        }
-        self.snap
-            .visit_incoming_row_with_scratch(u, &mut self.scratch, |src, w, ts, et, seq| {
-                out.push((src, w, ts, et, seq));
-            });
-        Ok(())
-    }
-}
-
-struct CatalogAccess<'a> {
-    catalog: &'a DiskGraphCatalog,
-    chunks: AHashMap<usize, CsrChunk>,
-    names: Option<Vec<String>>,
-    node_types: Option<Vec<u16>>,
-}
-
-impl<'a> CatalogAccess<'a> {
-    fn new(catalog: &'a DiskGraphCatalog) -> Result<Self> {
-        let names = catalog.load_node_names()?;
-        let node_types = catalog.load_node_types()?;
-        Ok(Self {
-            catalog,
-            chunks: AHashMap::new(),
-            names,
-            node_types,
-        })
-    }
-
-    fn ensure_chunk(&mut self, u: usize) -> Result<&CsrChunk> {
-        let c_idx = u / self.catalog.chunk_nodes;
-        if !self.chunks.contains_key(&c_idx) {
-            let chunk = self.catalog.read_chunk(c_idx)?;
-            self.chunks.insert(c_idx, chunk);
-        }
-        self.chunks
-            .get(&c_idx)
-            .ok_or_else(|| Error::Internal("missing cached CsrChunk".into()))
-    }
-}
-
-impl LocalGraphAccess for CatalogAccess<'_> {
-    fn num_nodes(&self) -> usize {
-        self.catalog.num_nodes
-    }
-    fn is_directed(&self) -> bool {
-        self.catalog.directed
-    }
-    fn has_timestamps(&self) -> bool {
-        false
-    }
-    fn node_type(&self, u: usize) -> u16 {
-        self.node_types
-            .as_ref()
-            .and_then(|v| v.get(u).copied())
-            .unwrap_or(0)
-    }
-    fn node_name(&self, u: usize) -> Option<String> {
-        self.names.as_ref().and_then(|v| v.get(u)).cloned()
-    }
-    fn approx_degree(&mut self, u: usize) -> Result<u32> {
-        if u >= self.catalog.num_nodes {
-            return Ok(0);
-        }
-        let chunk = self.ensure_chunk(u)?;
-        let (s, e) = chunk.row_span_of_global(u);
-        Ok((e - s) as u32)
-    }
-    fn outgoing_edges(
-        &mut self,
-        u: usize,
-        out: &mut Vec<(u32, f32, Option<i64>, u16, i64)>,
-    ) -> Result<()> {
-        out.clear();
-        if u >= self.catalog.num_nodes {
-            return Ok(());
-        }
-        let chunk = self.ensure_chunk(u)?;
-        let (s, e) = chunk.row_span_of_global(u);
-        out.reserve(e - s);
-        for pos in s..e {
-            out.push((
-                chunk.indices[pos],
-                chunk.weights[pos],
-                None,
-                chunk.edge_type_at(pos),
-                chunk.edge_seq_id_at(pos),
-            ));
-        }
-        Ok(())
-    }
-    fn incoming_edges(
-        &mut self,
-        u: usize,
-        out: &mut Vec<(u32, f32, Option<i64>, u16, i64)>,
-    ) -> Result<()> {
-        if !self.catalog.directed {
-            return self.outgoing_edges(u, out);
-        }
-        // Out-of-core GraphAr partitions are ordered by source without a global CSC file.
-        out.clear();
-        Ok(())
-    }
-}
 
 #[inline]
 fn node_allowed(
@@ -696,16 +352,20 @@ fn edge_allowed_and_decay(
             return None;
         }
     }
+    Some(decay(w, ts, half_life_ms, ref_ts_ms))
+}
+
+fn decay(w: f32, ts: Option<i64>, half_life_ms: Option<i64>, ref_ts_ms: Option<i64>) -> f32 {
     let mut eff_w = w;
     if let (Some(hl), Some(t)) = (half_life_ms, ts)
         && hl > 0
     {
         let ref_t = ref_ts_ms.unwrap_or(t);
-        let age = (ref_t - t).max(0) as f64;
+        let age = ref_t.saturating_sub(t).max(0) as f64;
         let decay = (-std::f64::consts::LN_2 * age / (hl as f64)).exp() as f32;
         eff_w *= decay.clamp(1e-3, 1.0);
     }
-    Some(eff_w)
+    eff_w
 }
 
 #[derive(Clone, Copy)]
@@ -736,11 +396,71 @@ impl Ord for BridgeState {
     }
 }
 
-fn build_empty_context_result(directed: bool) -> Result<ContextSubgraphResult> {
+fn compact_subgraph<'a>(
+    budget: &std::sync::Arc<crate::ResourceBudget>,
+    nodes: impl ExactSizeIterator<Item = (u32, u16, Option<&'a str>)> + Clone,
+    edges: &[ContextEdge],
+    id_to_local: &AHashMap<u32, usize>,
+    directed: bool,
+    temporal: bool,
+) -> Result<CsrGraph> {
+    let labels = if nodes.clone().any(|(_, _, name)| name.is_some()) {
+        Some(nodes.clone().try_fold(0usize, |sum, (_, _, name)| {
+            sum.checked_add(name.map_or(10, str::len))
+                .ok_or_else(memory::overflow)
+        })?)
+    } else {
+        None
+    };
+    let bytes = memory::compact_bytes(nodes.len(), labels, edges, directed, temporal)?;
+    let quota = memory::reserve(budget, bytes)?;
+    let node_types = nodes.clone().map(|(_, kind, _)| kind).collect();
+    let names = labels.is_some().then(|| {
+        nodes
+            .clone()
+            .map(|(id, _, name)| name.map_or_else(|| id.to_string(), str::to_owned))
+            .collect()
+    });
+    let mut typed = Vec::with_capacity(edges.len());
+    let mut timestamps = temporal.then(|| Vec::with_capacity(edges.len()));
+    for e in edges {
+        let local = |id| {
+            id_to_local
+                .get(&id)
+                .copied()
+                .and_then(|i| u32::try_from(i).ok())
+                .ok_or_else(|| Error::Internal("missing subgraph endpoint".into()))
+        };
+        typed.push((
+            local(e.src)?,
+            local(e.dst)?,
+            e.weight,
+            e.edge_type,
+            e.edge_seq_id,
+        ));
+        if let Some(ts) = &mut timestamps {
+            ts.push(e.timestamp_ms.ok_or_else(|| {
+                Error::InvalidArgument("missing timestamp in temporal subgraph".into())
+            })?);
+        }
+    }
+    CsrGraph::from_typed_observations(
+        Some(nodes.len()),
+        &typed,
+        Some(node_types),
+        directed,
+        timestamps.as_deref(),
+    )?
+    .with_node_names(names)?
+    .retain_import_quota(quota)
+}
+
+fn build_empty_context_result(directed: bool, temporal: bool) -> Result<ContextSubgraphResult> {
     Ok(ContextSubgraphResult {
-        nodes: Vec::new(),
-        edges: Vec::new(),
-        subgraph: CsrGraph::new_with_direction(0, vec![0], Vec::new(), Vec::new(), directed)?,
+        nodes: ResultBuffer::default(),
+        edges: ResultBuffer::default(),
+        subgraph: CsrGraph::new_with_direction(0, vec![0], Vec::new(), Vec::new(), directed)?
+            .with_timestamps_ms(temporal.then(Vec::new))?,
     })
 }
 
@@ -750,13 +470,12 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
 ) -> Result<ContextSubgraphResult> {
     let n = g.num_nodes();
     if n == 0 || opts.max_nodes == 0 || opts.anchors.is_empty() {
-        return build_empty_context_result(g.is_directed());
+        return build_empty_context_result(g.is_directed(), g.has_timestamps());
     }
 
     let alpha = opts.alpha.clamp(0.05, 0.99);
     let eps = opts.eps.clamp(1e-7, 0.25);
     let gamma = opts.degree_penalty.clamp(0.0, 2.0);
-    let rev_scale = opts.reverse_weight_scale.clamp(0.0, 1.0);
     let max_hops = opts.max_hops.max(1);
     let roaring_bm = match opts.roaring_mask.as_deref() {
         Some(bytes) if !bytes.is_empty() => Some(decode_roaring_bitmap(bytes)?),
@@ -785,7 +504,7 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
         *anchor_map.entry(u).or_insert(0.0) += w;
     }
     if anchor_map.is_empty() {
-        return build_empty_context_result(g.is_directed());
+        return build_empty_context_result(g.is_directed(), g.has_timestamps());
     }
 
     let total_anchor_w: f32 = anchor_map.values().copied().sum::<f32>().max(1e-9);
@@ -819,10 +538,13 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
         in_queue.insert(u);
     }
 
-    let mut out_scratch = Vec::new();
-    let mut in_scratch = Vec::new();
-    let mut weighted_nbrs: Vec<(u32, f32, Option<i64>)> = Vec::new();
-    let mut deg_cache: AHashMap<u32, f32> = AHashMap::new();
+    let expansion = Expansion {
+        opts,
+        anchors: &anchor_map,
+        mask: roaring_bm.as_ref(),
+    };
+    let mut neighborhood = Neighborhood::new();
+    let mut degrees = DegreeCache::new(gamma);
     let max_pushes = (opts.max_nodes.saturating_mul(64)).clamp(1024, 200_000);
     let mut pushes = 0_usize;
 
@@ -846,140 +568,44 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
         }
         let u_arr_ts = arrival_ts.get(&u).copied().flatten();
 
-        g.outgoing_edges(u as usize, &mut out_scratch)?;
-        if g.is_directed() && rev_scale > 0.0 && opts.causal_order == CausalTimeOrder::None {
-            g.incoming_edges(u as usize, &mut in_scratch)?;
-        } else {
-            in_scratch.clear();
-        }
-
-        let inferred_ref_ts = opts.reference_ts_ms.or_else(|| {
-            out_scratch
-                .iter()
-                .chain(in_scratch.iter())
-                .filter_map(|e| e.2)
-                .max()
-        });
-
-        weighted_nbrs.clear();
-        let mut total_trans_w = 0.0_f32;
-
-        for &(v, w, ts, et, _seq) in &out_scratch {
-            if v == u {
-                continue;
-            }
-            let is_anc = anchor_map.contains_key(&v);
-            let nt = g.node_type(v as usize);
-            if !node_allowed(v, n, nt, opts.node_type_mask, roaring_bm.as_ref(), is_anc) {
-                continue;
-            }
-            if !opts.causal_order.admits(u_arr_ts, ts, opts.max_hop_lag_ms) {
-                continue;
-            }
-            let Some(ew) = edge_allowed_and_decay(
-                w,
-                ts,
-                et,
-                opts.edge_type_mask,
-                opts.time_window_ms,
-                opts.time_half_life_ms,
-                inferred_ref_ts,
-            ) else {
-                continue;
-            };
-            let hub_damp = if gamma > 0.0 {
-                if let Some(&cached) = deg_cache.get(&v) {
-                    cached
-                } else {
-                    let d = g.approx_degree(v as usize)? as f32;
-                    let factor = (d + 1.0).powf(-gamma);
-                    deg_cache.insert(v, factor);
-                    factor
-                }
-            } else {
-                1.0
-            };
-            let tw = ew * hub_damp;
-            if tw > 0.0 {
-                total_trans_w += tw;
-                weighted_nbrs.push((v, tw, ts));
-            }
-        }
-
-        for &(src, w, ts, et, _seq) in &in_scratch {
-            if src == u {
-                continue;
-            }
-            let is_anc = anchor_map.contains_key(&src);
-            let nt = g.node_type(src as usize);
-            if !node_allowed(src, n, nt, opts.node_type_mask, roaring_bm.as_ref(), is_anc) {
-                continue;
-            }
-            let Some(ew) = edge_allowed_and_decay(
-                w,
-                ts,
-                et,
-                opts.edge_type_mask,
-                opts.time_window_ms,
-                opts.time_half_life_ms,
-                inferred_ref_ts,
-            ) else {
-                continue;
-            };
-            let hub_damp = if gamma > 0.0 {
-                if let Some(&cached) = deg_cache.get(&src) {
-                    cached
-                } else {
-                    let d = g.approx_degree(src as usize)? as f32;
-                    let factor = (d + 1.0).powf(-gamma);
-                    deg_cache.insert(src, factor);
-                    factor
-                }
-            } else {
-                1.0
-            };
-            let tw = ew * rev_scale * hub_damp;
-            if tw > 0.0 {
-                total_trans_w += tw;
-                weighted_nbrs.push((src, tw, ts));
-            }
-        }
-
-        if total_trans_w <= 1e-12 {
-            *reserve.entry(u).or_insert(0.0) += alpha * r_u;
-            continue;
-        }
-
-        let push_mass = alpha * r_u / total_trans_w;
+        neighborhood.prepare(g, &expansion, u, u_arr_ts, &mut degrees)?;
         let next_hop = u_hop + 1;
-        for &(v, tw, edge_ts) in &weighted_nbrs {
-            let delta_r = push_mass * tw;
-            let entry = residual.entry(v).or_insert(0.0);
-            *entry += delta_r;
-            hop_dist
-                .entry(v)
-                .and_modify(|h| {
-                    if next_hop < *h {
-                        *h = next_hop;
-                    }
-                })
-                .or_insert(next_hop);
-            if opts.causal_order != CausalTimeOrder::None
-                && let Some(et) = edge_ts
-            {
-                arrival_ts
+        let pushed = neighborhood.push(
+            g,
+            &expansion,
+            &degrees,
+            alpha * r_u,
+            |v, delta_r, edge_ts| {
+                let entry = residual.entry(v).or_insert(0.0);
+                *entry += delta_r;
+                hop_dist
                     .entry(v)
-                    .and_modify(|cur| match cur {
-                        Some(prev) if et < *prev => *cur = Some(et),
-                        None => *cur = Some(et),
-                        _ => {}
+                    .and_modify(|h| {
+                        if next_hop < *h {
+                            *h = next_hop;
+                        }
                     })
-                    .or_insert(Some(et));
-            }
-            if *entry >= eps && !in_queue.contains(&v) {
-                in_queue.insert(v);
-                queue.push_back(v);
-            }
+                    .or_insert(next_hop);
+                if opts.causal_order != CausalTimeOrder::None
+                    && let Some(et) = edge_ts
+                {
+                    arrival_ts
+                        .entry(v)
+                        .and_modify(|cur| match cur {
+                            Some(prev) if et < *prev => *cur = Some(et),
+                            None => *cur = Some(et),
+                            _ => {}
+                        })
+                        .or_insert(Some(et));
+                }
+                if *entry >= eps && !in_queue.contains(&v) {
+                    in_queue.insert(v);
+                    queue.push_back(v);
+                }
+            },
+        )?;
+        if !pushed {
+            *reserve.entry(u).or_insert(0.0) += alpha * r_u;
         }
     }
 
@@ -995,7 +621,7 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
     let mut bridge_undir_pairs: AHashSet<(u32, u32)> = AHashSet::new();
 
     if opts.bridge_anchors && anchor_ids.len() >= 2 && opts.max_nodes > anchor_ids.len() {
-        let bridge_hop_cap = (max_hops * 2).min(6);
+        let bridge_hop_cap = max_hops.min(3) * 2;
         let primary = anchor_ids[0];
         let mut connected_anchors: AHashSet<u32> = AHashSet::new();
         connected_anchors.insert(primary);
@@ -1013,6 +639,7 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
 
         let mut bridge_budget = opts.max_nodes.saturating_sub(anchor_ids.len());
         let mut expansions = 0_usize;
+        let mut chain = Vec::with_capacity(bridge_hop_cap);
 
         while let Some(st) = heap.pop() {
             if connected_anchors.len() == anchor_ids.len() || expansions >= 8_192 {
@@ -1031,7 +658,7 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
             if anchor_map.contains_key(&st.node) && !connected_anchors.contains(&st.node) {
                 connected_anchors.insert(st.node);
                 let mut cur = st.node;
-                let mut chain = Vec::new();
+                chain.clear();
                 while let Some(&p) = parent.get(&cur) {
                     chain.push((p, cur));
                     cur = p;
@@ -1044,7 +671,7 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
                     .filter(|&&(a, _)| !anchor_map.contains_key(&a) && !bridge_nodes.contains(&a))
                     .count();
                 if new_intermediates <= bridge_budget {
-                    for (a, b) in chain {
+                    for &(a, b) in &chain {
                         if !anchor_map.contains_key(&a) && bridge_nodes.insert(a) {
                             bridge_budget = bridge_budget.saturating_sub(1);
                             hop_dist.entry(a).or_insert(st.hops as u32);
@@ -1059,85 +686,44 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
                 continue;
             }
 
-            g.outgoing_edges(st.node as usize, &mut out_scratch)?;
-            if g.is_directed() && rev_scale > 0.0 && opts.causal_order == CausalTimeOrder::None {
-                g.incoming_edges(st.node as usize, &mut in_scratch)?;
-            } else {
-                in_scratch.clear();
-            }
-
-            for (is_rev, list) in [(false, &out_scratch), (true, &in_scratch)] {
-                for &(nbr, w, ts, et, _) in list {
-                    if nbr == st.node {
-                        continue;
-                    }
-                    let is_anc = anchor_map.contains_key(&nbr);
-                    let nt = g.node_type(nbr as usize);
-                    if !node_allowed(nbr, n, nt, opts.node_type_mask, roaring_bm.as_ref(), is_anc) {
-                        continue;
-                    }
-                    if !is_rev
-                        && !opts
-                            .causal_order
-                            .admits(st.arrival_ts, ts, opts.max_hop_lag_ms)
-                    {
-                        continue;
-                    }
-                    let Some(ew) = edge_allowed_and_decay(
-                        w,
-                        ts,
-                        et,
-                        opts.edge_type_mask,
-                        opts.time_window_ms,
-                        opts.time_half_life_ms,
-                        opts.reference_ts_ms,
-                    ) else {
-                        continue;
+            neighborhood.prepare(g, &expansion, st.node, st.arrival_ts, &mut degrees)?;
+            neighborhood.for_each(g, &expansion, |edge| {
+                let nbr = edge.id;
+                let ts = edge.ts;
+                let is_rev = edge.reverse;
+                let ew = edge.weight_at(opts, opts.reference_ts_ms);
+                let d = degrees.get(nbr)?.total as f32;
+                let ppr_v = reserve.get(&nbr).copied().unwrap_or(0.0);
+                let dir_pen = if is_rev { 0.35_f32 } else { 0.0_f32 };
+                // Penalize hop count and generic super-hubs while rewarding high-weight & PPR-supported paths:
+                let step_cost = 1.0 + dir_pen + gamma * (d + 1.0).ln()
+                    - 0.25 * ew.clamp(0.05, 20.0).ln()
+                    - 2.0 * ppr_v.min(0.5);
+                let cand_score = st.score - step_cost.max(0.05);
+                if cand_score > best_score.get(&nbr).copied().unwrap_or(f32::NEG_INFINITY) + 1e-6 {
+                    best_score.insert(nbr, cand_score);
+                    parent.insert(nbr, st.node);
+                    let next_ts = if opts.causal_order != CausalTimeOrder::None {
+                        ts.or(st.arrival_ts)
+                    } else {
+                        None
                     };
-                    let d = g.approx_degree(nbr as usize)? as f32;
-                    let ppr_v = reserve.get(&nbr).copied().unwrap_or(0.0);
-                    let dir_pen = if is_rev { 0.35_f32 } else { 0.0_f32 };
-                    // Penalize hop count and generic super-hubs while rewarding high-weight & PPR-supported paths:
-                    let step_cost = 1.0 + dir_pen + gamma * (d + 1.0).ln()
-                        - 0.25 * ew.clamp(0.05, 20.0).ln()
-                        - 2.0 * ppr_v.min(0.5);
-                    let cand_score = st.score - step_cost.max(0.05);
-                    if cand_score
-                        > best_score.get(&nbr).copied().unwrap_or(f32::NEG_INFINITY) + 1e-6
-                    {
-                        best_score.insert(nbr, cand_score);
-                        parent.insert(nbr, st.node);
-                        let next_ts = if opts.causal_order != CausalTimeOrder::None {
-                            ts.or(st.arrival_ts)
-                        } else {
-                            None
-                        };
-                        heap.push(BridgeState {
-                            score: cand_score,
-                            node: nbr,
-                            hops: st.hops + 1,
-                            arrival_ts: next_ts,
-                        });
-                    }
+                    heap.push(BridgeState {
+                        score: cand_score,
+                        node: nbr,
+                        hops: st.hops + 1,
+                        arrival_ts: next_ts,
+                    });
                 }
-            }
+                Ok(())
+            })?;
         }
     }
+    drop(degrees);
+    g.finish_search();
 
     // 4. Compute Fused Semantic + Graph Scores & Select Top `<= max_nodes` Vertices:
     let max_ppr: f32 = reserve.values().copied().fold(0.0_f32, f32::max).max(1e-9);
-
-    let mut all_candidates: AHashSet<u32> =
-        AHashSet::with_capacity(anchor_ids.len() + bridge_nodes.len() + reserve.len());
-    for &a in &anchor_ids {
-        all_candidates.insert(a);
-    }
-    for &b in &bridge_nodes {
-        all_candidates.insert(b);
-    }
-    for &u in reserve.keys() {
-        all_candidates.insert(u);
-    }
 
     let score_of = |u: u32| -> (f32, f32, f32) {
         let anc_raw = anchor_map.get(&u).copied().unwrap_or(0.0);
@@ -1152,54 +738,38 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
         (anc_raw, ppr_raw, fused)
     };
 
-    let mut selected_set: AHashSet<u32> = AHashSet::with_capacity(opts.max_nodes);
-    let mut selected_list: Vec<u32> = Vec::with_capacity(opts.max_nodes);
+    // Fill the result by priority. A candidate is considered only in its
+    // highest-priority group, so the heap never holds every visited node.
+    let cap = opts.max_nodes.min(n);
+    let mut selected_list: Vec<_> = anchor_ids.iter().copied().take(cap).collect();
+    selected_list.extend(selection::ranked(
+        bridge_nodes
+            .iter()
+            .copied()
+            .filter(|u| !anchor_map.contains_key(u)),
+        cap - selected_list.len(),
+        |u| score_of(u).2,
+    ));
+    selected_list.extend(selection::ranked(
+        reserve
+            .keys()
+            .copied()
+            .filter(|u| !anchor_map.contains_key(u) && !bridge_nodes.contains(u)),
+        cap - selected_list.len(),
+        |u| score_of(u).2,
+    ));
 
-    // Priority 1: Input query anchors (ordered by initial semantic score)
-    for &a in &anchor_ids {
-        if selected_list.len() >= opts.max_nodes {
-            break;
-        }
-        if selected_set.insert(a) {
-            selected_list.push(a);
-        }
-    }
-    // Priority 2: Multi-anchor Steiner bridge vertices (guarantees multi-anchor connectivity)
-    let mut sorted_bridges: Vec<u32> = bridge_nodes.iter().copied().collect();
-    sorted_bridges.sort_unstable_by(|a, b| score_of(*b).2.total_cmp(&score_of(*a).2));
-    for b in sorted_bridges {
-        if selected_list.len() >= opts.max_nodes {
-            break;
-        }
-        if selected_set.insert(b) {
-            selected_list.push(b);
-        }
-    }
-    // Priority 3: Highest `fused_score` local PPR expansion vertices
-    let mut remaining: Vec<(u32, f32)> = all_candidates
-        .into_iter()
-        .filter(|u| !selected_set.contains(u))
-        .map(|u| (u, score_of(u).2))
-        .collect();
-    remaining.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    for (u, _) in remaining {
-        if selected_list.len() >= opts.max_nodes {
-            break;
-        }
-        if selected_set.insert(u) {
-            selected_list.push(u);
-        }
-    }
-
-    // 5. Extract True-Direction Induced Valid Edges & Enforce Connected `max_edges` Budget:
-    let mut fused_map: AHashMap<u32, f32> = AHashMap::with_capacity(selected_list.len());
-    let mut nodes_out: Vec<ContextNode> = Vec::with_capacity(selected_list.len());
+    let labels = selected_list.iter().try_fold(0usize, |sum, &u| {
+        sum.checked_add(g.node_name(u as usize).map_or(0, str::len))
+            .ok_or_else(memory::overflow)
+    })?;
+    let mut selected = Buffer::with_capacity(g.budget(), selected_list.len(), labels)?;
+    let nodes_out = &mut selected.values;
     for &u in &selected_list {
         let (anc_s, ppr_s, fus_s) = score_of(u);
-        fused_map.insert(u, fus_s);
         nodes_out.push(ContextNode {
             node_id: u,
-            external_id: g.node_name(u as usize),
+            external_id: g.node_name(u as usize).map(str::to_owned),
             node_type: g.node_type(u as usize),
             anchor_score: anc_s,
             ppr_score: ppr_s,
@@ -1216,193 +786,25 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
             .then_with(|| a.node_id.cmp(&b.node_id))
     });
 
-    struct RawCandEdge {
-        src: u32,
-        dst: u32,
-        weight: f32,
-        edge_type: u16,
-        edge_seq_id: i64,
-        timestamp_ms: Option<i64>,
-        affinity: f32,
-        on_steiner: bool,
-    }
-
-    let mut cand_edges: Vec<RawCandEdge> = Vec::new();
-    let mut seen_undir: AHashSet<(u32, u32, u16)> = AHashSet::new();
+    let nodes_out = selected.finish()?;
+    let id_to_local: AHashMap<u32, usize> = nodes_out
+        .iter()
+        .enumerate()
+        .map(|(idx, node)| (node.node_id, idx))
+        .collect();
     let directed = g.is_directed();
+    let edges_out = selection::edges(g, opts, &nodes_out, &id_to_local, &bridge_undir_pairs)?;
 
-    for node in &nodes_out {
-        let u = node.node_id;
-        g.outgoing_edges(u as usize, &mut out_scratch)?;
-        for &(v, w, ts, et, seq) in &out_scratch {
-            if !selected_set.contains(&v) {
-                continue;
-            }
-            if !directed {
-                let (lo, hi) = if u <= v { (u, v) } else { (v, u) };
-                if !seen_undir.insert((lo, hi, et)) {
-                    continue;
-                }
-            }
-            let Some(ew) = edge_allowed_and_decay(
-                w,
-                ts,
-                et,
-                opts.edge_type_mask,
-                opts.time_window_ms,
-                opts.time_half_life_ms,
-                opts.reference_ts_ms,
-            ) else {
-                continue;
-            };
-            let pair = if u <= v { (u, v) } else { (v, u) };
-            let on_steiner = bridge_undir_pairs.contains(&pair);
-            let su = fused_map.get(&u).copied().unwrap_or(0.0);
-            let sv = fused_map.get(&v).copied().unwrap_or(0.0);
-            cand_edges.push(RawCandEdge {
-                src: u,
-                dst: v,
-                weight: w,
-                edge_type: et,
-                edge_seq_id: seq,
-                timestamp_ms: ts,
-                affinity: ew * (su + sv + 1e-4),
-                on_steiner,
-            });
-        }
-    }
-
-    cand_edges.sort_unstable_by(|a, b| {
-        b.on_steiner
-            .cmp(&a.on_steiner)
-            .then_with(|| b.affinity.total_cmp(&a.affinity))
-            .then_with(|| a.src.cmp(&b.src))
-            .then_with(|| a.dst.cmp(&b.dst))
-    });
-
-    // Kruskal maximum-affinity spanning forest first so every reachable component stays connected,
-    // then fill remaining slots up to `opts.max_edges`:
-    let num_sel = nodes_out.len();
-    let mut id_to_local: AHashMap<u32, usize> = AHashMap::with_capacity(num_sel);
-    for (idx, nd) in nodes_out.iter().enumerate() {
-        id_to_local.insert(nd.node_id, idx);
-    }
-    let mut uf_parent: Vec<usize> = (0..num_sel).collect();
-    fn uf_find(p: &mut [usize], mut x: usize) -> usize {
-        while p[x] != x {
-            p[x] = p[p[x]];
-            x = p[x];
-        }
-        x
-    }
-
-    let mut chosen_flags = vec![false; cand_edges.len()];
-    let mut edges_out: Vec<ContextEdge> = Vec::with_capacity(cand_edges.len().min(opts.max_edges));
-
-    if opts.max_edges > 0 {
-        for (idx, ce) in cand_edges.iter().enumerate() {
-            if edges_out.len() >= opts.max_edges {
-                break;
-            }
-            let lu = id_to_local[&ce.src];
-            let lv = id_to_local[&ce.dst];
-            let ru = uf_find(&mut uf_parent, lu);
-            let rv = uf_find(&mut uf_parent, lv);
-            if ce.on_steiner || ru != rv {
-                uf_parent[ru] = rv;
-                chosen_flags[idx] = true;
-                edges_out.push(ContextEdge {
-                    src: ce.src,
-                    dst: ce.dst,
-                    weight: ce.weight,
-                    edge_type: ce.edge_type,
-                    edge_seq_id: ce.edge_seq_id,
-                    timestamp_ms: ce.timestamp_ms,
-                    is_bridge: ce.on_steiner || ru != rv,
-                });
-            }
-        }
-        for (idx, ce) in cand_edges.iter().enumerate() {
-            if edges_out.len() >= opts.max_edges {
-                break;
-            }
-            if !chosen_flags[idx] {
-                edges_out.push(ContextEdge {
-                    src: ce.src,
-                    dst: ce.dst,
-                    weight: ce.weight,
-                    edge_type: ce.edge_type,
-                    edge_seq_id: ce.edge_seq_id,
-                    timestamp_ms: ce.timestamp_ms,
-                    is_bridge: false,
-                });
-            }
-        }
-    }
-
-    // 6. Assemble compact induced typed `CsrGraph` over `0..nodes_out.len()`:
-    let mut local_typed_edges: Vec<(u32, u32, f32, u16, i64)> = Vec::with_capacity(edges_out.len());
-    let mut has_any_ts = false;
-    for ce in &edges_out {
-        if ce.timestamp_ms.is_some() {
-            has_any_ts = true;
-        }
-        local_typed_edges.push((
-            id_to_local[&ce.src] as u32,
-            id_to_local[&ce.dst] as u32,
-            ce.weight,
-            ce.edge_type,
-            ce.edge_seq_id,
-        ));
-    }
-    let sub_node_types: Vec<u16> = nodes_out.iter().map(|nd| nd.node_type).collect();
-    let sub_names: Option<Vec<String>> = if nodes_out.iter().any(|nd| nd.external_id.is_some()) {
-        Some(
-            nodes_out
-                .iter()
-                .map(|nd| {
-                    nd.external_id
-                        .clone()
-                        .unwrap_or_else(|| nd.node_id.to_string())
-                })
-                .collect(),
-        )
-    } else {
-        None
-    };
-
-    let mut sub_csr = CsrGraph::from_typed_edges(
-        Some(num_sel),
-        &local_typed_edges,
-        Some(sub_node_types),
+    let sub_csr = compact_subgraph(
+        g.budget(),
+        nodes_out
+            .iter()
+            .map(|nd| (nd.node_id, nd.node_type, nd.external_id.as_deref())),
+        &edges_out,
+        &id_to_local,
         directed,
-    )?
-    .with_node_names(sub_names)?;
-
-    if has_any_ts && g.has_timestamps() {
-        let mut ts_lookup: AHashMap<(u32, u32, u16), i64> =
-            AHashMap::with_capacity(edges_out.len() * 2);
-        for ce in &edges_out {
-            let lu = id_to_local[&ce.src] as u32;
-            let lv = id_to_local[&ce.dst] as u32;
-            let t = ce.timestamp_ms.unwrap_or(0);
-            ts_lookup.insert((lu, lv, ce.edge_type), t);
-            if !directed {
-                ts_lookup.insert((lv, lu, ce.edge_type), t);
-            }
-        }
-        let mut sub_ts = Vec::with_capacity(sub_csr.num_edges());
-        for lu in 0..sub_csr.num_nodes {
-            let s = sub_csr.indptr[lu] as usize;
-            let e = sub_csr.indptr[lu + 1] as usize;
-            for pos in s..e {
-                let lv = sub_csr.indices[pos];
-                let et = sub_csr.edge_type_at(pos);
-                sub_ts.push(ts_lookup.get(&(lu as u32, lv, et)).copied().unwrap_or(0));
-            }
-        }
-        sub_csr = sub_csr.with_timestamps_ms(Some(sub_ts))?;
-    }
+        g.has_timestamps(),
+    )?;
 
     Ok(ContextSubgraphResult {
         nodes: nodes_out,
@@ -1442,20 +844,21 @@ pub fn context_subgraph_snapshot(
     execute_context_subgraph(&mut acc, opts)
 }
 
-/// Extract a [`ContextSubgraphResult`] over a `< 1 MB` [`DiskGraphCatalog`], loading only touched chunks.
+/// Directed reverse traversal may scan source blocks to locate incoming edges.
+/// Decoded blocks share one bounded window with forward traversal.
 pub fn context_subgraph_catalog(
     catalog: &DiskGraphCatalog,
     opts: &ContextSubgraphOpts,
 ) -> Result<ContextSubgraphResult> {
-    let mut acc = CatalogAccess::new(catalog)?;
+    let mut acc = CatalogAccess::for_context(catalog, opts)?;
     execute_context_subgraph(&mut acc, opts)
 }
 
 /// Result of cross-hop monotonic temporal [`causal_subgraph_csr`] / [`causal_subgraph_snapshot`].
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct CausalSubgraphResult {
-    pub nodes: Vec<CausalNode>,
-    pub edges: Vec<ContextEdge>,
+    pub nodes: ResultBuffer<CausalNode>,
+    pub edges: ResultBuffer<ContextEdge>,
     pub subgraph: CsrGraph,
 }
 
@@ -1496,15 +899,16 @@ fn execute_causal_subgraph<G: LocalGraphAccess>(
     let n = g.num_nodes();
     if n == 0 || opts.max_nodes == 0 || opts.seeds.is_empty() {
         return Ok(CausalSubgraphResult {
-            nodes: Vec::new(),
-            edges: Vec::new(),
+            nodes: ResultBuffer::default(),
+            edges: ResultBuffer::default(),
             subgraph: CsrGraph::new_with_direction(
                 0,
                 vec![0],
                 Vec::new(),
                 Vec::new(),
                 g.is_directed(),
-            )?,
+            )?
+            .with_timestamps_ms(g.has_timestamps().then(Vec::new))?,
         });
     }
     if opts.order != CausalTimeOrder::None && !g.has_timestamps() {
@@ -1535,6 +939,11 @@ fn execute_causal_subgraph<G: LocalGraphAccess>(
         {
             continue;
         }
+        if seed_set.len() == opts.max_nodes && !seed_set.contains(&u) {
+            return Err(Error::InvalidArgument(
+                "causal_subgraph has more distinct seeds than max_nodes".into(),
+            ));
+        }
         seed_set.insert(u);
         let better = match (earliest_ts.get(&u), init_ts) {
             (None, _) => true,
@@ -1553,10 +962,10 @@ fn execute_causal_subgraph<G: LocalGraphAccess>(
         }
     }
 
-    let mut valid_edges: Vec<ContextEdge> = Vec::new();
-    let mut seen_edge_keys: AHashSet<(u32, u32, u16, i64)> = AHashSet::new();
-    let mut out_scratch = Vec::new();
-
+    let mut valid_edges = Buffer::with_capacity(g.budget(), 0, 0)?;
+    let mut emitted = AHashSet::new();
+    let mut orientations = AHashSet::new();
+    let directed = g.is_directed();
     while let Some(st) = heap.pop() {
         if earliest_ts.len() >= opts.max_nodes && !earliest_ts.contains_key(&st.node) {
             continue;
@@ -1571,44 +980,57 @@ fn execute_causal_subgraph<G: LocalGraphAccess>(
             continue;
         }
 
-        g.outgoing_edges(st.node as usize, &mut out_scratch)?;
-        for &(v, w, ts, et, seq) in &out_scratch {
+        let mut next_pos = 0_usize;
+        g.visit_outgoing(st.node as usize, |(v, w, ts, et, seq), nt| {
+            let pos = next_pos;
+            next_pos += 1;
             if v == st.node || w <= 0.0 || !w.is_finite() {
-                continue;
+                return Ok(());
             }
             if !type_mask_allows(et, opts.edge_type_mask) {
-                continue;
+                return Ok(());
             }
             let is_seed = seed_set.contains(&v);
-            let nt = g.node_type(v as usize);
             if !node_allowed(v, n, nt, opts.node_type_mask, roaring_bm.as_ref(), is_seed) {
-                continue;
+                return Ok(());
             }
             if let Some((min_t, max_t)) = opts.time_window_ms {
-                let Some(t) = ts else { continue };
+                let Some(t) = ts else { return Ok(()) };
                 if t < min_t || t > max_t {
-                    continue;
+                    return Ok(());
                 }
             }
             if !opts.order.admits(st.arrival_ts, ts, opts.max_hop_lag_ms) {
-                continue;
+                return Ok(());
             }
 
             if earliest_ts.len() >= opts.max_nodes && !earliest_ts.contains_key(&v) {
-                continue;
+                return Ok(());
             }
 
-            let ekey = (st.node, v, et, ts.unwrap_or(0));
-            if valid_edges.len() < opts.max_edges && seen_edge_keys.insert(ekey) {
-                valid_edges.push(ContextEdge {
-                    src: st.node,
-                    dst: v,
-                    weight: w,
-                    edge_type: et,
-                    edge_seq_id: seq,
-                    timestamp_ms: ts,
-                    is_bridge: true,
-                });
+            // Repeated visits can reach the same source earlier. Keep distinct
+            // row positions, and only the first observed orientation of a
+            // mirrored edge. A reverse traversal can still improve arrival time.
+            let attributes = (w.to_bits(), et, seq, ts);
+            if valid_edges.values.len() < opts.max_edges
+                && (directed || !orientations.contains(&(v, st.node, attributes)))
+                && emitted.insert((st.node, pos))
+            {
+                if !directed {
+                    orientations.insert((st.node, v, attributes));
+                }
+                valid_edges.push(
+                    ContextEdge {
+                        src: st.node,
+                        dst: v,
+                        weight: w,
+                        edge_type: et,
+                        edge_seq_id: seq,
+                        timestamp_ms: ts,
+                        is_bridge: true,
+                    },
+                    opts.max_edges,
+                )?;
             }
 
             let next_hop = st.hops + 1;
@@ -1633,67 +1055,47 @@ fn execute_causal_subgraph<G: LocalGraphAccess>(
                     node: v,
                 });
             }
-        }
+            Ok(())
+        })?;
     }
 
-    let mut nodes: Vec<CausalNode> = earliest_ts
-        .iter()
-        .map(|(&u, &arr)| CausalNode {
+    let labels = earliest_ts.keys().try_fold(0usize, |sum, &u| {
+        sum.checked_add(g.node_name(u as usize).map_or(0, str::len))
+            .ok_or_else(memory::overflow)
+    })?;
+    let mut rows = Buffer::with_capacity(g.budget(), earliest_ts.len(), labels)?;
+    rows.values
+        .extend(earliest_ts.iter().map(|(&u, &arr)| CausalNode {
             node_id: u,
-            external_id: g.node_name(u as usize),
+            external_id: g.node_name(u as usize).map(str::to_owned),
             node_type: g.node_type(u as usize),
             earliest_arrival_ts_ms: arr,
             hop: min_hop.get(&u).copied().unwrap_or(0),
-        })
-        .collect();
-    nodes.sort_unstable_by(|a, b| {
+        }));
+    rows.values.sort_unstable_by(|a, b| {
         a.hop
             .cmp(&b.hop)
             .then_with(|| a.earliest_arrival_ts_ms.cmp(&b.earliest_arrival_ts_ms))
             .then_with(|| a.node_id.cmp(&b.node_id))
     });
 
-    let mut id_to_local: AHashMap<u32, u32> = AHashMap::with_capacity(nodes.len());
+    let nodes = rows.finish()?;
+    let mut id_to_local: AHashMap<u32, usize> = AHashMap::with_capacity(nodes.len());
     for (idx, nd) in nodes.iter().enumerate() {
-        id_to_local.insert(nd.node_id, idx as u32);
+        id_to_local.insert(nd.node_id, idx);
     }
-    valid_edges.retain(|e| id_to_local.contains_key(&e.src) && id_to_local.contains_key(&e.dst));
+    let valid_edges = valid_edges.finish()?;
 
-    let local_typed: Vec<(u32, u32, f32, u16, i64)> = valid_edges
-        .iter()
-        .map(|e| {
-            (
-                id_to_local[&e.src],
-                id_to_local[&e.dst],
-                e.weight,
-                e.edge_type,
-                e.edge_seq_id,
-            )
-        })
-        .collect();
-    let sub_nt: Vec<u16> = nodes.iter().map(|nd| nd.node_type).collect();
-    let sub_names: Option<Vec<String>> = if nodes.iter().any(|nd| nd.external_id.is_some()) {
-        Some(
-            nodes
-                .iter()
-                .map(|nd| {
-                    nd.external_id
-                        .clone()
-                        .unwrap_or_else(|| nd.node_id.to_string())
-                })
-                .collect(),
-        )
-    } else {
-        None
-    };
-
-    let sub_csr = CsrGraph::from_typed_edges(
-        Some(nodes.len()),
-        &local_typed,
-        Some(sub_nt),
-        g.is_directed(),
-    )?
-    .with_node_names(sub_names)?;
+    let sub_csr = compact_subgraph(
+        g.budget(),
+        nodes
+            .iter()
+            .map(|nd| (nd.node_id, nd.node_type, nd.external_id.as_deref())),
+        &valid_edges,
+        &id_to_local,
+        directed,
+        g.has_timestamps(),
+    )?;
 
     Ok(CausalSubgraphResult {
         nodes,
@@ -1733,11 +1135,11 @@ pub fn causal_subgraph_snapshot(
     execute_causal_subgraph(&mut acc, opts)
 }
 
-/// Extract a cross-hop monotonic temporal [`CausalSubgraphResult`] over a `< 1 MB` [`DiskGraphCatalog`].
+/// Traverse timestamped disk rows without creating a resident graph.
 pub fn causal_subgraph_catalog(
     catalog: &DiskGraphCatalog,
     opts: &CausalSubgraphOpts,
 ) -> Result<CausalSubgraphResult> {
-    let mut acc = CatalogAccess::new(catalog)?;
+    let mut acc = CatalogAccess::adaptive(catalog)?;
     execute_causal_subgraph(&mut acc, opts)
 }

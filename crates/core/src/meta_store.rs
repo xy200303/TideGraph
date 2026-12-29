@@ -85,6 +85,19 @@ mod imp {
             .unwrap_or(0)
     }
 
+    fn watermark_payload(
+        graph_name: &str,
+        last_seq_id: i64,
+        snapshot_path: Option<&str>,
+    ) -> Result<Vec<u8>> {
+        Ok(serde_json::to_vec(&SnapshotWatermark {
+            graph_name: graph_name.to_owned(),
+            last_seq_id,
+            snapshot_path: snapshot_path.map(ToOwned::to_owned),
+            updated_at_ms: now_epoch_ms(),
+        })?)
+    }
+
     /// ACID, MVCC read-lock-free embedded metadata store backed by pure-Rust `redb`.
     #[derive(Clone, Debug)]
     pub struct LocalMetaStore {
@@ -288,43 +301,137 @@ mod imp {
             space_id: &str,
             ordered_keys: &[String],
         ) -> Result<()> {
+            self.publish_dictionary(space_id, None, |insert| {
+                for key in ordered_keys {
+                    insert(key)?;
+                }
+                Ok(())
+            })
+        }
+
+        /// Both directions of the dictionary and the mount watermark share a
+        /// transaction. A truncated stream or a duplicate key aborts the replacement.
+        pub(crate) fn publish_dictionary(
+            &self,
+            space_id: &str,
+            progress: Option<(i64, Option<&str>)>,
+            stream: impl FnOnce(&mut dyn FnMut(&str) -> Result<()>) -> Result<()>,
+        ) -> Result<()> {
             let sid = space_id.trim();
             if sid.is_empty() {
                 return Err(Error::InvalidArgument("space_id must not be empty".into()));
             }
-            let write_txn = self.db.begin_write().map_err(redb_err)?;
+            let txn = self.db.begin_write().map_err(redb_err)?;
             {
-                let mut k2i = write_txn.open_table(SPACE_KEY_TO_ID).map_err(redb_err)?;
-                let mut i2k = write_txn.open_table(SPACE_ID_TO_KEY).map_err(redb_err)?;
-                let mut next_tbl = write_txn.open_table(SPACE_NEXT_ID).map_err(redb_err)?;
-
-                let mut old_ids = Vec::new();
-                let mut old_keys = Vec::new();
-                for item in i2k
-                    .range((sid, 0_u32)..=(sid, u32::MAX))
+                let mut k2i = txn.open_table(SPACE_KEY_TO_ID).map_err(redb_err)?;
+                let mut i2k = txn.open_table(SPACE_ID_TO_KEY).map_err(redb_err)?;
+                // Drain only this space. Borrow the removed key before advancing
+                // so the replacement needs no in-memory copy of the old dictionary.
+                for pair in i2k
+                    .extract_from_if((sid, 0_u32)..=(sid, u32::MAX), |_, _| true)
                     .map_err(redb_err)?
                 {
-                    let (kg, vg) = item.map_err(redb_err)?;
-                    old_ids.push(kg.value().1);
-                    old_keys.push(vg.value().to_string());
+                    let (_, key) = pair.map_err(redb_err)?;
+                    k2i.remove((sid, key.value())).map_err(redb_err)?;
                 }
-                for id in old_ids {
-                    let _ = i2k.remove((sid, id)).map_err(redb_err)?;
-                }
-                for key in old_keys {
-                    let _ = k2i.remove((sid, key.as_str())).map_err(redb_err)?;
-                }
-
-                for (new_id, key) in ordered_keys.iter().enumerate() {
-                    let uid = new_id as u32;
-                    k2i.insert((sid, key.as_str()), uid).map_err(redb_err)?;
-                    i2k.insert((sid, uid), key.as_str()).map_err(redb_err)?;
-                }
-                next_tbl
-                    .insert(sid, ordered_keys.len() as u32)
+                let mut next = 0_u32;
+                stream(&mut |key| {
+                    let id = next;
+                    next = next
+                        .checked_add(1)
+                        .ok_or_else(|| Error::InvalidArgument("dictionary exceeds u32".into()))?;
+                    if k2i.insert((sid, key), id).map_err(redb_err)?.is_some() {
+                        return Err(Error::InvalidArgument("duplicate external node key".into()));
+                    }
+                    i2k.insert((sid, id), key).map_err(redb_err)?;
+                    Ok(())
+                })?;
+                txn.open_table(SPACE_NEXT_ID)
+                    .map_err(redb_err)?
+                    .insert(sid, next)
                     .map_err(redb_err)?;
+                if let Some((seq, path)) = progress {
+                    let payload = watermark_payload(sid, seq, path)?;
+                    txn.open_table(WATERMARKS)
+                        .map_err(redb_err)?
+                        .insert(sid, payload.as_slice())
+                        .map_err(redb_err)?;
+                    txn.open_table(SPACE_MANIFESTS)
+                        .map_err(redb_err)?
+                        .remove(sid)
+                        .map_err(redb_err)?;
+                }
             }
-            write_txn.commit().map_err(redb_err)?;
+            txn.commit().map_err(redb_err)?;
+            Ok(())
+        }
+
+        /// Append assigned keys and advance the live head in one transaction.
+        /// The last hibernation manifest remains a separate durable checkpoint.
+        pub(crate) fn publish_delta(
+            &self,
+            sid: &str,
+            seq: i64,
+            parent_nodes: usize,
+            names: Option<&[String]>,
+        ) -> Result<()> {
+            let payload = watermark_payload(sid, seq, None)?;
+            let txn = self.db.begin_write().map_err(redb_err)?;
+            if let Some(names) = names {
+                let mut next = txn.open_table(SPACE_NEXT_ID).map_err(redb_err)?;
+                let start = next
+                    .get(sid)
+                    .map_err(redb_err)?
+                    .map_or(0, |v| v.value() as usize);
+                let end = u32::try_from(names.len())
+                    .map_err(|_| Error::InvalidArgument("dictionary exceeds u32".into()))?;
+                let mut k2i = txn.open_table(SPACE_KEY_TO_ID).map_err(redb_err)?;
+                let mut i2k = txn.open_table(SPACE_ID_TO_KEY).map_err(redb_err)?;
+                if start > names.len() {
+                    return Err(Error::InvalidArgument(
+                        "dictionary ahead of replay, replay all outstanding keys".into(),
+                    ));
+                }
+                // After recovery, the durable key prefix can extend beyond
+                // the restored IPC snapshot. Every replayed assignment must match.
+                let from = parent_nodes.saturating_sub(1).min(start);
+                for (id, key) in names[..start].iter().enumerate().skip(from) {
+                    if i2k
+                        .get((sid, id as u32))
+                        .map_err(redb_err)?
+                        .is_none_or(|v| v.value() != key)
+                        || k2i
+                            .get((sid, key.as_str()))
+                            .map_err(redb_err)?
+                            .is_none_or(|v| v.value() != id as u32)
+                    {
+                        return Err(Error::InvalidArgument(
+                            "space dictionary differs from delta parent".into(),
+                        ));
+                    }
+                }
+                for (id, key) in names.iter().enumerate().skip(start) {
+                    if k2i
+                        .insert((sid, key.as_str()), id as u32)
+                        .map_err(redb_err)?
+                        .is_some()
+                        || i2k
+                            .insert((sid, id as u32), key.as_str())
+                            .map_err(redb_err)?
+                            .is_some()
+                    {
+                        return Err(Error::InvalidArgument(
+                            "duplicate external node key or ID".into(),
+                        ));
+                    }
+                }
+                next.insert(sid, end).map_err(redb_err)?;
+            }
+            txn.open_table(WATERMARKS)
+                .map_err(redb_err)?
+                .insert(sid, payload.as_slice())
+                .map_err(redb_err)?;
+            txn.commit().map_err(redb_err)?;
             Ok(())
         }
 
@@ -341,15 +448,7 @@ mod imp {
                     "graph_name must not be empty".into(),
                 ));
             }
-            let wm = SnapshotWatermark {
-                graph_name: gname.to_string(),
-                last_seq_id,
-                snapshot_path: snapshot_path.map(ToOwned::to_owned),
-                updated_at_ms: now_epoch_ms(),
-            };
-            let payload = serde_json::to_vec(&wm).map_err(|e| {
-                Error::InvalidArgument(format!("failed to serialize watermark: {}", e))
-            })?;
+            let payload = watermark_payload(gname, last_seq_id, snapshot_path)?;
             let write_txn = self.db.begin_write().map_err(redb_err)?;
             {
                 let mut tbl = write_txn.open_table(WATERMARKS).map_err(redb_err)?;
@@ -440,6 +539,25 @@ mod imp {
             Ok(())
         }
 
+        /// Recovery must see the watermark and the matching generation together.
+        pub(crate) fn publish_hibernation(&self, manifest: &StoredSpaceManifest) -> Result<()> {
+            let sid = manifest.space_id.as_str();
+            let progress =
+                watermark_payload(sid, manifest.applied_seq, Some(&manifest.ipc_prefix))?;
+            let payload = serde_json::to_vec(manifest)?;
+            let txn = self.db.begin_write().map_err(redb_err)?;
+            txn.open_table(WATERMARKS)
+                .map_err(redb_err)?
+                .insert(sid, progress.as_slice())
+                .map_err(redb_err)?;
+            txn.open_table(SPACE_MANIFESTS)
+                .map_err(redb_err)?
+                .insert(sid, payload.as_slice())
+                .map_err(redb_err)?;
+            txn.commit().map_err(redb_err)?;
+            Ok(())
+        }
+
         /// List all persisted [`StoredSpaceManifest`] records for automatic startup re-registration.
         pub fn list_space_manifests(&self) -> Result<Vec<StoredSpaceManifest>> {
             let read_txn = self.db.begin_read().map_err(redb_err)?;
@@ -465,7 +583,24 @@ mod imp {
             let existed = {
                 let mut tbl = write_txn.open_table(SPACE_MANIFESTS).map_err(redb_err)?;
                 let prev = tbl.remove(sid).map_err(redb_err)?;
-                prev.is_some()
+                if let Some(value) = prev {
+                    let old: StoredSpaceManifest = serde_json::from_slice(value.value())?;
+                    let mut progress = write_txn.open_table(WATERMARKS).map_err(redb_err)?;
+                    let current = progress
+                        .get(sid)
+                        .map_err(redb_err)?
+                        .map(|v| serde_json::from_slice::<SnapshotWatermark>(v.value()))
+                        .transpose()?;
+                    if let Some(wm) = current
+                        && wm.snapshot_path.as_deref() == Some(old.ipc_prefix.as_str())
+                    {
+                        let data = watermark_payload(sid, wm.last_seq_id, None)?;
+                        progress.insert(sid, data.as_slice()).map_err(redb_err)?;
+                    }
+                    true
+                } else {
+                    false
+                }
             };
             write_txn.commit().map_err(redb_err)?;
             Ok(existed)
@@ -542,6 +677,25 @@ mod imp {
             Err(not_enabled())
         }
 
+        pub(crate) fn publish_dictionary(
+            &self,
+            _space_id: &str,
+            _progress: Option<(i64, Option<&str>)>,
+            _stream: impl FnOnce(&mut dyn FnMut(&str) -> Result<()>) -> Result<()>,
+        ) -> Result<()> {
+            Err(not_enabled())
+        }
+
+        pub(crate) fn publish_delta(
+            &self,
+            _sid: &str,
+            _seq: i64,
+            _parent_nodes: usize,
+            _names: Option<&[String]>,
+        ) -> Result<()> {
+            Err(not_enabled())
+        }
+
         pub fn set_watermark(
             &self,
             _graph_name: &str,
@@ -567,6 +721,10 @@ mod imp {
             Err(not_enabled())
         }
 
+        pub(crate) fn publish_hibernation(&self, _manifest: &StoredSpaceManifest) -> Result<()> {
+            Err(not_enabled())
+        }
+
         pub fn save_space_manifest(&self, _manifest: &StoredSpaceManifest) -> Result<()> {
             Err(not_enabled())
         }
@@ -582,3 +740,6 @@ mod imp {
 }
 
 pub use imp::LocalMetaStore;
+
+#[cfg(all(test, feature = "redb"))]
+mod mount_tests;

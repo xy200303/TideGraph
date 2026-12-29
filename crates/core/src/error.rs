@@ -5,9 +5,32 @@ use thiserror::Error;
 /// Unified error enumeration across all TideGraph crates.
 #[derive(Debug, Error)]
 pub enum Error {
+    /// The caller requested cancellation before the operation completed.
+    #[error("operation cancelled")]
+    Cancelled,
+
     /// Caller supplied invalid configuration, shape, or parameter bounds.
     #[error("invalid argument: {0}")]
     InvalidArgument(String),
+
+    /// Shared quota would be exceeded or the requested resource is unknown.
+    #[error(
+        "worker '{worker}' cannot reserve {requested_bytes} bytes of {resource:?} (available bytes: {available_bytes:?})"
+    )]
+    BudgetExceeded {
+        worker: String,
+        resource: crate::Resource,
+        requested_bytes: usize,
+        available_bytes: Option<usize>,
+    },
+
+    /// An exact training revision is absent, retired, inconsistent or incomplete.
+    #[error("training dataset {dataset} version {revision} unavailable: {reason}")]
+    VersionUnavailable {
+        dataset: u64,
+        revision: u64,
+        reason: &'static str,
+    },
 
     /// Filesystem or memory-map I/O failure.
     #[error("I/O failure: {0}")]

@@ -1,0 +1,23 @@
+[package]
+name = "tg-statistics-cpu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+description = "CPU solvers for statistical network models"
+
+[lints]
+workspace = true
+
+[dependencies]
+ahash.workspace = true
+rayon.workspace = true
+tg-core.workspace = true
+tg-statistics.workspace = true

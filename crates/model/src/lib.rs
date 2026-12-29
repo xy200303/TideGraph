@@ -2,13 +2,14 @@
 //! [`FeatureView`] descriptors, and type-erased [`BackendCache`] for pluggable compute and
 //! distributed backends.
 
-use std::any::{Any, TypeId};
-use std::collections::HashMap;
+mod cache;
+pub use cache::{BackendCache, CacheLayout, CacheScope};
+
 use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use tg_core::{BipartiteFeatureSet, CsrGraph, DiskFeatureCatalog, DiskGraphCatalog, Error, Result};
+use tg_core::{BipartiteFeatureSet, CsrGraph, DiskFeatureCatalog, DiskGraphCatalog};
 
 /// Storage residency mode of a graph or feature handle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -114,105 +115,6 @@ impl GraphSchema {
     }
 }
 
-/// Thread-safe, type-erased per-`Graph` device/session cache (`TypeId -> Arc<dyn Any + Send + Sync>`).
-///
-/// Allows `wgpu` buffers, `cuda` buffers, or remote `GraphScope` projected graph handles to be
-/// lazily attached to a `Graph` without introducing any GPU or RPC types into `tg-runtime`.
-#[derive(Clone, Default)]
-pub struct BackendCache {
-    slots: Arc<RwLock<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>>,
-}
-
-impl std::fmt::Debug for BackendCache {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let count = self.len();
-        f.debug_struct("BackendCache")
-            .field("cached_entries", &count)
-            .finish()
-    }
-}
-
-impl BackendCache {
-    /// Construct an empty [`BackendCache`].
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Number of cached backend artifacts currently attached to this graph.
-    pub fn len(&self) -> usize {
-        self.slots.read().map(|g| g.len()).unwrap_or(0)
-    }
-
-    /// True when no backend artifacts are cached.
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// True if an entry of concrete type `T` is currently cached.
-    pub fn contains<T: Send + Sync + 'static>(&self) -> bool {
-        self.slots
-            .read()
-            .map(|g| g.contains_key(&TypeId::of::<T>()))
-            .unwrap_or(false)
-    }
-
-    /// Fetch a cached entry of concrete type `T` if present.
-    pub fn get<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
-        let guard = self.slots.read().ok()?;
-        let raw = guard.get(&TypeId::of::<T>())?;
-        Arc::clone(raw).downcast::<T>().ok()
-    }
-
-    /// Store or overwrite a typed entry `T` directly in the cache.
-    pub fn insert<T: Send + Sync + 'static>(&self, value: Arc<T>) -> Result<()> {
-        let mut guard = self
-            .slots
-            .write()
-            .map_err(|_| Error::Internal("poisoned BackendCache lock".into()))?;
-        guard.insert(TypeId::of::<T>(), value);
-        Ok(())
-    }
-
-    /// Return cached `Arc<T>`, or run `init()` once and cache the result on success.
-    pub fn get_or_try_init<T, F>(&self, init: F) -> Result<Arc<T>>
-    where
-        T: Send + Sync + 'static,
-        F: FnOnce() -> Result<Arc<T>>,
-    {
-        if let Some(existing) = self.get::<T>() {
-            return Ok(existing);
-        }
-        let created = init()?;
-        let mut guard = self
-            .slots
-            .write()
-            .map_err(|_| Error::Internal("poisoned BackendCache lock".into()))?;
-        if let Some(raced) = guard.get(&TypeId::of::<T>()) {
-            if let Ok(typed) = Arc::clone(raced).downcast::<T>() {
-                return Ok(typed);
-            }
-        }
-        let erased: Arc<dyn Any + Send + Sync> = Arc::clone(&created) as _;
-        guard.insert(TypeId::of::<T>(), erased);
-        Ok(created)
-    }
-
-    /// Remove a specific typed entry `T`, returning `true` if one was evicted.
-    pub fn remove<T: Send + Sync + 'static>(&self) -> bool {
-        if let Ok(mut guard) = self.slots.write() {
-            return guard.remove(&TypeId::of::<T>()).is_some();
-        }
-        false
-    }
-
-    /// Evict all cached backend handles (VRAM buffers, remote projected graphs, etc.).
-    pub fn clear(&self) {
-        if let Ok(mut guard) = self.slots.write() {
-            guard.clear();
-        }
-    }
-}
-
 /// Partitioned graph fragment unifying single-node graphs (`num_fragments == 1`) and distributed
 /// worker partitions (`inner` owned vertices + `outer` mirror boundary vertices).
 #[derive(Debug, Clone)]
@@ -284,7 +186,7 @@ pub enum GraphStorageView<'a> {
     DiskScanned(&'a DiskGraphCatalog),
 }
 
-/// Read-only view passed from `Graph` into any [`tg-backend`] analytics plugin.
+/// Read-only view passed from `Graph` into a `tg-backend` analytics plugin.
 #[derive(Debug, Clone, Copy)]
 pub struct GraphView<'a> {
     /// Underlying in-memory fragment or disk catalog.
@@ -312,12 +214,50 @@ impl<'a> GraphView<'a> {
         }
     }
 
+    /// Dispatch once, outside the computation. Each kernel receives just the
+    /// representation it knows how to consume. No edge data is converted here.
+    pub fn dispatch<T>(
+        &self,
+        resident: impl FnOnce(&'a Fragment) -> tg_core::Result<T>,
+        scanned: impl FnOnce(&'a DiskGraphCatalog) -> tg_core::Result<T>,
+    ) -> tg_core::Result<T> {
+        match self.storage {
+            GraphStorageView::InMemory(frag) => resident(frag),
+            GraphStorageView::DiskScanned(catalog) => scanned(catalog),
+        }
+    }
+
+    /// Execute a CSR-only kernel. Disk inputs go through the common admission
+    /// check before the first chunk is read. Resident inputs borrow the CSR.
+    pub fn with_csr<T>(
+        &self,
+        backend: &str,
+        algorithm: &str,
+        kernel: impl FnOnce(&CsrGraph) -> tg_core::Result<T>,
+    ) -> tg_core::Result<T> {
+        match self.storage {
+            GraphStorageView::InMemory(frag) => kernel(&frag.csr),
+            GraphStorageView::DiskScanned(catalog) => {
+                let graph = catalog.materialize_for(backend, algorithm)?;
+                kernel(&graph)
+            }
+        }
+    }
+
     /// Storage residency kind (`InMemory` vs `DiskScanned`).
     #[inline]
     pub fn backing_kind(&self) -> BackingKind {
         match self.storage {
             GraphStorageView::InMemory(_) => BackingKind::InMemory,
             GraphStorageView::DiskScanned(_) => BackingKind::DiskScanned,
+        }
+    }
+
+    /// Retain output arrays on the same worker as their input.
+    pub fn resource_budget(&self) -> &std::sync::Arc<tg_core::ResourceBudget> {
+        match self.storage {
+            GraphStorageView::InMemory(f) => f.csr.resource_budget(),
+            GraphStorageView::DiskScanned(c) => c.resource_budget(),
         }
     }
 
@@ -380,7 +320,9 @@ impl<'a> GraphView<'a> {
     pub fn disk_root_dir(&self) -> Option<&'a Path> {
         match self.storage {
             GraphStorageView::InMemory(_) => None,
-            GraphStorageView::DiskScanned(c) => Some(c.backing_path()),
+            GraphStorageView::DiskScanned(c) => {
+                (!c.has_pending_changes()).then(|| c.backing_path())
+            }
         }
     }
 }
@@ -395,6 +337,24 @@ pub enum FeatureView<'a> {
 }
 
 impl<'a> FeatureView<'a> {
+    pub fn idf_weights(self) -> &'a [f32] {
+        match self {
+            Self::InMemory(b) => &b.idf_weights,
+            Self::DiskSharded(c) => &c.idf_weights,
+        }
+    }
+
+    pub fn slice_tile(
+        self,
+        start_nodes: usize,
+        count_nodes: usize,
+    ) -> tg_core::Result<tg_core::EntityTileShard> {
+        match self {
+            Self::InMemory(b) => b.slice_tile(start_nodes, count_nodes),
+            Self::DiskSharded(c) => c.slice_tile(start_nodes, count_nodes),
+        }
+    }
+
     /// Storage residency kind.
     #[inline]
     pub fn backing_kind(&self) -> BackingKind {

@@ -1,20 +1,38 @@
-//! `< 1 MB` lazy out-of-core disk graph catalog (`scan_graphar`, `scan_ipc`)
+//! Out-of-core disk graph catalog for expanded CSR and mapped Arrow IPC
 //! supporting $O(1)$ metadata queries, 2-slot Ping-Pong sliding-window streaming,
 //! and on-demand chunk-indexed $k$-hop neighborhood extraction.
 
-use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 
 use ahash::AHashMap;
-use arrow_array::{Float32Array, Int64Array, UInt16Array, UInt32Array};
+use arrow_array::Int64Array;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
 use crate::error::{Error, Result};
 use crate::graph::CsrGraph;
-use crate::storage::import_graph_ipc_mmap;
+use crate::graphar::properties;
+use crate::ipc::{self, IpcGraph};
+
+pub(crate) mod adjacency;
+mod delta;
+mod export;
+mod import;
+pub use export::export_graph_csv;
+mod induced;
+mod scan;
+pub use scan::{
+    EdgePage, EdgeScan, EdgeSweep, RowSelection, SelectedRows, WeightTail, WeightedScan,
+};
+mod snapshot;
+pub use import::{CatalogSource, DEFAULT_IPC_CHUNK_NODES};
+mod window;
+pub(crate) use window::ChunkCache;
+pub use window::{ChunkIo, ChunkWindow, DEFAULT_CHUNK_CACHE_BYTES};
+mod materialize;
+pub use materialize::{MaterializationPlan, MaterializedCsr};
 
 /// Single source-partitioned CSR chunk read on demand from disk (`[start_node .. start_node + num_nodes)`).
 #[derive(Debug, Clone)]
@@ -35,6 +53,8 @@ pub struct CsrChunk {
     pub edge_types: Option<Vec<u16>>,
     /// Optional upstream provenance edge sequence IDs (`length == indices.len()`).
     pub edge_seq_ids: Option<Vec<i64>>,
+    /// Epoch milliseconds aligned with indices, including parallel edges.
+    pub timestamps_ms: Option<Vec<i64>>,
 }
 
 impl CsrChunk {
@@ -78,18 +98,52 @@ impl CsrChunk {
 
 #[derive(Debug, Clone)]
 enum CatalogBacking {
-    GraphArDir { root_dir: PathBuf },
-    ArrowIpcPrefix { prefix: PathBuf },
+    GraphArDir {
+        root_dir: PathBuf,
+    },
+    ArrowIpcPrefix {
+        prefix: PathBuf,
+        graph: Arc<IpcGraph>,
+    },
 }
 
-/// Lightweight out-of-core graph catalog (`< 1 MB` initial RAM) indexing partitioned CSR chunks on disk.
+#[derive(Debug)]
+struct PropertyTable {
+    batch: crate::RecordBatch,
+    _quota: crate::Resident,
+}
+
+#[derive(Debug)]
+struct Mount {
+    _index: crate::Resident,
+    budget: Arc<crate::ResourceBudget>,
+    properties: [std::sync::OnceLock<PropertyTable>; 2],
+}
+
+/// Shared read-only graph catalog. IPC keeps its validated row index mapped.
 #[derive(Debug, Clone)]
 pub struct DiskGraphCatalog {
     backing: CatalogBacking,
+    mount: Option<Arc<Mount>>,
+    meta: CatalogMeta,
+    changes: Option<Arc<delta::Changes>>,
+}
+
+impl std::ops::Deref for DiskGraphCatalog {
+    type Target = CatalogMeta;
+    fn deref(&self) -> &Self::Target {
+        &self.meta
+    }
+}
+
+/// Read-only layout facts shared by local files and object-store partitions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogMeta {
     /// Total number of vertices $N$.
     pub num_nodes: usize,
     /// Total number of stored directed edges $|E|$.
     pub num_edges: usize,
+    counts: crate::EdgeCounts,
     /// Fixed number of source vertices per chunk (`chunk_id = node_id / chunk_nodes`).
     pub chunk_nodes: usize,
     /// Total number of disk chunks.
@@ -98,6 +152,116 @@ pub struct DiskGraphCatalog {
     pub directed: bool,
     /// Maximum out-degree across all vertices.
     pub max_degree: u32,
+    /// Whether every adjacency row has an epoch timestamp.
+    pub has_timestamps: bool,
+    has_edge_types: bool,
+    has_edge_seq_ids: bool,
+    has_node_types: bool,
+    has_node_names: bool,
+    pub(crate) node_properties_bytes: usize,
+    pub(crate) edge_properties_bytes: usize,
+}
+
+impl CatalogMeta {
+    /// Counts are published by the writer. Property access never scans edge data.
+    pub fn edge_counts(&self) -> crate::EdgeCounts {
+        self.counts
+    }
+
+    pub(crate) fn parse_graphar(text: &str) -> Result<Self> {
+        let mut meta = std::collections::HashMap::new();
+        for line in text.lines() {
+            if let Some((key, value)) = line.split_once(':')
+                && meta.insert(key.trim(), value.trim()).is_some()
+            {
+                return Err(Error::InvalidArgument(format!(
+                    "duplicate GraphAr key {key}"
+                )));
+            }
+        }
+        let invalid =
+            || Error::InvalidArgument("invalid or missing GraphAr expanded-csr-v1 metadata".into());
+        if meta.get("tg_layout") != Some(&"expanded-csr-v1") {
+            return Err(invalid());
+        }
+        let number = |name: &str| meta.get(name).and_then(|s| s.parse::<usize>().ok());
+        let flag = |name: &str| {
+            meta.get(name)
+                .and_then(|s| s.parse::<bool>().ok())
+                .ok_or_else(invalid)
+        };
+        let num_nodes = number("vertex_num").ok_or_else(invalid)?;
+        let num_edges = number("edge_num").ok_or_else(invalid)?;
+        let chunk_nodes = number("chunk_nodes")
+            .filter(|&n| n > 0)
+            .ok_or_else(invalid)?;
+        let num_chunks = number("num_chunks").ok_or_else(invalid)?;
+        let max_degree = number("max_degree")
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(invalid)?;
+        let directed = flag("directed")?;
+        let counts = crate::EdgeCounts::read(
+            directed,
+            num_edges,
+            number("logical_edges"),
+            number("self_loops"),
+        )?;
+        let edge_properties_bytes = number("edge_properties_bytes").ok_or_else(invalid)?;
+        if (!directed && edge_properties_bytes != 0)
+            || num_nodes > u32::MAX as usize
+            || num_chunks != num_nodes.div_ceil(chunk_nodes)
+            || max_degree as usize > num_edges
+            || num_nodes.saturating_mul(max_degree as usize) < num_edges
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            num_nodes,
+            num_edges,
+            counts,
+            chunk_nodes,
+            num_chunks,
+            directed,
+            max_degree,
+            has_timestamps: flag("timestamps_ms")?,
+            has_edge_types: flag("edge_types")?,
+            has_edge_seq_ids: flag("edge_seq_ids")?,
+            has_node_types: flag("node_types")?,
+            has_node_names: flag("node_names")?,
+            node_properties_bytes: number("node_properties_bytes").ok_or_else(invalid)?,
+            edge_properties_bytes,
+        })
+    }
+
+    pub(crate) fn validate_chunk(&self, chunk: &CsrChunk) -> Result<()> {
+        let chunk_idx = chunk.chunk_idx;
+        let num_nodes = chunk.num_nodes;
+        let (edges, max_degree) = validate_indptr(&chunk.indptr, num_nodes)?;
+        if edges > self.num_edges
+            || max_degree > self.max_degree
+            || edges != chunk.indices.len()
+            || edges != chunk.weights.len()
+            || chunk.indices.iter().any(|&v| v as usize >= self.num_nodes)
+            || chunk.weights.iter().any(|w| !w.is_finite())
+            || chunk.edge_types.is_some() != self.has_edge_types
+            || chunk.edge_seq_ids.is_some() != self.has_edge_seq_ids
+            || chunk.timestamps_ms.is_some() != self.has_timestamps
+            || chunk
+                .timestamps_ms
+                .as_ref()
+                .is_some_and(|v| v.len() != edges)
+            || chunk.edge_types.as_ref().is_some_and(|v| v.len() != edges)
+            || chunk
+                .edge_seq_ids
+                .as_ref()
+                .is_some_and(|v| v.len() != edges)
+        {
+            return Err(Error::InvalidArgument(format!(
+                "inconsistent CSR data in chunk {chunk_idx}"
+            )));
+        }
+        Ok(())
+    }
 }
 
 impl DiskGraphCatalog {
@@ -106,7 +270,7 @@ impl DiskGraphCatalog {
     pub fn backing_path(&self) -> &Path {
         match &self.backing {
             CatalogBacking::GraphArDir { root_dir } => root_dir.as_path(),
-            CatalogBacking::ArrowIpcPrefix { prefix } => prefix.as_path(),
+            CatalogBacking::ArrowIpcPrefix { prefix, .. } => prefix.as_path(),
         }
     }
 
@@ -116,157 +280,69 @@ impl DiskGraphCatalog {
         matches!(self.backing, CatalogBacking::GraphArDir { .. })
     }
 
-    /// Mount an Apache GraphAr directory lazily without loading `adj_list` edge data into memory.
-    ///
-    /// Reads header metadata (`tidegraph.graph.yml`) in $O(1)$; if legacy GraphAr directories omit
-    /// `edge_num` or `max_degree` in `tidegraph.graph.yml`, scans only lightweight `offset/chunk*.parquet` headers.
+    /// Mount a TG expanded CSR layout. Missing direction or counts make a
+    /// legacy directory ambiguous and must not trigger a hidden full import.
     pub fn scan_graphar(root_dir: &Path) -> Result<Self> {
-        let yml_path = root_dir.join("tidegraph.graph.yml");
-        let mut vertex_num: Option<usize> = None;
-        let mut edge_num: Option<usize> = None;
-        let mut chunk_nodes: Option<usize> = None;
-        let mut num_chunks: Option<usize> = None;
-        let mut directed = true;
-        let mut max_degree: Option<u32> = None;
-
-        if yml_path.exists() {
-            let text = fs::read_to_string(&yml_path)?;
-            for line in text.lines() {
-                if let Some((k, v)) = line.split_once(':') {
-                    let key = k.trim();
-                    let val = v.trim();
-                    match key {
-                        "vertex_num" => vertex_num = val.parse().ok(),
-                        "edge_num" => edge_num = val.parse().ok(),
-                        "chunk_nodes" => chunk_nodes = val.parse().ok(),
-                        "num_chunks" => num_chunks = val.parse().ok(),
-                        "directed" => directed = val != "false",
-                        "max_degree" => max_degree = val.parse().ok(),
-                        _ => {}
-                    }
-                }
-            }
-        }
-
-        let total_nodes = match vertex_num {
-            Some(v) => v,
-            None => {
-                let s =
-                    fs::read_to_string(root_dir.join("vertex").join("node").join("vertex_count"))?;
-                s.trim()
-                    .parse::<usize>()
-                    .map_err(|e| Error::InvalidArgument(format!("invalid vertex_count: {}", e)))?
-            }
-        };
-
-        let c_nodes = chunk_nodes.unwrap_or_else(|| total_nodes.max(1)).max(1);
-        let c_count = num_chunks.unwrap_or_else(|| {
-            if total_nodes == 0 {
-                0
-            } else {
-                total_nodes.div_ceil(c_nodes)
-            }
-        });
-
-        let (resolved_edges, resolved_max_deg) = match (edge_num, max_degree) {
-            (Some(e), Some(md)) => (e, md),
-            _ => Self::scan_offset_headers_only(root_dir, c_count)?,
-        };
-
+        let (meta, _) = Self::read_graphar_header(root_dir)?;
         Ok(Self {
+            meta,
+            mount: None,
+            changes: None,
             backing: CatalogBacking::GraphArDir {
                 root_dir: root_dir.to_path_buf(),
             },
-            num_nodes: total_nodes,
-            num_edges: resolved_edges,
-            chunk_nodes: c_nodes,
-            num_chunks: c_count,
-            directed,
-            max_degree: resolved_max_deg,
         })
+    }
+
+    fn read_graphar_header(root_dir: &Path) -> Result<(CatalogMeta, String)> {
+        let text = fs::read_to_string(root_dir.join("tidegraph.graph.yml"))?;
+        let meta = CatalogMeta::parse_graphar(&text)?;
+        if meta.node_properties_bytes != properties::size(&root_dir.join(properties::NODES))?
+            || meta.edge_properties_bytes != properties::size(&root_dir.join(properties::EDGES))?
+            || meta.has_node_names != root_dir.join("vertex/node/names.txt").try_exists()?
+            || meta.has_node_types != root_dir.join("vertex/node/node_types.bin").try_exists()?
+        {
+            return Err(Error::InvalidArgument(
+                "vertex files disagree with GraphAr header".into(),
+            ));
+        }
+        Ok((meta, text))
     }
 
     /// Mount 64-byte aligned Arrow IPC graph files lazily for sliding-window out-of-core scanning.
     pub fn scan_ipc(ipc_prefix: &Path, chunk_nodes: usize) -> Result<Self> {
         let c_nodes = chunk_nodes.max(1);
-        let indptr_path = ipc_prefix.with_extension("indptr.arrow");
-        if !indptr_path.exists() {
-            return Err(Error::Io(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!("IPC indptr file not found: {}", indptr_path.display()),
-            )));
-        }
-        let file = File::open(&indptr_path)?;
-        // SAFETY: Read-only memory map of immutable local Arrow IPC indptr header file.
-        let mmap = unsafe { memmap2::MmapOptions::new().map(&file)? };
-        let mut reader =
-            arrow_ipc::reader::FileReader::try_new(std::io::Cursor::new(&mmap[..]), None)?;
-        let batch = reader
-            .next()
-            .ok_or_else(|| Error::InvalidArgument("empty IPC indptr file".into()))??;
-        let col = batch
-            .column(0)
-            .as_any()
-            .downcast_ref::<Int64Array>()
-            .ok_or_else(|| Error::InvalidArgument("expected Int64 indptr column".into()))?;
-        let vals = col.values();
-        if vals.is_empty() {
-            return Err(Error::InvalidArgument("empty indptr values".into()));
-        }
-        let num_nodes = vals.len() - 1;
-        let num_edges = (*vals.last().unwrap_or(&0)).max(0) as usize;
-        let mut max_deg = 0_u32;
-        for i in 0..num_nodes {
-            let d = (vals[i + 1] - vals[i]).max(0) as u32;
-            if d > max_deg {
-                max_deg = d;
-            }
-        }
-        let num_chunks = if num_nodes == 0 {
-            0
-        } else {
-            num_nodes.div_ceil(c_nodes)
-        };
-
-        Ok(Self {
-            backing: CatalogBacking::ArrowIpcPrefix {
-                prefix: ipc_prefix.to_path_buf(),
-            },
+        let graph = Arc::new(IpcGraph::open(ipc_prefix)?);
+        let num_nodes = graph.num_nodes();
+        let num_edges = graph.counts.entries;
+        let max_degree = graph.max_degree;
+        let meta = CatalogMeta {
+            counts: graph.counts,
+            node_properties_bytes: 0,
+            edge_properties_bytes: 0,
+            directed: graph.directed,
+            has_edge_types: ipc_prefix.with_extension("edge_types.arrow").try_exists()?,
+            has_edge_seq_ids: ipc_prefix
+                .with_extension("edge_seq_ids.arrow")
+                .try_exists()?,
+            has_node_names: ipc_prefix.with_extension("names.arrow").try_exists()?,
+            has_node_types: ipc_prefix.with_extension("node_types.arrow").try_exists()?,
+            has_timestamps: ipc_prefix.with_extension("timestamps.arrow").try_exists()?,
             num_nodes,
             num_edges,
             chunk_nodes: c_nodes,
-            num_chunks,
-            directed: true,
-            max_degree: max_deg,
+            num_chunks: num_nodes.div_ceil(c_nodes),
+            max_degree,
+        };
+        Ok(Self {
+            meta,
+            mount: None,
+            changes: None,
+            backing: CatalogBacking::ArrowIpcPrefix {
+                prefix: ipc_prefix.to_path_buf(),
+                graph,
+            },
         })
-    }
-
-    fn scan_offset_headers_only(root_dir: &Path, num_chunks: usize) -> Result<(usize, u32)> {
-        let offset_dir = root_dir
-            .join("edge")
-            .join("node_sim_node")
-            .join("ordered_by_source")
-            .join("offset");
-        let mut total_edges = 0_usize;
-        let mut max_deg = 0_u32;
-
-        for chunk_idx in 0..num_chunks {
-            let p = offset_dir.join(format!("chunk{}.parquet", chunk_idx));
-            if !p.exists() {
-                break;
-            }
-            let offsets = Self::read_parquet_i64_col(&p)?;
-            if let Some(&last) = offsets.last() {
-                total_edges += last.max(0) as usize;
-            }
-            for w in offsets.windows(2) {
-                let d = (w[1] - w[0]).max(0) as u32;
-                if d > max_deg {
-                    max_deg = d;
-                }
-            }
-        }
-        Ok((total_edges, max_deg))
     }
 
     fn read_parquet_i64_col(path: &Path) -> Result<Vec<i64>> {
@@ -274,14 +350,45 @@ impl DiskGraphCatalog {
         let mut out = Vec::new();
         for b in reader {
             let batch = b?;
-            let col = batch
-                .column(0)
-                .as_any()
-                .downcast_ref::<Int64Array>()
-                .ok_or_else(|| Error::InvalidArgument("expected Int64 column".into()))?;
+            let col = adjacency::column::<Int64Array>(&batch, "offset")?;
             out.extend_from_slice(col.values());
         }
         Ok(out)
+    }
+
+    /// Jobs over this catalog share the same pool that admitted its index.
+    pub fn resource_budget(&self) -> &Arc<crate::ResourceBudget> {
+        match &self.mount {
+            Some(mount) => &mount.budget,
+            None => crate::process_budget(),
+        }
+    }
+
+    /// One decoded chunk at a time. IPC carries exact chunk spans in the mapped
+    /// index. GraphAr uses the maximum degree and allows for Vec growth.
+    pub fn single_window_bytes(&self) -> Result<usize> {
+        if let Some(changes) = &self.changes {
+            return Ok(changes.window_bytes());
+        }
+        let rows = self.chunk_nodes.min(self.num_nodes);
+        if rows == 0 {
+            return Ok(0);
+        }
+        let CatalogBacking::ArrowIpcPrefix { graph, .. } = &self.backing else {
+            return self.graphar_window_bytes();
+        };
+        let mut entries = 0;
+        for start in (0..self.num_nodes).step_by(rows) {
+            let end = start.saturating_add(rows).min(self.num_nodes);
+            entries = entries.max(graph.position(end)? - graph.position(start)?);
+        }
+        let width = 8
+            + 8 * usize::from(self.has_timestamps)
+            + 2 * usize::from(self.has_edge_types)
+            + 8 * usize::from(self.has_edge_seq_ids);
+        let bytes = 8 * (rows as u128 + 1) + width as u128 * entries as u128;
+        usize::try_from(bytes)
+            .map_err(|_| Error::InvalidArgument("chunk byte count overflow".into()))
     }
 
     /// Read a single partition chunk `chunk_idx` from disk on demand.
@@ -292,11 +399,19 @@ impl DiskGraphCatalog {
                 chunk_idx, self.num_chunks
             )));
         }
-        let start_node = chunk_idx * self.chunk_nodes;
-        let end_node = ((chunk_idx + 1) * self.chunk_nodes).min(self.num_nodes);
+        let start_node = chunk_idx
+            .checked_mul(self.chunk_nodes)
+            .filter(|&s| s < self.num_nodes)
+            .ok_or_else(|| Error::InvalidArgument("invalid chunk index or size".into()))?;
+        let end_node = start_node
+            .saturating_add(self.chunk_nodes)
+            .min(self.num_nodes);
         let num_nodes = end_node - start_node;
 
-        match &self.backing {
+        if let Some(changes) = &self.changes {
+            return changes.read(&self.meta, chunk_idx, start_node, num_nodes);
+        }
+        let chunk = match &self.backing {
             CatalogBacking::GraphArDir { root_dir } => {
                 let offset_path = root_dir
                     .join("edge")
@@ -311,88 +426,33 @@ impl DiskGraphCatalog {
                     .join("adj_list")
                     .join(format!("chunk{}.parquet", chunk_idx));
 
+                crate::artifact::check_entry(&offset_path, false)?;
+                crate::artifact::check_entry(&adj_path, false)?;
                 let indptr = Self::read_parquet_i64_col(&offset_path)?;
-                let adj_reader =
-                    ParquetRecordBatchReaderBuilder::try_new(File::open(&adj_path)?)?.build()?;
-                let mut indices = Vec::new();
-                let mut weights = Vec::new();
-                let mut edge_types: Option<Vec<u16>> = None;
-                let mut edge_seq_ids: Option<Vec<i64>> = None;
-                for b in adj_reader {
-                    let batch = b?;
-                    let schema = batch.schema();
-                    let dst_col = batch
-                        .column(0)
-                        .as_any()
-                        .downcast_ref::<UInt32Array>()
-                        .ok_or_else(|| {
-                            Error::InvalidArgument("expected UInt32 dst column".into())
-                        })?;
-                    let w_col = batch
-                        .column(1)
-                        .as_any()
-                        .downcast_ref::<Float32Array>()
-                        .ok_or_else(|| {
-                            Error::InvalidArgument("expected Float32 weight col".into())
-                        })?;
-                    indices.extend_from_slice(dst_col.values());
-                    weights.extend_from_slice(w_col.values());
-                    if let Ok(et_idx) = schema.index_of("edge_type")
-                        && let Some(et_col) =
-                            batch.column(et_idx).as_any().downcast_ref::<UInt16Array>()
-                    {
-                        edge_types
-                            .get_or_insert_with(Vec::new)
-                            .extend_from_slice(et_col.values());
-                    }
-                    if let Ok(seq_idx) = schema.index_of("edge_seq_id")
-                        && let Some(seq_col) =
-                            batch.column(seq_idx).as_any().downcast_ref::<Int64Array>()
-                    {
-                        edge_seq_ids
-                            .get_or_insert_with(Vec::new)
-                            .extend_from_slice(seq_col.values());
-                    }
+                let builder = ParquetRecordBatchReaderBuilder::try_new(File::open(&adj_path)?)?;
+                let schema = Arc::clone(builder.schema());
+                let data = adjacency::read_adjacency(&schema, builder.build()?)?;
+                CsrChunk {
+                    chunk_idx,
+                    start_node,
+                    num_nodes,
+                    indptr,
+                    indices: data.indices,
+                    weights: data.weights,
+                    edge_types: data.edge_types,
+                    edge_seq_ids: data.edge_seq_ids,
+                    timestamps_ms: data.timestamps_ms,
                 }
-
-                Ok(CsrChunk {
-                    chunk_idx,
-                    start_node,
-                    num_nodes,
-                    indptr,
-                    indices,
-                    weights,
-                    edge_types,
-                    edge_seq_ids,
-                })
             }
-            CatalogBacking::ArrowIpcPrefix { prefix } => {
-                let full = import_graph_ipc_mmap(prefix)?;
-                let base_edge = full.indptr[start_node];
-                let end_edge = full.indptr[end_node];
-                let indptr: Vec<i64> = full.indptr[start_node..=end_node]
-                    .iter()
-                    .map(|&p| p - base_edge)
-                    .collect();
-                let range = (base_edge as usize)..(end_edge as usize);
-                Ok(CsrChunk {
-                    chunk_idx,
-                    start_node,
-                    num_nodes,
-                    indptr,
-                    indices: full.indices[range.clone()].to_vec(),
-                    weights: full.weights[range.clone()].to_vec(),
-                    edge_types: full
-                        .edge_types
-                        .as_ref()
-                        .map(|et| et[range.clone()].to_vec()),
-                    edge_seq_ids: full.edge_seq_ids.as_ref().map(|s| s[range].to_vec()),
-                })
+            CatalogBacking::ArrowIpcPrefix { prefix, graph } => {
+                graph.read_chunk(prefix, chunk_idx, start_node..end_node, self.num_edges)?
             }
-        }
+        };
+        self.validate_chunk(&chunk)?;
+        Ok(chunk)
     }
 
-    /// Stream all disk chunks sequentially through a bounded 2-slot Ping-Pong prefetch channel (`sync_channel(1)`).
+    /// Stream all disk chunks sequentially through a bounded 2-slot Ping-Pong prefetch channel (`sync_channel(0)`).
     ///
     /// While `consumer` executes on chunk `k`, a background reader thread prefetches chunk `k + 1`
     /// from NVMe/SSD; chunk `k` is dropped immediately after `consumer` returns so RAM stays bounded.
@@ -401,55 +461,58 @@ impl DiskGraphCatalog {
         F: FnMut(CsrChunk) -> Result<()>,
     {
         if self.num_chunks == 0 {
+            if self.num_nodes != 0 || self.num_edges != 0 {
+                return Err(Error::InvalidArgument(
+                    "nonempty catalog without chunks".into(),
+                ));
+            }
             return Ok(());
         }
         let catalog_clone = self.clone();
-        let (tx, rx) = mpsc::sync_channel::<Result<CsrChunk>>(1);
+        let (tx, rx) = mpsc::sync_channel::<Result<CsrChunk>>(0);
 
-        let reader_handle = thread::spawn(move || {
+        // A rendezvous channel bounds residency to the active chunk and one read-ahead.
+        // Drop the receiver on early return before joining the reader.
+        let reader = thread::Builder::new().spawn(move || {
             for idx in 0..catalog_clone.num_chunks {
                 let loaded = catalog_clone.read_chunk(idx);
-                if tx.send(loaded).is_err() {
+                let failed = loaded.is_err();
+                if tx.send(loaded).is_err() || failed {
                     break;
                 }
             }
-        });
-
-        for item in rx {
+        })?;
+        let mut edges = 0usize;
+        let result = rx.into_iter().try_for_each(|item| {
             let chunk = item?;
-            consumer(chunk)?;
+            edges = edges
+                .checked_add(chunk.indices.len())
+                .filter(|&n| n <= self.num_edges)
+                .ok_or_else(|| Error::InvalidArgument("chunk edges exceed catalog count".into()))?;
+            consumer(chunk)
+        });
+        reader
+            .join()
+            .map_err(|_| Error::Internal("disk reader panicked".into()))?;
+        result?;
+        if edges != self.num_edges {
+            return Err(Error::InvalidArgument(
+                "incomplete catalog edge data".into(),
+            ));
         }
-        let _ = reader_handle.join();
         Ok(())
     }
 
     /// Stream out-degrees of all $N$ vertices by reading ONLY lightweight `offset` headers (`0` bytes of `adj_list` read).
     pub fn degrees_stream(&self) -> Result<Vec<u32>> {
-        if self.num_nodes == 0 {
-            return Ok(Vec::new());
+        if self.changes.is_none()
+            && let CatalogBacking::ArrowIpcPrefix { graph, .. } = &self.backing
+        {
+            return graph.degrees();
         }
-        match &self.backing {
-            CatalogBacking::GraphArDir { root_dir } => {
-                let offset_dir = root_dir
-                    .join("edge")
-                    .join("node_sim_node")
-                    .join("ordered_by_source")
-                    .join("offset");
-                let mut degs = Vec::with_capacity(self.num_nodes);
-                for chunk_idx in 0..self.num_chunks {
-                    let p = offset_dir.join(format!("chunk{}.parquet", chunk_idx));
-                    let offsets = Self::read_parquet_i64_col(&p)?;
-                    for w in offsets.windows(2) {
-                        degs.push((w[1] - w[0]).max(0) as u32);
-                    }
-                }
-                Ok(degs)
-            }
-            CatalogBacking::ArrowIpcPrefix { prefix } => {
-                let g = import_graph_ipc_mmap(prefix)?;
-                Ok(g.degrees)
-            }
-        }
+        let mut degrees = materialize::reserved(self.num_nodes)?;
+        self.visit_visible_degrees(|_, d| degrees.push(d))?;
+        Ok(degrees)
     }
 
     /// Query out-degree of a single vertex `node_id` by reading only its chunk's offset header.
@@ -459,6 +522,12 @@ impl DiskGraphCatalog {
                 "node_id {} >= num_nodes {}",
                 node_id, self.num_nodes
             )));
+        }
+        if let Some(d) = self.changes.as_ref().and_then(|c| c.degree(node_id)) {
+            return Ok(d);
+        }
+        if let Some(c) = &self.changes {
+            return c.base().out_degree_on_demand(node_id);
         }
         let chunk_idx = node_id / self.chunk_nodes;
         let local_u = node_id - chunk_idx * self.chunk_nodes;
@@ -470,119 +539,149 @@ impl DiskGraphCatalog {
                     .join("ordered_by_source")
                     .join("offset")
                     .join(format!("chunk{}.parquet", chunk_idx));
-                let offsets = Self::read_parquet_i64_col(&p)?;
-                Ok((offsets[local_u + 1] - offsets[local_u]).max(0) as u32)
+                let indptr = Self::read_parquet_i64_col(&p)?;
+                validate_indptr(
+                    &indptr,
+                    self.chunk_nodes
+                        .min(self.num_nodes - chunk_idx * self.chunk_nodes),
+                )?;
+                Ok((indptr[local_u + 1] - indptr[local_u]) as u32)
             }
-            CatalogBacking::ArrowIpcPrefix { .. } => {
-                let chunk = self.read_chunk(chunk_idx)?;
-                Ok((chunk.indptr[local_u + 1] - chunk.indptr[local_u]).max(0) as u32)
+            CatalogBacking::ArrowIpcPrefix { graph, .. } => {
+                Ok((graph.position(node_id + 1)? - graph.position(node_id)?) as u32)
             }
         }
     }
 
-    /// Fetch `(neighbors, weights)` of `node_id` on demand by loading ONLY `node_id / chunk_nodes`.
-    pub fn neighbors_on_demand(&self, node_id: usize) -> Result<(Vec<u32>, Vec<f32>)> {
-        if node_id >= self.num_nodes {
-            return Err(Error::InvalidArgument(format!(
-                "node_id {} >= num_nodes {}",
-                node_id, self.num_nodes
-            )));
+    /// Read each touched chunk once for sorted global vertex IDs. The callback
+    /// borrows a row only until it returns, so previous chunks can be dropped.
+    pub fn visit_sorted_rows(
+        &self,
+        nodes: &[u32],
+        mut visit: impl FnMut(usize, &[u32], &[f32]),
+    ) -> Result<()> {
+        if self.chunk_nodes == 0
+            || !nodes.is_sorted()
+            || nodes.last().is_some_and(|&u| u as usize >= self.num_nodes)
+        {
+            return Err(Error::InvalidArgument(
+                "expected sorted, in-range source vertices".into(),
+            ));
         }
-        let chunk_idx = node_id / self.chunk_nodes;
-        let chunk = self.read_chunk(chunk_idx)?;
-        let (nbrs, wts) = chunk.neighbors_of_global(node_id);
-        Ok((nbrs.to_vec(), wts.to_vec()))
+        for group in
+            nodes.chunk_by(|a, b| *a as usize / self.chunk_nodes == *b as usize / self.chunk_nodes)
+        {
+            let chunk = self.read_chunk(group[0] as usize / self.chunk_nodes)?;
+            for &u in group {
+                let (indices, weights) = chunk.neighbors_of_global(u as usize);
+                visit(u as usize, indices, weights);
+            }
+        }
+        Ok(())
     }
 
-    /// Extract the $k$-hop neighborhood induced subgraph around `seeds` by reading **only**
-    /// the disk chunks touched by the active BFS frontier!
+    /// Keep the selected vertices, not every disk chunk touched along the way.
     pub fn subgraph_on_demand(&self, seeds: &[u32], hops: usize) -> Result<CsrGraph> {
-        let mut visited = AHashMap::<u32, usize>::new();
-        let mut queue = VecDeque::<(u32, usize)>::new();
-        let mut chunk_cache = AHashMap::<usize, CsrChunk>::new();
-
-        for &s in seeds {
-            if (s as usize) >= self.num_nodes {
+        let mut ids = AHashMap::<u32, u32>::new();
+        let mut frontier = Vec::with_capacity(seeds.len());
+        let mut next = Vec::new();
+        for &u in seeds {
+            if u as usize >= self.num_nodes {
                 return Err(Error::InvalidArgument(format!(
-                    "seed {} exceeds num_nodes {}",
-                    s, self.num_nodes
+                    "seed {u} exceeds num_nodes {}",
+                    self.num_nodes
                 )));
             }
-            if !visited.contains_key(&s) {
-                visited.insert(s, 0);
-                queue.push_back((s, 0));
+            if ids.insert(u, 0).is_none() {
+                frontier.push(u);
             }
         }
-
-        while let Some((u, depth)) = queue.pop_front() {
-            if depth >= hops {
-                continue;
+        for _ in 0..hops {
+            if frontier.is_empty() {
+                break;
             }
-            let u_usize = u as usize;
-            let c_idx = u_usize / self.chunk_nodes;
-            if !chunk_cache.contains_key(&c_idx) {
-                chunk_cache.insert(c_idx, self.read_chunk(c_idx)?);
-            }
-            if let Some(chunk) = chunk_cache.get(&c_idx) {
-                let (nbrs, _) = chunk.neighbors_of_global(u_usize);
-                for &v in nbrs {
-                    if !visited.contains_key(&v) {
-                        visited.insert(v, depth + 1);
-                        queue.push_back((v, depth + 1));
+            frontier.sort_unstable();
+            next.clear();
+            self.visit_sorted_rows(&frontier, |_, neighbors, _| {
+                for &v in neighbors {
+                    if ids.insert(v, 0).is_none() {
+                        next.push(v);
                     }
                 }
-            }
+            })?;
+            std::mem::swap(&mut frontier, &mut next);
         }
-
-        let mut keep: Vec<u32> = visited.into_keys().collect();
+        let mut keep: Vec<u32> = ids.keys().copied().collect();
         keep.sort_unstable();
-        let sub_n = keep.len();
-        if sub_n == 0 {
-            return CsrGraph::new_with_direction(0, vec![0], Vec::new(), Vec::new(), self.directed);
+        for (id, &u) in keep.iter().enumerate() {
+            ids.insert(u, id as u32);
         }
-
-        let mut old_to_new: AHashMap<u32, u32> = AHashMap::with_capacity(sub_n);
-        for (new_id, &old_id) in keep.iter().enumerate() {
-            old_to_new.insert(old_id, new_id as u32);
-        }
-
-        let mut indptr = Vec::with_capacity(sub_n + 1);
-        indptr.push(0_i64);
+        let mut indptr = Vec::with_capacity(keep.len() + 1);
+        indptr.push(0);
         let mut indices = Vec::new();
         let mut weights = Vec::new();
-
-        for &old_u in &keep {
-            let u_usize = old_u as usize;
-            let c_idx = u_usize / self.chunk_nodes;
-            if !chunk_cache.contains_key(&c_idx) {
-                chunk_cache.insert(c_idx, self.read_chunk(c_idx)?);
+        let mut pairs = Vec::new();
+        self.visit_sorted_rows(&keep, |_, neighbors, values| {
+            pairs.clear();
+            pairs.extend(
+                neighbors
+                    .iter()
+                    .zip(values)
+                    .filter_map(|(v, &w)| ids.get(v).map(|&id| (id, w))),
+            );
+            if !pairs.is_sorted_by_key(|p| p.0) {
+                pairs.sort_unstable_by_key(|p| p.0);
             }
-            if let Some(chunk) = chunk_cache.get(&c_idx) {
-                let (nbrs, wts) = chunk.neighbors_of_global(u_usize);
-                let start_out = indices.len();
-                for (pos, &old_v) in nbrs.iter().enumerate() {
-                    if let Some(&new_v) = old_to_new.get(&old_v) {
-                        indices.push(new_v);
-                        weights.push(wts[pos]);
-                    }
-                }
-                if indices.len() - start_out > 1 {
-                    let mut pairs: Vec<(u32, f32)> = indices[start_out..]
-                        .iter()
-                        .copied()
-                        .zip(weights[start_out..].iter().copied())
-                        .collect();
-                    pairs.sort_unstable_by_key(|&(v, _)| v);
-                    for (k, (v, w)) in pairs.into_iter().enumerate() {
-                        indices[start_out + k] = v;
-                        weights[start_out + k] = w;
-                    }
-                }
+            for &(v, w) in &pairs {
+                indices.push(v);
+                weights.push(w);
             }
             indptr.push(indices.len() as i64);
-        }
+        })?;
+        CsrGraph::new_with_direction(keep.len(), indptr, indices, weights, self.directed)
+    }
 
-        CsrGraph::new_with_direction(sub_n, indptr, indices, weights, self.directed)
+    pub fn has_node_names(&self) -> bool {
+        self.has_node_names
+    }
+
+    /// Feed the space dictionary without materializing all vertex names.
+    pub fn visit_node_names(&self, visit: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+        if !self.has_node_names {
+            return Ok(());
+        }
+        match &self.backing {
+            CatalogBacking::GraphArDir { root_dir } => {
+                let input = File::open(root_dir.join("vertex/node/names.txt"))?;
+                crate::graphar::visit_labels(std::io::BufReader::new(input), self.num_nodes, visit)
+            }
+            CatalogBacking::ArrowIpcPrefix { prefix, .. } => {
+                if !ipc::visit_node_names(prefix, self.num_nodes, visit)? {
+                    return Err(Error::InvalidArgument("missing IPC node names".into()));
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn context_columns(&self) -> Result<ContextColumns> {
+        let names = if self.has_node_names {
+            Some(
+                self.load_node_names()?
+                    .ok_or_else(|| Error::InvalidArgument("missing node names".into()))?,
+            )
+        } else {
+            None
+        };
+        let types = if self.has_node_types {
+            Some(
+                self.load_node_types()?
+                    .ok_or_else(|| Error::InvalidArgument("missing node types".into()))?,
+            )
+        } else {
+            None
+        };
+        Ok((names, types))
     }
 
     /// Read optional canonical `0..N-1` vertex labels persisted on disk (`vertex/node/names.txt`).
@@ -590,86 +689,97 @@ impl DiskGraphCatalog {
         match &self.backing {
             CatalogBacking::GraphArDir { root_dir } => {
                 let np = root_dir.join("vertex").join("node").join("names.txt");
-                if np.exists() {
-                    let text = fs::read_to_string(&np)?;
-                    let lines: Vec<String> = text.lines().map(ToOwned::to_owned).collect();
-                    if lines.len() == self.num_nodes {
-                        Ok(Some(lines))
-                    } else {
-                        Ok(None)
-                    }
-                } else {
-                    Ok(None)
-                }
+                crate::graphar::read_optional_labels(&np, self.num_nodes)
             }
-            CatalogBacking::ArrowIpcPrefix { prefix } => Ok(import_graph_ipc_mmap(prefix)
-                .ok()
-                .and_then(|g| g.node_names)),
+            CatalogBacking::ArrowIpcPrefix { prefix, .. } => {
+                ipc::node_names(prefix, self.num_nodes)
+            }
         }
     }
 
     /// Read optional compact 16-bit vertex type codes persisted on disk (`vertex/node/node_types.bin`).
-    pub fn load_node_types(&self) -> Result<Option<Vec<u16>>> {
-        match &self.backing {
-            CatalogBacking::GraphArDir { root_dir } => {
-                let tp = root_dir.join("vertex").join("node").join("node_types.bin");
-                if tp.exists() {
-                    let raw = fs::read(&tp)?;
-                    if raw.len() == self.num_nodes * 2 {
-                        let out: Vec<u16> = raw
-                            .chunks_exact(2)
-                            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-                            .collect();
-                        return Ok(Some(out));
-                    }
-                }
-                Ok(None)
+    pub fn node_type_on_demand(&self, node: usize) -> Result<u16> {
+        use std::io::{Read, Seek, SeekFrom};
+        if node >= self.num_nodes {
+            return Err(Error::InvalidArgument("node outside graph".into()));
+        }
+        let base = if let Some(changes) = &self.changes {
+            if let Some(ty) = changes.type_override(node) {
+                return Ok(ty);
             }
-            CatalogBacking::ArrowIpcPrefix { prefix } => Ok(import_graph_ipc_mmap(prefix)
-                .ok()
-                .and_then(|g| g.node_types)),
+            changes.base()
+        } else {
+            self
+        };
+        if !base.has_node_types || node >= base.num_nodes {
+            return Ok(0);
+        }
+        match &base.backing {
+            CatalogBacking::GraphArDir { root_dir } => {
+                let path = root_dir.join("vertex/node/node_types.bin");
+                crate::artifact::check_entry(&path, false)?;
+                let mut file = fs::File::open(path)?;
+                if file.metadata()?.len() != 2 * base.num_nodes as u64 {
+                    return Err(Error::InvalidArgument("invalid node type table".into()));
+                }
+                file.seek(SeekFrom::Start(2 * node as u64))?;
+                let mut bytes = [0; 2];
+                file.read_exact(&mut bytes)?;
+                Ok(u16::from_le_bytes(bytes))
+            }
+            CatalogBacking::ArrowIpcPrefix { prefix, .. } => {
+                ipc::node_type(prefix, base.num_nodes, node)
+            }
         }
     }
 
-    /// Materialize the full catalog into an in-memory [`CsrGraph`].
-    pub fn materialize_in_memory(&self) -> Result<CsrGraph> {
-        let mut indptr = Vec::with_capacity(self.num_nodes + 1);
-        indptr.push(0_i64);
-        let mut indices = Vec::with_capacity(self.num_edges);
-        let mut weights = Vec::with_capacity(self.num_edges);
-        let mut edge_types: Option<Vec<u16>> = None;
-        let mut edge_seq_ids: Option<Vec<i64>> = None;
-        let mut running = 0_i64;
-
-        self.stream_chunks_ping_pong(|chunk| {
-            for w in chunk.indptr.windows(2) {
-                running += w[1] - w[0];
-                indptr.push(running);
+    pub fn load_node_types(&self) -> Result<Option<Vec<u16>>> {
+        if self.changes.is_some() {
+            if !self.has_node_types {
+                return Ok(None);
             }
-            indices.extend_from_slice(&chunk.indices);
-            weights.extend_from_slice(&chunk.weights);
-            if let Some(ref et) = chunk.edge_types {
-                edge_types
-                    .get_or_insert_with(|| Vec::with_capacity(self.num_edges))
-                    .extend_from_slice(et);
+            let mut types = materialize::reserved(self.num_nodes)?;
+            self.visit_types(|t| {
+                types.push(t);
+                Ok(())
+            })?;
+            return Ok(Some(types));
+        }
+        match &self.backing {
+            CatalogBacking::GraphArDir { root_dir } => {
+                let tp = root_dir.join("vertex").join("node").join("node_types.bin");
+                if tp.try_exists()? {
+                    return crate::graphar::read_types(&fs::read(tp)?, self.num_nodes).map(Some);
+                }
+                Ok(None)
             }
-            if let Some(ref seqs) = chunk.edge_seq_ids {
-                edge_seq_ids
-                    .get_or_insert_with(|| Vec::with_capacity(self.num_edges))
-                    .extend_from_slice(seqs);
+            CatalogBacking::ArrowIpcPrefix { prefix, .. } => {
+                ipc::node_types(prefix, self.num_nodes)
             }
-            Ok(())
-        })?;
-
-        let names_opt = self.load_node_names()?;
-        let node_types_opt = self.load_node_types()?;
-        let edge_types_opt = edge_types.filter(|v| v.len() == indices.len());
-        let edge_seqs_opt = edge_seq_ids.filter(|v| v.len() == indices.len());
-
-        CsrGraph::new_with_direction(self.num_nodes, indptr, indices, weights, self.directed)?
-            .with_node_names(names_opt)?
-            .with_node_types(node_types_opt)?
-            .with_edge_types(edge_types_opt)?
-            .with_edge_seq_ids(edge_seqs_opt)
+        }
     }
+}
+
+type ContextColumns = (Option<Vec<String>>, Option<Vec<u16>>);
+
+fn validate_indptr(indptr: &[i64], num_nodes: usize) -> Result<(usize, u32)> {
+    if num_nodes > u32::MAX as usize
+        || num_nodes.checked_add(1) != Some(indptr.len())
+        || indptr.first() != Some(&0)
+    {
+        return Err(Error::InvalidArgument(
+            "invalid CSR indptr length or initial value".into(),
+        ));
+    }
+    let mut max_degree = 0;
+    for w in indptr.windows(2) {
+        let degree = w[1]
+            .checked_sub(w[0])
+            .and_then(|d| u32::try_from(d).ok())
+            .ok_or_else(|| Error::InvalidArgument("invalid CSR row span".into()))?;
+        max_degree = max_degree.max(degree);
+    }
+    let edges = usize::try_from(indptr[num_nodes])
+        .map_err(|_| Error::InvalidArgument("edge count overflow".into()))?;
+    Ok((edges, max_degree))
 }
