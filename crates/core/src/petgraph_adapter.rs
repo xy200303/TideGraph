@@ -12,7 +12,8 @@ use petgraph::visit::{
 };
 use petgraph::{Directed, Direction};
 
-use crate::graph::CsrGraph;
+use crate::graph::{CsrGraph, IncomingCscIndex};
+use std::sync::Arc;
 
 /// Compact 64-bit word bitset implementing [`petgraph::visit::VisitMap<u32>`].
 #[derive(Debug, Clone)]
@@ -258,26 +259,34 @@ impl<'a> IntoNeighbors for &'a CsrGraph {
     }
 }
 
-/// Directed neighbor iterator supporting both `Outgoing` ($O(1)$ CSR slice) and `Incoming` ($O(1)$ lazy CSC slice).
-pub struct CsrDirectedNeighbors<'a> {
-    inner: std::slice::Iter<'a, u32>,
+/// Incoming iteration pins a CSC or uses a bounded scan when the index does
+/// not fit. The petgraph trait cannot return an admission error.
+pub enum CsrDirectedNeighbors<'a> {
+    Adjacent(std::slice::Iter<'a, u32>),
+    Incoming(CsrVertexEdges<'a>),
 }
 
-impl<'a> Iterator for CsrDirectedNeighbors<'a> {
+impl Iterator for CsrDirectedNeighbors<'_> {
     type Item = u32;
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        self.inner.next().copied()
+        match self {
+            Self::Adjacent(iter) => iter.next().copied(),
+            Self::Incoming(edges) => edges.next().map(|edge| edge.src),
+        }
     }
 
-    #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.inner.size_hint()
+        let remaining = match self {
+            Self::Adjacent(iter) => iter.len(),
+            Self::Incoming(edges) => edges.remaining(),
+        };
+        (remaining, Some(remaining))
     }
 }
 
-impl<'a> ExactSizeIterator for CsrDirectedNeighbors<'a> {}
+impl ExactSizeIterator for CsrDirectedNeighbors<'_> {}
 
 impl<'a> IntoNeighborsDirected for &'a CsrGraph {
     type NeighborsDirected = CsrDirectedNeighbors<'a>;
@@ -286,33 +295,14 @@ impl<'a> IntoNeighborsDirected for &'a CsrGraph {
     fn neighbors_directed(self, n: Self::NodeId, d: Direction) -> Self::NeighborsDirected {
         let u = n as usize;
         if u >= self.num_nodes {
-            return CsrDirectedNeighbors { inner: [].iter() };
+            return CsrDirectedNeighbors::Adjacent([].iter());
         }
-        match d {
-            Direction::Outgoing => {
-                let s = self.indptr[u] as usize;
-                let e = self.indptr[u + 1] as usize;
-                CsrDirectedNeighbors {
-                    inner: self.indices[s..e].iter(),
-                }
-            }
-            Direction::Incoming => {
-                if !self.directed {
-                    let s = self.indptr[u] as usize;
-                    let e = self.indptr[u + 1] as usize;
-                    CsrDirectedNeighbors {
-                        inner: self.indices[s..e].iter(),
-                    }
-                } else {
-                    let csc = self.incoming_csc();
-                    let s = csc.indptr[u];
-                    let e = csc.indptr[u + 1];
-                    CsrDirectedNeighbors {
-                        inner: csc.srcs[s..e].iter(),
-                    }
-                }
-            }
+        if d == Direction::Incoming && self.directed {
+            return CsrDirectedNeighbors::Incoming(self.edges_directed(n, d));
         }
+        let start = self.indptr[u] as usize;
+        let end = self.indptr[u + 1] as usize;
+        CsrDirectedNeighbors::Adjacent(self.indices[start..end].iter())
     }
 }
 
@@ -331,10 +321,25 @@ pub enum CsrVertexEdges<'a> {
         dst: u32,
         pos: usize,
         end: usize,
-        srcs: &'a [u32],
-        edge_ids: &'a [usize],
+        index: Arc<IncomingCscIndex>,
         weights: &'a [f32],
     },
+    Scan {
+        dst: u32,
+        all: CsrAllEdges<'a>,
+    },
+}
+
+impl CsrVertexEdges<'_> {
+    fn remaining(&self) -> usize {
+        match self {
+            Self::Incoming { pos, end, .. } | Self::Outgoing { pos, end, .. } => end - pos,
+            Self::Scan { dst, all } => all.graph.indices[all.cur_edge..]
+                .iter()
+                .filter(|&&v| v == *dst)
+                .count(),
+        }
+    }
 }
 
 impl<'a> Iterator for CsrVertexEdges<'a> {
@@ -363,21 +368,21 @@ impl<'a> Iterator for CsrVertexEdges<'a> {
                     None
                 }
             }
+            Self::Scan { dst, all } => all.find(|e| e.dst == *dst),
             Self::Incoming {
                 dst,
                 pos,
                 end,
-                srcs,
-                edge_ids,
+                index,
                 weights,
             } => {
                 if *pos < *end {
                     let p = *pos;
                     *pos += 1;
-                    let eid = edge_ids[p];
+                    let eid = index.edge_ids[p];
                     Some(CsrEdgeRef {
                         edge_idx: eid,
-                        src: srcs[p],
+                        src: index.srcs[p],
                         dst: *dst,
                         weight: &weights[eid],
                     })
@@ -434,15 +439,19 @@ impl<'a> IntoEdgesDirected for &'a CsrGraph {
                         weights: &[],
                     };
                 }
-                let csc = self.incoming_csc();
+                let Ok(csc) = self.incoming_csc() else {
+                    return CsrVertexEdges::Scan {
+                        dst: a,
+                        all: self.edge_references(),
+                    };
+                };
                 let s = csc.indptr[u];
                 let e = csc.indptr[u + 1];
                 CsrVertexEdges::Incoming {
                     dst: a,
                     pos: s,
                     end: e,
-                    srcs: &csc.srcs,
-                    edge_ids: &csc.edge_ids,
+                    index: csc,
                     weights: &self.weights,
                 }
             }

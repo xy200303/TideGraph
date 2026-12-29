@@ -1,17 +1,24 @@
 //! Core CSR unipartite graph, rarity-ordered bipartite feature sets, dense vector sets,
 //! routine topology queries, and zero-copy Arrow buffer views.
 
+pub(crate) mod csc;
+mod csr;
+pub(crate) mod pairing;
+pub use csc::IncomingCscIndex;
+pub(crate) mod edges;
+pub use edges::EdgeColumns;
+
 use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
 
 use ahash::AHashMap;
-use arrow_array::{Float32Array, Int64Array, RecordBatch, UInt32Array};
+use arrow_array::{Array, Float32Array, Int64Array, RecordBatch, UInt32Array};
 use arrow_buffer::{Buffer, ScalarBuffer};
 use arrow_schema::{DataType, Field, Schema};
 use rayon::prelude::*;
 
-use crate::dynamic::take_record_batch_rows;
 use crate::error::{Error, Result};
+use crate::take_record_batch_rows;
 
 /// Zero-copy Arrow buffer view over a CSR graph (`indptr`, `indices`, `weights`).
 pub struct ArrowCsrView<'a> {
@@ -24,24 +31,12 @@ pub struct ArrowCsrView<'a> {
     _marker: std::marker::PhantomData<&'a ()>,
 }
 
-/// Lazy incoming CSC index computed at most once on demand for directed incoming queries and Pull kernels.
-#[derive(Debug, Clone)]
-pub struct IncomingCscIndex {
-    /// Column offset pointers (`usize`, length `num_nodes + 1`).
-    pub indptr: Vec<usize>,
-    /// Incoming source vertex IDs (`u32`, length `num_edges`).
-    pub srcs: Vec<u32>,
-    /// Original CSR edge index for each CSC entry (`usize`, length `num_edges`).
-    pub edge_ids: Vec<usize>,
-    /// In-degree per vertex (`u32`, length `num_nodes`).
-    pub in_degrees: Vec<u32>,
-}
-
 /// Rarity-ordered bipartite node-feature dataset (`num_nodes` left vertices $\times$ `num_entities` features).
 ///
 /// Feature IDs are ordered by ascending global document frequency (`0` = rarest feature,
 /// `num_entities - 1` = super-hub feature), enabling lossless prefix pruning.
-#[derive(Debug, Clone)]
+/// Share this allocation with Arc so all views retain the same quota.
+#[derive(Debug)]
 pub struct BipartiteFeatureSet {
     /// Total number of left-side nodes.
     pub num_nodes: usize,
@@ -61,6 +56,7 @@ pub struct BipartiteFeatureSet {
     pub node_names: Option<Vec<String>>,
     /// Optional external string identifiers for right-side features (indexed by rarity ID).
     pub entity_names: Option<Vec<String>>,
+    pub(crate) resident: Option<crate::Resident>,
 }
 
 impl BipartiteFeatureSet {
@@ -89,7 +85,8 @@ impl BipartiteFeatureSet {
             )));
         }
         let last_offset = *indptr.last().unwrap_or(&0);
-        if last_offset < 0 || (last_offset as usize) != indices.len() {
+        if indptr.first() != Some(&0) || last_offset < 0 || (last_offset as usize) != indices.len()
+        {
             return Err(Error::InvalidArgument(format!(
                 "final indptr offset {} does not match indices length {}",
                 last_offset,
@@ -103,9 +100,9 @@ impl BipartiteFeatureSet {
         for node_idx in 0..num_nodes {
             let start = indptr[node_idx];
             let end = indptr[node_idx + 1];
-            if start < 0 || end < start {
+            if start < 0 || end < start || end as usize > indices.len() {
                 return Err(Error::InvalidArgument(format!(
-                    "non-monotonic indptr at node {}: [{}..{}]",
+                    "invalid indptr at node {}: [{}..{}]",
                     node_idx, start, end
                 )));
             }
@@ -121,13 +118,13 @@ impl BipartiteFeatureSet {
                         eid, num_entities
                     )));
                 }
-                if let Some(p) = prev {
-                    if eid <= p {
-                        return Err(Error::InvalidArgument(format!(
-                            "feature row at node {} is not strictly sorted ascending ({} <= {})",
-                            node_idx, eid, p
-                        )));
-                    }
+                if let Some(p) = prev
+                    && eid <= p
+                {
+                    return Err(Error::InvalidArgument(format!(
+                        "feature row at node {} is not strictly sorted ascending ({} <= {})",
+                        node_idx, eid, p
+                    )));
                 }
                 prev = Some(eid);
                 sum_w += idf_weights[eid_usize];
@@ -145,6 +142,7 @@ impl BipartiteFeatureSet {
             degrees,
             node_names,
             entity_names,
+            resident: None,
         })
     }
 
@@ -278,6 +276,18 @@ impl EntityTileShard {
 
     /// Reconstruct an [`EntityTileShard`] from its two Arrow [`RecordBatch`]es.
     pub fn from_arrow_batches(node_batch: &RecordBatch, idx_batch: &RecordBatch) -> Result<Self> {
+        if node_batch.num_columns() != 3
+            || idx_batch.num_columns() != 1
+            || node_batch
+                .columns()
+                .iter()
+                .chain(idx_batch.columns())
+                .any(|a| a.null_count() != 0)
+        {
+            return Err(Error::InvalidArgument(
+                "invalid feature shard columns".into(),
+            ));
+        }
         let meta = node_batch.schema_ref().metadata();
         let start_node_id = meta
             .get("start_node_id")
@@ -315,10 +325,29 @@ impl EntityTileShard {
             .downcast_ref::<UInt32Array>()
             .ok_or_else(|| Error::InvalidArgument("expected UInt32 indices column".into()))?;
 
-        if indptr_col.len() != num_nodes + 1 {
+        let indptr = indptr_col.values();
+        let indices = idx_col.values();
+        if num_nodes.checked_add(1) != Some(indptr.len())
+            || indptr.first() != Some(&0)
+            || indptr.last() != Some(&(indices.len() as i64))
+            || num_entities > u32::MAX as usize
+        {
             return Err(Error::InvalidArgument(
                 "corrupted tile indptr length".into(),
             ));
+        }
+        for (i, pair) in indptr.windows(2).enumerate() {
+            let [start, end] = [pair[0] as usize, pair[1] as usize];
+            let row = indices
+                .get(start..end)
+                .ok_or_else(|| Error::InvalidArgument("invalid feature row range".into()))?;
+            if row.len() != deg_col.value(i) as usize
+                || row.last().is_some_and(|&id| id as usize >= num_entities)
+                || row.windows(2).any(|ids| ids[0] >= ids[1])
+                || !sums_col.value(i).is_finite()
+            {
+                return Err(Error::InvalidArgument("invalid feature row".into()));
+            }
         }
 
         Ok(Self {
@@ -370,29 +399,48 @@ impl DenseVectorSet {
         dim: usize,
         node_names: Option<Vec<String>>,
     ) -> Result<Self> {
-        if dim == 0 {
-            return Err(Error::InvalidArgument("vector dim must be >= 1".into()));
-        }
-        if data.len() % dim != 0 {
-            return Err(Error::InvalidArgument(format!(
-                "flat vector buffer length {} is not divisible by dim {}",
-                data.len(),
-                dim
-            )));
-        }
-        let num_nodes = data.len() / dim;
-        if let Some(ref names) = node_names {
-            if names.len() != num_nodes {
-                return Err(Error::InvalidArgument(format!(
-                    "node_names length {} != num_nodes {}",
-                    names.len(),
-                    num_nodes
-                )));
-            }
-        }
+        Self::check_shape(data.len(), dim, node_names.as_deref())?;
+        let mut owned = Vec::new();
+        owned
+            .try_reserve_exact(data.len())
+            .map_err(|err| Error::Runtime(err.to_string()))?;
+        owned.extend_from_slice(data);
+        Self::normalize_validated(owned, dim, node_names)
+    }
 
-        let mut normalized = data.to_vec();
-        let mut is_zero = vec![false; num_nodes];
+    fn check_shape(len: usize, dim: usize, names: Option<&[String]>) -> Result<()> {
+        if dim == 0 || !len.is_multiple_of(dim) {
+            return Err(Error::InvalidArgument("invalid dense vector shape".into()));
+        }
+        if names.is_some_and(|values| values.len() != len / dim) {
+            return Err(Error::InvalidArgument(
+                "node name count differs from vector rows".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Construct directly from one owned, row-aligned block. No second float array.
+    pub fn normalize_owned(
+        normalized: Vec<f32>,
+        dim: usize,
+        node_names: Option<Vec<String>>,
+    ) -> Result<Self> {
+        Self::check_shape(normalized.len(), dim, node_names.as_deref())?;
+        Self::normalize_validated(normalized, dim, node_names)
+    }
+
+    fn normalize_validated(
+        mut normalized: Vec<f32>,
+        dim: usize,
+        node_names: Option<Vec<String>>,
+    ) -> Result<Self> {
+        let num_nodes = normalized.len() / dim;
+        let mut is_zero = Vec::new();
+        is_zero
+            .try_reserve_exact(num_nodes)
+            .map_err(|err| Error::Runtime(err.to_string()))?;
+        is_zero.resize(num_nodes, false);
 
         if num_nodes > 0 {
             normalized
@@ -466,6 +514,7 @@ pub const fn type_mask_allows(ty: u16, mask: u64) -> bool {
 /// Compressed Sparse Row (CSR) unipartite graph (`indptr`, `indices`, `weights`, `degrees`).
 #[derive(Debug)]
 pub struct CsrGraph {
+    counts: crate::EdgeCounts,
     /// Total number of vertices in the graph.
     pub num_nodes: usize,
     /// Row offset pointers (`i64`, length `num_nodes + 1`).
@@ -497,14 +546,17 @@ pub struct CsrGraph {
     /// Optional multi-column Apache Arrow edge property table (`num_rows() == num_edges()`).
     pub edge_properties: Option<RecordBatch>,
     /// Lazy cached incoming CSC index for $O(1)$ `in_degree` and incoming neighbor queries.
-    csc_cache: OnceLock<IncomingCscIndex>,
+    csc_cache: OnceLock<Arc<csc::CscCache>>,
     /// Lazy cached reverse vertex name index (`external_key -> u32`) for $O(1)$ key lookups.
     name_to_id_cache: OnceLock<AHashMap<String, u32>>,
+    // Owned by the allocation, including when a Graph releases an exported Arc.
+    import_quota: Option<crate::budget::Resident>,
 }
 
 impl Clone for CsrGraph {
     fn clone(&self) -> Self {
         Self {
+            counts: self.counts,
             num_nodes: self.num_nodes,
             indptr: self.indptr.clone(),
             indices: self.indices.clone(),
@@ -522,11 +574,27 @@ impl Clone for CsrGraph {
             edge_properties: self.edge_properties.clone(),
             csc_cache: OnceLock::new(),
             name_to_id_cache: OnceLock::new(),
+            import_quota: None,
         }
     }
 }
 
 impl CsrGraph {
+    /// Execution shares the budget retained by the graph's imported arrays.
+    pub fn resource_budget(&self) -> &Arc<crate::ResourceBudget> {
+        match &self.import_quota {
+            Some(owner) => owner.budget(),
+            None => crate::process_budget(),
+        }
+    }
+
+    pub fn retain_import_quota(mut self, quota: crate::Reservation) -> Result<Self> {
+        // The derived layout holds a separate lease on its original worker.
+        self.csc_cache = OnceLock::new();
+        self.import_quota = Some(quota.into_resident(self.estimated_heap_bytes())?);
+        Ok(self)
+    }
+
     /// Estimate total heap memory occupied by this CSR graph in bytes (topology arrays,
     /// optional vertex names, typed/temporal attribute columns, and cached CSC/lookup indexes).
     pub fn estimated_heap_bytes(&self) -> usize {
@@ -558,11 +626,8 @@ impl CsrGraph {
         if let Some(ref ep) = self.edge_properties {
             total += ep.get_array_memory_size();
         }
-        if let Some(csc) = self.csc_cache.get() {
-            total += csc.indptr.capacity() * std::mem::size_of::<usize>()
-                + csc.srcs.capacity() * std::mem::size_of::<u32>()
-                + csc.edge_ids.capacity() * std::mem::size_of::<usize>()
-                + csc.in_degrees.capacity() * std::mem::size_of::<u32>();
+        if let Some(csc) = self.cached_incoming_csc() {
+            total += csc.storage_bytes();
         }
         if let Some(map) = self.name_to_id_cache.get() {
             total += map.capacity() * (std::mem::size_of::<String>() + std::mem::size_of::<u32>());
@@ -570,143 +635,16 @@ impl CsrGraph {
         total
     }
 
-    /// Validate CSR invariants and construct a directed [`CsrGraph`].
-    pub fn new(
-        num_nodes: usize,
-        indptr: Vec<i64>,
-        indices: Vec<u32>,
-        weights: Vec<f32>,
-    ) -> Result<Self> {
-        Self::new_with_direction(num_nodes, indptr, indices, weights, true)
-    }
-
-    /// Validate CSR invariants and construct a [`CsrGraph`] with explicit `directed` flag.
-    pub fn new_with_direction(
-        num_nodes: usize,
-        indptr: Vec<i64>,
-        indices: Vec<u32>,
-        weights: Vec<f32>,
-        directed: bool,
-    ) -> Result<Self> {
-        Self::build_validated(num_nodes, indptr, indices, weights, directed, true)
-    }
-
-    /// Construct a row-partitioned CSR tile (`num_anchor_nodes` rows whose `indices` reference
-    /// global destination IDs `>= num_anchor_nodes` prior to `concat_tiles` or across Flight ring partitions).
-    pub fn new_tile(
-        num_anchor_nodes: usize,
-        indptr: Vec<i64>,
-        indices: Vec<u32>,
-        weights: Vec<f32>,
-    ) -> Result<Self> {
-        Self::build_validated(num_anchor_nodes, indptr, indices, weights, true, false)
-    }
-
-    fn build_validated(
-        num_nodes: usize,
-        indptr: Vec<i64>,
-        indices: Vec<u32>,
-        weights: Vec<f32>,
-        directed: bool,
-        enforce_square_col_bound: bool,
-    ) -> Result<Self> {
-        if indptr.len() != num_nodes + 1 {
-            return Err(Error::InvalidArgument(format!(
-                "indptr length {} != num_nodes + 1 ({})",
-                indptr.len(),
-                num_nodes + 1
-            )));
-        }
-        if indices.len() != weights.len() {
-            return Err(Error::InvalidArgument(format!(
-                "indices length {} != weights length {}",
-                indices.len(),
-                weights.len()
-            )));
-        }
-        if let Some((idx, &bad_w)) = weights.iter().enumerate().find(|(_, w)| !w.is_finite()) {
-            return Err(Error::InvalidArgument(format!(
-                "non-finite edge weight {} at CSR edge index {}",
-                bad_w, idx
-            )));
-        }
-        let expected_edges = *indptr.last().unwrap_or(&0);
-        if expected_edges < 0 || (expected_edges as usize) != indices.len() {
-            return Err(Error::InvalidArgument(format!(
-                "last indptr {} != edge count {}",
-                expected_edges,
-                indices.len()
-            )));
-        }
-
-        let mut degrees = Vec::with_capacity(num_nodes);
-        let mut max_degree = 0_u32;
-        let mut rows_sorted = true;
-
-        for i in 0..num_nodes {
-            let s = indptr[i];
-            let e = indptr[i + 1];
-            if s < 0 || e < s {
-                return Err(Error::InvalidArgument(format!(
-                    "invalid indptr span at node {}: [{}..{}]",
-                    i, s, e
-                )));
-            }
-            let deg = (e - s) as u32;
-            if deg > max_degree {
-                max_degree = deg;
-            }
-            degrees.push(deg);
-
-            let row = &indices[(s as usize)..(e as usize)];
-            let mut prev: Option<u32> = None;
-            for &v in row {
-                if enforce_square_col_bound && (v as usize) >= num_nodes {
-                    return Err(Error::InvalidArgument(format!(
-                        "neighbor ID {} at node {} exceeds num_nodes {}",
-                        v, i, num_nodes
-                    )));
-                }
-                if let Some(p) = prev {
-                    if v < p {
-                        rows_sorted = false;
-                    }
-                }
-                prev = Some(v);
-            }
-        }
-
-        Ok(Self {
-            num_nodes,
-            indptr,
-            indices,
-            weights,
-            degrees,
-            max_degree,
-            directed,
-            rows_sorted,
-            node_names: None,
-            node_types: None,
-            edge_types: None,
-            edge_seq_ids: None,
-            timestamps_ms: None,
-            node_properties: None,
-            edge_properties: None,
-            csc_cache: OnceLock::new(),
-            name_to_id_cache: OnceLock::new(),
-        })
-    }
-
     /// Attach optional external string node labels (`length == num_nodes`).
     pub fn with_node_names(mut self, names: Option<Vec<String>>) -> Result<Self> {
-        if let Some(ref list) = names {
-            if list.len() != self.num_nodes {
-                return Err(Error::InvalidArgument(format!(
-                    "node_names length {} != num_nodes {}",
-                    list.len(),
-                    self.num_nodes
-                )));
-            }
+        if let Some(ref list) = names
+            && list.len() != self.num_nodes
+        {
+            return Err(Error::InvalidArgument(format!(
+                "node_names length {} != num_nodes {}",
+                list.len(),
+                self.num_nodes
+            )));
         }
         self.node_names = names;
         self.name_to_id_cache = OnceLock::new();
@@ -799,133 +737,16 @@ impl CsrGraph {
             .unwrap_or(0)
     }
 
-    /// Build a typed [`CsrGraph`] from `(src, dst, weight, edge_type, edge_seq_id)` tuples
-    /// and optional `node_types` via two-pass counting sort + per-row destination sorting.
-    pub fn from_typed_edges(
-        num_nodes_hint: Option<usize>,
-        edges: &[(u32, u32, f32, u16, i64)],
-        node_types: Option<Vec<u16>>,
-        directed: bool,
-    ) -> Result<Self> {
-        let mut max_id: Option<u32> = None;
-        for &(u, v, w, _, _) in edges {
-            if !w.is_finite() {
-                return Err(Error::InvalidArgument(format!(
-                    "non-finite edge weight {} on ({}, {})",
-                    w, u, v
-                )));
-            }
-            let m = u.max(v);
-            max_id = Some(max_id.map_or(m, |cur| cur.max(m)));
-        }
-        let inferred_from_edges = max_id.map_or(0_usize, |m| (m as usize) + 1);
-        let inferred_nodes = node_types
-            .as_ref()
-            .map_or(inferred_from_edges, |nt| inferred_from_edges.max(nt.len()));
-        let num_nodes = match num_nodes_hint {
-            Some(hint) => {
-                if hint < inferred_nodes {
-                    return Err(Error::InvalidArgument(format!(
-                        "num_nodes_hint {} is smaller than inferred vertex count {}",
-                        hint, inferred_nodes
-                    )));
-                }
-                hint
-            }
-            None => inferred_nodes,
-        };
-
-        let padded_node_types = node_types.map(|mut nt| {
-            if nt.len() < num_nodes {
-                nt.resize(num_nodes, 0);
-            }
-            nt
-        });
-
-        if num_nodes == 0 {
-            return Self::new_with_direction(0, vec![0], Vec::new(), Vec::new(), directed)?
-                .with_node_types(padded_node_types)?
-                .with_edge_types(Some(Vec::new()))?
-                .with_edge_seq_ids(Some(Vec::new()));
-        }
-
-        let mut row_counts = vec![0_usize; num_nodes];
-        let mut any_nonzero_seq = false;
-        for &(u, v, _, _, seq) in edges {
-            row_counts[u as usize] += 1;
-            if !directed && u != v {
-                row_counts[v as usize] += 1;
-            }
-            if seq != 0 {
-                any_nonzero_seq = true;
-            }
-        }
-
-        let mut indptr = Vec::with_capacity(num_nodes + 1);
-        indptr.push(0_i64);
-        let mut total_edges = 0_usize;
-        for &c in &row_counts {
-            total_edges += c;
-            indptr.push(total_edges as i64);
-        }
-
-        let mut write_pos: Vec<usize> = indptr[..num_nodes]
-            .iter()
-            .map(|&off| off as usize)
-            .collect();
-        let mut quads = vec![(0_u32, 0.0_f32, 0_u16, 0_i64); total_edges];
-        for &(u, v, w, et, seq) in edges {
-            let pu = write_pos[u as usize];
-            quads[pu] = (v, w, et, seq);
-            write_pos[u as usize] = pu + 1;
-            if !directed && u != v {
-                let pv = write_pos[v as usize];
-                quads[pv] = (u, w, et, seq);
-                write_pos[v as usize] = pv + 1;
-            }
-        }
-
-        for u in 0..num_nodes {
-            let s = indptr[u] as usize;
-            let e = indptr[u + 1] as usize;
-            if e - s > 1 {
-                quads[s..e].sort_unstable_by_key(|a| (a.0, a.2, a.3));
-            }
-        }
-
-        let mut indices = Vec::with_capacity(total_edges);
-        let mut weights = Vec::with_capacity(total_edges);
-        let mut edge_types = Vec::with_capacity(total_edges);
-        let mut edge_seq_ids = if any_nonzero_seq {
-            Some(Vec::with_capacity(total_edges))
-        } else {
-            None
-        };
-        for (dst, w, et, seq) in quads {
-            indices.push(dst);
-            weights.push(w);
-            edge_types.push(et);
-            if let Some(ref mut sv) = edge_seq_ids {
-                sv.push(seq);
-            }
-        }
-
-        Self::new_with_direction(num_nodes, indptr, indices, weights, directed)?
-            .with_node_types(padded_node_types)?
-            .with_edge_types(Some(edge_types))?
-            .with_edge_seq_ids(edge_seq_ids)
-    }
-
     /// Attach optional per-edge millisecond timestamps (`length == num_edges()`).
     pub fn with_timestamps_ms(mut self, timestamps_ms: Option<Vec<i64>>) -> Result<Self> {
-        if let Some(ref ts) = timestamps_ms {
-            if ts.len() != self.indices.len() {
-                return Err(Error::InvalidArgument(format!(
-                    "timestamps_ms length {} != num_edges {}",
-                    ts.len(),
-                    self.indices.len()
-                )));
-            }
+        if let Some(ref ts) = timestamps_ms
+            && ts.len() != self.indices.len()
+        {
+            return Err(Error::InvalidArgument(format!(
+                "timestamps_ms length {} != num_edges {}",
+                ts.len(),
+                self.indices.len()
+            )));
         }
         self.timestamps_ms = timestamps_ms;
         Ok(self)
@@ -933,14 +754,14 @@ impl CsrGraph {
 
     /// Attach optional multi-column Apache Arrow vertex property table (`num_rows() == num_nodes`).
     pub fn with_node_properties(mut self, batch: Option<RecordBatch>) -> Result<Self> {
-        if let Some(ref b) = batch {
-            if b.num_rows() != self.num_nodes {
-                return Err(Error::InvalidArgument(format!(
-                    "node_properties num_rows {} != num_nodes {}",
-                    b.num_rows(),
-                    self.num_nodes
-                )));
-            }
+        if let Some(ref b) = batch
+            && b.num_rows() != self.num_nodes
+        {
+            return Err(Error::InvalidArgument(format!(
+                "node_properties num_rows {} != num_nodes {}",
+                b.num_rows(),
+                self.num_nodes
+            )));
         }
         self.node_properties = batch;
         Ok(self)
@@ -948,185 +769,17 @@ impl CsrGraph {
 
     /// Attach optional multi-column Apache Arrow edge property table (`num_rows() == num_edges()`).
     pub fn with_edge_properties(mut self, batch: Option<RecordBatch>) -> Result<Self> {
-        if let Some(ref b) = batch {
-            if b.num_rows() != self.indices.len() {
-                return Err(Error::InvalidArgument(format!(
-                    "edge_properties num_rows {} != num_edges {}",
-                    b.num_rows(),
-                    self.indices.len()
-                )));
-            }
+        if let Some(ref b) = batch
+            && b.num_rows() != self.indices.len()
+        {
+            return Err(Error::InvalidArgument(format!(
+                "edge_properties num_rows {} != num_edges {}",
+                b.num_rows(),
+                self.indices.len()
+            )));
         }
         self.edge_properties = batch;
         Ok(self)
-    }
-
-    /// Build a temporal [`CsrGraph`] from `(src, dst, weight, timestamp_ms)` tuples via two-pass
-    /// counting sort + per-row destination sorting while keeping `timestamps_ms` aligned.
-    pub fn from_temporal_edges(
-        num_nodes_hint: Option<usize>,
-        edges: &[(u32, u32, f32, i64)],
-        directed: bool,
-    ) -> Result<Self> {
-        let mut max_id: Option<u32> = None;
-        for &(u, v, _, _) in edges {
-            let m = u.max(v);
-            max_id = Some(max_id.map_or(m, |cur| cur.max(m)));
-        }
-        let inferred_nodes = max_id.map_or(0_usize, |m| (m as usize) + 1);
-        let num_nodes = match num_nodes_hint {
-            Some(hint) => {
-                if hint < inferred_nodes {
-                    return Err(Error::InvalidArgument(format!(
-                        "num_nodes_hint {} is smaller than max vertex ID + 1 ({})",
-                        hint, inferred_nodes
-                    )));
-                }
-                hint
-            }
-            None => inferred_nodes,
-        };
-
-        if num_nodes == 0 {
-            return Self::new_with_direction(0, vec![0], Vec::new(), Vec::new(), directed)?
-                .with_timestamps_ms(Some(Vec::new()));
-        }
-
-        let mut row_counts = vec![0_usize; num_nodes];
-        for &(u, v, _, _) in edges {
-            row_counts[u as usize] += 1;
-            if !directed && u != v {
-                row_counts[v as usize] += 1;
-            }
-        }
-
-        let mut indptr = Vec::with_capacity(num_nodes + 1);
-        indptr.push(0_i64);
-        let mut total_edges = 0_usize;
-        for &c in &row_counts {
-            total_edges += c;
-            indptr.push(total_edges as i64);
-        }
-
-        let mut write_pos: Vec<usize> = indptr[..num_nodes]
-            .iter()
-            .map(|&off| off as usize)
-            .collect();
-        let mut triples = vec![(0_u32, 0.0_f32, 0_i64); total_edges];
-
-        for &(u, v, w, ts) in edges {
-            let pu = write_pos[u as usize];
-            triples[pu] = (v, w, ts);
-            write_pos[u as usize] = pu + 1;
-            if !directed && u != v {
-                let pv = write_pos[v as usize];
-                triples[pv] = (u, w, ts);
-                write_pos[v as usize] = pv + 1;
-            }
-        }
-
-        for u in 0..num_nodes {
-            let s = indptr[u] as usize;
-            let e = indptr[u + 1] as usize;
-            if e - s > 1 {
-                triples[s..e].sort_unstable_by_key(|a| (a.0, a.2));
-            }
-        }
-
-        let mut indices = Vec::with_capacity(total_edges);
-        let mut weights = Vec::with_capacity(total_edges);
-        let mut timestamps = Vec::with_capacity(total_edges);
-        for (dst, w, ts) in triples {
-            indices.push(dst);
-            weights.push(w);
-            timestamps.push(ts);
-        }
-
-        Self::new_with_direction(num_nodes, indptr, indices, weights, directed)?
-            .with_timestamps_ms(Some(timestamps))
-    }
-
-    /// Build a [`CsrGraph`] from an in-memory `(src, dst, weight)` edge slice via two-pass counting sort
-    /// followed by per-row destination sorting for $O(\log d_u)$ binary-search edge lookups.
-    pub fn from_edges(
-        num_nodes_hint: Option<usize>,
-        edges: &[(u32, u32, f32)],
-        directed: bool,
-    ) -> Result<Self> {
-        let mut max_id: Option<u32> = None;
-        for &(u, v, _) in edges {
-            let m = u.max(v);
-            max_id = Some(max_id.map_or(m, |cur| cur.max(m)));
-        }
-        let inferred_nodes = max_id.map_or(0_usize, |m| (m as usize) + 1);
-        let num_nodes = match num_nodes_hint {
-            Some(hint) => {
-                if hint < inferred_nodes {
-                    return Err(Error::InvalidArgument(format!(
-                        "num_nodes_hint {} is smaller than max vertex ID + 1 ({})",
-                        hint, inferred_nodes
-                    )));
-                }
-                hint
-            }
-            None => inferred_nodes,
-        };
-
-        if num_nodes == 0 {
-            return Self::new_with_direction(0, vec![0], Vec::new(), Vec::new(), directed);
-        }
-
-        let mut row_counts = vec![0_usize; num_nodes];
-        for &(u, v, _) in edges {
-            row_counts[u as usize] += 1;
-            if !directed && u != v {
-                row_counts[v as usize] += 1;
-            }
-        }
-
-        let mut indptr = Vec::with_capacity(num_nodes + 1);
-        indptr.push(0_i64);
-        let mut total_edges = 0_usize;
-        for &c in &row_counts {
-            total_edges += c;
-            indptr.push(total_edges as i64);
-        }
-
-        let mut write_pos: Vec<usize> = indptr[..num_nodes]
-            .iter()
-            .map(|&off| off as usize)
-            .collect();
-        let mut pairs = vec![(0_u32, 0.0_f32); total_edges];
-
-        for &(u, v, w) in edges {
-            let pos_u = write_pos[u as usize];
-            pairs[pos_u] = (v, w);
-            write_pos[u as usize] = pos_u + 1;
-
-            if !directed && u != v {
-                let pos_v = write_pos[v as usize];
-                pairs[pos_v] = (u, w);
-                write_pos[v as usize] = pos_v + 1;
-            }
-        }
-
-        // Sort each row's neighbors ascending by destination ID (enabling O(log d) binary search).
-        for u in 0..num_nodes {
-            let s = indptr[u] as usize;
-            let e = indptr[u + 1] as usize;
-            if e - s > 1 {
-                pairs[s..e].sort_unstable_by_key(|a| a.0);
-            }
-        }
-
-        let mut indices = Vec::with_capacity(total_edges);
-        let mut weights = Vec::with_capacity(total_edges);
-        for (dst, w) in pairs {
-            indices.push(dst);
-            weights.push(w);
-        }
-
-        Self::new_with_direction(num_nodes, indptr, indices, weights, directed)
     }
 
     // ========================================================================
@@ -1139,26 +792,19 @@ impl CsrGraph {
         self.indices.len()
     }
 
-    /// Logical edge count (halves non-self symmetric pairs when `directed == false`).
+    /// Counts of the primary adjacency, computed during validation.
+    pub fn edge_counts(&self) -> crate::EdgeCounts {
+        self.counts
+    }
+
+    /// Number of logical edges, retaining parallel edges and every self-loop.
     pub fn logical_num_edges(&self) -> usize {
-        if self.directed {
-            self.indices.len()
-        } else {
-            let mut self_loops = 0_usize;
-            for u in 0..self.num_nodes {
-                let s = self.indptr[u] as usize;
-                let e = self.indptr[u + 1] as usize;
-                let target = u as u32;
-                if self.rows_sorted {
-                    if self.indices[s..e].binary_search(&target).is_ok() {
-                        self_loops += 1;
-                    }
-                } else if self.indices[s..e].contains(&target) {
-                    self_loops += 1;
-                }
-            }
-            self_loops + self.indices.len().saturating_sub(self_loops) / 2
-        }
+        self.counts.logical
+    }
+
+    /// Number of stored self-loops, including repeated loops at one node.
+    pub fn num_self_loops(&self) -> usize {
+        self.counts.self_loops
     }
 
     /// True when the graph has zero vertices or zero edges.
@@ -1199,46 +845,6 @@ impl CsrGraph {
         Ok(self.degrees[node_id])
     }
 
-    /// Lazily build and cache incoming CSC index in $O(N + |E|)$ on first incoming query.
-    pub fn incoming_csc(&self) -> &IncomingCscIndex {
-        self.csc_cache.get_or_init(|| {
-            let n = self.num_nodes;
-            let mut in_counts = vec![0_usize; n];
-            for &v in &self.indices {
-                in_counts[v as usize] += 1;
-            }
-            let mut indptr = Vec::with_capacity(n + 1);
-            indptr.push(0_usize);
-            let mut acc = 0_usize;
-            let mut in_degrees = Vec::with_capacity(n);
-            for &c in &in_counts {
-                acc += c;
-                indptr.push(acc);
-                in_degrees.push(c as u32);
-            }
-            let mut cursor = indptr[..n].to_vec();
-            let mut srcs = vec![0_u32; acc];
-            let mut edge_ids = vec![0_usize; acc];
-            for u in 0..n {
-                let s = self.indptr[u] as usize;
-                let e = self.indptr[u + 1] as usize;
-                for (offset, &raw_v) in self.indices[s..e].iter().enumerate() {
-                    let v = raw_v as usize;
-                    let slot = cursor[v];
-                    srcs[slot] = u as u32;
-                    edge_ids[slot] = s + offset;
-                    cursor[v] = slot + 1;
-                }
-            }
-            IncomingCscIndex {
-                indptr,
-                srcs,
-                edge_ids,
-                in_degrees,
-            }
-        })
-    }
-
     /// In-degree of `node_id` ($O(1)$ after initial CSC cache build).
     #[inline]
     pub fn in_degree(&self, node_id: usize) -> Result<u32> {
@@ -1251,7 +857,7 @@ impl CsrGraph {
         if !self.directed {
             return Ok(self.degrees[node_id]);
         }
-        Ok(self.incoming_csc().in_degrees[node_id])
+        Ok(self.incoming_csc()?.in_degrees[node_id])
     }
 
     /// Sum of outgoing edge weights for `node_id` (weighted strength).
@@ -1287,66 +893,37 @@ impl CsrGraph {
         Ok((&self.indices[s..e], &self.weights[s..e]))
     }
 
-    /// Query edge weight `(src, dst)` in $O(\log d_{\text{src}})$ via binary search when row-sorted.
-    #[inline]
-    pub fn edge_weight(&self, src: usize, dst: usize) -> Result<Option<f32>> {
+    /// Endpoint lookups select the first visible occurrence, including ties.
+    pub(crate) fn first_edge_pos(&self, src: usize, dst: usize) -> Result<Option<usize>> {
         if src >= self.num_nodes || dst >= self.num_nodes {
             return Err(Error::InvalidArgument(format!(
-                "vertex ({}, {}) out of bounds for num_nodes {}",
-                src, dst, self.num_nodes
+                "vertex ({src}, {dst}) out of bounds for num_nodes {}",
+                self.num_nodes
             )));
         }
-        let s = self.indptr[src] as usize;
-        let e = self.indptr[src + 1] as usize;
-        let row_idx = &self.indices[s..e];
-        let row_w = &self.weights[s..e];
+        let start = self.indptr[src] as usize;
+        let row = &self.indices[start..self.indptr[src + 1] as usize];
         let target = dst as u32;
-
         if self.rows_sorted {
-            if let Ok(pos) = row_idx.binary_search(&target) {
-                return Ok(Some(row_w[pos]));
-            }
-            Ok(None)
+            let i = row.partition_point(|&v| v < target);
+            Ok((row.get(i) == Some(&target)).then_some(start + i))
         } else {
-            for (pos, &nbr) in row_idx.iter().enumerate() {
-                if nbr == target {
-                    return Ok(Some(row_w[pos]));
-                }
-            }
-            Ok(None)
+            Ok(row.iter().position(|&v| v == target).map(|i| start + i))
         }
     }
 
-    /// Query edge timestamp `(src, dst)` in milliseconds in $O(\log d_{\text{src}})$.
+    /// Weight of the first occurrence in row order.
+    #[inline]
+    pub fn edge_weight(&self, src: usize, dst: usize) -> Result<Option<f32>> {
+        Ok(self.first_edge_pos(src, dst)?.map(|i| self.weights[i]))
+    }
+
+    /// Timestamp for the same occurrence selected by `edge_weight`.
     #[inline]
     pub fn edge_timestamp_ms(&self, src: usize, dst: usize) -> Result<Option<i64>> {
-        if src >= self.num_nodes || dst >= self.num_nodes {
-            return Err(Error::InvalidArgument(format!(
-                "vertex ({}, {}) out of bounds for num_nodes {}",
-                src, dst, self.num_nodes
-            )));
-        }
-        let Some(ref ts_vec) = self.timestamps_ms else {
-            return Ok(None);
-        };
-        let s = self.indptr[src] as usize;
-        let e = self.indptr[src + 1] as usize;
-        let row_idx = &self.indices[s..e];
-        let row_ts = &ts_vec[s..e];
-        let target = dst as u32;
-        if self.rows_sorted {
-            if let Ok(pos) = row_idx.binary_search(&target) {
-                return Ok(Some(row_ts[pos]));
-            }
-            Ok(None)
-        } else {
-            for (pos, &nbr) in row_idx.iter().enumerate() {
-                if nbr == target {
-                    return Ok(Some(row_ts[pos]));
-                }
-            }
-            Ok(None)
-        }
+        Ok(self
+            .first_edge_pos(src, dst)?
+            .and_then(|i| self.timestamps_ms.as_ref().map(|ts| ts[i])))
     }
 
     /// Return outgoing edge timestamps slice for `node_id` when timestamps are attached.
@@ -1617,6 +1194,7 @@ impl CsrGraph {
 
     /// Reverse all directed edges (`(u, v, w) -> (v, u, w)`), preserving vertex & edge types.
     pub fn transpose(&self) -> Result<Self> {
+        crate::ExecutionWork::transpose();
         if !self.directed {
             return Ok(self.clone());
         }

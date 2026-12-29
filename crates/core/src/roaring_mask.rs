@@ -10,7 +10,7 @@ use ahash::AHashMap;
 use rayon::prelude::*;
 use roaring::RoaringBitmap;
 
-use crate::catalog::{CsrChunk, DiskGraphCatalog};
+use crate::catalog::{ChunkWindow, DEFAULT_CHUNK_CACHE_BYTES, DiskGraphCatalog};
 use crate::dynamic::DeltaOverlay;
 use crate::error::{Error, Result};
 use crate::graph::CsrGraph;
@@ -38,13 +38,20 @@ pub fn decode_roaring_bitmap(roaring_bytes: &[u8]) -> Result<RoaringBitmap> {
             "portable RoaringBitmap byte slice must not be empty".into(),
         ));
     }
-    RoaringBitmap::deserialize_from(roaring_bytes).map_err(|e| {
+    let mut input = roaring_bytes;
+    let bitmap = RoaringBitmap::deserialize_from(&mut input).map_err(|e| {
         Error::InvalidArgument(format!(
             "invalid portable RoaringBitmap bytes ({} bytes): {}",
             roaring_bytes.len(),
             e
         ))
-    })
+    })?;
+    if !input.is_empty() {
+        return Err(Error::InvalidArgument(
+            "trailing bytes after portable RoaringBitmap".into(),
+        ));
+    }
+    Ok(bitmap)
 }
 
 /// Deserialize standard portable `RoaringBitmap` bytes into sorted `u32` vertex IDs.
@@ -80,6 +87,17 @@ pub fn filter_delta_roaring(
 /// reading only disk partition chunks that contain at least one allowed vertex.
 pub fn filter_catalog_roaring(catalog: &DiskGraphCatalog, bm: &RoaringBitmap) -> Result<CsrGraph> {
     let keep = keep_nodes_within(bm, catalog.num_nodes);
+    let _window = catalog.reserve_window()?;
+    // Sorted IDs visit each block at most once.
+    let mut rows = ChunkWindow::new(catalog, catalog.resource_budget(), 0);
+    induced_rows(catalog, &keep, &mut rows)
+}
+
+fn induced_rows(
+    catalog: &DiskGraphCatalog,
+    keep: &[u32],
+    rows: &mut ChunkWindow<'_>,
+) -> Result<CsrGraph> {
     let sub_n = keep.len();
     if sub_n == 0 {
         return CsrGraph::new_with_direction(0, vec![0], Vec::new(), Vec::new(), catalog.directed);
@@ -95,38 +113,18 @@ pub fn filter_catalog_roaring(catalog: &DiskGraphCatalog, bm: &RoaringBitmap) ->
     let mut indices = Vec::new();
     let mut weights = Vec::new();
 
-    let mut current_chunk_idx: Option<usize> = None;
-    let mut current_chunk: Option<CsrChunk> = None;
-
-    for &old_u in &keep {
-        let u_usize = old_u as usize;
-        let c_idx = u_usize / catalog.chunk_nodes;
-        if current_chunk_idx != Some(c_idx) {
-            current_chunk = Some(catalog.read_chunk(c_idx)?);
-            current_chunk_idx = Some(c_idx);
-        }
-        if let Some(ref chunk) = current_chunk {
-            let (nbrs, wts) = chunk.neighbors_of_global(u_usize);
-            let start_out = indices.len();
-            for (pos, &old_v) in nbrs.iter().enumerate() {
-                if let Some(&new_v) = old_to_new.get(&old_v) {
-                    indices.push(new_v);
-                    weights.push(wts[pos]);
-                }
-            }
-            if indices.len() - start_out > 1 {
-                let mut pairs: Vec<(u32, f32)> = indices[start_out..]
-                    .iter()
-                    .copied()
-                    .zip(weights[start_out..].iter().copied())
-                    .collect();
-                pairs.sort_unstable_by_key(|&(v, _)| v);
-                for (k, (v, w)) in pairs.into_iter().enumerate() {
-                    indices[start_out + k] = v;
-                    weights[start_out + k] = w;
-                }
+    let mut pairs = Vec::new();
+    for &old_u in keep {
+        let (nbrs, wts) = rows.row(old_u as usize)?;
+        pairs.clear();
+        for (&old_v, &weight) in nbrs.iter().zip(wts) {
+            if let Some(&new_v) = old_to_new.get(&old_v) {
+                pairs.push((new_v, weight));
             }
         }
+        pairs.sort_unstable_by_key(|&(v, _)| v);
+        indices.extend(pairs.iter().map(|&(v, _)| v));
+        weights.extend(pairs.iter().map(|&(_, w)| w));
         indptr.push(indices.len() as i64);
     }
 
@@ -235,7 +233,12 @@ pub fn subgraph_catalog_roaring(
 ) -> Result<CsrGraph> {
     let mut visited = AHashMap::<u32, usize>::new();
     let mut queue = VecDeque::<(u32, usize)>::new();
-    let mut chunk_cache = AHashMap::<usize, CsrChunk>::new();
+    let _window = catalog.reserve_window()?;
+    let mut rows = ChunkWindow::new(
+        catalog,
+        catalog.resource_budget(),
+        DEFAULT_CHUNK_CACHE_BYTES,
+    );
 
     for &s in seeds {
         if (s as usize) >= catalog.num_nodes {
@@ -254,78 +257,17 @@ pub fn subgraph_catalog_roaring(
         if depth >= hops {
             continue;
         }
-        let u_usize = u as usize;
-        let c_idx = u_usize / catalog.chunk_nodes;
-        if !chunk_cache.contains_key(&c_idx) {
-            chunk_cache.insert(c_idx, catalog.read_chunk(c_idx)?);
-        }
-        if let Some(chunk) = chunk_cache.get(&c_idx) {
-            let (nbrs, _) = chunk.neighbors_of_global(u_usize);
-            for &v in nbrs {
-                if (v as usize) < catalog.num_nodes && bm.contains(v) && !visited.contains_key(&v) {
-                    visited.insert(v, depth + 1);
-                    queue.push_back((v, depth + 1));
-                }
+        for &v in rows.row(u as usize)?.0 {
+            if bm.contains(v) && !visited.contains_key(&v) {
+                visited.insert(v, depth + 1);
+                queue.push_back((v, depth + 1));
             }
         }
     }
 
     let mut keep: Vec<u32> = visited.into_keys().collect();
     keep.sort_unstable();
-    let sub_n = keep.len();
-    if sub_n == 0 {
-        return CsrGraph::new_with_direction(0, vec![0], Vec::new(), Vec::new(), catalog.directed);
-    }
-
-    let mut old_to_new: AHashMap<u32, u32> = AHashMap::with_capacity(sub_n);
-    for (new_id, &old_id) in keep.iter().enumerate() {
-        old_to_new.insert(old_id, new_id as u32);
-    }
-
-    let mut indptr = Vec::with_capacity(sub_n + 1);
-    indptr.push(0_i64);
-    let mut indices = Vec::new();
-    let mut weights = Vec::new();
-
-    for &old_u in &keep {
-        let u_usize = old_u as usize;
-        let c_idx = u_usize / catalog.chunk_nodes;
-        if !chunk_cache.contains_key(&c_idx) {
-            chunk_cache.insert(c_idx, catalog.read_chunk(c_idx)?);
-        }
-        if let Some(chunk) = chunk_cache.get(&c_idx) {
-            let (nbrs, wts) = chunk.neighbors_of_global(u_usize);
-            let start_out = indices.len();
-            for (pos, &old_v) in nbrs.iter().enumerate() {
-                if let Some(&new_v) = old_to_new.get(&old_v) {
-                    indices.push(new_v);
-                    weights.push(wts[pos]);
-                }
-            }
-            if indices.len() - start_out > 1 {
-                let mut pairs: Vec<(u32, f32)> = indices[start_out..]
-                    .iter()
-                    .copied()
-                    .zip(weights[start_out..].iter().copied())
-                    .collect();
-                pairs.sort_unstable_by_key(|&(v, _)| v);
-                for (k, (v, w)) in pairs.into_iter().enumerate() {
-                    indices[start_out + k] = v;
-                    weights[start_out + k] = w;
-                }
-            }
-        }
-        indptr.push(indices.len() as i64);
-    }
-
-    let sub_names = catalog.load_node_names()?.map(|names| {
-        keep.iter()
-            .map(|&old_id| names[old_id as usize].clone())
-            .collect()
-    });
-
-    CsrGraph::new_with_direction(sub_n, indptr, indices, weights, catalog.directed)?
-        .with_node_names(sub_names)
+    induced_rows(catalog, &keep, &mut rows)
 }
 
 /// Breadth-First Search hop distances (`0..num_nodes`) restricted strictly to vertices in `bm`.
@@ -411,23 +353,20 @@ pub fn bfs_catalog_roaring(
     }
     dist[source as usize] = 0;
     let mut queue = VecDeque::new();
-    let mut chunk_cache = AHashMap::<usize, CsrChunk>::new();
+    let _window = catalog.reserve_window()?;
+    let mut rows = ChunkWindow::adaptive(
+        catalog,
+        catalog.resource_budget(),
+        DEFAULT_CHUNK_CACHE_BYTES,
+    );
     queue.push_back(source);
     while let Some(u) = queue.pop_front() {
         let next_d = dist[u as usize] + 1;
-        let u_usize = u as usize;
-        let c_idx = u_usize / catalog.chunk_nodes;
-        if !chunk_cache.contains_key(&c_idx) {
-            chunk_cache.insert(c_idx, catalog.read_chunk(c_idx)?);
-        }
-        if let Some(chunk) = chunk_cache.get(&c_idx) {
-            let (nbrs, _) = chunk.neighbors_of_global(u_usize);
-            for &v in nbrs {
-                let vi = v as usize;
-                if vi < catalog.num_nodes && dist[vi] == UNREACHABLE_MASKED_HOP && bm.contains(v) {
-                    dist[vi] = next_d;
-                    queue.push_back(v);
-                }
+        for &v in rows.row(u as usize)?.0 {
+            let vi = v as usize;
+            if dist[vi] == UNREACHABLE_MASKED_HOP && bm.contains(v) {
+                dist[vi] = next_d;
+                queue.push_back(v);
             }
         }
     }
@@ -567,7 +506,7 @@ pub fn ppr_csr_roaring(
     if allowed.len() >= 4_096 {
         // Parallel Rayon Pull over cached CSC for medium/high-selectivity tenant masks:
         // avoids single-threaded scatter bottleneck and never clears inactive `0..n` slots.
-        let csc = csr.incoming_csc();
+        let csc = csr.incoming_csc()?;
         let mut teleport_dense = vec![0.0_f64; n];
         for &(t, prob) in &teleport_dist {
             teleport_dense[t as usize] = prob;
