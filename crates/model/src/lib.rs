@@ -409,4 +409,35 @@ impl<'a> FeatureView<'a> {
             Self::DiskSharded(c) => c.num_nodes,
         }
     }
+
+    /// Number of unique right-side features.
+    #[inline]
+    pub fn num_entities(&self) -> usize {
+        match self {
+            Self::InMemory(b) => b.num_entities,
+            Self::DiskSharded(c) => c.num_entities,
+        }
+    }
+
+    /// Worker [`tg_core::ResourceBudget`] owning this feature dataset.
+    #[inline]
+    pub fn resource_budget(&self) -> &Arc<tg_core::ResourceBudget> {
+        match self {
+            Self::InMemory(b) => b.resource_budget(),
+            Self::DiskSharded(c) => c.resource_budget(),
+        }
+    }
+
+    /// Create a dynamic task [`tg_core::Workspace`] bound to this view's [`tg_core::ResourceBudget`].
+    pub fn workspace(&self) -> tg_core::Workspace {
+        tg_core::Workspace::new(self.resource_budget())
+    }
+
+    /// Create a cancellable dynamic task [`tg_core::Workspace`] bound to this view's [`tg_core::ResourceBudget`].
+    pub fn workspace_with_cancellation(
+        &self,
+        cancellation: tg_core::CancellationToken,
+    ) -> tg_core::Workspace {
+        tg_core::Workspace::with_cancellation(self.resource_budget(), cancellation)
+    }
 }

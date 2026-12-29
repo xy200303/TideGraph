@@ -129,27 +129,34 @@ impl DistributedClusterPlugin {
         if nodes > u32::MAX as usize || d > u32::MAX as usize {
             return Err(invalid("graph domain exceeds u32"));
         }
-        let _state = reserve(4 * (nodes + if nodes == 0 { d } else { 2 * d }))?;
+        let ws = features.workspace();
+        let reserve_host = |bytes: usize| {
+            features.resource_budget().reserve_measured(
+                &[(tg_core::Resource::Host, bytes)],
+                tg_core::Headroom::measure_host,
+            )
+        };
         if nodes == 0 {
             return Ok(ImplicitPprResult {
-                node_scores: Vec::new(),
-                entity_scores: column(d, 0.)?,
+                node_scores: Default::default(),
+                entity_scores: ws.alloc_filled::<f32>(d, 0.)?.into_result()?,
                 iterations: 0,
                 residual_l1: 0.,
             });
         }
 
-        let mut scores = column(nodes, 0.0f32)?;
+        let mut scores = ws.alloc_filled::<f32>(nodes, 0.0f32)?;
         for &id in seeds {
             *scores
+                .as_mut_slice()
                 .get_mut(id as usize)
                 .ok_or_else(|| invalid("seed outside graph"))? += 1.;
         }
-        let total: f32 = scores.iter().sum();
-        for x in &mut scores {
+        let total: f32 = scores.as_slice().iter().sum();
+        for x in scores.as_mut_slice() {
             *x /= total;
         }
-        let mut df = column(d, 0u32)?;
+        let mut df = ws.alloc_filled::<u32>(d, 0u32)?;
         let width = nodes.div_ceil(self.world_size());
         let disk_bytes = match features {
             FeatureView::DiskSharded(c) => c.tile_read_bound(width)?,
@@ -178,7 +185,7 @@ impl DistributedClusterPlugin {
                     }
                     FeatureView::DiskSharded(_) => disk_bytes.saturating_mul(5),
                 };
-                let scratch = reserve(read_bytes)?;
+                let scratch = reserve_host(read_bytes)?;
                 let tile = match features {
                     FeatureView::InMemory(b) => b.slice_tile(start, n)?,
                     FeatureView::DiskSharded(c) => c.slice_tile(start, n)?,
@@ -186,12 +193,13 @@ impl DistributedClusterPlugin {
                 if tile.start_node_id as usize != start || tile.num_nodes != n {
                     return Err(invalid("wrong feature range"));
                 }
-                let (input, keys) = Input::project(tile, idf, &scores[start..end], &mut df)?;
+                let (input, keys) =
+                    Input::project(tile, idf, &scores.as_slice()[start..end], df.as_mut_slice())?;
                 (input, keys, scratch)
             };
             let k = keys.len();
             let workspace = 4 * (keys.capacity() + k);
-            let memory = reserve(workspace)?;
+            let memory = reserve_host(workspace)?;
             let values = column(k, 0.)?;
             let endpoint = match &self.mode {
                 ClusterMode::InProc { local_engine, .. } => {
@@ -226,48 +234,57 @@ impl DistributedClusterPlugin {
                 _memory: memory.into_resident(workspace)?,
             });
         }
-        let inv = df
-            .iter()
-            .map(|&n| if n == 0 { 0. } else { 1. / n as f32 })
-            .collect::<Vec<_>>();
+        let mut inv = ws.with_capacity::<f32>(d)?;
+        inv.resize(d, 0.0)?;
+        for (out, &n) in inv.as_mut_slice().iter_mut().zip(df.as_slice().iter()) {
+            *out = if n == 0 { 0. } else { 1. / n as f32 };
+        }
         drop(df);
         let pairs = parts.iter().map(|part| part.keys.len()).sum::<usize>();
-        let mut z = column(d, 0.)?;
+        let mut z = ws.alloc_filled::<f32>(d, 0.)?;
         let mut residual = f32::MAX;
         let mut iterations = 0;
         for round in 1..=rounds {
             let dangling = dispatch(&mut parts, |part| part.scatter(round))?;
             if round > 1 {
+                let z_mut = z.as_mut_slice();
                 if pairs < d {
                     for part in &parts {
                         for &k in &part.keys {
-                            z[k as usize] = 0.;
+                            z_mut[k as usize] = 0.;
                         }
                     }
                 } else {
-                    z.fill(0.);
+                    z_mut.fill(0.);
                 }
             }
-            for part in &parts {
-                for (&id, &value) in part.keys.iter().zip(&part.values) {
-                    z[id as usize] += value;
+            {
+                let z_mut = z.as_mut_slice();
+                for part in &parts {
+                    for (&id, &value) in part.keys.iter().zip(&part.values) {
+                        z_mut[id as usize] += value;
+                    }
                 }
             }
             let restart = (1. - alpha) + alpha * dangling;
+            let z_ref = z.as_slice();
+            let inv_ref = inv.as_slice();
             residual = dispatch(&mut parts, |part| {
-                part.advance(round, restart, alpha, &z, &inv)
+                part.advance(round, restart, alpha, z_ref, inv_ref)
             })?;
             iterations = round;
             if residual <= tol {
                 break;
             }
         }
-        for (part, out) in parts.iter().zip(scores.chunks_mut(width)) {
+        for (part, out) in parts.iter().zip(scores.as_mut_slice().chunks_mut(width)) {
             part.export(iterations, out)?;
         }
+        drop(parts);
+        drop(inv);
         Ok(ImplicitPprResult {
-            node_scores: scores,
-            entity_scores: z,
+            node_scores: scores.into_result()?,
+            entity_scores: z.into_result()?,
             iterations,
             residual_l1: residual,
         })

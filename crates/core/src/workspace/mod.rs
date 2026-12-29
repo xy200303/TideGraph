@@ -15,7 +15,7 @@ mod dynamic;
 mod priority;
 mod pull;
 pub use blocks::{BlockCounters, BlockIo, BlockStore, Pinned, SpillBlock};
-pub use dynamic::{Workspace, WorkspaceBuffer};
+pub use dynamic::{Workspace, WorkspaceBuffer, WorkspaceLease};
 pub use priority::PriorityQueue;
 pub use pull::PullWorkspace;
 mod scalar;

@@ -265,4 +265,87 @@ mod tests {
         assert_eq!(budget.usage(Host)?.reserved_bytes, 0);
         Ok(())
     }
+
+    #[test]
+    fn implicit_ppr_ffi_transfers_both_columns_without_rereservation_and_releases_in_any_order()
+    -> Result<()> {
+        use crate::{TgEngine, TgFeatureSet, tg_features_implicit_ppr};
+        use tg_core::BipartiteFeatureSet;
+
+        let n = 16usize;
+        let m = 8usize;
+        let mut indptr = Vec::with_capacity(n + 1);
+        let mut indices = Vec::new();
+        indptr.push(0);
+        for u in 0..n {
+            let a = (u % m) as u32;
+            let b = ((u + 3) % m) as u32;
+            if a < b {
+                indices.extend_from_slice(&[a, b]);
+            } else if b < a {
+                indices.extend_from_slice(&[b, a]);
+            } else {
+                indices.push(a);
+            }
+            indptr.push(indices.len() as i64);
+        }
+        let bi = BipartiteFeatureSet::new(n, m, indptr, indices, vec![1.0; m], None, None)?;
+        let base = bi.estimated_heap_bytes();
+        let min_ws = (3 * n + 2 * m) * size_of::<f32>();
+        let node_bytes = n * size_of::<f32>();
+        let ent_bytes = m * size_of::<f32>();
+        let capacity = |bytes: usize| Some((5 * bytes).div_ceil(4));
+
+        let budget = ResourceBudget::new("ffi-ippr", [(Host, 1 << 20)]);
+        let fs = TgFeatureSet {
+            inner: tg_runtime::FeatureSet::from_raw(
+                bi.retain_import_quota(budget.reserve(&[(Host, base)])?)?,
+            ),
+        };
+        let seeds = [0u32, 5u32];
+        let mut nodes_ffi = FFI_ArrowArray::empty();
+        let mut nodes_schema = FFI_ArrowSchema::empty();
+        let mut ents_ffi = FFI_ArrowArray::empty();
+        let mut ents_schema = FFI_ArrowSchema::empty();
+
+        // Exact `base + 12N + 8M` budget succeeds without FFI double-reserving outputs.
+        budget.set_limit(Host, capacity(base + min_ws))?;
+        assert_eq!(
+            unsafe {
+                tg_features_implicit_ppr(
+                    &fs,
+                    seeds.as_ptr(),
+                    seeds.len(),
+                    0.85,
+                    12,
+                    1e-6,
+                    TgEngine::Cpu,
+                    &mut nodes_ffi,
+                    &mut nodes_schema,
+                    &mut ents_ffi,
+                    &mut ents_schema,
+                )
+            },
+            TgStatus::Ok
+        );
+        assert_eq!(budget.usage(Host)?.peak_bytes, base + min_ws);
+        assert_eq!(
+            budget.usage(Host)?.reserved_bytes,
+            base + node_bytes + ent_bytes
+        );
+
+        drop(fs);
+        assert_eq!(budget.usage(Host)?.reserved_bytes, node_bytes + ent_bytes);
+
+        let nodes_arr = Float32Array::from(unsafe { from_ffi(nodes_ffi, &nodes_schema) }?);
+        let ents_arr = Float32Array::from(unsafe { from_ffi(ents_ffi, &ents_schema) }?);
+        drop((nodes_schema, ents_schema));
+        assert_eq!(nodes_arr.len(), n);
+        assert_eq!(ents_arr.len(), m);
+        drop(ents_arr);
+        assert_eq!(budget.usage(Host)?.reserved_bytes, node_bytes);
+        drop(nodes_arr);
+        assert_eq!(budget.usage(Host)?.reserved_bytes, 0);
+        Ok(())
+    }
 }

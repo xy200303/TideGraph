@@ -6,9 +6,9 @@ use tg_model::{BackingKind, FeatureView, GraphView};
 
 use crate::programmable::{PropagateResult, PropagateSpec};
 use crate::types::{
-    BellmanFordResult, ColoringResult, CommunityResult, HitsResult, ImplicitPprResult,
-    KTrussResult, LinkPredictionMetric, MatchingResult, MaxFlowResult, PageRankResult,
-    QualityObjective, ShortestPath, TriangleResult,
+    BellmanFordResult, ColoringResult, CommunityResult, EntityAllReduceHook, HitsResult,
+    ImplicitPprResult, ImplicitPprStats, KTrussResult, LinkPredictionMetric, MatchingResult,
+    MaxFlowResult, PageRankResult, QualityObjective, ShortestPath, TriangleResult,
 };
 use tg_statistics::{ErgmFitOpts, ErgmFitResult, ErgmGofOpts, ErgmGofResult, ErgmSimulateOpts};
 
@@ -377,6 +377,31 @@ pub trait AnalyticsPlugin: Send + Sync + 'static {
             self.name(),
             AnalyticsOp::ImplicitPpr,
             "operator is not implemented on this backend",
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn implicit_ppr_with_stats(
+        &self,
+        features: &FeatureView<'_>,
+        seeds: &[u32],
+        alpha: f32,
+        max_iters: u32,
+        tol_l1: f32,
+        cancel: &tg_core::CancellationToken,
+        hook: Option<EntityAllReduceHook<'_>>,
+    ) -> Result<(ImplicitPprResult, ImplicitPprStats)> {
+        cancel.check()?;
+        if hook.is_some() {
+            return Err(unsupported_analytics_op(
+                self.name(),
+                AnalyticsOp::ImplicitPpr,
+                "custom all_reduce_hook is not supported on this backend",
+            ));
+        }
+        Ok((
+            self.implicit_ppr(features, seeds, alpha, max_iters, tol_l1)?,
+            ImplicitPprStats::default(),
         ))
     }
 
