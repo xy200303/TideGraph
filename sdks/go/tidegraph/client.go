@@ -32,6 +32,8 @@ const (
 	StatusBackendUnavailable Status = 3
 	StatusRuntime            Status = 4
 	StatusBackendUnsupported Status = 5
+	StatusCancelled          Status = 6
+	StatusBudgetExceeded     Status = 7
 	StatusPanicCaught        Status = 99
 )
 
@@ -50,6 +52,10 @@ func (s Status) String() string {
 		return "runtime_error"
 	case StatusBackendUnsupported:
 		return "backend_unsupported"
+	case StatusCancelled:
+		return "cancelled"
+	case StatusBudgetExceeded:
+		return "budget_exceeded"
 	case StatusPanicCaught:
 		return "panic_caught"
 	default:
@@ -86,14 +92,19 @@ func wrapErr(err error) error {
 
 // BuildOptions configures streaming Top-K similarity graph construction (`BuildJaccard`, `BuildMinHash`, `BuildCosineKNN`).
 type BuildOptions struct {
-	TopK      uint32
-	Threshold float32
-	OutDir    string
-	Engine    Engine
+	TopK              uint32
+	Threshold         float32
+	TileNodes         uint32
+	Neighbors         string // "directed" (default), "union", or "mutual"
+	WorkDir           string
+	ReturnDiskScanned bool
+	OutDir            string
+	Engine            Engine
 }
 
 func (o BuildOptions) toFFI() ffi.BuildOpts {
 	return ffi.BuildOpts{
+		TileNodes: o.TileNodes, Neighbors: o.Neighbors, WorkDir: o.WorkDir, ReturnDiskScanned: o.ReturnDiskScanned,
 		TopK:      o.TopK,
 		Threshold: o.Threshold,
 		OutDir:    o.OutDir,
@@ -102,8 +113,11 @@ func (o BuildOptions) toFFI() ffi.BuildOpts {
 }
 
 // CSVEdgeOptions configures explicit column names, companion `nodes.csv`, and out-of-core chunking
-// for [ImportCSVWithOptions] and [ScanCSV].
+// for [ImportCSVWithOptions] and [PreflightCSV].
 type CSVEdgeOptions struct {
+	// Mode accepts "auto" (default), "full" or "lazy".
+	Mode           string
+	TimestampCol   string
 	HasHeader      bool
 	Delimiter      byte
 	Directed       bool
@@ -119,6 +133,7 @@ type CSVEdgeOptions struct {
 
 func (o CSVEdgeOptions) toFFI() ffi.CSVEdgeOpts {
 	return ffi.CSVEdgeOpts{
+		Mode: o.Mode, TimestampCol: o.TimestampCol,
 		HasHeader:      o.HasHeader,
 		Delimiter:      o.Delimiter,
 		Directed:       o.Directed,
@@ -133,51 +148,13 @@ func (o CSVEdgeOptions) toFFI() ffi.CSVEdgeOpts {
 	}
 }
 
-// FeatureCSVOptions configures sparse feature CSV loading and scanning.
-type FeatureCSVOptions struct {
-	HasHeader   bool
-	Delimiter   byte
-	ItemSep     byte
-	WeightedIDF bool
-	NodeCol     string
-	FeaturesCol string
-	TileNodes   int
-	CacheDir    string
-}
+// FeatureLoadOptions configures CSV or Parquet input. Mode defaults to auto.
+// Set HasHeader and WeightedIDF explicitly for CSV with headers and IDF.
+type FeatureLoadOptions = ffi.FeatureLoadOpts
 
-func (o FeatureCSVOptions) toFFI() ffi.FeatureCSVOpts {
-	return ffi.FeatureCSVOpts{
-		HasHeader:   o.HasHeader,
-		Delimiter:   o.Delimiter,
-		ItemSep:     o.ItemSep,
-		WeightedIDF: o.WeightedIDF,
-		NodeCol:     o.NodeCol,
-		FeaturesCol: o.FeaturesCol,
-		TileNodes:   o.TileNodes,
-		CacheDir:    o.CacheDir,
-	}
-}
-
-// PGEdgeOptions configures PostgreSQL binary `COPY` edge ingestion ([ImportPGWithOptions] and [ScanPG]).
-type PGEdgeOptions struct {
-	Directed      bool
-	DirectNodeIDs bool
-	NumNodesHint  int
-	NodesQuery    string
-	ChunkNodes    int
-	CacheDir      string
-}
-
-func (o PGEdgeOptions) toFFI() ffi.PGEdgeOpts {
-	return ffi.PGEdgeOpts{
-		Directed:      o.Directed,
-		DirectNodeIDs: o.DirectNodeIDs,
-		NumNodesHint:  o.NumNodesHint,
-		NodesQuery:    o.NodesQuery,
-		ChunkNodes:    o.ChunkNodes,
-		CacheDir:      o.CacheDir,
-	}
-}
+// PGEdgeOptions configures one read-only PostgreSQL snapshot.
+// Mode defaults to auto. A nil byte limit uses the runtime budget.
+type PGEdgeOptions = ffi.PGEdgeOpts
 
 // HTMLExportOptions configures zero-compute Cosmos.gl (@cosmos.gl/graph) Nebula Atlas HTML export.
 // Nil slices never trigger hidden community detection, PageRank, or CPU layout iterations.
@@ -190,15 +167,9 @@ type HTMLExportOptions struct {
 	NodeScores  []float32
 }
 
-// ArrowEdgeOptions configures zero-copy Arrow C Data Interface (`ArrowArray` + `ArrowSchema`)
-// edge ingestion via [ImportArrowBatch].
-type ArrowEdgeOptions struct {
-	SrcCol       string
-	DstCol       string
-	WeightCol    string
-	TimestampCol string
-	Directed     bool
-}
+// ArrowEdgeOptions maps local Arrow C Data options to the Rust planner.
+// A nil RetainExtraProperties preserves additional columns.
+type ArrowEdgeOptions = ffi.ArrowEdgeOpts
 
 // ArrowCSRExport holds destination C pointers to `struct ArrowArray` and `struct ArrowSchema`
 // populated via zero-copy Arrow C Data Interface transfer in [Graph.ExportArrowCSR] / [ExportArrowCSR].
@@ -212,11 +183,7 @@ type ArrowCSRExport struct {
 }
 
 // Edge is a weighted directed edge between two 0-based node IDs.
-type Edge struct {
-	Src    uint32
-	Dst    uint32
-	Weight float32
-}
+type Edge = ffi.EdgeItem
 
 // TemporalEdge is a weighted edge carrying an epoch millisecond timestamp.
 type TemporalEdge struct {
@@ -265,11 +232,12 @@ type PropagateResult struct {
 }
 
 // ERGMFitOptions configures Exponential Random Graph Model (`ERGM`) parameter inference.
+// Method is required ("mple" or "mcmc_mle"). Zero NegSampleRatio uses all dyads.
 // Terms may be shorthand strings (e.g. `"edges"`, `"mutual"`, `"gwesp:0.5"`, `"nodematch"`)
 // or structured maps (e.g. `map[string]any{"term": "nodematch", "values": []uint32{...}}`).
 type ERGMFitOptions struct {
 	Terms          []any   `json:"terms"`
-	Method         string  `json:"method,omitempty"`
+	Method         string  `json:"method"`
 	NegSampleRatio int     `json:"neg_sample_ratio"`
 	BootstrapReps  int     `json:"bootstrap_reps,omitempty"`
 	MaxIters       uint32  `json:"max_iters,omitempty"`
@@ -297,8 +265,17 @@ type ERGMTermEstimate struct {
 	MCMCESS          *float64 `json:"mcmc_ess,omitempty"`
 }
 
+// ERGMObservation identifies the graph-space watermark and the population
+// before any optional induced-subgraph selection. Present on Flight replies.
+type ERGMObservation struct {
+	AppliedSeq    int64 `json:"applied_seq"`
+	GraphNumNodes int   `json:"graph_num_nodes"`
+	Masked        bool  `json:"masked"`
+}
+
 // ERGMFitResult holds the statistical output of local or remote ERGM parameter estimation.
 type ERGMFitResult struct {
+	Observation       *ERGMObservation   `json:"observation,omitempty"`
 	MethodUsed        string             `json:"method_used"`
 	IsApproximate     bool               `json:"is_approximate"`
 	PrecisionNote     string             `json:"precision_note"`
@@ -360,35 +337,24 @@ type ERGMGofBin struct {
 
 // ERGMGofResult holds the complete ERGM Goodness-of-Fit diagnostic report.
 type ERGMGofResult struct {
-	NSim              int          `json:"nsim"`
-	BurnIn            int          `json:"burn_in"`
-	Interval          int          `json:"interval"`
-	NumNodes          int          `json:"num_nodes"`
-	NumEdges          int          `json:"num_edges"`
-	IsDirected        bool         `json:"is_directed"`
-	IsApproximate     bool         `json:"is_approximate"`
-	PrecisionNote     string       `json:"precision_note"`
-	MaxModelAbsTRatio float64      `json:"max_model_abs_t_ratio"`
-	MinPValue         float64      `json:"min_p_value"`
-	PassRate05        float64      `json:"pass_rate_05"`
-	Bins              []ERGMGofBin `json:"bins"`
+	Observation       *ERGMObservation `json:"observation,omitempty"`
+	NSim              int              `json:"nsim"`
+	BurnIn            int              `json:"burn_in"`
+	Interval          int              `json:"interval"`
+	NumNodes          int              `json:"num_nodes"`
+	NumEdges          int              `json:"num_edges"`
+	IsDirected        bool             `json:"is_directed"`
+	IsApproximate     bool             `json:"is_approximate"`
+	PrecisionNote     string           `json:"precision_note"`
+	MaxModelAbsTRatio float64          `json:"max_model_abs_t_ratio"`
+	MinPValue         float64          `json:"min_p_value"`
+	PassRate05        float64          `json:"pass_rate_05"`
+	Bins              []ERGMGofBin     `json:"bins"`
 }
 
-func edgesToFFI(edges []Edge) []ffi.EdgeItem {
-	out := make([]ffi.EdgeItem, len(edges))
-	for i, e := range edges {
-		out[i] = ffi.EdgeItem{Src: e.Src, Dst: e.Dst, Weight: e.Weight}
-	}
-	return out
-}
+func edgesToFFI(edges []Edge) []ffi.EdgeItem { return edges }
 
-func edgesFromFFI(items []ffi.EdgeItem) []Edge {
-	out := make([]Edge, len(items))
-	for i, e := range items {
-		out[i] = Edge{Src: e.Src, Dst: e.Dst, Weight: e.Weight}
-	}
-	return out
-}
+func edgesFromFFI(items []ffi.EdgeItem) []Edge { return items }
 
 func temporalEdgesToFFI(edges []TemporalEdge) []ffi.TemporalEdgeItem {
 	out := make([]ffi.TemporalEdgeItem, len(edges))
@@ -465,7 +431,7 @@ func ImportCSV(ctx context.Context, csvPath string, hasHeader bool, delimiter by
 	return newGraph(raw), nil
 }
 
-// ImportCSVWithOptions imports a CSV/TSV edge list into memory using explicit header column names
+// ImportCSVWithOptions imports a CSV/TSV edge list using explicit header column names
 // (`SrcCol`, `DstCol`, `WeightCol`) and/or a separate vertex CSV (`NodesCSVPath`, `NodeCol`).
 func ImportCSVWithOptions(ctx context.Context, csvPath string, opts CSVEdgeOptions) (*Graph, error) {
 	if err := ctx.Err(); err != nil {
@@ -478,37 +444,51 @@ func ImportCSVWithOptions(ctx context.Context, csvPath string, opts CSVEdgeOptio
 	return newGraph(raw), nil
 }
 
-// ScanCSV lazily mounts a large CSV/TSV edge list via external 2-pass bucket-sorting into chunked disk files,
-// returning a `< 1 MB` DiskScanned Graph supporting out-of-core streaming and on-demand subgraphs.
-func ScanCSV(ctx context.Context, csvPath string, opts CSVEdgeOptions) (*Graph, error) {
+// PreflightCSV returns the Rust import report as JSON without creating a cache.
+func PreflightCSV(ctx context.Context, csvPath string, opts CSVEdgeOptions) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	value, err := ffi.PreflightCSV(csvPath, opts.toFFI())
+	if err != nil {
+		return "", wrapErr(err)
+	}
+	return value, nil
+}
+
+// CatalogOptions selects auto (default), full or lazy. ChunkNodes applies to IPC.
+type CatalogOptions = ffi.CatalogOptions
+
+// PreflightCatalogJSON inspects the GraphAr manifest or IPC index without reading adjacency.
+func PreflightCatalogJSON(ctx context.Context, path, format string, opts CatalogOptions) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	report, err := ffi.PreflightCatalogJSON(path, format, opts)
+	if err != nil {
+		return "", wrapErr(err)
+	}
+	return report, nil
+}
+
+// ImportGraphAr opens a GraphAr directory. Keep mounted files immutable.
+func ImportGraphAr(ctx context.Context, rootDir string, opts CatalogOptions) (*Graph, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	raw, err := ffi.ScanCSV(csvPath, opts.toFFI())
+	raw, err := ffi.ImportGraphAr(rootDir, opts)
 	if err != nil {
 		return nil, wrapErr(err)
 	}
 	return newGraph(raw), nil
 }
 
-// ImportGraphAr imports an existing persisted graph into memory from an Apache GraphAr directory.
-func ImportGraphAr(ctx context.Context, rootDir string) (*Graph, error) {
+// ImportIPC opens an Arrow IPC graph by file prefix. Keep mounted files immutable.
+func ImportIPC(ctx context.Context, prefix string, opts CatalogOptions) (*Graph, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	raw, err := ffi.ImportGraphAr(rootDir)
-	if err != nil {
-		return nil, wrapErr(err)
-	}
-	return newGraph(raw), nil
-}
-
-// ScanGraphAr lazily mounts an Apache GraphAr directory (`< 1 MB` initial RAM) for out-of-core streaming.
-func ScanGraphAr(ctx context.Context, rootDir string) (*Graph, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	raw, err := ffi.ScanGraphAr(rootDir)
+	raw, err := ffi.ImportIPC(prefix, opts)
 	if err != nil {
 		return nil, wrapErr(err)
 	}
@@ -554,31 +534,7 @@ func ImportCSR(ctx context.Context, numNodes int, indptr []int64, indices []uint
 	return newGraph(raw), nil
 }
 
-// ImportIPCMmap maps an Arrow IPC file without deserializing it.
-func ImportIPCMmap(ctx context.Context, ipcPath string) (*Graph, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	raw, err := ffi.ImportIPCMmap(ipcPath)
-	if err != nil {
-		return nil, wrapErr(err)
-	}
-	return newGraph(raw), nil
-}
-
-// ScanIPC mounts an Arrow IPC file as a `< 1 MB` out-of-core graph.
-func ScanIPC(ctx context.Context, ipcPath string, chunkNodes int) (*Graph, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	raw, err := ffi.ScanIPC(ipcPath, chunkNodes)
-	if err != nil {
-		return nil, wrapErr(err)
-	}
-	return newGraph(raw), nil
-}
-
-// ImportPG imports a graph into memory from PostgreSQL via `COPY (<query>) TO STDOUT (FORMAT BINARY)`.
+// ImportPG imports a graph from PostgreSQL via `COPY (<query>) TO STDOUT (FORMAT BINARY)`.
 func ImportPG(ctx context.Context, dsn, query string, directed bool) (*Graph, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -590,33 +546,28 @@ func ImportPG(ctx context.Context, dsn, query string, directed bool) (*Graph, er
 	return newGraph(raw), nil
 }
 
-// ImportPGWithOptions imports a graph into memory from PostgreSQL with explicit PGEdgeOptions.
+// ImportPGWithOptions imports a graph from PostgreSQL with explicit PGEdgeOptions.
 func ImportPGWithOptions(ctx context.Context, dsn, query string, opts PGEdgeOptions) (*Graph, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	raw, err := ffi.ImportPGWithOptions(dsn, query, opts.toFFI())
+	raw, err := ffi.ImportPGWithOptions(dsn, query, opts)
 	if err != nil {
 		return nil, wrapErr(err)
 	}
 	return newGraph(raw), nil
 }
 
-// ScanPG streams a larger-than-RAM PostgreSQL edge query into a `< 1 MB` DiskScanned Graph.
-func ScanPG(ctx context.Context, dsn, query string, opts PGEdgeOptions) (*Graph, error) {
+// PreflightPG returns a JSON budget report. Only a positive timeout enables EXPLAIN.
+func PreflightPG(ctx context.Context, dsn, query string, opts PGEdgeOptions, explainTimeoutMs uint32) (string, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return "", err
 	}
-	raw, err := ffi.ScanPG(dsn, query, opts.toFFI())
+	raw, err := ffi.PreflightPG(dsn, query, opts, explainTimeoutMs)
 	if err != nil {
-		return nil, wrapErr(err)
+		return "", wrapErr(err)
 	}
-	return newGraph(raw), nil
-}
-
-// ScanPGWithOptions is an explicit alias for [ScanPG], symmetric with [ImportPGWithOptions] and [ImportCSVWithOptions].
-func ScanPGWithOptions(ctx context.Context, dsn, query string, opts PGEdgeOptions) (*Graph, error) {
-	return ScanPG(ctx, dsn, query, opts)
+	return raw, nil
 }
 
 // HasPostgresBackend reports whether the linked native TideGraph library was compiled with the
@@ -744,18 +695,39 @@ func ExportHTML(ctx context.Context, g *Graph, htmlPath string, opts HTMLExportO
 	return g.ExportHTML(ctx, htmlPath, opts)
 }
 
-// ImportArrowBatch imports an edge table zero-copy from an Arrow C Data Interface `ArrowArray` + `ArrowSchema` pair.
+// PreflightArrowJSON consumes one exported array. Export another for import.
+func PreflightArrowJSON(ctx context.Context, batchArray, batchSchema unsafe.Pointer, opts ArrowEdgeOptions) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	report, err := ffi.PreflightArrowJSON(batchArray, batchSchema, opts)
+	if err != nil {
+		return "", wrapErr(err)
+	}
+	return report, nil
+}
+
+// ImportArrowBatch moves the Arrow array and borrows its schema. Check release
+// after a failure. The array and its buffers must be valid native C Data.
 func ImportArrowBatch(ctx context.Context, batchArray, batchSchema unsafe.Pointer, opts ArrowEdgeOptions) (*Graph, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	raw, err := ffi.ImportArrowBatch(batchArray, batchSchema, ffi.ArrowEdgeOpts{
-		SrcCol:       opts.SrcCol,
-		DstCol:       opts.DstCol,
-		WeightCol:    opts.WeightCol,
-		TimestampCol: opts.TimestampCol,
-		Directed:     opts.Directed,
-	})
+	raw, err := ffi.ImportArrowBatch(batchArray, batchSchema, opts)
+	if err != nil {
+		return nil, wrapErr(err)
+	}
+	return newGraph(raw), nil
+}
+
+// ImportArrowStream transfers an exported ArrowArrayStream in native memory.
+// The call is synchronous. Only release a stream whose release callback
+// remains set after return. The producer must obey cgo pointer rules.
+func ImportArrowStream(ctx context.Context, stream unsafe.Pointer, opts ArrowEdgeOptions) (*Graph, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	raw, err := ffi.ImportArrowStream(stream, opts)
 	if err != nil {
 		return nil, wrapErr(err)
 	}
@@ -785,24 +757,12 @@ func EncodeFeaturesCSR(ctx context.Context, numNodes int, indptr []int64, indice
 	return newFeatureSet(raw), nil
 }
 
-// LoadFeaturesCSV loads a sparse feature CSV into memory.
-func LoadFeaturesCSV(ctx context.Context, csvPath string, opts FeatureCSVOptions) (*FeatureSet, error) {
+// LoadFeaturesCSV loads a sparse feature CSV using the selected mode.
+func LoadFeaturesCSV(ctx context.Context, csvPath string, opts FeatureLoadOptions) (*FeatureSet, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	raw, err := ffi.LoadFeaturesCSV(csvPath, opts.toFFI())
-	if err != nil {
-		return nil, wrapErr(err)
-	}
-	return newFeatureSet(raw), nil
-}
-
-// ScanFeaturesCSV mounts a sparse feature CSV as disk tiles.
-func ScanFeaturesCSV(ctx context.Context, csvPath string, opts FeatureCSVOptions) (*FeatureSet, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	raw, err := ffi.ScanFeaturesCSV(csvPath, opts.toFFI())
+	raw, err := ffi.LoadFeaturesCSV(csvPath, opts)
 	if err != nil {
 		return nil, wrapErr(err)
 	}
@@ -810,11 +770,11 @@ func ScanFeaturesCSV(ctx context.Context, csvPath string, opts FeatureCSVOptions
 }
 
 // LoadFeaturesParquet loads a sparse feature set from a Parquet file.
-func LoadFeaturesParquet(ctx context.Context, parquetPath, nodeCol, featuresCol string, weightedIDF bool) (*FeatureSet, error) {
+func LoadFeaturesParquet(ctx context.Context, parquetPath string, opts FeatureLoadOptions) (*FeatureSet, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	raw, err := ffi.LoadFeaturesParquet(parquetPath, nodeCol, featuresCol, weightedIDF)
+	raw, err := ffi.LoadFeaturesParquet(parquetPath, opts)
 	if err != nil {
 		return nil, wrapErr(err)
 	}

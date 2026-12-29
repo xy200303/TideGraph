@@ -4,6 +4,7 @@ package ffi
 
 import (
 	"bytes"
+	"context"
 	"unsafe"
 
 	"github.com/RoaringBitmap/roaring"
@@ -22,9 +23,12 @@ func ImportCSV(_ string, _ bool, _ byte, _ bool) (GraphRaw, error) {
 func ImportCSVWithOptions(_ string, _ CSVEdgeOpts) (GraphRaw, error) {
 	return GraphRaw{}, ErrNotEnabled
 }
-func ScanCSV(_ string, _ CSVEdgeOpts) (GraphRaw, error) { return GraphRaw{}, ErrNotEnabled }
-func ImportGraphAr(_ string) (GraphRaw, error)          { return GraphRaw{}, ErrNotEnabled }
-func ScanGraphAr(_ string) (GraphRaw, error)            { return GraphRaw{}, ErrNotEnabled }
+func PreflightCSV(_ string, _ CSVEdgeOpts) (string, error) { return "", ErrNotEnabled }
+func PreflightCatalogJSON(_ string, _ string, _ CatalogOptions) (string, error) {
+	return "", ErrNotEnabled
+}
+func ImportIPC(_ string, _ CatalogOptions) (GraphRaw, error)     { return GraphRaw{}, ErrNotEnabled }
+func ImportGraphAr(_ string, _ CatalogOptions) (GraphRaw, error) { return GraphRaw{}, ErrNotEnabled }
 func ImportEdges(_ []EdgeItem, _ bool, _ int) (GraphRaw, error) {
 	return GraphRaw{}, ErrNotEnabled
 }
@@ -34,24 +38,19 @@ func ImportTemporalEdges(_ []TemporalEdgeItem, _ bool, _ int) (GraphRaw, error) 
 func ImportCSR(_ int, _ []int64, _ []uint32, _ []float32) (GraphRaw, error) {
 	return GraphRaw{}, ErrNotEnabled
 }
-func ImportIPCMmap(_ string) (GraphRaw, error)       { return GraphRaw{}, ErrNotEnabled }
-func ScanIPC(_ string, _ int) (GraphRaw, error)      { return GraphRaw{}, ErrNotEnabled }
 func ImportPG(_, _ string, _ bool) (GraphRaw, error) { return GraphRaw{}, ErrNotEnabled }
 func ImportPGWithOptions(_, _ string, _ PGEdgeOpts) (GraphRaw, error) {
 	return GraphRaw{}, ErrNotEnabled
 }
-func ScanPG(_, _ string, _ PGEdgeOpts) (GraphRaw, error) { return GraphRaw{}, ErrNotEnabled }
+func PreflightPG(_, _ string, _ PGEdgeOpts, _ uint32) (string, error) { return "", ErrNotEnabled }
 
 func EncodeFeaturesCSR(_ int, _ []int64, _ []uint32, _ bool) (FeatureSetRaw, error) {
 	return FeatureSetRaw{}, ErrNotEnabled
 }
-func LoadFeaturesCSV(_ string, _ FeatureCSVOpts) (FeatureSetRaw, error) {
+func LoadFeaturesCSV(_ string, _ FeatureLoadOpts) (FeatureSetRaw, error) {
 	return FeatureSetRaw{}, ErrNotEnabled
 }
-func ScanFeaturesCSV(_ string, _ FeatureCSVOpts) (FeatureSetRaw, error) {
-	return FeatureSetRaw{}, ErrNotEnabled
-}
-func LoadFeaturesParquet(_, _, _ string, _ bool) (FeatureSetRaw, error) {
+func LoadFeaturesParquet(_ string, _ FeatureLoadOpts) (FeatureSetRaw, error) {
 	return FeatureSetRaw{}, ErrNotEnabled
 }
 func FeaturesDimensions(_ unsafe.Pointer) (int, int, error) { return 0, 0, ErrNotEnabled }
@@ -78,7 +77,8 @@ func BuildCosineKNNF16(_ unsafe.Pointer, _ BuildOpts) (GraphRaw, error) {
 func GraphRefreshStats(_ unsafe.Pointer) (int, int, bool, float64, error) {
 	return 0, 0, false, 0, ErrNotEnabled
 }
-func GraphDegree(_ unsafe.Pointer, _ uint32) (uint32, error) { return 0, ErrNotEnabled }
+func GraphEdgeCounts(_ unsafe.Pointer) (int, int, int, error) { return 0, 0, 0, ErrNotEnabled }
+func GraphDegree(_ unsafe.Pointer, _ uint32) (uint32, error)  { return 0, ErrNotEnabled }
 func GraphEdgeWeight(_ unsafe.Pointer, _, _ uint32) (float32, bool, error) {
 	return 0, false, ErrNotEnabled
 }
@@ -104,12 +104,14 @@ func GraphFilterTimeWindow(_ unsafe.Pointer, _, _ int64) (GraphRaw, error) {
 	return GraphRaw{}, ErrNotEnabled
 }
 
-func GraphAddEdges(_ unsafe.Pointer, _ []EdgeItem) error                 { return ErrNotEnabled }
-func GraphAddTemporalEdges(_ unsafe.Pointer, _ []TemporalEdgeItem) error { return ErrNotEnabled }
-func GraphRemoveEdges(_ unsafe.Pointer, _ []EdgeItem) error              { return ErrNotEnabled }
-func GraphCompact(_ unsafe.Pointer) error                                { return ErrNotEnabled }
-func GraphPendingDeltaEdges(_ unsafe.Pointer) (int, error)               { return 0, ErrNotEnabled }
-func GraphCompactToIPC(_ unsafe.Pointer, _ string) error                 { return ErrNotEnabled }
+func GraphAddEdges(_ unsafe.Pointer, _ []EdgeItem) error                   { return ErrNotEnabled }
+func GraphAddTemporalEdges(_ unsafe.Pointer, _ []TemporalEdgeItem) error   { return ErrNotEnabled }
+func GraphRemoveEdges(_ unsafe.Pointer, _ []EdgeItem) error                { return ErrNotEnabled }
+func GraphCompact(_ unsafe.Pointer) error                                  { return ErrNotEnabled }
+func GraphPendingDeltaEdges(_ unsafe.Pointer) (int, error)                 { return 0, ErrNotEnabled }
+func GraphRemoveEdgesByID(_, _, _ unsafe.Pointer) error                    { return ErrNotEnabled }
+func GraphCompactDisk(_ context.Context, _ unsafe.Pointer, _ string) error { return ErrNotEnabled }
+func GraphCompactToIPC(_ unsafe.Pointer, _ string) error                   { return ErrNotEnabled }
 
 func GraphExportCSV(_ unsafe.Pointer, _ string, _ int) error     { return ErrNotEnabled }
 func GraphExportGraphAr(_ unsafe.Pointer, _ string, _ int) error { return ErrNotEnabled }
@@ -169,17 +171,25 @@ func GraphLPA(_ unsafe.Pointer, _ uint32, _ int) ([]uint32, int, error) {
 	return nil, 0, ErrNotEnabled
 }
 func GraphKCore(_ unsafe.Pointer, _ int) ([]uint32, error) { return nil, ErrNotEnabled }
+func GraphSBMFit(_ unsafe.Pointer, _ []uint32, _ uint32, _ string, _ int) (SBMFitResult, error) {
+	return SBMFitResult{}, ErrNotEnabled
+}
 func GraphTriangles(_ unsafe.Pointer, _ int) (TriangleStatsRaw, error) {
 	return TriangleStatsRaw{}, ErrNotEnabled
 }
 func GraphClusteringCoefficient(_ unsafe.Pointer, _ int) ([]float32, error) {
 	return nil, ErrNotEnabled
 }
-func GraphMST(_ unsafe.Pointer, _ int) ([]EdgeItem, error)              { return nil, ErrNotEnabled }
+func GraphExplainMST(_ unsafe.Pointer, _ int, _ string) (string, error) { return "", ErrNotEnabled }
+func GraphMST(_ unsafe.Pointer, _ int, _ string, _ *string) ([]EdgeItem, error) {
+	return nil, ErrNotEnabled
+}
 func GraphArticulationPoints(_ unsafe.Pointer, _ int) ([]uint32, error) { return nil, ErrNotEnabled }
 func GraphBridges(_ unsafe.Pointer, _ int) ([]EdgeItem, error)          { return nil, ErrNotEnabled }
 
-func BuildFromKernelJSON(_, _ string, _ int) (GraphRaw, error) { return GraphRaw{}, ErrNotEnabled }
+func BuildFromKernelJSON(_, _ string, _ int, _, _ string) (GraphRaw, error) {
+	return GraphRaw{}, ErrNotEnabled
+}
 func GraphMapEdgesKernelJSON(_ unsafe.Pointer, _, _ string) (GraphRaw, error) {
 	return GraphRaw{}, ErrNotEnabled
 }
@@ -284,6 +294,14 @@ func MetaResolveSpaceNodes(_ unsafe.Pointer, _ string, _ []uint32) ([]string, er
 	return nil, ErrNotEnabled
 }
 
+func ImportArrowStream(_ unsafe.Pointer, _ ArrowEdgeOpts) (GraphRaw, error) {
+	return GraphRaw{}, ErrNotEnabled
+}
+
+func PreflightArrowJSON(_, _ unsafe.Pointer, _ ArrowEdgeOpts) (string, error) {
+	return "", ErrNotEnabled
+}
+
 func ImportArrowBatch(_, _ unsafe.Pointer, _ ArrowEdgeOpts) (GraphRaw, error) {
 	return GraphRaw{}, ErrNotEnabled
 }
@@ -327,4 +345,25 @@ func GraphERGMSimulateJSON(_ unsafe.Pointer, _ string, _ int) (GraphRaw, error) 
 }
 func GraphERGMGofJSON(_ unsafe.Pointer, _ string, _ int) (string, error) {
 	return "", ErrNotEnabled
+}
+
+func ExplainBFSBatches(_ unsafe.Pointer, _ uint32, _ int, _ BatchOptions) (string, error) {
+	return "", ErrNotEnabled
+}
+func OpenBFS(_ context.Context, _ unsafe.Pointer, _ uint32, _ int, _ BatchOptions) (BatchReader[uint32], error) {
+	return nil, ErrNotEnabled
+}
+
+func ExplainWCCBatches(_ unsafe.Pointer, _ int, _ BatchOptions) (string, error) {
+	return "", ErrNotEnabled
+}
+func OpenWCC(_ context.Context, _ unsafe.Pointer, _ int, _ BatchOptions) (BatchReader[uint32], error) {
+	return nil, ErrNotEnabled
+}
+
+func ExplainPageRankBatches(_ unsafe.Pointer, _ PageRankParams, _ int, _ BatchOptions) (string, error) {
+	return "", ErrNotEnabled
+}
+func OpenPageRank(_ context.Context, _ unsafe.Pointer, _ PageRankParams, _ int, _ BatchOptions) (BatchReader[float32], error) {
+	return nil, ErrNotEnabled
 }

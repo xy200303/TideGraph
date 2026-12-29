@@ -4,11 +4,13 @@ package tidegraph
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -168,8 +170,29 @@ func TestCgoExtendedAPI(t *testing.T) {
 	if bridges, err := g.Bridges(ctx, EngineCPU); err != nil || len(bridges) != 1 {
 		t.Fatalf("Bridges = (%v, %v), want 1 bridge", bridges, err)
 	}
-	if forest, err := g.MST(ctx, EngineCPU); err != nil || len(forest) != 5 {
-		t.Fatalf("MST = (%d edges, %v), want 5", len(forest), err)
+	rawPlan, err := g.ExplainMSTJSON(ctx, EngineCPU, MSTDefault)
+	var plan struct {
+		Algorithm string
+		Kernel    string
+	}
+	if err != nil || json.Unmarshal([]byte(rawPlan), &plan) != nil || plan.Algorithm != "boruvka" || plan.Kernel != "mst_boruvka_cpu" {
+		t.Fatalf("MST plan %s %v", rawPlan, err)
+	}
+	if _, err := g.MST(ctx, EngineCPU, "auto"); err == nil {
+		t.Fatal("accepted invalid MST algorithm")
+	}
+	if forest, err := g.MST(ctx, EngineCPU, MSTBoruvka); err != nil || len(forest) != 5 {
+		t.Fatalf("Boruvka: %v %v", forest, err)
+	}
+	forest, report, err := g.MSTWithReport(ctx, EngineCPU, MSTKruskal)
+	var run struct {
+		Kernel string `json:"actual_kernel"`
+		Work   struct {
+			Calls int `json:"cpu_kernel_calls"`
+		} `json:"work"`
+	}
+	if err != nil || len(forest) != 5 || json.Unmarshal([]byte(report), &run) != nil || run.Kernel != "mst_kruskal_cpu_rayon" || run.Work.Calls != 1 {
+		t.Fatalf("MST = (%d edges, %s, %v)", len(forest), report, err)
 	}
 	path, err := g.AStar(ctx, 0, 5, EngineCPU)
 	if err != nil || !path.Found || len(path.Path) != 4 {
@@ -286,6 +309,37 @@ func uniqueU32(values []uint32) map[uint32]struct{} {
 	return seen
 }
 
+func TestCgoSubgraphRoutingAndReplay(t *testing.T) {
+	ctx := context.Background()
+	graph, err := ImportTemporalEdges(ctx, []TemporalEdge{
+		{Src: 0, Dst: 1, Weight: 1, TimestampMs: 10},
+		{Src: 1, Dst: 2, Weight: 2, TimestampMs: 20},
+	}, true, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer graph.Close()
+	_, rejected, err := graph.ContextSubgraphJSON(ctx, `{"anchors":[[2,1.0]],"engine":"gpu"}`)
+	var st *StatusError
+	if rejected != nil || !errors.As(err, &st) || (st.Status != StatusBackendUnavailable && st.Status != StatusBackendUnsupported) {
+		t.Fatalf("explicit GPU query returned %v, %v", rejected, err)
+	}
+	const opts = `{"seeds":[[0,null]],"engine":"cpu","order":"strictly_increasing"}`
+	_, sub, err := graph.CausalSubgraphJSON(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	raw, replay, err := sub.CausalSubgraphJSON(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replay.Close()
+	if replay.Nodes != 3 || replay.Edges != 2 || !strings.Contains(raw, `"timestamp_ms":20`) {
+		t.Fatalf("temporal replay lost an event: %s", raw)
+	}
+}
+
 func TestCgoDynamicTemporalAndF16KNN(t *testing.T) {
 	ctx := context.Background()
 	g, err := ImportTemporalEdges(
@@ -366,6 +420,56 @@ func TestCgoDynamicTemporalAndF16KNN(t *testing.T) {
 	}
 }
 
+func TestCgoTopKOptions(t *testing.T) {
+	ctx := context.Background()
+	v, err := LoadVectors(ctx, []float32{1, 1, 1, 1}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	root := t.TempDir()
+	opts := BuildOptions{TopK: 1, Threshold: 0.5, TileNodes: 2, Engine: EngineCPU, WorkDir: filepath.Join(root, "commits"), ReturnDiskScanned: true}
+	for name, entries := range map[string]int{"union": 6, "mutual": 2} {
+		opts.Neighbors = name
+		opts.OutDir = filepath.Join(root, name)
+		g, err := v.BuildCosineKNN(ctx, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer g.Close()
+		if g.IsDirected() || !g.IsDiskScanned() || g.NumEdges() != entries {
+			t.Fatalf("wrong topology for %s", name)
+		}
+	}
+	bad := BuildOptions{Engine: EngineCPU}
+	if _, err := v.BuildCosineKNNF16(ctx, bad); err == nil {
+		t.Fatal("zero K changed to a default")
+	}
+	opts.Neighbors = "bad"
+	opts.OutDir = filepath.Join(root, "bad")
+	if _, err = v.BuildCosineKNN(ctx, opts); err == nil {
+		t.Fatal("accepted invalid neighbor policy")
+	}
+}
+
+func TestCgoEdgeCounts(t *testing.T) {
+	ctx := context.Background()
+	g, err := ImportEdges(ctx, []Edge{
+		{Src: 0, Dst: 1, Weight: 1.0},
+		{Src: 0, Dst: 1, Weight: 2.0},
+		{Src: 1, Dst: 1, Weight: 3.0},
+		{Src: 1, Dst: 1, Weight: 4.0},
+	}, false, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	counts, err := g.EdgeCounts(ctx)
+	if err != nil || counts != (EdgeCounts{Entries: 6, Logical: 4, SelfLoops: 2}) {
+		t.Fatalf("unexpected counts %v (error %v)", counts, err)
+	}
+}
+
 func TestCgoDeltaOverlaySubgraphAndCompactToIPC(t *testing.T) {
 	ctx := context.Background()
 	g, err := ImportEdges(ctx, []Edge{
@@ -403,9 +507,17 @@ func TestCgoDeltaOverlaySubgraphAndCompactToIPC(t *testing.T) {
 	if err := CompactToIPC(ctx, g, ipcPrefix); err != nil {
 		t.Fatalf("CompactToIPC: %v", err)
 	}
-	reloaded, err := ImportIPCMmap(ctx, ipcPrefix)
+	report, err := PreflightCatalogJSON(ctx, ipcPrefix, "ipc", CatalogOptions{})
+	if err != nil || !strings.Contains(report, "peak_host_bytes") {
+		t.Fatalf("IPC probe %q, %v", report, err)
+	}
+	var limit uint64
+	if _, err := ImportIPC(ctx, ipcPrefix, CatalogOptions{Mode: "full", HostLimitBytes: &limit}); err == nil {
+		t.Fatal("IPC ignored host limit")
+	}
+	reloaded, err := ImportIPC(ctx, ipcPrefix, CatalogOptions{Mode: "lazy", ChunkNodes: 1})
 	if err != nil {
-		t.Fatalf("ImportIPCMmap: %v", err)
+		t.Fatalf("ImportIPC: %v", err)
 	}
 	defer reloaded.Close()
 
@@ -414,6 +526,55 @@ func TestCgoDeltaOverlaySubgraphAndCompactToIPC(t *testing.T) {
 	}
 	if w23, ok, err := reloaded.EdgeWeight(ctx, 2, 3); err != nil || !ok || math.Abs(float64(w23-2.5)) > 1e-5 {
 		t.Fatalf("reloaded EdgeWeight(2,3) = (%v, %v, %v), want (2.5, true, nil)", w23, ok, err)
+	}
+}
+
+func TestCgoDiskEditAndCompaction(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	prefix := filepath.Join(root, "base")
+	next := filepath.Join(root, "next")
+	graph, err := ImportEdges(ctx, []Edge{{Src: 0, Dst: 1, Weight: 2}}, true, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer graph.Close()
+	if err = graph.CompactToIPC(ctx, prefix); err != nil {
+		t.Fatal(err)
+	}
+	disk, err := ImportIPC(ctx, prefix, CatalogOptions{Mode: "lazy", ChunkNodes: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer disk.Close()
+	if err = disk.RemoveEdgesByID(ctx, nil, nil); err == nil {
+		t.Fatal("accepted missing Arrow struct")
+	}
+	if err = disk.AddEdges(ctx, []Edge{{Src: 1, Dst: 2, Weight: 3}}); err != nil {
+		t.Fatal(err)
+	}
+	stopped, stop := context.WithCancel(ctx)
+	stop()
+	if err = disk.CompactDisk(stopped, next); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled compaction: %v", err)
+	}
+	live, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if err = disk.CompactDisk(live, next); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := disk.PendingDeltaEdges(ctx); err != nil || n != 0 || disk.Edges != 2 || !disk.DiskScanned {
+		t.Fatalf("pending=%d edges=%d err=%v", n, disk.Edges, err)
+	}
+	for name, want := range map[string]int{prefix: 1, next: 2} {
+		g, err := ImportIPC(ctx, name, CatalogOptions{Mode: "lazy", ChunkNodes: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer g.Close()
+		if g.Edges != want {
+			t.Fatalf("%s got %d entries, want %d", name, g.Edges, want)
+		}
 	}
 }
 
@@ -429,33 +590,41 @@ func TestCgoPostgresWrappersValidation(t *testing.T) {
 	}
 	defer pw.Close()
 
-	expectedStatus := StatusBackendUnavailable
-	if HasPostgresBackend() {
-		expectedStatus = StatusInvalidArgument
-	}
-
-	checkPGStatus := func(name string, got error) {
+	// Rust validates the local SQL and target arguments before looking up the connector.
+	check := func(t *testing.T, query, target string, want Status) {
 		t.Helper()
-		var stErr *StatusError
-		if !errors.As(got, &stErr) || stErr.Status != expectedStatus {
-			t.Fatalf("%s error = %v, want StatusError(%v)", name, got, expectedStatus)
+		checkStatus := func(name string, err error) {
+			t.Helper()
+			var stErr *StatusError
+			if !errors.As(err, &stErr) || stErr.Status != want {
+				t.Errorf("%s error = %v, want StatusError(%v)", name, err, want)
+			}
 		}
-	}
 
-	_, err = ImportPG(ctx, "host=127.0.0.1", " ; ", true)
-	checkPGStatus("ImportPG", err)
-	_, err = ImportPGWithOptions(ctx, "host=127.0.0.1", " ; ", PGEdgeOptions{Directed: true})
-	checkPGStatus("ImportPGWithOptions", err)
-	_, err = ScanPGWithOptions(ctx, "host=127.0.0.1", " ; ", PGEdgeOptions{})
-	checkPGStatus("ScanPGWithOptions", err)
-	_, err = LoadVectorsPG(ctx, "host=127.0.0.1", " ; ")
-	checkPGStatus("LoadVectorsPG", err)
-	_, err = ExportPG(ctx, pw, "host=127.0.0.1", "edges; DROP TABLE users")
-	checkPGStatus("ExportPG", err)
-	_, err = ExportNodeScoresPG(ctx, pw, "host=127.0.0.1", "scores; DROP TABLE users", []float32{0.1, 0.2, 0.3, 0.4})
-	checkPGStatus("ExportNodeScoresPG", err)
-	_, err = ExportNodeLabelsPG(ctx, pw, "host=127.0.0.1", "labels; DROP TABLE users", []uint32{0, 0, 1, 1})
-	checkPGStatus("ExportNodeLabelsPG", err)
+		const dsn = "host=127.0.0.1"
+		_, err := ImportPG(ctx, dsn, query, true)
+		checkStatus("ImportPG", err)
+		_, err = ImportPGWithOptions(ctx, dsn, query, PGEdgeOptions{Directed: true})
+		checkStatus("ImportPGWithOptions", err)
+		_, err = ImportPGWithOptions(ctx, dsn, query, PGEdgeOptions{Mode: "lazy"})
+		checkStatus("ImportPGWithOptions lazy", err)
+		_, err = LoadVectorsPG(ctx, dsn, query)
+		checkStatus("LoadVectorsPG", err)
+		_, err = ExportPG(ctx, pw, dsn, target)
+		checkStatus("ExportPG", err)
+		_, err = ExportNodeScoresPG(ctx, pw, dsn, target, []float32{0.1, 0.2, 0.3, 0.4})
+		checkStatus("ExportNodeScoresPG", err)
+		_, err = ExportNodeLabelsPG(ctx, pw, dsn, target, []uint32{0, 0, 1, 1})
+		checkStatus("ExportNodeLabelsPG", err)
+	}
+	t.Run("invalid_arguments", func(t *testing.T) {
+		check(t, " ; ", "bad;name", StatusInvalidArgument)
+	})
+	if !HasPostgresBackend() {
+		t.Run("backend_unavailable", func(t *testing.T) {
+			check(t, "SELECT 0 AS src, 1 AS dst", "edges", StatusBackendUnavailable)
+		})
+	}
 }
 
 func TestCgoRoaringMasksAndMetaStore(t *testing.T) {
@@ -542,5 +711,181 @@ func TestCgoRoaringMasksAndMetaStore(t *testing.T) {
 	spKeys, err := store.ResolveSpaceNodes(ctx, "tenant1:kg", []uint32{1, 99, 0})
 	if err != nil || len(spKeys) != 3 || spKeys[0] != "svc:b" || spKeys[1] != "" || spKeys[2] != "svc:a" {
 		t.Fatalf("ResolveSpaceNodes = (%v, %v), want [svc:b \"\" svc:a]", spKeys, err)
+	}
+}
+
+func TestCSVImportPlan(t *testing.T) {
+	ctx := context.Background()
+	path := writeCSV(t, "src,dst,weight,tick\na,b,0.5,-2\na,a,1.5,8\n")
+	opts := CSVEdgeOptions{HasHeader: true, TimestampCol: "tick", CacheDir: filepath.Join(t.TempDir(), "index")}
+	raw, err := PreflightCSV(ctx, path, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report struct {
+		Recommendation string
+		Stats          struct {
+			Entries  int
+			Temporal bool
+		} `json:"source_stats"`
+	}
+	if err = json.Unmarshal([]byte(raw), &report); err != nil || report.Recommendation != "full" || report.Stats.Entries != 3 || !report.Stats.Temporal {
+		t.Fatalf("unexpected report %v %s", err, raw)
+	}
+	if _, err = os.Stat(opts.CacheDir); !os.IsNotExist(err) {
+		t.Fatal("preflight created a cache")
+	}
+	for _, mode := range []string{"", "auto", "full", "lazy"} {
+		opts.Mode = mode
+		g, err := ImportCSVWithOptions(ctx, path, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if g.IsDiskScanned() != (mode == "lazy") {
+			t.Errorf("wrong placement for %s", mode)
+		}
+		if err = g.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestPGPreflightLocal(t *testing.T) {
+	ctx := context.Background()
+	report, err := PreflightPG(ctx, "password=hidden", "SELECT 1, 2 /*hidden*/", PGEdgeOptions{}, 0)
+	if err != nil || strings.Contains(report, "hidden") || !strings.Contains(report, "PostgreSQL probe disabled") {
+		t.Fatalf("unexpected preflight %q %v", report, err)
+	}
+	for _, opts := range []PGEdgeOptions{{ChunkNodes: -1}, {Mode: "full\x00lazy"}, {Mode: "scan"}} {
+		if _, err := PreflightPG(ctx, "", "SELECT 1,2", opts, 0); err == nil {
+			t.Fatal("invalid option accepted")
+		}
+	}
+}
+
+func TestScoreColumns(t *testing.T) {
+	ctx := context.Background()
+	g, err := ImportCSV(ctx, writeCSV(t, twoTrianglesCSV), true, ',', false)
+	if err != nil {
+		t.Fatalf("ImportCSV: %v", err)
+	}
+	defer g.Close()
+
+	if g.Nodes != 6 {
+		t.Fatalf("Nodes = %d, want 6", g.Nodes)
+	}
+
+	hubs, auth, err := g.HITS(ctx, 1, 0, EngineCPU)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev, err := g.EigenvectorCentrality(ctx, 1, 0, EngineCPU)
+	if err != nil {
+		t.Fatal(err)
+	}
+	katz, err := g.KatzCentrality(ctx, 0.1, 1.0, 1, 0, EngineCPU)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ppr, err := g.PPR(ctx, []uint32{0}, 0.5, 1, 0, EngineCPU)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		values []float32
+		want   float64
+	}{
+		{"hubs", hubs, 7 / math.Sqrt(198)}, {"authorities", auth, 3 / math.Sqrt(34)},
+		{"eigenvector", ev, 3 / math.Sqrt(34)}, {"katz", katz, 1 / math.Sqrt(6)}, {"ppr", ppr, 0.25},
+	} {
+		if len(tc.values) != 6 || !(math.Abs(float64(tc.values[2])-tc.want) < 1e-6) {
+			t.Fatalf("%s scores %v, want node 2 = %g", tc.name, tc.values, tc.want)
+		}
+	}
+}
+
+func TestVersionedRulePipeline(t *testing.T) {
+	ctx := context.Background()
+	g, err := BuildFromKernelJSON(ctx, `{"num_nodes":3}`, `{"ir_version":1,"weight_expr":{"op":"const","val":1},"top_k":1,"tile_nodes":2}`, RuleBuildOptions{Engine: EngineCPU})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	mapped, err := g.MapEdgesKernelJSON(ctx, "", `{"ir_version":1,"weight_expr":{"op":"binary","func":"mul","lhs":{"op":"edge_weight"},"rhs":{"op":"const","val":2}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mapped.Close()
+	result, err := mapped.PropagateJSON(ctx, `{"ir_version":1,"message_expr":{"op":"binary","func":"mul","lhs":{"op":"current_state","side":"u"},"rhs":{"op":"edge_weight"}},"init_state":[1,2,3],"max_iters":1}`, EngineCPU)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.States) != 3 || result.States[0] != 10 || result.States[1] != 2 || result.States[2] != 0 {
+		t.Fatalf("unexpected propagated values %v", result.States)
+	}
+}
+
+func TestStreamRuleRows(t *testing.T) {
+	root := t.TempDir()
+	ctx := context.Background()
+	nodes := `{"num_nodes":3}`
+	spec := `{"ir_version":1,"weight_expr":{"op":"const","val":1},"top_k":1,"tile_nodes":2}`
+	opts := RuleBuildOptions{Engine: EngineCPU, WorkDir: filepath.Join(root, "commits")}
+	if _, err := BuildFromKernelJSON(ctx, nodes, spec, opts); err == nil {
+		t.Fatal("expected error without output")
+	}
+	for _, name := range []string{"first", "second"} {
+		opts.OutDir = filepath.Join(root, name)
+		g, err := BuildFromKernelJSON(ctx, nodes, spec, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !g.IsDiskScanned() || g.NumNodes() != 3 || g.NumEdges() != 3 {
+			t.Fatal("expected three disk-backed edges")
+		}
+		for u, v := range []uint32{1, 0, 0} {
+			w, ok, err := g.EdgeWeight(ctx, uint32(u), v)
+			if err != nil || !ok || w != 1 {
+				t.Fatalf("row %d, weight %g, found %t, error %v", u, w, ok, err)
+			}
+		}
+		if err := g.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestFeaturePlacement(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	path := filepath.Join(root, "labels.csv")
+	if err := os.WriteFile(path, []byte("id,tags\na,x|y|x\nb,\nc,y\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	opts := FeatureLoadOptions{HasHeader: true, WeightedIDF: true, TileNodes: 2, CacheDir: root}
+	for _, mode := range []string{"", "full", "lazy"} {
+		opts.Mode = mode
+		table, err := LoadFeaturesCSV(ctx, path, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nodes, terms, err := table.Dimensions()
+		if err != nil || nodes != 3 || terms != 2 {
+			t.Fatalf("shape %d x %d: %v", nodes, terms, err)
+		}
+		disk, err := table.IsDiskScanned()
+		if err != nil || disk != (mode == "lazy") {
+			t.Fatalf("mode %q disk=%v: %v", mode, disk, err)
+		}
+		if err := table.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	zero := uint64(0)
+	opts.HostLimitBytes = &zero
+	var budgetError *StatusError
+	if _, err := LoadFeaturesCSV(ctx, path, opts); !errors.As(err, &budgetError) || budgetError.Status != StatusBudgetExceeded {
+		t.Fatalf("unexpected zero host limit: %v", err)
 	}
 }

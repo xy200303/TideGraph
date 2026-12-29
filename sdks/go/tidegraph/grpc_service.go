@@ -41,6 +41,8 @@ type SpaceInfo struct {
 	SpaceID             string `json:"space_id"`
 	NumNodes            uint64 `json:"num_nodes"`
 	NumEdges            uint64 `json:"num_edges"`
+	LogicalNumEdges     uint64 `json:"logical_num_edges"`
+	NumSelfLoops        uint64 `json:"num_self_loops"`
 	PendingSegments     uint64 `json:"pending_segments"`
 	PendingDeltaEntries uint64 `json:"pending_delta_entries"`
 	AppliedSeq          int64  `json:"applied_seq"`
@@ -48,6 +50,7 @@ type SpaceInfo struct {
 	Hibernated          bool   `json:"hibernated"`
 	HasPGSync           bool   `json:"has_pg_sync"`
 	ResidentBytes       uint64 `json:"resident_bytes"`
+	DiskScanned         bool   `json:"disk_scanned"`
 }
 
 // CreateTokenRequest mints a scoped `tg_<8hex_id>_<32hex_secret>` API key via `TideGraphService.CreateToken`
@@ -121,6 +124,9 @@ type MountSpaceRequest struct {
 	NodeTypes            []NodeTypeEntry
 	DirectNodeIDs        bool
 	NumNodesHint         uint64
+	Mode                 string // CSV, GraphAr, IPC or PostgreSQL. Empty selects auto.
+	TimestampCol         string
+	ChunkNodes           uint64
 }
 
 // ApplyDeltaRequest appends a micro-CSR delta batch to `SpaceID` and advances `applied_seq` to `SeqID`.
@@ -480,6 +486,9 @@ func (r MountSpaceRequest) marshalWire() []byte {
 	}
 	b = appendBool(b, 12, r.DirectNodeIDs)
 	b = appendU64(b, 13, r.NumNodesHint)
+	b = appendString(b, 14, r.Mode)
+	b = appendString(b, 15, r.TimestampCol)
+	b = appendU64(b, 16, r.ChunkNodes)
 	return b
 }
 
@@ -801,6 +810,18 @@ func (s *SpaceInfo) unmarshalWire(data []byte) error {
 		case 10:
 			v, err := readVarint(val)
 			s.ResidentBytes = v
+			return err
+		case 11:
+			v, err := readVarint(val)
+			s.DiskScanned = v != 0
+			return err
+		case 12:
+			v, err := readVarint(val)
+			s.LogicalNumEdges = v
+			return err
+		case 13:
+			v, err := readVarint(val)
+			s.NumSelfLoops = v
 			return err
 		}
 		return nil

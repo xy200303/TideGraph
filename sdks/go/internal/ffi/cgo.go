@@ -3,20 +3,29 @@
 package ffi
 
 // The C header ships inside this package (`include/tidegraph.h`, kept byte-identical to root
-// `include/tidegraph.h` by `scripts/check_abi.py` and `scripts/release.py`). The shared library
-// `libtidegraph_ffi` is resolved via standard linker flags (`CGO_LDFLAGS`) and runtime loader paths.
+// `include/tidegraph.h` by `scripts/check_abi.py` and `scripts/release.py`).
+// The loader and linker both need the native library. MinGW can pick the
+// MSVC static .lib in Cargo's output directory unless given the DLL name.
 
 /*
 #cgo CFLAGS: -I${SRCDIR}/include
-#cgo LDFLAGS: -ltidegraph_ffi
+#cgo !windows LDFLAGS: -ltidegraph_ffi
+#cgo windows LDFLAGS: -l:tidegraph_ffi.dll
 #include <stdint.h>
 #include <stdlib.h>
 #include "tidegraph.h"
+
+#include "arrow_batch.h"
+static const void* tg_mst_column(struct ArrowArray* array, int col) {
+    return array->children[col]->buffers[1];
+}
 */
 import "C"
 
 import (
 	"fmt"
+	"runtime"
+	"strings"
 	"unsafe"
 )
 
@@ -26,33 +35,6 @@ func statusErr(st C.TgStatus) error {
 		message = "native call failed without a message"
 	}
 	return &StatusFailure{Code: int(st), Message: message}
-}
-
-func takeF32(buf C.TgF32Buffer) []float32 {
-	out := make([]float32, int(buf.len))
-	if buf.len > 0 {
-		copy(out, unsafe.Slice((*float32)(unsafe.Pointer(buf.data)), int(buf.len)))
-	}
-	C.tg_f32_buffer_free(buf)
-	return out
-}
-
-func takeU32(buf C.TgU32Buffer) []uint32 {
-	out := make([]uint32, int(buf.len))
-	if buf.len > 0 {
-		copy(out, unsafe.Slice((*uint32)(unsafe.Pointer(buf.data)), int(buf.len)))
-	}
-	C.tg_u32_buffer_free(buf)
-	return out
-}
-
-func takeU64(buf C.TgU64Buffer) []uint64 {
-	out := make([]uint64, int(buf.len))
-	if buf.len > 0 {
-		copy(out, unsafe.Slice((*uint64)(unsafe.Pointer(buf.data)), int(buf.len)))
-	}
-	C.tg_u64_buffer_free(buf)
-	return out
 }
 
 func takeBytes(buf C.TgByteBuffer) []byte {
@@ -203,6 +185,15 @@ func ImportCSV(csvPath string, hasHeader bool, delimiter byte, directed bool) (G
 
 func withCSVEdgeOptions(opts CSVEdgeOpts, fn func(*C.TgCsvEdgeOptions) C.TgStatus) C.TgStatus {
 	var cSrc, cDst, cWeight, cNodesPath, cNodeCol, cCacheDir *C.char
+	var cMode, cTimestamp *C.char
+	if opts.Mode != "" {
+		cMode = C.CString(opts.Mode)
+		defer C.free(unsafe.Pointer(cMode))
+	}
+	if opts.TimestampCol != "" {
+		cTimestamp = C.CString(opts.TimestampCol)
+		defer C.free(unsafe.Pointer(cTimestamp))
+	}
 	if opts.SrcCol != "" {
 		cSrc = C.CString(opts.SrcCol)
 		defer C.free(unsafe.Pointer(cSrc))
@@ -228,6 +219,8 @@ func withCSVEdgeOptions(opts CSVEdgeOpts, fn func(*C.TgCsvEdgeOptions) C.TgStatu
 		defer C.free(unsafe.Pointer(cCacheDir))
 	}
 	cOpts := C.TgCsvEdgeOptions{
+		version: C.TG_IMPORT_OPTIONS_VERSION, struct_size: C.sizeof_TgCsvEdgeOptions,
+		mode: cMode, timestamp_col: cTimestamp,
 		has_header:       C.bool(opts.HasHeader),
 		delimiter:        C.uint8_t(opts.Delimiter),
 		directed:         C.bool(opts.Directed),
@@ -256,39 +249,82 @@ func ImportCSVWithOptions(csvPath string, opts CSVEdgeOpts) (GraphRaw, error) {
 	return wrapGraph(outG), nil
 }
 
-func ScanCSV(csvPath string, opts CSVEdgeOpts) (GraphRaw, error) {
+func PreflightCSV(csvPath string, opts CSVEdgeOpts) (string, error) {
 	cPath := C.CString(csvPath)
 	defer C.free(unsafe.Pointer(cPath))
-	var outG *C.TgGraph
+	var out *C.char
 	st := withCSVEdgeOptions(opts, func(cOpts *C.TgCsvEdgeOptions) C.TgStatus {
-		return C.tg_scan_csv(cPath, cOpts, &outG)
+		return C.tg_preflight_csv_json(cPath, cOpts, &out)
 	})
 	if st != C.TG_STATUS_OK {
-		return GraphRaw{}, statusErr(st)
+		return "", statusErr(st)
 	}
-	return wrapGraph(outG), nil
+	defer C.tg_string_free(out)
+	return C.GoString(out), nil
 }
 
-func ImportGraphAr(rootDir string) (GraphRaw, error) {
-	cDir := C.CString(rootDir)
-	defer C.free(unsafe.Pointer(cDir))
-	var outG *C.TgGraph
-	st := C.tg_import_graphar(cDir, &outG)
-	if st != C.TG_STATUS_OK {
-		return GraphRaw{}, statusErr(st)
+func withCatalogOptions(path string, opts CatalogOptions, fn func(*C.char, *C.TgCatalogOptions) C.TgStatus) error {
+	if opts.ChunkNodes < 0 || strings.IndexByte(opts.Mode, 0) >= 0 || strings.IndexByte(path, 0) >= 0 {
+		return fmt.Errorf("invalid catalog options or path")
 	}
-	return wrapGraph(outG), nil
+	cPath := C.CString(path)
+	defer C.free(unsafe.Pointer(cPath))
+	options := C.TgCatalogOptions{
+		version: C.TG_IMPORT_OPTIONS_VERSION, struct_size: C.sizeof_TgCatalogOptions, chunk_nodes: C.size_t(opts.ChunkNodes)}
+	if opts.Mode != "" {
+		options.mode = C.CString(opts.Mode)
+		defer C.free(unsafe.Pointer(options.mode))
+	}
+	if opts.HostLimitBytes != nil {
+		options.flags |= C.TG_IMPORT_HOST_LIMIT
+		options.host_limit_bytes = C.size_t(*opts.HostLimitBytes)
+		if uint64(options.host_limit_bytes) != *opts.HostLimitBytes {
+			return fmt.Errorf("host limit exceeds address space")
+		}
+	}
+	if st := fn(cPath, &options); st != C.TG_STATUS_OK {
+		return statusErr(st)
+	}
+	return nil
 }
 
-func ScanGraphAr(rootDir string) (GraphRaw, error) {
-	cDir := C.CString(rootDir)
-	defer C.free(unsafe.Pointer(cDir))
-	var outG *C.TgGraph
-	st := C.tg_scan_graphar(cDir, &outG)
-	if st != C.TG_STATUS_OK {
-		return GraphRaw{}, statusErr(st)
+func PreflightCatalogJSON(path, format string, opts CatalogOptions) (string, error) {
+	if strings.IndexByte(format, 0) >= 0 {
+		return "", fmt.Errorf("invalid catalog format")
 	}
-	return wrapGraph(outG), nil
+	cFormat := C.CString(format)
+	defer C.free(unsafe.Pointer(cFormat))
+	var out *C.char
+	err := withCatalogOptions(path, opts, func(p *C.char, o *C.TgCatalogOptions) C.TgStatus {
+		return C.tg_preflight_catalog_json(p, cFormat, o, &out)
+	})
+	if err != nil {
+		return "", err
+	}
+	defer C.tg_string_free(out)
+	return C.GoString(out), nil
+}
+
+func ImportGraphAr(path string, opts CatalogOptions) (GraphRaw, error) {
+	var out *C.TgGraph
+	err := withCatalogOptions(path, opts, func(p *C.char, o *C.TgCatalogOptions) C.TgStatus {
+		return C.tg_import_graphar(p, o, &out)
+	})
+	if err != nil {
+		return GraphRaw{}, err
+	}
+	return wrapGraph(out), nil
+}
+
+func ImportIPC(path string, opts CatalogOptions) (GraphRaw, error) {
+	var out *C.TgGraph
+	err := withCatalogOptions(path, opts, func(p *C.char, o *C.TgCatalogOptions) C.TgStatus {
+		return C.tg_import_ipc(p, o, &out)
+	})
+	if err != nil {
+		return GraphRaw{}, err
+	}
+	return wrapGraph(out), nil
 }
 
 func ImportEdges(edges []EdgeItem, directed bool, numNodes int) (GraphRaw, error) {
@@ -366,98 +402,81 @@ func ImportCSR(numNodes int, indptr []int64, indices []uint32, weights []float32
 	return wrapGraph(out), nil
 }
 
-func ImportIPCMmap(path string) (GraphRaw, error) {
-	cPath := C.CString(path)
-	defer C.free(unsafe.Pointer(cPath))
-	var out *C.TgGraph
-	st := C.tg_import_ipc_mmap(cPath, &out)
-	if st != C.TG_STATUS_OK {
-		return GraphRaw{}, statusErr(st)
+func withPGEdgeOptions(dsn, query string, opts PGEdgeOpts, fn func(*C.char, *C.char, *C.TgPgEdgeOptions) C.TgStatus) error {
+	for _, field := range []string{dsn, query, opts.Mode, opts.CacheDir, opts.NodesQuery} {
+		if strings.IndexByte(field, 0) != -1 {
+			return fmt.Errorf("PostgreSQL option contains a NUL byte")
+		}
 	}
-	return wrapGraph(out), nil
-}
-
-func ScanIPC(path string, chunkNodes int) (GraphRaw, error) {
-	cPath := C.CString(path)
-	defer C.free(unsafe.Pointer(cPath))
-	var out *C.TgGraph
-	st := C.tg_scan_ipc(cPath, C.size_t(chunkNodes), &out)
-	if st != C.TG_STATUS_OK {
-		return GraphRaw{}, statusErr(st)
-	}
-	return wrapGraph(out), nil
-}
-
-func withPGEdgeOptions(opts PGEdgeOpts, fn func(*C.TgPgEdgeOptions) C.TgStatus) C.TgStatus {
-	var cNodesQuery, cCacheDir *C.char
-	if opts.NodesQuery != "" {
-		cNodesQuery = C.CString(opts.NodesQuery)
-		defer C.free(unsafe.Pointer(cNodesQuery))
-	}
-	if opts.CacheDir != "" {
-		cCacheDir = C.CString(opts.CacheDir)
-		defer C.free(unsafe.Pointer(cCacheDir))
-	}
-	var hint C.size_t
-	if opts.NumNodesHint > 0 {
-		hint = C.size_t(opts.NumNodesHint)
-	}
-	var chunk C.size_t
-	if opts.ChunkNodes > 0 {
-		chunk = C.size_t(opts.ChunkNodes)
+	if opts.NumNodesHint < 0 || opts.ChunkNodes < 0 {
+		return fmt.Errorf("negative PostgreSQL node count")
 	}
 	cOpts := C.TgPgEdgeOptions{
-		directed:        C.bool(opts.Directed),
-		direct_node_ids: C.bool(opts.DirectNodeIDs),
-		num_nodes_hint:  hint,
-		nodes_query:     cNodesQuery,
-		chunk_nodes:     chunk,
-		cache_dir:       cCacheDir,
+		version: C.TG_IMPORT_OPTIONS_VERSION, struct_size: C.sizeof_TgPgEdgeOptions,
+		directed: C.bool(opts.Directed), direct_node_ids: C.bool(opts.DirectNodeIDs),
+		num_nodes_hint: C.size_t(opts.NumNodesHint), chunk_nodes: C.size_t(opts.ChunkNodes),
 	}
-	return fn(&cOpts)
+	if opts.HostLimitBytes != nil {
+		cOpts.flags |= C.TG_IMPORT_HOST_LIMIT
+		cOpts.host_limit_bytes = C.size_t(*opts.HostLimitBytes)
+		if uint64(cOpts.host_limit_bytes) != *opts.HostLimitBytes {
+			return fmt.Errorf("host limit overflows size_t")
+		}
+	}
+	if opts.ScratchLimitBytes != nil {
+		cOpts.flags |= C.TG_IMPORT_SCRATCH_LIMIT
+		cOpts.scratch_limit_bytes = C.size_t(*opts.ScratchLimitBytes)
+		if uint64(cOpts.scratch_limit_bytes) != *opts.ScratchLimitBytes {
+			return fmt.Errorf("scratch limit overflows size_t")
+		}
+	}
+	if opts.NodesQuery != "" {
+		cOpts.nodes_query = C.CString(opts.NodesQuery)
+		defer C.free(unsafe.Pointer(cOpts.nodes_query))
+	}
+	if opts.CacheDir != "" {
+		cOpts.cache_dir = C.CString(opts.CacheDir)
+		defer C.free(unsafe.Pointer(cOpts.cache_dir))
+	}
+	if opts.Mode != "" {
+		cOpts.mode = C.CString(opts.Mode)
+		defer C.free(unsafe.Pointer(cOpts.mode))
+	}
+	cDSN := C.CString(dsn)
+	defer C.free(unsafe.Pointer(cDSN))
+	cQuery := C.CString(query)
+	defer C.free(unsafe.Pointer(cQuery))
+	if st := fn(cDSN, cQuery, &cOpts); st != C.TG_STATUS_OK {
+		return statusErr(st)
+	}
+	return nil
 }
 
 func ImportPG(dsn, query string, directed bool) (GraphRaw, error) {
-	cDSN := C.CString(dsn)
-	defer C.free(unsafe.Pointer(cDSN))
-	cQuery := C.CString(query)
-	defer C.free(unsafe.Pointer(cQuery))
-	var outG *C.TgGraph
-	st := C.tg_import_pg(cDSN, cQuery, C.bool(directed), &outG)
-	if st != C.TG_STATUS_OK {
-		return GraphRaw{}, statusErr(st)
-	}
-	return wrapGraph(outG), nil
+	return ImportPGWithOptions(dsn, query, PGEdgeOpts{Directed: directed})
 }
 
 func ImportPGWithOptions(dsn, query string, opts PGEdgeOpts) (GraphRaw, error) {
-	cDSN := C.CString(dsn)
-	defer C.free(unsafe.Pointer(cDSN))
-	cQuery := C.CString(query)
-	defer C.free(unsafe.Pointer(cQuery))
 	var outG *C.TgGraph
-	st := withPGEdgeOptions(opts, func(cOpts *C.TgPgEdgeOptions) C.TgStatus {
-		return C.tg_import_pg_ex(cDSN, cQuery, cOpts, &outG)
+	err := withPGEdgeOptions(dsn, query, opts, func(d, q *C.char, o *C.TgPgEdgeOptions) C.TgStatus {
+		return C.tg_import_pg_ex(d, q, o, &outG)
 	})
-	if st != C.TG_STATUS_OK {
-		return GraphRaw{}, statusErr(st)
+	if err != nil {
+		return GraphRaw{}, err
 	}
 	return wrapGraph(outG), nil
 }
 
-func ScanPG(dsn, query string, opts PGEdgeOpts) (GraphRaw, error) {
-	cDSN := C.CString(dsn)
-	defer C.free(unsafe.Pointer(cDSN))
-	cQuery := C.CString(query)
-	defer C.free(unsafe.Pointer(cQuery))
-	var outG *C.TgGraph
-	st := withPGEdgeOptions(opts, func(cOpts *C.TgPgEdgeOptions) C.TgStatus {
-		return C.tg_scan_pg(cDSN, cQuery, cOpts, &outG)
+func PreflightPG(dsn, query string, opts PGEdgeOpts, explainTimeoutMs uint32) (string, error) {
+	var raw *C.char
+	err := withPGEdgeOptions(dsn, query, opts, func(d, q *C.char, o *C.TgPgEdgeOptions) C.TgStatus {
+		return C.tg_preflight_pg_json(d, q, o, C.uint32_t(explainTimeoutMs), &raw)
 	})
-	if st != C.TG_STATUS_OK {
-		return GraphRaw{}, statusErr(st)
+	if err != nil {
+		return "", err
 	}
-	return wrapGraph(outG), nil
+	defer C.tg_string_free(raw)
+	return C.GoString(raw), nil
 }
 
 func EncodeFeaturesCSR(numNodes int, indptr []int64, indices []uint32, weightedIdf bool) (FeatureSetRaw, error) {
@@ -481,7 +500,17 @@ func EncodeFeaturesCSR(numNodes int, indptr []int64, indices []uint32, weightedI
 	return wrapFeatureSet(outFeat), nil
 }
 
-func withFeatureOptions(opts FeatureCSVOpts, fn func(*C.TgCsvFeatureOptions) C.TgStatus) C.TgStatus {
+func loadFeatures(path string, opts FeatureLoadOpts, fn func(*C.char, *C.TgFeatureLoadOptions, **C.TgFeatureSet) C.TgStatus) (FeatureSetRaw, error) {
+	if opts.TileNodes < 0 {
+		return FeatureSetRaw{}, fmt.Errorf("negative tile size")
+	}
+	for _, value := range []string{path, opts.Mode, opts.CacheDir, opts.NodeCol, opts.FeaturesCol} {
+		if strings.IndexByte(value, 0) >= 0 {
+			return FeatureSetRaw{}, fmt.Errorf("embedded NUL in feature options")
+		}
+	}
+	cPath := C.CString(path)
+	defer C.free(unsafe.Pointer(cPath))
 	var nodeCol, featuresCol, cacheDir *C.char
 	if opts.NodeCol != "" {
 		nodeCol = C.CString(opts.NodeCol)
@@ -495,7 +524,8 @@ func withFeatureOptions(opts FeatureCSVOpts, fn func(*C.TgCsvFeatureOptions) C.T
 		cacheDir = C.CString(opts.CacheDir)
 		defer C.free(unsafe.Pointer(cacheDir))
 	}
-	cOpts := C.TgCsvFeatureOptions{
+	cOpts := C.TgFeatureLoadOptions{
+		version: C.TG_IMPORT_OPTIONS_VERSION, struct_size: C.sizeof_TgFeatureLoadOptions,
 		has_header:   C.bool(opts.HasHeader),
 		delimiter:    C.uint8_t(opts.Delimiter),
 		item_sep:     C.uint8_t(opts.ItemSep),
@@ -505,48 +535,35 @@ func withFeatureOptions(opts FeatureCSVOpts, fn func(*C.TgCsvFeatureOptions) C.T
 		tile_nodes:   C.size_t(opts.TileNodes),
 		cache_dir:    cacheDir,
 	}
-	return fn(&cOpts)
+
+	if opts.Mode != "" {
+		cOpts.mode = C.CString(opts.Mode)
+		defer C.free(unsafe.Pointer(cOpts.mode))
+	}
+	if opts.HostLimitBytes != nil {
+		cOpts.flags |= C.TG_IMPORT_HOST_LIMIT
+		cOpts.host_limit_bytes = C.size_t(*opts.HostLimitBytes)
+		if uint64(cOpts.host_limit_bytes) != *opts.HostLimitBytes {
+			return FeatureSetRaw{}, fmt.Errorf("feature host limit exceeds size_t")
+		}
+	}
+	var out *C.TgFeatureSet
+	if st := fn(cPath, &cOpts, &out); st != C.TG_STATUS_OK {
+		return FeatureSetRaw{}, statusErr(st)
+	}
+	return wrapFeatureSet(out), nil
 }
 
-func LoadFeaturesCSV(path string, opts FeatureCSVOpts) (FeatureSetRaw, error) {
-	cPath := C.CString(path)
-	defer C.free(unsafe.Pointer(cPath))
-	var out *C.TgFeatureSet
-	st := withFeatureOptions(opts, func(cOpts *C.TgCsvFeatureOptions) C.TgStatus {
-		return C.tg_load_features_csv_ex(cPath, cOpts, &out)
+func LoadFeaturesCSV(path string, opts FeatureLoadOpts) (FeatureSetRaw, error) {
+	return loadFeatures(path, opts, func(p *C.char, o *C.TgFeatureLoadOptions, f **C.TgFeatureSet) C.TgStatus {
+		return C.tg_load_features_csv(p, o, f)
 	})
-	if st != C.TG_STATUS_OK {
-		return FeatureSetRaw{}, statusErr(st)
-	}
-	return wrapFeatureSet(out), nil
 }
 
-func ScanFeaturesCSV(path string, opts FeatureCSVOpts) (FeatureSetRaw, error) {
-	cPath := C.CString(path)
-	defer C.free(unsafe.Pointer(cPath))
-	var out *C.TgFeatureSet
-	st := withFeatureOptions(opts, func(cOpts *C.TgCsvFeatureOptions) C.TgStatus {
-		return C.tg_scan_features_csv(cPath, cOpts, &out)
+func LoadFeaturesParquet(path string, opts FeatureLoadOpts) (FeatureSetRaw, error) {
+	return loadFeatures(path, opts, func(p *C.char, o *C.TgFeatureLoadOptions, f **C.TgFeatureSet) C.TgStatus {
+		return C.tg_load_features_parquet(p, o, f)
 	})
-	if st != C.TG_STATUS_OK {
-		return FeatureSetRaw{}, statusErr(st)
-	}
-	return wrapFeatureSet(out), nil
-}
-
-func LoadFeaturesParquet(path, nodeCol, featuresCol string, weightedIDF bool) (FeatureSetRaw, error) {
-	cPath := C.CString(path)
-	defer C.free(unsafe.Pointer(cPath))
-	cNode := C.CString(nodeCol)
-	defer C.free(unsafe.Pointer(cNode))
-	cFeatures := C.CString(featuresCol)
-	defer C.free(unsafe.Pointer(cFeatures))
-	var out *C.TgFeatureSet
-	st := C.tg_load_features_parquet(cPath, cNode, cFeatures, C.bool(weightedIDF), &out)
-	if st != C.TG_STATUS_OK {
-		return FeatureSetRaw{}, statusErr(st)
-	}
-	return wrapFeatureSet(out), nil
 }
 
 func FeaturesDimensions(ptr unsafe.Pointer) (int, int, error) {
@@ -569,54 +586,64 @@ func FeaturesIsDiskScanned(ptr unsafe.Pointer) (bool, error) {
 
 func FeaturesImplicitPPR(ptr unsafe.Pointer, seeds []uint32, alpha float32, maxIters uint32, tol float32, engine int) ([]float32, []float32, error) {
 	seed := seedsPtr(seeds)
-	var nodeScores, featureScores C.TgF32Buffer
-	st := C.tg_features_implicit_ppr((*C.TgFeatureSet)(ptr), seed, C.size_t(len(seeds)), C.float(alpha), C.uint32_t(maxIters), C.float(tol), C.TgEngine(engine), &nodeScores, &featureScores)
+	var nodeScores, featureScores nativeColumn[float32]
+	st := C.tg_features_implicit_ppr((*C.TgFeatureSet)(ptr), seed, C.size_t(len(seeds)), C.float(alpha), C.uint32_t(maxIters), C.float(tol), C.TgEngine(engine), &nodeScores.array, &nodeScores.schema, &featureScores.array, &featureScores.schema)
 	if st != C.TG_STATUS_OK {
 		return nil, nil, statusErr(st)
 	}
-	return takeF32(nodeScores), takeF32(featureScores), nil
+	defer nodeScores.release()
+	defer featureScores.release()
+	nodeScoresCopy, columnErr := nodeScores.copyValues()
+	if columnErr != nil {
+		return nil, nil, columnErr
+	}
+	featureScoresCopy, columnErr := featureScores.copyValues()
+	if columnErr != nil {
+		return nil, nil, columnErr
+	}
+	return nodeScoresCopy, featureScoresCopy, nil
 }
 
-func BuildJaccard(featPtr unsafe.Pointer, opts BuildOpts) (GraphRaw, error) {
-	var cOut *C.char
-	if opts.OutDir != "" {
-		cOut = C.CString(opts.OutDir)
-		defer C.free(unsafe.Pointer(cOut))
+func withBuildOptions(opts BuildOpts, fn func(*C.TgBuildOptions, **C.TgGraph) C.TgStatus) (GraphRaw, error) {
+	if strings.IndexByte(opts.OutDir, 0) >= 0 || strings.IndexByte(opts.WorkDir, 0) >= 0 || strings.IndexByte(opts.Neighbors, 0) >= 0 {
+		return GraphRaw{}, fmt.Errorf("embedded NUL in build options")
 	}
-	var outG *C.TgGraph
-	st := C.tg_build_jaccard(
-		(*C.TgFeatureSet)(featPtr),
-		C.size_t(opts.TopK),
-		C.float(opts.Threshold),
-		cOut,
-		C.TgEngine(opts.Engine),
-		&outG,
-	)
-	if st != C.TG_STATUS_OK {
+	o := C.TgBuildOptions{
+		version: C.TG_BUILD_OPTIONS_VERSION, struct_size: C.sizeof_TgBuildOptions,
+		top_k: C.size_t(opts.TopK), threshold_tau: C.float(opts.Threshold), tile_nodes: C.size_t(opts.TileNodes),
+	}
+	if opts.ReturnDiskScanned {
+		o.flags |= C.TG_BUILD_DISK_OUTPUT
+	}
+	if opts.Neighbors != "" {
+		o.neighbors = C.CString(opts.Neighbors)
+		defer C.free(unsafe.Pointer(o.neighbors))
+	}
+	if opts.WorkDir != "" {
+		o.work_dir = C.CString(opts.WorkDir)
+		defer C.free(unsafe.Pointer(o.work_dir))
+	}
+	if opts.OutDir != "" {
+		o.out_dir = C.CString(opts.OutDir)
+		defer C.free(unsafe.Pointer(o.out_dir))
+	}
+	var out *C.TgGraph
+	if st := fn(&o, &out); st != C.TG_STATUS_OK {
 		return GraphRaw{}, statusErr(st)
 	}
-	return wrapGraph(outG), nil
+	return wrapGraph(out), nil
 }
 
-func BuildMinHash(featPtr unsafe.Pointer, opts BuildOpts) (GraphRaw, error) {
-	var cOut *C.char
-	if opts.OutDir != "" {
-		cOut = C.CString(opts.OutDir)
-		defer C.free(unsafe.Pointer(cOut))
-	}
-	var outG *C.TgGraph
-	st := C.tg_build_minhash(
-		(*C.TgFeatureSet)(featPtr),
-		C.size_t(opts.TopK),
-		C.float(opts.Threshold),
-		cOut,
-		C.TgEngine(opts.Engine),
-		&outG,
-	)
-	if st != C.TG_STATUS_OK {
-		return GraphRaw{}, statusErr(st)
-	}
-	return wrapGraph(outG), nil
+func BuildJaccard(ptr unsafe.Pointer, opts BuildOpts) (GraphRaw, error) {
+	return withBuildOptions(opts, func(o *C.TgBuildOptions, out **C.TgGraph) C.TgStatus {
+		return C.tg_build_jaccard((*C.TgFeatureSet)(ptr), o, C.TgEngine(opts.Engine), out)
+	})
+}
+
+func BuildMinHash(ptr unsafe.Pointer, opts BuildOpts) (GraphRaw, error) {
+	return withBuildOptions(opts, func(o *C.TgBuildOptions, out **C.TgGraph) C.TgStatus {
+		return C.tg_build_minhash((*C.TgFeatureSet)(ptr), o, C.TgEngine(opts.Engine), out)
+	})
 }
 
 func LoadVectors(flatData []float32, dim int) (VectorSetRaw, error) {
@@ -660,46 +687,16 @@ func LoadVectorsPG(dsn, query string) (VectorSetRaw, error) {
 	}, nil
 }
 
-func BuildCosineKNN(vecPtr unsafe.Pointer, opts BuildOpts) (GraphRaw, error) {
-	var cOut *C.char
-	if opts.OutDir != "" {
-		cOut = C.CString(opts.OutDir)
-		defer C.free(unsafe.Pointer(cOut))
-	}
-	var outG *C.TgGraph
-	st := C.tg_build_cosine_knn(
-		(*C.TgVectorSet)(vecPtr),
-		C.size_t(opts.TopK),
-		C.float(opts.Threshold),
-		cOut,
-		C.TgEngine(opts.Engine),
-		&outG,
-	)
-	if st != C.TG_STATUS_OK {
-		return GraphRaw{}, statusErr(st)
-	}
-	return wrapGraph(outG), nil
+func BuildCosineKNN(ptr unsafe.Pointer, opts BuildOpts) (GraphRaw, error) {
+	return withBuildOptions(opts, func(o *C.TgBuildOptions, out **C.TgGraph) C.TgStatus {
+		return C.tg_build_cosine_knn((*C.TgVectorSet)(ptr), o, C.TgEngine(opts.Engine), out)
+	})
 }
 
-func BuildCosineKNNF16(vecPtr unsafe.Pointer, opts BuildOpts) (GraphRaw, error) {
-	var cOut *C.char
-	if opts.OutDir != "" {
-		cOut = C.CString(opts.OutDir)
-		defer C.free(unsafe.Pointer(cOut))
-	}
-	var outG *C.TgGraph
-	st := C.tg_build_cosine_knn_f16(
-		(*C.TgVectorSet)(vecPtr),
-		C.size_t(opts.TopK),
-		C.float(opts.Threshold),
-		cOut,
-		C.TgEngine(opts.Engine),
-		&outG,
-	)
-	if st != C.TG_STATUS_OK {
-		return GraphRaw{}, statusErr(st)
-	}
-	return wrapGraph(outG), nil
+func BuildCosineKNNF16(ptr unsafe.Pointer, opts BuildOpts) (GraphRaw, error) {
+	return withBuildOptions(opts, func(o *C.TgBuildOptions, out **C.TgGraph) C.TgStatus {
+		return C.tg_build_cosine_knn_f16((*C.TgVectorSet)(ptr), o, C.TgEngine(opts.Engine), out)
+	})
 }
 
 func GraphRefreshStats(ptr unsafe.Pointer) (int, int, bool, float64, error) {
@@ -711,6 +708,15 @@ func GraphRefreshStats(ptr unsafe.Pointer) (int, int, bool, float64, error) {
 		return 0, 0, false, 0, statusErr(st)
 	}
 	return int(n), int(e), bool(dir), float64(dens), nil
+}
+
+func GraphEdgeCounts(ptr unsafe.Pointer) (int, int, int, error) {
+	var entries, logical, loops C.size_t
+	st := C.tg_graph_edge_counts(graphPtr(ptr), &entries, &logical, &loops)
+	if st != C.TG_STATUS_OK {
+		return 0, 0, 0, statusErr(st)
+	}
+	return int(entries), int(logical), int(loops), nil
 }
 
 func GraphDegree(ptr unsafe.Pointer, node uint32) (uint32, error) {
@@ -733,22 +739,33 @@ func GraphEdgeWeight(ptr unsafe.Pointer, src, dst uint32) (float32, bool, error)
 }
 
 func GraphNeighbors(ptr unsafe.Pointer, node uint32) ([]uint32, []float32, error) {
-	var ids C.TgU32Buffer
-	var weights C.TgF32Buffer
-	st := C.tg_graph_neighbors(graphPtr(ptr), C.size_t(node), &ids, &weights)
+	var ids nativeColumn[uint32]
+	var weights nativeColumn[float32]
+	st := C.tg_graph_neighbors(graphPtr(ptr), C.size_t(node), &ids.array, &ids.schema, &weights.array, &weights.schema)
 	if st != C.TG_STATUS_OK {
 		return nil, nil, statusErr(st)
 	}
-	return takeU32(ids), takeF32(weights), nil
+	defer ids.release()
+	defer weights.release()
+	idsCopy, columnErr := ids.copyValues()
+	if columnErr != nil {
+		return nil, nil, columnErr
+	}
+	weightsCopy, columnErr := weights.copyValues()
+	if columnErr != nil {
+		return nil, nil, columnErr
+	}
+	return idsCopy, weightsCopy, nil
 }
 
 func GraphDegreeHistogram(ptr unsafe.Pointer) ([]uint64, error) {
-	var buf C.TgU64Buffer
-	st := C.tg_graph_degree_histogram(graphPtr(ptr), &buf)
+	var buf nativeColumn[uint64]
+	st := C.tg_graph_degree_histogram(graphPtr(ptr), &buf.array, &buf.schema)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	return takeU64(buf), nil
+	defer buf.release()
+	return buf.copyValues()
 }
 
 func rawCSR(ptr unsafe.Pointer) (int64, int64, *C.int64_t, *C.uint32_t, *C.float, error) {
@@ -1076,7 +1093,7 @@ func ExportHTML(ptr unsafe.Pointer, htmlPath string, numNodes int, opts HTMLExpo
 }
 
 func GraphLayoutForceAtlas2(ptr unsafe.Pointer, iterations uint32, communities []uint32) ([]float32, []float32, error) {
-	var outX, outY C.TgF32Buffer
+	var outX, outY nativeColumn[float32]
 	var cmPtr *C.uint32_t
 	if len(communities) > 0 {
 		cmPtr = (*C.uint32_t)(unsafe.Pointer(&communities[0]))
@@ -1086,252 +1103,373 @@ func GraphLayoutForceAtlas2(ptr unsafe.Pointer, iterations uint32, communities [
 		C.uint32_t(iterations),
 		cmPtr,
 		C.size_t(len(communities)),
-		&outX,
-		&outY,
+		&outX.array, &outX.schema,
+		&outY.array, &outY.schema,
 	)
 	if st != C.TG_STATUS_OK {
 		return nil, nil, statusErr(st)
 	}
-	return takeF32(outX), takeF32(outY), nil
+	defer outX.release()
+	defer outY.release()
+	outXCopy, columnErr := outX.copyValues()
+	if columnErr != nil {
+		return nil, nil, columnErr
+	}
+	outYCopy, columnErr := outY.copyValues()
+	if columnErr != nil {
+		return nil, nil, columnErr
+	}
+	return outXCopy, outYCopy, nil
 }
 
 func GraphPageRank(ptr unsafe.Pointer, alpha float32, maxIters uint32, tolL1 float32, engine int) ([]float32, error) {
-	var buf C.TgF32Buffer
-	st := C.tg_graph_pagerank(graphPtr(ptr), C.float(alpha), C.uint32_t(maxIters), C.float(tolL1), C.TgEngine(engine), &buf)
+	var scores C.struct_ArrowArray
+	var schema C.struct_ArrowSchema
+	st := C.tg_graph_pagerank(graphPtr(ptr), C.float(alpha), C.uint32_t(maxIters), C.float(tolL1), C.TgEngine(engine), &scores, &schema)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	return takeF32(buf), nil
+	return takeScores(&scores, &schema)
 }
 
 func GraphPPR(ptr unsafe.Pointer, seeds []uint32, alpha float32, maxIters uint32, tol float32, engine int) ([]float32, error) {
 	seed := seedsPtr(seeds)
-	var buf C.TgF32Buffer
-	st := C.tg_graph_ppr(graphPtr(ptr), seed, C.size_t(len(seeds)), C.float(alpha), C.uint32_t(maxIters), C.float(tol), C.TgEngine(engine), &buf)
+	var scores C.struct_ArrowArray
+	var schema C.struct_ArrowSchema
+	st := C.tg_graph_ppr(graphPtr(ptr), seed, C.size_t(len(seeds)), C.float(alpha), C.uint32_t(maxIters), C.float(tol), C.TgEngine(engine), &scores, &schema)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	return takeF32(buf), nil
+	return takeScores(&scores, &schema)
 }
 
 func GraphHITS(ptr unsafe.Pointer, maxIters uint32, tol float32, engine int) ([]float32, []float32, error) {
-	var hubs, authorities C.TgF32Buffer
-	st := C.tg_graph_hits(graphPtr(ptr), C.uint32_t(maxIters), C.float(tol), C.TgEngine(engine), &hubs, &authorities)
+	var h, a C.struct_ArrowArray
+	var hs, aschema C.struct_ArrowSchema
+	st := C.tg_graph_hits(graphPtr(ptr), C.uint32_t(maxIters), C.float(tol), C.TgEngine(engine), &h, &hs, &a, &aschema)
 	if st != C.TG_STATUS_OK {
 		return nil, nil, statusErr(st)
 	}
-	return takeF32(hubs), takeF32(authorities), nil
+	return takeHits(&h, &hs, &a, &aschema)
 }
 
 func GraphDegreeCentrality(ptr unsafe.Pointer, weighted bool, engine int) ([]float32, error) {
-	var buf C.TgF32Buffer
-	st := C.tg_graph_degree_centrality(graphPtr(ptr), C.bool(weighted), C.TgEngine(engine), &buf)
+	var buf nativeColumn[float32]
+	st := C.tg_graph_degree_centrality(graphPtr(ptr), C.bool(weighted), C.TgEngine(engine), &buf.array, &buf.schema)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	return takeF32(buf), nil
+	defer buf.release()
+	return buf.copyValues()
 }
 
 func GraphEigenvectorCentrality(ptr unsafe.Pointer, maxIters uint32, tol float32, engine int) ([]float32, error) {
-	var buf C.TgF32Buffer
-	st := C.tg_graph_eigenvector_centrality(graphPtr(ptr), C.uint32_t(maxIters), C.float(tol), C.TgEngine(engine), &buf)
+	var scores C.struct_ArrowArray
+	var schema C.struct_ArrowSchema
+	st := C.tg_graph_eigenvector_centrality(graphPtr(ptr), C.uint32_t(maxIters), C.float(tol), C.TgEngine(engine), &scores, &schema)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	return takeF32(buf), nil
+	return takeScores(&scores, &schema)
 }
 
 func GraphKatzCentrality(ptr unsafe.Pointer, alpha, beta float32, maxIters uint32, tol float32, engine int) ([]float32, error) {
-	var buf C.TgF32Buffer
-	st := C.tg_graph_katz_centrality(graphPtr(ptr), C.float(alpha), C.float(beta), C.uint32_t(maxIters), C.float(tol), C.TgEngine(engine), &buf)
+	var scores C.struct_ArrowArray
+	var schema C.struct_ArrowSchema
+	st := C.tg_graph_katz_centrality(graphPtr(ptr), C.float(alpha), C.float(beta), C.uint32_t(maxIters), C.float(tol), C.TgEngine(engine), &scores, &schema)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	return takeF32(buf), nil
+	return takeScores(&scores, &schema)
 }
 
 func GraphBetweenness(ptr unsafe.Pointer, kSamples int, normalized bool, engine int) ([]float32, error) {
-	var buf C.TgF32Buffer
-	st := C.tg_graph_betweenness_centrality(graphPtr(ptr), C.size_t(kSamples), C.bool(normalized), C.TgEngine(engine), &buf)
+	var buf nativeColumn[float32]
+	st := C.tg_graph_betweenness_centrality(graphPtr(ptr), C.size_t(kSamples), C.bool(normalized), C.TgEngine(engine), &buf.array, &buf.schema)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	return takeF32(buf), nil
+	defer buf.release()
+	return buf.copyValues()
 }
 
 func GraphCloseness(ptr unsafe.Pointer, kSamples int, engine int) ([]float32, error) {
-	var buf C.TgF32Buffer
-	st := C.tg_graph_closeness_centrality(graphPtr(ptr), C.size_t(kSamples), C.bool(false), C.TgEngine(engine), &buf)
+	var buf nativeColumn[float32]
+	st := C.tg_graph_closeness_centrality(graphPtr(ptr), C.size_t(kSamples), C.bool(false), C.TgEngine(engine), &buf.array, &buf.schema)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	return takeF32(buf), nil
+	defer buf.release()
+	return buf.copyValues()
 }
 
 func GraphHarmonic(ptr unsafe.Pointer, kSamples int, engine int) ([]float32, error) {
-	var buf C.TgF32Buffer
-	st := C.tg_graph_harmonic_centrality(graphPtr(ptr), C.size_t(kSamples), C.TgEngine(engine), &buf)
+	var buf nativeColumn[float32]
+	st := C.tg_graph_harmonic_centrality(graphPtr(ptr), C.size_t(kSamples), C.TgEngine(engine), &buf.array, &buf.schema)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	return takeF32(buf), nil
+	defer buf.release()
+	return buf.copyValues()
 }
 
 func GraphBFS(ptr unsafe.Pointer, source uint32, engine int) ([]uint32, error) {
-	var buf C.TgU32Buffer
-	st := C.tg_graph_bfs(graphPtr(ptr), C.uint32_t(source), C.TgEngine(engine), &buf)
+	var buf nativeColumn[uint32]
+	st := C.tg_graph_bfs(graphPtr(ptr), C.uint32_t(source), C.TgEngine(engine), &buf.array, &buf.schema)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	return takeU32(buf), nil
+	defer buf.release()
+	return buf.copyValues()
 }
 
 func GraphSSSP(ptr unsafe.Pointer, source uint32, delta float32, engine int) ([]float32, error) {
-	var buf C.TgF32Buffer
-	st := C.tg_graph_sssp(graphPtr(ptr), C.uint32_t(source), C.float(delta), C.TgEngine(engine), &buf)
+	var buf nativeColumn[float32]
+	st := C.tg_graph_sssp(graphPtr(ptr), C.uint32_t(source), C.float(delta), C.TgEngine(engine), &buf.array, &buf.schema)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	return takeF32(buf), nil
+	defer buf.release()
+	return buf.copyValues()
 }
 
 func GraphAStar(ptr unsafe.Pointer, source, target uint32, engine int) (AStarResultRaw, error) {
 	var found C.bool
 	var distance C.float
-	var path C.TgU32Buffer
-	st := C.tg_graph_astar(graphPtr(ptr), C.uint32_t(source), C.uint32_t(target), C.TgEngine(engine), &found, &distance, &path)
+	var path nativeColumn[uint32]
+	st := C.tg_graph_astar(graphPtr(ptr), C.uint32_t(source), C.uint32_t(target), C.TgEngine(engine), &found, &distance, &path.array, &path.schema)
 	if st != C.TG_STATUS_OK {
 		return AStarResultRaw{}, statusErr(st)
 	}
-	return AStarResultRaw{Found: bool(found), Distance: float32(distance), Path: takeU32(path)}, nil
+	defer path.release()
+	pathCopy, columnErr := path.copyValues()
+	if columnErr != nil {
+		return AStarResultRaw{}, columnErr
+	}
+	return AStarResultRaw{Found: bool(found), Distance: float32(distance), Path: pathCopy}, nil
 }
 
 func GraphWCC(ptr unsafe.Pointer, engine int) ([]uint32, error) {
-	var buf C.TgU32Buffer
-	st := C.tg_graph_wcc(graphPtr(ptr), C.TgEngine(engine), &buf)
+	var buf nativeColumn[uint32]
+	st := C.tg_graph_wcc(graphPtr(ptr), C.TgEngine(engine), &buf.array, &buf.schema)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	return takeU32(buf), nil
+	defer buf.release()
+	return buf.copyValues()
 }
 
 func GraphSCC(ptr unsafe.Pointer, engine int) ([]uint32, error) {
-	var buf C.TgU32Buffer
-	st := C.tg_graph_scc(graphPtr(ptr), C.TgEngine(engine), &buf)
+	var buf nativeColumn[uint32]
+	st := C.tg_graph_scc(graphPtr(ptr), C.TgEngine(engine), &buf.array, &buf.schema)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	return takeU32(buf), nil
+	defer buf.release()
+	return buf.copyValues()
 }
 
 func GraphToposort(ptr unsafe.Pointer, engine int) ([]uint32, error) {
-	var buf C.TgU32Buffer
-	st := C.tg_graph_toposort(graphPtr(ptr), C.TgEngine(engine), &buf)
+	var buf nativeColumn[uint32]
+	st := C.tg_graph_toposort(graphPtr(ptr), C.TgEngine(engine), &buf.array, &buf.schema)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	return takeU32(buf), nil
+	defer buf.release()
+	return buf.copyValues()
 }
 
 func GraphLeiden(ptr unsafe.Pointer, resolution float32, engine int) ([]uint32, float64, error) {
-	var buf C.TgU32Buffer
+	var buf nativeColumn[uint32]
 	var numComm C.size_t
 	var mod C.double
-	st := C.tg_graph_leiden(graphPtr(ptr), C.float(resolution), C.TgEngine(engine), &buf, &numComm, &mod)
+	st := C.tg_graph_leiden(graphPtr(ptr), C.float(resolution), C.TgEngine(engine), &buf.array, &buf.schema, &numComm, &mod)
 	if st != C.TG_STATUS_OK {
 		return nil, 0, statusErr(st)
 	}
-	return takeU32(buf), float64(mod), nil
+	defer buf.release()
+	bufCopy, columnErr := buf.copyValues()
+	if columnErr != nil {
+		return nil, 0, columnErr
+	}
+	return bufCopy, float64(mod), nil
 }
 
 func GraphLouvain(ptr unsafe.Pointer, resolution float32, engine int) ([]uint32, float64, error) {
-	var labels C.TgU32Buffer
+	var labels nativeColumn[uint32]
 	var communities C.size_t
 	var modularity C.double
-	st := C.tg_graph_louvain(graphPtr(ptr), C.float(resolution), C.TgEngine(engine), &labels, &communities, &modularity)
+	st := C.tg_graph_louvain(graphPtr(ptr), C.float(resolution), C.TgEngine(engine), &labels.array, &labels.schema, &communities, &modularity)
 	if st != C.TG_STATUS_OK {
 		return nil, 0, statusErr(st)
 	}
-	return takeU32(labels), float64(modularity), nil
+	defer labels.release()
+	labelsCopy, columnErr := labels.copyValues()
+	if columnErr != nil {
+		return nil, 0, columnErr
+	}
+	return labelsCopy, float64(modularity), nil
 }
 
 func GraphLPA(ptr unsafe.Pointer, maxIters uint32, engine int) ([]uint32, int, error) {
-	var labels C.TgU32Buffer
+	var labels nativeColumn[uint32]
 	var communities C.size_t
-	st := C.tg_graph_lpa(graphPtr(ptr), C.uint32_t(maxIters), C.TgEngine(engine), &labels, &communities)
+	st := C.tg_graph_lpa(graphPtr(ptr), C.uint32_t(maxIters), C.TgEngine(engine), &labels.array, &labels.schema, &communities)
 	if st != C.TG_STATUS_OK {
 		return nil, 0, statusErr(st)
 	}
-	return takeU32(labels), int(communities), nil
+	defer labels.release()
+	labelsCopy, columnErr := labels.copyValues()
+	if columnErr != nil {
+		return nil, 0, columnErr
+	}
+	return labelsCopy, int(communities), nil
 }
 
 func GraphKCore(ptr unsafe.Pointer, engine int) ([]uint32, error) {
-	var buf C.TgU32Buffer
-	st := C.tg_graph_k_core(graphPtr(ptr), C.TgEngine(engine), &buf)
+	var buf nativeColumn[uint32]
+	st := C.tg_graph_k_core(graphPtr(ptr), C.TgEngine(engine), &buf.array, &buf.schema)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	return takeU32(buf), nil
+	defer buf.release()
+	return buf.copyValues()
 }
 
 func GraphTriangles(ptr unsafe.Pointer, engine int) (TriangleStatsRaw, error) {
 	var total C.uint64_t
-	var perNode C.TgU64Buffer
-	var clustering C.TgF32Buffer
-	st := C.tg_graph_triangles(graphPtr(ptr), C.TgEngine(engine), &total, &perNode, &clustering)
+	var perNode nativeColumn[uint64]
+	var clustering nativeColumn[float32]
+	st := C.tg_graph_triangles(graphPtr(ptr), C.TgEngine(engine), &total, &perNode.array, &perNode.schema, &clustering.array, &clustering.schema)
 	if st != C.TG_STATUS_OK {
 		return TriangleStatsRaw{}, statusErr(st)
 	}
+	defer perNode.release()
+	defer clustering.release()
+	perNodeCopy, columnErr := perNode.copyValues()
+	if columnErr != nil {
+		return TriangleStatsRaw{}, columnErr
+	}
+	clusteringCopy, columnErr := clustering.copyValues()
+	if columnErr != nil {
+		return TriangleStatsRaw{}, columnErr
+	}
 	return TriangleStatsRaw{
 		Total:           uint64(total),
-		PerNode:         takeU64(perNode),
-		LocalClustering: takeF32(clustering),
+		PerNode:         perNodeCopy,
+		LocalClustering: clusteringCopy,
 	}, nil
 }
 
 func GraphClusteringCoefficient(ptr unsafe.Pointer, engine int) ([]float32, error) {
-	var buf C.TgF32Buffer
-	st := C.tg_graph_clustering_coefficient(graphPtr(ptr), C.TgEngine(engine), &buf)
+	var buf nativeColumn[float32]
+	st := C.tg_graph_clustering_coefficient(graphPtr(ptr), C.TgEngine(engine), &buf.array, &buf.schema)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	return takeF32(buf), nil
+	defer buf.release()
+	return buf.copyValues()
 }
 
-func GraphMST(ptr unsafe.Pointer, engine int) ([]EdgeItem, error) {
-	var src, dst C.TgU32Buffer
-	var weights C.TgF32Buffer
-	st := C.tg_graph_mst(graphPtr(ptr), C.TgEngine(engine), &src, &dst, &weights)
+func mstAlgorithm(algorithm string) (*C.char, error) {
+	if algorithm == "" {
+		return nil, nil
+	}
+	if strings.IndexByte(algorithm, 0) >= 0 {
+		return nil, fmt.Errorf("invalid NUL in MST algorithm")
+	}
+	return C.CString(algorithm), nil
+}
+
+func GraphExplainMST(ptr unsafe.Pointer, engine int, algorithm string) (string, error) {
+	name, err := mstAlgorithm(algorithm)
+	if err != nil {
+		return "", err
+	}
+	defer C.free(unsafe.Pointer(name))
+	var raw *C.char
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	st := C.tg_graph_explain_mst_json(graphPtr(ptr), C.TgEngine(engine), name, &raw)
 	if st != C.TG_STATUS_OK {
+		return "", statusErr(st)
+	}
+	defer C.tg_string_free(raw)
+	return C.GoString(raw), nil
+}
+
+func GraphMST(ptr unsafe.Pointer, engine int, algorithm string, report *string) ([]EdgeItem, error) {
+	name, err := mstAlgorithm(algorithm)
+	if err != nil {
+		return nil, err
+	}
+	defer C.free(unsafe.Pointer(name))
+	var array C.struct_ArrowArray
+	var schema C.struct_ArrowSchema
+	var raw *C.char
+	var output **C.char
+	if report != nil {
+		output = &raw
+	}
+	// The native error string belongs to the calling thread.
+	runtime.LockOSThread()
+	st := C.tg_graph_mst_run(graphPtr(ptr), C.TgEngine(engine), name, &array, &schema, output)
+	if st != C.TG_STATUS_OK {
+		defer runtime.UnlockOSThread()
 		return nil, statusErr(st)
 	}
-	srcValues := takeU32(src)
-	dstValues := takeU32(dst)
-	weightValues := takeF32(weights)
-	edges := make([]EdgeItem, len(srcValues))
-	for i := range srcValues {
-		edges[i] = EdgeItem{Src: srcValues[i], Dst: dstValues[i], Weight: weightValues[i]}
+	runtime.UnlockOSThread()
+	defer C.tg_release_batch(&array, &schema)
+	if report != nil {
+		defer C.tg_string_free(raw)
+		*report = C.GoString(raw)
+	}
+	n := int(array.length)
+	if array.n_children != 3 || n < 0 || C.int64_t(n) != array.length {
+		return nil, fmt.Errorf("invalid MST Arrow batch")
+	}
+	edges := make([]EdgeItem, n)
+	if n == 0 {
+		return edges, nil
+	}
+	src := unsafe.Slice((*uint32)(C.tg_mst_column(&array, 0)), n)
+	dst := unsafe.Slice((*uint32)(C.tg_mst_column(&array, 1)), n)
+	weights := unsafe.Slice((*float32)(C.tg_mst_column(&array, 2)), n)
+	for i := range edges {
+		edges[i] = EdgeItem{Src: src[i], Dst: dst[i], Weight: weights[i]}
 	}
 	return edges, nil
 }
 
 func GraphArticulationPoints(ptr unsafe.Pointer, engine int) ([]uint32, error) {
-	var buf C.TgU32Buffer
-	st := C.tg_graph_articulation_points(graphPtr(ptr), C.TgEngine(engine), &buf)
+	var buf nativeColumn[uint32]
+	st := C.tg_graph_articulation_points(graphPtr(ptr), C.TgEngine(engine), &buf.array, &buf.schema)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	return takeU32(buf), nil
+	defer buf.release()
+	return buf.copyValues()
 }
 
 func GraphBridges(ptr unsafe.Pointer, engine int) ([]EdgeItem, error) {
-	var src, dst C.TgU32Buffer
-	st := C.tg_graph_bridges(graphPtr(ptr), C.TgEngine(engine), &src, &dst)
+	var src, dst nativeColumn[uint32]
+	st := C.tg_graph_bridges(graphPtr(ptr), C.TgEngine(engine), &src.array, &src.schema, &dst.array, &dst.schema)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	srcValues := takeU32(src)
-	dstValues := takeU32(dst)
+	defer src.release()
+	defer dst.release()
+	srcValues, columnErr := src.values()
+	if columnErr != nil {
+		return nil, columnErr
+	}
+	dstValues, columnErr := dst.values()
+	if columnErr != nil {
+		return nil, columnErr
+	}
+	if len(srcValues) != len(dstValues) {
+		return nil, fmt.Errorf("inconsistent bridge columns")
+	}
 	edges := make([]EdgeItem, len(srcValues))
 	for i := range srcValues {
 		edges[i] = EdgeItem{Src: srcValues[i], Dst: dstValues[i], Weight: 1}
@@ -1341,16 +1479,26 @@ func GraphBridges(ptr unsafe.Pointer, engine int) ([]EdgeItem, error) {
 
 func GraphBellmanFord(ptr unsafe.Pointer, source uint32, engine int) (BellmanFordResultRaw, error) {
 	var hasNeg C.bool
-	var dists C.TgF32Buffer
-	var preds C.TgU32Buffer
-	st := C.tg_graph_bellman_ford(graphPtr(ptr), C.uint32_t(source), C.TgEngine(engine), &hasNeg, &dists, &preds)
+	var dists nativeColumn[float32]
+	var preds nativeColumn[uint32]
+	st := C.tg_graph_bellman_ford(graphPtr(ptr), C.uint32_t(source), C.TgEngine(engine), &hasNeg, &dists.array, &dists.schema, &preds.array, &preds.schema)
 	if st != C.TG_STATUS_OK {
 		return BellmanFordResultRaw{}, statusErr(st)
 	}
+	defer dists.release()
+	defer preds.release()
+	distsCopy, columnErr := dists.copyValues()
+	if columnErr != nil {
+		return BellmanFordResultRaw{}, columnErr
+	}
+	predsCopy, columnErr := preds.copyValues()
+	if columnErr != nil {
+		return BellmanFordResultRaw{}, columnErr
+	}
 	return BellmanFordResultRaw{
 		HasNegativeCycle: bool(hasNeg),
-		Distances:        takeF32(dists),
-		Predecessors:     takeU32(preds),
+		Distances:        distsCopy,
+		Predecessors:     predsCopy,
 	}, nil
 }
 
@@ -1358,28 +1506,46 @@ func GraphKShortestPaths(ptr unsafe.Pointer, source, target uint32, k int, engin
 	if k < 0 {
 		return nil, ErrInvalidConfig
 	}
-	var dists C.TgF32Buffer
-	var offsets, nodes C.TgU32Buffer
+	var dists nativeColumn[float32]
+	var offsets, nodes nativeColumn[uint32]
 	st := C.tg_graph_k_shortest_paths(
 		graphPtr(ptr),
 		C.uint32_t(source),
 		C.uint32_t(target),
 		C.size_t(k),
 		C.TgEngine(engine),
-		&dists,
-		&offsets,
-		&nodes,
+		&dists.array, &dists.schema,
+		&offsets.array, &offsets.schema,
+		&nodes.array, &nodes.schema,
 	)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	distVals := takeF32(dists)
-	offVals := takeU32(offsets)
-	nodeVals := takeU32(nodes)
+	defer dists.release()
+	defer offsets.release()
+	defer nodes.release()
+	distVals, columnErr := dists.values()
+	if columnErr != nil {
+		return nil, columnErr
+	}
+	offVals, columnErr := offsets.values()
+	if columnErr != nil {
+		return nil, columnErr
+	}
+	nodeVals, columnErr := nodes.values()
+	if columnErr != nil {
+		return nil, columnErr
+	}
+	if len(offVals) != len(distVals)+1 || offVals[0] != 0 || uint64(offVals[len(distVals)]) != uint64(len(nodeVals)) {
+		return nil, fmt.Errorf("inconsistent path columns")
+	}
 	out := make([]ShortestPathRaw, len(distVals))
 	for i, d := range distVals {
 		s := offVals[i]
 		e := offVals[i+1]
+		if e < s || uint64(e) > uint64(len(nodeVals)) {
+			return nil, fmt.Errorf("invalid path range")
+		}
 		seg := make([]uint32, e-s)
 		copy(seg, nodeVals[s:e])
 		out[i] = ShortestPathRaw{Distance: d, Nodes: seg}
@@ -1389,22 +1555,31 @@ func GraphKShortestPaths(ptr unsafe.Pointer, source, target uint32, k int, engin
 
 func GraphFindCycle(ptr unsafe.Pointer, hasSource bool, source uint32, engine int) ([]uint32, bool, error) {
 	var hasCycle C.bool
-	var cyc C.TgU32Buffer
-	st := C.tg_graph_find_cycle(graphPtr(ptr), C.bool(hasSource), C.uint32_t(source), C.TgEngine(engine), &hasCycle, &cyc)
+	var cyc nativeColumn[uint32]
+	st := C.tg_graph_find_cycle(graphPtr(ptr), C.bool(hasSource), C.uint32_t(source), C.TgEngine(engine), &hasCycle, &cyc.array, &cyc.schema)
 	if st != C.TG_STATUS_OK {
 		return nil, false, statusErr(st)
 	}
-	return takeU32(cyc), bool(hasCycle), nil
+	defer cyc.release()
+	cycCopy, columnErr := cyc.copyValues()
+	if columnErr != nil {
+		return nil, false, columnErr
+	}
+	return cycCopy, bool(hasCycle), nil
 }
 
 func GraphMaxFlow(ptr unsafe.Pointer, source, sink uint32, engine int) (MaxFlowResultRaw, error) {
 	var flow C.double
-	var part C.TgByteBuffer
-	st := C.tg_graph_max_flow(graphPtr(ptr), C.uint32_t(source), C.uint32_t(sink), C.TgEngine(engine), &flow, &part)
+	var part nativeColumn[byte]
+	st := C.tg_graph_max_flow(graphPtr(ptr), C.uint32_t(source), C.uint32_t(sink), C.TgEngine(engine), &flow, &part.array, &part.schema)
 	if st != C.TG_STATUS_OK {
 		return MaxFlowResultRaw{}, statusErr(st)
 	}
-	rawBytes := takeBytes(part)
+	defer part.release()
+	rawBytes, columnErr := part.values()
+	if columnErr != nil {
+		return MaxFlowResultRaw{}, columnErr
+	}
 	bools := make([]bool, len(rawBytes))
 	for i, b := range rawBytes {
 		bools[i] = b != 0
@@ -1414,14 +1589,29 @@ func GraphMaxFlow(ptr unsafe.Pointer, source, sink uint32, engine int) (MaxFlowR
 
 func GraphKTruss(ptr unsafe.Pointer, engine int) (KTrussResultRaw, error) {
 	var maxTruss C.uint32_t
-	var src, dst, truss C.TgU32Buffer
-	st := C.tg_graph_k_truss(graphPtr(ptr), C.TgEngine(engine), &maxTruss, &src, &dst, &truss)
+	var src, dst, truss nativeColumn[uint32]
+	st := C.tg_graph_k_truss(graphPtr(ptr), C.TgEngine(engine), &maxTruss, &src.array, &src.schema, &dst.array, &dst.schema, &truss.array, &truss.schema)
 	if st != C.TG_STATUS_OK {
 		return KTrussResultRaw{}, statusErr(st)
 	}
-	sv := takeU32(src)
-	dv := takeU32(dst)
-	tv := takeU32(truss)
+	defer src.release()
+	defer dst.release()
+	defer truss.release()
+	sv, columnErr := src.values()
+	if columnErr != nil {
+		return KTrussResultRaw{}, columnErr
+	}
+	dv, columnErr := dst.values()
+	if columnErr != nil {
+		return KTrussResultRaw{}, columnErr
+	}
+	tv, columnErr := truss.values()
+	if columnErr != nil {
+		return KTrussResultRaw{}, columnErr
+	}
+	if len(sv) != len(dv) || len(sv) != len(tv) {
+		return KTrussResultRaw{}, fmt.Errorf("inconsistent edge columns")
+	}
 	edges := make([]TrussEdgeRaw, len(sv))
 	for i := range sv {
 		edges[i] = TrussEdgeRaw{Src: sv[i], Dst: dv[i], Trussness: tv[i]}
@@ -1431,12 +1621,17 @@ func GraphKTruss(ptr unsafe.Pointer, engine int) (KTrussResultRaw, error) {
 
 func GraphGreedyColoring(ptr unsafe.Pointer, engine int) (ColoringResultRaw, error) {
 	var numColors C.uint32_t
-	var colors C.TgU32Buffer
-	st := C.tg_graph_greedy_coloring(graphPtr(ptr), C.TgEngine(engine), &numColors, &colors)
+	var colors nativeColumn[uint32]
+	st := C.tg_graph_greedy_coloring(graphPtr(ptr), C.TgEngine(engine), &numColors, &colors.array, &colors.schema)
 	if st != C.TG_STATUS_OK {
 		return ColoringResultRaw{}, statusErr(st)
 	}
-	return ColoringResultRaw{NumColors: uint32(numColors), Colors: takeU32(colors)}, nil
+	defer colors.release()
+	colorsCopy, columnErr := colors.copyValues()
+	if columnErr != nil {
+		return ColoringResultRaw{}, columnErr
+	}
+	return ColoringResultRaw{NumColors: uint32(numColors), Colors: colorsCopy}, nil
 }
 
 func GraphLinkPrediction(ptr unsafe.Pointer, srcIDs, dstIDs []uint32, metric int, engine int) ([]float32, error) {
@@ -1448,7 +1643,7 @@ func GraphLinkPrediction(ptr unsafe.Pointer, srcIDs, dstIDs []uint32, metric int
 		srcPtr = (*C.uint32_t)(unsafe.Pointer(&srcIDs[0]))
 		dstPtr = (*C.uint32_t)(unsafe.Pointer(&dstIDs[0]))
 	}
-	var scores C.TgF32Buffer
+	var scores nativeColumn[float32]
 	st := C.tg_graph_link_prediction(
 		graphPtr(ptr),
 		srcPtr,
@@ -1456,25 +1651,41 @@ func GraphLinkPrediction(ptr unsafe.Pointer, srcIDs, dstIDs []uint32, metric int
 		C.size_t(len(srcIDs)),
 		C.TgLinkPredictionMetric(metric),
 		C.TgEngine(engine),
-		&scores,
+		&scores.array, &scores.schema,
 	)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	return takeF32(scores), nil
+	defer scores.release()
+	return scores.copyValues()
 }
 
 func GraphMaxWeightMatching(ptr unsafe.Pointer, maxCardinality bool, engine int) (MatchingResultRaw, error) {
 	var total C.double
-	var src, dst C.TgU32Buffer
-	var weights C.TgF32Buffer
-	st := C.tg_graph_max_weight_matching(graphPtr(ptr), C.bool(maxCardinality), C.TgEngine(engine), &total, &src, &dst, &weights)
+	var src, dst nativeColumn[uint32]
+	var weights nativeColumn[float32]
+	st := C.tg_graph_max_weight_matching(graphPtr(ptr), C.bool(maxCardinality), C.TgEngine(engine), &total, &src.array, &src.schema, &dst.array, &dst.schema, &weights.array, &weights.schema)
 	if st != C.TG_STATUS_OK {
 		return MatchingResultRaw{}, statusErr(st)
 	}
-	sv := takeU32(src)
-	dv := takeU32(dst)
-	wv := takeF32(weights)
+	defer src.release()
+	defer dst.release()
+	defer weights.release()
+	sv, columnErr := src.values()
+	if columnErr != nil {
+		return MatchingResultRaw{}, columnErr
+	}
+	dv, columnErr := dst.values()
+	if columnErr != nil {
+		return MatchingResultRaw{}, columnErr
+	}
+	wv, columnErr := weights.values()
+	if columnErr != nil {
+		return MatchingResultRaw{}, columnErr
+	}
+	if len(sv) != len(dv) || len(sv) != len(wv) {
+		return MatchingResultRaw{}, fmt.Errorf("inconsistent edge columns")
+	}
 	pairs := make([]EdgeItem, len(sv))
 	for i := range sv {
 		pairs[i] = EdgeItem{Src: sv[i], Dst: dv[i], Weight: wv[i]}
@@ -1487,15 +1698,30 @@ func GraphSteinerTree(ptr unsafe.Pointer, terminals []uint32, engine int) ([]Edg
 	if len(terminals) > 0 {
 		termPtr = (*C.uint32_t)(unsafe.Pointer(&terminals[0]))
 	}
-	var src, dst C.TgU32Buffer
-	var weights C.TgF32Buffer
-	st := C.tg_graph_steiner_tree(graphPtr(ptr), termPtr, C.size_t(len(terminals)), C.TgEngine(engine), &src, &dst, &weights)
+	var src, dst nativeColumn[uint32]
+	var weights nativeColumn[float32]
+	st := C.tg_graph_steiner_tree(graphPtr(ptr), termPtr, C.size_t(len(terminals)), C.TgEngine(engine), &src.array, &src.schema, &dst.array, &dst.schema, &weights.array, &weights.schema)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	sv := takeU32(src)
-	dv := takeU32(dst)
-	wv := takeF32(weights)
+	defer src.release()
+	defer dst.release()
+	defer weights.release()
+	sv, columnErr := src.values()
+	if columnErr != nil {
+		return nil, columnErr
+	}
+	dv, columnErr := dst.values()
+	if columnErr != nil {
+		return nil, columnErr
+	}
+	wv, columnErr := weights.values()
+	if columnErr != nil {
+		return nil, columnErr
+	}
+	if len(sv) != len(dv) || len(sv) != len(wv) {
+		return nil, fmt.Errorf("inconsistent edge columns")
+	}
 	edges := make([]EdgeItem, len(sv))
 	for i := range sv {
 		edges[i] = EdgeItem{Src: sv[i], Dst: dv[i], Weight: wv[i]}
@@ -1503,13 +1729,22 @@ func GraphSteinerTree(ptr unsafe.Pointer, terminals []uint32, engine int) ([]Edg
 	return edges, nil
 }
 
-func BuildFromKernelJSON(nodesJSON, specJSON string, engine int) (GraphRaw, error) {
+func BuildFromKernelJSON(nodesJSON, specJSON string, engine int, outDir, workDir string) (GraphRaw, error) {
+	for _, value := range []string{nodesJSON, specJSON, outDir, workDir} {
+		if strings.IndexByte(value, 0) >= 0 {
+			return GraphRaw{}, fmt.Errorf("embedded NUL in rule input or path")
+		}
+	}
 	cNodes := C.CString(nodesJSON)
 	defer C.free(unsafe.Pointer(cNodes))
 	cSpec := C.CString(specJSON)
 	defer C.free(unsafe.Pointer(cSpec))
 	var out *C.TgGraph
-	st := C.tg_build_from_kernel_json(cNodes, cSpec, C.TgEngine(engine), &out)
+	cOutput := C.CString(outDir)
+	defer C.free(unsafe.Pointer(cOutput))
+	cWork := C.CString(workDir)
+	defer C.free(unsafe.Pointer(cWork))
+	st := C.tg_build_edges_json(cNodes, cSpec, C.TgEngine(engine), cOutput, cWork, &out)
 	if st != C.TG_STATUS_OK {
 		return GraphRaw{}, statusErr(st)
 	}
@@ -1535,7 +1770,7 @@ func GraphMapEdgesKernelJSON(ptr unsafe.Pointer, nodesJSON, specJSON string) (Gr
 func GraphPropagateJSON(ptr unsafe.Pointer, specJSON string, engine int) (*PropagateResultRaw, error) {
 	cSpec := C.CString(specJSON)
 	defer C.free(unsafe.Pointer(cSpec))
-	var outStates C.TgF32Buffer
+	var outStates nativeColumn[float32]
 	var outCh C.size_t
 	var outIters C.uint32_t
 	var outRes C.float
@@ -1543,7 +1778,7 @@ func GraphPropagateJSON(ptr unsafe.Pointer, specJSON string, engine int) (*Propa
 		graphPtr(ptr),
 		cSpec,
 		C.TgEngine(engine),
-		&outStates,
+		&outStates.array, &outStates.schema,
 		&outCh,
 		&outIters,
 		&outRes,
@@ -1551,8 +1786,13 @@ func GraphPropagateJSON(ptr unsafe.Pointer, specJSON string, engine int) (*Propa
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
+	defer outStates.release()
+	outStatesCopy, columnErr := outStates.copyValues()
+	if columnErr != nil {
+		return nil, columnErr
+	}
 	return &PropagateResultRaw{
-		States:     takeF32(outStates),
+		States:     outStatesCopy,
 		Channels:   int(outCh),
 		Iterations: uint32(outIters),
 		ResidualL1: float32(outRes),
@@ -1602,7 +1842,8 @@ func ImplicitGraphPageRank(ptr unsafe.Pointer, seeds []uint32, alpha float32, ma
 	if len(seeds) > 0 {
 		sPtr = (*C.uint32_t)(unsafe.Pointer(&seeds[0]))
 	}
-	var outScores C.TgF32Buffer
+	var scores C.struct_ArrowArray
+	var schema C.struct_ArrowSchema
 	st := C.tg_implicit_graph_pagerank(
 		(*C.TgImplicitGraph)(ptr),
 		sPtr,
@@ -1610,21 +1851,22 @@ func ImplicitGraphPageRank(ptr unsafe.Pointer, seeds []uint32, alpha float32, ma
 		C.float(alpha),
 		C.uint32_t(maxIters),
 		C.float(tolL1),
-		&outScores,
+		&scores, &schema,
 	)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	return takeF32(outScores), nil
+	return takeScores(&scores, &schema)
 }
 
 func ImplicitGraphHITS(ptr unsafe.Pointer, maxIters uint32, tol float32) ([]float32, []float32, error) {
-	var h, a C.TgF32Buffer
-	st := C.tg_implicit_graph_hits((*C.TgImplicitGraph)(ptr), C.uint32_t(maxIters), C.float(tol), &h, &a)
+	var h, a C.struct_ArrowArray
+	var hs, aschema C.struct_ArrowSchema
+	st := C.tg_implicit_graph_hits((*C.TgImplicitGraph)(ptr), C.uint32_t(maxIters), C.float(tol), &h, &hs, &a, &aschema)
 	if st != C.TG_STATUS_OK {
 		return nil, nil, statusErr(st)
 	}
-	return takeF32(h), takeF32(a), nil
+	return takeHits(&h, &hs, &a, &aschema)
 }
 
 func ImplicitGraphMaterializeTopK(ptr unsafe.Pointer, topK int, thresholdTau float32) (GraphRaw, error) {
@@ -1809,12 +2051,13 @@ func DecodeRoaring(roaringBytes []byte) ([]uint32, error) {
 	if len(roaringBytes) == 0 {
 		return nil, ErrInvalidConfig
 	}
-	var buf C.TgU32Buffer
-	st := C.tg_decode_roaring(bytesPtr(roaringBytes), C.size_t(len(roaringBytes)), &buf)
+	var buf nativeColumn[uint32]
+	st := C.tg_decode_roaring(bytesPtr(roaringBytes), C.size_t(len(roaringBytes)), &buf.array, &buf.schema)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	return takeU32(buf), nil
+	defer buf.release()
+	return buf.copyValues()
 }
 
 func GraphFilterNodesRoaring(ptr unsafe.Pointer, roaringBytes []byte) (GraphRaw, error) {
@@ -1844,22 +2087,24 @@ func GraphSubgraphRoaring(ptr unsafe.Pointer, seeds []uint32, hops int, roaringB
 }
 
 func GraphBFSRoaring(ptr unsafe.Pointer, source uint32, roaringBytes []byte) ([]uint32, error) {
-	var buf C.TgU32Buffer
+	var buf nativeColumn[uint32]
 	st := C.tg_graph_bfs_roaring(
 		graphPtr(ptr),
 		C.uint32_t(source),
 		bytesPtr(roaringBytes),
 		C.size_t(len(roaringBytes)),
-		&buf,
+		&buf.array, &buf.schema,
 	)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	return takeU32(buf), nil
+	defer buf.release()
+	return buf.copyValues()
 }
 
 func GraphPageRankRoaring(ptr unsafe.Pointer, alpha float32, maxIters uint32, tolL1 float32, roaringBytes []byte) ([]float32, error) {
-	var buf C.TgF32Buffer
+	var scores C.struct_ArrowArray
+	var schema C.struct_ArrowSchema
 	st := C.tg_graph_pagerank_roaring(
 		graphPtr(ptr),
 		C.float(alpha),
@@ -1867,16 +2112,17 @@ func GraphPageRankRoaring(ptr unsafe.Pointer, alpha float32, maxIters uint32, to
 		C.float(tolL1),
 		bytesPtr(roaringBytes),
 		C.size_t(len(roaringBytes)),
-		&buf,
+		&scores, &schema,
 	)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	return takeF32(buf), nil
+	return takeScores(&scores, &schema)
 }
 
 func GraphPPRRoaring(ptr unsafe.Pointer, seeds []uint32, alpha float32, maxIters uint32, tolL1 float32, roaringBytes []byte) ([]float32, error) {
-	var buf C.TgF32Buffer
+	var scores C.struct_ArrowArray
+	var schema C.struct_ArrowSchema
 	st := C.tg_graph_ppr_roaring(
 		graphPtr(ptr),
 		seedsPtr(seeds),
@@ -1886,16 +2132,16 @@ func GraphPPRRoaring(ptr unsafe.Pointer, seeds []uint32, alpha float32, maxIters
 		C.float(tolL1),
 		bytesPtr(roaringBytes),
 		C.size_t(len(roaringBytes)),
-		&buf,
+		&scores, &schema,
 	)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	return takeF32(buf), nil
+	return takeScores(&scores, &schema)
 }
 
 func GraphLeidenRoaring(ptr unsafe.Pointer, resolution float32, roaringBytes []byte) ([]uint32, float64, error) {
-	var buf C.TgU32Buffer
+	var buf nativeColumn[uint32]
 	var numComm C.size_t
 	var mod C.double
 	st := C.tg_graph_leiden_roaring(
@@ -1903,14 +2149,19 @@ func GraphLeidenRoaring(ptr unsafe.Pointer, resolution float32, roaringBytes []b
 		C.float(resolution),
 		bytesPtr(roaringBytes),
 		C.size_t(len(roaringBytes)),
-		&buf,
+		&buf.array, &buf.schema,
 		&numComm,
 		&mod,
 	)
 	if st != C.TG_STATUS_OK {
 		return nil, 0, statusErr(st)
 	}
-	return takeU32(buf), float64(mod), nil
+	defer buf.release()
+	bufCopy, columnErr := buf.copyValues()
+	if columnErr != nil {
+		return nil, 0, columnErr
+	}
+	return bufCopy, float64(mod), nil
 }
 
 func metaStorePtr(ptr unsafe.Pointer) *C.TgMetaStore {
@@ -1945,12 +2196,13 @@ func MetaInternNodes(ptr unsafe.Pointer, keys []string) ([]uint32, error) {
 	if len(cPtrs) > 0 {
 		keysPtr = &cPtrs[0]
 	}
-	var buf C.TgU32Buffer
-	st := C.tg_meta_intern_nodes(metaStorePtr(ptr), keysPtr, C.size_t(len(cPtrs)), &buf)
+	var buf nativeColumn[uint32]
+	st := C.tg_meta_intern_nodes(metaStorePtr(ptr), keysPtr, C.size_t(len(cPtrs)), &buf.array, &buf.schema)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	return takeU32(buf), nil
+	defer buf.release()
+	return buf.copyValues()
 }
 
 func MetaLookupID(ptr unsafe.Pointer, key string) (uint32, bool, error) {
@@ -2031,12 +2283,13 @@ func MetaInternSpaceNodes(ptr unsafe.Pointer, spaceID string, keys []string) ([]
 	if len(cPtrs) > 0 {
 		keysPtr = &cPtrs[0]
 	}
-	var buf C.TgU32Buffer
-	st := C.tg_meta_intern_space_nodes(metaStorePtr(ptr), cSpace, keysPtr, C.size_t(len(cPtrs)), &buf)
+	var buf nativeColumn[uint32]
+	st := C.tg_meta_intern_space_nodes(metaStorePtr(ptr), cSpace, keysPtr, C.size_t(len(cPtrs)), &buf.array, &buf.schema)
 	if st != C.TG_STATUS_OK {
 		return nil, statusErr(st)
 	}
-	return takeU32(buf), nil
+	defer buf.release()
+	return buf.copyValues()
 }
 
 func MetaResolveSpaceNodes(ptr unsafe.Pointer, spaceID string, ids []uint32) ([]string, error) {
@@ -2066,46 +2319,92 @@ func MetaResolveSpaceNodes(ptr unsafe.Pointer, spaceID string, ids []uint32) ([]
 	return out, nil
 }
 
+func withArrowOptions(opts ArrowEdgeOpts, call func(*C.TgArrowEdgeOptions) C.TgStatus) error {
+	if opts.ChunkNodes < 0 || opts.NumNodesHint < 0 {
+		return ErrInvalidConfig
+	}
+	o := C.TgArrowEdgeOptions{
+		version: C.TG_IMPORT_OPTIONS_VERSION, struct_size: C.sizeof_TgArrowEdgeOptions,
+		directed: C.bool(opts.Directed), retain_extra_properties: C.bool(opts.RetainExtraProperties == nil || *opts.RetainExtraProperties),
+		chunk_nodes: C.size_t(opts.ChunkNodes), num_nodes_hint: C.size_t(opts.NumNodesHint),
+	}
+	for _, item := range []struct {
+		v      string
+		target **C.char
+	}{
+		{opts.SrcCol, &o.src_col}, {opts.DstCol, &o.dst_col}, {opts.WeightCol, &o.weight_col},
+		{opts.TimestampCol, &o.timestamp_col}, {opts.EdgeTypeCol, &o.edge_type_col},
+		{opts.EdgeSeqIDCol, &o.edge_seq_id_col}, {opts.CacheDir, &o.cache_dir}, {opts.Mode, &o.mode},
+	} {
+		if strings.IndexByte(item.v, 0) >= 0 {
+			return ErrInvalidConfig
+		}
+		if item.v != "" {
+			*item.target = C.CString(item.v)
+			defer C.free(unsafe.Pointer(*item.target))
+		}
+	}
+	if opts.HostLimitBytes != nil {
+		o.flags |= C.TG_IMPORT_HOST_LIMIT
+		o.host_limit_bytes = C.size_t(*opts.HostLimitBytes)
+		if uint64(o.host_limit_bytes) != *opts.HostLimitBytes {
+			return ErrInvalidConfig
+		}
+	}
+	if opts.ScratchLimitBytes != nil {
+		o.flags |= C.TG_IMPORT_SCRATCH_LIMIT
+		o.scratch_limit_bytes = C.size_t(*opts.ScratchLimitBytes)
+		if uint64(o.scratch_limit_bytes) != *opts.ScratchLimitBytes {
+			return ErrInvalidConfig
+		}
+	}
+	if st := call(&o); st != C.TG_STATUS_OK {
+		return statusErr(st)
+	}
+	return nil
+}
+
 func ImportArrowBatch(batchArray, batchSchema unsafe.Pointer, opts ArrowEdgeOpts) (GraphRaw, error) {
 	if batchArray == nil || batchSchema == nil {
 		return GraphRaw{}, ErrInvalidConfig
 	}
-	srcCol := opts.SrcCol
-	if srcCol == "" {
-		srcCol = "src"
-	}
-	dstCol := opts.DstCol
-	if dstCol == "" {
-		dstCol = "dst"
-	}
-	cSrc := C.CString(srcCol)
-	defer C.free(unsafe.Pointer(cSrc))
-	cDst := C.CString(dstCol)
-	defer C.free(unsafe.Pointer(cDst))
-	var cWeight, cTs *C.char
-	if opts.WeightCol != "" {
-		cWeight = C.CString(opts.WeightCol)
-		defer C.free(unsafe.Pointer(cWeight))
-	}
-	if opts.TimestampCol != "" {
-		cTs = C.CString(opts.TimestampCol)
-		defer C.free(unsafe.Pointer(cTs))
-	}
 	var out *C.TgGraph
-	st := C.tg_import_arrow_batch(
-		(*C.struct_ArrowArray)(batchArray),
-		(*C.struct_ArrowSchema)(batchSchema),
-		cSrc,
-		cDst,
-		cWeight,
-		cTs,
-		C.bool(opts.Directed),
-		&out,
-	)
-	if st != C.TG_STATUS_OK {
-		return GraphRaw{}, statusErr(st)
+	err := withArrowOptions(opts, func(o *C.TgArrowEdgeOptions) C.TgStatus {
+		return C.tg_import_arrow_batch((*C.struct_ArrowArray)(batchArray), (*C.struct_ArrowSchema)(batchSchema), o, &out)
+	})
+	if err != nil {
+		return GraphRaw{}, err
 	}
 	return wrapGraph(out), nil
+}
+
+func ImportArrowStream(stream unsafe.Pointer, opts ArrowEdgeOpts) (GraphRaw, error) {
+	if stream == nil {
+		return GraphRaw{}, ErrInvalidConfig
+	}
+	var out *C.TgGraph
+	err := withArrowOptions(opts, func(o *C.TgArrowEdgeOptions) C.TgStatus {
+		return C.tg_import_arrow_stream((*C.struct_ArrowArrayStream)(stream), o, &out)
+	})
+	if err != nil {
+		return GraphRaw{}, err
+	}
+	return wrapGraph(out), nil
+}
+
+func PreflightArrowJSON(batchArray, batchSchema unsafe.Pointer, opts ArrowEdgeOpts) (string, error) {
+	if batchArray == nil || batchSchema == nil {
+		return "", ErrInvalidConfig
+	}
+	var out *C.char
+	err := withArrowOptions(opts, func(o *C.TgArrowEdgeOptions) C.TgStatus {
+		return C.tg_preflight_arrow_json((*C.struct_ArrowArray)(batchArray), (*C.struct_ArrowSchema)(batchSchema), o, &out)
+	})
+	if err != nil {
+		return "", err
+	}
+	defer C.tg_string_free(out)
+	return C.GoString(out), nil
 }
 
 func GraphExportArrowCSR(ptr unsafe.Pointer, out ArrowCSROut) error {

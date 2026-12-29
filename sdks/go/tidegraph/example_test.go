@@ -36,10 +36,11 @@ func ExampleImportCSVWithOptions() {
 
 // Mounting an edge list that is larger than memory and reading a 2-hop neighbourhood.
 // Requires -tags tidegraph_cgo.
-func ExampleScanCSV() {
+func ExampleImportCSVWithOptions_lazy() {
 	ctx := context.Background()
 
-	huge, err := tidegraph.ScanCSV(ctx, "edges.csv", tidegraph.CSVEdgeOptions{
+	huge, err := tidegraph.ImportCSVWithOptions(ctx, "edges.csv", tidegraph.CSVEdgeOptions{
+		Mode:      "lazy",
 		HasHeader: true,
 		SrcCol:    "src",
 		DstCol:    "dst",

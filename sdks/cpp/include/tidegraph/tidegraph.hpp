@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -17,25 +18,14 @@
 #include <vector>
 
 #include <tidegraph.h>
+#include <tidegraph/error.hpp>
+#include <tidegraph/arrow_batch.hpp>
+#include <tidegraph/arrow_options.hpp>
+#include <tidegraph/remote.hpp>
+#include <tidegraph/batches.hpp>
+#include <tidegraph/sbm.hpp>
 
 namespace tidegraph {
-
-class Error : public std::runtime_error {
-public:
-    explicit Error(TgStatus status, const char* msg)
-        : std::runtime_error(msg ? msg : "unknown TideGraph FFI error"), status_(status) {}
-
-    [[nodiscard]] TgStatus status() const noexcept { return status_; }
-
-private:
-    TgStatus status_;
-};
-
-inline void check_status(TgStatus st) {
-    if (st != TG_STATUS_OK) {
-        throw Error(st, tg_last_error_message());
-    }
-}
 
 inline void set_engine(TgEngine engine) {
     check_status(tg_set_engine(engine));
@@ -105,9 +95,13 @@ struct CsvEdgeOpts {
     bool nodes_has_header{true};
     size_t chunk_nodes{250000};
     std::string cache_dir{};
+    std::string timestamp_col{};
+    std::string mode{"auto"};
 };
 
-struct CsvFeatureOpts {
+struct FeatureLoadOpts {
+    std::string mode{"auto"};
+    std::optional<size_t> host_limit_bytes{};
     bool has_header{true};
     char delimiter{','};
     char item_sep{'|'};
@@ -125,6 +119,9 @@ struct PgEdgeOpts {
     std::string nodes_query{};
     size_t chunk_nodes{65536};
     std::string cache_dir{};
+    std::string mode{"auto"};
+    std::optional<size_t> host_limit_bytes{};
+    std::optional<size_t> scratch_limit_bytes{};
 };
 
 struct AStarResult {
@@ -283,6 +280,16 @@ public:
     // Routine O(1) Topology Properties (safe on both InMemory and <1MB DiskScanned graphs)
     [[nodiscard]] size_t num_nodes() const noexcept { return num_nodes_; }
     [[nodiscard]] size_t num_edges() const noexcept { return num_edges_; }
+    [[nodiscard]] size_t logical_num_edges() const {
+        size_t count = 0;
+        check_status(tg_graph_edge_counts(ptr_, nullptr, &count, nullptr));
+        return count;
+    }
+    [[nodiscard]] size_t num_self_loops() const {
+        size_t count = 0;
+        check_status(tg_graph_edge_counts(ptr_, nullptr, nullptr, &count));
+        return count;
+    }
     [[nodiscard]] bool is_empty() const noexcept { return num_nodes_ == 0 || num_edges_ == 0; }
     [[nodiscard]] bool is_directed() const noexcept { return directed_; }
     [[nodiscard]] bool is_disk_scanned() const {
@@ -391,12 +398,12 @@ public:
         uint32_t iterations = 120,
         std::span<const uint32_t> communities = {}
     ) const {
-        TgF32Buffer x_buf{}, y_buf{};
+        detail::NumericColumn<float> x_buf{}, y_buf{};
         const uint32_t* cm = communities.empty() ? nullptr : communities.data();
         check_status(tg_graph_layout_forceatlas2(
-            ptr_, iterations, cm, communities.size(), &x_buf, &y_buf
+            ptr_, iterations, cm, communities.size(), &x_buf.array, &x_buf.schema, &y_buf.array, &y_buf.schema
         ));
-        return {take_f32(x_buf), take_f32(y_buf)};
+        return {x_buf.copy(), y_buf.copy()};
     }
 
     // Centrality & Graph Mining Suite
@@ -404,9 +411,9 @@ public:
         bool weighted = false,
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
-        TgF32Buffer buf{};
-        check_status(tg_graph_degree_centrality(ptr_, weighted, engine, &buf));
-        return take_f32(buf);
+        detail::NumericColumn<float> buf{};
+        check_status(tg_graph_degree_centrality(ptr_, weighted, engine, &buf.array, &buf.schema));
+        return buf.copy();
     }
 
     [[nodiscard]] std::vector<float> eigenvector_centrality(
@@ -414,9 +421,9 @@ public:
         float tol = 1e-6f,
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
-        TgF32Buffer buf{};
-        check_status(tg_graph_eigenvector_centrality(ptr_, max_iters, tol, engine, &buf));
-        return take_f32(buf);
+        detail::NumericColumn<float> scores;
+        check_status(tg_graph_eigenvector_centrality(ptr_, max_iters, tol, engine, &scores.array, &scores.schema));
+        return scores.copy();
     }
 
     [[nodiscard]] std::vector<float> katz_centrality(
@@ -426,9 +433,9 @@ public:
         float tol = 1e-6f,
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
-        TgF32Buffer buf{};
-        check_status(tg_graph_katz_centrality(ptr_, alpha, beta, max_iters, tol, engine, &buf));
-        return take_f32(buf);
+        detail::NumericColumn<float> scores;
+        check_status(tg_graph_katz_centrality(ptr_, alpha, beta, max_iters, tol, engine, &scores.array, &scores.schema));
+        return scores.copy();
     }
 
     [[nodiscard]] std::vector<float> pagerank(
@@ -437,9 +444,9 @@ public:
         float tol_l1 = 1e-6f,
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
-        TgF32Buffer buf{};
-        check_status(tg_graph_pagerank(ptr_, alpha, max_iters, tol_l1, engine, &buf));
-        return take_f32(buf);
+        detail::NumericColumn<float> scores;
+        check_status(tg_graph_pagerank(ptr_, alpha, max_iters, tol_l1, engine, &scores.array, &scores.schema));
+        return scores.copy();
     }
 
     [[nodiscard]] std::vector<float> ppr(
@@ -449,9 +456,9 @@ public:
         float tol_l1 = 1e-6f,
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
-        TgF32Buffer buf{};
-        check_status(tg_graph_ppr(ptr_, seeds.data(), seeds.size(), alpha, max_iters, tol_l1, engine, &buf));
-        return take_f32(buf);
+        detail::NumericColumn<float> scores;
+        check_status(tg_graph_ppr(ptr_, seeds.data(), seeds.size(), alpha, max_iters, tol_l1, engine, &scores.array, &scores.schema));
+        return scores.copy();
     }
 
     [[nodiscard]] std::pair<std::vector<float>, std::vector<float>> hits(
@@ -459,9 +466,9 @@ public:
         float tol = 1e-6f,
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
-        TgF32Buffer h_buf{}, a_buf{};
-        check_status(tg_graph_hits(ptr_, max_iters, tol, engine, &h_buf, &a_buf));
-        return {take_f32(h_buf), take_f32(a_buf)};
+        detail::NumericColumn<float> h, a;
+        check_status(tg_graph_hits(ptr_, max_iters, tol, engine, &h.array, &h.schema, &a.array, &a.schema));
+        return {h.copy(), a.copy()};
     }
 
     [[nodiscard]] std::vector<float> betweenness_centrality(
@@ -469,9 +476,9 @@ public:
         bool normalized = true,
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
-        TgF32Buffer buf{};
-        check_status(tg_graph_betweenness_centrality(ptr_, k_samples, normalized, engine, &buf));
-        return take_f32(buf);
+        detail::NumericColumn<float> buf{};
+        check_status(tg_graph_betweenness_centrality(ptr_, k_samples, normalized, engine, &buf.array, &buf.schema));
+        return buf.copy();
     }
 
     [[nodiscard]] std::vector<float> closeness_centrality(
@@ -479,18 +486,70 @@ public:
         bool harmonic = false,
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
-        TgF32Buffer buf{};
-        check_status(tg_graph_closeness_centrality(ptr_, k_samples, harmonic, engine, &buf));
-        return take_f32(buf);
+        detail::NumericColumn<float> buf{};
+        check_status(tg_graph_closeness_centrality(ptr_, k_samples, harmonic, engine, &buf.array, &buf.schema));
+        return buf.copy();
+    }
+
+    [[nodiscard]] std::string explain_bfs_batches_json(
+        uint32_t source, const BatchOptions& options = {}
+    ) const {
+        return detail::explain_bfs_batches_json(ptr_, source, options);
+    }
+
+    /// The span is valid only inside visit. Throw to stop delivery.
+    template<class Visit>
+    [[nodiscard]] std::string bfs_batches(
+        uint32_t source, Visit&& visit, const BatchOptions& options = {}
+    ) const {
+        return detail::deliver<uint32_t>(std::forward<Visit>(visit), options,
+            [&](const TgBatchOptions* opts, TgBatchCursor** out) {
+                return tg_graph_bfs_open(ptr_, source, options.engine, opts, out);
+            });
+    }
+
+    [[nodiscard]] std::string explain_wcc_batches_json(
+        const BatchOptions& options = {}
+    ) const {
+        return detail::explain_wcc_batches_json(ptr_, options);
+    }
+
+    /// The span is valid only inside visit. Throw to stop delivery.
+    template<class Visit>
+    [[nodiscard]] std::string wcc_batches(
+        Visit&& visit, const BatchOptions& options = {}
+    ) const {
+        return detail::deliver<uint32_t>(std::forward<Visit>(visit), options,
+            [&](const TgBatchOptions* opts, TgBatchCursor** out) {
+                return tg_graph_wcc_open(ptr_, options.engine, opts, out);
+            });
+    }
+
+    [[nodiscard]] std::string explain_pagerank_batches_json(
+        const PageRankParams& params = {}, const BatchOptions& options = {}
+    ) const {
+        return detail::explain_pagerank_batches_json(ptr_, params, options);
+    }
+
+    /// Scores are valid only inside visit. Inspect work.converged in the returned report.
+    template<class Visit>
+    [[nodiscard]] std::string pagerank_batches(
+        Visit&& visit, const PageRankParams& params = {}, const BatchOptions& options = {}
+    ) const {
+        return detail::deliver<float>(std::forward<Visit>(visit), options,
+            [&](const TgBatchOptions* opts, TgBatchCursor** out) {
+                return tg_graph_pagerank_open(ptr_, params.alpha, params.max_iters, params.tol_l1,
+                                              options.engine, opts, out);
+            });
     }
 
     [[nodiscard]] std::vector<uint32_t> bfs(
         uint32_t source,
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
-        TgU32Buffer buf{};
-        check_status(tg_graph_bfs(ptr_, source, engine, &buf));
-        return take_u32(buf);
+        detail::NumericColumn<uint32_t> buf{};
+        check_status(tg_graph_bfs(ptr_, source, engine, &buf.array, &buf.schema));
+        return buf.copy();
     }
 
     [[nodiscard]] std::vector<float> sssp(
@@ -498,93 +557,91 @@ public:
         float delta = 0.5f,
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
-        TgF32Buffer buf{};
-        check_status(tg_graph_sssp(ptr_, source, delta, engine, &buf));
-        return take_f32(buf);
+        detail::NumericColumn<float> buf{};
+        check_status(tg_graph_sssp(ptr_, source, delta, engine, &buf.array, &buf.schema));
+        return buf.copy();
     }
 
     [[nodiscard]] std::vector<uint32_t> wcc(TgEngine engine = TG_ENGINE_DEFAULT) const {
-        TgU32Buffer buf{};
-        check_status(tg_graph_wcc(ptr_, engine, &buf));
-        return take_u32(buf);
+        detail::NumericColumn<uint32_t> buf{};
+        check_status(tg_graph_wcc(ptr_, engine, &buf.array, &buf.schema));
+        return buf.copy();
     }
 
     [[nodiscard]] std::vector<uint32_t> scc(TgEngine engine = TG_ENGINE_DEFAULT) const {
-        TgU32Buffer buf{};
-        check_status(tg_graph_scc(ptr_, engine, &buf));
-        return take_u32(buf);
+        detail::NumericColumn<uint32_t> buf{};
+        check_status(tg_graph_scc(ptr_, engine, &buf.array, &buf.schema));
+        return buf.copy();
     }
 
     [[nodiscard]] std::vector<uint32_t> toposort(TgEngine engine = TG_ENGINE_DEFAULT) const {
-        TgU32Buffer buf{};
-        check_status(tg_graph_toposort(ptr_, engine, &buf));
-        return take_u32(buf);
+        detail::NumericColumn<uint32_t> buf{};
+        check_status(tg_graph_toposort(ptr_, engine, &buf.array, &buf.schema));
+        return buf.copy();
     }
 
     [[nodiscard]] std::pair<std::vector<uint32_t>, double> leiden(
         float resolution = 1.0f,
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
-        TgU32Buffer buf{};
+        detail::NumericColumn<uint32_t> buf{};
         size_t num_comm = 0;
         double q = 0.0;
-        check_status(tg_graph_leiden(ptr_, resolution, engine, &buf, &num_comm, &q));
-        return {take_u32(buf), q};
+        check_status(tg_graph_leiden(ptr_, resolution, engine, &buf.array, &buf.schema, &num_comm, &q));
+        return {buf.copy(), q};
     }
 
     [[nodiscard]] std::vector<uint32_t> lpa(
         uint32_t max_iters = 30,
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
-        TgU32Buffer buf{};
+        detail::NumericColumn<uint32_t> buf{};
         size_t num_comm = 0;
-        check_status(tg_graph_lpa(ptr_, max_iters, engine, &buf, &num_comm));
-        return take_u32(buf);
+        check_status(tg_graph_lpa(ptr_, max_iters, engine, &buf.array, &buf.schema, &num_comm));
+        return buf.copy();
     }
 
     [[nodiscard]] std::vector<uint32_t> k_core(TgEngine engine = TG_ENGINE_DEFAULT) const {
-        TgU32Buffer buf{};
-        check_status(tg_graph_k_core(ptr_, engine, &buf));
-        return take_u32(buf);
+        detail::NumericColumn<uint32_t> buf{};
+        check_status(tg_graph_k_core(ptr_, engine, &buf.array, &buf.schema));
+        return buf.copy();
     }
 
     [[nodiscard]] TriangleStats triangles(TgEngine engine = TG_ENGINE_DEFAULT) const {
         uint64_t total = 0;
-        TgU64Buffer u64_buf{};
-        TgF32Buffer f32_buf{};
-        check_status(tg_graph_triangles(ptr_, engine, &total, &u64_buf, &f32_buf));
-        std::vector<uint64_t> per_node(u64_buf.data, u64_buf.data + u64_buf.len);
-        tg_u64_buffer_free(u64_buf);
-        return TriangleStats{total, std::move(per_node), take_f32(f32_buf)};
+        detail::NumericColumn<uint64_t> u64_buf{};
+        detail::NumericColumn<float> f32_buf{};
+        check_status(tg_graph_triangles(ptr_, engine, &total, &u64_buf.array, &u64_buf.schema, &f32_buf.array, &f32_buf.schema));
+        auto per_node = u64_buf.copy();
+        return TriangleStats{total, std::move(per_node), f32_buf.copy()};
     }
 
     [[nodiscard]] std::pair<std::vector<uint32_t>, double> louvain(
         float resolution = 1.0f,
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
-        TgU32Buffer labels{};
+        detail::NumericColumn<uint32_t> labels{};
         size_t num_communities = 0;
         double modularity = 0.0;
         check_status(
-            tg_graph_louvain(ptr_, resolution, engine, &labels, &num_communities, &modularity));
-        return {take_u32(labels), modularity};
+            tg_graph_louvain(ptr_, resolution, engine, &labels.array, &labels.schema, &num_communities, &modularity));
+        return {labels.copy(), modularity};
     }
 
     // Structural queries and transforms
     [[nodiscard]] std::pair<std::vector<uint32_t>, std::vector<float>> neighbors(
         size_t node_id
     ) const {
-        TgU32Buffer indices{};
-        TgF32Buffer weights{};
-        check_status(tg_graph_neighbors(ptr_, node_id, &indices, &weights));
-        return {take_u32(indices), take_f32(weights)};
+        detail::NumericColumn<uint32_t> indices{};
+        detail::NumericColumn<float> weights{};
+        check_status(tg_graph_neighbors(ptr_, node_id, &indices.array, &indices.schema, &weights.array, &weights.schema));
+        return {indices.copy(), weights.copy()};
     }
 
     [[nodiscard]] std::vector<uint64_t> degree_histogram() const {
-        TgU64Buffer buf{};
-        check_status(tg_graph_degree_histogram(ptr_, &buf));
-        std::vector<uint64_t> out(buf.data, buf.data + buf.len);
-        tg_u64_buffer_free(buf);
+        detail::NumericColumn<uint64_t> buf{};
+        check_status(tg_graph_degree_histogram(ptr_, &buf.array, &buf.schema));
+        auto out = buf.copy();
         return out;
     }
 
@@ -624,11 +681,11 @@ public:
         uint32_t source,
         std::span<const uint8_t> roaring_bytes
     ) const {
-        TgU32Buffer buf{};
+        detail::NumericColumn<uint32_t> buf{};
         check_status(tg_graph_bfs_roaring(
-            ptr_, source, roaring_bytes.data(), roaring_bytes.size(), &buf
+            ptr_, source, roaring_bytes.data(), roaring_bytes.size(), &buf.array, &buf.schema
         ));
-        return take_u32(buf);
+        return buf.copy();
     }
 
     [[nodiscard]] std::vector<float> pagerank_roaring(
@@ -637,11 +694,11 @@ public:
         uint32_t max_iters = 50,
         float tol_l1 = 1e-6f
     ) const {
-        TgF32Buffer buf{};
+        detail::NumericColumn<float> scores;
         check_status(tg_graph_pagerank_roaring(
-            ptr_, alpha, max_iters, tol_l1, roaring_bytes.data(), roaring_bytes.size(), &buf
+            ptr_, alpha, max_iters, tol_l1, roaring_bytes.data(), roaring_bytes.size(), &scores.array, &scores.schema
         ));
-        return take_f32(buf);
+        return scores.copy();
     }
 
     [[nodiscard]] std::vector<float> ppr_roaring(
@@ -651,25 +708,25 @@ public:
         uint32_t max_iters = 50,
         float tol_l1 = 1e-6f
     ) const {
-        TgF32Buffer buf{};
+        detail::NumericColumn<float> scores;
         check_status(tg_graph_ppr_roaring(
             ptr_, seeds.data(), seeds.size(), alpha, max_iters, tol_l1,
-            roaring_bytes.data(), roaring_bytes.size(), &buf
+            roaring_bytes.data(), roaring_bytes.size(), &scores.array, &scores.schema
         ));
-        return take_f32(buf);
+        return scores.copy();
     }
 
     [[nodiscard]] std::pair<std::vector<uint32_t>, double> leiden_roaring(
         std::span<const uint8_t> roaring_bytes,
         float resolution = 1.0f
     ) const {
-        TgU32Buffer buf{};
+        detail::NumericColumn<uint32_t> buf{};
         size_t num_comm = 0;
         double q = 0.0;
         check_status(tg_graph_leiden_roaring(
-            ptr_, resolution, roaring_bytes.data(), roaring_bytes.size(), &buf, &num_comm, &q
+            ptr_, resolution, roaring_bytes.data(), roaring_bytes.size(), &buf.array, &buf.schema, &num_comm, &q
         ));
-        return {take_u32(buf), q};
+        return {buf.copy(), q};
     }
 
     [[nodiscard]] Graph filter_edges(float min_weight) const {
@@ -765,6 +822,7 @@ public:
         ));
     }
 
+    /// Rank an anchor neighborhood. JSON options accept an optional engine.
     [[nodiscard]] std::pair<std::string, Graph> context_subgraph_json(const std::string& opts_json) const {
         char* raw_json = nullptr;
         TgGraph* out_sub = nullptr;
@@ -774,6 +832,7 @@ public:
         return {std::move(res_json), Graph(out_sub)};
     }
 
+    /// Follow temporal paths. JSON options accept an optional engine.
     [[nodiscard]] std::pair<std::string, Graph> causal_subgraph_json(const std::string& opts_json) const {
         char* raw_json = nullptr;
         TgGraph* out_sub = nullptr;
@@ -785,6 +844,17 @@ public:
 
     void compact() {
         check_status(tg_graph_compact(ptr_));
+        refresh_stats();
+    }
+
+    // The schema is borrowed. Release the array only if ownership was not moved.
+    void remove_edges_by_id(ArrowArray* batch, const ArrowSchema* schema) {
+        check_status(tg_graph_remove_edges_by_id(ptr_, batch, schema));
+        refresh_stats();
+    }
+
+    void compact_disk(const std::string& ipc_path, const TgCancellation* cancel = nullptr) {
+        check_status(tg_graph_compact_disk(ptr_, ipc_path.c_str(), cancel));
         refresh_stats();
     }
 
@@ -849,21 +919,35 @@ public:
     }
 
     // Structural operators
-    [[nodiscard]] std::vector<std::tuple<uint32_t, uint32_t, float>> mst(
-        TgEngine engine = TG_ENGINE_DEFAULT
+    [[nodiscard]] std::string explain_mst_json(
+        TgEngine engine = TG_ENGINE_DEFAULT, const char* algorithm = nullptr
     ) const {
-        TgU32Buffer src{};
-        TgU32Buffer dst{};
-        TgF32Buffer weights{};
-        check_status(tg_graph_mst(ptr_, engine, &src, &dst, &weights));
+        char* raw = nullptr;
+        check_status(tg_graph_explain_mst_json(ptr_, engine, algorithm, &raw));
+        const std::unique_ptr<char, decltype(&tg_string_free)> owner(raw, &tg_string_free);
+        return std::string(raw);
+    }
+
+    [[nodiscard]] std::vector<std::tuple<uint32_t, uint32_t, float>> mst(
+        TgEngine engine = TG_ENGINE_DEFAULT, const char* algorithm = nullptr,
+        std::string* execution_json = nullptr
+    ) const {
+        detail::ArrowBatch batch;
+        char* raw = nullptr;
+        check_status(tg_graph_mst_run(ptr_, engine, algorithm, &batch.array, &batch.schema,
+                                      execution_json ? &raw : nullptr));
+        const std::unique_ptr<char, decltype(&tg_string_free)> owner(raw, &tg_string_free);
+        if (execution_json) *execution_json = raw;
+        const auto& array = batch.array;
         std::vector<std::tuple<uint32_t, uint32_t, float>> edges;
-        edges.reserve(src.len);
-        for (size_t i = 0; i < src.len; ++i) {
-            edges.emplace_back(src.data[i], dst.data[i], weights.data[i]);
+        if (array.length == 0) return edges;
+        const auto src = static_cast<const uint32_t*>(array.children[0]->buffers[1]);
+        const auto dst = static_cast<const uint32_t*>(array.children[1]->buffers[1]);
+        const auto weights = static_cast<const float*>(array.children[2]->buffers[1]);
+        edges.reserve(static_cast<size_t>(array.length));
+        for (int64_t i = 0; i < array.length; ++i) {
+            edges.emplace_back(src[i], dst[i], weights[i]);
         }
-        tg_u32_buffer_free(src);
-        tg_u32_buffer_free(dst);
-        tg_f32_buffer_free(weights);
         return edges;
     }
 
@@ -873,34 +957,39 @@ public:
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
         AStarResult result;
-        TgU32Buffer path{};
+        detail::NumericColumn<uint32_t> path{};
         check_status(
-            tg_graph_astar(ptr_, source, target, engine, &result.found, &result.distance, &path));
-        result.path = take_u32(path);
+            tg_graph_astar(ptr_, source, target, engine, &result.found, &result.distance, &path.array, &path.schema));
+        result.path = path.copy();
         return result;
     }
 
     [[nodiscard]] std::vector<uint32_t> articulation_points(
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
-        TgU32Buffer buf{};
-        check_status(tg_graph_articulation_points(ptr_, engine, &buf));
-        return take_u32(buf);
+        detail::NumericColumn<uint32_t> buf{};
+        check_status(tg_graph_articulation_points(ptr_, engine, &buf.array, &buf.schema));
+        return buf.copy();
     }
 
     [[nodiscard]] std::vector<std::pair<uint32_t, uint32_t>> bridges(
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
-        TgU32Buffer src{};
-        TgU32Buffer dst{};
-        check_status(tg_graph_bridges(ptr_, engine, &src, &dst));
-        std::vector<std::pair<uint32_t, uint32_t>> edges;
-        edges.reserve(src.len);
-        for (size_t i = 0; i < src.len; ++i) {
-            edges.emplace_back(src.data[i], dst.data[i]);
+        detail::NumericColumn<uint32_t> src{};
+        detail::NumericColumn<uint32_t> dst{};
+        check_status(tg_graph_bridges(ptr_, engine, &src.array, &src.schema, &dst.array, &dst.schema));
+        const auto src_values = src.values();
+        const auto dst_values = dst.values();
+        if (src_values.size() != dst_values.size()) {
+            throw std::runtime_error("inconsistent TideGraph edge columns");
         }
-        tg_u32_buffer_free(src);
-        tg_u32_buffer_free(dst);
+        std::vector<std::pair<uint32_t, uint32_t>> edges;
+        edges.reserve(src_values.size());
+        for (size_t i = 0; i < src_values.size(); ++i) {
+            edges.emplace_back(src_values[i], dst_values[i]);
+        }
+
+
         return edges;
     }
 
@@ -908,17 +997,17 @@ public:
         size_t k_samples = 0,
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
-        TgF32Buffer buf{};
-        check_status(tg_graph_harmonic_centrality(ptr_, k_samples, engine, &buf));
-        return take_f32(buf);
+        detail::NumericColumn<float> buf{};
+        check_status(tg_graph_harmonic_centrality(ptr_, k_samples, engine, &buf.array, &buf.schema));
+        return buf.copy();
     }
 
     [[nodiscard]] std::vector<float> clustering_coefficient(
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
-        TgF32Buffer buf{};
-        check_status(tg_graph_clustering_coefficient(ptr_, engine, &buf));
-        return take_f32(buf);
+        detail::NumericColumn<float> buf{};
+        check_status(tg_graph_clustering_coefficient(ptr_, engine, &buf.array, &buf.schema));
+        return buf.copy();
     }
 
     [[nodiscard]] BellmanFordResult bellman_ford(
@@ -926,13 +1015,13 @@ public:
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
         BellmanFordResult res;
-        TgF32Buffer dists{};
-        TgU32Buffer preds{};
+        detail::NumericColumn<float> dists{};
+        detail::NumericColumn<uint32_t> preds{};
         check_status(tg_graph_bellman_ford(
-            ptr_, source, engine, &res.has_negative_cycle, &dists, &preds
+            ptr_, source, engine, &res.has_negative_cycle, &dists.array, &dists.schema, &preds.array, &preds.schema
         ));
-        res.distances = take_f32(dists);
-        res.predecessors = take_u32(preds);
+        res.distances = dists.copy();
+        res.predecessors = preds.copy();
         return res;
     }
 
@@ -942,20 +1031,26 @@ public:
         size_t k = 5,
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
-        TgF32Buffer dists{};
-        TgU32Buffer offsets{};
-        TgU32Buffer nodes{};
+        detail::NumericColumn<float> dists{};
+        detail::NumericColumn<uint32_t> offsets{};
+        detail::NumericColumn<uint32_t> nodes{};
         check_status(tg_graph_k_shortest_paths(
-            ptr_, source, target, k, engine, &dists, &offsets, &nodes
+            ptr_, source, target, k, engine, &dists.array, &dists.schema, &offsets.array, &offsets.schema, &nodes.array, &nodes.schema
         ));
-        auto d_vec = take_f32(dists);
-        auto o_vec = take_u32(offsets);
-        auto n_vec = take_u32(nodes);
+        auto d_vec = dists.values();
+        auto o_vec = offsets.values();
+        auto n_vec = nodes.values();
+        if (o_vec.size() != d_vec.size() + 1 || o_vec.front() || o_vec.back() != n_vec.size()) {
+            throw std::runtime_error("inconsistent TideGraph path columns");
+        }
         std::vector<ShortestPath> out;
         out.reserve(d_vec.size());
         for (size_t i = 0; i < d_vec.size(); ++i) {
             uint32_t s = o_vec[i];
             uint32_t e = o_vec[i + 1];
+            if (e < s || e > n_vec.size()) {
+                throw std::runtime_error("invalid TideGraph path range");
+            }
             out.push_back(ShortestPath{
                 d_vec[i],
                 std::vector<uint32_t>(n_vec.begin() + s, n_vec.begin() + e)
@@ -969,11 +1064,11 @@ public:
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
         bool has_cyc = false;
-        TgU32Buffer cyc{};
+        detail::NumericColumn<uint32_t> cyc{};
         check_status(tg_graph_find_cycle(
-            ptr_, source.has_value(), source.value_or(0), engine, &has_cyc, &cyc
+            ptr_, source.has_value(), source.value_or(0), engine, &has_cyc, &cyc.array, &cyc.schema
         ));
-        auto nodes = take_u32(cyc);
+        auto nodes = cyc.copy();
         if (!has_cyc) {
             return std::nullopt;
         }
@@ -986,10 +1081,9 @@ public:
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
         MaxFlowResult res;
-        TgByteBuffer part{};
-        check_status(tg_graph_max_flow(ptr_, source, sink, engine, &res.max_flow, &part));
-        res.source_partition.assign(part.data, part.data + part.len);
-        tg_byte_buffer_free(part);
+        detail::NumericColumn<uint8_t> part{};
+        check_status(tg_graph_max_flow(ptr_, source, sink, engine, &res.max_flow, &part.array, &part.schema));
+        res.source_partition = part.copy();
         return res;
     }
 
@@ -997,17 +1091,23 @@ public:
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
         KTrussResult res;
-        TgU32Buffer src{};
-        TgU32Buffer dst{};
-        TgU32Buffer tr{};
-        check_status(tg_graph_k_truss(ptr_, engine, &res.max_truss, &src, &dst, &tr));
-        res.edges.reserve(src.len);
-        for (size_t i = 0; i < src.len; ++i) {
-            res.edges.push_back(TrussEdge{src.data[i], dst.data[i], tr.data[i]});
+        detail::NumericColumn<uint32_t> src{};
+        detail::NumericColumn<uint32_t> dst{};
+        detail::NumericColumn<uint32_t> tr{};
+        check_status(tg_graph_k_truss(ptr_, engine, &res.max_truss, &src.array, &src.schema, &dst.array, &dst.schema, &tr.array, &tr.schema));
+        const auto src_values = src.values();
+        const auto dst_values = dst.values();
+        const auto tr_values = tr.values();
+        if (src_values.size() != dst_values.size() || src_values.size() != tr_values.size()) {
+            throw std::runtime_error("inconsistent TideGraph edge columns");
         }
-        tg_u32_buffer_free(src);
-        tg_u32_buffer_free(dst);
-        tg_u32_buffer_free(tr);
+        res.edges.reserve(src_values.size());
+        for (size_t i = 0; i < src_values.size(); ++i) {
+            res.edges.push_back(TrussEdge{src_values[i], dst_values[i], tr_values[i]});
+        }
+
+
+
         return res;
     }
 
@@ -1017,9 +1117,9 @@ public:
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
         ColoringResult res;
-        TgU32Buffer cols{};
-        check_status(tg_graph_greedy_coloring(ptr_, engine, &res.num_colors, &cols));
-        res.colors = take_u32(cols);
+        detail::NumericColumn<uint32_t> cols{};
+        check_status(tg_graph_greedy_coloring(ptr_, engine, &res.num_colors, &cols.array, &cols.schema));
+        res.colors = cols.copy();
         return res;
     }
 
@@ -1032,7 +1132,7 @@ public:
         if (src_ids.size() != dst_ids.size()) {
             throw Error(TG_STATUS_INVALID_ARGUMENT, "link_prediction span lengths must match");
         }
-        TgF32Buffer scores{};
+        detail::NumericColumn<float> scores{};
         check_status(tg_graph_link_prediction(
             ptr_,
             src_ids.empty() ? nullptr : src_ids.data(),
@@ -1040,9 +1140,9 @@ public:
             src_ids.size(),
             metric,
             engine,
-            &scores
+            &scores.array, &scores.schema
         ));
-        return take_f32(scores);
+        return scores.copy();
     }
 
     [[nodiscard]] MatchingResult max_weight_matching(
@@ -1050,19 +1150,25 @@ public:
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
         MatchingResult res;
-        TgU32Buffer src{};
-        TgU32Buffer dst{};
-        TgF32Buffer wts{};
+        detail::NumericColumn<uint32_t> src{};
+        detail::NumericColumn<uint32_t> dst{};
+        detail::NumericColumn<float> wts{};
         check_status(tg_graph_max_weight_matching(
-            ptr_, max_cardinality, engine, &res.total_weight, &src, &dst, &wts
+            ptr_, max_cardinality, engine, &res.total_weight, &src.array, &src.schema, &dst.array, &dst.schema, &wts.array, &wts.schema
         ));
-        res.pairs.reserve(src.len);
-        for (size_t i = 0; i < src.len; ++i) {
-            res.pairs.emplace_back(src.data[i], dst.data[i], wts.data[i]);
+        const auto src_values = src.values();
+        const auto dst_values = dst.values();
+        const auto wts_values = wts.values();
+        if (src_values.size() != dst_values.size() || src_values.size() != wts_values.size()) {
+            throw std::runtime_error("inconsistent TideGraph edge columns");
         }
-        tg_u32_buffer_free(src);
-        tg_u32_buffer_free(dst);
-        tg_f32_buffer_free(wts);
+        res.pairs.reserve(src_values.size());
+        for (size_t i = 0; i < src_values.size(); ++i) {
+            res.pairs.emplace_back(src_values[i], dst_values[i], wts_values[i]);
+        }
+
+
+
         return res;
     }
 
@@ -1072,26 +1178,32 @@ public:
         std::span<const uint32_t> terminals,
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
-        TgU32Buffer src{};
-        TgU32Buffer dst{};
-        TgF32Buffer wts{};
+        detail::NumericColumn<uint32_t> src{};
+        detail::NumericColumn<uint32_t> dst{};
+        detail::NumericColumn<float> wts{};
         check_status(tg_graph_steiner_tree(
             ptr_,
             terminals.empty() ? nullptr : terminals.data(),
             terminals.size(),
             engine,
-            &src,
-            &dst,
-            &wts
+            &src.array, &src.schema,
+            &dst.array, &dst.schema,
+            &wts.array, &wts.schema
         ));
-        std::vector<std::tuple<uint32_t, uint32_t, float>> edges;
-        edges.reserve(src.len);
-        for (size_t i = 0; i < src.len; ++i) {
-            edges.emplace_back(src.data[i], dst.data[i], wts.data[i]);
+        const auto src_values = src.values();
+        const auto dst_values = dst.values();
+        const auto wts_values = wts.values();
+        if (src_values.size() != dst_values.size() || src_values.size() != wts_values.size()) {
+            throw std::runtime_error("inconsistent TideGraph edge columns");
         }
-        tg_u32_buffer_free(src);
-        tg_u32_buffer_free(dst);
-        tg_f32_buffer_free(wts);
+        std::vector<std::tuple<uint32_t, uint32_t, float>> edges;
+        edges.reserve(src_values.size());
+        for (size_t i = 0; i < src_values.size(); ++i) {
+            edges.emplace_back(src_values[i], dst_values[i], wts_values[i]);
+        }
+
+
+
         return edges;
     }
 
@@ -1125,14 +1237,20 @@ public:
         const std::string& spec_json,
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
-        TgF32Buffer states{};
+        detail::NumericColumn<float> states{};
         size_t channels = 1;
         uint32_t iters = 0;
         float res = 0.0f;
         check_status(tg_graph_propagate_json(
-            ptr_, spec_json.c_str(), engine, &states, &channels, &iters, &res
+            ptr_, spec_json.c_str(), engine, &states.array, &states.schema, &channels, &iters, &res
         ));
-        return PropagateResult{take_f32(states), channels, iters, res};
+        return PropagateResult{states.copy(), channels, iters, res};
+    }
+
+    /// One group per internal node ID. Missing probability denotes no dyads.
+    [[nodiscard]] SbmFitResult sbm_fit(std::span<const uint32_t> labels, uint32_t group_count,
+                                       const std::string& method, TgEngine engine = TG_ENGINE_DEFAULT) const {
+        return detail::sbm_fit(ptr_, labels, group_count, method, engine);
     }
 
     /// Fit an Exponential Random Graph Model (`ERGM`) from JSON `ErgmFitOpts` (`exact_mple`,
@@ -1173,18 +1291,6 @@ public:
     }
 
 private:
-    static std::vector<float> take_f32(TgF32Buffer buf) {
-        std::vector<float> out(buf.data, buf.data + buf.len);
-        tg_f32_buffer_free(buf);
-        return out;
-    }
-
-    static std::vector<uint32_t> take_u32(TgU32Buffer buf) {
-        std::vector<uint32_t> out(buf.data, buf.data + buf.len);
-        tg_u32_buffer_free(buf);
-        return out;
-    }
-
     void refresh_stats() {
         if (!ptr_) return;
         check_status(tg_graph_stats(ptr_, &num_nodes_, &num_edges_, &directed_, &density_));
@@ -1195,6 +1301,35 @@ private:
     size_t num_edges_{0};
     bool directed_{true};
     double density_{0.0};
+};
+
+struct BuildOpts {
+    size_t top_k{32};
+    std::optional<float> threshold_tau{};
+    size_t tile_nodes{0};
+    std::string neighbors{"directed"};
+    std::string work_dir{};
+    std::string out_dir{};
+    bool return_disk_scanned{false};
+    TgEngine engine{TG_ENGINE_DEFAULT};
+
+    // All three C strings borrow this object for the duration of the call.
+    [[nodiscard]] TgBuildOptions as_c(float default_tau) const & {
+        auto borrowed = [](const std::string& value) {
+            if (value.find('\0') != std::string::npos) {
+                throw std::invalid_argument("embedded NUL in build options");
+            }
+            return value.empty() ? nullptr : value.c_str();
+        };
+        TgBuildOptions o = TG_BUILD_OPTIONS_INIT(top_k, threshold_tau.value_or(default_tau));
+        o.tile_nodes = tile_nodes;
+        o.neighbors = borrowed(neighbors);
+        o.work_dir = borrowed(work_dir);
+        o.out_dir = borrowed(out_dir);
+        if (return_disk_scanned) o.flags |= TG_BUILD_DISK_OUTPUT;
+        return o;
+    }
+    TgBuildOptions as_c(float) const && = delete;
 };
 
 class FeatureSet {
@@ -1220,28 +1355,18 @@ public:
     }
 
     /// Build an exact Top-K Jaccard similarity graph via lossless PPJoin prefix pruning.
-    [[nodiscard]] Graph build_jaccard(
-        size_t top_k = 32,
-        float threshold_tau = 0.30f,
-        const std::string& out_dir = "",
-        TgEngine engine = TG_ENGINE_DEFAULT
-    ) const {
+    [[nodiscard]] Graph build_jaccard(const BuildOpts& opts = {}) const {
         TgGraph* out = nullptr;
-        const char* out_c = out_dir.empty() ? nullptr : out_dir.c_str();
-        check_status(tg_build_jaccard(ptr_, top_k, threshold_tau, out_c, engine, &out));
+        const auto raw = opts.as_c(0.30f);
+        check_status(tg_build_jaccard(ptr_, &raw, opts.engine, &out));
         return Graph(out);
     }
 
     /// Build an approximate Top-K Jaccard similarity graph using 64-byte DOPH MinHash sketches.
-    [[nodiscard]] Graph build_minhash(
-        size_t top_k = 32,
-        float threshold_tau = 0.30f,
-        const std::string& out_dir = "",
-        TgEngine engine = TG_ENGINE_DEFAULT
-    ) const {
+    [[nodiscard]] Graph build_minhash(const BuildOpts& opts = {}) const {
         TgGraph* out = nullptr;
-        const char* out_c = out_dir.empty() ? nullptr : out_dir.c_str();
-        check_status(tg_build_minhash(ptr_, top_k, threshold_tau, out_c, engine, &out));
+        const auto raw = opts.as_c(0.30f);
+        check_status(tg_build_minhash(ptr_, &raw, opts.engine, &out));
         return Graph(out);
     }
 
@@ -1252,14 +1377,12 @@ public:
         float tol_l1 = 1e-6f,
         TgEngine engine = TG_ENGINE_DEFAULT
     ) const {
-        TgF32Buffer ns{}, fs{};
+        detail::NumericColumn<float> ns{}, fs{};
         check_status(tg_features_implicit_ppr(
-            ptr_, seeds.data(), seeds.size(), alpha, max_iters, tol_l1, engine, &ns, &fs
+            ptr_, seeds.data(), seeds.size(), alpha, max_iters, tol_l1, engine, &ns.array, &ns.schema, &fs.array, &fs.schema
         ));
-        std::vector<float> node_v(ns.data, ns.data + ns.len);
-        std::vector<float> feat_v(fs.data, fs.data + fs.len);
-        tg_f32_buffer_free(ns);
-        tg_f32_buffer_free(fs);
+        auto node_v = ns.copy();
+        auto feat_v = fs.copy();
         return {std::move(node_v), std::move(feat_v)};
     }
 
@@ -1292,28 +1415,18 @@ public:
     }
 
     /// Build an exact `f32` brute-force tiled Top-K Cosine KNN graph.
-    [[nodiscard]] Graph build_cosine_knn(
-        size_t top_k = 32,
-        float threshold_tau = 0.45f,
-        const std::string& out_dir = "",
-        TgEngine engine = TG_ENGINE_DEFAULT
-    ) const {
+    [[nodiscard]] Graph build_cosine_knn(const BuildOpts& opts = {}) const {
         TgGraph* out = nullptr;
-        const char* out_c = out_dir.empty() ? nullptr : out_dir.c_str();
-        check_status(tg_build_cosine_knn(ptr_, top_k, threshold_tau, out_c, engine, &out));
+        const auto raw = opts.as_c(0.45f);
+        check_status(tg_build_cosine_knn(ptr_, &raw, opts.engine, &out));
         return Graph(out);
     }
 
     /// Build an IEEE-754 `f16` half-precision quantized approximate Top-K Cosine KNN graph.
-    [[nodiscard]] Graph build_cosine_knn_f16(
-        size_t top_k = 32,
-        float threshold_tau = 0.45f,
-        const std::string& out_dir = "",
-        TgEngine engine = TG_ENGINE_DEFAULT
-    ) const {
+    [[nodiscard]] Graph build_cosine_knn_f16(const BuildOpts& opts = {}) const {
         TgGraph* out = nullptr;
-        const char* out_c = out_dir.empty() ? nullptr : out_dir.c_str();
-        check_status(tg_build_cosine_knn_f16(ptr_, top_k, threshold_tau, out_c, engine, &out));
+        const auto raw = opts.as_c(0.45f);
+        check_status(tg_build_cosine_knn_f16(ptr_, &raw, opts.engine, &out));
         return Graph(out);
     }
 
@@ -1336,11 +1449,9 @@ private:
     return Graph(out);
 }
 
-[[nodiscard]] inline Graph import_csv(
-    const std::string& csv_path,
-    const CsvEdgeOpts& opts
-) {
-    TgCsvEdgeOptions c_opts{};
+namespace detail {
+inline TgCsvEdgeOptions csv_options(const CsvEdgeOpts& opts) {
+    TgCsvEdgeOptions c_opts = TG_CSV_EDGE_OPTIONS_INIT;
     c_opts.has_header = opts.has_header;
     c_opts.delimiter = static_cast<uint8_t>(opts.delimiter);
     c_opts.directed = opts.directed;
@@ -1352,53 +1463,70 @@ private:
     c_opts.nodes_has_header = opts.nodes_has_header;
     c_opts.chunk_nodes = opts.chunk_nodes;
     c_opts.cache_dir = opts.cache_dir.empty() ? nullptr : opts.cache_dir.c_str();
+    c_opts.timestamp_col = opts.timestamp_col.empty() ? nullptr : opts.timestamp_col.c_str();
+    c_opts.mode = opts.mode.c_str();
+    return c_opts;
+}
+} // namespace detail
+
+[[nodiscard]] inline std::string preflight_csv_json(
+    const std::string& csv_path, const CsvEdgeOpts& opts = {}
+) {
+    const auto c_opts = detail::csv_options(opts);
+    char* raw = nullptr;
+    check_status(tg_preflight_csv_json(csv_path.c_str(), &c_opts, &raw));
+    const std::unique_ptr<char, decltype(&tg_string_free)> owner(raw, &tg_string_free);
+    return raw ? std::string{raw} : std::string{};
+}
+
+[[nodiscard]] inline Graph import_csv(
+    const std::string& csv_path,
+    const CsvEdgeOpts& opts
+) {
+    const auto c_opts = detail::csv_options(opts);
     TgGraph* out = nullptr;
     check_status(tg_import_csv_ex(csv_path.c_str(), &c_opts, &out));
     return Graph(out);
 }
 
-[[nodiscard]] inline Graph scan_csv(
-    const std::string& csv_path,
-    const CsvEdgeOpts& opts = {}
+struct CatalogOpts {
+    std::string mode = "auto";
+    size_t chunk_nodes = 0;
+    std::optional<size_t> host_limit_bytes = std::nullopt;
+};
+
+namespace detail {
+inline TgCatalogOptions catalog_options(const CatalogOpts& opts) {
+    TgCatalogOptions out = TG_CATALOG_OPTIONS_INIT;
+    out.mode = opts.mode.c_str();
+    out.chunk_nodes = opts.chunk_nodes;
+    if (opts.host_limit_bytes.has_value()) out.flags |= TG_IMPORT_HOST_LIMIT;
+    out.host_limit_bytes = opts.host_limit_bytes.value_or(0);
+    return out;
+}
+} // namespace detail
+
+[[nodiscard]] inline std::string preflight_catalog_json(
+    const std::string& path, const std::string& format, const CatalogOpts& opts = {}
 ) {
-    TgCsvEdgeOptions c_opts{};
-    c_opts.has_header = opts.has_header;
-    c_opts.delimiter = static_cast<uint8_t>(opts.delimiter);
-    c_opts.directed = opts.directed;
-    c_opts.src_col = opts.src_col.empty() ? nullptr : opts.src_col.c_str();
-    c_opts.dst_col = opts.dst_col.empty() ? nullptr : opts.dst_col.c_str();
-    c_opts.weight_col = opts.weight_col.empty() ? nullptr : opts.weight_col.c_str();
-    c_opts.nodes_csv_path = opts.nodes_csv_path.empty() ? nullptr : opts.nodes_csv_path.c_str();
-    c_opts.node_col = opts.node_col.empty() ? nullptr : opts.node_col.c_str();
-    c_opts.nodes_has_header = opts.nodes_has_header;
-    c_opts.chunk_nodes = opts.chunk_nodes;
-    c_opts.cache_dir = opts.cache_dir.empty() ? nullptr : opts.cache_dir.c_str();
+    const auto options = detail::catalog_options(opts);
+    char* raw = nullptr;
+    check_status(tg_preflight_catalog_json(path.c_str(), format.c_str(), &options, &raw));
+    const std::unique_ptr<char, decltype(&tg_string_free)> owner(raw, &tg_string_free);
+    return raw ? std::string{raw} : std::string{};
+}
+
+[[nodiscard]] inline Graph import_graphar(const std::string& root_dir, const CatalogOpts& opts = {}) {
+    const auto options = detail::catalog_options(opts);
     TgGraph* out = nullptr;
-    check_status(tg_scan_csv(csv_path.c_str(), &c_opts, &out));
+    check_status(tg_import_graphar(root_dir.c_str(), &options, &out));
     return Graph(out);
 }
 
-[[nodiscard]] inline Graph import_graphar(const std::string& root_dir) {
+[[nodiscard]] inline Graph import_ipc(const std::string& ipc_path, const CatalogOpts& opts = {}) {
+    const auto options = detail::catalog_options(opts);
     TgGraph* out = nullptr;
-    check_status(tg_import_graphar(root_dir.c_str(), &out));
-    return Graph(out);
-}
-
-[[nodiscard]] inline Graph import_ipc_mmap(const std::string& ipc_path) {
-    TgGraph* out = nullptr;
-    check_status(tg_import_ipc_mmap(ipc_path.c_str(), &out));
-    return Graph(out);
-}
-
-[[nodiscard]] inline Graph scan_graphar(const std::string& root_dir) {
-    TgGraph* out = nullptr;
-    check_status(tg_scan_graphar(root_dir.c_str(), &out));
-    return Graph(out);
-}
-
-[[nodiscard]] inline Graph scan_ipc(const std::string& ipc_path, size_t chunk_nodes = 250000) {
-    TgGraph* out = nullptr;
-    check_status(tg_scan_ipc(ipc_path.c_str(), chunk_nodes, &out));
+    check_status(tg_import_ipc(ipc_path.c_str(), &options, &out));
     return Graph(out);
 }
 
@@ -1438,21 +1566,33 @@ private:
     return Graph(out);
 }
 
-[[nodiscard]] inline Graph import_arrow_batch(
-    ArrowArray* batch_array,
-    ArrowSchema* batch_schema,
-    const std::string& src_col = "src",
-    const std::string& dst_col = "dst",
-    const std::string& weight_col = "",
-    const std::string& timestamp_col = "",
-    bool directed = true
+// Each call consumes its own exported array. The schema remains caller-owned.
+[[nodiscard]] inline std::string preflight_arrow_json(
+    ArrowArray* batch, const ArrowSchema* schema, const ArrowEdgeOpts& opts = {}
 ) {
+    auto options = detail::arrow_options(opts);
+    char* raw = nullptr;
+    check_status(tg_preflight_arrow_json(batch, schema, &options, &raw));
+    const std::unique_ptr<char, decltype(&tg_string_free)> owner(raw, &tg_string_free);
+    return raw ? std::string{raw} : std::string{};
+}
+
+[[nodiscard]] inline Graph import_arrow_batch(
+    ArrowArray* batch, const ArrowSchema* schema, const ArrowEdgeOpts& opts = {}
+) {
+    auto options = detail::arrow_options(opts);
     TgGraph* out = nullptr;
-    const char* w_c = weight_col.empty() ? nullptr : weight_col.c_str();
-    const char* t_c = timestamp_col.empty() ? nullptr : timestamp_col.c_str();
-    check_status(tg_import_arrow_batch(
-        batch_array, batch_schema, src_col.c_str(), dst_col.c_str(), w_c, t_c, directed, &out
-    ));
+    check_status(tg_import_arrow_batch(batch, schema, &options, &out));
+    return Graph(out);
+}
+
+// Borrow the slot. After transfer the producer's release pointer is null.
+[[nodiscard]] inline Graph import_arrow_stream(
+    ArrowArrayStream* stream, const ArrowEdgeOpts& opts = {}
+) {
+    auto options = detail::arrow_options(opts);
+    TgGraph* out = nullptr;
+    check_status(tg_import_arrow_stream(stream, &options, &out));
     return Graph(out);
 }
 
@@ -1469,26 +1609,9 @@ private:
     return Graph(out);
 }
 
-[[nodiscard]] inline FeatureSet load_features_csv(
-    const std::string& csv_path,
-    bool has_header = true,
-    char delimiter = ',',
-    char item_sep = '|',
-    bool weighted_idf = true
-) {
-    TgFeatureSet* out = nullptr;
-    check_status(tg_load_features_csv(
-        csv_path.c_str(), has_header, static_cast<uint8_t>(delimiter),
-        static_cast<uint8_t>(item_sep), weighted_idf, &out
-    ));
-    return FeatureSet(out);
-}
-
-[[nodiscard]] inline FeatureSet load_features_csv(
-    const std::string& csv_path,
-    const CsvFeatureOpts& opts
-) {
-    TgCsvFeatureOptions c_opts{};
+namespace detail {
+inline TgFeatureLoadOptions feature_options(const FeatureLoadOpts& opts) {
+    TgFeatureLoadOptions c_opts = TG_FEATURE_LOAD_OPTIONS_INIT;
     c_opts.has_header = opts.has_header;
     c_opts.delimiter = static_cast<uint8_t>(opts.delimiter);
     c_opts.item_sep = static_cast<uint8_t>(opts.item_sep);
@@ -1497,39 +1620,28 @@ private:
     c_opts.features_col = opts.features_col.empty() ? nullptr : opts.features_col.c_str();
     c_opts.tile_nodes = opts.tile_nodes;
     c_opts.cache_dir = opts.cache_dir.empty() ? nullptr : opts.cache_dir.c_str();
-    TgFeatureSet* out = nullptr;
-    check_status(tg_load_features_csv_ex(csv_path.c_str(), &c_opts, &out));
-    return FeatureSet(out);
+    c_opts.mode = opts.mode.c_str();
+    if (opts.host_limit_bytes.has_value()) c_opts.flags |= TG_IMPORT_HOST_LIMIT;
+    c_opts.host_limit_bytes = opts.host_limit_bytes.value_or(0);
+    return c_opts;
 }
+}  // namespace detail
 
-[[nodiscard]] inline FeatureSet scan_features_csv(
-    const std::string& csv_path,
-    const CsvFeatureOpts& opts = {}
+[[nodiscard]] inline FeatureSet load_features_csv(
+    const std::string& path, const FeatureLoadOpts& opts = {}
 ) {
-    TgCsvFeatureOptions c_opts{};
-    c_opts.has_header = opts.has_header;
-    c_opts.delimiter = static_cast<uint8_t>(opts.delimiter);
-    c_opts.item_sep = static_cast<uint8_t>(opts.item_sep);
-    c_opts.weighted_idf = opts.weighted_idf;
-    c_opts.node_col = opts.node_col.empty() ? nullptr : opts.node_col.c_str();
-    c_opts.features_col = opts.features_col.empty() ? nullptr : opts.features_col.c_str();
-    c_opts.tile_nodes = opts.tile_nodes;
-    c_opts.cache_dir = opts.cache_dir.empty() ? nullptr : opts.cache_dir.c_str();
+    auto c_opts = detail::feature_options(opts);
     TgFeatureSet* out = nullptr;
-    check_status(tg_scan_features_csv(csv_path.c_str(), &c_opts, &out));
+    check_status(tg_load_features_csv(path.c_str(), &c_opts, &out));
     return FeatureSet(out);
 }
 
 [[nodiscard]] inline FeatureSet load_features_parquet(
-    const std::string& parquet_path,
-    const std::string& node_col,
-    const std::string& features_col,
-    bool weighted_idf = true
+    const std::string& path, const FeatureLoadOpts& opts = {}
 ) {
+    auto c_opts = detail::feature_options(opts);
     TgFeatureSet* out = nullptr;
-    check_status(tg_load_features_parquet(
-        parquet_path.c_str(), node_col.c_str(), features_col.c_str(), weighted_idf, &out
-    ));
+    check_status(tg_load_features_parquet(path.c_str(), &c_opts, &out));
     return FeatureSet(out);
 }
 
@@ -1562,38 +1674,42 @@ private:
     return Graph(out);
 }
 
+namespace detail {
+inline TgPgEdgeOptions pg_options(const PgEdgeOpts& opts) {
+    TgPgEdgeOptions out = TG_PG_EDGE_OPTIONS_INIT;
+    out.directed = opts.directed;
+    out.direct_node_ids = opts.direct_node_ids;
+    out.num_nodes_hint = opts.num_nodes_hint;
+    out.nodes_query = opts.nodes_query.empty() ? nullptr : opts.nodes_query.c_str();
+    out.chunk_nodes = opts.chunk_nodes;
+    out.cache_dir = opts.cache_dir.empty() ? nullptr : opts.cache_dir.c_str();
+    out.mode = opts.mode.c_str();
+    if (opts.host_limit_bytes.has_value()) out.flags |= TG_IMPORT_HOST_LIMIT;
+    out.host_limit_bytes = opts.host_limit_bytes.value_or(0);
+    if (opts.scratch_limit_bytes.has_value()) out.flags |= TG_IMPORT_SCRATCH_LIMIT;
+    out.scratch_limit_bytes = opts.scratch_limit_bytes.value_or(0);
+    return out;
+}
+} // namespace detail
+
 [[nodiscard]] inline Graph import_pg(
-    const std::string& dsn,
-    const std::string& query,
-    const PgEdgeOpts& opts
+    const std::string& dsn, const std::string& query, const PgEdgeOpts& opts
 ) {
-    TgPgEdgeOptions c_opts{};
-    c_opts.directed = opts.directed;
-    c_opts.direct_node_ids = opts.direct_node_ids;
-    c_opts.num_nodes_hint = opts.num_nodes_hint;
-    c_opts.nodes_query = opts.nodes_query.empty() ? nullptr : opts.nodes_query.c_str();
-    c_opts.chunk_nodes = opts.chunk_nodes;
-    c_opts.cache_dir = opts.cache_dir.empty() ? nullptr : opts.cache_dir.c_str();
+    const auto options = detail::pg_options(opts);
     TgGraph* out = nullptr;
-    check_status(tg_import_pg_ex(dsn.c_str(), query.c_str(), &c_opts, &out));
+    check_status(tg_import_pg_ex(dsn.c_str(), query.c_str(), &options, &out));
     return Graph(out);
 }
 
-[[nodiscard]] inline Graph scan_pg(
-    const std::string& dsn,
-    const std::string& query,
-    const PgEdgeOpts& opts = {}
+[[nodiscard]] inline std::string preflight_pg_json(
+    const std::string& dsn, const std::string& query, const PgEdgeOpts& opts = {},
+    uint32_t explain_timeout_ms = 0
 ) {
-    TgPgEdgeOptions c_opts{};
-    c_opts.directed = opts.directed;
-    c_opts.direct_node_ids = opts.direct_node_ids;
-    c_opts.num_nodes_hint = opts.num_nodes_hint;
-    c_opts.nodes_query = opts.nodes_query.empty() ? nullptr : opts.nodes_query.c_str();
-    c_opts.chunk_nodes = opts.chunk_nodes;
-    c_opts.cache_dir = opts.cache_dir.empty() ? nullptr : opts.cache_dir.c_str();
-    TgGraph* out = nullptr;
-    check_status(tg_scan_pg(dsn.c_str(), query.c_str(), &c_opts, &out));
-    return Graph(out);
+    const auto options = detail::pg_options(opts);
+    char* out = nullptr;
+    check_status(tg_preflight_pg_json(dsn.c_str(), query.c_str(), &options, explain_timeout_ms, &out));
+    const std::unique_ptr<char, decltype(&tg_string_free)> owner(out, &tg_string_free);
+    return out ? std::string{out} : std::string{};
 }
 
 [[nodiscard]] inline VectorSet load_vectors_pg(
@@ -1665,12 +1781,11 @@ private:
 }
 
 [[nodiscard]] inline std::vector<uint32_t> decode_roaring(std::span<const uint8_t> roaring_bytes) {
-    TgU32Buffer buf{};
+    detail::NumericColumn<uint32_t> buf{};
     check_status(tg_decode_roaring(
-        roaring_bytes.empty() ? nullptr : roaring_bytes.data(), roaring_bytes.size(), &buf
+        roaring_bytes.empty() ? nullptr : roaring_bytes.data(), roaring_bytes.size(), &buf.array, &buf.schema
     ));
-    std::vector<uint32_t> out(buf.data, buf.data + buf.len);
-    tg_u32_buffer_free(buf);
+    auto out = buf.copy();
     return out;
 }
 
@@ -1702,12 +1817,11 @@ public:
         for (const auto& k : keys) {
             ptrs.push_back(k.c_str());
         }
-        TgU32Buffer buf{};
+        detail::NumericColumn<uint32_t> buf{};
         check_status(tg_meta_intern_nodes(
-            ptr_, ptrs.empty() ? nullptr : ptrs.data(), ptrs.size(), &buf
+            ptr_, ptrs.empty() ? nullptr : ptrs.data(), ptrs.size(), &buf.array, &buf.schema
         ));
-        std::vector<uint32_t> out(buf.data, buf.data + buf.len);
-        tg_u32_buffer_free(buf);
+        auto out = buf.copy();
         return out;
     }
 
@@ -1762,12 +1876,11 @@ public:
         for (const auto& k : keys) {
             ptrs.push_back(k.c_str());
         }
-        TgU32Buffer buf{};
+        detail::NumericColumn<uint32_t> buf{};
         check_status(tg_meta_intern_space_nodes(
-            ptr_, space_id.c_str(), ptrs.empty() ? nullptr : ptrs.data(), ptrs.size(), &buf
+            ptr_, space_id.c_str(), ptrs.empty() ? nullptr : ptrs.data(), ptrs.size(), &buf.array, &buf.schema
         ));
-        std::vector<uint32_t> out(buf.data, buf.data + buf.len);
-        tg_u32_buffer_free(buf);
+        auto out = buf.copy();
         return out;
     }
 
@@ -1895,11 +2008,9 @@ public:
         uint32_t max_iters = 50,
         float tol_l1 = 1e-6f
     ) const {
-        TgF32Buffer scores{};
-        check_status(tg_implicit_graph_pagerank(ptr_, nullptr, 0, alpha, max_iters, tol_l1, &scores));
-        std::vector<float> out(scores.data, scores.data + scores.len);
-        tg_f32_buffer_free(scores);
-        return out;
+        detail::NumericColumn<float> scores;
+        check_status(tg_implicit_graph_pagerank(ptr_, nullptr, 0, alpha, max_iters, tol_l1, &scores.array, &scores.schema));
+        return scores.copy();
     }
 
     [[nodiscard]] std::vector<float> ppr(
@@ -1908,26 +2019,20 @@ public:
         uint32_t max_iters = 50,
         float tol_l1 = 1e-6f
     ) const {
-        TgF32Buffer scores{};
+        detail::NumericColumn<float> scores;
         check_status(tg_implicit_graph_pagerank(
-            ptr_, seeds.data(), seeds.size(), alpha, max_iters, tol_l1, &scores
+            ptr_, seeds.data(), seeds.size(), alpha, max_iters, tol_l1, &scores.array, &scores.schema
         ));
-        std::vector<float> out(scores.data, scores.data + scores.len);
-        tg_f32_buffer_free(scores);
-        return out;
+        return scores.copy();
     }
 
     [[nodiscard]] std::pair<std::vector<float>, std::vector<float>> hits(
         uint32_t max_iters = 50,
         float tol = 1e-6f
     ) const {
-        TgF32Buffer h{}, a{};
-        check_status(tg_implicit_graph_hits(ptr_, max_iters, tol, &h, &a));
-        std::vector<float> hv(h.data, h.data + h.len);
-        std::vector<float> av(a.data, a.data + a.len);
-        tg_f32_buffer_free(h);
-        tg_f32_buffer_free(a);
-        return {std::move(hv), std::move(av)};
+        detail::NumericColumn<float> h, a;
+        check_status(tg_implicit_graph_hits(ptr_, max_iters, tol, &h.array, &h.schema, &a.array, &a.schema));
+        return {h.copy(), a.copy()};
     }
 
     [[nodiscard]] Graph materialize_topk(size_t top_k = 16, float threshold_tau = 0.0f) const {
@@ -1943,10 +2048,18 @@ private:
 [[nodiscard]] inline Graph build_from_kernel_json(
     const std::string& nodes_json,
     const std::string& spec_json,
-    TgEngine engine = TG_ENGINE_DEFAULT
+    TgEngine engine = TG_ENGINE_DEFAULT,
+    const std::string& out_dir = {},
+    const std::string& work_dir = {}
 ) {
     TgGraph* out = nullptr;
-    check_status(tg_build_from_kernel_json(nodes_json.c_str(), spec_json.c_str(), engine, &out));
+    for (const auto* value : {&nodes_json, &spec_json, &out_dir, &work_dir}) {
+        if (value->find('\0') != std::string::npos) {
+            throw std::invalid_argument("embedded NUL in rule input or path");
+        }
+    }
+    check_status(tg_build_edges_json(nodes_json.c_str(), spec_json.c_str(), engine,
+                                     out_dir.c_str(), work_dir.c_str(), &out));
     return Graph(out);
 }
 
