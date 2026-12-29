@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import importlib
 import re
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import pytest
 
@@ -12,6 +12,39 @@ import tidegraph as tg
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+def test_parallel_edges_and_multiple_loops() -> None:
+    edges = [(0, 1, 1.0), (0, 1, 2.0), (1, 1, 1.0), (1, 1, 2.0)]
+    for directed, entries in [(True, 4), (False, 6)]:
+        g = tg.import_edges(edges, directed=directed, num_nodes=3)
+        assert (g.num_edges, g.logical_num_edges, g.num_self_loops) == (entries, 4, 2)
+
+
+def test_directed_triangle_results_survive_lazy_source(tmp_path: Path) -> None:
+    edges = [
+        (4, 0, 3.0),
+        (0, 4, 2.0),
+        (0, 4, 1.0),
+        (0, 2, 4.0),
+        (2, 4, 1.0),
+        (4, 4, 9.0),
+        (4, 1, 1.0),
+    ]
+    graph = tg.import_edges(edges, directed=True, num_nodes=6)
+    path = str(tmp_path / "cross_chunk")
+    graph.export_graphar(path, chunk_nodes=2)
+    lazy = tg.import_graphar(path, mode="lazy")
+    tri = lazy.triangles(engine="cpu")
+    assert tri == graph.triangles(engine="cpu")
+    assert lazy.clustering_coefficient(engine="cpu") == tri.local_clustering
+    del lazy
+    assert tri.total_triangles == 1
+    assert tri.per_node_triangles == [1, 0, 1, 0, 1, 0]
+    for actual, expected in zip(tri.local_clustering, [1, 0, 1, 0, 1 / 3, 0], strict=True):
+        assert abs(actual - expected) < 1e-6
+    assert abs(tri.average_clustering - 7 / 18) < 1e-12
+    assert abs(tri.transitivity - 3 / 5) < 1e-12
 
 
 def test_version_and_in_memory_analytics(tmp_path: Path) -> None:
@@ -48,14 +81,40 @@ def test_version_and_in_memory_analytics(tmp_path: Path) -> None:
         assert betw[2] > betw[0]
         assert betw[3] > betw[4]
 
-    # Out-of-core GraphAr export & <1 MB lazy scan_graphar parity
+    # Out-of-core GraphAr export & lazy import_graphar parity
     gar_dir = tmp_path / "toy.graphar"
     g.export_graphar(str(gar_dir), chunk_nodes=3)
-    scanned = tg.scan_graphar(str(gar_dir))
+    scanned = tg.import_graphar(str(gar_dir), mode="lazy")
     assert scanned.is_disk_scanned
     assert scanned.num_nodes == 6
     sub = scanned.subgraph(seeds=[0], hops=1)
     assert sub.num_nodes == 3
+
+
+def test_top_k_neighbor_choices_across_builders(tmp_path: Path) -> None:
+    vectors = tg.load_vectors([1.0] * 4, dim=1)
+    features = tg.encode_features_slice(
+        node_names=["a", "b", "c", "d"], feature_sets=[["same"]] * 4, weighted_idf=False
+    )
+    for build in (vectors.build_cosine_knn, features.build_jaccard, features.build_minhash):
+        directed = build(top_k=1, tile_nodes=2, engine="cpu")
+        assert directed.is_directed and directed.num_edges == 4
+        mutual = build(top_k=1, tile_nodes=2, neighbors="mutual", engine="cpu")
+        assert not mutual.is_directed and mutual.logical_num_edges == 1
+        assert mutual.has_edge(0, 1) and mutual.has_edge(1, 0)
+        union = build(
+            top_k=1,
+            tile_nodes=2,
+            neighbors="union",
+            out_dir=str(tmp_path / build.__name__),
+            return_disk_scanned=True,
+            engine="cpu",
+        )
+        assert not union.is_directed and union.is_disk_scanned
+        assert (union.num_edges, union.logical_num_edges, union.num_self_loops) == (6, 3, 0)
+        assert union.has_edge(0, 3) and not mutual.has_edge(0, 3)
+    with pytest.raises(tg.InvalidArgumentError, match="neighbors"):
+        vectors.native_handle.build_cosine_knn(neighbors="bad")
 
 
 def test_feature_jaccard_and_dense_cosine_knn() -> None:
@@ -143,7 +202,7 @@ def test_bulk_bytes_input_and_csr_buffers() -> None:
     assert knn.num_nodes == 2
 
 
-def test_named_column_csv_and_out_of_core_scan_csv(tmp_path: Path) -> None:
+def test_named_column_csv_modes(tmp_path: Path) -> None:
     nodes_csv = tmp_path / "nodes.csv"
     edges_csv = tmp_path / "edges.csv"
     feats_csv = tmp_path / "features.csv"
@@ -177,8 +236,9 @@ def test_named_column_csv_and_out_of_core_scan_csv(tmp_path: Path) -> None:
         nodes_csv=str(nodes_csv),
         node_col="node_id",
     )
-    g_scan = tg.scan_csv(
+    g_scan = tg.import_csv(
         str(edges_csv),
+        mode="lazy",
         directed=False,
         src_col="src_id",
         dst_col="dst_id",
@@ -202,8 +262,9 @@ def test_named_column_csv_and_out_of_core_scan_csv(tmp_path: Path) -> None:
     for a, b in zip(pr_mem, pr_scan, strict=True):
         assert abs(a - b) < 1e-5
 
-    fs_scan = tg.scan_features_csv(
+    fs_scan = tg.load_features_csv(
         str(feats_csv),
+        mode="lazy",
         item_sep=";",
         node_col="node_id",
         features_col="gene_list",
@@ -263,7 +324,7 @@ def test_pluggable_backend_registry_graphscope_bridge_and_single_process_workers
     assert "property_groups:" in (gar_dir / "node.vertex.yml").read_text(encoding="utf-8")
     assert "property_groups:" in (gar_dir / "node_sim_node.edge.yml").read_text(encoding="utf-8")
     assert (gar_dir / "vertex" / "node" / "id" / "chunk0.parquet").exists()
-    g_scan = tg.scan_graphar(str(gar_dir))
+    g_scan = tg.import_graphar(str(gar_dir), mode="lazy")
 
     # 1. Built-in backends are introspectable; unattached GraphScope fails fast:
     names = {b.name for b in tg.list_backends()}
@@ -320,7 +381,7 @@ def test_pluggable_backend_registry_graphscope_bridge_and_single_process_workers
             return [0] * n
 
     fake_sess = FakeGsSession()
-    tg.backends.register_graphscope(fake_sess, gs_module=FakeGsModule())
+    gs = tg.backends.register_graphscope(fake_sess, gs_module=FakeGsModule())
     try:
         pr_gs = g.pagerank(engine="graphscope")
         wcc_gs = g.wcc(engine="graphscope")
@@ -335,19 +396,48 @@ def test_pluggable_backend_registry_graphscope_bridge_and_single_process_workers
         with pytest.raises(tg.BackendUnsupportedError):
             g.scc(engine="graphscope")
     finally:
-        tg.unregister_backend("graphscope")
+        assert gs.registration is not None
+        assert tg.unregister_backend(gs.registration)
 
     # 3. Spawn 2 token-authed single-process TCP workers on InMemory & DiskScanned:
+    scratch = tmp_path / "candidate-scratch"
+    scratch.mkdir()
     with (
-        tg.start_worker("127.0.0.1:0", engine="cpu", token="py-tok-7") as w0,
-        tg.start_worker("127.0.0.1:0", engine="cpu", token="py-tok-7") as w1,
+        tg.start_worker(
+            "127.0.0.1:0",
+            engine="cpu",
+            token="py-tok-7",
+            shared_root=str(tmp_path),
+            output_root=str(tmp_path),
+            scratch_dir=str(scratch),
+        ) as w0,
+        tg.start_worker(
+            "127.0.0.1:0",
+            engine="cpu",
+            token="py-tok-7",
+            shared_root=str(tmp_path),
+            output_root=str(tmp_path),
+            scratch_dir=str(scratch),
+        ) as w1,
     ):
         cluster = tg.connect_cluster([w0.addr, w1.addr], name="py_dist", token="py-tok-7")
         cluster.ping_all()
         pr_cpu = g.pagerank(engine="cpu")
+        mount = tg.connect_cluster(
+            [w0.addr, w1.addr], name="py_shared", token="py-tok-7", shared_root=str(tmp_path)
+        )
+        via_mount = g_scan.pagerank(engine=mount.name)
         pr_dist = g_scan.pagerank(engine="py_dist")
-        for a, b in zip(pr_cpu, pr_dist, strict=True):
-            assert abs(a - b) < 1e-5
+        assert mount.stats()["release_failures"] == cluster.stats()["release_failures"] == 0
+        for worker in (w0, w1):
+            counters = worker.stats()
+            assert counters["installed_partitions"] == 0
+            assert counters["mount_chunks"] == 4
+            assert counters["mount_decoded_bytes"] == 2 * (8 * 8 + 8 * g.num_edges)
+            assert counters["mount_object_gets"] == counters["mount_object_body_bytes"] == 0
+        for actual in (via_mount, pr_dist):
+            for a, b in zip(pr_cpu, actual, strict=True):
+                assert abs(a - b) < 1e-5
         assert g_scan.wcc(engine="py_dist") == g.wcc(engine="cpu")
         assert g_scan.bfs(0, engine="py_dist") == g.bfs(0, engine="cpu")
         for a, b in zip(g.sssp(0, engine="cpu"), g_scan.sssp(0, engine="py_dist"), strict=True):
@@ -381,6 +471,53 @@ def test_pluggable_backend_registry_graphscope_bridge_and_single_process_workers
         g_sim = fs.build_jaccard(top_k=2, threshold_tau=0.4, engine="py_dist")
         assert g_sim.has_edge(0, 1)
         assert g_sim.has_edge(2, 3)
+        built = fs.build_jaccard(
+            top_k=2,
+            threshold_tau=0.4,
+            tile_nodes=1,
+            out_dir=str(tmp_path / "shared-top-k"),
+            work_dir=str(tmp_path),
+            return_disk_scanned=True,
+            engine=mount.name,
+        )
+        assert built.is_disk_scanned
+        assert built.num_edges == g_sim.num_edges
+        assert built.has_edge(0, 1) and built.has_edge(2, 3)
+        stats = mount.stats()
+        assert stats["top_k_partition_receipts"] == 2
+        assert stats["top_k_result_bytes"] == 0
+        assert stats["top_k_anchor_tasks"] == 4
+        assert stats["top_k_checkpoint_hits"] == 0
+        recovered = fs.build_jaccard(
+            top_k=2,
+            threshold_tau=0.4,
+            tile_nodes=1,
+            out_dir=str(tmp_path / "recovered-top-k"),
+            work_dir=str(tmp_path),
+            return_disk_scanned=True,
+            engine=mount.name,
+        )
+        assert recovered.num_edges == built.num_edges
+        assert recovered.has_edge(0, 1) and recovered.has_edge(2, 3)
+        resumed = mount.stats()
+        assert resumed["top_k_anchor_tasks"] == 4
+        assert resumed["top_k_checkpoint_hits"] == 4
+        assert resumed["top_k_result_bytes"] == 0
+        assert stats["top_k_candidate_pages"] == 2
+        assert stats["top_k_dictionary_pages"] == 2
+        assert stats["top_k_receipt_bytes"] > 0
+        assert cluster.stats()["top_k_result_bytes"] > 0
+        for worker in (w0, w1):
+            counters = worker.stats()
+            assert counters["top_k_candidate_hits"] > 0
+            assert counters["top_k_candidate_evictions"] == 0
+            assert counters["top_k_candidate_reads"] == counters["top_k_candidate_writes"] == 0
+            assert (
+                counters["top_k_candidate_read_bytes"]
+                == counters["top_k_candidate_written_bytes"]
+                == 0
+            )
+        assert not any(scratch.iterdir())
 
         ippr_cpu = fs.implicit_ppr([0], engine="cpu")
         ippr_dist = fs.implicit_ppr([0], engine="py_dist")
@@ -398,6 +535,11 @@ def test_pluggable_backend_registry_graphscope_bridge_and_single_process_workers
         assert g_knn_dist.num_edges == g_knn_cpu.num_edges
         assert g_knn_dist.has_edge(0, 1)
         assert g_knn_dist.has_edge(2, 3)
+
+        assert tg.unregister_backend(mount.registration)
+        assert tg.unregister_backend(cluster.registration)
+    with pytest.raises(tg.InvalidArgumentError, match="worker is closed"):
+        w0.stats()
 
     # 4. In-process & TCP GPU worker routing (`worker_engine="gpu"` / `start_worker(engine="gpu")`):
     inproc_cpu = tg.register_inproc_cluster(2, name="py_inproc_cpu", worker_engine="cpu")
@@ -686,7 +828,9 @@ def test_programmable_edge_kernel_implicit_graph_and_propagate_semirings(tmp_pat
             return None
         return e.weight * (1.0 + 0.5 * u.risk)
 
-    g_mapped = g_cpu.map_edges(boost_recent, nodes=nodes)
+    g_mapped = g_cpu.map_edges(boost_recent, nodes=nodes, engine="cpu")
+    with pytest.raises((tg.BackendUnavailableError, tg.BackendUnsupportedError)):
+        g_cpu.map_edges(boost_recent, nodes=nodes, engine="gpu")
     assert 0 < g_mapped.num_edges <= g_cpu.num_edges
 
     # Zero-edge `ImplicitGraph` exact parity vs explicit N*(N-1) directed graph:
@@ -730,7 +874,13 @@ def test_programmable_edge_kernel_implicit_graph_and_propagate_semirings(tmp_pat
 
     gar_dir = str(tmp_path / "prop_ooc.graphar")
     g_cpu.export_graphar(gar_dir, chunk_nodes=2)
-    g_ooc = tg.scan_graphar(gar_dir)
+    restored = tg.import_graphar(gar_dir)
+    saved = restored.edge_properties()
+    assert saved is not None
+    assert saved.column_names == ep.column_names
+    assert saved.num_rows == ep.num_rows
+    assert restored.csr_arrays() == g_cpu.csr_arrays()
+    g_ooc = tg.import_graphar(gar_dir, mode="lazy")
     res_ooc = g_ooc.propagate(
         init_risk,
         message=contagion_msg,
@@ -745,8 +895,10 @@ def test_programmable_edge_kernel_implicit_graph_and_propagate_semirings(tmp_pat
 
     w1 = tg.start_worker("127.0.0.1:0", engine="cpu")
     w2 = tg.start_worker("127.0.0.1:0", engine="cpu")
+    propagation_cluster = None
     try:
-        cluster = tg.connect_cluster([w1.addr, w2.addr], name="py_prop_dist")
+        propagation_cluster = tg.connect_cluster([w1.addr, w2.addr], name="py_prop_dist")
+        cluster = propagation_cluster
         g_dist = tg.build_edges(
             causal_multimodal_edge,
             nodes=nodes,
@@ -770,7 +922,8 @@ def test_programmable_edge_kernel_implicit_graph_and_propagate_semirings(tmp_pat
         for a, b in zip(res_cpu.states, res_dist.states, strict=True):
             assert abs(a - b) < 1e-5
     finally:
-        tg.unregister_backend("py_prop_dist")
+        if propagation_cluster is not None:
+            assert tg.unregister_backend(propagation_cluster.registration)
         w1.shutdown()
         w2.shutdown()
 
@@ -820,7 +973,7 @@ def test_delta_zero_copy_subgraph_compact_to_ipc_and_postgres_api(tmp_path: Any)
     ipc_prefix = str(tmp_path / "delta_snap")
     g.compact_to_ipc(ipc_prefix)
     assert g.pending_delta_edges == pending
-    reloaded = tg.import_ipc_mmap(ipc_prefix)
+    reloaded = tg.import_ipc(ipc_prefix)
     assert reloaded.num_nodes == 6
     assert reloaded.has_edge(2, 4)
     assert not reloaded.has_edge(2, 3)
@@ -925,6 +1078,30 @@ def test_typed_provenance_context_and_causal_subgraphs() -> None:
     causal = gt.causal_subgraph([0], order="strictly_increasing")
     c_ids = {n.node_id for n in causal.nodes}
     assert c_ids == {0, 1, 2}
+    assert causal.subgraph.has_timestamps
+    assert [e.timestamp_ms for e in causal.subgraph.causal_subgraph([0]).edges] == [100, 250]
+
+
+def test_subgraph_dispatch_and_lazy_replay(tmp_path: Path) -> None:
+    graph = tg.import_temporal_edges(
+        [(0, 1, 1.0, 12), (0, 1, 2.0, 10), (1, 2, 1.0, 25)], directed=True
+    )
+    prefix = str(tmp_path / "observations")
+    graph.export_ipc(prefix)
+    for source in (graph, tg.import_ipc(prefix, mode="lazy", chunk_nodes=1)):
+        with tg.use_engine("gpu"):
+            with pytest.raises((tg.BackendUnavailableError, tg.BackendUnsupportedError)):
+                source.context_subgraph([2])
+            with pytest.raises((tg.BackendUnavailableError, tg.BackendUnsupportedError)):
+                source.causal_subgraph([0])
+            with pytest.raises((tg.BackendUnavailableError, tg.BackendUnsupportedError)):
+                source.context_subgraph([2], engine="distributed")
+            context = source.context_subgraph([2], engine="cpu")
+            assert {n.node_id for n in context.nodes} == {0, 1, 2}
+            causal = source.causal_subgraph([0], engine="cpu")
+            assert causal.subgraph.has_timestamps
+        replay = causal.subgraph.causal_subgraph([0], engine="cpu")
+        assert [e.timestamp_ms for e in replay.edges] == [10, 12, 25]
 
 
 def test_nine_advanced_native_csr_algorithms() -> None:
@@ -990,10 +1167,14 @@ def test_ergm_fit_and_simulate_statistical_network_inference() -> None:
         node_types=[0, 0, 0, 1, 1, 1],
     )
 
+    with pytest.raises(tg.InvalidArgumentError):
+        g.ergm_fit(["edges"], method=cast("Any", "auto"), engine="gpu")
+    with pytest.raises(tg.InvalidArgumentError):
+        g.ergm_fit(["edges"], method="mple", neg_sample_ratio=-1)
+
     mple = g.ergm_fit(
         ["edges", "gwesp:0.5", "nodematch"],
         method="mple",
-        neg_sample_ratio=0,
         l2_penalty=1e-3,
     )
     assert mple.method_used == "exact_mple"
@@ -1042,10 +1223,344 @@ def test_ergm_fit_and_simulate_statistical_network_inference() -> None:
     assert not sim_g.is_directed
 
     with pytest.raises(tg.BackendUnsupportedError):
-        g.ergm_fit(["edges"], engine="gpu")
+        g.ergm_fit(["edges"], method="mple", engine="gpu")
     with pytest.raises(tg.BackendUnsupportedError):
         g.ergm_gof(mcmle, engine="gpu")
 
 
 
 
+
+def test_csv_import_budget_and_read_only_probe(tmp_path: Path) -> None:
+    path = tmp_path / "edges.csv"
+    cache = tmp_path / "nothing-written"
+    path.write_text("from,to,weight,tick\na,b,1,-42\nb,a,2,0\na,a,3,7\n", encoding="utf-8")
+    report = tg.preflight_import(
+        str(path), timestamp_col="tick", cache_dir=str(cache), target_op="mst", algorithm="kruskal"
+    )
+    assert report["import_verdict"] == "fits"
+    assert report["recommendation"] == "full"
+    assert report["source_stats"]["entries"] == 5
+    assert report["source_stats"]["self_loops"] == 1
+    assert report["execution_verdict"] == "fits"
+    assert report["target_op"] == {"operator": "mst", "algorithm": "kruskal"}
+    assert report["resident_cpu_kernel"] == "mst_kruskal_cpu_rayon"
+    partial = tg.preflight_import(str(path), max_probe_rows=1)
+    assert partial["recommendation"] is None
+    assert partial["source_stats"]["stop"] == "rows"
+    assert partial["execution_verdict"] is None
+    with pytest.raises(tg.BudgetExceededError) as host:
+        tg.import_csv(str(path), mode="full", host_limit_bytes=1)
+    assert host.value.worker
+    assert host.value.resource == "host" and host.value.resource_id is None
+    assert host.value.requested_bytes > 0
+    assert host.value.available_bytes == 0
+    with pytest.raises(tg.BudgetExceededError) as disk:
+        tg.import_csv(str(path), mode="lazy", cache_dir=str(cache), scratch_limit_bytes=0)
+    assert disk.value.resource == "scratch" and disk.value.resource_id == 0
+    assert disk.value.requested_bytes > 0 and disk.value.available_bytes == 0
+    with pytest.raises(tg.InvalidArgumentError):
+        tg.import_csv(str(path), mode=cast("Any", "scan"))
+    assert not cache.exists()
+    assert not hasattr(tg, "scan_csv")
+    for mode in ("auto", "full", "lazy"):
+        g = tg.import_csv(
+            str(path), timestamp_col="tick", mode=cast("Any", mode), cache_dir=str(cache)
+        )
+        assert g.is_disk_scanned == (mode == "lazy")
+        assert (g.logical_num_edges, g.num_edges, g.num_self_loops) == (3, 5, 1)
+
+
+def test_preflight_targets_are_logical_and_do_not_select_a_loader(tmp_path: Path) -> None:
+    path = tmp_path / "chain.csv"
+    path.write_text("src,dst,weight\na,b,1\nb,c,1\n", encoding="utf-8")
+    plain = tg.preflight_import(str(path))
+    assert plain["target_op"] is None and plain["resident_cpu_kernel"] is None
+    for op in ("bfs_batches", "pagerank_batches", "wcc_batches"):
+        report = tg.preflight_import(str(path), target_op=cast("Any", op))
+        assert report["target_op"] == {"operator": op}
+        assert report["execution_verdict"] == "fits"
+        assert report["recommendation"] == plain["recommendation"]
+        assert report["resident_cpu_kernel"]
+        limited = tg.preflight_import(str(path), target_op=cast("Any", op), max_probe_rows=1)
+        assert limited["execution_verdict"] == "uncertain"
+        assert limited["execution_peak_bytes"]["upper_bytes"] is None
+    for target, algorithm in (
+        ("mst_kruskal_cpu", None), ("mst", "auto"), ("bfs_batches", "boruvka"),
+        (None, "kruskal"), ("unknown", None),
+    ):
+        with pytest.raises(tg.InvalidArgumentError):
+            tg.preflight_import(
+                str(path), target_op=cast("Any", target), algorithm=cast("Any", algorithm)
+            )
+
+
+def test_mst_algorithm_is_independent_of_import_mode(tmp_path: Path) -> None:
+    path = tmp_path / "mst.csv"
+    path.write_text("src,dst,weight\n0,1,4\n1,0,1\n0,2,2\n1,2,2\n", encoding="utf-8")
+    for mode in ("auto", "full", "lazy"):
+        g = tg.import_csv(
+            str(path), directed=True, mode=cast("Any", mode), cache_dir=str(tmp_path / "cache")
+        )
+        with tg.use_engine("cpu"):
+            plan = g.explain_mst()
+            assert plan["engine_source"] == "scope"
+            assert plan["contract_version"] == 2
+            report = tg.preflight_import(str(path), directed=True, target_op="mst")
+            assert report["target_op"]["algorithm"] == plan["algorithm"]
+            assert report["execution_verdict"] == "fits"
+            assert plan["algorithm"] == "boruvka"
+            assert plan["requested_algorithm"] is None
+            assert plan["conversion"] is None
+            assert plan["access"] == ("chunks" if mode == "lazy" else "resident")
+            assert g.mst() == [(0, 1, 1.0), (0, 2, 2.0)]
+            kruskal = g.explain_mst(algorithm="kruskal", engine="auto")
+            assert kruskal["engine_source"] == "call"
+            assert kruskal["kernel"] == "mst_kruskal_cpu_rayon"
+            assert kruskal["requested_algorithm"] == "kruskal"
+            if mode == "lazy":
+                assert kruskal["conversion"]["required_bytes"] > 0
+                assert kruskal["conversion"]["rejection"] is None
+            else:
+                assert kruskal["conversion"] is None
+            methods: tuple[Literal["kruskal"], Literal["boruvka"]] = ("kruskal", "boruvka")
+            for method in methods:
+                forest, run = g.mst_with_report(algorithm=method)
+                assert forest == [(0, 1, 1.0), (0, 2, 2.0)]
+                assert run["actual_algorithm"] == run["plan"]["requested_algorithm"] == method
+                assert run["actual_kernel"] == run["plan"]["kernel"]
+                assert run["work"] == {
+                    "kernel_calls": 1,
+                    "cpu_kernel_calls": 1,
+                    "full_coo_exports": 0,
+                    "full_transposes": 0,
+                    "full_csc_builds": 0,
+                    "full_materializations": int(method == "kruskal" and mode == "lazy"),
+                    "backend_cache_writes": 0,
+                    "gpu_upload_bytes": 0,
+                }
+            assert g.mst(algorithm="kruskal") == g.mst(algorithm="boruvka")
+            with pytest.raises(tg.InvalidArgumentError):
+                g.mst(algorithm=cast("Any", "auto"))
+            with pytest.raises(tg.BackendUnsupportedError):
+                g.mst(algorithm="boruvka", engine="gpu")
+
+
+def test_catalog_modes_and_probe(tmp_path: Path) -> None:
+    path = tmp_path / "events.csv"
+    path.write_text("src,dst,weight,tick\na,b,1,-42\nb,a,2,0\na,a,3,7\n", encoding="utf-8")
+    graph = tg.import_csv(str(path), timestamp_col="tick")
+    for kind in ("graphar", "ipc"):
+        prefix = str(tmp_path / kind)
+        if kind == "graphar":
+            graph.export_graphar(prefix, chunk_nodes=1)
+            load = tg.import_graphar
+        else:
+            graph.export_ipc(prefix)
+            load = tg.import_ipc
+        report = tg.preflight_import(prefix, format=cast("Any", kind), probe="complete")
+        assert report["source_stats"]["entries"] == 5
+        assert report["source_stats"]["directed"] is False
+        assert report["source_stats"]["temporal"]
+        assert report["recommendation"] == "full"
+        peak = report["peak_host_bytes"]["upper_bytes"]
+        assert report["budget"]["memory_watermark_pct"] == 80
+        capacity = (peak * 5 + 3) // 4
+        assert load(prefix, host_limit_bytes=peak).is_disk_scanned
+        assert not load(prefix, host_limit_bytes=capacity).is_disk_scanned
+        assert load(prefix, host_limit_bytes=capacity - 1).is_disk_scanned
+        with pytest.raises(tg.TideGraphRuntimeError):
+            load(prefix, mode="full", host_limit_bytes=capacity - 1)
+        with pytest.raises(tg.TideGraphRuntimeError):
+            load(prefix, mode="lazy", host_limit_bytes=0)
+        with pytest.raises(tg.InvalidArgumentError):
+            load(prefix, mode=cast("Any", "scan"))
+        assert load(prefix, mode="lazy").logical_num_edges == 3
+    assert tg.preflight_import(prefix, format="ipc", probe="metadata")["recommendation"] is None
+    with pytest.raises(ValueError):
+        tg.preflight_import(prefix, format="ipc", timestamp_col="tick")
+    for removed in ("scan_graphar", "scan_ipc", "import_ipc_mmap"):
+        assert not hasattr(tg, removed)
+
+
+def test_pg_preflight_is_offline_and_redacted(tmp_path: Path) -> None:
+    secret = "password=must_not_leak invalid_key=offline"
+    query = "SELECT 42 AS private_src, 9"
+    cache = tmp_path / "cache"
+    report = tg.preflight_pg(secret, query, cache_dir=str(cache), target_op="pagerank_batches")
+    assert report["execution_verdict"] == "uncertain"
+    assert report["target_op"] == {"operator": "pagerank_batches"}
+    assert report["recommendation"] is None
+    assert report["import_verdict"] == "uncertain"
+    assert report["budget"]["memory_watermark_pct"] == 80
+    assert "pg_estimate" not in report
+    assert "must_not_leak" not in str(report)
+    assert "private_src" not in str(report)
+    assert not cache.exists()
+    assert not hasattr(tg, "scan_pg")
+    with pytest.raises(tg.InvalidArgumentError):
+        tg.preflight_pg(secret, query, explain_timeout_ms=0)
+    with pytest.raises(tg.InvalidArgumentError):
+        tg.import_pg(secret, query, mode=cast("Any", "scan"))
+
+
+def test_cancelled_imports_never_create_a_cache(tmp_path: Path) -> None:
+    path = tmp_path / "edges.csv"
+    cache = tmp_path / "cache"
+    path.write_text("u,v\na,b\n", encoding="utf-8")
+    for mode in ("auto", "full", "lazy"):
+        token = tg.CancellationToken()
+        token.cancel()
+        with pytest.raises(InterruptedError, match="cancelled"):
+            tg.import_csv(str(path), mode=mode, cache_dir=str(cache), cancellation=token)
+        with pytest.raises(InterruptedError, match="cancelled"):
+            tg.import_pg("", "SELECT 1, 2", mode=mode, cache_dir=str(cache), cancellation=token)
+    assert not cache.exists()
+
+
+def test_csv_column_roles_and_missing_fields(tmp_path: Path) -> None:
+    path = tmp_path / "edges.csv"
+    cache = tmp_path / "cache"
+    for text, weight, error in [
+        ("u,v,w,w\n1,2,3,4\n", "w", "ambiguous"),
+        ("u,v,w\n1,2,3\n", "u", "distinct"),
+        ("u,v,w\n1,2\n", "w", "missing weight_col"),
+    ]:
+        path.write_text(text, encoding="utf8")
+        with pytest.raises(tg.InvalidArgumentError, match=error):
+            tg.preflight_import(str(path), probe="complete", weight_col=weight)
+        for mode in ("auto", "full", "lazy"):
+            with pytest.raises(tg.InvalidArgumentError, match=error):
+                tg.import_csv(str(path), weight_col=weight, mode=mode, cache_dir=str(cache))
+    path.write_text("v,u\n1\n", encoding="utf8")
+    for mode in ("auto", "full", "lazy"):
+        with pytest.raises(tg.InvalidArgumentError, match="source vertex"):
+            tg.import_csv(str(path), src_col="u", dst_col="v", mode=mode, cache_dir=str(cache))
+    nodes = tmp_path / "nodes.csv"
+    nodes.write_text("name,id\nAlice,\n", encoding="utf8")
+    path.write_text("v,u\n1,2\n", encoding="utf8")
+    with pytest.raises(tg.InvalidArgumentError, match="empty node_col"):
+        tg.import_csv(
+            str(path), nodes_csv=str(nodes), node_col="id", mode="lazy", cache_dir=str(cache)
+        )
+    path.write_text('u,v,w\n"two\nlines",2,3\n', encoding="utf8")
+    with pytest.raises(tg.InvalidArgumentError, match="line breaks in node labels"):
+        tg.import_csv(str(path), mode="lazy", cache_dir=str(cache))
+    assert not cache.exists()
+    path.write_text("u,v,w\n1,2,\n", encoding="utf8")
+    for mode in ("auto", "full", "lazy"):
+        graph = tg.import_csv(str(path), weight_col="w", mode=mode, cache_dir=str(cache))
+        assert graph.edge_weight(0, 1) == 1
+
+
+def test_stream_rule_rows(tmp_path: Path) -> None:
+    spec = '{"ir_version":1,"weight_expr":{"op":"const","val":1},"top_k":1,"tile_nodes":2}'
+    work = tmp_path / "commits"
+    with pytest.raises(tg.InvalidArgumentError, match="out_dir"):
+        tg.build_edges(spec, num_nodes=3, engine="cpu", work_dir=work)
+    assert not work.exists()
+    for output in ("a", "b"):
+        graph = tg.build_edges(
+            spec, num_nodes=3, engine="cpu", out_dir=tmp_path / output, work_dir=work
+        )
+        assert graph.is_disk_scanned
+        assert (graph.num_nodes, graph.num_edges) == (3, 3)
+        for src, dst in enumerate((1, 0, 0)):
+            assert graph.has_edge(src, dst)
+            assert graph.edge_weight(src, dst) == 1.0
+
+
+def test_versioned_rule_pipeline() -> None:
+    graph = tg.build_edges(
+        '{"ir_version":1,"weight_expr":{"op":"const","val":1},"top_k":1,"tile_nodes":2}',
+        num_nodes=3,
+        engine="cpu",
+    )
+    mapped = graph.map_edges(
+        '{"ir_version":1,"weight_expr":{"op":"binary","func":"mul",'
+        '"lhs":{"op":"edge_weight"},"rhs":{"op":"const","val":2}}}',
+        engine="cpu",
+    )
+    result = mapped.propagate(
+        [1.0, 2.0, 3.0],
+        message={
+            "op": "binary",
+            "func": "mul",
+            "lhs": {"op": "current_state", "side": "u"},
+            "rhs": {"op": "edge_weight"},
+        },
+        max_iters=1,
+        engine="cpu",
+    )
+    assert result.states == [10.0, 2.0, 0.0]
+    with pytest.raises(tg.InvalidArgumentError, match="ir_version"):
+        tg.build_edges('{"weight_expr":{"op":"const","val":1}}', num_nodes=3, engine="cpu")
+
+
+def test_registration_owns_exactly_one_projection_generation() -> None:
+    class Projector:
+        supported_ops = ("degree_centrality",)
+
+        def __init__(self, value: float) -> None:
+            self.value = value
+            self.projections = 0
+
+        def prepare_graph(self, data: dict[str, Any]) -> list[float]:
+            self.projections += 1
+            return [self.value] * int(data["num_nodes"])
+
+        def degree_centrality(self, graph: list[float], _weighted: bool) -> list[float]:
+            return graph
+
+    name = "test_generation"
+    graph = tg.import_edges([(0, 1, 1.0)], directed=True, num_nodes=2)
+    old, new = Projector(0.25), Projector(0.75)
+    first = tg.register_backend(name, old)
+    owner = first
+    try:
+        assert graph.degree_centrality(engine=name) == [0.25, 0.25]
+        assert graph.degree_centrality(engine=name) == [0.25, 0.25]
+        assert old.projections == 1
+        with pytest.raises(tg.InvalidArgumentError, match="conflict"):
+            tg.register_backend(name.upper(), new)
+        owner = tg.register_backend(name, new, replace=first)
+        assert owner.generation > first.generation
+        assert next(b for b in tg.list_backends() if b.name == name).generation == owner.generation
+        assert not tg.unregister_backend(first)
+        with pytest.raises(tg.InvalidArgumentError, match="conflict"):
+            tg.register_backend(name, old, replace=first)
+        assert graph.degree_centrality(engine=name) == [0.75, 0.75]
+        assert new.projections == 1
+    finally:
+        assert tg.unregister_backend(owner)
+    assert not tg.unregister_backend(owner)
+    assert all(b.name != name for b in tg.list_backends())
+    with pytest.raises(tg.InvalidArgumentError, match="reserved"):
+        tg.register_backend("GPU", old)
+
+
+def test_parquet_feature_modes_and_missing_values(tmp_path: Path) -> None:
+    pa = pytest.importorskip("pyarrow")
+    pq = pytest.importorskip("pyarrow.parquet")
+    path = str(tmp_path / "sparse.parquet")
+    names = ["n0", "n1", "n2", "n3", "n4"]
+    tags = [["a", "b", "a", None], None, ["a", "b"], [], ["a|b", "a"]]
+    table = pa.table({"tags": tags, "ignored": list(range(5)), "id": names})
+    pq.write_table(table, path, row_group_size=2, compression="NONE")
+    full = tg.load_features_parquet(path, "id", "tags", mode="full")
+    lazy = tg.load_features_parquet(
+        path, "id", "tags", mode="lazy", tile_nodes=2, cache_dir=str(tmp_path / "cache")
+    )
+    assert not full.is_disk_scanned and lazy.is_disk_scanned
+    assert full.node_names() == lazy.node_names() == names
+    assert full.num_features == lazy.num_features == 3
+    for features in (full, lazy):
+        built = features.build_jaccard(top_k=2, threshold_tau=0.8, tile_nodes=2, engine="cpu")
+        assert built.has_edge(0, 2) and not built.has_edge(0, 4)
+    with pytest.raises(tg.TideGraphRuntimeError, match="cannot reserve"):
+        tg.load_features_parquet(path, "id", "tags", mode="full", host_limit_bytes=0)
+    with pytest.raises(tg.InvalidArgumentError):
+        tg.load_features_parquet(path, "ignored", "tags", mode="lazy")
+    pq.write_table(pa.table({"id": ["n0", None], "tags": tags[:2]}), path, compression="NONE")
+    with pytest.raises(tg.InvalidArgumentError, match="missing node ID"):
+        tg.load_features_parquet(path, mode="lazy", cache_dir=str(tmp_path / "cache"))

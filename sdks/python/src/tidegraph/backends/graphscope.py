@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from tidegraph._engine import register_backend
+from tidegraph._engine import BackendRegistration, register_backend
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -117,10 +117,11 @@ def _decode_disk_scanned_edges(
             chunk_idx += 1
         return srcs, dsts, wts
 
-    # Binary fallback via Rust chunk reader (`scan_graphar` / `scan_ipc`) without temporary CSV:
-    from tidegraph.io import scan_graphar, scan_ipc
+    # Binary fallback via Rust chunk reader (`import_graphar` / `import_ipc`) without temporary CSV:
+    from tidegraph.io import import_graphar, import_ipc
 
-    scanned = scan_graphar(str(root_dir)) if is_gar else scan_ipc(str(root_dir))
+    loader = import_graphar if is_gar else import_ipc
+    scanned = loader(str(root_dir), mode="lazy")
     srcs = []
     dsts = []
     wts = []
@@ -138,6 +139,7 @@ def _decode_disk_scanned_edges(
 class GraphScopeBackend:
     """Adapter bridging TideGraph `Graph` handles to a live `graphscope.Session`."""
 
+    registration: BackendRegistration | None = None
     supported_ops: tuple[str, ...] = GRAPHSCOPE_SUPPORTED_OPS
 
     def __init__(self, session: Any, *, gs_module: Any | None = None) -> None:
@@ -442,7 +444,7 @@ def register_graphscope(
         session = mod.session(**kwargs)
 
     adapter = GraphScopeBackend(session, gs_module=mod)
-    register_backend(
+    adapter.registration = register_backend(
         name,
         adapter,
         supported_ops=adapter.supported_ops,

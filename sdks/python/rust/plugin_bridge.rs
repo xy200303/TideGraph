@@ -2,7 +2,7 @@
 //! `tg-distributed` worker/cluster PyO3 wrappers.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
@@ -12,10 +12,16 @@ use tidegraph::{
     Support, TriangleResult, WorkerServer,
 };
 
-/// Per-`Graph` cache entry storing projected Python graph handles keyed by backend plugin name.
+/// Projection identity is tied to the concrete Python adapter. A weak key
+/// cannot resurrect a retired adapter even when its name is reused.
+struct Projection {
+    identity: Weak<()>,
+    handle: Py<PyAny>,
+}
+
 #[derive(Default)]
 struct PyCachedGraphHandles {
-    by_plugin: Mutex<HashMap<String, Py<PyAny>>>,
+    by_plugin: Mutex<HashMap<String, Projection>>,
 }
 
 fn parse_analytics_op(raw: &str) -> tg::Result<AnalyticsOp> {
@@ -48,6 +54,7 @@ fn parse_backend_tier(raw: &str) -> tg::Result<BackendTier> {
 /// [`tg::BackendRegistry`] so `engine="..."`, `use_engine(...)`, `set_engine(...)`, and
 /// `TIDEGRAPH_ENGINE=...` all route uniformly with strict `supports()` enforcement.
 pub struct PyAnalyticsPluginBridge {
+    identity: Arc<()>,
     name: String,
     tier: BackendTier,
     supported: HashSet<AnalyticsOp>,
@@ -72,6 +79,7 @@ impl PyAnalyticsPluginBridge {
             supported.insert(parse_analytics_op(&op_str)?);
         }
         Ok(Self {
+            identity: Arc::new(()),
             name: trimmed,
             tier,
             supported,
@@ -83,10 +91,11 @@ impl PyAnalyticsPluginBridge {
         let holder = g.cache.get_or_try_init::<PyCachedGraphHandles, _>(|| {
             Ok(Arc::new(PyCachedGraphHandles::default()))
         })?;
-        if let Ok(guard) = holder.by_plugin.lock() {
-            if let Some(existing) = guard.get(&self.name) {
-                return Ok(existing.clone_ref(py));
-            }
+        if let Ok(guard) = holder.by_plugin.lock()
+            && let Some(existing) = guard.get(&self.name)
+            && existing.identity.ptr_eq(&Arc::downgrade(&self.identity))
+        {
+            return Ok(existing.handle.clone_ref(py));
         }
 
         let info = PyDict::new(py);
@@ -141,7 +150,15 @@ impl PyAnalyticsPluginBridge {
         };
 
         if let Ok(mut guard) = holder.by_plugin.lock() {
-            guard.insert(self.name.clone(), prepared.clone_ref(py));
+            let retired = guard.insert(
+                self.name.clone(),
+                Projection {
+                    identity: Arc::downgrade(&self.identity),
+                    handle: prepared.clone_ref(py),
+                },
+            );
+            drop(guard);
+            drop(retired);
         }
         Ok(prepared)
     }
@@ -204,6 +221,7 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
         max_iters: u32,
         tol: f32,
     ) -> tg::Result<PageRankResult> {
+        let output = g.resource_budget().reserve_output::<f32>(g.num_nodes())?;
         Python::with_gil(|py| {
             let handle = self.acquire_prepared_graph(py, g)?;
             let scores = self
@@ -212,8 +230,13 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
                 .call_method1("eigenvector_centrality", (handle, max_iters, tol))
                 .and_then(|v| v.extract::<Vec<f32>>())
                 .map_err(|e| self.map_py_err(AnalyticsOp::EigenvectorCentrality, e))?;
+            if scores.len() != g.num_nodes() {
+                return Err(tg::Error::InvalidArgument(
+                    "plugin returned the wrong score count".into(),
+                ));
+            }
             Ok(PageRankResult {
-                scores,
+                scores: output.into_buffer(scores)?,
                 iterations: max_iters,
                 residual_l1: 0.0,
             })
@@ -228,6 +251,7 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
         max_iters: u32,
         tol: f32,
     ) -> tg::Result<PageRankResult> {
+        let output = g.resource_budget().reserve_output::<f32>(g.num_nodes())?;
         Python::with_gil(|py| {
             let handle = self.acquire_prepared_graph(py, g)?;
             let scores = self
@@ -236,8 +260,13 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
                 .call_method1("katz_centrality", (handle, alpha, beta, max_iters, tol))
                 .and_then(|v| v.extract::<Vec<f32>>())
                 .map_err(|e| self.map_py_err(AnalyticsOp::KatzCentrality, e))?;
+            if scores.len() != g.num_nodes() {
+                return Err(tg::Error::InvalidArgument(
+                    "plugin returned the wrong score count".into(),
+                ));
+            }
             Ok(PageRankResult {
-                scores,
+                scores: output.into_buffer(scores)?,
                 iterations: max_iters,
                 residual_l1: 0.0,
             })
@@ -251,6 +280,7 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
         max_iters: u32,
         tol_l1: f32,
     ) -> tg::Result<PageRankResult> {
+        let output = g.resource_budget().reserve_output::<f32>(g.num_nodes())?;
         Python::with_gil(|py| {
             let handle = self.acquire_prepared_graph(py, g)?;
             let scores = self
@@ -259,8 +289,13 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
                 .call_method1("pagerank", (handle, alpha, max_iters, tol_l1))
                 .and_then(|v| v.extract::<Vec<f32>>())
                 .map_err(|e| self.map_py_err(AnalyticsOp::PageRank, e))?;
+            if scores.len() != g.num_nodes() {
+                return Err(tg::Error::InvalidArgument(
+                    "plugin returned the wrong score count".into(),
+                ));
+            }
             Ok(PageRankResult {
-                scores,
+                scores: output.into_buffer(scores)?,
                 iterations: max_iters,
                 residual_l1: 0.0,
             })
@@ -275,6 +310,7 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
         max_iters: u32,
         tol_l1: f32,
     ) -> tg::Result<PageRankResult> {
+        let output = g.resource_budget().reserve_output::<f32>(g.num_nodes())?;
         Python::with_gil(|py| {
             let handle = self.acquire_prepared_graph(py, g)?;
             let scores = self
@@ -283,8 +319,13 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
                 .call_method1("ppr", (handle, seeds.to_vec(), alpha, max_iters, tol_l1))
                 .and_then(|v| v.extract::<Vec<f32>>())
                 .map_err(|e| self.map_py_err(AnalyticsOp::Ppr, e))?;
+            if scores.len() != g.num_nodes() {
+                return Err(tg::Error::InvalidArgument(
+                    "plugin returned the wrong score count".into(),
+                ));
+            }
             Ok(PageRankResult {
-                scores,
+                scores: output.into_buffer(scores)?,
                 iterations: max_iters,
                 residual_l1: 0.0,
             })
@@ -292,6 +333,9 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
     }
 
     fn hits(&self, g: &GraphView<'_>, max_iters: u32, tol: f32) -> tg::Result<HitsResult> {
+        let mut quota = g
+            .resource_budget()
+            .reserve_output::<[f32; 2]>(g.num_nodes())?;
         Python::with_gil(|py| {
             let handle = self.acquire_prepared_graph(py, g)?;
             let (hubs, authorities) = self
@@ -300,9 +344,14 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
                 .call_method1("hits", (handle, max_iters, tol))
                 .and_then(|v| v.extract::<(Vec<f32>, Vec<f32>)>())
                 .map_err(|e| self.map_py_err(AnalyticsOp::Hits, e))?;
+            if hubs.len() != g.num_nodes() || authorities.len() != g.num_nodes() {
+                return Err(tg::Error::InvalidArgument(
+                    "plugin returned the wrong HITS dimensions".into(),
+                ));
+            }
             Ok(HitsResult {
-                hubs,
-                authorities,
+                hubs: quota.take_buffer(hubs)?,
+                authorities: quota.take_buffer(authorities)?,
                 iterations: max_iters,
                 residual_l1: 0.0,
             })
@@ -390,6 +439,9 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
     }
 
     fn triangles(&self, g: &GraphView<'_>) -> tg::Result<TriangleResult> {
+        let mut output = g
+            .resource_budget()
+            .reserve_output::<[u32; 3]>(g.num_nodes())?;
         Python::with_gil(|py| {
             let handle = self.acquire_prepared_graph(py, g)?;
             let (
@@ -404,29 +456,58 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
                 .call_method1("triangles", (handle,))
                 .and_then(|v| v.extract::<(u64, Vec<u64>, Vec<f32>, f64, f64)>())
                 .map_err(|e| self.map_py_err(AnalyticsOp::Triangles, e))?;
+            if per_node_triangles.len() != g.num_nodes() || local_clustering.len() != g.num_nodes()
+            {
+                return Err(Error::InvalidArgument(
+                    "plugin triangle column length mismatch".into(),
+                ));
+            }
             Ok(TriangleResult {
                 total_triangles,
-                per_node_triangles,
-                local_clustering,
+                per_node_triangles: output.take_buffer(per_node_triangles)?,
+                local_clustering: output.take_buffer(local_clustering)?,
                 average_clustering,
                 transitivity,
             })
         })
     }
 
-    fn clustering_coefficient(&self, g: &GraphView<'_>) -> tg::Result<Vec<f32>> {
+    fn clustering_coefficient(&self, g: &GraphView<'_>) -> tg::Result<tg::ResultBuffer<f32>> {
         Python::with_gil(|py| {
             let bound = self.handler.bind(py);
             if bound.hasattr("clustering_coefficient").unwrap_or(false) {
                 let handle = self.acquire_prepared_graph(py, g)?;
-                bound
+                let output = g.resource_budget().reserve_output::<f32>(g.num_nodes())?;
+                let coefficients = bound
                     .call_method1("clustering_coefficient", (handle,))
                     .and_then(|v| v.extract::<Vec<f32>>())
-                    .map_err(|e| self.map_py_err(AnalyticsOp::ClusteringCoefficient, e))
+                    .map_err(|e| self.map_py_err(AnalyticsOp::ClusteringCoefficient, e))?;
+                if coefficients.len() != g.num_nodes() {
+                    return Err(Error::InvalidArgument(
+                        "plugin clustering column length mismatch".into(),
+                    ));
+                }
+                output.into_buffer(coefficients)
             } else {
                 Ok(self.triangles(g)?.local_clustering)
             }
         })
+    }
+}
+
+#[pyclass(name = "NativeBackendRegistration", frozen)]
+pub struct PyBackendRegistration(tg::BackendRegistration);
+
+#[pymethods]
+impl PyBackendRegistration {
+    #[getter]
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+
+    #[getter]
+    fn generation(&self) -> u64 {
+        self.0.generation()
     }
 }
 
@@ -438,6 +519,11 @@ pub struct PyClusterHandle {
 
 #[pymethods]
 impl PyClusterHandle {
+    #[getter]
+    fn registration(&self) -> PyBackendRegistration {
+        PyBackendRegistration(self.inner.registration().clone())
+    }
+
     #[getter]
     fn name(&self) -> String {
         self.inner.name().to_string()
@@ -459,10 +545,25 @@ impl PyClusterHandle {
             .map_err(super::to_py_err)
     }
 
-    /// Return `(tx_bytes, rx_bytes, messages_sent)`.
-    fn stats(&self) -> (u64, u64, u64) {
+    fn stats(&self) -> HashMap<&'static str, u64> {
         let s = self.inner.stats();
-        (s.tx_bytes, s.rx_bytes, s.messages_sent)
+        let builds = self.inner.top_k_stats();
+        HashMap::from([
+            ("tx_bytes", s.tx_bytes),
+            ("rx_bytes", s.rx_bytes),
+            ("messages_sent", s.messages_sent),
+            ("release_failures", self.inner.release_failures()),
+            ("top_k_installed_bytes", builds.installed_bytes),
+            ("top_k_candidate_pages", builds.candidate_pages),
+            ("top_k_dictionary_pages", builds.dictionary_pages),
+            ("top_k_task_bytes", builds.task_bytes),
+            ("top_k_anchor_tasks", builds.anchor_tasks),
+            ("top_k_checkpoint_hits", builds.checkpoint_hits),
+            ("top_k_result_pages", builds.result_pages),
+            ("top_k_result_bytes", builds.result_bytes),
+            ("top_k_partition_receipts", builds.partition_receipts),
+            ("top_k_receipt_bytes", builds.receipt_bytes),
+        ])
     }
 }
 
@@ -479,70 +580,96 @@ impl PyWorkerServer {
         self.addr.clone()
     }
 
-    /// Return `(tx_bytes, rx_bytes, messages_handled)`.
-    fn stats(&self) -> (u64, u64, u64) {
-        if let Ok(guard) = self.inner.lock() {
-            if let Some(ref srv) = *guard {
-                let s = srv.stats();
-                return (s.tx_bytes, s.rx_bytes, s.messages_sent);
-            }
-        }
-        (0, 0, 0)
+    fn stats(&self) -> PyResult<HashMap<&'static str, u64>> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| super::to_py_err(Error::Internal("worker state lock poisoned".into())))?;
+        let server = guard
+            .as_ref()
+            .ok_or_else(|| super::to_py_err(Error::InvalidArgument("worker is closed".into())))?;
+        let s = server.stats();
+        let m = server.mount_stats();
+        let io = server.top_k_io();
+        Ok(HashMap::from([
+            ("tx_bytes", s.tx_bytes),
+            ("rx_bytes", s.rx_bytes),
+            ("messages_handled", s.messages_sent),
+            (
+                "installed_partitions",
+                server.installed_partitions().map_err(super::to_py_err)? as u64,
+            ),
+            ("mount_chunks", m.chunks),
+            ("mount_decoded_bytes", m.decoded_bytes),
+            ("mount_object_gets", m.object_gets),
+            ("mount_object_body_bytes", m.object_body_bytes),
+            ("top_k_candidate_hits", io.hits),
+            ("top_k_candidate_evictions", io.evictions),
+            ("top_k_candidate_reads", io.reads),
+            ("top_k_candidate_read_bytes", io.read_bytes),
+            ("top_k_candidate_writes", io.writes),
+            ("top_k_candidate_written_bytes", io.written_bytes),
+        ]))
     }
 
     fn shutdown(&self) {
-        if let Ok(mut guard) = self.inner.lock() {
-            if let Some(mut srv) = guard.take() {
-                srv.shutdown();
-            }
+        let server = self.inner.lock().ok().and_then(|mut guard| guard.take());
+        if let Some(mut server) = server {
+            server.shutdown();
         }
     }
 }
 
 #[pyfunction]
-#[pyo3(signature = (name, supported_ops, handler, tier="distributed"))]
+#[pyo3(signature = (name, supported_ops, handler, tier="distributed",replace=None))]
 pub fn py_register_backend(
     name: String,
     supported_ops: Vec<String>,
     handler: Py<PyAny>,
     tier: &str,
-) -> PyResult<()> {
-    tg::ensure_builtin_backends();
+    replace: Option<&PyBackendRegistration>,
+) -> PyResult<PyBackendRegistration> {
+    tg::ensure_builtin_backends().map_err(super::to_py_err)?;
     let parsed_tier = parse_backend_tier(tier).map_err(super::to_py_err)?;
     let bridge = PyAnalyticsPluginBridge::new(name, parsed_tier, supported_ops, handler)
         .map_err(super::to_py_err)?;
-    tg::register_analytics_plugin(Arc::new(bridge));
-    Ok(())
+    let registry = tg::global_registry();
+    let group = tg::BackendPlugins::analytics(Arc::new(bridge));
+    let token = match replace {
+        None => registry.register(group),
+        Some(previous) => registry.replace(&previous.0, group),
+    }
+    .map_err(super::to_py_err)?;
+    Ok(PyBackendRegistration(token))
 }
 
 #[pyfunction]
-pub fn py_unregister_backend(name: &str) -> bool {
-    tg::ensure_builtin_backends();
-    tg::unregister_plugin(name)
+pub fn py_unregister_backend(owner: &PyBackendRegistration) -> bool {
+    tg::unregister_plugin(&owner.0)
 }
 
 #[pyfunction]
 pub fn py_list_backends_json() -> PyResult<String> {
-    tg::ensure_builtin_backends();
     tg::list_backends_json().map_err(super::to_py_err)
 }
 
 #[pyfunction]
 pub fn py_current_engine() -> PyResult<String> {
-    tg::ensure_builtin_backends();
+    tg::ensure_builtin_backends().map_err(super::to_py_err)?;
     tg::current_engine()
         .map(|e| e.as_str().to_string())
         .map_err(super::to_py_err)
 }
 
 #[pyfunction]
-#[pyo3(signature = (peers, name="distributed", token=None, checkpoint_dir=None, checkpoint_interval=10))]
+#[pyo3(signature = (peers, name="distributed", token=None, checkpoint_dir=None, checkpoint_interval=10, shared_root=None))]
 pub fn py_connect_cluster(
     peers: Vec<String>,
     name: &str,
     token: Option<String>,
     checkpoint_dir: Option<String>,
     checkpoint_interval: u32,
+    shared_root: Option<std::path::PathBuf>,
 ) -> PyResult<PyClusterHandle> {
     let inner = tg::connect_cluster_with_options(tg::ClusterOptions {
         peers,
@@ -550,6 +677,7 @@ pub fn py_connect_cluster(
         auth_token: token,
         checkpoint_dir: checkpoint_dir.map(std::path::PathBuf::from),
         checkpoint_interval,
+        shared_root,
     })
     .map_err(super::to_py_err)?;
     Ok(PyClusterHandle { inner })
@@ -562,7 +690,7 @@ pub fn py_register_inproc_cluster(
     name: &str,
     worker_engine: &str,
 ) -> PyResult<PyClusterHandle> {
-    tg::ensure_builtin_backends();
+    tg::ensure_builtin_backends().map_err(super::to_py_err)?;
     let local_eng = Engine::parse_str(worker_engine).map_err(super::to_py_err)?;
     let inner = tg::register_inproc_cluster_with_engine(world_size, Some(name), local_eng)
         .map_err(super::to_py_err)?;
@@ -570,17 +698,38 @@ pub fn py_register_inproc_cluster(
 }
 
 #[pyfunction]
-#[pyo3(signature = (listen_addr="127.0.0.1:0", engine="auto", token=None))]
+#[pyo3(signature = (listen_addr="127.0.0.1:0", engine="auto", token=None, shared_root=None, output_root=None, scratch_dir=None))]
 pub fn py_start_worker(
     listen_addr: &str,
     engine: &str,
     token: Option<String>,
+    shared_root: Option<std::path::PathBuf>,
+    output_root: Option<std::path::PathBuf>,
+    scratch_dir: Option<std::path::PathBuf>,
 ) -> PyResult<PyWorkerServer> {
-    tg::ensure_builtin_backends();
+    tg::ensure_builtin_backends().map_err(super::to_py_err)?;
     let local_eng = Engine::parse_str(engine).map_err(super::to_py_err)?;
-    let srv = match token {
-        Some(t) => WorkerServer::spawn_with_token(listen_addr, local_eng, Some(t)),
-        None => WorkerServer::spawn(listen_addr, local_eng),
+    let srv = match (shared_root, output_root, scratch_dir) {
+        (None, None, None) => match token {
+            Some(t) => WorkerServer::spawn_with_token(listen_addr, local_eng, Some(t)),
+            None => WorkerServer::spawn(listen_addr, local_eng),
+        },
+        (reads, writes, scratch) => {
+            let mut storage =
+                tg::WorkerStorage::new(reads.as_deref(), Vec::new()).map_err(super::to_py_err)?;
+            if let Some(root) = writes {
+                storage = storage.with_output_root(&root).map_err(super::to_py_err)?;
+            }
+            if let Some(root) = scratch {
+                storage = storage.with_scratch_dir(&root).map_err(super::to_py_err)?;
+            }
+            let token = token.or_else(|| {
+                std::env::var("TIDEGRAPH_JOIN_TOKEN")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            });
+            WorkerServer::spawn_with_storage(listen_addr, local_eng, token, storage)
+        }
     }
     .map_err(super::to_py_err)?;
     let addr = srv.local_addr().to_string();
@@ -598,7 +747,7 @@ pub fn py_serve_worker_blocking(
     engine: &str,
     token: Option<String>,
 ) -> PyResult<()> {
-    tg::ensure_builtin_backends();
+    tg::ensure_builtin_backends().map_err(super::to_py_err)?;
     let local_eng = Engine::parse_str(engine).map_err(super::to_py_err)?;
     let addr_owned = listen_addr.to_string();
     py.allow_threads(move || match token {

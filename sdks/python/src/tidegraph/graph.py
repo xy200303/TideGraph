@@ -10,9 +10,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from tidegraph.learning import NeighborSampler
+from tidegraph.training import TrainingSnapshot, TrainingWriter
+
 if TYPE_CHECKING:
     from tidegraph._engine import EngineName
-    from tidegraph._native import ArrowRecordBatchView, BufferView, NativeGraph
+    from tidegraph._native import ArrowRecordBatchView, BufferView, CancellationToken, NativeGraph
     from tidegraph.features import FeatureSet, VectorSet
     from tidegraph.programmable import (
         CompiledEdgeKernel,
@@ -22,6 +25,7 @@ if TYPE_CHECKING:
         PropagateOutput,
         ReduceKind,
     )
+    from tidegraph.training import TrainingRevision
 
 
 LinkPredictionMetricName = Literal[
@@ -30,6 +34,29 @@ LinkPredictionMetricName = Literal[
     "adamic_adar",
     "resource_allocation",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class SbmPair:
+    """One unordered pair of groups, including within-group estimates."""
+
+    left: int
+    right: int
+    possible_dyads: int
+    observed_edges: int
+    probability: float | None
+    reason: Literal["no_dyads"] | None
+
+
+@dataclass(frozen=True, slots=True)
+class SbmFitOutput:
+    """Group totals, estimates and observed execution from the Rust solver."""
+
+    group_sizes: list[int]
+    pairs: list[SbmPair]
+    possible_dyads: int
+    observed_edges: int
+    execution: dict[str, Any]
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +137,16 @@ class Graph:
         return int(self._graph.num_edges)
 
     @property
+    def logical_num_edges(self) -> int:
+        """Count each relationship once, including repeated edges and loops."""
+        return int(self._graph.logical_num_edges)
+
+    @property
+    def num_self_loops(self) -> int:
+        """Count each self-loop, including multiple loops on the same vertex."""
+        return int(self._graph.num_self_loops)
+
+    @property
     def is_directed(self) -> bool:
         return bool(self._graph.is_directed)
 
@@ -150,10 +187,10 @@ class Graph:
         return float(self._graph.weighted_degree(node_id))
 
     def degrees(self) -> list[int]:
-        return list(self._graph.degrees())
+        return self._graph.degrees()
 
     def degree_histogram(self) -> list[int]:
-        return list(self._graph.degree_histogram())
+        return self._graph.degree_histogram()
 
     def neighbors(self, node_id: int) -> tuple[list[int], list[float]]:
         nbrs, wts = self._graph.neighbors(node_id)
@@ -206,9 +243,20 @@ class Graph:
         """
         return self._graph.timestamps_view()
 
+    def host_memory_usage(self) -> dict[str, int]:
+        """Snapshot the shared worker budget for this graph.
+
+        Reserved bytes include the resident subset. The peak covers all TG
+        reservations since this budget was created. OS and training framework
+        allocations outside TG are excluded.
+        """
+        reserved, resident, peak = self._graph.host_memory_usage()
+        return {"reserved_bytes": reserved, "resident_bytes": resident, "peak_bytes": peak}
+
     def edge_index_view(self) -> BufferView:
-        """Return a C-contiguous `[2, num_edges]` `Int64` `edge_index` `BufferView` ready for
-        zero-copy `torch.from_dlpack(g.edge_index_view())` in PyTorch Geometric.
+        """Allocate int64 source and target rows in CSR order (16 bytes per entry).
+
+        DLPack shares the resulting CPU buffer. Keep it read-only while shared.
         """
         return self._graph.edge_index_view()
 
@@ -224,22 +272,82 @@ class Graph:
         ctor = getattr(sp, "csr_array", sp.csr_matrix)
         return ctor((weights, indices, indptr), shape=(n, n))
 
+    def training_writer(
+        self,
+        root: str | Path,
+        revision: TrainingRevision,
+        *,
+        cancellation: CancellationToken | None = None,
+    ) -> TrainingWriter:
+        """Begin an immutable, partitioned training revision on a local filesystem."""
+        from tidegraph._native import NativeTrainingWriter
+
+        return TrainingWriter(
+            NativeTrainingWriter(self._graph, root, revision.to_json(), cancellation)
+        )
+
+    def restore_training(
+        self,
+        root: str | Path,
+        checkpoint: str,
+        *,
+        model_checkpoint: int,
+        cancellation: CancellationToken | None = None,
+    ) -> TrainingSnapshot:
+        """Verify this graph and the exact version stored alongside the model."""
+        from tidegraph._native import NativeTrainingSnapshot
+
+        return TrainingSnapshot(
+            NativeTrainingSnapshot(self._graph, root, checkpoint, model_checkpoint, cancellation)
+        )
+
+    def neighbor_sampler(
+        self,
+        fanouts: Sequence[int | None],
+        *,
+        direction: Literal["in", "out"] = "in",
+        replacement: bool = False,
+        cutoff_ms: int | None = None,
+        random_seed: int = 0,
+        max_bytes: int | None = None,
+        cancellation: CancellationToken | None = None,
+    ) -> NeighborSampler:
+        """Pin this snapshot. None visits all eligible edges of a hop once.
+
+        Time filtering includes edges at the cutoff. max_bytes caps the TG
+        workspace per batch, in addition to the shared worker memory budget.
+        """
+        return NeighborSampler(
+            self._graph.neighbor_sampler(
+                list(fanouts),
+                direction,
+                replacement,
+                cutoff_ms,
+                random_seed,
+                max_bytes,
+                cancellation,
+            )
+        )
+
     def to_pyg_data(self, node_features: Any = None) -> Any:
-        """Construct a PyTorch Geometric `torch_geometric.data.Data` object via zero-copy DLPack."""
+        """Export a resident snapshot. Feature row i must belong to internal node i.
+
+        The COO conversion allocates 16 bytes per stored entry. Weights and
+        timestamps share the graph's CPU storage. Clone before modifying them.
+        """
+        if node_features is not None and len(node_features) != self.num_nodes:
+            raise ValueError("expected one feature row per graph node, including isolated nodes")
         torch = importlib.import_module("torch")
         pyg_data = importlib.import_module("torch_geometric.data")
-        _, _, wt_view = self.csr_views()
-        edge_index = torch.from_dlpack(self.edge_index_view())
-        edge_weight = torch.from_dlpack(wt_view)
+        nodes, index, weights, times = self._graph.pyg_views()
         kwargs: dict[str, Any] = {
             "x": node_features,
-            "edge_index": edge_index,
-            "edge_weight": edge_weight,
-            "num_nodes": self.num_nodes,
+            "edge_index": torch.from_dlpack(index),
+            "edge_weight": torch.from_dlpack(weights),
+            "num_nodes": nodes,
         }
-        ts_view = self.timestamps_view()
-        if ts_view is not None:
-            kwargs["edge_time"] = torch.from_dlpack(ts_view)
+        if times is not None:
+            kwargs["edge_time"] = torch.from_dlpack(times)
         return pyg_data.Data(**kwargs)
 
     @property
@@ -253,25 +361,41 @@ class Graph:
         return bool(self._graph.has_timestamps)
 
     def add_edges(self, edges: list[tuple[int, int, float]]) -> None:
-        """Insert or update `(src, dst, weight)` edges in O(1) per edge via `DeltaOverlay`."""
+        """Replace all occurrences at each endpoint pair in this graph."""
         self._graph.add_edges(edges)
 
     def add_temporal_edges(self, edges: list[tuple[int, int, float, int]]) -> None:
-        """Insert or update `(src, dst, weight, timestamp_ms)` edges in O(1) per edge."""
+        """Replace each pair with one weighted, timestamped edge."""
         self._graph.add_temporal_edges(edges)
 
     def remove_edges(self, pairs: list[tuple[int, int]]) -> None:
-        """Delete `(src, dst)` edges in O(1) per edge via delta tombstones."""
+        """Remove all occurrences of each endpoint pair."""
         self._graph.remove_edges(pairs)
+
+    def remove_edges_by_id(self, ids: list[tuple[int, int, int]]) -> None:
+        """Remove one edge per (source, destination, edge_seq_id) in one batch.
+
+        Each ID must be nonzero and unique within its pair. Supply only one
+        orientation for undirected graphs. An invalid target rejects the batch.
+        """
+        self._graph.remove_edges_by_id(ids)
+
+    def compact_disk(
+        self, ipc_path: str, *, cancellation: CancellationToken | None = None
+    ) -> None:
+        """Write a fresh IPC prefix and move this disk graph to the new files.
+
+        Other readers keep their original views. A completed export belongs
+        to the caller even if validation or installation later fails.
+        """
+        self._graph.compact_disk(ipc_path, cancellation=cancellation)
 
     def compact(self) -> None:
         """Explicitly compact buffered delta upserts and tombstones into the sorted base CSR."""
         self._graph.compact()
 
     def compact_to_ipc(self, ipc_path: str) -> None:
-        """Stream a single-pass two-pointer linear merge of the base CSR and any pending delta
-        insertions/tombstones directly into Arrow IPC files without duplicating the base CSR in RAM.
-        """
+        """Write a new immutable IPC copy and keep the current graph unchanged."""
         self._graph.compact_to_ipc(ipc_path)
 
     def set_auto_compact_threshold(self, threshold_edges: int) -> None:
@@ -372,12 +496,19 @@ class Graph:
         return None if names is None else list(names)
 
     def export_graphar(self, root_dir: str, chunk_nodes: int = 250_000) -> None:
+        """Create a new GraphAr directory with an independent output chunk size."""
         self._graph.export_graphar(root_dir, chunk_nodes)
 
     def export_ipc(self, ipc_path: str) -> None:
+        """Write topology and scalar columns. Use a fresh prefix for each snapshot."""
         self._graph.export_ipc(ipc_path)
 
     def export_csv(self, csv_path: str, max_edges: int = 1_000) -> None:
+        """Create a new CSV with up to max_edges stored entries, highest weight first.
+
+        Ties follow ascending source and destination IDs. Undirected non-loops
+        contribute both directions. Use GraphAr for a complete property snapshot.
+        """
         self._graph.export_csv(csv_path, max_edges)
 
     def export_pg(self, dsn: str, table: str) -> int:
@@ -589,7 +720,7 @@ class Graph:
         weighted: bool = False,
         engine: EngineName | None = None,
     ) -> list[float]:
-        return list(self._graph.degree_centrality(weighted, engine))
+        return self._graph.degree_centrality(weighted, engine)
 
     def eigenvector_centrality(
         self,
@@ -597,7 +728,7 @@ class Graph:
         tol: float = 1e-6,
         engine: EngineName | None = None,
     ) -> list[float]:
-        return list(self._graph.eigenvector_centrality(max_iters, tol, engine))
+        return self._graph.eigenvector_centrality(max_iters, tol, engine)
 
     def katz_centrality(
         self,
@@ -607,7 +738,7 @@ class Graph:
         tol: float = 1e-6,
         engine: EngineName | None = None,
     ) -> list[float]:
-        return list(self._graph.katz_centrality(alpha, beta, max_iters, tol, engine))
+        return self._graph.katz_centrality(alpha, beta, max_iters, tol, engine)
 
     def pagerank(
         self,
@@ -616,7 +747,77 @@ class Graph:
         tol_l1: float = 1e-6,
         engine: EngineName | None = None,
     ) -> list[float]:
-        return list(self._graph.pagerank(alpha, max_iters, tol_l1, engine))
+        return self._graph.pagerank(alpha, max_iters, tol_l1, engine)
+
+    def pagerank_view(
+        self,
+        alpha: float = 0.85,
+        max_iters: int = 50,
+        tol_l1: float = 1e-6,
+        engine: EngineName | None = None,
+    ) -> BufferView:
+        """Borrow the float32 result via NumPy or Arrow until its last view is released."""
+        return self._graph.pagerank_view(alpha, max_iters, tol_l1, engine)
+
+    def explain_pagerank_batches(
+        self,
+        *,
+        alpha: float = 0.85,
+        max_iters: int = 50,
+        tol_l1: float = 1e-6,
+        engine: EngineName | None = None,
+        host_limit_bytes: int | None = None,
+        scratch_limit_bytes: int | None = None,
+        scratch_dir: str | Path | None = None,
+        chunk_cache_limit_bytes: int | None = None,
+    ) -> dict[str, Any]:
+        """Plan score and accumulator storage before scanning edges."""
+        return json.loads(
+            self._graph.explain_pagerank_batches_json(
+                alpha=alpha,
+                max_iters=max_iters,
+                tol_l1=tol_l1,
+                engine=engine,
+                host_limit_bytes=host_limit_bytes,
+                scratch_limit_bytes=scratch_limit_bytes,
+                scratch_dir=scratch_dir,
+                chunk_cache_limit_bytes=chunk_cache_limit_bytes,
+            )
+        )
+
+    def pagerank_batches(
+        self,
+        visit: Callable[[int, list[float]], object],
+        *,
+        alpha: float = 0.85,
+        max_iters: int = 50,
+        tol_l1: float = 1e-6,
+        engine: EngineName | None = None,
+        host_limit_bytes: int | None = None,
+        scratch_limit_bytes: int | None = None,
+        scratch_dir: str | Path | None = None,
+        chunk_cache_limit_bytes: int | None = None,
+        cancellation: CancellationToken | None = None,
+    ) -> dict[str, Any]:
+        """Deliver final scores in node order, at most 1,024 scores per callback.
+
+        The caller owns each list. Callback errors stop delivery. Cancellation
+        raises InterruptedError. Check work.converged before publishing results.
+        """
+        return json.loads(
+            self._graph.pagerank_batches_json(
+                visit,
+                alpha=alpha,
+                max_iters=max_iters,
+                tol_l1=tol_l1,
+                engine=engine,
+                host_limit_bytes=host_limit_bytes,
+                scratch_limit_bytes=scratch_limit_bytes,
+                scratch_dir=scratch_dir,
+                chunk_cache_limit_bytes=chunk_cache_limit_bytes,
+                cancellation=cancellation,
+            )
+        )
 
     def ppr(
         self,
@@ -626,7 +827,18 @@ class Graph:
         tol_l1: float = 1e-6,
         engine: EngineName | None = None,
     ) -> list[float]:
-        return list(self._graph.ppr(seeds, alpha, max_iters, tol_l1, engine))
+        return self._graph.ppr(seeds, alpha, max_iters, tol_l1, engine)
+
+    def ppr_view(
+        self,
+        seeds: list[int],
+        alpha: float = 0.85,
+        max_iters: int = 50,
+        tol_l1: float = 1e-6,
+        engine: EngineName | None = None,
+    ) -> BufferView:
+        """Borrow the float32 result via NumPy or Arrow until its last view is released."""
+        return self._graph.ppr_view(seeds, alpha, max_iters, tol_l1, engine)
 
     def hits(
         self,
@@ -644,7 +856,7 @@ class Graph:
         engine: EngineName | None = None,
     ) -> list[float]:
         """Brandes betweenness centrality (`k_samples=None` exact; `K` sampled pivots)."""
-        return list(self._graph.betweenness_centrality(k_samples, normalized, engine))
+        return self._graph.betweenness_centrality(k_samples, normalized, engine)
 
     def closeness_centrality(
         self,
@@ -652,7 +864,7 @@ class Graph:
         engine: EngineName | None = None,
     ) -> list[float]:
         """Wasserman-Faust closeness centrality (`k_samples=None` exact; `K` sampled pivots)."""
-        return list(self._graph.closeness_centrality(k_samples, engine))
+        return self._graph.closeness_centrality(k_samples, engine)
 
     def harmonic_centrality(
         self,
@@ -660,11 +872,111 @@ class Graph:
         engine: EngineName | None = None,
     ) -> list[float]:
         """Harmonic centrality (`k_samples=None` exact; `K` sampled pivots)."""
-        return list(self._graph.harmonic_centrality(k_samples, engine))
+        return self._graph.harmonic_centrality(k_samples, engine)
 
     # Traversal, Connectivity, Trees & Community
     def bfs(self, source: int, engine: EngineName | None = None) -> list[int]:
-        return list(self._graph.bfs(source, engine))
+        return self._graph.bfs(source, engine)
+
+    def explain_bfs_batches(
+        self,
+        source: int,
+        *,
+        engine: EngineName | None = None,
+        host_limit_bytes: int | None = None,
+        scratch_limit_bytes: int | None = None,
+        scratch_dir: str | Path | None = None,
+        chunk_cache_limit_bytes: int | None = None,
+    ) -> dict[str, Any]:
+        """Plan a bounded BFS. By default block reuse starts on a backward step.
+
+        Set chunk_cache_limit_bytes to zero for one window or a positive limit
+        to allow reuse from the first block.
+        """
+        return json.loads(
+            self._graph.explain_bfs_batches_json(
+                source,
+                engine=engine,
+                host_limit_bytes=host_limit_bytes,
+                scratch_limit_bytes=scratch_limit_bytes,
+                scratch_dir=scratch_dir,
+                chunk_cache_limit_bytes=chunk_cache_limit_bytes,
+            )
+        )
+
+    def bfs_batches(
+        self,
+        source: int,
+        visit: Callable[[int, list[int]], object],
+        *,
+        engine: EngineName | None = None,
+        host_limit_bytes: int | None = None,
+        scratch_limit_bytes: int | None = None,
+        scratch_dir: str | Path | None = None,
+        chunk_cache_limit_bytes: int | None = None,
+        cancellation: CancellationToken | None = None,
+    ) -> dict[str, Any]:
+        """Call visit(first_node, distances) for ordered batches of at most 1024 nodes.
+
+        Unreachable nodes have distance 2**32 - 1. Raising stops delivery and removes
+        scratch files. The caller owns retained lists. Returns the plan and I/O counters.
+        Cancellation during traversal or delivery raises InterruptedError.
+        """
+        return json.loads(
+            self._graph.bfs_batches_json(
+                source,
+                visit,
+                engine=engine,
+                host_limit_bytes=host_limit_bytes,
+                scratch_limit_bytes=scratch_limit_bytes,
+                scratch_dir=scratch_dir,
+                chunk_cache_limit_bytes=chunk_cache_limit_bytes,
+                cancellation=cancellation,
+            )
+        )
+
+    def explain_wcc_batches(
+        self,
+        *,
+        engine: EngineName | None = None,
+        host_limit_bytes: int | None = None,
+        scratch_limit_bytes: int | None = None,
+        scratch_dir: str | Path | None = None,
+    ) -> dict[str, Any]:
+        """Plan one pass over the edges and report the selected parent storage."""
+        return json.loads(
+            self._graph.explain_wcc_batches_json(
+                engine=engine,
+                host_limit_bytes=host_limit_bytes,
+                scratch_limit_bytes=scratch_limit_bytes,
+                scratch_dir=scratch_dir,
+            )
+        )
+
+    def wcc_batches(
+        self,
+        visit: Callable[[int, list[int]], object],
+        *,
+        engine: EngineName | None = None,
+        host_limit_bytes: int | None = None,
+        scratch_limit_bytes: int | None = None,
+        scratch_dir: str | Path | None = None,
+        cancellation: CancellationToken | None = None,
+    ) -> dict[str, Any]:
+        """Deliver dense component labels in node order, up to 1024 per call.
+
+        Raising in visit stops delivery. The caller owns retained Python lists.
+        """
+        return json.loads(
+            self._graph.wcc_batches_json(
+                visit,
+                engine=engine,
+                host_limit_bytes=host_limit_bytes,
+                scratch_limit_bytes=scratch_limit_bytes,
+                scratch_dir=scratch_dir,
+                cancellation=cancellation,
+            )
+        )
 
     def sssp(
         self,
@@ -672,7 +984,7 @@ class Graph:
         delta: float = 0.5,
         engine: EngineName | None = None,
     ) -> list[float]:
-        return list(self._graph.sssp(source, delta, engine))
+        return self._graph.sssp(source, delta, engine)
 
     def astar(
         self,
@@ -687,19 +999,47 @@ class Graph:
         return float(cost), list(path)
 
     def wcc(self, engine: EngineName | None = None) -> list[int]:
-        return list(self._graph.wcc(engine))
+        return self._graph.wcc(engine)
 
     def scc(self, engine: EngineName | None = None) -> list[int]:
-        return list(self._graph.scc(engine))
+        return self._graph.scc(engine)
 
     def toposort(self, engine: EngineName | None = None) -> list[int]:
-        return list(self._graph.toposort(engine))
+        return self._graph.toposort(engine)
 
-    def mst(self, engine: EngineName | None = None) -> list[tuple[int, int, float]]:
-        return [(int(u), int(v), float(w)) for (u, v, w) in self._graph.mst(engine)]
+    def mst(
+        self,
+        *,
+        algorithm: Literal["boruvka", "kruskal"] | None = None,
+        engine: EngineName | None = None,
+    ) -> list[tuple[int, int, float]]:
+        """Minimum spanning forest of the undirected projection. Defaults to Boruvka."""
+        edges, _ = self._graph.mst_run(algorithm=algorithm, engine=engine)
+        return edges
+
+    def mst_with_report(
+        self,
+        *,
+        algorithm: Literal["boruvka", "kruskal"] | None = None,
+        engine: EngineName | None = None,
+    ) -> tuple[list[tuple[int, int, float]], dict[str, Any]]:
+        """Return the forest and its execution report from a single solver call."""
+        edges, raw = self._graph.mst_run(algorithm=algorithm, engine=engine, report=True)
+        if raw is None:
+            raise RuntimeError("missing MST execution report")
+        return edges, json.loads(raw)
+
+    def explain_mst(
+        self,
+        *,
+        algorithm: Literal["boruvka", "kruskal"] | None = None,
+        engine: EngineName | None = None,
+    ) -> dict[str, Any]:
+        """Describe the selected MST implementation and extra host memory in bytes."""
+        return json.loads(self._graph.explain_mst_json(algorithm=algorithm, engine=engine))
 
     def articulation_points(self, engine: EngineName | None = None) -> list[int]:
-        return list(self._graph.articulation_points(engine))
+        return self._graph.articulation_points(engine)
 
     def bridges(self, engine: EngineName | None = None) -> list[tuple[int, int]]:
         return [(int(u), int(v)) for (u, v) in self._graph.bridges(engine)]
@@ -729,27 +1069,26 @@ class Graph:
         engine: EngineName | None = None,
     ) -> tuple[list[int], int]:
         """Heuristic weighted Label Propagation community clustering."""
-        labels, count = self._graph.lpa(max_iters, engine)
-        return list(labels), int(count)
+        return self._graph.lpa(max_iters, engine)
 
     def k_core(self, engine: EngineName | None = None) -> list[int]:
-        return list(self._graph.k_core(engine))
+        return self._graph.k_core(engine)
 
     def triangles(self, engine: EngineName | None = None) -> TriangleStats:
         total, per_node, local_cc, avg_cc, trans = self._graph.triangles(engine)
         return TriangleStats(
-            total_triangles=int(total),
-            per_node_triangles=list(per_node),
-            local_clustering=list(local_cc),
-            average_clustering=float(avg_cc),
-            transitivity=float(trans),
+            total_triangles=total,
+            per_node_triangles=per_node,
+            local_clustering=local_cc,
+            average_clustering=avg_cc,
+            transitivity=trans,
         )
 
     def clustering_coefficient(
         self,
         engine: EngineName | None = None,
     ) -> list[float]:
-        return list(self._graph.clustering_coefficient(engine))
+        return self._graph.clustering_coefficient(engine)
 
     def bellman_ford(
         self,
@@ -824,7 +1163,7 @@ class Graph:
         engine: EngineName | None = None,
     ) -> list[float]:
         norm_pairs = [(int(u), int(v)) for (u, v) in pairs]
-        return list(self._graph.link_prediction(norm_pairs, metric, engine))
+        return self._graph.link_prediction(norm_pairs, metric, engine)
 
     def max_weight_matching(
         self,
@@ -848,12 +1187,32 @@ class Graph:
         raw = self._graph.steiner_tree(norm_terms, engine)
         return [(int(u), int(v), float(w)) for (u, v, w) in raw]
 
+    def sbm_fit(
+        self,
+        labels: Sequence[int],
+        *,
+        group_count: int,
+        method: Literal["analytic_mle"],
+        engine: EngineName | None = None,
+        cancellation: CancellationToken | None = None,
+    ) -> SbmFitOutput:
+        """Fit a fully observed Bernoulli SBM on a simple undirected graph.
+
+        Supply one zero-based group per internal node ID, including isolates.
+        Empty groups are allowed. A pair with no eligible dyads has probability None.
+        The result has group_count * (group_count + 1) / 2 cells.
+        """
+        raw = self._graph.sbm_fit_json(labels, group_count, method, engine, cancellation)
+        values = json.loads(raw)
+        values["pairs"] = [SbmPair(**pair) for pair in values["pairs"]]
+        return SbmFitOutput(**values)
+
     def ergm_fit(
         self,
         terms: Sequence[str | Mapping[str, Any]],
         *,
-        method: Literal["auto", "mple", "mcmc_mle"] = "auto",
-        neg_sample_ratio: int = 10,
+        method: Literal["mple", "mcmc_mle"],
+        neg_sample_ratio: int = 0,
         bootstrap_reps: int = 0,
         max_iters: int = 50,
         tol: float = 1e-7,
@@ -868,9 +1227,9 @@ class Graph:
     ) -> ErgmFitOutput:
         """Fit an Exponential Random Graph Model (`ERGM`, `statistical_estimator`).
 
-        Supports `"exact_mple"` (`neg_sample_ratio=0`), Raftery Horvitz-Thompson Case-Control
-        `"sampled_mple"` (`neg_sample_ratio > 0`), and parallel multi-chain Tie-No-Tie
-        `"mcmc_mle"` (`method="mcmc_mle"`).
+        Choose `method="mple"` or `method="mcmc_mle"`. MPLE evaluates all dyads
+        by default, including during MCMC initialization. A positive ratio permits
+        sampling. Covering all non-edges still yields an exact MPLE fit.
         """
         norm_terms: list[str | dict[str, Any]] = [
             dict(t) if isinstance(t, Mapping) else str(t) for t in terms
@@ -1051,6 +1410,7 @@ class Graph:
         top_k: int = 0,
         threshold_tau: float = -3.402823e38,
         direction: EdgeDirection = "forward",
+        engine: EngineName | None = None,
     ) -> Graph:
         """Two-stage `O(|E|)` edge refinement: reweights, filters, re-orients, Top-K prunes,
         and computes new Arrow `edge_properties` over existing graph edges."""
@@ -1084,6 +1444,7 @@ class Graph:
                 raw_vecs,
                 eff_dim,
                 raw_fs,
+                engine,
             )
         )
 
@@ -1155,6 +1516,7 @@ class Graph:
             "init_state": empty_init,
             "direction": direction,
             "active_expr": active_expr,
+            "ir_version": 1,
             "message_expr": msg_expr,
             "reduce_op": reduce,
             "update_expr": upd_expr,
@@ -1215,6 +1577,7 @@ class Graph:
         time_window_ms: tuple[int, int] | None = None,
         causal_order: Literal["none", "non_decreasing", "strictly_increasing"] = "none",
         max_hop_lag_ms: int | None = None,
+        engine: EngineName | None = None,
     ) -> ContextSubgraphOutput:
         """Extract a bounded GraphRAG core subgraph (heuristic: `eps`-truncated local forward-push
         approximate PPR, hub damping, greedy multi-anchor bridges, and Roaring/ontology masks).
@@ -1241,6 +1604,7 @@ class Graph:
             time_window_ms=time_window_ms,
             causal_order=causal_order,
             max_hop_lag_ms=max_hop_lag_ms,
+            engine=engine,
         )
         return ContextSubgraphOutput(
             nodes=[
@@ -1285,6 +1649,7 @@ class Graph:
         node_type_mask: int = 0,
         edge_type_mask: int = 0,
         roaring_mask: bytes | None = None,
+        engine: EngineName | None = None,
     ) -> CausalSubgraphOutput:
         """Extract a cross-hop monotonic temporal causal subgraph (`t_{k+1} >= t_k` or `>`)."""
         norm_seeds: list[tuple[int, int | None]] = [
@@ -1304,6 +1669,7 @@ class Graph:
             node_type_mask=int(node_type_mask),
             edge_type_mask=int(edge_type_mask),
             roaring_mask=roaring_mask,
+            engine=engine,
         )
         return CausalSubgraphOutput(
             nodes=[
