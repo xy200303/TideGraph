@@ -244,23 +244,23 @@ fn disk_execution_without_implicit_csr() -> Result<()> {
                 mem.degree_centrality_on(true, Engine::Cpu)?
             );
             for k in [Some(4), None] {
-                let check = |a: Vec<f32>, b: Vec<f32>| {
+                let check = |a: &[f32], b: &[f32]| {
                     assert_eq!(a.len(), b.len());
-                    for (&x, y) in a.iter().zip(b) {
+                    for (&x, &y) in a.iter().zip(b) {
                         assert!((x - y).abs() < 1e-5, "{x} != {y}");
                     }
                 };
                 check(
-                    disk.betweenness_centrality_on(k, true, Engine::Cpu)?,
-                    mem.betweenness_centrality_on(k, true, Engine::Cpu)?,
+                    &disk.betweenness_centrality_on(k, true, Engine::Cpu)?,
+                    &mem.betweenness_centrality_on(k, true, Engine::Cpu)?,
                 );
                 check(
-                    disk.closeness_centrality_on(k, Engine::Cpu)?,
-                    mem.closeness_centrality_on(k, Engine::Cpu)?,
+                    &disk.closeness_centrality_on(k, Engine::Cpu)?,
+                    &mem.closeness_centrality_on(k, Engine::Cpu)?,
                 );
                 check(
-                    disk.harmonic_centrality_on(k, Engine::Cpu)?,
-                    mem.harmonic_centrality_on(k, Engine::Cpu)?,
+                    &disk.harmonic_centrality_on(k, Engine::Cpu)?,
+                    &mem.harmonic_centrality_on(k, Engine::Cpu)?,
                 );
             }
             let expected = mem.triangles_on(Engine::Cpu)?;

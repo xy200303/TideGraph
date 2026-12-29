@@ -132,6 +132,17 @@ pub fn pack_f16x2_rows(data: &[f32], num_nodes: usize, dim: usize) -> Vec<u32> {
     packed
 }
 
+/// Execution diagnostics for Brandes betweenness centrality workspace pooling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BetweennessStats {
+    /// Total source pivots evaluated (never reduced under memory pressure).
+    pub pivots_evaluated: usize,
+    /// Total `BrandesSlot` workspaces allocated and initialized during the call.
+    pub slots_initialized: usize,
+    /// Maximum number of `BrandesSlot` workspaces alive simultaneously.
+    pub max_live_slots: usize,
+}
+
 /// Stationary score vector output for iterative spectral / random-walk centralities.
 #[derive(Debug)]
 pub struct PageRankResult {

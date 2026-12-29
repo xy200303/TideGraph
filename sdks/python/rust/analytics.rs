@@ -258,7 +258,9 @@ impl PyGraph {
         let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || {
-            inner.betweenness_centrality_on(k_samples, normalized, eng)
+            inner
+                .betweenness_centrality_on(k_samples, normalized, eng)
+                .map(tg::ResultBuffer::into_vec)
         })
     }
 

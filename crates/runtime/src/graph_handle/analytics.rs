@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use tg_backend::{
-    AnalyticsOp, AnalyticsPlugin, BellmanFordResult, ColoringResult, CommunityResult, Engine,
-    KTrussResult, LinkPredictionMetric, MatchingResult, MaxFlowResult, PageRankResult,
-    PropagateResult, PropagateSpec, QualityObjective, ShortestPath, resolve_engine,
+    AnalyticsOp, AnalyticsPlugin, BellmanFordResult, BetweennessStats, ColoringResult,
+    CommunityResult, Engine, KTrussResult, LinkPredictionMetric, MatchingResult, MaxFlowResult,
+    PageRankResult, PropagateResult, PropagateSpec, QualityObjective, ShortestPath, resolve_engine,
 };
-use tg_core::Result;
+use tg_core::{Result, ResultBuffer};
 use tg_model::GraphView;
 
 use super::Graph;
@@ -106,7 +106,7 @@ impl Graph {
         &self,
         k_samples: Option<usize>,
         normalized: bool,
-    ) -> Result<Vec<f32>> {
+    ) -> Result<ResultBuffer<f32>> {
         self.betweenness_centrality_on(k_samples, normalized, resolve_engine(None)?)
     }
 
@@ -116,9 +116,23 @@ impl Graph {
         k_samples: Option<usize>,
         normalized: bool,
         engine: Engine,
-    ) -> Result<Vec<f32>> {
+    ) -> Result<ResultBuffer<f32>> {
         let (plugin, view) = self.analytics(engine, AnalyticsOp::BetweennessCentrality)?;
         plugin.betweenness_centrality(&view, k_samples, normalized)
+    }
+
+    /// Betweenness Centrality with [`crate::BatchOptions`] cancellation & host ceiling controls,
+    /// returning both the owned score column and workspace slot concurrency statistics.
+    pub fn betweenness_centrality_with(
+        &self,
+        k_samples: Option<usize>,
+        normalized: bool,
+        opts: &crate::BatchOptions,
+    ) -> Result<(ResultBuffer<f32>, BetweennessStats)> {
+        opts.cancellation.check()?;
+        let engine = resolve_engine(opts.engine.clone())?;
+        let (plugin, view) = self.analytics(engine, AnalyticsOp::BetweennessCentrality)?;
+        plugin.betweenness_centrality_with_stats(&view, k_samples, normalized, &opts.cancellation)
     }
 
     /// Wasserman-Faust disconnected-safe Closeness Centrality (`k_samples = None` exact all-pairs;

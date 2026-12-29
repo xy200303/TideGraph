@@ -394,12 +394,37 @@ pub trait AnalyticsPlugin: Send + Sync + 'static {
         g: &GraphView<'_>,
         k_samples: Option<usize>,
         normalized: bool,
-    ) -> Result<Vec<f32>> {
+    ) -> Result<tg_core::ResultBuffer<f32>> {
         let _ = (g, k_samples, normalized);
         Err(unsupported_analytics_op(
             self.name(),
             AnalyticsOp::BetweennessCentrality,
             "operator is not implemented on this backend",
+        ))
+    }
+
+    fn betweenness_centrality_with_stats(
+        &self,
+        g: &GraphView<'_>,
+        k_samples: Option<usize>,
+        normalized: bool,
+        cancel: &tg_core::CancellationToken,
+    ) -> Result<(tg_core::ResultBuffer<f32>, crate::BetweennessStats)> {
+        cancel.check()?;
+        let scores = self.betweenness_centrality(g, k_samples, normalized)?;
+        cancel.check()?;
+        let n = g.num_nodes();
+        let pivots_evaluated = match k_samples {
+            None => n,
+            Some(k) => k.min(n),
+        };
+        Ok((
+            scores,
+            crate::BetweennessStats {
+                pivots_evaluated,
+                slots_initialized: usize::from(n > 0),
+                max_live_slots: usize::from(n > 0),
+            },
         ))
     }
 
