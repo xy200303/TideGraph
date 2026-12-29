@@ -17,3 +17,4 @@
 mod ergm;
 mod ergm_contract;
 mod ergm_observation;
+mod ergm_runtime;

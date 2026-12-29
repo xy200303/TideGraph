@@ -295,6 +295,30 @@ impl BackendRegistry {
         )
     }
 
+    pub fn resolve_ergm(
+        &self,
+        engine: &Engine,
+        op: AnalyticsOp,
+        method: Option<crate::ErgmMethod>,
+        backing: BackingKind,
+        entries: usize,
+        cache: &BackendCache,
+    ) -> Result<(Arc<dyn AnalyticsPlugin>, Option<crate::ErgmKernel>, u64)> {
+        self.snapshot().resolve_matching(
+            engine,
+            op,
+            backing,
+            entries,
+            Some(cache),
+            |plugin, implementations| {
+                if let Some(reason) = plugin.supports(op, backing).unsupported_reason() {
+                    return Err(reason);
+                }
+                crate::ergm::ergm_kernel(implementations, op, method)
+            },
+        )
+    }
+
     /// Filter by the requested solver before applying hardware preferences.
     pub fn resolve_mst(
         &self,

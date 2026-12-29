@@ -93,6 +93,17 @@ impl Workspace {
         self.cancellation.check()?;
         PriorityQueue::new(&self.budget)
     }
+
+    /// Admit and attach a [`crate::Resident`] import quota matching `csr.estimated_heap_bytes()`
+    /// on this workspace's budget so the returned [`crate::CsrGraph`] owns its live memory quota.
+    pub fn retain_csr(&self, csr: crate::CsrGraph) -> Result<crate::CsrGraph> {
+        self.cancellation.check()?;
+        let bytes = csr.estimated_heap_bytes();
+        let quota = self
+            .budget
+            .reserve_measured(&[(Resource::Host, bytes)], Headroom::measure_host)?;
+        csr.retain_import_quota(quota)
+    }
 }
 
 /// Owned dynamic buffer whose [`ResourceBudget`] reservation always matches its live heap capacity.

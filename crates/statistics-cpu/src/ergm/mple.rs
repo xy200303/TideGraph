@@ -5,17 +5,21 @@ use super::observation::SimpleErgmGraph;
 use super::rng::FastRng;
 use super::terms::PreparedTerm;
 use rayon::prelude::*;
+use tg_core::{Error, Result, Workspace};
 use tg_statistics::{ErgmFitOpts, ErgmFitResult, ErgmTerm, ErgmTermEstimate};
 
-const CACHE_DYAD_MATRIX_MAX_ROWS: usize = 2_000_000;
+pub(super) const CACHE_DYAD_MATRIX_MAX_ROWS: usize = 2_000_000;
+
 pub(super) fn fit_mple_internal(
+    ws: &Workspace,
     g: &SimpleErgmGraph,
     raw_terms: &[ErgmTerm],
     terms: &[PreparedTerm],
     obs_stats: &[f64],
     opts: &ErgmFitOpts,
-) -> ErgmFitResult {
+) -> Result<ErgmFitResult> {
     fit_mple_with_cache(
+        ws,
         g,
         raw_terms,
         terms,
@@ -25,14 +29,16 @@ pub(super) fn fit_mple_internal(
     )
 }
 
-fn fit_mple_with_cache(
+pub(super) fn fit_mple_with_cache(
+    ws: &Workspace,
     g: &SimpleErgmGraph,
     raw_terms: &[ErgmTerm],
     terms: &[PreparedTerm],
     obs_stats: &[f64],
     opts: &ErgmFitOpts,
     cache_rows: usize,
-) -> ErgmFitResult {
+) -> Result<ErgmFitResult> {
+    ws.check_cancelled()?;
     let p = terms.len();
     let total_dyads = g.total_dyads();
     let num_pos = g.pos_edges.len();
@@ -43,7 +49,7 @@ fn fit_mple_with_cache(
     let use_full = eff_ratio == 0 || desired_neg >= num_non_edges;
     let actual_neg = if use_full { num_non_edges } else { desired_neg };
 
-    let design = Design::prepare(g, terms, use_full, actual_neg, opts.seed, cache_rows);
+    let design = Design::prepare(g, ws, terms, use_full, actual_neg, opts.seed, cache_rows)?;
     let actual_neg_count = design.len().saturating_sub(num_pos as u64);
 
     let neg_ht_weight = if use_full || actual_neg_count == 0 || num_non_edges == 0 {
@@ -77,6 +83,7 @@ fn fit_mple_with_cache(
     };
 
     let sol = fit_irls(
+        ws,
         &design,
         None,
         IrlsConfig {
@@ -86,9 +93,10 @@ fn fit_mple_with_cache(
             max_iters: opts.max_iters,
             tol: opts.tol,
         },
-    );
+    )?;
     let sandwich = !use_full && opts.bootstrap_reps < 2;
-    let (log_pl, mut meat) = design.fold(
+    let (log_pl, mut meat) = design.try_fold(
+        ws,
         || (0.0_f64, vec![0.0_f64; if sandwich { p * p } else { 0 }]),
         |(log, j), d, row| {
             let eta: f64 = sol.theta.iter().zip(row).map(|(t, x)| t * x).sum();
@@ -110,33 +118,81 @@ fn fit_mple_with_cache(
             }
             (a + b, ma)
         },
-    );
+    )?;
 
     let mut cov = if opts.bootstrap_reps >= 2 {
-        // Parallel Bayesian Vertex-Cluster Bootstrap (captures vertex-shared dyadic dependence)
         let reps = opts.bootstrap_reps;
-        let boot_thetas: Vec<Vec<f64>> = (0..reps)
-            .into_par_iter()
-            .map(|rep| {
-                let mut rng = FastRng::from_seed(opts.seed, 0xB007_0000 + rep as u64);
-                let vw: Vec<f64> = (0..g.num_nodes).map(|_| rng.next_exp1()).collect();
-                fit_irls(
-                    &design,
-                    Some(&vw),
-                    IrlsConfig {
-                        p,
-                        neg_weight: neg_ht_weight,
-                        l2_penalty: opts.l2_penalty.max(1e-6),
-                        max_iters: opts.max_iters.min(30),
-                        tol: opts.tol.max(1e-6),
-                    },
-                )
-                .theta
-            })
-            .collect();
+        let boot_len = reps
+            .checked_mul(p)
+            .ok_or_else(|| Error::InvalidArgument("ERGM bootstrap matrix overflow".into()))?;
+        let mut boot_thetas = ws.alloc_filled::<f64>(boot_len, 0.0)?;
+        let mut wave_width = reps;
+        let mut completed = vec![false; reps];
+        while completed.iter().any(|&done| !done) {
+            ws.check_cancelled()?;
+            let mut pending: Vec<(usize, &mut [f64])> = boot_thetas
+                .as_mut_slice()
+                .chunks_exact_mut(p)
+                .enumerate()
+                .filter(|&(rep, _)| !completed[rep])
+                .collect();
+            let batch_len = wave_width.min(pending.len());
+            if batch_len == 0 {
+                break;
+            }
+            let results: Vec<(usize, Result<()>)> = pending[..batch_len]
+                .par_iter_mut()
+                .map(|(rep, dst)| {
+                    let rep_id = *rep;
+                    let dst: &mut [f64] = dst;
+                    let run = (|| -> Result<()> {
+                        ws.check_cancelled()?;
+                        let mut rng = FastRng::from_seed(opts.seed, 0xB007_0000 + rep_id as u64);
+                        let mut vw = ws.with_capacity::<f64>(g.num_nodes)?;
+                        for _ in 0..g.num_nodes {
+                            vw.push(rng.next_exp1())?;
+                        }
+                        let b_sol = fit_irls(
+                            ws,
+                            &design,
+                            Some(&vw),
+                            IrlsConfig {
+                                p,
+                                neg_weight: neg_ht_weight,
+                                l2_penalty: opts.l2_penalty.max(1e-6),
+                                max_iters: opts.max_iters.min(30),
+                                tol: opts.tol.max(1e-6),
+                            },
+                        )?;
+                        dst.copy_from_slice(&b_sol.theta);
+                        Ok(())
+                    })();
+                    (rep_id, run)
+                })
+                .collect();
+
+            let mut budget_err: Option<Error> = None;
+            for (rep_id, res) in results {
+                match res {
+                    Ok(()) => completed[rep_id] = true,
+                    Err(err @ Error::BudgetExceeded { .. }) => {
+                        if budget_err.is_none() {
+                            budget_err = Some(err);
+                        }
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+            if let Some(err) = budget_err {
+                if batch_len <= 1 {
+                    return Err(err);
+                }
+                wave_width = (batch_len / 2).max(1);
+            }
+        }
 
         let mut mean_th = vec![0.0_f64; p];
-        for bth in &boot_thetas {
+        for bth in boot_thetas.chunks_exact(p) {
             for k in 0..p {
                 mean_th[k] += bth[k];
             }
@@ -146,7 +202,7 @@ fn fit_mple_with_cache(
         }
         let mut bcov = vec![0.0_f64; p * p];
         let denom = (reps - 1) as f64;
-        for bth in &boot_thetas {
+        for bth in boot_thetas.chunks_exact(p) {
             for r in 0..p {
                 for c in 0..p {
                     bcov[r * p + c] += (bth[r] - mean_th[r]) * (bth[c] - mean_th[c]) / denom;
@@ -219,7 +275,7 @@ fn fit_mple_with_cache(
         )
     };
 
-    ErgmFitResult {
+    Ok(ErgmFitResult {
         method_used,
         is_approximate: true,
         precision_note,
@@ -234,88 +290,5 @@ fn fit_mple_with_cache(
         iterations: sol.iterations,
         converged: sol.converged,
         degeneracy_warning: false,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ergm::terms::prepare_terms;
-    use tg_core::{CsrGraph, Result};
-    use tg_statistics::ErgmMethod;
-
-    #[test]
-    fn cached_and_bounded_fits_share_the_objective_and_uncertainty() -> Result<()> {
-        for directed in [false, true] {
-            let graph = CsrGraph::from_edges(
-                Some(12),
-                &[
-                    (0, 1, 1.),
-                    (1, 0, 1.),
-                    (0, 2, 1.),
-                    (2, 1, 1.),
-                    (2, 4, 1.),
-                    (6, 8, 1.),
-                    (4, 4, 1.),
-                ],
-                directed,
-            )?;
-            let raw = vec![
-                ErgmTerm::Edges,
-                if directed {
-                    ErgmTerm::Mutual
-                } else {
-                    ErgmTerm::TwoStar
-                },
-            ];
-            let (terms, gwesp) = prepare_terms(&raw, 12, directed, None)?;
-            let g = SimpleErgmGraph::from_csr(&graph, gwesp);
-            let stats = g.observed_stats(&terms);
-            let mut opts = ErgmFitOpts::new(raw.clone(), ErgmMethod::Mple);
-            opts.l2_penalty = 0.1;
-            opts.seed = 77;
-            for ratio in [0, 1] {
-                opts.neg_sample_ratio = ratio;
-                for reps in [0, 4] {
-                    opts.bootstrap_reps = reps;
-                    let fit = |limit| fit_mple_with_cache(&g, &raw, &terms, &stats, &opts, limit);
-                    let cached = fit(2048);
-                    let streamed = fit(0);
-                    assert_eq!(cached.evaluated_dyads, streamed.evaluated_dyads);
-                    assert_eq!(cached.method_used, streamed.method_used);
-                    assert!(cached.converged && streamed.converged);
-                    assert!((cached.log_likelihood - streamed.log_likelihood).abs() < 1e-7);
-                    for (a, b) in cached.estimates.iter().zip(&streamed.estimates) {
-                        assert!((a.theta - b.theta).abs() < 1e-7);
-                        assert!((a.std_error - b.std_error).abs() < 1e-7);
-                    }
-                    for (a, b) in cached.covariance.iter().zip(&streamed.covariance) {
-                        assert!((a - b).abs() < 1e-7);
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn full_design_over_cache_limit_has_no_dyad_or_feature_arrays() -> Result<()> {
-        let graph = CsrGraph::from_edges(Some(2_001), &[(1, 2, 1.)], false)?;
-        let g = SimpleErgmGraph::from_csr(&graph, false);
-        let terms = [PreparedTerm::Edges];
-        let design = Design::prepare(&g, &terms, true, 2_000_999, 42, CACHE_DYAD_MATRIX_MAX_ROWS);
-        assert!(matches!(design, Design::Full { .. }));
-        assert_eq!(design.len(), 2_001_000);
-        let counts = design.fold(
-            || (0u64, 0u64),
-            |(pairs, edges), d, x| {
-                *pairs += 1;
-                *edges += u64::from(d.is_edge);
-                assert_eq!(x, [1.0]);
-            },
-            |(a, b), (c, d)| (a + c, b + d),
-        );
-        assert_eq!(counts, (2_001_000, 1));
-        Ok(())
-    }
+    })
 }

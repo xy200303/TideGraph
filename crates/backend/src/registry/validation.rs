@@ -29,6 +29,7 @@ fn subgraph_layout<O, R>(entry: &SubgraphEntry<O, R>) -> Layout {
 enum Key {
     Mst(MstAlgorithm, Layout),
     Sbm(SbmMethod, Layout),
+    Ergm(crate::AnalyticsOp, Option<crate::ErgmMethod>, Layout),
     Bfs(Layout),
     Wcc(crate::wcc::Layout),
     PageRank(Layout),
@@ -67,6 +68,20 @@ pub(super) fn validate(backend: &str, entries: &[Implementation]) -> Result<()> 
                 k.contract_version,
                 crate::SBM_CONTRACT_VERSION,
             ),
+            Implementation::Ergm(k) => {
+                if !k.entry.matches_operation(k.op, k.method) {
+                    return Err(Error::InvalidArgument(format!(
+                        "backend '{backend}' mismatched Ergm({:?}, {:?}) entry '{}'",
+                        k.op, k.method, k.name
+                    )));
+                }
+                (
+                    Key::Ergm(k.op, k.method, Layout::Csr),
+                    k.name,
+                    k.contract_version,
+                    crate::ERGM_CONTRACT_VERSION,
+                )
+            }
             Implementation::Wcc(k) => (
                 Key::Wcc(k.layout()),
                 k.name,

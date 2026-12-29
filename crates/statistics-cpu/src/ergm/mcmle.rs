@@ -1,17 +1,16 @@
 use super::linear::{invert_matrix_f64, softplus_stable, solve_linear_f64, two_sided_normal_p};
 use super::mple::fit_mple_internal;
 use super::observation::SimpleErgmGraph;
-use super::simulation::{TntSampleConfig, sample_tnt_chain_batches, sample_tnt_multi_chain};
+use super::simulation::{ChainDrawBatches, TntSampleConfig, sample_tnt_chain_batches};
 use super::terms::PreparedTerm;
+use tg_core::{Result, Workspace};
 use tg_statistics::{ErgmFitOpts, ErgmFitResult, ErgmTerm, ErgmTermEstimate};
 
 /// Compute pooled within-chain lag-1 sample autocorrelation $\rho_1 \in [-0.99, 0.99]$
 /// and effective sample size $\text{ESS} \in [1, S]$ for each of the $p$ ERGM terms.
-fn compute_chain_lag1_and_ess(
-    chain_batches: &[Vec<Vec<f64>>],
-    p: usize,
-    total_draws: usize,
-) -> (Vec<f64>, Vec<f64>) {
+fn compute_chain_lag1_and_ess(batches: &ChainDrawBatches) -> (Vec<f64>, Vec<f64>) {
+    let p = batches.p;
+    let total_draws = batches.total_draws();
     let mut lag1 = vec![0.0_f64; p];
     let mut ess = vec![total_draws.max(1) as f64; p];
     let s_f = total_draws.max(1) as f64;
@@ -19,17 +18,18 @@ fn compute_chain_lag1_and_ess(
     for k in 0..p {
         let mut num_cov = 0.0_f64;
         let mut den_var = 0.0_f64;
-        for chain in chain_batches {
-            let len = chain.len();
+        for cid in 0..batches.chains {
+            let len = batches.per_chain;
             if len < 3 {
                 continue;
             }
-            let mean_c = chain.iter().map(|row| row[k]).sum::<f64>() / (len as f64);
+            let chain = batches.chain_slice(cid);
+            let mean_c = chain.chunks_exact(p).map(|row| row[k]).sum::<f64>() / (len as f64);
             for t in 0..len {
-                let d0 = chain[t][k] - mean_c;
+                let d0 = chain[t * p + k] - mean_c;
                 den_var += d0 * d0;
                 if t >= 1 {
-                    num_cov += d0 * (chain[t - 1][k] - mean_c);
+                    num_cov += d0 * (chain[(t - 1) * p + k] - mean_c);
                 }
             }
         }
@@ -46,21 +46,25 @@ fn compute_chain_lag1_and_ess(
 
 /// Optimize Geyer-Thompson importance-sampled log-likelihood shift $\Delta\theta$ toward target
 /// difference vector `target_diff` ($\in \mathbb{R}^p$), returning `(delta_theta, ess)`.
+#[allow(clippy::too_many_arguments)]
 fn solve_geyer_thompson_shift(
-    diffs: &[Vec<f64>],
+    ws: &Workspace,
+    diffs: &[f64],
+    s_cnt: usize,
     target_diff: &[f64],
     p: usize,
     l2_penalty: f64,
     max_iters: u32,
     tol: f64,
-) -> (Vec<f64>, f64) {
-    let s_cnt = diffs.len();
+) -> Result<(Vec<f64>, f64)> {
+    ws.check_cancelled()?;
     let mut dtheta = vec![0.0_f64; p];
-    let mut weights = vec![1.0_f64 / (s_cnt as f64); s_cnt];
+    let mut weights = ws.alloc_filled::<f64>(s_cnt, 1.0_f64 / (s_cnt as f64))?;
+    let mut cand_w = ws.alloc_filled::<f64>(s_cnt, 0.0)?;
 
     let update_weights = |dth: &[f64], w_out: &mut [f64]| -> (f64, f64) {
         let mut max_lp = f64::NEG_INFINITY;
-        for (s, d) in diffs.iter().enumerate() {
+        for (s, d) in diffs.chunks_exact(p).enumerate() {
             let mut dot = 0.0_f64;
             for k in 0..p {
                 dot += dth[k] * d[k];
@@ -96,16 +100,16 @@ fn solve_geyer_thompson_shift(
         lin - lme - reg
     };
 
-    let (cur_lme, mut cur_ess) = update_weights(&dtheta, &mut weights);
+    let (cur_lme, mut cur_ess) = update_weights(&dtheta, weights.as_mut_slice());
     let mut cur_obj = eval_obj(&dtheta, cur_lme);
 
     for _ in 0..max_iters.clamp(5, 40) {
-        // Weighted expectation E_w[delta] & weighted covariance Cov_w(delta)
+        ws.check_cancelled()?;
         let mut mean_d = vec![0.0_f64; p];
-        for (s, d) in diffs.iter().enumerate() {
-            let ws = weights[s];
+        for (s, d) in diffs.chunks_exact(p).enumerate() {
+            let w_s = weights[s];
             for k in 0..p {
-                mean_d[k] += ws * d[k];
+                mean_d[k] += w_s * d[k];
             }
         }
 
@@ -119,12 +123,12 @@ fn solve_geyer_thompson_shift(
         }
 
         let mut hess = vec![0.0_f64; p * p];
-        for (s, d) in diffs.iter().enumerate() {
-            let ws = weights[s];
+        for (s, d) in diffs.chunks_exact(p).enumerate() {
+            let w_s = weights[s];
             for r in 0..p {
                 let dr = d[r] - mean_d[r];
                 for c in r..p {
-                    hess[r * p + c] += ws * dr * (d[c] - mean_d[c]);
+                    hess[r * p + c] += w_s * dr * (d[c] - mean_d[c]);
                 }
             }
         }
@@ -146,13 +150,13 @@ fn solve_geyer_thompson_shift(
 
         let mut alpha = 1.0_f64;
         let mut cand_dth = dtheta.clone();
-        let mut cand_w = weights.clone();
         let mut accepted = false;
         for _ in 0..10 {
+            ws.check_cancelled()?;
             for k in 0..p {
                 cand_dth[k] = (dtheta[k] + alpha * step[k]).clamp(-15.0, 15.0);
             }
-            let (lme, ess) = update_weights(&cand_dth, &mut cand_w);
+            let (lme, ess) = update_weights(&cand_dth, cand_w.as_mut_slice());
             let obj = eval_obj(&cand_dth, lme);
             if obj >= cur_obj - 1e-10 {
                 let diff_inf = dtheta
@@ -160,12 +164,12 @@ fn solve_geyer_thompson_shift(
                     .zip(cand_dth.iter())
                     .fold(0.0_f64, |m, (a, b)| m.max((b - a).abs()));
                 dtheta.copy_from_slice(&cand_dth);
-                weights.copy_from_slice(&cand_w);
+                weights.as_mut_slice().copy_from_slice(cand_w.as_slice());
                 cur_obj = obj;
                 cur_ess = ess;
                 accepted = true;
                 if diff_inf <= tol {
-                    return (dtheta, cur_ess);
+                    return Ok((dtheta, cur_ess));
                 }
                 break;
             }
@@ -176,22 +180,24 @@ fn solve_geyer_thompson_shift(
         }
     }
 
-    (dtheta, cur_ess)
+    Ok((dtheta, cur_ess))
 }
 
 pub(super) fn fit_mcmc_mle_internal(
+    ws: &Workspace,
     g: &SimpleErgmGraph,
     raw_terms: &[ErgmTerm],
     terms: &[PreparedTerm],
     obs_stats: &[f64],
     opts: &ErgmFitOpts,
-) -> ErgmFitResult {
+) -> Result<ErgmFitResult> {
+    ws.check_cancelled()?;
     let p = terms.len();
     // Phase 0: Warm-start theta from MPLE (with slight ridge guard against complete separation)
     let mut warm_opts = opts.clone();
     warm_opts.bootstrap_reps = 0;
     warm_opts.l2_penalty = opts.l2_penalty.max(1e-5);
-    let mple_init = fit_mple_internal(g, raw_terms, terms, obs_stats, &warm_opts);
+    let mple_init = fit_mple_internal(ws, g, raw_terms, terms, obs_stats, &warm_opts)?;
     let mut theta: Vec<f64> = mple_init
         .estimates
         .iter()
@@ -210,8 +216,10 @@ pub(super) fn fit_mcmc_mle_internal(
     let mut phases_run = 0_u32;
 
     for phase in 0..phases {
+        ws.check_cancelled()?;
         phases_run = phase + 1;
-        let draws = sample_tnt_multi_chain(
+        let mut draw_batches = sample_tnt_chain_batches(
+            ws,
             g,
             terms,
             &theta,
@@ -223,26 +231,17 @@ pub(super) fn fit_mcmc_mle_internal(
                 seed: opts.seed,
                 phase_salt: 100 + phase as u64,
             },
-        );
-        let s_cnt = draws.len();
-        let diffs: Vec<Vec<f64>> = draws
-            .into_iter()
-            .map(|row| {
-                row.into_iter()
-                    .zip(obs_stats.iter())
-                    .map(|(sim_v, &obs_v)| sim_v - obs_v)
-                    .collect()
-            })
-            .collect();
-
+        )?;
+        let s_cnt = draw_batches.total_draws();
+        // Convert draws to centered `sim - obs` differences in-place without extra allocation.
         let mut mean_diff = vec![0.0_f64; p];
-        for d in &diffs {
+        for row in draw_batches.values.as_mut_slice().chunks_exact_mut(p) {
             for k in 0..p {
-                mean_diff[k] += d[k] / (s_cnt as f64);
+                row[k] -= obs_stats[k];
+                mean_diff[k] += row[k] / (s_cnt as f64);
             }
         }
 
-        // Hummel-Hunter-Handcock partial stepping to prevent importance-weight collapse
         let min_ess = (0.14 * (s_cnt as f64)).max(16.0);
         let gammas = [1.0_f64, 0.5, 0.25, 0.125, 0.05];
         let mut chosen_shift = vec![0.0_f64; p];
@@ -251,19 +250,22 @@ pub(super) fn fit_mcmc_mle_internal(
         for &gamma in &gammas {
             let target: Vec<f64> = mean_diff.iter().map(|&m| (1.0 - gamma) * m).collect();
             let (dth, ess) = solve_geyer_thompson_shift(
-                &diffs,
+                ws,
+                draw_batches.values.as_slice(),
+                s_cnt,
                 &target,
                 p,
                 opts.l2_penalty,
                 opts.max_iters,
                 opts.tol,
-            );
+            )?;
             if ess >= min_ess || gamma <= 0.05 {
                 chosen_shift = dth;
                 used_full_gamma = (gamma - 1.0).abs() < 1e-9;
                 break;
             }
         }
+        drop(draw_batches);
 
         let mut max_delta = 0.0_f64;
         for k in 0..p {
@@ -280,6 +282,7 @@ pub(super) fn fit_mcmc_mle_internal(
 
     // Final diagnostic & covariance MCMC sample at fitted `theta`
     let final_chain_batches = sample_tnt_chain_batches(
+        ws,
         g,
         terms,
         &theta,
@@ -291,23 +294,18 @@ pub(super) fn fit_mcmc_mle_internal(
             seed: opts.seed,
             phase_salt: 999,
         },
-    );
-    let total_final: usize = final_chain_batches.iter().map(Vec::len).sum();
-    let (chain_lag1, chain_ess) = compute_chain_lag1_and_ess(&final_chain_batches, p, total_final);
-    let mut final_draws = Vec::with_capacity(total_final);
-    for batch in final_chain_batches {
-        final_draws.extend(batch);
-    }
-    let s_cnt = final_draws.len();
+    )?;
+    let s_cnt = final_chain_batches.total_draws();
+    let (chain_lag1, chain_ess) = compute_chain_lag1_and_ess(&final_chain_batches);
     let mut sim_mean = vec![0.0_f64; p];
-    for row in &final_draws {
+    for row in final_chain_batches.rows() {
         for k in 0..p {
             sim_mean[k] += row[k] / (s_cnt as f64);
         }
     }
     let mut fisher_cov_g = vec![0.0_f64; p * p];
     let denom = (s_cnt.saturating_sub(1)).max(1) as f64;
-    for row in &final_draws {
+    for row in final_chain_batches.rows() {
         for r in 0..p {
             let dr = row[r] - sim_mean[r];
             for c in r..p {
@@ -315,6 +313,8 @@ pub(super) fn fit_mcmc_mle_internal(
             }
         }
     }
+    drop(final_chain_batches);
+
     for r in 0..p {
         for c in 0..r {
             fisher_cov_g[r * p + c] = fisher_cov_g[c * p + r];
@@ -388,13 +388,15 @@ pub(super) fn fit_mcmc_mle_internal(
         .collect();
 
     for b in 0..bridge_steps {
+        ws.check_cancelled()?;
         let frac = ((b as f64) + 0.5) / (bridge_steps as f64);
         let th_mid: Vec<f64> = theta_base
             .iter()
             .zip(diff_theta.iter())
             .map(|(b0, d)| b0 + frac * d)
             .collect();
-        let b_draws = sample_tnt_multi_chain(
+        let b_draws = sample_tnt_chain_batches(
+            ws,
             g,
             terms,
             &th_mid,
@@ -406,10 +408,10 @@ pub(super) fn fit_mcmc_mle_internal(
                 seed: opts.seed,
                 phase_salt: 500 + b as u64,
             },
-        );
-        let bs = b_draws.len() as f64;
+        )?;
+        let bs = b_draws.total_draws() as f64;
         let mut mean_b = vec![0.0_f64; p];
-        for row in &b_draws {
+        for row in b_draws.rows() {
             for k in 0..p {
                 mean_b[k] += row[k] / bs;
             }
@@ -432,7 +434,7 @@ pub(super) fn fit_mcmc_mle_internal(
     let aic = -2.0 * log_lik + 2.0 * p_f;
     let bic = -2.0 * log_lik + p_f * (total_dyads.max(1) as f64).ln();
 
-    ErgmFitResult {
+    Ok(ErgmFitResult {
         method_used: "mcmc_mle".to_string(),
         is_approximate: true,
         precision_note: format!(
@@ -452,5 +454,5 @@ pub(super) fn fit_mcmc_mle_internal(
         iterations: phases_run,
         converged,
         degeneracy_warning,
-    }
+    })
 }

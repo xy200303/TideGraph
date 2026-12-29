@@ -13,6 +13,7 @@ pub mod types;
 
 pub use bfs::{BfsEntry, BfsKernel, BfsWork};
 pub use contracts::*;
+pub use ergm::{ErgmEntry, ErgmKernel};
 pub use mst::{ForestEdge, MstAlgorithm, MstEntry, MstKernel, MstRun};
 pub use pagerank::{PageRankEntry, PageRankKernel, PageRankParams, PageRankStorage, PageRankWork};
 pub use sbm::{SbmEntry, SbmKernel};
@@ -24,6 +25,7 @@ pub use subgraph::{CausalEntry, ContextEntry, SubgraphEntry, SubgraphView};
 pub enum Implementation {
     Mst(MstKernel),
     Sbm(SbmKernel),
+    Ergm(ErgmKernel),
     ContextSubgraph(ContextEntry),
     CausalSubgraph(CausalEntry),
     Bfs(BfsKernel),
@@ -82,7 +84,7 @@ pub use types::{
 };
 
 pub use tg_statistics::{
-    ErgmFitOpts, ErgmFitResult, ErgmGofBin, ErgmGofOpts, ErgmGofResult, ErgmMethod,
-    ErgmSimulateOpts, ErgmTerm, ErgmTermEstimate, SBM_CONTRACT_VERSION, SbmEstimates,
-    SbmMembership, SbmMethod, SbmPair, SbmUnavailable,
+    ERGM_CONTRACT_VERSION, ErgmFitOpts, ErgmFitResult, ErgmGofBin, ErgmGofOpts, ErgmGofResult,
+    ErgmMethod, ErgmSimulateOpts, ErgmTerm, ErgmTermEstimate, SBM_CONTRACT_VERSION, SbmEstimates,
+    SbmMembership, SbmMethod, SbmPair, SbmUnavailable, validate_ergm_terms,
 };
