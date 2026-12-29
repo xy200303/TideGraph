@@ -428,13 +428,21 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
     }
 
     fn k_core(&self, g: &GraphView<'_>) -> tg::Result<Vec<u32>> {
+        let _output = g.resource_budget().reserve_output::<u32>(g.num_nodes())?;
         Python::with_gil(|py| {
             let handle = self.acquire_prepared_graph(py, g)?;
-            self.handler
+            let cores = self
+                .handler
                 .bind(py)
                 .call_method1("k_core", (handle,))
                 .and_then(|v| v.extract::<Vec<u32>>())
-                .map_err(|e| self.map_py_err(AnalyticsOp::KCore, e))
+                .map_err(|e| self.map_py_err(AnalyticsOp::KCore, e))?;
+            if cores.len() != g.num_nodes() {
+                return Err(Error::InvalidArgument(
+                    "plugin k_core column length mismatch".into(),
+                ));
+            }
+            Ok(cores)
         })
     }
 

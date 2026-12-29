@@ -201,7 +201,6 @@ impl Graph {
             crate::global_registry().resolve_community(&engine, AnalyticsOp::KCore, kind, &view)?;
         let n = view.num_nodes();
         let Some(kernel) = kernel else {
-            let _output = view.resource_budget().reserve_output::<u32>(n)?;
             let out = owner.k_core(&view)?;
             if out.len() != n {
                 return Err(Error::InvalidArgument(
