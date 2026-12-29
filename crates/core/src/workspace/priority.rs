@@ -62,8 +62,31 @@ impl<T: Ord> PriorityQueue<T> {
             self.quota.shrink_host_to(previous)?;
             return Err(Error::Runtime(err.to_string()));
         }
-        self.quota.shrink_host_to(bytes)?;
+        let actual = self
+            .heap
+            .capacity()
+            .checked_mul(width)
+            .ok_or_else(overflow)?;
+        let held = self.quota.held_bytes(Host);
+        if actual <= held {
+            self.quota.shrink_host_to(actual)?;
+        } else {
+            self.quota
+                .grow_measured(&[(Host, actual - held)], Headroom::measure_host)?;
+        }
         Ok(())
+    }
+
+    pub fn len(&self) -> usize {
+        self.heap.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.heap.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.heap.clear();
     }
 
     /// A producer prepares enough slots before mutating distances.
