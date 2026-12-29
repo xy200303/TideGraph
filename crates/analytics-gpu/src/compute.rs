@@ -1,5 +1,5 @@
 //! Shared buffer setup and synchronous readback for 64-thread wgpu kernels.
-use crate::gpu_analytics::dispatch_threads_2d;
+use crate::resident::dispatch_threads_2d;
 use tg_core::{Error, Result};
 use wgpu::{Buffer, BufferUsages as Usage, ComputePipeline, Device};
 

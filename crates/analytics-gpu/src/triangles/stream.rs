@@ -6,7 +6,7 @@ use tg_backend::{
     triangles::{Intersection, stream},
 };
 use tg_core::{DiskGraphCatalog, Error, ExecutionWork, Result};
-use tg_kernels_gpu::gpu_wgpu::{WgpuSharedContext, shared_wgpu_context};
+use tg_kernels_gpu::wgpu::{WgpuSharedContext, shared_wgpu_context};
 use wgpu::{Buffer, BufferUsages as Usage, ComputePipeline};
 
 pub(crate) fn triangles_ooc_gpu_wgpu(catalog: &DiskGraphCatalog) -> Result<TriangleResult> {

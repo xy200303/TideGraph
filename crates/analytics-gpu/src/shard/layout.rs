@@ -1,9 +1,9 @@
 //! Device layouts. Only the compact matrix (HITS and paths) interprets outgoing IDs as compact mirror slots.
 use std::sync::Arc;
-use tg_kernels_gpu::gpu_wgpu::WgpuSharedContext;
+use tg_kernels_gpu::wgpu::WgpuSharedContext;
 
 pub(super) struct Matrix {
-    pub _quota: crate::gpu_analytics::memory::Cached,
+    pub _quota: crate::resident::memory::Cached,
     pub ctx: Arc<WgpuSharedContext>,
     pub num_local_nodes: usize,
     pub in_mirrors: usize,
@@ -59,5 +59,5 @@ pub(super) struct GpuBipartiteShard {
     pub ent_nodes_buf: wgpu::Buffer,
     pub idf_w_buf: wgpu::Buffer,
     pub seed_buf: wgpu::Buffer,
-    pub _buffers: crate::gpu_analytics::memory::Cached,
+    pub _buffers: crate::resident::memory::Cached,
 }

@@ -4,7 +4,7 @@ use super::{Columns, Kind, Topology, kernel::Workspace, memory};
 use std::sync::Arc;
 use tg_backend::{CommunityResult, lpa, symmetric::column};
 use tg_core::{CsrGraph, Result};
-use tg_kernels_gpu::gpu_wgpu::{WgpuSharedContext, shared_wgpu_context};
+use tg_kernels_gpu::wgpu::{WgpuSharedContext, shared_wgpu_context};
 use tg_model::BackendCache;
 
 pub(super) struct Layout {

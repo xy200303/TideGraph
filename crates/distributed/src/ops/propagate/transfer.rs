@@ -4,8 +4,8 @@ use super::ipc::{Scope, invalid};
 use crate::{
     PullStats,
     memory::reserve,
+    ops::rank::{Exchange, PAGE_ROWS, page_range},
     protocol::{OP_PROPAGATE_CONTROL, Payload, ipc, lists},
-    rank::{Exchange, PAGE_ROWS, page_range},
 };
 use arrow_array::Float32Array;
 use arrow_schema::DataType::Float32;

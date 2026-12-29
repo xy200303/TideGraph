@@ -2,10 +2,10 @@
 use super::layout::{GpuBipartiteShard, GpuCompactShard, GpuPartitionShard, GpuSymShard, Matrix};
 use super::wgpu::buffers::{storage_f32_buf, storage_u32_buf};
 use super::wgpu::pipeline::shared_shard_pipelines;
-use crate::gpu_analytics::HUB_DEGREE_THRESHOLD;
+use crate::resident::HUB_DEGREE_THRESHOLD;
 use tg_backend::{BipartiteShardView, OpaqueDeviceShard, PartitionShardView, SymShardView};
 use tg_core::{Error, Result};
-use tg_kernels_gpu::gpu_wgpu::shared_wgpu_context;
+use tg_kernels_gpu::wgpu::shared_wgpu_context;
 
 #[cfg(test)]
 std::thread_local! {
@@ -77,7 +77,7 @@ impl Matrix {
         let d = &ctx.device;
         let out_hubs = hubs(&out_ptr);
         let in_hubs = hubs(&in_ptr);
-        let quota = crate::gpu_analytics::memory::neighbor_buffers(
+        let quota = crate::resident::memory::neighbor_buffers(
             &ctx,
             tg_core::process_budget(),
             "distributed_shard_upload",
@@ -203,7 +203,7 @@ impl GpuSymShard {
             ));
         }
         let e = sym.sym_weights.len();
-        let quota = crate::gpu_analytics::memory::symmetric(
+        let quota = crate::resident::memory::symmetric(
             &ctx,
             &[
                 sym.sym_indptr.len(),
@@ -273,7 +273,7 @@ impl GpuBipartiteShard {
                 "invalid bipartite shard dimensions".into(),
             ));
         }
-        let quota = crate::gpu_analytics::memory::neighbor_buffers(
+        let quota = crate::resident::memory::neighbor_buffers(
             &ctx,
             tg_core::process_budget(),
             "implicit_ppr_shard",
@@ -289,7 +289,7 @@ impl GpuBipartiteShard {
             num_nodes,
         )?;
         let _staging =
-            crate::gpu_analytics::memory::upload_staging(num_nodes + 2 + 2 * num_entities + edges)?;
+            crate::resident::memory::upload_staging(num_nodes + 2 + 2 * num_entities + edges)?;
         let node_ip_u32 = pointers(&bsh.tile.indptr, num_nodes, edges)?;
 
         // Build transposed entity -> local_node CSR once for contention-free GPU scatter

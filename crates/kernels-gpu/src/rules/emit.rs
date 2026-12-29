@@ -17,7 +17,7 @@ pub enum WgslTargetKind {
 }
 
 /// Shared WGSL helper functions (exact `u64`/`i64` two-word arithmetic, math intrinsics, Haversine).
-pub const WGSL_KERNEL_PREAMBLE: &str = include_str!("preamble.wgsl");
+pub const WGSL_KERNEL_PREAMBLE: &str = include_str!("shaders/preamble.wgsl");
 
 /// Transpile a [`KernelExpr`] into a WGSL block writing its `f32` result to `out_var`
 /// (assuming `var tg_loc: array<f32, 16>;` and standard node/vector/state buffer names in scope).

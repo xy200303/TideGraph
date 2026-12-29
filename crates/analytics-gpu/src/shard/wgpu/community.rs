@@ -2,7 +2,7 @@
 use super::super::upload::downcast_sym;
 use super::buffers::{rw_out_buf, storage_u32_buf};
 use super::pipeline::shared_shard_pipelines;
-use crate::gpu_analytics::{dispatch_threads_2d, read_back_f32, read_back_u32};
+use crate::resident::{dispatch_threads_2d, read_back_f32, read_back_u32};
 use bytemuck::{Pod, Zeroable};
 use tg_backend::OpaqueDeviceShard;
 use tg_core::Result;
@@ -18,7 +18,7 @@ fn step_quota(
             "wrong symmetric worker column".into(),
         ));
     }
-    crate::gpu_analytics::memory::symmetric(
+    crate::resident::memory::symmetric(
         &sym.ctx,
         &[
             values.len(),

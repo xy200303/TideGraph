@@ -5,6 +5,7 @@ use crate::coordinator::fanout_peers;
 use crate::{
     PullStats,
     memory::reserve,
+    ops::rank::{PAGE_ROWS, page_range},
     ops::{
         propagate::{
             ipc::{Inputs, Scope},
@@ -15,7 +16,6 @@ use crate::{
     protocol::{
         OP_INSTALL_PROPAGATE_JOB, OP_PROPAGATE_CONTROL, OP_PROPAGATE_LAYOUT, PeerConnectionPool,
     },
-    rank::{PAGE_ROWS, page_range},
 };
 use bytes::Bytes;
 use tg_backend::{PropagateResult, PropagateSpec, RuleInputs, symmetric::column};

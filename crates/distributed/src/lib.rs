@@ -17,22 +17,16 @@ mod coordinator;
 mod device;
 mod jobs;
 mod memory;
-mod neighbors;
 pub mod ops;
 pub mod partitioner;
-mod paths;
 pub mod protocol;
-mod rank;
 #[cfg(feature = "flight")]
 pub mod remote;
-mod topk;
-mod triangles;
-mod wcc;
-pub use rank::PullStats;
-pub use topk::TopKStats;
-pub use wcc::WccStats;
+pub use ops::rank::PullStats;
+pub use ops::topk::TopKStats;
+pub use ops::wcc::WccStats;
 pub mod transport;
-pub mod wire;
+pub use protocol::wire;
 
 pub use cluster::{
     ClusterHandle, ClusterOptions, DistributedClusterPlugin, connect_cluster,

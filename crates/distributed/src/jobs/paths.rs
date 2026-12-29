@@ -5,9 +5,9 @@ use crate::coordinator::fanout_peers;
 use crate::{
     PullStats,
     memory::reserve,
-    paths::{Action, Algorithm, Notice, Report, Request, Spec, Values, Worker, invalid},
+    ops::paths::{Action, Algorithm, Notice, Report, Request, Spec, Values, Worker, invalid},
+    ops::rank::{PAGE_ROWS, page_range},
     protocol::OP_PATHS,
-    rank::{PAGE_ROWS, page_range},
 };
 use rayon::prelude::*;
 use tg_core::{Error, Result};

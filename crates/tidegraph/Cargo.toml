@@ -26,15 +26,15 @@ flight = ["tg-distributed/flight"]
 
 [[test]]
 name = "powerlaw_parity"
-path = "../../tests/parity/powerlaw_parity.rs"
+path = "../../tests/parity/powerlaw_parity/main.rs"
 
 [[test]]
 name = "checkpoint_parity"
-path = "../../tests/parity/checkpoint_parity.rs"
+path = "../../tests/parity/checkpoint_parity/main.rs"
 
 [[test]]
 name = "disk_parity"
-path = "../../tests/parity/disk_parity.rs"
+path = "../../tests/parity/disk_parity/main.rs"
 
 [[test]]
 name = "allocation_failure"
@@ -42,7 +42,7 @@ path = "../../tests/parity/allocation_failure.rs"
 
 [[test]]
 name = "rustworkx_parity"
-path = "../../tests/parity/rustworkx_parity.rs"
+path = "../../tests/parity/rustworkx_parity/main.rs"
 
 [[test]]
 name = "sbm_parity"
@@ -50,7 +50,7 @@ path = "../../tests/parity/sbm_parity.rs"
 
 [[test]]
 name = "ergm_parity"
-path = "../../tests/parity/ergm_parity.rs"
+path = "../../tests/parity/ergm_parity/main.rs"
 
 [dependencies]
 tg-backend.workspace = true

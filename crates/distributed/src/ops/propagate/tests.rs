@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     Partitioner, RangePartitioner,
-    rank::{PeerSet, Routes},
+    ops::rank::{PeerSet, Routes},
 };
 use ipc::{Inputs, Scope};
 use std::sync::Arc;
@@ -158,12 +158,12 @@ fn propagation_subscriptions_cover_active_predicates_but_not_updates() -> Result
 
 #[test]
 fn propagation_flat_pages_keep_channel_order_across_a_split_row() -> Result<()> {
-    let n = crate::rank::PAGE_ROWS / 3 + 2;
+    let n = crate::ops::rank::PAGE_ROWS / 3 + 2;
     let ids: Vec<_> = (0..n as u32).rev().collect();
     let state: Vec<_> = (0..n * 3).map(|i| i as f32).collect();
     let first = transfer::boundary(&state, &ids, 3, 0)?;
     let tail = transfer::boundary(&state, &ids, 3, 1)?;
-    assert_eq!(first.len(), crate::rank::PAGE_ROWS);
+    assert_eq!(first.len(), crate::ops::rank::PAGE_ROWS);
     assert_eq!(tail.len(), 5);
     let expected = state.as_chunks::<3>().0.iter().rev().flatten().copied();
     assert!(

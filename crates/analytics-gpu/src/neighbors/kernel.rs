@@ -4,7 +4,7 @@ use super::{Kind, Topology};
 use crate::compute::{bind, buffer, compile, dispatch, read};
 use std::sync::OnceLock;
 use tg_core::{Error, Result};
-use tg_kernels_gpu::gpu_wgpu::WgpuSharedContext;
+use tg_kernels_gpu::wgpu::WgpuSharedContext;
 use wgpu::{Buffer, BufferUsages as Usage, ComputePipeline, Device};
 
 macro_rules! shader {

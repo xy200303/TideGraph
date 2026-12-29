@@ -6,13 +6,13 @@ use crate::cluster::{ClusterMode, DistributedClusterPlugin};
 use crate::coordinator::{RemoteJobGuard, fanout_peers, next_job_id};
 use crate::{
     memory::reserve,
-    protocol::{
-        OP_TOP_K_INSTALL, OP_TOP_K_RUN, OP_TOP_K_START, OP_TOP_K_WRITE, Payload, PeerConnectionPool,
-    },
-    topk::{
+    ops::topk::{
         Completion, Plan, Start, Task, VERSION, advance, capacity, invalid,
         ipc::{self, Data},
         page_id,
+    },
+    protocol::{
+        OP_TOP_K_INSTALL, OP_TOP_K_RUN, OP_TOP_K_START, OP_TOP_K_WRITE, Payload, PeerConnectionPool,
     },
 };
 use bytes::Bytes;
@@ -103,7 +103,7 @@ impl Build<'_> {
         if let TopKInput::Features { view, .. } = input {
             for (seq, weights) in view
                 .idf_weights()
-                .chunks(crate::topk::PAGE_ROWS)
+                .chunks(crate::ops::topk::PAGE_ROWS)
                 .enumerate()
             {
                 let _quota = reserve(size_of_val(weights))?;

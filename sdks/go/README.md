@@ -210,7 +210,7 @@ if between.HasProbability {
 }
 ```
 
-Rows are ordered by right group ID and then left group ID. No observable dyads gives `HasProbability == false`. A valid probability of zero means the group pair has observable dyads and no edges. The native call borrows labels until it returns. Results are Go-owned. Context cancellation is checked before entering the native call. The [binding tests](tidegraph/sbm_cgo_test.go) compare resident and lazy IPC inputs.
+Rows are ordered by right group ID and then left group ID. No observable dyads gives `HasProbability == false`. A valid probability of zero means the group pair has observable dyads and no edges. The native call borrows labels until it returns. Results are Go-owned. Context cancellation is checked before entering the native call. The [binding tests](tidegraph/graph_sbm_cgo_test.go) compare resident and lazy IPC inputs.
 
 ## Remote fixed-membership SBM
 

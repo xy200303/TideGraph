@@ -2,7 +2,7 @@
 use super::super::layout::{GpuCompactShard, GpuPartitionShard};
 use super::buffers::{rw_out_buf, shard_scores, storage_f32_buf};
 use super::pipeline::shared_shard_pipelines;
-use crate::gpu_analytics::{dispatch_threads_2d, dispatch_workgroups_2d, read_back_f32};
+use crate::resident::{dispatch_threads_2d, dispatch_workgroups_2d, read_back_f32};
 use bytemuck::{Pod, Zeroable};
 use tg_backend::{OpaqueDeviceShard, ShardPullMode, ShardPullOutput};
 use tg_core::{Error, Result};

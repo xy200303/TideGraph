@@ -9,6 +9,7 @@
 //!   so iterative supersteps (PageRank, Leiden, Propagate, Shuffle, Subgraph) exchange binary
 //!   array frames over the same connection until a reconnect is necessary.
 
+pub mod wire;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -187,8 +188,8 @@ pub struct WorkerState {
     local_engine: Engine,
     auth_token: Option<String>,
     jobs: RwLock<HashMap<u64, Arc<GraphPartitionShard>>>,
-    pull: crate::rank::Workers,
-    top_k: crate::topk::Workers,
+    pull: crate::ops::rank::Workers,
+    top_k: crate::ops::topk::Workers,
     shuffle_stage1: RwLock<HashMap<u64, ShuffleStage1State>>,
     sym_jobs: RwLock<HashMap<u64, Arc<LocalSymShard>>>,
     leiden_levels: RwLock<HashMap<u64, Arc<LeidenLevelShard>>>,
@@ -209,8 +210,8 @@ impl WorkerState {
             storage: WorkerStorage::default(),
             mounts: mount::MountCounters::default(),
             jobs: RwLock::new(HashMap::new()),
-            pull: crate::rank::Workers::default(),
-            top_k: crate::topk::Workers::default(),
+            pull: crate::ops::rank::Workers::default(),
+            top_k: crate::ops::topk::Workers::default(),
             shuffle_stage1: RwLock::new(HashMap::new()),
             sym_jobs: RwLock::new(HashMap::new()),
             leiden_levels: RwLock::new(HashMap::new()),
@@ -312,7 +313,7 @@ impl WorkerState {
                     .handle(&self.local_engine, op_code, job_id, payload, &self.storage)
             }
             OP_PATHS => get_shard(self, job_id).and_then(|s| {
-                crate::paths::serve(
+                crate::ops::paths::serve(
                     job_id,
                     &s,
                     &self.local_engine,
@@ -322,7 +323,7 @@ impl WorkerState {
                 )
             }),
             OP_TRIANGLES => get_shard(self, job_id).and_then(|s| {
-                crate::triangles::serve(
+                crate::ops::triangles::serve(
                     job_id,
                     &s,
                     &self.local_engine,
@@ -332,9 +333,9 @@ impl WorkerState {
                 )
             }),
             OP_TRIANGLE_ROWS => get_shard(self, job_id)
-                .and_then(|s| crate::triangles::serve_rows(job_id, &s, payload)),
+                .and_then(|s| crate::ops::triangles::serve_rows(job_id, &s, payload)),
             OP_NEIGHBORS => get_shard(self, job_id).and_then(|shard| {
-                crate::neighbors::serve(
+                crate::ops::neighbors::serve(
                     job_id,
                     &shard,
                     &self.local_engine,
@@ -344,7 +345,7 @@ impl WorkerState {
                 )
             }),
             OP_WCC_FOREST => get_shard(self, job_id)
-                .and_then(|s| crate::wcc::serve(job_id, &s, &self.local_engine, &payload)),
+                .and_then(|s| crate::ops::wcc::serve(job_id, &s, &self.local_engine, &payload)),
             OP_BIP_INSTALL | OP_BIP_READ | OP_BIP_ADVANCE => {
                 self.bipartite_jobs
                     .handle(&self.local_engine, op_code, job_id, payload)
@@ -708,11 +709,11 @@ mod propagation_tests;
 pub(crate) use payload::Payload;
 
 #[allow(clippy::result_large_err)]
-mod flight_transport;
-pub(crate) use flight_transport::PeerConnectionPool;
-pub use flight_transport::WorkerServer;
+mod flight;
+pub(crate) use flight::PeerConnectionPool;
+pub use flight::WorkerServer;
 #[cfg(feature = "flight")]
-pub use flight_transport::worker_exchange;
+pub use flight::worker_exchange;
 
 // ============================================================================
 // SHARED WORKER KERNELS

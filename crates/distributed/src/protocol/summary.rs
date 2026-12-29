@@ -98,7 +98,7 @@ mod tests {
         let graph = CsrGraph::new(2, vec![0, 1, 1], vec![1], vec![1.])?;
         let shard = RangePartitioner.partition_csr(&graph, 2)?.remove(1);
         worker.install_local_job(13, shard)?;
-        let req = crate::wcc::Request::new(13, 1).body()?;
+        let req = crate::ops::wcc::Request::new(13, 1).body()?;
         assert_eq!(
             worker.dispatch_frame(5, 13, bytes::Bytes::new())?.0,
             RESP_ERR_INVALID_ARG
@@ -118,7 +118,7 @@ mod tests {
 
     #[test]
     fn releasing_one_path_job_preserves_the_other_source() -> Result<()> {
-        use crate::paths::{Action, Algorithm, Report, Request, Spec};
+        use crate::ops::paths::{Action, Algorithm, Report, Request, Spec};
         let worker = WorkerState::new(Engine::Cpu, None);
         let graph = CsrGraph::new(
             8,

@@ -3,16 +3,16 @@
 use std::sync::{Arc, Mutex};
 
 use super::buffers::{storage_f32_buf, storage_u32_buf};
-use crate::gpu_analytics::memory;
-use crate::gpu_propagate::{
+use crate::propagate::{
     PropagateGpuParams, PropagatePipelines, get_or_compile_propagate_pipelines, pack_adj_and_hubs,
     run_propagate_step_on_buffers, state_l1_diff,
 };
+use crate::resident::memory;
 use crate::shard::upload::pointers;
 use tg_backend::{EdgeFeatureTable, OpaqueDeviceShard, PropagationShardView};
 use tg_core::{Error, Result};
-use tg_kernels_gpu::gpu_wgpu::{WgpuSharedContext, shared_wgpu_context};
 use tg_kernels_gpu::rules::PackedGpuNodeColumns;
+use tg_kernels_gpu::wgpu::{WgpuSharedContext, shared_wgpu_context};
 use wgpu::BufferUsages as Usage;
 
 struct Job {

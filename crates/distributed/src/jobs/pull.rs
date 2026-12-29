@@ -3,6 +3,7 @@
 
 use crate::cluster::{ClusterMode, DistributedClusterPlugin};
 use crate::coordinator::{RemoteJobGuard, fanout_peers, next_job_id};
+use crate::ops::rank::PullStepMode;
 use crate::partitioner::{
     GraphPartitionShard, build_shard_stage1_from_shuffled_edges, disk, finalize_shuffled_shard,
     load_partition_shard_from_uri,
@@ -11,7 +12,6 @@ use crate::protocol::{
     OP_DEGREE_SHARD, OP_SHUFFLE_FINALIZE, OP_SHUFFLE_STAGE1, PeerConnectionPool, ShardMeta,
     execute_degree_shard, mount,
 };
-use crate::rank::PullStepMode;
 use crate::transport::TRAFFIC_MODEL_TWO_STAGE_HASH_SHUFFLE;
 use crate::wire::{
     decode_f32_vec_payload, decode_shuffle_stage1_resp, encode_degree_req,
@@ -45,13 +45,13 @@ impl DistributedClusterPlugin {
         }
 
         let teleport = seeds
-            .map(|ids| crate::rank::Seeds::new(ids, n))
+            .map(|ids| crate::ops::rank::Seeds::new(ids, n))
             .transpose()?;
 
         match &self.mode {
             ClusterMode::InProc { local_engine, .. } => {
                 let shards = self.build_inproc_shards(g)?;
-                crate::rank::inproc(
+                crate::ops::rank::inproc(
                     &self.pull_stats,
                     &shards,
                     local_engine,
@@ -82,7 +82,7 @@ impl DistributedClusterPlugin {
         pool: &PeerConnectionPool,
         g: &GraphView<'_>,
         mode: PullStepMode,
-        teleport: Option<&crate::rank::Seeds>,
+        teleport: Option<&crate::ops::rank::Seeds>,
         alpha: f32,
         beta_param: f32,
         max_iters: u32,
@@ -103,14 +103,14 @@ impl DistributedClusterPlugin {
         metas: &[ShardMeta],
         n: usize,
         mode: PullStepMode,
-        teleport: Option<&crate::rank::Seeds>,
+        teleport: Option<&crate::ops::rank::Seeds>,
         alpha: f32,
         beta_param: f32,
         max_iters: u32,
         tol: f32,
     ) -> Result<PageRankResult> {
         self.rank_job(pool, job_id, metas, n, max_iters, tol)
-            .execute_pull(crate::rank::PullSpec {
+            .execute_pull(crate::ops::rank::PullSpec {
                 mode,
                 teleport,
                 alpha,
@@ -128,8 +128,8 @@ impl DistributedClusterPlugin {
         n: usize,
         max_iters: u32,
         tol: f32,
-    ) -> crate::rank::Job<'a> {
-        crate::rank::Job {
+    ) -> crate::ops::rank::Job<'a> {
+        crate::ops::rank::Job {
             pool,
             job_id,
             metas,
@@ -214,7 +214,7 @@ impl DistributedClusterPlugin {
                         finalize_shuffled_shard(st, &mirror_sums)
                     })
                     .collect::<Result<Vec<_>>>()?;
-                crate::rank::inproc(
+                crate::ops::rank::inproc(
                     &self.pull_stats,
                     &shards,
                     local_engine,
@@ -324,7 +324,7 @@ impl DistributedClusterPlugin {
                         residual_l1: 0.0,
                     });
                 }
-                crate::rank::inproc(
+                crate::ops::rank::inproc(
                     &self.pull_stats,
                     &shards,
                     local_engine,
@@ -435,11 +435,11 @@ impl DistributedClusterPlugin {
                 residual_l1: 0.0,
             });
         }
-        let rounds = crate::rank::hits_rounds(max_iters)?;
+        let rounds = crate::ops::rank::hits_rounds(max_iters)?;
         match &self.mode {
             ClusterMode::InProc { local_engine, .. } => {
                 let shards = self.build_inproc_shards(g)?;
-                crate::rank::inproc_hits(&self.pull_stats, &shards, local_engine, rounds, tol)
+                crate::ops::rank::inproc_hits(&self.pull_stats, &shards, local_engine, rounds, tol)
             }
             ClusterMode::TcpPeers { pool } => {
                 let (job_id, _guard, metas) = self.install_tcp_shards(pool, g)?;
