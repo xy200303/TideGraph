@@ -14,7 +14,8 @@ Common workflows:
        python scripts/release.py bump --python 0.4.6
        python scripts/release.py bump --go 0.4.6
 
-  4. Preview or create/push Git release tags safely (validates clean git tree, ABI & CHANGELOG):
+  4. Check the acceptance checklist and strict dependency reviews before tagging:
+       python scripts/release.py verify           # read-only, no Git operations
        python scripts/release.py tag              # dry-run preview
        python scripts/release.py tag --apply      # create annotated tags locally
        python scripts/release.py tag --apply --push
@@ -31,6 +32,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from check_acceptance import read_report
 from check_versions import (
     GO_HEADER,
     HEADER,
@@ -269,6 +271,16 @@ def sync_all(cfg: VersionConfig, refresh_locks: bool = True) -> list[str]:
                 check=True,
             )
             changed.append("Cargo.lock")
+            # Source-only distributions can omit the independent benchmark workspace.
+            bench = ROOT / "benchmarks" / "Cargo.toml"
+            if bench.is_file():
+                subprocess.run(
+                    ["cargo", "metadata", "--manifest-path", str(bench), "--format-version", "1"],
+                    cwd=ROOT,
+                    stdout=subprocess.DEVNULL,
+                    check=True,
+                )
+                changed.append("benchmarks/Cargo.lock")
         subprocess.run(
             ["cargo", "metadata", "--manifest-path", "sdks/python/Cargo.toml", "--format-version", "1"],
             cwd=ROOT,
@@ -348,7 +360,7 @@ def run_abi_check() -> None:
 
 def cmd_status(_args: argparse.Namespace) -> int:
     cfg = parse_versions_toml()
-    print(f"versions.toml:")
+    print("versions.toml:")
     print(f"  core        : {cfg.core}")
     print(f"  sdks.python : {cfg.python}")
     print(f"  sdks.go     : {cfg.go}")
@@ -442,6 +454,34 @@ def cmd_notes(args: argparse.Namespace) -> int:
     return 0
 
 
+# Keep the default set aligned with the Linux and Windows release jobs.
+RELEASE_TARGETS = (
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+)
+MACOS_TARGETS = ("x86_64-apple-darwin", "aarch64-apple-darwin")
+
+
+def verify_release(*, macos: bool, offline: bool) -> int:
+    """Check every target even if the checklist or another target fails."""
+    failed = []
+    try:
+        print(read_report(require_complete=True))
+    except ValueError as exc:
+        failed.append(str(exc))
+    targets = RELEASE_TARGETS + (MACOS_TARGETS if macos else ())
+    for target in targets:
+        cmd = [sys.executable, str(ROOT / "scripts/audit_rust_deps.py"), "--strict", "--target", target]
+        if offline:
+            cmd.append("--offline")
+        if subprocess.run(cmd, cwd=ROOT).returncode:
+            failed.append(f"dependency audit failed for {target}")
+    for problem in failed:
+        print(f"error: {problem}", file=sys.stderr)
+    return int(bool(failed))
+
+
 def cmd_tag(args: argparse.Namespace) -> int:
     cfg = parse_versions_toml()
     problems = check_all(cfg)
@@ -467,6 +507,9 @@ def cmd_tag(args: argparse.Namespace) -> int:
             for p in tag_problems:
                 print(f"error: {p}", file=sys.stderr)
             return 1
+
+    if verify_release(macos=args.macos, offline=args.offline):
+        return 1
 
     if not args.apply:
         print("dry-run: preflight passed; the following new annotated tag(s) would be created:")
@@ -521,6 +564,10 @@ def main(argv: list[str] | None = None) -> int:
     p_notes.add_argument("--out", help="Write notes to file instead of stdout.")
 
     p_tag = sub.add_parser("tag", help="Verify preflight checks and create/push missing Git release tags.")
+    p_verify = sub.add_parser("verify", help="Check acceptance and strict Rust dependency audits without tagging.")
+    for command in (p_verify, p_tag):
+        command.add_argument("--macos", action="store_true", help="Include both optional macOS wheel targets.")
+        command.add_argument("--offline", action="store_true", help="Use only cached Cargo metadata and packages.")
     p_tag.add_argument("--apply", action="store_true", help="Actually create the annotated Git tag(s).")
     p_tag.add_argument("--push", action="store_true", help="Push newly created tag(s) to remote (requires --apply).")
     p_tag.add_argument("--remote", default="origin", help="Git remote to push tags to (default: origin).")
@@ -536,6 +583,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_bump(args)
         if cmd == "notes":
             return cmd_notes(args)
+        if cmd == "verify":
+            return verify_release(macos=args.macos, offline=args.offline)
         if cmd == "tag":
             return cmd_tag(args)
     except (ValueError, RuntimeError, subprocess.CalledProcessError) as exc:

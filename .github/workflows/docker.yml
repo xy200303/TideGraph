@@ -20,7 +20,30 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      revision: ${{ steps.check.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.sha }}
+      - name: Verify the exact revision before either registry receives a digest
+        id: check
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          TAG="$INPUT_TAG"
+          if [[ -z "$TAG" && "$GITHUB_REF_TYPE" == tag ]]; then TAG="$GITHUB_REF_NAME"; fi
+          if [[ -n "$TAG" ]]; then python3 scripts/check_versions.py --verify-tag "$TAG"; fi
+          python3 scripts/check_abi.py
+          python3 scripts/release.py verify
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: preflight
     name: Build Native Image (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -37,7 +60,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.release_tag }}
+          ref: ${{ needs.preflight.outputs.revision }}
 
       - name: Resolve image names and registry state
         id: meta

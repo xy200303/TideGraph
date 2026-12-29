@@ -162,6 +162,14 @@ def check_all(cfg: VersionConfig) -> list[str]:
                     f"Cargo.toml [workspace.dependencies] {crate_name}: says {dep_ver}, versions.toml core says {cfg.core}"
                 )
 
+    # The benchmark package has its own version. Its path dependency tracks the core.
+    if (ROOT / "benchmarks/Cargo.toml").is_file():
+        lock = ROOT / "benchmarks/Cargo.lock"
+        content = lock.read_text(encoding="utf-8") if lock.is_file() else ""
+        dependency = re.search(r'^name = "tidegraph"\nversion = "([^"]+)"', content, re.MULTILINE)
+        if not dependency or dependency.group(1) != cfg.core:
+            problems.append(f"benchmarks/Cargo.lock must pin the tidegraph path dependency to {cfg.core}")
+
     # 2. C99 Header & Go header copy (`core`)
     header_path = ROOT / HEADER
     go_header_path = ROOT / GO_HEADER
