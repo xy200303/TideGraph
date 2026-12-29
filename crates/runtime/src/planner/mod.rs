@@ -19,6 +19,11 @@ mod postgres;
 mod stream;
 pub use catalog::{import_graphar, import_ipc};
 pub use postgres::{import_pg, import_pg_with};
+mod ergm;
+pub use ergm::{
+    ErgmAccess, ErgmExecution, ErgmFitOutcome, ErgmGofOutcome, ErgmOptions, ErgmPlan,
+    ErgmSimulateOutcome,
+};
 mod sbm;
 pub use sbm::{SbmAccess, SbmExecution, SbmFitOptions, SbmFitResult, SbmGroups, SbmPlan};
 mod mst;
@@ -328,14 +333,8 @@ impl ExecutionPlanner {
 
     /// Ordinary calls share the budget that owns the pinned input.
     /// Avoid building a delta snapshot before the operator's admission checks.
-    fn for_snapshot(graph: &Graph) -> Result<Self> {
-        if let Some(disk) = graph.as_disk_catalog_arc() {
-            return Ok(Self::new(Arc::clone(disk.resource_budget())));
-        }
-        if graph.needs_csr_compaction() {
-            return Ok(Self::default());
-        }
-        Ok(Self::new(Arc::clone(graph.as_csr()?.resource_budget())))
+    pub(crate) fn for_snapshot(graph: &Graph) -> Result<Self> {
+        Ok(Self::new(Arc::clone(graph.resource_budget())))
     }
 
     pub(crate) fn worker_budget(&self) -> &Arc<ResourceBudget> {

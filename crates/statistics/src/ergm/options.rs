@@ -290,6 +290,198 @@ impl ErgmGofOpts {
             seed: default_ergm_seed(),
         }
     }
+
+    /// Validate ERGM GOF parameters and term shapes before binding or reading topology.
+    pub fn validate_shape(&self, num_nodes: usize, directed: bool) -> tg_core::Result<()> {
+        if self.theta.len() != self.terms.len() {
+            return Err(tg_core::Error::InvalidArgument(format!(
+                "ergm_gof theta length ({}) must match terms length ({})",
+                self.theta.len(),
+                self.terms.len()
+            )));
+        }
+        if self.theta.iter().any(|v| !v.is_finite()) {
+            return Err(tg_core::Error::InvalidArgument(
+                "ergm_gof theta must not contain NaN or Inf".into(),
+            ));
+        }
+        if self.nsim < 2 {
+            return Err(tg_core::Error::InvalidArgument(format!(
+                "ergm_gof requires nsim >= 2 (got {})",
+                self.nsim
+            )));
+        }
+        validate_ergm_terms(&self.terms, num_nodes, directed)
+    }
+}
+
+impl ErgmFitOpts {
+    /// Validate ERGM fit parameters and term shapes before binding or reading topology.
+    pub fn validate_shape(&self, num_nodes: usize, directed: bool) -> tg_core::Result<()> {
+        if !self.tol.is_finite() || self.tol <= 0.0 {
+            return Err(tg_core::Error::InvalidArgument(format!(
+                "ergm tol ({}) must be finite and > 0.0",
+                self.tol
+            )));
+        }
+        if !self.l2_penalty.is_finite() || self.l2_penalty < 0.0 {
+            return Err(tg_core::Error::InvalidArgument(format!(
+                "ergm l2_penalty ({}) must be finite and >= 0.0",
+                self.l2_penalty
+            )));
+        }
+        validate_ergm_terms(&self.terms, num_nodes, directed)
+    }
+}
+
+impl ErgmSimulateOpts {
+    /// Validate ERGM simulation parameters and term shapes before binding or reading topology.
+    pub fn validate_shape(&self, num_nodes: usize, directed: bool) -> tg_core::Result<()> {
+        if self.theta.len() != self.terms.len() {
+            return Err(tg_core::Error::InvalidArgument(format!(
+                "ergm_simulate theta length ({}) must match terms length ({})",
+                self.theta.len(),
+                self.terms.len()
+            )));
+        }
+        if self.theta.iter().any(|v| !v.is_finite()) {
+            return Err(tg_core::Error::InvalidArgument(
+                "ergm_simulate theta must not contain NaN or Inf".into(),
+            ));
+        }
+        validate_ergm_terms(&self.terms, num_nodes, directed)
+    }
+}
+
+/// Validate ERGM model term count, direction compatibility, curved decay bounds, and explicit
+/// covariate lengths/finiteness against `(num_nodes, directed)`.
+pub fn validate_ergm_terms(
+    terms: &[ErgmTerm],
+    num_nodes: usize,
+    directed: bool,
+) -> tg_core::Result<()> {
+    use tg_core::Error;
+    if num_nodes < 2 {
+        return Err(Error::InvalidArgument(
+            "ergm requires a graph with num_nodes >= 2".into(),
+        ));
+    }
+    if terms.is_empty() {
+        return Err(Error::InvalidArgument(
+            "ergm terms list must contain at least one ErgmTerm".into(),
+        ));
+    }
+    if terms.len() > 64 {
+        return Err(Error::InvalidArgument(format!(
+            "ergm supports at most 64 terms (got {})",
+            terms.len()
+        )));
+    }
+    let check_cov = |label: &str, values: &[f64]| -> tg_core::Result<()> {
+        if values.len() != num_nodes {
+            return Err(Error::InvalidArgument(format!(
+                "{label} values length ({}) must equal num_nodes ({num_nodes})",
+                values.len()
+            )));
+        }
+        if values.iter().any(|v| !v.is_finite()) {
+            return Err(Error::InvalidArgument(format!(
+                "{label} values must not contain NaN or Inf"
+            )));
+        }
+        Ok(())
+    };
+    for term in terms {
+        match term {
+            ErgmTerm::Edges | ErgmTerm::Triangles => {}
+            ErgmTerm::Mutual => {
+                if !directed {
+                    return Err(Error::InvalidArgument(
+                        "ERGM term 'mutual' is only valid on directed graphs".into(),
+                    ));
+                }
+            }
+            ErgmTerm::TwoStar => {
+                if directed {
+                    return Err(Error::InvalidArgument(
+                        "ERGM term 'two_star' is for undirected graphs; use 'ostar2', 'istar2', or 'twopath' on directed graphs".into(),
+                    ));
+                }
+            }
+            ErgmTerm::OutStar2 => {
+                if !directed {
+                    return Err(Error::InvalidArgument(
+                        "ERGM term 'ostar2' is only valid on directed graphs".into(),
+                    ));
+                }
+            }
+            ErgmTerm::InStar2 => {
+                if !directed {
+                    return Err(Error::InvalidArgument(
+                        "ERGM term 'istar2' is only valid on directed graphs".into(),
+                    ));
+                }
+            }
+            ErgmTerm::TwoPath => {
+                if !directed {
+                    return Err(Error::InvalidArgument(
+                        "ERGM term 'twopath' is only valid on directed graphs".into(),
+                    ));
+                }
+            }
+            ErgmTerm::CyclicTriads => {
+                if !directed {
+                    return Err(Error::InvalidArgument(
+                        "ERGM term 'ctriad' is only valid on directed graphs".into(),
+                    ));
+                }
+            }
+            ErgmTerm::Gwdegree { decay } => {
+                if !decay.is_finite() || *decay < 0.0 || *decay > 20.0 {
+                    return Err(Error::InvalidArgument(format!(
+                        "gwdegree decay ({decay}) must be finite and in [0.0, 20.0]"
+                    )));
+                }
+            }
+            ErgmTerm::Gwesp { decay } => {
+                if !decay.is_finite() || *decay < 0.0 || *decay > 20.0 {
+                    return Err(Error::InvalidArgument(format!(
+                        "gwesp decay ({decay}) must be finite and in [0.0, 20.0]"
+                    )));
+                }
+            }
+            ErgmTerm::NodeMatch {
+                values: Some(v), ..
+            } => {
+                if v.len() != num_nodes {
+                    return Err(Error::InvalidArgument(format!(
+                        "nodematch values length ({}) must equal num_nodes ({num_nodes})",
+                        v.len()
+                    )));
+                }
+            }
+            ErgmTerm::NodeMatch { values: None, .. } => {}
+            ErgmTerm::NodeCov { values, .. } => check_cov("nodecov", values)?,
+            ErgmTerm::NodeOutCov { values, .. } => {
+                if !directed {
+                    return Err(Error::InvalidArgument(
+                        "ERGM term 'nodeocov' is only valid on directed graphs (use 'nodecov' on undirected graphs)".into(),
+                    ));
+                }
+                check_cov("nodeocov", values)?;
+            }
+            ErgmTerm::NodeInCov { values, .. } => {
+                if !directed {
+                    return Err(Error::InvalidArgument(
+                        "ERGM term 'nodeicov' is only valid on directed graphs (use 'nodecov' on undirected graphs)".into(),
+                    ));
+                }
+                check_cov("nodeicov", values)?;
+            }
+            ErgmTerm::AbsDiff { values, .. } => check_cov("absdiff", values)?,
+        }
+    }
+    Ok(())
 }
 
 /// One Goodness-of-Fit diagnostic bin comparing observed network structure against `nsim` simulated ERGM draws.

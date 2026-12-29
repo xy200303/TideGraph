@@ -15,7 +15,9 @@ mod rng;
 mod simulation;
 mod state;
 mod terms;
+#[cfg(test)]
+mod tests;
 
-pub use entry::compute_ergm_fit_cpu;
+pub use entry::{compute_ergm_fit_cpu, compute_ergm_mcmc_mle_cpu, compute_ergm_mple_cpu};
 pub use gof::compute_ergm_gof_cpu;
 pub use simulation::compute_ergm_simulate_cpu;

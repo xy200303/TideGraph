@@ -1,5 +1,6 @@
 use super::design::Design;
 use super::linear::{sigmoid_stable, softplus_stable, solve_linear_f64};
+use tg_core::{Result, Workspace};
 
 struct IrlsAccumulator {
     log_obj: f64,
@@ -74,10 +75,11 @@ pub(super) struct IrlsConfig {
 }
 
 pub(super) fn fit_irls(
+    ws: &Workspace,
     design: &Design<'_>,
     vertex_weights: Option<&[f64]>,
     cfg: IrlsConfig,
-) -> MpleSolution {
+) -> Result<MpleSolution> {
     let IrlsConfig {
         p,
         neg_weight,
@@ -91,8 +93,9 @@ pub(super) fn fit_irls(
     let eff_iters = max_iters.max(1);
     let mut last_hess = vec![0.0_f64; p * p];
 
-    let eval_at = |th: &[f64]| -> IrlsAccumulator {
-        let mut acc = design.fold(
+    let eval_at = |th: &[f64]| -> Result<IrlsAccumulator> {
+        let mut acc = design.try_fold(
+            ws,
             || IrlsAccumulator::zeros(p),
             |local, d, row| {
                 let base_w = if d.is_edge { 1.0 } else { neg_weight };
@@ -103,7 +106,7 @@ pub(super) fn fit_irls(
                 local.add_row(row, if d.is_edge { 1.0 } else { 0.0 }, weight, th, 0.0);
             },
             IrlsAccumulator::merge,
-        );
+        )?;
         acc.finalize_symmetry(p);
         if l2_penalty > 0.0 {
             for k in 0..p {
@@ -112,11 +115,12 @@ pub(super) fn fit_irls(
                 acc.hess[k * p + k] += l2_penalty;
             }
         }
-        acc
+        Ok(acc)
     };
 
-    let mut cur_acc = eval_at(&theta);
+    let mut cur_acc = eval_at(&theta)?;
     for step in 0..eff_iters {
+        ws.check_cancelled()?;
         iters_used = step + 1;
         last_hess.copy_from_slice(&cur_acc.hess);
 
@@ -127,7 +131,6 @@ pub(super) fn fit_irls(
         }
 
         let mut delta = solve_linear_f64(&cur_acc.hess, &cur_acc.grad, p, l2_penalty.max(1e-9));
-        // Clamp extreme single-step jumps on completely separated indicators
         let max_step = delta.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
         if max_step > 5.0 {
             let scale = 5.0 / max_step;
@@ -136,15 +139,15 @@ pub(super) fn fit_irls(
             }
         }
 
-        // Backtracking line search ensuring monotone increase of regularized log-pseudolikelihood
         let mut alpha = 1.0_f64;
         let mut accepted_acc: Option<IrlsAccumulator> = None;
         let mut next_theta = theta.clone();
         for _bt in 0..12 {
+            ws.check_cancelled()?;
             for k in 0..p {
                 next_theta[k] = (theta[k] + alpha * delta[k]).clamp(-25.0, 25.0);
             }
-            let cand = eval_at(&next_theta);
+            let cand = eval_at(&next_theta)?;
             if cand.log_obj >= cur_acc.log_obj - 1e-10 {
                 accepted_acc = Some(cand);
                 break;
@@ -167,10 +170,10 @@ pub(super) fn fit_irls(
         }
     }
 
-    MpleSolution {
+    Ok(MpleSolution {
         theta,
         hess: last_hess,
         iterations: iters_used,
         converged,
-    }
+    })
 }
