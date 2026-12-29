@@ -167,6 +167,14 @@ def workspace_problems(report: bool = False) -> list[str]:
     return dependency_problems(metadata) + cpu_tree_problems(tree)
 
 
+def _read_utf8(path: Path, root: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        rel = path.relative_to(root).as_posix() if path.is_relative_to(root) else str(path)
+        raise RuntimeError(f"cannot read {rel}: {exc}") from exc
+
+
 def disk_problems(root: Path = ROOT) -> list[str]:
     # This lightweight source check complements the zero-budget parity test.
     # Only explicit imports may bypass the catalog admission check.
@@ -176,7 +184,7 @@ def disk_problems(root: Path = ROOT) -> list[str]:
         if not src_dir.is_dir():
             continue
         for path in sorted(src_dir.rglob("*.rs")):
-            for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            for lineno, line in enumerate(_read_utf8(path, root).splitlines(), 1):
                 if re.search(r"\bmaterialize_in_memory\s*\(", line.split("//", 1)[0]):
                     problems.append(f"{path.relative_to(root).as_posix()}:{lineno} bypasses the CSR budget")
     return problems
@@ -196,7 +204,7 @@ def binding_problems(root: Path = ROOT) -> list[str]:
     for path in sorted(runtime.rglob("*.rs")):
         if path in (runtime / "builtin.rs", runtime / "builtin" / "mod.rs"):
             continue
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        for number, line in enumerate(_read_utf8(path, root).splitlines(), 1):
             if concrete.search(line.split("//", 1)[0]):
                 problems.append(
                     f"{path.relative_to(root).as_posix()}:{number} references a concrete implementation "
@@ -220,7 +228,7 @@ def kernel_memory_problems(root: Path = ROOT) -> list[str]:
         for path in sorted(src_dir.rglob("*.rs")):
             if path.name == "tests.rs" or "tests" in path.relative_to(src_dir).parts:
                 continue
-            for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            for n, line in enumerate(_read_utf8(path, root).splitlines(), 1):
                 if control.search(line.split("//", 1)[0]):
                     problems.append(f"{path.relative_to(root).as_posix()}:{n} move memory policy to runtime or storage")
     return problems
@@ -254,7 +262,7 @@ def main(argv: list[str] | None = None) -> int:
             + kernel_memory_problems()
             + layout_errs
         )
-    except (ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
+    except (OSError, UnicodeDecodeError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     for problem in problems:
