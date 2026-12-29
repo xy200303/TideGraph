@@ -7,7 +7,6 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock README.md ./
 COPY crates/ crates/
 COPY tests/ tests/
-COPY benchmarks/ benchmarks/
 
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \

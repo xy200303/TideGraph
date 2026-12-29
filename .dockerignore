@@ -10,8 +10,6 @@
 !crates/**
 !tests/
 !tests/**/*.rs
-!benchmarks/
-!benchmarks/*.rs
 
 # Exclude nested build artifacts or caches if any exist under allowed trees
 **/target/

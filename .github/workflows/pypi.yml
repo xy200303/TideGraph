@@ -58,6 +58,15 @@ jobs:
             echo "release_tag=" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Check release criteria and dependency licenses before publishing
+        if: steps.check.outputs.should_build == 'true' && (github.event_name == 'push' || inputs.publish_target != 'none')
+        env:
+          MACOS_WHEELS: ${{ vars.MACOS_WHEELS }}
+        run: |
+          args=()
+          if [[ "$MACOS_WHEELS" == "1" ]]; then args+=(--macos); fi
+          python3 scripts/release.py verify "${args[@]}"
+
   linux:
     name: Build Linux Wheel (${{ matrix.target }})
     needs: preflight
@@ -179,9 +188,10 @@ jobs:
     name: Create GitHub Release & Attach Wheels
     needs: [preflight, linux, windows, macos, sdist]
     if: |
-      always() &&
+      !cancelled() && needs.preflight.result == 'success' &&
+      (vars.MACOS_WHEELS != '1' || needs.macos.result == 'success') &&
       needs.preflight.outputs.should_build == 'true' &&
-      startsWith(github.ref, 'refs/tags/') &&
+      github.event_name == 'push' &&
       needs.linux.result == 'success' && needs.windows.result == 'success' && needs.sdist.result == 'success'
     runs-on: ubuntu-latest
     permissions:
@@ -208,7 +218,8 @@ jobs:
     name: Publish to TestPyPI (OIDC Trusted Publisher)
     needs: [preflight, linux, windows, macos, sdist]
     if: |
-      always() &&
+      !cancelled() && needs.preflight.result == 'success' &&
+      (vars.MACOS_WHEELS != '1' || needs.macos.result == 'success') &&
       needs.preflight.outputs.should_build == 'true' &&
       github.event_name == 'workflow_dispatch' && inputs.publish_target == 'testpypi' &&
       needs.linux.result == 'success' && needs.windows.result == 'success' && needs.sdist.result == 'success'
@@ -233,9 +244,10 @@ jobs:
     name: Publish to PyPI (OIDC Trusted Publisher)
     needs: [preflight, linux, windows, macos, sdist]
     if: |
-      always() &&
+      !cancelled() && needs.preflight.result == 'success' &&
+      (vars.MACOS_WHEELS != '1' || needs.macos.result == 'success') &&
       needs.preflight.outputs.should_build == 'true' &&
-      (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.publish_target == 'pypi')) &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_target == 'pypi')) &&
       needs.linux.result == 'success' && needs.windows.result == 'success' && needs.sdist.result == 'success'
     runs-on: ubuntu-latest
     environment:

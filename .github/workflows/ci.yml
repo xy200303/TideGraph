@@ -11,6 +11,71 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
+  benchmarks:
+    name: Independent benchmark consumers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: benchmarks
+      - name: Check independent tools and CPU reference cases
+        run: |
+          cargo fmt --manifest-path benchmarks/Cargo.toml -- --check
+          cargo clippy --locked --manifest-path benchmarks/Cargo.toml --all-targets --all-features -- -D warnings
+          cargo test --locked --manifest-path benchmarks/Cargo.toml --bin tg-bench --example ergm_eval
+          python3 benchmarks/test_verify_samples.py
+          python3 benchmarks/test_verify_stream_topk.py
+          python3 benchmarks/test_verify_pair_spill.py
+          python3 benchmarks/verify_pair_spill.py benchmarks/results/s6-pair-spill-windows.json
+          python3 benchmarks/test_verify_rule_pages.py
+          python3 benchmarks/test_wcc_memory.py
+          python3 benchmarks/test_delta_compaction.py
+          python3 benchmarks/test_budget_cost.py
+          python3 benchmarks/arrow_import_memory.py --verify benchmarks/results/arrow-import-memory-debug-windows.json
+          python3 benchmarks/arrow_stream_memory.py --verify benchmarks/results/arrow-stream-memory-debug-windows.json
+          python3 benchmarks/test_terrain_topk.py
+          python3 scripts/check_production_isolation.py
+          cargo run --locked --manifest-path benchmarks/Cargo.toml -- verify mst
+          cargo run --locked --manifest-path benchmarks/Cargo.toml -- verify bfs_cache
+          cargo run --locked --manifest-path benchmarks/Cargo.toml -- verify pagerank
+          cargo run --locked --release --manifest-path benchmarks/Cargo.toml -- verify operator_cost
+          git diff --exit-code -- Cargo.lock sdks/python/Cargo.lock benchmarks/Cargo.lock
+
+  rust-msrv:
+    name: Rust minimum toolchain and dependency inventory
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Use the minimum Rust version from the manifests
+        run: |
+          MSRV="$(python3 - <<'PY'
+          from pathlib import Path
+          import tomllib
+          core = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["rust-version"]
+          sdk = tomllib.loads(Path("sdks/python/Cargo.toml").read_text())["package"]["rust-version"]
+          if core != sdk:
+              raise SystemExit("Rust and Python manifests declare different minimum toolchains")
+          print(core if core.count(".") == 2 else core + ".0")
+          PY
+          )"
+          rustup toolchain install "$MSRV" --profile minimal --no-self-update
+          echo "RUSTUP_TOOLCHAIN=$MSRV" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            sdks/python
+      - name: Check default and optional targets with both lock files
+        run: |
+          rustc -Vv
+          cargo check --locked -p tidegraph -p tg-server -p tg-ffi
+          cargo check --locked --workspace --all-features
+          cargo check --locked --manifest-path sdks/python/Cargo.toml --features extension-module
+          cargo check --locked --manifest-path sdks/python/Cargo.toml --all-features
+      - name: Report dependency metadata by target and feature set
+        run: python3 scripts/audit_rust_deps.py
+
   rust-core:
     name: Rust Core & Parity Suite
     runs-on: ubuntu-latest
@@ -25,18 +90,16 @@ jobs:
       - name: Version and C ABI contracts
         run: |
           python3 scripts/check_versions.py
+          python3 scripts/test_check_abi.py
+          python3 scripts/test_audit_rust_deps.py
+          python3 scripts/test_release_checks.py
+          python3 scripts/check_acceptance.py
           python3 scripts/check_abi.py
+          python3 scripts/test_check_architecture.py
+      - name: Verify CPU-only dependencies and exclude asynchronous runtimes
+        run: python3 scripts/check_architecture.py
       - name: C header copy in the Go module matches include/tidegraph.h
         run: diff -u include/tidegraph.h sdks/go/internal/ffi/include/tidegraph.h
-      - name: Verify CPU-only default dependency graph (no GPU drivers or heavy RPC runtimes)
-        run: |
-          TREE="$(cargo tree -p tidegraph --locked)"
-          for forbidden in wgpu cudarc tokio tonic arrow-flight governor postgres redb object_store; do
-            if echo "$TREE" | grep -q -w "$forbidden"; then
-              echo "error: default tidegraph build unexpectedly depends on '$forbidden'" >&2
-              exit 1
-            fi
-          done
       - name: Strict Clippy (CPU, GPU, PostgreSQL, redb, object_store & Arrow Flight features)
         run: |
           cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -45,11 +108,33 @@ jobs:
       - name: Run parity, C-ABI & Arrow Flight integration tests
         run: |
           cargo test --workspace --locked
+          cargo build --locked -p tg-ffi
+          python3 scripts/check_abi.py --library target/debug/libtidegraph_ffi.so
           cargo test -p tg-core -p tidegraph -p tg-ffi -p tg-server --features tg-core/postgres,tg-core/redb,tg-core/object-store,tidegraph/postgres,tidegraph/redb,tidegraph/object-store,tidegraph/flight,tg-ffi/postgres,tg-ffi/redb,tg-ffi/object-store,tg-ffi/flight,tg-server/flight,tg-server/postgres,tg-server/redb,tg-server/object-store --locked
-          cargo test -p tidegraph --features gpu --test powerlaw_parity --locked
+          cargo test -p tidegraph --features gpu --test powerlaw_parity --test disk_parity --locked
+          cargo test -p tidegraph --features gpu,flight --test powerlaw_parity --locked -- remote_pull::hits_superhub --test-threads=1 --nocapture
+
+      - name: Verify public routing and worker API links
+        env:
+          RUSTDOCFLAGS: "-D rustdoc::broken_intra_doc_links -D rustdoc::private_intra_doc_links"
+        run: cargo doc --locked --no-deps -p tg-model -p tg-backend -p tg-runtime -p tg-distributed --features tg-distributed/flight
+      - name: Check single-thread Top-K, pull generations and Flight traffic
+        env:
+          RAYON_NUM_THREADS: "1"
+          TIDEGRAPH_MAX_MATERIALIZE_BYTES: "0"
+        run: |
+          recovery="$(mktemp -d "$RUNNER_TEMP/flight-recovery.XXXXXX")"
+          export TG_TEST_RECOVERY_LOCAL_DIR="$recovery/run"
+          cargo test --locked -p tg-distributed --features flight --lib
+          python3 -m venv "$recovery/verifier"
+          "$recovery/verifier/bin/python" -m pip install --only-binary=:all: pyarrow==23.0.1
+          "$recovery/verifier/bin/python" benchmarks/verify_flight_recovery.py "$TG_TEST_RECOVERY_LOCAL_DIR"
+          "$recovery/verifier/bin/python" benchmarks/test_verify_flight_recovery.py -v
+          cargo test --locked -p tidegraph --features flight --test powerlaw_parity -- remote_pull --test-threads=1
+          cargo test --locked -p tidegraph --features flight --test disk_parity -- shared_topk --test-threads=1
 
   go-sdk:
-    name: Go SDK (remote client and cgo)
+    name: Go SDK and Flight clients (Go, Python, C, C++)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -61,6 +146,27 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build tidegraphd (TideGraphService gRPC + Arrow Flight + PostgreSQL + redb + object_store) & libtidegraph_ffi
         run: cargo build -p tg-server -p tg-ffi --features tg-server/flight,tg-server/postgres,tg-server/redb,tg-server/object-store,tg-ffi/postgres,tg-ffi/redb,tg-ffi/object-store,tg-ffi/flight --release --locked
+      - name: Check linked release ABI with optional features
+        run: python3 scripts/check_abi.py --library target/release/libtidegraph_ffi.so
+      - name: C99 and C++20 Flight clients against a live server
+        run: |
+          cmake -S sdks/cpp -B build/cpp-remote -DCMAKE_BUILD_TYPE=Release \
+            -DTIDEGRAPH_BUILD_FFI=OFF -DTIDEGRAPH_BUILD_EXAMPLES=OFF \
+            -DTIDEGRAPH_FFI_INCLUDE_DIR="$PWD/include" \
+            -DTIDEGRAPH_FFI_LIBRARY="$PWD/target/release/libtidegraph_ffi.so" \
+            -DTIDEGRAPH_TEST_SERVER="$PWD/target/release/tidegraphd"
+          cmake --build build/cpp-remote --parallel 2
+          ctest --test-dir build/cpp-remote --output-on-failure --no-tests=error -R '_remote$'
+      - name: Python Flight client without a local TG extension
+        env:
+          PYTHONPATH: ${{ github.workspace }}/sdks/python/src
+          TIDEGRAPHD_BIN: ${{ github.workspace }}/target/release/tidegraphd
+        run: |
+          python3 -m venv "$RUNNER_TEMP/sbm-client"
+          python="$RUNNER_TEMP/sbm-client/bin/python"
+          "$python" -m pip install --only-binary=:all: pyarrow==23.0.1 "pytest>=8.0"
+          "$python" -m pytest sdks/python/tests/test_remote_sbm.py sdks/python/tests/test_remote_edits.py
+          "$python" benchmarks/test_sbm_flight_memory.py
       - name: Remote client & Arrow Flight E2E mode (CGO_ENABLED=0, no native library linked)
         working-directory: sdks/go
         env:
@@ -133,7 +239,7 @@ jobs:
         with:
           workspaces: sdks/python
       - name: Install tooling
-        run: python -m pip install "ruff>=0.8" "pyright>=1.1.390" "pytest>=8.0" "maturin>=1.9,<2.0"
+        run: python -m pip install "ruff>=0.8" "pyright>=1.1.390" "pytest>=8.0" "maturin>=1.9,<2.0" "pyarrow==23.0.1"
       - name: Ruff lint check
         run: ruff check .
       - name: Pyright strict type check
