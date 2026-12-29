@@ -1,4 +1,4 @@
-//go:build !tidegraph_cgo
+//go:build !tidegraph_cgo || !cgo
 
 package ffi
 

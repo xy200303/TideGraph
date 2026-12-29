@@ -150,3 +150,45 @@ impl PyNeighborBatch {
             .map_err(super::to_py_err)
     }
 }
+
+use crate::batches::PyCancellationToken;
+use crate::learning;
+use crate::{InvalidArgumentError, batches};
+
+impl crate::graph::PyGraph {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn neighbor_sampler_impl(
+        &self,
+        py: Python<'_>,
+        fanouts: Vec<Option<usize>>,
+        direction: &str,
+        replacement: bool,
+        cutoff_ms: Option<i64>,
+        random_seed: u64,
+        max_bytes: Option<usize>,
+        cancellation: Option<&PyCancellationToken>,
+    ) -> PyResult<learning::PyNeighborSampler> {
+        let options = tg::SampleOptions {
+            fanouts,
+            direction: match direction {
+                "in" => tg::SampleDirection::Incoming,
+                "out" => tg::SampleDirection::Outgoing,
+                _ => {
+                    return Err(InvalidArgumentError::new_err(
+                        "direction must be 'in' or 'out'",
+                    ));
+                }
+            },
+            replacement,
+            cutoff_ms,
+            random_seed,
+            max_bytes: max_bytes.unwrap_or(usize::MAX),
+            cancellation: batches::token(cancellation),
+        };
+        on_thread(py, || {
+            self.inner
+                .neighbor_sampler(options)
+                .map(learning::PyNeighborSampler)
+        })
+    }
+}

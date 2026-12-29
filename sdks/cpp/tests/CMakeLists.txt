@@ -1,12 +1,15 @@
 # A standalone include checks that each public header declares its own dependencies.
-foreach(header IN ITEMS error arrow_batch arrow_options remote batches sbm tidegraph)
+foreach(header IN ITEMS error arrow_batch arrow_options remote batches sbm handle graph io operators arrow features build meta tidegraph)
   set(unit "${CMAKE_CURRENT_BINARY_DIR}/include_${header}.cpp")
   file(GENERATE OUTPUT "${unit}" CONTENT "#include <tidegraph/${header}.hpp>\n")
   add_library(tidegraph_include_${header} OBJECT "${unit}")
   target_link_libraries(tidegraph_include_${header} PRIVATE tidegraph::tidegraph)
 endforeach()
 
-add_executable(tidegraph_cpp_smoke smoke_test.cpp)
+set(_tg_second_tu "${CMAKE_CURRENT_BINARY_DIR}/second_tu.cpp")
+file(GENERATE OUTPUT "${_tg_second_tu}" CONTENT
+  "#include <tidegraph/tidegraph.hpp>\n#include <tidegraph/tidegraph.hpp>\nstd::string_view tidegraph_second_tu_version() { return tidegraph::version(); }\n")
+add_executable(tidegraph_cpp_smoke smoke_test.cpp "${_tg_second_tu}")
 target_link_libraries(tidegraph_cpp_smoke PRIVATE tidegraph::tidegraph)
 if(TIDEGRAPH_FFI_GPU)
   target_compile_definitions(tidegraph_cpp_smoke PRIVATE TIDEGRAPH_TEST_GPU_BUILD=1)
