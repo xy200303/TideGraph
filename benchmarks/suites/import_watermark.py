@@ -11,7 +11,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 MIB = 1 << 20
 CASES = (("auto", 16, "lazy"), ("full", 16, "rejected"), ("auto", 32, "full"))
 

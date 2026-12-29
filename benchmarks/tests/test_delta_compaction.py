@@ -2,12 +2,16 @@
 
 import copy
 import json
+import sys
 import unittest
 from pathlib import Path
 
-from delta_compaction import verify
+BENCHMARKS_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BENCHMARKS_DIR / "suites"))
 
-REPORT = Path(__file__).parent / "results" / "delta-compaction-debug-windows.json"
+from delta_compaction import verify  # noqa: E402
+
+REPORT = BENCHMARKS_DIR / "results" / "delta-compaction-debug-windows.json"
 
 
 class DeltaSamples(unittest.TestCase):

@@ -24,17 +24,17 @@ jobs:
           cargo fmt --manifest-path benchmarks/Cargo.toml -- --check
           cargo clippy --locked --manifest-path benchmarks/Cargo.toml --all-targets --all-features -- -D warnings
           cargo test --locked --manifest-path benchmarks/Cargo.toml --lib --bin tg-bench --example ergm_eval
-          python3 benchmarks/test_verify_samples.py
-          python3 benchmarks/test_verify_stream_topk.py
-          python3 benchmarks/test_verify_pair_spill.py
-          python3 benchmarks/verify_pair_spill.py benchmarks/results/s6-pair-spill-windows.json
-          python3 benchmarks/test_verify_rule_pages.py
-          python3 benchmarks/test_wcc_memory.py
-          python3 benchmarks/test_delta_compaction.py
-          python3 benchmarks/test_budget_cost.py
-          python3 benchmarks/arrow_import_memory.py --verify benchmarks/results/arrow-import-memory-debug-windows.json
-          python3 benchmarks/arrow_stream_memory.py --verify benchmarks/results/arrow-stream-memory-debug-windows.json
-          python3 benchmarks/test_terrain_topk.py
+          python3 benchmarks/tests/test_verify_samples.py
+          python3 benchmarks/tests/test_verify_stream_topk.py
+          python3 benchmarks/tests/test_verify_pair_spill.py
+          python3 benchmarks/verify/verify_pair_spill.py benchmarks/results/s6-pair-spill-windows.json
+          python3 benchmarks/tests/test_verify_rule_pages.py
+          python3 benchmarks/tests/test_wcc_memory.py
+          python3 benchmarks/tests/test_delta_compaction.py
+          python3 benchmarks/tests/test_budget_cost.py
+          python3 benchmarks/suites/arrow_import_memory.py --verify benchmarks/results/arrow-import-memory-debug-windows.json
+          python3 benchmarks/suites/arrow_stream_memory.py --verify benchmarks/results/arrow-stream-memory-debug-windows.json
+          python3 benchmarks/tests/test_terrain_topk.py
           python3 scripts/check_production_isolation.py
           cargo run --locked --manifest-path benchmarks/Cargo.toml -- verify mst
           cargo run --locked --manifest-path benchmarks/Cargo.toml -- verify bfs_cache
@@ -130,8 +130,8 @@ jobs:
           cargo test --locked -p tg-distributed --features flight --lib
           python3 -m venv "$recovery/verifier"
           "$recovery/verifier/bin/python" -m pip install --only-binary=:all: pyarrow==23.0.1
-          "$recovery/verifier/bin/python" benchmarks/verify_flight_recovery.py "$TG_TEST_RECOVERY_LOCAL_DIR"
-          "$recovery/verifier/bin/python" benchmarks/test_verify_flight_recovery.py -v
+          "$recovery/verifier/bin/python" benchmarks/verify/verify_flight_recovery.py "$TG_TEST_RECOVERY_LOCAL_DIR"
+          "$recovery/verifier/bin/python" benchmarks/tests/test_verify_flight_recovery.py -v
           cargo test --locked -p tidegraph --features flight --test powerlaw_parity -- remote_pull --test-threads=1
           cargo test --locked -p tidegraph --features flight --test disk_parity -- shared_topk --test-threads=1
 
@@ -168,7 +168,7 @@ jobs:
           python="$RUNNER_TEMP/sbm-client/bin/python"
           "$python" -m pip install --only-binary=:all: pyarrow==23.0.1 "pytest>=8.0"
           "$python" -m pytest sdks/python/tests/test_remote_sbm.py sdks/python/tests/test_remote_edits.py
-          "$python" benchmarks/test_sbm_flight_memory.py
+          "$python" benchmarks/tests/test_sbm_flight_memory.py
       - name: Remote client & Arrow Flight E2E mode (CGO_ENABLED=0, no native library linked)
         working-directory: sdks/go
         env:

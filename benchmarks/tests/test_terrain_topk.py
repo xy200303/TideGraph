@@ -2,18 +2,22 @@
 
 import copy
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from terrain_topk import check_row, check_samples, checked_source, validate
+BENCHMARKS_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BENCHMARKS_DIR / "suites"))
+
+from terrain_topk import check_row, check_samples, checked_source, validate  # noqa: E402
 
 
 class TerrainChecks(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        path = Path(__file__).with_name("results") / "s6-terrain-windows.json"
+        path = BENCHMARKS_DIR / "results" / "s6-terrain-windows.json"
         cls.archive = json.loads(path.read_text(encoding="utf8"))
 
     def test_archive(self):

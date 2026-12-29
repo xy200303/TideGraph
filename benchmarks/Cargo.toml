@@ -32,30 +32,6 @@ rustworkx-core = "0.18"
 name = "flight_topk"
 required-features = ["flight"]
 
-[[example]]
-name = "competitor_bench"
-path = "competitor_bench.rs"
-
-[[example]]
-name = "rustworkx_head_to_head"
-path = "rustworkx_head_to_head.rs"
-
-[[example]]
-name = "accuracy_eval"
-path = "accuracy_eval.rs"
-
-[[example]]
-name = "site_figure"
-path = "site_figure.rs"
-
-[[example]]
-name = "robustness_eval"
-path = "robustness_eval.rs"
-
-[[example]]
-name = "ergm_eval"
-path = "ergm_eval.rs"
-
 [lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"

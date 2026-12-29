@@ -1,14 +1,18 @@
 """Reject incomplete external rule measurements and inconsistent budget counters."""
 import json
 from pathlib import Path
+import sys
 import unittest
 
-from verify_rule_pages import validate
+BENCHMARKS_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BENCHMARKS_DIR / "verify"))
+
+from verify_rule_pages import validate  # noqa: E402
 
 
 class PageChecks(unittest.TestCase):
     def setUp(self):
-        path = Path(__file__).with_name("results") / "s6-rule-pages-windows.json"
+        path = BENCHMARKS_DIR / "results" / "s6-rule-pages-windows.json"
         self.report = json.loads(path.read_text(encoding="utf-8"))
         self.first = self.report["runs"][0]
 

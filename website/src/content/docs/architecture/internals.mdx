@@ -87,4 +87,4 @@ Python 装饰器函数 AST  /  Rust & Go & C++ JSON KernelExpr
 2. **禁止 FFI 边界崩溃栈展开，核心非测试代码严禁 `.unwrap()` / `.expect()`**（Workspace 级 Clippy `deny` 锁死，全部 132 个 C 接口包裹 `catch_unwind`）；
 3. **单端口标准协议通信，靠算法分区与边界裁剪省流量**（无单向环、无私有封包黑盒、无应用层人为限速）；
 4. **热路径零逐节点堆分配，严禁物化未裁剪的 `N × N` 稠密相似度矩阵**；
-5. **多语言 SDK 极薄封装，核心算法与调度 100% 下沉在 Rust 内核**，并通过 `tests/parity/powerlaw_parity.rs` 与 `benchmarks/robustness_eval.rs`（134 项脏数据、极端退化与异形拓扑测试）验证所有轨道输出一致。
+5. **多语言 SDK 极薄封装，核心算法与调度 100% 下沉在 Rust 内核**，并通过 `tests/parity/powerlaw_parity.rs` 与 `benchmarks/examples/robustness_eval.rs`（134 项脏数据、极端退化与异形拓扑测试）验证所有轨道输出一致。

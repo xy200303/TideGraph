@@ -1,8 +1,8 @@
 """Empirical cross-library ground-truth & multi-backend numerical accuracy evaluator
-for TideGraph v0.2.0 (`benchmarks/accuracy_eval.py`).
+for TideGraph (`benchmarks/suites/accuracy_eval.py`).
 
 Loads the deterministic datasets and multi-backend outputs produced by
-`benchmarks/accuracy_eval.rs` (`benchmarks/results/_acc_workspace/rust_accuracy_outputs.json`),
+`benchmarks/examples/accuracy_eval.rs` (`benchmarks/results/_acc_workspace/rust_accuracy_outputs.json`),
 computes IEEE-754 `float64` analytical linear-system ground truths (`numpy.linalg.solve` / `svd`),
 and evaluates against `NetworkX`, `C igraph`, `SciPy`, `rustworkx`, and `scikit-learn`.
 
@@ -30,7 +30,7 @@ import sklearn
 from scipy.stats import kendalltau, spearmanr
 from sklearn.metrics import adjusted_rand_score, normalized_mutual_info_score
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 WORKSPACE = ROOT / "benchmarks" / "results" / "_acc_workspace"
 RUST_JSON = WORKSPACE / "rust_accuracy_outputs.json"
 OUT_JSON = ROOT / "benchmarks" / "results" / "latest_accuracy_results.json"

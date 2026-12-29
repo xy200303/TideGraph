@@ -3,13 +3,17 @@
 import copy
 import json
 from pathlib import Path
+import sys
 import unittest
 
-from wcc_memory import NODES, verify
+BENCHMARKS_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BENCHMARKS_DIR / "suites"))
+
+from wcc_memory import NODES, verify  # noqa: E402
 
 
 def read_report(suffix):
-    path = Path(__file__).parent / "results" / f"wcc-memory{suffix}-debug-windows.json"
+    path = BENCHMARKS_DIR / "results" / f"wcc-memory{suffix}-debug-windows.json"
     return json.loads(path.read_text(encoding="utf-8"))
 
 

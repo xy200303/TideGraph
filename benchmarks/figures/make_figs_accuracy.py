@@ -22,7 +22,7 @@ from matplotlib.colors import ListedColormap  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
 from matplotlib.transforms import ScaledTranslation  # noqa: E402
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 JSON_PATH = ROOT / "benchmarks" / "results" / "latest_accuracy_results.json"
 FIG_DIR = ROOT / "docs" / "benchmarks" / "figures"
 CM = 1.0 / 2.54

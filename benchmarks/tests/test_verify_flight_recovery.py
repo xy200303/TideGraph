@@ -6,12 +6,16 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 import unittest
 
-from verify_flight_recovery import load, verify_directory, verify_report
+BENCHMARKS_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BENCHMARKS_DIR / "verify"))
 
-SAMPLE = Path(__file__).parent / "results" / "flight-recovery-windows.json"
+from verify_flight_recovery import load, verify_directory, verify_report  # noqa: E402
+
+SAMPLE = BENCHMARKS_DIR / "results" / "flight-recovery-windows.json"
 LOCAL = os.environ.get("TG_TEST_RECOVERY_LOCAL_DIR")
 
 

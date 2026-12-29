@@ -2,14 +2,18 @@
 
 import json
 from pathlib import Path
+import sys
 import unittest
 
-from pyg_memory import verify
+BENCHMARKS_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BENCHMARKS_DIR / "suites"))
+
+from pyg_memory import verify  # noqa: E402
 
 
 class HandoffReport(unittest.TestCase):
     def setUp(self):
-        path = Path(__file__).with_name("results") / "s8-pyg-memory-windows.json"
+        path = BENCHMARKS_DIR / "results" / "s8-pyg-memory-windows.json"
         self.report = json.loads(path.read_text(encoding="utf-8"))
         self.combined = self.report["runs"][2]
         self.phases = {row["phase"]: row for row in self.combined["phases"]}

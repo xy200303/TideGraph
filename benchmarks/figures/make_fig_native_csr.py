@@ -14,7 +14,7 @@ mpl.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 JSON_PATH = ROOT / "benchmarks" / "results" / "latest_rustworkx_head_to_head.json"
 PDF_OUT = ROOT / "docs" / "benchmarks" / "figures" / "fig10_native_csr_vs_rustworkx.pdf"
 SVG_OUT = ROOT / "docs" / "benchmarks" / "figures" / "fig10_native_csr_vs_rustworkx.svg"
