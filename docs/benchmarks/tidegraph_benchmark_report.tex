@@ -869,27 +869,27 @@ TideGraph 废弃了存在 $O(P)$ 串行跳延迟的单向环与人为令牌桶�
 \begin{lstlisting}[language=bash]
 # 1. 运行 CPU / 物理 GPU / 分布式三轨吞吐与内存压测，并生成 9 组性能矢量图
 cargo run --manifest-path benchmarks/Cargo.toml --release --locked --features gpu --example competitor_bench -- ./bench_tmp
-python benchmarks/competitor_bench.py ./bench_tmp
-python benchmarks/make_figs_report.py
+python benchmarks/suites/competitor_bench.py ./bench_tmp
+python benchmarks/figures/make_figs_report.py
 
 # 2. 运行三轨双精度真值核验，并生成 8 组精度矢量图
 cargo run --manifest-path benchmarks/Cargo.toml --release --locked --features gpu --example accuracy_eval
-python benchmarks/accuracy_eval.py
-python benchmarks/make_figs_accuracy.py
+python benchmarks/suites/accuracy_eval.py
+python benchmarks/figures/make_figs_accuracy.py
 
 # 3. 运行 134 项脏数据、极端退化边界、8 种病态异形图与在线 MVCC/GraphRAG 压力评测，并生成 4 组鲁棒性矢量图
 cargo run --manifest-path benchmarks/Cargo.toml --release --locked --features gpu,flight,redb,object-store,postgres --example robustness_eval
-python benchmarks/make_figs_robustness.py
+python benchmarks/figures/make_figs_robustness.py
 
 # 4. 运行原生 CSR 算子与 rustworkx-core / petgraph 数学对拍（11 组）及同进程 Release 耗时横评
 cargo test --locked -p tidegraph --test rustworkx_parity
 cargo run --manifest-path benchmarks/Cargo.toml --release --locked --example rustworkx_head_to_head
-python benchmarks/make_fig_native_csr.py
+python benchmarks/figures/make_fig_native_csr.py
 
 # 5. 运行原生 64B CSR ERGM 解析真值对拍（15 项 + 1,024 图配分函数）与 10 万节点（50 亿点对）扩展评测
 cargo test --locked -p tidegraph --test ergm_parity
 cargo run --manifest-path benchmarks/Cargo.toml --release --locked --example ergm_eval
-python benchmarks/make_fig_ergm.py
+python benchmarks/figures/make_fig_ergm.py
 
 # 6. 使用 XeLaTeX 编译技术报告 (运行两遍以同步居中目录与图表交叉引用)
 xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex

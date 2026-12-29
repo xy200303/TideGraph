@@ -2,14 +2,18 @@
 import copy
 import json
 from pathlib import Path
+import sys
 import unittest
 
-from bfs_page_memory import verify
+BENCHMARKS_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BENCHMARKS_DIR / "suites"))
+
+from bfs_page_memory import verify  # noqa: E402
 
 
 class BfsPages(unittest.TestCase):
     def test_recompute_pages_and_reject_inconsistent_observations(self):
-        path = Path(__file__).parent / "results/bfs-pages-debug-windows.json"
+        path = BENCHMARKS_DIR / "results/bfs-pages-debug-windows.json"
         report = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(verify(report), 12)
         for index, field, bad in (

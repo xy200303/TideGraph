@@ -1,4 +1,4 @@
-//! Subgraph comparison driver for benchmarks/storage_compare.py.
+//! Subgraph comparison driver for benchmarks/suites/storage_compare.py.
 //! Synchronize before the first query and after the last to sample the process
 //! working set separately from the elapsed time of each Rust call.
 use std::{

@@ -83,4 +83,4 @@ Python @edge_kernel / @message_kernel AST   or   Rust / Go / C++ JSON KernelExpr
 2. **Zero panics across FFI and zero `.unwrap()` / `.expect()` in non-test library code** (enforced workspace-wide via Clippy `deny` and `catch_unwind` across all 132 C99 symbols);
 3. **Single-port standard protocols (`tonic` gRPC + `Apache Arrow Flight`) with partition-pruned wire traffic** (no unidirectional rings, no custom framing black boxes, no artificial bandwidth throttles);
 4. **Zero per-vertex heap allocation in hot loops and zero dense `N × N` similarity matrix materialization**;
-5. **Thin language SDKs with 100% of compute and scheduling in Rust**, continuously verified across `tests/parity/powerlaw_parity.rs` and the 134-test adversarial suite `benchmarks/robustness_eval.rs`.
+5. **Thin language SDKs with 100% of compute and scheduling in Rust**, continuously verified across `tests/parity/powerlaw_parity.rs` and the 134-test adversarial suite `benchmarks/examples/robustness_eval.rs`.

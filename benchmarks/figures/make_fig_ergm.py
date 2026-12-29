@@ -14,7 +14,7 @@ mpl.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 JSON_PATH = ROOT / "benchmarks" / "results" / "latest_ergm_results.json"
 PDF_OUT = ROOT / "docs" / "benchmarks" / "figures" / "fig11_ergm_accuracy_and_scaling.pdf"
 SVG_OUT = ROOT / "docs" / "benchmarks" / "figures" / "fig11_ergm_accuracy_and_scaling.svg"

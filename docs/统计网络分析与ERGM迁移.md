@@ -128,7 +128,7 @@ result   method_used=sampled_mple  evaluated_dyads=220  is_approximate=true
 | [CPU 插件](../crates/analytics-cpu/src/lib.rs)与[ERGM 实现](../crates/statistics-cpu/src/ergm/mod.rs) | `crates/statistics-cpu`（`tg-statistics-cpu`）承载模型投影、求解器和 CPU 核。CPU 插件只注册目标实现，移除旧模块的重复导出 |
 | [C ABI](../include/tidegraph.h)、[FFI](../crates/ffi/src/lib.rs)、[Python](../sdks/python/src/tidegraph/graph/statistics.py)、[Go](../sdks/go/tidegraph/graph.go)、[C++](../sdks/cpp/include/tidegraph/tidegraph.hpp) | 按新契约重新生成并核对 `tg_graph_ergm_{fit,simulate,gof}_json`、Python `ergm_*`、Go `ERGMFit / ERGMSimulate / ERGMGof` 和 C++ JSON 封装。沿用 `ffi_guard` 处理错误，字符串与图句柄分别用 `tg_string_free`、`tg_graph_free` 释放。新增大列经 Arrow C Data Interface 传递 |
 | [Flight 服务](../crates/server/src/flight/statistics.rs)和[Go 客户端](../sdks/go/tidegraph/flight_statistics.go) | 统一使用 `ergm_fit` 和 `ergm_gof`，移除 `ergm` 别名，核对掩码与协变量顺序。远程提交与分布式求解分别登记。当前不承诺远程模拟或跨机求解 |
-| [正确性测试](../tests/parity/ergm_parity.rs)与[评测](../benchmarks/ergm_eval.rs) | 正确性留在 `tests/parity`。评测经[独立工程迁移](benchmarks/评测工程边界与迁移.md)对外调用门面，保留历史指标、配置与图表的对应关系 |
+| [正确性测试](../tests/parity/ergm_parity.rs)与[评测](../benchmarks/examples/ergm_eval.rs) | 正确性留在 `tests/parity`。评测经[独立工程迁移](benchmarks/评测工程边界与迁移.md)对外调用门面，保留历史指标、配置与图表的对应关系 |
 
 **独立统计包。** `tg-runtime → tg-analytics-cpu → tg-statistics-cpu → tg-statistics`，另有 `tg-backend → tg-statistics`。模型包只依赖基础类型，负责模型、统计项和结果验证。CPU 求解包借用视图，不依赖运行时和注册表。CPU 插件只适配类型并登记能力。每个模型在两包内各有对应模块，禁止每个模型再建一组包。更新工作区、锁文件、发布顺序和架构检查，按[直接依赖表](项目目录与模块依赖.md#生产包依赖)逐边检查。ERGM 与 SBM 分别验证模型类型与求解实现，二者均复用统一存储、计划器和执行器。
 

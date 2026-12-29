@@ -1,14 +1,18 @@
 """Validate the archived v2 measurements independently of TideGraph."""
 import json
 import struct
+import sys
 import unittest
 from hashlib import sha256
 from pathlib import Path
 
-from verify_samples import check, check_bfs_cache, check_mst, check_pagerank, check_sbm
+BENCHMARKS_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BENCHMARKS_DIR / "verify"))
+
+from verify_samples import check, check_bfs_cache, check_mst, check_pagerank, check_sbm  # noqa: E402
 
 
-RESULTS = Path(__file__).parent / "results"
+RESULTS = BENCHMARKS_DIR / "results"
 RUNS = ("s4-mst-cpu", "s4-mst-repeat-cpu")
 
 

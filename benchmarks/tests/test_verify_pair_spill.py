@@ -1,15 +1,19 @@
 """Reject plausible but incomplete or miscounted spill evidence."""
 
 import json
+import sys
 import unittest
 from pathlib import Path
 
-from verify_pair_spill import verify
+BENCHMARKS_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BENCHMARKS_DIR / "verify"))
+
+from verify_pair_spill import verify  # noqa: E402
 
 
 class SpillReportTests(unittest.TestCase):
     def setUp(self):
-        report = Path(__file__).parent / "results/s6-pair-spill-windows.json"
+        report = BENCHMARKS_DIR / "results/s6-pair-spill-windows.json"
         self.rows = json.loads(report.read_text(encoding="utf-8"))
 
     def test_missing_run_or_changed_order(self):

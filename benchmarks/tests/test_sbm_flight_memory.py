@@ -3,15 +3,19 @@
 import copy
 import json
 from pathlib import Path
+import sys
 import unittest
 
-from sbm_flight_memory import verify
+BENCHMARKS_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BENCHMARKS_DIR / "suites"))
+
+from sbm_flight_memory import verify  # noqa: E402
 
 
 class FlightMeasurements(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        path = Path(__file__).parent / "results" / "sbm-flight-memory-debug-windows.json"
+        path = BENCHMARKS_DIR / "results" / "sbm-flight-memory-debug-windows.json"
         cls.data = json.loads(path.read_text(encoding="utf-8"))
 
     def test_report(self):

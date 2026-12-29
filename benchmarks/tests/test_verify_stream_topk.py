@@ -2,11 +2,15 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+import sys
 import unittest
 
-from verify_stream_topk import verify
+BENCHMARKS_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BENCHMARKS_DIR / "verify"))
 
-SAMPLE = Path(__file__).parent / "results" / "s6-stream-topk-windows.json"
+from verify_stream_topk import verify  # noqa: E402
+
+SAMPLE = BENCHMARKS_DIR / "results" / "s6-stream-topk-windows.json"
 
 
 class StreamTopKTests(unittest.TestCase):

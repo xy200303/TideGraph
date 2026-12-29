@@ -25,14 +25,14 @@ $env:TG_TEST_RECOVERY_LOCAL_DIR = Join-Path (Get-Location) ("flight-recovery-" +
 $env:RAYON_NUM_THREADS = "1"
 $env:TIDEGRAPH_MAX_MATERIALIZE_BYTES = "0"
 cargo test --locked -p tg-distributed --features flight --lib -- jobs::topk::recovery::flight_partition_restart --exact --test-threads=1 --nocapture
-python -X utf8 benchmarks/verify_flight_recovery.py "$env:TG_TEST_RECOVERY_LOCAL_DIR"
-python -X utf8 benchmarks/test_verify_flight_recovery.py -v
-python -X utf8 benchmarks/verify_flight_recovery.py benchmarks/results/flight-recovery-windows.json
+python -X utf8 benchmarks/verify/verify_flight_recovery.py "$env:TG_TEST_RECOVERY_LOCAL_DIR"
+python -X utf8 benchmarks/tests/test_verify_flight_recovery.py -v
+python -X utf8 benchmarks/verify/verify_flight_recovery.py benchmarks/results/flight-recovery-windows.json
 ```
 
-[独立脚本](../../benchmarks/verify_flight_recovery.py)不导入 TG。它按分区检查块归属，重新计算作业身份、代次、源行、边数及两个 Arrow 文件共同构成的校验值。再用 PyArrow 读取已发布的 Parquet，逐行核对偏移、邻居顺序和两种权重。它还检查监听地址类别、退出标记及两端流量。完整目录检查通过也不能替代进程运行期间对中间状态的断言。
+[独立脚本](../../benchmarks/verify/verify_flight_recovery.py)不导入 TG。它按分区检查块归属，重新计算作业身份、代次、源行、边数及两个 Arrow 文件共同构成的校验值。再用 PyArrow 读取已发布的 Parquet，逐行核对偏移、邻居顺序和两种权重。它还检查监听地址类别、退出标记及两端流量。完整目录检查通过也不能替代进程运行期间对中间状态的断言。
 
-[反例测试](../../benchmarks/test_verify_flight_recovery.py)在临时副本中翻转末块的 Arrow 字节、修改末行最后一个同分邻居、篡改计数和网络类别。每个反例都必须失败。未指定本机目录时只运行归档用例。[CI](../../.github/workflows/ci.yml) 在单线程 Flight 测试中保留完整输出，使用独立 Python 环境校验目录和反例。测试结束后请在新终端运行其他 Rust 测试，避免复用已存在的目录。
+[反例测试](../../benchmarks/tests/test_verify_flight_recovery.py)在临时副本中翻转末块的 Arrow 字节、修改末行最后一个同分邻居、篡改计数和网络类别。每个反例都必须失败。未指定本机目录时只运行归档用例。[CI](../../.github/workflows/ci.yml) 在单线程 Flight 测试中保留完整输出，使用独立 Python 环境校验目录和反例。测试结束后请在新终端运行其他 Rust 测试，避免复用已存在的目录。
 
 ## Windows 回环实测
 
@@ -63,6 +63,6 @@ python -X utf8 benchmarks/verify_flight_recovery.py benchmarks/results/flight-re
 cargo test --locked -p tg-distributed --features flight --lib -- jobs::topk::recovery::flight_partition_restart --exact --test-threads=1 --nocapture
 ```
 
-三方命令均成功后，在协调器上执行 `python -X utf8 benchmarks/verify_flight_recovery.py "$TG_TEST_RECOVERY_ROOT" --require-external`（POSIX shell）。该选项拒绝单独的 JSON、回环记录和与 Worker 实际监听地址类别不符的汇总。两个不同的 IP 仍可能属于同一主机。验收人必须另核对主机清单、部署版本、共享卷和进程日志。
+三方命令均成功后，在协调器上执行 `python -X utf8 benchmarks/verify/verify_flight_recovery.py "$TG_TEST_RECOVERY_ROOT" --require-external`（POSIX shell）。该选项拒绝单独的 JSON、回环记录和与 Worker 实际监听地址类别不符的汇总。两个不同的 IP 仍可能属于同一主机。验收人必须另核对主机清单、部署版本、共享卷和进程日志。
 
 保留 `evidence.json`、各轮的 `controller.json`、`worker-*.json`、启动和退出标记、`output` 中的断点与最终图。首轮的 Worker 1 在写流量报告前退出，应缺少该报告。不要把可能含内部信息的整份目录提交到公开仓库。以三方日志、独立文件复核和实际主机核验共同判定进程中断项，网络故障与掉电实验分别记录。

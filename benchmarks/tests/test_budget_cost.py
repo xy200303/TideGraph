@@ -1,13 +1,17 @@
 """Check the archived release comparison and its rejection cases."""
 
 import json
+import sys
 import unittest
 from copy import deepcopy
 from pathlib import Path
 
-from budget_cost import verify
+BENCHMARKS_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BENCHMARKS_DIR / "suites"))
 
-RESULTS = Path(__file__).parent / "results"
+from budget_cost import verify  # noqa: E402
+
+RESULTS = BENCHMARKS_DIR / "results"
 
 
 class AdmissionTest(unittest.TestCase):

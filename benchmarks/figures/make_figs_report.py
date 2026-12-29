@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from figures.report import generate_report_figures
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from figures.report import generate_report_figures  # noqa: E402
 
 
 def main() -> None:
