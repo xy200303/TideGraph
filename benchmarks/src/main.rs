@@ -1,6 +1,5 @@
 //! Benchmarks are consumers of the public Rust SDK. No production crate depends on this workspace.
-mod operators;
-mod report;
+use tg_bench::{operators, report};
 
 use std::{env, path::Path, process::Command};
 use tidegraph::{Error, Result};
