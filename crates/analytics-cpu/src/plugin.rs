@@ -5,12 +5,11 @@ use crate::{
     compute_bellman_ford_cpu, compute_bellman_ford_ooc_stream, compute_betweenness_centrality_cpu,
     compute_closeness_or_harmonic_cpu, compute_degree_centrality_cpu_rayon,
     compute_degree_centrality_ooc_stream, compute_find_cycle_cpu, compute_greedy_coloring_cpu,
-    compute_implicit_ppr, compute_implicit_ppr_disk_sharded, compute_k_core_cpu,
-    compute_k_core_ooc_stream, compute_k_shortest_paths_cpu, compute_k_truss_cpu,
-    compute_leiden_with_objective_cpu_rayon, compute_link_prediction_cpu_rayon,
-    compute_louvain_cpu_rayon, compute_lpa_cpu_rayon, compute_lpa_ooc_stream, compute_max_flow_cpu,
+    compute_implicit_ppr, compute_implicit_ppr_disk_sharded, compute_k_shortest_paths_cpu,
+    compute_k_truss_cpu, compute_leiden_with_objective_cpu_rayon,
+    compute_link_prediction_cpu_rayon, compute_louvain_cpu_rayon, compute_max_flow_cpu,
     compute_max_weight_matching_cpu, compute_propagate_cpu_rayon, compute_propagate_ooc_stream,
-    compute_steiner_tree_cpu, compute_triangles_cpu_rayon,
+    compute_steiner_tree_cpu,
     disk::{compute_betweenness_centrality_ooc_stream, compute_closeness_or_harmonic_ooc_stream},
     mst, pagerank, spectral, statistics, traversal, wcc,
 };
@@ -18,7 +17,7 @@ use tg_backend::{
     AnalyticsOp, AnalyticsPlugin, BackendTier, BellmanFordResult, ColoringResult, CommunityResult,
     ErgmFitOpts, ErgmFitResult, ErgmGofOpts, ErgmGofResult, ErgmSimulateOpts, ImplicitPprResult,
     KTrussResult, LinkPredictionMetric, MatchingResult, MaxFlowResult, PropagateResult,
-    PropagateSpec, QualityObjective, ShortestPath, Support, TriangleResult,
+    PropagateSpec, QualityObjective, ShortestPath, Support,
 };
 use tg_core::{CsrGraph, Result};
 use tg_model::{BackingKind, FeatureView, GraphView};
@@ -69,6 +68,12 @@ impl AnalyticsPlugin for LocalCpuAnalyticsPlugin {
             traversal::DISK_TOPO,
             traversal::TARJAN,
             traversal::UNDIRECTED,
+            community::KCORE_CSR,
+            community::KCORE_STREAM,
+            community::LPA_CSR,
+            community::LPA_STREAM,
+            community::TRIANGLES_CSR,
+            community::TRIANGLES_STREAM,
         ];
         IMPLEMENTATIONS
     }
@@ -233,27 +238,6 @@ impl AnalyticsPlugin for LocalCpuAnalyticsPlugin {
         g.with_csr("cpu", AnalyticsOp::Louvain.as_str(), |csr| {
             compute_louvain_cpu_rayon(csr, resolution, 10)
         })
-    }
-
-    fn lpa(&self, g: &GraphView<'_>, max_iters: u32) -> Result<CommunityResult> {
-        g.dispatch(
-            |frag| compute_lpa_cpu_rayon(&frag.csr, max_iters),
-            |catalog| compute_lpa_ooc_stream(catalog, max_iters),
-        )
-    }
-
-    fn k_core(&self, g: &GraphView<'_>) -> Result<Vec<u32>> {
-        g.dispatch(
-            |frag| compute_k_core_cpu(&frag.csr),
-            compute_k_core_ooc_stream,
-        )
-    }
-
-    fn triangles(&self, g: &GraphView<'_>) -> Result<TriangleResult> {
-        g.dispatch(
-            |frag| compute_triangles_cpu_rayon(&frag.csr),
-            community::compute_triangles_ooc_stream,
-        )
     }
 
     fn propagate(&self, g: &GraphView<'_>, spec: &PropagateSpec) -> Result<PropagateResult> {

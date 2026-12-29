@@ -34,6 +34,7 @@ enum Key {
     PageRank(Layout),
     Spectral(crate::AnalyticsOp, tg_model::BackingKind),
     Traversal(crate::traversal::Kind),
+    Community(crate::community::Kind),
     Context(Layout),
     Causal(Layout),
 }
@@ -86,6 +87,12 @@ pub(super) fn validate(backend: &str, entries: &[Implementation]) -> Result<()> 
                 k.name,
                 k.contract_version,
                 crate::traversal::CONTRACT_VERSION,
+            ),
+            Implementation::Community(k) => (
+                Key::Community(k.kind()),
+                k.name,
+                k.contract_version,
+                crate::community::CONTRACT_VERSION,
             ),
             Implementation::Eigenvector(k) => (
                 Key::Spectral(crate::AnalyticsOp::EigenvectorCentrality, k.backing()),

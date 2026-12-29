@@ -206,20 +206,19 @@ def binding_problems(root: Path = ROOT) -> list[str]:
 
 
 def kernel_memory_problems(root: Path = ROOT) -> list[str]:
-    """Migrated CPU kernels consume workspaces and declare sizes at registration."""
-    base = root / "crates/analytics-cpu/src"
+    """CPU compute kernels consume runtime-prepared workspaces without touching resource budgets."""
     control = re.compile(
-        r"\b(?:Headroom|ResourceBudget|resource_budget|process_budget|reserve_measured|"
-        r"reserve_spare|plannable_host_bytes|set_limit|into_resident|measure_host)\b"
+        r"\b(?:Headroom|ResourceBudget|Reservation|resource_budget|process_budget|"
+        r"reserve_output|allocate_output|reserve_measured|reserve_spare|"
+        r"plannable_host_bytes|set_limit|into_resident|measure_host)\b"
     )
     problems = []
-    for module in ("bfs", "wcc", "mst", "pagerank", "centrality", "spectral", "traversal"):
-        candidates = [base / f"{module}.rs"]
-        mod_dir = base / module
-        if mod_dir.is_dir():
-            candidates.extend(sorted(mod_dir.rglob("*.rs")))
-        for path in candidates:
-            if not path.is_file() or path.name == "tests.rs":
+    for crate in ("analytics-cpu", "kernels-cpu", "statistics-cpu"):
+        src_dir = root / "crates" / crate / "src"
+        if not src_dir.is_dir():
+            continue
+        for path in sorted(src_dir.rglob("*.rs")):
+            if path.name == "tests.rs" or "tests" in path.relative_to(src_dir).parts:
                 continue
             for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
                 if control.search(line.split("//", 1)[0]):

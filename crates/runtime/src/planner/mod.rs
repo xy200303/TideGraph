@@ -1,6 +1,7 @@
 //! One import decision per request. Source readers never select compute backends.
 mod batches;
 pub use batches::{BatchCursor, BatchExecution, BatchOptions, VertexStorage};
+mod community;
 mod pagerank;
 mod spectral;
 mod traversal;

@@ -1,11 +1,30 @@
-//! Both CPU paths use the same sorted forward-row intersection.
+//! Sorted forward-row wedge intersection for resident DAG and out-of-core streaming triangles.
+//! All memory admission, DAG projection, and result reservations live in `tg-runtime` / `tg-backend`.
+
 use rayon::prelude::*;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use tg_backend::{
-    TriangleResult,
-    triangles::{Dag, Intersection, stream, summary},
+    Implementation,
+    community::{CONTRACT_VERSION, Entry, Kernel},
+    triangles::{Dag, Intersection},
 };
-use tg_core::{CsrGraph, DiskGraphCatalog, Error, Result};
+use tg_core::Result;
+
+pub(crate) const TRIANGLES_CSR: Implementation = Implementation::Community(Kernel {
+    name: "triangles_cpu_rayon",
+    contract_version: CONTRACT_VERSION,
+    entry: Entry::TrianglesCsr(triangles_cpu_rayon),
+});
+
+pub(crate) const TRIANGLES_STREAM: Implementation = Implementation::Community(Kernel {
+    name: "triangles_ooc_stream",
+    contract_version: CONTRACT_VERSION,
+    entry: Entry::TrianglesStream(make_cpu_intersection),
+});
+
+fn make_cpu_intersection() -> Box<dyn Intersection> {
+    Box::new(CpuIntersection)
+}
 
 fn intersect(a: &[u32], b: &[u32], mut hit: impl FnMut(u32)) -> u64 {
     let (mut i, mut j, mut shared) = (0, 0, 0);
@@ -24,17 +43,9 @@ fn intersect(a: &[u32], b: &[u32], mut hit: impl FnMut(u32)) -> u64 {
     shared
 }
 
-pub fn compute_triangles_cpu_rayon(graph: &CsrGraph) -> Result<TriangleResult> {
-    let n = graph.num_nodes;
-    let dag = Dag::new(graph)?;
-    let budget = graph.resource_budget();
-    let output = budget.reserve_output::<[u32; 3]>(n)?;
-    let mut counts = Vec::new();
-    counts
-        .try_reserve_exact(n)
-        .map_err(|e| Error::Runtime(e.to_string()))?;
-    counts.resize_with(n, || AtomicU64::new(0));
-    (0..n).into_par_iter().for_each(|u| {
+/// Pure parallel wedge-intersection kernel over a degree-ordered forward `Dag` and pre-zeroed `counts`.
+pub fn triangles_cpu_rayon(dag: &Dag, counts: &[AtomicU64]) {
+    (0..counts.len()).into_par_iter().for_each(|u| {
         let a = dag.row(u);
         if a.len() < 2 {
             return;
@@ -53,15 +64,11 @@ pub fn compute_triangles_cpu_rayon(graph: &CsrGraph) -> Result<TriangleResult> {
             counts[u].fetch_add(local, Relaxed);
         }
     });
-    summary(
-        counts.into_iter().map(AtomicU64::into_inner).collect(),
-        &dag.degrees,
-        output,
-    )
 }
 
 /// Immediate sorted-row intersection for both paged and partitioned inputs.
 pub struct CpuIntersection;
+
 impl Intersection for CpuIntersection {
     fn push(&mut self, (u, v): (u32, u32), a: &[u32], b: &[u32], counts: &mut [u64]) -> Result<()> {
         let shared = intersect(a, b, |w| counts[w as usize] += 1);
@@ -69,11 +76,8 @@ impl Intersection for CpuIntersection {
         counts[v as usize] += shared;
         Ok(())
     }
+
     fn finish(&mut self, _: &mut [u64]) -> Result<()> {
         Ok(())
     }
-}
-
-pub(crate) fn compute_triangles_ooc_stream(catalog: &DiskGraphCatalog) -> Result<TriangleResult> {
-    stream(catalog, |_, _| Ok(CpuIntersection))
 }

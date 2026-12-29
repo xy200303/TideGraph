@@ -31,9 +31,8 @@ pub use centrality::{
 };
 pub use coloring::compute_greedy_coloring_cpu;
 pub use community::{
-    compute_k_core_cpu, compute_k_core_ooc_stream, compute_leiden_cpu_rayon,
-    compute_leiden_with_objective_cpu_rayon, compute_louvain_cpu_rayon, compute_lpa_cpu_rayon,
-    compute_lpa_ooc_stream, compute_triangles_cpu_rayon,
+    compute_leiden_cpu_rayon, compute_leiden_with_objective_cpu_rayon, compute_louvain_cpu_rayon,
+    k_core_cpu, k_core_ooc_stream, lpa_cpu_rayon, lpa_ooc_stream, triangles_cpu_rayon,
 };
 pub use cycle::compute_find_cycle_cpu;
 pub use disk::compute_bellman_ford_ooc_stream;

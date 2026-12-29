@@ -183,6 +183,30 @@ impl BackendRegistry {
         )
     }
 
+    pub fn resolve_community(
+        &self,
+        engine: &Engine,
+        op: AnalyticsOp,
+        kind: crate::community::Kind,
+        view: &tg_model::GraphView<'_>,
+    ) -> Result<(Arc<dyn AnalyticsPlugin>, Option<crate::community::Kernel>)> {
+        self.resolve_column(
+            engine,
+            op,
+            view,
+            "missing requested community kernel",
+            |entry| {
+                if let crate::Implementation::Community(kernel) = entry
+                    && kernel.kind().matches_operation(op)
+                {
+                    Some((kernel.kind() == kind, *kernel))
+                } else {
+                    None
+                }
+            },
+        )
+    }
+
     /// None means an unrelated entry. A matching operation with an incompatible
     /// layout or method may not silently delegate to the plugin's whole call.
     fn resolve_column<K>(
