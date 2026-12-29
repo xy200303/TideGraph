@@ -26,6 +26,9 @@ object-store = ["tg-core/object-store"]
 [dependencies]
 ahash.workspace = true
 arrow-array.workspace = true
+arrow-buffer.workspace = true
+arrow-schema.workspace = true
+bytemuck.workspace = true
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -4,15 +4,10 @@
 //! little-endian byte blocks via `bytemuck` on little-endian hosts, eliminating ASCII decimal
 //! formatting overhead and shrinking network payloads by ~3x compared to JSON.
 
-use tg_backend::programmable::RawSparseColumns;
-use tg_backend::{EdgeKernelSpec, NodeFeatureTable, PropagateSpec, SimilarityMode};
-use tg_core::{EntityTileShard, Error, Result, VectorTileShard};
+use tg_backend::{EdgeKernelSpec, NodeFeatureTable};
+use tg_core::{Error, Result};
 
-use crate::ops::LocalBipartiteShard;
-use crate::partitioner::GraphPartitionShard;
-use crate::protocol::{
-    BuildTileReq, CsrTileWire, FeatureShardWire, PullStepMode, PullStepReq, PullStepResp, ShardMeta,
-};
+use crate::protocol::CsrTileWire;
 
 /// Contiguous binary frame payload writer.
 pub struct WireWriter {
@@ -123,14 +118,6 @@ impl WireWriter {
             self.buf.extend_from_slice(&b.to_le_bytes());
         }
     }
-
-    pub fn write_peer_u32_lists(&mut self, lists: &[(usize, Vec<u32>)]) {
-        self.write_u64(lists.len() as u64);
-        for (peer, vec) in lists {
-            self.write_usize(*peer);
-            self.write_u32_slice(vec);
-        }
-    }
 }
 
 /// Bounds-checked binary frame payload reader.
@@ -189,7 +176,29 @@ impl<'a> WireReader<'a> {
 
     #[inline]
     pub fn read_usize(&mut self) -> Result<usize> {
-        Ok(self.read_u64()? as usize)
+        usize::try_from(self.read_u64()?)
+            .map_err(|_| Error::Runtime("wire size exceeds addressable memory".into()))
+    }
+
+    // A count must fit the received payload before it can drive an allocation.
+    // For nested arrays each item's minimum includes its length prefixes.
+    fn read_list<T>(
+        &mut self,
+        min_item_bytes: usize,
+        mut read: impl FnMut(&mut Self) -> Result<T>,
+    ) -> Result<Vec<T>> {
+        let count = self.read_usize()?;
+        if count > (self.data.len() - self.pos) / min_item_bytes {
+            return Err(Error::Runtime("truncated wire list".into()));
+        }
+        let mut result = Vec::new();
+        result
+            .try_reserve_exact(count)
+            .map_err(|e| Error::Runtime(e.to_string()))?;
+        for _ in 0..count {
+            result.push(read(self)?);
+        }
+        Ok(result)
     }
 
     #[inline]
@@ -262,16 +271,12 @@ impl<'a> WireReader<'a> {
             .checked_mul(4)
             .ok_or_else(|| Error::Runtime("f32 slice byte length overflow".into()))?;
         let raw = self.take(byte_len)?;
-        let mut out = vec![0.0_f32; len];
+        let mut out = tg_backend::symmetric::column(len, 0f32)?;
         #[cfg(target_endian = "little")]
-        {
-            bytemuck::cast_slice_mut::<f32, u8>(&mut out).copy_from_slice(raw);
-        }
-        #[cfg(not(target_endian = "little"))]
-        {
-            for (i, chunk) in raw.chunks_exact(4).enumerate() {
-                out[i] = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-            }
+        bytemuck::cast_slice_mut::<f32, u8>(&mut out).copy_from_slice(raw);
+        #[cfg(target_endian = "big")]
+        for (value, bytes) in out.iter_mut().zip(raw.as_chunks::<4>().0) {
+            *value = f32::from_le_bytes(*bytes);
         }
         Ok(out)
     }
@@ -283,21 +288,10 @@ impl<'a> WireReader<'a> {
             .ok_or_else(|| Error::Runtime("u32 pair slice byte length overflow".into()))?;
         let raw = self.take(byte_len)?;
         let mut out = Vec::with_capacity(len);
-        for chunk in raw.chunks_exact(8) {
+        for chunk in raw.as_chunks::<8>().0 {
             let a = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
             let b = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
             out.push((a, b));
-        }
-        Ok(out)
-    }
-
-    pub fn read_peer_u32_lists(&mut self) -> Result<Vec<(usize, Vec<u32>)>> {
-        let count = self.read_usize()?;
-        let mut out = Vec::with_capacity(count);
-        for _ in 0..count {
-            let peer = self.read_usize()?;
-            let vec = self.read_u32_vec()?;
-            out.push((peer, vec));
         }
         Ok(out)
     }
@@ -306,102 +300,6 @@ impl<'a> WireReader<'a> {
 // ============================================================================
 // TYPED BINARY CODECS FOR DISTRIBUTED MESSAGES
 // ============================================================================
-
-pub(crate) fn encode_partition_shard(sh: &GraphPartitionShard) -> Vec<u8> {
-    let approx = 128 + (sh.out_indices.len() + sh.in_local_or_mirror_srcs.len()) * 12;
-    let mut w = WireWriter::with_capacity(approx);
-    w.write_usize(sh.rank);
-    w.write_usize(sh.world_size);
-    w.write_usize(sh.global_num_nodes);
-    w.write_usize(sh.start_node);
-    w.write_usize(sh.num_local_nodes);
-    w.write_i64_slice(&sh.out_indptr);
-    w.write_u32_slice(&sh.out_indices);
-    w.write_f32_slice(&sh.out_weights);
-    w.write_f32_slice(&sh.local_out_weight_sums);
-    w.write_i64_slice(&sh.in_indptr);
-    w.write_u32_slice(&sh.in_local_or_mirror_srcs);
-    w.write_f32_slice(&sh.in_raw_weights);
-    w.write_f32_slice(&sh.in_norm_weights);
-    w.write_u32_slice(&sh.mirror_gids);
-    w.write_peer_u32_lists(&sh.pull_requests_by_peer);
-    w.write_peer_u32_lists(&sh.pull_mirror_slots_by_peer);
-    w.into_bytes()
-}
-
-pub(crate) fn decode_partition_shard(bytes: &[u8]) -> Result<GraphPartitionShard> {
-    let mut r = WireReader::new(bytes);
-    Ok(GraphPartitionShard {
-        rank: r.read_usize()?,
-        world_size: r.read_usize()?,
-        global_num_nodes: r.read_usize()?,
-        start_node: r.read_usize()?,
-        num_local_nodes: r.read_usize()?,
-        out_indptr: r.read_i64_vec()?,
-        out_indices: r.read_u32_vec()?,
-        out_weights: r.read_f32_vec()?,
-        local_out_weight_sums: r.read_f32_vec()?,
-        in_indptr: r.read_i64_vec()?,
-        in_local_or_mirror_srcs: r.read_u32_vec()?,
-        in_raw_weights: r.read_f32_vec()?,
-        in_norm_weights: r.read_f32_vec()?,
-        mirror_gids: r.read_u32_vec()?,
-        pull_requests_by_peer: r.read_peer_u32_lists()?,
-        pull_mirror_slots_by_peer: r.read_peer_u32_lists()?,
-        device_cache: std::sync::Arc::new(std::sync::OnceLock::new()),
-    })
-}
-
-pub(crate) fn encode_load_disk_shard_req(
-    backing_path: &str,
-    is_graphar: bool,
-    chunk_nodes: usize,
-    rank: usize,
-    world_size: usize,
-) -> Vec<u8> {
-    let mut w = WireWriter::with_capacity(backing_path.len() + 40);
-    w.write_str(backing_path);
-    w.write_bool(is_graphar);
-    w.write_usize(chunk_nodes);
-    w.write_usize(rank);
-    w.write_usize(world_size);
-    w.into_bytes()
-}
-
-pub(crate) fn decode_load_disk_shard_req(
-    bytes: &[u8],
-) -> Result<(String, bool, usize, usize, usize)> {
-    let mut r = WireReader::new(bytes);
-    Ok((
-        r.read_string()?,
-        r.read_bool()?,
-        r.read_usize()?,
-        r.read_usize()?,
-        r.read_usize()?,
-    ))
-}
-
-pub(crate) fn encode_shard_meta(meta: &ShardMeta) -> Vec<u8> {
-    let approx = 48 + (meta.mirror_gids.len() + meta.dangling_local_nodes.len()) * 4;
-    let mut w = WireWriter::with_capacity(approx);
-    w.write_usize(meta.global_num_nodes);
-    w.write_usize(meta.start_node);
-    w.write_usize(meta.num_local_nodes);
-    w.write_u32_slice(&meta.mirror_gids);
-    w.write_u32_slice(&meta.dangling_local_nodes);
-    w.into_bytes()
-}
-
-pub(crate) fn decode_shard_meta(bytes: &[u8]) -> Result<ShardMeta> {
-    let mut r = WireReader::new(bytes);
-    Ok(ShardMeta {
-        global_num_nodes: r.read_usize()?,
-        start_node: r.read_usize()?,
-        num_local_nodes: r.read_usize()?,
-        mirror_gids: r.read_u32_vec()?,
-        dangling_local_nodes: r.read_u32_vec()?,
-    })
-}
 
 pub(crate) fn encode_degree_req(weighted: bool, global_n: usize) -> Vec<u8> {
     let mut w = WireWriter::with_capacity(16);
@@ -426,17 +324,6 @@ pub(crate) fn decode_f32_vec_payload(bytes: &[u8]) -> Result<Vec<f32>> {
     r.read_f32_vec()
 }
 
-pub(crate) fn encode_u32_slice_payload(values: &[u32]) -> Vec<u8> {
-    let mut w = WireWriter::with_capacity(8 + values.len() * 4);
-    w.write_u32_slice(values);
-    w.into_bytes()
-}
-
-pub(crate) fn decode_u32_vec_payload(bytes: &[u8]) -> Result<Vec<u32>> {
-    let mut r = WireReader::new(bytes);
-    r.read_u32_vec()
-}
-
 pub(crate) fn encode_u32_pairs_payload(pairs: &[(u32, u32)]) -> Vec<u8> {
     let mut w = WireWriter::with_capacity(8 + pairs.len() * 8);
     w.write_u32_pairs(pairs);
@@ -448,208 +335,16 @@ pub(crate) fn decode_u32_pairs_payload(bytes: &[u8]) -> Result<Vec<(u32, u32)>> 
     r.read_u32_pairs()
 }
 
-pub(crate) fn encode_bfs_req(depth: u32, frontier: &[u32]) -> Vec<u8> {
-    let mut w = WireWriter::with_capacity(16 + frontier.len() * 4);
-    w.write_u32(depth);
-    w.write_u32_slice(frontier);
+pub(crate) fn encode_leiden_labels(num_communities: u32, labels: &[u32]) -> Vec<u8> {
+    let mut w = WireWriter::with_capacity(16 + labels.len() * 4);
+    w.write_u32(num_communities);
+    w.write_u32_slice(labels);
     w.into_bytes()
 }
 
-pub(crate) fn decode_bfs_req(bytes: &[u8]) -> Result<(u32, Vec<u32>)> {
+pub(crate) fn decode_leiden_labels(bytes: &[u8]) -> Result<(u32, Vec<u32>)> {
     let mut r = WireReader::new(bytes);
     Ok((r.read_u32()?, r.read_u32_vec()?))
-}
-
-pub(crate) fn encode_pull_checkpoint(
-    completed_iter: u32,
-    dangling_sum: f64,
-    scores: &[f32],
-) -> Vec<u8> {
-    let mut w = WireWriter::with_capacity(32 + scores.len() * 4);
-    w.write_u32(0x5447_4350); // "TGCP" checkpoint magic
-    w.write_u32(completed_iter);
-    w.write_f64(dangling_sum);
-    w.write_f32_slice(scores);
-    w.into_bytes()
-}
-
-pub(crate) fn decode_pull_checkpoint(
-    bytes: &[u8],
-    expected_nodes: usize,
-) -> Result<(u32, f64, Vec<f32>)> {
-    let mut r = WireReader::new(bytes);
-    let magic = r.read_u32()?;
-    if magic != 0x5447_4350 {
-        return Err(Error::Runtime(
-            "invalid distributed checkpoint header".into(),
-        ));
-    }
-    let iter = r.read_u32()?;
-    let dangling_sum = r.read_f64()?;
-    let scores = r.read_f32_vec()?;
-    if scores.len() != expected_nodes {
-        return Err(Error::Runtime(format!(
-            "checkpoint vertex count mismatch: expected {}, got {}",
-            expected_nodes,
-            scores.len()
-        )));
-    }
-    Ok((iter, dangling_sum, scores))
-}
-
-pub(crate) fn encode_pull_step_req(req: &PullStepReq) -> Vec<u8> {
-    let approx = 64 + (req.mirror_values.len() + req.owned_values.len()) * 4;
-    let mut w = WireWriter::with_capacity(approx);
-    w.write_u64(req.job_id);
-    w.write_u8(match req.mode {
-        PullStepMode::PageRank => 0,
-        PullStepMode::Eigenvector => 1,
-        PullStepMode::Katz => 2,
-    });
-    w.write_f32(req.alpha);
-    w.write_f32(req.beta_base);
-    w.write_f32_slice(&req.mirror_values);
-    w.write_f32_slice(&req.owned_values);
-    match &req.owned_teleport {
-        Some(tp) => {
-            w.write_bool(true);
-            w.write_f32_slice(tp);
-        }
-        None => w.write_bool(false),
-    }
-    w.into_bytes()
-}
-
-pub(crate) fn decode_pull_step_req(bytes: &[u8]) -> Result<PullStepReq> {
-    let mut r = WireReader::new(bytes);
-    let job_id = r.read_u64()?;
-    let mode = match r.read_u8()? {
-        0 => PullStepMode::PageRank,
-        1 => PullStepMode::Eigenvector,
-        2 => PullStepMode::Katz,
-        other => {
-            return Err(Error::Runtime(format!(
-                "invalid PullStepMode tag {}",
-                other
-            )));
-        }
-    };
-    let alpha = r.read_f32()?;
-    let beta_base = r.read_f32()?;
-    let mirror_values = r.read_f32_vec()?;
-    let owned_values = r.read_f32_vec()?;
-    let owned_teleport = if r.read_bool()? {
-        Some(r.read_f32_vec()?)
-    } else {
-        None
-    };
-    Ok(PullStepReq {
-        job_id,
-        mode,
-        alpha,
-        beta_base,
-        mirror_values,
-        owned_values,
-        owned_teleport,
-    })
-}
-
-pub(crate) fn encode_pull_step_resp(resp: &PullStepResp) -> Vec<u8> {
-    let mut w = WireWriter::with_capacity(32 + resp.next_owned.len() * 4);
-    w.write_f32_slice(&resp.next_owned);
-    w.write_f64(resp.local_l1_diff);
-    w.write_f64(resp.local_l2_sq);
-    w.write_f64(resp.local_dangling_sum);
-    w.into_bytes()
-}
-
-pub(crate) fn decode_pull_step_resp(bytes: &[u8]) -> Result<PullStepResp> {
-    let mut r = WireReader::new(bytes);
-    Ok(PullStepResp {
-        next_owned: r.read_f32_vec()?,
-        local_l1_diff: r.read_f64()?,
-        local_l2_sq: r.read_f64()?,
-        local_dangling_sum: r.read_f64()?,
-    })
-}
-
-fn write_feature_shard(w: &mut WireWriter, sh: &FeatureShardWire) {
-    w.write_u32(sh.start_node_id);
-    w.write_usize(sh.num_nodes);
-    w.write_usize(sh.num_entities);
-    w.write_i64_slice(&sh.indptr);
-    w.write_u32_slice(&sh.indices);
-    w.write_f32_slice(&sh.node_weight_sums);
-    w.write_u32_slice(&sh.degrees);
-}
-
-fn read_feature_shard(r: &mut WireReader<'_>) -> Result<EntityTileShard> {
-    Ok(EntityTileShard {
-        start_node_id: r.read_u32()?,
-        num_nodes: r.read_usize()?,
-        num_entities: r.read_usize()?,
-        indptr: r.read_i64_vec()?,
-        indices: r.read_u32_vec()?,
-        node_weight_sums: r.read_f32_vec()?,
-        degrees: r.read_u32_vec()?,
-    })
-}
-
-pub(crate) fn encode_build_tile_req(req: &BuildTileReq) -> Vec<u8> {
-    let mut w = WireWriter::with_capacity(256 + req.idf_weights.len() * 4);
-    w.write_usize(req.top_k);
-    w.write_f32(req.threshold_tau);
-    w.write_u8(match req.mode {
-        SimilarityMode::Exact => 0,
-        SimilarityMode::ApproxDoph => 1,
-    });
-    w.write_f32_slice(&req.idf_weights);
-    write_feature_shard(&mut w, &req.anchor_shard);
-    w.write_usize(req.all_shards.len());
-    for s in &req.all_shards {
-        write_feature_shard(&mut w, s);
-    }
-    w.into_bytes()
-}
-
-pub(crate) struct DecodedBuildTileReq {
-    pub top_k: usize,
-    pub threshold_tau: f32,
-    pub mode: SimilarityMode,
-    pub idf_weights: Vec<f32>,
-    pub anchor: EntityTileShard,
-    pub all_shards: Vec<EntityTileShard>,
-}
-
-pub(crate) fn decode_build_tile_req(bytes: &[u8]) -> Result<DecodedBuildTileReq> {
-    let mut r = WireReader::new(bytes);
-    let top_k = r.read_usize()?;
-    let threshold_tau = r.read_f32()?;
-    let mode = match r.read_u8()? {
-        0 => SimilarityMode::Exact,
-        1 => SimilarityMode::ApproxDoph,
-        other => {
-            return Err(Error::Runtime(format!(
-                "invalid SimilarityMode tag {}",
-                other
-            )));
-        }
-    };
-    let idf_weights = r.read_f32_vec()?;
-    let anchor = read_feature_shard(&mut r)?;
-    let count = r.read_usize()?;
-    let mut all_shards = Vec::with_capacity(count);
-    for _ in 0..count {
-        all_shards.push(read_feature_shard(&mut r)?);
-    }
-    Ok(DecodedBuildTileReq {
-        top_k,
-        threshold_tau,
-        mode,
-        idf_weights,
-        anchor,
-        all_shards,
-    })
 }
 
 pub(crate) fn encode_csr_tile_wire(tile: &CsrTileWire) -> Vec<u8> {
@@ -671,38 +366,6 @@ pub(crate) fn decode_csr_tile_wire(bytes: &[u8]) -> Result<CsrTileWire> {
     })
 }
 
-pub(crate) fn encode_f32_slice_and_f64(values: &[f32], scalar: f64) -> Vec<u8> {
-    let mut w = WireWriter::with_capacity(16 + values.len() * 4);
-    w.write_f32_slice(values);
-    w.write_f64(scalar);
-    w.into_bytes()
-}
-
-pub(crate) fn decode_f32_vec_and_f64(bytes: &[u8]) -> Result<(Vec<f32>, f64)> {
-    let mut r = WireReader::new(bytes);
-    Ok((r.read_f32_vec()?, r.read_f64()?))
-}
-
-pub(crate) fn encode_u32_f32_pairs(pairs: &[(u32, f32)]) -> Vec<u8> {
-    let mut w = WireWriter::with_capacity(8 + pairs.len() * 8);
-    w.write_u64(pairs.len() as u64);
-    for &(u, val) in pairs {
-        w.write_u32(u);
-        w.write_f32(val);
-    }
-    w.into_bytes()
-}
-
-pub(crate) fn decode_u32_f32_pairs(bytes: &[u8]) -> Result<Vec<(u32, f32)>> {
-    let mut r = WireReader::new(bytes);
-    let len = r.read_usize()?;
-    let mut out = Vec::with_capacity(len);
-    for _ in 0..len {
-        out.push((r.read_u32()?, r.read_f32()?));
-    }
-    Ok(out)
-}
-
 pub(crate) fn encode_u32_slice_and_u64(values: &[u32], count: u64) -> Vec<u8> {
     let mut w = WireWriter::with_capacity(16 + values.len() * 4);
     w.write_u32_slice(values);
@@ -713,243 +376,6 @@ pub(crate) fn encode_u32_slice_and_u64(values: &[u32], count: u64) -> Vec<u8> {
 pub(crate) fn decode_u32_vec_and_u64(bytes: &[u8]) -> Result<(Vec<u32>, u64)> {
     let mut r = WireReader::new(bytes);
     Ok((r.read_u32_vec()?, r.read_u64()?))
-}
-
-pub(crate) fn encode_modularity_resp(
-    internal_w: &[f64],
-    tot_strength: &[f64],
-    local_total: f64,
-) -> Vec<u8> {
-    let mut w = WireWriter::with_capacity(24 + (internal_w.len() + tot_strength.len()) * 8);
-    w.write_usize(internal_w.len());
-    for &x in internal_w {
-        w.write_f64(x);
-    }
-    w.write_usize(tot_strength.len());
-    for &x in tot_strength {
-        w.write_f64(x);
-    }
-    w.write_f64(local_total);
-    w.into_bytes()
-}
-
-pub(crate) fn decode_modularity_resp(bytes: &[u8]) -> Result<(Vec<f64>, Vec<f64>, f64)> {
-    let mut r = WireReader::new(bytes);
-    let n1 = r.read_usize()?;
-    let mut internal_w = Vec::with_capacity(n1);
-    for _ in 0..n1 {
-        internal_w.push(r.read_f64()?);
-    }
-    let n2 = r.read_usize()?;
-    let mut tot_strength = Vec::with_capacity(n2);
-    for _ in 0..n2 {
-        tot_strength.push(r.read_f64()?);
-    }
-    let local_total = r.read_f64()?;
-    Ok((internal_w, tot_strength, local_total))
-}
-
-pub(crate) fn encode_dag_export_resp(
-    dag_indptr: &[usize],
-    dag_indices: &[u32],
-    mirror_vids: &[u32],
-) -> Vec<u8> {
-    let mut w = WireWriter::with_capacity(
-        32 + dag_indptr.len() * 8 + (dag_indices.len() + mirror_vids.len()) * 4,
-    );
-    w.write_usize(dag_indptr.len());
-    for &p in dag_indptr {
-        w.write_usize(p);
-    }
-    w.write_u32_slice(dag_indices);
-    w.write_u32_slice(mirror_vids);
-    w.into_bytes()
-}
-
-pub(crate) fn decode_dag_export_resp(bytes: &[u8]) -> Result<(Vec<usize>, Vec<u32>, Vec<u32>)> {
-    let mut r = WireReader::new(bytes);
-    let ip_len = r.read_usize()?;
-    let mut dag_indptr = Vec::with_capacity(ip_len);
-    for _ in 0..ip_len {
-        dag_indptr.push(r.read_usize()?);
-    }
-    let dag_indices = r.read_u32_vec()?;
-    let mirror_vids = r.read_u32_vec()?;
-    Ok((dag_indptr, dag_indices, mirror_vids))
-}
-
-pub(crate) fn encode_triangles_req(
-    global_num_nodes: usize,
-    mirror_dag_indptr: &[usize],
-    mirror_dag_indices: &[u32],
-) -> Vec<u8> {
-    let mut w =
-        WireWriter::with_capacity(24 + mirror_dag_indptr.len() * 8 + mirror_dag_indices.len() * 4);
-    w.write_usize(global_num_nodes);
-    w.write_usize(mirror_dag_indptr.len());
-    for &p in mirror_dag_indptr {
-        w.write_usize(p);
-    }
-    w.write_u32_slice(mirror_dag_indices);
-    w.into_bytes()
-}
-
-pub(crate) fn decode_triangles_req(bytes: &[u8]) -> Result<(usize, Vec<usize>, Vec<u32>)> {
-    let mut r = WireReader::new(bytes);
-    let global_n = r.read_usize()?;
-    let ip_len = r.read_usize()?;
-    let mut mirror_dag_indptr = Vec::with_capacity(ip_len);
-    for _ in 0..ip_len {
-        mirror_dag_indptr.push(r.read_usize()?);
-    }
-    let mirror_dag_indices = r.read_u32_vec()?;
-    Ok((global_n, mirror_dag_indptr, mirror_dag_indices))
-}
-
-pub(crate) fn encode_triangles_resp(local_total: u64, node_increments: &[(u32, u64)]) -> Vec<u8> {
-    let mut w = WireWriter::with_capacity(16 + node_increments.len() * 12);
-    w.write_u64(local_total);
-    w.write_usize(node_increments.len());
-    for &(vid, cnt) in node_increments {
-        w.write_u32(vid);
-        w.write_u64(cnt);
-    }
-    w.into_bytes()
-}
-
-pub(crate) fn decode_triangles_resp(bytes: &[u8]) -> Result<(u64, Vec<(u32, u64)>)> {
-    let mut r = WireReader::new(bytes);
-    let local_total = r.read_u64()?;
-    let len = r.read_usize()?;
-    let mut inc = Vec::with_capacity(len);
-    for _ in 0..len {
-        inc.push((r.read_u32()?, r.read_u64()?));
-    }
-    Ok((local_total, inc))
-}
-
-pub(crate) fn encode_install_bipartite_req(
-    tile: &EntityTileShard,
-    idf_weights: &[f32],
-    seed_slice: &[f32],
-) -> Vec<u8> {
-    let mut w = WireWriter::with_capacity(
-        128 + tile.size_bytes() + (idf_weights.len() + seed_slice.len()) * 4,
-    );
-    let fw = FeatureShardWire::from_tile(tile);
-    write_feature_shard(&mut w, &fw);
-    w.write_f32_slice(idf_weights);
-    w.write_f32_slice(seed_slice);
-    w.into_bytes()
-}
-
-pub(crate) fn decode_install_bipartite_req(bytes: &[u8]) -> Result<LocalBipartiteShard> {
-    let mut r = WireReader::new(bytes);
-    let tile = read_feature_shard(&mut r)?;
-    let idf_weights = r.read_f32_vec()?;
-    let seed_slice = r.read_f32_vec()?;
-    Ok(LocalBipartiteShard {
-        tile,
-        idf_weights,
-        seed_slice,
-        device_cache: std::sync::Arc::new(std::sync::OnceLock::new()),
-    })
-}
-
-pub(crate) fn encode_bipartite_gather_req(
-    restart_coeff: f32,
-    alpha: f32,
-    cur_x_owned: &[f32],
-    z_scaled: &[f32],
-) -> Vec<u8> {
-    let mut w = WireWriter::with_capacity(24 + (cur_x_owned.len() + z_scaled.len()) * 4);
-    w.write_f32(restart_coeff);
-    w.write_f32(alpha);
-    w.write_f32_slice(cur_x_owned);
-    w.write_f32_slice(z_scaled);
-    w.into_bytes()
-}
-
-pub(crate) fn decode_bipartite_gather_req(bytes: &[u8]) -> Result<(f32, f32, Vec<f32>, Vec<f32>)> {
-    let mut r = WireReader::new(bytes);
-    Ok((
-        r.read_f32()?,
-        r.read_f32()?,
-        r.read_f32_vec()?,
-        r.read_f32_vec()?,
-    ))
-}
-
-fn write_vector_shard(w: &mut WireWriter, sh: &VectorTileShard) {
-    w.write_u32(sh.start_node_id);
-    w.write_usize(sh.num_nodes);
-    w.write_usize(sh.dim);
-    w.write_f32_slice(&sh.normalized_data);
-    w.write_usize(sh.is_zero_vec.len());
-    for &z in &sh.is_zero_vec {
-        w.write_bool(z);
-    }
-}
-
-fn read_vector_shard(r: &mut WireReader<'_>) -> Result<VectorTileShard> {
-    let start_node_id = r.read_u32()?;
-    let num_nodes = r.read_usize()?;
-    let dim = r.read_usize()?;
-    let normalized_data = r.read_f32_vec()?;
-    let zlen = r.read_usize()?;
-    let mut is_zero_vec = Vec::with_capacity(zlen);
-    for _ in 0..zlen {
-        is_zero_vec.push(r.read_bool()?);
-    }
-    Ok(VectorTileShard {
-        start_node_id,
-        num_nodes,
-        dim,
-        normalized_data,
-        is_zero_vec,
-    })
-}
-
-pub(crate) struct DecodedBuildCosineReq {
-    pub top_k: usize,
-    pub threshold_tau: f32,
-    pub anchor: VectorTileShard,
-    pub all_shards: Vec<VectorTileShard>,
-}
-
-pub(crate) fn encode_build_cosine_req(
-    top_k: usize,
-    threshold_tau: f32,
-    anchor: &VectorTileShard,
-    all_shards: &[VectorTileShard],
-) -> Vec<u8> {
-    let mut w = WireWriter::with_capacity(128 + anchor.normalized_data.len() * 4);
-    w.write_usize(top_k);
-    w.write_f32(threshold_tau);
-    write_vector_shard(&mut w, anchor);
-    w.write_usize(all_shards.len());
-    for s in all_shards {
-        write_vector_shard(&mut w, s);
-    }
-    w.into_bytes()
-}
-
-pub(crate) fn decode_build_cosine_req(bytes: &[u8]) -> Result<DecodedBuildCosineReq> {
-    let mut r = WireReader::new(bytes);
-    let top_k = r.read_usize()?;
-    let threshold_tau = r.read_f32()?;
-    let anchor = read_vector_shard(&mut r)?;
-    let count = r.read_usize()?;
-    let mut all_shards = Vec::with_capacity(count);
-    for _ in 0..count {
-        all_shards.push(read_vector_shard(&mut r)?);
-    }
-    Ok(DecodedBuildCosineReq {
-        top_k,
-        threshold_tau,
-        anchor,
-        all_shards,
-    })
 }
 
 fn write_node_feature_table(w: &mut WireWriter, nt: &NodeFeatureTable) {
@@ -990,12 +416,6 @@ fn write_node_feature_table(w: &mut WireWriter, nt: &NodeFeatureTable) {
         w.write_i64_slice(&fs.indptr);
         w.write_u32_slice(&fs.indices);
         w.write_f32_slice(&fs.idf_weights);
-    } else if let Some(ref rs) = nt.raw_sparse {
-        w.write_bool(true);
-        w.write_usize(rs.num_entities);
-        w.write_i64_slice(&rs.indptr);
-        w.write_u32_slice(&rs.indices);
-        w.write_f32_slice(&rs.idf_weights);
     } else {
         w.write_bool(false);
     }
@@ -1004,29 +424,12 @@ fn write_node_feature_table(w: &mut WireWriter, nt: &NodeFeatureTable) {
 fn read_node_feature_table(r: &mut WireReader<'_>) -> Result<NodeFeatureTable> {
     let num_nodes = r.read_usize()?;
     let node_names = if r.read_bool()? {
-        let len = r.read_usize()?;
-        let mut v = Vec::with_capacity(len);
-        for _ in 0..len {
-            v.push(r.read_string()?);
-        }
-        Some(v)
+        Some(r.read_list(8, WireReader::read_string)?)
     } else {
         None
     };
-    let nf = r.read_usize()?;
-    let mut f32_cols = Vec::with_capacity(nf);
-    for _ in 0..nf {
-        let name = r.read_string()?;
-        let col = r.read_f32_vec()?;
-        f32_cols.push((name, col));
-    }
-    let ni = r.read_usize()?;
-    let mut i64_cols = Vec::with_capacity(ni);
-    for _ in 0..ni {
-        let name = r.read_string()?;
-        let col = r.read_i64_vec()?;
-        i64_cols.push((name, col));
-    }
+    let f32_cols = r.read_list(16, |r| Ok((r.read_string()?, r.read_f32_vec()?)))?;
+    let i64_cols = r.read_list(16, |r| Ok((r.read_string()?, r.read_i64_vec()?)))?;
     let raw_vectors = if r.read_bool()? {
         let dim = r.read_usize()?;
         let raw = r.read_f32_vec()?;
@@ -1034,17 +437,20 @@ fn read_node_feature_table(r: &mut WireReader<'_>) -> Result<NodeFeatureTable> {
     } else {
         None
     };
-    let raw_sparse = if r.read_bool()? {
+    let sparse_features = if r.read_bool()? {
         let num_entities = r.read_usize()?;
         let indptr = r.read_i64_vec()?;
         let indices = r.read_u32_vec()?;
         let idf_weights = r.read_f32_vec()?;
-        Some(RawSparseColumns {
+        Some(std::sync::Arc::new(tg_core::BipartiteFeatureSet::new(
+            num_nodes,
             num_entities,
             indptr,
             indices,
             idf_weights,
-        })
+            None,
+            None,
+        )?))
     } else {
         None
     };
@@ -1054,9 +460,8 @@ fn read_node_feature_table(r: &mut WireReader<'_>) -> Result<NodeFeatureTable> {
         f32_cols,
         i64_cols,
         raw_vectors,
-        raw_sparse,
+        sparse_features,
         norm_vectors: None,
-        sparse_features: None,
     };
     nt.ensure_derived_caches()?;
     Ok(nt)
@@ -1099,90 +504,9 @@ pub(crate) fn decode_build_kernel_tile_req(bytes: &[u8]) -> Result<DecodedBuildK
     })
 }
 
-pub(crate) struct DecodedInstallPropagateReq {
-    pub spec: PropagateSpec,
-    pub global_out_degs: Vec<u32>,
-    pub global_in_degs: Vec<u32>,
-    pub global_out_wsums: Vec<f32>,
-}
-
-pub(crate) fn encode_install_propagate_req(
-    spec: &PropagateSpec,
-    global_out_degs: &[u32],
-    global_in_degs: &[u32],
-    global_out_wsums: &[f32],
-) -> Result<Vec<u8>> {
-    let mut stripped = spec.clone();
-    stripped.init_state = Vec::new();
-    stripped.node_features = None;
-    let ast_json = stripped.to_json()?;
-
-    let mut w = WireWriter::with_capacity(256 + ast_json.len() + spec.init_state.len() * 4);
-    w.write_str(&ast_json);
-    w.write_f32_slice(&spec.init_state);
-    if let Some(ref nt) = spec.node_features {
-        w.write_bool(true);
-        write_node_feature_table(&mut w, nt);
-    } else {
-        w.write_bool(false);
-    }
-    w.write_u32_slice(global_out_degs);
-    w.write_u32_slice(global_in_degs);
-    w.write_f32_slice(global_out_wsums);
-    Ok(w.into_bytes())
-}
-
-pub(crate) fn decode_install_propagate_req(bytes: &[u8]) -> Result<DecodedInstallPropagateReq> {
-    let mut r = WireReader::new(bytes);
-    let ast_json = r.read_string()?;
-    let mut spec = PropagateSpec::from_json(&ast_json)?;
-    spec.init_state = r.read_f32_vec()?;
-    spec.node_features = if r.read_bool()? {
-        Some(read_node_feature_table(&mut r)?)
-    } else {
-        None
-    };
-    let global_out_degs = r.read_u32_vec()?;
-    let global_in_degs = r.read_u32_vec()?;
-    let global_out_wsums = r.read_f32_vec()?;
-    Ok(DecodedInstallPropagateReq {
-        spec,
-        global_out_degs,
-        global_in_degs,
-        global_out_wsums,
-    })
-}
-
-pub(crate) fn encode_propagate_step_req(iter: u32, boundary_states: &[f32]) -> Vec<u8> {
-    let mut w = WireWriter::with_capacity(16 + boundary_states.len() * 4);
-    w.write_u32(iter);
-    w.write_f32_slice(boundary_states);
-    w.into_bytes()
-}
-
-pub(crate) fn decode_propagate_step_req(bytes: &[u8]) -> Result<(u32, Vec<f32>)> {
-    let mut r = WireReader::new(bytes);
-    let iter = r.read_u32()?;
-    let boundary_states = r.read_f32_vec()?;
-    Ok((iter, boundary_states))
-}
-
 // ============================================================================
-// 10B-EDGE SHUFFLE, OBJECT-STORE URI SHARD, FRONTIER NEIGHBORS & MULTILEVEL LEIDEN
+// 10B-EDGE SHUFFLE, FRONTIER NEIGHBORS & MULTILEVEL LEIDEN
 // ============================================================================
-
-pub(crate) fn encode_load_uri_shard_req(uri: &str, rank: usize, world_size: usize) -> Vec<u8> {
-    let mut w = WireWriter::with_capacity(uri.len() + 32);
-    w.write_str(uri);
-    w.write_usize(rank);
-    w.write_usize(world_size);
-    w.into_bytes()
-}
-
-pub(crate) fn decode_load_uri_shard_req(bytes: &[u8]) -> Result<(String, usize, usize)> {
-    let mut r = WireReader::new(bytes);
-    Ok((r.read_string()?, r.read_usize()?, r.read_usize()?))
-}
 
 fn write_weighted_triples(w: &mut WireWriter, edges: &[(u32, u32, f32)]) {
     w.write_usize(edges.len());
@@ -1194,12 +518,7 @@ fn write_weighted_triples(w: &mut WireWriter, edges: &[(u32, u32, f32)]) {
 }
 
 fn read_weighted_triples(r: &mut WireReader<'_>) -> Result<Vec<(u32, u32, f32)>> {
-    let len = r.read_usize()?;
-    let mut out = Vec::with_capacity(len);
-    for _ in 0..len {
-        out.push((r.read_u32()?, r.read_u32()?, r.read_f32()?));
-    }
-    Ok(out)
+    r.read_list(12, |r| Ok((r.read_u32()?, r.read_u32()?, r.read_f32()?)))
 }
 
 pub(crate) type DecodedShuffleStage1Req = (
@@ -1296,29 +615,14 @@ pub(crate) fn encode_shard_neighbors_resp(rows: &[ShardVertexNeighborhood]) -> V
 
 pub(crate) fn decode_shard_neighbors_resp(bytes: &[u8]) -> Result<Vec<ShardVertexNeighborhood>> {
     let mut r = WireReader::new(bytes);
-    let count = r.read_usize()?;
-    let mut out = Vec::with_capacity(count);
-    for _ in 0..count {
-        let vid = r.read_u32()?;
-        let total_deg = r.read_u32()?;
-        let olen = r.read_usize()?;
-        let mut out_edges = Vec::with_capacity(olen);
-        for _ in 0..olen {
-            out_edges.push((r.read_u32()?, r.read_f32()?));
-        }
-        let ilen = r.read_usize()?;
-        let mut in_edges = Vec::with_capacity(ilen);
-        for _ in 0..ilen {
-            in_edges.push((r.read_u32()?, r.read_f32()?));
-        }
-        out.push(ShardVertexNeighborhood {
-            vid,
-            total_deg,
-            out_edges,
-            in_edges,
-        });
-    }
-    Ok(out)
+    r.read_list(24, |r| {
+        Ok(ShardVertexNeighborhood {
+            vid: r.read_u32()?,
+            total_deg: r.read_u32()?,
+            out_edges: r.read_list(8, |r| Ok((r.read_u32()?, r.read_f32()?)))?,
+            in_edges: r.read_list(8, |r| Ok((r.read_u32()?, r.read_f32()?)))?,
+        })
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -1367,32 +671,12 @@ pub(crate) fn decode_leiden_level_shard(bytes: &[u8]) -> Result<LeidenLevelShard
     let mut r = WireReader::new(bytes);
     let start_node = r.read_usize()?;
     let num_local_nodes = r.read_usize()?;
-    let ip_len = r.read_usize()?;
-    let mut mod_indptr = Vec::with_capacity(ip_len);
-    for _ in 0..ip_len {
-        mod_indptr.push(r.read_usize()?);
-    }
+    let mod_indptr = r.read_list(8, WireReader::read_usize)?;
     let mod_indices = r.read_u32_vec()?;
-    let mw_len = r.read_usize()?;
-    let mut mod_weights = Vec::with_capacity(mw_len);
-    for _ in 0..mw_len {
-        mod_weights.push(r.read_f64()?);
-    }
-    let sl_len = r.read_usize()?;
-    let mut mod_self_loops = Vec::with_capacity(sl_len);
-    for _ in 0..sl_len {
-        mod_self_loops.push(r.read_f64()?);
-    }
-    let ns_len = r.read_usize()?;
-    let mut mod_node_strengths = Vec::with_capacity(ns_len);
-    for _ in 0..ns_len {
-        mod_node_strengths.push(r.read_f64()?);
-    }
-    let sz_len = r.read_usize()?;
-    let mut node_sizes = Vec::with_capacity(sz_len);
-    for _ in 0..sz_len {
-        node_sizes.push(r.read_f64()?);
-    }
+    let mod_weights = r.read_list(8, WireReader::read_f64)?;
+    let mod_self_loops = r.read_list(8, WireReader::read_f64)?;
+    let mod_node_strengths = r.read_list(8, WireReader::read_f64)?;
+    let node_sizes = r.read_list(8, WireReader::read_f64)?;
     let local_total_weight = r.read_f64()?;
     Ok(LeidenLevelShard {
         start_node,
@@ -1444,11 +728,7 @@ pub(crate) fn decode_leiden_move_req(bytes: &[u8]) -> Result<DecodedLeidenMoveRe
     let color_bucket = r.read_u32()?;
     let color_mod = r.read_u32()?;
     let labels = r.read_u32_vec()?;
-    let mlen = r.read_usize()?;
-    let mut comm_mass = Vec::with_capacity(mlen);
-    for _ in 0..mlen {
-        comm_mass.push(r.read_f64()?);
-    }
+    let comm_mass = r.read_list(8, WireReader::read_f64)?;
     Ok(DecodedLeidenMoveReq {
         penalty_scale,
         is_cpm,
@@ -1500,21 +780,9 @@ pub(crate) fn encode_leiden_coarsen_resp(
 
 pub(crate) fn decode_leiden_coarsen_resp(bytes: &[u8]) -> Result<CoarsenedShardPart> {
     let mut r = WireReader::new(bytes);
-    let n1 = r.read_usize()?;
-    let mut self_loops = Vec::with_capacity(n1);
-    for _ in 0..n1 {
-        self_loops.push(r.read_f64()?);
-    }
-    let n2 = r.read_usize()?;
-    let mut super_sizes = Vec::with_capacity(n2);
-    for _ in 0..n2 {
-        super_sizes.push(r.read_f64()?);
-    }
-    let ne = r.read_usize()?;
-    let mut super_edges = Vec::with_capacity(ne);
-    for _ in 0..ne {
-        super_edges.push((r.read_u32()?, r.read_u32()?, r.read_f64()?));
-    }
+    let self_loops = r.read_list(8, WireReader::read_f64)?;
+    let super_sizes = r.read_list(8, WireReader::read_f64)?;
+    let super_edges = r.read_list(16, |r| Ok((r.read_u32()?, r.read_u32()?, r.read_f64()?)))?;
     Ok((self_loops, super_sizes, super_edges))
 }
 
@@ -1547,21 +815,32 @@ pub(crate) fn encode_leiden_quality_resp(
 
 pub(crate) fn decode_leiden_quality_resp(bytes: &[u8]) -> Result<LeidenQualityPart> {
     let mut r = WireReader::new(bytes);
-    let n1 = r.read_usize()?;
-    let mut internal_w = Vec::with_capacity(n1);
-    for _ in 0..n1 {
-        internal_w.push(r.read_f64()?);
-    }
-    let n2 = r.read_usize()?;
-    let mut tot_strength = Vec::with_capacity(n2);
-    for _ in 0..n2 {
-        tot_strength.push(r.read_f64()?);
-    }
-    let n3 = r.read_usize()?;
-    let mut tot_size = Vec::with_capacity(n3);
-    for _ in 0..n3 {
-        tot_size.push(r.read_f64()?);
-    }
+    let internal_w = r.read_list(8, WireReader::read_f64)?;
+    let tot_strength = r.read_list(8, WireReader::read_f64)?;
+    let tot_size = r.read_list(8, WireReader::read_f64)?;
     let local_total_2m = r.read_f64()?;
     Ok((internal_w, tot_strength, tot_size, local_total_2m))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_lists_check_received_bytes_before_decoding() {
+        let max = u64::MAX.to_le_bytes();
+        assert!(decode_shard_neighbors_resp(&max).is_err());
+        let mut bytes = 1u64.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&[0; 8]);
+        bytes.extend_from_slice(&max);
+        bytes.extend_from_slice(&[0; 8]);
+        assert!(decode_shard_neighbors_resp(&bytes).is_err());
+        bytes[16..24].fill(0);
+        assert_eq!(
+            decode_shard_neighbors_resp(&bytes)
+                .map(|rows| rows.len())
+                .ok(),
+            Some(1)
+        );
+    }
 }

@@ -20,7 +20,6 @@ workspace = true
 default = []
 flight = [
     "dep:arrow-flight",
-    "dep:bytes",
     "dep:futures-core",
     "dep:futures-util",
     "dep:tokio",
@@ -30,11 +29,12 @@ flight = [
 [dependencies]
 ahash.workspace = true
 arrow-array.workspace = true
+arrow-buffer.workspace = true
 arrow-flight = { workspace = true, optional = true }
 arrow-ipc.workspace = true
 arrow-schema.workspace = true
 bytemuck.workspace = true
-bytes = { workspace = true, optional = true }
+bytes.workspace = true
 futures-core = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
 rayon.workspace = true

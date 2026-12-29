@@ -243,7 +243,7 @@ fn parity_bellman_ford_in_memory_and_ooc_vs_rustworkx() {
         let mut edges = Vec::new();
         for i in 0..n {
             for j in (i + 1)..n {
-                if next_u64(&mut rng) % 4 == 0 {
+                if next_u64(&mut rng).is_multiple_of(4) {
                     let w = ((next_u64(&mut rng) % 400) as i32 - 150) as f32 * 0.1;
                     edges.push((perm[i], perm[j], w));
                 }
@@ -252,7 +252,7 @@ fn parity_bellman_ford_in_memory_and_ooc_vs_rustworkx() {
         let g = tg::import_edges(Some(n), &edges, true).unwrap();
         let ipc_path = tmp_dir.join(format!("bf_dag_{trial}.ipc"));
         tg::export_ipc(&g, &ipc_path).unwrap();
-        let g_ooc = tg::scan_ipc(&ipc_path, 4).unwrap();
+        let g_ooc = tg::import_ipc(&ipc_path, 4, tg::LoadMode::Lazy).unwrap();
 
         let src = perm[0];
         let res_mem = g.bellman_ford(src).unwrap();
@@ -302,7 +302,7 @@ fn parity_bellman_ford_in_memory_and_ooc_vs_rustworkx() {
     let g = tg::import_edges(Some(6), &edges, true).unwrap();
     let ipc_neg = tmp_dir.join("bf_neg_cycle.ipc");
     tg::export_ipc(&g, &ipc_neg).unwrap();
-    let g_ooc = tg::scan_ipc(&ipc_neg, 2).unwrap();
+    let g_ooc = tg::import_ipc(&ipc_neg, 2, tg::LoadMode::Lazy).unwrap();
 
     // From source 0: negative cycle in {3,4,5} is unreachable!
     let r0 = g.bellman_ford(0).unwrap();

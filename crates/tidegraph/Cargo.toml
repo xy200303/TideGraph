@@ -29,36 +29,28 @@ name = "powerlaw_parity"
 path = "../../tests/parity/powerlaw_parity.rs"
 
 [[test]]
+name = "checkpoint_parity"
+path = "../../tests/parity/checkpoint_parity.rs"
+
+[[test]]
+name = "disk_parity"
+path = "../../tests/parity/disk_parity.rs"
+
+[[test]]
+name = "allocation_failure"
+path = "../../tests/parity/allocation_failure.rs"
+
+[[test]]
 name = "rustworkx_parity"
 path = "../../tests/parity/rustworkx_parity.rs"
 
 [[test]]
+name = "sbm_parity"
+path = "../../tests/parity/sbm_parity.rs"
+
+[[test]]
 name = "ergm_parity"
 path = "../../tests/parity/ergm_parity.rs"
-
-[[example]]
-name = "competitor_bench"
-path = "../../benchmarks/competitor_bench.rs"
-
-[[example]]
-name = "rustworkx_head_to_head"
-path = "../../benchmarks/rustworkx_head_to_head.rs"
-
-[[example]]
-name = "accuracy_eval"
-path = "../../benchmarks/accuracy_eval.rs"
-
-[[example]]
-name = "site_figure"
-path = "../../benchmarks/site_figure.rs"
-
-[[example]]
-name = "robustness_eval"
-path = "../../benchmarks/robustness_eval.rs"
-
-[[example]]
-name = "ergm_eval"
-path = "../../benchmarks/ergm_eval.rs"
 
 [dependencies]
 tg-backend.workspace = true
@@ -70,8 +62,6 @@ tg-runtime.workspace = true
 [dev-dependencies]
 arrow-array.workspace = true
 arrow-schema.workspace = true
-bytemuck.workspace = true
 petgraph.workspace = true
 rustworkx-core.workspace = true
-serde.workspace = true
 serde_json.workspace = true

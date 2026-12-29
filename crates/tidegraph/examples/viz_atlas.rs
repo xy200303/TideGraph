@@ -329,7 +329,7 @@ fn main() -> tg::Result<()> {
         .with_title("TideGraph 技术生态星云图谱")
         .with_layout(&layout)
         .with_communities(comm.labels)
-        .with_node_scores(pr.scores)
+        .with_node_scores(pr.scores.into_vec())
         .with_dark_mode(false);
 
     g.export_html_with(&out_path, &opts)?;

@@ -16,13 +16,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use arrow_array::{
-    ArrayRef, Float32Array, Float64Array, Int64Array, RecordBatch, StringArray, UInt16Array,
-    UInt32Array,
-};
-use arrow_flight::decode::FlightRecordBatchStream;
+use arrow_array::{ArrayRef, Float32Array, RecordBatch, UInt32Array};
 use arrow_flight::encode::FlightDataEncoderBuilder;
-use arrow_flight::error::FlightError;
 use arrow_flight::flight_service_server::{FlightService, FlightServiceServer};
 use arrow_flight::{
     Action, ActionType, Criteria, Empty, FlightData, FlightDescriptor, FlightEndpoint, FlightInfo,
@@ -36,32 +31,52 @@ use futures_util::{StreamExt, TryStreamExt};
 use http_body::{Body as HttpBody, Frame as HttpFrame};
 use serde::Deserialize;
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc as tokio_mpsc, oneshot};
+use tokio::sync::oneshot;
 use tonic::body::BoxBody;
 use tonic::transport::Server;
 use tonic::{Request, Response, Status, Streaming};
 use tower::{Layer, Service};
 
-use tg_core::{ArrowEdgeOpts, DeltaEdgeRecord, Error, LocalMetaStore, Result, SpaceManager};
-use tg_distributed::{
-    MAX_FLIGHT_WORKER_MSG_BYTES, RESP_ERR, WorkerState, decode_exchange_meta, encode_exchange_meta,
-};
+use tg_core::{Error, LocalMetaStore, Result, SpaceManager};
+use tg_distributed::{MAX_FLIGHT_WORKER_MSG_BYTES, WorkerState};
+
 use tg_runtime::{
-    Engine, ErgmFitOpts, ErgmGofOpts, ErgmTerm, Graph, PropagateSpec, ensure_builtin_backends,
-    has_object_store_backend, has_postgres_backend, has_redb_backend, import_arrow,
+    Engine, Graph, PropagateSpec, has_object_store_backend, has_postgres_backend, has_redb_backend,
 };
 
 use crate::auth::{ApiPermissions, AuthManager};
 use crate::grpc_service::{TideGraphGrpcService, TideGraphServiceServer};
 
+mod keys;
+mod put;
+mod sbm;
+mod statistics;
+mod worker_metrics;
+use tg_distributed::remote::command::EDIT_SNAPSHOT;
+use worker_metrics::FlightCounters;
+
+/// One business Flight exchange for N labels and R=K*(K+1)/2 group pairs.
+/// One snapshot lookup precedes fitting. No partition boundary traffic.
+pub const TRAFFIC_MODEL_SBM: tg_distributed::TrafficModel = tg_distributed::TrafficModel {
+    topology: "flight-client-server-sbm",
+    messages_per_round: "one DoGet and one DoExchange, O(1 + input pages + output pages) frames",
+    bytes_complexity: "8*N input + 40*R result bytes plus validity bits, padding, IPC and command headers",
+};
+
+/// One direct client-to-server upload. Mirrors are built on the server.
+/// The client sends logical edge identities only. No worker broadcast.
+pub const TRAFFIC_MODEL_EDGE_EDITS: tg_distributed::TrafficModel = tg_distributed::TrafficModel {
+    topology: "flight-client-server-edge-edits",
+    messages_per_round: "one DoAction, one DoPut, O(1 + input pages) Flight messages",
+    bytes_complexity: "16*N logical edge identity bytes plus validity bits, IPC framing, command and two constant-size receipts",
+};
+
+use crate::CancelOnDrop;
+
 type BoxFlightStream<T> = Pin<Box<dyn Stream<Item = std::result::Result<T, Status>> + Send>>;
 
-/// Hard ceiling on total uncompressed Arrow batch bytes buffered in a single `DoPut` stream (`512 MiB`).
-const MAX_DOPUT_BUFFERED_BYTES: usize = 512 * 1024 * 1024;
 /// Hard ceiling on iterative solver steps per online `DoGet` query (`10_000`).
 const MAX_ONLINE_QUERY_ITERS: u32 = 10_000;
-/// Bounded backpressure queue depth for distributed worker `DoExchange` frames.
-const WORKER_EXCHANGE_CHANNEL_CAP: usize = 32;
 
 fn default_true() -> bool {
     true
@@ -93,6 +108,8 @@ where
 fn tg_err_to_status(err: Error) -> Status {
     match err {
         Error::InvalidArgument(msg) => Status::invalid_argument(msg),
+        Error::BudgetExceeded { .. } => Status::resource_exhausted(err.to_string()),
+        Error::Cancelled => Status::cancelled("operation cancelled"),
         Error::BackendNotAvailable { backend, reason } => {
             Status::failed_precondition(format!("backend '{}' unavailable: {}", backend, reason))
         }
@@ -110,14 +127,14 @@ fn tg_err_to_status(err: Error) -> Status {
 
 fn decode_hex_bytes(hex_str: &str) -> std::result::Result<Vec<u8>, Status> {
     let trimmed = hex_str.trim();
-    if trimmed.len() % 2 != 0 {
+    if !trimmed.len().is_multiple_of(2) {
         return Err(Status::invalid_argument(
             "roaring_mask_hex must have an even number of hex digits",
         ));
     }
     let mut out = Vec::with_capacity(trimmed.len() / 2);
     let bytes = trimmed.as_bytes();
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         let hi = (pair[0] as char)
             .to_digit(16)
             .ok_or_else(|| Status::invalid_argument("invalid hex character in roaring_mask_hex"))?;
@@ -127,31 +144,6 @@ fn decode_hex_bytes(hex_str: &str) -> std::result::Result<Vec<u8>, Status> {
         out.push(((hi << 4) | lo) as u8);
     }
     Ok(out)
-}
-
-#[derive(Debug, Deserialize)]
-struct PutEdgesSpec {
-    name: String,
-    #[serde(default = "default_true")]
-    directed: bool,
-    #[serde(default)]
-    append: bool,
-    #[serde(default)]
-    seq_id: Option<i64>,
-    #[serde(default)]
-    src_col: Option<String>,
-    #[serde(default)]
-    dst_col: Option<String>,
-    #[serde(default)]
-    weight_col: Option<String>,
-    #[serde(default)]
-    timestamp_col: Option<String>,
-    #[serde(default)]
-    edge_type_col: Option<String>,
-    #[serde(default)]
-    edge_seq_id_col: Option<String>,
-    #[serde(default)]
-    num_nodes_hint: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -226,6 +218,8 @@ struct QueryTicket {
     roaring_mask_hex: Option<String>,
     #[serde(default)]
     roaring_mask: Option<Vec<u8>>,
+    #[serde(flatten)]
+    extra: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
 }
 
 impl QueryTicket {
@@ -243,11 +237,11 @@ impl QueryTicket {
         self.tol.filter(|&v| v > 0.0).unwrap_or(self.tol_l1)
     }
 
-    fn resolve_roaring_mask(&self) -> std::result::Result<Option<Vec<u8>>, Status> {
-        if let Some(ref raw) = self.roaring_mask
+    fn take_roaring_mask(&mut self) -> std::result::Result<Option<Vec<u8>>, Status> {
+        if let Some(raw) = self.roaring_mask.take()
             && !raw.is_empty()
         {
-            return Ok(Some(raw.clone()));
+            return Ok(Some(raw));
         }
         if let Some(ref hex_s) = self.roaring_mask_hex
             && !hex_s.trim().is_empty()
@@ -264,6 +258,7 @@ impl QueryTicket {
 pub struct TideGraphFlightService {
     space_mgr: Arc<SpaceManager>,
     worker_state: Arc<WorkerState>,
+    flight_counters: Arc<FlightCounters>,
     meta_store: Option<LocalMetaStore>,
     default_engine: Engine,
     auth: Arc<AuthManager>,
@@ -323,7 +318,7 @@ impl TideGraphFlightService {
         max_resident_bytes: Option<usize>,
         idle_ttl_ms: i64,
     ) -> Self {
-        ensure_builtin_backends();
+        tg_runtime::global_registry();
         let space_mgr = Arc::new(SpaceManager::with_memory_budget(
             cache_dir,
             meta_store.clone(),
@@ -338,10 +333,19 @@ impl TideGraphFlightService {
         Self {
             space_mgr,
             worker_state,
+            flight_counters: Arc::default(),
             meta_store,
             default_engine,
             auth,
         }
+    }
+
+    /// Configure the worker before any service or state handle is shared.
+    pub fn with_worker_storage(mut self, storage: tg_distributed::WorkerStorage) -> Result<Self> {
+        Arc::get_mut(&mut self.worker_state)
+            .ok_or_else(|| Error::Internal("worker already shared".into()))?
+            .set_storage(storage);
+        Ok(self)
     }
 
     /// Borrow the multi-tenant [`SpaceManager`].
@@ -390,245 +394,73 @@ impl TideGraphFlightService {
         }
     }
 
-    fn resolve_single_key(
+    fn query_snapshot(
         &self,
-        space_id: &str,
-        key: &str,
-        snap_opt: Option<&tg_core::GraphSnapshot>,
-        cat_names_opt: Option<&HashMap<&str, u32>>,
-    ) -> Option<u32> {
-        if let Some(ref store) = self.meta_store
-            && let Ok(Some(uid)) = store.lookup_space_id(space_id, key)
-        {
-            return Some(uid);
+        space: &str,
+        min_required_seq: i64,
+        require_compacted: bool,
+    ) -> std::result::Result<(Graph, i64), Status> {
+        if self.space_mgr.space_info(space).is_err() {
+            return Err(Status::not_found(format!(
+                "space '{}' is not mounted",
+                space
+            )));
         }
-        if let Some(snap) = snap_opt
-            && let Some(uid) = snap.lookup_node_id(key)
-        {
-            return Some(uid);
-        }
-        if let Some(cmap) = cat_names_opt
-            && let Some(&uid) = cmap.get(key)
-        {
-            return Some(uid);
-        }
-        key.parse::<u32>().ok()
-    }
 
-    fn resolve_ticket_string_keys(
-        &self,
-        ticket: &mut QueryTicket,
-        snap_opt: Option<&tg_core::GraphSnapshot>,
-        cat_opt: Option<&tg_core::DiskGraphCatalog>,
-    ) -> std::result::Result<(), Status> {
-        if ticket.source_key.is_none() && ticket.seed_keys.is_empty() && ticket.node_keys.is_empty()
+        let (graph, applied_seq) = if let Some((catalog, applied_seq)) = self
+            .space_mgr
+            .get_disk_catalog(space)
+            .map_err(tg_err_to_status)?
         {
-            return Ok(());
-        }
-        let cat_loaded = match cat_opt {
-            Some(c) => c.load_node_names().map_err(tg_err_to_status)?,
-            None => None,
+            if min_required_seq > 0 && applied_seq < min_required_seq {
+                return Err(Status::failed_precondition(format!(
+                    "stale watermark on space '{}': applied_seq ({}) < min_required_seq ({})",
+                    space, applied_seq, min_required_seq
+                )));
+            }
+            (Graph::from_catalog_arc(catalog), applied_seq)
+        } else {
+            let snap = self
+                .space_mgr
+                .load_snapshot_at_least(space, min_required_seq)
+                .map_err(crate::grpc_service::tg_err_to_grpc_status)?;
+            if require_compacted
+                && (!snap.segments.is_empty()
+                    || snap.node_names_override.is_some()
+                    || snap.base.num_nodes != snap.effective_num_nodes)
+            {
+                return Err(Status::failed_precondition(
+                    "compact pending updates before binding statistics inputs",
+                ));
+            }
+            let csr_arc = snap
+                .materialize_csr_arc()
+                .map_err(crate::grpc_service::tg_err_to_grpc_status)?;
+            (Graph::from_csr_arc(csr_arc), snap.applied_seq)
         };
-        let cat_map: Option<HashMap<&str, u32>> = cat_loaded.as_ref().map(|ns| {
-            ns.iter()
-                .enumerate()
-                .map(|(idx, s)| (s.as_str(), idx as u32))
-                .collect()
-        });
-
-        if let Some(ref sk) = ticket.source_key
-            && !sk.trim().is_empty()
-        {
-            let uid = self
-                .resolve_single_key(&ticket.graph, sk.trim(), snap_opt, cat_map.as_ref())
-                .ok_or_else(|| {
-                    Status::not_found(format!(
-                        "source_key '{}' not found in space '{}'",
-                        sk.trim(),
-                        ticket.graph
-                    ))
-                })?;
-            ticket.source = Some(uid);
-        }
-
-        if let Some(ref tk) = ticket.target_key
-            && !tk.trim().is_empty()
-        {
-            let uid = self
-                .resolve_single_key(&ticket.graph, tk.trim(), snap_opt, cat_map.as_ref())
-                .ok_or_else(|| {
-                    Status::not_found(format!(
-                        "target_key '{}' not found in space '{}'",
-                        tk.trim(),
-                        ticket.graph
-                    ))
-                })?;
-            ticket.target = Some(uid);
-        }
-
-        if let Some(ref sk) = ticket.sink_key
-            && !sk.trim().is_empty()
-        {
-            let uid = self
-                .resolve_single_key(&ticket.graph, sk.trim(), snap_opt, cat_map.as_ref())
-                .ok_or_else(|| {
-                    Status::not_found(format!(
-                        "sink_key '{}' not found in space '{}'",
-                        sk.trim(),
-                        ticket.graph
-                    ))
-                })?;
-            ticket.sink = Some(uid);
-        }
-
-        for key in &ticket.terminal_keys {
-            let k = key.trim();
-            if k.is_empty() {
-                continue;
-            }
-            let uid = self
-                .resolve_single_key(&ticket.graph, k, snap_opt, cat_map.as_ref())
-                .ok_or_else(|| {
-                    Status::not_found(format!(
-                        "terminal_key '{}' not found in space '{}'",
-                        k, ticket.graph
-                    ))
-                })?;
-            if !ticket.terminals.contains(&uid) {
-                ticket.terminals.push(uid);
-            }
-        }
-
-        for [ku, kv] in &ticket.pair_keys {
-            let uid = self
-                .resolve_single_key(&ticket.graph, ku.trim(), snap_opt, cat_map.as_ref())
-                .ok_or_else(|| {
-                    Status::not_found(format!(
-                        "pair_key '{}' not found in space '{}'",
-                        ku.trim(),
-                        ticket.graph
-                    ))
-                })?;
-            let vid = self
-                .resolve_single_key(&ticket.graph, kv.trim(), snap_opt, cat_map.as_ref())
-                .ok_or_else(|| {
-                    Status::not_found(format!(
-                        "pair_key '{}' not found in space '{}'",
-                        kv.trim(),
-                        ticket.graph
-                    ))
-                })?;
-            ticket.pairs.push([uid, vid]);
-        }
-
-        for key in &ticket.seed_keys {
-            let k = key.trim();
-            if k.is_empty() {
-                continue;
-            }
-            if let Some(uid) = self.resolve_single_key(&ticket.graph, k, snap_opt, cat_map.as_ref())
-                && !ticket.seeds.contains(&uid)
-            {
-                ticket.seeds.push(uid);
-            }
-        }
-
-        for key in &ticket.node_keys {
-            let k = key.trim();
-            if k.is_empty() {
-                continue;
-            }
-            if let Some(uid) = self.resolve_single_key(&ticket.graph, k, snap_opt, cat_map.as_ref())
-                && !ticket.nodes.contains(&uid)
-            {
-                ticket.nodes.push(uid);
-            }
-        }
-        Ok(())
+        Ok((graph, applied_seq))
     }
 
     fn execute_query_batch(
         &self,
         mut ticket: QueryTicket,
     ) -> std::result::Result<RecordBatch, Status> {
+        let statistics = statistics::Request::take(&mut ticket)?;
         let engine = self.resolve_ticket_engine(ticket.engine.as_deref())?;
-        let mask_opt = ticket.resolve_roaring_mask()?;
+        let mask_opt = ticket.take_roaring_mask()?;
         ticket.max_iters = ticket.effective_max_iters();
 
-        if self.space_mgr.space_info(&ticket.graph).is_err() {
-            return Err(Status::not_found(format!(
-                "space '{}' is not mounted",
-                ticket.graph
-            )));
+        let (graph, applied_seq) =
+            self.query_snapshot(&ticket.graph, ticket.min_required_seq, false)?;
+        if let Some(request) = statistics {
+            return request.execute(&graph, engine, mask_opt.as_deref(), applied_seq);
         }
-
-        if let Some((catalog, applied_seq)) = self
-            .space_mgr
-            .get_disk_catalog(&ticket.graph)
-            .map_err(tg_err_to_status)?
-        {
-            if ticket.min_required_seq > 0 && applied_seq < ticket.min_required_seq {
-                return Err(Status::failed_precondition(format!(
-                    "stale watermark on space '{}': applied_seq ({}) < min_required_seq ({})",
-                    ticket.graph, applied_seq, ticket.min_required_seq
-                )));
-            }
-            self.resolve_ticket_string_keys(&mut ticket, None, Some(&catalog))?;
-            let temp_g = Graph::from_catalog_arc(catalog);
-            let batch = Self::run_query_on_graph(&temp_g, &ticket, engine, mask_opt.as_deref())?;
-            return self.maybe_attach_external_ids(
-                batch,
-                &ticket.graph,
-                ticket.include_external_id,
-            );
+        keys::resolve(&graph, &mut ticket)?;
+        let batch = Self::run_query_on_graph(&graph, &ticket, engine, mask_opt.as_deref())?;
+        if ticket.include_external_id {
+            return keys::attach(&graph, batch);
         }
-
-        let snap = self
-            .space_mgr
-            .load_snapshot_at_least(&ticket.graph, ticket.min_required_seq)
-            .map_err(crate::grpc_service::tg_err_to_grpc_status)?;
-        self.resolve_ticket_string_keys(&mut ticket, Some(&snap), None)?;
-        let csr_arc = snap
-            .materialize_csr_arc()
-            .map_err(crate::grpc_service::tg_err_to_grpc_status)?;
-        let temp_g = Graph::from_csr_arc(csr_arc);
-        let batch = Self::run_query_on_graph(&temp_g, &ticket, engine, mask_opt.as_deref())?;
-        self.maybe_attach_external_ids(batch, &ticket.graph, ticket.include_external_id)
-    }
-
-    fn maybe_attach_external_ids(
-        &self,
-        batch: RecordBatch,
-        space_id: &str,
-        include_external_id: bool,
-    ) -> std::result::Result<RecordBatch, Status> {
-        if !include_external_id {
-            return Ok(batch);
-        }
-        let Ok(node_col_idx) = batch.schema().index_of("node_id") else {
-            return Ok(batch);
-        };
-        let Some(id_arr) = batch
-            .column(node_col_idx)
-            .as_any()
-            .downcast_ref::<UInt32Array>()
-        else {
-            return Ok(batch);
-        };
-        let ids = id_arr.values();
-        let keys: Vec<String> = self
-            .space_mgr
-            .resolve_space_nodes(space_id, ids)
-            .unwrap_or_else(|_| ids.iter().map(u32::to_string).collect());
-
-        let old_schema = batch.schema();
-        let mut fields: Vec<Field> = old_schema.fields().iter().map(|f| (**f).clone()).collect();
-        fields.push(Field::new("external_id", DataType::Utf8, false));
-        let new_schema = Arc::new(Schema::new(fields).with_metadata(old_schema.metadata().clone()));
-        let mut cols = batch.columns().to_vec();
-        cols.push(Arc::new(StringArray::from(keys)));
-        RecordBatch::try_new(new_schema, cols)
-            .map_err(|e| Status::internal(format!("failed to attach external_id column: {}", e)))
+        Ok(batch)
     }
 
     fn run_query_on_graph(
@@ -704,11 +536,15 @@ impl TideGraphFlightService {
                         );
                         let _ = dummy.bfs_on(0, engine).map_err(tg_err_to_status)?;
                     }
-                    g.bfs_roaring(src, mask).map_err(tg_err_to_status)?
+                    let result = g.bfs_roaring(src, mask).map_err(tg_err_to_status)?;
+                    g.resource_budget()
+                        .reserve_output::<u32>(result.capacity())
+                        .and_then(|grant| grant.into_buffer(result))
+                        .map_err(tg_err_to_status)?
                 } else {
                     g.bfs_on(src, engine).map_err(tg_err_to_status)?
                 };
-                build_u32_column_batch("hops", &hops, HashMap::new())
+                build_owned_column_batch(g, "hops", Arc::new(hops.into_arrow()), HashMap::new())
             }
             "sssp" => {
                 let src = ticket.effective_source();
@@ -726,7 +562,11 @@ impl TideGraphFlightService {
                         let sub_dists = sub
                             .sssp_on(sub_src as u32, delta, engine)
                             .map_err(tg_err_to_status)?;
-                        let mut full = vec![f32::INFINITY; n];
+                        let mut full = g
+                            .resource_budget()
+                            .allocate_output::<f32>(n)
+                            .map_err(tg_err_to_status)?;
+                        full.fill(f32::INFINITY);
                         for (sub_idx, &orig_u) in allowed.iter().enumerate() {
                             full[orig_u as usize] = sub_dists[sub_idx];
                         }
@@ -748,12 +588,22 @@ impl TideGraphFlightService {
                             );
                             let _ = dummy.sssp_on(0, delta, engine).map_err(tg_err_to_status)?;
                         }
-                        vec![f32::INFINITY; n]
+                        let mut full = g
+                            .resource_budget()
+                            .allocate_output::<f32>(n)
+                            .map_err(tg_err_to_status)?;
+                        full.fill(f32::INFINITY);
+                        full
                     }
                 } else {
                     g.sssp_on(src, delta, engine).map_err(tg_err_to_status)?
                 };
-                build_f32_dense_column_batch("distance", &dists, HashMap::new())
+                build_owned_column_batch(
+                    g,
+                    "distance",
+                    Arc::new(dists.into_arrow()),
+                    HashMap::new(),
+                )
             }
             "leiden" => {
                 let comm = if let Some(mask) = mask_opt {
@@ -817,43 +667,35 @@ impl TideGraphFlightService {
                 meta.insert("modularity".to_string(), comm.modularity.to_string());
                 build_u32_column_batch("community", &comm.labels, meta)
             }
-            "wcc" => {
+            "wcc" | "scc" => {
+                let components = |graph: &Graph| {
+                    if ticket.op == "scc" {
+                        graph.scc_on(engine)
+                    } else {
+                        graph.wcc_on(engine)
+                    }
+                };
                 let (labels, num_comp) = if let Some(mask) = mask_opt {
                     let (allowed, sub) = extract_masked_subgraph(g, mask)?;
-                    let sub_labels = sub.wcc_on(engine).map_err(tg_err_to_status)?;
+                    let sub_labels = components(&sub).map_err(tg_err_to_status)?;
                     let nc = count_distinct_labels(&sub_labels);
-                    let mut full = vec![u32::MAX; g.num_nodes()];
+                    let mut full = g
+                        .resource_budget()
+                        .allocate_output::<u32>(g.num_nodes())
+                        .map_err(tg_err_to_status)?;
+                    full.fill(u32::MAX);
                     for (sub_idx, &orig_u) in allowed.iter().enumerate() {
                         full[orig_u as usize] = sub_labels[sub_idx];
                     }
                     (full, nc)
                 } else {
-                    let lbs = g.wcc_on(engine).map_err(tg_err_to_status)?;
+                    let lbs = components(g).map_err(tg_err_to_status)?;
                     let nc = count_distinct_labels(&lbs);
                     (lbs, nc)
                 };
                 let mut meta = HashMap::new();
                 meta.insert("num_components".to_string(), num_comp.to_string());
-                build_u32_column_batch("component", &labels, meta)
-            }
-            "scc" => {
-                let (labels, num_comp) = if let Some(mask) = mask_opt {
-                    let (allowed, sub) = extract_masked_subgraph(g, mask)?;
-                    let sub_labels = sub.scc_on(engine).map_err(tg_err_to_status)?;
-                    let nc = count_distinct_labels(&sub_labels);
-                    let mut full = vec![u32::MAX; g.num_nodes()];
-                    for (sub_idx, &orig_u) in allowed.iter().enumerate() {
-                        full[orig_u as usize] = sub_labels[sub_idx];
-                    }
-                    (full, nc)
-                } else {
-                    let lbs = g.scc_on(engine).map_err(tg_err_to_status)?;
-                    let nc = count_distinct_labels(&lbs);
-                    (lbs, nc)
-                };
-                let mut meta = HashMap::new();
-                meta.insert("num_components".to_string(), num_comp.to_string());
-                build_u32_column_batch("component", &labels, meta)
+                build_owned_column_batch(g, "component", Arc::new(labels.into_arrow()), meta)
             }
             "kcore" | "k_core" => {
                 let (cores, max_core) = if let Some(mask) = mask_opt {
@@ -1388,199 +1230,6 @@ impl TideGraphFlightService {
                 )
                 .map_err(|e| Status::internal(format!("RecordBatch construction failed: {}", e)))
             }
-            "ergm" | "ergm_fit" => {
-                let spec_val = ticket.spec.as_ref().ok_or_else(|| {
-                    Status::invalid_argument(
-                        "op 'ergm_fit' requires a 'spec' object containing ERGM 'terms'",
-                    )
-                })?;
-                let mut opts: ErgmFitOpts =
-                    serde_json::from_value(spec_val.clone()).map_err(|e| {
-                        Status::invalid_argument(format!("invalid ErgmFitOpts in ticket.spec: {e}"))
-                    })?;
-                let res = if let Some(mask) = mask_opt {
-                    let (allowed, sub) = extract_masked_subgraph(g, mask)?;
-                    let full_n = g.num_nodes();
-                    slice_ergm_terms_for_mask(&mut opts.terms, full_n, &allowed)?;
-                    sub.ergm_fit_on(&opts, engine).map_err(tg_err_to_status)?
-                } else {
-                    g.ergm_fit_on(&opts, engine).map_err(tg_err_to_status)?
-                };
-                let mut meta = HashMap::new();
-                meta.insert("method_used".to_string(), res.method_used);
-                meta.insert("is_approximate".to_string(), res.is_approximate.to_string());
-                meta.insert("precision_note".to_string(), res.precision_note);
-                meta.insert("log_likelihood".to_string(), res.log_likelihood.to_string());
-                meta.insert("aic".to_string(), res.aic.to_string());
-                meta.insert("bic".to_string(), res.bic.to_string());
-                meta.insert("num_nodes".to_string(), res.num_nodes.to_string());
-                meta.insert("num_edges".to_string(), res.num_edges.to_string());
-                meta.insert(
-                    "evaluated_dyads".to_string(),
-                    res.evaluated_dyads.to_string(),
-                );
-                meta.insert("iterations".to_string(), res.iterations.to_string());
-                meta.insert("converged".to_string(), res.converged.to_string());
-                meta.insert(
-                    "degeneracy_warning".to_string(),
-                    res.degeneracy_warning.to_string(),
-                );
-
-                let m = res.estimates.len();
-                let mut names = Vec::with_capacity(m);
-                let mut thetas = Vec::with_capacity(m);
-                let mut ses = Vec::with_capacity(m);
-                let mut zs = Vec::with_capacity(m);
-                let mut ps = Vec::with_capacity(m);
-                let mut obs = Vec::with_capacity(m);
-                let mut trs: Vec<Option<f64>> = Vec::with_capacity(m);
-                let mut lag1s: Vec<Option<f64>> = Vec::with_capacity(m);
-                let mut ess_vec: Vec<Option<f64>> = Vec::with_capacity(m);
-                for est in res.estimates {
-                    names.push(est.name);
-                    thetas.push(est.theta);
-                    ses.push(est.std_error);
-                    zs.push(est.z_score);
-                    ps.push(est.p_value);
-                    obs.push(est.observed_stat);
-                    trs.push(est.mcmc_t_ratio);
-                    lag1s.push(est.mcmc_lag1_autocorr);
-                    ess_vec.push(est.mcmc_ess);
-                }
-                let schema = Arc::new(
-                    Schema::new(vec![
-                        Field::new("term", DataType::Utf8, false),
-                        Field::new("estimate", DataType::Float64, false),
-                        Field::new("std_error", DataType::Float64, false),
-                        Field::new("z_score", DataType::Float64, false),
-                        Field::new("p_value", DataType::Float64, false),
-                        Field::new("observed_stat", DataType::Float64, false),
-                        Field::new("mcmc_t_ratio", DataType::Float64, true),
-                        Field::new("mcmc_lag1_autocorr", DataType::Float64, true),
-                        Field::new("mcmc_ess", DataType::Float64, true),
-                    ])
-                    .with_metadata(meta),
-                );
-                RecordBatch::try_new(
-                    schema,
-                    vec![
-                        Arc::new(StringArray::from(names)),
-                        Arc::new(Float64Array::from(thetas)),
-                        Arc::new(Float64Array::from(ses)),
-                        Arc::new(Float64Array::from(zs)),
-                        Arc::new(Float64Array::from(ps)),
-                        Arc::new(Float64Array::from(obs)),
-                        Arc::new(Float64Array::from(trs)),
-                        Arc::new(Float64Array::from(lag1s)),
-                        Arc::new(Float64Array::from(ess_vec)),
-                    ],
-                )
-                .map_err(|e| Status::internal(format!("ERGM RecordBatch construction failed: {e}")))
-            }
-            "ergm_gof" => {
-                let spec_val = ticket.spec.as_ref().ok_or_else(|| {
-                    Status::invalid_argument(
-                        "op 'ergm_gof' requires 'spec' JSON object (ErgmGofOpts with 'terms' and 'theta')",
-                    )
-                })?;
-                let mut opts: ErgmGofOpts =
-                    serde_json::from_value(spec_val.clone()).map_err(|e| {
-                        Status::invalid_argument(format!("invalid ErgmGofOpts in ticket.spec: {e}"))
-                    })?;
-                let res = if let Some(mask) = mask_opt {
-                    let (allowed, sub) = extract_masked_subgraph(g, mask)?;
-                    let full_n = g.num_nodes();
-                    slice_ergm_terms_for_mask(&mut opts.terms, full_n, &allowed)?;
-                    sub.ergm_gof_on(&opts, engine).map_err(tg_err_to_status)?
-                } else {
-                    g.ergm_gof_on(&opts, engine).map_err(tg_err_to_status)?
-                };
-
-                let mut meta = HashMap::new();
-                meta.insert("nsim".to_string(), res.nsim.to_string());
-                meta.insert("burn_in".to_string(), res.burn_in.to_string());
-                meta.insert("interval".to_string(), res.interval.to_string());
-                meta.insert("num_nodes".to_string(), res.num_nodes.to_string());
-                meta.insert("num_edges".to_string(), res.num_edges.to_string());
-                meta.insert("is_directed".to_string(), res.is_directed.to_string());
-                meta.insert("is_approximate".to_string(), res.is_approximate.to_string());
-                meta.insert("precision_note".to_string(), res.precision_note);
-                meta.insert(
-                    "max_model_abs_t_ratio".to_string(),
-                    res.max_model_abs_t_ratio.to_string(),
-                );
-                meta.insert("min_p_value".to_string(), res.min_p_value.to_string());
-                meta.insert("pass_rate_05".to_string(), res.pass_rate_05.to_string());
-
-                let m = res.bins.len();
-                let mut cats = Vec::with_capacity(m);
-                let mut labels = Vec::with_capacity(m);
-                let mut idxs = Vec::with_capacity(m);
-                let mut obs = Vec::with_capacity(m);
-                let mut means = Vec::with_capacity(m);
-                let mut sds = Vec::with_capacity(m);
-                let mut mins = Vec::with_capacity(m);
-                let mut q025s = Vec::with_capacity(m);
-                let mut medians = Vec::with_capacity(m);
-                let mut q975s = Vec::with_capacity(m);
-                let mut maxs = Vec::with_capacity(m);
-                let mut zs = Vec::with_capacity(m);
-                let mut ps = Vec::with_capacity(m);
-                for b in res.bins {
-                    cats.push(b.category);
-                    labels.push(b.label);
-                    idxs.push(b.bin_index);
-                    obs.push(b.observed);
-                    means.push(b.sim_mean);
-                    sds.push(b.sim_sd);
-                    mins.push(b.sim_min);
-                    q025s.push(b.sim_q025);
-                    medians.push(b.sim_median);
-                    q975s.push(b.sim_q975);
-                    maxs.push(b.sim_max);
-                    zs.push(b.z_score);
-                    ps.push(b.p_value);
-                }
-                let schema = Arc::new(
-                    Schema::new(vec![
-                        Field::new("category", DataType::Utf8, false),
-                        Field::new("label", DataType::Utf8, false),
-                        Field::new("bin_index", DataType::UInt32, false),
-                        Field::new("observed", DataType::Float64, false),
-                        Field::new("sim_mean", DataType::Float64, false),
-                        Field::new("sim_sd", DataType::Float64, false),
-                        Field::new("sim_min", DataType::Float64, false),
-                        Field::new("sim_q025", DataType::Float64, false),
-                        Field::new("sim_median", DataType::Float64, false),
-                        Field::new("sim_q975", DataType::Float64, false),
-                        Field::new("sim_max", DataType::Float64, false),
-                        Field::new("z_score", DataType::Float64, false),
-                        Field::new("p_value", DataType::Float64, false),
-                    ])
-                    .with_metadata(meta),
-                );
-                RecordBatch::try_new(
-                    schema,
-                    vec![
-                        Arc::new(StringArray::from(cats)),
-                        Arc::new(StringArray::from(labels)),
-                        Arc::new(UInt32Array::from(idxs)),
-                        Arc::new(Float64Array::from(obs)),
-                        Arc::new(Float64Array::from(means)),
-                        Arc::new(Float64Array::from(sds)),
-                        Arc::new(Float64Array::from(mins)),
-                        Arc::new(Float64Array::from(q025s)),
-                        Arc::new(Float64Array::from(medians)),
-                        Arc::new(Float64Array::from(q975s)),
-                        Arc::new(Float64Array::from(maxs)),
-                        Arc::new(Float64Array::from(zs)),
-                        Arc::new(Float64Array::from(ps)),
-                    ],
-                )
-                .map_err(|e| {
-                    Status::internal(format!("ERGM GOF RecordBatch construction failed: {e}"))
-                })
-            }
             "subgraph" | "induced_subgraph" | "filter_nodes" => {
                 let sub = match ticket.op.as_str() {
                     "subgraph" => {
@@ -1625,46 +1274,18 @@ fn extract_masked_subgraph(
     Ok((allowed, sub))
 }
 
-fn slice_ergm_terms_for_mask(
-    terms: &mut [ErgmTerm],
-    full_num_nodes: usize,
-    allowed: &[u32],
-) -> std::result::Result<(), Status> {
-    let sub_n = allowed.len();
-    for term in terms {
-        match term {
-            ErgmTerm::NodeMatch {
-                values: Some(vals), ..
-            } => {
-                if vals.len() == full_num_nodes {
-                    *vals = allowed.iter().map(|&u| vals[u as usize]).collect();
-                } else if vals.len() != sub_n {
-                    return Err(Status::invalid_argument(format!(
-                        "ERGM nodematch values length ({}) matches neither full graph ({full_num_nodes}) nor masked subgraph ({sub_n})",
-                        vals.len()
-                    )));
-                }
-            }
-            ErgmTerm::NodeCov { values, .. }
-            | ErgmTerm::NodeOutCov { values, .. }
-            | ErgmTerm::NodeInCov { values, .. }
-            | ErgmTerm::AbsDiff { values, .. } => {
-                if values.len() == full_num_nodes {
-                    *values = allowed.iter().map(|&u| values[u as usize]).collect();
-                } else if values.len() != sub_n {
-                    return Err(Status::invalid_argument(format!(
-                        "ERGM covariate values length ({}) matches neither full graph ({full_num_nodes}) nor masked subgraph ({sub_n})",
-                        values.len()
-                    )));
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
 fn count_distinct_labels(labels: &[u32]) -> usize {
+    // Built-in WCC numbers components in first-seen order. Other plugins
+    // can return arbitrary IDs, so only skip sorting after verifying density.
+    let mut next = 0;
+    if labels.iter().copied().filter(|&v| v != u32::MAX).all(|v| {
+        if v == next {
+            next += 1;
+        }
+        v < next
+    }) {
+        return next as usize;
+    }
     let mut uniq: Vec<u32> = labels.iter().copied().filter(|&v| v != u32::MAX).collect();
     uniq.sort_unstable();
     uniq.dedup();
@@ -1803,6 +1424,11 @@ fn parse_propagate_ticket_spec(
         None
     };
 
+    // The Flight envelope owns seed initialization. Only versioned IR fields
+    // are admitted by the rule decoder.
+    for key in ["seeds", "seed_keys", "seed_init", "default_init"] {
+        obj.remove(key);
+    }
     let mut spec: PropagateSpec = serde_json::from_value(spec_val)
         .map_err(|e| Status::invalid_argument(format!("invalid PropagateSpec: {}", e)))?;
     if let Some(init_state) = auto_init_state {
@@ -1824,50 +1450,40 @@ fn slice_propagate_spec_for_mask(
 ) -> std::result::Result<PropagateSpec, Status> {
     let c = spec.channels.max(1);
     let sub_n = allowed.len();
-    let mut sub_spec = spec.clone();
-    if spec.init_state.len() == full_num_nodes * c {
-        let mut sub_init = Vec::with_capacity(sub_n * c);
-        for &orig_u in allowed {
-            let start = (orig_u as usize) * c;
-            sub_init.extend_from_slice(&spec.init_state[start..(start + c)]);
-        }
-        sub_spec.init_state = sub_init;
-    } else if spec.init_state.len() != sub_n * c {
-        return Err(Status::invalid_argument(format!(
-            "propagate init_state length ({}) matches neither full graph ({}) nor masked subgraph ({}) for {} channels",
-            spec.init_state.len(),
-            full_num_nodes * c,
-            sub_n * c,
-            c
-        )));
+    if allowed.iter().any(|&u| u as usize >= full_num_nodes) {
+        return Err(Status::invalid_argument("invalid masked node"));
     }
-    if let Some(ref nf) = spec.node_features
-        && nf.num_nodes == full_num_nodes
-    {
-        sub_spec.node_features = Some(nf.select_rows(allowed));
+    let mut sub_spec = spec.without_inputs();
+    let sub_len = sub_n
+        .checked_mul(c)
+        .ok_or_else(|| Status::invalid_argument("masked state size overflow"))?;
+    if full_num_nodes.checked_mul(c) == Some(spec.init_state.len()) {
+        sub_spec.init_state.reserve_exact(sub_len);
+        for &u in allowed {
+            let start = u as usize * c;
+            sub_spec
+                .init_state
+                .extend_from_slice(&spec.init_state[start..start + c]);
+        }
+    } else if spec.init_state.len() == sub_len {
+        sub_spec.init_state.clone_from(&spec.init_state);
+    } else {
+        return Err(Status::invalid_argument(
+            "propagation state matches neither full nor masked graph",
+        ));
+    }
+    if let Some(nf) = &spec.node_features {
+        sub_spec.node_features = Some(if nf.num_nodes == full_num_nodes {
+            nf.select_rows(allowed).map_err(tg_err_to_status)?
+        } else if nf.num_nodes == sub_n {
+            nf.clone()
+        } else {
+            return Err(Status::invalid_argument(
+                "propagation feature table matches neither full nor masked graph",
+            ));
+        });
     }
     Ok(sub_spec)
-}
-
-fn build_f32_dense_column_batch(
-    col_name: &str,
-    values: &[f32],
-    metadata: HashMap<String, String>,
-) -> std::result::Result<RecordBatch, Status> {
-    let ids: Vec<u32> = (0..(values.len() as u32)).collect();
-    let schema = Arc::new(
-        Schema::new(vec![
-            Field::new("node_id", DataType::UInt32, false),
-            Field::new(col_name, DataType::Float32, false),
-        ])
-        .with_metadata(metadata),
-    );
-    let cols: Vec<ArrayRef> = vec![
-        Arc::new(UInt32Array::from(ids)),
-        Arc::new(Float32Array::from(values.to_vec())),
-    ];
-    RecordBatch::try_new(schema, cols)
-        .map_err(|e| Status::internal(format!("RecordBatch construction failed: {}", e)))
 }
 
 fn build_indexed_score_batch(
@@ -2085,23 +1701,50 @@ fn build_score_batch(
         .map_err(|e| Status::internal(format!("RecordBatch construction failed: {}", e)))
 }
 
+fn build_owned_column_batch(
+    graph: &Graph,
+    name: &str,
+    values: ArrayRef,
+    metadata: HashMap<String, String>,
+) -> std::result::Result<RecordBatch, Status> {
+    let mut ids = graph
+        .resource_budget()
+        .allocate_output::<u32>(values.len())
+        .map_err(tg_err_to_status)?;
+    for (i, value) in ids.iter_mut().enumerate() {
+        *value = i as u32;
+    }
+    build_node_columns(name, ids.into_arrow(), values, metadata)
+}
+
 fn build_u32_column_batch(
     col_name: &str,
     values: &[u32],
     metadata: HashMap<String, String>,
 ) -> std::result::Result<RecordBatch, Status> {
     let ids: Vec<u32> = (0..(values.len() as u32)).collect();
+    build_node_columns(
+        col_name,
+        UInt32Array::from(ids),
+        Arc::new(UInt32Array::from(values.to_vec())),
+        metadata,
+    )
+}
+
+fn build_node_columns(
+    col_name: &str,
+    ids: UInt32Array,
+    values: ArrayRef,
+    metadata: HashMap<String, String>,
+) -> std::result::Result<RecordBatch, Status> {
     let schema = Arc::new(
         Schema::new(vec![
             Field::new("node_id", DataType::UInt32, false),
-            Field::new(col_name, DataType::UInt32, false),
+            Field::new(col_name, values.data_type().clone(), false),
         ])
         .with_metadata(metadata),
     );
-    let cols: Vec<ArrayRef> = vec![
-        Arc::new(UInt32Array::from(ids)),
-        Arc::new(UInt32Array::from(values.to_vec())),
-    ];
+    let cols: Vec<ArrayRef> = vec![Arc::new(ids), values];
     RecordBatch::try_new(schema, cols)
         .map_err(|e| Status::internal(format!("RecordBatch construction failed: {}", e)))
 }
@@ -2136,150 +1779,6 @@ fn build_edge_batch_from_graph(g: &Graph) -> std::result::Result<RecordBatch, St
     ];
     RecordBatch::try_new(schema, cols)
         .map_err(|e| Status::internal(format!("edge RecordBatch construction failed: {}", e)))
-}
-
-fn parse_put_spec(desc: Option<FlightDescriptor>) -> std::result::Result<PutEdgesSpec, Status> {
-    let Some(d) = desc else {
-        return Err(Status::invalid_argument(
-            "DoPut requires a FlightDescriptor with graph path or JSON cmd",
-        ));
-    };
-    if !d.cmd.is_empty() {
-        if d.cmd.first().copied() == Some(b'{') {
-            return serde_json::from_slice(&d.cmd)
-                .map_err(|e| Status::invalid_argument(format!("invalid DoPut JSON cmd: {}", e)));
-        }
-        let name = std::str::from_utf8(&d.cmd)
-            .map_err(|e| Status::invalid_argument(format!("non-UTF8 DoPut cmd: {}", e)))?
-            .trim()
-            .to_string();
-        if !name.is_empty() {
-            return Ok(PutEdgesSpec {
-                name,
-                directed: true,
-                append: false,
-                seq_id: None,
-                src_col: None,
-                dst_col: None,
-                weight_col: None,
-                timestamp_col: None,
-                edge_type_col: None,
-                edge_seq_id_col: None,
-                num_nodes_hint: None,
-            });
-        }
-    }
-    if let Some(first) = d.path.first() {
-        let name = first.trim().to_string();
-        if name.is_empty() {
-            return Err(Status::invalid_argument(
-                "DoPut graph name must not be empty",
-            ));
-        }
-        let mut directed = true;
-        let mut append = false;
-        for flag in d.path.iter().skip(1) {
-            match flag.as_str() {
-                "undirected" => directed = false,
-                "directed" => directed = true,
-                "append" => append = true,
-                _ => {}
-            }
-        }
-        return Ok(PutEdgesSpec {
-            name,
-            directed,
-            append,
-            seq_id: None,
-            src_col: None,
-            dst_col: None,
-            weight_col: None,
-            timestamp_col: None,
-            edge_type_col: None,
-            edge_seq_id_col: None,
-            num_nodes_hint: None,
-        });
-    }
-    Err(Status::invalid_argument(
-        "DoPut FlightDescriptor did not specify a target graph name",
-    ))
-}
-
-fn extract_delta_records_from_batches(
-    batches: &[RecordBatch],
-    src_col: &str,
-    dst_col: &str,
-    weight_col: Option<&str>,
-    default_seq_id: i64,
-) -> std::result::Result<Vec<DeltaEdgeRecord>, Status> {
-    let mut records = Vec::new();
-    for batch in batches {
-        if batch.num_rows() == 0 {
-            continue;
-        }
-        let schema = batch.schema();
-        let src_idx = schema.index_of(src_col).map_err(|e| {
-            Status::invalid_argument(format!("missing src column '{}': {}", src_col, e))
-        })?;
-        let dst_idx = schema.index_of(dst_col).map_err(|e| {
-            Status::invalid_argument(format!("missing dst column '{}': {}", dst_col, e))
-        })?;
-        let src_arr = batch
-            .column(src_idx)
-            .as_any()
-            .downcast_ref::<UInt32Array>()
-            .ok_or_else(|| Status::invalid_argument("append DoPut requires UInt32 src column"))?;
-        let dst_arr = batch
-            .column(dst_idx)
-            .as_any()
-            .downcast_ref::<UInt32Array>()
-            .ok_or_else(|| Status::invalid_argument("append DoPut requires UInt32 dst column"))?;
-        let wt_arr = match weight_col.or_else(|| schema.index_of("weight").ok().map(|_| "weight")) {
-            Some(wname) => {
-                let widx = schema.index_of(wname).map_err(|e| {
-                    Status::invalid_argument(format!("missing weight column '{}': {}", wname, e))
-                })?;
-                Some(
-                    batch
-                        .column(widx)
-                        .as_any()
-                        .downcast_ref::<Float32Array>()
-                        .ok_or_else(|| {
-                            Status::invalid_argument("append DoPut requires Float32 weight column")
-                        })?,
-                )
-            }
-            None => None,
-        };
-        let ts_arr = schema
-            .index_of("timestamp_ms")
-            .ok()
-            .and_then(|idx| batch.column(idx).as_any().downcast_ref::<Int64Array>());
-        let et_arr = schema
-            .index_of("edge_type")
-            .ok()
-            .and_then(|idx| batch.column(idx).as_any().downcast_ref::<UInt16Array>());
-        let seq_arr = schema
-            .index_of("edge_seq_id")
-            .ok()
-            .and_then(|idx| batch.column(idx).as_any().downcast_ref::<Int64Array>());
-
-        records.reserve(batch.num_rows());
-        for i in 0..batch.num_rows() {
-            let u = src_arr.value(i);
-            let v = dst_arr.value(i);
-            let w = wt_arr.map_or(1.0_f32, |arr| arr.value(i));
-            records.push(DeltaEdgeRecord {
-                src: u,
-                dst: v,
-                weight: w,
-                timestamp_ms: ts_arr.map(|a| a.value(i)),
-                edge_type: et_arr.map_or(0, |a| a.value(i)),
-                edge_seq_id: seq_arr.map_or(default_seq_id, |a| a.value(i)),
-            });
-        }
-    }
-    Ok(records)
 }
 
 #[tonic::async_trait]
@@ -2364,7 +1863,7 @@ impl FlightService for TideGraphFlightService {
             ));
         };
 
-        let parsed: QueryTicket = serde_json::from_slice(&ticket_bytes)
+        let mut parsed: QueryTicket = serde_json::from_slice(&ticket_bytes)
             .map_err(|e| Status::invalid_argument(format!("invalid query ticket JSON: {}", e)))?;
         if !principal.allows_space(&parsed.graph) {
             return Err(Status::permission_denied(format!(
@@ -2372,6 +1871,11 @@ impl FlightService for TideGraphFlightService {
                 principal.principal_id, parsed.graph
             )));
         }
+        let snapshot = parsed.op == "sbm_snapshot";
+        if snapshot {
+            sbm::check_ticket(&ticket_bytes)?;
+        }
+        let statistics = statistics::Request::take(&mut parsed)?;
         let info_meta = self
             .space_mgr
             .space_info(&parsed.graph)
@@ -2379,7 +1883,13 @@ impl FlightService for TideGraphFlightService {
 
         let info = FlightInfo::new()
             .with_descriptor(desc)
-            .with_total_records(info_meta.num_nodes as i64)
+            .with_total_records(if snapshot {
+                1
+            } else if statistics.is_some() {
+                -1
+            } else {
+                info_meta.num_nodes as i64
+            })
             .with_endpoint(FlightEndpoint::new().with_ticket(Ticket::new(ticket_bytes)));
         Ok(Response::new(info))
     }
@@ -2411,8 +1921,8 @@ impl FlightService for TideGraphFlightService {
         let principal = self
             .auth
             .authenticate_business(&request, ApiPermissions::READ)?;
-        let raw_ticket = request.into_inner().ticket;
-        let parsed: QueryTicket = serde_json::from_slice(&raw_ticket)
+        let ticket = request.into_inner();
+        let parsed: QueryTicket = serde_json::from_slice(&ticket.ticket)
             .map_err(|e| Status::invalid_argument(format!("invalid Ticket JSON: {}", e)))?;
         if !principal.allows_space(&parsed.graph) {
             return Err(Status::permission_denied(format!(
@@ -2422,14 +1932,26 @@ impl FlightService for TideGraphFlightService {
         }
 
         let svc = self.clone();
-        let batch = tokio::task::spawn_blocking(move || svc.execute_query_batch(parsed))
-            .await
-            .map_err(|e| Status::internal(format!("query worker panicked: {}", e)))??;
+        let counters = (parsed.op == "sbm_snapshot").then(|| Arc::clone(&self.flight_counters.sbm));
+        let batch = if let Some(stats) = &counters {
+            sbm::check_ticket(&ticket.ticket)?;
+            stats.receive(&ticket);
+            sbm::describe(svc, parsed.graph, parsed.min_required_seq).await?
+        } else {
+            tokio::task::spawn_blocking(move || svc.execute_query_batch(parsed))
+                .await
+                .map_err(|e| Status::internal(format!("query worker panicked: {}", e)))??
+        };
 
         let schema = batch.schema();
         let flight_stream = FlightDataEncoderBuilder::new()
             .with_schema(schema)
             .build(futures_util::stream::once(async move { Ok(batch) }))
+            .inspect_ok(move |frame| {
+                if let Some(stats) = &counters {
+                    stats.send(frame);
+                }
+            })
             .map_err(|e| Status::internal(format!("Arrow Flight encoding error: {}", e)));
 
         Ok(Response::new(Box::pin(flight_stream)))
@@ -2439,216 +1961,44 @@ impl FlightService for TideGraphFlightService {
         &self,
         request: Request<Streaming<FlightData>>,
     ) -> std::result::Result<Response<Self::DoPutStream>, Status> {
-        // Pre-authenticate caller before reading payload stream:
-        let principal = self
-            .auth
-            .authenticate_business(&request, ApiPermissions::WRITE)?;
-        let mut peekable = request.into_inner().peekable();
-        let first = Pin::new(&mut peekable)
-            .peek()
-            .await
-            .ok_or_else(|| Status::invalid_argument("empty DoPut stream"))?
-            .as_ref()
-            .map_err(|e| Status::invalid_argument(format!("DoPut transport error: {}", e)))?;
-        let spec = parse_put_spec(first.flight_descriptor.clone())?;
-
-        // Enforce space scope and full-replace ADMIN requirement BEFORE buffering incoming RecordBatches:
-        if !principal.allows_space(&spec.name) {
-            return Err(Status::permission_denied(format!(
-                "principal '{}' is not authorized to write to space '{}'",
-                principal.principal_id, spec.name
-            )));
-        }
-        if !spec.append && !principal.has_permission(ApiPermissions::ADMIN) {
-            return Err(Status::permission_denied(format!(
-                "principal '{}' has 'write' permission (append=true allowed), but mounting or replacing space '{}' requires 'admin'",
-                principal.principal_id, spec.name
-            )));
-        }
-
-        let mapped = peekable.map_err(|e| FlightError::ExternalError(Box::new(e)));
-        let mut reader = FlightRecordBatchStream::new_from_flight_data(mapped);
-        let mut batches = Vec::new();
-        let mut buffered_bytes: usize = 0;
-        while let Some(batch) =
-            reader.next().await.transpose().map_err(|e| {
-                Status::invalid_argument(format!("invalid Arrow Flight stream: {}", e))
-            })?
-        {
-            buffered_bytes = buffered_bytes.saturating_add(batch.get_array_memory_size());
-            if buffered_bytes > MAX_DOPUT_BUFFERED_BYTES {
-                return Err(Status::resource_exhausted(format!(
-                    "DoPut batch stream exceeded {} MiB single-request memory cap; stream smaller delta chunks",
-                    MAX_DOPUT_BUFFERED_BYTES / (1024 * 1024)
-                )));
-            }
-            batches.push(batch);
-        }
-
-        let svc = self.clone();
-        let space_info = tokio::task::spawn_blocking(
-            move || -> std::result::Result<tg_core::ManagedSpaceInfo, Status> {
-                let src_col = spec.src_col.as_deref().unwrap_or("src");
-                let dst_col = spec.dst_col.as_deref().unwrap_or("dst");
-                if spec.append && svc.space_mgr.space_info(&spec.name).is_ok() {
-                    let records = extract_delta_records_from_batches(
-                        &batches,
-                        src_col,
-                        dst_col,
-                        spec.weight_col.as_deref(),
-                        spec.seq_id.unwrap_or(0),
-                    )?;
-                    let sp = svc
-                        .space_mgr
-                        .get_or_wake_space(&spec.name)
-                        .map_err(tg_err_to_status)?;
-                    let next_seq = spec
-                        .seq_id
-                        .unwrap_or_else(|| sp.applied_seq())
-                        .max(sp.applied_seq());
-                    let _ = sp
-                        .apply_delta(next_seq, &records, &[], &[], None)
-                        .map_err(tg_err_to_status)?;
-                    if let Some(ref store) = svc.meta_store {
-                        let _ = store.set_watermark(&spec.name, next_seq, None);
-                    }
-                    let _ = svc.space_mgr.enforce_memory_budget(Some(&spec.name));
-                    return svc
-                        .space_mgr
-                        .space_info(&spec.name)
-                        .map_err(tg_err_to_status);
-                }
-
-                let opts = ArrowEdgeOpts {
-                    src_col: src_col.to_string(),
-                    dst_col: dst_col.to_string(),
-                    weight_col: spec.weight_col.or_else(|| {
-                        batches.first().and_then(|b| {
-                            b.schema()
-                                .index_of("weight")
-                                .ok()
-                                .map(|_| "weight".to_string())
-                        })
-                    }),
-                    timestamp_col: spec.timestamp_col.or_else(|| {
-                        batches.first().and_then(|b| {
-                            b.schema()
-                                .index_of("timestamp_ms")
-                                .ok()
-                                .map(|_| "timestamp_ms".to_string())
-                        })
-                    }),
-                    edge_type_col: spec.edge_type_col.or_else(|| {
-                        batches.first().and_then(|b| {
-                            b.schema()
-                                .index_of("edge_type")
-                                .ok()
-                                .map(|_| "edge_type".to_string())
-                        })
-                    }),
-                    edge_seq_id_col: spec.edge_seq_id_col.or_else(|| {
-                        batches.first().and_then(|b| {
-                            b.schema()
-                                .index_of("edge_seq_id")
-                                .ok()
-                                .map(|_| "edge_seq_id".to_string())
-                        })
-                    }),
-                    directed: spec.directed,
-                    num_nodes_hint: spec.num_nodes_hint,
-                    retain_extra_properties: true,
-                };
-                let g = import_arrow(&batches, &opts).map_err(tg_err_to_status)?;
-                let csr = g.as_csr().map_err(tg_err_to_status)?.clone();
-                svc.space_mgr
-                    .mount_space(&spec.name, csr, spec.seq_id.unwrap_or(0), None, None)
-                    .map_err(tg_err_to_status)
-            },
-        )
-        .await
-        .map_err(|e| Status::internal(format!("DoPut worker panicked: {}", e)))??;
-
-        let payload =
-            serde_json::to_vec(&space_info).map_err(|e| Status::internal(e.to_string()))?;
-        let res = PutResult {
-            app_metadata: Bytes::from(payload),
-        };
-        Ok(Response::new(Box::pin(futures_util::stream::once(async {
-            Ok(res)
-        }))))
+        self.upload(request).await
     }
 
     async fn do_exchange(
         &self,
         request: Request<Streaming<FlightData>>,
     ) -> std::result::Result<Response<Self::DoExchangeStream>, Status> {
-        self.auth.authorize_worker_exchange(&request)?;
-        let mut inbound = request.into_inner();
-        let state = Arc::clone(&self.worker_state);
-        let (tx, mut rx) = tokio_mpsc::channel::<std::result::Result<FlightData, Status>>(
-            WORKER_EXCHANGE_CHANNEL_CAP,
-        );
-
-        tokio::spawn(async move {
-            while let Some(frame_res) = inbound.message().await.transpose() {
-                let frame = match frame_res {
-                    Ok(f) => f,
-                    Err(e) => {
-                        let _ = tx.send(Err(e)).await;
-                        break;
-                    }
-                };
-                let (op_code, job_id) = match decode_exchange_meta(&frame.app_metadata) {
-                    Ok(pair) => pair,
-                    Err(e) => {
-                        let _ = tx.send(Err(Status::invalid_argument(e.to_string()))).await;
-                        break;
-                    }
-                };
-                let payload = frame.data_body;
-                let st = Arc::clone(&state);
-                let (status_code, resp_bytes) = if op_code == 1 {
-                    st.dispatch_frame(op_code, job_id, &payload)
-                } else {
-                    match tokio::task::spawn_blocking(move || {
-                        st.dispatch_frame(op_code, job_id, &payload)
-                    })
-                    .await
-                    {
-                        Ok(pair) => pair,
-                        Err(e) => (
-                            RESP_ERR,
-                            format!("worker compute task panicked: {}", e).into_bytes(),
-                        ),
-                    }
-                };
-                let meta = encode_exchange_meta(status_code, job_id);
-                let out_frame = FlightData {
-                    flight_descriptor: None,
-                    data_header: Bytes::new(),
-                    app_metadata: Bytes::copy_from_slice(&meta),
-                    data_body: Bytes::from(resp_bytes),
-                };
-                if tx.send(Ok(out_frame)).await.is_err() {
-                    break;
-                }
+        // Business and worker streams never share credentials or a decoder.
+        // Do not wait for an input frame before the worker handshake.
+        if let Some(operation) = request.metadata().get("x-tidegraph-operation") {
+            let principal = self
+                .auth
+                .authenticate_business(&request, ApiPermissions::READ)?;
+            if operation.as_bytes() != b"sbm_fit" {
+                return Err(Status::invalid_argument("unknown business exchange"));
             }
-        });
-
-        let out_stream = futures_util::stream::unfold(
-            std::mem::replace(&mut rx, tokio_mpsc::channel(1).1),
-            |mut r| async move {
-                let item = r.recv().await?;
-                Some((item, r))
-            },
-        );
-        Ok(Response::new(Box::pin(out_stream)))
+            let exchange = sbm::exchange(self.clone(), principal, request.into_inner());
+            let counters = Arc::clone(&self.flight_counters.sbm);
+            return Ok(Response::new(Box::pin(
+                futures_util::stream::once(exchange)
+                    .try_flatten()
+                    .inspect_ok(move |frame| counters.send(frame)),
+            )));
+        }
+        self.auth.authorize_worker_exchange(&request)?;
+        Ok(Response::new(tg_distributed::protocol::worker_exchange(
+            Arc::clone(&self.worker_state),
+            request.into_inner(),
+        )))
     }
 
     async fn do_action(
         &self,
         request: Request<Action>,
     ) -> std::result::Result<Response<Self::DoActionStream>, Status> {
+        if request.get_ref().r#type == EDIT_SNAPSHOT {
+            return self.edit_snapshot(request).await;
+        }
         let principal_opt = self.auth.authorize_ping(&request)?;
         let action = request.into_inner();
         let svc = self.clone();
@@ -2704,11 +2054,18 @@ impl FlightService for TideGraphFlightService {
         request: Request<Empty>,
     ) -> std::result::Result<Response<Self::ListActionsStream>, Status> {
         let _ = self.auth.authorize_ping(&request)?;
-        let actions = vec![Ok(ActionType {
-            r#type: "ping".into(),
-            description:
-                "Return server version, active engine, capabilities, and mounted space IDs".into(),
-        })];
+        let actions = vec![
+            Ok(ActionType {
+                r#type: EDIT_SNAPSHOT.into(),
+                description: "Get the parent revision for a write-authorized edge removal".into(),
+            }),
+            Ok(ActionType {
+                r#type: "ping".into(),
+                description:
+                    "Return server version, active engine, capabilities, and mounted space IDs"
+                        .into(),
+            }),
+        ];
         Ok(Response::new(Box::pin(futures_util::stream::iter(actions))))
     }
 }
@@ -2781,6 +2138,7 @@ pub fn start_flight_server(
                 space_mgr: Arc::clone(service.space_manager()),
                 auth: Arc::clone(service.auth_manager()),
                 worker_state: Arc::clone(service.worker_state()),
+                flight_counters: Arc::clone(&service.flight_counters),
             };
             let space_mgr_idle = Arc::clone(service.space_manager());
             tokio::spawn(async move {
@@ -2843,6 +2201,7 @@ pub fn serve_flight_blocking(listen_addr: &str, service: TideGraphFlightService)
             space_mgr: Arc::clone(service.space_manager()),
             auth: Arc::clone(service.auth_manager()),
             worker_state: Arc::clone(service.worker_state()),
+            flight_counters: Arc::clone(&service.flight_counters),
         };
         let space_mgr_idle = Arc::clone(service.space_manager());
         tokio::spawn(async move {
@@ -2919,6 +2278,7 @@ struct HealthProbeLayer {
     space_mgr: Arc<SpaceManager>,
     auth: Arc<AuthManager>,
     worker_state: Arc<WorkerState>,
+    flight_counters: Arc<FlightCounters>,
 }
 
 impl<S> Layer<S> for HealthProbeLayer {
@@ -2931,6 +2291,7 @@ impl<S> Layer<S> for HealthProbeLayer {
             space_mgr: Arc::clone(&self.space_mgr),
             auth: Arc::clone(&self.auth),
             worker_state: Arc::clone(&self.worker_state),
+            flight_counters: Arc::clone(&self.flight_counters),
         }
     }
 }
@@ -2942,6 +2303,7 @@ struct HealthProbeService<S> {
     space_mgr: Arc<SpaceManager>,
     auth: Arc<AuthManager>,
     worker_state: Arc<WorkerState>,
+    flight_counters: Arc<FlightCounters>,
 }
 
 fn render_prometheus_metrics(
@@ -2949,6 +2311,7 @@ fn render_prometheus_metrics(
     space_mgr: &SpaceManager,
     auth: &AuthManager,
     worker_state: &WorkerState,
+    flight_counters: &FlightCounters,
 ) -> String {
     let spaces = space_mgr.list_spaces().unwrap_or_default();
     let mut resident = 0_usize;
@@ -2971,6 +2334,11 @@ fn render_prometheus_metrics(
     }
     let max_bytes = space_mgr.max_resident_bytes().unwrap_or(0);
     let wstats = worker_state.stats();
+    let mount = worker_state.mount_stats();
+    let partitions = worker_state
+        .installed_partitions()
+        .map_or(-1, |count| count as i64);
+    let resource_metrics = worker_metrics::render(worker_state, flight_counters);
     format!(
         "# HELP tidegraph_info Static daemon version and default compute engine.\n\
          # TYPE tidegraph_info gauge\n\
@@ -3001,7 +2369,22 @@ fn render_prometheus_metrics(
          # HELP tidegraph_rpc_auth_denied_total Cumulative unauthenticated or permission-denied RPC rejections.\n\
          # TYPE tidegraph_rpc_auth_denied_total counter\n\
          tidegraph_rpc_auth_denied_total {denied}\n\
-         # HELP tidegraph_worker_tx_bytes_total Cumulative distributed worker DoExchange bytes sent.\n\
+         # HELP tidegraph_worker_mount_object_gets_total Object read requests from worker mounts.\n\
+         # TYPE tidegraph_worker_mount_object_gets_total counter\n\
+         tidegraph_worker_mount_object_gets_total {mount_gets}\n\
+         # HELP tidegraph_worker_mount_object_body_bytes_total Completed object bodies including manifests from worker mounts.\n\
+         # TYPE tidegraph_worker_mount_object_body_bytes_total counter\n\
+         tidegraph_worker_mount_object_body_bytes_total {mount_bodies}\n\
+         # HELP tidegraph_worker_mount_chunks_total Decoded CSR chunks consumed by worker mounts including failed jobs.\n\
+         # TYPE tidegraph_worker_mount_chunks_total counter\n\
+         tidegraph_worker_mount_chunks_total {mount_chunks}\n\
+         # HELP tidegraph_worker_mount_decoded_bytes_total Logical bytes of CSR columns consumed by worker mounts.\n\
+         # TYPE tidegraph_worker_mount_decoded_bytes_total counter\n\
+         tidegraph_worker_mount_decoded_bytes_total {mount_bytes}\n\
+         # HELP tidegraph_worker_installed_partitions Published worker partitions (-1 when unavailable).\n\
+         # TYPE tidegraph_worker_installed_partitions gauge\n\
+         tidegraph_worker_installed_partitions {partitions}\n\
+         {resource_metrics}# HELP tidegraph_worker_tx_bytes_total Cumulative distributed worker DoExchange bytes sent.\n\
          # TYPE tidegraph_worker_tx_bytes_total counter\n\
          tidegraph_worker_tx_bytes_total {tx}\n\
          # HELP tidegraph_worker_rx_bytes_total Cumulative distributed worker DoExchange bytes received.\n\
@@ -3016,6 +2399,10 @@ fn render_prometheus_metrics(
         toks = auth.num_scoped_tokens(),
         reqs = auth.rpc_requests_total(),
         denied = auth.rpc_auth_denied_total(),
+        mount_gets = mount.object_gets,
+        mount_bodies = mount.object_body_bytes,
+        mount_chunks = mount.chunks,
+        mount_bytes = mount.decoded_bytes,
         tx = wstats.tx_bytes,
         rx = wstats.rx_bytes,
         msgs = wstats.messages_sent,
@@ -3064,6 +2451,7 @@ where
                 &self.space_mgr,
                 &self.auth,
                 &self.worker_state,
+                &self.flight_counters,
             );
             let boxed = tonic::body::boxed(FixedJsonBody(Some(Bytes::from(body_txt.into_bytes()))));
             let mut resp = http::Response::new(boxed);

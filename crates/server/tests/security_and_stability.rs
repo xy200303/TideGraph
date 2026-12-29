@@ -37,6 +37,9 @@ use tg_server::grpc_service::pb::{
     SpaceInfo, UnmountSpaceRequest, UnmountSpaceResponse,
 };
 
+#[path = "security_and_stability/worker.rs"]
+mod worker;
+
 type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
 
 static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -169,6 +172,7 @@ fn test_auth_scoped_tokens_tenant_isolation_and_join_token_separation() -> TestR
         name: Some("test_join_ok".into()),
         auth_token: Some(join_token.clone()),
         checkpoint_dir: None,
+        shared_root: None,
         checkpoint_interval: 10,
     })?;
     ok_cluster.ping_all()?;
@@ -178,6 +182,7 @@ fn test_auth_scoped_tokens_tenant_isolation_and_join_token_separation() -> TestR
         name: Some("test_master_rejected_on_worker".into()),
         auth_token: Some(master_token.clone()),
         checkpoint_dir: None,
+        shared_root: None,
         checkpoint_interval: 10,
     })
     .and_then(|c| c.ping_all());
@@ -516,6 +521,7 @@ fn test_auth_scoped_tokens_tenant_isolation_and_join_token_separation() -> TestR
         name: Some("test_biz_rejected_on_worker".into()),
         auth_token: Some(issued_writer_token.clone()),
         checkpoint_dir: None,
+        shared_root: None,
         checkpoint_interval: 10,
     })
     .and_then(|c| c.ping_all());
@@ -532,6 +538,43 @@ fn test_auth_scoped_tokens_tenant_isolation_and_join_token_separation() -> TestR
     let metrics_http = http_get_raw(addr, "/metrics")?;
     assert!(metrics_http.contains("HTTP/1.1 200"));
     assert!(metrics_http.contains("tidegraph_resident_memory_bytes "));
+    for name in ["inflight", "peak", "limit"] {
+        let prefix = format!("tidegraph_worker_flight_{name}_bytes ");
+        assert!(metrics_http.lines().any(|line| {
+            line.strip_prefix(&prefix)
+                .is_some_and(|value| value.parse::<usize>().is_ok())
+        }));
+    }
+    for resource in ["host", "scratch"] {
+        for field in ["reserved", "peak", "limit", "usable_limit"] {
+            let prefix = format!("tidegraph_worker_{resource}_{field}_bytes ");
+            let mut samples = metrics_http
+                .lines()
+                .filter_map(|line| line.strip_prefix(&prefix));
+            assert!(
+                samples
+                    .next()
+                    .is_some_and(|value| value.parse::<i128>().is_ok())
+            );
+            assert!(samples.next().is_none());
+        }
+    }
+    for field in [
+        "hits",
+        "evictions",
+        "reads",
+        "writes",
+        "read_bytes",
+        "written_bytes",
+    ] {
+        let sample = format!("tidegraph_worker_top_k_candidate_{field}_total 0");
+        assert!(metrics_http.lines().any(|line| line == sample));
+    }
+    assert!(metrics_http.contains("tidegraph_worker_installed_partitions 0"));
+    assert!(metrics_http.contains("tidegraph_worker_mount_object_gets_total 0"));
+    assert!(metrics_http.contains("tidegraph_worker_mount_object_body_bytes_total 0"));
+    assert!(metrics_http.contains("tidegraph_worker_mount_chunks_total 0"));
+    assert!(metrics_http.contains("tidegraph_worker_mount_decoded_bytes_total 0"));
     assert!(metrics_http.contains("tidegraph_scoped_tokens_active 1"));
     assert!(metrics_http.contains("tidegraph_rpc_auth_denied_total "));
 
@@ -617,6 +660,86 @@ fn test_sandbox_path_traversal_ssrf_and_loopback_guards() -> TestResult {
         let channel = Endpoint::from_shared(format!("http://{}", addr))?
             .connect()
             .await?;
+
+        let input = sandbox_dir.join("events.csv");
+        std::fs::write(&input, "src,dst,ts\na,b,-5\nb,c,9\n")?;
+        for (mode, disk) in [
+            ("", false),
+            ("auto", false),
+            ("full", false),
+            ("lazy", true),
+        ] {
+            let mounted: SpaceInfo = unary_rpc(
+                &channel,
+                "MountSpace",
+                MountSpaceRequest {
+                    space_id: format!("events_{mode}"),
+                    format: "csv".into(),
+                    mode: mode.into(),
+                    timestamp_col: "ts".into(),
+                    directed: true,
+                    path: "events.csv".into(),
+                    ..Default::default()
+                },
+                Some(master_token.as_str()),
+            )
+            .await?;
+            assert_eq!(
+                (mounted.num_nodes, mounted.num_edges, mounted.disk_scanned),
+                (3, 2, disk)
+            );
+        }
+        let graph = tg_runtime::import_csv(&input, true, b',', true)?;
+        graph.export_graphar(&sandbox_dir.join("graphar"), 1)?;
+        graph.export_ipc(&sandbox_dir.join("ipc"))?;
+        for (format, chunk_nodes) in [("graphar", 0), ("ipc", 1)] {
+            for (mode, disk) in [("auto", false), ("full", false), ("lazy", true)] {
+                let mounted: SpaceInfo = unary_rpc(
+                    &channel,
+                    "MountSpace",
+                    MountSpaceRequest {
+                        space_id: format!("{format}_{mode}"),
+                        format: format.into(),
+                        path: format.into(),
+                        mode: mode.into(),
+                        chunk_nodes,
+                        ..Default::default()
+                    },
+                    Some(master_token.as_str()),
+                )
+                .await?;
+                assert_eq!(
+                    (mounted.num_nodes, mounted.num_edges, mounted.disk_scanned),
+                    (3, 2, disk)
+                );
+            }
+        }
+        for (format, mode, template) in [
+            ("scan_pg", "", ""),
+            ("scan_ipc", "", ""),
+            ("scan_graphar", "", ""),
+            ("graphar", "lazy", "delta"),
+            ("csv", "scan", ""),
+            ("scan_csv", "", ""),
+            ("csv", "lazy", "delta"),
+            ("edges", "lazy", ""),
+        ] {
+            let invalid = unary_rpc::<_, SpaceInfo>(
+                &channel,
+                "MountSpace",
+                MountSpaceRequest {
+                    space_id: "invalid_mount".into(),
+                    format: format.into(),
+                    mode: mode.into(),
+                    path: "events.csv".into(),
+                    pg_delta_query_template: template.into(),
+                    ..Default::default()
+                },
+                Some(master_token.as_str()),
+            )
+            .await;
+            assert_eq!(invalid.err().map(|s| s.code()), Some(Code::InvalidArgument));
+        }
 
         // 1. Parent traversal `../` on MountSpace must be blocked:
         let trav = unary_rpc::<_, SpaceInfo>(
@@ -816,5 +939,99 @@ fn test_collision_free_hibernation_memory_budget_and_restart_recovery() -> TestR
     budget_mgr.enforce_memory_budget(Some("mem_s1"))?;
     assert!(budget_mgr.space_info("mem_s2")?.hibernated);
 
+    Ok(())
+}
+
+/// The harness owns the loopback database and supplies a short-lived DSN.
+#[cfg(feature = "postgres")]
+#[test]
+#[ignore = "run scripts/test_pg_import.py --server with local PostgreSQL binaries"]
+fn postgres_mount_modes() -> TestResult {
+    let dsn = std::env::var("TG_EPHEMERAL_PG_DSN")?;
+    let tmp = TempTestDir::new("pg_mount")?;
+    let master = "local-test-token";
+    let auth = AuthManager::new(
+        AuthConfig {
+            master_token: Some(master.to_owned()),
+            ..Default::default()
+        },
+        None,
+    )?;
+    let svc = TideGraphFlightService::with_production_config(
+        Engine::Cpu,
+        None,
+        auth,
+        None,
+        tmp.path.clone(),
+        16,
+        None,
+        1_800_000,
+    );
+    let mut server = start_flight_server("127.0.0.1:0", svc)?;
+    let addr = server.addr();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let result = rt.block_on(async {
+        let channel = Endpoint::from_shared(format!("http://{addr}"))?
+            .connect()
+            .await?;
+        for (mode, disk) in [("", false), ("full", false), ("lazy", true)] {
+            let info: SpaceInfo = unary_rpc(
+                &channel,
+                "MountSpace",
+                MountSpaceRequest {
+                    space_id: format!("pg_{mode}"),
+                    format: "pg".into(),
+                    dsn: dsn.clone(),
+                    query: "SELECT 0::int, 1::int, 2::real, 3::bigint".into(),
+                    directed: true,
+                    direct_node_ids: true,
+                    num_nodes_hint: 3,
+                    chunk_nodes: 2,
+                    mode: mode.into(),
+                    ..Default::default()
+                },
+                Some(master),
+            )
+            .await?;
+            assert_eq!(
+                (
+                    info.num_nodes,
+                    info.num_edges,
+                    info.disk_scanned,
+                    info.has_pg_sync
+                ),
+                (3, 1, disk, false)
+            );
+        }
+        Ok::<(), Box<dyn std::error::Error>>(())
+    });
+    server.shutdown();
+    result
+}
+
+#[test]
+fn cli_rejects_unsafe_authorities_without_echoing_user_input() -> std::io::Result<()> {
+    for (subcommand, address) in [
+        ("ping", "https://127.0.0.1:1"),
+        ("ping", "http://user:private-sample-429@127.0.0.1:1"),
+        ("healthcheck", "127.0.0.1:1?key=private-sample-429"),
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_tidegraphd"))
+            .env_remove("TIDEGRAPH_LISTEN")
+            .env("TIDEGRAPH_TOKEN", "private-credential-618")
+            .args([subcommand, "--addr", address])
+            .output()?;
+        assert!(!output.status.success());
+        let logs = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(logs.contains("host:port"));
+        assert!(!logs.contains("private-sample-429"));
+        assert!(!logs.contains("private-credential-618"));
+    }
     Ok(())
 }

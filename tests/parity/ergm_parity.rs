@@ -16,6 +16,9 @@
 
 use std::collections::HashSet;
 
+mod ergm_contract;
+mod ergm_observation;
+
 use tidegraph::{
     self as tg, AnalyticsOp, Engine, ErgmFitOpts, ErgmGofOpts, ErgmMethod, ErgmSimulateOpts,
     ErgmTerm, Graph, KernelOp, OpPrecision,
@@ -516,8 +519,7 @@ fn ergm_all_15_terms_observed_stats_and_exact_mple_match_bruteforce_oracle() {
     ];
 
     // Check all 8 undirected observed statistics + check well-conditioned 5-term MPLE against brute-force oracle
-    let mut all_undir_opts = ErgmFitOpts::new(undir_terms.clone());
-    all_undir_opts.method = ErgmMethod::Mple;
+    let mut all_undir_opts = ErgmFitOpts::new(undir_terms.clone(), ErgmMethod::Mple);
     all_undir_opts.neg_sample_ratio = 0;
     all_undir_opts.l2_penalty = 1e-4;
     let res_all_undir = g_flo.ergm_fit(&all_undir_opts).unwrap();
@@ -547,8 +549,7 @@ fn ergm_all_15_terms_observed_stats_and_exact_mple_match_bruteforce_oracle() {
             values: flo_wealth,
         },
     ];
-    let mut flo_opts = ErgmFitOpts::new(flo_fit_terms.clone());
-    flo_opts.method = ErgmMethod::Mple;
+    let mut flo_opts = ErgmFitOpts::new(flo_fit_terms.clone(), ErgmMethod::Mple);
     flo_opts.neg_sample_ratio = 0;
     flo_opts.tol = 1e-11;
     let flo_res = g_flo.ergm_fit(&flo_opts).unwrap();
@@ -643,8 +644,7 @@ fn ergm_all_15_terms_observed_stats_and_exact_mple_match_bruteforce_oracle() {
             values: receiver_cov.clone(),
         },
     ];
-    let mut all_dir_opts = ErgmFitOpts::new(all_dir_terms.clone());
-    all_dir_opts.method = ErgmMethod::Mple;
+    let mut all_dir_opts = ErgmFitOpts::new(all_dir_terms.clone(), ErgmMethod::Mple);
     all_dir_opts.neg_sample_ratio = 0;
     all_dir_opts.l2_penalty = 1e-3;
     let res_all_dir = g_dir.ergm_fit(&all_dir_opts).unwrap();
@@ -676,8 +676,7 @@ fn ergm_all_15_terms_observed_stats_and_exact_mple_match_bruteforce_oracle() {
             values: receiver_cov,
         },
     ];
-    let mut dir_opts = ErgmFitOpts::new(dir_fit_terms.clone());
-    dir_opts.method = ErgmMethod::Mple;
+    let mut dir_opts = ErgmFitOpts::new(dir_fit_terms.clone(), ErgmMethod::Mple);
     dir_opts.neg_sample_ratio = 0;
     dir_opts.tol = 1e-11;
     let dir_res = g_dir.ergm_fit(&dir_opts).unwrap();
@@ -882,8 +881,7 @@ fn ergm_exact_1024_graph_partition_function_oracle_tnt_mcmc_and_mcmle() {
         exact_mle[0] * obs_vec[0] + exact_mle[1] * obs_vec[1] + exact_mle[2] * obs_vec[2]
             - exact_lk;
 
-    let mut mcmle_opts = ErgmFitOpts::new(terms);
-    mcmle_opts.method = ErgmMethod::McmcMle;
+    let mut mcmle_opts = ErgmFitOpts::new(terms, ErgmMethod::McmcMle);
     mcmle_opts.mcmc_phases = 7;
     mcmle_opts.mcmc_burn_in = 3_000;
     mcmle_opts.mcmc_samples = 3_200;
@@ -982,15 +980,13 @@ fn ergm_raftery_case_control_sampled_mple_tracks_full_mple_on_large_graph() {
         },
     ];
 
-    let mut exact_opts = ErgmFitOpts::new(terms.clone());
-    exact_opts.method = ErgmMethod::Mple;
+    let mut exact_opts = ErgmFitOpts::new(terms.clone(), ErgmMethod::Mple);
     exact_opts.neg_sample_ratio = 0;
     let exact_res = g.ergm_fit(&exact_opts).unwrap();
     assert_eq!(exact_res.method_used, "exact_mple");
     assert_eq!(exact_res.evaluated_dyads, (n * (n - 1) / 2) as u64);
 
-    let mut sampled_opts = ErgmFitOpts::new(terms);
-    sampled_opts.method = ErgmMethod::Mple;
+    let mut sampled_opts = ErgmFitOpts::new(terms, ErgmMethod::Mple);
     sampled_opts.neg_sample_ratio = 10;
     sampled_opts.bootstrap_reps = 40;
     sampled_opts.seed = 77;
@@ -1015,8 +1011,12 @@ fn ergm_raftery_case_control_sampled_mple_tracks_full_mple_on_large_graph() {
 
 #[test]
 fn ergm_directed_simulation_parameter_recovery_and_precision_contract() {
-    // 1. Verify OpPrecision taxonomy across all 38 AnalyticsOp & 4 KernelOp variants
-    assert_eq!(AnalyticsOp::ALL.len(), 38);
+    // 1. Verify OpPrecision taxonomy across all AnalyticsOp & 4 KernelOp variants
+    assert_eq!(AnalyticsOp::ALL.len(), 41);
+    assert_eq!(
+        AnalyticsOp::SbmFit.precision(),
+        OpPrecision::StatisticalEstimator
+    );
     assert_eq!(
         AnalyticsOp::SteinerTree.precision(),
         OpPrecision::ApproximationBound
@@ -1085,7 +1085,7 @@ fn ergm_directed_simulation_parameter_recovery_and_precision_contract() {
     assert!(parsed.estimates[3].theta > 0.4 && parsed.estimates[3].p_value < 0.05); // significant positive homophily
 
     // 3. Red Line 1: explicit GPU engine on `ergm_fit` / `ergm_gof` must fail fast, never silently falling back to CPU
-    let gpu_err = sim_g.ergm_fit_json(r#"{"terms": ["edges"]}"#, Engine::Gpu);
+    let gpu_err = sim_g.ergm_fit_json(r#"{"terms": ["edges"], "method":"mple"}"#, Engine::Gpu);
     assert!(gpu_err.is_err());
     let gpu_gof_err = sim_g.ergm_gof_json(r#"{"terms": ["edges"], "theta": [-1.5]}"#, Engine::Gpu);
     assert!(gpu_gof_err.is_err());
@@ -1116,8 +1116,7 @@ fn ergm_goodness_of_fit_validates_well_specified_and_flags_misspecified_models()
     // Fit a deliberately MISSPECIFIED dyad-independent Erdos-Renyi (`edges`-only) model:
     // Erdos-Renyi cannot reproduce dense triadic ESP clustering of cliques!
     let er_terms = vec![ErgmTerm::Edges];
-    let mut er_fit_opts = ErgmFitOpts::new(er_terms.clone());
-    er_fit_opts.method = ErgmMethod::Mple;
+    let mut er_fit_opts = ErgmFitOpts::new(er_terms.clone(), ErgmMethod::Mple);
     er_fit_opts.neg_sample_ratio = 0;
     let er_fit = caveman_g.ergm_fit(&er_fit_opts).unwrap();
 
@@ -1185,8 +1184,7 @@ fn ergm_goodness_of_fit_validates_well_specified_and_flags_misspecified_models()
     sim_opts.seed = 31415;
     let well_g = caveman_g.ergm_simulate(&sim_opts).unwrap();
 
-    let mut mcmle_opts = ErgmFitOpts::new(true_terms.clone());
-    mcmle_opts.method = ErgmMethod::McmcMle;
+    let mut mcmle_opts = ErgmFitOpts::new(true_terms.clone(), ErgmMethod::McmcMle);
     mcmle_opts.mcmc_phases = 5;
     mcmle_opts.mcmc_burn_in = 6_000;
     mcmle_opts.mcmc_samples = 1_024;

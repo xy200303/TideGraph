@@ -13,9 +13,22 @@
 //!   and active-owner `ContextSubgraph` fan-out) into [`tg_backend::BackendRegistry`].
 
 pub mod cluster;
+mod device;
+mod memory;
+mod neighbors;
 pub mod ops;
 pub mod partitioner;
+mod paths;
 pub mod protocol;
+mod rank;
+#[cfg(feature = "flight")]
+pub mod remote;
+mod topk;
+mod triangles;
+mod wcc;
+pub use rank::PullStats;
+pub use topk::TopKStats;
+pub use wcc::WccStats;
 pub mod transport;
 pub mod wire;
 
@@ -29,15 +42,19 @@ pub use partitioner::{
     load_partition_shard_from_catalog, load_partition_shard_from_uri,
 };
 pub use protocol::{
-    MAX_FLIGHT_WORKER_MSG_BYTES, RESP_ERR, RESP_ERR_BACKEND_UNAVAILABLE,
+    MAX_FLIGHT_WORKER_MSG_BYTES, MountStats, RESP_ERR, RESP_ERR_BACKEND_UNAVAILABLE,
     RESP_ERR_BACKEND_UNSUPPORTED, RESP_ERR_INVALID_ARG, RESP_OK, WORKER_EXCHANGE_CMD, WorkerServer,
-    WorkerState, decode_exchange_meta, encode_exchange_meta, normalize_peer_addr,
+    WorkerState, WorkerStorage, decode_exchange_meta, encode_exchange_meta, normalize_peer_addr,
 };
 pub use transport::{
     InProcTransport, ReduceOp, TRAFFIC_MODEL_BUILD_CUSTOM_KERNEL,
     TRAFFIC_MODEL_DISTRIBUTED_SUBGRAPH_FANOUT, TRAFFIC_MODEL_MULTILEVEL_LEIDEN,
-    TRAFFIC_MODEL_PROPAGATE_SPARSE_BOUNDARY, TRAFFIC_MODEL_TWO_STAGE_HASH_SHUFFLE, TrafficModel,
-    Transport, TransportStats,
+    TRAFFIC_MODEL_PARTITION_INSTALL, TRAFFIC_MODEL_PROPAGATE_SPARSE_BOUNDARY,
+    TRAFFIC_MODEL_REMOTE_BIPARTITE, TRAFFIC_MODEL_REMOTE_HITS, TRAFFIC_MODEL_REMOTE_NEIGHBORS,
+    TRAFFIC_MODEL_REMOTE_PATHS, TRAFFIC_MODEL_REMOTE_PULL, TRAFFIC_MODEL_REMOTE_TOP_K,
+    TRAFFIC_MODEL_REMOTE_TRIANGLES, TRAFFIC_MODEL_REMOTE_WCC, TRAFFIC_MODEL_SHARED_MOUNT,
+    TRAFFIC_MODEL_SHARED_TOP_K, TRAFFIC_MODEL_TWO_STAGE_HASH_SHUFFLE, TrafficModel, Transport,
+    TransportStats,
 };
 
 /// True when `tg-distributed` was compiled with `--features flight` (`Apache Arrow Flight` gRPC mesh).

@@ -1,0 +1,19 @@
+{
+  "ir_version": 1,
+  "direction": "forward",
+  "top_k": 1,
+  "where_expr": {
+    "op": "binary", "func": "gt",
+    "lhs": {"op": "node_attr", "side": "v", "col": "tick"},
+    "rhs": {"op": "node_attr", "side": "u", "col": "tick"}
+  },
+  "weight_expr": {
+    "op": "binary", "func": "div",
+    "lhs": {"op": "const", "val": 0.5},
+    "rhs": {
+      "op": "binary", "func": "sub",
+      "lhs": {"op": "node_attr", "side": "v", "col": "tick"},
+      "rhs": {"op": "node_attr", "side": "u", "col": "tick"}
+    }
+  }
+}

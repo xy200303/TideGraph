@@ -22,6 +22,39 @@ use tg_runtime::Engine;
 use tg_server::flight_service::{TideGraphFlightService, start_flight_server};
 use tg_server::grpc_service::pb;
 
+#[path = "flight_roundtrip/edits.rs"]
+mod edits;
+#[path = "flight_roundtrip/sbm.rs"]
+mod sbm;
+#[path = "flight_roundtrip/statistics.rs"]
+mod statistics;
+
+fn authed<T>(mut req: Request<T>) -> Request<T> {
+    req.metadata_mut()
+        .insert("authorization", "Bearer ops-secret".parse().unwrap());
+    req
+}
+
+async fn query_single_batch(
+    flight: &mut FlightServiceClient<tonic::transport::Channel>,
+    ticket_val: serde_json::Value,
+) -> std::result::Result<RecordBatch, tonic::Status> {
+    let raw = serde_json::to_vec(&ticket_val).unwrap();
+    let resp = flight
+        .do_get(authed(Request::new(Ticket::new(raw))))
+        .await?;
+    let batches: Vec<RecordBatch> =
+        FlightRecordBatchStream::new_from_flight_data(resp.into_inner().map_err(Into::into))
+            .try_collect()
+            .await
+            .map_err(|e| match e {
+                FlightError::Tonic(st) => st,
+                other => tonic::Status::internal(other.to_string()),
+            })?;
+    assert_eq!(batches.len(), 1);
+    Ok(batches.into_iter().next().unwrap())
+}
+
 #[test]
 fn arrow_flight_put_edges_roaring_ppr_and_delta_roundtrip() {
     let tag = SystemTime::now()
@@ -42,6 +75,7 @@ fn arrow_flight_put_edges_roaring_ppr_and_delta_roundtrip() {
         meta_store,
         Some("flight-secret-token".to_string()),
     );
+    let manager = Arc::clone(svc.space_manager());
     let mut handle = start_flight_server("127.0.0.1:0", svc).unwrap();
     let endpoint = format!("http://{}", handle.addr());
 
@@ -186,7 +220,9 @@ fn arrow_flight_put_edges_roaring_ppr_and_delta_roundtrip() {
             .into_stream();
         let delta_vec: Vec<_> = delta_stream.try_collect().await.unwrap();
         let mut delta_resp = client
-            .do_put(authed(Request::new(futures_util::stream::iter(delta_vec))))
+            .do_put(authed(Request::new(futures_util::stream::iter(
+                delta_vec.clone(),
+            ))))
             .await
             .unwrap()
             .into_inner();
@@ -194,6 +230,17 @@ fn arrow_flight_put_edges_roaring_ppr_and_delta_roundtrip() {
         let delta_sum: serde_json::Value = serde_json::from_slice(&delta_msg.app_metadata).unwrap();
         assert_eq!(delta_sum["num_nodes"], 5);
         assert_eq!(delta_sum["num_edges"], 5);
+
+        let applied = manager.get_or_wake_space("g_flight").unwrap().load();
+        assert_eq!(applied.applied_seq, 1);
+        let replay = client
+            .do_put(authed(Request::new(futures_util::stream::iter(delta_vec))))
+            .await;
+        assert!(matches!(replay,Err(status) if status.code()==tonic::Code::InvalidArgument));
+        assert!(Arc::ptr_eq(
+            &applied,
+            &manager.get_or_wake_space("g_flight").unwrap().load()
+        ));
 
         // 6. Verify HTTP/1.1 `/readyz` probe on the EXACT SAME port:
         let addr_str = handle.addr().to_string();
@@ -248,6 +295,78 @@ fn arrow_flight_put_edges_roaring_ppr_and_delta_roundtrip() {
             )
             .await
             .map(|r| r.into_inner())
+        }
+
+        // Edge timestamps follow the observation through sorting and mirroring.
+        let parallel: pb::SpaceInfo = unary_call(
+            &mut grpc,
+            "/tidegraph.v1.TideGraphService/MountSpace",
+            pb::MountSpaceRequest {
+                space_id: "parallel".into(),
+                format: "edges".into(),
+                directed: false,
+                applied_seq: 10,
+                inline_edges: [9, 7, 8]
+                    .into_iter()
+                    .map(|seq| pb::DeltaEdge {
+                        src: 0,
+                        dst: 1,
+                        weight: seq as f32,
+                        edge_seq_id: seq,
+                        has_timestamp: true,
+                        timestamp_ms: 100 + seq,
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!((parallel.num_edges, parallel.logical_num_edges), (6, 3));
+        let space = manager.get_or_wake_space("parallel").unwrap();
+        let before = space.load();
+        for u in [0, 1] {
+            let mut seen = Vec::new();
+            before.visit_outgoing_row(u, |_, w, t, _, seq| {
+                assert_eq!((w, t), (seq as f32, Some(100 + seq)));
+                seen.push(seq);
+            });
+            seen.sort_unstable();
+            assert_eq!(seen, [7, 8, 9]);
+        }
+        for (seq, ty) in [(10, 1), (11, 65536)] {
+            let err = unary_call::<_, pb::SpaceInfo>(
+                &mut grpc,
+                "/tidegraph.v1.TideGraphService/ApplyDelta",
+                pb::ApplyDeltaRequest {
+                    space_id: "parallel".into(),
+                    seq_id: seq,
+                    upserts: vec![pb::DeltaEdge {
+                        src_key: "orphan".into(),
+                        dst_key: "other".into(),
+                        weight: 1.,
+                        edge_type: ty,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.code(), tonic::Code::InvalidArgument);
+            assert!(Arc::ptr_eq(&before, &space.load()));
+            if let Some(store) = manager.meta_store() {
+                assert_eq!(store.lookup_space_id("parallel", "orphan").unwrap(), None);
+                assert_eq!(
+                    store
+                        .get_watermark("parallel")
+                        .unwrap()
+                        .unwrap()
+                        .last_seq_id,
+                    10
+                );
+            }
         }
 
         // Mount UUIDv7 typed temporal space at seq = 10:
@@ -420,12 +539,6 @@ fn flight_doget_v051_operators_roaring_mask_and_resolve_space_nodes() {
         .unwrap();
 
     rt.block_on(async {
-        fn authed<T>(mut req: Request<T>) -> Request<T> {
-            req.metadata_mut()
-                .insert("authorization", "Bearer ops-secret".parse().unwrap());
-            req
-        }
-
         async fn unary_call<Req, Resp>(
             grpc: &mut tonic::client::Grpc<tonic::transport::Channel>,
             path: &'static str,
@@ -446,27 +559,6 @@ fn flight_doget_v051_operators_roaring_mask_and_resolve_space_nodes() {
                 )
                 .await?;
             Ok(resp.into_inner())
-        }
-
-        async fn query_single_batch(
-            flight: &mut FlightServiceClient<tonic::transport::Channel>,
-            ticket_val: serde_json::Value,
-        ) -> std::result::Result<RecordBatch, tonic::Status> {
-            let raw = serde_json::to_vec(&ticket_val).unwrap();
-            let resp = flight
-                .do_get(authed(Request::new(Ticket::new(raw))))
-                .await?;
-            let batches: Vec<RecordBatch> = FlightRecordBatchStream::new_from_flight_data(
-                resp.into_inner().map_err(Into::into),
-            )
-            .try_collect()
-            .await
-            .map_err(|e| match e {
-                FlightError::Tonic(st) => st,
-                other => tonic::Status::internal(other.to_string()),
-            })?;
-            assert_eq!(batches.len(), 1);
-            Ok(batches.into_iter().next().unwrap())
         }
 
         fn to_hex(bytes: &[u8]) -> String {
@@ -552,6 +644,15 @@ fn flight_doget_v051_operators_roaring_mask_and_resolve_space_nodes() {
         .await
         .unwrap();
         assert_eq!(after_delta.applied_seq, 12);
+        assert_eq!(
+            (
+                after_delta.num_edges,
+                after_delta.logical_num_edges,
+                after_delta.num_self_loops
+            ),
+            (5, 5, 0)
+        );
+        statistics::verify(&mut flight).await;
 
         // 1. Symmetric `ResolveSpaceNodes` O(K) reverse dictionary lookup (including ID 0 & unmapped 999 -> ""):
         let resolved: pb::ResolveSpaceNodesResponse = unary_call(
@@ -639,6 +740,22 @@ fn flight_doget_v051_operators_roaring_mask_and_resolve_space_nodes() {
             .unwrap();
         assert_eq!(core_arr.value(0), 2);
         assert_eq!(core_arr.value(3), u32::MAX);
+
+        // WCC returns node IDs and component labels with the same ownership
+        // contract for full graphs and projections into masked vertex slots.
+        for masked in [false, true] {
+            let mut ticket = serde_json::json!({"graph": space_key, "op":"wcc", "engine":"cpu", "min_required_seq":12});
+            if masked {
+                ticket["roaring_mask_hex"] = serde_json::json!(core_mask_hex);
+            }
+            let batch = query_single_batch(&mut flight, ticket).await.unwrap();
+            assert_eq!(batch.schema().metadata().get("num_components").map(String::as_str),Some("1"));
+            let ids = batch.column(0).as_any().downcast_ref::<UInt32Array>().unwrap();
+            let labels = batch.column(1).as_any().downcast_ref::<UInt32Array>().unwrap();
+            assert_eq!(ids.values().as_ref(), &[0,1,2,3,4]);
+            let tail = if masked {u32::MAX} else {0};
+            assert_eq!(labels.values().as_ref(), &[0,0,0,tail,tail]);
+        }
 
         // 5. `op = "scc"` (with `"num_components"` metadata, `u32::MAX` outside mask, & explicit GPU fail-fast):
         let scc_batch = query_single_batch(
@@ -742,6 +859,7 @@ fn flight_doget_v051_operators_roaring_mask_and_resolve_space_nodes() {
                     "seed_init": [1.0, 0.5],
                     "default_init": [0.0, 0.0],
                     "reduce_op": "max",
+                    "ir_version": 1,
                     "message_expr": {
                         "op": "binary",
                         "bin_op": "mul",
