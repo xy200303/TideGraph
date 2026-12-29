@@ -6,23 +6,12 @@ package ffi
 #include <stdlib.h>
 #include <stdint.h>
 #include "arrow_batch.h"
-
-static inline int tg_go_valid_column(char format, const struct ArrowArray* array, const struct ArrowSchema* schema) {
-    return schema->release && schema->format && schema->format[0] == format && !schema->format[1] &&
-        !schema->n_children && !schema->dictionary && !array->n_children && !array->dictionary &&
-        array->length >= 0 && !array->offset && !array->null_count && array->n_buffers == 2 &&
-        array->buffers && (!array->length || array->buffers[1]);
-}
-
-static inline const void* tg_go_batch_values(char format, const struct ArrowArray* array, const struct ArrowSchema* schema) {
-    if (!array->length || !tg_go_valid_column(format, array, schema)) return NULL;
-    return array->buffers[1];
-}
 */
 import "C"
 
 import (
 	"fmt"
+	"strings"
 	"unsafe"
 )
 

@@ -4,7 +4,8 @@ package ffi
 
 /*
 #cgo CFLAGS: -I${SRCDIR}/include
-#cgo LDFLAGS: -ltidegraph_ffi
+#cgo !windows LDFLAGS: -ltidegraph_ffi
+#cgo windows LDFLAGS: -l:tidegraph_ffi.dll
 #include <stdlib.h>
 #include <stdint.h>
 #include "arrow_batch.h"
@@ -13,6 +14,7 @@ import "C"
 
 import (
 	"fmt"
+	"strings"
 	"unsafe"
 )
 
