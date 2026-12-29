@@ -1,0 +1,7 @@
+distribution,strategy,edges,p50_ms,p95_ms
+ordered,resident,8192,1.462,2.102
+ordered,paged_scores,8192,11.396,14.856
+ordered,paged,8192,22.437,44.942
+striped,resident,8192,1.718,3.267
+striped,paged_scores,8192,12.915,30.468
+striped,paged,8192,33.765,53.707

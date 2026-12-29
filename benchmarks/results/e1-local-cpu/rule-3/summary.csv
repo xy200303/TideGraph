@@ -1,0 +1,7 @@
+distribution,strategy,edges,p50_ms,p95_ms
+uniform_16,all_pairs,8032,46.467,78.257
+uniform_16,bucket_by,8032,4.171,6.713
+skewed_16,all_pairs,8032,52.681,65.404
+skewed_16,bucket_by,8032,42.085,55.773
+single,all_pairs,8182,60.194,81.331
+single,bucket_by,8182,56.157,67.653

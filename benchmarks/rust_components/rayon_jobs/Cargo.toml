@@ -1,0 +1,11 @@
+[package]
+name = "tg-rayon-jobs"
+version = "0.1.0"
+publish = false
+edition = "2024"
+rust-version = "1.89"
+
+[workspace]
+
+[dependencies]
+rayon = "=1.12.0"

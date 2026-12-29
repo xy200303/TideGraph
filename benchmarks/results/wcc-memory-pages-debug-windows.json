@@ -1,0 +1,299 @@
+{
+  "version": "0.5.7",
+  "system": "Windows-10-10.0.26300-SP0",
+  "python": "3.11.0",
+  "rayon_threads": "2",
+  "nodes": 1048579,
+  "edges": 131073,
+  "chunk_nodes": 4096,
+  "runs": [
+    {
+      "kernel": "wcc_ooc_prefetch",
+      "elapsed_ns": 1351992900,
+      "labels_checked": 1048579,
+      "peak_before_bytes": 33284096,
+      "peak_after_bytes": 40697856,
+      "peak_increase_bytes": 7413760,
+      "execution": {
+        "plan": {
+          "contract_version": 2,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "backend_generation": 1,
+          "kernel": "wcc_ooc_prefetch",
+          "nodes": 1048579,
+          "entries": 131073,
+          "storage": "resident",
+          "label_bytes": 4194316,
+          "batch_nodes": 1024,
+          "window_bytes": 73744,
+          "edge_page_entries": null,
+          "read_ahead": true,
+          "minimum_host_bytes": 4268060,
+          "peak_host_bytes": 4268060,
+          "scratch_bytes": 0,
+          "max_frames": 0,
+          "memory_watermark_pct": 80,
+          "available_host_bytes": 4268060
+        },
+        "work": {
+          "components": 917506,
+          "entries": 131073,
+          "chunks_read": 257,
+          "pages_read": 257
+        },
+        "io": {
+          "reads": 0,
+          "writes": 0,
+          "read_bytes": 0,
+          "written_bytes": 0,
+          "evictions": 0,
+          "peak_frames": 0,
+          "pressure_releases": 0
+        },
+        "output_batches": 1025
+      }
+    },
+    {
+      "kernel": "wcc_ooc_stream",
+      "elapsed_ns": 1548437400,
+      "labels_checked": 1048579,
+      "peak_before_bytes": 33296384,
+      "peak_after_bytes": 40448000,
+      "peak_increase_bytes": 7151616,
+      "execution": {
+        "plan": {
+          "contract_version": 2,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "backend_generation": 1,
+          "kernel": "wcc_ooc_stream",
+          "nodes": 1048579,
+          "entries": 131073,
+          "storage": "resident",
+          "label_bytes": 4194316,
+          "batch_nodes": 1024,
+          "window_bytes": 36872,
+          "edge_page_entries": null,
+          "read_ahead": false,
+          "minimum_host_bytes": 4231188,
+          "peak_host_bytes": 4231188,
+          "scratch_bytes": 0,
+          "max_frames": 0,
+          "memory_watermark_pct": 80,
+          "available_host_bytes": 4231188
+        },
+        "work": {
+          "components": 917506,
+          "entries": 131073,
+          "chunks_read": 257,
+          "pages_read": 257
+        },
+        "io": {
+          "reads": 0,
+          "writes": 0,
+          "read_bytes": 0,
+          "written_bytes": 0,
+          "evictions": 0,
+          "peak_frames": 0,
+          "pressure_releases": 0
+        },
+        "output_batches": 1025
+      }
+    },
+    {
+      "kernel": "wcc_ooc_paged",
+      "elapsed_ns": 1198504100,
+      "labels_checked": 1048579,
+      "peak_before_bytes": 33083392,
+      "peak_after_bytes": 36007936,
+      "peak_increase_bytes": 2924544,
+      "execution": {
+        "plan": {
+          "contract_version": 2,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "backend_generation": 1,
+          "kernel": "wcc_ooc_paged",
+          "nodes": 1048579,
+          "entries": 131073,
+          "storage": "paged",
+          "label_bytes": 4194316,
+          "batch_nodes": 1024,
+          "window_bytes": 36872,
+          "edge_page_entries": null,
+          "read_ahead": false,
+          "minimum_host_bytes": 57404,
+          "peak_host_bytes": 57404,
+          "scratch_bytes": 4198400,
+          "max_frames": 1,
+          "memory_watermark_pct": 80,
+          "available_host_bytes": 57872
+        },
+        "work": {
+          "components": 917506,
+          "entries": 131073,
+          "chunks_read": 257,
+          "pages_read": 257
+        },
+        "io": {
+          "reads": 2050,
+          "writes": 2050,
+          "read_bytes": 8396800,
+          "written_bytes": 8396800,
+          "evictions": 3074,
+          "peak_frames": 1,
+          "pressure_releases": 0
+        },
+        "output_batches": 1025
+      }
+    },
+    {
+      "kernel": "wcc_ooc_paged",
+      "elapsed_ns": 1124538200,
+      "labels_checked": 1048579,
+      "peak_before_bytes": 33370112,
+      "peak_after_bytes": 36298752,
+      "peak_increase_bytes": 2928640,
+      "execution": {
+        "plan": {
+          "contract_version": 2,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "backend_generation": 1,
+          "kernel": "wcc_ooc_paged",
+          "nodes": 1048579,
+          "entries": 131073,
+          "storage": "paged",
+          "label_bytes": 4194316,
+          "batch_nodes": 1024,
+          "window_bytes": 36872,
+          "edge_page_entries": null,
+          "read_ahead": false,
+          "minimum_host_bytes": 57404,
+          "peak_host_bytes": 57404,
+          "scratch_bytes": 4198400,
+          "max_frames": 1,
+          "memory_watermark_pct": 80,
+          "available_host_bytes": 57872
+        },
+        "work": {
+          "components": 917506,
+          "entries": 131073,
+          "chunks_read": 257,
+          "pages_read": 257
+        },
+        "io": {
+          "reads": 2050,
+          "writes": 2050,
+          "read_bytes": 8396800,
+          "written_bytes": 8396800,
+          "evictions": 3074,
+          "peak_frames": 1,
+          "pressure_releases": 0
+        },
+        "output_batches": 1025
+      }
+    },
+    {
+      "kernel": "wcc_ooc_stream",
+      "elapsed_ns": 1107191700,
+      "labels_checked": 1048579,
+      "peak_before_bytes": 33206272,
+      "peak_after_bytes": 40382464,
+      "peak_increase_bytes": 7176192,
+      "execution": {
+        "plan": {
+          "contract_version": 2,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "backend_generation": 1,
+          "kernel": "wcc_ooc_stream",
+          "nodes": 1048579,
+          "entries": 131073,
+          "storage": "resident",
+          "label_bytes": 4194316,
+          "batch_nodes": 1024,
+          "window_bytes": 36872,
+          "edge_page_entries": null,
+          "read_ahead": false,
+          "minimum_host_bytes": 4231188,
+          "peak_host_bytes": 4231188,
+          "scratch_bytes": 0,
+          "max_frames": 0,
+          "memory_watermark_pct": 80,
+          "available_host_bytes": 4231188
+        },
+        "work": {
+          "components": 917506,
+          "entries": 131073,
+          "chunks_read": 257,
+          "pages_read": 257
+        },
+        "io": {
+          "reads": 0,
+          "writes": 0,
+          "read_bytes": 0,
+          "written_bytes": 0,
+          "evictions": 0,
+          "peak_frames": 0,
+          "pressure_releases": 0
+        },
+        "output_batches": 1025
+      }
+    },
+    {
+      "kernel": "wcc_ooc_prefetch",
+      "elapsed_ns": 1102963500,
+      "labels_checked": 1048579,
+      "peak_before_bytes": 33243136,
+      "peak_after_bytes": 40648704,
+      "peak_increase_bytes": 7405568,
+      "execution": {
+        "plan": {
+          "contract_version": 2,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "backend_generation": 1,
+          "kernel": "wcc_ooc_prefetch",
+          "nodes": 1048579,
+          "entries": 131073,
+          "storage": "resident",
+          "label_bytes": 4194316,
+          "batch_nodes": 1024,
+          "window_bytes": 73744,
+          "edge_page_entries": null,
+          "read_ahead": true,
+          "minimum_host_bytes": 4268060,
+          "peak_host_bytes": 4268060,
+          "scratch_bytes": 0,
+          "max_frames": 0,
+          "memory_watermark_pct": 80,
+          "available_host_bytes": 4268060
+        },
+        "work": {
+          "components": 917506,
+          "entries": 131073,
+          "chunks_read": 257,
+          "pages_read": 257
+        },
+        "io": {
+          "reads": 0,
+          "writes": 0,
+          "read_bytes": 0,
+          "written_bytes": 0,
+          "evictions": 0,
+          "peak_frames": 0,
+          "pressure_releases": 0
+        },
+        "output_batches": 1025
+      }
+    }
+  ]
+}

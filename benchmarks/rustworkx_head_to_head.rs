@@ -2,7 +2,7 @@
 //! against `rustworkx-core 0.18` and `petgraph 0.8` on identical deterministic graphs.
 //!
 //! Run with:
-//!   `cargo run --release -p tidegraph --example rustworkx_head_to_head`
+//!   `cargo run --manifest-path benchmarks/Cargo.toml --release --locked --example rustworkx_head_to_head`
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;

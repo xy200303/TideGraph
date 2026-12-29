@@ -1,0 +1,13 @@
+distribution,strategy,edges,p50_ms,p95_ms
+attachment_16384,resident_kruskal,81919,5.132,7.350
+attachment_16384,resident_boruvka,81919,12.889,16.566
+attachment_16384,ipc_kruskal,81919,23.907,28.711
+attachment_16384,ipc_boruvka,81919,17.274,19.276
+random_65536,resident_kruskal,2097152,62.221,73.032
+random_65536,resident_boruvka,2097152,172.192,194.846
+random_65536,ipc_kruskal,2097152,79.323,101.821
+random_65536,ipc_boruvka,2097152,187.013,214.118
+light_chain_65536,resident_kruskal,2097152,53.939,74.627
+light_chain_65536,resident_boruvka,2097152,26.657,36.479
+light_chain_65536,ipc_kruskal,2097152,71.241,80.201
+light_chain_65536,ipc_boruvka,2097152,29.893,40.633

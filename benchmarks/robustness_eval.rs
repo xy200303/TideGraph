@@ -2,7 +2,7 @@
 //! and v0.5.0 online MVCC / GraphRAG robustness evaluation suite for TideGraph v0.5.0.
 //!
 //! Run with:
-//!   cargo run --release --locked -p tidegraph --features gpu,flight,redb,object-store,postgres --example robustness_eval
+//!   cargo run --manifest-path benchmarks/Cargo.toml --release --locked --features gpu,flight,redb,object-store,postgres --example robustness_eval
 
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -284,8 +284,10 @@ fn eval_dirty_data_matrix(
                 ..CsvEdgeOpts::default()
             };
             let _ = cache_dir;
-            let g_mem = tg::import_csv_with(&csv_path, &opts).map_err(|e| e.to_string())?;
-            let g_ooc = tg::scan_csv_with(&csv_path, &opts).map_err(|e| e.to_string())?;
+            let g_mem = tg::import_csv_with(&csv_path, &opts, tidegraph::LoadMode::Full)
+                .map_err(|e| e.to_string())?;
+            let g_ooc = tg::import_csv_with(&csv_path, &opts, tidegraph::LoadMode::Lazy)
+                .map_err(|e| e.to_string())?;
             let pr_mem = g_mem
                 .pagerank_on(0.85, 40, 1e-6, Engine::Cpu)
                 .map_err(|e| e.to_string())?;
@@ -344,7 +346,7 @@ fn eval_dirty_data_matrix(
                 dst_col: Some("b".into()),
                 ..CsvEdgeOpts::default()
             };
-            match tg::import_csv_with(&csv_path, &opts) {
+            match tg::import_csv_with(&csv_path, &opts, tidegraph::LoadMode::Full) {
                 Err(Error::InvalidArgument(msg)) => {
                     Ok((true, false, format!("InvalidArgument: {msg}")))
                 }
@@ -1031,12 +1033,12 @@ fn bench_pathological_topology(
 ) -> tg::Result<TopologyBenchReport> {
     let n = g.num_nodes();
     let e = g.num_edges();
-    let max_degree = g.max_degree();
+    let max_degree = g.max_degree()?;
     let avg_degree = g.average_degree();
 
     let gar_dir = tmp_dir.join(format!("gar_{name}"));
     g.export_graphar(&gar_dir, (n / 4).max(1024))?;
-    let g_ooc = tg::scan_graphar(&gar_dir)?;
+    let g_ooc = tg::import_graphar(&gar_dir, tg::LoadMode::Lazy)?;
 
     let t0 = Instant::now();
     let pr_cpu = g.pagerank_on(0.85, 100, 1e-6, Engine::Cpu)?;
@@ -2176,7 +2178,7 @@ fn main() -> tg::Result<()> {
             .sum::<usize>();
 
     let report = RobustnessReport {
-        version: env!("CARGO_PKG_VERSION").into(),
+        version: tg::VERSION.into(),
         has_gpu: tg::has_gpu_backend(),
         has_flight: tg::has_flight_transport(),
         has_redb: tg::has_redb_backend(),

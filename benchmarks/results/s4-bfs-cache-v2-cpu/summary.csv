@@ -1,0 +1,13 @@
+distribution,strategy,edges,p50_ms,p95_ms
+ordered,ipc_window,127,0.040,0.048
+ordered,ipc_foyer,127,0.067,0.088
+ordered,ipc_auto,127,0.027,0.035
+ordered,graphar_window,127,14.794,19.739
+ordered,graphar_foyer,127,15.459,22.387
+ordered,graphar_auto,127,13.959,21.438
+revisit,ipc_window,127,0.130,0.143
+revisit,ipc_foyer,127,0.081,0.155
+revisit,ipc_auto,127,0.102,0.132
+revisit,graphar_window,127,111.059,141.157
+revisit,graphar_foyer,127,14.791,21.199
+revisit,graphar_auto,127,28.260,35.468

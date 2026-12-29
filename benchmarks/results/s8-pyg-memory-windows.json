@@ -1,0 +1,186 @@
+{
+  "system": "Windows-10-10.0.26300-SP0",
+  "python": "3.11.0",
+  "tg": "0.5.7",
+  "nodes": 262144,
+  "entries": 262144,
+  "cpu_threads": 1,
+  "coo_bytes": 4194304,
+  "runs": [
+    {
+      "case": "export",
+      "torch": "2.13.0+cpu",
+      "pyg": "2.8.1",
+      "phases": [
+        {
+          "phase": "libraries",
+          "tg_host": null,
+          "rss_bytes": 398069760,
+          "process_peak_bytes": 398069760,
+          "app_visible_tensor_bytes": 0
+        },
+        {
+          "phase": "csr",
+          "tg_host": {
+            "reserved_bytes": 5242888,
+            "resident_bytes": 5242888,
+            "peak_bytes": 15762861
+          },
+          "rss_bytes": 410185728,
+          "process_peak_bytes": 414408704,
+          "app_visible_tensor_bytes": 0
+        },
+        {
+          "phase": "pyg_input",
+          "tg_host": {
+            "reserved_bytes": 9437192,
+            "resident_bytes": 9437192,
+            "peak_bytes": 15762861
+          },
+          "rss_bytes": 414822400,
+          "process_peak_bytes": 414822400,
+          "app_visible_tensor_bytes": 0
+        },
+        {
+          "phase": "index_held",
+          "tg_host": {
+            "reserved_bytes": 9437192,
+            "resident_bytes": 9437192,
+            "peak_bytes": 15762861
+          },
+          "rss_bytes": 414830592,
+          "process_peak_bytes": 414830592,
+          "app_visible_tensor_bytes": 0
+        },
+        {
+          "phase": "index_released",
+          "tg_host": {
+            "reserved_bytes": 5242888,
+            "resident_bytes": 5242888,
+            "peak_bytes": 15762861
+          },
+          "rss_bytes": 410632192,
+          "process_peak_bytes": 414830592,
+          "app_visible_tensor_bytes": 0
+        }
+      ]
+    },
+    {
+      "case": "training",
+      "torch": "2.13.0+cpu",
+      "pyg": "2.8.1",
+      "phases": [
+        {
+          "phase": "libraries",
+          "tg_host": null,
+          "rss_bytes": 398630912,
+          "process_peak_bytes": 398630912,
+          "app_visible_tensor_bytes": 0
+        },
+        {
+          "phase": "torch_input",
+          "tg_host": null,
+          "rss_bytes": 409919488,
+          "process_peak_bytes": 409919488,
+          "app_visible_tensor_bytes": 5242880
+        },
+        {
+          "phase": "forward",
+          "tg_host": null,
+          "rss_bytes": 449241088,
+          "process_peak_bytes": 455860224,
+          "app_visible_tensor_bytes": 17825936
+        },
+        {
+          "phase": "updated",
+          "tg_host": null,
+          "rss_bytes": 439599104,
+          "process_peak_bytes": 455860224,
+          "app_visible_tensor_bytes": 26214692
+        }
+      ],
+      "loss": -0.4881356954574585
+    },
+    {
+      "case": "combined",
+      "torch": "2.13.0+cpu",
+      "pyg": "2.8.1",
+      "phases": [
+        {
+          "phase": "libraries",
+          "tg_host": null,
+          "rss_bytes": 398331904,
+          "process_peak_bytes": 398331904,
+          "app_visible_tensor_bytes": 0
+        },
+        {
+          "phase": "csr",
+          "tg_host": {
+            "reserved_bytes": 5242888,
+            "resident_bytes": 5242888,
+            "peak_bytes": 15762861
+          },
+          "rss_bytes": 410460160,
+          "process_peak_bytes": 414633984,
+          "app_visible_tensor_bytes": 0
+        },
+        {
+          "phase": "pyg_input",
+          "tg_host": {
+            "reserved_bytes": 9437192,
+            "resident_bytes": 9437192,
+            "peak_bytes": 15762861
+          },
+          "rss_bytes": 415096832,
+          "process_peak_bytes": 415096832,
+          "app_visible_tensor_bytes": 0
+        },
+        {
+          "phase": "forward",
+          "tg_host": {
+            "reserved_bytes": 9437192,
+            "resident_bytes": 9437192,
+            "peak_bytes": 15762861
+          },
+          "rss_bytes": 455168000,
+          "process_peak_bytes": 468049920,
+          "app_visible_tensor_bytes": 12583056
+        },
+        {
+          "phase": "updated",
+          "tg_host": {
+            "reserved_bytes": 9437192,
+            "resident_bytes": 9437192,
+            "peak_bytes": 15762861
+          },
+          "rss_bytes": 456019968,
+          "process_peak_bytes": 468049920,
+          "app_visible_tensor_bytes": 20971812
+        },
+        {
+          "phase": "index_held",
+          "tg_host": {
+            "reserved_bytes": 9437192,
+            "resident_bytes": 9437192,
+            "peak_bytes": 15762861
+          },
+          "rss_bytes": 451330048,
+          "process_peak_bytes": 468049920,
+          "app_visible_tensor_bytes": 0
+        },
+        {
+          "phase": "index_released",
+          "tg_host": {
+            "reserved_bytes": 5242888,
+            "resident_bytes": 5242888,
+            "peak_bytes": 15762861
+          },
+          "rss_bytes": 447131648,
+          "process_peak_bytes": 468049920,
+          "app_visible_tensor_bytes": 0
+        }
+      ],
+      "loss": -0.4881356954574585
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+{
+  "platform": "Windows-10-10.0.26300-SP0",
+  "python": "3.11.0",
+  "pyarrow": "23.0.1",
+  "native_profile": "debug",
+  "runs": [
+    {
+      "batches": 2,
+      "pending": 64,
+      "edit_us": 207209,
+      "compact_us": 321095,
+      "peak_before_bytes": 26648576,
+      "peak_after_bytes": 46075904,
+      "peak_increase_bytes": 19427328,
+      "sha256": "c383e0a3f3767621e241c56f42c5e871aa00c2aecb84318ec1ff8ede4374ad43"
+    },
+    {
+      "batches": 64,
+      "pending": 64,
+      "edit_us": 764859,
+      "compact_us": 326623,
+      "peak_before_bytes": 26603520,
+      "peak_after_bytes": 46211072,
+      "peak_increase_bytes": 19607552,
+      "sha256": "c383e0a3f3767621e241c56f42c5e871aa00c2aecb84318ec1ff8ede4374ad43"
+    },
+    {
+      "batches": 2,
+      "pending": 64,
+      "edit_us": 216964,
+      "compact_us": 306889,
+      "peak_before_bytes": 26566656,
+      "peak_after_bytes": 45985792,
+      "peak_increase_bytes": 19419136,
+      "sha256": "c383e0a3f3767621e241c56f42c5e871aa00c2aecb84318ec1ff8ede4374ad43"
+    },
+    {
+      "batches": 64,
+      "pending": 64,
+      "edit_us": 801152,
+      "compact_us": 339603,
+      "peak_before_bytes": 26722304,
+      "peak_after_bytes": 46317568,
+      "peak_increase_bytes": 19595264,
+      "sha256": "c383e0a3f3767621e241c56f42c5e871aa00c2aecb84318ec1ff8ede4374ad43"
+    },
+    {
+      "batches": 2,
+      "pending": 64,
+      "edit_us": 220082,
+      "compact_us": 330922,
+      "peak_before_bytes": 26759168,
+      "peak_after_bytes": 46170112,
+      "peak_increase_bytes": 19410944,
+      "sha256": "c383e0a3f3767621e241c56f42c5e871aa00c2aecb84318ec1ff8ede4374ad43"
+    },
+    {
+      "batches": 64,
+      "pending": 64,
+      "edit_us": 860422,
+      "compact_us": 358093,
+      "peak_before_bytes": 26624000,
+      "peak_after_bytes": 45944832,
+      "peak_increase_bytes": 19320832,
+      "sha256": "c383e0a3f3767621e241c56f42c5e871aa00c2aecb84318ec1ff8ede4374ad43"
+    }
+  ],
+  "nodes": 8192,
+  "degree": 256,
+  "chunk_nodes": 128,
+  "threads": 2,
+  "materialize_bytes": 0,
+  "changed_rows": 32,
+  "host_limit_bytes": 8388608
+}

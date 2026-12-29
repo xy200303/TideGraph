@@ -1,0 +1,119 @@
+{
+  "system": "Windows-10-10.0.26300-SP0",
+  "python": "3.11.0",
+  "version": "0.5.7",
+  "chunk_nodes": 4096,
+  "nodes": 524288,
+  "edges": 524799,
+  "shape": "self_loops_and_path",
+  "runs": [
+    {
+      "cap_bytes": 0,
+      "reads": 512,
+      "hits": 0,
+      "decoded_peak_bytes": 0,
+      "peak_before_bytes": 28409856,
+      "peak_after_bytes": 35618816,
+      "peak_increase_bytes": 7208960
+    },
+    {
+      "cap_bytes": 1048576,
+      "reads": 512,
+      "hits": 0,
+      "decoded_peak_bytes": 986160,
+      "peak_before_bytes": 28405760,
+      "peak_after_bytes": 37093376,
+      "peak_increase_bytes": 8687616
+    },
+    {
+      "cap_bytes": 16777216,
+      "reads": 128,
+      "hits": 384,
+      "decoded_peak_bytes": 8415224,
+      "peak_before_bytes": 28352512,
+      "peak_after_bytes": 44408832,
+      "peak_increase_bytes": 16056320
+    },
+    {
+      "cap_bytes": null,
+      "reads": 256,
+      "hits": 256,
+      "decoded_peak_bytes": 8415224,
+      "peak_before_bytes": 28372992,
+      "peak_after_bytes": 44429312,
+      "peak_increase_bytes": 16056320
+    },
+    {
+      "cap_bytes": 0,
+      "reads": 512,
+      "hits": 0,
+      "decoded_peak_bytes": 0,
+      "peak_before_bytes": 28397568,
+      "peak_after_bytes": 35581952,
+      "peak_increase_bytes": 7184384
+    },
+    {
+      "cap_bytes": 1048576,
+      "reads": 512,
+      "hits": 0,
+      "decoded_peak_bytes": 986160,
+      "peak_before_bytes": 28352512,
+      "peak_after_bytes": 37060608,
+      "peak_increase_bytes": 8708096
+    },
+    {
+      "cap_bytes": 16777216,
+      "reads": 128,
+      "hits": 384,
+      "decoded_peak_bytes": 8415224,
+      "peak_before_bytes": 28401664,
+      "peak_after_bytes": 44490752,
+      "peak_increase_bytes": 16089088
+    },
+    {
+      "cap_bytes": null,
+      "reads": 256,
+      "hits": 256,
+      "decoded_peak_bytes": 8415224,
+      "peak_before_bytes": 28381184,
+      "peak_after_bytes": 44400640,
+      "peak_increase_bytes": 16019456
+    },
+    {
+      "cap_bytes": 0,
+      "reads": 512,
+      "hits": 0,
+      "decoded_peak_bytes": 0,
+      "peak_before_bytes": 28409856,
+      "peak_after_bytes": 35581952,
+      "peak_increase_bytes": 7172096
+    },
+    {
+      "cap_bytes": 1048576,
+      "reads": 512,
+      "hits": 0,
+      "decoded_peak_bytes": 986160,
+      "peak_before_bytes": 28332032,
+      "peak_after_bytes": 37019648,
+      "peak_increase_bytes": 8687616
+    },
+    {
+      "cap_bytes": 16777216,
+      "reads": 128,
+      "hits": 384,
+      "decoded_peak_bytes": 8415224,
+      "peak_before_bytes": 28352512,
+      "peak_after_bytes": 44408832,
+      "peak_increase_bytes": 16056320
+    },
+    {
+      "cap_bytes": null,
+      "reads": 256,
+      "hits": 256,
+      "decoded_peak_bytes": 8415224,
+      "peak_before_bytes": 28475392,
+      "peak_after_bytes": 44539904,
+      "peak_increase_bytes": 16064512
+    }
+  ]
+}

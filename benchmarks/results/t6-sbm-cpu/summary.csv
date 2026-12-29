@@ -1,0 +1,7 @@
+distribution,strategy,edges,p50_ms,p95_ms
+six,resident,6,0.007,0.007
+six,ipc,6,0.008,0.009
+six,graphar,6,3.048,3.798
+hub,resident,32752,0.597,0.625
+hub,ipc,32752,0.946,1.008
+hub,graphar,32752,20.193,25.261

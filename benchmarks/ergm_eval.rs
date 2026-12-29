@@ -3,9 +3,7 @@
 //!
 //! Writes measured results to `benchmarks/results/latest_ergm_results.json`.
 //! Run with:
-//!   `cargo run --release --locked -p tidegraph --example ergm_eval`
-
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+//!   `cargo run --manifest-path benchmarks/Cargo.toml --release --locked --example ergm_eval`
 
 use std::collections::HashSet;
 use std::fs;
@@ -30,20 +28,30 @@ fn next_f64(state: &mut u64) -> f64 {
     ((next_u64(state) >> 11) as f64) / ((1_u64 << 53) as f64)
 }
 
-fn median_ms<T, F: FnMut() -> T>(warmup: usize, runs: usize, mut f: F) -> (T, f64) {
+fn median_ms<T>(
+    warmup: usize,
+    runs: usize,
+    mut f: impl FnMut() -> tg::Result<T>,
+) -> tg::Result<(T, f64)> {
+    if runs == 0 {
+        return Err(tg::Error::InvalidArgument(
+            "expected at least one measured run".into(),
+        ));
+    }
     for _ in 0..warmup {
-        std::hint::black_box(f());
+        std::hint::black_box(f()?);
     }
     let mut times = Vec::with_capacity(runs);
-    let mut last_out: Option<T> = None;
+    let mut last_out = None;
     for _ in 0..runs {
         let t0 = Instant::now();
-        let out = f();
+        let out = f()?;
         times.push(t0.elapsed().as_secs_f64() * 1000.0);
         last_out = Some(out);
     }
-    times.sort_by(|a, b| a.total_cmp(b));
-    (last_out.unwrap(), times[times.len() / 2])
+    times.sort_by(f64::total_cmp);
+    let last = last_out.ok_or_else(|| tg::Error::Internal("no measured output".into()))?;
+    Ok((last, times[times.len() / 2]))
 }
 
 /// Independent brute-force sufficient statistics $g(y)$ on an explicit boolean adjacency matrix.
@@ -59,10 +67,10 @@ fn oracle_sufficient_stats(
         .map(|term| match term {
             ErgmTerm::Edges => {
                 let mut cnt = 0_usize;
-                for u in 0..n {
+                for (u, row) in adj.iter().enumerate() {
                     let v0 = if directed { 0 } else { u + 1 };
-                    for v in v0..n {
-                        if u != v && adj[u][v] {
+                    for (v, &linked) in row.iter().enumerate().skip(v0) {
+                        if u != v && linked {
                             cnt += 1;
                         }
                     }
@@ -71,9 +79,9 @@ fn oracle_sufficient_stats(
             }
             ErgmTerm::Mutual => {
                 let mut cnt = 0_usize;
-                for u in 0..n {
-                    for v in (u + 1)..n {
-                        if adj[u][v] && adj[v][u] {
+                for (u, row) in adj.iter().enumerate() {
+                    for (v, &linked) in row.iter().enumerate().skip(u + 1) {
+                        if linked && adj[v][u] {
                             cnt += 1;
                         }
                     }
@@ -82,8 +90,8 @@ fn oracle_sufficient_stats(
             }
             ErgmTerm::TwoStar | ErgmTerm::OutStar2 => {
                 let mut sum = 0_usize;
-                for u in 0..n {
-                    let d = (0..n).filter(|&v| v != u && adj[u][v]).count();
+                for (u, row) in adj.iter().enumerate() {
+                    let d = (0..n).filter(|&v| v != u && row[v]).count();
                     if d >= 2 {
                         sum += d * (d - 1) / 2;
                     }
@@ -93,7 +101,11 @@ fn oracle_sufficient_stats(
             ErgmTerm::InStar2 => {
                 let mut sum = 0_usize;
                 for v in 0..n {
-                    let d = (0..n).filter(|&u| u != v && adj[u][v]).count();
+                    let d = adj
+                        .iter()
+                        .enumerate()
+                        .filter(|(u, row)| *u != v && row[v])
+                        .count();
                     if d >= 2 {
                         sum += d * (d - 1) / 2;
                     }
@@ -103,12 +115,12 @@ fn oracle_sufficient_stats(
             ErgmTerm::TwoPath => {
                 let mut cnt = 0_usize;
                 for u in 0..n {
-                    for v in 0..n {
+                    for (v, row) in adj.iter().enumerate() {
                         if v == u || !adj[u][v] {
                             continue;
                         }
-                        for w in 0..n {
-                            if w != u && w != v && adj[v][w] {
+                        for (w, &linked) in row.iter().enumerate() {
+                            if w != u && w != v && linked {
                                 cnt += 1;
                             }
                         }
@@ -136,8 +148,8 @@ fn oracle_sufficient_stats(
                             if u == v || !adj[u][v] {
                                 continue;
                             }
-                            for w in 0..n {
-                                if w != u && w != v && adj[u][w] && adj[w][v] {
+                            for (w, row) in adj.iter().enumerate() {
+                                if w != u && w != v && adj[u][w] && row[v] {
                                     cnt += 1;
                                 }
                             }
@@ -153,8 +165,8 @@ fn oracle_sufficient_stats(
                         if u == v || !adj[u][v] {
                             continue;
                         }
-                        for w in 0..n {
-                            if w != u && w != v && adj[v][w] && adj[w][u] {
+                        for (w, row) in adj.iter().enumerate() {
+                            if w != u && w != v && adj[v][w] && row[u] {
                                 cnt3 += 1;
                             }
                         }
@@ -258,9 +270,9 @@ fn oracle_sufficient_stats(
             }
             ErgmTerm::NodeOutCov { values, .. } => {
                 let mut acc = 0.0_f64;
-                for u in 0..n {
-                    for v in 0..n {
-                        if u != v && adj[u][v] {
+                for (u, row) in adj.iter().enumerate() {
+                    for (v, &linked) in row.iter().enumerate() {
+                        if u != v && linked {
                             acc += values[u];
                         }
                     }
@@ -269,9 +281,9 @@ fn oracle_sufficient_stats(
             }
             ErgmTerm::NodeInCov { values, .. } => {
                 let mut acc = 0.0_f64;
-                for u in 0..n {
-                    for v in 0..n {
-                        if u != v && adj[u][v] {
+                for (u, row) in adj.iter().enumerate() {
+                    for (v, &linked) in row.iter().enumerate() {
+                        if u != v && linked {
                             acc += values[v];
                         }
                     }
@@ -442,7 +454,7 @@ fn oracle_exact_mple(
     (theta, ses, log_pl)
 }
 
-fn build_clustered_homophily_graph(n: usize, seed: u64) -> (Graph, Vec<f64>, usize) {
+fn build_clustered_homophily_graph(n: usize, seed: u64) -> tg::Result<(Graph, Vec<f64>, usize)> {
     let groups: Vec<u16> = (0..n).map(|i| (i % 8) as u16).collect();
     let mut rng = seed;
     let cov: Vec<f64> = (0..n)
@@ -479,8 +491,8 @@ fn build_clustered_homophily_graph(n: usize, seed: u64) -> (Graph, Vec<f64>, usi
         }
     }
     let num_undir_edges = edges.len();
-    let g = tg::import_typed_edges(Some(n), &edges, Some(groups), false).unwrap();
-    (g, cov, num_undir_edges)
+    let g = tg::import_typed_edges(Some(n), &edges, Some(groups), false)?;
+    Ok((g, cov, num_undir_edges))
 }
 
 #[derive(Serialize)]
@@ -552,7 +564,7 @@ struct ErgmBenchmarkReport {
     precision_census: Vec<PrecisionTierCensus>,
 }
 
-fn main() {
+fn main() -> tg::Result<()> {
     println!("=== TideGraph Native 64B-CSR ERGM Accuracy & Large-Scale Benchmark ===");
 
     // ------------------------------------------------------------------------
@@ -596,8 +608,7 @@ fn main() {
             (u, v, 1.0, 1, (idx + 1) as i64)
         })
         .collect();
-    let g_flo =
-        tg::import_typed_edges(Some(n_flo), &typed_flo, Some(flo_factions.clone()), false).unwrap();
+    let g_flo = tg::import_typed_edges(Some(n_flo), &typed_flo, Some(flo_factions.clone()), false)?;
     let flo_terms = vec![
         ErgmTerm::Edges,
         ErgmTerm::Gwdegree { decay: 0.45 },
@@ -611,11 +622,10 @@ fn main() {
             values: flo_wealth,
         },
     ];
-    let mut flo_opts = ErgmFitOpts::new(flo_terms.clone());
-    flo_opts.method = ErgmMethod::Mple;
+    let mut flo_opts = ErgmFitOpts::new(flo_terms.clone(), ErgmMethod::Mple);
     flo_opts.neg_sample_ratio = 0;
     flo_opts.tol = 1e-12;
-    let (flo_fit, flo_ms) = median_ms(3, 15, || g_flo.ergm_fit(&flo_opts).unwrap());
+    let (flo_fit, flo_ms) = median_ms(3, 15, || g_flo.ergm_fit(&flo_opts))?;
     let or_obs_flo = oracle_sufficient_stats(n_flo, false, &adj_flo, &flo_terms, &flo_factions);
     let (or_th_flo, or_se_flo, or_lp_flo) =
         oracle_exact_mple(n_flo, false, &adj_flo, &flo_terms, &flo_factions);
@@ -668,8 +678,7 @@ fn main() {
             }
         }
     }
-    let g_dir =
-        tg::import_typed_edges(Some(n_dir), &typed_dir, Some(dir_types.clone()), true).unwrap();
+    let g_dir = tg::import_typed_edges(Some(n_dir), &typed_dir, Some(dir_types.clone()), true)?;
     let dir_terms = vec![
         ErgmTerm::Edges,
         ErgmTerm::Mutual,
@@ -685,11 +694,10 @@ fn main() {
             values: recv_cov,
         },
     ];
-    let mut dir_opts = ErgmFitOpts::new(dir_terms.clone());
-    dir_opts.method = ErgmMethod::Mple;
+    let mut dir_opts = ErgmFitOpts::new(dir_terms.clone(), ErgmMethod::Mple);
     dir_opts.neg_sample_ratio = 0;
     dir_opts.tol = 1e-12;
-    let (dir_fit, dir_ms) = median_ms(3, 15, || g_dir.ergm_fit(&dir_opts).unwrap());
+    let (dir_fit, dir_ms) = median_ms(3, 15, || g_dir.ergm_fit(&dir_opts))?;
     let or_obs_dir = oracle_sufficient_stats(n_dir, true, &adj_dir, &dir_terms, &dir_types);
     let (or_th_dir, or_se_dir, or_lp_dir) =
         oracle_exact_mple(n_dir, true, &adj_dir, &dir_terms, &dir_types);
@@ -822,7 +830,7 @@ fn main() {
         (0, 2, 1.0, 1, 4),
         (1, 3, 1.0, 1, 5),
     ];
-    let g_obs5 = tg::import_typed_edges(Some(n5), &obs5_edges, Some(nt5.clone()), false).unwrap();
+    let g_obs5 = tg::import_typed_edges(Some(n5), &obs5_edges, Some(nt5.clone()), false)?;
 
     let tnt_draws = 3_200_usize;
     let mut emp_mean5 = [0.0_f64; 3];
@@ -830,12 +838,12 @@ fn main() {
         let mut sopts = ErgmSimulateOpts::new(terms5.clone(), true_th5.to_vec());
         sopts.burn_in = 1_200;
         sopts.seed = 20_000 + s as u64;
-        let sg = g_obs5.ergm_simulate(&sopts).unwrap();
-        let csr = sg.as_csr().unwrap();
+        let sg = g_obs5.ergm_simulate(&sopts)?;
+        let csr = sg.as_csr()?;
         let mut adj = vec![vec![false; n5]; n5];
-        for u in 0..n5 {
+        for (u, row) in adj.iter_mut().enumerate() {
             for pos in (csr.indptr[u] as usize)..(csr.indptr[u + 1] as usize) {
-                adj[u][csr.indices[pos] as usize] = true;
+                row[csr.indices[pos] as usize] = true;
             }
         }
         let st = oracle_sufficient_stats(n5, false, &adj, &terms5, &nt5);
@@ -880,14 +888,15 @@ fn main() {
             }
             aug.swap(col, piv);
             let d = aug[col][col];
-            for k in col..4 {
-                aug[col][k] /= d;
+            for entry in &mut aug[col][col..] {
+                *entry /= d;
             }
-            for row in 0..3 {
+            let pivot = aug[col];
+            for (row, values) in aug.iter_mut().enumerate() {
                 if row != col {
-                    let f = aug[row][col];
-                    for k in col..4 {
-                        aug[row][k] -= f * aug[col][k];
+                    let f = values[col];
+                    for (value, factor) in values[col..].iter_mut().zip(&pivot[col..]) {
+                        *value -= f * factor;
                     }
                 }
             }
@@ -901,15 +910,14 @@ fn main() {
         exact_mle5[0] * obs_vec5[0] + exact_mle5[1] * obs_vec5[1] + exact_mle5[2] * obs_vec5[2]
             - ex_lk5;
 
-    let mut mcmle_opts = ErgmFitOpts::new(terms5.clone());
-    mcmle_opts.method = ErgmMethod::McmcMle;
+    let mut mcmle_opts = ErgmFitOpts::new(terms5.clone(), ErgmMethod::McmcMle);
     mcmle_opts.mcmc_phases = 7;
     mcmle_opts.mcmc_burn_in = 3_000;
     mcmle_opts.mcmc_samples = 3_200;
     mcmle_opts.mcmc_interval = 25;
     mcmle_opts.mcmc_chains = 8;
     mcmle_opts.seed = 2026;
-    let (mcmle_fit, mcmle_ms) = median_ms(1, 5, || g_obs5.ergm_fit(&mcmle_opts).unwrap());
+    let (mcmle_fit, mcmle_ms) = median_ms(1, 5, || g_obs5.ergm_fit(&mcmle_opts))?;
     let mcmle_th_err = (0..3).fold(0.0_f64, |m, k| {
         m.max((mcmle_fit.estimates[k].theta - exact_mle5[k]).abs())
     });
@@ -919,7 +927,7 @@ fn main() {
         .fold(0.0_f64, |m, e| m.max(e.mcmc_t_ratio.unwrap_or(0.0).abs()));
 
     // Measure TNT simulation throughput on N = 1,000 (100,000 proposals)
-    let (g1k_sim_base, cov1k_sim, _) = build_clustered_homophily_graph(1_000, 0x51A0_1000);
+    let (g1k_sim_base, cov1k_sim, _) = build_clustered_homophily_graph(1_000, 0x51A0_1000)?;
     let sim1k_terms = vec![
         ErgmTerm::Edges,
         ErgmTerm::Gwesp { decay: 0.5 },
@@ -935,7 +943,7 @@ fn main() {
     let mut sim1k_opts = ErgmSimulateOpts::new(sim1k_terms, vec![-5.2, 0.55, 1.10, -0.35]);
     sim1k_opts.burn_in = 100_000;
     sim1k_opts.start_from_observed = true;
-    let (_, sim1k_ms) = median_ms(1, 5, || g1k_sim_base.ergm_simulate(&sim1k_opts).unwrap());
+    let (_, sim1k_ms) = median_ms(1, 5, || g1k_sim_base.ergm_simulate(&sim1k_opts))?;
     let proposals_per_sec = 100_000.0 / (sim1k_ms / 1000.0);
 
     let partition_1024_oracle = PartitionOracleSummary {
@@ -969,7 +977,7 @@ fn main() {
     let mut ratio_conv_rows = Vec::new();
 
     for &n in &sizes {
-        let (g, cov, num_edges) = build_clustered_homophily_graph(n, 0xE46A_0000 + n as u64);
+        let (g, cov, num_edges) = build_clustered_homophily_graph(n, 0xE46A_0000 + n as u64)?;
         let terms = vec![
             ErgmTerm::Edges,
             ErgmTerm::Gwesp { decay: 0.5 },
@@ -986,12 +994,11 @@ fn main() {
         // Dense R/GLM design matrix memory: D rows * (4 float64 X + 1 float64 y + 1 float64 weight) = 48 bytes/dyad
         let dense_r_matrix_mb = (total_dyads as f64) * 48.0 / (1024.0 * 1024.0);
 
-        let mut samp_opts = ErgmFitOpts::new(terms.clone());
-        samp_opts.method = ErgmMethod::Mple;
+        let mut samp_opts = ErgmFitOpts::new(terms.clone(), ErgmMethod::Mple);
         samp_opts.neg_sample_ratio = 5;
         samp_opts.seed = 42;
         let runs = if n >= 50_000 { 3 } else { 5 };
-        let (samp_fit, samp_ms) = median_ms(1, runs, || g.ergm_fit(&samp_opts).unwrap());
+        let (samp_fit, samp_ms) = median_ms(1, runs, || g.ergm_fit(&samp_opts))?;
         let sampled_dyads = samp_fit.evaluated_dyads;
         // Streaming workspace threshold is 2,000,000 rows; cached uses `sampled_dyads * (4*8 + 12)` bytes, streaming uses < 0.05 MB!
         let sampled_workspace_mb = if (sampled_dyads as usize) <= 2_000_000 {
@@ -1001,27 +1008,25 @@ fn main() {
         };
 
         let (exact_ms_opt, speedup_opt, th_diff_opt) = if n <= 2_000 {
-            let mut ex_opts = ErgmFitOpts::new(terms.clone());
-            ex_opts.method = ErgmMethod::Mple;
+            let mut ex_opts = ErgmFitOpts::new(terms.clone(), ErgmMethod::Mple);
             ex_opts.neg_sample_ratio = 0;
-            let (ex_fit, ex_ms) = median_ms(1, 5, || g.ergm_fit(&ex_opts).unwrap());
+            let (ex_fit, ex_ms) = median_ms(1, 5, || g.ergm_fit(&ex_opts))?;
             let th_diff = (0..4).fold(0.0_f64, |m, k| {
                 m.max((samp_fit.estimates[k].theta - ex_fit.estimates[k].theta).abs())
             });
 
             if n == 2_000 {
                 for &ratio in &[2_usize, 5, 10, 20, 40] {
-                    let mut ropts = ErgmFitOpts::new(terms.clone());
-                    ropts.method = ErgmMethod::Mple;
+                    let mut ropts = ErgmFitOpts::new(terms.clone(), ErgmMethod::Mple);
                     ropts.neg_sample_ratio = ratio;
                     ropts.seed = 77;
-                    let (rfit, rms) = median_ms(1, 5, || g.ergm_fit(&ropts).unwrap());
+                    let (rfit, rms) = median_ms(1, 5, || g.ergm_fit(&ropts))?;
                     // Average ||theta_sampled - theta_exact||_inf over 11 independent seeds for smooth E[error]
                     let mut sum_diff = 0.0_f64;
                     for trial in 0_u64..11 {
                         let mut topts = ropts.clone();
                         topts.seed = 1_000 + trial * 97;
-                        let tfit = g.ergm_fit(&topts).unwrap();
+                        let tfit = g.ergm_fit(&topts)?;
                         let d = (0..4).fold(0.0_f64, |m, k| {
                             m.max((tfit.estimates[k].theta - ex_fit.estimates[k].theta).abs())
                         });
@@ -1121,8 +1126,53 @@ fn main() {
 
     let out_path = Path::new("benchmarks/results/latest_ergm_results.json");
     if let Some(parent) = out_path.parent() {
-        fs::create_dir_all(parent).unwrap();
+        fs::create_dir_all(parent)?;
     }
-    fs::write(out_path, serde_json::to_string_pretty(&report).unwrap()).unwrap();
+    fs::write(out_path, serde_json::to_string_pretty(&report)?)?;
     println!("Saved {}", out_path.display());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_or_empty_measurements_cannot_produce_a_report() {
+        assert!(median_ms(0, 0, || Ok(1)).is_err());
+        let mut calls = 0;
+        let result = median_ms(1, 3, || {
+            calls += 1;
+            if calls == 3 {
+                return Err(tg::Error::InvalidArgument("failed run".into()));
+            }
+            Ok(calls)
+        });
+        assert!(result.is_err());
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn explicit_triangle_and_directed_path_counts() {
+        let triangle = vec![
+            vec![false, true, true],
+            vec![true, false, true],
+            vec![true, true, false],
+        ];
+        let terms = [ErgmTerm::Edges, ErgmTerm::TwoStar, ErgmTerm::Triangles];
+        assert_eq!(
+            oracle_sufficient_stats(3, false, &triangle, &terms, &[0; 3]),
+            [3., 3., 1.]
+        );
+        let directed = vec![
+            vec![false, true, false],
+            vec![false, false, true],
+            vec![false; 3],
+        ];
+        let terms = [ErgmTerm::Edges, ErgmTerm::Mutual, ErgmTerm::TwoPath];
+        assert_eq!(
+            oracle_sufficient_stats(3, true, &directed, &terms, &[0; 3]),
+            [2., 0., 1.]
+        );
+    }
 }

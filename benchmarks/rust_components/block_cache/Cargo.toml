@@ -1,0 +1,14 @@
+[package]
+name = "tg-block-cache-probe"
+version = "0.1.0"
+publish = false
+edition = "2024"
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+
+[workspace]
+
+[dependencies]
+foyer-memory = "=0.22.3"
+lru = { version = "=0.19.2", default-features = false }
+serde_json = "1"

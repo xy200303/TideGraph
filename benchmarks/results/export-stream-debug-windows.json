@@ -1,0 +1,96 @@
+{
+  "platform": "Windows-10-10.0.26300-SP0",
+  "python": "3.11.0",
+  "pyarrow": "23.0.1",
+  "native_profile": "debug",
+  "runs": [
+    {
+      "format": "ipc",
+      "export_us": 150283,
+      "sha256": "0b41c998b38d218ef1ea02500a1d3446ef4714d6e23099f8dca51a8db34313c2",
+      "peak_before_bytes": 26955776,
+      "peak_after_bytes": 45383680,
+      "peak_increase_bytes": 18427904,
+      "output_bytes": 17400180
+    },
+    {
+      "format": "graphar",
+      "export_us": 5449583,
+      "sha256": "0b41c998b38d218ef1ea02500a1d3446ef4714d6e23099f8dca51a8db34313c2",
+      "peak_before_bytes": 26849280,
+      "peak_after_bytes": 49225728,
+      "peak_increase_bytes": 22376448,
+      "output_bytes": 1129623
+    },
+    {
+      "format": "csv",
+      "export_us": 187000,
+      "sha256": "e37c73f1f63597bf7fff22f4c235289a605e676335fc688d2252691bd66c9751",
+      "peak_before_bytes": 26943488,
+      "peak_after_bytes": 44945408,
+      "peak_increase_bytes": 18001920,
+      "output_bytes": 96
+    },
+    {
+      "format": "ipc",
+      "export_us": 152028,
+      "sha256": "0b41c998b38d218ef1ea02500a1d3446ef4714d6e23099f8dca51a8db34313c2",
+      "peak_before_bytes": 26869760,
+      "peak_after_bytes": 45281280,
+      "peak_increase_bytes": 18411520,
+      "output_bytes": 17400180
+    },
+    {
+      "format": "graphar",
+      "export_us": 5457686,
+      "sha256": "0b41c998b38d218ef1ea02500a1d3446ef4714d6e23099f8dca51a8db34313c2",
+      "peak_before_bytes": 26800128,
+      "peak_after_bytes": 49213440,
+      "peak_increase_bytes": 22413312,
+      "output_bytes": 1129623
+    },
+    {
+      "format": "csv",
+      "export_us": 196812,
+      "sha256": "e37c73f1f63597bf7fff22f4c235289a605e676335fc688d2252691bd66c9751",
+      "peak_before_bytes": 26857472,
+      "peak_after_bytes": 44863488,
+      "peak_increase_bytes": 18006016,
+      "output_bytes": 96
+    },
+    {
+      "format": "ipc",
+      "export_us": 152309,
+      "sha256": "0b41c998b38d218ef1ea02500a1d3446ef4714d6e23099f8dca51a8db34313c2",
+      "peak_before_bytes": 26820608,
+      "peak_after_bytes": 45133824,
+      "peak_increase_bytes": 18313216,
+      "output_bytes": 17400180
+    },
+    {
+      "format": "graphar",
+      "export_us": 5536346,
+      "sha256": "0b41c998b38d218ef1ea02500a1d3446ef4714d6e23099f8dca51a8db34313c2",
+      "peak_before_bytes": 26722304,
+      "peak_after_bytes": 49184768,
+      "peak_increase_bytes": 22462464,
+      "output_bytes": 1129623
+    },
+    {
+      "format": "csv",
+      "export_us": 196385,
+      "sha256": "e37c73f1f63597bf7fff22f4c235289a605e676335fc688d2252691bd66c9751",
+      "peak_before_bytes": 26894336,
+      "peak_after_bytes": 44863488,
+      "peak_increase_bytes": 17969152,
+      "output_bytes": 96
+    }
+  ],
+  "nodes": 8192,
+  "degree": 256,
+  "chunk_nodes": 128,
+  "output_nodes": 512,
+  "top": 7,
+  "threads": 2,
+  "materialize_bytes": 0
+}
