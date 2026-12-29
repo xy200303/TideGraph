@@ -37,6 +37,7 @@ else()
 endif()
 
 option(TIDEGRAPH_BUILD_FFI "Build libtidegraph_ffi from the Rust workspace with cargo" ${_tg_build_ffi_default})
+option(TIDEGRAPH_FFI_FLIGHT "Enable direct graph spaces and remote Workers in libtidegraph_ffi" OFF)
 option(TIDEGRAPH_FFI_GPU "Enable the Rust gpu feature (CUDA and wgpu kernels) in libtidegraph_ffi" OFF)
 option(TIDEGRAPH_FFI_POSTGRES "Enable the Rust postgres binary COPY connector feature in libtidegraph_ffi" OFF)
 option(TIDEGRAPH_FFI_REDB "Enable the Rust redb embedded MVCC metadata store feature in libtidegraph_ffi" OFF)
@@ -45,6 +46,7 @@ set(TIDEGRAPH_CARGO_TARGET "" CACHE STRING
     "Rust target triple passed to cargo --target; empty uses the host toolchain")
 set(TIDEGRAPH_CARGO_TARGET_DIR "${TIDEGRAPH_SOURCE_DIR}/target" CACHE PATH
     "cargo --target-dir; defaults to the workspace target directory so builds are shared")
+set(TIDEGRAPH_TEST_SERVER "" CACHE FILEPATH "Optional flight,redb tidegraphd for loopback tests")
 option(TIDEGRAPH_BUILD_TESTS "Build the C and C++ smoke tests" ${PROJECT_IS_TOP_LEVEL})
 option(TIDEGRAPH_BUILD_EXAMPLES "Build the examples" ${PROJECT_IS_TOP_LEVEL})
 
@@ -92,6 +94,9 @@ if(TIDEGRAPH_BUILD_FFI)
   endif()
 
   set(_tg_ffi_features "")
+  if(TIDEGRAPH_FFI_FLIGHT)
+    list(APPEND _tg_ffi_features "tg-ffi/flight")
+  endif()
   if(TIDEGRAPH_FFI_GPU)
     list(APPEND _tg_ffi_features "tg-ffi/gpu")
   endif()
@@ -112,7 +117,7 @@ if(TIDEGRAPH_BUILD_FFI)
 
   # cargo decides what to rebuild, so the step always runs and is a no-op when up to date.
   add_custom_target(tidegraph_ffi_cargo ALL
-    COMMAND "${CARGO_EXECUTABLE}" build -p tg-ffi --release
+    COMMAND "${CARGO_EXECUTABLE}" build -p tg-ffi --release --locked
             --target-dir "${TIDEGRAPH_CARGO_TARGET_DIR}"
             ${_tg_cargo_target_args} ${_tg_cargo_feature_args}
     WORKING_DIRECTORY "${TIDEGRAPH_SOURCE_DIR}"
@@ -137,12 +142,24 @@ else()
   # Prebuilt library, for example from a release archive or a system package.
   find_path(TIDEGRAPH_FFI_INCLUDE_DIR tidegraph.h REQUIRED)
   find_library(TIDEGRAPH_FFI_LIBRARY NAMES tidegraph_ffi tidegraph_ffi.dll REQUIRED)
-  add_library(tidegraph_ffi UNKNOWN IMPORTED GLOBAL)
+  if(WIN32)
+    # Install the runtime DLL in bin and the import library in lib. A .lib
+    # alone cannot be loaded at runtime by a downstream find_package client.
+    get_filename_component(_tg_link_dir "${TIDEGRAPH_FFI_LIBRARY}" DIRECTORY)
+    find_file(TIDEGRAPH_FFI_DLL NAMES tidegraph_ffi.dll
+              HINTS "${_tg_link_dir}" "${_tg_link_dir}/../bin" REQUIRED)
+    get_filename_component(_tg_ffi_location "${TIDEGRAPH_FFI_DLL}" ABSOLUTE)
+    get_filename_component(_tg_ffi_implib "${TIDEGRAPH_FFI_LIBRARY}" ABSOLUTE)
+    add_library(tidegraph_ffi SHARED IMPORTED GLOBAL)
+    set_target_properties(tidegraph_ffi PROPERTIES IMPORTED_IMPLIB "${_tg_ffi_implib}")
+  else()
+    get_filename_component(_tg_ffi_location "${TIDEGRAPH_FFI_LIBRARY}" ABSOLUTE)
+    set(_tg_ffi_implib "")
+    add_library(tidegraph_ffi UNKNOWN IMPORTED GLOBAL)
+  endif()
   set_target_properties(tidegraph_ffi PROPERTIES
-    IMPORTED_LOCATION "${TIDEGRAPH_FFI_LIBRARY}"
+    IMPORTED_LOCATION "${_tg_ffi_location}"
     INTERFACE_INCLUDE_DIRECTORIES "${TIDEGRAPH_FFI_INCLUDE_DIR}")
-  get_filename_component(_tg_ffi_location "${TIDEGRAPH_FFI_LIBRARY}" ABSOLUTE)
-  set(_tg_ffi_implib "")
   set(_tg_c_include_dir "${TIDEGRAPH_FFI_INCLUDE_DIR}")
 endif()
 

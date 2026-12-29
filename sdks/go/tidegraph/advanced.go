@@ -156,9 +156,6 @@ func (v *VectorSet) BuildCosineKNNF16(ctx context.Context, opts BuildOptions) (*
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if opts.TopK <= 0 {
-		opts.TopK = 32
-	}
 	v.mu.RLock()
 	defer v.mu.RUnlock()
 	if v.closed {
@@ -184,12 +181,21 @@ func (v *VectorSet) Close() error {
 	return nil
 }
 
+// RuleBuildOptions selects execution and publication. OutDir requests a new
+// disk-backed GraphAr snapshot. WorkDir enables resume and requires OutDir.
+// The rule JSON owns the threshold, Top-K and tile dimensions.
+type RuleBuildOptions struct {
+	Engine  Engine
+	OutDir  string
+	WorkDir string
+}
+
 // BuildFromKernelJSON constructs a Graph from JSON-encoded `NodeFeatureTable` and `EdgeKernelSpec`.
-func BuildFromKernelJSON(ctx context.Context, nodesJSON, specJSON string, engine Engine) (*Graph, error) {
+func BuildFromKernelJSON(ctx context.Context, nodesJSON, specJSON string, opts RuleBuildOptions) (*Graph, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	raw, err := ffi.BuildFromKernelJSON(nodesJSON, specJSON, int(engine))
+	raw, err := ffi.BuildFromKernelJSON(nodesJSON, specJSON, int(opts.Engine), opts.OutDir, opts.WorkDir)
 	if err != nil {
 		return nil, wrapErr(err)
 	}

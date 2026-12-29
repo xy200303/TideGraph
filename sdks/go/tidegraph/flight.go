@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"strconv"
 	"strings"
 	"sync"
@@ -97,21 +98,48 @@ type Client struct {
 	closed bool
 }
 
+// Do not include addresses, dial options or tokens in formatted diagnostics.
+func (ClientConfig) String() string     { return "tidegraph.ClientConfig{redacted}" }
+func (c ClientConfig) GoString() string { return c.String() }
+func (*Client) String() string          { return "tidegraph.Client{redacted}" }
+func (c *Client) GoString() string      { return c.String() }
+
 func normalizeDialAddr(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	for _, prefix := range []string{"http://", "https://", "grpc://", "flight://", "tcp://"} {
-		if strings.HasPrefix(trimmed, prefix) {
-			return strings.TrimPrefix(trimmed, prefix)
+	addr := strings.TrimSpace(raw)
+	if scheme, authority, ok := strings.Cut(addr, "://"); ok {
+		switch scheme {
+		case "http", "grpc", "flight", "tcp":
+			addr = authority
+		default:
+			return ""
 		}
 	}
-	return trimmed
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || host == "" {
+		return ""
+	}
+	if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+		return ""
+	}
+	if strings.HasPrefix(addr, "[") {
+		if !strings.Contains(host, ":") || net.ParseIP(host) == nil {
+			return ""
+		}
+	} else {
+		for _, c := range host {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_') {
+				return ""
+			}
+		}
+	}
+	return addr
 }
 
 // Dial opens a unified single-port `CGO_ENABLED=0` gRPC + Apache Arrow Flight client connection to `tidegraphd`.
 func Dial(cfg ClientConfig) (*Client, error) {
 	addr := normalizeDialAddr(cfg.Addr)
 	if addr == "" {
-		return nil, fmt.Errorf("%w: ClientConfig.Addr must not be empty", ErrInvalidConfig)
+		return nil, fmt.Errorf("%w: ClientConfig.Addr requires host:port without credentials, path or query. Configure TLS via DialOpts", ErrInvalidConfig)
 	}
 	maxBytes := cfg.MaxMsgBytes
 	if maxBytes <= 0 {
@@ -171,33 +199,95 @@ func (c *Client) authCtx(ctx context.Context) (flight.Client, context.Context, e
 	return c.client, ctx, nil
 }
 
+// ArrowImportOptions describes an Arrow Flight upload. The server selects storage
+// in auto mode. Append only accepts column names, sequence and host limit.
+type ArrowImportOptions struct {
+	Directed              bool    `json:"directed"`
+	Append                bool    `json:"append"`
+	SeqID                 *int64  `json:"seq_id,omitempty"`
+	Mode                  string  `json:"mode,omitempty"`
+	ChunkNodes            *uint64 `json:"chunk_nodes,omitempty"`
+	NumNodes              *uint64 `json:"num_nodes_hint,omitempty"`
+	HostLimitBytes        *uint64 `json:"host_limit_bytes,omitempty"`
+	ScratchLimitBytes     *uint64 `json:"scratch_limit_bytes,omitempty"`
+	RetainExtraProperties *bool   `json:"retain_extra_properties,omitempty"`
+	SrcCol                string  `json:"src_col,omitempty"`
+	DstCol                string  `json:"dst_col,omitempty"`
+	WeightCol             string  `json:"weight_col,omitempty"`
+	TimestampCol          string  `json:"timestamp_col,omitempty"`
+	EdgeTypeCol           string  `json:"edge_type_col,omitempty"`
+	EdgeSeqIDCol          string  `json:"edge_seq_id_col,omitempty"`
+}
+
 // PutArrowRecords streams pre-built Apache Arrow `RecordBatch`es to `tidegraphd` via `DoPut`
-// to mount, replace, or incrementally append (`appendDelta == true`) edges on `spaceID`.
+// to mount, replace, or incrementally append edges on `spaceID`.
 func (c *Client) PutArrowRecords(
 	ctx context.Context,
 	spaceID string,
-	directed bool,
-	appendDelta bool,
+	opts ArrowImportOptions,
 	schema *arrow.Schema,
 	records []arrow.Record,
 ) (SpaceInfo, error) {
-	if strings.TrimSpace(spaceID) == "" || schema == nil {
+	if strings.TrimSpace(spaceID) == "" || schema == nil || len(records) == 0 {
 		return SpaceInfo{}, ErrInvalidConfig
 	}
+	var rows uint64
+	for _, rec := range records {
+		if rec == nil || !schema.Equal(rec.Schema()) || rec.NumRows() < 0 || ^uint64(0)-rows < uint64(rec.NumRows()) {
+			return SpaceInfo{}, ErrInvalidConfig
+		}
+		rows += uint64(rec.NumRows())
+	}
+	reader, err := array.NewRecordReader(schema, records)
+	if err != nil {
+		return SpaceInfo{}, err
+	}
+	defer reader.Release()
+	return c.PutArrowReader(ctx, spaceID, opts, reader, rows)
+}
+
+// PutArrowReader borrows a forward-only reader. The caller releases it after
+// return. expectedRows counts input rows before undirected expansion. An empty
+// graph needs a zero-row batch so the server can validate the column layout.
+func (c *Client) PutArrowReader(
+	ctx context.Context,
+	spaceID string,
+	opts ArrowImportOptions,
+	reader array.RecordReader,
+	expectedRows uint64,
+) (SpaceInfo, error) {
+	if strings.TrimSpace(spaceID) == "" || reader == nil || reader.Schema() == nil {
+		return SpaceInfo{}, ErrInvalidConfig
+	}
+	cmdBytes, err := json.Marshal(struct {
+		ArrowImportOptions
+		Name         string `json:"name"`
+		ExpectedRows uint64 `json:"expected_rows"`
+	}{opts, spaceID, expectedRows})
+	if err != nil {
+		return SpaceInfo{}, err
+	}
+	info, err := c.putArrow(ctx, spaceID, cmdBytes, reader, expectedRows)
+	if err != nil {
+		return SpaceInfo{}, err
+	}
+	if (!opts.Append && info.Directed != opts.Directed) || (opts.SeqID != nil && info.AppliedSeq != *opts.SeqID) {
+		return SpaceInfo{}, fmt.Errorf("unexpected graph upload receipt")
+	}
+	return info, nil
+}
+
+func (c *Client) putArrow(
+	ctx context.Context, spaceID string, cmdBytes []byte, reader array.RecordReader, expectedRows uint64,
+) (SpaceInfo, error) {
+	schema := reader.Schema()
 	cl, rpcCtx, err := c.authCtx(ctx)
 	if err != nil {
 		return SpaceInfo{}, err
 	}
+	rpcCtx, cancel := context.WithCancel(rpcCtx)
+	defer cancel()
 	putStream, err := cl.DoPut(rpcCtx)
-	if err != nil {
-		return SpaceInfo{}, err
-	}
-
-	cmdBytes, err := json.Marshal(map[string]any{
-		"name":     spaceID,
-		"directed": directed,
-		"append":   appendDelta,
-	})
 	if err != nil {
 		return SpaceInfo{}, err
 	}
@@ -207,11 +297,54 @@ func (c *Client) PutArrowRecords(
 		Type: flight.DescriptorCMD,
 		Cmd:  cmdBytes,
 	})
-	for _, rec := range records {
-		if err := writer.Write(rec); err != nil {
-			_ = writer.Close()
-			return SpaceInfo{}, err
+	// Closing the IPC writer does not close the gRPC request. Only signal
+	// transport EOF after the producer confirms successful completion.
+	abort := func(err error) (SpaceInfo, error) {
+		cancel()
+		_ = writer.Close()
+		return SpaceInfo{}, err
+	}
+	// A producer may still fail after yielding all expected rows. Keep the
+	// completing page alive across Next and never send it on that path.
+	remaining := expectedRows
+	var last arrow.Record
+	for {
+		if err := rpcCtx.Err(); err != nil {
+			return abort(err)
 		}
+		if !reader.Next() {
+			break
+		}
+		rec := reader.Record()
+		if rec == nil || !schema.Equal(rec.Schema()) || rec.NumRows() < 0 || uint64(rec.NumRows()) > remaining {
+			return abort(ErrInvalidConfig)
+		}
+		remaining -= uint64(rec.NumRows())
+		if remaining == 0 {
+			if last == nil {
+				rec.Retain()
+				defer rec.Release()
+				last = rec
+			}
+			continue
+		}
+		if rec.NumRows() > 0 {
+			if err := writer.Write(rec); err != nil {
+				return abort(err)
+			}
+		}
+	}
+	if err := reader.Err(); err != nil {
+		return abort(err)
+	}
+	if last == nil || remaining != 0 {
+		return abort(ErrInvalidConfig)
+	}
+	if err := rpcCtx.Err(); err != nil {
+		return abort(err)
+	}
+	if err := writer.Write(last); err != nil {
+		return abort(err)
 	}
 	if err := writer.Close(); err != nil {
 		return SpaceInfo{}, err
@@ -221,16 +354,21 @@ func (c *Client) PutArrowRecords(
 	}
 
 	putRes, err := putStream.Recv()
-	if err != nil && err != io.EOF {
+	if err != nil {
 		return SpaceInfo{}, err
 	}
-	_, _ = putStream.Recv()
-
-	var info SpaceInfo
-	if putRes != nil && len(putRes.GetAppMetadata()) > 0 {
-		if err := json.Unmarshal(putRes.GetAppMetadata(), &info); err != nil {
-			return SpaceInfo{}, err
+	if _, err = putStream.Recv(); err != io.EOF {
+		if err == nil {
+			err = fmt.Errorf("unexpected extra DoPut response")
 		}
+		return SpaceInfo{}, err
+	}
+	var info SpaceInfo
+	if err = json.Unmarshal(putRes.GetAppMetadata(), &info); err != nil {
+		return SpaceInfo{}, err
+	}
+	if info.SpaceID != spaceID {
+		return SpaceInfo{}, fmt.Errorf("unexpected DoPut graph identity")
 	}
 	return info, nil
 }
@@ -244,6 +382,11 @@ func (c *Client) PutEdges(
 	directed bool,
 	appendDelta bool,
 ) (SpaceInfo, error) {
+	return c.PutEdgesWithOptions(ctx, spaceID, edges, ArrowImportOptions{Directed: directed, Append: appendDelta})
+}
+
+// PutEdgesWithOptions uses the same upload protocol as PutArrowRecords.
+func (c *Client) PutEdgesWithOptions(ctx context.Context, spaceID string, edges []Edge, opts ArrowImportOptions) (SpaceInfo, error) {
 	mem := memory.DefaultAllocator
 	schema := arrow.NewSchema([]arrow.Field{
 		{Name: "src", Type: arrow.PrimitiveTypes.Uint32, Nullable: false},
@@ -277,7 +420,7 @@ func (c *Client) PutEdges(
 	rec := array.NewRecord(schema, []arrow.Array{srcArr, dstArr, wtArr}, int64(len(edges)))
 	defer rec.Release()
 
-	return c.PutArrowRecords(ctx, spaceID, directed, appendDelta, schema, []arrow.Record{rec})
+	return c.PutArrowRecords(ctx, spaceID, opts, schema, []arrow.Record{rec})
 }
 
 // QueryRecordReader executes an arbitrary JSON query ticket via `DoGet` and returns a streaming
@@ -1328,197 +1471,6 @@ func (c *Client) SteinerTree(ctx context.Context, spaceID string, terminals []ui
 		return nil, err
 	}
 	return sub.Edges, nil
-}
-
-// ERGMFit executes remote Exponential Random Graph Model parameter inference (`op="ergm_fit"`) via Arrow Flight.
-func (c *Client) ERGMFit(ctx context.Context, spaceID string, opts ERGMFitOptions, roaringMask []byte, engine string) (ERGMFitResult, error) {
-	t := map[string]any{
-		"graph": spaceID,
-		"op":    "ergm_fit",
-		"spec":  opts,
-	}
-	if engine != "" {
-		t["engine"] = engine
-	}
-	if len(roaringMask) > 0 {
-		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)
-	}
-	rawTicket, err := json.Marshal(t)
-	if err != nil {
-		return ERGMFitResult{}, err
-	}
-	rdr, err := c.QueryRecordReader(ctx, rawTicket)
-	if err != nil {
-		return ERGMFitResult{}, err
-	}
-	defer rdr.Release()
-
-	meta := rdr.Schema().Metadata()
-	findStr := func(key string) string {
-		if idx := meta.FindKey(key); idx >= 0 {
-			return meta.Values()[idx]
-		}
-		return ""
-	}
-	res := ERGMFitResult{
-		MethodUsed:        findStr("method_used"),
-		IsApproximate:     findStr("is_approximate") == "true",
-		PrecisionNote:     findStr("precision_note"),
-		Converged:         findStr("converged") == "true",
-		DegeneracyWarning: findStr("degeneracy_warning") == "true",
-	}
-	res.LogLikelihood, _ = strconv.ParseFloat(findStr("log_likelihood"), 64)
-	res.AIC, _ = strconv.ParseFloat(findStr("aic"), 64)
-	res.BIC, _ = strconv.ParseFloat(findStr("bic"), 64)
-	res.NumNodes, _ = strconv.Atoi(findStr("num_nodes"))
-	res.NumEdges, _ = strconv.Atoi(findStr("num_edges"))
-	res.EvaluatedDyads, _ = strconv.ParseUint(findStr("evaluated_dyads"), 10, 64)
-	if it, pErr := strconv.ParseUint(findStr("iterations"), 10, 32); pErr == nil {
-		res.Iterations = uint32(it)
-	}
-
-	for rdr.Next() {
-		rec := rdr.Record()
-		if rec.NumCols() < 7 {
-			return ERGMFitResult{}, fmt.Errorf("tidegraph flight: unexpected ergm_fit cols %d", rec.NumCols())
-		}
-		termCol, ok0 := rec.Column(0).(*array.String)
-		thCol, ok1 := rec.Column(1).(*array.Float64)
-		seCol, ok2 := rec.Column(2).(*array.Float64)
-		zCol, ok3 := rec.Column(3).(*array.Float64)
-		pCol, ok4 := rec.Column(4).(*array.Float64)
-		obsCol, ok5 := rec.Column(5).(*array.Float64)
-		trCol, ok6 := rec.Column(6).(*array.Float64)
-		if !ok0 || !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 {
-			return ERGMFitResult{}, fmt.Errorf("tidegraph flight: unexpected ergm_fit schema %s", rec.Schema())
-		}
-		var lag1Col, essCol *array.Float64
-		if rec.NumCols() >= 9 {
-			lag1Col, _ = rec.Column(7).(*array.Float64)
-			essCol, _ = rec.Column(8).(*array.Float64)
-		}
-		n := int(rec.NumRows())
-		for i := 0; i < n; i++ {
-			var trPtr, lag1Ptr, essPtr *float64
-			if !trCol.IsNull(i) {
-				v := trCol.Value(i)
-				trPtr = &v
-			}
-			if lag1Col != nil && !lag1Col.IsNull(i) {
-				v := lag1Col.Value(i)
-				lag1Ptr = &v
-			}
-			if essCol != nil && !essCol.IsNull(i) {
-				v := essCol.Value(i)
-				essPtr = &v
-			}
-			res.Estimates = append(res.Estimates, ERGMTermEstimate{
-				Name:             termCol.Value(i),
-				Theta:            thCol.Value(i),
-				StdError:         seCol.Value(i),
-				ZScore:           zCol.Value(i),
-				PValue:           pCol.Value(i),
-				ObservedStat:     obsCol.Value(i),
-				MCMCTRatio:       trPtr,
-				MCMCLag1Autocorr: lag1Ptr,
-				MCMCESS:          essPtr,
-			})
-		}
-	}
-	if err := rdr.Err(); err != nil {
-		return ERGMFitResult{}, err
-	}
-	return res, nil
-}
-
-// ERGMGof executes remote parallel Tie-No-Tie Monte Carlo Goodness-of-Fit diagnostics (`op="ergm_gof"`) via Arrow Flight.
-func (c *Client) ERGMGof(ctx context.Context, spaceID string, opts ERGMGofOptions, roaringMask []byte, engine string) (ERGMGofResult, error) {
-	t := map[string]any{
-		"graph": spaceID,
-		"op":    "ergm_gof",
-		"spec":  opts,
-	}
-	if engine != "" {
-		t["engine"] = engine
-	}
-	if len(roaringMask) > 0 {
-		t["roaring_mask_hex"] = hex.EncodeToString(roaringMask)
-	}
-	rawTicket, err := json.Marshal(t)
-	if err != nil {
-		return ERGMGofResult{}, err
-	}
-	rdr, err := c.QueryRecordReader(ctx, rawTicket)
-	if err != nil {
-		return ERGMGofResult{}, err
-	}
-	defer rdr.Release()
-
-	meta := rdr.Schema().Metadata()
-	findStr := func(key string) string {
-		if idx := meta.FindKey(key); idx >= 0 {
-			return meta.Values()[idx]
-		}
-		return ""
-	}
-	res := ERGMGofResult{
-		IsDirected:    findStr("is_directed") == "true",
-		IsApproximate: findStr("is_approximate") == "true",
-		PrecisionNote: findStr("precision_note"),
-	}
-	res.NSim, _ = strconv.Atoi(findStr("nsim"))
-	res.BurnIn, _ = strconv.Atoi(findStr("burn_in"))
-	res.Interval, _ = strconv.Atoi(findStr("interval"))
-	res.NumNodes, _ = strconv.Atoi(findStr("num_nodes"))
-	res.NumEdges, _ = strconv.Atoi(findStr("num_edges"))
-	res.MaxModelAbsTRatio, _ = strconv.ParseFloat(findStr("max_model_abs_t_ratio"), 64)
-	res.MinPValue, _ = strconv.ParseFloat(findStr("min_p_value"), 64)
-	res.PassRate05, _ = strconv.ParseFloat(findStr("pass_rate_05"), 64)
-
-	for rdr.Next() {
-		rec := rdr.Record()
-		if rec.NumCols() < 13 {
-			return ERGMGofResult{}, fmt.Errorf("tidegraph flight: unexpected ergm_gof cols %d", rec.NumCols())
-		}
-		catCol, ok0 := rec.Column(0).(*array.String)
-		lblCol, ok1 := rec.Column(1).(*array.String)
-		idxCol, ok2 := rec.Column(2).(*array.Uint32)
-		obsCol, ok3 := rec.Column(3).(*array.Float64)
-		meanCol, ok4 := rec.Column(4).(*array.Float64)
-		sdCol, ok5 := rec.Column(5).(*array.Float64)
-		minCol, ok6 := rec.Column(6).(*array.Float64)
-		q025Col, ok7 := rec.Column(7).(*array.Float64)
-		medCol, ok8 := rec.Column(8).(*array.Float64)
-		q975Col, ok9 := rec.Column(9).(*array.Float64)
-		maxCol, ok10 := rec.Column(10).(*array.Float64)
-		zCol, ok11 := rec.Column(11).(*array.Float64)
-		pCol, ok12 := rec.Column(12).(*array.Float64)
-		if !ok0 || !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 || !ok7 || !ok8 || !ok9 || !ok10 || !ok11 || !ok12 {
-			return ERGMGofResult{}, fmt.Errorf("tidegraph flight: unexpected ergm_gof schema %s", rec.Schema())
-		}
-		n := int(rec.NumRows())
-		for i := 0; i < n; i++ {
-			res.Bins = append(res.Bins, ERGMGofBin{
-				Category:  catCol.Value(i),
-				Label:     lblCol.Value(i),
-				BinIndex:  idxCol.Value(i),
-				Observed:  obsCol.Value(i),
-				SimMean:   meanCol.Value(i),
-				SimSD:     sdCol.Value(i),
-				SimMin:    minCol.Value(i),
-				SimQ025:   q025Col.Value(i),
-				SimMedian: medCol.Value(i),
-				SimQ975:   q975Col.Value(i),
-				SimMax:    maxCol.Value(i),
-				ZScore:    zCol.Value(i),
-				PValue:    pCol.Value(i),
-			})
-		}
-	}
-	if err := rdr.Err(); err != nil {
-		return ERGMGofResult{}, err
-	}
-	return res, nil
 }
 
 // Close closes the underlying unified gRPC + Arrow Flight connection idempotently.

@@ -26,7 +26,7 @@ func TestLocalAPIRequiresCgoBuild(t *testing.T) {
 	if _, err := ImportCSR(ctx, 2, []int64{0, 1, 1}, []uint32{1, 0}, []float32{1, 1}); !errors.Is(err, ErrCgoNotEnabledBuild) {
 		t.Fatalf("ImportCSR error = %v, want ErrCgoNotEnabledBuild", err)
 	}
-	if _, err := LoadFeaturesCSV(ctx, "features.csv", FeatureCSVOptions{HasHeader: true}); !errors.Is(err, ErrCgoNotEnabledBuild) {
+	if _, err := LoadFeaturesCSV(ctx, "features.csv", FeatureLoadOptions{HasHeader: true}); !errors.Is(err, ErrCgoNotEnabledBuild) {
 		t.Fatalf("LoadFeaturesCSV error = %v, want ErrCgoNotEnabledBuild", err)
 	}
 	if _, err := ImportPG(ctx, "host=127.0.0.1", "SELECT 0, 1", true); !errors.Is(err, ErrCgoNotEnabledBuild) {
@@ -35,11 +35,11 @@ func TestLocalAPIRequiresCgoBuild(t *testing.T) {
 	if _, err := ImportPGWithOptions(ctx, "host=127.0.0.1", "SELECT 0, 1", PGEdgeOptions{Directed: true}); !errors.Is(err, ErrCgoNotEnabledBuild) {
 		t.Fatalf("ImportPGWithOptions error = %v, want ErrCgoNotEnabledBuild", err)
 	}
-	if _, err := ScanPG(ctx, "host=127.0.0.1", "SELECT 0, 1", PGEdgeOptions{}); !errors.Is(err, ErrCgoNotEnabledBuild) {
-		t.Fatalf("ScanPG error = %v, want ErrCgoNotEnabledBuild", err)
+	if _, err := PreflightPG(ctx, "host=127.0.0.1", "SELECT 0, 1", PGEdgeOptions{}, 0); !errors.Is(err, ErrCgoNotEnabledBuild) {
+		t.Fatalf("PreflightPG error = %v, want ErrCgoNotEnabledBuild", err)
 	}
-	if _, err := ScanPGWithOptions(ctx, "host=127.0.0.1", "SELECT 0, 1", PGEdgeOptions{}); !errors.Is(err, ErrCgoNotEnabledBuild) {
-		t.Fatalf("ScanPGWithOptions error = %v, want ErrCgoNotEnabledBuild", err)
+	if _, err := ImportPGWithOptions(ctx, "host=127.0.0.1", "SELECT 0, 1", PGEdgeOptions{Mode: "lazy"}); !errors.Is(err, ErrCgoNotEnabledBuild) {
+		t.Fatalf("ImportPGWithOptions error = %v, want ErrCgoNotEnabledBuild", err)
 	}
 	if _, err := LoadVectorsPG(ctx, "host=127.0.0.1", "SELECT id, emb FROM docs"); !errors.Is(err, ErrCgoNotEnabledBuild) {
 		t.Fatalf("LoadVectorsPG error = %v, want ErrCgoNotEnabledBuild", err)

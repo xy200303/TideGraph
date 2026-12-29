@@ -1,7 +1,10 @@
 package tidegraph
 
 import (
+	"errors"
+	"fmt"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -31,5 +34,26 @@ func TestNormalizeDialAddr(t *testing.T) {
 		if got := normalizeDialAddr(raw); got != want {
 			t.Fatalf("normalizeDialAddr(%q) = %q, want %q", raw, got, want)
 		}
+	}
+}
+
+func TestDialRejectsDowngradeAndRedactsCredentials(t *testing.T) {
+	for _, addr := range []string{
+		"https://hidden-marker:7687", "grpcs://hidden-marker:7687",
+		"http://user:hidden-marker@localhost:7687", "host:7687?token=hidden-marker",
+		"host:7687/hidden-marker", "hidden-marker:65536", "[::1]:7687#hidden-marker",
+	} {
+		cfg := ClientConfig{Addr: addr, Token: "private-token-421"}
+		conn, err := Dial(cfg)
+		if !errors.Is(err, ErrInvalidConfig) || conn != nil {
+			t.Fatal("invalid authority accepted")
+		}
+		text := fmt.Sprintf("%v %+v %#v %v", cfg, cfg, cfg, err)
+		if strings.Contains(text, "hidden-marker") || strings.Contains(text, cfg.Token) {
+			t.Fatal("private data in diagnostics")
+		}
+	}
+	if normalizeDialAddr("flight://[::1]:7687") != "[::1]:7687" || normalizeDialAddr("worker_1:7687") != "worker_1:7687" {
+		t.Fatal("invalid authority normalization")
 	}
 }

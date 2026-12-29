@@ -86,6 +86,24 @@ func (g *Graph) Close() error {
 	return nil
 }
 
+// EdgeCounts describes the primary graph adjacency in one snapshot.
+type EdgeCounts struct {
+	Entries   int
+	Logical   int
+	SelfLoops int
+}
+
+// EdgeCounts includes each parallel edge and each loop in the logical count.
+func (g *Graph) EdgeCounts(ctx context.Context) (EdgeCounts, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return EdgeCounts{}, err
+	}
+	defer unlock()
+	entries, logical, loops, err := ffi.GraphEdgeCounts(ptr)
+	return EdgeCounts{Entries: entries, Logical: logical, SelfLoops: loops}, wrapErr(err)
+}
+
 // NumNodes returns the number of vertices in the graph in O(1).
 func (g *Graph) NumNodes() int { return g.Nodes }
 
@@ -323,8 +341,8 @@ func (g *Graph) SetNodeTypes(ctx context.Context, updates []NodeTypeUpdate) erro
 	return wrapErr(ffi.GraphSetNodeTypes(ptr, nodeTypesToFFI(updates)))
 }
 
-// ContextSubgraphJSON executes local anti-context-explosion `ContextSubgraph` retrieval from JSON options,
-// returning `(resultJSON, inducedSubgraph, error)`.
+// ContextSubgraphJSON ranks the neighborhood of the supplied anchors.
+// JSON options may specify engine. The caller must close the returned graph.
 func (g *Graph) ContextSubgraphJSON(ctx context.Context, optsJSON string) (string, *Graph, error) {
 	ptr, unlock, err := g.access(ctx)
 	if err != nil {
@@ -338,8 +356,8 @@ func (g *Graph) ContextSubgraphJSON(ctx context.Context, optsJSON string) (strin
 	return resJSON, newGraph(rawSub), nil
 }
 
-// CausalSubgraphJSON executes local cross-hop monotonic temporal `CausalSubgraph` retrieval from JSON options,
-// returning `(resultJSON, inducedSubgraph, error)`.
+// CausalSubgraphJSON follows paths in the requested temporal order.
+// JSON options may specify engine. The caller must close the returned graph.
 func (g *Graph) CausalSubgraphJSON(ctx context.Context, optsJSON string) (string, *Graph, error) {
 	ptr, unlock, err := g.access(ctx)
 	if err != nil {
@@ -361,6 +379,35 @@ func (g *Graph) RemoveEdges(ctx context.Context, edges []Edge) error {
 	}
 	defer unlock()
 	if err := ffi.GraphRemoveEdges(ptr, edgesToFFI(edges)); err != nil {
+		return wrapErr(err)
+	}
+	return g.refreshLocked()
+}
+
+// RemoveEdgesByID takes an Arrow C struct<src:uint32,dst:uint32,edge_seq_id:int64>.
+// The caller owns the schema. Release the array only if its release callback remains set.
+// Use unique nonzero identities, passing each undirected occurrence once.
+func (g *Graph) RemoveEdgesByID(ctx context.Context, batchArray, batchSchema unsafe.Pointer) error {
+	ptr, unlock, err := g.accessMut(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := ffi.GraphRemoveEdgesByID(ptr, batchArray, batchSchema); err != nil {
+		return wrapErr(err)
+	}
+	return g.refreshLocked()
+}
+
+// CompactDisk writes a fresh IPC prefix and moves this graph to the new generation.
+// Other readers retain their original view, and the caller owns the output files.
+func (g *Graph) CompactDisk(ctx context.Context, ipcPath string) error {
+	ptr, unlock, err := g.accessMut(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := ffi.GraphCompactDisk(ctx, ptr, ipcPath); err != nil {
 		return wrapErr(err)
 	}
 	return g.refreshLocked()
@@ -758,14 +805,44 @@ func (g *Graph) ClusteringCoefficient(ctx context.Context, engine Engine) ([]flo
 	return cc, wrapErr(err)
 }
 
-// MST returns a minimum spanning forest as edges.
-func (g *Graph) MST(ctx context.Context, engine Engine) ([]Edge, error) {
+type MSTAlgorithm string
+
+const (
+	MSTDefault MSTAlgorithm = ""
+	MSTBoruvka MSTAlgorithm = "boruvka"
+	MSTKruskal MSTAlgorithm = "kruskal"
+)
+
+// ExplainMSTJSON returns the selected kernel and memory estimates without solving.
+func (g *Graph) ExplainMSTJSON(ctx context.Context, engine Engine, algorithm MSTAlgorithm) (string, error) {
+	ptr, unlock, err := g.access(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	raw, err := ffi.GraphExplainMST(ptr, int(engine), string(algorithm))
+	return raw, wrapErr(err)
+}
+
+// MST returns a minimum spanning forest as edges. MSTDefault selects Boruvka.
+func (g *Graph) MST(ctx context.Context, engine Engine, algorithm MSTAlgorithm) ([]Edge, error) {
+	return g.mst(ctx, engine, algorithm, nil)
+}
+
+// MSTWithReport returns the edges and the JSON execution report for the same call.
+func (g *Graph) MSTWithReport(ctx context.Context, engine Engine, algorithm MSTAlgorithm) ([]Edge, string, error) {
+	var report string
+	edges, err := g.mst(ctx, engine, algorithm, &report)
+	return edges, report, err
+}
+
+func (g *Graph) mst(ctx context.Context, engine Engine, algorithm MSTAlgorithm, report *string) ([]Edge, error) {
 	ptr, unlock, err := g.access(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
-	items, err := ffi.GraphMST(ptr, int(engine))
+	items, err := ffi.GraphMST(ptr, int(engine), string(algorithm), report)
 	if err != nil {
 		return nil, wrapErr(err)
 	}

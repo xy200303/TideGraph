@@ -87,6 +87,8 @@ type NodeTypeItem struct {
 }
 
 type CSVEdgeOpts struct {
+	Mode           string
+	TimestampCol   string
 	HasHeader      bool
 	Delimiter      byte
 	Directed       bool
@@ -100,31 +102,40 @@ type CSVEdgeOpts struct {
 	CacheDir       string
 }
 
-type FeatureCSVOpts struct {
-	HasHeader   bool
-	Delimiter   byte
-	ItemSep     byte
-	WeightedIDF bool
-	NodeCol     string
-	FeaturesCol string
-	TileNodes   int
-	CacheDir    string
+type FeatureLoadOpts struct {
+	Mode           string
+	HostLimitBytes *uint64
+	HasHeader      bool
+	Delimiter      byte
+	ItemSep        byte
+	WeightedIDF    bool
+	NodeCol        string
+	FeaturesCol    string
+	TileNodes      int
+	CacheDir       string
 }
 
 type PGEdgeOpts struct {
-	Directed      bool
-	DirectNodeIDs bool
-	NumNodesHint  int
-	NodesQuery    string
-	ChunkNodes    int
-	CacheDir      string
+	Mode              string
+	HostLimitBytes    *uint64
+	ScratchLimitBytes *uint64
+	Directed          bool
+	DirectNodeIDs     bool
+	NumNodesHint      int
+	NodesQuery        string
+	ChunkNodes        int
+	CacheDir          string
 }
 
 type BuildOpts struct {
-	TopK      uint32
-	Threshold float32
-	OutDir    string
-	Engine    int
+	TopK              uint32
+	Threshold         float32
+	TileNodes         uint32
+	Neighbors         string // "directed" (default), "union", or "mutual"
+	WorkDir           string
+	ReturnDiskScanned bool
+	OutDir            string
+	Engine            int
 }
 
 type HTMLExportOpts struct {
@@ -193,11 +204,15 @@ type PropagateResultRaw struct {
 }
 
 type ArrowEdgeOpts struct {
-	SrcCol       string
-	DstCol       string
-	WeightCol    string
-	TimestampCol string
-	Directed     bool
+	Mode, CacheDir, EdgeTypeCol, EdgeSeqIDCol string
+	NumNodesHint, ChunkNodes                  int
+	HostLimitBytes, ScratchLimitBytes         *uint64
+	RetainExtraProperties                     *bool
+	SrcCol                                    string
+	DstCol                                    string
+	WeightCol                                 string
+	TimestampCol                              string
+	Directed                                  bool
 }
 
 type ArrowCSROut struct {
@@ -207,4 +222,32 @@ type ArrowCSROut struct {
 	IndicesSchema unsafe.Pointer
 	WeightsArray  unsafe.Pointer
 	WeightsSchema unsafe.Pointer
+}
+
+// CatalogOptions sets local catalog admission limits. Zero ChunkNodes selects the IPC default.
+type CatalogOptions struct {
+	Mode           string
+	ChunkNodes     int
+	HostLimitBytes *uint64
+}
+
+// BatchOptions distinguishes omitted limits (nil) from explicit zero.
+type BatchOptions struct {
+	HostLimitBytes       *uint64
+	ScratchLimitBytes    *uint64
+	ChunkCacheLimitBytes *uint64
+	ScratchDir           string
+}
+
+type PageRankParams struct {
+	Alpha    float32 `json:"alpha"`
+	MaxIters uint32  `json:"max_iters"`
+	TolL1    float32 `json:"tol_l1"`
+}
+
+// BatchReader pins the current Arrow array only for the duration of visit.
+type BatchReader[T uint32 | float32] interface {
+	Next(visit func(int, []T) error) (bool, error)
+	ReportJSON() (string, error)
+	Close()
 }

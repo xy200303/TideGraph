@@ -60,9 +60,7 @@ func TestClientInvalidConfigAndClosedHandle(t *testing.T) {
 
 func locateTidegraphdBinary() string {
 	if envBin := os.Getenv("TIDEGRAPHD_BIN"); envBin != "" {
-		if st, err := os.Stat(envBin); err == nil && !st.IsDir() {
-			return envBin
-		}
+		return envBin
 	}
 	exe := "tidegraphd"
 	if runtime.GOOS == "windows" {
@@ -113,6 +111,7 @@ func TestClientEndToEndWithTidegraphd(t *testing.T) {
 		bin,
 		"--listen", addr,
 		"--meta-db", metaDB,
+		"--cache-dir", t.TempDir(),
 		"--engine", "cpu",
 		"--token", token,
 	)
@@ -144,12 +143,12 @@ func TestClientEndToEndWithTidegraphd(t *testing.T) {
 		if pingErr == nil {
 			break
 		}
-		if cmd.ProcessState != nil && cmd.ProcessState.Exited() {
-			t.Skipf("tidegraphd exited early (likely compiled without --features flight,redb): %v", pingErr)
-		}
 		time.Sleep(60 * time.Millisecond)
 	}
 	if pingErr != nil {
+		if os.Getenv("TIDEGRAPHD_BIN") != "" {
+			t.Fatalf("requested tidegraphd did not serve on %s: %v", addr, pingErr)
+		}
 		t.Skipf("tidegraphd did not serve on %s (likely compiled without --features flight,redb): %v", addr, pingErr)
 	}
 	if status.Status != "ok" || !status.HasMetaStore {
@@ -178,6 +177,11 @@ func TestClientEndToEndWithTidegraphd(t *testing.T) {
 		t.Fatalf("InternSpaceNodes = %v, want [0 1 0 2]", ids)
 	}
 
+	standalone, err := client.ResolveSpaceNodes(ctx, "tenant1:dict", []uint32{2, 0, 99})
+	if err != nil || len(standalone) != 3 || standalone[0] != "carol" || standalone[1] != "alice" || standalone[2] != "" {
+		t.Fatalf("standalone dictionary lookup = (%v, %v)", standalone, err)
+	}
+
 	// 3. Stream Arrow RecordBatch edges via DoPut (`0-1-2` triangle + bridge `2-3` + `3-4-5` triangle):
 	info, err := client.PutEdges(ctx, "hub_kg", []Edge{
 		{Src: 0, Dst: 1, Weight: 1.0},
@@ -191,9 +195,31 @@ func TestClientEndToEndWithTidegraphd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PutEdges: %v", err)
 	}
-	if info.NumNodes != 6 || info.NumEdges != 14 {
+	if info.NumNodes != 6 || info.NumEdges != 14 || info.LogicalNumEdges != 7 || info.NumSelfLoops != 0 {
 		t.Fatalf("PutEdges SpaceInfo = %+v, want 6 nodes / 14 undirected CSR edges", info)
 	}
+
+	chunk := uint64(1)
+	extra := []Edge{{Src: 0, Dst: 2, Weight: 1.0}}
+	lazy, err := client.PutEdgesWithOptions(ctx, "arrow_lazy", extra, ArrowImportOptions{Mode: "lazy", ChunkNodes: &chunk})
+	if err != nil || !lazy.DiskScanned || lazy.LogicalNumEdges != 1 || lazy.NumEdges != 2 {
+		t.Fatalf("lazy import: %+v, %v", lazy, err)
+	}
+	if _, err := client.PutEdges(ctx, "missing_delta", extra, false, true); err == nil {
+		t.Fatal("append created a missing space")
+	}
+	if _, err := client.PutEdges(ctx, "arrow_lazy", extra, false, true); err == nil {
+		t.Fatal("append replaced a read-only catalog")
+	}
+	zero := uint64(0)
+	if _, err := client.PutEdgesWithOptions(ctx, "arrow_lazy", extra, ArrowImportOptions{HostLimitBytes: &zero}); err == nil {
+		t.Fatal("zero host limit was ignored")
+	}
+	if dropped, err := client.UnmountSpace(ctx, "arrow_lazy"); err != nil || !dropped {
+		t.Fatalf("UnmountSpace(arrow_lazy) = %v, %v", dropped, err)
+	}
+	verifyArrowReader(t, ctx, client)
+	verifyRemoteSBM(t, ctx, client, badClient)
 
 	// 4. Encode a portable RoaringBitmap in Go (`{0, 1, 2}`) and execute masked PPR, BFS, Subgraph & Leiden in Rust!
 	mask, err := EncodeRoaring([]uint32{0, 1, 2})
@@ -230,15 +256,22 @@ func TestClientEndToEndWithTidegraphd(t *testing.T) {
 	mutInfo, err := client.ApplyDelta(ctx, ApplyDeltaRequest{
 		SpaceID: "hub_kg",
 		SeqID:   501,
-		Upserts: []DeltaEdge{{Src: 5, Dst: 6, Weight: 2.0}},
+		Upserts: []DeltaEdge{
+			{Src: 5, Dst: 6, Weight: 2.0},
+			{Src: 2, Dst: 1, Weight: 3.0}, // replace an existing undirected edge
+			{Src: 6, Dst: 6, Weight: 4.0},
+		},
 	})
-	if err != nil || mutInfo.NumNodes != 7 {
-		t.Fatalf("ApplyDelta = (%+v, %v), want 7 nodes", mutInfo, err)
+	if err != nil || mutInfo.NumNodes != 7 || mutInfo.NumEdges != 17 || mutInfo.LogicalNumEdges != 9 || mutInfo.NumSelfLoops != 1 {
+		t.Fatalf("ApplyDelta = (%+v, %v), want 7 nodes, 17 entries, 9 edges and 1 loop", mutInfo, err)
 	}
 
 	spaces, err := client.ListSpaces(ctx)
 	if err != nil || len(spaces) != 1 || spaces[0].SpaceID != "hub_kg" {
 		t.Fatalf("ListSpaces = (%+v, %v), want [hub_kg]", spaces, err)
+	}
+	if spaces[0].NumEdges != 17 || spaces[0].LogicalNumEdges != 9 || spaces[0].NumSelfLoops != 1 || spaces[0].AppliedSeq != 501 {
+		t.Fatalf("ListSpaces counts disagree with ApplyDelta: %+v", spaces[0])
 	}
 	dropped, err := client.UnmountSpace(ctx, "hub_kg")
 	if err != nil || !dropped {
@@ -290,6 +323,15 @@ func TestClientEndToEndWithTidegraphd(t *testing.T) {
 		t.Fatalf("ApplyDelta = (%+v, %v), want AppliedSeq=21 NumNodes=4", updated, err)
 	}
 
+	// A stale sequence must not assign IDs or advance the current graph.
+	if _, err := client.ApplyDelta(ctx, ApplyDeltaRequest{
+		SpaceID: "tenant_go_space",
+		SeqID:   21,
+		Upserts: []DeltaEdge{{SrcKey: u2, DstKey: "unpublished", Weight: 1}},
+	}); grpcstatus.Code(err) != codes.InvalidArgument {
+		t.Fatalf("expected InvalidArgument on duplicate write sequence, got %v", err)
+	}
+
 	ctxSub, err := client.QueryContextSubgraph(ctx, ContextSubgraphRequest{
 		SpaceID:        "tenant_go_space",
 		MinRequiredSeq: 21,
@@ -321,7 +363,7 @@ func TestClientEndToEndWithTidegraphd(t *testing.T) {
 	}
 
 	resolvedKeys, err := client.ResolveSpaceNodes(ctx, "tenant_go_space", []uint32{0, 2, 999, 1})
-	if err != nil || len(resolvedKeys) != 4 || resolvedKeys[0] != u1 || resolvedKeys[2] != "" || resolvedKeys[3] != u2 {
+	if err != nil || len(resolvedKeys) != 4 || resolvedKeys[0] != u1 || resolvedKeys[1] != u3 || resolvedKeys[2] != "" || resolvedKeys[3] != u2 {
 		t.Fatalf("ResolveSpaceNodes = (%v, %v), want [%s <u3> \"\" %s]", resolvedKeys, err, u1, u2)
 	}
 
@@ -361,6 +403,9 @@ func TestClientEndToEndWithTidegraphd(t *testing.T) {
 		t.Fatalf("Dial(scopedClient): %v", err)
 	}
 	defer scopedClient.Close()
+	t.Run("versioned edge removal", func(t *testing.T) {
+		verifyRemoteEdgeIDs(t, ctx, addr, client, scopedClient)
+	})
 
 	// Scoped read token can read `tenant_go_space`...
 	if spInfo, err := scopedClient.GetSpace(ctx, "tenant_go_space", 21); err != nil || spInfo.ResidentBytes == 0 {
@@ -430,6 +475,7 @@ func TestClientEndToEndWithTidegraphd(t *testing.T) {
 		"seed_init":    []float32{1.0, 2.0},
 		"default_init": []float32{0.0, 0.0},
 		"reduce_op":    "max",
+		"ir_version":   1,
 		"message_expr": map[string]any{
 			"op":   "binary",
 			"func": "mul",
@@ -518,6 +564,7 @@ func TestClientEndToEndWithTidegraphd(t *testing.T) {
 		t.Fatalf("Flight ERGMGof (Roaring-masked) = (%+v, %v), want NSim=24 NumNodes=3 IsDirected=true", gofRes, err)
 	}
 
+	checkRemoteERGM(t, ctx, client, ergmRes, gofRes)
 	// Hibernate, verify `ResolveSpaceNodes` still resolves from `redb` while hibernated, wake on GetSpace, CompactSpace, and UnmountSpace:
 	hib, err := client.HibernateSpace(ctx, "tenant_go_space")
 	if err != nil || !hib {
@@ -528,7 +575,7 @@ func TestClientEndToEndWithTidegraphd(t *testing.T) {
 		t.Fatalf("ResolveSpaceNodes while hibernated = (%v, %v), want [%s %s]", hibResolved, err, u1, u2)
 	}
 	woken, err := client.GetSpace(ctx, "tenant_go_space", 21)
-	if err != nil || woken.AppliedSeq != 21 || woken.NumNodes != 4 {
+	if err != nil || woken.AppliedSeq != 21 || woken.NumNodes != 4 || woken.NumEdges != 3 || woken.LogicalNumEdges != 3 || woken.NumSelfLoops != 0 {
 		t.Fatalf("GetSpace after HibernateSpace = (%+v, %v)", woken, err)
 	}
 	compRes, err := client.CompactSpace(ctx, CompactSpaceRequest{
@@ -542,5 +589,26 @@ func TestClientEndToEndWithTidegraphd(t *testing.T) {
 	unmounted, err := client.UnmountSpace(ctx, "tenant_go_space")
 	if err != nil || !unmounted {
 		t.Fatalf("UnmountSpace = (%v, %v), want (true, nil)", unmounted, err)
+	}
+}
+
+func TestMountSpaceIPCWire(t *testing.T) {
+	request := MountSpaceRequest{Mode: "full", ChunkNodes: 17}
+	want := appendU64(appendString(nil, 14, "full"), 16, 17)
+	if got := request.marshalWire(); string(got) != string(want) {
+		t.Fatalf("IPC options encoded as %x, want %x", got, want)
+	}
+}
+
+func TestMountSpaceCSVWire(t *testing.T) {
+	request := MountSpaceRequest{Mode: "lazy", TimestampCol: "time"}
+	want := appendString(appendString(nil, 14, "lazy"), 15, "time")
+	if got := request.marshalWire(); string(got) != string(want) {
+		t.Fatalf("CSV options encoded as %x, want %x", got, want)
+	}
+	var info SpaceInfo
+	wire := appendU64(appendU64(appendBool(nil, 11, true), 12, 9), 13, 2)
+	if err := info.unmarshalWire(wire); err != nil || !info.DiskScanned || info.LogicalNumEdges != 9 || info.NumSelfLoops != 2 {
+		t.Fatalf("mount storage flag missing: %+v (%v)", info, err)
 	}
 }
