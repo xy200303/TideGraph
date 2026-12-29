@@ -208,7 +208,7 @@ pub unsafe extern "C" fn tg_graph_leiden_roaring(
         let g = unsafe { &(*graph).inner };
         let bytes = unsafe { slice::from_raw_parts(roaring_bytes, bytes_len) };
         let res = g.leiden_roaring(resolution, bytes)?;
-        let labels_column = columns::retain(g.resource_budget(), res.labels)?;
+        let labels_column = res.labels.into_column()?;
         unsafe {
             if !out_num_communities.is_null() {
                 *out_num_communities = res.num_communities;

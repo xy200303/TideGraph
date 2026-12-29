@@ -21,7 +21,7 @@ use bytes::Bytes;
 use rayon::prelude::*;
 use std::sync::atomic::Ordering;
 use tg_backend::{CommunityResult, QualityObjective, compact_labels_inplace};
-use tg_core::{Error, Result};
+use tg_core::{Error, Result, ResultBuffer};
 use tg_model::GraphView;
 
 impl DistributedClusterPlugin {
@@ -40,7 +40,7 @@ impl DistributedClusterPlugin {
         let n = g.num_nodes();
         if n == 0 {
             return Ok(CommunityResult {
-                labels: Vec::new(),
+                labels: ResultBuffer::default(),
                 num_communities: 0,
                 modularity: 0.0,
             });
@@ -48,7 +48,8 @@ impl DistributedClusterPlugin {
 
         let gamma = resolution as f64;
         let is_cpm = matches!(objective, QualityObjective::Cpm);
-        let mut fine_to_cur: Vec<u32> = (0..n as u32).collect();
+        let output = g.resource_budget().reserve_output::<u32>(n)?;
+        let mut fine_to_cur = output.into_buffer(crate::memory::id_column(n)?)?;
 
         let compute_final_score = |parts: Vec<LeidenQualityPart>, num_comm: usize| -> f64 {
             let mut internal_w = vec![0.0_f64; num_comm];

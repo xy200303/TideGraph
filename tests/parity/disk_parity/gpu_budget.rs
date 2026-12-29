@@ -348,6 +348,13 @@ fn resident_projection_cache_preserves_only_requested_columns() -> Result<()> {
     assert!(!g.has_gpu_cache());
     assert_eq!(budget.usage(Device(0))?.reserved_bytes, 0);
     drop(g);
+    assert_eq!(
+        budget.usage(Host)?.reserved_bytes,
+        2 * 73 * size_of::<u32>()
+    );
+    drop(cores);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, 73 * size_of::<u32>());
+    drop(labels);
     assert_eq!(budget.usage(Host)?.reserved_bytes, 0);
     Ok(())
 }
@@ -509,13 +516,19 @@ fn k_core_gpu_resident_and_stream_do_not_double_reserve_host_output() -> Result<
 
     // Exact single-output budget admits BOTH direct plugin call and `Graph::k_core_on`!
     set_host_cap(exact_resident_host)?;
-    assert_eq!(owner.k_core(&view)?.len(), n);
+    let direct_out = owner.k_core(&view)?;
+    assert_eq!(direct_out.len(), n);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, cached_host + 4 * n);
+    drop(direct_out);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, cached_host);
     for _ in 0..2 {
         let out = g.k_core_on(Engine::GpuWgpu)?;
         assert_eq!(out.len(), n);
         assert!(out.iter().all(|&c| c == 1));
+        assert_eq!(budget.usage(Host)?.reserved_bytes, cached_host + 4 * n);
+        drop(out);
+        assert_eq!(budget.usage(Host)?.reserved_bytes, cached_host);
     }
-    assert_eq!(budget.usage(Host)?.reserved_bytes, cached_host);
     g.clear_gpu_cache();
     drop(g);
     assert_eq!(budget.usage(Host)?.reserved_bytes, 0);
@@ -558,6 +571,7 @@ fn k_core_gpu_resident_and_stream_do_not_double_reserve_host_output() -> Result<
     assert_eq!(stream_out.len(), n);
     assert!(stream_out.iter().all(|&c| c == 1));
     assert_eq!(disk_budget.usage(Host)?.peak_bytes, owner_stream_peak);
+    assert_eq!(disk_budget.usage(Host)?.reserved_bytes, disk_base + 4 * n);
     drop(stream_out);
     assert_eq!(disk_budget.usage(Host)?.reserved_bytes, disk_base);
 

@@ -243,7 +243,7 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
         )
     }
 
-    fn k_core(&self, g: &GraphView<'_>) -> Result<Vec<u32>> {
+    fn k_core(&self, g: &GraphView<'_>) -> Result<tg_core::ResultBuffer<u32>> {
         self.run_neighbors(g, crate::ops::neighbors::Algorithm::Core, u32::MAX)
             .map(|x| x.labels)
     }

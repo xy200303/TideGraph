@@ -166,10 +166,10 @@ pub enum QualityObjective {
 }
 
 /// Output of `leiden`, `louvain`, or `lpa` community detection.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct CommunityResult {
     /// Compact `0..num_communities` cluster assignment per vertex.
-    pub labels: Vec<u32>,
+    pub labels: tg_core::ResultBuffer<u32>,
     /// Number of distinct communities discovered.
     pub num_communities: usize,
     /// Final quality score (Modularity $Q$ or CPM objective).
