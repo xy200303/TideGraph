@@ -11,8 +11,8 @@ use tg_kernels_gpu::shared_wgpu_context;
 use tg_model::{BackendCache, BackingKind, CacheLayout, CacheScope, Fragment, GraphView};
 
 use crate::{
-    gpu_analytics::GpuCsrHandle,
-    gpu_propagate, neighbors, ooc_gpu,
+    neighbors, ooc, propagate,
+    resident::GpuCsrHandle,
     triangles::{self, GpuTriangleHandle},
 };
 
@@ -133,7 +133,7 @@ impl AnalyticsPlugin for WgpuAnalyticsPlugin {
     ) -> Result<PageRankResult> {
         g.dispatch(
             |frag| acquire_in_memory_gpu_csr(g, frag)?.eigenvector_gpu_wgpu(max_iters, tol),
-            |catalog| ooc_gpu::eigenvector_ooc_gpu_wgpu(catalog, max_iters, tol),
+            |catalog| ooc::eigenvector_ooc_gpu_wgpu(catalog, max_iters, tol),
         )
     }
 
@@ -147,7 +147,7 @@ impl AnalyticsPlugin for WgpuAnalyticsPlugin {
     ) -> Result<PageRankResult> {
         g.dispatch(
             |frag| acquire_in_memory_gpu_csr(g, frag)?.katz_gpu_wgpu(alpha, beta, max_iters, tol),
-            |catalog| ooc_gpu::katz_ooc_gpu_wgpu(catalog, alpha, beta, max_iters, tol),
+            |catalog| ooc::katz_ooc_gpu_wgpu(catalog, alpha, beta, max_iters, tol),
         )
     }
 
@@ -163,9 +163,7 @@ impl AnalyticsPlugin for WgpuAnalyticsPlugin {
                 acquire_in_memory_gpu_csr(g, frag)?
                     .pagerank_or_ppr_gpu_wgpu(None, alpha, max_iters, tol_l1)
             },
-            |catalog| {
-                ooc_gpu::pagerank_or_ppr_ooc_gpu_wgpu(catalog, None, alpha, max_iters, tol_l1)
-            },
+            |catalog| ooc::pagerank_or_ppr_ooc_gpu_wgpu(catalog, None, alpha, max_iters, tol_l1),
         )
     }
 
@@ -187,13 +185,7 @@ impl AnalyticsPlugin for WgpuAnalyticsPlugin {
                 )
             },
             |catalog| {
-                ooc_gpu::pagerank_or_ppr_ooc_gpu_wgpu(
-                    catalog,
-                    Some(seeds),
-                    alpha,
-                    max_iters,
-                    tol_l1,
-                )
+                ooc::pagerank_or_ppr_ooc_gpu_wgpu(catalog, Some(seeds), alpha, max_iters, tol_l1)
             },
         )
     }
@@ -201,28 +193,28 @@ impl AnalyticsPlugin for WgpuAnalyticsPlugin {
     fn hits(&self, g: &GraphView<'_>, max_iters: u32, tol: f32) -> Result<HitsResult> {
         g.dispatch(
             |frag| acquire_in_memory_gpu_csr(g, frag)?.hits_gpu_wgpu(max_iters, tol),
-            |catalog| ooc_gpu::hits_ooc_gpu_wgpu(catalog, max_iters, tol),
+            |catalog| ooc::hits_ooc_gpu_wgpu(catalog, max_iters, tol),
         )
     }
 
     fn bfs(&self, g: &GraphView<'_>, source: u32) -> Result<Vec<u32>> {
         g.dispatch(
             |frag| acquire_in_memory_gpu_csr(g, frag)?.bfs_gpu_wgpu(source),
-            |catalog| ooc_gpu::bfs_ooc_gpu_wgpu(catalog, source),
+            |catalog| ooc::bfs_ooc_gpu_wgpu(catalog, source),
         )
     }
 
     fn sssp(&self, g: &GraphView<'_>, source: u32, _delta: f32) -> Result<Vec<f32>> {
         g.dispatch(
             |frag| acquire_in_memory_gpu_csr(g, frag)?.sssp_gpu_wgpu(&frag.csr, source),
-            |catalog| ooc_gpu::sssp_ooc_gpu_wgpu(catalog, source),
+            |catalog| ooc::sssp_ooc_gpu_wgpu(catalog, source),
         )
     }
 
     fn wcc(&self, g: &GraphView<'_>) -> Result<Vec<u32>> {
         g.dispatch(
             |frag| acquire_in_memory_gpu_csr(g, frag)?.wcc_gpu_wgpu(),
-            ooc_gpu::wcc_ooc_gpu_wgpu,
+            ooc::wcc_ooc_gpu_wgpu,
         )
     }
 
@@ -249,8 +241,8 @@ impl AnalyticsPlugin for WgpuAnalyticsPlugin {
 
     fn propagate(&self, g: &GraphView<'_>, spec: &PropagateSpec) -> Result<PropagateResult> {
         g.dispatch(
-            |frag| gpu_propagate::propagate_in_memory_gpu_wgpu(&frag.csr, spec),
-            |catalog| gpu_propagate::propagate_ooc_gpu_wgpu(catalog, spec),
+            |frag| propagate::propagate_in_memory_gpu_wgpu(&frag.csr, spec),
+            |catalog| propagate::propagate_ooc_gpu_wgpu(catalog, spec),
         )
     }
 }

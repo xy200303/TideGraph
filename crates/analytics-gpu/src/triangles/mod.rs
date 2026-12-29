@@ -3,7 +3,7 @@
 mod stream;
 pub(super) use stream::{triangle_batches_gpu_wgpu, triangles_ooc_gpu_wgpu};
 
-use crate::{compute, gpu_analytics::memory, upload_topology};
+use crate::{compute, resident::memory, upload_topology};
 use std::sync::{Arc, OnceLock};
 use tg_backend::{
     TriangleResult,
@@ -11,11 +11,17 @@ use tg_backend::{
     triangles::{Dag, summary},
 };
 use tg_core::{CsrGraph, Error, ResourceBudget, Result, ResultBuffer};
-use tg_kernels_gpu::gpu_wgpu::{WgpuSharedContext, shared_wgpu_context};
+use tg_kernels_gpu::wgpu::{WgpuSharedContext, shared_wgpu_context};
 use wgpu::{Buffer, BufferUsages as Usage, ComputePipeline};
 
-const RESIDENT: &str = concat!(include_str!("join.wgsl"), include_str!("resident.wgsl"));
-const BATCH: &str = concat!(include_str!("join.wgsl"), include_str!("batch.wgsl"));
+const RESIDENT: &str = concat!(
+    include_str!("shaders/join.wgsl"),
+    include_str!("shaders/resident.wgsl")
+);
+const BATCH: &str = concat!(
+    include_str!("shaders/join.wgsl"),
+    include_str!("shaders/batch.wgsl")
+);
 
 struct Counters {
     params: Buffer,

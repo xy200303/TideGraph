@@ -6,12 +6,12 @@ use tg_backend::{
 };
 use tg_core::{EntityTileShard, Result, VectorTileShard};
 
-use crate::gpu_cuda::{
+use crate::cuda::{
     cosine_knn_f16_topk_gpu_cuda_ptx_inplace, cosine_knn_topk_gpu_cuda_ptx_inplace,
     jaccard_topk_gpu_cuda_ptx_inplace, minhash_topk_gpu_cuda_ptx_inplace, shared_cuda_context,
 };
-use crate::gpu_custom::prepare_edge_tile_gpu_wgpu;
-use crate::gpu_wgpu::{
+use crate::custom::prepare_edge_tile_gpu_wgpu;
+use crate::wgpu::{
     MAX_GPU_TOPK, cosine_knn_f16_topk_gpu_wgpu_inplace, cosine_knn_topk_gpu_wgpu_inplace,
     jaccard_topk_gpu_wgpu_inplace, minhash_topk_gpu_wgpu_inplace, shared_wgpu_context,
 };

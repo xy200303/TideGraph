@@ -4,8 +4,8 @@
 //! There is no global label broadcast or iteration over network diameter.
 use crate::cluster::{ClusterMode, DistributedClusterPlugin};
 use crate::coordinator::fanout_peers;
+use crate::ops::wcc::{Request, WccStats, forest, merge, singleton};
 use crate::protocol::OP_WCC_FOREST;
-use crate::wcc::{Request, WccStats, forest, merge, singleton};
 use rayon::prelude::*;
 use std::sync::Mutex;
 use tg_core::{Error, Result};

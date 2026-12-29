@@ -1,18 +1,24 @@
 //! `tg-backend`: Pluggable compute & distributed backend contract (`AnalyticsPlugin`, `KernelPlugin`),
 //! dynamic [`BackendRegistry`], open [`Engine`] selector, and shared result/workspace types.
 
-pub mod pagerank;
-pub mod spectral;
-pub mod traversal;
-pub use pagerank::{PageRankEntry, PageRankKernel, PageRankParams, PageRankStorage, PageRankWork};
-pub mod bfs;
-pub mod community;
-pub mod k_core;
-pub mod lpa;
-pub mod symmetric;
-pub mod triangles;
-pub mod wcc;
+pub mod build;
+pub mod contracts;
+pub mod plugin;
+pub mod programmable;
+pub mod registry;
+mod rules;
+pub mod shard;
+pub mod structures;
+pub mod types;
+
 pub use bfs::{BfsEntry, BfsKernel, BfsWork};
+pub use contracts::*;
+pub use mst::{ForestEdge, MstAlgorithm, MstEntry, MstKernel, MstRun};
+pub use pagerank::{PageRankEntry, PageRankKernel, PageRankParams, PageRankStorage, PageRankWork};
+pub use sbm::{SbmEntry, SbmKernel};
+pub use structures::*;
+pub use subgraph::{CausalEntry, ContextEntry, SubgraphEntry, SubgraphView};
+
 /// Typed implementations declare the concrete view and the working space it needs.
 #[derive(Clone, Copy)]
 pub enum Implementation {
@@ -30,29 +36,14 @@ pub enum Implementation {
     Community(community::Kernel),
 }
 
-pub mod build;
 pub use build::{
     DistributedFeatureBuilder, TopKInput, TopKLayout, TopKReceipt, TopKRequest,
     jaccard_scratch_bytes, top_k_range, top_k_writer_bytes,
 };
-pub mod doph_sig;
-pub mod subgraph;
-pub use subgraph::{CausalEntry, ContextEntry, SubgraphEntry, SubgraphView};
-pub mod sbm;
-pub use sbm::{SbmEntry, SbmKernel};
-pub mod mst;
-pub use mst::{ForestEdge, MstAlgorithm, MstEntry, MstKernel, MstRun};
-pub mod plugin;
-pub mod programmable;
-pub mod registry;
-mod rules;
 pub use rules::{
     EdgeAttrsEntry, EdgeTile, MapEdgesEntry, RULE_IR_VERSION, RuleBlockEntry, RuleBlockKernel,
     RuleBlockPair, RuleInputs, RuleRows, RuleSpan, RuleStreamEntry, RuleWork,
 };
-pub mod shard;
-pub mod topk_heap;
-pub mod types;
 
 pub use doph_sig::{
     DEFAULT_DOPH_SEED, DOPH_BINS, DophSignatureShard, SIG_WORDS, encode_doph_signatures,

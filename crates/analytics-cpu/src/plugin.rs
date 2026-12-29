@@ -1,7 +1,11 @@
 //! `LocalCpuAnalyticsPlugin` backend registration and operator dispatch.
 
 use crate::{
-    bfs, centrality, community, compute_articulation_points_and_bridges_cpu, compute_astar_cpu,
+    bfs,
+    centrality::{
+        self, compute_betweenness_centrality_ooc_stream, compute_closeness_or_harmonic_ooc_stream,
+    },
+    community, compute_articulation_points_and_bridges_cpu, compute_astar_cpu,
     compute_bellman_ford_cpu, compute_bellman_ford_ooc_stream, compute_betweenness_centrality_cpu,
     compute_closeness_or_harmonic_cpu, compute_degree_centrality_cpu_rayon,
     compute_degree_centrality_ooc_stream, compute_find_cycle_cpu, compute_greedy_coloring_cpu,
@@ -9,9 +13,7 @@ use crate::{
     compute_k_truss_cpu, compute_leiden_with_objective_cpu_rayon,
     compute_link_prediction_cpu_rayon, compute_louvain_cpu_rayon, compute_max_flow_cpu,
     compute_max_weight_matching_cpu, compute_propagate_cpu_rayon, compute_propagate_ooc_stream,
-    compute_steiner_tree_cpu,
-    disk::{compute_betweenness_centrality_ooc_stream, compute_closeness_or_harmonic_ooc_stream},
-    mst, pagerank, spectral, statistics, traversal, wcc,
+    compute_steiner_tree_cpu, mst, pagerank, spectral, statistics, traversal, wcc,
 };
 use tg_backend::{
     AnalyticsOp, AnalyticsPlugin, BackendTier, BellmanFordResult, ColoringResult, CommunityResult,

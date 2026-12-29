@@ -5,7 +5,7 @@ use super::{Columns, Kind, Topology, kernel::Workspace, memory};
 use crate::compute::buffer;
 use tg_backend::{CommunityResult, lpa, symmetric::Rows};
 use tg_core::{DiskGraphCatalog, Error, ExecutionWork, Result};
-use tg_kernels_gpu::gpu_wgpu::{WgpuSharedContext, shared_wgpu_context};
+use tg_kernels_gpu::wgpu::{WgpuSharedContext, shared_wgpu_context};
 use wgpu::BufferUsages as Usage;
 
 struct Projection<'a> {

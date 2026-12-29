@@ -1,6 +1,6 @@
 //! One pipeline cache for the shared wgpu device. No graph or job buffers live here.
 use std::sync::OnceLock;
-use tg_kernels_gpu::gpu_wgpu::WgpuSharedContext;
+use tg_kernels_gpu::wgpu::WgpuSharedContext;
 
 pub(in crate::shard) struct WgpuShardPipelines {
     pub(super) pull_spmv: wgpu::ComputePipeline,

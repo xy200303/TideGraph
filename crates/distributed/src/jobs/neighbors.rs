@@ -4,9 +4,9 @@ use crate::cluster::{ClusterMode, DistributedClusterPlugin};
 use crate::coordinator::{fanout_peers, symmetric_peers};
 use crate::{
     PullStats,
-    neighbors::{Action, Algorithm, Report, Request, Values, Worker},
+    ops::neighbors::{Action, Algorithm, Report, Request, Values, Worker},
+    ops::rank::{PAGE_ROWS, page_range},
     protocol::OP_NEIGHBORS,
-    rank::{PAGE_ROWS, page_range},
 };
 use rayon::prelude::*;
 use tg_backend::CommunityResult;

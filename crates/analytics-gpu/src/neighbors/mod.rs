@@ -5,7 +5,7 @@ mod kernel;
 pub(super) mod resident;
 pub(super) mod stream;
 
-use crate::gpu_analytics::memory;
+use crate::resident::memory;
 use tg_core::{Error, Result};
 use tg_model::{BackendCache, CacheLayout, CacheScope};
 

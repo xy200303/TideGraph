@@ -7,7 +7,7 @@ use tg_backend::{
     ShardComputePlugin, ShardPullMode, ShardPullOutput, SymShardView,
 };
 use tg_core::Result;
-use tg_kernels_gpu::gpu_wgpu::shared_wgpu_context;
+use tg_kernels_gpu::wgpu::shared_wgpu_context;
 
 /// Cross-vendor physical `wgpu` worker shard executor (`"wgpu"`).
 #[derive(Debug, Default)]

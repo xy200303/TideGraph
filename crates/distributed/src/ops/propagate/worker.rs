@@ -9,8 +9,8 @@ use crate::{
     PullStats,
     device::Device,
     memory::reserve,
+    ops::rank::{Exchange, PAGE_ROWS, PeerSet, Routes, page_range},
     partitioner::GraphPartitionShard,
-    rank::{Exchange, PAGE_ROWS, PeerSet, Routes, page_range},
 };
 use arrow_array::Float32Array;
 use bytes::Bytes;

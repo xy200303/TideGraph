@@ -6,6 +6,13 @@
 //! - `implicit_ppr` (2-step bipartite `Node -> Feature -> Node` scatter/gather without $O(N^2)$ projection)
 
 pub(crate) mod bipartite;
+pub(crate) mod neighbors;
+pub(crate) mod paths;
+pub(crate) mod propagate;
+pub(crate) mod rank;
+pub(crate) mod topk;
+pub(crate) mod triangles;
+pub(crate) mod wcc;
 
 use ahash::AHashMap;
 use rayon::prelude::*;
@@ -103,7 +110,6 @@ pub(crate) fn execute_build_custom_kernel_tile(
     })
 }
 
-pub(crate) mod propagate;
 pub(crate) use propagate::{LocalPropagateJob, propagate_shared};
 
 // ============================================================================

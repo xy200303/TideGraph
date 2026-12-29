@@ -3,9 +3,7 @@ use super::super::layout::GpuCompactShard;
 use super::super::upload::downcast_partition;
 use super::buffers::{rw_out_buf, storage_f32_buf, storage_u32_buf};
 use super::pipeline::shared_shard_pipelines;
-use crate::gpu_analytics::{
-    dispatch_threads_2d, dispatch_workgroups_2d, read_back_f32, read_back_u32,
-};
+use crate::resident::{dispatch_threads_2d, dispatch_workgroups_2d, read_back_f32, read_back_u32};
 use bytemuck::{Pod, Zeroable};
 use tg_backend::OpaqueDeviceShard;
 use tg_core::Result;
@@ -122,8 +120,7 @@ pub(in crate::shard) fn wcc_forest_gpu_wgpu(handle: &OpaqueDeviceShard) -> Resul
     if slots == 0 {
         return Ok(Vec::new());
     }
-    let _grant =
-        crate::gpu_analytics::memory::shard_wcc(&sh.ctx, slots, size_of::<WccEdgeParams>())?;
+    let _grant = crate::resident::memory::shard_wcc(&sh.ctx, slots, size_of::<WccEdgeParams>())?;
     let d = &sh.ctx.device;
     let q = &sh.ctx.queue;
     let pipes = shared_shard_pipelines(&sh.ctx);
@@ -217,7 +214,7 @@ pub(in crate::shard) fn bfs_expand_gpu_wgpu(
 ) -> Result<Vec<u32>> {
     let sh = compact(handle, active)?;
     let num_words = (sh.matrix.num_local_nodes + sh.out_mirrors).div_ceil(32);
-    let _grant = crate::gpu_analytics::memory::neighbor_buffers(
+    let _grant = crate::resident::memory::neighbor_buffers(
         &sh.matrix.ctx,
         tg_core::process_budget(),
         "shard_bfs",
@@ -314,7 +311,7 @@ pub(in crate::shard) fn sssp_relax_gpu_wgpu(
         ));
     }
     let slots = sh.matrix.num_local_nodes + sh.out_mirrors;
-    let _grant = crate::gpu_analytics::memory::neighbor_buffers(
+    let _grant = crate::resident::memory::neighbor_buffers(
         &sh.matrix.ctx,
         tg_core::process_budget(),
         "shard_sssp",

@@ -4,9 +4,9 @@ use crate::cluster::{ClusterMode, DistributedClusterPlugin};
 use crate::coordinator::{fanout_peers, symmetric_peers};
 use crate::{
     PullStats,
+    ops::rank::{PAGE_ROWS, page_range},
+    ops::triangles::{Action, Export, Report, Request, Worker},
     protocol::OP_TRIANGLES,
-    rank::{PAGE_ROWS, page_range},
-    triangles::{Action, Export, Report, Request, Worker},
 };
 use rayon::prelude::*;
 use tg_backend::{TriangleResult, symmetric::column, triangles::summary};

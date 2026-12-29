@@ -1,7 +1,7 @@
 //! `DistributedClusterPlugin` definition and `AnalyticsPlugin` / `DistributedFeatureBuilder` trait wiring.
 
+use crate::ops::rank::PullStepMode;
 use crate::protocol::{OP_PING, PeerConnectionPool};
-use crate::rank::PullStepMode;
 use crate::transport::TransportStats;
 use bytes::Bytes;
 use rayon::prelude::*;
@@ -216,7 +216,7 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
     }
 
     fn bfs(&self, g: &GraphView<'_>, source: u32) -> Result<Vec<u32>> {
-        self.run_paths(g, source, crate::paths::Algorithm::Bfs, |bits| bits)
+        self.run_paths(g, source, crate::ops::paths::Algorithm::Bfs, |bits| bits)
     }
 
     fn implicit_ppr(
@@ -235,11 +235,16 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
     }
 
     fn sssp(&self, g: &GraphView<'_>, source: u32, _delta: f32) -> Result<Vec<f32>> {
-        self.run_paths(g, source, crate::paths::Algorithm::Sssp, f32::from_bits)
+        self.run_paths(
+            g,
+            source,
+            crate::ops::paths::Algorithm::Sssp,
+            f32::from_bits,
+        )
     }
 
     fn k_core(&self, g: &GraphView<'_>) -> Result<Vec<u32>> {
-        self.run_neighbors(g, crate::neighbors::Algorithm::Core, u32::MAX)
+        self.run_neighbors(g, crate::ops::neighbors::Algorithm::Core, u32::MAX)
             .map(|x| x.labels)
     }
 
@@ -253,7 +258,11 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
     }
 
     fn lpa(&self, g: &GraphView<'_>, max_iters: u32) -> Result<CommunityResult> {
-        self.run_neighbors(g, crate::neighbors::Algorithm::Labels, max_iters.max(1))
+        self.run_neighbors(
+            g,
+            crate::ops::neighbors::Algorithm::Labels,
+            max_iters.max(1),
+        )
     }
 
     fn triangles(&self, g: &GraphView<'_>) -> Result<TriangleResult> {

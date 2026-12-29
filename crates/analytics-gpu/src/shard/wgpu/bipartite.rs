@@ -2,7 +2,7 @@
 use super::super::upload::downcast_bip;
 use super::buffers::{rw_out_buf, storage_f32_buf};
 use super::pipeline::shared_shard_pipelines;
-use crate::gpu_analytics::{dispatch_threads_2d, read_back_f32};
+use crate::resident::{dispatch_threads_2d, read_back_f32};
 use bytemuck::{Pod, Zeroable};
 use tg_backend::OpaqueDeviceShard;
 use tg_core::Result;
@@ -43,7 +43,7 @@ pub(in crate::shard) fn bipartite_scatter_gpu_wgpu(
         return Ok((Vec::new(), cur_x_owned.iter().sum()));
     }
 
-    let _step = crate::gpu_analytics::memory::neighbor_buffers(
+    let _step = crate::resident::memory::neighbor_buffers(
         &bsh.ctx,
         tg_core::process_budget(),
         "implicit_ppr_scatter",
@@ -161,7 +161,7 @@ pub(in crate::shard) fn bipartite_gather_gpu_wgpu(
     let q = &bsh.ctx.queue;
     let pipes = shared_shard_pipelines(&bsh.ctx);
 
-    let _step = crate::gpu_analytics::memory::neighbor_buffers(
+    let _step = crate::resident::memory::neighbor_buffers(
         &bsh.ctx,
         tg_core::process_budget(),
         "implicit_ppr_gather",
