@@ -1,26 +1,28 @@
-//! `tg-server`: Unified single-port `tidegraphd` engine co-hosting:
-//! - `tidegraph.v1.TideGraphService` (strongly-typed Protobuf v3 gRPC space lifecycle, Read-Your-Writes delta sync,
-//!   single-flight PG pipelines, `ContextSubgraph` & `CausalSubgraph`),
-//! - `Apache Arrow Flight` (`FlightService`: bulk zero-copy `RecordBatch` `DoPut`/`DoGet` + distributed worker `DoExchange`),
-//! - HTTP `/readyz` & `/healthz` readiness probes.
+//! `tg-server`: Unified single-port `tidegraphd` engine co-hosting `TideGraphService` gRPC,
+//! `Apache Arrow Flight` (`FlightService`), and HTTP `/readyz`, `/healthz`, `/metrics` probes.
 
 #[cfg(feature = "flight")]
 pub mod auth;
 #[cfg(feature = "flight")]
-pub mod flight_service;
+pub mod context;
 #[cfg(feature = "flight")]
-pub mod grpc_service;
-
-/// Dropping an RPC future must also signal any detached blocking worker.
+pub(crate) use context::CancelOnDrop;
 #[cfg(feature = "flight")]
-struct CancelOnDrop(tg_core::CancellationToken);
-
+mod error;
 #[cfg(feature = "flight")]
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        self.0.cancel();
-    }
-}
+pub mod flight;
+#[cfg(feature = "flight")]
+pub use flight as flight_service;
+#[cfg(feature = "flight")]
+pub mod grpc;
+#[cfg(feature = "flight")]
+pub use grpc as grpc_service;
+#[cfg(feature = "flight")]
+mod health;
+#[cfg(feature = "flight")]
+pub mod listen;
+#[cfg(feature = "flight")]
+mod query;
 
 /// True when `tg-server` was compiled with `--features flight`.
 #[inline]

@@ -1,6 +1,7 @@
 //! Key lookup and result decoration share the query's immutable graph. The
 //! space name and its current metadata dictionary may point at a replacement.
-use super::{QueryTicket, tg_err_to_status};
+use crate::error::tg_err_to_status;
+use crate::flight::ticket::QueryTicket;
 use arrow_array::{Array, RecordBatch, UInt32Array, builder::StringBuilder};
 use arrow_schema::{DataType, Field, Schema};
 use std::{
@@ -11,7 +12,7 @@ use std::{
 use tg_runtime::Graph;
 use tonic::Status;
 
-pub(super) fn resolve(graph: &Graph, ticket: &mut QueryTicket) -> Result<(), Status> {
+pub(crate) fn resolve(graph: &Graph, ticket: &mut QueryTicket) -> Result<(), Status> {
     let keys = ticket
         .source_key
         .iter()
@@ -97,7 +98,7 @@ pub(super) fn resolve(graph: &Graph, ticket: &mut QueryTicket) -> Result<(), Sta
     Ok(())
 }
 
-pub(super) fn attach(graph: &Graph, batch: RecordBatch) -> Result<RecordBatch, Status> {
+pub(crate) fn attach(graph: &Graph, batch: RecordBatch) -> Result<RecordBatch, Status> {
     let schema = batch.schema();
     let Ok(i) = schema.index_of("node_id") else {
         return Ok(batch);
@@ -196,12 +197,30 @@ pub(super) fn attach(graph: &Graph, batch: RecordBatch) -> Result<RecordBatch, S
     .map_err(|e| Status::internal(format!("attach external_id: {e}")))
 }
 
+pub(crate) fn resolve_snapshot_key(
+    snap: &tg_core::GraphSnapshot,
+    space_mgr: &tg_core::SpaceManager,
+    space_id: &str,
+    key: &str,
+) -> Option<u32> {
+    if let Some(store) = space_mgr.meta_store()
+        && let Ok(Some(id)) = store.lookup_space_id(space_id, key)
+    {
+        return Some(id);
+    }
+    if let Some(id) = snap.lookup_node_id(key) {
+        return Some(id);
+    }
+    key.parse::<u32>().ok()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::{Engine, TideGraphFlightService, build_node_columns};
     use super::*;
+    use crate::flight::{TideGraphFlightService, results::build_node_columns};
     use arrow_array::StringArray;
     use serde_json::json;
+    use tg_runtime::Engine;
 
     #[test]
     fn lazy_keys_follow_sorted_and_top_k_order() -> Result<(), Box<dyn std::error::Error>> {

@@ -1,5 +1,11 @@
 use super::*;
-use arrow::array::Float64Array;
+use crate::{TgEngine, TgGraph, TgStatus, sbm::fit::SbmFitOptions};
+use arrow::{
+    array::{Array, Float64Array, StructArray, UInt32Array},
+    ffi::{FFI_ArrowArray, FFI_ArrowSchema, from_ffi, to_ffi},
+};
+use std::ptr;
+use tg_core::Error;
 use tg_core::{CsrGraph, Resource::Host, ResourceBudget, Result};
 use tg_runtime::{Graph, SbmMethod};
 

@@ -1,60 +1,24 @@
-//! Authenticated Arrow Flight imports and deltas. Only ADMIN may publish a new snapshot.
-use super::*;
-use arrow_flight::{decode::FlightRecordBatchStream, error::FlightError};
-use futures_util::TryStreamExt;
+//! `DoPut` descriptor parsing, streaming page ingestion, and snapshot publication.
+#![allow(clippy::result_large_err)]
+
+use super::{MAX_DOPUT_BUFFERED_BYTES, PutEdgesSpec, Upload, delta};
+use crate::auth::ApiPermissions;
+use crate::context::CancelOnDrop;
+use crate::error::tg_err_to_status;
+use crate::flight::{BoxFlightStream, TideGraphFlightService};
+use arrow_array::RecordBatch;
+use arrow_flight::{
+    FlightData, FlightDescriptor, PutResult, decode::FlightRecordBatchStream, error::FlightError,
+};
+use bytes::Bytes;
+use futures_util::{StreamExt, TryStreamExt};
+use std::pin::Pin;
+use std::sync::Arc;
 use tg_core::ArrowEdgeOpts;
-use tg_runtime::{ArrowPages, ArrowStream};
-use tg_runtime::{ExecutionPlanner, ImportedGraph, LoadMode, PreflightOpts};
-mod delta;
-mod removals;
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Upload {
-    Edges(Box<PutEdgesSpec>),
-    Remove(removals::Spec),
-}
-
-impl From<PutEdgesSpec> for Upload {
-    fn from(spec: PutEdgesSpec) -> Self {
-        Self::Edges(Box::new(spec))
-    }
-}
-
-/// Limit decoded pages held at once. Deltas and attribute projections retain all pages.
-const MAX_DOPUT_BUFFERED_BYTES: usize = 512 * 1024 * 1024;
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PutEdgesSpec {
-    name: String,
-    mode: Option<String>,
-    expected_rows: Option<usize>,
-    chunk_nodes: Option<usize>,
-    host_limit_bytes: Option<usize>,
-    scratch_limit_bytes: Option<usize>,
-    retain_extra_properties: Option<bool>,
-    #[serde(default = "default_true")]
-    directed: bool,
-    #[serde(default)]
-    append: bool,
-    #[serde(default)]
-    seq_id: Option<i64>,
-    #[serde(default)]
-    src_col: Option<String>,
-    #[serde(default)]
-    dst_col: Option<String>,
-    #[serde(default)]
-    weight_col: Option<String>,
-    #[serde(default)]
-    timestamp_col: Option<String>,
-    #[serde(default)]
-    edge_type_col: Option<String>,
-    #[serde(default)]
-    edge_seq_id_col: Option<String>,
-    #[serde(default)]
-    num_nodes_hint: Option<usize>,
-}
+use tg_runtime::{
+    ArrowPages, ArrowStream, ExecutionPlanner, ImportedGraph, LoadMode, PreflightOpts,
+};
+use tonic::{Request, Response, Status, Streaming};
 
 fn parse_put_spec(desc: Option<FlightDescriptor>) -> std::result::Result<Upload, Status> {
     let Some(d) = desc else {
@@ -150,7 +114,7 @@ impl PutEdgesSpec {
 }
 
 impl TideGraphFlightService {
-    pub(super) async fn upload(
+    pub(crate) async fn upload(
         &self,
         request: Request<Streaming<FlightData>>,
     ) -> std::result::Result<Response<BoxFlightStream<PutResult>>, Status> {

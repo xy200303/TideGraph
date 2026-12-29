@@ -7,23 +7,23 @@ use arrow::{
 use std::sync::Arc;
 use tg_core::{ResourceBudget, Result, ResultBuffer};
 
-pub(super) struct Column(FFI_ArrowArray, FFI_ArrowSchema);
+pub(crate) struct Column(FFI_ArrowArray, FFI_ArrowSchema);
 
 impl Column {
     /// SAFETY: slots are writable, distinct, empty and valid for this call.
-    pub(super) unsafe fn publish(self, array: *mut FFI_ArrowArray, schema: *mut FFI_ArrowSchema) {
+    pub(crate) unsafe fn publish(self, array: *mut FFI_ArrowArray, schema: *mut FFI_ArrowSchema) {
         unsafe {
             array.write(self.0);
             schema.write(self.1);
         }
     }
 
-    pub(super) fn into_pair(self) -> (FFI_ArrowArray, FFI_ArrowSchema) {
+    pub(crate) fn into_pair(self) -> (FFI_ArrowArray, FFI_ArrowSchema) {
         (self.0, self.1)
     }
 }
 
-pub(super) trait IntoColumn {
+pub(crate) trait IntoColumn {
     type Values: Array;
     fn into_array(self) -> Self::Values;
     fn into_column(self) -> Result<Column>
@@ -51,7 +51,7 @@ numeric_column!(u32, UInt32Array);
 numeric_column!(u64, UInt64Array);
 numeric_column!(u8, UInt8Array);
 
-pub(super) fn weighted_edges(
+pub(crate) fn weighted_edges(
     budget: &Arc<ResourceBudget>,
     edges: Vec<(u32, u32, f32)>,
 ) -> Result<(Column, Column, Column)> {
@@ -73,7 +73,7 @@ pub(super) fn weighted_edges(
 /// A Vec-returning kernel has already transferred ownership to its caller.
 /// Account its actual capacity for the duration of the external borrow.
 /// Producers returning ResultBuffer transfer their existing grant directly.
-pub(super) fn retain<T: Copy>(budget: &Arc<ResourceBudget>, values: Vec<T>) -> Result<Column>
+pub(crate) fn retain<T: Copy>(budget: &Arc<ResourceBudget>, values: Vec<T>) -> Result<Column>
 where
     ResultBuffer<T>: IntoColumn,
 {

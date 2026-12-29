@@ -24,7 +24,7 @@ pub struct TgArrowEdgeOptions {
     pub scratch_limit_bytes: usize,
 }
 
-pub(super) unsafe fn options(
+pub(crate) unsafe fn options(
     raw: *const TgArrowEdgeOptions,
 ) -> tg_core::Result<(ArrowEdgeOpts, LoadMode, PreflightOpts)> {
     if raw.is_null() {
@@ -68,7 +68,7 @@ pub(super) unsafe fn options(
     Ok((columns, mode, limits))
 }
 
-pub(super) unsafe fn consume(
+pub(crate) unsafe fn consume(
     array: *mut FFI_ArrowArray,
     schema: *const FFI_ArrowSchema,
 ) -> tg_core::Result<RecordBatch> {
@@ -135,7 +135,7 @@ fn producer_error(stream: &mut FFI_ArrowArrayStream, code: i32) -> Error {
 
 /// Owns the stream and schema. An empty stream still supplies one typed
 /// zero-row batch, so the same validation runs on local and remote imports.
-pub(super) struct ArrowPages {
+pub(crate) struct ArrowPages {
     schema: FFI_ArrowSchema,
     stream: FFI_ArrowArrayStream,
     seen: bool,
@@ -143,7 +143,7 @@ pub(super) struct ArrowPages {
 }
 
 impl ArrowPages {
-    pub(super) unsafe fn take(stream: *mut FFI_ArrowArrayStream) -> tg_core::Result<Self> {
+    pub(crate) unsafe fn take(stream: *mut FFI_ArrowArrayStream) -> tg_core::Result<Self> {
         let slot = unsafe { stream.as_mut() }
             .ok_or_else(|| Error::InvalidArgument("null Arrow stream".into()))?;
         let (Some(get_schema), Some(_), Some(_)) = (slot.get_schema, slot.get_next, slot.release)
