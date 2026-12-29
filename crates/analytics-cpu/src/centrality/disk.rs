@@ -1,40 +1,45 @@
 //! Disk-only CPU kernels. Vertex state is reused across pivots. The input
 //! remains partitioned, including during the reverse pass of Brandes.
 
-use tg_core::{DiskGraphCatalog, Error, Result};
+use tg_core::{DiskGraphCatalog, Error, Result, ResultBuffer, Workspace, WorkspaceBuffer};
 
-use crate::centrality::{Distances, dependency, scale_betweenness, select_pivot_samples};
+use crate::centrality::{
+    Distances, dependency, scale_betweenness_into, select_pivot_samples,
+    select_pivot_samples_in_workspace,
+};
 
 struct Search {
-    dist: Vec<i32>,
-    order: Vec<u32>,
-    levels: Vec<usize>,
-    next: Vec<u32>,
+    dist: WorkspaceBuffer<i32>,
+    order: WorkspaceBuffer<u32>,
+    levels: WorkspaceBuffer<usize>,
+    next: WorkspaceBuffer<u32>,
 }
 
 impl Search {
-    fn new(n: usize) -> Self {
-        Self {
-            dist: vec![-1; n],
-            order: Vec::with_capacity(n),
-            levels: Vec::new(),
-            next: Vec::new(),
-        }
+    fn try_new(ws: &Workspace, n: usize) -> Result<Self> {
+        Ok(Self {
+            dist: ws.alloc_filled::<i32>(n, -1)?,
+            order: ws.with_capacity::<u32>(n)?,
+            levels: ws.with_capacity::<usize>(64.min(n.saturating_add(2)))?,
+            next: ws.buffer::<u32>()?,
+        })
     }
 
     /// For a reverse search we stream incoming candidates. Only sources
     /// touching the previous level can be activated in this pass.
     fn run(
         &mut self,
+        ws: &Workspace,
         catalog: &DiskGraphCatalog,
         source: u32,
         reverse: bool,
         mut sigma: Option<&mut [f64]>,
     ) -> Result<()> {
-        self.dist.fill(-1);
+        ws.check_cancelled()?;
+        self.dist.as_mut_slice().fill(-1);
         self.order.clear();
         self.levels.clear();
-        self.order.push(source);
+        self.order.push(source)?;
         self.dist[source as usize] = 0;
         if let Some(paths) = sigma.as_deref_mut() {
             paths.fill(0.0);
@@ -42,13 +47,16 @@ impl Search {
         }
         let mut start = 0;
         while start < self.order.len() {
+            ws.check_cancelled()?;
             let end = self.order.len();
             let level = self.levels.len() as i32;
-            self.levels.push(start);
-            self.order[start..end].sort_unstable();
-            let dist = &mut self.dist;
+            self.levels.push(start)?;
+            self.order.as_mut_slice()[start..end].sort_unstable();
+            let dist = self.dist.as_mut_slice();
             if reverse {
+                let order = &mut self.order;
                 catalog.stream_chunks_ping_pong(|chunk| {
+                    ws.check_cancelled()?;
                     for u in chunk.start_node..chunk.start_node + chunk.num_nodes {
                         if dist[u] == -1
                             && chunk
@@ -58,18 +66,27 @@ impl Search {
                                 .any(|&v| dist[v as usize] == level)
                         {
                             dist[u] = level + 1;
-                            self.order.push(u as u32);
+                            order.push(u as u32)?;
                         }
                     }
                     Ok(())
                 })?;
             } else {
-                catalog.visit_sorted_rows(&self.order[start..end], |u, row, _| {
+                self.next.clear();
+                let next = &mut self.next;
+                let mut push_err: Option<Error> = None;
+                catalog.visit_sorted_rows(&self.order.as_slice()[start..end], |u, row, _| {
+                    if push_err.is_some() {
+                        return;
+                    }
                     for &v in row {
                         let w = v as usize;
                         if dist[w] < 0 {
                             dist[w] = level + 1;
-                            self.next.push(v);
+                            if let Err(err) = next.push(v) {
+                                push_err = Some(err);
+                                return;
+                            }
                         }
                         if dist[w] == level + 1
                             && let Some(paths) = sigma.as_deref_mut()
@@ -78,73 +95,111 @@ impl Search {
                         }
                     }
                 })?;
-                self.order.append(&mut self.next);
+                if let Some(err) = push_err {
+                    return Err(err);
+                }
+                self.order.extend_from_slice(self.next.as_slice())?;
+                self.next.clear();
             }
             start = end;
         }
-        self.levels.push(start);
+        self.levels.push(start)?;
         Ok(())
     }
 }
 
 pub(crate) fn compute_betweenness_centrality_ooc_stream(
     catalog: &DiskGraphCatalog,
+    ws: &Workspace,
     k: Option<usize>,
     normalized: bool,
-) -> Result<Vec<f32>> {
+) -> Result<ResultBuffer<f32>> {
+    ws.check_cancelled()?;
     let n = catalog.num_nodes;
     if n == 0 {
-        return Ok(Vec::new());
+        return Ok(ResultBuffer::default());
     }
-    let pivots = pivots(n, k)?;
-    let mut search = Search::new(n);
-    let mut sigma = vec![0.0; n];
-    let mut delta = vec![0.0; n];
-    let mut total = vec![0.0; n];
-    for &src in &pivots {
-        search.run(catalog, src, false, Some(&mut sigma))?;
-        delta.fill(0.0);
-        // Leaves have zero dependency, and the source is excluded from its own score.
-        for span in search.levels.windows(2).skip(1).rev().skip(1) {
-            catalog.visit_sorted_rows(&search.order[span[0]..span[1]], |u, row, _| {
-                delta[u] = dependency(u, row, &search.dist, &sigma, &delta);
-                total[u] += delta[u];
-            })?;
-        }
-    }
-    Ok(scale_betweenness(
-        total,
-        pivots.len(),
-        catalog.directed,
-        normalized,
-    ))
-}
-
-fn pivots(n: usize, k: Option<usize>) -> Result<Vec<u32>> {
     if k == Some(0) {
         return Err(Error::InvalidArgument(
             "k_samples must be >= 1 when specified".into(),
         ));
     }
-    Ok(select_pivot_samples(n, k))
+    let mut out_scores = ws.alloc_filled::<f32>(n, 0.0)?;
+    let full_exact = k.is_none() || k.unwrap_or(n) >= n;
+    let sampled_pivots = if full_exact {
+        None
+    } else {
+        Some(select_pivot_samples_in_workspace(ws, n, k.unwrap_or(n))?)
+    };
+    let pivot_count = sampled_pivots.as_ref().map_or(n, WorkspaceBuffer::len);
+
+    let mut search = Search::try_new(ws, n)?;
+    let mut sigma = ws.alloc_filled::<f64>(n, 0.0)?;
+    let mut delta = ws.alloc_filled::<f64>(n, 0.0)?;
+    let mut total = ws.alloc_filled::<f64>(n, 0.0)?;
+
+    for idx in 0..pivot_count {
+        ws.check_cancelled()?;
+        let src = match &sampled_pivots {
+            Some(buf) => buf[idx],
+            None => idx as u32,
+        };
+        search.run(ws, catalog, src, false, Some(sigma.as_mut_slice()))?;
+        delta.as_mut_slice().fill(0.0);
+        // Leaves have zero dependency, and the source is excluded from its own score.
+        for span in search.levels.as_slice().windows(2).skip(1).rev().skip(1) {
+            ws.check_cancelled()?;
+            catalog.visit_sorted_rows(
+                &search.order.as_slice()[span[0]..span[1]],
+                |u, row, _| {
+                    let dep = dependency(
+                        u,
+                        row,
+                        search.dist.as_slice(),
+                        sigma.as_slice(),
+                        delta.as_slice(),
+                    );
+                    delta[u] = dep;
+                    total[u] += dep;
+                },
+            )?;
+        }
+    }
+
+    scale_betweenness_into(
+        total.as_slice(),
+        out_scores.as_mut_slice(),
+        pivot_count,
+        catalog.directed,
+        normalized,
+    );
+    drop((total, delta, sigma, search, sampled_pivots));
+    out_scores.into_result()
 }
 
 pub(crate) fn compute_closeness_or_harmonic_ooc_stream(
     catalog: &DiskGraphCatalog,
+    ws: &Workspace,
     k: Option<usize>,
     harmonic: bool,
 ) -> Result<Vec<f32>> {
+    ws.check_cancelled()?;
     let n = catalog.num_nodes;
+    if k == Some(0) {
+        return Err(Error::InvalidArgument(
+            "k_samples must be >= 1 when specified".into(),
+        ));
+    }
     if n < 2 {
         return Ok(vec![0.0; n]);
     }
-    let pivots = pivots(n, k)?;
+    let pivots = select_pivot_samples(n, k);
     let sampled = pivots.len() < n;
-    let mut search = Search::new(n);
+    let mut search = Search::try_new(ws, n)?;
     let mut stats = vec![Distances::default(); n];
     for &src in &pivots {
-        search.run(catalog, src, sampled && catalog.directed, None)?;
-        for &v in &search.order {
+        search.run(ws, catalog, src, sampled && catalog.directed, None)?;
+        for &v in search.order.iter() {
             let u = if sampled { v } else { src };
             stats[u as usize].add(search.dist[v as usize]);
         }

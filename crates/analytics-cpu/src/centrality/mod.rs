@@ -1,8 +1,11 @@
 //! Degree, betweenness, closeness and harmonic centrality.
 
 use rayon::prelude::*;
-use std::collections::VecDeque;
-use tg_core::{CsrGraph, DiskGraphCatalog, Error, Result};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tg_backend::BetweennessStats;
+use tg_core::{
+    CsrGraph, DiskGraphCatalog, Error, Result, ResultBuffer, Workspace, WorkspaceBuffer,
+};
 
 /// Compute normalized out-degree (or weighted strength) centrality (`*_cpu_rayon`).
 pub fn compute_degree_centrality_cpu_rayon(graph: &CsrGraph, weighted: bool) -> Vec<f32> {
@@ -72,7 +75,7 @@ pub(crate) fn compute_weighted_degree_centrality_ooc_stream(
 // BETWEENNESS, CLOSENESS, AND HARMONIC CENTRALITY
 // ============================================================================
 
-/// Select `k` deterministic evenly/hash-spaced pivot vertices in `0..num_nodes`.
+/// Select `k` deterministic evenly-spaced pivot vertices in `0..num_nodes`.
 pub(crate) fn select_pivot_samples(num_nodes: usize, k_samples: Option<usize>) -> Vec<u32> {
     match k_samples {
         None => (0..num_nodes as u32).collect(),
@@ -80,7 +83,6 @@ pub(crate) fn select_pivot_samples(num_nodes: usize, k_samples: Option<usize>) -
         Some(0) => Vec::new(),
         Some(k) => {
             let mut pivots = Vec::with_capacity(k);
-            // Stride with coprime golden-ratio step for uniform coverage without duplicates.
             let step = (num_nodes as f64) / (k as f64);
             for i in 0..k {
                 let idx = ((i as f64 * step).floor() as usize).min(num_nodes - 1);
@@ -93,38 +95,142 @@ pub(crate) fn select_pivot_samples(num_nodes: usize, k_samples: Option<usize>) -
     }
 }
 
-struct BrandesThreadWorkspace {
-    stack: Vec<u32>,
-    queue: VecDeque<u32>,
-    dist: Vec<i32>,
-    sigma: Vec<f64>,
-    delta: Vec<f64>,
-    accum: Vec<f64>,
+pub(crate) fn select_pivot_samples_in_workspace(
+    ws: &Workspace,
+    num_nodes: usize,
+    k: usize,
+) -> Result<WorkspaceBuffer<u32>> {
+    let mut pivots = ws.with_capacity::<u32>(k)?;
+    let step = (num_nodes as f64) / (k as f64);
+    for i in 0..k {
+        if (i & 4095) == 0 {
+            ws.check_cancelled()?;
+        }
+        let idx = ((i as f64 * step).floor() as usize).min(num_nodes - 1);
+        pivots.push(idx as u32)?;
+    }
+    pivots.as_mut_slice().sort_unstable();
+    let len = pivots.len();
+    if len > 1 {
+        let slice = pivots.as_mut_slice();
+        let mut write = 1_usize;
+        for read in 1..len {
+            if slice[read] != slice[write - 1] {
+                slice[write] = slice[read];
+                write += 1;
+            }
+        }
+        pivots.truncate(write);
+        pivots.shrink_to_fit()?;
+    }
+    Ok(pivots)
 }
 
-impl BrandesThreadWorkspace {
-    fn new(n: usize) -> Self {
-        Self {
-            stack: Vec::with_capacity(n),
-            queue: VecDeque::with_capacity(256.min(n)),
-            dist: vec![-1_i32; n],
-            sigma: vec![0.0_f64; n],
-            delta: vec![0.0_f64; n],
-            accum: vec![0.0_f64; n],
+/// Reusable per-worker Brandes traversal state (`32 * N` bytes total).
+///
+/// `order` serves simultaneously as the forward BFS FIFO queue (`order[head..]`) and
+/// the reverse-BFS-order stack (`order.iter().rev()`), avoiding a separate `VecDeque`.
+struct BrandesSlot {
+    order: WorkspaceBuffer<u32>,
+    dist: WorkspaceBuffer<i32>,
+    sigma: WorkspaceBuffer<f64>,
+    delta: WorkspaceBuffer<f64>,
+    accum: WorkspaceBuffer<f64>,
+}
+
+impl BrandesSlot {
+    fn try_new(ws: &Workspace, n: usize) -> Result<Self> {
+        Ok(Self {
+            order: ws.with_capacity::<u32>(n)?,
+            dist: ws.alloc_filled::<i32>(n, -1)?,
+            sigma: ws.alloc_filled::<f64>(n, 0.0)?,
+            delta: ws.alloc_filled::<f64>(n, 0.0)?,
+            accum: ws.alloc_filled::<f64>(n, 0.0)?,
+        })
+    }
+
+    fn run_pivot(&mut self, graph: &CsrGraph, src_u32: u32) {
+        let s = src_u32 as usize;
+        self.order.clear();
+        let dist = self.dist.as_mut_slice();
+        let sigma = self.sigma.as_mut_slice();
+        let delta = self.delta.as_mut_slice();
+        let accum = self.accum.as_mut_slice();
+
+        sigma[s] = 1.0;
+        dist[s] = 0;
+        let _ = self.order.push(src_u32);
+
+        let mut head = 0_usize;
+        while head < self.order.len() {
+            let v_u32 = self.order[head];
+            head += 1;
+            let v = v_u32 as usize;
+            let dv = dist[v];
+            let sv = sigma[v];
+            let rs = graph.indptr[v] as usize;
+            let re = graph.indptr[v + 1] as usize;
+            for &w_u32 in &graph.indices[rs..re] {
+                let w = w_u32 as usize;
+                if dist[w] < 0 {
+                    dist[w] = dv + 1;
+                    let _ = self.order.push(w_u32);
+                }
+                if dist[w] == dv + 1 {
+                    sigma[w] += sv;
+                }
+            }
+        }
+
+        let order_slice = self.order.as_slice();
+        for &v_u32 in order_slice.iter().rev() {
+            let v = v_u32 as usize;
+            let row = &graph.indices[graph.indptr[v] as usize..graph.indptr[v + 1] as usize];
+            let dep = dependency(v, row, dist, sigma, delta);
+            delta[v] = dep;
+            if v != s {
+                accum[v] += dep;
+            }
+        }
+
+        for &w_u32 in order_slice {
+            let w = w_u32 as usize;
+            dist[w] = -1;
+            sigma[w] = 0.0;
+            delta[w] = 0.0;
         }
     }
 }
 
 /// Lock-free parallel Brandes Betweenness Centrality (`k_samples = None` for exact full-graph Brandes,
-/// `Some(K)` for parallel $K$-pivot approximation).
+/// `Some(K)` for parallel $K$-pivot approximation) with workspace-bounded concurrency.
 pub fn compute_betweenness_centrality_cpu(
     graph: &CsrGraph,
+    ws: &Workspace,
     k_samples: Option<usize>,
     normalized: bool,
-) -> Result<Vec<f32>> {
+) -> Result<ResultBuffer<f32>> {
+    Ok(compute_betweenness_centrality_cpu_with_stats(graph, ws, k_samples, normalized)?.0)
+}
+
+/// Parallel Brandes Betweenness Centrality returning both the owned score buffer and workspace slot statistics.
+pub fn compute_betweenness_centrality_cpu_with_stats(
+    graph: &CsrGraph,
+    ws: &Workspace,
+    k_samples: Option<usize>,
+    normalized: bool,
+) -> Result<(ResultBuffer<f32>, BetweennessStats)> {
+    ws.check_cancelled()?;
     let n = graph.num_nodes;
     if n == 0 {
-        return Ok(Vec::new());
+        return Ok((
+            ResultBuffer::default(),
+            BetweennessStats {
+                pivots_evaluated: 0,
+                slots_initialized: 0,
+                max_live_slots: 0,
+            },
+        ));
     }
     if let Some(0) = k_samples {
         return Err(Error::InvalidArgument(
@@ -132,80 +238,90 @@ pub fn compute_betweenness_centrality_cpu(
         ));
     }
 
+    let mut out_scores = ws.alloc_filled::<f32>(n, 0.0)?;
     let full_exact = k_samples.is_none() || k_samples.unwrap_or(n) >= n;
-    let pivots: Vec<u32> = if full_exact {
-        (0..(n as u32)).collect()
+    let sampled_pivots = if full_exact {
+        None
     } else {
-        select_pivot_samples(n, k_samples)
+        Some(select_pivot_samples_in_workspace(
+            ws,
+            n,
+            k_samples.unwrap_or(n),
+        )?)
+    };
+    let pivot_count = sampled_pivots.as_ref().map_or(n, WorkspaceBuffer::len);
+    let pivot_at = |idx: usize| -> u32 {
+        match &sampled_pivots {
+            Some(buf) => buf[idx],
+            None => idx as u32,
+        }
     };
 
-    // Lock-free parallel Brandes (2001) reusing one preallocated flat workspace per Rayon worker thread
-    // and resetting only visited vertices in O(|V_reached|) per source:
-    let total = pivots
-        .par_iter()
-        .fold(
-            || BrandesThreadWorkspace::new(n),
-            |mut ws, &src_u32| {
-                let s = src_u32 as usize;
-                ws.sigma[s] = 1.0;
-                ws.dist[s] = 0;
-                ws.queue.push_back(src_u32);
+    let desired_slots = rayon::current_num_threads().max(1).min(pivot_count.max(1));
+    let first_slot = BrandesSlot::try_new(ws, n)?;
+    let mut slots = Vec::with_capacity(desired_slots);
+    slots.push(first_slot);
+    while slots.len() < desired_slots {
+        match BrandesSlot::try_new(ws, n) {
+            Ok(slot) => slots.push(slot),
+            Err(Error::BudgetExceeded { .. }) => break,
+            Err(err) => return Err(err),
+        }
+    }
+    let slot_count = slots.len();
 
-                while let Some(v_u32) = ws.queue.pop_front() {
-                    ws.stack.push(v_u32);
-                    let v = v_u32 as usize;
-                    let dv = ws.dist[v];
-                    let rs = graph.indptr[v] as usize;
-                    let re = graph.indptr[v + 1] as usize;
-                    for &w_u32 in &graph.indices[rs..re] {
-                        let w = w_u32 as usize;
-                        if ws.dist[w] < 0 {
-                            ws.dist[w] = dv + 1;
-                            ws.queue.push_back(w_u32);
-                        }
-                        if ws.dist[w] == dv + 1 {
-                            ws.sigma[w] += ws.sigma[v];
-                        }
-                    }
+    if slot_count == 1 {
+        let slot = &mut slots[0];
+        for idx in 0..pivot_count {
+            ws.check_cancelled()?;
+            slot.run_pivot(graph, pivot_at(idx));
+        }
+    } else {
+        let next_idx = AtomicUsize::new(0);
+        slots.par_iter_mut().try_for_each(|slot| -> Result<()> {
+            loop {
+                ws.check_cancelled()?;
+                let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                if idx >= pivot_count {
+                    break;
                 }
+                slot.run_pivot(graph, pivot_at(idx));
+            }
+            Ok(())
+        })?;
+    }
 
-                // Successors are final in reverse BFS order. Revisit adjacency
-                // instead of reserving O(E) predecessor lists per Rayon worker.
-                for &v in ws.stack.iter().rev() {
-                    let v = v as usize;
-                    let row =
-                        &graph.indices[graph.indptr[v] as usize..graph.indptr[v + 1] as usize];
-                    let dep = dependency(v, row, &ws.dist, &ws.sigma, &ws.delta);
-                    ws.delta[v] = dep;
-                    if v != s {
-                        ws.accum[v] += dep;
-                    }
-                }
-                for w in ws.stack.drain(..) {
-                    let w = w as usize;
-                    ws.dist[w] = -1;
-                    ws.sigma[w] = 0.0;
-                    ws.delta[w] = 0.0;
-                }
-                ws
-            },
-        )
-        .map(|ws| ws.accum)
-        .reduce(
-            || vec![0.0_f64; n],
-            |mut a, b| {
-                for (slot, &val) in a.iter_mut().zip(b.iter()) {
-                    *slot += val;
-                }
-                a
-            },
-        );
+    // Merge worker accumulators in slot order and drop extra slots immediately to release quota.
+    while slots.len() > 1 {
+        if let Some(other) = slots.pop() {
+            for (dst, &val) in slots[0]
+                .accum
+                .as_mut_slice()
+                .iter_mut()
+                .zip(other.accum.iter())
+            {
+                *dst += val;
+            }
+        }
+    }
 
-    Ok(scale_betweenness(
-        total,
-        pivots.len(),
+    scale_betweenness_into(
+        slots[0].accum.as_slice(),
+        out_scores.as_mut_slice(),
+        pivot_count,
         graph.directed,
         normalized,
+    );
+    drop(slots);
+    drop(sampled_pivots);
+
+    Ok((
+        out_scores.into_result()?,
+        BetweennessStats {
+            pivots_evaluated: pivot_count,
+            slots_initialized: slot_count,
+            max_live_slots: slot_count,
+        },
     ))
 }
 
@@ -217,15 +333,18 @@ pub(crate) fn dependency(v: usize, row: &[u32], dist: &[i32], sigma: &[f64], del
         .sum()
 }
 
-pub(crate) fn scale_betweenness(
-    total: Vec<f64>,
+pub(crate) fn scale_betweenness_into(
+    total: &[f64],
+    out_scores: &mut [f32],
     samples: usize,
     directed: bool,
     normalized: bool,
-) -> Vec<f32> {
+) {
     let n = total.len();
-    let sample_scale = (n as f64) / samples as f64;
-    let mut scale = sample_scale;
+    if n == 0 || samples == 0 {
+        return;
+    }
+    let mut scale = (n as f64) / (samples as f64);
     if !directed {
         scale *= 0.5;
     }
@@ -237,8 +356,9 @@ pub(crate) fn scale_betweenness(
         };
         scale /= denom;
     }
-
-    total.into_iter().map(|x| (x * scale) as f32).collect()
+    for (dst, &x) in out_scores.iter_mut().zip(total.iter()) {
+        *dst = (x * scale) as f32;
+    }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -325,8 +445,6 @@ pub fn compute_closeness_or_harmonic_cpu(
         return Ok(scores);
     }
 
-    // K-sample approximation: run K reverse BFS searches from sampled target pivots so we estimate
-    // every vertex u's outgoing distance distribution in O(K * |E|)!
     let transpose;
     let rev = if graph.directed {
         transpose = graph.transpose()?;
@@ -335,8 +453,6 @@ pub fn compute_closeness_or_harmonic_cpu(
         graph
     };
     let pivots = select_pivot_samples(n, k_samples);
-    // Bounded batches retain at most one distance vector per worker. Reuse
-    // both arrays across batches and reduce in pivot order for stable scores.
     let workers = rayon::current_num_threads().min(pivots.len());
     let mut scratch: Vec<_> = (0..workers)
         .map(|_| (vec![-1_i32; n], Vec::with_capacity(n)))
