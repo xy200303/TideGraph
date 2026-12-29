@@ -4,8 +4,9 @@ use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use tidegraph::{CsrGraph, Graph, Result, SampleOptions};
 
-#[path = "support/allocations.rs"]
-mod allocations;
+#[macro_use]
+mod support;
+install_global_allocator!(super::track, super::untrack);
 
 static CALLS: AtomicUsize = AtomicUsize::new(0);
 

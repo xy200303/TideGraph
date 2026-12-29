@@ -73,6 +73,23 @@ class ReleaseChecks(unittest.TestCase):
                 run.assert_not_called()
         self.assertEqual(verify.call_count, 3)
 
+    @patch("release.check_layout", return_value=["layout violation [module_dir_coexistence] crates/core/src/foo.rs"])
+    @patch("release.read_report", return_value="all checked")
+    @patch("release.subprocess.run", return_value=CompletedProcess([], 0))
+    def test_layout_violation_blocks_verify_and_tag(self, run, _read, _layout):
+        self.assertEqual(release.main(["verify"]), 1)
+        self.assertIn("module_dir_coexistence", self.output.getvalue())
+        run.reset_mock()
+        with (
+            patch("release.run_abi_check"),
+            patch("release.check_all", return_value=[]),
+            patch("release.verify_tag", return_value=[]),
+            patch("release.existing_git_tags", return_value=set()),
+        ):
+            self.assertEqual(release.main(["tag", "--apply", "--push"]), 1)
+            for call in run.call_args_list:
+                self.assertNotEqual(call.args[0][0], "git")
+
 
 if __name__ == "__main__":
     unittest.main()

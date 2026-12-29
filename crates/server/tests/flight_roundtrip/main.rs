@@ -22,11 +22,8 @@ use tg_runtime::Engine;
 use tg_server::flight_service::{TideGraphFlightService, start_flight_server};
 use tg_server::grpc_service::pb;
 
-#[path = "flight_roundtrip/edits.rs"]
 mod edits;
-#[path = "flight_roundtrip/sbm.rs"]
 mod sbm;
-#[path = "flight_roundtrip/statistics.rs"]
 mod statistics;
 
 fn authed<T>(mut req: Request<T>) -> Request<T> {

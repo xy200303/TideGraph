@@ -1,11 +1,5 @@
 //! Benchmarks are consumers of the public Rust SDK. No production crate depends on this workspace.
-mod operators {
-    pub mod bfs_cache;
-    pub mod mst;
-    pub mod operator_cost;
-    pub mod pagerank;
-    pub mod sbm;
-}
+mod operators;
 mod report;
 
 use std::{env, path::Path, process::Command};

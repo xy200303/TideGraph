@@ -1,7 +1,7 @@
 //! Measure three fresh Flight workers on the same inputs with different
 //! host limits. The coordinator's allocations never enter a worker's RSS.
-#[path = "support/rss.rs"]
-mod rss;
+mod support;
+use support::rss;
 use serde_json::{Value, json};
 use std::{
     env, fs,

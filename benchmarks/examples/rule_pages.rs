@@ -1,7 +1,7 @@
 //! External-memory rule construction. One file-backed column, no resident
 //! table or full reference graph. Run each case in a separate process.
-#[path = "support/rss.rs"]
-mod rss;
+mod support;
+use support::rss;
 
 use std::{
     cell::{Cell, RefCell},
