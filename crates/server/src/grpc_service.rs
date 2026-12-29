@@ -23,16 +23,15 @@ use tonic::{Request, Response, Status};
 use tower::Service;
 
 use tg_core::{
-    CausalSubgraphOpts, CausalTimeOrder, ContextEdge, ContextSubgraphOpts, CsrGraph, CsvEdgeOpts,
-    DeltaEdgeRecord, Error, GraphSnapshot, ManagedSpaceInfo, PgEdgeOpts, SpaceManager,
+    CatalogSource, CausalSubgraphOpts, CausalTimeOrder, ContextEdge, ContextSubgraphOpts, CsrGraph,
+    CsvEdgeOpts, DeltaEdgeRecord, Error, GraphSnapshot, ManagedSpaceInfo, PgEdgeOpts, SpaceManager,
     StoredApiToken, causal_subgraph_catalog, causal_subgraph_snapshot, context_subgraph_catalog,
-    context_subgraph_snapshot, import_graph_csv_with, import_graph_graphar, import_graph_ipc_mmap,
-    import_graph_pg_with, import_graphar_uri,
+    context_subgraph_snapshot, import_graphar_uri,
 };
 use tg_runtime::{
-    BuildOpts, Engine, Graph, QualityObjective, export_node_labels_pg, export_node_scores_pg,
-    export_pg, has_object_store_backend, has_postgres_backend, has_redb_backend, load_vectors_pg,
-    scan_csv_with, scan_graphar, scan_ipc, scan_pg_with,
+    BuildOpts, Engine, ExecutionPlanner, Graph, GraphSource, ImportedGraph, LoadMode,
+    PreflightOpts, QualityObjective, export_node_labels_pg, export_node_scores_pg, export_pg,
+    has_object_store_backend, has_postgres_backend, has_redb_backend, load_vectors_pg,
 };
 
 use crate::auth::{ApiPermissions, AuthManager};
@@ -87,6 +86,12 @@ pub mod pb {
         pub has_pg_sync: bool,
         #[prost(uint64, tag = "10")]
         pub resident_bytes: u64,
+        #[prost(bool, tag = "11")]
+        pub disk_scanned: bool,
+        #[prost(uint64, tag = "12")]
+        pub logical_num_edges: u64,
+        #[prost(uint64, tag = "13")]
+        pub num_self_loops: u64,
     }
 
     #[derive(Clone, PartialEq, ::prost::Message)]
@@ -161,6 +166,12 @@ pub mod pb {
         pub direct_node_ids: bool,
         #[prost(uint64, tag = "13")]
         pub num_nodes_hint: u64,
+        #[prost(string, tag = "14")]
+        pub mode: String,
+        #[prost(string, tag = "15")]
+        pub timestamp_col: String,
+        #[prost(uint64, tag = "16")]
+        pub chunk_nodes: u64,
     }
 
     #[derive(Clone, PartialEq, ::prost::Message)]
@@ -618,6 +629,8 @@ fn to_space_proto(info: ManagedSpaceInfo) -> pb::SpaceInfo {
         space_id: info.space_id,
         num_nodes: info.num_nodes as u64,
         num_edges: info.num_edges as u64,
+        logical_num_edges: info.logical_num_edges as u64,
+        num_self_loops: info.num_self_loops as u64,
         pending_segments: info.pending_segments as u64,
         pending_delta_entries: info.pending_delta_entries as u64,
         applied_seq: info.applied_seq,
@@ -625,12 +638,16 @@ fn to_space_proto(info: ManagedSpaceInfo) -> pb::SpaceInfo {
         hibernated: info.hibernated,
         has_pg_sync: info.has_pg_sync,
         resident_bytes: info.resident_bytes as u64,
+        disk_scanned: info.disk_scanned,
     }
 }
 
 pub(crate) fn tg_err_to_grpc_status(err: Error) -> Status {
     match err {
         Error::InvalidArgument(msg) => Status::invalid_argument(msg),
+        Error::Cancelled => Status::cancelled(err.to_string()),
+        Error::VersionUnavailable { .. } => Status::failed_precondition(err.to_string()),
+        Error::BudgetExceeded { .. } => Status::resource_exhausted(err.to_string()),
         Error::BackendNotAvailable { backend, reason } => {
             Status::failed_precondition(format!("backend '{}' unavailable: {}", backend, reason))
         }
@@ -803,6 +820,24 @@ impl TideGraphGrpcService {
                 inner.format.trim()
             };
 
+            if !matches!(fmt, "csv" | "graphar" | "ipc" | "pg") && !inner.mode.is_empty() {
+                return Err(Status::invalid_argument(
+                    "mode requires CSV, GraphAr, IPC or PostgreSQL",
+                ));
+            }
+            if fmt != "csv" && !inner.timestamp_col.is_empty() {
+                return Err(Status::invalid_argument("timestamp_col requires CSV"));
+            }
+            if !matches!(fmt, "ipc" | "pg") && inner.chunk_nodes != 0 {
+                return Err(Status::invalid_argument(
+                    "chunk_nodes requires IPC or PostgreSQL",
+                ));
+            }
+            if matches!(fmt, "ipc" | "graphar") && inner.num_nodes_hint != 0 {
+                return Err(Status::invalid_argument(
+                    "catalog node counts come from the index",
+                ));
+            }
             let mut csr = match fmt {
                 "empty" => {
                     let n = inner.node_keys.len().max(inner.num_nodes_hint as usize);
@@ -843,27 +878,34 @@ impl TideGraphGrpcService {
                         }
                     };
 
-                    let mut any_ts = false;
                     let mut typed_edges = Vec::with_capacity(inner.inline_edges.len());
-                    let mut ts_lookup: HashMap<(u32, u32), i64> = HashMap::new();
+                    let mut timestamps = inner
+                        .inline_edges
+                        .iter()
+                        .any(|e| e.has_timestamp)
+                        .then(|| Vec::with_capacity(inner.inline_edges.len()));
                     for e in &inner.inline_edges {
                         let u = intern(e.src, &e.src_key);
                         let v = intern(e.dst, &e.dst_key);
-                        typed_edges.push((u, v, e.weight, e.edge_type as u16, e.edge_seq_id));
-                        if e.has_timestamp {
-                            any_ts = true;
-                            ts_lookup.insert((u, v), e.timestamp_ms);
-                            if !inner.directed && u != v {
-                                ts_lookup.insert((v, u), e.timestamp_ms);
-                            }
+                        typed_edges.push((
+                            u,
+                            v,
+                            e.weight,
+                            u16::try_from(e.edge_type)
+                                .map_err(|_| Status::invalid_argument("edge type exceeds u16"))?,
+                            e.edge_seq_id,
+                        ));
+                        if let Some(ts) = &mut timestamps {
+                            ts.push(if e.has_timestamp { e.timestamp_ms } else { 0 });
                         }
                     }
                     let hint = (inner.num_nodes_hint as usize).max(names.len());
-                    let mut g = CsrGraph::from_typed_edges(
+                    let mut g = CsrGraph::from_typed_observations(
                         (hint > 0).then_some(hint),
                         &typed_edges,
                         None,
                         inner.directed,
+                        timestamps.as_deref(),
                     )
                     .map_err(tg_err_to_grpc_status)?;
                     if !names.is_empty() {
@@ -876,96 +918,102 @@ impl TideGraphGrpcService {
                             .with_node_names(Some(names))
                             .map_err(tg_err_to_grpc_status)?;
                     }
-                    if any_ts {
-                        let mut ts_col = vec![0_i64; g.num_edges()];
-                        for u in 0..g.num_nodes {
-                            let s = g.indptr[u] as usize;
-                            let end = g.indptr[u + 1] as usize;
-                            for pos in s..end {
-                                let v = g.indices[pos];
-                                ts_col[pos] = ts_lookup.get(&(u as u32, v)).copied().unwrap_or(0);
-                            }
-                        }
-                        g = g
-                            .with_timestamps_ms(Some(ts_col))
-                            .map_err(tg_err_to_grpc_status)?;
-                    }
                     g
                 }
-                "csv" => {
-                    let safe_path = svc.auth.validate_local_path(&inner.path, false)?;
+                "csv" | "graphar" | "ipc" | "pg" => {
+                    // IPC takes a prefix. Its parent must resolve inside the sandbox
+                    // even though the prefix itself is not an existing file.
+                    if fmt == "ipc"
+                        && std::path::Path::new(inner.path.trim())
+                            .file_name()
+                            .is_none()
+                    {
+                        return Err(Status::invalid_argument("IPC requires a file prefix"));
+                    }
+                    let safe_path = if fmt == "pg" {
+                        svc.auth.validate_remote_target(&inner.dsn)?;
+                        std::path::PathBuf::new()
+                    } else {
+                        svc.auth.validate_local_path(&inner.path, fmt == "ipc")?
+                    };
+                    let requires_resident = !inner.node_types.is_empty()
+                        || (fmt != "pg" && !inner.dsn.trim().is_empty())
+                        || !inner.pg_delta_query_template.trim().is_empty();
+                    let requested = if inner.mode.is_empty() {
+                        LoadMode::Auto
+                    } else {
+                        inner
+                            .mode
+                            .parse::<LoadMode>()
+                            .map_err(tg_err_to_grpc_status)?
+                    };
+                    let mode = match (requested, requires_resident) {
+                        (LoadMode::Lazy, true) => {
+                            return Err(Status::invalid_argument(
+                                "lazy import cannot attach node_types or PG delta sync",
+                            ));
+                        }
+                        (LoadMode::Auto, true) => LoadMode::Full,
+                        _ => requested,
+                    };
                     let opts = CsvEdgeOpts {
                         directed: inner.directed,
+                        timestamp_col: (!inner.timestamp_col.is_empty())
+                            .then_some(inner.timestamp_col),
+                        cache_dir: Some(svc.space_mgr.cache_dir().join("csv")),
                         ..CsvEdgeOpts::default()
                     };
-                    import_graph_csv_with(&safe_path, &opts).map_err(tg_err_to_grpc_status)?
-                }
-                "graphar" => {
-                    let safe_path = svc.auth.validate_local_path(&inner.path, false)?;
-                    import_graph_graphar(&safe_path).map_err(tg_err_to_grpc_status)?
+                    let pg_opts;
+                    let source = if fmt == "pg" {
+                        let hint = usize::try_from(inner.num_nodes_hint).map_err(|_| {
+                            Status::invalid_argument("num_nodes_hint overflows usize")
+                        })?;
+                        let mut options = PgEdgeOpts::new()
+                            .with_directed(inner.directed)
+                            .with_direct_node_ids(inner.direct_node_ids)
+                            .with_num_nodes_hint((hint > 0).then_some(hint))
+                            .with_cache_dir(svc.space_mgr.cache_dir().join("pg"));
+                        if inner.chunk_nodes != 0 {
+                            options.chunk_nodes =
+                                usize::try_from(inner.chunk_nodes).map_err(|_| {
+                                    Status::invalid_argument("chunk_nodes overflows usize")
+                                })?;
+                        }
+                        pg_opts = options;
+                        GraphSource::Postgres {
+                            dsn: &inner.dsn,
+                            query: &inner.query,
+                            opts: &pg_opts,
+                        }
+                    } else if fmt == "csv" {
+                        GraphSource::Csv {
+                            path: &safe_path,
+                            opts: &opts,
+                        }
+                    } else {
+                        let chunk_nodes = usize::try_from(inner.chunk_nodes)
+                            .map_err(|_| Status::invalid_argument("chunk_nodes overflows usize"))?;
+                        GraphSource::Catalog(
+                            CatalogSource::from_format(fmt, &safe_path, chunk_nodes)
+                                .map_err(tg_err_to_grpc_status)?,
+                        )
+                    };
+                    match ExecutionPlanner::default()
+                        .load(source, mode, &PreflightOpts::default())
+                        .map_err(tg_err_to_grpc_status)?
+                    {
+                        ImportedGraph::Resident(graph) => *graph,
+                        ImportedGraph::Catalog(catalog) => {
+                            return svc
+                                .space_mgr
+                                .mount_disk_catalog(&sid, catalog, inner.applied_seq)
+                                .map_err(tg_err_to_grpc_status);
+                        }
+                    }
                 }
                 "graphar_uri" => {
                     svc.auth.validate_remote_target(&inner.path)?;
                     import_graphar_uri(&inner.path).map_err(tg_err_to_grpc_status)?
-                }
-                "ipc" => {
-                    let safe_path = svc.auth.validate_local_path(&inner.path, false)?;
-                    import_graph_ipc_mmap(&safe_path).map_err(tg_err_to_grpc_status)?
-                }
-                "pg" => {
-                    svc.auth.validate_remote_target(&inner.dsn)?;
-                    let opts = PgEdgeOpts::new()
-                        .with_directed(inner.directed)
-                        .with_direct_node_ids(inner.direct_node_ids)
-                        .with_num_nodes_hint(
-                            (inner.num_nodes_hint > 0).then_some(inner.num_nodes_hint as usize),
-                        );
-                    import_graph_pg_with(&inner.dsn, &inner.query, &opts)
-                        .map_err(tg_err_to_grpc_status)?
-                }
-                "scan_csv" | "scan_graphar" | "scan_ipc" | "scan_pg" => {
-                    let scanned_g = match fmt {
-                        "scan_csv" => {
-                            let safe_path = svc.auth.validate_local_path(&inner.path, false)?;
-                            let opts = CsvEdgeOpts {
-                                directed: inner.directed,
-                                ..CsvEdgeOpts::default()
-                            };
-                            scan_csv_with(&safe_path, &opts).map_err(tg_err_to_grpc_status)?
-                        }
-                        "scan_graphar" => {
-                            let safe_path = svc.auth.validate_local_path(&inner.path, false)?;
-                            scan_graphar(&safe_path).map_err(tg_err_to_grpc_status)?
-                        }
-                        "scan_ipc" => {
-                            let safe_path = svc.auth.validate_local_path(&inner.path, false)?;
-                            let chunk_nodes = if inner.num_nodes_hint > 0 {
-                                (inner.num_nodes_hint as usize).max(1)
-                            } else {
-                                250_000
-                            };
-                            scan_ipc(&safe_path, chunk_nodes).map_err(tg_err_to_grpc_status)?
-                        }
-                        _ => {
-                            svc.auth.validate_remote_target(&inner.dsn)?;
-                            let opts = PgEdgeOpts::new()
-                                .with_directed(inner.directed)
-                                .with_direct_node_ids(inner.direct_node_ids)
-                                .with_num_nodes_hint(
-                                    (inner.num_nodes_hint > 0)
-                                        .then_some(inner.num_nodes_hint as usize),
-                                );
-                            scan_pg_with(&inner.dsn, &inner.query, &opts)
-                                .map_err(tg_err_to_grpc_status)?
-                        }
-                    };
-                    let catalog = scanned_g.as_disk_catalog_arc().ok_or_else(|| {
-                        Status::internal("scan_* builder did not produce a DiskGraphCatalog")
-                    })?;
-                    return svc
-                        .space_mgr
-                        .mount_disk_catalog(&sid, catalog, inner.applied_seq)
-                        .map_err(tg_err_to_grpc_status);
                 }
                 other => {
                     return Err(Status::invalid_argument(format!(
@@ -989,7 +1037,8 @@ impl TideGraphGrpcService {
                     if let Some(uid) = resolved
                         && (uid as usize) < nt_col.len()
                     {
-                        nt_col[uid as usize] = entry.node_type as u16;
+                        nt_col[uid as usize] = u16::try_from(entry.node_type)
+                            .map_err(|_| Status::invalid_argument("node type exceeds u16"))?;
                     }
                 }
                 csr = csr
@@ -997,7 +1046,10 @@ impl TideGraphGrpcService {
                     .map_err(tg_err_to_grpc_status)?;
             }
 
-            let pg_dsn = (!inner.dsn.trim().is_empty()).then_some(inner.dsn);
+            // Source credentials are only needed for an explicit delta subscription.
+            let pg_dsn = (!inner.dsn.trim().is_empty()
+                && !inner.pg_delta_query_template.trim().is_empty())
+            .then_some(inner.dsn);
             let pg_tpl = (!inner.pg_delta_query_template.trim().is_empty())
                 .then_some(inner.pg_delta_query_template);
             svc.space_mgr
@@ -1172,79 +1224,35 @@ impl TideGraphGrpcService {
             .authorize_space(&req, ApiPermissions::WRITE, &req.get_ref().space_id)?;
         let inner = req.into_inner();
         let svc = self.clone();
+        let cancel = tg_core::CancellationToken::default();
+        let _guard = crate::CancelOnDrop(cancel.clone());
         let info = tokio::task::spawn_blocking(move || -> Result<ManagedSpaceInfo, Status> {
+            cancel.check().map_err(tg_err_to_grpc_status)?;
             let space = svc
                 .space_mgr
                 .get_or_wake_space(&inner.space_id)
                 .map_err(tg_err_to_grpc_status)?;
             let cur = space.load();
-            let uses_keys = inner
-                .upserts
-                .iter()
-                .any(|e| !e.src_key.is_empty() || !e.dst_key.is_empty())
-                || inner
-                    .removals
-                    .iter()
-                    .any(|e| !e.src_key.is_empty() || !e.dst_key.is_empty())
-                || inner.node_types.iter().any(|n| !n.node_key.is_empty());
-
-            let mut names_opt: Option<Vec<String>> = if uses_keys {
-                Some(if let Some(ref ov) = cur.node_names_override {
-                    (**ov).clone()
-                } else if let Some(ref bn) = cur.base.node_names {
-                    bn.clone()
-                } else if let Some(store) = svc.space_mgr.meta_store() {
-                    store
-                        .export_space_names(&inner.space_id)
-                        .map_err(tg_err_to_grpc_status)?
+            let mut keys = tg_core::DeltaKeys::new(&cur);
+            let mut resolve_id = |raw_id: u32, key: &str| -> Result<u32, Status> {
+                if key.is_empty() {
+                    Ok(raw_id)
                 } else {
-                    (0..cur.effective_num_nodes)
-                        .map(|i| i.to_string())
-                        .collect()
-                })
-            } else {
-                None
-            };
-
-            let mut key_map: HashMap<String, u32> = names_opt
-                .as_ref()
-                .map(|ns| {
-                    ns.iter()
-                        .enumerate()
-                        .map(|(i, k)| (k.clone(), i as u32))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let mut new_keys = Vec::new();
-
-            let mut resolve_id = |raw_id: u32, key: &str| -> u32 {
-                if !key.is_empty()
-                    && let Some(ref mut ns) = names_opt
-                {
-                    if let Some(&id) = key_map.get(key) {
-                        id
-                    } else {
-                        let id = ns.len() as u32;
-                        ns.push(key.to_string());
-                        key_map.insert(key.to_string(), id);
-                        new_keys.push(key.to_string());
-                        id
-                    }
-                } else {
-                    raw_id
+                    keys.resolve(key).map_err(tg_err_to_grpc_status)
                 }
             };
 
             let mut upserts = Vec::with_capacity(inner.upserts.len());
             for e in &inner.upserts {
-                let u = resolve_id(e.src, &e.src_key);
-                let v = resolve_id(e.dst, &e.dst_key);
+                let u = resolve_id(e.src, &e.src_key)?;
+                let v = resolve_id(e.dst, &e.dst_key)?;
                 upserts.push(DeltaEdgeRecord {
                     src: u,
                     dst: v,
                     weight: e.weight,
                     timestamp_ms: e.has_timestamp.then_some(e.timestamp_ms),
-                    edge_type: e.edge_type as u16,
+                    edge_type: u16::try_from(e.edge_type)
+                        .map_err(|_| Status::invalid_argument("edge type exceeds u16"))?,
                     edge_seq_id: if e.edge_seq_id != 0 {
                         e.edge_seq_id
                     } else {
@@ -1255,49 +1263,35 @@ impl TideGraphGrpcService {
 
             let mut removals = Vec::with_capacity(inner.removals.len());
             for r in &inner.removals {
-                let u = resolve_id(r.src, &r.src_key);
-                let v = resolve_id(r.dst, &r.dst_key);
+                let u = resolve_id(r.src, &r.src_key)?;
+                let v = resolve_id(r.dst, &r.dst_key)?;
                 removals.push((u, v));
             }
 
             let mut nt_updates = Vec::with_capacity(inner.node_types.len());
             for nt in &inner.node_types {
-                let u = resolve_id(nt.node_id, &nt.node_key);
-                nt_updates.push((u, nt.node_type as u16));
+                let u = resolve_id(nt.node_id, &nt.node_key)?;
+                nt_updates.push((
+                    u,
+                    u16::try_from(nt.node_type)
+                        .map_err(|_| Status::invalid_argument("node type exceeds u16"))?,
+                ));
             }
 
-            let next_seq = inner.seq_id.max(cur.applied_seq);
-            if let Some(store) = svc.space_mgr.meta_store() {
-                if !new_keys.is_empty() {
-                    let refs: Vec<&str> = new_keys.iter().map(String::as_str).collect();
-                    let _ = store
-                        .intern_space_nodes(&inner.space_id, &refs)
-                        .map_err(tg_err_to_grpc_status)?;
-                }
-                store
-                    .set_watermark(&inner.space_id, next_seq, None)
-                    .map_err(tg_err_to_grpc_status)?;
-            }
-
-            let _ = space
-                .apply_delta(
-                    next_seq,
-                    &upserts,
-                    &removals,
-                    &nt_updates,
-                    names_opt.map(Arc::new),
-                )
+            let segment = tg_core::MicroDeltaSegment::build(
+                inner.seq_id,
+                &upserts,
+                &removals,
+                &nt_updates,
+                cur.base.directed,
+            )
+            .map_err(tg_err_to_grpc_status)?;
+            let info = svc
+                .space_mgr
+                .commit_delta(&space, &cur, segment, keys, inner.compact, &cancel)
                 .map_err(tg_err_to_grpc_status)?;
-
-            if inner.compact {
-                let _ = space
-                    .compact(false, 0.5, 64, svc.space_mgr.meta_store(), None)
-                    .map_err(tg_err_to_grpc_status)?;
-            }
             let _ = svc.space_mgr.enforce_memory_budget(Some(&inner.space_id));
-            svc.space_mgr
-                .space_info(&inner.space_id)
-                .map_err(tg_err_to_grpc_status)
+            Ok(info)
         })
         .await
         .map_err(|e| Status::internal(format!("ApplyDelta worker panicked: {}", e)))??;
@@ -1938,8 +1932,9 @@ impl TideGraphGrpcService {
                 tokio::task::spawn_blocking(move || {
                     if !edges_query.trim().is_empty() {
                         let opts = PgEdgeOpts::new().with_directed(directed);
-                        let g = tg_runtime::import_pg_with(&dsn, &edges_query, &opts)
-                            .map_err(tg_err_to_grpc_status)?;
+                        let g =
+                            tg_runtime::import_pg_with(&dsn, &edges_query, &opts, LoadMode::Auto)
+                                .map_err(tg_err_to_grpc_status)?;
                         let knn_g = if !vectors_query.trim().is_empty() {
                             let vecs = load_vectors_pg(&dsn, &vectors_query)
                                 .map_err(tg_err_to_grpc_status)?;
@@ -2000,7 +1995,7 @@ impl TideGraphGrpcService {
             let knn_arc = knn_opt.map(Arc::new);
 
             // Stage 2: Optional PageRank
-            let mut pr_scores: Option<Vec<f32>> = None;
+            let mut pr_scores = None;
             if inner.run_pagerank {
                 send_stage!(
                     "pagerank",

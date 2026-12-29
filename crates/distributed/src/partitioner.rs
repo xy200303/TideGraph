@@ -1,18 +1,16 @@
 //! Graph [`Partitioner`] SPI and default contiguous [`RangePartitioner`] producing sparse
 //! cross-worker boundary routing tables (zero messages between non-adjacent partitions).
 
-use std::sync::{Arc, OnceLock};
+use crate::device::{Device, ShardDevice};
 
 use ahash::AHashMap;
 use serde::{Deserialize, Serialize};
-use tg_backend::{OpaqueDeviceShard, PartitionShardView, ShardComputePlugin};
-use tg_core::{
-    CsrGraph, DiskGraphCatalog, Error, Result, load_graphar_chunk_uri, read_graphar_meta_uri,
-};
+use tg_backend::{Engine, PartitionShardView};
+use tg_core::{CsrGraph, DiskGraphCatalog, Error, Result, object_store_io::RemoteGraphAr};
 
 /// Partitioned worker slice carrying both outgoing edges for `[start_node..end_node)` and
 /// incoming Pull CSC edges for `[start_node..end_node)` along with exact sparse boundary tables.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct GraphPartitionShard {
     /// Worker rank (`0 .. world_size`).
     pub rank: usize,
@@ -43,16 +41,140 @@ pub struct GraphPartitionShard {
     pub in_norm_weights: Vec<f32>,
     /// Deduplicated remote global vertex IDs referenced by incoming edges into this shard.
     pub mirror_gids: Vec<u32>,
-    /// For each remote peer `(peer_rank, requested_global_ids)` that this shard needs during Pull iterations.
-    pub pull_requests_by_peer: Vec<(usize, Vec<u32>)>,
-    /// Local `mirror_gids` slot positions matching each peer's response order.
-    pub pull_mirror_slots_by_peer: Vec<(usize, Vec<u32>)>,
+    /// Path-independent content identity for a two-pass source.
+    pub(crate) snapshot: Option<String>,
+    /// Owned array lifetime, separate from the transport payload.
+    #[serde(skip)]
+    pub(crate) _resident: Option<tg_core::Resident>,
+    #[cfg(feature = "flight")]
+    #[serde(skip)]
+    pub(crate) installation: Option<String>,
     /// Lazy persistent VRAM shard handle reused across distributed GPU supersteps.
     #[serde(skip, default)]
-    pub(crate) device_cache: Arc<OnceLock<OpaqueDeviceShard>>,
+    pub(crate) device_cache: ShardDevice,
 }
 
+fn valid_ptr(ptr: &[i64], rows: usize, edges: usize) -> bool {
+    ptr.len() == rows + 1
+        && ptr.first() == Some(&0)
+        && ptr.last() == Some(&(edges as i64))
+        && ptr.windows(2).all(|p| p[0] <= p[1])
+}
+
+pub(crate) mod disk;
+mod range;
+mod sampling;
+
 impl GraphPartitionShard {
+    /// Address [owned rows | distinct remote rows] without copying weights.
+    /// The ordering of neighbors, including parallel edges, is unchanged.
+    pub(crate) fn compact_neighbors(&self, neighbors: &[u32]) -> Result<(Vec<u32>, Vec<u32>)> {
+        let shard = self;
+        let start = shard.start_node;
+        let m = shard.num_local_nodes;
+        let local = start..start + m;
+        let mut indices = Vec::with_capacity(neighbors.len());
+        for &id in neighbors {
+            if id as usize >= shard.global_num_nodes {
+                return Err(Error::InvalidArgument(
+                    "forward destination out of range".into(),
+                ));
+            }
+            if !local.contains(&(id as usize)) {
+                indices.push(id);
+            }
+        }
+        // Use the final index allocation as sorting workspace during setup.
+        indices.sort_unstable();
+        indices.dedup();
+        let destinations = indices.clone();
+        indices.clear();
+        for &id in neighbors {
+            let slot = if local.contains(&(id as usize)) {
+                id as usize - start
+            } else {
+                m + destinations
+                    .binary_search(&id)
+                    .map_err(|_| Error::InvalidArgument("missing destination slot".into()))?
+            };
+            indices.push(slot as u32);
+        }
+        Ok((indices, destinations))
+    }
+
+    pub(crate) fn data_bytes(&self) -> usize {
+        let sizes = [
+            size_of_val(self.out_indptr.as_slice()),
+            size_of_val(self.out_indices.as_slice()),
+            size_of_val(self.out_weights.as_slice()),
+            size_of_val(self.local_out_weight_sums.as_slice()),
+            size_of_val(self.in_indptr.as_slice()),
+            size_of_val(self.in_local_or_mirror_srcs.as_slice()),
+            size_of_val(self.in_raw_weights.as_slice()),
+            size_of_val(self.in_norm_weights.as_slice()),
+            size_of_val(self.mirror_gids.as_slice()),
+        ];
+        sizes.into_iter().fold(0, usize::saturating_add)
+    }
+
+    /// Compare only on a retry. Do not allocate or replace any live device cache.
+    pub(crate) fn same_partition(&self, other: &Self) -> bool {
+        let equal = |a: &[f32], b: &[f32]| {
+            bytemuck::cast_slice::<f32, u32>(a) == bytemuck::cast_slice::<f32, u32>(b)
+        };
+        self.snapshot == other.snapshot
+            && self.rank == other.rank
+            && self.world_size == other.world_size
+            && self.global_num_nodes == other.global_num_nodes
+            && self.start_node == other.start_node
+            && self.num_local_nodes == other.num_local_nodes
+            && self.out_indptr == other.out_indptr
+            && self.out_indices == other.out_indices
+            && equal(&self.out_weights, &other.out_weights)
+            && equal(&self.local_out_weight_sums, &other.local_out_weight_sums)
+            && self.in_indptr == other.in_indptr
+            && self.in_local_or_mirror_srcs == other.in_local_or_mirror_srcs
+            && equal(&self.in_raw_weights, &other.in_raw_weights)
+            && equal(&self.in_norm_weights, &other.in_norm_weights)
+            && self.mirror_gids == other.mirror_gids
+    }
+
+    /// Validate all bounds used for unchecked-by-protocol kernel indexing.
+    pub(crate) fn validate_shape(&self) -> Result<()> {
+        let n = self.global_num_nodes;
+        let world = self.world_size;
+        let m = self.num_local_nodes;
+        if world == 0 || self.rank >= world || n > u32::MAX as usize {
+            return Err(Error::InvalidArgument("bad partition domain".into()));
+        }
+        let width = n.div_ceil(world);
+        if self.start_node != width.saturating_mul(self.rank).min(n)
+            || m != width.min(n - self.start_node)
+            || self.local_out_weight_sums.len() != m
+            || !valid_ptr(&self.out_indptr, m, self.out_indices.len())
+            || !valid_ptr(&self.in_indptr, m, self.in_local_or_mirror_srcs.len())
+            || self.in_raw_weights.len() != self.in_local_or_mirror_srcs.len()
+            || self.in_norm_weights.len() != self.in_local_or_mirror_srcs.len()
+            || self.out_weights.len() != self.out_indices.len()
+            || self
+                .in_local_or_mirror_srcs
+                .iter()
+                .any(|&id| id as usize >= m + self.mirror_gids.len())
+        {
+            return Err(Error::InvalidArgument("invalid partition shape".into()));
+        }
+
+        if self.out_indices.iter().any(|&id| id as usize >= n)
+            || self.mirror_gids.len() > n - m
+            || self.mirror_gids.iter().any(|&id| {
+                id as usize >= n || (self.start_node..self.start_node + m).contains(&(id as usize))
+            })
+        {
+            return Err(Error::InvalidArgument("invalid partition vertex".into()));
+        }
+        Ok(())
+    }
+
     /// Map a global vertex ID `gid` to its owner rank under uniform range partitioning.
     #[inline]
     pub fn owner_of(gid: u32, global_num_nodes: usize, world_size: usize) -> usize {
@@ -84,16 +206,11 @@ impl GraphPartitionShard {
         }
     }
 
-    pub(crate) fn get_or_upload_device(
-        &self,
-        plugin: &dyn ShardComputePlugin,
-    ) -> Result<OpaqueDeviceShard> {
-        if let Some(existing) = self.device_cache.get() {
-            return Ok(Arc::clone(existing));
-        }
-        let uploaded = plugin.upload_partition_shard(&self.as_view())?;
-        let _ = self.device_cache.set(Arc::clone(&uploaded));
-        Ok(self.device_cache.get().cloned().unwrap_or(uploaded))
+    pub(crate) fn bind_device(&self, engine: &Engine) -> Result<Option<Device>> {
+        self.device_cache
+            .bind(engine, self.edge_work_estimate(), |plugin| {
+                plugin.upload_partition_shard(&self.as_view())
+            })
     }
 }
 
@@ -124,148 +241,7 @@ impl Partitioner for RangePartitioner {
         graph: &CsrGraph,
         world_size: usize,
     ) -> Result<Vec<GraphPartitionShard>> {
-        if world_size == 0 {
-            return Err(Error::InvalidArgument("world_size must be >= 1".into()));
-        }
-        let n = graph.num_nodes;
-        let chunk = if n == 0 {
-            1
-        } else {
-            n.div_ceil(world_size).max(1)
-        };
-
-        // Precompute global outgoing weight sum per vertex once in O(N + |E|):
-        let mut global_out_sums = vec![0.0_f32; n];
-        for u in 0..n {
-            let s = graph.indptr[u] as usize;
-            let e = graph.indptr[u + 1] as usize;
-            let mut sum = 0.0_f32;
-            for &w in &graph.weights[s..e] {
-                sum += w;
-            }
-            global_out_sums[u] = sum;
-        }
-
-        // Group incoming edges `(src_u, dst_v, raw_w, norm_w)` by destination owner rank:
-        let mut incoming_by_rank: Vec<Vec<(u32, u32, f32, f32)>> = vec![Vec::new(); world_size];
-        for u in 0..n {
-            let s = graph.indptr[u] as usize;
-            let e = graph.indptr[u + 1] as usize;
-            let out_sum = global_out_sums[u];
-            let inv_out = if out_sum > 0.0 { 1.0 / out_sum } else { 0.0 };
-            for pos in s..e {
-                let v = graph.indices[pos];
-                let raw_w = graph.weights[pos];
-                let dst_rank = ((v as usize) / chunk).min(world_size - 1);
-                incoming_by_rank[dst_rank].push((u as u32, v, raw_w, raw_w * inv_out));
-            }
-        }
-
-        let mut shards = Vec::with_capacity(world_size);
-        for rank in 0..world_size {
-            let start_node = (rank * chunk).min(n);
-            let end_node = ((rank + 1) * chunk).min(n);
-            let num_local = end_node - start_node;
-
-            // 1. Slice outgoing CSR for `[start_node .. end_node)`:
-            let base_out = graph.indptr[start_node];
-            let end_out = graph.indptr[end_node];
-            let mut out_indptr = Vec::with_capacity(num_local + 1);
-            for &p in &graph.indptr[start_node..=end_node] {
-                out_indptr.push(p - base_out);
-            }
-            let out_range = (base_out as usize)..(end_out as usize);
-            let out_indices = graph.indices[out_range.clone()].to_vec();
-            let out_weights = graph.weights[out_range].to_vec();
-            let local_out_weight_sums = global_out_sums[start_node..end_node].to_vec();
-
-            // 2. Build local CSC + deduplicated sparse `mirror_gids` table for `[start_node .. end_node)`:
-            let inc = &incoming_by_rank[rank];
-            let mut counts = vec![0_i64; num_local];
-            let mut mirror_map: AHashMap<u32, u32> = AHashMap::new();
-            let mut mirror_gids: Vec<u32> = Vec::new();
-
-            for &(src_u, dst_v, _, _) in inc {
-                counts[(dst_v as usize) - start_node] += 1;
-                let src_usize = src_u as usize;
-                if src_usize < start_node || src_usize >= end_node {
-                    mirror_map.entry(src_u).or_insert_with(|| {
-                        let slot = mirror_gids.len() as u32;
-                        mirror_gids.push(src_u);
-                        slot
-                    });
-                }
-            }
-
-            let mut in_indptr = vec![0_i64; num_local + 1];
-            for i in 0..num_local {
-                in_indptr[i + 1] = in_indptr[i] + counts[i];
-            }
-            let total_in = in_indptr[num_local] as usize;
-            let mut write_cursor = in_indptr[..num_local].to_vec();
-            let mut in_local_or_mirror_srcs = vec![0_u32; total_in];
-            let mut in_raw_weights = vec![0.0_f32; total_in];
-            let mut in_norm_weights = vec![0.0_f32; total_in];
-
-            for &(src_u, dst_v, raw_w, norm_w) in inc {
-                let local_v = (dst_v as usize) - start_node;
-                let dst_pos = write_cursor[local_v] as usize;
-                write_cursor[local_v] += 1;
-
-                let src_usize = src_u as usize;
-                let mapped_src = if src_usize >= start_node && src_usize < end_node {
-                    (src_usize - start_node) as u32
-                } else {
-                    let mirror_slot = mirror_map[&src_u];
-                    (num_local as u32) + mirror_slot
-                };
-                in_local_or_mirror_srcs[dst_pos] = mapped_src;
-                in_raw_weights[dst_pos] = raw_w;
-                in_norm_weights[dst_pos] = norm_w;
-            }
-
-            // 3. Group `mirror_gids` by their remote owner rank (skipping peers with 0 boundary edges!):
-            let mut by_peer_gids: Vec<Vec<u32>> = vec![Vec::new(); world_size];
-            let mut by_peer_slots: Vec<Vec<u32>> = vec![Vec::new(); world_size];
-            for (slot_idx, &gid) in mirror_gids.iter().enumerate() {
-                let owner = ((gid as usize) / chunk).min(world_size - 1);
-                by_peer_gids[owner].push(gid);
-                by_peer_slots[owner].push(slot_idx as u32);
-            }
-
-            let mut pull_requests_by_peer = Vec::new();
-            let mut pull_mirror_slots_by_peer = Vec::new();
-            for peer_rank in 0..world_size {
-                if !by_peer_gids[peer_rank].is_empty() {
-                    pull_requests_by_peer
-                        .push((peer_rank, std::mem::take(&mut by_peer_gids[peer_rank])));
-                    pull_mirror_slots_by_peer
-                        .push((peer_rank, std::mem::take(&mut by_peer_slots[peer_rank])));
-                }
-            }
-
-            shards.push(GraphPartitionShard {
-                rank,
-                world_size,
-                global_num_nodes: n,
-                start_node,
-                num_local_nodes: num_local,
-                out_indptr,
-                out_indices,
-                out_weights,
-                local_out_weight_sums,
-                in_indptr,
-                in_local_or_mirror_srcs,
-                in_raw_weights,
-                in_norm_weights,
-                mirror_gids,
-                pull_requests_by_peer,
-                pull_mirror_slots_by_peer,
-                device_cache: Arc::new(OnceLock::new()),
-            });
-        }
-
-        Ok(shards)
+        range::build(graph, world_size, tg_core::process_budget())
     }
 }
 
@@ -286,7 +262,7 @@ impl VertexCut2DGrid {
     pub fn from_world_size(world_size: usize) -> Self {
         let w = world_size.max(1);
         let mut rows = (w as f64).sqrt().floor() as usize;
-        while rows > 1 && w % rows != 0 {
+        while rows > 1 && !w.is_multiple_of(rows) {
             rows -= 1;
         }
         let cols = (w / rows).max(1);
@@ -335,166 +311,13 @@ fn splitmix_u32(x: u32) -> u32 {
     ((z ^ (z >> 31)) & 0xFFFF_FFFF) as u32
 }
 
-/// Build a single worker's [`GraphPartitionShard`] directly from an on-disk [`DiskGraphCatalog`]
-/// using 2-pass bounded-memory Ping-Pong chunk streaming.
-///
-/// Memory footprint per worker is $O(N + |E|/P)$: no worker or coordinator ever materializes
-/// the full $O(|E|)$ edge array in RAM.
+/// Read one owned range in two bounded scans, with at most one read-ahead.
 pub fn load_partition_shard_from_catalog(
     catalog: &DiskGraphCatalog,
     rank: usize,
     world_size: usize,
 ) -> Result<GraphPartitionShard> {
-    if world_size == 0 || rank >= world_size {
-        return Err(Error::InvalidArgument(format!(
-            "invalid rank {} for world_size {}",
-            rank, world_size
-        )));
-    }
-    let n = catalog.num_nodes;
-    let chunk = if n == 0 {
-        1
-    } else {
-        n.div_ceil(world_size).max(1)
-    };
-    let start_node = (rank * chunk).min(n);
-    let end_node = ((rank + 1) * chunk).min(n);
-    let num_local = end_node - start_node;
-
-    // Pass 1: stream chunks once to compute global outgoing weight sum per vertex (4*N bytes)
-    // and exact incoming edge count for owned `[start_node .. end_node)` vertices:
-    let mut global_out_sums = vec![0.0_f32; n];
-    let mut in_counts = vec![0_i64; num_local];
-    let mut out_edge_total = 0_usize;
-
-    catalog.stream_chunks_ping_pong(|c| {
-        for local_u in 0..c.num_nodes {
-            let global_u = c.start_node + local_u;
-            let s = c.indptr[local_u] as usize;
-            let e = c.indptr[local_u + 1] as usize;
-            let mut w_sum = 0.0_f32;
-            for &w in &c.weights[s..e] {
-                w_sum += w;
-            }
-            global_out_sums[global_u] = w_sum;
-            if global_u >= start_node && global_u < end_node {
-                out_edge_total += e - s;
-            }
-            for &dst_v in &c.indices[s..e] {
-                let dv = dst_v as usize;
-                if dv >= start_node && dv < end_node {
-                    in_counts[dv - start_node] += 1;
-                }
-            }
-        }
-        Ok(())
-    })?;
-
-    let local_out_weight_sums = global_out_sums[start_node..end_node].to_vec();
-    let mut out_indptr = vec![0_i64; num_local + 1];
-    let mut out_indices = Vec::with_capacity(out_edge_total);
-    let mut out_weights = Vec::with_capacity(out_edge_total);
-
-    let mut in_indptr = vec![0_i64; num_local + 1];
-    for i in 0..num_local {
-        in_indptr[i + 1] = in_indptr[i] + in_counts[i];
-    }
-    let total_in = in_indptr[num_local] as usize;
-    let mut write_cursor = in_indptr[..num_local].to_vec();
-    let mut in_local_or_mirror_srcs = vec![0_u32; total_in];
-    let mut in_raw_weights = vec![0.0_f32; total_in];
-    let mut in_norm_weights = vec![0.0_f32; total_in];
-    let mut mirror_map: AHashMap<u32, u32> = AHashMap::new();
-    let mut mirror_gids: Vec<u32> = Vec::new();
-
-    // Pass 2: populate only owned outgoing slice and owned incoming CSC + sparse boundary table:
-    catalog.stream_chunks_ping_pong(|c| {
-        for local_u in 0..c.num_nodes {
-            let global_u = c.start_node + local_u;
-            let s = c.indptr[local_u] as usize;
-            let e = c.indptr[local_u + 1] as usize;
-
-            if global_u >= start_node && global_u < end_node {
-                let owned_idx = global_u - start_node;
-                out_indices.extend_from_slice(&c.indices[s..e]);
-                out_weights.extend_from_slice(&c.weights[s..e]);
-                out_indptr[owned_idx + 1] = out_indices.len() as i64;
-            }
-
-            let out_sum = global_out_sums[global_u];
-            let inv_out = if out_sum > 0.0 { 1.0 / out_sum } else { 0.0 };
-            for pos in s..e {
-                let dst_v = c.indices[pos] as usize;
-                if dst_v >= start_node && dst_v < end_node {
-                    let local_v = dst_v - start_node;
-                    let slot_pos = write_cursor[local_v] as usize;
-                    write_cursor[local_v] += 1;
-
-                    let mapped_src = if global_u >= start_node && global_u < end_node {
-                        (global_u - start_node) as u32
-                    } else {
-                        let g_u32 = global_u as u32;
-                        let m_slot = *mirror_map.entry(g_u32).or_insert_with(|| {
-                            let assigned = mirror_gids.len() as u32;
-                            mirror_gids.push(g_u32);
-                            assigned
-                        });
-                        (num_local as u32) + m_slot
-                    };
-                    let raw_w = c.weights[pos];
-                    in_local_or_mirror_srcs[slot_pos] = mapped_src;
-                    in_raw_weights[slot_pos] = raw_w;
-                    in_norm_weights[slot_pos] = raw_w * inv_out;
-                }
-            }
-        }
-        Ok(())
-    })?;
-
-    // Ensure monotone `out_indptr` even if empty trailing rows occurred:
-    for i in 0..num_local {
-        if out_indptr[i + 1] < out_indptr[i] {
-            out_indptr[i + 1] = out_indptr[i];
-        }
-    }
-
-    let mut by_peer_gids: Vec<Vec<u32>> = vec![Vec::new(); world_size];
-    let mut by_peer_slots: Vec<Vec<u32>> = vec![Vec::new(); world_size];
-    for (slot_idx, &gid) in mirror_gids.iter().enumerate() {
-        let owner = ((gid as usize) / chunk).min(world_size - 1);
-        by_peer_gids[owner].push(gid);
-        by_peer_slots[owner].push(slot_idx as u32);
-    }
-
-    let mut pull_requests_by_peer = Vec::new();
-    let mut pull_mirror_slots_by_peer = Vec::new();
-    for peer_rank in 0..world_size {
-        if !by_peer_gids[peer_rank].is_empty() {
-            pull_requests_by_peer.push((peer_rank, std::mem::take(&mut by_peer_gids[peer_rank])));
-            pull_mirror_slots_by_peer
-                .push((peer_rank, std::mem::take(&mut by_peer_slots[peer_rank])));
-        }
-    }
-
-    Ok(GraphPartitionShard {
-        rank,
-        world_size,
-        global_num_nodes: n,
-        start_node,
-        num_local_nodes: num_local,
-        out_indptr,
-        out_indices,
-        out_weights,
-        local_out_weight_sums,
-        in_indptr,
-        in_local_or_mirror_srcs,
-        in_raw_weights,
-        in_norm_weights,
-        mirror_gids,
-        pull_requests_by_peer,
-        pull_mirror_slots_by_peer,
-        device_cache: Arc::new(OnceLock::new()),
-    })
+    disk::Input::Disk(catalog).build(rank, world_size, None)
 }
 
 /// Intermediate worker shard state after Stage 1 of 2-stage distributed edge shuffle,
@@ -514,8 +337,6 @@ pub struct ShuffleStage1State {
     pub in_local_or_mirror_srcs: Vec<u32>,
     pub in_raw_weights: Vec<f32>,
     pub mirror_gids: Vec<u32>,
-    pub pull_requests_by_peer: Vec<(usize, Vec<u32>)>,
-    pub pull_mirror_slots_by_peer: Vec<(usize, Vec<u32>)>,
 }
 
 /// Build Stage-1 local CSR + unnormalized CSC + sparse `mirror_gids` from shuffled edge buckets
@@ -631,23 +452,6 @@ pub fn build_shard_stage1_from_shuffled_edges(
         in_raw_weights[pos] = raw_w;
     }
 
-    let mut by_peer_gids: Vec<Vec<u32>> = vec![Vec::new(); world_size];
-    let mut by_peer_slots: Vec<Vec<u32>> = vec![Vec::new(); world_size];
-    for (slot_idx, &gid) in mirror_gids.iter().enumerate() {
-        let owner = ((gid as usize) / chunk).min(world_size - 1);
-        by_peer_gids[owner].push(gid);
-        by_peer_slots[owner].push(slot_idx as u32);
-    }
-    let mut pull_requests_by_peer = Vec::new();
-    let mut pull_mirror_slots_by_peer = Vec::new();
-    for peer_rank in 0..world_size {
-        if !by_peer_gids[peer_rank].is_empty() {
-            pull_requests_by_peer.push((peer_rank, std::mem::take(&mut by_peer_gids[peer_rank])));
-            pull_mirror_slots_by_peer
-                .push((peer_rank, std::mem::take(&mut by_peer_slots[peer_rank])));
-        }
-    }
-
     Ok(ShuffleStage1State {
         rank,
         world_size,
@@ -662,8 +466,6 @@ pub fn build_shard_stage1_from_shuffled_edges(
         in_local_or_mirror_srcs,
         in_raw_weights,
         mirror_gids,
-        pull_requests_by_peer,
-        pull_mirror_slots_by_peer,
     })
 }
 
@@ -706,161 +508,20 @@ pub fn finalize_shuffled_shard(
         in_raw_weights: st.in_raw_weights,
         in_norm_weights,
         mirror_gids: st.mirror_gids,
-        pull_requests_by_peer: st.pull_requests_by_peer,
-        pull_mirror_slots_by_peer: st.pull_mirror_slots_by_peer,
-        device_cache: Arc::new(OnceLock::new()),
+        snapshot: None,
+        _resident: None,
+        #[cfg(feature = "flight")]
+        installation: None,
+        device_cache: Default::default(),
     })
 }
 
-/// Stream an `object_store` Apache GraphAr URI (`s3://`, `oss://`, `cos://`, `http(s)://`, `file://`, `memory://`)
-/// directly into a worker's `1/P` [`GraphPartitionShard`] in $O(N + |E|/P)$ worker RAM without materializing
-/// the full $O(|E|)$ graph (`--features object-store`).
+/// Bind one remote handle and read the same snapshot on both passes.
 pub fn load_partition_shard_from_uri(
     uri: &str,
     rank: usize,
     world_size: usize,
 ) -> Result<GraphPartitionShard> {
-    if world_size == 0 || rank >= world_size {
-        return Err(Error::InvalidArgument(format!(
-            "invalid rank {} for world_size {}",
-            rank, world_size
-        )));
-    }
-    let meta = read_graphar_meta_uri(uri)?;
-    let n = meta.num_nodes;
-    let chunk = if n == 0 {
-        1
-    } else {
-        n.div_ceil(world_size).max(1)
-    };
-    let start_node = (rank * chunk).min(n);
-    let end_node = ((rank + 1) * chunk).min(n);
-    let num_local = end_node - start_node;
-
-    let mut global_out_sums = vec![0.0_f32; n];
-    let mut in_counts = vec![0_i64; num_local];
-    let mut out_edge_total = 0_usize;
-
-    for chunk_idx in 0..meta.num_chunks {
-        let c = load_graphar_chunk_uri(uri, chunk_idx)?;
-        for local_u in 0..c.num_nodes {
-            let global_u = c.start_node + local_u;
-            let s = c.indptr[local_u] as usize;
-            let e = c.indptr[local_u + 1] as usize;
-            let w_sum: f32 = c.weights[s..e].iter().copied().sum();
-            global_out_sums[global_u] = w_sum;
-            if global_u >= start_node && global_u < end_node {
-                out_edge_total += e - s;
-            }
-            for &dst_v in &c.indices[s..e] {
-                let dv = dst_v as usize;
-                if dv >= start_node && dv < end_node {
-                    in_counts[dv - start_node] += 1;
-                }
-            }
-        }
-    }
-
-    let local_out_weight_sums = global_out_sums[start_node..end_node].to_vec();
-    let mut out_indptr = vec![0_i64; num_local + 1];
-    let mut out_indices = Vec::with_capacity(out_edge_total);
-    let mut out_weights = Vec::with_capacity(out_edge_total);
-
-    let mut in_indptr = vec![0_i64; num_local + 1];
-    for i in 0..num_local {
-        in_indptr[i + 1] = in_indptr[i] + in_counts[i];
-    }
-    let total_in = in_indptr[num_local] as usize;
-    let mut write_cursor = in_indptr[..num_local].to_vec();
-    let mut in_local_or_mirror_srcs = vec![0_u32; total_in];
-    let mut in_raw_weights = vec![0.0_f32; total_in];
-    let mut in_norm_weights = vec![0.0_f32; total_in];
-    let mut mirror_map: AHashMap<u32, u32> = AHashMap::new();
-    let mut mirror_gids: Vec<u32> = Vec::new();
-
-    for chunk_idx in 0..meta.num_chunks {
-        let c = load_graphar_chunk_uri(uri, chunk_idx)?;
-        for local_u in 0..c.num_nodes {
-            let global_u = c.start_node + local_u;
-            let s = c.indptr[local_u] as usize;
-            let e = c.indptr[local_u + 1] as usize;
-
-            if global_u >= start_node && global_u < end_node {
-                let owned_idx = global_u - start_node;
-                out_indices.extend_from_slice(&c.indices[s..e]);
-                out_weights.extend_from_slice(&c.weights[s..e]);
-                out_indptr[owned_idx + 1] = out_indices.len() as i64;
-            }
-
-            let out_sum = global_out_sums[global_u];
-            let inv_out = if out_sum > 0.0 { 1.0 / out_sum } else { 0.0 };
-            for pos in s..e {
-                let dst_v = c.indices[pos] as usize;
-                if dst_v >= start_node && dst_v < end_node {
-                    let local_v = dst_v - start_node;
-                    let slot_pos = write_cursor[local_v] as usize;
-                    write_cursor[local_v] += 1;
-
-                    let mapped_src = if global_u >= start_node && global_u < end_node {
-                        (global_u - start_node) as u32
-                    } else {
-                        let g_u32 = global_u as u32;
-                        let m_slot = *mirror_map.entry(g_u32).or_insert_with(|| {
-                            let assigned = mirror_gids.len() as u32;
-                            mirror_gids.push(g_u32);
-                            assigned
-                        });
-                        (num_local as u32) + m_slot
-                    };
-                    let raw_w = c.weights[pos];
-                    in_local_or_mirror_srcs[slot_pos] = mapped_src;
-                    in_raw_weights[slot_pos] = raw_w;
-                    in_norm_weights[slot_pos] = raw_w * inv_out;
-                }
-            }
-        }
-    }
-
-    for i in 0..num_local {
-        if out_indptr[i + 1] < out_indptr[i] {
-            out_indptr[i + 1] = out_indptr[i];
-        }
-    }
-
-    let mut by_peer_gids: Vec<Vec<u32>> = vec![Vec::new(); world_size];
-    let mut by_peer_slots: Vec<Vec<u32>> = vec![Vec::new(); world_size];
-    for (slot_idx, &gid) in mirror_gids.iter().enumerate() {
-        let owner = ((gid as usize) / chunk).min(world_size - 1);
-        by_peer_gids[owner].push(gid);
-        by_peer_slots[owner].push(slot_idx as u32);
-    }
-    let mut pull_requests_by_peer = Vec::new();
-    let mut pull_mirror_slots_by_peer = Vec::new();
-    for peer_rank in 0..world_size {
-        if !by_peer_gids[peer_rank].is_empty() {
-            pull_requests_by_peer.push((peer_rank, std::mem::take(&mut by_peer_gids[peer_rank])));
-            pull_mirror_slots_by_peer
-                .push((peer_rank, std::mem::take(&mut by_peer_slots[peer_rank])));
-        }
-    }
-
-    Ok(GraphPartitionShard {
-        rank,
-        world_size,
-        global_num_nodes: n,
-        start_node,
-        num_local_nodes: num_local,
-        out_indptr,
-        out_indices,
-        out_weights,
-        local_out_weight_sums,
-        in_indptr,
-        in_local_or_mirror_srcs,
-        in_raw_weights,
-        in_norm_weights,
-        mirror_gids,
-        pull_requests_by_peer,
-        pull_mirror_slots_by_peer,
-        device_cache: Arc::new(OnceLock::new()),
-    })
+    let source = RemoteGraphAr::open(uri)?;
+    disk::Input::Object(&source).build(rank, world_size, None)
 }

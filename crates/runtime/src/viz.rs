@@ -890,10 +890,10 @@ fn serialize_in_memory_csr(csr: &CsrGraph, opts: &VizOpts) -> SerializedTopology
                 let cu = comms[u];
                 let cv = comms[v];
                 if cu == cv {
-                    if csr.directed || u <= v {
-                        if let Some(st) = comm_stats.get_mut(&cu) {
-                            st.internal_edges += 1;
-                        }
+                    if (csr.directed || u <= v)
+                        && let Some(st) = comm_stats.get_mut(&cu)
+                    {
+                        st.internal_edges += 1;
                     }
                 } else if csr.directed || u < v {
                     let key = if cu < cv { (cu, cv) } else { (cv, cu) };
@@ -1014,10 +1014,10 @@ fn serialize_disk_catalog(
                     let cu = comms[u];
                     let cv = comms[v];
                     if cu == cv {
-                        if catalog.directed || u <= v {
-                            if let Some(st) = comm_stats.get_mut(&cu) {
-                                st.internal_edges += 1;
-                            }
+                        if (catalog.directed || u <= v)
+                            && let Some(st) = comm_stats.get_mut(&cu)
+                        {
+                            st.internal_edges += 1;
                         }
                     } else if catalog.directed || u < v {
                         let key = if cu < cv { (cu, cv) } else { (cv, cu) };

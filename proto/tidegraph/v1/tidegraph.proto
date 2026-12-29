@@ -52,6 +52,11 @@ message SpaceInfo {
   bool hibernated = 8;
   bool has_pg_sync = 9;
   uint64 resident_bytes = 10;
+  bool disk_scanned = 11;
+  // All three counts describe visible edges at applied_seq. num_edges counts
+  // adjacency entries, including both directions of an undirected non-loop.
+  uint64 logical_num_edges = 12;
+  uint64 num_self_loops = 13;
 }
 
 message DeltaEdge {
@@ -94,6 +99,10 @@ message MountSpaceRequest {
   repeated NodeTypeEntry node_types = 11;
   bool direct_node_ids = 12;
   uint64 num_nodes_hint = 13;
+  // CSV, GraphAr, IPC or PostgreSQL. Empty selects auto. Explicit full/lazy never switches loaders.
+  string mode = 14;
+  string timestamp_col = 15; // CSV only
+  uint64 chunk_nodes = 16; // IPC or PostgreSQL, zero uses the runtime default
 }
 
 message UnmountSpaceRequest {

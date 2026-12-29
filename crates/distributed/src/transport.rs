@@ -33,6 +33,101 @@ pub struct TrafficModel {
     pub bytes_complexity: &'static str,
 }
 
+/// D directed dependencies, P workers, K bytes of encoded key or URI.
+/// Metadata crosses Flight. Two source scans per worker are storage I/O,
+/// including off-host object reads, and are measured separately.
+pub const TRAFFIC_MODEL_SHARED_MOUNT: TrafficModel = TrafficModel {
+    topology: "flight-verified-mount",
+    messages_per_round: "P mount requests and P receipts per job, retries and cleanup separate",
+    bytes_complexity: "O(P*(1+K)+D) Flight bytes for fixed-width rank IDs, two storage scans per worker",
+};
+
+/// A resident partition is installed once per job. M is the sum of
+/// distinct remote source counts per destination, including repeated
+/// sources across different destinations. Framing overhead is linear in P.
+pub const TRAFFIC_MODEL_PARTITION_INSTALL: TrafficModel = TrafficModel {
+    topology: "flight-range-partition",
+    messages_per_round: "2*P request frames and P acknowledgements per installation, retries separate",
+    bytes_complexity: "20*N + 16*P + 20*E + 4*M value bytes plus IPC validity, padding and O(P) headers",
+};
+
+/// B is the sum of distinct remote vertices per consumer after projecting
+/// both directions. Q sums ceil(pair_slots/65536) per nonempty directed
+/// peer pair. P workers are installed once. Retries are counted separately.
+pub const TRAFFIC_MODEL_REMOTE_NEIGHBORS: TrafficModel = TrafficModel {
+    topology: "flight-symmetric-pull",
+    messages_per_round: "P step RPCs + Q peer pages, one extra such phase for LPA scoring",
+    bytes_complexity: "4*B + O(P+Q) per phase, then paged results once (4*N K-core or 12*N LPA plus framing)",
+};
+
+/// A active (sender, owner) pairs, U distinct improving target slots
+/// summed over these pairs, Q = sum ceil(pair_rows/65536). Every page
+/// goes directly between workers. Control and results are separate.
+pub const TRAFFIC_MODEL_REMOTE_PATHS: TrafficModel = TrafficModel {
+    topology: "flight-active-targets",
+    messages_per_round: "2*P control RPCs + Q worker page RPCs, retries separate",
+    bytes_complexity: "4*U BFS or 8*U SSSP bytes + O(P+A+Q) control and framing, then 4*N final bytes once",
+};
+
+/// B distinct remote neighbors, R requested forward rows (including
+/// continuations), F entries in these rows, I nonzero mirror increments.
+/// F can exceed the number of cut edges. No global DAG crosses the coordinator.
+pub const TRAFFIC_MODEL_REMOTE_TRIANGLES: TrafficModel = TrafficModel {
+    topology: "flight-forward-row-pull",
+    messages_per_round: "3*P phase RPCs once, degree and selected row pages per adjacent pair, owned and sparse increment result pages",
+    bytes_complexity: "4*B + 8*R + 4*F peer bytes, 12*(N+I) result bytes, plus route setup and IPC framing",
+};
+
+/// Each incoming CSC slot is local to one partition. M counts distinct
+/// (source vertex, destination rank) mirrors. Q sums max(1, ceil((owned +
+/// mirrors)/65536)) over workers. Installation, retries and release are separate.
+pub const TRAFFIC_MODEL_REMOTE_WCC: TrafficModel = TrafficModel {
+    topology: "flight-local-forests",
+    messages_per_round: "Q page requests and Q responses once per job, independent of diameter",
+    bytes_complexity: "4*N owned leader bytes + 8*M mirror/leader bytes + O(Q) metadata and IPC framing",
+};
+
+/// B distinct slots across D directed pairs. Each pair with b slots needs
+/// ceil(b/65536) requests. Q is their sum (D <= Q < D + B/65536 for D > 0).
+/// S is the sum of max(1, ceil(owned_rows/65536)) across all owners.
+/// PPR adds S one-time uploads. Each checkpoint saves S exports, reusing
+/// the final result if due. Restore uses S private uploads and P commits.
+/// Each phase carries 4*N value bytes plus O(S+P) envelopes and scalars.
+pub const TRAFFIC_MODEL_REMOTE_PULL: TrafficModel = TrafficModel {
+    topology: "flight-owner-pull",
+    messages_per_round: "P step RPCs + Q peer pages (+ P normalizations for eigenvector)",
+    bytes_complexity: "4*B value bytes + O(P+Q) per round; 4*N + O(S+P) per score transfer, retries separate",
+};
+
+/// Count pages separately by direction. Q_h and Q_a sum ceil(b/65536)
+/// across nonempty source and destination routes respectively. Final
+/// result pages carry 8*N value bytes in addition to iteration traffic.
+pub const TRAFFIC_MODEL_REMOTE_HITS: TrafficModel = TrafficModel {
+    topology: "flight-bidirectional-hits",
+    messages_per_round: "Q_h + Q_a boundary pages + 2*P steps + 2*P normalizations",
+    bytes_complexity: "4*(B_h+B_a) value bytes + O(P+Q_h+Q_a) envelopes and scalars, retries separate",
+};
+
+/// Shared Top-K borrows the source and publishes disjoint ranges. Each of P
+/// workers returns one fixed-size receipt. File I/O and comparisons are local.
+pub const TRAFFIC_MODEL_SHARED_TOP_K: TrafficModel = TrafficModel {
+    topology: "inproc-source-ranges",
+    messages_per_round: "0 network messages, P shared assignments and up to P receipts per job",
+    bytes_complexity: "0 network bytes, O(P) control bytes, no edge payload to coordinator",
+};
+
+/// P active workers, A anchor tasks, C candidate pages and D dictionary pages.
+/// F is encoded input size, R the encoded resident CSR. Every worker needs
+/// all candidates for exact scoring. No per-anchor dictionary or feature
+/// retransmission. The final release also contacts any inactive peers W-P.
+/// A fresh job revalidates all P*F input bytes even on a full checkpoint
+/// hit. Restored tiles stay on the worker, with one hit count per receipt.
+pub const TRAFFIC_MODEL_REMOTE_TOP_K: TrafficModel = TrafficModel {
+    topology: "flight-resident-candidates",
+    messages_per_round: "P*(1+D+C) setup, A resident tasks or P shared writes, W releases, retries separate",
+    bytes_complexity: "P*F + R + O(P*(D+C+1) + A + W), shared output omits R and A, filesystem I/O separate",
+};
+
 /// Declared traffic model for distributed programmable graph construction (`OP_BUILD_KERNEL_TILE`):
 /// 1 tile request + 1 Top-$K$ tile response per worker ($P$ messages total, linear in feature table & output Top-$K$ edges).
 pub const TRAFFIC_MODEL_BUILD_CUSTOM_KERNEL: TrafficModel = TrafficModel {
@@ -41,13 +136,22 @@ pub const TRAFFIC_MODEL_BUILD_CUSTOM_KERNEL: TrafficModel = TrafficModel {
     bytes_complexity: "O(P * |NodeFeatureTable| + N * top_k)",
 };
 
-/// Declared traffic model for distributed programmable message passing (`OP_PROPAGATE_STEP`):
-/// 1 sparse boundary state push + 1 owned state slice pull per worker per superstep ($P$ messages/round,
-/// byte volume strictly linear in cut boundary vertices $|V_{\text{boundary}}| \cdot C$ + owned partition $(N/P) \cdot C$).
+/// B distinct remote rows summed over consumers. C channels, S selected
+/// degree/sum columns. Q = sum ceil(b_ij*C/65536). Initial mirrors arrive
+/// during installation, so the first step and local-only rules need no
+/// peer requests. Final result pages are fetched once after termination.
 pub const TRAFFIC_MODEL_PROPAGATE_SPARSE_BOUNDARY: TrafficModel = TrafficModel {
-    topology: "p2p-sparse-boundary",
-    messages_per_round: "P",
-    bytes_complexity: "O(|V_boundary| * C + N * C)",
+    topology: "flight-propagation-mirrors",
+    messages_per_round: "P scalar RPCs plus Q peer pages for dependent rounds, 2P setup calls after installation",
+    bytes_complexity: "setup 4*(N+B)*(C+S)+4*B plus features and metadata. 4*B*C per dependent round + O(P+Q) framing. Final 4*N*C bytes once",
+};
+
+/// K sums distinct feature counts per active partition, including duplicates
+/// across partitions. Worst case K=P*D if every partition uses all D features.
+pub const TRAFFIC_MODEL_REMOTE_BIPARTITE: TrafficModel = TrafficModel {
+    topology: "flight-bipartite-subscribed-features",
+    messages_per_round: "2P RPCs for P active owners. P setup calls and one final read per owner, plus availability probes and cleanup",
+    bytes_complexity: "install O(E+N+K). Each round 8*K value bytes + O(P) control/IPC. Final 4*N bytes once",
 };
 
 /// Declared traffic model for 2-stage distributed hash/range edge shuffle (`OP_SHUFFLE_STAGE1` + `OP_SHUFFLE_FINALIZE`):

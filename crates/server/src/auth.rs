@@ -106,7 +106,7 @@ fn hex_decode_32(hex_str: &str) -> Option<[u8; 32]> {
         return None;
     }
     let mut out = [0_u8; 32];
-    for (idx, pair) in raw.chunks_exact(2).enumerate() {
+    for (idx, pair) in raw.as_chunks::<2>().0.iter().enumerate() {
         let hi = (pair[0] as char).to_digit(16)?;
         let lo = (pair[1] as char).to_digit(16)?;
         out[idx] = ((hi << 4) | lo) as u8;

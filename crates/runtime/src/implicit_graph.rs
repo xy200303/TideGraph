@@ -49,7 +49,7 @@ impl ImplicitGraph {
         feature_map: ImplicitFeatureMap,
         node_names: Option<Vec<String>>,
     ) -> Result<Self> {
-        ensure_builtin_backends();
+        ensure_builtin_backends()?;
         if raw_dim == 0 {
             return Err(Error::InvalidArgument(
                 "ImplicitGraph raw_dim must be >= 1".into(),
@@ -281,11 +281,12 @@ impl ImplicitGraph {
         let n = self.num_nodes;
         if n == 0 {
             return Ok(PageRankResult {
-                scores: Vec::new(),
+                scores: Default::default(),
                 iterations: 0,
                 residual_l1: 0.0,
             });
         }
+        let output = tg_core::process_budget().reserve_output::<f32>(n)?;
 
         let teleport: Option<Vec<f32>> = if let Some(seed_ids) = seeds {
             let mut tp = vec![0.0_f32; n];
@@ -354,7 +355,7 @@ impl ImplicitGraph {
         }
 
         Ok(PageRankResult {
-            scores: cur,
+            scores: output.into_buffer(cur)?,
             iterations: executed_iters,
             residual_l1: residual,
         })
@@ -365,12 +366,13 @@ impl ImplicitGraph {
         let n = self.num_nodes;
         if n == 0 {
             return Ok(HitsResult {
-                hubs: Vec::new(),
-                authorities: Vec::new(),
+                hubs: Default::default(),
+                authorities: Default::default(),
                 iterations: 0,
                 residual_l1: 0.0,
             });
         }
+        let mut quota = tg_core::process_budget().reserve_output::<[f32; 2]>(n)?;
         let init = 1.0 / (n as f32).sqrt();
         let mut hubs = vec![init; n];
         let mut auth = vec![init; n];
@@ -403,8 +405,8 @@ impl ImplicitGraph {
         }
 
         Ok(HitsResult {
-            hubs,
-            authorities: auth,
+            hubs: quota.take_buffer(hubs)?,
+            authorities: quota.take_buffer(auth)?,
             iterations: executed_iters,
             residual_l1: residual,
         })
@@ -415,11 +417,12 @@ impl ImplicitGraph {
         let n = self.num_nodes;
         if n == 0 {
             return Ok(PageRankResult {
-                scores: Vec::new(),
+                scores: Default::default(),
                 iterations: 0,
                 residual_l1: 0.0,
             });
         }
+        let output = tg_core::process_budget().reserve_output::<f32>(n)?;
         let mut cur = vec![1.0 / (n as f32).sqrt(); n];
         let mut executed_iters = 0_u32;
         let mut residual = f32::MAX;
@@ -440,7 +443,7 @@ impl ImplicitGraph {
         }
 
         Ok(PageRankResult {
-            scores: cur,
+            scores: output.into_buffer(cur)?,
             iterations: executed_iters,
             residual_l1: residual,
         })
@@ -462,11 +465,12 @@ impl ImplicitGraph {
         let n = self.num_nodes;
         if n == 0 {
             return Ok(PageRankResult {
-                scores: Vec::new(),
+                scores: Default::default(),
                 iterations: 0,
                 residual_l1: 0.0,
             });
         }
+        let output = tg_core::process_budget().reserve_output::<f32>(n)?;
         let mut cur = vec![0.0_f32; n];
         let mut executed_iters = 0_u32;
         let mut residual = f32::MAX;
@@ -487,7 +491,7 @@ impl ImplicitGraph {
         }
         normalize_l2_inplace(&mut cur);
         Ok(PageRankResult {
-            scores: cur,
+            scores: output.into_buffer(cur)?,
             iterations: executed_iters,
             residual_l1: residual,
         })

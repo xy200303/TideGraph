@@ -1,56 +1,42 @@
 //! Standard `Apache Arrow Flight` (`DoExchange` HTTP/2 bidirectional gRPC stream) distributed
-//! worker transport, persistent [`PeerConnectionPool`], shared [`WorkerState`] superstep engine,
+//! worker transport, persistent `PeerConnectionPool`, shared [`WorkerState`] superstep engine,
 //! and standalone [`WorkerServer`].
 //!
 //! - Both standalone [`WorkerServer`] and `tidegraphd` expose `FlightService::do_exchange`
 //!   (`FlightDescriptor.cmd = "tg.worker.exchange"`) and `FlightService::do_action("ping")`
 //!   on one standard Arrow Flight port.
-//! - [`PeerConnectionPool`] keeps persistent open `DoExchange` bidirectional streams per worker
+//! - `PeerConnectionPool` keeps persistent open `DoExchange` bidirectional streams per worker
 //!   so iterative supersteps (PageRank, Leiden, Propagate, Shuffle, Subgraph) exchange binary
-//!   array frames with zero per-superstep connection or HTTP/2 stream setup overhead.
+//!   array frames over the same connection until a reconnect is necessary.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
+use crate::ops::bipartite::flight::Jobs;
+use crate::ops::propagate::ipc::Scope;
 use rayon::prelude::*;
-use tg_backend::{
-    DEFAULT_DOPH_SEED, Engine, KernelOp, PropagateDirection, ShardPullMode, SimilarityMode,
-    TopKHeapWorkspace, encode_doph_signatures, global_registry,
-};
-use tg_core::{DiskGraphCatalog, EntityTileShard, Error, Result};
-use tg_runtime::ensure_builtin_backends;
+use tg_backend::Engine;
+use tg_core::{Error, Result};
 
 use crate::ops::{
-    LocalBipartiteShard, LocalDagShard, LocalPropagateJob, LocalSymShard, build_local_dag_shard,
-    compute_bipartite_shard_df, execute_bipartite_gather, execute_bipartite_scatter,
-    execute_build_cosine_tile, execute_build_custom_kernel_tile, execute_forward_spmv_step,
-    execute_kcore_hindex_step, execute_leiden_coarsen_shard, execute_leiden_intra_wcc_shard,
-    execute_leiden_move_shard, execute_leiden_quality_shard, execute_lpa_step,
-    execute_modularity_shard, execute_propagate_step, execute_shard_neighbors, execute_sssp_relax,
-    execute_triangles_shard, validate_nonneg_weights,
+    LocalPropagateJob, LocalSymShard, execute_build_custom_kernel_tile,
+    execute_leiden_coarsen_shard, execute_leiden_intra_wcc_shard, execute_leiden_move_shard,
+    execute_leiden_quality_shard, execute_shard_neighbors,
 };
 use crate::partitioner::{
     GraphPartitionShard, ShuffleStage1State, build_shard_stage1_from_shuffled_edges,
-    finalize_shuffled_shard, load_partition_shard_from_catalog, load_partition_shard_from_uri,
+    finalize_shuffled_shard,
 };
 use crate::transport::TransportStats;
 use crate::wire::{
-    DecodedBuildTileReq, LeidenLevelShard, WireWriter, decode_bfs_req, decode_bipartite_gather_req,
-    decode_build_cosine_req, decode_build_kernel_tile_req, decode_build_tile_req,
-    decode_degree_req, decode_f32_vec_payload, decode_install_bipartite_req,
-    decode_install_propagate_req, decode_leiden_intra_wcc_req, decode_leiden_level_shard,
-    decode_leiden_move_req, decode_load_disk_shard_req, decode_load_uri_shard_req,
-    decode_partition_shard, decode_propagate_step_req, decode_pull_step_req,
-    decode_shard_neighbors_req, decode_shuffle_stage1_req, decode_triangles_req,
-    decode_u32_f32_pairs, decode_u32_vec_payload, encode_csr_tile_wire, encode_dag_export_resp,
-    encode_f32_slice_and_f64, encode_f32_slice_payload, encode_leiden_coarsen_resp,
-    encode_leiden_quality_resp, encode_modularity_resp, encode_pull_step_resp, encode_shard_meta,
-    encode_shard_neighbors_resp, encode_shuffle_stage1_resp, encode_triangles_resp,
-    encode_u32_f32_pairs, encode_u32_pairs_payload, encode_u32_slice_and_u64,
-    encode_u32_slice_payload,
+    LeidenLevelShard, WireWriter, decode_build_kernel_tile_req, decode_degree_req,
+    decode_f32_vec_payload, decode_leiden_intra_wcc_req, decode_leiden_labels,
+    decode_leiden_level_shard, decode_leiden_move_req, decode_shard_neighbors_req,
+    decode_shuffle_stage1_req, encode_csr_tile_wire, encode_f32_slice_payload,
+    encode_leiden_coarsen_resp, encode_leiden_quality_resp, encode_shard_neighbors_resp,
+    encode_shuffle_stage1_resp, encode_u32_pairs_payload, encode_u32_slice_and_u64,
 };
 
 /// `FlightDescriptor.cmd` identifying a distributed worker superstep `DoExchange` stream.
@@ -60,31 +46,31 @@ pub const WORKER_EXCHANGE_CMD: &[u8] = b"tg.worker.exchange";
 pub const MAX_FLIGHT_WORKER_MSG_BYTES: usize = 512 * 1024 * 1024;
 
 pub(crate) const OP_PING: u32 = 1;
-pub(crate) const OP_INSTALL_SHARD: u32 = 2;
-pub(crate) const OP_PULL_STEP: u32 = 3;
+// Flight schema followed by a typed RecordBatch. The retired opaque
+// installation code (2) must never dispatch as a versioned partition.
+#[cfg(feature = "flight")]
+pub(crate) const OP_INSTALL_SHARD: u32 = 44;
 pub(crate) const OP_DEGREE_SHARD: u32 = 4;
-pub(crate) const OP_WCC_RELAX: u32 = 5;
-pub(crate) const OP_BFS_EXPAND: u32 = 6;
-pub(crate) const OP_BUILD_SIM_TILE: u32 = 7;
+// Retire 5: its request carried a global column for every round.
+pub(crate) const OP_NEIGHBORS: u32 = 54;
+pub(crate) const OP_WCC_FOREST: u32 = 53;
+
 pub(crate) const OP_RELEASE_JOB: u32 = 8;
-pub(crate) const OP_LOAD_DISK_SHARD: u32 = 11;
-pub(crate) const OP_FORWARD_SPMV_STEP: u32 = 16;
-pub(crate) const OP_SSSP_CHECK_NONNEG: u32 = 17;
-pub(crate) const OP_SSSP_RELAX: u32 = 18;
-pub(crate) const OP_UNDIR_DEG_SHARD: u32 = 19;
-pub(crate) const OP_KCORE_HINDEX_STEP: u32 = 20;
-pub(crate) const OP_LPA_STEP: u32 = 21;
-pub(crate) const OP_MODULARITY_SHARD: u32 = 22;
-pub(crate) const OP_EXPORT_DAG_SHARD: u32 = 23;
-pub(crate) const OP_TRIANGLES_SHARD: u32 = 24;
-pub(crate) const OP_INSTALL_BIPARTITE_SHARD: u32 = 25;
-pub(crate) const OP_BIPARTITE_SCATTER: u32 = 26;
-pub(crate) const OP_BIPARTITE_GATHER: u32 = 27;
-pub(crate) const OP_BUILD_COSINE_TILE: u32 = 28;
+pub(crate) const OP_MOUNT: u32 = 45;
+// Operations 6, 17 and 18 used coordinator-owned traversal state.
+pub(crate) const OP_PATHS: u32 = 57;
+pub(crate) const OP_TRIANGLES: u32 = 55;
+pub(crate) const OP_TRIANGLE_ROWS: u32 = 56;
+// Operations 25-27 used unscoped arrays. Do not reinterpret old frames.
+pub(crate) const OP_BIP_INSTALL: u32 = 59;
+pub(crate) const OP_BIP_READ: u32 = 60;
+pub(crate) const OP_BIP_ADVANCE: u32 = 61;
 pub(crate) const OP_BUILD_KERNEL_TILE: u32 = 29;
-pub(crate) const OP_INSTALL_PROPAGATE_JOB: u32 = 30;
-pub(crate) const OP_PROPAGATE_STEP: u32 = 31;
-pub(crate) const OP_LOAD_URI_SHARD: u32 = 32;
+// A compact job cannot consume the global-array operations 30 and 31.
+pub(crate) const OP_PROPAGATE_LAYOUT: u32 = 50;
+pub(crate) const OP_INSTALL_PROPAGATE_JOB: u32 = 51;
+// Retire 52, which returned every owned row to the coordinator.
+pub(crate) const OP_PROPAGATE_CONTROL: u32 = 58;
 pub(crate) const OP_SHUFFLE_STAGE1: u32 = 33;
 pub(crate) const OP_SHUFFLE_FINALIZE: u32 = 34;
 pub(crate) const OP_SHARD_NEIGHBORS: u32 = 35;
@@ -94,6 +80,13 @@ pub(crate) const OP_LEIDEN_MOVE_SHARD: u32 = 38;
 pub(crate) const OP_LEIDEN_INTRA_WCC: u32 = 39;
 pub(crate) const OP_LEIDEN_COARSEN_SHARD: u32 = 40;
 pub(crate) const OP_LEIDEN_QUALITY_SHARD: u32 = 41;
+pub(crate) const OP_PULL_COLUMN: u32 = 42;
+pub(crate) const OP_PULL_CONTROL: u32 = 43;
+// Retired operations 7 and 28 duplicated full candidate sets per anchor.
+pub(crate) const OP_TOP_K_START: u32 = 46;
+pub(crate) const OP_TOP_K_INSTALL: u32 = 47;
+pub(crate) const OP_TOP_K_RUN: u32 = 48;
+pub(crate) const OP_TOP_K_WRITE: u32 = 49;
 
 /// `DoExchange` frame response status codes encoded in `FlightData.app_metadata[0..4]`.
 pub const RESP_OK: u32 = 200;
@@ -114,7 +107,7 @@ pub fn encode_exchange_meta(code: u32, job_id: u64) -> [u8; 12] {
 /// Decode `(code, job_id)` from a 12-byte `FlightData.app_metadata` header.
 #[inline]
 pub fn decode_exchange_meta(meta: &[u8]) -> Result<(u32, u64)> {
-    if meta.len() < 12 {
+    if meta.len() != 12 {
         return Err(Error::InvalidArgument(format!(
             "Arrow Flight worker exchange app_metadata requires 12 bytes, got {}",
             meta.len()
@@ -127,102 +120,10 @@ pub fn decode_exchange_meta(meta: &[u8]) -> Result<(u32, u64)> {
     Ok((code, job_id))
 }
 
-/// Compact coordinator-side summary of an installed worker partition shard.
-#[derive(Debug, Clone)]
-pub(crate) struct ShardMeta {
-    pub global_num_nodes: usize,
-    pub start_node: usize,
-    pub num_local_nodes: usize,
-    pub mirror_gids: Vec<u32>,
-    pub dangling_local_nodes: Vec<u32>,
-}
-
-impl ShardMeta {
-    pub fn from_shard(sh: &GraphPartitionShard) -> Self {
-        let dangling_local_nodes = (0..sh.num_local_nodes)
-            .filter(|&i| sh.local_out_weight_sums[i] <= 0.0)
-            .map(|i| i as u32)
-            .collect();
-        Self {
-            global_num_nodes: sh.global_num_nodes,
-            start_node: sh.start_node,
-            num_local_nodes: sh.num_local_nodes,
-            mirror_gids: sh.mirror_gids.clone(),
-            dangling_local_nodes,
-        }
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct PullStepReq {
-    pub job_id: u64,
-    pub mode: PullStepMode,
-    pub alpha: f32,
-    pub beta_base: f32,
-    pub mirror_values: Vec<f32>,
-    pub owned_values: Vec<f32>,
-    pub owned_teleport: Option<Vec<f32>>,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum PullStepMode {
-    PageRank,
-    Eigenvector,
-    Katz,
-}
-
-impl PullStepMode {
-    pub(crate) fn tag(self) -> u8 {
-        match self {
-            Self::PageRank => 0,
-            Self::Eigenvector => 1,
-            Self::Katz => 2,
-        }
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct PullStepResp {
-    pub next_owned: Vec<f32>,
-    pub local_l1_diff: f64,
-    pub local_l2_sq: f64,
-    pub local_dangling_sum: f64,
-}
-
-#[derive(Debug)]
-pub(crate) struct BuildTileReq {
-    pub top_k: usize,
-    pub threshold_tau: f32,
-    pub mode: SimilarityMode,
-    pub idf_weights: Vec<f32>,
-    pub anchor_shard: FeatureShardWire,
-    pub all_shards: Vec<FeatureShardWire>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct FeatureShardWire {
-    pub start_node_id: u32,
-    pub num_nodes: usize,
-    pub num_entities: usize,
-    pub indptr: Vec<i64>,
-    pub indices: Vec<u32>,
-    pub node_weight_sums: Vec<f32>,
-    pub degrees: Vec<u32>,
-}
-
-impl FeatureShardWire {
-    pub fn from_tile(tile: &EntityTileShard) -> Self {
-        Self {
-            start_node_id: tile.start_node_id,
-            num_nodes: tile.num_nodes,
-            num_entities: tile.num_entities,
-            indptr: tile.indptr.clone(),
-            indices: tile.indices.clone(),
-            node_weight_sums: tile.node_weight_sums.clone(),
-            degrees: tile.degrees.clone(),
-        }
-    }
-}
+pub(crate) mod mount;
+pub use mount::{MountStats, WorkerStorage};
+mod summary;
+pub(crate) use summary::ShardMeta;
 
 #[derive(Debug)]
 pub(crate) struct CsrTileWire {
@@ -244,30 +145,54 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-/// Normalize `"10.0.0.1:7687"`, `"http://10.0.0.1:7687"`, `"grpc://10.0.0.1:7687"`, or `"tcp://10.0.0.1:7687"`
-/// into a bare `"host:port"` endpoint string.
-pub fn normalize_peer_addr(raw: &str) -> &str {
-    let trimmed = raw.trim();
-    trimmed
-        .strip_prefix("http://")
-        .or_else(|| trimmed.strip_prefix("https://"))
-        .or_else(|| trimmed.strip_prefix("grpc://"))
-        .or_else(|| trimmed.strip_prefix("flight://"))
-        .or_else(|| trimmed.strip_prefix("tcp://"))
-        .unwrap_or(trimmed)
+/// Parse a plaintext listener or peer authority. Never reconstruct an HTTP
+/// endpoint from a TLS URI or include an untrusted URI in diagnostics.
+pub fn normalize_peer_addr(raw: &str) -> Result<&str> {
+    let address = match raw.trim().split_once("://") {
+        Some(("http" | "grpc" | "flight" | "tcp", authority)) => authority,
+        Some(_) => {
+            return Err(Error::InvalidArgument(
+                "unsupported worker transport, expected plaintext host:port".into(),
+            ));
+        }
+        None => raw.trim(),
+    };
+    let invalid = || {
+        Error::InvalidArgument(
+            "expected a worker host:port without credentials, path or query".into(),
+        )
+    };
+    let (host, port) = address.rsplit_once(':').ok_or_else(invalid)?;
+    let valid_host = if host.starts_with('[') {
+        host.strip_prefix('[')
+            .and_then(|v| v.strip_suffix(']'))
+            .is_some_and(|v| v.parse::<std::net::Ipv6Addr>().is_ok())
+    } else {
+        !host.is_empty()
+            && host
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+    };
+    if !valid_host || !port.bytes().all(|c| c.is_ascii_digit()) || port.parse::<u16>().is_err() {
+        return Err(invalid());
+    }
+    Ok(address)
 }
 
 /// Shared worker partition & superstep execution engine embedded inside both [`WorkerServer`]
 /// and `tidegraphd`'s unified single-port Arrow Flight server.
 pub struct WorkerState {
+    mounts: mount::MountCounters,
+    storage: WorkerStorage,
     local_engine: Engine,
     auth_token: Option<String>,
     jobs: RwLock<HashMap<u64, Arc<GraphPartitionShard>>>,
+    pull: crate::rank::Workers,
+    top_k: crate::topk::Workers,
     shuffle_stage1: RwLock<HashMap<u64, ShuffleStage1State>>,
     sym_jobs: RwLock<HashMap<u64, Arc<LocalSymShard>>>,
     leiden_levels: RwLock<HashMap<u64, Arc<LeidenLevelShard>>>,
-    dag_jobs: RwLock<HashMap<u64, Arc<LocalDagShard>>>,
-    bipartite_jobs: RwLock<HashMap<u64, Arc<LocalBipartiteShard>>>,
+    bipartite_jobs: Jobs,
     propagate_jobs: RwLock<HashMap<u64, Arc<LocalPropagateJob>>>,
     tx_bytes: AtomicU64,
     rx_bytes: AtomicU64,
@@ -277,21 +202,34 @@ pub struct WorkerState {
 impl WorkerState {
     /// Construct a new worker superstep state dispatching node-local compute onto `local_engine`.
     pub fn new(local_engine: Engine, auth_token: Option<String>) -> Self {
-        ensure_builtin_backends();
+        tg_runtime::global_registry();
         Self {
             local_engine,
             auth_token: auth_token.filter(|s| !s.is_empty()),
+            storage: WorkerStorage::default(),
+            mounts: mount::MountCounters::default(),
             jobs: RwLock::new(HashMap::new()),
+            pull: crate::rank::Workers::default(),
+            top_k: crate::topk::Workers::default(),
             shuffle_stage1: RwLock::new(HashMap::new()),
             sym_jobs: RwLock::new(HashMap::new()),
             leiden_levels: RwLock::new(HashMap::new()),
-            dag_jobs: RwLock::new(HashMap::new()),
-            bipartite_jobs: RwLock::new(HashMap::new()),
+            bipartite_jobs: Jobs::default(),
             propagate_jobs: RwLock::new(HashMap::new()),
             tx_bytes: AtomicU64::new(0),
             rx_bytes: AtomicU64::new(0),
             messages_handled: AtomicU64::new(0),
         }
+    }
+
+    /// Set worker file capabilities before serving requests.
+    pub fn with_storage(mut self, storage: WorkerStorage) -> Self {
+        self.storage = storage;
+        self
+    }
+
+    pub fn set_storage(&mut self, storage: WorkerStorage) {
+        self.storage = storage;
     }
 
     /// Configured local compute engine on this worker.
@@ -321,6 +259,19 @@ impl WorkerState {
         constant_time_eq(clean.as_bytes(), expected.as_bytes())
     }
 
+    /// Cumulative I/O for candidate blocks, separate from mounts and Flight.
+    pub fn top_k_io(&self) -> tg_core::workspace::BlockIo {
+        self.top_k.stats()
+    }
+
+    /// Number of partition jobs still held by this worker.
+    pub fn installed_partitions(&self) -> Result<usize> {
+        self.jobs
+            .read()
+            .map_err(|_| Error::Internal("poisoned worker job table".into()))
+            .and_then(|jobs| Ok(jobs.len() + self.top_k.count()?))
+    }
+
     /// Snapshot cumulative bytes and messages handled by this worker engine.
     pub fn stats(&self) -> TransportStats {
         TransportStats {
@@ -330,20 +281,153 @@ impl WorkerState {
         }
     }
 
-    /// Execute one distributed worker operation frame `(op_code, job_id, payload)` and return
-    /// `(status_code, response_bytes)` ready to send back over Arrow Flight `DoExchange`.
-    pub fn dispatch_frame(&self, op_code: u32, job_id: u64, payload: &[u8]) -> (u32, Vec<u8>) {
+    /// Execute one worker operation. Borrowing the returned Bytes also
+    /// retains the corresponding host and worker payload reservations.
+    pub fn dispatch_frame(
+        &self,
+        op_code: u32,
+        job_id: u64,
+        payload: bytes::Bytes,
+    ) -> Result<(u32, bytes::Bytes)> {
+        self.dispatch_admitted(op_code, job_id, Payload::admit(payload)?)
+    }
+
+    fn dispatch_admitted(
+        &self,
+        op_code: u32,
+        job_id: u64,
+        body: Payload,
+    ) -> Result<(u32, bytes::Bytes)> {
+        if op_code == OP_MOUNT {
+            return self.finish_mount(job_id, self.prepare_mount(job_id, body));
+        }
+        let payload = body.into_bytes();
         self.rx_bytes
             .fetch_add((12 + payload.len()) as u64, Ordering::Relaxed);
         self.messages_handled.fetch_add(1, Ordering::Relaxed);
 
-        let result = self.execute_op(op_code, job_id, payload);
+        let result = match op_code {
+            OP_TOP_K_START | OP_TOP_K_INSTALL | OP_TOP_K_RUN | OP_TOP_K_WRITE => {
+                self.top_k
+                    .handle(&self.local_engine, op_code, job_id, payload, &self.storage)
+            }
+            OP_PATHS => get_shard(self, job_id).and_then(|s| {
+                crate::paths::serve(
+                    job_id,
+                    &s,
+                    &self.local_engine,
+                    &self.pull.peers,
+                    self.auth_token.as_deref(),
+                    &payload,
+                )
+            }),
+            OP_TRIANGLES => get_shard(self, job_id).and_then(|s| {
+                crate::triangles::serve(
+                    job_id,
+                    &s,
+                    &self.local_engine,
+                    &self.pull.peers,
+                    self.auth_token.as_deref(),
+                    &payload,
+                )
+            }),
+            OP_TRIANGLE_ROWS => get_shard(self, job_id)
+                .and_then(|s| crate::triangles::serve_rows(job_id, &s, payload)),
+            OP_NEIGHBORS => get_shard(self, job_id).and_then(|shard| {
+                crate::neighbors::serve(
+                    job_id,
+                    &shard,
+                    &self.local_engine,
+                    &self.pull.peers,
+                    self.auth_token.as_deref(),
+                    &payload,
+                )
+            }),
+            OP_WCC_FOREST => get_shard(self, job_id)
+                .and_then(|s| crate::wcc::serve(job_id, &s, &self.local_engine, &payload)),
+            OP_BIP_INSTALL | OP_BIP_READ | OP_BIP_ADVANCE => {
+                self.bipartite_jobs
+                    .handle(&self.local_engine, op_code, job_id, payload)
+            }
+            OP_PROPAGATE_LAYOUT => self.propagation_layout(job_id, &payload),
+            OP_INSTALL_PROPAGATE_JOB => get_propagate_job(self, job_id).and_then(|p| {
+                p.install(
+                    &self.local_engine,
+                    &self.pull.peers,
+                    self.auth_token.as_deref(),
+                    payload,
+                )
+            }),
+            OP_PROPAGATE_CONTROL => {
+                get_propagate_job(self, job_id).and_then(|p| p.control(&payload))
+            }
+            OP_PULL_CONTROL => self.pull.control(job_id, &payload),
+            OP_PULL_COLUMN => get_shard(self, job_id)
+                .and_then(|shard| {
+                    self.pull.install(
+                        job_id,
+                        shard,
+                        &self.local_engine,
+                        self.auth_token.as_deref(),
+                        &payload,
+                    )
+                })
+                .and_then(|data| Payload::admit(data.into()).map(Payload::into_bytes)),
+            _ => self
+                .execute_op(op_code, job_id, &payload)
+                .and_then(|data| Payload::admit(data.into()).map(Payload::into_bytes)),
+        };
+        self.response(result)
+    }
+
+    fn propagation_layout(&self, job_id: u64, payload: &[u8]) -> Result<bytes::Bytes> {
+        if payload.len() > 512 {
+            return Err(Error::InvalidArgument("oversized layout request".into()));
+        }
+        let scope: Scope = serde_json::from_slice(payload)?;
+        let shard = get_shard(self, job_id)?;
+        scope.check(job_id, &shard)?;
+        if let Some(active) = self
+            .propagate_jobs
+            .read()
+            .map_err(|_| Error::Internal("propagation jobs lock".into()))?
+            .get(&job_id)
+            .cloned()
+        {
+            return active.receipt(&scope, &shard);
+        }
+        let job = Arc::new(LocalPropagateJob::prepare(
+            scope.clone(),
+            Arc::clone(&shard),
+        )?);
+        // Publish only if the graph survived preparation. Release takes these
+        // locks in the same order and cannot leave an orphaned state.
+        let active = {
+            let graphs = self
+                .jobs
+                .read()
+                .map_err(|_| Error::Internal("worker jobs lock".into()))?;
+            if !graphs.get(&job_id).is_some_and(|g| Arc::ptr_eq(g, &shard)) {
+                return Err(Error::InvalidArgument("released propagation graph".into()));
+            }
+            self.propagate_jobs
+                .write()
+                .map_err(|_| Error::Internal("propagation jobs lock".into()))?
+                .entry(job_id)
+                .or_insert(job)
+                .clone()
+        };
+        active.receipt(&scope, &shard)
+    }
+
+    fn response(&self, result: Result<bytes::Bytes>) -> Result<(u32, bytes::Bytes)> {
         match result {
             Ok(bytes) => {
                 self.tx_bytes
                     .fetch_add((12 + bytes.len()) as u64, Ordering::Relaxed);
-                (RESP_OK, bytes)
+                Ok((RESP_OK, bytes))
             }
+            Err(err @ Error::BudgetExceeded { .. }) => Err(err),
             Err(err) => {
                 let (code, err_bytes) = match &err {
                     Error::BackendNotAvailable { backend, reason } => (
@@ -361,54 +445,46 @@ impl WorkerState {
                     Error::InvalidArgument(msg) => (RESP_ERR_INVALID_ARG, msg.clone().into_bytes()),
                     _ => (RESP_ERR, err.to_string().into_bytes()),
                 };
+                let bytes = Payload::admit(err_bytes.into())?.into_bytes();
                 self.tx_bytes
-                    .fetch_add((12 + err_bytes.len()) as u64, Ordering::Relaxed);
-                (code, err_bytes)
+                    .fetch_add((12 + bytes.len()) as u64, Ordering::Relaxed);
+                Ok((code, bytes))
             }
         }
+    }
+
+    fn install_local_job(&self, job: u64, shard: GraphPartitionShard) -> Result<Vec<u8>> {
+        shard.validate_shape()?;
+        let response = serde_json::to_vec(&ShardMeta::from_shard(&shard, job))?;
+        self.publish_local(job, shard)?;
+        Ok(response)
+    }
+
+    fn publish_local(&self, job: u64, shard: GraphPartitionShard) -> Result<()> {
+        let mut jobs = self
+            .jobs
+            .write()
+            .map_err(|_| Error::Internal("poisoned worker job table".into()))?;
+        match jobs.entry(job) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(Arc::new(shard));
+            }
+            std::collections::hash_map::Entry::Occupied(slot) => {
+                let old = Arc::clone(slot.get());
+                drop(jobs);
+                if !old.same_partition(&shard) {
+                    return Err(Error::InvalidArgument(
+                        "job already owns another partition".into(),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn execute_op(&self, op_code: u32, job_id: u64, payload: &[u8]) -> Result<Vec<u8>> {
         match op_code {
             OP_PING => Ok(self.local_engine.as_str().as_bytes().to_vec()),
-            OP_INSTALL_SHARD => {
-                let shard = decode_partition_shard(payload)?;
-                let mut guard = self
-                    .jobs
-                    .write()
-                    .map_err(|_| Error::Internal("poisoned worker job table".into()))?;
-                guard.insert(job_id, Arc::new(shard));
-                Ok(Vec::new())
-            }
-            OP_LOAD_DISK_SHARD => {
-                let (backing_path, is_graphar, chunk_nodes, rank, world_size) =
-                    decode_load_disk_shard_req(payload)?;
-                let p = Path::new(&backing_path);
-                let catalog = if is_graphar {
-                    DiskGraphCatalog::scan_graphar(p)?
-                } else {
-                    DiskGraphCatalog::scan_ipc(p, chunk_nodes)?
-                };
-                let shard = load_partition_shard_from_catalog(&catalog, rank, world_size)?;
-                let meta = ShardMeta::from_shard(&shard);
-                let mut guard = self
-                    .jobs
-                    .write()
-                    .map_err(|_| Error::Internal("poisoned worker job table".into()))?;
-                guard.insert(job_id, Arc::new(shard));
-                Ok(encode_shard_meta(&meta))
-            }
-            OP_LOAD_URI_SHARD => {
-                let (uri, rank, world_size) = decode_load_uri_shard_req(payload)?;
-                let shard = load_partition_shard_from_uri(&uri, rank, world_size)?;
-                let meta = ShardMeta::from_shard(&shard);
-                let mut guard = self
-                    .jobs
-                    .write()
-                    .map_err(|_| Error::Internal("poisoned worker job table".into()))?;
-                guard.insert(job_id, Arc::new(shard));
-                Ok(encode_shard_meta(&meta))
-            }
             OP_SHUFFLE_STAGE1 => {
                 let (global_n, rank, world_size, out_edges, in_edges) =
                     decode_shuffle_stage1_req(payload)?;
@@ -438,13 +514,7 @@ impl WorkerState {
                     })?
                 };
                 let shard = finalize_shuffled_shard(st1, &mirror_out_sums)?;
-                let meta = ShardMeta::from_shard(&shard);
-                let mut guard = self
-                    .jobs
-                    .write()
-                    .map_err(|_| Error::Internal("poisoned worker job table".into()))?;
-                guard.insert(job_id, Arc::new(shard));
-                Ok(encode_shard_meta(&meta))
+                self.install_local_job(job_id, shard)
             }
             OP_SHARD_NEIGHBORS => {
                 let (include_incoming, frontier) = decode_shard_neighbors_req(payload)?;
@@ -453,6 +523,8 @@ impl WorkerState {
                 Ok(encode_shard_neighbors_resp(&rows))
             }
             OP_RELEASE_JOB => {
+                self.pull.release(job_id)?;
+                self.top_k.release(job_id)?;
                 if let Ok(mut guard) = self.jobs.write() {
                     guard.remove(&job_id);
                 }
@@ -465,88 +537,17 @@ impl WorkerState {
                 if let Ok(mut guard) = self.leiden_levels.write() {
                     guard.remove(&job_id);
                 }
-                if let Ok(mut guard) = self.dag_jobs.write() {
-                    guard.remove(&job_id);
-                }
-                if let Ok(mut guard) = self.bipartite_jobs.write() {
-                    guard.remove(&job_id);
-                }
+                self.bipartite_jobs.release(job_id)?;
                 if let Ok(mut guard) = self.propagate_jobs.write() {
                     guard.remove(&job_id);
                 }
                 Ok(Vec::new())
-            }
-            OP_PULL_STEP => {
-                let req = decode_pull_step_req(payload)?;
-                let shard = get_shard(self, job_id)?;
-                let resp = execute_pull_step(&self.local_engine, &shard, &req)?;
-                Ok(encode_pull_step_resp(&resp))
-            }
-            OP_FORWARD_SPMV_STEP => {
-                let auth_vec = decode_f32_vec_payload(payload)?;
-                let shard = get_shard(self, job_id)?;
-                let (next_hub, local_l2_sq) =
-                    execute_forward_spmv_step(&self.local_engine, &shard, &auth_vec)?;
-                Ok(encode_f32_slice_and_f64(&next_hub, local_l2_sq))
             }
             OP_DEGREE_SHARD => {
                 let (weighted, global_n) = decode_degree_req(payload)?;
                 let shard = get_shard(self, job_id)?;
                 let scores = execute_degree_shard(&self.local_engine, &shard, weighted, global_n)?;
                 Ok(encode_f32_slice_payload(&scores))
-            }
-            OP_WCC_RELAX => {
-                let global_labels = decode_u32_vec_payload(payload)?;
-                let shard = get_shard(self, job_id)?;
-                let updates = execute_wcc_relax(&self.local_engine, &shard, &global_labels)?;
-                Ok(encode_u32_pairs_payload(&updates))
-            }
-            OP_BFS_EXPAND => {
-                let (cur_depth, frontier) = decode_bfs_req(payload)?;
-                let shard = get_shard(self, job_id)?;
-                let next_vertices =
-                    execute_bfs_expand(&self.local_engine, &shard, cur_depth, &frontier)?;
-                Ok(encode_u32_slice_payload(&next_vertices))
-            }
-            OP_SSSP_CHECK_NONNEG => {
-                let shard = get_shard(self, job_id)?;
-                validate_nonneg_weights(&shard)?;
-                Ok(Vec::new())
-            }
-            OP_SSSP_RELAX => {
-                let active_owned = decode_u32_f32_pairs(payload)?;
-                let shard = get_shard(self, job_id)?;
-                let proposals = execute_sssp_relax(&self.local_engine, &shard, &active_owned)?;
-                Ok(encode_u32_f32_pairs(&proposals))
-            }
-            OP_UNDIR_DEG_SHARD => {
-                let sym = get_or_build_sym_shard(self, job_id)?;
-                Ok(encode_u32_slice_payload(&sym.simple_deg))
-            }
-            OP_KCORE_HINDEX_STEP => {
-                let global_core = decode_u32_vec_payload(payload)?;
-                let sym = get_or_build_sym_shard(self, job_id)?;
-                let (next_owned, changed) =
-                    execute_kcore_hindex_step(&self.local_engine, &sym, &global_core)?;
-                Ok(encode_u32_slice_and_u64(&next_owned, changed))
-            }
-            OP_LPA_STEP => {
-                let (iter, cur_labels) = decode_bfs_req(payload)?;
-                let sym = get_or_build_sym_shard(self, job_id)?;
-                let (next_owned, changed) =
-                    execute_lpa_step(&self.local_engine, &sym, iter, &cur_labels)?;
-                Ok(encode_u32_slice_and_u64(&next_owned, changed))
-            }
-            OP_MODULARITY_SHARD => {
-                let (num_comm_u32, labels) = decode_bfs_req(payload)?;
-                let sym = get_or_build_sym_shard(self, job_id)?;
-                let (iw, ts, tot) = execute_modularity_shard(
-                    &self.local_engine,
-                    &sym,
-                    num_comm_u32 as usize,
-                    &labels,
-                )?;
-                Ok(encode_modularity_resp(&iw, &ts, tot))
             }
             OP_INSTALL_LEIDEN_LEVEL => {
                 let lsh = if payload.is_empty() {
@@ -606,91 +607,19 @@ impl WorkerState {
                 Ok(encode_u32_pairs_payload(&props))
             }
             OP_LEIDEN_COARSEN_SHARD => {
-                let (num_comm_u32, labels) = decode_bfs_req(payload)?;
+                let (num_comm_u32, labels) = decode_leiden_labels(payload)?;
                 let lsh = get_leiden_level(self, job_id)?;
                 let (sl, sz, edges) =
                     execute_leiden_coarsen_shard(&lsh, num_comm_u32 as usize, &labels);
                 Ok(encode_leiden_coarsen_resp(&sl, &sz, &edges))
             }
             OP_LEIDEN_QUALITY_SHARD => {
-                let (num_comm_u32, labels) = decode_bfs_req(payload)?;
+                let (num_comm_u32, labels) = decode_leiden_labels(payload)?;
                 let sym = get_or_build_sym_shard(self, job_id)?;
                 let base_lsh = LeidenLevelShard::from_local_sym(&sym);
                 let (iw, ts, sz, tot) =
                     execute_leiden_quality_shard(&base_lsh, num_comm_u32 as usize, &labels);
                 Ok(encode_leiden_quality_resp(&iw, &ts, &sz, tot))
-            }
-            OP_EXPORT_DAG_SHARD => {
-                let global_deg = decode_u32_vec_payload(payload)?;
-                let sym = get_or_build_sym_shard(self, job_id)?;
-                let dag = Arc::new(build_local_dag_shard(&sym, &global_deg));
-                let encoded =
-                    encode_dag_export_resp(&dag.dag_indptr, &dag.dag_indices, &dag.mirror_vids);
-                let mut guard = self
-                    .dag_jobs
-                    .write()
-                    .map_err(|_| Error::Internal("poisoned worker dag table".into()))?;
-                guard.insert(job_id, dag);
-                Ok(encoded)
-            }
-            OP_TRIANGLES_SHARD => {
-                let (global_n, mirror_ip, mirror_idx) = decode_triangles_req(payload)?;
-                let dag = get_dag_shard(self, job_id)?;
-                let (local_total, inc) = execute_triangles_shard(
-                    &self.local_engine,
-                    &dag,
-                    global_n,
-                    &mirror_ip,
-                    &mirror_idx,
-                )?;
-                Ok(encode_triangles_resp(local_total, &inc))
-            }
-            OP_INSTALL_BIPARTITE_SHARD => {
-                let bsh = Arc::new(decode_install_bipartite_req(payload)?);
-                let df = compute_bipartite_shard_df(&bsh);
-                let mut guard = self
-                    .bipartite_jobs
-                    .write()
-                    .map_err(|_| Error::Internal("poisoned worker bipartite table".into()))?;
-                guard.insert(job_id, bsh);
-                Ok(encode_u32_slice_payload(&df))
-            }
-            OP_BIPARTITE_SCATTER => {
-                let cur_x_owned = decode_f32_vec_payload(payload)?;
-                let bsh = get_bipartite_shard(self, job_id)?;
-                let (entity_z, dangling) =
-                    execute_bipartite_scatter(&self.local_engine, &bsh, &cur_x_owned)?;
-                Ok(encode_f32_slice_and_f64(&entity_z, dangling as f64))
-            }
-            OP_BIPARTITE_GATHER => {
-                let (restart_coeff, alpha, cur_x_owned, z_scaled) =
-                    decode_bipartite_gather_req(payload)?;
-                let bsh = get_bipartite_shard(self, job_id)?;
-                let (next_x, diff) = execute_bipartite_gather(
-                    &self.local_engine,
-                    &bsh,
-                    restart_coeff,
-                    alpha,
-                    &cur_x_owned,
-                    &z_scaled,
-                )?;
-                Ok(encode_f32_slice_and_f64(&next_x, diff as f64))
-            }
-            OP_BUILD_SIM_TILE => {
-                let decoded = decode_build_tile_req(payload)?;
-                let wire = execute_build_sim_tile(&self.local_engine, decoded)?;
-                Ok(encode_csr_tile_wire(&wire))
-            }
-            OP_BUILD_COSINE_TILE => {
-                let decoded = decode_build_cosine_req(payload)?;
-                let wire = execute_build_cosine_tile(
-                    &self.local_engine,
-                    decoded.top_k,
-                    decoded.threshold_tau,
-                    decoded.anchor,
-                    decoded.all_shards,
-                )?;
-                Ok(encode_csr_tile_wire(&wire))
             }
             OP_BUILD_KERNEL_TILE => {
                 let decoded = decode_build_kernel_tile_req(payload)?;
@@ -702,49 +631,6 @@ impl WorkerState {
                     &decoded.spec,
                 )?;
                 Ok(encode_csr_tile_wire(&wire))
-            }
-            OP_INSTALL_PROPAGATE_JOB => {
-                let decoded = decode_install_propagate_req(payload)?;
-                let shard = get_shard(self, job_id)?;
-                let sym = if decoded.spec.direction == PropagateDirection::Undirected {
-                    Some(get_or_build_sym_shard(self, job_id)?)
-                } else {
-                    None
-                };
-                let pjob = Arc::new(LocalPropagateJob::new(
-                    decoded.spec,
-                    &shard,
-                    sym.as_deref(),
-                    decoded.global_out_degs,
-                    decoded.global_in_degs,
-                    decoded.global_out_wsums,
-                )?);
-                let resp = encode_u32_slice_payload(&pjob.boundary_gids);
-                let mut guard = self
-                    .propagate_jobs
-                    .write()
-                    .map_err(|_| Error::Internal("poisoned worker propagate_jobs table".into()))?;
-                guard.insert(job_id, pjob);
-                Ok(resp)
-            }
-            OP_PROPAGATE_STEP => {
-                let (iter, boundary_states) = decode_propagate_step_req(payload)?;
-                let shard = get_shard(self, job_id)?;
-                let pjob = get_propagate_job(self, job_id)?;
-                let sym = if pjob.spec.direction == PropagateDirection::Undirected {
-                    Some(get_or_build_sym_shard(self, job_id)?)
-                } else {
-                    None
-                };
-                let (next_owned, local_diff) = execute_propagate_step(
-                    &self.local_engine,
-                    &pjob,
-                    &shard,
-                    sym.as_deref(),
-                    iter,
-                    &boundary_states,
-                )?;
-                Ok(encode_f32_slice_and_f64(&next_owned, local_diff))
             }
             other => Err(Error::InvalidArgument(format!(
                 "unknown worker op_code {}",
@@ -772,7 +658,7 @@ fn get_or_build_sym_shard(state: &WorkerState, job_id: u64) -> Result<Arc<LocalS
         return Ok(Arc::clone(existing));
     }
     let shard = get_shard(state, job_id)?;
-    let built = Arc::new(LocalSymShard::from_partition_shard(&shard));
+    let built = Arc::new(LocalSymShard::from_partition_shard(&shard)?);
     let mut guard = state
         .sym_jobs
         .write()
@@ -799,28 +685,6 @@ fn get_leiden_level(state: &WorkerState, job_id: u64) -> Result<Arc<LeidenLevelS
     ))
 }
 
-fn get_dag_shard(state: &WorkerState, job_id: u64) -> Result<Arc<LocalDagShard>> {
-    let guard = state
-        .dag_jobs
-        .read()
-        .map_err(|_| Error::Internal("poisoned worker dag table".into()))?;
-    guard
-        .get(&job_id)
-        .cloned()
-        .ok_or_else(|| Error::Runtime(format!("dag shard for job {} not exported", job_id)))
-}
-
-fn get_bipartite_shard(state: &WorkerState, job_id: u64) -> Result<Arc<LocalBipartiteShard>> {
-    let guard = state
-        .bipartite_jobs
-        .read()
-        .map_err(|_| Error::Internal("poisoned worker bipartite table".into()))?;
-    guard
-        .get(&job_id)
-        .cloned()
-        .ok_or_else(|| Error::Runtime(format!("bipartite shard for job {} not installed", job_id)))
-}
-
 fn get_propagate_job(state: &WorkerState, job_id: u64) -> Result<Arc<LocalPropagateJob>> {
     let guard = state
         .propagate_jobs
@@ -836,690 +700,18 @@ fn get_propagate_job(state: &WorkerState, job_id: u64) -> Result<Arc<LocalPropag
 // ARROW FLIGHT `DoExchange` TRANSPORT (`--features flight`)
 // ============================================================================
 
+pub(crate) mod ipc;
+pub(crate) mod lists;
+mod payload;
+#[cfg(test)]
+mod propagation_tests;
+pub(crate) use payload::Payload;
+
 #[cfg(feature = "flight")]
 #[allow(clippy::result_large_err)]
-mod flight_transport {
-    use super::*;
-    use std::pin::Pin;
-    use std::sync::Mutex;
-    use std::sync::mpsc as std_mpsc;
-
-    use arrow_flight::flight_service_client::FlightServiceClient;
-    use arrow_flight::flight_service_server::{FlightService, FlightServiceServer};
-    use arrow_flight::{
-        Action, ActionType, Criteria, Empty, FlightData, FlightDescriptor, FlightInfo,
-        HandshakeRequest, HandshakeResponse, PollInfo, PutResult, Result as FlightActionResult,
-        SchemaResult, Ticket,
-    };
-    use bytes::Bytes;
-    use futures_core::Stream;
-    use tokio::net::TcpListener;
-    use tokio::sync::{mpsc as tokio_mpsc, oneshot};
-    use tonic::metadata::MetadataValue;
-    use tonic::transport::{Channel, Endpoint, Server};
-    use tonic::{Request, Response, Status, Streaming};
-
-    type BoxFlightStream<T> = Pin<Box<dyn Stream<Item = std::result::Result<T, Status>> + Send>>;
-
-    type StreamRpcCmd = (u32, u64, Vec<u8>, std_mpsc::SyncSender<Result<Vec<u8>>>);
-
-    struct FlightPeerStream {
-        cmd_tx: tokio_mpsc::UnboundedSender<StreamRpcCmd>,
-    }
-
-    fn decode_error_status(addr: &str, status: u32, resp: &[u8]) -> Error {
-        let msg = String::from_utf8_lossy(resp).into_owned();
-        match status {
-            RESP_ERR_BACKEND_UNAVAILABLE => {
-                let (backend, reason) = msg
-                    .split_once('\n')
-                    .map(|(b, r)| (b.to_string(), r.to_string()))
-                    .unwrap_or_else(|| ("gpu".to_string(), msg));
-                Error::BackendNotAvailable {
-                    backend,
-                    reason: format!("worker '{}': {}", addr, reason),
-                }
-            }
-            RESP_ERR_BACKEND_UNSUPPORTED => {
-                let mut parts = msg.splitn(3, '\n');
-                let backend = parts.next().unwrap_or("gpu").to_string();
-                let algorithm = parts.next().unwrap_or("unknown").to_string();
-                let reason = parts.next().unwrap_or(&msg).to_string();
-                Error::BackendUnsupported {
-                    backend,
-                    algorithm,
-                    reason: format!("worker '{}': {}", addr, reason),
-                }
-            }
-            RESP_ERR_INVALID_ARG => Error::InvalidArgument(format!("worker '{}': {}", addr, msg)),
-            _ => Error::Runtime(format!("worker '{}' error: {}", addr, msg)),
-        }
-    }
-
-    /// Persistent per-peer `Apache Arrow Flight` `DoExchange` connection pool.
-    pub(crate) struct PeerConnectionPool {
-        peers: Vec<String>,
-        idle_streams: Vec<Mutex<Vec<FlightPeerStream>>>,
-        auth_token: Option<String>,
-        rt: Option<tokio::runtime::Runtime>,
-    }
-
-    impl Drop for PeerConnectionPool {
-        fn drop(&mut self) {
-            for slot in &self.idle_streams {
-                if let Ok(mut guard) = slot.lock() {
-                    guard.clear();
-                }
-            }
-            if let Some(rt) = self.rt.take() {
-                rt.shutdown_background();
-            }
-        }
-    }
-
-    impl PeerConnectionPool {
-        pub fn new(peers: Vec<String>, auth_token: Option<String>) -> Result<Self> {
-            let rt = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-                .map_err(|e| {
-                    Error::Runtime(format!("Flight worker pool runtime init failed: {}", e))
-                })?;
-            let mut idle_streams = Vec::with_capacity(peers.len());
-            for _ in 0..peers.len() {
-                idle_streams.push(Mutex::new(Vec::new()));
-            }
-            Ok(Self {
-                peers,
-                idle_streams,
-                auth_token: auth_token.filter(|s| !s.is_empty()),
-                rt: Some(rt),
-            })
-        }
-
-        #[inline]
-        pub fn len(&self) -> usize {
-            self.peers.len()
-        }
-
-        #[inline]
-        pub fn peers(&self) -> &[String] {
-            &self.peers
-        }
-
-        fn open_peer_stream(&self, peer_idx: usize) -> Result<FlightPeerStream> {
-            let addr = self.peers[peer_idx].clone();
-            let token = self.auth_token.clone();
-            let Some(ref rt) = self.rt else {
-                return Err(Error::Internal("Flight exchange runtime shut down".into()));
-            };
-
-            let (ready_tx, ready_rx) = std_mpsc::sync_channel::<Result<()>>(1);
-            let (cmd_tx, mut cmd_rx) = tokio_mpsc::unbounded_channel::<StreamRpcCmd>();
-
-            rt.spawn(async move {
-                let uri = format!("http://{}", addr);
-                let ep = match Endpoint::from_shared(uri) {
-                    Ok(e) => e.tcp_nodelay(true),
-                    Err(e) => {
-                        let _ = ready_tx.send(Err(Error::InvalidArgument(format!(
-                            "invalid Flight worker endpoint '{}': {}",
-                            addr, e
-                        ))));
-                        return;
-                    }
-                };
-                let channel: Channel = match ep.connect().await {
-                    Ok(c) => c,
-                    Err(e) => {
-                        let _ = ready_tx.send(Err(Error::Runtime(format!(
-                            "connect Flight worker '{}' failed: {}",
-                            addr, e
-                        ))));
-                        return;
-                    }
-                };
-                let mut client = FlightServiceClient::new(channel)
-                    .max_decoding_message_size(MAX_FLIGHT_WORKER_MSG_BYTES)
-                    .max_encoding_message_size(MAX_FLIGHT_WORKER_MSG_BYTES);
-
-                let (out_tx, mut out_rx) = tokio_mpsc::unbounded_channel::<FlightData>();
-                let outbound_stream = async_stream_from_rx(&mut out_rx);
-                let mut req = Request::new(outbound_stream);
-                if let Some(ref tok) = token
-                    && let Ok(v) = MetadataValue::try_from(format!("Bearer {}", tok))
-                {
-                    req.metadata_mut().insert("authorization", v);
-                }
-
-                //Note: Tonic begins `do_exchange` as soon as headers are exchanged or first frame arrives;
-                // push an initial descriptor frame or await `do_exchange` concurrently with `cmd_rx`!
-                let mut inbound: Streaming<FlightData> = match client.do_exchange(req).await {
-                    Ok(resp) => resp.into_inner(),
-                    Err(status) => {
-                        let _ = ready_tx.send(Err(Error::Runtime(format!(
-                            "Flight worker '{}' rejected DoExchange: {}",
-                            addr,
-                            status.message()
-                        ))));
-                        return;
-                    }
-                };
-
-                let _ = ready_tx.send(Ok(()));
-                let mut first_frame = true;
-
-                while let Some((op_code, job_id, payload, reply_tx)) = cmd_rx.recv().await {
-                    let meta = encode_exchange_meta(op_code, job_id);
-                    let descriptor = if first_frame {
-                        first_frame = false;
-                        Some(FlightDescriptor::new_cmd(WORKER_EXCHANGE_CMD.to_vec()))
-                    } else {
-                        None
-                    };
-                    let frame = FlightData {
-                        flight_descriptor: descriptor,
-                        data_header: Bytes::new(),
-                        app_metadata: Bytes::copy_from_slice(&meta),
-                        data_body: Bytes::from(payload),
-                    };
-                    if out_tx.send(frame).is_err() {
-                        let _ = reply_tx.send(Err(Error::Io(std::io::Error::new(
-                            std::io::ErrorKind::BrokenPipe,
-                            "Flight outbound stream closed",
-                        ))));
-                        break;
-                    }
-                    match inbound.message().await {
-                        Ok(Some(resp_frame)) => {
-                            match decode_exchange_meta(&resp_frame.app_metadata) {
-                                Ok((status, _job)) => {
-                                    if status == RESP_OK {
-                                        let _ = reply_tx.send(Ok(resp_frame.data_body.to_vec()));
-                                    } else {
-                                        let _ = reply_tx.send(Err(decode_error_status(
-                                            &addr,
-                                            status,
-                                            &resp_frame.data_body,
-                                        )));
-                                    }
-                                }
-                                Err(e) => {
-                                    let _ = reply_tx.send(Err(e));
-                                    break;
-                                }
-                            }
-                        }
-                        Ok(None) => {
-                            let _ = reply_tx.send(Err(Error::Io(std::io::Error::new(
-                                std::io::ErrorKind::UnexpectedEof,
-                                "Flight peer closed DoExchange stream",
-                            ))));
-                            break;
-                        }
-                        Err(status) => {
-                            if status.code() == tonic::Code::Unauthenticated {
-                                let _ = reply_tx.send(Err(Error::Runtime(format!(
-                                    "worker '{}' authentication rejected: {}",
-                                    addr,
-                                    status.message()
-                                ))));
-                            } else {
-                                let _ = reply_tx.send(Err(Error::Io(std::io::Error::other(
-                                    format!("Flight stream error from '{}': {}", addr, status),
-                                ))));
-                            }
-                            break;
-                        }
-                    }
-                }
-            });
-
-            match ready_rx.recv() {
-                Ok(Ok(())) => Ok(FlightPeerStream { cmd_tx }),
-                Ok(Err(e)) => Err(e),
-                Err(_) => Err(Error::Runtime(
-                    "Flight peer stream task terminated during connect".into(),
-                )),
-            }
-        }
-
-        fn roundtrip_on_stream(
-            stream: &FlightPeerStream,
-            op_code: u32,
-            job_id: u64,
-            payload: &[u8],
-            tx_counter: &AtomicU64,
-            rx_counter: &AtomicU64,
-            msg_counter: &AtomicU64,
-        ) -> Result<Vec<u8>> {
-            let (reply_tx, reply_rx) = std_mpsc::sync_channel::<Result<Vec<u8>>>(1);
-            let wire_tx = (12 + payload.len()) as u64;
-            stream
-                .cmd_tx
-                .send((op_code, job_id, payload.to_vec(), reply_tx))
-                .map_err(|_| {
-                    Error::Io(std::io::Error::new(
-                        std::io::ErrorKind::BrokenPipe,
-                        "Flight peer command channel closed",
-                    ))
-                })?;
-            tx_counter.fetch_add(wire_tx, Ordering::Relaxed);
-            msg_counter.fetch_add(1, Ordering::Relaxed);
-
-            let res = reply_rx.recv().map_err(|_| {
-                Error::Io(std::io::Error::new(
-                    std::io::ErrorKind::UnexpectedEof,
-                    "Flight peer reply channel dropped",
-                ))
-            })??;
-            rx_counter.fetch_add((12 + res.len()) as u64, Ordering::Relaxed);
-            Ok(res)
-        }
-
-        #[allow(clippy::too_many_arguments)]
-        pub fn call(
-            &self,
-            peer_idx: usize,
-            op_code: u32,
-            job_id: u64,
-            payload: &[u8],
-            tx_counter: &AtomicU64,
-            rx_counter: &AtomicU64,
-            msg_counter: &AtomicU64,
-        ) -> Result<Vec<u8>> {
-            let pooled = self
-                .idle_streams
-                .get(peer_idx)
-                .and_then(|m| m.lock().ok().and_then(|mut v| v.pop()));
-
-            if let Some(stream) = pooled {
-                match Self::roundtrip_on_stream(
-                    &stream,
-                    op_code,
-                    job_id,
-                    payload,
-                    tx_counter,
-                    rx_counter,
-                    msg_counter,
-                ) {
-                    Ok(resp) => {
-                        if let Ok(mut guard) = self.idle_streams[peer_idx].lock() {
-                            guard.push(stream);
-                        }
-                        return Ok(resp);
-                    }
-                    Err(Error::Io(_)) => {
-                        // Pooled HTTP/2 stream dropped; reconnect once below.
-                    }
-                    Err(other) => return Err(other),
-                }
-            }
-
-            let fresh = self.open_peer_stream(peer_idx)?;
-            let resp = Self::roundtrip_on_stream(
-                &fresh,
-                op_code,
-                job_id,
-                payload,
-                tx_counter,
-                rx_counter,
-                msg_counter,
-            )?;
-            if let Ok(mut guard) = self.idle_streams[peer_idx].lock() {
-                guard.push(fresh);
-            }
-            Ok(resp)
-        }
-    }
-
-    fn async_stream_from_rx(
-        rx: &mut tokio_mpsc::UnboundedReceiver<FlightData>,
-    ) -> impl Stream<Item = FlightData> + Send + 'static {
-        // Move ownership into an unfold stream by swapping with a fresh channel receiver:
-        let (_, dummy_rx) = tokio_mpsc::unbounded_channel();
-        let owned_rx = std::mem::replace(rx, dummy_rx);
-        futures_util::stream::unfold(owned_rx, |mut r| async move {
-            let item = r.recv().await?;
-            Some((item, r))
-        })
-    }
-
-    #[derive(Clone)]
-    struct WorkerFlightService {
-        state: Arc<WorkerState>,
-    }
-
-    impl WorkerFlightService {
-        fn check_auth<T>(&self, req: &Request<T>) -> std::result::Result<(), Status> {
-            let tok = req
-                .metadata()
-                .get("authorization")
-                .and_then(|v| v.to_str().ok());
-            if self.state.verify_token(tok) {
-                Ok(())
-            } else {
-                Err(Status::unauthenticated(
-                    "missing or invalid TideGraph worker join token",
-                ))
-            }
-        }
-    }
-
-    #[tonic::async_trait]
-    impl FlightService for WorkerFlightService {
-        type HandshakeStream = BoxFlightStream<HandshakeResponse>;
-        type ListFlightsStream = BoxFlightStream<FlightInfo>;
-        type DoGetStream = BoxFlightStream<FlightData>;
-        type DoPutStream = BoxFlightStream<PutResult>;
-        type DoActionStream = BoxFlightStream<FlightActionResult>;
-        type ListActionsStream = BoxFlightStream<ActionType>;
-        type DoExchangeStream = BoxFlightStream<FlightData>;
-
-        async fn handshake(
-            &self,
-            request: Request<Streaming<HandshakeRequest>>,
-        ) -> std::result::Result<Response<Self::HandshakeStream>, Status> {
-            self.check_auth(&request)?;
-            let mut s = request.into_inner();
-            let payload = if let Some(first) = s.message().await? {
-                first.payload
-            } else {
-                Bytes::new()
-            };
-            Ok(Response::new(Box::pin(futures_util::stream::once(async {
-                Ok(HandshakeResponse {
-                    protocol_version: 0,
-                    payload,
-                })
-            }))))
-        }
-
-        async fn list_flights(
-            &self,
-            request: Request<Criteria>,
-        ) -> std::result::Result<Response<Self::ListFlightsStream>, Status> {
-            self.check_auth(&request)?;
-            Ok(Response::new(Box::pin(futures_util::stream::empty())))
-        }
-
-        async fn get_flight_info(
-            &self,
-            _request: Request<FlightDescriptor>,
-        ) -> std::result::Result<Response<FlightInfo>, Status> {
-            Err(Status::unimplemented(
-                "standalone worker handles DoExchange",
-            ))
-        }
-
-        async fn poll_flight_info(
-            &self,
-            _request: Request<FlightDescriptor>,
-        ) -> std::result::Result<Response<PollInfo>, Status> {
-            Err(Status::unimplemented("poll_flight_info is not used"))
-        }
-
-        async fn get_schema(
-            &self,
-            _request: Request<FlightDescriptor>,
-        ) -> std::result::Result<Response<SchemaResult>, Status> {
-            Err(Status::unimplemented("get_schema is not used"))
-        }
-
-        async fn do_get(
-            &self,
-            _request: Request<Ticket>,
-        ) -> std::result::Result<Response<Self::DoGetStream>, Status> {
-            Err(Status::unimplemented(
-                "standalone worker handles DoExchange",
-            ))
-        }
-
-        async fn do_put(
-            &self,
-            _request: Request<Streaming<FlightData>>,
-        ) -> std::result::Result<Response<Self::DoPutStream>, Status> {
-            Err(Status::unimplemented(
-                "standalone worker handles DoExchange",
-            ))
-        }
-
-        async fn do_exchange(
-            &self,
-            request: Request<Streaming<FlightData>>,
-        ) -> std::result::Result<Response<Self::DoExchangeStream>, Status> {
-            self.check_auth(&request)?;
-            let mut inbound = request.into_inner();
-            let state = Arc::clone(&self.state);
-            let (tx, mut rx) = tokio_mpsc::channel::<std::result::Result<FlightData, Status>>(32);
-
-            tokio::spawn(async move {
-                while let Some(frame_res) = inbound.message().await.transpose() {
-                    let frame = match frame_res {
-                        Ok(f) => f,
-                        Err(e) => {
-                            let _ = tx.send(Err(e)).await;
-                            break;
-                        }
-                    };
-                    let (op_code, job_id) = match decode_exchange_meta(&frame.app_metadata) {
-                        Ok(pair) => pair,
-                        Err(e) => {
-                            let _ = tx.send(Err(Status::invalid_argument(e.to_string()))).await;
-                            break;
-                        }
-                    };
-                    let payload = frame.data_body;
-                    let st = Arc::clone(&state);
-                    let (status_code, resp_bytes) = if op_code == OP_PING {
-                        st.dispatch_frame(op_code, job_id, &payload)
-                    } else {
-                        match tokio::task::spawn_blocking(move || {
-                            st.dispatch_frame(op_code, job_id, &payload)
-                        })
-                        .await
-                        {
-                            Ok(pair) => pair,
-                            Err(e) => (
-                                RESP_ERR,
-                                format!("worker compute task panicked: {}", e).into_bytes(),
-                            ),
-                        }
-                    };
-                    let meta = encode_exchange_meta(status_code, job_id);
-                    let out_frame = FlightData {
-                        flight_descriptor: None,
-                        data_header: Bytes::new(),
-                        app_metadata: Bytes::copy_from_slice(&meta),
-                        data_body: Bytes::from(resp_bytes),
-                    };
-                    if tx.send(Ok(out_frame)).await.is_err() {
-                        break;
-                    }
-                }
-            });
-
-            let out_stream = futures_util::stream::unfold(
-                std::mem::replace(&mut rx, tokio_mpsc::channel(1).1),
-                |mut r| async move {
-                    let item = r.recv().await?;
-                    Some((item, r))
-                },
-            );
-            Ok(Response::new(Box::pin(out_stream)))
-        }
-
-        async fn do_action(
-            &self,
-            request: Request<Action>,
-        ) -> std::result::Result<Response<Self::DoActionStream>, Status> {
-            self.check_auth(&request)?;
-            let action = request.into_inner();
-            match action.r#type.as_str() {
-                "ping" => {
-                    let body = format!(
-                        "{{\"status\":\"ok\",\"version\":\"{}\",\"engine\":\"{}\"}}",
-                        env!("CARGO_PKG_VERSION"),
-                        self.state.local_engine().as_str()
-                    );
-                    let res = FlightActionResult {
-                        body: Bytes::from(body.into_bytes()),
-                    };
-                    Ok(Response::new(Box::pin(futures_util::stream::once(async {
-                        Ok(res)
-                    }))))
-                }
-                other => Err(Status::unimplemented(format!(
-                    "unknown worker Flight action '{}'",
-                    other
-                ))),
-            }
-        }
-
-        async fn list_actions(
-            &self,
-            request: Request<Empty>,
-        ) -> std::result::Result<Response<Self::ListActionsStream>, Status> {
-            self.check_auth(&request)?;
-            let actions = vec![Ok(ActionType {
-                r#type: "ping".into(),
-                description: "Return worker status and active local engine".into(),
-            })];
-            Ok(Response::new(Box::pin(futures_util::stream::iter(actions))))
-        }
-    }
-
-    /// Lightweight single-process Arrow Flight distributed worker server.
-    pub struct WorkerServer {
-        local_addr: SocketAddr,
-        state: Arc<WorkerState>,
-        shutdown_tx: Option<oneshot::Sender<()>>,
-        accept_thread: Option<std::thread::JoinHandle<()>>,
-    }
-
-    impl WorkerServer {
-        /// Start a background Arrow Flight worker listening on `bind_addr` (pass `"127.0.0.1:0"` for ephemeral port)
-        /// and dispatching node-local computations onto `local_engine`.
-        pub fn spawn(bind_addr: &str, local_engine: Engine) -> Result<Self> {
-            let env_token = std::env::var("TIDEGRAPH_JOIN_TOKEN")
-                .ok()
-                .filter(|s| !s.trim().is_empty());
-            Self::spawn_with_token(bind_addr, local_engine, env_token)
-        }
-
-        /// Start a background Arrow Flight worker with an explicit optional shared-secret token.
-        pub fn spawn_with_token(
-            bind_addr: &str,
-            local_engine: Engine,
-            auth_token: Option<String>,
-        ) -> Result<Self> {
-            let std_listener = std::net::TcpListener::bind(normalize_peer_addr(bind_addr))?;
-            std_listener.set_nonblocking(true)?;
-            let local_addr = std_listener.local_addr()?;
-            let state = Arc::new(WorkerState::new(local_engine, auth_token));
-            let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-
-            let state_clone = Arc::clone(&state);
-            let handle = std::thread::spawn(move || {
-                let Ok(rt) = tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(2)
-                    .enable_all()
-                    .build()
-                else {
-                    return;
-                };
-                rt.block_on(async move {
-                    let Ok(listener) = TcpListener::from_std(std_listener) else {
-                        return;
-                    };
-                    let incoming = futures_util::stream::unfold(listener, |l| async move {
-                        let res = l.accept().await.map(|(stream, _)| {
-                            let _ = stream.set_nodelay(true);
-                            stream
-                        });
-                        Some((res, l))
-                    });
-                    let svc = FlightServiceServer::new(WorkerFlightService { state: state_clone })
-                        .max_decoding_message_size(MAX_FLIGHT_WORKER_MSG_BYTES)
-                        .max_encoding_message_size(MAX_FLIGHT_WORKER_MSG_BYTES);
-                    let server_fut = Server::builder()
-                        .tcp_nodelay(true)
-                        .add_service(svc)
-                        .serve_with_incoming(incoming);
-                    tokio::select! {
-                        _ = server_fut => {}
-                        _ = shutdown_rx => {}
-                    }
-                });
-            });
-
-            Ok(Self {
-                local_addr,
-                state,
-                shutdown_tx: Some(shutdown_tx),
-                accept_thread: Some(handle),
-            })
-        }
-
-        /// Run a foreground blocking Arrow Flight worker daemon until interrupted.
-        pub fn serve_blocking(bind_addr: &str, local_engine: Engine) -> Result<()> {
-            let env_token = std::env::var("TIDEGRAPH_JOIN_TOKEN")
-                .ok()
-                .filter(|s| !s.trim().is_empty());
-            Self::serve_blocking_with_token(bind_addr, local_engine, env_token)
-        }
-
-        /// Run a foreground blocking Arrow Flight worker daemon with an explicit optional token.
-        pub fn serve_blocking_with_token(
-            bind_addr: &str,
-            local_engine: Engine,
-            auth_token: Option<String>,
-        ) -> Result<()> {
-            let mut srv = Self::spawn_with_token(bind_addr, local_engine, auth_token)?;
-            println!(
-                "tidegraphd Flight worker listening on {} (local_engine={}, auth={})",
-                srv.local_addr,
-                srv.state.local_engine().as_str(),
-                if srv.state.has_auth_token() {
-                    "token"
-                } else {
-                    "open"
-                }
-            );
-            if let Some(handle) = srv.accept_thread.take() {
-                let _ = handle.join();
-            }
-            Ok(())
-        }
-
-        /// Bound TCP [`SocketAddr`] of this Arrow Flight worker.
-        pub fn local_addr(&self) -> SocketAddr {
-            self.local_addr
-        }
-
-        /// Snapshot cumulative bytes and messages handled by this worker process.
-        pub fn stats(&self) -> TransportStats {
-            self.state.stats()
-        }
-
-        /// Gracefully stop the Arrow Flight listener loop.
-        pub fn shutdown(&mut self) {
-            if let Some(tx) = self.shutdown_tx.take() {
-                let _ = tx.send(());
-            }
-            if let Some(handle) = self.accept_thread.take() {
-                let _ = handle.join();
-            }
-        }
-    }
-
-    impl Drop for WorkerServer {
-        fn drop(&mut self) {
-            self.shutdown();
-        }
-    }
-}
+mod flight_transport;
+#[cfg(feature = "flight")]
+pub use flight_transport::worker_exchange;
 
 #[cfg(not(feature = "flight"))]
 mod flight_transport {
@@ -1552,17 +744,43 @@ mod flight_transport {
             &self.peers
         }
 
+        pub fn install_shard(
+            &self,
+            _peer: usize,
+            _job: u64,
+            _shard: GraphPartitionShard,
+            _tx: &AtomicU64,
+            _rx: &AtomicU64,
+            _messages: &AtomicU64,
+        ) -> Result<()> {
+            Err(flight_disabled_err())
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn call_prepared(
+            &self,
+            _peer_idx: usize,
+            _op_code: u32,
+            _job_id: u64,
+            _payload: Payload,
+            _tx_counter: &AtomicU64,
+            _rx_counter: &AtomicU64,
+            _msg_counter: &AtomicU64,
+        ) -> Result<bytes::Bytes> {
+            Err(flight_disabled_err())
+        }
+
         #[allow(clippy::too_many_arguments)]
         pub fn call(
             &self,
             _peer_idx: usize,
             _op_code: u32,
             _job_id: u64,
-            _payload: &[u8],
+            _payload: bytes::Bytes,
             _tx_counter: &AtomicU64,
             _rx_counter: &AtomicU64,
             _msg_counter: &AtomicU64,
-        ) -> Result<Vec<u8>> {
+        ) -> Result<bytes::Bytes> {
             Err(flight_disabled_err())
         }
     }
@@ -1585,6 +803,15 @@ mod flight_transport {
             Err(flight_disabled_err())
         }
 
+        pub fn spawn_with_storage(
+            _bind_addr: &str,
+            _local_engine: Engine,
+            _auth_token: Option<String>,
+            _storage: WorkerStorage,
+        ) -> Result<Self> {
+            Err(flight_disabled_err())
+        }
+
         pub fn serve_blocking(bind_addr: &str, local_engine: Engine) -> Result<()> {
             Self::serve_blocking_with_token(bind_addr, local_engine, None)
         }
@@ -1599,6 +826,18 @@ mod flight_transport {
 
         pub fn local_addr(&self) -> SocketAddr {
             self.local_addr
+        }
+
+        pub fn top_k_io(&self) -> tg_core::workspace::BlockIo {
+            tg_core::workspace::BlockIo::default()
+        }
+
+        pub fn mount_stats(&self) -> MountStats {
+            MountStats::default()
+        }
+
+        pub fn installed_partitions(&self) -> Result<usize> {
+            Err(flight_disabled_err())
         }
 
         pub fn stats(&self) -> TransportStats {
@@ -1616,102 +855,13 @@ pub use flight_transport::WorkerServer;
 // SHARED WORKER KERNELS
 // ============================================================================
 
-pub(crate) fn execute_pull_step(
-    local_engine: &Engine,
-    shard: &GraphPartitionShard,
-    req: &PullStepReq,
-) -> Result<PullStepResp> {
-    if let Some(gpu) =
-        global_registry().resolve_shard_plugin(local_engine, shard.edge_work_estimate())?
-    {
-        let dev = shard.get_or_upload_device(gpu.as_ref())?;
-        let mode = match req.mode {
-            PullStepMode::PageRank => ShardPullMode::PageRank,
-            PullStepMode::Eigenvector => ShardPullMode::Eigenvector,
-            PullStepMode::Katz => ShardPullMode::Katz,
-        };
-        let out = gpu.pull_step(
-            &dev,
-            mode,
-            req.alpha,
-            req.beta_base,
-            &req.owned_values,
-            &req.mirror_values,
-            req.owned_teleport.as_deref(),
-        )?;
-        return Ok(PullStepResp {
-            next_owned: out.next_owned,
-            local_l1_diff: out.local_l1_diff,
-            local_l2_sq: out.local_l2_sq,
-            local_dangling_sum: out.local_dangling_sum,
-        });
-    }
-    let m = shard.num_local_nodes;
-    let mut next_owned = vec![0.0_f32; m];
-
-    next_owned
-        .par_iter_mut()
-        .enumerate()
-        .for_each(|(local_v, out_val)| {
-            let s = shard.in_indptr[local_v] as usize;
-            let e = shard.in_indptr[local_v + 1] as usize;
-            let mut acc = 0.0_f64;
-            for pos in s..e {
-                let idx = shard.in_local_or_mirror_srcs[pos] as usize;
-                let src_score = if idx < m {
-                    req.owned_values[idx]
-                } else {
-                    req.mirror_values[idx - m]
-                };
-                let w = match req.mode {
-                    PullStepMode::PageRank => shard.in_norm_weights[pos],
-                    PullStepMode::Eigenvector | PullStepMode::Katz => shard.in_raw_weights[pos],
-                };
-                acc += (src_score as f64) * (w as f64);
-            }
-            *out_val = match req.mode {
-                PullStepMode::PageRank => {
-                    if let Some(tp) = &req.owned_teleport {
-                        ((req.beta_base as f64) * (tp[local_v] as f64) + (req.alpha as f64) * acc)
-                            as f32
-                    } else {
-                        ((req.beta_base as f64) + (req.alpha as f64) * acc) as f32
-                    }
-                }
-                PullStepMode::Eigenvector => acc as f32,
-                PullStepMode::Katz => ((req.beta_base as f64) + (req.alpha as f64) * acc) as f32,
-            };
-        });
-
-    let mut local_l1_diff = 0.0_f64;
-    let mut local_l2_sq = 0.0_f64;
-    let mut local_dangling_sum = 0.0_f64;
-    for i in 0..m {
-        local_l1_diff += (next_owned[i] - req.owned_values[i]).abs() as f64;
-        local_l2_sq += (next_owned[i] as f64) * (next_owned[i] as f64);
-        if shard.local_out_weight_sums[i] <= 0.0 {
-            local_dangling_sum += next_owned[i] as f64;
-        }
-    }
-
-    Ok(PullStepResp {
-        next_owned,
-        local_l1_diff,
-        local_l2_sq,
-        local_dangling_sum,
-    })
-}
-
 pub(crate) fn execute_degree_shard(
     local_engine: &Engine,
     shard: &GraphPartitionShard,
     weighted: bool,
     global_n: usize,
 ) -> Result<Vec<f32>> {
-    if let Some(gpu) =
-        global_registry().resolve_shard_plugin(local_engine, shard.edge_work_estimate())?
-    {
-        let dev = shard.get_or_upload_device(gpu.as_ref())?;
+    if let Some((gpu, dev)) = shard.bind_device(local_engine)? {
         return gpu.degree_shard(&dev, weighted, global_n);
     }
     let m = shard.num_local_nodes;
@@ -1729,99 +879,4 @@ pub(crate) fn execute_degree_shard(
         }
     });
     Ok(out)
-}
-
-pub(crate) fn execute_wcc_relax(
-    local_engine: &Engine,
-    shard: &GraphPartitionShard,
-    global_labels: &[u32],
-) -> Result<Vec<(u32, u32)>> {
-    if let Some(gpu) =
-        global_registry().resolve_shard_plugin(local_engine, shard.edge_work_estimate())?
-    {
-        let dev = shard.get_or_upload_device(gpu.as_ref())?;
-        return gpu.wcc_relax(&dev, global_labels);
-    }
-    let mut proposals = Vec::new();
-    for local_u in 0..shard.num_local_nodes {
-        let gid_u = (shard.start_node + local_u) as u32;
-        let lbl_u = global_labels[gid_u as usize];
-        let s = shard.out_indptr[local_u] as usize;
-        let e = shard.out_indptr[local_u + 1] as usize;
-        for &gid_v in &shard.out_indices[s..e] {
-            let lbl_v = global_labels[gid_v as usize];
-            if lbl_u < lbl_v {
-                proposals.push((gid_v, lbl_u));
-            } else if lbl_v < lbl_u {
-                proposals.push((gid_u, lbl_v));
-            }
-        }
-    }
-    Ok(proposals)
-}
-
-pub(crate) fn execute_bfs_expand(
-    local_engine: &Engine,
-    shard: &GraphPartitionShard,
-    cur_depth: u32,
-    owned_frontier: &[u32],
-) -> Result<Vec<u32>> {
-    if let Some(gpu) =
-        global_registry().resolve_shard_plugin(local_engine, shard.edge_work_estimate())?
-    {
-        let dev = shard.get_or_upload_device(gpu.as_ref())?;
-        return gpu.bfs_expand(&dev, cur_depth, owned_frontier);
-    }
-    let mut discovered = Vec::new();
-    for &gid_u in owned_frontier {
-        let u = gid_u as usize;
-        if u >= shard.start_node && u < shard.start_node + shard.num_local_nodes {
-            let local_u = u - shard.start_node;
-            let s = shard.out_indptr[local_u] as usize;
-            let e = shard.out_indptr[local_u + 1] as usize;
-            discovered.extend_from_slice(&shard.out_indices[s..e]);
-        }
-    }
-    discovered.sort_unstable();
-    discovered.dedup();
-    Ok(discovered)
-}
-
-fn execute_build_sim_tile(local_engine: &Engine, req: DecodedBuildTileReq) -> Result<CsrTileWire> {
-    let anchor = req.anchor;
-    let mut workspace = TopKHeapWorkspace::new(anchor.start_node_id, anchor.num_nodes, req.top_k)?;
-    let kernel_op = match req.mode {
-        SimilarityMode::Exact => KernelOp::Jaccard,
-        SimilarityMode::ApproxDoph => KernelOp::MinHash,
-    };
-
-    for incoming in req.all_shards {
-        let work_est = anchor.num_nodes.saturating_mul(incoming.num_nodes);
-        let kernel =
-            global_registry().resolve_kernel(local_engine, kernel_op, work_est, req.top_k)?;
-        match req.mode {
-            SimilarityMode::Exact => {
-                kernel.jaccard_tile(
-                    &anchor,
-                    &incoming,
-                    &req.idf_weights,
-                    req.threshold_tau,
-                    &mut workspace,
-                )?;
-            }
-            SimilarityMode::ApproxDoph => {
-                let a_sig = encode_doph_signatures(&anchor, &req.idf_weights, DEFAULT_DOPH_SEED)?;
-                let b_sig = encode_doph_signatures(&incoming, &req.idf_weights, DEFAULT_DOPH_SEED)?;
-                kernel.minhash_tile(&a_sig, &b_sig, req.threshold_tau, &mut workspace)?;
-            }
-        }
-    }
-
-    let csr = workspace.into_csr_tile()?;
-    Ok(CsrTileWire {
-        num_nodes: csr.num_nodes,
-        indptr: csr.indptr,
-        indices: csr.indices,
-        weights: csr.weights,
-    })
 }

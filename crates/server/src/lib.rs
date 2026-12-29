@@ -11,6 +11,17 @@ pub mod flight_service;
 #[cfg(feature = "flight")]
 pub mod grpc_service;
 
+/// Dropping an RPC future must also signal any detached blocking worker.
+#[cfg(feature = "flight")]
+struct CancelOnDrop(tg_core::CancellationToken);
+
+#[cfg(feature = "flight")]
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 /// True when `tg-server` was compiled with `--features flight`.
 #[inline]
 pub const fn has_flight_service() -> bool {

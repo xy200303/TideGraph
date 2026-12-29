@@ -7,7 +7,7 @@ use std::net::TcpStream;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use tg_core::{Error, LocalMetaStore, Result};
+use tg_core::{Error, Result};
 use tg_distributed::normalize_peer_addr;
 use tg_runtime::{Engine, ensure_builtin_backends};
 
@@ -15,6 +15,7 @@ use tg_runtime::{Engine, ensure_builtin_backends};
 #[global_allocator]
 static GLOBAL_MIMALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+#[cfg(feature = "flight")]
 enum TokenSubcommand {
     Create {
         addr: String,
@@ -36,10 +37,16 @@ enum TokenSubcommand {
 }
 
 enum CliCommand {
-    Serve(ServeArgs),
-    Healthcheck { addr: String },
-    Ping { addr: String, token: Option<String> },
+    Serve(Box<ServeArgs>),
+    Healthcheck {
+        addr: String,
+    },
+    Ping {
+        addr: String,
+        token: Option<String>,
+    },
     JoinToken,
+    #[cfg(feature = "flight")]
     Token(TokenSubcommand),
 }
 
@@ -51,6 +58,9 @@ struct ServeArgs {
     meta_db_path: Option<PathBuf>,
     max_resident_spaces: usize,
     max_resident_bytes: Option<usize>,
+    max_flight_bytes: Option<usize>,
+    max_host_bytes: Option<usize>,
+    max_scratch_bytes: Option<usize>,
     idle_ttl_sec: u64,
     local_engine: Engine,
     master_token: Option<String>,
@@ -79,14 +89,22 @@ fn print_help() {
                                               [env: TIDEGRAPH_READONLY_TOKEN]\n\
              --join-token <tgj_secret>        Independent cluster worker mesh token dedicated strictly to Flight DoExchange\n\
                                               [env: TIDEGRAPH_JOIN_TOKEN]\n\
+                                              [env: TIDEGRAPH_WORKER_PEERS=ip:port,ip:port for cross-process pull]\n\
              --insecure-no-auth               Explicitly allow unauthenticated binding on non-loopback interfaces (not recommended)\n\
                                               [env: TIDEGRAPH_INSECURE_NO_AUTH=1]\n\
              --meta-db <path>                 Embedded redb store for space dictionaries, watermarks, space manifests & hashed tokens\n\
                                               [env: TIDEGRAPH_META_DB]\n\
              --cache-dir <dir>                Directory for hibernated Arrow IPC space snapshots [env: TIDEGRAPH_CACHE_DIR]\n\
              --data-dir <dir>                 Filesystem sandbox root constraining RPC local file paths [env: TIDEGRAPH_DATA_DIR, default: --cache-dir]\n\
+                                              [env: TIDEGRAPH_WORKER_SHARED_ROOT under --data-dir for direct worker reads]\n\
+                                              [env: TIDEGRAPH_WORKER_OUTPUT_ROOT under --data-dir for new shared Top-K output chunks]\n\
+                                              [env: TIDEGRAPH_WORKER_SCRATCH_DIR under --data-dir for private candidate spill files]\n\
+                                              [env: TIDEGRAPH_WORKER_GRAPHAR_URIS JSON array of exact permitted object URIs]\n\
              --max-resident-spaces <N>        Max hot resident graph spaces before LRU mmap hibernation [env: TIDEGRAPH_MAX_RESIDENT_SPACES, default: 128]\n\
              --max-resident-bytes <size>      Max resident CSR heap budget (e.g. 4GB, 512MB) before LRU mmap hibernation [env: TIDEGRAPH_MAX_RESIDENT_BYTES]\n\
+             --max-host-bytes <size>          Raw process budget for tracked allocations, 80% usable [env: TIDEGRAPH_MAX_HOST_BYTES]\n\
+             --max-scratch-bytes <size>       Process scratch budget, 0 disables spilling [env: TIDEGRAPH_MAX_SCRATCH_BYTES]\n\
+             --max-flight-bytes <size>        Process-wide worker DoExchange payload budget [env: TIDEGRAPH_MAX_FLIGHT_BYTES, default: 512MiB]\n\
              --idle-ttl-sec <seconds>         Idle seconds before resident spaces hibernate to Arrow IPC [env: TIDEGRAPH_IDLE_TTL_SEC, default: 1800]\n\
              --engine, -e <backend>           Default compute backend (auto|cpu|gpu|cuda|wgpu) [env: TIDEGRAPH_ENGINE, default: auto]\n\
              --version, -V                    Print version and exit\n\
@@ -103,21 +121,21 @@ fn non_empty_env(var: &str) -> Option<String> {
 }
 
 fn parse_cli() -> Result<CliCommand> {
-    ensure_builtin_backends();
+    ensure_builtin_backends()?;
     let mut args = std::env::args().skip(1).peekable();
 
     let mut master_token = non_empty_env("TIDEGRAPH_TOKEN");
     let mut readonly_token = non_empty_env("TIDEGRAPH_READONLY_TOKEN");
     let mut join_token = non_empty_env("TIDEGRAPH_JOIN_TOKEN");
 
-    let default_probe_addr = || -> String {
+    let default_probe_addr = || -> Result<String> {
         if let Some(listen) = non_empty_env("TIDEGRAPH_LISTEN") {
-            let clean = normalize_peer_addr(&listen);
+            let clean = normalize_peer_addr(&listen)?;
             if let Some((_, port)) = clean.rsplit_once(':') {
-                return format!("127.0.0.1:{}", port);
+                return Ok(format!("127.0.0.1:{}", port));
             }
         }
-        "127.0.0.1:7687".to_string()
+        Ok("127.0.0.1:7687".to_string())
     };
 
     if let Some(sub) = args.peek().map(String::as_str) {
@@ -138,7 +156,7 @@ fn parse_cli() -> Result<CliCommand> {
             }
             "healthcheck" | "ping" => {
                 let mode = args.next().unwrap_or_default();
-                let mut addr = default_probe_addr();
+                let mut addr = default_probe_addr()?;
                 while let Some(flag) = args.next() {
                     match flag.as_str() {
                         "--addr" | "-a" | "--listen" | "-l" => {
@@ -183,7 +201,14 @@ fn parse_cli() -> Result<CliCommand> {
                     print_help();
                     std::process::exit(0);
                 }
-                let mut addr = default_probe_addr();
+                #[cfg(not(feature = "flight"))]
+                return Err(Error::BackendNotAvailable {
+                    backend: "flight".into(),
+                    reason: "tidegraphd was compiled without `--features flight`".into(),
+                });
+                #[cfg(feature = "flight")]
+                let mut addr = default_probe_addr()?;
+                #[cfg(feature = "flight")]
                 match action.as_str() {
                     "create" => {
                         let mut name = String::new();
@@ -367,6 +392,9 @@ fn parse_cli() -> Result<CliCommand> {
         None => 128_usize,
     };
     let mut max_resident_bytes_raw = non_empty_env("TIDEGRAPH_MAX_RESIDENT_BYTES");
+    let mut max_host_bytes_raw = non_empty_env("TIDEGRAPH_MAX_HOST_BYTES");
+    let mut max_scratch_bytes_raw = non_empty_env("TIDEGRAPH_MAX_SCRATCH_BYTES");
+    let mut max_flight_bytes_raw = non_empty_env("TIDEGRAPH_MAX_FLIGHT_BYTES");
     let mut idle_ttl_sec = match non_empty_env("TIDEGRAPH_IDLE_TTL_SEC") {
         Some(raw) => raw.parse::<u64>().map_err(|e| {
             Error::InvalidArgument(format!("invalid TIDEGRAPH_IDLE_TTL_SEC: {}", e))
@@ -422,6 +450,16 @@ fn parse_cli() -> Result<CliCommand> {
                     )
                 })?);
             }
+            "--max-flight-bytes" | "--max-host-bytes" | "--max-scratch-bytes" => {
+                let raw = args
+                    .next()
+                    .ok_or_else(|| Error::InvalidArgument(format!("{flag} requires <size>")))?;
+                match flag.as_str() {
+                    "--max-host-bytes" => max_host_bytes_raw = Some(raw),
+                    "--max-scratch-bytes" => max_scratch_bytes_raw = Some(raw),
+                    _ => max_flight_bytes_raw = Some(raw),
+                }
+            }
             "--idle-ttl-sec" => {
                 let raw = args.next().ok_or_else(|| {
                     Error::InvalidArgument("--idle-ttl-sec requires <seconds>".into())
@@ -473,18 +511,17 @@ fn parse_cli() -> Result<CliCommand> {
     }
 
     #[cfg(feature = "flight")]
-    let max_resident_bytes = match max_resident_bytes_raw {
-        Some(ref raw) => {
-            let b = tg_server::auth::parse_byte_budget(raw)?;
-            (b > 0).then_some(b)
-        }
-        None => None,
+    let parse_limit = |raw: Option<String>| {
+        raw.as_deref()
+            .map(tg_server::auth::parse_byte_budget)
+            .transpose()
     };
     #[cfg(not(feature = "flight"))]
-    let max_resident_bytes = {
-        let _ = max_resident_bytes_raw;
-        None
-    };
+    let parse_limit = |_: Option<String>| -> Result<Option<usize>> { Ok(None) };
+    let max_flight_bytes = parse_limit(max_flight_bytes_raw)?;
+    let max_host_bytes = parse_limit(max_host_bytes_raw)?;
+    let max_scratch_bytes = parse_limit(max_scratch_bytes_raw)?;
+    let max_resident_bytes = parse_limit(max_resident_bytes_raw)?.filter(|&b| b > 0);
 
     let has_any_token = master_token.is_some() || readonly_token.is_some() || join_token.is_some();
     let explicit_listen = listen_addr.is_some();
@@ -493,11 +530,9 @@ fn parse_cli() -> Result<CliCommand> {
     } else {
         "127.0.0.1:7687"
     };
-    let primary = listen_addr
-        .map(|a| normalize_peer_addr(&a).to_string())
-        .unwrap_or_else(|| default_bind.to_string());
+    let primary = normalize_peer_addr(listen_addr.as_deref().unwrap_or(default_bind))?.to_string();
 
-    Ok(CliCommand::Serve(ServeArgs {
+    Ok(CliCommand::Serve(Box::new(ServeArgs {
         listen_addr: primary,
         explicit_listen,
         cache_dir,
@@ -505,17 +540,20 @@ fn parse_cli() -> Result<CliCommand> {
         meta_db_path,
         max_resident_spaces,
         max_resident_bytes,
+        max_flight_bytes,
+        max_host_bytes,
+        max_scratch_bytes,
         idle_ttl_sec,
         local_engine,
         master_token,
         readonly_token,
         join_token,
         insecure_no_auth,
-    }))
+    })))
 }
 
 fn run_healthcheck(addr: &str) -> Result<()> {
-    let clean = normalize_peer_addr(addr);
+    let clean = normalize_peer_addr(addr)?;
     let sock_addr: std::net::SocketAddr = clean.parse().map_err(|e| {
         Error::InvalidArgument(format!("invalid healthcheck address '{}': {}", clean, e))
     })?;
@@ -551,7 +589,7 @@ fn run_grpc_ping(addr: &str, token: Option<String>) -> Result<()> {
     use tonic::metadata::MetadataValue;
     use tonic::transport::Endpoint;
 
-    let clean = normalize_peer_addr(addr).to_string();
+    let clean = normalize_peer_addr(addr)?.to_string();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -625,7 +663,7 @@ fn run_token_cli(cmd: TokenSubcommand) -> Result<()> {
             addr, master_token, ..
         } => (addr.as_str(), master_token.clone()),
     };
-    let clean = normalize_peer_addr(addr_raw).to_string();
+    let clean = normalize_peer_addr(addr_raw)?.to_string();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -741,14 +779,6 @@ fn run_token_cli(cmd: TokenSubcommand) -> Result<()> {
     })
 }
 
-#[cfg(not(feature = "flight"))]
-fn run_token_cli(_cmd: TokenSubcommand) -> Result<()> {
-    Err(Error::BackendNotAvailable {
-        backend: "flight".into(),
-        reason: "tidegraphd was compiled without `--features flight`".into(),
-    })
-}
-
 fn run_join_token_gen() -> Result<()> {
     #[cfg(feature = "flight")]
     {
@@ -770,6 +800,16 @@ fn run_serve(cli: ServeArgs) -> Result<()> {
     {
         use tg_server::auth::{AuthConfig, AuthManager, is_loopback_listen_addr};
 
+        use tg_core::Resource::{Flight, Host, Scratch};
+        for (resource, limit) in [
+            (Host, cli.max_host_bytes),
+            (Scratch(0), cli.max_scratch_bytes),
+            (Flight, cli.max_flight_bytes),
+        ] {
+            if limit.is_some() {
+                tg_core::process_budget().set_limit(resource, limit)?;
+            }
+        }
         let has_any_token =
             cli.master_token.is_some() || cli.readonly_token.is_some() || cli.join_token.is_some();
 
@@ -802,7 +842,7 @@ fn run_serve(cli: ServeArgs) -> Result<()> {
                 {
                     std::fs::create_dir_all(parent)?;
                 }
-                Some(LocalMetaStore::open(path)?)
+                Some(tg_core::LocalMetaStore::open(path)?)
             }
             None => None,
         };
@@ -811,6 +851,7 @@ fn run_serve(cli: ServeArgs) -> Result<()> {
             .data_dir
             .clone()
             .unwrap_or_else(|| cli.cache_dir.clone());
+        let storage = tg_distributed::WorkerStorage::from_env(Some(&sandbox_dir))?;
         let auth = AuthManager::new(
             AuthConfig {
                 master_token: cli.master_token.clone(),
@@ -831,7 +872,8 @@ fn run_serve(cli: ServeArgs) -> Result<()> {
             cli.max_resident_spaces,
             cli.max_resident_bytes,
             (cli.idle_ttl_sec as i64).saturating_mul(1_000),
-        );
+        )
+        .with_worker_storage(storage)?;
         println!(
             "tidegraphd {} listening on {} (gRPC + Arrow Flight + /readyz + /metrics, engine={}, auth={})",
             env!("CARGO_PKG_VERSION"),
@@ -852,6 +894,9 @@ fn run_serve(cli: ServeArgs) -> Result<()> {
             cli.meta_db_path,
             cli.max_resident_spaces,
             cli.max_resident_bytes,
+            cli.max_flight_bytes,
+            cli.max_host_bytes,
+            cli.max_scratch_bytes,
             cli.idle_ttl_sec,
             cli.local_engine,
             cli.master_token,
@@ -869,10 +914,11 @@ fn run_serve(cli: ServeArgs) -> Result<()> {
 
 fn main() {
     let res = parse_cli().and_then(|cmd| match cmd {
-        CliCommand::Serve(args) => run_serve(args),
+        CliCommand::Serve(args) => run_serve(*args),
         CliCommand::Healthcheck { addr } => run_healthcheck(&addr),
         CliCommand::Ping { addr, token } => run_grpc_ping(&addr, token),
         CliCommand::JoinToken => run_join_token_gen(),
+        #[cfg(feature = "flight")]
         CliCommand::Token(sub) => run_token_cli(sub),
     });
     if let Err(err) = res {

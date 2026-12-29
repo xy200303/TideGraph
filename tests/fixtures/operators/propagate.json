@@ -1,0 +1,17 @@
+{
+  "ir_version": 1,
+  "direction": "out_to_in",
+  "init_state": [1, 0, 0],
+  "message_expr": {
+    "op": "binary", "func": "mul",
+    "lhs": {"op": "current_state", "side": "u"},
+    "rhs": {"op": "edge_weight"}
+  },
+  "reduce_op": "max",
+  "update_expr": {
+    "op": "binary", "func": "max",
+    "lhs": {"op": "current_state", "side": "v"},
+    "rhs": {"op": "agg"}
+  },
+  "max_iters": 2
+}

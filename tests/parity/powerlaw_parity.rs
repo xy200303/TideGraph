@@ -3,13 +3,13 @@
 //! Verifies:
 //! 1. Exact PPJoin Jaccard (`CpuSimd` == `CpuRoaring` == $O(N^2)$ Brute-Force) under 80% super-hub skew.
 //! 2. Dense Embedding `build_cosine_knn` (`pulp` AVX-512/AVX2/NEON Tiled GEMM == Exact Reference).
-//! 3. Unified `Graph`: `import_*` (`InMemory`) == `scan_graphar` / `scan_ipc` (`< 1 MB` `DiskScanned` Out-of-Core)
+//! 3. Unified `Graph`: `import_*` (`InMemory`) == `import_graphar` (lazy) / `import_ipc` (lazy) (`DiskScanned` Out-of-Core)
 //!    across routine $O(1)$ / $O(\log d)$ queries, on-demand `subgraph`, centralities, traversal, and community ops.
 //! 4. Full 7-Centrality, Beamer BFS, Delta-Stepping vs Dijkstra SSSP, `rustworkx-core` A*, WCC, SCC,
 //!    DAG Toposort + cycle detection, Kruskal MST, Articulation Points & Bridges, Leiden (Modularity & CPM),
 //!    Louvain, LPA, K-Core, and Degree-Ordered DAG Triangles.
 //! 5. Four-level `Engine` priority & strict **Explicit-GPU Fail-Fast Red Line** (zero silent CPU fallback).
-//! 6. 3-Node rate-limited Arrow Flight unidirectional Ring (`Engine::Ring`) == Single-Node Reference.
+//! 6. Three-worker Arrow Flight mesh and in-process partitions vs single-node references.
 //! 7. `CPU == GPU` parity & `OnceLock`/RwLock persistent VRAM CSR cache reuse (`--features gpu`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -23,6 +23,11 @@ use tidegraph::{
     Engine, Error, FeatureSet, GraphView, PageRankResult, QualityObjective, Support,
     UNREACHABLE_HOP, WorkerServer,
 };
+
+mod arrow_input;
+#[cfg(feature = "flight")]
+mod remote_pull;
+mod shared_propagate;
 
 fn next_rand(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -67,7 +72,7 @@ fn generate_powerlaw_feature_dataset(num_nodes: usize, weighted_idf: bool) -> Fe
 }
 
 fn brute_force_jaccard_reference(fs: &FeatureSet, top_k: usize, threshold_tau: f32) -> CsrGraph {
-    let bi = fs.as_raw();
+    let bi = fs.try_as_raw().unwrap();
     let n = bi.num_nodes;
     let mut indptr = Vec::with_capacity(n + 1);
     let mut indices = Vec::new();
@@ -223,7 +228,7 @@ fn parity_cosine_knn_tiled_simd_vs_bruteforce() {
 }
 
 #[test]
-fn parity_in_memory_vs_scan_graphar_and_scan_ipc_out_of_core() {
+fn parity_in_memory_vs_lazy_graphar_and_ipc_out_of_core() {
     let features = generate_powerlaw_feature_dataset(150, true);
     let unique_tag = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -255,10 +260,10 @@ fn parity_in_memory_vs_scan_graphar_and_scan_ipc_out_of_core() {
         "InMemory vs OutOfCore Ping-Pong",
     );
 
-    // Mount as `< 1 MB` lazy DiskScanned Graph via `scan_graphar` & `scan_ipc`:
+    // Mount as lazy DiskScanned Graph via `import_graphar` (lazy) & `import_ipc` (lazy):
     g_mem.export_ipc(&ipc_prefix).unwrap();
-    let g_scan = tg::scan_graphar(&graphar_dir).unwrap();
-    let g_scan_ipc = tg::scan_ipc(&ipc_prefix, 40).unwrap();
+    let g_scan = tg::import_graphar(&graphar_dir, tg::LoadMode::Lazy).unwrap();
+    let g_scan_ipc = tg::import_ipc(&ipc_prefix, 40, tg::LoadMode::Lazy).unwrap();
     assert!(g_scan.is_disk_scanned());
     assert!(g_scan_ipc.is_disk_scanned());
 
@@ -266,7 +271,7 @@ fn parity_in_memory_vs_scan_graphar_and_scan_ipc_out_of_core() {
     assert_eq!(g_scan.num_nodes(), g_mem.num_nodes());
     assert_eq!(g_scan.num_edges(), g_mem.num_edges());
     assert!((g_scan.density() - g_mem.density()).abs() < 1e-12);
-    assert_eq!(g_scan.max_degree(), g_mem.max_degree());
+    assert_eq!(g_scan.max_degree().unwrap(), g_mem.max_degree().unwrap());
     assert_eq!(g_scan.degree(17).unwrap(), g_mem.degree(17).unwrap());
     assert_eq!(g_scan.degrees().unwrap(), g_mem.degrees().unwrap());
     assert_eq!(
@@ -835,7 +840,7 @@ fn parity_single_node_vs_single_process_distributed_tcp_and_inproc_mesh() {
             "ClusteringCoefficient SingleNode vs 3-Worker TCP Mesh",
         );
 
-        // Direct worker-side DiskScanned GraphAr loading (`OP_LOAD_DISK_SHARD`, zero client full-graph materialization):
+        // DiskScanned GraphAr streams one owned partition per worker with no shared mount.
         let dist_tag = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -843,7 +848,7 @@ fn parity_single_node_vs_single_process_distributed_tcp_and_inproc_mesh() {
         let dist_tmp = std::env::temp_dir().join(format!("tidegraph_dist_graphar_{}", dist_tag));
         let dist_gar = dist_tmp.join("shard_direct.graphar");
         g_single.export_graphar(&dist_gar, 32).unwrap();
-        let g_scan_dist = tg::scan_graphar(&dist_gar).unwrap();
+        let g_scan_dist = tg::import_graphar(&dist_gar, tg::LoadMode::Lazy).unwrap();
         assert!(g_scan_dist.is_disk_scanned());
 
         let pr_dist_gar = g_scan_dist
@@ -853,41 +858,41 @@ fn parity_single_node_vs_single_process_distributed_tcp_and_inproc_mesh() {
             &pr_cpu.scores,
             &pr_dist_gar.scores,
             1e-5,
-            "PageRank DiskScanned GraphAr Direct Worker Load vs CPU",
+            "PageRank DiskScanned GraphAr Owned Partition vs CPU",
         );
         assert_eq!(
             g_single.wcc_on(Engine::Cpu).unwrap(),
             g_scan_dist.wcc_on(dist_eng.clone()).unwrap(),
-            "WCC DiskScanned GraphAr Direct Worker Load vs CPU",
+            "WCC DiskScanned GraphAr Owned Partition vs CPU",
         );
         assert_eq!(
             g_single.bfs_on(0, Engine::Cpu).unwrap(),
             g_scan_dist.bfs_on(0, dist_eng.clone()).unwrap(),
-            "BFS DiskScanned GraphAr Direct Worker Load vs CPU",
+            "BFS DiskScanned GraphAr Owned Partition vs CPU",
         );
         let hits_scan_gar = g_scan_dist.hits_on(60, 1e-6, dist_eng.clone()).unwrap();
         assert_f32_slices_close(
             &hits_cpu.hubs,
             &hits_scan_gar.hubs,
             1e-5,
-            "HITS Hubs DiskScanned GraphAr Direct Worker Load vs CPU",
+            "HITS Hubs DiskScanned GraphAr Owned Partition vs CPU",
         );
         assert_f32_slices_close(
             &hits_cpu.authorities,
             &hits_scan_gar.authorities,
             1e-5,
-            "HITS Authorities DiskScanned GraphAr Direct Worker Load vs CPU",
+            "HITS Authorities DiskScanned GraphAr Owned Partition vs CPU",
         );
         assert_f32_slices_close(
             &sssp_cpu,
             &g_scan_dist.sssp_on(0, 0.5, dist_eng.clone()).unwrap(),
             1e-5,
-            "SSSP DiskScanned GraphAr Direct Worker Load vs CPU",
+            "SSSP DiskScanned GraphAr Owned Partition vs CPU",
         );
         assert_eq!(
             kcore_cpu,
             g_scan_dist.k_core_on(dist_eng.clone()).unwrap(),
-            "K-Core DiskScanned GraphAr Direct Worker Load vs CPU",
+            "K-Core DiskScanned GraphAr Owned Partition vs CPU",
         );
         let lpa_scan_gar = g_scan_dist.lpa_on(30, dist_eng.clone()).unwrap();
         assert_eq!(lpa_cpu.labels, lpa_scan_gar.labels);
@@ -905,13 +910,15 @@ fn parity_single_node_vs_single_process_distributed_tcp_and_inproc_mesh() {
             feat_csv_buf.push_str(&format!("N{:03},HUB_X;TAG_{};PAIR_{}_{}\n", i, c, c, i % 3));
         }
         std::fs::write(&dist_feat_csv, feat_csv_buf).unwrap();
-        let f_scan_opts = tg::CsvFeatureOpts::new()
+        let f_scan_opts = tg::FeatureLoadOpts::new()
             .with_columns("node_id", "items")
             .with_item_sep(';')
             .with_weighted_idf(true)
             .with_tile_nodes(8)
             .with_cache_dir(&dist_feat_cache);
-        let fs_disk = tg::scan_features_csv_with(&dist_feat_csv, &f_scan_opts).unwrap();
+        let fs_disk =
+            tg::load_features_csv(&dist_feat_csv, &f_scan_opts.with_mode(tg::LoadMode::Lazy))
+                .unwrap();
         assert!(fs_disk.is_disk_scanned());
         let ippr_disk_cpu = fs_disk
             .implicit_ppr_on(&[0, 5], 0.85, 30, 1e-6, Engine::Cpu)
@@ -994,18 +1001,23 @@ fn parity_single_node_vs_single_process_distributed_tcp_and_inproc_mesh() {
             name: Some("dist_authed_ckpt".into()),
             auth_token: Some("tg-prod-secret-42".into()),
             checkpoint_dir: Some(ckpt_dir.clone()),
+            shared_root: None,
             checkpoint_interval: 2,
         })
         .unwrap();
         authed_cluster.ping_all().unwrap();
-        // Run 2 iterations (tol=0.0 so it writes a checkpoint at iter=2 without deleting it):
+        // Extend only the iteration limit so the same solver can resume.
         let _partial = g_scan_dist
-            .pagerank_on(0.85, 2, 0.0, authed_cluster.engine())
+            .pagerank_on(0.85, 2, 1e-6, authed_cluster.engine())
             .unwrap();
         // Resume to convergence (max_iters=50, tol=1e-6) from saved checkpoint:
         let resumed = g_scan_dist
             .pagerank_on(0.85, 50, 1e-6, authed_cluster.engine())
             .unwrap();
+        assert_eq!(
+            authed_cluster.pull_stats().restored_bytes,
+            4 * g_scan_dist.num_nodes() as u64
+        );
         assert_f32_slices_close(
             &pr_cpu.scores,
             &resumed.scores,
@@ -1039,6 +1051,37 @@ fn parity_single_node_vs_single_process_distributed_tcp_and_inproc_mesh() {
         &pr_inproc.scores,
         1e-5,
         "PageRank SingleNode vs 4-Worker InProc Sparse Boundary Mesh",
+    );
+    // Deduplicate source IDs per remote destination directly from the
+    // original CSR, independently of the worker partitioner and transport.
+    let graph = g_single.as_csr().unwrap();
+    let width = graph.num_nodes.div_ceil(4);
+    let mut slots = std::collections::HashSet::new();
+    let mut pairs = std::collections::HashSet::new();
+    for (src, span) in graph.indptr.windows(2).enumerate() {
+        for &dst in &graph.indices[span[0] as usize..span[1] as usize] {
+            let dest = dst as usize / width;
+            if src / width != dest {
+                slots.insert((src, dest));
+                pairs.insert((src / width, dest));
+            }
+        }
+    }
+    let reads = inproc.pull_stats();
+    assert!(!slots.is_empty());
+    assert_eq!(reads.rounds, u64::from(pr_inproc.iterations));
+    assert_eq!(
+        reads.boundary_value_bytes,
+        4 * reads.rounds * slots.len() as u64
+    );
+    assert_eq!(reads.boundary_batches, reads.rounds * pairs.len() as u64);
+    assert_eq!(
+        (
+            reads.peer_requests,
+            inproc.stats().tx_bytes,
+            inproc.stats().rx_bytes
+        ),
+        (0, 0, 0)
     );
     let g_knn_inproc = vecs
         .build_cosine_knn_on(&knn_opts, inproc_eng.clone())
@@ -1088,7 +1131,6 @@ fn parity_single_node_vs_single_process_distributed_tcp_and_inproc_mesh() {
         leiden_inproc.modularity,
         leiden_cpu.modularity
     );
-    assert!(inproc.stats().tx_bytes > 0);
 
     // 3. Verify dynamic custom AnalyticsPlugin registration & unregistration:
     struct ConstantMockBackend;
@@ -1118,14 +1160,16 @@ fn parity_single_node_vs_single_process_distributed_tcp_and_inproc_mesh() {
         ) -> tg::Result<PageRankResult> {
             let n = g.num_nodes();
             Ok(PageRankResult {
-                scores: vec![0.42_f32; n],
+                scores: tg_core::process_budget()
+                    .reserve_output::<f32>(n)?
+                    .into_buffer(vec![0.42_f32; n])?,
                 iterations: 1,
                 residual_l1: 0.0,
             })
         }
     }
 
-    tg::register_analytics_plugin(Arc::new(ConstantMockBackend));
+    let registration = tg::register_analytics_plugin(Arc::new(ConstantMockBackend)).unwrap();
     assert!(
         tg::list_backends()
             .iter()
@@ -1140,13 +1184,14 @@ fn parity_single_node_vs_single_process_distributed_tcp_and_inproc_mesh() {
         g_single.wcc_on(mock_eng).unwrap_err(),
         Error::BackendUnsupported { .. }
     ));
-    assert!(tg::unregister_plugin("mock_const"));
+    assert!(tg::unregister_plugin(&registration));
 }
 
 #[cfg(feature = "gpu")]
 #[test]
 fn parity_cpu_vs_gpu_kernels_and_persistent_vram_csr_cache() {
     if !tg::has_gpu_backend() {
+        eprintln!("no physical adapter, GPU kernel parity not run");
         return;
     }
     let features = generate_powerlaw_feature_dataset(128, true);
@@ -1333,7 +1378,7 @@ fn parity_cpu_vs_gpu_kernels_and_persistent_vram_csr_cache() {
         .as_nanos();
     let gpu_ooc_dir = std::env::temp_dir().join(format!("tidegraph_gpu_ooc_{}", gpu_tag));
     g_hub.export_graphar(&gpu_ooc_dir, 24).unwrap();
-    let g_hub_scan = tg::scan_graphar(&gpu_ooc_dir).unwrap();
+    let g_hub_scan = tg::import_graphar(&gpu_ooc_dir, tg::LoadMode::Lazy).unwrap();
     assert!(g_hub_scan.is_disk_scanned());
 
     let pr_ooc_gpu = g_hub_scan.pagerank_on(0.85, 60, 1e-6, Engine::Gpu).unwrap();
@@ -1362,6 +1407,40 @@ fn parity_cpu_vs_gpu_kernels_and_persistent_vram_csr_cache() {
         1e-4,
         "Out-of-Core DiskScanned GPU PPR vs CPU",
     );
+    // Fit both columns and a single GraphAr entry. Each two-edge source
+    // needs one normalization factor shared across two pages.
+    let mut segmented = Vec::with_capacity(97);
+    let report = g_hub_scan
+        .pagerank_batches(
+            tg::PageRankParams {
+                alpha: 0.85,
+                max_iters: 60,
+                tol_l1: 1e-6,
+            },
+            tg::BatchOptions {
+                engine: Some(Engine::Cpu),
+                host_limit_bytes: Some(1530),
+                scratch_limit_bytes: Some(0),
+                ..Default::default()
+            },
+            |_, batch| {
+                segmented.extend_from_slice(batch);
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(report.plan.edge_page_entries, Some(1));
+    assert_eq!(
+        report.work.weights_read_ahead,
+        95 * u64::from(report.work.iterations)
+    );
+    assert_f32_slices_close(
+        &segmented,
+        &pr_ooc_gpu.scores,
+        1e-4,
+        "split GraphAr rows vs GPU",
+    );
+    eprintln!("verified CPU single-entry GraphAr pages against physical GPU PageRank");
     assert_f32_slices_close(
         &g_hub
             .katz_centrality_on(0.05, 1.0, 60, 1e-6, Engine::Cpu)
@@ -1457,7 +1536,7 @@ fn named_column_csv_and_out_of_core_scan_csv_parity() {
 
     // Verify unknown column name fails cleanly with descriptive InvalidArgument:
     let bad_opts = tg::CsvEdgeOpts::new().with_columns("non_existent_src", "to_patent", None);
-    let err = tg::import_csv_with(&edges_csv, &bad_opts).unwrap_err();
+    let err = tg::import_csv_with(&edges_csv, &bad_opts, tidegraph::LoadMode::Full).unwrap_err();
     assert!(err.to_string().contains("non_existent_src"));
 
     let opts = tg::CsvEdgeOpts::new()
@@ -1467,8 +1546,8 @@ fn named_column_csv_and_out_of_core_scan_csv_parity() {
         .with_chunk_nodes(3)
         .with_cache_dir(&cache_dir);
 
-    let g_mem = tg::import_csv_with(&edges_csv, &opts).unwrap();
-    let g_scan = tg::scan_csv_with(&edges_csv, &opts).unwrap();
+    let g_mem = tg::import_csv_with(&edges_csv, &opts, tidegraph::LoadMode::Full).unwrap();
+    let g_scan = tg::import_csv_with(&edges_csv, &opts, tidegraph::LoadMode::Lazy).unwrap();
 
     assert!(!g_mem.is_disk_scanned());
     assert!(g_scan.is_disk_scanned());
@@ -1487,7 +1566,7 @@ fn named_column_csv_and_out_of_core_scan_csv_parity() {
         Some(expected_names.as_slice())
     );
 
-    // Analytics parity between InMemory `import_csv_with` and `<1 MB` DiskScanned `scan_csv_with`:
+    // Compare full and lazy CSV imports on the same source and analysis requests.
     assert_f32_slices_close(
         &g_mem
             .pagerank_on(0.85, 50, 1e-6, Engine::Cpu)
@@ -1498,7 +1577,7 @@ fn named_column_csv_and_out_of_core_scan_csv_parity() {
             .unwrap()
             .scores,
         1e-5,
-        "scan_csv PageRank parity",
+        "lazy CSV PageRank parity",
     );
     assert_f32_slices_close(
         &g_mem
@@ -1510,28 +1589,28 @@ fn named_column_csv_and_out_of_core_scan_csv_parity() {
             .unwrap()
             .scores,
         1e-5,
-        "scan_csv PPR parity",
+        "lazy CSV PPR parity",
     );
     assert_eq!(
         g_mem.bfs_on(0, Engine::Cpu).unwrap(),
         g_scan.bfs_on(0, Engine::Cpu).unwrap(),
-        "scan_csv BFS parity (including UNREACHABLE_HOP on isolated node 7)"
+        "lazy CSV BFS parity (including UNREACHABLE_HOP on isolated node 7)"
     );
     assert_f32_slices_close(
         &g_mem.sssp_on(0, 0.5, Engine::Cpu).unwrap(),
         &g_scan.sssp_on(0, 0.5, Engine::Cpu).unwrap(),
         1e-5,
-        "scan_csv SSSP parity",
+        "lazy CSV SSSP parity",
     );
     assert_eq!(
         g_mem.wcc_on(Engine::Cpu).unwrap(),
         g_scan.wcc_on(Engine::Cpu).unwrap(),
-        "scan_csv WCC parity"
+        "lazy CSV WCC parity"
     );
     assert_eq!(
         g_mem.k_core_on(Engine::Cpu).unwrap(),
         g_scan.k_core_on(Engine::Cpu).unwrap(),
-        "scan_csv K-Core parity"
+        "lazy CSV K-Core parity"
     );
 
     // On-demand chunked subgraph around node 0 (1 hop -> {0, 1, 2}):
@@ -1541,8 +1620,8 @@ fn named_column_csv_and_out_of_core_scan_csv_parity() {
     assert_eq!(sub_scan.num_nodes(), 3);
     assert_eq!(sub_mem.num_edges(), sub_scan.num_edges());
 
-    // Remounting `scan_csv_with` hits the fingerprint cache immediately:
-    let g_cached = tg::scan_csv_with(&edges_csv, &opts).unwrap();
+    // The second lazy import may reuse the index if the input still matches.
+    let g_cached = tg::import_csv_with(&edges_csv, &opts, tidegraph::LoadMode::Lazy).unwrap();
     assert!(g_cached.is_disk_scanned());
     assert_eq!(g_cached.num_nodes(), 8);
     assert_eq!(g_cached.num_edges(), 16);
@@ -1580,15 +1659,16 @@ fn named_column_features_csv_and_out_of_core_scan_features_parity() {
     }
     std::fs::write(&feat_csv, csv_buf).unwrap();
 
-    let f_opts = tg::CsvFeatureOpts::new()
+    let f_opts = tg::FeatureLoadOpts::new()
         .with_columns("doc_uuid", "gene_targets")
         .with_item_sep(';')
         .with_weighted_idf(true)
         .with_tile_nodes(9)
         .with_cache_dir(&feat_cache);
 
-    let fs_mem = tg::load_features_csv_with(&feat_csv, &f_opts).unwrap();
-    let fs_scan = tg::scan_features_csv_with(&feat_csv, &f_opts).unwrap();
+    let fs_mem =
+        tg::load_features_csv(&feat_csv, &f_opts.clone().with_mode(tg::LoadMode::Full)).unwrap();
+    let fs_scan = tg::load_features_csv(&feat_csv, &f_opts.with_mode(tg::LoadMode::Lazy)).unwrap();
 
     assert!(!fs_mem.is_disk_scanned());
     assert!(fs_scan.is_disk_scanned());
@@ -1634,7 +1714,7 @@ fn named_column_features_csv_and_out_of_core_scan_features_parity() {
         "DiskSharded vs InMemory build_minhash",
     );
 
-    // 3. End-to-end streaming GraphAr output (`scan_features_csv` -> `StreamingGraphArWriter` -> `DiskScanned` Graph)
+    // 3. End-to-end streaming GraphAr output (`load_features_csv(mode=lazy)` -> `StreamingGraphArWriter` -> `DiskScanned` Graph)
     let stream_opts = BuildOpts::new(6, 0.25)
         .with_tile_nodes(9)
         .with_out_dir(&stream_out_dir)
@@ -1749,7 +1829,8 @@ fn dynamic_delta_overlay_temporal_window_and_arrow_properties_parity() {
     std::fs::create_dir_all(&ipc_dir).unwrap();
     let ipc_prefix = ipc_dir.join("temporal_graph");
     g.export_ipc(&ipc_prefix).unwrap();
-    let g_mmap = tg::import_ipc_mmap(&ipc_prefix).unwrap();
+    let g_mmap =
+        tg::import_ipc(&ipc_prefix, tg::DEFAULT_IPC_CHUNK_NODES, tg::LoadMode::Full).unwrap();
     assert!(g_mmap.has_timestamps());
     assert_eq!(g_mmap.edge_timestamp_ms(4, 0).unwrap(), Some(7_000));
     let _ = std::fs::remove_dir_all(&ipc_dir);
@@ -1865,7 +1946,7 @@ fn dynamic_delta_overlay_temporal_window_and_arrow_properties_parity() {
 
     let viz_dir = std::env::temp_dir().join(format!("tidegraph_viz_scan_{}", tag));
     complex_g.export_graphar(&viz_dir, 32).unwrap();
-    let scanned_viz = tg::scan_graphar(&viz_dir).unwrap();
+    let scanned_viz = tg::import_graphar(&viz_dir, tg::LoadMode::Lazy).unwrap();
     let html_file = viz_dir.join("scanned_communities.html");
     scanned_viz.export_html(&html_file).unwrap();
     assert!(std::fs::metadata(&html_file).unwrap().len() > 4_000);
@@ -1925,6 +2006,15 @@ fn distributed_gpu_workers_fail_fast_without_gpu_feature() {
             .unwrap_err(),
         Error::BackendNotAvailable { .. }
     ));
+
+    // Without Flight the transport fails before a remote GPU can be probed.
+    if !tg::has_flight_transport() {
+        assert!(matches!(
+            WorkerServer::spawn("127.0.0.1:0", Engine::Gpu),
+            Err(Error::BackendNotAvailable { backend, .. }) if backend == "flight"
+        ));
+        return;
+    }
 
     // 2. Arrow Flight WorkerServer started with explicit `Engine::Gpu` must transmit typed
     //    `Error::BackendNotAvailable` over `DoExchange` rather than silently falling back to CPU:
@@ -2252,14 +2342,14 @@ fn parity_distributed_gpu_workers_tcp_and_inproc_all_17_ops() {
         );
     }
 
-    // Also verify `DiskScanned` GraphAr direct worker loading (`OP_LOAD_DISK_SHARD` -> persistent worker VRAM):
+    // Also verify DiskScanned GraphAr partition delivery into persistent worker VRAM.
     let tag = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
     let gar_dir = std::env::temp_dir().join(format!("tidegraph_dist_gpu_gar_{}", tag));
     g_ref.export_graphar(&gar_dir, 25).unwrap();
-    let g_scan = tg::scan_graphar(&gar_dir).unwrap();
+    let g_scan = tg::import_graphar(&gar_dir, tg::LoadMode::Lazy).unwrap();
     assert!(g_scan.is_disk_scanned());
     let active_gpu_cluster = tcp_cluster.as_ref().unwrap_or(&inproc_cluster);
     assert_f32_slices_close(
@@ -2281,7 +2371,12 @@ fn parity_distributed_gpu_workers_tcp_and_inproc_all_17_ops() {
     );
     let _ = std::fs::remove_dir_all(&gar_dir);
 
-    assert!(active_gpu_cluster.stats().tx_bytes > 0);
+    if active_gpu_cluster.peers().is_empty() {
+        assert!(active_gpu_cluster.pull_stats().boundary_value_bytes > 0);
+        assert_eq!(active_gpu_cluster.pull_stats().peer_requests, 0);
+    } else {
+        assert!(active_gpu_cluster.stats().tx_bytes > 0);
+    }
     for w in &mut tcp_workers {
         w.shutdown();
     }
@@ -2486,13 +2581,33 @@ fn parity_programmable_edge_kernel_blocking_and_implicit_graph() {
         g_dist_cpu.as_csr().unwrap(),
         "CPU vs 3-Worker Distributed build_from_kernel",
     );
+    assert_eq!(
+        g_cpu.as_csr().unwrap().edge_properties,
+        g_dist_cpu.as_csr().unwrap().edge_properties
+    );
+    let symmetric = spec.clone().with_direction(EdgeDirectionMode::Undirected);
+    let local = tg::build_from_kernel_on(&nodes, &symmetric, Engine::Cpu).unwrap();
+    let remote = tg::build_from_kernel_on(&nodes, &symmetric, cpu_cluster.engine()).unwrap();
+    assert!(!local.is_directed() && !remote.is_directed());
+    let (a, b) = (local.as_csr().unwrap(), remote.as_csr().unwrap());
+    assert_csr_graphs_equal(a, b, "undirected rule choices");
+    assert_eq!(a.edge_properties, b.edge_properties);
+    assert_eq!(a.node_names, b.node_names);
     for w in &mut cpu_workers {
         w.shutdown();
     }
 
     // Physical GPU & 3-worker Distributed GPU parity (or fail-fast when GPU absent):
     if tg::has_gpu_backend() {
-        let g_gpu = tg::build_from_kernel_on(&nodes, &spec, Engine::Gpu).unwrap();
+        // GPU scoring has no on-device edge property evaluator. Never
+        // turn this explicit request into an unannounced CPU projection.
+        assert!(matches!(
+            tg::build_from_kernel_on(&nodes, &spec, Engine::Gpu),
+            Err(Error::BackendUnsupported { .. })
+        ));
+        let mut score_only = spec.clone();
+        score_only.edge_attrs.clear();
+        let g_gpu = tg::build_from_kernel_on(&nodes, &score_only, Engine::Gpu).unwrap();
         assert_csr_graphs_equal(
             g_cpu.as_csr().unwrap(),
             g_gpu.as_csr().unwrap(),
@@ -2667,7 +2782,7 @@ fn parity_programmable_propagate_semirings_cpu_ooc_gpu_and_distributed() {
         .as_nanos();
     let gar_dir = std::env::temp_dir().join(format!("tidegraph_propagate_ooc_{}", tag));
     g_mem.export_graphar(&gar_dir, 20).unwrap();
-    let g_ooc = tg::scan_graphar(&gar_dir).unwrap();
+    let g_ooc = tg::import_graphar(&gar_dir, tg::LoadMode::Lazy).unwrap();
     assert!(g_ooc.is_disk_scanned());
 
     let mut base_risk = vec![0.0_f32; n];
@@ -2827,6 +2942,7 @@ fn parity_programmable_propagate_semirings_cpu_ooc_gpu_and_distributed() {
         None
     };
 
+    let shared = tg::register_inproc_cluster(7, Some("propagate_shared_cpu")).unwrap();
     for (spec_name, spec) in [
         ("Noisy-OR Risk Contagion", &noisy_spec),
         ("Max-Min Widest Bottleneck", &widest_spec),
@@ -2842,6 +2958,12 @@ fn parity_programmable_propagate_semirings_cpu_ooc_gpu_and_distributed() {
             &format!("{spec_name}: CPU InMemory vs CPU DiskScanned OOC"),
         );
 
+        for graph in [&g_mem, &g_ooc] {
+            let actual = graph.propagate_on(spec, shared.engine()).unwrap();
+            assert_f32_slices_close(&ref_cpu.states, &actual.states, 1e-5, spec_name);
+            assert_eq!(actual.iterations, ref_cpu.iterations);
+        }
+        assert_eq!(shared.stats(), Default::default());
         let res_dist_mem = g_mem.propagate_on(spec, dist_cpu.engine()).unwrap();
         let res_dist_ooc = g_ooc.propagate_on(spec, dist_cpu.engine()).unwrap();
         assert_f32_slices_close(
@@ -2883,6 +3005,8 @@ fn parity_programmable_propagate_semirings_cpu_ooc_gpu_and_distributed() {
             }
         }
     }
+
+    shared.unregister();
 
     // Temporal causal earliest-arrival path (`e.ts_ms >= u.state`) on temporal graph (`CPU == GPU`):
     let temp_edges = vec![
@@ -3016,11 +3140,12 @@ fn delta_overlay_zero_compaction_subgraph_and_streaming_compact_to_ipc_parity() 
         "compact_to_ipc must stream without mutating in-memory delta state"
     );
 
-    let g_reloaded = tg::import_ipc_mmap(&ipc_prefix).unwrap();
+    let g_reloaded =
+        tg::import_ipc(&ipc_prefix, tg::DEFAULT_IPC_CHUNK_NODES, tg::LoadMode::Full).unwrap();
     assert_csr_graphs_equal(
         g_reloaded.as_csr().unwrap(),
         g_compacted.as_csr().unwrap(),
-        "Streaming compact_to_ipc -> import_ipc_mmap vs Compacted CSR",
+        "Streaming compact_to_ipc -> import_ipc vs Compacted CSR",
     );
     let _ = std::fs::remove_dir_all(&ipc_dir);
 
@@ -3080,7 +3205,7 @@ fn roaring_bitmap_masked_powerlaw_inmemory_delta_and_disk_scanned_parity() {
     let pending_before = g_delta.pending_delta_edges();
     assert!(pending_before > 0);
 
-    // 3. `< 1 MB` DiskScanned GraphAr with small 10-vertex chunks:
+    // 3. DiskScanned GraphAr with small 10-vertex chunks:
     let tag = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -3088,7 +3213,7 @@ fn roaring_bitmap_masked_powerlaw_inmemory_delta_and_disk_scanned_parity() {
     let tmp_dir = std::env::temp_dir().join(format!("tg_roaring_parity_{}", tag));
     let gar_dir = tmp_dir.join("powerlaw_roaring.graphar");
     g_mem.export_graphar(&gar_dir, 10).unwrap();
-    let g_scan = tg::scan_graphar(&gar_dir).unwrap();
+    let g_scan = tg::import_graphar(&gar_dir, tg::LoadMode::Lazy).unwrap();
     assert!(g_scan.is_disk_scanned());
 
     // Mask out super-hub `0` AND bridge `13` (allowing `1..=12`, `14..=24`, and `37`):
@@ -3399,7 +3524,7 @@ fn parity_v050_context_causal_subgraphs_snapshot_space_and_object_store_shuffle(
 
     let gar_ctx_dir = tmp_dir.join("typed_ctx.graphar");
     g_typed.export_graphar(&gar_ctx_dir, 8).unwrap();
-    let g_disk_typed = tg::scan_graphar(&gar_ctx_dir).unwrap();
+    let g_disk_typed = tg::import_graphar(&gar_ctx_dir, tg::LoadMode::Lazy).unwrap();
     let ctx_disk = g_disk_typed.context_subgraph(&ctx_opts).unwrap();
     assert!(ctx_disk.nodes.iter().any(|n| n.node_id == 2));
     assert!(
