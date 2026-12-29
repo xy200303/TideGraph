@@ -7,7 +7,7 @@
 use std::sync::OnceLock;
 
 use bytemuck::{Pod, Zeroable};
-use tg_backend::{HitsResult, PageRankResult, UNREACHABLE_HOP, compact_labels_inplace};
+use tg_backend::{HitsResult, PageRankResult, UNREACHABLE_HOP};
 use tg_core::{CsrChunk, DiskGraphCatalog, Error, Result};
 use tg_kernels_gpu::gpu_wgpu::{WgpuSharedContext, shared_wgpu_context};
 use wgpu::util::DeviceExt;
@@ -171,7 +171,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let u = params.start_node + local_u;
     let du = bitcast<f32>(atomicLoad(&dist_bits[u]));
-    if (du >= 3.402823e38) {
+    if (bitcast<u32>(du) == 0x7f800000u) {
         return;
     }
     let s = chunk_indptr[local_u];
@@ -182,7 +182,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         var old_bits = atomicLoad(&dist_bits[v]);
         loop {
             let old_val = bitcast<f32>(old_bits);
-            if (!(cand + 1e-7 < old_val)) {
+            if (!(cand < old_val)) {
                 break;
             }
             let res = atomicCompareExchangeWeak(&dist_bits[v], old_bits, bitcast<u32>(cand));
@@ -287,37 +287,10 @@ fn upload_chunk_buffers(
         });
     }
     let indptr_u32: Vec<u32> = chunk.indptr.iter().map(|&x| x as u32).collect();
-    let idx_slice: &[u32] = if chunk.indices.is_empty() {
-        &[0_u32]
-    } else {
-        &chunk.indices
-    };
-    let ip_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("ooc_chunk_indptr"),
-        contents: bytemuck::cast_slice(&indptr_u32),
-        usage: wgpu::BufferUsages::STORAGE,
-    });
-    let idx_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("ooc_chunk_indices"),
-        contents: bytemuck::cast_slice(idx_slice),
-        usage: wgpu::BufferUsages::STORAGE,
-    });
-    let w_buf = if with_weights {
-        let w_slice: &[f32] = if chunk.weights.is_empty() {
-            &[0.0_f32]
-        } else {
-            &chunk.weights
-        };
-        Some(
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("ooc_chunk_weights"),
-                contents: bytemuck::cast_slice(w_slice),
-                usage: wgpu::BufferUsages::STORAGE,
-            }),
-        )
-    } else {
-        None
-    };
+    let ip_buf = crate::upload_topology(device, "ooc_chunk_indptr", &indptr_u32);
+    let idx_buf = crate::upload_topology(device, "ooc_chunk_indices", &chunk.indices);
+    let w_buf =
+        with_weights.then(|| crate::upload_topology(device, "ooc_chunk_weights", &chunk.weights));
     Ok((ip_buf, idx_buf, w_buf))
 }
 
@@ -469,11 +442,12 @@ pub fn pagerank_or_ppr_ooc_gpu_wgpu(
     let n = catalog.num_nodes;
     if n == 0 {
         return Ok(PageRankResult {
-            scores: Vec::new(),
+            scores: Default::default(),
             iterations: 0,
             residual_l1: 0.0,
         });
     }
+    let output = catalog.resource_budget().reserve_output::<f32>(n)?;
 
     let tp_vec: Option<Vec<f32>> = match seeds_opt {
         None => None,
@@ -558,7 +532,7 @@ pub fn pagerank_or_ppr_ooc_gpu_wgpu(
     }
 
     Ok(PageRankResult {
-        scores: cur,
+        scores: output.into_buffer(cur)?,
         iterations,
         residual_l1: residual,
     })
@@ -573,11 +547,12 @@ pub fn eigenvector_ooc_gpu_wgpu(
     let n = catalog.num_nodes;
     if n == 0 {
         return Ok(PageRankResult {
-            scores: Vec::new(),
+            scores: Default::default(),
             iterations: 0,
             residual_l1: 0.0,
         });
     }
+    let output = catalog.resource_budget().reserve_output::<f32>(n)?;
     let ctx = shared_wgpu_context()?;
     let pipes = ooc_pipelines(&ctx);
     let dummy_inv_buf = ctx
@@ -609,7 +584,7 @@ pub fn eigenvector_ooc_gpu_wgpu(
         if norm_sq <= 1e-24 {
             next.fill(0.0);
             return Ok(PageRankResult {
-                scores: next,
+                scores: output.into_buffer(next)?,
                 iterations: iter + 1,
                 residual_l1: 0.0,
             });
@@ -631,7 +606,7 @@ pub fn eigenvector_ooc_gpu_wgpu(
     }
 
     Ok(PageRankResult {
-        scores: cur,
+        scores: output.into_buffer(cur)?,
         iterations,
         residual_l1: residual,
     })
@@ -653,11 +628,12 @@ pub fn katz_ooc_gpu_wgpu(
     let n = catalog.num_nodes;
     if n == 0 {
         return Ok(PageRankResult {
-            scores: Vec::new(),
+            scores: Default::default(),
             iterations: 0,
             residual_l1: 0.0,
         });
     }
+    let output = catalog.resource_budget().reserve_output::<f32>(n)?;
     let ctx = shared_wgpu_context()?;
     let pipes = ooc_pipelines(&ctx);
     let dummy_inv_buf = ctx
@@ -698,7 +674,7 @@ pub fn katz_ooc_gpu_wgpu(
 
     normalize_host_l2(&mut cur);
     Ok(PageRankResult {
-        scores: cur,
+        scores: output.into_buffer(cur)?,
         iterations,
         residual_l1: residual,
     })
@@ -713,12 +689,13 @@ pub fn hits_ooc_gpu_wgpu(
     let n = catalog.num_nodes;
     if n == 0 {
         return Ok(HitsResult {
-            hubs: Vec::new(),
-            authorities: Vec::new(),
+            hubs: Default::default(),
+            authorities: Default::default(),
             iterations: 0,
             residual_l1: 0.0,
         });
     }
+    let mut quota = catalog.resource_budget().reserve_output::<[f32; 2]>(n)?;
     let ctx = shared_wgpu_context()?;
     let pipes = ooc_pipelines(&ctx);
     let device = &ctx.device;
@@ -864,8 +841,8 @@ pub fn hits_ooc_gpu_wgpu(
     }
 
     Ok(HitsResult {
-        hubs,
-        authorities: auth,
+        hubs: quota.take_buffer(hubs)?,
+        authorities: quota.take_buffer(auth)?,
         iterations,
         residual_l1: residual,
     })
@@ -882,7 +859,7 @@ pub fn bfs_ooc_gpu_wgpu(catalog: &DiskGraphCatalog, source: u32) -> Result<Vec<u
     }
     let mut init_dist = vec![UNREACHABLE_HOP; n];
     init_dist[source as usize] = 0;
-    if n <= 1 || catalog.num_edges == 0 {
+    if catalog.num_edges == 0 {
         return Ok(init_dist);
     }
 
@@ -1005,13 +982,16 @@ pub fn sssp_ooc_gpu_wgpu(catalog: &DiskGraphCatalog, source: u32) -> Result<Vec<
             source, n
         )));
     }
-    let mut init_dist = vec![f32::INFINITY; n];
+    let _output = catalog.resource_budget().reserve_output::<f32>(n)?;
+    let mut init_dist = crate::gpu_analytics::memory::staging(n)?;
+    init_dist.resize(n, f32::INFINITY);
     init_dist[source as usize] = 0.0;
-    if n <= 1 || catalog.num_edges == 0 {
+    if catalog.num_edges == 0 {
         return Ok(init_dist);
     }
 
     let ctx = shared_wgpu_context()?;
+    let workspace = crate::gpu_analytics::memory::DiskFrontier::begin(&ctx, catalog, "sssp", 0)?;
     let pipes = ooc_pipelines(&ctx);
     let device = &ctx.device;
     let queue = &ctx.queue;
@@ -1022,6 +1002,7 @@ pub fn sssp_ooc_gpu_wgpu(catalog: &DiskGraphCatalog, source: u32) -> Result<Vec<
         contents: bytemuck::cast_slice(&init_dist),
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
     });
+    drop(init_dist);
     let flag_stage = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("ooc_sssp_flag_stage"),
         size: 4,
@@ -1049,6 +1030,8 @@ pub fn sssp_ooc_gpu_wgpu(catalog: &DiskGraphCatalog, source: u32) -> Result<Vec<
             if chunk.num_nodes == 0 || chunk.indices.is_empty() {
                 return Ok(());
             }
+            let _upload =
+                workspace.admit(&chunk, size_of::<OocChunkParams>(), chunk.weights.len())?;
             let (ip_buf, idx_buf, w_buf_opt) = upload_chunk_buffers(device, &chunk, true)?;
             let Some(w_buf) = w_buf_opt else {
                 return Ok(());
@@ -1143,12 +1126,18 @@ pub fn wcc_ooc_gpu_wgpu(catalog: &DiskGraphCatalog) -> Result<Vec<u32>> {
     if n == 0 {
         return Ok(Vec::new());
     }
-    let init_parents: Vec<u32> = (0..n as u32).collect();
-    if catalog.num_edges == 0 {
-        return Ok(init_parents);
-    }
-
     let ctx = shared_wgpu_context()?;
+    let uniform_bytes = size_of::<OocChunkParams>();
+    let workspace = (catalog.num_edges > 0)
+        .then(|| {
+            crate::gpu_analytics::memory::DiskFrontier::begin(&ctx, catalog, "wcc", uniform_bytes)
+        })
+        .transpose()?;
+    let mut init_parents = crate::gpu_analytics::memory::staging(n)?;
+    init_parents.extend(0..n as u32);
+    let Some(workspace) = workspace else {
+        return Ok(init_parents);
+    };
     let pipes = ooc_pipelines(&ctx);
     let device = &ctx.device;
     let queue = &ctx.queue;
@@ -1159,6 +1148,7 @@ pub fn wcc_ooc_gpu_wgpu(catalog: &DiskGraphCatalog) -> Result<Vec<u32>> {
         contents: bytemuck::cast_slice(&init_parents),
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
     });
+    drop(init_parents);
     let jump_params = OocChunkParams {
         start_node: n as u32,
         chunk_nodes: 0,
@@ -1194,7 +1184,8 @@ pub fn wcc_ooc_gpu_wgpu(catalog: &DiskGraphCatalog) -> Result<Vec<u32>> {
     let (jwx, jwy) = dispatch_threads_2d(n, 64);
     let jump_rounds = ((n as f32).log2().ceil() as usize).max(2);
 
-    for _round in 0..32 {
+    // A successful hook lowers an ID. Require a complete, unchanged round.
+    loop {
         let flag_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("ooc_sv_flag"),
             contents: bytemuck::bytes_of(&0_u32),
@@ -1205,6 +1196,7 @@ pub fn wcc_ooc_gpu_wgpu(catalog: &DiskGraphCatalog) -> Result<Vec<u32>> {
             if chunk.num_nodes == 0 || chunk.indices.is_empty() {
                 return Ok(());
             }
+            let _upload = workspace.admit(&chunk, uniform_bytes, 0)?;
             let (ip_buf, idx_buf, _) = upload_chunk_buffers(device, &chunk, false)?;
             let params = OocChunkParams {
                 start_node: chunk.start_node as u32,
@@ -1279,7 +1271,7 @@ pub fn wcc_ooc_gpu_wgpu(catalog: &DiskGraphCatalog) -> Result<Vec<u32>> {
         queue.submit(Some(enc.finish()));
 
         let changed = read_back_u32(device, &flag_stage)?;
-        if changed.first().copied().unwrap_or(0) == 0 {
+        if !tg_backend::wcc::changed(&changed)? {
             break;
         }
     }
@@ -1297,13 +1289,6 @@ pub fn wcc_ooc_gpu_wgpu(catalog: &DiskGraphCatalog) -> Result<Vec<u32>> {
     queue.submit(Some(enc.finish()));
 
     let mut parents = read_back_u32(device, &out_stage)?;
-    for u in 0..n {
-        let mut r = parents[u];
-        while parents[r as usize] != r {
-            r = parents[r as usize];
-        }
-        parents[u] = r;
-    }
-    compact_labels_inplace(&mut parents);
+    tg_backend::wcc::compact(&mut parents, &Default::default())?;
     Ok(parents)
 }

@@ -25,3 +25,4 @@ serde.workspace = true
 serde_json.workspace = true
 tg-core.workspace = true
 tg-model.workspace = true
+tg-statistics.workspace = true

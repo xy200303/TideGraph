@@ -8,11 +8,11 @@ use crate::doph_sig::DophSignatureShard;
 use crate::programmable::{EdgeKernelSpec, NodeFeatureTable, PropagateResult, PropagateSpec};
 use crate::topk_heap::TopKHeapWorkspace;
 use crate::types::{
-    BellmanFordResult, ColoringResult, CommunityResult, ErgmFitOpts, ErgmFitResult, ErgmGofOpts,
-    ErgmGofResult, ErgmSimulateOpts, HitsResult, ImplicitPprResult, KTrussResult,
-    LinkPredictionMetric, MatchingResult, MaxFlowResult, PageRankResult, QualityObjective,
-    ShortestPath, TriangleResult,
+    BellmanFordResult, ColoringResult, CommunityResult, HitsResult, ImplicitPprResult,
+    KTrussResult, LinkPredictionMetric, MatchingResult, MaxFlowResult, PageRankResult,
+    QualityObjective, ShortestPath, TriangleResult,
 };
+use tg_statistics::{ErgmFitOpts, ErgmFitResult, ErgmGofOpts, ErgmGofResult, ErgmSimulateOpts};
 
 /// Execution tier of a registered plugin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -113,7 +113,7 @@ impl OpPrecision {
     }
 }
 
-/// Complete enumeration of TideGraph's 38 graph analysis operators.
+/// Complete enumeration of TideGraph's graph analysis operators.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AnalyticsOp {
     DegreeCentrality,
@@ -154,11 +154,14 @@ pub enum AnalyticsOp {
     ErgmFit,
     ErgmSimulate,
     ErgmGof,
+    SbmFit,
+    ContextSubgraph,
+    CausalSubgraph,
 }
 
 impl AnalyticsOp {
-    /// Canonical list of all 38 analytics operators in stable declaration order.
-    pub const ALL: [Self; 38] = [
+    /// Canonical list of all analytics operators in stable declaration order.
+    pub const ALL: [Self; 41] = [
         Self::DegreeCentrality,
         Self::EigenvectorCentrality,
         Self::KatzCentrality,
@@ -197,6 +200,9 @@ impl AnalyticsOp {
         Self::ErgmFit,
         Self::ErgmSimulate,
         Self::ErgmGof,
+        Self::SbmFit,
+        Self::ContextSubgraph,
+        Self::CausalSubgraph,
     ];
 
     /// Snake-case method identifier used in diagnostics and capability JSON.
@@ -240,6 +246,9 @@ impl AnalyticsOp {
             Self::ErgmFit => "ergm_fit",
             Self::ErgmSimulate => "ergm_simulate",
             Self::ErgmGof => "ergm_gof",
+            Self::SbmFit => "sbm_fit",
+            Self::ContextSubgraph => "context_subgraph",
+            Self::CausalSubgraph => "causal_subgraph",
         }
     }
 
@@ -277,10 +286,15 @@ impl AnalyticsOp {
                 OpPrecision::ExactOrSampled
             }
             Self::SteinerTree => OpPrecision::ApproximationBound,
-            Self::GreedyColoring | Self::Leiden | Self::Louvain | Self::Lpa => {
-                OpPrecision::Heuristic
+            Self::ContextSubgraph
+            | Self::CausalSubgraph
+            | Self::GreedyColoring
+            | Self::Leiden
+            | Self::Louvain
+            | Self::Lpa => OpPrecision::Heuristic,
+            Self::ErgmFit | Self::ErgmSimulate | Self::ErgmGof | Self::SbmFit => {
+                OpPrecision::StatisticalEstimator
             }
-            Self::ErgmFit | Self::ErgmSimulate | Self::ErgmGof => OpPrecision::StatisticalEstimator,
         }
     }
 
@@ -305,6 +319,15 @@ impl AnalyticsOp {
             }
             Self::Astar => {
                 "Exact shortest path when heuristic h(u) is admissible (built-in default h(u)=0 is exact Dijkstra)"
+            }
+            Self::ContextSubgraph => {
+                "Bounded local push with degree damping and optional anchor bridges"
+            }
+            Self::CausalSubgraph => {
+                "Bounded temporal expansion with an earliest-arrival label per vertex"
+            }
+            Self::SbmFit => {
+                "Analytic Bernoulli MLE given fixed memberships on a fully observed simple undirected graph"
             }
             Self::ErgmFit => {
                 "Composite pseudolikelihood (exact_mple / Raftery offset-corrected sampled_mple) or Tie-No-Tie MCMC maximum likelihood (mcmc_mle)"
@@ -337,15 +360,24 @@ pub enum KernelOp {
     CosineKnn,
     /// Programmable feature-driven edge construction kernel (`build_from_kernel`).
     CustomEdgeKernel,
+    /// Bounded rule construction into a caller-owned source block.
+    StreamEdgeKernel,
+    /// Compare two bounded pages of scalar rule columns.
+    StreamRuleBlocks,
+    /// Refine existing CSR entries with a rule.
+    MapEdges,
 }
 
 impl KernelOp {
-    /// Canonical list of all 4 graph construction kernel operators.
-    pub const ALL: [Self; 4] = [
+    /// Canonical list of all graph construction kernel operators.
+    pub const ALL: [Self; 7] = [
         Self::Jaccard,
         Self::MinHash,
         Self::CosineKnn,
         Self::CustomEdgeKernel,
+        Self::StreamEdgeKernel,
+        Self::StreamRuleBlocks,
+        Self::MapEdges,
     ];
 
     /// Snake-case method identifier used in diagnostics and capability JSON.
@@ -354,16 +386,22 @@ impl KernelOp {
             Self::Jaccard => "build_jaccard",
             Self::MinHash => "build_minhash",
             Self::CosineKnn => "build_cosine_knn",
-            Self::CustomEdgeKernel => "build_edge_kernel",
+            Self::CustomEdgeKernel => "build_edges",
+            Self::StreamEdgeKernel => "build_edges_stream",
+            Self::StreamRuleBlocks => "build_edge_blocks",
+            Self::MapEdges => "map_edges",
         }
     }
 
     /// Mathematical precision / approximation class of this graph construction kernel.
     pub fn precision(self) -> OpPrecision {
         match self {
-            Self::Jaccard => OpPrecision::Exact,
+            Self::Jaccard | Self::MapEdges => OpPrecision::Exact,
             Self::MinHash => OpPrecision::Heuristic,
-            Self::CosineKnn | Self::CustomEdgeKernel => OpPrecision::ExactOrSampled,
+            Self::CosineKnn
+            | Self::CustomEdgeKernel
+            | Self::StreamEdgeKernel
+            | Self::StreamRuleBlocks => OpPrecision::ExactOrSampled,
         }
     }
 
@@ -377,7 +415,8 @@ impl KernelOp {
             Self::CosineKnn => {
                 "Exact brute-force L2-normalized Top-K in F32 (default); quantized mixed-precision approximation in F16"
             }
-            Self::CustomEdgeKernel => {
+            Self::MapEdges => "Evaluates the existing adjacency exactly",
+            Self::CustomEdgeKernel | Self::StreamEdgeKernel | Self::StreamRuleBlocks => {
                 "Exact over all pairs under CandidateBlocking::AllPairs; candidate-pruned under HashBucket or SortedWindow"
             }
         }
@@ -407,6 +446,19 @@ pub fn unsupported_kernel_op(backend: &str, op: KernelOp, reason: &str) -> Error
 /// Every operator defaults to returning [`Error::BackendUnsupported`]. A backend overrides only the
 /// operators it genuinely implements, guaranteeing zero silent CPU fallback.
 pub trait AnalyticsPlugin: Send + Sync + 'static {
+    /// Optional construction capability on the same registration. A job
+    /// retains this instance if the name is replaced while it is running.
+    fn distributed_builder(
+        self: std::sync::Arc<Self>,
+    ) -> Option<std::sync::Arc<dyn crate::DistributedFeatureBuilder>> {
+        None
+    }
+
+    /// Immutable for the lifetime of this plugin. Routes bind a typed entry once.
+    fn implementations(&self) -> &[crate::Implementation] {
+        &[]
+    }
+
     /// Unique lowercase plugin identifier (e.g. `"cpu"`, `"wgpu"`, `"cuda"`, `"graphscope"`, `"distributed"`).
     fn name(&self) -> &str;
 
@@ -418,6 +470,12 @@ pub trait AnalyticsPlugin: Send + Sync + 'static {
 
     /// Single source of truth declaring support for `op` under `backing`.
     fn supports(&self, op: AnalyticsOp, backing: BackingKind) -> Support;
+
+    /// Check only the physical input this operator would consume. This probe
+    /// must not allocate or initialize a device for cold graphs.
+    fn has_cached_input(&self, _op: AnalyticsOp, _cache: &tg_model::BackendCache) -> bool {
+        false
+    }
 
     fn degree_centrality(&self, g: &GraphView<'_>, weighted: bool) -> Result<Vec<f32>> {
         let _ = (g, weighted);
@@ -610,15 +668,6 @@ pub trait AnalyticsPlugin: Send + Sync + 'static {
         ))
     }
 
-    fn mst(&self, g: &GraphView<'_>) -> Result<Vec<(u32, u32, f32)>> {
-        let _ = g;
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::Mst,
-            "Kruskal MST is CPU-only; use wcc for parallel connectivity",
-        ))
-    }
-
     fn articulation_points(&self, g: &GraphView<'_>) -> Result<Vec<u32>> {
         let _ = g;
         Err(unsupported_analytics_op(
@@ -687,7 +736,7 @@ pub trait AnalyticsPlugin: Send + Sync + 'static {
         ))
     }
 
-    fn clustering_coefficient(&self, g: &GraphView<'_>) -> Result<Vec<f32>> {
+    fn clustering_coefficient(&self, g: &GraphView<'_>) -> Result<tg_core::ResultBuffer<f32>> {
         Ok(self.triangles(g)?.local_clustering)
     }
 
@@ -929,31 +978,53 @@ pub trait KernelPlugin: Send + Sync + 'static {
         self.cosine_knn_tile(&qa, &qb, threshold_tau, workspace)
     }
 
-    /// Programmable feature-driven Top-$K$ edge construction over `anchor_range` $\times$ `incoming_range`.
-    #[allow(clippy::too_many_arguments)]
-    fn custom_edge_kernel_tile(
-        &self,
-        nodes: &NodeFeatureTable,
-        spec: &EdgeKernelSpec,
-        anchor_start: usize,
-        anchor_count: usize,
-        incoming_start: usize,
-        incoming_count: usize,
-        workspace: &mut TopKHeapWorkspace,
-    ) -> Result<()> {
-        let _ = (
-            nodes,
-            spec,
-            anchor_start,
-            anchor_count,
-            incoming_start,
-            incoming_count,
-            workspace,
-        );
+    /// Preparation is called once before the first anchor block. The returned
+    /// callable may borrow node columns and owns its compiled device program.
+    fn prepare_edge_tile<'a>(
+        &'a self,
+        _nodes: &'a NodeFeatureTable,
+        _spec: &'a EdgeKernelSpec,
+    ) -> Result<crate::EdgeTile<'a>> {
         Err(unsupported_kernel_op(
             self.name(),
             KernelOp::CustomEdgeKernel,
-            "custom edge kernel is not implemented on this backend",
+            "no tiled rule executor",
         ))
+    }
+
+    /// Non-tiled candidate strategies and unbounded construction must be
+    /// explicitly implemented. Return only owned source rows with global
+    /// target IDs. Symmetry and output columns belong to the coordinator.
+    fn build_edge_candidates(
+        &self,
+        _nodes: &NodeFeatureTable,
+        _spec: &EdgeKernelSpec,
+        _anchors: std::ops::Range<usize>,
+    ) -> Result<tg_core::CsrGraph> {
+        Err(unsupported_kernel_op(
+            self.name(),
+            KernelOp::CustomEdgeKernel,
+            "requires bounded Top-K and all-pairs candidates",
+        ))
+    }
+
+    /// A stream implementation must bound its temporary storage, finish one
+    /// source block at a time and never allocate the complete adjacency.
+    fn rule_stream_entry(&self) -> Option<crate::RuleStreamEntry> {
+        None
+    }
+
+    /// Bounded scalar pages with a separate on-disk candidate index.
+    fn rule_block_entry(&self) -> Option<crate::RuleBlockEntry> {
+        None
+    }
+
+    /// A scoring kernel need not support expressions on the final adjacency.
+    fn edge_attrs_entry(&self) -> Option<crate::EdgeAttrsEntry> {
+        None
+    }
+
+    fn map_edges_entry(&self) -> Option<crate::MapEdgesEntry> {
+        None
     }
 }

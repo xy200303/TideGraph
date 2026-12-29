@@ -386,7 +386,7 @@ struct YenScratch {
 }
 
 impl YenScratch {
-    fn new_with_reverse_dijkstra(graph: &CsrGraph, target: u32) -> Self {
+    fn new_with_reverse_dijkstra(graph: &CsrGraph, target: u32) -> Result<Self> {
         let n = graph.num_nodes;
         let mut h = vec![f64::INFINITY; n];
         let mut rev_closed = vec![false; n];
@@ -398,7 +398,7 @@ impl YenScratch {
         });
 
         if graph.directed {
-            let csc = graph.incoming_csc();
+            let csc = graph.incoming_csc()?;
             while let Some(HeapEntry64 { cost, node: v_u32 }) = heap.pop() {
                 let v = v_u32 as usize;
                 if rev_closed[v] {
@@ -452,7 +452,7 @@ impl YenScratch {
         }
 
         heap.clear();
-        Self {
+        Ok(Self {
             h_to_target: h,
             dist: vec![f64::INFINITY; n],
             parent: vec![u32::MAX; n],
@@ -461,7 +461,7 @@ impl YenScratch {
             touched: Vec::with_capacity(256.min(n)),
             banned_edges: Vec::with_capacity(32),
             heap,
-        }
+        })
     }
 
     fn shortest_spur_path(
@@ -603,7 +603,7 @@ pub fn compute_k_shortest_paths_cpu(
         }]);
     }
 
-    let mut scratch = YenScratch::new_with_reverse_dijkstra(graph, target);
+    let mut scratch = YenScratch::new_with_reverse_dijkstra(graph, target)?;
     let Some((first_cost, first_nodes)) = scratch.shortest_spur_path(graph, source, target)? else {
         return Ok(Vec::new());
     };

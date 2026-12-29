@@ -1,6 +1,6 @@
 //! Programmable edge-construction & message-passing kernel IR, flat stack-VM bytecode compiler,
 //! runtime WGSL shader source generator, [`NodeFeatureTable`], [`EdgeFeatureTable`],
-//! [`EdgeKernelSpec`], [`PropagateSpec`], and [`ImplicitGraphSpec`].
+//! [`EdgeKernelSpec`], [`PropagateSpec`], and [`ImplicitFeatureMap`].
 //!
 //! Designed so a single serializable AST ([`KernelExpr`], compilable from Python `@tg.edge_kernel` /
 //! `@tg.message_kernel`, Rust builders, or JSON over C-ABI) executes identically across:
@@ -295,7 +295,10 @@ pub enum EdgeDirectionMode {
 
 /// Complete specification for programmable feature-driven graph construction or edge refinement.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EdgeKernelSpec {
+    #[serde(deserialize_with = "crate::rules::decode_version")]
+    pub ir_version: u16,
     /// Optional early-exit filter predicate (`0.0` = skip pair, non-zero = keep).
     #[serde(default)]
     pub where_expr: Option<KernelExpr>,
@@ -334,6 +337,7 @@ fn default_tile_nodes() -> usize {
 impl EdgeKernelSpec {
     pub fn new(weight_expr: KernelExpr) -> Self {
         Self {
+            ir_version: crate::RULE_IR_VERSION,
             where_expr: None,
             weight_expr,
             edge_attrs: Vec::new(),
@@ -385,7 +389,8 @@ impl EdgeKernelSpec {
     }
 
     pub fn from_json(raw: &str) -> Result<Self> {
-        Ok(serde_json::from_str(raw)?)
+        serde_json::from_str(raw)
+            .map_err(|err| Error::InvalidArgument(format!("invalid rule: {err}")))
     }
 }
 
@@ -449,7 +454,10 @@ pub enum PropagateDirection {
 
 /// Specification for synchronous programmable message passing / generalized semiring (`Graph::propagate`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PropagateSpec {
+    #[serde(deserialize_with = "crate::rules::decode_version")]
+    pub ir_version: u16,
     /// Number of state channels per vertex (`>= 1`; `1` = scalar vector, `C > 1` = multi-channel GNN matrix `num_nodes * C`).
     #[serde(default = "default_one_usize")]
     pub channels: usize,
@@ -495,8 +503,21 @@ fn default_tol() -> f32 {
 }
 
 impl PropagateSpec {
+    /// Clone the rule and execution options without copying any vertex rows.
+    pub fn without_inputs(&self) -> Self {
+        Self {
+            init_state: Vec::new(),
+            node_features: None,
+            active_expr: self.active_expr.clone(),
+            message_expr: self.message_expr.clone(),
+            update_expr: self.update_expr.clone(),
+            ..*self
+        }
+    }
+
     pub fn new(init_state: Vec<f32>, message_expr: KernelExpr) -> Self {
         Self {
+            ir_version: crate::RULE_IR_VERSION,
             channels: 1,
             init_state,
             node_features: None,
@@ -555,7 +576,8 @@ impl PropagateSpec {
     }
 
     pub fn from_json(raw: &str) -> Result<Self> {
-        Ok(serde_json::from_str(raw)?)
+        serde_json::from_str(raw)
+            .map_err(|err| Error::InvalidArgument(format!("invalid rule: {err}")))
     }
 }
 
@@ -572,7 +594,7 @@ pub struct PropagateResult {
     pub residual_l1: f32,
 }
 
-/// Feature transformation applied to factor matrices of an [`ImplicitGraphSpec`].
+/// Feature transformation applied to factor matrices of an implicit graph.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ImplicitFeatureMap {
@@ -602,14 +624,7 @@ impl ImplicitFeatureMap {
 // COLUMNAR FEATURE TABLES (`NodeFeatureTable` & `EdgeFeatureTable`)
 // ============================================================================
 
-/// Serializable sparse CSR columns backing [`NodeFeatureTable::raw_sparse`] across JSON/wire boundaries.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RawSparseColumns {
-    pub num_entities: usize,
-    pub indptr: Vec<i64>,
-    pub indices: Vec<u32>,
-    pub idf_weights: Vec<f32>,
-}
+mod sparse;
 
 /// Multi-modal columnar node feature store backing [`EdgeKernelSpec`] and [`PropagateSpec`].
 ///
@@ -626,11 +641,10 @@ pub struct NodeFeatureTable {
     pub i64_cols: Vec<(String, Vec<i64>)>,
     #[serde(default)]
     pub raw_vectors: Option<(usize, Vec<f32>)>,
-    #[serde(default)]
-    pub raw_sparse: Option<RawSparseColumns>,
     #[serde(skip)]
     pub norm_vectors: Option<Arc<DenseVectorSet>>,
-    #[serde(skip)]
+    /// One owner across local rules, JSON and Flight. Only the incidence columns are sent.
+    #[serde(default, rename = "raw_sparse", with = "sparse")]
     pub sparse_features: Option<Arc<BipartiteFeatureSet>>,
 }
 
@@ -649,81 +663,73 @@ impl NodeFeatureTable {
     }
 
     /// Project a compact subset of rows (`allowed` 0-based vertex IDs) when executing masked operators.
-    pub fn select_rows(&self, allowed: &[u32]) -> Self {
-        let sub_n = allowed.len();
-        let node_names = self.node_names.as_ref().map(|ns| {
-            allowed
-                .iter()
-                .map(|&u| ns.get(u as usize).cloned().unwrap_or_default())
-                .collect()
-        });
-        let f32_cols = self
+    pub fn select_rows(&self, allowed: &[u32]) -> Result<Self> {
+        self.validate_columns()?;
+        if allowed.iter().any(|&u| u as usize >= self.num_nodes) {
+            return Err(Error::InvalidArgument("node outside feature table".into()));
+        }
+        let n = allowed.len();
+        let mut result = Self::new(n);
+        result.node_names = self
+            .node_names
+            .as_ref()
+            .map(|names| allowed.iter().map(|&u| names[u as usize].clone()).collect());
+        result.f32_cols = self
             .f32_cols
             .iter()
             .map(|(name, col)| {
-                let sliced: Vec<f32> = allowed
-                    .iter()
-                    .map(|&u| col.get(u as usize).copied().unwrap_or(0.0))
-                    .collect();
-                (name.clone(), sliced)
+                (
+                    name.clone(),
+                    allowed.iter().map(|&u| col[u as usize]).collect(),
+                )
             })
             .collect();
-        let i64_cols = self
+        result.i64_cols = self
             .i64_cols
             .iter()
             .map(|(name, col)| {
-                let sliced: Vec<i64> = allowed
-                    .iter()
-                    .map(|&u| col.get(u as usize).copied().unwrap_or(0))
-                    .collect();
-                (name.clone(), sliced)
+                (
+                    name.clone(),
+                    allowed.iter().map(|&u| col[u as usize]).collect(),
+                )
             })
             .collect();
-        let raw_vectors = self.raw_vectors.as_ref().map(|(dim, flat)| {
-            let d = *dim;
-            let mut out = Vec::with_capacity(sub_n * d);
+        if let Some((dim, values)) = self.raw_vectors.as_ref() {
+            let size = n
+                .checked_mul(*dim)
+                .ok_or_else(|| Error::InvalidArgument("vector selection overflow".into()))?;
+            let mut flat = Vec::with_capacity(size);
             for &u in allowed {
-                let start = (u as usize) * d;
-                if start + d <= flat.len() {
-                    out.extend_from_slice(&flat[start..(start + d)]);
-                } else {
-                    out.resize(out.len() + d, 0.0);
-                }
+                let start = u as usize * dim;
+                flat.extend_from_slice(&values[start..start + dim]);
             }
-            (d, out)
-        });
-        let raw_sparse = self.raw_sparse.as_ref().map(|sp| {
-            let mut indptr = Vec::with_capacity(sub_n + 1);
-            indptr.push(0_i64);
+            result.raw_vectors = Some((*dim, flat));
+        }
+        if let Some(s) = self.sparse_features.as_ref() {
+            let (ptr, features, idf) = (&s.indptr, &s.indices, &s.idf_weights);
+            let mut indptr = Vec::with_capacity(n + 1);
             let mut indices = Vec::new();
+            indptr.push(0);
             for &u in allowed {
-                let idx = u as usize;
-                if idx + 1 < sp.indptr.len() {
-                    let s = sp.indptr[idx].max(0) as usize;
-                    let e = sp.indptr[idx + 1].max(0) as usize;
-                    if s <= e && e <= sp.indices.len() {
-                        indices.extend_from_slice(&sp.indices[s..e]);
-                    }
-                }
+                let i = u as usize;
+                let range = ptr[i] as usize..ptr[i + 1] as usize;
+                indices.extend_from_slice(features.get(range).ok_or_else(|| {
+                    Error::InvalidArgument("invalid sparse feature range".into())
+                })?);
                 indptr.push(indices.len() as i64);
             }
-            RawSparseColumns {
-                num_entities: sub_n,
+            // A node mask changes the row count, not the entity dictionary.
+            result.sparse_features = Some(Arc::new(BipartiteFeatureSet::new(
+                n,
+                idf.len(),
                 indptr,
                 indices,
-                idf_weights: sp.idf_weights.clone(),
-            }
-        });
-        Self {
-            num_nodes: sub_n,
-            node_names,
-            f32_cols,
-            i64_cols,
-            raw_vectors,
-            raw_sparse,
-            norm_vectors: None,
-            sparse_features: None,
+                idf.clone(),
+                None,
+                None,
+            )?));
         }
+        Ok(result)
     }
 
     pub fn with_node_names(mut self, names: Vec<String>) -> Result<Self> {
@@ -843,17 +849,11 @@ impl NodeFeatureTable {
                 feats.num_nodes, self.num_nodes
             )));
         }
-        self.raw_sparse = Some(RawSparseColumns {
-            num_entities: feats.num_entities,
-            indptr: feats.indptr.clone(),
-            indices: feats.indices.clone(),
-            idf_weights: feats.idf_weights.clone(),
-        });
         self.sparse_features = Some(feats);
         Ok(self)
     }
 
-    /// Ensure `norm_vectors` and `sparse_features` are populated after JSON/wire deserialization.
+    /// Validate the table and prepare normalized vectors after decoding.
     pub fn ensure_derived_caches(&mut self) -> Result<()> {
         if self.norm_vectors.is_none()
             && let Some((dim, ref raw)) = self.raw_vectors
@@ -861,21 +861,7 @@ impl NodeFeatureTable {
         {
             self.norm_vectors = Some(Arc::new(DenseVectorSet::from_flat_f32(raw, dim, None)?));
         }
-        if self.sparse_features.is_none()
-            && let Some(ref rs) = self.raw_sparse
-        {
-            let fs = BipartiteFeatureSet::new(
-                self.num_nodes,
-                rs.num_entities,
-                rs.indptr.clone(),
-                rs.indices.clone(),
-                rs.idf_weights.clone(),
-                None,
-                None,
-            )?;
-            self.sparse_features = Some(Arc::new(fs));
-        }
-        Ok(())
+        self.validate_columns()
     }
 
     /// Convert one or more Arrow [`RecordBatch`]es into a [`NodeFeatureTable`].
@@ -992,9 +978,31 @@ impl EdgeFeatureTable {
         timestamps_ms: Option<&[i64]>,
         batch: Option<&RecordBatch>,
     ) -> Result<Self> {
+        Self::project(num_edges, timestamps_ms, batch, None)
+    }
+
+    pub fn project(
+        num_edges: usize,
+        timestamps_ms: Option<&[i64]>,
+        batch: Option<&RecordBatch>,
+        columns: Option<&std::collections::BTreeSet<&str>>,
+    ) -> Result<Self> {
+        if batch.is_some_and(|b| b.num_rows() != num_edges)
+            || timestamps_ms.is_some_and(|ts| ts.len() != num_edges)
+        {
+            return Err(Error::InvalidArgument(
+                "edge attribute length mismatch".into(),
+            ));
+        }
         let mut f32_cols = Vec::new();
         if let Some(rb) = batch {
             for (idx, field) in rb.schema().fields().iter().enumerate() {
+                if columns.is_some_and(|set| !set.contains(field.name().as_str())) {
+                    continue;
+                }
+                if f32_cols.len() > u16::MAX as usize {
+                    return Err(Error::InvalidArgument("too many edge columns".into()));
+                }
                 let col = rb.column(idx).as_ref();
                 match field.data_type() {
                     DataType::Float32 | DataType::Float64 => {
@@ -1261,6 +1269,12 @@ pub struct EvalContext<'a> {
 }
 
 impl CompiledExpr {
+    // At most two opcodes per syntax node (Select), plus capacity growth
+    // including the old allocation. A predicate and weight start at 32 each.
+    pub(crate) fn rule_program_bytes(expressions: usize) -> usize {
+        (64 + 6 * expressions) * size_of::<VmInstr>()
+    }
+
     pub fn uses_sparse_features(&self) -> bool {
         self.uses_sparse_features
     }
@@ -1275,12 +1289,14 @@ impl CompiledExpr {
         nodes: Option<&NodeFeatureTable>,
         edges: Option<&EdgeFeatureTable>,
     ) -> Result<Self> {
+        crate::rules::check_expression(expr)?;
         let mut c = Self {
             instrs: Vec::with_capacity(32),
             uses_sparse_features: false,
             uses_dense_vectors: false,
         };
         c.emit(expr, nodes, edges)?;
+        crate::RuleWork::compiled();
         Ok(c)
     }
 
@@ -2045,6 +2061,15 @@ pub struct PackedGpuNodeColumns {
 }
 
 impl PackedGpuNodeColumns {
+    /// Node values, resident timestamps and streamed timestamps use the
+    /// same word order and sign bias for exact signed integer comparisons.
+    pub fn append_i64(words: &mut Vec<u32>, values: &[i64]) {
+        for &value in values {
+            let biased = (value as u64) ^ (1u64 << 63);
+            words.extend_from_slice(&[biased as u32, (biased >> 32) as u32]);
+        }
+    }
+
     pub fn pack(
         nodes: Option<&NodeFeatureTable>,
         num_nodes: usize,
@@ -2080,9 +2105,11 @@ impl PackedGpuNodeColumns {
         let deg_offset = flat_f32.len() as u32;
         if let Some((out_d, in_d, out_ws)) = deg_stats {
             for v in 0..num_nodes {
-                flat_f32.push(out_d[v] as f32);
-                flat_f32.push(in_d[v] as f32);
-                flat_f32.push(out_ws[v]);
+                // Keep the shader's three-word stride when a validated
+                // propagation rule needs only a subset of these columns.
+                flat_f32.push(out_d.get(v).copied().unwrap_or(0) as f32);
+                flat_f32.push(in_d.get(v).copied().unwrap_or(0) as f32);
+                flat_f32.push(out_ws.get(v).copied().unwrap_or(0.));
             }
         }
         let vec_offset = flat_f32.len() as u32;
@@ -2097,20 +2124,12 @@ impl PackedGpuNodeColumns {
         let mut flat_i64_u32x2 = Vec::with_capacity((ni * num_nodes * 2 + ts_len).max(2));
         if let Some(nt) = nodes {
             for (_, col) in &nt.i64_cols {
-                for &v in &col[..num_nodes] {
-                    let biased = (v as u64) ^ (1_u64 << 63);
-                    flat_i64_u32x2.push(biased as u32);
-                    flat_i64_u32x2.push((biased >> 32) as u32);
-                }
+                Self::append_i64(&mut flat_i64_u32x2, &col[..num_nodes]);
             }
         }
         let edge_ts_offset = flat_i64_u32x2.len() as u32;
         if let Some(ts_slice) = edge_timestamps_ms {
-            for &ts in ts_slice {
-                let biased = (ts as u64) ^ (1_u64 << 63);
-                flat_i64_u32x2.push(biased as u32);
-                flat_i64_u32x2.push((biased >> 32) as u32);
-            }
+            Self::append_i64(&mut flat_i64_u32x2, ts_slice);
         }
         if flat_i64_u32x2.is_empty() {
             flat_i64_u32x2.extend_from_slice(&[0, 0]);
@@ -2174,7 +2193,14 @@ fn tg_i64_sub_f32(a_lo: u32, a_hi: u32, b_lo: u32, b_hi: u32) -> f32 {
 }
 
 fn tg_i64_to_f32(lo: u32, hi: u32) -> f32 {
-    let raw_hi: i32 = bitcast<i32>(hi ^ 0x80000000u);
+    let raw_hi = hi ^ 0x80000000u;
+    if ((raw_hi & 0x80000000u) != 0u) {
+        // Take the magnitude before rounding. For -1 the separate signed
+        // high word and low word would round to -2^32 and +2^32.
+        let low = (~lo) + 1u;
+        let high = (~raw_hi) + select(0u, 1u, low == 0u);
+        return -(f32(high) * 4294967296.0 + f32(low));
+    }
     return f32(raw_hi) * 4294967296.0 + f32(lo);
 }
 

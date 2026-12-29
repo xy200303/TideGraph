@@ -4,6 +4,7 @@ use rayon::prelude::*;
 use roaring::RoaringBitmap;
 use tg_core::{EntityTileShard, Error, Result};
 
+use tg_backend::build::{BufferLease, BufferPeak};
 use tg_backend::{TopKHeapWorkspace, update_row_topk_heap_inplace};
 
 /// Compute the lossless weighted prefix length `p` (`0..=row.len()`) for a rarity-sorted row.
@@ -91,7 +92,7 @@ struct FlatPrefixInvertedIndex {
 impl FlatPrefixInvertedIndex {
     fn build(incoming: &EntityTileShard, idf_weights: &[f32], threshold_tau: f32) -> Self {
         let num_entities = incoming.num_entities;
-        let mut counts = vec![0_usize; num_entities];
+        let mut indptr = vec![0_usize; num_entities + 1];
 
         for row_idx in 0..incoming.num_nodes {
             let row = incoming.row_entities(row_idx);
@@ -102,20 +103,14 @@ impl FlatPrefixInvertedIndex {
                 threshold_tau,
             );
             for &eid in &row[..p_len] {
-                counts[eid as usize] += 1;
+                indptr[eid as usize + 1] += 1;
             }
         }
 
-        let mut indptr = Vec::with_capacity(num_entities + 1);
-        indptr.push(0_usize);
-        let mut total = 0_usize;
-        for &c in &counts {
-            total += c;
-            indptr.push(total);
+        for i in 0..num_entities {
+            indptr[i + 1] += indptr[i];
         }
-
-        let mut write_cursor = indptr[..num_entities].to_vec();
-        let mut postings = vec![0_u32; total];
+        let mut postings = vec![0_u32; indptr[num_entities]];
 
         for row_idx in 0..incoming.num_nodes {
             let row = incoming.row_entities(row_idx);
@@ -126,12 +121,16 @@ impl FlatPrefixInvertedIndex {
                 threshold_tau,
             );
             for &eid in &row[..p_len] {
-                let slot = write_cursor[eid as usize];
-                postings[slot] = row_idx as u32;
-                write_cursor[eid as usize] = slot + 1;
+                let slot = &mut indptr[eid as usize];
+                postings[*slot] = row_idx as u32;
+                *slot += 1;
             }
         }
 
+        // Each start cursor now points to its row end, including empty rows.
+        // Shift those ends back into CSR position without a second cursor array.
+        indptr.copy_within(..num_entities, 1);
+        indptr[0] = 0;
         Self { indptr, postings }
     }
 
@@ -142,18 +141,24 @@ impl FlatPrefixInvertedIndex {
     }
 }
 
-struct WorkerScratch {
+struct WorkerScratch<'a> {
     seen_epoch: Vec<u32>,
     candidates: Vec<u32>,
     epoch: u32,
+    _live: BufferLease<'a>,
 }
 
-impl WorkerScratch {
-    fn new(num_incoming_nodes: usize) -> Self {
+impl<'a> WorkerScratch<'a> {
+    fn new(num_incoming_nodes: usize, active: &'a BufferPeak) -> Self {
+        let seen_epoch = vec![0_u32; num_incoming_nodes];
+        // An epoch admits each destination at most once, even for a hot feature.
+        let candidates = Vec::with_capacity(num_incoming_nodes);
+        let bytes = (seen_epoch.capacity() + candidates.capacity()) * size_of::<u32>();
         Self {
-            seen_epoch: vec![0_u32; num_incoming_nodes],
-            candidates: Vec::with_capacity(256),
+            seen_epoch,
+            candidates,
             epoch: 0,
+            _live: active.hold(bytes),
         }
     }
 
@@ -193,15 +198,16 @@ pub fn jaccard_topk_cpu_simd_inplace(
     let anchor_start_id = anchor_shard.start_node_id;
     let incoming_start_id = incoming_shard.start_node_id;
     let num_incoming = incoming_shard.num_nodes;
-
+    let active = BufferPeak::default();
     let (entries, lengths) = workspace.row_slices_mut();
 
     entries
         .par_chunks_mut(top_k)
         .zip(lengths.par_iter_mut())
         .enumerate()
+        .with_min_len(32)
         .for_each_init(
-            || WorkerScratch::new(num_incoming),
+            || WorkerScratch::new(num_incoming, &active),
             |scratch, (local_a, (row_heap, row_len))| {
                 let row_a = anchor_shard.row_entities(local_a);
                 let w_a = anchor_shard.node_weight_sums[local_a];
@@ -280,6 +286,11 @@ pub fn jaccard_topk_cpu_simd_inplace(
             },
         );
 
+    workspace.record_kernel_scratch(
+        inv_index.indptr.capacity() * size_of::<usize>()
+            + inv_index.postings.capacity() * size_of::<u32>()
+            + active.peak_bytes(),
+    );
     Ok(())
 }
 

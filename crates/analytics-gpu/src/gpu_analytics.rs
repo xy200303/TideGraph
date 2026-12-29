@@ -6,10 +6,12 @@
 //! - High-degree hubs (`degree >= 64`) execute in dedicated 64-thread cooperative workgroups with
 //!   strided coalesced edge loads and shared-memory tree reduction.
 
+pub(crate) mod memory;
+use memory::Upload;
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use tg_backend::{HitsResult, PageRankResult, UNREACHABLE_HOP, compact_labels_inplace};
+use tg_backend::{HitsResult, PageRankResult, UNREACHABLE_HOP};
 use tg_core::{CsrGraph, Error, Result};
 use tg_kernels_gpu::gpu_wgpu::{WgpuSharedContext, shared_wgpu_context};
 use wgpu::util::DeviceExt;
@@ -40,6 +42,7 @@ pub(crate) fn dispatch_workgroups_2d(total_wgs: u32) -> (u32, u32) {
 
 /// Cached VRAM representation of a [`CsrGraph`] stored inside `Graph`'s [`tg_model::BackendCache`].
 pub struct GpuCsrHandle {
+    host_budget: Arc<tg_core::ResourceBudget>,
     ctx: Arc<WgpuSharedContext>,
     /// Number of vertices $N$.
     pub num_nodes: usize,
@@ -65,6 +68,8 @@ pub struct GpuCsrHandle {
     sssp_hub_pipeline: wgpu::ComputePipeline,
     sv_hook_pipeline: wgpu::ComputePipeline,
     sv_jump_pipeline: wgpu::ComputePipeline,
+    // Drop after the last buffer and pipeline in the shared handle.
+    _quota: memory::Cached,
 }
 
 impl std::fmt::Debug for GpuCsrHandle {
@@ -358,7 +363,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var pos: u32 = s; pos < e; pos = pos + 1u) {
         let du = dist_in[csc_srcs[pos]];
         let cand = du + csc_w[pos];
-        if (cand + 1e-7 < best) {
+        if (cand < best) {
             best = cand;
             improved = true;
         }
@@ -427,7 +432,7 @@ fn main(
     workgroupBarrier();
     if (lid.x == 0u && valid) {
         let best = min(wg_best[0], wg_best[1]);
-        if (best + 1e-7 < prev_best) {
+        if (best < prev_best) {
             dist_out[v] = best;
             atomicStore(&changed_flag[0], 1u);
         } else {
@@ -507,36 +512,56 @@ impl GpuCsrHandle {
             return Err(Error::BackendUnsupported {
                 backend: "gpu".into(),
                 algorithm: "upload_csr".into(),
-                reason: "single VRAM CSR buffer exceeds 4B edges; use scan_graphar out-of-core GPU streaming".into(),
+                reason: "single VRAM CSR buffer exceeds 4B edges; use import_graphar with mode=lazy for out-of-core GPU streaming".into(),
             });
         }
         let ctx = shared_wgpu_context()?;
         let device = &ctx.device;
         let n = graph.num_nodes;
 
-        let out_weight_sums: Vec<f32> = (0..n)
-            .map(|u| {
-                let s = graph.indptr[u] as usize;
-                let e = graph.indptr[u + 1] as usize;
-                graph.weights[s..e].iter().copied().sum::<f32>()
-            })
-            .collect();
+        Upload::check_shape(&ctx, n, graph.num_edges())?;
+        let csc = graph.incoming_csc()?;
+        let out_hubs = graph
+            .indptr
+            .windows(2)
+            .filter(|w| w[1] - w[0] >= i64::from(HUB_DEGREE_THRESHOLD))
+            .count();
+        let in_hubs = csc
+            .in_degrees
+            .iter()
+            .filter(|&&d| d >= HUB_DEGREE_THRESHOLD)
+            .count();
+        let quota = Upload::begin(
+            &ctx,
+            graph.resource_budget(),
+            n,
+            graph.num_edges(),
+            out_hubs,
+            in_hubs,
+        )?;
+        let mut out_weight_sums = memory::staging(n)?;
+        let mut csr_indptr_u32 = memory::staging(n + 1)?;
+        let mut csc_indptr_u32 = memory::staging(n + 1)?;
+        let mut csr_hub_vids = memory::staging(out_hubs)?;
+        let mut csc_hub_vids = memory::staging(in_hubs)?;
+        for u in 0..n {
+            let start = graph.indptr[u] as usize;
+            let end = graph.indptr[u + 1] as usize;
+            out_weight_sums.push(graph.weights[start..end].iter().copied().sum::<f32>());
+            csr_indptr_u32.push(start as u32);
+            csc_indptr_u32.push(csc.indptr[u] as u32);
+            if end - start >= HUB_DEGREE_THRESHOLD as usize {
+                csr_hub_vids.push(u as u32);
+            }
+            if csc.in_degrees[u] >= HUB_DEGREE_THRESHOLD {
+                csc_hub_vids.push(u as u32);
+            }
+        }
+        csr_indptr_u32.push(graph.num_edges() as u32);
+        csc_indptr_u32.push(graph.num_edges() as u32);
 
-        let csr_indptr_u32: Vec<u32> = graph.indptr.iter().map(|&x| x as u32).collect();
-        let csr_hub_vids: Vec<u32> = (0..n)
-            .filter(|&u| (csr_indptr_u32[u + 1] - csr_indptr_u32[u]) >= HUB_DEGREE_THRESHOLD)
-            .map(|u| u as u32)
-            .collect();
-
-        let csc = graph.incoming_csc();
-        let csc_indptr_u32: Vec<u32> = csc.indptr.iter().map(|&x| x as u32).collect();
-        let csc_hub_vids: Vec<u32> = (0..n)
-            .filter(|&v| (csc_indptr_u32[v + 1] - csc_indptr_u32[v]) >= HUB_DEGREE_THRESHOLD)
-            .map(|v| v as u32)
-            .collect();
-
-        let mut csc_raw_w = Vec::with_capacity(csc.edge_ids.len());
-        let mut csc_norm_w = Vec::with_capacity(csc.edge_ids.len());
+        let mut csc_raw_w = memory::staging(csc.edge_ids.len())?;
+        let mut csc_norm_w = memory::staging(csc.edge_ids.len())?;
         for (&src_u32, &eid) in csc.srcs.iter().zip(csc.edge_ids.iter()) {
             let rw = graph.weights[eid];
             csc_raw_w.push(rw);
@@ -544,68 +569,26 @@ impl GpuCsrHandle {
             csc_norm_w.push(if ow > 0.0 { rw / ow } else { 0.0 });
         }
 
-        let non_empty_u32 = |v: &[u32]| -> Vec<u32> {
-            if v.is_empty() {
-                vec![0_u32]
-            } else {
-                v.to_vec()
-            }
-        };
-        let non_empty_f32 = |v: &[f32]| -> Vec<f32> {
-            if v.is_empty() {
-                vec![0.0_f32]
-            } else {
-                v.to_vec()
-            }
-        };
+        let csr_indptr_buf = crate::upload_topology(device, "csr_indptr", &csr_indptr_u32);
+        let csr_indices_buf = crate::upload_topology(device, "csr_indices", &graph.indices);
+        let csr_weights_buf = crate::upload_topology(device, "csr_weights", &graph.weights);
+        let csr_hub_vids_buf = crate::upload_topology(device, "csr_hub_vids", &csr_hub_vids);
+        let csc_indptr_buf = crate::upload_topology(device, "csc_indptr", &csc_indptr_u32);
+        let csc_srcs_buf = crate::upload_topology(device, "csc_srcs", &csc.srcs);
+        let csc_raw_w_buf = crate::upload_topology(device, "csc_raw_w", &csc_raw_w);
+        let csc_norm_w_buf = crate::upload_topology(device, "csc_norm_w", &csc_norm_w);
+        let csc_hub_vids_buf = crate::upload_topology(device, "csc_hub_vids", &csc_hub_vids);
 
-        let csr_indptr_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("csr_indptr"),
-            contents: bytemuck::cast_slice(&non_empty_u32(&csr_indptr_u32)),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
-        let csr_indices_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("csr_indices"),
-            contents: bytemuck::cast_slice(&non_empty_u32(&graph.indices)),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
-        let csr_weights_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("csr_weights"),
-            contents: bytemuck::cast_slice(&non_empty_f32(&graph.weights)),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
-        let csr_hub_vids_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("csr_hub_vids"),
-            contents: bytemuck::cast_slice(&non_empty_u32(&csr_hub_vids)),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
-
-        let csc_indptr_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("csc_indptr"),
-            contents: bytemuck::cast_slice(&non_empty_u32(&csc_indptr_u32)),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
-        let csc_srcs_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("csc_srcs"),
-            contents: bytemuck::cast_slice(&non_empty_u32(&csc.srcs)),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
-        let csc_raw_w_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("csc_raw_w"),
-            contents: bytemuck::cast_slice(&non_empty_f32(&csc_raw_w)),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
-        let csc_norm_w_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("csc_norm_w"),
-            contents: bytemuck::cast_slice(&non_empty_f32(&csc_norm_w)),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
-        let csc_hub_vids_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("csc_hub_vids"),
-            contents: bytemuck::cast_slice(&non_empty_u32(&csc_hub_vids)),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
-
+        drop((
+            csr_indptr_u32,
+            csc_indptr_u32,
+            csr_hub_vids,
+            csc_hub_vids,
+            csc_raw_w,
+            csc_norm_w,
+            csc,
+        ));
+        let quota = quota.finish()?;
         let make_pipe = |label: &str, wgsl: &str| {
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(label),
@@ -633,10 +616,12 @@ impl GpuCsrHandle {
         Ok(Arc::new(Self {
             ctx,
             num_nodes: n,
+            host_budget: Arc::clone(graph.resource_budget()),
             num_edges: graph.num_edges(),
             out_weight_sums,
-            csr_hub_count: csr_hub_vids.len() as u32,
-            csc_hub_count: csc_hub_vids.len() as u32,
+            _quota: quota,
+            csr_hub_count: out_hubs as u32,
+            csc_hub_count: in_hubs as u32,
             csr_indptr_buf,
             csr_indices_buf,
             csr_weights_buf,
@@ -861,12 +846,22 @@ impl GpuCsrHandle {
         let n = self.num_nodes;
         if n == 0 {
             return Ok(PageRankResult {
-                scores: Vec::new(),
+                scores: Default::default(),
                 iterations: 0,
                 residual_l1: 0.0,
             });
         }
+        let output = self.host_budget.reserve_output::<f32>(n)?;
 
+        let _workspace = self.spmv_quota(
+            if seeds_opt.is_some() {
+                "ppr"
+            } else {
+                "pagerank"
+            },
+            seeds_opt.is_some(),
+            false,
+        )?;
         let tp_vec: Option<Vec<f32>> = match seeds_opt {
             None => None,
             Some(seeds) => {
@@ -923,7 +918,7 @@ impl GpuCsrHandle {
         }
 
         Ok(PageRankResult {
-            scores: cur,
+            scores: output.into_buffer(cur)?,
             iterations,
             residual_l1: residual,
         })
@@ -934,11 +929,13 @@ impl GpuCsrHandle {
         let n = self.num_nodes;
         if n == 0 {
             return Ok(PageRankResult {
-                scores: Vec::new(),
+                scores: Default::default(),
                 iterations: 0,
                 residual_l1: 0.0,
             });
         }
+        let output = self.host_budget.reserve_output::<f32>(n)?;
+        let _workspace = self.spmv_quota("eigenvector", false, false)?;
         let init = 1.0 / (n as f32).sqrt();
         let mut cur = vec![init; n];
         let mut iterations = 0_u32;
@@ -950,7 +947,7 @@ impl GpuCsrHandle {
             if norm_sq <= 1e-24 {
                 next.fill(0.0);
                 return Ok(PageRankResult {
-                    scores: next,
+                    scores: output.into_buffer(next)?,
                     iterations: iter + 1,
                     residual_l1: 0.0,
                 });
@@ -972,7 +969,7 @@ impl GpuCsrHandle {
         }
 
         Ok(PageRankResult {
-            scores: cur,
+            scores: output.into_buffer(cur)?,
             iterations,
             residual_l1: residual,
         })
@@ -994,11 +991,13 @@ impl GpuCsrHandle {
         let n = self.num_nodes;
         if n == 0 {
             return Ok(PageRankResult {
-                scores: Vec::new(),
+                scores: Default::default(),
                 iterations: 0,
                 residual_l1: 0.0,
             });
         }
+        let output = self.host_budget.reserve_output::<f32>(n)?;
+        let _workspace = self.spmv_quota("katz", false, false)?;
         let mut cur = vec![0.0_f32; n];
         let mut iterations = 0_u32;
         let mut residual = f32::MAX;
@@ -1026,7 +1025,7 @@ impl GpuCsrHandle {
         }
 
         Ok(PageRankResult {
-            scores: cur,
+            scores: output.into_buffer(cur)?,
             iterations,
             residual_l1: residual,
         })
@@ -1037,12 +1036,14 @@ impl GpuCsrHandle {
         let n = self.num_nodes;
         if n == 0 {
             return Ok(HitsResult {
-                hubs: Vec::new(),
-                authorities: Vec::new(),
+                hubs: Default::default(),
+                authorities: Default::default(),
                 iterations: 0,
                 residual_l1: 0.0,
             });
         }
+        let mut quota = self.host_budget.reserve_output::<[f32; 2]>(n)?;
+        let _workspace = self.spmv_quota("hits", false, true)?;
         let init = 1.0 / (n as f32).sqrt();
         let mut hubs = vec![init; n];
         let mut auth = vec![init; n];
@@ -1075,8 +1076,8 @@ impl GpuCsrHandle {
         }
 
         Ok(HitsResult {
-            hubs,
-            authorities: auth,
+            hubs: quota.take_buffer(hubs)?,
+            authorities: quota.take_buffer(auth)?,
             iterations,
             residual_l1: residual,
         })
@@ -1091,6 +1092,9 @@ impl GpuCsrHandle {
                 source, n
             )));
         }
+        let _workspace = (n > 1 && self.num_edges > 0)
+            .then(|| self.frontier_quota("bfs", 2, false))
+            .transpose()?;
         let mut init_dist = vec![UNREACHABLE_HOP; n];
         init_dist[source as usize] = 0;
         if n <= 1 || self.num_edges == 0 {
@@ -1268,6 +1272,9 @@ impl GpuCsrHandle {
                 ));
             }
         }
+        let _workspace = (n > 1 && self.num_edges > 0)
+            .then(|| self.frontier_quota("sssp", 2, true))
+            .transpose()?;
         let mut init_dist = vec![f32::INFINITY; n];
         init_dist[source as usize] = 0.0;
         if n <= 1 || self.num_edges == 0 {
@@ -1442,6 +1449,9 @@ impl GpuCsrHandle {
         if n == 0 {
             return Ok(Vec::new());
         }
+        let _workspace = (self.num_edges > 0)
+            .then(|| self.frontier_quota("wcc", 1, true))
+            .transpose()?;
         let init_parents: Vec<u32> = (0..n as u32).collect();
         if self.num_edges == 0 {
             return Ok(init_parents);
@@ -1456,6 +1466,7 @@ impl GpuCsrHandle {
             contents: bytemuck::cast_slice(&init_parents),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         });
+        drop(init_parents);
         let params = FrontierParams {
             num_nodes: n as u32,
             cur_depth: 0,
@@ -1492,7 +1503,8 @@ impl GpuCsrHandle {
         let (wx, wy) = dispatch_threads_2d(n, 64);
         let jump_rounds = ((n as f32).log2().ceil() as usize).max(2);
 
-        for _round in 0..32 {
+        // Every successful hook strictly lowers a parent. An iteration cap can silently split a component.
+        loop {
             let flag_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("sv_flag"),
                 contents: bytemuck::bytes_of(&0_u32),
@@ -1546,7 +1558,7 @@ impl GpuCsrHandle {
             queue.submit(Some(enc.finish()));
 
             let changed = read_back_u32(device, &flag_stage)?;
-            if changed.first().copied().unwrap_or(0) == 0 {
+            if !tg_backend::wcc::changed(&changed)? {
                 break;
             }
         }
@@ -1564,14 +1576,7 @@ impl GpuCsrHandle {
         queue.submit(Some(enc.finish()));
 
         let mut parents = read_back_u32(device, &out_stage)?;
-        for u in 0..n {
-            let mut r = parents[u];
-            while parents[r as usize] != r {
-                r = parents[r as usize];
-            }
-            parents[u] = r;
-        }
-        compact_labels_inplace(&mut parents);
+        tg_backend::wcc::compact(&mut parents, &Default::default())?;
         Ok(parents)
     }
 }

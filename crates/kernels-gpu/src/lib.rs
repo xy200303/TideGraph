@@ -16,9 +16,7 @@ pub use gpu_cuda::{
     cosine_knn_topk_gpu_cuda_ptx_inplace, has_cuda_device, jaccard_topk_gpu_cuda_ptx_inplace,
     minhash_topk_gpu_cuda_ptx_inplace, shared_cuda_context,
 };
-pub use gpu_custom::{
-    custom_edge_kernel_tile_gpu_cuda_inplace, custom_edge_kernel_tile_gpu_wgpu_inplace,
-};
+pub use gpu_custom::prepare_edge_tile_gpu_wgpu;
 pub use gpu_wgpu::{
     MAX_GPU_TOPK, WgpuSharedContext, cosine_knn_f16_topk_gpu_wgpu_inplace,
     cosine_knn_topk_gpu_wgpu_inplace, has_gpu_wgpu_adapter, jaccard_topk_gpu_wgpu_inplace,
@@ -42,7 +40,13 @@ impl KernelPlugin for WgpuKernelPlugin {
         shared_wgpu_context().map(|_| ()).map_err(|e| e.to_string())
     }
 
-    fn supports_kernel(&self, _op: KernelOp) -> Support {
+    fn supports_kernel(&self, op: KernelOp) -> Support {
+        if matches!(op, KernelOp::StreamEdgeKernel | KernelOp::StreamRuleBlocks) {
+            return Support::None("no device admission for streamed edge rules");
+        }
+        if op == KernelOp::MapEdges {
+            return Support::None("no native WGPU edge refinement");
+        }
         Support::Full
     }
 
@@ -97,25 +101,12 @@ impl KernelPlugin for WgpuKernelPlugin {
         cosine_knn_f16_topk_gpu_wgpu_inplace(anchor_vecs, incoming_vecs, threshold_tau, workspace)
     }
 
-    fn custom_edge_kernel_tile(
-        &self,
-        nodes: &NodeFeatureTable,
-        spec: &EdgeKernelSpec,
-        anchor_start: usize,
-        anchor_count: usize,
-        incoming_start: usize,
-        incoming_count: usize,
-        workspace: &mut TopKHeapWorkspace,
-    ) -> Result<()> {
-        custom_edge_kernel_tile_gpu_wgpu_inplace(
-            nodes,
-            spec,
-            anchor_start,
-            anchor_count,
-            incoming_start,
-            incoming_count,
-            workspace,
-        )
+    fn prepare_edge_tile<'a>(
+        &'a self,
+        nodes: &'a NodeFeatureTable,
+        spec: &'a EdgeKernelSpec,
+    ) -> Result<tg_backend::EdgeTile<'a>> {
+        prepare_edge_tile_gpu_wgpu(nodes, spec)
     }
 }
 
@@ -136,8 +127,14 @@ impl KernelPlugin for CudaKernelPlugin {
         shared_cuda_context().map(|_| ()).map_err(|e| e.to_string())
     }
 
-    fn supports_kernel(&self, _op: KernelOp) -> Support {
-        Support::Full
+    fn supports_kernel(&self, op: KernelOp) -> Support {
+        match op {
+            KernelOp::MapEdges => Support::None("no native CUDA edge refinement"),
+            KernelOp::CustomEdgeKernel
+            | KernelOp::StreamEdgeKernel
+            | KernelOp::StreamRuleBlocks => Support::None("no native CUDA custom edge kernel"),
+            KernelOp::Jaccard | KernelOp::MinHash | KernelOp::CosineKnn => Support::Full,
+        }
     }
 
     fn max_top_k(&self) -> usize {
@@ -192,27 +189,6 @@ impl KernelPlugin for CudaKernelPlugin {
             anchor_vecs,
             incoming_vecs,
             threshold_tau,
-            workspace,
-        )
-    }
-
-    fn custom_edge_kernel_tile(
-        &self,
-        nodes: &NodeFeatureTable,
-        spec: &EdgeKernelSpec,
-        anchor_start: usize,
-        anchor_count: usize,
-        incoming_start: usize,
-        incoming_count: usize,
-        workspace: &mut TopKHeapWorkspace,
-    ) -> Result<()> {
-        custom_edge_kernel_tile_gpu_cuda_inplace(
-            nodes,
-            spec,
-            anchor_start,
-            anchor_count,
-            incoming_start,
-            incoming_count,
             workspace,
         )
     }
