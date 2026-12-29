@@ -4,7 +4,7 @@ description: TideGraph（汐图）Rust 核心引擎、C-ABI 跨语言边界与 G
 
 # TideGraph (汐图) — AGENTS.md
 
-TideGraph 是以 **Rust** 为原生核心（`Cargo Workspace`）、通过纯 C 接口（`include/tidegraph.h` + `Arrow C Data Interface`）向 **Go、Python、C++** 等多语言提供 SDK 的超大规模流式构图与复杂图计算库。所有在此仓库编写代码、重构或撰写文档的 Agent 与开发者必须遵守以下规则。完整设计见 `docs/技术调研与架构设计.md`。
+TideGraph 是以 **Rust** 为原生核心（`Cargo Workspace`）、通过纯 C 接口（`include/tidegraph.h` + `Arrow C Data Interface`）向 **Go、Python、C++** 等多语言提供 SDK 的超大规模流式构图与复杂图计算库。所有在此仓库编写代码、重构或撰写文档的 Agent 与开发者必须遵守以下规则。设计入口见 [整体架构](docs/README.md)，新增文件前核对[目录规范和目标树](docs/项目目录与模块依赖.md#目录组织规范)。
 
 ## 1. 架构与安全五条红线（不可违背）
 
@@ -38,28 +38,44 @@ TideGraph/
 │   ├── tidegraph/              # [pkg: tidegraph] 唯一对外 Rust 顶层门面 (`use tidegraph as tg;`)
 │   ├── core/                   # [pkg: tg-core] 基础类型、Arrow CSR (`petgraph::visit` 零拷贝适配)、IDF 编码、CSV/GraphAr/mmap 读写
 │   ├── model/                  # [pkg: tg-model] GraphView、Fragment、Schema、后端缓存
+│   ├── statistics/            # [pkg: tg-statistics] 统计模型、参数及结果契约
+│   ├── statistics-cpu/        # [pkg: tg-statistics-cpu] CPU 统计求解与数值核
 │   ├── backend/                # [pkg: tg-backend] 算子契约、能力声明、引擎注册与路由
 │   ├── kernels-cpu/            # [pkg: tg-kernels-cpu] CPU 构图核
 │   ├── kernels-gpu/            # [pkg: tg-kernels-gpu] 物理 GPU 构图核
 │   ├── analytics-cpu/          # [pkg: tg-analytics-cpu] CPU 图分析与核外算子
 │   ├── analytics-gpu/          # [pkg: tg-analytics-gpu] GPU 图分析与核外算子
 │   ├── distributed/            # [pkg: tg-distributed] 分区、交换、归约、集群插件
-│   ├── runtime/                # [pkg: tg-runtime] 双态 Graph 句柄、插件注册表路由、Ping-Pong 核外流、断点续算
+│   ├── runtime/                # [pkg: tg-runtime] 图句柄、执行计划、工作区、断点和图学习批次
 │   ├── server/                 # [pkg: tg-server] 轻量分布式工作节点守护程序 `tidegraphd`
 │   └── ffi/                    # [pkg: tg-ffi] `extern "C"` 导出层，编译产出 libtidegraph(.dll/.so/.a)
 ├── sdks/
 │   ├── go/                     # cgo 本地嵌入绑定 + 纯 Go (CGO_ENABLED=0) 远程集群客户端
 │   ├── python/                 # PyO3 + maturin 绑定 (`import tidegraph as tg`) 及外部引擎插件桥 (如 GraphScope)
 │   └── cpp/                    # C++20 头文件库 + CMake 包 (`tidegraph/tidegraph.hpp`，目标 `tidegraph::tidegraph`)
-├── tests/                      # parity/ (跨后端一致性测试) & ffi_smoke/ (多语言边界测试)
-└── benchmarks/                 # 构图吞吐、内存水位与跨引擎对比压测
+├── tests/                      # parity/、ffi_smoke/、learning/ 与 fixtures/
+├── benchmarks/                 # 独立 Cargo 工程、样本与复现脚本，生产包不得反向依赖
+├── proto/                      # gRPC 契约
+├── scripts/                    # 架构、ABI、版本与发布检查
+├── docs/                       # 设计、迁移与验收记录
+├── website/                    # 独立站点
+└── deploy/                     # 部署配置
 ```
 
-Crate 依赖从上到下，允许跨层引用下游的公共类型。
+直接依赖以[逐包依赖表](docs/项目目录与模块依赖.md#生产包依赖)为准。`tg-backend` 引用 `tg-statistics`，`tg-analytics-cpu` 通过 `tg-statistics-cpu` 调用求解器。其余主路径如下。
 
 `tidegraph / tg-server / tg-ffi` → `tg-distributed` → `tg-runtime` → `tg-analytics-{cpu,gpu}`、`tg-kernels-{cpu,gpu}` → `tg-backend` → `tg-model` → `tg-core`。GPU 分析可复用 GPU 构图的设备上下文。两组 kernels 只处理内存或显存数据，禁止访问文件、环境变量或网络。
 
 算子分派与磁盘内存边界见 [ADR 0002](docs/adr/0002-operator-dispatch-and-memory.md)。分块核禁止调用整图导入。需要全量 CSR 的磁盘路径须声明限制、执行预算检查，并测试零预算下的执行行为。
+
+### 2.1 目录与模块组织
+
+- 同一功能的实现、私有类型、单元测试和专用资源放在同一模块边界内。跨包只暴露必要契约，禁止为整理目录增加包、反向依赖或空转发层。
+- **Rust 多文件模块统一采用 `foo/mod.rs`，禁止 `foo.rs` 与同级 `foo/` 并存。** 新增子模块时在同一变更内迁移父入口。单文件叶子保留 `foo.rs`，不为单个文件新建一层目录。规则递归覆盖生产包、测试、示例、Python 的 Rust 绑定和独立评测工程。
+- `lib.rs` 只声明模块、装配并导出公共接口。`main.rs` 只负责进程入口。`mod.rs` 负责声明、受控导出和必要的共享类型。算法、IO、协议编解码、工作区策略和大段测试放到具名文件。默认私有，按需使用 `pub(super)` 或 `pub(crate)`。
+- Cargo 独立测试或示例扩成多文件时用 `tests/foo/main.rs` 或 `examples/foo/main.rs`，普通辅助模块仍用 `mod.rs`。显式挂载的目标同步修改清单。资源目录和 Go、Python、C++ 源码按各自语言组织，禁止用 `#[path]`、`include!` 或重复入口规避规则。
+- 纯搬迁与行为变更分开。同步调整相对资源路径、测试发现、脚本和文档链接，验证导出、特性、测试列表和依赖方向。达到 1,000 物理行的手写源码进入[职责复核清单](docs/大型文件拆分与验收.md#剩余大文件清单)，禁止靠挪入 `mod.rs` 或机械分段销项。
+- 迁移期间只允许[基线](docs/0.6.0阶段验收记录.md#目录与大文件基线)内尚未迁移的旧路径，新代码立即遵守。按 [D0 至 D5](docs/分阶段重构计划.md#目录迁移与自动检查)逐批清零，不得扩大例外范围。
 
 ## 3. 跨语言命名规范
 
@@ -106,9 +122,10 @@ pub extern "C" fn tg_scan_ipc(
 ## 4. 质量门禁与注释要求
 
 - **提交前检查**：
+  - 目录与依赖运行 `python scripts/test_check_architecture.py` 和 `python scripts/check_architecture.py`。目录规则接入前按[规范](docs/项目目录与模块依赖.md#目录组织规范)人工核对，接入后 CI 禁止新增违规，发布前必须全量通过。
   - Rust：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`，并确保 `include/tidegraph.h`、`sdks/go/internal/ffi/include/tidegraph.h` 与 `crates/ffi` 的导出逐符号同步（`python scripts/check_abi.py`）。
   - 契约与版本：全仓唯一版本源为根目录 `versions.toml`（统一管理 `core` 与 `sdks.python` / `sdks.go` / `sdks.cpp`，支持统一升版或单 SDK 独立升版），变更版本号通过 `python scripts/release.py bump ...` 或编辑后执行 `python scripts/release.py sync` 自动同步全仓配置、C 头文件与锁文件；提交前运行 `python scripts/check_versions.py` 与 `python scripts/check_abi.py`（头文件、`tg-ffi` 导出、Go 模块内的头文件副本三者一致），打标签走 `python scripts/release.py tag --apply --push`。
-  - 依赖锁定：根 `Cargo.lock` 与 `sdks/python/Cargo.lock` 均需提交，CI 与发布构建一律带 `--locked`；改动依赖后先更新 lock 再提交，否则构建会直接失败。发布版本号变更后同样要刷新 `sdks/python/Cargo.lock`（其中的 path 依赖版本会跟着变）。
+  - 依赖锁定：根 `Cargo.lock`、`sdks/python/Cargo.lock` 与 `benchmarks/Cargo.lock` 均需提交，CI 与发布构建一律带 `--locked`；改动依赖后先更新 lock 再提交，否则构建会直接失败。发布版本号变更后同样要刷新 `sdks/python/Cargo.lock`（其中的 path 依赖版本会跟着变）。
   - Go SDK：`go test -race ./...`；Python SDK：`ruff check`、`pyright`、`pytest`。
 - **跨后端一致性测试（Parity Test）**：每次新增或修改计算核与图分析算子，必须在 `tests/parity/` 下用含超级大户节点的幂律合成数据，断言 CPU 轨、GPU 轨、单机内存、核外双缓冲与分布式后端输出结果一致。
 - **文档与注释文风（说人话）**：只写清楚**设计原因、输入输出与内存所有权约束、边界条件、定量收益（附测试环境条件）**。严禁出现过程稿留痕（如“此前”“已修正”“本次修改”）及空洞套话（如“赋能”“闭环”“抓手”“生态位”“值得注意的是”）。
