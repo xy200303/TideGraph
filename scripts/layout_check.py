@@ -102,8 +102,10 @@ def classify_area(path: PurePosixPath) -> str:
 def is_reparse_or_symlink(path: Path) -> bool:
     try:
         st = os.lstat(path)
-    except OSError:
-        return True
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise RuntimeError(f"cannot stat {path}: {exc}") from exc
     if stat.S_ISLNK(st.st_mode):
         return True
     attrs = getattr(st, "st_file_attributes", 0)
@@ -209,6 +211,86 @@ def strip_rust_non_code(source: str) -> str:
         out.append(ch)
         i += 1
     return "".join(out)
+
+
+_ATTR_PATH_RE = re.compile(
+    r"^\s*(?:::)?\s*(?:r#)?[A-Za-z_][A-Za-z0-9_]*(?:\s*::\s*(?:r#)?[A-Za-z_][A-Za-z0-9_]*)*"
+)
+
+
+def _split_top_level_commas(text: str) -> list[str]:
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for idx, ch in enumerate(text):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            parts.append(text[start:idx])
+            start = idx + 1
+    parts.append(text[start:])
+    return parts
+
+
+def _meta_has_path_redirect(meta: str) -> bool:
+    trimmed = meta.strip()
+    if not trimmed:
+        return False
+    match = _ATTR_PATH_RE.match(trimmed)
+    if not match:
+        return False
+    raw_head = match.group(0).strip()
+    if raw_head.startswith("::"):
+        raw_head = raw_head[2:].lstrip()
+    segments = [seg.strip().removeprefix("r#") for seg in raw_head.split("::") if seg.strip()]
+    rest = trimmed[match.end() :].lstrip()
+    if segments == ["path"] and rest.startswith("="):
+        return True
+    if (
+        segments
+        and segments[-1] == "cfg_attr"
+        and (len(segments) == 1 or segments[0] in ("core", "std"))
+        and rest.startswith("(")
+        and rest.endswith(")")
+    ):
+        args = _split_top_level_commas(rest[1:-1])
+        return any(_meta_has_path_redirect(sub) for sub in args[1:])
+    return False
+
+
+def has_path_attribute(stripped: str) -> bool:
+    """Detect direct `#[path = ...]` and conditional or nested `#[cfg_attr(..., path = ...)]`."""
+    n = len(stripped)
+    i = 0
+    while i < n:
+        if stripped[i] != "#":
+            i += 1
+            continue
+        j = i + 1
+        while j < n and stripped[j].isspace():
+            j += 1
+        if j < n and stripped[j] == "!":
+            j += 1
+            while j < n and stripped[j].isspace():
+                j += 1
+        if j >= n or stripped[j] != "[":
+            i += 1
+            continue
+        depth = 1
+        k = j + 1
+        while k < n and depth > 0:
+            if stripped[k] in "([{":
+                depth += 1
+            elif stripped[k] in ")]}":
+                depth -= 1
+            k += 1
+        body = stripped[j + 1 : k - 1 if depth == 0 else k]
+        if _meta_has_path_redirect(body):
+            return True
+        i = k
+    return False
 
 
 def _expand_member_globs(
@@ -361,8 +443,8 @@ def collect_worktree_files(root: Path, *, use_git: bool = True) -> set[PurePosix
         local_files: list[PurePosixPath] = []
         try:
             entries = sorted(os.scandir(current), key=lambda e: e.name)
-        except OSError:
-            return local_files
+        except OSError as exc:
+            raise RuntimeError(f"cannot scan directory {current}: {exc}") from exc
         for entry in entries:
             if entry.name in SKIP_DIR_NAMES or entry.name.endswith(".egg-info"):
                 continue
@@ -375,8 +457,10 @@ def collect_worktree_files(root: Path, *, use_git: bool = True) -> set[PurePosix
             try:
                 is_dir = entry.is_dir(follow_symlinks=False)
                 is_file = entry.is_file(follow_symlinks=False)
-            except OSError:
+            except FileNotFoundError:
                 continue
+            except OSError as exc:
+                raise RuntimeError(f"cannot inspect {entry_path}: {exc}") from exc
             if is_dir:
                 local_files.extend(scan_dir(entry_path, rel))
             elif is_file:
@@ -419,11 +503,15 @@ def cargo_targets_from_metadata(root: Path, files: Iterable[str | PurePosixPath]
     root = root.resolve()
     file_set = {normalize_rel_path(f) for f in files} if files is not None else collect_worktree_files(root)
     manifests = sorted(p for p in file_set if p.name == "Cargo.toml")
-    parsed = {
-        m: tomllib.loads((root / m.as_posix()).read_text(encoding="utf-8"))
-        for m in manifests
-        if (root / m.as_posix()).is_file()
-    }
+    parsed: dict[PurePosixPath, dict] = {}
+    for m in manifests:
+        manifest_path = root / m.as_posix()
+        if not manifest_path.is_file():
+            continue
+        try:
+            parsed[m] = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            raise RuntimeError(f"failed to read {m.as_posix()}: {exc}") from exc
     manifest_dirs = {m.parent for m in parsed}
     claimed: set[PurePosixPath] = set()
     roots_to_query: list[PurePosixPath] = []
@@ -539,7 +627,10 @@ def collect_git_revision_snapshot(
 
     def read_at_rev(rel_posix: str) -> str:
         if rel_posix not in text_cache:
-            text_cache[rel_posix] = read_raw_bytes(rel_posix).decode("utf-8", errors="replace")
+            try:
+                text_cache[rel_posix] = read_raw_bytes(rel_posix).decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise RuntimeError(f"cannot decode {rel_posix} at {rev} as UTF-8: {exc}") from exc
         return text_cache[rel_posix]
 
     read_at_rev._read_bytes = read_raw_bytes  # type: ignore[attr-defined]
@@ -584,6 +675,17 @@ def scan_layout(
         if tp.name not in ("lib.rs", "main.rs"):
             target_containers.add(tp.parent)
 
+    non_module_containers: set[PurePosixPath] = set(target_containers)
+    for pkg_dir in manifest_dirs:
+        for anc in pkg_dir.parents:
+            if anc != PurePosixPath("."):
+                non_module_containers.add(anc)
+    for tp in target_roots:
+        anchor = tp.parent if tp.name in ("lib.rs", "main.rs") else tp
+        for anc in anchor.parents:
+            if anc != PurePosixPath("."):
+                non_module_containers.add(anc)
+
     issues: list[LayoutIssue] = []
     scoped_files = [p for p in file_list if in_layout_scope(p)]
     scoped_dirs = sorted(d for d in dirs if in_layout_scope(d))
@@ -594,6 +696,12 @@ def scan_layout(
         for parent in p.parents:
             if parent != PurePosixPath(".") and parent not in first_file_in_dir:
                 first_file_in_dir[parent] = p
+
+    first_rs_in_dir: dict[PurePosixPath, PurePosixPath] = {}
+    for rs in scoped_rs:
+        for parent in rs.parents:
+            if parent != PurePosixPath(".") and parent not in first_rs_in_dir:
+                first_rs_in_dir[parent] = rs
 
     files_by_lower: dict[str, list[PurePosixPath]] = {}
     for p in scoped_files:
@@ -732,20 +840,58 @@ def scan_layout(
                         hint="move into src/ or declare an explicit target in Cargo.toml",
                     ))
 
-    if read_text is not None:
-        path_attr_re = re.compile(r"#\s*\[\s*path\s*=")
+    for d in scoped_dirs:
+        if d in direct_rs_by_dir or d not in first_rs_in_dir:
+            continue
+        is_target_root_dir = ((d / "lib.rs") in target_roots) or ((d / "main.rs") in target_roots)
+        if is_target_root_dir or d in non_module_containers or d.with_suffix(".rs") in file_set:
+            continue
+        sample = first_rs_in_dir[d]
+        want = "mod.rs (or main.rs for standalone target)" if d.parent in auto_containers else "mod.rs"
+        issues.append(LayoutIssue(
+            rule="missing_module_root",
+            path=d.as_posix(),
+            related=sample.as_posix(),
+            area=classify_area(d),
+            message=f"Rust directory {d.as_posix()} has descendant modules without {want}",
+            hint=f"add {(d / 'mod.rs').as_posix()} and wire child modules through standard mod declarations",
+        ))
+
+    def _read_checked_text(rel_posix: str) -> str:
+        if read_text is not None:
+            try:
+                content = read_text(rel_posix)
+            except Exception as exc:
+                raise RuntimeError(f"cannot read scanned source {rel_posix}: {exc}") from exc
+            if content is None:
+                raise RuntimeError(f"cannot read scanned source {rel_posix}: content is missing")
+            return content
+        if read_bytes is not None:
+            try:
+                raw = read_bytes(rel_posix)
+            except Exception as exc:
+                raise RuntimeError(f"cannot read scanned source {rel_posix}: {exc}") from exc
+            if raw is None:
+                raise RuntimeError(f"cannot read scanned source {rel_posix}: content is missing")
+            try:
+                return raw.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise RuntimeError(f"cannot decode scanned source {rel_posix} as UTF-8: {exc}") from exc
+        raise ValueError(f"scan_layout requires read_text or read_bytes to inspect {rel_posix}")
+
+    if scoped_rs:
         include_re = re.compile(r"\binclude\s*!")
         inline_mod_re = re.compile(r"\bmod\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\s*\{")
         for rs in scoped_rs:
             rs_posix = rs.as_posix()
-            stripped = strip_rust_non_code(read_text(rs_posix))
-            if path_attr_re.search(stripped):
+            stripped = strip_rust_non_code(_read_checked_text(rs_posix))
+            if has_path_attribute(stripped):
                 issues.append(LayoutIssue(
                     rule="path_attribute_bypass",
                     path=rs_posix,
                     related=None,
                     area=classify_area(rs),
-                    message="uses #[path = ...] to bypass standard module directory layout",
+                    message="uses #[path = ...] or #[cfg_attr(..., path = ...)] to bypass standard module directory layout",
                     hint="place submodules under mod.rs (or target main.rs) and declare `mod foo;`",
                 ))
             if include_re.search(stripped):
@@ -783,11 +929,16 @@ def scan_layout(
             if p.suffix not in LARGE_FILE_EXTS:
                 continue
             p_posix = p.as_posix()
-            line_count = (
-                len(read_bytes(p_posix).splitlines())
-                if read_bytes is not None
-                else len(read_text(p_posix).encode("utf-8").splitlines())  # type: ignore[union-attr]
-            )
+            if read_bytes is not None:
+                try:
+                    raw = read_bytes(p_posix)
+                except Exception as exc:
+                    raise RuntimeError(f"cannot read scanned file {p_posix}: {exc}") from exc
+                if raw is None:
+                    raise RuntimeError(f"cannot read scanned file {p_posix}: content is missing")
+                line_count = len(raw.splitlines())
+            else:
+                line_count = len(_read_checked_text(p_posix).encode("utf-8").splitlines())
             if line_count >= LARGE_FILE_THRESHOLD:
                 large_files.append(LargeFileEntry(
                     path=p_posix,
@@ -811,8 +962,19 @@ def scan_worktree_layout(
 ) -> LayoutScanResult:
     root = root.resolve()
     files = collect_worktree_files(root, use_git=use_git)
-    read_text = lambda rel_posix: (root / rel_posix).read_text(encoding="utf-8", errors="replace")
-    read_bytes = lambda rel_posix: (root / rel_posix).read_bytes()
+
+    def read_text(rel_posix: str) -> str:
+        try:
+            return (root / rel_posix).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise RuntimeError(f"cannot read worktree file {rel_posix}: {exc}") from exc
+
+    def read_bytes(rel_posix: str) -> bytes:
+        try:
+            return (root / rel_posix).read_bytes()
+        except OSError as exc:
+            raise RuntimeError(f"cannot read worktree file {rel_posix}: {exc}") from exc
+
     targets = (
         cargo_targets_from_metadata(root, files)
         if use_cargo_metadata
