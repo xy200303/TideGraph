@@ -15,12 +15,12 @@ use tg_kernels_gpu::gpu_wgpu::{WgpuSharedContext, shared_wgpu_context};
 use wgpu::{Buffer, BufferUsages as Usage, ComputePipeline};
 
 const RESIDENT: &str = concat!(
-    include_str!("triangles/join.wgsl"),
-    include_str!("triangles/resident.wgsl")
+    include_str!("join.wgsl"),
+    include_str!("resident.wgsl")
 );
 const BATCH: &str = concat!(
-    include_str!("triangles/join.wgsl"),
-    include_str!("triangles/batch.wgsl")
+    include_str!("join.wgsl"),
+    include_str!("batch.wgsl")
 );
 
 struct Counters {
