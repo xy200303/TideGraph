@@ -9,9 +9,10 @@ use crate::gpu_propagate::{
     run_propagate_step_on_buffers, state_l1_diff,
 };
 use crate::shard::upload::pointers;
-use tg_backend::{EdgeFeatureTable, OpaqueDeviceShard, PackedGpuNodeColumns, PropagationShardView};
+use tg_backend::{EdgeFeatureTable, OpaqueDeviceShard, PropagationShardView};
 use tg_core::{Error, Result};
 use tg_kernels_gpu::gpu_wgpu::{WgpuSharedContext, shared_wgpu_context};
+use tg_kernels_gpu::rules::PackedGpuNodeColumns;
 use wgpu::BufferUsages as Usage;
 
 struct Job {

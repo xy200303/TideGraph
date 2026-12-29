@@ -1,10 +1,20 @@
 //! Ranking and bridge searches may need the same neighborhood more than once.
 //! Keep short rows inline. Large rows are replayed against the pinned snapshot
 //! so a single hub or a run of parallel edges cannot size the row scratch.
-use super::{
-    AHashMap, CausalTimeOrder, ContextSubgraphOpts, DegreeCache, LocalGraphAccess, Result,
-    RoaringBitmap, edge_allowed_and_decay, node_allowed,
-};
+
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, VecDeque};
+
+use ahash::{AHashMap, AHashSet};
+use roaring::RoaringBitmap;
+
+use super::types::CausalTimeOrder;
+use crate::catalog::DiskGraphCatalog;
+use crate::decode_roaring_bitmap;
+use crate::dynamic::DeltaOverlay;
+use crate::error::{Error, Result};
+use crate::graph::{CsrGraph, type_mask_allows};
+use crate::snapshot::GraphSnapshot;
 
 const INLINE_EDGES: usize = 128;
 
@@ -178,4 +188,558 @@ impl Neighborhood {
         })?;
         Ok(true)
     }
+}
+
+use super::access::{CsrAccess, DeltaAccess, LocalGraphAccess, SnapshotAccess};
+use super::catalog::CatalogAccess;
+use super::compact::{build_empty_context_result, compact_subgraph};
+use super::memory::{self, Buffer};
+use super::selection;
+use super::types::{ContextNode, ContextSubgraphOpts, ContextSubgraphResult};
+
+#[derive(Clone, Copy)]
+pub(super) struct Degree {
+    pub(super) total: u32,
+    pub(super) damping: f32,
+}
+
+impl Degree {
+    pub(super) fn new(total: u32, gamma: f32) -> Self {
+        Self {
+            total,
+            damping: (total as f32 + 1.0).powf(-gamma),
+        }
+    }
+}
+
+pub(super) enum DegreeState {
+    Counting(u32),
+    Ready(Degree),
+}
+
+pub(super) struct DegreeCache {
+    pub(super) gamma: f32,
+    pub(super) nodes: AHashMap<u32, DegreeState>,
+    pub(super) pending: Vec<u32>,
+}
+
+impl DegreeCache {
+    pub(super) fn new(gamma: f32) -> Self {
+        Self {
+            gamma,
+            nodes: AHashMap::new(),
+            pending: Vec::new(),
+        }
+    }
+
+    pub(super) fn request(&mut self, id: u32) {
+        if self.gamma != 0.0
+            && let std::collections::hash_map::Entry::Vacant(slot) = self.nodes.entry(id)
+        {
+            slot.insert(DegreeState::Counting(0));
+            self.pending.push(id);
+        }
+    }
+
+    pub(super) fn fill_with(&mut self, mut lookup: impl FnMut(u32) -> Result<u32>) -> Result<()> {
+        for id in self.pending.drain(..) {
+            let value = Degree::new(lookup(id)?, self.gamma);
+            self.nodes.insert(id, DegreeState::Ready(value));
+        }
+        Ok(())
+    }
+
+    pub(super) fn get(&self, node: u32) -> Result<Degree> {
+        if self.gamma == 0.0 {
+            return Ok(Degree {
+                total: 0,
+                damping: 1.0,
+            });
+        }
+        match self.nodes.get(&node) {
+            Some(DegreeState::Ready(value)) => Ok(*value),
+            _ => Err(Error::Internal("unresolved neighborhood degree".into())),
+        }
+    }
+}
+
+#[inline]
+pub(super) fn node_allowed(
+    u: u32,
+    num_nodes: usize,
+    nt: u16,
+    node_type_mask: u64,
+    roaring: Option<&RoaringBitmap>,
+    is_anchor: bool,
+) -> bool {
+    if (u as usize) >= num_nodes {
+        return false;
+    }
+    if let Some(bm) = roaring
+        && !bm.contains(u)
+    {
+        return false;
+    }
+    is_anchor || type_mask_allows(nt, node_type_mask)
+}
+
+#[inline]
+pub(super) fn edge_allowed_and_decay(
+    w: f32,
+    ts: Option<i64>,
+    et: u16,
+    edge_type_mask: u64,
+    time_window_ms: Option<(i64, i64)>,
+    half_life_ms: Option<i64>,
+    ref_ts_ms: Option<i64>,
+) -> Option<f32> {
+    if w <= 0.0 || !w.is_finite() {
+        return None;
+    }
+    if !type_mask_allows(et, edge_type_mask) {
+        return None;
+    }
+    if let Some((min_t, max_t)) = time_window_ms {
+        let t = ts?;
+        if t < min_t || t > max_t {
+            return None;
+        }
+    }
+    Some(decay(w, ts, half_life_ms, ref_ts_ms))
+}
+
+pub(super) fn decay(
+    w: f32,
+    ts: Option<i64>,
+    half_life_ms: Option<i64>,
+    ref_ts_ms: Option<i64>,
+) -> f32 {
+    let mut eff_w = w;
+    if let (Some(hl), Some(t)) = (half_life_ms, ts)
+        && hl > 0
+    {
+        let ref_t = ref_ts_ms.unwrap_or(t);
+        let age = ref_t.saturating_sub(t).max(0) as f64;
+        let decay = (-std::f64::consts::LN_2 * age / (hl as f64)).exp() as f32;
+        eff_w *= decay.clamp(1e-3, 1.0);
+    }
+    eff_w
+}
+
+#[derive(Clone, Copy)]
+struct BridgeState {
+    score: f32,
+    node: u32,
+    hops: usize,
+    arrival_ts: Option<i64>,
+}
+
+impl PartialEq for BridgeState {
+    fn eq(&self, other: &Self) -> bool {
+        self.score.to_bits() == other.score.to_bits() && self.node == other.node
+    }
+}
+impl Eq for BridgeState {}
+impl PartialOrd for BridgeState {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for BridgeState {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.score
+            .total_cmp(&other.score)
+            .then_with(|| other.hops.cmp(&self.hops))
+            .then_with(|| other.node.cmp(&self.node))
+    }
+}
+
+fn execute_context_subgraph<G: LocalGraphAccess>(
+    g: &mut G,
+    opts: &ContextSubgraphOpts,
+) -> Result<ContextSubgraphResult> {
+    let n = g.num_nodes();
+    if n == 0 || opts.max_nodes == 0 || opts.anchors.is_empty() {
+        return build_empty_context_result(g.is_directed(), g.has_timestamps());
+    }
+
+    let alpha = opts.alpha.clamp(0.05, 0.99);
+    let eps = opts.eps.clamp(1e-7, 0.25);
+    let gamma = opts.degree_penalty.clamp(0.0, 2.0);
+    let max_hops = opts.max_hops.max(1);
+    let roaring_bm = match opts.roaring_mask.as_deref() {
+        Some(bytes) if !bytes.is_empty() => Some(decode_roaring_bitmap(bytes)?),
+        _ => None,
+    };
+
+    // 1. Validate and normalize query anchors:
+    let mut anchor_map: AHashMap<u32, f32> = AHashMap::with_capacity(opts.anchors.len());
+    for &(u, raw_w) in &opts.anchors {
+        if (u as usize) >= n {
+            return Err(Error::InvalidArgument(format!(
+                "ContextSubgraph anchor {} exceeds num_nodes {}",
+                u, n
+            )));
+        }
+        let w = if raw_w.is_finite() && raw_w > 0.0 {
+            raw_w
+        } else {
+            1.0
+        };
+        if let Some(ref bm) = roaring_bm
+            && !bm.contains(u)
+        {
+            continue;
+        }
+        *anchor_map.entry(u).or_insert(0.0) += w;
+    }
+    if anchor_map.is_empty() {
+        return build_empty_context_result(g.is_directed(), g.has_timestamps());
+    }
+
+    let total_anchor_w: f32 = anchor_map.values().copied().sum::<f32>().max(1e-9);
+    let max_anchor_w: f32 = anchor_map
+        .values()
+        .copied()
+        .fold(0.0_f32, f32::max)
+        .max(1e-9);
+
+    let mut anchor_ids: Vec<u32> = anchor_map.keys().copied().collect();
+    anchor_ids.sort_unstable_by(|a, b| {
+        anchor_map[b]
+            .total_cmp(&anchor_map[a])
+            .then_with(|| a.cmp(b))
+    });
+
+    // 2. Sublinear Bidirectional Degree-Penalized Local Forward Push (Andersen-Chung-Lang):
+    let mut reserve: AHashMap<u32, f32> = AHashMap::with_capacity(anchor_ids.len() * 16);
+    let mut residual: AHashMap<u32, f32> = AHashMap::with_capacity(anchor_ids.len() * 16);
+    let mut hop_dist: AHashMap<u32, u32> = AHashMap::with_capacity(anchor_ids.len() * 16);
+    let mut arrival_ts: AHashMap<u32, Option<i64>> = AHashMap::new();
+    let mut in_queue: AHashSet<u32> = AHashSet::new();
+    let mut queue: VecDeque<u32> = VecDeque::new();
+
+    for &u in &anchor_ids {
+        let norm_seed = anchor_map[&u] / total_anchor_w;
+        residual.insert(u, norm_seed);
+        hop_dist.insert(u, 0);
+        arrival_ts.insert(u, None);
+        queue.push_back(u);
+        in_queue.insert(u);
+    }
+
+    let expansion = Expansion {
+        opts,
+        anchors: &anchor_map,
+        mask: roaring_bm.as_ref(),
+    };
+    let mut neighborhood = Neighborhood::new();
+    let mut degrees = DegreeCache::new(gamma);
+    let max_pushes = (opts.max_nodes.saturating_mul(64)).clamp(1024, 200_000);
+    let mut pushes = 0_usize;
+
+    while let Some(u) = queue.pop_front() {
+        in_queue.remove(&u);
+        let r_u = residual.get(&u).copied().unwrap_or(0.0);
+        if r_u < eps {
+            continue;
+        }
+        pushes += 1;
+        if pushes > max_pushes {
+            break;
+        }
+
+        residual.insert(u, 0.0);
+        *reserve.entry(u).or_insert(0.0) += (1.0 - alpha) * r_u;
+
+        let u_hop = hop_dist.get(&u).copied().unwrap_or(0);
+        if (u_hop as usize) >= max_hops {
+            continue;
+        }
+        let u_arr_ts = arrival_ts.get(&u).copied().flatten();
+
+        neighborhood.prepare(g, &expansion, u, u_arr_ts, &mut degrees)?;
+        let next_hop = u_hop + 1;
+        let pushed = neighborhood.push(
+            g,
+            &expansion,
+            &degrees,
+            alpha * r_u,
+            |v, delta_r, edge_ts| {
+                let entry = residual.entry(v).or_insert(0.0);
+                *entry += delta_r;
+                hop_dist
+                    .entry(v)
+                    .and_modify(|h| {
+                        if next_hop < *h {
+                            *h = next_hop;
+                        }
+                    })
+                    .or_insert(next_hop);
+                if opts.causal_order != CausalTimeOrder::None
+                    && let Some(et) = edge_ts
+                {
+                    arrival_ts
+                        .entry(v)
+                        .and_modify(|cur| match cur {
+                            Some(prev) if et < *prev => *cur = Some(et),
+                            None => *cur = Some(et),
+                            _ => {}
+                        })
+                        .or_insert(Some(et));
+                }
+                if *entry >= eps && !in_queue.contains(&v) {
+                    in_queue.insert(v);
+                    queue.push_back(v);
+                }
+            },
+        )?;
+        if !pushed {
+            *reserve.entry(u).or_insert(0.0) += alpha * r_u;
+        }
+    }
+
+    // Flush any leftover sub-eps residual at visited nodes scaled by `(1 - alpha)`:
+    for (u, rem) in residual {
+        if rem > 0.0 {
+            *reserve.entry(u).or_insert(0.0) += (1.0 - alpha) * rem;
+        }
+    }
+
+    // 3. Multi-Anchor Hub-Penalized Steiner Bridge Path Retention:
+    let mut bridge_nodes: AHashSet<u32> = AHashSet::new();
+    let mut bridge_undir_pairs: AHashSet<(u32, u32)> = AHashSet::new();
+
+    if opts.bridge_anchors && anchor_ids.len() >= 2 && opts.max_nodes > anchor_ids.len() {
+        let bridge_hop_cap = max_hops.min(3) * 2;
+        let primary = anchor_ids[0];
+        let mut connected_anchors: AHashSet<u32> = AHashSet::new();
+        connected_anchors.insert(primary);
+
+        let mut best_score: AHashMap<u32, f32> = AHashMap::new();
+        let mut parent: AHashMap<u32, u32> = AHashMap::new();
+        let mut heap = BinaryHeap::new();
+        best_score.insert(primary, 0.0);
+        heap.push(BridgeState {
+            score: 0.0,
+            node: primary,
+            hops: 0,
+            arrival_ts: None,
+        });
+
+        let mut bridge_budget = opts.max_nodes.saturating_sub(anchor_ids.len());
+        let mut expansions = 0_usize;
+        let mut chain = Vec::with_capacity(bridge_hop_cap);
+
+        while let Some(st) = heap.pop() {
+            if connected_anchors.len() == anchor_ids.len() || expansions >= 8_192 {
+                break;
+            }
+            if st.score + 1e-7
+                < best_score
+                    .get(&st.node)
+                    .copied()
+                    .unwrap_or(f32::NEG_INFINITY)
+            {
+                continue;
+            }
+            expansions += 1;
+
+            if anchor_map.contains_key(&st.node) && !connected_anchors.contains(&st.node) {
+                connected_anchors.insert(st.node);
+                let mut cur = st.node;
+                chain.clear();
+                while let Some(&p) = parent.get(&cur) {
+                    chain.push((p, cur));
+                    cur = p;
+                    if cur == primary {
+                        break;
+                    }
+                }
+                let new_intermediates = chain
+                    .iter()
+                    .filter(|&&(a, _)| !anchor_map.contains_key(&a) && !bridge_nodes.contains(&a))
+                    .count();
+                if new_intermediates <= bridge_budget {
+                    for &(a, b) in &chain {
+                        if !anchor_map.contains_key(&a) && bridge_nodes.insert(a) {
+                            bridge_budget = bridge_budget.saturating_sub(1);
+                            hop_dist.entry(a).or_insert(st.hops as u32);
+                        }
+                        let pair = if a <= b { (a, b) } else { (b, a) };
+                        bridge_undir_pairs.insert(pair);
+                    }
+                }
+            }
+
+            if st.hops >= bridge_hop_cap {
+                continue;
+            }
+
+            neighborhood.prepare(g, &expansion, st.node, st.arrival_ts, &mut degrees)?;
+            neighborhood.for_each(g, &expansion, |edge| {
+                let nbr = edge.id;
+                let ts = edge.ts;
+                let is_rev = edge.reverse;
+                let ew = edge.weight_at(opts, opts.reference_ts_ms);
+                let d = degrees.get(nbr)?.total as f32;
+                let ppr_v = reserve.get(&nbr).copied().unwrap_or(0.0);
+                let dir_pen = if is_rev { 0.35_f32 } else { 0.0_f32 };
+                // Penalize hop count and generic super-hubs while rewarding high-weight & PPR-supported paths:
+                let step_cost = 1.0 + dir_pen + gamma * (d + 1.0).ln()
+                    - 0.25 * ew.clamp(0.05, 20.0).ln()
+                    - 2.0 * ppr_v.min(0.5);
+                let cand_score = st.score - step_cost.max(0.05);
+                if cand_score > best_score.get(&nbr).copied().unwrap_or(f32::NEG_INFINITY) + 1e-6 {
+                    best_score.insert(nbr, cand_score);
+                    parent.insert(nbr, st.node);
+                    let next_ts = if opts.causal_order != CausalTimeOrder::None {
+                        ts.or(st.arrival_ts)
+                    } else {
+                        None
+                    };
+                    heap.push(BridgeState {
+                        score: cand_score,
+                        node: nbr,
+                        hops: st.hops + 1,
+                        arrival_ts: next_ts,
+                    });
+                }
+                Ok(())
+            })?;
+        }
+    }
+    drop(degrees);
+    g.finish_search();
+
+    // 4. Compute Fused Semantic + Graph Scores & Select Top `<= max_nodes` Vertices:
+    let max_ppr: f32 = reserve.values().copied().fold(0.0_f32, f32::max).max(1e-9);
+
+    let score_of = |u: u32| -> (f32, f32, f32) {
+        let anc_raw = anchor_map.get(&u).copied().unwrap_or(0.0);
+        let ppr_raw = reserve.get(&u).copied().unwrap_or(0.0);
+        let anc_norm = anc_raw / max_anchor_w;
+        let ppr_norm = ppr_raw / max_ppr;
+        let fused = if anc_raw > 0.0 {
+            0.55 * anc_norm + 0.45 * ppr_norm
+        } else {
+            0.85 * ppr_norm
+        };
+        (anc_raw, ppr_raw, fused)
+    };
+
+    // Fill the result by priority. A candidate is considered only in its
+    // highest-priority group, so the heap never holds every visited node.
+    let cap = opts.max_nodes.min(n);
+    let mut selected_list: Vec<_> = anchor_ids.iter().copied().take(cap).collect();
+    selected_list.extend(selection::ranked(
+        bridge_nodes
+            .iter()
+            .copied()
+            .filter(|u| !anchor_map.contains_key(u)),
+        cap - selected_list.len(),
+        |u| score_of(u).2,
+    ));
+    selected_list.extend(selection::ranked(
+        reserve
+            .keys()
+            .copied()
+            .filter(|u| !anchor_map.contains_key(u) && !bridge_nodes.contains(u)),
+        cap - selected_list.len(),
+        |u| score_of(u).2,
+    ));
+
+    let labels = selected_list.iter().try_fold(0usize, |sum, &u| {
+        sum.checked_add(g.node_name(u as usize).map_or(0, str::len))
+            .ok_or_else(memory::overflow)
+    })?;
+    let mut selected = Buffer::with_capacity(g.budget(), selected_list.len(), labels)?;
+    let nodes_out = &mut selected.values;
+    for &u in &selected_list {
+        let (anc_s, ppr_s, fus_s) = score_of(u);
+        nodes_out.push(ContextNode {
+            node_id: u,
+            external_id: g.node_name(u as usize).map(str::to_owned),
+            node_type: g.node_type(u as usize),
+            anchor_score: anc_s,
+            ppr_score: ppr_s,
+            fused_score: fus_s,
+            hop: hop_dist.get(&u).copied().unwrap_or(0),
+            is_anchor: anchor_map.contains_key(&u),
+            is_bridge: bridge_nodes.contains(&u),
+        });
+    }
+    nodes_out.sort_unstable_by(|a, b| {
+        b.is_anchor
+            .cmp(&a.is_anchor)
+            .then_with(|| b.fused_score.total_cmp(&a.fused_score))
+            .then_with(|| a.node_id.cmp(&b.node_id))
+    });
+
+    let nodes_out = selected.finish()?;
+    let id_to_local: AHashMap<u32, usize> = nodes_out
+        .iter()
+        .enumerate()
+        .map(|(idx, node)| (node.node_id, idx))
+        .collect();
+    let directed = g.is_directed();
+    let edges_out = selection::edges(g, opts, &nodes_out, &id_to_local, &bridge_undir_pairs)?;
+
+    let sub_csr = compact_subgraph(
+        g.budget(),
+        nodes_out
+            .iter()
+            .map(|nd| (nd.node_id, nd.node_type, nd.external_id.as_deref())),
+        &edges_out,
+        &id_to_local,
+        directed,
+        g.has_timestamps(),
+    )?;
+
+    Ok(ContextSubgraphResult {
+        nodes: nodes_out,
+        edges: edges_out,
+        subgraph: sub_csr,
+    })
+}
+
+/// Extract an anti-context-explosion GraphRAG [`ContextSubgraphResult`] from an in-memory [`CsrGraph`].
+pub fn context_subgraph_csr(
+    csr: &CsrGraph,
+    opts: &ContextSubgraphOpts,
+) -> Result<ContextSubgraphResult> {
+    let mut acc = CsrAccess { csr };
+    execute_context_subgraph(&mut acc, opts)
+}
+
+/// Extract a [`ContextSubgraphResult`] over `base + delta` without compacting `base`.
+pub fn context_subgraph_delta(
+    base: &CsrGraph,
+    delta: &DeltaOverlay,
+    opts: &ContextSubgraphOpts,
+) -> Result<ContextSubgraphResult> {
+    if delta.is_empty() {
+        return context_subgraph_csr(base, opts);
+    }
+    let mut acc = DeltaAccess::new(base, delta);
+    execute_context_subgraph(&mut acc, opts)
+}
+
+/// Extract a [`ContextSubgraphResult`] over a lock-free tiered [`GraphSnapshot`].
+pub fn context_subgraph_snapshot(
+    snap: &GraphSnapshot,
+    opts: &ContextSubgraphOpts,
+) -> Result<ContextSubgraphResult> {
+    let mut acc = SnapshotAccess::new(snap);
+    execute_context_subgraph(&mut acc, opts)
+}
+
+/// Directed reverse traversal may scan source blocks to locate incoming edges.
+/// Decoded blocks share one bounded window with forward traversal.
+pub fn context_subgraph_catalog(
+    catalog: &DiskGraphCatalog,
+    opts: &ContextSubgraphOpts,
+) -> Result<ContextSubgraphResult> {
+    let mut acc = CatalogAccess::for_context(catalog, opts)?;
+    execute_context_subgraph(&mut acc, opts)
 }

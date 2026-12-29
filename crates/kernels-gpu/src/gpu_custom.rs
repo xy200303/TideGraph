@@ -9,10 +9,12 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use crate::rules::{
+    PackedGpuNodeColumns, WGSL_KERNEL_PREAMBLE, WgslTargetKind, emit_wgsl_expr_block,
+};
 use bytemuck::{Pod, Zeroable};
 use tg_backend::{
-    CompiledExpr, EdgeDirectionMode, EdgeKernelSpec, NodeFeatureTable, PackedGpuNodeColumns,
-    TopKHeapWorkspace, WGSL_KERNEL_PREAMBLE, WgslTargetKind, emit_wgsl_expr_block,
+    CompiledExpr, EdgeDirectionMode, EdgeKernelSpec, NodeFeatureTable, TopKHeapWorkspace,
     update_row_topk_heap_inplace,
 };
 use tg_core::{Error, Result};

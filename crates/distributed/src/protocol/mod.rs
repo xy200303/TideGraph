@@ -709,10 +709,10 @@ pub(crate) use payload::Payload;
 
 #[allow(clippy::result_large_err)]
 mod flight_transport;
-#[cfg(feature = "flight")]
-pub use flight_transport::worker_exchange;
 pub(crate) use flight_transport::PeerConnectionPool;
 pub use flight_transport::WorkerServer;
+#[cfg(feature = "flight")]
+pub use flight_transport::worker_exchange;
 
 // ============================================================================
 // SHARED WORKER KERNELS
