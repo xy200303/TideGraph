@@ -18,7 +18,6 @@ use tg_backend::{
 use tg_core::{Error, Result};
 use wgpu::util::DeviceExt;
 
-use crate::gpu_cuda::shared_cuda_context;
 use crate::gpu_wgpu::{MAX_GPU_TOPK, shared_wgpu_context};
 
 static CUSTOM_EDGE_PIPELINES: OnceLock<Mutex<HashMap<u64, Arc<wgpu::ComputePipeline>>>> =
@@ -443,31 +442,18 @@ fn pack_sparse_buffers(nodes: &NodeFeatureTable) -> (Vec<u32>, Vec<u32>) {
     (meta, postings)
 }
 
-/// Evaluate an `anchor x incoming` tile of [`EdgeKernelSpec`] on the physical `wgpu` GPU and merge
-/// surviving candidates into `workspace`.
-pub fn custom_edge_kernel_tile_gpu_wgpu_inplace(
-    nodes: &NodeFeatureTable,
-    spec: &EdgeKernelSpec,
-    anchor_start: usize,
-    anchor_count: usize,
-    incoming_start: usize,
-    incoming_count: usize,
-    workspace: &mut TopKHeapWorkspace,
-) -> Result<()> {
-    if anchor_count == 0 || incoming_count == 0 || nodes.num_nodes == 0 {
-        return Ok(());
-    }
-    if workspace.top_k == 0 || workspace.top_k > MAX_GPU_TOPK {
+/// Bind shader and immutable device input buffers once per worker job.
+pub fn prepare_edge_tile_gpu_wgpu<'a>(
+    nodes: &'a NodeFeatureTable,
+    spec: &'a EdgeKernelSpec,
+) -> Result<tg_backend::EdgeTile<'a>> {
+    if spec.top_k == 0 || spec.top_k > MAX_GPU_TOPK {
         return Err(Error::BackendUnsupported {
             backend: "wgpu".into(),
-            algorithm: "build_from_kernel".into(),
-            reason: format!(
-                "GPU Top-K kernel requires 1 <= top_k <= {} (got {})",
-                MAX_GPU_TOPK, workspace.top_k
-            ),
+            algorithm: "build_edges".into(),
+            reason: format!("GPU Top-K requires 1..={MAX_GPU_TOPK}"),
         });
     }
-
     let ctx = shared_wgpu_context()?;
     let wgsl = build_custom_edge_wgsl(nodes, spec)?;
     let pipeline = get_or_compile_custom_edge_pipeline(&ctx.device, &wgsl)?;
@@ -484,27 +470,7 @@ pub fn custom_edge_kernel_tile_gpu_wgpu_inplace(
         EdgeDirectionMode::Reverse => 1_u32,
         EdgeDirectionMode::Undirected => 2_u32,
     };
-    let params = GpuCustomEdgeParams {
-        num_nodes: nodes.num_nodes as u32,
-        num_anchor: anchor_count as u32,
-        num_incoming: incoming_count as u32,
-        anchor_start_id: anchor_start as u32,
-        incoming_start_id: incoming_start as u32,
-        top_k: workspace.top_k as u32,
-        threshold_bits: spec.threshold_tau.to_bits(),
-        vec_offset: packed.vec_offset,
-        vec_dim: packed.vec_dim,
-        norm_dim,
-        dir_mode,
-        _pad0: 0,
-    };
-
     let d = &ctx.device;
-    let param_buf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("custom_edge_params"),
-        contents: bytemuck::bytes_of(&params),
-        usage: wgpu::BufferUsages::UNIFORM,
-    });
     let f32_buf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("custom_edge_node_f32"),
         contents: bytemuck::cast_slice(&packed.flat_f32),
@@ -531,138 +497,153 @@ pub fn custom_edge_kernel_tile_gpu_wgpu_inplace(
         usage: wgpu::BufferUsages::STORAGE,
     });
 
-    let out_words = anchor_count + anchor_count * workspace.top_k * 2;
-    let out_bytes = ((out_words * std::mem::size_of::<u32>()) as u64).max(4);
-    let out_buf = d.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("custom_edge_out_heaps"),
-        size: out_bytes,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: false,
-    });
-    let stage_buf = d.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("custom_edge_stage"),
-        size: out_bytes,
-        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-
-    let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("custom_edge_bg"),
-        layout: &pipeline.get_bind_group_layout(0),
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: param_buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: f32_buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: i64_buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: norm_buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 4,
-                resource: smeta_buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 5,
-                resource: spost_buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 6,
-                resource: out_buf.as_entire_binding(),
-            },
-        ],
-    });
-
-    let total_wgs = anchor_count.div_ceil(64) as u32;
-    let (dx, dy) = if total_wgs <= 65_535 {
-        (total_wgs.max(1), 1)
-    } else {
-        (65_535, total_wgs.div_ceil(65_535))
-    };
-
-    let mut enc = d.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("custom_edge_enc"),
-    });
-    {
-        let mut cpass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("custom_edge_pass"),
-            timestamp_writes: None,
-        });
-        cpass.set_pipeline(&pipeline);
-        cpass.set_bind_group(0, &bg, &[]);
-        cpass.dispatch_workgroups(dx, dy, 1);
-    }
-    enc.copy_buffer_to_buffer(&out_buf, 0, &stage_buf, 0, out_bytes);
-    ctx.queue.submit(Some(enc.finish()));
-
-    let slice = stage_buf.slice(..);
-    let (tx, rx) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |res| {
-        let _ = tx.send(res);
-    });
-    d.poll(wgpu::Maintain::Wait);
-    rx.recv()
-        .map_err(|e| Error::Internal(format!("GPU custom_edge map channel failed: {e}")))?
-        .map_err(|e| Error::Internal(format!("GPU custom_edge map failed: {e}")))?;
-
-    {
-        let mapped = slice.get_mapped_range();
-        let words: &[u32] = bytemuck::cast_slice(&mapped);
-        let top_k = workspace.top_k;
-        let (entries, lengths) = workspace.row_slices_mut();
-
-        for local_a in 0..anchor_count {
-            let count = (words[local_a] as usize).min(top_k);
-            let row_heap = &mut entries[(local_a * top_k)..((local_a + 1) * top_k)];
-            let row_len = &mut lengths[local_a];
-            let global_src = (anchor_start + local_a) as u32;
-            let cand_base = anchor_count + (local_a * top_k) * 2;
-            for slot in 0..count {
-                let dst = words[cand_base + slot * 2];
-                let w = f32::from_bits(words[cand_base + slot * 2 + 1]);
-                update_row_topk_heap_inplace(
-                    top_k,
-                    row_heap,
-                    row_len,
-                    global_src,
-                    dst,
-                    w,
-                    spec.threshold_tau,
-                );
+    Ok(Box::new(
+        move |incoming_start, incoming_count, workspace: &mut TopKHeapWorkspace| {
+            let anchor_start = workspace.start_node_id as usize;
+            let anchor_count = workspace.num_anchor_nodes;
+            if workspace.top_k != spec.top_k
+                || anchor_start.saturating_add(anchor_count) > nodes.num_nodes
+                || incoming_start.saturating_add(incoming_count) > nodes.num_nodes
+            {
+                return Err(Error::InvalidArgument(
+                    "invalid WGPU rule tile bounds or top_k".into(),
+                ));
             }
-        }
-    }
-    stage_buf.unmap();
-    Ok(())
-}
+            if anchor_count == 0 || incoming_count == 0 {
+                return Ok(());
+            }
+            let params = GpuCustomEdgeParams {
+                num_nodes: nodes.num_nodes as u32,
+                num_anchor: anchor_count as u32,
+                num_incoming: incoming_count as u32,
+                anchor_start_id: anchor_start as u32,
+                incoming_start_id: incoming_start as u32,
+                top_k: workspace.top_k as u32,
+                threshold_bits: spec.threshold_tau.to_bits(),
+                vec_offset: packed.vec_offset,
+                vec_dim: packed.vec_dim,
+                norm_dim,
+                dir_mode,
+                _pad0: 0,
+            };
 
-/// Explicit `"cuda"` backend dispatcher: validates live NVIDIA CUDA device presence before running
-/// the runtime-compiled physical GPU compute pipeline.
-pub fn custom_edge_kernel_tile_gpu_cuda_inplace(
-    nodes: &NodeFeatureTable,
-    spec: &EdgeKernelSpec,
-    anchor_start: usize,
-    anchor_count: usize,
-    incoming_start: usize,
-    incoming_count: usize,
-    workspace: &mut TopKHeapWorkspace,
-) -> Result<()> {
-    let _ = shared_cuda_context()?;
-    custom_edge_kernel_tile_gpu_wgpu_inplace(
-        nodes,
-        spec,
-        anchor_start,
-        anchor_count,
-        incoming_start,
-        incoming_count,
-        workspace,
-    )
+            let d = &ctx.device;
+            let param_buf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("custom_edge_params"),
+                contents: bytemuck::bytes_of(&params),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+            let out_words = anchor_count + anchor_count * workspace.top_k * 2;
+            let out_bytes = ((out_words * std::mem::size_of::<u32>()) as u64).max(4);
+            let out_buf = d.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("custom_edge_out_heaps"),
+                size: out_bytes,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            });
+            let stage_buf = d.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("custom_edge_stage"),
+                size: out_bytes,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+
+            let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("custom_edge_bg"),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: param_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: f32_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: i64_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: norm_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: smeta_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: spost_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: out_buf.as_entire_binding(),
+                    },
+                ],
+            });
+
+            let total_wgs = anchor_count.div_ceil(64) as u32;
+            let (dx, dy) = if total_wgs <= 65_535 {
+                (total_wgs.max(1), 1)
+            } else {
+                (65_535, total_wgs.div_ceil(65_535))
+            };
+
+            let mut enc = d.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("custom_edge_enc"),
+            });
+            {
+                let mut cpass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("custom_edge_pass"),
+                    timestamp_writes: None,
+                });
+                cpass.set_pipeline(&pipeline);
+                cpass.set_bind_group(0, &bg, &[]);
+                cpass.dispatch_workgroups(dx, dy, 1);
+            }
+            enc.copy_buffer_to_buffer(&out_buf, 0, &stage_buf, 0, out_bytes);
+            ctx.queue.submit(Some(enc.finish()));
+
+            let slice = stage_buf.slice(..);
+            let (tx, rx) = std::sync::mpsc::channel();
+            slice.map_async(wgpu::MapMode::Read, move |res| {
+                let _ = tx.send(res);
+            });
+            d.poll(wgpu::Maintain::Wait);
+            rx.recv()
+                .map_err(|e| Error::Internal(format!("GPU custom_edge map channel failed: {e}")))?
+                .map_err(|e| Error::Internal(format!("GPU custom_edge map failed: {e}")))?;
+
+            {
+                let mapped = slice.get_mapped_range();
+                let words: &[u32] = bytemuck::cast_slice(&mapped);
+                let top_k = workspace.top_k;
+                let (entries, lengths) = workspace.row_slices_mut();
+
+                for local_a in 0..anchor_count {
+                    let count = (words[local_a] as usize).min(top_k);
+                    let row_heap = &mut entries[(local_a * top_k)..((local_a + 1) * top_k)];
+                    let row_len = &mut lengths[local_a];
+                    let global_src = (anchor_start + local_a) as u32;
+                    let cand_base = anchor_count + (local_a * top_k) * 2;
+                    for slot in 0..count {
+                        let dst = words[cand_base + slot * 2];
+                        let w = f32::from_bits(words[cand_base + slot * 2 + 1]);
+                        update_row_topk_heap_inplace(
+                            top_k,
+                            row_heap,
+                            row_len,
+                            global_src,
+                            dst,
+                            w,
+                            spec.threshold_tau,
+                        );
+                    }
+                }
+            }
+            stage_buf.unmap();
+            Ok(())
+        },
+    ))
 }

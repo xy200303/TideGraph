@@ -25,6 +25,7 @@ pub fn compute_propagate_cpu_rayon(
     spec: &PropagateSpec,
 ) -> Result<PropagateResult> {
     let n = graph.num_nodes;
+    let inputs = spec.graph_inputs(n, graph.timestamps_ms.is_some(), graph.directed)?;
     let channels = spec.channels.max(1);
     if n == 0 {
         return Ok(PropagateResult {
@@ -43,22 +44,20 @@ pub fn compute_propagate_cpu_rayon(
         )));
     }
 
-    let mut owned_nodes = spec.node_features.clone();
-    if let Some(ref mut nt) = owned_nodes {
-        if nt.num_nodes != n {
-            return Err(Error::InvalidArgument(format!(
-                "PropagateSpec node_features num_nodes {} != graph num_nodes {}",
-                nt.num_nodes, n
-            )));
-        }
-        nt.ensure_derived_caches()?;
-    } else if let Some(ref rb) = graph.node_properties {
-        owned_nodes = Some(tg_backend::NodeFeatureTable::from_arrow_batches(
-            std::slice::from_ref(rb),
-            None,
-        )?);
-    }
-    let nodes_ref = owned_nodes.as_ref();
+    let owned_nodes = if let Some(nodes) = spec.node_features.as_ref() {
+        Some(nodes.prepared()?)
+    } else if let Some(rb) = graph
+        .node_properties
+        .as_ref()
+        .filter(|_| !inputs.node_columns.is_empty())
+    {
+        Some(std::borrow::Cow::Owned(
+            tg_backend::NodeFeatureTable::from_arrow_batches(std::slice::from_ref(rb), None)?,
+        ))
+    } else {
+        None
+    };
+    let nodes_ref = owned_nodes.as_deref();
 
     let undir_holder: Option<CsrGraph> =
         if spec.direction == PropagateDirection::Undirected && graph.directed {
@@ -68,10 +67,11 @@ pub fn compute_propagate_cpu_rayon(
         };
     let work_csr: &CsrGraph = undir_holder.as_ref().unwrap_or(graph);
 
-    let edge_table = EdgeFeatureTable::from_arrow_and_timestamps(
+    let edge_table = EdgeFeatureTable::project(
         work_csr.num_edges(),
-        work_csr.timestamps_ms.as_deref(),
+        None,
         work_csr.edge_properties.as_ref(),
+        Some(&inputs.edge_columns),
     )?;
 
     let active_prog = match &spec.active_expr {
@@ -81,10 +81,15 @@ pub fn compute_propagate_cpu_rayon(
     let msg_prog = CompiledExpr::compile(&spec.message_expr, nodes_ref, Some(&edge_table))?;
     let upd_prog = CompiledExpr::compile(&spec.update_expr, nodes_ref, Some(&edge_table))?;
 
-    let csc = work_csr.incoming_csc();
+    let index = (inputs.in_degree || spec.direction == PropagateDirection::OutToIn)
+        .then(|| work_csr.incoming_csc())
+        .transpose()?;
     let out_degs = &work_csr.degrees;
-    let in_degs = &csc.in_degrees;
-    let out_wsums: Vec<f32> = (0..n)
+    let in_degs = index
+        .as_ref()
+        .map_or(&[][..], |csc| csc.in_degrees.as_slice());
+    let incoming = index.as_deref();
+    let out_wsums: Vec<f32> = (0..if inputs.out_weight_sum { n } else { 0 })
         .into_par_iter()
         .map(|u| {
             let s = work_csr.indptr[u] as usize;
@@ -107,8 +112,8 @@ pub fn compute_propagate_cpu_rayon(
                     let mut acc = spec.reduce_op.identity();
                     let mut active_cnt = 0_u32;
 
-                    match spec.direction {
-                        PropagateDirection::OutToIn => {
+                    match (spec.direction, incoming) {
+                        (PropagateDirection::OutToIn, Some(csc)) => {
                             let s = csc.indptr[v];
                             let e = csc.indptr[v + 1];
                             for pos in s..e {
@@ -145,7 +150,7 @@ pub fn compute_propagate_cpu_rayon(
                                 active_cnt += 1;
                             }
                         }
-                        PropagateDirection::InToOut | PropagateDirection::Undirected => {
+                        _ => {
                             let s = work_csr.indptr[v] as usize;
                             let e = work_csr.indptr[v + 1] as usize;
                             for e_idx in s..e {
@@ -242,6 +247,7 @@ pub fn compute_propagate_ooc_stream(
     spec: &PropagateSpec,
 ) -> Result<PropagateResult> {
     let n = catalog.num_nodes;
+    let inputs = spec.graph_inputs(n, catalog.has_timestamps, catalog.directed)?;
     let channels = spec.channels.max(1);
     if n == 0 {
         return Ok(PropagateResult {
@@ -261,21 +267,16 @@ pub fn compute_propagate_ooc_stream(
     }
     if spec.direction == PropagateDirection::Undirected && catalog.directed {
         // Symmetrizing `max(w_uv, w_vu)` across arbitrary cross-chunk reverse edges:
-        let mem = catalog.materialize_in_memory()?;
+        let mem = catalog.materialize_for("cpu", "propagate")?;
         return compute_propagate_cpu_rayon(&mem, spec);
     }
 
-    let mut owned_nodes = spec.node_features.clone();
-    if let Some(ref mut nt) = owned_nodes {
-        if nt.num_nodes != n {
-            return Err(Error::InvalidArgument(format!(
-                "PropagateSpec node_features num_nodes {} != graph num_nodes {}",
-                nt.num_nodes, n
-            )));
-        }
-        nt.ensure_derived_caches()?;
-    }
-    let nodes_ref = owned_nodes.as_ref();
+    let owned_nodes = spec
+        .node_features
+        .as_ref()
+        .map(tg_backend::NodeFeatureTable::prepared)
+        .transpose()?;
+    let nodes_ref = owned_nodes.as_deref();
 
     let empty_edges = EdgeFeatureTable::default();
     let active_prog = match &spec.active_expr {
@@ -285,25 +286,36 @@ pub fn compute_propagate_ooc_stream(
     let msg_prog = CompiledExpr::compile(&spec.message_expr, nodes_ref, Some(&empty_edges))?;
     let upd_prog = CompiledExpr::compile(&spec.update_expr, nodes_ref, Some(&empty_edges))?;
 
-    // Single lightweight pre-pass to gather vertex out-degrees, in-degrees, and out-weight sums:
-    let mut out_degs = vec![0_u32; n];
-    let mut in_degs = vec![0_u32; n];
-    let mut out_wsums = vec![0.0_f32; n];
-    catalog.stream_chunks_ping_pong(|chunk| {
-        for local_u in 0..chunk.num_nodes {
-            let u = chunk.start_node + local_u;
-            let s = chunk.indptr[local_u] as usize;
-            let e = chunk.indptr[local_u + 1] as usize;
-            out_degs[u] = (e - s) as u32;
-            let mut ws = 0.0_f32;
-            for pos in s..e {
-                in_degs[chunk.indices[pos] as usize] += 1;
-                ws += chunk.weights[pos];
+    // An edge-only message needs no statistics pass. For degree-dependent
+    // programs a single streaming pass serves all requested vertex columns.
+    let mut out_degs = vec![0_u32; if inputs.out_degree { n } else { 0 }];
+    let mut in_degs = vec![0_u32; if inputs.in_degree { n } else { 0 }];
+    let mut out_wsums = vec![0.0_f32; if inputs.out_weight_sum { n } else { 0 }];
+    if inputs.out_degree || inputs.in_degree || inputs.out_weight_sum {
+        catalog.stream_chunks_ping_pong(|chunk| {
+            for local_u in 0..chunk.num_nodes {
+                let u = chunk.start_node + local_u;
+                let start = chunk.indptr[local_u] as usize;
+                let end = chunk.indptr[local_u + 1] as usize;
+                if inputs.out_degree {
+                    out_degs[u] = (end - start) as u32;
+                }
+                if inputs.in_degree {
+                    for &v in &chunk.indices[start..end] {
+                        let count = &mut in_degs[v as usize];
+                        *count = count.checked_add(1).ok_or_else(|| {
+                            Error::InvalidArgument("in-degree exceeds u32".into())
+                        })?;
+                    }
+                }
+                if inputs.out_weight_sum {
+                    out_wsums[u] = chunk.weights[start..end].iter().sum();
+                }
             }
-            out_wsums[u] = ws;
-        }
-        Ok(())
-    })?;
+            Ok(())
+        })?;
+        tg_backend::RuleWork::disk_pass();
+    }
 
     let mut cur_states = spec.init_state.clone();
     let mut next_states = vec![0.0_f32; n * channels];
@@ -336,9 +348,9 @@ pub fn compute_propagate_ooc_stream(
                             v: msg_dst_v,
                             nodes: nodes_ref,
                             edges: Some(&empty_edges),
-                            edge_idx: 0,
+                            edge_idx: pos,
                             edge_weight: w,
-                            edge_ts_ms: None,
+                            edge_ts_ms: chunk.timestamps_ms.as_ref().map(|ts| ts[pos]),
                             states: &cur_states,
                             init_states: &spec.init_state,
                             channels,
@@ -364,6 +376,7 @@ pub fn compute_propagate_ooc_stream(
             }
             Ok(())
         })?;
+        tg_backend::RuleWork::disk_pass();
 
         next_states
             .par_chunks_mut(channels)

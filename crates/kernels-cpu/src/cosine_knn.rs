@@ -83,6 +83,8 @@ pub fn cosine_knn_topk_cpu_simd_inplace(
         return Ok(());
     }
 
+    // SIMD accumulators use registers and the stack, no private heap arrays.
+    workspace.record_kernel_scratch(0);
     let arch = Arch::new();
     let dim = anchor.dim;
     let top_k = workspace.top_k;

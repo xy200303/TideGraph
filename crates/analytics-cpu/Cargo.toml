@@ -22,3 +22,4 @@ rayon.workspace = true
 tg-backend.workspace = true
 tg-core.workspace = true
 tg-model.workspace = true
+tg-statistics-cpu.workspace = true

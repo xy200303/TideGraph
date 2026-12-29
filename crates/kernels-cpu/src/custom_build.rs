@@ -4,67 +4,73 @@
 
 use std::sync::Arc;
 
-use ahash::AHashMap;
 use arrow_array::{ArrayRef, Float32Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
 use rayon::prelude::*;
 use tg_backend::{
-    CandidateBlocking, CompiledExpr, EdgeDirectionMode, EdgeFeatureTable, EdgeKernelSpec,
-    EvalContext, NeighborCandidate, NodeFeatureTable, TopKHeapWorkspace,
-    update_row_topk_heap_inplace,
+    CompiledExpr, EdgeDirectionMode, EdgeFeatureTable, EdgeKernelSpec, EvalContext,
+    NodeFeatureTable, TopKHeapWorkspace, update_row_topk_heap_inplace,
 };
 use tg_core::{CsrGraph, Error, Result};
 
-type RowSliceChunk = (usize, Vec<Vec<(u32, f32)>>);
+pub(crate) mod blocks;
+mod candidates;
+mod index;
+pub(crate) mod stream;
+pub(crate) use candidates::build_candidate_rows_cpu;
 
-/// Evaluate `EdgeKernelSpec` across `anchor_start..anchor_start+anchor_count` $\times$
-/// `incoming_start..incoming_start+incoming_count`, updating `workspace` Top-$K$ min-heaps in place.
-pub fn custom_edge_kernel_tile_cpu_inplace(
-    nodes: &NodeFeatureTable,
-    spec: &EdgeKernelSpec,
-    anchor_start: usize,
-    anchor_count: usize,
-    incoming_start: usize,
-    incoming_count: usize,
-    workspace: &mut TopKHeapWorkspace,
-) -> Result<()> {
-    if anchor_count == 0 || incoming_count == 0 {
-        return Ok(());
-    }
-    let where_prog = match &spec.where_expr {
-        Some(e) => Some(CompiledExpr::compile(e, Some(nodes), None)?),
-        None => None,
-    };
-    let weight_prog = CompiledExpr::compile(&spec.weight_expr, Some(nodes), None)?;
-
-    let top_k = workspace.top_k;
-    let tau = spec.threshold_tau;
-    let dir = spec.direction;
-    let (entries, lengths) = workspace.row_slices_mut();
-
-    entries
-        .par_chunks_mut(top_k)
-        .zip(lengths.par_iter_mut())
-        .enumerate()
-        .for_each(|(local_a, (row_heap, row_len))| {
-            let u = anchor_start + local_a;
-            let u_u32 = u as u32;
-            for local_b in 0..incoming_count {
-                let v = incoming_start + local_b;
-                if u == v {
-                    continue;
-                }
-                if let Some(w) =
-                    eval_pair_directed(u, v, dir, nodes, where_prog.as_ref(), &weight_prog)
-                    && w.is_finite()
-                    && w >= tau
-                {
-                    update_row_topk_heap_inplace(top_k, row_heap, row_len, u_u32, v as u32, w, tau);
+/// Compile the predicate and score once. No expression parsing or schema
+/// lookup occurs in the anchor by candidate loop.
+pub fn prepare_edge_tile_cpu_rayon<'a>(
+    nodes: &'a NodeFeatureTable,
+    spec: &'a EdgeKernelSpec,
+) -> Result<tg_backend::EdgeTile<'a>> {
+    let rule = candidates::Rule::compile(nodes, spec)?;
+    Ok(Box::new(move |start, count, workspace| {
+        let end = start
+            .checked_add(count)
+            .filter(|&end| end <= nodes.num_nodes)
+            .ok_or_else(|| Error::InvalidArgument("invalid CPU rule tile bounds".into()))?;
+        score_rows_cpu_rayon(nodes.num_nodes, spec, workspace, |u, heap, len| {
+            for v in start..end {
+                if let Some(weight) = rule.score(u, v as u32) {
+                    update_row_topk_heap_inplace(
+                        spec.top_k,
+                        heap,
+                        len,
+                        u as u32,
+                        v as u32,
+                        weight,
+                        spec.threshold_tau,
+                    );
                 }
             }
-        });
+            Ok(())
+        })
+    }))
+}
 
-    Ok(())
+fn score_rows_cpu_rayon(
+    num_nodes: usize,
+    spec: &EdgeKernelSpec,
+    workspace: &mut TopKHeapWorkspace,
+    visit: impl Fn(usize, &mut [tg_backend::NeighborCandidate], &mut u32) -> Result<()> + Sync,
+) -> Result<()> {
+    let start = workspace.start_node_id as usize;
+    if start.saturating_add(workspace.num_anchor_nodes) > num_nodes
+        || workspace.top_k != spec.top_k
+        || spec.top_k == 0
+    {
+        return Err(Error::InvalidArgument(
+            "invalid CPU rule tile bounds or top_k".into(),
+        ));
+    }
+    let (entries, lengths) = workspace.row_slices_mut();
+    entries
+        .par_chunks_mut(spec.top_k)
+        .zip(lengths.par_iter_mut())
+        .enumerate()
+        .try_for_each(|(local, (heap, len))| visit(start + local, heap, len))
 }
 
 #[inline]
@@ -132,86 +138,6 @@ fn eval_pair_directed(
     }
 }
 
-/// Full CPU graph builder supporting all 5 [`CandidateBlocking`] modes, unbounded (`top_k == 0`) or
-/// bounded Top-$K$ pruning, directed/undirected orientation, and Arrow `edge_attrs` materialization.
-pub fn build_from_kernel_cpu(nodes: &NodeFeatureTable, spec: &EdgeKernelSpec) -> Result<CsrGraph> {
-    let n = nodes.num_nodes;
-    if n == 0 {
-        let mut g = CsrGraph::new(0, vec![0], Vec::new(), Vec::new())?;
-        g.directed = spec.direction != EdgeDirectionMode::Undirected;
-        return Ok(g);
-    }
-
-    let where_prog = match &spec.where_expr {
-        Some(e) => Some(CompiledExpr::compile(e, Some(nodes), None)?),
-        None => None,
-    };
-    let weight_prog = CompiledExpr::compile(&spec.weight_expr, Some(nodes), None)?;
-    // Validate edge_attrs up front before doing pair work:
-    let mut attr_progs = Vec::with_capacity(spec.edge_attrs.len());
-    for (name, expr) in &spec.edge_attrs {
-        attr_progs.push((
-            name.clone(),
-            CompiledExpr::compile(expr, Some(nodes), None)?,
-        ));
-    }
-
-    let mut csr = match &spec.blocking {
-        CandidateBlocking::AllPairs => {
-            build_all_pairs_cpu(nodes, spec, where_prog.as_ref(), &weight_prog)?
-        }
-        CandidateBlocking::BucketBy { col } => {
-            build_bucket_by_cpu(nodes, spec, col, where_prog.as_ref(), &weight_prog)?
-        }
-        CandidateBlocking::WindowBy {
-            col,
-            window,
-            forward_only,
-        } => build_window_by_cpu(
-            nodes,
-            spec,
-            col,
-            *window,
-            *forward_only,
-            where_prog.as_ref(),
-            &weight_prog,
-        )?,
-        CandidateBlocking::SharedFeatures { min_shared } => build_shared_features_cpu(
-            nodes,
-            spec,
-            (*min_shared).max(1),
-            where_prog.as_ref(),
-            &weight_prog,
-        )?,
-        CandidateBlocking::SimHashLsh {
-            num_tables,
-            bits_per_table,
-            seed,
-        } => build_simhash_lsh_cpu(
-            nodes,
-            spec,
-            (*num_tables).max(1),
-            (*bits_per_table).clamp(1, 24),
-            *seed,
-            where_prog.as_ref(),
-            &weight_prog,
-        )?,
-    };
-
-    if spec.direction == EdgeDirectionMode::Undirected {
-        csr = csr.to_undirected()?;
-    } else {
-        csr.directed = true;
-    }
-    csr.node_names = nodes.node_names.clone();
-
-    if !attr_progs.is_empty() {
-        attach_computed_edge_attrs(&mut csr, Some(nodes), None, &attr_progs)?;
-    }
-
-    Ok(csr)
-}
-
 fn assemble_rows_to_csr(
     n: usize,
     mut rows: Vec<Vec<(u32, f32)>>,
@@ -244,465 +170,8 @@ fn assemble_rows_to_csr(
     CsrGraph::new(n, indptr, indices, weights)
 }
 
-fn build_all_pairs_cpu(
-    nodes: &NodeFeatureTable,
-    spec: &EdgeKernelSpec,
-    where_prog: Option<&CompiledExpr>,
-    weight_prog: &CompiledExpr,
-) -> Result<CsrGraph> {
-    let n = nodes.num_nodes;
-    let tau = spec.threshold_tau;
-    let dir = spec.direction;
-
-    if spec.top_k > 0 {
-        let tile = spec.tile_nodes.max(1);
-        let num_tiles = n.div_ceil(tile);
-        let mut csr_tiles = Vec::with_capacity(num_tiles);
-        for ta in 0..num_tiles {
-            let a_start = ta * tile;
-            let a_cnt = (a_start + tile).min(n) - a_start;
-            let mut ws = TopKHeapWorkspace::new(a_start as u32, a_cnt, spec.top_k)?;
-            for tb in 0..num_tiles {
-                let b_start = tb * tile;
-                let b_cnt = (b_start + tile).min(n) - b_start;
-                custom_edge_kernel_tile_cpu_inplace(
-                    nodes, spec, a_start, a_cnt, b_start, b_cnt, &mut ws,
-                )?;
-            }
-            csr_tiles.push(ws.into_csr_tile()?);
-        }
-        return CsrGraph::concat_tiles(&csr_tiles);
-    }
-
-    // `top_k == 0`: retain all edges passing `where_expr` and `weight >= tau`.
-    let rows: Vec<Vec<(u32, f32)>> = (0..n)
-        .into_par_iter()
-        .map(|u| {
-            let mut row = Vec::new();
-            for v in 0..n {
-                if u == v {
-                    continue;
-                }
-                if let Some(w) = eval_pair_directed(u, v, dir, nodes, where_prog, weight_prog)
-                    && w.is_finite()
-                    && w >= tau
-                {
-                    row.push((v as u32, w));
-                }
-            }
-            row
-        })
-        .collect();
-    assemble_rows_to_csr(n, rows, 0)
-}
-
-fn build_bucket_by_cpu(
-    nodes: &NodeFeatureTable,
-    spec: &EdgeKernelSpec,
-    col: &str,
-    where_prog: Option<&CompiledExpr>,
-    weight_prog: &CompiledExpr,
-) -> Result<CsrGraph> {
-    let n = nodes.num_nodes;
-    let mut buckets: AHashMap<i64, Vec<u32>> = AHashMap::new();
-    let mut node_key = vec![0_i64; n];
-
-    if let Some((_, ivals)) = nodes.find_i64_col(col) {
-        for (u, &k) in ivals.iter().enumerate() {
-            node_key[u] = k;
-            buckets.entry(k).or_default().push(u as u32);
-        }
-    } else if let Some((_, fvals)) = nodes.find_f32_col(col) {
-        for (u, &fv) in fvals.iter().enumerate() {
-            let k = fv.to_bits() as i64;
-            node_key[u] = k;
-            buckets.entry(k).or_default().push(u as u32);
-        }
-    } else {
-        return Err(Error::InvalidArgument(format!(
-            "BucketBy column '{}' not found in NodeFeatureTable",
-            col
-        )));
-    }
-
-    let tau = spec.threshold_tau;
-    let dir = spec.direction;
-    let top_k = spec.top_k;
-
-    let rows: Vec<Vec<(u32, f32)>> = (0..n)
-        .into_par_iter()
-        .map(|u| {
-            let members = &buckets[&node_key[u]];
-            eval_candidates_for_row(
-                u,
-                members.iter().copied(),
-                top_k,
-                tau,
-                dir,
-                nodes,
-                where_prog,
-                weight_prog,
-            )
-        })
-        .collect();
-    assemble_rows_to_csr(n, rows, top_k)
-}
-
-fn build_window_by_cpu(
-    nodes: &NodeFeatureTable,
-    spec: &EdgeKernelSpec,
-    col: &str,
-    window: f64,
-    forward_only: bool,
-    where_prog: Option<&CompiledExpr>,
-    weight_prog: &CompiledExpr,
-) -> Result<CsrGraph> {
-    if window < 0.0 || !window.is_finite() {
-        return Err(Error::InvalidArgument(
-            "WindowBy window must be finite and >= 0".into(),
-        ));
-    }
-    let n = nodes.num_nodes;
-    let mut order: Vec<(f64, u32)> = Vec::with_capacity(n);
-    if let Some((_, ivals)) = nodes.find_i64_col(col) {
-        for (u, &v) in ivals.iter().enumerate() {
-            order.push((v as f64, u as u32));
-        }
-    } else if let Some((_, fvals)) = nodes.find_f32_col(col) {
-        for (u, &v) in fvals.iter().enumerate() {
-            order.push((v as f64, u as u32));
-        }
-    } else {
-        return Err(Error::InvalidArgument(format!(
-            "WindowBy column '{}' not found in NodeFeatureTable",
-            col
-        )));
-    }
-    order.par_sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-
-    let sorted_vals: Vec<f64> = order.iter().map(|&(val, _)| val).collect();
-    let tau = spec.threshold_tau;
-    let dir = spec.direction;
-    let top_k = spec.top_k;
-
-    // For `forward_only = true`:
-    // - If `dir == Forward`, `u` pairs with later `v` (`val_u <= val_v <= val_u + window`).
-    // - If `dir == Reverse`, pair `(earlier, later)` emits `later -> earlier`, so row owner `u` (later)
-    //   looks backward in `[val_u - window, val_u]`.
-    let look_backward_only = forward_only && dir == EdgeDirectionMode::Reverse;
-    let look_forward_only = forward_only && dir == EdgeDirectionMode::Forward;
-
-    let mut rows = vec![Vec::new(); n];
-    let indexed_rows: Vec<(usize, Vec<(u32, f32)>)> = (0..n)
-        .into_par_iter()
-        .map(|pos| {
-            let (val_u, gid_u) = order[pos];
-            let u = gid_u as usize;
-            let lo_val = if look_forward_only {
-                val_u
-            } else {
-                val_u - window
-            };
-            let hi_val = if look_backward_only {
-                val_u
-            } else {
-                val_u + window
-            };
-            let lo_idx = sorted_vals.partition_point(|&x| x < lo_val);
-            let hi_idx = sorted_vals.partition_point(|&x| x <= hi_val);
-
-            let cands = order[lo_idx..hi_idx].iter().filter_map(|&(val_v, gid_v)| {
-                if gid_v == gid_u {
-                    return None;
-                }
-                if look_forward_only && (val_v < val_u || (val_v == val_u && gid_v < gid_u)) {
-                    return None;
-                }
-                if look_backward_only && (val_v > val_u || (val_v == val_u && gid_v > gid_u)) {
-                    return None;
-                }
-                Some(gid_v)
-            });
-
-            let row =
-                eval_candidates_for_row(u, cands, top_k, tau, dir, nodes, where_prog, weight_prog);
-            (u, row)
-        })
-        .collect();
-
-    for (u, r) in indexed_rows {
-        rows[u] = r;
-    }
-    assemble_rows_to_csr(n, rows, top_k)
-}
-
-fn build_shared_features_cpu(
-    nodes: &NodeFeatureTable,
-    spec: &EdgeKernelSpec,
-    min_shared: u32,
-    where_prog: Option<&CompiledExpr>,
-    weight_prog: &CompiledExpr,
-) -> Result<CsrGraph> {
-    let fs = nodes.sparse_features.as_ref().ok_or_else(|| {
-        Error::InvalidArgument(
-            "SharedFeatures blocking requires sparse_features attached to NodeFeatureTable".into(),
-        )
-    })?;
-    let n = nodes.num_nodes;
-    let mut inv_lists: Vec<Vec<u32>> = vec![Vec::new(); fs.num_entities];
-    for u in 0..n {
-        let s = fs.indptr[u] as usize;
-        let e = fs.indptr[u + 1] as usize;
-        for &eid in &fs.indices[s..e] {
-            inv_lists[eid as usize].push(u as u32);
-        }
-    }
-
-    let tau = spec.threshold_tau;
-    let dir = spec.direction;
-    let top_k = spec.top_k;
-
-    // Chunk anchor nodes per Rayon task so `seen_epoch` & `counts` scratch buffers allocate once per chunk!
-    let chunk_sz = 256_usize;
-    let num_chunks = n.div_ceil(chunk_sz);
-    let chunk_outputs: Vec<RowSliceChunk> = (0..num_chunks)
-        .into_par_iter()
-        .map(|cid| {
-            let start = cid * chunk_sz;
-            let end = (start + chunk_sz).min(n);
-            let mut seen_epoch = vec![0_u32; n];
-            let mut counts = vec![0_u32; n];
-            let mut touched = Vec::with_capacity(256);
-            let mut local_rows = Vec::with_capacity(end - start);
-            let mut epoch = 1_u32;
-
-            for u in start..end {
-                touched.clear();
-                let s = fs.indptr[u] as usize;
-                let e = fs.indptr[u + 1] as usize;
-                for &eid in &fs.indices[s..e] {
-                    for &v_u32 in &inv_lists[eid as usize] {
-                        let v = v_u32 as usize;
-                        if v == u {
-                            continue;
-                        }
-                        if seen_epoch[v] != epoch {
-                            seen_epoch[v] = epoch;
-                            counts[v] = 1;
-                            touched.push(v_u32);
-                        } else {
-                            counts[v] += 1;
-                        }
-                    }
-                }
-                let cands = touched
-                    .iter()
-                    .copied()
-                    .filter(|&v_u32| counts[v_u32 as usize] >= min_shared);
-                local_rows.push(eval_candidates_for_row(
-                    u,
-                    cands,
-                    top_k,
-                    tau,
-                    dir,
-                    nodes,
-                    where_prog,
-                    weight_prog,
-                ));
-                epoch = epoch.wrapping_add(1).max(1);
-                if epoch == 1 {
-                    seen_epoch.fill(0);
-                }
-            }
-            (start, local_rows)
-        })
-        .collect();
-
-    let mut rows = vec![Vec::new(); n];
-    for (start, part) in chunk_outputs {
-        for (off, r) in part.into_iter().enumerate() {
-            rows[start + off] = r;
-        }
-    }
-    assemble_rows_to_csr(n, rows, top_k)
-}
-
-fn build_simhash_lsh_cpu(
-    nodes: &NodeFeatureTable,
-    spec: &EdgeKernelSpec,
-    num_tables: usize,
-    bits_per_table: usize,
-    seed: u64,
-    where_prog: Option<&CompiledExpr>,
-    weight_prog: &CompiledExpr,
-) -> Result<CsrGraph> {
-    let (dim, vec_slice): (usize, &[f32]) = if let Some(ref nv) = nodes.norm_vectors {
-        (nv.dim, nv.normalized_data.as_slice())
-    } else if let Some((d, ref raw)) = nodes.raw_vectors {
-        (d, raw.as_slice())
-    } else {
-        return Err(Error::InvalidArgument(
-            "SimHashLsh blocking requires dense vectors attached to NodeFeatureTable".into(),
-        ));
-    };
-
-    let n = nodes.num_nodes;
-    let total_planes = num_tables * bits_per_table;
-    let mut rng = seed ^ 0x9E37_79B9_7F4A_7C15;
-    let mut planes = Vec::with_capacity(total_planes * dim);
-    for _ in 0..(total_planes * dim) {
-        // SplitMix64 uniform [-1.0, 1.0]:
-        rng = rng.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = rng;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^= z >> 31;
-        let unit = ((z >> 40) as f32) / ((1_u32 << 24) as f32);
-        planes.push(unit * 2.0 - 1.0);
-    }
-
-    let planes_ref = planes.as_slice();
-    let num_buckets_per_table = 1_usize << bits_per_table;
-    let node_codes: Vec<u32> = (0..n)
-        .into_par_iter()
-        .flat_map_iter(|u| {
-            let row = &vec_slice[(u * dim)..((u + 1) * dim)];
-            (0..num_tables).map(move |t| {
-                let mut code = 0_u32;
-                for b in 0..bits_per_table {
-                    let p_idx = (t * bits_per_table + b) * dim;
-                    let plane = &planes_ref[p_idx..(p_idx + dim)];
-                    let mut dot = 0.0_f32;
-                    for (&x, &w) in row.iter().zip(plane.iter()) {
-                        dot += x * w;
-                    }
-                    if dot >= 0.0 {
-                        code |= 1_u32 << b;
-                    }
-                }
-                code
-            })
-        })
-        .collect();
-
-    let mut tables: Vec<Vec<Vec<u32>>> = vec![vec![Vec::new(); num_buckets_per_table]; num_tables];
-    for u in 0..n {
-        for t in 0..num_tables {
-            let code = node_codes[u * num_tables + t] as usize;
-            tables[t][code].push(u as u32);
-        }
-    }
-
-    let tau = spec.threshold_tau;
-    let dir = spec.direction;
-    let top_k = spec.top_k;
-    let chunk_sz = 256_usize;
-    let num_chunks = n.div_ceil(chunk_sz);
-
-    let chunk_outputs: Vec<RowSliceChunk> = (0..num_chunks)
-        .into_par_iter()
-        .map(|cid| {
-            let start = cid * chunk_sz;
-            let end = (start + chunk_sz).min(n);
-            let mut seen_epoch = vec![0_u32; n];
-            let mut cands_buf = Vec::with_capacity(256);
-            let mut local_rows = Vec::with_capacity(end - start);
-            let mut epoch = 1_u32;
-
-            for u in start..end {
-                cands_buf.clear();
-                for t in 0..num_tables {
-                    let code = node_codes[u * num_tables + t] as usize;
-                    for &v_u32 in &tables[t][code] {
-                        let v = v_u32 as usize;
-                        if v != u && seen_epoch[v] != epoch {
-                            seen_epoch[v] = epoch;
-                            cands_buf.push(v_u32);
-                        }
-                    }
-                }
-                local_rows.push(eval_candidates_for_row(
-                    u,
-                    cands_buf.iter().copied(),
-                    top_k,
-                    tau,
-                    dir,
-                    nodes,
-                    where_prog,
-                    weight_prog,
-                ));
-                epoch = epoch.wrapping_add(1).max(1);
-                if epoch == 1 {
-                    seen_epoch.fill(0);
-                }
-            }
-            (start, local_rows)
-        })
-        .collect();
-
-    let mut rows = vec![Vec::new(); n];
-    for (start, part) in chunk_outputs {
-        for (off, r) in part.into_iter().enumerate() {
-            rows[start + off] = r;
-        }
-    }
-    assemble_rows_to_csr(n, rows, top_k)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn eval_candidates_for_row<I: Iterator<Item = u32>>(
-    u: usize,
-    cands: I,
-    top_k: usize,
-    tau: f32,
-    dir: EdgeDirectionMode,
-    nodes: &NodeFeatureTable,
-    where_prog: Option<&CompiledExpr>,
-    weight_prog: &CompiledExpr,
-) -> Vec<(u32, f32)> {
-    if top_k > 0 {
-        let mut heap = vec![NeighborCandidate::default(); top_k];
-        let mut len = 0_u32;
-        let u_u32 = u as u32;
-        for v_u32 in cands {
-            let v = v_u32 as usize;
-            if v == u {
-                continue;
-            }
-            if let Some(w) = eval_pair_directed(u, v, dir, nodes, where_prog, weight_prog)
-                && w.is_finite()
-                && w >= tau
-            {
-                update_row_topk_heap_inplace(top_k, &mut heap, &mut len, u_u32, v_u32, w, tau);
-            }
-        }
-        let kept = len as usize;
-        let mut out: Vec<(u32, f32)> = heap[..kept]
-            .iter()
-            .map(|c| (c.dst_node_id, c.weight))
-            .collect();
-        out.sort_unstable_by_key(|&(dst, _)| dst);
-        out
-    } else {
-        let mut out = Vec::new();
-        for v_u32 in cands {
-            let v = v_u32 as usize;
-            if v == u {
-                continue;
-            }
-            if let Some(w) = eval_pair_directed(u, v, dir, nodes, where_prog, weight_prog)
-                && w.is_finite()
-                && w >= tau
-            {
-                out.push((v_u32, w));
-            }
-        }
-        out
-    }
-}
-
 /// Evaluate `edge_attrs` on surviving edges of `csr` and store the resulting Arrow `RecordBatch`.
-pub fn attach_computed_edge_attrs(
+pub fn attach_edge_attrs_cpu_rayon(
     csr: &mut CsrGraph,
     nodes: Option<&NodeFeatureTable>,
     old_edges: Option<&EdgeFeatureTable>,
@@ -712,48 +181,54 @@ pub fn attach_computed_edge_attrs(
         return Ok(());
     }
     let m = csr.num_edges();
-    let mut edge_srcs = vec![0_u32; m];
-    for u in 0..csr.num_nodes {
-        let s = csr.indptr[u] as usize;
-        let e = csr.indptr[u + 1] as usize;
-        for slot in &mut edge_srcs[s..e] {
-            *slot = u as u32;
-        }
-    }
-
+    // One binary search per page handles runs of empty rows and hubs crossing
+    // a page boundary. No O(E) edge-to-source array is needed.
+    const PAGE: usize = 4096;
     let mut fields = Vec::with_capacity(attr_progs.len());
     let mut arrays: Vec<ArrayRef> = Vec::with_capacity(attr_progs.len());
     for (col_name, prog) in attr_progs {
         fields.push(Field::new(col_name, DataType::Float32, false));
-        let col_vals: Vec<f32> = (0..m)
-            .into_par_iter()
-            .map(|e_idx| {
-                let u = edge_srcs[e_idx] as usize;
-                let v = csr.indices[e_idx] as usize;
-                let w = csr.weights[e_idx];
-                let ts = csr.timestamps_ms.as_ref().map(|t| t[e_idx]);
-                let ctx = EvalContext {
-                    u,
-                    v,
-                    nodes,
-                    edges: old_edges,
-                    edge_idx: e_idx,
-                    edge_weight: w,
-                    edge_ts_ms: ts,
-                    states: &[],
-                    init_states: &[],
-                    channels: 1,
-                    cur_channel: 0,
-                    agg_val: 0.0,
-                    has_msg: false,
-                    out_degrees: &[],
-                    in_degrees: &[],
-                    out_weight_sums: &[],
-                    iter: 0,
-                };
-                prog.eval(&ctx)
-            })
-            .collect();
+        let mut col_vals = Vec::new();
+        col_vals
+            .try_reserve_exact(m)
+            .map_err(|e| tg_core::Error::Runtime(e.to_string()))?;
+        col_vals.resize(m, 0.0_f32);
+        col_vals
+            .par_chunks_mut(PAGE)
+            .enumerate()
+            .for_each(|(i, out)| {
+                let first = i * PAGE;
+                let mut u = csr.indptr.partition_point(|&p| p <= first as i64) - 1;
+                for (j, slot) in out.iter_mut().enumerate() {
+                    let e_idx = first + j;
+                    while csr.indptr[u + 1] <= e_idx as i64 {
+                        u += 1;
+                    }
+                    let v = csr.indices[e_idx] as usize;
+                    let w = csr.weights[e_idx];
+                    let ts = csr.timestamps_ms.as_ref().map(|t| t[e_idx]);
+                    let ctx = EvalContext {
+                        u,
+                        v,
+                        nodes,
+                        edges: old_edges,
+                        edge_idx: e_idx,
+                        edge_weight: w,
+                        edge_ts_ms: ts,
+                        states: &[],
+                        init_states: &[],
+                        channels: 1,
+                        cur_channel: 0,
+                        agg_val: 0.0,
+                        has_msg: false,
+                        out_degrees: &[],
+                        in_degrees: &[],
+                        out_weight_sums: &[],
+                        iter: 0,
+                    };
+                    *slot = prog.eval(&ctx);
+                }
+            });
         arrays.push(Arc::new(Float32Array::from(col_vals)));
     }
     let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays)?;
@@ -777,10 +252,12 @@ pub fn map_edges_kernel_cpu(
             nt.num_nodes, n
         )));
     }
-    let edge_table = EdgeFeatureTable::from_arrow_and_timestamps(
+    let inputs = spec.inputs(nodes, Some(csr))?;
+    let edge_table = EdgeFeatureTable::project(
         csr.num_edges(),
-        csr.timestamps_ms.as_deref(),
+        None,
         csr.edge_properties.as_ref(),
+        Some(&inputs.edge_columns),
     )?;
     let where_prog = match &spec.where_expr {
         Some(e) => Some(CompiledExpr::compile(e, nodes, Some(&edge_table))?),
@@ -796,9 +273,12 @@ pub fn map_edges_kernel_cpu(
     }
 
     let out_degs = &csr.degrees;
-    let csc = csr.incoming_csc();
-    let mut out_wsums = vec![0.0_f32; n];
-    for u in 0..n {
+    let csc = inputs.in_degree.then(|| csr.incoming_csc()).transpose()?;
+    let in_degrees = csc
+        .as_ref()
+        .map_or(&[][..], |index| index.in_degrees.as_slice());
+    let mut out_wsums = vec![0.0_f32; if inputs.out_weight_sum { n } else { 0 }];
+    for u in 0..out_wsums.len() {
         let s = csr.indptr[u] as usize;
         let e = csr.indptr[u + 1] as usize;
         out_wsums[u] = csr.weights[s..e].iter().sum();
@@ -830,7 +310,7 @@ pub fn map_edges_kernel_cpu(
                     agg_val: 0.0,
                     has_msg: false,
                     out_degrees: out_degs,
-                    in_degrees: &csc.in_degrees,
+                    in_degrees,
                     out_weight_sums: &out_wsums,
                     iter: 0,
                 };
@@ -877,7 +357,7 @@ pub fn map_edges_kernel_cpu(
     refined.node_properties = csr.node_properties.clone();
 
     if !attr_progs.is_empty() {
-        attach_computed_edge_attrs(&mut refined, nodes, None, &attr_progs)?;
+        attach_edge_attrs_cpu_rayon(&mut refined, nodes, None, &attr_progs)?;
     }
     Ok(refined)
 }

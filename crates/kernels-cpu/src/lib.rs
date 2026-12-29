@@ -16,10 +16,7 @@ use tg_core::{EntityTileShard, Result, VectorTileShard};
 
 pub use approx_minhash::minhash_topk_cpu_simd_inplace;
 pub use cosine_knn::cosine_knn_topk_cpu_simd_inplace;
-pub use custom_build::{
-    attach_computed_edge_attrs, build_from_kernel_cpu, custom_edge_kernel_tile_cpu_inplace,
-    map_edges_kernel_cpu,
-};
+pub use custom_build::{map_edges_kernel_cpu, prepare_edge_tile_cpu_rayon};
 pub use exact_join::{
     compute_prefix_len, jaccard_topk_cpu_roaring_inplace, jaccard_topk_cpu_simd_inplace,
     sorted_weighted_intersection,
@@ -83,25 +80,35 @@ impl KernelPlugin for CpuSimdKernelPlugin {
         cosine_knn_topk_cpu_simd_inplace(anchor_vecs, incoming_vecs, threshold_tau, workspace)
     }
 
-    fn custom_edge_kernel_tile(
+    fn prepare_edge_tile<'a>(
+        &'a self,
+        nodes: &'a NodeFeatureTable,
+        spec: &'a EdgeKernelSpec,
+    ) -> Result<tg_backend::EdgeTile<'a>> {
+        prepare_edge_tile_cpu_rayon(nodes, spec)
+    }
+    fn build_edge_candidates(
         &self,
         nodes: &NodeFeatureTable,
         spec: &EdgeKernelSpec,
-        anchor_start: usize,
-        anchor_count: usize,
-        incoming_start: usize,
-        incoming_count: usize,
-        workspace: &mut TopKHeapWorkspace,
-    ) -> Result<()> {
-        custom_edge_kernel_tile_cpu_inplace(
-            nodes,
-            spec,
-            anchor_start,
-            anchor_count,
-            incoming_start,
-            incoming_count,
-            workspace,
-        )
+        anchors: std::ops::Range<usize>,
+    ) -> Result<tg_core::CsrGraph> {
+        custom_build::build_candidate_rows_cpu(nodes, spec, anchors)
+    }
+
+    fn rule_block_entry(&self) -> Option<tg_backend::RuleBlockEntry> {
+        Some(custom_build::blocks::ENTRY)
+    }
+
+    fn rule_stream_entry(&self) -> Option<tg_backend::RuleStreamEntry> {
+        Some(custom_build::stream::ENTRY)
+    }
+
+    fn edge_attrs_entry(&self) -> Option<tg_backend::EdgeAttrsEntry> {
+        Some(custom_build::attach_edge_attrs_cpu_rayon)
+    }
+    fn map_edges_entry(&self) -> Option<tg_backend::MapEdgesEntry> {
+        Some(map_edges_kernel_cpu)
     }
 }
 
@@ -163,24 +170,34 @@ impl KernelPlugin for CpuRoaringKernelPlugin {
         cosine_knn_topk_cpu_simd_inplace(anchor_vecs, incoming_vecs, threshold_tau, workspace)
     }
 
-    fn custom_edge_kernel_tile(
+    fn prepare_edge_tile<'a>(
+        &'a self,
+        nodes: &'a NodeFeatureTable,
+        spec: &'a EdgeKernelSpec,
+    ) -> Result<tg_backend::EdgeTile<'a>> {
+        prepare_edge_tile_cpu_rayon(nodes, spec)
+    }
+    fn build_edge_candidates(
         &self,
         nodes: &NodeFeatureTable,
         spec: &EdgeKernelSpec,
-        anchor_start: usize,
-        anchor_count: usize,
-        incoming_start: usize,
-        incoming_count: usize,
-        workspace: &mut TopKHeapWorkspace,
-    ) -> Result<()> {
-        custom_edge_kernel_tile_cpu_inplace(
-            nodes,
-            spec,
-            anchor_start,
-            anchor_count,
-            incoming_start,
-            incoming_count,
-            workspace,
-        )
+        anchors: std::ops::Range<usize>,
+    ) -> Result<tg_core::CsrGraph> {
+        custom_build::build_candidate_rows_cpu(nodes, spec, anchors)
+    }
+
+    fn rule_block_entry(&self) -> Option<tg_backend::RuleBlockEntry> {
+        Some(custom_build::blocks::ENTRY)
+    }
+
+    fn rule_stream_entry(&self) -> Option<tg_backend::RuleStreamEntry> {
+        Some(custom_build::stream::ENTRY)
+    }
+
+    fn edge_attrs_entry(&self) -> Option<tg_backend::EdgeAttrsEntry> {
+        Some(custom_build::attach_edge_attrs_cpu_rayon)
+    }
+    fn map_edges_entry(&self) -> Option<tg_backend::MapEdgesEntry> {
+        Some(map_edges_kernel_cpu)
     }
 }

@@ -30,7 +30,24 @@ pub struct PartitionShardView<'a> {
     pub mirror_gids: &'a [u32],
 }
 
-/// Borrowed view of a worker's symmetrized undirected & modularity CSR shard.
+/// Only the adjacency selected for this job. All input columns share one
+/// index domain. Shared jobs use global rows and a nonzero owner start,
+/// Flight jobs address owned rows followed by their remote neighbors.
+/// Degree and weight sum slices are empty for statistics unused by the rules.
+/// The state domain is `spec.init_state.len() / spec.channels`.
+pub struct PropagationShardView<'a> {
+    pub start_node: usize,
+    pub num_local_nodes: usize,
+    pub indptr: &'a [i64],
+    pub indices: &'a [u32],
+    pub weights: &'a [f32],
+    pub out_degrees: &'a [u32],
+    pub in_degrees: &'a [u32],
+    pub out_weight_sums: &'a [f32],
+    pub spec: &'a PropagateSpec,
+}
+
+/// Both index columns address [owned rows | unique remote mirrors].
 pub struct SymShardView<'a> {
     pub start_node: usize,
     pub num_local_nodes: usize,
@@ -41,18 +58,8 @@ pub struct SymShardView<'a> {
     pub mod_indptr: &'a [usize],
     pub mod_indices: &'a [u32],
     pub mod_weights: &'a [f64],
-    pub mod_self_loops: &'a [f64],
-    pub mod_node_strengths: &'a [f64],
-    pub mod_local_total_weight: f64,
-}
-
-/// Borrowed view of a worker's Degree-Ordered DAG shard for 2-phase distributed triangle counting.
-pub struct DagShardView<'a> {
-    pub start_node: usize,
-    pub num_local_nodes: usize,
-    pub dag_indptr: &'a [usize],
-    pub dag_indices: &'a [u32],
-    pub mirror_vids: &'a [u32],
+    pub num_slots: usize,
+    pub weighted: bool,
 }
 
 /// Borrowed view of a worker's bipartite node-entity shard for distributed `implicit_ppr`.
@@ -90,11 +97,19 @@ pub trait ShardComputePlugin: Send + Sync + 'static {
     /// Upload a `1/P` partition shard (outgoing CSR + incoming CSC + super-hub lists) into VRAM once.
     fn upload_partition_shard(&self, shard: &PartitionShardView<'_>) -> Result<OpaqueDeviceShard>;
 
+    /// Bind HITS, BFS and SSSP with outgoing CSR destination slots into [owned | mirrors].
+    /// `out_mirror_gids` lists remote destinations in strictly increasing order.
+    /// Each slot must resolve to the original global ID at that CSR position.
+    /// The resulting handle is private to this job, never a general CSR handle.
+    fn upload_compact_shard(
+        &self,
+        shard: &PartitionShardView<'_>,
+        out_slots: &[u32],
+        out_mirror_gids: &[u32],
+    ) -> Result<OpaqueDeviceShard>;
+
     /// Upload a symmetrized undirected + modularity shard into VRAM once.
     fn upload_sym_shard(&self, sym: &SymShardView<'_>) -> Result<OpaqueDeviceShard>;
-
-    /// Upload a Degree-Ordered DAG shard into VRAM once.
-    fn upload_dag_shard(&self, dag: &DagShardView<'_>) -> Result<OpaqueDeviceShard>;
 
     /// Upload a bipartite node-entity shard (and its transposed entity CSR) into VRAM once.
     fn upload_bipartite_shard(&self, bsh: &BipartiteShardView<'_>) -> Result<OpaqueDeviceShard>;
@@ -116,7 +131,8 @@ pub trait ShardComputePlugin: Send + Sync + 'static {
     fn forward_spmv_step(
         &self,
         handle: &OpaqueDeviceShard,
-        auth_vec: &[f32],
+        owned: &[f32],
+        mirrors: &[f32],
     ) -> Result<(Vec<f32>, f64)>;
 
     /// Compute normalized out-degree or weighted strength centrality on owned vertices.
@@ -127,33 +143,27 @@ pub trait ShardComputePlugin: Send + Sync + 'static {
         global_n: usize,
     ) -> Result<Vec<f32>>;
 
-    /// Relax outgoing edges for `wcc` min-label propagation, returning `(vid, candidate_min_label)`.
-    fn wcc_relax(
-        &self,
-        handle: &OpaqueDeviceShard,
-        global_labels: &[u32],
-    ) -> Result<Vec<(u32, u32)>>;
+    /// Link incoming CSC endpoints into a local forest. The returned parents
+    /// address [owned nodes | distinct mirrors], and only decrease slot IDs.
+    fn wcc_forest(&self, handle: &OpaqueDeviceShard) -> Result<Vec<u32>>;
 
-    /// Expand owned `bfs` frontier vertices by one hop, returning sorted deduplicated neighbor GIDs.
-    fn bfs_expand(
-        &self,
-        handle: &OpaqueDeviceShard,
-        cur_depth: u32,
-        owned_frontier: &[u32],
-    ) -> Result<Vec<u32>>;
+    /// Read local row IDs. Output one bit per [owned | remote destination] slot.
+    fn bfs_expand(&self, handle: &OpaqueDeviceShard, active: &[u32]) -> Result<Vec<u32>>;
 
-    /// Relax outgoing edges from active owned `(gid, dist)` vertices for `sssp`.
+    /// Relax local rows with their packed active distances. Output the
+    /// minimum candidate per compact slot, infinity for untouched slots.
     fn sssp_relax(
         &self,
         handle: &OpaqueDeviceShard,
-        active_owned: &[(u32, f32)],
-    ) -> Result<Vec<(u32, f32)>>;
+        active: &[u32],
+        costs: &[f32],
+    ) -> Result<Vec<f32>>;
 
     /// Execute one Montresor parallel $h$-index `k_core` coreness superstep on owned vertices.
     fn kcore_hindex_step(
         &self,
         sym_handle: &OpaqueDeviceShard,
-        global_core: &[u32],
+        slot_core: &[u32],
     ) -> Result<(Vec<u32>, u64)>;
 
     /// Execute one synchronous weighted `lpa` voting superstep on owned vertices.
@@ -164,22 +174,17 @@ pub trait ShardComputePlugin: Send + Sync + 'static {
         cur_labels: &[u32],
     ) -> Result<(Vec<u32>, u64)>;
 
-    /// Compute worker-local Newman-Girvan modularity accumulators `(internal_w, tot_strength, total_w)`.
-    fn modularity_shard(
-        &self,
-        sym_handle: &OpaqueDeviceShard,
-        num_comm: usize,
-        comm_labels: &[u32],
-    ) -> Result<(Vec<f64>, Vec<f64>, f64)>;
+    /// Internal off-diagonal weight for the local rows. Self loops stay on the host.
+    fn modularity_shard(&self, sym_handle: &OpaqueDeviceShard, comm_labels: &[u32]) -> Result<f64>;
 
-    /// Count triangles across owned Degree-Ordered DAG wedges using 1-hop `mirror_dag_*` rows.
-    fn triangles_shard(
+    /// One bounded intersection stream per job. Row IDs are compact worker
+    /// slots. No global node count or device-resident replica is required.
+    fn triangle_batches(
         &self,
-        dag_handle: &OpaqueDeviceShard,
-        global_num_nodes: usize,
-        mirror_dag_indptr: &[usize],
-        mirror_dag_indices: &[u32],
-    ) -> Result<(u64, Vec<(u32, u64)>)>;
+        slots: usize,
+        edges: usize,
+        largest_row: usize,
+    ) -> Result<Box<dyn crate::triangles::Intersection>>;
 
     /// Execute `implicit_ppr` `Node -> Entity` scatter step over VRAM-cached transposed entity CSR.
     fn bipartite_scatter(
@@ -198,27 +203,25 @@ pub trait ShardComputePlugin: Send + Sync + 'static {
         z_scaled: &[f32],
     ) -> Result<(Vec<f32>, f32)>;
 
-    /// Execute one programmable `propagate` superstep over a VRAM-cached worker shard.
-    #[allow(clippy::too_many_arguments)]
+    /// Bind immutable columns and topology once per job and direction.
+    fn upload_propagation_shard(
+        &self,
+        _view: &PropagationShardView<'_>,
+    ) -> Result<OpaqueDeviceShard> {
+        Err(Error::BackendUnsupported {
+            backend: self.name().to_string(),
+            algorithm: "propagate".into(),
+            reason: "missing propagation shard upload".into(),
+        })
+    }
+
+    /// Execute one superstep with the same state index domain as the uploaded job.
     fn propagate_step(
         &self,
-        handle: &OpaqueDeviceShard,
-        spec: &PropagateSpec,
-        iter: u32,
-        global_states: &[f32],
-        global_out_degs: &[u32],
-        global_in_degs: &[u32],
-        global_out_wsums: &[f32],
+        _handle: &OpaqueDeviceShard,
+        _iter: u32,
+        _states: &[f32],
     ) -> Result<(Vec<f32>, f64)> {
-        let _ = (
-            handle,
-            spec,
-            iter,
-            global_states,
-            global_out_degs,
-            global_in_degs,
-            global_out_wsums,
-        );
         Err(Error::BackendUnsupported {
             backend: self.name().to_string(),
             algorithm: "propagate".to_string(),

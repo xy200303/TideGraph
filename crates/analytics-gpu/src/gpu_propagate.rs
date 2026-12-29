@@ -7,6 +7,7 @@
 //! Every generated WGSL compute shader binds **at most 7 StorageBuffers**, strictly respecting
 //! WebGPU's `max_storage_buffers_per_shader_stage = 8` hardware ceiling across Vulkan, DX12, and Metal.
 
+mod stream;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -24,7 +25,7 @@ use crate::gpu_analytics::{
     HUB_DEGREE_THRESHOLD, dispatch_threads_2d, dispatch_workgroups_2d, read_back_f32,
 };
 
-struct PropagatePipelines {
+pub(crate) struct PropagatePipelines {
     regular: wgpu::ComputePipeline,
     hub: wgpu::ComputePipeline,
 }
@@ -68,7 +69,7 @@ struct OocChunkEdgeParams {
 }
 
 #[inline]
-fn state_l1_diff(a: f32, b: f32) -> f64 {
+pub(crate) fn state_l1_diff(a: f32, b: f32) -> f64 {
     if a.to_bits() == b.to_bits() {
         return 0.0;
     }
@@ -399,7 +400,7 @@ fn compile_checked_pipeline(
     Ok(pipeline)
 }
 
-fn get_or_compile_propagate_pipelines(
+pub(crate) fn get_or_compile_propagate_pipelines(
     device: &wgpu::Device,
     spec: &PropagateSpec,
     nodes: Option<&NodeFeatureTable>,
@@ -424,7 +425,7 @@ fn get_or_compile_propagate_pipelines(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_propagate_step_on_buffers(
+pub(crate) fn run_propagate_step_on_buffers(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     pipelines: &PropagatePipelines,
@@ -546,6 +547,7 @@ pub fn propagate_in_memory_gpu_wgpu(
     spec: &PropagateSpec,
 ) -> Result<PropagateResult> {
     let n = csr.num_nodes;
+    spec.graph_inputs(n, csr.timestamps_ms.is_some(), csr.directed)?;
     let channels = spec.channels.max(1);
     if n == 0 {
         return Ok(PropagateResult {
@@ -564,17 +566,12 @@ pub fn propagate_in_memory_gpu_wgpu(
         )));
     }
 
-    let mut owned_nodes = spec.node_features.clone();
-    if let Some(ref mut nt) = owned_nodes {
-        if nt.num_nodes != n {
-            return Err(Error::InvalidArgument(format!(
-                "PropagateSpec node_features num_nodes {} != graph num_nodes {}",
-                nt.num_nodes, n
-            )));
-        }
-        nt.ensure_derived_caches()?;
-    }
-    let nodes_ref = owned_nodes.as_ref();
+    let owned_nodes = spec
+        .node_features
+        .as_ref()
+        .map(NodeFeatureTable::prepared)
+        .transpose()?;
+    let nodes_ref = owned_nodes.as_deref();
 
     let undir_holder = if spec.direction == PropagateDirection::Undirected && csr.directed {
         Some(csr.to_undirected()?)
@@ -590,7 +587,7 @@ pub fn propagate_in_memory_gpu_wgpu(
         work_csr.edge_properties.as_ref(),
     )?;
 
-    let csc = work_csr.incoming_csc();
+    let csc = work_csr.incoming_csc()?;
     let out_degs = &work_csr.degrees;
     let in_degs = &csc.in_degrees;
     let mut out_wsums = vec![0.0_f32; n];
@@ -923,6 +920,7 @@ pub fn propagate_ooc_gpu_wgpu(
     spec: &PropagateSpec,
 ) -> Result<PropagateResult> {
     let n = catalog.num_nodes;
+    let inputs = spec.graph_inputs(n, catalog.has_timestamps, catalog.directed)?;
     let channels = spec.channels.max(1);
     if n == 0 {
         return Ok(PropagateResult {
@@ -941,26 +939,27 @@ pub fn propagate_ooc_gpu_wgpu(
         )));
     }
     if spec.direction == PropagateDirection::Undirected && catalog.directed {
-        let mem = catalog.materialize_in_memory()?;
+        let mem = catalog.materialize_for("wgpu", "propagate")?;
         return propagate_in_memory_gpu_wgpu(&mem, spec);
     }
 
-    let mut owned_nodes = spec.node_features.clone();
-    if let Some(ref mut nt) = owned_nodes {
-        if nt.num_nodes != n {
-            return Err(Error::InvalidArgument(format!(
-                "PropagateSpec node_features num_nodes {} != graph num_nodes {}",
-                nt.num_nodes, n
-            )));
-        }
-        nt.ensure_derived_caches()?;
-    }
-    let nodes_ref = owned_nodes.as_ref();
+    let owned_nodes = spec
+        .node_features
+        .as_ref()
+        .map(NodeFeatureTable::prepared)
+        .transpose()?;
+    let nodes_ref = owned_nodes.as_deref();
 
+    let ctx = shared_wgpu_context()?;
+    let budget = catalog.resource_budget();
+    let _window = budget.reserve_output::<u8>(catalog.chunk_window_bytes()?)?;
+    let _degrees = budget.reserve_output::<[u32; 3]>(n)?;
+    let mut max_edges = 0usize;
     let mut out_degs = vec![0_u32; n];
     let mut in_degs = vec![0_u32; n];
     let mut out_wsums = vec![0.0_f32; n];
     catalog.stream_chunks_ping_pong(|chunk| {
+        max_edges = max_edges.max(chunk.indices.len());
         for local_u in 0..chunk.num_nodes {
             let u = chunk.start_node + local_u;
             let s = chunk.indptr[local_u] as usize;
@@ -968,7 +967,10 @@ pub fn propagate_ooc_gpu_wgpu(
             out_degs[u] = (e - s) as u32;
             let mut ws = 0.0_f32;
             for pos in s..e {
-                in_degs[chunk.indices[pos] as usize] += 1;
+                let degree = &mut in_degs[chunk.indices[pos] as usize];
+                *degree = degree
+                    .checked_add(1)
+                    .ok_or_else(|| Error::InvalidArgument("in-degree exceeds u32".into()))?;
                 ws += chunk.weights[pos];
             }
             out_wsums[u] = ws;
@@ -978,18 +980,20 @@ pub fn propagate_ooc_gpu_wgpu(
 
     let packed_nodes =
         PackedGpuNodeColumns::pack(nodes_ref, n, Some((&out_degs, &in_degs, &out_wsums)), None);
-    let ctx = shared_wgpu_context()?;
+    let mut columns = stream::StreamColumns::new(
+        &ctx,
+        catalog,
+        spec,
+        &packed_nodes,
+        max_edges,
+        inputs.timestamp,
+    )?;
     let d = &ctx.device;
     let q = &ctx.queue;
 
     let node_f32_buf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("prop_ooc_node_f32"),
         contents: bytemuck::cast_slice(&packed_nodes.flat_f32),
-        usage: wgpu::BufferUsages::STORAGE,
-    });
-    let node_i64_buf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("prop_ooc_node_i64"),
-        contents: bytemuck::cast_slice(&packed_nodes.flat_i64_u32x2),
         usage: wgpu::BufferUsages::STORAGE,
     });
     let init_state_buf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1024,23 +1028,11 @@ pub fn propagate_ooc_gpu_wgpu(
                 if chunk.num_nodes == 0 {
                     return Ok(());
                 }
+                columns.prepare(q, &chunk)?;
                 let ip_u32: Vec<u32> = chunk.indptr.iter().map(|&p| p as u32).collect();
                 let (adj_words, hub_count) = pack_adj_and_hubs(&ip_u32, &chunk.indices);
-                let adj_buf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("prop_ooc_chunk_adj"),
-                    contents: bytemuck::cast_slice(&adj_words),
-                    usage: wgpu::BufferUsages::STORAGE,
-                });
-                let w_slice: &[f32] = if chunk.weights.is_empty() {
-                    &[0.0]
-                } else {
-                    &chunk.weights
-                };
-                let edge_buf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("prop_ooc_chunk_w"),
-                    contents: bytemuck::cast_slice(w_slice),
-                    usage: wgpu::BufferUsages::STORAGE,
-                });
+                let adj_buf = crate::upload_topology(d, "prop_ooc_chunk_adj", &adj_words);
+                let edge_buf = crate::upload_topology(d, "prop_ooc_chunk_w", &chunk.weights);
                 let chunk_bytes =
                     ((chunk.num_nodes * channels * std::mem::size_of::<f32>()) as u64).max(4);
                 let out_buf = d.create_buffer(&wgpu::BufferDescriptor {
@@ -1077,7 +1069,7 @@ pub fn propagate_ooc_gpu_wgpu(
                     &adj_buf,
                     &edge_buf,
                     &node_f32_buf,
-                    &node_i64_buf,
+                    &columns.integers,
                     &cur_state_buf,
                     &init_state_buf,
                     &out_buf,
@@ -1143,6 +1135,7 @@ pub fn propagate_ooc_gpu_wgpu(
             if m_chunk == 0 {
                 return Ok(());
             }
+            columns.prepare(q, &chunk)?;
             let mut edge_pairs = Vec::with_capacity(m_chunk * 2);
             for local_u in 0..chunk.num_nodes {
                 let u_gid = (chunk.start_node + local_u) as u32;
@@ -1169,16 +1162,8 @@ pub fn propagate_ooc_gpu_wgpu(
                 contents: bytemuck::bytes_of(&params),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
-            let pairs_buf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("prop_ooc_ep_pairs"),
-                contents: bytemuck::cast_slice(&edge_pairs),
-                usage: wgpu::BufferUsages::STORAGE,
-            });
-            let w_buf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("prop_ooc_ep_w"),
-                contents: bytemuck::cast_slice(&chunk.weights),
-                usage: wgpu::BufferUsages::STORAGE,
-            });
+            let pairs_buf = crate::upload_topology(d, "prop_ooc_ep_pairs", &edge_pairs);
+            let w_buf = crate::upload_topology(d, "prop_ooc_ep_w", &chunk.weights);
             let res_bytes = ((m_chunk * channels * 2 * std::mem::size_of::<f32>()) as u64).max(4);
             let res_buf = d.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("prop_ooc_ep_res"),
@@ -1215,7 +1200,7 @@ pub fn propagate_ooc_gpu_wgpu(
                     },
                     wgpu::BindGroupEntry {
                         binding: 4,
-                        resource: node_i64_buf.as_entire_binding(),
+                        resource: columns.integers.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 5,
@@ -1312,7 +1297,7 @@ pub fn propagate_ooc_gpu_wgpu(
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
-                    resource: node_i64_buf.as_entire_binding(),
+                    resource: columns.integers.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 4,
@@ -1364,126 +1349,4 @@ pub fn propagate_ooc_gpu_wgpu(
         iterations: executed_iters,
         residual_l1: residual,
     })
-}
-
-/// Execute one distributed worker `propagate` superstep on a VRAM-resident shard buffer.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn propagate_shard_step_gpu_wgpu(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    global_num_nodes: usize,
-    start_node: usize,
-    num_local_nodes: usize,
-    num_edges: usize,
-    hub_count: u32,
-    adj_buf: &wgpu::Buffer,
-    edge_w_buf: &wgpu::Buffer,
-    spec: &PropagateSpec,
-    iter: u32,
-    global_states: &[f32],
-    global_out_degs: &[u32],
-    global_in_degs: &[u32],
-    global_out_wsums: &[f32],
-) -> Result<(Vec<f32>, f64)> {
-    let channels = spec.channels.max(1);
-    if num_local_nodes == 0 {
-        return Ok((Vec::new(), 0.0));
-    }
-
-    let mut owned_nodes = spec.node_features.clone();
-    if let Some(ref mut nt) = owned_nodes {
-        nt.ensure_derived_caches()?;
-    }
-    let nodes_ref = owned_nodes.as_ref();
-    let empty_edges = EdgeFeatureTable::default();
-    let pipelines = get_or_compile_propagate_pipelines(device, spec, nodes_ref, &empty_edges)?;
-
-    let packed_nodes = PackedGpuNodeColumns::pack(
-        nodes_ref,
-        global_num_nodes,
-        Some((global_out_degs, global_in_degs, global_out_wsums)),
-        None,
-    );
-
-    let node_f32_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("sh_prop_node_f32"),
-        contents: bytemuck::cast_slice(&packed_nodes.flat_f32),
-        usage: wgpu::BufferUsages::STORAGE,
-    });
-    let node_i64_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("sh_prop_node_i64"),
-        contents: bytemuck::cast_slice(&packed_nodes.flat_i64_u32x2),
-        usage: wgpu::BufferUsages::STORAGE,
-    });
-    let cur_state_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("sh_prop_cur_state"),
-        contents: bytemuck::cast_slice(global_states),
-        usage: wgpu::BufferUsages::STORAGE,
-    });
-    let init_slice: &[f32] = if spec.init_state.is_empty() {
-        &[0.0]
-    } else {
-        &spec.init_state
-    };
-    let init_state_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("sh_prop_init_state"),
-        contents: bytemuck::cast_slice(init_slice),
-        usage: wgpu::BufferUsages::STORAGE,
-    });
-
-    let out_bytes = ((num_local_nodes * channels * std::mem::size_of::<f32>()) as u64).max(4);
-    let out_state_buf = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("sh_prop_out_state"),
-        size: out_bytes,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: false,
-    });
-    let stage_buf = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("sh_prop_stage"),
-        size: out_bytes,
-        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-
-    let params = PropagateGpuParams {
-        num_nodes: global_num_nodes as u32,
-        start_node: start_node as u32,
-        num_local_nodes: num_local_nodes as u32,
-        num_edges: num_edges as u32,
-        channels: channels as u32,
-        iter,
-        deg_offset: packed_nodes.deg_offset,
-        vec_offset: packed_nodes.vec_offset,
-        vec_dim: packed_nodes.vec_dim,
-        edge_ts_offset: packed_nodes.edge_ts_offset,
-        hub_count,
-        split_hubs: u32::from(hub_count > 0),
-    };
-
-    let mut next_owned = run_propagate_step_on_buffers(
-        device,
-        queue,
-        &pipelines,
-        &params,
-        adj_buf,
-        edge_w_buf,
-        &node_f32_buf,
-        &node_i64_buf,
-        &cur_state_buf,
-        &init_state_buf,
-        &out_state_buf,
-        &stage_buf,
-        out_bytes,
-    )?;
-    next_owned.truncate(num_local_nodes * channels);
-
-    let prev_owned =
-        &global_states[(start_node * channels)..((start_node + num_local_nodes) * channels)];
-    let local_diff: f64 = next_owned
-        .iter()
-        .zip(prev_owned.iter())
-        .map(|(&a, &b)| state_l1_diff(a, b))
-        .sum();
-
-    Ok((next_owned, local_diff))
 }

@@ -25,6 +25,8 @@ pub struct WgpuSharedContext {
     pub queue: wgpu::Queue,
     /// Human-readable hardware adapter name.
     pub adapter_name: String,
+    /// Only a known discrete GPU has a separate pool. Treat unknowns conservatively.
+    pub shared_memory: bool,
     doph_pipeline: wgpu::ComputePipeline,
     cosine_pipeline: wgpu::ComputePipeline,
     cosine_f16_pipeline: wgpu::ComputePipeline,
@@ -743,6 +745,7 @@ fn init_wgpu_singleton() -> std::result::Result<Arc<WgpuSharedContext>, String> 
         device,
         queue,
         adapter_name: info.name,
+        shared_memory: info.device_type != wgpu::DeviceType::DiscreteGpu,
         doph_pipeline,
         cosine_pipeline,
         cosine_f16_pipeline,

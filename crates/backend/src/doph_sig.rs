@@ -2,7 +2,7 @@
 //! CPU SIMD and GPU (`wgpu` / `CUDA`) MinHash kernels.
 
 use rayon::prelude::*;
-use tg_core::{EntityTileShard, Error, Result};
+use tg_core::{EntityTileShard, Error, Result, sampling::splitmix64};
 
 /// Number of DOPH hash bins per node (128 bins * 4 bits = 512 bits = 64 bytes = 1 CPU cache line).
 pub const DOPH_BINS: usize = 128;
@@ -24,14 +24,6 @@ pub struct DophSignatureShard {
     pub signatures: Vec<u64>,
     /// True when local row `i` had an empty feature set.
     pub is_empty_node: Vec<bool>,
-}
-
-#[inline]
-fn splitmix64(mut x: u64) -> u64 {
-    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    x ^ (x >> 31)
 }
 
 /// Encode an [`EntityTileShard`] into 64-byte DOPH 4-bit weighted MinHash signatures.
