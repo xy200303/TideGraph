@@ -244,6 +244,19 @@ impl<'a> GraphView<'a> {
         }
     }
 
+    /// Execute a CSR-only kernel with a pre-admitted `num_nodes` output column on the graph's budget.
+    pub fn with_csr_output<T: Copy + Default, R>(
+        &self,
+        backend: &str,
+        algorithm: &str,
+        kernel: impl FnOnce(&CsrGraph, tg_core::ResultBuffer<T>) -> tg_core::Result<R>,
+    ) -> tg_core::Result<R> {
+        let output = self
+            .resource_budget()
+            .allocate_output::<T>(self.num_nodes())?;
+        self.with_csr(backend, algorithm, |csr| kernel(csr, output))
+    }
+
     /// Storage residency kind (`InMemory` vs `DiskScanned`).
     #[inline]
     pub fn backing_kind(&self) -> BackingKind {

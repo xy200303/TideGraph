@@ -3,7 +3,7 @@
 use super::{Columns, Kind, Topology, kernel::Workspace, memory};
 use std::sync::Arc;
 use tg_backend::{CommunityResult, lpa, symmetric::column};
-use tg_core::{CsrGraph, Result};
+use tg_core::{CsrGraph, Result, ResultBuffer};
 use tg_kernels_gpu::wgpu::{WgpuSharedContext, shared_wgpu_context};
 use tg_model::BackendCache;
 
@@ -142,9 +142,10 @@ fn run(cache: &BackendCache, g: &CsrGraph, kind: Kind, rounds: u32) -> Result<Ve
     Ok(values)
 }
 
-pub(crate) fn k_core_gpu_wgpu(cache: &BackendCache, g: &CsrGraph) -> Result<Vec<u32>> {
-    let _output = g.resource_budget().reserve_output::<u32>(g.num_nodes)?;
-    run(cache, g, Kind::Core, u32::MAX)
+pub(crate) fn k_core_gpu_wgpu(cache: &BackendCache, g: &CsrGraph) -> Result<ResultBuffer<u32>> {
+    let output = g.resource_budget().reserve_output::<u32>(g.num_nodes)?;
+    let values = run(cache, g, Kind::Core, u32::MAX)?;
+    output.into_buffer(values)
 }
 
 pub(crate) fn lpa_gpu_wgpu(
@@ -153,11 +154,11 @@ pub(crate) fn lpa_gpu_wgpu(
     rounds: u32,
 ) -> Result<CommunityResult> {
     let budget = g.resource_budget();
-    let _output = budget.reserve_output::<u32>(g.num_nodes)?;
+    let output = budget.reserve_output::<u32>(g.num_nodes)?;
     let mut labels = run(cache, g, Kind::Labels, rounds)?;
     let groups = {
         let _map = budget.reserve_output::<u32>(g.num_nodes)?;
         lpa::compact(&mut labels, &mut column(g.num_nodes, 0)?)
     };
-    lpa::score_csr(g, labels, groups)
+    lpa::score_csr(g, output.into_buffer(labels)?, groups)
 }

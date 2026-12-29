@@ -19,7 +19,7 @@ pub fn vote_cpu(votes: &mut [(u32, f32)], current: u32, global_row: u32, iter: u
 }
 
 use crate::{CommunityResult, symmetric::column};
-use tg_core::{CsrGraph, DiskGraphCatalog, Result};
+use tg_core::{CsrGraph, DiskGraphCatalog, Result, ResultBuffer};
 
 pub fn initial(n: usize) -> Result<(Vec<u32>, Vec<u32>)> {
     let mut labels = column(n, 0u32)?;
@@ -44,14 +44,14 @@ pub fn compact(labels: &mut [u32], map: &mut [u32]) -> usize {
 }
 
 struct Score {
-    labels: Vec<u32>,
+    labels: ResultBuffer<u32>,
     strengths: Vec<f64>,
     internal: f64,
     total: f64,
 }
 
 impl Score {
-    fn new(labels: Vec<u32>, groups: usize) -> Result<Self> {
+    fn new(labels: ResultBuffer<u32>, groups: usize) -> Result<Self> {
         Ok(Self {
             labels,
             strengths: column(groups, 0.)?,
@@ -100,7 +100,11 @@ impl Score {
 
 /// Account positive original arcs at both endpoints, including loops
 /// once. Voting uses a different projection and cannot supply this score.
-pub fn score_csr(g: &CsrGraph, current: Vec<u32>, groups: usize) -> Result<CommunityResult> {
+pub fn score_csr(
+    g: &CsrGraph,
+    current: ResultBuffer<u32>,
+    groups: usize,
+) -> Result<CommunityResult> {
     let _strengths = g.resource_budget().reserve_output::<f64>(groups)?;
     let mut score = Score::new(current, groups)?;
     score.add(0, &g.indptr, &g.indices, &g.weights);
@@ -109,7 +113,7 @@ pub fn score_csr(g: &CsrGraph, current: Vec<u32>, groups: usize) -> Result<Commu
 
 pub fn score_disk(
     catalog: &DiskGraphCatalog,
-    current: Vec<u32>,
+    current: ResultBuffer<u32>,
     groups: usize,
 ) -> Result<CommunityResult> {
     let budget = catalog.resource_budget();

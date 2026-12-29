@@ -535,7 +535,7 @@ pub trait AnalyticsPlugin: Send + Sync + 'static {
         ))
     }
 
-    fn k_core(&self, g: &GraphView<'_>) -> Result<Vec<u32>> {
+    fn k_core(&self, g: &GraphView<'_>) -> Result<tg_core::ResultBuffer<u32>> {
         let _ = g;
         Err(unsupported_analytics_op(
             self.name(),

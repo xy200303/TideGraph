@@ -24,6 +24,23 @@ struct PyCachedGraphHandles {
     by_plugin: Mutex<HashMap<String, Projection>>,
 }
 
+fn into_exact_buffer<T: Copy>(
+    output: tg::Reservation,
+    expected_len: usize,
+    values: Vec<T>,
+) -> tg::Result<tg::ResultBuffer<T>> {
+    if values.capacity() == expected_len {
+        return output.into_buffer(values);
+    }
+    let mut exact = Vec::new();
+    exact
+        .try_reserve_exact(expected_len)
+        .map_err(|e| Error::Runtime(format!("cannot allocate exact output column: {e}")))?;
+    exact.extend_from_slice(&values);
+    drop(values);
+    output.into_buffer(exact)
+}
+
 fn parse_analytics_op(raw: &str) -> tg::Result<AnalyticsOp> {
     let lower = raw.trim().to_ascii_lowercase();
     for op in AnalyticsOp::ALL {
@@ -392,6 +409,7 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
     }
 
     fn louvain(&self, g: &GraphView<'_>, resolution: f32) -> tg::Result<CommunityResult> {
+        let output = g.resource_budget().reserve_output::<u32>(g.num_nodes())?;
         Python::with_gil(|py| {
             let handle = self.acquire_prepared_graph(py, g)?;
             let (mut labels, modularity) = self
@@ -400,9 +418,14 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
                 .call_method1("louvain", (handle, resolution))
                 .and_then(|v| v.extract::<(Vec<u32>, f64)>())
                 .map_err(|e| self.map_py_err(AnalyticsOp::Louvain, e))?;
+            if labels.len() != g.num_nodes() {
+                return Err(Error::InvalidArgument(
+                    "plugin louvain column length mismatch".into(),
+                ));
+            }
             let num_communities = tg::compact_labels_inplace(&mut labels);
             Ok(CommunityResult {
-                labels,
+                labels: into_exact_buffer(output, g.num_nodes(), labels)?,
                 num_communities,
                 modularity,
             })
@@ -410,6 +433,7 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
     }
 
     fn lpa(&self, g: &GraphView<'_>, max_iters: u32) -> tg::Result<CommunityResult> {
+        let output = g.resource_budget().reserve_output::<u32>(g.num_nodes())?;
         Python::with_gil(|py| {
             let handle = self.acquire_prepared_graph(py, g)?;
             let mut labels = self
@@ -418,17 +442,22 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
                 .call_method1("lpa", (handle, max_iters))
                 .and_then(|v| v.extract::<Vec<u32>>())
                 .map_err(|e| self.map_py_err(AnalyticsOp::Lpa, e))?;
+            if labels.len() != g.num_nodes() {
+                return Err(Error::InvalidArgument(
+                    "plugin lpa column length mismatch".into(),
+                ));
+            }
             let num_communities = tg::compact_labels_inplace(&mut labels);
             Ok(CommunityResult {
-                labels,
+                labels: into_exact_buffer(output, g.num_nodes(), labels)?,
                 num_communities,
                 modularity: 0.0,
             })
         })
     }
 
-    fn k_core(&self, g: &GraphView<'_>) -> tg::Result<Vec<u32>> {
-        let _output = g.resource_budget().reserve_output::<u32>(g.num_nodes())?;
+    fn k_core(&self, g: &GraphView<'_>) -> tg::Result<tg::ResultBuffer<u32>> {
+        let output = g.resource_budget().reserve_output::<u32>(g.num_nodes())?;
         Python::with_gil(|py| {
             let handle = self.acquire_prepared_graph(py, g)?;
             let cores = self
@@ -442,7 +471,7 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
                     "plugin k_core column length mismatch".into(),
                 ));
             }
-            Ok(cores)
+            into_exact_buffer(output, g.num_nodes(), cores)
         })
     }
 
