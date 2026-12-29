@@ -6,9 +6,10 @@ use crate::{
     compute,
     gpu_analytics::{HUB_DEGREE_THRESHOLD, memory},
 };
-use tg_backend::{PackedGpuNodeColumns, PropagateDirection, PropagateSpec};
+use tg_backend::{PropagateDirection, PropagateSpec};
 use tg_core::{CsrChunk, DiskGraphCatalog, Error, ExecutionWork, Result};
 use tg_kernels_gpu::gpu_wgpu::WgpuSharedContext;
+use tg_kernels_gpu::rules::PackedGpuNodeColumns;
 use wgpu::BufferUsages as Usage;
 
 pub(super) struct StreamColumns {

@@ -14,14 +14,8 @@ use tg_core::{CsrGraph, Error, ResourceBudget, Result, ResultBuffer};
 use tg_kernels_gpu::gpu_wgpu::{WgpuSharedContext, shared_wgpu_context};
 use wgpu::{Buffer, BufferUsages as Usage, ComputePipeline};
 
-const RESIDENT: &str = concat!(
-    include_str!("join.wgsl"),
-    include_str!("resident.wgsl")
-);
-const BATCH: &str = concat!(
-    include_str!("join.wgsl"),
-    include_str!("batch.wgsl")
-);
+const RESIDENT: &str = concat!(include_str!("join.wgsl"), include_str!("resident.wgsl"));
+const BATCH: &str = concat!(include_str!("join.wgsl"), include_str!("batch.wgsl"));
 
 struct Counters {
     params: Buffer,
