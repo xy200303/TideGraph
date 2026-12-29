@@ -287,6 +287,8 @@ pub(crate) unsafe fn parse_feature_opts(
     })
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
 pub struct TgCatalogOptions {
     pub version: u32,
     pub struct_size: u32,

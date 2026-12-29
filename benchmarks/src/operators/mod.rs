@@ -1,5 +1,9 @@
+pub mod accuracy;
 pub mod bfs_cache;
+pub mod competitors;
+pub mod ergm;
 pub mod mst;
 pub mod operator_cost;
 pub mod pagerank;
+pub mod robustness;
 pub mod sbm;
