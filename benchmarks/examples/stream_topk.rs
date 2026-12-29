@@ -22,8 +22,9 @@ const BLOCK: usize = 8192;
 const CAP: usize = 128 << 20;
 const EDGES: usize = ROWS * K;
 
-#[path = "support/allocations.rs"]
-mod allocations;
+#[macro_use]
+mod support;
+install_global_allocator!(super::track, super::untrack);
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
@@ -80,9 +81,7 @@ fn case() -> Result<String> {
     }
 }
 
-#[path = "support/rss.rs"]
-mod rss;
-use rss::peak_working_set_bytes;
+use support::rss::peak_working_set_bytes;
 
 fn main() -> Result<()> {
     use std::io::{BufWriter, Read, Seek, SeekFrom, Write};

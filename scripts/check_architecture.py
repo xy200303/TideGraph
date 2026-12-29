@@ -233,8 +233,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--layout",
         choices=("report", "no-new", "strict"),
-        default="no-new",
-        help="directory layout check mode (default: no-new against --base/HEAD; D5 switches default to strict)",
+        default="strict",
+        help="directory layout check mode (default: strict zero-violation enforcement)",
     )
     parser.add_argument(
         "--base",

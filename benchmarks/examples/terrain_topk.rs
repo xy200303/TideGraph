@@ -18,8 +18,8 @@ use tidegraph::{
     ResourceBudget, Result, SimilarityMode, TopKSource, load_features_csv,
 };
 
-#[path = "support/rss.rs"]
-mod rss;
+mod support;
+use support::rss;
 
 const DIM: usize = 10;
 const K: usize = 32;

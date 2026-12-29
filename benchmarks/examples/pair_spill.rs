@@ -12,10 +12,10 @@ use tidegraph::{
     ResourceBudget, Result, ScoredRows, TopKSource,
 };
 
-#[path = "support/allocations.rs"]
-mod allocations;
-#[path = "support/rss.rs"]
-mod rss;
+#[macro_use]
+mod support;
+use support::rss;
+install_global_allocator!(super::track, super::untrack);
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);

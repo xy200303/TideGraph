@@ -4,7 +4,7 @@ use tidegraph::{
     self as tg, BatchOptions, Engine, Error, LoadMode, Resource, Result, VertexStorage,
 };
 
-fn reference(n: usize, edges: &[(u32, u32, f32)], directed: bool) -> Vec<u32> {
+pub(super) fn reference(n: usize, edges: &[(u32, u32, f32)], directed: bool) -> Vec<u32> {
     let mut rows = vec![Vec::new(); n];
     for &(u, v, _) in edges {
         rows[u as usize].push(v);
@@ -27,7 +27,7 @@ fn reference(n: usize, edges: &[(u32, u32, f32)], directed: bool) -> Vec<u32> {
     dist
 }
 
-fn compare(
+pub(super) fn compare(
     graph: &tg::Graph,
     options: BatchOptions,
     reference: &[u32],
@@ -49,9 +49,6 @@ fn compare(
     assert!(stats.work.chunk_cache_peak_bytes <= stats.plan.chunk_cache_limit_bytes);
     Ok(stats)
 }
-
-#[path = "bfs_pages.rs"]
-mod pages;
 
 #[test]
 fn alternating_blocks_reuse_and_mask_parity() -> Result<()> {

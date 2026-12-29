@@ -33,6 +33,7 @@ import sys
 from pathlib import Path
 
 from check_acceptance import read_report
+from layout_check import layout_problems
 from check_versions import (
     GO_HEADER,
     HEADER,
@@ -463,13 +464,20 @@ RELEASE_TARGETS = (
 MACOS_TARGETS = ("x86_64-apple-darwin", "aarch64-apple-darwin")
 
 
+def check_layout() -> list[str]:
+    """Run full repository directory/module layout check without spawning Cargo or Git."""
+    errors, _ = layout_problems("strict", root=ROOT, use_cargo_metadata=False, use_git=False)
+    return errors
+
+
 def verify_release(*, macos: bool, offline: bool) -> int:
-    """Check every target even if the checklist or another target fails."""
+    """Check every target even if the checklist, layout, or another target fails."""
     failed = []
     try:
         print(read_report(require_complete=True))
     except ValueError as exc:
         failed.append(str(exc))
+    failed.extend(check_layout())
     targets = RELEASE_TARGETS + (MACOS_TARGETS if macos else ())
     for target in targets:
         cmd = [sys.executable, str(ROOT / "scripts/audit_rust_deps.py"), "--strict", "--target", target]

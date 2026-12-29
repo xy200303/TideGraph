@@ -352,7 +352,7 @@ def cargo_targets_from_manifests(
     return sorted(set(targets))
 
 
-def collect_worktree_files(root: Path) -> set[PurePosixPath]:
+def collect_worktree_files(root: Path, *, use_git: bool = True) -> set[PurePosixPath]:
     """Collect tracked and unignored local files without traversing symlinks, junctions, or empty dirs."""
     root = root.resolve()
     discovered: set[PurePosixPath] = set()
@@ -383,7 +383,7 @@ def collect_worktree_files(root: Path) -> set[PurePosixPath]:
                 local_files.append(rel)
         return local_files
 
-    if (root / ".git").exists():
+    if use_git and (root / ".git").exists():
         tracked_raw = subprocess.check_output(["git", "ls-files", "-z"], cwd=root).decode("utf-8")
         tracked = {normalize_rel_path(item) for item in tracked_raw.split("\0") if item}
         for rel in tracked:
@@ -803,9 +803,14 @@ def scan_layout(
     )
 
 
-def scan_worktree_layout(root: Path, *, use_cargo_metadata: bool = True) -> LayoutScanResult:
+def scan_worktree_layout(
+    root: Path,
+    *,
+    use_cargo_metadata: bool = True,
+    use_git: bool = True,
+) -> LayoutScanResult:
     root = root.resolve()
-    files = collect_worktree_files(root)
+    files = collect_worktree_files(root, use_git=use_git)
     read_text = lambda rel_posix: (root / rel_posix).read_text(encoding="utf-8", errors="replace")
     read_bytes = lambda rel_posix: (root / rel_posix).read_bytes()
     targets = (
@@ -864,9 +869,10 @@ def layout_problems(
     base: str | None = None,
     root: Path,
     use_cargo_metadata: bool = True,
+    use_git: bool = True,
 ) -> tuple[list[str], list[str]]:
     """Run directory layout checks in `report`, `no-new`, or `strict` mode."""
-    candidate = scan_worktree_layout(root, use_cargo_metadata=use_cargo_metadata)
+    candidate = scan_worktree_layout(root, use_cargo_metadata=use_cargo_metadata, use_git=use_git)
     if mode == "report":
         return [], format_layout_report(candidate)
     if mode == "strict":

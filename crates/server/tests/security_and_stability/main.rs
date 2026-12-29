@@ -37,7 +37,6 @@ use tg_server::grpc_service::pb::{
     SpaceInfo, UnmountSpaceRequest, UnmountSpaceResponse,
 };
 
-#[path = "security_and_stability/worker.rs"]
 mod worker;
 
 type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;

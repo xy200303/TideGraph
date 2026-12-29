@@ -1,5 +1,6 @@
 //! Check physical execution as well as results. A child process isolates the
 //! zero-byte limit from Rayon and parallel tests without mutating the test environment.
+mod bfs_pages;
 mod bfs_workspace;
 mod context_window;
 mod csc_workspace;
