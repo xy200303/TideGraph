@@ -6,6 +6,7 @@ pub mod spectral;
 pub mod traversal;
 pub use pagerank::{PageRankEntry, PageRankKernel, PageRankParams, PageRankStorage, PageRankWork};
 pub mod bfs;
+pub mod community;
 pub mod k_core;
 pub mod lpa;
 pub mod symmetric;
@@ -26,6 +27,7 @@ pub enum Implementation {
     Katz(spectral::Kernel<spectral::Katz, 2>),
     Hits(spectral::Kernel<spectral::Iteration, 3>),
     Traversal(traversal::Kernel),
+    Community(community::Kernel),
 }
 
 pub mod build;

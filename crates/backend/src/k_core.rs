@@ -36,24 +36,29 @@ impl Buckets {
     }
 
     pub fn reset(&mut self, degrees: &[u32]) {
-        self.starts.fill(0);
+        if degrees.is_empty() {
+            return;
+        }
+        let max_d = degrees.iter().copied().max().unwrap_or(0) as usize;
+        let starts = &mut self.starts[..=max_d];
+        starts.fill(0);
         for &d in degrees {
-            self.starts[d as usize] += 1;
+            starts[d as usize] += 1;
         }
         let mut start = 0;
-        for slot in &mut self.starts {
+        for slot in starts.iter_mut() {
             let count = *slot;
             *slot = start;
             start += count;
         }
         for (u, &d) in degrees.iter().enumerate() {
-            let pos = &mut self.starts[d as usize];
+            let pos = &mut starts[d as usize];
             self.order[*pos as usize] = u as u32;
             self.positions[u] = *pos;
             *pos += 1;
         }
-        self.starts.rotate_right(1);
-        self.starts[0] = 0;
+        starts.rotate_right(1);
+        starts[0] = 0;
     }
 
     pub fn at(&self, index: usize) -> usize {

@@ -87,7 +87,16 @@ class DependencyTests(unittest.TestCase):
             (cpu / "centrality.rs").write_text("Headroom::local(None);", encoding="utf-8")
             (cpu / "traversal").mkdir()
             (cpu / "traversal" / "shortest.rs").write_text("graph.resource_budget();", encoding="utf-8")
-            self.assertEqual(len(kernel_memory_problems(root)), 6)
+            (cpu / "community").mkdir()
+            (cpu / "community" / "k_core.rs").write_text("budget.reserve_output::<u32>(n)?;", encoding="utf-8")
+            (cpu / "community" / "lpa.rs").write_text("let q: Reservation;", encoding="utf-8")
+            kernels_cpu = root / "crates/kernels-cpu/src"
+            kernels_cpu.mkdir(parents=True)
+            (kernels_cpu / "jaccard.rs").write_text("budget.allocate_output::<f32>(n)?;", encoding="utf-8")
+            stats_cpu = root / "crates/statistics-cpu/src"
+            stats_cpu.mkdir(parents=True)
+            (stats_cpu / "ergm.rs").write_text("process_budget();", encoding="utf-8")
+            self.assertEqual(len(kernel_memory_problems(root)), 10)
 
     def test_report_distinguishes_optional_and_dev_dependencies(self):
         dep = {"kind": None, "name": "b", "optional": True}

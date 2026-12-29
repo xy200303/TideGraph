@@ -111,6 +111,10 @@ impl Dag {
     pub fn row(&self, u: usize) -> &[u32] {
         &self.indices[self.indptr[u]..self.indptr[u + 1]]
     }
+
+    pub fn into_degrees(self) -> ResultBuffer<u32> {
+        self.degrees
+    }
 }
 
 fn simple_edges(degrees: &[u32]) -> Result<usize> {

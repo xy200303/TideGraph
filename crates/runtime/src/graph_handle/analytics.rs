@@ -5,7 +5,7 @@ use std::sync::Arc;
 use tg_backend::{
     AnalyticsOp, AnalyticsPlugin, BellmanFordResult, ColoringResult, CommunityResult, Engine,
     KTrussResult, LinkPredictionMetric, MatchingResult, MaxFlowResult, PageRankResult,
-    PropagateResult, PropagateSpec, QualityObjective, ShortestPath, TriangleResult, resolve_engine,
+    PropagateResult, PropagateSpec, QualityObjective, ShortestPath, resolve_engine,
 };
 use tg_core::Result;
 use tg_model::GraphView;
@@ -225,50 +225,6 @@ impl Graph {
     pub fn louvain_on(&self, resolution: f32, engine: Engine) -> Result<CommunityResult> {
         let (plugin, view) = self.analytics(engine, AnalyticsOp::Louvain)?;
         plugin.louvain(&view, resolution)
-    }
-
-    /// Parallel weighted Label Propagation (`lpa`, `[Heuristic]` iterative neighbor-weight voting).
-    pub fn lpa(&self, max_iters: u32) -> Result<CommunityResult> {
-        self.lpa_on(max_iters, resolve_engine(None)?)
-    }
-
-    /// Label Propagation with explicit [`Engine`].
-    pub fn lpa_on(&self, max_iters: u32, engine: Engine) -> Result<CommunityResult> {
-        let (plugin, view) = self.analytics(engine, AnalyticsOp::Lpa)?;
-        plugin.lpa(&view, max_iters)
-    }
-
-    /// Batagelj-Zaversnik $O(N + |E|)$ K-Core decomposition.
-    pub fn k_core(&self) -> Result<Vec<u32>> {
-        self.k_core_on(resolve_engine(None)?)
-    }
-
-    /// K-Core decomposition with explicit [`Engine`].
-    pub fn k_core_on(&self, engine: Engine) -> Result<Vec<u32>> {
-        let (plugin, view) = self.analytics(engine, AnalyticsOp::KCore)?;
-        plugin.k_core(&view)
-    }
-
-    /// Degree-Ordered DAG Wedge Intersection triangle counting & local/global clustering coefficients.
-    pub fn triangles(&self) -> Result<TriangleResult> {
-        self.triangles_on(resolve_engine(None)?)
-    }
-
-    /// Triangle counting & clustering coefficients with explicit [`Engine`].
-    pub fn triangles_on(&self, engine: Engine) -> Result<TriangleResult> {
-        let (plugin, view) = self.analytics(engine, AnalyticsOp::Triangles)?;
-        plugin.triangles(&view)
-    }
-
-    /// Per-vertex local clustering coefficients (`length == num_nodes`).
-    pub fn clustering_coefficient(&self) -> Result<tg_core::ResultBuffer<f32>> {
-        self.clustering_coefficient_on(resolve_engine(None)?)
-    }
-
-    /// Per-vertex local clustering coefficients with explicit [`Engine`].
-    pub fn clustering_coefficient_on(&self, engine: Engine) -> Result<tg_core::ResultBuffer<f32>> {
-        let (plugin, view) = self.analytics(engine, AnalyticsOp::ClusteringCoefficient)?;
-        plugin.clustering_coefficient(&view)
     }
 
     /// Synchronous programmable message passing / generalized semiring (`propagate`) on current [`Engine`].
