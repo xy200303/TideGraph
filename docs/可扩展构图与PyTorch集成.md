@@ -10,11 +10,11 @@
 
 | 路径 | 可复用的实现 | 要解决的问题 |
 | --- | --- | --- |
-| 稀疏特征 | [`FeatureSet::build_jaccard`、`build_minhash`](../crates/runtime/src/graph_handle/build.rs) 在块对循环前绑定计算核。本地和进程内分区可按源行写 GraphAr | 需要按设备、快照和种子核对跨任务签名与索引的复用 |
-| 稠密向量 | `VectorSet::build_cosine_knn_on` 支持分块计算与精度选择。[向量读取回调](../crates/runtime/src/graph_handle/build/stream.rs)允许按块重放原始行 | 输入必须固定在同一快照。常驻向量、读者私有内存、设备缓冲须单独计入峰值 |
-| 可编程规则 | [`EdgeKernelSpec`](../crates/backend/src/programmable.rs) 已有候选筛选、条件表达式、权重、附加属性和方向，入口为 `build_from_kernel` | 可表达的规则优先复用该入口。特有索引、迭代算法和多阶段归约需要独立计划 |
-| 分布式构图 | [集群插件](../crates/distributed/src/cluster.rs)为 Jaccard、MinHash、余弦 KNN 提供进程内源行分区。常驻写入 CSR 区间，磁盘写入 GraphAr 分区 | Flight 仍将所有候选发给每个活跃 Worker，并收回 CSR 块。跨机分区提交和自定义核分区写出另行验收 |
-| Python 互操作 | [`Graph.to_pyg_data(node_features=...)`](../sdks/python/src/tidegraph/graph.py) 已能交给 PyG，含 `edge_index`、`edge_weight`、节点数和可选时间戳 | [`shared_csr`](../crates/runtime/src/graph_handle.rs) 要求内存图。当前 [DLPack 导出](../sdks/python/rust/zero_copy.rs) 提供 CPU 视图，转换 COO 需要单独分配。磁盘图用 [Rust 采样器](../crates/runtime/src/learning/mod.rs)按批读取，训练侧只持有批次所需的结果列 |
+| 稀疏特征 | [`FeatureSet::build_jaccard`、`build_minhash`](../crates/runtime/src/graph_handle/build/mod.rs) 在块对循环前绑定计算核。本地和进程内分区可按源行写 GraphAr | 需要按设备、快照和种子核对跨任务签名与索引的复用 |
+| 稠密向量 | `VectorSet::build_cosine_knn_on` 支持分块计算与精度选择。[向量读取回调](../crates/runtime/src/graph_handle/build/stream/mod.rs)允许按块重放原始行 | 输入必须固定在同一快照。常驻向量、读者私有内存、设备缓冲须单独计入峰值 |
+| 可编程规则 | [`EdgeKernelSpec`](../crates/backend/src/programmable/mod.rs) 已有候选筛选、条件表达式、权重、附加属性和方向，入口为 `build_from_kernel` | 可表达的规则优先复用该入口。特有索引、迭代算法和多阶段归约需要独立计划 |
+| 分布式构图 | [集群插件](../crates/distributed/src/cluster/mod.rs)为 Jaccard、MinHash、余弦 KNN 提供进程内源行分区。常驻写入 CSR 区间，磁盘写入 GraphAr 分区 | Flight 仍将所有候选发给每个活跃 Worker，并收回 CSR 块。跨机分区提交和自定义核分区写出另行验收 |
+| Python 互操作 | [`Graph.to_pyg_data(node_features=...)`](../sdks/python/src/tidegraph/graph/handle.py) 已能交给 PyG，含 `edge_index`、`edge_weight`、节点数和可选时间戳 | [`shared_csr`](../crates/runtime/src/graph_handle/mod.rs) 要求内存图。当前 [DLPack 导出](../sdks/python/rust/zero_copy.rs) 提供 CPU 视图，转换 COO 需要单独分配。磁盘图用 [Rust 采样器](../crates/runtime/src/learning/mod.rs)按批读取，训练侧只持有批次所需的结果列 |
 
 ## 2. 从输入到训练的执行边界
 
@@ -98,7 +98,7 @@ flowchart TB
 | 互为近邻的 KNN 图 | 通过 [`neighbors="mutual"`](图存储与计算执行工作区.md#top-k-的方向与合并) 复用有向 KNN，保留双方均入选的边。冻结嵌入保留训练快照凭据 | 两端先分别完成全局 Top-K。跨分片互选边不能遗漏，约定并列分数和权重合并规则 |
 | 半径图 | 新增半径与距离定义，复用合规索引或专用块核，按阈值连续写边 | 半径内邻居全部保留，不能截断为固定 K。稠密输入按输出上限和临时盘预算检查 |
 
-仅增加某个现有算法的 GPU 实现时，在 [`KernelPlugin`](../crates/backend/src/plugin.rs) 注册对应的具体核、输入限制、工作区估算和测试。新增数学语义时再扩展逻辑契约。只组合已有阶段的算法可复用现有 `KernelOp`，无需预先生成每种设备和加载方式的组合。
+仅增加某个现有算法的 GPU 实现时，在 [`KernelPlugin`](../crates/backend/src/plugin/mod.rs) 注册对应的具体核、输入限制、工作区估算和测试。新增数学语义时再扩展逻辑契约。只组合已有阶段的算法可复用现有 `KernelOp`，无需预先生成每种设备和加载方式的组合。
 
 ### 3.3 构图前的容量判断
 
@@ -211,7 +211,7 @@ Rust 调用 `NeighborSampler::prefetch` 后按顺序迭代，`close()` 返回 `P
 
 #### 训练版本与冻结嵌入
 
-[Rust](../crates/runtime/src/learning/revisions.rs) 与 [Python](../sdks/python/src/tidegraph/training.py) 使用同一份 JSON 凭据。`dataset` 与 `revision` 组成只能发布一次的键。训练应用声明模型检查点编号、拓扑、节点映射、分区、三张表的版本及各自的输入时间上界。TG 绑定这些声明、挂载布局、图的拓扑与权重、时序、类型、全局 ID 顺序和每个 Arrow IPC 文件的校验值。训练参数及其校验由训练应用管理。凭据应随受信任的模型检查点保存。
+[Rust](../crates/runtime/src/learning/revisions/mod.rs) 与 [Python](../sdks/python/src/tidegraph/training.py) 使用同一份 JSON 凭据。`dataset` 与 `revision` 组成只能发布一次的键。训练应用声明模型检查点编号、拓扑、节点映射、分区、三张表的版本及各自的输入时间上界。TG 绑定这些声明、挂载布局、图的拓扑与权重、时序、类型、全局 ID 顺序和每个 Arrow IPC 文件的校验值。训练参数及其校验由训练应用管理。凭据应随受信任的模型检查点保存。
 
 以下例子使用一个新的临时目录。基础 SDK 不需要训练库。示例写入需要 PyArrow，调用 `to_pyg_data()` 才需要 PyTorch 和 PyG。
 

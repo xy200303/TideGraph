@@ -76,7 +76,7 @@ type CsrRun = fn(
     &mut [f64],
 ) -> Result<PageRankWork>;
 /// Pull borrows the shared index and private arrays. The latest scores
-/// are always in scores[0] when the kernel returns.
+/// are always in `scores[0]` when the kernel returns.
 pub struct PullWorkspace<'a> {
     pub csc: &'a IncomingCscIndex,
     pub scores: &'a mut [Vec<f32>; 2],

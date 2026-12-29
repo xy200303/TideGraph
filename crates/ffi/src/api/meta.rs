@@ -121,7 +121,7 @@ pub unsafe extern "C" fn tg_meta_lookup_id(
     })
 }
 
-/// Resolve a dense `u32` vertex ID back to its external key (`*out_key` freed via [`tg_string_free`]).
+/// Resolve a dense `u32` vertex ID back to its external key (`*out_key` freed via [`crate::tg_string_free`]).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_meta_lookup_key(
     store: *const TgMetaStore,
@@ -195,7 +195,7 @@ pub unsafe extern "C" fn tg_meta_set_watermark(
     })
 }
 
-/// Read persisted watermark JSON for `graph_name` (`*out_json == NULL` if absent; free via [`tg_string_free`]).
+/// Read persisted watermark JSON for `graph_name` (`*out_json == NULL` if absent; free via [`crate::tg_string_free`]).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_meta_get_watermark_json(
     store: *const TgMetaStore,
@@ -267,7 +267,7 @@ pub unsafe extern "C" fn tg_meta_intern_space_nodes(
 }
 
 /// Batch-resolve `ids` (`u32`) back to external vertex keys inside `space_id` (`O(K log N)`).
-/// Free `*out_keys` via [`tg_node_names_free`].
+/// Free `*out_keys` via [`crate::tg_node_names_free`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_meta_resolve_space_nodes(
     store: *const TgMetaStore,

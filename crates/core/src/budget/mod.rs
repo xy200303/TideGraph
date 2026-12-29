@@ -1,6 +1,6 @@
 //! Admission control for one process or worker. No per-edge locking.
 //! A reservation covers both promised and already allocated bytes. Share
-//! an Arc<Reservation> when several views borrow the same allocation.
+//! an `Arc<Reservation>` when several views borrow the same allocation.
 
 mod output;
 pub use output::ResultBuffer;

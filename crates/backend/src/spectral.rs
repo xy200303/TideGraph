@@ -29,7 +29,7 @@ pub type PullRun<P, const N: usize> =
 pub type StreamRun<P, const N: usize> = fn(EdgeSweep<'_>, P, &mut [Vec<f32>; N]) -> Result<Work>;
 
 /// Zeroed equal-length columns. Swap whole columns without resizing.
-/// The last slot is scratch. Results are [scores] or [hubs, authorities].
+/// The last slot is scratch. Results are `[scores]` or `[hubs, authorities]`.
 #[derive(Clone, Copy)]
 pub enum Entry<P, const N: usize> {
     Pull(PullRun<P, N>),

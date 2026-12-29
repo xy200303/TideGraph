@@ -39,7 +39,7 @@ impl std::str::FromStr for LoadMode {
     }
 }
 
-/// Configuration for sparse features. Parquet uses named Utf8 and List<Utf8> columns.
+/// Configuration for sparse features. Parquet uses named `Utf8` and `List<Utf8>` columns.
 #[derive(Debug, Clone)]
 pub struct FeatureLoadOpts {
     /// Whether the CSV starts with a header row (`default = true`).

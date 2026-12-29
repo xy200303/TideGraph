@@ -15,9 +15,9 @@
 
 | 组件 | 首选复用 | TG 保留的职责 |
 | --- | --- | --- |
-| Flight 构图候选 | Rust 的 `Arc` 保持借用，`VecDeque` 维护可回收块，`bytemuck` 批量读写数值列 | [作业块目录](../crates/core/src/workspace/blocks.rs)保证唯一副本成功写出后才释放，校验后再借出。无内存压力时无需额外的磁盘缓存。见[进程峰值与代价](0.6.0阶段验收记录.md#flight-候选换盘与进程峰值) |
+| Flight 构图候选 | Rust 的 `Arc` 保持借用，`VecDeque` 维护可回收块，`bytemuck` 批量读写数值列 | [作业块目录](../crates/core/src/workspace/blocks/mod.rs)保证唯一副本成功写出后才释放，校验后再借出。无内存压力时无需额外的磁盘缓存。见[进程峰值与代价](0.6.0阶段验收记录.md#flight-候选换盘与进程峰值) |
 | 已解码只读图块 | [lru](https://docs.rs/lru/0.19.2/lru/struct.LruCache.html) 提供键查找与淘汰顺序，`Arc` 保护借用中的只读块 | [ChunkWindow](../crates/core/src/catalog/window.rs) 按任务和图隔离键，读取并校验 IPC 或 GraphAr，空闲容量不足时只保留当前解码窗口 |
-| 可修改的顶点距离 | 标准库切片、文件与定位读写 | [VertexPages](../crates/core/src/workspace.rs) 管理唯一副本，写回失败保留原页。输出借用到回调返回，按任务清理 |
+| 可修改的顶点距离 | 标准库切片、文件与定位读写 | [VertexPages](../crates/core/src/workspace/mod.rs) 管理唯一副本，写回失败保留原页。输出借用到回调返回，按任务清理 |
 | 稀疏 Frontier | [Rust Vec](https://doc.rust-lang.org/std/vec/struct.Vec.html) 存当前层和下一层的 u32 ID。清空后容量保留，交换两个缓冲即可。真正的 FIFO 才需要 VecDeque | 节点 ID 域、去重时机、层边界、磁盘行分组、前驱并列与输出顺序。稀疏 Push 可直接遍历队列 |
 | 密集 Frontier 和 visited | [FixedBitSet](https://docs.rs/fixedbitset/latest/fixedbitset/struct.FixedBitSet.html) 作为固定域的紧凑掩码候选。[petgraph VisitMap](https://docs.rs/petgraph/latest/petgraph/visit/trait.VisitMap.html) 已为它实现访问标记接口 | 已访问、当前层、下一层语义分开。检查局部 ID 和尾位，准备阶段预留容量。固定域插入越界会 panic。并行写需按字分区或局部归并 |
 | 压缩集合 | [roaring](https://github.com/RoaringBitmap/roaring-rs) 用于跨请求复用的过滤集合、增量触及点和已有可移植序列化 | 保留 TG 已有的格式契约。频繁重建、随机查询、批量交并是不同负载，单独评测 |
@@ -41,10 +41,10 @@ IPC 和 GraphAr 保留只读图块的原件。TG 通过 `lru` 管理块号，按
 | 位置 | 发现与建议 | 通过条件 |
 | --- | --- | --- |
 | [访问位图](../crates/core/src/petgraph_adapter.rs#L19) · W3 | TG 已有 `BitVisitMap`，底层是 `Vec<u64>`，写入可自动扩容。固定快照的局部节点域已知，可将内部实现改成 FixedBitSet，或在性能不合适时复用现有一份位图 | 验证 0、1、63、64、65 节点、重置、反复访问、撤销和非法 ID。旧自动扩容与固定容量语义有差别。不要把累计 visited 当作某一层的 frontier |
-| [常驻](../crates/analytics-cpu/src/bfs/direction.rs)与[磁盘 BFS](../crates/analytics-cpu/src/bfs.rs) · W3 | 常驻图用可复用队列。稠密层借用稳定距离，Rayon 按 64 个节点一组生成命中位图，完成整层后再写下一层。队列超预算时复用有序前沿。磁盘窗口按需复用只读块 | 无向 Pull 直接使用 CSR。有向 Pull 仅在共享 CSC 与掩码同时放得下时启用。检查尾字、孤立节点、窄预算与宽层的全部距离 |
+| [常驻](../crates/analytics-cpu/src/bfs/direction.rs)与[磁盘 BFS](../crates/analytics-cpu/src/bfs/mod.rs) · W3 | 常驻图用可复用队列。稠密层借用稳定距离，Rayon 按 64 个节点一组生成命中位图，完成整层后再写下一层。队列超预算时复用有序前沿。磁盘窗口按需复用只读块 | 无向 Pull 直接使用 CSR。有向 Pull 仅在共享 CSC 与掩码同时放得下时启用。检查尾字、孤立节点、窄预算与宽层的全部距离 |
 | [MST 并查集](../crates/analytics-cpu/src/mst.rs) · S4、W4 | TG 的并查集和 petgraph 的 `UnionFind<u32>` 都用父节点列与 u8 秩。候选替换时选带路径压缩的可变查询，先检查端点范围 | 常驻 Kruskal 与磁盘 Borůvka 分别核对同权边、重边、非连通图、总权和规范化边集。内部代表元可不同，禁止依赖其特定编号。并查集性能待测 |
 | [Brandes](../crates/analytics-cpu/src/centrality.rs#L120) 与[多源遍历](../crates/analytics-cpu/src/centrality.rs#L273) · W1、W4 | `fold` 初始化 Brandes 状态，另有 `for_each_init` 创建距离数组和队列。大工作区应预建固定数量的独占槽，每槽顺序处理一批源点或获取下一个任务，临时数组不跨槽共享 | 固定并发槽数后持续增加源点，重型缓冲的新增分配次数不随任务数增长。测量同时存活字节峰值，禁止把累计初始化次数当成并发数 |
-| [命令与出站队列](../crates/distributed/src/protocol/flight_transport/client.rs)、[服务端接收](../crates/distributed/src/protocol/flight_transport/exchange.rs)、[远程 Pull](../crates/distributed/src/rank/worker.rs) 与[分布式 BFS](../crates/distributed/src/cluster.rs) · W5、U4 至 U6 | 客户端每条流使用两个容量各为 1 的[有界队列](https://docs.rs/tokio/latest/tokio/sync/mpsc/fn.channel.html)，请求与返回值移交 `Bytes`。PageRank 等四项迭代在 Worker 复用两代分数，镜像列通过 Arrow IPC 按需读取。HITS 使用两套槽位表，额外保存一列用于比较同类分数。BFS 每轮分组。[多流共享在途预算](../crates/distributed/src/protocol/payload.rs)，分片与分数在编码前申请，取消也要等待借用结束。复用分区状态，减少往返 | 暂停接收、断开、重试时队列有界且无泄漏。核对各轮消息、有效字节、编码与重试。Pull PageRank 保留本地分数，仅交换约定的镜像分数与归约标量。BFS 按层去重，SSSP 按适用规则取最短候选 |
+| [命令与出站队列](../crates/distributed/src/protocol/flight_transport/client/mod.rs)、[服务端接收](../crates/distributed/src/protocol/flight_transport/exchange.rs)、[远程 Pull](../crates/distributed/src/rank/worker/mod.rs) 与[分布式 BFS](../crates/distributed/src/cluster/mod.rs) · W5、U4 至 U6 | 客户端每条流使用两个容量各为 1 的[有界队列](https://docs.rs/tokio/latest/tokio/sync/mpsc/fn.channel.html)，请求与返回值移交 `Bytes`。PageRank 等四项迭代在 Worker 复用两代分数，镜像列通过 Arrow IPC 按需读取。HITS 使用两套槽位表，额外保存一列用于比较同类分数。BFS 每轮分组。[多流共享在途预算](../crates/distributed/src/protocol/payload.rs)，分片与分数在编码前申请，取消也要等待借用结束。复用分区状态，减少往返 | 暂停接收、断开、重试时队列有界且无泄漏。核对各轮消息、有效字节、编码与重试。Pull PageRank 保留本地分数，仅交换约定的镜像分数与归约标量。BFS 按层去重，SSSP 按适用规则取最短候选 |
 
 [Flight DoExchange](https://arrow.apache.org/docs/format/Flight.html) 提供双向传输。发送较大的数组要拆批，RecordBatch 同批列长度相同，CSR 的 indptr 与 indices 可以分流。Bytes 切片仍可能持有整份分配。队列容量仅限制条数，字节预留还要覆盖原始列、编码输出和发送中的借用。按作业、分区和阶段绑定本地工作区，通信缓冲只由分布式执行器按需组合。单机计算无需为此启用 Flight 或新建 Tokio 运行时。
 

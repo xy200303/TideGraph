@@ -64,7 +64,7 @@ pub unsafe extern "C" fn tg_set_engine_name(engine_name: *const c_char) -> TgSta
     })
 }
 
-/// Query the currently active engine name on the calling thread (`*out_name` must be freed via [`tg_string_free`]).
+/// Query the currently active engine name on the calling thread (`*out_name` must be freed via [`crate::tg_string_free`]).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_current_engine_name(out_name: *mut *mut c_char) -> TgStatus {
     ffi_guard(|| {
@@ -82,7 +82,7 @@ pub unsafe extern "C" fn tg_current_engine_name(out_name: *mut *mut c_char) -> T
 }
 
 /// Serialize all registered backends, availability status, and supported operators as JSON
-/// (`*out_json` must be freed via [`tg_string_free`]).
+/// (`*out_json` must be freed via [`crate::tg_string_free`]).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_list_backends_json(out_json: *mut *mut c_char) -> TgStatus {
     ffi_guard(|| {

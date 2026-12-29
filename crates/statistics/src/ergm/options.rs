@@ -141,7 +141,7 @@ pub struct ErgmTermEstimate {
     pub mcmc_ess: Option<f64>,
 }
 
-/// Complete statistical output of [`AnalyticsPlugin::ergm_fit`].
+/// Complete statistical output of `AnalyticsPlugin::ergm_fit`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ErgmFitResult {
     /// Concrete estimator executed: `"exact_mple"`, `"sampled_mple"`, or `"mcmc_mle"`.
@@ -324,7 +324,7 @@ pub struct ErgmGofBin {
     pub p_value: f64,
 }
 
-/// Complete Goodness-of-Fit diagnostic report produced by [`AnalyticsPlugin::ergm_gof`].
+/// Complete Goodness-of-Fit diagnostic report produced by `AnalyticsPlugin::ergm_gof`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ErgmGofResult {
     /// Number of simulated synthetic networks evaluated.

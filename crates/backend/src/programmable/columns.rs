@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tg_core::{BipartiteFeatureSet, DenseVectorSet, Error, Result};
 
-/// Multi-modal columnar node feature store backing [`EdgeKernelSpec`] and [`PropagateSpec`].
+/// Multi-modal columnar node feature store backing [`super::EdgeKernelSpec`] and [`super::PropagateSpec`].
 ///
 /// Holds typed `f32` numeric columns, exact 64-bit `i64` integer/timestamp/dictionary-string columns,
 /// optional dense embeddings (both raw unnormalized and L2-normalized), and optional sparse feature sets.
