@@ -76,3 +76,181 @@ where
         result.map_err(to_py_err)
     })
 }
+
+use crate::batches;
+use crate::on_thread;
+
+impl crate::graph::PyGraph {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn explain_pagerank_batches_json_impl(
+        &self,
+        py: Python<'_>,
+        alpha: f32,
+        max_iters: u32,
+        tol_l1: f32,
+        engine: Option<&str>,
+        host_limit_bytes: Option<usize>,
+        scratch_limit_bytes: Option<usize>,
+        scratch_dir: Option<PathBuf>,
+        chunk_cache_limit_bytes: Option<usize>,
+    ) -> PyResult<String> {
+        let opts = batches::options(
+            engine,
+            host_limit_bytes,
+            scratch_limit_bytes,
+            scratch_dir,
+            chunk_cache_limit_bytes,
+            None,
+        )?;
+        let inner = self.inner.clone();
+        on_thread(py, move || {
+            inner
+                .explain_pagerank_batches(
+                    tg::PageRankParams {
+                        alpha,
+                        max_iters,
+                        tol_l1,
+                    },
+                    opts,
+                )?
+                .to_json()
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn pagerank_batches_json_impl(
+        &self,
+        py: Python<'_>,
+        visit: Py<PyAny>,
+        alpha: f32,
+        max_iters: u32,
+        tol_l1: f32,
+        engine: Option<&str>,
+        host_limit_bytes: Option<usize>,
+        scratch_limit_bytes: Option<usize>,
+        scratch_dir: Option<PathBuf>,
+        chunk_cache_limit_bytes: Option<usize>,
+        cancellation: Option<&PyCancellationToken>,
+    ) -> PyResult<String> {
+        let opts = batches::options(
+            engine,
+            host_limit_bytes,
+            scratch_limit_bytes,
+            scratch_dir,
+            chunk_cache_limit_bytes,
+            cancellation,
+        )?;
+        let inner = self.inner.clone();
+        batches::deliver(py, visit, move |emit| {
+            inner
+                .pagerank_batches(
+                    tg::PageRankParams {
+                        alpha,
+                        max_iters,
+                        tol_l1,
+                    },
+                    opts,
+                    emit,
+                )?
+                .to_json()
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn explain_bfs_batches_json_impl(
+        &self,
+        py: Python<'_>,
+        source: u32,
+        engine: Option<&str>,
+        host_limit_bytes: Option<usize>,
+        scratch_limit_bytes: Option<usize>,
+        scratch_dir: Option<PathBuf>,
+        chunk_cache_limit_bytes: Option<usize>,
+    ) -> PyResult<String> {
+        let opts = batches::options(
+            engine,
+            host_limit_bytes,
+            scratch_limit_bytes,
+            scratch_dir,
+            chunk_cache_limit_bytes,
+            None,
+        )?;
+        let inner = self.inner.clone();
+        on_thread(py, move || {
+            inner.explain_bfs_batches(source, opts)?.to_json()
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn bfs_batches_json_impl(
+        &self,
+        py: Python<'_>,
+        source: u32,
+        visit: Py<PyAny>,
+        engine: Option<&str>,
+        host_limit_bytes: Option<usize>,
+        scratch_limit_bytes: Option<usize>,
+        scratch_dir: Option<PathBuf>,
+        chunk_cache_limit_bytes: Option<usize>,
+        cancellation: Option<&PyCancellationToken>,
+    ) -> PyResult<String> {
+        let opts = batches::options(
+            engine,
+            host_limit_bytes,
+            scratch_limit_bytes,
+            scratch_dir,
+            chunk_cache_limit_bytes,
+            cancellation,
+        )?;
+        let inner = self.inner.clone();
+        batches::deliver(py, visit, move |emit| {
+            inner.bfs_batches(source, opts, emit)?.to_json()
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn explain_wcc_batches_json_impl(
+        &self,
+        py: Python<'_>,
+        engine: Option<&str>,
+        host_limit_bytes: Option<usize>,
+        scratch_limit_bytes: Option<usize>,
+        scratch_dir: Option<PathBuf>,
+    ) -> PyResult<String> {
+        let opts = batches::options(
+            engine,
+            host_limit_bytes,
+            scratch_limit_bytes,
+            scratch_dir,
+            None,
+            None,
+        )?;
+        let inner = self.inner.clone();
+        on_thread(py, move || inner.explain_wcc_batches(opts)?.to_json())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn wcc_batches_json_impl(
+        &self,
+        py: Python<'_>,
+        visit: Py<PyAny>,
+        engine: Option<&str>,
+        host_limit_bytes: Option<usize>,
+        scratch_limit_bytes: Option<usize>,
+        scratch_dir: Option<PathBuf>,
+        cancellation: Option<&PyCancellationToken>,
+    ) -> PyResult<String> {
+        let opts = batches::options(
+            engine,
+            host_limit_bytes,
+            scratch_limit_bytes,
+            scratch_dir,
+            None,
+            cancellation,
+        )?;
+        let inner = self.inner.clone();
+        batches::deliver(py, visit, move |emit| {
+            inner.wcc_batches(opts, emit)?.to_json()
+        })
+    }
+}

@@ -1,3 +1,4 @@
+#![allow(unused_imports)]
 //! Zero-copy memory bridges across Python's Stable ABI (`abi3-py310`):
 //! - **Apache Arrow PyCapsule Interface** (`__arrow_c_array__`, `__arrow_c_stream__`) for zero-copy
 //!   interchange with `pyarrow`, `polars`, `duckdb`, `nanoarrow`, and `pandas >= 2.2`.
@@ -818,7 +819,7 @@ pub(super) fn extract_arrow_pages(
 
     if let Ok(dict) = data.downcast::<PyDict>() {
         pages
-            .push(py_dict_to_record_batch(dict)?)
+            .push(crate::io::py_dict_to_record_batch(dict)?)
             .map_err(crate::to_py_err)?;
         return Ok(pages);
     }
@@ -827,165 +828,4 @@ pub(super) fn extract_arrow_pages(
         "expected an Arrow-compatible table/batch implementing `__arrow_c_stream__` or `__arrow_c_array__` \
          (pyarrow.Table, RecordBatch, polars.DataFrame, duckdb relation, pandas.DataFrame) or a column dict",
     ))
-}
-
-fn py_dict_to_record_batch(dict: &Bound<'_, PyDict>) -> PyResult<RecordBatch> {
-    let mut fields = Vec::with_capacity(dict.len());
-    let mut columns: Vec<ArrayRef> = Vec::with_capacity(dict.len());
-    let mut expected_len: Option<usize> = None;
-
-    for (k_obj, v_obj) in dict.iter() {
-        let col_name: String = k_obj.extract()?;
-        let items: Vec<Bound<'_, PyAny>> = v_obj.extract()?;
-        if let Some(len) = expected_len {
-            if items.len() != len {
-                return Err(InvalidArgumentError::new_err(format!(
-                    "column `{col_name}` length ({}) does not match table length ({len})",
-                    items.len()
-                )));
-            }
-        } else {
-            expected_len = Some(items.len());
-        }
-
-        let first_non_null = items.iter().find(|v| !v.is_none());
-        if let Some(sample) = first_non_null {
-            if sample.is_instance_of::<PyBool>() {
-                let vals: Vec<Option<bool>> = items
-                    .iter()
-                    .map(|v| v.extract::<Option<bool>>())
-                    .collect::<PyResult<_>>()?;
-                fields.push(Field::new(&col_name, DataType::Boolean, true));
-                columns.push(Arc::new(BooleanArray::from(vals)));
-            } else if sample.is_instance_of::<PyInt>() {
-                let any_float = items
-                    .iter()
-                    .any(|v| !v.is_none() && v.is_instance_of::<PyFloat>());
-                if any_float {
-                    let vals: Vec<Option<f64>> = items
-                        .iter()
-                        .map(|v| v.extract::<Option<f64>>())
-                        .collect::<PyResult<_>>()?;
-                    fields.push(Field::new(&col_name, DataType::Float64, true));
-                    columns.push(Arc::new(Float64Array::from(vals)));
-                } else {
-                    let vals: Vec<Option<i64>> = items
-                        .iter()
-                        .map(|v| v.extract::<Option<i64>>())
-                        .collect::<PyResult<_>>()?;
-                    fields.push(Field::new(&col_name, DataType::Int64, true));
-                    columns.push(Arc::new(Int64Array::from(vals)));
-                }
-            } else if sample.is_instance_of::<PyFloat>() {
-                let vals: Vec<Option<f64>> = items
-                    .iter()
-                    .map(|v| v.extract::<Option<f64>>())
-                    .collect::<PyResult<_>>()?;
-                fields.push(Field::new(&col_name, DataType::Float64, true));
-                columns.push(Arc::new(Float64Array::from(vals)));
-            } else if sample.is_instance_of::<PyString>() {
-                let vals: Vec<Option<String>> = items
-                    .iter()
-                    .map(|v| v.extract::<Option<String>>())
-                    .collect::<PyResult<_>>()?;
-                fields.push(Field::new(&col_name, DataType::Utf8, true));
-                columns.push(Arc::new(StringArray::from(vals)));
-            } else {
-                return Err(InvalidArgumentError::new_err(format!(
-                    "unsupported Python value type in column `{col_name}`"
-                )));
-            }
-        } else {
-            let vals: Vec<Option<&str>> = vec![None; items.len()];
-            fields.push(Field::new(&col_name, DataType::Utf8, true));
-            columns.push(Arc::new(StringArray::from(vals)));
-        }
-    }
-
-    RecordBatch::try_new(Arc::new(Schema::new(fields)), columns)
-        .map_err(|e| InvalidArgumentError::new_err(format!("Arrow RecordBatch error: {e}")))
-}
-
-/// Try reading a contiguous 1D/ND NumPy `__array_interface__` buffer without copying via Python lists.
-pub fn try_extract_array_interface_f32(value: &Bound<'_, PyAny>) -> PyResult<Option<Vec<f32>>> {
-    let Ok(iface_any) = value.getattr("__array_interface__") else {
-        return Ok(None);
-    };
-    let Ok(iface) = iface_any.downcast::<PyDict>() else {
-        return Ok(None);
-    };
-    if let Some(strides) = iface.get_item("strides")?
-        && !strides.is_none()
-    {
-        return Ok(None);
-    }
-    let Some(typestr_obj) = iface.get_item("typestr")? else {
-        return Ok(None);
-    };
-    let typestr: String = typestr_obj.extract()?;
-    if typestr != BufferDType::Float32.numpy_typestr() {
-        return Ok(None);
-    }
-    let Some(shape_obj) = iface.get_item("shape")? else {
-        return Ok(None);
-    };
-    let shape: Vec<usize> = shape_obj.extract()?;
-    let count = shape
-        .iter()
-        .copied()
-        .fold(1_usize, |acc, d| acc.saturating_mul(d));
-    if count == 0 {
-        return Ok(Some(Vec::new()));
-    }
-    let Some(data_obj) = iface.get_item("data")? else {
-        return Ok(None);
-    };
-    let (ptr_usize, _ro): (usize, bool) = data_obj.extract()?;
-    if ptr_usize == 0 {
-        return Ok(None);
-    }
-    let slice = unsafe { slice::from_raw_parts(ptr_usize as *const f32, count) };
-    Ok(Some(slice.to_vec()))
-}
-
-/// Try reading a contiguous 1D NumPy `__array_interface__` `u32` buffer directly.
-pub fn try_extract_array_interface_u32(value: &Bound<'_, PyAny>) -> PyResult<Option<Vec<u32>>> {
-    let Ok(iface_any) = value.getattr("__array_interface__") else {
-        return Ok(None);
-    };
-    let Ok(iface) = iface_any.downcast::<PyDict>() else {
-        return Ok(None);
-    };
-    if let Some(strides) = iface.get_item("strides")?
-        && !strides.is_none()
-    {
-        return Ok(None);
-    }
-    let Some(typestr_obj) = iface.get_item("typestr")? else {
-        return Ok(None);
-    };
-    let typestr: String = typestr_obj.extract()?;
-    if typestr != BufferDType::UInt32.numpy_typestr() {
-        return Ok(None);
-    }
-    let Some(shape_obj) = iface.get_item("shape")? else {
-        return Ok(None);
-    };
-    let shape: Vec<usize> = shape_obj.extract()?;
-    let count = shape
-        .iter()
-        .copied()
-        .fold(1_usize, |acc, d| acc.saturating_mul(d));
-    if count == 0 {
-        return Ok(Some(Vec::new()));
-    }
-    let Some(data_obj) = iface.get_item("data")? else {
-        return Ok(None);
-    };
-    let (ptr_usize, _ro): (usize, bool) = data_obj.extract()?;
-    if ptr_usize == 0 {
-        return Ok(None);
-    }
-    let slice = unsafe { slice::from_raw_parts(ptr_usize as *const u32, count) };
-    Ok(Some(slice.to_vec()))
 }

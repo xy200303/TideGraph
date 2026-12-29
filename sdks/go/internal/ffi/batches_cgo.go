@@ -1,118 +1,19 @@
-//go:build tidegraph_cgo
+//go:build tidegraph_cgo && cgo
 
 package ffi
 
 /*
 #include <stdlib.h>
 #include "arrow_batch.h"
-
-static inline int tg_go_valid_column(char format, const struct ArrowArray* array, const struct ArrowSchema* schema) {
-    return schema->release && schema->format && schema->format[0] == format && !schema->format[1] &&
-        !schema->n_children && !schema->dictionary && !array->n_children && !array->dictionary &&
-        array->length >= 0 && !array->offset && !array->null_count && array->n_buffers == 2 &&
-        array->buffers && (!array->length || array->buffers[1]);
-}
-
-static inline const void* tg_go_batch_values(char format, const struct ArrowArray* array, const struct ArrowSchema* schema) {
-    if (!array->length || !tg_go_valid_column(format, array, schema)) return NULL;
-    return array->buffers[1];
-}
 */
 import "C"
 
 import (
 	"context"
-	"fmt"
 	"runtime"
 	"strings"
 	"unsafe"
 )
-
-// The returned Go slice outlives the released native array.
-func takeScores(arr *C.struct_ArrowArray, schema *C.struct_ArrowSchema) ([]float32, error) {
-	defer C.tg_release_batch(arr, schema)
-	return copyScores(arr, schema)
-}
-
-func takeHits(h *C.struct_ArrowArray, hs *C.struct_ArrowSchema, a *C.struct_ArrowArray, aschema *C.struct_ArrowSchema) ([]float32, []float32, error) {
-	defer C.tg_release_batch(h, hs)
-	defer C.tg_release_batch(a, aschema)
-	hubs, err := copyScores(h, hs)
-	if err != nil {
-		return nil, nil, err
-	}
-	auth, err := copyScores(a, aschema)
-	if err != nil {
-		return nil, nil, err
-	}
-	return hubs, auth, nil
-}
-
-func copyScores(arr *C.struct_ArrowArray, schema *C.struct_ArrowSchema) ([]float32, error) {
-	return copyNumeric[float32](arr, schema)
-}
-
-type numeric interface {
-	byte | uint32 | uint64 | float32
-}
-
-// Never copy the slots after publication. Install all releases before checking
-// any array, so a malformed sibling cannot strand an otherwise valid owner.
-type nativeColumn[T numeric] struct {
-	array  C.struct_ArrowArray
-	schema C.struct_ArrowSchema
-}
-
-func (c *nativeColumn[T]) release() {
-	C.tg_release_batch(&c.array, &c.schema)
-}
-
-func (c *nativeColumn[T]) copyValues() ([]T, error) {
-	return copyNumeric[T](&c.array, &c.schema)
-}
-
-// Borrow only until the deferred release. Aggregate decoders can build the
-// final Go result without copying each intermediate column first.
-func (c *nativeColumn[T]) values() ([]T, error) {
-	return numericView[T](&c.array, &c.schema)
-}
-
-func copyNumeric[T numeric](arr *C.struct_ArrowArray, schema *C.struct_ArrowSchema) ([]T, error) {
-	values, err := numericView[T](arr, schema)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]T, len(values))
-	copy(out, values)
-	return out, nil
-}
-
-func numericView[T numeric](arr *C.struct_ArrowArray, schema *C.struct_ArrowSchema) ([]T, error) {
-	var zero T
-	var format C.char
-	switch any(zero).(type) {
-	case byte:
-		format = 'C'
-	case uint32:
-		format = 'I'
-	case uint64:
-		format = 'L'
-	case float32:
-		format = 'f'
-	}
-	if arr.release == nil || schema.release == nil || arr.length < 0 ||
-		uint64(arr.length) > uint64(^uint(0)>>1)/uint64(unsafe.Sizeof(zero)) {
-		return nil, fmt.Errorf("invalid Arrow length or owner")
-	}
-	if C.tg_go_valid_column(format, arr, schema) == 0 {
-		return nil, fmt.Errorf("invalid Arrow column for %T", zero)
-	}
-	if arr.length == 0 {
-		return []T{}, nil
-	}
-	values := C.tg_go_batch_values(format, arr, schema)
-	return unsafe.Slice((*T)(values), int(arr.length)), nil
-}
 
 func withBatchOptions(engine int, opts BatchOptions, invoke func(*C.TgBatchOptions) C.TgStatus) error {
 	if engine < int(C.TG_ENGINE_DEFAULT) || engine > int(C.TG_ENGINE_GPU_WGPU) || strings.ContainsRune(opts.ScratchDir, 0) {
