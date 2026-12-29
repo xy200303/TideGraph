@@ -54,8 +54,8 @@ def report(checklist: str, plan: str, *, require_complete: bool = False) -> str:
 
 def read_report(*, require_complete: bool = False) -> str:
     return report(
-        (DOCS / "八项优化实施与验收.md").read_text(encoding="utf8"),
-        (DOCS / "分阶段重构计划.md").read_text(encoding="utf8"),
+        (DOCS / "releases/0.6.0/八项优化实施与验收.md").read_text(encoding="utf8"),
+        (DOCS / "releases/0.6.0/分阶段重构计划.md").read_text(encoding="utf8"),
         require_complete=require_complete,
     )
 

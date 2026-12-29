@@ -1,6 +1,6 @@
 # Go 本地绑定评估与实测
 
-[整体评估](../架构评估与依赖选型.md) · [独立基准源码](../../benchmarks/go_ffi/) · [C 头文件](../../include/tidegraph.h) · [现有 Go SDK](../../sdks/go/README.md)
+[整体评估](../architecture/架构评估与依赖选型.md) · [独立基准源码](../../benchmarks/go_ffi/) · [C 头文件](../../include/tidegraph.h) · [现有 Go SDK](../../sdks/go/README.md)
 
 **建议增加可选的 purego 本地绑定，优先覆盖整图和批量调用。** 对只接入远程服务的用户，保持默认的纯 Go 客户端。对已经部署本地 cgo 的用户，保留现有接口和编译方式。实验模块独立于 SDK，生产包尚未提供 `tidegraph_purego` 标签。
 

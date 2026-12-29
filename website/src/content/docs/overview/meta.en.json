@@ -3,9 +3,9 @@
   "defaultOpen": true,
   "collapsible": true,
   "pages": [
-    "../guide/overview",
-    "../guide/quickstart",
-    "../architecture/internals",
-    "../architecture/tech-stack"
+    "overview",
+    "quickstart",
+    "internals",
+    "tech-stack"
   ]
 }

@@ -1,6 +1,6 @@
 """Publication-grade colored vector PDF/SVG figure generator for the TideGraph v0.4.0
 Track-by-Track (CPU / GPU / Distributed) Numerical Accuracy & Equivalence sections
-(`docs/benchmarks/tidegraph_benchmark_report.tex`).
+(`docs/benchmarks/report/tidegraph_benchmark_report.tex`).
 
 Conventions:
 - Fonts: `Times New Roman` (Latin/digits/Unicode math) + `SimHei` (Chinese), `pdf.fonttype = 42`.

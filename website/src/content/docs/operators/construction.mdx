@@ -3,7 +3,7 @@ title: "3.1 特征与向量构图"
 description: 从稀疏标签集合（FeatureSet）或稠密嵌入向量（VectorSet）直接融合生成 Top-K 相似关联图，全程不物化 N×N 稠密相似度矩阵。
 ---
 
-当原始业务数据只有“商品—标签表”“用户—行为集合”或“文档—嵌入向量”而尚无显式连边时，TideGraph 提供三类内置构图算子（`build_jaccard`、`build_minhash`、`build_cosine_knn`）。若需要混合多列业务属性与时空距离定义连边公式，请参见 [4.1 自定义连边与精炼](/guide/programmable)。
+当原始业务数据只有“商品—标签表”“用户—行为集合”或“文档—嵌入向量”而尚无显式连边时，TideGraph 提供三类内置构图算子（`build_jaccard`、`build_minhash`、`build_cosine_knn`）。若需要混合多列业务属性与时空距离定义连边公式，请参见 [4.1 自定义连边与精炼](/programmable/programmable)。
 
 ## 3.1.1 免稠密矩阵融合构图原理
 

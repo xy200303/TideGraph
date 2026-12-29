@@ -3,9 +3,9 @@
   "defaultOpen": true,
   "collapsible": true,
   "pages": [
-    "../guide/construction",
-    "../guide/algorithms",
-    "../guide/communities",
-    "../guide/ergm"
+    "construction",
+    "algorithms",
+    "communities",
+    "ergm"
   ]
 }

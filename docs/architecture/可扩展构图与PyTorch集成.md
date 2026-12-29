@@ -2,7 +2,7 @@
 
 **TG 的图学习接口以交付图数据为终点。** 最简用法是把整图交给训练程序，后续传播、训练和推理全部由 PyTorch 与 PyTorch Geometric（PyG）执行。图太大时，TG 可按训练应用给出的种子、方向和扇出提供数据批次。训练应用也可选择自己的采样器。
 
-[整体架构图](README.md) · [八项优化实施与验收](八项优化实施与验收.md) · [算子路由与异构执行架构](算子路由与异构执行架构.md)
+[整体架构图](../README.md) · [八项优化实施与验收](../releases/0.6.0/八项优化实施与验收.md) · [算子路由与异构执行架构](算子路由与异构执行架构.md)
 
 第 1 节说明仓库现状。`ExecutionPlan` 的构图阶段、`BuildOutput`、`preflight_build` 和分布式训练数据接口属于目标设计。默认构建和普通图分析不加载 PyTorch。Python 适配器按需引入训练库，Rust 核心不依赖其运行时。
 
@@ -10,11 +10,11 @@
 
 | 路径 | 可复用的实现 | 要解决的问题 |
 | --- | --- | --- |
-| 稀疏特征 | [`FeatureSet::build_jaccard`、`build_minhash`](../crates/runtime/src/graph_handle/build/mod.rs) 在块对循环前绑定计算核。本地和进程内分区可按源行写 GraphAr | 需要按设备、快照和种子核对跨任务签名与索引的复用 |
-| 稠密向量 | `VectorSet::build_cosine_knn_on` 支持分块计算与精度选择。[向量读取回调](../crates/runtime/src/graph_handle/build/stream/mod.rs)允许按块重放原始行 | 输入必须固定在同一快照。常驻向量、读者私有内存、设备缓冲须单独计入峰值 |
-| 可编程规则 | [`EdgeKernelSpec`](../crates/backend/src/programmable/mod.rs) 已有候选筛选、条件表达式、权重、附加属性和方向，入口为 `build_from_kernel` | 可表达的规则优先复用该入口。特有索引、迭代算法和多阶段归约需要独立计划 |
-| 分布式构图 | [集群插件](../crates/distributed/src/cluster/mod.rs)为 Jaccard、MinHash、余弦 KNN 提供进程内源行分区。常驻写入 CSR 区间，磁盘写入 GraphAr 分区 | Flight 仍将所有候选发给每个活跃 Worker，并收回 CSR 块。跨机分区提交和自定义核分区写出另行验收 |
-| Python 互操作 | [`Graph.to_pyg_data(node_features=...)`](../sdks/python/src/tidegraph/graph/handle.py) 已能交给 PyG，含 `edge_index`、`edge_weight`、节点数和可选时间戳 | [`shared_csr`](../crates/runtime/src/graph_handle/mod.rs) 要求内存图。当前 [DLPack 导出](../sdks/python/rust/zero_copy.rs) 提供 CPU 视图，转换 COO 需要单独分配。磁盘图用 [Rust 采样器](../crates/runtime/src/learning/mod.rs)按批读取，训练侧只持有批次所需的结果列 |
+| 稀疏特征 | [`FeatureSet::build_jaccard`、`build_minhash`](../../crates/runtime/src/graph_handle/build/mod.rs) 在块对循环前绑定计算核。本地和进程内分区可按源行写 GraphAr | 需要按设备、快照和种子核对跨任务签名与索引的复用 |
+| 稠密向量 | `VectorSet::build_cosine_knn_on` 支持分块计算与精度选择。[向量读取回调](../../crates/runtime/src/graph_handle/build/stream/mod.rs)允许按块重放原始行 | 输入必须固定在同一快照。常驻向量、读者私有内存、设备缓冲须单独计入峰值 |
+| 可编程规则 | [`EdgeKernelSpec`](../../crates/backend/src/programmable/mod.rs) 已有候选筛选、条件表达式、权重、附加属性和方向，入口为 `build_from_kernel` | 可表达的规则优先复用该入口。特有索引、迭代算法和多阶段归约需要独立计划 |
+| 分布式构图 | [集群插件](../../crates/distributed/src/cluster/mod.rs)为 Jaccard、MinHash、余弦 KNN 提供进程内源行分区。常驻写入 CSR 区间，磁盘写入 GraphAr 分区 | Flight 仍将所有候选发给每个活跃 Worker，并收回 CSR 块。跨机分区提交和自定义核分区写出另行验收 |
+| Python 互操作 | [`Graph.to_pyg_data(node_features=...)`](../../sdks/python/src/tidegraph/graph/handle.py) 已能交给 PyG，含 `edge_index`、`edge_weight`、节点数和可选时间戳 | [`shared_csr`](../../crates/runtime/src/graph_handle/mod.rs) 要求内存图。当前 [DLPack 导出](../../sdks/python/rust/zero_copy.rs) 提供 CPU 视图，转换 COO 需要单独分配。磁盘图用 [Rust 采样器](../../crates/runtime/src/learning/mod.rs)按批读取，训练侧只持有批次所需的结果列 |
 
 ## 2. 从输入到训练的执行边界
 
@@ -98,7 +98,7 @@ flowchart TB
 | 互为近邻的 KNN 图 | 通过 [`neighbors="mutual"`](图存储与计算执行工作区.md#top-k-的方向与合并) 复用有向 KNN，保留双方均入选的边。冻结嵌入保留训练快照凭据 | 两端先分别完成全局 Top-K。跨分片互选边不能遗漏，约定并列分数和权重合并规则 |
 | 半径图 | 新增半径与距离定义，复用合规索引或专用块核，按阈值连续写边 | 半径内邻居全部保留，不能截断为固定 K。稠密输入按输出上限和临时盘预算检查 |
 
-仅增加某个现有算法的 GPU 实现时，在 [`KernelPlugin`](../crates/backend/src/plugin/mod.rs) 注册对应的具体核、输入限制、工作区估算和测试。新增数学语义时再扩展逻辑契约。只组合已有阶段的算法可复用现有 `KernelOp`，无需预先生成每种设备和加载方式的组合。
+仅增加某个现有算法的 GPU 实现时，在 [`KernelPlugin`](../../crates/backend/src/plugin/mod.rs) 注册对应的具体核、输入限制、工作区估算和测试。新增数学语义时再扩展逻辑契约。只组合已有阶段的算法可复用现有 `KernelOp`，无需预先生成每种设备和加载方式的组合。
 
 ### 3.3 构图前的容量判断
 
@@ -139,11 +139,11 @@ data = g.to_pyg_data(node_features=x)
 
 **方向和边数。** 整图 `edge_index` 每列对应一个主表条目，列数等于 `g.num_edges`。有向图保留源到目标的顺序。无向图已有双向条目，适配器不再补边，自环出现几次就交付几列。采样时声明入邻居或出邻居并保留原边方向，批次用实际输出列数对齐权重、时间戳和边类型。详见[图方向与边数统计](图方向与边数统计.md)。
 
-**容量与所有权。** 对 E 个存储条目，[`CsrGraph::edge_index_i64`](../crates/core/src/graph/csr.rs) 向图所在工作节点申请容量，生成形状为 `[2, E]` 的 int64 COO，单独需要 `16E` 字节。1 亿条目约需 1.49 GiB，另计原 CSR、特征、模型和设备副本。DLPack 可以共享已准备好的 CPU 缓冲，[PyTorch 对共享张量的原地修改会影响原始数据](https://docs.pytorch.org/docs/stable/generated/torch.from_dlpack.html)。共享图列应只读使用，训练要写入的列应使用独立副本。适配层须确保底层所有者存活，不能把共享内存交接描述为全程零拷贝。
+**容量与所有权。** 对 E 个存储条目，[`CsrGraph::edge_index_i64`](../../crates/core/src/graph/csr.rs) 向图所在工作节点申请容量，生成形状为 `[2, E]` 的 int64 COO，单独需要 `16E` 字节。1 亿条目约需 1.49 GiB，另计原 CSR、特征、模型和设备副本。DLPack 可以共享已准备好的 CPU 缓冲，[PyTorch 对共享张量的原地修改会影响原始数据](https://docs.pytorch.org/docs/stable/generated/torch.from_dlpack.html)。共享图列应只读使用，训练要写入的列应使用独立副本。适配层须确保底层所有者存活，不能把共享内存交接描述为全程零拷贝。
 
 ### 4.2 大图按训练批次读取
 
-[Rust 采样器](../crates/runtime/src/learning/mod.rs)绑定当前进程中的不可变 CSR 或磁盘挂载。挂载期必须保证源文件不可变。对存在待合并增量的图，先显式 `compact()`。采样器继续读取原快照，批次只保留弱身份和自己的输出列。`matches_graph` 用于本地校验，不能作为跨进程恢复凭据。
+[Rust 采样器](../../crates/runtime/src/learning/mod.rs)绑定当前进程中的不可变 CSR 或磁盘挂载。挂载期必须保证源文件不可变。对存在待合并增量的图，先显式 `compact()`。采样器继续读取原快照，批次只保留弱身份和自己的输出列。`matches_graph` 用于本地校验，不能作为跨进程恢复凭据。
 
 ```python
 import tidegraph as tg
@@ -167,9 +167,9 @@ for batch in reader.batches([1, 4, 1], batch_size=3):
 | 复现 | 随机序列由 `random_seed`、跳号和全局节点 ID 派生。固定每行条目顺序时，读取分块和种子排序不改变同一根节点的抽样。重复监督种子共享邻域，但 `seed_positions` 逐项保留 |
 | 输出 | `node_ids` 为升序全局 ID。`edge_index` 用局部 ID，`hop_indptr` 划分各跳的列区间。权重和可选时间戳逐列对齐。`to_pyg_data` 将 `node_ids` 交给 `n_id`，传入的局部特征必须按该排列给出 |
 | 容量 | `sample` 要求全部种子一次成功。`batches` 由 Rust 在额度不足时缩小种子前缀，单个种子仍超限就失败。`max_bytes` 是单批工作区上限，工作节点另按统一水位控制并发和调用方留存的结果。`peak_bytes` 记录 TG 管理的缓冲容量，`chunk_reads` 记录该次成功取数读取的块数 |
-| 访问成本 | [读取路径](../crates/runtime/src/learning/access.rs)先统计符合条件的度数，再精确分配并采样。有输出时每跳读两遍。出边请求按块合并，入边可借用已构建的 CSC。没有可用反向索引时每遍顺序扫描源行，不创建转置。磁盘入边扫描仍可能受 I/O 限制 |
+| 访问成本 | [读取路径](../../crates/runtime/src/learning/access.rs)先统计符合条件的度数，再精确分配并采样。有输出时每跳读两遍。出边请求按块合并，入边可借用已构建的 CSC。没有可用反向索引时每遍顺序扫描源行，不创建转置。磁盘入边扫描仍可能受 I/O 限制 |
 | 生命周期 | 默认同步拉取，停取不启动下一批。显式预取由一个 Rust 线程顺序读块。`CancellationToken` 可取消同一请求的全部读取器。每个交付的视图或 DLPack 消费者保留所用列的额度，最后一个引用释放后归还 |
-| 可观测性 | `Graph.host_memory_usage()` 返回共享工作节点的当前预留、其中已驻留的容量和历史预留峰值。训练张量、分配器、文件页缓存、线程栈及解码器内部开销另测。见[进程测量](0.6.0阶段验收记录.md#s8-静态端点与本地采样) |
+| 可观测性 | `Graph.host_memory_usage()` 返回共享工作节点的当前预留、其中已驻留的容量和历史预留峰值。训练张量、分配器、文件页缓存、线程栈及解码器内部开销另测。见[进程测量](../releases/0.6.0/0.6.0阶段验收记录.md#s8-静态端点与本地采样) |
 
 **链路预测。** 训练应用划分验证集和测试集，传入原图方向的全局端点对。TG 在每一跳统计度数和抽样时使用同一组排除条件。命中端点对的平行边全部排除，不区分权重或事件时间。训练应用若允许较早的同端点事件参与传播，应使用符合任务语义的训练快照。排除规则只约束邻居采样，整图导出和调用方提供的特征不受影响。
 
@@ -195,13 +195,13 @@ with closing(reader.batches(
 assert len(first.seed_positions) == 2
 ```
 
-[读取器](../crates/runtime/src/learning/prefetch.rs)的字节上限包含 Rust 持有的种子数组容量、尚未交付的批次列、一个正在解码的块和采样工作区。Python 每次只交出至多 `(prefetch_batches + 1) × batch_size` 个种子，跨窗口按输入顺序读取。队列占用额度时先等待交付，仍然不足才拆分种子，单个种子放不下会返回错误。读取线程不持有 Python 对象。关闭时取消当前读取，在检查点退出并等待线程结束，已交付的批次仍然有效。阻塞中的文件读取需等系统调用返回。
+[读取器](../../crates/runtime/src/learning/prefetch.rs)的字节上限包含 Rust 持有的种子数组容量、尚未交付的批次列、一个正在解码的块和采样工作区。Python 每次只交出至多 `(prefetch_batches + 1) × batch_size` 个种子，跨窗口按输入顺序读取。队列占用额度时先等待交付，仍然不足才拆分种子，单个种子放不下会返回错误。读取线程不持有 Python 对象。关闭时取消当前读取，在检查点退出并等待线程结束，已交付的批次仍然有效。阻塞中的文件读取需等系统调用返回。
 
 Rust 调用 `NeighborSampler::prefetch` 后按顺序迭代，`close()` 返回 `PrefetchStats`，含产出数、交付数、在途峰值、读块次数及读取线程上的整图操作计数。队列深度包含正在准备的批次。峰值按读取线程收到交付确认的时点计算，可能保守地包含刚交付的列。`Drop` 同样取消并等待线程。预取仅用于邻接和边属性，借用特征表的 `training_prefix` 由调用方同步执行。
 
-**进程内分区。** `RangePartitioner.neighbor_sampler(&graph, partitions, options)?` 在同一快照上[建立常驻分区](../crates/distributed/src/partitioner/sampling.rs)，按图的主存额度申请分区数组。构建期间源图与分区共存。各批按全局 ID 排序，按根节点所属分区合并访问。出边直接读分区 CSR，入边从分区 CSC 还原本地和镜像节点的全局 ID，按原顺序使用未归一化的权重。分区内复用[同一抽样实现](../crates/runtime/src/learning/sampler.rs)。当前分区不带时间列，仅支持不带时间戳的常驻图。磁盘或时序图使用默认本地入口。此路径不执行跨机通信。
+**进程内分区。** `RangePartitioner.neighbor_sampler(&graph, partitions, options)?` 在同一快照上[建立常驻分区](../../crates/distributed/src/partitioner/sampling.rs)，按图的主存额度申请分区数组。构建期间源图与分区共存。各批按全局 ID 排序，按根节点所属分区合并访问。出边直接读分区 CSR，入边从分区 CSC 还原本地和镜像节点的全局 ID，按原顺序使用未归一化的权重。分区内复用[同一抽样实现](../../crates/runtime/src/learning/sampler.rs)。当前分区不带时间列，仅支持不带时间戳的常驻图。磁盘或时序图使用默认本地入口。此路径不执行跨机通信。
 
-**Rust 节点表。** [`bind_node_table`](../crates/runtime/src/learning/manifest.rs) 按全局 ID 校验一一对应关系，常驻图也支持按外部名称连接。原始表由调用方只读持有，每张表单独保留每节点 4 字节的行置换。`training_prefix` 在读边前核对图身份、特征、标签和划分的精确版本。时间请求要求每张表的输入时间上界均已声明且不晚于截点。输出按局部节点排列，含多维 f32 特征、i64 标签和 u8 划分，三张表的输出均参与本批预算。调用方负责声明真实的版本与时间上界。Python 直接传张量时仅检查行数，不能据此验证 ID。需要跨进程恢复时使用下述凭据。持久表要求每个全局 ID 恰有一行，暂不提供缺失值填充。
+**Rust 节点表。** [`bind_node_table`](../../crates/runtime/src/learning/manifest.rs) 按全局 ID 校验一一对应关系，常驻图也支持按外部名称连接。原始表由调用方只读持有，每张表单独保留每节点 4 字节的行置换。`training_prefix` 在读边前核对图身份、特征、标签和划分的精确版本。时间请求要求每张表的输入时间上界均已声明且不晚于截点。输出按局部节点排列，含多维 f32 特征、i64 标签和 u8 划分，三张表的输出均参与本批预算。调用方负责声明真实的版本与时间上界。Python 直接传张量时仅检查行数，不能据此验证 ID。需要跨进程恢复时使用下述凭据。持久表要求每个全局 ID 恰有一行，暂不提供缺失值填充。
 
 以下约束适用于跨分区扩展。
 
@@ -211,7 +211,7 @@ Rust 调用 `NeighborSampler::prefetch` 后按顺序迭代，`close()` 返回 `P
 
 #### 训练版本与冻结嵌入
 
-[Rust](../crates/runtime/src/learning/revisions/mod.rs) 与 [Python](../sdks/python/src/tidegraph/training.py) 使用同一份 JSON 凭据。`dataset` 与 `revision` 组成只能发布一次的键。训练应用声明模型检查点编号、拓扑、节点映射、分区、三张表的版本及各自的输入时间上界。TG 绑定这些声明、挂载布局、图的拓扑与权重、时序、类型、全局 ID 顺序和每个 Arrow IPC 文件的校验值。训练参数及其校验由训练应用管理。凭据应随受信任的模型检查点保存。
+[Rust](../../crates/runtime/src/learning/revisions/mod.rs) 与 [Python](../../sdks/python/src/tidegraph/training.py) 使用同一份 JSON 凭据。`dataset` 与 `revision` 组成只能发布一次的键。训练应用声明模型检查点编号、拓扑、节点映射、分区、三张表的版本及各自的输入时间上界。TG 绑定这些声明、挂载布局、图的拓扑与权重、时序、类型、全局 ID 顺序和每个 Arrow IPC 文件的校验值。训练参数及其校验由训练应用管理。凭据应随受信任的模型检查点保存。
 
 以下例子使用一个新的临时目录。基础 SDK 不需要训练库。示例写入需要 PyArrow，调用 `to_pyg_data()` 才需要 PyTorch 和 PyG。
 
@@ -257,7 +257,7 @@ with TemporaryDirectory() as root:
 | 回收 | 同机读者持有共享文件锁，回收需独占锁。确认清单与目录内容后，写入退役标记，仅删除对应清单和分区。示例显式回收临时数据。生产环境应保留仍需要恢复的版本，避免清理模型引用的凭据 |
 | 限制 | 要求支持文件锁和同一文件系统内目录重命名。没有跨机租约或自动升级。特征生成必须遵守训练边集和时间约束，TG 无法从数值还原输入来源。冻结嵌入和持久训练表目前走本地读取，训练表未接入异步预取 |
 
-**用冻结嵌入重构图。** 训练应用先固定模型，把节点表示移出求导图，使用新的 `revision` 和 `embeddings=tg.TableVersion(...)`。`width` 为嵌入维度，仅写入 `node_id`、`values`。恢复得到的 `TrainingSnapshot` 调用 `build_cosine_knn(out_dir, top_k=..., tile_nodes=..., work_dir=...)`。Rust 入口为 `TopKSource::FrozenEmbeddings`，复用余弦核。训练页和构图块可有不同边界。断点绑定精确凭据，发布前复核所有分区。新 GraphAr 目录保留节点名称和 `tg_training.json`，训练应用决定何时切换。见[完整示例和故障测试](../sdks/python/tests/test_training.py)及[同机验收](0.6.0阶段验收记录.md#训练版本与冻结嵌入)。
+**用冻结嵌入重构图。** 训练应用先固定模型，把节点表示移出求导图，使用新的 `revision` 和 `embeddings=tg.TableVersion(...)`。`width` 为嵌入维度，仅写入 `node_id`、`values`。恢复得到的 `TrainingSnapshot` 调用 `build_cosine_knn(out_dir, top_k=..., tile_nodes=..., work_dir=...)`。Rust 入口为 `TopKSource::FrozenEmbeddings`，复用余弦核。训练页和构图块可有不同边界。断点绑定精确凭据，发布前复核所有分区。新 GraphAr 目录保留节点名称和 `tg_training.json`，训练应用决定何时切换。见[完整示例和故障测试](../../sdks/python/tests/test_training.py)及[同机验收](../releases/0.6.0/0.6.0阶段验收记录.md#训练版本与冻结嵌入)。
 
 ### 4.3 哪些操作参与反向传播
 
@@ -281,15 +281,15 @@ PyTorch 支持[多机训练](https://docs.pytorch.org/tutorials/intermediate/ddp
 | 通信 | 显式连接图服务，复用单端口 gRPC 和 Arrow Flight，按所需分区取数 | 训练进程组由训练应用管理。图服务不转发梯度 |
 | 恢复 | 提供不可变快照、分区清单和节点映射版本 | 保存模型、优化器、随机状态、样本进度和对应图版本。恢复时校验版本 |
 
-[同机双进程用例](../tests/learning/ddp_cpu.py)由训练进程各自挂载只读 IPC。两个 Gloo 进程消费不同的监督行，按掩码计算损失，共同更新参数。重启后读取各自的断点，与连续执行逐项核对。该路径使用本地文件取图，只有训练进程组交换梯度。它不验证 Flight 远程取图和跨机容错。
+[同机双进程用例](../../tests/learning/ddp_cpu.py)由训练进程各自挂载只读 IPC。两个 Gloo 进程消费不同的监督行，按掩码计算损失，共同更新参数。重启后读取各自的断点，与连续执行逐项核对。该路径使用本地文件取图，只有训练进程组交换梯度。它不验证 Flight 远程取图和跨机容错。
 
-**三种字节数分别记录。** Rust `NeighborBatch::payload_bytes()` 与 Python `batch.payload_bytes` 统计交给调用方的有效列。DLPack 共享缓冲时也有载荷，不能据此认定发生了复制。[图服务流量](统一存储与分布式数据交换.md#自定义传播的状态与流量)按 TG 应用层消息计数。训练应用可在 [DDP 通信钩子](https://github.com/pytorch/pytorch/blob/main/docs/source/distributed/ddp_comm_hooks.md)中逐桶累计元素个数乘以元素宽度，再交回 PyTorch 的默认归约函数。这个数表示各进程的集合通信输入，不包括传输分帧、重传、控制消息或其他进程转发。[双进程验证](0.6.0阶段验收记录.md#同机双进程训练与恢复)在训练程序内核对三种口径。TG 不依赖训练钩子。
+**三种字节数分别记录。** Rust `NeighborBatch::payload_bytes()` 与 Python `batch.payload_bytes` 统计交给调用方的有效列。DLPack 共享缓冲时也有载荷，不能据此认定发生了复制。[图服务流量](统一存储与分布式数据交换.md#自定义传播的状态与流量)按 TG 应用层消息计数。训练应用可在 [DDP 通信钩子](https://github.com/pytorch/pytorch/blob/main/docs/source/distributed/ddp_comm_hooks.md)中逐桶累计元素个数乘以元素宽度，再交回 PyTorch 的默认归约函数。这个数表示各进程的集合通信输入，不包括传输分帧、重传、控制消息或其他进程转发。[双进程验证](../releases/0.6.0/0.6.0阶段验收记录.md#同机双进程训练与恢复)在训练程序内核对三种口径。TG 不依赖训练钩子。
 
 **拟议批量取数的流量模型。** 每个训练进程每跳对实际命中的 Q 个远端分区各发一个合并请求并接收一批结果，逻辑消息约 `2Q`，超出分帧限制另计。若发送 S 个种子 ID，接收 M 条采样边和 U 个去重节点的 d 维 f32 特征，使用 u64 全局 ID、每条边两个 u32 局部端点，基础载荷约为 `8S + 8M + 8U + 4Ud` 字节，另计属性、元数据和重试。该流量取决于实际远端样本及特征宽度。按跳和分区在 `TrafficModel` 中记录消息、收发字节、缓存命中率和等待时间。DDP 通信单独计量。
 
 ## 6. 落地与验收
 
-先满足[优化清单](八项优化实施与验收.md)中的断点身份、缓存隔离、目录安全、资源预留和版本绑定要求。框架集成用例属于独立测试任务，训练代码不进入 TG 计算核或多语言 SDK。
+先满足[优化清单](../releases/0.6.0/八项优化实施与验收.md)中的断点身份、缓存隔离、目录安全、资源预留和版本绑定要求。框架集成用例属于独立测试任务，训练代码不进入 TG 计算核或多语言 SDK。
 
 | 顺序 | 交付范围 | 验收重点 |
 | --- | --- | --- |
@@ -298,4 +298,4 @@ PyTorch 支持[多机训练](https://docs.pytorch.org/tutorials/intermediate/ddp
 | 3 | 增加分块采样和按批特征读取 | 禁止隐式物化时仍可训练。幂律图验证高阶节点、入边方向、采样可复现性和时间隔离 |
 | 4 | 接入两个 DDP 进程和多分区数据源 | 检查每轮有效种子覆盖、尾批对齐、快照一致性、恢复后映射及梯度同步。再验证多机带宽与训练吞吐 |
 
-新增物理核继续走 [跨后端一致性测试](../tests/parity/)。精确构图比较规范化边和权重，近似构图另报召回率与随机种子。性能分开记录构图、格式转换、采样、特征读取、主机到设备复制、训练计算及同步耗时。
+新增物理核继续走 [跨后端一致性测试](../../tests/parity/)。精确构图比较规范化边和权重，近似构图另报召回率与随机种子。性能分开记录构图、格式转换、采样、特征读取、主机到设备复制、训练计算及同步耗时。

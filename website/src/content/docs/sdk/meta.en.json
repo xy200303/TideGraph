@@ -3,10 +3,10 @@
   "defaultOpen": true,
   "collapsible": true,
   "pages": [
-    "../sdk/python",
-    "../sdk/rust",
-    "../sdk/go",
-    "../sdk/cpp",
-    "../sdk/c-abi"
+    "python",
+    "rust",
+    "go",
+    "cpp",
+    "c-abi"
   ]
 }

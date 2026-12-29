@@ -3,8 +3,8 @@
   "defaultOpen": true,
   "collapsible": true,
   "pages": [
-    "../guide/programmable",
-    "../guide/propagation",
-    "../guide/implicit-graphs"
+    "programmable",
+    "propagation",
+    "implicit-graphs"
   ]
 }

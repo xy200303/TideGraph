@@ -10,15 +10,12 @@ import '../styles/home.css'
 export default function Page({ lang }: WakuRouteProps<typeof app>) {
   const en = lang === 'en'
   const root = en ? '/en' : ''
-  const guide = root + '/guide'
-  const scale = root + '/scale'
   const sdk = root + '/sdk'
-  const arch = root + '/architecture'
 
   const workflows = [
     {
       icon: HardDrive,
-      href: guide + '/loading-graphs',
+      href: root + '/storage/loading-graphs',
       title: en ? 'Files, PostgreSQL & disk stream' : '文件、PG 直连与超内存扫描',
       body: en
         ? 'Read CSV, GraphAr Parquet, Arrow IPC or PostgreSQL (binary COPY & pgvector) directly. Tables larger than RAM stream in disk chunks under 1 MB of resident memory.'
@@ -26,7 +23,7 @@ export default function Page({ lang }: WakuRouteProps<typeof app>) {
     },
     {
       icon: Network,
-      href: guide + '/algorithms',
+      href: root + '/operators/algorithms',
       title: en ? 'Build edges & custom rules' : '特征建图与自定义规则',
       body: en
         ? 'Turn tag sets or vectors into Top-K graphs without an N×N matrix, or write your own edge and message-passing rules over node features.'
@@ -34,7 +31,7 @@ export default function Page({ lang }: WakuRouteProps<typeof app>) {
     },
     {
       icon: Cpu,
-      href: scale + '/gpu-acceleration',
+      href: root + '/cluster/gpu-acceleration',
       title: en ? 'CPU, GPU & lightweight cluster' : '多后端加速与网页图谱',
       body: en
         ? 'Run the same calls across multi-core CPU, physical GPUs or single-process tidegraphd workers, and export interactive WebGL HTML views.'
@@ -136,10 +133,10 @@ export default function Page({ lang }: WakuRouteProps<typeof app>) {
               : '直接读取 CSV、Parquet、PostgreSQL（二进制 COPY 与 pgvector）或内存数组，运行 35 种原生 CSR 图算法，或按节点特征自定义连边与消息传播规则。超出内存的大图按磁盘分块流式计算，Python、Rust、Go、C++ 共用同一个 Rust 核心。'}
           </p>
           <div className="tg-actions">
-            <a className="tg-primary" href={guide + '/quickstart'}>
+            <a className="tg-primary" href={root + '/overview/quickstart'}>
               {en ? 'Get started' : '快速开始'}<ArrowRight size={17} />
             </a>
-            <a href={guide + '/algorithms'}>{en ? 'Browse algorithms' : '查看算法清单'}</a>
+            <a href={root + '/operators/algorithms'}>{en ? 'Browse algorithms' : '查看算法清单'}</a>
           </div>
           <InstallCommand version={version} en={en} />
         </div>
@@ -184,7 +181,7 @@ export default function Page({ lang }: WakuRouteProps<typeof app>) {
                 : '用普通函数定义连边条件、多轮消息传播，或在不建边的情况下直接按特征算排名。'}
             </li>
           </ul>
-          <a className="tg-link" href={guide + '/quickstart'}>
+          <a className="tg-link" href={root + '/overview/quickstart'}>
             {en ? 'Follow the quickstart guide' : '查看四语言快速上手教程'}<ArrowRight size={16} />
           </a>
         </div>
@@ -205,7 +202,7 @@ export default function Page({ lang }: WakuRouteProps<typeof app>) {
               : '所有排名类算法与双精度解析解的最大误差不超过 8.66e-8（前 100 名核心节点命中率 100%），路径、连通与精确建图结果与标准答案零偏差。'}
           </p>
           <div className="tg-link-group">
-            <a className="tg-link" href={arch + '/benchmarks'}>
+            <a className="tg-link" href={root + '/evaluation/benchmarks'}>
               {en ? 'Full benchmark tables & commands' : '查看分轨测试数据与复现命令'}<ArrowRight size={16} />
             </a>
             <a className="tg-link" href={report}>
@@ -289,7 +286,7 @@ export default function Page({ lang }: WakuRouteProps<typeof app>) {
             ? 'Default builds depend only on CPU libraries and run on any headless server without GPU drivers. Automatic fallback occurs only in auto mode: explicitly requesting engine="gpu" or a distributed cluster fails immediately with a typed error when unavailable, never silently falling back to CPU.'
             : '默认安装包不绑定任何显卡驱动，无显卡服务器可直接运行。只有 auto 模式会自动挑选本机硬件；一旦你显式指定显卡或分布式集群，遇到无显卡或算子不支持时会立刻报错提醒，绝不偷偷退回 CPU 误导你。'}
         </p>
-        <a className="tg-link" href={scale + '/distributed'}>
+        <a className="tg-link" href={root + '/cluster/distributed'}>
           {en ? 'Distributed guide' : '多机部署说明'}<ArrowRight size={16} />
         </a>
       </aside>
@@ -299,12 +296,12 @@ export default function Page({ lang }: WakuRouteProps<typeof app>) {
           <img alt="" width="32" height="32" src="/assets/logo.svg?v=mono" />
           TideGraph
         </a>
-        <a href={guide + '/overview'}>{en ? 'Overview' : '概览'}</a>
+        <a href={root + '/overview/overview'}>{en ? 'Overview' : '概览'}</a>
         <a href={sdk + '/python'}>Python</a>
         <a href={sdk + '/rust'}>Rust</a>
         <a href={sdk + '/go'}>Go</a>
         <a href={sdk + '/cpp'}>C++20</a>
-        <a href={scale + '/distributed'}>{en ? 'Cluster' : '分布式'}</a>
+        <a href={root + '/cluster/distributed'}>{en ? 'Cluster' : '分布式'}</a>
         <a href={repo}>GitHub</a>
         <a href={pypi}>PyPI</a>
         <a href={report}>{en ? 'Benchmark PDF' : 'PDF 报告'}</a>

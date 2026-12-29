@@ -1,6 +1,6 @@
 % TideGraph (汐图) v0.5.7 分轨性能、数值精度与极端边界鲁棒性技术报告
 % 编译引擎：XeLaTeX + ctexart
-% 编译命令：xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex
+% 编译命令：xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks/report docs/benchmarks/report/tidegraph_benchmark_report.tex
 \PassOptionsToPackage{AutoFakeBold}{xeCJK}
 \documentclass[11pt,a4paper]{ctexart}
 
@@ -46,10 +46,10 @@
 \IfFileExists{report-style.tex}{%
   \input{report-style.tex}%
 }{%
-  \input{docs/benchmarks/report-style.tex}%
+  \input{docs/benchmarks/report/report-style.tex}%
 }
 
-\graphicspath{{docs/benchmarks/figures/}{figures/}}
+\graphicspath{{docs/benchmarks/figures/}{../figures/}{figures/}}
 
 \newtcolorbox{reportcode}[1]{
   enhanced jigsaw,
@@ -892,8 +892,8 @@ cargo run --manifest-path benchmarks/Cargo.toml --release --locked --example erg
 python benchmarks/figures/make_fig_ergm.py
 
 # 6. 使用 XeLaTeX 编译技术报告 (运行两遍以同步居中目录与图表交叉引用)
-xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex
-xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex
+xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks/report docs/benchmarks/report/tidegraph_benchmark_report.tex
+xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks/report docs/benchmarks/report/tidegraph_benchmark_report.tex
 \end{lstlisting}
 \end{reportcode}
 

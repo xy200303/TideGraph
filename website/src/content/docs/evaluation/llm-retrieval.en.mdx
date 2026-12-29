@@ -14,7 +14,7 @@ Every Chinese and English page on this site ships with a clean Markdown twin and
 | [`/llms-full.txt`](/llms-full.txt) | Offline reading & full-corpus RAG | Every guide, SDK API reference, architecture chapter, and benchmark summary concatenated in clean Markdown |
 | [`/llms-chunks.json`](/llms-chunks.json) | Vector indexing | Pre-split H2/H3 section chunks with `title`, canonical `url`, `lang`, and `text` |
 | [`/SKILL.md`](/SKILL.md) | Agent Skill discovery | Entry specification for coding agents working with TideGraph across Python, Rust, Go, and C++20 |
-| `<any-page-path>.md` | `curl` & scripts | Append `.md` to any documentation URL (e.g. `/en/guide/algorithms.md` or `/en/sdk/python.md`) to fetch its raw Markdown |
+| `<any-page-path>.md` | `curl` & scripts | Append `.md` to any documentation URL (e.g. `/en/operators/algorithms.md` or `/en/sdk/python.md`) to fetch its raw Markdown |
 
 ## 8.2.2 Fetch Directly from the Terminal
 
@@ -24,5 +24,5 @@ curl -fsSL https://tg.xyun.dev/llms-small.txt
 
 # Fetch the full Python SDK reference or Technology Stack chapter as raw Markdown
 curl -fsSL https://tg.xyun.dev/en/sdk/python.md
-curl -fsSL https://tg.xyun.dev/en/architecture/tech-stack.md
+curl -fsSL https://tg.xyun.dev/en/overview/tech-stack.md
 ```

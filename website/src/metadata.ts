@@ -21,7 +21,7 @@ export function pageMetadata(path: string, locale: string | undefined,
   const base = lang === 'en' ? origin + '/en' : origin + '/'
   const url = new URL(path, origin).href
   const isHome = url === base
-  const benchmark = path.endsWith('/architecture/benchmarks')
+  const benchmark = path.endsWith('/evaluation/benchmarks')
   const product = origin + '/#tidegraph'
   const graph = isHome ? [
     {

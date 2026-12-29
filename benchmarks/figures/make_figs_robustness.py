@@ -1,6 +1,6 @@
 """Publication-grade colored vector PDF/SVG figure generator for the TideGraph v0.5.0
 Adversarial Dirty-Data, Extreme Boundary Degeneracy, Pathological Topology & Online MVCC
-Robustness sections (`docs/benchmarks/tidegraph_benchmark_report.tex`).
+Robustness sections (`docs/benchmarks/report/tidegraph_benchmark_report.tex`).
 
 Conventions:
 - Fonts: `Times New Roman` (Latin/digits/Unicode math) + `SimHei` (Chinese), `pdf.fonttype = 42`.

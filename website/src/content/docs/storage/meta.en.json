@@ -3,8 +3,8 @@
   "defaultOpen": true,
   "collapsible": true,
   "pages": [
-    "../guide/loading-graphs",
-    "../guide/postgresql",
-    "../scale/out-of-core"
+    "loading-graphs",
+    "postgresql",
+    "out-of-core"
   ]
 }

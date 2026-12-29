@@ -21,7 +21,7 @@ if (existsSync(logoPath)) {
   copyFileSync(logoPath, join(dstPublicDir, 'favicon.svg'));
 }
 
-const pdfPath = join(srcBenchDir, 'tidegraph_benchmark_report.pdf');
+const pdfPath = join(srcBenchDir, 'report', 'tidegraph_benchmark_report.pdf');
 if (existsSync(pdfPath)) {
   copyFileSync(pdfPath, join(dstBenchDir, 'tidegraph_benchmark_report.pdf'));
 }
