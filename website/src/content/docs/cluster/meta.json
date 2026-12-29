@@ -3,8 +3,8 @@
   "defaultOpen": true,
   "collapsible": true,
   "pages": [
-    "../scale/gpu-acceleration",
-    "../scale/server",
-    "../scale/distributed"
+    "gpu-acceleration",
+    "server",
+    "distributed"
   ]
 }

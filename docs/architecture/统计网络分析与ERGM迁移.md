@@ -1,10 +1,10 @@
 # 统计网络分析与 ERGM 迁移
 
-[整体架构](README.md) · [联合执行计划](算法约束与联合执行计划.md) · [重构进度与依赖](分阶段重构计划.md#统计网络分析) · [新模型开发与验收](benchmarks/统计模型开发与验收规范.md)
+[整体架构](../README.md) · [联合执行计划](算法约束与联合执行计划.md) · [重构进度与依赖](../releases/0.6.0/分阶段重构计划.md#统计网络分析) · [新模型开发与验收](../benchmarks/统计模型开发与验收规范.md)
 
 **统计网络分析是 TG 的一级能力。** 传统图分析回答「这张图有哪些结构」，统计网络分析回答「给定假设，哪些结构更容易出现，估计有多大不确定性，模拟网络能否重现观测特征」。两者从同一份 `Graph` 快照出发，可独立返回结果。生成的模拟图可以再做传统图分析。GNN 前向传播、反向传播和训练仍归外部 PyTorch / PyG 应用。
 
-TG 0.5.7 已有指数随机图模型（ERGM）的 CPU 拟合、模拟与拟合优度检验（GOF）。本页把它作为第一个迁移对象。工作区已将 ERGM 类型与 CPU 求解拆为两个包，要求显式指定估计方法。版本化身份、统一计划和新模型仍按[阶段记录](0.6.0阶段验收记录.md)验收。统计任务复用 TG 的图存储、运行时、后端注册表、错误和评测体系。
+TG 0.5.7 已有指数随机图模型（ERGM）的 CPU 拟合、模拟与拟合优度检验（GOF）。本页把它作为第一个迁移对象。工作区已将 ERGM 类型与 CPU 求解拆为两个包，要求显式指定估计方法。版本化身份、统一计划和新模型仍按[阶段记录](../releases/0.6.0/0.6.0阶段验收记录.md)验收。统计任务复用 TG 的图存储、运行时、后端注册表、错误和评测体系。
 
 ## 1. 从一个科研问题到一次调用
 
@@ -64,7 +64,7 @@ if fit.converged and not fit.degeneracy_warning:
 
 - Rust 调用 `ErgmFitOpts::new(terms, ErgmMethod::Mple)` 或指定 `ErgmMethod::McmcMle`。JSON 要求 `method` 字段。Python 将 `method` 设为必填关键字参数。硬件仍可传 `engine="auto"`。
 - `neg_sample_ratio=0` 是默认值。正值 `r` 授权无放回抽取至多 `r × max(m,16)` 个非边，`m` 为简单图投影边数。覆盖全部非边时直接枚举。规则同样适用于 MCMC-MLE 的 MPLE 初值。
-- 超出缓存阈值时，全量 MPLE 通过有序 CSR 行游标逐对计算，省去完整的节点对表和设计矩阵。总评估对数不变。样本、自助重复数和估计方法不随缓存策略改变。实现与对照结果见[统计验收](0.6.0阶段验收记录.md#统计契约与-cpu-求解)。
+- 超出缓存阈值时，全量 MPLE 通过有序 CSR 行游标逐对计算，省去完整的节点对表和设计矩阵。总评估对数不变。样本、自助重复数和估计方法不随缓存策略改变。实现与对照结果见[统计验收](../releases/0.6.0/0.6.0阶段验收记录.md#统计契约与-cpu-求解)。
 
 ### 0.5.7 的拟合规则
 
@@ -123,12 +123,12 @@ result   method_used=sampled_mple  evaluated_dyads=220  is_approximate=true
 
 | 现有源码与职责 | 目标位置和保留项 |
 | --- | --- |
-| [公共类型](../crates/statistics/src/ergm/mod.rs)与[插件契约](../crates/backend/src/plugin/mod.rs) | `crates/statistics`（`tg-statistics`）定义模型、统计项、选项、结果和验证规则。`tg-backend` 保留 `AnalyticsOp::ErgmFit / ErgmSimulate / ErgmGof` 及 `OpPrecision::StatisticalEstimator`，类型仅通过统一 Rust 门面对外公开 |
-| [Graph 方法](../crates/runtime/src/graph_handle/analytics.rs)与[Rust 门面](../crates/tidegraph/src/lib.rs) | 使用类型化的 Graph 方法和 `*_on` 入口，序列化集中在语言和服务边界。运行时负责图视图、身份、预算和计划。统计模块复用 `BackendRegistry` |
-| [CPU 插件](../crates/analytics-cpu/src/lib.rs)与[ERGM 实现](../crates/statistics-cpu/src/ergm/mod.rs) | `crates/statistics-cpu`（`tg-statistics-cpu`）承载模型投影、求解器和 CPU 核。CPU 插件只注册目标实现，移除旧模块的重复导出 |
-| [C ABI](../include/tidegraph.h)、[FFI](../crates/ffi/src/lib.rs)、[Python](../sdks/python/src/tidegraph/graph/statistics.py)、[Go](../sdks/go/tidegraph/graph.go)、[C++](../sdks/cpp/include/tidegraph/tidegraph.hpp) | 按新契约重新生成并核对 `tg_graph_ergm_{fit,simulate,gof}_json`、Python `ergm_*`、Go `ERGMFit / ERGMSimulate / ERGMGof` 和 C++ JSON 封装。沿用 `ffi_guard` 处理错误，字符串与图句柄分别用 `tg_string_free`、`tg_graph_free` 释放。新增大列经 Arrow C Data Interface 传递 |
-| [Flight 服务](../crates/server/src/flight/statistics.rs)和[Go 客户端](../sdks/go/tidegraph/flight_statistics.go) | 统一使用 `ergm_fit` 和 `ergm_gof`，移除 `ergm` 别名，核对掩码与协变量顺序。远程提交与分布式求解分别登记。当前不承诺远程模拟或跨机求解 |
-| [正确性测试](../tests/parity/ergm_parity.rs)与[评测](../benchmarks/examples/ergm_eval.rs) | 正确性留在 `tests/parity`。评测经[独立工程迁移](benchmarks/评测工程边界与迁移.md)对外调用门面，保留历史指标、配置与图表的对应关系 |
+| [公共类型](../../crates/statistics/src/ergm/mod.rs)与[插件契约](../../crates/backend/src/plugin/mod.rs) | `crates/statistics`（`tg-statistics`）定义模型、统计项、选项、结果和验证规则。`tg-backend` 保留 `AnalyticsOp::ErgmFit / ErgmSimulate / ErgmGof` 及 `OpPrecision::StatisticalEstimator`，类型仅通过统一 Rust 门面对外公开 |
+| [Graph 方法](../../crates/runtime/src/graph_handle/analytics.rs)与[Rust 门面](../../crates/tidegraph/src/lib.rs) | 使用类型化的 Graph 方法和 `*_on` 入口，序列化集中在语言和服务边界。运行时负责图视图、身份、预算和计划。统计模块复用 `BackendRegistry` |
+| [CPU 插件](../../crates/analytics-cpu/src/lib.rs)与[ERGM 实现](../../crates/statistics-cpu/src/ergm/mod.rs) | `crates/statistics-cpu`（`tg-statistics-cpu`）承载模型投影、求解器和 CPU 核。CPU 插件只注册目标实现，移除旧模块的重复导出 |
+| [C ABI](../../include/tidegraph.h)、[FFI](../../crates/ffi/src/lib.rs)、[Python](../../sdks/python/src/tidegraph/graph/statistics.py)、[Go](../../sdks/go/tidegraph/graph.go)、[C++](../../sdks/cpp/include/tidegraph/tidegraph.hpp) | 按新契约重新生成并核对 `tg_graph_ergm_{fit,simulate,gof}_json`、Python `ergm_*`、Go `ERGMFit / ERGMSimulate / ERGMGof` 和 C++ JSON 封装。沿用 `ffi_guard` 处理错误，字符串与图句柄分别用 `tg_string_free`、`tg_graph_free` 释放。新增大列经 Arrow C Data Interface 传递 |
+| [Flight 服务](../../crates/server/src/flight/statistics.rs)和[Go 客户端](../../sdks/go/tidegraph/flight_statistics.go) | 统一使用 `ergm_fit` 和 `ergm_gof`，移除 `ergm` 别名，核对掩码与协变量顺序。远程提交与分布式求解分别登记。当前不承诺远程模拟或跨机求解 |
+| [正确性测试](../../tests/parity/ergm_parity/main.rs)与[评测](../../benchmarks/examples/ergm_eval.rs) | 正确性留在 `tests/parity`。评测经[独立工程迁移](../benchmarks/评测工程边界与迁移.md)对外调用门面，保留历史指标、配置与图表的对应关系 |
 
 **独立统计包。** `tg-runtime → tg-analytics-cpu → tg-statistics-cpu → tg-statistics`，另有 `tg-backend → tg-statistics`。模型包只依赖基础类型，负责模型、统计项和结果验证。CPU 求解包借用视图，不依赖运行时和注册表。CPU 插件只适配类型并登记能力。每个模型在两包内各有对应模块，禁止每个模型再建一组包。更新工作区、锁文件、发布顺序和架构检查，按[直接依赖表](项目目录与模块依赖.md#生产包依赖)逐边检查。ERGM 与 SBM 分别验证模型类型与求解实现，二者均复用统一存储、计划器和执行器。
 
@@ -155,14 +155,14 @@ Flight 票据明确指定操作、统计协议版本和协变量顺序。下面�
 ```
 
 - **调用。** `ergm_gof` 用同一包装，`options` 传入相同顺序的 `terms`、等长的 `theta` 和模拟选项。旧的 `op="ergm"`、未包版本的 `spec`、未知版本或协变量顺序均返回参数错误。Rust 本地类型和本地 C ABI 的选项 JSON 无需 Flight 包装。
-- **选择样本。** 使用顶层 `roaring_mask_hex` 或 `roaring_mask` 二选一，分别传入可移植 Roaring 位图的十六进制串或字节数组。空集合、越界 ID 和多余尾字节均报错。用 Go 的 `EncodeRoaring([]uint32{3, 0, 1})` 选择三个节点时，仍传原图长度为 4 的列。[运行时](../crates/runtime/src/graph_handle/statistics.rs)按原图 ID 升序提取出 `[1, 2, 8]`。若仅保留边 0→1 和 1→3，发送者统计量为 3，接收者统计量为 10。只传三个值会报错。长度检查无法识别等长列中的错误映射，调用方需校验 ID 字典与协变量来源。
-- **读取成本。** 覆盖所有节点的掩码沿用原图的整图转换限制。对于磁盘图的真子集，[子图投影](../crates/core/src/catalog/induced.rs)只访问选中行所在的块，两遍分别确定边数和填充输出。只在请求使用隐式 `nodematch` 时读取节点类型列。当前需要读取整列类型，完整的选中子图和后续求解状态仍需驻留主存。
+- **选择样本。** 使用顶层 `roaring_mask_hex` 或 `roaring_mask` 二选一，分别传入可移植 Roaring 位图的十六进制串或字节数组。空集合、越界 ID 和多余尾字节均报错。用 Go 的 `EncodeRoaring([]uint32{3, 0, 1})` 选择三个节点时，仍传原图长度为 4 的列。[运行时](../../crates/runtime/src/graph_handle/statistics.rs)按原图 ID 升序提取出 `[1, 2, 8]`。若仅保留边 0→1 和 1→3，发送者统计量为 3，接收者统计量为 10。只传三个值会报错。长度检查无法识别等长列中的错误映射，调用方需校验 ID 字典与协变量来源。
+- **读取成本。** 覆盖所有节点的掩码沿用原图的整图转换限制。对于磁盘图的真子集，[子图投影](../../crates/core/src/catalog/induced.rs)只访问选中行所在的块，两遍分别确定边数和填充输出。只在请求使用隐式 `nodematch` 时读取节点类型列。当前需要读取整列类型，完整的选中子图和后续求解状态仍需驻留主存。
 - **结果。** 拟合返回每个统计项的估计、标准误、检验值、观测值、可空的三项 MCMC 诊断和一行协方差。若有 p 个统计项，`covariance` 是宽度为 p 的非空定长 Float64 列表，按行拼接得到与统计项同序的 p×p 矩阵。GOF 逐行返回类别、标签、分箱编号、观测值、模拟摘要和检验值。结果行数读取 `result_rows`，获取 Flight 信息时使用未知行数 `-1`。
 - **快照。** 响应元数据包含 `statistics_version`、`covariate_order`、`applied_seq`、`graph_num_nodes`、`num_nodes` 和 `masked`。序号是本次读到的快照水位，`min_required_seq` 只约束下限。拟合与 GOF 是两个请求，复用前需核对图空间、快照、掩码内容、统计项顺序和协变量版本。服务端尚未替调用方绑定这两次请求。
 
 ### 模块与接口的最小边界
 
-完整目录与依赖见[计算与求解](项目目录与模块依赖.md#计算与求解)和[生产包依赖](项目目录与模块依赖.md#生产包依赖)。[F3 统计模型与求解](大型文件拆分与验收.md#f3-统计模型与求解)列出原文件的迁移顺序。SDK 只引用公开契约。
+完整目录与依赖见[计算与求解](项目目录与模块依赖.md#计算与求解)和[生产包依赖](项目目录与模块依赖.md#生产包依赖)。[F3 统计模型与求解](../releases/0.6.0/大型文件拆分与验收.md#f3-统计模型与求解)列出原文件的迁移顺序。SDK 只引用公开契约。
 
 ```text
 crates/statistics/src/
@@ -184,7 +184,7 @@ crates/statistics-cpu/src/ergm/
 
 ### 固定分组 SBM 的调用与成本
 
-[模型](../crates/statistics/src/sbm.rs)假设所有节点对都可观测，调用方按内部节点 ID 提供每个节点的组号。下例使用[六节点样例](benchmarks/统计模型开发与验收规范.md#示例用例--固定分组-sbm)。按下三角顺序返回组对，组内概率分别为 2/3 和 1/3，组间概率为 1/3。
+[模型](../../crates/statistics/src/sbm.rs)假设所有节点对都可观测，调用方按内部节点 ID 提供每个节点的组号。下例使用[六节点样例](../benchmarks/统计模型开发与验收规范.md#示例用例--固定分组-sbm)。按下三角顺序返回组对，组内概率分别为 2/3 和 1/3，组间概率为 1/3。
 
 ```python
 import tidegraph as tg
@@ -197,13 +197,13 @@ print(fit.pairs, fit.execution["plan"]["kernel"])
 
 Rust 调用方先执行 `g.sbm_groups(&labels, group_count)?`，再把借用的分组与 `SbmFitOptions::new(SbmMethod::AnalyticMle)` 交给 `explain_sbm_fit` 或 `sbm_fit`。分组持有弱引用，可用于共享同一底层快照的克隆。重载数据、合并变更或切换到其他图后必须重新绑定。未合并增量会被拒绝。绑定时只能验证长度与取值，调用方需核对外部标签的顺序。弱引用不能代替跨进程的数据版本。
 
-[计划器](../crates/runtime/src/planner/sbm/mod.rs)按方法、图方向、后端和存储能力绑定[注册项](../crates/analytics-cpu/src/statistics.rs)，拒绝版本错配和重复实现。内存选 `sbm_analytic_cpu`，IPC 与 GraphAr 选 `sbm_analytic_ooc_stream`。两个[入口](../crates/statistics-cpu/src/sbm.rs)共用逐行计数逻辑。单遍扫描没有二次命中，不保留额外的只读块副本。当前没有 GPU 核和分布式求解器。
+[计划器](../../crates/runtime/src/planner/sbm/mod.rs)按方法、图方向、后端和存储能力绑定[注册项](../../crates/analytics-cpu/src/statistics.rs)，拒绝版本错配和重复实现。内存选 `sbm_analytic_cpu`，IPC 与 GraphAr 选 `sbm_analytic_ooc_stream`。两个[入口](../../crates/statistics-cpu/src/sbm.rs)共用逐行计数逻辑。单遍扫描没有二次命中，不保留额外的只读块副本。当前没有 GPU 核和分布式求解器。
 
 组数为 K，最大度为 D。新增主存申请包含 K 个组大小、K(K+1)/2 个组对、4D 字节的乱序行暂存和磁盘路径的一块解码窗口。组数很大时输出表本身就可能超预算。分组输入由调用方持有，Python 绑定另需一份 u32 输入与结果转换空间。Rust 返回值持有输出配额，释放结果时归还。计划峰值不含外部语言对象、文件系统缓存和解码器内部的额外分配。取消在块边界与计数批次检查，不能打断正在进行的单块解码或单行排序。
 
 ### 固定分组 SBM 的本地 SDK
 
-[公共头文件](../include/tidegraph.h)中的 `tg_graph_sbm_fit`、[C++](../sdks/cpp/include/tidegraph/sbm.hpp) 的 `graph.sbm_fit(labels, group_count, "analytic_mle", TG_ENGINE_CPU)` 和 [Go](../sdks/go/tidegraph/sbm.go) 的 `graph.SBMFit(ctx, labels, groupCount, "analytic_mle", tidegraph.EngineCPU)` 都调用同一套 Rust 求解器。三者只支持本机图。Go 需本地原生绑定。显式 GPU 请求在缺少实现时失败。调用方保证组号对应当前图的内部节点顺序，禁止在调用中修改组号。
+[公共头文件](../../include/tidegraph.h)中的 `tg_graph_sbm_fit`、[C++](../../sdks/cpp/include/tidegraph/sbm.hpp) 的 `graph.sbm_fit(labels, group_count, "analytic_mle", TG_ENGINE_CPU)` 和 [Go](../../sdks/go/tidegraph/graph_sbm.go) 的 `graph.SBMFit(ctx, labels, groupCount, "analytic_mle", tidegraph.EngineCPU)` 都调用同一套 Rust 求解器。三者只支持本机图。Go 需本地原生绑定。显式 GPU 请求在缺少实现时失败。调用方保证组号对应当前图的内部节点顺序，禁止在调用中修改组号。
 
 | 数据 | 约定 |
 | --- | --- |
@@ -213,11 +213,11 @@ Rust 调用方先执行 `g.sbm_groups(&labels, group_count)?`，再把借用的�
 | 不可估计 | 没有可观测点对时概率为空，对应 Rust 的 `no_dyads`、C 的 Arrow 有效位 0、C++ 的空 `std::optional`、Go 的 `HasProbability == false`。有点对但没有边时，概率为有效的 0 |
 | 合计和观测 | 全图可能点对与已观察边数为两个 UInt64 标量。执行 JSON 仅含计划、求解耗时和实际访问块数，不传分组大数组 |
 
-[C 边界](../crates/ffi/src/sbm/mod.rs)把求解器的结构数组投影成列。设 `P = K(K+1)/2`，求解结果尚未释放时另需 `8K + 32P + ceil(P/8)` 字节数据缓冲。按列申请预算，任何列申请失败都不交出部分输出。投影成本独立于求解计划的 `peak_bytes`，还需另计 Arrow 元数据、执行 JSON 和宿主语言对象。C 调用方独立释放两个顶层数组及两个 schema，执行字符串交给 `tg_string_free`。不要再释放子列。C++ 和 Go 在原生列有效期内复制到语言自有对象，可在图销毁后使用。Go 的 `ctx` 在进入原生调用前检查，正在运行的本机求解目前无法由 Go 中断。
+[C 边界](../../crates/ffi/src/api/sbm/mod.rs)把求解器的结构数组投影成列。设 `P = K(K+1)/2`，求解结果尚未释放时另需 `8K + 32P + ceil(P/8)` 字节数据缓冲。按列申请预算，任何列申请失败都不交出部分输出。投影成本独立于求解计划的 `peak_bytes`，还需另计 Arrow 元数据、执行 JSON 和宿主语言对象。C 调用方独立释放两个顶层数组及两个 schema，执行字符串交给 `tg_string_free`。不要再释放子列。C++ 和 Go 在原生列有效期内复制到语言自有对象，可在图销毁后使用。Go 的 `ctx` 在进入原生调用前检查，正在运行的本机求解目前无法由 Go 中断。
 
 ### 固定分组 SBM 的 Flight 协议
 
-图已在 `tidegraphd` 挂载时，[Python RemoteClient](../sdks/python/src/tidegraph/remote.py) 和 [Go Client](../sdks/go/tidegraph/flight_sbm.go) 可以把已知分组发给同一台服务器。两次请求均使用有目标空间读权限的业务凭证。Worker 加入令牌只用于计算集群。求解仍由该快照的 Rust 计划器执行，支持常驻与分块 CPU 核。显式指定不支持的后端会报错。
+图已在 `tidegraphd` 挂载时，[Python RemoteClient](../../sdks/python/src/tidegraph/remote.py) 和 [Go Client](../../sdks/go/tidegraph/flight_sbm.go) 可以把已知分组发给同一台服务器。两次请求均使用有目标空间读权限的业务凭证。Worker 加入令牌只用于计算集群。求解仍由该快照的 Rust 计划器执行，支持常驻与分块 CPU 核。显式指定不支持的后端会报错。
 
 1. 客户端通过 Flight `DoGet` 发送 `{"op":"sbm_snapshot","version":1,"graph":"demo","min_required_seq":0}`。服务端返回一行 `num_nodes: UInt64`、`applied_seq: Int64`、`snapshot_id: Utf8`。节点名顺序、方向、拓扑及关联列、存储布局、空间名和水位共同决定身份。未压实的增量、过低水位或缺失空间会使请求失败。
 2. 调用者按服务端节点 ID 顺序准备组号。快照 ID 只能发现查询与求解之间的变化，无法证明外部标签表一开始就与图对齐。调用者应保存建表时的节点映射，发生冲突时重新核对，禁止自动换成最新 ID 重试。
@@ -225,9 +225,9 @@ Rust 调用方先执行 `g.sbm_groups(&labels, group_count)?`，再把借用的�
 4. 上传表仅有 `node_id` 和 `group_id` 两列，均为无空值的 `UInt32`，每批 1 至 65,536 行。跨批的节点 ID 必须从 0 到 N−1 连续递增，组号小于 K。空图仅传 schema。服务器取得并校验快照后一直持有同一个图句柄。上传期间同名空间被替换，不影响已绑定的任务。
 5. 返回 `left, right, possible_dyads, observed_edges, probability, right_size`。前两列为 `UInt32`，概率为可空的 `Float64`，其余列为 `UInt64`。依次枚举 `right=0..K−1` 和 `left=0..right`。每个 `right` 的组大小从对角行取一次。没有可观测节点对时概率为空。schema 元数据包含 `statistics_version=1`、请求身份、组数、总可能点对数、总观测边数和 `execution` 报告。客户端核对页序、空值、计数与身份，收到流结束后才返回完整结果。
 
-**通信量。** [`TRAFFIC_MODEL_SBM`](../crates/server/src/flight/sbm.rs)声明一次快照查询和一次双向流。N 个节点上传两列，共 8N 字节。令 R=K(K+1)/2，返回组对的定宽列共 40R 字节，另有有效位、对齐、命令和 IPC 元数据。消息数随输入和输出页数增长，与跨分区边界点数无关。服务端 `/metrics` 公开 `tidegraph_sbm_rx_bytes_total`、`tidegraph_sbm_tx_bytes_total`、`tidegraph_sbm_messages_received_total` 和 `tidegraph_sbm_messages_sent_total`。计数器按服务实例累加接收或交给传输层的 Ticket 与 FlightData 的 Protobuf 长度和条数。计数包含已处理的失败流，不含 HTTP/2 封装、鉴权头和重传。已交给传输层的消息不代表客户端已经消费。Worker 超步另计。
+**通信量。** [`TRAFFIC_MODEL_SBM`](../../crates/server/src/flight/sbm.rs)声明一次快照查询和一次双向流。N 个节点上传两列，共 8N 字节。令 R=K(K+1)/2，返回组对的定宽列共 40R 字节，另有有效位、对齐、命令和 IPC 元数据。消息数随输入和输出页数增长，与跨分区边界点数无关。服务端 `/metrics` 公开 `tidegraph_sbm_rx_bytes_total`、`tidegraph_sbm_tx_bytes_total`、`tidegraph_sbm_messages_received_total` 和 `tidegraph_sbm_messages_sent_total`。计数器按服务实例累加接收或交给传输层的 Ticket 与 FlightData 的 Protobuf 长度和条数。计数包含已处理的失败流，不含 HTTP/2 封装、鉴权头和重传。已交给传输层的消息不代表客户端已经消费。Worker 超步另计。
 
-**成本与边界。** [快照指纹](../crates/runtime/src/identity/content.rs)在获取和绑定时各读一次图，磁盘图一次只打开一个读窗口。这两次校验没有计入求解报告的 `chunks_read`。服务端为标签申请 4N 字节，求解器借用这列，另持有 K(K+1)/2 个组对。每次最多投影 P=16,384 行，Arrow 数据列额外申请 `40P + ceil(P/8)` 字节。Flight 可继续拆小传输批次。上述字节不含解码、传输、元数据和客户端对象。Go 与 Python 的 `SBMFit` 和 `sbm_fit` 会收集全部组对。`SBMFitBatches` 和 `sbm_fit_batches` 将检查过的 Arrow 批次交给回调，只保留组大小和计数，避免客户端保留全部组对。Python 可保留批次引用，Go 跨回调保留时必须调用 `Retain`，用毕 `Release`。回调失败会取消流，末尾的总数核验仍可能失败，外部写入应等整个调用成功再提交。服务端仍持有全量组对。计时应分开记录指纹、上传、求解和回传。[跨进程验收](0.6.0阶段验收记录.md#t6-远程分组与快照校验)给出复现入口。
+**成本与边界。** [快照指纹](../../crates/runtime/src/identity/content.rs)在获取和绑定时各读一次图，磁盘图一次只打开一个读窗口。这两次校验没有计入求解报告的 `chunks_read`。服务端为标签申请 4N 字节，求解器借用这列，另持有 K(K+1)/2 个组对。每次最多投影 P=16,384 行，Arrow 数据列额外申请 `40P + ceil(P/8)` 字节。Flight 可继续拆小传输批次。上述字节不含解码、传输、元数据和客户端对象。Go 与 Python 的 `SBMFit` 和 `sbm_fit` 会收集全部组对。`SBMFitBatches` 和 `sbm_fit_batches` 将检查过的 Arrow 批次交给回调，只保留组大小和计数，避免客户端保留全部组对。Python 可保留批次引用，Go 跨回调保留时必须调用 `Retain`，用毕 `Release`。回调失败会取消流，末尾的总数核验仍可能失败，外部写入应等整个调用成功再提交。服务端仍持有全量组对。计时应分开记录指纹、上传、求解和回传。[跨进程验收](../releases/0.6.0/0.6.0阶段验收记录.md#t6-远程分组与快照校验)给出复现入口。
 
 ### 迁移顺序与回退
 
@@ -239,7 +239,7 @@ Rust 调用方先执行 `g.sbm_groups(&labels, group_count)?`，再把借用的�
 | T3 拆分求解与核 | 独立迁移 `enumerate_or_sample_dyads`、`fit_mple_internal` 和缓存 / 分批 IRLS，再迁 `fit_mcmc_mle_internal`、`sample_tnt_multi_chain`、链诊断与 GOF 汇总 | 逐个求解器用测试夹具对照新旧结果，保留采样校正和诊断。失败时仅撤销该方法的新注册，不跨方法回退 |
 | T4 接入统一计划 | 插件按已解析的方法匹配能力，增加阶段预算、取消、链状态回收、结果身份与执行记录 | 同方法两条实现对照，显式设备约束、零物化预算及错误路径可复现。撤销新注册时仍执行原有安全检查 |
 | T5 迁移调用方 | 逐一核验本地 SDK、C ABI、Flight、旧报文拒绝和离线评测报告。删除重复实现前确认所有入口使用新路径 | 在测试环境对照，生产只执行一个版本。保留上一版发布包供整版回退，删除生产兼容分支。回退时隔离新缓存及断点，拒绝未知格式 |
-| T6 验证扩展 | 以固定分组 SBM 验证第二个模型。将新模型、新求解算法和加速核分别注册与评测 | 独立通过[统计验收](benchmarks/统计模型开发与验收规范.md)后纳入 0.6.0 整版检查。可单独撤销相应注册，不影响 ERGM |
+| T6 验证扩展 | 以固定分组 SBM 验证第二个模型。将新模型、新求解算法和加速核分别注册与评测 | 独立通过[统计验收](../benchmarks/统计模型开发与验收规范.md)后纳入 0.6.0 整版检查。可单独撤销相应注册，不影响 ERGM |
 
 ## 6. 后续扩展边界
 

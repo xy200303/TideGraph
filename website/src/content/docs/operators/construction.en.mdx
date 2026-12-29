@@ -3,7 +3,7 @@ title: "3.1 Similarity Graph Building"
 description: Construct Top-K similarity graphs from sparse tag sets (FeatureSet) or dense embeddings (VectorSet) via fused register/tile kernels without materializing an N×N matrix.
 ---
 
-When starting from raw item tags, user interaction sets, or dense text/GNN embeddings without explicit edges, TideGraph provides three built-in Top-K graph builders (`build_jaccard`, `build_minhash`, `build_cosine_knn`). For custom multi-column formulas combining tabular attributes, vectors, and geospatial distance, see [4.1 Custom Edge Kernels](/en/guide/programmable).
+When starting from raw item tags, user interaction sets, or dense text/GNN embeddings without explicit edges, TideGraph provides three built-in Top-K graph builders (`build_jaccard`, `build_minhash`, `build_cosine_knn`). For custom multi-column formulas combining tabular attributes, vectors, and geospatial distance, see [4.1 Custom Edge Kernels](/en/programmable/programmable).
 
 ## 3.1.1 Matrix-Free Fused Construction
 

@@ -14,7 +14,7 @@ The default watermark admits up to 80% of the memory budget after system reserve
 | Source & Medium | Full | On demand | Best For |
 | --- | --- | --- | --- |
 | **CSV / TSV tables** | `import_csv(mode="full")` | `import_csv(mode="lazy")` | Exported business tables with named columns, timestamps, and optional isolated-vertex files |
-| **PostgreSQL + `pgvector`** | `import_pg` / `load_vectors_pg` | `import_pg(..., mode="lazy")` | Live databases over binary `COPY` without intermediate CSV files (see [2.2 PostgreSQL & pgvector](/en/guide/postgresql)) |
+| **PostgreSQL + `pgvector`** | `import_pg` / `load_vectors_pg` | `import_pg(..., mode="lazy")` | Live databases over binary `COPY` without intermediate CSV files (see [2.2 PostgreSQL & pgvector](/en/storage/postgresql)) |
 | **In-memory edges (plain / typed / temporal)** | `import_edges` / `import_typed_edges` / `import_temporal_edges` | — | Edges assembled in code, ontology-typed knowledge graphs, and timestamped event streams |
 | **Arrow / Polars / DuckDB / Pandas** | `import_arrow` / `import_csr` | — | Zero-copy conversion from columnar tables and zero-copy export to NumPy, SciPy, and PyTorch Geometric |
 | **Apache GraphAr (chunked Parquet)** | `import_graphar` / `import_graphar_uri` | `import_graphar(..., mode="lazy")` | Compact archival (`~85%` smaller than CSV), direct `s3://` / `oss://` / `cos://` reads, and DuckDB / Spark interop |

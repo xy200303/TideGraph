@@ -1,13 +1,13 @@
 # Rust 计算组件实测
 
-[Rust 组件选型](../Rust计算组件选型.md) · [工作区与 BFS](../图存储与计算执行工作区.md) · [0.6.0 任务与验收](../分阶段重构计划.md#rust-计算组件的实施与验收) · [复测工程](../../benchmarks/rust_components/)
+[Rust 组件选型](../architecture/Rust计算组件选型.md) · [工作区与 BFS](../architecture/图存储与计算执行工作区.md) · [0.6.0 任务与验收](../releases/0.6.0/分阶段重构计划.md#rust-计算组件的实施与验收) · [复测工程](../../benchmarks/rust_components/)
 
 **选择前沿表示时要把建立索引的时间也算进去。** 在 8,388,608 个节点、12.5% 活跃的合成测试中，紧凑位图的总耗时比复用布尔数组低。活跃比例增加到 50% 后，直接读取已存在的距离数组在两批实验中都更快。这些数字用于挑选 W3 的实验组。完整 BFS 的路由仍需独立验收。
 
 | 数据 | 单层成员查询 | Rayon 初始化 |
 | --- | --- | --- |
-| 第一批 | [汇总](rust_components/summary.csv) · [进程 1](rust_components/samples-1.csv) · [进程 2](rust_components/samples-2.csv) · [进程 3](rust_components/samples-3.csv) | [20 次原始计数](rust_components/jobs.csv) |
-| 同机复测 | [汇总](rust_components/repeat/summary.csv) · [进程 1](rust_components/repeat/samples-1.csv) · [进程 2](rust_components/repeat/samples-2.csv) · [进程 3](rust_components/repeat/samples-3.csv) | [20 次原始计数](rust_components/repeat/jobs.csv) |
+| 第一批 | [汇总](samples/rust_components/summary.csv) · [进程 1](samples/rust_components/samples-1.csv) · [进程 2](samples/rust_components/samples-2.csv) · [进程 3](samples/rust_components/samples-3.csv) | [20 次原始计数](samples/rust_components/jobs.csv) |
+| 同机复测 | [汇总](samples/rust_components/repeat/summary.csv) · [进程 1](samples/rust_components/repeat/samples-1.csv) · [进程 2](samples/rust_components/repeat/samples-2.csv) · [进程 3](samples/rust_components/repeat/samples-3.csv) | [20 次原始计数](samples/rust_components/repeat/jobs.csv) |
 
 ## CPU Pull 单层成员查询
 

@@ -18,12 +18,12 @@
   </p>
 
   <p>
-    <a href="https://tg.xyun.dev/guide/quickstart/">Quickstart</a> ·
-    <a href="https://tg.xyun.dev/guide/loading-graphs/">Loading graphs</a> ·
-    <a href="https://tg.xyun.dev/guide/algorithms/">Algorithms</a> ·
-    <a href="https://tg.xyun.dev/en/guide/ergm/">ERGM</a> ·
-    <a href="https://tg.xyun.dev/architecture/benchmarks/">Benchmarks</a> ·
-    <a href="docs/benchmarks/tidegraph_benchmark_report.pdf">Technical report</a> ·
+    <a href="https://tg.xyun.dev/overview/quickstart/">Quickstart</a> ·
+    <a href="https://tg.xyun.dev/storage/loading-graphs/">Loading graphs</a> ·
+    <a href="https://tg.xyun.dev/operators/algorithms/">Algorithms</a> ·
+    <a href="https://tg.xyun.dev/en/operators/ergm/">ERGM</a> ·
+    <a href="https://tg.xyun.dev/evaluation/benchmarks/">Benchmarks</a> ·
+    <a href="docs/benchmarks/report/tidegraph_benchmark_report.pdf">Technical report</a> ·
     <a href="CHANGELOG.md">Changelog</a>
   </p>
 
@@ -86,7 +86,7 @@ actually requested.
 
 ## Quick start
 
-> The CSV examples use the 0.6 development API. Build the SDK and native library from the same checkout. Released packages use the API documented in their own tag. See the [migration guide](docs/图数据加载内存预检.md#s3-已接入的入口).
+> The CSV examples use the 0.6 development API. Build the SDK and native library from the same checkout. Released packages use the API documented in their own tag. See the [migration guide](docs/architecture/图数据加载内存预检.md#s3-已接入的入口).
 
 ### Python
 
@@ -247,7 +247,7 @@ Loading mode controls initial residency. On CPU, PageRank streams edges and BFS 
      For shared Top-K output, configure `TIDEGRAPH_WORKER_OUTPUT_ROOT` separately on each worker
      and request a new directory directly under the controller's `shared_root`. Workers write
      GraphAr chunks and return receipts. Upgrade the controller and workers together.
-     See [partition transport and memory limits](docs/统一存储与分布式数据交换.md#共享挂载与分片下发).
+     See [partition transport and memory limits](docs/architecture/统一存储与分布式数据交换.md#共享挂载与分片下发).
   2. **`GraphScope` (`tidegraph.backends.graphscope`)**: attaches a live `graphscope.Session` to
      `BackendRegistry` and hands off topology via in-memory DataFrames or `Apache GraphAr` Parquet
      chunks without temporary CSV files.
@@ -256,7 +256,7 @@ Loading mode controls initial residency. On CPU, PageRank streams edges and BFS 
 
 Measured on one workstation: AMD Ryzen 7 H 255 (8C/16T, Zen 4 AVX-512), Radeon 780M (RDNA 3, `wgpu`),
 48 GB DDR5, Windows x64, `rustc 1.98 --release`. Full 30-page track-organized & adversarial robustness report:
-[`docs/benchmarks/tidegraph_benchmark_report.pdf`](docs/benchmarks/tidegraph_benchmark_report.pdf).
+[`docs/benchmarks/report/tidegraph_benchmark_report.pdf`](docs/benchmarks/report/tidegraph_benchmark_report.pdf).
 
 | Track | Workload | TideGraph | Baseline | Result |
 | --- | --- | ---: | ---: | --- |

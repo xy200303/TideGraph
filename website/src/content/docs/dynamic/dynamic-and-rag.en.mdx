@@ -3,7 +3,7 @@ title: "5.1 Live Delta & Bitmap Masks"
 description: Sub-millisecond zero-base-copy edge mutations (DeltaOverlay), single-pass streaming IPC compaction, embedded redb MetaStore dictionaries, and portable 32-bit RoaringBitmap ACL masks.
 ---
 
-Online knowledge graphs and risk engines serve tens of millions of base edges while absorbing continuous edge updates and enforcing strict per-tenant visibility. TideGraph pairs a lock-free **`DeltaOverlay`** with portable **`RoaringBitmap`** traversal masks without duplicating base CSR buffers (for LLM GraphRAG subgraphs and temporal causality, see [5.2 GraphRAG & Causal Tracing](/en/guide/subgraph-rag)).
+Online knowledge graphs and risk engines serve tens of millions of base edges while absorbing continuous edge updates and enforcing strict per-tenant visibility. TideGraph pairs a lock-free **`DeltaOverlay`** with portable **`RoaringBitmap`** traversal masks without duplicating base CSR buffers (for LLM GraphRAG subgraphs and temporal causality, see [5.2 GraphRAG & Causal Tracing](/en/dynamic/subgraph-rag)).
 
 ## 5.1.1 Zero-Base-Copy DeltaOverlay & Streaming Merge
 

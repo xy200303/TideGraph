@@ -14,7 +14,7 @@ description: 全站文档的纯 Markdown 导出路径与 AI 编程助手（Curso
 | [`/llms-full.txt`](/llms-full.txt) | 本地 RAG / 全量离线查阅 | 全站所有中英文指南、API 手册、架构设计与评测报告合并后的完整 Markdown 语料 |
 | [`/llms-chunks.json`](/llms-chunks.json) | 向量数据库切块入库 | 按二级与三级标题切分好的 JSON 段落数组（含标题、跳转 URL、语种和正文） |
 | [`/SKILL.md`](/SKILL.md) | Coding Agent Skill | 供智能体按需加载的 TideGraph 工程约定与文档入口说明 |
-| `<任意页面路径>.md` | 命令行 / 脚本 | 在任意文档 URL 末尾加上 `.md`（例如 `/guide/algorithms.md` 或 `/sdk/python.md`）即可获取该页干净的 Markdown 源文 |
+| `<任意页面路径>.md` | 命令行 / 脚本 | 在任意文档 URL 末尾加上 `.md`（例如 `/operators/algorithms.md` 或 `/sdk/python.md`）即可获取该页干净的 Markdown 源文 |
 
 ## 8.2.2 命令行与编辑器直接读取示例
 
@@ -24,5 +24,5 @@ curl -fsSL https://tg.xyun.dev/llms-small.txt
 
 # 直接读取 Python 完整 API 手册或技术选型章节的纯 Markdown
 curl -fsSL https://tg.xyun.dev/sdk/python.md
-curl -fsSL https://tg.xyun.dev/architecture/tech-stack.md
+curl -fsSL https://tg.xyun.dev/overview/tech-stack.md
 ```

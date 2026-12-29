@@ -14,7 +14,7 @@ TideGraph 支持把各种常见文件与列式内存数据直接变成统一的 
 | 数据来源与存储介质 | 全量加载 | 按需访问 | 适用场景 |
 | --- | --- | --- | --- |
 | **CSV / TSV 文本表** | `import_csv(mode="full")` | `import_csv(mode="lazy")` | 日常分析与业务导出宽表，支持按列名挑列、时间戳列与独立节点表 |
-| **PostgreSQL（含 `pgvector`）** | `import_pg` / `load_vectors_pg` | `import_pg(..., mode="lazy")` | 线上数据库直连，免中间 CSV 落盘（详见 [2.2 PostgreSQL 与向量流](/guide/postgresql)） |
+| **PostgreSQL（含 `pgvector`）** | `import_pg` / `load_vectors_pg` | `import_pg(..., mode="lazy")` | 线上数据库直连，免中间 CSV 落盘（详见 [2.2 PostgreSQL 与向量流](/storage/postgresql)） |
 | **内存边数组（普通 / 类型 / 时序）** | `import_edges` / `import_typed_edges` / `import_temporal_edges` | — | 代码内动态组装的边列表、知识图谱有类型边与交易/日志事件流 |
 | **Arrow / Polars / DuckDB / Pandas** | `import_arrow` / `import_csr` | — | 零拷贝列式内存互转，算完亦可零拷贝转回 NumPy、SciPy 或 PyTorch Geometric |
 | **Apache GraphAr（分块 Parquet）** | `import_graphar` / `import_graphar_uri` | `import_graphar(..., mode="lazy")` | 长期压缩归档（体积约为 CSV 的 15%），支持直读 `s3://` / `oss://` / `cos://` 云存储，DuckDB 与 Spark 可直接读取 |

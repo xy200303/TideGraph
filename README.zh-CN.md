@@ -18,12 +18,12 @@
   </p>
 
   <p>
-    <a href="https://tg.xyun.dev/guide/quickstart">快速开始</a> ·
-    <a href="https://tg.xyun.dev/guide/loading-graphs">图数据加载</a> ·
-    <a href="https://tg.xyun.dev/guide/algorithms">算法清单</a> ·
-    <a href="https://tg.xyun.dev/guide/ergm">ERGM 推断</a> ·
-    <a href="https://tg.xyun.dev/architecture/benchmarks">性能基准</a> ·
-    <a href="docs/benchmarks/tidegraph_benchmark_report.pdf">技术报告</a> ·
+    <a href="https://tg.xyun.dev/overview/quickstart">快速开始</a> ·
+    <a href="https://tg.xyun.dev/storage/loading-graphs">图数据加载</a> ·
+    <a href="https://tg.xyun.dev/operators/algorithms">算法清单</a> ·
+    <a href="https://tg.xyun.dev/operators/ergm">ERGM 推断</a> ·
+    <a href="https://tg.xyun.dev/evaluation/benchmarks">性能基准</a> ·
+    <a href="docs/benchmarks/report/tidegraph_benchmark_report.pdf">技术报告</a> ·
     <a href="CHANGELOG.md">更新日志</a>
   </p>
 
@@ -83,7 +83,7 @@ Python 轮子内置 CPU SIMD、`wgpu` 与动态 CUDA PTX；不显式请求 GPU �
 
 ## 快速开始
 
-> CSV 示例使用 0.6 开发接口。请用同一份源码构建 SDK 和动态库。已发布的安装包请参照对应版本标签下的说明。详见[接口迁移](docs/图数据加载内存预检.md#s3-已接入的入口)。
+> CSV 示例使用 0.6 开发接口。请用同一份源码构建 SDK 和动态库。已发布的安装包请参照对应版本标签下的说明。详见[接口迁移](docs/architecture/图数据加载内存预检.md#s3-已接入的入口)。
 
 ### Python
 
@@ -229,7 +229,7 @@ std::span<const int64_t> indptr = g.as_indptr();
      数据根目录内的 `TIDEGRAPH_WORKER_SCRATCH_DIR`，按需校验后读取。
      共享 Top-K 输出需在各 Worker 独立设置 `TIDEGRAPH_WORKER_OUTPUT_ROOT`，目标为协调器
      `shared_root` 下的新建一级目录。各 Worker 写入 GraphAr 分区并回传凭据。
-     详见[分片安装与快照校验](docs/统一存储与分布式数据交换.md#共享挂载与分片下发)。
+     详见[分片安装与快照校验](docs/architecture/统一存储与分布式数据交换.md#共享挂载与分片下发)。
   2. **GraphScope 集群直连（`tidegraph.backends.graphscope`）**：在 Python 中将现有 `graphscope.Session`
      注册进 `BackendRegistry`，直接传递内存 DataFrame 或读取 `GraphAr` Parquet 分块，零临时 CSV 开销。
 
@@ -237,7 +237,7 @@ std::span<const int64_t> indptr = g.as_indptr();
 
 单机实测：AMD Ryzen 7 H 255（8C/16T，Zen 4 AVX-512）、Radeon 780M（RDNA 3，`wgpu`）、48 GB DDR5、
 Windows x64、`rustc 1.98 --release`。完整 30 页分轨与极端边界鲁棒性技术报告见
-[`docs/benchmarks/tidegraph_benchmark_report.pdf`](docs/benchmarks/tidegraph_benchmark_report.pdf)。
+[`docs/benchmarks/report/tidegraph_benchmark_report.pdf`](docs/benchmarks/report/tidegraph_benchmark_report.pdf)。
 
 | 执行轨 | 负载 | TideGraph | 基线 | 实测结果 |
 | --- | --- | ---: | ---: | --- |

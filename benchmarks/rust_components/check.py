@@ -10,7 +10,7 @@ from pathlib import Path
 from statistics import median
 
 ROOT = Path(__file__).resolve().parent
-ARCHIVE = ROOT.parents[1] / "docs" / "benchmarks" / "rust_components"
+ARCHIVE = ROOT.parents[1] / "docs" / "benchmarks" / "samples" / "rust_components"
 METHODS = ("dist", "bool_new", "bool_reuse", "u64_reuse", "fixed", "roaring")
 CASES = [(n, n // d) for n in (262_144, 8_388_608) for d in (1024, 8, 2)]
 

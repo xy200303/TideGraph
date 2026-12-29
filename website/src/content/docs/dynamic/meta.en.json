@@ -3,8 +3,8 @@
   "defaultOpen": true,
   "collapsible": true,
   "pages": [
-    "../guide/dynamic-and-rag",
-    "../guide/subgraph-rag",
-    "../guide/visualization"
+    "dynamic-and-rag",
+    "subgraph-rag",
+    "visualization"
   ]
 }

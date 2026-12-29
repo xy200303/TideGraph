@@ -294,7 +294,7 @@ g.max_weight_matching(max_cardinality: bool = False, engine: EngineName | None =
 g.greedy_coloring(engine: EngineName | None = None) -> ColoringOutput  # (.colors: list[int], .num_colors: int)
 g.link_prediction(pairs: Sequence[tuple[int, int]], metric: Literal["common_neighbors", "jaccard", "adamic_adar", "resource_allocation"] = "adamic_adar", engine: EngineName | None = None) -> list[float]
 
-# 指数随机图模型统计推断、拟合优度检测（GOF）与 TNT 马尔可夫链网络仿真 (3，详见 /guide/ergm)
+# 指数随机图模型统计推断、拟合优度检测（GOF）与 TNT 马尔可夫链网络仿真 (3，详见 /operators/ergm)
 g.ergm_fit(terms: Sequence[str | Mapping[str, Any]], *, method: Literal["mple", "mcmc_mle"], neg_sample_ratio: int = 0, bootstrap_reps: int = 0, max_iters: int = 50, tol: float = 1e-7, l2_penalty: float = 0.0, mcmc_phases: int = 6, mcmc_burn_in: int = 20_000, mcmc_samples: int = 2_048, mcmc_interval: int = 64, mcmc_chains: int = 8, seed: int = 42, engine: EngineName | None = None) -> ErgmFitOutput  # 含 .summary_text()
 g.ergm_gof(terms: ErgmFitOutput | Sequence[str | Mapping[str, Any]], theta: Sequence[float] | None = None, *, nsim: int = 100, burn_in: int = 20_000, interval: int = 512, mcmc_chains: int = 8, max_degree_bin: int = 16, max_esp_bin: int = 12, max_distance_bin: int = 10, include_distance: bool = True, distance_pivots: int = 0, start_from_observed: bool = False, seed: int = 42, engine: EngineName | None = None) -> ErgmGofOutput  # 含 .summary_text()
 g.ergm_simulate(terms: ErgmFitOutput | Sequence[str | Mapping[str, Any]], theta: Sequence[float] | None = None, *, burn_in: int = 25_000, start_from_observed: bool = False, seed: int = 42, engine: EngineName | None = None) -> Graph
