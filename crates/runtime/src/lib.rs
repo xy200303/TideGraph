@@ -66,10 +66,11 @@ pub use tg_core::{
     CompactionReport, ContextEdge, ContextNode, ContextSubgraphOpts, ContextSubgraphResult,
     DEFAULT_META_SPACE_ID, DeltaEdgeRecord, DeltaOverlay, GraphSnapshot, LocalMetaStore,
     ManagedSpaceInfo, MicroDeltaSegment, PgColKind, PgDeltaRow, PgEdgeOpts, RecordBatch,
-    RemoteGraphArMeta, SnapshotRowScratch, SnapshotSpace, SnapshotWatermark, SpaceManager,
-    UndirectedCsrView, causal_subgraph_catalog, causal_subgraph_snapshot, clear_memory_objects,
-    context_subgraph_catalog, context_subgraph_snapshot, load_graphar_chunk_uri, put_memory_object,
-    read_graphar_meta_uri, type_mask_allows,
+    RemoteGraphArMeta, ResultBuffer, SnapshotRowScratch, SnapshotSpace, SnapshotWatermark,
+    SpaceManager, UndirectedCsrView, Workspace, WorkspaceBuffer, causal_subgraph_catalog,
+    causal_subgraph_snapshot, clear_memory_objects, context_subgraph_catalog,
+    context_subgraph_snapshot, load_graphar_chunk_uri, put_memory_object, read_graphar_meta_uri,
+    type_mask_allows,
 };
 pub use tg_core::{CatalogSource, DEFAULT_IPC_CHUNK_NODES};
 pub use viz::{

@@ -79,7 +79,11 @@ class DependencyTests(unittest.TestCase):
             cpu = root / "crates/analytics-cpu/src"
             (cpu / "pagerank").mkdir(parents=True)
             kernel = cpu / "pagerank/scatter.rs"
-            kernel.write_text("// Headroom\nlet a = scores.page(0)?;", encoding="utf-8")
+            kernel.write_text(
+                "// Headroom\nuse tg_core::{Workspace, WorkspaceBuffer};\n"
+                "fn step(ws: &Workspace) -> tg_core::Result<WorkspaceBuffer<u32>> { ws.with_capacity(8) }\n",
+                encoding="utf-8",
+            )
             self.assertEqual(kernel_memory_problems(root), [])
             kernel.write_text("use tg_core::Headroom;\ngraph.resource_budget();", encoding="utf-8")
             (cpu / "wcc.rs").write_text("budget.reserve_measured();", encoding="utf-8")
