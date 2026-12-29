@@ -1,6 +1,6 @@
 # ADR 0001：可插拔计算后端与分布式执行框架
 
-- 状态：草案（待评审）
+- 历史设计，仅用于离线对照。0.6.0 执行[架构精简决策](../架构精简决策.md)。
 - 目标版本：0.4.0
 - 涉及目录：`crates/`、`include/tidegraph.h`、`sdks/`、`AGENTS.md`
 
@@ -223,7 +223,7 @@ GraphScope 的稳定控制面是 Python `graphscope.Session`，底层引擎运�
 
 采用 **“Rust 注册表宿主桥 + Python 原生插件”** 接入：
 
-1. **宿主语言插件桥**：`sdks/python/rust/lib.rs` 实现 `PyAnalyticsPluginBridge`（包装任意 Python 对象实现 Rust `tg_backend::AnalyticsPlugin`），暴露 `tg.register_backend(plugin)` 与 `tg.unregister_backend(name)`。Python 插件注册后直接进入 Rust 全局 `BackendRegistry`，与内置后端共享同一套 `use_engine` / `set_engine` / `TIDEGRAPH_ENGINE` 和 `supports()` 校验。
+1. **宿主语言插件桥**：[Python 插件桥](../../sdks/python/rust/plugin_bridge.rs)将宿主对象适配到 `tg_backend::AnalyticsPlugin`。0.6.0 使用 `owner = tg.register_backend(name, handler)` 和 `tg.unregister_backend(owner)`。Python 插件注册后直接进入 Rust 全局 `BackendRegistry`，与内置后端共享同一套 `use_engine` / `set_engine` / `TIDEGRAPH_ENGINE` 和 `supports()` 校验。
 2. **数据零脚本交接**：
    - `DiskScanned` 图：直接把标准化的 GraphAr 目录路径或对象存储 URI 传给 GraphScope `sess.load_from()`，由 GraphScope 各 Worker 并行读取 Parquet 分块，不经 Python 主进程搬运边数组；
    - `InMemory` 图：通过 `Graph.csr_buffers()` / Arrow 导出喂给 `sess.g()`，并将投影后的 GraphScope 简图句柄存入 `Graph` 的 `BackendCache`，同一张图跑多个算子只加载投影一次。
@@ -240,6 +240,7 @@ from tidegraph.backends.graphscope import register_graphscope
 sess = graphscope.session(num_workers=4)          # 或 addr="gs-cluster:50051"
 register_graphscope(sess, name="graphscope")      # 注册进 Rust BackendRegistry
 
+# 此例使用当前 SDK。采用带 mode 的目标接口时，要求全量载入可显式指定 mode="full"。
 g = tg.import_csv("edges.csv", src_col="src", dst_col="dst", directed=False)
 pr = g.pagerank(engine="graphscope")
 comp = g.wcc(engine="graphscope")

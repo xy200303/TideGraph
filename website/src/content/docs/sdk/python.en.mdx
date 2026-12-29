@@ -37,16 +37,17 @@ pip install -U tidegraph
 | `tg.register_inproc_cluster(world_size=4, *, name="distributed", worker_engine="cpu")` | `ClusterHandle` | Register an in-memory multi-partition test cluster |
 | `tg.start_worker(listen_addr="127.0.0.1:0", *, engine="auto", token=None)` | `WorkerServer` | Start a background worker thread (`.addr`, `.stats()`, `.shutdown()`, supports `with`) |
 | `tg.serve_worker(listen_addr="0.0.0.0:7687", *, engine="auto", token=None)` | `None` | Blocking worker daemon (`python -m tidegraph worker`) |
-| `tg.register_backend(name, handler, *, supported_ops=None, tier="distributed")` / `tg.unregister_backend(name)` | `None` / `bool` | Register/remove custom Python backend plugins (e.g. `tg.backends.register_graphscope(sess)`) |
+| `tg.register_backend(name, handler, *, supported_ops=None, tier="distributed", replace=None)` | `BackendRegistration` | In 0.6.0 keep the owner returned by registration. Use `replace=owner` to replace that generation. |
+| `tg.unregister_backend(owner)` | `bool` | Pass `cluster.registration` for a cluster. Stale registrations return `False`. |
 
 ---
 
 ## 7.1.3 Top-Level Ingestion, Out-of-Core Scan & Feature Loaders
 
-### A. Graph Import & `< 1 MB` Out-of-Core Mounts (`import_*` & `scan_*`)
+### Graph imports and placement
 
 ```python
-# CSV / TSV edge lists (eager RAM vs <1 MB out-of-core chunks)
+# CSV / TSV
 tg.import_csv(
     csv_path: str,
     has_header: bool = True,
@@ -59,62 +60,81 @@ tg.import_csv(
     node_col: str | None = None,
     nodes_has_header: bool = True,
     timestamp_col: str | None = None,
-) -> Graph
-
-tg.scan_csv(
-    csv_path: str,
-    ...,  # all parameters of import_csv
+    *,
+    mode: str = "auto",  # auto | full | lazy
     chunk_nodes: int = 250_000,
     cache_dir: str | None = None,
+    host_limit_bytes: int | None = None,
+    scratch_limit_bytes: int | None = None,
 ) -> Graph
 
-# PostgreSQL read-only binary COPY streams
+report = tg.preflight_import("edges.csv", probe="sample")
+
+# PostgreSQL COPY
 tg.import_pg(
     dsn: str,
     query: str,
     *,
-    directed: bool = True,
-    direct_node_ids: bool = False,
-    num_nodes_hint: int | None = None,
-    nodes_query: str | None = None,
-) -> Graph
-
-tg.scan_pg(
-    dsn: str,
-    query: str,
-    *,
-    cache_dir: str | None = None,
+    mode: Literal["auto", "full", "lazy"] = "auto",
     directed: bool = True,
     direct_node_ids: bool = False,
     num_nodes_hint: int | None = None,
     nodes_query: str | None = None,
     chunk_nodes: int = 65_536,
+    cache_dir: str | None = None,
+    host_limit_bytes: int | None = None,
+    scratch_limit_bytes: int | None = None,
 ) -> Graph
+
+report = tg.preflight_pg(dsn, query, explain_timeout_ms=None)
 
 # In-memory tuples, raw little-endian bytes, Arrow/Polars/Pandas tables, and raw CSR arrays
 tg.import_edges(edges: list[tuple[int, int, float]], directed: bool = False, num_nodes: int | None = None) -> Graph
 tg.import_temporal_edges(edges: list[tuple[int, int, float, int]], directed: bool = False, num_nodes: int | None = None) -> Graph
 tg.import_typed_edges(edges: list[tuple[int, int, float, int, int]], directed: bool = False, num_nodes: int | None = None, node_types: list[int] | None = None) -> Graph
 tg.import_edges_bytes(src: bytes, dst: bytes, weights: bytes | None = None, directed: bool = False, num_nodes: int | None = None) -> Graph
-tg.import_arrow(data: Any, src_col: str = "src", dst_col: str = "dst", weight_col: str | None = None, timestamp_col: str | None = None, directed: bool = True, num_nodes: int | None = None, retain_extra_properties: bool = True) -> Graph
+tg.import_arrow(data, src_col="src", dst_col="dst", weight_col=None, timestamp_col=None, directed=True, num_nodes=None, retain_extra_properties=True, *, edge_type_col=None, edge_seq_id_col=None, chunk_nodes=250_000, cache_dir=None, host_limit_bytes=None, scratch_limit_bytes=None, cancellation=None, mode="auto") -> Graph
+tg.preflight_arrow(data, *, target_op=None, algorithm=None, **options) -> dict
 tg.import_csr(num_nodes: int, indptr: list[int], indices: list[int], weights: list[float]) -> Graph
 
 # Apache GraphAr (local & s3:// / oss:// / cos:// URIs) and mmap Arrow IPC
-tg.import_graphar(root_dir: str) -> Graph
+tg.import_graphar(root_dir: str, *, mode="auto", host_limit_bytes=None) -> Graph
 tg.import_graphar_uri(uri: str) -> Graph
-tg.scan_graphar(root_dir: str) -> Graph
-tg.import_ipc_mmap(ipc_path: str) -> Graph
-tg.scan_ipc(ipc_path: str, chunk_nodes: int = 250_000) -> Graph
+tg.import_ipc(ipc_path: str, *, mode="auto", chunk_nodes=250_000, host_limit_bytes=None) -> Graph
 ```
+
+For a one-shot `RecordBatchReader`, `tg.import_arrow(reader, mode="auto")` processes topology page by page and can spill buffered rows to disk. Explicit preflight consumes and retains all pages. Reopen the reader for import. The lazy writer preserves topology, weights and millisecond timestamps. It rejects selected properties, edge types and sequence IDs it cannot store.
+
+Admins can upload a reader with `client.import_arrow(name, reader, expected_rows=n, mode="lazy")`. Use the original row count. Tables and record batches supply it automatically. Flight limits each decoded page to 512 MiB and applies the same cap to the sum of pages retained for property projection.
+
+### Removing a single parallel edge
+
+The example assumes a resident graph named `demo` containing edge 41 from node 0 to 1. An administrator can populate it with `client.import_arrow("demo", data, mode="full", edge_seq_id_col="edge_seq_id")`. PyArrow is sufficient for this client.
+
+```python
+import os
+import pyarrow as pa
+import tidegraph as tg
+
+with tg.RemoteClient("grpc://127.0.0.1:7687", token=os.environ["TG_WRITER_TOKEN"]) as client:
+    parent = client.edit_snapshot("demo")
+    ids = pa.record_batch({
+        "src": pa.array([0], pa.uint32()),
+        "dst": pa.array([1], pa.uint32()),
+        "edge_seq_id": pa.array([41], pa.int64()),
+    })
+    receipt = client.remove_edges_by_id(parent, ids, seq_id=parent.applied_seq + 1)
+    print(receipt["logical_num_edges"])
+```
+
+Only a business writer for this space can request an edit revision or remove edges. Resolve IDs against the returned revision. Supply non-null `src` (UInt32), `dst` (UInt32), `edge_seq_id` (Int64), in order. Specify each undirected occurrence once. Read-only disk catalogs reject edits. After a conflict, resolve IDs again. After a timeout, verify the outcome before retrying.
 
 ### B. Sparse Features, Embeddings, `RoaringBitmap` & `MetaStore`
 
 ```python
 # Sparse feature tables -> FeatureSet
-tg.load_features_csv(csv_path: str, has_header: bool = True, delimiter: str = ",", item_sep: str = "|", weighted_idf: bool = True, node_col: str | None = None, features_col: str | None = None) -> FeatureSet
-tg.scan_features_csv(csv_path: str, ..., tile_nodes: int = 250_000, cache_dir: str | None = None) -> FeatureSet
-tg.load_features_parquet(parquet_path: str, node_col: str, features_col: str, weighted_idf: bool = True) -> FeatureSet
-tg.scan_features_parquet(parquet_path: str, node_col: str, features_col: str, weighted_idf: bool = True) -> FeatureSet
+tg.load_features_csv(csv_path: str, has_header=True, delimiter=",", item_sep="|", weighted_idf=True, node_col=None, features_col=None, *, mode="auto", tile_nodes=250_000, cache_dir=None, host_limit_bytes=None) -> FeatureSet
+tg.load_features_parquet(parquet_path: str, node_col=None, features_col=None, weighted_idf=True, *, mode="auto", tile_nodes=250_000, cache_dir=None, host_limit_bytes=None) -> FeatureSet
 tg.encode_features_slice(node_names: list[str], feature_sets: list[list[str]], weighted_idf: bool = True) -> FeatureSet
 
 # Dense embeddings (memory or pgvector binary COPY) -> VectorSet
@@ -162,12 +182,16 @@ store.get_watermark(graph_name: str) -> SnapshotWatermark | None  # (.graph_name
 
 ### B. Dynamic Delta, Transforms, Masked Analytics, GraphRAG & Causal Subgraphs
 
+Use a nonzero sequence ID unique within the endpoint pair. Supply one orientation of an undirected edge. Invalid targets reject the whole batch. Disk compaction writes a fresh IPC prefix and switches only this handle. Keep the original files for existing readers.
+
 ```python
-# Live DeltaOverlay mutations & streaming snapshot compaction
+# Local updates and disk compaction
 g.add_edges(edges: list[tuple[int, int, float]]) -> None
 g.add_temporal_edges(edges: list[tuple[int, int, float, int]]) -> None
 g.add_typed_edges(edges: Sequence[tuple[int, int, float, int, int]]) -> None
 g.set_node_types(updates: Sequence[tuple[int, int]]) -> None
+g.remove_edges_by_id(ids: list[tuple[int, int, int]]) -> None
+g.compact_disk(ipc_path: str, *, cancellation: CancellationToken | None = None) -> None
 g.remove_edges(pairs: list[tuple[int, int]]) -> None
 g.set_auto_compact_threshold(threshold_edges: int) -> None
 g.compact() -> None
@@ -250,7 +274,9 @@ g.wcc(engine: EngineName | None = None) -> list[int]
 g.scc(engine: EngineName | None = None) -> list[int]
 g.toposort(engine: EngineName | None = None) -> list[int]
 g.find_cycle(engine: EngineName | None = None) -> list[int] | None
-g.mst(engine: EngineName | None = None) -> list[tuple[int, int, float]]
+g.explain_mst(*, algorithm: Literal["boruvka", "kruskal"] | None = None, engine: EngineName | None = None) -> dict
+g.mst(*, algorithm: Literal["boruvka", "kruskal"] | None = None, engine: EngineName | None = None) -> list[tuple[int, int, float]]
+g.mst_with_report(*, algorithm=None, engine=None) -> tuple[list[tuple[int, int, float]], dict]
 g.steiner_tree(terminals: Sequence[int], engine: EngineName | None = None) -> SteinerTreeOutput  # (.edges, .total_weight)
 g.articulation_points(engine: EngineName | None = None) -> list[int]
 g.bridges(engine: EngineName | None = None) -> list[tuple[int, int]]
@@ -269,7 +295,7 @@ g.greedy_coloring(engine: EngineName | None = None) -> ColoringOutput  # (.color
 g.link_prediction(pairs: Sequence[tuple[int, int]], metric: Literal["common_neighbors", "jaccard", "adamic_adar", "resource_allocation"] = "adamic_adar", engine: EngineName | None = None) -> list[float]
 
 # Exponential Random Graph Model inference, Goodness-of-Fit (GOF) & Tie-No-Tie MCMC simulation (3, see /en/guide/ergm)
-g.ergm_fit(terms: Sequence[str | Mapping[str, Any]], *, method: Literal["auto", "mple", "mcmc_mle"] = "auto", neg_sample_ratio: int = 10, bootstrap_reps: int = 0, max_iters: int = 50, tol: float = 1e-7, l2_penalty: float = 0.0, mcmc_phases: int = 6, mcmc_burn_in: int = 20_000, mcmc_samples: int = 2_048, mcmc_interval: int = 64, mcmc_chains: int = 8, seed: int = 42, engine: EngineName | None = None) -> ErgmFitOutput  # .summary_text()
+g.ergm_fit(terms: Sequence[str | Mapping[str, Any]], *, method: Literal["mple", "mcmc_mle"], neg_sample_ratio: int = 0, bootstrap_reps: int = 0, max_iters: int = 50, tol: float = 1e-7, l2_penalty: float = 0.0, mcmc_phases: int = 6, mcmc_burn_in: int = 20_000, mcmc_samples: int = 2_048, mcmc_interval: int = 64, mcmc_chains: int = 8, seed: int = 42, engine: EngineName | None = None) -> ErgmFitOutput  # .summary_text()
 g.ergm_gof(terms: ErgmFitOutput | Sequence[str | Mapping[str, Any]], theta: Sequence[float] | None = None, *, nsim: int = 100, burn_in: int = 20_000, interval: int = 512, mcmc_chains: int = 8, max_degree_bin: int = 16, max_esp_bin: int = 12, max_distance_bin: int = 10, include_distance: bool = True, distance_pivots: int = 0, start_from_observed: bool = False, seed: int = 42, engine: EngineName | None = None) -> ErgmGofOutput  # .summary_text()
 g.ergm_simulate(terms: ErgmFitOutput | Sequence[str | Mapping[str, Any]], theta: Sequence[float] | None = None, *, burn_in: int = 25_000, start_from_observed: bool = False, seed: int = 42, engine: EngineName | None = None) -> Graph
 
@@ -290,9 +316,60 @@ g.export_html(html_path: str, *, title="TideGraph Network Explorer", coords=None
 g.to_cosmograph(*, coords=None, communities=None, node_scores=None, max_edges=None, **cosmo_kwargs) -> Any
 ```
 
+For a lazy graph, `export_graphar` writes blocks to a new directory and `export_ipc` writes scalar columns to a fresh prefix. Use GraphAr for extension property tables. `export_csv` creates a new file with at most `max_edges` stored entries, sorted by descending weight and then ascending source and destination IDs. Both directions of an undirected non-loop count separately. Resident IPC exports also require a fresh prefix. CSV and IPC exports require same-volume hard links.
+
 ---
 
+### Neighbor sampling and training data
+
+This example assumes at least five nodes. The default iterator reads on demand. Optional prefetch limits both depth and bytes. Use `closing` on early exit to drain pending buffers. Delivered batches remain valid.
+
+```python
+from contextlib import closing
+
+sampler = g.neighbor_sampler([8, 2], direction="in", random_seed=31)
+with closing(sampler.batches(
+    [1, 4, 1, 2], batch_size=2, prefetch_batches=2, max_inflight_bytes=8 << 20,
+)) as batches:
+    first = next(batches)
+print(g.host_memory_usage())
+```
+
+`seed_positions` preserves every input position, including repeated seeds. `node_ids` maps local IDs to global IDs. Applications with PyG installed can use `first.to_pyg_data()`. The worker budget returned by `host_memory_usage()` includes TG columns retained by tensors. Measure the training framework's own allocations separately.
+
+For link prediction, `train = sampler.excluding_edges([(0, 1), (2, 3)])` creates a new sampler. Each hop removes all parallel and reverse entries for these global endpoints before counting neighbors and drawing samples. Set `exclude_reverse=False` if the task allows the reverse edge. Calls accumulate exclusions. The training application must separately isolate full graph exports and derived features.
+
+### Restore training columns with a model checkpoint
+
+In the development build, `g.training_writer(root, revision)` takes a `tg.TrainingRevision`. Submit one Arrow RecordBatch per contiguous range of global IDs, in range order. Each batch contains `node_id: uint32`, `values: fixed_size_list<float32>`, `label: int64` and `split: uint8`. Rows within a range can arrive in any order. Supply your own `partitions` iterator.
+
+```python
+with g.training_writer(root, revision) as writer:
+    for page in partitions:
+        writer.write_partition(revision, page)
+    receipt = writer.finish()
+
+tables = g.restore_training(root, receipt, model_checkpoint=revision.model_checkpoint)
+sampler = g.neighbor_sampler([None], cutoff_ms=revision.cutoff_ms)
+batch = tables.training_prefix(sampler, [1, 4])
+data = batch.to_pyg_data()
+```
+
+Save `receipt` with the model and use the model's checkpoint ID on restore. A graph mismatch or missing partition raises `LookupError`. Advance by `len(batch.seed_positions)`. Treat `data.x`, `data.y` and `data.split` as read-only shared tensors. Any live training column prevents `tg.retire_training(root, receipt)` from removing the revision.
+
+For frozen embeddings use a new revision with `embeddings=tg.TableVersion(...)` and submit only `node_id` and `values`. Call `build_cosine_knn(out_dir, top_k=...)` on the restored snapshot to publish a new GraphAr directory.
+
+### Local CPU weak components in batches
+
+WCC ignores direction. Components are numbered from zero in order of their smallest node ID. After traversal, each batch contains up to 1,024 consecutive labels in node order. Lazy graphs can page the label column to scratch storage.
+
+`g.explain_wcc_batches(engine="cpu")` returns a plan. `g.wcc_batches(visit, engine="cpu")` calls `visit(first, labels)` with a fresh Python list per batch. Raise in the callback to stop delivery. Read `["work"]["components"]` on the returned report for the component count.
+
 ## 7.1.5 `FeatureSet`, `VectorSet`, `ImplicitGraph` & Exception Hierarchy
+
+Local Top-K builds keep `directed` choices by default. `union` keeps a pair if either endpoint selects the other, so a hub can exceed K neighbors. `mutual` requires both endpoints. Both undirected modes use the higher score for each pair. Flight workers accept only directed output.
+
+`vectors.build_cosine_knn(top_k=4, neighbors="mutual")`
 
 ```python
 # FeatureSet
@@ -301,13 +378,13 @@ feats.num_features -> int
 feats.is_disk_scanned -> bool
 feats.node_names() -> list[str] | None
 feats.implicit_ppr(seeds: list[int], alpha: float = 0.85, max_iters: int = 30, tol_l1: float = 1e-6, engine: EngineName | None = None) -> tuple[list[float], list[float]]
-feats.build_jaccard(top_k: int = 32, threshold_tau: float = 0.30, tile_nodes: int = 250_000, out_dir: str | None = None, return_disk_scanned: bool = False, engine: EngineName | None = None) -> Graph
-feats.build_minhash(top_k: int = 32, threshold_tau: float = 0.30, tile_nodes: int = 250_000, out_dir: str | None = None, return_disk_scanned: bool = False, engine: EngineName | None = None) -> Graph
+feats.build_jaccard(top_k: int = 32, threshold_tau: float = 0.30, tile_nodes: int = 250_000, out_dir: str | None = None, return_disk_scanned: bool = False, engine: EngineName | None = None, work_dir: str | None = None, *, neighbors: Literal["directed", "union", "mutual"] = "directed") -> Graph
+feats.build_minhash(top_k: int = 32, threshold_tau: float = 0.30, tile_nodes: int = 250_000, out_dir: str | None = None, return_disk_scanned: bool = False, engine: EngineName | None = None, work_dir: str | None = None, *, neighbors: Literal["directed", "union", "mutual"] = "directed") -> Graph
 
 # VectorSet
 vecs.num_nodes -> int
 vecs.dim -> int
-vecs.build_cosine_knn(top_k: int = 32, threshold_tau: float = 0.45, tile_nodes: int = 250_000, out_dir: str | None = None, return_disk_scanned: bool = False, precision: Literal["f32", "f16"] = "f32", engine: EngineName | None = None) -> Graph
+vecs.build_cosine_knn(top_k: int = 32, threshold_tau: float = 0.45, tile_nodes: int = 250_000, out_dir: str | None = None, return_disk_scanned: bool = False, precision: Literal["f32", "f16"] = "f32", engine: EngineName | None = None, work_dir: str | None = None, *, neighbors: Literal["directed", "union", "mutual"] = "directed") -> Graph
 
 # Programmable builder & zero-edge ImplicitGraph
 tg.build_edges(kernel, *, nodes=None, node_name_col=None, vectors=None, vector_dim=None, sparse_features=None, num_nodes=None, top_k=32, threshold_tau=0.0, direction="forward", blocking="all_pairs", tile_nodes=2048, engine=None) -> Graph
@@ -321,4 +398,5 @@ ig = tg.ImplicitGraph(query_factors, *, dim=None, num_nodes=None, key_factors=No
 - `tg.IoError`: file, Parquet/IPC, PostgreSQL, or object-store I/O errors;
 - `tg.BackendUnavailableError`: explicit GPU or distributed cluster requested when unavailable;
 - `tg.BackendUnsupportedError`: explicit backend does not implement the requested operator;
-- `tg.TideGraphRuntimeError`: general native runtime failures.
+- `tg.BudgetExceededError` extends `tg.TideGraphRuntimeError`. A denied local reservation exposes `worker`, `resource` (`host`, `device`, `scratch` or `flight`), `resource_id`, `requested_bytes` and `available_bytes`. The ID is `None` for host and Flight. Unknown availability is `None`.
+- `tg.TideGraphRuntimeError` covers native runtime failures.

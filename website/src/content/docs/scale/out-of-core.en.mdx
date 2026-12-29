@@ -1,6 +1,6 @@
 ---
 title: "2.3 Out-of-Core Streaming"
-description: Mount multi-billion-edge graphs in under 1 MB of RAM via scan_*, stream full-graph analytics through double-buffered sliding windows, and resume interrupted graph builds with atomic manifest.json checkpoints.
+description: On-demand access to graph and feature blocks with bounded windows.
 ---
 
 Why do in-memory graph libraries crash with OOM on multi-billion-edge graphs?
@@ -9,27 +9,27 @@ Consider a graph with **100 million vertices and 5 billion directed edges**:
 - A per-vertex `f32` score vector (such as PageRank) takes only `100M × 4 B ≈ 400 MB`—easily fitting on a laptop;
 - The edge arrays (`u32` neighbor ID + `f32` weight) take `5B × 8 B = 40 GB` (`80 GB` if undirected).
 
-Your machine doesn't run out of RAM because of the vertices—it runs out because of the edges. TideGraph's `scan_*` handles keep only the compact vertex state vector in RAM (or VRAM) while streaming edge chunks from disk through a two-slot ping-pong buffer.
+Streaming kernels can keep vertex state in memory and read the edge arrays through two alternating buffers. Budget the index, buffers and workspace separately.
 
 ---
 
-## 2.3.1 All `scan_*` Out-of-Core Entrypoints
+## 2.3.1 On-demand loaders
 
-Every `scan_*` loader returns the **exact same `Graph` (or `FeatureSet`) type** with `< 1 MB` of resident metadata (`g.is_disk_scanned == True`):
+CSV, GraphAr and IPC accept `mode="lazy"`. A mounted graph reports `g.is_disk_scanned == True`. Its resident memory depends on the index.
 
 | Function | Data Source | Under the Hood |
 | --- | --- | --- |
-| **`scan_csv`** | Multi-100-GB `.csv` / `.tsv` edge lists | Runs a `< 16 MiB` bounded-memory 2-pass external bucket sort into cached disk chunks; subsequent opens reuse the cache in milliseconds |
-| **`scan_pg`** | Massive PostgreSQL edge queries | Streams read-only binary `COPY` rows directly into disk chunks without staging a giant CSV |
-| **`scan_graphar`** | `Apache GraphAr` Parquet directories | Reads only `graph.yml` and chunk row-offset headers (`0.36 ms` mount latency, `~20 KB` RAM) |
-| **`scan_ipc`** | `Arrow IPC` graph files | Lazily slices vertex ranges of `chunk_nodes` rows |
-| **`scan_features_csv`** | Wide item-feature CSV tables | Shards and IDF-encodes feature rows onto Arrow IPC tiles for out-of-core `build_jaccard`, `build_minhash`, and `implicit_ppr` |
+| **`import_csv(mode="lazy")`** | CSV / TSV | The import checks memory and scratch space before building or reusing the chunk index. |
+| **`import_pg(..., mode="lazy")`** | Massive PostgreSQL edge queries | Streams read-only binary `COPY` rows directly into disk chunks without staging a giant CSV |
+| **`import_graphar(..., mode="lazy")`** | `Apache GraphAr` Parquet directories | Read the TG manifest and check sidecar metadata before loading adjacency. |
+| **`import_ipc(..., mode="lazy")`** | `Arrow IPC` graph files | Validate the complete row index, then read windows of `chunk_nodes` rows. |
+| **`load_features_csv(mode="lazy")`** | Wide item-feature CSV tables | Shards and IDF-encodes feature rows onto Arrow IPC tiles for out-of-core `build_jaccard`, `build_minhash`, and `implicit_ppr` |
 
 ---
 
 ## 2.3.2 Full-Graph Streaming & On-Demand Local Subgraphs Across 4 Languages
 
-Once mounted via `scan_*`, you can:
+A mounted graph supports the following operations.
 1. **Run full-graph streaming operators**: A background reader prefetches chunk `t + 1` while CPU threads (or physical GPU shaders) compute on chunk `t` (supports `pagerank`, `ppr`, `hits`, `eigenvector_centrality`, `katz_centrality`, `degree_centrality`, `bfs`, `sssp`, `wcc`, `lpa`, `k_core`, `propagate`, and `*_roaring`).
 2. **Slice local `k`-hop subgraphs in milliseconds**: `g.subgraph(seeds, hops)`, `context_subgraph`, and `causal_subgraph` look up `chunk_id = node_id / chunk_nodes` and **read only the few disk chunks touched by the seed frontier**, returning an in-memory `Graph` ready for `leiden` or `export_html`.
 
@@ -38,7 +38,7 @@ Once mounted via `scan_*`, you can:
 ```python
 import tidegraph as tg
 
-huge = tg.scan_graphar("./billion_edges.graphar")
+huge = tg.import_graphar("./billion_edges.graphar", mode="lazy")
 print("Out-of-core mode:", huge.is_disk_scanned)
 
 # Double-buffered streaming passes with bounded memory
@@ -57,7 +57,7 @@ use std::path::Path;
 use tidegraph as tg;
 
 fn main() -> tg::Result<()> {
-    let huge = tg::scan_graphar(Path::new("./billion_edges.graphar"))?;
+    let huge = tg::import_graphar(Path::new("./billion_edges.graphar"), tg::LoadMode::Lazy)?;
     assert!(huge.is_disk_scanned());
 
     let _pr = huge.pagerank(0.85, 30, 1e-5)?;
@@ -74,8 +74,8 @@ fn main() -> tg::Result<()> {
 ```go
 ctx := context.Background()
 
-// Note: In remote CGO_ENABLED=0 mode, pass Format: "scan_graphar" / "scan_csv" / "scan_pg" to client.MountSpace
-huge, err := tidegraph.ScanGraphAr(ctx, "./billion_edges.graphar")
+// Note: In remote CGO_ENABLED=0 mode, pass Format: "csv", Mode: "lazy" to client.MountSpace
+huge, err := tidegraph.ImportGraphAr(ctx, "./billion_edges.graphar", tidegraph.CatalogOptions{Mode: "lazy"})
 if err != nil {
 	log.Fatal(err)
 }
@@ -94,7 +94,7 @@ fmt.Println(pr[0], len(labels), q)
 #include <vector>
 #include <tidegraph/tidegraph.hpp>
 
-auto huge = tidegraph::scan_graphar("./billion_edges.graphar");
+auto huge = tidegraph::import_graphar("./billion_edges.graphar", {.mode = "lazy"});
 auto pr = huge.pagerank(0.85f, 30, 1e-5f);
 
 std::vector<uint32_t> seeds{42, 1024};
@@ -116,8 +116,9 @@ For massive `build_jaccard`, `build_minhash`, and `build_cosine_knn` jobs:
 ```python
 import tidegraph as tg
 
-huge_feats = tg.scan_features_csv(
+huge_feats = tg.load_features_csv(
     "50m_items.csv",
+    mode="lazy",
     node_col="item_id",
     features_col="tags",
     tile_nodes=250_000,
@@ -139,9 +140,9 @@ sim_huge = huge_feats.build_jaccard(
 
 Measured on AMD Ryzen 7 H 255 + 48 GB DDR5, Windows x64, `rustc 1.98 --release`:
 
-| Operation | In-Memory (`import_graphar`) | Out-of-Core (`scan_graphar`) | Takeaway |
+| Operation | In-Memory (`import_graphar`) | Out-of-Core (`import_graphar(..., mode="lazy")`) | Takeaway |
 | --- | ---: | ---: | --- |
-| **Resident handle RAM** | `8.77 MB` | **`0.02 MB` (`~20 KB`)** | Decoupled from total edge count (`< 1 MB` at 10B edges) |
+| **Resident handle RAM** | `8.77 MB` | **`0.02 MB` (`~20 KB`)** | GraphAr sample only |
 | **Open / mount latency** | `51.54 ms` | **`0.36 ms`** | **143× faster startup** |
 | **2-hop local `subgraph`** | `3.87 ms` | **`35.94 ms`** | Reads only touched chunks; output 100% identical |
 | **Full-graph `wcc()`** | `3.47 ms` | **`66.20 ms`** | Single-pass async prefetch |

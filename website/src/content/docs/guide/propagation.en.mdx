@@ -9,7 +9,7 @@ PageRank, Noisy-OR probabilistic fault cascades, Bellman-Ford shortest-path rela
 
 `Graph.propagate` compiles `@tg.message_kernel` and `@tg.update_kernel` into the same portable **Kernel IR** as `build_edges`, running unchanged across:
 1. **Multi-core CPU in-memory CSR** (`engine="cpu"` / `"auto"`);
-2. **`< 1 MB` out-of-core double-buffered disk streams** (`scan_*` handles);
+2. **Out-of-core double-buffered disk streams** (`mode="lazy"`).
 3. **Physical GPU WGSL compute shaders** (`engine="gpu"`);
 4. **`tidegraphd` remote Arrow Flight endpoints and distributed worker meshes** (`op="propagate"`).
 
@@ -80,6 +80,7 @@ fn main() -> tg::Result<()> {
         init_state: vec![1.0, 0.0, 0.0],
         direction: PropagateDirection::OutToIn,
         active_expr: None,
+        ir_version: 1,
         message_expr: KernelExpr::binary(
             BinaryOp::Mul,
             KernelExpr::current_state(NodeSide::U),
@@ -103,6 +104,7 @@ specJSON := `{
   "channels": 1,
   "init_state": [1.0, 0.0, 0.0],
   "direction": "out_to_in",
+  "ir_version": 1,
   "message_expr": {
     "op": "binary", "func": "mul",
     "lhs": {"op": "current_state", "side": "u"},

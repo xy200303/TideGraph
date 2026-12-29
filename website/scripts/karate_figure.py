@@ -1,6 +1,6 @@
 """Builds website/src/data/karate.json for the home page figure.
 
-Communities and PageRank come from TideGraph (`cargo run --example site_figure`).
+Communities and PageRank come from TideGraph (`cargo run --manifest-path benchmarks/Cargo.toml --locked --example site_figure`).
 networkx only supplies the dataset and the drawing positions.
 """
 
@@ -25,7 +25,7 @@ def main() -> None:
         csv_path = pathlib.Path(tmp) / "karate.csv"
         csv_path.write_text("".join(f"{u},{v}\n" for u, v in edges), encoding="utf-8")
         run = subprocess.run(
-            ["cargo", "run", "--quiet", "--release", "-p", "tidegraph", "--example", "site_figure", "--", str(csv_path)],
+            ["cargo", "run", "--quiet", "--release", "--locked", "--manifest-path", "benchmarks/Cargo.toml", "--example", "site_figure", "--", str(csv_path)],
             cwd=ROOT,
             check=True,
             capture_output=True,

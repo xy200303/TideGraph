@@ -15,7 +15,7 @@ TideGraph（汐图）是一个用 Rust 编写的高性能构图与图计算库�
 | --- | --- | --- |
 | **几万到几千万条边的单机图分析** | `NetworkX` 纯 Python 字典占内存极大，100 万条边就要几百 MB；`rustworkx` / C++ 图库又强迫你自己维护 `UUID <-> 0..N-1` 映射表，删一个点编号全乱 | 底层用 64 字节对齐连续数组（CSR）存图，10 万点 100 万边仅占 `8.77 MB` 内存，PageRank 只需 `11.9 ms`；同时内置 `redb` 持久化字典，gRPC 和 Flight 查询都可直接传业务字符串 ID |
 | **从标签或向量构建相似关系图** | `SciPy` / `scikit-learn` 会先算出 `N × N` 稠密大矩阵，2 万个节点直接吃掉 `3.03 GB` 中间内存 | 寄存器内边算相似度边筛选 Top-K，中间内存固定在 `1.22 MB`，2 万节点精确 Jaccard 建图只需 `85.5 ms`（快 188.9 倍） |
-| **几百 GB、内存装不下的超大图** | 传统内存图库直接 OOM 崩溃；上 `Neo4j` / `NebulaGraph` / `Spark` 又要维护重型 JVM 或多组件集群 | 用 `scan_*` 挂载磁盘分块文件，常驻内存不到 `1 MB`；`tidegraphd` 还支持 `--max-resident-bytes` 内存上限，超预算冷空间自动无损落盘为 `mmap` 并支持重启自愈 |
+| **几百 GB、内存装不下的超大图** | 传统内存图库直接 OOM 崩溃；上 `Neo4j` / `NebulaGraph` / `Spark` 又要维护重型 JVM 或多组件集群 | 用 `mode="lazy"` 按需读取磁盘分块。`tidegraphd` 还支持 `--max-resident-bytes` 内存上限，超预算冷空间自动无损落盘为 `mmap` 并支持重启自愈 |
 | **数据存在 PostgreSQL + `pgvector` 里** | 先导成临时 CSV 再读进图库既慢又占双倍磁盘；再搭一套独立图数据库又会陷入“双写同步脏数据”的泥潭；云厂商托管 RDS 还不让装 `Apache AGE` 插件 | 免装客户端驱动与数据库插件，直连标准 PG 二进制 `COPY` 流拉取千万边或 `pgvector` 向量；靠 `space.head_seq` + `MinRequiredSeq` 读水位校验实现刚写就能查到（Read-Your-Writes） |
 | **多租户微服务、Agent 与集群安全部署** | 很多向量/图服务默认绑 `0.0.0.0` 裸奔，或全系统共用一个静态 Token——只读 Agent 密钥泄露就等于全租户可删库、集群内部节点被接管；普通 2 跳检索遇到大户节点还会撑爆大模型上下文 | 未配密钥默认仅绑 `127.0.0.1` 并隔离 `--data-dir` 文件沙箱；支持 **1 个主密钥 `TIDEGRAPH_TOKEN` 在线签发/吊销按 `read`/`write`/`admin` 与 `tenant_a:*` 空间隔离的 `tg_...` 短密钥**，集群内部通信使用物理隔离的 `TIDEGRAPH_JOIN_TOKEN`；`context_subgraph` 自动压制大户噪声 |
 
@@ -27,9 +27,8 @@ TideGraph 在四种语言里保持统一的命名习惯。你不需要提前创�
 
 | 函数前缀 | 一句话含义 | 常用函数 |
 | --- | --- | --- |
-| **`import_*`** | 把整张图读进内存（适合内存放得下的中小图，算得最快） | `import_csv`、`import_pg`、`import_edges`、`import_typed_edges`、`import_temporal_edges`、`import_arrow`、`import_csr`、`import_graphar`、`import_graphar_uri`、`import_ipc_mmap` |
-| **`scan_*`** | 只挂载磁盘分块目录，不把整图读进内存（常驻内存 `< 1 MB`，防 OOM） | `scan_csv`、`scan_pg`、`scan_graphar`、`scan_ipc`、`scan_features_csv`、`scan_features_parquet` |
-| **`load_*` / `encode_*`** | 加载还没连成边的“节点特征表”或“稠密向量表” | `load_features_csv`、`load_features_parquet`、`encode_features_slice`、`load_vectors`、`load_vectors_pg` |
+| **`import_*`** | 导入图拓扑。CSV、GraphAr、IPC 可选自动、全量或按需。 | `import_csv`、`import_pg`、`import_edges`、`import_typed_edges`、`import_temporal_edges`、`import_arrow`、`import_csr`、`import_graphar`、`import_graphar_uri`、`import_ipc` |
+| **`load_*` / `encode_*`** | 加载还没连成边的“节点特征表”或“稠密向量表” | `load_features_csv(mode="auto")`、`load_features_parquet(mode="auto")`、`encode_features_slice`、`load_vectors`、`load_vectors_pg` |
 | **`build_*`** | 根据特征、向量或自定义函数，计算出每个节点的 Top-K 连边生成新 `Graph` | `build_jaccard`、`build_minhash`、`build_cosine_knn`、`build_edges`（Rust/Go/C++ 为 `build_from_kernel`） |
 | **`export_*`** | 把图或计算结果保存到文件、PostgreSQL 或交互式 HTML 网页 | `export_csv`、`export_pg`、`export_node_scores_pg`、`export_node_labels_pg`、`export_graphar`、`export_ipc`、`export_html` |
 | **`Graph` 对象方法** | 查邻居、在线增删边、抽子图、跑 38 种内置图算子（含 ERGM 推断与 GOF 检测）或自定义消息传播 | `num_nodes`、`neighbors`、`add_edges`、`subgraph`、`context_subgraph`、`causal_subgraph`、`pagerank`、`ppr`、`bfs`、`sssp`、`leiden`、`k_core`、`k_truss`、`ergm_fit`、`ergm_gof`、`ergm_simulate`、`propagate` 等 |
@@ -62,7 +61,7 @@ fn main() -> tg::Result<()> {
     let opts = CsvEdgeOpts::new()
         .with_directed(false)
         .with_columns("from_id", "to_id", None);
-    let g = tg::import_csv_with(Path::new("edges.csv"), &opts)?;
+    let g = tg::import_csv_with(Path::new("edges.csv"), &opts, tg::LoadMode::Auto)?;
 
     let pr = g.pagerank(0.85, 50, 1e-6)?;
     let comm = g.leiden(1.0)?;

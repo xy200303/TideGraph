@@ -9,7 +9,7 @@ PageRank 阻尼扩散、故障独立概率传染（Noisy-OR）、带权最短路
 
 `Graph.propagate` 将你编写的消息核与更新核编译为与 `build_edges` 同源的 **Kernel IR**，同一套规则无需重写即可运行在：
 1. **单机多核 CPU 内存轨**（`engine="cpu"` / `"auto"`）；
-2. **`< 1 MB` 核外双缓冲磁盘流**（在 `scan_*` 挂载的百亿边磁盘图上按块流式迭代）；
+2. **核外双缓冲磁盘流**（在 `mode="lazy"` 加载的磁盘图上按块迭代）。
 3. **物理 GPU 计算着色器**（`engine="gpu"`，运行时自动转译为 WGSL 着色器常驻显存迭代）；
 4. **`tidegraphd` 远程服务与多机分布式集群**（支持 Arrow Flight `op="propagate"` 列式流票据）。
 
@@ -87,6 +87,7 @@ fn main() -> tg::Result<()> {
         init_state: vec![1.0, 0.0, 0.0],
         direction: PropagateDirection::OutToIn,
         active_expr: None,
+        ir_version: 1,
         message_expr: KernelExpr::binary(
             BinaryOp::Mul,
             KernelExpr::current_state(NodeSide::U),
@@ -110,6 +111,7 @@ specJSON := `{
   "channels": 1,
   "init_state": [1.0, 0.0, 0.0],
   "direction": "out_to_in",
+  "ir_version": 1,
   "message_expr": {
     "op": "binary", "func": "mul",
     "lhs": {"op": "current_state", "side": "u"},

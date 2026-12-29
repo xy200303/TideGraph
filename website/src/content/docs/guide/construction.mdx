@@ -41,7 +41,7 @@ TideGraph 在算子核内部将 **候选求交 / 矩阵乘 $\rightarrow$ 阈值 
 ```python
 import tidegraph as tg
 
-# 1. 从稀疏标签集合构建精确 Jaccard 图或 64B 指纹 MinHash 图（也可用 load_features_csv / scan_features_csv）
+# 1. 从稀疏标签集合构建精确 Jaccard 图或 64B 指纹 MinHash 图（也可用 load_features_csv 或 load_features_parquet）
 feats = tg.encode_features_slice(
     ["item_a", "item_b", "item_c"],
     [["rust", "graph", "simd"], ["rust", "graph"], ["python", "rag"]],
@@ -82,7 +82,7 @@ fn main() -> tg::Result<()> {
 ```go
 ctx := context.Background()
 
-feats, err := tidegraph.LoadFeaturesCSV(ctx, "item_features.csv", true, ',', '|', true)
+feats, err := tidegraph.LoadFeaturesCSV(ctx, "item_features.csv", tidegraph.FeatureLoadOptions{HasHeader: true, WeightedIDF: true})
 if err != nil {
 	log.Fatal(err)
 }
@@ -110,7 +110,7 @@ defer knnG.Close()
 #include <vector>
 #include <tidegraph/tidegraph.hpp>
 
-auto feats = tidegraph::load_features_csv("item_features.csv", true, ',', '|', true);
+auto feats = tidegraph::load_features_csv("item_features.csv");
 auto exact_g = feats.build_jaccard(/*top_k=*/16, /*threshold_tau=*/0.25f);
 auto approx_g = feats.build_minhash(/*top_k=*/16, /*threshold_tau=*/0.25f);
 

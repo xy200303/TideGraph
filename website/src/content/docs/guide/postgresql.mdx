@@ -11,10 +11,10 @@ TideGraph 不接管业务 OLTP 事务，而是把 PostgreSQL 作为唯一持久�
 
 | 函数 | 线协议通道 | 支持的数据列类型 | 用途 |
 | --- | --- | --- | --- |
-| `import_pg` | `COPY (<query>) TO STDOUT (FORMAT BINARY)` | 节点 ID：`INT2/4/8`、`UUID`、`TEXT/VARCHAR`；权重：`FLOAT4/8`、`NUMERIC` | 全内存极速拉取边表并生成 64B 对齐 CSR（支持 `nodes_query` 保留孤立点） |
-| `scan_pg` | `COPY (<query>) TO STDOUT (FORMAT BINARY)` | 同上 | 超内存边表流式落入 `< 16 MiB` 有界外部桶，以 `< 1 MB` 内存挂载 |
+| `import_pg` | `COPY (<query>) TO STDOUT (FORMAT BINARY)` | 节点 ID：`INT2/4/8`、`UUID`、`TEXT/VARCHAR`；权重：`FLOAT4/8`、`NUMERIC` | 在同一快照内生成内存 CSR 或按需挂载的 GraphAr 块 |
+| `preflight_pg` | 可选 `EXPLAIN` | 结果行数及行宽估计 | 默认只检查本地预算，不连接数据库 |
 | `load_vectors_pg` | `COPY (<query>) TO STDOUT (FORMAT BINARY)` | `pgvector` 的 `vector` / `halfvec`，以及原生 `real[]` / `float8[]` | 边拉流边完成行向量 L2 归一化，直连 `build_cosine_knn` 构图 |
-| `export_pg` | `COPY <table> FROM STDIN (FORMAT BINARY)` | `(src_id, dst_id, weight)`（自动还原原始 UUID / 字符串 / 整数主键） | 千万条新边秒级灌回 PG 结果表 |
+| `export_pg` | `COPY <table> FROM STDIN (FORMAT BINARY)` | `(src_id, dst_id, weight)`（自动还原原始 UUID / 字符串 / 整数主键） | 向 PG 结果表批量写边 |
 | `export_node_scores_pg` / `export_node_labels_pg` | `COPY <table> FROM STDIN (FORMAT BINARY)` | `(node_id, float4)` / `(node_id, int4)` | 将 PageRank、PPR 得分或 Leiden 社区标签批量回写 PG |
 
 > 多租户安全边界：`query` 始终由上层业务拼好受控的 `WHERE tenant_id = '...'` 并使用只读数据库角色连接；TideGraph 在 `READ ONLY` 事务中执行二进制拉流，绝不触碰业务鉴权表。
@@ -23,7 +23,8 @@ TideGraph 不接管业务 OLTP 事务，而是把 PostgreSQL 作为唯一持久�
 
 ## 2.2.2 边表直读、核外扫描与指标回写
 
-下面演示直接从 PostgreSQL 拉取租户知识图谱边表（同时通过 `nodes_query` 补齐无边孤立实体），计算 PageRank 后直接以二进制 `COPY` 灌回评分表；若边表超过单机内存，将 `import_pg` 替换为 `scan_pg` 并指定 `cache_dir` 即可。
+
+`import_pg` 默认使用 `mode="auto"`，主存预算默认按可用上限的 80% 计算。下一批数据放不下时，TG 可将已读行转入专用缓存目录，再沿同一条 COPY 流继续读取。显式 `full` 和 `lazy` 不互换。按需模式仍需容纳 ID 字典和最大分块。用 `nodes_query` 保留孤立节点。对可信 SQL，可用 `tg.preflight_pg(dsn, query, explain_timeout_ms=2000)` 查看估计行数和行宽。
 
 <Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
 <Tab value="Python">
@@ -33,7 +34,6 @@ import tidegraph as tg
 read_dsn = "host=127.0.0.1 port=5432 user=readonly password=secret dbname=app sslmode=disable"
 write_dsn = "host=127.0.0.1 port=5432 user=writer password=secret dbname=app sslmode=disable"
 
-# 1. 全内存拉取边表（超内存大表可换为 tg.scan_pg(..., cache_dir="./pg_cache")）
 g = tg.import_pg(
     read_dsn,
     "SELECT src_uuid, dst_uuid, weight FROM kg_edges WHERE tenant_id = 'acme'",
@@ -54,12 +54,13 @@ fn main() -> tg::Result<()> {
     let read_dsn = "host=127.0.0.1 port=5432 user=readonly password=secret dbname=app";
     let write_dsn = "host=127.0.0.1 port=5432 user=writer password=secret dbname=app";
 
-    let pg_opts = PgEdgeOpts::new(true)
-        .with_nodes_query("SELECT id FROM kg_nodes WHERE tenant_id = 'acme'");
+    let pg_opts = PgEdgeOpts::new().with_directed(true)
+        .with_nodes_query(Some("SELECT id FROM kg_nodes WHERE tenant_id = 'acme'".into()));
     let g = tg::import_pg_with(
         read_dsn,
         "SELECT src_uuid, dst_uuid, weight FROM kg_edges WHERE tenant_id = 'acme'",
         &pg_opts,
+        tg::LoadMode::Auto,
     )?;
 
     let pr = g.pagerank(0.85, 50, 1e-6)?;
@@ -166,7 +167,7 @@ _, _ = knn.ExportNodeLabelsPG(ctx, writeDSN, "doc_communities (chunk_id, communi
 <Tab value="C++20">
 ```cpp
 auto vecs = tidegraph::load_vectors_pg(read_dsn, "SELECT chunk_id, embedding FROM doc_chunks");
-auto knn = vecs.build_cosine_knn(16, 0.40f);
+auto knn = vecs.build_cosine_knn({.top_k=16, .threshold_tau=0.40f});
 auto [labels, q] = knn.leiden(1.0f);
 
 knn.export_pg(write_dsn, "doc_knn_edges (src_id, dst_id, similarity)");

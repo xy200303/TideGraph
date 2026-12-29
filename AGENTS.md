@@ -11,7 +11,7 @@ TideGraph 是以 **Rust** 为原生核心（`Cargo Workspace`）、通过纯 C �
 1. **禁止默认核心强绑定 GPU 驱动，且显式指定 GPU 时严禁静默降级至 CPU**
    - 默认构建（`cargo build`）必须仅依赖纯 CPU 组件（`arrow-rs`、`parquet`、`memmap2`、`rayon`、`roaring`、`pulp`/`faer`、`simsimd`、`rustworkx-core`、`petgraph`、`csv`），确保任何无显卡机器零驱动报错运行。
    - 多后端 GPU 构图与计算核（`cudarc` 动态加载 PTX 核、`wgpu` 通用着色器核）必须通过 Cargo Feature（`gpu`）隔离；外部 C 图加速库（`libcugraph_c`、`libhipgraph_c`、`libgraphblas`）必须通过 `libloading` 在运行时按需动态加载。
-   - **仅在 `Engine::Auto` 模式下允许回退至纯 Rust CPU 轨**。一旦用户显式指定 `Engine::Gpu`（或 `"cuda"` / `"wgpu"`，含单次传参、`use_engine`、`set_engine`、`TIDEGRAPH_ENGINE=gpu`），遇到未开启 `gpu` Feature、无真实物理显卡（必须剔除 `WARP / llvmpipe` 等 `DeviceType::Cpu` 软件模拟适配器）、算法无 GPU 实现（如 `build_jaccard`、`leiden`、`louvain`、`scc`、`astar`、`mst`）或超出显存/寄存器限制时，**必须立即返回类型化错误（`Error::BackendNotAvailable` / `Error::BackendUnsupported`），严禁静默回退至 CPU 误导用户**。
+   - **仅在 `Engine::Auto` 模式下允许回退至纯 Rust CPU 轨**。一旦用户显式指定 `Engine::Gpu`（或 `"cuda"` / `"wgpu"`，含单次传参、`use_engine`、`set_engine`、`TIDEGRAPH_ENGINE=gpu`），遇到未开启 `gpu` Feature、无真实物理显卡（必须剔除 `WARP / llvmpipe` 等 `DeviceType::Cpu` 软件模拟适配器）、算法无 GPU 实现（如 `leiden`、`louvain`、`scc`、`astar`、`mst`）或超出显存/寄存器限制时，**必须立即返回类型化错误（`Error::BackendNotAvailable` / `Error::BackendUnsupported`），严禁静默回退至 CPU 误导用户**。
 2. **禁止 FFI 边界栈展开（Panic Across FFI）与非测试 `.unwrap()`**
    - `crates/ffi`（`tg-ffi`）中每一个 `extern "C"` 函数必须用 `std::panic::catch_unwind` 包裹并转换为 `TgStatus` 错误码；跨语言大数组传递强制走 **Arrow C Data Interface (`ArrowArray` / `ArrowSchema`)** 零拷贝移交。
    - 核心 Crate 非测试代码严禁调用 `.unwrap()` / `.expect()` 导致 Go 或 Python 宿主服务崩溃，所有错误统一用 `thiserror` 封装为 `tidegraph::Result<T>`（`std::result::Result<T, tidegraph::Error>`）。
@@ -37,8 +37,13 @@ TideGraph/
 ├── crates/
 │   ├── tidegraph/              # [pkg: tidegraph] 唯一对外 Rust 顶层门面 (`use tidegraph as tg;`)
 │   ├── core/                   # [pkg: tg-core] 基础类型、Arrow CSR (`petgraph::visit` 零拷贝适配)、IDF 编码、CSV/GraphAr/mmap 读写
-│   ├── kernels/                # [pkg: tg-kernels] 纯内存/显存计算核（严禁触碰文件系统、环境变量或网络）
-│   ├── analytics/              # [pkg: tg-analytics] 常规拓扑指标、中心度/路径/连通/社区算子 + rustworkx-core 桥接 + libloading C 插件
+│   ├── model/                  # [pkg: tg-model] GraphView、Fragment、Schema、后端缓存
+│   ├── backend/                # [pkg: tg-backend] 算子契约、能力声明、引擎注册与路由
+│   ├── kernels-cpu/            # [pkg: tg-kernels-cpu] CPU 构图核
+│   ├── kernels-gpu/            # [pkg: tg-kernels-gpu] 物理 GPU 构图核
+│   ├── analytics-cpu/          # [pkg: tg-analytics-cpu] CPU 图分析与核外算子
+│   ├── analytics-gpu/          # [pkg: tg-analytics-gpu] GPU 图分析与核外算子
+│   ├── distributed/            # [pkg: tg-distributed] 分区、交换、归约、集群插件
 │   ├── runtime/                # [pkg: tg-runtime] 双态 Graph 句柄、插件注册表路由、Ping-Pong 核外流、断点续算
 │   ├── server/                 # [pkg: tg-server] 轻量分布式工作节点守护程序 `tidegraphd`
 │   └── ffi/                    # [pkg: tg-ffi] `extern "C"` 导出层，编译产出 libtidegraph(.dll/.so/.a)
@@ -50,8 +55,11 @@ TideGraph/
 └── benchmarks/                 # 构图吞吐、内存水位与跨引擎对比压测
 ```
 
-Crate 依赖方向严格单向：
-`tidegraph / tg-server / tg-ffi` $\rightarrow$ `tg-runtime` $\rightarrow$ `tg-analytics` $\rightarrow$ `tg-kernels` $\rightarrow$ `tg-core`。
+Crate 依赖从上到下，允许跨层引用下游的公共类型。
+
+`tidegraph / tg-server / tg-ffi` → `tg-distributed` → `tg-runtime` → `tg-analytics-{cpu,gpu}`、`tg-kernels-{cpu,gpu}` → `tg-backend` → `tg-model` → `tg-core`。GPU 分析可复用 GPU 构图的设备上下文。两组 kernels 只处理内存或显存数据，禁止访问文件、环境变量或网络。
+
+算子分派与磁盘内存边界见 [ADR 0002](docs/adr/0002-operator-dispatch-and-memory.md)。分块核禁止调用整图导入。需要全量 CSR 的磁盘路径须声明限制、执行预算检查，并测试零预算下的执行行为。
 
 ## 3. 跨语言命名规范
 
@@ -63,10 +71,9 @@ Crate 依赖方向严格单向：
 
 ### 3.2 函数动词前缀与调度契约
 - **零强制 `ctx` 与零手动 `to_gpu`**：单机模式禁止强制用户先创建 `Context` 或手动调用 `.to_gpu()` / `.to_cpu()`；`Graph` 内部维护类型擦除后端缓存并统一封装 `InMemory`（全内存）与 `DiskScanned`（磁盘分块按需换入）双形态，执行后端通过四级 `Engine`（单次调用参数 > `use_engine` 作用域 > `set_engine` 全局设置 > `TIDEGRAPH_ENGINE` 环境变量 > 默认 `Auto`）路由至已注册的 CPU、GPU 或分布式插件。
-- `import_*`：**全量导入已有显式图拓扑至内存**（零相似度计算，支持按列名指定 `src_col`/`dst_col`/`weight_col` 及独立节点表 `nodes_csv`/`node_col`，如 `import_csv`、`import_csv_with`、`import_edges`、`import_csr`、`import_graphar`、`import_ipc_mmap`）。
-- `scan_*`：**懒加载挂载磁盘分块图或特征集**（初始内存 `< 1 MB`，大型 CSV 自动走两趟有界内存外部归并分桶落盘并复用指纹缓存，算子通过双缓冲滑动窗口按需读块防 OOM，支持 `.subgraph(seeds, hops)` 按分块索引按需读取局部子图，如 `scan_csv`、`scan_csv_with`、`scan_graphar`、`scan_ipc`、`scan_features_csv`、`scan_features_parquet`）。
+- `import_*` 读取已有图拓扑，文件和数据库入口统一使用 `mode=auto|full|lazy`。`auto` 根据资源和输入选择，`full` 要求全量常驻，`lazy` 按需读块。CSV 支持列名和独立节点表。内存边表与 CSR 直接构建常驻图。
 - `export_*`：导出持久化图拓扑（`export_graphar`、`export_ipc`、`export_csv`）。
-- `load_*` / `encode_*`：将待构图的原始稀疏特征集或稠密向量加载进内存（支持按列名指定 `node_col`/`features_col`，如 `load_features_csv`、`load_features_csv_with`、`load_features_parquet`、`encode_features_slice`、`load_vectors`）。
+- `load_features_csv` 和 `load_features_parquet` 使用 `FeatureLoadOpts` 指定 `node_col`、`features_col`、`mode` 和资源上限。`lazy` 保留全局 IDF，按需读 Arrow IPC 特征块。`encode_features_slice` 和 `load_vectors` 接收内存数据。
 - `build_*`：基于特征或稠密向量**通过算子计算生成新 `Graph`**（`build_jaccard`、`build_minhash`、`build_cosine_knn`）。
 - 常规拓扑指标、点边查询与图挖掘算法直接作为 `Graph` / `FeatureSet` 对象方法暴露：
   - **常规属性与邻域子图**：`num_nodes`、`num_edges`、`is_directed`、`density`、`average_degree`、`max_degree`、`degree` / `in_degree` / `out_degree` / `weighted_degree`、`degrees`、`degree_histogram`、`neighbors`、`has_edge`、`edge_weight`、`subgraph`、`context_subgraph`、`causal_subgraph`、`induced_subgraph`、`filter_edges`、`transpose`；

@@ -19,7 +19,7 @@ TideGraph 的 GPU 设计定下了三条铁规矩：
 | 轨道名称 | 传入的 `engine` 值 | 适用显卡 | 特点说明 |
 | --- | --- | --- | --- |
 | **动态 CUDA PTX 轨** | `"cuda"`（或 `"gpu"` 自动优先选） | NVIDIA 独立显卡 | 运行时按需动态加载系统驱动自带的 `nvcuda.dll` / `libcuda.so`，编译机器无需预装庞大的 CUDA Toolkit |
-| **跨厂商 `wgpu` 着色器轨** | `"wgpu"`（或 `"gpu"` 自动匹配） | NVIDIA、AMD、Intel 独显/核显、Apple Silicon（M1~M4） | 基于 **Vulkan / DirectX 12 / Metal** 原生计算着色器，对度数 `>= 64` 的超级大户节点启用 64 线程协作 Workgroup 防线程束卡死，且支持 `< 1 MB` `scan_*` 核外流式显存计算！ |
+| **跨厂商 `wgpu` 着色器轨** | `"wgpu"`（或 `"gpu"` 自动匹配） | NVIDIA、AMD、Intel 独显/核显、Apple Silicon（M1~M4） | 基于 **Vulkan / DirectX 12 / Metal** 原生计算着色器，对度数 `>= 64` 的超级大户节点启用 64 线程协作 Workgroup 防线程束卡死，部分核支持按块读取。 |
 
 ---
 

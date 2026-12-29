@@ -1,0 +1,369 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1536" height="3246" viewBox="0 0 1536 3246" role="img" aria-labelledby="title desc">
+<title id="title">TideGraph 0.6.0 · 统一存储、算子路由与执行</title>
+<desc id="desc">磁盘图按可见版本合并冻结增量，按块输出 IPC 或重新分块写 GraphAr，安装压实结果前检查父版本，CSV 用有界堆筛选指定数量的邻接项。单机与进程内分区在全局 Top-K 完成后保留方向、取并集或保留互选。磁盘无向输出按热点桶实际大小追加额度，校验完成后发布。分区 BFS 按层合并相同目标，分区 SSSP 按目标取最小距离。各 Worker 直接读取有更新的边界页，协调器在终止后收取一次结果。内存 CSR 与磁盘分块 CSR 归统一存储，共享只读块契约。WCC 共用父指针与标签列，按内存余量选择双窗口、单窗口或分页状态。上下文与因果查询按布局绑定入口，磁盘路径只固定必要读窗口，按余量缓存图块与入边位置。BackendRegistry 同代登记和撤销能力。ExecutionPlanner 生成 ExecutionPlan，元数据直接读取。tg-statistics 与 tg-statistics-cpu 分别负责模型和求解。固定分组 SBM 以解析极大似然拟合，Rust、Python、C、C++ 与 Go 共用常驻和单遍分块核。C 接口通过 Arrow 传组号和可空概率。Python 与 Go 通过 Flight 绑定服务端图快照，按节点顺序上传分组，逐批接收组对结果。以 MST 为例，用户指定 Borůvka，TG 只在该算法内选择物理实现和阶段核。已声明的任务可联合规划加载、构图、计算和结果交付。评测工程 tg-bench 和正确性测试 tests/parity 独立调用 TG 的公开接口。金色箭头从使用者指向被测接口。核心构建和发布不依赖评测工程。直接复用 Rust 标准容器、Rayon、pulp、Roaring、ArcSwap、lru、Arrow 及异步通信组件。TG 接收实时内存余量，在缺口出现时同步缩减只读块缓存。可写状态由 TG 按代际写回。TG 负责图语义、预算、状态和分区交换。FixedBitSet 与 petgraph UnionFind 需要完整算子验收后才可替换现有实现。Python、Rust、Go 与 C++ 生成规则中间表示。Rust 校验规则，统一注册表为规则与原生实现提供候选，执行计划器选核。有向规则按源行写出 GraphAr。常驻列共享排序索引，外存标量列按块暂存候选排列，跨块合并每行 Top-K。单机断点全部命中时跳过编译和建索引。import_* 默认自动选择全部载入或按需读取。两种方向共用 Graph。有向边写一个条目，无向非自环写两个条目，自环只写一个。num_edges 统计主表条目，目标 logical_num_edges 统计逻辑边。EdgeBatch 按批交付边，合规拓扑可直读。发布后的图快照供多个任务只读共享，写入者私有的增量冻结后发布为新版本。每个作业的执行工作区独占活跃集合、节点状态、临时空间与消息缓冲。计算核接收只读视图和可写切片。本机和 Worker 均以 CSR 访问出边、按需建立 CSC。Arrow IPC 支持本地映射，GraphAr 支持分块归档。进程内集群的 Top-K 构图按源行划分任务，直接写入 CSR 切片或 GraphAr 分区。Flight 按页安装候选与 IDF，锚点复用输入。Worker 保留当前块对，空闲候选可写入作业临时文件，校验后再换入。共享输出要求独立写权限，协调器只验收分区凭据。范围分片按源点两遍扫描生成，Arrow Flight 独立流用 schema 和 RecordBatch 安装。共享目录和对象存储直读需要显式授权，所有分区核对快照。应用层多条流共享在途额度。安装分片后复用状态，PageRank 按入边分页交换边界值，HITS 按入边和出边分别分页交换边界值，两次归一化后完成一轮。隐式 PPR 在分区内保留节点分数，按分区词表归约特征分数。自定义传播按规则投影输入，首轮使用镜像初值，后续按方向直读状态页，终止后收一次结果。PPR 按页初始化，分数断点分批写入 Arrow 文件。恢复时校验全部页后才允许继续计算。算子按方向语义、布局与设备能力选核。统一图快照支持传统图分析、统计网络分析和图学习数据交付。统计模型固定样本空间和统计项。TG 按用户约束进行 ERGM 拟合、模拟和拟合优度检验，返回参数、不确定性、诊断或模拟图。图学习路径提供受预算约束的整图端点或按跳采样批次。按需读取支持可取消的有界预取。常驻静态图可显式按范围分区取数。采样保留种子位置与原始方向，按节点身份对齐特征、标签及划分。数据经适配器交给 PyG 与 PyTorch。GNN 消息传播、自动求导和分布式训练全部由训练应用负责。冻结的嵌入和节点 ID 可作为下一轮构图的输入，梯度不跨边界。</desc>
+<defs>
+<marker id="dependency" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="11" markerHeight="11" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="#A66114"/></marker>
+<marker id="normal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="#405D73"/></marker>
+<marker id="model" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="#8154B0"/></marker>
+<marker id="feature" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse" markerUnits="userSpaceOnUse"><path d="M0 0L10 5L0 10Z" fill="#15816D"/></marker>
+</defs>
+<rect x="0" y="0" width="1536" height="3246" rx="0" fill="#F5F8FB" stroke="none" stroke-width="1.6"/>
+<g font-family="Segoe UI, Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">
+<g transform="translate(54 28) scale(1.02)"><path d="M7 27L27 5L54 18L45 46L7 27L54 18M27 5L45 46" stroke="#097668" stroke-width="3.5" fill="none"/><circle cx="7" cy="27" r="6.4" fill="#097668"/><circle cx="27" cy="5" r="6.4" fill="#097668"/><circle cx="54" cy="18" r="6.4" fill="#097668"/><circle cx="45" cy="46" r="6.4" fill="#097668"/></g>
+<text x="135" y="68" font-size="43" font-weight="700" fill="#132F48">TideGraph</text>
+<path d="M384 31V75" stroke="#B8C9D6" fill="none" stroke-width="2"/>
+<text x="410" y="68" font-size="33" font-weight="700" fill="#132F48">统一存储与算子执行</text>
+<rect x="807" y="35" width="119" height="38" rx="10" fill="#E4EBF2" stroke="none" stroke-width="1.6"/>
+<text x="866" y="61" font-size="20" font-weight="700" fill="#3D576E" text-anchor="middle">0.6.0 目标</text>
+<path d="M1029 54H1080" stroke="#405D73" fill="none" stroke-width="3.5" marker-end="url(#normal)"/>
+<text x="1093" y="62" font-size="21" font-weight="600" fill="#344E64">主要路径</text>
+<path d="M1253 54H1304" stroke="#8154B0" fill="none" stroke-width="3.5" marker-end="url(#model)" stroke-dasharray="9 7"/>
+<text x="1318" y="62" font-size="21" font-weight="600" fill="#344E64">可选数据流</text>
+<g id="evaluation-boundary">
+  <text x="54" y="117" font-size="23" font-weight="700" fill="#854605">开发与验证</text>
+  <text x="228" y="117" font-size="22" font-weight="500" fill="#425E74">金色箭头指向被测接口　/　生产库独立构建、发布与运行</text>
+  <g id="stage-benchmark">
+    <rect x="52" y="139" width="495" height="151" rx="16" fill="#FFF3DC" stroke="#E8C68D" stroke-width="1.7"/>
+    <text x="78" y="182" font-size="27" font-weight="700" fill="#82440D">tg-bench · 独立评测工程</text>
+    <text x="78" y="225" font-size="22" fill="#614424">数据生成、计时、基线对比与成本校准</text>
+    <text x="78" y="263" font-size="21" fill="#614424">独立 Cargo.toml 与 Cargo.lock</text>
+  </g>
+  <g id="stage-interface" text-anchor="middle">
+    <rect x="653" y="139" width="376" height="151" rx="16" fill="#FFFFFF" stroke="#B6CBD9" stroke-width="1.7"/>
+    <text x="841" y="182" font-size="27" font-weight="700" fill="#132F48">TG 公开接口</text>
+    <text x="841" y="225" font-size="22" fill="#344E64">Rust 门面、SDK 与服务</text>
+    <text x="841" y="263" font-size="21" fill="#344E64">生产执行路径与运行指标</text>
+  </g>
+  <g id="stage-parity">
+    <rect x="1135" y="139" width="349" height="151" rx="16" fill="#FFF3DC" stroke="#E8C68D" stroke-width="1.7"/>
+    <text x="1160" y="182" font-size="27" font-weight="700" fill="#82440D">tests/parity</text>
+    <text x="1160" y="225" font-size="22" fill="#614424">校验结果与实际执行路径</text>
+    <text x="1160" y="263" font-size="21" fill="#614424">独立于评测工具运行</text>
+  </g>
+  <path d="M550 216H648" stroke="#A66114" fill="none" stroke-width="3.5" marker-end="url(#dependency)"/>
+  <path d="M1132 216H1034" stroke="#A66114" fill="none" stroke-width="3.5" marker-end="url(#dependency)"/>
+  <text x="599" y="200" font-size="19" font-weight="600" fill="#854605" text-anchor="middle">调用</text>
+  <text x="1083" y="200" font-size="19" font-weight="600" fill="#854605" text-anchor="middle">调用</text>
+  <path d="M52 315H1484" stroke="#B9CBD8" fill="none" stroke-width="1.5"/>
+</g>
+<g id="algorithm-boundary">
+  <text x="54" y="354" font-size="23" font-weight="700" fill="#095F59">算子与算法</text>
+  <text x="228" y="354" font-size="22" font-weight="500" fill="#425E74">用户指定算法，TG 只调度该算法的实现　/　engine="auto" 不更换算法　/　无可行实现时返回错误</text>
+  <g id="stage-logical" text-anchor="middle">
+    <rect x="52" y="377" width="286" height="147" rx="16" fill="#E5EFFC" stroke="#B7CFE9" stroke-width="1.6"/>
+    <text x="195" y="415" font-size="22" font-weight="700" fill="#24589B">用户 · 逻辑算子</text>
+    <text x="195" y="459" font-size="28" font-weight="700" fill="#132F48">g.mst()</text>
+    <text x="195" y="499" font-size="21" fill="#22486C">求最小生成森林</text>
+  </g>
+  <g id="stage-algorithm" text-anchor="middle">
+    <rect x="383" y="377" width="338" height="147" rx="16" fill="#E5EFFC" stroke="#B7CFE9" stroke-width="1.6"/>
+    <text x="552" y="415" font-size="22" font-weight="700" fill="#24589B">用户 · 求解算法</text>
+    <text x="552" y="459" font-size="26" font-weight="700" fill="#132F48">algorithm="boruvka"</text>
+    <text x="552" y="499" font-size="21" fill="#22486C">默认算法与驻留位置无关</text>
+  </g>
+  <g id="stage-implementation" text-anchor="middle">
+    <rect x="766" y="377" width="337" height="147" rx="16" fill="#DDF3EF" stroke="#A6D6CF" stroke-width="1.6"/>
+    <text x="934.5" y="415" font-size="22" font-weight="700" fill="#066E63">TG · 物理实现</text>
+    <text x="934.5" y="459" font-size="26" font-weight="700" fill="#132F48">CPU 分块 Borůvka</text>
+    <text x="934.5" y="499" font-size="21" fill="#154C49">筛选设备、布局与可用预算</text>
+  </g>
+  <g id="stage-kernel" text-anchor="middle">
+    <rect x="1148" y="377" width="336" height="147" rx="16" fill="#DDF3EF" stroke="#A6D6CF" stroke-width="1.6"/>
+    <text x="1316" y="415" font-size="22" font-weight="700" fill="#066E63">TG · 阶段计算核</text>
+    <text x="1316" y="459" font-size="26" font-weight="700" fill="#132F48">找出各分量最轻出边</text>
+    <text x="1316" y="499" font-size="21" fill="#154C49">相同计算行为复用同一核</text>
+  </g>
+  <g stroke="#405D73" stroke-width="3.5" fill="none" marker-end="url(#normal)">
+    <path d="M340 450H379"/><path d="M723 450H762"/><path d="M1105 450H1144"/>
+  </g>
+</g>
+<g transform="translate(0 448)">
+<text x="54" y="115" font-size="23" font-weight="700" fill="#095F59">Rust 运行时</text>
+<text x="228" y="115" font-size="22" font-weight="500" fill="#425E74">元数据直接读取　/　其余请求统一校验、匹配和绑定　/　只解释计划时不执行计算核</text>
+<g id="operator-dispatch">
+  <g fill="#E2F3EF" stroke="#ABDBCE" stroke-width="1.5">
+    <rect x="52" y="139" width="497" height="89" rx="15"/>
+  </g>
+  <rect x="52" y="241" width="497" height="89" rx="15" fill="#E5EFFC" stroke="#B7CFE9" stroke-width="1.5"/>
+  <text x="77" y="175" font-size="24" font-weight="700" fill="#066E63">Python · Rust · Go · C++</text>
+  <text x="77" y="209" font-size="22" fill="#154C49">自定义规则 → 统一 IR → Rust 校验</text>
+  <text x="77" y="277" font-size="24" font-weight="700" fill="#24589B">内置算法与原生扩展</text>
+  <text x="77" y="311" font-size="22" fill="#22486C">声明算子语义，注册已部署的实现</text>
+  <path d="M551 183H575Q588 183 588 196V272Q588 285 575 285H551M588 234H625" stroke="#405D73" fill="none" stroke-width="3.5" marker-end="url(#normal)"/>
+  <circle cx="588" cy="234" r="5.5" fill="#405D73"/>
+  <rect x="629" y="139" width="356" height="191" rx="16" fill="#FFFFFF" stroke="#B6CBD9" stroke-width="1.7"/>
+  <rect x="1056" y="139" width="356" height="191" rx="16" fill="#FFFFFF" stroke="#B6CBD9" stroke-width="1.7"/>
+  <path d="M987 234H1052" stroke="#405D73" fill="none" stroke-width="3.5" marker-end="url(#normal)"/>
+  <g font-size="22" text-anchor="middle" fill="#344E64">
+    <text x="807" y="182" font-weight="700" fill="#095F59">唯一注册中心</text>
+    <text x="807" y="227" font-size="29" font-weight="700" fill="#132F48">BackendRegistry</text>
+    <text x="807" y="268">分析 · 构图 · 分片 · 规则</text>
+    <text x="807" y="303">能力与实现同代注册、撤销</text>
+    <text x="1234" y="182" font-weight="700" fill="#095F59">统一计划器</text>
+    <text x="1234" y="227" font-size="29" font-weight="700" fill="#132F48">ExecutionPlanner</text>
+    <text x="1234" y="268">单一可行实现直接绑定</text>
+    <text x="1234" y="303">多个候选按离线成本择优</text>
+  </g>
+</g>
+<g id="joint-planning">
+  <rect x="52" y="350" width="1360" height="112" rx="16" fill="#E9F0F5" stroke="#C7D6E0" stroke-width="1.5"/>
+  <path d="M498 369V443M946 369V443" stroke="#B6CBD9" stroke-width="1.7"/>
+  <g font-size="23" font-weight="700" fill="#12364B">
+    <text x="77" y="392">ExecutionPlan · 按需组合</text>
+    <text x="524" y="392">资源预算 · 计算同时存活的峰值</text>
+    <text x="973" y="392">执行范围 · 单机或显式集群</text>
+  </g>
+  <g font-size="21" fill="#304F65">
+    <text x="77" y="432">加载 / 构图 / 计算 / 交换 / 交付</text>
+    <text x="524" y="432">预留额度 · 回收缓存 · 按需溢写</text>
+    <text x="973" y="432">Worker 按约束绑定 CPU 或 GPU</text>
+  </g>
+</g>
+<g id="rust-component-boundary">
+  <text x="54" y="506" font-size="23" font-weight="700" fill="#095F59">Rust 组件分工</text>
+  <text x="248" y="506" font-size="22" fill="#425E74">按算法准备工作区　/　组件实验筛选候选　/　完整算子验证结果、耗时和峰值</text>
+  <g id="stage-rust-reuse">
+    <rect x="52" y="528" width="442" height="193" rx="16" fill="#E2F3EF" stroke="#ABDBCE" stroke-width="1.6"/>
+    <text x="76" y="570" font-size="26" font-weight="700" fill="#066E63">直接复用 · 基础能力</text>
+    <g font-size="21" fill="#154C49">
+      <text x="76" y="614">Vec · Roaring · ArcSwap</text>
+      <text x="76" y="653">Rayon 任务并行 · pulp 向量化</text>
+      <text x="76" y="692">Arrow 列与批次 · Tokio 有界通道</text>
+    </g>
+  </g>
+  <g id="stage-tg-ownership">
+    <rect x="514" y="528" width="456" height="193" rx="16" fill="#E5EFFC" stroke="#B7CFE9" stroke-width="1.6"/>
+    <text x="538" y="570" font-size="26" font-weight="700" fill="#24589B">TG 实现 · 图语义与资源管理</text>
+    <g font-size="21" fill="#22486C">
+      <text x="538" y="614">版本发布 · 投影 · 前沿与遍历方向</text>
+      <text x="538" y="653">按字节预留 · 限制大工作区并发数</text>
+      <text x="538" y="692">分区依赖 · 消息组合 · 故障恢复</text>
+    </g>
+  </g>
+  <g id="stage-compare-components">
+    <rect x="990" y="528" width="422" height="193" rx="16" fill="#FFF3DC" stroke="#E8C68D" stroke-width="1.6"/>
+    <text x="1014" y="570" font-size="26" font-weight="700" fill="#82440D">候选替换 · 待端到端验证</text>
+    <g font-size="21" fill="#614424">
+      <text x="1014" y="614">访问位图 · FixedBitSet</text>
+      <text x="1014" y="653">MST 并查集 · petgraph UnionFind</text>
+      <text x="1014" y="692">语义与预算合格后比较完整调用</text>
+    </g>
+  </g>
+</g>
+<g transform="translate(0 606)">
+<g id="stage-01">
+  <rect x="52" y="148" width="620" height="278" rx="18" fill="#FFFFFF" stroke="#D3DEE6" stroke-width="1.6"/>
+  <path d="M70 148h584q18 0 18 18v59h-620v-59q0-18 18-18" fill="#DDF3EF"/>
+  <rect x="76" y="166" width="51" height="41" rx="10" fill="#066E63" stroke="none" stroke-width="1.6"/>
+  <text x="101.5" y="195" font-size="23" font-weight="700" fill="white" text-anchor="middle">01</text>
+  <text x="146" y="198" font-size="31" font-weight="700" fill="#066E63">加载已有图</text>
+  <text x="646" y="196" font-size="22" font-weight="600" fill="#066E63" text-anchor="end">import_*</text>
+  <text x="79" y="267" font-size="21" font-weight="600" fill="#566A7D">输入</text><text x="160" y="267" font-size="23" font-weight="500" fill="#19344A">CSV · PostgreSQL · GraphAr · IPC · Arrow</text>
+  <text x="79" y="313" font-size="21" font-weight="600" fill="#566A7D">计划</text><text x="160" y="313" font-size="23" font-weight="500" fill="#19344A">批次读入 · 逐批检查 · 按需转盘</text>
+  <text x="79" y="359" font-size="21" font-weight="600" fill="#566A7D">模式</text><text x="160" y="359" font-size="23" font-weight="500" fill="#19344A">auto（默认） / full / lazy</text>
+  <text x="79" y="405" font-size="21" font-weight="600" fill="#566A7D">预检</text><text x="160" y="405" font-size="23" font-weight="500" fill="#19344A">字段、导入峰值与临时盘预算</text>
+  </g>
+<g id="stage-02">
+  <rect x="792" y="148" width="620" height="278" rx="18" fill="#FFFFFF" stroke="#D3DEE6" stroke-width="1.6"/>
+  <path d="M810 148h584q18 0 18 18v59h-620v-59q0-18 18-18" fill="#E2EEFC"/>
+  <rect x="816" y="166" width="51" height="41" rx="10" fill="#24589B" stroke="none" stroke-width="1.6"/>
+  <text x="841.5" y="195" font-size="23" font-weight="700" fill="white" text-anchor="middle">02</text>
+  <text x="886" y="198" font-size="31" font-weight="700" fill="#24589B">从特征构图</text>
+  <text x="1386" y="196" font-size="22" font-weight="600" fill="#24589B" text-anchor="end">load_* → build_*</text>
+  <text x="819" y="267" font-size="21" font-weight="600" fill="#566A7D">输入</text><text x="900" y="267" font-size="23" font-weight="500" fill="#19344A">常驻或分片特征、向量与冻结嵌入</text>
+  <text x="819" y="313" font-size="21" font-weight="600" fill="#566A7D">计划</text><text x="900" y="313" font-size="23" font-weight="500" fill="#19344A">绑定评分核、规则程序与输出目标</text>
+  <text x="819" y="359" font-size="21" font-weight="600" fill="#566A7D">计算</text><text x="900" y="359" font-size="23" font-weight="500" fill="#19344A">查断点 → 全局 Top-K → 有向 / 并集 / 互选</text>
+  <text x="819" y="405" font-size="21" font-weight="600" fill="#566A7D">输出</text><text x="900" y="405" font-size="23" font-weight="500" fill="#19344A">分段写 CSR 或按块提交 GraphAr</text>
+  </g>
+<path d="M362 428V470" stroke="#405D73" fill="none" stroke-width="3.5" marker-end="url(#normal)"/>
+<path d="M1102 428V470" stroke="#405D73" fill="none" stroke-width="3.5" marker-end="url(#normal)"/>
+<g id="edge-batches" font-size="20" font-weight="600" fill="#405D73">
+  <text x="380" y="457">EdgeBatch 或已有拓扑</text>
+  <text x="1084" y="457" text-anchor="end">EdgeBatch 或有序行块</text>
+</g>
+<rect x="52" y="474" width="1360" height="264" rx="20" fill="#12364B" stroke="none" stroke-width="1.6"/>
+<g transform="translate(84 511) scale(1.14)"><path d="M7 27L27 5L54 18L45 46L7 27L54 18M27 5L45 46" stroke="#68DED2" stroke-width="3.5" fill="none"/><circle cx="7" cy="27" r="6.4" fill="#68DED2"/><circle cx="27" cy="5" r="6.4" fill="#68DED2"/><circle cx="54" cy="18" r="6.4" fill="#68DED2"/><circle cx="45" cy="46" r="6.4" fill="#68DED2"/></g>
+<text x="181" y="532" font-size="39" font-weight="700" fill="#FFFFFF">Graph</text>
+<text x="181" y="574" font-size="24" font-weight="500" fill="#C6E7EF">统一图句柄</text>
+<path d="M370 502V578" stroke="#557688" fill="none" stroke-width="2"/>
+<text x="405" y="531" font-size="24" font-weight="700" fill="#90E2D5">固定快照</text>
+<text x="405" y="574" font-size="23" font-weight="500" fill="#FFFFFF">方向 · 拓扑版本 · 节点映射 · 特征版本</text>
+<path d="M858 502V578" stroke="#557688" fill="none" stroke-width="2"/>
+<text x="897" y="531" font-size="24" font-weight="700" fill="#90E2D5">统一存储 · 同一图快照</text>
+<text x="897" y="574" font-size="22" font-weight="600" fill="#FFFFFF">内存 CSR · 磁盘分块 CSR · 按需 CSC</text>
+<g id="graph-direction" font-size="21" fill="#FFFFFF">
+  <path d="M83 599H1380M470 619V718M894 619V718" stroke="#557688" fill="none" stroke-width="1.7"/>
+  <g font-size="24" font-weight="700" fill="#90E2D5">
+    <text x="85" y="641">有向图</text>
+    <text x="505" y="641">无向图</text>
+    <text x="929" y="641">同一快照的两种计数</text>
+  </g>
+  <g stroke="#90E2D5" fill="#12364B" stroke-width="2.6">
+    <path d="M188 632H269M258 625L269 632L258 639"/>
+    <circle cx="182" cy="632" r="6"/><circle cx="276" cy="632" r="6"/>
+    <path d="M608 632H690"/>
+    <circle cx="602" cy="632" r="6"/><circle cx="696" cy="632" r="6"/>
+  </g>
+  <text x="85" y="677">出边用 CSR，入边可建 CSC</text>
+  <text x="85" y="713">每条边写一项，E = M</text>
+  <text x="505" y="677">非自环双向存储，自环只写一次</text>
+  <text x="505" y="713">L 为自环条数，E = 2M − L</text>
+  <text x="929" y="677">E　主表条目数<tspan x="1092">num_edges</tspan></text>
+  <text x="929" y="713">M　逻辑边数<tspan x="1092">logical_num_edges</tspan><tspan font-size="18" fill="#90E2D5">（规划）</tspan></text>
+</g>
+<g transform="translate(0 132)">
+<g id="storage-and-exchange">
+  <path d="M382 608V638" stroke="#405D73" fill="none" stroke-width="3.5" marker-end="url(#normal)"/>
+  <text x="1082" y="631" font-size="20" font-weight="600" text-anchor="middle" fill="#24589B">执行器按计划另行预留，每个作业独占</text>
+  <g id="stage-snapshot">
+    <rect x="52" y="642" width="660" height="348" rx="18" fill="#FFFFFF" stroke="#ADCEC9" stroke-width="1.8"/>
+    <path d="M70 642h624q18 0 18 18v49H52v-49q0-18 18-18" fill="#DDF3EF"/>
+    <text x="80" y="686" font-size="28" font-weight="700" fill="#075F55">统一存储 · 只读块视图</text>
+    <text x="684" y="685" font-size="24" font-weight="600" text-anchor="end" fill="#075F55">GraphSnapshot</text>
+    <g font-size="21" font-weight="600" fill="#075F55">
+      <text x="80" y="754">CSR / CSC</text>
+      <text x="80" y="804">Arrow IPC</text>
+      <text x="80" y="854">GraphAr</text>
+      <text x="80" y="904">GraphEdit</text>
+      <text x="80" y="954">GraphPartition</text>
+    </g>
+    <g font-size="21" fill="#18394F">
+      <text x="258" y="754">内存与磁盘同语义 · LRU 按需缩放</text>
+      <text x="258" y="804">磁盘 CSR · 多批索引与按块读写</text>
+      <text x="258" y="854">图归档 · 按需解码与重新分块写出</text>
+      <text x="258" y="904">冻结磁盘增量 · 压实核对父版本</text>
+      <text x="258" y="954">只读分片 · 节点映射与镜像槽位</text>
+    </g>
+  </g>
+  <g id="stage-workspace">
+    <rect x="752" y="642" width="660" height="348" rx="18" fill="#FFFFFF" stroke="#B7CFE9" stroke-width="1.8"/>
+    <path d="M770 642h624q18 0 18 18v49H752v-49q0-18 18-18" fill="#E2EEFC"/>
+    <text x="780" y="686" font-size="28" font-weight="700" fill="#24589B">计算执行工作区</text>
+    <text x="1384" y="685" font-size="24" font-weight="600" text-anchor="end" fill="#24589B">ExecutionWorkspace</text>
+    <g font-size="21" font-weight="600" fill="#24589B">
+      <text x="780" y="754">Frontier</text>
+      <text x="780" y="804">VertexState</text>
+      <text x="780" y="854">ScratchBuffer</text>
+      <text x="780" y="904">MessageBatch</text>
+      <text x="780" y="954">资源回收</text>
+    </g>
+    <g font-size="21" fill="#18394F">
+      <text x="961" y="754">当前层与下一层 · 稀疏数组或位图</text>
+      <text x="961" y="804">距离、分数与累加值 · 脏页先写回</text>
+      <text x="961" y="854">按预算预留独占缓冲 · 作业内复用</text>
+      <text x="961" y="904">目标合并 · 镜像直传 · 特征归约</text>
+      <text x="961" y="954">分批交付 · 最后一次借用结束后释放</text>
+    </g>
+  </g>
+  <g stroke="#405D73" stroke-width="3.5" fill="none" marker-end="url(#normal)">
+    <path d="M382 992V1024"/>
+    <path d="M798 992V1024"/>
+  </g>
+  <g id="stage-execution">
+    <rect x="52" y="1028" width="795" height="178" rx="18" fill="#FFFFFF" stroke="#B6CBD9" stroke-width="1.7"/>
+    <text x="80" y="1071" font-size="26" font-weight="700" fill="#132F48">本机或 Worker · CPU / GPU 阶段核</text>
+    <text x="80" y="1110" font-size="21" fill="#18394F">同类块复用已绑定核 · 循环内不查注册表</text>
+    <text x="80" y="1147" font-size="21" fill="#18394F">本地 BFS 按层选择 Push / Pull · 分区 BFS 只展开活跃行</text>
+    <text x="80" y="1184" font-size="21" fill="#18394F">核数与标签按行更新 · 三角形分批求交 · 最短路径按目标取最小值</text>
+  </g>
+  <path d="M855 1116H945" stroke="#8154B0" stroke-width="3.5" stroke-dasharray="9 7" marker-start="url(#model)" marker-end="url(#model)" fill="none"/>
+  <text x="900" y="1097" font-size="19" text-anchor="middle" font-weight="600" fill="#70449A">按需</text>
+  <g id="stage-exchange">
+    <rect x="953" y="1028" width="459" height="178" rx="18" fill="#FAF7FF" stroke="#D9C9EB" stroke-width="1.7"/>
+    <text x="978" y="1071" font-size="25" font-weight="700" fill="#5D3A86">显式集群 · 进程内或 Flight</text>
+    <text x="978" y="1110" font-size="21" fill="#382B52">Arrow 下发或授权直读 · 校验快照</text>
+    <text x="978" y="1147" font-size="21" fill="#382B52">边界交换 · WCC 合并 · 三角形按需取行</text>
+    <text x="978" y="1184" font-size="21" fill="#382B52">候选按需换盘 · 授权写入 · 分区凭据</text>
+  </g>
+</g>
+<g transform="translate(0 600)">
+<path d="M450 608V628M254.5 628H1203" stroke="#405D73" stroke-width="3.5" fill="none"/>
+<path d="M254.5 628V650" stroke="#405D73" fill="none" stroke-width="3.5" marker-end="url(#normal)"/>
+<g id="stage-03">
+  <rect x="52" y="654" width="405" height="350" rx="18" fill="#FFFFFF" stroke="#D3DEE6" stroke-width="1.6"/>
+  <path d="M70 654h369q18 0 18 18v55h-405v-55q0-18 18-18" fill="#DDF3EF"/>
+  <rect x="74" y="670" width="51" height="41" rx="10" fill="#066E63"/>
+  <text x="99.5" y="699" font-size="23" font-weight="700" fill="white" text-anchor="middle">03</text>
+  <text x="143" y="701" font-size="30" font-weight="700" fill="#066E63">传统图分析</text>
+  <text x="74" y="762" font-size="20" font-weight="600" fill="#566A7D">算子</text><text x="155" y="762" font-size="19" font-weight="500" fill="#19344A">MST · BFS · WCC · PageRank</text>
+  <text x="74" y="804" font-size="20" font-weight="600" fill="#566A7D">扩展</text><text x="155" y="804" font-size="21" font-weight="500" fill="#19344A">自定义规则与原生核</text>
+  <text x="74" y="846" font-size="20" font-weight="600" fill="#566A7D">算法</text><text x="155" y="846" font-size="21" font-weight="500" fill="#19344A">Kruskal · Borůvka 等</text>
+  <text x="74" y="888" font-size="20" font-weight="600" fill="#566A7D">访问</text><text x="155" y="888" font-size="21" font-weight="500" fill="#19344A">常驻、顺序扫描、索引</text>
+  <text x="74" y="930" font-size="20" font-weight="600" fill="#566A7D">计算核</text><text x="155" y="930" font-size="21" font-weight="500" fill="#19344A">最轻出边 · 分量归约</text>
+  <text x="74" y="972" font-size="20" font-weight="600" fill="#566A7D">结果</text><text x="155" y="972" font-size="21" font-weight="500" fill="#19344A">内存返回或分块交付</text>
+</g>
+<path d="M725.5 628V650" stroke="#405D73" fill="none" stroke-width="3.5" marker-end="url(#normal)"/>
+<g id="stage-04">
+  <rect x="485" y="654" width="481" height="350" rx="18" fill="#FFFFFF" stroke="#D3DEE6" stroke-width="1.6"/>
+  <path d="M503 654h445q18 0 18 18v55h-481v-55q0-18 18-18" fill="#FFF0D6"/>
+  <rect x="507" y="670" width="51" height="41" rx="10" fill="#894B0C"/>
+  <text x="532.5" y="699" font-size="23" font-weight="700" fill="white" text-anchor="middle">04</text>
+  <text x="576" y="701" font-size="30" font-weight="700" fill="#894B0C">统计网络分析 · 独立包</text>
+  <text x="507" y="762" font-size="20" font-weight="600" fill="#566A7D">模型</text><text x="588" y="762" font-size="21" font-weight="500" fill="#19344A">tg-statistics · ERGM / SBM</text>
+  <text x="507" y="804" font-size="20" font-weight="600" fill="#566A7D">算子</text><text x="588" y="804" font-size="21" font-weight="500" fill="#19344A">拟合 · 模拟 · 拟合优度检验</text>
+  <text x="507" y="846" font-size="20" font-weight="600" fill="#566A7D">算法</text><text x="588" y="846" font-size="21" font-weight="500" fill="#19344A">MPLE · MCMC-MLE · 解析解</text>
+  <text x="507" y="888" font-size="20" font-weight="600" fill="#566A7D">实现</text><text x="588" y="888" font-size="21" font-weight="500" fill="#19344A">tg-statistics-cpu · CPU 求解</text>
+  <text x="507" y="930" font-size="20" font-weight="600" fill="#566A7D">计算核</text><text x="588" y="930" font-size="21" font-weight="500" fill="#19344A">变化统计量 · 梯度归约</text>
+  <text x="507" y="972" font-size="20" font-weight="600" fill="#566A7D">结果</text><text x="588" y="972" font-size="21" font-weight="500" fill="#19344A">参数与不确定性 · 诊断 · 模拟图</text>
+</g>
+<path d="M1203 628V650" stroke="#405D73" fill="none" stroke-width="3.5" marker-end="url(#normal)"/>
+<g id="stage-05">
+  <rect x="994" y="654" width="418" height="350" rx="18" fill="#FFFFFF" stroke="#D3DEE6" stroke-width="1.6"/>
+  <path d="M1012 654h382q18 0 18 18v55h-418v-55q0-18 18-18" fill="#E2EEFC"/>
+  <rect x="1016" y="670" width="51" height="41" rx="10" fill="#24589B"/>
+  <text x="1041.5" y="699" font-size="23" font-weight="700" fill="white" text-anchor="middle">05</text>
+  <text x="1085" y="701" font-size="30" font-weight="700" fill="#24589B">图学习数据交付</text>
+  <text x="1016" y="762" font-size="20" font-weight="600" fill="#566A7D">小图</text><text x="1097" y="762" font-size="21" font-weight="500" fill="#19344A">完整拓扑与静态属性</text>
+  <text x="1016" y="804" font-size="20" font-weight="600" fill="#566A7D">大图</text><text x="1097" y="804" font-size="21" font-weight="500" fill="#19344A">按种子与逐跳扇出取数</text>
+  <text x="1016" y="846" font-size="20" font-weight="600" fill="#566A7D">读取</text><text x="1097" y="846" font-size="21" font-weight="500" fill="#19344A">按批拉取 · 有界预取</text>
+  <text x="1016" y="888" font-size="20" font-weight="600" fill="#566A7D">对齐</text><text x="1097" y="888" font-size="21" font-weight="500" fill="#19344A">边方向 · 局部与全局 ID</text>
+  <text x="1016" y="930" font-size="20" font-weight="600" fill="#566A7D">约束</text><text x="1097" y="930" font-size="21" font-weight="500" fill="#19344A">快照、时间截点与预算</text>
+  <text x="1016" y="972" font-size="20" font-weight="600" fill="#566A7D">交付</text><text x="1097" y="972" font-size="21" font-weight="500" fill="#19344A">只读拓扑、训练列与版本凭据</text>
+</g>
+<path d="M255 1006V1023Q255 1041 273 1041H529M811 1041H1067Q1085 1041 1085 1023V1008" stroke="#15816D" fill="none" stroke-width="3.5" marker-end="url(#feature)" stroke-dasharray="9 7"/>
+<text x="670" y="1049" font-size="21" font-weight="600" fill="#086E60" text-anchor="middle">可选 · 节点指标作为特征</text>
+<path d="M1270 1006V1077" stroke="#405D73" fill="none" stroke-width="3.5" marker-end="url(#normal)"/>
+<g transform="translate(0 110)">
+<rect x="52" y="971" width="1360" height="84" rx="15" fill="#EBEAF6" stroke="#D7D4EA" stroke-width="1.6"/>
+<text x="80" y="1024" font-size="27" font-weight="700" fill="#51457E">数据交接</text>
+<path d="M230 991V1036" stroke="#C3BFDE" fill="none" stroke-width="2"/>
+<text x="262" y="1022" font-size="25" font-weight="700" fill="#3C3467">DLPack / Arrow</text>
+<text x="488" y="1022" font-size="23" font-weight="500" fill="#453B72">整图或批次 → 张量与 PyG 数据对象</text>
+<path d="M967 991V1036" stroke="#C3BFDE" fill="none" stroke-width="2"/>
+<text x="1003" y="1022" font-size="25" font-weight="700" fill="#51457E">梯度留在训练侧</text>
+<path d="M1102 1057V1093" stroke="#405D73" fill="none" stroke-width="3.5" marker-end="url(#normal)"/>
+<rect x="52" y="1097" width="1360" height="209" rx="19" fill="#FAF7FF" stroke="#D9C9EB" stroke-width="1.6"/>
+<path d="M70 1097h1324q18 0 18 18v52H52v-52q0-18 18-18" fill="#623E8D"/>
+<text x="82" y="1144" font-size="32" font-weight="700" fill="#FFFFFF">PyTorch / PyG</text>
+<text x="367" y="1143" font-size="26" font-weight="600" fill="#FFFFFF">外部训练与推理应用</text>
+<text x="1378" y="1142" font-size="22" font-weight="500" fill="#F6EEFF" text-anchor="end">训练程序独立配置设备与进程组</text>
+<text x="83" y="1221" font-size="25" font-weight="700" fill="#5D3A86">PyG  ·  图神经网络</text>
+<text x="83" y="1269" font-size="22" font-weight="500" fill="#382B52">GNN 消息传播、注意力与前向计算</text>
+<text x="565" y="1221" font-size="25" font-weight="700" fill="#5D3A86">PyTorch  ·  训练</text>
+<text x="565" y="1269" font-size="22" font-weight="500" fill="#382B52">损失、自动求导与参数更新</text>
+<text x="994" y="1221" font-size="25" font-weight="700" fill="#5D3A86">DDP  ·  可选分布式训练</text>
+<text x="994" y="1269" font-size="22" font-weight="500" fill="#382B52">训练进程之间同步模型梯度</text>
+<path d="M529 1195V1279M961 1195V1279" stroke="#D8CBE8" fill="none" stroke-width="1.7"/>
+</g>
+</g>
+</g>
+<path d="M1413 1974H1450Q1468 1974 1468 1956V278Q1468 260 1450 260H1416" stroke="#8154B0" fill="none" stroke-width="3.5" marker-end="url(#model)" stroke-dasharray="9 7"/>
+<g transform="translate(0 150)">
+<rect x="1442" y="494" width="52" height="410" rx="17" fill="#F0E8FA" stroke="#D9C9EC" stroke-width="1.6"/>
+<text x="1468" y="531" font-size="21" font-weight="700" fill="#70449A" text-anchor="middle">冻</text>
+<text x="1468" y="559" font-size="21" font-weight="700" fill="#70449A" text-anchor="middle">结</text>
+<text x="1468" y="587" font-size="21" font-weight="700" fill="#70449A" text-anchor="middle">嵌</text>
+<text x="1468" y="615" font-size="21" font-weight="700" fill="#70449A" text-anchor="middle">入</text>
+<text x="1468" y="643" font-size="21" font-weight="700" fill="#70449A" text-anchor="middle">与</text>
+<text x="1468" y="671" font-size="21" font-weight="700" fill="#70449A" text-anchor="middle">节</text>
+<text x="1468" y="699" font-size="21" font-weight="700" fill="#70449A" text-anchor="middle">点</text>
+<text x="1468" y="727" font-size="21" font-weight="700" fill="#70449A" text-anchor="middle">编</text>
+<text x="1468" y="755" font-size="21" font-weight="700" fill="#70449A" text-anchor="middle">号</text>
+<text x="1468" y="783" font-size="21" font-weight="700" fill="#70449A" text-anchor="middle">回</text>
+<text x="1468" y="811" font-size="21" font-weight="700" fill="#70449A" text-anchor="middle">传</text>
+<text x="1468" y="839" font-size="21" font-weight="700" fill="#70449A" text-anchor="middle">构</text>
+<text x="1468" y="867" font-size="21" font-weight="700" fill="#70449A" text-anchor="middle">图</text>
+</g>
+</g>
+</g>
+</g></svg>

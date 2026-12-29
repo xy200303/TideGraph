@@ -100,10 +100,17 @@ TgImplicitGraph* ig = nullptr;
 tidegraph::check_status(tg_implicit_graph_create(
     4, 4, flat.data(), flat.size(), nullptr, 0, R"({"kind":"shifted_cosine"})", &ig
 ));
-TgF32Buffer scores{};
-tidegraph::check_status(tg_implicit_graph_pagerank(ig, nullptr, 0, 0.85f, 50, 1e-6f, &scores));
-tg_f32_buffer_free(scores);
+ArrowArray scores{};
+ArrowSchema schema{};
+const auto status = tg_implicit_graph_pagerank(
+    ig, nullptr, 0, 0.85f, 50, 1e-6f, &scores, &schema
+);
 tg_implicit_graph_free(ig);
+tidegraph::check_status(status);
+schema.release(&schema);
+const auto* values = static_cast<const float*>(scores.buffers[1]);
+for (int64_t i = 0; i < scores.length; ++i) std::printf("%g\n", values[i]);
+scores.release(&scores);
 ```
 </Tab>
 </Tabs>

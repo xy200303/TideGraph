@@ -53,7 +53,7 @@ cluster = tg.connect_cluster(
 cluster.ping_all()
 
 # 2. 挂载共享 GraphAr 图（各 Worker 直接按分片读盘，不在客户端全量加载）
-huge = tg.scan_graphar("/shared/archive.graphar")
+huge = tg.import_graphar("/shared/archive.graphar", mode="lazy")
 pr = huge.pagerank(alpha=0.85, engine="distributed")
 labels, q = huge.leiden(resolution=1.0, engine="distributed")
 
@@ -80,7 +80,7 @@ fn main() -> tg::Result<()> {
     })?;
     cluster.ping_all()?;
 
-    let huge = tg::scan_graphar(Path::new("/shared/archive.graphar"))?;
+    let huge = tg::import_graphar(Path::new("/shared/archive.graphar"), tg::LoadMode::Lazy)?;
     let pr = huge.pagerank_on(0.85, 50, 1e-6, cluster.engine())?;
     println!("PR[0]={:.6}, 发送字节={}", pr.scores[0], cluster.stats().tx_bytes);
     Ok(())
@@ -94,7 +94,7 @@ fn main() -> tg::Result<()> {
 tidegraph::connect_cluster({"10.0.0.1:7687", "10.0.0.2:7687", "10.0.0.3:7687"}, "distributed");
 tidegraph::set_engine_name("distributed");
 
-auto huge = tidegraph::scan_graphar("/shared/archive.graphar");
+auto huge = tidegraph::import_graphar("/shared/archive.graphar", {.mode = "lazy"});
 auto pr = huge.pagerank(0.85f);
 ```
   </Tab>
@@ -139,7 +139,7 @@ import tidegraph as tg
 sess = graphscope.session(addr="10.0.0.10:9090")
 tg.backends.register_graphscope(sess)  # 注册 engine="graphscope"
 
-g = tg.scan_graphar("./archive.graphar")
+g = tg.import_graphar("./archive.graphar", mode="lazy")
 pr = g.pagerank(alpha=0.85, engine="graphscope")
 labels, modularity = g.louvain(engine="graphscope")
 ```

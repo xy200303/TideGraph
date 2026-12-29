@@ -104,7 +104,7 @@ tidegraphd join-token
 | --- | --- |
 | **`PingService` / `Healthz` / `Metrics`** | 返回服务端版本、计算引擎、特性开关与当前令牌可见的图空间列表；`Healthz` 请求 HTTP `/readyz`，`Metrics` 拉取 HTTP `/metrics` Prometheus 指标（常驻内存字节数、空间状态、鉴权计数与分布式流量） |
 | **`CreateToken` / `ListTokens` / `RevokeToken`** | 仅限主密钥 `TIDEGRAPH_TOKEN` 调用：在线签发按 `read`/`write`/`admin` 与 `SpacePatterns`（如 `["tenant_a:*"]`）隔离的 `tg_<ID>_<密钥>`，查看脱敏列表或秒级吊销 |
-| **`MountSpace`** | 挂载或替换一个多租户图空间。`Format` 支持内存态 `"empty"`、`"edges"`、`"csv"`、`"graphar"`、`"graphar_uri"`（直读 S3/OSS/COS）、`"ipc"`、`"pg"`，以及 `< 1 MB` 核外磁盘扫描态 `"scan_csv"`、`"scan_graphar"`、`"scan_ipc"`、`"scan_pg"` |
+| **`MountSpace`** | `csv`、`graphar`、`ipc` 和 `pg` 支持 `Mode` 取 `auto`（默认）、`full` 或 `lazy`。`TimestampCol` 仅供 CSV，`ChunkNodes` 适用于 IPC 和 PG。响应 `DiskScanned` 指示实际形态。附加节点类型或 PG 增量同步要求全量模式。其他格式有 `empty`、`edges` 和 `graphar_uri`。 |
 | **`InternSpaceNodes` / `ResolveSpaceNodes`** | 批量把业务字符串 `UUID` 编码为空间内连续的 `uint32` 节点号，或把 Top-K 结果里的 `uint32` 批量反查回原始 `UUID`（让千万节点空间的 Top-50 查询只需反查 50 个 ID） |
 | **`ApplyDelta` / `SyncSpaceDelta`** | 推送一批在线增删边（支持直接传字符串 `SrcKey`/`DstKey`、边类型、时间戳与 `SeqID`）；或触发 `tidegraphd` 按模板 SQL 主动去 PG 补拉 `seq_id > applied_seq` 的差额增量 |
 | **`QueryContextSubgraph`** | 带 `MinRequiredSeq` 强一致水位校验的防爆窗核心子图提取（自动完成度惩罚局部推流、多锚点推理桥保留、类型位掩码与 `RoaringBitmap` 过滤） |
@@ -117,7 +117,7 @@ tidegraphd join-token
 ## 6.2.3 `Apache Arrow Flight` 列式上传与 22 种远程算子票据
 
 除了 `TideGraphService`，同一条 `tidegraph.Dial` 连接还支持标准 `Apache Arrow Flight`：
-- **`DoPut`（`client.PutEdges` / `client.PutArrowRecords`）**：零 JSON 开销流式上传百万行 Arrow `RecordBatch` 边表（Descriptor 路径传空间名，或传 JSON `{"graph":"tenant:kg","directed":true,"append":true}` 追加增量）。
+- **`DoPut`** 接收 Arrow 批次，描述符可指定 `mode`、`chunk_nodes`、主存和暂存盘上限。拓扑导入逐页处理，每页最多 512 MiB，属性投影和追加按暂存页合计检查同一上限。声明 `expected_rows` 后，在发布前核对输入总行数。响应返回 `disk_scanned`。挂载需要管理员权限，追加仅支持已有且可写的图。
 - **`DoGet`（`client.PageRank` / `PPR` / `BFS` / `SSSP` / `BellmanFord` / `KShortestPaths` / `FindCycle` / `Leiden` / `WCC` / `SCC` / `KCore` / `KTruss` / `MaxFlow` / `MaxWeightMatching` / `GreedyColoring` / `LinkPrediction` / `SteinerTree` / `Betweenness` / `HITS` / `Propagate` / `Subgraph` / `FilterNodes` 或通用列式读取器 `QueryRecordReader`）**：发送 JSON Ticket，直接流式返回 Arrow `RecordBatch` 结果列！
 
 ### Flight `DoGet` Ticket 全算子速查表

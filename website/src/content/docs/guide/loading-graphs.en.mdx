@@ -5,16 +5,22 @@ description: Read and write graphs across CSV/TSV wide tables, in-memory arrays,
 
 TideGraph turns files and columnar memory buffers into a unified `Graph` handle. Picking a loader depends on two questions: **where does your data live today**, and **does the full graph fit in RAM**?
 
+> CSV modes and preflight require the 0.6 development branch. Build the SDK and native library together.
+
 ## 2.1.1 Loader & Format Matrix
 
-| Source & Medium | Eager In-Memory (Fastest) | Out-of-Core (`< 1 MB` Resident) | Best For |
+The default watermark admits up to 80% of the memory budget after system reserves. `preflight_import(path, format="ipc")` reports the estimated peak and available bytes. Keep files immutable for the lifetime of a lazy graph.
+
+| Source & Medium | Full | On demand | Best For |
 | --- | --- | --- | --- |
-| **CSV / TSV tables** | `import_csv` | `scan_csv` | Exported business tables with named columns, timestamps, and optional isolated-vertex files |
-| **PostgreSQL + `pgvector`** | `import_pg` / `load_vectors_pg` | `scan_pg` | Live databases over binary `COPY` without intermediate CSV files (see [2.2 PostgreSQL & pgvector](/en/guide/postgresql)) |
+| **CSV / TSV tables** | `import_csv(mode="full")` | `import_csv(mode="lazy")` | Exported business tables with named columns, timestamps, and optional isolated-vertex files |
+| **PostgreSQL + `pgvector`** | `import_pg` / `load_vectors_pg` | `import_pg(..., mode="lazy")` | Live databases over binary `COPY` without intermediate CSV files (see [2.2 PostgreSQL & pgvector](/en/guide/postgresql)) |
 | **In-memory edges (plain / typed / temporal)** | `import_edges` / `import_typed_edges` / `import_temporal_edges` | — | Edges assembled in code, ontology-typed knowledge graphs, and timestamped event streams |
 | **Arrow / Polars / DuckDB / Pandas** | `import_arrow` / `import_csr` | — | Zero-copy conversion from columnar tables and zero-copy export to NumPy, SciPy, and PyTorch Geometric |
-| **Apache GraphAr (chunked Parquet)** | `import_graphar` / `import_graphar_uri` | `scan_graphar` | Compact archival (`~85%` smaller than CSV), direct `s3://` / `oss://` / `cos://` reads, and DuckDB / Spark interop |
-| **Arrow IPC `mmap`** | `import_ipc_mmap` | `scan_ipc` | Zero-deserialization hot restarts straight from OS virtual memory pages |
+| **Apache GraphAr (chunked Parquet)** | `import_graphar` / `import_graphar_uri` | `import_graphar(..., mode="lazy")` | Compact archival (`~85%` smaller than CSV), direct `s3://` / `oss://` / `cos://` reads, and DuckDB / Spark interop |
+| **Arrow IPC** | `import_ipc` (`full`) | `import_ipc` (`lazy`) | The index scales with node count. Full builds owned CSR. |
+
+Loading mode controls initial residency. On CPU, PageRank streams edges and BFS reads frontier chunks. Leiden, SCC and ERGM require a full CSR. Implicit loading checks the shared budget and live host headroom. Insufficient capacity returns `BudgetExceeded`. Set `TIDEGRAPH_MAX_MATERIALIZE_BYTES` to add an optional per-conversion CSR limit in bytes. Zero forbids implicit loads. Exceeding this explicit limit returns `BackendUnsupported`. Allow separate capacity for algorithm workspaces and device memory. CSV, GraphAr and IPC imports default to `mode="auto"` and accept `full` or `lazy`. Keep IPC snapshots immutable while mounted.
 
 ---
 
@@ -22,7 +28,7 @@ TideGraph turns files and columnar memory buffers into a unified `Graph` handle.
 
 Real CSV exports often carry many columns (`order_id, buyer_id, seller_id, amount, pay_time_ms`), while degree-0 isolated users appear only in a companion `users.csv` file.
 
-Select columns by header name and attach `nodes_csv` to preserve every isolated vertex. For 100 GB CSVs exceeding physical memory, swap `import_csv` for `scan_csv` to partition the table into cached disk buckets within `< 16 MiB` of working memory and mount it in `< 1 MB` of resident RAM.
+Use `tg.preflight_import("orders.csv")` to inspect the input without building a cache. The default `auto` mode checks budgets. A lazy import may read the entire source to index it. Account for the node dictionary, the largest bucket and scratch space.
 
 <Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
 <Tab value="Python">
@@ -32,6 +38,7 @@ import tidegraph as tg
 # 1. Eager named-column CSV import with isolated vertices preserved from users.csv
 g = tg.import_csv(
     "orders.csv",
+    mode="full",
     has_header=True,
     delimiter=",",
     directed=True,
@@ -44,9 +51,10 @@ g = tg.import_csv(
 )
 print("Total users (including isolated):", g.num_nodes, "Edges:", g.num_edges)
 
-# 2. Out-of-core < 1 MB disk-bucketed mount for 100 GB tables
-huge = tg.scan_csv(
+# 2. Lazy CSV
+huge = tg.import_csv(
     "100gb_orders.csv",
+    mode="lazy",
     src_col="buyer_id",
     dst_col="seller_id",
     weight_col="amount",
@@ -67,11 +75,11 @@ fn main() -> tg::Result<()> {
         .with_timestamp_col("pay_time_ms")
         .with_nodes_csv("users.csv", Some("user_id"));
 
-    let g = tg::import_csv_with(Path::new("orders.csv"), &opts)?;
+    let g = tg::import_csv_with(Path::new("orders.csv"), &opts, tg::LoadMode::Auto)?;
     println!("Nodes={}, Edges={}", g.num_nodes(), g.num_edges());
 
     let scan_opts = opts.with_cache_dir("./orders_cache");
-    let huge = tg::scan_csv_with(Path::new("100gb_orders.csv"), &scan_opts)?;
+    let huge = tg::import_csv_with(Path::new("100gb_orders.csv"), &scan_opts, tg::LoadMode::Lazy)?;
     let _sub = huge.subgraph(&[0, 42], 2)?;
     Ok(())
 }
@@ -99,7 +107,8 @@ if err != nil {
 }
 defer g.Close()
 
-huge, err := tidegraph.ScanCSV(ctx, "100gb_orders.csv", opts)
+opts.Mode = "lazy"
+huge, err := tidegraph.ImportCSVWithOptions(ctx, "100gb_orders.csv", opts)
 if err != nil {
 	log.Fatal(err)
 }
@@ -120,7 +129,8 @@ opts.node_col = "user_id";
 opts.cache_dir = "./orders_cache";
 
 auto g = tidegraph::import_csv("orders.csv", opts);
-auto huge = tidegraph::scan_csv("100gb_orders.csv", opts);
+opts.mode = "lazy";
+auto huge = tidegraph::import_csv("100gb_orders.csv", opts);
 ```
 </Tab>
 </Tabs>
@@ -225,7 +235,7 @@ tidegraph::ArrowCsr arrow_csr = g.export_arrow_csr();
 
 ## 2.1.4 GraphAr, Cloud Object Storage & IPC mmap
 
-For durable archival, S3/OSS/COS object-store sharing, or sub-millisecond restarts, use **Apache GraphAr** (`export_graphar`, `import_graphar`, `scan_graphar`, `import_graphar_uri`) or **64B-aligned Arrow IPC** (`export_ipc`, `import_ipc_mmap`, `scan_ipc`).
+Use `import_graphar` for local partitioned archives and `import_ipc` for TG IPC prefixes. Both support `mode="auto"`, `"full"` or `"lazy"`. Remote object stores use `import_graphar_uri`.
 
 <Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
 <Tab value="Python">
@@ -235,12 +245,12 @@ import tidegraph as tg
 g = tg.import_edges([(0, 1, 1.0), (1, 2, 0.8)], directed=True, num_nodes=3)
 
 g.export_graphar("./archive.graphar", chunk_nodes=250_000)
-g_mem = tg.import_graphar("./archive.graphar")
-g_ooc = tg.scan_graphar("./archive.graphar")
+g_mem = tg.import_graphar("./archive.graphar", mode="full")
+g_ooc = tg.import_graphar("./archive.graphar", mode="lazy")
 # g_s3 = tg.import_graphar_uri("s3://my-bucket/graphs/archive.graphar")
 
 g.export_ipc("./hot_snapshot/network")
-g_fast = tg.import_ipc_mmap("./hot_snapshot/network")
+g_fast = tg.import_ipc("./hot_snapshot/network", mode="full")
 ```
 </Tab>
 <Tab value="Rust">
@@ -252,11 +262,11 @@ fn main() -> tg::Result<()> {
     let g = tg::import_edges(Some(3), &[(0, 1, 1.0), (1, 2, 0.8)], true)?;
 
     g.export_graphar(Path::new("./archive.graphar"), 250_000)?;
-    let _g_mem = tg::import_graphar(Path::new("./archive.graphar"))?;
-    let _g_ooc = tg::scan_graphar(Path::new("./archive.graphar"))?;
+    let _g_mem = tg::import_graphar(Path::new("./archive.graphar"), tg::LoadMode::Full)?;
+    let _g_ooc = tg::import_graphar(Path::new("./archive.graphar"), tg::LoadMode::Lazy)?;
 
     g.export_ipc(Path::new("./hot_snapshot/network"))?;
-    let _g_fast = tg::import_ipc_mmap(Path::new("./hot_snapshot/network"))?;
+    let _g_fast = tg::import_ipc(Path::new("./hot_snapshot/network"), tg::DEFAULT_IPC_CHUNK_NODES, tg::LoadMode::Full)?;
     Ok(())
 }
 ```
@@ -265,21 +275,21 @@ fn main() -> tg::Result<()> {
 ```go
 ctx := context.Background()
 _ = g.ExportGraphAr(ctx, "./archive.graphar", 250_000)
-gOOC, _ := tidegraph.ScanGraphAr(ctx, "./archive.graphar")
+gOOC, _ := tidegraph.ImportGraphAr(ctx, "./archive.graphar", tidegraph.CatalogOptions{Mode: "lazy"})
 defer gOOC.Close()
 
 _ = g.ExportIPC(ctx, "./hot_snapshot/network")
-gFast, _ := tidegraph.ImportIPCMmap(ctx, "./hot_snapshot/network")
+gFast, _ := tidegraph.ImportIPC(ctx, "./hot_snapshot/network", tidegraph.CatalogOptions{Mode: "full"})
 defer gFast.Close()
 ```
 </Tab>
 <Tab value="C++20">
 ```cpp
 g.export_graphar("./archive.graphar", 250000);
-auto g_ooc = tidegraph::scan_graphar("./archive.graphar");
+auto g_ooc = tidegraph::import_graphar("./archive.graphar", {.mode = "lazy"});
 
 g.export_ipc("./hot_snapshot/network");
-auto g_fast = tidegraph::import_ipc_mmap("./hot_snapshot/network");
+auto g_fast = tidegraph::import_ipc("./hot_snapshot/network", {.mode = "full"});
 ```
 </Tab>
 </Tabs>

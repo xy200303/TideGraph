@@ -104,7 +104,7 @@ Defined in [`proto/tidegraph/v1/tidegraph.proto`](https://github.com/xy200303/Ti
 | --- | --- |
 | **`PingService` / `Healthz` / `Metrics`** | Inspect server version, active engine, capabilities, and spaces visible to the caller's token; `Healthz` queries `/readyz`, `Metrics` fetches Prometheus `/metrics` |
 | **`CreateToken` / `ListTokens` / `RevokeToken`** | Master-token-only online scoped API key management (`read`/`write`/`admin` + `SpacePatterns` globs such as `["tenant_a:*"]`) |
-| **`MountSpace`** | Mount or replace a multi-tenant graph space. `Format` accepts in-memory `"empty"`, `"edges"`, `"csv"`, `"graphar"`, `"graphar_uri"` (S3/OSS/COS), `"ipc"`, `"pg"`, plus `< 1 MB` out-of-core `"scan_csv"`, `"scan_graphar"`, `"scan_ipc"`, `"scan_pg"` |
+| **`MountSpace`** | `csv`, `graphar`, `ipc` and `pg` accept `Mode` of `auto` (default), `full` or `lazy`. `TimestampCol` is CSV-only. `ChunkNodes` sets the IPC or PostgreSQL window. Inspect `DiskScanned` in the reply. Node type overlays and PG delta sync require full mode. Other formats include `empty`, `edges` and `graphar_uri`. |
 | **`InternSpaceNodes` / `ResolveSpaceNodes`** | Batch-map external string UUIDs to dense `0..N-1` `uint32` IDs inside `space_id`, or batch-resolve Top-K `uint32` IDs back to external UUID strings in `O(K)` |
 | **`ApplyDelta` / `SyncSpaceDelta`** | Push live typed/temporal edge upserts and tombstones (accepting either numeric IDs or external string keys) and advance `applied_seq`; or pull `seq_id > applied_seq` rows directly from PostgreSQL |
 | **`QueryContextSubgraph`** | Bounded GraphRAG core subgraph retrieval with `MinRequiredSeq` Read-Your-Writes enforcement, hub damping, Steiner bridges, 64-bit ontology masks, and `RoaringBitmap` masks |
@@ -117,7 +117,7 @@ Defined in [`proto/tidegraph/v1/tidegraph.proto`](https://github.com/xy200303/Ti
 ## 6.2.3 `Apache Arrow Flight` Streams & All 22 `DoGet` Operator Tickets
 
 Over the exact same `tidegraph.Dial` connection pool:
-- **`DoPut` (`client.PutEdges` / `client.PutArrowRecords`)**: streams Arrow `RecordBatch` edge tables directly into `SpaceManager` (pass space name as Flight path, or JSON `{"graph":"tenant:kg","directed":true,"append":true}` for incremental delta appends).
+- **`DoPut`** accepts Arrow batches and a descriptor with `mode`, `chunk_nodes` and memory or scratch limits. Topology imports process one page at a time with a 512 MiB decoded page limit. Property projection and append share the same cap across all retained pages. The server checks `expected_rows` when supplied before publication and returns `disk_scanned`. Mounting requires admin permission. Append only targets a writable existing graph.
 - **`DoGet` (`client.PageRank`, `PPR`, `BFS`, `SSSP`, `BellmanFord`, `KShortestPaths`, `FindCycle`, `Leiden`, `WCC`, `SCC`, `KCore`, `KTruss`, `MaxFlow`, `MaxWeightMatching`, `GreedyColoring`, `LinkPrediction`, `SteinerTree`, `Betweenness`, `HITS`, `Propagate`, `Subgraph`, `FilterNodes`, or raw `QueryRecordReader`)**: executes graph operators and streams back columnar Arrow `RecordBatch` results.
 
 ### Flight `DoGet` Ticket Reference

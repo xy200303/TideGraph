@@ -113,7 +113,7 @@ fn main() -> tg::Result<()> {
 <Tab value="Go">
 ```go
 ctx := context.Background()
-nodesJSON := `{"num_nodes":3,"columns":{"city":[1,1,2],"ts_ms":[1000,1120,1050]}}`
+nodesJSON := `{"num_nodes":3,"i64_cols":[["city",[1,1,2]],["ts_ms",[1000,1120,1050]]]}`
 specJSON := `{
   "blocking": {"kind": "bucket_by", "col": "city"},
   "where_expr": {
@@ -125,13 +125,15 @@ specJSON := `{
     }},
     "rhs": {"op": "const", "val": 500.0}
   },
+  "ir_version": 1,
   "weight_expr": {"op": "const", "val": 1.0},
   "direction": "forward",
   "top_k": 16,
   "threshold_tau": 0.0
 }`
 
-g, err := tidegraph.BuildFromKernelJSON(ctx, nodesJSON, specJSON, tidegraph.EngineAuto)
+opts := tidegraph.RuleBuildOptions{Engine: tidegraph.EngineAuto}
+g, err := tidegraph.BuildFromKernelJSON(ctx, nodesJSON, specJSON, opts)
 if err != nil {
 	log.Fatal(err)
 }
@@ -141,16 +143,19 @@ defer g.Close()
 <Tab value="C++20">
 ```cpp
 TgGraph* raw = nullptr;
-tidegraph::check_status(tg_build_from_kernel_json(
+tidegraph::check_status(tg_build_edges_json(
     nodes_json.c_str(),
     spec_json.c_str(),
     TG_ENGINE_AUTO,
+    nullptr, nullptr,
     &raw
 ));
 tidegraph::Graph g(raw);
 ```
 </Tab>
 </Tabs>
+
+For a disk-backed graph, pass a new output path as `out_dir` and optionally a separate `work_dir` for checkpoints. Go uses `RuleBuildOptions.OutDir` and `WorkDir`. C and C++ take the two paths after the engine. CPU builds stream directed Top-K rows using all pairs, buckets, or windows. Input columns and the bucket or window index remain resident.
 
 ---
 

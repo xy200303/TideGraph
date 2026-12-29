@@ -46,7 +46,7 @@ TideGraph 在 `crates/analytics-cpu/src/ergm.rs` 中完全基于 64 字节对齐
 
 ![ERGM 双精度真值对齐、Raftery 负采样收敛与 10 万节点扩展实测](/benchmarks/figures/fig11_ergm_accuracy_and_scaling.svg)
 
-在 `AMD Ryzen 7 H 255`（8 核 16 线程 Zen 4，48 GB DDR5，Windows 11，Rust `--release`）上的实测结果（复现脚本 `cargo run --release --example ergm_eval`）：
+在 `AMD Ryzen 7 H 255`（8 核 16 线程 Zen 4，48 GB DDR5，Windows 11，Rust `--release`）上的实测结果（复现脚本 `cargo run --manifest-path benchmarks/Cargo.toml --release --locked --example ergm_eval`）：
 
 - **双精度解析真值对齐**：在 16 节点佛罗伦萨家族联姻网（5 项弯曲 `GWESP + GWDegree + NodeMatch + AbsDiff`）与 18 节点有向多模体网络（7 项 `Mutual + OTP-GWESP + CyclicTriads`）上，`exact_mple` 与暴力全图枚举 `f64` 真值的最大系数偏差分别为 **`2.29 × 10⁻¹⁴`**（耗时 `0.43 ms`）与 **`7.77 × 10⁻¹⁵`**（耗时 `1.13 ms`）。
 - **`2¹⁰ = 1,024` 全图精确配分函数校验**：在 `N = 5` 可穷举全部 `1,024` 张无向图的基准上，TNT 采样分布与真实玻尔兹曼分布最大标准分偏差 `|Z| = 0.91`；8 链并行 `mcmc_mle` 与精确解析 MLE 的最大参数偏差为 `0.0294`，收敛诊断 `max |t_ratio| = 0.0550`，桥接对数似然误差仅 `0.0486`（耗时 `37.67 ms`）。
@@ -60,8 +60,8 @@ TideGraph 在 `crates/analytics-cpu/src/ergm.rs` 中完全基于 64 字节对齐
 
 | 模式（`method_used`） | 触发参数 | 求解机制与标准误来源 | 适用规模与选型建议 |
 | --- | --- | --- | --- |
-| **`exact_mple`** | `method="mple", neg_sample_ratio=0`（或 `method="auto"` 且总点对 `<= 500,000`） | 遍历全部 `D` 个有向/无向点对精确求值 `Δg(y)_ij`，用 `f64` 阻尼 Newton-Raphson 求极大复合伪似然。默认返回伪似然逆海森标准误；设 `bootstrap_reps >= 2` 时启用并行顶点簇自助法重采样标准误 | 适合 **`N <= 2,000`** 的中小网络快速建模、探索变量组合，或与 R `ergm(..., estimate="MPLE")` 做严格数值对齐 |
-| **`sampled_mple`** | `method="mple", neg_sample_ratio=m`（`m > 0`，或 `method="auto"` 大图默认 `m=10`） | 保留 `100%` 观测正边（权重 `1`），均匀无放回抽取 `M = m · \|E\|` 个空点对并赋予 **Raftery Horvitz-Thompson 逆概率权重 `N_0 / M`**，输出 Huber-White 三明治稳健协方差 `H⁻¹ J H⁻¹` | 适合 **`N = 2,000 ~ 10,000,000`** 的大规模稀疏图。逆概率加权消除了传统未加权偏移在模型误设下的斜率偏差；采样点对超 200 万时自动切入零矩阵流式正规方程 |
+| **`exact_mple`** | `method="mple", neg_sample_ratio=0` | 遍历全部 `D` 个有向/无向点对精确求值 `Δg(y)_ij`，用 `f64` 阻尼 Newton-Raphson 求极大复合伪似然。默认返回伪似然逆海森标准误；设 `bootstrap_reps >= 2` 时启用并行顶点簇自助法重采样标准误 | 适合 **`N <= 2,000`** 的中小网络快速建模、探索变量组合，或与 R `ergm(..., estimate="MPLE")` 做严格数值对齐 |
+| **`sampled_mple`** | `method="mple", neg_sample_ratio=m` | 当 `m > 0` 时保留观测边，无放回抽取至多 `m × max(简单图边数, 16)` 个非边，以入样概率的倒数加权。 | 若覆盖全部非边，结果标记为 `exact_mple`。 |
 | **`mcmc_mle`** | `method="mcmc_mle"` | 先用 MPLE 热启动，再并行运行多条细致平衡 **TNT 马尔可夫链**，经 Hummel 部分步长 Geyer-Thompson 随机近似逼近真实极大似然，并用 MCMC Fisher 信息阵给出渐近标准误、通过 5 点路径桥接估算对数似然 | 适合 **`N <= 5,000`**、论文发表级或强传递闭合小网络的严谨极大似然推断。返回每项 `mcmc_t_ratio` 与退化告警 `degeneracy_warning` |
 
 ### 实战建模四条经验法则
@@ -107,8 +107,8 @@ TideGraph 在 `crates/analytics-cpu/src/ergm.rs` 中完全基于 64 字节对齐
 | 参数名 | 类型与默认值 | 约束与用途说明 |
 | --- | --- | --- |
 | `terms` | `list[str \| dict]`（必填） | 至少包含 1 个统计项，按传入顺序输出对应参数估计；外部 `values` 数组长度必须等于 `g.num_nodes` |
-| `method` | `"auto"`（可选 `"mple"` / `"mcmc_mle"`） | `"auto"` 在总点对 `<= 500,000` 时走 `exact_mple`，否则走 `sampled_mple` |
-| `neg_sample_ratio` | `int = 10` | 仅对 `MPLE` 生效：`0` 强制扫描 `100%` 点对（`exact_mple`）；`> 0` 按 `m : 1` 抽取负点对并启用 Raftery 逆概率加权（`sampled_mple`） |
+| `method` | 必填 | 选择 `"mple"` 或 `"mcmc_mle"`。 |
+| `neg_sample_ratio` | `int = 0` | 0 枚举全部节点对。正数允许 MPLE 抽样，含 MCMC-MLE 的 MPLE 初值。 |
 | `bootstrap_reps` | `int = 0` | 设为 `>= 2`（推荐 `50 ~ 200`）时，在 `MPLE` 收敛后执行并行顶点簇 Bootstrap 重采样以修正点对依赖带来的标准误偏小问题 |
 | `max_iters` / `tol` | `50` / `1e-7` | 阻尼 Newton-Raphson（IRLS）最大迭代步数与参数无穷范数收敛阈值 |
 | `l2_penalty` | `float = 0.0` | 可选岭正则惩罚系数（`>= 0.0`），用于抑制完全分离协变量发散 |
@@ -223,8 +223,7 @@ fn main() -> tg::Result<()> {
         ErgmTerm::Gwesp { decay: 0.5 },
         ErgmTerm::NodeMatch { name: Some("faction".into()), values: None },
     ];
-    let mut opts = ErgmFitOpts::new(terms.clone());
-    opts.method = ErgmMethod::Mple;
+    let mut opts = ErgmFitOpts::new(terms.clone(), ErgmMethod::Mple);
     opts.neg_sample_ratio = 0;
     opts.bootstrap_reps = 100;
 

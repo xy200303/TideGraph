@@ -244,27 +244,27 @@ Real-world graph systems fail far more often on malformed inputs, degenerate ver
 
 ```bash
 # 1. CPU / GPU / Distributed throughput & memory benchmarks + 9 vector performance charts
-cargo run --release --locked -p tidegraph --features gpu --example competitor_bench -- ./bench_tmp
+cargo run --manifest-path benchmarks/Cargo.toml --release --locked --features gpu --example competitor_bench -- ./bench_tmp
 python benchmarks/competitor_bench.py ./bench_tmp
 python benchmarks/make_figs_report.py
 
 # 2. Three-track IEEE-754 float64 accuracy suite + 8 vector charts
-cargo run --release --locked -p tidegraph --features gpu --example accuracy_eval
+cargo run --manifest-path benchmarks/Cargo.toml --release --locked --features gpu --example accuracy_eval
 python benchmarks/accuracy_eval.py
 python benchmarks/make_figs_accuracy.py
 
 # 3. 134-test dirty-data, extreme boundary, 8 pathological topologies & online MVCC suite + 4 vector charts
-cargo run --release --locked -p tidegraph --features gpu,flight,redb,object-store,postgres --example robustness_eval
+cargo run --manifest-path benchmarks/Cargo.toml --release --locked --features gpu,flight,redb,object-store,postgres --example robustness_eval
 python benchmarks/make_figs_robustness.py
 
 # 4. Native CSR mathematical parity vs rustworkx-core / petgraph (11 suites) & same-process Release benchmark
 cargo test --locked -p tidegraph --test rustworkx_parity
-cargo run --release --locked -p tidegraph --example rustworkx_head_to_head
+cargo run --manifest-path benchmarks/Cargo.toml --release --locked --example rustworkx_head_to_head
 python benchmarks/make_fig_native_csr.py
 
 # 5. Native 64B-CSR ERGM ground-truth parity (15 terms + 1,024-graph partition function) & 100K-node (5B-dyad) benchmark
 cargo test --locked -p tidegraph --test ergm_parity
-cargo run --release --locked -p tidegraph --example ergm_eval
+cargo run --manifest-path benchmarks/Cargo.toml --release --locked --example ergm_eval
 python benchmarks/make_fig_ergm.py
 
 # 6. Compile complete v0.5.5 technical report PDF (XeLaTeX)

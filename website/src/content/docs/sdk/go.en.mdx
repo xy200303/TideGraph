@@ -55,7 +55,7 @@ revoked, err := client.RevokeToken(ctx, issued.Info.ID)
 // Space lifecycle: mount, list, compact, hibernate, unmount
 info, err := client.MountSpace(ctx, tidegraph.MountSpaceRequest{
     SpaceID:              "acme:kg",
-    Format:               "pg", // "empty"|"edges"|"csv"|"graphar"|"graphar_uri"|"ipc"|"pg"|"scan_csv"|"scan_graphar"|"scan_ipc"|"scan_pg"
+    Format:               "pg", // "empty"|"edges"|"csv"|"graphar"|"graphar_uri"|"ipc"|"pg"
     DSN:                  readDSN,
     Query:                "SELECT src_id, dst_id, weight FROM kg_edges WHERE tenant_id='acme'",
     Directed:             true,
@@ -103,12 +103,32 @@ causalSub, err := client.QueryCausalSubgraph(ctx, tidegraph.CausalSubgraphReques
 pipeOut, err := client.RunPGPipeline(ctx, tidegraph.RunPGPipelineRequest{...})
 ```
 
+### Removing a single parallel edge
+
+Here `resolveIDs` is an application function returning an Arrow reader with a single identity. The method borrows the reader until it returns. Use `EdgeSeqIDCol` when uploading the original graph.
+
+```go
+parent, err := client.EditSnapshot(ctx, "demo")
+if err != nil { return err }
+reader, err := resolveIDs(parent)
+if err != nil { return err }
+defer reader.Release()
+_, err = client.RemoveEdgesByID(ctx, parent, reader, tidegraph.EdgeRemovalOptions{
+    SeqID: parent.AppliedSeq + 1, ExpectedRows: 1,
+})
+return err
+```
+
+Only a business writer for this space can request an edit revision or remove edges. Resolve IDs against the returned revision. Supply non-null `src` (UInt32), `dst` (UInt32), `edge_seq_id` (Int64), in order. Specify each undirected occurrence once. Read-only disk catalogs reject edits. After a conflict, resolve IDs again. After a timeout, verify the outcome before retrying.
+
 ### C. `Apache Arrow Flight` Streams & 24 Remote Analytics Operators
 
 ```go
 // DoPut columnar edge ingestion
 info, err := client.PutEdges(ctx, "acme:kg", edges, /*directed=*/true, /*appendDelta=*/false)
-info, err = client.PutArrowRecords(ctx, "acme:kg", records, /*directed=*/true, /*appendDelta=*/true)
+info, err = client.PutArrowRecords(ctx, "acme:kg", tidegraph.ArrowImportOptions{Directed: true, Append: true}, schema, records)
+// Release the borrowed reader after return. Count rows before undirected expansion.
+info, err = client.PutArrowReader(ctx, "acme:next", tidegraph.ArrowImportOptions{Mode: "lazy"}, reader, expectedRows)
 
 // DoGet 24 typed operator wrappers (including string-key PPRByKeys / BFSByKey / SSSPByKey / SubgraphByKeys, RoaringMask & MinRequiredSeq)
 scores, err := client.PageRank(ctx, "acme:kg", tidegraph.FlightPageRankOptions{Alpha: 0.85, TopK: 50, RoaringMask: mask})
@@ -149,8 +169,20 @@ nodeIDs, err := tidegraph.DecodeRoaring(maskBytes)
 
 ## 7.3.3 Mode B: In-Process `cgo` (`-tags tidegraph_cgo`) Reference
 
+Use a nonzero sequence ID unique within the endpoint pair. Supply one orientation of an undirected edge. Invalid targets reject the whole batch. Disk compaction writes a fresh IPC prefix and switches only this handle. Keep the original files for existing readers. Use non-null Arrow columns in order `src: uint32`, `dst: uint32`, `edge_seq_id: int64`. Keep the schema and release the array only if its release callback remains set on return.
+
+Local Top-K builds keep `directed` choices by default. `union` keeps a pair if either endpoint selects the other, so a hub can exceed K neighbors. `mutual` requires both endpoints. Both undirected modes use the higher score for each pair. Flight workers accept only directed output.
+
+`vectors.BuildCosineKNN(ctx, tidegraph.BuildOptions{TopK: 4, Threshold: 0.45, Neighbors: "mutual"})`
+
 Every long-running method takes `ctx context.Context` first; every native handle (`*Graph`, `*FeatureSet`, `*VectorSet`, `*ImplicitGraph`, `*MetaStore`) implements idempotent `Close() error`.
 
-- **Package-level loaders & controls**: `Version()`, `SetEngine(Engine)`, `SetEngineByName(name)`, `CurrentEngineName()`, `ResetEngine()`, `ListBackendsJSON()`, `ConnectCluster(peers, name)`, `HasPostgresBackend()`, `HasRedbBackend()`, `HasObjectStoreBackend()`, `ImportCSV`, `ImportCSVWithOptions`, `ScanCSV`, `ImportPG`, `ImportPGWithOptions`, `ScanPG`, `ScanPGWithOptions`, `ImportGraphAr`, `ImportGraphArURI`, `ScanGraphAr`, `ImportIPCMmap`, `ScanIPC`, `ImportEdges`, `ImportTemporalEdges`, `ImportTypedEdges`, `ImportCSR`, `ImportArrowBatch`, `LoadFeaturesCSV`, `LoadFeaturesCSVWithOptions`, `ScanFeaturesCSV`, `LoadFeaturesParquet`, `EncodeFeaturesCSR`, `LoadVectors`, `LoadVectorsPG`, `BuildFromKernelJSON`, `NewImplicitGraph`, `OpenMetaStore`, `CompactToIPC`, `ExportPG`, `ExportNodeScoresPG`, `ExportNodeLabelsPG`.
-- **`(*Graph)` methods**: `IsDiskScanned`, `Degree`, `HasEdge`, `Neighbors`, `NodeNames`, `DegreeHistogram`, `Subgraph`, `InducedSubgraph`, `FilterEdges`, `FilterTimeWindow`, `Transpose`, `AddEdges`, `AddTemporalEdges`, `AddTypedEdges`, `SetNodeTypes`, `RemoveEdges`, `PendingDeltaEdges`, `Compact`, `CompactToIPC`, `FilterNodesRoaring`, `SubgraphRoaring`, `BFSRoaring`, `PageRankRoaring`, `PPRRoaring`, `LeidenRoaring`, `ContextSubgraphJSON`, `CausalSubgraphJSON`, `DegreeCentrality`, `EigenvectorCentrality`, `KatzCentrality`, `PageRank`, `PPR`, `HITS`, `BetweennessCentrality`, `ClosenessCentrality`, `HarmonicCentrality`, `BFS`, `SSSP`, `BellmanFord`, `AStar`, `KShortestPaths`, `WCC`, `SCC`, `Toposort`, `FindCycle`, `MST`, `SteinerTree`, `ArticulationPoints`, `Bridges`, `Leiden`, `Louvain`, `LPA`, `KCore`, `KTruss`, `Triangles`, `ClusteringCoefficient`, `MaxFlow`, `MaxWeightMatching`, `GreedyColoring`, `LinkPrediction`, `ERGMFit`, `ERGMGof`, `ERGMSimulate`, `MapEdgesKernelJSON`, `PropagateJSON`, `LayoutForceAtlas2`, `ExportCSV`, `ExportGraphAr`, `ExportIPC`, `ExportPG`, `ExportNodeScoresPG`, `ExportNodeLabelsPG`, `ExportArrowCSR`, `ExportHTML`, `Close`.
+- **Package-level loaders & controls**: `Version()`, `SetEngine(Engine)`, `SetEngineByName(name)`, `CurrentEngineName()`, `ResetEngine()`, `ListBackendsJSON()`, `ConnectCluster(peers, name)`, `HasPostgresBackend()`, `HasRedbBackend()`, `HasObjectStoreBackend()`, `ImportCSV`, `ImportCSVWithOptions`, `PreflightCSV`, `ImportPG`, `ImportPGWithOptions`, `PreflightPG`, `ImportGraphAr`, `ImportGraphArURI`, `ImportIPC`, `PreflightCatalogJSON`, `ImportEdges`, `ImportTemporalEdges`, `ImportTypedEdges`, `ImportCSR`, `ImportArrowBatch`, `LoadFeaturesCSV`, `LoadFeaturesParquet`, `EncodeFeaturesCSR`, `LoadVectors`, `LoadVectorsPG`, `BuildFromKernelJSON`, `NewImplicitGraph`, `OpenMetaStore`, `CompactToIPC`, `ExportPG`, `ExportNodeScoresPG`, `ExportNodeLabelsPG`.
+- **`(*Graph)` methods**: `IsDiskScanned`, `Degree`, `HasEdge`, `Neighbors`, `NodeNames`, `DegreeHistogram`, `Subgraph`, `InducedSubgraph`, `FilterEdges`, `FilterTimeWindow`, `Transpose`, `AddEdges`, `AddTemporalEdges`, `AddTypedEdges`, `SetNodeTypes`, `RemoveEdges`, `RemoveEdgesByID(ctx, array, schema)`, `CompactDisk(ctx, path)`, `PendingDeltaEdges`, `Compact`, `CompactToIPC`, `FilterNodesRoaring`, `SubgraphRoaring`, `BFSRoaring`, `PageRankRoaring`, `PPRRoaring`, `LeidenRoaring`, `ContextSubgraphJSON`, `CausalSubgraphJSON`, `DegreeCentrality`, `EigenvectorCentrality`, `KatzCentrality`, `PageRank`, `PPR`, `HITS`, `BetweennessCentrality`, `ClosenessCentrality`, `HarmonicCentrality`, `BFS`, `SSSP`, `BellmanFord`, `AStar`, `KShortestPaths`, `WCC`, `SCC`, `Toposort`, `FindCycle`, `ExplainMSTJSON(ctx, engine, algorithm)`, `MST(ctx, engine, algorithm)`, `MSTWithReport(ctx, engine, algorithm)`, `SteinerTree`, `ArticulationPoints`, `Bridges`, `Leiden`, `Louvain`, `LPA`, `KCore`, `KTruss`, `Triangles`, `ClusteringCoefficient`, `MaxFlow`, `MaxWeightMatching`, `GreedyColoring`, `LinkPrediction`, `ERGMFit`, `ERGMGof`, `ERGMSimulate`, `MapEdgesKernelJSON`, `PropagateJSON`, `LayoutForceAtlas2`, `ExportCSV`, `ExportGraphAr`, `ExportIPC`, `ExportPG`, `ExportNodeScoresPG`, `ExportNodeLabelsPG`, `ExportArrowCSR`, `ExportHTML`, `Close`.
 - **`(*MetaStore)` methods**: `InternNodes`, `InternSpaceNodes`, `ResolveSpaceNodes`, `LookupID`, `LookupKey`, `NumNodes`, `SetWatermark`, `GetWatermark`, `Close`.
+
+### Local CPU weak components in batches
+
+WCC ignores direction. Components are numbered from zero in order of their smallest node ID. After traversal, each batch contains up to 1,024 consecutive labels in node order. Lazy graphs can page the label column to scratch storage.
+
+Locally, `g.ExplainWCCBatches(ctx, tidegraph.EngineCPU, opts)` returns the plan. `g.WCCBatches(ctx, tidegraph.EngineCPU, opts, visit)` takes a `func(first int, labels []uint32) error` visitor. The borrowed slice expires when the visitor returns. Flight `client.WCC` returns the complete result.

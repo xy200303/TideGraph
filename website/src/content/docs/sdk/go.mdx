@@ -56,7 +56,7 @@ revoked, err := client.RevokeToken(ctx, issued.Info.ID)
 // 图空间挂载、列表、归并、休眠与卸载
 info, err := client.MountSpace(ctx, tidegraph.MountSpaceRequest{
     SpaceID:              "acme:kg",
-    Format:               "pg", // "empty"|"edges"|"csv"|"graphar"|"graphar_uri"|"ipc"|"pg"|"scan_csv"|"scan_graphar"|"scan_ipc"|"scan_pg"
+    Format:               "pg", // "empty"|"edges"|"csv"|"graphar"|"graphar_uri"|"ipc"|"pg"
     DSN:                  readDSN,
     Query:                "SELECT src_id, dst_id, weight FROM kg_edges WHERE tenant_id='acme'",
     Directed:             true,
@@ -104,12 +104,32 @@ causalSub, err := client.QueryCausalSubgraph(ctx, tidegraph.CausalSubgraphReques
 pipeOut, err := client.RunPGPipeline(ctx, tidegraph.RunPGPipelineRequest{...})
 ```
 
+### 按标识删除一条平行边
+
+示例中的 `resolveIDs` 是应用提供的函数，返回含一条边标识的 Arrow 读取器。调用方在方法返回后释放读取器。导入原图时用 `EdgeSeqIDCol` 指明标识列。
+
+```go
+parent, err := client.EditSnapshot(ctx, "demo")
+if err != nil { return err }
+reader, err := resolveIDs(parent)
+if err != nil { return err }
+defer reader.Release()
+_, err = client.RemoveEdgesByID(ctx, parent, reader, tidegraph.EdgeRemovalOptions{
+    SeqID: parent.AppliedSeq + 1, ExpectedRows: 1,
+})
+return err
+```
+
+查询写入版本和删除都要求目标空间的业务写权限。按返回的版本解析 ID。三列依次为 `src`（UInt32）、`dst`（UInt32）、`edge_seq_id`（Int64），不可含空值。无向边只提交一次。只读磁盘目录拒绝修改。冲突后要重新解析 ID，超时后先核对写入结果。
+
 ### 3. `Apache Arrow Flight` 列式边上传与 24 种远程图分析算子
 
 ```go
 // DoPut 列式流上传边切片或原生 arrow.Record
 info, err := client.PutEdges(ctx, "acme:kg", edges, /*directed=*/true, /*appendDelta=*/false)
-info, err = client.PutArrowRecords(ctx, "acme:kg", records, /*directed=*/true, /*appendDelta=*/true)
+info, err = client.PutArrowRecords(ctx, "acme:kg", tidegraph.ArrowImportOptions{Directed: true, Append: true}, schema, records)
+// 逐页上传。调用方负责释放 reader。总行数按无向展开前的输入计算。
+info, err = client.PutArrowReader(ctx, "acme:next", tidegraph.ArrowImportOptions{Mode: "lazy"}, reader, expectedRows)
 
 // DoGet 24 种内置封装算子（支持直接传业务字符串 ID 如 PPRByKeys / BFSByKey / SSSPByKey / SubgraphByKeys，以及 RoaringMask 与 MinRequiredSeq）
 scores, err := client.PageRank(ctx, "acme:kg", tidegraph.FlightPageRankOptions{Alpha: 0.85, TopK: 50, RoaringMask: mask})
@@ -150,8 +170,20 @@ nodeIDs, err := tidegraph.DecodeRoaring(maskBytes)
 
 ## 7.3.3 模式 B：进程内 cgo 模式（`-tags tidegraph_cgo`）完整方法表
 
+按标识删除要求来源序号在端点对内唯一且非零。无向边只传一个方向。任一目标无效则整批拒绝。磁盘压实需使用新的 IPC 前缀，只切换当前句柄。旧文件需保留到所有读者释放。 按顺序传入非空 Arrow 列 `src: uint32`、`dst: uint32`、`edge_seq_id: int64`。调用方持有 schema，返回后仅在数组的 `release` 非空时释放数组。
+
+本地相似度构图默认保留 `directed` 有向选择。`union` 保留任一端选中的边，热点节点的度可超过 K。`mutual` 只保留双方互选的边。两种无向模式都取双向分数的较大值。跨机 Flight 仅支持有向输出。
+
+`vectors.BuildCosineKNN(ctx, tidegraph.BuildOptions{TopK: 4, Threshold: 0.45, Neighbors: "mutual"})`
+
 进程内模式下所有长耗时方法首参数均为 `ctx context.Context`，支持在启动原生计算前响应超时取消；所有持有原生内存的对象（`*Graph`、`*FeatureSet`、`*VectorSet`、`*ImplicitGraph`、`*MetaStore`）均实现幂等 `Close() error`。
 
-- **顶层加载与引擎函数**：`Version()`、`SetEngine(Engine)`、`SetEngineByName(name)`、`CurrentEngineName()`、`ResetEngine()`、`ListBackendsJSON()`、`ConnectCluster(peers, name)`、`HasPostgresBackend()`、`HasRedbBackend()`、`HasObjectStoreBackend()`、`ImportCSV`、`ImportCSVWithOptions`、`ScanCSV`、`ImportPG`、`ImportPGWithOptions`、`ScanPG`、`ScanPGWithOptions`、`ImportGraphAr`、`ImportGraphArURI`、`ScanGraphAr`、`ImportIPCMmap`、`ScanIPC`、`ImportEdges`、`ImportTemporalEdges`、`ImportTypedEdges`、`ImportCSR`、`ImportArrowBatch`、`LoadFeaturesCSV`、`LoadFeaturesCSVWithOptions`、`ScanFeaturesCSV`、`LoadFeaturesParquet`、`EncodeFeaturesCSR`、`LoadVectors`、`LoadVectorsPG`、`BuildFromKernelJSON`、`NewImplicitGraph`、`OpenMetaStore`、`CompactToIPC`、`ExportPG`、`ExportNodeScoresPG`、`ExportNodeLabelsPG`。
-- **`(*Graph)` 方法**：`IsDiskScanned`、`Degree`、`HasEdge`、`Neighbors`、`NodeNames`、`DegreeHistogram`、`Subgraph`、`InducedSubgraph`、`FilterEdges`、`FilterTimeWindow`、`Transpose`、`AddEdges`、`AddTemporalEdges`、`AddTypedEdges`、`SetNodeTypes`、`RemoveEdges`、`PendingDeltaEdges`、`Compact`、`CompactToIPC`、`FilterNodesRoaring`、`SubgraphRoaring`、`BFSRoaring`、`PageRankRoaring`、`PPRRoaring`、`LeidenRoaring`、`ContextSubgraphJSON`、`CausalSubgraphJSON`、`DegreeCentrality`、`EigenvectorCentrality`、`KatzCentrality`、`PageRank`、`PPR`、`HITS`、`BetweennessCentrality`、`ClosenessCentrality`、`HarmonicCentrality`、`BFS`、`SSSP`、`BellmanFord`、`AStar`、`KShortestPaths`、`WCC`、`SCC`、`Toposort`、`FindCycle`、`MST`、`SteinerTree`、`ArticulationPoints`、`Bridges`、`Leiden`、`Louvain`、`LPA`、`KCore`、`KTruss`、`Triangles`、`ClusteringCoefficient`、`MaxFlow`、`MaxWeightMatching`、`GreedyColoring`、`LinkPrediction`、`ERGMFit`、`ERGMGof`、`ERGMSimulate`、`MapEdgesKernelJSON`、`PropagateJSON`、`LayoutForceAtlas2`、`ExportCSV`、`ExportGraphAr`、`ExportIPC`、`ExportPG`、`ExportNodeScoresPG`、`ExportNodeLabelsPG`、`ExportArrowCSR`、`ExportHTML`、`Close`。
+- **顶层加载与引擎函数**：`Version()`、`SetEngine(Engine)`、`SetEngineByName(name)`、`CurrentEngineName()`、`ResetEngine()`、`ListBackendsJSON()`、`ConnectCluster(peers, name)`、`HasPostgresBackend()`、`HasRedbBackend()`、`HasObjectStoreBackend()`、`ImportCSV`、`ImportCSVWithOptions`、`PreflightCSV`、`ImportPG`、`ImportPGWithOptions`、`PreflightPG`、`ImportGraphAr`、`ImportGraphArURI`、`ImportIPC`、`PreflightCatalogJSON`、`ImportEdges`、`ImportTemporalEdges`、`ImportTypedEdges`、`ImportCSR`、`ImportArrowBatch`、`LoadFeaturesCSV`、`LoadFeaturesParquet`、`EncodeFeaturesCSR`、`LoadVectors`、`LoadVectorsPG`、`BuildFromKernelJSON`、`NewImplicitGraph`、`OpenMetaStore`、`CompactToIPC`、`ExportPG`、`ExportNodeScoresPG`、`ExportNodeLabelsPG`。
+- **`(*Graph)` 方法**：`IsDiskScanned`、`Degree`、`HasEdge`、`Neighbors`、`NodeNames`、`DegreeHistogram`、`Subgraph`、`InducedSubgraph`、`FilterEdges`、`FilterTimeWindow`、`Transpose`、`AddEdges`、`AddTemporalEdges`、`AddTypedEdges`、`SetNodeTypes`、`RemoveEdges`, `RemoveEdgesByID(ctx, array, schema)`, `CompactDisk(ctx, path)`、`PendingDeltaEdges`、`Compact`、`CompactToIPC`、`FilterNodesRoaring`、`SubgraphRoaring`、`BFSRoaring`、`PageRankRoaring`、`PPRRoaring`、`LeidenRoaring`、`ContextSubgraphJSON`、`CausalSubgraphJSON`、`DegreeCentrality`、`EigenvectorCentrality`、`KatzCentrality`、`PageRank`、`PPR`、`HITS`、`BetweennessCentrality`、`ClosenessCentrality`、`HarmonicCentrality`、`BFS`、`SSSP`、`BellmanFord`、`AStar`、`KShortestPaths`、`WCC`、`SCC`、`Toposort`、`FindCycle`、`ExplainMSTJSON(ctx, engine, algorithm)`、`MST(ctx, engine, algorithm)`、`MSTWithReport(ctx, engine, algorithm)`、`SteinerTree`、`ArticulationPoints`、`Bridges`、`Leiden`、`Louvain`、`LPA`、`KCore`、`KTruss`、`Triangles`、`ClusteringCoefficient`、`MaxFlow`、`MaxWeightMatching`、`GreedyColoring`、`LinkPrediction`、`ERGMFit`、`ERGMGof`、`ERGMSimulate`、`MapEdgesKernelJSON`、`PropagateJSON`、`LayoutForceAtlas2`、`ExportCSV`、`ExportGraphAr`、`ExportIPC`、`ExportPG`、`ExportNodeScoresPG`、`ExportNodeLabelsPG`、`ExportArrowCSR`、`ExportHTML`、`Close`。
 - **`(*MetaStore)` 方法**：`InternNodes`、`InternSpaceNodes`、`ResolveSpaceNodes`、`LookupID`、`LookupKey`、`NumNodes`、`SetWatermark`、`GetWatermark`、`Close`。
+
+### 本地 CPU 分批读取弱连通分量
+
+WCC 忽略方向，分量按最小节点 ID 排序，从 0 连续编号。遍历结束后按节点顺序交付，每批至多 1,024 个标签。按需图允许将标签页换出到临时盘。
+
+本地 `g.ExplainWCCBatches(ctx, tidegraph.EngineCPU, opts)` 查看计划，`g.WCCBatches(ctx, tidegraph.EngineCPU, opts, visit)` 接受 `func(first int, labels []uint32) error`。只读切片在回调结束后失效。Flight 的 `client.WCC` 返回完整结果。

@@ -35,8 +35,8 @@ fn main() -> tg::Result<()> {
         .with_columns("from_id", "to_id", Some("score"))
         .with_cache_dir("./edge_cache");
 
-    // Mount a 100 GB edge table in < 1 MB RAM and query a 2-hop neighborhood
-    let huge = tg::scan_csv_with(Path::new("100gb_edges.csv"), &opts)?;
+    // 0.6 development API. Build the chunk index and read a 2-hop neighborhood.
+    let huge = tg::import_csv_with(Path::new("100gb_edges.csv"), &opts, tg::LoadMode::Lazy)?;
     let pr = huge.pagerank_on(0.85, 50, 1e-6, Engine::Auto)?;
     let local = huge.subgraph(&[42, 1024], 2)?;
     println!("nodes={}, pr[0]={:.6}", local.num_nodes(), pr.scores[0]);

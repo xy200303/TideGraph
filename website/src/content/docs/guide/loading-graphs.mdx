@@ -5,16 +5,22 @@ description: 从 CSV/TSV 宽表、内存数组、Arrow/Polars/PyTorch、Apache G
 
 TideGraph 支持把各种常见文件与列式内存数据直接变成统一的 `Graph` 对象，算完再导出归档。选哪个函数只看两点：**数据当前存在哪**，以及**单机内存能不能装下整张图**。
 
+> CSV 的 `mode` 和预检接口使用 0.6 开发分支，SDK 和动态库需一起构建。
+
 ## 2.1.1 导入与存储选型矩阵
 
-| 数据来源与存储介质 | 全内存加载（最快） | 核外按块挂载（常驻 `< 1 MB`） | 适用场景 |
+默认内存水位为 80%，系统固定预留另计。`preflight_import(path, format="ipc")` 分别返回估计峰值和可用字节。按需挂载期间必须保持文件只读。
+
+| 数据来源与存储介质 | 全量加载 | 按需访问 | 适用场景 |
 | --- | --- | --- | --- |
-| **CSV / TSV 文本表** | `import_csv` | `scan_csv` | 日常分析与业务导出宽表，支持按列名挑列、时间戳列与独立节点表 |
-| **PostgreSQL（含 `pgvector`）** | `import_pg` / `load_vectors_pg` | `scan_pg` | 线上数据库直连，免中间 CSV 落盘（详见 [2.2 PostgreSQL 与向量流](/guide/postgresql)） |
+| **CSV / TSV 文本表** | `import_csv(mode="full")` | `import_csv(mode="lazy")` | 日常分析与业务导出宽表，支持按列名挑列、时间戳列与独立节点表 |
+| **PostgreSQL（含 `pgvector`）** | `import_pg` / `load_vectors_pg` | `import_pg(..., mode="lazy")` | 线上数据库直连，免中间 CSV 落盘（详见 [2.2 PostgreSQL 与向量流](/guide/postgresql)） |
 | **内存边数组（普通 / 类型 / 时序）** | `import_edges` / `import_typed_edges` / `import_temporal_edges` | — | 代码内动态组装的边列表、知识图谱有类型边与交易/日志事件流 |
 | **Arrow / Polars / DuckDB / Pandas** | `import_arrow` / `import_csr` | — | 零拷贝列式内存互转，算完亦可零拷贝转回 NumPy、SciPy 或 PyTorch Geometric |
-| **Apache GraphAr（分块 Parquet）** | `import_graphar` / `import_graphar_uri` | `scan_graphar` | 长期压缩归档（体积约为 CSV 的 15%），支持直读 `s3://` / `oss://` / `cos://` 云存储，DuckDB 与 Spark 可直接读取 |
-| **Arrow IPC 内存映射文件** | `import_ipc_mmap` | `scan_ipc` | 单机最快的热快照格式，通过操作系统 `mmap` 页缓存秒级打开（零反序列化开销） |
+| **Apache GraphAr（分块 Parquet）** | `import_graphar` / `import_graphar_uri` | `import_graphar(..., mode="lazy")` | 长期压缩归档（体积约为 CSV 的 15%），支持直读 `s3://` / `oss://` / `cos://` 云存储，DuckDB 与 Spark 可直接读取 |
+| **Arrow IPC** | `import_ipc` (`full`) | `import_ipc` (`lazy`) | 行索引开销随节点数增长。全量导入组装自有 CSR。 |
+
+加载模式决定初始驻留方式。CPU 的 PageRank 逐块扫边，BFS 按前沿读块，Leiden、SCC、ERGM 需要完整 CSR。隐式加载按共享预算和实时主存余量准入，额度不足返回 `BudgetExceeded`。`TIDEGRAPH_MAX_MATERIALIZE_BYTES` 可额外限制每次转换的 CSR 字节数，默认不设固定上限。设为 `0` 禁止隐式转换，触及禁令或超限返回 `BackendUnsupported`。算子工作区和显存仍需单独评估。CSV、GraphAr 和 IPC 的 `import_*` 默认使用 `mode="auto"`，可指定 `full` 或 `lazy`。使用 IPC 快照时，请在挂载期间保持文件不变。
 
 ---
 
@@ -22,7 +28,7 @@ TideGraph 支持把各种常见文件与列式内存数据直接变成统一的 
 
 业务导出的 CSV 往往包含多列（例如 `order_id, buyer_id, seller_id, amount, pay_time_ms`），且无交易记录的孤立用户只出现在独立的 `users.csv` 中。
 
-TideGraph 支持直接按表头列名提取起点列、终点列、权重列与毫秒时间戳列，并挂载独立节点表完整保留 0 度孤立节点。若 CSV 达到上百 GB 超出物理内存，只需将 `import_csv` 换为 `scan_csv`，内核会在 `< 16 MiB` 有界缓冲内自动分桶建立磁盘缓存索引，后续重复挂载仅需数毫秒。
+用 `tg.preflight_import("orders.csv")` 做只读预检。默认 `auto` 根据预算选择加载方式。`lazy` 建索引时可能读完整个来源，预算包含节点字典、最大分桶与临时盘空间。
 
 <Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
 <Tab value="Python">
@@ -32,6 +38,7 @@ import tidegraph as tg
 # 1. 多列 CSV 按列名导入内存，同时挂载独立节点表 users.csv
 g = tg.import_csv(
     "orders.csv",
+    mode="full",
     has_header=True,
     delimiter=",",
     directed=True,
@@ -45,9 +52,10 @@ g = tg.import_csv(
 print("总用户数(含孤立用户):", g.num_nodes, "交易边数:", g.num_edges)
 print("前 3 个原始用户 ID:", (g.node_names() or [])[:3])
 
-# 2. 若文件达 100 GB 内存装不下，改用 scan_csv（常驻内存 < 1 MB）
-huge = tg.scan_csv(
+# 2. Lazy CSV
+huge = tg.import_csv(
     "100gb_orders.csv",
+    mode="lazy",
     src_col="buyer_id",
     dst_col="seller_id",
     weight_col="amount",
@@ -68,11 +76,11 @@ fn main() -> tg::Result<()> {
         .with_timestamp_col("pay_time_ms")
         .with_nodes_csv("users.csv", Some("user_id"));
 
-    let g = tg::import_csv_with(Path::new("orders.csv"), &opts)?;
+    let g = tg::import_csv_with(Path::new("orders.csv"), &opts, tg::LoadMode::Auto)?;
     println!("节点数={}, 边数={}", g.num_nodes(), g.num_edges());
 
     let scan_opts = opts.with_cache_dir("./orders_cache");
-    let huge = tg::scan_csv_with(Path::new("100gb_orders.csv"), &scan_opts)?;
+    let huge = tg::import_csv_with(Path::new("100gb_orders.csv"), &scan_opts, tg::LoadMode::Lazy)?;
     let _sub = huge.subgraph(&[0, 42], 2)?;
     Ok(())
 }
@@ -100,7 +108,8 @@ if err != nil {
 }
 defer g.Close()
 
-huge, err := tidegraph.ScanCSV(ctx, "100gb_orders.csv", opts)
+opts.Mode = "lazy"
+huge, err := tidegraph.ImportCSVWithOptions(ctx, "100gb_orders.csv", opts)
 if err != nil {
 	log.Fatal(err)
 }
@@ -121,7 +130,8 @@ opts.node_col = "user_id";
 opts.cache_dir = "./orders_cache";
 
 auto g = tidegraph::import_csv("orders.csv", opts);
-auto huge = tidegraph::scan_csv("100gb_orders.csv", opts);
+opts.mode = "lazy";
+auto huge = tidegraph::import_csv("100gb_orders.csv", opts);
 ```
 </Tab>
 </Tabs>
@@ -231,8 +241,8 @@ tidegraph::ArrowCsr arrow_csr = g.export_arrow_csr();
 
 需要长期归档、跨机器共享或服务秒级热重启时，推荐使用两种工业标准二进制格式替代反复解析 CSV：
 
-1. **Apache GraphAr（`export_graphar` / `import_graphar` / `scan_graphar` / `import_graphar_uri`）**：输出标准 `graph.yml` 与按源顶点区间切分的 Snappy Parquet 文件（体积约为 CSV 的 15%），支持通过 `s3://`、`oss://`、`cos://`、`http(s)://` 直接从对象存储拉取。
-2. **Arrow IPC 内存映射（`export_ipc` / `import_ipc_mmap` / `scan_ipc`）**：按 64 字节对齐直接落盘 CSR 数组，`import_ipc_mmap` 通过操作系统虚拟内存映射零解析秒开，多进程可共享同一份页缓存。
+1. **Apache GraphAr（`export_graphar` / `import_graphar` / `import_graphar_uri`）**：输出标准 `graph.yml` 与按源顶点区间切分的 Snappy Parquet 文件（体积约为 CSV 的 15%），支持通过 `s3://`、`oss://`、`cos://`、`http(s)://` 直接从对象存储拉取。
+2. **Arrow IPC**（`export_ipc` / `import_ipc`）按前缀定位文件。`full` 装配自有 CSR，`lazy` 保留索引，访问邻接时读取相应的行。
 
 <Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
 <Tab value="Python">
@@ -242,12 +252,12 @@ import tidegraph as tg
 g = tg.import_edges([(0, 1, 1.0), (1, 2, 0.8)], directed=True, num_nodes=3)
 
 g.export_graphar("./archive.graphar", chunk_nodes=250_000)
-g_mem = tg.import_graphar("./archive.graphar")
-g_ooc = tg.scan_graphar("./archive.graphar")
+g_mem = tg.import_graphar("./archive.graphar", mode="full")
+g_ooc = tg.import_graphar("./archive.graphar", mode="lazy")
 # g_s3 = tg.import_graphar_uri("s3://my-bucket/graphs/archive.graphar")
 
 g.export_ipc("./hot_snapshot/network")
-g_fast = tg.import_ipc_mmap("./hot_snapshot/network")
+g_fast = tg.import_ipc("./hot_snapshot/network", mode="full")
 ```
 </Tab>
 <Tab value="Rust">
@@ -259,11 +269,11 @@ fn main() -> tg::Result<()> {
     let g = tg::import_edges(Some(3), &[(0, 1, 1.0), (1, 2, 0.8)], true)?;
 
     g.export_graphar(Path::new("./archive.graphar"), 250_000)?;
-    let _g_mem = tg::import_graphar(Path::new("./archive.graphar"))?;
-    let _g_ooc = tg::scan_graphar(Path::new("./archive.graphar"))?;
+    let _g_mem = tg::import_graphar(Path::new("./archive.graphar"), tg::LoadMode::Full)?;
+    let _g_ooc = tg::import_graphar(Path::new("./archive.graphar"), tg::LoadMode::Lazy)?;
 
     g.export_ipc(Path::new("./hot_snapshot/network"))?;
-    let _g_fast = tg::import_ipc_mmap(Path::new("./hot_snapshot/network"))?;
+    let _g_fast = tg::import_ipc(Path::new("./hot_snapshot/network"), tg::DEFAULT_IPC_CHUNK_NODES, tg::LoadMode::Full)?;
     Ok(())
 }
 ```
@@ -272,21 +282,21 @@ fn main() -> tg::Result<()> {
 ```go
 ctx := context.Background()
 _ = g.ExportGraphAr(ctx, "./archive.graphar", 250_000)
-gOOC, _ := tidegraph.ScanGraphAr(ctx, "./archive.graphar")
+gOOC, _ := tidegraph.ImportGraphAr(ctx, "./archive.graphar", tidegraph.CatalogOptions{Mode: "lazy"})
 defer gOOC.Close()
 
 _ = g.ExportIPC(ctx, "./hot_snapshot/network")
-gFast, _ := tidegraph.ImportIPCMmap(ctx, "./hot_snapshot/network")
+gFast, _ := tidegraph.ImportIPC(ctx, "./hot_snapshot/network", tidegraph.CatalogOptions{Mode: "full"})
 defer gFast.Close()
 ```
 </Tab>
 <Tab value="C++20">
 ```cpp
 g.export_graphar("./archive.graphar", 250000);
-auto g_ooc = tidegraph::scan_graphar("./archive.graphar");
+auto g_ooc = tidegraph::import_graphar("./archive.graphar", {.mode = "lazy"});
 
 g.export_ipc("./hot_snapshot/network");
-auto g_fast = tidegraph::import_ipc_mmap("./hot_snapshot/network");
+auto g_fast = tidegraph::import_ipc("./hot_snapshot/network", {.mode = "full"});
 ```
 </Tab>
 </Tabs>
