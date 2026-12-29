@@ -17,6 +17,8 @@ cmake --install build/cpp --config Release --prefix /opt/tidegraph
 | CMake 选项 | 默认值 | 说明 |
 | --- | --- | --- |
 | `TIDEGRAPH_BUILD_FFI` | 仓内 `ON` | 自动调用 `cargo build -p tg-ffi --release` 编译动态库；设为 `OFF` 时查找系统已安装预编译库 |
+| `TIDEGRAPH_FFI_FLIGHT` | `OFF` | 编译 Rust 动态库时开启图空间客户端与远程 Worker |
+| `TIDEGRAPH_TEST_SERVER` | 空 | CTest 本机服务测试使用的 `flight,redb` 服务程序路径 |
 | `TIDEGRAPH_FFI_GPU` | `OFF` | 开启 CUDA PTX 与 `wgpu` 物理 GPU 计算核 |
 | `TIDEGRAPH_FFI_POSTGRES` | `OFF` | 开启免 `libpq` 的 PostgreSQL 二进制 `COPY` 与 `pgvector` 流式连接器（预编译发布包默认已开启） |
 | `TIDEGRAPH_FFI_REDB` | `OFF` | 开启纯 Rust 嵌入式 `redb` 多空间 `MetaStore`（预编译发布包默认已开启） |
@@ -42,6 +44,26 @@ target_link_libraries(my_app PRIVATE tidegraph::tidegraph)
 ```
 
 ---
+
+### 直接访问图空间
+
+源码构建加 `-DTIDEGRAPH_FFI_FLIGHT=ON`，预编译库须包含 `tg-ffi/flight`。`SpaceClient` 和 `EditSnapshot` 只允许移动。管理员用 `import_arrow_batch` 或 `import_arrow_stream` 挂载或替换图。需按标识删除时指定 `mode = "full"` 和 `edge_seq_id_col = "edge_seq_id"`。查询父版本和删除均需该空间的写权限。
+
+```cpp
+#include <tidegraph/remote.hpp>
+
+template<class Resolve>
+TgSpaceReceipt remove_one_batch(const std::string& token, Resolve resolve) {
+    tidegraph::SpaceClient client("127.0.0.1:7687", token, 5000);
+    auto parent = client.edit_snapshot("demo");
+    auto edits = resolve(parent);
+    return client.remove_edges_by_id(parent, &edits.batch, &edits.schema, edits.next_seq);
+}
+```
+
+应用提供 `resolve`，根据父版本解析 ID，令 `next_seq` 大于 `parent.applied_seq()`，由返回对象管理批次和模式的生命周期。依次提供无空值的 `src: UInt32`、`dst: UInt32`、`edge_seq_id: Int64`。无向边只提交一次。多页输入使用 `remove_edges_by_id_stream`，传入逻辑行数。冲突后重新解析 ID。即使抛出异常，也要释放借出的模式和 `release` 仍非空的批次或流。
+
+同步接口只接受数字 IP 和端口，走明文 HTTP/2。跨不可信网络请使用安全隧道。业务令牌单独传入。每个客户端同时只处理一次调用，句柄在调用结束前必须保持有效。客户端不会注册 Worker。阻塞的生产者回调要自行设定超时。请求超时后先核对服务端的写入结果。
 
 ## 7.4.2 命名空间级函数与配置结构体（`namespace tidegraph`）
 
@@ -69,9 +91,13 @@ struct CsvEdgeOpts {
     bool nodes_has_header{true};
     size_t chunk_nodes{250000};
     std::string cache_dir{};
+    std::string timestamp_col{};
+    std::string mode{"auto"};
 };
 
-struct CsvFeatureOpts {
+struct FeatureLoadOpts {
+    std::string mode{"auto"};
+    std::optional<size_t> host_limit_bytes{};
     bool has_header{true};
     char delimiter{','};
     char item_sep{'|'};
@@ -93,26 +119,26 @@ struct PgEdgeOpts {
 // 全量导入与 <1 MB 核外挂载
 Graph import_csv(const std::string& csv_path, bool has_header = true, char delimiter = ',', bool directed = false);
 Graph import_csv(const std::string& csv_path, const CsvEdgeOpts& opts);
-Graph scan_csv(const std::string& csv_path, const CsvEdgeOpts& opts = {});
+std::string preflight_csv_json(const std::string& csv_path, const CsvEdgeOpts& opts = {});
 Graph import_pg(const std::string& dsn, const std::string& query, bool directed = true);
 Graph import_pg(const std::string& dsn, const std::string& query, const PgEdgeOpts& opts);
-Graph scan_pg(const std::string& dsn, const std::string& query, const PgEdgeOpts& opts = {});
-Graph import_graphar(const std::string& root_dir);
+std::string preflight_pg_json(const std::string& dsn, const std::string& query, const PgEdgeOpts& opts = {}, uint32_t explain_timeout_ms = 0);
+Graph import_graphar(const std::string& root_dir, const CatalogOpts& opts = {});
 Graph import_graphar_uri(const std::string& uri);
-Graph scan_graphar(const std::string& root_dir);
-Graph import_ipc_mmap(const std::string& ipc_path);
-Graph scan_ipc(const std::string& ipc_path, size_t chunk_nodes = 250000);
+Graph import_ipc(const std::string& ipc_path, const CatalogOpts& opts = {});
+std::string preflight_catalog_json(const std::string& path, const std::string& format, const CatalogOpts& opts = {});
 Graph import_edges(std::span<const uint32_t> src, std::span<const uint32_t> dst, std::span<const float> weights = {}, bool directed = false, size_t num_nodes_hint = 0);
 Graph import_temporal_edges(std::span<const uint32_t> src, std::span<const uint32_t> dst, std::span<const int64_t> timestamps_ms, std::span<const float> weights = {}, bool directed = false, size_t num_nodes_hint = 0);
 Graph import_typed_edges(std::span<const uint32_t> src, std::span<const uint32_t> dst, std::span<const float> weights = {}, std::span<const uint16_t> edge_types = {}, std::span<const int64_t> edge_seq_ids = {}, std::span<const uint16_t> node_types = {}, bool directed = false, size_t num_nodes_hint = 0);
-Graph import_arrow_batch(ArrowArray* array, ArrowSchema* schema, const std::string& src_col = "src", const std::string& dst_col = "dst", const std::string& weight_col = "", const std::string& timestamp_col = "", bool directed = true);
+std::string preflight_arrow_json(ArrowArray* batch, const ArrowSchema* schema, const ArrowEdgeOpts& opts = {});
+Graph import_arrow_batch(ArrowArray* batch, const ArrowSchema* schema, const ArrowEdgeOpts& opts = {});
+// 通过参数检查后移交读取器。返回时仅释放 release 仍非空的槽。
+Graph import_arrow_stream(ArrowArrayStream* stream, const ArrowEdgeOpts& opts = {});
 Graph import_csr(size_t num_nodes, std::span<const int64_t> indptr, std::span<const uint32_t> indices, std::span<const float> weights);
 
 // 特征集、向量集与 RoaringBitmap 编解码
-FeatureSet load_features_csv(const std::string& csv_path, bool has_header = true, char delimiter = ',', char item_sep = '|', bool weighted_idf = true);
-FeatureSet load_features_csv(const std::string& csv_path, const CsvFeatureOpts& opts);
-FeatureSet scan_features_csv(const std::string& csv_path, const CsvFeatureOpts& opts = {});
-FeatureSet load_features_parquet(const std::string& parquet_path, const std::string& node_col, const std::string& features_col, bool weighted_idf = true);
+FeatureSet load_features_csv(const std::string& path, const FeatureLoadOpts& opts = {});
+FeatureSet load_features_parquet(const std::string& path, const FeatureLoadOpts& opts = {});
 FeatureSet encode_features_csr(size_t num_nodes, std::span<const int64_t> indptr, std::span<const uint32_t> indices, bool weighted_idf = true);
 VectorSet load_vectors(std::span<const float> flat_data, size_t dim);
 VectorSet load_vectors_pg(const std::string& dsn, const std::string& query);
@@ -124,6 +150,8 @@ std::vector<uint32_t> decode_roaring(std::span<const uint8_t> roaring_bytes);
 ---
 
 ## 7.4.3 `tidegraph::Graph` 完整成员方法
+
+按标识删除要求来源序号在端点对内唯一且非零。无向边只传一个方向。任一目标无效则整批拒绝。磁盘压实需使用新的 IPC 前缀，只切换当前句柄。旧文件需保留到所有读者释放。 按顺序传入非空 Arrow 列 `src: uint32`、`dst: uint32`、`edge_seq_id: int64`。调用方持有 schema，返回后仅在数组的 `release` 非空时释放数组。
 
 ```cpp
 // 常规属性与零拷贝 CSR 视图（使用 std::span 期间须保持 Graph 存活）
@@ -150,6 +178,8 @@ void add_edges(std::span<const uint32_t> src, std::span<const uint32_t> dst, std
 void add_temporal_edges(std::span<const uint32_t> src, std::span<const uint32_t> dst, std::span<const int64_t> ts_ms, std::span<const float> weights = {});
 void add_typed_edges(std::span<const uint32_t> src, std::span<const uint32_t> dst, std::span<const float> weights = {}, std::span<const uint16_t> edge_types = {}, std::span<const int64_t> edge_seq_ids = {});
 void set_node_types(std::span<const uint32_t> node_ids, std::span<const uint16_t> node_types);
+void remove_edges_by_id(ArrowArray* batch, const ArrowSchema* schema);
+void compact_disk(const std::string& ipc_path, const TgCancellation* cancel = nullptr);
 void remove_edges(std::span<const uint32_t> src, std::span<const uint32_t> dst);
 size_t pending_delta_edges() const;
 void compact();
@@ -190,7 +220,8 @@ std::vector<uint32_t> wcc(TgEngine engine = TG_ENGINE_DEFAULT) const;
 std::vector<uint32_t> scc(TgEngine engine = TG_ENGINE_DEFAULT) const;
 std::vector<uint32_t> toposort(TgEngine engine = TG_ENGINE_DEFAULT) const;
 std::optional<std::vector<uint32_t>> find_cycle(std::optional<uint32_t> source = std::nullopt, TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::vector<std::tuple<uint32_t, uint32_t, float>> mst(TgEngine engine = TG_ENGINE_DEFAULT) const;
+std::string explain_mst_json(TgEngine engine = TG_ENGINE_DEFAULT, const char* algorithm = nullptr) const;
+std::vector<std::tuple<uint32_t, uint32_t, float>> mst(TgEngine engine = TG_ENGINE_DEFAULT, const char* algorithm = nullptr, std::string* execution_json = nullptr) const;
 std::vector<std::tuple<uint32_t, uint32_t, float>> steiner_tree(std::span<const uint32_t> terminals, TgEngine engine = TG_ENGINE_DEFAULT) const;
 std::vector<uint32_t> articulation_points(TgEngine engine = TG_ENGINE_DEFAULT) const;
 std::vector<std::pair<uint32_t, uint32_t>> bridges(TgEngine engine = TG_ENGINE_DEFAULT) const;
@@ -224,19 +255,29 @@ void export_html(const std::string& html_path, size_t max_nodes = 100000, size_t
 
 ---
 
+### 本地 CPU 分批读取弱连通分量
+
+WCC 忽略方向，分量按最小节点 ID 排序，从 0 连续编号。遍历结束后按节点顺序交付，每批至多 1,024 个标签。按需图允许将标签页换出到临时盘。
+
+`g.explain_wcc_batches_json(options)` 查看计划。`g.wcc_batches(visit, options)` 返回执行报告 JSON，回调接收 `size_t first` 和 `std::span<const uint32_t> labels`，仅可在回调范围内借用。抛出异常可停止交付。
+
 ## 7.4.4 `FeatureSet`、`VectorSet` 与 `MetaStore`
+
+本地相似度构图默认保留 `directed` 有向选择。`union` 保留任一端选中的边，热点节点的度可超过 K。`mutual` 只保留双方互选的边。两种无向模式都取双向分数的较大值。跨机 Flight 仅支持有向输出。
+
+`vectors.build_cosine_knn({.top_k=4, .neighbors="mutual"})`
 
 ```cpp
 // FeatureSet
 std::pair<size_t, size_t> feats.dimensions() const;
 bool feats.is_disk_scanned() const;
-Graph feats.build_jaccard(size_t top_k = 32, float threshold_tau = 0.30f, const std::string& out_dir = "", TgEngine engine = TG_ENGINE_DEFAULT) const;
-Graph feats.build_minhash(size_t top_k = 32, float threshold_tau = 0.30f, const std::string& out_dir = "", TgEngine engine = TG_ENGINE_DEFAULT) const;
+Graph feats.build_jaccard(const BuildOpts& opts = {}) const;
+Graph feats.build_minhash(const BuildOpts& opts = {}) const;
 std::pair<std::vector<float>, std::vector<float>> feats.implicit_ppr(std::span<const uint32_t> seeds, float alpha = 0.85f, uint32_t max_iters = 30, float tol_l1 = 1e-6f, TgEngine engine = TG_ENGINE_DEFAULT) const;
 
 // VectorSet
-Graph vecs.build_cosine_knn(size_t top_k = 32, float threshold_tau = 0.45f, const std::string& out_dir = "", TgEngine engine = TG_ENGINE_DEFAULT) const;
-Graph vecs.build_cosine_knn_f16(size_t top_k = 32, float threshold_tau = 0.45f, const std::string& out_dir = "", TgEngine engine = TG_ENGINE_DEFAULT) const;
+Graph vecs.build_cosine_knn(const BuildOpts& opts = {}) const;
+Graph vecs.build_cosine_knn_f16(const BuildOpts& opts = {}) const;
 
 // MetaStore (纯 Rust redb 多空间节点字典与水位线)
 auto store = tidegraph::MetaStore::open("./meta.redb");

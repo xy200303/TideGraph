@@ -26,7 +26,7 @@ const overview = [
   '',
   '> ' + home.en.description,
   '',
-  `Version ${version}. Dual-state Graph handle (InMemory 64B-aligned CSR + <1 MB DiskScanned out-of-core streaming), zero-libpq PostgreSQL binary COPY & pgvector streaming (import_pg, scan_pg, load_vectors_pg, export_pg), lock-free MVCC SnapshotSpace & zero-base-copy DeltaOverlay subgraphs, ContextSubgraph & CausalSubgraph, RoaringBitmap masks, 26 built-in operators, programmable @edge_kernel and Graph.propagate rules, zero-edge ImplicitGraph, and standalone Cosmograph WebGL HTML export across Python, Rust, Go, C++20 and 132-symbol C99 ABI.`,
+  `Version ${version}. Dual-state Graph handle (InMemory 64B-aligned CSR + <1 MB DiskScanned out-of-core streaming), zero-libpq PostgreSQL binary COPY & pgvector streaming (import_pg, preflight_pg, load_vectors_pg, export_pg), lock-free MVCC SnapshotSpace & zero-base-copy DeltaOverlay subgraphs, ContextSubgraph & CausalSubgraph, RoaringBitmap masks, 26 built-in operators, programmable @edge_kernel and Graph.propagate rules, zero-edge ImplicitGraph, and standalone Cosmograph WebGL HTML export across Python, Rust, Go, C++20 and 132-symbol C99 ABI.`,
 ]
 
 const references = [
@@ -112,8 +112,9 @@ write('llms-small.txt', [
   `> Benchmark Report (PDF): ${origin}${report}`,
   '',
   '## 1. Unified Dual-State Graph & Verb Prefixes',
-  '- `import_csv`, `import_pg`, `import_edges`, `import_csr`, `import_arrow`, `import_graphar`, `import_ipc_mmap`: eager in-memory 64B-aligned CSR with lazy VRAM caching and incremental `DeltaOverlay` (`add_edges`, `remove_edges`, zero-base-copy `subgraph`, `compact_to_ipc`).',
-  '- `scan_csv`, `scan_pg`, `scan_graphar`, `scan_ipc`, `scan_features_csv`: mount chunked disk graphs/features in `< 1 MB` RAM with double-buffered out-of-core streaming.',
+  '- `import_csv`, `import_graphar` and `import_ipc` use `mode="auto"` by default. Use `mode="full"` for a resident graph or `mode="lazy"` for on-demand chunks. `preflight_import` reports estimated peak and available memory at the default 80% watermark.',
+  '- `import_pg`, `import_edges`, `import_csr`, `import_arrow`: eager in-memory 64B-aligned CSR with lazy VRAM caching and incremental `DeltaOverlay` (`add_edges`, `remove_edges`, zero-base-copy `subgraph`, `compact_to_ipc`).',
+  '- `load_features_csv` and `load_features_parquet` support `mode="auto"`, `"full"` and `"lazy"`. Lazy loads keep the IDF vector resident and read Arrow IPC tiles on demand.',
   '- `load_vectors`, `load_vectors_pg`: load dense embeddings from memory or stream `pgvector` (`vector` / `halfvec`) and `float4[]` directly from PostgreSQL via binary `COPY`.',
   '- `build_jaccard`, `build_minhash`, `build_cosine_knn`, `build_edges` (`@tg.edge_kernel`): build Top-K graphs without materializing dense N×N matrices.',
   '- `Graph.propagate` (`@tg.message_kernel` / `@tg.update_kernel`): custom multi-round message passing across `sum`, `mean`, `max`, `min`, `prod`, `noisy_or` on CPU, GPU, out-of-core and distributed clusters.',

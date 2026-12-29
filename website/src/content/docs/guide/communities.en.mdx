@@ -25,13 +25,15 @@ Beyond vertex rankings and shortest paths, uncovering **disconnected islands, di
 | **`leiden`** | **Heuristic** | Local-move + connectivity-refinement community clustering (modularity/CPM optimization is **NP-hard**; guarantees connected clusters; coarsened in distributed mode) | `resolution=1.0, objective="modularity"` | CPU, Distributed (coarsened), Flight |
 | **`louvain`** | **Heuristic** | Multi-level greedy modularity aggregation heuristic | `resolution=1.0` | CPU, GraphScope |
 | **`lpa`** | **Heuristic** | Weighted neighbor-voting Label Propagation heuristic | `max_iters=30` | CPU, GPU, OOC, Distributed |
-| **`k_core`** | **Exact** | Exact Batagelj-Zaveršnik `O(N + \|E\|)` maximal `K`-shell decomposition | — | CPU, GPU, OOC, Distributed, Flight |
+| **`k_core`** | **Exact** | Resident CPU uses linear bin peeling. Disk CPU scans the remaining neighborhoods. GPU iterates the neighbor h-index. | — | CPU, GPU, OOC, Distributed, Flight |
 | **`k_truss`** | **Exact** | Exact maximal `k`-truss edge peeling (`>= k - 2` intra-subgraph triangles per edge) | — | CPU, Flight |
-| **`triangles`** | **Exact** | Exact degree-ordered DAG triangle counts, clustering coefficients, and transitivity | — | CPU, GPU, Distributed |
-| **`clustering_coefficient`** | **Exact** | Exact per-vertex local triad density (`0.0..1.0`) | — | CPU, GPU, Distributed |
+| **`triangles`** | **Exact** | Exact degree-ordered DAG triangle counts, clustering coefficients, and transitivity | — | CPU, GPU, OOC, Distributed |
+| **`clustering_coefficient`** | **Exact** | Exact per-vertex local triad density (`0.0..1.0`) | — | CPU, GPU, OOC, Distributed |
 | **`greedy_coloring`** | **Heuristic Upper Bound (`>= χ(G)`)** | Welsh-Powell bitset proper vertex coloring (minimum chromatic number `χ(G)` is **NP-hard**; guarantees conflict-free colors as an upper bound) | — | CPU, Flight |
 | **`link_prediction`** | **Exact** | Exact parallel sorted-CSR evaluation of `"common_neighbors"`, `"jaccard"`, `"adamic_adar"`, or `"resource_allocation"` | `pairs, metric="adamic_adar"` | CPU, Flight |
 | **`max_weight_matching`** | **Exact** | General-graph Edmonds Blossom dual-certified optimal maximum-weight matching | `max_cardinality=False` | CPU, Flight |
+
+**Disk-backed graphs.** K-core and triangles use distinct neighbors in the undirected projection and exclude loops. LPA uses the largest incident weight per neighbor on directed input and retains parallel votes on undirected input. On a local GPU, K-core and LPA keep two vertex columns in host memory and upload the neighbor values for each batch. Triangles intersect degree-ordered forward rows. Directed graphs also need a host index and temporary storage for incoming pages. An explicit GPU request fails if the smallest supported batch exceeds the device budget.
 
 ---
 

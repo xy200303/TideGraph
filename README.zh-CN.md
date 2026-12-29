@@ -35,7 +35,7 @@
 > **可插拔计算后端、单端口同源 `TideGraphService` gRPC + `Apache Arrow Flight`、PostgreSQL 二进制流直连（含 `pgvector`）、原生 ERGM 指数随机图统计推断与 GOF 拟合优度检测、防爆窗 `ContextSubgraph` 与时序因果 `CausalSubgraph`、`RoaringBitmap` 位图过滤、`redb` 本地字典、`object_store` 对象存储分片 + 144 函数 C ABI** —— CPU（`tg-kernels-cpu`、`tg-analytics-cpu` 38 个零外部算法依赖原生 CSR 算子）、物理 GPU
 > （`tg-kernels-gpu`、`tg-analytics-gpu`，覆盖精确 PPJoin `build_jaccard`、`f16` 混合精度余弦 KNN、
 > `triangles`、`k_core`、`lpa` 以及自定义连边 `@edge_kernel` 与消息传播 `propagate` 共 17 个 GPU 算子）、GraphScope（`tg.backends.register_graphscope`）与纯 Arrow Flight 分布式网格
-> `tg-distributed`（`tidegraphd --listen` / `python -m tidegraph worker`，支持多级粗化分布式 `Leiden` 与两阶段 Hash Shuffle）统一挂载到 `BackendRegistry`。支持免装 `libpq` 的 PostgreSQL 原生二进制 `COPY` 流式读写（`import_pg`、`scan_pg`、`load_vectors_pg` 直拉 `pgvector` 向量、`export_pg` 秒级回写结果表）、多租户强一致读水位图空间（`space.head_seq` + `min_required_seq` Read-Your-Writes、`ArcSwap` 无锁 MVCC 快照与闲置 `mmap` 休眠唤醒）、面向大模型的防爆窗核心子图 `ContextSubgraph` 与跨跳单调时序因果子图 `CausalSubgraph`、直读 S3/OSS/COS 的 `import_graphar_uri`、跨语言标准 32 位 `RoaringBitmap` 零拷贝位图过滤算子（`*_roaring`）、纯 Rust 嵌入式 `redb` MVCC 多空间节点字典与水位线（`LocalMetaStore` / `MetaStore`）、单端口同时承载 `TideGraphService` 强类型 gRPC + `Apache Arrow Flight` + `/readyz` 探针与 Go `CGO_ENABLED=0` 同连接池客户端（`tidegraphd --listen` + `Dial`）、按节点特征自定义规则连边（`build_edges` / `build_from_kernel`）、
+> `tg-distributed`（`tidegraphd --listen` / `python -m tidegraph worker`，支持多级粗化分布式 `Leiden` 与两阶段 Hash Shuffle）统一挂载到 `BackendRegistry`。支持免装 `libpq` 的 PostgreSQL 原生二进制 `COPY` 流式读写（`import_pg`、`preflight_pg`、`load_vectors_pg` 直拉 `pgvector` 向量、`export_pg` 秒级回写结果表）、多租户强一致读水位图空间（`space.head_seq` + `min_required_seq` Read-Your-Writes、`ArcSwap` 无锁 MVCC 快照与闲置 `mmap` 休眠唤醒）、面向大模型的防爆窗核心子图 `ContextSubgraph` 与跨跳单调时序因果子图 `CausalSubgraph`、直读 S3/OSS/COS 的 `import_graphar_uri`、跨语言标准 32 位 `RoaringBitmap` 零拷贝位图过滤算子（`*_roaring`）、纯 Rust 嵌入式 `redb` MVCC 多空间节点字典与水位线（`LocalMetaStore` / `MetaStore`）、单端口同时承载 `TideGraphService` 强类型 gRPC + `Apache Arrow Flight` + `/readyz` 探针与 Go `CGO_ENABLED=0` 同连接池客户端（`tidegraphd --listen` + `Dial`）、按节点特征自定义规则连边（`build_edges` / `build_from_kernel`）、
 > 自定义多轮消息传播算法（`Graph.propagate`）、零边内存虚拟图计算（`ImplicitGraph`）、$O(1)$
 > 增量动态图 `DeltaOverlay`（含零底图复制局部 `subgraph` 与流式快照落盘 `compact_to_ipc`）、时序窗口切片、Python `__dlpack__` /
 > `__arrow_c_stream__` / `__array_interface__` 零拷贝桥接，以及基于 `@cosmos.gl/graph`（WebGL2 GPU 星云图谱工作台）的纯零计算交互式 HTML 导出（`export_html`、`to_cosmograph`）。详见[更新日志](CHANGELOG.md)。
@@ -60,13 +60,13 @@
 | --- | --- | --- |
 | **重型独立图库与双写同步噩梦**（`Neo4j`、`NebulaGraph`、`JanusGraph`） | 动辄吃掉几十 GB JVM 内存或维护多组件集群；业务数据在 PostgreSQL 还要再搭一套双写管道，多跳查询极易触发 GC 卡顿或直接 OOM 崩进程 | **以 PostgreSQL 18 + `pgvector` 为唯一事实源**：免装非标插件直连 PG 二进制 `COPY` 流，靠 `space.head_seq` + `MinRequiredSeq` 保证刚写就能查到（Read-Your-Writes）；内置 `--max-resident-bytes` 字节级内存上限，超预算冷空间自动无损休眠为 `mmap`，绝不拖垮宿主机。 |
 | **默认公网裸奔与“一把密钥管所有”**（`Redis`、`Chroma`、`Qdrant` 等单密钥服务） | 默认绑 `0.0.0.0` 无鉴权导致全库暴露；或全服务共用一个静态 Token，只读 Agent 泄露密钥就等于全租户可删改、集群内部节点被接管 | **未配密钥默认仅绑本机 `127.0.0.1`**，自带 `--data-dir` 路径沙箱与云元数据 SSRF 拦截；**1 个主密钥 `TIDEGRAPH_TOKEN`** 免重启在线签发/吊销 `tg_<ID>_<密钥>`（按 `read`/`write`/`admin` 与 `tenant_a:*` 空间前缀硬隔离，`< 50 ns` 无锁校验），并物理隔离集群内部专用的 **`TIDEGRAPH_JOIN_TOKEN`（`tgj_...`）**。 |
-| **建图先物化 `N × N` 大矩阵与内存天花板**（`NetworkX`、`SciPy`、`scikit-learn`） | 2 万节点算 Top-32 邻居先占 `3.03 GB` 稠密矩阵；边表一超内存直接 OOM | **`build_*` 在寄存器内融合相似度、阈值过滤与 Top-K 小顶堆**（2 万节点仅占 `1.22 MB`，**快 188.9 倍**）；**`scan_*` 以 `< 1 MB` 常驻内存挂载百亿边磁盘分块**，局部 `k` 跳查询只读命中的分块。 |
+| **建图先物化 `N × N` 大矩阵与内存天花板**（`NetworkX`、`SciPy`、`scikit-learn`） | 2 万节点算 Top-32 邻居先占 `3.03 GB` 稠密矩阵；边表一超内存直接 OOM | **`build_*` 在寄存器内融合相似度、阈值过滤与 Top-K 小顶堆**（2 万节点仅占 `1.22 MB`，**快 188.9 倍**）；**`mode="lazy"` 按需读取磁盘图**，局部 `k` 跳查询只读命中的分块。 |
 | **强制 `0..N-1` 整数编号与超节点撑爆上下文**（`rustworkx`、`cuGraph`、朴素 2 跳 GraphRAG） | 业务层得自己维护 `UUID <-> int` 映射表且删点就错位；2 跳扩展碰到几万度的大户节点会瞬间拉出几万条噪声撑爆大模型窗口 | **内置 `redb` 多空间 `UUID <-> u32` 字典**，gRPC 与 Arrow Flight 直接传业务字符串 ID（`SrcKey`、`SeedKeys`、`SourceKey`）；**`ContextSubgraph`** 自动压制大户噪声并保留多锚点桥接路径，**`CausalSubgraph`** 严格校验跨跳时间先后顺序。 |
 | **强绑 NVIDIA 驱动与静默降级陷阱**（`cuGraph`、各类 GPU 封装库） | 没装十几个 GB CUDA SDK 连包都装不上；或者显存/算子不支持时悄悄退回单核 CPU，让你误以为显卡就这么慢 | **默认安装零显卡驱动依赖**；双轨支持动态加载 CUDA PTX 与跨厂商 `wgpu`（Vulkan / DX12 / Apple Metal）。只有 `auto` 允许自动挑硬件，显式指定 `gpu` 或 `distributed` 不可用时**立刻返回类型化错误，绝不静默降级**。 |
 
 一个 `Graph` 句柄同时覆盖单机内存、核外磁盘分块与多机集群，无需初始化 `Context`，也不用手动调用 `.to_gpu()`：
-- **`import_*`** 把中小图装进 64 字节对齐的 CSR 数组（支持 `Arrow IPC mmap` 秒开与显存按需缓存）。
-- **`scan_*`** 以不到 `1 MB` 的常驻内存挂载磁盘分块大图，双槽滑动窗口流式计算。
+- **`import_*`** 导入已有拓扑。支持模式选择的来源可以用 `mode="full"` 装配常驻 CSR。
+- CSV、GraphAr 和 IPC 支持 `mode="lazy"`。内存默认按 80% 水位准入。IPC 行索引开销随节点数增长。
 - **`build_*`** 把稀疏标签、`pgvector` 向量或自定义 `@edge_kernel` 规则直接算成 Top-K 关系图。
 
 ## 安装
@@ -82,6 +82,8 @@
 Python 轮子内置 CPU SIMD、`wgpu` 与动态 CUDA PTX；不显式请求 GPU 时不会碰任何驱动。
 
 ## 快速开始
+
+> CSV 示例使用 0.6 开发接口。请用同一份源码构建 SDK 和动态库。已发布的安装包请参照对应版本标签下的说明。详见[接口迁移](docs/图数据加载内存预检.md#s3-已接入的入口)。
 
 ### Python
 
@@ -100,7 +102,7 @@ pr = g.pagerank()                   # engine="auto"
 labels, q = g.leiden(resolution=1.0)
 tris = g.triangles()
 
-huge = tg.scan_csv("100gb_edges.csv", cache_dir="./cache")
+huge = tg.import_csv("100gb_edges.csv", mode="lazy", cache_dir="./cache")
 sub = huge.subgraph(seeds=[42, 99], hops=2)
 ```
 
@@ -113,7 +115,7 @@ let g = tg::import_csv(std::path::Path::new("edges.csv"), true, b',', false)?;
 let pr = g.pagerank(0.85, 50, 1e-6)?;
 let tris = g.triangles_on(Engine::Cpu)?;
 
-let huge = tg::scan_graphar(std::path::Path::new("./edges.graphar"))?;
+let huge = tg::import_graphar(std::path::Path::new("./edges.graphar"), tg::LoadMode::Lazy)?;
 let sub = huge.subgraph(&[42, 99], 2)?;
 ```
 
@@ -158,10 +160,10 @@ std::span<const int64_t> indptr = g.as_indptr();
 
 | 函数族 | 函数 | 行为 |
 | --- | --- | --- |
-| `import_*` | `import_csv`、`import_csv_with`、`import_pg`、`import_edges`、`import_temporal_edges`、`import_arrow`、`import_csr`、`import_graphar`、`import_ipc_mmap` | 直接构建内存 CSR；支持显式 CSV 列名、PostgreSQL 只读二进制 `COPY` 流（`--features postgres`）、Arrow 零拷贝表（`pyarrow`/`polars`/`duckdb`）与独立节点表 |
-| `scan_*` | `scan_csv`、`scan_pg`、`scan_graphar`、`scan_ipc`、`scan_features_csv`、`scan_features_parquet` | 懒加载分块，常驻拓扑内存小于 1 MB；超大 CSV 与 PG 查询走 `< 16 MiB` 有界内存外部归并分桶 |
+| `import_csv` / `import_graphar` / `import_ipc` | `preflight_import`、`import_csv`、Rust `import_csv_with` | 默认 `auto` 检查主存和暂存盘。指定 `full` 强制全量，`lazy` 按需读取图块。升级需同步更换 SDK 和动态库 |
+| `import_*` | `import_pg`、`import_edges`、`import_temporal_edges`、`import_arrow`、`import_csr` | 直接构建内存 CSR；支持显式 CSV 列名、PostgreSQL 只读二进制 `COPY` 流（`--features postgres`）、Arrow 零拷贝表（`pyarrow`/`polars`/`duckdb`）与独立节点表 |
 | `export_*` | `export_csv`、`export_pg`、`export_node_scores_pg`、`export_node_labels_pg`、`export_graphar`、`export_ipc`、`export_html` | 纯序列化回写 CSV、PostgreSQL 二进制 `COPY FROM STDIN` 结果表（边、节点分数或社区编号）、分块 Parquet、Arrow IPC，或导出 `@cosmos.gl/graph` WebGL2 星云图谱交互式 HTML |
-| `load_*` / `encode_*` | `load_features_csv`、`load_features_parquet`、`encode_features_slice`、`load_vectors`、`load_vectors_pg` | 稀疏特征集（IDF 加权）与稠密向量（含直拉 `pgvector` `vector`/`halfvec` 与 `float4[]` 数组） |
+| `load_*` / `encode_*` | `load_features_csv(mode="auto")`、`load_features_parquet(mode="auto")`、`encode_features_slice`、`load_vectors`、`load_vectors_pg` | 稀疏特征集（IDF 加权）与稠密向量（含直拉 `pgvector` `vector`/`halfvec` 与 `float4[]` 数组） |
 | `build_*` | `build_jaccard`、`build_minhash`、`build_cosine_knn`（`f32` / `f16`）、`build_edges`（`@edge_kernel`） | 原地小顶堆裁剪的 Top-K 相似度图与自定义节点规则连边（CPU、物理 GPU 与 `tg-distributed` 全支持） |
 | 动态与时序掩码 | `add_edges`、`add_temporal_edges`、`remove_edges`、`compact`、`compact_to_ipc`、`filter_time_window`、`*_roaring` | $O(1)$ 增量 `DeltaOverlay` 增删改、零底图复制局部 `subgraph`、流式快照落盘 `compact_to_ipc`、毫秒级时间窗切片与 `RoaringBitmap` 位图掩码过滤 |
 
@@ -199,7 +201,7 @@ std::span<const int64_t> indptr = g.as_indptr();
 | `auto`（默认） | 单机按成本路由：小图走 CPU，大图走物理 GPU，无 GPU 核的算子走 CPU（绝不自动发起跨机网络调用） |
 | `cpu`、`cpu_simd`、`cpu_roaring` | 纯 CPU（`tg-kernels-cpu` / `tg-analytics-cpu`），不触碰任何显卡驱动 |
 | `gpu`、`cuda`、`wgpu` | 物理 GPU（`tg-kernels-gpu` / `tg-analytics-gpu`），含幂律超节点 64 线程协作 Workgroup 着色器与 `DiskScanned` 核外流式显存计算 |
-| `distributed`（或自定义名） | 单进程 `tg-distributed` 对等 Worker 网格（`connect_cluster` / `register_inproc_cluster`） |
+| `distributed`（或自定义名） | 进程内或 Flight 对等 Worker 网格（`connect_cluster` / `register_inproc_cluster`） |
 | `graphscope`（或自定义名） | 通过 `tg.backends.register_graphscope(session)` 接入的外部 GraphScope 集群 |
 
 只有 `auto` 允许挑 CPU。显式指定 `gpu` / `cuda` / `wgpu` / `distributed` / `graphscope` 时，如果未编译
@@ -210,16 +212,24 @@ std::span<const int64_t> indptr = g.as_indptr();
 
 ### 核外流式与可插拔分布式
 
-- 核外算子在 CPU 与 GPU 上均通过双槽 Ping-Pong 窗口流式扫过磁盘分块；`subgraph(seeds, hops)` 靠分块
-  索引解出局部子图，无需将整图装入内存或显存。
+加载模式决定初始驻留方式。CPU 的 PageRank 逐块扫边，BFS 按前沿读块，Leiden、SCC、ERGM 需要完整 CSR。隐式加载按共享预算和实时主存余量准入，额度不足返回 `BudgetExceeded`。`TIDEGRAPH_MAX_MATERIALIZE_BYTES` 可额外限制每次转换的 CSR 字节数，默认不设固定上限。设为 `0` 禁止隐式转换，触及禁令或超限返回 `BackendUnsupported`。算子工作区和显存仍需单独评估。CSV、GraphAr 与 IPC 默认按 `mode="auto"` 选择。要求全量载入可用 `mode="full"`，按需读块用 `mode="lazy"`。使用 IPC 快照时，请在挂载期间保持文件不变。
+
 - 分布式提供双轨可插拔实现，不做单向环，也不在应用层做令牌桶人为网速限制：
-  1. **单进程自研分布式（`tg-distributed` / `tidegraphd` / `python -m tidegraph worker`）**：无中心 Master 与外部协调守护进程，
-     单端口同时承载 `TideGraphService` gRPC、持久 `Apache Arrow Flight`（`DoExchange` 双向二进制流）、`/readyz` 与 Prometheus `/metrics`。
-     业务侧采用 `TIDEGRAPH_TOKEN` 主密钥 + 在线签发/吊销的 `tg_<ID>_<密钥>` 分级租户令牌（或零命令只读 `TIDEGRAPH_READONLY_TOKEN`），与集群内部专用 `TIDEGRAPH_JOIN_TOKEN` 彻底隔离；支持 `--max-resident-bytes` 内存上限自动 `mmap` 休眠与重启自愈、稀疏边界点定向交换、
-     超步断点续算，以及 Worker 直接流式读取本地或对象存储 `GraphAr` / Arrow IPC 分片（覆盖全部 3 个
-     `build_*` 构图算子、`implicit_ppr`、两阶段 Hash Shuffle、跨分片 `subgraph` / `context_subgraph`、多级粗化分布式 `leiden`
-     与 13 个核心图分析算子）；当 Worker 以 `--engine gpu`（或 `register_inproc_cluster(..., worker_engine="gpu")`）
-     运行时，支持 GPU 的分片算子直接在各 Worker 物理显卡上执行，`1/P` 拓扑分片一次驻留显存，每轮超步仅传输稀疏边界向量。
+  1. **TG Worker 网格**。每个 `tidegraphd` 进程在同一端口提供 `TideGraphService`、Arrow Flight、`/readyz` 和 `/metrics`。
+     业务接口与 Worker 通信分别使用业务令牌和 `TIDEGRAPH_JOIN_TOKEN`。跨进程运行 PageRank、PPR、Katz、特征向量中心度或 HITS 时，
+     每个 Worker 用 `TIDEGRAPH_WORKER_PEERS` 列出可信且互通的 IP 与端口，多个地址以逗号分隔。未配置时，直连拉取仅限同进程的回环监听器。
+     同步升级协调器和所有 Worker。分数协议 v3 将边界值、PPR 初始化、断点和结果按最多 65,536 个分数分页。
+     旧版断点保留在原目录，升级后重新计算。Worker 仍需容纳本地分数，协调器仍需容纳最终结果。HITS 不支持断点恢复。
+     默认逐个发送磁盘图分片。直读共享图需要协调器指定 `shared_root`，并在每台 Worker 设置
+     `TIDEGRAPH_WORKER_SHARED_ROOT`。目录可以不同，图的相对路径和快照必须一致。权限或身份校验失败时终止作业。
+     对象存储 GraphAr 的 URI 需逐项列入 `TIDEGRAPH_WORKER_GRAPHAR_URIS`。服务端 `--max-flight-bytes` 或
+     `TIDEGRAPH_MAX_FLIGHT_BYTES` 限制跨流在途应用数据，默认 512 MiB。套接字和编解码临时空间另计。
+     `--max-host-bytes` 限制 TG 管理的主存，默认按 80% 水位准入，进程工作集另行监控。
+     `--max-scratch-bytes` 限制临时盘预留。内存紧张时，Worker 把空闲候选换出到
+     数据根目录内的 `TIDEGRAPH_WORKER_SCRATCH_DIR`，按需校验后读取。
+     共享 Top-K 输出需在各 Worker 独立设置 `TIDEGRAPH_WORKER_OUTPUT_ROOT`，目标为协调器
+     `shared_root` 下的新建一级目录。各 Worker 写入 GraphAr 分区并回传凭据。
+     详见[分片安装与快照校验](docs/统一存储与分布式数据交换.md#共享挂载与分片下发)。
   2. **GraphScope 集群直连（`tidegraph.backends.graphscope`）**：在 Python 中将现有 `graphscope.Session`
      注册进 `BackendRegistry`，直接传递内存 DataFrame 或读取 `GraphAr` Parquet 分块，零临时 CSV 开销。
 

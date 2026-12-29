@@ -164,7 +164,7 @@ fn main() -> tg::Result<()> {
     g.export_html_with(Path::new("network.html"), &viz)?;
 
     // 3. 从标签表计算生成 Top-K Jaccard 相似图
-    let features = tg::load_features_csv(Path::new("item_features.csv"), true, b',', '|', true)?;
+    let features = tg::load_features_csv(Path::new("item_features.csv"), &tg::FeatureLoadOpts::default())?;
     let sim_graph = features.build_jaccard(&BuildOpts::new(5, 0.20))?;
     println!("自动构建出 {} 条相似连边", sim_graph.num_edges());
     Ok(())
@@ -270,7 +270,7 @@ func main() {
 		NodeScores:  scores,
 	})
 
-	feats, err := tidegraph.LoadFeaturesCSV(ctx, "item_features.csv", true, ',', '|', true)
+	feats, err := tidegraph.LoadFeaturesCSV(ctx, "item_features.csv", tidegraph.FeatureLoadOptions{HasHeader: true, WeightedIDF: true})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -301,7 +301,7 @@ int main() {
     g.export_html("network.html", 100000, 500000, labels, scores);
 
     // 3. 从标签表构建 Top-K Jaccard 相似图
-    auto features = tidegraph::load_features_csv("item_features.csv", true, ',', '|', true);
+    auto features = tidegraph::load_features_csv("item_features.csv");
     auto sim = features.build_jaccard(/*top_k=*/5, /*threshold_tau=*/0.20f);
     std::cout << "构建相似边数=" << sim.num_edges() << "\n";
     return 0;
@@ -315,7 +315,7 @@ int main() {
 ## 1.2.4 新手最常问的三个细节
 
 1. **我的节点 ID 是 UUID 或中文名字，需要先自己转成 `0, 1, 2` 吗？**
-   不需要。`import_csv`、`scan_csv`、`import_pg`、`import_arrow` 都会自动把字符串 ID 映射成连续的 `0..N-1` 整数编号。你可以随时调用 `g.node_names()` 拿回编号对应的原始名字，导出 CSV 或回写 PostgreSQL 时也会自动还原原始 ID。
+   不需要。`import_csv`、`import_pg`、`import_arrow` 都会自动把字符串 ID 映射成连续的 `0..N-1` 整数编号。你可以随时调用 `g.node_names()` 拿回编号对应的原始名字，导出 CSV 或回写 PostgreSQL 时也会自动还原原始 ID。
 2. **无向图和有向图有什么区别？**
    当 `directed=False`（无向图）时，每条边 `a — b` 在底层 CSR 里会自动存成 `a -> b` 和 `b -> a` 两条对称有向记录，因此 `g.num_edges` 返回的是底层有向存储槽位数（即无向边数的 2 倍，自环算 1 条）。
 3. **如何在仓库里跑完整的测试与性能基准？**
@@ -325,5 +325,5 @@ int main() {
    cargo test --workspace --locked
 
    # 运行跨引擎性能与内存对比基准
-   cargo run --release -p tidegraph --example competitor_bench
+   cargo run --manifest-path benchmarks/Cargo.toml --release --locked --example competitor_bench
    ```

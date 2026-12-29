@@ -46,7 +46,7 @@ TideGraph implements ERGM natively on 64-byte-aligned sorted CSR arrays in `crat
 
 ![ERGM f64 ground-truth parity, Raftery case-control convergence, and 100K-node scaling](/benchmarks/figures/fig11_ergm_accuracy_and_scaling.svg)
 
-Measured `--release` results on an `AMD Ryzen 7 H 255` (8C/16T Zen 4, 48 GB DDR5, Windows 11; reproducible via `cargo run --release --example ergm_eval`):
+Measured `--release` results on an `AMD Ryzen 7 H 255` (8C/16T Zen 4, 48 GB DDR5, Windows 11; reproducible via `cargo run --manifest-path benchmarks/Cargo.toml --release --locked --example ergm_eval`):
 
 - **Machine-precision `f64` parity**: On the 16-node Florentine Families network (5-term curved `GWESP + GWDegree + NodeMatch + AbsDiff`) and an 18-node directed multi-motif graph (7-term `Mutual + OTP-GWESP + CyclicTriads`), `exact_mple` matches a brute-force `f64` oracle within **`2.29 × 10⁻¹⁴`** (`0.43 ms`) and **`7.77 × 10⁻¹⁵`** (`1.13 ms`).
 - **Exact `2¹⁰ = 1,024`-graph partition-function verification**: On `N = 5` where `κ(θ)` is summed analytically over all `1,024` graphs, 3,200 TNT draws match exact Boltzmann expectations with `max |Z| = 0.91`; 8-chain `mcmc_mle` matches analytical MLE within `0.0294` (`max |t_ratio| = 0.0550`, bridge log-likelihood error `0.0486` in `37.67 ms`).
@@ -60,8 +60,8 @@ Because evaluating `κ(θ)` is `#P-hard` on general graphs, TideGraph classifies
 
 | Mode (`method_used`) | Trigger | Solver & Standard-Error Mechanism | Recommended Scale & Use Case |
 | --- | --- | --- | --- |
-| **`exact_mple`** | `method="mple", neg_sample_ratio=0` (or `method="auto"` when dyads `<= 500,000`) | Evaluates exact `Δg(y)_ij` across `100%` of `D` dyads via `f64` damped Newton-Raphson. Reports inverse-Hessian SEs by default, or parallel vertex-cluster bootstrap SEs when `bootstrap_reps >= 2` | **`N <= 2,000`** exploratory model selection, covariate screening, or exact numerical parity with R `ergm(..., estimate="MPLE")` |
-| **`sampled_mple`** | `method="mple", neg_sample_ratio=m` (`m > 0`, or `method="auto"` default `m=10` on large graphs) | Retains `100%` of observed edges (weight `1`) and draws `M = m · \|E\|` uniform non-edges weighted by **Raftery Horvitz-Thompson IPW `N_0 / M`** with Huber-White Godambe sandwich covariance `H⁻¹ J H⁻¹` | **`N = 2,000 .. 10,000,000`** large sparse networks. IPW weighting removes unweighted offset slope bias under model misspecification and streams zero-matrix normal equations above 2M sampled dyads |
+| **`exact_mple`** | `method="mple", neg_sample_ratio=0` | Evaluates exact `Δg(y)_ij` across `100%` of `D` dyads via `f64` damped Newton-Raphson. Reports inverse-Hessian SEs by default, or parallel vertex-cluster bootstrap SEs when `bootstrap_reps >= 2` | **`N <= 2,000`** exploratory model selection, covariate screening, or exact numerical parity with R `ergm(..., estimate="MPLE")` |
+| **`sampled_mple`** | `method="mple", neg_sample_ratio=m` | For `m > 0`, keep observed edges and sample up to `m × max(edge_count, 16)` non-edges without replacement. Weight each sampled non-edge by the inverse inclusion probability. | If the sample covers every non-edge, the result reports `exact_mple`. |
 | **`mcmc_mle`** | `method="mcmc_mle"` | Warm-starts from MPLE, runs parallel detailed-balance **TNT Markov chains** with Hummel partial-stepping Geyer-Thompson stochastic approximation, asymptotic MCMC Fisher SEs, and 5-point bridge log-likelihood | **`N <= 5,000`** publication-grade maximum likelihood inference on strongly clustered networks. Outputs per-term `mcmc_t_ratio` and `degeneracy_warning` |
 
 ### Four Practical Modeling Rules
@@ -107,8 +107,8 @@ Because evaluating `κ(θ)` is `#P-hard` on general graphs, TideGraph classifies
 | Option | Type & Default | Description |
 | --- | --- | --- |
 | `terms` | `list[str \| dict]` (required) | Non-empty list of ERGM terms; external `values` vectors must match `g.num_nodes` |
-| `method` | `"auto"` (`"mple"` / `"mcmc_mle"`) | `"auto"` selects `exact_mple` up to `500,000` total dyads and `sampled_mple` above |
-| `neg_sample_ratio` | `int = 10` | MPLE negative-to-positive ratio: `0` scans `100%` of dyads (`exact_mple`); `> 0` runs Raftery IPW case-control sampling (`sampled_mple`) |
+| `method` | Required | Choose `"mple"` or `"mcmc_mle"` explicitly. |
+| `neg_sample_ratio` | `int = 0` | Zero evaluates all dyads. A positive ratio opts into negative sampling for MPLE, including MCMC-MLE initialization. |
 | `bootstrap_reps` | `int = 0` | When `>= 2` (e.g. `50 .. 200`), runs parallel vertex-cluster bootstrap resampling to adjust MPLE SEs for dyadic dependence |
 | `max_iters` / `tol` | `50` / `1e-7` | Maximum damped Newton-Raphson iterations and infinity-norm parameter convergence tolerance |
 | `l2_penalty` | `float = 0.0` | Optional ridge penalty (`>= 0.0`) stabilizing separated covariates |
@@ -221,8 +221,7 @@ fn main() -> tg::Result<()> {
         ErgmTerm::Gwesp { decay: 0.5 },
         ErgmTerm::NodeMatch { name: Some("faction".into()), values: None },
     ];
-    let mut opts = ErgmFitOpts::new(terms.clone());
-    opts.method = ErgmMethod::Mple;
+    let mut opts = ErgmFitOpts::new(terms.clone(), ErgmMethod::Mple);
     opts.neg_sample_ratio = 0;
     opts.bootstrap_reps = 100;
 

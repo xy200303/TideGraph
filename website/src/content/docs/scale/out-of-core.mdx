@@ -1,6 +1,6 @@
 ---
 title: "2.3 核外流式计算"
-description: 当图数据或特征表大到单机内存放不下时，用 scan_* 以不到 1 MB 常驻内存挂载磁盘分块，双缓冲流式跑全图算法或毫秒级按需切局部子图。
+description: 按需访问图和特征块，使用分块窗口控制读入量。
 ---
 
 为什么普通图计算库一遇到几十亿条边就会直接报 OOM（内存溢出）？
@@ -9,27 +9,27 @@ description: 当图数据或特征表大到单机内存放不下时，用 scan_*
 - 每个节点存一个 `f32` 分数（比如 PageRank 得分），`1 亿 × 4 字节` 只要 **400 MB** 内存，普通笔记本都装得下；
 - 但存 50 亿条边（`u32` 目标节点 + `f32` 权重），`50 亿 × 8 字节` 足足要 **40 GB**（如果是无向图双向展开就是 **80 GB**）。
 
-绝大多数机器根本不是装不下“节点状态”，而是装不下“整张边表”。TideGraph 的核外流式计算（`scan_*`）正是抓住了这一点：**只把几百 MB 的节点状态留在内存（或显存）里，把几十 GB 的边表留在硬盘分块里，算到哪一块就换入哪一块，算完立刻释放。**
+支持流式执行的计算核可以将节点状态保留在内存，交替读取两个边分块。准入时分别估计索引、缓冲区和算法工作区。
 
 ---
 
-## 2.3.1 所有 `scan_*` 入口一览
+## 2.3.1 按需加载入口
 
-不管你的大文件是 CSV、PostgreSQL 大表、GraphAr Parquet 还是 Arrow IPC，调用 `scan_*` 拿到的都是**同一个 `Graph`（或 `FeatureSet`）对象**，初始常驻内存不到 `1 MB`（`g.is_disk_scanned == True`）：
+CSV、GraphAr、IPC 通过 `mode="lazy"` 按需读块。挂载内存取决于索引规模。
 
 | 函数 | 数据源 | 底层怎么做到的 |
 | --- | --- | --- |
-| **`scan_csv`** | 百 GB 级超大 `.csv` / `.tsv` 边表 | 用 `< 16 MiB` 固定内存做两趟外部归并分桶，生成磁盘分块缓存；文件没变时第二次打开只需几毫秒 |
-| **`scan_pg`** | PostgreSQL 千万 / 亿行边表 | 通过只读二进制 `COPY` 流式拉取并直接落盘分块，无需先导出巨大 CSV |
-| **`scan_graphar`** | `Apache GraphAr` 分块 Parquet 目录 | 仅读取 `graph.yml` 与分块起止节点号目录（实测 `0.36 ms` 挂载完成，内存仅 `20 KB`） |
-| **`scan_ipc`** | `Arrow IPC` 图文件 | 按 `chunk_nodes` 切分行区间懒加载 |
-| **`scan_features_csv`** | 超大“节点—标签”特征宽表 | 按 `tile_nodes` 切片落盘并完成全局词频稀有度编码，直接喂给核外 `build_jaccard` / `build_minhash` / `implicit_ppr` |
+| **`import_csv(mode="lazy")`** | CSV / TSV | 先检查主存与暂存盘，再构建或复用分块索引。 |
+| **`import_pg(..., mode="lazy")`** | PostgreSQL 千万 / 亿行边表 | 通过只读二进制 `COPY` 流式拉取并直接落盘分块，无需先导出巨大 CSV |
+| **`import_graphar(..., mode="lazy")`** | `Apache GraphAr` 分块 Parquet 目录 | 读取 TG 清单并核对辅助文件元数据。访问图块时再解码邻接。 |
+| **`import_ipc(..., mode="lazy")`** | `Arrow IPC` 图文件 | 验证完整行索引，按 `chunk_nodes` 划分行窗口。 |
+| **`load_features_csv(mode="lazy")`** | 超大“节点—标签”特征宽表 | 按 `tile_nodes` 切片落盘并完成全局词频稀有度编码，直接喂给核外 `build_jaccard` / `build_minhash` / `implicit_ppr` |
 
 ---
 
-## 2.3.2 四种语言调用 `scan_*` 跑全图算法与局部子图
+## 2.3.2 四种语言按需读取图块和局部子图
 
-对 `scan_*` 返回的图，你有两种最常用的玩法：
+按需加载的图支持分块遍历和局部查询。
 1. **跑全图算法（双缓冲流水线）**：后台读盘线程提前预读第 `t + 1` 块，CPU 多线程（或物理显卡）同时计算第 `t` 块，内存始终只占两个分块窗口（支持 `pagerank`、`ppr`、`hits`、`eigenvector_centrality`、`katz_centrality`、`degree_centrality`、`bfs`、`sssp`、`wcc`、`lpa`、`k_core`、`propagate` 以及 `*_roaring` 位图掩码过滤）。
 2. **切局部 `k` 跳子图（用到哪块读哪块）**：调用 `g.subgraph(seeds, hops)`、`context_subgraph` 或 `causal_subgraph` 时，引擎按 `chunk_id = node_id / chunk_nodes` 直接定位分块，**只从硬盘读取种子节点周围真正碰到的那几个分块**，抽出的局部小图自动变成内存态 `Graph`，接着就能跑精细的 `leiden` 或 `export_html`！
 
@@ -38,8 +38,8 @@ description: 当图数据或特征表大到单机内存放不下时，用 scan_*
 ```python
 import tidegraph as tg
 
-# 1. 挂载磁盘上的超大图（常驻内存 < 1 MB）
-huge = tg.scan_graphar("./billion_edges.graphar")
+# 1. 挂载磁盘上的超大图
+huge = tg.import_graphar("./billion_edges.graphar", mode="lazy")
 print("是否为核外磁盘扫描态:", huge.is_disk_scanned)
 
 # 2. 双缓冲流式跑完一轮全图 PageRank 与弱连通分量，全程内存恒定不涨
@@ -58,7 +58,7 @@ use std::path::Path;
 use tidegraph as tg;
 
 fn main() -> tg::Result<()> {
-    let huge = tg::scan_graphar(Path::new("./billion_edges.graphar"))?;
+    let huge = tg::import_graphar(Path::new("./billion_edges.graphar"), tg::LoadMode::Lazy)?;
     assert!(huge.is_disk_scanned());
 
     let _pr = huge.pagerank(0.85, 30, 1e-5)?;
@@ -76,8 +76,8 @@ fn main() -> tg::Result<()> {
 ```go
 ctx := context.Background()
 
-// 1. 本地 cgo 模式（远程模式可在 client.MountSpace 中设置 Format: "scan_graphar" / "scan_csv" / "scan_pg"）
-huge, err := tidegraph.ScanGraphAr(ctx, "./billion_edges.graphar")
+// 1. 本地 cgo 模式（远程模式可在 client.MountSpace 中设置 Format: "csv", Mode: "lazy"）
+huge, err := tidegraph.ImportGraphAr(ctx, "./billion_edges.graphar", tidegraph.CatalogOptions{Mode: "lazy"})
 if err != nil {
 	log.Fatal(err)
 }
@@ -96,7 +96,7 @@ fmt.Println(pr[0], len(labels), q)
 #include <vector>
 #include <tidegraph/tidegraph.hpp>
 
-auto huge = tidegraph::scan_graphar("./billion_edges.graphar");
+auto huge = tidegraph::import_graphar("./billion_edges.graphar", {.mode = "lazy"});
 auto pr = huge.pagerank(0.85f, 30, 1e-5f);
 
 std::vector<uint32_t> seeds{42, 1024};
@@ -119,15 +119,16 @@ std::cout << "Local nodes=" << local_sub.num_nodes() << ", Q=" << q << "\n";
 ```python
 import tidegraph as tg
 
-huge_feats = tg.scan_features_csv(
+huge_feats = tg.load_features_csv(
     "50m_items.csv",
+    mode="lazy",
     node_col="item_id",
     features_col="tags",
     tile_nodes=250_000,
     cache_dir="./feat_tiles",
 )
 
-# 边算边落盘，支持断点续算，算完直接以 < 1 MB 核外形态挂载
+# 边算边落盘，支持断点续算，算完直接按需挂载
 sim_huge = huge_feats.build_jaccard(
     top_k=32,
     threshold_tau=0.30,
@@ -143,9 +144,9 @@ sim_huge = huge_feats.build_jaccard(
 
 测试环境：AMD Ryzen 7 H 255 + 48 GB DDR5，Windows x64，`rustc 1.98 --release`：
 
-| 操作 | 全内存 `import_graphar` | 核外 `scan_graphar` | 直观对比 |
+| 操作 | 全内存 `import_graphar` | 核外 `import_graphar(..., mode="lazy")` | 直观对比 |
 | --- | ---: | ---: | --- |
-| **图对象常驻内存** | `8.77 MB` | **`0.02 MB`（约 20 KB）** | 与图总边数解耦，百亿边依然不到 1 MB |
+| **图对象常驻内存** | `8.77 MB` | **`0.02 MB`（约 20 KB）** | 该样本仅测 GraphAr 挂载 |
 | **打开 / 挂载耗时** | `51.54 ms` | **`0.36 ms`** | **启动快 143 倍**，适合随用随开 |
 | **切 2 跳局部子图** | `3.87 ms` | **`35.94 ms`** | 只读命中分块，抽出结果与全内存 100% 一致 |
 | **全图弱连通分量 `wcc()`** | `3.47 ms` | **`66.20 ms`** | 异步预读单趟扫盘完成 |

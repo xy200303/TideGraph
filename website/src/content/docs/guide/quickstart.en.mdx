@@ -164,7 +164,7 @@ fn main() -> tg::Result<()> {
     g.export_html_with(Path::new("network.html"), &viz)?;
 
     // 3. Build a Top-K Jaccard similarity graph from item features
-    let features = tg::load_features_csv(Path::new("item_features.csv"), true, b',', '|', true)?;
+    let features = tg::load_features_csv(Path::new("item_features.csv"), &tg::FeatureLoadOpts::default())?;
     let sim_graph = features.build_jaccard(&BuildOpts::new(5, 0.20))?;
     println!("Constructed {} similarity edges", sim_graph.num_edges());
     Ok(())
@@ -270,7 +270,7 @@ func main() {
 		NodeScores:  scores,
 	})
 
-	feats, err := tidegraph.LoadFeaturesCSV(ctx, "item_features.csv", true, ',', '|', true)
+	feats, err := tidegraph.LoadFeaturesCSV(ctx, "item_features.csv", tidegraph.FeatureLoadOptions{HasHeader: true, WeightedIDF: true})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -301,7 +301,7 @@ int main() {
     g.export_html("network.html", 100000, 500000, labels, scores);
 
     // 3. Build a Top-K Jaccard similarity graph from item features
-    auto features = tidegraph::load_features_csv("item_features.csv", true, ',', '|', true);
+    auto features = tidegraph::load_features_csv("item_features.csv");
     auto sim = features.build_jaccard(/*top_k=*/5, /*threshold_tau=*/0.20f);
     std::cout << "Constructed similarity edges=" << sim.num_edges() << "\n";
     return 0;
@@ -315,7 +315,7 @@ int main() {
 ## 1.2.4 Three Common Beginner Questions
 
 1. **Do I need to map UUIDs or string names to `0..N-1` integers myself first?**
-   No. `import_csv`, `scan_csv`, `import_pg`, and `import_arrow` automatically assign contiguous `0..N-1` integer IDs and remember the original names. Call `g.node_names()` anytime to map IDs back to names; `export_csv` and `export_*_pg` also restore original external IDs automatically.
+   No. `import_csv`, `import_pg`, and `import_arrow` automatically assign contiguous `0..N-1` integer IDs and remember the original names. Call `g.node_names()` anytime to map IDs back to names; `export_csv` and `export_*_pg` also restore original external IDs automatically.
 2. **Why is `g.num_edges` twice my CSV row count on an undirected graph?**
    When `directed=False`, each undirected edge `a — b` is stored symmetrically as `a -> b` and `b -> a` in CSR so neighbor scans stay contiguous and branch-free. `num_edges` reports the number of directed CSR slots.
 3. **How do I run the full test and benchmark suite from a source checkout?**
@@ -324,5 +324,5 @@ int main() {
    cargo test --workspace --locked
 
    # Run the cross-engine performance & memory benchmark suite
-   cargo run --release -p tidegraph --example competitor_bench
+   cargo run --manifest-path benchmarks/Cargo.toml --release --locked --example competitor_bench
    ```

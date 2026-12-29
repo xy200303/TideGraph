@@ -25,13 +25,15 @@ description: 弱/强连通分量、DAG 拓扑排序、环路见证提取、割�
 | **`leiden`** | **启发式解** | 高质量社区发现（模块度/CPM 最大化为 **NP-hard**）：局部移动后引入连通性细化，保证每个社区内部连通；分布式采用多级图粗化启发式 | `resolution=1.0, objective="modularity"` | CPU、分布式（多级粗化）、Flight |
 | **`louvain`** | **启发式解** | 层次模块度贪心聚合启发式，适合快速观察宏观团块分布 | `resolution=1.0` | CPU、GraphScope |
 | **`lpa`** | **启发式解** | 标签传播启发式聚类：按邻居边权迭代投票，适合亿边大图、物理 GPU 或分布式分群 | `max_iters=30` | CPU、GPU、核外、分布式 |
-| **`k_core`** | **精确解** | 核数剥离（Batagelj-Zaveršnik `O(N + \|E\|)` 精确最大 `K`-shell） | — | CPU、GPU、核外、分布式、Flight |
+| **`k_core`** | **精确解** | 常驻 CPU 用线性桶剥离，磁盘 CPU 重扫剩余邻域，GPU 迭代更新邻居核数的 h 指数 | — | CPU、GPU、核外、分布式、Flight |
 | **`k_truss`** | **精确解** | 边级三角形支撑剥离（精确计算每条边所属的最大 `k`-truss，圈内每条边至少参与 `k-2` 个圈内三角形） | — | CPU、Flight |
-| **`triangles`** | **精确解** | 度序有向化精确三角形计数、每点三角形数、局部/平均聚类系数与全局传递性 | — | CPU、GPU、分布式 |
-| **`clustering_coefficient`** | **精确解** | 精确局部聚类系数（每个节点的邻居间直接相连比例 `0.0 ~ 1.0`） | — | CPU、GPU、分布式 |
+| **`triangles`** | **精确解** | 度序有向化精确三角形计数、每点三角形数、局部/平均聚类系数与全局传递性 | — | CPU、GPU、核外、分布式 |
+| **`clustering_coefficient`** | **精确解** | 精确局部聚类系数（每个节点的邻居间直接相连比例 `0.0 ~ 1.0`） | — | CPU、GPU、核外、分布式 |
 | **`greedy_coloring`** | **贪心上界解（`>= χ(G)`）** | Welsh-Powell 贪心合法顶点着色（最小色数 `χ(G)` 为 **NP-hard**；按度数降序保证相邻节点绝不撞色，输出色数为合法上界） | — | CPU、Flight |
 | **`link_prediction`** | **精确解** | 并行双指针精确计算 `"common_neighbors"`、`"jaccard"`、`"adamic_adar"` 或 `"resource_allocation"` 拓扑得分 | `pairs, metric="adamic_adar"` | CPU、Flight |
 | **`max_weight_matching`** | **精确解** | 一般非二分图 Edmonds Blossom 最大权匹配（对偶线性规划精确最优一对一配对，支持奇环与嵌套花） | `max_cardinality=False` | CPU、Flight |
+
+**按需加载的图。** 核数和三角形计算忽略方向、自环和重复邻居。LPA 在有向图上按邻居取最大关联权重，无向图保留平行票。单机 GPU 执行核数与标签更新时，主存保留两列节点状态，每批只上传所需的邻居状态。三角形计数按度定向后分批求交。有向图还需要入边行目录和临时盘。如果最小批次超过设备预算，显式 GPU 调用会返回错误。
 
 ---
 

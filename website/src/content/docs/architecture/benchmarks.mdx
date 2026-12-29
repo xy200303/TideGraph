@@ -216,7 +216,7 @@ TideGraph v0.5.7 的评测覆盖四个独立视角：**第一轨：CPU 计算轨
 
 ![8 种病态异形拓扑在 CPU 全内存、核外流、物理 GPU 与 3 节点 Arrow Flight 四路径下的耗时与偏差](/benchmarks/figures/rob_fig2_pathological_topologies_perf.svg)
 
-| 异形图模型（`N` / `|E|`） | CPU 全内存 | 核外 `scan_*` | 物理 GPU | 3 节点 Flight | 结构不变量与跨四轨偏差核验 |
+| 异形图模型（`N` / `|E|`） | CPU 全内存 | 核外 `mode="lazy"` | 物理 GPU | 3 节点 Flight | 结构不变量与跨四轨偏差核验 |
 | --- | ---: | ---: | ---: | ---: | --- |
 | **`Star-50K`**（双向黑洞星型，`50K / 100K`） | **37.70 ms** | 578.54 ms | 404.70 ms | 543.46 ms | 49,999 度中心 `f64` 寄存器累加 `∑PR = 1.000000`，CPU == Flight `Δ = 0.0`，三角形 `= 0` |
 | **`Barbell-2xK120`**（双团单桥哑铃，`240 / 28.6K`） | **0.84 ms** | 6.05 ms | 5.29 ms | 6.27 ms | 精确检出 **1 条桥边、2 个割点**，`Leiden` 精确二分（`Q = 0.4999`），介数峰值落于桥端点 |
@@ -244,27 +244,27 @@ TideGraph v0.5.7 的评测覆盖四个独立视角：**第一轨：CPU 计算轨
 
 ```bash
 # 1. 运行 CPU / GPU / 分布式三轨吞吐与内存压测，并生成 9 组性能矢量图表
-cargo run --release --locked -p tidegraph --features gpu --example competitor_bench -- ./bench_tmp
+cargo run --manifest-path benchmarks/Cargo.toml --release --locked --features gpu --example competitor_bench -- ./bench_tmp
 python benchmarks/competitor_bench.py ./bench_tmp
 python benchmarks/make_figs_report.py
 
 # 2. 运行三轨双精度真值核验，并生成 8 组精度矢量图表
-cargo run --release --locked -p tidegraph --features gpu --example accuracy_eval
+cargo run --manifest-path benchmarks/Cargo.toml --release --locked --features gpu --example accuracy_eval
 python benchmarks/accuracy_eval.py
 python benchmarks/make_figs_accuracy.py
 
 # 3. 运行 134 项脏数据、极端边界、8 种异形拓扑与在线 MVCC 压力评测，并生成 4 组鲁棒性矢量图表
-cargo run --release --locked -p tidegraph --features gpu,flight,redb,object-store,postgres --example robustness_eval
+cargo run --manifest-path benchmarks/Cargo.toml --release --locked --features gpu,flight,redb,object-store,postgres --example robustness_eval
 python benchmarks/make_figs_robustness.py
 
 # 4. 运行原生 CSR 算子对 rustworkx-core / petgraph 的数学对拍（11 组）与同进程 Release 横评
 cargo test --locked -p tidegraph --test rustworkx_parity
-cargo run --release --locked -p tidegraph --example rustworkx_head_to_head
+cargo run --manifest-path benchmarks/Cargo.toml --release --locked --example rustworkx_head_to_head
 python benchmarks/make_fig_native_csr.py
 
 # 5. 运行原生 64B CSR ERGM 真值对拍（15 项 + 1,024 图配分函数）与 10 万节点（50 亿点对）扩展评测
 cargo test --locked -p tidegraph --test ergm_parity
-cargo run --release --locked -p tidegraph --example ergm_eval
+cargo run --manifest-path benchmarks/Cargo.toml --release --locked --example ergm_eval
 python benchmarks/make_fig_ergm.py
 
 # 6. 编译完整中文技术报告 PDF (XeLaTeX)

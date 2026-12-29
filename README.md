@@ -36,7 +36,7 @@
 > (`tg-kernels-gpu`, `tg-analytics-gpu`, 17 GPU operators including exact PPJoin `build_jaccard`, `f16`
 > Cosine KNN, `triangles`, `k_core`, `lpa`, plus custom `@edge_kernel` construction and `propagate`), GraphScope (`tg.backends.register_graphscope`), and the
 > Arrow Flight `tg-distributed` worker mesh (`tidegraphd --listen` / `python -m tidegraph worker`) plug into one
-> dynamic `BackendRegistry`. Supports zero-`libpq` PostgreSQL binary `COPY` streaming (`import_pg`, `scan_pg`, `load_vectors_pg` for `pgvector`/`halfvec`/`float4[]`, and `export_pg` result writeback), Read-Your-Writes multi-tenant MVCC graph spaces (`space.head_seq` + `min_required_seq`, lock-free `ArcSwap` micro-CSR snapshots & `mmap` hibernation), bounded GraphRAG `ContextSubgraph` & monotonic temporal `CausalSubgraph`, direct S3/OSS/COS `object_store` `GraphAr` loading (`import_graphar_uri`), portable 32-bit `RoaringBitmap` zero-copy masked graph analytics (`*_roaring`), embedded pure-Rust `redb` MVCC vertex dictionaries & sequence watermarks (`LocalMetaStore` / `MetaStore`), co-hosted `TideGraphService` gRPC + `Apache Arrow Flight` + `/readyz` on one port (`tidegraphd --listen` + Go `CGO_ENABLED=0` `Dial`), programmable node-feature edge construction (`build_edges` / `build_from_kernel`),
+> dynamic `BackendRegistry`. Supports zero-`libpq` PostgreSQL binary `COPY` streaming (`import_pg`, `preflight_pg`, `load_vectors_pg` for `pgvector`/`halfvec`/`float4[]`, and `export_pg` result writeback), Read-Your-Writes multi-tenant MVCC graph spaces (`space.head_seq` + `min_required_seq`, lock-free `ArcSwap` micro-CSR snapshots & `mmap` hibernation), bounded GraphRAG `ContextSubgraph` & monotonic temporal `CausalSubgraph`, direct S3/OSS/COS `object_store` `GraphAr` loading (`import_graphar_uri`), portable 32-bit `RoaringBitmap` zero-copy masked graph analytics (`*_roaring`), embedded pure-Rust `redb` MVCC vertex dictionaries & sequence watermarks (`LocalMetaStore` / `MetaStore`), co-hosted `TideGraphService` gRPC + `Apache Arrow Flight` + `/readyz` on one port (`tidegraphd --listen` + Go `CGO_ENABLED=0` `Dial`), programmable node-feature edge construction (`build_edges` / `build_from_kernel`),
 > synchronous custom message passing (`Graph.propagate`), zero-edge factorized virtual graphs (`ImplicitGraph`),
 > $O(1)$ incremental `DeltaOverlay` mutations with zero-base-copy local `subgraph` and streaming `compact_to_ipc`, temporal window slicing,
 > Python zero-copy `__dlpack__` / `__arrow_c_stream__` / `__array_interface__`
@@ -62,13 +62,13 @@ Developers building production graph analytics and GraphRAG systems repeatedly h
 | --- | --- | --- |
 | **Heavy standalone graph DBs & dual-write sync** (`Neo4j`, `NebulaGraph`, `JanusGraph`) | Tens of GBs of JVM/cluster overhead, fragile PG-to-Graph sync pipelines, and sudden OOM crashes on wide multi-hop traversals | **Zero-ETL over PostgreSQL 18 + `pgvector`**: PG stays your single ACID source of truth (`space.head_seq` + `MinRequiredSeq` Read-Your-Writes). `tidegraphd` enforces `--max-resident-bytes`, automatically hibernating cold spaces to `mmap` instead of OOM-killing the host. |
 | **Open-by-default ports & single all-powerful tokens** (`Redis`, `Chroma`, `Qdrant`, single-key daemons) | Accidental public exposure on `0.0.0.0`, or one leaked token granting every tenant's data plus internal cluster takeover | **Loopback-only when unauthenticated**, `--data-dir` path sandbox + cloud-metadata SSRF block, **1 Master `TIDEGRAPH_TOKEN`** minting revocable `tg_<id>_<secret>` (`read`/`write`/`admin` + `tenant_a:*` space globs in `< 50 ns`), and a physically separate **`TIDEGRAPH_JOIN_TOKEN` (`tgj_...`)** restricted strictly to worker `DoExchange`. |
-| **`N × N` dense matrix OOM & RAM ceiling** (`NetworkX`, `SciPy`, `scikit-learn`) | Building Top-32 neighbors on 20K nodes materializes a `3.03 GB` matrix; graphs larger than RAM crash immediately | **`build_*` fuses scoring + thresholding + Top-K min-heap in registers** (`1.22 MB` peak RAM, **188.9× faster**); **`scan_*` mounts 10B-edge disk chunks in `< 1 MB` RAM** and reads only touched chunks for local `k`-hop subgraphs. |
+| **`N × N` dense matrix OOM & RAM ceiling** (`NetworkX`, `SciPy`, `scikit-learn`) | Building Top-32 neighbors on 20K nodes materializes a `3.03 GB` matrix; graphs larger than RAM crash immediately | **`build_*` fuses scoring + thresholding + Top-K min-heap in registers** (`1.22 MB` peak RAM, **188.9× faster**); **`mode="lazy"` keeps chunked graphs on disk** and reads only touched chunks for local `k`-hop subgraphs. |
 | **`0..N-1` integer-ID friction & supernode prompt explosion** (`rustworkx`, `cuGraph`, naive 2-hop GraphRAG) | Manual `UUID <-> int` tables break on deletions, and 100K-degree hub nodes flood LLM context windows with noise | **Space-scoped `redb` `UUID <-> u32` dictionaries** accept string keys (`SrcKey`, `SeedKeys`, `SourceKey`) directly over gRPC & Arrow Flight; **`ContextSubgraph`** damps super-hubs while preserving multi-anchor bridges, and **`CausalSubgraph`** enforces monotonic cross-hop timestamps. |
 | **CUDA-only lock-in & silent CPU fallback** (`cuGraph`, GPU wrappers) | Fails to install without a multi-GB NVIDIA Linux CUDA toolkit, or silently drops back to 1-core CPU when VRAM/driver fails | **Zero GPU driver dependency by default**; dual-track runtime (`cudarc` dynamic PTX + cross-vendor `wgpu` Vulkan/DX12/Metal). Only `auto` picks hardware—explicit `engine="gpu"` or `"distributed"` fails fast with a typed error, never silently falling back. |
 
 One `Graph` handle spans every scale without boilerplate `Context` objects or manual `.to_gpu()` transfers:
-- **`import_*`** loads small/medium graphs into 64-byte-aligned CSR arrays (`Arrow IPC mmap` ready, lazy VRAM cache).
-- **`scan_*`** mounts multi-hundred-GB disk graphs in `< 1 MB` RAM with two-slot ping-pong streaming.
+- **`import_*`** returns a graph from an existing topology. Use `mode="full"` for resident CSR on supported sources.
+- CSV, GraphAr and IPC support `mode="lazy"`. The default memory watermark is 80%. IPC index memory scales with the number of vertices.
 - **`build_*`** turns sparse feature sets, `pgvector` embeddings, or custom `@edge_kernel` rules directly into Top-K graphs.
 
 ## Install
@@ -85,6 +85,8 @@ The Python wheel bundles CPU SIMD, `wgpu` and dynamic CUDA PTX; no driver is tou
 actually requested.
 
 ## Quick start
+
+> The CSV examples use the 0.6 development API. Build the SDK and native library from the same checkout. Released packages use the API documented in their own tag. See the [migration guide](docs/图数据加载内存预检.md#s3-已接入的入口).
 
 ### Python
 
@@ -103,7 +105,7 @@ pr = g.pagerank()                   # engine="auto"
 labels, q = g.leiden(resolution=1.0)
 tris = g.triangles()
 
-huge = tg.scan_csv("100gb_edges.csv", cache_dir="./cache")
+huge = tg.import_csv("100gb_edges.csv", mode="lazy", cache_dir="./cache")
 sub = huge.subgraph(seeds=[42, 99], hops=2)
 ```
 
@@ -116,7 +118,7 @@ let g = tg::import_csv(std::path::Path::new("edges.csv"), true, b',', false)?;
 let pr = g.pagerank(0.85, 50, 1e-6)?;
 let tris = g.triangles_on(Engine::Cpu)?;
 
-let huge = tg::scan_graphar(std::path::Path::new("./edges.graphar"))?;
+let huge = tg::import_graphar(std::path::Path::new("./edges.graphar"), tg::LoadMode::Lazy)?;
 let sub = huge.subgraph(&[42, 99], 2)?;
 ```
 
@@ -160,10 +162,10 @@ std::span<const int64_t> indptr = g.as_indptr();
 
 | Family | Functions | Behaviour |
 | --- | --- | --- |
-| `import_*` | `import_csv`, `import_csv_with`, `import_pg`, `import_edges`, `import_temporal_edges`, `import_arrow`, `import_csr`, `import_graphar`, `import_ipc_mmap` | Eager CSR in RAM. Supports named CSV columns, read-only PostgreSQL binary `COPY` queries (`--features postgres`), Arrow tables (`pyarrow`/`polars`/`duckdb`), and companion vertex tables/queries. |
-| `scan_*` | `scan_csv`, `scan_pg`, `scan_graphar`, `scan_ipc`, `scan_features_csv`, `scan_features_parquet` | Lazy chunks, under 1 MB of resident topology. Large CSVs and PostgreSQL queries stream through `< 16 MiB` bounded-memory external bucket sorting. |
+| `import_csv` / `import_graphar` / `import_ipc` | `preflight_import`, `import_csv`, Rust `import_csv_with` | The 0.6 development API defaults to `auto`. Use `full` for resident CSR or `lazy` for on-demand chunks. Rebuild the SDK and native library together. |
+| `import_*` | `import_pg`, `import_edges`, `import_temporal_edges`, `import_arrow`, `import_csr` | Eager CSR in RAM. Supports named CSV columns, read-only PostgreSQL binary `COPY` queries (`--features postgres`), Arrow tables (`pyarrow`/`polars`/`duckdb`), and companion vertex tables/queries. |
 | `export_*` | `export_csv`, `export_pg`, `export_node_scores_pg`, `export_node_labels_pg`, `export_graphar`, `export_ipc`, `export_html` | Pure serialization back to CSV, PostgreSQL binary `COPY FROM STDIN` tables (edges, float scores, or integer labels), chunked Parquet, Arrow IPC, or standalone `@cosmos.gl/graph` WebGL2 Nebula Atlas HTML. |
-| `load_*` / `encode_*` | `load_features_csv`, `load_features_parquet`, `encode_features_slice`, `load_vectors`, `load_vectors_pg` | Sparse feature sets (IDF weighted) and dense vectors (including direct `pgvector` `vector`/`halfvec` and `float4[]` binary streaming). |
+| `load_*` / `encode_*` | `load_features_csv(mode="auto")`, `load_features_parquet(mode="auto")`, `encode_features_slice`, `load_vectors`, `load_vectors_pg` | Sparse feature sets (IDF weighted) and dense vectors (including direct `pgvector` `vector`/`halfvec` and `float4[]` binary streaming). |
 | `build_*` | `build_jaccard`, `build_minhash`, `build_cosine_knn` (`f32` / `f16`), `build_edges` (`@edge_kernel`) | Top-K similarity and programmable node-feature graphs with in-place heap pruning on CPU, physical GPU, and `tg-distributed`. |
 | Dynamic & Temporal | `add_edges`, `add_temporal_edges`, `remove_edges`, `compact`, `compact_to_ipc`, `filter_time_window`, `*_roaring` | $O(1)$ incremental `DeltaOverlay` upserts/tombstones, zero-base-copy local `subgraph` traversal, single-pass streaming `compact_to_ipc` snapshots, temporal window slicing, and `RoaringBitmap` node-mask filtering. |
 
@@ -202,7 +204,7 @@ disk-scanned graph reads only the chunks the seed frontier touches.
 | `auto` (default) | Cost-based local routing: CPU for small graphs, physical GPU for large ones, CPU for operators without a GPU kernel (never makes remote network calls) |
 | `cpu`, `cpu_simd`, `cpu_roaring` | Pure CPU (`tg-kernels-cpu` / `tg-analytics-cpu`), never touches a driver |
 | `gpu`, `cuda`, `wgpu` | Physical GPU only (`tg-kernels-gpu` / `tg-analytics-gpu`), including cooperative 64-thread workgroup super-hub shaders and out-of-core `DiskScanned` GPU streaming |
-| `distributed` (or custom name) | Single-process `tg-distributed` P2P worker mesh (`connect_cluster` / `register_inproc_cluster`) |
+| `distributed` (or custom name) | In-process or Flight worker mesh (`connect_cluster` / `register_inproc_cluster`) |
 | `graphscope` (or custom name) | External Alibaba GraphScope cluster attached in Python via `tg.backends.register_graphscope(session)` |
 
 `auto` is the only mode allowed to pick CPU. An explicit `gpu`, `cuda`, `wgpu`, `distributed` or
@@ -215,24 +217,37 @@ The fourth priority level is the `TIDEGRAPH_ENGINE` environment variable, after 
 
 ### Out-of-core and distributed
 
-- Out-of-core operators stream a two-slot ping-pong window over disk chunks on both CPU and GPU;
-  `subgraph(seeds, hops)` resolves the neighbourhood from the chunk index without materialising the
-  graph.
+Loading mode controls initial residency. On CPU, PageRank streams edges and BFS reads frontier chunks. Leiden, SCC and ERGM require a full CSR. Implicit loading checks the shared budget and live host headroom. Insufficient capacity returns `BudgetExceeded`. Set `TIDEGRAPH_MAX_MATERIALIZE_BYTES` to add an optional per-conversion CSR limit in bytes. Zero forbids implicit loads. Exceeding this explicit limit returns `BackendUnsupported`. Allow separate capacity for algorithm workspaces and device memory. CSV, GraphAr and IPC default to `mode="auto"`. Use `mode="full"` to require full residency or `mode="lazy"` for on-demand reads. Keep IPC snapshots immutable while mounted.
+
 - Distributed execution has two pluggable tracks with no unidirectional rings and no artificial
   token-bucket bandwidth throttling:
   1. **`tg-distributed` (`tidegraphd` / `python -m tidegraph worker`)**: starts in a single process
      co-hosting strongly-typed `TideGraphService` gRPC, persistent `Apache Arrow Flight`
      (`FlightService::do_exchange`) bidirectional streams, `/readyz`, and Prometheus `/metrics` on one HTTP/2 port.
      Client/tenant access uses `TIDEGRAPH_TOKEN` + scoped `tg_<id>_<secret>` API keys (`read`/`write`/`admin` + space globs)
-     or `TIDEGRAPH_READONLY_TOKEN`, isolated from internal worker communication (`TIDEGRAPH_JOIN_TOKEN`). Supports sparse boundary
-     vertex exchange, superstep checkpointing, byte-budgeted LRU `mmap` hibernation (`--max-resident-bytes`) with automatic restart recovery, and direct
-     worker loading of local or `object_store` `GraphAr` / Arrow IPC chunks (covering all 3 `build_*`
-     construction kernels, `implicit_ppr`, 2-stage Hash Shuffle, cross-shard `subgraph` /
-     `context_subgraph`, multi-level coarsening distributed `leiden`, and 13 core analytics
-     operators). When workers run with `--engine gpu` (or
-     `register_inproc_cluster(..., worker_engine="gpu")`), GPU-supported distributed operators
-     execute on each worker's physical GPU, caching each `1/P` partition shard in VRAM once per job
-     and exchanging only sparse boundary vectors across supersteps.
+     or `TIDEGRAPH_READONLY_TOKEN`, isolated from internal worker communication (`TIDEGRAPH_JOIN_TOKEN`).
+     To run PageRank, PPR, Katz, HITS or eigenvector centrality across processes, set `TIDEGRAPH_WORKER_PEERS`
+     on each worker to the comma-separated trusted IP endpoints used by the controller
+     (for example `10.0.0.1:7687,10.0.0.2:7687`). Each worker must be able to reach its peers.
+     Without this setting, direct pull is limited to live loopback listeners in the same process.
+     Upgrade the controller and all workers together. Pull protocol v3 splits boundary values,
+     PPR initialization, checkpoints and results into pages of up to 65,536 scores.
+     Older checkpoints remain on disk and are ignored. Workers keep their local scores in RAM.
+     The controller still needs room for the final result. HITS has no checkpoint support.
+     Set `--max-flight-bytes` or `TIDEGRAPH_MAX_FLIGHT_BYTES` on each server to cap application
+     payloads shared across worker exchanges (default 512 MiB). The limit excludes socket and codec buffers.
+     The controller sends one disk partition at a time by default. To read immutable GraphAr
+     or IPC snapshots on each worker, set `shared_root` on the controller and
+     `TIDEGRAPH_WORKER_SHARED_ROOT` on each worker. Roots can differ. The relative key and
+     snapshot must match. Access or snapshot errors stop the job. Authorize individual
+     GraphAr object URIs in the JSON array `TIDEGRAPH_WORKER_GRAPHAR_URIS`.
+     Use `--max-host-bytes` for tracked allocations (80% usable) and `--max-scratch-bytes`
+     for local spill space. Under pressure, workers save idle Top-K candidates in
+     `TIDEGRAPH_WORKER_SCRATCH_DIR` under the data root. Monitor worker RSS separately.
+     For shared Top-K output, configure `TIDEGRAPH_WORKER_OUTPUT_ROOT` separately on each worker
+     and request a new directory directly under the controller's `shared_root`. Workers write
+     GraphAr chunks and return receipts. Upgrade the controller and workers together.
+     See [partition transport and memory limits](docs/统一存储与分布式数据交换.md#共享挂载与分片下发).
   2. **`GraphScope` (`tidegraph.backends.graphscope`)**: attaches a live `graphscope.Session` to
      `BackendRegistry` and hands off topology via in-memory DataFrames or `Apache GraphAr` Parquet
      chunks without temporary CSV files.

@@ -11,10 +11,10 @@ PostgreSQL remains your single transactional source of truth while TideGraph act
 
 | Function | Wire Protocol | Supported Column Types | Purpose |
 | --- | --- | --- | --- |
-| `import_pg` | `COPY (<query>) TO STDOUT (FORMAT BINARY)` | IDs: `INT2/4/8`, `UUID`, `TEXT/VARCHAR`; Weights: `FLOAT4/8`, `NUMERIC` | Streams edges directly into an in-memory 64B-aligned CSR (with optional `nodes_query` for degree-0 vertices) |
-| `scan_pg` | `COPY (<query>) TO STDOUT (FORMAT BINARY)` | Same as `import_pg` | Partitions larger-than-RAM tables into `< 16 MiB` disk buckets and mounts them in `< 1 MB` RAM |
+| `import_pg` | `COPY (<query>) TO STDOUT (FORMAT BINARY)` | IDs: `INT2/4/8`, `UUID`, `TEXT/VARCHAR`; Weights: `FLOAT4/8`, `NUMERIC` | Build a CSR or mount GraphAr blocks from one snapshot |
+| `preflight_pg` | Optional `EXPLAIN` | Estimated result rows and widths | Reports local memory limits without opening a connection by default |
 | `load_vectors_pg` | `COPY (<query>) TO STDOUT (FORMAT BINARY)` | `pgvector` `vector` / `halfvec`, plus `real[]` / `float8[]` | L2-normalizes embedding rows on the fly for `build_cosine_knn` |
-| `export_pg` | `COPY <table> FROM STDIN (FORMAT BINARY)` | `(src_id, dst_id, weight)` restoring original DB keys | Bulk-writes millions of constructed edges back in seconds |
+| `export_pg` | `COPY <table> FROM STDIN (FORMAT BINARY)` | `(src_id, dst_id, weight)` restoring original DB keys | Bulk-writes constructed edges |
 | `export_node_scores_pg` / `export_node_labels_pg` | `COPY <table> FROM STDIN (FORMAT BINARY)` | `(node_id, float4)` / `(node_id, int4)` | Bulk-writes PageRank/PPR scores or Leiden cluster IDs back to PG |
 
 > Multi-tenant safety: Always bind `WHERE tenant_id = '...'` in your application layer using a read-only database role. TideGraph executes `COPY (<query>) TO STDOUT` inside a `READ ONLY` transaction.
@@ -23,7 +23,8 @@ PostgreSQL remains your single transactional source of truth while TideGraph act
 
 ## 2.2.2 Streaming Edge Tables & Score Writeback
 
-Stream an edge query directly into `Graph` (preserving isolated vertices via `nodes_query`), run PageRank, and bulk-write scores back with original `UUID` keys preserved. For larger-than-RAM tables, swap `import_pg` for `scan_pg(..., cache_dir="./pg_cache")`.
+
+`import_pg` defaults to `mode="auto"`. The planner uses 80% of the available host memory limit by default. When another batch would exceed the budget, TG can flush buffered rows to a private cache and continue the same COPY stream. Explicit `full` and `lazy` never switch. The node dictionary and largest chunk must still fit. Use `nodes_query` to retain isolated vertices. For trusted SQL, `tg.preflight_pg(dsn, query, explain_timeout_ms=2000)` requests estimates only.
 
 <Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
 <Tab value="Python">
@@ -51,12 +52,13 @@ fn main() -> tg::Result<()> {
     let read_dsn = "host=127.0.0.1 port=5432 user=readonly password=secret dbname=app";
     let write_dsn = "host=127.0.0.1 port=5432 user=writer password=secret dbname=app";
 
-    let pg_opts = PgEdgeOpts::new(true)
-        .with_nodes_query("SELECT id FROM kg_nodes WHERE tenant_id = 'acme'");
+    let pg_opts = PgEdgeOpts::new().with_directed(true)
+        .with_nodes_query(Some("SELECT id FROM kg_nodes WHERE tenant_id = 'acme'".into()));
     let g = tg::import_pg_with(
         read_dsn,
         "SELECT src_uuid, dst_uuid, weight FROM kg_edges WHERE tenant_id = 'acme'",
         &pg_opts,
+        tg::LoadMode::Auto,
     )?;
 
     let pr = g.pagerank(0.85, 50, 1e-6)?;
@@ -163,7 +165,7 @@ _, _ = knn.ExportNodeLabelsPG(ctx, writeDSN, "doc_communities (chunk_id, communi
 <Tab value="C++20">
 ```cpp
 auto vecs = tidegraph::load_vectors_pg(read_dsn, "SELECT chunk_id, embedding FROM doc_chunks");
-auto knn = vecs.build_cosine_knn(16, 0.40f);
+auto knn = vecs.build_cosine_knn({.top_k=16, .threshold_tau=0.40f});
 auto [labels, q] = knn.leiden(1.0f);
 
 knn.export_pg(write_dsn, "doc_knn_edges (src_id, dst_id, similarity)");

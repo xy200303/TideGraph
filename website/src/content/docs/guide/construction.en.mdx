@@ -80,7 +80,7 @@ fn main() -> tg::Result<()> {
 ```go
 ctx := context.Background()
 
-feats, err := tidegraph.LoadFeaturesCSV(ctx, "item_features.csv", true, ',', '|', true)
+feats, err := tidegraph.LoadFeaturesCSV(ctx, "item_features.csv", tidegraph.FeatureLoadOptions{HasHeader: true, WeightedIDF: true})
 if err != nil {
 	log.Fatal(err)
 }
@@ -108,7 +108,7 @@ defer knnG.Close()
 #include <vector>
 #include <tidegraph/tidegraph.hpp>
 
-auto feats = tidegraph::load_features_csv("item_features.csv", true, ',', '|', true);
+auto feats = tidegraph::load_features_csv("item_features.csv");
 auto exact_g = feats.build_jaccard(/*top_k=*/16, /*threshold_tau=*/0.25f);
 auto approx_g = feats.build_minhash(/*top_k=*/16, /*threshold_tau=*/0.25f);
 

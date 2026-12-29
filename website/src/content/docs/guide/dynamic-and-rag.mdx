@@ -7,7 +7,7 @@ description: 零底图复制在线增量层（DeltaOverlay）、单趟流式线�
 
 ## 5.1.1 零底图复制增量覆盖层（`DeltaOverlay`）
 
-当千万边底图通过 `import_ipc_mmap` 常驻内存时：
+当千万边底图通过 `import_ipc` 常驻内存时：
 1. **亚毫秒级增量写入**：调用 `add_edges`、`add_temporal_edges`、`add_typed_edges` 或 `remove_edges` 时，新增边与墓碑删除标记仅写入轻量内存增量段并更新预计算的 `RoaringBitmap` 触达顶点位图，**绝不复制或重排底图 CSR 数组**。
 2. **未改动顶点零开销遍历**：调用 `neighbors`、`has_edge`、`subgraph`、`context_subgraph` 或 `causal_subgraph` 时，内核通过复用的 `SnapshotRowScratch` 仅对位图命中的被修改顶点做双指针合并；未改动顶点直接零拷贝借用底图切片（`0` 堆分配、`0` 二分查找）。
 3. **单趟线性流式落盘（`compact_to_ipc`）**：当 `g.pending_delta_edges` 累积至阈值时，`g.compact_to_ipc(dir)` 以单趟 $O(N + |E|)$ 顺序归并直接流式写出新版本 Arrow IPC 快照，避免在内存中同时驻留新旧两份大图。

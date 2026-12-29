@@ -215,7 +215,7 @@ export default function Page({ lang }: WakuRouteProps<typeof app>) {
           <div className="tg-stats-strip">
             <div>
               <strong>0.02 MB</strong>
-              <span>{en ? 'Resident RAM after mounting scan_graphar (0.36 ms)' : '核外挂载磁盘大图后的常驻内存（耗时 0.36 ms）'}</span>
+              <span>{en ? 'GraphAr mount RAM on the benchmark dataset (0.36 ms)' : '核外挂载磁盘大图后的常驻内存（耗时 0.36 ms）'}</span>
             </div>
             <div>
               <strong>1.22 MB</strong>

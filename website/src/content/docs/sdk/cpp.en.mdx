@@ -17,6 +17,8 @@ cmake --install build/cpp --config Release --prefix /opt/tidegraph
 | CMake Option | Default | Description |
 | --- | --- | --- |
 | `TIDEGRAPH_BUILD_FFI` | `ON` in-tree | Invokes `cargo build -p tg-ffi --release`; `OFF` links an installed `libtidegraph_ffi` |
+| `TIDEGRAPH_FFI_FLIGHT` | `OFF` | Enable direct graph spaces and distributed Workers when building the Rust library |
+| `TIDEGRAPH_TEST_SERVER` | empty | Path to a `flight,redb` server executable for CTest loopback runs |
 | `TIDEGRAPH_FFI_GPU` | `OFF` | Enables CUDA PTX and `wgpu` physical GPU compute kernels |
 | `TIDEGRAPH_FFI_POSTGRES` | `OFF` | Enables zero-`libpq` PostgreSQL binary `COPY` & `pgvector` streaming (enabled in prebuilt release archives) |
 | `TIDEGRAPH_FFI_REDB` | `OFF` | Enables embedded pure-Rust `redb` `MetaStore` (enabled in prebuilt release archives) |
@@ -43,6 +45,26 @@ target_link_libraries(my_app PRIVATE tidegraph::tidegraph)
 
 ---
 
+### Direct graph spaces
+
+Build with `-DTIDEGRAPH_FFI_FLIGHT=ON` or link a library built with `tg-ffi/flight`. `SpaceClient` and `EditSnapshot` are move-only. With admin privileges, `import_arrow_batch` and `import_arrow_stream` mount or replace a graph. Specify `mode = "full"` and `edge_seq_id_col = "edge_seq_id"` for edits by ID. Both revision lookup and removal require write access to the space.
+
+```cpp
+#include <tidegraph/remote.hpp>
+
+template<class Resolve>
+TgSpaceReceipt remove_one_batch(const std::string& token, Resolve resolve) {
+    tidegraph::SpaceClient client("127.0.0.1:7687", token, 5000);
+    auto parent = client.edit_snapshot("demo");
+    auto edits = resolve(parent);
+    return client.remove_edges_by_id(parent, &edits.batch, &edits.schema, edits.next_seq);
+}
+```
+
+The application provides `resolve`. It resolves IDs for the supplied parent, sets `next_seq` above `parent.applied_seq()` and owns the batch and schema. Supply non-null columns `src: UInt32`, `dst: UInt32`, `edge_seq_id: Int64` in order. Submit each undirected edge once. For paged input use `remove_edges_by_id_stream` with the logical row count. Resolve IDs again after a conflict. Release the borrowed schema and any batch or stream whose `release` callback remains set, including on exceptions.
+
+The synchronous client accepts a numeric IP and port over plaintext HTTP/2. Use a secure tunnel outside a trusted network. Pass the business token separately. One client accepts one call at a time and never registers a Worker. Keep all handles alive until return. Blocking producer callbacks must enforce their own deadlines. After a timeout verify the server state before retrying.
+
 ## 7.4.2 Namespace Functions & Option Structs (`namespace tidegraph`)
 
 ```cpp
@@ -68,9 +90,13 @@ struct CsvEdgeOpts {
     bool nodes_has_header{true};
     size_t chunk_nodes{250000};
     std::string cache_dir{};
+    std::string timestamp_col{};
+    std::string mode{"auto"};
 };
 
-struct CsvFeatureOpts {
+struct FeatureLoadOpts {
+    std::string mode{"auto"};
+    std::optional<size_t> host_limit_bytes{};
     bool has_header{true};
     char delimiter{','};
     char item_sep{'|'};
@@ -92,26 +118,26 @@ struct PgEdgeOpts {
 // Eager loaders & <1 MB out-of-core scanners
 Graph import_csv(const std::string& csv_path, bool has_header = true, char delimiter = ',', bool directed = false);
 Graph import_csv(const std::string& csv_path, const CsvEdgeOpts& opts);
-Graph scan_csv(const std::string& csv_path, const CsvEdgeOpts& opts = {});
+std::string preflight_csv_json(const std::string& csv_path, const CsvEdgeOpts& opts = {});
 Graph import_pg(const std::string& dsn, const std::string& query, bool directed = true);
 Graph import_pg(const std::string& dsn, const std::string& query, const PgEdgeOpts& opts);
-Graph scan_pg(const std::string& dsn, const std::string& query, const PgEdgeOpts& opts = {});
-Graph import_graphar(const std::string& root_dir);
+std::string preflight_pg_json(const std::string& dsn, const std::string& query, const PgEdgeOpts& opts = {}, uint32_t explain_timeout_ms = 0);
+Graph import_graphar(const std::string& root_dir, const CatalogOpts& opts = {});
 Graph import_graphar_uri(const std::string& uri);
-Graph scan_graphar(const std::string& root_dir);
-Graph import_ipc_mmap(const std::string& ipc_path);
-Graph scan_ipc(const std::string& ipc_path, size_t chunk_nodes = 250000);
+Graph import_ipc(const std::string& ipc_path, const CatalogOpts& opts = {});
+std::string preflight_catalog_json(const std::string& path, const std::string& format, const CatalogOpts& opts = {});
 Graph import_edges(std::span<const uint32_t> src, std::span<const uint32_t> dst, std::span<const float> weights = {}, bool directed = false, size_t num_nodes_hint = 0);
 Graph import_temporal_edges(std::span<const uint32_t> src, std::span<const uint32_t> dst, std::span<const int64_t> timestamps_ms, std::span<const float> weights = {}, bool directed = false, size_t num_nodes_hint = 0);
 Graph import_typed_edges(std::span<const uint32_t> src, std::span<const uint32_t> dst, std::span<const float> weights = {}, std::span<const uint16_t> edge_types = {}, std::span<const int64_t> edge_seq_ids = {}, std::span<const uint16_t> node_types = {}, bool directed = false, size_t num_nodes_hint = 0);
-Graph import_arrow_batch(ArrowArray* array, ArrowSchema* schema, const std::string& src_col = "src", const std::string& dst_col = "dst", const std::string& weight_col = "", const std::string& timestamp_col = "", bool directed = true);
+std::string preflight_arrow_json(ArrowArray* batch, const ArrowSchema* schema, const ArrowEdgeOpts& opts = {});
+Graph import_arrow_batch(ArrowArray* batch, const ArrowSchema* schema, const ArrowEdgeOpts& opts = {});
+// The stream moves after validation. Only release it if its release callback remains set.
+Graph import_arrow_stream(ArrowArrayStream* stream, const ArrowEdgeOpts& opts = {});
 Graph import_csr(size_t num_nodes, std::span<const int64_t> indptr, std::span<const uint32_t> indices, std::span<const float> weights);
 
 // FeatureSet, VectorSet & portable RoaringBitmap codecs
-FeatureSet load_features_csv(const std::string& csv_path, bool has_header = true, char delimiter = ',', char item_sep = '|', bool weighted_idf = true);
-FeatureSet load_features_csv(const std::string& csv_path, const CsvFeatureOpts& opts);
-FeatureSet scan_features_csv(const std::string& csv_path, const CsvFeatureOpts& opts = {});
-FeatureSet load_features_parquet(const std::string& parquet_path, const std::string& node_col, const std::string& features_col, bool weighted_idf = true);
+FeatureSet load_features_csv(const std::string& path, const FeatureLoadOpts& opts = {});
+FeatureSet load_features_parquet(const std::string& path, const FeatureLoadOpts& opts = {});
 FeatureSet encode_features_csr(size_t num_nodes, std::span<const int64_t> indptr, std::span<const uint32_t> indices, bool weighted_idf = true);
 VectorSet load_vectors(std::span<const float> flat_data, size_t dim);
 VectorSet load_vectors_pg(const std::string& dsn, const std::string& query);
@@ -123,6 +149,8 @@ std::vector<uint32_t> decode_roaring(std::span<const uint8_t> roaring_bytes);
 ---
 
 ## 7.4.3 `tidegraph::Graph` Complete Method Reference
+
+Use a nonzero sequence ID unique within the endpoint pair. Supply one orientation of an undirected edge. Invalid targets reject the whole batch. Disk compaction writes a fresh IPC prefix and switches only this handle. Keep the original files for existing readers. Use non-null Arrow columns in order `src: uint32`, `dst: uint32`, `edge_seq_id: int64`. Keep the schema and release the array only if its release callback remains set on return.
 
 ```cpp
 // Topology & zero-copy CSR borrows (keep Graph alive while using returned spans)
@@ -149,6 +177,8 @@ void add_edges(std::span<const uint32_t> src, std::span<const uint32_t> dst, std
 void add_temporal_edges(std::span<const uint32_t> src, std::span<const uint32_t> dst, std::span<const int64_t> ts_ms, std::span<const float> weights = {});
 void add_typed_edges(std::span<const uint32_t> src, std::span<const uint32_t> dst, std::span<const float> weights = {}, std::span<const uint16_t> edge_types = {}, std::span<const int64_t> edge_seq_ids = {});
 void set_node_types(std::span<const uint32_t> node_ids, std::span<const uint16_t> node_types);
+void remove_edges_by_id(ArrowArray* batch, const ArrowSchema* schema);
+void compact_disk(const std::string& ipc_path, const TgCancellation* cancel = nullptr);
 void remove_edges(std::span<const uint32_t> src, std::span<const uint32_t> dst);
 size_t pending_delta_edges() const;
 void compact();
@@ -189,7 +219,8 @@ std::vector<uint32_t> wcc(TgEngine engine = TG_ENGINE_DEFAULT) const;
 std::vector<uint32_t> scc(TgEngine engine = TG_ENGINE_DEFAULT) const;
 std::vector<uint32_t> toposort(TgEngine engine = TG_ENGINE_DEFAULT) const;
 std::optional<std::vector<uint32_t>> find_cycle(std::optional<uint32_t> source = std::nullopt, TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::vector<std::tuple<uint32_t, uint32_t, float>> mst(TgEngine engine = TG_ENGINE_DEFAULT) const;
+std::string explain_mst_json(TgEngine engine = TG_ENGINE_DEFAULT, const char* algorithm = nullptr) const;
+std::vector<std::tuple<uint32_t, uint32_t, float>> mst(TgEngine engine = TG_ENGINE_DEFAULT, const char* algorithm = nullptr, std::string* execution_json = nullptr) const;
 std::vector<std::tuple<uint32_t, uint32_t, float>> steiner_tree(std::span<const uint32_t> terminals, TgEngine engine = TG_ENGINE_DEFAULT) const;
 std::vector<uint32_t> articulation_points(TgEngine engine = TG_ENGINE_DEFAULT) const;
 std::vector<std::pair<uint32_t, uint32_t>> bridges(TgEngine engine = TG_ENGINE_DEFAULT) const;
@@ -223,19 +254,29 @@ void export_html(const std::string& html_path, size_t max_nodes = 100000, size_t
 
 ---
 
+### Local CPU weak components in batches
+
+WCC ignores direction. Components are numbered from zero in order of their smallest node ID. After traversal, each batch contains up to 1,024 consecutive labels in node order. Lazy graphs can page the label column to scratch storage.
+
+`g.explain_wcc_batches_json(options)` returns the plan. `g.wcc_batches(visit, options)` returns a JSON report. The visitor receives `size_t first` and `std::span<const uint32_t> labels`. The view is valid only during the call. Throw to stop delivery.
+
 ## 7.4.4 `FeatureSet`, `VectorSet` & `MetaStore`
+
+Local Top-K builds keep `directed` choices by default. `union` keeps a pair if either endpoint selects the other, so a hub can exceed K neighbors. `mutual` requires both endpoints. Both undirected modes use the higher score for each pair. Flight workers accept only directed output.
+
+`vectors.build_cosine_knn({.top_k=4, .neighbors="mutual"})`
 
 ```cpp
 // FeatureSet
 std::pair<size_t, size_t> feats.dimensions() const;
 bool feats.is_disk_scanned() const;
-Graph feats.build_jaccard(size_t top_k = 32, float threshold_tau = 0.30f, const std::string& out_dir = "", TgEngine engine = TG_ENGINE_DEFAULT) const;
-Graph feats.build_minhash(size_t top_k = 32, float threshold_tau = 0.30f, const std::string& out_dir = "", TgEngine engine = TG_ENGINE_DEFAULT) const;
+Graph feats.build_jaccard(const BuildOpts& opts = {}) const;
+Graph feats.build_minhash(const BuildOpts& opts = {}) const;
 std::pair<std::vector<float>, std::vector<float>> feats.implicit_ppr(std::span<const uint32_t> seeds, float alpha = 0.85f, uint32_t max_iters = 30, float tol_l1 = 1e-6f, TgEngine engine = TG_ENGINE_DEFAULT) const;
 
 // VectorSet
-Graph vecs.build_cosine_knn(size_t top_k = 32, float threshold_tau = 0.45f, const std::string& out_dir = "", TgEngine engine = TG_ENGINE_DEFAULT) const;
-Graph vecs.build_cosine_knn_f16(size_t top_k = 32, float threshold_tau = 0.45f, const std::string& out_dir = "", TgEngine engine = TG_ENGINE_DEFAULT) const;
+Graph vecs.build_cosine_knn(const BuildOpts& opts = {}) const;
+Graph vecs.build_cosine_knn_f16(const BuildOpts& opts = {}) const;
 
 // MetaStore (pure-Rust redb space-scoped dictionary & watermarks)
 auto store = tidegraph::MetaStore::open("./meta.redb");

@@ -15,7 +15,7 @@ It focuses on two everyday engineering tasks:
 | --- | --- | --- |
 | **10K to 100M edges on a single machine** | `NetworkX` uses hundreds of MBs of Python dicts for 1M edges; `rustworkx` / C++ libraries force manual `UUID <-> 0..N-1` integer tables that break on vertex deletions | Stores topology in 64-byte-aligned CSR arrays (`8.77 MB` RAM and `11.9 ms` PageRank on 100K nodes / 1M edges) while persisting `UUID <-> u32` space dictionaries in `redb` so gRPC and Flight accept string keys directly |
 | **Building Top-K similarity graphs from tags or vectors** | `SciPy` / `scikit-learn` materialize an `N × N` matrix (`3.03 GB` peak RAM for 20K nodes) | Fuses scoring, threshold filtering, and Top-K min-heap updates in registers (`1.22 MB` working RAM, `85.5 ms` for 20K-node exact Jaccard—**188.9× faster**) |
-| **Multi-hundred-GB graphs larger than RAM** | In-memory libraries crash with OOM; `Neo4j` / `NebulaGraph` / `Spark` demand heavy JVMs or multi-daemon clusters | `scan_*` mounts disk chunks in `< 1 MB` RAM; `tidegraphd` enforces `--max-resident-bytes` to automatically hibernate cold spaces to `mmap` and recover them on restart |
+| **Multi-hundred-GB graphs larger than RAM** | In-memory libraries crash with OOM; `Neo4j` / `NebulaGraph` / `Spark` demand heavy JVMs or multi-daemon clusters | `mode="lazy"` mounts chunked graphs on demand. `tidegraphd` enforces `--max-resident-bytes` to automatically hibernate cold spaces to `mmap` and recover them on restart |
 | **Data living in PostgreSQL + `pgvector`** | Temporary CSV dumps double disk I/O; syncing a second graph DB causes dual-write drift; managed cloud RDS often forbids `Apache AGE` C extensions | Streams edges and `pgvector` embeddings straight over standard PG binary `COPY` (zero `libpq` or PG extensions) with `space.head_seq` + `MinRequiredSeq` Read-Your-Writes consistency |
 | **Multi-tenant services, AI agents & cluster security** | Many vector/graph servers bind `0.0.0.0` unauthenticated or share one static token across read-only agents and cluster workers; naive 2-hop GraphRAG floods LLM prompts on super-hubs | Defaults to `127.0.0.1` when unauthenticated, sandboxes `--data-dir` paths, mints/revokes scoped `tg_<id>_<secret>` keys (`read`/`write`/`admin` + `tenant_a:*` globs) from one `TIDEGRAPH_TOKEN`, separates cluster `TIDEGRAPH_JOIN_TOKEN`, and damps super-hubs via `context_subgraph` |
 
@@ -27,9 +27,8 @@ Every SDK follows the same naming pattern. You never have to create a boilerplat
 
 | Prefix | Plain-English Meaning | Common Functions |
 | --- | --- | --- |
-| **`import_*`** | Load the entire graph into RAM (fastest for small/medium graphs that fit in memory) | `import_csv`, `import_pg`, `import_edges`, `import_typed_edges`, `import_temporal_edges`, `import_arrow`, `import_csr`, `import_graphar`, `import_graphar_uri`, `import_ipc_mmap` |
-| **`scan_*`** | Mount a chunked disk graph without loading edges into RAM (`< 1 MB` resident memory, never OOMs) | `scan_csv`, `scan_pg`, `scan_graphar`, `scan_ipc`, `scan_features_csv`, `scan_features_parquet` |
-| **`load_*` / `encode_*`** | Load raw sparse node features or dense embeddings before building a graph | `load_features_csv`, `load_features_parquet`, `encode_features_slice`, `load_vectors`, `load_vectors_pg` |
+| **`import_*`** | Import topology. CSV, GraphAr and IPC use auto, full or lazy. | `import_csv`, `import_pg`, `import_edges`, `import_typed_edges`, `import_temporal_edges`, `import_arrow`, `import_csr`, `import_graphar`, `import_graphar_uri`, `import_ipc` |
+| **`load_*` / `encode_*`** | Load raw sparse node features or dense embeddings before building a graph | `load_features_csv(mode="auto")`, `load_features_parquet(mode="auto")`, `encode_features_slice`, `load_vectors`, `load_vectors_pg` |
 | **`build_*`** | Compute a new Top-K `Graph` from features, embeddings, or a custom rule | `build_jaccard`, `build_minhash`, `build_cosine_knn`, `build_edges` (`build_from_kernel` in Rust/Go/C++) |
 | **`export_*`** | Save graph edges, node scores/labels, or standalone WebGL HTML | `export_csv`, `export_pg`, `export_node_scores_pg`, `export_node_labels_pg`, `export_graphar`, `export_ipc`, `export_html` |
 | **`Graph` methods** | Query neighbors, apply live delta edits, extract subgraphs, or run 38 operators (including ERGM & GOF) | `num_nodes`, `neighbors`, `add_edges`, `subgraph`, `context_subgraph`, `causal_subgraph`, `pagerank`, `ppr`, `bfs`, `sssp`, `leiden`, `k_core`, `k_truss`, `ergm_fit`, `ergm_gof`, `ergm_simulate`, `propagate`, etc. |
@@ -62,7 +61,7 @@ fn main() -> tg::Result<()> {
     let opts = CsvEdgeOpts::new()
         .with_directed(false)
         .with_columns("from_id", "to_id", None);
-    let g = tg::import_csv_with(Path::new("edges.csv"), &opts)?;
+    let g = tg::import_csv_with(Path::new("edges.csv"), &opts, tg::LoadMode::Auto)?;
 
     let pr = g.pagerank(0.85, 50, 1e-6)?;
     let comm = g.leiden(1.0)?;

@@ -17,7 +17,7 @@ With `--features gpu` (enabled out of the box in prebuilt Python wheels), TideGr
 | GPU Track | `engine` Value | Hardware Covered | Key Capabilities |
 | --- | --- | --- | --- |
 | **Dynamic CUDA PTX (`cudarc`)** | `"cuda"` (or preferred under `"gpu"`) | NVIDIA GPUs | Dynamically loads `nvcuda.dll` / `libcuda.so` at runtime without requiring `nvcc` or the CUDA Toolkit at build time |
-| **Cross-Vendor `wgpu` Shaders** | `"wgpu"` (or `"gpu"`) | NVIDIA, AMD, Intel discrete/integrated GPUs & Apple Silicon (M1–M4) | Native **Vulkan / DirectX 12 / Metal** compute shaders, 64-thread cooperative super-hub workgroups for power-law graphs, plus `< 1 MB` `scan_*` out-of-core GPU streaming! |
+| **Cross-Vendor `wgpu` Shaders** | `"wgpu"` (or `"gpu"`) | NVIDIA, AMD, Intel discrete/integrated GPUs & Apple Silicon (M1–M4) | Native **Vulkan / DirectX 12 / Metal** compute shaders, 64-thread cooperative super-hub workgroups for power-law graphs, plus out-of-core streaming on supported kernels. |
 
 ---
 
