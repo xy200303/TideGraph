@@ -45,7 +45,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as tmp_dir:
         gar_path = str(Path(tmp_dir) / "demo.graphar")
         g.export_graphar(gar_path, chunk_nodes=3)
-        disk_g = tg.scan_graphar(gar_path)
+        disk_g = tg.import_graphar(gar_path, mode="lazy")
         hop1 = disk_g.subgraph(seeds=[0], hops=1)
         print(f"Out-of-core scanned={disk_g.is_disk_scanned}, 1-hop nodes={hop1.num_nodes}")
 

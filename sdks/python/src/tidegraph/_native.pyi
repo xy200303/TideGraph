@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any
 
 __version__: str
@@ -13,6 +14,12 @@ class IoError(TideGraphError): ...
 class BackendUnavailableError(TideGraphError): ...
 class BackendUnsupportedError(TideGraphError): ...
 class TideGraphRuntimeError(TideGraphError): ...
+class BudgetExceededError(TideGraphRuntimeError):
+    worker: str
+    resource: str
+    resource_id: int | None
+    requested_bytes: int
+    available_bytes: int | None
 
 class BufferView:
     def __len__(self) -> int: ...
@@ -50,7 +57,15 @@ class ArrowRecordBatchView:
     def __arrow_c_array__(self, requested_schema: Any = None) -> tuple[Any, Any]: ...
     def __arrow_c_stream__(self, requested_schema: Any = None) -> Any: ...
 
+class NativeBackendRegistration:
+    @property
+    def name(self) -> str: ...
+    @property
+    def generation(self) -> int: ...
+
 class NativeClusterHandle:
+    @property
+    def registration(self) -> NativeBackendRegistration: ...
     @property
     def name(self) -> str: ...
     @property
@@ -58,19 +73,89 @@ class NativeClusterHandle:
     @property
     def peers(self) -> list[str]: ...
     def ping_all(self) -> None: ...
-    def stats(self) -> tuple[int, int, int]: ...
+    def stats(self) -> dict[str, int]: ...
 
 class NativeWorkerServer:
     @property
     def addr(self) -> str: ...
-    def stats(self) -> tuple[int, int, int]: ...
+    def stats(self) -> dict[str, int]: ...
     def shutdown(self) -> None: ...
 
+class CancellationToken:
+    def __init__(self) -> None: ...
+    def cancel(self) -> None: ...
+
+class NativeNeighborSampler:
+    def excluding_edges(
+        self, pairs: Sequence[tuple[int, int]], exclude_reverse: bool
+    ) -> NativeNeighborSampler: ...
+    def sample(self, seeds: list[int], prefix: bool) -> NativeNeighborBatch: ...
+    def prefetch(
+        self, seeds: list[int], batch_size: int, depth: int, limit_bytes: int
+    ) -> NativeNeighborBatches: ...
+
+class NativeNeighborBatches:
+    def next_batch(self) -> NativeNeighborBatch | None: ...
+    def close(self) -> None: ...
+
+class NativeTrainingWriter:
+    def __init__(
+        self, graph: NativeGraph, root: str | Path, revision: str,
+        cancellation: CancellationToken | None = None,
+    ) -> None: ...
+    def write_partition(self, revision: str, data: Any) -> None: ...
+    def finish(self) -> str: ...
+    def close(self) -> None: ...
+
+class NativeTrainingSnapshot:
+    def __init__(
+        self, graph: NativeGraph, root: str | Path, checkpoint: str, model_checkpoint: int,
+        cancellation: CancellationToken | None = None,
+    ) -> None: ...
+    @staticmethod
+    def retire(
+        root: str | Path, checkpoint: str, cancellation: CancellationToken | None = None,
+    ) -> None: ...
+    def training_prefix(
+        self, sampler: NativeNeighborSampler, seeds: list[int],
+    ) -> NativeNeighborBatch: ...
+    def build_cosine_knn(
+        self, out_dir: str | Path, top_k: int, threshold_tau: float, tile_nodes: int,
+        work_dir: str | Path | None = None, engine: str | None = None,
+        cancellation: CancellationToken | None = None,
+        neighbors: str = "directed",
+    ) -> NativeGraph: ...
+
+class NativeNeighborBatch:
+    features: BufferView | None
+    labels: BufferView | None
+    split: BufferView | None
+    training_checkpoint: str | None
+    node_ids: BufferView
+    seed_positions: BufferView
+    hop_indptr: BufferView
+    edge_index: BufferView
+    weights: BufferView
+    timestamps_ms: BufferView | None
+    peak_bytes: int
+    payload_bytes: int
+    chunk_reads: int
+    def matches_graph(self, graph: NativeGraph) -> bool: ...
+
 class NativeGraph:
+    def neighbor_sampler(
+        self, fanouts: list[int | None], direction: str, replacement: bool,
+        cutoff_ms: int | None, random_seed: int, max_bytes: int | None,
+        cancellation: CancellationToken | None,
+    ) -> NativeNeighborSampler: ...
     @property
     def num_nodes(self) -> int: ...
     @property
     def num_edges(self) -> int: ...
+    @property
+    def logical_num_edges(self) -> int: ...
+    @property
+    def num_self_loops(self) -> int: ...
     @property
     def is_directed(self) -> bool: ...
     @property
@@ -102,7 +187,9 @@ class NativeGraph:
     def csr_buffers(self) -> tuple[bytes, bytes, bytes]: ...
     def csr_views(self) -> tuple[BufferView, BufferView, BufferView]: ...
     def timestamps_view(self) -> BufferView | None: ...
+    def host_memory_usage(self) -> tuple[int, int, int]: ...
     def edge_index_view(self) -> BufferView: ...
+    def pyg_views(self) -> tuple[int, BufferView, BufferView, BufferView | None]: ...
     @property
     def pending_delta_edges(self) -> int: ...
     @property
@@ -113,6 +200,10 @@ class NativeGraph:
     def set_node_types(self, updates: list[tuple[int, int]]) -> None: ...
     def node_type(self, node_id: int) -> int: ...
     def remove_edges(self, pairs: list[tuple[int, int]]) -> None: ...
+    def remove_edges_by_id(self, ids: list[tuple[int, int, int]]) -> None: ...
+    def compact_disk(
+        self, ipc_path: str, *, cancellation: CancellationToken | None = None,
+    ) -> None: ...
     def compact(self) -> None: ...
     def compact_to_ipc(self, ipc_path: str) -> None: ...
     def set_auto_compact_threshold(self, threshold_edges: int) -> None: ...
@@ -209,6 +300,39 @@ class NativeGraph:
         tol_l1: float = 1e-6,
         engine: str | None = None,
     ) -> list[float]: ...
+    def pagerank_view(
+        self,
+        alpha: float = 0.85,
+        max_iters: int = 50,
+        tol_l1: float = 1e-6,
+        engine: str | None = None,
+    ) -> BufferView: ...
+    def explain_pagerank_batches_json(
+        self,
+        *,
+        alpha: float = 0.85,
+        max_iters: int = 50,
+        tol_l1: float = 1e-6,
+        engine: str | None = None,
+        host_limit_bytes: int | None = None,
+        scratch_limit_bytes: int | None = None,
+        scratch_dir: str | Path | None = None,
+        chunk_cache_limit_bytes: int | None = None,
+    ) -> str: ...
+    def pagerank_batches_json(
+        self,
+        visit: Callable[[int, list[float]], object],
+        *,
+        alpha: float = 0.85,
+        max_iters: int = 50,
+        tol_l1: float = 1e-6,
+        engine: str | None = None,
+        host_limit_bytes: int | None = None,
+        scratch_limit_bytes: int | None = None,
+        scratch_dir: str | Path | None = None,
+        chunk_cache_limit_bytes: int | None = None,
+        cancellation: CancellationToken | None = None,
+    ) -> str: ...
     def ppr(
         self,
         seeds: list[int],
@@ -217,6 +341,14 @@ class NativeGraph:
         tol_l1: float = 1e-6,
         engine: str | None = None,
     ) -> list[float]: ...
+    def ppr_view(
+        self,
+        seeds: list[int],
+        alpha: float = 0.85,
+        max_iters: int = 50,
+        tol_l1: float = 1e-6,
+        engine: str | None = None,
+    ) -> BufferView: ...
     def hits(
         self,
         max_iters: int = 100,
@@ -240,6 +372,46 @@ class NativeGraph:
         engine: str | None = None,
     ) -> list[float]: ...
     def bfs(self, source: int, engine: str | None = None) -> list[int]: ...
+    def explain_bfs_batches_json(
+        self,
+        source: int,
+        *,
+        engine: str | None = None,
+        host_limit_bytes: int | None = None,
+        scratch_limit_bytes: int | None = None,
+        scratch_dir: str | Path | None = None,
+        chunk_cache_limit_bytes: int | None = None,
+    ) -> str: ...
+    def bfs_batches_json(
+        self,
+        source: int,
+        visit: Callable[[int, list[int]], object],
+        *,
+        engine: str | None = None,
+        host_limit_bytes: int | None = None,
+        scratch_limit_bytes: int | None = None,
+        scratch_dir: str | Path | None = None,
+        chunk_cache_limit_bytes: int | None = None,
+        cancellation: CancellationToken | None = None,
+    ) -> str: ...
+    def explain_wcc_batches_json(
+        self,
+        *,
+        engine: str | None = None,
+        host_limit_bytes: int | None = None,
+        scratch_limit_bytes: int | None = None,
+        scratch_dir: str | Path | None = None,
+    ) -> str: ...
+    def wcc_batches_json(
+        self,
+        visit: Callable[[int, list[int]], object],
+        *,
+        engine: str | None = None,
+        host_limit_bytes: int | None = None,
+        scratch_limit_bytes: int | None = None,
+        scratch_dir: str | Path | None = None,
+        cancellation: CancellationToken | None = None,
+    ) -> str: ...
     def sssp(
         self,
         source: int,
@@ -255,7 +427,12 @@ class NativeGraph:
     def wcc(self, engine: str | None = None) -> list[int]: ...
     def scc(self, engine: str | None = None) -> list[int]: ...
     def toposort(self, engine: str | None = None) -> list[int]: ...
-    def mst(self, engine: str | None = None) -> list[tuple[int, int, float]]: ...
+    def mst_run(
+        self, *, algorithm: str | None = None, engine: str | None = None, report: bool = False
+    ) -> tuple[list[tuple[int, int, float]], str | None]: ...
+    def explain_mst_json(
+        self, *, algorithm: str | None = None, engine: str | None = None
+    ) -> str: ...
     def articulation_points(self, engine: str | None = None) -> list[int]: ...
     def bridges(self, engine: str | None = None) -> list[tuple[int, int]]: ...
     def leiden(
@@ -327,6 +504,14 @@ class NativeGraph:
         terminals: Sequence[int],
         engine: str | None = None,
     ) -> list[tuple[int, int, float]]: ...
+    def sbm_fit_json(
+        self,
+        labels: Sequence[int],
+        group_count: int,
+        method: str,
+        engine: str | None = None,
+        cancellation: CancellationToken | None = None,
+    ) -> str: ...
     def ergm_fit_json(
         self,
         opts_json: str,
@@ -350,6 +535,7 @@ class NativeGraph:
         vectors: Any = None,
         vector_dim: int | None = None,
         sparse_features: NativeFeatureSet | None = None,
+        engine: str | None = None,
     ) -> NativeGraph: ...
     def propagate_kernel(
         self,
@@ -382,6 +568,7 @@ class NativeGraph:
         time_window_ms: tuple[int, int] | None = None,
         causal_order: str = "none",
         max_hop_lag_ms: int | None = None,
+        engine: str | None = None,
     ) -> tuple[
         list[tuple[int, str | None, int, float, float, float, int, bool, bool]],
         list[tuple[int, int, float, int, int, int | None, bool]],
@@ -399,6 +586,7 @@ class NativeGraph:
         node_type_mask: int = 0,
         edge_type_mask: int = 0,
         roaring_mask: bytes | None = None,
+        engine: str | None = None,
     ) -> tuple[
         list[tuple[int, str | None, int, int | None, int]],
         list[tuple[int, int, float, int, int, int | None, bool]],
@@ -482,6 +670,8 @@ class NativeFeatureSet:
         out_dir: str | None = None,
         return_disk_scanned: bool = False,
         engine: str | None = None,
+        work_dir: str | None = None,
+        neighbors: str = "directed",
     ) -> NativeGraph: ...
     def build_minhash(
         self,
@@ -491,6 +681,8 @@ class NativeFeatureSet:
         out_dir: str | None = None,
         return_disk_scanned: bool = False,
         engine: str | None = None,
+        work_dir: str | None = None,
+        neighbors: str = "directed",
     ) -> NativeGraph: ...
 
 class NativeVectorSet:
@@ -507,6 +699,8 @@ class NativeVectorSet:
         return_disk_scanned: bool = False,
         precision: str = "f32",
         engine: str | None = None,
+        work_dir: str | None = None,
+        neighbors: str = "directed",
     ) -> NativeGraph: ...
 
 class NativeMetaStore:
@@ -539,8 +733,9 @@ def py_register_backend(
     supported_ops: list[str],
     handler: Any,
     tier: str = "distributed",
-) -> None: ...
-def py_unregister_backend(name: str) -> bool: ...
+    replace: NativeBackendRegistration | None = None,
+) -> NativeBackendRegistration: ...
+def py_unregister_backend(owner: NativeBackendRegistration) -> bool: ...
 def py_list_backends_json() -> str: ...
 def py_connect_cluster(
     peers: list[str],
@@ -548,6 +743,7 @@ def py_connect_cluster(
     token: str | None = None,
     checkpoint_dir: str | None = None,
     checkpoint_interval: int = 10,
+    shared_root: str | None = None,
 ) -> NativeClusterHandle: ...
 def py_register_inproc_cluster(
     world_size: int,
@@ -558,40 +754,50 @@ def py_start_worker(
     listen_addr: str = "127.0.0.1:0",
     engine: str = "auto",
     token: str | None = None,
+    shared_root: str | None = None,
+    output_root: str | None = None,
+    scratch_dir: str | None = None,
 ) -> NativeWorkerServer: ...
 def py_serve_worker_blocking(
     listen_addr: str = "0.0.0.0:7687",
     engine: str = "auto",
     token: str | None = None,
 ) -> None: ...
-def py_import_csv(
-    csv_path: str,
-    has_header: bool = True,
-    delimiter: str = ",",
-    directed: bool = False,
-    src_col: str | None = None,
-    dst_col: str | None = None,
-    weight_col: str | None = None,
-    nodes_csv: str | None = None,
-    node_col: str | None = None,
-    nodes_has_header: bool = True,
-    timestamp_col: str | None = None,
-) -> NativeGraph: ...
-def py_scan_csv(
-    csv_path: str,
-    has_header: bool = True,
-    delimiter: str = ",",
-    directed: bool = False,
-    src_col: str | None = None,
-    dst_col: str | None = None,
-    weight_col: str | None = None,
-    nodes_csv: str | None = None,
-    node_col: str | None = None,
-    nodes_has_header: bool = True,
-    chunk_nodes: int = 250_000,
-    cache_dir: str | None = None,
-    timestamp_col: str | None = None,
-) -> NativeGraph: ...
+class NativeImportSource:
+    @staticmethod
+    def arrow(
+        data: Any, src_col: str, dst_col: str,
+        weight_col: str | None, timestamp_col: str | None,
+        edge_type_col: str | None, edge_seq_id_col: str | None,
+        directed: bool, num_nodes: int | None, retain_extra_properties: bool,
+        chunk_nodes: int, cache_dir: str | None, cancellation: CancellationToken | None = None,
+    ) -> NativeImportSource: ...
+    @staticmethod
+    def postgres(
+        dsn: str, query: str, directed: bool, direct_node_ids: bool,
+        num_nodes_hint: int | None, nodes_query: str | None,
+        chunk_nodes: int, cache_dir: str | None, cancellation: CancellationToken | None = None,
+    ) -> NativeImportSource: ...
+    @staticmethod
+    def catalog(path: str, format: str, chunk_nodes: int) -> NativeImportSource: ...
+    @staticmethod
+    def csv(
+        csv_path: str, has_header: bool, delimiter: str, directed: bool,
+        src_col: str | None, dst_col: str | None, weight_col: str | None,
+        nodes_csv: str | None, node_col: str | None, nodes_has_header: bool,
+        chunk_nodes: int, cache_dir: str | None, timestamp_col: str | None,
+        cancellation: CancellationToken | None = None,
+    ) -> NativeImportSource: ...
+    def import_graph(
+        self, mode: str, host_limit_bytes: int | None = None,
+        scratch_limit_bytes: int | None = None,
+    ) -> NativeGraph: ...
+    def preflight(
+        self, probe: str, max_probe_bytes: int, max_probe_rows: int, max_record_bytes: int,
+        timeout_ms: int, host_limit_bytes: int | None, scratch_limit_bytes: int | None,
+        target_op: str | None, algorithm: str | None = None, pg_plan_timeout_ms: int | None = None,
+    ) -> str: ...
+
 def py_import_edges(
     edges: list[tuple[int, int, float]],
     directed: bool = False,
@@ -601,16 +807,6 @@ def py_import_temporal_edges(
     edges: list[tuple[int, int, float, int]],
     directed: bool = False,
     num_nodes: int | None = None,
-) -> NativeGraph: ...
-def py_import_arrow(
-    data: Any,
-    src_col: str = "src",
-    dst_col: str = "dst",
-    weight_col: str | None = None,
-    timestamp_col: str | None = None,
-    directed: bool = True,
-    num_nodes: int | None = None,
-    retain_extra_properties: bool = True,
 ) -> NativeGraph: ...
 def py_import_edges_bytes(
     src: bytes,
@@ -625,10 +821,6 @@ def py_import_csr(
     indices: list[int],
     weights: list[float],
 ) -> NativeGraph: ...
-def py_import_graphar(root_dir: str) -> NativeGraph: ...
-def py_import_ipc_mmap(ipc_path: str) -> NativeGraph: ...
-def py_scan_graphar(root_dir: str) -> NativeGraph: ...
-def py_scan_ipc(ipc_path: str, chunk_nodes: int = 250_000) -> NativeGraph: ...
 def py_load_features_csv(
     csv_path: str,
     has_header: bool = True,
@@ -637,23 +829,20 @@ def py_load_features_csv(
     weighted_idf: bool = True,
     node_col: str | None = None,
     features_col: str | None = None,
-) -> NativeFeatureSet: ...
-def py_scan_features_csv(
-    csv_path: str,
-    has_header: bool = True,
-    delimiter: str = ",",
-    item_sep: str = "|",
-    weighted_idf: bool = True,
-    node_col: str | None = None,
-    features_col: str | None = None,
+    mode: str = "auto",
     tile_nodes: int = 250_000,
     cache_dir: str | None = None,
+    host_limit_bytes: int | None = None,
 ) -> NativeFeatureSet: ...
 def py_load_features_parquet(
     parquet_path: str,
-    node_col: str,
-    features_col: str,
+    node_col: str | None = None,
+    features_col: str | None = None,
     weighted_idf: bool = True,
+    mode: str = "auto",
+    tile_nodes: int = 250_000,
+    cache_dir: str | None = None,
+    host_limit_bytes: int | None = None,
 ) -> NativeFeatureSet: ...
 def py_encode_features_slice(
     node_names: list[str],
@@ -665,24 +854,6 @@ def py_load_vectors(
     dim: int,
     node_names: list[str] | None = None,
 ) -> NativeVectorSet: ...
-def py_import_pg(
-    dsn: str,
-    query: str,
-    directed: bool = True,
-    direct_node_ids: bool = False,
-    num_nodes_hint: int | None = None,
-    nodes_query: str | None = None,
-) -> NativeGraph: ...
-def py_scan_pg(
-    dsn: str,
-    query: str,
-    cache_dir: str | None = None,
-    directed: bool = True,
-    direct_node_ids: bool = False,
-    num_nodes_hint: int | None = None,
-    nodes_query: str | None = None,
-    chunk_nodes: int = 65_536,
-) -> NativeGraph: ...
 def py_load_vectors_pg(dsn: str, query: str) -> NativeVectorSet: ...
 def py_has_postgres_backend() -> bool: ...
 def py_has_redb_backend() -> bool: ...
@@ -705,4 +876,6 @@ def py_build_from_kernel(
     sparse_features: NativeFeatureSet | None = None,
     num_nodes: int | None = None,
     engine: str | None = None,
+    out_dir: str | None = None,
+    work_dir: str | None = None,
 ) -> NativeGraph: ...

@@ -6,6 +6,7 @@ from __future__ import annotations
 import ast
 import inspect
 import json
+import os
 import textwrap
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -289,6 +290,7 @@ class CompiledEdgeKernel:
         return {
             "blocking": block_obj,
             "where_expr": self.where_expr,
+            "ir_version": 1,
             "weight_expr": self.weight_expr,
             "edge_attrs": [[name, expr] for name, expr in self.edge_attrs],
             "direction": direction,
@@ -842,9 +844,16 @@ def build_edges(
     blocking: str | Mapping[str, Any] = "all_pairs",
     tile_nodes: int = 2048,
     engine: EngineName | None = None,
+    out_dir: str | os.PathLike[str] | None = None,
+    work_dir: str | os.PathLike[str] | None = None,
 ) -> Graph:
     """Construct a `Graph` from multi-modal node features using a compiled `@tg.edge_kernel`
-    across CPU Rayon, physical GPU runtime WGSL shaders, or `tidegraphd` distributed clusters."""
+    across CPU Rayon, physical GPU runtime WGSL shaders, or distributed clusters.
+
+    Set out_dir to a new directory to stream directed Top-K rows into GraphAr
+    and return a disk-backed graph. Optional work_dir holds resumable tiles.
+    The node feature table is held in memory for the duration of the build.
+    """
     from tidegraph.graph import Graph
 
     if isinstance(kernel, str):
@@ -873,6 +882,8 @@ def build_edges(
         raw_fs,
         num_nodes,
         engine,
+        None if out_dir is None else os.fspath(out_dir),
+        None if work_dir is None else os.fspath(work_dir),
     )
     return Graph(native_g)
 

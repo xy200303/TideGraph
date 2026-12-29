@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import importlib
-from typing import TYPE_CHECKING, Any
+import json
+from typing import TYPE_CHECKING, Any, Literal
 
 from tidegraph._engine import native
 from tidegraph.features import FeatureSet, VectorSet
@@ -11,6 +12,8 @@ from tidegraph.graph import Graph
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+    from tidegraph._native import CancellationToken
 
 
 def import_csv(
@@ -25,30 +28,29 @@ def import_csv(
     node_col: str | None = None,
     nodes_has_header: bool = True,
     timestamp_col: str | None = None,
+    *,
+    mode: Literal["auto", "full", "lazy"] = "auto",
+    chunk_nodes: int = 250_000,
+    cache_dir: str | None = None,
+    host_limit_bytes: int | None = None,
+    scratch_limit_bytes: int | None = None,
+    cancellation: CancellationToken | None = None,
 ) -> Graph:
-    """Import an existing CSV/TSV edge list into memory, optionally selecting columns by name
-    (`src_col`, `dst_col`, `weight_col`, `timestamp_col`) or attaching a vertex CSV
-    (`nodes_csv`, `node_col`).
+    """Import CSV topology. Auto prefers full when the measured budgets allow it.
+
+    Lazy may read the input to build an index. Explicit modes never switch loaders.
     """
-    return Graph(
-        native.py_import_csv(
-            csv_path,
-            has_header,
-            delimiter,
-            directed,
-            src_col,
-            dst_col,
-            weight_col,
-            nodes_csv,
-            node_col,
-            nodes_has_header,
-            timestamp_col,
-        )
+    source = native.NativeImportSource.csv(
+        csv_path, has_header, delimiter, directed, src_col, dst_col, weight_col,
+        nodes_csv, node_col, nodes_has_header, chunk_nodes, cache_dir, timestamp_col, cancellation,
     )
+    return Graph(source.import_graph(mode, host_limit_bytes, scratch_limit_bytes))
 
 
-def scan_csv(
-    csv_path: str,
+def preflight_import(
+    path: str,
+    *,
+    format: Literal["csv", "graphar", "ipc"] = "csv",
     has_header: bool = True,
     delimiter: str = ",",
     directed: bool = False,
@@ -58,30 +60,46 @@ def scan_csv(
     nodes_csv: str | None = None,
     node_col: str | None = None,
     nodes_has_header: bool = True,
-    chunk_nodes: int = 250_000,
-    cache_dir: str | None = None,
     timestamp_col: str | None = None,
-) -> Graph:
-    """Lazily mount a large CSV/TSV edge list via external 2-pass bucket-sorting into disk chunks
-    (`< 1 MB` `DiskScanned` handle) for out-of-core streaming and on-demand local subgraphs.
+    chunk_nodes: int | None = None,
+    cache_dir: str | None = None,
+    host_limit_bytes: int | None = None,
+    scratch_limit_bytes: int | None = None,
+    probe: Literal["metadata", "sample", "complete"] = "sample",
+    max_probe_bytes: int = 4_194_304,
+    max_probe_rows: int = 100_000,
+    max_record_bytes: int = 1_048_576,
+    timeout_ms: int = 2000,
+    target_op: Literal["mst", "bfs_batches", "wcc_batches", "pagerank_batches"] | None = None,
+    algorithm: Literal["kruskal", "boruvka"] | None = None,
+) -> dict[str, Any]:
+    """Inspect a CSV, a GraphAr directory or an IPC prefix without writing a cache.
+
+    Complete reads both CSV tables or the catalog index. The probe never reads
+    catalog adjacency. Metadata alone cannot establish IPC counts.
+    A target estimates memory for a resident CPU run. Only MST takes an algorithm.
+    This estimate does not bind an execution engine or alter the import mode.
     """
-    return Graph(
-        native.py_scan_csv(
-            csv_path,
-            has_header,
-            delimiter,
-            directed,
-            src_col,
-            dst_col,
-            weight_col,
-            nodes_csv,
-            node_col,
-            nodes_has_header,
-            chunk_nodes,
-            cache_dir,
-            timestamp_col,
+    if format == "csv":
+        source = native.NativeImportSource.csv(
+            path, has_header, delimiter, directed, src_col, dst_col, weight_col,
+            nodes_csv, node_col, nodes_has_header, 250_000 if chunk_nodes is None else chunk_nodes,
+            cache_dir, timestamp_col,
         )
+    else:
+        if (
+            directed or not has_header or delimiter != "," or not nodes_has_header
+            or any(value is not None for value in (
+                src_col, dst_col, weight_col, nodes_csv, node_col, timestamp_col, cache_dir,
+            ))
+        ):
+            raise ValueError("CSV options require format='csv'")
+        source = native.NativeImportSource.catalog(path, format, chunk_nodes or 0)
+    raw = source.preflight(
+        probe, max_probe_bytes, max_probe_rows, max_record_bytes, timeout_ms,
+        host_limit_bytes, scratch_limit_bytes, target_op, algorithm,
     )
+    return json.loads(raw)
 
 
 def import_edges(
@@ -120,6 +138,18 @@ def import_graphar_uri(uri: str) -> Graph:
     return Graph(native.py_import_graphar_uri(uri))
 
 
+def _arrow_data(data: Any) -> Any:
+    source = data
+    if (
+        not (hasattr(source, "__arrow_c_stream__") or hasattr(source, "__arrow_c_array__"))
+        and type(source).__name__ == "DataFrame"
+        and type(source).__module__.startswith("pandas")
+    ):
+        pa = importlib.import_module("pyarrow")
+        source = pa.Table.from_pandas(source, preserve_index=False)
+    return source
+
+
 def import_arrow(
     data: Any,
     src_col: str = "src",
@@ -129,30 +159,67 @@ def import_arrow(
     directed: bool = True,
     num_nodes: int | None = None,
     retain_extra_properties: bool = True,
+    *,
+    edge_type_col: str | None = None,
+    edge_seq_id_col: str | None = None,
+    chunk_nodes: int = 250_000,
+    cache_dir: str | None = None,
+    host_limit_bytes: int | None = None,
+    scratch_limit_bytes: int | None = None,
+    cancellation: CancellationToken | None = None,
+    mode: Literal["auto", "full", "lazy"] = "auto",
 ) -> Graph:
-    """Import an edge table zero-copy via the Apache Arrow PyCapsule Interface
-    (`pyarrow.Table`, `RecordBatch`, `polars.DataFrame`, `duckdb`, or `pandas.DataFrame`).
+    """Build a graph from an Arrow-compatible table or stream.
+
+    For a forward-only reader, TG charges and processes one decoded page at
+    a time. Auto can move buffered rows to disk during the read. Already loaded
+    tables and inputs with selected property columns retain their batches.
+    Use small batches at the producer to limit memory before admission.
+    Lazy stores topology, weights and millisecond timestamps. It rejects
+    requested properties, edge types and sequence IDs that it cannot preserve.
     """
-    source = data
-    if (
-        not (hasattr(source, "__arrow_c_stream__") or hasattr(source, "__arrow_c_array__"))
-        and type(source).__name__ == "DataFrame"
-        and type(source).__module__.startswith("pandas")
-    ):
-        pa = importlib.import_module("pyarrow")
-        source = pa.Table.from_pandas(source, preserve_index=False)
-    return Graph(
-        native.py_import_arrow(
-            source,
-            src_col,
-            dst_col,
-            weight_col,
-            timestamp_col,
-            directed,
-            num_nodes,
-            retain_extra_properties,
-        )
+    source = native.NativeImportSource.arrow(
+        _arrow_data(data), src_col, dst_col, weight_col, timestamp_col,
+        edge_type_col, edge_seq_id_col, directed, num_nodes, retain_extra_properties,
+        chunk_nodes, cache_dir, cancellation,
     )
+    return Graph(source.import_graph(mode, host_limit_bytes, scratch_limit_bytes))
+
+
+def preflight_arrow(
+    data: Any,
+    src_col: str = "src",
+    dst_col: str = "dst",
+    weight_col: str | None = None,
+    timestamp_col: str | None = None,
+    directed: bool = True,
+    num_nodes: int | None = None,
+    retain_extra_properties: bool = True,
+    *,
+    edge_type_col: str | None = None,
+    edge_seq_id_col: str | None = None,
+    chunk_nodes: int = 250_000,
+    cache_dir: str | None = None,
+    host_limit_bytes: int | None = None,
+    scratch_limit_bytes: int | None = None,
+    cancellation: CancellationToken | None = None,
+    target_op: Literal["mst", "bfs_batches", "wcc_batches", "pagerank_batches"] | None = None,
+    algorithm: Literal["kruskal", "boruvka"] | None = None,
+) -> dict[str, Any]:
+    """Check all Arrow pages and graph budgets without writing files.
+
+    Complete inspection consumes and retains all pages until return. Use a
+    fresh reader for import. For large one-shot sources, call import_arrow
+    directly to admit pages as they arrive.
+    """
+    source = native.NativeImportSource.arrow(
+        _arrow_data(data), src_col, dst_col, weight_col, timestamp_col,
+        edge_type_col, edge_seq_id_col, directed, num_nodes, retain_extra_properties,
+        chunk_nodes, cache_dir, cancellation,
+    )
+    return json.loads(source.preflight(
+        "complete", 0, 0, 0, 0, host_limit_bytes, scratch_limit_bytes, target_op, algorithm,
+    ))
 
 
 def import_edges_bytes(
@@ -179,22 +246,22 @@ def import_csr(
     return Graph(native.py_import_csr(num_nodes, indptr, indices, weights))
 
 
-def import_graphar(root_dir: str) -> Graph:
-    return Graph(native.py_import_graphar(root_dir))
+def import_graphar(
+    root_dir: str, *, mode: Literal["auto", "full", "lazy"] = "auto",
+    host_limit_bytes: int | None = None,
+) -> Graph:
+    """Open a GraphAr directory. Keep all files immutable while mounted."""
+    source = native.NativeImportSource.catalog(root_dir, "graphar", 0)
+    return Graph(source.import_graph(mode, host_limit_bytes))
 
 
-def import_ipc_mmap(ipc_path: str) -> Graph:
-    return Graph(native.py_import_ipc_mmap(ipc_path))
-
-
-def scan_graphar(root_dir: str) -> Graph:
-    """Lazily mount an Apache GraphAr directory (`< 1 MB` RAM) for out-of-core streaming."""
-    return Graph(native.py_scan_graphar(root_dir))
-
-
-def scan_ipc(ipc_path: str, chunk_nodes: int = 250_000) -> Graph:
-    """Lazily mount 64-byte aligned Arrow IPC graph files (`< 1 MB` RAM)."""
-    return Graph(native.py_scan_ipc(ipc_path, chunk_nodes))
+def import_ipc(
+    ipc_path: str, *, mode: Literal["auto", "full", "lazy"] = "auto",
+    chunk_nodes: int = 250_000, host_limit_bytes: int | None = None,
+) -> Graph:
+    """Open a TG IPC prefix. Lazy keeps the index and reads adjacency on demand."""
+    source = native.NativeImportSource.catalog(ipc_path, "ipc", chunk_nodes)
+    return Graph(source.import_graph(mode, host_limit_bytes))
 
 
 def export_graphar(graph: Graph, root_dir: str, chunk_nodes: int = 250_000) -> None:
@@ -246,7 +313,13 @@ def load_features_csv(
     weighted_idf: bool = True,
     node_col: str | None = None,
     features_col: str | None = None,
+    *,
+    mode: Literal["auto", "full", "lazy"] = "auto",
+    tile_nodes: int = 250_000,
+    cache_dir: str | None = None,
+    host_limit_bytes: int | None = None,
 ) -> FeatureSet:
+    """Load sparse features. Lazy builds or reuses Arrow IPC tiles with a global IDF table."""
     return FeatureSet(
         native.py_load_features_csv(
             csv_path,
@@ -256,57 +329,38 @@ def load_features_csv(
             weighted_idf,
             node_col,
             features_col,
-        )
-    )
-
-
-def scan_features_csv(
-    csv_path: str,
-    has_header: bool = True,
-    delimiter: str = ",",
-    item_sep: str = "|",
-    weighted_idf: bool = True,
-    node_col: str | None = None,
-    features_col: str | None = None,
-    tile_nodes: int = 250_000,
-    cache_dir: str | None = None,
-) -> FeatureSet:
-    """Lazily shard and rarity-encode a multi-gigabyte CSV feature table onto Arrow IPC disk tiles
-    for out-of-core `build_jaccard`, `build_minhash`, and `implicit_ppr`.
-    """
-    return FeatureSet(
-        native.py_scan_features_csv(
-            csv_path,
-            has_header,
-            delimiter,
-            item_sep,
-            weighted_idf,
-            node_col,
-            features_col,
+            mode,
             tile_nodes,
             cache_dir,
+            host_limit_bytes,
         )
     )
 
 
 def load_features_parquet(
     parquet_path: str,
-    node_col: str,
-    features_col: str,
+    node_col: str | None = None,
+    features_col: str | None = None,
     weighted_idf: bool = True,
+    *,
+    mode: Literal["auto", "full", "lazy"] = "auto",
+    tile_nodes: int = 250_000,
+    cache_dir: str | None = None,
+    host_limit_bytes: int | None = None,
 ) -> FeatureSet:
+    """Load sparse features. Lazy builds or reuses Arrow IPC tiles with a global IDF table."""
     return FeatureSet(
-        native.py_load_features_parquet(parquet_path, node_col, features_col, weighted_idf)
+        native.py_load_features_parquet(
+            parquet_path,
+            node_col,
+            features_col,
+            weighted_idf,
+            mode,
+            tile_nodes,
+            cache_dir,
+            host_limit_bytes,
+        )
     )
-
-
-def scan_features_parquet(
-    parquet_path: str,
-    node_col: str,
-    features_col: str,
-    weighted_idf: bool = True,
-) -> FeatureSet:
-    return load_features_parquet(parquet_path, node_col, features_col, weighted_idf)
 
 
 def encode_features_slice(
@@ -334,48 +388,49 @@ def import_pg(
     dsn: str,
     query: str,
     *,
-    directed: bool = True,
-    direct_node_ids: bool = False,
-    num_nodes_hint: int | None = None,
-    nodes_query: str | None = None,
-) -> Graph:
-    """Import a graph into memory from PostgreSQL via `COPY (<query>) TO STDOUT (FORMAT BINARY)`."""
-    return Graph(
-        native.py_import_pg(
-            dsn,
-            query,
-            directed,
-            direct_node_ids,
-            num_nodes_hint,
-            nodes_query,
-        )
-    )
-
-
-def scan_pg(
-    dsn: str,
-    query: str,
-    *,
-    cache_dir: str | None = None,
+    mode: Literal["auto", "full", "lazy"] = "auto",
     directed: bool = True,
     direct_node_ids: bool = False,
     num_nodes_hint: int | None = None,
     nodes_query: str | None = None,
     chunk_nodes: int = 65_536,
+    cache_dir: str | None = None,
+    host_limit_bytes: int | None = None,
+    scratch_limit_bytes: int | None = None,
+    cancellation: CancellationToken | None = None,
 ) -> Graph:
-    """Stream a larger-than-RAM PostgreSQL edge query into an out-of-core `DiskScanned` `Graph`."""
-    return Graph(
-        native.py_scan_pg(
-            dsn,
-            query,
-            cache_dir,
-            directed,
-            direct_node_ids,
-            num_nodes_hint,
-            nodes_query,
-            chunk_nodes,
-        )
+    """Read one PostgreSQL snapshot. Auto may spill buffered rows without reissuing SQL."""
+    source = native.NativeImportSource.postgres(
+        dsn, query, directed, direct_node_ids, num_nodes_hint, nodes_query, chunk_nodes, cache_dir,
+        cancellation,
     )
+    return Graph(source.import_graph(mode, host_limit_bytes, scratch_limit_bytes))
+
+
+def preflight_pg(
+    dsn: str,
+    query: str,
+    *,
+    directed: bool = True,
+    direct_node_ids: bool = False,
+    num_nodes_hint: int | None = None,
+    nodes_query: str | None = None,
+    chunk_nodes: int = 65_536,
+    cache_dir: str | None = None,
+    host_limit_bytes: int | None = None,
+    scratch_limit_bytes: int | None = None,
+    explain_timeout_ms: int | None = None,
+    target_op: Literal["mst", "bfs_batches", "wcc_batches", "pagerank_batches"] | None = None,
+    algorithm: Literal["kruskal", "boruvka"] | None = None,
+) -> dict[str, Any]:
+    """Inspect locally. A positive timeout opts into read-only EXPLAIN for trusted SQL."""
+    source = native.NativeImportSource.postgres(
+        dsn, query, directed, direct_node_ids, num_nodes_hint, nodes_query, chunk_nodes, cache_dir,
+    )
+    return json.loads(source.preflight(
+        "metadata", 0, 0, 0, 0, host_limit_bytes, scratch_limit_bytes,
+        target_op, algorithm, explain_timeout_ms,
+    ))
 
 
 def load_vectors_pg(dsn: str, query: str) -> VectorSet:

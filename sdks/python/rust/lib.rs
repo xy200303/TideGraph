@@ -3,6 +3,12 @@
 
 #![allow(clippy::too_many_arguments, linker_messages)]
 
+mod batches;
+mod features;
+mod learning;
+use features::{PyFeatureSet, PyVectorSet};
+mod training;
+use batches::PyCancellationToken;
 mod plugin_bridge;
 mod zero_copy;
 
@@ -13,9 +19,9 @@ use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use tidegraph::{
-    self as tg, ArrowEdgeOpts, BuildOpts, CsvEdgeOpts, CsvFeatureOpts, EdgeKernelSpec, Engine,
-    Error, FeatureSet, Graph, ImplicitFeatureMap, ImplicitGraph, LocalMetaStore, NodeFeatureTable,
-    PropagateSpec, QualityObjective, VectorPrecision, VectorSet, VizOpts,
+    self as tg, CsvEdgeOpts, EdgeKernelSpec, Engine, Error, FeatureLoadOpts, Graph,
+    ImplicitFeatureMap, ImplicitGraph, LocalMetaStore, NodeFeatureTable, PropagateSpec,
+    QualityObjective, VizOpts,
 };
 
 use plugin_bridge::{
@@ -34,16 +40,46 @@ create_exception!(_native, IoError, TideGraphError);
 create_exception!(_native, BackendUnavailableError, TideGraphError);
 create_exception!(_native, BackendUnsupportedError, TideGraphError);
 create_exception!(_native, TideGraphRuntimeError, TideGraphError);
+create_exception!(_native, BudgetExceededError, TideGraphRuntimeError);
 
 pub(crate) fn to_py_err(err: Error) -> PyErr {
     let message = err.to_string();
     match err {
+        Error::Cancelled => pyo3::exceptions::PyInterruptedError::new_err(message),
+        Error::VersionUnavailable { .. } => pyo3::exceptions::PyLookupError::new_err(message),
         Error::InvalidArgument(_) => InvalidArgumentError::new_err(message),
         Error::Io(_) | Error::Csv(_) | Error::Arrow(_) | Error::Parquet(_) => {
             IoError::new_err(message)
         }
         Error::BackendNotAvailable { .. } => BackendUnavailableError::new_err(message),
         Error::BackendUnsupported { .. } => BackendUnsupportedError::new_err(message),
+        Error::BudgetExceeded {
+            worker,
+            resource,
+            requested_bytes,
+            available_bytes,
+        } => {
+            let (kind, id) = match resource {
+                tg::Resource::Host => ("host", None),
+                tg::Resource::Device(id) => ("device", Some(id)),
+                tg::Resource::Scratch(id) => ("scratch", Some(id)),
+                tg::Resource::Flight => ("flight", None),
+            };
+            // Preserve the native reservation failure without parsing display text.
+            let error = BudgetExceededError::new_err(message);
+            let details = Python::with_gil(|py| {
+                let value = error.value(py);
+                value.setattr("worker", worker)?;
+                value.setattr("resource", kind)?;
+                value.setattr("resource_id", id)?;
+                value.setattr("requested_bytes", requested_bytes)?;
+                value.setattr("available_bytes", available_bytes)
+            });
+            match details {
+                Ok(()) => error,
+                Err(err) => err,
+            }
+        }
         Error::Json(_) | Error::Runtime(_) | Error::Internal(_) => {
             TideGraphRuntimeError::new_err(message)
         }
@@ -76,8 +112,11 @@ fn f32_payload(value: &Bound<'_, PyAny>, argument: &str) -> PyResult<Vec<f32>> {
             )));
         }
         return Ok(raw
-            .chunks_exact(4)
-            .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(f32::from_le_bytes)
             .collect());
     }
     if let Some(arr) = try_extract_array_interface_f32(value)? {
@@ -96,8 +135,11 @@ fn u32_payload(value: &Bound<'_, PyAny>, argument: &str) -> PyResult<Vec<u32>> {
             )));
         }
         return Ok(raw
-            .chunks_exact(4)
-            .map(|chunk| u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(u32::from_le_bytes)
             .collect());
     }
     if let Some(arr) = try_extract_array_interface_u32(value)? {
@@ -107,11 +149,25 @@ fn u32_payload(value: &Bound<'_, PyAny>, argument: &str) -> PyResult<Vec<u32>> {
 }
 
 fn parse_py_engine(engine: Option<&str>) -> PyResult<Engine> {
-    tg::ensure_builtin_backends();
+    tg::ensure_builtin_backends().map_err(to_py_err)?;
     match engine {
         None => tg::resolve_engine(None).map_err(to_py_err),
         Some(name) => Engine::parse_str(name).map_err(to_py_err),
     }
+}
+
+type MstOutput = (Vec<(u32, u32, f32)>, Option<String>);
+type TrussResult = (u32, Vec<(u32, u32, u32)>);
+type MatchingResult = (f64, Vec<(u32, u32, f32)>);
+
+fn mst_options(algorithm: Option<&str>, engine: Option<&str>) -> PyResult<tg::MstOptions> {
+    Ok(tg::MstOptions {
+        algorithm: algorithm.map(str::parse).transpose().map_err(to_py_err)?,
+        engine: engine
+            .map(Engine::parse_str)
+            .transpose()
+            .map_err(to_py_err)?,
+    })
 }
 
 fn extract_node_feature_table(
@@ -134,7 +190,8 @@ fn extract_node_feature_table(
         && !n_obj.is_none()
     {
         let batches = extract_arrow_batches(py, n_obj)?;
-        NodeFeatureTable::from_arrow_batches(&batches, node_name_col).map_err(to_py_err)?
+        NodeFeatureTable::from_arrow_batches(batches.as_slice(), node_name_col)
+            .map_err(to_py_err)?
     } else if let Some(v_obj) = vectors
         && !v_obj.is_none()
     {
@@ -209,6 +266,16 @@ impl PyGraph {
     }
 
     #[getter]
+    fn logical_num_edges(&self) -> usize {
+        self.inner.logical_num_edges()
+    }
+
+    #[getter]
+    fn num_self_loops(&self) -> usize {
+        self.inner.num_self_loops()
+    }
+
+    #[getter]
     fn is_directed(&self) -> bool {
         self.inner.is_directed()
     }
@@ -234,8 +301,8 @@ impl PyGraph {
     }
 
     #[getter]
-    fn max_degree(&self) -> u32 {
-        self.inner.max_degree()
+    fn max_degree(&self) -> PyResult<u32> {
+        self.inner.max_degree().map_err(to_py_err)
     }
 
     fn clear_gpu_cache(&self) {
@@ -386,13 +453,75 @@ impl PyGraph {
         Ok(PyBufferView::from_csr_timestamps(csr))
     }
 
-    /// C-contiguous `[2, num_edges]` `int64` `edge_index` `BufferView` for zero-copy DLPack / NumPy
-    /// transfer into PyTorch Geometric (`torch.from_dlpack(g.edge_index_view())`).
+    #[pyo3(signature=(fanouts,direction,replacement,cutoff_ms,random_seed,max_bytes,cancellation))]
+    fn neighbor_sampler(
+        &self,
+        py: Python<'_>,
+        fanouts: Vec<Option<usize>>,
+        direction: &str,
+        replacement: bool,
+        cutoff_ms: Option<i64>,
+        random_seed: u64,
+        max_bytes: Option<usize>,
+        cancellation: Option<&PyCancellationToken>,
+    ) -> PyResult<learning::PyNeighborSampler> {
+        let options = tg::SampleOptions {
+            fanouts,
+            direction: match direction {
+                "in" => tg::SampleDirection::Incoming,
+                "out" => tg::SampleDirection::Outgoing,
+                _ => {
+                    return Err(InvalidArgumentError::new_err(
+                        "direction must be 'in' or 'out'",
+                    ));
+                }
+            },
+            replacement,
+            cutoff_ms,
+            random_seed,
+            max_bytes: max_bytes.unwrap_or(usize::MAX),
+            cancellation: batches::token(cancellation),
+        };
+        on_thread(py, || {
+            self.inner
+                .neighbor_sampler(options)
+                .map(learning::PyNeighborSampler)
+        })
+    }
+
+    fn host_memory_usage(&self, py: Python<'_>) -> PyResult<(usize, usize, usize)> {
+        on_thread(py, || {
+            let usage = self
+                .inner
+                .view()?
+                .resource_budget()
+                .usage(tg::Resource::Host)?;
+            Ok((usage.reserved_bytes, usage.resident_bytes, usage.peak_bytes))
+        })
+    }
+
+    /// Allocates the two endpoint rows once, then shares them through DLPack.
     fn edge_index_view(&self, py: Python<'_>) -> PyResult<PyBufferView> {
-        let inner = self.inner.clone();
-        on_thread(py, move || {
-            let csr = inner.shared_csr()?;
-            Ok(PyBufferView::from_csr_edge_index(&csr))
+        on_thread(py, || {
+            self.inner
+                .as_csr()?
+                .edge_index_i64()
+                .map(PyBufferView::from_edge_index)
+        })
+    }
+
+    /// All fields refer to one immutable CSR, including when there are pending updates.
+    fn pyg_views(
+        &self,
+        py: Python<'_>,
+    ) -> PyResult<(usize, PyBufferView, PyBufferView, Option<PyBufferView>)> {
+        on_thread(py, || {
+            let csr = self.inner.shared_csr()?;
+            let index = PyBufferView::from_edge_index(csr.edge_index_i64()?);
+            let timestamps = PyBufferView::from_csr_timestamps(csr.clone());
+            let nodes = csr.num_nodes;
+            let (_, _, weights) = PyBufferView::from_csr_triple(csr);
+            Ok((nodes, index, weights, timestamps))
         })
     }
 
@@ -425,6 +554,28 @@ impl PyGraph {
     fn remove_edges(&mut self, py: Python<'_>, pairs: Vec<(u32, u32)>) -> PyResult<()> {
         let graph = &mut self.inner;
         py.allow_threads(|| graph.remove_edges(&pairs))
+            .map_err(to_py_err)
+    }
+
+    fn remove_edges_by_id(&mut self, py: Python<'_>, ids: Vec<(u32, u32, i64)>) -> PyResult<()> {
+        let graph = &mut self.inner;
+        py.allow_threads(move || {
+            graph.apply_edit(tg::GraphEdit::RemoveById(tg::EdgeTargets::tuples(&ids)))
+        })
+        .map_err(to_py_err)
+    }
+
+    #[pyo3(signature=(ipc_path, *, cancellation=None))]
+    fn compact_disk(
+        &mut self,
+        py: Python<'_>,
+        ipc_path: &str,
+        cancellation: Option<&PyCancellationToken>,
+    ) -> PyResult<()> {
+        let graph = &mut self.inner;
+        let token = batches::token(cancellation);
+        let path = PathBuf::from(ipc_path);
+        py.allow_threads(move || graph.compact_disk(&path, &token))
             .map_err(to_py_err)
     }
 
@@ -507,7 +658,8 @@ impl PyGraph {
         on_thread(py, move || {
             Ok(inner
                 .pagerank_roaring(alpha, max_iters, tol_l1, &mask)?
-                .scores)
+                .scores
+                .into_vec())
         })
     }
 
@@ -526,7 +678,8 @@ impl PyGraph {
         on_thread(py, move || {
             Ok(inner
                 .ppr_roaring(&seeds, alpha, max_iters, tol_l1, &mask)?
-                .scores)
+                .scores
+                .into_vec())
         })
     }
 
@@ -569,7 +722,7 @@ impl PyGraph {
             Some(obj) if obj.is_none() => None,
             Some(obj) => {
                 let batches = extract_arrow_batches(py, obj)?;
-                tg::concat_record_batches(&batches).map_err(to_py_err)?
+                tg::concat_record_batches(batches.as_slice()).map_err(to_py_err)?
             }
         };
         let graph = &mut self.inner;
@@ -588,7 +741,7 @@ impl PyGraph {
             Some(obj) if obj.is_none() => None,
             Some(obj) => {
                 let batches = extract_arrow_batches(py, obj)?;
-                tg::concat_record_batches(&batches).map_err(to_py_err)?
+                tg::concat_record_batches(batches.as_slice()).map_err(to_py_err)?
             }
         };
         let graph = &mut self.inner;
@@ -788,7 +941,7 @@ impl PyGraph {
         on_thread(py, move || {
             inner
                 .eigenvector_centrality_on(max_iters, tol, eng)
-                .map(|r| r.scores)
+                .map(|r| r.scores.into_vec())
         })
     }
 
@@ -807,7 +960,7 @@ impl PyGraph {
         on_thread(py, move || {
             inner
                 .katz_centrality_on(alpha, beta, max_iters, tol, eng)
-                .map(|r| r.scores)
+                .map(|r| r.scores.into_vec())
         })
     }
 
@@ -825,7 +978,100 @@ impl PyGraph {
         on_thread(py, move || {
             inner
                 .pagerank_on(alpha, max_iters, tol_l1, eng)
-                .map(|r| r.scores)
+                .map(|r| r.scores.into_vec())
+        })
+    }
+
+    #[pyo3(signature = (alpha=0.85, max_iters=50, tol_l1=1e-6, engine=None))]
+    fn pagerank_view(
+        &self,
+        py: Python<'_>,
+        alpha: f32,
+        max_iters: u32,
+        tol_l1: f32,
+        engine: Option<&str>,
+    ) -> PyResult<PyBufferView> {
+        let eng = parse_py_engine(engine)?;
+        let inner = self.inner.clone();
+        on_thread(py, move || {
+            inner
+                .pagerank_on(alpha, max_iters, tol_l1, eng)
+                .map(|r| PyBufferView::from_scores(r.scores))
+        })
+    }
+
+    #[pyo3(signature = (*, alpha=0.85, max_iters=50, tol_l1=1e-6, engine=None, host_limit_bytes=None, scratch_limit_bytes=None, scratch_dir=None, chunk_cache_limit_bytes=None))]
+    fn explain_pagerank_batches_json(
+        &self,
+        py: Python<'_>,
+        alpha: f32,
+        max_iters: u32,
+        tol_l1: f32,
+        engine: Option<&str>,
+        host_limit_bytes: Option<usize>,
+        scratch_limit_bytes: Option<usize>,
+        scratch_dir: Option<PathBuf>,
+        chunk_cache_limit_bytes: Option<usize>,
+    ) -> PyResult<String> {
+        let opts = batches::options(
+            engine,
+            host_limit_bytes,
+            scratch_limit_bytes,
+            scratch_dir,
+            chunk_cache_limit_bytes,
+            None,
+        )?;
+        let inner = self.inner.clone();
+        on_thread(py, move || {
+            inner
+                .explain_pagerank_batches(
+                    tg::PageRankParams {
+                        alpha,
+                        max_iters,
+                        tol_l1,
+                    },
+                    opts,
+                )?
+                .to_json()
+        })
+    }
+
+    #[pyo3(signature = (visit, *, alpha=0.85, max_iters=50, tol_l1=1e-6, engine=None, host_limit_bytes=None, scratch_limit_bytes=None, scratch_dir=None, chunk_cache_limit_bytes=None, cancellation=None))]
+    fn pagerank_batches_json(
+        &self,
+        py: Python<'_>,
+        visit: Py<PyAny>,
+        alpha: f32,
+        max_iters: u32,
+        tol_l1: f32,
+        engine: Option<&str>,
+        host_limit_bytes: Option<usize>,
+        scratch_limit_bytes: Option<usize>,
+        scratch_dir: Option<PathBuf>,
+        chunk_cache_limit_bytes: Option<usize>,
+        cancellation: Option<&PyCancellationToken>,
+    ) -> PyResult<String> {
+        let opts = batches::options(
+            engine,
+            host_limit_bytes,
+            scratch_limit_bytes,
+            scratch_dir,
+            chunk_cache_limit_bytes,
+            cancellation,
+        )?;
+        let inner = self.inner.clone();
+        batches::deliver(py, visit, move |emit| {
+            inner
+                .pagerank_batches(
+                    tg::PageRankParams {
+                        alpha,
+                        max_iters,
+                        tol_l1,
+                    },
+                    opts,
+                    emit,
+                )?
+                .to_json()
         })
     }
 
@@ -844,7 +1090,26 @@ impl PyGraph {
         on_thread(py, move || {
             inner
                 .ppr_on(&seeds, alpha, max_iters, tol_l1, eng)
-                .map(|r| r.scores)
+                .map(|r| r.scores.into_vec())
+        })
+    }
+
+    #[pyo3(signature = (seeds, alpha=0.85, max_iters=50, tol_l1=1e-6, engine=None))]
+    fn ppr_view(
+        &self,
+        py: Python<'_>,
+        seeds: Vec<u32>,
+        alpha: f32,
+        max_iters: u32,
+        tol_l1: f32,
+        engine: Option<&str>,
+    ) -> PyResult<PyBufferView> {
+        let eng = parse_py_engine(engine)?;
+        let inner = self.inner.clone();
+        on_thread(py, move || {
+            inner
+                .ppr_on(&seeds, alpha, max_iters, tol_l1, eng)
+                .map(|r| PyBufferView::from_scores(r.scores))
         })
     }
 
@@ -860,7 +1125,7 @@ impl PyGraph {
         let inner = self.inner.clone();
         on_thread(py, move || {
             let res = inner.hits_on(max_iters, tol, eng)?;
-            Ok((res.hubs, res.authorities))
+            Ok((res.hubs.into_vec(), res.authorities.into_vec()))
         })
     }
 
@@ -908,7 +1173,107 @@ impl PyGraph {
     fn bfs(&self, py: Python<'_>, source: u32, engine: Option<&str>) -> PyResult<Vec<u32>> {
         let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
-        on_thread(py, move || inner.bfs_on(source, eng))
+        on_thread(py, move || {
+            inner.bfs_on(source, eng).map(|hops| hops.into_vec())
+        })
+    }
+
+    #[pyo3(signature = (source, *, engine=None, host_limit_bytes=None, scratch_limit_bytes=None, scratch_dir=None, chunk_cache_limit_bytes=None))]
+    fn explain_bfs_batches_json(
+        &self,
+        py: Python<'_>,
+        source: u32,
+        engine: Option<&str>,
+        host_limit_bytes: Option<usize>,
+        scratch_limit_bytes: Option<usize>,
+        scratch_dir: Option<PathBuf>,
+        chunk_cache_limit_bytes: Option<usize>,
+    ) -> PyResult<String> {
+        let opts = batches::options(
+            engine,
+            host_limit_bytes,
+            scratch_limit_bytes,
+            scratch_dir,
+            chunk_cache_limit_bytes,
+            None,
+        )?;
+        let inner = self.inner.clone();
+        on_thread(py, move || {
+            inner.explain_bfs_batches(source, opts)?.to_json()
+        })
+    }
+
+    #[pyo3(signature = (source, visit, *, engine=None, host_limit_bytes=None, scratch_limit_bytes=None, scratch_dir=None, chunk_cache_limit_bytes=None, cancellation=None))]
+    fn bfs_batches_json(
+        &self,
+        py: Python<'_>,
+        source: u32,
+        visit: Py<PyAny>,
+        engine: Option<&str>,
+        host_limit_bytes: Option<usize>,
+        scratch_limit_bytes: Option<usize>,
+        scratch_dir: Option<PathBuf>,
+        chunk_cache_limit_bytes: Option<usize>,
+        cancellation: Option<&PyCancellationToken>,
+    ) -> PyResult<String> {
+        let opts = batches::options(
+            engine,
+            host_limit_bytes,
+            scratch_limit_bytes,
+            scratch_dir,
+            chunk_cache_limit_bytes,
+            cancellation,
+        )?;
+        let inner = self.inner.clone();
+        batches::deliver(py, visit, move |emit| {
+            inner.bfs_batches(source, opts, emit)?.to_json()
+        })
+    }
+
+    #[pyo3(signature = (*, engine=None, host_limit_bytes=None, scratch_limit_bytes=None, scratch_dir=None))]
+    fn explain_wcc_batches_json(
+        &self,
+        py: Python<'_>,
+        engine: Option<&str>,
+        host_limit_bytes: Option<usize>,
+        scratch_limit_bytes: Option<usize>,
+        scratch_dir: Option<PathBuf>,
+    ) -> PyResult<String> {
+        let opts = batches::options(
+            engine,
+            host_limit_bytes,
+            scratch_limit_bytes,
+            scratch_dir,
+            None,
+            None,
+        )?;
+        let inner = self.inner.clone();
+        on_thread(py, move || inner.explain_wcc_batches(opts)?.to_json())
+    }
+
+    #[pyo3(signature = (visit, *, engine=None, host_limit_bytes=None, scratch_limit_bytes=None, scratch_dir=None, cancellation=None))]
+    fn wcc_batches_json(
+        &self,
+        py: Python<'_>,
+        visit: Py<PyAny>,
+        engine: Option<&str>,
+        host_limit_bytes: Option<usize>,
+        scratch_limit_bytes: Option<usize>,
+        scratch_dir: Option<PathBuf>,
+        cancellation: Option<&PyCancellationToken>,
+    ) -> PyResult<String> {
+        let opts = batches::options(
+            engine,
+            host_limit_bytes,
+            scratch_limit_bytes,
+            scratch_dir,
+            None,
+            cancellation,
+        )?;
+        let inner = self.inner.clone();
+        batches::deliver(py, visit, move |emit| {
+            inner.wcc_batches(opts, emit)?.to_json()
+        })
     }
 
     #[pyo3(signature = (source, delta=0.5, engine=None))]
@@ -921,7 +1286,7 @@ impl PyGraph {
     ) -> PyResult<Vec<f32>> {
         let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
-        on_thread(py, move || inner.sssp_on(source, delta, eng))
+        on_thread(py, move || inner.sssp_on(source, delta, eng).map(tg::ResultBuffer::into_vec))
     }
 
     #[pyo3(signature = (source, target, engine=None))]
@@ -943,28 +1308,52 @@ impl PyGraph {
     fn wcc(&self, py: Python<'_>, engine: Option<&str>) -> PyResult<Vec<u32>> {
         let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
-        on_thread(py, move || inner.wcc_on(eng))
+        on_thread(py, move || {
+            inner.wcc_on(eng).map(tg::ResultBuffer::into_vec)
+        })
     }
 
     #[pyo3(signature = (engine=None))]
     fn scc(&self, py: Python<'_>, engine: Option<&str>) -> PyResult<Vec<u32>> {
         let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
-        on_thread(py, move || inner.scc_on(eng))
+        on_thread(py, move || inner.scc_on(eng).map(tg::ResultBuffer::into_vec))
     }
 
     #[pyo3(signature = (engine=None))]
     fn toposort(&self, py: Python<'_>, engine: Option<&str>) -> PyResult<Vec<u32>> {
         let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
-        on_thread(py, move || inner.toposort_on(eng))
+        on_thread(py, move || inner.toposort_on(eng).map(tg::ResultBuffer::into_vec))
     }
 
-    #[pyo3(signature = (engine=None))]
-    fn mst(&self, py: Python<'_>, engine: Option<&str>) -> PyResult<Vec<(u32, u32, f32)>> {
-        let eng = parse_py_engine(engine)?;
+    #[pyo3(signature = (*, algorithm=None, engine=None, report=false))]
+    fn mst_run(
+        &self,
+        py: Python<'_>,
+        algorithm: Option<&str>,
+        engine: Option<&str>,
+        report: bool,
+    ) -> PyResult<MstOutput> {
+        let opts = mst_options(algorithm, engine)?;
         let inner = self.inner.clone();
-        on_thread(py, move || inner.mst_on(eng))
+        on_thread(py, move || {
+            let forest = inner.mst_with(opts)?;
+            let execution = report.then(|| forest.execution.to_json()).transpose()?;
+            Ok((forest.into_edges(), execution))
+        })
+    }
+
+    #[pyo3(signature = (*, algorithm=None, engine=None))]
+    fn explain_mst_json(
+        &self,
+        py: Python<'_>,
+        algorithm: Option<&str>,
+        engine: Option<&str>,
+    ) -> PyResult<String> {
+        let opts = mst_options(algorithm, engine)?;
+        let inner = self.inner.clone();
+        on_thread(py, move || inner.explain_mst(opts)?.to_json())
     }
 
     #[pyo3(signature = (engine=None))]
@@ -1057,8 +1446,8 @@ impl PyGraph {
             let res = inner.triangles_on(eng)?;
             Ok((
                 res.total_triangles,
-                res.per_node_triangles,
-                res.local_clustering,
+                res.per_node_triangles.into_vec(),
+                res.local_clustering.into_vec(),
                 res.average_clustering,
                 res.transitivity,
             ))
@@ -1069,7 +1458,9 @@ impl PyGraph {
     fn clustering_coefficient(&self, py: Python<'_>, engine: Option<&str>) -> PyResult<Vec<f32>> {
         let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
-        on_thread(py, move || inner.clustering_coefficient_on(eng))
+        on_thread(py, move || {
+            Ok(inner.clustering_coefficient_on(eng)?.into_vec())
+        })
     }
 
     #[pyo3(signature = (source, engine=None))]
@@ -1133,11 +1524,7 @@ impl PyGraph {
     }
 
     #[pyo3(signature = (engine=None))]
-    fn k_truss(
-        &self,
-        py: Python<'_>,
-        engine: Option<&str>,
-    ) -> PyResult<(u32, Vec<(u32, u32, u32)>)> {
+    fn k_truss(&self, py: Python<'_>, engine: Option<&str>) -> PyResult<TrussResult> {
         let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || {
@@ -1181,7 +1568,7 @@ impl PyGraph {
         py: Python<'_>,
         max_cardinality: bool,
         engine: Option<&str>,
-    ) -> PyResult<(f64, Vec<(u32, u32, f32)>)> {
+    ) -> PyResult<MatchingResult> {
         let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || {
@@ -1202,7 +1589,7 @@ impl PyGraph {
         on_thread(py, move || inner.steiner_tree_on(&terminals, eng))
     }
 
-    #[pyo3(signature = (spec_json, nodes=None, node_name_col=None, vectors=None, vector_dim=None, sparse_features=None))]
+    #[pyo3(signature = (spec_json, nodes=None, node_name_col=None, vectors=None, vector_dim=None, sparse_features=None, engine=None))]
     fn map_edges_kernel(
         &self,
         py: Python<'_>,
@@ -1212,8 +1599,10 @@ impl PyGraph {
         vectors: Option<&Bound<'_, PyAny>>,
         vector_dim: Option<usize>,
         sparse_features: Option<&PyFeatureSet>,
+        engine: Option<&str>,
     ) -> PyResult<PyGraph> {
         let spec = EdgeKernelSpec::from_json(spec_json).map_err(to_py_err)?;
+        let eng = parse_py_engine(engine)?;
         let nt_opt = extract_node_feature_table(
             py,
             nodes,
@@ -1225,7 +1614,7 @@ impl PyGraph {
         )?;
         let inner = self.inner.clone();
         on_thread(py, move || {
-            let mapped = inner.map_edges_kernel(nt_opt.as_ref(), &spec)?;
+            let mapped = inner.map_edges_kernel_on(nt_opt.as_ref(), &spec, eng)?;
             Ok(PyGraph { inner: mapped })
         })
     }
@@ -1281,7 +1670,8 @@ impl PyGraph {
         reference_ts_ms=None,
         time_window_ms=None,
         causal_order="none",
-        max_hop_lag_ms=None
+        max_hop_lag_ms=None,
+        engine=None
     ))]
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn context_subgraph(
@@ -1304,6 +1694,7 @@ impl PyGraph {
         time_window_ms: Option<(i64, i64)>,
         causal_order: &str,
         max_hop_lag_ms: Option<i64>,
+        engine: Option<&str>,
     ) -> PyResult<(
         Vec<(u32, Option<String>, u16, f32, f32, f32, u32, bool, bool)>,
         Vec<(u32, u32, f32, u16, i64, Option<i64>, bool)>,
@@ -1341,9 +1732,10 @@ impl PyGraph {
             causal_order: co,
             max_hop_lag_ms,
         };
+        let engine = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || {
-            let res = inner.context_subgraph(&opts)?;
+            let res = inner.context_subgraph_on(&opts, engine)?;
             let nodes = res
                 .nodes
                 .into_iter()
@@ -1396,7 +1788,8 @@ impl PyGraph {
         max_hop_lag_ms=None,
         node_type_mask=0,
         edge_type_mask=0,
-        roaring_mask=None
+        roaring_mask=None,
+        engine=None
     ))]
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn causal_subgraph(
@@ -1412,6 +1805,7 @@ impl PyGraph {
         node_type_mask: u64,
         edge_type_mask: u64,
         roaring_mask: Option<Vec<u8>>,
+        engine: Option<&str>,
     ) -> PyResult<(
         Vec<(u32, Option<String>, u16, Option<i64>, u32)>,
         Vec<(u32, u32, f32, u16, i64, Option<i64>, bool)>,
@@ -1443,9 +1837,10 @@ impl PyGraph {
             edge_type_mask,
             roaring_mask,
         };
+        let engine = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || {
-            let res = inner.causal_subgraph(&opts)?;
+            let res = inner.causal_subgraph_on(&opts, engine)?;
             let nodes = res
                 .nodes
                 .into_iter()
@@ -1481,6 +1876,31 @@ impl PyGraph {
                     inner: res.subgraph,
                 },
             ))
+        })
+    }
+
+    #[pyo3(signature = (labels, group_count, method, engine=None, cancellation=None))]
+    fn sbm_fit_json(
+        &self,
+        py: Python<'_>,
+        labels: &Bound<'_, PyAny>,
+        group_count: usize,
+        method: &str,
+        engine: Option<&str>,
+        cancellation: Option<&PyCancellationToken>,
+    ) -> PyResult<String> {
+        let mut opts = tg::SbmFitOptions::new(method.parse().map_err(to_py_err)?);
+        opts.engine = engine
+            .map(Engine::parse_str)
+            .transpose()
+            .map_err(to_py_err)?;
+        opts.cancellation = batches::token(cancellation);
+        opts.cancellation.check().map_err(to_py_err)?;
+        let labels = u32_payload(labels, "labels")?;
+        let inner = self.inner.clone();
+        on_thread(py, move || {
+            let groups = inner.sbm_groups(&labels, group_count)?;
+            inner.sbm_fit(&groups, opts)?.to_json()
         })
     }
 
@@ -1524,162 +1944,9 @@ impl PyGraph {
     }
 }
 
-#[pyclass(name = "NativeFeatureSet")]
-#[derive(Clone)]
-pub struct PyFeatureSet {
-    inner: FeatureSet,
-}
-
-#[pymethods]
-impl PyFeatureSet {
-    #[getter]
-    fn num_nodes(&self) -> usize {
-        self.inner.num_nodes()
-    }
-
-    #[getter]
-    fn num_features(&self) -> usize {
-        self.inner.num_features()
-    }
-
-    #[getter]
-    fn is_disk_scanned(&self) -> bool {
-        self.inner.is_disk_scanned()
-    }
-
-    fn node_names(&self, py: Python<'_>) -> PyResult<Option<Vec<String>>> {
-        let inner = self.inner.clone();
-        on_thread(py, move || inner.load_node_names())
-    }
-
-    #[pyo3(signature = (seeds, alpha=0.85, max_iters=30, tol_l1=1e-6, engine=None))]
-    fn implicit_ppr(
-        &self,
-        py: Python<'_>,
-        seeds: Vec<u32>,
-        alpha: f32,
-        max_iters: u32,
-        tol_l1: f32,
-        engine: Option<&str>,
-    ) -> PyResult<(Vec<f32>, Vec<f32>)> {
-        let eng = parse_py_engine(engine)?;
-        let inner = self.inner.clone();
-        on_thread(py, move || {
-            let res = inner.implicit_ppr_on(&seeds, alpha, max_iters, tol_l1, eng)?;
-            Ok((res.node_scores, res.entity_scores))
-        })
-    }
-
-    #[pyo3(signature = (top_k=32, threshold_tau=0.30, tile_nodes=250_000, out_dir=None, return_disk_scanned=false, engine=None))]
-    fn build_jaccard(
-        &self,
-        py: Python<'_>,
-        top_k: usize,
-        threshold_tau: f32,
-        tile_nodes: usize,
-        out_dir: Option<String>,
-        return_disk_scanned: bool,
-        engine: Option<&str>,
-    ) -> PyResult<PyGraph> {
-        let mut opts = BuildOpts::new(top_k, threshold_tau)
-            .with_tile_nodes(tile_nodes)
-            .with_disk_scanned_output(return_disk_scanned);
-        if let Some(d) = out_dir {
-            opts = opts.with_out_dir(d);
-        }
-        let eng = parse_py_engine(engine)?;
-        let inner = self.inner.clone();
-        on_thread(py, move || {
-            let g = inner.build_jaccard_on(&opts, eng)?;
-            Ok(PyGraph { inner: g })
-        })
-    }
-
-    #[pyo3(signature = (top_k=32, threshold_tau=0.30, tile_nodes=250_000, out_dir=None, return_disk_scanned=false, engine=None))]
-    fn build_minhash(
-        &self,
-        py: Python<'_>,
-        top_k: usize,
-        threshold_tau: f32,
-        tile_nodes: usize,
-        out_dir: Option<String>,
-        return_disk_scanned: bool,
-        engine: Option<&str>,
-    ) -> PyResult<PyGraph> {
-        let mut opts = BuildOpts::new(top_k, threshold_tau)
-            .with_tile_nodes(tile_nodes)
-            .with_disk_scanned_output(return_disk_scanned);
-        if let Some(d) = out_dir {
-            opts = opts.with_out_dir(d);
-        }
-        let eng = parse_py_engine(engine)?;
-        let inner = self.inner.clone();
-        on_thread(py, move || {
-            let g = inner.build_minhash_on(&opts, eng)?;
-            Ok(PyGraph { inner: g })
-        })
-    }
-}
-
-#[pyclass(name = "NativeVectorSet")]
-#[derive(Clone)]
-pub struct PyVectorSet {
-    inner: VectorSet,
-}
-
-#[pymethods]
-impl PyVectorSet {
-    #[getter]
-    fn num_nodes(&self) -> usize {
-        self.inner.num_nodes()
-    }
-
-    #[getter]
-    fn dim(&self) -> usize {
-        self.inner.dim()
-    }
-
-    #[pyo3(signature = (top_k=32, threshold_tau=0.45, tile_nodes=250_000, out_dir=None, return_disk_scanned=false, precision="f32", engine=None))]
-    #[allow(clippy::too_many_arguments)]
-    fn build_cosine_knn(
-        &self,
-        py: Python<'_>,
-        top_k: usize,
-        threshold_tau: f32,
-        tile_nodes: usize,
-        out_dir: Option<String>,
-        return_disk_scanned: bool,
-        precision: &str,
-        engine: Option<&str>,
-    ) -> PyResult<PyGraph> {
-        let prec = match precision.trim().to_ascii_lowercase().as_str() {
-            "f32" | "float32" => VectorPrecision::F32,
-            "f16" | "float16" | "fp16" => VectorPrecision::F16,
-            other => {
-                return Err(InvalidArgumentError::new_err(format!(
-                    "unsupported cosine KNN precision `{other}`; expected 'f32' or 'f16'"
-                )));
-            }
-        };
-        let mut opts = BuildOpts::new(top_k, threshold_tau)
-            .with_tile_nodes(tile_nodes)
-            .with_disk_scanned_output(return_disk_scanned)
-            .with_precision(prec);
-        if let Some(d) = out_dir {
-            opts = opts.with_out_dir(d);
-        }
-        let eng = parse_py_engine(engine)?;
-        let inner = self.inner.clone();
-        on_thread(py, move || {
-            let g = inner.build_cosine_knn_on(&opts, eng)?;
-            Ok(PyGraph { inner: g })
-        })
-    }
-}
-
 #[pyfunction]
 fn py_set_engine(engine: &str) -> PyResult<()> {
-    tg::ensure_builtin_backends();
+    tg::ensure_builtin_backends().map_err(to_py_err)?;
     let eng = Engine::parse_str(engine).map_err(to_py_err)?;
     tg::set_engine(eng);
     Ok(())
@@ -1692,7 +1959,7 @@ fn py_reset_engine() {
 
 #[pyfunction]
 fn py_push_scoped_engine(engine: &str) -> PyResult<()> {
-    tg::ensure_builtin_backends();
+    tg::ensure_builtin_backends().map_err(to_py_err)?;
     let eng = Engine::parse_str(engine).map_err(to_py_err)?;
     tg::push_scoped_engine(eng);
     Ok(())
@@ -1703,108 +1970,7 @@ fn py_pop_scoped_engine() {
     tg::pop_scoped_engine();
 }
 
-#[pyfunction]
-#[pyo3(signature = (
-    csv_path,
-    has_header=true,
-    delimiter=",",
-    directed=false,
-    src_col=None,
-    dst_col=None,
-    weight_col=None,
-    nodes_csv=None,
-    node_col=None,
-    nodes_has_header=true,
-    timestamp_col=None
-))]
-#[allow(clippy::too_many_arguments)]
-fn py_import_csv(
-    py: Python<'_>,
-    csv_path: &str,
-    has_header: bool,
-    delimiter: &str,
-    directed: bool,
-    src_col: Option<String>,
-    dst_col: Option<String>,
-    weight_col: Option<String>,
-    nodes_csv: Option<String>,
-    node_col: Option<String>,
-    nodes_has_header: bool,
-    timestamp_col: Option<String>,
-) -> PyResult<PyGraph> {
-    let delim = delimiter.as_bytes().first().copied().unwrap_or(b',');
-    let opts = CsvEdgeOpts {
-        has_header,
-        delimiter: delim,
-        directed,
-        src_col,
-        dst_col,
-        weight_col,
-        timestamp_col,
-        nodes_path: nodes_csv.map(PathBuf::from),
-        node_col,
-        nodes_has_header,
-        ..CsvEdgeOpts::default()
-    };
-    on_thread(py, move || {
-        let g = tg::import_csv_with(&PathBuf::from(csv_path), &opts)?;
-        Ok(PyGraph { inner: g })
-    })
-}
-
-#[pyfunction]
-#[pyo3(signature = (
-    csv_path,
-    has_header=true,
-    delimiter=",",
-    directed=false,
-    src_col=None,
-    dst_col=None,
-    weight_col=None,
-    nodes_csv=None,
-    node_col=None,
-    nodes_has_header=true,
-    chunk_nodes=250_000,
-    cache_dir=None,
-    timestamp_col=None
-))]
-#[allow(clippy::too_many_arguments)]
-fn py_scan_csv(
-    py: Python<'_>,
-    csv_path: &str,
-    has_header: bool,
-    delimiter: &str,
-    directed: bool,
-    src_col: Option<String>,
-    dst_col: Option<String>,
-    weight_col: Option<String>,
-    nodes_csv: Option<String>,
-    node_col: Option<String>,
-    nodes_has_header: bool,
-    chunk_nodes: usize,
-    cache_dir: Option<String>,
-    timestamp_col: Option<String>,
-) -> PyResult<PyGraph> {
-    let delim = delimiter.as_bytes().first().copied().unwrap_or(b',');
-    let opts = CsvEdgeOpts {
-        has_header,
-        delimiter: delim,
-        directed,
-        src_col,
-        dst_col,
-        weight_col,
-        timestamp_col,
-        nodes_path: nodes_csv.map(PathBuf::from),
-        node_col,
-        nodes_has_header,
-        chunk_nodes: chunk_nodes.max(1),
-        cache_dir: cache_dir.map(PathBuf::from),
-    };
-    on_thread(py, move || {
-        let g = tg::scan_csv_with(&PathBuf::from(csv_path), &opts)?;
-        Ok(PyGraph { inner: g })
-    })
-}
+mod import_source;
 
 #[pyfunction]
 #[pyo3(signature = (edges, directed=false, num_nodes=None))]
@@ -1835,46 +2001,6 @@ fn py_import_temporal_edges(
 }
 
 #[pyfunction]
-#[pyo3(signature = (
-    data,
-    src_col="src",
-    dst_col="dst",
-    weight_col=None,
-    timestamp_col=None,
-    directed=true,
-    num_nodes=None,
-    retain_extra_properties=true
-))]
-#[allow(clippy::too_many_arguments)]
-fn py_import_arrow(
-    py: Python<'_>,
-    data: &Bound<'_, PyAny>,
-    src_col: &str,
-    dst_col: &str,
-    weight_col: Option<String>,
-    timestamp_col: Option<String>,
-    directed: bool,
-    num_nodes: Option<usize>,
-    retain_extra_properties: bool,
-) -> PyResult<PyGraph> {
-    let batches = extract_arrow_batches(py, data)?;
-    let opts = ArrowEdgeOpts {
-        src_col: src_col.to_string(),
-        dst_col: dst_col.to_string(),
-        weight_col,
-        timestamp_col,
-        directed,
-        num_nodes_hint: num_nodes,
-        retain_extra_properties,
-        ..ArrowEdgeOpts::default()
-    };
-    on_thread(py, move || {
-        let g = tg::import_arrow(&batches, &opts)?;
-        Ok(PyGraph { inner: g })
-    })
-}
-
-#[pyfunction]
 fn py_import_csr(
     py: Python<'_>,
     num_nodes: usize,
@@ -1889,48 +2015,8 @@ fn py_import_csr(
 }
 
 #[pyfunction]
-fn py_import_graphar(py: Python<'_>, root_dir: &str) -> PyResult<PyGraph> {
-    on_thread(py, move || {
-        let g = tg::import_graphar(&PathBuf::from(root_dir))?;
-        Ok(PyGraph { inner: g })
-    })
-}
-
-#[pyfunction]
-fn py_import_ipc_mmap(py: Python<'_>, ipc_path: &str) -> PyResult<PyGraph> {
-    on_thread(py, move || {
-        let g = tg::import_ipc_mmap(&PathBuf::from(ipc_path))?;
-        Ok(PyGraph { inner: g })
-    })
-}
-
-#[pyfunction]
-fn py_scan_graphar(py: Python<'_>, root_dir: &str) -> PyResult<PyGraph> {
-    on_thread(py, move || {
-        let g = tg::scan_graphar(&PathBuf::from(root_dir))?;
-        Ok(PyGraph { inner: g })
-    })
-}
-
-#[pyfunction]
-#[pyo3(signature = (ipc_path, chunk_nodes=250_000))]
-fn py_scan_ipc(py: Python<'_>, ipc_path: &str, chunk_nodes: usize) -> PyResult<PyGraph> {
-    on_thread(py, move || {
-        let g = tg::scan_ipc(&PathBuf::from(ipc_path), chunk_nodes)?;
-        Ok(PyGraph { inner: g })
-    })
-}
-
-#[pyfunction]
-#[pyo3(signature = (
-    csv_path,
-    has_header=true,
-    delimiter=",",
-    item_sep="|",
-    weighted_idf=true,
-    node_col=None,
-    features_col=None
-))]
+#[pyo3(signature=(csv_path,has_header=true,delimiter=",",item_sep="|",weighted_idf=true,node_col=None,features_col=None,mode="auto",tile_nodes=250_000,cache_dir=None,host_limit_bytes=None))]
+#[allow(clippy::too_many_arguments)]
 fn py_load_features_csv(
     py: Python<'_>,
     csv_path: &str,
@@ -1940,84 +2026,62 @@ fn py_load_features_csv(
     weighted_idf: bool,
     node_col: Option<String>,
     features_col: Option<String>,
-) -> PyResult<PyFeatureSet> {
-    let delim = delimiter.as_bytes().first().copied().unwrap_or(b',');
-    let sep = item_sep.chars().next().unwrap_or('|');
-    let opts = CsvFeatureOpts {
-        has_header,
-        delimiter: delim,
-        item_sep: sep,
-        weighted_idf,
-        node_col,
-        features_col,
-        ..CsvFeatureOpts::default()
-    };
-    on_thread(py, move || {
-        let fs = tg::load_features_csv_with(&PathBuf::from(csv_path), &opts)?;
-        Ok(PyFeatureSet { inner: fs })
-    })
-}
-
-#[pyfunction]
-#[pyo3(signature = (
-    csv_path,
-    has_header=true,
-    delimiter=",",
-    item_sep="|",
-    weighted_idf=true,
-    node_col=None,
-    features_col=None,
-    tile_nodes=250_000,
-    cache_dir=None
-))]
-#[allow(clippy::too_many_arguments)]
-fn py_scan_features_csv(
-    py: Python<'_>,
-    csv_path: &str,
-    has_header: bool,
-    delimiter: &str,
-    item_sep: &str,
-    weighted_idf: bool,
-    node_col: Option<String>,
-    features_col: Option<String>,
+    mode: &str,
     tile_nodes: usize,
     cache_dir: Option<String>,
+    host_limit_bytes: Option<usize>,
 ) -> PyResult<PyFeatureSet> {
-    let delim = delimiter.as_bytes().first().copied().unwrap_or(b',');
-    let sep = item_sep.chars().next().unwrap_or('|');
-    let opts = CsvFeatureOpts {
+    if delimiter.len() != 1 || item_sep.chars().count() != 1 {
+        return Err(to_py_err(Error::InvalidArgument(
+            "expected a single byte delimiter and one item separator".into(),
+        )));
+    }
+    let opts = FeatureLoadOpts {
         has_header,
-        delimiter: delim,
-        item_sep: sep,
+        delimiter: delimiter.as_bytes()[0],
+        item_sep: item_sep.chars().next().unwrap_or('|'),
         weighted_idf,
         node_col,
         features_col,
-        tile_nodes: tile_nodes.max(1),
+        mode: mode.parse().map_err(to_py_err)?,
+        tile_nodes,
         cache_dir: cache_dir.map(PathBuf::from),
+        host_limit_bytes,
+        ..Default::default()
     };
     on_thread(py, move || {
-        let fs = tg::scan_features_csv_with(&PathBuf::from(csv_path), &opts)?;
-        Ok(PyFeatureSet { inner: fs })
+        let inner = tg::load_features_csv(&PathBuf::from(csv_path), &opts)?;
+        Ok(PyFeatureSet { inner })
     })
 }
 
 #[pyfunction]
-#[pyo3(signature = (parquet_path, node_col, features_col, weighted_idf=true))]
+#[pyo3(signature=(parquet_path,node_col=None,features_col=None,weighted_idf=true,mode="auto",tile_nodes=250_000,cache_dir=None,host_limit_bytes=None))]
+#[allow(clippy::too_many_arguments)]
 fn py_load_features_parquet(
     py: Python<'_>,
     parquet_path: &str,
-    node_col: &str,
-    features_col: &str,
+    node_col: Option<String>,
+    features_col: Option<String>,
     weighted_idf: bool,
+    mode: &str,
+    tile_nodes: usize,
+    cache_dir: Option<String>,
+    host_limit_bytes: Option<usize>,
 ) -> PyResult<PyFeatureSet> {
+    let opts = FeatureLoadOpts {
+        node_col,
+        features_col,
+        weighted_idf,
+        mode: mode.parse().map_err(to_py_err)?,
+        tile_nodes,
+        cache_dir: cache_dir.map(PathBuf::from),
+        host_limit_bytes,
+        ..Default::default()
+    };
     on_thread(py, move || {
-        let fs = tg::load_features_parquet(
-            &PathBuf::from(parquet_path),
-            node_col,
-            features_col,
-            weighted_idf,
-        )?;
-        Ok(PyFeatureSet { inner: fs })
+        let inner = tg::load_features_parquet(&PathBuf::from(parquet_path), &opts)?;
+        Ok(PyFeatureSet { inner })
     })
 }
 
@@ -2190,7 +2254,7 @@ impl PyImplicitGraph {
     ) -> PyResult<Vec<f32>> {
         let inner = self.inner.clone();
         on_thread(py, move || {
-            Ok(inner.pagerank(alpha, max_iters, tol_l1)?.scores)
+            Ok(inner.pagerank(alpha, max_iters, tol_l1)?.scores.into_vec())
         })
     }
 
@@ -2205,7 +2269,10 @@ impl PyImplicitGraph {
     ) -> PyResult<Vec<f32>> {
         let inner = self.inner.clone();
         on_thread(py, move || {
-            Ok(inner.ppr(&seeds, alpha, max_iters, tol_l1)?.scores)
+            Ok(inner
+                .ppr(&seeds, alpha, max_iters, tol_l1)?
+                .scores
+                .into_vec())
         })
     }
 
@@ -2214,7 +2281,7 @@ impl PyImplicitGraph {
         let inner = self.inner.clone();
         on_thread(py, move || {
             let r = inner.hits(max_iters, tol)?;
-            Ok((r.hubs, r.authorities))
+            Ok((r.hubs.into_vec(), r.authorities.into_vec()))
         })
     }
 
@@ -2227,7 +2294,10 @@ impl PyImplicitGraph {
     ) -> PyResult<Vec<f32>> {
         let inner = self.inner.clone();
         on_thread(py, move || {
-            Ok(inner.eigenvector_centrality(max_iters, tol)?.scores)
+            Ok(inner
+                .eigenvector_centrality(max_iters, tol)?
+                .scores
+                .into_vec())
         })
     }
 
@@ -2242,7 +2312,10 @@ impl PyImplicitGraph {
     ) -> PyResult<Vec<f32>> {
         let inner = self.inner.clone();
         on_thread(py, move || {
-            Ok(inner.katz_centrality(alpha, beta, max_iters, tol)?.scores)
+            Ok(inner
+                .katz_centrality(alpha, beta, max_iters, tol)?
+                .scores
+                .into_vec())
         })
     }
 
@@ -2276,7 +2349,7 @@ impl PyImplicitGraph {
 }
 
 #[pyfunction]
-#[pyo3(signature = (spec_json, nodes=None, node_name_col=None, vectors=None, vector_dim=None, sparse_features=None, num_nodes=None, engine=None))]
+#[pyo3(signature = (spec_json, nodes=None, node_name_col=None, vectors=None, vector_dim=None, sparse_features=None, num_nodes=None, engine=None, out_dir=None, work_dir=None))]
 fn py_build_from_kernel(
     py: Python<'_>,
     spec_json: &str,
@@ -2287,6 +2360,8 @@ fn py_build_from_kernel(
     sparse_features: Option<&PyFeatureSet>,
     num_nodes: Option<usize>,
     engine: Option<&str>,
+    out_dir: Option<PathBuf>,
+    work_dir: Option<PathBuf>,
 ) -> PyResult<PyGraph> {
     let spec = EdgeKernelSpec::from_json(spec_json).map_err(to_py_err)?;
     let table = extract_node_feature_table(
@@ -2305,62 +2380,8 @@ fn py_build_from_kernel(
     })?;
     let eng = parse_py_engine(engine)?;
     on_thread(py, move || {
-        let g = tg::build_from_kernel_on(&table, &spec, eng)?;
-        Ok(PyGraph { inner: g })
-    })
-}
-
-#[pyfunction]
-#[pyo3(signature = (dsn, query, directed=true, direct_node_ids=false, num_nodes_hint=None, nodes_query=None))]
-fn py_import_pg(
-    py: Python<'_>,
-    dsn: &str,
-    query: &str,
-    directed: bool,
-    direct_node_ids: bool,
-    num_nodes_hint: Option<usize>,
-    nodes_query: Option<String>,
-) -> PyResult<PyGraph> {
-    let opts = tg::PgEdgeOpts::new()
-        .with_directed(directed)
-        .with_direct_node_ids(direct_node_ids)
-        .with_num_nodes_hint(num_nodes_hint)
-        .with_nodes_query(nodes_query);
-    let dsn_s = dsn.to_string();
-    let query_s = query.to_string();
-    on_thread(py, move || {
-        let g = tg::import_pg_with(&dsn_s, &query_s, &opts)?;
-        Ok(PyGraph { inner: g })
-    })
-}
-
-#[pyfunction]
-#[pyo3(signature = (dsn, query, cache_dir=None, directed=true, direct_node_ids=false, num_nodes_hint=None, nodes_query=None, chunk_nodes=65_536))]
-#[allow(clippy::too_many_arguments)]
-fn py_scan_pg(
-    py: Python<'_>,
-    dsn: &str,
-    query: &str,
-    cache_dir: Option<String>,
-    directed: bool,
-    direct_node_ids: bool,
-    num_nodes_hint: Option<usize>,
-    nodes_query: Option<String>,
-    chunk_nodes: usize,
-) -> PyResult<PyGraph> {
-    let mut opts = tg::PgEdgeOpts::new()
-        .with_directed(directed)
-        .with_direct_node_ids(direct_node_ids)
-        .with_num_nodes_hint(num_nodes_hint)
-        .with_nodes_query(nodes_query)
-        .with_chunk_nodes(chunk_nodes);
-    if let Some(dir) = cache_dir {
-        opts = opts.with_cache_dir(dir);
-    }
-    let dsn_s = dsn.to_string();
-    let query_s = query.to_string();
-    on_thread(py, move || {
-        let g = tg::scan_pg_with(&dsn_s, &query_s, &opts)?;
+        let g =
+            tg::ExecutionPlanner::default().build_edges(&table, &spec, eng, out_dir, work_dir)?;
         Ok(PyGraph { inner: g })
     })
 }
@@ -2551,13 +2572,21 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "TideGraphRuntimeError",
         py.get_type::<TideGraphRuntimeError>(),
     )?;
+    m.add("BudgetExceededError", py.get_type::<BudgetExceededError>())?;
+    m.add_class::<PyCancellationToken>()?;
     m.add_class::<PyGraph>()?;
+    m.add_class::<learning::PyNeighborSampler>()?;
+    m.add_class::<training::PyTrainingSnapshot>()?;
+    m.add_class::<training::PyTrainingWriter>()?;
+    m.add_class::<learning::PyNeighborBatch>()?;
+    m.add_class::<learning::PyNeighborBatches>()?;
     m.add_class::<PyImplicitGraph>()?;
     m.add_class::<PyFeatureSet>()?;
     m.add_class::<PyVectorSet>()?;
     m.add_class::<PyMetaStore>()?;
     m.add_class::<PyBufferView>()?;
     m.add_class::<PyArrowRecordBatchView>()?;
+    m.add_class::<plugin_bridge::PyBackendRegistration>()?;
     m.add_class::<PyClusterHandle>()?;
     m.add_class::<PyWorkerServer>()?;
     m.add_function(wrap_pyfunction!(py_set_engine, m)?)?;
@@ -2572,24 +2601,15 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_register_inproc_cluster, m)?)?;
     m.add_function(wrap_pyfunction!(py_start_worker, m)?)?;
     m.add_function(wrap_pyfunction!(py_serve_worker_blocking, m)?)?;
-    m.add_function(wrap_pyfunction!(py_import_csv, m)?)?;
-    m.add_function(wrap_pyfunction!(py_scan_csv, m)?)?;
+    m.add_class::<import_source::PyImportSource>()?;
     m.add_function(wrap_pyfunction!(py_import_edges, m)?)?;
     m.add_function(wrap_pyfunction!(py_import_temporal_edges, m)?)?;
-    m.add_function(wrap_pyfunction!(py_import_arrow, m)?)?;
     m.add_function(wrap_pyfunction!(py_import_edges_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(py_import_csr, m)?)?;
-    m.add_function(wrap_pyfunction!(py_import_graphar, m)?)?;
-    m.add_function(wrap_pyfunction!(py_import_ipc_mmap, m)?)?;
-    m.add_function(wrap_pyfunction!(py_scan_graphar, m)?)?;
-    m.add_function(wrap_pyfunction!(py_scan_ipc, m)?)?;
     m.add_function(wrap_pyfunction!(py_load_features_csv, m)?)?;
-    m.add_function(wrap_pyfunction!(py_scan_features_csv, m)?)?;
     m.add_function(wrap_pyfunction!(py_load_features_parquet, m)?)?;
     m.add_function(wrap_pyfunction!(py_encode_features_slice, m)?)?;
     m.add_function(wrap_pyfunction!(py_load_vectors, m)?)?;
-    m.add_function(wrap_pyfunction!(py_import_pg, m)?)?;
-    m.add_function(wrap_pyfunction!(py_scan_pg, m)?)?;
     m.add_function(wrap_pyfunction!(py_load_vectors_pg, m)?)?;
     m.add_function(wrap_pyfunction!(py_has_postgres_backend, m)?)?;
     m.add_function(wrap_pyfunction!(py_has_redb_backend, m)?)?;

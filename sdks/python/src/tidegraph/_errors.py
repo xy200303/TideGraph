@@ -15,6 +15,7 @@ try:
     from tidegraph._native import (
         BackendUnavailableError,
         BackendUnsupportedError,
+        BudgetExceededError,
         InvalidArgumentError,
         IoError,
         TideGraphError,
@@ -40,10 +41,20 @@ except ImportError:  # pragma: no cover - only reached without a built extension
     class TideGraphRuntimeError(TideGraphError):
         """Distributed transport, checkpoint, or internal runtime failure."""
 
+    class BudgetExceededError(TideGraphRuntimeError):
+        """TG could not admit a resource reservation on a worker."""
+
+        worker: str
+        resource: str
+        resource_id: int | None
+        requested_bytes: int
+        available_bytes: int | None
+
 
 __all__ = [
     "BackendUnavailableError",
     "BackendUnsupportedError",
+    "BudgetExceededError",
     "InvalidArgumentError",
     "IoError",
     "TideGraphError",

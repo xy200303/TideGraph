@@ -18,7 +18,7 @@ use arrow::array::{
 };
 use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema, from_ffi, to_ffi};
 use arrow::ffi_stream::{ArrowArrayStreamReader, FFI_ArrowArrayStream};
-use arrow_array::{RecordBatch, RecordBatchIterator};
+use arrow_array::{RecordBatch, RecordBatchIterator, RecordBatchReader};
 use arrow_buffer::Buffer;
 use arrow_buffer::alloc::Allocation;
 use arrow_schema::{DataType, Field, Schema};
@@ -39,6 +39,7 @@ const K_DL_CPU: i32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BufferDType {
+    UInt8,
     Int64,
     UInt32,
     Float32,
@@ -47,6 +48,7 @@ pub enum BufferDType {
 impl BufferDType {
     pub const fn name(self) -> &'static str {
         match self {
+            Self::UInt8 => "uint8",
             Self::Int64 => "int64",
             Self::UInt32 => "uint32",
             Self::Float32 => "float32",
@@ -55,6 +57,7 @@ impl BufferDType {
 
     pub const fn itemsize(self) -> usize {
         match self {
+            Self::UInt8 => 1,
             Self::Int64 => 8,
             Self::UInt32 | Self::Float32 => 4,
         }
@@ -64,12 +67,14 @@ impl BufferDType {
         if cfg!(target_endian = "little") {
             match self {
                 Self::Int64 => "<i8",
+                Self::UInt8 => "|u1",
                 Self::UInt32 => "<u4",
                 Self::Float32 => "<f4",
             }
         } else {
             match self {
                 Self::Int64 => ">i8",
+                Self::UInt8 => "|u1",
                 Self::UInt32 => ">u4",
                 Self::Float32 => ">f4",
             }
@@ -78,6 +83,11 @@ impl BufferDType {
 
     pub const fn dlpack_dtype(self) -> DLDataType {
         match self {
+            Self::UInt8 => DLDataType {
+                code: 1,
+                bits: 8,
+                lanes: 1,
+            },
             Self::Int64 => DLDataType {
                 code: 0, // kDLInt
                 bits: 64,
@@ -98,6 +108,7 @@ impl BufferDType {
 
     pub fn arrow_data_type(self) -> DataType {
         match self {
+            Self::UInt8 => DataType::UInt8,
             Self::Int64 => DataType::Int64,
             Self::UInt32 => DataType::UInt32,
             Self::Float32 => DataType::Float32,
@@ -255,6 +266,52 @@ pub struct PyBufferView {
 }
 
 impl PyBufferView {
+    /// A score view owns only the returned column, never the graph or its scratch.
+    pub fn from_scores(scores: tidegraph::ResultBuffer<f32>) -> Self {
+        let ptr = scores.as_ptr() as usize;
+        let shape = vec![scores.len()];
+        Self {
+            keepalive: Arc::new(scores),
+            ptr,
+            shape,
+            dtype: BufferDType::Float32,
+        }
+    }
+
+    pub fn from_ids(values: tidegraph::ResultBuffer<i64>) -> Self {
+        Self {
+            ptr: values.as_ptr() as usize,
+            shape: vec![values.len()],
+            dtype: BufferDType::Int64,
+            keepalive: Arc::new(values),
+        }
+    }
+
+    /// A tensor may outlive the Python batch. Keep the revision lock and
+    /// training columns alive through every array and DLPack consumer.
+    pub fn from_training(rows: Arc<tidegraph::SampledRows>) -> (Self, Self, Self) {
+        let n = rows.labels.len();
+        let features = Self {
+            ptr: rows.features.as_ptr() as usize,
+            shape: vec![n, rows.feature_width],
+            dtype: BufferDType::Float32,
+            keepalive: rows.clone(),
+        };
+        let labels = Self {
+            ptr: rows.labels.as_ptr() as usize,
+            shape: vec![n],
+            dtype: BufferDType::Int64,
+            keepalive: rows.clone(),
+        };
+        let split = Self {
+            ptr: rows.split.as_ptr() as usize,
+            shape: vec![n],
+            dtype: BufferDType::UInt8,
+            keepalive: rows,
+        };
+        (features, labels, split)
+    }
+
     pub fn from_csr_triple(csr: Arc<CsrGraph>) -> (Self, Self, Self) {
         let indptr_ptr = csr.indptr.as_ptr() as usize;
         let indptr_len = csr.indptr.len();
@@ -299,30 +356,13 @@ impl PyBufferView {
         })
     }
 
-    /// Construct a C-contiguous `[2, num_edges]` `int64` COO `edge_index` view for PyTorch Geometric.
-    pub fn from_csr_edge_index(csr: &CsrGraph) -> Self {
-        let num_edges = csr.num_edges();
-        let mut coo = vec![0_i64; num_edges.saturating_mul(2)];
-        if num_edges > 0 {
-            let (srcs, dsts) = coo.split_at_mut(num_edges);
-            for u in 0..csr.num_nodes {
-                let start = csr.indptr[u] as usize;
-                let end = csr.indptr[u + 1] as usize;
-                let u_i64 = u as i64;
-                for idx in start..end {
-                    srcs[idx] = u_i64;
-                    dsts[idx] = i64::from(csr.indices[idx]);
-                }
-            }
-        }
-        let arc_vec = Arc::new(coo);
-        let ptr = arc_vec.as_ptr() as usize;
-        let owner: Arc<dyn Any + Send + Sync> = arc_vec;
+    /// Keep the Rust output reservation alive through the last tensor consumer.
+    pub fn from_edge_index(coo: tidegraph::ResultBuffer<i64>) -> Self {
         Self {
-            keepalive: owner,
-            ptr,
-            shape: vec![2, num_edges],
+            ptr: coo.as_ptr() as usize,
+            shape: vec![2, coo.len() / 2],
             dtype: BufferDType::Int64,
+            keepalive: Arc::new(coo),
         }
     }
 
@@ -664,58 +704,123 @@ impl PyArrowRecordBatchView {
     }
 }
 
-/// Extract `Vec<RecordBatch>` zero-copy from any Python object implementing the Arrow PyCapsule
-/// Interface (`__arrow_c_stream__` or `__arrow_c_array__`), or from [`PyArrowRecordBatchView`].
+fn extract_struct_array(py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<StructArray> {
+    let pair = data.call_method0("__arrow_c_array__")?;
+    let (schema_cap, array_cap): (Bound<'_, PyAny>, Bound<'_, PyAny>) = pair.extract()?;
+    let schema_ptr = get_capsule_ptr(py, &schema_cap, ARROW_SCHEMA_CAPSULE_NAME, "arrow_schema")?
+        as *mut FFI_ArrowSchema;
+    let array_ptr = get_capsule_ptr(py, &array_cap, ARROW_ARRAY_CAPSULE_NAME, "arrow_array")?
+        as *mut FFI_ArrowArray;
+    let owned_schema = unsafe { ptr::replace(schema_ptr, FFI_ArrowSchema::empty()) };
+    let owned_array = unsafe { ptr::replace(array_ptr, FFI_ArrowArray::empty()) };
+    let array_data = unsafe { from_ffi(owned_array, &owned_schema) }
+        .map_err(|e| InvalidArgumentError::new_err(format!("Arrow C array error: {e}")))?;
+    if !matches!(array_data.data_type(), DataType::Struct(_)) {
+        return Err(InvalidArgumentError::new_err(format!(
+            "expected tabular Struct Arrow array (e.g. RecordBatch), got {:?}",
+            array_data.data_type()
+        )));
+    }
+    let struct_arr = StructArray::from(array_data);
+    Ok(struct_arr)
+}
+
+/// Reject unbounded streams and null parent records before converting to a batch.
+pub fn extract_partition(py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<RecordBatch> {
+    if let Ok(view) = data.downcast::<PyArrowRecordBatchView>() {
+        return Ok(view.get().batch.clone());
+    }
+    if !data.hasattr("__arrow_c_array__")? {
+        return Err(InvalidArgumentError::new_err(
+            "expected one Arrow RecordBatch",
+        ));
+    }
+    let array = extract_struct_array(py, data)?;
+    if arrow_array::Array::null_count(&array) != 0 {
+        return Err(InvalidArgumentError::new_err("null training record"));
+    }
+    Ok(RecordBatch::from(&array))
+}
+
+/// Keep borrowed Arrow pages charged until their consumer releases them.
 pub fn extract_arrow_batches(
     py: Python<'_>,
     data: &Bound<'_, PyAny>,
-) -> PyResult<Vec<RecordBatch>> {
+) -> PyResult<tidegraph::ArrowPages> {
+    extract_arrow_pages(py, data, &tidegraph::CancellationToken::default())
+}
+
+/// Pull under the GIL, then let TG process the page before requesting another.
+pub(super) fn fold_arrow_stream<T: Send>(
+    py: Python<'_>,
+    data: &Bound<'_, PyAny>,
+    cancel: &tidegraph::CancellationToken,
+    mut state: T,
+    mut feed: impl FnMut(T, RecordBatch) -> tidegraph::Result<T> + Send,
+) -> PyResult<T> {
+    cancel.check().map_err(crate::to_py_err)?;
+    let cap = data.call_method0("__arrow_c_stream__")?;
+    let ptr = get_capsule_ptr(py, &cap, ARROW_STREAM_CAPSULE_NAME, "arrow_array_stream")?
+        as *mut FFI_ArrowArrayStream;
+    // Transfer the stream exactly once, leaving an empty capsule for Python.
+    let owned = unsafe { ptr::replace(ptr, FFI_ArrowArrayStream::empty()) };
+    let mut reader = ArrowArrayStreamReader::try_new(owned)
+        .map_err(|e| InvalidArgumentError::new_err(format!("Arrow stream error: {e}")))?;
+    let mut seen = false;
+    loop {
+        py.check_signals()?;
+        cancel.check().map_err(crate::to_py_err)?;
+        let item = reader.next();
+        let eof = item.is_none();
+        let batch = match item {
+            Some(item) => item.map_err(|e| {
+                InvalidArgumentError::new_err(format!("Arrow stream batch error: {e}"))
+            })?,
+            None if !seen => RecordBatch::new_empty(reader.schema()),
+            None => break,
+        };
+        state = crate::on_thread(py, || feed(state, batch))?;
+        if eof {
+            break;
+        }
+        seen = true;
+    }
+    Ok(state)
+}
+
+pub(super) fn extract_arrow_pages(
+    py: Python<'_>,
+    data: &Bound<'_, PyAny>,
+    cancel: &tidegraph::CancellationToken,
+) -> PyResult<tidegraph::ArrowPages> {
+    cancel.check().map_err(crate::to_py_err)?;
+    let mut pages = tidegraph::ArrowPages::new(None, usize::MAX).map_err(crate::to_py_err)?;
     if let Ok(view) = data.downcast::<PyArrowRecordBatchView>() {
-        return Ok(vec![view.get().batch.clone()]);
+        pages
+            .push(view.get().batch.clone())
+            .map_err(crate::to_py_err)?;
+        return Ok(pages);
     }
 
     if data.hasattr("__arrow_c_stream__")? {
-        let cap = data.call_method0("__arrow_c_stream__")?;
-        let ptr = get_capsule_ptr(py, &cap, ARROW_STREAM_CAPSULE_NAME, "arrow_array_stream")?
-            as *mut FFI_ArrowArrayStream;
-        let owned_stream = unsafe { ptr::replace(ptr, FFI_ArrowArrayStream::empty()) };
-        let reader = ArrowArrayStreamReader::try_new(owned_stream)
-            .map_err(|e| InvalidArgumentError::new_err(format!("Arrow stream error: {e}")))?;
-        let mut batches = Vec::new();
-        for item in reader {
-            let batch = item.map_err(|e| {
-                InvalidArgumentError::new_err(format!("Arrow stream batch error: {e}"))
-            })?;
-            batches.push(batch);
-        }
-        return Ok(batches);
+        return fold_arrow_stream(py, data, cancel, pages, |mut pages, batch| {
+            pages.push(batch)?;
+            Ok(pages)
+        });
     }
 
     if data.hasattr("__arrow_c_array__")? {
-        let pair = data.call_method0("__arrow_c_array__")?;
-        let (schema_cap, array_cap): (Bound<'_, PyAny>, Bound<'_, PyAny>) = pair.extract()?;
-        let schema_ptr =
-            get_capsule_ptr(py, &schema_cap, ARROW_SCHEMA_CAPSULE_NAME, "arrow_schema")?
-                as *mut FFI_ArrowSchema;
-        let array_ptr = get_capsule_ptr(py, &array_cap, ARROW_ARRAY_CAPSULE_NAME, "arrow_array")?
-            as *mut FFI_ArrowArray;
-        let owned_schema = unsafe { ptr::replace(schema_ptr, FFI_ArrowSchema::empty()) };
-        let owned_array = unsafe { ptr::replace(array_ptr, FFI_ArrowArray::empty()) };
-        let array_data = unsafe { from_ffi(owned_array, &owned_schema) }
-            .map_err(|e| InvalidArgumentError::new_err(format!("Arrow C array error: {e}")))?;
-        if !matches!(array_data.data_type(), DataType::Struct(_)) {
-            return Err(InvalidArgumentError::new_err(format!(
-                "expected tabular Struct Arrow array (e.g. RecordBatch), got {:?}",
-                array_data.data_type()
-            )));
-        }
-        let struct_arr = StructArray::from(array_data);
+        let struct_arr = extract_struct_array(py, data)?;
         let batch = RecordBatch::from(&struct_arr);
-        return Ok(vec![batch]);
+        pages.push(batch).map_err(crate::to_py_err)?;
+        return Ok(pages);
     }
 
     if let Ok(dict) = data.downcast::<PyDict>() {
-        return Ok(vec![py_dict_to_record_batch(dict)?]);
+        pages
+            .push(py_dict_to_record_batch(dict)?)
+            .map_err(crate::to_py_err)?;
+        return Ok(pages);
     }
 
     Err(InvalidArgumentError::new_err(

@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from tidegraph import backends
 from tidegraph._engine import (
+    BackendRegistration,
     BackendStatus,
     BuiltinEngineName,
     ClusterHandle,
@@ -26,6 +27,7 @@ from tidegraph._engine import (
 from tidegraph._errors import (
     BackendUnavailableError,
     BackendUnsupportedError,
+    BudgetExceededError,
     InvalidArgumentError,
     IoError,
     TideGraphError,
@@ -49,6 +51,8 @@ from tidegraph.graph import (
     LinkPredictionMetricName,
     MatchingOutput,
     MaxFlowOutput,
+    SbmFitOutput,
+    SbmPair,
     TriangleStats,
     TrussEdgeInfo,
 )
@@ -74,7 +78,7 @@ from tidegraph.io import (
     import_edges_bytes,
     import_graphar,
     import_graphar_uri,
-    import_ipc_mmap,
+    import_ipc,
     import_pg,
     import_temporal_edges,
     import_typed_edges,
@@ -82,13 +86,11 @@ from tidegraph.io import (
     load_features_parquet,
     load_vectors,
     load_vectors_pg,
-    scan_csv,
-    scan_features_csv,
-    scan_features_parquet,
-    scan_graphar,
-    scan_ipc,
-    scan_pg,
+    preflight_arrow,
+    preflight_import,
+    preflight_pg,
 )
+from tidegraph.learning import NeighborBatch, NeighborSampler
 from tidegraph.meta import MetaStore, SnapshotWatermark
 from tidegraph.programmable import (
     CompiledEdgeKernel,
@@ -122,27 +124,44 @@ from tidegraph.programmable import (
     tversky,
     update_kernel,
 )
+from tidegraph.remote import EditSnapshot, RemoteClient, SbmFitSummary, SbmSnapshot
+from tidegraph.training import (
+    TableVersion,
+    TrainingRevision,
+    TrainingSnapshot,
+    TrainingWriter,
+    retire_training,
+)
 
 # Comes from the compiled module, so it needs no separate literal. A plain source checkout has no
 # extension; importing the package still works and the first call raises with install instructions.
 if TYPE_CHECKING:
-    from tidegraph._native import ArrowRecordBatchView, BufferView, __version__
+    from tidegraph._native import ArrowRecordBatchView, BufferView, CancellationToken, __version__
 else:
     try:
-        from tidegraph._native import ArrowRecordBatchView, BufferView, __version__
+        from tidegraph._native import (
+            ArrowRecordBatchView,
+            BufferView,
+            CancellationToken,
+            __version__,
+        )
     except ImportError:
         ArrowRecordBatchView = None
         BufferView = None
+        CancellationToken = None
         __version__ = "0.0.0+no-native"
 
 __all__ = [
     "ArrowRecordBatchView",
+    "BackendRegistration",
     "BackendStatus",
     "BackendUnavailableError",
     "BackendUnsupportedError",
     "BellmanFordOutput",
+    "BudgetExceededError",
     "BufferView",
     "BuiltinEngineName",
+    "CancellationToken",
     "CausalNodeInfo",
     "CausalSubgraphOutput",
     "ClusterHandle",
@@ -152,6 +171,7 @@ __all__ = [
     "ContextEdgeInfo",
     "ContextNodeInfo",
     "ContextSubgraphOutput",
+    "EditSnapshot",
     "EngineName",
     "ErgmFitOutput",
     "ErgmGofBin",
@@ -167,10 +187,21 @@ __all__ = [
     "MatchingOutput",
     "MaxFlowOutput",
     "MetaStore",
+    "NeighborBatch",
+    "NeighborSampler",
     "PropagateOutput",
+    "RemoteClient",
+    "SbmFitOutput",
+    "SbmFitSummary",
+    "SbmPair",
+    "SbmSnapshot",
     "SnapshotWatermark",
+    "TableVersion",
     "TideGraphError",
     "TideGraphRuntimeError",
+    "TrainingRevision",
+    "TrainingSnapshot",
+    "TrainingWriter",
     "TriangleStats",
     "TrussEdgeInfo",
     "VectorSet",
@@ -213,7 +244,7 @@ __all__ = [
     "import_edges_bytes",
     "import_graphar",
     "import_graphar_uri",
-    "import_ipc_mmap",
+    "import_ipc",
     "import_pg",
     "import_temporal_edges",
     "import_typed_edges",
@@ -228,18 +259,16 @@ __all__ = [
     "message_kernel",
     "no_edge",
     "overlap",
+    "preflight_arrow",
+    "preflight_import",
+    "preflight_pg",
     "random_rbf_map",
     "rbf",
     "register_backend",
     "register_inproc_cluster",
     "relu",
     "reset_engine",
-    "scan_csv",
-    "scan_features_csv",
-    "scan_features_parquet",
-    "scan_graphar",
-    "scan_ipc",
-    "scan_pg",
+    "retire_training",
     "serve_worker",
     "set_engine",
     "shared_features",

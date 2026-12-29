@@ -62,6 +62,9 @@ class FeatureSet:
         out_dir: str | None = None,
         return_disk_scanned: bool = False,
         engine: EngineName | None = None,
+        work_dir: str | None = None,
+        *,
+        neighbors: Literal["directed", "union", "mutual"] = "directed",
     ) -> Graph:
         """Build a 100% exact Top-K IDF-weighted Jaccard graph via lossless PPJoin pruning."""
         return Graph(
@@ -70,6 +73,8 @@ class FeatureSet:
                 threshold_tau=threshold_tau,
                 tile_nodes=tile_nodes,
                 out_dir=out_dir,
+                work_dir=work_dir,
+                neighbors=neighbors,
                 return_disk_scanned=return_disk_scanned,
                 engine=engine,
             )
@@ -83,6 +88,9 @@ class FeatureSet:
         out_dir: str | None = None,
         return_disk_scanned: bool = False,
         engine: EngineName | None = None,
+        work_dir: str | None = None,
+        *,
+        neighbors: Literal["directed", "union", "mutual"] = "directed",
     ) -> Graph:
         """Build an approximate Top-K Jaccard graph using fixed 64-byte DOPH MinHash sketches."""
         return Graph(
@@ -91,6 +99,8 @@ class FeatureSet:
                 threshold_tau=threshold_tau,
                 tile_nodes=tile_nodes,
                 out_dir=out_dir,
+                work_dir=work_dir,
+                neighbors=neighbors,
                 return_disk_scanned=return_disk_scanned,
                 engine=engine,
             )
@@ -124,6 +134,9 @@ class VectorSet:
         return_disk_scanned: bool = False,
         precision: Literal["f32", "f16"] = "f32",
         engine: EngineName | None = None,
+        work_dir: str | None = None,
+        *,
+        neighbors: Literal["directed", "union", "mutual"] = "directed",
     ) -> Graph:
         """Build a Top-K Cosine KNN graph (`precision='f32'` exact tiled scan;
         `precision='f16'` half-precision quantized approximation)."""
@@ -133,6 +146,8 @@ class VectorSet:
                 threshold_tau=threshold_tau,
                 tile_nodes=tile_nodes,
                 out_dir=out_dir,
+                work_dir=work_dir,
+                neighbors=neighbors,
                 return_disk_scanned=return_disk_scanned,
                 precision=precision,
                 engine=engine,
