@@ -81,6 +81,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -96,8 +98,14 @@ jobs:
           python3 scripts/check_acceptance.py
           python3 scripts/check_abi.py
           python3 scripts/test_check_architecture.py
-      - name: Verify CPU-only dependencies and exclude asynchronous runtimes
-        run: python3 scripts/check_architecture.py
+      - name: Verify CPU-only dependencies, exclude asynchronous runtimes, and block new directory violations
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE_REV="$(git merge-base "origin/${{ github.base_ref }}" HEAD)"
+            python3 scripts/check_architecture.py --layout no-new --base "$BASE_REV"
+          else
+            python3 scripts/check_architecture.py
+          fi
       - name: C header copy in the Go module matches include/tidegraph.h
         run: diff -u include/tidegraph.h sdks/go/internal/ffi/include/tidegraph.h
       - name: Strict Clippy (CPU, GPU, PostgreSQL, redb, object_store & Arrow Flight features)

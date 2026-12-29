@@ -1,16 +1,61 @@
 #!/usr/bin/env python3
-"""Check normal workspace dependencies and disk execution boundaries without building."""
+"""Check workspace dependencies, execution boundaries, and Rust directory layout."""
 
 from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
 import re
 import subprocess
 import sys
-from pathlib import Path
+
+from layout_check import (
+    CargoTarget,
+    LargeFileEntry,
+    LayoutIssue,
+    LayoutScanResult,
+    cargo_targets_from_manifests,
+    cargo_targets_from_metadata,
+    collect_git_revision_snapshot,
+    collect_worktree_files,
+    compare_layout_no_new,
+    format_layout_report,
+    layout_problems,
+    scan_layout,
+    scan_revision_layout,
+    scan_worktree_layout,
+    strip_rust_non_code,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
+
+__all__ = [
+    "CargoTarget",
+    "DIRECT",
+    "LargeFileEntry",
+    "LayoutIssue",
+    "LayoutScanResult",
+    "ROOT",
+    "binding_problems",
+    "cargo_targets_from_manifests",
+    "cargo_targets_from_metadata",
+    "collect_git_revision_snapshot",
+    "collect_worktree_files",
+    "compare_layout_no_new",
+    "cpu_tree_problems",
+    "dependency_problems",
+    "dependency_report",
+    "disk_problems",
+    "format_layout_report",
+    "kernel_memory_problems",
+    "layout_problems",
+    "scan_layout",
+    "scan_revision_layout",
+    "scan_worktree_layout",
+    "strip_rust_non_code",
+    "workspace_problems",
+]
 
 # Only these production edges are allowed. Optional and build dependencies
 # are visible in metadata even when the default CPU build does not select them.
@@ -122,15 +167,18 @@ def workspace_problems(report: bool = False) -> list[str]:
     return dependency_problems(metadata) + cpu_tree_problems(tree)
 
 
-def disk_problems() -> list[str]:
+def disk_problems(root: Path = ROOT) -> list[str]:
     # This lightweight source check complements the zero-budget parity test.
     # Only explicit imports may bypass the catalog admission check.
     problems = []
     for crate in ("analytics-cpu", "analytics-gpu", "statistics-cpu", "model", "distributed"):
-        for path in sorted((ROOT / "crates" / crate / "src").rglob("*.rs")):
+        src_dir = root / "crates" / crate / "src"
+        if not src_dir.is_dir():
+            continue
+        for path in sorted(src_dir.rglob("*.rs")):
             for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
                 if re.search(r"\bmaterialize_in_memory\s*\(", line.split("//", 1)[0]):
-                    problems.append(f"{path.relative_to(ROOT)}:{lineno} bypasses the CSR budget")
+                    problems.append(f"{path.relative_to(root).as_posix()}:{lineno} bypasses the CSR budget")
     return problems
 
 
@@ -143,13 +191,15 @@ def binding_problems(root: Path = ROOT) -> list[str]:
     runtime = root / "crates/runtime/src"
     concrete = re.compile(r"\btg_(?:analytics|kernels)_(?:cpu|gpu)\b")
     problems = []
+    if not runtime.is_dir():
+        return problems
     for path in sorted(runtime.rglob("*.rs")):
-        if path == runtime / "builtin.rs":
+        if path in (runtime / "builtin.rs", runtime / "builtin" / "mod.rs"):
             continue
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if concrete.search(line.split("//", 1)[0]):
                 problems.append(
-                    f"{path.relative_to(root)}:{number} references a concrete implementation "
+                    f"{path.relative_to(root).as_posix()}:{number} references a concrete implementation "
                     "outside builtin.rs. Bind through tg-backend"
                 )
     return problems
@@ -164,25 +214,58 @@ def kernel_memory_problems(root: Path = ROOT) -> list[str]:
     )
     problems = []
     for module in ("bfs", "wcc", "mst", "pagerank", "centrality", "spectral", "traversal"):
-        for path in [base / f"{module}.rs", *sorted((base / module).rglob("*.rs"))]:
+        candidates = [base / f"{module}.rs"]
+        mod_dir = base / module
+        if mod_dir.is_dir():
+            candidates.extend(sorted(mod_dir.rglob("*.rs")))
+        for path in candidates:
             if not path.is_file() or path.name == "tests.rs":
                 continue
             for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
                 if control.search(line.split("//", 1)[0]):
-                    problems.append(f"{path.relative_to(root)}:{n} move memory policy to runtime or storage")
+                    problems.append(f"{path.relative_to(root).as_posix()}:{n} move memory policy to runtime or storage")
     return problems
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", action="store_true", help="show actual workspace dependencies")
-    args = parser.parse_args()
-    problems = workspace_problems(args.report) + disk_problems() + binding_problems() + kernel_memory_problems()
+    parser.add_argument(
+        "--layout",
+        choices=("report", "no-new", "strict"),
+        default="no-new",
+        help="directory layout check mode (default: no-new against --base/HEAD; D5 switches default to strict)",
+    )
+    parser.add_argument(
+        "--base",
+        help="Git base revision for `--layout no-new` (defaults to HEAD)",
+    )
+    args = parser.parse_args(argv)
+    if args.base and args.layout != "no-new":
+        print("error: --base is only valid with --layout no-new", file=sys.stderr)
+        return 1
+    try:
+        layout_errs, layout_report = layout_problems(args.layout, base=args.base, root=ROOT)
+        if layout_report:
+            print("\n".join(layout_report))
+        problems = (
+            workspace_problems(args.report)
+            + disk_problems()
+            + binding_problems()
+            + kernel_memory_problems()
+            + layout_errs
+        )
+    except (ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     for problem in problems:
         print(f"error: {problem}", file=sys.stderr)
     if problems:
         return 1
-    print("Architecture checks passed for workspace dependencies, kernel binding, default CPU features and disk analytics")
+    print(
+        f"Architecture checks passed for workspace dependencies, kernel binding, "
+        f"default CPU features, disk analytics and directory layout ({args.layout})"
+    )
     return 0
 
 
