@@ -235,14 +235,14 @@ impl AnalyticsPlugin for LocalCpuAnalyticsPlugin {
         resolution: f32,
         objective: QualityObjective,
     ) -> Result<CommunityResult> {
-        g.with_csr_output("cpu", AnalyticsOp::Leiden.as_str(), |csr, labels| {
-            compute_leiden_with_objective_cpu_rayon(csr, resolution, 10, objective, labels)
+        g.with_csr_workspace("cpu", AnalyticsOp::Leiden.as_str(), |csr, ws| {
+            compute_leiden_with_objective_cpu_rayon(csr, ws, resolution, 10, objective)
         })
     }
 
     fn louvain(&self, g: &GraphView<'_>, resolution: f32) -> Result<CommunityResult> {
-        g.with_csr_output("cpu", AnalyticsOp::Louvain.as_str(), |csr, labels| {
-            compute_louvain_cpu_rayon(csr, resolution, 10, labels)
+        g.with_csr_workspace("cpu", AnalyticsOp::Louvain.as_str(), |csr, ws| {
+            compute_louvain_cpu_rayon(csr, ws, resolution, 10)
         })
     }
 

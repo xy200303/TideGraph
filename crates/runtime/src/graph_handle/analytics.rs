@@ -455,7 +455,11 @@ impl Graph {
         let bm = decode_roaring_bitmap(roaring_bytes)?;
         let n = self.num_nodes();
         let limit = n.min(u32::MAX as usize) as u32;
-        let allowed: Vec<u32> = bm.iter().take_while(|&u| u < limit).collect();
+        let ws = tg_core::Workspace::new(self.resource_budget());
+        let mut allowed = ws.buffer::<u32>()?;
+        for u in bm.iter().take_while(|&u| u < limit) {
+            allowed.push(u)?;
+        }
         let mut full_labels = self.resource_budget().allocate_output::<u32>(n)?;
         full_labels.fill(u32::MAX);
         if allowed.is_empty() {
