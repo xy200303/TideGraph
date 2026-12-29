@@ -1,8 +1,11 @@
+#![allow(clippy::result_large_err)]
 //! The READ-authorized business exchange is separate from worker supersteps.
 //! Only labels cross the network on input. Bind them to the exact snapshot
 //! advertised by DoGet, even if the space was replaced at the same watermark.
-use super::{BoxFlightStream, CancelOnDrop, TideGraphFlightService, tg_err_to_status};
+use super::{BoxFlightStream, TideGraphFlightService};
 use crate::auth::VerifiedPrincipal;
+use crate::context::CancelOnDrop;
+use crate::error::tg_err_to_status;
 use arrow_array::{Array, Int64Array, RecordBatch, StringArray, UInt32Array, UInt64Array};
 use arrow_flight::{
     FlightData, FlightDescriptor, decode::FlightRecordBatchStream,

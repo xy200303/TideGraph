@@ -1,7 +1,11 @@
 //! Fixed-width score output. Both C slots are published together on success.
 //! The array owns the score storage independently of the graph and schema.
 use super::columns::IntoColumn;
-use super::{TgEngine, TgGraph, TgImplicitGraph, TgStatus, ffi_guard, resolve_c_engine};
+use super::{
+    TgEngine, TgGraph, TgImplicitGraph, TgLinkPredictionMetric, TgStatus, ffi_guard,
+    resolve_c_engine, resolve_c_lp_metric,
+};
+use crate::columns;
 use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema};
 use std::slice;
 use tg_core::{Error, ResultBuffer};
@@ -292,6 +296,186 @@ pub unsafe extern "C" fn tg_implicit_graph_hits(
             out_hubs_schema.write(hs);
             out_authorities.write(authorities);
             out_authorities_schema.write(aschema);
+        }
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_degree_centrality(
+    graph: *const TgGraph,
+    weighted: bool,
+    engine: TgEngine,
+    out_scores: *mut FFI_ArrowArray,
+    out_scores_schema: *mut FFI_ArrowSchema,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_scores.is_null() || out_scores_schema.is_null() {
+            return Err(Error::InvalidArgument("null pointer".into()));
+        }
+        let g = unsafe { &(*graph).inner };
+        let scores = g.degree_centrality_on(weighted, resolve_c_engine(engine)?)?;
+        let scores_column = columns::retain(g.resource_budget(), scores)?;
+        unsafe {
+            scores_column.publish(out_scores, out_scores_schema);
+        }
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_betweenness_centrality(
+    graph: *const TgGraph,
+    k_samples: usize,
+    normalized: bool,
+    engine: TgEngine,
+    out_scores: *mut FFI_ArrowArray,
+    out_scores_schema: *mut FFI_ArrowSchema,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_scores.is_null() || out_scores_schema.is_null() {
+            return Err(Error::InvalidArgument("null pointer".into()));
+        }
+        let g = unsafe { &(*graph).inner };
+        let k_opt = if k_samples == 0 {
+            None
+        } else {
+            Some(k_samples)
+        };
+        let scores = g.betweenness_centrality_on(k_opt, normalized, resolve_c_engine(engine)?)?;
+        let scores_column = columns::retain(g.resource_budget(), scores)?;
+        unsafe {
+            scores_column.publish(out_scores, out_scores_schema);
+        }
+        Ok(())
+    })
+}
+
+/// Compute Closeness (`harmonic == false`) or Harmonic (`harmonic == true`) Centrality.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_closeness_centrality(
+    graph: *const TgGraph,
+    k_samples: usize,
+    harmonic: bool,
+    engine: TgEngine,
+    out_scores: *mut FFI_ArrowArray,
+    out_scores_schema: *mut FFI_ArrowSchema,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_scores.is_null() || out_scores_schema.is_null() {
+            return Err(Error::InvalidArgument("null pointer".into()));
+        }
+        let g = unsafe { &(*graph).inner };
+        let k_opt = if k_samples == 0 {
+            None
+        } else {
+            Some(k_samples)
+        };
+        let eng = resolve_c_engine(engine)?;
+        let scores = if harmonic {
+            g.harmonic_centrality_on(k_opt, eng)?
+        } else {
+            g.closeness_centrality_on(k_opt, eng)?
+        };
+        let scores_column = columns::retain(g.resource_budget(), scores)?;
+        unsafe {
+            scores_column.publish(out_scores, out_scores_schema);
+        }
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_harmonic_centrality(
+    graph: *const TgGraph,
+    k_samples: usize,
+    engine: TgEngine,
+    out_scores: *mut FFI_ArrowArray,
+    out_scores_schema: *mut FFI_ArrowSchema,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_scores.is_null() || out_scores_schema.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_harmonic_centrality".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let samples = if k_samples == 0 {
+            None
+        } else {
+            Some(k_samples)
+        };
+        let scores = g.harmonic_centrality_on(samples, resolve_c_engine(engine)?)?;
+        let scores_column = columns::retain(g.resource_budget(), scores)?;
+        unsafe {
+            scores_column.publish(out_scores, out_scores_schema);
+        }
+        Ok(())
+    })
+}
+
+/// Local clustering coefficient per node (`tg_graph_clustering_coefficient`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_clustering_coefficient(
+    graph: *const TgGraph,
+    engine: TgEngine,
+    out_coefficients: *mut FFI_ArrowArray,
+    out_coefficients_schema: *mut FFI_ArrowSchema,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null() || out_coefficients.is_null() || out_coefficients_schema.is_null() {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_clustering_coefficient".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let coefficients_column = g
+            .clustering_coefficient_on(resolve_c_engine(engine)?)?
+            .into_column()?;
+        unsafe {
+            coefficients_column.publish(out_coefficients, out_coefficients_schema);
+        }
+        Ok(())
+    })
+}
+
+/// Vertex names loaded from CSV or GraphAr, or an empty list when the graph has none.
+///
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_link_prediction(
+    graph: *const TgGraph,
+    src_ids: *const u32,
+    dst_ids: *const u32,
+    num_pairs: usize,
+    metric: TgLinkPredictionMetric,
+    engine: TgEngine,
+    out_scores: *mut FFI_ArrowArray,
+    out_scores_schema: *mut FFI_ArrowSchema,
+) -> TgStatus {
+    ffi_guard(|| {
+        if graph.is_null()
+            || out_scores.is_null()
+            || out_scores_schema.is_null()
+            || (num_pairs > 0 && (src_ids.is_null() || dst_ids.is_null()))
+        {
+            return Err(Error::InvalidArgument(
+                "null pointer in tg_graph_link_prediction".into(),
+            ));
+        }
+        let g = unsafe { &(*graph).inner };
+        let eng = resolve_c_engine(engine)?;
+        let m = resolve_c_lp_metric(metric);
+        let pairs: Vec<(u32, u32)> = if num_pairs == 0 {
+            Vec::new()
+        } else {
+            let s = unsafe { slice::from_raw_parts(src_ids, num_pairs) };
+            let d = unsafe { slice::from_raw_parts(dst_ids, num_pairs) };
+            s.iter().copied().zip(d.iter().copied()).collect()
+        };
+        let scores = g.link_prediction_on(&pairs, m, eng)?;
+        let scores_column = columns::retain(g.resource_budget(), scores)?;
+        unsafe {
+            scores_column.publish(out_scores, out_scores_schema);
         }
         Ok(())
     })

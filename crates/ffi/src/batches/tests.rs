@@ -1,5 +1,10 @@
 use super::*;
-use arrow::ffi::from_ffi;
+use crate::{TgEngine, TgGraph, TgStatus};
+use arrow::{
+    array::UInt32Array,
+    ffi::{FFI_ArrowArray, FFI_ArrowSchema, from_ffi},
+};
+use std::ptr;
 use std::{ffi::CString, fs};
 use tg_core::artifact::staging_dir;
 use tg_runtime::{LoadMode, import_edges, import_ipc};

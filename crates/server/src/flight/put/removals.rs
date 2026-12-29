@@ -1,8 +1,19 @@
 //! The only write operation accepted here removes exact occurrences. It has
 //! its own strict command, without the mount/append descriptor's "name".
-use super::*;
-use std::sync::LazyLock;
-use tg_core::{DeltaKeys, GraphSnapshot, RemovalBatch, artifact::Fingerprint};
+#![allow(clippy::result_large_err)]
+use super::MAX_DOPUT_BUFFERED_BYTES;
+use crate::auth::ApiPermissions;
+use crate::context::CancelOnDrop;
+use crate::error::tg_err_to_status;
+use crate::flight::{BoxFlightStream, TideGraphFlightService};
+use arrow_flight::error::FlightError;
+use arrow_flight::{
+    Action, FlightData, PutResult, Result as FlightActionResult, decode::FlightRecordBatchStream,
+};
+use futures_util::{StreamExt, TryStreamExt};
+use std::sync::{Arc, LazyLock};
+use tg_core::{DeltaKeys, Error, GraphSnapshot, RemovalBatch, artifact::Fingerprint};
+use tonic::{Request, Response, Status, Streaming};
 
 type Checked<T> = std::result::Result<T, Status>;
 
@@ -40,7 +51,7 @@ fn worker_error(error: tokio::task::JoinError) -> Status {
 }
 
 impl TideGraphFlightService {
-    pub(in crate::flight_service) async fn edit_snapshot(
+    pub(crate) async fn edit_snapshot(
         &self,
         request: Request<Action>,
     ) -> Checked<Response<BoxFlightStream<FlightActionResult>>> {

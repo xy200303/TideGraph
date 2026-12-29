@@ -12,13 +12,13 @@ use tg_distributed::WorkerState;
 /// Per-service counters. A message is counted when decoded or yielded by
 /// Flight, not when acknowledged by the peer. No extra encoding or buffering.
 #[derive(Default)]
-pub(super) struct FlightCounters {
-    pub(super) sbm: std::sync::Arc<Traffic>,
-    pub(super) edits: std::sync::Arc<Traffic>,
+pub(crate) struct FlightCounters {
+    pub(crate) sbm: std::sync::Arc<Traffic>,
+    pub(crate) edits: std::sync::Arc<Traffic>,
 }
 
 #[derive(Default)]
-pub(super) struct Traffic {
+pub(crate) struct Traffic {
     rx_bytes: AtomicU64,
     tx_bytes: AtomicU64,
     received: AtomicU64,
@@ -26,13 +26,13 @@ pub(super) struct Traffic {
 }
 
 impl Traffic {
-    pub(super) fn receive(&self, message: &impl Message) {
+    pub(crate) fn receive(&self, message: &impl Message) {
         self.rx_bytes
             .fetch_add(message.encoded_len() as u64, Relaxed);
         self.received.fetch_add(1, Relaxed);
     }
 
-    pub(super) fn send(&self, message: &impl Message) {
+    pub(crate) fn send(&self, message: &impl Message) {
         self.tx_bytes
             .fetch_add(message.encoded_len() as u64, Relaxed);
         self.sent.fetch_add(1, Relaxed);
@@ -60,7 +60,7 @@ fn render_traffic(out: &mut String, name: &str, counters: &Traffic) {
     }
 }
 
-pub(super) fn render(worker: &WorkerState, counters: &FlightCounters) -> String {
+pub(crate) fn render(worker: &WorkerState, counters: &FlightCounters) -> String {
     let mut out = String::with_capacity(4096);
     render_traffic(&mut out, "sbm", &counters.sbm);
     render_traffic(&mut out, "edge_edits", &counters.edits);

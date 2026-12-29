@@ -1,8 +1,11 @@
 //! Append targets the validated snapshot. Invalid columns fail before apply_delta.
-use super::*;
-use arrow_array::{Array, Int64Array, UInt16Array};
+#![allow(clippy::result_large_err)]
+use super::PutEdgesSpec;
+use crate::error::tg_err_to_status;
+use arrow_array::{Array, Float32Array, Int64Array, RecordBatch, UInt16Array, UInt32Array};
 use tg_core::DeltaEdgeRecord;
-
+use tg_runtime::ArrowPages;
+use tonic::Status;
 type Checked<T> = std::result::Result<T, Status>;
 
 fn column<'a, T: Array + 'static>(batch: &'a RecordBatch, name: &str) -> Checked<&'a T> {
