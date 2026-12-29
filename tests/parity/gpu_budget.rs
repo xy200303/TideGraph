@@ -109,6 +109,8 @@ fn gpu_quota_separates_upload_and_execution() -> Result<()> {
     graph.clear_gpu_cache();
     assert_eq!(budget.usage(Device(0))?.reserved_bytes, 0);
     drop(graph);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, 3 * size_of::<u32>());
+    drop(expected);
     assert_eq!(budget.usage(Host)?.reserved_bytes, 0);
     eprintln!("physical wgpu verified 60-byte cache and 48-byte BFS workspace");
     Ok(())
