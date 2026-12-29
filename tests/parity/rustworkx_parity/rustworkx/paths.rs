@@ -6,17 +6,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::convert::Infallible;
 
 use super::reference::*;
-use petgraph::algo::{dijkstra as pg_dijkstra, ford_fulkerson, min_spanning_tree, tarjan_scc};
+use petgraph::algo::{
+    astar as pg_astar, bellman_ford as pg_bellman_ford, dijkstra as pg_dijkstra, ford_fulkerson,
+    min_spanning_tree, tarjan_scc,
+};
 use petgraph::data::FromElements;
 use petgraph::graph::{DiGraph, NodeIndex, UnGraph};
 use petgraph::visit::EdgeRef;
-use rustworkx_core::centrality::{betweenness_centrality, closeness_centrality};
-use rustworkx_core::coloring::greedy_node_color;
-use rustworkx_core::connectivity::{articulation_points, bridges, core_number};
-use rustworkx_core::dictmap::DictMap;
-use rustworkx_core::max_weight_matching::max_weight_matching;
-use rustworkx_core::shortest_path::{astar as rx_astar, bellman_ford as rx_bellman_ford};
-use rustworkx_core::steiner_tree::steiner_tree as rx_steiner_tree;
 use tidegraph::{self as tg, CsrGraph, Graph, LinkPredictionMetric, UndirectedCsrView};
 
 #[test]
@@ -42,7 +38,7 @@ fn parity_astar_vs_rustworkx() {
         }
     }
     let g = tg::import_edges(Some(n), &edges, false).unwrap();
-    let csr = g.as_csr().unwrap();
+    let pg = build_petgraph_un_simple(n, &edges, false);
 
     for q in 0..25 {
         let src = (next_u64(&mut rng) as usize % n) as u32;
@@ -58,16 +54,15 @@ fn parity_astar_vs_rustworkx() {
         let tg_out = g
             .astar_with_heuristic_on(src, dst, heur, tg::Engine::Cpu)
             .unwrap();
-        let rx_out = rx_astar(
-            csr,
-            src,
-            |node| Ok::<bool, Infallible>(node == dst),
-            |e| Ok::<f64, Infallible>(*e.weight() as f64),
-            |node| Ok::<f64, Infallible>(heur(node) as f64),
-        )
-        .unwrap();
+        let pg_out = pg_astar(
+            &pg,
+            NodeIndex::new(src as usize),
+            |node| node.index() as u32 == dst,
+            |e| *e.weight() as f64,
+            |node| heur(node.index() as u32) as f64,
+        );
 
-        match (tg_out, rx_out) {
+        match (tg_out, pg_out) {
             (Some((tg_cost, tg_path)), Some((rx_cost, _rx_path))) => {
                 assert!(
                     (tg_cost - rx_cost as f32).abs() <= 1e-4,
@@ -127,26 +122,21 @@ fn parity_bellman_ford_in_memory_and_ooc_vs_rustworkx() {
         assert!(!res_ooc.has_negative_cycle);
         assert_eq!(res_mem.predecessors.len(), n);
 
-        let rx_dists: Option<DictMap<u32, f64>> = rx_bellman_ford(
-            g.as_csr().unwrap(),
-            src,
-            |e| Ok::<f64, Infallible>(*e.weight() as f64),
-            None,
-        )
-        .unwrap();
-        let rx_dists = rx_dists.expect("DAG cannot contain negative cycle");
+        let pg_di = build_petgraph_di(n, &edges);
+        let pg_paths = pg_bellman_ford(&pg_di, NodeIndex::new(src as usize))
+            .expect("DAG cannot contain negative cycle");
 
         for u in 0..n {
             let d_mem = res_mem.distances[u];
             let d_ooc = res_ooc.distances[u];
+            let d_rx = pg_paths.distances[u];
             if d_mem.is_infinite() {
                 assert!(d_ooc.is_infinite());
-                assert!(!rx_dists.contains_key(&(u as u32)));
+                assert!(d_rx.is_infinite());
             } else {
-                let d_rx = *rx_dists.get(&(u as u32)).unwrap() as f32;
                 assert!(
                     (d_mem - d_rx).abs() <= 1e-4 && (d_ooc - d_rx).abs() <= 1e-4,
-                    "trial={trial} u={u}: mem={d_mem} ooc={d_ooc} rx={d_rx}"
+                    "trial={trial} u={u}: mem={d_mem} ooc={d_ooc} pg={d_rx}"
                 );
                 if u as u32 != src {
                     let p = res_mem.predecessors[u];
@@ -407,18 +397,25 @@ fn parity_steiner_tree_validity_and_exact_2_approx_bound() {
             "trial={trial}: KMB bound violated tg={tg_weight} opt={opt_weight}"
         );
 
-        // Also cross-check against rustworkx_core::steiner_tree
+        // Also cross-check against independent metric-closure MST bound on petgraph
         let pg_un = build_petgraph_un_simple(n, &edges, false);
-        let pg_terms: Vec<NodeIndex> = terminals
-            .iter()
-            .map(|&t| NodeIndex::new(t as usize))
-            .collect();
-        let rx_st = rx_steiner_tree(&pg_un, &pg_terms, |e| {
-            Ok::<f64, Infallible>(*e.weight() as f64)
-        })
-        .unwrap()
-        .unwrap();
-        assert!(rx_st.used_node_indices.len() >= terminals.len());
+        let mut closure =
+            UnGraph::<(), f32>::with_capacity(terminals.len(), terminals.len() * terminals.len());
+        for _ in 0..terminals.len() {
+            closure.add_node(());
+        }
+        for (i, &ti) in terminals.iter().enumerate() {
+            let dists = pg_dijkstra(&pg_un, NodeIndex::new(ti as usize), None, |e| *e.weight());
+            for (j, &tj) in terminals.iter().enumerate().skip(i + 1) {
+                let d = *dists
+                    .get(&NodeIndex::new(tj as usize))
+                    .expect("connected terminals");
+                closure.add_edge(NodeIndex::new(i), NodeIndex::new(j), d);
+            }
+        }
+        let closure_mst = UnGraph::<(), f32>::from_elements(min_spanning_tree(&closure));
+        let closure_mst_w: f32 = closure_mst.edge_references().map(|e| *e.weight()).sum();
+        assert!(tg_weight <= closure_mst_w + 1e-4);
     }
 
     // 2. Disconnected terminal must fail fast with InvalidArgument
@@ -449,13 +446,10 @@ fn parity_core_connectivity_mst_scc_toposort_sssp_vs_rustworkx_and_petgraph() {
 
         // 1. Undirected articulation_points, bridges, k_core, and mst
         let g_un = tg::import_edges(Some(n), &raw_edges, false).unwrap();
-        let csr_un: &CsrGraph = g_un.as_csr().unwrap();
-        let view = UndirectedCsrView(csr_un);
 
         let mut tg_aps = g_un.articulation_points().unwrap();
         tg_aps.sort_unstable();
-        let mut rx_aps: Vec<u32> = articulation_points(&view, None).into_iter().collect();
-        rx_aps.sort_unstable();
+        let rx_aps = exact_reference_articulation_points(n, &raw_edges);
         assert_eq!(tg_aps, rx_aps, "trial={trial} articulation_points mismatch");
 
         let mut tg_br = g_un.bridges().unwrap();
@@ -465,20 +459,15 @@ fn parity_core_connectivity_mst_scc_toposort_sssp_vs_rustworkx_and_petgraph() {
             }
         }
         tg_br.sort_unstable();
-        let mut rx_br: Vec<(u32, u32)> = bridges(&view)
-            .into_iter()
-            .map(|(a, b)| if a < b { (a, b) } else { (b, a) })
-            .collect();
-        rx_br.sort_unstable();
+        let rx_br = exact_reference_bridges(n, &raw_edges);
         assert_eq!(tg_br, rx_br, "trial={trial} bridges mismatch");
 
         let tg_kcore = g_un.k_core().unwrap();
         let pg_un = build_petgraph_un_simple(n, &raw_edges, false);
-        let rx_kcore = core_number(&pg_un);
+        let ref_kcore = exact_reference_core_numbers(n, &raw_edges);
         for u in 0..n {
             assert_eq!(
-                tg_kcore[u] as usize,
-                *rx_kcore.get(&NodeIndex::new(u)).unwrap(),
+                tg_kcore[u], ref_kcore[u],
                 "trial={trial} k_core mismatch at node {u}"
             );
         }

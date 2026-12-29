@@ -63,5 +63,4 @@ tg-runtime.workspace = true
 arrow-array.workspace = true
 arrow-schema.workspace = true
 petgraph.workspace = true
-rustworkx-core.workspace = true
 serde_json.workspace = true
