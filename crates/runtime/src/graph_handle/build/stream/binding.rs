@@ -1,11 +1,14 @@
 //! Bind each source to its executor and borrowed inputs before allocating
 //! output. Dispatch cannot mix a reader with another kernel's source type.
+use std::sync::Arc;
+
 use super::super::{
     ensure_builtin_backends, global_registry,
     plan::{feature_bytes, vector_bytes},
     resolve_engine, validate,
 };
 use super::*;
+use crate::DistributedFeatureBuilder;
 use rules::RuleBinding;
 
 pub(super) enum BoundKernel<'a> {
