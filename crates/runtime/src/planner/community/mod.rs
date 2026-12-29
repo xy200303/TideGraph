@@ -1,18 +1,17 @@
 //! Runtime admission and workspace management for CPU `K-core`, `LPA`, and `Triangles`.
 //! Non-CPU plugins (`wgpu`, `distributed`, custom registrations) own their full execution.
 
-use super::{Graph, batches::filled};
+use super::{Graph, batches::BatchOptions};
 use std::sync::atomic::AtomicU64;
 use tg_backend::{
     AnalyticsOp, CommunityResult, Engine, TriangleResult,
     community::{Entry, KCoreCsrWork, KCoreStreamWork, Kernel, Kind, LpaCsrWork, LpaStreamWork},
-    k_core::Buckets,
     lpa::{initial, score_csr, score_disk},
     resolve_engine,
     symmetric::Rows,
     triangles::{Dag, Intersection, stream, summary},
 };
-use tg_core::{CancellationToken, Error, Resource, Result, ResultBuffer};
+use tg_core::{CancellationToken, Error, Resource, Result, ResultBuffer, Workspace};
 use tg_model::GraphView;
 
 #[cfg(test)]
@@ -199,6 +198,21 @@ impl Graph {
 
     /// K-Core decomposition with explicit [`Engine`].
     pub fn k_core_on(&self, engine: Engine) -> Result<ResultBuffer<u32>> {
+        self.k_core_internal(engine, CancellationToken::default())
+    }
+
+    /// K-Core decomposition with explicit [`BatchOptions`] (engine and task cancellation).
+    pub fn k_core_with(&self, options: &BatchOptions) -> Result<ResultBuffer<u32>> {
+        let engine = resolve_engine(options.engine.clone())?;
+        self.k_core_internal(engine, options.cancellation.clone())
+    }
+
+    fn k_core_internal(
+        &self,
+        engine: Engine,
+        cancel: CancellationToken,
+    ) -> Result<ResultBuffer<u32>> {
+        cancel.check()?;
         let view = self.view()?;
         let kind = if view.as_catalog().is_some() {
             Kind::KCoreStream
@@ -220,57 +234,54 @@ impl Graph {
         if n == 0 {
             return Ok(ResultBuffer::default());
         }
-        let cancel = CancellationToken::default();
         match kernel.entry {
             Entry::KCoreCsr(run) => {
                 let graph = view.as_csr().ok_or_else(mismatch)?;
-                let max_deg_bound = n.saturating_sub(1).min(graph.num_edges());
-                let max_deg_u32 = u32::try_from(max_deg_bound).map_err(|_| overflow())?;
-                let words = n
+                let min_words = n
                     .checked_mul(4)
-                    .and_then(|v| v.checked_add(max_deg_bound))
                     .and_then(|v| v.checked_add(1))
                     .ok_or_else(overflow)?;
-                let bytes = words.checked_mul(size_of::<u32>()).ok_or_else(overflow)?;
-                let (incoming, mut quota) = if graph.directed {
-                    let (csc, q) = graph.incoming_csc_with_workspace(bytes)?;
-                    (Some(csc), q)
+                let min_bytes = min_words
+                    .checked_mul(size_of::<u32>())
+                    .ok_or_else(overflow)?;
+                let incoming = if graph.directed {
+                    let (csc, guard) = graph.incoming_csc_with_workspace(min_bytes)?;
+                    drop(guard);
+                    Some(csc)
                 } else {
-                    (None, graph.resource_budget().reserve_output::<u8>(bytes)?)
+                    None
                 };
-                let mut degrees = filled(n, 0u32, &cancel)?;
-                let mut seen = filled(n, u32::MAX, &cancel)?;
-                let mut buckets = Buckets::new(n, max_deg_u32)?;
+                let ws = Workspace::with_cancellation(graph.resource_budget(), cancel);
+                let mut degrees = ws.alloc_filled(n, 0u32)?;
+                let mut seen = ws.alloc_filled(n, u32::MAX)?;
                 run(
                     graph,
                     incoming.as_deref(),
                     KCoreCsrWork {
+                        workspace: &ws,
                         degrees: &mut degrees,
                         seen: &mut seen,
-                        buckets: &mut buckets,
                     },
                 )?;
-                let out = quota.take_buffer(degrees)?;
-                drop((incoming, seen, buckets, quota));
-                Ok(out)
+                drop((incoming, seen));
+                degrees.into_result()
             }
             Entry::KCoreStream(run) => {
                 let disk = view.as_catalog().ok_or_else(mismatch)?;
-                let state_bytes = n.checked_mul(2 * size_of::<u32>()).ok_or_else(overflow)?;
-                let mut state = disk.resource_budget().reserve_output::<u8>(state_bytes)?;
+                let ws = Workspace::with_cancellation(disk.resource_budget(), cancel);
+                let mut core = ws.alloc_filled(n, u32::MAX)?;
+                let mut seen = ws.alloc_filled(n, u32::MAX)?;
                 let mut rows = Rows::new(disk)?;
-                let mut core = filled(n, u32::MAX, &cancel)?;
-                let mut seen = filled(n, u32::MAX, &cancel)?;
                 run(
                     &mut rows,
                     KCoreStreamWork {
+                        workspace: &ws,
                         core: &mut core,
                         seen: &mut seen,
                     },
                 )?;
-                let out = state.take_buffer(core)?;
-                drop((rows, seen, state));
-                Ok(out)
+                drop((rows, seen));
+                core.into_result()
             }
             _ => Err(mismatch()),
         }

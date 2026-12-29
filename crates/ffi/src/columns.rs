@@ -155,9 +155,9 @@ mod tests {
         let csr = CsrGraph::from_edges(Some(n), &edges, false)?;
         let base = csr.estimated_heap_bytes();
         let col_bytes = n * size_of::<u32>();
-        // Undirected KCoreCsr currently reserves `(4*n + min(n-1, edges) + 1) * 4` bytes,
-        // and transfers `4*n` directly to FFI without any extra `columns::retain` reservation.
-        let kcore_ws = (4 * n + (n - 1) + 1) * size_of::<u32>();
+        // Undirected chain graph has actual max simple degree 2, so KCoreCsr reserves
+        // `(4*n + 2 + 1) * 4` bytes and transfers `4*n` directly to FFI without re-reservation.
+        let kcore_ws = (4 * n + 3) * size_of::<u32>();
         let capacity = |bytes: usize| Some((5 * bytes).div_ceil(4));
 
         // 1. Null-pointer and budget failures publish nothing and leave zero leaked quota.
