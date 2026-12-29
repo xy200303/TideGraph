@@ -10,6 +10,32 @@
     linker_messages
 )]
 
+mod build;
+pub use build::{
+    TG_BUILD_DISK_OUTPUT, TG_BUILD_OPTIONS_VERSION, TgBuildOptions, tg_build_cosine_knn,
+    tg_build_cosine_knn_f16, tg_build_jaccard, tg_build_minhash,
+};
+mod arrow_input;
+pub use arrow_input::{
+    TgArrowEdgeOptions, tg_import_arrow_batch, tg_import_arrow_stream, tg_preflight_arrow_json,
+};
+mod remote;
+pub use remote::*;
+mod edits;
+pub use edits::{tg_graph_compact_disk, tg_graph_remove_edges_by_id};
+mod columns;
+use columns::IntoColumn;
+mod scores;
+pub use scores::*;
+mod batches;
+pub use batches::*;
+mod subgraph;
+pub use subgraph::{tg_graph_causal_subgraph_json, tg_graph_context_subgraph_json};
+mod sbm;
+pub use sbm::tg_graph_sbm_fit;
+mod graph_counts;
+pub use graph_counts::{tg_graph_edge_counts, tg_graph_stats};
+
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -20,23 +46,18 @@ use std::sync::Mutex;
 
 use arrow::array::{Array, StructArray};
 use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema, from_ffi, to_ffi};
-use tg_core::{
-    ArrowEdgeOpts, CausalSubgraphOpts, CausalTimeOrder, ContextSubgraphOpts, CsvEdgeOpts,
-    CsvFeatureOpts, Error, PgEdgeOpts, RecordBatch,
-};
+use tg_core::{ArrowEdgeOpts, CsvEdgeOpts, Error, FeatureLoadOpts, PgEdgeOpts, RecordBatch};
 use tg_distributed::connect_cluster;
 use tg_runtime::{
-    BuildOpts, EdgeKernelSpec, Engine, FeatureSet, Graph, ImplicitFeatureMap, ImplicitGraph,
-    LinkPredictionMetric, LocalMetaStore, NodeFeatureTable, PropagateSpec, VectorPrecision,
-    VectorSet, VizOpts, build_from_kernel_on, current_engine, decode_roaring, encode_features_csr,
-    encode_roaring, ensure_builtin_backends, export_csv, export_graphar, export_html_with,
-    export_ipc, export_node_labels_pg, export_node_scores_pg, export_pg, has_object_store_backend,
-    has_postgres_backend, has_redb_backend, import_arrow, import_csr, import_csv, import_csv_with,
-    import_edges, import_graphar, import_graphar_uri, import_ipc_mmap, import_pg, import_pg_with,
-    import_temporal_edges, import_typed_edges, list_backends_json, load_features_csv,
-    load_features_csv_with, load_features_parquet, load_vectors, load_vectors_pg, reset_engine,
-    resolve_engine, scan_csv_with, scan_features_csv_with, scan_graphar, scan_ipc, scan_pg_with,
-    set_engine, set_engine_by_name,
+    CatalogSource, EdgeKernelSpec, Engine, ExecutionPlanner, FeatureSet, Graph, GraphSource,
+    ImplicitFeatureMap, ImplicitGraph, LinkPredictionMetric, LoadMode, LocalMetaStore,
+    NodeFeatureTable, PreflightOpts, PropagateSpec, VectorSet, VizOpts, current_engine,
+    decode_roaring, encode_features_csr, encode_roaring, ensure_builtin_backends, export_csv,
+    export_graphar, export_html_with, export_ipc, export_node_labels_pg, export_node_scores_pg,
+    export_pg, has_object_store_backend, has_postgres_backend, has_redb_backend, import_csv,
+    import_csv_with, import_graphar_uri, import_pg, import_typed_edges, list_backends_json,
+    load_features_csv, load_features_parquet, load_vectors, load_vectors_pg, preflight_import,
+    reset_engine, resolve_engine, set_engine, set_engine_by_name,
 };
 
 /// Monotonic FFI call sequence counter coordinating per-thread TLS error buffers with a
@@ -101,6 +122,10 @@ pub enum TgStatus {
     RuntimeError = 4,
     /// Explicitly requested backend does not support the target algorithm (zero silent fallback).
     BackendUnsupported = 5,
+    /// The caller cancelled the operation.
+    Cancelled = 6,
+    /// The operation exceeds a resource budget (host, device or scratch).
+    BudgetExceeded = 7,
     /// Unexpected Rust panic intercepted safely at FFI boundary.
     PanicCaught = 99,
 }
@@ -193,42 +218,38 @@ pub struct TgByteBuffer {
     pub cap: usize,
 }
 
-/// Owned `f32` vector buffer allocated by Rust and freed via [`tg_f32_buffer_free`].
-#[repr(C)]
-pub struct TgF32Buffer {
-    /// Pointer to contiguous `f32` elements.
-    pub data: *mut f32,
-    /// Number of valid elements.
-    pub len: usize,
-    /// Original Rust `Vec` capacity for safe deallocation.
-    pub cap: usize,
+pub const TG_IMPORT_OPTIONS_VERSION: u32 = 1;
+pub const TG_IMPORT_HOST_LIMIT: u32 = 1;
+pub const TG_IMPORT_SCRATCH_LIMIT: u32 = 2;
+
+/// # Safety
+/// The non-null pointer must provide two aligned u32 fields. For a recognized
+/// revision and sufficient size it must then provide valid fields of T.
+/// Each repr(C) options layout starts with version, struct_size and flags.
+unsafe fn checked_options<'a, T>(
+    raw: *const T,
+    version: u32,
+    allowed: u32,
+) -> Result<&'a T, Error> {
+    let header = raw.cast::<u32>();
+    let (actual, bytes) = unsafe { (header.read(), header.add(1).read()) };
+    if actual != version || (bytes as usize) < size_of::<T>() {
+        return Err(Error::InvalidArgument(
+            "unsupported options version or size".into(),
+        ));
+    }
+    if unsafe { header.add(2).read() } & !allowed != 0 {
+        return Err(Error::InvalidArgument("unknown option flags".into()));
+    }
+    Ok(unsafe { &*raw })
 }
 
-/// Owned `u32` vector buffer allocated by Rust and freed via [`tg_u32_buffer_free`].
-#[repr(C)]
-pub struct TgU32Buffer {
-    /// Pointer to contiguous `u32` elements.
-    pub data: *mut u32,
-    /// Number of valid elements.
-    pub len: usize,
-    /// Original Rust `Vec` capacity for safe deallocation.
-    pub cap: usize,
-}
-
-/// Owned `u64` vector buffer allocated by Rust and freed via [`tg_u64_buffer_free`].
-#[repr(C)]
-pub struct TgU64Buffer {
-    /// Pointer to contiguous `u64` elements.
-    pub data: *mut u64,
-    /// Number of valid elements.
-    pub len: usize,
-    /// Original Rust `Vec` capacity for safe deallocation.
-    pub cap: usize,
-}
-
-/// Extended CSV/TSV edge ingestion options (`tg_import_csv_ex`, `tg_scan_csv`).
+/// Extended CSV/TSV edge ingestion options (`tg_import_csv_ex`, `tg_preflight_csv_json`).
 #[repr(C)]
 pub struct TgCsvEdgeOptions {
+    pub version: u32,
+    pub struct_size: u32,
+    pub flags: u32,
     /// Whether the edge CSV starts with a header row.
     pub has_header: bool,
     /// Column delimiter byte (`0` defaults to `','`).
@@ -247,15 +268,22 @@ pub struct TgCsvEdgeOptions {
     pub node_col: *const c_char,
     /// Whether `nodes_csv_path` starts with a header row.
     pub nodes_has_header: bool,
-    /// Source vertices per disk chunk for `tg_scan_csv` (`0` defaults to `250_000`).
+    /// Source vertices per disk chunk for lazy imports (`0` defaults to `250_000`).
     pub chunk_nodes: usize,
-    /// Optional persistent cache directory for `tg_scan_csv`.
+    /// Optional persistent cache directory for lazy imports.
     pub cache_dir: *const c_char,
+    /// Optional millisecond timestamp column.
+    pub timestamp_col: *const c_char,
+    /// UTF-8 auto, full or lazy. NULL selects auto.
+    pub mode: *const c_char,
 }
 
-/// Extended CSV/TSV feature ingestion options (`tg_load_features_csv_ex`, `tg_scan_features_csv`).
+/// Shared CSV/Parquet feature input. CSV separators are ignored for Parquet.
 #[repr(C)]
-pub struct TgCsvFeatureOptions {
+pub struct TgFeatureLoadOptions {
+    pub version: u32,
+    pub struct_size: u32,
+    pub flags: u32,
     /// Whether the feature CSV starts with a header row.
     pub has_header: bool,
     /// Column delimiter byte (`0` defaults to `','`).
@@ -268,36 +296,44 @@ pub struct TgCsvFeatureOptions {
     pub node_col: *const c_char,
     /// Optional null-terminated delimited features column name (`NULL` or `""` uses column `1`).
     pub features_col: *const c_char,
-    /// Nodes per disk tile shard for `tg_scan_features_csv` (`0` defaults to `250_000`).
     pub tile_nodes: usize,
-    /// Optional persistent cache directory for `tg_scan_features_csv`.
     pub cache_dir: *const c_char,
+    pub mode: *const c_char,
+    pub host_limit_bytes: usize,
 }
 
-/// PostgreSQL binary `COPY` edge ingestion options (`tg_import_pg_ex`, `tg_scan_pg`).
+/// PostgreSQL binary `COPY` edge ingestion options (`tg_import_pg_ex`, `tg_preflight_pg_json`).
 #[repr(C)]
 pub struct TgPgEdgeOptions {
+    pub version: u32,
+    pub struct_size: u32,
+    pub flags: u32,
     /// Whether edges are directed.
     pub directed: bool,
     /// When `true`, treat integer `src`/`dst` columns directly as compact `0..N-1` `u32` IDs.
     pub direct_node_ids: bool,
-    /// Minimum vertex count hint when `direct_node_ids == true` (`0` infers automatically).
+    /// Exact vertex count hint when `direct_node_ids == true` (`0` infers automatically).
     pub num_nodes_hint: usize,
     /// Optional companion `SELECT node_id FROM ...` SQL query preserving isolated vertices.
     pub nodes_query: *const c_char,
-    /// Source vertices per disk chunk for `tg_scan_pg` (`0` defaults to `65_536`).
+    /// Source vertices per disk chunk for lazy loading (`0` defaults to `65_536`).
     pub chunk_nodes: usize,
-    /// Optional persistent GraphAr cache directory for `tg_scan_pg`.
+    /// Optional persistent GraphAr cache directory for lazy loading.
     pub cache_dir: *const c_char,
+    pub mode: *const c_char,
+    pub host_limit_bytes: usize,
+    pub scratch_limit_bytes: usize,
 }
 
 fn map_err_to_status(err: Error) -> TgStatus {
     set_last_error(err.to_string());
     match err {
-        Error::InvalidArgument(_) => TgStatus::InvalidArgument,
+        Error::Cancelled => TgStatus::Cancelled,
+        Error::InvalidArgument(_) | Error::VersionUnavailable { .. } => TgStatus::InvalidArgument,
         Error::Io(_) | Error::Csv(_) | Error::Arrow(_) | Error::Parquet(_) => TgStatus::IoError,
         Error::BackendNotAvailable { .. } => TgStatus::BackendUnavailable,
         Error::BackendUnsupported { .. } => TgStatus::BackendUnsupported,
+        Error::BudgetExceeded { .. } => TgStatus::BudgetExceeded,
         Error::Json(_) | Error::Runtime(_) | Error::Internal(_) => TgStatus::RuntimeError,
     }
 }
@@ -361,39 +397,54 @@ fn parse_optional_string(ptr: *const c_char, name: &str) -> Result<Option<String
     }
 }
 
-unsafe fn parse_csv_edge_opts(opts: *const TgCsvEdgeOptions) -> Result<CsvEdgeOpts, Error> {
+unsafe fn parse_csv_edge_opts(
+    opts: *const TgCsvEdgeOptions,
+) -> Result<(CsvEdgeOpts, LoadMode), Error> {
     if opts.is_null() {
-        return Ok(CsvEdgeOpts::default());
+        return Ok((CsvEdgeOpts::default(), LoadMode::Auto));
     }
-    let o = unsafe { &*opts };
-    Ok(CsvEdgeOpts {
-        has_header: o.has_header,
-        delimiter: if o.delimiter == 0 { b',' } else { o.delimiter },
-        directed: o.directed,
-        src_col: parse_optional_string(o.src_col, "src_col")?,
-        dst_col: parse_optional_string(o.dst_col, "dst_col")?,
-        weight_col: parse_optional_string(o.weight_col, "weight_col")?,
-        nodes_path: parse_optional_path(o.nodes_csv_path, "nodes_csv_path")?,
-        node_col: parse_optional_string(o.node_col, "node_col")?,
-        nodes_has_header: o.nodes_has_header,
-        chunk_nodes: if o.chunk_nodes == 0 {
-            250_000
-        } else {
-            o.chunk_nodes
+    let o = unsafe { checked_options(opts, TG_IMPORT_OPTIONS_VERSION, 0)? };
+    let mode = if o.mode.is_null() {
+        LoadMode::Auto
+    } else {
+        unsafe { cstr_to_str(o.mode, "mode")? }.parse()?
+    };
+    Ok((
+        CsvEdgeOpts {
+            has_header: o.has_header,
+            delimiter: if o.delimiter == 0 { b',' } else { o.delimiter },
+            directed: o.directed,
+            src_col: parse_optional_string(o.src_col, "src_col")?,
+            dst_col: parse_optional_string(o.dst_col, "dst_col")?,
+            weight_col: parse_optional_string(o.weight_col, "weight_col")?,
+            nodes_path: parse_optional_path(o.nodes_csv_path, "nodes_csv_path")?,
+            node_col: parse_optional_string(o.node_col, "node_col")?,
+            nodes_has_header: o.nodes_has_header,
+            chunk_nodes: if o.chunk_nodes == 0 {
+                250_000
+            } else {
+                o.chunk_nodes
+            },
+            cache_dir: parse_optional_path(o.cache_dir, "cache_dir")?,
+            cancellation: Default::default(),
+            timestamp_col: parse_optional_string(o.timestamp_col, "timestamp_col")?,
         },
-        cache_dir: parse_optional_path(o.cache_dir, "cache_dir")?,
-        ..CsvEdgeOpts::default()
-    })
+        mode,
+    ))
 }
 
-unsafe fn parse_csv_feature_opts(
-    opts: *const TgCsvFeatureOptions,
-) -> Result<CsvFeatureOpts, Error> {
+unsafe fn parse_feature_opts(opts: *const TgFeatureLoadOptions) -> Result<FeatureLoadOpts, Error> {
     if opts.is_null() {
-        return Ok(CsvFeatureOpts::default());
+        return Ok(FeatureLoadOpts::default());
     }
-    let o = unsafe { &*opts };
-    Ok(CsvFeatureOpts {
+    let o = unsafe { checked_options(opts, TG_IMPORT_OPTIONS_VERSION, TG_IMPORT_HOST_LIMIT)? };
+    Ok(FeatureLoadOpts {
+        mode: if o.mode.is_null() {
+            LoadMode::Auto
+        } else {
+            unsafe { cstr_to_str(o.mode, "mode")? }.parse()?
+        },
+        host_limit_bytes: (o.flags & TG_IMPORT_HOST_LIMIT != 0).then_some(o.host_limit_bytes),
         has_header: o.has_header,
         delimiter: if o.delimiter == 0 { b',' } else { o.delimiter },
         item_sep: if o.item_sep == 0 {
@@ -410,38 +461,11 @@ unsafe fn parse_csv_feature_opts(
             o.tile_nodes
         },
         cache_dir: parse_optional_path(o.cache_dir, "cache_dir")?,
+        cancellation: Default::default(),
     })
 }
 
-fn vec_f32_into_buf(mut v: Vec<f32>) -> TgF32Buffer {
-    let buf = TgF32Buffer {
-        data: v.as_mut_ptr(),
-        len: v.len(),
-        cap: v.capacity(),
-    };
-    std::mem::forget(v);
-    buf
-}
-
-fn vec_u32_into_buf(mut v: Vec<u32>) -> TgU32Buffer {
-    let buf = TgU32Buffer {
-        data: v.as_mut_ptr(),
-        len: v.len(),
-        cap: v.capacity(),
-    };
-    std::mem::forget(v);
-    buf
-}
-
-fn vec_u64_into_buf(mut v: Vec<u64>) -> TgU64Buffer {
-    let buf = TgU64Buffer {
-        data: v.as_mut_ptr(),
-        len: v.len(),
-        cap: v.capacity(),
-    };
-    std::mem::forget(v);
-    buf
-}
+static EMPTY: &[u8] = b"\0";
 
 /// Return the message for the most recent failed call, as a NUL-terminated UTF-8 string.
 ///
@@ -450,23 +474,25 @@ fn vec_u64_into_buf(mut v: Vec<u64>) -> TgU64Buffer {
 /// migrates OS threads between the failing `cgo` call and `tg_last_error_message()`.
 #[unsafe(no_mangle)]
 pub extern "C" fn tg_last_error_message() -> *const c_char {
-    static EMPTY: &[u8] = b"\0";
-    TLS_FFI_ERROR.with(|cell| {
-        let mut tls = cell.borrow_mut();
-        if tls.err_seq > tls.ok_seq && !tls.buf.is_empty() {
-            return tls.buf.as_ptr().cast::<c_char>();
-        }
-        if let Ok(global) = LAST_FFI_ERROR.lock()
-            && global.0 > tls.ok_seq
-            && !global.1.is_empty()
-        {
-            tls.buf.clear();
-            tls.buf.extend_from_slice(global.1.as_bytes());
-            tls.buf.push(0);
-            return tls.buf.as_ptr().cast::<c_char>();
-        }
-        EMPTY.as_ptr().cast::<c_char>()
+    catch_unwind(|| {
+        TLS_FFI_ERROR.with(|cell| {
+            let mut tls = cell.borrow_mut();
+            if tls.err_seq > tls.ok_seq && !tls.buf.is_empty() {
+                return tls.buf.as_ptr().cast::<c_char>();
+            }
+            if let Ok(global) = LAST_FFI_ERROR.lock()
+                && global.0 > tls.ok_seq
+                && !global.1.is_empty()
+            {
+                tls.buf.clear();
+                tls.buf.extend_from_slice(global.1.as_bytes());
+                tls.buf.push(0);
+                return tls.buf.as_ptr().cast::<c_char>();
+            }
+            EMPTY.as_ptr().cast::<c_char>()
+        })
     })
+    .unwrap_or_else(|_| EMPTY.as_ptr().cast())
 }
 
 /// Set the process-wide default execution engine (`tg_set_engine`).
@@ -500,7 +526,7 @@ fn alloc_c_string(text: String) -> Result<*mut c_char, Error> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_set_engine_name(engine_name: *const c_char) -> TgStatus {
     ffi_guard(|| {
-        ensure_builtin_backends();
+        ensure_builtin_backends()?;
         let name = unsafe { cstr_to_str(engine_name, "engine_name")? };
         set_engine_by_name(name)
     })
@@ -513,7 +539,7 @@ pub unsafe extern "C" fn tg_current_engine_name(out_name: *mut *mut c_char) -> T
         if out_name.is_null() {
             return Err(Error::InvalidArgument("null out_name pointer".into()));
         }
-        ensure_builtin_backends();
+        ensure_builtin_backends()?;
         let eng = current_engine()?;
         let raw = alloc_c_string(eng.as_str().to_string())?;
         unsafe {
@@ -531,7 +557,7 @@ pub unsafe extern "C" fn tg_list_backends_json(out_json: *mut *mut c_char) -> Tg
         if out_json.is_null() {
             return Err(Error::InvalidArgument("null out_json pointer".into()));
         }
-        ensure_builtin_backends();
+        ensure_builtin_backends()?;
         let json = list_backends_json()?;
         let raw = alloc_c_string(json)?;
         unsafe {
@@ -579,6 +605,13 @@ pub unsafe extern "C" fn tg_string_free(s: *mut c_char) {
     }));
 }
 
+/// C layout and calling convention revision, independent of package releases.
+/// Zero denotes failure and is never a valid ABI revision.
+#[unsafe(no_mangle)]
+pub extern "C" fn tg_abi_version() -> u32 {
+    catch_unwind(|| 2).unwrap_or(0)
+}
+
 /// Version of the linked library, taken from the crate manifest at compile time.
 static VERSION_CSTR: &str = concat!(env!("CARGO_PKG_VERSION"), "\0");
 
@@ -618,7 +651,7 @@ pub unsafe extern "C" fn tg_import_csv(
     })
 }
 
-/// Import an existing graph into memory from a CSV/TSV edge list with explicit column names
+/// Import an existing graph from a CSV/TSV edge list with explicit column names
 /// and/or companion `nodes_csv_path` (`opts` may be NULL for defaults).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_import_csv_ex(
@@ -631,8 +664,11 @@ pub unsafe extern "C" fn tg_import_csv_ex(
             return Err(Error::InvalidArgument("null out_graph".into()));
         }
         let path_str = unsafe { cstr_to_str(csv_path, "csv_path")? };
-        let parsed = unsafe { parse_csv_edge_opts(opts)? };
-        let g = import_csv_with(Path::new(path_str), &parsed)?;
+        unsafe {
+            *out_graph = ptr::null_mut();
+        }
+        let (parsed, mode) = unsafe { parse_csv_edge_opts(opts)? };
+        let g = import_csv_with(Path::new(path_str), &parsed, mode)?;
         unsafe {
             *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
         }
@@ -640,109 +676,188 @@ pub unsafe extern "C" fn tg_import_csv_ex(
     })
 }
 
-/// Lazily mount a large CSV/TSV edge list via external bucket-sorting (`< 1 MB` `DiskScanned` handle).
+/// Inspect both CSV loaders without creating a graph or cache. Free with tg_string_free.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_scan_csv(
+pub unsafe extern "C" fn tg_preflight_csv_json(
     csv_path: *const c_char,
     opts: *const TgCsvEdgeOptions,
-    out_graph: *mut *mut TgGraph,
+    out_json: *mut *mut c_char,
 ) -> TgStatus {
     ffi_guard(|| {
-        if out_graph.is_null() {
-            return Err(Error::InvalidArgument("null out_graph".into()));
+        if out_json.is_null() {
+            return Err(Error::InvalidArgument("null out_json".into()));
         }
-        let path_str = unsafe { cstr_to_str(csv_path, "csv_path")? };
-        let parsed = unsafe { parse_csv_edge_opts(opts)? };
-        let g = scan_csv_with(Path::new(path_str), &parsed)?;
         unsafe {
-            *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
+            *out_json = ptr::null_mut();
+        }
+        let path = Path::new(unsafe { cstr_to_str(csv_path, "csv_path")? });
+        let (opts, _) = unsafe { parse_csv_edge_opts(opts)? };
+        let report = preflight_import(
+            GraphSource::Csv { path, opts: &opts },
+            &PreflightOpts::default(),
+        )?;
+        let raw = alloc_c_string(report.to_json()?)?;
+        unsafe {
+            *out_json = raw;
         }
         Ok(())
     })
 }
 
-/// Import an existing graph into memory from an Apache GraphAr directory.
+/// Strings are borrowed for the duration of the call. Null options select Auto.
+#[repr(C)]
+pub struct TgCatalogOptions {
+    pub version: u32,
+    pub struct_size: u32,
+    pub flags: u32,
+    pub mode: *const c_char,
+    pub chunk_nodes: usize,
+    pub host_limit_bytes: usize,
+}
+
+unsafe fn catalog_options(
+    opts: *const TgCatalogOptions,
+) -> Result<(LoadMode, usize, PreflightOpts), Error> {
+    if opts.is_null() {
+        return Ok((LoadMode::Auto, 0, PreflightOpts::default()));
+    }
+    let opts = unsafe { checked_options(opts, TG_IMPORT_OPTIONS_VERSION, TG_IMPORT_HOST_LIMIT)? };
+    let mode = if opts.mode.is_null() {
+        LoadMode::Auto
+    } else {
+        unsafe { cstr_to_str(opts.mode, "mode")? }.parse()?
+    };
+    Ok((
+        mode,
+        opts.chunk_nodes,
+        PreflightOpts {
+            host_limit_bytes: (opts.flags & TG_IMPORT_HOST_LIMIT != 0)
+                .then_some(opts.host_limit_bytes),
+            ..Default::default()
+        },
+    ))
+}
+
+unsafe fn import_catalog(
+    path: *const c_char,
+    format: &str,
+    opts: *const TgCatalogOptions,
+    out_graph: *mut *mut TgGraph,
+) -> Result<(), Error> {
+    if out_graph.is_null() {
+        return Err(Error::InvalidArgument("null out_graph".into()));
+    }
+    unsafe {
+        *out_graph = ptr::null_mut();
+    }
+    let path = Path::new(unsafe { cstr_to_str(path, "path")? });
+    let (mode, chunk_nodes, limits) = unsafe { catalog_options(opts)? };
+    let source = CatalogSource::from_format(format, path, chunk_nodes)?;
+    let inner = ExecutionPlanner::default().import(GraphSource::Catalog(source), mode, &limits)?;
+    unsafe {
+        *out_graph = Box::into_raw(Box::new(TgGraph { inner }));
+    }
+    Ok(())
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_import_graphar(
     root_dir: *const c_char,
+    opts: *const TgCatalogOptions,
     out_graph: *mut *mut TgGraph,
 ) -> TgStatus {
-    ffi_guard(|| {
-        if out_graph.is_null() {
-            return Err(Error::InvalidArgument("null out_graph".into()));
-        }
-        let dir = unsafe { cstr_to_str(root_dir, "root_dir")? };
-        let g = import_graphar(Path::new(dir))?;
-        unsafe {
-            *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
-        }
-        Ok(())
-    })
+    ffi_guard(|| unsafe { import_catalog(root_dir, "graphar", opts, out_graph) })
 }
 
-/// Import an existing graph via OS `mmap` from 64-byte aligned Arrow IPC files.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_import_ipc_mmap(
+pub unsafe extern "C" fn tg_import_ipc(
     ipc_path: *const c_char,
+    opts: *const TgCatalogOptions,
     out_graph: *mut *mut TgGraph,
 ) -> TgStatus {
+    ffi_guard(|| unsafe { import_catalog(ipc_path, "ipc", opts, out_graph) })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_preflight_catalog_json(
+    path: *const c_char,
+    format: *const c_char,
+    opts: *const TgCatalogOptions,
+    out_json: *mut *mut c_char,
+) -> TgStatus {
     ffi_guard(|| {
-        if out_graph.is_null() {
-            return Err(Error::InvalidArgument("null out_graph".into()));
+        if out_json.is_null() {
+            return Err(Error::InvalidArgument("null out_json".into()));
         }
-        let path_str = unsafe { cstr_to_str(ipc_path, "ipc_path")? };
-        let g = import_ipc_mmap(Path::new(path_str))?;
         unsafe {
-            *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
+            *out_json = ptr::null_mut();
+        }
+        let path = Path::new(unsafe { cstr_to_str(path, "path")? });
+        let format = unsafe { cstr_to_str(format, "format")? };
+        let (_, chunk_nodes, limits) = unsafe { catalog_options(opts)? };
+        let source = CatalogSource::from_format(format, path, chunk_nodes)?;
+        let report = preflight_import(GraphSource::Catalog(source), &limits)?;
+        let raw = alloc_c_string(report.to_json()?)?;
+        unsafe {
+            *out_json = raw;
         }
         Ok(())
     })
 }
 
-/// Lazily mount an Apache GraphAr directory (`< 1 MB` initial RAM) for out-of-core streaming.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_scan_graphar(
-    root_dir: *const c_char,
+/// The C caller owns all columns until this synchronous import returns.
+/// Valid non-empty columns must point to initialized, aligned arrays.
+unsafe fn import_edge_columns(
+    hint: usize,
+    endpoints: [*const u32; 2],
+    weights: *const f32,
+    timestamps_ms: Option<*const i64>,
+    num_edges: usize,
+    directed: bool,
     out_graph: *mut *mut TgGraph,
-) -> TgStatus {
-    ffi_guard(|| {
-        if out_graph.is_null() {
-            return Err(Error::InvalidArgument("null out_graph".into()));
+) -> tg_core::Result<()> {
+    if out_graph.is_null() {
+        return Err(Error::InvalidArgument("null out_graph".into()));
+    }
+    unsafe {
+        *out_graph = std::ptr::null_mut();
+    }
+    unsafe fn borrow<'a, T>(ptr: *const T, len: usize) -> tg_core::Result<&'a [T]> {
+        if len == 0 {
+            return Ok(&[]);
         }
-        let dir = unsafe { cstr_to_str(root_dir, "root_dir")? };
-        let g = scan_graphar(Path::new(dir))?;
-        unsafe {
-            *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
+        if ptr.is_null() || !ptr.is_aligned() || len > isize::MAX as usize / size_of::<T>() {
+            return Err(Error::InvalidArgument(
+                "null, unaligned or oversized edge column".into(),
+            ));
         }
-        Ok(())
-    })
-}
-
-/// Lazily mount Arrow IPC graph files (`< 1 MB` initial RAM) for sliding-window out-of-core streaming.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_scan_ipc(
-    ipc_path: *const c_char,
-    chunk_nodes: usize,
-    out_graph: *mut *mut TgGraph,
-) -> TgStatus {
-    ffi_guard(|| {
-        if out_graph.is_null() {
-            return Err(Error::InvalidArgument("null out_graph".into()));
-        }
-        let path_str = unsafe { cstr_to_str(ipc_path, "ipc_path")? };
-        let g = scan_ipc(
-            Path::new(path_str),
-            if chunk_nodes == 0 {
-                250_000
+        Ok(unsafe { slice::from_raw_parts(ptr, len) })
+    }
+    let columns = unsafe {
+        tg_core::EdgeColumns::new(
+            borrow(endpoints[0], num_edges)?,
+            borrow(endpoints[1], num_edges)?,
+            if weights.is_null() {
+                None
             } else {
-                chunk_nodes
+                Some(borrow(weights, num_edges)?)
             },
-        )?;
-        unsafe {
-            *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
-        }
-        Ok(())
-    })
+            timestamps_ms
+                .map(|ptr| borrow(ptr, num_edges))
+                .transpose()?,
+        )?
+    };
+    let source = GraphSource::EdgeColumns {
+        num_nodes_hint: (hint != 0).then_some(hint),
+        columns,
+        directed,
+    };
+    let inner =
+        ExecutionPlanner::default().import(source, LoadMode::Full, &PreflightOpts::default())?;
+    unsafe {
+        *out_graph = Box::into_raw(Box::new(TgGraph { inner }));
+    }
+    Ok(())
 }
 
 /// Import an existing graph from in-memory `(src_ids, dst_ids, weights)` edge arrays.
@@ -756,40 +871,16 @@ pub unsafe extern "C" fn tg_import_edges(
     directed: bool,
     out_graph: *mut *mut TgGraph,
 ) -> TgStatus {
-    ffi_guard(|| {
-        if out_graph.is_null() {
-            return Err(Error::InvalidArgument("null out_graph".into()));
-        }
-        if num_edges > 0 && (src_ids.is_null() || dst_ids.is_null()) {
-            return Err(Error::InvalidArgument(
-                "null src_ids or dst_ids with non-zero num_edges".into(),
-            ));
-        }
-        let mut triples = Vec::with_capacity(num_edges);
-        if num_edges > 0 {
-            let srcs = unsafe { slice::from_raw_parts(src_ids, num_edges) };
-            let dsts = unsafe { slice::from_raw_parts(dst_ids, num_edges) };
-            if weights.is_null() {
-                for i in 0..num_edges {
-                    triples.push((srcs[i], dsts[i], 1.0_f32));
-                }
-            } else {
-                let wts = unsafe { slice::from_raw_parts(weights, num_edges) };
-                for i in 0..num_edges {
-                    triples.push((srcs[i], dsts[i], wts[i]));
-                }
-            }
-        }
-        let hint = if num_nodes_hint == 0 {
-            None
-        } else {
-            Some(num_nodes_hint)
-        };
-        let g = import_edges(hint, &triples, directed)?;
-        unsafe {
-            *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
-        }
-        Ok(())
+    ffi_guard(|| unsafe {
+        import_edge_columns(
+            num_nodes_hint,
+            [src_ids, dst_ids],
+            weights,
+            None,
+            num_edges,
+            directed,
+            out_graph,
+        )
     })
 }
 
@@ -805,85 +896,16 @@ pub unsafe extern "C" fn tg_import_temporal_edges(
     directed: bool,
     out_graph: *mut *mut TgGraph,
 ) -> TgStatus {
-    ffi_guard(|| {
-        if out_graph.is_null() {
-            return Err(Error::InvalidArgument(
-                "null out_graph in tg_import_temporal_edges".into(),
-            ));
-        }
-        if num_edges > 0 && (src_ids.is_null() || dst_ids.is_null() || timestamps_ms.is_null()) {
-            return Err(Error::InvalidArgument(
-                "null src_ids, dst_ids, or timestamps_ms with non-zero num_edges".into(),
-            ));
-        }
-        let mut quads = Vec::with_capacity(num_edges);
-        if num_edges > 0 {
-            let srcs = unsafe { slice::from_raw_parts(src_ids, num_edges) };
-            let dsts = unsafe { slice::from_raw_parts(dst_ids, num_edges) };
-            let tss = unsafe { slice::from_raw_parts(timestamps_ms, num_edges) };
-            if weights.is_null() {
-                for i in 0..num_edges {
-                    quads.push((srcs[i], dsts[i], 1.0_f32, tss[i]));
-                }
-            } else {
-                let wts = unsafe { slice::from_raw_parts(weights, num_edges) };
-                for i in 0..num_edges {
-                    quads.push((srcs[i], dsts[i], wts[i], tss[i]));
-                }
-            }
-        }
-        let hint = if num_nodes_hint == 0 {
-            None
-        } else {
-            Some(num_nodes_hint)
-        };
-        let g = import_temporal_edges(hint, &quads, directed)?;
-        unsafe {
-            *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
-        }
-        Ok(())
-    })
-}
-
-/// Import a graph from an Apache Arrow C Data Interface struct `RecordBatch` (`tg_import_arrow_batch`).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_import_arrow_batch(
-    batch_array: *mut FFI_ArrowArray,
-    batch_schema: *mut FFI_ArrowSchema,
-    src_col: *const c_char,
-    dst_col: *const c_char,
-    weight_col: *const c_char,
-    timestamp_col: *const c_char,
-    directed: bool,
-    out_graph: *mut *mut TgGraph,
-) -> TgStatus {
-    ffi_guard(|| {
-        if batch_array.is_null() || batch_schema.is_null() || out_graph.is_null() {
-            return Err(Error::InvalidArgument(
-                "null pointer in tg_import_arrow_batch".into(),
-            ));
-        }
-        let owned_arr = unsafe { ptr::replace(batch_array, FFI_ArrowArray::empty()) };
-        let schema_ref = unsafe { &*batch_schema };
-        let array_data = unsafe { from_ffi(owned_arr, schema_ref) }?;
-        let struct_arr = StructArray::from(array_data);
-        let batch = RecordBatch::from(&struct_arr);
-
-        let src_name = parse_optional_string(src_col, "src_col")?.unwrap_or_else(|| "src".into());
-        let dst_name = parse_optional_string(dst_col, "dst_col")?.unwrap_or_else(|| "dst".into());
-        let w_name = parse_optional_string(weight_col, "weight_col")?;
-        let ts_name = parse_optional_string(timestamp_col, "timestamp_col")?;
-
-        let opts = ArrowEdgeOpts::new()
-            .with_endpoints(src_name, dst_name)
-            .with_weight_col(w_name)
-            .with_timestamp_col(ts_name)
-            .with_directed(directed);
-        let g = import_arrow(&[batch], &opts)?;
-        unsafe {
-            *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
-        }
-        Ok(())
+    ffi_guard(|| unsafe {
+        import_edge_columns(
+            num_nodes_hint,
+            [src_ids, dst_ids],
+            weights,
+            Some(timestamps_ms),
+            num_edges,
+            directed,
+            out_graph,
+        )
     })
 }
 
@@ -899,28 +921,49 @@ pub unsafe extern "C" fn tg_import_csr(
     out_graph: *mut *mut TgGraph,
 ) -> TgStatus {
     ffi_guard(|| {
-        if indptr.is_null() || out_graph.is_null() {
+        if out_graph.is_null() {
             return Err(Error::InvalidArgument(
-                "null indptr or out_graph in tg_import_csr".into(),
+                "null out_graph in tg_import_csr".into(),
             ));
         }
-        if num_edges > 0 && (indices.is_null() || weights.is_null()) {
-            return Err(Error::InvalidArgument(
-                "null indices or weights with non-zero num_edges".into(),
-            ));
+        unsafe {
+            *out_graph = std::ptr::null_mut();
         }
-        let ip = unsafe { slice::from_raw_parts(indptr, indptr_len) }.to_vec();
-        let id = if num_edges == 0 {
-            Vec::new()
-        } else {
-            unsafe { slice::from_raw_parts(indices, num_edges) }.to_vec()
+        if indptr.is_null()
+            || !indptr.is_aligned()
+            || num_nodes > u32::MAX as usize
+            || num_nodes.checked_add(1) != Some(indptr_len)
+            || indptr_len > isize::MAX as usize / size_of::<i64>()
+            || num_edges > isize::MAX as usize / size_of::<u32>()
+            || (num_edges > 0
+                && (indices.is_null()
+                    || weights.is_null()
+                    || !indices.is_aligned()
+                    || !weights.is_aligned()))
+        {
+            return Err(Error::InvalidArgument("invalid CSR input arrays".into()));
+        }
+        // Borrow for this synchronous call. The planner reserves the complete
+        // graph before the first copy of any caller-owned column.
+        let source = GraphSource::Csr {
+            num_nodes,
+            indptr: unsafe { slice::from_raw_parts(indptr, indptr_len) },
+            indices: if num_edges == 0 {
+                &[]
+            } else {
+                unsafe { slice::from_raw_parts(indices, num_edges) }
+            },
+            weights: if num_edges == 0 {
+                &[]
+            } else {
+                unsafe { slice::from_raw_parts(weights, num_edges) }
+            },
         };
-        let wt = if num_edges == 0 {
-            Vec::new()
-        } else {
-            unsafe { slice::from_raw_parts(weights, num_edges) }.to_vec()
-        };
-        let g = import_csr(num_nodes, ip, id, wt)?;
+        let g = ExecutionPlanner::default().import(
+            source,
+            LoadMode::Full,
+            &PreflightOpts::default(),
+        )?;
         unsafe {
             *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
         }
@@ -979,95 +1022,39 @@ pub unsafe extern "C" fn tg_export_csv(
 // 2. LOAD FEATURES / VECTORS & BUILD GRAPHS (`tg_load_*` -> `tg_build_*`)
 // ============================================================================
 
-/// Load sparse node-feature sets from a 2-column CSV (`node_id,feat1|feat2|feat3`).
+unsafe fn read_features(
+    path: *const c_char,
+    opts: *const TgFeatureLoadOptions,
+    out: *mut *mut TgFeatureSet,
+    load: fn(&Path, &FeatureLoadOpts) -> tg_core::Result<FeatureSet>,
+) -> tg_core::Result<()> {
+    if out.is_null() {
+        return Err(Error::InvalidArgument("null out_features".into()));
+    }
+    unsafe { out.write(ptr::null_mut()) };
+    let parsed = unsafe { parse_feature_opts(opts)? };
+    let file = unsafe { cstr_to_str(path, "feature path")? };
+    let inner = load(Path::new(file), &parsed)?;
+    unsafe { out.write(Box::into_raw(Box::new(TgFeatureSet { inner }))) };
+    Ok(())
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_load_features_csv(
-    csv_path: *const c_char,
-    has_header: bool,
-    delimiter: u8,
-    item_sep: u8,
-    weighted_idf: bool,
+    path: *const c_char,
+    opts: *const TgFeatureLoadOptions,
     out_features: *mut *mut TgFeatureSet,
 ) -> TgStatus {
-    ffi_guard(|| {
-        if out_features.is_null() {
-            return Err(Error::InvalidArgument("null out_features".into()));
-        }
-        let path_str = unsafe { cstr_to_str(csv_path, "csv_path")? };
-        let delim = if delimiter == 0 { b',' } else { delimiter };
-        let sep = if item_sep == 0 { '|' } else { item_sep as char };
-        let fs = load_features_csv(Path::new(path_str), has_header, delim, sep, weighted_idf)?;
-        unsafe {
-            *out_features = Box::into_raw(Box::new(TgFeatureSet { inner: fs }));
-        }
-        Ok(())
-    })
+    ffi_guard(|| unsafe { read_features(path, opts, out_features, load_features_csv) })
 }
 
-/// Load sparse node-feature sets into memory from a CSV with explicit `node_col` and `features_col`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_load_features_csv_ex(
-    csv_path: *const c_char,
-    opts: *const TgCsvFeatureOptions,
-    out_features: *mut *mut TgFeatureSet,
-) -> TgStatus {
-    ffi_guard(|| {
-        if out_features.is_null() {
-            return Err(Error::InvalidArgument("null out_features".into()));
-        }
-        let path_str = unsafe { cstr_to_str(csv_path, "csv_path")? };
-        let parsed = unsafe { parse_csv_feature_opts(opts)? };
-        let fs = load_features_csv_with(Path::new(path_str), &parsed)?;
-        unsafe {
-            *out_features = Box::into_raw(Box::new(TgFeatureSet { inner: fs }));
-        }
-        Ok(())
-    })
-}
-
-/// Lazily shard and rarity-encode a CSV feature table onto disk tiles (`opts` may be NULL for defaults).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_scan_features_csv(
-    csv_path: *const c_char,
-    opts: *const TgCsvFeatureOptions,
-    out_features: *mut *mut TgFeatureSet,
-) -> TgStatus {
-    ffi_guard(|| {
-        if out_features.is_null() {
-            return Err(Error::InvalidArgument("null out_features".into()));
-        }
-        let path_str = unsafe { cstr_to_str(csv_path, "csv_path")? };
-        let parsed = unsafe { parse_csv_feature_opts(opts)? };
-        let fs = scan_features_csv_with(Path::new(path_str), &parsed)?;
-        unsafe {
-            *out_features = Box::into_raw(Box::new(TgFeatureSet { inner: fs }));
-        }
-        Ok(())
-    })
-}
-
-/// Load sparse node-feature sets from a Parquet file.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_load_features_parquet(
-    parquet_path: *const c_char,
-    node_col: *const c_char,
-    features_col: *const c_char,
-    weighted_idf: bool,
+    path: *const c_char,
+    opts: *const TgFeatureLoadOptions,
     out_features: *mut *mut TgFeatureSet,
 ) -> TgStatus {
-    ffi_guard(|| {
-        if out_features.is_null() {
-            return Err(Error::InvalidArgument("null out_features".into()));
-        }
-        let path_str = unsafe { cstr_to_str(parquet_path, "parquet_path")? };
-        let node_c = unsafe { cstr_to_str(node_col, "node_col")? };
-        let feat_c = unsafe { cstr_to_str(features_col, "features_col")? };
-        let fs = load_features_parquet(Path::new(path_str), node_c, feat_c, weighted_idf)?;
-        unsafe {
-            *out_features = Box::into_raw(Box::new(TgFeatureSet { inner: fs }));
-        }
-        Ok(())
-    })
+    ffi_guard(|| unsafe { read_features(path, opts, out_features, load_features_parquet) })
 }
 
 /// Encode pre-tokenized integer CSR feature sets into a rarity-ordered [`TgFeatureSet`].
@@ -1126,7 +1113,7 @@ pub unsafe extern "C" fn tg_features_dimensions(
     })
 }
 
-/// Query whether a [`TgFeatureSet`] streams Arrow IPC shards on demand from disk (`tg_scan_features_csv`).
+/// Query whether a [`TgFeatureSet`] streams Arrow IPC shards on demand from disk.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_features_is_disk_scanned(
     features: *const TgFeatureSet,
@@ -1196,114 +1183,6 @@ pub unsafe extern "C" fn tg_vectors_free(vectors: *mut TgVectorSet) {
     }));
 }
 
-/// Build an exact Top-K Jaccard similarity graph via lossless PPJoin rarity prefix filtering.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_build_jaccard(
-    features: *const TgFeatureSet,
-    top_k: usize,
-    threshold_tau: f32,
-    out_dir: *const c_char,
-    engine: TgEngine,
-    out_graph: *mut *mut TgGraph,
-) -> TgStatus {
-    ffi_guard(|| {
-        if features.is_null() || out_graph.is_null() {
-            return Err(Error::InvalidArgument(
-                "null pointer in tg_build_jaccard".into(),
-            ));
-        }
-        let fs = unsafe { &(*features).inner };
-        let mut opts = BuildOpts::new(top_k, threshold_tau);
-        opts.out_dir = parse_optional_path(out_dir, "out_dir")?;
-        let g = fs.build_jaccard_on(&opts, resolve_c_engine(engine)?)?;
-        unsafe {
-            *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
-        }
-        Ok(())
-    })
-}
-
-/// Build an approximate Top-K similarity graph via 64-byte DOPH 4-bit MinHash signatures.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_build_minhash(
-    features: *const TgFeatureSet,
-    top_k: usize,
-    threshold_tau: f32,
-    out_dir: *const c_char,
-    engine: TgEngine,
-    out_graph: *mut *mut TgGraph,
-) -> TgStatus {
-    ffi_guard(|| {
-        if features.is_null() || out_graph.is_null() {
-            return Err(Error::InvalidArgument(
-                "null pointer in tg_build_minhash".into(),
-            ));
-        }
-        let fs = unsafe { &(*features).inner };
-        let mut opts = BuildOpts::new(top_k, threshold_tau);
-        opts.out_dir = parse_optional_path(out_dir, "out_dir")?;
-        let g = fs.build_minhash_on(&opts, resolve_c_engine(engine)?)?;
-        unsafe {
-            *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
-        }
-        Ok(())
-    })
-}
-
-/// Build a Top-K Cosine KNN similarity graph from dense embeddings.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_build_cosine_knn(
-    vectors: *const TgVectorSet,
-    top_k: usize,
-    threshold_tau: f32,
-    out_dir: *const c_char,
-    engine: TgEngine,
-    out_graph: *mut *mut TgGraph,
-) -> TgStatus {
-    ffi_guard(|| {
-        if vectors.is_null() || out_graph.is_null() {
-            return Err(Error::InvalidArgument(
-                "null pointer in tg_build_cosine_knn".into(),
-            ));
-        }
-        let vs = unsafe { &(*vectors).inner };
-        let mut opts = BuildOpts::new(top_k, threshold_tau);
-        opts.out_dir = parse_optional_path(out_dir, "out_dir")?;
-        let g = vs.build_cosine_knn_on(&opts, resolve_c_engine(engine)?)?;
-        unsafe {
-            *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
-        }
-        Ok(())
-    })
-}
-
-/// Build a half-precision (`f16` packed storage, `f32` dot accumulation) Top-K Cosine KNN graph (`tg_build_cosine_knn_f16`).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_build_cosine_knn_f16(
-    vectors: *const TgVectorSet,
-    top_k: usize,
-    threshold_tau: f32,
-    out_dir: *const c_char,
-    engine: TgEngine,
-    out_graph: *mut *mut TgGraph,
-) -> TgStatus {
-    ffi_guard(|| {
-        if vectors.is_null() || out_graph.is_null() {
-            return Err(Error::InvalidArgument(
-                "null pointer in tg_build_cosine_knn_f16".into(),
-            ));
-        }
-        let vs = unsafe { &(*vectors).inner };
-        let mut opts = BuildOpts::new(top_k, threshold_tau).with_precision(VectorPrecision::F16);
-        opts.out_dir = parse_optional_path(out_dir, "out_dir")?;
-        let g = vs.build_cosine_knn_on(&opts, resolve_c_engine(engine)?)?;
-        unsafe {
-            *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
-        }
-        Ok(())
-    })
-}
-
 // ============================================================================
 // 3. ROUTINE GRAPH PROPERTIES, QUERIES, SUBGRAPHS & ZERO-COPY VIEWS
 // ============================================================================
@@ -1321,38 +1200,6 @@ pub unsafe extern "C" fn tg_graph_is_disk_scanned(
         let g = unsafe { &(*graph).inner };
         unsafe {
             *out_disk_scanned = g.is_disk_scanned();
-        }
-        Ok(())
-    })
-}
-
-/// Query basic $O(1)$ topology statistics (`num_nodes`, `num_edges`, `is_directed`, `density`) on any [`TgGraph`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_graph_stats(
-    graph: *const TgGraph,
-    out_num_nodes: *mut usize,
-    out_num_edges: *mut usize,
-    out_directed: *mut bool,
-    out_density: *mut f64,
-) -> TgStatus {
-    ffi_guard(|| {
-        if graph.is_null() {
-            return Err(Error::InvalidArgument("null graph pointer".into()));
-        }
-        let g = unsafe { &(*graph).inner };
-        unsafe {
-            if !out_num_nodes.is_null() {
-                *out_num_nodes = g.num_nodes();
-            }
-            if !out_num_edges.is_null() {
-                *out_num_edges = g.num_edges();
-            }
-            if !out_directed.is_null() {
-                *out_directed = g.is_directed();
-            }
-            if !out_density.is_null() {
-                *out_density = g.density();
-            }
         }
         Ok(())
     })
@@ -1519,121 +1366,18 @@ pub unsafe extern "C" fn tg_graph_degree_centrality(
     graph: *const TgGraph,
     weighted: bool,
     engine: TgEngine,
-    out_scores: *mut TgF32Buffer,
+    out_scores: *mut FFI_ArrowArray,
+    out_scores_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
-        if graph.is_null() || out_scores.is_null() {
+        if graph.is_null() || out_scores.is_null() || out_scores_schema.is_null() {
             return Err(Error::InvalidArgument("null pointer".into()));
         }
         let g = unsafe { &(*graph).inner };
         let scores = g.degree_centrality_on(weighted, resolve_c_engine(engine)?)?;
+        let scores_column = columns::retain(g.resource_budget(), scores)?;
         unsafe {
-            *out_scores = vec_f32_into_buf(scores);
-        }
-        Ok(())
-    })
-}
-
-/// Compute Eigenvector Centrality on [`TgGraph`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_graph_eigenvector_centrality(
-    graph: *const TgGraph,
-    max_iters: u32,
-    tol: f32,
-    engine: TgEngine,
-    out_scores: *mut TgF32Buffer,
-) -> TgStatus {
-    ffi_guard(|| {
-        if graph.is_null() || out_scores.is_null() {
-            return Err(Error::InvalidArgument("null pointer".into()));
-        }
-        let g = unsafe { &(*graph).inner };
-        let res = g.eigenvector_centrality_on(max_iters, tol, resolve_c_engine(engine)?)?;
-        unsafe {
-            *out_scores = vec_f32_into_buf(res.scores);
-        }
-        Ok(())
-    })
-}
-
-/// Compute Katz Centrality on [`TgGraph`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_graph_katz_centrality(
-    graph: *const TgGraph,
-    alpha: f32,
-    beta: f32,
-    max_iters: u32,
-    tol: f32,
-    engine: TgEngine,
-    out_scores: *mut TgF32Buffer,
-) -> TgStatus {
-    ffi_guard(|| {
-        if graph.is_null() || out_scores.is_null() {
-            return Err(Error::InvalidArgument("null pointer".into()));
-        }
-        let g = unsafe { &(*graph).inner };
-        let res = g.katz_centrality_on(alpha, beta, max_iters, tol, resolve_c_engine(engine)?)?;
-        unsafe {
-            *out_scores = vec_f32_into_buf(res.scores);
-        }
-        Ok(())
-    })
-}
-
-/// Compute PageRank on [`TgGraph`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_graph_pagerank(
-    graph: *const TgGraph,
-    alpha: f32,
-    max_iters: u32,
-    tol_l1: f32,
-    engine: TgEngine,
-    out_scores: *mut TgF32Buffer,
-) -> TgStatus {
-    ffi_guard(|| {
-        if graph.is_null() || out_scores.is_null() {
-            return Err(Error::InvalidArgument(
-                "null pointer in tg_graph_pagerank".into(),
-            ));
-        }
-        let g = unsafe { &(*graph).inner };
-        let res = g.pagerank_on(alpha, max_iters, tol_l1, resolve_c_engine(engine)?)?;
-        unsafe {
-            *out_scores = vec_f32_into_buf(res.scores);
-        }
-        Ok(())
-    })
-}
-
-/// Compute Personalized PageRank over `seeds` on [`TgGraph`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_graph_ppr(
-    graph: *const TgGraph,
-    seeds: *const u32,
-    seeds_len: usize,
-    alpha: f32,
-    max_iters: u32,
-    tol_l1: f32,
-    engine: TgEngine,
-    out_scores: *mut TgF32Buffer,
-) -> TgStatus {
-    ffi_guard(|| {
-        if graph.is_null() || seeds.is_null() || out_scores.is_null() {
-            return Err(Error::InvalidArgument(
-                "null pointer in tg_graph_ppr".into(),
-            ));
-        }
-        let g = unsafe { &(*graph).inner };
-        let seed_slice = unsafe { slice::from_raw_parts(seeds, seeds_len) };
-        let res = g.ppr_on(
-            seed_slice,
-            alpha,
-            max_iters,
-            tol_l1,
-            resolve_c_engine(engine)?,
-        )?;
-        unsafe {
-            *out_scores = vec_f32_into_buf(res.scores);
+            scores_column.publish(out_scores, out_scores_schema);
         }
         Ok(())
     })
@@ -1649,14 +1393,18 @@ pub unsafe extern "C" fn tg_features_implicit_ppr(
     max_iters: u32,
     tol_l1: f32,
     engine: TgEngine,
-    out_node_scores: *mut TgF32Buffer,
-    out_feature_scores: *mut TgF32Buffer,
+    out_node_scores: *mut FFI_ArrowArray,
+    out_node_scores_schema: *mut FFI_ArrowSchema,
+    out_feature_scores: *mut FFI_ArrowArray,
+    out_feature_scores_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
         if features.is_null()
             || seed_nodes.is_null()
             || out_node_scores.is_null()
+            || out_node_scores_schema.is_null()
             || out_feature_scores.is_null()
+            || out_feature_scores_schema.is_null()
         {
             return Err(Error::InvalidArgument(
                 "null pointer in tg_features_implicit_ppr".into(),
@@ -1665,35 +1413,11 @@ pub unsafe extern "C" fn tg_features_implicit_ppr(
         let fs = unsafe { &(*features).inner };
         let seeds = unsafe { slice::from_raw_parts(seed_nodes, seed_len) };
         let res = fs.implicit_ppr_on(seeds, alpha, max_iters, tol_l1, resolve_c_engine(engine)?)?;
+        let node_scores_column = columns::retain(tg_core::process_budget(), res.node_scores)?;
+        let feature_scores_column = columns::retain(tg_core::process_budget(), res.entity_scores)?;
         unsafe {
-            *out_node_scores = vec_f32_into_buf(res.node_scores);
-            *out_feature_scores = vec_f32_into_buf(res.entity_scores);
-        }
-        Ok(())
-    })
-}
-
-/// Compute Kleinberg `HITS` Hub & Authority scores on [`TgGraph`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_graph_hits(
-    graph: *const TgGraph,
-    max_iters: u32,
-    tol: f32,
-    engine: TgEngine,
-    out_hubs: *mut TgF32Buffer,
-    out_authorities: *mut TgF32Buffer,
-) -> TgStatus {
-    ffi_guard(|| {
-        if graph.is_null() || out_hubs.is_null() || out_authorities.is_null() {
-            return Err(Error::InvalidArgument(
-                "null pointer in tg_graph_hits".into(),
-            ));
-        }
-        let g = unsafe { &(*graph).inner };
-        let res = g.hits_on(max_iters, tol, resolve_c_engine(engine)?)?;
-        unsafe {
-            *out_hubs = vec_f32_into_buf(res.hubs);
-            *out_authorities = vec_f32_into_buf(res.authorities);
+            node_scores_column.publish(out_node_scores, out_node_scores_schema);
+            feature_scores_column.publish(out_feature_scores, out_feature_scores_schema);
         }
         Ok(())
     })
@@ -1706,10 +1430,11 @@ pub unsafe extern "C" fn tg_graph_betweenness_centrality(
     k_samples: usize,
     normalized: bool,
     engine: TgEngine,
-    out_scores: *mut TgF32Buffer,
+    out_scores: *mut FFI_ArrowArray,
+    out_scores_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
-        if graph.is_null() || out_scores.is_null() {
+        if graph.is_null() || out_scores.is_null() || out_scores_schema.is_null() {
             return Err(Error::InvalidArgument("null pointer".into()));
         }
         let g = unsafe { &(*graph).inner };
@@ -1719,8 +1444,9 @@ pub unsafe extern "C" fn tg_graph_betweenness_centrality(
             Some(k_samples)
         };
         let scores = g.betweenness_centrality_on(k_opt, normalized, resolve_c_engine(engine)?)?;
+        let scores_column = columns::retain(g.resource_budget(), scores)?;
         unsafe {
-            *out_scores = vec_f32_into_buf(scores);
+            scores_column.publish(out_scores, out_scores_schema);
         }
         Ok(())
     })
@@ -1733,10 +1459,11 @@ pub unsafe extern "C" fn tg_graph_closeness_centrality(
     k_samples: usize,
     harmonic: bool,
     engine: TgEngine,
-    out_scores: *mut TgF32Buffer,
+    out_scores: *mut FFI_ArrowArray,
+    out_scores_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
-        if graph.is_null() || out_scores.is_null() {
+        if graph.is_null() || out_scores.is_null() || out_scores_schema.is_null() {
             return Err(Error::InvalidArgument("null pointer".into()));
         }
         let g = unsafe { &(*graph).inner };
@@ -1751,31 +1478,9 @@ pub unsafe extern "C" fn tg_graph_closeness_centrality(
         } else {
             g.closeness_centrality_on(k_opt, eng)?
         };
+        let scores_column = columns::retain(g.resource_budget(), scores)?;
         unsafe {
-            *out_scores = vec_f32_into_buf(scores);
-        }
-        Ok(())
-    })
-}
-
-/// Compute Beamer Direction-Optimizing BFS hop distances from `source`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_graph_bfs(
-    graph: *const TgGraph,
-    source: u32,
-    engine: TgEngine,
-    out_hops: *mut TgU32Buffer,
-) -> TgStatus {
-    ffi_guard(|| {
-        if graph.is_null() || out_hops.is_null() {
-            return Err(Error::InvalidArgument(
-                "null pointer in tg_graph_bfs".into(),
-            ));
-        }
-        let g = unsafe { &(*graph).inner };
-        let hops = g.bfs_on(source, resolve_c_engine(engine)?)?;
-        unsafe {
-            *out_hops = vec_u32_into_buf(hops);
+            scores_column.publish(out_scores, out_scores_schema);
         }
         Ok(())
     })
@@ -1788,18 +1493,20 @@ pub unsafe extern "C" fn tg_graph_sssp(
     source: u32,
     delta: f32,
     engine: TgEngine,
-    out_distances: *mut TgF32Buffer,
+    out_distances: *mut FFI_ArrowArray,
+    out_distances_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
-        if graph.is_null() || out_distances.is_null() {
+        if graph.is_null() || out_distances.is_null() || out_distances_schema.is_null() {
             return Err(Error::InvalidArgument(
                 "null pointer in tg_graph_sssp".into(),
             ));
         }
         let g = unsafe { &(*graph).inner };
         let dist = g.sssp_on(source, delta, resolve_c_engine(engine)?)?;
+        let distances_column = dist.into_column()?;
         unsafe {
-            *out_distances = vec_f32_into_buf(dist);
+            distances_column.publish(out_distances, out_distances_schema);
         }
         Ok(())
     })
@@ -1810,18 +1517,20 @@ pub unsafe extern "C" fn tg_graph_sssp(
 pub unsafe extern "C" fn tg_graph_wcc(
     graph: *const TgGraph,
     engine: TgEngine,
-    out_components: *mut TgU32Buffer,
+    out_components: *mut FFI_ArrowArray,
+    out_components_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
-        if graph.is_null() || out_components.is_null() {
+        if graph.is_null() || out_components.is_null() || out_components_schema.is_null() {
             return Err(Error::InvalidArgument(
                 "null pointer in tg_graph_wcc".into(),
             ));
         }
         let g = unsafe { &(*graph).inner };
         let comps = g.wcc_on(resolve_c_engine(engine)?)?;
+        let components_column = comps.into_column()?;
         unsafe {
-            *out_components = vec_u32_into_buf(comps);
+            components_column.publish(out_components, out_components_schema);
         }
         Ok(())
     })
@@ -1832,18 +1541,20 @@ pub unsafe extern "C" fn tg_graph_wcc(
 pub unsafe extern "C" fn tg_graph_scc(
     graph: *const TgGraph,
     engine: TgEngine,
-    out_components: *mut TgU32Buffer,
+    out_components: *mut FFI_ArrowArray,
+    out_components_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
-        if graph.is_null() || out_components.is_null() {
+        if graph.is_null() || out_components.is_null() || out_components_schema.is_null() {
             return Err(Error::InvalidArgument(
                 "null pointer in tg_graph_scc".into(),
             ));
         }
         let g = unsafe { &(*graph).inner };
         let comps = g.scc_on(resolve_c_engine(engine)?)?;
+        let components_column = comps.into_column()?;
         unsafe {
-            *out_components = vec_u32_into_buf(comps);
+            components_column.publish(out_components, out_components_schema);
         }
         Ok(())
     })
@@ -1854,18 +1565,20 @@ pub unsafe extern "C" fn tg_graph_scc(
 pub unsafe extern "C" fn tg_graph_toposort(
     graph: *const TgGraph,
     engine: TgEngine,
-    out_order: *mut TgU32Buffer,
+    out_order: *mut FFI_ArrowArray,
+    out_order_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
-        if graph.is_null() || out_order.is_null() {
+        if graph.is_null() || out_order.is_null() || out_order_schema.is_null() {
             return Err(Error::InvalidArgument(
                 "null pointer in tg_graph_toposort".into(),
             ));
         }
         let g = unsafe { &(*graph).inner };
         let order = g.toposort_on(resolve_c_engine(engine)?)?;
+        let order_column = order.into_column()?;
         unsafe {
-            *out_order = vec_u32_into_buf(order);
+            order_column.publish(out_order, out_order_schema);
         }
         Ok(())
     })
@@ -1877,13 +1590,15 @@ pub unsafe extern "C" fn tg_graph_leiden(
     graph: *const TgGraph,
     resolution: f32,
     engine: TgEngine,
-    out_labels: *mut TgU32Buffer,
+    out_labels: *mut FFI_ArrowArray,
+    out_labels_schema: *mut FFI_ArrowSchema,
     out_num_communities: *mut usize,
     out_modularity: *mut f64,
 ) -> TgStatus {
     ffi_guard(|| {
         if graph.is_null()
             || out_labels.is_null()
+            || out_labels_schema.is_null()
             || out_num_communities.is_null()
             || out_modularity.is_null()
         {
@@ -1897,8 +1612,9 @@ pub unsafe extern "C" fn tg_graph_leiden(
             tg_runtime::QualityObjective::Modularity,
             resolve_c_engine(engine)?,
         )?;
+        let labels_column = columns::retain(g.resource_budget(), res.labels)?;
         unsafe {
-            *out_labels = vec_u32_into_buf(res.labels);
+            labels_column.publish(out_labels, out_labels_schema);
             *out_num_communities = res.num_communities;
             *out_modularity = res.modularity;
         }
@@ -1912,13 +1628,15 @@ pub unsafe extern "C" fn tg_graph_louvain(
     graph: *const TgGraph,
     resolution: f32,
     engine: TgEngine,
-    out_labels: *mut TgU32Buffer,
+    out_labels: *mut FFI_ArrowArray,
+    out_labels_schema: *mut FFI_ArrowSchema,
     out_num_communities: *mut usize,
     out_modularity: *mut f64,
 ) -> TgStatus {
     ffi_guard(|| {
         if graph.is_null()
             || out_labels.is_null()
+            || out_labels_schema.is_null()
             || out_num_communities.is_null()
             || out_modularity.is_null()
         {
@@ -1928,8 +1646,9 @@ pub unsafe extern "C" fn tg_graph_louvain(
         }
         let g = unsafe { &(*graph).inner };
         let res = g.louvain_on(resolution, resolve_c_engine(engine)?)?;
+        let labels_column = columns::retain(g.resource_budget(), res.labels)?;
         unsafe {
-            *out_labels = vec_u32_into_buf(res.labels);
+            labels_column.publish(out_labels, out_labels_schema);
             *out_num_communities = res.num_communities;
             *out_modularity = res.modularity;
         }
@@ -1943,19 +1662,25 @@ pub unsafe extern "C" fn tg_graph_lpa(
     graph: *const TgGraph,
     max_iters: u32,
     engine: TgEngine,
-    out_labels: *mut TgU32Buffer,
+    out_labels: *mut FFI_ArrowArray,
+    out_labels_schema: *mut FFI_ArrowSchema,
     out_num_communities: *mut usize,
 ) -> TgStatus {
     ffi_guard(|| {
-        if graph.is_null() || out_labels.is_null() || out_num_communities.is_null() {
+        if graph.is_null()
+            || out_labels.is_null()
+            || out_labels_schema.is_null()
+            || out_num_communities.is_null()
+        {
             return Err(Error::InvalidArgument(
                 "null pointer in tg_graph_lpa".into(),
             ));
         }
         let g = unsafe { &(*graph).inner };
         let res = g.lpa_on(max_iters, resolve_c_engine(engine)?)?;
+        let labels_column = columns::retain(g.resource_budget(), res.labels)?;
         unsafe {
-            *out_labels = vec_u32_into_buf(res.labels);
+            labels_column.publish(out_labels, out_labels_schema);
             *out_num_communities = res.num_communities;
         }
         Ok(())
@@ -1967,18 +1692,20 @@ pub unsafe extern "C" fn tg_graph_lpa(
 pub unsafe extern "C" fn tg_graph_k_core(
     graph: *const TgGraph,
     engine: TgEngine,
-    out_cores: *mut TgU32Buffer,
+    out_cores: *mut FFI_ArrowArray,
+    out_cores_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
-        if graph.is_null() || out_cores.is_null() {
+        if graph.is_null() || out_cores.is_null() || out_cores_schema.is_null() {
             return Err(Error::InvalidArgument(
                 "null pointer in tg_graph_k_core".into(),
             ));
         }
         let g = unsafe { &(*graph).inner };
         let cores = g.k_core_on(resolve_c_engine(engine)?)?;
+        let cores_column = columns::retain(g.resource_budget(), cores)?;
         unsafe {
-            *out_cores = vec_u32_into_buf(cores);
+            cores_column.publish(out_cores, out_cores_schema);
         }
         Ok(())
     })
@@ -1990,25 +1717,32 @@ pub unsafe extern "C" fn tg_graph_triangles(
     graph: *const TgGraph,
     engine: TgEngine,
     out_total_triangles: *mut u64,
-    out_per_node_triangles: *mut TgU64Buffer,
-    out_local_clustering: *mut TgF32Buffer,
+    out_per_node_triangles: *mut FFI_ArrowArray,
+    out_per_node_triangles_schema: *mut FFI_ArrowSchema,
+    out_local_clustering: *mut FFI_ArrowArray,
+    out_local_clustering_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
-        if graph.is_null() || out_total_triangles.is_null() {
+        if graph.is_null()
+            || out_total_triangles.is_null()
+            || out_per_node_triangles.is_null()
+            || out_per_node_triangles_schema.is_null()
+            || out_local_clustering.is_null()
+            || out_local_clustering_schema.is_null()
+        {
             return Err(Error::InvalidArgument(
                 "null pointer in tg_graph_triangles".into(),
             ));
         }
         let g = unsafe { &(*graph).inner };
         let res = g.triangles_on(resolve_c_engine(engine)?)?;
+        let per_node_triangles_column = res.per_node_triangles.into_column()?;
+        let local_clustering_column = res.local_clustering.into_column()?;
         unsafe {
             *out_total_triangles = res.total_triangles;
-            if !out_per_node_triangles.is_null() {
-                *out_per_node_triangles = vec_u64_into_buf(res.per_node_triangles);
-            }
-            if !out_local_clustering.is_null() {
-                *out_local_clustering = vec_f32_into_buf(res.local_clustering);
-            }
+            per_node_triangles_column
+                .publish(out_per_node_triangles, out_per_node_triangles_schema);
+            local_clustering_column.publish(out_local_clustering, out_local_clustering_schema);
         }
         Ok(())
     })
@@ -2035,20 +1769,29 @@ pub unsafe extern "C" fn tg_graph_free(graph: *mut TgGraph) {
 pub unsafe extern "C" fn tg_graph_neighbors(
     graph: *const TgGraph,
     node_id: usize,
-    out_indices: *mut TgU32Buffer,
-    out_weights: *mut TgF32Buffer,
+    out_indices: *mut FFI_ArrowArray,
+    out_indices_schema: *mut FFI_ArrowSchema,
+    out_weights: *mut FFI_ArrowArray,
+    out_weights_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
-        if graph.is_null() || out_indices.is_null() || out_weights.is_null() {
+        if graph.is_null()
+            || out_indices.is_null()
+            || out_indices_schema.is_null()
+            || out_weights.is_null()
+            || out_weights_schema.is_null()
+        {
             return Err(Error::InvalidArgument(
                 "null pointer in tg_graph_neighbors".into(),
             ));
         }
         let g = unsafe { &(*graph).inner };
         let (indices, weights) = g.neighbors(node_id)?;
+        let indices_column = columns::retain(g.resource_budget(), indices)?;
+        let weights_column = columns::retain(g.resource_budget(), weights)?;
         unsafe {
-            *out_indices = vec_u32_into_buf(indices);
-            *out_weights = vec_f32_into_buf(weights);
+            indices_column.publish(out_indices, out_indices_schema);
+            weights_column.publish(out_weights, out_weights_schema);
         }
         Ok(())
     })
@@ -2058,18 +1801,20 @@ pub unsafe extern "C" fn tg_graph_neighbors(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_degree_histogram(
     graph: *const TgGraph,
-    out_histogram: *mut TgU64Buffer,
+    out_histogram: *mut FFI_ArrowArray,
+    out_histogram_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
-        if graph.is_null() || out_histogram.is_null() {
+        if graph.is_null() || out_histogram.is_null() || out_histogram_schema.is_null() {
             return Err(Error::InvalidArgument(
                 "null pointer in tg_graph_degree_histogram".into(),
             ));
         }
         let g = unsafe { &(*graph).inner };
         let histogram = g.degree_histogram()?;
+        let histogram_column = columns::retain(g.resource_budget(), histogram)?;
         unsafe {
-            *out_histogram = vec_u64_into_buf(histogram);
+            histogram_column.publish(out_histogram, out_histogram_schema);
         }
         Ok(())
     })
@@ -2149,7 +1894,7 @@ pub unsafe extern "C" fn tg_graph_filter_edges(
     })
 }
 
-/// Minimum spanning forest as parallel `src`, `dst` and `weights` buffers (`tg_graph_mst`).
+/// Filter edges by their timestamp range.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_filter_time_window(
     graph: *const TgGraph,
@@ -2320,35 +2065,111 @@ pub unsafe extern "C" fn tg_graph_pending_delta_edges(
     })
 }
 
-/// Minimum spanning forest as parallel `src`, `dst` and `weights` buffers (`tg_graph_mst`).
+fn mst_options(
+    engine: TgEngine,
+    algorithm: *const c_char,
+) -> Result<tg_runtime::MstOptions, Error> {
+    let algorithm = if algorithm.is_null() {
+        None
+    } else {
+        Some(unsafe { cstr_to_str(algorithm, "algorithm")? }.parse()?)
+    };
+    let engine = match engine {
+        TgEngine::Default => None,
+        other => Some(resolve_c_engine(other)?),
+    };
+    Ok(tg_runtime::MstOptions { algorithm, engine })
+}
+
+/// Explain without opening an adjacency block. Release the returned JSON with tg_string_free.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_graph_mst(
+pub unsafe extern "C" fn tg_graph_explain_mst_json(
     graph: *const TgGraph,
     engine: TgEngine,
-    out_src: *mut TgU32Buffer,
-    out_dst: *mut TgU32Buffer,
-    out_weights: *mut TgF32Buffer,
+    algorithm: *const c_char,
+    out_json: *mut *mut c_char,
 ) -> TgStatus {
     ffi_guard(|| {
-        if graph.is_null() || out_src.is_null() || out_dst.is_null() || out_weights.is_null() {
+        if out_json.is_null() {
+            return Err(Error::InvalidArgument("null MST plan pointer".into()));
+        }
+        unsafe {
+            *out_json = ptr::null_mut();
+        }
+        if graph.is_null() {
+            return Err(Error::InvalidArgument("null MST graph pointer".into()));
+        }
+        let g = unsafe { &(*graph).inner };
+        let plan = g.explain_mst(mst_options(engine, algorithm)?)?;
+        unsafe {
+            *out_json = alloc_c_string(plan.to_json()?)?;
+        }
+        Ok(())
+    })
+}
+
+/// One Arrow struct with non-null src, dst and weight children. The consumer
+/// owns both top-level release callbacks, independently of the graph handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_graph_mst_run(
+    graph: *const TgGraph,
+    engine: TgEngine,
+    algorithm: *const c_char,
+    out_array: *mut FFI_ArrowArray,
+    out_schema: *mut FFI_ArrowSchema,
+    out_execution_json: *mut *mut c_char,
+) -> TgStatus {
+    ffi_guard(|| {
+        use arrow::datatypes::{DataType, Field};
+        use std::sync::Arc;
+        if !out_execution_json.is_null() {
+            unsafe {
+                *out_execution_json = ptr::null_mut();
+            }
+        }
+        if graph.is_null() || out_array.is_null() || out_schema.is_null() {
             return Err(Error::InvalidArgument(
-                "null pointer in tg_graph_mst".into(),
+                "null pointer in tg_graph_mst_run".into(),
             ));
         }
         let g = unsafe { &(*graph).inner };
-        let edges = g.mst_on(resolve_c_engine(engine)?)?;
-        let mut src = Vec::with_capacity(edges.len());
-        let mut dst = Vec::with_capacity(edges.len());
-        let mut weights = Vec::with_capacity(edges.len());
-        for (s, d, w) in edges {
-            src.push(s);
-            dst.push(d);
-            weights.push(w);
+        let edges = g.mst_with(mst_options(engine, algorithm)?)?;
+        // Interleaved Rust tuples require one column projection. Admit it
+        // while the forest is still resident, then transfer all arrays to C.
+        let budget = g.resource_budget();
+        let mut src = budget.allocate_output(edges.len())?;
+        let mut dst = budget.allocate_output(edges.len())?;
+        let mut weights = budget.allocate_output(edges.len())?;
+        for (i, &(s, d, w)) in edges.iter().enumerate() {
+            src[i] = s;
+            dst[i] = d;
+            weights[i] = w;
+        }
+        let array = StructArray::try_new(
+            vec![
+                Field::new("src", DataType::UInt32, false),
+                Field::new("dst", DataType::UInt32, false),
+                Field::new("weight", DataType::Float32, false),
+            ]
+            .into(),
+            vec![
+                Arc::new(src.into_array()),
+                Arc::new(dst.into_array()),
+                Arc::new(weights.into_array()),
+            ],
+            None,
+        )?;
+        let (array, schema) = to_ffi(&array.into_data())?;
+        // Finish fallible conversion before releasing either Arrow owner to C.
+        if !out_execution_json.is_null() {
+            let json = alloc_c_string(edges.execution.to_json()?)?;
+            unsafe {
+                *out_execution_json = json;
+            }
         }
         unsafe {
-            *out_src = vec_u32_into_buf(src);
-            *out_dst = vec_u32_into_buf(dst);
-            *out_weights = vec_f32_into_buf(weights);
+            ptr::write(out_array, array);
+            ptr::write(out_schema, schema);
         }
         Ok(())
     })
@@ -2366,10 +2187,16 @@ pub unsafe extern "C" fn tg_graph_astar(
     engine: TgEngine,
     out_found: *mut bool,
     out_distance: *mut f32,
-    out_path: *mut TgU32Buffer,
+    out_path: *mut FFI_ArrowArray,
+    out_path_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
-        if graph.is_null() || out_found.is_null() || out_distance.is_null() || out_path.is_null() {
+        if graph.is_null()
+            || out_found.is_null()
+            || out_distance.is_null()
+            || out_path.is_null()
+            || out_path_schema.is_null()
+        {
             return Err(Error::InvalidArgument(
                 "null pointer in tg_graph_astar".into(),
             ));
@@ -2377,17 +2204,15 @@ pub unsafe extern "C" fn tg_graph_astar(
         let g = unsafe { &(*graph).inner };
         let found =
             g.astar_with_heuristic_on(source, target, |_| 0.0, resolve_c_engine(engine)?)?;
-        match found {
-            Some((distance, path)) => unsafe {
-                *out_found = true;
-                *out_distance = distance;
-                *out_path = vec_u32_into_buf(path);
-            },
-            None => unsafe {
-                *out_found = false;
-                *out_distance = 0.0;
-                *out_path = vec_u32_into_buf(Vec::new());
-            },
+        let (found, distance, path) = match found {
+            Some((distance, path)) => (true, distance, path),
+            None => (false, 0., Vec::new()),
+        };
+        let path_column = columns::retain(g.resource_budget(), path)?;
+        unsafe {
+            *out_found = found;
+            *out_distance = distance;
+            path_column.publish(out_path, out_path_schema);
         }
         Ok(())
     })
@@ -2398,18 +2223,20 @@ pub unsafe extern "C" fn tg_graph_astar(
 pub unsafe extern "C" fn tg_graph_articulation_points(
     graph: *const TgGraph,
     engine: TgEngine,
-    out_points: *mut TgU32Buffer,
+    out_points: *mut FFI_ArrowArray,
+    out_points_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
-        if graph.is_null() || out_points.is_null() {
+        if graph.is_null() || out_points.is_null() || out_points_schema.is_null() {
             return Err(Error::InvalidArgument(
                 "null pointer in tg_graph_articulation_points".into(),
             ));
         }
         let g = unsafe { &(*graph).inner };
         let points = g.articulation_points_on(resolve_c_engine(engine)?)?;
+        let points_column = columns::retain(g.resource_budget(), points)?;
         unsafe {
-            *out_points = vec_u32_into_buf(points);
+            points_column.publish(out_points, out_points_schema);
         }
         Ok(())
     })
@@ -2420,26 +2247,35 @@ pub unsafe extern "C" fn tg_graph_articulation_points(
 pub unsafe extern "C" fn tg_graph_bridges(
     graph: *const TgGraph,
     engine: TgEngine,
-    out_src: *mut TgU32Buffer,
-    out_dst: *mut TgU32Buffer,
+    out_src: *mut FFI_ArrowArray,
+    out_src_schema: *mut FFI_ArrowSchema,
+    out_dst: *mut FFI_ArrowArray,
+    out_dst_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
-        if graph.is_null() || out_src.is_null() || out_dst.is_null() {
+        if graph.is_null()
+            || out_src.is_null()
+            || out_src_schema.is_null()
+            || out_dst.is_null()
+            || out_dst_schema.is_null()
+        {
             return Err(Error::InvalidArgument(
                 "null pointer in tg_graph_bridges".into(),
             ));
         }
         let g = unsafe { &(*graph).inner };
         let bridges = g.bridges_on(resolve_c_engine(engine)?)?;
-        let mut src = Vec::with_capacity(bridges.len());
-        let mut dst = Vec::with_capacity(bridges.len());
-        for (s, d) in bridges {
-            src.push(s);
-            dst.push(d);
+        let mut src = g.resource_budget().allocate_output(bridges.len())?;
+        let mut dst = g.resource_budget().allocate_output(bridges.len())?;
+        for (i, (u, v)) in bridges.into_iter().enumerate() {
+            src[i] = u;
+            dst[i] = v;
         }
+        let src_column = src.into_column()?;
+        let dst_column = dst.into_column()?;
         unsafe {
-            *out_src = vec_u32_into_buf(src);
-            *out_dst = vec_u32_into_buf(dst);
+            src_column.publish(out_src, out_src_schema);
+            dst_column.publish(out_dst, out_dst_schema);
         }
         Ok(())
     })
@@ -2451,10 +2287,11 @@ pub unsafe extern "C" fn tg_graph_harmonic_centrality(
     graph: *const TgGraph,
     k_samples: usize,
     engine: TgEngine,
-    out_scores: *mut TgF32Buffer,
+    out_scores: *mut FFI_ArrowArray,
+    out_scores_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
-        if graph.is_null() || out_scores.is_null() {
+        if graph.is_null() || out_scores.is_null() || out_scores_schema.is_null() {
             return Err(Error::InvalidArgument(
                 "null pointer in tg_graph_harmonic_centrality".into(),
             ));
@@ -2466,8 +2303,9 @@ pub unsafe extern "C" fn tg_graph_harmonic_centrality(
             Some(k_samples)
         };
         let scores = g.harmonic_centrality_on(samples, resolve_c_engine(engine)?)?;
+        let scores_column = columns::retain(g.resource_budget(), scores)?;
         unsafe {
-            *out_scores = vec_f32_into_buf(scores);
+            scores_column.publish(out_scores, out_scores_schema);
         }
         Ok(())
     })
@@ -2478,18 +2316,21 @@ pub unsafe extern "C" fn tg_graph_harmonic_centrality(
 pub unsafe extern "C" fn tg_graph_clustering_coefficient(
     graph: *const TgGraph,
     engine: TgEngine,
-    out_coefficients: *mut TgF32Buffer,
+    out_coefficients: *mut FFI_ArrowArray,
+    out_coefficients_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
-        if graph.is_null() || out_coefficients.is_null() {
+        if graph.is_null() || out_coefficients.is_null() || out_coefficients_schema.is_null() {
             return Err(Error::InvalidArgument(
                 "null pointer in tg_graph_clustering_coefficient".into(),
             ));
         }
         let g = unsafe { &(*graph).inner };
-        let result = g.triangles_on(resolve_c_engine(engine)?)?;
+        let coefficients_column = g
+            .clustering_coefficient_on(resolve_c_engine(engine)?)?
+            .into_column()?;
         unsafe {
-            *out_coefficients = vec_f32_into_buf(result.local_clustering);
+            coefficients_column.publish(out_coefficients, out_coefficients_schema);
         }
         Ok(())
     })
@@ -2604,11 +2445,18 @@ pub unsafe extern "C" fn tg_graph_layout_forceatlas2(
     iterations: u32,
     communities: *const u32,
     communities_len: usize,
-    out_x: *mut TgF32Buffer,
-    out_y: *mut TgF32Buffer,
+    out_x: *mut FFI_ArrowArray,
+    out_x_schema: *mut FFI_ArrowSchema,
+    out_y: *mut FFI_ArrowArray,
+    out_y_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
-        if graph.is_null() || out_x.is_null() || out_y.is_null() {
+        if graph.is_null()
+            || out_x.is_null()
+            || out_x_schema.is_null()
+            || out_y.is_null()
+            || out_y_schema.is_null()
+        {
             return Err(Error::InvalidArgument(
                 "null pointer in tg_graph_layout_forceatlas2".into(),
             ));
@@ -2620,9 +2468,11 @@ pub unsafe extern "C" fn tg_graph_layout_forceatlas2(
             Some(unsafe { slice::from_raw_parts(communities, communities_len) })
         };
         let layout = g.layout_forceatlas2_with(iterations, comm_slice)?;
+        let x_column = columns::retain(g.resource_budget(), layout.x)?;
+        let y_column = columns::retain(g.resource_budget(), layout.y)?;
         unsafe {
-            *out_x = vec_f32_into_buf(layout.x);
-            *out_y = vec_f32_into_buf(layout.y);
+            x_column.publish(out_x, out_x_schema);
+            y_column.publish(out_y, out_y_schema);
         }
         Ok(())
     })
@@ -2630,24 +2480,33 @@ pub unsafe extern "C" fn tg_graph_layout_forceatlas2(
 
 /// Build a [`TgGraph`] from JSON-encoded [`NodeFeatureTable`] and [`EdgeKernelSpec`] on `engine`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_build_from_kernel_json(
+pub unsafe extern "C" fn tg_build_edges_json(
     nodes_json: *const c_char,
     spec_json: *const c_char,
     engine: TgEngine,
+    out_dir: *const c_char,
+    work_dir: *const c_char,
     out_graph: *mut *mut TgGraph,
 ) -> TgStatus {
     ffi_guard(|| {
         if out_graph.is_null() {
             return Err(Error::InvalidArgument(
-                "null out_graph in tg_build_from_kernel_json".into(),
+                "null out_graph in tg_build_edges_json".into(),
             ));
         }
+        unsafe { *out_graph = std::ptr::null_mut() };
         let nodes_raw = unsafe { cstr_to_str(nodes_json, "nodes_json")? };
         let spec_raw = unsafe { cstr_to_str(spec_json, "spec_json")? };
         let nodes = NodeFeatureTable::from_json(nodes_raw)?;
         let spec = EdgeKernelSpec::from_json(spec_raw)?;
         let eng = resolve_c_engine(engine)?;
-        let g = build_from_kernel_on(&nodes, &spec, eng)?;
+        let g = ExecutionPlanner::default().build_edges(
+            &nodes,
+            &spec,
+            eng,
+            parse_optional_path(out_dir, "out_dir")?,
+            parse_optional_path(work_dir, "work_dir")?,
+        )?;
         unsafe {
             *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
         }
@@ -2696,13 +2555,14 @@ pub unsafe extern "C" fn tg_graph_propagate_json(
     graph: *const TgGraph,
     spec_json: *const c_char,
     engine: TgEngine,
-    out_states: *mut TgF32Buffer,
+    out_states: *mut FFI_ArrowArray,
+    out_states_schema: *mut FFI_ArrowSchema,
     out_channels: *mut usize,
     out_iterations: *mut u32,
     out_residual_l1: *mut f32,
 ) -> TgStatus {
     ffi_guard(|| {
-        if graph.is_null() || out_states.is_null() {
+        if graph.is_null() || out_states.is_null() || out_states_schema.is_null() {
             return Err(Error::InvalidArgument(
                 "null pointer in tg_graph_propagate_json".into(),
             ));
@@ -2715,8 +2575,9 @@ pub unsafe extern "C" fn tg_graph_propagate_json(
         let g = unsafe { &(*graph).inner };
         let eng = resolve_c_engine(engine)?;
         let res = g.propagate_on(&spec, eng)?;
+        let states_column = columns::retain(g.resource_budget(), res.states)?;
         unsafe {
-            *out_states = vec_f32_into_buf(res.states);
+            states_column.publish(out_states, out_states_schema);
             if !out_channels.is_null() {
                 *out_channels = res.channels;
             }
@@ -2777,62 +2638,6 @@ pub unsafe extern "C" fn tg_implicit_graph_create(
     })
 }
 
-/// Run $O(N \cdot D)$ zero-edge PageRank (or Personalized PageRank when `seeds_len > 0`) on [`TgImplicitGraph`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_implicit_graph_pagerank(
-    implicit_graph: *const TgImplicitGraph,
-    seeds: *const u32,
-    seeds_len: usize,
-    alpha: f32,
-    max_iters: u32,
-    tol_l1: f32,
-    out_scores: *mut TgF32Buffer,
-) -> TgStatus {
-    ffi_guard(|| {
-        if implicit_graph.is_null() || out_scores.is_null() {
-            return Err(Error::InvalidArgument(
-                "null pointer in tg_implicit_graph_pagerank".into(),
-            ));
-        }
-        let ig = unsafe { &(*implicit_graph).inner };
-        let res = if !seeds.is_null() && seeds_len > 0 {
-            let s = unsafe { slice::from_raw_parts(seeds, seeds_len) };
-            ig.ppr(s, alpha, max_iters, tol_l1)?
-        } else {
-            ig.pagerank(alpha, max_iters, tol_l1)?
-        };
-        unsafe {
-            *out_scores = vec_f32_into_buf(res.scores);
-        }
-        Ok(())
-    })
-}
-
-/// Run $O(N \cdot D)$ zero-edge HITS Hub & Authority iteration on [`TgImplicitGraph`].
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_implicit_graph_hits(
-    implicit_graph: *const TgImplicitGraph,
-    max_iters: u32,
-    tol: f32,
-    out_hubs: *mut TgF32Buffer,
-    out_authorities: *mut TgF32Buffer,
-) -> TgStatus {
-    ffi_guard(|| {
-        if implicit_graph.is_null() || out_hubs.is_null() || out_authorities.is_null() {
-            return Err(Error::InvalidArgument(
-                "null pointer in tg_implicit_graph_hits".into(),
-            ));
-        }
-        let ig = unsafe { &(*implicit_graph).inner };
-        let res = ig.hits(max_iters, tol)?;
-        unsafe {
-            *out_hubs = vec_f32_into_buf(res.hubs);
-            *out_authorities = vec_f32_into_buf(res.authorities);
-        }
-        Ok(())
-    })
-}
-
 /// Materialize the Top-$K$ explicit [`TgGraph`] from a [`TgImplicitGraph`] without $O(N^2)$ memory allocation.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_implicit_graph_materialize_topk(
@@ -2868,63 +2673,55 @@ pub unsafe extern "C" fn tg_implicit_graph_free(implicit_graph: *mut TgImplicitG
     }));
 }
 
-/// Free a [`TgF32Buffer`] returned by TideGraph FFI calls.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_f32_buffer_free(buf: TgF32Buffer) {
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        if !buf.data.is_null() && buf.cap > 0 {
-            unsafe {
-                drop(Vec::from_raw_parts(buf.data, buf.len, buf.cap));
-            }
-        }
-    }));
-}
-
-/// Free a [`TgU32Buffer`] returned by TideGraph FFI calls.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_u32_buffer_free(buf: TgU32Buffer) {
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        if !buf.data.is_null() && buf.cap > 0 {
-            unsafe {
-                drop(Vec::from_raw_parts(buf.data, buf.len, buf.cap));
-            }
-        }
-    }));
-}
-
-/// Free a [`TgU64Buffer`] returned by TideGraph FFI calls.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_u64_buffer_free(buf: TgU64Buffer) {
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        if !buf.data.is_null() && buf.cap > 0 {
-            unsafe {
-                drop(Vec::from_raw_parts(buf.data, buf.len, buf.cap));
-            }
-        }
-    }));
-}
-
-unsafe fn parse_pg_edge_opts(opts: *const TgPgEdgeOptions) -> Result<PgEdgeOpts, Error> {
+unsafe fn parse_pg_edge_opts(
+    opts: *const TgPgEdgeOptions,
+) -> Result<(PgEdgeOpts, LoadMode, PreflightOpts), Error> {
     if opts.is_null() {
-        return Ok(PgEdgeOpts::default());
+        return Ok((
+            PgEdgeOpts::default(),
+            LoadMode::Auto,
+            PreflightOpts::default(),
+        ));
     }
-    let o = unsafe { &*opts };
-    Ok(PgEdgeOpts {
-        directed: o.directed,
-        direct_node_ids: o.direct_node_ids,
-        num_nodes_hint: if o.num_nodes_hint == 0 {
-            None
-        } else {
-            Some(o.num_nodes_hint)
+    let o = unsafe {
+        checked_options(
+            opts,
+            TG_IMPORT_OPTIONS_VERSION,
+            TG_IMPORT_HOST_LIMIT | TG_IMPORT_SCRATCH_LIMIT,
+        )?
+    };
+    let mode = if o.mode.is_null() {
+        LoadMode::Auto
+    } else {
+        unsafe { cstr_to_str(o.mode, "mode")? }.parse()?
+    };
+    let limits = PreflightOpts {
+        host_limit_bytes: (o.flags & TG_IMPORT_HOST_LIMIT != 0).then_some(o.host_limit_bytes),
+        scratch_limit_bytes: (o.flags & TG_IMPORT_SCRATCH_LIMIT != 0)
+            .then_some(o.scratch_limit_bytes),
+        ..Default::default()
+    };
+    Ok((
+        PgEdgeOpts {
+            directed: o.directed,
+            direct_node_ids: o.direct_node_ids,
+            num_nodes_hint: if o.num_nodes_hint == 0 {
+                None
+            } else {
+                Some(o.num_nodes_hint)
+            },
+            nodes_query: parse_optional_string(o.nodes_query, "nodes_query")?,
+            chunk_nodes: if o.chunk_nodes == 0 {
+                65_536
+            } else {
+                o.chunk_nodes
+            },
+            cache_dir: parse_optional_path(o.cache_dir, "cache_dir")?,
+            cancellation: Default::default(),
         },
-        nodes_query: parse_optional_string(o.nodes_query, "nodes_query")?,
-        chunk_nodes: if o.chunk_nodes == 0 {
-            65_536
-        } else {
-            o.chunk_nodes
-        },
-        cache_dir: parse_optional_path(o.cache_dir, "cache_dir")?,
-    })
+        mode,
+        limits,
+    ))
 }
 
 /// Stream a single-pass linear merge of base CSR + pending delta mutations directly to Arrow IPC files.
@@ -2945,7 +2742,7 @@ pub unsafe extern "C" fn tg_graph_compact_to_ipc(
     })
 }
 
-/// Import an existing graph into memory from PostgreSQL via `COPY (<query>) TO STDOUT (FORMAT BINARY)`.
+/// Import an existing graph from PostgreSQL via `COPY (<query>) TO STDOUT (FORMAT BINARY)`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_import_pg(
     dsn: *const c_char,
@@ -2959,6 +2756,9 @@ pub unsafe extern "C" fn tg_import_pg(
                 "null out_graph in tg_import_pg".into(),
             ));
         }
+        unsafe {
+            *out_graph = ptr::null_mut();
+        }
         let dsn_s = unsafe { cstr_to_str(dsn, "dsn")? };
         let query_s = unsafe { cstr_to_str(query, "query")? };
         let g = import_pg(dsn_s, query_s, directed)?;
@@ -2969,7 +2769,7 @@ pub unsafe extern "C" fn tg_import_pg(
     })
 }
 
-/// Import an existing graph into memory from PostgreSQL with [`TgPgEdgeOptions`].
+/// Import an existing graph from PostgreSQL with [`TgPgEdgeOptions`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_import_pg_ex(
     dsn: *const c_char,
@@ -2983,10 +2783,21 @@ pub unsafe extern "C" fn tg_import_pg_ex(
                 "null out_graph in tg_import_pg_ex".into(),
             ));
         }
+        unsafe {
+            *out_graph = ptr::null_mut();
+        }
         let dsn_s = unsafe { cstr_to_str(dsn, "dsn")? };
         let query_s = unsafe { cstr_to_str(query, "query")? };
-        let pg_opts = unsafe { parse_pg_edge_opts(opts)? };
-        let g = import_pg_with(dsn_s, query_s, &pg_opts)?;
+        let (pg_opts, mode, limits) = unsafe { parse_pg_edge_opts(opts)? };
+        let g = ExecutionPlanner::default().import(
+            GraphSource::Postgres {
+                dsn: dsn_s,
+                query: query_s,
+                opts: &pg_opts,
+            },
+            mode,
+            &limits,
+        )?;
         unsafe {
             *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
         }
@@ -2994,26 +2805,37 @@ pub unsafe extern "C" fn tg_import_pg_ex(
     })
 }
 
-/// Stream a larger-than-RAM PostgreSQL edge query into an out-of-core [`TgGraph`] (`< 1 MB` RAM).
+/// Zero timeout performs a local probe without any database access.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_scan_pg(
+pub unsafe extern "C" fn tg_preflight_pg_json(
     dsn: *const c_char,
     query: *const c_char,
     opts: *const TgPgEdgeOptions,
-    out_graph: *mut *mut TgGraph,
+    explain_timeout_ms: u32,
+    out_json: *mut *mut c_char,
 ) -> TgStatus {
     ffi_guard(|| {
-        if out_graph.is_null() {
-            return Err(Error::InvalidArgument(
-                "null out_graph in tg_scan_pg".into(),
-            ));
+        if out_json.is_null() {
+            return Err(Error::InvalidArgument("null out_json".into()));
         }
-        let dsn_s = unsafe { cstr_to_str(dsn, "dsn")? };
-        let query_s = unsafe { cstr_to_str(query, "query")? };
-        let pg_opts = unsafe { parse_pg_edge_opts(opts)? };
-        let g = scan_pg_with(dsn_s, query_s, &pg_opts)?;
         unsafe {
-            *out_graph = Box::into_raw(Box::new(TgGraph { inner: g }));
+            *out_json = ptr::null_mut();
+        }
+        let dsn = unsafe { cstr_to_str(dsn, "dsn")? };
+        let query = unsafe { cstr_to_str(query, "query")? };
+        let (pg_opts, _, mut limits) = unsafe { parse_pg_edge_opts(opts)? };
+        limits.pg_plan_timeout_ms = (explain_timeout_ms != 0).then_some(explain_timeout_ms);
+        let report = preflight_import(
+            GraphSource::Postgres {
+                dsn,
+                query,
+                opts: &pg_opts,
+            },
+            &limits,
+        )?;
+        let raw = alloc_c_string(report.to_json()?)?;
+        unsafe {
+            *out_json = raw;
         }
         Ok(())
     })
@@ -3185,53 +3007,6 @@ pub extern "C" fn tg_has_object_store_backend() -> bool {
     catch_unwind(has_object_store_backend).unwrap_or(false)
 }
 
-fn decode_optional_hex_mask(hex_opt: Option<&str>) -> Result<Option<Vec<u8>>, Error> {
-    let Some(raw) = hex_opt else {
-        return Ok(None);
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    if trimmed.len() % 2 != 0 {
-        return Err(Error::InvalidArgument(
-            "roaring_mask_hex must have even length".into(),
-        ));
-    }
-    let mut out = Vec::with_capacity(trimmed.len() / 2);
-    for pair in trimmed.as_bytes().chunks_exact(2) {
-        let hi = (pair[0] as char).to_digit(16).ok_or_else(|| {
-            Error::InvalidArgument("invalid hex digit in roaring_mask_hex".into())
-        })?;
-        let lo = (pair[1] as char).to_digit(16).ok_or_else(|| {
-            Error::InvalidArgument("invalid hex digit in roaring_mask_hex".into())
-        })?;
-        out.push(((hi << 4) | lo) as u8);
-    }
-    Ok(Some(out))
-}
-
-fn parse_causal_order_str(
-    raw: Option<&str>,
-    default_order: CausalTimeOrder,
-) -> Result<CausalTimeOrder, Error> {
-    let Some(s) = raw else {
-        return Ok(default_order);
-    };
-    match s.trim().to_ascii_lowercase().as_str() {
-        "" => Ok(default_order),
-        "none" => Ok(CausalTimeOrder::None),
-        "non_decreasing" | "nondecreasing" | "gte" => Ok(CausalTimeOrder::NonDecreasing),
-        "strictly_increasing" | "strictlyincreasing" | "gt" => {
-            Ok(CausalTimeOrder::StrictlyIncreasing)
-        }
-        other => Err(Error::InvalidArgument(format!(
-            "invalid causal time order '{}' (expected none, non_decreasing, or strictly_increasing)",
-            other
-        ))),
-    }
-}
-
 /// Import an Apache GraphAr `gar/v1` graph directly from an `object_store` URI (`--features object-store`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_import_graphar_uri(
@@ -3393,194 +3168,6 @@ pub unsafe extern "C" fn tg_graph_set_node_types(
     })
 }
 
-/// Execute anti-context-explosion `ContextSubgraph` retrieval from JSON options, returning
-/// JSON `{ "nodes": [...], "edges": [...] }` (freed via `tg_string_free`) and/or induced `TgGraph`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_graph_context_subgraph_json(
-    graph: *const TgGraph,
-    opts_json: *const c_char,
-    out_result_json: *mut *mut c_char,
-    out_subgraph: *mut *mut TgGraph,
-) -> TgStatus {
-    #[derive(serde::Deserialize)]
-    struct JsonOpts {
-        anchors: Vec<(u32, f32)>,
-        #[serde(default)]
-        alpha: Option<f32>,
-        #[serde(default)]
-        eps: Option<f32>,
-        #[serde(default)]
-        degree_penalty: Option<f32>,
-        #[serde(default)]
-        reverse_weight_scale: Option<f32>,
-        #[serde(default)]
-        max_nodes: Option<usize>,
-        #[serde(default)]
-        max_edges: Option<usize>,
-        #[serde(default)]
-        max_hops: Option<usize>,
-        #[serde(default)]
-        bridge_anchors: Option<bool>,
-        #[serde(default)]
-        node_type_mask: Option<u64>,
-        #[serde(default)]
-        edge_type_mask: Option<u64>,
-        #[serde(default)]
-        roaring_mask_hex: Option<String>,
-        #[serde(default)]
-        time_half_life_ms: Option<i64>,
-        #[serde(default)]
-        reference_ts_ms: Option<i64>,
-        #[serde(default)]
-        time_window_ms: Option<(i64, i64)>,
-        #[serde(default)]
-        causal_order: Option<String>,
-        #[serde(default)]
-        max_hop_lag_ms: Option<i64>,
-    }
-
-    ffi_guard(|| {
-        if graph.is_null() || (out_result_json.is_null() && out_subgraph.is_null()) {
-            return Err(Error::InvalidArgument(
-                "null pointer in tg_graph_context_subgraph_json".into(),
-            ));
-        }
-        let raw_s = unsafe { cstr_to_str(opts_json, "opts_json")? };
-        let parsed: JsonOpts = serde_json::from_str(raw_s).map_err(|e| {
-            Error::InvalidArgument(format!("invalid ContextSubgraph JSON options: {}", e))
-        })?;
-        let def = ContextSubgraphOpts::default();
-        let opts = ContextSubgraphOpts {
-            anchors: parsed.anchors,
-            alpha: parsed.alpha.unwrap_or(def.alpha),
-            eps: parsed.eps.unwrap_or(def.eps),
-            degree_penalty: parsed.degree_penalty.unwrap_or(def.degree_penalty),
-            reverse_weight_scale: parsed
-                .reverse_weight_scale
-                .unwrap_or(def.reverse_weight_scale),
-            max_nodes: parsed.max_nodes.unwrap_or(def.max_nodes),
-            max_edges: parsed.max_edges.unwrap_or(def.max_edges),
-            max_hops: parsed.max_hops.unwrap_or(def.max_hops),
-            bridge_anchors: parsed.bridge_anchors.unwrap_or(def.bridge_anchors),
-            node_type_mask: parsed.node_type_mask.unwrap_or(0),
-            edge_type_mask: parsed.edge_type_mask.unwrap_or(0),
-            roaring_mask: decode_optional_hex_mask(parsed.roaring_mask_hex.as_deref())?,
-            time_half_life_ms: parsed.time_half_life_ms,
-            reference_ts_ms: parsed.reference_ts_ms,
-            time_window_ms: parsed.time_window_ms,
-            causal_order: parse_causal_order_str(
-                parsed.causal_order.as_deref(),
-                CausalTimeOrder::None,
-            )?,
-            max_hop_lag_ms: parsed.max_hop_lag_ms,
-        };
-
-        let g = unsafe { &(*graph).inner };
-        let res = g.context_subgraph(&opts)?;
-        if !out_result_json.is_null() {
-            let payload = serde_json::json!({
-                "nodes": res.nodes,
-                "edges": res.edges,
-            })
-            .to_string();
-            let cstr = CString::new(payload)
-                .map_err(|_| Error::Internal("NUL byte in ContextSubgraph JSON".into()))?;
-            unsafe {
-                *out_result_json = cstr.into_raw();
-            }
-        }
-        if !out_subgraph.is_null() {
-            unsafe {
-                *out_subgraph = Box::into_raw(Box::new(TgGraph {
-                    inner: res.subgraph,
-                }));
-            }
-        }
-        Ok(())
-    })
-}
-
-/// Execute cross-hop monotonic temporal `CausalSubgraph` retrieval from JSON options, returning
-/// JSON `{ "nodes": [...], "edges": [...] }` (freed via `tg_string_free`) and/or induced `TgGraph`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_graph_causal_subgraph_json(
-    graph: *const TgGraph,
-    opts_json: *const c_char,
-    out_result_json: *mut *mut c_char,
-    out_subgraph: *mut *mut TgGraph,
-) -> TgStatus {
-    #[derive(serde::Deserialize)]
-    struct JsonOpts {
-        seeds: Vec<(u32, Option<i64>)>,
-        #[serde(default)]
-        max_hops: Option<usize>,
-        #[serde(default)]
-        max_nodes: Option<usize>,
-        #[serde(default)]
-        max_edges: Option<usize>,
-        #[serde(default)]
-        order: Option<String>,
-        #[serde(default)]
-        time_window_ms: Option<(i64, i64)>,
-        #[serde(default)]
-        max_hop_lag_ms: Option<i64>,
-        #[serde(default)]
-        node_type_mask: Option<u64>,
-        #[serde(default)]
-        edge_type_mask: Option<u64>,
-        #[serde(default)]
-        roaring_mask_hex: Option<String>,
-    }
-
-    ffi_guard(|| {
-        if graph.is_null() || (out_result_json.is_null() && out_subgraph.is_null()) {
-            return Err(Error::InvalidArgument(
-                "null pointer in tg_graph_causal_subgraph_json".into(),
-            ));
-        }
-        let raw_s = unsafe { cstr_to_str(opts_json, "opts_json")? };
-        let parsed: JsonOpts = serde_json::from_str(raw_s).map_err(|e| {
-            Error::InvalidArgument(format!("invalid CausalSubgraph JSON options: {}", e))
-        })?;
-        let def = CausalSubgraphOpts::default();
-        let opts = CausalSubgraphOpts {
-            seeds: parsed.seeds,
-            max_hops: parsed.max_hops.unwrap_or(def.max_hops),
-            max_nodes: parsed.max_nodes.unwrap_or(def.max_nodes),
-            max_edges: parsed.max_edges.unwrap_or(def.max_edges),
-            order: parse_causal_order_str(parsed.order.as_deref(), CausalTimeOrder::NonDecreasing)?,
-            time_window_ms: parsed.time_window_ms,
-            max_hop_lag_ms: parsed.max_hop_lag_ms,
-            node_type_mask: parsed.node_type_mask.unwrap_or(0),
-            edge_type_mask: parsed.edge_type_mask.unwrap_or(0),
-            roaring_mask: decode_optional_hex_mask(parsed.roaring_mask_hex.as_deref())?,
-        };
-
-        let g = unsafe { &(*graph).inner };
-        let res = g.causal_subgraph(&opts)?;
-        if !out_result_json.is_null() {
-            let payload = serde_json::json!({
-                "nodes": res.nodes,
-                "edges": res.edges,
-            })
-            .to_string();
-            let cstr = CString::new(payload)
-                .map_err(|_| Error::Internal("NUL byte in CausalSubgraph JSON".into()))?;
-            unsafe {
-                *out_result_json = cstr.into_raw();
-            }
-        }
-        if !out_subgraph.is_null() {
-            unsafe {
-                *out_subgraph = Box::into_raw(Box::new(TgGraph {
-                    inner: res.subgraph,
-                }));
-            }
-        }
-        Ok(())
-    })
-}
-
 /// Serialize `u32` vertex IDs into standard portable 32-bit `RoaringBitmap` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_encode_roaring(
@@ -3612,18 +3199,24 @@ pub unsafe extern "C" fn tg_encode_roaring(
 pub unsafe extern "C" fn tg_decode_roaring(
     roaring_bytes: *const u8,
     bytes_len: usize,
-    out_nodes: *mut TgU32Buffer,
+    out_nodes: *mut FFI_ArrowArray,
+    out_nodes_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
-        if out_nodes.is_null() || roaring_bytes.is_null() || bytes_len == 0 {
+        if out_nodes.is_null()
+            || out_nodes_schema.is_null()
+            || roaring_bytes.is_null()
+            || bytes_len == 0
+        {
             return Err(Error::InvalidArgument(
                 "null or empty buffer in tg_decode_roaring".into(),
             ));
         }
         let bytes = unsafe { slice::from_raw_parts(roaring_bytes, bytes_len) };
         let nodes = decode_roaring(bytes)?;
+        let nodes_column = columns::retain(tg_core::process_budget(), nodes)?;
         unsafe {
-            *out_nodes = vec_u32_into_buf(nodes);
+            nodes_column.publish(out_nodes, out_nodes_schema);
         }
         Ok(())
     })
@@ -3697,10 +3290,16 @@ pub unsafe extern "C" fn tg_graph_bfs_roaring(
     source: u32,
     roaring_bytes: *const u8,
     bytes_len: usize,
-    out_hops: *mut TgU32Buffer,
+    out_hops: *mut FFI_ArrowArray,
+    out_hops_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
-        if graph.is_null() || out_hops.is_null() || roaring_bytes.is_null() || bytes_len == 0 {
+        if graph.is_null()
+            || out_hops.is_null()
+            || out_hops_schema.is_null()
+            || roaring_bytes.is_null()
+            || bytes_len == 0
+        {
             return Err(Error::InvalidArgument(
                 "null or empty argument in tg_graph_bfs_roaring".into(),
             ));
@@ -3708,74 +3307,9 @@ pub unsafe extern "C" fn tg_graph_bfs_roaring(
         let g = unsafe { &(*graph).inner };
         let bytes = unsafe { slice::from_raw_parts(roaring_bytes, bytes_len) };
         let hops = g.bfs_roaring(source, bytes)?;
+        let hops_column = columns::retain(g.resource_budget(), hops)?;
         unsafe {
-            *out_hops = vec_u32_into_buf(hops);
-        }
-        Ok(())
-    })
-}
-
-/// Zero-copy PageRank restricted strictly to vertices in `roaring_bytes` (`0.0` outside).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_graph_pagerank_roaring(
-    graph: *const TgGraph,
-    alpha: f32,
-    max_iters: u32,
-    tol_l1: f32,
-    roaring_bytes: *const u8,
-    bytes_len: usize,
-    out_scores: *mut TgF32Buffer,
-) -> TgStatus {
-    ffi_guard(|| {
-        if graph.is_null() || out_scores.is_null() || roaring_bytes.is_null() || bytes_len == 0 {
-            return Err(Error::InvalidArgument(
-                "null or empty argument in tg_graph_pagerank_roaring".into(),
-            ));
-        }
-        let g = unsafe { &(*graph).inner };
-        let bytes = unsafe { slice::from_raw_parts(roaring_bytes, bytes_len) };
-        let res = g.pagerank_roaring(alpha, max_iters, tol_l1, bytes)?;
-        unsafe {
-            *out_scores = vec_f32_into_buf(res.scores);
-        }
-        Ok(())
-    })
-}
-
-/// Zero-copy Personalized PageRank restricted strictly to vertices in `roaring_bytes`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tg_graph_ppr_roaring(
-    graph: *const TgGraph,
-    seeds: *const u32,
-    seeds_len: usize,
-    alpha: f32,
-    max_iters: u32,
-    tol_l1: f32,
-    roaring_bytes: *const u8,
-    bytes_len: usize,
-    out_scores: *mut TgF32Buffer,
-) -> TgStatus {
-    ffi_guard(|| {
-        if graph.is_null()
-            || out_scores.is_null()
-            || roaring_bytes.is_null()
-            || bytes_len == 0
-            || (seeds.is_null() && seeds_len > 0)
-        {
-            return Err(Error::InvalidArgument(
-                "null or empty argument in tg_graph_ppr_roaring".into(),
-            ));
-        }
-        let g = unsafe { &(*graph).inner };
-        let seed_slice = if seeds_len == 0 {
-            &[][..]
-        } else {
-            unsafe { slice::from_raw_parts(seeds, seeds_len) }
-        };
-        let bytes = unsafe { slice::from_raw_parts(roaring_bytes, bytes_len) };
-        let res = g.ppr_roaring(seed_slice, alpha, max_iters, tol_l1, bytes)?;
-        unsafe {
-            *out_scores = vec_f32_into_buf(res.scores);
+            hops_column.publish(out_hops, out_hops_schema);
         }
         Ok(())
     })
@@ -3788,12 +3322,18 @@ pub unsafe extern "C" fn tg_graph_leiden_roaring(
     resolution: f32,
     roaring_bytes: *const u8,
     bytes_len: usize,
-    out_labels: *mut TgU32Buffer,
+    out_labels: *mut FFI_ArrowArray,
+    out_labels_schema: *mut FFI_ArrowSchema,
     out_num_communities: *mut usize,
     out_modularity: *mut f64,
 ) -> TgStatus {
     ffi_guard(|| {
-        if graph.is_null() || out_labels.is_null() || roaring_bytes.is_null() || bytes_len == 0 {
+        if graph.is_null()
+            || out_labels.is_null()
+            || out_labels_schema.is_null()
+            || roaring_bytes.is_null()
+            || bytes_len == 0
+        {
             return Err(Error::InvalidArgument(
                 "null or empty argument in tg_graph_leiden_roaring".into(),
             ));
@@ -3801,6 +3341,7 @@ pub unsafe extern "C" fn tg_graph_leiden_roaring(
         let g = unsafe { &(*graph).inner };
         let bytes = unsafe { slice::from_raw_parts(roaring_bytes, bytes_len) };
         let res = g.leiden_roaring(resolution, bytes)?;
+        let labels_column = columns::retain(g.resource_budget(), res.labels)?;
         unsafe {
             if !out_num_communities.is_null() {
                 *out_num_communities = res.num_communities;
@@ -3808,7 +3349,7 @@ pub unsafe extern "C" fn tg_graph_leiden_roaring(
             if !out_modularity.is_null() {
                 *out_modularity = res.modularity;
             }
-            *out_labels = vec_u32_into_buf(res.labels);
+            labels_column.publish(out_labels, out_labels_schema);
         }
         Ok(())
     })
@@ -3853,10 +3394,15 @@ pub unsafe extern "C" fn tg_meta_intern_nodes(
     store: *const TgMetaStore,
     keys: *const *const c_char,
     keys_len: usize,
-    out_ids: *mut TgU32Buffer,
+    out_ids: *mut FFI_ArrowArray,
+    out_ids_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
-        if store.is_null() || out_ids.is_null() || (keys.is_null() && keys_len > 0) {
+        if store.is_null()
+            || out_ids.is_null()
+            || out_ids_schema.is_null()
+            || (keys.is_null() && keys_len > 0)
+        {
             return Err(Error::InvalidArgument(
                 "null pointer in tg_meta_intern_nodes".into(),
             ));
@@ -3870,8 +3416,9 @@ pub unsafe extern "C" fn tg_meta_intern_nodes(
             }
         }
         let ids = s.intern_nodes(&refs)?;
+        let ids_column = columns::retain(tg_core::process_budget(), ids)?;
         unsafe {
-            *out_ids = vec_u32_into_buf(ids);
+            ids_column.publish(out_ids, out_ids_schema);
         }
         Ok(())
     })
@@ -4021,10 +3568,15 @@ pub unsafe extern "C" fn tg_meta_intern_space_nodes(
     space_id: *const c_char,
     keys: *const *const c_char,
     keys_len: usize,
-    out_ids: *mut TgU32Buffer,
+    out_ids: *mut FFI_ArrowArray,
+    out_ids_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
-        if store.is_null() || out_ids.is_null() || (keys_len > 0 && keys.is_null()) {
+        if store.is_null()
+            || out_ids.is_null()
+            || out_ids_schema.is_null()
+            || (keys_len > 0 && keys.is_null())
+        {
             return Err(Error::InvalidArgument(
                 "null pointer in tg_meta_intern_space_nodes".into(),
             ));
@@ -4039,8 +3591,9 @@ pub unsafe extern "C" fn tg_meta_intern_space_nodes(
             }
         }
         let ids = s.intern_space_nodes(sid, &refs)?;
+        let ids_column = columns::retain(tg_core::process_budget(), ids)?;
         unsafe {
-            *out_ids = vec_u32_into_buf(ids);
+            ids_column.publish(out_ids, out_ids_schema);
         }
         Ok(())
     })
@@ -4108,14 +3661,18 @@ pub unsafe extern "C" fn tg_graph_bellman_ford(
     source: u32,
     engine: TgEngine,
     out_has_negative_cycle: *mut bool,
-    out_distances: *mut TgF32Buffer,
-    out_predecessors: *mut TgU32Buffer,
+    out_distances: *mut FFI_ArrowArray,
+    out_distances_schema: *mut FFI_ArrowSchema,
+    out_predecessors: *mut FFI_ArrowArray,
+    out_predecessors_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
         if graph.is_null()
             || out_has_negative_cycle.is_null()
             || out_distances.is_null()
+            || out_distances_schema.is_null()
             || out_predecessors.is_null()
+            || out_predecessors_schema.is_null()
         {
             return Err(Error::InvalidArgument(
                 "null pointer in tg_graph_bellman_ford".into(),
@@ -4124,10 +3681,12 @@ pub unsafe extern "C" fn tg_graph_bellman_ford(
         let g = unsafe { &(*graph).inner };
         let eng = resolve_c_engine(engine)?;
         let res = g.bellman_ford_on(source, eng)?;
+        let distances_column = columns::retain(g.resource_budget(), res.distances)?;
+        let predecessors_column = columns::retain(g.resource_budget(), res.predecessors)?;
         unsafe {
             *out_has_negative_cycle = res.has_negative_cycle;
-            *out_distances = vec_f32_into_buf(res.distances);
-            *out_predecessors = vec_u32_into_buf(res.predecessors);
+            distances_column.publish(out_distances, out_distances_schema);
+            predecessors_column.publish(out_predecessors, out_predecessors_schema);
         }
         Ok(())
     })
@@ -4141,15 +3700,21 @@ pub unsafe extern "C" fn tg_graph_k_shortest_paths(
     target: u32,
     k: usize,
     engine: TgEngine,
-    out_distances: *mut TgF32Buffer,
-    out_path_offsets: *mut TgU32Buffer,
-    out_path_nodes: *mut TgU32Buffer,
+    out_distances: *mut FFI_ArrowArray,
+    out_distances_schema: *mut FFI_ArrowSchema,
+    out_path_offsets: *mut FFI_ArrowArray,
+    out_path_offsets_schema: *mut FFI_ArrowSchema,
+    out_path_nodes: *mut FFI_ArrowArray,
+    out_path_nodes_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
         if graph.is_null()
             || out_distances.is_null()
+            || out_distances_schema.is_null()
             || out_path_offsets.is_null()
+            || out_path_offsets_schema.is_null()
             || out_path_nodes.is_null()
+            || out_path_nodes_schema.is_null()
         {
             return Err(Error::InvalidArgument(
                 "null pointer in tg_graph_k_shortest_paths".into(),
@@ -4158,20 +3723,32 @@ pub unsafe extern "C" fn tg_graph_k_shortest_paths(
         let g = unsafe { &(*graph).inner };
         let eng = resolve_c_engine(engine)?;
         let paths = g.k_shortest_paths_on(source, target, k, eng)?;
-        let mut distances = Vec::with_capacity(paths.len());
-        let mut offsets = Vec::with_capacity(paths.len() + 1);
-        let total_nodes: usize = paths.iter().map(|p| p.nodes.len()).sum();
-        let mut flat_nodes = Vec::with_capacity(total_nodes);
-        offsets.push(0_u32);
-        for p in paths {
-            distances.push(p.distance);
-            flat_nodes.extend_from_slice(&p.nodes);
-            offsets.push(flat_nodes.len() as u32);
+        let budget = g.resource_budget();
+        let overflow = || Error::InvalidArgument("path columns exceed UInt32 range".into());
+        let total_nodes = paths
+            .iter()
+            .try_fold(0u32, |count, p| {
+                count.checked_add(u32::try_from(p.nodes.len()).ok()?)
+            })
+            .ok_or_else(overflow)?;
+        let mut distances = budget.allocate_output(paths.len())?;
+        let mut indptr =
+            budget.allocate_output::<u32>(paths.len().checked_add(1).ok_or_else(overflow)?)?;
+        let mut flat_nodes = budget.allocate_output(total_nodes as usize)?;
+        for (i, p) in paths.into_iter().enumerate() {
+            distances[i] = p.distance;
+            let start = indptr[i] as usize;
+            let end = start + p.nodes.len();
+            flat_nodes[start..end].copy_from_slice(&p.nodes);
+            indptr[i + 1] = end as u32;
         }
+        let distances_column = distances.into_column()?;
+        let path_offsets_column = indptr.into_column()?;
+        let path_nodes_column = flat_nodes.into_column()?;
         unsafe {
-            *out_distances = vec_f32_into_buf(distances);
-            *out_path_offsets = vec_u32_into_buf(offsets);
-            *out_path_nodes = vec_u32_into_buf(flat_nodes);
+            distances_column.publish(out_distances, out_distances_schema);
+            path_offsets_column.publish(out_path_offsets, out_path_offsets_schema);
+            path_nodes_column.publish(out_path_nodes, out_path_nodes_schema);
         }
         Ok(())
     })
@@ -4185,10 +3762,15 @@ pub unsafe extern "C" fn tg_graph_find_cycle(
     source: u32,
     engine: TgEngine,
     out_has_cycle: *mut bool,
-    out_cycle: *mut TgU32Buffer,
+    out_cycle: *mut FFI_ArrowArray,
+    out_cycle_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
-        if graph.is_null() || out_has_cycle.is_null() || out_cycle.is_null() {
+        if graph.is_null()
+            || out_has_cycle.is_null()
+            || out_cycle.is_null()
+            || out_cycle_schema.is_null()
+        {
             return Err(Error::InvalidArgument(
                 "null pointer in tg_graph_find_cycle".into(),
             ));
@@ -4196,15 +3778,13 @@ pub unsafe extern "C" fn tg_graph_find_cycle(
         let g = unsafe { &(*graph).inner };
         let eng = resolve_c_engine(engine)?;
         let src_opt = has_source.then_some(source);
-        match g.find_cycle_on(src_opt, eng)? {
-            Some(nodes) => unsafe {
-                *out_has_cycle = true;
-                *out_cycle = vec_u32_into_buf(nodes);
-            },
-            None => unsafe {
-                *out_has_cycle = false;
-                *out_cycle = vec_u32_into_buf(Vec::new());
-            },
+        let cycle = g.find_cycle_on(src_opt, eng)?;
+        let found = cycle.is_some();
+        let nodes = cycle.unwrap_or_default();
+        let cycle_column = columns::retain(g.resource_budget(), nodes)?;
+        unsafe {
+            *out_has_cycle = found;
+            cycle_column.publish(out_cycle, out_cycle_schema);
         }
         Ok(())
     })
@@ -4218,10 +3798,15 @@ pub unsafe extern "C" fn tg_graph_max_flow(
     sink: u32,
     engine: TgEngine,
     out_max_flow: *mut f64,
-    out_source_partition: *mut TgByteBuffer,
+    out_source_partition: *mut FFI_ArrowArray,
+    out_source_partition_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
-        if graph.is_null() || out_max_flow.is_null() || out_source_partition.is_null() {
+        if graph.is_null()
+            || out_max_flow.is_null()
+            || out_source_partition.is_null()
+            || out_source_partition_schema.is_null()
+        {
             return Err(Error::InvalidArgument(
                 "null pointer in tg_graph_max_flow".into(),
             ));
@@ -4229,10 +3814,16 @@ pub unsafe extern "C" fn tg_graph_max_flow(
         let g = unsafe { &(*graph).inner };
         let eng = resolve_c_engine(engine)?;
         let res = g.max_flow_on(source, sink, eng)?;
-        let part_bytes: Vec<u8> = res.source_partition.into_iter().map(u8::from).collect();
+        let mut part = g
+            .resource_budget()
+            .allocate_output(res.source_partition.len())?;
+        for (slot, value) in part.iter_mut().zip(res.source_partition) {
+            *slot = u8::from(value);
+        }
+        let source_partition_column = part.into_column()?;
         unsafe {
             *out_max_flow = res.max_flow;
-            *out_source_partition = vec_u8_into_buf(part_bytes);
+            source_partition_column.publish(out_source_partition, out_source_partition_schema);
         }
         Ok(())
     })
@@ -4244,16 +3835,22 @@ pub unsafe extern "C" fn tg_graph_k_truss(
     graph: *const TgGraph,
     engine: TgEngine,
     out_max_truss: *mut u32,
-    out_src: *mut TgU32Buffer,
-    out_dst: *mut TgU32Buffer,
-    out_trussness: *mut TgU32Buffer,
+    out_src: *mut FFI_ArrowArray,
+    out_src_schema: *mut FFI_ArrowSchema,
+    out_dst: *mut FFI_ArrowArray,
+    out_dst_schema: *mut FFI_ArrowSchema,
+    out_trussness: *mut FFI_ArrowArray,
+    out_trussness_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
         if graph.is_null()
             || out_max_truss.is_null()
             || out_src.is_null()
+            || out_src_schema.is_null()
             || out_dst.is_null()
+            || out_dst_schema.is_null()
             || out_trussness.is_null()
+            || out_trussness_schema.is_null()
         {
             return Err(Error::InvalidArgument(
                 "null pointer in tg_graph_k_truss".into(),
@@ -4263,19 +3860,22 @@ pub unsafe extern "C" fn tg_graph_k_truss(
         let eng = resolve_c_engine(engine)?;
         let res = g.k_truss_on(eng)?;
         let m = res.edges.len();
-        let mut srcs = Vec::with_capacity(m);
-        let mut dsts = Vec::with_capacity(m);
-        let mut truss = Vec::with_capacity(m);
-        for e in res.edges {
-            srcs.push(e.src);
-            dsts.push(e.dst);
-            truss.push(e.trussness);
+        let mut src = g.resource_budget().allocate_output(m)?;
+        let mut dst = g.resource_budget().allocate_output(m)?;
+        let mut truss = g.resource_budget().allocate_output(m)?;
+        for (i, e) in res.edges.into_iter().enumerate() {
+            src[i] = e.src;
+            dst[i] = e.dst;
+            truss[i] = e.trussness;
         }
+        let src_column = src.into_column()?;
+        let dst_column = dst.into_column()?;
+        let trussness_column = truss.into_column()?;
         unsafe {
             *out_max_truss = res.max_truss;
-            *out_src = vec_u32_into_buf(srcs);
-            *out_dst = vec_u32_into_buf(dsts);
-            *out_trussness = vec_u32_into_buf(truss);
+            src_column.publish(out_src, out_src_schema);
+            dst_column.publish(out_dst, out_dst_schema);
+            trussness_column.publish(out_trussness, out_trussness_schema);
         }
         Ok(())
     })
@@ -4287,10 +3887,15 @@ pub unsafe extern "C" fn tg_graph_greedy_coloring(
     graph: *const TgGraph,
     engine: TgEngine,
     out_num_colors: *mut u32,
-    out_colors: *mut TgU32Buffer,
+    out_colors: *mut FFI_ArrowArray,
+    out_colors_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
-        if graph.is_null() || out_num_colors.is_null() || out_colors.is_null() {
+        if graph.is_null()
+            || out_num_colors.is_null()
+            || out_colors.is_null()
+            || out_colors_schema.is_null()
+        {
             return Err(Error::InvalidArgument(
                 "null pointer in tg_graph_greedy_coloring".into(),
             ));
@@ -4298,9 +3903,10 @@ pub unsafe extern "C" fn tg_graph_greedy_coloring(
         let g = unsafe { &(*graph).inner };
         let eng = resolve_c_engine(engine)?;
         let res = g.greedy_coloring_on(eng)?;
+        let colors_column = columns::retain(g.resource_budget(), res.colors)?;
         unsafe {
             *out_num_colors = res.num_colors;
-            *out_colors = vec_u32_into_buf(res.colors);
+            colors_column.publish(out_colors, out_colors_schema);
         }
         Ok(())
     })
@@ -4315,11 +3921,13 @@ pub unsafe extern "C" fn tg_graph_link_prediction(
     num_pairs: usize,
     metric: TgLinkPredictionMetric,
     engine: TgEngine,
-    out_scores: *mut TgF32Buffer,
+    out_scores: *mut FFI_ArrowArray,
+    out_scores_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
         if graph.is_null()
             || out_scores.is_null()
+            || out_scores_schema.is_null()
             || (num_pairs > 0 && (src_ids.is_null() || dst_ids.is_null()))
         {
             return Err(Error::InvalidArgument(
@@ -4337,8 +3945,9 @@ pub unsafe extern "C" fn tg_graph_link_prediction(
             s.iter().copied().zip(d.iter().copied()).collect()
         };
         let scores = g.link_prediction_on(&pairs, m, eng)?;
+        let scores_column = columns::retain(g.resource_budget(), scores)?;
         unsafe {
-            *out_scores = vec_f32_into_buf(scores);
+            scores_column.publish(out_scores, out_scores_schema);
         }
         Ok(())
     })
@@ -4351,16 +3960,22 @@ pub unsafe extern "C" fn tg_graph_max_weight_matching(
     max_cardinality: bool,
     engine: TgEngine,
     out_total_weight: *mut f64,
-    out_src: *mut TgU32Buffer,
-    out_dst: *mut TgU32Buffer,
-    out_weights: *mut TgF32Buffer,
+    out_src: *mut FFI_ArrowArray,
+    out_src_schema: *mut FFI_ArrowSchema,
+    out_dst: *mut FFI_ArrowArray,
+    out_dst_schema: *mut FFI_ArrowSchema,
+    out_weights: *mut FFI_ArrowArray,
+    out_weights_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
         if graph.is_null()
             || out_total_weight.is_null()
             || out_src.is_null()
+            || out_src_schema.is_null()
             || out_dst.is_null()
+            || out_dst_schema.is_null()
             || out_weights.is_null()
+            || out_weights_schema.is_null()
         {
             return Err(Error::InvalidArgument(
                 "null pointer in tg_graph_max_weight_matching".into(),
@@ -4369,20 +3984,13 @@ pub unsafe extern "C" fn tg_graph_max_weight_matching(
         let g = unsafe { &(*graph).inner };
         let eng = resolve_c_engine(engine)?;
         let res = g.max_weight_matching_on(max_cardinality, eng)?;
-        let m = res.pairs.len();
-        let mut srcs = Vec::with_capacity(m);
-        let mut dsts = Vec::with_capacity(m);
-        let mut wts = Vec::with_capacity(m);
-        for (u, v, w) in res.pairs {
-            srcs.push(u);
-            dsts.push(v);
-            wts.push(w);
-        }
+        let (src_column, dst_column, weights_column) =
+            columns::weighted_edges(g.resource_budget(), res.pairs)?;
         unsafe {
             *out_total_weight = res.total_weight;
-            *out_src = vec_u32_into_buf(srcs);
-            *out_dst = vec_u32_into_buf(dsts);
-            *out_weights = vec_f32_into_buf(wts);
+            src_column.publish(out_src, out_src_schema);
+            dst_column.publish(out_dst, out_dst_schema);
+            weights_column.publish(out_weights, out_weights_schema);
         }
         Ok(())
     })
@@ -4395,15 +4003,21 @@ pub unsafe extern "C" fn tg_graph_steiner_tree(
     terminals: *const u32,
     terminals_len: usize,
     engine: TgEngine,
-    out_src: *mut TgU32Buffer,
-    out_dst: *mut TgU32Buffer,
-    out_weights: *mut TgF32Buffer,
+    out_src: *mut FFI_ArrowArray,
+    out_src_schema: *mut FFI_ArrowSchema,
+    out_dst: *mut FFI_ArrowArray,
+    out_dst_schema: *mut FFI_ArrowSchema,
+    out_weights: *mut FFI_ArrowArray,
+    out_weights_schema: *mut FFI_ArrowSchema,
 ) -> TgStatus {
     ffi_guard(|| {
         if graph.is_null()
             || out_src.is_null()
+            || out_src_schema.is_null()
             || out_dst.is_null()
+            || out_dst_schema.is_null()
             || out_weights.is_null()
+            || out_weights_schema.is_null()
             || (terminals_len > 0 && terminals.is_null())
         {
             return Err(Error::InvalidArgument(
@@ -4418,19 +4032,12 @@ pub unsafe extern "C" fn tg_graph_steiner_tree(
             unsafe { slice::from_raw_parts(terminals, terminals_len) }
         };
         let edges = g.steiner_tree_on(term_slice, eng)?;
-        let m = edges.len();
-        let mut srcs = Vec::with_capacity(m);
-        let mut dsts = Vec::with_capacity(m);
-        let mut wts = Vec::with_capacity(m);
-        for (u, v, w) in edges {
-            srcs.push(u);
-            dsts.push(v);
-            wts.push(w);
-        }
+        let (src_column, dst_column, weights_column) =
+            columns::weighted_edges(g.resource_budget(), edges)?;
         unsafe {
-            *out_src = vec_u32_into_buf(srcs);
-            *out_dst = vec_u32_into_buf(dsts);
-            *out_weights = vec_f32_into_buf(wts);
+            src_column.publish(out_src, out_src_schema);
+            dst_column.publish(out_dst, out_dst_schema);
+            weights_column.publish(out_weights, out_weights_schema);
         }
         Ok(())
     })
