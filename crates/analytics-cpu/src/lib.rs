@@ -31,7 +31,8 @@ pub use community::{
 };
 pub use flow::compute_max_flow_cpu;
 pub use implicit_bi::{
-    EntityAllReduceHook, compute_implicit_ppr, compute_implicit_ppr_disk_sharded,
+    EntityAllReduceHook, ImplicitPprStats, compute_implicit_ppr, compute_implicit_ppr_disk_sharded,
+    compute_implicit_ppr_disk_sharded_with_stats, compute_implicit_ppr_with_stats,
 };
 pub use link_prediction::compute_link_prediction_cpu_rayon;
 pub use matching::compute_max_weight_matching_cpu;

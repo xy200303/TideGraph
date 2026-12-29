@@ -9,6 +9,7 @@ mod edge_counts;
 mod export_stream;
 #[cfg(feature = "gpu")]
 mod gpu_budget;
+mod implicit_ppr_workspace;
 mod learning;
 mod mst_reference;
 mod neighbor_reference;

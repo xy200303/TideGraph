@@ -5,12 +5,13 @@ use crate::graph_handle::{BuildOpts, Graph};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use tg_backend::{
-    AnalyticsOp, Engine, ImplicitPprResult, SimilarityMode, global_registry, resolve_engine,
+    AnalyticsOp, Engine, EntityAllReduceHook, ImplicitPprResult, ImplicitPprStats, SimilarityMode,
+    global_registry, resolve_engine,
 };
 use tg_core::{
-    BipartiteFeatureSet, DiskFeatureCatalog, EntityTileShard, FeatureFormat, FeatureLoadOpts,
-    LoadedFeatures, Result, encode_features_csr as core_encode_csr,
-    encode_features_slice as core_encode_slice,
+    BipartiteFeatureSet, CancellationToken, DiskFeatureCatalog, EntityTileShard, FeatureFormat,
+    FeatureLoadOpts, LoadedFeatures, ResourceBudget, Result,
+    encode_features_csr as core_encode_csr, encode_features_slice as core_encode_slice,
 };
 use tg_model::FeatureView;
 
@@ -62,6 +63,15 @@ impl FeatureSet {
         match &self.backing {
             FeatureBacking::InMemory(b) => FeatureView::InMemory(b),
             FeatureBacking::DiskSharded { catalog, .. } => FeatureView::DiskSharded(catalog),
+        }
+    }
+
+    /// Worker [`ResourceBudget`] owning this feature dataset.
+    #[inline]
+    pub fn resource_budget(&self) -> &Arc<ResourceBudget> {
+        match &self.backing {
+            FeatureBacking::InMemory(b) => b.resource_budget(),
+            FeatureBacking::DiskSharded { catalog, .. } => catalog.resource_budget(),
         }
     }
 
@@ -148,6 +158,45 @@ impl FeatureSet {
         tol_l1: f32,
         engine: Engine,
     ) -> Result<ImplicitPprResult> {
+        Ok(self
+            .implicit_ppr_with_stats(
+                seeds,
+                alpha,
+                max_iters,
+                tol_l1,
+                engine,
+                &CancellationToken::default(),
+            )?
+            .0)
+    }
+
+    /// Projection-free Personalized PageRank with explicit [`Engine`], [`CancellationToken`],
+    /// and workspace diagnostics ([`ImplicitPprStats`]).
+    pub fn implicit_ppr_with_stats(
+        &self,
+        seeds: &[u32],
+        alpha: f32,
+        max_iters: u32,
+        tol_l1: f32,
+        engine: Engine,
+        cancellation: &CancellationToken,
+    ) -> Result<(ImplicitPprResult, ImplicitPprStats)> {
+        self.implicit_ppr_with_hook(seeds, alpha, max_iters, tol_l1, engine, cancellation, None)
+    }
+
+    /// Projection-free Personalized PageRank with an optional per-round [`EntityAllReduceHook`]
+    /// callback and workspace diagnostics ([`ImplicitPprStats`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn implicit_ppr_with_hook(
+        &self,
+        seeds: &[u32],
+        alpha: f32,
+        max_iters: u32,
+        tol_l1: f32,
+        engine: Engine,
+        cancellation: &CancellationToken,
+        hook: Option<EntityAllReduceHook<'_>>,
+    ) -> Result<(ImplicitPprResult, ImplicitPprStats)> {
         ensure_builtin_backends()?;
         let fview = self.view();
         let plugin = global_registry().resolve_analytics(
@@ -157,7 +206,7 @@ impl FeatureSet {
             self.num_nodes(),
             None,
         )?;
-        plugin.implicit_ppr(&fview, seeds, alpha, max_iters, tol_l1)
+        plugin.implicit_ppr_with_stats(&fview, seeds, alpha, max_iters, tol_l1, cancellation, hook)
     }
 
     /// Build an exact Top-K Jaccard similarity [`Graph`] via lossless PPJoin rarity prefix filtering.

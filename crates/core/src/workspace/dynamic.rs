@@ -94,6 +94,92 @@ impl Workspace {
         PriorityQueue::new(&self.budget)
     }
 
+    /// Acquire a scoped host-byte reservation for bounded decode or I/O windows without
+    /// allocating a duplicate scratch `Vec`.
+    pub fn lease_bytes(&self, bytes: usize) -> Result<WorkspaceLease> {
+        self.cancellation.check()?;
+        let quota = self
+            .budget
+            .reserve_measured(&[(Resource::Host, bytes)], Headroom::measure_host)?;
+        Ok(WorkspaceLease { quota })
+    }
+
+    /// Try to acquire a scoped host-byte reservation using only currently available spare headroom,
+    /// returning `Ok(None)` without evicting clean caches when headroom is insufficient.
+    pub fn try_lease_spare_bytes(&self, bytes: usize) -> Result<Option<WorkspaceLease>> {
+        self.cancellation.check()?;
+        let mut quota = self.budget.reserve(&[])?;
+        match quota.grow_spare(&[(Resource::Host, bytes)], Headroom::measure_host) {
+            Ok(()) => Ok(Some(WorkspaceLease { quota })),
+            Err(Error::BudgetExceeded { .. }) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Try to allocate and initialize `len` elements using only currently available spare host
+    /// headroom, returning `Ok(None)` without evicting clean caches when headroom is insufficient.
+    pub fn try_alloc_spare<T: Copy>(
+        &self,
+        len: usize,
+        value: T,
+    ) -> Result<Option<WorkspaceBuffer<T>>> {
+        self.cancellation.check()?;
+        let width = size_of::<T>();
+        if len == 0 || width == 0 {
+            let mut buf = self.buffer::<T>()?;
+            if len > 0 {
+                buf.values
+                    .try_reserve_exact(len)
+                    .map_err(|e| Error::Runtime(format!("workspace allocation failed: {e}")))?;
+                buf.values.resize(len, value);
+                buf.growths = 1;
+            }
+            return Ok(Some(buf));
+        }
+        let max_elems = (isize::MAX as usize) / width;
+        if len > max_elems {
+            return Err(overflow());
+        }
+        let bytes = len.checked_mul(width).ok_or_else(overflow)?;
+        let mut quota = self.budget.reserve(&[])?;
+        match quota.grow_spare(&[(Resource::Host, bytes)], Headroom::measure_host) {
+            Ok(()) => {}
+            Err(Error::BudgetExceeded { .. }) => return Ok(None),
+            Err(err) => return Err(err),
+        }
+        let mut values = Vec::new();
+        if let Err(err) = values.try_reserve_exact(len) {
+            quota.shrink_host_to(0)?;
+            return Err(Error::Runtime(format!(
+                "workspace allocation failed: {err}"
+            )));
+        }
+        let actual_bytes = values.capacity().checked_mul(width).ok_or_else(overflow)?;
+        if actual_bytes <= bytes {
+            quota.shrink_host_to(actual_bytes)?;
+        } else {
+            let delta = actual_bytes - bytes;
+            if quota
+                .grow_spare(&[(Resource::Host, delta)], Headroom::measure_host)
+                .is_err()
+            {
+                drop(values);
+                quota.shrink_host_to(0)?;
+                return Ok(None);
+            }
+        }
+        while values.len() < len {
+            self.cancellation.check()?;
+            let next = values.len().saturating_add(64 * PAGE_NODES).min(len);
+            values.resize(next, value);
+        }
+        Ok(Some(WorkspaceBuffer {
+            values,
+            quota,
+            growths: 1,
+        }))
+    }
+
     /// Admit and attach a [`crate::Resident`] import quota matching `csr.estimated_heap_bytes()`
     /// on this workspace's budget so the returned [`crate::CsrGraph`] owns its live memory quota.
     pub fn retain_csr(&self, csr: crate::CsrGraph) -> Result<crate::CsrGraph> {
@@ -103,6 +189,21 @@ impl Workspace {
             .budget
             .reserve_measured(&[(Resource::Host, bytes)], Headroom::measure_host)?;
         csr.retain_import_quota(quota)
+    }
+}
+
+/// Scoped host-byte reservation for bounded decode or I/O windows managed by [`Workspace`]
+/// without allocating a duplicate scratch `Vec`.
+#[derive(Debug)]
+pub struct WorkspaceLease {
+    quota: Reservation,
+}
+
+impl WorkspaceLease {
+    /// Host bytes currently held by this lease.
+    #[inline]
+    pub fn reserved_bytes(&self) -> usize {
+        self.quota.held_bytes(Resource::Host)
     }
 }
 
