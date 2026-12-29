@@ -1,4 +1,4 @@
-//! Mutable edge/node-type delta overlay (`DeltaOverlay`) over an immutable [`CsrGraph`].
+//! Mutable edge/node-type delta overlay (`DeltaOverlay`) over an immutable [`crate::CsrGraph`].
 
 use crate::snapshot::EdgeIdentity;
 use ahash::{AHashMap, AHashSet};
@@ -13,7 +13,7 @@ pub type FullDeltaEdge = (u32, u32, f32, Option<i64>, u16, i64);
 pub(super) type DeltaEdgePayload = (f32, Option<i64>, u16, i64);
 
 /// Lightweight incremental mutation buffer (`upserts` + `tombstones`) layered over an immutable
-/// base [`CsrGraph`].
+/// base [`crate::CsrGraph`].
 ///
 /// - Single-edge / small-batch insertions and deletions run in $O(1)$ per edge without rebuilding
 ///   the base CSR.

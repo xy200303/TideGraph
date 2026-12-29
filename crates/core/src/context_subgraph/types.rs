@@ -50,7 +50,7 @@ impl CausalTimeOrder {
     }
 }
 
-/// Configuration for [`context_subgraph_csr`], [`context_subgraph_snapshot`], etc.
+/// Configuration for [`super::context_subgraph_csr`], [`super::context_subgraph_snapshot`], etc.
 #[derive(Debug, Clone)]
 pub struct ContextSubgraphOpts {
     /// Weighted anchor vertices `(node_id, initial_semantic_score)` (e.g. from `pgvector` HNSW).
@@ -167,7 +167,7 @@ pub struct ContextSubgraphResult {
     pub subgraph: CsrGraph,
 }
 
-/// Configuration for dedicated cross-hop monotonic temporal [`causal_subgraph_csr`] / [`causal_subgraph_snapshot`].
+/// Configuration for dedicated cross-hop monotonic temporal [`super::causal_subgraph_csr`] / [`super::causal_subgraph_snapshot`].
 #[derive(Debug, Clone)]
 pub struct CausalSubgraphOpts {
     /// Seed vertices `(node_id, initial_timestamp_ms)` (`None` starts from any valid outgoing edge timestamp).
@@ -222,7 +222,7 @@ pub struct CausalNode {
 
 pub(super) type TypedNeighborEntry = (u32, f32, Option<i64>, u16, i64);
 
-/// Result of cross-hop monotonic temporal [`causal_subgraph_csr`] / [`causal_subgraph_snapshot`].
+/// Result of cross-hop monotonic temporal [`super::causal_subgraph_csr`] / [`super::causal_subgraph_snapshot`].
 #[derive(Debug)]
 pub struct CausalSubgraphResult {
     pub nodes: ResultBuffer<CausalNode>,

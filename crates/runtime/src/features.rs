@@ -201,7 +201,7 @@ pub fn load_features_csv(path: &Path, opts: &FeatureLoadOpts) -> Result<FeatureS
     crate::ExecutionPlanner::default().load_features(path, FeatureFormat::Csv, opts)
 }
 
-/// Read projected Utf8 and List<Utf8> columns using the same placement policy.
+/// Read projected `Utf8` and `List<Utf8>` columns using the same placement policy.
 pub fn load_features_parquet(path: &Path, opts: &FeatureLoadOpts) -> Result<FeatureSet> {
     crate::ExecutionPlanner::default().load_features(path, FeatureFormat::Parquet, opts)
 }

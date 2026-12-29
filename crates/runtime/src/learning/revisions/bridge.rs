@@ -34,7 +34,7 @@ fn column<'a, T: Array + 'static>(batch: &'a RecordBatch, name: &str) -> Result<
 }
 
 impl TrainingWriter {
-    /// Exactly node_id:u32 and values:fixed_size_list<f32>, plus
+    /// Exactly `node_id:u32` and `values:fixed_size_list<f32>`, plus
     /// label:i64 and split:u8 for supervised tables. No missing values.
     pub fn write_arrow(&mut self, v: &TrainingRevision, batch: &RecordBatch) -> Result<()> {
         let tables = v.kind == TrainingKind::Tables;

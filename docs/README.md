@@ -159,10 +159,10 @@ Python 装饰器、Rust 类型化表达式、规划中的 Go 闭包与 C++ lambd
 | 语言 | 注册远程 Worker 执行算子 | SDK 自带独立的图空间客户端 |
 | --- | --- | --- |
 | Python | [`tg.connect_cluster`](../sdks/python/src/tidegraph/_engine.py)，算子使用 `engine=` 指定注册名 | [`tg.RemoteClient`](../sdks/python/src/tidegraph/remote.py) 使用 PyArrow Flight，提供 Arrow 挂载、按边标识删除、固定分组 SBM 的快照查询与拟合，无需本地 TG 扩展 |
-| Rust | [`connect_cluster` 和 `connect_cluster_with_options`](../crates/tidegraph/src/lib.rs) | 启用 `flight` 后，[`tg::remote::SpaceClient`](../crates/distributed/src/remote.rs) 提供 Arrow 挂载、查询写入版本和按边标识删除 |
+| Rust | [`connect_cluster` 和 `connect_cluster_with_options`](../crates/tidegraph/src/lib.rs) | 启用 `flight` 后，[`tg::remote::SpaceClient`](../crates/distributed/src/remote/mod.rs) 提供 Arrow 挂载、查询写入版本和按边标识删除 |
 | C | [`tg_connect_cluster` 和 `tg_set_engine_name`](../include/tidegraph.h) | [`tg_space_client_connect`](../include/tidegraph.h) 提供同步 Arrow 挂载、查询写入版本和按边标识删除。需要 `tg-ffi/flight` |
 | C++ | [`tidegraph::connect_cluster` 和 `set_engine_name`](../sdks/cpp/include/tidegraph/tidegraph.hpp) | [`tidegraph::SpaceClient`](../sdks/cpp/include/tidegraph/remote.hpp) 通过 C ABI 提供相同能力，`EditSnapshot` 独立管理父版本 |
-| Go | [`ConnectCluster` 和 `SetEngineName`](../sdks/go/tidegraph/client.go)，依赖本地 cgo 绑定 | [`Dial(ClientConfig)`](../sdks/go/tidegraph/flight.go) 与 [`MountSpace` 等方法](../sdks/go/tidegraph/grpc_service.go)，支持[按边标识删除](../sdks/go/tidegraph/remote_edits.go)。可关闭 cgo，无需本地 TG 动态库 |
+| Go | [`ConnectCluster` 和 `SetEngineName`](../sdks/go/tidegraph/client.go)，依赖本地 cgo 绑定 | [`Dial(ClientConfig)`](../sdks/go/tidegraph/flight.go) 与 [`MountSpace` 等方法](../sdks/go/tidegraph/grpc_spaces.go)，支持[按边标识删除](../sdks/go/tidegraph/remote_edits.go)。可关闭 cgo，无需本地 TG 动态库 |
 
 C 和 C++ 的同步客户端共用 [Rust Flight 适配器](../crates/distributed/src/remote/blocking.rs)。地址限数字 IP 和端口，使用明文 HTTP/2。跨不可信网络需通过安全隧道连接本地端口。令牌从调用参数传入，连接成功后仍需逐请求鉴权。CMake 源码构建打开 `TIDEGRAPH_FFI_FLIGHT`，预编译库必须已包含该特性。用法和本机验收命令见 [C++ SDK](../sdks/cpp/README.md#direct-graph-spaces)。
 
@@ -208,7 +208,7 @@ print(cluster.stats())
 | 图服务 → 训练批次 | 版本、种子位置、全局与局部 ID 映射、边方向、批次索引、特征、必要的权重和时间 | 局部索引越界、采样方向错误、映射缺失或混入其他版本 |
 | 训练 → 重构图 | 模型检查点、嵌入版本、维度和类型、源图版本、节点 ID、训练数据范围 | 嵌入行缺失或重复、样本划分冲突、覆盖仍被读取的图 |
 
-服务已有 [`GraphSnapshot` 和 `load_snapshot_at_least`](../crates/core/src/snapshot.rs)。最低序列号保证读到足够新的数据，两个请求仍可能得到不同版本。本地训练用 [`training_writer` 和 `restore_training`](可扩展构图与PyTorch集成.md#训练版本与冻结嵌入)固定图、映射、分区、模型与各张表。训练应用把 `finish()` 返回的凭据随模型保存。已回收或缺失的版本恢复失败。远端空间仍需单独提供精确版本读取。
+服务已有 [`GraphSnapshot` 和 `load_snapshot_at_least`](../crates/core/src/snapshot/mod.rs)。最低序列号保证读到足够新的数据，两个请求仍可能得到不同版本。本地训练用 [`training_writer` 和 `restore_training`](可扩展构图与PyTorch集成.md#训练版本与冻结嵌入)固定图、映射、分区、模型与各张表。训练应用把 `finish()` 返回的凭据随模型保存。已回收或缺失的版本恢复失败。远端空间仍需单独提供精确版本读取。
 
 **训练数据隔离。** 链路预测应在构造用于训练的邻接表前划分边，并按任务规则排除验证边、测试边及会泄漏答案的反向边。时间任务使用同一时间截点限制拓扑、特征、图指标和采样。若任务允许传导式学习，应在实验配置中显式记录可见范围。
 
@@ -233,8 +233,8 @@ print(cluster.stats())
 
 | 问题 | 可复现的触发条件与结果 | 建议修复与验收 |
 | --- | --- | --- |
-| [构图断点](../crates/runtime/src/checkpoint.rs) 缺少输入身份 | 4 个节点各一个特征，先用 `[X,X,Y,Y]`，再用 `[X,Y,X,Y]`，关闭 IDF，CPU Jaccard，`top_k=2`、`threshold_tau=0.5`、`tile_nodes=4`。复用同一 `work_dir` 后，节点 0 仍连到 1。用独立目录或关闭断点时连到 2 | 清单绑定输入、映射、算法、完整参数、精度和格式版本。验证块的行范围与校验值。缺少身份的旧清单不得直接复用。换输入、换算法、破坏缓存块都要与干净构建对照 |
-| [图副本](../crates/runtime/src/graph_handle.rs) 分叉后共用 [`BackendCache`](../crates/model/src/lib.rs) | 克隆只有 1 条边的图，给副本增加 1 条边。原图和副本分别按同一类型缓存边数，实际为 1 和 2，缓存返回 1 和 1，且命中同一个对象。使用 CPU 测试值验证了缓存行为，未验证真实显卡输出 | 修改图时分离新版本的缓存，旧快照继续持有原缓存。键包含图版本、布局、设备和精度。交替读取两个副本，断言缓存与各自 CSR 一致，再测试并发初始化与显卡结果 |
+| [构图断点](../crates/runtime/src/checkpoint/mod.rs) 缺少输入身份 | 4 个节点各一个特征，先用 `[X,X,Y,Y]`，再用 `[X,Y,X,Y]`，关闭 IDF，CPU Jaccard，`top_k=2`、`threshold_tau=0.5`、`tile_nodes=4`。复用同一 `work_dir` 后，节点 0 仍连到 1。用独立目录或关闭断点时连到 2 | 清单绑定输入、映射、算法、完整参数、精度和格式版本。验证块的行范围与校验值。缺少身份的旧清单不得直接复用。换输入、换算法、破坏缓存块都要与干净构建对照 |
+| [图副本](../crates/runtime/src/graph_handle/mod.rs) 分叉后共用 [`BackendCache`](../crates/model/src/lib.rs) | 克隆只有 1 条边的图，给副本增加 1 条边。原图和副本分别按同一类型缓存边数，实际为 1 和 2，缓存返回 1 和 1，且命中同一个对象。使用 CPU 测试值验证了缓存行为，未验证真实显卡输出 | 修改图时分离新版本的缓存，旧快照继续持有原缓存。键包含图版本、布局、设备和精度。交替读取两个副本，断言缓存与各自 CSR 一致，再测试并发初始化与显卡结果 |
 
 [阶段验收记录](0.6.0阶段验收记录.md)列出输入身份、缓存隔离、目录保护与时间戳回读的对照结果。时间戳未完整保留时，禁止为时序输入自动选择这些路径。
 

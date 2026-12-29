@@ -123,11 +123,11 @@ result   method_used=sampled_mple  evaluated_dyads=220  is_approximate=true
 
 | 现有源码与职责 | 目标位置和保留项 |
 | --- | --- |
-| [公共类型](../crates/statistics/src/ergm.rs)与[插件契约](../crates/backend/src/plugin.rs) | `crates/statistics`（`tg-statistics`）定义模型、统计项、选项、结果和验证规则。`tg-backend` 保留 `AnalyticsOp::ErgmFit / ErgmSimulate / ErgmGof` 及 `OpPrecision::StatisticalEstimator`，类型仅通过统一 Rust 门面对外公开 |
+| [公共类型](../crates/statistics/src/ergm/mod.rs)与[插件契约](../crates/backend/src/plugin/mod.rs) | `crates/statistics`（`tg-statistics`）定义模型、统计项、选项、结果和验证规则。`tg-backend` 保留 `AnalyticsOp::ErgmFit / ErgmSimulate / ErgmGof` 及 `OpPrecision::StatisticalEstimator`，类型仅通过统一 Rust 门面对外公开 |
 | [Graph 方法](../crates/runtime/src/graph_handle/analytics.rs)与[Rust 门面](../crates/tidegraph/src/lib.rs) | 使用类型化的 Graph 方法和 `*_on` 入口，序列化集中在语言和服务边界。运行时负责图视图、身份、预算和计划。统计模块复用 `BackendRegistry` |
-| [CPU 插件](../crates/analytics-cpu/src/lib.rs)与[ERGM 实现](../crates/statistics-cpu/src/ergm.rs) | `crates/statistics-cpu`（`tg-statistics-cpu`）承载模型投影、求解器和 CPU 核。CPU 插件只注册目标实现，移除旧模块的重复导出 |
-| [C ABI](../include/tidegraph.h)、[FFI](../crates/ffi/src/lib.rs)、[Python](../sdks/python/src/tidegraph/graph.py)、[Go](../sdks/go/tidegraph/graph.go)、[C++](../sdks/cpp/include/tidegraph/tidegraph.hpp) | 按新契约重新生成并核对 `tg_graph_ergm_{fit,simulate,gof}_json`、Python `ergm_*`、Go `ERGMFit / ERGMSimulate / ERGMGof` 和 C++ JSON 封装。沿用 `ffi_guard` 处理错误，字符串与图句柄分别用 `tg_string_free`、`tg_graph_free` 释放。新增大列经 Arrow C Data Interface 传递 |
-| [Flight 服务](../crates/server/src/flight_service/statistics.rs)和[Go 客户端](../sdks/go/tidegraph/flight_statistics.go) | 统一使用 `ergm_fit` 和 `ergm_gof`，移除 `ergm` 别名，核对掩码与协变量顺序。远程提交与分布式求解分别登记。当前不承诺远程模拟或跨机求解 |
+| [CPU 插件](../crates/analytics-cpu/src/lib.rs)与[ERGM 实现](../crates/statistics-cpu/src/ergm/mod.rs) | `crates/statistics-cpu`（`tg-statistics-cpu`）承载模型投影、求解器和 CPU 核。CPU 插件只注册目标实现，移除旧模块的重复导出 |
+| [C ABI](../include/tidegraph.h)、[FFI](../crates/ffi/src/lib.rs)、[Python](../sdks/python/src/tidegraph/graph/statistics.py)、[Go](../sdks/go/tidegraph/graph.go)、[C++](../sdks/cpp/include/tidegraph/tidegraph.hpp) | 按新契约重新生成并核对 `tg_graph_ergm_{fit,simulate,gof}_json`、Python `ergm_*`、Go `ERGMFit / ERGMSimulate / ERGMGof` 和 C++ JSON 封装。沿用 `ffi_guard` 处理错误，字符串与图句柄分别用 `tg_string_free`、`tg_graph_free` 释放。新增大列经 Arrow C Data Interface 传递 |
+| [Flight 服务](../crates/server/src/flight/statistics.rs)和[Go 客户端](../sdks/go/tidegraph/flight_statistics.go) | 统一使用 `ergm_fit` 和 `ergm_gof`，移除 `ergm` 别名，核对掩码与协变量顺序。远程提交与分布式求解分别登记。当前不承诺远程模拟或跨机求解 |
 | [正确性测试](../tests/parity/ergm_parity.rs)与[评测](../benchmarks/ergm_eval.rs) | 正确性留在 `tests/parity`。评测经[独立工程迁移](benchmarks/评测工程边界与迁移.md)对外调用门面，保留历史指标、配置与图表的对应关系 |
 
 **独立统计包。** `tg-runtime → tg-analytics-cpu → tg-statistics-cpu → tg-statistics`，另有 `tg-backend → tg-statistics`。模型包只依赖基础类型，负责模型、统计项和结果验证。CPU 求解包借用视图，不依赖运行时和注册表。CPU 插件只适配类型并登记能力。每个模型在两包内各有对应模块，禁止每个模型再建一组包。更新工作区、锁文件、发布顺序和架构检查，按[直接依赖表](项目目录与模块依赖.md#生产包依赖)逐边检查。ERGM 与 SBM 分别验证模型类型与求解实现，二者均复用统一存储、计划器和执行器。
@@ -197,7 +197,7 @@ print(fit.pairs, fit.execution["plan"]["kernel"])
 
 Rust 调用方先执行 `g.sbm_groups(&labels, group_count)?`，再把借用的分组与 `SbmFitOptions::new(SbmMethod::AnalyticMle)` 交给 `explain_sbm_fit` 或 `sbm_fit`。分组持有弱引用，可用于共享同一底层快照的克隆。重载数据、合并变更或切换到其他图后必须重新绑定。未合并增量会被拒绝。绑定时只能验证长度与取值，调用方需核对外部标签的顺序。弱引用不能代替跨进程的数据版本。
 
-[计划器](../crates/runtime/src/planner/sbm.rs)按方法、图方向、后端和存储能力绑定[注册项](../crates/analytics-cpu/src/statistics.rs)，拒绝版本错配和重复实现。内存选 `sbm_analytic_cpu`，IPC 与 GraphAr 选 `sbm_analytic_ooc_stream`。两个[入口](../crates/statistics-cpu/src/sbm.rs)共用逐行计数逻辑。单遍扫描没有二次命中，不保留额外的只读块副本。当前没有 GPU 核和分布式求解器。
+[计划器](../crates/runtime/src/planner/sbm/mod.rs)按方法、图方向、后端和存储能力绑定[注册项](../crates/analytics-cpu/src/statistics.rs)，拒绝版本错配和重复实现。内存选 `sbm_analytic_cpu`，IPC 与 GraphAr 选 `sbm_analytic_ooc_stream`。两个[入口](../crates/statistics-cpu/src/sbm.rs)共用逐行计数逻辑。单遍扫描没有二次命中，不保留额外的只读块副本。当前没有 GPU 核和分布式求解器。
 
 组数为 K，最大度为 D。新增主存申请包含 K 个组大小、K(K+1)/2 个组对、4D 字节的乱序行暂存和磁盘路径的一块解码窗口。组数很大时输出表本身就可能超预算。分组输入由调用方持有，Python 绑定另需一份 u32 输入与结果转换空间。Rust 返回值持有输出配额，释放结果时归还。计划峰值不含外部语言对象、文件系统缓存和解码器内部的额外分配。取消在块边界与计数批次检查，不能打断正在进行的单块解码或单行排序。
 
@@ -213,7 +213,7 @@ Rust 调用方先执行 `g.sbm_groups(&labels, group_count)?`，再把借用的�
 | 不可估计 | 没有可观测点对时概率为空，对应 Rust 的 `no_dyads`、C 的 Arrow 有效位 0、C++ 的空 `std::optional`、Go 的 `HasProbability == false`。有点对但没有边时，概率为有效的 0 |
 | 合计和观测 | 全图可能点对与已观察边数为两个 UInt64 标量。执行 JSON 仅含计划、求解耗时和实际访问块数，不传分组大数组 |
 
-[C 边界](../crates/ffi/src/sbm.rs)把求解器的结构数组投影成列。设 `P = K(K+1)/2`，求解结果尚未释放时另需 `8K + 32P + ceil(P/8)` 字节数据缓冲。按列申请预算，任何列申请失败都不交出部分输出。投影成本独立于求解计划的 `peak_bytes`，还需另计 Arrow 元数据、执行 JSON 和宿主语言对象。C 调用方独立释放两个顶层数组及两个 schema，执行字符串交给 `tg_string_free`。不要再释放子列。C++ 和 Go 在原生列有效期内复制到语言自有对象，可在图销毁后使用。Go 的 `ctx` 在进入原生调用前检查，正在运行的本机求解目前无法由 Go 中断。
+[C 边界](../crates/ffi/src/sbm/mod.rs)把求解器的结构数组投影成列。设 `P = K(K+1)/2`，求解结果尚未释放时另需 `8K + 32P + ceil(P/8)` 字节数据缓冲。按列申请预算，任何列申请失败都不交出部分输出。投影成本独立于求解计划的 `peak_bytes`，还需另计 Arrow 元数据、执行 JSON 和宿主语言对象。C 调用方独立释放两个顶层数组及两个 schema，执行字符串交给 `tg_string_free`。不要再释放子列。C++ 和 Go 在原生列有效期内复制到语言自有对象，可在图销毁后使用。Go 的 `ctx` 在进入原生调用前检查，正在运行的本机求解目前无法由 Go 中断。
 
 ### 固定分组 SBM 的 Flight 协议
 
@@ -225,7 +225,7 @@ Rust 调用方先执行 `g.sbm_groups(&labels, group_count)?`，再把借用的�
 4. 上传表仅有 `node_id` 和 `group_id` 两列，均为无空值的 `UInt32`，每批 1 至 65,536 行。跨批的节点 ID 必须从 0 到 N−1 连续递增，组号小于 K。空图仅传 schema。服务器取得并校验快照后一直持有同一个图句柄。上传期间同名空间被替换，不影响已绑定的任务。
 5. 返回 `left, right, possible_dyads, observed_edges, probability, right_size`。前两列为 `UInt32`，概率为可空的 `Float64`，其余列为 `UInt64`。依次枚举 `right=0..K−1` 和 `left=0..right`。每个 `right` 的组大小从对角行取一次。没有可观测节点对时概率为空。schema 元数据包含 `statistics_version=1`、请求身份、组数、总可能点对数、总观测边数和 `execution` 报告。客户端核对页序、空值、计数与身份，收到流结束后才返回完整结果。
 
-**通信量。** [`TRAFFIC_MODEL_SBM`](../crates/server/src/flight_service.rs)声明一次快照查询和一次双向流。N 个节点上传两列，共 8N 字节。令 R=K(K+1)/2，返回组对的定宽列共 40R 字节，另有有效位、对齐、命令和 IPC 元数据。消息数随输入和输出页数增长，与跨分区边界点数无关。服务端 `/metrics` 公开 `tidegraph_sbm_rx_bytes_total`、`tidegraph_sbm_tx_bytes_total`、`tidegraph_sbm_messages_received_total` 和 `tidegraph_sbm_messages_sent_total`。计数器按服务实例累加接收或交给传输层的 Ticket 与 FlightData 的 Protobuf 长度和条数。计数包含已处理的失败流，不含 HTTP/2 封装、鉴权头和重传。已交给传输层的消息不代表客户端已经消费。Worker 超步另计。
+**通信量。** [`TRAFFIC_MODEL_SBM`](../crates/server/src/flight/sbm.rs)声明一次快照查询和一次双向流。N 个节点上传两列，共 8N 字节。令 R=K(K+1)/2，返回组对的定宽列共 40R 字节，另有有效位、对齐、命令和 IPC 元数据。消息数随输入和输出页数增长，与跨分区边界点数无关。服务端 `/metrics` 公开 `tidegraph_sbm_rx_bytes_total`、`tidegraph_sbm_tx_bytes_total`、`tidegraph_sbm_messages_received_total` 和 `tidegraph_sbm_messages_sent_total`。计数器按服务实例累加接收或交给传输层的 Ticket 与 FlightData 的 Protobuf 长度和条数。计数包含已处理的失败流，不含 HTTP/2 封装、鉴权头和重传。已交给传输层的消息不代表客户端已经消费。Worker 超步另计。
 
 **成本与边界。** [快照指纹](../crates/runtime/src/identity/content.rs)在获取和绑定时各读一次图，磁盘图一次只打开一个读窗口。这两次校验没有计入求解报告的 `chunks_read`。服务端为标签申请 4N 字节，求解器借用这列，另持有 K(K+1)/2 个组对。每次最多投影 P=16,384 行，Arrow 数据列额外申请 `40P + ceil(P/8)` 字节。Flight 可继续拆小传输批次。上述字节不含解码、传输、元数据和客户端对象。Go 与 Python 的 `SBMFit` 和 `sbm_fit` 会收集全部组对。`SBMFitBatches` 和 `sbm_fit_batches` 将检查过的 Arrow 批次交给回调，只保留组大小和计数，避免客户端保留全部组对。Python 可保留批次引用，Go 跨回调保留时必须调用 `Retain`，用毕 `Release`。回调失败会取消流，末尾的总数核验仍可能失败，外部写入应等整个调用成功再提交。服务端仍持有全量组对。计时应分开记录指纹、上传、求解和回传。[跨进程验收](0.6.0阶段验收记录.md#t6-远程分组与快照校验)给出复现入口。
 

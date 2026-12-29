@@ -27,7 +27,7 @@ pub struct TgMetaStore {
     pub(crate) inner: LocalMetaStore,
 }
 
-/// Owned `u8` byte buffer allocated by Rust and freed via [`tg_byte_buffer_free`].
+/// Release an opaque [`TgFeatureSet`] handle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_features_free(features: *mut TgFeatureSet) {
     let _ = catch_unwind(AssertUnwindSafe(|| {

@@ -87,8 +87,8 @@ pub unsafe extern "C" fn tg_graph_ergm_simulate_json(
     })
 }
 
-/// Evaluate ERGM Goodness-of-Fit diagnostics (`ergm_gof`) from JSON [`ErgmGofOpts`], writing JSON
-/// [`ErgmGofResult`] into `*out_result_json` (free via `tg_string_free`).
+/// Evaluate ERGM Goodness-of-Fit diagnostics (`ergm_gof`) from JSON [`tg_runtime::ErgmGofOpts`], writing JSON
+/// [`tg_runtime::ErgmGofResult`] into `*out_result_json` (free via [`crate::tg_string_free`]).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_graph_ergm_gof_json(
     graph: *const TgGraph,

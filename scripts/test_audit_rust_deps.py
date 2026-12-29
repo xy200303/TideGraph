@@ -15,6 +15,9 @@ class DependencyInventory(unittest.TestCase):
             "(MIT OR Apache-2.0) AND Unicode-3.0",
             "MIT AND",
             "LicenseRef-MIT",
+            "((MIT OR Apache-2.0)",
+            "()",
+            "MIT OR",
         ):
             with self.subTest(expression=expression):
                 self.assertFalse(approved_form(expression))
@@ -24,6 +27,8 @@ class DependencyInventory(unittest.TestCase):
             "MIT",
             "Apache-2.0/MIT",
             "MIT AND BSD-3-Clause",
+            "(MIT OR Apache-2.0) AND BSD-3-Clause",
+            "BSD-2-Clause AND (MIT OR Zlib)",
             "Zlib OR Apache-2.0",
             "MIT OR Apache-2.0 OR Zlib",
         ):

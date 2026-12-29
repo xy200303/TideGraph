@@ -28,14 +28,68 @@ def run(*args: str) -> str:
 
 
 def approved_form(expression: str) -> bool:
-    # Recognize only flat clauses found in the manifests. Nested terms, WITH,
-    # missing declarations and unfamiliar operators go to manual review.
-    if not re.fullmatch(r"[\w.+/\- ]+", expression):
+    # Evaluate SPDX boolean expressions (`AND`, `OR`, `/`, parentheses) strictly over ALLOWED.
+    # `WITH` exceptions, `LicenseRef-*`, missing declarations, and unapproved licenses fail review.
+    text = expression.strip()
+    if not text or not re.fullmatch(r"[\w.+/\-() ]+", text):
         return False
-    return any(
-        all(term.strip() in ALLOWED for term in option.split(" AND "))
-        for option in expression.replace("/", " OR ").split(" OR ")
-    )
+    token_re = re.compile(r"\s*(\(|\)|/|AND\b|OR\b|WITH\b|[\w.+\-]+)\s*")
+    pos = 0
+    tokens: list[str] = []
+    while pos < len(text):
+        match = token_re.match(text, pos)
+        if not match:
+            return False
+        tok = match.group(1)
+        if tok == "WITH" or tok.startswith("LicenseRef-"):
+            return False
+        tokens.append("OR" if tok == "/" else tok)
+        pos = match.end()
+    if not tokens:
+        return False
+
+    idx = 0
+
+    def parse_or() -> bool:
+        nonlocal idx
+        left = parse_and()
+        while idx < len(tokens) and tokens[idx] == "OR":
+            idx += 1
+            right = parse_and()
+            left = left or right
+        return left
+
+    def parse_and() -> bool:
+        nonlocal idx
+        left = parse_atom()
+        while idx < len(tokens) and tokens[idx] == "AND":
+            idx += 1
+            right = parse_atom()
+            left = left and right
+        return left
+
+    def parse_atom() -> bool:
+        nonlocal idx
+        if idx >= len(tokens):
+            raise ValueError("unexpected end of expression")
+        tok = tokens[idx]
+        if tok == "(":
+            idx += 1
+            val = parse_or()
+            if idx >= len(tokens) or tokens[idx] != ")":
+                raise ValueError("unclosed parenthesis")
+            idx += 1
+            return val
+        if tok in (")", "AND", "OR"):
+            raise ValueError(f"unexpected token {tok}")
+        idx += 1
+        return tok in ALLOWED
+
+    try:
+        result = parse_or()
+    except ValueError:
+        return False
+    return idx == len(tokens) and result
 
 
 def version(text: str) -> tuple[int, ...]:
