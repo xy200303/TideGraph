@@ -1,6 +1,6 @@
 //! Zero-`ctx` C-ABI (`include/tidegraph.h`) boundary smoke tests:
 //! lifecycle safety, null-pointer rejection, explicit-GPU fail-fast status codes,
-//! existing-graph import & `< 1 MB` `scan_graphar`, computational builds (`tg_build_jaccard`, `tg_build_cosine_knn`),
+//! existing-graph import & `mode=lazy`, computational builds (`tg_build_jaccard`, `tg_build_cosine_knn`),
 //! routine topology queries, centralities, and Arrow C Data Interface zero-copy handoff.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -10,40 +10,41 @@ use std::ptr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use arrow::array::{
-    Array, Float32Array, Float64Array, Int64Array, StringArray, StructArray, UInt32Array,
+    Array, Float32Array, Float64Array, Int64Array, StringArray, StructArray, UInt8Array,
+    UInt32Array, UInt64Array,
 };
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema, from_ffi, to_ffi};
 use arrow_array::RecordBatch;
 use tidegraph_ffi::{
-    TgByteBuffer, TgCsvEdgeOptions, TgCsvFeatureOptions, TgEngine, TgF32Buffer, TgFeatureSet,
-    TgGraph, TgImplicitGraph, TgLinkPredictionMetric, TgMetaStore, TgStatus, TgU32Buffer,
-    TgU64Buffer, TgVectorSet, tg_build_cosine_knn, tg_build_cosine_knn_f16,
-    tg_build_from_kernel_json, tg_build_jaccard, tg_byte_buffer_free, tg_current_engine_name,
+    TgArrowEdgeOptions, TgBuildOptions, TgByteBuffer, TgCatalogOptions, TgCsvEdgeOptions, TgEngine,
+    TgFeatureLoadOptions, TgFeatureSet, TgGraph, TgImplicitGraph, TgLinkPredictionMetric,
+    TgMetaStore, TgStatus, TgVectorSet, tg_build_cosine_knn, tg_build_cosine_knn_f16,
+    tg_build_edges_json, tg_build_jaccard, tg_byte_buffer_free, tg_current_engine_name,
     tg_decode_roaring, tg_encode_features_csr, tg_encode_roaring, tg_export_graphar,
-    tg_export_html, tg_export_pg, tg_f32_buffer_free, tg_features_dimensions, tg_features_free,
+    tg_export_html, tg_export_pg, tg_features_dimensions, tg_features_free,
     tg_features_implicit_ppr, tg_features_is_disk_scanned, tg_graph_add_edges,
     tg_graph_add_temporal_edges, tg_graph_add_typed_edges, tg_graph_as_raw_csr,
     tg_graph_bellman_ford, tg_graph_betweenness_centrality, tg_graph_bfs, tg_graph_bfs_roaring,
     tg_graph_causal_subgraph_json, tg_graph_compact, tg_graph_compact_to_ipc,
-    tg_graph_context_subgraph_json, tg_graph_degree, tg_graph_export_arrow_csr,
-    tg_graph_filter_nodes_roaring, tg_graph_filter_time_window, tg_graph_find_cycle, tg_graph_free,
-    tg_graph_greedy_coloring, tg_graph_has_edge, tg_graph_is_disk_scanned, tg_graph_k_core,
-    tg_graph_k_shortest_paths, tg_graph_k_truss, tg_graph_layout_forceatlas2, tg_graph_leiden,
-    tg_graph_leiden_roaring, tg_graph_link_prediction, tg_graph_map_edges_kernel_json,
-    tg_graph_max_flow, tg_graph_max_weight_matching, tg_graph_pagerank, tg_graph_pagerank_roaring,
+    tg_graph_context_subgraph_json, tg_graph_degree, tg_graph_edge_counts,
+    tg_graph_export_arrow_csr, tg_graph_filter_nodes_roaring, tg_graph_filter_time_window,
+    tg_graph_find_cycle, tg_graph_free, tg_graph_greedy_coloring, tg_graph_has_edge,
+    tg_graph_is_disk_scanned, tg_graph_k_core, tg_graph_k_shortest_paths, tg_graph_k_truss,
+    tg_graph_layout_forceatlas2, tg_graph_leiden, tg_graph_leiden_roaring,
+    tg_graph_link_prediction, tg_graph_map_edges_kernel_json, tg_graph_max_flow,
+    tg_graph_max_weight_matching, tg_graph_pagerank, tg_graph_pagerank_roaring,
     tg_graph_pending_delta_edges, tg_graph_ppr_roaring, tg_graph_propagate_json,
     tg_graph_remove_edges, tg_graph_set_node_types, tg_graph_stats, tg_graph_steiner_tree,
     tg_graph_subgraph, tg_graph_subgraph_roaring, tg_graph_triangles, tg_graph_wcc,
     tg_has_object_store_backend, tg_has_redb_backend, tg_implicit_graph_create,
     tg_implicit_graph_free, tg_implicit_graph_hits, tg_implicit_graph_materialize_topk,
     tg_implicit_graph_pagerank, tg_import_arrow_batch, tg_import_csv_ex, tg_import_edges,
-    tg_import_ipc_mmap, tg_import_pg, tg_import_temporal_edges, tg_import_typed_edges,
-    tg_last_error_message, tg_list_backends_json, tg_load_features_csv_ex, tg_load_vectors,
-    tg_meta_intern_nodes, tg_meta_intern_space_nodes, tg_meta_resolve_space_nodes,
-    tg_meta_store_free, tg_meta_store_open, tg_node_names_free, tg_reset_engine, tg_scan_csv,
-    tg_scan_features_csv, tg_scan_graphar, tg_set_engine_name, tg_string_free, tg_u32_buffer_free,
-    tg_u64_buffer_free, tg_vectors_free,
+    tg_import_graphar, tg_import_ipc, tg_import_pg, tg_import_temporal_edges,
+    tg_import_typed_edges, tg_last_error_message, tg_list_backends_json, tg_load_features_csv,
+    tg_load_vectors, tg_meta_intern_nodes, tg_meta_intern_space_nodes, tg_meta_resolve_space_nodes,
+    tg_meta_store_free, tg_meta_store_open, tg_node_names_free, tg_preflight_csv_json,
+    tg_reset_engine, tg_set_engine_name, tg_string_free, tg_vectors_free,
 };
 
 #[test]
@@ -80,6 +81,17 @@ fn ffi_zero_ctx_lifecycle_arrow_cdata_and_explicit_gpu_guards() {
             TgStatus::Ok
         );
 
+        let (mut entries, mut logical, mut loops) = (0usize, 0usize, 0usize);
+        assert_eq!(
+            tg_graph_edge_counts(imported_g, &mut entries, &mut logical, &mut loops),
+            TgStatus::Ok
+        );
+        assert_eq!((entries, logical, loops), (8, 4, 0));
+        assert_eq!(
+            tg_graph_edge_counts(ptr::null(), ptr::null_mut(), &mut logical, ptr::null_mut()),
+            TgStatus::InvalidArgument
+        );
+        assert_eq!(logical, 4);
         let (mut n_nodes, mut n_edges, mut is_dir, mut dens) = (0_usize, 0_usize, true, 0.0_f64);
         assert_eq!(
             tg_graph_stats(
@@ -108,11 +120,8 @@ fn ffi_zero_ctx_lifecycle_arrow_cdata_and_explicit_gpu_guards() {
         assert!((w_01 - 1.0).abs() < 1e-5);
 
         // 3. Explicit GPU on CPU-only `tg_graph_leiden` MUST return `TG_STATUS_BACKEND_UNSUPPORTED`!
-        let mut dummy_lbl = TgU32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
+        let mut dummy_lbl = FFI_ArrowArray::empty();
+        let mut dummy_lbl_schema = FFI_ArrowSchema::empty();
         let mut dummy_comm = 0_usize;
         let mut dummy_q = 0.0_f64;
         assert_eq!(
@@ -121,87 +130,97 @@ fn ffi_zero_ctx_lifecycle_arrow_cdata_and_explicit_gpu_guards() {
                 1.0,
                 TgEngine::Gpu,
                 &mut dummy_lbl,
+                &mut dummy_lbl_schema,
                 &mut dummy_comm,
                 &mut dummy_q
             ),
             TgStatus::BackendUnsupported
         );
+        assert!(dummy_lbl.is_released());
 
         // 4. Triangles, K-Core, BFS, Betweenness, WCC, and Subgraph over FFI:
         let mut total_tris = 0_u64;
-        let mut per_tris = TgU64Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
-        let mut local_cc = TgF32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
+        let mut per_tris = FFI_ArrowArray::empty();
+        let mut per_tris_schema = FFI_ArrowSchema::empty();
+        let mut local_cc = FFI_ArrowArray::empty();
+        let mut local_cc_schema = FFI_ArrowSchema::empty();
         assert_eq!(
             tg_graph_triangles(
                 imported_g,
                 TgEngine::Cpu,
                 &mut total_tris,
                 &mut per_tris,
-                &mut local_cc
+                &mut per_tris_schema,
+                &mut local_cc,
+                &mut local_cc_schema
             ),
             TgStatus::Ok
         );
+        let local_cc = Float32Array::from(from_ffi(local_cc, &local_cc_schema).unwrap());
+        let per_tris = UInt64Array::from(from_ffi(per_tris, &per_tris_schema).unwrap());
         assert_eq!(total_tris, 1);
-        tg_u64_buffer_free(per_tris);
-        tg_f32_buffer_free(local_cc);
+        drop(per_tris);
+        drop(local_cc);
 
-        let mut kcore_buf = TgU32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
+        let mut kcore_buf = FFI_ArrowArray::empty();
+        let mut kcore_buf_schema = FFI_ArrowSchema::empty();
         assert_eq!(
-            tg_graph_k_core(imported_g, TgEngine::Cpu, &mut kcore_buf),
+            tg_graph_k_core(
+                imported_g,
+                TgEngine::Cpu,
+                &mut kcore_buf,
+                &mut kcore_buf_schema
+            ),
             TgStatus::Ok
         );
-        assert_eq!(kcore_buf.len, 4);
-        tg_u32_buffer_free(kcore_buf);
+        let kcore_buf = UInt32Array::from(from_ffi(kcore_buf, &kcore_buf_schema).unwrap());
+        assert_eq!(kcore_buf.len(), 4);
+        drop(kcore_buf);
 
-        let mut bfs_buf = TgU32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
+        let mut bfs_buf = FFI_ArrowArray::empty();
+        let mut bfs_buf_schema = FFI_ArrowSchema::empty();
         assert_eq!(
-            tg_graph_bfs(imported_g, 0, TgEngine::Cpu, &mut bfs_buf),
+            tg_graph_bfs(
+                imported_g,
+                0,
+                TgEngine::Cpu,
+                &mut bfs_buf,
+                &mut bfs_buf_schema
+            ),
             TgStatus::Ok
         );
-        assert_eq!(bfs_buf.len, 4);
-        tg_u32_buffer_free(bfs_buf);
+        let bfs_buf = UInt32Array::from(from_ffi(bfs_buf, &bfs_buf_schema).unwrap());
+        assert_eq!(bfs_buf.len(), 4);
+        drop(bfs_buf);
 
-        let mut betw_buf = TgF32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
+        let mut betw_buf = FFI_ArrowArray::empty();
+        let mut betw_buf_schema = FFI_ArrowSchema::empty();
         assert_eq!(
-            tg_graph_betweenness_centrality(imported_g, 0, true, TgEngine::Cpu, &mut betw_buf),
+            tg_graph_betweenness_centrality(
+                imported_g,
+                0,
+                true,
+                TgEngine::Cpu,
+                &mut betw_buf,
+                &mut betw_buf_schema
+            ),
             TgStatus::Ok
         );
-        assert_eq!(betw_buf.len, 4);
-        tg_f32_buffer_free(betw_buf);
+        let betw_buf = Float32Array::from(from_ffi(betw_buf, &betw_buf_schema).unwrap());
+        assert_eq!(betw_buf.len(), 4);
+        drop(betw_buf);
 
-        let mut wcc_buf = TgU32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
+        let mut wcc_buf = FFI_ArrowArray::empty();
+        let mut wcc_buf_schema = FFI_ArrowSchema::empty();
         assert_eq!(
-            tg_graph_wcc(imported_g, TgEngine::Cpu, &mut wcc_buf),
+            tg_graph_wcc(imported_g, TgEngine::Cpu, &mut wcc_buf, &mut wcc_buf_schema),
             TgStatus::Ok
         );
-        assert_eq!(wcc_buf.len, 4);
-        tg_u32_buffer_free(wcc_buf);
+        let wcc_buf = UInt32Array::from(from_ffi(wcc_buf, &wcc_buf_schema).unwrap());
+        assert_eq!(wcc_buf.len(), 4);
+        drop(wcc_buf);
 
-        // Export to GraphAr and scan lazily via `tg_scan_graphar`:
+        // Export to GraphAr and scan lazily via `tg_import_graphar`:
         let tag = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -214,7 +233,18 @@ fn ffi_zero_ctx_lifecycle_arrow_cdata_and_explicit_gpu_guards() {
         );
         let mut scanned_g: *mut TgGraph = ptr::null_mut();
         assert_eq!(
-            tg_scan_graphar(gar_cstr.as_ptr(), &mut scanned_g),
+            tg_import_graphar(
+                gar_cstr.as_ptr(),
+                &TgCatalogOptions {
+                    version: 1,
+                    struct_size: size_of::<TgCatalogOptions>() as u32,
+                    flags: 0,
+                    mode: c"lazy".as_ptr(),
+                    chunk_nodes: 0,
+                    host_limit_bytes: 0
+                },
+                &mut scanned_g
+            ),
             TgStatus::Ok
         );
         let seeds: [u32; 1] = [3];
@@ -237,7 +267,12 @@ fn ffi_zero_ctx_lifecycle_arrow_cdata_and_explicit_gpu_guards() {
         );
         let mut knn_g: *mut TgGraph = ptr::null_mut();
         assert_eq!(
-            tg_build_cosine_knn(vec_set, 1, 0.5, ptr::null(), TgEngine::Cpu, &mut knn_g),
+            tg_build_cosine_knn(
+                vec_set,
+                &TgBuildOptions::new(1, 0.5),
+                TgEngine::Cpu,
+                &mut knn_g
+            ),
             TgStatus::Ok
         );
         tg_graph_free(knn_g);
@@ -270,7 +305,12 @@ fn ffi_zero_ctx_lifecycle_arrow_cdata_and_explicit_gpu_guards() {
 
         let mut graph: *mut TgGraph = ptr::null_mut();
         assert_eq!(
-            tg_build_jaccard(feats, 2, 0.5, ptr::null(), TgEngine::Cpu, &mut graph),
+            tg_build_jaccard(
+                feats,
+                &TgBuildOptions::new(2, 0.5),
+                TgEngine::Cpu,
+                &mut graph
+            ),
             TgStatus::Ok
         );
 
@@ -320,16 +360,10 @@ fn ffi_zero_ctx_lifecycle_arrow_cdata_and_explicit_gpu_guards() {
         assert!((imported_wt.value(0) - 1.0).abs() < 1e-5);
 
         let seeds_ppr: [u32; 1] = [0];
-        let mut node_scores = TgF32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
-        let mut feat_scores = TgF32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
+        let mut node_scores = FFI_ArrowArray::empty();
+        let mut node_scores_schema = FFI_ArrowSchema::empty();
+        let mut feat_scores = FFI_ArrowArray::empty();
+        let mut feat_scores_schema = FFI_ArrowSchema::empty();
         assert_eq!(
             tg_features_implicit_ppr(
                 feats,
@@ -340,25 +374,35 @@ fn ffi_zero_ctx_lifecycle_arrow_cdata_and_explicit_gpu_guards() {
                 1e-6,
                 TgEngine::Cpu,
                 &mut node_scores,
-                &mut feat_scores
+                &mut node_scores_schema,
+                &mut feat_scores,
+                &mut feat_scores_schema
             ),
             TgStatus::Ok
         );
-        assert_eq!(node_scores.len, 4);
-        tg_f32_buffer_free(node_scores);
-        tg_f32_buffer_free(feat_scores);
+        let feat_scores = Float32Array::from(from_ffi(feat_scores, &feat_scores_schema).unwrap());
+        let node_scores = Float32Array::from(from_ffi(node_scores, &node_scores_schema).unwrap());
+        assert_eq!(node_scores.len(), 4);
+        drop(node_scores);
+        drop(feat_scores);
 
-        let mut pr_buf = TgF32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
+        let mut pr_buf = FFI_ArrowArray::empty();
+        let mut pr_buf_schema = FFI_ArrowSchema::empty();
         assert_eq!(
-            tg_graph_pagerank(graph, 0.85, 30, 1e-6, TgEngine::Cpu, &mut pr_buf),
+            tg_graph_pagerank(
+                graph,
+                0.85,
+                30,
+                1e-6,
+                TgEngine::Cpu,
+                &mut pr_buf,
+                &mut pr_buf_schema
+            ),
             TgStatus::Ok
         );
-        assert_eq!(pr_buf.len, 4);
-        tg_f32_buffer_free(pr_buf);
+        let pr_buf = Float32Array::from(from_ffi(pr_buf, &pr_buf_schema).unwrap());
+        assert_eq!(pr_buf.len(), 4);
+        drop(pr_buf);
 
         let cpu_name = CString::new("cpu").unwrap();
         assert_eq!(tg_set_engine_name(cpu_name.as_ptr()), TgStatus::Ok);
@@ -422,7 +466,10 @@ fn ffi_named_column_csv_and_out_of_core_scan_csv_and_features() {
         let cache_feat_c =
             CString::new(root.join("feat_cache").to_string_lossy().as_bytes()).unwrap();
 
-        let edge_opts = TgCsvEdgeOptions {
+        let mut edge_opts = TgCsvEdgeOptions {
+            version: 1,
+            struct_size: size_of::<TgCsvEdgeOptions>() as u32,
+            flags: 0,
             has_header: true,
             delimiter: b',',
             directed: false,
@@ -434,6 +481,8 @@ fn ffi_named_column_csv_and_out_of_core_scan_csv_and_features() {
             nodes_has_header: true,
             chunk_nodes: 2,
             cache_dir: cache_edge_c.as_ptr(),
+            timestamp_col: ptr::null(),
+            mode: ptr::null(),
         };
 
         let mut g_mem: *mut TgGraph = ptr::null_mut();
@@ -442,8 +491,22 @@ fn ffi_named_column_csv_and_out_of_core_scan_csv_and_features() {
             tg_import_csv_ex(edges_c.as_ptr(), &edge_opts, &mut g_mem),
             TgStatus::Ok
         );
+        let mut report = ptr::null_mut();
         assert_eq!(
-            tg_scan_csv(edges_c.as_ptr(), &edge_opts, &mut g_scan),
+            tg_preflight_csv_json(edges_c.as_ptr(), &edge_opts, &mut report),
+            TgStatus::Ok
+        );
+        assert!(!report.is_null());
+        assert!(
+            std::ffi::CStr::from_ptr(report)
+                .to_str()
+                .unwrap()
+                .contains("peak_host_bytes")
+        );
+        tidegraph_ffi::tg_string_free(report);
+        edge_opts.mode = c"lazy".as_ptr();
+        assert_eq!(
+            tg_import_csv_ex(edges_c.as_ptr(), &edge_opts, &mut g_scan),
             TgStatus::Ok
         );
 
@@ -474,7 +537,12 @@ fn ffi_named_column_csv_and_out_of_core_scan_csv_and_features() {
         tg_graph_free(g_mem);
         tg_graph_free(g_scan);
 
-        let feat_opts = TgCsvFeatureOptions {
+        let mut feat_opts = TgFeatureLoadOptions {
+            mode: c"full".as_ptr(),
+            host_limit_bytes: 0,
+            version: 1,
+            struct_size: size_of::<TgFeatureLoadOptions>() as u32,
+            flags: 0,
             has_header: true,
             delimiter: b',',
             item_sep: b'|',
@@ -487,11 +555,12 @@ fn ffi_named_column_csv_and_out_of_core_scan_csv_and_features() {
         let mut fs_mem: *mut TgFeatureSet = ptr::null_mut();
         let mut fs_scan: *mut TgFeatureSet = ptr::null_mut();
         assert_eq!(
-            tg_load_features_csv_ex(feats_c.as_ptr(), &feat_opts, &mut fs_mem),
+            tg_load_features_csv(feats_c.as_ptr(), &feat_opts, &mut fs_mem),
             TgStatus::Ok
         );
+        feat_opts.mode = c"lazy".as_ptr();
         assert_eq!(
-            tg_scan_features_csv(feats_c.as_ptr(), &feat_opts, &mut fs_scan),
+            tg_load_features_csv(feats_c.as_ptr(), &feat_opts, &mut fs_scan),
             TgStatus::Ok
         );
         let mut fs_disk = false;
@@ -503,7 +572,12 @@ fn ffi_named_column_csv_and_out_of_core_scan_csv_and_features() {
 
         let mut jac_g: *mut TgGraph = ptr::null_mut();
         assert_eq!(
-            tg_build_jaccard(fs_scan, 2, 0.4, ptr::null(), TgEngine::Cpu, &mut jac_g),
+            tg_build_jaccard(
+                fs_scan,
+                &TgBuildOptions::new(2, 0.4),
+                TgEngine::Cpu,
+                &mut jac_g
+            ),
             TgStatus::Ok
         );
         tg_graph_free(jac_g);
@@ -610,25 +684,67 @@ fn ffi_dynamic_delta_temporal_arrow_batch_and_f16_knn() {
             ],
         )
         .unwrap();
-        let struct_arr = StructArray::from(batch);
-        let (mut ffi_arr, mut ffi_sch) = to_ffi(&struct_arr.into_data()).unwrap();
+        let struct_data = StructArray::from(batch).into_data();
+        let (mut ffi_arr, ffi_sch) = to_ffi(&struct_data).unwrap();
         let from_c = CString::new("from").unwrap();
         let to_c = CString::new("to").unwrap();
         let w_c = CString::new("w").unwrap();
         let mut arrow_g: *mut TgGraph = ptr::null_mut();
+        let mut opts = TgArrowEdgeOptions {
+            version: 1,
+            struct_size: size_of::<TgArrowEdgeOptions>() as u32,
+            flags: 0,
+            src_col: from_c.as_ptr(),
+            dst_col: to_c.as_ptr(),
+            weight_col: w_c.as_ptr(),
+            timestamp_col: ptr::null(),
+            edge_type_col: ptr::null(),
+            edge_seq_id_col: ptr::null(),
+            directed: true,
+            retain_extra_properties: true,
+            cache_dir: ptr::null(),
+            mode: c"full".as_ptr(),
+            host_limit_bytes: 0,
+            scratch_limit_bytes: 0,
+            chunk_nodes: 1,
+            num_nodes_hint: 0,
+        };
+        opts.struct_size = 8;
         assert_eq!(
-            tg_import_arrow_batch(
-                &mut ffi_arr,
-                &mut ffi_sch,
-                from_c.as_ptr(),
-                to_c.as_ptr(),
-                w_c.as_ptr(),
-                ptr::null(),
-                true,
-                &mut arrow_g
-            ),
+            tg_import_arrow_batch(&mut ffi_arr, &ffi_sch, &opts, &mut arrow_g),
+            TgStatus::InvalidArgument
+        );
+        assert!(!ffi_arr.is_released());
+        assert!(arrow_g.is_null());
+        opts.struct_size = size_of::<TgArrowEdgeOptions>() as u32;
+        let mut report = ptr::null_mut();
+        assert_eq!(
+            tidegraph_ffi::tg_preflight_arrow_json(&mut ffi_arr, &ffi_sch, &opts, &mut report),
             TgStatus::Ok
         );
+        assert!(ffi_arr.is_released());
+        assert!(
+            CStr::from_ptr(report)
+                .to_str()
+                .unwrap()
+                .contains("recommendation")
+        );
+        tidegraph_ffi::tg_string_free(report);
+        let (mut ffi_arr, ffi_sch) = to_ffi(&struct_data).unwrap();
+        opts.flags = tidegraph_ffi::TG_IMPORT_HOST_LIMIT;
+        assert_eq!(
+            tg_import_arrow_batch(&mut ffi_arr, &ffi_sch, &opts, &mut arrow_g),
+            TgStatus::BudgetExceeded
+        );
+        assert!(ffi_arr.is_released());
+        assert!(arrow_g.is_null());
+        let (mut ffi_arr, ffi_sch) = to_ffi(&struct_data).unwrap();
+        opts.flags = 0;
+        assert_eq!(
+            tg_import_arrow_batch(&mut ffi_arr, &ffi_sch, &opts, &mut arrow_g),
+            TgStatus::Ok
+        );
+        assert!(ffi_arr.is_released());
         let (mut an, mut ae) = (0_usize, 0_usize);
         assert_eq!(
             tg_graph_stats(arrow_g, &mut an, &mut ae, ptr::null_mut(), ptr::null_mut()),
@@ -649,7 +765,7 @@ fn ffi_dynamic_delta_temporal_arrow_batch_and_f16_knn() {
         );
         let mut f16_g: *mut TgGraph = ptr::null_mut();
         assert_eq!(
-            tg_build_cosine_knn_f16(vs, 1, 0.5, ptr::null(), TgEngine::Cpu, &mut f16_g),
+            tg_build_cosine_knn_f16(vs, &TgBuildOptions::new(1, 0.5), TgEngine::Cpu, &mut f16_g),
             TgStatus::Ok
         );
         let mut has_pair = false;
@@ -658,24 +774,29 @@ fn ffi_dynamic_delta_temporal_arrow_batch_and_f16_knn() {
             TgStatus::Ok
         );
         assert!(has_pair);
-        let mut lx = TgF32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
-        let mut ly = TgF32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
+        let mut lx = FFI_ArrowArray::empty();
+        let mut lx_schema = FFI_ArrowSchema::empty();
+        let mut ly = FFI_ArrowArray::empty();
+        let mut ly_schema = FFI_ArrowSchema::empty();
         assert_eq!(
-            tg_graph_layout_forceatlas2(f16_g, 20, ptr::null(), 0, &mut lx, &mut ly),
+            tg_graph_layout_forceatlas2(
+                f16_g,
+                20,
+                ptr::null(),
+                0,
+                &mut lx,
+                &mut lx_schema,
+                &mut ly,
+                &mut ly_schema
+            ),
             TgStatus::Ok
         );
-        assert_eq!(lx.len, 4);
-        assert_eq!(ly.len, 4);
-        tg_f32_buffer_free(lx);
-        tg_f32_buffer_free(ly);
+        let ly = Float32Array::from(from_ffi(ly, &ly_schema).unwrap());
+        let lx = Float32Array::from(from_ffi(lx, &lx_schema).unwrap());
+        assert_eq!(lx.len(), 4);
+        assert_eq!(ly.len(), 4);
+        drop(lx);
+        drop(ly);
 
         let html_file = std::env::temp_dir().join("tg_ffi_viz_smoke.html");
         let html_c = CString::new(html_file.to_string_lossy().as_bytes()).unwrap();
@@ -703,13 +824,20 @@ fn ffi_dynamic_delta_temporal_arrow_batch_and_f16_knn() {
 #[test]
 fn ffi_programmable_kernel_propagate_and_implicit_graph_smoke() {
     unsafe {
-        // 1. Null-pointer safety check on `tg_build_from_kernel_json`:
+        // 1. Null-pointer safety check on `tg_build_edges_json`:
         assert_eq!(
-            tg_build_from_kernel_json(ptr::null(), ptr::null(), TgEngine::Cpu, ptr::null_mut()),
+            tg_build_edges_json(
+                ptr::null(),
+                ptr::null(),
+                TgEngine::Cpu,
+                ptr::null(),
+                ptr::null(),
+                ptr::null_mut()
+            ),
             TgStatus::InvalidArgument
         );
 
-        // 2. JSON Kernel IR `tg_build_from_kernel_json`, `tg_graph_map_edges_kernel_json`, and `tg_graph_propagate_json`:
+        // 2. JSON Kernel IR `tg_build_edges_json`, `tg_graph_map_edges_kernel_json`, and `tg_graph_propagate_json`:
         let nodes_json = CString::new(
             r#"{"num_nodes":4,"f32_cols":[["score",[1.0,2.0,3.0,4.0]]],"i64_cols":[["grp",[1,1,2,2]]]}"#,
         )
@@ -718,6 +846,7 @@ fn ffi_programmable_kernel_propagate_and_implicit_graph_smoke() {
             r#"{
                 "blocking":{"kind":"bucket_by","col":"grp"},
                 "where_expr":null,
+                "ir_version": 1,
                 "weight_expr":{"op":"binary","func":"add","lhs":{"op":"node_attr","side":"u","col":"score"},"rhs":{"op":"node_attr","side":"v","col":"score"}},
                 "edge_attrs":[],
                 "direction":"forward",
@@ -729,18 +858,35 @@ fn ffi_programmable_kernel_propagate_and_implicit_graph_smoke() {
         .unwrap();
         let mut kg: *mut TgGraph = ptr::null_mut();
         assert_eq!(
-            tg_build_from_kernel_json(
+            tg_build_edges_json(
                 nodes_json.as_ptr(),
                 spec_json.as_ptr(),
                 TgEngine::Cpu,
+                ptr::null(),
+                ptr::null(),
                 &mut kg
             ),
             TgStatus::Ok
         );
+        let mut failed = kg;
+        let work = CString::new("orphan-work").unwrap();
+        assert_eq!(
+            tg_build_edges_json(
+                nodes_json.as_ptr(),
+                spec_json.as_ptr(),
+                TgEngine::Cpu,
+                ptr::null(),
+                work.as_ptr(),
+                &mut failed
+            ),
+            TgStatus::InvalidArgument
+        );
+        assert!(failed.is_null());
         let map_spec = CString::new(
             r#"{
                 "blocking":{"kind":"all_pairs"},
                 "where_expr":null,
+                "ir_version": 1,
                 "weight_expr":{"op":"binary","func":"mul","lhs":{"op":"edge_weight"},"rhs":{"op":"const","val":0.5}},
                 "edge_attrs":[],
                 "direction":"forward",
@@ -762,6 +908,7 @@ fn ffi_programmable_kernel_propagate_and_implicit_graph_smoke() {
                 "init_state":[1.0,0.0,1.0,0.0],
                 "direction":"out_to_in",
                 "active_expr":null,
+                "ir_version": 1,
                 "message_expr":{"op":"binary","func":"mul","lhs":{"op":"current_state","side":"u"},"rhs":{"op":"edge_weight"}},
                 "reduce_op":"max",
                 "update_expr":{"op":"binary","func":"max","lhs":{"op":"init_state_v"},"rhs":{"op":"agg"}},
@@ -770,11 +917,8 @@ fn ffi_programmable_kernel_propagate_and_implicit_graph_smoke() {
             }"#,
         )
         .unwrap();
-        let mut prop_buf = TgF32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
+        let mut prop_buf = FFI_ArrowArray::empty();
+        let mut prop_buf_schema = FFI_ArrowSchema::empty();
         let mut out_ch = 0_usize;
         let mut out_it = 0_u32;
         let mut out_res = 0.0_f32;
@@ -784,16 +928,18 @@ fn ffi_programmable_kernel_propagate_and_implicit_graph_smoke() {
                 prop_spec.as_ptr(),
                 TgEngine::Cpu,
                 &mut prop_buf,
+                &mut prop_buf_schema,
                 &mut out_ch,
                 &mut out_it,
                 &mut out_res
             ),
             TgStatus::Ok
         );
-        assert_eq!(prop_buf.len, 4);
+        let prop_buf = Float32Array::from(from_ffi(prop_buf, &prop_buf_schema).unwrap());
+        assert_eq!(prop_buf.len(), 4);
         assert_eq!(out_ch, 1);
         assert!(out_it >= 1);
-        tg_f32_buffer_free(prop_buf);
+        drop(prop_buf);
         tg_graph_free(mg);
         tg_graph_free(kg);
 
@@ -813,36 +959,37 @@ fn ffi_programmable_kernel_propagate_and_implicit_graph_smoke() {
             ),
             TgStatus::Ok
         );
-        let mut ig_pr = TgF32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
+        let mut ig_pr = FFI_ArrowArray::empty();
+        let mut ig_pr_schema = FFI_ArrowSchema::empty();
         assert_eq!(
-            tg_implicit_graph_pagerank(ig, ptr::null(), 0, 0.85, 30, 1e-6, &mut ig_pr),
+            tg_implicit_graph_pagerank(
+                ig,
+                ptr::null(),
+                0,
+                0.85,
+                30,
+                1e-6,
+                &mut ig_pr,
+                &mut ig_pr_schema
+            ),
             TgStatus::Ok
         );
-        assert_eq!(ig_pr.len, 4);
-        tg_f32_buffer_free(ig_pr);
+        let ig_pr = Float32Array::from(from_ffi(ig_pr, &ig_pr_schema).unwrap());
+        assert_eq!(ig_pr.len(), 4);
+        drop(ig_pr);
 
-        let mut h_buf = TgF32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
-        let mut a_buf = TgF32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
+        let mut h = FFI_ArrowArray::empty();
+        let mut hs = FFI_ArrowSchema::empty();
+        let mut a = FFI_ArrowArray::empty();
+        let mut aschema = FFI_ArrowSchema::empty();
         assert_eq!(
-            tg_implicit_graph_hits(ig, 30, 1e-6, &mut h_buf, &mut a_buf),
+            tg_implicit_graph_hits(ig, 30, 1e-6, &mut h, &mut hs, &mut a, &mut aschema),
             TgStatus::Ok
         );
-        assert_eq!(h_buf.len, 4);
-        assert_eq!(a_buf.len, 4);
-        tg_f32_buffer_free(h_buf);
-        tg_f32_buffer_free(a_buf);
+        let hubs = Float32Array::from(from_ffi(h, &hs).unwrap());
+        assert_eq!(hubs.len(), 4);
+        drop(hubs);
+        assert_eq!(Float32Array::from(from_ffi(a, &aschema).unwrap()).len(), 4);
 
         let mut mat_g: *mut TgGraph = ptr::null_mut();
         assert_eq!(
@@ -902,7 +1049,7 @@ fn ffi_programmable_kernel_propagate_and_implicit_graph_smoke() {
         assert_eq!(tg_graph_compact_to_ipc(dg, ipc_c.as_ptr()), TgStatus::Ok);
         let mut mmap_g: *mut TgGraph = ptr::null_mut();
         assert_eq!(
-            tg_import_ipc_mmap(ipc_c.as_ptr(), &mut mmap_g),
+            tg_import_ipc(ipc_c.as_ptr(), ptr::null(), &mut mmap_g),
             TgStatus::Ok
         );
         let (mut rn, mut re) = (0_usize, 0_usize);
@@ -974,20 +1121,20 @@ fn ffi_programmable_kernel_propagate_and_implicit_graph_smoke() {
         );
         assert!(mask_buf.len > 0);
 
-        let mut decoded_buf = TgU32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
+        let mut decoded_buf = FFI_ArrowArray::empty();
+        let mut decoded_buf_schema = FFI_ArrowSchema::empty();
         assert_eq!(
-            tg_decode_roaring(mask_buf.data, mask_buf.len, &mut decoded_buf),
+            tg_decode_roaring(
+                mask_buf.data,
+                mask_buf.len,
+                &mut decoded_buf,
+                &mut decoded_buf_schema
+            ),
             TgStatus::Ok
         );
-        assert_eq!(
-            std::slice::from_raw_parts(decoded_buf.data, decoded_buf.len),
-            &allow
-        );
-        tg_u32_buffer_free(decoded_buf);
+        let decoded_buf = UInt32Array::from(from_ffi(decoded_buf, &decoded_buf_schema).unwrap());
+        assert_eq!(decoded_buf.values().as_ref(), &allow);
+        drop(decoded_buf);
 
         let mut sub_rg: *mut TgGraph = ptr::null_mut();
         assert_eq!(
@@ -1023,26 +1170,25 @@ fn ffi_programmable_kernel_propagate_and_implicit_graph_smoke() {
         assert_eq!(sn, 3);
         tg_graph_free(khop_rg);
 
-        let mut bfs_buf = TgU32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
+        let mut bfs_buf = FFI_ArrowArray::empty();
+        let mut bfs_buf_schema = FFI_ArrowSchema::empty();
         assert_eq!(
-            tg_graph_bfs_roaring(rg, 0, mask_buf.data, mask_buf.len, &mut bfs_buf),
+            tg_graph_bfs_roaring(
+                rg,
+                0,
+                mask_buf.data,
+                mask_buf.len,
+                &mut bfs_buf,
+                &mut bfs_buf_schema
+            ),
             TgStatus::Ok
         );
-        assert_eq!(
-            std::slice::from_raw_parts(bfs_buf.data, bfs_buf.len)[3],
-            u32::MAX
-        );
-        tg_u32_buffer_free(bfs_buf);
+        let bfs_buf = UInt32Array::from(from_ffi(bfs_buf, &bfs_buf_schema).unwrap());
+        assert_eq!(bfs_buf.values().as_ref()[3], u32::MAX);
+        drop(bfs_buf);
 
-        let mut pr_rbuf = TgF32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
+        let mut pr_rbuf = FFI_ArrowArray::empty();
+        let mut pr_rbuf_schema = FFI_ArrowSchema::empty();
         assert_eq!(
             tg_graph_pagerank_roaring(
                 rg,
@@ -1051,21 +1197,17 @@ fn ffi_programmable_kernel_propagate_and_implicit_graph_smoke() {
                 1e-6,
                 mask_buf.data,
                 mask_buf.len,
-                &mut pr_rbuf
+                &mut pr_rbuf,
+                &mut pr_rbuf_schema
             ),
             TgStatus::Ok
         );
-        assert_eq!(
-            std::slice::from_raw_parts(pr_rbuf.data, pr_rbuf.len)[3],
-            0.0
-        );
-        tg_f32_buffer_free(pr_rbuf);
+        let pr_rbuf = Float32Array::from(from_ffi(pr_rbuf, &pr_rbuf_schema).unwrap());
+        assert_eq!(pr_rbuf.value(3), 0.0);
+        drop(pr_rbuf);
 
-        let mut ppr_rbuf = TgF32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
+        let mut ppr_rbuf = FFI_ArrowArray::empty();
+        let mut ppr_rbuf_schema = FFI_ArrowSchema::empty();
         assert_eq!(
             tg_graph_ppr_roaring(
                 rg,
@@ -1076,21 +1218,17 @@ fn ffi_programmable_kernel_propagate_and_implicit_graph_smoke() {
                 1e-6,
                 mask_buf.data,
                 mask_buf.len,
-                &mut ppr_rbuf
+                &mut ppr_rbuf,
+                &mut ppr_rbuf_schema
             ),
             TgStatus::Ok
         );
-        assert_eq!(
-            std::slice::from_raw_parts(ppr_rbuf.data, ppr_rbuf.len)[3],
-            0.0
-        );
-        tg_f32_buffer_free(ppr_rbuf);
+        let ppr_rbuf = Float32Array::from(from_ffi(ppr_rbuf, &ppr_rbuf_schema).unwrap());
+        assert_eq!(ppr_rbuf.value(3), 0.0);
+        drop(ppr_rbuf);
 
-        let mut l_rbuf = TgU32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
+        let mut l_rbuf = FFI_ArrowArray::empty();
+        let mut l_rbuf_schema = FFI_ArrowSchema::empty();
         let mut num_comm = 0_usize;
         let mut mod_q = 0.0_f64;
         assert_eq!(
@@ -1100,16 +1238,15 @@ fn ffi_programmable_kernel_propagate_and_implicit_graph_smoke() {
                 mask_buf.data,
                 mask_buf.len,
                 &mut l_rbuf,
+                &mut l_rbuf_schema,
                 &mut num_comm,
                 &mut mod_q
             ),
             TgStatus::Ok
         );
-        assert_eq!(
-            std::slice::from_raw_parts(l_rbuf.data, l_rbuf.len)[3],
-            u32::MAX
-        );
-        tg_u32_buffer_free(l_rbuf);
+        let l_rbuf = UInt32Array::from(from_ffi(l_rbuf, &l_rbuf_schema).unwrap());
+        assert_eq!(l_rbuf.values().as_ref()[3], u32::MAX);
+        drop(l_rbuf);
         tg_byte_buffer_free(mask_buf);
 
         let meta_file = std::env::temp_dir().join("tg_ffi_meta_smoke.redb");
@@ -1121,39 +1258,33 @@ fn ffi_programmable_kernel_propagate_and_implicit_graph_smoke() {
             let k0 = CString::new("user:alice").unwrap();
             let k1 = CString::new("user:bob").unwrap();
             let keys = [k0.as_ptr(), k1.as_ptr()];
-            let mut id_buf = TgU32Buffer {
-                data: ptr::null_mut(),
-                len: 0,
-                cap: 0,
-            };
+            let mut id_buf = FFI_ArrowArray::empty();
+            let mut id_buf_schema = FFI_ArrowSchema::empty();
             assert_eq!(
-                tg_meta_intern_nodes(store, keys.as_ptr(), 2, &mut id_buf),
+                tg_meta_intern_nodes(store, keys.as_ptr(), 2, &mut id_buf, &mut id_buf_schema),
                 TgStatus::Ok
             );
-            assert_eq!(std::slice::from_raw_parts(id_buf.data, id_buf.len), &[0, 1]);
-            tg_u32_buffer_free(id_buf);
+            let id_buf = UInt32Array::from(from_ffi(id_buf, &id_buf_schema).unwrap());
+            assert_eq!(id_buf.values().as_ref(), &[0, 1]);
+            drop(id_buf);
 
             let space_c = CString::new("tenant1:space_a").unwrap();
-            let mut sp_id_buf = TgU32Buffer {
-                data: ptr::null_mut(),
-                len: 0,
-                cap: 0,
-            };
+            let mut sp_id_buf = FFI_ArrowArray::empty();
+            let mut sp_id_buf_schema = FFI_ArrowSchema::empty();
             assert_eq!(
                 tg_meta_intern_space_nodes(
                     store,
                     space_c.as_ptr(),
                     keys.as_ptr(),
                     2,
-                    &mut sp_id_buf
+                    &mut sp_id_buf,
+                    &mut sp_id_buf_schema
                 ),
                 TgStatus::Ok
             );
-            assert_eq!(
-                std::slice::from_raw_parts(sp_id_buf.data, sp_id_buf.len),
-                &[0, 1]
-            );
-            tg_u32_buffer_free(sp_id_buf);
+            let sp_id_buf = UInt32Array::from(from_ffi(sp_id_buf, &sp_id_buf_schema).unwrap());
+            assert_eq!(sp_id_buf.values().as_ref(), &[0, 1]);
+            drop(sp_id_buf);
 
             let query_ids: [u32; 3] = [1, 99, 0];
             let mut out_keys: *mut *mut std::os::raw::c_char = ptr::null_mut();
@@ -1235,6 +1366,24 @@ fn ffi_programmable_kernel_propagate_and_implicit_graph_smoke() {
             CString::new(r#"{"anchors":[[0,1.0]],"max_nodes":8,"max_edges":8}"#).unwrap();
         let mut out_ctx_json: *mut std::os::raw::c_char = ptr::null_mut();
         let mut out_ctx_sub: *mut TgGraph = ptr::null_mut();
+        for (key, typo) in [("engine", false), ("engnie", true)] {
+            let bad = CString::new(format!(r#"{{"anchors":[[0,1.0]],"{key}":"gpu"}}"#)).unwrap();
+            let status = tg_graph_context_subgraph_json(
+                tg_typed,
+                bad.as_ptr(),
+                &mut out_ctx_json,
+                &mut out_ctx_sub,
+            );
+            if typo {
+                assert_eq!(status, TgStatus::InvalidArgument);
+            } else {
+                assert!(matches!(
+                    status,
+                    TgStatus::BackendUnavailable | TgStatus::BackendUnsupported
+                ));
+            }
+            assert!(out_ctx_json.is_null() && out_ctx_sub.is_null());
+        }
         assert_eq!(
             tg_graph_context_subgraph_json(
                 tg_typed,
@@ -1270,6 +1419,25 @@ fn ffi_programmable_kernel_propagate_and_implicit_graph_smoke() {
             CString::new(r#"{"seeds":[[0,null]],"order":"strictly_increasing"}"#).unwrap();
         let mut out_causal_json: *mut std::os::raw::c_char = ptr::null_mut();
         let mut out_causal_sub: *mut TgGraph = ptr::null_mut();
+        for (key, typo) in [("engine", false), ("engnie", true)] {
+            let bad =
+                CString::new(format!(r#"{{"seeds":[[0,null]],"{key}":"distributed"}}"#)).unwrap();
+            let status = tg_graph_causal_subgraph_json(
+                tg_temp,
+                bad.as_ptr(),
+                &mut out_causal_json,
+                &mut out_causal_sub,
+            );
+            if typo {
+                assert_eq!(status, TgStatus::InvalidArgument);
+            } else {
+                assert!(matches!(
+                    status,
+                    TgStatus::BackendUnavailable | TgStatus::BackendUnsupported
+                ));
+            }
+            assert!(out_causal_json.is_null() && out_causal_sub.is_null());
+        }
         assert_eq!(
             tg_graph_causal_subgraph_json(
                 tg_temp,
@@ -1283,6 +1451,18 @@ fn ffi_programmable_kernel_propagate_and_implicit_graph_smoke() {
         let causal_str = std::ffi::CStr::from_ptr(out_causal_json).to_string_lossy();
         assert!(causal_str.contains("\"node_id\":2"));
         tg_string_free(out_causal_json);
+        let mut replay: *mut TgGraph = ptr::null_mut();
+        assert_eq!(
+            tg_graph_causal_subgraph_json(
+                out_causal_sub,
+                causal_opts.as_ptr(),
+                ptr::null_mut(),
+                &mut replay
+            ),
+            TgStatus::Ok
+        );
+        assert!(!replay.is_null());
+        tg_graph_free(replay);
         tg_graph_free(out_causal_sub);
         tg_graph_free(tg_temp);
 
@@ -1305,39 +1485,35 @@ fn ffi_programmable_kernel_propagate_and_implicit_graph_smoke() {
         );
 
         let mut bf_neg = true;
-        let mut bf_d = TgF32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
-        let mut bf_p = TgU32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
+        let mut bf_d = FFI_ArrowArray::empty();
+        let mut bf_d_schema = FFI_ArrowSchema::empty();
+        let mut bf_p = FFI_ArrowArray::empty();
+        let mut bf_p_schema = FFI_ArrowSchema::empty();
         assert_eq!(
-            tg_graph_bellman_ford(adv_g, 0, TgEngine::Cpu, &mut bf_neg, &mut bf_d, &mut bf_p),
+            tg_graph_bellman_ford(
+                adv_g,
+                0,
+                TgEngine::Cpu,
+                &mut bf_neg,
+                &mut bf_d,
+                &mut bf_d_schema,
+                &mut bf_p,
+                &mut bf_p_schema
+            ),
             TgStatus::Ok
         );
-        assert!(!bf_neg && bf_d.len == 4 && bf_p.len == 4);
-        tg_f32_buffer_free(bf_d);
-        tg_u32_buffer_free(bf_p);
+        let bf_p = UInt32Array::from(from_ffi(bf_p, &bf_p_schema).unwrap());
+        let bf_d = Float32Array::from(from_ffi(bf_d, &bf_d_schema).unwrap());
+        assert!(!bf_neg && bf_d.len() == 4 && bf_p.len() == 4);
+        drop(bf_d);
+        drop(bf_p);
 
-        let mut ksp_d = TgF32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
-        let mut ksp_off = TgU32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
-        let mut ksp_n = TgU32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
+        let mut ksp_d = FFI_ArrowArray::empty();
+        let mut ksp_d_schema = FFI_ArrowSchema::empty();
+        let mut ksp_off = FFI_ArrowArray::empty();
+        let mut ksp_off_schema = FFI_ArrowSchema::empty();
+        let mut ksp_n = FFI_ArrowArray::empty();
+        let mut ksp_n_schema = FFI_ArrowSchema::empty();
         assert_eq!(
             tg_graph_k_shortest_paths(
                 adv_g,
@@ -1346,94 +1522,110 @@ fn ffi_programmable_kernel_propagate_and_implicit_graph_smoke() {
                 3,
                 TgEngine::Cpu,
                 &mut ksp_d,
+                &mut ksp_d_schema,
                 &mut ksp_off,
-                &mut ksp_n
+                &mut ksp_off_schema,
+                &mut ksp_n,
+                &mut ksp_n_schema
             ),
             TgStatus::Ok
         );
-        assert!(ksp_d.len >= 2 && ksp_off.len == ksp_d.len + 1);
-        tg_f32_buffer_free(ksp_d);
-        tg_u32_buffer_free(ksp_off);
-        tg_u32_buffer_free(ksp_n);
+        let ksp_n = UInt32Array::from(from_ffi(ksp_n, &ksp_n_schema).unwrap());
+        let ksp_off = UInt32Array::from(from_ffi(ksp_off, &ksp_off_schema).unwrap());
+        let ksp_d = Float32Array::from(from_ffi(ksp_d, &ksp_d_schema).unwrap());
+        assert!(ksp_d.len() >= 2 && ksp_off.len() == ksp_d.len() + 1);
+        drop(ksp_d);
+        drop(ksp_off);
+        drop(ksp_n);
 
         let mut has_cyc = false;
-        let mut cyc_buf = TgU32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
+        let mut cyc_buf = FFI_ArrowArray::empty();
+        let mut cyc_buf_schema = FFI_ArrowSchema::empty();
         assert_eq!(
-            tg_graph_find_cycle(adv_g, false, 0, TgEngine::Cpu, &mut has_cyc, &mut cyc_buf),
+            tg_graph_find_cycle(
+                adv_g,
+                false,
+                0,
+                TgEngine::Cpu,
+                &mut has_cyc,
+                &mut cyc_buf,
+                &mut cyc_buf_schema
+            ),
             TgStatus::Ok
         );
-        assert!(has_cyc && cyc_buf.len >= 3);
-        tg_u32_buffer_free(cyc_buf);
+        let cyc_buf = UInt32Array::from(from_ffi(cyc_buf, &cyc_buf_schema).unwrap());
+        assert!(has_cyc && cyc_buf.len() >= 3);
+        drop(cyc_buf);
 
         let mut flow_val = 0.0_f64;
-        let mut cut_buf = TgByteBuffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
+        let mut cut_buf = FFI_ArrowArray::empty();
+        let mut cut_buf_schema = FFI_ArrowSchema::empty();
         assert_eq!(
-            tg_graph_max_flow(adv_g, 0, 3, TgEngine::Cpu, &mut flow_val, &mut cut_buf),
+            tg_graph_max_flow(
+                adv_g,
+                0,
+                3,
+                TgEngine::Cpu,
+                &mut flow_val,
+                &mut cut_buf,
+                &mut cut_buf_schema
+            ),
             TgStatus::Ok
         );
-        assert!((flow_val - 3.5).abs() < 1e-4 && cut_buf.len == 4);
-        tg_byte_buffer_free(cut_buf);
+        let cut_buf = UInt8Array::from(from_ffi(cut_buf, &cut_buf_schema).unwrap());
+        assert!((flow_val - 3.5).abs() < 1e-4 && cut_buf.len() == 4);
+        drop(cut_buf);
 
         let mut max_tr = 0_u32;
-        let mut kt_s = TgU32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
-        let mut kt_d = TgU32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
-        let mut kt_t = TgU32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
+        let mut kt_s = FFI_ArrowArray::empty();
+        let mut kt_s_schema = FFI_ArrowSchema::empty();
+        let mut kt_d = FFI_ArrowArray::empty();
+        let mut kt_d_schema = FFI_ArrowSchema::empty();
+        let mut kt_t = FFI_ArrowArray::empty();
+        let mut kt_t_schema = FFI_ArrowSchema::empty();
         assert_eq!(
             tg_graph_k_truss(
                 adv_g,
                 TgEngine::Cpu,
                 &mut max_tr,
                 &mut kt_s,
+                &mut kt_s_schema,
                 &mut kt_d,
-                &mut kt_t
+                &mut kt_d_schema,
+                &mut kt_t,
+                &mut kt_t_schema
             ),
             TgStatus::Ok
         );
+        let kt_t = UInt32Array::from(from_ffi(kt_t, &kt_t_schema).unwrap());
+        let kt_d = UInt32Array::from(from_ffi(kt_d, &kt_d_schema).unwrap());
+        let kt_s = UInt32Array::from(from_ffi(kt_s, &kt_s_schema).unwrap());
         assert_eq!(max_tr, 3);
-        tg_u32_buffer_free(kt_s);
-        tg_u32_buffer_free(kt_d);
-        tg_u32_buffer_free(kt_t);
+        drop(kt_s);
+        drop(kt_d);
+        drop(kt_t);
 
         let mut num_col = 0_u32;
-        let mut col_buf = TgU32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
+        let mut col_buf = FFI_ArrowArray::empty();
+        let mut col_buf_schema = FFI_ArrowSchema::empty();
         assert_eq!(
-            tg_graph_greedy_coloring(adv_g, TgEngine::Cpu, &mut num_col, &mut col_buf),
+            tg_graph_greedy_coloring(
+                adv_g,
+                TgEngine::Cpu,
+                &mut num_col,
+                &mut col_buf,
+                &mut col_buf_schema
+            ),
             TgStatus::Ok
         );
+        let col_buf = UInt32Array::from(from_ffi(col_buf, &col_buf_schema).unwrap());
         assert_eq!(num_col, 3);
-        tg_u32_buffer_free(col_buf);
+        drop(col_buf);
 
         let lp_s: [u32; 1] = [0];
         let lp_d: [u32; 1] = [3];
-        let mut lp_out = TgF32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
+        let mut lp_out = FFI_ArrowArray::empty();
+        let mut lp_out_schema = FFI_ArrowSchema::empty();
         assert_eq!(
             tg_graph_link_prediction(
                 adv_g,
@@ -1442,30 +1634,23 @@ fn ffi_programmable_kernel_propagate_and_implicit_graph_smoke() {
                 1,
                 TgLinkPredictionMetric::CommonNeighbors,
                 TgEngine::Cpu,
-                &mut lp_out
+                &mut lp_out,
+                &mut lp_out_schema
             ),
             TgStatus::Ok
         );
-        assert_eq!(lp_out.len, 1);
-        assert!((*lp_out.data - 2.0).abs() < 1e-5);
-        tg_f32_buffer_free(lp_out);
+        let lp_out = Float32Array::from(from_ffi(lp_out, &lp_out_schema).unwrap());
+        assert_eq!(lp_out.len(), 1);
+        assert!((lp_out.value(0) - 2.0).abs() < 1e-5);
+        drop(lp_out);
 
         let mut mwm_w = 0.0_f64;
-        let mut mwm_s = TgU32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
-        let mut mwm_d = TgU32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
-        let mut mwm_wt = TgF32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
+        let mut mwm_s = FFI_ArrowArray::empty();
+        let mut mwm_s_schema = FFI_ArrowSchema::empty();
+        let mut mwm_d = FFI_ArrowArray::empty();
+        let mut mwm_d_schema = FFI_ArrowSchema::empty();
+        let mut mwm_wt = FFI_ArrowArray::empty();
+        let mut mwm_wt_schema = FFI_ArrowSchema::empty();
         assert_eq!(
             tg_graph_max_weight_matching(
                 adv_g,
@@ -1473,33 +1658,30 @@ fn ffi_programmable_kernel_propagate_and_implicit_graph_smoke() {
                 TgEngine::Cpu,
                 &mut mwm_w,
                 &mut mwm_s,
+                &mut mwm_s_schema,
                 &mut mwm_d,
-                &mut mwm_wt
+                &mut mwm_d_schema,
+                &mut mwm_wt,
+                &mut mwm_wt_schema
             ),
             TgStatus::Ok
         );
-        assert_eq!(mwm_s.len, 2);
+        let mwm_wt = Float32Array::from(from_ffi(mwm_wt, &mwm_wt_schema).unwrap());
+        let mwm_d = UInt32Array::from(from_ffi(mwm_d, &mwm_d_schema).unwrap());
+        let mwm_s = UInt32Array::from(from_ffi(mwm_s, &mwm_s_schema).unwrap());
+        assert_eq!(mwm_s.len(), 2);
         assert!((mwm_w - 5.5).abs() < 1e-4);
-        tg_u32_buffer_free(mwm_s);
-        tg_u32_buffer_free(mwm_d);
-        tg_f32_buffer_free(mwm_wt);
+        drop(mwm_s);
+        drop(mwm_d);
+        drop(mwm_wt);
 
         let st_terms: [u32; 3] = [0, 2, 3];
-        let mut st_s = TgU32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
-        let mut st_d = TgU32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
-        let mut st_w = TgF32Buffer {
-            data: ptr::null_mut(),
-            len: 0,
-            cap: 0,
-        };
+        let mut st_s = FFI_ArrowArray::empty();
+        let mut st_s_schema = FFI_ArrowSchema::empty();
+        let mut st_d = FFI_ArrowArray::empty();
+        let mut st_d_schema = FFI_ArrowSchema::empty();
+        let mut st_w = FFI_ArrowArray::empty();
+        let mut st_w_schema = FFI_ArrowSchema::empty();
         assert_eq!(
             tg_graph_steiner_tree(
                 adv_g,
@@ -1507,15 +1689,42 @@ fn ffi_programmable_kernel_propagate_and_implicit_graph_smoke() {
                 3,
                 TgEngine::Cpu,
                 &mut st_s,
+                &mut st_s_schema,
                 &mut st_d,
-                &mut st_w
+                &mut st_d_schema,
+                &mut st_w,
+                &mut st_w_schema
             ),
             TgStatus::Ok
         );
-        assert_eq!(st_s.len, 2);
-        tg_u32_buffer_free(st_s);
-        tg_u32_buffer_free(st_d);
-        tg_f32_buffer_free(st_w);
+        let st_w = Float32Array::from(from_ffi(st_w, &st_w_schema).unwrap());
+        let st_d = UInt32Array::from(from_ffi(st_d, &st_d_schema).unwrap());
+        let st_s = UInt32Array::from(from_ffi(st_s, &st_s_schema).unwrap());
+        assert_eq!(st_s.len(), 2);
+        drop(st_s);
+        drop(st_d);
+        drop(st_w);
         tg_graph_free(adv_g);
+    }
+}
+
+#[test]
+fn malformed_csr_and_oversized_borrowed_columns_clear_outputs() {
+    let indptr = [0_i64, 2, 1];
+    let id = 1_u32;
+    let weight = 1_f32;
+    let mut out = ptr::dangling_mut::<TgGraph>();
+    unsafe {
+        assert_eq!(
+            tidegraph_ffi::tg_import_csr(2, indptr.as_ptr(), 3, &id, &weight, 1, &mut out),
+            TgStatus::InvalidArgument
+        );
+        assert!(out.is_null());
+        out = ptr::dangling_mut();
+        assert_eq!(
+            tg_import_edges(2, &id, &id, &weight, usize::MAX, false, &mut out),
+            TgStatus::InvalidArgument
+        );
+        assert!(out.is_null());
     }
 }
