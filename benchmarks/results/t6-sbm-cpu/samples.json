@@ -1,0 +1,1433 @@
+{
+  "arch": "x86_64",
+  "cases": [
+    {
+      "case_id": "six",
+      "case_version": 2,
+      "edges": 6,
+      "execution": {
+        "execution": {
+          "chunks_read": 0,
+          "plan": {
+            "access": "resident",
+            "available_bytes": 7631171966,
+            "backend": "cpu",
+            "contract_version": 1,
+            "engine": "cpu",
+            "engine_source": "call",
+            "groups": 2,
+            "kernel": "sbm_analytic_cpu",
+            "logical_edges": 6,
+            "memory_watermark_pct": 80,
+            "method": "analytic_mle",
+            "model": "sbm",
+            "nodes": 6,
+            "op": "sbm_fit",
+            "output_bytes": 160,
+            "peak_bytes": 172,
+            "window_bytes": 0,
+            "workspace_bytes": 12
+          },
+          "solve_us": 0
+        },
+        "group_sizes": [
+          3,
+          3
+        ],
+        "observed_edges": 6,
+        "pairs": [
+          {
+            "left": 0,
+            "observed_edges": 2,
+            "possible_dyads": 3,
+            "probability": 0.6666666666666666,
+            "reason": null,
+            "right": 0
+          },
+          {
+            "left": 0,
+            "observed_edges": 3,
+            "possible_dyads": 9,
+            "probability": 0.3333333333333333,
+            "reason": null,
+            "right": 1
+          },
+          {
+            "left": 1,
+            "observed_edges": 1,
+            "possible_dyads": 3,
+            "probability": 0.3333333333333333,
+            "reason": null,
+            "right": 1
+          }
+        ],
+        "possible_dyads": 15
+      },
+      "input_sha256": "cc7451437a61b051b6a73dbdb67a6efe38b15633bc6dff95aa505e85403fe7c4",
+      "p50_ms": 0.007,
+      "p95_ms": 0.0073,
+      "samples_ms": [
+        0.007,
+        0.007,
+        0.0073,
+        0.007,
+        0.007,
+        0.0072,
+        0.0073,
+        0.0069,
+        0.0068000000000000005,
+        0.0074,
+        0.0069,
+        0.0072,
+        0.0070999999999999995,
+        0.0070999999999999995,
+        0.007,
+        0.0067,
+        0.0070999999999999995,
+        0.007,
+        0.0070999999999999995,
+        0.0070999999999999995,
+        0.0067,
+        0.0070999999999999995,
+        0.0070999999999999995,
+        0.0070999999999999995,
+        0.0069,
+        0.0069,
+        0.0069,
+        0.0069,
+        0.007,
+        0.0067,
+        0.0067
+      ],
+      "strategy": "resident"
+    },
+    {
+      "case_id": "six",
+      "case_version": 2,
+      "edges": 6,
+      "execution": {
+        "execution": {
+          "chunks_read": 3,
+          "plan": {
+            "access": "chunks",
+            "available_bytes": 7631093358,
+            "backend": "cpu",
+            "contract_version": 1,
+            "engine": "cpu",
+            "engine_source": "call",
+            "groups": 2,
+            "kernel": "sbm_analytic_ooc_stream",
+            "logical_edges": 6,
+            "memory_watermark_pct": 80,
+            "method": "analytic_mle",
+            "model": "sbm",
+            "nodes": 6,
+            "op": "sbm_fit",
+            "output_bytes": 160,
+            "peak_bytes": 236,
+            "window_bytes": 64,
+            "workspace_bytes": 12
+          },
+          "solve_us": 2
+        },
+        "group_sizes": [
+          3,
+          3
+        ],
+        "observed_edges": 6,
+        "pairs": [
+          {
+            "left": 0,
+            "observed_edges": 2,
+            "possible_dyads": 3,
+            "probability": 0.6666666666666666,
+            "reason": null,
+            "right": 0
+          },
+          {
+            "left": 0,
+            "observed_edges": 3,
+            "possible_dyads": 9,
+            "probability": 0.3333333333333333,
+            "reason": null,
+            "right": 1
+          },
+          {
+            "left": 1,
+            "observed_edges": 1,
+            "possible_dyads": 3,
+            "probability": 0.3333333333333333,
+            "reason": null,
+            "right": 1
+          }
+        ],
+        "possible_dyads": 15
+      },
+      "input_sha256": "cc7451437a61b051b6a73dbdb67a6efe38b15633bc6dff95aa505e85403fe7c4",
+      "p50_ms": 0.008199999999999999,
+      "p95_ms": 0.0085,
+      "samples_ms": [
+        0.0081,
+        0.0083,
+        0.008,
+        0.0085,
+        0.0081,
+        0.0081,
+        0.0081,
+        0.0083,
+        0.0084,
+        0.008199999999999999,
+        0.008199999999999999,
+        0.008,
+        0.0081,
+        0.0084,
+        0.0081,
+        0.0084,
+        0.008199999999999999,
+        0.008,
+        0.008,
+        0.008199999999999999,
+        0.023200000000000002,
+        0.0085,
+        0.007700000000000001,
+        0.008199999999999999,
+        0.0076,
+        0.007700000000000001,
+        0.0079,
+        0.008199999999999999,
+        0.0083,
+        0.0083,
+        0.0084
+      ],
+      "strategy": "ipc"
+    },
+    {
+      "case_id": "six",
+      "case_version": 2,
+      "edges": 6,
+      "execution": {
+        "execution": {
+          "chunks_read": 3,
+          "plan": {
+            "access": "chunks",
+            "available_bytes": 7631303354,
+            "backend": "cpu",
+            "contract_version": 1,
+            "engine": "cpu",
+            "engine_source": "call",
+            "groups": 2,
+            "kernel": "sbm_analytic_ooc_stream",
+            "logical_edges": 6,
+            "memory_watermark_pct": 80,
+            "method": "analytic_mle",
+            "model": "sbm",
+            "nodes": 6,
+            "op": "sbm_fit",
+            "output_bytes": 160,
+            "peak_bytes": 316,
+            "window_bytes": 144,
+            "workspace_bytes": 12
+          },
+          "solve_us": 2752
+        },
+        "group_sizes": [
+          3,
+          3
+        ],
+        "observed_edges": 6,
+        "pairs": [
+          {
+            "left": 0,
+            "observed_edges": 2,
+            "possible_dyads": 3,
+            "probability": 0.6666666666666666,
+            "reason": null,
+            "right": 0
+          },
+          {
+            "left": 0,
+            "observed_edges": 3,
+            "possible_dyads": 9,
+            "probability": 0.3333333333333333,
+            "reason": null,
+            "right": 1
+          },
+          {
+            "left": 1,
+            "observed_edges": 1,
+            "possible_dyads": 3,
+            "probability": 0.3333333333333333,
+            "reason": null,
+            "right": 1
+          }
+        ],
+        "possible_dyads": 15
+      },
+      "input_sha256": "cc7451437a61b051b6a73dbdb67a6efe38b15633bc6dff95aa505e85403fe7c4",
+      "p50_ms": 3.0477,
+      "p95_ms": 3.7976,
+      "samples_ms": [
+        3.2948,
+        3.2745,
+        3.2367,
+        4.0526,
+        2.9697999999999998,
+        3.1884,
+        3.2819,
+        2.7873,
+        3.2759,
+        3.4512,
+        3.2894,
+        3.4303,
+        3.0404,
+        3.0442,
+        3.1317,
+        3.0334,
+        2.852,
+        2.4976,
+        3.7976,
+        2.9873,
+        3.3394000000000004,
+        3.2585,
+        2.5176,
+        3.0477,
+        2.6722,
+        2.7961,
+        2.7847000000000004,
+        2.6875,
+        3.2526,
+        2.9290000000000003,
+        2.7677
+      ],
+      "strategy": "graphar"
+    },
+    {
+      "case_id": "hub",
+      "case_version": 2,
+      "edges": 32752,
+      "execution": {
+        "execution": {
+          "chunks_read": 0,
+          "plan": {
+            "access": "resident",
+            "available_bytes": 7623172967,
+            "backend": "cpu",
+            "contract_version": 1,
+            "engine": "cpu",
+            "engine_source": "call",
+            "groups": 8,
+            "kernel": "sbm_analytic_cpu",
+            "logical_edges": 32752,
+            "memory_watermark_pct": 80,
+            "method": "analytic_mle",
+            "model": "sbm",
+            "nodes": 16384,
+            "op": "sbm_fit",
+            "output_bytes": 1792,
+            "peak_bytes": 67324,
+            "window_bytes": 0,
+            "workspace_bytes": 65532
+          },
+          "solve_us": 569
+        },
+        "group_sizes": [
+          2048,
+          2048,
+          2048,
+          2048,
+          2048,
+          2048,
+          2048,
+          2048
+        ],
+        "observed_edges": 32752,
+        "pairs": [
+          {
+            "left": 0,
+            "observed_edges": 4083,
+            "possible_dyads": 2096128,
+            "probability": 0.0019478772288715194,
+            "reason": null,
+            "right": 0
+          },
+          {
+            "left": 0,
+            "observed_edges": 3071,
+            "possible_dyads": 4194304,
+            "probability": 0.0007321834564208984,
+            "reason": null,
+            "right": 1
+          },
+          {
+            "left": 1,
+            "observed_edges": 0,
+            "possible_dyads": 2096128,
+            "probability": 0.0,
+            "reason": null,
+            "right": 1
+          },
+          {
+            "left": 0,
+            "observed_edges": 3071,
+            "possible_dyads": 4194304,
+            "probability": 0.0007321834564208984,
+            "reason": null,
+            "right": 2
+          },
+          {
+            "left": 1,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 2
+          },
+          {
+            "left": 2,
+            "observed_edges": 0,
+            "possible_dyads": 2096128,
+            "probability": 0.0,
+            "reason": null,
+            "right": 2
+          },
+          {
+            "left": 0,
+            "observed_edges": 2048,
+            "possible_dyads": 4194304,
+            "probability": 0.00048828125,
+            "reason": null,
+            "right": 3
+          },
+          {
+            "left": 1,
+            "observed_edges": 1024,
+            "possible_dyads": 4194304,
+            "probability": 0.000244140625,
+            "reason": null,
+            "right": 3
+          },
+          {
+            "left": 2,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 3
+          },
+          {
+            "left": 3,
+            "observed_edges": 0,
+            "possible_dyads": 2096128,
+            "probability": 0.0,
+            "reason": null,
+            "right": 3
+          },
+          {
+            "left": 0,
+            "observed_edges": 3071,
+            "possible_dyads": 4194304,
+            "probability": 0.0007321834564208984,
+            "reason": null,
+            "right": 4
+          },
+          {
+            "left": 1,
+            "observed_edges": 1024,
+            "possible_dyads": 4194304,
+            "probability": 0.000244140625,
+            "reason": null,
+            "right": 4
+          },
+          {
+            "left": 2,
+            "observed_edges": 1024,
+            "possible_dyads": 4194304,
+            "probability": 0.000244140625,
+            "reason": null,
+            "right": 4
+          },
+          {
+            "left": 3,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 4
+          },
+          {
+            "left": 4,
+            "observed_edges": 1024,
+            "possible_dyads": 2096128,
+            "probability": 0.0004885197850512946,
+            "reason": null,
+            "right": 4
+          },
+          {
+            "left": 0,
+            "observed_edges": 2048,
+            "possible_dyads": 4194304,
+            "probability": 0.00048828125,
+            "reason": null,
+            "right": 5
+          },
+          {
+            "left": 1,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 5
+          },
+          {
+            "left": 2,
+            "observed_edges": 1024,
+            "possible_dyads": 4194304,
+            "probability": 0.000244140625,
+            "reason": null,
+            "right": 5
+          },
+          {
+            "left": 3,
+            "observed_edges": 1024,
+            "possible_dyads": 4194304,
+            "probability": 0.000244140625,
+            "reason": null,
+            "right": 5
+          },
+          {
+            "left": 4,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 5
+          },
+          {
+            "left": 5,
+            "observed_edges": 0,
+            "possible_dyads": 2096128,
+            "probability": 0.0,
+            "reason": null,
+            "right": 5
+          },
+          {
+            "left": 0,
+            "observed_edges": 2048,
+            "possible_dyads": 4194304,
+            "probability": 0.00048828125,
+            "reason": null,
+            "right": 6
+          },
+          {
+            "left": 1,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 6
+          },
+          {
+            "left": 2,
+            "observed_edges": 1024,
+            "possible_dyads": 4194304,
+            "probability": 0.000244140625,
+            "reason": null,
+            "right": 6
+          },
+          {
+            "left": 3,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 6
+          },
+          {
+            "left": 4,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 6
+          },
+          {
+            "left": 5,
+            "observed_edges": 1024,
+            "possible_dyads": 4194304,
+            "probability": 0.000244140625,
+            "reason": null,
+            "right": 6
+          },
+          {
+            "left": 6,
+            "observed_edges": 1024,
+            "possible_dyads": 2096128,
+            "probability": 0.0004885197850512946,
+            "reason": null,
+            "right": 6
+          },
+          {
+            "left": 0,
+            "observed_edges": 2048,
+            "possible_dyads": 4194304,
+            "probability": 0.00048828125,
+            "reason": null,
+            "right": 7
+          },
+          {
+            "left": 1,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 7
+          },
+          {
+            "left": 2,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 7
+          },
+          {
+            "left": 3,
+            "observed_edges": 1024,
+            "possible_dyads": 4194304,
+            "probability": 0.000244140625,
+            "reason": null,
+            "right": 7
+          },
+          {
+            "left": 4,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 7
+          },
+          {
+            "left": 5,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 7
+          },
+          {
+            "left": 6,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 7
+          },
+          {
+            "left": 7,
+            "observed_edges": 1024,
+            "possible_dyads": 2096128,
+            "probability": 0.0004885197850512946,
+            "reason": null,
+            "right": 7
+          }
+        ],
+        "possible_dyads": 134209536
+      },
+      "input_sha256": "35ca8215ae28098724794197f921904cb9cf68131ed9cf20a0fe07ef7d50bf36",
+      "p50_ms": 0.5965,
+      "p95_ms": 0.6248,
+      "samples_ms": [
+        0.5913,
+        0.5965,
+        0.5871000000000001,
+        0.6135999999999999,
+        0.5973,
+        0.6005,
+        0.5771,
+        0.5899,
+        0.5778,
+        0.6027,
+        0.6248,
+        0.6116999999999999,
+        0.5754,
+        0.6166,
+        0.5871999999999999,
+        0.5794,
+        0.5698,
+        0.6159,
+        0.6008,
+        0.5694,
+        0.6024999999999999,
+        0.592,
+        0.6023,
+        0.6445,
+        0.5921000000000001,
+        0.5887,
+        0.5951,
+        0.6017,
+        0.6077,
+        0.5871999999999999,
+        0.597
+      ],
+      "strategy": "resident"
+    },
+    {
+      "case_id": "hub",
+      "case_version": 2,
+      "edges": 32752,
+      "execution": {
+        "execution": {
+          "chunks_read": 16,
+          "plan": {
+            "access": "chunks",
+            "available_bytes": 7629706857,
+            "backend": "cpu",
+            "contract_version": 1,
+            "engine": "cpu",
+            "engine_source": "call",
+            "groups": 8,
+            "kernel": "sbm_analytic_ooc_stream",
+            "logical_edges": 32752,
+            "memory_watermark_pct": 80,
+            "method": "analytic_mle",
+            "model": "sbm",
+            "nodes": 16384,
+            "op": "sbm_fit",
+            "output_bytes": 1792,
+            "peak_bytes": 239164,
+            "window_bytes": 171840,
+            "workspace_bytes": 65532
+          },
+          "solve_us": 913
+        },
+        "group_sizes": [
+          2048,
+          2048,
+          2048,
+          2048,
+          2048,
+          2048,
+          2048,
+          2048
+        ],
+        "observed_edges": 32752,
+        "pairs": [
+          {
+            "left": 0,
+            "observed_edges": 4083,
+            "possible_dyads": 2096128,
+            "probability": 0.0019478772288715194,
+            "reason": null,
+            "right": 0
+          },
+          {
+            "left": 0,
+            "observed_edges": 3071,
+            "possible_dyads": 4194304,
+            "probability": 0.0007321834564208984,
+            "reason": null,
+            "right": 1
+          },
+          {
+            "left": 1,
+            "observed_edges": 0,
+            "possible_dyads": 2096128,
+            "probability": 0.0,
+            "reason": null,
+            "right": 1
+          },
+          {
+            "left": 0,
+            "observed_edges": 3071,
+            "possible_dyads": 4194304,
+            "probability": 0.0007321834564208984,
+            "reason": null,
+            "right": 2
+          },
+          {
+            "left": 1,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 2
+          },
+          {
+            "left": 2,
+            "observed_edges": 0,
+            "possible_dyads": 2096128,
+            "probability": 0.0,
+            "reason": null,
+            "right": 2
+          },
+          {
+            "left": 0,
+            "observed_edges": 2048,
+            "possible_dyads": 4194304,
+            "probability": 0.00048828125,
+            "reason": null,
+            "right": 3
+          },
+          {
+            "left": 1,
+            "observed_edges": 1024,
+            "possible_dyads": 4194304,
+            "probability": 0.000244140625,
+            "reason": null,
+            "right": 3
+          },
+          {
+            "left": 2,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 3
+          },
+          {
+            "left": 3,
+            "observed_edges": 0,
+            "possible_dyads": 2096128,
+            "probability": 0.0,
+            "reason": null,
+            "right": 3
+          },
+          {
+            "left": 0,
+            "observed_edges": 3071,
+            "possible_dyads": 4194304,
+            "probability": 0.0007321834564208984,
+            "reason": null,
+            "right": 4
+          },
+          {
+            "left": 1,
+            "observed_edges": 1024,
+            "possible_dyads": 4194304,
+            "probability": 0.000244140625,
+            "reason": null,
+            "right": 4
+          },
+          {
+            "left": 2,
+            "observed_edges": 1024,
+            "possible_dyads": 4194304,
+            "probability": 0.000244140625,
+            "reason": null,
+            "right": 4
+          },
+          {
+            "left": 3,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 4
+          },
+          {
+            "left": 4,
+            "observed_edges": 1024,
+            "possible_dyads": 2096128,
+            "probability": 0.0004885197850512946,
+            "reason": null,
+            "right": 4
+          },
+          {
+            "left": 0,
+            "observed_edges": 2048,
+            "possible_dyads": 4194304,
+            "probability": 0.00048828125,
+            "reason": null,
+            "right": 5
+          },
+          {
+            "left": 1,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 5
+          },
+          {
+            "left": 2,
+            "observed_edges": 1024,
+            "possible_dyads": 4194304,
+            "probability": 0.000244140625,
+            "reason": null,
+            "right": 5
+          },
+          {
+            "left": 3,
+            "observed_edges": 1024,
+            "possible_dyads": 4194304,
+            "probability": 0.000244140625,
+            "reason": null,
+            "right": 5
+          },
+          {
+            "left": 4,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 5
+          },
+          {
+            "left": 5,
+            "observed_edges": 0,
+            "possible_dyads": 2096128,
+            "probability": 0.0,
+            "reason": null,
+            "right": 5
+          },
+          {
+            "left": 0,
+            "observed_edges": 2048,
+            "possible_dyads": 4194304,
+            "probability": 0.00048828125,
+            "reason": null,
+            "right": 6
+          },
+          {
+            "left": 1,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 6
+          },
+          {
+            "left": 2,
+            "observed_edges": 1024,
+            "possible_dyads": 4194304,
+            "probability": 0.000244140625,
+            "reason": null,
+            "right": 6
+          },
+          {
+            "left": 3,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 6
+          },
+          {
+            "left": 4,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 6
+          },
+          {
+            "left": 5,
+            "observed_edges": 1024,
+            "possible_dyads": 4194304,
+            "probability": 0.000244140625,
+            "reason": null,
+            "right": 6
+          },
+          {
+            "left": 6,
+            "observed_edges": 1024,
+            "possible_dyads": 2096128,
+            "probability": 0.0004885197850512946,
+            "reason": null,
+            "right": 6
+          },
+          {
+            "left": 0,
+            "observed_edges": 2048,
+            "possible_dyads": 4194304,
+            "probability": 0.00048828125,
+            "reason": null,
+            "right": 7
+          },
+          {
+            "left": 1,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 7
+          },
+          {
+            "left": 2,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 7
+          },
+          {
+            "left": 3,
+            "observed_edges": 1024,
+            "possible_dyads": 4194304,
+            "probability": 0.000244140625,
+            "reason": null,
+            "right": 7
+          },
+          {
+            "left": 4,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 7
+          },
+          {
+            "left": 5,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 7
+          },
+          {
+            "left": 6,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 7
+          },
+          {
+            "left": 7,
+            "observed_edges": 1024,
+            "possible_dyads": 2096128,
+            "probability": 0.0004885197850512946,
+            "reason": null,
+            "right": 7
+          }
+        ],
+        "possible_dyads": 134209536
+      },
+      "input_sha256": "35ca8215ae28098724794197f921904cb9cf68131ed9cf20a0fe07ef7d50bf36",
+      "p50_ms": 0.9457,
+      "p95_ms": 1.0078,
+      "samples_ms": [
+        0.9282,
+        0.9703999999999999,
+        0.9469,
+        0.9636,
+        0.9546,
+        0.9831,
+        0.9661,
+        2.1929,
+        0.8309,
+        0.9563,
+        0.9703999999999999,
+        0.92,
+        0.9467,
+        0.925,
+        0.7782,
+        0.6497,
+        0.5871999999999999,
+        0.9401,
+        0.9292,
+        0.9544,
+        0.9457,
+        0.94,
+        1.0078,
+        0.7339,
+        0.9566,
+        0.9541999999999999,
+        0.7305,
+        0.6137,
+        0.6353,
+        0.9629000000000001,
+        0.9411
+      ],
+      "strategy": "ipc"
+    },
+    {
+      "case_id": "hub",
+      "case_version": 2,
+      "edges": 32752,
+      "execution": {
+        "execution": {
+          "chunks_read": 16,
+          "plan": {
+            "access": "chunks",
+            "available_bytes": 7655915395,
+            "backend": "cpu",
+            "contract_version": 1,
+            "engine": "cpu",
+            "engine_source": "call",
+            "groups": 8,
+            "kernel": "sbm_analytic_ooc_stream",
+            "logical_edges": 32752,
+            "memory_watermark_pct": 80,
+            "method": "analytic_mle",
+            "model": "sbm",
+            "nodes": 16384,
+            "op": "sbm_fit",
+            "output_bytes": 1792,
+            "peak_bytes": 1131788,
+            "window_bytes": 1064464,
+            "workspace_bytes": 65532
+          },
+          "solve_us": 20095
+        },
+        "group_sizes": [
+          2048,
+          2048,
+          2048,
+          2048,
+          2048,
+          2048,
+          2048,
+          2048
+        ],
+        "observed_edges": 32752,
+        "pairs": [
+          {
+            "left": 0,
+            "observed_edges": 4083,
+            "possible_dyads": 2096128,
+            "probability": 0.0019478772288715194,
+            "reason": null,
+            "right": 0
+          },
+          {
+            "left": 0,
+            "observed_edges": 3071,
+            "possible_dyads": 4194304,
+            "probability": 0.0007321834564208984,
+            "reason": null,
+            "right": 1
+          },
+          {
+            "left": 1,
+            "observed_edges": 0,
+            "possible_dyads": 2096128,
+            "probability": 0.0,
+            "reason": null,
+            "right": 1
+          },
+          {
+            "left": 0,
+            "observed_edges": 3071,
+            "possible_dyads": 4194304,
+            "probability": 0.0007321834564208984,
+            "reason": null,
+            "right": 2
+          },
+          {
+            "left": 1,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 2
+          },
+          {
+            "left": 2,
+            "observed_edges": 0,
+            "possible_dyads": 2096128,
+            "probability": 0.0,
+            "reason": null,
+            "right": 2
+          },
+          {
+            "left": 0,
+            "observed_edges": 2048,
+            "possible_dyads": 4194304,
+            "probability": 0.00048828125,
+            "reason": null,
+            "right": 3
+          },
+          {
+            "left": 1,
+            "observed_edges": 1024,
+            "possible_dyads": 4194304,
+            "probability": 0.000244140625,
+            "reason": null,
+            "right": 3
+          },
+          {
+            "left": 2,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 3
+          },
+          {
+            "left": 3,
+            "observed_edges": 0,
+            "possible_dyads": 2096128,
+            "probability": 0.0,
+            "reason": null,
+            "right": 3
+          },
+          {
+            "left": 0,
+            "observed_edges": 3071,
+            "possible_dyads": 4194304,
+            "probability": 0.0007321834564208984,
+            "reason": null,
+            "right": 4
+          },
+          {
+            "left": 1,
+            "observed_edges": 1024,
+            "possible_dyads": 4194304,
+            "probability": 0.000244140625,
+            "reason": null,
+            "right": 4
+          },
+          {
+            "left": 2,
+            "observed_edges": 1024,
+            "possible_dyads": 4194304,
+            "probability": 0.000244140625,
+            "reason": null,
+            "right": 4
+          },
+          {
+            "left": 3,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 4
+          },
+          {
+            "left": 4,
+            "observed_edges": 1024,
+            "possible_dyads": 2096128,
+            "probability": 0.0004885197850512946,
+            "reason": null,
+            "right": 4
+          },
+          {
+            "left": 0,
+            "observed_edges": 2048,
+            "possible_dyads": 4194304,
+            "probability": 0.00048828125,
+            "reason": null,
+            "right": 5
+          },
+          {
+            "left": 1,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 5
+          },
+          {
+            "left": 2,
+            "observed_edges": 1024,
+            "possible_dyads": 4194304,
+            "probability": 0.000244140625,
+            "reason": null,
+            "right": 5
+          },
+          {
+            "left": 3,
+            "observed_edges": 1024,
+            "possible_dyads": 4194304,
+            "probability": 0.000244140625,
+            "reason": null,
+            "right": 5
+          },
+          {
+            "left": 4,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 5
+          },
+          {
+            "left": 5,
+            "observed_edges": 0,
+            "possible_dyads": 2096128,
+            "probability": 0.0,
+            "reason": null,
+            "right": 5
+          },
+          {
+            "left": 0,
+            "observed_edges": 2048,
+            "possible_dyads": 4194304,
+            "probability": 0.00048828125,
+            "reason": null,
+            "right": 6
+          },
+          {
+            "left": 1,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 6
+          },
+          {
+            "left": 2,
+            "observed_edges": 1024,
+            "possible_dyads": 4194304,
+            "probability": 0.000244140625,
+            "reason": null,
+            "right": 6
+          },
+          {
+            "left": 3,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 6
+          },
+          {
+            "left": 4,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 6
+          },
+          {
+            "left": 5,
+            "observed_edges": 1024,
+            "possible_dyads": 4194304,
+            "probability": 0.000244140625,
+            "reason": null,
+            "right": 6
+          },
+          {
+            "left": 6,
+            "observed_edges": 1024,
+            "possible_dyads": 2096128,
+            "probability": 0.0004885197850512946,
+            "reason": null,
+            "right": 6
+          },
+          {
+            "left": 0,
+            "observed_edges": 2048,
+            "possible_dyads": 4194304,
+            "probability": 0.00048828125,
+            "reason": null,
+            "right": 7
+          },
+          {
+            "left": 1,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 7
+          },
+          {
+            "left": 2,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 7
+          },
+          {
+            "left": 3,
+            "observed_edges": 1024,
+            "possible_dyads": 4194304,
+            "probability": 0.000244140625,
+            "reason": null,
+            "right": 7
+          },
+          {
+            "left": 4,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 7
+          },
+          {
+            "left": 5,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 7
+          },
+          {
+            "left": 6,
+            "observed_edges": 0,
+            "possible_dyads": 4194304,
+            "probability": 0.0,
+            "reason": null,
+            "right": 7
+          },
+          {
+            "left": 7,
+            "observed_edges": 1024,
+            "possible_dyads": 2096128,
+            "probability": 0.0004885197850512946,
+            "reason": null,
+            "right": 7
+          }
+        ],
+        "possible_dyads": 134209536
+      },
+      "input_sha256": "35ca8215ae28098724794197f921904cb9cf68131ed9cf20a0fe07ef7d50bf36",
+      "p50_ms": 20.193099999999998,
+      "p95_ms": 25.2605,
+      "samples_ms": [
+        19.0629,
+        22.7759,
+        20.7239,
+        20.6796,
+        20.1081,
+        21.2027,
+        21.2425,
+        19.1222,
+        19.8112,
+        17.1953,
+        21.4384,
+        35.0822,
+        25.2605,
+        20.8614,
+        19.8824,
+        20.7984,
+        20.4094,
+        19.252200000000002,
+        19.6273,
+        18.28,
+        17.6265,
+        20.273,
+        19.430699999999998,
+        18.0371,
+        20.670399999999997,
+        20.193099999999998,
+        21.195,
+        20.6637,
+        17.4722,
+        19.9262,
+        20.1341
+      ],
+      "strategy": "graphar"
+    }
+  ],
+  "debug_assertions": false,
+  "dirty": true,
+  "engine_request": "cpu",
+  "executable_sha256": "a1e69cb692588e27a540186f0b1138322508d464f9e5ad91c198bf75d1421f7c",
+  "kernel": null,
+  "lock_sha256": "04556cef41900feb41d5774a529018fd74cc45e4ef23a1508f6367c2df183160",
+  "logical_cpus": 16,
+  "operator": "sbm",
+  "os": "windows",
+  "processor": null,
+  "rayon_num_threads": "2",
+  "revision": "4c5766f642284aaf081a3f223c50612192783a69",
+  "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)\nbinary: rustc\ncommit-hash: 48a229ceaefd4985c50990b14116b6d856af0985\ncommit-date: 2026-09-01\nhost: x86_64-pc-windows-msvc\nrelease: 1.98.1\nLLVM version: 22.1.8",
+  "samples_per_case": 31,
+  "schema_version": 1,
+  "unit": "ms",
+  "verified": true,
+  "warmups": 3
+}

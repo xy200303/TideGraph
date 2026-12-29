@@ -1,0 +1,862 @@
+{
+  "platform": "Windows-10-10.0.26300-SP0",
+  "python": "3.11.0",
+  "daemon_sha256": "cebb37d680fc6782bf54be865d29750eab84a5419395882af6f4add0bc8d6909",
+  "nodes": 262145,
+  "logical_edges": 32769,
+  "rayon_threads": 2,
+  "runs": [
+    {
+      "groups": 2,
+      "mode": "collect",
+      "pages": 0,
+      "snapshot_id": "2884f0982fe8ab5d925fc3886de8ecc1d1a293ea85b4162c8763747704dd3180",
+      "pyarrow": "23.0.1",
+      "checked_pairs": 3,
+      "snapshot_ns": 165847600,
+      "fit_ns": 217824900,
+      "execution": {
+        "plan": {
+          "model": "sbm",
+          "op": "sbm_fit",
+          "contract_version": 1,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "backend_generation": 1,
+          "kernel": "sbm_analytic_cpu",
+          "method": "analytic_mle",
+          "access": "resident",
+          "nodes": 262145,
+          "groups": 2,
+          "logical_edges": 32769,
+          "workspace_bytes": 131076,
+          "window_bytes": 0,
+          "output_bytes": 160,
+          "peak_bytes": 131236,
+          "memory_watermark_pct": 80,
+          "available_bytes": 11508328037
+        },
+        "solve_us": 41464,
+        "chunks_read": 0
+      },
+      "traffic": {
+        "rx_bytes": 2098854,
+        "tx_bytes": 3472,
+        "messages_received": 8,
+        "messages_sent": 4
+      },
+      "before": {
+        "client": {
+          "rss_bytes": 97533952,
+          "peak_bytes": 97533952
+        },
+        "server": {
+          "rss_bytes": 34582528,
+          "peak_bytes": 34582528
+        }
+      },
+      "bound": {
+        "client": {
+          "rss_bytes": 97890304,
+          "peak_bytes": 97890304
+        },
+        "server": {
+          "rss_bytes": 35385344,
+          "peak_bytes": 35385344
+        }
+      },
+      "after": {
+        "client": {
+          "rss_bytes": 98287616,
+          "peak_bytes": 99520512
+        },
+        "server": {
+          "rss_bytes": 39342080,
+          "peak_bytes": 39342080
+        }
+      }
+    },
+    {
+      "groups": 2,
+      "mode": "batches",
+      "pages": 1,
+      "snapshot_id": "2884f0982fe8ab5d925fc3886de8ecc1d1a293ea85b4162c8763747704dd3180",
+      "pyarrow": "23.0.1",
+      "checked_pairs": 3,
+      "snapshot_ns": 166061800,
+      "fit_ns": 221713300,
+      "execution": {
+        "plan": {
+          "model": "sbm",
+          "op": "sbm_fit",
+          "contract_version": 1,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "backend_generation": 1,
+          "kernel": "sbm_analytic_cpu",
+          "method": "analytic_mle",
+          "access": "resident",
+          "nodes": 262145,
+          "groups": 2,
+          "logical_edges": 32769,
+          "workspace_bytes": 131076,
+          "window_bytes": 0,
+          "output_bytes": 160,
+          "peak_bytes": 131236,
+          "memory_watermark_pct": 80,
+          "available_bytes": 11514288536
+        },
+        "solve_us": 39114,
+        "chunks_read": 0
+      },
+      "traffic": {
+        "rx_bytes": 2098854,
+        "tx_bytes": 3472,
+        "messages_received": 8,
+        "messages_sent": 4
+      },
+      "before": {
+        "client": {
+          "rss_bytes": 97173504,
+          "peak_bytes": 97173504
+        },
+        "server": {
+          "rss_bytes": 34820096,
+          "peak_bytes": 34820096
+        }
+      },
+      "bound": {
+        "client": {
+          "rss_bytes": 97521664,
+          "peak_bytes": 97521664
+        },
+        "server": {
+          "rss_bytes": 35663872,
+          "peak_bytes": 35663872
+        }
+      },
+      "after": {
+        "client": {
+          "rss_bytes": 98639872,
+          "peak_bytes": 99254272
+        },
+        "server": {
+          "rss_bytes": 40398848,
+          "peak_bytes": 40398848
+        }
+      }
+    },
+    {
+      "groups": 183,
+      "mode": "collect",
+      "pages": 0,
+      "snapshot_id": "2884f0982fe8ab5d925fc3886de8ecc1d1a293ea85b4162c8763747704dd3180",
+      "pyarrow": "23.0.1",
+      "checked_pairs": 16836,
+      "snapshot_ns": 163837900,
+      "fit_ns": 298922400,
+      "execution": {
+        "plan": {
+          "model": "sbm",
+          "op": "sbm_fit",
+          "contract_version": 1,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "backend_generation": 1,
+          "kernel": "sbm_analytic_cpu",
+          "method": "analytic_mle",
+          "access": "resident",
+          "nodes": 262145,
+          "groups": 183,
+          "logical_edges": 32769,
+          "workspace_bytes": 131076,
+          "window_bytes": 0,
+          "output_bytes": 809592,
+          "peak_bytes": 940668,
+          "memory_watermark_pct": 80,
+          "available_bytes": 11513960856
+        },
+        "solve_us": 45371,
+        "chunks_read": 0
+      },
+      "traffic": {
+        "rx_bytes": 2098858,
+        "tx_bytes": 689433,
+        "messages_received": 8,
+        "messages_sent": 5
+      },
+      "before": {
+        "client": {
+          "rss_bytes": 96849920,
+          "peak_bytes": 97112064
+        },
+        "server": {
+          "rss_bytes": 32587776,
+          "peak_bytes": 32587776
+        }
+      },
+      "bound": {
+        "client": {
+          "rss_bytes": 97308672,
+          "peak_bytes": 97308672
+        },
+        "server": {
+          "rss_bytes": 33394688,
+          "peak_bytes": 33394688
+        }
+      },
+      "after": {
+        "client": {
+          "rss_bytes": 100560896,
+          "peak_bytes": 100560896
+        },
+        "server": {
+          "rss_bytes": 40710144,
+          "peak_bytes": 40710144
+        }
+      }
+    },
+    {
+      "groups": 183,
+      "mode": "batches",
+      "pages": 2,
+      "snapshot_id": "2884f0982fe8ab5d925fc3886de8ecc1d1a293ea85b4162c8763747704dd3180",
+      "pyarrow": "23.0.1",
+      "checked_pairs": 16836,
+      "snapshot_ns": 167389700,
+      "fit_ns": 308525400,
+      "execution": {
+        "plan": {
+          "model": "sbm",
+          "op": "sbm_fit",
+          "contract_version": 1,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "backend_generation": 1,
+          "kernel": "sbm_analytic_cpu",
+          "method": "analytic_mle",
+          "access": "resident",
+          "nodes": 262145,
+          "groups": 183,
+          "logical_edges": 32769,
+          "workspace_bytes": 131076,
+          "window_bytes": 0,
+          "output_bytes": 809592,
+          "peak_bytes": 940668,
+          "memory_watermark_pct": 80,
+          "available_bytes": 11479737957
+        },
+        "solve_us": 41127,
+        "chunks_read": 0
+      },
+      "traffic": {
+        "rx_bytes": 2098858,
+        "tx_bytes": 689433,
+        "messages_received": 8,
+        "messages_sent": 5
+      },
+      "before": {
+        "client": {
+          "rss_bytes": 96948224,
+          "peak_bytes": 96948224
+        },
+        "server": {
+          "rss_bytes": 34738176,
+          "peak_bytes": 34738176
+        }
+      },
+      "bound": {
+        "client": {
+          "rss_bytes": 97329152,
+          "peak_bytes": 97329152
+        },
+        "server": {
+          "rss_bytes": 35577856,
+          "peak_bytes": 35577856
+        }
+      },
+      "after": {
+        "client": {
+          "rss_bytes": 100016128,
+          "peak_bytes": 100016128
+        },
+        "server": {
+          "rss_bytes": 42643456,
+          "peak_bytes": 42643456
+        }
+      }
+    },
+    {
+      "groups": 512,
+      "mode": "collect",
+      "pages": 0,
+      "snapshot_id": "2884f0982fe8ab5d925fc3886de8ecc1d1a293ea85b4162c8763747704dd3180",
+      "pyarrow": "23.0.1",
+      "checked_pairs": 131328,
+      "snapshot_ns": 165434900,
+      "fit_ns": 752709300,
+      "execution": {
+        "plan": {
+          "model": "sbm",
+          "op": "sbm_fit",
+          "contract_version": 1,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "backend_generation": 1,
+          "kernel": "sbm_analytic_cpu",
+          "method": "analytic_mle",
+          "access": "resident",
+          "nodes": 262145,
+          "groups": 512,
+          "logical_edges": 32769,
+          "workspace_bytes": 131076,
+          "window_bytes": 0,
+          "output_bytes": 6307840,
+          "peak_bytes": 6438916,
+          "memory_watermark_pct": 80,
+          "available_bytes": 11473905253
+        },
+        "solve_us": 48930,
+        "chunks_read": 0
+      },
+      "traffic": {
+        "rx_bytes": 2098858,
+        "tx_bytes": 5357592,
+        "messages_received": 8,
+        "messages_sent": 12
+      },
+      "before": {
+        "client": {
+          "rss_bytes": 96677888,
+          "peak_bytes": 96677888
+        },
+        "server": {
+          "rss_bytes": 34639872,
+          "peak_bytes": 34639872
+        }
+      },
+      "bound": {
+        "client": {
+          "rss_bytes": 97034240,
+          "peak_bytes": 97034240
+        },
+        "server": {
+          "rss_bytes": 35442688,
+          "peak_bytes": 35442688
+        }
+      },
+      "after": {
+        "client": {
+          "rss_bytes": 113156096,
+          "peak_bytes": 116080640
+        },
+        "server": {
+          "rss_bytes": 50839552,
+          "peak_bytes": 50839552
+        }
+      }
+    },
+    {
+      "groups": 512,
+      "mode": "batches",
+      "pages": 9,
+      "snapshot_id": "2884f0982fe8ab5d925fc3886de8ecc1d1a293ea85b4162c8763747704dd3180",
+      "pyarrow": "23.0.1",
+      "checked_pairs": 131328,
+      "snapshot_ns": 166622900,
+      "fit_ns": 836632100,
+      "execution": {
+        "plan": {
+          "model": "sbm",
+          "op": "sbm_fit",
+          "contract_version": 1,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "backend_generation": 1,
+          "kernel": "sbm_analytic_cpu",
+          "method": "analytic_mle",
+          "access": "resident",
+          "nodes": 262145,
+          "groups": 512,
+          "logical_edges": 32769,
+          "workspace_bytes": 131076,
+          "window_bytes": 0,
+          "output_bytes": 6307840,
+          "peak_bytes": 6438916,
+          "memory_watermark_pct": 80,
+          "available_bytes": 11418871397
+        },
+        "solve_us": 49990,
+        "chunks_read": 0
+      },
+      "traffic": {
+        "rx_bytes": 2098858,
+        "tx_bytes": 5357592,
+        "messages_received": 8,
+        "messages_sent": 12
+      },
+      "before": {
+        "client": {
+          "rss_bytes": 97292288,
+          "peak_bytes": 97292288
+        },
+        "server": {
+          "rss_bytes": 34963456,
+          "peak_bytes": 34963456
+        }
+      },
+      "bound": {
+        "client": {
+          "rss_bytes": 97656832,
+          "peak_bytes": 97656832
+        },
+        "server": {
+          "rss_bytes": 35807232,
+          "peak_bytes": 35807232
+        }
+      },
+      "after": {
+        "client": {
+          "rss_bytes": 98168832,
+          "peak_bytes": 105140224
+        },
+        "server": {
+          "rss_bytes": 51118080,
+          "peak_bytes": 51118080
+        }
+      }
+    },
+    {
+      "groups": 512,
+      "mode": "batches",
+      "pages": 9,
+      "snapshot_id": "2884f0982fe8ab5d925fc3886de8ecc1d1a293ea85b4162c8763747704dd3180",
+      "pyarrow": "23.0.1",
+      "checked_pairs": 131328,
+      "snapshot_ns": 164957100,
+      "fit_ns": 843984300,
+      "execution": {
+        "plan": {
+          "model": "sbm",
+          "op": "sbm_fit",
+          "contract_version": 1,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "backend_generation": 1,
+          "kernel": "sbm_analytic_cpu",
+          "method": "analytic_mle",
+          "access": "resident",
+          "nodes": 262145,
+          "groups": 512,
+          "logical_edges": 32769,
+          "workspace_bytes": 131076,
+          "window_bytes": 0,
+          "output_bytes": 6307840,
+          "peak_bytes": 6438916,
+          "memory_watermark_pct": 80,
+          "available_bytes": 11481337036
+        },
+        "solve_us": 53152,
+        "chunks_read": 0
+      },
+      "traffic": {
+        "rx_bytes": 2098858,
+        "tx_bytes": 5357592,
+        "messages_received": 8,
+        "messages_sent": 12
+      },
+      "before": {
+        "client": {
+          "rss_bytes": 97816576,
+          "peak_bytes": 97816576
+        },
+        "server": {
+          "rss_bytes": 32505856,
+          "peak_bytes": 32505856
+        }
+      },
+      "bound": {
+        "client": {
+          "rss_bytes": 98168832,
+          "peak_bytes": 98168832
+        },
+        "server": {
+          "rss_bytes": 33398784,
+          "peak_bytes": 33398784
+        }
+      },
+      "after": {
+        "client": {
+          "rss_bytes": 99909632,
+          "peak_bytes": 105312256
+        },
+        "server": {
+          "rss_bytes": 46239744,
+          "peak_bytes": 46239744
+        }
+      }
+    },
+    {
+      "groups": 512,
+      "mode": "collect",
+      "pages": 0,
+      "snapshot_id": "2884f0982fe8ab5d925fc3886de8ecc1d1a293ea85b4162c8763747704dd3180",
+      "pyarrow": "23.0.1",
+      "checked_pairs": 131328,
+      "snapshot_ns": 161570700,
+      "fit_ns": 796445300,
+      "execution": {
+        "plan": {
+          "model": "sbm",
+          "op": "sbm_fit",
+          "contract_version": 1,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "backend_generation": 1,
+          "kernel": "sbm_analytic_cpu",
+          "method": "analytic_mle",
+          "access": "resident",
+          "nodes": 262145,
+          "groups": 512,
+          "logical_edges": 32769,
+          "workspace_bytes": 131076,
+          "window_bytes": 0,
+          "output_bytes": 6307840,
+          "peak_bytes": 6438916,
+          "memory_watermark_pct": 80,
+          "available_bytes": 11488162610
+        },
+        "solve_us": 49901,
+        "chunks_read": 0
+      },
+      "traffic": {
+        "rx_bytes": 2098858,
+        "tx_bytes": 5357592,
+        "messages_received": 8,
+        "messages_sent": 12
+      },
+      "before": {
+        "client": {
+          "rss_bytes": 97853440,
+          "peak_bytes": 97853440
+        },
+        "server": {
+          "rss_bytes": 34672640,
+          "peak_bytes": 34672640
+        }
+      },
+      "bound": {
+        "client": {
+          "rss_bytes": 98217984,
+          "peak_bytes": 98217984
+        },
+        "server": {
+          "rss_bytes": 35680256,
+          "peak_bytes": 35680256
+        }
+      },
+      "after": {
+        "client": {
+          "rss_bytes": 113049600,
+          "peak_bytes": 115253248
+        },
+        "server": {
+          "rss_bytes": 50757632,
+          "peak_bytes": 50757632
+        }
+      }
+    },
+    {
+      "groups": 183,
+      "mode": "batches",
+      "pages": 2,
+      "snapshot_id": "2884f0982fe8ab5d925fc3886de8ecc1d1a293ea85b4162c8763747704dd3180",
+      "pyarrow": "23.0.1",
+      "checked_pairs": 16836,
+      "snapshot_ns": 168009900,
+      "fit_ns": 302176400,
+      "execution": {
+        "plan": {
+          "model": "sbm",
+          "op": "sbm_fit",
+          "contract_version": 1,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "backend_generation": 1,
+          "kernel": "sbm_analytic_cpu",
+          "method": "analytic_mle",
+          "access": "resident",
+          "nodes": 262145,
+          "groups": 183,
+          "logical_edges": 32769,
+          "workspace_bytes": 131076,
+          "window_bytes": 0,
+          "output_bytes": 809592,
+          "peak_bytes": 940668,
+          "memory_watermark_pct": 80,
+          "available_bytes": 11454985010
+        },
+        "solve_us": 43133,
+        "chunks_read": 0
+      },
+      "traffic": {
+        "rx_bytes": 2098858,
+        "tx_bytes": 689433,
+        "messages_received": 8,
+        "messages_sent": 5
+      },
+      "before": {
+        "client": {
+          "rss_bytes": 97677312,
+          "peak_bytes": 97677312
+        },
+        "server": {
+          "rss_bytes": 34705408,
+          "peak_bytes": 34705408
+        }
+      },
+      "bound": {
+        "client": {
+          "rss_bytes": 98029568,
+          "peak_bytes": 98029568
+        },
+        "server": {
+          "rss_bytes": 35663872,
+          "peak_bytes": 35663872
+        }
+      },
+      "after": {
+        "client": {
+          "rss_bytes": 99971072,
+          "peak_bytes": 99971072
+        },
+        "server": {
+          "rss_bytes": 42405888,
+          "peak_bytes": 42405888
+        }
+      }
+    },
+    {
+      "groups": 183,
+      "mode": "collect",
+      "pages": 0,
+      "snapshot_id": "2884f0982fe8ab5d925fc3886de8ecc1d1a293ea85b4162c8763747704dd3180",
+      "pyarrow": "23.0.1",
+      "checked_pairs": 16836,
+      "snapshot_ns": 164957700,
+      "fit_ns": 292248800,
+      "execution": {
+        "plan": {
+          "model": "sbm",
+          "op": "sbm_fit",
+          "contract_version": 1,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "backend_generation": 1,
+          "kernel": "sbm_analytic_cpu",
+          "method": "analytic_mle",
+          "access": "resident",
+          "nodes": 262145,
+          "groups": 183,
+          "logical_edges": 32769,
+          "workspace_bytes": 131076,
+          "window_bytes": 0,
+          "output_bytes": 809592,
+          "peak_bytes": 940668,
+          "memory_watermark_pct": 80,
+          "available_bytes": 11533277592
+        },
+        "solve_us": 44092,
+        "chunks_read": 0
+      },
+      "traffic": {
+        "rx_bytes": 2098858,
+        "tx_bytes": 689433,
+        "messages_received": 8,
+        "messages_sent": 5
+      },
+      "before": {
+        "client": {
+          "rss_bytes": 97497088,
+          "peak_bytes": 97497088
+        },
+        "server": {
+          "rss_bytes": 34824192,
+          "peak_bytes": 34824192
+        }
+      },
+      "bound": {
+        "client": {
+          "rss_bytes": 97890304,
+          "peak_bytes": 97890304
+        },
+        "server": {
+          "rss_bytes": 35741696,
+          "peak_bytes": 35741696
+        }
+      },
+      "after": {
+        "client": {
+          "rss_bytes": 100700160,
+          "peak_bytes": 100700160
+        },
+        "server": {
+          "rss_bytes": 41934848,
+          "peak_bytes": 41934848
+        }
+      }
+    },
+    {
+      "groups": 2,
+      "mode": "batches",
+      "pages": 1,
+      "snapshot_id": "2884f0982fe8ab5d925fc3886de8ecc1d1a293ea85b4162c8763747704dd3180",
+      "pyarrow": "23.0.1",
+      "checked_pairs": 3,
+      "snapshot_ns": 162495100,
+      "fit_ns": 213370900,
+      "execution": {
+        "plan": {
+          "model": "sbm",
+          "op": "sbm_fit",
+          "contract_version": 1,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "backend_generation": 1,
+          "kernel": "sbm_analytic_cpu",
+          "method": "analytic_mle",
+          "access": "resident",
+          "nodes": 262145,
+          "groups": 2,
+          "logical_edges": 32769,
+          "workspace_bytes": 131076,
+          "window_bytes": 0,
+          "output_bytes": 160,
+          "peak_bytes": 131236,
+          "memory_watermark_pct": 80,
+          "available_bytes": 11522667314
+        },
+        "solve_us": 41198,
+        "chunks_read": 0
+      },
+      "traffic": {
+        "rx_bytes": 2098854,
+        "tx_bytes": 3472,
+        "messages_received": 8,
+        "messages_sent": 4
+      },
+      "before": {
+        "client": {
+          "rss_bytes": 96600064,
+          "peak_bytes": 96677888
+        },
+        "server": {
+          "rss_bytes": 34689024,
+          "peak_bytes": 34689024
+        }
+      },
+      "bound": {
+        "client": {
+          "rss_bytes": 96952320,
+          "peak_bytes": 96952320
+        },
+        "server": {
+          "rss_bytes": 35553280,
+          "peak_bytes": 35553280
+        }
+      },
+      "after": {
+        "client": {
+          "rss_bytes": 99028992,
+          "peak_bytes": 99028992
+        },
+        "server": {
+          "rss_bytes": 40345600,
+          "peak_bytes": 40345600
+        }
+      }
+    },
+    {
+      "groups": 2,
+      "mode": "collect",
+      "pages": 0,
+      "snapshot_id": "2884f0982fe8ab5d925fc3886de8ecc1d1a293ea85b4162c8763747704dd3180",
+      "pyarrow": "23.0.1",
+      "checked_pairs": 3,
+      "snapshot_ns": 161025100,
+      "fit_ns": 217359700,
+      "execution": {
+        "plan": {
+          "model": "sbm",
+          "op": "sbm_fit",
+          "contract_version": 1,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "backend_generation": 1,
+          "kernel": "sbm_analytic_cpu",
+          "method": "analytic_mle",
+          "access": "resident",
+          "nodes": 262145,
+          "groups": 2,
+          "logical_edges": 32769,
+          "workspace_bytes": 131076,
+          "window_bytes": 0,
+          "output_bytes": 160,
+          "peak_bytes": 131236,
+          "memory_watermark_pct": 80,
+          "available_bytes": 11525400165
+        },
+        "solve_us": 40619,
+        "chunks_read": 0
+      },
+      "traffic": {
+        "rx_bytes": 2098854,
+        "tx_bytes": 3472,
+        "messages_received": 8,
+        "messages_sent": 4
+      },
+      "before": {
+        "client": {
+          "rss_bytes": 97579008,
+          "peak_bytes": 97579008
+        },
+        "server": {
+          "rss_bytes": 34910208,
+          "peak_bytes": 34910208
+        }
+      },
+      "bound": {
+        "client": {
+          "rss_bytes": 97943552,
+          "peak_bytes": 97943552
+        },
+        "server": {
+          "rss_bytes": 35745792,
+          "peak_bytes": 35745792
+        }
+      },
+      "after": {
+        "client": {
+          "rss_bytes": 99078144,
+          "peak_bytes": 99688448
+        },
+        "server": {
+          "rss_bytes": 40394752,
+          "peak_bytes": 40394752
+        }
+      }
+    }
+  ]
+}

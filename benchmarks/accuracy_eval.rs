@@ -1,10 +1,10 @@
 //! Comprehensive cross-library ground-truth & multi-backend numerical accuracy runner
-//! for TideGraph v0.4.0 (`cargo run --release --example accuracy_eval --features gpu`).
+//! for TideGraph v0.4.0 (`cargo run --manifest-path benchmarks/Cargo.toml --release --locked --example accuracy_eval --features gpu`).
 //!
 //! Exports deterministic benchmark graphs, sparse power-law feature datasets, dense vectors,
 //! and planted-partition SBM graphs alongside TideGraph outputs across all three execution tracks:
-//! 1. CPU Track (`CpuSimd`, `CpuRoaring`, `< 1 MB` `scan_graphar`/`scan_ipc` Out-of-Core),
-//! 2. GPU Track (`wgpu` persistent VRAM + `< 1 MB` Out-of-Core `*_ooc_gpu_wgpu` across all 10 GPU ops),
+//! 1. CPU Track (`CpuSimd`, `CpuRoaring`, `import_graphar` (lazy)/`import_ipc` (lazy) Out-of-Core),
+//! 2. GPU Track (`wgpu` persistent VRAM + Out-of-Core `*_ooc_gpu_wgpu` across all 10 GPU ops),
 //! 3. Distributed Track (3-worker `tidegraphd` `Apache Arrow Flight` `DoExchange` cluster across all 17 distributed ops,
 //!    including direct worker `GraphAr` loading and superstep checkpoint interruption/resume).
 
@@ -118,29 +118,29 @@ struct CombinatorialSuiteDump {
     undir_edges: Vec<(u32, u32, f32)>,
     dir_edges: Vec<(u32, u32, f32)>,
     dag_edges: Vec<(u32, u32, f32)>,
-    bfs_cpu: Vec<u32>,
-    bfs_ooc: Vec<u32>,
-    bfs_gpu: Option<Vec<u32>>,
-    bfs_gpu_ooc: Option<Vec<u32>>,
-    bfs_dist: Vec<u32>,
-    bfs_dist_graphar: Vec<u32>,
-    sssp_dijkstra_cpu: Vec<f32>,
-    sssp_deltas: Vec<(f32, Vec<f32>)>,
-    sssp_ooc: Vec<f32>,
-    sssp_gpu: Option<Vec<f32>>,
-    sssp_gpu_ooc: Option<Vec<f32>>,
-    sssp_dist: Vec<f32>,
-    sssp_dist_graphar: Vec<f32>,
+    bfs_cpu: tg::ResultBuffer<u32>,
+    bfs_ooc: tg::ResultBuffer<u32>,
+    bfs_gpu: Option<tg::ResultBuffer<u32>>,
+    bfs_gpu_ooc: Option<tg::ResultBuffer<u32>>,
+    bfs_dist: tg::ResultBuffer<u32>,
+    bfs_dist_graphar: tg::ResultBuffer<u32>,
+    sssp_dijkstra_cpu: tg::ResultBuffer<f32>,
+    sssp_deltas: Vec<(f32, tg::ResultBuffer<f32>)>,
+    sssp_ooc: tg::ResultBuffer<f32>,
+    sssp_gpu: Option<tg::ResultBuffer<f32>>,
+    sssp_gpu_ooc: Option<tg::ResultBuffer<f32>>,
+    sssp_dist: tg::ResultBuffer<f32>,
+    sssp_dist_graphar: tg::ResultBuffer<f32>,
     astar_queries: Vec<AstarQuerySample>,
-    wcc_cpu: Vec<u32>,
-    wcc_ooc_graphar: Vec<u32>,
-    wcc_ooc_ipc: Vec<u32>,
-    wcc_gpu: Option<Vec<u32>>,
-    wcc_gpu_ooc: Option<Vec<u32>>,
-    wcc_dist: Vec<u32>,
-    wcc_dist_graphar: Vec<u32>,
-    scc_cpu: Vec<u32>,
-    toposort_cpu: Vec<u32>,
+    wcc_cpu: tg::ResultBuffer<u32>,
+    wcc_ooc_graphar: tg::ResultBuffer<u32>,
+    wcc_ooc_ipc: tg::ResultBuffer<u32>,
+    wcc_gpu: Option<tg::ResultBuffer<u32>>,
+    wcc_gpu_ooc: Option<tg::ResultBuffer<u32>>,
+    wcc_dist: tg::ResultBuffer<u32>,
+    wcc_dist_graphar: tg::ResultBuffer<u32>,
+    scc_cpu: tg::ResultBuffer<u32>,
+    toposort_cpu: tg::ResultBuffer<u32>,
     mst_edges_cpu: Vec<(u32, u32, f32)>,
     articulation_points_cpu: Vec<u32>,
     bridges_cpu: Vec<(u32, u32)>,
@@ -154,10 +154,10 @@ struct CombinatorialSuiteDump {
     total_triangles_cpu: u64,
     total_triangles_gpu: Option<u64>,
     total_triangles_dist: u64,
-    per_node_triangles_cpu: Vec<u64>,
-    per_node_triangles_dist: Vec<u64>,
-    local_clustering_cpu: Vec<f32>,
-    local_clustering_dist: Vec<f32>,
+    per_node_triangles_cpu: tg::ResultBuffer<u64>,
+    per_node_triangles_dist: tg::ResultBuffer<u64>,
+    local_clustering_cpu: tg::ResultBuffer<f32>,
+    local_clustering_dist: tg::ResultBuffer<f32>,
     average_clustering_cpu: f64,
     average_clustering_dist: f64,
     transitivity_cpu: f64,
@@ -487,6 +487,7 @@ fn run_three_node_ring_jaccard(
     let cluster = tg::connect_cluster(peer_addrs, Some("acc_eval_dist"))?;
     let built = features.build_jaccard_on(&BuildOpts::new(top_k, tau), cluster.engine())?;
     let total_tx = cluster.stats().tx_bytes;
+    cluster.unregister();
     let csr = built.as_csr()?.clone();
 
     for w in &mut workers {
@@ -538,6 +539,7 @@ fn main() -> Result<()> {
         name: Some("acc_dist_ckpt3".into()),
         auth_token: Some("acc-eval-secret-v03".into()),
         checkpoint_dir: Some(ckpt_dir),
+        shared_root: None,
         checkpoint_interval: 3,
     })?;
     ckpt_cluster.ping_all()?;
@@ -551,7 +553,7 @@ fn main() -> Result<()> {
     let g_spec_dir = tg::import_edges(Some(n_spec), &spec_edges, true)?;
     let spec_gar_dir = out_dir.join("spec_dir.graphar");
     g_spec_dir.export_graphar(&spec_gar_dir, 450)?;
-    let g_spec_ooc = tg::scan_graphar(&spec_gar_dir)?;
+    let g_spec_ooc = tg::import_graphar(&spec_gar_dir, tg::LoadMode::Lazy)?;
 
     let ppr_seeds = vec![0_u32, 7, 42, 128];
     let deg_unweighted_cpu = g_spec_dir.degree_centrality_on(false, Engine::Cpu)?;
@@ -560,45 +562,68 @@ fn main() -> Result<()> {
     let deg_unweighted_dist = g_spec_dir.degree_centrality_on(false, dist_eng.clone())?;
     let deg_weighted_dist = g_spec_dir.degree_centrality_on(true, dist_eng.clone())?;
 
-    let pagerank_cpu = g_spec_dir.pagerank_on(0.85, 200, 1e-8, Engine::Cpu)?.scores;
-    let pagerank_ooc = g_spec_ooc.pagerank_on(0.85, 200, 1e-8, Engine::Cpu)?.scores;
+    let pagerank_cpu = g_spec_dir
+        .pagerank_on(0.85, 200, 1e-8, Engine::Cpu)?
+        .scores
+        .into_vec();
+    let pagerank_ooc = g_spec_ooc
+        .pagerank_on(0.85, 200, 1e-8, Engine::Cpu)?
+        .scores
+        .into_vec();
     let (pagerank_gpu, pagerank_gpu_ooc) = if gpu_ok {
         (
-            Some(g_spec_dir.pagerank_on(0.85, 200, 1e-8, Engine::Gpu)?.scores),
-            Some(g_spec_ooc.pagerank_on(0.85, 200, 1e-8, Engine::Gpu)?.scores),
+            Some(
+                g_spec_dir
+                    .pagerank_on(0.85, 200, 1e-8, Engine::Gpu)?
+                    .scores
+                    .into_vec(),
+            ),
+            Some(
+                g_spec_ooc
+                    .pagerank_on(0.85, 200, 1e-8, Engine::Gpu)?
+                    .scores
+                    .into_vec(),
+            ),
         )
     } else {
         (None, None)
     };
     let pagerank_dist = g_spec_dir
         .pagerank_on(0.85, 200, 1e-8, dist_eng.clone())?
-        .scores;
+        .scores
+        .into_vec();
     let pagerank_dist_graphar = g_spec_ooc
         .pagerank_on(0.85, 200, 1e-8, dist_eng.clone())?
-        .scores;
+        .scores
+        .into_vec();
     // Interrupt after 3 supersteps (`tol = 0.0` leaves checkpoint file), then resume to convergence (`tol = 1e-8`):
     let _ = g_spec_ooc.pagerank_on(0.85, 3, 0.0, ckpt_cluster.engine())?;
     let pagerank_dist_ckpt_resumed = g_spec_ooc
         .pagerank_on(0.85, 200, 1e-8, ckpt_cluster.engine())?
-        .scores;
+        .scores
+        .into_vec();
 
     let ppr_cpu = g_spec_dir
         .ppr_on(&ppr_seeds, 0.85, 200, 1e-8, Engine::Cpu)?
-        .scores;
+        .scores
+        .into_vec();
     let ppr_ooc = g_spec_ooc
         .ppr_on(&ppr_seeds, 0.85, 200, 1e-8, Engine::Cpu)?
-        .scores;
+        .scores
+        .into_vec();
     let (ppr_gpu, ppr_gpu_ooc) = if gpu_ok {
         (
             Some(
                 g_spec_dir
                     .ppr_on(&ppr_seeds, 0.85, 200, 1e-8, Engine::Gpu)?
-                    .scores,
+                    .scores
+                    .into_vec(),
             ),
             Some(
                 g_spec_ooc
                     .ppr_on(&ppr_seeds, 0.85, 200, 1e-8, Engine::Gpu)?
-                    .scores,
+                    .scores
+                    .into_vec(),
             ),
         )
     } else {
@@ -606,25 +631,30 @@ fn main() -> Result<()> {
     };
     let ppr_dist = g_spec_dir
         .ppr_on(&ppr_seeds, 0.85, 200, 1e-8, dist_eng.clone())?
-        .scores;
+        .scores
+        .into_vec();
 
     let eigenvector_cpu = g_spec_dir
         .eigenvector_centrality_on(300, 1e-8, Engine::Cpu)?
-        .scores;
+        .scores
+        .into_vec();
     let eigenvector_ooc = g_spec_ooc
         .eigenvector_centrality_on(300, 1e-8, Engine::Cpu)?
-        .scores;
+        .scores
+        .into_vec();
     let (eigenvector_gpu, eigenvector_gpu_ooc) = if gpu_ok {
         (
             Some(
                 g_spec_dir
                     .eigenvector_centrality_on(300, 1e-8, Engine::Gpu)?
-                    .scores,
+                    .scores
+                    .into_vec(),
             ),
             Some(
                 g_spec_ooc
                     .eigenvector_centrality_on(300, 1e-8, Engine::Gpu)?
-                    .scores,
+                    .scores
+                    .into_vec(),
             ),
         )
     } else {
@@ -632,26 +662,31 @@ fn main() -> Result<()> {
     };
     let eigenvector_dist = g_spec_dir
         .eigenvector_centrality_on(300, 1e-8, dist_eng.clone())?
-        .scores;
+        .scores
+        .into_vec();
 
     // Choose safe attenuation alpha = 0.015 (well below 1 / lambda_max) so Katz series converges tightly:
     let katz_cpu = g_spec_dir
         .katz_centrality_on(0.015, 1.0, 250, 1e-8, Engine::Cpu)?
-        .scores;
+        .scores
+        .into_vec();
     let katz_ooc = g_spec_ooc
         .katz_centrality_on(0.015, 1.0, 250, 1e-8, Engine::Cpu)?
-        .scores;
+        .scores
+        .into_vec();
     let (katz_gpu, katz_gpu_ooc) = if gpu_ok {
         (
             Some(
                 g_spec_dir
                     .katz_centrality_on(0.015, 1.0, 250, 1e-8, Engine::Gpu)?
-                    .scores,
+                    .scores
+                    .into_vec(),
             ),
             Some(
                 g_spec_ooc
                     .katz_centrality_on(0.015, 1.0, 250, 1e-8, Engine::Gpu)?
-                    .scores,
+                    .scores
+                    .into_vec(),
             ),
         )
     } else {
@@ -659,7 +694,8 @@ fn main() -> Result<()> {
     };
     let katz_dist = g_spec_dir
         .katz_centrality_on(0.015, 1.0, 250, 1e-8, dist_eng.clone())?
-        .scores;
+        .scores
+        .into_vec();
 
     let hits_cpu = g_spec_dir.hits_on(300, 1e-8, Engine::Cpu)?;
     let hits_ooc = g_spec_ooc.hits_on(300, 1e-8, Engine::Cpu)?;
@@ -667,10 +703,10 @@ fn main() -> Result<()> {
         let hg = g_spec_dir.hits_on(300, 1e-8, Engine::Gpu)?;
         let hgo = g_spec_ooc.hits_on(300, 1e-8, Engine::Gpu)?;
         (
-            Some(hg.hubs),
-            Some(hg.authorities),
-            Some(hgo.hubs),
-            Some(hgo.authorities),
+            Some(hg.hubs.into_vec()),
+            Some(hg.authorities.into_vec()),
+            Some(hgo.hubs.into_vec()),
+            Some(hgo.authorities.into_vec()),
         )
     } else {
         (None, None, None, None)
@@ -719,10 +755,10 @@ fn main() -> Result<()> {
         eigenvector_ooc,
         katz_cpu,
         katz_ooc,
-        hits_hubs_cpu: hits_cpu.hubs,
-        hits_auth_cpu: hits_cpu.authorities,
-        hits_hubs_ooc: hits_ooc.hubs,
-        hits_auth_ooc: hits_ooc.authorities,
+        hits_hubs_cpu: hits_cpu.hubs.into_vec(),
+        hits_auth_cpu: hits_cpu.authorities.into_vec(),
+        hits_hubs_ooc: hits_ooc.hubs.into_vec(),
+        hits_auth_ooc: hits_ooc.authorities.into_vec(),
         pagerank_gpu,
         pagerank_gpu_ooc,
         ppr_gpu,
@@ -743,8 +779,8 @@ fn main() -> Result<()> {
         ppr_dist,
         eigenvector_dist,
         katz_dist,
-        hits_hubs_dist: hits_dist.hubs,
-        hits_auth_dist: hits_dist.authorities,
+        hits_hubs_dist: hits_dist.hubs.into_vec(),
+        hits_auth_dist: hits_dist.authorities.into_vec(),
         undir_edges: undir_spec_edges,
         betweenness_exact_cpu,
         closeness_exact_cpu,
@@ -770,8 +806,8 @@ fn main() -> Result<()> {
     let comb_ipc_path = out_dir.join("comb_undir.ipc");
     g_comb_undir.export_graphar(&comb_gar_dir, 600)?;
     g_comb_undir.export_ipc(&comb_ipc_path)?;
-    let g_comb_ooc_gar = tg::scan_graphar(&comb_gar_dir)?;
-    let g_comb_ooc_ipc = tg::scan_ipc(&comb_ipc_path, 600)?;
+    let g_comb_ooc_gar = tg::import_graphar(&comb_gar_dir, tg::LoadMode::Lazy)?;
+    let g_comb_ooc_ipc = tg::import_ipc(&comb_ipc_path, 600, tg::LoadMode::Lazy)?;
 
     let bfs_cpu = g_comb_undir.bfs_on(0, Engine::Cpu)?;
     let bfs_ooc = g_comb_ooc_gar.bfs_on(0, Engine::Cpu)?;
@@ -832,7 +868,7 @@ fn main() -> Result<()> {
 
     let scc_cpu = g_comb_dir.scc_on(Engine::Cpu)?;
     let toposort_cpu = g_comb_dag.toposort_on(Engine::Cpu)?;
-    let mst_edges_cpu = g_comb_undir.mst_on(Engine::Cpu)?;
+    let mst_edges_cpu = g_comb_undir.mst_on(Engine::Cpu)?.into_edges();
     let articulation_points_cpu = g_comb_undir.articulation_points_on(Engine::Cpu)?;
     let bridges_cpu = g_comb_undir.bridges_on(Engine::Cpu)?;
     let k_core_cpu = g_comb_undir.k_core_on(Engine::Cpu)?;
@@ -1015,7 +1051,7 @@ fn main() -> Result<()> {
         dist_eng.clone(),
     )?;
 
-    let raw_bi = features.as_raw();
+    let raw_bi = features.try_as_raw()?;
     let similarity = SimilaritySuiteDump {
         num_nodes: raw_bi.num_nodes,
         num_features: raw_bi.num_entities,
@@ -1049,8 +1085,8 @@ fn main() -> Result<()> {
         cosine_dist: CsrDump::from_csr(g_cos_dist.as_csr()?),
     };
 
-    let _ = tg::unregister_plugin("acc_dist_tcp3");
-    let _ = tg::unregister_plugin("acc_dist_ckpt3");
+    dist_cluster.unregister();
+    ckpt_cluster.unregister();
     for w in &mut dist_workers {
         w.shutdown();
     }

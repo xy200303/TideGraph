@@ -259,7 +259,7 @@ def evaluate_spectral_suite(spec: dict[str, Any]) -> dict[str, Any]:
         "harmonic_vs_networkx": vector_error_metrics(spec["harmonic_exact_cpu"], harm_nx),
     }
 
-    # Cross-backend parity (CPU vs OOC scan_graphar & CPU vs GPU wgpu):
+    # Cross-backend parity (CPU vs OOC lazy GraphAr & CPU vs GPU wgpu):
     cross_backend: dict[str, Any] = {
         "degree_cpu_vs_ooc": vector_error_metrics(spec["deg_unweighted_cpu"], spec["deg_unweighted_ooc"]),
         "pagerank_cpu_vs_ooc": vector_error_metrics(spec["pagerank_cpu"], spec["pagerank_ooc"]),
@@ -517,7 +517,7 @@ def evaluate_combinatorial_suite(comb: dict[str, Any]) -> dict[str, Any]:
     ref_avg_cc = float(nx.average_clustering(G_u))
     ref_trans = float(nx.transitivity(G_u))
 
-    # 10. 2-Hop Subgraph InMemory vs `< 1 MB` DiskScanned GraphAr:
+    # 10. 2-Hop Subgraph InMemory vs DiskScanned GraphAr:
     sub_cmp = compare_edge_dicts(
         csr_dump_to_edge_dict(comb["subgraph_2hop_ooc"]),
         csr_dump_to_edge_dict(comb["subgraph_2hop_mem"]),
@@ -817,7 +817,7 @@ def evaluate_sbm_suite(trials: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def main() -> None:
     if not RUST_JSON.exists():
         raise FileNotFoundError(
-            f"Missing {RUST_JSON}; run `cargo run --release -p tidegraph --example accuracy_eval --features gpu` first."
+            f"Missing {RUST_JSON}; run `cargo run --manifest-path benchmarks/Cargo.toml --release --locked --example accuracy_eval --features gpu` first."
         )
     print(f"[accuracy_eval.py] Loading {RUST_JSON}...")
     with RUST_JSON.open("r", encoding="utf-8") as f:

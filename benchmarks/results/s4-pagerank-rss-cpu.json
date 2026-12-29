@@ -1,0 +1,986 @@
+{
+  "system": "Windows-10-10.0.26300-SP0",
+  "python": "3.11.0",
+  "version": "0.5.7",
+  "chunk_nodes": 4096,
+  "nodes": 524288,
+  "edges": 524288,
+  "shape": "u_to_floor_half",
+  "runs": [
+    {
+      "case": "single_window",
+      "peak_before_bytes": 29052928,
+      "peak_after_bytes": 40398848,
+      "peak_increase_bytes": 11345920,
+      "execution": {
+        "plan": {
+          "contract_version": 1,
+          "params": {
+            "alpha": 0.875,
+            "max_iters": 4,
+            "tol_l1": 0.0
+          },
+          "nodes": 524288,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "kernel": "pagerank_flat_ooc_stream",
+          "storage": "resident",
+          "batch_nodes": 1024,
+          "window_bytes": 65544,
+          "score_bytes": 2097152,
+          "accumulator_bytes": 4194304,
+          "score_frames": 0,
+          "accumulator_frames": 0,
+          "chunk_cache_limit_bytes": 0,
+          "minimum_host_bytes": 6357000,
+          "peak_host_bytes": 6357000,
+          "scratch_bytes": 0,
+          "memory_watermark_pct": 80,
+          "available_host_bytes": 23134216
+        },
+        "work": {
+          "iterations": 4,
+          "residual_l1": 0.58618164,
+          "converged": false,
+          "dangling_mass": 0.0,
+          "score_sum": 1.0,
+          "edges_scanned": 2097152,
+          "chunks_read": 512,
+          "chunk_cache_hits": 0,
+          "chunk_cache_peak_bytes": 0,
+          "chunk_cache_pressure_releases": 0,
+          "accumulator_io": {
+            "reads": 0,
+            "writes": 0,
+            "read_bytes": 0,
+            "written_bytes": 0,
+            "evictions": 0,
+            "peak_frames": 0,
+            "pressure_releases": 0
+          }
+        },
+        "io": {
+          "reads": 0,
+          "writes": 0,
+          "read_bytes": 0,
+          "written_bytes": 0,
+          "evictions": 0,
+          "peak_frames": 0,
+          "pressure_releases": 0
+        },
+        "output_batches": 512
+      }
+    },
+    {
+      "case": "reuse",
+      "peak_before_bytes": 29130752,
+      "peak_after_bytes": 49369088,
+      "peak_increase_bytes": 20238336,
+      "execution": {
+        "plan": {
+          "contract_version": 1,
+          "params": {
+            "alpha": 0.875,
+            "max_iters": 4,
+            "tol_l1": 0.0
+          },
+          "nodes": 524288,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "kernel": "pagerank_flat_ooc_stream",
+          "storage": "resident",
+          "batch_nodes": 1024,
+          "window_bytes": 65544,
+          "score_bytes": 2097152,
+          "accumulator_bytes": 4194304,
+          "score_frames": 0,
+          "accumulator_frames": 0,
+          "chunk_cache_limit_bytes": 8411136,
+          "minimum_host_bytes": 6357000,
+          "peak_host_bytes": 14768136,
+          "scratch_bytes": 0,
+          "memory_watermark_pct": 80,
+          "available_host_bytes": 23134216
+        },
+        "work": {
+          "iterations": 4,
+          "residual_l1": 0.58618164,
+          "converged": false,
+          "dangling_mass": 0.0,
+          "score_sum": 1.0,
+          "edges_scanned": 2097152,
+          "chunks_read": 128,
+          "chunk_cache_hits": 384,
+          "chunk_cache_peak_bytes": 8411136,
+          "chunk_cache_pressure_releases": 0,
+          "accumulator_io": {
+            "reads": 0,
+            "writes": 0,
+            "read_bytes": 0,
+            "written_bytes": 0,
+            "evictions": 0,
+            "peak_frames": 0,
+            "pressure_releases": 0
+          }
+        },
+        "io": {
+          "reads": 0,
+          "writes": 0,
+          "read_bytes": 0,
+          "written_bytes": 0,
+          "evictions": 0,
+          "peak_frames": 0,
+          "pressure_releases": 0
+        },
+        "output_batches": 512
+      }
+    },
+    {
+      "case": "limited",
+      "peak_before_bytes": 29106176,
+      "peak_after_bytes": 40435712,
+      "peak_increase_bytes": 11329536,
+      "execution": {
+        "plan": {
+          "contract_version": 1,
+          "params": {
+            "alpha": 0.875,
+            "max_iters": 4,
+            "tol_l1": 0.0
+          },
+          "nodes": 524288,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "kernel": "pagerank_flat_ooc_stream",
+          "storage": "resident",
+          "batch_nodes": 1024,
+          "window_bytes": 65544,
+          "score_bytes": 2097152,
+          "accumulator_bytes": 4194304,
+          "score_frames": 0,
+          "accumulator_frames": 0,
+          "chunk_cache_limit_bytes": 0,
+          "minimum_host_bytes": 6357000,
+          "peak_host_bytes": 6357000,
+          "scratch_bytes": 0,
+          "memory_watermark_pct": 80,
+          "available_host_bytes": 7405576
+        },
+        "work": {
+          "iterations": 4,
+          "residual_l1": 0.58618164,
+          "converged": false,
+          "dangling_mass": 0.0,
+          "score_sum": 1.0,
+          "edges_scanned": 2097152,
+          "chunks_read": 512,
+          "chunk_cache_hits": 0,
+          "chunk_cache_peak_bytes": 0,
+          "chunk_cache_pressure_releases": 0,
+          "accumulator_io": {
+            "reads": 0,
+            "writes": 0,
+            "read_bytes": 0,
+            "written_bytes": 0,
+            "evictions": 0,
+            "peak_frames": 0,
+            "pressure_releases": 0
+          }
+        },
+        "io": {
+          "reads": 0,
+          "writes": 0,
+          "read_bytes": 0,
+          "written_bytes": 0,
+          "evictions": 0,
+          "peak_frames": 0,
+          "pressure_releases": 0
+        },
+        "output_batches": 512
+      }
+    },
+    {
+      "case": "scores",
+      "peak_before_bytes": 29143040,
+      "peak_after_bytes": 38572032,
+      "peak_increase_bytes": 9428992,
+      "execution": {
+        "plan": {
+          "contract_version": 1,
+          "params": {
+            "alpha": 0.875,
+            "max_iters": 4,
+            "tol_l1": 0.0
+          },
+          "nodes": 524288,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "kernel": "pagerank_scores_ooc_stream",
+          "storage": "paged_scores",
+          "batch_nodes": 1024,
+          "window_bytes": 65544,
+          "score_bytes": 2097152,
+          "accumulator_bytes": 4194304,
+          "score_frames": 1,
+          "accumulator_frames": 0,
+          "chunk_cache_limit_bytes": 0,
+          "minimum_host_bytes": 4274232,
+          "peak_host_bytes": 4274232,
+          "scratch_bytes": 2097152,
+          "memory_watermark_pct": 80,
+          "available_host_bytes": 4275848
+        },
+        "work": {
+          "iterations": 4,
+          "residual_l1": 0.58618164,
+          "converged": false,
+          "dangling_mass": 0.0,
+          "score_sum": 1.0,
+          "edges_scanned": 2097152,
+          "chunks_read": 512,
+          "chunk_cache_hits": 0,
+          "chunk_cache_peak_bytes": 0,
+          "chunk_cache_pressure_releases": 0,
+          "accumulator_io": {
+            "reads": 0,
+            "writes": 0,
+            "read_bytes": 0,
+            "written_bytes": 0,
+            "evictions": 0,
+            "peak_frames": 0,
+            "pressure_releases": 0
+          }
+        },
+        "io": {
+          "reads": 3584,
+          "writes": 2048,
+          "read_bytes": 14680064,
+          "written_bytes": 8388608,
+          "evictions": 4095,
+          "peak_frames": 1,
+          "pressure_releases": 0
+        },
+        "output_batches": 512
+      }
+    },
+    {
+      "case": "both",
+      "peak_before_bytes": 29110272,
+      "peak_after_bytes": 34660352,
+      "peak_increase_bytes": 5550080,
+      "execution": {
+        "plan": {
+          "contract_version": 1,
+          "params": {
+            "alpha": 0.875,
+            "max_iters": 4,
+            "tol_l1": 0.0
+          },
+          "nodes": 524288,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "kernel": "pagerank_paged_ooc_stream",
+          "storage": "paged",
+          "batch_nodes": 1024,
+          "window_bytes": 65544,
+          "score_bytes": 2097152,
+          "accumulator_bytes": 4194304,
+          "score_frames": 1,
+          "accumulator_frames": 1,
+          "chunk_cache_limit_bytes": 0,
+          "minimum_host_bytes": 106600,
+          "peak_host_bytes": 106600,
+          "scratch_bytes": 6291456,
+          "memory_watermark_pct": 80,
+          "available_host_bytes": 108544
+        },
+        "work": {
+          "iterations": 4,
+          "residual_l1": 0.58618164,
+          "converged": false,
+          "dangling_mass": 0.0,
+          "score_sum": 1.0,
+          "edges_scanned": 2097152,
+          "chunks_read": 512,
+          "chunk_cache_hits": 0,
+          "chunk_cache_peak_bytes": 0,
+          "chunk_cache_pressure_releases": 0,
+          "accumulator_io": {
+            "reads": 1024,
+            "writes": 1024,
+            "read_bytes": 8388608,
+            "written_bytes": 8388608,
+            "evictions": 2044,
+            "peak_frames": 1,
+            "pressure_releases": 0
+          }
+        },
+        "io": {
+          "reads": 3584,
+          "writes": 2048,
+          "read_bytes": 14680064,
+          "written_bytes": 8388608,
+          "evictions": 4095,
+          "peak_frames": 1,
+          "pressure_releases": 0
+        },
+        "output_batches": 512
+      }
+    },
+    {
+      "case": "reuse",
+      "peak_before_bytes": 29179904,
+      "peak_after_bytes": 49364992,
+      "peak_increase_bytes": 20185088,
+      "execution": {
+        "plan": {
+          "contract_version": 1,
+          "params": {
+            "alpha": 0.875,
+            "max_iters": 4,
+            "tol_l1": 0.0
+          },
+          "nodes": 524288,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "kernel": "pagerank_flat_ooc_stream",
+          "storage": "resident",
+          "batch_nodes": 1024,
+          "window_bytes": 65544,
+          "score_bytes": 2097152,
+          "accumulator_bytes": 4194304,
+          "score_frames": 0,
+          "accumulator_frames": 0,
+          "chunk_cache_limit_bytes": 8411136,
+          "minimum_host_bytes": 6357000,
+          "peak_host_bytes": 14768136,
+          "scratch_bytes": 0,
+          "memory_watermark_pct": 80,
+          "available_host_bytes": 23134216
+        },
+        "work": {
+          "iterations": 4,
+          "residual_l1": 0.58618164,
+          "converged": false,
+          "dangling_mass": 0.0,
+          "score_sum": 1.0,
+          "edges_scanned": 2097152,
+          "chunks_read": 128,
+          "chunk_cache_hits": 384,
+          "chunk_cache_peak_bytes": 8411136,
+          "chunk_cache_pressure_releases": 0,
+          "accumulator_io": {
+            "reads": 0,
+            "writes": 0,
+            "read_bytes": 0,
+            "written_bytes": 0,
+            "evictions": 0,
+            "peak_frames": 0,
+            "pressure_releases": 0
+          }
+        },
+        "io": {
+          "reads": 0,
+          "writes": 0,
+          "read_bytes": 0,
+          "written_bytes": 0,
+          "evictions": 0,
+          "peak_frames": 0,
+          "pressure_releases": 0
+        },
+        "output_batches": 512
+      }
+    },
+    {
+      "case": "limited",
+      "peak_before_bytes": 29138944,
+      "peak_after_bytes": 40357888,
+      "peak_increase_bytes": 11218944,
+      "execution": {
+        "plan": {
+          "contract_version": 1,
+          "params": {
+            "alpha": 0.875,
+            "max_iters": 4,
+            "tol_l1": 0.0
+          },
+          "nodes": 524288,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "kernel": "pagerank_flat_ooc_stream",
+          "storage": "resident",
+          "batch_nodes": 1024,
+          "window_bytes": 65544,
+          "score_bytes": 2097152,
+          "accumulator_bytes": 4194304,
+          "score_frames": 0,
+          "accumulator_frames": 0,
+          "chunk_cache_limit_bytes": 0,
+          "minimum_host_bytes": 6357000,
+          "peak_host_bytes": 6357000,
+          "scratch_bytes": 0,
+          "memory_watermark_pct": 80,
+          "available_host_bytes": 7405576
+        },
+        "work": {
+          "iterations": 4,
+          "residual_l1": 0.58618164,
+          "converged": false,
+          "dangling_mass": 0.0,
+          "score_sum": 1.0,
+          "edges_scanned": 2097152,
+          "chunks_read": 512,
+          "chunk_cache_hits": 0,
+          "chunk_cache_peak_bytes": 0,
+          "chunk_cache_pressure_releases": 0,
+          "accumulator_io": {
+            "reads": 0,
+            "writes": 0,
+            "read_bytes": 0,
+            "written_bytes": 0,
+            "evictions": 0,
+            "peak_frames": 0,
+            "pressure_releases": 0
+          }
+        },
+        "io": {
+          "reads": 0,
+          "writes": 0,
+          "read_bytes": 0,
+          "written_bytes": 0,
+          "evictions": 0,
+          "peak_frames": 0,
+          "pressure_releases": 0
+        },
+        "output_batches": 512
+      }
+    },
+    {
+      "case": "scores",
+      "peak_before_bytes": 29237248,
+      "peak_after_bytes": 38682624,
+      "peak_increase_bytes": 9445376,
+      "execution": {
+        "plan": {
+          "contract_version": 1,
+          "params": {
+            "alpha": 0.875,
+            "max_iters": 4,
+            "tol_l1": 0.0
+          },
+          "nodes": 524288,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "kernel": "pagerank_scores_ooc_stream",
+          "storage": "paged_scores",
+          "batch_nodes": 1024,
+          "window_bytes": 65544,
+          "score_bytes": 2097152,
+          "accumulator_bytes": 4194304,
+          "score_frames": 1,
+          "accumulator_frames": 0,
+          "chunk_cache_limit_bytes": 0,
+          "minimum_host_bytes": 4274232,
+          "peak_host_bytes": 4274232,
+          "scratch_bytes": 2097152,
+          "memory_watermark_pct": 80,
+          "available_host_bytes": 4275848
+        },
+        "work": {
+          "iterations": 4,
+          "residual_l1": 0.58618164,
+          "converged": false,
+          "dangling_mass": 0.0,
+          "score_sum": 1.0,
+          "edges_scanned": 2097152,
+          "chunks_read": 512,
+          "chunk_cache_hits": 0,
+          "chunk_cache_peak_bytes": 0,
+          "chunk_cache_pressure_releases": 0,
+          "accumulator_io": {
+            "reads": 0,
+            "writes": 0,
+            "read_bytes": 0,
+            "written_bytes": 0,
+            "evictions": 0,
+            "peak_frames": 0,
+            "pressure_releases": 0
+          }
+        },
+        "io": {
+          "reads": 3584,
+          "writes": 2048,
+          "read_bytes": 14680064,
+          "written_bytes": 8388608,
+          "evictions": 4095,
+          "peak_frames": 1,
+          "pressure_releases": 0
+        },
+        "output_batches": 512
+      }
+    },
+    {
+      "case": "both",
+      "peak_before_bytes": 29122560,
+      "peak_after_bytes": 34787328,
+      "peak_increase_bytes": 5664768,
+      "execution": {
+        "plan": {
+          "contract_version": 1,
+          "params": {
+            "alpha": 0.875,
+            "max_iters": 4,
+            "tol_l1": 0.0
+          },
+          "nodes": 524288,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "kernel": "pagerank_paged_ooc_stream",
+          "storage": "paged",
+          "batch_nodes": 1024,
+          "window_bytes": 65544,
+          "score_bytes": 2097152,
+          "accumulator_bytes": 4194304,
+          "score_frames": 1,
+          "accumulator_frames": 1,
+          "chunk_cache_limit_bytes": 0,
+          "minimum_host_bytes": 106600,
+          "peak_host_bytes": 106600,
+          "scratch_bytes": 6291456,
+          "memory_watermark_pct": 80,
+          "available_host_bytes": 108544
+        },
+        "work": {
+          "iterations": 4,
+          "residual_l1": 0.58618164,
+          "converged": false,
+          "dangling_mass": 0.0,
+          "score_sum": 1.0,
+          "edges_scanned": 2097152,
+          "chunks_read": 512,
+          "chunk_cache_hits": 0,
+          "chunk_cache_peak_bytes": 0,
+          "chunk_cache_pressure_releases": 0,
+          "accumulator_io": {
+            "reads": 1024,
+            "writes": 1024,
+            "read_bytes": 8388608,
+            "written_bytes": 8388608,
+            "evictions": 2044,
+            "peak_frames": 1,
+            "pressure_releases": 0
+          }
+        },
+        "io": {
+          "reads": 3584,
+          "writes": 2048,
+          "read_bytes": 14680064,
+          "written_bytes": 8388608,
+          "evictions": 4095,
+          "peak_frames": 1,
+          "pressure_releases": 0
+        },
+        "output_batches": 512
+      }
+    },
+    {
+      "case": "single_window",
+      "peak_before_bytes": 29061120,
+      "peak_after_bytes": 40271872,
+      "peak_increase_bytes": 11210752,
+      "execution": {
+        "plan": {
+          "contract_version": 1,
+          "params": {
+            "alpha": 0.875,
+            "max_iters": 4,
+            "tol_l1": 0.0
+          },
+          "nodes": 524288,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "kernel": "pagerank_flat_ooc_stream",
+          "storage": "resident",
+          "batch_nodes": 1024,
+          "window_bytes": 65544,
+          "score_bytes": 2097152,
+          "accumulator_bytes": 4194304,
+          "score_frames": 0,
+          "accumulator_frames": 0,
+          "chunk_cache_limit_bytes": 0,
+          "minimum_host_bytes": 6357000,
+          "peak_host_bytes": 6357000,
+          "scratch_bytes": 0,
+          "memory_watermark_pct": 80,
+          "available_host_bytes": 23134216
+        },
+        "work": {
+          "iterations": 4,
+          "residual_l1": 0.58618164,
+          "converged": false,
+          "dangling_mass": 0.0,
+          "score_sum": 1.0,
+          "edges_scanned": 2097152,
+          "chunks_read": 512,
+          "chunk_cache_hits": 0,
+          "chunk_cache_peak_bytes": 0,
+          "chunk_cache_pressure_releases": 0,
+          "accumulator_io": {
+            "reads": 0,
+            "writes": 0,
+            "read_bytes": 0,
+            "written_bytes": 0,
+            "evictions": 0,
+            "peak_frames": 0,
+            "pressure_releases": 0
+          }
+        },
+        "io": {
+          "reads": 0,
+          "writes": 0,
+          "read_bytes": 0,
+          "written_bytes": 0,
+          "evictions": 0,
+          "peak_frames": 0,
+          "pressure_releases": 0
+        },
+        "output_batches": 512
+      }
+    },
+    {
+      "case": "limited",
+      "peak_before_bytes": 29122560,
+      "peak_after_bytes": 40329216,
+      "peak_increase_bytes": 11206656,
+      "execution": {
+        "plan": {
+          "contract_version": 1,
+          "params": {
+            "alpha": 0.875,
+            "max_iters": 4,
+            "tol_l1": 0.0
+          },
+          "nodes": 524288,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "kernel": "pagerank_flat_ooc_stream",
+          "storage": "resident",
+          "batch_nodes": 1024,
+          "window_bytes": 65544,
+          "score_bytes": 2097152,
+          "accumulator_bytes": 4194304,
+          "score_frames": 0,
+          "accumulator_frames": 0,
+          "chunk_cache_limit_bytes": 0,
+          "minimum_host_bytes": 6357000,
+          "peak_host_bytes": 6357000,
+          "scratch_bytes": 0,
+          "memory_watermark_pct": 80,
+          "available_host_bytes": 7405576
+        },
+        "work": {
+          "iterations": 4,
+          "residual_l1": 0.58618164,
+          "converged": false,
+          "dangling_mass": 0.0,
+          "score_sum": 1.0,
+          "edges_scanned": 2097152,
+          "chunks_read": 512,
+          "chunk_cache_hits": 0,
+          "chunk_cache_peak_bytes": 0,
+          "chunk_cache_pressure_releases": 0,
+          "accumulator_io": {
+            "reads": 0,
+            "writes": 0,
+            "read_bytes": 0,
+            "written_bytes": 0,
+            "evictions": 0,
+            "peak_frames": 0,
+            "pressure_releases": 0
+          }
+        },
+        "io": {
+          "reads": 0,
+          "writes": 0,
+          "read_bytes": 0,
+          "written_bytes": 0,
+          "evictions": 0,
+          "peak_frames": 0,
+          "pressure_releases": 0
+        },
+        "output_batches": 512
+      }
+    },
+    {
+      "case": "scores",
+      "peak_before_bytes": 28868608,
+      "peak_after_bytes": 38547456,
+      "peak_increase_bytes": 9678848,
+      "execution": {
+        "plan": {
+          "contract_version": 1,
+          "params": {
+            "alpha": 0.875,
+            "max_iters": 4,
+            "tol_l1": 0.0
+          },
+          "nodes": 524288,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "kernel": "pagerank_scores_ooc_stream",
+          "storage": "paged_scores",
+          "batch_nodes": 1024,
+          "window_bytes": 65544,
+          "score_bytes": 2097152,
+          "accumulator_bytes": 4194304,
+          "score_frames": 1,
+          "accumulator_frames": 0,
+          "chunk_cache_limit_bytes": 0,
+          "minimum_host_bytes": 4274232,
+          "peak_host_bytes": 4274232,
+          "scratch_bytes": 2097152,
+          "memory_watermark_pct": 80,
+          "available_host_bytes": 4275848
+        },
+        "work": {
+          "iterations": 4,
+          "residual_l1": 0.58618164,
+          "converged": false,
+          "dangling_mass": 0.0,
+          "score_sum": 1.0,
+          "edges_scanned": 2097152,
+          "chunks_read": 512,
+          "chunk_cache_hits": 0,
+          "chunk_cache_peak_bytes": 0,
+          "chunk_cache_pressure_releases": 0,
+          "accumulator_io": {
+            "reads": 0,
+            "writes": 0,
+            "read_bytes": 0,
+            "written_bytes": 0,
+            "evictions": 0,
+            "peak_frames": 0,
+            "pressure_releases": 0
+          }
+        },
+        "io": {
+          "reads": 3584,
+          "writes": 2048,
+          "read_bytes": 14680064,
+          "written_bytes": 8388608,
+          "evictions": 4095,
+          "peak_frames": 1,
+          "pressure_releases": 0
+        },
+        "output_batches": 512
+      }
+    },
+    {
+      "case": "both",
+      "peak_before_bytes": 29159424,
+      "peak_after_bytes": 34676736,
+      "peak_increase_bytes": 5517312,
+      "execution": {
+        "plan": {
+          "contract_version": 1,
+          "params": {
+            "alpha": 0.875,
+            "max_iters": 4,
+            "tol_l1": 0.0
+          },
+          "nodes": 524288,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "kernel": "pagerank_paged_ooc_stream",
+          "storage": "paged",
+          "batch_nodes": 1024,
+          "window_bytes": 65544,
+          "score_bytes": 2097152,
+          "accumulator_bytes": 4194304,
+          "score_frames": 1,
+          "accumulator_frames": 1,
+          "chunk_cache_limit_bytes": 0,
+          "minimum_host_bytes": 106600,
+          "peak_host_bytes": 106600,
+          "scratch_bytes": 6291456,
+          "memory_watermark_pct": 80,
+          "available_host_bytes": 108544
+        },
+        "work": {
+          "iterations": 4,
+          "residual_l1": 0.58618164,
+          "converged": false,
+          "dangling_mass": 0.0,
+          "score_sum": 1.0,
+          "edges_scanned": 2097152,
+          "chunks_read": 512,
+          "chunk_cache_hits": 0,
+          "chunk_cache_peak_bytes": 0,
+          "chunk_cache_pressure_releases": 0,
+          "accumulator_io": {
+            "reads": 1024,
+            "writes": 1024,
+            "read_bytes": 8388608,
+            "written_bytes": 8388608,
+            "evictions": 2044,
+            "peak_frames": 1,
+            "pressure_releases": 0
+          }
+        },
+        "io": {
+          "reads": 3584,
+          "writes": 2048,
+          "read_bytes": 14680064,
+          "written_bytes": 8388608,
+          "evictions": 4095,
+          "peak_frames": 1,
+          "pressure_releases": 0
+        },
+        "output_batches": 512
+      }
+    },
+    {
+      "case": "single_window",
+      "peak_before_bytes": 29016064,
+      "peak_after_bytes": 40239104,
+      "peak_increase_bytes": 11223040,
+      "execution": {
+        "plan": {
+          "contract_version": 1,
+          "params": {
+            "alpha": 0.875,
+            "max_iters": 4,
+            "tol_l1": 0.0
+          },
+          "nodes": 524288,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "kernel": "pagerank_flat_ooc_stream",
+          "storage": "resident",
+          "batch_nodes": 1024,
+          "window_bytes": 65544,
+          "score_bytes": 2097152,
+          "accumulator_bytes": 4194304,
+          "score_frames": 0,
+          "accumulator_frames": 0,
+          "chunk_cache_limit_bytes": 0,
+          "minimum_host_bytes": 6357000,
+          "peak_host_bytes": 6357000,
+          "scratch_bytes": 0,
+          "memory_watermark_pct": 80,
+          "available_host_bytes": 23134216
+        },
+        "work": {
+          "iterations": 4,
+          "residual_l1": 0.58618164,
+          "converged": false,
+          "dangling_mass": 0.0,
+          "score_sum": 1.0,
+          "edges_scanned": 2097152,
+          "chunks_read": 512,
+          "chunk_cache_hits": 0,
+          "chunk_cache_peak_bytes": 0,
+          "chunk_cache_pressure_releases": 0,
+          "accumulator_io": {
+            "reads": 0,
+            "writes": 0,
+            "read_bytes": 0,
+            "written_bytes": 0,
+            "evictions": 0,
+            "peak_frames": 0,
+            "pressure_releases": 0
+          }
+        },
+        "io": {
+          "reads": 0,
+          "writes": 0,
+          "read_bytes": 0,
+          "written_bytes": 0,
+          "evictions": 0,
+          "peak_frames": 0,
+          "pressure_releases": 0
+        },
+        "output_batches": 512
+      }
+    },
+    {
+      "case": "reuse",
+      "peak_before_bytes": 29114368,
+      "peak_after_bytes": 49340416,
+      "peak_increase_bytes": 20226048,
+      "execution": {
+        "plan": {
+          "contract_version": 1,
+          "params": {
+            "alpha": 0.875,
+            "max_iters": 4,
+            "tol_l1": 0.0
+          },
+          "nodes": 524288,
+          "engine": "cpu",
+          "engine_source": "call",
+          "backend": "cpu",
+          "kernel": "pagerank_flat_ooc_stream",
+          "storage": "resident",
+          "batch_nodes": 1024,
+          "window_bytes": 65544,
+          "score_bytes": 2097152,
+          "accumulator_bytes": 4194304,
+          "score_frames": 0,
+          "accumulator_frames": 0,
+          "chunk_cache_limit_bytes": 8411136,
+          "minimum_host_bytes": 6357000,
+          "peak_host_bytes": 14768136,
+          "scratch_bytes": 0,
+          "memory_watermark_pct": 80,
+          "available_host_bytes": 23134216
+        },
+        "work": {
+          "iterations": 4,
+          "residual_l1": 0.58618164,
+          "converged": false,
+          "dangling_mass": 0.0,
+          "score_sum": 1.0,
+          "edges_scanned": 2097152,
+          "chunks_read": 128,
+          "chunk_cache_hits": 384,
+          "chunk_cache_peak_bytes": 8411136,
+          "chunk_cache_pressure_releases": 0,
+          "accumulator_io": {
+            "reads": 0,
+            "writes": 0,
+            "read_bytes": 0,
+            "written_bytes": 0,
+            "evictions": 0,
+            "peak_frames": 0,
+            "pressure_releases": 0
+          }
+        },
+        "io": {
+          "reads": 0,
+          "writes": 0,
+          "read_bytes": 0,
+          "written_bytes": 0,
+          "evictions": 0,
+          "peak_frames": 0,
+          "pressure_releases": 0
+        },
+        "output_batches": 512
+      }
+    }
+  ]
+}

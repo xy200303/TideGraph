@@ -305,14 +305,14 @@ fn run_all() -> Result<()> {
     g_dir_100k.export_ipc(&ipc_prefix)?;
 
     let (tg_graphar_stat, _) = measure_runs(1, 5, "Snappy Parquet GraphAr eager import", || {
-        tg::import_graphar(&graphar_dir)
+        tg::import_graphar(&graphar_dir, tg::LoadMode::Full)
     })?;
     let (tg_ipc_stat, _) = measure_runs(1, 5, "64B-aligned Arrow IPC mmap import", || {
-        tg::import_ipc_mmap(&ipc_prefix)
+        tg::import_ipc(&ipc_prefix, tg::DEFAULT_IPC_CHUNK_NODES, tg::LoadMode::Full)
     })?;
     let (tg_scan_stat, g_scanned_100k) =
         measure_runs(1, 5, "<1 MB lazy DiskGraphCatalog mount", || {
-            tg::scan_graphar(&graphar_dir)
+            tg::import_graphar(&graphar_dir, tg::LoadMode::Lazy)
         })?;
 
     // Native Rust `petgraph` construction from memory edge slice & CSV
@@ -488,14 +488,14 @@ fn run_all() -> Result<()> {
     let (pr_ooc_100k, _) = measure_runs(
         1,
         3,
-        "Out-of-Core 2-slot Ping-Pong scan_graphar PageRank (CPU)",
+        "Out-of-Core 2-slot Ping-Pong lazy GraphAr PageRank (CPU)",
         || g_scanned_100k.pagerank_on(0.85, 50, 1e-6, Engine::Cpu),
     )?;
     let pr_ooc_gpu_100k = if gpu_ok {
         let (st, _) = measure_runs(
             1,
             3,
-            "Out-of-Core Ping-Pong scan_graphar PageRank (wgpu)",
+            "Out-of-Core Ping-Pong lazy GraphAr PageRank (wgpu)",
             || g_scanned_100k.pagerank_on(0.85, 50, 1e-6, Engine::GpuWgpu),
         )?;
         Some(st)
@@ -643,7 +643,7 @@ fn run_all() -> Result<()> {
     } else {
         None
     };
-    let (wcc_ooc_100k, _) = measure_runs(1, 3, "Single-pass Out-of-Core scan_graphar WCC", || {
+    let (wcc_ooc_100k, _) = measure_runs(1, 3, "Single-pass Out-of-Core lazy GraphAr WCC", || {
         g_scanned_100k.wcc_on(Engine::Cpu)
     })?;
 
@@ -826,7 +826,7 @@ fn run_all() -> Result<()> {
     });
 
     // ------------------------------------------------------------------------
-    // Suite W5: Out-of-Core Frontier Subgraph Query (<1 MB scan_graphar vs Eager)
+    // Suite W5: Out-of-Core Frontier Subgraph Query (lazy GraphAr vs Eager)
     // ------------------------------------------------------------------------
     let (sub_ooc_stat, sub_ooc_g) = measure_runs(
         1,
@@ -950,7 +950,7 @@ fn run_all() -> Result<()> {
         })?;
 
         let final_stats = cluster.stats();
-        let _ = tg::unregister_plugin(&cname);
+        cluster.unregister();
         for w in &mut workers {
             w.shutdown();
         }
@@ -992,7 +992,7 @@ fn run_all() -> Result<()> {
         let pr_inproc = g_dir_100k.pagerank_on(0.85, 50, 1e-6, inproc.engine())?;
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let st = inproc.stats();
-        let _ = tg::unregister_plugin(&cname);
+        inproc.unregister();
 
         // Naive full-vector all-to-all broadcast across `iters` supersteps + 1 subscription setup:
         // Each of P workers broadcasting N/P float32s to (P - 1) peers per iteration = (P - 1) * N * 4 * iters bytes!

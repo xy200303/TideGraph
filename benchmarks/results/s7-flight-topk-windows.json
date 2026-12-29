@@ -1,0 +1,290 @@
+{
+  "os": "Windows x86_64",
+  "cpu": "AMD Ryzen 7 H 255 w/ Radeon 780M",
+  "rustc": "1.98.1",
+  "profile": "dev",
+  "worker_rayon_threads": 1,
+  "controller_rayon_threads": 2,
+  "rounds": [
+    [
+      {
+        "arch": "x86_64",
+        "debug_assertions": true,
+        "dim": 600000,
+        "elapsed_ms": 6783.8897,
+        "nodes": 9,
+        "os": "windows",
+        "traffic": {
+          "anchor_tasks": 9,
+          "candidate_pages": 27,
+          "dictionary_pages": 0,
+          "installed_bytes": 66856536,
+          "partition_receipts": 3,
+          "receipt_bytes": 1429,
+          "result_bytes": 0,
+          "result_pages": 0,
+          "task_bytes": 384
+        },
+        "workers": [
+          {
+            "host_peak_bytes": 13256842,
+            "io": {
+              "evictions": 9,
+              "hits": 0,
+              "read_bytes": 64800027,
+              "reads": 27,
+              "writes": 9,
+              "written_bytes": 21600009
+            },
+            "limit_bytes": 17825792,
+            "peak_rss_bytes": 25858048,
+            "scratch_peak_bytes": 21600009,
+            "startup_peak_rss_bytes": 9740288,
+            "usable_bytes": 14260633
+          },
+          {
+            "host_peak_bytes": 19562149,
+            "io": {
+              "evictions": 7,
+              "hits": 6,
+              "read_bytes": 50400021,
+              "reads": 21,
+              "writes": 7,
+              "written_bytes": 16800007
+            },
+            "limit_bytes": 25165824,
+            "peak_rss_bytes": 33099776,
+            "scratch_peak_bytes": 16800007,
+            "startup_peak_rss_bytes": 9883648,
+            "usable_bytes": 20132659
+          },
+          {
+            "host_peak_bytes": 30056849,
+            "io": {
+              "evictions": 0,
+              "hits": 27,
+              "read_bytes": 0,
+              "reads": 0,
+              "writes": 0,
+              "written_bytes": 0
+            },
+            "limit_bytes": 67108864,
+            "peak_rss_bytes": 41930752,
+            "scratch_peak_bytes": 0,
+            "startup_peak_rss_bytes": 9883648,
+            "usable_bytes": 53687091
+          }
+        ]
+      },
+      {
+        "arch": "x86_64",
+        "debug_assertions": true,
+        "dim": 600000,
+        "elapsed_ms": 19855.7966,
+        "nodes": 18,
+        "os": "windows",
+        "traffic": {
+          "anchor_tasks": 18,
+          "candidate_pages": 54,
+          "dictionary_pages": 0,
+          "installed_bytes": 133713072,
+          "partition_receipts": 3,
+          "receipt_bytes": 1429,
+          "result_bytes": 0,
+          "result_pages": 0,
+          "task_bytes": 381
+        },
+        "workers": [
+          {
+            "host_peak_bytes": 13259217,
+            "io": {
+              "evictions": 18,
+              "hits": 0,
+              "read_bytes": 259200108,
+              "reads": 108,
+              "writes": 18,
+              "written_bytes": 43200018
+            },
+            "limit_bytes": 17825792,
+            "peak_rss_bytes": 26243072,
+            "scratch_peak_bytes": 43200018,
+            "startup_peak_rss_bytes": 9773056,
+            "usable_bytes": 14260633
+          },
+          {
+            "host_peak_bytes": 19564525,
+            "io": {
+              "evictions": 16,
+              "hits": 12,
+              "read_bytes": 230400096,
+              "reads": 96,
+              "writes": 16,
+              "written_bytes": 38400016
+            },
+            "limit_bytes": 25165824,
+            "peak_rss_bytes": 33304576,
+            "scratch_peak_bytes": 38400016,
+            "startup_peak_rss_bytes": 9891840,
+            "usable_bytes": 20132659
+          },
+          {
+            "host_peak_bytes": 51659233,
+            "io": {
+              "evictions": 0,
+              "hits": 108,
+              "read_bytes": 0,
+              "reads": 0,
+              "writes": 0,
+              "written_bytes": 0
+            },
+            "limit_bytes": 67108864,
+            "peak_rss_bytes": 63557632,
+            "scratch_peak_bytes": 0,
+            "startup_peak_rss_bytes": 9895936,
+            "usable_bytes": 53687091
+          }
+        ]
+      }
+    ],
+    [
+      {
+        "arch": "x86_64",
+        "debug_assertions": true,
+        "dim": 600000,
+        "elapsed_ms": 6644.755800000001,
+        "nodes": 9,
+        "os": "windows",
+        "traffic": {
+          "anchor_tasks": 9,
+          "candidate_pages": 27,
+          "dictionary_pages": 0,
+          "installed_bytes": 66856536,
+          "partition_receipts": 3,
+          "receipt_bytes": 1429,
+          "result_bytes": 0,
+          "result_pages": 0,
+          "task_bytes": 381
+        },
+        "workers": [
+          {
+            "host_peak_bytes": 13256841,
+            "io": {
+              "evictions": 9,
+              "hits": 0,
+              "read_bytes": 64800027,
+              "reads": 27,
+              "writes": 9,
+              "written_bytes": 21600009
+            },
+            "limit_bytes": 17825792,
+            "peak_rss_bytes": 25829376,
+            "scratch_peak_bytes": 21600009,
+            "startup_peak_rss_bytes": 9814016,
+            "usable_bytes": 14260633
+          },
+          {
+            "host_peak_bytes": 19562149,
+            "io": {
+              "evictions": 7,
+              "hits": 6,
+              "read_bytes": 50400021,
+              "reads": 21,
+              "writes": 7,
+              "written_bytes": 16800007
+            },
+            "limit_bytes": 25165824,
+            "peak_rss_bytes": 32940032,
+            "scratch_peak_bytes": 16800007,
+            "startup_peak_rss_bytes": 9945088,
+            "usable_bytes": 20132659
+          },
+          {
+            "host_peak_bytes": 30056848,
+            "io": {
+              "evictions": 0,
+              "hits": 27,
+              "read_bytes": 0,
+              "reads": 0,
+              "writes": 0,
+              "written_bytes": 0
+            },
+            "limit_bytes": 67108864,
+            "peak_rss_bytes": 41971712,
+            "scratch_peak_bytes": 0,
+            "startup_peak_rss_bytes": 9940992,
+            "usable_bytes": 53687091
+          }
+        ]
+      },
+      {
+        "arch": "x86_64",
+        "debug_assertions": true,
+        "dim": 600000,
+        "elapsed_ms": 20041.4204,
+        "nodes": 18,
+        "os": "windows",
+        "traffic": {
+          "anchor_tasks": 18,
+          "candidate_pages": 54,
+          "dictionary_pages": 0,
+          "installed_bytes": 133713072,
+          "partition_receipts": 3,
+          "receipt_bytes": 1429,
+          "result_bytes": 0,
+          "result_pages": 0,
+          "task_bytes": 384
+        },
+        "workers": [
+          {
+            "host_peak_bytes": 13259218,
+            "io": {
+              "evictions": 18,
+              "hits": 0,
+              "read_bytes": 259200108,
+              "reads": 108,
+              "writes": 18,
+              "written_bytes": 43200018
+            },
+            "limit_bytes": 17825792,
+            "peak_rss_bytes": 26050560,
+            "scratch_peak_bytes": 43200018,
+            "startup_peak_rss_bytes": 9814016,
+            "usable_bytes": 14260633
+          },
+          {
+            "host_peak_bytes": 19564525,
+            "io": {
+              "evictions": 16,
+              "hits": 12,
+              "read_bytes": 230400096,
+              "reads": 96,
+              "writes": 16,
+              "written_bytes": 38400016
+            },
+            "limit_bytes": 25165824,
+            "peak_rss_bytes": 33325056,
+            "scratch_peak_bytes": 38400016,
+            "startup_peak_rss_bytes": 9936896,
+            "usable_bytes": 20132659
+          },
+          {
+            "host_peak_bytes": 51659234,
+            "io": {
+              "evictions": 0,
+              "hits": 108,
+              "read_bytes": 0,
+              "reads": 0,
+              "writes": 0,
+              "written_bytes": 0
+            },
+            "limit_bytes": 67108864,
+            "peak_rss_bytes": 63610880,
+            "scratch_peak_bytes": 0,
+            "startup_peak_rss_bytes": 9936896,
+            "usable_bytes": 53687091
+          }
+        ]
+      }
+    ]
+  ]
+}

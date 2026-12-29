@@ -1,0 +1,90 @@
+{
+  "arch": "x86_64",
+  "edges": 512,
+  "last_worker_exit": 41,
+  "nodes": 129,
+  "os": "windows",
+  "package": "0.5.7",
+  "phases": [
+    {
+      "committed": 8,
+      "controller": {
+        "cleanup_failures": 1,
+        "payload": {
+          "anchor_tasks": 5,
+          "candidate_pages": 2,
+          "checkpoint_hits": 0,
+          "dictionary_pages": 0,
+          "installed_bytes": 4624,
+          "partition_receipts": 1,
+          "receipt_bytes": 591,
+          "result_bytes": 0,
+          "result_pages": 0,
+          "task_bytes": 127
+        },
+        "phase": "tile",
+        "transport": {
+          "messages_sent": 7,
+          "rx_bytes": 919,
+          "tx_bytes": 5812
+        }
+      },
+      "published": false
+    },
+    {
+      "committed": 9,
+      "controller": {
+        "cleanup_failures": 0,
+        "payload": {
+          "anchor_tasks": 1,
+          "candidate_pages": 2,
+          "checkpoint_hits": 8,
+          "dictionary_pages": 0,
+          "installed_bytes": 4624,
+          "partition_receipts": 2,
+          "receipt_bytes": 1179,
+          "result_bytes": 0,
+          "result_pages": 0,
+          "task_bytes": 256
+        },
+        "phase": "manifest",
+        "transport": {
+          "messages_sent": 8,
+          "rx_bytes": 1531,
+          "tx_bytes": 5830
+        }
+      },
+      "published": false
+    },
+    {
+      "committed": 9,
+      "controller": {
+        "cleanup_failures": 0,
+        "payload": {
+          "anchor_tasks": 0,
+          "candidate_pages": 2,
+          "checkpoint_hits": 9,
+          "dictionary_pages": 0,
+          "installed_bytes": 4624,
+          "partition_receipts": 2,
+          "receipt_bytes": 1179,
+          "result_bytes": 0,
+          "result_pages": 0,
+          "task_bytes": 254
+        },
+        "phase": "finish",
+        "transport": {
+          "messages_sent": 8,
+          "rx_bytes": 1531,
+          "tx_bytes": 5826
+        }
+      },
+      "published": true
+    }
+  ],
+  "pre_publish_controller_exit": 42,
+  "tile_nodes": 16,
+  "tiles": 9,
+  "top_k": 4,
+  "transport": "loopback"
+}

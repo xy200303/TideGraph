@@ -1,0 +1,118 @@
+{
+  "platform": "Windows-10-10.0.26300-SP0",
+  "python": "3.11.0",
+  "server": "postgres (PostgreSQL) 18.2",
+  "memory_watermark_pct": 80,
+  "rows": 200000,
+  "chunk_nodes": 8,
+  "runs": [
+    {
+      "run": 1,
+      "mode": "auto",
+      "host_limit_bytes": 16777216,
+      "available_bytes": 13421772,
+      "actual": "lazy",
+      "peak_before_bytes": 20774912,
+      "peak_after_probe_bytes": 22257664,
+      "peak_after_import_bytes": 31019008,
+      "peak_increase_bytes": 10244096,
+      "cache_bytes": 1834683
+    },
+    {
+      "run": 1,
+      "mode": "full",
+      "host_limit_bytes": 16777216,
+      "available_bytes": 13421772,
+      "actual": "rejected",
+      "peak_before_bytes": 20865024,
+      "peak_after_probe_bytes": 22347776,
+      "peak_after_import_bytes": 29192192,
+      "peak_increase_bytes": 8327168,
+      "cache_bytes": 0
+    },
+    {
+      "run": 1,
+      "mode": "auto",
+      "host_limit_bytes": 33554432,
+      "available_bytes": 26843545,
+      "actual": "full",
+      "peak_before_bytes": 20811776,
+      "peak_after_probe_bytes": 22294528,
+      "peak_after_import_bytes": 43462656,
+      "peak_increase_bytes": 22650880,
+      "cache_bytes": 0
+    },
+    {
+      "run": 2,
+      "mode": "auto",
+      "host_limit_bytes": 16777216,
+      "available_bytes": 13421772,
+      "actual": "lazy",
+      "peak_before_bytes": 20787200,
+      "peak_after_probe_bytes": 22269952,
+      "peak_after_import_bytes": 31068160,
+      "peak_increase_bytes": 10280960,
+      "cache_bytes": 1834683
+    },
+    {
+      "run": 2,
+      "mode": "full",
+      "host_limit_bytes": 16777216,
+      "available_bytes": 13421772,
+      "actual": "rejected",
+      "peak_before_bytes": 20742144,
+      "peak_after_probe_bytes": 22224896,
+      "peak_after_import_bytes": 29073408,
+      "peak_increase_bytes": 8331264,
+      "cache_bytes": 0
+    },
+    {
+      "run": 2,
+      "mode": "auto",
+      "host_limit_bytes": 33554432,
+      "available_bytes": 26843545,
+      "actual": "full",
+      "peak_before_bytes": 20832256,
+      "peak_after_probe_bytes": 22315008,
+      "peak_after_import_bytes": 43704320,
+      "peak_increase_bytes": 22872064,
+      "cache_bytes": 0
+    },
+    {
+      "run": 3,
+      "mode": "auto",
+      "host_limit_bytes": 16777216,
+      "available_bytes": 13421772,
+      "actual": "lazy",
+      "peak_before_bytes": 20795392,
+      "peak_after_probe_bytes": 22278144,
+      "peak_after_import_bytes": 31047680,
+      "peak_increase_bytes": 10252288,
+      "cache_bytes": 1834683
+    },
+    {
+      "run": 3,
+      "mode": "full",
+      "host_limit_bytes": 16777216,
+      "available_bytes": 13421772,
+      "actual": "rejected",
+      "peak_before_bytes": 20738048,
+      "peak_after_probe_bytes": 22220800,
+      "peak_after_import_bytes": 29073408,
+      "peak_increase_bytes": 8335360,
+      "cache_bytes": 0
+    },
+    {
+      "run": 3,
+      "mode": "auto",
+      "host_limit_bytes": 33554432,
+      "available_bytes": 26843545,
+      "actual": "full",
+      "peak_before_bytes": 20746240,
+      "peak_after_probe_bytes": 22228992,
+      "peak_after_import_bytes": 43466752,
+      "peak_increase_bytes": 22720512,
+      "cache_bytes": 0
+    }
+  ]
+}

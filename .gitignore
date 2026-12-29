@@ -7,6 +7,7 @@ __pycache__/
 *.pyc
 .ruff_cache/
 .pytest_cache/
+/benchmarks/target/
 /sdks/python/target/
 /sdks/python/dist/
 /sdks/python/build/
