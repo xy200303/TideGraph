@@ -1,36 +1,61 @@
 //! Embedded worker service. Both service front ends authenticate the
 //! request before passing the stream to the same exchange implementation.
+use super::*;
+
+#[cfg(feature = "flight")]
 mod client;
+#[cfg(not(feature = "flight"))]
+mod disabled;
+#[cfg(feature = "flight")]
 mod exchange;
+#[cfg(feature = "flight")]
 mod partition;
 
+#[cfg(feature = "flight")]
 pub(crate) use client::PeerConnectionPool;
+#[cfg(not(feature = "flight"))]
+pub(crate) use disabled::PeerConnectionPool;
+#[cfg(not(feature = "flight"))]
+pub use disabled::WorkerServer;
+#[cfg(feature = "flight")]
 pub use exchange::worker_exchange;
 
-use super::*;
+#[cfg(feature = "flight")]
 use std::pin::Pin;
+#[cfg(feature = "flight")]
 use std::sync::mpsc as std_mpsc;
 
+#[cfg(feature = "flight")]
 use arrow_flight::flight_service_server::{FlightService, FlightServiceServer};
+#[cfg(feature = "flight")]
 use arrow_flight::{
     Action, ActionType, Criteria, Empty, FlightData, FlightDescriptor, FlightInfo,
     HandshakeRequest, HandshakeResponse, PollInfo, PutResult, Result as FlightActionResult,
     SchemaResult, Ticket,
 };
+#[cfg(feature = "flight")]
 use bytes::Bytes;
+#[cfg(feature = "flight")]
 use futures_core::Stream;
+#[cfg(feature = "flight")]
 use tokio::net::TcpListener;
+#[cfg(feature = "flight")]
 use tokio::sync::oneshot;
+#[cfg(feature = "flight")]
 use tonic::transport::Server;
+#[cfg(feature = "flight")]
 use tonic::{Request, Response, Status, Streaming};
 
+#[cfg(feature = "flight")]
 type BoxFlightStream<T> = Pin<Box<dyn Stream<Item = std::result::Result<T, Status>> + Send>>;
 
+#[cfg(feature = "flight")]
 #[derive(Clone)]
 struct WorkerFlightService {
     state: Arc<WorkerState>,
 }
 
+#[cfg(feature = "flight")]
 impl WorkerFlightService {
     fn check_auth<T>(&self, req: &Request<T>) -> std::result::Result<(), Status> {
         let tok = req
@@ -47,6 +72,7 @@ impl WorkerFlightService {
     }
 }
 
+#[cfg(feature = "flight")]
 #[tonic::async_trait]
 impl FlightService for WorkerFlightService {
     type HandshakeStream = BoxFlightStream<HandshakeResponse>;
@@ -177,6 +203,7 @@ impl FlightService for WorkerFlightService {
 }
 
 /// Lightweight single-process Arrow Flight distributed worker server.
+#[cfg(feature = "flight")]
 pub struct WorkerServer {
     local_addr: SocketAddr,
     state: Arc<WorkerState>,
@@ -184,6 +211,7 @@ pub struct WorkerServer {
     accept_thread: Option<std::thread::JoinHandle<()>>,
 }
 
+#[cfg(feature = "flight")]
 impl WorkerServer {
     /// Start a background Arrow Flight worker listening on `bind_addr` (pass `"127.0.0.1:0"` for ephemeral port)
     /// and dispatching node-local computations onto `local_engine`.
@@ -331,6 +359,7 @@ impl WorkerServer {
     }
 }
 
+#[cfg(feature = "flight")]
 impl Drop for WorkerServer {
     fn drop(&mut self) {
         self.shutdown();
