@@ -20,7 +20,7 @@ const ROLE: &str = "TG_TEST_RECOVERY_ROLE";
 const ROOT: &str = "TG_TEST_RECOVERY_ROOT";
 const PEERS: &str = "TG_TEST_RECOVERY_PEERS";
 const CHILD: &str = "TG_TEST_RECOVERY_CHILD";
-const TEST: &str = "cluster::topk::recovery::flight_partition_restart";
+const TEST: &str = "jobs::topk::recovery::flight_partition_restart";
 const LIMIT: Duration = Duration::from_secs(120);
 
 fn invalid(reason: &str) -> Error {

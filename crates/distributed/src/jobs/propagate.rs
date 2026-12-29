@@ -1,6 +1,7 @@
 //! Bind shared or Flight execution once. Statistics are always read
 //! from the original graph, independent of the direction of propagation.
-use super::{ClusterMode, DistributedClusterPlugin, fanout_peers};
+use crate::cluster::{ClusterMode, DistributedClusterPlugin};
+use crate::coordinator::fanout_peers;
 use crate::{
     PullStats,
     memory::reserve,
@@ -74,7 +75,7 @@ fn degree_columns(g: &GraphView<'_>, needs: &RuleInputs<'_>) -> Result<DegreeCol
 }
 
 impl DistributedClusterPlugin {
-    pub(super) fn run_propagation(
+    pub(crate) fn run_propagation(
         &self,
         g: &GraphView<'_>,
         spec: &PropagateSpec,

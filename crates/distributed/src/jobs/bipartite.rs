@@ -1,7 +1,8 @@
 //! Reduce in owner order over compact feature lists. With K distinct
 //! (owner,feature) pairs, payload is 8*K bytes per round, independent of
 //! the number of unused dictionary entries. See TRAFFIC_MODEL_REMOTE_BIPARTITE.
-use super::{ClusterMode, DistributedClusterPlugin, RemoteJobGuard, fanout_items, next_job_id};
+use crate::cluster::{ClusterMode, DistributedClusterPlugin};
+use crate::coordinator::{RemoteJobGuard, fanout_items, next_job_id};
 use crate::{
     memory::reserve,
     ops::bipartite::{
@@ -109,7 +110,7 @@ fn dispatch<'a>(
 }
 
 impl DistributedClusterPlugin {
-    pub(super) fn run_bipartite(
+    pub(crate) fn run_bipartite(
         &self,
         features: &FeatureView<'_>,
         seeds: &[u32],

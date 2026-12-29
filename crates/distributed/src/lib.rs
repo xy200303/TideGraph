@@ -13,7 +13,9 @@
 //!   and active-owner `ContextSubgraph` fan-out) into [`tg_backend::BackendRegistry`].
 
 pub mod cluster;
+mod coordinator;
 mod device;
+mod jobs;
 mod memory;
 mod neighbors;
 pub mod ops;

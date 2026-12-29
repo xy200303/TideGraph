@@ -24,8 +24,10 @@ pub use planner::{
     import_graphar, import_ipc, import_pg, import_pg_with, import_temporal_edges, preflight_import,
     wcc,
 };
+pub mod features;
 pub mod graph_handle;
 pub mod implicit_graph;
+pub mod vectors;
 pub mod viz;
 
 pub use builtin::cpu_intersection;

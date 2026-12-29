@@ -91,7 +91,7 @@ fn feature_op(mode: SimilarityMode) -> KernelOp {
 }
 
 impl FeatureSet {
-    pub(super) fn build_with_mode(
+    pub(crate) fn build_with_mode(
         &self,
         opts: &BuildOpts,
         mode: SimilarityMode,

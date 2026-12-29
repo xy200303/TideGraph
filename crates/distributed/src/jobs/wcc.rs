@@ -2,7 +2,8 @@
 //! most one 65,536-slot result page at a time. Across all workers, N
 //! owned nodes and M mirror copies cost 4*N + 8*M raw value bytes.
 //! There is no global label broadcast or iteration over network diameter.
-use super::{ClusterMode, DistributedClusterPlugin, fanout_peers};
+use crate::cluster::{ClusterMode, DistributedClusterPlugin};
+use crate::coordinator::fanout_peers;
 use crate::protocol::OP_WCC_FOREST;
 use crate::wcc::{Request, WccStats, forest, merge, singleton};
 use rayon::prelude::*;
@@ -15,7 +16,7 @@ fn poisoned() -> Error {
 }
 
 impl DistributedClusterPlugin {
-    pub(super) fn run_wcc(&self, graph: &GraphView<'_>) -> Result<Vec<u32>> {
+    pub(crate) fn run_wcc(&self, graph: &GraphView<'_>) -> Result<Vec<u32>> {
         let n = graph.num_nodes();
         if n == 0 {
             return Ok(Vec::new());

@@ -4,7 +4,7 @@
 
 ## 输入和判定
 
-[测试入口](../../crates/distributed/src/cluster/topk/recovery.rs)只编入开启 Flight 的 Rust 测试二进制。每轮新建一个协调器和两个 CPU Worker 进程。它们只访问测试目录，使用新作业号和输出授权。测试不接管已有服务。退出点仅存在于测试代码中。
+[测试入口](../../crates/distributed/src/jobs/topk/recovery/mod.rs)只编入开启 Flight 的 Rust 测试二进制。每轮新建一个协调器和两个 CPU Worker 进程。它们只访问测试目录，使用新作业号和输出授权。测试不接管已有服务。退出点仅存在于测试代码中。
 
 输入为 129 个一维向量。节点 0 的值是 0，其余均为 1。用归一化余弦相似度，阈值 0.5，每行取 4 个邻居，每块 16 行。分区 0 写块 0 至 4，分区 1 写块 5 至 8，末块只有一行。参考解直接按 ID 递增取前四个非零且不同于源点的节点。第 0 行为空，其余行的权重均为 1，量化值为 255。最终有向图应有 512 条边，无自环。
 
@@ -14,7 +14,7 @@
 | `manifest` | 新协调器通过注册的构图实现写分区。写入器验收两份凭据后，在发布清单前以 42 退出。目标仍不可见 | 命中 8 块，只算 1 块。已有提交记录的字节不变 |
 | `finish` | 通过公开计划器重新构图并发布 | 命中 9 块，计算 0 块。两个分区完整覆盖 129 行，每块仅有一份第 0 代提交 |
 
-第 1、3 轮都用 `ExecutionPlanner::build_top_k_stream`。第 2 轮由测试持有写入器，以便精确控制凭据验收与发布之间的退出点。[进程控制](../../crates/distributed/src/cluster/topk/recovery/processes.rs)检查子进程状态、每轮结束时的提交内容和目标可见性。两个非零退出码符合预期时，外层测试命令应成功。若出现 `failed` 标记、超时或退出码不符，保留现场并改用全新目录重测。
+第 1、3 轮都用 `ExecutionPlanner::build_top_k_stream`。第 2 轮由测试持有写入器，以便精确控制凭据验收与发布之间的退出点。[进程控制](../../crates/distributed/src/jobs/topk/recovery/processes.rs)检查子进程状态、每轮结束时的提交内容和目标可见性。两个非零退出码符合预期时，外层测试命令应成功。若出现 `failed` 标记、超时或退出码不符，保留现场并改用全新目录重测。
 
 ## 本机复现
 
@@ -24,7 +24,7 @@
 $env:TG_TEST_RECOVERY_LOCAL_DIR = Join-Path (Get-Location) ("flight-recovery-" + [guid]::NewGuid())
 $env:RAYON_NUM_THREADS = "1"
 $env:TIDEGRAPH_MAX_MATERIALIZE_BYTES = "0"
-cargo test --locked -p tg-distributed --features flight --lib -- cluster::topk::recovery::flight_partition_restart --exact --test-threads=1 --nocapture
+cargo test --locked -p tg-distributed --features flight --lib -- jobs::topk::recovery::flight_partition_restart --exact --test-threads=1 --nocapture
 python -X utf8 benchmarks/verify_flight_recovery.py "$env:TG_TEST_RECOVERY_LOCAL_DIR"
 python -X utf8 benchmarks/test_verify_flight_recovery.py -v
 python -X utf8 benchmarks/verify_flight_recovery.py benchmarks/results/flight-recovery-windows.json
@@ -60,7 +60,7 @@ python -X utf8 benchmarks/verify_flight_recovery.py benchmarks/results/flight-re
 在各机的新终端中设置上述四项，勿设置本机留存路径和内部子进程变量。三个角色在同一时间窗口内各执行一次下列命令。进程控制器对每次等待和子进程运行分别设 120 秒上限。末块注入点等待另一分区提交的上限为 60 秒。
 
 ```sh
-cargo test --locked -p tg-distributed --features flight --lib -- cluster::topk::recovery::flight_partition_restart --exact --test-threads=1 --nocapture
+cargo test --locked -p tg-distributed --features flight --lib -- jobs::topk::recovery::flight_partition_restart --exact --test-threads=1 --nocapture
 ```
 
 三方命令均成功后，在协调器上执行 `python -X utf8 benchmarks/verify_flight_recovery.py "$TG_TEST_RECOVERY_ROOT" --require-external`（POSIX shell）。该选项拒绝单独的 JSON、回环记录和与 Worker 实际监听地址类别不符的汇总。两个不同的 IP 仍可能属于同一主机。验收人必须另核对主机清单、部署版本、共享卷和进程日志。

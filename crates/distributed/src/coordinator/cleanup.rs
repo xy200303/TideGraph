@@ -9,7 +9,7 @@ use tg_core::{Error, Result};
 // A control command has no worker barrier. Keep a bounded number of
 // blocking waits outside Rayon and always inspect all answers in rank order.
 // If spawning a helper fails, the caller still performs its assigned RPC.
-pub(in crate::cluster) fn controls(
+pub(crate) fn controls(
     count: usize,
     call: impl Fn(usize) -> Result<()> + Sync,
 ) -> (Result<()>, u64) {
@@ -50,14 +50,14 @@ pub(in crate::cluster) fn controls(
     (first, failures)
 }
 
-pub(in crate::cluster) struct RemoteJobGuard<'a> {
+pub(crate) struct RemoteJobGuard<'a> {
     cluster: &'a DistributedClusterPlugin,
     pool: &'a PeerConnectionPool,
     job_id: u64,
 }
 
 impl<'a> RemoteJobGuard<'a> {
-    pub(in crate::cluster) fn new(
+    pub(crate) fn new(
         cluster: &'a DistributedClusterPlugin,
         pool: &'a PeerConnectionPool,
         job_id: u64,

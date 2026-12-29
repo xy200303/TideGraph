@@ -2,7 +2,8 @@
 //! For resident output a worker owns tiles r, r + P, ... . The CSR is filled in
 //! source order with at most eight results in flight. Shared GraphAr output
 //! uses one contiguous range per worker, returning one receipt and no edges.
-use super::{ClusterMode, DistributedClusterPlugin, RemoteJobGuard, fanout_peers, next_job_id};
+use crate::cluster::{ClusterMode, DistributedClusterPlugin};
+use crate::coordinator::{RemoteJobGuard, fanout_peers, next_job_id};
 use crate::{
     memory::reserve,
     protocol::{
@@ -247,7 +248,7 @@ impl DistributedClusterPlugin {
         }
     }
 
-    pub(super) fn layout(
+    pub(crate) fn layout(
         &self,
         request: TopKRequest<'_>,
         destination: &Path,
@@ -267,7 +268,7 @@ impl DistributedClusterPlugin {
         })
     }
 
-    pub(super) fn remote_graphar(
+    pub(crate) fn remote_graphar(
         &self,
         request: TopKRequest<'_>,
         writer: &mut StreamingGraphArWriter,
@@ -299,7 +300,7 @@ impl DistributedClusterPlugin {
         Ok(receipts)
     }
 
-    pub(super) fn remote_top_k(
+    pub(crate) fn remote_top_k(
         &self,
         pool: &PeerConnectionPool,
         request: TopKRequest<'_>,

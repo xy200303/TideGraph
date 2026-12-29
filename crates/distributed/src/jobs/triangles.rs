@@ -1,6 +1,7 @@
 //! Two worker barriers. The coordinator reduces paged final counts and
 //! verifies the independent sum of each worker's triangle contributions.
-use super::{ClusterMode, DistributedClusterPlugin, fanout_peers, symmetric_peers};
+use crate::cluster::{ClusterMode, DistributedClusterPlugin};
+use crate::coordinator::{fanout_peers, symmetric_peers};
 use crate::{
     PullStats,
     protocol::OP_TRIANGLES,
@@ -13,7 +14,7 @@ use tg_core::{Error, Result};
 use tg_model::GraphView;
 
 impl DistributedClusterPlugin {
-    pub(super) fn run_triangles(&self, g: &GraphView<'_>) -> Result<TriangleResult> {
+    pub(crate) fn run_triangles(&self, g: &GraphView<'_>) -> Result<TriangleResult> {
         let n = g.num_nodes();
         let budget = g.resource_budget();
         let output = budget.reserve_output::<[u32; 3]>(n)?;
