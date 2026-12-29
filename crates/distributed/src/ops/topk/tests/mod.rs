@@ -1,3 +1,15 @@
+macro_rules! exact_test_path {
+    ($test_fn:ident) => {{
+        let _: fn() -> Result<()> = $test_fn;
+        let module = module_path!();
+        let rel = match module.split_once("::") {
+            Some((_, rest)) => rest,
+            None => module,
+        };
+        format!("{rel}::{}", stringify!($test_fn))
+    }};
+}
+
 pub(super) mod restart;
 mod spill;
 use super::{ipc::Data, *};
@@ -194,18 +206,18 @@ fn shared_output_rejects_replay_across_jobs_and_reuses_lost_reply() -> Result<()
     // This test changes a process-wide limit. Keep other in-flight jobs isolated.
     const CHILD: &str = "TG_TEST_TOPK_RECEIPT_QUOTA";
     if std::env::var_os(CHILD).is_none() {
+        let exact =
+            exact_test_path!(shared_output_rejects_replay_across_jobs_and_reuses_lost_reply);
         let output = std::process::Command::new(std::env::current_exe()?)
-            .args([
-                "--exact",
-                "topk::tests::shared_output_rejects_replay_across_jobs_and_reuses_lost_reply",
-                "--nocapture",
-            ])
+            .args(["--exact", &exact, "--nocapture"])
             .env(CHILD, "1")
             .output()?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
-            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-            "receipt child output: {} {}",
-            String::from_utf8_lossy(&output.stdout),
+            output.status.success()
+                && stdout.contains("running 1 test")
+                && stdout.contains("1 passed"),
+            "receipt child ({exact}) output: {stdout} {}",
             String::from_utf8_lossy(&output.stderr)
         );
         return Ok(());
