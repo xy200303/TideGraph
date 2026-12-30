@@ -1,26 +1,26 @@
 //! Pre-bound community and triangle-counting workspaces prepared by `tg-runtime`.
 //! Compute kernels receive borrowed slices and projections without touching resource budgets.
 
-use crate::{
-    AnalyticsOp, k_core::Buckets, symmetric::Rows, triangles::Dag, triangles::Intersection,
-};
+use crate::{AnalyticsOp, symmetric::Rows, triangles::Dag, triangles::Intersection};
 use std::sync::atomic::AtomicU64;
-use tg_core::{CsrGraph, IncomingCscIndex, Result};
+use tg_core::{CsrGraph, IncomingCscIndex, Result, Workspace};
 
 pub const CONTRACT_VERSION: u16 = 1;
 
-/// Pre-allocated workspace for Batagelj-Zaversnik resident CSR K-core peeling.
+/// Workspace inputs for Batagelj-Zaversnik resident CSR K-core peeling.
 /// `degrees` starts zeroed (`len == N`), `seen` starts filled with `u32::MAX` (`len == N`),
-/// and `buckets` is pre-sized to `N` vertices and `min(N - 1, |E|)` maximum simple degree.
+/// and degree buckets are dynamically allocated from `workspace` once the deduplicated
+/// maximum simple degree is observed during the degree pass.
 pub struct KCoreCsrWork<'a> {
+    pub workspace: &'a Workspace,
     pub degrees: &'a mut [u32],
     pub seen: &'a mut [u32],
-    pub buckets: &'a mut Buckets,
 }
 
-/// Pre-allocated workspace for out-of-core streaming active-degree K-core peeling.
+/// Workspace inputs for out-of-core streaming active-degree K-core peeling.
 /// Both `core` and `seen` start filled with `u32::MAX` (`len == N`).
 pub struct KCoreStreamWork<'a> {
+    pub workspace: &'a Workspace,
     pub core: &'a mut [u32],
     pub seen: &'a mut [u32],
 }
