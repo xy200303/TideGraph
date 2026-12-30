@@ -2,10 +2,10 @@
 //! Keep short rows inline. Large rows are replayed against the pinned snapshot
 //! so a single hub or a run of parallel edges cannot size the row scratch.
 
+use super::memory::Frontier;
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, VecDeque};
 
-use ahash::{AHashMap, AHashSet};
+use ahash::AHashMap;
 use roaring::RoaringBitmap;
 
 use super::types::CausalTimeOrder;
@@ -49,7 +49,12 @@ impl Expansion<'_> {
         let opts = self.opts;
         let n = graph.num_nodes();
         let mut latest = None;
+        let mut visited = 0usize;
         let mut accept = |reverse, (v, w, ts, et, _): super::TypedNeighborEntry, nt| {
+            if visited.is_multiple_of(4096) {
+                opts.cancellation.check()?;
+            }
+            visited += 1;
             // The time reference includes filtered and self edges, matching
             // the original definition of the latest timestamp in the row.
             latest = latest.max(ts);
@@ -128,7 +133,7 @@ impl Neighborhood {
                 *slot = edge;
             }
             self.len += 1;
-            degrees.request(edge.id);
+            degrees.request(edge.id)?;
             Ok(())
         })?;
         self.reference = expansion.opts.reference_ts_ms.or(latest);
@@ -157,7 +162,7 @@ impl Neighborhood {
         expansion: &Expansion<'_>,
         degrees: &DegreeCache,
         mass: f32,
-        mut add: impl FnMut(u32, f32, Option<i64>),
+        mut add: impl FnMut(u32, f32, Option<i64>) -> Result<()>,
     ) -> Result<bool> {
         let reverse_scale = expansion.opts.reverse_weight_scale.clamp(0., 1.);
         let weight = |edge: Transition| -> Result<f32> {
@@ -182,7 +187,7 @@ impl Neighborhood {
         self.for_each(graph, expansion, |edge| {
             let w = weight(edge)?;
             if w > 0.0 {
-                add(edge.id, scale * w, edge.ts);
+                add(edge.id, scale * w, edge.ts)?;
             }
             Ok(())
         })?;
@@ -193,7 +198,7 @@ impl Neighborhood {
 use super::access::{CsrAccess, DeltaAccess, LocalGraphAccess, SnapshotAccess};
 use super::catalog::CatalogAccess;
 use super::compact::{build_empty_context_result, compact_subgraph};
-use super::memory::{self, Buffer};
+use super::memory::{self, Buffer, SearchMap};
 use super::selection;
 use super::types::{ContextNode, ContextSubgraphOpts, ContextSubgraphResult};
 
@@ -219,33 +224,33 @@ pub(super) enum DegreeState {
 
 pub(super) struct DegreeCache {
     pub(super) gamma: f32,
-    pub(super) nodes: AHashMap<u32, DegreeState>,
-    pub(super) pending: Vec<u32>,
+    pub(super) nodes: SearchMap<u32, DegreeState>,
+    pub(super) pending: crate::WorkspaceBuffer<u32>,
 }
 
 impl DegreeCache {
-    pub(super) fn new(gamma: f32) -> Self {
-        Self {
+    pub(super) fn new(gamma: f32, work: &crate::Workspace) -> Result<Self> {
+        Ok(Self {
             gamma,
-            nodes: AHashMap::new(),
-            pending: Vec::new(),
-        }
+            nodes: SearchMap::new(work),
+            pending: work.buffer()?,
+        })
     }
-
-    pub(super) fn request(&mut self, id: u32) {
+    pub(super) fn request(&mut self, id: u32) -> Result<()> {
         if self.gamma != 0.0
-            && let std::collections::hash_map::Entry::Vacant(slot) = self.nodes.entry(id)
+            && let std::collections::hash_map::Entry::Vacant(slot) = self.nodes.entry(id)?
         {
+            self.pending.push(id)?;
             slot.insert(DegreeState::Counting(0));
-            self.pending.push(id);
         }
+        Ok(())
     }
-
     pub(super) fn fill_with(&mut self, mut lookup: impl FnMut(u32) -> Result<u32>) -> Result<()> {
-        for id in self.pending.drain(..) {
+        for &id in self.pending.iter() {
             let value = Degree::new(lookup(id)?, self.gamma);
-            self.nodes.insert(id, DegreeState::Ready(value));
+            self.nodes.insert(id, DegreeState::Ready(value))?;
         }
+        self.pending.clear();
         Ok(())
     }
 
@@ -358,6 +363,7 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
     g: &mut G,
     opts: &ContextSubgraphOpts,
 ) -> Result<ContextSubgraphResult> {
+    opts.cancellation.check()?;
     let n = g.num_nodes();
     if n == 0 || opts.max_nodes == 0 || opts.anchors.is_empty() {
         return build_empty_context_result(g.is_directed(), g.has_timestamps());
@@ -367,13 +373,14 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
     let eps = opts.eps.clamp(1e-7, 0.25);
     let gamma = opts.degree_penalty.clamp(0.0, 2.0);
     let max_hops = opts.max_hops.max(1);
+    let work = crate::Workspace::new(g.budget());
     let roaring_bm = match opts.roaring_mask.as_deref() {
         Some(bytes) if !bytes.is_empty() => Some(decode_roaring_bitmap(bytes)?),
         _ => None,
     };
 
     // 1. Validate and normalize query anchors:
-    let mut anchor_map: AHashMap<u32, f32> = AHashMap::with_capacity(opts.anchors.len());
+    let mut anchor_map: SearchMap<u32, f32> = SearchMap::new(&work);
     for &(u, raw_w) in &opts.anchors {
         if (u as usize) >= n {
             return Err(Error::InvalidArgument(format!(
@@ -391,7 +398,7 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
         {
             continue;
         }
-        *anchor_map.entry(u).or_insert(0.0) += w;
+        *anchor_map.entry(u)?.or_insert(0.0) += w;
     }
     if anchor_map.is_empty() {
         return build_empty_context_result(g.is_directed(), g.has_timestamps());
@@ -404,7 +411,10 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
         .fold(0.0_f32, f32::max)
         .max(1e-9);
 
-    let mut anchor_ids: Vec<u32> = anchor_map.keys().copied().collect();
+    let mut anchor_ids = work.with_capacity(anchor_map.len())?;
+    for &node in anchor_map.keys() {
+        anchor_ids.push(node)?;
+    }
     anchor_ids.sort_unstable_by(|a, b| {
         anchor_map[b]
             .total_cmp(&anchor_map[a])
@@ -412,20 +422,20 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
     });
 
     // 2. Sublinear Bidirectional Degree-Penalized Local Forward Push (Andersen-Chung-Lang):
-    let mut reserve: AHashMap<u32, f32> = AHashMap::with_capacity(anchor_ids.len() * 16);
-    let mut residual: AHashMap<u32, f32> = AHashMap::with_capacity(anchor_ids.len() * 16);
-    let mut hop_dist: AHashMap<u32, u32> = AHashMap::with_capacity(anchor_ids.len() * 16);
-    let mut arrival_ts: AHashMap<u32, Option<i64>> = AHashMap::new();
-    let mut in_queue: AHashSet<u32> = AHashSet::new();
-    let mut queue: VecDeque<u32> = VecDeque::new();
+    let mut reserve: SearchMap<u32, f32> = SearchMap::new(&work);
+    let mut residual: SearchMap<u32, f32> = SearchMap::new(&work);
+    let mut hop_dist: SearchMap<u32, u32> = SearchMap::new(&work);
+    let mut arrival_ts: SearchMap<u32, Option<i64>> = SearchMap::new(&work);
+    let mut in_queue = SearchMap::new(&work);
+    let mut queue = Frontier::new(&work);
 
-    for &u in &anchor_ids {
+    for &u in anchor_ids.iter() {
         let norm_seed = anchor_map[&u] / total_anchor_w;
-        residual.insert(u, norm_seed);
-        hop_dist.insert(u, 0);
-        arrival_ts.insert(u, None);
-        queue.push_back(u);
-        in_queue.insert(u);
+        residual.insert(u, norm_seed)?;
+        hop_dist.insert(u, 0)?;
+        arrival_ts.insert(u, None)?;
+        queue.push_back(u)?;
+        in_queue.insert(u, true)?;
     }
 
     let expansion = Expansion {
@@ -434,12 +444,13 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
         mask: roaring_bm.as_ref(),
     };
     let mut neighborhood = Neighborhood::new();
-    let mut degrees = DegreeCache::new(gamma);
+    let mut degrees = DegreeCache::new(gamma, &work)?;
     let max_pushes = (opts.max_nodes.saturating_mul(64)).clamp(1024, 200_000);
     let mut pushes = 0_usize;
 
     while let Some(u) = queue.pop_front() {
-        in_queue.remove(&u);
+        opts.cancellation.check()?;
+        in_queue.insert(u, false)?;
         let r_u = residual.get(&u).copied().unwrap_or(0.0);
         if r_u < eps {
             continue;
@@ -449,8 +460,8 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
             break;
         }
 
-        residual.insert(u, 0.0);
-        *reserve.entry(u).or_insert(0.0) += (1.0 - alpha) * r_u;
+        residual.insert(u, 0.0)?;
+        *reserve.entry(u)?.or_insert(0.0) += (1.0 - alpha) * r_u;
 
         let u_hop = hop_dist.get(&u).copied().unwrap_or(0);
         if (u_hop as usize) >= max_hops {
@@ -466,10 +477,10 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
             &degrees,
             alpha * r_u,
             |v, delta_r, edge_ts| {
-                let entry = residual.entry(v).or_insert(0.0);
+                let entry = residual.entry(v)?.or_insert(0.0);
                 *entry += delta_r;
                 hop_dist
-                    .entry(v)
+                    .entry(v)?
                     .and_modify(|h| {
                         if next_hop < *h {
                             *h = next_hop;
@@ -480,7 +491,7 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
                     && let Some(et) = edge_ts
                 {
                     arrival_ts
-                        .entry(v)
+                        .entry(v)?
                         .and_modify(|cur| match cur {
                             Some(prev) if et < *prev => *cur = Some(et),
                             None => *cur = Some(et),
@@ -488,50 +499,55 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
                         })
                         .or_insert(Some(et));
                 }
-                if *entry >= eps && !in_queue.contains(&v) {
-                    in_queue.insert(v);
-                    queue.push_back(v);
+                if *entry >= eps && !in_queue.get(&v).copied().unwrap_or(false) {
+                    in_queue.insert(v, true)?;
+                    queue.push_back(v)?;
                 }
+                Ok(())
             },
         )?;
         if !pushed {
-            *reserve.entry(u).or_insert(0.0) += alpha * r_u;
+            *reserve.entry(u)?.or_insert(0.0) += alpha * r_u;
         }
     }
 
     // Flush any leftover sub-eps residual at visited nodes scaled by `(1 - alpha)`:
-    for (u, rem) in residual {
+    drop((queue, in_queue, arrival_ts));
+    for (&u, &rem) in residual.iter() {
         if rem > 0.0 {
-            *reserve.entry(u).or_insert(0.0) += (1.0 - alpha) * rem;
+            *reserve.entry(u)?.or_insert(0.0) += (1.0 - alpha) * rem;
         }
     }
 
+    drop(residual);
     // 3. Multi-Anchor Hub-Penalized Steiner Bridge Path Retention:
-    let mut bridge_nodes: AHashSet<u32> = AHashSet::new();
-    let mut bridge_undir_pairs: AHashSet<(u32, u32)> = AHashSet::new();
+    let mut bridge_nodes = SearchMap::new(&work);
+    let mut bridge_undir_pairs = SearchMap::new(&work);
 
     if opts.bridge_anchors && anchor_ids.len() >= 2 && opts.max_nodes > anchor_ids.len() {
         let bridge_hop_cap = max_hops.min(3) * 2;
         let primary = anchor_ids[0];
-        let mut connected_anchors: AHashSet<u32> = AHashSet::new();
-        connected_anchors.insert(primary);
+        let mut connected_anchors = SearchMap::new(&work);
+        connected_anchors.mark(primary)?;
 
-        let mut best_score: AHashMap<u32, f32> = AHashMap::new();
-        let mut parent: AHashMap<u32, u32> = AHashMap::new();
-        let mut heap = BinaryHeap::new();
-        best_score.insert(primary, 0.0);
+        let mut best_score: SearchMap<u32, f32> = SearchMap::new(&work);
+        let mut parent: SearchMap<u32, u32> = SearchMap::new(&work);
+        let mut heap = work.priority_queue()?;
+        best_score.insert(primary, 0.0)?;
+        heap.reserve(1)?;
         heap.push(BridgeState {
             score: 0.0,
             node: primary,
             hops: 0,
             arrival_ts: None,
-        });
+        })?;
 
         let mut bridge_budget = opts.max_nodes.saturating_sub(anchor_ids.len());
         let mut expansions = 0_usize;
         let mut chain = Vec::with_capacity(bridge_hop_cap);
 
         while let Some(st) = heap.pop() {
+            opts.cancellation.check()?;
             if connected_anchors.len() == anchor_ids.len() || expansions >= 8_192 {
                 break;
             }
@@ -545,8 +561,8 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
             }
             expansions += 1;
 
-            if anchor_map.contains_key(&st.node) && !connected_anchors.contains(&st.node) {
-                connected_anchors.insert(st.node);
+            if anchor_map.contains_key(&st.node) && !connected_anchors.contains_key(&st.node) {
+                connected_anchors.mark(st.node)?;
                 let mut cur = st.node;
                 chain.clear();
                 while let Some(&p) = parent.get(&cur) {
@@ -558,16 +574,18 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
                 }
                 let new_intermediates = chain
                     .iter()
-                    .filter(|&&(a, _)| !anchor_map.contains_key(&a) && !bridge_nodes.contains(&a))
+                    .filter(|&&(a, _)| {
+                        !anchor_map.contains_key(&a) && !bridge_nodes.contains_key(&a)
+                    })
                     .count();
                 if new_intermediates <= bridge_budget {
                     for &(a, b) in &chain {
-                        if !anchor_map.contains_key(&a) && bridge_nodes.insert(a) {
+                        if !anchor_map.contains_key(&a) && bridge_nodes.mark(a)? {
                             bridge_budget = bridge_budget.saturating_sub(1);
-                            hop_dist.entry(a).or_insert(st.hops as u32);
+                            hop_dist.entry(a)?.or_insert(st.hops as u32);
                         }
                         let pair = if a <= b { (a, b) } else { (b, a) };
-                        bridge_undir_pairs.insert(pair);
+                        bridge_undir_pairs.mark(pair)?;
                     }
                 }
             }
@@ -591,19 +609,20 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
                     - 2.0 * ppr_v.min(0.5);
                 let cand_score = st.score - step_cost.max(0.05);
                 if cand_score > best_score.get(&nbr).copied().unwrap_or(f32::NEG_INFINITY) + 1e-6 {
-                    best_score.insert(nbr, cand_score);
-                    parent.insert(nbr, st.node);
+                    best_score.insert(nbr, cand_score)?;
+                    parent.insert(nbr, st.node)?;
                     let next_ts = if opts.causal_order != CausalTimeOrder::None {
                         ts.or(st.arrival_ts)
                     } else {
                         None
                     };
+                    heap.reserve(1)?;
                     heap.push(BridgeState {
                         score: cand_score,
                         node: nbr,
                         hops: st.hops + 1,
                         arrival_ts: next_ts,
-                    });
+                    })?;
                 }
                 Ok(())
             })?;
@@ -631,23 +650,28 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
     // Fill the result by priority. A candidate is considered only in its
     // highest-priority group, so the heap never holds every visited node.
     let cap = opts.max_nodes.min(n);
-    let mut selected_list: Vec<_> = anchor_ids.iter().copied().take(cap).collect();
-    selected_list.extend(selection::ranked(
+    let mut selected_list = anchor_ids;
+    selected_list.truncate(cap);
+    selection::ranked(
+        &work,
+        &mut selected_list,
         bridge_nodes
-            .iter()
+            .keys()
             .copied()
             .filter(|u| !anchor_map.contains_key(u)),
-        cap - selected_list.len(),
+        cap,
         |u| score_of(u).2,
-    ));
-    selected_list.extend(selection::ranked(
+    )?;
+    selection::ranked(
+        &work,
+        &mut selected_list,
         reserve
             .keys()
             .copied()
-            .filter(|u| !anchor_map.contains_key(u) && !bridge_nodes.contains(u)),
-        cap - selected_list.len(),
+            .filter(|u| !anchor_map.contains_key(u) && !bridge_nodes.contains_key(u)),
+        cap,
         |u| score_of(u).2,
-    ));
+    )?;
 
     let labels = selected_list.iter().try_fold(0usize, |sum, &u| {
         sum.checked_add(g.node_name(u as usize).map_or(0, str::len))
@@ -655,7 +679,7 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
     })?;
     let mut selected = Buffer::with_capacity(g.budget(), selected_list.len(), labels)?;
     let nodes_out = &mut selected.values;
-    for &u in &selected_list {
+    for &u in selected_list.iter() {
         let (anc_s, ppr_s, fus_s) = score_of(u);
         nodes_out.push(ContextNode {
             node_id: u,
@@ -666,7 +690,7 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
             fused_score: fus_s,
             hop: hop_dist.get(&u).copied().unwrap_or(0),
             is_anchor: anchor_map.contains_key(&u),
-            is_bridge: bridge_nodes.contains(&u),
+            is_bridge: bridge_nodes.contains_key(&u),
         });
     }
     nodes_out.sort_unstable_by(|a, b| {
@@ -676,15 +700,16 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
             .then_with(|| a.node_id.cmp(&b.node_id))
     });
 
+    drop((selected_list, anchor_map, bridge_nodes, reserve, hop_dist));
     let nodes_out = selected.finish()?;
-    let id_to_local: AHashMap<u32, usize> = nodes_out
-        .iter()
-        .enumerate()
-        .map(|(idx, node)| (node.node_id, idx))
-        .collect();
+    let mut id_to_local = SearchMap::new(&work);
+    for (idx, node) in nodes_out.iter().enumerate() {
+        id_to_local.insert(node.node_id, idx)?;
+    }
     let directed = g.is_directed();
     let edges_out = selection::edges(g, opts, &nodes_out, &id_to_local, &bridge_undir_pairs)?;
 
+    opts.cancellation.check()?;
     let sub_csr = compact_subgraph(
         g.budget(),
         nodes_out
@@ -696,6 +721,7 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
         g.has_timestamps(),
     )?;
 
+    opts.cancellation.check()?;
     Ok(ContextSubgraphResult {
         nodes: nodes_out,
         edges: edges_out,
@@ -740,6 +766,7 @@ pub fn context_subgraph_catalog(
     catalog: &DiskGraphCatalog,
     opts: &ContextSubgraphOpts,
 ) -> Result<ContextSubgraphResult> {
+    opts.cancellation.check()?;
     let mut acc = CatalogAccess::for_context(catalog, opts)?;
     execute_context_subgraph(&mut acc, opts)
 }

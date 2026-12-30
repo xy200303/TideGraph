@@ -277,13 +277,14 @@ impl LocalGraphAccess for CatalogAccess<'_> {
                 }
             }
         }
-        for node in cache.pending.drain(..) {
+        for &node in cache.pending.iter() {
             if let Some(state) = cache.nodes.get_mut(&node)
                 && let DegreeState::Counting(total) = *state
             {
                 *state = DegreeState::Ready(Degree::new(total, cache.gamma));
             }
         }
+        cache.pending.clear();
         Ok(())
     }
 
@@ -357,7 +358,7 @@ mod tests {
             cache: &mut DegreeCache,
         ) -> Result<()> {
             for id in ids {
-                cache.request(id);
+                cache.request(id)?;
             }
             self.resolve_degrees(cache)
         }
@@ -396,7 +397,18 @@ mod tests {
             let low = mount(&disk, mandatory)?;
             {
                 let mut acc = CatalogAccess::for_context(&low, &Default::default())?;
-                let mut cache = DegreeCache::new(0.5);
+                let work = crate::Workspace::new(low.resource_budget());
+                let mut cache = DegreeCache::new(0.5, &work)?;
+                assert!(matches!(
+                    acc.prepare_degrees(0..128, &mut cache),
+                    Err(Error::BudgetExceeded { .. })
+                ));
+            }
+            {
+                // Isolate the one-window I/O assertion from degree workspace growth.
+                let mut acc = CatalogAccess::for_context(&low, &Default::default())?;
+                let work = crate::Workspace::new(disk.resource_budget());
+                let mut cache = DegreeCache::new(0.5, &work)?;
                 let ids = (0..128u32).chain(32..126);
                 acc.prepare_degrees(ids.clone(), &mut cache)?;
                 assert_eq!(acc.rows.stats().reads, 16);
@@ -452,7 +464,10 @@ mod tests {
                     acc.collect_in(127, &mut row)?;
                     assert_eq!(row.len(), 2);
                 } else {
-                    let mut cache = DegreeCache::new(degree_penalty);
+                    let mut cache = DegreeCache::new(
+                        degree_penalty,
+                        &crate::Workspace::new(rich.resource_budget()),
+                    )?;
                     acc.prepare_degrees(0..128, &mut cache)?;
                 }
                 let io = acc.rows.stats();

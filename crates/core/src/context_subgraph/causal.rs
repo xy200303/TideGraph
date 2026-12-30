@@ -4,7 +4,7 @@ use super::access::{CsrAccess, DeltaAccess, LocalGraphAccess, SnapshotAccess};
 use super::catalog::CatalogAccess;
 use super::compact::compact_subgraph;
 use super::expansion::node_allowed;
-use super::memory::{self, Buffer};
+use super::memory::{self, Buffer, SearchMap};
 use super::types::{
     CausalNode, CausalSubgraphOpts, CausalSubgraphResult, CausalTimeOrder, ContextEdge,
 };
@@ -14,9 +14,8 @@ use crate::error::{Error, Result};
 use crate::graph::{CsrGraph, type_mask_allows};
 use crate::snapshot::GraphSnapshot;
 use crate::{ResultBuffer, decode_roaring_bitmap};
-use ahash::{AHashMap, AHashSet};
+
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
 
 struct CausalState {
     arrival_ts: Option<i64>,
@@ -51,6 +50,7 @@ fn execute_causal_subgraph<G: LocalGraphAccess>(
     g: &mut G,
     opts: &CausalSubgraphOpts,
 ) -> Result<CausalSubgraphResult> {
+    opts.cancellation.check()?;
     let n = g.num_nodes();
     if n == 0 || opts.max_nodes == 0 || opts.seeds.is_empty() {
         return Ok(CausalSubgraphResult {
@@ -72,15 +72,16 @@ fn execute_causal_subgraph<G: LocalGraphAccess>(
         ));
     }
 
+    let work = crate::Workspace::new(g.budget());
     let roaring_bm = match opts.roaring_mask.as_deref() {
         Some(bytes) if !bytes.is_empty() => Some(decode_roaring_bitmap(bytes)?),
         _ => None,
     };
 
-    let mut earliest_ts: AHashMap<u32, Option<i64>> = AHashMap::new();
-    let mut min_hop: AHashMap<u32, u32> = AHashMap::new();
-    let mut seed_set: AHashSet<u32> = AHashSet::new();
-    let mut heap = BinaryHeap::new();
+    let mut earliest_ts: SearchMap<u32, Option<i64>> = SearchMap::new(&work);
+    let mut min_hop: SearchMap<u32, u32> = SearchMap::new(&work);
+    let mut seed_set = SearchMap::new(&work);
+    let mut heap = work.priority_queue()?;
 
     for &(u, init_ts) in &opts.seeds {
         if (u as usize) >= n {
@@ -94,12 +95,12 @@ fn execute_causal_subgraph<G: LocalGraphAccess>(
         {
             continue;
         }
-        if seed_set.len() == opts.max_nodes && !seed_set.contains(&u) {
+        if seed_set.len() == opts.max_nodes && !seed_set.contains_key(&u) {
             return Err(Error::InvalidArgument(
                 "causal_subgraph has more distinct seeds than max_nodes".into(),
             ));
         }
-        seed_set.insert(u);
+        seed_set.mark(u)?;
         let better = match (earliest_ts.get(&u), init_ts) {
             (None, _) => true,
             (Some(Some(cur)), Some(cand)) => cand < *cur,
@@ -107,21 +108,23 @@ fn execute_causal_subgraph<G: LocalGraphAccess>(
             _ => false,
         };
         if better {
-            earliest_ts.insert(u, init_ts);
-            min_hop.insert(u, 0);
+            earliest_ts.insert(u, init_ts)?;
+            min_hop.insert(u, 0)?;
+            heap.reserve(1)?;
             heap.push(CausalState {
                 arrival_ts: init_ts,
                 hops: 0,
                 node: u,
-            });
+            })?;
         }
     }
 
     let mut valid_edges = Buffer::with_capacity(g.budget(), 0, 0)?;
-    let mut emitted = AHashSet::new();
-    let mut orientations = AHashSet::new();
+    let mut emitted = SearchMap::new(&work);
+    let mut orientations = SearchMap::new(&work);
     let directed = g.is_directed();
     while let Some(st) = heap.pop() {
+        opts.cancellation.check()?;
         if earliest_ts.len() >= opts.max_nodes && !earliest_ts.contains_key(&st.node) {
             continue;
         }
@@ -136,7 +139,12 @@ fn execute_causal_subgraph<G: LocalGraphAccess>(
         }
 
         let mut next_pos = 0_usize;
+        let mut visited = 0usize;
         g.visit_outgoing(st.node as usize, |(v, w, ts, et, seq), nt| {
+            if visited.is_multiple_of(4096) {
+                opts.cancellation.check()?;
+            }
+            visited += 1;
             let pos = next_pos;
             next_pos += 1;
             if v == st.node || w <= 0.0 || !w.is_finite() {
@@ -145,7 +153,7 @@ fn execute_causal_subgraph<G: LocalGraphAccess>(
             if !type_mask_allows(et, opts.edge_type_mask) {
                 return Ok(());
             }
-            let is_seed = seed_set.contains(&v);
+            let is_seed = seed_set.contains_key(&v);
             if !node_allowed(v, n, nt, opts.node_type_mask, roaring_bm.as_ref(), is_seed) {
                 return Ok(());
             }
@@ -168,11 +176,11 @@ fn execute_causal_subgraph<G: LocalGraphAccess>(
             // mirrored edge. A reverse traversal can still improve arrival time.
             let attributes = (w.to_bits(), et, seq, ts);
             if valid_edges.values.len() < opts.max_edges
-                && (directed || !orientations.contains(&(v, st.node, attributes)))
-                && emitted.insert((st.node, pos))
+                && (directed || !orientations.contains_key(&(v, st.node, attributes)))
+                && emitted.mark((st.node, pos))?
             {
                 if !directed {
-                    orientations.insert((st.node, v, attributes));
+                    orientations.mark((st.node, v, attributes))?;
                 }
                 valid_edges.push(
                     ContextEdge {
@@ -195,25 +203,27 @@ fn execute_causal_subgraph<G: LocalGraphAccess>(
                 _ => false,
             };
             if improve {
-                earliest_ts.insert(v, ts);
+                earliest_ts.insert(v, ts)?;
                 min_hop
-                    .entry(v)
+                    .entry(v)?
                     .and_modify(|h| {
                         if next_hop < *h {
                             *h = next_hop;
                         }
                     })
                     .or_insert(next_hop);
+                heap.reserve(1)?;
                 heap.push(CausalState {
                     arrival_ts: ts,
                     hops: next_hop,
                     node: v,
-                });
+                })?;
             }
             Ok(())
         })?;
     }
 
+    drop((seed_set, heap, emitted, orientations));
     let labels = earliest_ts.keys().try_fold(0usize, |sum, &u| {
         sum.checked_add(g.node_name(u as usize).map_or(0, str::len))
             .ok_or_else(memory::overflow)
@@ -234,13 +244,15 @@ fn execute_causal_subgraph<G: LocalGraphAccess>(
             .then_with(|| a.node_id.cmp(&b.node_id))
     });
 
+    drop((earliest_ts, min_hop));
     let nodes = rows.finish()?;
-    let mut id_to_local: AHashMap<u32, usize> = AHashMap::with_capacity(nodes.len());
+    let mut id_to_local: SearchMap<u32, usize> = SearchMap::new(&work);
     for (idx, nd) in nodes.iter().enumerate() {
-        id_to_local.insert(nd.node_id, idx);
+        id_to_local.insert(nd.node_id, idx)?;
     }
     let valid_edges = valid_edges.finish()?;
 
+    opts.cancellation.check()?;
     let sub_csr = compact_subgraph(
         g.budget(),
         nodes
@@ -252,6 +264,7 @@ fn execute_causal_subgraph<G: LocalGraphAccess>(
         g.has_timestamps(),
     )?;
 
+    opts.cancellation.check()?;
     Ok(CausalSubgraphResult {
         nodes,
         edges: valid_edges,
@@ -295,6 +308,7 @@ pub fn causal_subgraph_catalog(
     catalog: &DiskGraphCatalog,
     opts: &CausalSubgraphOpts,
 ) -> Result<CausalSubgraphResult> {
+    opts.cancellation.check()?;
     let mut acc = CatalogAccess::adaptive(catalog)?;
     execute_causal_subgraph(&mut acc, opts)
 }

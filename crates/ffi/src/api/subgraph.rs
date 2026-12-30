@@ -149,6 +149,7 @@ pub unsafe extern "C" fn tg_graph_context_subgraph_json(
         })?;
         let def = ContextSubgraphOpts::default();
         let opts = ContextSubgraphOpts {
+            cancellation: Default::default(),
             anchors: parsed.anchors,
             alpha: parsed.alpha.unwrap_or(def.alpha),
             eps: parsed.eps.unwrap_or(def.eps),
@@ -241,6 +242,7 @@ pub unsafe extern "C" fn tg_graph_causal_subgraph_json(
         })?;
         let def = CausalSubgraphOpts::default();
         let opts = CausalSubgraphOpts {
+            cancellation: Default::default(),
             seeds: parsed.seeds,
             max_hops: parsed.max_hops.unwrap_or(def.max_hops),
             max_nodes: parsed.max_nodes.unwrap_or(def.max_nodes),

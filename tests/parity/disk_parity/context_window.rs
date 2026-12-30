@@ -421,3 +421,86 @@ fn live_result_competes_with_next_query_until_released() -> Result<()> {
     fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn cancelled_and_contending_hub_queries_do_not_publish_or_leak() -> Result<()> {
+    let root = staging_dir(&std::env::temp_dir())?;
+    let prefix = root.join("hub");
+    let edges = (1..8193u32).map(|v| (0, v, 1., 0, 100)).collect::<Vec<_>>();
+    tg::import_typed_edges(Some(8193), &edges, None, true)?.export_ipc(&prefix)?;
+    let source = CatalogSource::Ipc {
+        prefix: &prefix,
+        chunk_nodes: 32,
+    };
+    let (graph, budget) = mounted(source, 32 << 20)?;
+    let base = budget.usage(Host)?.reserved_bytes;
+    let opts = tg::ContextSubgraphOpts {
+        anchors: vec![(0, 1.)],
+        reverse_weight_scale: 0.,
+        max_nodes: 3,
+        max_edges: 2,
+        max_hops: 1,
+        bridge_anchors: false,
+        ..Default::default()
+    };
+    let cancelled = tg::ContextSubgraphOpts {
+        cancellation: opts.cancellation.child(),
+        ..opts.clone()
+    };
+    cancelled.cancellation.cancel();
+    assert!(matches!(
+        graph.context_subgraph(&cancelled),
+        Err(Error::Cancelled)
+    ));
+    let causal = tg::CausalSubgraphOpts {
+        cancellation: cancelled.cancellation,
+        seeds: vec![(0, None)],
+        ..Default::default()
+    };
+    assert!(matches!(
+        graph.causal_subgraph(&causal),
+        Err(Error::Cancelled)
+    ));
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base);
+    let expected = graph.context_subgraph(&opts)?;
+    let expected_ids = expected
+        .nodes
+        .iter()
+        .map(|nd| nd.node_id)
+        .collect::<Vec<_>>();
+    assert!(expected_ids.len() <= 3);
+    drop(expected);
+    let peak = budget.usage(Host)?.peak_bytes;
+    assert!(peak > base);
+    // The high-water mark includes optional caches. Leave space for I/O
+    // and a small search but not the residuals of all 8,192 neighbors.
+    let small = base + source.open()?.single_window_bytes()? + (64 << 10);
+    assert!(peak > small);
+    budget.set_limit(Host, Some((small * 5).div_ceil(4)))?;
+    assert!(matches!(
+        graph.context_subgraph(&opts),
+        Err(Error::BudgetExceeded { .. })
+    ));
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base);
+    budget.set_limit(Host, Some((peak * 2 * 5).div_ceil(4)))?;
+    std::thread::scope(|scope| -> Result<()> {
+        let query = || graph.context_subgraph(&opts);
+        let first = scope.spawn(query);
+        let second = query()?;
+        let first = first
+            .join()
+            .map_err(|_| Error::Internal("query thread".into()))??;
+        for out in [first, second] {
+            assert_eq!(
+                out.nodes.iter().map(|nd| nd.node_id).collect::<Vec<_>>(),
+                expected_ids
+            );
+        }
+        Ok(())
+    })?;
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base);
+    drop(graph);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, 0);
+    fs::remove_dir_all(root)?;
+    Ok(())
+}

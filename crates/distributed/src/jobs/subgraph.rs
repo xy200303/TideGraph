@@ -168,6 +168,7 @@ impl DistributedClusterPlugin {
         let _ = TRAFFIC_MODEL_DISTRIBUTED_SUBGRAPH_FANOUT;
         let n = g.num_nodes();
         let directed = g.is_directed();
+        opts.cancellation.check()?;
         if n == 0 || opts.anchors.is_empty() || opts.max_nodes == 0 {
             return Ok(ContextSubgraphResult {
                 nodes: Default::default(),
@@ -248,70 +249,53 @@ impl DistributedClusterPlugin {
             }
         };
 
+        let mut expand = |shards: Option<&[GraphPartitionShard]>,
+                          connection: Option<(&PeerConnectionPool, u64)>|
+         -> Result<()> {
+            for round in 0..=expand_hops {
+                opts.cancellation.check()?;
+                if frontier.is_empty() {
+                    break;
+                }
+                let rows = fetch_batch(&frontier, shards, connection)?;
+                opts.cancellation.check()?;
+                let mut next = Vec::new();
+                for row in rows {
+                    if round < expand_hops {
+                        for &(v, _) in &row.out_edges {
+                            if !fetched.contains_key(&v) {
+                                next.push(v);
+                            }
+                        }
+                        if bidir {
+                            for &(u, _) in &row.in_edges {
+                                if !fetched.contains_key(&u) {
+                                    next.push(u);
+                                }
+                            }
+                        }
+                    }
+                    fetched.insert(row.vid, row);
+                }
+                next.sort_unstable();
+                next.dedup();
+                next.retain(|v| !fetched.contains_key(v));
+                frontier = next;
+            }
+
+            Ok(())
+        };
         match &self.mode {
             ClusterMode::InProc { .. } => {
                 let shards = self.build_inproc_shards(g)?;
-                for round in 0..=expand_hops {
-                    if frontier.is_empty() {
-                        break;
-                    }
-                    let rows = fetch_batch(&frontier, Some(&shards), None)?;
-                    let mut next = Vec::new();
-                    for row in rows {
-                        if round < expand_hops {
-                            for &(v, _) in &row.out_edges {
-                                if !fetched.contains_key(&v) {
-                                    next.push(v);
-                                }
-                            }
-                            if bidir {
-                                for &(u, _) in &row.in_edges {
-                                    if !fetched.contains_key(&u) {
-                                        next.push(u);
-                                    }
-                                }
-                            }
-                        }
-                        fetched.insert(row.vid, row);
-                    }
-                    next.sort_unstable();
-                    next.dedup();
-                    next.retain(|v| !fetched.contains_key(v));
-                    frontier = next;
-                }
+                expand(Some(&shards), None)?;
             }
             ClusterMode::TcpPeers { pool } => {
                 let (job_id, _guard, _metas) = self.install_tcp_shards(pool, g)?;
-                for round in 0..=expand_hops {
-                    if frontier.is_empty() {
-                        break;
-                    }
-                    let rows = fetch_batch(&frontier, None, Some((pool, job_id)))?;
-                    let mut next = Vec::new();
-                    for row in rows {
-                        if round < expand_hops {
-                            for &(v, _) in &row.out_edges {
-                                if !fetched.contains_key(&v) {
-                                    next.push(v);
-                                }
-                            }
-                            if bidir {
-                                for &(u, _) in &row.in_edges {
-                                    if !fetched.contains_key(&u) {
-                                        next.push(u);
-                                    }
-                                }
-                            }
-                        }
-                        fetched.insert(row.vid, row);
-                    }
-                    next.sort_unstable();
-                    next.dedup();
-                    next.retain(|v| !fetched.contains_key(v));
-                    frontier = next;
-                }
+                expand(None, Some((pool, job_id)))?;
             }
         }
+        opts.cancellation.check()?;
 
         let mut gids: Vec<u32> = fetched.keys().copied().collect();
         gids.sort_unstable();
