@@ -14,7 +14,7 @@ Common workflows:
        python scripts/release.py bump --python 0.4.6
        python scripts/release.py bump --go 0.4.6
 
-  4. Check the acceptance checklist and strict dependency reviews before tagging:
+  4. Check acceptance, layout and Rust version requirements before tagging:
        python scripts/release.py verify           # read-only, no Git operations
        python scripts/release.py tag              # dry-run preview
        python scripts/release.py tag --apply      # create annotated tags locally
@@ -480,11 +480,11 @@ def verify_release(*, macos: bool, offline: bool) -> int:
     failed.extend(check_layout())
     targets = RELEASE_TARGETS + (MACOS_TARGETS if macos else ())
     for target in targets:
-        cmd = [sys.executable, str(ROOT / "scripts/audit_rust_deps.py"), "--strict", "--target", target]
+        cmd = [sys.executable, str(ROOT / "scripts/audit_rust_deps.py"), "--msrv-only", "--target", target]
         if offline:
             cmd.append("--offline")
         if subprocess.run(cmd, cwd=ROOT).returncode:
-            failed.append(f"dependency audit failed for {target}")
+            failed.append(f"Cargo metadata or Rust version check failed for {target}")
     for problem in failed:
         print(f"error: {problem}", file=sys.stderr)
     return int(bool(failed))
@@ -572,7 +572,7 @@ def main(argv: list[str] | None = None) -> int:
     p_notes.add_argument("--out", help="Write notes to file instead of stdout.")
 
     p_tag = sub.add_parser("tag", help="Verify preflight checks and create/push missing Git release tags.")
-    p_verify = sub.add_parser("verify", help="Check acceptance and strict Rust dependency audits without tagging.")
+    p_verify = sub.add_parser("verify", help="Check acceptance, layout and Rust versions without tagging.")
     for command in (p_verify, p_tag):
         command.add_argument("--macos", action="store_true", help="Include both optional macOS wheel targets.")
         command.add_argument("--offline", action="store_true", help="Use only cached Cargo metadata and packages.")

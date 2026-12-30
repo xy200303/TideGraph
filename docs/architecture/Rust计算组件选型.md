@@ -28,7 +28,7 @@
 | 快照发布 | 已用 [ArcSwap](https://docs.rs/arc-swap/latest/arc_swap/) 发布不可变引用。只读索引绑定版本 | 发布时校验父版本、重边、映射和完整性，处理压实冲突、持久化及旧读者生命周期。算法状态永不写入图缓存 |
 | CPU 并行与 SIMD | 复用 Rayon 的任务调度和 [pulp](https://docs.rs/pulp/latest/pulp/) 的向量化能力。参照[余弦计算核](../../crates/kernels-cpu/src/cosine_knn.rs) | TG 按边量拆任务，在核内融合阈值、求交和 Top-K，处理尾段、归约次序与数值精度。GPU 仍按特性和设备单独注册 |
 
-**复用现成算法的边界。** 对常驻小图可直接验证 [petgraph BFS](https://docs.rs/petgraph/0.8.3/petgraph/visit/struct.Bfs.html) 和 [rustworkx-core](https://docs.rs/rustworkx-core/latest/rustworkx_core/) 等泛型算法。TG 有 CSR 适配器，可避免再建一张指针图。项目门面目前把 rustworkx-core 放在开发依赖中。优先将它用于独立校验，只有方向、自环、重边、精度、确定性、预算和实际执行方式都符合契约才注册为产品实现。遍历 API 不能直接提供 TG 的磁盘按行读块、GPU 设备约束和分布式收敛协议。
+**复用现成算法的边界。** 对常驻小图可直接验证 [petgraph BFS](https://docs.rs/petgraph/0.8.3/petgraph/visit/struct.Bfs.html) 和 [rustworkx-core](https://docs.rs/rustworkx-core/latest/rustworkx_core/) 等泛型算法。TG 有 CSR 适配器，可避免再建一张指针图。rustworkx-core 仅用于[独立评测工程](../../benchmarks/Cargo.toml)的开发对照。只有方向、自环、重边、精度、确定性、预算和实际执行方式都符合契约才注册为产品实现。遍历 API 不能直接提供 TG 的磁盘按行读块、GPU 设备约束和分布式收敛协议。
 
 ### 为什么选择同步 LRU
 
@@ -57,7 +57,7 @@ IPC 和 GraphAr 保留只读图块的原件。TG 通过 `lru` 管理块号，按
 ### 依赖准入与撤回
 
 - 以[根锁文件](../../Cargo.lock)、[Python 锁文件](../../sdks/python/Cargo.lock)和各生产 crate 的普通依赖树为准。实验工程有独立的锁文件，不能据此认定生产已启用候选。
-- [核心清单](../../crates/core/Cargo.toml)已经直接使用 petgraph 和 roaring，[门面](../../crates/tidegraph/Cargo.toml)将 rustworkx-core 留在开发依赖。[分布式清单](../../crates/distributed/Cargo.toml)通过 `flight` 启用网络栈。新增直接引用要声明在实际使用方，并校验两个生产锁文件、许可证、最低 Rust 版本和默认 CPU 特性。
+- [核心清单](../../crates/core/Cargo.toml)已经直接使用 petgraph 和 roaring，[门面](../../crates/tidegraph/Cargo.toml)用 petgraph 做开发对照。[分布式清单](../../crates/distributed/Cargo.toml)通过 `flight` 启用网络栈。新增直接引用要声明在实际使用方，查看一级依赖许可，并校验两个生产锁文件、最低 Rust 版本和默认 CPU 特性。
 - 对照组保持算法、精度、输入、硬件和输出语义一致。先验证结果与硬约束，再比较准备、转换、执行与交付总成本。出现稳定回退时停用该候选，保留独立对照证据。通过替换后删除重复生产实现，测试基线放在评测侧。只有能力或负载边界不同且有证据时，才并存两条路径。
 
 ## 3. 版本与依赖取舍
@@ -71,4 +71,4 @@ IPC 和 GraphAr 保留只读图块的原件。TG 通过 `lru` 管理块号，按
 | [bitvec](https://docs.rs/bitvec/latest/bitvec/)、[SmallVec](https://docs.rs/smallvec/latest/smallvec/)、[bumpalo](https://docs.rs/bumpalo/latest/bumpalo/) | bitvec 未出现在两份锁，后两者已间接出现 | 有位序或位切片需求再引入 bitvec。SmallVec 适合常见短列表，不用作每个节点的动态邻接容器。bumpalo 适合整批释放的短命对象，普通 arena 重置不逐项调用析构函数，不能直接托管额度、设备或网络资源 |
 | 完整 DataFusion 执行引擎、全局通用对象池 | 无需为本专项增加 | 只借鉴资源归属规则。先复用本次作业内的容量。有跨请求分配瓶颈的实测后，再评估按类型、设备、容量和安全域隔离的有限池 |
 
-项目声明 Rust 1.89。清单中 fixedbitset、roaring、Rayon 与 petgraph 声明的最低版本依次为 1.56、1.65.0、1.80 和 1.64。[组件实验](../benchmarks/Rust计算组件实测.md)使用 rustc 1.98.1。最低版本构建、跨平台特性和发布依赖全量许可审计仍需独立执行。
+项目声明 Rust 1.89。清单中 fixedbitset、roaring、Rayon 与 petgraph 声明的最低版本依次为 1.56、1.65.0、1.80 和 1.64。[组件实验](../benchmarks/Rust计算组件实测.md)使用 rustc 1.98.1。最低版本构建和跨平台特性需独立验证。许可清单只展示产品各模块的直接依赖。
