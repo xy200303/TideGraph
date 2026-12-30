@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"math"
 	"strconv"
 	"strings"
@@ -112,32 +111,25 @@ func (c *Client) sbmFit(ctx context.Context, snapshot SBMSnapshot, labels []uint
 	}
 
 	schema := arrow.NewSchema([]arrow.Field{{Name: "node_id", Type: arrow.PrimitiveTypes.Uint32}, {Name: "group_id", Type: arrow.PrimitiveTypes.Uint32}}, nil)
-	writer := flight.NewRecordWriter(exchange, ipc.WithSchema(schema))
 	// Arrow Go may emit both schema and batch inside the first Write call.
 	// Send a dedicated command so the descriptor occurs exactly once.
 	if err = exchange.Send(&flight.FlightData{FlightDescriptor: &flight.FlightDescriptor{Type: flight.DescriptorCMD, Cmd: cmd}}); err != nil {
-		_ = writer.Close()
-		return SBMFitResult{}, err
+		return SBMFitResult{}, flightSendError(err, exchange.Recv)
 	}
+	writer := flight.NewRecordWriter(exchange, ipc.WithSchema(schema))
 	for start := 0; start < len(labels); {
 		end := start + min(len(labels)-start, 65536)
 		if err = writeSBMPage(writer, schema, start, labels[start:end]); err != nil {
 			_ = writer.Close()
-			// A server rejection during upload may arrive as EOF on Send.
-			if err == io.EOF {
-				if _, remoteErr := exchange.Recv(); remoteErr != nil {
-					return SBMFitResult{}, remoteErr
-				}
-			}
-			return SBMFitResult{}, err
+			return SBMFitResult{}, flightSendError(err, exchange.Recv)
 		}
 		start = end
 	}
 	if err = writer.Close(); err != nil {
-		return SBMFitResult{}, err
+		return SBMFitResult{}, flightSendError(err, exchange.Recv)
 	}
 	if err = exchange.CloseSend(); err != nil {
-		return SBMFitResult{}, err
+		return SBMFitResult{}, flightSendError(err, exchange.Recv)
 	}
 	reader, err := flight.NewRecordReader(exchange)
 	if err != nil {
