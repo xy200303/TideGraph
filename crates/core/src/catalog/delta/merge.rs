@@ -11,11 +11,26 @@ impl Changes {
         start_node: usize,
         num_nodes: usize,
     ) -> Result<CsrChunk> {
+        self.read_origins(meta, chunk_idx, start_node, num_nodes, |_| {})
+            .map(|(chunk, _)| chunk)
+    }
+
+    // The property gather and the topology reader must see the same merge
+    // order, including parallel observations and unsorted input blocks.
+    pub(super) fn read_origins(
+        &self,
+        meta: &CatalogMeta,
+        chunk_idx: usize,
+        start_node: usize,
+        num_nodes: usize,
+        mut origin: impl FnMut(usize),
+    ) -> Result<(CsrChunk, usize)> {
         let original = if chunk_idx < self.base.num_chunks {
             Some(self.base.read_chunk(chunk_idx)?)
         } else {
             None
         };
+        let base_entries = original.as_ref().map_or(0, |b| b.indices.len());
         // A block with no touched row and no newly introduced column
         // requires no per-row lookup or allocation.
         if original.as_ref().is_some_and(|b| b.num_nodes == num_nodes)
@@ -31,7 +46,8 @@ impl Changes {
                     .is_some_and(|&(u, _)| (u as usize) < start_node + num_nodes)
             })
         {
-            return original.ok_or_else(too_large);
+            (0..base_entries).for_each(origin);
+            return Ok((original.ok_or_else(too_large)?, base_entries));
         }
         let mut indptr = reserved(num_nodes + 1)?;
         indptr.push(0i64);
@@ -82,6 +98,7 @@ impl Changes {
                     overflow = true;
                     return;
                 }
+                origin(edge.base_pos);
                 let (v, w, ts, ty, id) = edge.values();
                 out.indices.push(v);
                 out.weights.push(w);
@@ -114,6 +131,6 @@ impl Changes {
             }
         }
         meta.validate_chunk(&out)?;
-        Ok(out)
+        Ok((out, base_entries))
     }
 }

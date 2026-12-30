@@ -22,7 +22,7 @@ pub(crate) fn size(path: &Path) -> Result<usize> {
     Ok(bytes)
 }
 
-pub(super) fn write(path: &Path, properties: Option<&RecordBatch>) -> Result<()> {
+pub(crate) fn write(path: &Path, properties: Option<&RecordBatch>) -> Result<()> {
     if let Some(batch) = properties {
         let file = File::create_new(path)?;
         let mut writer = FileWriter::try_new(file, batch.schema_ref())?;

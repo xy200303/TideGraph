@@ -1,5 +1,5 @@
-//! Rechunking preserves global row and edge order. Arrow properties can be
-//! transferred byte-for-byte because their row permutation is the identity.
+//! Rechunking without edits preserves CSR order. A delta can change
+//! occurrence positions even when the total number of edges is unchanged.
 use super::{CatalogBacking, DiskGraphCatalog, Result, Workspace, bytes, invalid};
 use crate::{
     CancellationToken, Error,
@@ -47,7 +47,7 @@ impl DiskGraphCatalog {
         Ok(())
     }
 
-    fn transfer_properties(&self, out: &Path) -> Result<()> {
+    fn transfer_properties(&self, out: &Path, cancel: &CancellationToken) -> Result<()> {
         let CatalogBacking::GraphArDir { root_dir } = &self.backing else {
             return Ok(());
         };
@@ -77,6 +77,12 @@ impl DiskGraphCatalog {
             }
             check_entry(&src, false)?;
             let path = out.join(name);
+            let index = usize::from(name == properties::EDGES);
+            if self.remaps(index) {
+                properties::write(&path, Some(self.edited_table(index, cancel)?))?;
+                crate::ipc::check_properties(&path, rows)?;
+                continue;
+            }
             let mut file = File::create_new(&path)?;
             if std::io::copy(&mut File::open(&src)?, &mut file)? != size as u64 {
                 return Err(invalid());
@@ -88,6 +94,16 @@ impl DiskGraphCatalog {
     }
 
     pub fn export_graphar(&self, destination: &Path, chunk_nodes: usize) -> Result<()> {
+        self.export_graphar_cancellable(destination, chunk_nodes, &CancellationToken::default())
+    }
+
+    pub fn export_graphar_cancellable(
+        &self,
+        destination: &Path,
+        chunk_nodes: usize,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        cancel.check()?;
         if chunk_nodes == 0 {
             return Err(Error::InvalidArgument(
                 "chunk_nodes must be positive".into(),
@@ -97,19 +113,30 @@ impl DiskGraphCatalog {
         let entries = self.num_edges as u128;
         let chunks = self.num_nodes.div_ceil(chunk_nodes) as u128;
         let groups = entries.div_ceil(GROUP as u128);
+        let mut transformed = 0u128;
+        for (index, len) in [self.node_properties_bytes, self.edge_properties_bytes]
+            .into_iter()
+            .enumerate()
+        {
+            if len != 0 && self.remaps(index) {
+                transformed += self.edited_table(index, cancel)?.get_array_memory_size() as u128;
+            }
+        }
         let disk = (64 << 10)
+            + transformed
             + chunks * (32 << 10)
             + entries * 40
             + self.num_nodes as u128 * 32
             + self.node_properties_bytes as u128
             + self.edge_properties_bytes as u128
             + 3 * self.label_payload_bytes()? as u128;
-        let host = (8 << 20) + rows * 64 + entries.min(GROUP as u128) * 96 + groups * 4096;
+        let host =
+            (8 << 20) + transformed + rows * 64 + entries.min(GROUP as u128) * 96 + groups * 4096;
         let mut work = self.export_workspace(destination, host, disk)?;
         let stage = OutputStage::new(destination)?;
         let dir = stage.path();
         self.stage_vertices(dir, chunk_nodes, &mut work)?;
-        self.transfer_properties(dir)?;
+        self.transfer_properties(dir, cancel)?;
         let mut sink = Rechunk::new(
             dir,
             self.num_nodes,
@@ -118,12 +145,7 @@ impl DiskGraphCatalog {
             self.has_edge_seq_ids,
             self.has_timestamps,
         )?;
-        self.export_blocks(
-            dir,
-            &mut work,
-            &crate::CancellationToken::default(),
-            |block, _| sink.block(&block),
-        )?;
+        self.export_blocks(dir, &mut work, cancel, |block, _| sink.block(&block))?;
         sink.finish()?;
         GraphArMetadata {
             total_nodes: self.num_nodes,
@@ -136,7 +158,8 @@ impl DiskGraphCatalog {
             edge_seq_ids: self.has_edge_seq_ids,
         }
         .write(dir, None)?;
-        stage.publish(&CancellationToken::default())?;
+        self.verify_base()?;
+        stage.publish(cancel)?;
         Ok(())
     }
 }
