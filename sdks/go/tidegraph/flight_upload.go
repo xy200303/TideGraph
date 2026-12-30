@@ -3,14 +3,16 @@ package tidegraph
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"strings"
+
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/flight"
 	"github.com/apache/arrow-go/v18/arrow/ipc"
 	"github.com/apache/arrow-go/v18/arrow/memory"
-	"io"
-	"strings"
 )
 
 // ArrowImportOptions describes an Arrow Flight upload. The server selects storage
@@ -91,6 +93,18 @@ func (c *Client) PutArrowReader(
 	return info, nil
 }
 
+// gRPC may signal a rejected upload with EOF on Send. Read its terminal
+// status before canceling the stream. Never retry a mutation or replace a
+// local reader/encoding failure with a transport error.
+func flightSendError[T any](sendErr error, recv func() (T, error)) error {
+	if errors.Is(sendErr, io.EOF) {
+		if _, remoteErr := recv(); remoteErr != nil && !errors.Is(remoteErr, io.EOF) {
+			return remoteErr
+		}
+	}
+	return sendErr
+}
+
 func (c *Client) putArrow(
 	ctx context.Context, spaceID string, cmdBytes []byte, reader array.RecordReader, expectedRows uint64,
 ) (SpaceInfo, error) {
@@ -144,7 +158,7 @@ func (c *Client) putArrow(
 		}
 		if rec.NumRows() > 0 {
 			if err := writer.Write(rec); err != nil {
-				return abort(err)
+				return abort(flightSendError(err, putStream.Recv))
 			}
 		}
 	}
@@ -158,13 +172,13 @@ func (c *Client) putArrow(
 		return abort(err)
 	}
 	if err := writer.Write(last); err != nil {
-		return abort(err)
+		return abort(flightSendError(err, putStream.Recv))
 	}
 	if err := writer.Close(); err != nil {
-		return SpaceInfo{}, err
+		return SpaceInfo{}, flightSendError(err, putStream.Recv)
 	}
 	if err := putStream.CloseSend(); err != nil {
-		return SpaceInfo{}, err
+		return SpaceInfo{}, flightSendError(err, putStream.Recv)
 	}
 
 	putRes, err := putStream.Recv()
