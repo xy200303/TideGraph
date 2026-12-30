@@ -125,12 +125,7 @@ pub struct TopKHeapWorkspace {
     kernel_peak_bytes: Option<usize>,
 }
 
-fn capacity<T>(len: usize) -> Result<Vec<T>> {
-    let mut rows = Vec::new();
-    rows.try_reserve_exact(len)
-        .map_err(|err| Error::Runtime(err.to_string()))?;
-    Ok(rows)
-}
+use tg_core::workspace::staging::column as capacity;
 
 impl TopKHeapWorkspace {
     /// Pre-allocate contiguous Top-K heap slots for `num_anchor_nodes` rows.

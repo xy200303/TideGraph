@@ -11,7 +11,7 @@ enum Keys<'a> {
 }
 
 pub(super) struct OrderedIndex<'a> {
-    order: Vec<u32>,
+    order: tg_core::WorkspaceBuffer<u32>,
     lookup: Lookup<'a>,
 }
 
@@ -24,11 +24,7 @@ pub(super) struct Lookup<'a> {
 
 impl<'a> OrderedIndex<'a> {
     pub(super) fn build(nodes: &'a NodeFeatureTable, spec: &EdgeKernelSpec) -> Result<Self> {
-        let mut order = Vec::new();
-        order
-            .try_reserve_exact(nodes.num_nodes)
-            .map_err(|e| Error::Runtime(e.to_string()))?;
-        order.resize(nodes.num_nodes, 0);
+        let mut order = tg_core::Workspace::local().alloc_filled(nodes.num_nodes, 0u32)?;
         let lookup = Lookup::new(nodes, spec)?;
         lookup.sort(&mut order);
         Ok(Self { order, lookup })

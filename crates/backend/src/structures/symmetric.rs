@@ -8,11 +8,7 @@ use tg_core::{
 };
 
 pub fn column<T: Copy>(n: usize, value: T) -> Result<Vec<T>> {
-    let mut out = Vec::new();
-    out.try_reserve_exact(n)
-        .map_err(|e| Error::Runtime(e.to_string()))?;
-    out.resize(n, value);
-    Ok(out)
+    tg_core::workspace::staging::filled(n, value)
 }
 
 /// Collapse a directed neighborhood by vertex. Only the largest
