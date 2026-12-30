@@ -334,3 +334,35 @@ fn bfs_promotes_or_restarts_after_a_narrow_prefix() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn tarjan_resumes_after_each_child_and_skips_completed_components() -> Result<()> {
+    // Each triple has two DFS children with back edges. The edge from
+    // the first child to the next triple never has a return path.
+    let n = 3 * 1024;
+    let mut edges = Vec::new();
+    for u in (0..n as u32).step_by(3) {
+        edges.extend([
+            (u, u + 1, 1.),
+            (u, u + 2, 1.),
+            (u + 1, u, 1.),
+            (u + 2, u, 1.),
+        ]);
+        if u + 3 < n as u32 {
+            edges.extend([(u + 1, u + 3, 1.), (u + 2, u + 3, 1.)]);
+        }
+    }
+    let (graph, budget, base) = bounded(CsrGraph::from_edges(Some(n), &edges, true)?)?;
+    let labels = graph.scc_on(Engine::Cpu)?;
+    let mut seen = std::collections::HashSet::new();
+    let (triples, remainder) = labels.as_chunks::<3>();
+    assert!(remainder.is_empty());
+    for triple in triples {
+        assert!(seen.insert(triple[0]));
+        assert_eq!(triple, &[triple[0]; 3]);
+    }
+    assert_eq!(seen.len(), n / 3);
+    drop(labels);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base);
+    Ok(())
+}

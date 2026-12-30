@@ -48,14 +48,14 @@ pub(super) fn scc_tarjan_cpu(graph: &CsrGraph, comp: &mut [u32], ws: &Workspace)
         tarjan_stack.push(start as u32)?;
         call_stack.push((start as u32, 0))?;
 
-        while let Some((u_u32, edge_pos)) = call_stack.last_mut() {
-            let u = *u_u32 as usize;
-            let degree = graph.degrees[u];
-
-            if *edge_pos < degree {
-                let v = graph.indices[graph.indptr[u] as usize + *edge_pos as usize] as usize;
-                *edge_pos += 1;
-
+        // Scan each CSR row until the next descent. Save the cursor only
+        // for a tree edge. A return resumes just after that edge.
+        'search: while let Some((id, offset)) = call_stack.last_mut() {
+            let id = *id;
+            let u = id as usize;
+            let row = &graph.indices[graph.indptr[u] as usize..graph.indptr[u + 1] as usize];
+            for (pos, &neighbor) in row.iter().enumerate().skip(*offset as usize) {
+                let v = neighbor as usize;
                 if comp[v] != u32::MAX {
                     continue;
                 }
@@ -63,34 +63,26 @@ pub(super) fn scc_tarjan_cpu(graph: &CsrGraph, comp: &mut [u32], ws: &Workspace)
                     timer += 1;
                     dfn[v] = timer;
                     low[v] = timer;
-                    tarjan_stack.push(v as u32)?;
-                    call_stack.push((v as u32, 0))?;
-                } else if dfn[v] < low[u] {
-                    // Discovered and still unlabelled implies membership on the stack.
-                    low[u] = dfn[v];
+                    tarjan_stack.push(neighbor)?;
+                    *offset = (pos + 1) as u32;
+                    call_stack.push((neighbor, 0))?;
+                    continue 'search;
                 }
-            } else {
-                let finished_u = *u_u32 as usize;
-                call_stack.pop();
-
-                if let Some(&(parent_u32, _)) = call_stack.last() {
-                    let p = parent_u32 as usize;
-                    if low[finished_u] < low[p] {
-                        low[p] = low[finished_u];
+                low[u] = low[u].min(dfn[v]);
+            }
+            call_stack.pop();
+            if let Some(&(parent, _)) = call_stack.last() {
+                let p = parent as usize;
+                low[p] = low[p].min(low[u]);
+            }
+            if low[u] == dfn[u] {
+                while let Some(w) = tarjan_stack.pop() {
+                    comp[w as usize] = next_comp;
+                    if w == id {
+                        break;
                     }
                 }
-
-                if low[finished_u] == dfn[finished_u] {
-                    let cid = next_comp;
-                    next_comp += 1;
-                    while let Some(w_u32) = tarjan_stack.pop() {
-                        let w = w_u32 as usize;
-                        comp[w] = cid;
-                        if w == finished_u {
-                            break;
-                        }
-                    }
-                }
+                next_comp += 1;
             }
         }
     }
