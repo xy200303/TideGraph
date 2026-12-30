@@ -391,6 +391,148 @@ class LayoutScannerTests(unittest.TestCase):
             {(t.package, t.name, t.src_path) for t in from_metadata},
         )
 
+    def test_missing_intermediate_module_roots_and_valid_container_exemptions(self):
+        root = "crates/demo/src/"
+        lib = root + "lib.rs"
+        target = CargoTarget("demo", ("lib",), "demo", lib, "crates/demo")
+        files = {
+            lib: "mod outer;",
+            root + "outer/inner/mod.rs": "mod leaf;",
+            root + "outer/inner/leaf.rs": "",
+        }
+        result = scan_layout(files, [target], read_text=files.get)
+        self.assertEqual(
+            [(i.rule, i.path, i.related) for i in result.issues],
+            [("missing_module_root", "crates/demo/src/outer", "crates/demo/src/outer/inner/leaf.rs")],
+        )
+
+        # Multi-level missing intermediate roots and helper subdir under `<pkg>/tests` missing mod.rs
+        deep_result = make_virtual_scan(
+            {
+                "crates/core/src/lib.rs": "mod a;\n",
+                "crates/core/src/a/b/c/mod.rs": "pub fn f() {}\n",
+                "crates/core/src/shaders/nested/step.wgsl": "@compute @workgroup_size(64) fn m() {}\n",
+                "crates/server/src/lib.rs": "pub fn s() {}\n",
+                "crates/server/tests/roundtrip/main.rs": "#[test] fn t() {}\n",
+                "crates/server/tests/common/mod.rs": "pub mod sub;\n",
+                "crates/server/tests/common/sub/mod.rs": "pub fn ok() {}\n",
+                "crates/server/tests/broken_helper/sub/util.rs": "pub fn bad() {}\n",
+                "tests/parity/suite/main.rs": "#[test] fn p() {}\n",
+                "tests/fixtures/nested/sample.csv": "src,dst\n0,1\n",
+                "sdks/python/rust/lib.rs": "",
+                "benchmarks/src/main.rs": "fn main() {}\n",
+            },
+            manifest_extra={
+                "crates/core/Cargo.toml": (
+                    '[package]\nname = "tg-core"\nversion = "0.1.0"\n'
+                    '[[test]]\nname = "suite"\npath = "../../tests/parity/suite/main.rs"\n'
+                ),
+            },
+        )
+        by_key = deep_result.issue_map()
+        self.assertIn(("missing_module_root", "crates/core/src/a"), by_key)
+        self.assertIn(("missing_module_root", "crates/core/src/a/b"), by_key)
+        self.assertIn(("missing_module_root", "crates/server/tests/broken_helper"), by_key)
+        self.assertIn(("missing_module_root", "crates/server/tests/broken_helper/sub"), by_key)
+        # Valid resource dirs, external [[test]] target ancestor dirs, and helper dirs with mod.rs pass
+        self.assertNotIn(("missing_module_root", "crates/core/src/shaders"), by_key)
+        self.assertNotIn(("missing_module_root", "crates/core/src/shaders/nested"), by_key)
+        self.assertNotIn(("missing_module_root", "crates/server/tests"), by_key)
+        self.assertNotIn(("missing_module_root", "crates/server/tests/common"), by_key)
+        self.assertNotIn(("missing_module_root", "tests"), by_key)
+        self.assertNotIn(("missing_module_root", "tests/parity"), by_key)
+        self.assertNotIn(("missing_module_root", "tests/fixtures"), by_key)
+
+    def test_cfg_attr_path_redirects_single_multiline_nested_and_non_code_negatives(self):
+        root = "crates/demo/src/"
+        lib = root + "lib.rs"
+        target = CargoTarget("demo", ("lib",), "demo", lib, "crates/demo")
+
+        # Direct, single-line cfg_attr, multi-line cfg_attr, and nested cfg_attr must all trigger
+        for snippet in (
+            '#[cfg_attr(windows, path = "renamed.rs")] mod foo;',
+            "#![cfg_attr(\n    all(unix, not(target_os = \"macos\")),\n    allow(dead_code),\n    path = \"unix_foo.rs\"\n)]\nmod foo;",
+            "#[cfg_attr(\n    any(unix, windows),\n    cfg_attr(not(miri), path = \"deep.rs\",)\n)]\nmod foo;",
+            "#[core::prelude::v1::cfg_attr(test, path = \"test_foo.rs\")]\nmod foo;",
+        ):
+            with self.subTest(snippet=snippet):
+                files = {lib: snippet, root + "renamed.rs": "", root + "foo.rs": ""}
+                issues = scan_layout(files, [target], read_text=files.get).issues
+                self.assertEqual([x.rule for x in issues], ["path_attribute_bypass"])
+
+        # Comments, raw/normal strings, doc attributes, and non-path macro args must NOT trigger
+        clean_code = (
+            '// #[cfg_attr(windows, path = "renamed.rs")] mod foo;\n'
+            '/* #[cfg_attr(unix,\n path = "renamed.rs")] */\n'
+            '#[doc = "#[cfg_attr(windows, path = \\"renamed.rs\\")]"]\n'
+            '#[route(path = "/readyz")]\n'
+            '#[cfg_attr(feature = "web", route(path = "/readyz"))]\n'
+            'const LITERAL: &str = r#"#[cfg_attr(windows, path = "renamed.rs")]"#;\n'
+            "pub fn ok() {}\n"
+        )
+        clean_files = {lib: clean_code}
+        self.assertEqual(scan_layout(clean_files, [target], read_text=clean_files.get).issues, ())
+
+    def test_unreadable_sources_and_strict_cli_return_nonzero(self):
+        root = "crates/demo/src/"
+        lib = root + "lib.rs"
+        target = CargoTarget("demo", ("lib",), "demo", lib, "crates/demo")
+
+        # 1. Missing / None reader return or omitted reader must raise instead of defaulting to pass
+        with self.assertRaisesRegex(RuntimeError, "cannot read scanned source"):
+            scan_layout([lib, root + "unreadable.rs"], [target], read_text={lib: ""}.get)
+        with self.assertRaisesRegex(ValueError, "requires read_text or read_bytes"):
+            scan_layout([lib], [target])
+
+        def raising_reader(_path: str) -> str:
+            raise PermissionError("simulated permission denied")
+
+        with self.assertRaisesRegex(RuntimeError, "simulated permission denied"):
+            scan_layout([lib], [target], read_text=raising_reader)
+
+        # 2. Invalid UTF-8 Rust source on disk fails `scan_worktree_layout` and CLI `--layout strict`
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder)
+            (repo / "crates/core/src").mkdir(parents=True)
+            (repo / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/core"]\n', encoding="utf-8")
+            (repo / "crates/core/Cargo.toml").write_text('[package]\nname = "tg-core"\nversion = "0.1.0"\n', encoding="utf-8")
+            (repo / "crates/core/src/lib.rs").write_bytes(b"pub fn bad() {}\n\xff\xfe")
+            with self.assertRaisesRegex(RuntimeError, "cannot read worktree file crates/core/src/lib.rs"):
+                layout_problems("strict", root=repo, use_cargo_metadata=False, use_git=False)
+
+            # 3. Structural violation in temp worktree makes strict check return non-zero errors
+            (repo / "crates/core/src/lib.rs").write_text(
+                '#[cfg_attr(windows, path = "alt.rs")]\nmod foo;\n',
+                encoding="utf-8",
+            )
+            (repo / "crates/core/src/outer/inner").mkdir(parents=True)
+            (repo / "crates/core/src/outer/inner/mod.rs").write_text("", encoding="utf-8")
+            errs, _ = layout_problems("strict", root=repo, use_cargo_metadata=False, use_git=False)
+            self.assertEqual(len(errs), 2)
+            self.assertTrue(any("missing_module_root" in e and "crates/core/src/outer" in e for e in errs))
+            self.assertTrue(any("path_attribute_bypass" in e and "crates/core/src/lib.rs" in e for e in errs))
+
+            import check_architecture
+            import io
+            from unittest import mock
+
+            stderr_buf = io.StringIO()
+            with (
+                mock.patch.object(check_architecture, "ROOT", repo),
+                mock.patch.object(check_architecture, "workspace_problems", return_value=[]),
+                mock.patch.object(
+                    check_architecture,
+                    "layout_problems",
+                    side_effect=lambda mode, base=None, root=repo: layout_problems(
+                        mode, base=base, root=root, use_cargo_metadata=False, use_git=False
+                    ),
+                ),
+                mock.patch("sys.stderr", stderr_buf),
+            ):
+                self.assertEqual(check_architecture.main(["--layout", "strict"]), 1)
+            self.assertIn("missing_module_root", stderr_buf.getvalue())
+            self.assertIn("path_attribute_bypass", stderr_buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
