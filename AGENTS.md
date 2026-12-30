@@ -11,7 +11,7 @@ TideGraph 是以 **Rust** 为原生核心（`Cargo Workspace`）、通过纯 C �
 ## 1. 架构与安全五条红线（不可违背）
 
 1. **禁止默认核心强绑定 GPU 驱动，且显式指定 GPU 时严禁静默降级至 CPU**
-   - 默认构建（`cargo build`）必须仅依赖纯 CPU 组件（`arrow-rs`、`parquet`、`memmap2`、`rayon`、`roaring`、`pulp`/`faer`、`simsimd`、`rustworkx-core`、`petgraph`、`csv`），确保任何无显卡机器零驱动报错运行。
+   - 默认构建（`cargo build`）必须仅依赖纯 CPU 组件（`arrow-rs`、`parquet`、`memmap2`、`rayon`、`roaring`、`pulp`、`lru`、`petgraph`、`csv`），确保任何无显卡机器零驱动报错运行。
    - 多后端 GPU 构图与计算核（`cudarc` 动态加载 PTX 核、`wgpu` 通用着色器核）必须通过 Cargo Feature（`gpu`）隔离；外部 C 图加速库（`libcugraph_c`、`libhipgraph_c`、`libgraphblas`）必须通过 `libloading` 在运行时按需动态加载。
    - **仅在 `Engine::Auto` 模式下允许回退至纯 Rust CPU 轨**。一旦用户显式指定 `Engine::Gpu`（或 `"cuda"` / `"wgpu"`，含单次传参、`use_engine`、`set_engine`、`TIDEGRAPH_ENGINE=gpu`），遇到未开启 `gpu` Feature、无真实物理显卡（必须剔除 `WARP / llvmpipe` 等 `DeviceType::Cpu` 软件模拟适配器）、算法无 GPU 实现（如 `leiden`、`louvain`、`scc`、`astar`、`mst`）或超出显存/寄存器限制时，**必须立即返回类型化错误（`Error::BackendNotAvailable` / `Error::BackendUnsupported`），严禁静默回退至 CPU 误导用户**。
 2. **禁止 FFI 边界栈展开（Panic Across FFI）与非测试 `.unwrap()`**
