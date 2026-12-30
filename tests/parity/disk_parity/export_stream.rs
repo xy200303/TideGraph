@@ -367,13 +367,16 @@ fn preserve_nullable_properties_across_rechunk() -> Result<()> {
     edited.add_edges(&[(3, 4, 5.)])?;
     let new_edges = props(vec![Some("a"), Some("b"), None])?;
     assert_eq!(edited.edge_properties()?, Some(&new_edges));
-    let new_nodes = edited.node_properties()?.unwrap().clone();
+    let new_nodes = edited
+        .node_properties()?
+        .ok_or_else(|| Error::Internal("missing edited node properties".into()))?
+        .clone();
     assert_eq!(new_nodes.num_rows(), 5);
     assert!(new_nodes.column(0).is_null(4));
     assert_eq!(lazy.edge_properties()?, g.edge_properties()?);
     let materialized = edited
         .as_disk_catalog_arc()
-        .unwrap()
+        .ok_or_else(|| Error::Internal("expected disk graph".into()))?
         .materialize_in_memory()?;
     assert_eq!(materialized.edge_properties, Some(new_edges.clone()));
     assert_eq!(materialized.node_properties, Some(new_nodes.clone()));
