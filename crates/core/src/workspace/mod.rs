@@ -11,13 +11,17 @@ use std::time::{Duration, Instant};
 
 pub const PAGE_NODES: usize = 1024;
 mod blocks;
+mod csr;
 mod dynamic;
+mod growth;
 mod priority;
 mod pull;
 pub use blocks::{BlockCounters, BlockIo, BlockStore, Pinned, SpillBlock};
-pub use dynamic::{Workspace, WorkspaceBuffer};
+pub use dynamic::{Workspace, WorkspaceBuffer, WorkspaceLease};
 pub use priority::PriorityQueue;
 pub use pull::PullWorkspace;
+mod rows;
+pub use rows::WorkspaceRows;
 mod scalar;
 pub use scalar::PageValue;
 #[cfg(test)]
