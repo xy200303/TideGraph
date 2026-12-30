@@ -437,3 +437,142 @@ fn triangle_batches_reuse_rows_and_fit_one_pair() -> Result<()> {
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn k_core_gpu_resident_and_stream_do_not_double_reserve_host_output() -> Result<()> {
+    let n = 1024usize;
+    let edges: Vec<_> = (1..n as u32).map(|i| (i - 1, i, 1.0)).collect();
+
+    // Explicit CUDA must always fail fast without CPU fallback.
+    let probe = tg::import_edges(Some(n), &edges, false)?;
+    assert!(matches!(
+        probe.k_core_on(Engine::GpuCuda),
+        Err(Error::BackendUnsupported { .. })
+    ));
+
+    if !tg::has_wgpu_backend() {
+        assert!(matches!(
+            probe.k_core_on(Engine::GpuWgpu),
+            Err(Error::BackendNotAvailable { .. })
+        ));
+        eprintln!("no physical wgpu adapter, GPU K-core host output ownership check not run");
+        return Ok(());
+    }
+
+    // 1. Resident GPU path: warm topology cache once, then measure the exact per-run Host peak
+    // via direct plugin call (`owner.k_core`) and verify `Graph::k_core_on(Engine::GpuWgpu)`
+    // admits at that exact single-output budget and rejects at 1 byte less.
+    let csr = CsrGraph::from_edges(Some(n), &edges, false)?;
+    let base = csr.estimated_heap_bytes();
+    let budget = ResourceBudget::new(
+        "kcore_gpu_resident_host",
+        [(Host, 8 << 20), (Device(0), 8 << 20)],
+    );
+    let g = Graph::from_csr(csr.retain_import_quota(budget.reserve(&[(Host, base)])?)?);
+    let warm = g.k_core_on(Engine::GpuWgpu)?;
+    assert_eq!(warm.len(), n);
+    assert!(warm.iter().all(|&c| c == 1));
+    drop(warm);
+    assert!(g.has_gpu_cache());
+
+    // Cached Layout retains `degrees` (`4 * n` Host bytes), plus `cached_device` when the physical
+    // adapter uses unified host memory (`shared_memory == true`). Each steady-state run reserves
+    // one output column (`4 * n` Host bytes) plus per-invocation readback or shared device buffers.
+    let cached_host = budget.usage(Host)?.reserved_bytes;
+    let cached_device = budget.usage(Device(0))?.reserved_bytes;
+    let shared_memory = cached_host == base + 4 * n + cached_device;
+    let run_workspace_host = if shared_memory {
+        4 * (n + n + (n + 1) + 1 + 4)
+    } else {
+        4 * (n + 1)
+    };
+    let exact_resident_host = cached_host + 4 * n + run_workspace_host;
+    let set_host_cap = |bytes: usize| budget.set_limit(Host, Some((bytes * 5).div_ceil(4)));
+
+    let view = g.view()?;
+    let owner = tg::global_registry().resolve_analytics(
+        &Engine::GpuWgpu,
+        tg::AnalyticsOp::KCore,
+        view.backing_kind(),
+        view.num_edges(),
+        Some(view.cache),
+    )?;
+
+    // 1 byte short rejects both direct and routed calls with zero Host/Device leak.
+    set_host_cap(exact_resident_host - 1)?;
+    assert!(owner.k_core(&view).is_err());
+    assert_eq!(budget.usage(Host)?.reserved_bytes, cached_host);
+    assert_eq!(budget.usage(Device(0))?.reserved_bytes, cached_device);
+    assert!(g.k_core_on(Engine::GpuWgpu).is_err());
+    assert_eq!(budget.usage(Host)?.reserved_bytes, cached_host);
+    assert_eq!(budget.usage(Device(0))?.reserved_bytes, cached_device);
+
+    // Exact single-output budget admits BOTH direct plugin call and `Graph::k_core_on`!
+    set_host_cap(exact_resident_host)?;
+    assert_eq!(owner.k_core(&view)?.len(), n);
+    for _ in 0..2 {
+        let out = g.k_core_on(Engine::GpuWgpu)?;
+        assert_eq!(out.len(), n);
+        assert!(out.iter().all(|&c| c == 1));
+    }
+    assert_eq!(budget.usage(Host)?.reserved_bytes, cached_host);
+    g.clear_gpu_cache();
+    drop(g);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, 0);
+
+    // 2. Disk-streamed GPU path (`k_core_ooc_gpu_wgpu`): measure exact Host peak of direct
+    // `owner.k_core(&disk_view)` (1 output column + 1 `_next` ping-pong column + projection + tile),
+    // then verify `g_disk.k_core_on(Engine::GpuWgpu)` succeeds under that exact Host ceiling!
+    let root = tg_core::artifact::staging_dir(&std::env::temp_dir())?;
+    let prefix = root.join("kcore_stream_host");
+    probe.export_ipc(&prefix)?;
+    let disk_budget = ResourceBudget::new(
+        "kcore_gpu_stream_host",
+        [(Host, 8 << 20), (Device(0), 8 << 20)],
+    );
+    let g_disk = tg::ExecutionPlanner::new(disk_budget.clone()).import(
+        tg::GraphSource::Catalog(tg_core::CatalogSource::Ipc {
+            prefix: &prefix,
+            chunk_nodes: 256,
+        }),
+        tg::LoadMode::Lazy,
+        &Default::default(),
+    )?;
+    let disk_base = disk_budget.usage(Host)?.reserved_bytes;
+    let disk_view = g_disk.view()?;
+    let disk_owner = tg::global_registry().resolve_analytics(
+        &Engine::GpuWgpu,
+        tg::AnalyticsOp::KCore,
+        disk_view.backing_kind(),
+        disk_view.num_edges(),
+        Some(disk_view.cache),
+    )?;
+    assert_eq!(disk_owner.k_core(&disk_view)?.len(), n);
+    let owner_stream_peak = disk_budget.usage(Host)?.peak_bytes;
+    assert_eq!(disk_budget.usage(Host)?.reserved_bytes, disk_base);
+
+    // Under `owner_stream_peak`, `g_disk.k_core_on(Engine::GpuWgpu)` must succeed without needing
+    // an extra 4,096 B duplicate output reservation!
+    disk_budget.set_limit(Host, Some((owner_stream_peak * 5).div_ceil(4)))?;
+    let stream_out = g_disk.k_core_on(Engine::GpuWgpu)?;
+    assert_eq!(stream_out.len(), n);
+    assert!(stream_out.iter().all(|&c| c == 1));
+    assert_eq!(disk_budget.usage(Host)?.peak_bytes, owner_stream_peak);
+    drop(stream_out);
+    assert_eq!(disk_budget.usage(Host)?.reserved_bytes, disk_base);
+
+    // Constraining below the minimum 1-row tile + output + `_next` ping-pong budget must reject cleanly.
+    let min_host_needed = disk_base + 2 * 4 * n;
+    disk_budget.set_limit(Host, Some(((min_host_needed - 1) * 5).div_ceil(4)))?;
+    assert!(g_disk.k_core_on(Engine::GpuWgpu).is_err());
+    assert_eq!(disk_budget.usage(Host)?.reserved_bytes, disk_base);
+    assert_eq!(disk_budget.usage(Device(0))?.reserved_bytes, 0);
+
+    drop(g_disk);
+    assert_eq!(disk_budget.usage(Host)?.reserved_bytes, 0);
+    std::fs::remove_dir_all(root)?;
+    eprintln!(
+        "physical wgpu K-core single-output host quota verified (shared_memory={shared_memory}, resident_host={exact_resident_host}, stream_peak={owner_stream_peak})"
+    );
+    Ok(())
+}

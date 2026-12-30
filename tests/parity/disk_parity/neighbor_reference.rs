@@ -289,3 +289,181 @@ fn triangle_source_window_splits_and_outputs_outlive_mount() -> Result<()> {
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn k_core_route_does_not_double_reserve_delegated_output() -> Result<()> {
+    use std::sync::Arc;
+    use tg::{
+        AnalyticsOp, AnalyticsPlugin, BackendPlugins, BackendTier, BackingKind, CsrGraph, Error,
+        Graph, GraphView, Resource::Host, ResourceBudget, Support,
+    };
+
+    struct CustomKCorePlugin {
+        name: String,
+        fail: bool,
+        wrong_len: bool,
+    }
+
+    impl AnalyticsPlugin for CustomKCorePlugin {
+        fn name(&self) -> &str {
+            &self.name
+        }
+
+        fn tier(&self) -> BackendTier {
+            BackendTier::ExternalPlugin
+        }
+
+        fn check_available(&self) -> std::result::Result<(), String> {
+            Ok(())
+        }
+
+        fn supports(&self, op: AnalyticsOp, _: BackingKind) -> Support {
+            if op == AnalyticsOp::KCore {
+                Support::Full
+            } else {
+                Support::None("test plugin")
+            }
+        }
+
+        fn k_core(&self, g: &GraphView<'_>) -> Result<Vec<u32>> {
+            let n = g.num_nodes();
+            let _output = g.resource_budget().reserve_output::<u32>(n)?;
+            if self.fail {
+                return Err(Error::Runtime("injected plugin failure".into()));
+            }
+            let len = if self.wrong_len {
+                n.saturating_sub(1)
+            } else {
+                n
+            };
+            Ok(vec![1; len])
+        }
+    }
+
+    let n = 1024usize;
+    let edges: Vec<_> = (1..n as u32).map(|i| (i - 1, i, 1.0)).collect();
+    let csr = CsrGraph::from_edges(Some(n), &edges, false)?;
+    let base = csr.estimated_heap_bytes();
+    let budget = ResourceBudget::new("kcore_single_owner", [(Host, 8 << 20)]);
+    let g = Graph::from_csr(csr.retain_import_quota(budget.reserve(&[(Host, base)])?)?);
+    let set_free = |free: usize| budget.set_limit(Host, Some(((base + free) * 5).div_ceil(4)));
+    let out_bytes = n * size_of::<u32>();
+    assert_eq!(out_bytes, 4096);
+
+    let cluster =
+        tg::register_inproc_cluster_with_engine(2, Some("kcore_quota_check"), Engine::Cpu)?;
+    let view = g.view()?;
+    let owner = tg::global_registry().resolve_analytics(
+        &cluster.engine(),
+        AnalyticsOp::KCore,
+        view.backing_kind(),
+        view.num_edges(),
+        Some(view.cache),
+    )?;
+
+    // Exact 4,096 B free host headroom: direct plugin call and Graph::k_core_on both succeed,
+    // including repeated runs, with peak host reservation equal to base + 4,096 B.
+    set_free(out_bytes)?;
+    let direct = owner.k_core(&view)?;
+    assert_eq!(direct.len(), n);
+    assert!(direct.iter().all(|&c| c == 1));
+    drop(direct);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base);
+
+    for _ in 0..2 {
+        let routed = g.k_core_on(cluster.engine())?;
+        assert_eq!(routed.len(), n);
+        assert!(routed.iter().all(|&c| c == 1));
+        drop(routed);
+        assert_eq!(budget.usage(Host)?.reserved_bytes, base);
+    }
+    assert_eq!(budget.usage(Host)?.peak_bytes, base + out_bytes);
+
+    // 1 byte short (4,095 B): both direct and routed paths reject with BudgetExceeded and zero leak.
+    set_free(out_bytes - 1)?;
+    assert!(matches!(
+        owner.k_core(&view),
+        Err(Error::BudgetExceeded {
+            resource: Host,
+            requested_bytes: 4096,
+            available_bytes: Some(4095),
+            ..
+        })
+    ));
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base);
+    assert!(matches!(
+        g.k_core_on(cluster.engine()),
+        Err(Error::BudgetExceeded {
+            resource: Host,
+            requested_bytes: 4096,
+            available_bytes: Some(4095),
+            ..
+        })
+    ));
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base);
+
+    // Abnormal plugin error and wrong-length return under exact 4,096 B headroom:
+    // proves Graph::k_core_on did not pre-reserve a duplicate output column and leaves zero residue.
+    set_free(out_bytes)?;
+    let err_reg =
+        tg::global_registry().register(BackendPlugins::analytics(Arc::new(CustomKCorePlugin {
+            name: "kcore_err_test_plugin".into(),
+            fail: true,
+            wrong_len: false,
+        })))?;
+    let err_res = g.k_core_on(Engine::named("kcore_err_test_plugin"));
+    assert!(tg::global_registry().unregister(&err_reg));
+    assert!(matches!(
+        err_res,
+        Err(Error::Runtime(msg)) if msg.contains("injected plugin failure")
+    ));
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base);
+
+    let len_reg =
+        tg::global_registry().register(BackendPlugins::analytics(Arc::new(CustomKCorePlugin {
+            name: "kcore_len_test_plugin".into(),
+            fail: false,
+            wrong_len: true,
+        })))?;
+    let len_res = g.k_core_on(Engine::named("kcore_len_test_plugin"));
+    assert!(tg::global_registry().unregister(&len_reg));
+    assert!(matches!(
+        len_res,
+        Err(Error::InvalidArgument(msg)) if msg.contains("wrong node count")
+    ));
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base);
+    drop(g);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, 0);
+
+    // Skewed super-hub + clique graph under exact 1-column distributed host budget.
+    let hub_n = 128usize;
+    let mut hub_edges = Vec::new();
+    for u in 0..5u32 {
+        for v in (u + 1)..5u32 {
+            hub_edges.push((u, v, 1.0));
+        }
+    }
+    for v in 5..(hub_n as u32 - 1) {
+        hub_edges.push((0, v, 1.0));
+        if v % 3 == 0 {
+            hub_edges.push((1, v, 1.0));
+        }
+    }
+    let expected_hub = cores(hub_n, &hub_edges);
+    let hub_csr = CsrGraph::from_edges(Some(hub_n), &hub_edges, true)?;
+    let hub_base = hub_csr.estimated_heap_bytes();
+    let hub_out_bytes = hub_n * size_of::<u32>();
+    let hub_budget = ResourceBudget::new(
+        "kcore_superhub_single_owner",
+        [(Host, ((hub_base + hub_out_bytes) * 5).div_ceil(4))],
+    );
+    let hub_g =
+        Graph::from_csr(hub_csr.retain_import_quota(hub_budget.reserve(&[(Host, hub_base)])?)?);
+    let got_hub = hub_g.k_core_on(cluster.engine())?;
+    assert_eq!(got_hub, expected_hub);
+    drop(got_hub);
+    assert_eq!(hub_budget.usage(Host)?.reserved_bytes, hub_base);
+    drop(hub_g);
+    assert_eq!(hub_budget.usage(Host)?.reserved_bytes, 0);
+    Ok(())
+}
