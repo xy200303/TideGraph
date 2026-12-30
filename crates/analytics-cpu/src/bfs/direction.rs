@@ -59,29 +59,31 @@ fn pull_cpu_rayon<'a>(
     });
 }
 
-fn push_cpu(
+#[inline]
+fn push_row_cpu(
     graph: &CsrGraph,
     dist: &mut [u32],
-    queue: &mut WorkspaceBuffer<u32>,
-    first: usize,
+    u: usize,
     depth: u32,
+    mut enqueue: impl FnMut(u32) -> Result<()>,
 ) -> Result<()> {
-    let end = queue.len();
-    for i in first..end {
-        let u = queue[i] as usize;
-        for &v in &graph.indices[graph.indptr[u] as usize..graph.indptr[u + 1] as usize] {
-            let slot = &mut dist[v as usize];
-            if *slot == UNREACHABLE_HOP {
-                *slot = depth + 1;
-                queue.push(v)?;
-            }
+    for &v in &graph.indices[graph.indptr[u] as usize..graph.indptr[u + 1] as usize] {
+        let slot = &mut dist[v as usize];
+        if *slot == UNREACHABLE_HOP {
+            *slot = depth + 1;
+            enqueue(v)?;
         }
     }
     Ok(())
 }
 
-/// The dense queue is optional. Switch to the compact implementation
-/// before the first discovery if the queue cannot be admitted.
+fn layer_edges(graph: &CsrGraph, layer: &[u32]) -> usize {
+    layer
+        .iter()
+        .map(|&u| graph.degrees[u as usize] as usize)
+        .sum()
+}
+
 pub(super) fn bfs_queue_cpu_rayon(
     graph: &CsrGraph,
     source: u32,
@@ -92,10 +94,32 @@ pub(super) fn bfs_queue_cpu_rayon(
         return Err(Error::InvalidArgument("invalid BFS source".into()));
     }
     let mut dist = ws.alloc_filled(n, UNREACHABLE_HOP)?;
-    if graph.degrees[source as usize] == 0 {
-        dist[source as usize] = 0;
+    dist[source as usize] = 0;
+    // Each edge can discover at most one vertex. Keep short searches on
+    // the stack and promote only at a layer boundary, never mid-row.
+    let mut inline = [0u32; super::ordered::SPARSE];
+    inline[0] = source;
+    let (mut first, mut len, mut depth) = (0, 1, 0);
+    while first < len && len < n {
+        ws.check_cancelled()?;
+        let end = len;
+        if layer_edges(graph, &inline[first..end]) > inline.len() - end {
+            break;
+        }
+        for i in first..end {
+            push_row_cpu(graph, &mut dist, inline[i] as usize, depth, |v| {
+                inline[len] = v;
+                len += 1;
+                Ok(())
+            })?;
+        }
+        first = end;
+        depth += 1;
+    }
+    if first == len || len == n {
         return dist.into_result();
     }
+
     // At most one new vertex per edge, even if the graph has many isolates.
     let slots = n.min(graph.num_edges().saturating_add(1));
     let bytes = slots
@@ -111,26 +135,23 @@ pub(super) fn bfs_queue_cpu_rayon(
         Some(ws.with_capacity(slots)?)
     };
     let Some(mut queue) = queue else {
+        // Ordered traversal starts from a clean distance column. Only
+        // the bounded prefix has been touched and no output was published.
+        for &v in &inline[..len] {
+            dist[v as usize] = UNREACHABLE_HOP;
+        }
         let mut scratch = ws.lease_bytes(compact)?;
         super::ordered::bfs_ordered_cpu(graph, source, &mut dist, ws.cancellation(), &mut scratch)?;
         return dist.into_result();
     };
-    dist[source as usize] = 0;
-    queue.push(source)?;
-    let mut first = 0;
-    let mut depth = 0;
+    queue.extend_from_slice(&inline[..len])?;
     let mut pull = None;
     let mut pull_allowed = n >= 512;
     let threshold = (graph.num_edges() / 14).max(256);
     while first < queue.len() && queue.len() < n {
         ws.check_cancelled()?;
         let end = queue.len();
-        let dense = pull_allowed
-            && queue[first..]
-                .iter()
-                .map(|&u| graph.degrees[u as usize] as usize)
-                .sum::<usize>()
-                > threshold;
+        let dense = pull_allowed && layer_edges(graph, &queue[first..]) > threshold;
         if dense && pull.is_none() {
             pull = graph.try_pull_workspace()?;
             pull_allowed = pull.is_some();
@@ -138,7 +159,11 @@ pub(super) fn bfs_queue_cpu_rayon(
         if let Some(layer) = pull.as_mut().filter(|_| dense) {
             pull_layer_cpu(layer, graph, &mut dist, depth, &mut queue)?;
         } else {
-            push_cpu(graph, &mut dist, &mut queue, first, depth)?;
+            for i in first..end {
+                push_row_cpu(graph, &mut dist, queue[i] as usize, depth, |v| {
+                    queue.push(v)
+                })?;
+            }
         }
         first = end;
         depth += 1;

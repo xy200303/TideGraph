@@ -14,7 +14,7 @@ fn whole_bfs_column_keeps_one_grant_after_graph_close() -> Result<(), Box<dyn st
     use tg_core::{CsrGraph, Resource::Host, ResourceBudget};
     let csr = CsrGraph::from_edges(Some(4), &[(0, 1, 1.), (1, 2, 1.)], true)?;
     let base = csr.estimated_heap_bytes();
-    let budget = ResourceBudget::new("bfs-ffi", [(Host, ((base + 28) * 5).div_ceil(4))]);
+    let budget = ResourceBudget::new("bfs-ffi", [(Host, ((base + 16) * 5).div_ceil(4))]);
     let graph = TgGraph {
         inner: tg_runtime::Graph::from_csr(
             csr.retain_import_quota(budget.reserve(&[(Host, base)])?)?,
@@ -30,7 +30,7 @@ fn whole_bfs_column_keeps_one_grant_after_graph_close() -> Result<(), Box<dyn st
         );
         UInt32Array::from(from_ffi(array, &schema)?)
     };
-    assert_eq!(budget.usage(Host)?.peak_bytes, base + 28);
+    assert_eq!(budget.usage(Host)?.peak_bytes, base + 16);
     assert_eq!(budget.usage(Host)?.reserved_bytes, base + 16);
     let last = distances.slice(2, 2);
     drop((graph, schema, distances));

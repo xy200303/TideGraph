@@ -276,3 +276,61 @@ fn disk_spectral_outputs_outlive_the_mount_and_return_separate_columns() -> Resu
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn short_bfs_only_holds_the_distance_column() -> Result<()> {
+    let n = 4096;
+    let edges: Vec<_> = (0..n as u32)
+        .flat_map(|u| [1, 23, 1031, 8191].map(|d| (u, (u & !63) + (u + d) % 64, 1.)))
+        .collect();
+    let (graph, budget, base) = bounded(CsrGraph::from_edges(Some(n), &edges, true)?)?;
+    let mut expected = vec![u32::MAX; n];
+    expected[0] = 0;
+    // Relax the 64-node component independently of the queue implementation.
+    for _ in 1..64 {
+        for &(u, v, _) in &edges[..64 * 4] {
+            expected[v as usize] = expected[v as usize].min(expected[u as usize].saturating_add(1));
+        }
+    }
+    set_capacity(&budget, base + 4 * n - 1)?;
+    assert!(matches!(
+        graph.bfs_on(0, Engine::Cpu),
+        Err(Error::BudgetExceeded { .. })
+    ));
+    set_capacity(&budget, base + 4 * n)?;
+    let dist = graph.bfs_on(0, Engine::Cpu)?;
+    assert_eq!(dist, expected);
+    assert_eq!(budget.usage(Host)?.peak_bytes, base + 4 * n);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base + 4 * n);
+    drop(dist);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base);
+    Ok(())
+}
+
+#[test]
+fn bfs_promotes_or_restarts_after_a_narrow_prefix() -> Result<()> {
+    let n = 2048;
+    let mut edges = vec![(0, 1, 1.), (1, 2, 1.), (2, 0, 1.)];
+    edges.extend((3..1003).map(|v| (2, v, 1.)));
+    edges.extend((3..1003).map(|v| (v, 1003, 1.)));
+    let (graph, budget, base) = bounded(CsrGraph::from_edges(Some(n), &edges, true)?)?;
+    let mut expected = vec![u32::MAX; n];
+    expected[..3].copy_from_slice(&[0, 1, 2]);
+    expected[3..1003].fill(3);
+    expected[1003] = 4;
+    set_capacity(&budget, base + 4 * n)?;
+    assert!(matches!(
+        graph.bfs_on(0, Engine::Cpu),
+        Err(Error::BudgetExceeded { .. })
+    ));
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base);
+    // A compact frontier fits but the queue does not. Then admit the queue
+    // without a CSC to check depth and the first unprocessed index on resume.
+    for spare_bytes in [2000, 4 * n] {
+        set_capacity(&budget, base + 4 * n + spare_bytes)?;
+        assert_eq!(graph.bfs_on(0, Engine::Cpu)?, expected);
+        assert!(graph.as_csr()?.cached_incoming_csc().is_none());
+        assert_eq!(budget.usage(Host)?.reserved_bytes, base);
+    }
+    Ok(())
+}
