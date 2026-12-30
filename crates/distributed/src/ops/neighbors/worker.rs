@@ -95,7 +95,7 @@ impl Worker {
                 let ex = Exchange::new(r.peers, r.token, routes, r.owners.clone())?;
                 (r.owners, ex)
             }
-            None => (Vec::new(), Exchange::from_routes(routes, None)),
+            None => (Default::default(), Exchange::from_routes(routes, None)),
         };
         let device = sym.bind_device(engine)?;
         let mut current = crate::memory::id_column(sym.num_slots)?;
@@ -107,18 +107,16 @@ impl Worker {
             current[..m].copy_from_slice(&sym.simple_deg);
         }
         let previous = crate::memory::id_column(sym.num_slots)?;
-        let mut votes = Vec::new();
-        if weighted && device.is_none() {
-            let max_degree = sym
-                .sym_indptr
+        let capacity = if weighted && device.is_none() {
+            sym.sym_indptr
                 .windows(2)
                 .map(|p| p[1] - p[0])
                 .max()
-                .unwrap_or_default();
-            votes
-                .try_reserve_exact(max_degree)
-                .map_err(|e| Error::Runtime(e.to_string()))?;
-        }
+                .unwrap_or_default()
+        } else {
+            0
+        };
+        let votes = tg_core::workspace::staging::column(capacity)?;
         let peel = if !weighted && device.is_none() {
             super::peel::Peel::new(&sym)?
         } else {
@@ -339,12 +337,18 @@ impl Worker {
         }
         let range = page_range(self.shape().1, page)?;
         Ok(Values {
-            values: UInt32Array::from(state.current[range.clone()].to_vec()),
+            values: UInt32Array::from(tg_core::workspace::staging::copy(
+                &state.current[range.clone()],
+            )?),
             strength: self
                 .kernel
                 .sym
                 .weighted
-                .then(|| Float64Array::from(self.kernel.sym.mod_node_strengths[range].to_vec())),
+                .then(|| {
+                    tg_core::workspace::staging::copy(&self.kernel.sym.mod_node_strengths[range])
+                        .map(Float64Array::from)
+                })
+                .transpose()?,
         })
     }
 }

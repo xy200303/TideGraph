@@ -3,7 +3,7 @@ use crate::{
     device::{Device, ShardDevice},
 };
 use tg_backend::{Engine, SymShardView};
-use tg_core::{Error, Result};
+use tg_core::Result;
 
 /// Worker-local symmetrized neighborhood cache derived 100% locally from a [`GraphPartitionShard`]'s
 /// outgoing CSR + incoming CSC slices (zero cross-worker edge shuffle required).
@@ -30,12 +30,7 @@ pub(crate) struct LocalSymShard {
     pub device_cache: ShardDevice,
 }
 
-fn buffer<T>(capacity: usize) -> Result<Vec<T>> {
-    let mut v = Vec::new();
-    v.try_reserve_exact(capacity)
-        .map_err(|e| Error::Runtime(e.to_string()))?;
-    Ok(v)
-}
+use tg_core::workspace::staging::column as buffer;
 
 pub(super) fn sort_neighbors(row: &mut [(u32, f32)]) {
     row.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.total_cmp(&a.1)));

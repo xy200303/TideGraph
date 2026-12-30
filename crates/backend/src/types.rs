@@ -1,6 +1,5 @@
 //! Shared algorithm result structs, enumerations, and deterministic label compaction helpers.
 
-use ahash::AHashMap;
 use serde::{Deserialize, Serialize};
 use tg_core::Result;
 
@@ -344,16 +343,19 @@ pub struct MatchingResult {
 }
 
 /// Compact arbitrary vertex component/community IDs into contiguous `0..num_groups` in first-seen order.
-pub fn compact_labels_inplace(labels: &mut [u32]) -> usize {
-    let mut map = AHashMap::<u32, u32>::new();
+pub fn compact_labels_inplace(
+    ws: &tg_core::Workspace,
+    labels: &mut [u32],
+) -> tg_core::Result<usize> {
+    let mut map = tg_core::workspace::SearchMap::new(ws);
     let mut next_id = 0_u32;
     for slot in labels.iter_mut() {
-        let id = *map.entry(*slot).or_insert_with(|| {
+        let id = *map.entry(*slot)?.or_insert_with(|| {
             let assigned = next_id;
             next_id += 1;
             assigned
         });
         *slot = id;
     }
-    next_id as usize
+    Ok(next_id as usize)
 }

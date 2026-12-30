@@ -1,7 +1,7 @@
 use super::{Dag, Output, Report, Traffic, Worker, invalid};
 use crate::{memory::reserve, ops::rank::PAGE_ROWS};
 use tg_backend::{symmetric::column, triangles::Intersection};
-use tg_core::{Error, Result};
+use tg_core::Result;
 
 struct Join<'a> {
     worker: &'a Worker,
@@ -72,10 +72,7 @@ impl Worker {
                 }
                 None => tg_runtime::cpu_intersection(),
             };
-            let mut pending = Vec::new();
-            pending
-                .try_reserve_exact(remote)
-                .map_err(|e| Error::Runtime(e.to_string()))?;
+            let pending = tg_core::workspace::staging::column(remote)?;
             let mut join = Join {
                 worker: self,
                 dag,
@@ -94,10 +91,7 @@ impl Worker {
             return Err(invalid("partial triangle count"));
         }
         report.total = u64::try_from(sum / 3).map_err(|_| invalid("triangle count overflow"))?;
-        let mut increments = Vec::new();
-        increments
-            .try_reserve_exact(self.mirrors.len())
-            .map_err(|e| Error::Runtime(e.to_string()))?;
+        let mut increments = tg_core::workspace::staging::column(self.mirrors.len())?;
         for i in 0..self.mirrors.len() {
             let slot = self.mirror_slot(i);
             if counts[slot] > 0 {
@@ -228,14 +222,8 @@ impl Join<'_> {
     ) -> Result<()> {
         let w = self.worker;
         let mut pending = self.pending.as_slice();
-        let mut ordinals = Vec::new();
-        ordinals
-            .try_reserve_exact(PAGE_ROWS.min(pending.len()))
-            .map_err(|e| Error::Runtime(e.to_string()))?;
-        let mut scratch = Vec::new();
-        scratch
-            .try_reserve_exact(max_right.min(self.counts.len()))
-            .map_err(|e| Error::Runtime(e.to_string()))?;
+        let mut ordinals = tg_core::workspace::staging::column(PAGE_ROWS.min(pending.len()))?;
+        let mut scratch = tg_core::workspace::staging::column(max_right.min(self.counts.len()))?;
         let t = Traffic::default();
         let (mut batches, mut bytes) = (0, 0);
         // Owner ranges and the compact ID space have the same order.

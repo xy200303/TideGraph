@@ -17,6 +17,37 @@ use tg_core::{
 };
 use tg_model::GraphView;
 
+use tg_core::{Workspace, WorkspaceBuffer, workspace::SearchMap};
+
+type OwnerGroups = (
+    WorkspaceBuffer<WorkspaceBuffer<u32>>,
+    WorkspaceBuffer<usize>,
+);
+fn group_frontier(
+    ws: &Workspace,
+    frontier: &[u32],
+    n: usize,
+    world_size: usize,
+) -> Result<OwnerGroups> {
+    let mut groups = ws.with_capacity(world_size)?;
+    for _ in 0..world_size {
+        groups.push(ws.buffer()?)?;
+    }
+    for &id in frontier {
+        groups[GraphPartitionShard::owner_of(id, n, world_size)].push(id)?;
+    }
+    let active = ws.collect((0..world_size).filter(|&r| !groups[r].is_empty()))?;
+    Ok((groups, active))
+}
+
+fn local_ids(ws: &Workspace, ids: &[u32]) -> Result<SearchMap<u32, u32>> {
+    let mut map = SearchMap::new(ws);
+    for (i, &gid) in ids.iter().enumerate() {
+        map.insert(gid, i as u32)?;
+    }
+    Ok(map)
+}
+
 impl DistributedClusterPlugin {
     pub(crate) fn distributed_subgraph(
         &self,
@@ -26,12 +57,19 @@ impl DistributedClusterPlugin {
     ) -> Result<CsrGraph> {
         let _ = TRAFFIC_MODEL_DISTRIBUTED_SUBGRAPH_FANOUT;
         let n = g.num_nodes();
+        let ws = Workspace::new(g.resource_budget());
         let directed = g.is_directed();
         if seeds.is_empty() || n == 0 {
-            return CsrGraph::new_with_direction(0, vec![0], Vec::new(), Vec::new(), directed);
+            return CsrGraph::new_with_direction(
+                0,
+                tg_core::workspace::staging::filled(1, 0)?,
+                Default::default(),
+                Default::default(),
+                directed,
+            );
         }
-        let mut visited_set = ahash::AHashSet::<u32>::with_capacity(seeds.len() * 8);
-        let mut frontier = Vec::<u32>::new();
+        let mut visited_set = ws.set(seeds.len())?;
+        let mut frontier = ws.buffer::<u32>()?;
         for &s in seeds {
             if (s as usize) >= n {
                 return Err(Error::InvalidArgument(format!(
@@ -39,13 +77,13 @@ impl DistributedClusterPlugin {
                     s, n
                 )));
             }
-            if visited_set.insert(s) {
-                frontier.push(s);
+            if visited_set.mark(s)? {
+                frontier.push(s)?;
             }
         }
 
         let world_size = self.world_size();
-        let mut row_cache: ahash::AHashMap<u32, Vec<(u32, f32)>> = ahash::AHashMap::new();
+        let mut row_cache = SearchMap::new(&ws);
 
         match &self.mode {
             ClusterMode::InProc { .. } => {
@@ -54,30 +92,24 @@ impl DistributedClusterPlugin {
                     if frontier.is_empty() {
                         break;
                     }
-                    let mut per_worker = vec![Vec::new(); world_size];
-                    for &u in &frontier {
-                        per_worker[GraphPartitionShard::owner_of(u, n, world_size)].push(u);
-                    }
-                    let active_ranks: Vec<usize> = (0..world_size)
-                        .filter(|&r| !per_worker[r].is_empty())
-                        .collect();
+                    let (per_worker, active_ranks) = group_frontier(&ws, &frontier, n, world_size)?;
                     self.messages_sent
                         .fetch_add(active_ranks.len() as u64, Ordering::Relaxed);
                     let batches: Vec<Vec<ShardVertexNeighborhood>> = active_ranks
                         .par_iter()
                         .map(|&r| execute_shard_neighbors(&shards[r], false, &per_worker[r]))
-                        .collect();
-                    let mut next_frontier = Vec::new();
+                        .collect::<Result<_>>()?;
+                    let mut next_frontier = ws.buffer()?;
                     for rows in batches {
                         for row in rows {
                             if round < hops {
                                 for &(v, _) in &row.out_edges {
-                                    if visited_set.insert(v) {
-                                        next_frontier.push(v);
+                                    if visited_set.mark(v)? {
+                                        next_frontier.push(v)?;
                                     }
                                 }
                             }
-                            row_cache.insert(row.vid, row.out_edges);
+                            row_cache.insert(row.vid, row.out_edges)?;
                         }
                     }
                     frontier = next_frontier;
@@ -89,13 +121,7 @@ impl DistributedClusterPlugin {
                     if frontier.is_empty() {
                         break;
                     }
-                    let mut per_worker = vec![Vec::new(); world_size];
-                    for &u in &frontier {
-                        per_worker[GraphPartitionShard::owner_of(u, n, world_size)].push(u);
-                    }
-                    let active_ranks: Vec<usize> = (0..world_size)
-                        .filter(|&r| !per_worker[r].is_empty())
-                        .collect();
+                    let (per_worker, active_ranks) = group_frontier(&ws, &frontier, n, world_size)?;
                     let batches: Vec<Vec<ShardVertexNeighborhood>> =
                         fanout_peers(active_ranks.len(), |idx| {
                             let r = active_ranks[idx];
@@ -111,17 +137,17 @@ impl DistributedClusterPlugin {
                             )?;
                             decode_shard_neighbors_resp(&resp)
                         })?;
-                    let mut next_frontier = Vec::new();
+                    let mut next_frontier = ws.buffer()?;
                     for rows in batches {
                         for row in rows {
                             if round < hops {
                                 for &(v, _) in &row.out_edges {
-                                    if visited_set.insert(v) {
-                                        next_frontier.push(v);
+                                    if visited_set.mark(v)? {
+                                        next_frontier.push(v)?;
                                     }
                                 }
                             }
-                            row_cache.insert(row.vid, row.out_edges);
+                            row_cache.insert(row.vid, row.out_edges)?;
                         }
                     }
                     frontier = next_frontier;
@@ -129,35 +155,44 @@ impl DistributedClusterPlugin {
             }
         }
 
-        let mut sorted_vids: Vec<u32> = visited_set.into_iter().collect();
+        let mut sorted_vids = ws.collect(visited_set.keys().copied())?;
+        drop(visited_set);
         sorted_vids.sort_unstable();
-        let g2l: ahash::AHashMap<u32, u32> = sorted_vids
-            .iter()
-            .enumerate()
-            .map(|(idx, &gid)| (gid, idx as u32))
-            .collect();
+        let g2l = local_ids(&ws, &sorted_vids)?;
         let sub_n = sorted_vids.len();
-        let mut indptr = Vec::with_capacity(sub_n + 1);
-        indptr.push(0_i64);
-        let mut indices = Vec::new();
-        let mut weights = Vec::new();
+        let mut indptr = ws.with_capacity(sub_n + 1)?;
+        indptr.push(0_i64)?;
+        let mut indices = ws.buffer()?;
+        let mut weights = ws.buffer()?;
+        let mut local_row = ws.buffer()?;
         for &gid in &sorted_vids {
             if let Some(edges) = row_cache.get(&gid) {
-                let mut local_row: Vec<(u32, f32)> = edges
-                    .iter()
-                    .filter_map(|&(dst, w)| g2l.get(&dst).map(|&ld| (ld, w)))
-                    .collect();
+                local_row.clear();
+                local_row.try_reserve(edges.len())?;
+                for &(dst, w) in edges {
+                    if let Some(&ld) = g2l.get(&dst) {
+                        local_row.push((ld, w))?;
+                    }
+                }
                 local_row.sort_unstable_by_key(|&(ld, _)| ld);
-                for (ld, w) in local_row {
-                    indices.push(ld);
-                    weights.push(w);
+                for &(ld, w) in &local_row {
+                    indices.push(ld)?;
+                    weights.push(w)?;
                 }
             }
-            indptr.push(indices.len() as i64);
+            indptr.push(indices.len() as i64)?;
         }
-        let names = sorted_vids.iter().map(|&id| id.to_string()).collect();
-        CsrGraph::new_with_direction(sub_n, indptr, indices, weights, directed)?
-            .with_node_names(Some(names))
+        let names = ws
+            .collect(sorted_vids.iter().map(|&id| id.to_string()))?
+            .into_column();
+        CsrGraph::new_with_direction(
+            sub_n,
+            indptr.into_column(),
+            indices.into_column(),
+            weights.into_column(),
+            directed,
+        )?
+        .with_node_names(Some(names))
     }
 
     pub(crate) fn distributed_context_subgraph(
@@ -167,6 +202,7 @@ impl DistributedClusterPlugin {
     ) -> Result<ContextSubgraphResult> {
         let _ = TRAFFIC_MODEL_DISTRIBUTED_SUBGRAPH_FANOUT;
         let n = g.num_nodes();
+        let ws = Workspace::new(g.resource_budget());
         let directed = g.is_directed();
         opts.cancellation.check()?;
         if n == 0 || opts.anchors.is_empty() || opts.max_nodes == 0 {
@@ -175,9 +211,9 @@ impl DistributedClusterPlugin {
                 edges: Default::default(),
                 subgraph: CsrGraph::new_with_direction(
                     0,
-                    vec![0],
-                    Vec::new(),
-                    Vec::new(),
+                    tg_core::workspace::staging::filled(1, 0)?,
+                    Default::default(),
+                    Default::default(),
                     directed,
                 )?,
             });
@@ -203,8 +239,8 @@ impl DistributedClusterPlugin {
         let world_size = self.world_size();
         let expand_hops = opts.max_hops.saturating_add(1).min(6);
         let bidir = opts.reverse_weight_scale > 0.0 && directed;
-        let mut fetched: ahash::AHashMap<u32, ShardVertexNeighborhood> = ahash::AHashMap::new();
-        let mut frontier: Vec<u32> = opts.anchors.iter().map(|&(u, _)| u).collect();
+        let mut fetched = SearchMap::new(&ws);
+        let mut frontier = ws.collect(opts.anchors.iter().map(|&(u, _)| u))?;
         frontier.sort_unstable();
         frontier.dedup();
 
@@ -212,21 +248,15 @@ impl DistributedClusterPlugin {
                            shards_opt: Option<&[GraphPartitionShard]>,
                            pool_job: Option<(&PeerConnectionPool, u64)>|
          -> Result<Vec<ShardVertexNeighborhood>> {
-            let mut per_worker = vec![Vec::new(); world_size];
-            for &u in batch {
-                per_worker[GraphPartitionShard::owner_of(u, n, world_size)].push(u);
-            }
-            let active_ranks: Vec<usize> = (0..world_size)
-                .filter(|&r| !per_worker[r].is_empty())
-                .collect();
+            let (per_worker, active_ranks) = group_frontier(&ws, batch, n, world_size)?;
             if let Some(shards) = shards_opt {
                 self.messages_sent
                     .fetch_add(active_ranks.len() as u64, Ordering::Relaxed);
                 let nested: Vec<Vec<ShardVertexNeighborhood>> = active_ranks
                     .par_iter()
                     .map(|&r| execute_shard_neighbors(&shards[r], bidir, &per_worker[r]))
-                    .collect();
-                Ok(nested.into_iter().flatten().collect())
+                    .collect::<Result<_>>()?;
+                Ok(ws.collect(nested.into_iter().flatten())?.into_column())
             } else if let Some((pool, job_id)) = pool_job {
                 let nested: Vec<Vec<ShardVertexNeighborhood>> =
                     fanout_peers(active_ranks.len(), |idx| {
@@ -243,9 +273,9 @@ impl DistributedClusterPlugin {
                         )?;
                         decode_shard_neighbors_resp(&resp)
                     })?;
-                Ok(nested.into_iter().flatten().collect())
+                Ok(ws.collect(nested.into_iter().flatten())?.into_column())
             } else {
-                Ok(Vec::new())
+                Ok(Default::default())
             }
         };
 
@@ -259,23 +289,23 @@ impl DistributedClusterPlugin {
                 }
                 let rows = fetch_batch(&frontier, shards, connection)?;
                 opts.cancellation.check()?;
-                let mut next = Vec::new();
+                let mut next = ws.buffer()?;
                 for row in rows {
                     if round < expand_hops {
                         for &(v, _) in &row.out_edges {
                             if !fetched.contains_key(&v) {
-                                next.push(v);
+                                next.push(v)?;
                             }
                         }
                         if bidir {
                             for &(u, _) in &row.in_edges {
                                 if !fetched.contains_key(&u) {
-                                    next.push(u);
+                                    next.push(u)?;
                                 }
                             }
                         }
                     }
-                    fetched.insert(row.vid, row);
+                    fetched.insert(row.vid, row)?;
                 }
                 next.sort_unstable();
                 next.dedup();
@@ -297,44 +327,42 @@ impl DistributedClusterPlugin {
         }
         opts.cancellation.check()?;
 
-        let mut gids: Vec<u32> = fetched.keys().copied().collect();
+        let mut gids = ws.collect(fetched.keys().copied())?;
         gids.sort_unstable();
-        let g2l: ahash::AHashMap<u32, u32> = gids
-            .iter()
-            .enumerate()
-            .map(|(i, &gid)| (gid, i as u32))
-            .collect();
-        let mut edge_set: ahash::AHashMap<(u32, u32), f32> = ahash::AHashMap::new();
-        for (&gid, row) in &fetched {
+        let g2l = local_ids(&ws, &gids)?;
+        let mut edge_set = SearchMap::new(&ws);
+        for (&gid, row) in fetched.iter() {
             let lu = g2l[&gid];
             for &(dst, w) in &row.out_edges {
                 if let Some(&lv) = g2l.get(&dst) {
-                    edge_set.insert((lu, lv), w);
+                    edge_set.insert((lu, lv), w)?;
                 }
             }
             for &(src, w) in &row.in_edges {
                 if let Some(&ls) = g2l.get(&src) {
-                    edge_set.entry((ls, lu)).or_insert(w);
+                    edge_set.entry((ls, lu))?.or_insert(w);
                 }
             }
         }
-        let tri_edges: Vec<(u32, u32, f32)> =
-            edge_set.into_iter().map(|((u, v), w)| (u, v, w)).collect();
+        let tri_edges = ws.collect(edge_set.iter().map(|(&(u, v), &w)| (u, v, w)))?;
+        drop((fetched, edge_set));
         let local_csr = CsrGraph::from_edges(Some(gids.len()), &tri_edges, directed)?;
 
         let mut local_opts = opts.clone();
-        local_opts.anchors = opts
-            .anchors
-            .iter()
-            .filter_map(|&(gid, w)| g2l.get(&gid).map(|&lid| (lid, w)))
-            .collect();
+        local_opts.anchors = ws
+            .collect(
+                opts.anchors
+                    .iter()
+                    .filter_map(|&(gid, w)| g2l.get(&gid).map(|&lid| (lid, w))),
+            )?
+            .into_column();
         if let Some(ref raw_mask) = opts.roaring_mask {
             let allowed_global = tg_core::decode_roaring_bitmap(raw_mask)?;
-            let mapped_allowed: Vec<u32> = gids
-                .iter()
-                .enumerate()
-                .filter_map(|(lid, &gid)| allowed_global.contains(gid).then_some(lid as u32))
-                .collect();
+            let mapped_allowed = ws.collect(
+                gids.iter()
+                    .enumerate()
+                    .filter_map(|(lid, &gid)| allowed_global.contains(gid).then_some(lid as u32)),
+            )?;
             local_opts.roaring_mask = Some(tg_core::encode_roaring_bitmap(&mapped_allowed)?);
         }
 

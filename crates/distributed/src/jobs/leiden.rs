@@ -12,7 +12,7 @@ use crate::protocol::{
 };
 use crate::transport::TRAFFIC_MODEL_MULTILEVEL_LEIDEN;
 use crate::wire::{
-    CoarsenedShardPart, DecodedLeidenMoveReq, LeidenLevelShard, LeidenQualityPart, WireReader,
+    CoarsenedShardPart, LeidenLevelShard, LeidenQualityPart, WireReader,
     decode_leiden_coarsen_resp, decode_leiden_quality_resp, decode_u32_pairs_payload,
     decode_u32_vec_and_u64, encode_leiden_intra_wcc_req, encode_leiden_labels,
     encode_leiden_level_shard, encode_leiden_move_req,
@@ -51,10 +51,11 @@ impl DistributedClusterPlugin {
         let output = g.resource_budget().reserve_output::<u32>(n)?;
         let mut fine_to_cur = output.into_buffer(crate::memory::id_column(n)?)?;
 
-        let compute_final_score = |parts: Vec<LeidenQualityPart>, num_comm: usize| -> f64 {
-            let mut internal_w = vec![0.0_f64; num_comm];
-            let mut tot_strength = vec![0.0_f64; num_comm];
-            let mut tot_size = vec![0.0_f64; num_comm];
+        let ws = tg_core::Workspace::new(g.resource_budget());
+        let compute_final_score = |parts: Vec<LeidenQualityPart>, num_comm: usize| -> Result<f64> {
+            let mut internal_w = ws.alloc_filled(num_comm, 0.0_f64)?;
+            let mut tot_strength = ws.alloc_filled(num_comm, 0.0_f64)?;
+            let mut tot_size = ws.alloc_filled(num_comm, 0.0_f64)?;
             let mut total_2m = 0.0_f64;
             for (iw, ts, sz, lw) in parts {
                 total_2m += lw;
@@ -65,7 +66,7 @@ impl DistributedClusterPlugin {
                 }
             }
             if total_2m <= 0.0 {
-                return 0.0;
+                return Ok(0.0);
             }
             let inv_2m = 1.0 / total_2m;
             let mut score = 0.0_f64;
@@ -79,7 +80,7 @@ impl DistributedClusterPlugin {
                     score += e_c - gamma * a_c * a_c;
                 }
             }
-            score
+            Ok(score)
         };
 
         let decode_init_stats = |bytes: &[u8]| -> Result<(usize, f64, Vec<f64>, Vec<f64>)> {
@@ -87,12 +88,12 @@ impl DistributedClusterPlugin {
             let start = r.read_usize()?;
             let lw = r.read_f64()?;
             let n1 = r.read_usize()?;
-            let mut st = Vec::with_capacity(n1);
+            let mut st = tg_core::workspace::staging::column(n1)?;
             for _ in 0..n1 {
                 st.push(r.read_f64()?);
             }
             let n2 = r.read_usize()?;
-            let mut sz = Vec::with_capacity(n2);
+            let mut sz = tg_core::workspace::staging::column(n2)?;
             for _ in 0..n2 {
                 sz.push(r.read_f64()?);
             }
@@ -109,7 +110,7 @@ impl DistributedClusterPlugin {
                 let base_levels: Vec<LeidenLevelShard> = base_syms
                     .iter()
                     .map(LeidenLevelShard::from_local_sym)
-                    .collect();
+                    .collect::<Result<_>>()?;
                 let total_2m: f64 = base_levels.iter().map(|s| s.local_total_weight).sum();
                 if total_2m <= 0.0 {
                     return Ok(CommunityResult {
@@ -119,22 +120,22 @@ impl DistributedClusterPlugin {
                     });
                 }
 
-                let mut cur_shards = base_levels.clone();
+                let mut cur_shards = std::borrow::Cow::Borrowed(base_levels.as_slice());
                 let mut cur_n = n;
                 let color_mod = if *world_size <= 1 { 1_u32 } else { 4_u32 };
 
                 for _level in 0..8 {
-                    let mut strengths = vec![0.0_f64; cur_n];
-                    let mut sizes = vec![0.0_f64; cur_n];
-                    for sh in &cur_shards {
+                    let mut strengths = ws.alloc_filled(cur_n, 0.0_f64)?;
+                    let mut sizes = ws.alloc_filled(cur_n, 0.0_f64)?;
+                    for sh in cur_shards.iter() {
                         strengths[sh.start_node..(sh.start_node + sh.num_local_nodes)]
                             .copy_from_slice(&sh.mod_node_strengths);
                         sizes[sh.start_node..(sh.start_node + sh.num_local_nodes)]
                             .copy_from_slice(&sh.node_sizes);
                     }
                     let penalty_scale = if is_cpm { gamma } else { gamma / total_2m };
-                    let mut labels: Vec<u32> = (0..cur_n as u32).collect();
-                    let mut comm_mass = vec![0.0_f64; cur_n];
+                    let mut labels = ws.collect(0..cur_n as u32)?;
+                    let mut comm_mass = ws.alloc_filled(cur_n, 0.0_f64)?;
                     let mut ever_moved = false;
 
                     for _sweep in 0..12 {
@@ -145,21 +146,21 @@ impl DistributedClusterPlugin {
                                 let m = if is_cpm { sizes[u] } else { strengths[u] };
                                 comm_mass[labels[u] as usize] += m;
                             }
-                            let req = DecodedLeidenMoveReq {
-                                penalty_scale,
-                                is_cpm,
-                                color_bucket: bucket,
-                                color_mod,
-                                labels: labels.clone(),
-                                comm_mass: comm_mass.clone(),
-                            };
                             let outs: Vec<(usize, Vec<u32>, u64)> = cur_shards
                                 .par_iter()
                                 .map(|sh| {
-                                    let (nl, mv) = execute_leiden_move_shard(sh, &req);
-                                    (sh.start_node, nl, mv)
+                                    let (nl, mv) = execute_leiden_move_shard(
+                                        sh,
+                                        &labels,
+                                        &comm_mass,
+                                        penalty_scale,
+                                        is_cpm,
+                                        bucket,
+                                        color_mod,
+                                    )?;
+                                    Ok((sh.start_node, nl, mv))
                                 })
-                                .collect();
+                                .collect::<Result<_>>()?;
                             for (s, nl, mv) in outs {
                                 if !nl.is_empty() {
                                     labels[s..(s + nl.len())].copy_from_slice(&nl);
@@ -176,14 +177,14 @@ impl DistributedClusterPlugin {
                         }
                     }
 
-                    let _ = compact_labels_inplace(&mut labels);
+                    let _ = compact_labels_inplace(&ws, &mut labels)?;
                     // Connected subcommunity refinement:
-                    let mut comp: Vec<u32> = (0..cur_n as u32).collect();
+                    let mut comp = ws.collect(0..cur_n as u32)?;
                     loop {
                         let props: Vec<Vec<(u32, u32)>> = cur_shards
                             .par_iter()
                             .map(|sh| execute_leiden_intra_wcc_shard(sh, &labels, &comp))
-                            .collect();
+                            .collect::<Result<_>>()?;
                         let mut changed = 0_u64;
                         for list in props {
                             for (v, cand) in list {
@@ -201,7 +202,7 @@ impl DistributedClusterPlugin {
                             comp[u] = comp[p];
                         }
                     }
-                    let num_next = compact_labels_inplace(&mut comp);
+                    let num_next = compact_labels_inplace(&ws, &mut comp)?;
                     for c in &mut fine_to_cur {
                         *c = comp[*c as usize];
                     }
@@ -211,17 +212,21 @@ impl DistributedClusterPlugin {
                     let parts: Vec<CoarsenedShardPart> = cur_shards
                         .par_iter()
                         .map(|sh| execute_leiden_coarsen_shard(sh, num_next, &comp))
-                        .collect();
-                    cur_shards = build_coarsened_leiden_shards(num_next, *world_size, parts);
+                        .collect::<Result<_>>()?;
+                    cur_shards = std::borrow::Cow::Owned(build_coarsened_leiden_shards(
+                        num_next,
+                        *world_size,
+                        parts,
+                    )?);
                     cur_n = num_next;
                 }
 
-                let num_communities = compact_labels_inplace(&mut fine_to_cur);
+                let num_communities = compact_labels_inplace(&ws, &mut fine_to_cur)?;
                 let q_parts: Vec<LeidenQualityPart> = base_levels
                     .par_iter()
                     .map(|sh| execute_leiden_quality_shard(sh, num_communities, &fine_to_cur))
-                    .collect();
-                let modularity = compute_final_score(q_parts, num_communities);
+                    .collect::<Result<_>>()?;
+                let modularity = compute_final_score(q_parts, num_communities)?;
                 Ok(CommunityResult {
                     labels: fine_to_cur,
                     num_communities,
@@ -246,9 +251,9 @@ impl DistributedClusterPlugin {
                 })?;
 
                 let mut cur_n = n;
-                let mut strengths = vec![0.0_f64; cur_n];
-                let mut sizes = vec![0.0_f64; cur_n];
-                let mut start_nodes = vec![0_usize; world_size];
+                let mut strengths = ws.alloc_filled(cur_n, 0.0_f64)?;
+                let mut sizes = ws.alloc_filled(cur_n, 0.0_f64)?;
+                let mut start_nodes = ws.alloc_filled(world_size, 0_usize)?;
                 let mut total_2m = 0.0_f64;
                 for (r, bytes) in init_raws.into_iter().enumerate() {
                     let (s, lw, st, sz) = decode_init_stats(&bytes)?;
@@ -271,8 +276,8 @@ impl DistributedClusterPlugin {
 
                 for _level in 0..8 {
                     let penalty_scale = if is_cpm { gamma } else { gamma / total_2m };
-                    let mut labels: Vec<u32> = (0..cur_n as u32).collect();
-                    let mut comm_mass = vec![0.0_f64; cur_n];
+                    let mut labels = ws.collect(0..cur_n as u32)?;
+                    let mut comm_mass = ws.alloc_filled(cur_n, 0.0_f64)?;
                     let mut ever_moved = false;
 
                     for _sweep in 0..12 {
@@ -318,9 +323,9 @@ impl DistributedClusterPlugin {
                         }
                     }
 
-                    let _ = compact_labels_inplace(&mut labels);
+                    let _ = compact_labels_inplace(&ws, &mut labels)?;
                     // Connected subcommunity refinement across workers:
-                    let mut comp: Vec<u32> = (0..cur_n as u32).collect();
+                    let mut comp = ws.collect(0..cur_n as u32)?;
                     loop {
                         let req_bytes = Bytes::from(encode_leiden_intra_wcc_req(&labels, &comp));
                         let props: Vec<Vec<(u32, u32)>> = fanout_peers(world_size, |r| {
@@ -353,7 +358,7 @@ impl DistributedClusterPlugin {
                         }
                     }
 
-                    let num_next = compact_labels_inplace(&mut comp);
+                    let num_next = compact_labels_inplace(&ws, &mut comp)?;
                     for c in &mut fine_to_cur {
                         *c = comp[*c as usize];
                     }
@@ -375,10 +380,12 @@ impl DistributedClusterPlugin {
                         decode_leiden_coarsen_resp(&resp)
                     })?;
 
-                    let next_shards = build_coarsened_leiden_shards(num_next, world_size, parts);
+                    let next_shards = build_coarsened_leiden_shards(num_next, world_size, parts)?;
                     cur_n = num_next;
-                    strengths = vec![0.0_f64; cur_n];
-                    sizes = vec![0.0_f64; cur_n];
+                    strengths.truncate(cur_n);
+                    strengths.fill(0.);
+                    sizes.truncate(cur_n);
+                    sizes.fill(0.);
                     let next_stats: Vec<Bytes> = fanout_peers(world_size, |r| {
                         let payload = encode_leiden_level_shard(&next_shards[r]);
                         pool.call(
@@ -401,7 +408,7 @@ impl DistributedClusterPlugin {
                     }
                 }
 
-                let num_communities = compact_labels_inplace(&mut fine_to_cur);
+                let num_communities = compact_labels_inplace(&ws, &mut fine_to_cur)?;
                 let q_req = Bytes::from(encode_leiden_labels(num_communities as u32, &fine_to_cur));
                 let q_parts: Vec<LeidenQualityPart> = fanout_peers(world_size, |r| {
                     let resp = pool.call(
@@ -415,7 +422,7 @@ impl DistributedClusterPlugin {
                     )?;
                     decode_leiden_quality_resp(&resp)
                 })?;
-                let modularity = compute_final_score(q_parts, num_communities);
+                let modularity = compute_final_score(q_parts, num_communities)?;
                 Ok(CommunityResult {
                     labels: fine_to_cur,
                     num_communities,

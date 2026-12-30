@@ -20,6 +20,22 @@ pub(crate) fn encoded_bound(raw: usize, limit: usize) -> usize {
     raw.saturating_add(raw.div_ceil(32)).saturating_add(limit)
 }
 
+pub(crate) fn encode_columns<const N: usize>(
+    key: &str,
+    limit: usize,
+    page: &impl serde::Serialize,
+    layout: Layout,
+    arrays: [ArrayRef; N],
+) -> Result<Payload> {
+    encode(
+        key,
+        limit,
+        page,
+        layout,
+        tg_core::workspace::staging::map(arrays.into_iter())?,
+    )
+}
+
 pub(crate) fn encode(
     key: &str,
     limit: usize,

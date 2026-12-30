@@ -338,7 +338,7 @@ impl Job {
             }
             (Method::Cosine { .. }, Data::Vectors(tile)) => {
                 let mut tiles = capacity(count)?;
-                split::vectors(tile, plan.tile_nodes, &mut tiles);
+                split::vectors(tile, plan.tile_nodes, &mut tiles)?;
                 self.candidates.append(tiles, scratch)?;
             }
             _ => return Err(invalid("wrong input kind")),

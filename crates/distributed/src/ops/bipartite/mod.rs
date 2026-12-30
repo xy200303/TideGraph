@@ -3,6 +3,7 @@
 use crate::{device::Device, memory::reserve};
 use rayon::prelude::*;
 use tg_backend::{BipartiteShardView, Engine, symmetric::column};
+use tg_core::workspace::staging;
 use tg_core::{EntityTileShard, Error, Resident, Result};
 
 pub(crate) mod flight;
@@ -32,7 +33,7 @@ impl Input {
         let mut keys = tile.indices.clone();
         keys.sort_unstable();
         keys.dedup();
-        let mut weights = Vec::with_capacity(keys.len());
+        let mut weights = staging::column(keys.len())?;
         for &k in &keys {
             weights.push(
                 *idf.get(k as usize)
@@ -54,7 +55,7 @@ impl Input {
             Self {
                 tile,
                 idf: weights,
-                seed: seed.to_vec(),
+                seed: staging::copy(seed)?,
             },
             keys,
         ))
