@@ -15,6 +15,8 @@ mod catalog;
 mod memory;
 pub use memory::{import_csr, import_edges, import_temporal_edges};
 mod costs;
+mod joint;
+pub use joint::{JointPlan, JointResult, JointTask};
 mod postgres;
 mod stream;
 pub use catalog::{import_graphar, import_ipc};
