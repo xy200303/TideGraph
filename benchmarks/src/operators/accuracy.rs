@@ -607,7 +607,7 @@ pub fn run() -> Result<()> {
         (0, 3150),
     ] {
         let ans = g_comb_undir.astar_with_heuristic_on(src, dst, |_| 0.0, Engine::Cpu)?;
-        astar_queries.push((src, dst, ans));
+        astar_queries.push((src, dst, ans.map(|(cost, path)| (cost, path.into_vec()))));
     }
 
     let wcc_cpu = g_comb_undir.wcc_on(Engine::Cpu)?;

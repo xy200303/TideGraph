@@ -154,7 +154,12 @@ impl Graph {
     }
 
     /// Point-to-point shortest path via native CSR binary-heap `A*` (`heuristic = 0.0`).
-    pub fn astar(&self, source: u32, target: u32) -> Result<Option<(f32, Vec<u32>)>> {
+    /// The returned path owns its reservation. Use `into_vec()` to take over the allocation.
+    pub fn astar(
+        &self,
+        source: u32,
+        target: u32,
+    ) -> Result<Option<(f32, tg_core::ResultBuffer<u32>)>> {
         self.astar_with_heuristic_on(source, target, |_| 0.0, resolve_engine(None)?)
     }
 
@@ -165,7 +170,7 @@ impl Graph {
         target: u32,
         mut heuristic: H,
         engine: Engine,
-    ) -> Result<Option<(f32, Vec<u32>)>>
+    ) -> Result<Option<(f32, tg_core::ResultBuffer<u32>)>>
     where
         H: FnMut(u32) -> f32,
     {
