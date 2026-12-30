@@ -94,6 +94,31 @@ impl Workspace {
         PriorityQueue::new(&self.budget)
     }
 
+    /// Allocate optional scratch only from spare capacity. A refused allocation
+    /// releases the lease and allows the algorithm to run without this optimization.
+    pub fn try_alloc_spare<T: Copy>(
+        &self,
+        len: usize,
+        value: T,
+    ) -> Result<Option<WorkspaceBuffer<T>>> {
+        let bytes = len
+            .checked_mul(size_of::<T>())
+            .filter(|&n| n <= isize::MAX as usize)
+            .ok_or_else(overflow)?;
+        let Some(mut lease) = self.try_lease_spare_bytes(bytes)? else {
+            return Ok(None);
+        };
+        let Some(mut buf) = lease.try_buffer(len)? else {
+            return Ok(None);
+        };
+        while buf.len() < len {
+            self.check_cancelled()?;
+            let end = buf.len().saturating_add(64 * PAGE_NODES).min(len);
+            buf.resize(end, value)?;
+        }
+        Ok(Some(buf))
+    }
+
     /// Acquire a scoped host-byte reservation for bounded decode or I/O windows without
     /// allocating a duplicate scratch `Vec`.
     pub fn lease_bytes(&self, bytes: usize) -> Result<WorkspaceLease> {

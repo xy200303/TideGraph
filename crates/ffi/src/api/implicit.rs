@@ -65,8 +65,8 @@ pub unsafe extern "C" fn tg_features_implicit_ppr(
         let fs = unsafe { &(*features).inner };
         let seeds = unsafe { slice::from_raw_parts(seed_nodes, seed_len) };
         let res = fs.implicit_ppr_on(seeds, alpha, max_iters, tol_l1, resolve_c_engine(engine)?)?;
-        let node_scores_column = columns::retain(tg_core::process_budget(), res.node_scores)?;
-        let feature_scores_column = columns::retain(tg_core::process_budget(), res.entity_scores)?;
+        let node_scores_column = res.node_scores.into_column()?;
+        let feature_scores_column = res.entity_scores.into_column()?;
         unsafe {
             node_scores_column.publish(out_node_scores, out_node_scores_schema);
             feature_scores_column.publish(out_feature_scores, out_feature_scores_schema);
