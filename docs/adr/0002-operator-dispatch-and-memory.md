@@ -18,7 +18,7 @@
 
 ## 决策
 
-1. `Graph::*_on` 准备视图和参数。按[算法约束与联合执行计划](../architecture/算法约束与联合执行计划.md)固定求解算法和版本。`BackendRegistry` 只为该算法匹配物理候选。`Engine::Auto` 无权替换求解算法。
+1. `Graph::*_on` 准备视图和参数。按[算法约束与联合执行计划](../architecture/算法约束与联合执行计划.md)固定求解算法和参数。`BackendRegistry` 只为该算法匹配物理候选。`Engine::Auto` 无权替换求解算法。
 2. 后端在准备阶段选择常驻或分块访问。内存和磁盘 CSR 通过统一存储交付[相同的只读块视图](../architecture/统一存储与分布式数据交换.md#内存与磁盘-csr)。只为不同计算行为拆核，核内不读取目录或探测设备。
 3. 需要完整 CSR 的算子由 `GraphView::with_csr` 在内存图上直接借用，在磁盘图上走 `DiskGraphCatalog::materialize_for`。只有 `mode="full"` 表示调用方明确要求完整导入。底层 `read_chunk` 禁止调用整图导入。
 4. `Support::Partial` 表示受参数或资源限制。CPU 能力表对 `AnalyticsOp` 做穷举匹配，新增算子要声明磁盘访问方式。相同的数学逻辑单独提取，例如最小生成森林的边排序和 Brandes 的依赖归约。
