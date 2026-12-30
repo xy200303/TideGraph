@@ -10,13 +10,6 @@ use petgraph::algo::{dijkstra as pg_dijkstra, ford_fulkerson, min_spanning_tree,
 use petgraph::data::FromElements;
 use petgraph::graph::{DiGraph, NodeIndex, UnGraph};
 use petgraph::visit::EdgeRef;
-use rustworkx_core::centrality::{betweenness_centrality, closeness_centrality};
-use rustworkx_core::coloring::greedy_node_color;
-use rustworkx_core::connectivity::{articulation_points, bridges, core_number};
-use rustworkx_core::dictmap::DictMap;
-use rustworkx_core::max_weight_matching::max_weight_matching;
-use rustworkx_core::shortest_path::{astar as rx_astar, bellman_ford as rx_bellman_ford};
-use rustworkx_core::steiner_tree::steiner_tree as rx_steiner_tree;
 use tidegraph::{self as tg, CsrGraph, Graph, LinkPredictionMetric, UndirectedCsrView};
 
 #[test]
@@ -41,19 +34,13 @@ fn parity_betweenness_closeness_harmonic_vs_rustworkx() {
         }
 
         let tg_g = tg::import_edges(Some(n), &raw_edges, directed).unwrap();
-        let csr = tg_g.as_csr().unwrap();
 
         for normalized in [false, true] {
             let tg_bc = tg_g.betweenness_centrality(None, normalized).unwrap();
-            let rx_bc = if directed {
-                betweenness_centrality(csr, false, normalized, 8)
-            } else {
-                let view = UndirectedCsrView(csr);
-                betweenness_centrality(&view, false, normalized, 8)
-            };
+            let rx_bc = exact_reference_betweenness(n, &raw_edges, directed, normalized);
             assert_eq!(tg_bc.len(), n);
             for u in 0..n {
-                let expected = rx_bc[u].unwrap_or(0.0) as f32;
+                let expected = rx_bc[u] as f32;
                 let diff = (tg_bc[u] - expected).abs();
                 let tol = 1e-4_f32.max(expected.abs() * 1e-4);
                 assert!(
@@ -64,19 +51,11 @@ fn parity_betweenness_closeness_harmonic_vs_rustworkx() {
             }
         }
 
-        // Closeness centrality: note rustworkx-core computes incoming closeness on directed graphs,
-        // whereas TideGraph computes outgoing closeness (so on transpose(g) for directed, or g directly for undirected).
+        // Closeness centrality: Wasserman-Faust outgoing closeness reference
         let tg_cc = tg_g.closeness_centrality(None).unwrap();
-        let rx_cc = if directed {
-            let rev = tg_g.transpose().unwrap();
-            let rev_csr = rev.as_csr().unwrap();
-            closeness_centrality(rev_csr, true, 8)
-        } else {
-            let view = UndirectedCsrView(csr);
-            closeness_centrality(&view, true, 8)
-        };
+        let rx_cc = exact_reference_closeness(n, &raw_edges, directed);
         for u in 0..n {
-            let expected = rx_cc[u].unwrap_or(0.0) as f32;
+            let expected = rx_cc[u] as f32;
             assert!(
                 (tg_cc[u] - expected).abs() <= 1e-5,
                 "closeness mismatch trial={trial} directed={directed} u={u}: tg={} rx={expected}",
@@ -261,9 +240,14 @@ fn parity_greedy_coloring_and_link_prediction() {
             }
         }
         let pg_un = build_petgraph_un_simple(n, &edges, false);
-        let rx_col = greedy_node_color(&pg_un);
-        let rx_num_colors = rx_col.values().copied().max().map_or(0, |c| c + 1);
-        assert!(rx_num_colors > 0 && col.num_colors > 0);
+        let ref_col = reference_greedy_node_color(&pg_un);
+        let ref_num_colors = ref_col.iter().copied().max().map_or(0, |c| c + 1);
+        let max_deg = (0..n)
+            .map(|u| pg_un.neighbors(NodeIndex::new(u)).count())
+            .max()
+            .unwrap_or(0);
+        assert!(ref_num_colors > 0 && col.num_colors > 0);
+        assert!((col.num_colors as usize) <= max_deg + 1);
 
         // 2. Link prediction across all 4 metrics vs exact set formulas
         let mut adj: Vec<BTreeSet<u32>> = vec![BTreeSet::new(); n];
@@ -372,7 +356,6 @@ fn parity_max_weight_matching_edmonds_blossom_vs_rustworkx_certified_optimum() {
         }
 
         let tg_g = tg::import_edges(Some(n), &raw_edges, false).unwrap();
-        let pg_un = build_petgraph_un_simple(n, &raw_edges, true);
 
         // Build simple max-weight map for edge verification
         let mut simple_max: HashMap<(u32, u32), f32> = HashMap::new();
@@ -393,13 +376,7 @@ fn parity_max_weight_matching_edmonds_blossom_vs_rustworkx_certified_optimum() {
 
         for max_card in [false, true] {
             let tg_res = tg_g.max_weight_matching(max_card).unwrap();
-            let rx_set = max_weight_matching(
-                &pg_un,
-                max_card,
-                |e| Ok::<i128, Infallible>(*e.weight() as i128),
-                true,
-            )
-            .unwrap();
+            let (opt_card, opt_sum) = exact_max_weight_matching(n, &simple_max, max_card);
 
             // Verify TideGraph returned a valid matching with exact edge weights
             let mut matched_nodes = HashSet::new();
@@ -419,28 +396,17 @@ fn parity_max_weight_matching_edmonds_blossom_vs_rustworkx_certified_optimum() {
             }
             assert!((tg_res.total_weight - tg_sum).abs() <= 1e-4);
 
-            let mut rx_sum = 0_i128;
-            for &(u, v) in &rx_set {
-                let key = if u < v {
-                    (u as u32, v as u32)
-                } else {
-                    (v as u32, u as u32)
-                };
-                rx_sum += *simple_max.get(&key).unwrap() as i128;
-            }
-
             if max_card {
                 assert_eq!(
                     tg_res.pairs.len(),
-                    rx_set.len(),
-                    "trial={trial} max_cardinality matching size mismatch: tg={} rx={}",
+                    opt_card,
+                    "trial={trial} max_cardinality matching size mismatch: tg={} opt={opt_card}",
                     tg_res.pairs.len(),
-                    rx_set.len()
                 );
             }
             assert!(
-                (tg_res.total_weight - (rx_sum as f64)).abs() <= 1e-3,
-                "trial={trial} max_card={max_card} n={n}: optimal matching weight mismatch tg={} rx={rx_sum}",
+                (tg_res.total_weight - (opt_sum as f64)).abs() <= 1e-3,
+                "trial={trial} max_card={max_card} n={n}: optimal matching weight mismatch tg={} opt={opt_sum}",
                 tg_res.total_weight
             );
         }
