@@ -41,11 +41,10 @@ pub(super) enum SpaceResidency {
 pub(super) struct ManagedSpaceEntry {
     pub(super) residency: SpaceResidency,
     pub(super) pg_sync: Option<SpacePgSyncConfig>,
-    pipeline_lock: Arc<Mutex<()>>,
 }
 
 /// Multi-tenant graph space manager with `ArcSwap` lock-free reads, Read-Your-Writes PG delta
-/// catch-up, single-flight per-space pipeline locks, byte-budgeted LRU `mmap` hibernation,
+/// catch-up, byte-budgeted LRU `mmap` hibernation,
 /// and automatic restart manifest recovery from `redb`.
 pub struct SpaceManager {
     pub(super) spaces: RwLock<BTreeMap<String, ManagedSpaceEntry>>,
@@ -111,7 +110,6 @@ impl SpaceManager {
                                 directed: m.directed,
                             },
                             pg_sync: None,
-                            pipeline_lock: Arc::new(Mutex::new(())),
                         },
                     );
                 }
@@ -221,7 +219,6 @@ impl SpaceManager {
                 ManagedSpaceEntry {
                     residency: SpaceResidency::Resident(space),
                     pg_sync,
-                    pipeline_lock: Arc::new(Mutex::new(())),
                 },
             )
         };
@@ -278,7 +275,6 @@ impl SpaceManager {
                     applied_seq,
                 },
                 pg_sync: None,
-                pipeline_lock: Arc::new(Mutex::new(())),
             },
         );
         drop(guard);
@@ -326,36 +322,6 @@ impl SpaceManager {
             self.retire_snapshot(sid, &entry);
         }
         Ok(existed)
-    }
-
-    /// Acquire the single-flight pipeline lock for `space_id` (returns `None` if another heavy
-    /// pipeline is already running on `space_id`, preventing duplicate concurrent PG rebuilds).
-    pub fn try_acquire_pipeline_lock(&self, space_id: &str) -> Result<Arc<Mutex<()>>> {
-        let mut guard = self
-            .spaces
-            .write()
-            .map_err(|_| Error::Internal("SpaceManager lock poisoned".into()))?;
-        if let Some(entry) = guard.get(space_id.trim()) {
-            return Ok(Arc::clone(&entry.pipeline_lock));
-        }
-        let empty = CsrGraph::new_with_direction(0, vec![0], Vec::new(), Vec::new(), true)?;
-        let space = Arc::new(
-            SnapshotSpace::new(
-                space_id.trim(),
-                GraphSnapshot::from_base(Arc::new(empty), 0),
-            )
-            .managed(self),
-        );
-        let lock = Arc::new(Mutex::new(()));
-        guard.insert(
-            space_id.trim().to_string(),
-            ManagedSpaceEntry {
-                residency: SpaceResidency::Resident(space),
-                pg_sync: None,
-                pipeline_lock: Arc::clone(&lock),
-            },
-        );
-        Ok(lock)
     }
 
     /// Get the resident [`SnapshotSpace`] for `space_id`, transparently waking it via Arrow IPC
