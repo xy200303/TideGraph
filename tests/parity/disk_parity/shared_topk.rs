@@ -632,6 +632,62 @@ fn shared_topk_flight_writes_only_owned_graphar_chunks() -> Result<()> {
         })
     };
     let cluster = connect(0, "flight-topk-writers")?;
+    let spec = tg::EdgeKernelSpec::new(tg::KernelExpr::node_attr(tg::NodeSide::V, "score"))
+        .with_top_k(2)
+        .with_tile_nodes(3);
+    let values: Vec<_> = (0..13).map(|id| (id % 5) as f32).collect();
+    let nodes = tg::NodeFeatureTable::new(13)
+        .with_f32_col("score", values.clone())?
+        .with_i64_col("unused", vec![42; 13])?;
+    let reference = tg::build_from_kernel_on(&nodes, &spec, Engine::Cpu)?;
+    let calls = std::cell::Cell::new(0);
+    let read = |start: usize, data: &mut [f32]| {
+        calls.set(calls.get() + 1);
+        data.copy_from_slice(&values[start..start + data.len()]);
+        Ok(data.len())
+    };
+    let unused = |_: usize, _: &mut [i64]| -> Result<usize> {
+        Err(Error::Internal("unused column read".into()))
+    };
+    let columns = [
+        tg::RuleColumn::F32("score", &read),
+        tg::RuleColumn::I64("unused", &unused),
+    ];
+    for (name, source) in [
+        (
+            "remote-rule",
+            TopKSource::Rule {
+                nodes: &nodes,
+                spec: &spec,
+            },
+        ),
+        (
+            "remote-reader",
+            TopKSource::RuleBlocks {
+                num_nodes: 13,
+                columns: &columns,
+                spec: &spec,
+            },
+        ),
+    ] {
+        let out = root.join(name);
+        let opts = BuildOpts::from_rule(&spec).with_out_dir(out.clone());
+        let before = cluster.top_k_stats();
+        let run = ExecutionPlanner::new(quota()).build_top_k_stream(
+            source,
+            &opts,
+            Some(cluster.engine()),
+            &CancellationToken::default(),
+        )?;
+        assert_eq!(run.partitions.len(), 3);
+        compare_disk(&run, reference.as_csr()?)?;
+        let after = cluster.top_k_stats();
+        assert_eq!(after.partition_receipts - before.partition_receipts, 3);
+        assert_eq!(after.result_pages, before.result_pages);
+        assert_eq!(after.installed_bytes, before.installed_bytes);
+        assert!(!out.join(".tg-rule-input.arrow").exists());
+    }
+    assert_eq!(calls.get(), 5);
     let denied = connect(1, "flight-topk-readonly")?;
     let planner = ExecutionPlanner::new(quota());
     let cancel = CancellationToken::default();

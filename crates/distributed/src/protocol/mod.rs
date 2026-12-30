@@ -66,6 +66,7 @@ pub(crate) const OP_TRIANGLE_ROWS: u32 = 56;
 pub(crate) const OP_BIP_INSTALL: u32 = 59;
 pub(crate) const OP_BIP_READ: u32 = 60;
 pub(crate) const OP_BIP_ADVANCE: u32 = 61;
+pub(crate) const OP_RULE_WRITE: u32 = 70;
 pub(crate) const OP_BUILD_KERNEL_TILE: u32 = 29;
 // A compact job cannot consume the global-array operations 30 and 31.
 pub(crate) const OP_PROPAGATE_LAYOUT: u32 = 50;
@@ -308,6 +309,9 @@ impl WorkerState {
         self.messages_handled.fetch_add(1, Ordering::Relaxed);
 
         let result = match op_code {
+            OP_RULE_WRITE => {
+                crate::jobs::rule_pages::serve(&self.local_engine, &self.storage, job_id, &payload)
+            }
             OP_TOP_K_START | OP_TOP_K_INSTALL | OP_TOP_K_RUN | OP_TOP_K_WRITE => {
                 self.top_k
                     .handle(&self.local_engine, op_code, job_id, payload, &self.storage)

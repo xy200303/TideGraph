@@ -378,39 +378,45 @@ pub(crate) fn decode_u32_vec_and_u64(bytes: &[u8]) -> Result<(Vec<u32>, u64)> {
     Ok((r.read_u32_vec()?, r.read_u64()?))
 }
 
-fn write_node_feature_table(w: &mut WireWriter, nt: &NodeFeatureTable) {
+/// The coordinator retains labels and output-only attributes. Do not
+/// clone an entire feature table to make a projection for a single peer.
+fn write_node_feature_table(
+    w: &mut WireWriter,
+    nt: &NodeFeatureTable,
+    used: &tg_backend::RuleInputs<'_>,
+) {
     w.write_usize(nt.num_nodes);
-    if let Some(ref names) = nt.node_names {
-        w.write_bool(true);
-        w.write_usize(names.len());
-        for s in names {
-            w.write_str(s);
-        }
-    } else {
-        w.write_bool(false);
-    }
-    w.write_usize(nt.f32_cols.len());
-    for (name, col) in &nt.f32_cols {
+    w.write_bool(false);
+    let floats = nt
+        .f32_cols
+        .iter()
+        .filter(|(name, _)| used.node_columns.contains(name.as_str()));
+    w.write_usize(floats.clone().count());
+    for (name, col) in floats {
         w.write_str(name);
         w.write_f32_slice(col);
     }
-    w.write_usize(nt.i64_cols.len());
-    for (name, col) in &nt.i64_cols {
+    let ints = nt
+        .i64_cols
+        .iter()
+        .filter(|(name, _)| used.node_columns.contains(name.as_str()));
+    w.write_usize(ints.clone().count());
+    for (name, col) in ints {
         w.write_str(name);
         w.write_i64_slice(col);
     }
-    if let Some((dim, ref raw)) = nt.raw_vectors {
+    if used.dense
+        && let Some((dim, raw)) = &nt.raw_vectors
+    {
         w.write_bool(true);
-        w.write_usize(dim);
+        w.write_usize(*dim);
         w.write_f32_slice(raw);
-    } else if let Some(ref nv) = nt.norm_vectors {
-        w.write_bool(true);
-        w.write_usize(nv.dim);
-        w.write_f32_slice(&nv.normalized_data);
     } else {
         w.write_bool(false);
     }
-    if let Some(ref fs) = nt.sparse_features {
+    if used.sparse
+        && let Some(fs) = &nt.sparse_features
+    {
         w.write_bool(true);
         w.write_usize(fs.num_entities);
         w.write_i64_slice(&fs.indptr);
@@ -479,14 +485,49 @@ pub(crate) fn encode_build_kernel_tile_req(
     anchor_count: usize,
     nodes: &NodeFeatureTable,
     spec: &EdgeKernelSpec,
-) -> Result<Vec<u8>> {
+) -> Result<super::Payload> {
+    let used = spec.inputs(Some(nodes), None)?;
     let spec_json = spec.to_json()?;
-    let mut w = WireWriter::with_capacity(256 + spec_json.len());
-    w.write_usize(anchor_start);
-    w.write_usize(anchor_count);
-    w.write_str(&spec_json);
-    write_node_feature_table(&mut w, nodes);
-    Ok(w.into_bytes())
+    // Three size fields, node count, two column counts and three flags.
+    let mut size = 51usize.saturating_add(spec_json.len());
+    for (name, col) in &nodes.f32_cols {
+        if used.node_columns.contains(name.as_str()) {
+            size = size
+                .saturating_add(16 + name.len())
+                .saturating_add(size_of_val(col.as_slice()));
+        }
+    }
+    for (name, col) in &nodes.i64_cols {
+        if used.node_columns.contains(name.as_str()) {
+            size = size
+                .saturating_add(16 + name.len())
+                .saturating_add(size_of_val(col.as_slice()));
+        }
+    }
+    if used.dense
+        && let Some((_, raw)) = &nodes.raw_vectors
+    {
+        size = size
+            .saturating_add(16)
+            .saturating_add(size_of_val(raw.as_slice()));
+    }
+    if used.sparse
+        && let Some(fs) = &nodes.sparse_features
+    {
+        size = size
+            .saturating_add(32)
+            .saturating_add(size_of_val(fs.indptr.as_slice()))
+            .saturating_add(size_of_val(fs.indices.as_slice()))
+            .saturating_add(size_of_val(fs.idf_weights.as_slice()));
+    }
+    super::Payload::encode(size, || {
+        let mut w = WireWriter::with_capacity(size);
+        w.write_usize(anchor_start);
+        w.write_usize(anchor_count);
+        w.write_str(&spec_json);
+        write_node_feature_table(&mut w, nodes, &used);
+        Ok(w.into_bytes())
+    })
 }
 
 pub(crate) fn decode_build_kernel_tile_req(bytes: &[u8]) -> Result<DecodedBuildKernelTileReq> {
@@ -496,6 +537,11 @@ pub(crate) fn decode_build_kernel_tile_req(bytes: &[u8]) -> Result<DecodedBuildK
     let spec_json = r.read_string()?;
     let spec = EdgeKernelSpec::from_json(&spec_json)?;
     let nodes = read_node_feature_table(&mut r)?;
+    if r.pos != bytes.len() {
+        return Err(Error::InvalidArgument("trailing rule input bytes".into()));
+    }
+    nodes.validate_columns()?;
+    spec.inputs(Some(&nodes), None)?;
     Ok(DecodedBuildKernelTileReq {
         anchor_start,
         anchor_count,

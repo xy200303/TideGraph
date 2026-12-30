@@ -237,7 +237,7 @@ impl Build<'_> {
 }
 
 impl DistributedClusterPlugin {
-    fn shared_output(&self) -> Result<(&PeerConnectionPool, &Path)> {
+    pub(crate) fn shared_output(&self) -> Result<(&PeerConnectionPool, &Path)> {
         match (&self.mode, &self.shared_root) {
             (ClusterMode::TcpPeers { pool }, Some(root)) => Ok((pool, root)),
             _ => Err(Error::BackendUnsupported {

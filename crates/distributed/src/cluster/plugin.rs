@@ -330,6 +330,29 @@ impl DistributedFeatureBuilder for DistributedClusterPlugin {
         };
         self.remote_top_k(pool, request)
     }
+    fn rule_workers(&self, destination: &std::path::Path) -> Result<usize> {
+        let (pool, root) = self.shared_output()?;
+        let parent = destination
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(std::path::Path::new("."));
+        if parent.canonicalize()? != root || destination.file_name().is_none() {
+            return Err(Error::InvalidArgument(
+                "rule output must be a direct child of the shared root".into(),
+            ));
+        }
+        Ok(pool.len())
+    }
+
+    fn write_rule_pages(
+        &self,
+        request: tg_backend::RulePages<'_>,
+        writer: &mut tg_core::StreamingGraphArWriter,
+        cancel: &tg_core::CancellationToken,
+    ) -> Result<Vec<tg_backend::TopKReceipt>> {
+        self.remote_rules(request, writer, cancel)
+    }
+
     fn build_rule_choices(
         &self,
         nodes: &NodeFeatureTable,

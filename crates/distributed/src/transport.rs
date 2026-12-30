@@ -131,9 +131,9 @@ pub const TRAFFIC_MODEL_REMOTE_TOP_K: TrafficModel = TrafficModel {
 /// Declared traffic model for distributed programmable graph construction (`OP_BUILD_KERNEL_TILE`):
 /// 1 tile request + 1 Top-$K$ tile response per worker ($P$ messages total, linear in feature table & output Top-$K$ edges).
 pub const TRAFFIC_MODEL_BUILD_CUSTOM_KERNEL: TrafficModel = TrafficModel {
-    topology: "scatter-gather-tiles",
-    messages_per_round: "P",
-    bytes_complexity: "O(P * |NodeFeatureTable| + N * top_k)",
+    topology: "source owners with shared IPC or resident projected inputs",
+    messages_per_round: "P requests and P replies, retries separate",
+    bytes_complexity: "resident O(P * projected input + N * top_k), shared output O(P * rule size) Flight plus shared page reads",
 };
 
 /// B distinct remote rows summed over consumers. C channels, S selected

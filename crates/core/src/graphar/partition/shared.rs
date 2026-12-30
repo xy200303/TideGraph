@@ -9,6 +9,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{fs, ops::Range, path::Path, sync::Arc};
 
+const RULE_INPUT: &str = ".tg-rule-input.arrow";
 const MARKER: &str = ".tg-topk-lease";
 
 fn invalid() -> Error {
@@ -92,6 +93,24 @@ impl SharedOutput {
         self.open(root).map(drop)
     }
 
+    /// Workers may read only this stage's immutable rule projection.
+    pub fn rule_input(
+        &self,
+        root: &Path,
+        expected: &str,
+        cancel: &CancellationToken,
+    ) -> Result<fs::File> {
+        self.open(root)?;
+        let path = root.join(&self.stage).join(RULE_INPUT);
+        check_entry(&path, false)?;
+        let mut hash = crate::artifact::Fingerprint::new("tg/rule-input/v1");
+        hash.file_checked(&path, Some(cancel))?;
+        if hash.finish() != expected {
+            return Err(invalid());
+        }
+        Ok(fs::File::open(path)?)
+    }
+
     /// Only the worker reads back the compressed bytes to verify its digest.
     pub fn write(
         &self,
@@ -117,6 +136,29 @@ impl SharedOutput {
 }
 
 impl StreamingGraphArWriter {
+    /// Create a private projection before issuing any worker write grants.
+    pub fn stage_rule_input(
+        &self,
+        cancel: &CancellationToken,
+        write: impl FnOnce(fs::File) -> Result<()>,
+    ) -> Result<String> {
+        if self.shared.is_some() || self.num_chunks_written != 0 {
+            return Err(invalid());
+        }
+        let path = self.output.path().join(RULE_INPUT);
+        write(fs::File::create_new(&path)?)?;
+        let mut hash = crate::artifact::Fingerprint::new("tg/rule-input/v1");
+        hash.file_checked(&path, Some(cancel))?;
+        Ok(hash.finish())
+    }
+
+    pub fn discard_rule_input(&self) -> Result<()> {
+        let path = self.output.path().join(RULE_INPUT);
+        check_entry(&path, false)?;
+        fs::remove_file(path)?;
+        Ok(())
+    }
+
     pub fn share(
         &mut self,
         root: &Path,
