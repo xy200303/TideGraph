@@ -20,7 +20,7 @@ workspace = true
 default = []
 postgres = ["dep:postgres"]
 redb = ["dep:redb"]
-object-store = ["dep:futures-util", "dep:object_store", "dep:tokio", "dep:bytes", "dep:url"]
+object-store = ["dep:futures-util", "dep:object_store", "dep:tokio", "dep:bytes"]
 
 [dependencies]
 ahash.workspace = true
@@ -50,7 +50,6 @@ serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, optional = true }
-url = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_System_SystemInformation", "Win32_Storage_FileSystem"] }
