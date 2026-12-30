@@ -6,6 +6,12 @@
 
 第 1 节说明仓库现状。`ExecutionPlan` 的构图阶段、`BuildOutput`、`preflight_build` 和分布式训练数据接口属于目标设计。默认构建和普通图分析不加载 PyTorch。Python 适配器按需引入训练库，Rust 核心不依赖其运行时。
 
+### 静态图的分区采样
+
+Rust 用 `cluster.neighbor_sampler(&graph, options)?` 显式选择集群。[Flight 读取器](../../crates/distributed/src/jobs/sampling.rs)按所有者分批读取，单次至多 128 个根和 4,096 条邻边。超长行分多页提交给本地的计数与抽样逻辑。方向、随机种子、跳数和全局节点映射由同一份采样请求确定。最后一个采样器释放后由作业守卫请求释放分片。Worker 丢失后需要基于同一快照重新建立采样器。
+
+远程入口限静态数据。时间约束、跨机训练表租约和故障恢复分别验收。TG 只交付图、映射及批次，前向传播、损失、自动求导、优化器和 DDP 由 PyTorch 管理。
+
 ## 1. 现有能力和限制
 
 | 路径 | 可复用的实现 | 要解决的问题 |
