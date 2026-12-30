@@ -64,6 +64,12 @@ fn zero(counter: &u64) -> bool {
 pub struct PullStats {
     #[serde(skip_serializing_if = "zero")]
     pub rounds: u64,
+    /// Number of completed in-process pull jobs using unequal owner intervals.
+    #[serde(skip_serializing_if = "zero")]
+    pub nonuniform_jobs: u64,
+    /// Largest incoming edge count of one in-process pull shard.
+    #[serde(skip_serializing_if = "zero")]
+    pub max_shard_in_edges: u64,
     #[serde(skip_serializing_if = "zero")]
     pub boundary_batches: u64,
     #[serde(skip_serializing_if = "zero")]
@@ -93,6 +99,8 @@ pub struct PullStats {
 impl PullStats {
     pub(crate) fn merge(&mut self, delta: Self) {
         self.rounds += delta.rounds;
+        self.nonuniform_jobs += delta.nonuniform_jobs;
+        self.max_shard_in_edges = self.max_shard_in_edges.max(delta.max_shard_in_edges);
         self.boundary_batches += delta.boundary_batches;
         self.boundary_value_bytes += delta.boundary_value_bytes;
         self.peer_requests += delta.peer_requests;

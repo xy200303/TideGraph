@@ -63,6 +63,7 @@ fn valid_ptr(ptr: &[i64], rows: usize, edges: usize) -> bool {
 
 pub(crate) mod disk;
 mod range;
+pub(crate) use range::pull_shards;
 mod sampling;
 
 impl GraphPartitionShard {

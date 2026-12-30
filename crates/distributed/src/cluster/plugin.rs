@@ -31,6 +31,7 @@ pub(crate) enum ClusterMode {
 pub struct DistributedClusterPlugin {
     pub(crate) name: String,
     pub(crate) mode: ClusterMode,
+    pub(crate) pull_partitioning: super::PullPartitioning,
     pub(crate) shared_root: Option<PathBuf>,
     pub(crate) checkpoint_dir: Option<PathBuf>,
     pub(crate) checkpoint_interval: u32,

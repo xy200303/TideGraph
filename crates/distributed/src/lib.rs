@@ -29,8 +29,9 @@ pub mod transport;
 pub use protocol::wire;
 
 pub use cluster::{
-    ClusterHandle, ClusterOptions, DistributedClusterPlugin, connect_cluster,
+    ClusterHandle, ClusterOptions, DistributedClusterPlugin, PullPartitioning, connect_cluster,
     connect_cluster_with_options, register_inproc_cluster, register_inproc_cluster_with_engine,
+    register_inproc_cluster_with_pull_policy,
 };
 pub use partitioner::{
     GraphPartitionShard, Partitioner, RangePartitioner, ShuffleStage1State, VertexCut2DGrid,

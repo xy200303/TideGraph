@@ -83,7 +83,7 @@ pub use tg_distributed::remote;
 
 pub use tg_distributed::{
     ClusterHandle, ClusterOptions, DistributedClusterPlugin, GraphPartitionShard, InProcTransport,
-    MountStats, Partitioner, PullStats, RangePartitioner, ReduceOp,
+    MountStats, Partitioner, PullPartitioning, PullStats, RangePartitioner, ReduceOp,
     TRAFFIC_MODEL_BUILD_CUSTOM_KERNEL, TRAFFIC_MODEL_DISTRIBUTED_SUBGRAPH_FANOUT,
     TRAFFIC_MODEL_MULTILEVEL_LEIDEN, TRAFFIC_MODEL_PARTITION_INSTALL,
     TRAFFIC_MODEL_PROPAGATE_SPARSE_BOUNDARY, TRAFFIC_MODEL_REMOTE_BIPARTITE,
@@ -94,7 +94,7 @@ pub use tg_distributed::{
     VertexCut2DGrid, WORKER_EXCHANGE_CMD, WccStats, WorkerServer, WorkerState, WorkerStorage,
     connect_cluster, connect_cluster_with_options, has_flight_transport,
     load_partition_shard_from_catalog, load_partition_shard_from_uri, register_inproc_cluster,
-    register_inproc_cluster_with_engine,
+    register_inproc_cluster_with_engine, register_inproc_cluster_with_pull_policy,
 };
 pub use tg_model::{
     BackendCache, BackingKind, CacheLayout, CacheScope, FeatureView, Fragment, GraphSchema,

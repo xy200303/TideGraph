@@ -11,6 +11,16 @@ use tg_core::{ContextSubgraphOpts, ContextSubgraphResult, CsrGraph, Error, Resul
 use tg_model::GraphView;
 use tg_runtime::ensure_builtin_backends;
 
+/// Ownership policy for in-process resident PageRank, PPR, Eigenvector and Katz.
+/// Disk mounts and network workers use their stored uniform ownership.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PullPartitioning {
+    #[default]
+    Uniform,
+    /// Partition contiguous ranges by incoming edge count plus one per row.
+    IncomingWork,
+}
+
 /// Active handle to a registered `tg-distributed` cluster plugin.
 #[derive(Clone)]
 pub struct ClusterHandle {
@@ -59,6 +69,7 @@ impl ClusterHandle {
             world_size,
             Some(self.name()),
             local_engine,
+            self.plugin.pull_partitioning,
             Some(&self.registration),
         )
     }
@@ -230,6 +241,7 @@ fn connect(opts: ClusterOptions, expected: Option<&BackendRegistration>) -> Resu
     let pool = Arc::new(PeerConnectionPool::new(clean_peers, resolved_token)?);
     let plugin = Arc::new(DistributedClusterPlugin {
         name: backend_name,
+        pull_partitioning: PullPartitioning::Uniform,
         mode: ClusterMode::TcpPeers { pool },
         shared_root: opts
             .shared_root
@@ -263,13 +275,28 @@ pub fn register_inproc_cluster_with_engine(
     name: Option<&str>,
     local_engine: Engine,
 ) -> Result<ClusterHandle> {
-    inproc(world_size, name, local_engine, None)
+    register_inproc_cluster_with_pull_policy(
+        world_size,
+        name,
+        local_engine,
+        PullPartitioning::Uniform,
+    )
+}
+
+pub fn register_inproc_cluster_with_pull_policy(
+    world_size: usize,
+    name: Option<&str>,
+    local_engine: Engine,
+    policy: PullPartitioning,
+) -> Result<ClusterHandle> {
+    inproc(world_size, name, local_engine, policy, None)
 }
 
 fn inproc(
     world_size: usize,
     name: Option<&str>,
     local_engine: Engine,
+    pull_partitioning: PullPartitioning,
     expected: Option<&BackendRegistration>,
 ) -> Result<ClusterHandle> {
     ensure_builtin_backends()?;
@@ -279,6 +306,7 @@ fn inproc(
     let backend_name = name.unwrap_or("distributed").trim().to_ascii_lowercase();
     let plugin = Arc::new(DistributedClusterPlugin {
         name: backend_name,
+        pull_partitioning,
         mode: ClusterMode::InProc {
             world_size,
             local_engine,
