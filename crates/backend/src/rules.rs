@@ -129,16 +129,22 @@ impl EdgeKernelSpec {
             return Err(invalid("invalid bounded edge tile plan"));
         }
         if anchors.is_empty() {
-            return CsrGraph::new(0, vec![0], vec![], vec![]);
+            return CsrGraph::new(
+                0,
+                tg_core::workspace::staging::filled(1, 0)?,
+                Default::default(),
+                Default::default(),
+            );
         }
         let size = self.tile_nodes;
         let mut workspace =
             TopKHeapWorkspace::new(anchors.start as u32, size.min(anchors.len()), self.top_k)?;
         let rows = anchors.len();
-        let mut indptr = Vec::with_capacity(rows + 1);
-        let mut indices = Vec::new();
-        let mut weights = Vec::new();
-        indptr.push(0);
+        let ws = tg_core::Workspace::local();
+        let mut indptr = ws.with_capacity(rows + 1)?;
+        let mut indices = ws.buffer()?;
+        let mut weights = ws.buffer()?;
+        indptr.push(0)?;
         let end = anchors.end;
         let cancel = tg_core::CancellationToken::default();
         for start in anchors.step_by(size) {
@@ -146,10 +152,17 @@ impl EdgeKernelSpec {
             self.fill_edge_block(nodes, tile, &mut workspace, &cancel)?;
             let block = workspace.finish_tile()?;
             let start_edge = indices.len() as i64;
-            indptr.extend(block.indptr.iter().skip(1).map(|&pos| start_edge + pos));
-            indices.extend(block.indices);
-            weights.extend(block.weights);
+            for &pos in &block.indptr[1..] {
+                indptr.push(start_edge + pos)?;
+            }
+            indices.extend_from_slice(&block.indices)?;
+            weights.extend_from_slice(&block.weights)?;
         }
+        let (indptr, indices, weights) = (
+            indptr.into_column(),
+            indices.into_column(),
+            weights.into_column(),
+        );
         if rows == nodes {
             CsrGraph::new(rows, indptr, indices, weights)
         } else {

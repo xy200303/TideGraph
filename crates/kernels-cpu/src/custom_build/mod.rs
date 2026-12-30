@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, Float32Array, RecordBatch};
+use arrow_array::{ArrayRef, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
 use rayon::prelude::*;
 use tg_backend::{
@@ -139,35 +139,50 @@ fn eval_pair_directed(
 }
 
 fn assemble_rows_to_csr(
+    ws: &tg_core::Workspace,
     n: usize,
-    mut rows: Vec<Vec<(u32, f32)>>,
+    edges: &mut [(u32, u32, f32)],
     top_k: usize,
 ) -> Result<CsrGraph> {
-    rows.par_iter_mut().for_each(|row| {
-        row.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.total_cmp(&a.1)));
-        row.dedup_by(|a, b| a.0 == b.0);
-        if top_k > 0 && row.len() > top_k {
-            row.select_nth_unstable_by(top_k, |a, b| {
-                b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0))
-            });
-            row.truncate(top_k);
-            row.sort_unstable_by_key(|&(dst, _)| dst);
-        }
+    // A single sorted stream works for both forward and reversed emissions.
+    edges.par_sort_unstable_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| b.2.total_cmp(&a.2))
     });
-
-    let total_edges: usize = rows.iter().map(Vec::len).sum();
-    let mut indptr = Vec::with_capacity(n + 1);
-    let mut indices = Vec::with_capacity(total_edges);
-    let mut weights = Vec::with_capacity(total_edges);
-    indptr.push(0);
-    for row in rows {
-        for (dst, w) in row {
-            indices.push(dst);
-            weights.push(w);
+    let mut indptr = ws.with_capacity(n + 1)?;
+    indptr.push(0i64)?;
+    let mut start = 0;
+    let mut kept = 0;
+    for src in 0..n {
+        let mut last = None;
+        let first = kept;
+        while start < edges.len() && edges[start].0 as usize == src {
+            let entry = edges[start];
+            if last != Some(entry.1) {
+                edges[kept] = entry;
+                last = Some(entry.1);
+                kept += 1;
+            }
+            start += 1;
         }
-        indptr.push(indices.len() as i64);
+        if top_k != 0 && kept - first > top_k {
+            edges[first..kept].select_nth_unstable_by(top_k, |a, b| {
+                b.2.total_cmp(&a.2).then_with(|| a.1.cmp(&b.1))
+            });
+            kept = first + top_k;
+            edges[first..kept].sort_unstable_by_key(|edge| edge.1);
+        }
+        indptr.push(kept as i64)?;
     }
-    CsrGraph::new(n, indptr, indices, weights)
+    let indices = ws.collect(edges[..kept].iter().map(|e| e.1))?;
+    let weights = ws.collect(edges[..kept].iter().map(|e| e.2))?;
+    CsrGraph::new(
+        n,
+        indptr.into_column(),
+        indices.into_column(),
+        weights.into_column(),
+    )
 }
 
 /// Evaluate `edge_attrs` on surviving edges of `csr` and store the resulting Arrow `RecordBatch`.
@@ -185,15 +200,12 @@ pub fn attach_edge_attrs_cpu_rayon(
     // One binary search per page handles runs of empty rows and hubs crossing
     // a page boundary. No O(E) edge-to-source array is needed.
     const PAGE: usize = 4096;
-    let mut fields = Vec::with_capacity(attr_progs.len());
-    let mut arrays: Vec<ArrayRef> = Vec::with_capacity(attr_progs.len());
+    let ws = csr.workspace();
+    let mut fields = ws.with_capacity(attr_progs.len())?;
+    let mut arrays = ws.with_capacity::<ArrayRef>(attr_progs.len())?;
     for (col_name, prog) in attr_progs {
-        fields.push(Field::new(col_name, DataType::Float32, false));
-        let mut col_vals = Vec::new();
-        col_vals
-            .try_reserve_exact(m)
-            .map_err(|e| tg_core::Error::Runtime(e.to_string()))?;
-        col_vals.resize(m, 0.0_f32);
+        fields.push(Field::new(col_name, DataType::Float32, false))?;
+        let mut col_vals = ws.alloc_filled(m, 0f32)?;
         col_vals
             .par_chunks_mut(PAGE)
             .enumerate()
@@ -230,9 +242,12 @@ pub fn attach_edge_attrs_cpu_rayon(
                     *slot = prog.eval(&ctx);
                 }
             });
-        arrays.push(Arc::new(Float32Array::from(col_vals)));
+        arrays.push(Arc::new(col_vals.into_result()?.into_arrow()))?;
     }
-    let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays)?;
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(fields.into_column())),
+        arrays.into_column(),
+    )?;
     csr.edge_properties = Some(batch);
     Ok(())
 }
@@ -265,12 +280,13 @@ pub fn map_edges_kernel_cpu(
         None => None,
     };
     let weight_prog = CompiledExpr::compile(&spec.weight_expr, nodes, Some(&edge_table))?;
-    let mut attr_progs = Vec::with_capacity(spec.edge_attrs.len());
+    let ws = csr.workspace();
+    let mut attr_progs = ws.with_capacity(spec.edge_attrs.len())?;
     for (name, expr) in &spec.edge_attrs {
         attr_progs.push((
             name.clone(),
             CompiledExpr::compile(expr, nodes, Some(&edge_table))?,
-        ));
+        ))?;
     }
 
     let out_degs = &csr.degrees;
@@ -278,7 +294,7 @@ pub fn map_edges_kernel_cpu(
     let in_degrees = csc
         .as_ref()
         .map_or(&[][..], |index| index.in_degrees.as_slice());
-    let mut out_wsums = vec![0.0_f32; if inputs.out_weight_sum { n } else { 0 }];
+    let mut out_wsums = ws.alloc_filled(if inputs.out_weight_sum { n } else { 0 }, 0f32)?;
     for u in 0..out_wsums.len() {
         let s = csr.indptr[u] as usize;
         let e = csr.indptr[u + 1] as usize;
@@ -286,13 +302,27 @@ pub fn map_edges_kernel_cpu(
     }
 
     let tau = spec.threshold_tau;
-    let per_u_emits: Vec<Vec<(u32, u32, f32)>> = (0..n)
-        .into_par_iter()
-        .map(|u| {
-            let s = csr.indptr[u] as usize;
-            let e = csr.indptr[u + 1] as usize;
-            let mut local_edges = Vec::new();
-            for pos in s..e {
+    let stride = if spec.direction == EdgeDirectionMode::Undirected {
+        2
+    } else {
+        1
+    };
+    let slots = csr
+        .num_edges()
+        .checked_mul(stride)
+        .ok_or_else(|| Error::InvalidArgument("edge count overflow".into()))?;
+    let mut edges = ws.alloc_filled(slots, (0u32, 0u32, 0f32))?;
+    edges
+        .par_chunks_mut(1024 * stride)
+        .enumerate()
+        .for_each(|(block, chunk)| {
+            let first = 1024 * block;
+            let mut u = csr.indptr.partition_point(|&p| p <= first as i64) - 1;
+            for (i, pair) in chunk.chunks_mut(stride).enumerate() {
+                let pos = first + i;
+                while csr.indptr[u + 1] <= pos as i64 {
+                    u += 1;
+                }
                 let v = csr.indices[pos] as usize;
                 let w_old = csr.weights[pos];
                 let ts = csr.timestamps_ms.as_ref().map(|t| t[pos]);
@@ -325,27 +355,18 @@ pub fn map_edges_kernel_cpu(
                     continue;
                 }
                 match spec.direction {
-                    EdgeDirectionMode::Forward => local_edges.push((u as u32, v as u32, w_new)),
-                    EdgeDirectionMode::Reverse => local_edges.push((v as u32, u as u32, w_new)),
+                    EdgeDirectionMode::Forward => pair[0] = (u as u32, v as u32, w_new),
+                    EdgeDirectionMode::Reverse => pair[0] = (v as u32, u as u32, w_new),
                     EdgeDirectionMode::Undirected => {
-                        local_edges.push((u as u32, v as u32, w_new));
-                        local_edges.push((v as u32, u as u32, w_new));
+                        pair[0] = (u as u32, v as u32, w_new);
+                        pair[1] = (v as u32, u as u32, w_new);
                     }
                 }
             }
-            local_edges
-        })
-        .collect();
-
-    let mut rows = vec![Vec::new(); n];
-    for batch in per_u_emits {
-        for (src, dst, w) in batch {
-            if src != dst {
-                rows[src as usize].push((dst, w));
-            }
-        }
-    }
-    let mut refined = assemble_rows_to_csr(n, rows, spec.top_k)?;
+        });
+    edges.retain(|&(src, dst, _)| src != dst);
+    let mut refined = assemble_rows_to_csr(&ws, n, &mut edges, spec.top_k)?;
+    drop(edges);
     if spec.direction == EdgeDirectionMode::Undirected {
         refined = refined.to_undirected()?;
     } else {

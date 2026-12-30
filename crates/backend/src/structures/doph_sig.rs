@@ -38,8 +38,9 @@ pub fn encode_doph_signatures(
         ));
     }
 
-    let mut signatures = vec![0_u64; shard.num_nodes * SIG_WORDS];
-    let mut is_empty_node = vec![false; shard.num_nodes];
+    let mut signatures =
+        tg_core::workspace::staging::filled(shard.num_nodes.saturating_mul(SIG_WORDS), 0_u64)?;
+    let mut is_empty_node = tg_core::workspace::staging::filled(shard.num_nodes, false)?;
 
     signatures
         .par_chunks_mut(SIG_WORDS)

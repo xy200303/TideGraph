@@ -85,14 +85,15 @@ pub fn sorted_weighted_intersection(
 }
 
 struct FlatPrefixInvertedIndex {
-    indptr: Vec<usize>,
-    postings: Vec<u32>,
+    indptr: tg_core::WorkspaceBuffer<usize>,
+    postings: tg_core::WorkspaceBuffer<u32>,
 }
 
 impl FlatPrefixInvertedIndex {
-    fn build(incoming: &EntityTileShard, idf_weights: &[f32], threshold_tau: f32) -> Self {
+    fn build(incoming: &EntityTileShard, idf_weights: &[f32], threshold_tau: f32) -> Result<Self> {
+        let ws = tg_core::Workspace::local();
         let num_entities = incoming.num_entities;
-        let mut indptr = vec![0_usize; num_entities + 1];
+        let mut indptr = ws.alloc_filled(num_entities + 1, 0usize)?;
 
         for row_idx in 0..incoming.num_nodes {
             let row = incoming.row_entities(row_idx);
@@ -110,7 +111,7 @@ impl FlatPrefixInvertedIndex {
         for i in 0..num_entities {
             indptr[i + 1] += indptr[i];
         }
-        let mut postings = vec![0_u32; indptr[num_entities]];
+        let mut postings = ws.alloc_filled(indptr[num_entities], 0u32)?;
 
         for row_idx in 0..incoming.num_nodes {
             let row = incoming.row_entities(row_idx);
@@ -131,7 +132,7 @@ impl FlatPrefixInvertedIndex {
         // Shift those ends back into CSR position without a second cursor array.
         indptr.copy_within(..num_entities, 1);
         indptr[0] = 0;
-        Self { indptr, postings }
+        Ok(Self { indptr, postings })
     }
 
     #[inline]
@@ -142,24 +143,25 @@ impl FlatPrefixInvertedIndex {
 }
 
 struct WorkerScratch<'a> {
-    seen_epoch: Vec<u32>,
-    candidates: Vec<u32>,
+    seen_epoch: tg_core::WorkspaceBuffer<u32>,
+    candidates: tg_core::WorkspaceBuffer<u32>,
     epoch: u32,
     _live: BufferLease<'a>,
 }
 
 impl<'a> WorkerScratch<'a> {
-    fn new(num_incoming_nodes: usize, active: &'a BufferPeak) -> Self {
-        let seen_epoch = vec![0_u32; num_incoming_nodes];
+    fn new(num_incoming_nodes: usize, active: &'a BufferPeak) -> Result<Self> {
+        let ws = tg_core::Workspace::local();
+        let seen_epoch = ws.alloc_filled(num_incoming_nodes, 0u32)?;
         // An epoch admits each destination at most once, even for a hot feature.
-        let candidates = Vec::with_capacity(num_incoming_nodes);
+        let candidates = ws.with_capacity(num_incoming_nodes)?;
         let bytes = (seen_epoch.capacity() + candidates.capacity()) * size_of::<u32>();
-        Self {
+        Ok(Self {
             seen_epoch,
             candidates,
             epoch: 0,
             _live: active.hold(bytes),
-        }
+        })
     }
 
     #[inline]
@@ -193,7 +195,7 @@ pub fn jaccard_topk_cpu_simd_inplace(
         return Ok(());
     }
 
-    let inv_index = FlatPrefixInvertedIndex::build(incoming_shard, idf_weights, threshold_tau);
+    let inv_index = FlatPrefixInvertedIndex::build(incoming_shard, idf_weights, threshold_tau)?;
     let top_k = workspace.top_k;
     let anchor_start_id = anchor_shard.start_node_id;
     let incoming_start_id = incoming_shard.start_node_id;
@@ -206,16 +208,20 @@ pub fn jaccard_topk_cpu_simd_inplace(
         .zip(lengths.par_iter_mut())
         .enumerate()
         .with_min_len(32)
-        .for_each_init(
-            || WorkerScratch::new(num_incoming, &active),
-            |scratch, (local_a, (row_heap, row_len))| {
+        .try_for_each_init(
+            || None,
+            |slot, (local_a, (row_heap, row_len))| -> Result<()> {
                 let row_a = anchor_shard.row_entities(local_a);
                 let w_a = anchor_shard.node_weight_sums[local_a];
                 if row_a.is_empty() || w_a <= 0.0 {
-                    return;
+                    return Ok(());
                 }
 
                 let p_len_a = compute_prefix_len(row_a, w_a, idf_weights, threshold_tau);
+                let scratch = match slot {
+                    Some(scratch) => scratch,
+                    None => slot.insert(WorkerScratch::new(num_incoming, &active)?),
+                };
                 let epoch = scratch.next_epoch();
 
                 for &eid in &row_a[..p_len_a] {
@@ -223,7 +229,7 @@ pub fn jaccard_topk_cpu_simd_inplace(
                         let b_idx = cand_local_b as usize;
                         if scratch.seen_epoch[b_idx] != epoch {
                             scratch.seen_epoch[b_idx] = epoch;
-                            scratch.candidates.push(cand_local_b);
+                            scratch.candidates.push(cand_local_b)?;
                         }
                     }
                 }
@@ -283,9 +289,9 @@ pub fn jaccard_topk_cpu_simd_inplace(
                         );
                     }
                 }
+                Ok(())
             },
-        );
-
+        )?;
     workspace.record_kernel_scratch(
         inv_index.indptr.capacity() * size_of::<usize>()
             + inv_index.postings.capacity() * size_of::<u32>()
@@ -313,9 +319,8 @@ pub fn jaccard_topk_cpu_roaring_inplace(
         return Ok(());
     }
 
-    let mut postings: Vec<RoaringBitmap> = (0..incoming_shard.num_entities)
-        .map(|_| RoaringBitmap::new())
-        .collect();
+    let mut postings = tg_core::Workspace::local()
+        .collect((0..incoming_shard.num_entities).map(|_| RoaringBitmap::new()))?;
     for local_b in 0..incoming_shard.num_nodes {
         let row_b = incoming_shard.row_entities(local_b);
         let p_len = compute_prefix_len(
