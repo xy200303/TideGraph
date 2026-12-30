@@ -5,13 +5,13 @@ use super::{Graph, batches::BatchOptions};
 use std::sync::atomic::AtomicU64;
 use tg_backend::{
     AnalyticsOp, CommunityResult, Engine, TriangleResult,
-    community::{Entry, KCoreCsrWork, KCoreStreamWork, Kernel, Kind, LpaCsrWork, LpaStreamWork},
-    lpa::{initial, score_csr, score_disk},
+    community::{Entry, KCoreCsrWork, KCoreStreamWork, Kernel, Kind},
+    lpa::{score_csr, score_disk},
     resolve_engine,
     symmetric::Rows,
     triangles::{Dag, Intersection, stream, summary},
 };
-use tg_core::{CancellationToken, Error, Resource, Result, ResultBuffer, Workspace};
+use tg_core::{CancellationToken, Error, Result, ResultBuffer, Workspace};
 use tg_model::GraphView;
 
 #[cfg(test)]
@@ -23,13 +23,6 @@ fn overflow() -> Error {
 
 fn mismatch() -> Error {
     Error::Internal("community kernel does not match the bound operation or input".into())
-}
-
-fn empty<T>(capacity: usize) -> Result<Vec<T>> {
-    let mut out = Vec::new();
-    out.try_reserve_exact(capacity)
-        .map_err(|e| Error::Runtime(e.to_string()))?;
-    Ok(out)
 }
 
 struct BoxedIntersection(Box<dyn Intersection>);
@@ -51,7 +44,7 @@ fn execute_triangles(view: &GraphView<'_>, kernel: Kernel) -> Result<TriangleRes
             let n = graph.num_nodes;
             let dag = Dag::new(graph)?;
             let output = graph.resource_budget().reserve_output::<[u32; 3]>(n)?;
-            let mut counts = empty::<AtomicU64>(n)?;
+            let mut counts = tg_core::workspace::staging::column::<AtomicU64>(n)?;
             counts.resize_with(n, || AtomicU64::new(0));
             // Optional local membership bitmaps, never an N by N matrix.
             // A refusal leaves the ordered projection and counts untouched.
@@ -112,89 +105,20 @@ impl Graph {
         match kernel.entry {
             Entry::LpaCsr(run) => {
                 let graph = view.as_csr().ok_or_else(mismatch)?;
-                let col_bytes = n.checked_mul(size_of::<u32>()).ok_or_else(overflow)?;
-                let pair_bytes = col_bytes.checked_mul(2).ok_or_else(overflow)?;
-                let (incoming, mut quota) = if graph.directed {
-                    let (csc, q) = graph.incoming_csc_with_workspace(pair_bytes)?;
-                    (Some(csc), q)
-                } else {
-                    (
-                        None,
-                        graph.resource_budget().reserve_output::<u8>(pair_bytes)?,
-                    )
-                };
-                let output_quota = quota.split(Resource::Host, col_bytes)?;
-                let (mut current, mut next) = initial(n)?;
-                let groups = {
-                    let width = n.div_ceil(rayon::current_num_threads().max(1));
-                    let maxima: Vec<usize> = (0..n)
-                        .step_by(width)
-                        .map(|first| {
-                            (first..(first + width).min(n))
-                                .map(|u| {
-                                    (graph.indptr[u + 1] - graph.indptr[u]) as usize
-                                        + incoming
-                                            .as_ref()
-                                            .map_or(0, |r| r.indptr[u + 1] - r.indptr[u])
-                                })
-                                .max()
-                                .unwrap_or_default()
-                        })
-                        .collect();
-                    let total_slots = maxima
-                        .iter()
-                        .try_fold(0usize, |acc, &m| acc.checked_add(m))
-                        .ok_or_else(overflow)?;
-                    let _scratch = graph
-                        .resource_budget()
-                        .reserve_output::<(u32, f32)>(total_slots)?;
-                    let mut row_buffers = maxima
-                        .into_iter()
-                        .map(empty::<(u32, f32)>)
-                        .collect::<Result<Vec<_>>>()?;
-                    run(
-                        graph,
-                        incoming.as_deref(),
-                        max_iters,
-                        LpaCsrWork {
-                            current: &mut current,
-                            next: &mut next,
-                            chunk_width: width,
-                            row_buffers: &mut row_buffers,
-                        },
-                    )
-                };
+                let incoming = graph.directed.then(|| graph.incoming_csc()).transpose()?;
+                let (labels, groups) =
+                    run(graph, incoming.as_deref(), max_iters, &graph.workspace())?;
                 drop(incoming);
-                drop(next);
-                drop(quota);
-                let labels = output_quota.into_buffer(current)?;
                 score_csr(graph, labels, groups)
             }
             Entry::LpaStream(run) => {
                 let disk = view.as_catalog().ok_or_else(mismatch)?;
-                let budget = disk.resource_budget();
-                let output_quota = budget.reserve_output::<u32>(n)?;
-                let _next_quota = budget.reserve_output::<u32>(n)?;
-                let (mut current, mut next) = initial(n)?;
-                let groups = {
-                    let mut rows = Rows::new(disk)?;
-                    let max_row = rows.max_row();
-                    let _scratch = budget.reserve_output::<(u32, f32)>(max_row)?;
-                    let mut row_buffer = empty::<(u32, f32)>(max_row)?;
-                    run(
-                        &mut rows,
-                        disk.directed,
-                        max_iters,
-                        LpaStreamWork {
-                            current: &mut current,
-                            next: &mut next,
-                            row_buffer: &mut row_buffer,
-                        },
-                    )?
-                };
-                drop(next);
-                drop(_next_quota);
-                let labels = output_quota.into_buffer(current)?;
+                let (labels, groups) = run(
+                    &mut Rows::new(disk)?,
+                    disk.directed,
+                    max_iters,
+                    &disk.workspace(),
+                )?;
                 score_disk(disk, labels, groups)
             }
             _ => Err(mismatch()),

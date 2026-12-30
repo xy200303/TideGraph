@@ -13,9 +13,16 @@ pub fn column<T: Copy>(n: usize, value: T) -> Result<Vec<T>> {
 
 /// Collapse a directed neighborhood by vertex. Only the largest
 /// incident weight votes. Already-undirected votes keep multiplicity.
-pub fn max_by_neighbor(row: &mut Vec<(u32, f32)>) {
+pub fn max_by_neighbor(row: &mut [(u32, f32)]) -> usize {
     row.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.total_cmp(&a.1)));
-    row.dedup_by_key(|e| e.0);
+    let mut count = 0;
+    for i in 0..row.len() {
+        if count == 0 || row[i].0 != row[count - 1].0 {
+            row[count] = row[i];
+            count += 1;
+        }
+    }
+    count
 }
 
 pub struct Incoming {
@@ -130,6 +137,10 @@ impl<'a> Rows<'a> {
             incoming,
             _window: window,
         })
+    }
+
+    pub fn num_nodes(&self) -> usize {
+        self.catalog.num_nodes
     }
 
     pub fn max_row(&self) -> usize {
