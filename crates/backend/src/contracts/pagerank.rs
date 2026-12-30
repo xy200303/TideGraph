@@ -3,13 +3,13 @@
 use crate::Implementation;
 use serde::Serialize;
 use tg_core::{
-    CancellationToken, CsrGraph, Error, IncomingCscIndex, Result,
+    CancellationToken, CsrGraph, Error, Result,
     catalog::{ChunkWindow, WeightedScan},
     workspace::{PageIo, VertexPages},
 };
 use tg_model::BackingKind;
 
-pub const PAGERANK_CONTRACT_VERSION: u16 = 2;
+pub const PAGERANK_CONTRACT_VERSION: u16 = 3;
 
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct PageRankParams {
@@ -75,17 +75,8 @@ type CsrRun = fn(
     &mut [f32],
     &mut [f64],
 ) -> Result<PageRankWork>;
-/// Pull borrows the shared index and private arrays. The latest scores
-/// are always in `scores[0]` when the kernel returns.
-pub struct PullWorkspace<'a> {
-    pub csc: &'a IncomingCscIndex,
-    pub scores: &'a mut [Vec<f32>; 2],
-    pub out_weight_sums: &'a mut [f64],
-    pub normalized: &'a mut [f32],
-    pub personalized: Option<(&'a [u32], &'a mut [f32])>,
-}
-
-pub type PullRun = fn(&CsrGraph, PageRankParams, PullWorkspace<'_>) -> Result<(u32, f32)>;
+/// A pull operator owns its private columns and borrows the shared CSC.
+pub type PullRun = fn(&CsrGraph, PageRankParams, Option<&[u32]>) -> Result<crate::PageRankResult>;
 
 pub enum RankRows<'a> {
     Csr(&'a CsrGraph),

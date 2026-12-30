@@ -17,11 +17,7 @@ pub struct WorkspaceBuckets {
 }
 
 fn zeros(n: usize) -> Result<Vec<u32>> {
-    let mut v = Vec::new();
-    v.try_reserve_exact(n)
-        .map_err(|e| Error::Runtime(e.to_string()))?;
-    v.resize(n, 0);
-    Ok(v)
+    tg_core::workspace::staging::filled(n, 0)
 }
 
 fn populate_buckets(

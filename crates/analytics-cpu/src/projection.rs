@@ -1,13 +1,13 @@
 //! Shared deduplicated symmetric simple-graph CSR projection (`SimpleUndirCsr`, loopless).
 
 use rayon::prelude::*;
-use tg_core::{CsrGraph, Error, Result};
+use tg_core::{CsrGraph, Error, Result, WorkspaceBuffer};
 
 pub(crate) struct SimpleUndirCsr {
     pub(crate) num_nodes: usize,
-    pub(crate) indptr: Vec<usize>,
-    pub(crate) indices: Vec<u32>,
-    pub(crate) weights: Vec<f32>,
+    pub(crate) indptr: WorkspaceBuffer<usize>,
+    pub(crate) indices: WorkspaceBuffer<u32>,
+    pub(crate) weights: WorkspaceBuffer<f32>,
 }
 
 impl SimpleUndirCsr {
@@ -16,7 +16,12 @@ impl SimpleUndirCsr {
     /// (when `keep_max_weight == true`, for maximum-weight matching).
     pub(crate) fn from_csr(graph: &CsrGraph, keep_max_weight: bool) -> Result<Self> {
         let n = graph.num_nodes;
-        let mut raw_pairs: Vec<(u32, u32, f32)> = Vec::with_capacity(graph.num_edges() * 2);
+        let ws = graph.workspace();
+        let slots = graph
+            .num_edges()
+            .checked_mul(1 + usize::from(graph.directed))
+            .ok_or_else(|| Error::InvalidArgument("projection overflow".into()))?;
+        let mut raw_pairs = ws.with_capacity::<(u32, u32, f32)>(slots)?;
         for u in 0..n {
             let s = graph.indptr[u] as usize;
             let e = graph.indptr[u + 1] as usize;
@@ -32,9 +37,9 @@ impl SimpleUndirCsr {
                 if u32_u == v {
                     continue;
                 }
-                raw_pairs.push((u32_u, v, w));
+                raw_pairs.push((u32_u, v, w))?;
                 if graph.directed {
-                    raw_pairs.push((v, u32_u, w));
+                    raw_pairs.push((v, u32_u, w))?;
                 }
             }
         }
@@ -49,19 +54,19 @@ impl SimpleUndirCsr {
             })
         });
 
-        let mut indptr = vec![0_usize; n + 1];
-        let mut indices = Vec::with_capacity(raw_pairs.len());
-        let mut weights = Vec::with_capacity(raw_pairs.len());
+        let mut indptr = ws.alloc_filled(n + 1, 0_usize)?;
+        let mut indices = ws.with_capacity(raw_pairs.len())?;
+        let mut weights = ws.with_capacity(raw_pairs.len())?;
 
         let mut prev_uv: Option<(u32, u32)> = None;
-        for (u, v, w) in raw_pairs {
+        for &(u, v, w) in raw_pairs.iter() {
             if prev_uv == Some((u, v)) {
                 continue;
             }
             prev_uv = Some((u, v));
             indptr[u as usize + 1] += 1;
-            indices.push(v);
-            weights.push(w);
+            indices.push(v)?;
+            weights.push(w)?;
         }
         for u in 0..n {
             indptr[u + 1] += indptr[u];

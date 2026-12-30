@@ -13,17 +13,18 @@ pub fn compute_max_weight_matching_cpu(
 ) -> Result<MatchingResult> {
     let sym = SimpleUndirCsr::from_csr(graph, true)?;
     let n = sym.num_nodes;
+    let ws = graph.workspace();
     if n <= 1 {
         return Ok(MatchingResult {
             total_weight: 0.0,
-            pairs: Vec::new(),
+            pairs: Default::default(),
         });
     }
 
     // Extract canonical undirected edges (`u < v`) and compact non-isolated vertices to `0..n_act`:
-    let mut raw_edges: Vec<(u32, u32, f32)> = Vec::with_capacity(sym.indices.len() / 2);
-    let mut active_map = vec![NONE; n];
-    let mut orig_ids = Vec::<u32>::new();
+    let mut raw_edges = ws.with_capacity(sym.indices.len() / 2)?;
+    let mut active_map = ws.alloc_filled(n, NONE)?;
+    let mut orig_ids = ws.with_capacity(n)?;
 
     for u in 0..n {
         let u_u32 = u as u32;
@@ -32,14 +33,14 @@ pub fn compute_max_weight_matching_cpu(
             if u_u32 < v_u32 && (max_cardinality || w > 0.0) {
                 if active_map[u] == NONE {
                     active_map[u] = orig_ids.len();
-                    orig_ids.push(u_u32);
+                    orig_ids.push(u_u32)?;
                 }
                 let v = v_u32 as usize;
                 if active_map[v] == NONE {
                     active_map[v] = orig_ids.len();
-                    orig_ids.push(v_u32);
+                    orig_ids.push(v_u32)?;
                 }
-                raw_edges.push((u_u32, v_u32, w));
+                raw_edges.push((u_u32, v_u32, w))?;
             }
         }
     }
@@ -47,19 +48,20 @@ pub fn compute_max_weight_matching_cpu(
     if raw_edges.is_empty() {
         return Ok(MatchingResult {
             total_weight: 0.0,
-            pairs: Vec::new(),
+            pairs: Default::default(),
         });
     }
 
-    let solver_edges: Vec<(usize, usize, f64)> = raw_edges
-        .iter()
-        .map(|&(u, v, w)| (active_map[u as usize], active_map[v as usize], w as f64))
-        .collect();
+    let solver_edges = ws.collect(
+        raw_edges
+            .iter()
+            .map(|&(u, v, w)| (active_map[u as usize], active_map[v as usize], w as f64)),
+    )?;
 
-    let solver = BlossomSolver::new(orig_ids.len(), &solver_edges, max_cardinality);
-    let mate = solver.solve();
+    let solver = BlossomSolver::new(&ws, orig_ids.len(), &solver_edges, max_cardinality)?;
+    let mate = solver.solve()?;
 
-    let mut pairs = Vec::new();
+    let mut pairs = ws.with_capacity(orig_ids.len() / 2)?;
     let mut total_weight = 0.0_f64;
     for (act_u, &mp) in mate.iter().enumerate() {
         if mp != NONE {
@@ -68,7 +70,7 @@ pub fn compute_max_weight_matching_cpu(
             let my_orig = orig_ids[act_u];
             let other_orig = if my_orig == ou { ov } else { ou };
             if my_orig < other_orig && (max_cardinality || ow > 0.0) {
-                pairs.push((my_orig, other_orig, ow));
+                pairs.push((my_orig, other_orig, ow))?;
                 total_weight += ow as f64;
             }
         }
@@ -77,6 +79,6 @@ pub fn compute_max_weight_matching_cpu(
 
     Ok(MatchingResult {
         total_weight,
-        pairs,
+        pairs: pairs.into_column(),
     })
 }

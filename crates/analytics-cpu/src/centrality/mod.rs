@@ -8,53 +8,44 @@ use tg_core::{
 };
 
 /// Compute normalized out-degree (or weighted strength) centrality (`*_cpu_rayon`).
-pub fn compute_degree_centrality_cpu_rayon(graph: &CsrGraph, weighted: bool) -> Vec<f32> {
+pub fn compute_degree_centrality_cpu_rayon(graph: &CsrGraph, weighted: bool) -> Result<Vec<f32>> {
     let n = graph.num_nodes;
-    if n == 0 {
-        return Vec::new();
+    let mut out = graph.workspace().alloc_filled(n, 0.0)?;
+    if n > 1 {
+        let norm = 1.0 / (n - 1) as f32;
+        out.par_iter_mut().enumerate().for_each(|(u, score)| {
+            let degree = if weighted {
+                graph.weights[graph.indptr[u] as usize..graph.indptr[u + 1] as usize]
+                    .iter()
+                    .copied()
+                    .sum()
+            } else {
+                graph.degrees[u] as f32
+            };
+            *score = degree * norm;
+        });
     }
-    if n == 1 {
-        return vec![0.0];
-    }
-    let norm = 1.0 / ((n - 1) as f32);
-    if !weighted {
-        graph
-            .degrees
-            .par_iter()
-            .map(|&d| (d as f32) * norm)
-            .collect()
-    } else {
-        (0..n)
-            .into_par_iter()
-            .map(|u| {
-                let s = graph.indptr[u] as usize;
-                let e = graph.indptr[u + 1] as usize;
-                graph.weights[s..e].iter().copied().sum::<f32>() * norm
-            })
-            .collect()
-    }
+    Ok(out.into_column())
 }
 
-/// Out-of-Core degree centrality reading ONLY lightweight chunk offset headers (`*_ooc_stream`).
 pub fn compute_degree_centrality_ooc_stream(catalog: &DiskGraphCatalog) -> Result<Vec<f32>> {
     let n = catalog.num_nodes;
-    if n == 0 {
-        return Ok(Vec::new());
+    let mut out = catalog.workspace().alloc_filled(n, 0.)?;
+    if n > 1 {
+        let norm = 1.0 / (n - 1) as f32;
+        let degrees = catalog.degrees_stream()?;
+        out.par_iter_mut()
+            .zip(degrees.par_iter())
+            .for_each(|(score, &d)| *score = d as f32 * norm);
     }
-    if n == 1 {
-        return Ok(vec![0.0]);
-    }
-    let degs = catalog.degrees_stream()?;
-    let norm = 1.0 / ((n - 1) as f32);
-    Ok(degs.into_par_iter().map(|d| (d as f32) * norm).collect())
+    Ok(out.into_column())
 }
 
-/// One pass over edge weights. Each row accumulates in CSR order, including self-loops.
 pub(crate) fn compute_weighted_degree_centrality_ooc_stream(
     catalog: &DiskGraphCatalog,
 ) -> Result<Vec<f32>> {
     let n = catalog.num_nodes;
-    let mut scores = vec![0.0; n];
+    let mut scores = catalog.workspace().alloc_filled(n, 0.0)?;
     if n > 1 {
         let norm = 1.0 / (n - 1) as f32;
         catalog.stream_chunks_ping_pong(|chunk| {
@@ -68,7 +59,7 @@ pub(crate) fn compute_weighted_degree_centrality_ooc_stream(
             Ok(())
         })?;
     }
-    Ok(scores)
+    Ok(scores.into_column())
 }
 
 // ============================================================================
@@ -76,25 +67,6 @@ pub(crate) fn compute_weighted_degree_centrality_ooc_stream(
 // ============================================================================
 
 /// Select `k` deterministic evenly-spaced pivot vertices in `0..num_nodes`.
-pub(crate) fn select_pivot_samples(num_nodes: usize, k_samples: Option<usize>) -> Vec<u32> {
-    match k_samples {
-        None => (0..num_nodes as u32).collect(),
-        Some(k) if k >= num_nodes => (0..num_nodes as u32).collect(),
-        Some(0) => Vec::new(),
-        Some(k) => {
-            let mut pivots = Vec::with_capacity(k);
-            let step = (num_nodes as f64) / (k as f64);
-            for i in 0..k {
-                let idx = ((i as f64 * step).floor() as usize).min(num_nodes - 1);
-                pivots.push(idx as u32);
-            }
-            pivots.sort_unstable();
-            pivots.dedup();
-            pivots
-        }
-    }
-}
-
 pub(crate) fn select_pivot_samples_in_workspace(
     ws: &Workspace,
     num_nodes: usize,
@@ -299,62 +271,70 @@ pub fn compute_betweenness_centrality_cpu_with_stats(
     let desired_slots = rayon::current_num_threads().max(1).min(pivot_count.max(1));
     let first_slot = BrandesSlot::try_new(ws, n, false)?
         .ok_or_else(|| Error::Runtime("Brandes slot allocation failed".into()))?;
-    let mut slots = Vec::new();
-    slots
-        .try_reserve_exact(desired_slots)
-        .map_err(|err| Error::Runtime(format!("Brandes slot list allocation failed: {err}")))?;
-    slots.push(first_slot);
-    while slots.len() < desired_slots {
-        let Some(slot) = BrandesSlot::try_new(ws, n, true)? else {
-            break;
-        };
-        slots.push(slot);
+    // Keep a pair of descriptors inline so two exact-size workers can run
+    // without reserving a descriptor array for the entire Rayon pool.
+    let mut first_slot = first_slot;
+    let mut second = if desired_slots > 1 {
+        BrandesSlot::try_new(ws, n, true)?
+    } else {
+        None
+    };
+    let mut extras = ws.buffer::<BrandesSlot>()?;
+    let remaining = desired_slots.saturating_sub(2);
+    if second.is_some()
+        && remaining > 0
+        && let Some(mut group) =
+            ws.try_lease_spare_bytes(remaining.saturating_mul(size_of::<BrandesSlot>()))?
+        && let Some(list) = group.try_buffer(remaining)?
+    {
+        extras = list;
+        while extras.len() < remaining {
+            let Some(slot) = BrandesSlot::try_new(ws, n, true)? else {
+                break;
+            };
+            extras.push(slot)?;
+        }
     }
-    let slot_count = slots.len();
-
+    let slot_count = extras.len() + 1 + usize::from(second.is_some());
     if slot_count == 1 {
-        let slot = &mut slots[0];
+        let slot = &mut first_slot;
         for idx in 0..pivot_count {
             ws.check_cancelled()?;
             slot.run_pivot(graph, pivot_at(idx))?;
         }
     } else {
         let next_idx = AtomicUsize::new(0);
-        slots.par_iter_mut().try_for_each(|slot| -> Result<()> {
-            loop {
-                ws.check_cancelled()?;
-                let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                if idx >= pivot_count {
-                    break;
+        rayon::iter::once(&mut first_slot)
+            .chain(second.par_iter_mut())
+            .chain(extras.par_iter_mut())
+            .try_for_each(|slot| -> Result<()> {
+                loop {
+                    ws.check_cancelled()?;
+                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                    if idx >= pivot_count {
+                        break;
+                    }
+                    slot.run_pivot(graph, pivot_at(idx))?;
                 }
-                slot.run_pivot(graph, pivot_at(idx))?;
-            }
-            Ok(())
-        })?;
+                Ok(())
+            })?;
     }
 
     // Merge worker accumulators in slot order and drop extra slots immediately to release quota.
-    while slots.len() > 1 {
-        if let Some(other) = slots.pop() {
-            for (dst, &val) in slots[0]
-                .accum
-                .as_mut_slice()
-                .iter_mut()
-                .zip(other.accum.iter())
-            {
-                *dst += val;
-            }
+    for other in second.into_iter().chain(extras.drain()) {
+        for (dst, &val) in first_slot.accum.iter_mut().zip(other.accum.iter()) {
+            *dst += val;
         }
     }
 
     scale_betweenness_into(
-        slots[0].accum.as_slice(),
+        first_slot.accum.as_slice(),
         out_scores.as_mut_slice(),
         pivot_count,
         graph.directed,
         normalized,
     );
-    drop(slots);
+    drop((first_slot, extras));
     drop(sampled_pivots);
 
     Ok((
@@ -438,11 +418,9 @@ pub fn compute_closeness_or_harmonic_cpu(
     harmonic: bool,
 ) -> Result<Vec<f32>> {
     let n = graph.num_nodes;
-    if n == 0 {
-        return Ok(Vec::new());
-    }
-    if n == 1 {
-        return Ok(vec![0.0]);
+    let ws = &graph.workspace();
+    if n < 2 {
+        return Ok(ws.alloc_filled(n, 0.)?.into_column());
     }
     if let Some(0) = k_samples {
         return Err(Error::InvalidArgument(
@@ -451,40 +429,47 @@ pub fn compute_closeness_or_harmonic_cpu(
     }
 
     if k_samples.is_none() || k_samples.unwrap_or(n) >= n {
-        let mut scores = vec![0.0_f32; n];
-        scores.par_iter_mut().enumerate().for_each_init(
-            || (vec![-1_i32; n], Vec::with_capacity(n)),
-            |(dist, bfs_q), (u, out_slot)| {
-                bfs_q.clear();
-                dist[u] = 0;
-                bfs_q.push(u as u32);
-                let mut head = 0_usize;
-                let mut distances = Distances::default();
+        let mut scores = ws.alloc_filled(n, 0.0_f32)?;
+        let width = n.div_ceil(rayon::current_num_threads());
+        scores
+            .par_chunks_mut(width)
+            .enumerate()
+            .try_for_each(|(batch, scores)| -> Result<()> {
+                let mut dist = ws.alloc_filled(n, -1_i32)?;
+                let mut bfs_q = ws.with_capacity(n)?;
+                for (i, out_slot) in scores.iter_mut().enumerate() {
+                    let u = batch * width + i;
+                    bfs_q.clear();
+                    dist[u] = 0;
+                    bfs_q.push(u as u32)?;
+                    let mut head = 0_usize;
+                    let mut distances = Distances::default();
 
-                while head < bfs_q.len() {
-                    let cur = bfs_q[head] as usize;
-                    head += 1;
-                    let d = dist[cur];
-                    distances.add(d);
-                    let s = graph.indptr[cur] as usize;
-                    let e = graph.indptr[cur + 1] as usize;
-                    for &nbr in &graph.indices[s..e] {
-                        let nb = nbr as usize;
-                        if dist[nb] < 0 {
-                            dist[nb] = d + 1;
-                            bfs_q.push(nbr);
+                    while head < bfs_q.len() {
+                        let cur = bfs_q[head] as usize;
+                        head += 1;
+                        let d = dist[cur];
+                        distances.add(d);
+                        let s = graph.indptr[cur] as usize;
+                        let e = graph.indptr[cur + 1] as usize;
+                        for &nbr in &graph.indices[s..e] {
+                            let nb = nbr as usize;
+                            if dist[nb] < 0 {
+                                dist[nb] = d + 1;
+                                bfs_q.push(nbr)?;
+                            }
                         }
                     }
-                }
 
-                for &visited in bfs_q.iter() {
-                    dist[visited as usize] = -1;
-                }
+                    for &visited in bfs_q.iter() {
+                        dist[visited as usize] = -1;
+                    }
 
-                *out_slot = distances.score(harmonic, n - 1);
-            },
-        );
-        return Ok(scores);
+                    *out_slot = distances.score(harmonic, n - 1);
+                }
+                Ok(())
+            })?;
+        return Ok(scores.into_column());
     }
 
     let transpose;
@@ -494,22 +479,21 @@ pub fn compute_closeness_or_harmonic_cpu(
     } else {
         graph
     };
-    let pivots = select_pivot_samples(n, k_samples);
+    let pivots = select_pivot_samples_in_workspace(ws, n, k_samples.unwrap_or(n))?;
     let workers = rayon::current_num_threads().min(pivots.len());
-    let mut scratch: Vec<_> = (0..workers)
-        .map(|_| (vec![-1_i32; n], Vec::with_capacity(n)))
-        .collect();
-    let mut stats = vec![Distances::default(); n];
+    let mut scratch = ws.with_capacity(workers)?;
+    for _ in 0..workers {
+        scratch.push((ws.alloc_filled(n, -1_i32)?, ws.with_capacity::<u32>(n)?))?;
+    }
+    let mut stats = ws.alloc_filled(n, Distances::default())?;
     for batch in pivots.chunks(workers) {
         let active = &mut scratch[..batch.len()];
-        active
-            .par_iter_mut()
-            .zip(batch.par_iter())
-            .for_each(|((dist, queue), &p)| {
+        active.par_iter_mut().zip(batch.par_iter()).try_for_each(
+            |((dist, queue), &p)| -> Result<()> {
                 dist.fill(-1);
                 queue.clear();
                 dist[p as usize] = 0;
-                queue.push(p);
+                queue.push(p)?;
                 let mut head = 0;
                 while head < queue.len() {
                     let u = queue[head] as usize;
@@ -517,21 +501,22 @@ pub fn compute_closeness_or_harmonic_cpu(
                     for &v in &rev.indices[rev.indptr[u] as usize..rev.indptr[u + 1] as usize] {
                         if dist[v as usize] < 0 {
                             dist[v as usize] = dist[u] + 1;
-                            queue.push(v);
+                            queue.push(v)?;
                         }
                     }
                 }
-            });
+                Ok(())
+            },
+        )?;
         stats.par_iter_mut().enumerate().for_each(|(u, stat)| {
             for (dist, _) in active.iter() {
                 stat.add(dist[u]);
             }
         });
     }
-    Ok(stats
-        .into_iter()
-        .map(|stat| stat.score(harmonic, pivots.len()))
-        .collect())
+    Ok(ws
+        .collect(stats.iter().map(|stat| stat.score(harmonic, pivots.len())))?
+        .into_column())
 }
 
 mod disk;

@@ -5,8 +5,7 @@ use tg_backend::BetweennessStats;
 use tg_core::{DiskGraphCatalog, Error, Result, ResultBuffer, Workspace, WorkspaceBuffer};
 
 use crate::centrality::{
-    Distances, dependency, scale_betweenness_into, select_pivot_samples,
-    select_pivot_samples_in_workspace,
+    Distances, dependency, scale_betweenness_into, select_pivot_samples_in_workspace,
 };
 
 struct Search {
@@ -206,12 +205,12 @@ pub(crate) fn compute_closeness_or_harmonic_ooc_stream(
         ));
     }
     if n < 2 {
-        return Ok(vec![0.0; n]);
+        return Ok(ws.alloc_filled(n, 0.)?.into_column());
     }
-    let pivots = select_pivot_samples(n, k);
+    let pivots = select_pivot_samples_in_workspace(ws, n, k.unwrap_or(n).min(n))?;
     let sampled = pivots.len() < n;
     let mut search = Search::try_new(ws, n)?;
-    let mut stats = vec![Distances::default(); n];
+    let mut stats = ws.alloc_filled(n, Distances::default())?;
     for &src in &pivots {
         search.run(ws, catalog, src, sampled && catalog.directed, None)?;
         for &v in search.order.iter() {
@@ -220,5 +219,7 @@ pub(crate) fn compute_closeness_or_harmonic_ooc_stream(
         }
     }
     let count = if sampled { pivots.len() } else { n - 1 };
-    Ok(stats.iter().map(|s| s.score(harmonic, count)).collect())
+    Ok(ws
+        .collect(stats.iter().map(|s| s.score(harmonic, count)))?
+        .into_column())
 }

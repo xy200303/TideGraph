@@ -2,14 +2,14 @@
 //! The entry point never receives a loading mode, engine name or algorithm selector.
 use crate::Implementation;
 use serde::Serialize;
-use tg_core::{CsrGraph, DiskGraphCatalog, Error, Result};
+use tg_core::{CsrGraph, DiskGraphCatalog, Error, Result, ResultBuffer, WorkspaceLease};
 use tg_model::BackingKind;
 
 pub type ForestEdge = (u32, u32, f32);
 
-/// v2 requires the invoked solver to report its own identity. It projects every stored edge independently, ignores loops, and orders
+/// v3 transfers the admitted scratch to the implementation and requires the invoked solver to report its own identity. It projects every stored edge independently, ignores loops, and orders
 /// by f32::total_cmp and then canonical endpoints. Solvers return that order.
-pub const MST_CONTRACT_VERSION: u16 = 2;
+pub const MST_CONTRACT_VERSION: u16 = 3;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -36,7 +36,7 @@ impl std::str::FromStr for MstAlgorithm {
 pub struct MstRun {
     pub actual_algorithm: MstAlgorithm,
     pub actual_kernel: &'static str,
-    pub edges: Vec<ForestEdge>,
+    pub edges: ResultBuffer<ForestEdge>,
     /// Number of passes over the solver input, excluding any conversion.
     pub passes: usize,
     pub chunks_read: usize,
@@ -48,7 +48,7 @@ impl MstRun {
         Self {
             actual_algorithm,
             actual_kernel,
-            edges: Vec::new(),
+            edges: ResultBuffer::default(),
             passes: 0,
             chunks_read: 0,
         }
@@ -57,8 +57,8 @@ impl MstRun {
 
 #[derive(Clone, Copy)]
 pub enum MstEntry {
-    Csr(fn(&CsrGraph) -> Result<MstRun>),
-    Chunks(fn(&DiskGraphCatalog) -> Result<MstRun>),
+    Csr(fn(&CsrGraph, &mut WorkspaceLease) -> Result<MstRun>),
+    Chunks(fn(&DiskGraphCatalog, &mut WorkspaceLease) -> Result<MstRun>),
 }
 
 #[derive(Clone, Copy)]

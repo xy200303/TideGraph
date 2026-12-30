@@ -24,12 +24,13 @@ pub fn compute_propagate_cpu_rayon(
     graph: &CsrGraph,
     spec: &PropagateSpec,
 ) -> Result<PropagateResult> {
+    let ws = graph.workspace();
     let n = graph.num_nodes;
     let inputs = spec.graph_inputs(n, graph.timestamps_ms.is_some(), graph.directed)?;
     let channels = spec.channels.max(1);
     if n == 0 {
         return Ok(PropagateResult {
-            states: Vec::new(),
+            states: Default::default(),
             channels,
             iterations: 0,
             residual_l1: 0.0,
@@ -89,17 +90,15 @@ pub fn compute_propagate_cpu_rayon(
         .as_ref()
         .map_or(&[][..], |csc| csc.in_degrees.as_slice());
     let incoming = index.as_deref();
-    let out_wsums: Vec<f32> = (0..if inputs.out_weight_sum { n } else { 0 })
-        .into_par_iter()
-        .map(|u| {
-            let s = work_csr.indptr[u] as usize;
-            let e = work_csr.indptr[u + 1] as usize;
-            work_csr.weights[s..e].iter().copied().sum()
-        })
-        .collect();
+    let mut out_wsums = ws.alloc_filled(if inputs.out_weight_sum { n } else { 0 }, 0.0f32)?;
+    out_wsums.par_iter_mut().enumerate().for_each(|(u, sum)| {
+        let s = work_csr.indptr[u] as usize;
+        let e = work_csr.indptr[u + 1] as usize;
+        *sum = work_csr.weights[s..e].iter().copied().sum();
+    });
 
-    let mut cur_states = spec.init_state.clone();
-    let mut next_states = vec![0.0_f32; n * channels];
+    let mut cur_states = ws.copy(&spec.init_state)?;
+    let mut next_states = ws.alloc_filled(n * channels, 0.0_f32)?;
     let mut executed_iters = 0_u32;
     let mut residual = f32::MAX;
 
@@ -234,7 +233,7 @@ pub fn compute_propagate_cpu_rayon(
     }
 
     Ok(PropagateResult {
-        states: cur_states,
+        states: cur_states.into_column(),
         channels,
         iterations: executed_iters,
         residual_l1: residual,
@@ -246,12 +245,13 @@ pub fn compute_propagate_ooc_stream(
     catalog: &DiskGraphCatalog,
     spec: &PropagateSpec,
 ) -> Result<PropagateResult> {
+    let ws = catalog.workspace();
     let n = catalog.num_nodes;
     let inputs = spec.graph_inputs(n, catalog.has_timestamps, catalog.directed)?;
     let channels = spec.channels.max(1);
     if n == 0 {
         return Ok(PropagateResult {
-            states: Vec::new(),
+            states: Default::default(),
             channels,
             iterations: 0,
             residual_l1: 0.0,
@@ -288,9 +288,9 @@ pub fn compute_propagate_ooc_stream(
 
     // An edge-only message needs no statistics pass. For degree-dependent
     // programs a single streaming pass serves all requested vertex columns.
-    let mut out_degs = vec![0_u32; if inputs.out_degree { n } else { 0 }];
-    let mut in_degs = vec![0_u32; if inputs.in_degree { n } else { 0 }];
-    let mut out_wsums = vec![0.0_f32; if inputs.out_weight_sum { n } else { 0 }];
+    let mut out_degs = ws.alloc_filled(if inputs.out_degree { n } else { 0 }, 0_u32)?;
+    let mut in_degs = ws.alloc_filled(if inputs.in_degree { n } else { 0 }, 0_u32)?;
+    let mut out_wsums = ws.alloc_filled(if inputs.out_weight_sum { n } else { 0 }, 0.0_f32)?;
     if inputs.out_degree || inputs.in_degree || inputs.out_weight_sum {
         catalog.stream_chunks_ping_pong(|chunk| {
             for local_u in 0..chunk.num_nodes {
@@ -317,10 +317,10 @@ pub fn compute_propagate_ooc_stream(
         tg_backend::RuleWork::disk_pass();
     }
 
-    let mut cur_states = spec.init_state.clone();
-    let mut next_states = vec![0.0_f32; n * channels];
-    let mut acc_buf = vec![spec.reduce_op.identity(); n * channels];
-    let mut cnt_buf = vec![0_u32; n * channels];
+    let mut cur_states = ws.copy(&spec.init_state)?;
+    let mut next_states = ws.alloc_filled(n * channels, 0.0_f32)?;
+    let mut acc_buf = ws.alloc_filled(n * channels, spec.reduce_op.identity())?;
+    let mut cnt_buf = ws.alloc_filled(n * channels, 0_u32)?;
     let mut executed_iters = 0_u32;
     let mut residual = f32::MAX;
 
@@ -430,7 +430,7 @@ pub fn compute_propagate_ooc_stream(
     }
 
     Ok(PropagateResult {
-        states: cur_states,
+        states: cur_states.into_column(),
         channels,
         iterations: executed_iters,
         residual_l1: residual,

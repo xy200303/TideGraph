@@ -142,7 +142,7 @@ impl AnalyticsPlugin for LocalCpuAnalyticsPlugin {
 
     fn degree_centrality(&self, g: &GraphView<'_>, weighted: bool) -> Result<Vec<f32>> {
         g.dispatch(
-            |frag| Ok(compute_degree_centrality_cpu_rayon(&frag.csr, weighted)),
+            |frag| compute_degree_centrality_cpu_rayon(&frag.csr, weighted),
             |catalog| {
                 if weighted {
                     centrality::compute_weighted_degree_centrality_ooc_stream(catalog)

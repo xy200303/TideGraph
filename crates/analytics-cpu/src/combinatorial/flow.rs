@@ -9,6 +9,7 @@ use tg_core::{CsrGraph, Error, Result};
 
 /// Non-recursive Dinic's blocking-flow algorithm over a flat contiguous residual CSR.
 pub fn compute_max_flow_cpu(graph: &CsrGraph, source: u32, sink: u32) -> Result<MaxFlowResult> {
+    let ws = graph.workspace();
     let n = graph.num_nodes;
     if (source as usize) >= n || (sink as usize) >= n {
         return Err(Error::InvalidArgument(format!(
@@ -23,7 +24,7 @@ pub fn compute_max_flow_cpu(graph: &CsrGraph, source: u32, sink: u32) -> Result<
     }
 
     // Coalesce parallel edges and validate finite non-negative capacities:
-    let mut coalesced: Vec<(u32, u32, f64)> = Vec::with_capacity(graph.num_edges());
+    let mut coalesced = ws.with_capacity::<(u32, u32, f64)>(graph.num_edges())?;
     for u in 0..n {
         let s = graph.indptr[u] as usize;
         let e = graph.indptr[u + 1] as usize;
@@ -46,28 +47,28 @@ pub fn compute_max_flow_cpu(graph: &CsrGraph, source: u32, sink: u32) -> Result<
                 last.2 += w as f64;
             } else {
                 prev_v = Some(v);
-                coalesced.push((u_u32, v, w as f64));
+                coalesced.push((u_u32, v, w as f64))?;
             }
         }
     }
 
     // Build flat residual CSR (`2 * coalesced.len()` arcs):
-    let mut deg = vec![0_usize; n];
+    let mut deg = ws.alloc_filled(n, 0_usize)?;
     for &(u, v, _) in &coalesced {
         deg[u as usize] += 1;
         deg[v as usize] += 1;
     }
-    let mut res_indptr = vec![0_usize; n + 1];
+    let mut res_indptr = ws.alloc_filled(n + 1, 0_usize)?;
     for u in 0..n {
         res_indptr[u + 1] = res_indptr[u] + deg[u];
     }
     let total_arcs = res_indptr[n];
-    let mut res_to = vec![0_u32; total_arcs];
-    let mut res_rev = vec![0_usize; total_arcs];
-    let mut res_cap = vec![0.0_f64; total_arcs];
-    let mut cursor = res_indptr[..n].to_vec();
+    let mut res_to = ws.alloc_filled(total_arcs, 0_u32)?;
+    let mut res_rev = ws.alloc_filled(total_arcs, 0_usize)?;
+    let mut res_cap = ws.alloc_filled(total_arcs, 0.0_f64)?;
+    let mut cursor = ws.copy(&res_indptr[..n])?;
 
-    for (u, v, c) in coalesced {
+    for &(u, v, c) in &coalesced {
         let fwd_idx = cursor[u as usize];
         cursor[u as usize] += 1;
         let rev_idx = cursor[v as usize];
@@ -83,11 +84,11 @@ pub fn compute_max_flow_cpu(graph: &CsrGraph, source: u32, sink: u32) -> Result<
     }
 
     const CAP_EPS: f64 = 1e-12;
-    let mut level = vec![-1_i32; n];
-    let mut bfs_q = Vec::<u32>::with_capacity(n);
-    let mut cur_arc = vec![0_usize; n];
-    let mut path_nodes = Vec::<u32>::with_capacity(256.min(n));
-    let mut path_arcs = Vec::<usize>::with_capacity(256.min(n));
+    let mut level = ws.alloc_filled(n, -1_i32)?;
+    let mut bfs_q = ws.with_capacity::<u32>(n)?;
+    let mut cur_arc = ws.alloc_filled(n, 0_usize)?;
+    let mut path_nodes = ws.with_capacity::<u32>(256.min(n))?;
+    let mut path_arcs = ws.with_capacity::<usize>(256.min(n))?;
     let mut total_flow = 0.0_f64;
 
     loop {
@@ -95,7 +96,7 @@ pub fn compute_max_flow_cpu(graph: &CsrGraph, source: u32, sink: u32) -> Result<
         level.fill(-1);
         bfs_q.clear();
         level[source as usize] = 0;
-        bfs_q.push(source);
+        bfs_q.push(source)?;
         let mut head = 0_usize;
         while head < bfs_q.len() {
             let u = bfs_q[head] as usize;
@@ -109,7 +110,7 @@ pub fn compute_max_flow_cpu(graph: &CsrGraph, source: u32, sink: u32) -> Result<
                     let v = res_to[arc] as usize;
                     if level[v] < 0 {
                         level[v] = lu + 1;
-                        bfs_q.push(v as u32);
+                        bfs_q.push(v as u32)?;
                     }
                 }
             }
@@ -123,7 +124,7 @@ pub fn compute_max_flow_cpu(graph: &CsrGraph, source: u32, sink: u32) -> Result<
         cur_arc.copy_from_slice(&res_indptr[..n]);
         path_nodes.clear();
         path_arcs.clear();
-        path_nodes.push(source);
+        path_nodes.push(source)?;
 
         while let Some(&u_u32) = path_nodes.last() {
             if u_u32 == sink {
@@ -156,8 +157,8 @@ pub fn compute_max_flow_cpu(graph: &CsrGraph, source: u32, sink: u32) -> Result<
                 let v_u32 = res_to[arc];
                 let v = v_u32 as usize;
                 if res_cap[arc] > CAP_EPS && level[v] == level[u] + 1 {
-                    path_nodes.push(v_u32);
-                    path_arcs.push(arc);
+                    path_nodes.push(v_u32)?;
+                    path_arcs.push(arc)?;
                     advanced = true;
                     break;
                 }
@@ -177,7 +178,7 @@ pub fn compute_max_flow_cpu(graph: &CsrGraph, source: u32, sink: u32) -> Result<
         }
     }
 
-    let source_partition: Vec<bool> = level.into_iter().map(|l| l >= 0).collect();
+    let source_partition = ws.collect(level.iter().map(|&l| l >= 0))?.into_column();
     Ok(MaxFlowResult {
         max_flow: total_flow,
         source_partition,
