@@ -137,6 +137,7 @@ pub fn compute_implicit_ppr_with_stats(
 
         if let Some(hook) = all_reduce_hook.as_deref_mut() {
             hook(entity_z.as_mut_slice())?;
+            ws.check_cancelled()?;
         }
 
         let restart_base = 1.0 - alpha;
@@ -215,6 +216,7 @@ pub fn compute_implicit_ppr_with_stats(
     drop(next_x);
     drop(seed_vec);
 
+    ws.check_cancelled()?;
     Ok((
         ImplicitPprResult {
             node_scores: cur_x.into_result()?,

@@ -399,10 +399,9 @@ pub trait AnalyticsPlugin: Send + Sync + 'static {
                 "custom all_reduce_hook is not supported on this backend",
             ));
         }
-        Ok((
-            self.implicit_ppr(features, seeds, alpha, max_iters, tol_l1)?,
-            ImplicitPprStats::default(),
-        ))
+        let result = self.implicit_ppr(features, seeds, alpha, max_iters, tol_l1)?;
+        cancel.check()?;
+        Ok((result, ImplicitPprStats::default()))
     }
 
     fn hits(&self, g: &GraphView<'_>, max_iters: u32, tol: f32) -> Result<HitsResult> {
