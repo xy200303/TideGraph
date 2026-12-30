@@ -224,21 +224,7 @@ impl AnalyticsPlugin for LocalCpuAnalyticsPlugin {
                 compute_betweenness_centrality_cpu_with_stats(&frag.csr, &ws, k_samples, normalized)
             },
             |catalog| {
-                let scores =
-                    compute_betweenness_centrality_ooc_stream(catalog, &ws, k_samples, normalized)?;
-                let n = catalog.num_nodes;
-                let pivots_evaluated = match k_samples {
-                    None => n,
-                    Some(k) => centrality::select_pivot_samples(n, Some(k)).len(),
-                };
-                Ok((
-                    scores,
-                    BetweennessStats {
-                        pivots_evaluated,
-                        slots_initialized: usize::from(n > 0),
-                        max_live_slots: usize::from(n > 0),
-                    },
-                ))
+                compute_betweenness_centrality_ooc_stream(catalog, &ws, k_samples, normalized)
             },
         )
     }
@@ -269,7 +255,7 @@ impl AnalyticsPlugin for LocalCpuAnalyticsPlugin {
         source: u32,
         target: u32,
         heuristic: &mut dyn FnMut(u32) -> f32,
-    ) -> Result<Option<(f32, Vec<u32>)>> {
+    ) -> Result<Option<(f32, tg_core::ResultBuffer<u32>)>> {
         g.with_csr_workspace("cpu", AnalyticsOp::Astar.as_str(), |csr, ws| {
             compute_astar_cpu(csr, ws, source, target, heuristic)
         })

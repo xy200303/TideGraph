@@ -94,6 +94,31 @@ impl Workspace {
         PriorityQueue::new(&self.budget)
     }
 
+    /// Allocate optional scratch only from spare capacity. A refused allocation
+    /// releases the lease and allows the algorithm to run without this optimization.
+    pub fn try_alloc_spare<T: Copy>(
+        &self,
+        len: usize,
+        value: T,
+    ) -> Result<Option<WorkspaceBuffer<T>>> {
+        let bytes = len
+            .checked_mul(size_of::<T>())
+            .filter(|&n| n <= isize::MAX as usize)
+            .ok_or_else(overflow)?;
+        let Some(mut lease) = self.try_lease_spare_bytes(bytes)? else {
+            return Ok(None);
+        };
+        let Some(mut buf) = lease.try_buffer(len)? else {
+            return Ok(None);
+        };
+        while buf.len() < len {
+            self.check_cancelled()?;
+            let end = buf.len().saturating_add(64 * PAGE_NODES).min(len);
+            buf.resize(end, value)?;
+        }
+        Ok(Some(buf))
+    }
+
     /// Acquire a scoped host-byte reservation for bounded decode or I/O windows without
     /// allocating a duplicate scratch `Vec`.
     pub fn lease_bytes(&self, bytes: usize) -> Result<WorkspaceLease> {
@@ -115,91 +140,49 @@ impl Workspace {
             Err(err) => Err(err),
         }
     }
-
-    /// Try to allocate and initialize `len` elements using only currently available spare host
-    /// headroom, returning `Ok(None)` without evicting clean caches when headroom is insufficient.
-    pub fn try_alloc_spare<T: Copy>(
-        &self,
-        len: usize,
-        value: T,
-    ) -> Result<Option<WorkspaceBuffer<T>>> {
-        self.cancellation.check()?;
-        let width = size_of::<T>();
-        if len == 0 || width == 0 {
-            let mut buf = self.buffer::<T>()?;
-            if len > 0 {
-                buf.values
-                    .try_reserve_exact(len)
-                    .map_err(|e| Error::Runtime(format!("workspace allocation failed: {e}")))?;
-                buf.values.resize(len, value);
-                buf.growths = 1;
-            }
-            return Ok(Some(buf));
-        }
-        let max_elems = (isize::MAX as usize) / width;
-        if len > max_elems {
-            return Err(overflow());
-        }
-        let bytes = len.checked_mul(width).ok_or_else(overflow)?;
-        let mut quota = self.budget.reserve(&[])?;
-        match quota.grow_spare(&[(Resource::Host, bytes)], Headroom::measure_host) {
-            Ok(()) => {}
-            Err(Error::BudgetExceeded { .. }) => return Ok(None),
-            Err(err) => return Err(err),
-        }
-        let mut values = Vec::new();
-        if let Err(err) = values.try_reserve_exact(len) {
-            quota.shrink_host_to(0)?;
-            return Err(Error::Runtime(format!(
-                "workspace allocation failed: {err}"
-            )));
-        }
-        let actual_bytes = values.capacity().checked_mul(width).ok_or_else(overflow)?;
-        if actual_bytes <= bytes {
-            quota.shrink_host_to(actual_bytes)?;
-        } else {
-            let delta = actual_bytes - bytes;
-            if quota
-                .grow_spare(&[(Resource::Host, delta)], Headroom::measure_host)
-                .is_err()
-            {
-                drop(values);
-                quota.shrink_host_to(0)?;
-                return Ok(None);
-            }
-        }
-        while values.len() < len {
-            self.cancellation.check()?;
-            let next = values.len().saturating_add(64 * PAGE_NODES).min(len);
-            values.resize(next, value);
-        }
-        Ok(Some(WorkspaceBuffer {
-            values,
-            quota,
-            growths: 1,
-        }))
-    }
-
-    /// Admit and attach a [`crate::Resident`] import quota matching `csr.estimated_heap_bytes()`
-    /// on this workspace's budget so the returned [`crate::CsrGraph`] owns its live memory quota.
-    pub fn retain_csr(&self, csr: crate::CsrGraph) -> Result<crate::CsrGraph> {
-        self.cancellation.check()?;
-        let bytes = csr.estimated_heap_bytes();
-        let quota = self
-            .budget
-            .reserve_measured(&[(Resource::Host, bytes)], Headroom::measure_host)?;
-        csr.retain_import_quota(quota)
-    }
 }
 
 /// Scoped host-byte reservation for bounded decode or I/O windows managed by [`Workspace`]
 /// without allocating a duplicate scratch `Vec`.
 #[derive(Debug)]
 pub struct WorkspaceLease {
-    quota: Reservation,
+    pub(super) quota: Reservation,
 }
 
 impl WorkspaceLease {
+    /// Carve a typed buffer from an already admitted group. Allocation refusal
+    /// leaves the lease untouched, so an optional group can be dropped as a unit.
+    pub fn try_buffer<T>(&mut self, capacity: usize) -> Result<Option<WorkspaceBuffer<T>>> {
+        let width = size_of::<T>();
+        let bytes = capacity
+            .checked_mul(width)
+            .filter(|&n| n <= isize::MAX as usize)
+            .ok_or_else(overflow)?;
+        if bytes > self.reserved_bytes() {
+            return Err(Error::InvalidArgument(
+                "buffer exceeds workspace lease".into(),
+            ));
+        }
+        let mut values = Vec::new();
+        if values.try_reserve_exact(capacity).is_err() {
+            return Ok(None);
+        }
+        let actual = values.capacity().checked_mul(width).ok_or_else(overflow)?;
+        if actual > self.reserved_bytes() {
+            return Ok(None);
+        }
+        let quota = if actual == 0 {
+            self.quota.budget().reserve(&[])?
+        } else {
+            self.quota.split(Resource::Host, actual)?
+        };
+        Ok(Some(WorkspaceBuffer {
+            values,
+            quota,
+            growths: usize::from(actual > 0),
+        }))
+    }
+
     /// Host bytes currently held by this lease.
     #[inline]
     pub fn reserved_bytes(&self) -> usize {
@@ -297,28 +280,36 @@ impl<T> WorkspaceBuffer<T> {
         Ok(())
     }
 
-    /// Release unused spare capacity back to the OS allocator first, then return freed bytes to
-    /// [`ResourceBudget`].
+    /// Best-effort compaction. A full handoff never needs a second allocation.
+    /// Keep the original buffer if there is no spare space for a smaller one.
     pub fn shrink_to_fit(&mut self) -> Result<()> {
         let width = size_of::<T>();
         if width == 0 || self.values.capacity() == self.values.len() {
             return Ok(());
         }
         if self.values.is_empty() {
-            self.values = Vec::new();
-            self.quota.shrink_host_to(0)?;
+            return self.release();
+        }
+        let len = self.values.len();
+        let bytes = len.checked_mul(width).ok_or_else(overflow)?;
+        let before = self.reserved_bytes();
+        match self
+            .quota
+            .grow_spare(&[(Resource::Host, bytes)], Headroom::measure_host)
+        {
+            Err(Error::BudgetExceeded { .. }) => return Ok(()),
+            Err(err) => return Err(err),
+            Ok(()) => {}
+        }
+        let mut compact = Vec::new();
+        if compact.try_reserve_exact(len).is_err() || compact.capacity() != len {
+            drop(compact);
+            self.quota.shrink_host_to(before)?;
             return Ok(());
         }
-        self.values.shrink_to_fit();
-        let actual_bytes = self
-            .values
-            .capacity()
-            .checked_mul(width)
-            .ok_or_else(overflow)?;
-        let held = self.quota.held_bytes(Resource::Host);
-        if actual_bytes <= held {
-            self.quota.shrink_host_to(actual_bytes)?;
-        }
+        compact.append(&mut self.values);
+        self.values = compact;
+        self.quota.shrink_host_to(bytes)?;
         Ok(())
     }
 
@@ -359,80 +350,26 @@ impl<T> WorkspaceBuffer<T> {
         }
 
         let old_cap = self.values.capacity();
-        let previous_held = self.quota.held_bytes(Resource::Host);
-        let minimum_bytes = required_elems.checked_mul(width).ok_or_else(overflow)?;
-
-        let mut admitted_elems = required_elems;
-        let mut admitted = false;
-        if geometric {
-            let goal_elems = if old_cap == 0 {
-                required_elems.max(16).min(max_elems)
+        let preferred = if geometric {
+            if old_cap == 0 {
+                16.min(max_elems)
             } else {
                 old_cap.saturating_mul(2).min(max_elems)
-            };
-            if goal_elems > required_elems
-                && let Some(goal_bytes) = goal_elems.checked_mul(width)
-            {
-                match self
-                    .quota
-                    .grow_spare(&[(Resource::Host, goal_bytes)], Headroom::measure_host)
-                {
-                    Ok(()) => {
-                        admitted_elems = goal_elems;
-                        admitted = true;
-                    }
-                    Err(Error::BudgetExceeded { .. }) => {}
-                    Err(err) => return Err(err),
-                }
             }
-        }
-        if !admitted {
-            self.quota
-                .grow_measured(&[(Resource::Host, minimum_bytes)], Headroom::measure_host)?;
-        }
-
-        let extra_to_reserve = admitted_elems - self.values.len();
-        if let Err(err) = self.values.try_reserve_exact(extra_to_reserve) {
-            self.quota.shrink_host_to(previous_held)?;
-            return Err(Error::Runtime(format!(
-                "workspace allocation failed: {err}"
-            )));
-        }
-
-        let mut actual_bytes = self
-            .values
-            .capacity()
-            .checked_mul(width)
-            .ok_or_else(overflow)?;
-        let current_held = self.quota.held_bytes(Resource::Host);
-        if actual_bytes <= current_held {
-            self.quota.shrink_host_to(actual_bytes)?;
         } else {
-            let delta = actual_bytes - current_held;
-            if let Err(err) = self
-                .quota
-                .grow_measured(&[(Resource::Host, delta)], Headroom::measure_host)
-            {
-                if self.values.is_empty() {
-                    self.values = Vec::new();
-                    self.quota.shrink_host_to(0)?;
-                    return Err(err);
-                }
-                self.values.shrink_to(admitted_elems);
-                actual_bytes = self
-                    .values
-                    .capacity()
-                    .checked_mul(width)
-                    .ok_or_else(overflow)?;
-                if actual_bytes <= current_held {
-                    self.quota.shrink_host_to(actual_bytes)?;
-                } else {
-                    let rem = actual_bytes - current_held;
-                    self.quota
-                        .grow_measured(&[(Resource::Host, rem)], Headroom::measure_host)?;
-                }
-            }
-        }
+            required_elems
+        };
+        let values = &mut self.values;
+        super::growth::reserve(
+            &mut self.quota,
+            width,
+            required_elems,
+            preferred,
+            |target| {
+                values.try_reserve_exact(target - values.len())?;
+                Ok(values.capacity())
+            },
+        )?;
         self.growths += 1;
         Ok(())
     }
@@ -455,10 +392,9 @@ impl<T: Copy> WorkspaceBuffer<T> {
         Ok(())
     }
 
-    /// Trim any unused spare capacity and transfer ownership + host reservation into a
-    /// [`ResultBuffer`] without releasing and re-reserving quota.
-    pub fn into_result(mut self) -> Result<ResultBuffer<T>> {
-        self.shrink_to_fit()?;
+    /// Move the allocation and its entire capacity grant together. Consumers
+    /// may hold a short slice of a larger buffer, including through Arrow.
+    pub fn into_result(self) -> Result<ResultBuffer<T>> {
         self.quota.into_buffer(self.values)
     }
 }

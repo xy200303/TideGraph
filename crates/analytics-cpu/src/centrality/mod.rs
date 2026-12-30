@@ -139,17 +139,55 @@ struct BrandesSlot {
 }
 
 impl BrandesSlot {
-    fn try_new(ws: &Workspace, n: usize) -> Result<Self> {
-        Ok(Self {
-            order: ws.with_capacity::<u32>(n)?,
-            dist: ws.alloc_filled::<i32>(n, -1)?,
-            sigma: ws.alloc_filled::<f64>(n, 0.0)?,
-            delta: ws.alloc_filled::<f64>(n, 0.0)?,
-            accum: ws.alloc_filled::<f64>(n, 0.0)?,
-        })
+    fn try_new(ws: &Workspace, n: usize, optional: bool) -> Result<Option<Self>> {
+        let width = size_of::<u32>() + size_of::<i32>() + 3 * size_of::<f64>();
+        let bytes = n
+            .checked_mul(width)
+            .ok_or_else(|| Error::InvalidArgument("Brandes slot size overflow".into()))?;
+        let mut lease = if optional {
+            let Some(spare) = ws.try_lease_spare_bytes(bytes)? else {
+                return Ok(None);
+            };
+            spare
+        } else {
+            ws.lease_bytes(bytes)?
+        };
+        let Some(order) = lease.try_buffer(n)? else {
+            return Ok(None);
+        };
+        let Some(mut dist) = lease.try_buffer(n)? else {
+            return Ok(None);
+        };
+        let Some(mut sigma) = lease.try_buffer(n)? else {
+            return Ok(None);
+        };
+        let Some(mut delta) = lease.try_buffer(n)? else {
+            return Ok(None);
+        };
+        let Some(mut accum) = lease.try_buffer(n)? else {
+            return Ok(None);
+        };
+        while dist.len() < n {
+            ws.check_cancelled()?;
+            let end = dist
+                .len()
+                .saturating_add(64 * tg_core::workspace::PAGE_NODES)
+                .min(n);
+            dist.resize(end, -1)?;
+            sigma.resize(end, 0.0)?;
+            delta.resize(end, 0.0)?;
+            accum.resize(end, 0.0)?;
+        }
+        Ok(Some(Self {
+            order,
+            dist,
+            sigma,
+            delta,
+            accum,
+        }))
     }
 
-    fn run_pivot(&mut self, graph: &CsrGraph, src_u32: u32) {
+    fn run_pivot(&mut self, graph: &CsrGraph, src_u32: u32) -> Result<()> {
         let s = src_u32 as usize;
         self.order.clear();
         let dist = self.dist.as_mut_slice();
@@ -159,7 +197,7 @@ impl BrandesSlot {
 
         sigma[s] = 1.0;
         dist[s] = 0;
-        let _ = self.order.push(src_u32);
+        self.order.push(src_u32)?;
 
         let mut head = 0_usize;
         while head < self.order.len() {
@@ -174,7 +212,7 @@ impl BrandesSlot {
                 let w = w_u32 as usize;
                 if dist[w] < 0 {
                     dist[w] = dv + 1;
-                    let _ = self.order.push(w_u32);
+                    self.order.push(w_u32)?;
                 }
                 if dist[w] == dv + 1 {
                     sigma[w] += sv;
@@ -199,6 +237,7 @@ impl BrandesSlot {
             sigma[w] = 0.0;
             delta[w] = 0.0;
         }
+        Ok(())
     }
 }
 
@@ -258,15 +297,18 @@ pub fn compute_betweenness_centrality_cpu_with_stats(
     };
 
     let desired_slots = rayon::current_num_threads().max(1).min(pivot_count.max(1));
-    let first_slot = BrandesSlot::try_new(ws, n)?;
-    let mut slots = Vec::with_capacity(desired_slots);
+    let first_slot = BrandesSlot::try_new(ws, n, false)?
+        .ok_or_else(|| Error::Runtime("Brandes slot allocation failed".into()))?;
+    let mut slots = Vec::new();
+    slots
+        .try_reserve_exact(desired_slots)
+        .map_err(|err| Error::Runtime(format!("Brandes slot list allocation failed: {err}")))?;
     slots.push(first_slot);
     while slots.len() < desired_slots {
-        match BrandesSlot::try_new(ws, n) {
-            Ok(slot) => slots.push(slot),
-            Err(Error::BudgetExceeded { .. }) => break,
-            Err(err) => return Err(err),
-        }
+        let Some(slot) = BrandesSlot::try_new(ws, n, true)? else {
+            break;
+        };
+        slots.push(slot);
     }
     let slot_count = slots.len();
 
@@ -274,7 +316,7 @@ pub fn compute_betweenness_centrality_cpu_with_stats(
         let slot = &mut slots[0];
         for idx in 0..pivot_count {
             ws.check_cancelled()?;
-            slot.run_pivot(graph, pivot_at(idx));
+            slot.run_pivot(graph, pivot_at(idx))?;
         }
     } else {
         let next_idx = AtomicUsize::new(0);
@@ -285,7 +327,7 @@ pub fn compute_betweenness_centrality_cpu_with_stats(
                 if idx >= pivot_count {
                     break;
                 }
-                slot.run_pivot(graph, pivot_at(idx));
+                slot.run_pivot(graph, pivot_at(idx))?;
             }
             Ok(())
         })?;

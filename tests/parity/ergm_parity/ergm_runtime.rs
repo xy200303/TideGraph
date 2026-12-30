@@ -66,7 +66,16 @@ fn plan_and_execution_records_track_requested_and_actual_methods_and_kernels() -
     assert_eq!(budget.usage(Resource::Host)?.reserved_bytes, base);
 
     // 2. Exact MPLE vs Sampled MPLE vs MCMC-MLE provenance.
+    let earlier = budget.reserve(&[(Resource::Host, 1 << 20)])?;
+    drop(earlier);
     let exact_out = graph.ergm_fit_with(&exact_opts, ErgmOptions::new())?;
+    assert_eq!(
+        exact_out.execution.budget_lifetime_host_peak_bytes,
+        base + (1 << 20)
+    );
+    let json = exact_out.execution.to_json()?;
+    assert!(json.contains("budget_lifetime_host_peak_bytes"));
+    assert!(!json.contains("peak_reserved_bytes"));
     assert_eq!(
         exact_out.execution.plan.requested_method,
         Some(ErgmMethod::Mple)

@@ -1,6 +1,7 @@
 //! Disk-only CPU kernels. Vertex state is reused across pivots. The input
 //! remains partitioned, including during the reverse pass of Brandes.
 
+use tg_backend::BetweennessStats;
 use tg_core::{DiskGraphCatalog, Error, Result, ResultBuffer, Workspace, WorkspaceBuffer};
 
 use crate::centrality::{
@@ -113,11 +114,18 @@ pub(crate) fn compute_betweenness_centrality_ooc_stream(
     ws: &Workspace,
     k: Option<usize>,
     normalized: bool,
-) -> Result<ResultBuffer<f32>> {
+) -> Result<(ResultBuffer<f32>, BetweennessStats)> {
     ws.check_cancelled()?;
     let n = catalog.num_nodes;
     if n == 0 {
-        return Ok(ResultBuffer::default());
+        return Ok((
+            ResultBuffer::default(),
+            BetweennessStats {
+                pivots_evaluated: 0,
+                slots_initialized: 0,
+                max_live_slots: 0,
+            },
+        ));
     }
     if k == Some(0) {
         return Err(Error::InvalidArgument(
@@ -174,7 +182,14 @@ pub(crate) fn compute_betweenness_centrality_ooc_stream(
         normalized,
     );
     drop((total, delta, sigma, search, sampled_pivots));
-    out_scores.into_result()
+    Ok((
+        out_scores.into_result()?,
+        BetweennessStats {
+            pivots_evaluated: pivot_count,
+            slots_initialized: 1,
+            max_live_slots: 1,
+        },
+    ))
 }
 
 pub(crate) fn compute_closeness_or_harmonic_ooc_stream(

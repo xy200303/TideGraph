@@ -1,21 +1,15 @@
 use super::observation::{SimpleErgmGraph, sorted_intersect_count};
 use super::rng::FastRng;
 use super::terms::PreparedTerm;
-use ahash::AHashMap;
-use tg_core::{CsrGraph, Error, Result, Workspace, WorkspaceBuffer};
+use tg_core::{Error, Result, Workspace, WorkspaceBuffer, workspace::WorkspaceRows};
 
 pub(super) struct DynamicErgmGraph {
     pub(super) num_nodes: usize,
     pub(super) directed: bool,
-    pub(super) out_nbrs: Vec<Vec<u32>>,
-    pub(super) in_nbrs: Vec<Vec<u32>>,
+    pub(super) out_nbrs: WorkspaceRows,
+    pub(super) in_nbrs: WorkspaceRows,
     /// Active canonical edges (`u < v` if undirected, `u != v` if directed) for $O(1)$ random edge draw.
     pub(super) active_edges: WorkspaceBuffer<(u32, u32)>,
-    pub(super) edge_index: AHashMap<(u32, u32), usize>,
-    /// Tracks `Vec<u32>` per-vertex row header storage under `Workspace`.
-    _row_headers_guard: WorkspaceBuffer<[usize; 3]>,
-    /// Tracks per-edge neighbor-list + hash-table slot footprint (`32 B` per admitted edge slot).
-    edge_aux_guard: WorkspaceBuffer<[u8; 32]>,
 }
 
 impl DynamicErgmGraph {
@@ -26,44 +20,26 @@ impl DynamicErgmGraph {
         initial_edge_cap: usize,
     ) -> Result<Self> {
         ws.check_cancelled()?;
-        let header_rows = if directed {
-            num_nodes.saturating_mul(2)
+        let entries = if directed {
+            initial_edge_cap
         } else {
-            num_nodes
+            initial_edge_cap
+                .checked_mul(2)
+                .ok_or_else(|| Error::InvalidArgument("ERGM edge count overflow".into()))?
         };
-        let row_headers_guard = ws.with_capacity::<[usize; 3]>(header_rows)?;
-        let mut active_edges = ws.buffer::<(u32, u32)>()?;
-        let mut edge_aux_guard = ws.buffer::<[u8; 32]>()?;
-        let mut edge_index = AHashMap::new();
-        if initial_edge_cap > 0 {
-            active_edges.try_reserve_exact(initial_edge_cap)?;
-            let admitted = active_edges.capacity();
-            edge_aux_guard.try_reserve_exact(admitted)?;
-            edge_index
-                .try_reserve(admitted)
-                .map_err(|e| Error::Runtime(format!("workspace allocation failed: {e}")))?;
-        }
-        let mut out_nbrs = Vec::new();
-        out_nbrs
-            .try_reserve_exact(num_nodes)
-            .map_err(|e| Error::Runtime(format!("workspace allocation failed: {e}")))?;
-        out_nbrs.resize_with(num_nodes, Vec::new);
-        let mut in_nbrs = Vec::new();
-        if directed {
-            in_nbrs
-                .try_reserve_exact(num_nodes)
-                .map_err(|e| Error::Runtime(format!("workspace allocation failed: {e}")))?;
-            in_nbrs.resize_with(num_nodes, Vec::new);
-        }
+        let out_nbrs = ws.adjacency_rows(num_nodes, entries)?;
+        let in_nbrs = if directed {
+            ws.adjacency_rows(num_nodes, entries)?
+        } else {
+            ws.adjacency_rows(0, 0)?
+        };
+        let active_edges = ws.with_capacity(initial_edge_cap)?;
         Ok(Self {
             num_nodes,
             directed,
             out_nbrs,
             in_nbrs,
             active_edges,
-            edge_index,
-            _row_headers_guard: row_headers_guard,
-            edge_aux_guard,
         })
     }
 
@@ -73,17 +49,9 @@ impl DynamicErgmGraph {
             if (u & 4095) == 0 {
                 ws.check_cancelled()?;
             }
-            let out_slice = g.out_nbrs(u);
-            dyn_g.out_nbrs[u]
-                .try_reserve_exact(out_slice.len())
-                .map_err(|e| Error::Runtime(format!("workspace allocation failed: {e}")))?;
-            dyn_g.out_nbrs[u].extend_from_slice(out_slice);
+            dyn_g.out_nbrs.extend(u, g.out_nbrs(u))?;
             if g.directed {
-                let in_slice = g.in_nbrs(u);
-                dyn_g.in_nbrs[u]
-                    .try_reserve_exact(in_slice.len())
-                    .map_err(|e| Error::Runtime(format!("workspace allocation failed: {e}")))?;
-                dyn_g.in_nbrs[u].extend_from_slice(in_slice);
+                dyn_g.in_nbrs.extend(u, g.in_nbrs(u))?;
             }
         }
         for (idx, &(u, v)) in g.pos_edges.iter().enumerate() {
@@ -91,7 +59,6 @@ impl DynamicErgmGraph {
                 ws.check_cancelled()?;
             }
             dyn_g.active_edges.push((u, v))?;
-            dyn_g.edge_index.insert((u, v), idx);
         }
         Ok(dyn_g)
     }
@@ -169,34 +136,7 @@ impl DynamicErgmGraph {
 
     #[inline]
     fn has_canonical_edge(&self, u: u32, v: u32) -> bool {
-        self.edge_index.contains_key(&(u, v))
-    }
-
-    #[inline]
-    fn ensure_edge_capacity(&mut self, needed_total: usize) -> Result<()> {
-        if needed_total <= self.active_edges.capacity()
-            && needed_total <= self.edge_aux_guard.capacity()
-        {
-            return Ok(());
-        }
-        let extra = needed_total.saturating_sub(self.active_edges.len());
-        self.active_edges.try_reserve(extra)?;
-        let target_cap = self.active_edges.capacity();
-        if target_cap > self.edge_aux_guard.capacity() {
-            let aux_extra = target_cap - self.edge_aux_guard.len();
-            if let Err(err) = self.edge_aux_guard.try_reserve_exact(aux_extra) {
-                let _ = self.active_edges.shrink_to_fit();
-                return Err(err);
-            }
-        }
-        let map_extra = target_cap.saturating_sub(self.edge_index.len());
-        if let Err(err) = self.edge_index.try_reserve(map_extra) {
-            let _ = self.active_edges.shrink_to_fit();
-            return Err(Error::Runtime(format!(
-                "workspace allocation failed: {err}"
-            )));
-        }
-        Ok(())
+        self.has_dir_edge(u as usize, v as usize)
     }
 
     /// Release excess per-chain edge capacity back to `Workspace` at draw/batch boundaries
@@ -205,113 +145,65 @@ impl DynamicErgmGraph {
         let live = self.active_edges.len();
         if self.active_edges.capacity() > live.max(32).saturating_mul(4) {
             self.active_edges.shrink_to_fit()?;
-            self.edge_index.shrink_to(self.active_edges.capacity());
-            self.edge_aux_guard.release()?;
-            if self.active_edges.capacity() > 0 {
-                self.edge_aux_guard
-                    .try_reserve_exact(self.active_edges.capacity())?;
-            }
         }
-        Ok(())
+        self.out_nbrs.trim_spare()?;
+        self.in_nbrs.trim_spare()
     }
 
     fn insert_canonical_edge(&mut self, u: u32, v: u32) -> Result<()> {
-        if self.edge_index.contains_key(&(u, v)) {
-            return Ok(());
-        }
-        self.ensure_edge_capacity(self.active_edges.len() + 1)?;
         let ui = u as usize;
         let vi = v as usize;
-        self.out_nbrs[ui]
-            .try_reserve(1)
-            .map_err(|e| Error::Runtime(format!("workspace allocation failed: {e}")))?;
-        if self.directed {
-            self.in_nbrs[vi]
-                .try_reserve(1)
-                .map_err(|e| Error::Runtime(format!("workspace allocation failed: {e}")))?;
+        let Err(forward) = self.out_nbrs[ui].binary_search(&v) else {
+            return Ok(());
+        };
+        let reverse = if self.directed {
+            &self.in_nbrs[vi]
         } else {
-            self.out_nbrs[vi]
-                .try_reserve(1)
-                .map_err(|e| Error::Runtime(format!("workspace allocation failed: {e}")))?;
-        }
-
-        let idx = self.active_edges.len();
-        self.active_edges.push((u, v))?;
-        self.edge_index.insert((u, v), idx);
-
-        if let Err(pos) = self.out_nbrs[ui].binary_search(&v) {
-            self.out_nbrs[ui].insert(pos, v);
-        }
+            &self.out_nbrs[vi]
+        };
+        let Err(backward) = reverse.binary_search(&u) else {
+            return Err(Error::Internal("inconsistent ERGM adjacency".into()));
+        };
+        // No logical mutation until all three capacities have been acquired.
+        self.active_edges.try_reserve(1)?;
+        self.out_nbrs.prepare_insert(ui)?;
         if self.directed {
-            if let Err(pos) = self.in_nbrs[vi].binary_search(&u) {
-                self.in_nbrs[vi].insert(pos, u);
-            }
-        } else if let Err(pos) = self.out_nbrs[vi].binary_search(&u) {
-            self.out_nbrs[vi].insert(pos, u);
+            self.in_nbrs.prepare_insert(vi)?;
+        } else {
+            self.out_nbrs.prepare_insert(vi)?;
+        }
+        self.active_edges.push((u, v))?;
+        self.out_nbrs.insert_reserved(ui, forward, v)?;
+        if self.directed {
+            self.in_nbrs.insert_reserved(vi, backward, u)?;
+        } else {
+            self.out_nbrs.insert_reserved(vi, backward, u)?;
         }
         Ok(())
     }
 
-    fn remove_canonical_edge(&mut self, u: u32, v: u32) {
-        let Some(idx) = self.edge_index.remove(&(u, v)) else {
-            return;
-        };
+    // TNT samples an active edge by position, so removal needs no additional hash index.
+    fn remove_canonical_edge(&mut self, idx: usize) {
+        let (u, v) = self.active_edges[idx];
         let last_idx = self.active_edges.len() - 1;
         if idx != last_idx {
             let moved = self.active_edges[last_idx];
             self.active_edges[idx] = moved;
-            self.edge_index.insert(moved, idx);
         }
         self.active_edges.truncate(last_idx);
 
         let ui = u as usize;
         let vi = v as usize;
         if let Ok(pos) = self.out_nbrs[ui].binary_search(&v) {
-            self.out_nbrs[ui].remove(pos);
+            self.out_nbrs.remove(ui, pos);
         }
         if self.directed {
             if let Ok(pos) = self.in_nbrs[vi].binary_search(&u) {
-                self.in_nbrs[vi].remove(pos);
+                self.in_nbrs.remove(vi, pos);
             }
         } else if let Ok(pos) = self.out_nbrs[vi].binary_search(&u) {
-            self.out_nbrs[vi].remove(pos);
+            self.out_nbrs.remove(vi, pos);
         }
-    }
-
-    pub(super) fn to_csr(
-        &self,
-        ws: &Workspace,
-        node_names: Option<Vec<String>>,
-        node_types: Option<Vec<u16>>,
-    ) -> Result<CsrGraph> {
-        ws.check_cancelled()?;
-        let n = self.num_nodes;
-        let mut indptr = Vec::new();
-        indptr
-            .try_reserve_exact(n + 1)
-            .map_err(|e| Error::Runtime(format!("workspace allocation failed: {e}")))?;
-        indptr.push(0_i64);
-        let total_slots: usize = self.out_nbrs.iter().map(Vec::len).sum();
-        let mut indices = Vec::new();
-        indices
-            .try_reserve_exact(total_slots)
-            .map_err(|e| Error::Runtime(format!("workspace allocation failed: {e}")))?;
-        for (u, row) in self.out_nbrs.iter().enumerate() {
-            if (u & 4095) == 0 {
-                ws.check_cancelled()?;
-            }
-            indices.extend_from_slice(row);
-            indptr.push(indices.len() as i64);
-        }
-        let mut weights = Vec::new();
-        weights
-            .try_reserve_exact(indices.len())
-            .map_err(|e| Error::Runtime(format!("workspace allocation failed: {e}")))?;
-        weights.resize(indices.len(), 1.0_f32);
-        let mut csr = CsrGraph::new_with_direction(n, indptr, indices, weights, self.directed)?;
-        csr.node_names = node_names;
-        csr.node_types = node_types;
-        ws.retain_csr(csr)
     }
 
     /// Evaluate full sufficient statistics $g(y)$ from scratch (used at chain start).
@@ -707,7 +599,7 @@ impl DynamicErgmGraph {
                 let hastings = (p_add_rev * (m as f64)) / (p_del * ((d_total - m + 1) as f64));
                 let log_acc = -dot + hastings.ln();
                 if log_acc >= 0.0 || rng.next_f64().ln() < log_acc {
-                    self.remove_canonical_edge(u, v);
+                    self.remove_canonical_edge(pick_idx);
                     for k in 0..p {
                         cur_stats[k] -= scratch_x[k];
                     }
