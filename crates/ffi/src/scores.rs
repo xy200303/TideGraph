@@ -343,11 +343,7 @@ pub unsafe extern "C" fn tg_graph_betweenness_centrality(
             Some(k_samples)
         };
         let scores = g.betweenness_centrality_on(k_opt, normalized, resolve_c_engine(engine)?)?;
-        let scores_column = columns::retain(g.resource_budget(), scores)?;
-        unsafe {
-            scores_column.publish(out_scores, out_scores_schema);
-        }
-        Ok(())
+        unsafe { export_scores(scores, out_scores, out_scores_schema) }
     })
 }
 

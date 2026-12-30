@@ -475,7 +475,9 @@ pub fn run() -> Result<()> {
     let g_spec_undir = tg::import_edges(Some(n_spec), &undir_spec_edges, false)?;
 
     let t_exact_b = Instant::now();
-    let betweenness_exact_cpu = g_spec_undir.betweenness_centrality_on(None, true, Engine::Cpu)?;
+    let betweenness_exact_cpu = g_spec_undir
+        .betweenness_centrality_on(None, true, Engine::Cpu)?
+        .into_vec();
     let exact_brandes_ms = t_exact_b.elapsed().as_secs_f64() * 1000.0;
 
     let closeness_exact_cpu = g_spec_undir.closeness_centrality_on(None, Engine::Cpu)?;
@@ -484,7 +486,9 @@ pub fn run() -> Result<()> {
     let mut sampled_brandes = Vec::new();
     for &k in &[8_usize, 16, 32, 64, 128, 256, 512, 1024] {
         let t0 = Instant::now();
-        let scores = g_spec_undir.betweenness_centrality_on(Some(k), true, Engine::Cpu)?;
+        let scores = g_spec_undir
+            .betweenness_centrality_on(Some(k), true, Engine::Cpu)?
+            .into_vec();
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
         sampled_brandes.push(SampledBrandesPoint {
             k_samples: k,

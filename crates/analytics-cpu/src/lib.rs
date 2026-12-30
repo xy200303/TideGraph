@@ -20,8 +20,9 @@ mod wcc;
 pub use combinatorial::{coloring, flow, link_prediction, mst, steiner, truss};
 
 pub use centrality::{
-    compute_betweenness_centrality_cpu, compute_closeness_or_harmonic_cpu,
-    compute_degree_centrality_cpu_rayon, compute_degree_centrality_ooc_stream,
+    compute_betweenness_centrality_cpu, compute_betweenness_centrality_cpu_with_stats,
+    compute_closeness_or_harmonic_cpu, compute_degree_centrality_cpu_rayon,
+    compute_degree_centrality_ooc_stream,
 };
 pub use coloring::compute_greedy_coloring_cpu;
 pub use community::{

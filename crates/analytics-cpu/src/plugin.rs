@@ -3,25 +3,26 @@
 use crate::{
     bfs,
     centrality::{
-        self, compute_betweenness_centrality_ooc_stream, compute_closeness_or_harmonic_ooc_stream,
+        self, compute_betweenness_centrality_cpu_with_stats,
+        compute_betweenness_centrality_ooc_stream, compute_closeness_or_harmonic_ooc_stream,
     },
     community, compute_articulation_points_and_bridges_cpu, compute_astar_cpu,
-    compute_bellman_ford_cpu, compute_bellman_ford_ooc_stream, compute_betweenness_centrality_cpu,
-    compute_closeness_or_harmonic_cpu, compute_degree_centrality_cpu_rayon,
-    compute_degree_centrality_ooc_stream, compute_find_cycle_cpu, compute_greedy_coloring_cpu,
-    compute_implicit_ppr, compute_implicit_ppr_disk_sharded, compute_k_shortest_paths_cpu,
-    compute_k_truss_cpu, compute_leiden_with_objective_cpu_rayon,
-    compute_link_prediction_cpu_rayon, compute_louvain_cpu_rayon, compute_max_flow_cpu,
-    compute_max_weight_matching_cpu, compute_propagate_cpu_rayon, compute_propagate_ooc_stream,
-    compute_steiner_tree_cpu, mst, pagerank, spectral, statistics, traversal, wcc,
+    compute_bellman_ford_cpu, compute_bellman_ford_ooc_stream, compute_closeness_or_harmonic_cpu,
+    compute_degree_centrality_cpu_rayon, compute_degree_centrality_ooc_stream,
+    compute_find_cycle_cpu, compute_greedy_coloring_cpu, compute_implicit_ppr,
+    compute_implicit_ppr_disk_sharded, compute_k_shortest_paths_cpu, compute_k_truss_cpu,
+    compute_leiden_with_objective_cpu_rayon, compute_link_prediction_cpu_rayon,
+    compute_louvain_cpu_rayon, compute_max_flow_cpu, compute_max_weight_matching_cpu,
+    compute_propagate_cpu_rayon, compute_propagate_ooc_stream, compute_steiner_tree_cpu, mst,
+    pagerank, spectral, statistics, traversal, wcc,
 };
 use tg_backend::{
-    AnalyticsOp, AnalyticsPlugin, BackendTier, BellmanFordResult, ColoringResult, CommunityResult,
-    ErgmFitOpts, ErgmFitResult, ErgmGofOpts, ErgmGofResult, ErgmSimulateOpts, ImplicitPprResult,
-    KTrussResult, LinkPredictionMetric, MatchingResult, MaxFlowResult, PropagateResult,
-    PropagateSpec, QualityObjective, ShortestPath, Support,
+    AnalyticsOp, AnalyticsPlugin, BackendTier, BellmanFordResult, BetweennessStats, ColoringResult,
+    CommunityResult, ErgmFitOpts, ErgmFitResult, ErgmGofOpts, ErgmGofResult, ErgmSimulateOpts,
+    ImplicitPprResult, KTrussResult, LinkPredictionMetric, MatchingResult, MaxFlowResult,
+    PropagateResult, PropagateSpec, QualityObjective, ShortestPath, Support,
 };
-use tg_core::{CsrGraph, Result};
+use tg_core::{CancellationToken, CsrGraph, Result, ResultBuffer};
 use tg_model::{BackingKind, FeatureView, GraphView};
 use tg_statistics_cpu::{compute_ergm_fit_cpu, compute_ergm_gof_cpu, compute_ergm_simulate_cpu};
 
@@ -174,10 +175,32 @@ impl AnalyticsPlugin for LocalCpuAnalyticsPlugin {
         g: &GraphView<'_>,
         k_samples: Option<usize>,
         normalized: bool,
-    ) -> Result<Vec<f32>> {
+    ) -> Result<ResultBuffer<f32>> {
+        Ok(self
+            .betweenness_centrality_with_stats(
+                g,
+                k_samples,
+                normalized,
+                &CancellationToken::default(),
+            )?
+            .0)
+    }
+
+    fn betweenness_centrality_with_stats(
+        &self,
+        g: &GraphView<'_>,
+        k_samples: Option<usize>,
+        normalized: bool,
+        cancel: &CancellationToken,
+    ) -> Result<(ResultBuffer<f32>, BetweennessStats)> {
+        let ws = g.workspace_with_cancellation(cancel.clone());
         g.dispatch(
-            |frag| compute_betweenness_centrality_cpu(&frag.csr, k_samples, normalized),
-            |catalog| compute_betweenness_centrality_ooc_stream(catalog, k_samples, normalized),
+            |frag| {
+                compute_betweenness_centrality_cpu_with_stats(&frag.csr, &ws, k_samples, normalized)
+            },
+            |catalog| {
+                compute_betweenness_centrality_ooc_stream(catalog, &ws, k_samples, normalized)
+            },
         )
     }
 
@@ -186,16 +209,18 @@ impl AnalyticsPlugin for LocalCpuAnalyticsPlugin {
         g: &GraphView<'_>,
         k_samples: Option<usize>,
     ) -> Result<Vec<f32>> {
+        let ws = g.workspace();
         g.dispatch(
             |frag| compute_closeness_or_harmonic_cpu(&frag.csr, k_samples, false),
-            |catalog| compute_closeness_or_harmonic_ooc_stream(catalog, k_samples, false),
+            |catalog| compute_closeness_or_harmonic_ooc_stream(catalog, &ws, k_samples, false),
         )
     }
 
     fn harmonic_centrality(&self, g: &GraphView<'_>, k_samples: Option<usize>) -> Result<Vec<f32>> {
+        let ws = g.workspace();
         g.dispatch(
             |frag| compute_closeness_or_harmonic_cpu(&frag.csr, k_samples, true),
-            |catalog| compute_closeness_or_harmonic_ooc_stream(catalog, k_samples, true),
+            |catalog| compute_closeness_or_harmonic_ooc_stream(catalog, &ws, k_samples, true),
         )
     }
 
