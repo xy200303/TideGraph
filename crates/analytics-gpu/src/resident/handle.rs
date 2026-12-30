@@ -36,6 +36,7 @@ pub struct GpuCsrHandle {
     pub(super) csc_raw_w_buf: wgpu::Buffer,
     pub(super) csc_norm_w_buf: wgpu::Buffer,
     pub(super) csc_hub_vids_buf: wgpu::Buffer,
+    pub(super) reduce_pipeline: wgpu::ComputePipeline,
     pub(super) spmv_pipeline: wgpu::ComputePipeline,
     pub(super) spmv_hub_pipeline: wgpu::ComputePipeline,
     pub(super) bfs_pipeline: wgpu::ComputePipeline,
@@ -69,8 +70,8 @@ pub(super) struct SpmvParams {
     pub(super) use_teleport_vec: u32,
     pub(super) hub_count: u32,
     pub(super) split_hubs: u32,
-    pub(super) _pad0: u32,
-    pub(super) _pad1: u32,
+    pub(super) reduction: u32,
+    pub(super) scale_bits: u32,
 }
 
 #[repr(C)]
@@ -181,6 +182,7 @@ impl GpuCsrHandle {
             })
         };
 
+        let reduce_pipeline = make_pipe("spmv_reduce", include_str!("shaders/spmv_reduce.wgsl"));
         let spmv_pipeline = make_pipe("pull_spmv_pipe", WGSL_PULL_SPMV_SHADER);
         let spmv_hub_pipeline = make_pipe("coop_hub_spmv_pipe", WGSL_COOP_HUB_SPMV_SHADER);
         let bfs_pipeline = make_pipe("pull_bfs_pipe", WGSL_PULL_BFS_SHADER);
@@ -208,6 +210,7 @@ impl GpuCsrHandle {
             csc_raw_w_buf,
             csc_norm_w_buf,
             csc_hub_vids_buf,
+            reduce_pipeline,
             spmv_pipeline,
             spmv_hub_pipeline,
             bfs_pipeline,

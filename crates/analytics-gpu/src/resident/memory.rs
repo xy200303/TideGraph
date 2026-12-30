@@ -273,14 +273,23 @@ impl GpuCsrHandle {
     ) -> Result<Reservation> {
         let n = self.num_nodes;
         let tp = if personalized { n } else { 1 };
-        // Current, next, mapped output and teleport. HITS runs two passes
-        // serially while keeping both new host vectors alive.
-        let device_bytes = bytes(3 * n + tp + size_of::<SpmvParams>() / 4)?;
+        let weights = if matches!(op, "pagerank" | "ppr") {
+            n
+        } else {
+            1
+        };
+        let sums = 2 * super::spmv::groups(n);
+        let mapped = n.max(sums);
+        // Two state columns per recurrence. Both HITS recurrences share the
+        // parameter block, partial sums, and a single mapped readback buffer.
+        let state = if hits { 4 * n } else { 2 * n };
+        let device_bytes =
+            bytes(state + mapped + tp + weights + sums + size_of::<SpmvParams>() / 4)?;
         self.workspace(
             op,
             device_bytes,
-            bytes(n)?,
-            bytes(if hits || personalized { 2 * n } else { n })?,
+            bytes(mapped)?,
+            bytes(if personalized { n } else { 0 })?,
         )
     }
 

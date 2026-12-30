@@ -15,7 +15,21 @@ pub(crate) fn normalize_host_l2(v: &mut [f32]) {
 }
 
 pub(crate) fn read_back_f32(device: &wgpu::Device, stage_buf: &wgpu::Buffer) -> Result<Vec<f32>> {
-    let slice = stage_buf.slice(..);
+    mapped_f32(
+        device,
+        stage_buf,
+        stage_buf.size(),
+        tg_core::workspace::staging::copy,
+    )
+}
+
+pub(super) fn mapped_f32<T>(
+    device: &wgpu::Device,
+    stage_buf: &wgpu::Buffer,
+    bytes: u64,
+    read: impl FnOnce(&[f32]) -> Result<T>,
+) -> Result<T> {
+    let slice = stage_buf.slice(..bytes);
     let (tx, rx) = std::sync::mpsc::channel();
     slice.map_async(wgpu::MapMode::Read, move |res| {
         let _ = tx.send(res);
@@ -26,7 +40,7 @@ pub(crate) fn read_back_f32(device: &wgpu::Device, stage_buf: &wgpu::Buffer) -> 
         .map_err(|e| Error::Internal(format!("GPU f32 buffer map failed: {}", e)))?;
     let out = {
         let mapped = slice.get_mapped_range();
-        tg_core::workspace::staging::copy(bytemuck::cast_slice::<u8, f32>(&mapped))
+        read(bytemuck::cast_slice::<u8, f32>(&mapped))
     };
     stage_buf.unmap();
     out

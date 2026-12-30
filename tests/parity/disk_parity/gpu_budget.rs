@@ -83,11 +83,11 @@ fn gpu_quota_separates_upload_and_execution() -> Result<()> {
     for (op, required) in [
         ("wcc", 44_usize),
         ("sssp", 56),
-        ("pagerank", 72),
-        ("hits", 72),
-        ("eigenvector", 72),
-        ("katz", 72),
-        ("ppr", 80),
+        ("pagerank", 92),
+        ("hits", 108),
+        ("eigenvector", 84),
+        ("katz", 84),
+        ("ppr", 100),
     ] {
         let start = ExecutionWork::current();
         let raw = ((60 + required) * 5).div_ceil(4);
@@ -588,5 +588,31 @@ fn k_core_gpu_resident_and_stream_do_not_double_reserve_host_output() -> Result<
     eprintln!(
         "physical wgpu K-core single-output host quota verified (shared_memory={shared_memory}, resident_host={exact_resident_host}, stream_peak={owner_stream_peak})"
     );
+    Ok(())
+}
+
+#[test]
+fn gpu_iteration_reduces_multiple_groups() -> Result<()> {
+    if !tg::has_gpu_backend() {
+        return Ok(());
+    }
+    // Three reduction groups, an incomplete tail, dangling nodes and a hub.
+    let edges: Vec<_> = (1..515).map(|u| (u, 0, 1. + (u % 5) as f32)).collect();
+    let g = tg::import_edges(Some(517), &edges, true)?;
+    let compare = |cpu: &[f32], gpu: &[f32]| {
+        assert_eq!(cpu.len(), gpu.len());
+        for (i, (&x, &y)) in cpu.iter().zip(gpu).enumerate() {
+            assert!((x - y).abs() < 1e-4, "node {i}: {x} vs {y}");
+        }
+    };
+    // Both ping-pong buffers must be usable as the final output.
+    for steps in [2, 3] {
+        let rank = |engine| g.pagerank_on(0.85, steps, 0., engine);
+        compare(&rank(Engine::Cpu)?.scores, &rank(Engine::GpuWgpu)?.scores);
+        let cpu = g.hits_on(steps, 0., Engine::Cpu)?;
+        let gpu = g.hits_on(steps, 0., Engine::GpuWgpu)?;
+        compare(&cpu.hubs, &gpu.hubs);
+        compare(&cpu.authorities, &gpu.authorities);
+    }
     Ok(())
 }
