@@ -251,3 +251,9 @@ type BatchReader[T uint32 | float32] interface {
 	ReportJSON() (string, error)
 	Close()
 }
+
+// PreflightTarget asks Rust for the resident CPU estimate after loading.
+type PreflightTarget struct {
+	Operator  string
+	Algorithm string
+}

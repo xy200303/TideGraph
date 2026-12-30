@@ -95,11 +95,14 @@ inline ArrowCsr Graph::export_arrow_csr() const {
 }
 
 [[nodiscard]] inline std::string preflight_arrow_json(
-    ArrowArray* batch, const ArrowSchema* schema, const ArrowEdgeOpts& opts = {}
+    ArrowArray* batch, const ArrowSchema* schema, const ArrowEdgeOpts& opts = {},
+    const std::string& target_op = {}, const std::string& algorithm = {}
 ) {
+    if (target_op.find('\0') != std::string::npos || algorithm.find('\0') != std::string::npos)
+        throw std::invalid_argument("embedded NUL in preflight target");
     auto options = detail::arrow_options(opts);
     char* raw = nullptr;
-    check_status(tg_preflight_arrow_json(batch, schema, &options, &raw));
+    check_status(tg_preflight_arrow_for_json(batch, schema, &options, target_op.c_str(), algorithm.c_str(), &raw));
     const std::unique_ptr<char, decltype(&tg_string_free)> owner(raw, &tg_string_free);
     return raw ? std::string{raw} : std::string{};
 }

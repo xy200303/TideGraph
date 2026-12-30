@@ -238,6 +238,16 @@ TgStatus tg_preflight_csv_json(
     char** out_json
 );
 
+/* Optional target: mst, bfs_batches, wcc_batches or pagerank_batches.
+ * Only mst accepts an algorithm. NULL or empty omits the option. */
+TgStatus tg_preflight_csv_for_json(
+    const char* csv_path,
+    const TgCsvEdgeOptions* opts,
+    const char* target_op,
+    const char* algorithm,
+    char** out_json
+);
+
 /* NULL options select auto. Strings are borrowed only during the call.
  * Keep all files immutable while any lazy graph or borrowed view is alive. */
 typedef struct TgCatalogOptions {
@@ -267,6 +277,17 @@ TgStatus tg_preflight_catalog_json(
     const char* path,
     const char* format,
     const TgCatalogOptions* opts,
+    char** out_json
+);
+
+/* Optional target: mst, bfs_batches, wcc_batches or pagerank_batches.
+ * Only mst accepts an algorithm. NULL or empty omits the option. */
+TgStatus tg_preflight_catalog_for_json(
+    const char* path,
+    const char* format,
+    const TgCatalogOptions* opts,
+    const char* target_op,
+    const char* algorithm,
     char** out_json
 );
 
@@ -305,6 +326,17 @@ TgStatus tg_preflight_arrow_json(
     struct ArrowArray* batch_array,
     const struct ArrowSchema* batch_schema,
     const TgArrowEdgeOptions* opts,
+    char** out_json
+);
+
+/* Optional target: mst, bfs_batches, wcc_batches or pagerank_batches.
+ * Only mst accepts an algorithm. NULL or empty omits the option. */
+TgStatus tg_preflight_arrow_for_json(
+    struct ArrowArray* batch_array,
+    const struct ArrowSchema* batch_schema,
+    const TgArrowEdgeOptions* opts,
+    const char* target_op,
+    const char* algorithm,
     char** out_json
 );
 
@@ -1217,6 +1249,18 @@ TgStatus tg_preflight_pg_json(
     const char* query,
     const TgPgEdgeOptions* opts,
     uint32_t explain_timeout_ms,
+    char** out_json
+);
+
+/* Optional target: mst, bfs_batches, wcc_batches or pagerank_batches.
+ * Only mst accepts an algorithm. NULL or empty omits the option. */
+TgStatus tg_preflight_pg_for_json(
+    const char* dsn,
+    const char* query,
+    const TgPgEdgeOptions* opts,
+    uint32_t explain_timeout_ms,
+    const char* target_op,
+    const char* algorithm,
     char** out_json
 );
 

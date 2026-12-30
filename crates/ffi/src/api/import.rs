@@ -90,25 +90,48 @@ pub unsafe extern "C" fn tg_preflight_csv_json(
     opts: *const TgCsvEdgeOptions,
     out_json: *mut *mut c_char,
 ) -> TgStatus {
-    ffi_guard(|| {
-        if out_json.is_null() {
-            return Err(Error::InvalidArgument("null out_json".into()));
-        }
-        unsafe {
-            *out_json = ptr::null_mut();
-        }
-        let path = Path::new(unsafe { cstr_to_str(csv_path, "csv_path")? });
-        let (opts, _) = unsafe { parse_csv_edge_opts(opts)? };
-        let report = preflight_import(
-            GraphSource::Csv { path, opts: &opts },
-            &PreflightOpts::default(),
-        )?;
-        let raw = alloc_c_string(report.to_json()?)?;
-        unsafe {
-            *out_json = raw;
-        }
-        Ok(())
-    })
+    ffi_guard(|| unsafe { inspect_csv(csv_path, opts, ptr::null(), ptr::null(), out_json) })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_preflight_csv_for_json(
+    csv_path: *const c_char,
+    opts: *const TgCsvEdgeOptions,
+    target_op: *const c_char,
+    algorithm: *const c_char,
+    out_json: *mut *mut c_char,
+) -> TgStatus {
+    ffi_guard(|| unsafe { inspect_csv(csv_path, opts, target_op, algorithm, out_json) })
+}
+
+unsafe fn inspect_csv(
+    csv_path: *const c_char,
+    opts: *const TgCsvEdgeOptions,
+    target_op: *const c_char,
+    algorithm: *const c_char,
+    out_json: *mut *mut c_char,
+) -> Result<(), Error> {
+    if out_json.is_null() {
+        return Err(Error::InvalidArgument("null out_json".into()));
+    }
+    unsafe {
+        *out_json = ptr::null_mut();
+    }
+    let target_op = unsafe { crate::options::preflight_target(target_op, algorithm) }?;
+    let path = Path::new(unsafe { cstr_to_str(csv_path, "csv_path")? });
+    let (opts, _) = unsafe { parse_csv_edge_opts(opts)? };
+    let report = preflight_import(
+        GraphSource::Csv { path, opts: &opts },
+        &PreflightOpts {
+            target_op,
+            ..Default::default()
+        },
+    )?;
+    let raw = alloc_c_string(report.to_json()?)?;
+    unsafe {
+        *out_json = raw;
+    }
+    Ok(())
 }
 
 unsafe fn import_catalog(
@@ -158,24 +181,52 @@ pub unsafe extern "C" fn tg_preflight_catalog_json(
     opts: *const TgCatalogOptions,
     out_json: *mut *mut c_char,
 ) -> TgStatus {
-    ffi_guard(|| {
-        if out_json.is_null() {
-            return Err(Error::InvalidArgument("null out_json".into()));
-        }
-        unsafe {
-            *out_json = ptr::null_mut();
-        }
-        let path = Path::new(unsafe { cstr_to_str(path, "path")? });
-        let format = unsafe { cstr_to_str(format, "format")? };
-        let (_, chunk_nodes, limits) = unsafe { catalog_options(opts)? };
-        let source = CatalogSource::from_format(format, path, chunk_nodes)?;
-        let report = preflight_import(GraphSource::Catalog(source), &limits)?;
-        let raw = alloc_c_string(report.to_json()?)?;
-        unsafe {
-            *out_json = raw;
-        }
-        Ok(())
-    })
+    ffi_guard(|| unsafe { inspect_catalog(path, format, opts, ptr::null(), ptr::null(), out_json) })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_preflight_catalog_for_json(
+    path: *const c_char,
+    format: *const c_char,
+    opts: *const TgCatalogOptions,
+    target_op: *const c_char,
+    algorithm: *const c_char,
+    out_json: *mut *mut c_char,
+) -> TgStatus {
+    ffi_guard(|| unsafe { inspect_catalog(path, format, opts, target_op, algorithm, out_json) })
+}
+
+unsafe fn inspect_catalog(
+    path: *const c_char,
+    format: *const c_char,
+    opts: *const TgCatalogOptions,
+    target_op: *const c_char,
+    algorithm: *const c_char,
+    out_json: *mut *mut c_char,
+) -> Result<(), Error> {
+    if out_json.is_null() {
+        return Err(Error::InvalidArgument("null out_json".into()));
+    }
+    unsafe {
+        *out_json = ptr::null_mut();
+    }
+    let target_op = unsafe { crate::options::preflight_target(target_op, algorithm) }?;
+    let path = Path::new(unsafe { cstr_to_str(path, "path")? });
+    let format = unsafe { cstr_to_str(format, "format")? };
+    let (_, chunk_nodes, limits) = unsafe { catalog_options(opts)? };
+    let source = CatalogSource::from_format(format, path, chunk_nodes)?;
+    let report = preflight_import(
+        GraphSource::Catalog(source),
+        &PreflightOpts {
+            target_op,
+            ..limits
+        },
+    )?;
+    let raw = alloc_c_string(report.to_json()?)?;
+    unsafe {
+        *out_json = raw;
+    }
+    Ok(())
 }
 
 /// The C caller owns all columns until this synchronous import returns.
@@ -415,31 +466,76 @@ pub unsafe extern "C" fn tg_preflight_pg_json(
     explain_timeout_ms: u32,
     out_json: *mut *mut c_char,
 ) -> TgStatus {
-    ffi_guard(|| {
-        if out_json.is_null() {
-            return Err(Error::InvalidArgument("null out_json".into()));
-        }
-        unsafe {
-            *out_json = ptr::null_mut();
-        }
-        let dsn = unsafe { cstr_to_str(dsn, "dsn")? };
-        let query = unsafe { cstr_to_str(query, "query")? };
-        let (pg_opts, _, mut limits) = unsafe { parse_pg_edge_opts(opts)? };
-        limits.pg_plan_timeout_ms = (explain_timeout_ms != 0).then_some(explain_timeout_ms);
-        let report = preflight_import(
-            GraphSource::Postgres {
-                dsn,
-                query,
-                opts: &pg_opts,
-            },
-            &limits,
-        )?;
-        let raw = alloc_c_string(report.to_json()?)?;
-        unsafe {
-            *out_json = raw;
-        }
-        Ok(())
+    ffi_guard(|| unsafe {
+        inspect_pg(
+            dsn,
+            query,
+            opts,
+            explain_timeout_ms,
+            ptr::null(),
+            ptr::null(),
+            out_json,
+        )
     })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_preflight_pg_for_json(
+    dsn: *const c_char,
+    query: *const c_char,
+    opts: *const TgPgEdgeOptions,
+    explain_timeout_ms: u32,
+    target_op: *const c_char,
+    algorithm: *const c_char,
+    out_json: *mut *mut c_char,
+) -> TgStatus {
+    ffi_guard(|| unsafe {
+        inspect_pg(
+            dsn,
+            query,
+            opts,
+            explain_timeout_ms,
+            target_op,
+            algorithm,
+            out_json,
+        )
+    })
+}
+
+unsafe fn inspect_pg(
+    dsn: *const c_char,
+    query: *const c_char,
+    opts: *const TgPgEdgeOptions,
+    explain_timeout_ms: u32,
+    target_op: *const c_char,
+    algorithm: *const c_char,
+    out_json: *mut *mut c_char,
+) -> Result<(), Error> {
+    if out_json.is_null() {
+        return Err(Error::InvalidArgument("null out_json".into()));
+    }
+    unsafe {
+        *out_json = ptr::null_mut();
+    }
+    let target_op = unsafe { crate::options::preflight_target(target_op, algorithm) }?;
+    let dsn = unsafe { cstr_to_str(dsn, "dsn")? };
+    let query = unsafe { cstr_to_str(query, "query")? };
+    let (pg_opts, _, mut limits) = unsafe { parse_pg_edge_opts(opts)? };
+    limits.target_op = target_op;
+    limits.pg_plan_timeout_ms = (explain_timeout_ms != 0).then_some(explain_timeout_ms);
+    let report = preflight_import(
+        GraphSource::Postgres {
+            dsn,
+            query,
+            opts: &pg_opts,
+        },
+        &limits,
+    )?;
+    let raw = alloc_c_string(report.to_json()?)?;
+    unsafe {
+        *out_json = raw;
+    }
+    Ok(())
 }
 
 #[unsafe(no_mangle)]

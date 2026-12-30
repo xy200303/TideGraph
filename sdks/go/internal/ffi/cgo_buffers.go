@@ -481,13 +481,18 @@ func ImportArrowStream(stream unsafe.Pointer, opts ArrowEdgeOpts) (GraphRaw, err
 	return wrapGraph(out), nil
 }
 
-func PreflightArrowJSON(batchArray, batchSchema unsafe.Pointer, opts ArrowEdgeOpts) (string, error) {
+func PreflightArrowJSON(batchArray, batchSchema unsafe.Pointer, opts ArrowEdgeOpts, targets ...PreflightTarget) (string, error) {
+	op, alg, release, invalid := preflightArgs(targets)
+	if invalid != nil {
+		return "", invalid
+	}
+	defer release()
 	if batchArray == nil || batchSchema == nil {
 		return "", ErrInvalidConfig
 	}
 	var out *C.char
 	err := withArrowOptions(opts, func(o *C.TgArrowEdgeOptions) C.TgStatus {
-		return C.tg_preflight_arrow_json((*C.struct_ArrowArray)(batchArray), (*C.struct_ArrowSchema)(batchSchema), o, &out)
+		return C.tg_preflight_arrow_for_json((*C.struct_ArrowArray)(batchArray), (*C.struct_ArrowSchema)(batchSchema), o, op, alg, &out)
 	})
 	if err != nil {
 		return "", err

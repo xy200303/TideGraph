@@ -447,12 +447,16 @@ func ImportCSVWithOptions(ctx context.Context, csvPath string, opts CSVEdgeOptio
 	return newGraph(raw), nil
 }
 
+// PreflightTarget specifies mst (with optional Algorithm), bfs_batches,
+// wcc_batches or pagerank_batches. At most one target can be requested.
+type PreflightTarget = ffi.PreflightTarget
+
 // PreflightCSV returns the Rust import report as JSON without creating a cache.
-func PreflightCSV(ctx context.Context, csvPath string, opts CSVEdgeOptions) (string, error) {
+func PreflightCSV(ctx context.Context, csvPath string, opts CSVEdgeOptions, targets ...PreflightTarget) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	value, err := ffi.PreflightCSV(csvPath, opts.toFFI())
+	value, err := ffi.PreflightCSV(csvPath, opts.toFFI(), targets...)
 	if err != nil {
 		return "", wrapErr(err)
 	}
@@ -463,11 +467,11 @@ func PreflightCSV(ctx context.Context, csvPath string, opts CSVEdgeOptions) (str
 type CatalogOptions = ffi.CatalogOptions
 
 // PreflightCatalogJSON inspects the GraphAr manifest or IPC index without reading adjacency.
-func PreflightCatalogJSON(ctx context.Context, path, format string, opts CatalogOptions) (string, error) {
+func PreflightCatalogJSON(ctx context.Context, path, format string, opts CatalogOptions, targets ...PreflightTarget) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	report, err := ffi.PreflightCatalogJSON(path, format, opts)
+	report, err := ffi.PreflightCatalogJSON(path, format, opts, targets...)
 	if err != nil {
 		return "", wrapErr(err)
 	}
@@ -562,11 +566,11 @@ func ImportPGWithOptions(ctx context.Context, dsn, query string, opts PGEdgeOpti
 }
 
 // PreflightPG returns a JSON budget report. Only a positive timeout enables EXPLAIN.
-func PreflightPG(ctx context.Context, dsn, query string, opts PGEdgeOptions, explainTimeoutMs uint32) (string, error) {
+func PreflightPG(ctx context.Context, dsn, query string, opts PGEdgeOptions, explainTimeoutMs uint32, targets ...PreflightTarget) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	raw, err := ffi.PreflightPG(dsn, query, opts, explainTimeoutMs)
+	raw, err := ffi.PreflightPG(dsn, query, opts, explainTimeoutMs, targets...)
 	if err != nil {
 		return "", wrapErr(err)
 	}
@@ -699,11 +703,11 @@ func ExportHTML(ctx context.Context, g *Graph, htmlPath string, opts HTMLExportO
 }
 
 // PreflightArrowJSON consumes one exported array. Export another for import.
-func PreflightArrowJSON(ctx context.Context, batchArray, batchSchema unsafe.Pointer, opts ArrowEdgeOptions) (string, error) {
+func PreflightArrowJSON(ctx context.Context, batchArray, batchSchema unsafe.Pointer, opts ArrowEdgeOptions, targets ...PreflightTarget) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	report, err := ffi.PreflightArrowJSON(batchArray, batchSchema, opts)
+	report, err := ffi.PreflightArrowJSON(batchArray, batchSchema, opts, targets...)
 	if err != nil {
 		return "", wrapErr(err)
 	}

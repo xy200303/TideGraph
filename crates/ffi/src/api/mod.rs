@@ -22,7 +22,8 @@ pub mod viz;
 
 pub use analytics::*;
 pub use arrow_input::{
-    TgArrowEdgeOptions, tg_import_arrow_batch, tg_import_arrow_stream, tg_preflight_arrow_json,
+    TgArrowEdgeOptions, tg_import_arrow_batch, tg_import_arrow_stream, tg_preflight_arrow_for_json,
+    tg_preflight_arrow_json,
 };
 pub use batches::*;
 pub use build::*;

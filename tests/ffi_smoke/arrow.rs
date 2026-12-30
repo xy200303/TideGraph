@@ -175,6 +175,19 @@ fn ffi_dynamic_delta_temporal_arrow_batch_and_f16_knn() {
         opts.struct_size = size_of::<TgArrowEdgeOptions>() as u32;
         let mut report = ptr::null_mut();
         assert_eq!(
+            tidegraph_ffi::tg_preflight_arrow_for_json(
+                &mut ffi_arr,
+                &ffi_sch,
+                &opts,
+                c"wcc_batches".as_ptr(),
+                c"kruskal".as_ptr(),
+                &mut report
+            ),
+            TgStatus::InvalidArgument
+        );
+        assert!(report.is_null());
+        assert!(!ffi_arr.is_released());
+        assert_eq!(
             tidegraph_ffi::tg_preflight_arrow_json(&mut ffi_arr, &ffi_sch, &opts, &mut report),
             TgStatus::Ok
         );
