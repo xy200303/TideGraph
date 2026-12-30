@@ -32,6 +32,9 @@ rustworkx-core = "0.18"
 name = "flight_topk"
 required-features = ["flight"]
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(tg_usage)'] }
+
 [lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"
