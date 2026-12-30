@@ -79,7 +79,7 @@ pub fn compute_implicit_ppr_disk_sharded(
     tol_l1: f32,
     all_reduce_hook: Option<EntityAllReduceHook<'_>>,
 ) -> Result<ImplicitPprResult> {
-    Ok(compute_implicit_ppr_disk_sharded_with_stats(
+    Ok(run(
         catalog,
         ws,
         seed_nodes,
@@ -99,9 +99,28 @@ pub fn compute_implicit_ppr_disk_sharded_with_stats(
     alpha: f32,
     max_iters: u32,
     tol_l1: f32,
+    all_reduce_hook: Option<EntityAllReduceHook<'_>>,
+) -> Result<(ImplicitPprResult, ImplicitPprStats)> {
+    run(
+        catalog,
+        &ws.observed(),
+        seed_nodes,
+        alpha,
+        max_iters,
+        tol_l1,
+        all_reduce_hook,
+    )
+}
+
+fn run(
+    catalog: &DiskFeatureCatalog,
+    ws: &Workspace,
+    seed_nodes: &[u32],
+    alpha: f32,
+    max_iters: u32,
+    tol_l1: f32,
     mut all_reduce_hook: Option<EntityAllReduceHook<'_>>,
 ) -> Result<(ImplicitPprResult, ImplicitPprStats)> {
-    let ws = &ws.observed();
     validate_params_and_seeds(ws, catalog.num_nodes, seed_nodes, alpha)?;
     if catalog.num_nodes == 0 {
         return empty_node_result(ws, catalog.num_entities);

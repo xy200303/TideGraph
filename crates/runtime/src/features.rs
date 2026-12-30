@@ -158,16 +158,24 @@ impl FeatureSet {
         tol_l1: f32,
         engine: Engine,
     ) -> Result<ImplicitPprResult> {
-        Ok(self
-            .implicit_ppr_with_stats(
-                seeds,
-                alpha,
-                max_iters,
-                tol_l1,
-                engine,
-                &CancellationToken::default(),
-            )?
-            .0)
+        let view = self.view();
+        self.implicit_backend(engine, &view)?
+            .implicit_ppr(&view, seeds, alpha, max_iters, tol_l1)
+    }
+
+    fn implicit_backend(
+        &self,
+        engine: Engine,
+        view: &FeatureView<'_>,
+    ) -> Result<Arc<dyn tg_backend::AnalyticsPlugin>> {
+        ensure_builtin_backends()?;
+        global_registry().resolve_analytics(
+            &engine,
+            AnalyticsOp::ImplicitPpr,
+            view.backing_kind(),
+            self.num_nodes(),
+            None,
+        )
     }
 
     /// Projection-free Personalized PageRank with explicit [`Engine`], [`CancellationToken`],
@@ -197,15 +205,8 @@ impl FeatureSet {
         cancellation: &CancellationToken,
         hook: Option<EntityAllReduceHook<'_>>,
     ) -> Result<(ImplicitPprResult, ImplicitPprStats)> {
-        ensure_builtin_backends()?;
         let fview = self.view();
-        let plugin = global_registry().resolve_analytics(
-            &engine,
-            AnalyticsOp::ImplicitPpr,
-            fview.backing_kind(),
-            self.num_nodes(),
-            None,
-        )?;
+        let plugin = self.implicit_backend(engine, &fview)?;
         plugin.implicit_ppr_with_stats(&fview, seeds, alpha, max_iters, tol_l1, cancellation, hook)
     }
 
