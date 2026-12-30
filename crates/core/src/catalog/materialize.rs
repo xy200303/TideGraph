@@ -227,6 +227,11 @@ impl DiskGraphCatalog {
         let CatalogBacking::GraphArDir { root_dir } = &self.backing else {
             return Ok(graph);
         };
+        if self.has_pending_changes() && self.has_property_tables() {
+            return graph
+                .with_node_properties(self.node_properties()?.cloned())?
+                .with_edge_properties(self.edge_properties()?.cloned());
+        }
         graph
             .with_node_properties(properties::read(
                 &root_dir.join(properties::NODES),

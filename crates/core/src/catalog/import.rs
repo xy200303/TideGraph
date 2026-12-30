@@ -283,6 +283,11 @@ impl DiskGraphCatalog {
         let mount = self.mount.as_ref().ok_or_else(|| {
             Error::InvalidArgument("property tables require a budgeted graph mount".into())
         })?;
+        if self.remaps(index) {
+            return self
+                .edited_table(index, &crate::CancellationToken::default())
+                .map(Some);
+        }
         let slot = &mount.properties[index];
         if let Some(table) = slot.get() {
             return Ok(Some(&table.batch));

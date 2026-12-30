@@ -77,7 +77,7 @@ impl Graph {
         self.install_disk_compaction(prepared)
     }
 
-    /// Write and validate a fresh IPC generation. The old graph can keep
+    /// Write a fresh IPC generation, or a GraphAr directory for Arrow properties. The old graph can keep
     /// serving reads or receive writes while a clone performs this work.
     pub fn prepare_disk_compaction(
         &self,
@@ -87,12 +87,17 @@ impl Graph {
         let parent = self
             .as_disk_catalog_arc()
             .ok_or_else(|| Error::InvalidArgument("expected a disk graph".into()))?;
-        parent.export_ipc_cancellable(path, cancel)?;
-        cancel.check()?;
-        let source = CatalogSource::Ipc {
-            prefix: path,
-            chunk_nodes: parent.chunk_nodes,
+        let source = if parent.has_property_tables() {
+            parent.export_graphar_cancellable(path, parent.chunk_nodes, cancel)?;
+            CatalogSource::GraphAr { root_dir: path }
+        } else {
+            parent.export_ipc_cancellable(path, cancel)?;
+            CatalogSource::Ipc {
+                prefix: path,
+                chunk_nodes: parent.chunk_nodes,
+            }
         };
+        cancel.check()?;
         let version = source.version()?;
         let bytes = source.mount_bytes(source.index_bytes()?)?;
         let budget = Arc::clone(parent.resource_budget());

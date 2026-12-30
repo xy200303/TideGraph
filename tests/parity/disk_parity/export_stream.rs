@@ -358,8 +358,25 @@ fn preserve_nullable_properties_across_rechunk() -> Result<()> {
     g.export_graphar(&input, 1)?;
     let mut lazy = tg::import_graphar(&input, Lazy)?;
     assert!(lazy.export_ipc(&dir.0.join("scalar")).is_err());
-    assert!(lazy.remove_edges(&[(1, 2)]).is_err());
-    assert!(lazy.set_node_types(&[(4, 9)]).is_err());
+    // Read both base tables before editing. Other versions must not observe
+    // the cached order of this snapshot, even if the row count is unchanged.
+    assert_eq!(lazy.edge_properties()?, g.edge_properties()?);
+    assert_eq!(lazy.node_properties()?, g.node_properties()?);
+    let mut edited = lazy.clone();
+    edited.remove_edges(&[(0, 1)])?;
+    edited.add_edges(&[(3, 4, 5.)])?;
+    let new_edges = props(vec![Some("a"), Some("b"), None])?;
+    assert_eq!(edited.edge_properties()?, Some(&new_edges));
+    let new_nodes = edited.node_properties()?.unwrap().clone();
+    assert_eq!(new_nodes.num_rows(), 5);
+    assert!(new_nodes.column(0).is_null(4));
+    assert_eq!(lazy.edge_properties()?, g.edge_properties()?);
+    let materialized = edited
+        .as_disk_catalog_arc()
+        .unwrap()
+        .materialize_in_memory()?;
+    assert_eq!(materialized.edge_properties, Some(new_edges.clone()));
+    assert_eq!(materialized.node_properties, Some(new_nodes.clone()));
     lazy.set_node_types(&[(1, 9)])?;
     assert_eq!(lazy.node_type(1)?, 9);
     assert_eq!(lazy.logical_num_edges(), 3);
@@ -372,6 +389,18 @@ fn preserve_nullable_properties_across_rechunk() -> Result<()> {
     assert_eq!(actual.node_type(1)?, 9);
     assert_eq!(actual.node_properties()?, g.node_properties()?);
     assert_eq!(actual.edge_properties()?, g.edge_properties()?);
+    let dest = dir.0.join("property-compact");
+    let cancelled = tg::CancellationToken::default();
+    cancelled.cancel();
+    assert!(edited.compact_disk(&dest, &cancelled).is_err());
+    assert!(!dest.exists());
+    let pinned = edited.clone();
+    edited.compact_disk(&dest, &tg::CancellationToken::default())?;
+    for snapshot in [pinned, edited, tg::import_graphar(&dest, Full)?] {
+        assert_eq!(snapshot.edge_properties()?, Some(&new_edges));
+        assert_eq!(snapshot.node_properties()?, Some(&new_nodes));
+        assert_eq!(snapshot.neighbors(3)?.0, vec![4]);
+    }
     let mut expected = g;
     expected.set_node_types(&[(1, 9)])?;
     compare(&actual, &expected)

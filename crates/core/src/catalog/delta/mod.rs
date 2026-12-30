@@ -8,6 +8,7 @@ use crate::{
 use std::sync::Arc;
 
 mod merge;
+mod properties;
 mod stats;
 
 #[derive(Debug)]
@@ -28,6 +29,8 @@ pub(super) struct Changes {
     base_window_bytes: usize,
     scratch_bytes: usize,
     max_block_entries: usize,
+    // Visible rows depend on the entire version, never on the shared mount alone.
+    properties: [std::sync::OnceLock<super::PropertyTable>; 2],
     _index: Resident,
 }
 
@@ -118,12 +121,6 @@ impl DiskGraphCatalog {
         if edit.entries() == 0 {
             return Ok(Arc::clone(self));
         }
-        let topology = !matches!(edit, GraphEdit::NodeTypes(_));
-        if topology && self.edge_properties_bytes != 0 {
-            return Err(Error::InvalidArgument(
-                "edge edits require a property-aware writer for this GraphAr catalog".into(),
-            ));
-        }
         let previous = self.changes.as_deref();
         let base = Arc::clone(previous.map_or(self, |d| &d.base));
         let version = match previous {
@@ -157,11 +154,9 @@ impl DiskGraphCatalog {
         if !matches!(edit, GraphEdit::Remove(_) | GraphEdit::RemoveById(_)) {
             meta.num_nodes = meta.num_nodes.max(segment.min_num_nodes);
         }
-        if meta.num_nodes > self.num_nodes
-            && (self.has_node_names || self.node_properties_bytes != 0)
-        {
+        if meta.num_nodes > self.num_nodes && self.has_node_names {
             return Err(Error::InvalidArgument(
-                "new nodes would leave the external ID or property table incomplete".into(),
+                "new nodes would leave the external ID table incomplete".into(),
             ));
         }
         meta.num_chunks = meta.num_nodes.div_ceil(meta.chunk_nodes);
@@ -249,6 +244,7 @@ impl DiskGraphCatalog {
             base_window_bytes: base_window,
             scratch_bytes,
             max_block_entries,
+            properties: Default::default(),
             _index: index,
         };
         changes.verify()?;
