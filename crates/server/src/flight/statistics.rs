@@ -1,4 +1,4 @@
-//! Arrow `RecordBatch` encoders for `ergm_fit` and `ergm_gof` Flight responses.
+//! Statistical Flight payload format and ERGM response encoders.
 #![allow(clippy::result_large_err)]
 
 use arrow_array::{FixedSizeListArray, Float64Array, RecordBatch, StringArray, UInt32Array};
@@ -7,6 +7,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tg_runtime::{ErgmFitResult, ErgmGofResult};
 use tonic::Status;
+
+/// Shared statistical payload shape, independent of the query envelope and graph snapshot.
+pub(crate) const STATISTICS_VERSION: u16 = 1;
 
 pub(crate) fn fit_batch(
     res: ErgmFitResult,
