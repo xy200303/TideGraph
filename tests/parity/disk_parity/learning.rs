@@ -836,3 +836,56 @@ fn remote_sample_pages_keep_global_order_and_release_after_last_clone() -> Resul
     assert!(cluster.unregister());
     Ok(())
 }
+
+#[cfg(feature = "flight")]
+#[test]
+fn remote_sample_resume_requires_same_snapshot_and_keeps_exclusions() -> Result<()> {
+    use tidegraph::{Engine, SampleDirection, SampleOptions, WorkerServer, connect_cluster};
+    let mut old = WorkerServer::spawn("127.0.0.1:0", Engine::Cpu)?;
+    let lost = connect_cluster(vec![old.local_addr().to_string()], Some("lost-sampler"))?;
+    let graph = tidegraph::import_edges(
+        Some(5),
+        &[(0, 1, 2.), (0, 2, 3.), (0, 3, 4.), (2, 4, 5.)],
+        true,
+    )?;
+    let options = SampleOptions {
+        direction: SampleDirection::Outgoing,
+        fanouts: vec![Some(2), None],
+        random_seed: 301,
+        ..Default::default()
+    };
+    let previous = lost
+        .neighbor_sampler(&graph, options)?
+        .excluding_edges(&[(0, 3)], false)?;
+    let seeds = [0, 2, 0];
+    let expected = previous.sample(&seeds)?;
+    old.shutdown();
+    assert!(previous.sample(&seeds).is_err());
+    let peers = [
+        WorkerServer::spawn("127.0.0.1:0", Engine::Cpu)?,
+        WorkerServer::spawn("127.0.0.1:0", Engine::Cpu)?,
+    ];
+    let new = connect_cluster(
+        peers.iter().map(|w| w.local_addr().to_string()).collect(),
+        Some("new-sampler"),
+    )?;
+    let changed = tidegraph::import_edges(Some(5), &[(0, 3, 4.)], true)?;
+    assert!(new.resume_neighbor_sampler(&changed, &previous).is_err());
+    for worker in &peers {
+        assert_eq!(worker.installed_partitions()?, 0);
+    }
+    let sampler = new.resume_neighbor_sampler(&graph, &previous)?;
+    drop(previous);
+    let actual = sampler.sample(&seeds)?;
+    assert_eq!(actual.node_ids, expected.node_ids);
+    assert_eq!(actual.edge_index, expected.edge_index);
+    assert_eq!(actual.weights, expected.weights);
+    assert_eq!(actual.hop_indptr, expected.hop_indptr);
+    assert!(!actual.node_ids.contains(&3));
+    drop(sampler);
+    for worker in &peers {
+        assert_eq!(worker.installed_partitions()?, 0);
+    }
+    assert!(lost.unregister() && new.unregister());
+    Ok(())
+}

@@ -46,8 +46,37 @@ impl NeighborSampler {
         let rows = install()?;
         self.options.cancellation.check()?;
         self.access.verify()?;
-        self.access = Access::Remote(rows);
+        let disk_version = match self.access {
+            Access::Disk { version, .. } => Some(version),
+            _ => None,
+        };
+        self.access = Access::Remote {
+            source: rows,
+            disk_version,
+        };
         Ok(self)
+    }
+
+    /// Restore a source for a new Flight installation before any network I/O.
+    /// Keep exclusions and sampling options pinned. No partial batch is replayed.
+    #[doc(hidden)]
+    pub fn remote_retry_source(&self, graph: &crate::Graph) -> Result<Self> {
+        self.options.cancellation.check()?;
+        let Access::Remote { disk_version, .. } = &self.access else {
+            return Err(invalid());
+        };
+        if !self.snapshot.matches(&super::Snapshot::of(graph)?) {
+            return Err(Error::InvalidArgument("sampling snapshot changed".into()));
+        }
+        let access = Access::bind(graph, self.options.direction)?;
+        match (&access, disk_version) {
+            (Access::Disk { version, .. }, Some(expected)) if version == expected => {}
+            (Access::In(_) | Access::Out(_), None) => {}
+            _ => return Err(Error::InvalidArgument("sampling source changed".into())),
+        }
+        let mut next = self.clone();
+        next.access = access;
+        Ok(next)
     }
 
     /// Build from this exact snapshot. The partitioner owns the replacement
