@@ -63,11 +63,15 @@
 
 新增算子先查[模块与依赖](architecture/项目目录与模块依赖.md)，再按[工作区开发示例](architecture/算子并发与内存管理.md#写一个算子需要处理什么)划分计算和资源职责，最后提交正确性与性能证据。
 
+### 避免过度设计
+
+从实际调用开始。以 MST 为例，用户选择算法，注册表提供函数，计划记录绑定，执行返回森林和工作量。结果无需再次声明算法和核名。新增层次前检查删掉它会损失什么、能否复用现有类型、常态是否增加分配或同步。按[精简决策与验收](releases/0.6.0/架构精简决策.md#避免过度设计)核对职责，保留真正影响正确性和资源上限的检查。
+
 ## 1. 五项一级能力
 
 | 能力 | 调用或输入 | 关键决策 | 对下游的承诺 |
 | --- | --- | --- | --- |
-| ① 加载已有图 | 边表、SQL 结果、GraphAr、IPC → `import_*` | `ExecutionPlan` 的加载阶段默认自动选择，显式模式只验证指定路径。0.6.0 以 `mode="lazy"` 取代原图拓扑 `scan_*` | 保留原始拓扑语义、方向、孤立点、节点映射及请求的属性 |
+| ① 加载已有图 | 边表、SQL 结果、GraphAr、IPC → `import_*` | 导入预检默认自动选择加载方式，显式模式只验证指定路径。0.6.0 以 `mode="lazy"` 取代原图拓扑 `scan_*` | 保留原始拓扑语义、方向、孤立点、节点映射及请求的属性 |
 | ② 生成新图 | 特征、向量、冻结嵌入 → `build_*` | 构图阶段绑定候选生成、评分、筛选、合并与写出函数 | 记录算法、精度、随机种子和输入版本。只有完成校验的图才能发布 |
 | ③ 传统图分析 | `Graph` → `mst`、`pagerank`、`bfs` 等 | `ExecutionPlanner` 先固定算法与语义，再按布局、设备与预算选核 | 结果带图版本和 ID 映射信息，可独立交付或按节点 ID 转成特征 |
 | ④ 统计网络分析 | 图快照、模型、协变量 → `ergm_fit`、`ergm_simulate`、`ergm_gof` | 固定样本空间和估计方法，再按能力、精度与预算匹配实现 | 返回参数与不确定性、模拟图或拟合优度诊断，记录输入身份和实际求解方法 |
@@ -265,6 +269,6 @@ print(cluster.stats())
 load     requested=auto  selected=lazy  reason=host_peak_exceeds_budget
 graph    snapshot=g42    mapping=m7     backing=disk_scanned
 request  op=mst          requested_algorithm=boruvka  engine=cpu
-execute  actual_algorithm=boruvka  entry=mst_boruvka_ooc_stream
+execute  plan.algorithm=boruvka  plan.kernel=mst_boruvka_ooc_stream
 access   streaming       materialize=false  upload_bytes=0
 ```

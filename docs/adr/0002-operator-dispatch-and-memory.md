@@ -23,7 +23,7 @@
 3. 需要完整 CSR 的算子由 `GraphView::with_csr` 在内存图上直接借用，在磁盘图上走 `DiskGraphCatalog::materialize_for`。只有 `mode="full"` 表示调用方明确要求完整导入。底层 `read_chunk` 禁止调用整图导入。
 4. `Support::Partial` 表示受参数或资源限制。CPU 能力表对 `AnalyticsOp` 做穷举匹配，新增算子要声明磁盘访问方式。相同的数学逻辑单独提取，例如最小生成森林的边排序和 Brandes 的依赖归约。
 5. 不为每个算法强制生成所有后端组合。缺少实现时返回类型化错误，避免重复实现或借用未请求的 CPU 轨。
-6. 已有图拓扑统一使用 `import_*`。省略 `mode` 等价于 `"auto"`，显式指定 `"full"` 要求全部载入，`"lazy"` 要求按需读取。Rust 对应 `LoadMode::{Auto, Full, Lazy}`。0.6.0 由 `lazy` 取代图拓扑 `scan_*` 的公开入口，按[统一存储方案](../architecture/统一存储与分布式数据交换.md)借用数据块。`ExecutionPlanner` 统一选择加载器并绑定算子。加载、构图与计算按需进入 `ExecutionPlan`，加载选择不得更换算法或显式引擎。见[精简决策](../releases/0.6.0/架构精简决策.md)。
+6. 已有图拓扑统一使用 `import_*`。省略 `mode` 等价于 `"auto"`，显式指定 `"full"` 要求全部载入，`"lazy"` 要求按需读取。Rust 对应 `LoadMode::{Auto, Full, Lazy}`。0.6.0 由 `lazy` 取代图拓扑 `scan_*` 的公开入口，按[统一存储方案](../architecture/统一存储与分布式数据交换.md)借用数据块。`ExecutionPlanner` 统一选择加载器并绑定算子。加载、构图与计算按需组合为联合计划，加载选择不得更换算法或显式引擎。见[精简决策](../releases/0.6.0/架构精简决策.md)。
 7. [自定义规则和原生算子](../architecture/自定义规则编译与原生算子注册.md)共用定义与实现注册。规则作为调用参数经 Rust 校验，注册表只保存算子定义和受控部署的实现。绑定阶段按需编译规则，原生算子可以直接绑定已有核。
 
 ## 内存模型

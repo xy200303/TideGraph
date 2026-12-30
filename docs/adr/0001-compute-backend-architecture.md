@@ -346,8 +346,7 @@ C、C++ 与 Go 调用者在调用 `tg_set_engine_name("distributed")` 后，对�
 
 ### 阶段 3：`tg-distributed` 对等网格底座与自研分布式原型
 
-- 新增 `crates/distributed`，落地 `Partitioner`、`Transport`（对等点对点 `exchange_batches` + `all_reduce_f64` + `InProcTransport`）和 `DistributedEngine` trait，`tidegraphd` 切换为挂载 `tg-distributed` 的通用 Worker 守护进程；
-- 基于 `InProcTransport` 实现首个自研分布式 PIE/BSP 原型算子（PageRank + WCC），在 CI 单机 4 虚拟 Worker 上断言与单机 CPU 结果 `L∞ < 1e-6`、仅存在跨界邻接分区间的稀疏点对点消息且支持 `CheckpointManifest` 断点恢复。
+- 分区、分片和通信由 [tg-distributed](../../crates/distributed/src/lib.rs) 提供。进程内分区执行与跨机 Flight 通过实际作业路径验证。早期通用传输原型已退出生产接口，流量统计保留在交换边界。
 
 ## 9. 永久不变量（门禁）
 
