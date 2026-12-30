@@ -84,7 +84,12 @@ fn ffi_ipc_compaction_postgres_meta_space_and_remote_guards_smoke() {
 
         let ipc_tmp = std::env::temp_dir().join("tg_ffi_compact_ipc_smoke");
         let ipc_c = CString::new(ipc_tmp.to_string_lossy().as_bytes()).unwrap();
-        assert_eq!(tg_graph_compact_to_ipc(dg, ipc_c.as_ptr()), TgStatus::Ok);
+        assert_eq!(
+            tg_graph_compact_to_ipc(dg, ipc_c.as_ptr()),
+            TgStatus::Ok,
+            "{}",
+            CStr::from_ptr(tg_last_error_message()).to_string_lossy()
+        );
         let mut mmap_g: *mut TgGraph = ptr::null_mut();
         assert_eq!(
             tg_import_ipc(ipc_c.as_ptr(), ptr::null(), &mut mmap_g),
