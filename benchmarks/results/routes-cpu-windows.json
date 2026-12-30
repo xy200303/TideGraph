@@ -1,0 +1,1703 @@
+{
+  "arch": "x86_64",
+  "backends": {
+    "cpu": {
+      "analytics": {
+        "articulation_points": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "astar": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "bellman_ford": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "betweenness_centrality": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "bfs": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "bridges": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "causal_subgraph": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "closeness_centrality": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "clustering_coefficient": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "context_subgraph": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "degree_centrality": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "eigenvector_centrality": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "ergm_fit": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "ergm_gof": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "ergm_simulate": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "find_cycle": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "greedy_coloring": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "harmonic_centrality": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "hits": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "implicit_ppr": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "k_core": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "k_shortest_paths": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "k_truss": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "katz_centrality": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "leiden": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "link_prediction": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "louvain": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "lpa": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "max_flow": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "max_weight_matching": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "mst": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "Boruvka scans chunks, Kruskal requires a budgeted resident CSR",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "pagerank": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "ppr": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "propagate": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "undirected propagation on directed inputs requires a budgeted CSR",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "sbm_fit": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "scc": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "sssp": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "steiner_tree": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "toposort": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "triangles": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "wcc": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        }
+      },
+      "available": true,
+      "construction": {
+        "build_cosine_knn": {
+          "owner": "cpu_simd",
+          "support": "full"
+        },
+        "build_edge_blocks": {
+          "owner": "cpu_simd",
+          "support": "full"
+        },
+        "build_edges": {
+          "owner": "cpu_simd",
+          "support": "full"
+        },
+        "build_edges_stream": {
+          "owner": "cpu_simd",
+          "support": "full"
+        },
+        "build_jaccard": {
+          "owner": "cpu_simd",
+          "support": "full"
+        },
+        "build_minhash": {
+          "owner": "cpu_simd",
+          "support": "full"
+        },
+        "map_edges": {
+          "owner": "cpu_simd",
+          "support": "full"
+        }
+      },
+      "shard": false,
+      "tier": "local_cpu"
+    },
+    "cpu_roaring": {
+      "analytics": {
+        "articulation_points": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "astar": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "bellman_ford": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "betweenness_centrality": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "bfs": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "bridges": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "causal_subgraph": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "closeness_centrality": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "clustering_coefficient": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "context_subgraph": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "degree_centrality": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "eigenvector_centrality": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "ergm_fit": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "ergm_gof": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "ergm_simulate": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "find_cycle": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "greedy_coloring": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "harmonic_centrality": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "hits": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "implicit_ppr": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "k_core": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "k_shortest_paths": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "k_truss": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "katz_centrality": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "leiden": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "link_prediction": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "louvain": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "lpa": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "max_flow": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "max_weight_matching": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "mst": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "Boruvka scans chunks, Kruskal requires a budgeted resident CSR",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "pagerank": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "ppr": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "propagate": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "undirected propagation on directed inputs requires a budgeted CSR",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "sbm_fit": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "scc": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "sssp": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "steiner_tree": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "toposort": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "triangles": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "wcc": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        }
+      },
+      "available": true,
+      "construction": {
+        "build_cosine_knn": {
+          "owner": "cpu_roaring",
+          "support": "full"
+        },
+        "build_edge_blocks": {
+          "owner": "cpu_roaring",
+          "support": "full"
+        },
+        "build_edges": {
+          "owner": "cpu_roaring",
+          "support": "full"
+        },
+        "build_edges_stream": {
+          "owner": "cpu_roaring",
+          "support": "full"
+        },
+        "build_jaccard": {
+          "owner": "cpu_roaring",
+          "support": "full"
+        },
+        "build_minhash": {
+          "owner": "cpu_roaring",
+          "support": "full"
+        },
+        "map_edges": {
+          "owner": "cpu_roaring",
+          "support": "full"
+        }
+      },
+      "shard": false,
+      "tier": "local_cpu"
+    },
+    "cpu_simd": {
+      "analytics": {
+        "articulation_points": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "astar": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "bellman_ford": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "betweenness_centrality": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "bfs": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "bridges": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "causal_subgraph": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "closeness_centrality": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "clustering_coefficient": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "context_subgraph": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "degree_centrality": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "eigenvector_centrality": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "ergm_fit": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "ergm_gof": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "ergm_simulate": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "find_cycle": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "greedy_coloring": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "harmonic_centrality": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "hits": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "implicit_ppr": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "k_core": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "k_shortest_paths": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "k_truss": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "katz_centrality": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "leiden": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "link_prediction": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "louvain": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "lpa": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "max_flow": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "max_weight_matching": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "mst": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "Boruvka scans chunks, Kruskal requires a budgeted resident CSR",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "pagerank": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "ppr": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "propagate": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "undirected propagation on directed inputs requires a budgeted CSR",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "sbm_fit": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "scc": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "sssp": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "steiner_tree": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "constraint": "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+            "owner": "cpu",
+            "support": "partial"
+          }
+        },
+        "toposort": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "triangles": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        },
+        "wcc": {
+          "full": {
+            "owner": "cpu",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "cpu",
+            "support": "full"
+          }
+        }
+      },
+      "available": true,
+      "construction": {
+        "build_cosine_knn": {
+          "owner": "cpu_simd",
+          "support": "full"
+        },
+        "build_edge_blocks": {
+          "owner": "cpu_simd",
+          "support": "full"
+        },
+        "build_edges": {
+          "owner": "cpu_simd",
+          "support": "full"
+        },
+        "build_edges_stream": {
+          "owner": "cpu_simd",
+          "support": "full"
+        },
+        "build_jaccard": {
+          "owner": "cpu_simd",
+          "support": "full"
+        },
+        "build_minhash": {
+          "owner": "cpu_simd",
+          "support": "full"
+        },
+        "map_edges": {
+          "owner": "cpu_simd",
+          "support": "full"
+        }
+      },
+      "shard": false,
+      "tier": "local_cpu"
+    },
+    "cuda": {
+      "analytics": {},
+      "available": false,
+      "construction": {},
+      "shard": false,
+      "tier": "local_gpu"
+    },
+    "graphscope": {
+      "analytics": {},
+      "available": false,
+      "construction": {},
+      "shard": false,
+      "tier": "distributed"
+    },
+    "matrix_inproc": {
+      "analytics": {
+        "articulation_points": {
+          "full": "unsupported",
+          "lazy": "unsupported"
+        },
+        "astar": {
+          "full": "unsupported",
+          "lazy": "unsupported"
+        },
+        "bellman_ford": {
+          "full": "unsupported",
+          "lazy": "unsupported"
+        },
+        "betweenness_centrality": {
+          "full": "unsupported",
+          "lazy": "unsupported"
+        },
+        "bfs": {
+          "full": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          }
+        },
+        "bridges": {
+          "full": "unsupported",
+          "lazy": "unsupported"
+        },
+        "causal_subgraph": {
+          "full": "unsupported",
+          "lazy": "unsupported"
+        },
+        "closeness_centrality": {
+          "full": "unsupported",
+          "lazy": "unsupported"
+        },
+        "clustering_coefficient": {
+          "full": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          }
+        },
+        "context_subgraph": {
+          "full": "unsupported",
+          "lazy": "unsupported"
+        },
+        "degree_centrality": {
+          "full": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          }
+        },
+        "eigenvector_centrality": {
+          "full": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          }
+        },
+        "ergm_fit": {
+          "full": "unsupported",
+          "lazy": "unsupported"
+        },
+        "ergm_gof": {
+          "full": "unsupported",
+          "lazy": "unsupported"
+        },
+        "ergm_simulate": {
+          "full": "unsupported",
+          "lazy": "unsupported"
+        },
+        "find_cycle": {
+          "full": "unsupported",
+          "lazy": "unsupported"
+        },
+        "greedy_coloring": {
+          "full": "unsupported",
+          "lazy": "unsupported"
+        },
+        "harmonic_centrality": {
+          "full": "unsupported",
+          "lazy": "unsupported"
+        },
+        "hits": {
+          "full": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          }
+        },
+        "implicit_ppr": {
+          "full": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          }
+        },
+        "k_core": {
+          "full": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          }
+        },
+        "k_shortest_paths": {
+          "full": "unsupported",
+          "lazy": "unsupported"
+        },
+        "k_truss": {
+          "full": "unsupported",
+          "lazy": "unsupported"
+        },
+        "katz_centrality": {
+          "full": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          }
+        },
+        "leiden": {
+          "full": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          }
+        },
+        "link_prediction": {
+          "full": "unsupported",
+          "lazy": "unsupported"
+        },
+        "louvain": {
+          "full": "unsupported",
+          "lazy": "unsupported"
+        },
+        "lpa": {
+          "full": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          }
+        },
+        "max_flow": {
+          "full": "unsupported",
+          "lazy": "unsupported"
+        },
+        "max_weight_matching": {
+          "full": "unsupported",
+          "lazy": "unsupported"
+        },
+        "mst": {
+          "full": "unsupported",
+          "lazy": "unsupported"
+        },
+        "pagerank": {
+          "full": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          }
+        },
+        "ppr": {
+          "full": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          }
+        },
+        "propagate": {
+          "full": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          }
+        },
+        "sbm_fit": {
+          "full": "unsupported",
+          "lazy": "unsupported"
+        },
+        "scc": {
+          "full": "unsupported",
+          "lazy": "unsupported"
+        },
+        "sssp": {
+          "full": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          }
+        },
+        "steiner_tree": {
+          "full": "unsupported",
+          "lazy": "unsupported"
+        },
+        "toposort": {
+          "full": "unsupported",
+          "lazy": "unsupported"
+        },
+        "triangles": {
+          "full": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          }
+        },
+        "wcc": {
+          "full": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          },
+          "lazy": {
+            "owner": "matrix_inproc",
+            "support": "full"
+          }
+        }
+      },
+      "available": true,
+      "construction": {
+        "build_cosine_knn": "unsupported",
+        "build_edge_blocks": "unsupported",
+        "build_edges": "unsupported",
+        "build_edges_stream": "unsupported",
+        "build_jaccard": "unsupported",
+        "build_minhash": "unsupported",
+        "map_edges": "unsupported"
+      },
+      "shard": false,
+      "tier": "distributed"
+    },
+    "wgpu": {
+      "analytics": {},
+      "available": false,
+      "construction": {},
+      "shard": false,
+      "tier": "local_gpu"
+    }
+  },
+  "num_edges": 8192,
+  "os": "windows",
+  "top_k": 2
+}
