@@ -405,3 +405,20 @@ fn conflicting_names_and_partial_replacements_cannot_merge_interfaces() -> Resul
     assert!(reg.unregister(&next));
     Ok(())
 }
+
+#[test]
+fn generation_counter_is_monotonic_and_fails_at_u64_max_without_wrapping() -> Result<()> {
+    use super::registration::allocate_generation;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let counter = AtomicU64::new(u64::MAX - 2);
+    assert_eq!(allocate_generation(&counter)?, u64::MAX - 2);
+    assert_eq!(allocate_generation(&counter)?, u64::MAX - 1);
+    assert_eq!(counter.load(Ordering::Relaxed), u64::MAX);
+    assert!(matches!(
+        allocate_generation(&counter),
+        Err(Error::Internal(msg)) if msg.contains("generations exhausted")
+    ));
+    assert_eq!(counter.load(Ordering::Relaxed), u64::MAX);
+    Ok(())
+}
