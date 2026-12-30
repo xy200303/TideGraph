@@ -456,23 +456,29 @@ impl Graph {
         let n = self.num_nodes();
         let limit = n.min(u32::MAX as usize) as u32;
         let allowed: Vec<u32> = bm.iter().take_while(|&u| u < limit).collect();
+        let mut full_labels = self.resource_budget().allocate_output::<u32>(n)?;
+        full_labels.fill(u32::MAX);
         if allowed.is_empty() {
             return Ok(CommunityResult {
-                labels: vec![u32::MAX; n],
+                labels: full_labels,
                 num_communities: 0,
                 modularity: 0.0,
             });
         }
         let sub = self.filter_nodes_roaring(roaring_bytes)?;
         let sub_res = sub.leiden(resolution)?;
-        let mut full_labels = vec![u32::MAX; n];
         for (sub_idx, &orig_u) in allowed.iter().enumerate() {
             full_labels[orig_u as usize] = sub_res.labels[sub_idx];
         }
+        let CommunityResult {
+            num_communities,
+            modularity,
+            ..
+        } = sub_res;
         Ok(CommunityResult {
             labels: full_labels,
-            num_communities: sub_res.num_communities,
-            modularity: sub_res.modularity,
+            num_communities,
+            modularity,
         })
     }
 }

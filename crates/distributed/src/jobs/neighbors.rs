@@ -21,9 +21,9 @@ impl DistributedClusterPlugin {
         limit: u32,
     ) -> Result<CommunityResult> {
         let n = g.num_nodes();
-        let _output = g.resource_budget().reserve_output::<u32>(n)?;
+        let output = g.resource_budget().reserve_output::<u32>(n)?;
         let mut result = CommunityResult {
-            labels: crate::memory::id_column(n)?,
+            labels: output.into_buffer(crate::memory::id_column(n)?)?,
             num_communities: 0,
             modularity: 0.,
         };

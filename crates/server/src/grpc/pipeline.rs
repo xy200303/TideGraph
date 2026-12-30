@@ -227,7 +227,7 @@ impl TideGraphGrpcService {
             }
 
             // Stage 3: Optional Leiden community clustering
-            let mut comm_labels: Option<Vec<u32>> = None;
+            let mut comm_labels: Option<tg_core::ResultBuffer<u32>> = None;
             let mut num_comms = 0_usize;
             let mut modularity = 0.0_f64;
             if inner.run_leiden {

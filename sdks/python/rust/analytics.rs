@@ -105,7 +105,7 @@ impl PyGraph {
         let mask = roaring_bytes.to_vec();
         on_thread(py, move || {
             let res = inner.leiden_roaring(resolution, &mask)?;
-            Ok((res.labels, res.modularity))
+            Ok((res.labels.into_vec(), res.modularity))
         })
     }
 
@@ -432,7 +432,7 @@ impl PyGraph {
         let inner = self.inner.clone();
         on_thread(py, move || {
             let res = inner.leiden_on(resolution, obj, eng)?;
-            Ok((res.labels, res.modularity))
+            Ok((res.labels.into_vec(), res.modularity))
         })
     }
 
@@ -447,7 +447,7 @@ impl PyGraph {
         let inner = self.inner.clone();
         on_thread(py, move || {
             let res = inner.louvain_on(resolution, eng)?;
-            Ok((res.labels, res.modularity))
+            Ok((res.labels.into_vec(), res.modularity))
         })
     }
 
@@ -462,7 +462,7 @@ impl PyGraph {
         let inner = self.inner.clone();
         on_thread(py, move || {
             let res = inner.lpa_on(max_iters, eng)?;
-            Ok((res.labels, res.num_communities))
+            Ok((res.labels.into_vec(), res.num_communities))
         })
     }
 
@@ -470,7 +470,7 @@ impl PyGraph {
     pub(crate) fn k_core_impl(&self, py: Python<'_>, engine: Option<&str>) -> PyResult<Vec<u32>> {
         let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
-        on_thread(py, move || inner.k_core_on(eng))
+        on_thread(py, move || Ok(inner.k_core_on(eng)?.into_vec()))
     }
 
     #[allow(clippy::too_many_arguments)]
