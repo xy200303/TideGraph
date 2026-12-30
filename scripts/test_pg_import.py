@@ -38,7 +38,8 @@ def verify(tg, root, dsn, log):
                     chunk_nodes=8, cache_dir=str(cache), host_limit_bytes=16 * MIB)
 
     def copies(marker):
-        return sum("COPY (" in line and marker in line
+        # On failure PostgreSQL repeats the SQL as a STATEMENT diagnostic.
+        return sum("COPY (" in line and marker in line and "STATEMENT:" not in line
                    for line in log.read_text(encoding="utf8", errors="replace").splitlines())
 
     local = tg.preflight_pg(dsn, edges, **settings)
@@ -88,6 +89,24 @@ def verify(tg, root, dsn, log):
         assert copies(marker) == 0
     print("PostgreSQL rejected all 20 invalid column roles before COPY")
     assert not list(cache.rglob("*.parquet")) and not list(cache.rglob("*.yaml"))
+    # Terminate only the current COPY connection in the disposable cluster.
+    # Send enough records first to leave the initial receive buffer behind.
+    for mode in ("lazy", "full"):
+        marker = f"interrupted_{mode}"
+        partial = (
+            "SELECT (i%256)::int, CASE WHEN i=100000 THEN "
+            "pg_terminate_backend(pg_backend_pid())::int ELSE ((i+1)%256)::int END "
+            f"FROM generate_series(0,100000) i /*{marker}*/"
+        )
+        scratch = root / marker
+        args = dict(settings, mode=mode, cache_dir=str(scratch), host_limit_bytes=64 * MIB)
+        reject(args, partial, tg.IoError)
+        assert copies(marker) == 1
+        assert not any(p.is_file() for p in scratch.rglob("*"))
+        graph = tg.import_pg(dsn, "SELECT 1, 2", **args)
+        assert graph.logical_num_edges == 1 and graph.degree(400) == 0
+        del graph
+    print("Interrupted COPY discarded partial results and allowed a fresh full/lazy import")
     for mode, cap in (("auto", 16), ("full", 64), ("lazy", 16), ("auto", 64)):
         marker = f"case_{mode}_{cap}"
         args = dict(settings, mode=mode, host_limit_bytes=cap * MIB,
