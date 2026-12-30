@@ -1,10 +1,10 @@
 //! Benchmarks are consumers of the public Rust SDK. No production crate depends on this workspace.
-use tg_bench::{operators, report};
+use tg_bench::{comparison, operators, report};
 
 use std::{env, path::Path, process::Command};
 use tidegraph::{Error, Result};
 
-const USAGE: &str = "tg-bench verify <bfs_cache|mst|operator_cost|pagerank|sbm> or tg-bench bench <bfs_cache|mst|operator_cost|pagerank|sbm> [--out NEW_DIRECTORY]";
+const USAGE: &str = "tg-bench verify <bfs_cache|mst|operator_cost|pagerank|sbm> or tg-bench bench <bfs_cache|mst|operator_cost|pagerank|sbm> [--out NEW_DIRECTORY]\ntg-bench profile RUN\ntg-bench compare BASE CURRENT";
 
 fn verify_parity() -> Result<()> {
     const TEST: &str = "mst_reference::both_layouts_match_the_input_forest";
@@ -41,6 +41,14 @@ fn verify_parity() -> Result<()> {
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let (verify, name, output) = match args.as_slice() {
+        [cmd] if cmd == "--help" || cmd == "-h" => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        [cmd, path] if cmd == "profile" => return comparison::profile(Path::new(path)),
+        [cmd, base, current] if cmd == "compare" => {
+            return comparison::compare(Path::new(base), Path::new(current));
+        }
         [cmd, name] if cmd == "verify" => (true, name, None),
         [cmd, name] if cmd == "bench" => (false, name, None),
         [cmd, name, flag, dir] if cmd == "bench" && flag == "--out" && !dir.is_empty() => {
