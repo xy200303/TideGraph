@@ -898,3 +898,38 @@ func TestFeaturePlacement(t *testing.T) {
 		t.Fatalf("unexpected zero host limit: %v", err)
 	}
 }
+
+func TestEdgeRuleCallbackBuildsOnce(t *testing.T) {
+	calls := 0
+	ctx := context.Background()
+	graph, err := BuildFromRule(ctx, `{"num_nodes":3,"i64_cols":[["tick",[1,2,4]]]}`, func(u, v RuleNode) EdgeRule {
+		calls++
+		gap := v.Attr("tick").Sub(u.Attr("tick"))
+		later := gap.Gt(RuleValue(0))
+		return EdgeRule{Weight: RuleValue(0.5).Div(gap), Where: &later, TopK: 1}
+	}, RuleBuildOptions{Engine: EngineCPU})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer graph.Close()
+	if calls != 1 || graph.NumEdges() != 2 {
+		t.Fatalf("calls=%d edges=%d", calls, graph.NumEdges())
+	}
+	out, err := graph.PropagateRule(ctx, PropagationRule{
+		Message: func(u, _ RuleNode, e RuleEdge) RuleExpr { calls++; return u.State().Mul(e.Weight()) },
+		Update:  func(v RuleNode, agg RuleExpr) RuleExpr { calls++; return v.State().Max(agg) },
+		Initial: []float32{1, 0, 0}, Reduce: "max", MaxIterations: 2,
+	}, EngineCPU)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 3 || len(out.States) != 3 || out.States[0] != 1 || out.States[1] != 0.5 || out.States[2] != 0.125 {
+		t.Fatalf("calls=%d result=%v", calls, out)
+	}
+	for i, want := range []float32{0.5, 0.25} {
+		w, ok, err := graph.EdgeWeight(ctx, uint32(i), uint32(i+1))
+		if err != nil || !ok || w != want {
+			t.Fatalf("row %d, %v %v %v", i, w, ok, err)
+		}
+	}
+}
