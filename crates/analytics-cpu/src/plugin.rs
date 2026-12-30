@@ -199,21 +199,7 @@ impl AnalyticsPlugin for LocalCpuAnalyticsPlugin {
                 compute_betweenness_centrality_cpu_with_stats(&frag.csr, &ws, k_samples, normalized)
             },
             |catalog| {
-                let scores =
-                    compute_betweenness_centrality_ooc_stream(catalog, &ws, k_samples, normalized)?;
-                let n = catalog.num_nodes;
-                let pivots_evaluated = match k_samples {
-                    None => n,
-                    Some(k) => centrality::select_pivot_samples(n, Some(k)).len(),
-                };
-                Ok((
-                    scores,
-                    BetweennessStats {
-                        pivots_evaluated,
-                        slots_initialized: usize::from(n > 0),
-                        max_live_slots: usize::from(n > 0),
-                    },
-                ))
+                compute_betweenness_centrality_ooc_stream(catalog, &ws, k_samples, normalized)
             },
         )
     }
