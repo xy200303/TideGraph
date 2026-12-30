@@ -237,5 +237,5 @@ pub fn compute_ergm_simulate_cpu(
         &mut rng,
     )?;
 
-    dyn_g.to_csr(ws, graph.node_names.clone(), graph.node_types.clone())
+    ws.unit_csr_from_rows(graph, &dyn_g.out_nbrs)
 }
