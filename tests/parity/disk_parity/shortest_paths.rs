@@ -130,8 +130,20 @@ fn astar_dynamic_workspace_grows_frontier_and_cleans_up_on_budget_denial() -> Re
     assert_eq!(path.get(1).copied(), Some(256));
     assert_eq!(path.last().copied(), Some(target));
     assert_eq!(path.len(), 18);
-    assert_eq!(budget.usage(Host)?.reserved_bytes, base);
-    drop(g);
+    let held = path.len() * size_of::<u32>();
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base + held);
+    let single = g
+        .astar_with_heuristic_on(0, 0, |_| 0.0, Engine::Cpu)?
+        .ok_or_else(|| Error::Internal("missing self path".into()))?
+        .1;
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base + held + 4);
+    drop(single);
+    let arrow = path.into_arrow();
+    let last = arrow.slice(1, 1);
+    drop((g, arrow));
+    assert_eq!(last.value(0), 256);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, held);
+    drop(last);
     assert_eq!(budget.usage(Host)?.reserved_bytes, 0);
     Ok(())
 }
