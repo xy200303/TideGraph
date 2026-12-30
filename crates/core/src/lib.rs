@@ -93,10 +93,9 @@ pub use pg::{
     parse_pg_copy_vectors_binary, pull_pg_delta_rows, sanitize_pg_select_query,
 };
 pub use roaring_mask::{
-    UNREACHABLE_MASKED_HOP, bfs_catalog_roaring, bfs_csr_roaring, bfs_delta_roaring,
     decode_roaring_bitmap, decode_roaring_nodes, encode_roaring_bitmap, filter_catalog_roaring,
-    filter_csr_roaring, filter_delta_roaring, ppr_catalog_roaring, ppr_csr_roaring,
-    ppr_delta_roaring, subgraph_catalog_roaring, subgraph_csr_roaring, subgraph_delta_roaring,
+    filter_csr_roaring, filter_delta_roaring, subgraph_catalog_roaring, subgraph_csr_roaring,
+    subgraph_delta_roaring,
 };
 pub use snapshot::{
     CompactionReport, DeltaEdgeRecord, DeltaKeys, EdgeIdentity, GraphSnapshot, ManagedSpaceInfo,

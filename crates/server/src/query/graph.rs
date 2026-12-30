@@ -24,35 +24,20 @@ pub(crate) fn run_query_on_graph(
     match ticket.op.as_str() {
         "pagerank" | "ppr" => {
             let res = if let Some(mask) = mask_opt {
-                if !matches!(engine, Engine::Auto | Engine::Cpu | Engine::CpuRoaring) {
-                    // Validate explicit GPU/plugin availability fail-fast (Red Line 1):
-                    let dummy = Graph::from_csr(
-                        tg_core::CsrGraph::new_with_direction(
-                            0,
-                            vec![0],
-                            Vec::new(),
-                            Vec::new(),
-                            g.is_directed(),
-                        )
-                        .map_err(tg_err_to_status)?,
-                    );
-                    let _ = dummy
-                        .pagerank_on(ticket.alpha, 1, ticket.tol_l1, engine)
-                        .map_err(tg_err_to_status)?;
-                }
-                if ticket.op == "pagerank" {
-                    g.pagerank_roaring(ticket.alpha, ticket.max_iters, ticket.tol_l1, mask)
-                        .map_err(tg_err_to_status)?
+                let seeds = if ticket.op == "pagerank" {
+                    &[][..]
                 } else {
-                    g.ppr_roaring(
-                        &ticket.seeds,
-                        ticket.alpha,
-                        ticket.max_iters,
-                        ticket.tol_l1,
-                        mask,
-                    )
-                    .map_err(tg_err_to_status)?
-                }
+                    ticket.seeds.as_slice()
+                };
+                g.ppr_roaring_on(
+                    seeds,
+                    ticket.alpha,
+                    ticket.max_iters,
+                    ticket.tol_l1,
+                    mask,
+                    engine,
+                )
+                .map_err(tg_err_to_status)?
             } else if ticket.op == "pagerank" {
                 g.pagerank_on(ticket.alpha, ticket.max_iters, ticket.tol_l1, engine)
                     .map_err(tg_err_to_status)?
@@ -75,23 +60,7 @@ pub(crate) fn run_query_on_graph(
         "bfs" => {
             let src = ticket.effective_source();
             let hops = if let Some(mask) = mask_opt {
-                if !matches!(engine, Engine::Auto | Engine::Cpu | Engine::CpuRoaring) {
-                    let dummy = Graph::from_csr(
-                        tg_core::CsrGraph::new_with_direction(
-                            1,
-                            vec![0, 0],
-                            Vec::new(),
-                            Vec::new(),
-                            g.is_directed(),
-                        )
-                        .map_err(tg_err_to_status)?,
-                    );
-                    let _ = dummy.bfs_on(0, engine).map_err(tg_err_to_status)?;
-                }
-                let result = g.bfs_roaring(src, mask).map_err(tg_err_to_status)?;
-                g.resource_budget()
-                    .reserve_output::<u32>(result.capacity())
-                    .and_then(|grant| grant.into_buffer(result))
+                g.bfs_roaring_on(src, mask, engine)
                     .map_err(tg_err_to_status)?
             } else {
                 g.bfs_on(src, engine).map_err(tg_err_to_status)?
@@ -124,22 +93,8 @@ pub(crate) fn run_query_on_graph(
                     }
                     full
                 } else {
-                    // Validate explicit engine even when `source` itself was masked out:
-                    if sub.num_nodes() > 0 {
-                        let _ = sub.sssp_on(0, delta, engine).map_err(tg_err_to_status)?;
-                    } else {
-                        let dummy = Graph::from_csr(
-                            tg_core::CsrGraph::new_with_direction(
-                                1,
-                                vec![0, 0],
-                                Vec::new(),
-                                Vec::new(),
-                                g.is_directed(),
-                            )
-                            .map_err(tg_err_to_status)?,
-                        );
-                        let _ = dummy.sssp_on(0, delta, engine).map_err(tg_err_to_status)?;
-                    }
+                    sub.validate_sssp_engine(delta, engine)
+                        .map_err(tg_err_to_status)?;
                     let mut full = g
                         .resource_budget()
                         .allocate_output::<f32>(n)

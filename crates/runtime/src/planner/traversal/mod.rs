@@ -18,6 +18,16 @@ use tg_model::GraphView;
 #[cfg(test)]
 mod tests;
 
+fn sssp_kind(view: &GraphView<'_>, delta: f32) -> Kind {
+    if view.as_catalog().is_some() {
+        Kind::DiskDijkstra
+    } else if delta > 0. && view.num_nodes() >= 4096 {
+        Kind::DeltaStepping
+    } else {
+        Kind::Dijkstra
+    }
+}
+
 fn overflow() -> Error {
     Error::InvalidArgument("traversal workspace overflow".into())
 }
@@ -105,6 +115,13 @@ impl Graph {
         self.shortest_paths(source, delta, engine).map(|x| x.0)
     }
 
+    /// Check a filtered-out source without executing a substitute traversal.
+    pub fn validate_sssp_engine(&self, delta: f32, engine: Engine) -> Result<()> {
+        let view = self.view()?;
+        crate::global_registry().resolve_traversal(&engine, sssp_kind(&view, delta), &view)?;
+        Ok(())
+    }
+
     fn shortest_paths(
         &self,
         source: u32,
@@ -121,13 +138,7 @@ impl Graph {
                 "SSSP source {source} >= num_nodes {n}"
             )));
         }
-        let kind = if view.as_catalog().is_some() {
-            Kind::DiskDijkstra
-        } else if delta > 0. && n >= 4096 {
-            Kind::DeltaStepping
-        } else {
-            Kind::Dijkstra
-        };
+        let kind = sssp_kind(&view, delta);
         let (owner, kernel) = crate::global_registry().resolve_traversal(&engine, kind, &view)?;
         let mut io = ChunkIo::default();
         let Some(kernel) = kernel else {

@@ -31,6 +31,7 @@ impl crate::Implementation {
             Self::Hits(_) => op == Hits,
             Self::Traversal(k) => op == k.kind().operation(),
             Self::Community(k) => k.kind().matches_operation(op),
+            Self::MaskedBfs(_) | Self::MaskedRank(_) => false,
         }
     }
 }

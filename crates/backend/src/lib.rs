@@ -29,6 +29,8 @@ pub enum Implementation {
     ContextSubgraph(ContextEntry),
     CausalSubgraph(CausalEntry),
     Bfs(BfsKernel),
+    MaskedBfs(subgraph::MaskedBfs),
+    MaskedRank(subgraph::MaskedRank),
     Wcc(wcc::Kernel),
     PageRank(PageRankKernel),
     Eigenvector(spectral::Kernel<spectral::Iteration, 2>),

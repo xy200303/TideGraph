@@ -373,6 +373,19 @@ impl DiskGraphCatalog {
         }
     }
 
+    /// The decoding reservation spans every row borrow and drops with the window.
+    pub fn with_adaptive_rows<T>(
+        &self,
+        run: impl FnOnce(ChunkWindow<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let _window = self.reserve_window()?;
+        run(ChunkWindow::adaptive(
+            self,
+            self.resource_budget(),
+            DEFAULT_CHUNK_CACHE_BYTES,
+        ))
+    }
+
     pub(crate) fn reserve_window(&self) -> Result<Reservation> {
         let window_bytes = self.single_window_bytes()?;
         self.resource_budget()

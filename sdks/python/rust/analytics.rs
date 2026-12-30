@@ -52,7 +52,9 @@ impl PyGraph {
     ) -> PyResult<Vec<u32>> {
         let inner = self.inner.clone();
         let mask = roaring_bytes.to_vec();
-        on_thread(py, move || inner.bfs_roaring(source, &mask))
+        on_thread(py, move || {
+            inner.bfs_roaring(source, &mask).map(|v| v.into_vec())
+        })
     }
 
     #[allow(clippy::too_many_arguments)]

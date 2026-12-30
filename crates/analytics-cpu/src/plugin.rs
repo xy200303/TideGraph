@@ -35,6 +35,8 @@ impl AnalyticsPlugin for LocalCpuAnalyticsPlugin {
     fn implementations(&self) -> &[tg_backend::Implementation] {
         use tg_backend::{Implementation, SubgraphEntry};
         static IMPLEMENTATIONS: &[tg_backend::Implementation] = &[
+            Implementation::MaskedBfs(crate::masked::bfs_cpu_roaring),
+            Implementation::MaskedRank(crate::masked::rank_cpu_roaring),
             Implementation::ContextSubgraph(SubgraphEntry::Csr(tg_core::context_subgraph_csr)),
             Implementation::ContextSubgraph(SubgraphEntry::Delta(tg_core::context_subgraph_delta)),
             Implementation::ContextSubgraph(SubgraphEntry::Chunks(
