@@ -787,3 +787,52 @@ fn range_sampler_uses_source_quota_and_keeps_outputs_independent() -> Result<()>
     assert_eq!(budget.usage(Host)?.reserved_bytes, 0);
     Ok(())
 }
+
+#[cfg(feature = "flight")]
+#[test]
+fn remote_sample_pages_keep_global_order_and_release_after_last_clone() -> Result<()> {
+    use tidegraph::{Engine, SampleDirection, SampleOptions, WorkerServer, connect_cluster};
+    let workers = (0..2)
+        .map(|_| WorkerServer::spawn("127.0.0.1:0", Engine::Cpu))
+        .collect::<Result<Vec<_>>>()?;
+    let cluster = connect_cluster(
+        workers.iter().map(|w| w.local_addr().to_string()).collect(),
+        Some("sampler-pages"),
+    )?;
+    let edges = (1..65540u32)
+        .flat_map(|v| [(0, v, v as f32), (v, 0, 0.5)])
+        .collect::<Vec<_>>();
+    let graph = Graph::from_csr(CsrGraph::from_edges(Some(65541), &edges, true)?);
+    for direction in [SampleDirection::Incoming, SampleDirection::Outgoing] {
+        let opts = SampleOptions {
+            direction,
+            fanouts: vec![Some(23), Some(2)],
+            random_seed: 457,
+            ..Default::default()
+        };
+        let seeds = [0, 65540, 60000, 1, 0];
+        let expected = graph.neighbor_sampler(opts.clone())?.sample(&seeds)?;
+        let sampler = cluster.neighbor_sampler(&graph, opts)?;
+        let copy = sampler.clone();
+        drop(sampler);
+        assert!(
+            workers
+                .iter()
+                .all(|w| w.installed_partitions().is_ok_and(|n| n == 1))
+        );
+        let got = copy.sample(&seeds)?;
+        assert!(got.matches_graph(&graph)?);
+        assert_eq!(got.node_ids, expected.node_ids);
+        assert_eq!(got.edge_index, expected.edge_index);
+        assert_eq!(got.weights, expected.weights);
+        assert_eq!(got.hop_indptr, expected.hop_indptr);
+        drop(copy);
+        assert!(
+            workers
+                .iter()
+                .all(|w| w.installed_partitions().is_ok_and(|n| n == 0))
+        );
+    }
+    assert!(cluster.unregister());
+    Ok(())
+}
