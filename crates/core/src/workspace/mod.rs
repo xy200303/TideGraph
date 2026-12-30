@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 pub const PAGE_NODES: usize = 1024;
 mod blocks;
 mod dynamic;
+mod growth;
 mod priority;
 mod pull;
 pub use blocks::{BlockCounters, BlockIo, BlockStore, Pinned, SpillBlock};

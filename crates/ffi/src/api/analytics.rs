@@ -438,9 +438,9 @@ pub unsafe extern "C" fn tg_graph_astar(
             g.astar_with_heuristic_on(source, target, |_| 0.0, resolve_c_engine(engine)?)?;
         let (found, distance, path) = match found {
             Some((distance, path)) => (true, distance, path),
-            None => (false, 0., Vec::new()),
+            None => (false, 0., tg_core::ResultBuffer::default()),
         };
-        let path_column = columns::retain(g.resource_budget(), path)?;
+        let path_column = path.into_column()?;
         unsafe {
             *out_found = found;
             *out_distance = distance;
