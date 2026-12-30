@@ -1,11 +1,10 @@
 //! `tg-distributed`: Peer-to-peer distributed graph engine over standard `Apache Arrow Flight`
-//! (`DoExchange` bidirectional streams) and zero-socket `InProcTransport`.
+//! (`DoExchange` bidirectional streams) and in-process workers.
 //!
 //! Provides:
 //! - [`Partitioner`], [`RangePartitioner`], [`VertexCut2DGrid`], [`load_partition_shard_from_catalog`],
 //!   [`load_partition_shard_from_uri`], & 2-stage owner shuffle:
 //!   1:1 GraphAr-aligned partitioning with sparse boundary tables and $O(N + |E|/P)$ worker streaming.
-//! - [`Transport`] & [`InProcTransport`]: Unthrottled P2P message exchange + $O(\log P)$ reductions with [`TransportStats`].
 //! - [`WorkerServer`] & [`WorkerState`]: Lightweight single-process `Apache Arrow Flight` worker
 //!   (`tidegraphd --listen 0.0.0.0:7687`) with persistent `DoExchange` streams and Bearer token auth.
 //! - [`connect_cluster`], [`connect_cluster_with_options`], & [`register_inproc_cluster`]:
@@ -44,14 +43,13 @@ pub use protocol::{
     WorkerState, WorkerStorage, decode_exchange_meta, encode_exchange_meta, normalize_peer_addr,
 };
 pub use transport::{
-    InProcTransport, ReduceOp, TRAFFIC_MODEL_BUILD_CUSTOM_KERNEL,
-    TRAFFIC_MODEL_DISTRIBUTED_SUBGRAPH_FANOUT, TRAFFIC_MODEL_MULTILEVEL_LEIDEN,
-    TRAFFIC_MODEL_PARTITION_INSTALL, TRAFFIC_MODEL_PROPAGATE_SPARSE_BOUNDARY,
-    TRAFFIC_MODEL_REMOTE_BIPARTITE, TRAFFIC_MODEL_REMOTE_HITS, TRAFFIC_MODEL_REMOTE_NEIGHBORS,
-    TRAFFIC_MODEL_REMOTE_PATHS, TRAFFIC_MODEL_REMOTE_PULL, TRAFFIC_MODEL_REMOTE_TOP_K,
-    TRAFFIC_MODEL_REMOTE_TRIANGLES, TRAFFIC_MODEL_REMOTE_WCC, TRAFFIC_MODEL_SHARED_MOUNT,
-    TRAFFIC_MODEL_SHARED_TOP_K, TRAFFIC_MODEL_TWO_STAGE_HASH_SHUFFLE, TrafficModel, Transport,
-    TransportStats,
+    TRAFFIC_MODEL_BUILD_CUSTOM_KERNEL, TRAFFIC_MODEL_DISTRIBUTED_SUBGRAPH_FANOUT,
+    TRAFFIC_MODEL_MULTILEVEL_LEIDEN, TRAFFIC_MODEL_PARTITION_INSTALL,
+    TRAFFIC_MODEL_PROPAGATE_SPARSE_BOUNDARY, TRAFFIC_MODEL_REMOTE_BIPARTITE,
+    TRAFFIC_MODEL_REMOTE_HITS, TRAFFIC_MODEL_REMOTE_NEIGHBORS, TRAFFIC_MODEL_REMOTE_PATHS,
+    TRAFFIC_MODEL_REMOTE_PULL, TRAFFIC_MODEL_REMOTE_TOP_K, TRAFFIC_MODEL_REMOTE_TRIANGLES,
+    TRAFFIC_MODEL_REMOTE_WCC, TRAFFIC_MODEL_SHARED_MOUNT, TRAFFIC_MODEL_SHARED_TOP_K,
+    TRAFFIC_MODEL_TWO_STAGE_HASH_SHUFFLE, TrafficModel, TransportStats,
 };
 
 /// True when `tg-distributed` was compiled with `--features flight` (`Apache Arrow Flight` gRPC mesh).
