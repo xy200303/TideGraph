@@ -19,7 +19,7 @@ pub(super) struct RuleSource<'a> {
 pub(super) struct RuleBinding<'a> {
     source: RuleSource<'a>,
     // Keep the selected implementation loaded through the last partition.
-    owner: Arc<dyn KernelPlugin>,
+    pub(super) owner: Arc<dyn KernelPlugin>,
     entry: RuleStreamEntry,
     pub(super) bytes: usize,
 }
@@ -38,11 +38,11 @@ pub(super) fn validate_options(spec: &EdgeKernelSpec, opts: &BuildOpts) -> Resul
             "streamed rules require an output path, positive top_k and matching f32 options from BuildOpts::from_rule".into(),
         ));
     }
-    if !spec.edge_attrs.is_empty() {
+    if !spec.edge_attrs.is_empty() && opts.neighbors != tg_core::NeighborPolicy::Directed {
         return Err(unsupported_kernel_op(
             "graphar",
             KernelOp::StreamEdgeKernel,
-            "requires topology and weights only, without computed edge attributes",
+            "computed edge attributes require directed output",
         ));
     }
     Ok(())
@@ -91,6 +91,86 @@ pub(super) fn validate_source<'a>(
         spec,
         inputs,
     })
+}
+
+/// Keep the projection kernel bound to the same registry generation as scoring.
+/// Worker results and restored checkpoints both carry only topology and weight.
+pub(super) struct Projection<'a> {
+    nodes: &'a NodeFeatureTable,
+    spec: &'a EdgeKernelSpec,
+    _owner: Arc<dyn KernelPlugin>,
+    apply: tg_backend::EdgeAttrsEntry,
+}
+
+impl<'a> Projection<'a> {
+    pub(super) fn bind(
+        source: super::TopKSource<'a>,
+        plan: TopKPlan,
+        kernel: &super::BoundKernel<'_>,
+        snapshot: &RegistrySnapshot,
+    ) -> Result<(TopKPlan, Option<Self>)> {
+        let super::TopKSource::Rule { nodes, spec } = source else {
+            return Ok((plan, None));
+        };
+        if spec.edge_attrs.is_empty() {
+            return Ok((plan, None));
+        }
+        let owner = match kernel {
+            super::BoundKernel::Rule(rule) => rule.owner.clone(),
+            super::BoundKernel::Remote(_) => {
+                snapshot
+                    .resolve_rule_kernel(&Engine::Cpu, 0, 1, true)?
+                    .owner
+            }
+            _ => return Err(Error::Internal("missing projection owner".into())),
+        };
+        let apply = owner.edge_attrs_entry().ok_or_else(|| {
+            unsupported_kernel_op(
+                owner.name(),
+                KernelOp::StreamEdgeKernel,
+                "missing edge attribute entry",
+            )
+        })?;
+        let names = spec
+            .edge_attrs
+            .iter()
+            .try_fold(0usize, |sum, (name, _)| sum.checked_add(name.len()))
+            .ok_or_else(|| Error::InvalidArgument("edge attribute names overflow".into()))?;
+        let vm = spec.inputs(Some(nodes), None)?.vm_program_bytes();
+        let plan = plan.with_projection(spec.edge_attrs.len(), names, vm)?;
+        Ok((
+            plan,
+            Some(Self {
+                nodes,
+                spec,
+                _owner: owner,
+                apply,
+            }),
+        ))
+    }
+
+    pub(super) fn write(
+        self,
+        output: &tg_core::StreamingGraphArWriter,
+        cancel: &tg_core::CancellationToken,
+    ) -> Result<()> {
+        let programs = self
+            .spec
+            .edge_attrs
+            .iter()
+            .map(|(name, expr)| {
+                Ok((
+                    name.clone(),
+                    tg_backend::CompiledExpr::compile(expr, Some(self.nodes), None)?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        output.project_edges(cancel, |start, mut tile| {
+            (self.apply)(&mut tile, start, Some(self.nodes), None, &programs)?;
+            tile.edge_properties
+                .ok_or_else(|| Error::Internal("missing projected properties".into()))
+        })
+    }
 }
 
 impl<'a> RuleSource<'a> {

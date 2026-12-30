@@ -73,9 +73,10 @@ pub struct RuleBlockEntry {
     pub prepare: for<'a> fn(&NodeFeatureTable, &'a EdgeKernelSpec) -> Result<RuleBlockKernel<'a>>,
 }
 
-/// Bound once before scoring, invoked on final global CSR rows.
+/// Bound once before scoring. The second argument is the global ID of row zero.
 pub type EdgeAttrsEntry = fn(
     &mut CsrGraph,
+    usize,
     Option<&NodeFeatureTable>,
     Option<&crate::EdgeFeatureTable>,
     &[(String, crate::CompiledExpr)],

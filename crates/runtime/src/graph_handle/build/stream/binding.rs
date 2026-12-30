@@ -28,6 +28,7 @@ pub(super) enum BoundKernel<'a> {
 
 pub(super) struct Binding<'a> {
     pub(super) plan: TopKPlan,
+    pub(super) projection: Option<rules::Projection<'a>>,
     pub(super) kernel: BoundKernel<'a>,
     pub(super) cluster: Option<Arc<dyn DistributedFeatureBuilder>>,
     pub(super) opts: BuildOpts,
@@ -39,6 +40,13 @@ pub(super) fn bind<'a>(
     engine: Option<Engine>,
 ) -> Result<Binding<'a>> {
     match source {
+        TopKSource::RuleBlocks { spec, .. } if !spec.edge_attrs.is_empty() => {
+            return Err(tg_backend::unsupported_kernel_op(
+                "graphar",
+                KernelOp::StreamRuleBlocks,
+                "output projections require random access to node columns",
+            ));
+        }
         TopKSource::Rule { spec, .. } | TopKSource::RuleBlocks { spec, .. } => {
             rules::validate_options(spec, opts)?
         }
@@ -66,9 +74,12 @@ pub(super) fn bind<'a>(
     {
         shared::Route::Remote(builder) => {
             if let Some(plan) = remote_rules::plan(source, &opts, builder.as_ref())? {
+                let kernel = BoundKernel::Remote(source);
+                let (plan, projection) = rules::Projection::bind(source, plan, &kernel, &snapshot)?;
                 return Ok(Binding {
-                    plan,
-                    kernel: BoundKernel::Remote(source),
+                    plan: plan.finish_stages()?,
+                    projection,
+                    kernel,
                     cluster: Some(builder),
                     opts,
                 });
@@ -86,6 +97,7 @@ pub(super) fn bind<'a>(
                 .finish_stages()?;
             return Ok(Binding {
                 plan,
+                projection: None,
                 kernel: BoundKernel::Remote(source),
                 cluster: Some(builder),
                 opts,
@@ -115,7 +127,9 @@ pub(super) fn bind<'a>(
     } else {
         plan
     };
+    let (plan, projection) = rules::Projection::bind(source, plan, &kernel, &snapshot)?;
     Ok(Binding {
+        projection,
         plan: plan.finish_stages()?,
         kernel,
         cluster,

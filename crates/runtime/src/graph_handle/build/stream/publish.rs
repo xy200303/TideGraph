@@ -13,6 +13,7 @@ use crate::DistributedFeatureBuilder;
 
 /// Owns the only output stage and its reservation until commit or rollback.
 pub(super) struct OutputJob<'a> {
+    pub(super) projection: Option<super::rules::Projection<'a>>,
     pub(super) embeddings: Option<&'a crate::TrainingSnapshot>,
     pub(super) cluster: Option<Arc<dyn DistributedFeatureBuilder>>,
     pub(super) output: StreamingGraphArWriter,
@@ -35,6 +36,9 @@ impl OutputJob<'_> {
         let pair_bucket_peak_entries = pairs
             .as_ref()
             .map_or(0, tg_core::PairBuckets::largest_bucket_entries);
+        if let Some(projection) = self.projection {
+            projection.write(&self.output, cancel)?;
+        }
         let output = if let Some(pairs) = pairs {
             self.admission.admit_pairs(
                 pair_bucket_peak_entries,

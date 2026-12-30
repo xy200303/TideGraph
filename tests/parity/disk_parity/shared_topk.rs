@@ -713,6 +713,19 @@ fn shared_topk_flight_writes_only_owned_graphar_chunks() -> Result<()> {
         cluster.top_k_stats().checkpoint_hits - before.checkpoint_hits,
         5
     );
+    let projected = spec
+        .clone()
+        .with_edge_attr(
+            "sender",
+            tg::KernelExpr::node_attr(tg::NodeSide::U, "score"),
+        )
+        .with_edge_attr("actual", tg::KernelExpr::EdgeWeight);
+    let projected_run = retry_rule("rule-fields", &nodes, &projected)?;
+    let expected = tg::build_from_kernel_on(&nodes, &projected, Engine::Cpu)?;
+    assert_eq!(
+        projected_run.graph.edge_properties()?,
+        expected.edge_properties()?
+    );
     let changed = tg::NodeFeatureTable::new(13).with_f32_col("score", vec![1.; 13])?;
     let fresh = retry_rule("rule-changed", &changed, &spec)?;
     assert_eq!(fresh.checkpoint_hits, 0);

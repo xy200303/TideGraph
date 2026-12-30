@@ -429,9 +429,9 @@ pub(crate) fn node_names(prefix: &Path, n: usize) -> Result<Option<Vec<String>>>
 }
 
 /// GraphAr extension tables are immutable, uncompressed Arrow IPC. Validate
-/// the single record batch by mapping it, without copying its payload.
+/// batch ranges by mapping them, without copying their payload.
 pub(crate) fn check_properties(path: &Path, rows: usize) -> Result<()> {
-    if Table::checked(path, rows)?.batches.len() != 1 {
+    if Table::checked(path, rows)?.batches.is_empty() {
         return Err(invalid());
     }
     Ok(())

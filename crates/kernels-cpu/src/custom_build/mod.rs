@@ -173,6 +173,7 @@ fn assemble_rows_to_csr(
 /// Evaluate `edge_attrs` on surviving edges of `csr` and store the resulting Arrow `RecordBatch`.
 pub fn attach_edge_attrs_cpu_rayon(
     csr: &mut CsrGraph,
+    first_node: usize,
     nodes: Option<&NodeFeatureTable>,
     old_edges: Option<&EdgeFeatureTable>,
     attr_progs: &[(String, CompiledExpr)],
@@ -208,7 +209,7 @@ pub fn attach_edge_attrs_cpu_rayon(
                     let w = csr.weights[e_idx];
                     let ts = csr.timestamps_ms.as_ref().map(|t| t[e_idx]);
                     let ctx = EvalContext {
-                        u,
+                        u: first_node + u,
                         v,
                         nodes,
                         edges: old_edges,
@@ -357,7 +358,7 @@ pub fn map_edges_kernel_cpu(
     refined.node_properties = csr.node_properties.clone();
 
     if !attr_progs.is_empty() {
-        attach_edge_attrs_cpu_rayon(&mut refined, nodes, None, &attr_progs)?;
+        attach_edge_attrs_cpu_rayon(&mut refined, 0, nodes, None, &attr_progs)?;
     }
     Ok(refined)
 }

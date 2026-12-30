@@ -171,6 +171,7 @@ impl ExecutionPlanner {
         cancel.check()?;
         let Binding {
             plan,
+            projection,
             kernel,
             cluster,
             opts: effective,
@@ -185,6 +186,7 @@ impl ExecutionPlanner {
             .ok_or_else(|| Error::InvalidArgument("missing output directory".into()))?;
         let output = StreamingGraphArWriter::new(path, n, size)?;
         let job = OutputJob {
+            projection,
             embeddings: match source {
                 TopKSource::FrozenEmbeddings { snapshot, .. } => Some(snapshot),
                 _ => None,

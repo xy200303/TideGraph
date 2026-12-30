@@ -154,7 +154,7 @@ pub(super) fn plan(
         .staged_input_bytes
         .checked_add(tiles.saturating_add(2).saturating_mul(metadata))
         .ok_or_else(invalid)?;
-    Ok(Some(plan.finish_stages()?))
+    Ok(Some(plan))
 }
 
 pub(super) fn write(
@@ -183,11 +183,22 @@ pub(super) fn write(
             &RecordBatchOptions::new().with_row_count(Some(len)),
         )?)
     };
+    // The coordinator evaluates output columns on the final surviving rows.
+    let scoring;
+    let spec = if input.spec.edge_attrs.is_empty() {
+        input.spec
+    } else {
+        scoring = EdgeKernelSpec {
+            edge_attrs: vec![],
+            ..input.spec.clone()
+        };
+        &scoring
+    };
     builder.write_rule_pages(
         RulePages {
             shared_checkpoints: super::shared_checkpoints(builder.name(), opts)?,
             nodes: input.nodes,
-            spec: input.spec,
+            spec,
             read: &read,
         },
         writer,

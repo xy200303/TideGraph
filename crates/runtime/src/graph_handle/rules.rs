@@ -115,7 +115,7 @@ pub fn build_from_kernel_on(
             .as_ref()
             .and_then(|kernel| kernel.attrs)
             .ok_or_else(|| tg_core::Error::Internal("lost bound edge attribute entry".into()))?;
-        apply(&mut csr, Some(nodes), None, &attrs)?;
+        apply(&mut csr, 0, Some(nodes), None, &attrs)?;
     }
     Ok(Graph::from_csr(csr))
 }

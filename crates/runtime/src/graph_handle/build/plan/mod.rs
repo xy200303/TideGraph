@@ -413,6 +413,29 @@ impl TopKPlan {
         Ok(self)
     }
 
+    /// One sealed CSR tile, projected f32 columns, IPC encoder and footer.
+    /// The output file coexists with the topology until atomic publication.
+    pub(super) fn with_projection(
+        mut self,
+        columns: usize,
+        names: usize,
+        program: usize,
+    ) -> Result<Self> {
+        let width = mul(columns, size_of::<f32>())?;
+        let batch_meta = add(1024, mul(columns, 128)?)?;
+        let footer = add(add(names, batch_meta)?, mul(self.tiles, 64)?)?;
+        let rows = self.tile_nodes.min(self.num_nodes);
+        let tile = mul(mul(rows, self.top_k)?, add(32, mul(3, width)?)?)?;
+        let reader = add(8 << 20, mul(rows, 16)?)?;
+        let projection = add(add(reader, program)?, add(tile, footer)?)?;
+        let data = mul(mul(self.num_nodes, self.top_k)?, width)?;
+        let file = add(add(footer, data)?, mul(self.tiles.max(1), batch_meta)?)?;
+        self.output_estimate_bytes = add(self.output_estimate_bytes, file)?;
+        self.writer_bytes = add(self.writer_bytes, projection)?;
+        self.scoring_host_bytes = add(self.scoring_host_bytes, projection)?;
+        Ok(self)
+    }
+
     /// Peak disk promise while GraphAr staging and resumable IPC files coexist.
     pub fn scratch_bytes(&self) -> Result<usize> {
         add(
