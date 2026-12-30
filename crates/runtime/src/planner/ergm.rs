@@ -76,7 +76,8 @@ pub struct ErgmExecution {
     pub evaluated_dyads: Option<u64>,
     pub conversion_us: u128,
     pub solve_us: u128,
-    pub peak_reserved_bytes: usize,
+    /// High-water mark of the shared host budget since its creation, across all tasks.
+    pub budget_lifetime_host_peak_bytes: usize,
 }
 
 impl ErgmExecution {
@@ -350,7 +351,7 @@ impl ExecutionPlanner {
                 ));
             }
         };
-        let peak_reserved_bytes = self.budget.usage(Resource::Host)?.peak_bytes;
+        let budget_lifetime_host_peak_bytes = self.budget.usage(Resource::Host)?.peak_bytes;
         let execution = ErgmExecution {
             plan: bound.plan,
             actual_method: result.method_used.clone(),
@@ -359,7 +360,7 @@ impl ExecutionPlanner {
             evaluated_dyads: Some(result.evaluated_dyads),
             conversion_us,
             solve_us,
-            peak_reserved_bytes,
+            budget_lifetime_host_peak_bytes,
         };
         Ok(ErgmFitOutcome { result, execution })
     }
@@ -401,7 +402,7 @@ impl ExecutionPlanner {
             }
         };
         let sim_graph = Graph::from_csr(csr);
-        let peak_reserved_bytes = self.budget.usage(Resource::Host)?.peak_bytes;
+        let budget_lifetime_host_peak_bytes = self.budget.usage(Resource::Host)?.peak_bytes;
         let execution = ErgmExecution {
             plan: bound.plan,
             actual_method: "tnt_mcmc".into(),
@@ -410,7 +411,7 @@ impl ExecutionPlanner {
             evaluated_dyads: None,
             conversion_us,
             solve_us,
-            peak_reserved_bytes,
+            budget_lifetime_host_peak_bytes,
         };
         Ok(ErgmSimulateOutcome {
             graph: sim_graph,
@@ -454,7 +455,7 @@ impl ExecutionPlanner {
                 ));
             }
         };
-        let peak_reserved_bytes = self.budget.usage(Resource::Host)?.peak_bytes;
+        let budget_lifetime_host_peak_bytes = self.budget.usage(Resource::Host)?.peak_bytes;
         let execution = ErgmExecution {
             plan: bound.plan,
             actual_method: "tnt_mcmc_gof".into(),
@@ -463,7 +464,7 @@ impl ExecutionPlanner {
             evaluated_dyads: None,
             conversion_us,
             solve_us,
-            peak_reserved_bytes,
+            budget_lifetime_host_peak_bytes,
         };
         Ok(ErgmGofOutcome { result, execution })
     }
