@@ -718,7 +718,10 @@ func TestCSVImportPlan(t *testing.T) {
 	ctx := context.Background()
 	path := writeCSV(t, "src,dst,weight,tick\na,b,0.5,-2\na,a,1.5,8\n")
 	opts := CSVEdgeOptions{HasHeader: true, TimestampCol: "tick", CacheDir: filepath.Join(t.TempDir(), "index")}
-	raw, err := PreflightCSV(ctx, path, opts)
+	if _, err := PreflightCSV(ctx, path, opts, PreflightTarget{Operator: "bfs_batches", Algorithm: "kruskal"}); err == nil {
+		t.Fatal("invalid solver accepted")
+	}
+	raw, err := PreflightCSV(ctx, path, opts, PreflightTarget{Operator: "wcc_batches"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -728,6 +731,12 @@ func TestCSVImportPlan(t *testing.T) {
 			Entries  int
 			Temporal bool
 		} `json:"source_stats"`
+	}
+	var plan struct {
+		Kernel string `json:"resident_cpu_kernel"`
+	}
+	if err = json.Unmarshal([]byte(raw), &plan); err != nil || plan.Kernel == "" {
+		t.Fatalf("missing target %s", raw)
 	}
 	if err = json.Unmarshal([]byte(raw), &report); err != nil || report.Recommendation != "full" || report.Stats.Entries != 3 || !report.Stats.Temporal {
 		t.Fatalf("unexpected report %v %s", err, raw)

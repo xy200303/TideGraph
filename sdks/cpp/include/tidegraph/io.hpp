@@ -42,11 +42,14 @@ inline TgCsvEdgeOptions csv_options(const CsvEdgeOpts& opts) {
 } // namespace detail
 
 [[nodiscard]] inline std::string preflight_csv_json(
-    const std::string& csv_path, const CsvEdgeOpts& opts = {}
+    const std::string& csv_path, const CsvEdgeOpts& opts = {},
+    const std::string& target_op = {}, const std::string& algorithm = {}
 ) {
+    if (target_op.find('\0') != std::string::npos || algorithm.find('\0') != std::string::npos)
+        throw std::invalid_argument("embedded NUL in preflight target");
     const auto c_opts = detail::csv_options(opts);
     char* raw = nullptr;
-    check_status(tg_preflight_csv_json(csv_path.c_str(), &c_opts, &raw));
+    check_status(tg_preflight_csv_for_json(csv_path.c_str(), &c_opts, target_op.c_str(), algorithm.c_str(), &raw));
     const std::unique_ptr<char, decltype(&tg_string_free)> owner(raw, &tg_string_free);
     return raw ? std::string{raw} : std::string{};
 }
@@ -79,11 +82,14 @@ inline TgCatalogOptions catalog_options(const CatalogOpts& opts) {
 } // namespace detail
 
 [[nodiscard]] inline std::string preflight_catalog_json(
-    const std::string& path, const std::string& format, const CatalogOpts& opts = {}
+    const std::string& path, const std::string& format, const CatalogOpts& opts = {},
+    const std::string& target_op = {}, const std::string& algorithm = {}
 ) {
+    if (target_op.find('\0') != std::string::npos || algorithm.find('\0') != std::string::npos)
+        throw std::invalid_argument("embedded NUL in preflight target");
     const auto options = detail::catalog_options(opts);
     char* raw = nullptr;
-    check_status(tg_preflight_catalog_json(path.c_str(), format.c_str(), &options, &raw));
+    check_status(tg_preflight_catalog_for_json(path.c_str(), format.c_str(), &options, target_op.c_str(), algorithm.c_str(), &raw));
     const std::unique_ptr<char, decltype(&tg_string_free)> owner(raw, &tg_string_free);
     return raw ? std::string{raw} : std::string{};
 }
@@ -191,11 +197,14 @@ inline TgPgEdgeOptions pg_options(const PgEdgeOpts& opts) {
 
 [[nodiscard]] inline std::string preflight_pg_json(
     const std::string& dsn, const std::string& query, const PgEdgeOpts& opts = {},
-    uint32_t explain_timeout_ms = 0
+    uint32_t explain_timeout_ms = 0,
+    const std::string& target_op = {}, const std::string& algorithm = {}
 ) {
+    if (target_op.find('\0') != std::string::npos || algorithm.find('\0') != std::string::npos)
+        throw std::invalid_argument("embedded NUL in preflight target");
     const auto options = detail::pg_options(opts);
     char* out = nullptr;
-    check_status(tg_preflight_pg_json(dsn.c_str(), query.c_str(), &options, explain_timeout_ms, &out));
+    check_status(tg_preflight_pg_for_json(dsn.c_str(), query.c_str(), &options, explain_timeout_ms, target_op.c_str(), algorithm.c_str(), &out));
     const std::unique_ptr<char, decltype(&tg_string_free)> owner(out, &tg_string_free);
     return out ? std::string{out} : std::string{};
 }

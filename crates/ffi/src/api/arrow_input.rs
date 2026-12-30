@@ -241,26 +241,69 @@ pub unsafe extern "C" fn tg_preflight_arrow_json(
     opts: *const TgArrowEdgeOptions,
     out_json: *mut *mut c_char,
 ) -> TgStatus {
-    ffi_guard(|| {
-        if out_json.is_null() {
-            return Err(Error::InvalidArgument("null out_json".into()));
-        }
-        unsafe {
-            *out_json = ptr::null_mut();
-        }
-        let (opts, _, limits) = unsafe { options(opts) }?;
-        let batches = [unsafe { consume(batch_array, batch_schema) }?];
-        let report = preflight_import(
-            GraphSource::Arrow {
-                batches: &batches,
-                opts: &opts,
-            },
-            &limits,
-        )?;
-        let raw = alloc_c_string(report.to_json()?)?;
-        unsafe {
-            *out_json = raw;
-        }
-        Ok(())
+    ffi_guard(|| unsafe {
+        inspect_arrow(
+            batch_array,
+            batch_schema,
+            opts,
+            ptr::null(),
+            ptr::null(),
+            out_json,
+        )
     })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tg_preflight_arrow_for_json(
+    batch_array: *mut FFI_ArrowArray,
+    batch_schema: *const FFI_ArrowSchema,
+    opts: *const TgArrowEdgeOptions,
+    target_op: *const c_char,
+    algorithm: *const c_char,
+    out_json: *mut *mut c_char,
+) -> TgStatus {
+    ffi_guard(|| unsafe {
+        inspect_arrow(
+            batch_array,
+            batch_schema,
+            opts,
+            target_op,
+            algorithm,
+            out_json,
+        )
+    })
+}
+
+unsafe fn inspect_arrow(
+    batch_array: *mut FFI_ArrowArray,
+    batch_schema: *const FFI_ArrowSchema,
+    opts: *const TgArrowEdgeOptions,
+    target_op: *const c_char,
+    algorithm: *const c_char,
+    out_json: *mut *mut c_char,
+) -> Result<(), Error> {
+    if out_json.is_null() {
+        return Err(Error::InvalidArgument("null out_json".into()));
+    }
+    unsafe {
+        *out_json = ptr::null_mut();
+    }
+    let target_op = unsafe { crate::options::preflight_target(target_op, algorithm) }?;
+    let (opts, _, limits) = unsafe { options(opts) }?;
+    let batches = [unsafe { consume(batch_array, batch_schema) }?];
+    let report = preflight_import(
+        GraphSource::Arrow {
+            batches: &batches,
+            opts: &opts,
+        },
+        &PreflightOpts {
+            target_op,
+            ..limits
+        },
+    )?;
+    let raw = alloc_c_string(report.to_json()?)?;
+    unsafe {
+        *out_json = raw;
+    }
+    Ok(())
 }

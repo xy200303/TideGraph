@@ -173,12 +173,35 @@ func ImportCSVWithOptions(csvPath string, opts CSVEdgeOpts) (GraphRaw, error) {
 	return wrapGraph(outG), nil
 }
 
-func PreflightCSV(csvPath string, opts CSVEdgeOpts) (string, error) {
+func preflightArgs(targets []PreflightTarget) (*C.char, *C.char, func(), error) {
+	var t PreflightTarget
+	if len(targets) > 1 {
+		return nil, nil, nil, ErrInvalidConfig
+	}
+	if len(targets) == 1 {
+		t = targets[0]
+	}
+	if strings.IndexByte(t.Operator, 0) >= 0 || strings.IndexByte(t.Algorithm, 0) >= 0 {
+		return nil, nil, nil, ErrInvalidConfig
+	}
+	if len(targets) == 0 {
+		return nil, nil, func() {}, nil
+	}
+	op, alg := C.CString(t.Operator), C.CString(t.Algorithm)
+	return op, alg, func() { C.free(unsafe.Pointer(op)); C.free(unsafe.Pointer(alg)) }, nil
+}
+
+func PreflightCSV(csvPath string, opts CSVEdgeOpts, targets ...PreflightTarget) (string, error) {
+	op, alg, release, invalid := preflightArgs(targets)
+	if invalid != nil {
+		return "", invalid
+	}
+	defer release()
 	cPath := C.CString(csvPath)
 	defer C.free(unsafe.Pointer(cPath))
 	var out *C.char
 	st := withCSVEdgeOptions(opts, func(cOpts *C.TgCsvEdgeOptions) C.TgStatus {
-		return C.tg_preflight_csv_json(cPath, cOpts, &out)
+		return C.tg_preflight_csv_for_json(cPath, cOpts, op, alg, &out)
 	})
 	if st != C.TG_STATUS_OK {
 		return "", statusErr(st)
@@ -212,7 +235,12 @@ func withCatalogOptions(path string, opts CatalogOptions, fn func(*C.char, *C.Tg
 	return nil
 }
 
-func PreflightCatalogJSON(path, format string, opts CatalogOptions) (string, error) {
+func PreflightCatalogJSON(path, format string, opts CatalogOptions, targets ...PreflightTarget) (string, error) {
+	op, alg, release, invalid := preflightArgs(targets)
+	if invalid != nil {
+		return "", invalid
+	}
+	defer release()
 	if strings.IndexByte(format, 0) >= 0 {
 		return "", fmt.Errorf("invalid catalog format")
 	}
@@ -220,7 +248,7 @@ func PreflightCatalogJSON(path, format string, opts CatalogOptions) (string, err
 	defer C.free(unsafe.Pointer(cFormat))
 	var out *C.char
 	err := withCatalogOptions(path, opts, func(p *C.char, o *C.TgCatalogOptions) C.TgStatus {
-		return C.tg_preflight_catalog_json(p, cFormat, o, &out)
+		return C.tg_preflight_catalog_for_json(p, cFormat, o, op, alg, &out)
 	})
 	if err != nil {
 		return "", err
@@ -391,10 +419,15 @@ func ImportPGWithOptions(dsn, query string, opts PGEdgeOpts) (GraphRaw, error) {
 	return wrapGraph(outG), nil
 }
 
-func PreflightPG(dsn, query string, opts PGEdgeOpts, explainTimeoutMs uint32) (string, error) {
+func PreflightPG(dsn, query string, opts PGEdgeOpts, explainTimeoutMs uint32, targets ...PreflightTarget) (string, error) {
+	op, alg, release, invalid := preflightArgs(targets)
+	if invalid != nil {
+		return "", invalid
+	}
+	defer release()
 	var raw *C.char
 	err := withPGEdgeOptions(dsn, query, opts, func(d, q *C.char, o *C.TgPgEdgeOptions) C.TgStatus {
-		return C.tg_preflight_pg_json(d, q, o, C.uint32_t(explainTimeoutMs), &raw)
+		return C.tg_preflight_pg_for_json(d, q, o, C.uint32_t(explainTimeoutMs), op, alg, &raw)
 	})
 	if err != nil {
 		return "", err

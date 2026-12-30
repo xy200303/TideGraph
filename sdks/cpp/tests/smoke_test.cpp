@@ -544,7 +544,8 @@ void test_csv_modes() {
     tidegraph::CsvEdgeOpts opts;
     opts.cache_dir = (root / "cache").string();
     opts.timestamp_col = "t";
-    const auto report = tidegraph::preflight_csv_json(path.string(), opts);
+    const auto report = tidegraph::preflight_csv_json(path.string(), opts, "mst","kruskal");
+    CHECK(report.find("kruskal") != std::string::npos);
     CHECK(report.find("peak_host_bytes") != std::string::npos);
     CHECK(!fs::exists(opts.cache_dir));
     for (const auto* mode : {"auto","full","lazy"}) {

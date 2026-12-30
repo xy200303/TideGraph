@@ -217,6 +217,15 @@ pub(crate) fn parse_optional_string(
     }
 }
 
+pub(crate) unsafe fn preflight_target(
+    operator: *const c_char,
+    algorithm: *const c_char,
+) -> Result<Option<tg_runtime::ImportTarget>, Error> {
+    let op = parse_optional_string(operator, "target_op")?;
+    let solver = parse_optional_string(algorithm, "algorithm")?;
+    tg_runtime::ImportTarget::from_request(op.as_deref(), solver.as_deref())
+}
+
 pub(crate) unsafe fn parse_csv_edge_opts(
     opts: *const TgCsvEdgeOptions,
 ) -> Result<(CsvEdgeOpts, LoadMode), Error> {

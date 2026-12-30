@@ -23,8 +23,10 @@ func ImportCSV(_ string, _ bool, _ byte, _ bool) (GraphRaw, error) {
 func ImportCSVWithOptions(_ string, _ CSVEdgeOpts) (GraphRaw, error) {
 	return GraphRaw{}, ErrNotEnabled
 }
-func PreflightCSV(_ string, _ CSVEdgeOpts) (string, error) { return "", ErrNotEnabled }
-func PreflightCatalogJSON(_ string, _ string, _ CatalogOptions) (string, error) {
+func PreflightCSV(_ string, _ CSVEdgeOpts, _ ...PreflightTarget) (string, error) {
+	return "", ErrNotEnabled
+}
+func PreflightCatalogJSON(_ string, _ string, _ CatalogOptions, _ ...PreflightTarget) (string, error) {
 	return "", ErrNotEnabled
 }
 func ImportIPC(_ string, _ CatalogOptions) (GraphRaw, error)     { return GraphRaw{}, ErrNotEnabled }
@@ -42,7 +44,9 @@ func ImportPG(_, _ string, _ bool) (GraphRaw, error) { return GraphRaw{}, ErrNot
 func ImportPGWithOptions(_, _ string, _ PGEdgeOpts) (GraphRaw, error) {
 	return GraphRaw{}, ErrNotEnabled
 }
-func PreflightPG(_, _ string, _ PGEdgeOpts, _ uint32) (string, error) { return "", ErrNotEnabled }
+func PreflightPG(_, _ string, _ PGEdgeOpts, _ uint32, _ ...PreflightTarget) (string, error) {
+	return "", ErrNotEnabled
+}
 
 func EncodeFeaturesCSR(_ int, _ []int64, _ []uint32, _ bool) (FeatureSetRaw, error) {
 	return FeatureSetRaw{}, ErrNotEnabled
@@ -298,7 +302,7 @@ func ImportArrowStream(_ unsafe.Pointer, _ ArrowEdgeOpts) (GraphRaw, error) {
 	return GraphRaw{}, ErrNotEnabled
 }
 
-func PreflightArrowJSON(_, _ unsafe.Pointer, _ ArrowEdgeOpts) (string, error) {
+func PreflightArrowJSON(_, _ unsafe.Pointer, _ ArrowEdgeOpts, _ ...PreflightTarget) (string, error) {
 	return "", ErrNotEnabled
 }
 
