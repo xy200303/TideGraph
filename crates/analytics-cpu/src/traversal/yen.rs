@@ -1,9 +1,9 @@
 //! Yen's loopless $K$-shortest simple paths with reverse-Dijkstra lower-bound pruning.
 
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
 use tg_backend::ShortestPath;
 use tg_core::{CsrGraph, Error, Result};
+use tg_core::{WorkspaceBuffer, workspace::PriorityQueue};
 
 // ============================================================================
 // 2. YEN'S K-SHORTEST LOOPLESS PATHS (`k_shortest_paths`)
@@ -38,27 +38,28 @@ impl Ord for HeapEntry64 {
 }
 
 struct YenScratch {
-    h_to_target: Vec<f64>,
-    dist: Vec<f64>,
-    parent: Vec<u32>,
-    closed: Vec<bool>,
-    banned_node: Vec<bool>,
-    touched: Vec<u32>,
-    banned_edges: Vec<(u32, u32)>,
-    heap: BinaryHeap<HeapEntry64>,
+    h_to_target: WorkspaceBuffer<f64>,
+    dist: WorkspaceBuffer<f64>,
+    parent: WorkspaceBuffer<u32>,
+    closed: WorkspaceBuffer<bool>,
+    banned_node: WorkspaceBuffer<bool>,
+    touched: WorkspaceBuffer<u32>,
+    banned_edges: WorkspaceBuffer<(u32, u32)>,
+    heap: PriorityQueue<HeapEntry64>,
 }
 
 impl YenScratch {
     fn new_with_reverse_dijkstra(graph: &CsrGraph, target: u32) -> Result<Self> {
+        let ws = graph.workspace();
         let n = graph.num_nodes;
-        let mut h = vec![f64::INFINITY; n];
-        let mut rev_closed = vec![false; n];
-        let mut heap = BinaryHeap::new();
+        let mut h = ws.alloc_filled(n, f64::INFINITY)?;
+        let mut rev_closed = ws.alloc_filled(n, false)?;
+        let mut heap = ws.priority_queue()?;
         h[target as usize] = 0.0;
-        heap.push(HeapEntry64 {
+        heap.try_push(HeapEntry64 {
             cost: 0.0,
             node: target,
-        });
+        })?;
 
         if graph.directed {
             let csc = graph.incoming_csc()?;
@@ -80,10 +81,10 @@ impl YenScratch {
                     let cand = cost + (graph.weights[edge_idx] as f64);
                     if cand < h[u] {
                         h[u] = cand;
-                        heap.push(HeapEntry64 {
+                        heap.try_push(HeapEntry64 {
                             cost: cand,
                             node: u_u32,
-                        });
+                        })?;
                     }
                 }
             }
@@ -105,10 +106,10 @@ impl YenScratch {
                     let cand = cost + (graph.weights[pos] as f64);
                     if cand < h[u] {
                         h[u] = cand;
-                        heap.push(HeapEntry64 {
+                        heap.try_push(HeapEntry64 {
                             cost: cand,
                             node: u_u32,
-                        });
+                        })?;
                     }
                 }
             }
@@ -117,12 +118,12 @@ impl YenScratch {
         heap.clear();
         Ok(Self {
             h_to_target: h,
-            dist: vec![f64::INFINITY; n],
-            parent: vec![u32::MAX; n],
-            closed: vec![false; n],
-            banned_node: vec![false; n],
-            touched: Vec::with_capacity(256.min(n)),
-            banned_edges: Vec::with_capacity(32),
+            dist: ws.alloc_filled(n, f64::INFINITY)?,
+            parent: ws.alloc_filled(n, u32::MAX)?,
+            closed: ws.alloc_filled(n, false)?,
+            banned_node: ws.alloc_filled(n, false)?,
+            touched: ws.with_capacity(256.min(n))?,
+            banned_edges: ws.with_capacity(32)?,
             heap,
         })
     }
@@ -132,7 +133,7 @@ impl YenScratch {
         graph: &CsrGraph,
         spur: u32,
         target: u32,
-    ) -> Result<Option<(f64, Vec<u32>)>> {
+    ) -> Result<Option<(f64, WorkspaceBuffer<u32>)>> {
         for &u in &self.touched {
             let idx = u as usize;
             self.dist[idx] = f64::INFINITY;
@@ -151,11 +152,11 @@ impl YenScratch {
         }
 
         self.dist[spur as usize] = 0.0;
-        self.touched.push(spur);
-        self.heap.push(HeapEntry64 {
+        self.touched.push(spur)?;
+        self.heap.try_push(HeapEntry64 {
             cost: h_spur,
             node: spur,
-        });
+        })?;
 
         while let Some(HeapEntry64 {
             cost: _,
@@ -169,10 +170,10 @@ impl YenScratch {
             self.closed[u] = true;
             let g_u = self.dist[u];
             if u_u32 == target {
-                let mut path = Vec::new();
+                let mut path = graph.workspace().buffer()?;
                 let mut cur = target;
                 while cur != u32::MAX {
-                    path.push(cur);
+                    path.push(cur)?;
                     if cur == spur {
                         break;
                     }
@@ -204,14 +205,14 @@ impl YenScratch {
                 };
                 if better {
                     if !self.dist[v].is_finite() {
-                        self.touched.push(v_u32);
+                        self.touched.push(v_u32)?;
                     }
                     self.dist[v] = next_cost;
                     self.parent[v] = u_u32;
-                    self.heap.push(HeapEntry64 {
+                    self.heap.try_push(HeapEntry64 {
                         cost: next_cost + h_v,
                         node: v_u32,
-                    });
+                    })?;
                 }
             }
         }
@@ -241,6 +242,7 @@ pub fn compute_k_shortest_paths_cpu(
     target: u32,
     k: usize,
 ) -> Result<Vec<ShortestPath>> {
+    let ws = graph.workspace();
     let n = graph.num_nodes;
     if (source as usize) >= n || (target as usize) >= n {
         return Err(Error::InvalidArgument(format!(
@@ -257,26 +259,28 @@ pub fn compute_k_shortest_paths_cpu(
         }
     }
     if k == 0 {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     }
     if source == target {
-        return Ok(vec![ShortestPath {
-            distance: 0.0,
-            nodes: vec![source],
-        }]);
+        return Ok(ws
+            .collect([ShortestPath {
+                distance: 0.,
+                nodes: ws.alloc_filled(1, source)?.into_column(),
+            }])?
+            .into_column());
     }
 
     let mut scratch = YenScratch::new_with_reverse_dijkstra(graph, target)?;
     let Some((first_cost, first_nodes)) = scratch.shortest_spur_path(graph, source, target)? else {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     };
 
-    let mut accepted: Vec<(f64, Vec<u32>)> = Vec::with_capacity(k);
-    accepted.push((first_cost, first_nodes));
-    let mut candidates: Vec<(f64, Vec<u32>)> = Vec::new();
+    let mut accepted: WorkspaceBuffer<(f64, WorkspaceBuffer<u32>)> = ws.with_capacity(k.min(32))?;
+    accepted.push((first_cost, first_nodes))?;
+    let mut candidates: WorkspaceBuffer<(f64, WorkspaceBuffer<u32>)> = ws.buffer()?;
 
     for path_idx in 1..k {
-        let prev_nodes = accepted[path_idx - 1].1.clone();
+        let prev_nodes = &accepted[path_idx - 1].1;
         let mut root_cost = 0.0_f64;
 
         for spur_idx in 0..(prev_nodes.len().saturating_sub(1)) {
@@ -289,10 +293,10 @@ pub fn compute_k_shortest_paths_cpu(
 
             scratch.banned_edges.clear();
             for (_, acc_nodes) in &accepted {
-                if acc_nodes.len() > spur_idx && &acc_nodes[..=spur_idx] == root_slice {
+                if acc_nodes.len() > spur_idx + 1 && &acc_nodes[..=spur_idx] == root_slice {
                     scratch
                         .banned_edges
-                        .push((spur_node, acc_nodes[spur_idx + 1]));
+                        .push((spur_node, acc_nodes[spur_idx + 1]))?;
                 }
             }
 
@@ -307,15 +311,19 @@ pub fn compute_k_shortest_paths_cpu(
             }
 
             if let Some((spur_cost, spur_nodes)) = spur_res {
-                let mut total_nodes = Vec::with_capacity(spur_idx + spur_nodes.len());
-                total_nodes.extend_from_slice(&prev_nodes[..spur_idx]);
-                total_nodes.extend_from_slice(&spur_nodes);
+                let mut total_nodes = ws.with_capacity(spur_idx + spur_nodes.len())?;
+                total_nodes.extend_from_slice(&prev_nodes[..spur_idx])?;
+                total_nodes.extend_from_slice(&spur_nodes)?;
                 let total_cost = root_cost + spur_cost;
 
-                if !candidates.iter().any(|(_, p)| p == &total_nodes)
-                    && !accepted.iter().any(|(_, p)| p == &total_nodes)
+                if !candidates
+                    .iter()
+                    .any(|(_, p)| p.as_slice() == total_nodes.as_slice())
+                    && !accepted
+                        .iter()
+                        .any(|(_, p)| p.as_slice() == total_nodes.as_slice())
                 {
-                    candidates.push((total_cost, total_nodes));
+                    candidates.push((total_cost, total_nodes))?;
                 }
             }
         }
@@ -334,14 +342,13 @@ pub fn compute_k_shortest_paths_cpu(
                 best_idx = idx;
             }
         }
-        accepted.push(candidates.swap_remove(best_idx));
+        accepted.push(candidates.swap_remove(best_idx))?;
     }
 
-    Ok(accepted
-        .into_iter()
-        .map(|(d, nodes)| ShortestPath {
+    Ok(ws
+        .collect(accepted.drain().map(|(d, nodes)| ShortestPath {
             distance: d as f32,
-            nodes,
-        })
-        .collect())
+            nodes: nodes.into_column(),
+        }))?
+        .into_column())
 }

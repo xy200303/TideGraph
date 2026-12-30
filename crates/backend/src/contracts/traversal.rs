@@ -1,11 +1,9 @@
-//! Pre-bound traversal inputs and mutable state. The runtime supplies
-//! capacity for all fixed columns, the heap owns its growth policy.
+//! Traversal operators borrow an output slice and choose their own temporary state.
 use crate::AnalyticsOp;
 use std::cmp::Ordering;
-use std::sync::atomic::AtomicU32;
-use tg_core::{CsrGraph, Result, catalog::SelectedRows, workspace::PriorityQueue};
+use tg_core::{CsrGraph, Result, Workspace, catalog::SelectedRows};
 
-pub const CONTRACT_VERSION: u16 = 1;
+pub const CONTRACT_VERSION: u16 = 2;
 
 #[derive(Clone, Copy)]
 pub struct Distance {
@@ -33,31 +31,6 @@ impl Ord for Distance {
     }
 }
 
-/// Distance column starts at infinity except for the source. The initial
-/// heap entry is (0, source). Empty graphs with no source are rejected.
-pub struct Paths<'a> {
-    pub dist: &'a mut [f32],
-    pub queue: &'a mut PriorityQueue<Distance>,
-}
-
-/// Dense minima start at infinity, seen flags are clear. All ID lists
-/// have room for min(nodes, edges + 1) entries.
-pub struct Waves<'a> {
-    pub best: &'a [AtomicU32],
-    pub touched: &'a [AtomicU32],
-    pub seen: &'a mut [bool],
-    pub wave: &'a mut Vec<u32>,
-    pub settled: &'a mut Vec<u32>,
-}
-
-/// Each frame stores the row and its next local edge index. Both fit u32.
-pub struct Tarjan<'a> {
-    pub discovery: &'a mut [u32],
-    pub low: &'a mut [u32],
-    pub stack: &'a mut Vec<u32>,
-    pub frames: &'a mut Vec<(u32, u32)>,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Dijkstra,
@@ -81,12 +54,12 @@ impl Kind {
 
 #[derive(Clone, Copy)]
 pub enum Entry {
-    Dijkstra(fn(&CsrGraph, Paths<'_>) -> Result<()>),
-    DeltaStepping(fn(&CsrGraph, Paths<'_>, f32, Waves<'_>) -> Result<()>),
-    DiskDijkstra(fn(&mut SelectedRows<'_>, Paths<'_>) -> Result<()>),
+    Dijkstra(fn(&CsrGraph, u32, &mut [f32], &Workspace) -> Result<()>),
+    DeltaStepping(fn(&CsrGraph, u32, &mut [f32], f32, &Workspace) -> Result<()>),
+    DiskDijkstra(fn(&mut SelectedRows<'_>, u32, &mut [f32], &Workspace) -> Result<()>),
     Toposort(fn(&CsrGraph, &mut [u32], &mut [u32]) -> Result<()>),
     DiskToposort(fn(&mut SelectedRows<'_>, &mut [u32], &mut [u32]) -> Result<()>),
-    Tarjan(fn(&CsrGraph, &mut [u32], Tarjan<'_>) -> Result<()>),
+    Tarjan(fn(&CsrGraph, &mut [u32], &Workspace) -> Result<()>),
     UndirectedComponents(fn(&CsrGraph, &mut [u32]) -> Result<()>),
 }
 

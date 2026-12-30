@@ -22,8 +22,9 @@ fn cancellation_bounds_work_inside_a_hub() -> Result<()> {
     }
     let mut state = Counter::default();
     let cancel = state.cancel.clone();
-    let mut frontier = Frontier::new(3 * PAGE_NODES)?;
-    let mut active = Frontier::new(3 * PAGE_NODES)?;
+    let mut lease = tg_core::Workspace::new(tg_core::process_budget()).lease_bytes(16)?;
+    let mut frontier = Frontier::new(3 * PAGE_NODES, &mut lease)?;
+    let mut active = Frontier::new(3 * PAGE_NODES, &mut lease)?;
     let mut layer = Layer {
         current: &mut active,
         next: &mut frontier,

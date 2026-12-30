@@ -1,4 +1,5 @@
 use super::*;
+use tg_backend::traversal::Distance;
 use tg_core::{CsrGraph, ResourceBudget, artifact::staging_dir, export_graph_ipc};
 
 #[test]

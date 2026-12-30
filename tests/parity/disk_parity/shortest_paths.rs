@@ -39,7 +39,9 @@ fn strict_relaxation_and_sparse_bucket_range() -> Result<()> {
         }
         Ok(())
     };
-    for delta in [0., 1., tiny / 2., f32::MIN_POSITIVE] {
+    // MAX includes the last edge in the light pass, so no heavy phase or
+    // settled set is needed. Keep the same distance oracle for both paths.
+    for delta in [0., 1., tiny / 2., f32::MIN_POSITIVE, f32::MAX] {
         check(&graph, delta, Engine::Cpu)?;
     }
     for g in [&graph, &disk] {

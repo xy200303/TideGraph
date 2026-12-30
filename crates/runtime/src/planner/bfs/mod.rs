@@ -331,7 +331,11 @@ impl ExecutionPlanner {
         let (source, entry) = (plan.source, bound.entry);
         // Only the distance storage outlives traversal. Keep the window and
         // frontier charged until the kernel returns, never through delivery.
-        let _traversal = quota.split(Resource::Host, plan.frontier_bytes + plan.window_bytes)?;
+        let mut scratch =
+            tg_core::WorkspaceLease::from(quota.split(Resource::Host, plan.frontier_bytes)?);
+        let _window = (plan.window_bytes > 0)
+            .then(|| quota.split(Resource::Host, plan.window_bytes))
+            .transpose()?;
         cancellation.check()?;
         let view = graph.view()?;
         let mismatch = || Error::Internal("BFS kernel received the wrong graph view".into());
@@ -356,7 +360,13 @@ impl ExecutionPlanner {
             };
             // The pager owns the state and scratch leases until the final reader drops.
             let mut distances = VertexPages::new(pages, UNREACHABLE_HOP, &bound.root, &mut quota)?;
-            let work = paged(window()?, source, &mut distances, cancellation)?;
+            let work = paged(
+                window()?,
+                source,
+                &mut distances,
+                cancellation,
+                &mut scratch,
+            )?;
             (work, Values::Paged(Box::new(distances)))
         } else {
             let dist = filled(plan.nodes, UNREACHABLE_HOP, cancellation)?;
@@ -369,8 +379,11 @@ impl ExecutionPlanner {
                     source,
                     &mut dist,
                     cancellation,
+                    &mut scratch,
                 )?,
-                BfsEntry::Chunks { flat, .. } => flat(window()?, source, &mut dist, cancellation)?,
+                BfsEntry::Chunks { flat, .. } => {
+                    flat(window()?, source, &mut dist, cancellation, &mut scratch)?
+                }
             };
             (work, Values::Flat(dist))
         };

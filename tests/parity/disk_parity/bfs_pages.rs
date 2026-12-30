@@ -64,7 +64,7 @@ fn selected_hubs_cross_pages_and_skip_inactive_partitions() -> Result<()> {
                 ..Default::default()
             };
             let seen = compare(disk, opts, &expected)?;
-            assert_eq!(seen.plan.binding.contract_version, 3);
+            assert_eq!(seen.plan.binding.contract_version, 4);
             assert_eq!(seen.plan.storage, storage);
             assert!(
                 seen.plan
