@@ -4,9 +4,8 @@ use super::{ExecutionPlanner, Graph};
 use serde::Serialize;
 use std::{ops::Deref, sync::Arc, time::Instant};
 use tg_backend::{
-    AnalyticsOp, AnalyticsPlugin, ERGM_CONTRACT_VERSION, Engine, ErgmEntry, ErgmFitOpts,
-    ErgmFitResult, ErgmGofOpts, ErgmGofResult, ErgmKernel, ErgmMethod, ErgmSimulateOpts,
-    resolve_engine_with_source,
+    AnalyticsOp, AnalyticsPlugin, Engine, ErgmEntry, ErgmFitOpts, ErgmFitResult, ErgmGofOpts,
+    ErgmGofResult, ErgmKernel, ErgmMethod, ErgmSimulateOpts, resolve_engine_with_source,
 };
 use tg_core::{
     CancellationToken, CsrGraph, Error, Resource, Result, Workspace, catalog::MaterializationPlan,
@@ -190,19 +189,17 @@ impl ExecutionPlanner {
             entries,
             graph.backend_cache(),
         )?;
-        let (access, conversion, kernel_name, contract_version) = match (&disk, kernel) {
-            (None, Some(k)) => (ErgmAccess::Resident, None, k.name, k.contract_version),
+        let (access, conversion, kernel_name) = match (&disk, kernel) {
+            (None, Some(k)) => (ErgmAccess::Resident, None, k.name),
             (Some(catalog), Some(k)) => (
                 ErgmAccess::Materialize,
                 Some(catalog.plan_materialization()?),
                 k.name,
-                k.contract_version,
             ),
             (_, None) => (
                 ErgmAccess::PluginDelegate,
                 None,
                 "analytics_plugin_delegate",
-                ERGM_CONTRACT_VERSION,
             ),
         };
         let plan = ErgmPlan {
@@ -214,7 +211,6 @@ impl ExecutionPlanner {
                 owner.as_ref(),
                 backend_generation,
                 kernel_name,
-                contract_version,
             ),
             requested_method,
             neg_sample_ratio,

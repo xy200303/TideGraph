@@ -7,7 +7,6 @@ use tg_core::{CsrGraph, DiskGraphCatalog, Error, Result, WorkspaceBuffer, Worksp
 macro_rules! register {
     ($algorithm:ident, $view:ident, $entry:ident, $estimate:ident) => {
         Implementation::Mst(MstKernel {
-            contract_version: tg_backend::mst::MST_CONTRACT_VERSION,
             algorithm: MstAlgorithm::$algorithm,
             name: stringify!($entry),
             entry: MstEntry::$view($entry),

@@ -59,9 +59,12 @@ def check_mst(records: list[dict]) -> None:
 
 
 def check_bfs_cache(records: list[dict]) -> None:
-    contracts = {r["execution"]["plan"].get("contract_version") for r in records}
-    if contracts not in ({1}, {2}, {3}, {4}):
-        raise ValueError("unknown or mixed BFS execution contracts")
+    page_counts = any(
+        "edge_page_entries" in r["execution"]["plan"]
+        or "pages_read" in r["execution"]["work"]
+        or "edges_scanned" in r["execution"]["work"]
+        for r in records
+    )
     # Preserve the identity of archived Foyer measurements. Do not allow
     # different cache implementations in the same comparison.
     cache = "lru" if any(r["strategy"].endswith("_lru") for r in records) else "foyer"
@@ -82,7 +85,7 @@ def check_bfs_cache(records: list[dict]) -> None:
         plan, work = obs["plan"], obs["work"]
         hits = (96 if auto else 112) if cached and revisit else 0
         requests = 128 if revisit else 16
-        if contracts in ({3}, {4}) and (
+        if page_counts and (
                 "edge_page_entries" not in plan or plan["edge_page_entries"] is not None
                 or work.get("pages_read") != requests - hits or work.get("edges_scanned") != 127):
             raise ValueError("inconsistent BFS input page counts")
@@ -103,9 +106,12 @@ def check_bfs_cache(records: list[dict]) -> None:
 
 def check_pagerank(records: list[dict]) -> None:
     """Rebuild the inputs and each of the four score vectors without TG."""
-    contracts = {r["execution"]["plan"].get("contract_version") for r in records}
-    if contracts not in ({1}, {2}, {3}):
-        raise ValueError("unknown or mixed PageRank execution contracts")
+    page_counts = any(
+        "edge_page_entries" in r["execution"]["plan"]
+        or "edge_pages_read" in r["execution"]["work"]
+        or "weights_read_ahead" in r["execution"]["work"]
+        for r in records
+    )
     variants = {
         "resident": ("pagerank_flat_ooc_stream", 0, 0),
         "paged_scores": ("pagerank_scores_ooc_stream", 1, 0),
@@ -143,7 +149,7 @@ def check_pagerank(records: list[dict]) -> None:
             kernel, scores_paged, acc_paged = variants[layout]
             scratch = 9 * (4096 * scores_paged + 8192 * acc_paged)
             # Archived v1 measurements predate the split-row counters.
-            if contracts in ({2}, {3}) and (
+            if page_counts and (
                     "edge_page_entries" not in plan or plan["edge_page_entries"] is not None
                     or work.get("edge_pages_read") != 68 or work.get("weights_read_ahead") != 0):
                 raise ValueError("unexpected split rows on whole-chunk PageRank fixture")
@@ -222,7 +228,7 @@ def check_sbm(records: list[dict]) -> None:
                     or fit["pairs"] != pairs):
                 raise ValueError("incorrect SBM input or estimates")
             if (plan["model"] != "sbm" or plan["op"] != "sbm_fit"
-                    or plan["method"] != "analytic_mle" or plan["contract_version"] != 1
+                    or plan["method"] != "analytic_mle"
                     or plan["nodes"] != n or plan["groups"] != groups
                     or plan["logical_edges"] != len(edges) or plan["backend"] != "cpu"
                     or plan["kernel"] != ("sbm_analytic_ooc_stream" if disk else "sbm_analytic_cpu")

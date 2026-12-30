@@ -4,16 +4,12 @@ use products::{Products, Pull, Stream};
 use rayon::prelude::*;
 use tg_backend::{
     Implementation,
-    spectral::{CONTRACT_VERSION, Entry, Iteration, Katz, Kernel, Work},
+    spectral::{Entry, Iteration, Katz, Kernel, Work},
 };
 use tg_core::{CsrGraph, IncomingCscIndex, Result, catalog::EdgeSweep};
 
 const fn kernel<P, const N: usize>(name: &'static str, entry: Entry<P, N>) -> Kernel<P, N> {
-    Kernel {
-        contract_version: CONTRACT_VERSION,
-        name,
-        entry,
-    }
+    Kernel { name, entry }
 }
 
 pub(super) const EIGENVECTOR_PULL: Implementation = Implementation::Eigenvector(kernel(

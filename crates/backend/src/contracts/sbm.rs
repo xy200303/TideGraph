@@ -1,5 +1,5 @@
-//! One typed physical implementation per model version, method and layout.
-use crate::{Implementation, SBM_CONTRACT_VERSION, SbmEstimates, SbmMembership, SbmMethod};
+//! One typed physical implementation per method and layout.
+use crate::{Implementation, SbmEstimates, SbmMembership, SbmMethod};
 use tg_core::{CancellationToken, CsrGraph, DiskGraphCatalog, Result};
 use tg_model::BackingKind;
 
@@ -17,7 +17,6 @@ pub enum SbmEntry {
 
 #[derive(Clone, Copy)]
 pub struct SbmKernel {
-    pub contract_version: u16,
     pub name: &'static str,
     pub method: SbmMethod,
     pub entry: SbmEntry,
@@ -34,8 +33,7 @@ pub(crate) fn sbm_kernel(
         .iter()
         .filter_map(|implementation| match implementation {
             Implementation::Sbm(kernel)
-                if kernel.contract_version == SBM_CONTRACT_VERSION
-                    && kernel.method == method
+                if kernel.method == method
                     && matches!(
                         (backing, kernel.entry),
                         (BackingKind::InMemory, SbmEntry::Csr(_))
@@ -48,7 +46,7 @@ pub(crate) fn sbm_kernel(
         });
     let entry = matches
         .next()
-        .ok_or("no SBM fit kernel for this model version, method and layout")?;
+        .ok_or("no SBM fit kernel for this method and layout")?;
     if matches.next().is_some() {
         return Err("ambiguous SBM fit registration");
     }

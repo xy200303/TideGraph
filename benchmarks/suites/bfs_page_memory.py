@@ -63,9 +63,6 @@ def verify(report):
         (r["format"], r["strategy"]) for r in runs
     ] != CASES + CASES[::-1]:
         raise ValueError("missing BFS measurements")
-    contracts = {row["execution"]["plan"].get("contract_version") for row in runs}
-    if contracts not in ({3}, {4}):
-        raise ValueError("unknown or mixed BFS execution contracts")
     for row in runs:
         strategy = row["strategy"]
         result = row["execution"]

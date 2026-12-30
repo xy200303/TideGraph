@@ -3,7 +3,7 @@
 
 use tg_backend::{
     Implementation,
-    community::{CONTRACT_VERSION, Entry, KCoreCsrWork, KCoreStreamWork, Kernel},
+    community::{Entry, KCoreCsrWork, KCoreStreamWork, Kernel},
     k_core::WorkspaceBuckets,
     symmetric::Rows,
 };
@@ -11,13 +11,11 @@ use tg_core::{CsrGraph, Error, IncomingCscIndex, Result, workspace::PAGE_NODES};
 
 pub(crate) const KCORE_CSR: Implementation = Implementation::Community(Kernel {
     name: "k_core_cpu",
-    contract_version: CONTRACT_VERSION,
     entry: Entry::KCoreCsr(k_core_cpu),
 });
 
 pub(crate) const KCORE_STREAM: Implementation = Implementation::Community(Kernel {
     name: "k_core_ooc_stream",
-    contract_version: CONTRACT_VERSION,
     entry: Entry::KCoreStream(k_core_ooc_stream),
 });
 

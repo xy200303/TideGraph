@@ -146,7 +146,6 @@ fn compare(
             let trace = &forest.execution;
             let plan = &trace.plan;
             if *forest != expected
-                || plan.binding.contract_version != tg::MST_CONTRACT_VERSION
                 || plan.requested_algorithm != Some(algorithm)
                 || plan.algorithm != algorithm
                 || plan.binding.backend != "cpu"
@@ -168,7 +167,7 @@ fn compare(
             }
             let observed = serde_json::json!({
                 "algorithm":trace.actual_algorithm, "backend":plan.binding.backend, "kernel":trace.actual_kernel,
-                "contract_version":plan.binding.contract_version, "work":trace.work,
+                "work":trace.work,
                 "access":plan.access, "passes":trace.passes, "chunks_read":trace.chunks_read,
                 "entries":plan.entries, "peak_bytes":plan.peak_bytes, "conversion_bytes":plan.conversion.map_or(0, |c| c.required_bytes),
                 "workspace_bytes":plan.workspace_bytes, "output_bytes":plan.output_bytes, "window_bytes":plan.window_bytes,

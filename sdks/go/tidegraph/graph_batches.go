@@ -14,7 +14,6 @@ type BatchOptions = ffi.BatchOptions
 // BatchPlan identifies the selected kernel and job limits.
 type BatchPlan struct {
 	BackendGeneration    uint64  `json:"backend_generation"`
-	ContractVersion      uint16  `json:"contract_version"`
 	Nodes                uint64  `json:"nodes"`
 	Engine               string  `json:"engine"`
 	EngineSource         string  `json:"engine_source"`

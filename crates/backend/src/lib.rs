@@ -84,7 +84,7 @@ pub use types::{
 };
 
 pub use tg_statistics::{
-    ERGM_CONTRACT_VERSION, ErgmFitOpts, ErgmFitResult, ErgmGofBin, ErgmGofOpts, ErgmGofResult,
-    ErgmMethod, ErgmSimulateOpts, ErgmTerm, ErgmTermEstimate, SBM_CONTRACT_VERSION, SbmEstimates,
-    SbmMembership, SbmMethod, SbmPair, SbmUnavailable, validate_ergm_terms,
+    ErgmFitOpts, ErgmFitResult, ErgmGofBin, ErgmGofOpts, ErgmGofResult, ErgmMethod,
+    ErgmSimulateOpts, ErgmTerm, ErgmTermEstimate, SbmEstimates, SbmMembership, SbmMethod, SbmPair,
+    SbmUnavailable, validate_ergm_terms,
 };

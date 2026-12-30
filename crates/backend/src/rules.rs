@@ -1,4 +1,4 @@
-//! Versioned contracts shared by Rust and serialized SDK requests.
+//! Rule types shared by Rust and serialized SDK requests.
 use crate::{CandidateBlocking, EdgeKernelSpec, NodeFeatureTable, TopKHeapWorkspace};
 use tg_core::{CsrGraph, Result};
 
@@ -16,7 +16,7 @@ pub type RuleRows<'a> = Box<
 
 #[derive(Clone, Copy)]
 pub struct RuleStreamEntry {
-    /// Stable implementation and semantic version for cross-process resume.
+    /// Stable implementation name for checkpoint matching. Different semantics need distinct names.
     pub identity: &'static str,
     /// Validate supported candidate modes and bound shared, job-local allocations.
     pub workspace_bytes: fn(&NodeFeatureTable, &EdgeKernelSpec, &RuleInputs<'_>) -> Result<usize>,

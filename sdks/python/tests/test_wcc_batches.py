@@ -24,7 +24,7 @@ def test_weak_labels_on_one_frame(tmp_path: Path) -> None:
     cap = 23_000
     plan = disk.explain_wcc_batches(host_limit_bytes=cap, scratch_dir=scratch)
     assert plan["kernel"] == "wcc_ooc_paged"
-    assert plan["contract_version"] == 2 and plan["edge_page_entries"] is None
+    assert plan["edge_page_entries"] is None
     assert plan["storage"] == "paged" and plan["max_frames"] == 1
     assert plan["peak_host_bytes"] <= cap * 8 // 10
     batches: list[list[int]] = []

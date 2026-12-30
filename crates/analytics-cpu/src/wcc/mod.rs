@@ -5,18 +5,14 @@ use rayon::prelude::*;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use tg_backend::{
     Implementation,
-    wcc::{CONTRACT_VERSION, Entry, Kernel, Work},
+    wcc::{Entry, Kernel, Work},
 };
 use tg_core::{CancellationToken, CsrChunk, CsrGraph, DiskGraphCatalog, Result, catalog::EdgeScan};
 
 mod paged;
 
 const fn register(name: &'static str, entry: Entry) -> Implementation {
-    Implementation::Wcc(Kernel {
-        contract_version: CONTRACT_VERSION,
-        name,
-        entry,
-    })
+    Implementation::Wcc(Kernel { name, entry })
 }
 
 pub(super) const RESIDENT: Implementation = register("wcc_cpu_rayon", Entry::Csr(wcc_cpu_rayon));

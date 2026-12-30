@@ -10,7 +10,7 @@ use tg_backend::{
 use tg_core::{Error, Result};
 
 pub(crate) const ENTRY: RuleStreamEntry = RuleStreamEntry {
-    identity: "rule_rows_cpu_rayon/v1",
+    identity: "rule_rows_cpu_rayon",
     workspace_bytes,
     prepare: prepare_rows_cpu_rayon,
 };

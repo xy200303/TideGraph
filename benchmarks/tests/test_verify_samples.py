@@ -123,8 +123,7 @@ class PageRankSamples(unittest.TestCase):
             hashes.add(data["executable_sha256"])
             cases = data["cases"]
             obs = cases[0]["execution"]
-            self.assertEqual(obs["plan"]["contract_version"], 2)
-            for section, key, value in [("plan", "contract_version", 1), ("plan", "edge_page_entries", 32),
+            for section, key, value in [("plan", "edge_page_entries", 32),
                                         ("work", "weights_read_ahead", 1), ("work", "edge_pages_read", 0)]:
                 previous = obs[section][key]
                 obs[section][key] = value
@@ -144,24 +143,22 @@ class PageRankSamples(unittest.TestCase):
                 check_pagerank(cases)
 
 
-class WorkspaceContracts(unittest.TestCase):
-    def test_workspace_contracts_keep_page_checks_and_reject_mixed_versions(self):
-        # Workspace ownership changed without changing these serialized counters.
-        for folder, version, check_run, counter in (
-            ("s4-bfs-cache-v3-cpu", 4, check_bfs_cache, "pages_read"),
-            ("s4-pagerank-v2-cpu", 3, check_pagerank, "edge_pages_read"),
+class PageCounters(unittest.TestCase):
+    def test_reject_partial_or_mixed_counter_sets(self):
+        for folder, check_run, fields in (
+            ("s4-bfs-cache-v3-cpu", check_bfs_cache, ("pages_read", "edges_scanned")),
+            ("s4-pagerank-v2-cpu", check_pagerank, ("edge_pages_read", "weights_read_ahead")),
         ):
             with self.subTest(folder=folder):
-                cases = json.loads((RESULTS / folder / "samples.json").read_text(encoding="utf-8"))["cases"]
-                for case in cases:
-                    case["execution"]["plan"]["contract_version"] = version
+                path = RESULTS / folder / "samples.json"
+                cases = json.loads(path.read_text(encoding="utf-8"))["cases"]
                 check_run(cases)
                 first = cases[0]["execution"]
-                first["plan"]["contract_version"] = version - 1
-                with self.assertRaisesRegex(ValueError, "mixed"):
+                del first["work"][fields[0]]
+                with self.assertRaises(ValueError):
                     check_run(cases)
-                first["plan"]["contract_version"] = version
-                first["work"][counter] = 0
+                del first["work"][fields[1]]
+                del first["plan"]["edge_page_entries"]
                 with self.assertRaises(ValueError):
                     check_run(cases)
 
@@ -171,8 +168,7 @@ class BfsSamples(unittest.TestCase):
         path = RESULTS / "s4-bfs-cache-cpu"
         self.assertEqual(check(path), 372)
         self.assertEqual(check(RESULTS / "s4-bfs-cache-repeat-cpu"), 372)
-        for section, key, value in [("plan", "contract_version", 2),
-                                    ("work", "chunks_read", 5), ("work", "chunk_cache_hits", 6),
+        for section, key, value in [("work", "chunks_read", 5), ("work", "chunk_cache_hits", 6),
                                     ("plan", "backend", "other"), ("work", "chunk_cache_peak_bytes", -1)]:
             records = json.loads((path / "samples.json").read_text(encoding="utf-8"))["cases"]
             records[0]["execution"][section][key] = value
@@ -200,7 +196,6 @@ class BfsSamples(unittest.TestCase):
             hashes.add(raw["executable_sha256"])
             self.assertFalse(raw["debug_assertions"])
             cases = raw["cases"]
-            self.assertEqual({r["execution"]["plan"]["contract_version"] for r in cases}, {3})
             for section, field, bad in (("plan", "edge_page_entries", 128),
                                         ("work", "pages_read", 0), ("work", "edges_scanned", 128)):
                 record = cases[0]["execution"][section]
@@ -218,7 +213,6 @@ class BfsSamples(unittest.TestCase):
             self.assertEqual(check(run), 372)
             raw = json.loads((run / "samples.json").read_text(encoding="utf-8"))
             self.assertFalse(raw["debug_assertions"])
-            self.assertEqual({r["execution"]["plan"]["contract_version"] for r in raw["cases"]}, {2})
             binaries.add(raw["executable_sha256"])
         self.assertEqual(len(binaries), 1)
 

@@ -7,7 +7,7 @@ use super::{
 };
 use serde::Serialize;
 use std::{path::PathBuf, sync::Arc};
-pub use tg_backend::wcc::{CONTRACT_VERSION, Entry, Kernel, Layout, Work};
+pub use tg_backend::wcc::{Entry, Kernel, Layout, Work};
 use tg_backend::{AnalyticsPlugin, Engine, resolve_engine_with_source};
 use tg_core::{
     Error, Reservation, Result, ResultBuffer,
@@ -137,14 +137,7 @@ impl ExecutionPlanner {
         let mut root = PathBuf::new();
         let mut pages = None;
         let mut plan = Plan {
-            binding: KernelBinding::new(
-                &engine,
-                origin,
-                owner.as_ref(),
-                generation,
-                kernel.name,
-                kernel.contract_version,
-            ),
+            binding: KernelBinding::new(&engine, origin, owner.as_ref(), generation, kernel.name),
             nodes,
             entries,
             storage: VertexStorage::Resident,

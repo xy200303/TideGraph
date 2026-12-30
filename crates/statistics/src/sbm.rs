@@ -3,8 +3,6 @@
 use serde::{Deserialize, Serialize};
 use tg_core::{Error, Result};
 
-pub const SBM_CONTRACT_VERSION: u16 = 1;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SbmMethod {
@@ -140,7 +138,7 @@ impl SbmEstimates {
         self.pairs.get_mut(SbmPair::index(a, b))
     }
 
-    /// A versioned kernel must deliver one complete triangle with coherent
+    /// A kernel must deliver one complete triangle with coherent
     /// marginals and a distinct representation for unidentifiable parameters.
     pub fn validate(
         &self,

@@ -8,8 +8,6 @@ use tg_core::{
 };
 use tg_model::BackingKind;
 
-pub const BFS_CONTRACT_VERSION: u16 = 4;
-
 #[derive(Debug, Default, Clone, Copy, Serialize)]
 pub struct BfsWork {
     pub levels: usize,
@@ -56,7 +54,6 @@ pub enum BfsEntry {
 
 #[derive(Clone, Copy)]
 pub struct BfsKernel {
-    pub contract_version: u16,
     pub name: &'static str,
     pub entry: BfsEntry,
     /// Auxiliary state excluding the distance vector and graph window.
@@ -68,12 +65,11 @@ pub fn bfs_kernel(implementations: &[Implementation], backing: BackingKind) -> O
         let Implementation::Bfs(kernel) = implementation else {
             return None;
         };
-        (kernel.contract_version == BFS_CONTRACT_VERSION
-            && matches!(
-                (backing, kernel.entry),
-                (BackingKind::InMemory, BfsEntry::Csr { .. })
-                    | (BackingKind::DiskScanned, BfsEntry::Chunks { .. })
-            ))
+        matches!(
+            (backing, kernel.entry),
+            (BackingKind::InMemory, BfsEntry::Csr { .. })
+                | (BackingKind::DiskScanned, BfsEntry::Chunks { .. })
+        )
         .then_some(*kernel)
     })
 }

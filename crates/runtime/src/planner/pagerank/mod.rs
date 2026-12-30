@@ -215,7 +215,6 @@ impl ExecutionPlanner {
                 owner.as_ref(),
                 backend_generation,
                 kernel.name,
-                kernel.contract_version,
             ),
             params,
             nodes,

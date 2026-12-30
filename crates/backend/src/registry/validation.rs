@@ -43,7 +43,7 @@ enum Key {
 pub(super) fn validate(backend: &str, entries: &[Implementation]) -> Result<()> {
     let mut keys = Vec::with_capacity(entries.len());
     for entry in entries {
-        let (key, name, version, expected) = match entry {
+        let (key, name) = match entry {
             Implementation::Mst(k) => (
                 Key::Mst(
                     k.algorithm,
@@ -53,8 +53,6 @@ pub(super) fn validate(backend: &str, entries: &[Implementation]) -> Result<()> 
                     },
                 ),
                 k.name,
-                k.contract_version,
-                crate::mst::MST_CONTRACT_VERSION,
             ),
             Implementation::Sbm(k) => (
                 Key::Sbm(
@@ -65,8 +63,6 @@ pub(super) fn validate(backend: &str, entries: &[Implementation]) -> Result<()> 
                     },
                 ),
                 k.name,
-                k.contract_version,
-                crate::SBM_CONTRACT_VERSION,
             ),
             Implementation::Ergm(k) => {
                 if !k.entry.matches_operation(k.op, k.method) {
@@ -75,58 +71,29 @@ pub(super) fn validate(backend: &str, entries: &[Implementation]) -> Result<()> 
                         k.op, k.method, k.name
                     )));
                 }
-                (
-                    Key::Ergm(k.op, k.method, Layout::Csr),
-                    k.name,
-                    k.contract_version,
-                    crate::ERGM_CONTRACT_VERSION,
-                )
+                (Key::Ergm(k.op, k.method, Layout::Csr), k.name)
             }
-            Implementation::Wcc(k) => (
-                Key::Wcc(k.layout()),
-                k.name,
-                k.contract_version,
-                crate::wcc::CONTRACT_VERSION,
-            ),
+            Implementation::Wcc(k) => (Key::Wcc(k.layout()), k.name),
             Implementation::Bfs(k) => (
                 Key::Bfs(match k.entry {
                     BfsEntry::Csr { .. } => Layout::Csr,
                     BfsEntry::Chunks { .. } => Layout::Chunks,
                 }),
                 k.name,
-                k.contract_version,
-                crate::bfs::BFS_CONTRACT_VERSION,
             ),
-            Implementation::Traversal(k) => (
-                Key::Traversal(k.kind()),
-                k.name,
-                k.contract_version,
-                crate::traversal::CONTRACT_VERSION,
-            ),
-            Implementation::Community(k) => (
-                Key::Community(k.kind()),
-                k.name,
-                k.contract_version,
-                crate::community::CONTRACT_VERSION,
-            ),
+            Implementation::Traversal(k) => (Key::Traversal(k.kind()), k.name),
+            Implementation::Community(k) => (Key::Community(k.kind()), k.name),
             Implementation::Eigenvector(k) => (
                 Key::Spectral(crate::AnalyticsOp::EigenvectorCentrality, k.backing()),
                 k.name,
-                k.contract_version,
-                crate::spectral::CONTRACT_VERSION,
             ),
             Implementation::Katz(k) => (
                 Key::Spectral(crate::AnalyticsOp::KatzCentrality, k.backing()),
                 k.name,
-                k.contract_version,
-                crate::spectral::CONTRACT_VERSION,
             ),
-            Implementation::Hits(k) => (
-                Key::Spectral(crate::AnalyticsOp::Hits, k.backing()),
-                k.name,
-                k.contract_version,
-                crate::spectral::CONTRACT_VERSION,
-            ),
+            Implementation::Hits(k) => {
+                (Key::Spectral(crate::AnalyticsOp::Hits, k.backing()), k.name)
+            }
             Implementation::PageRank(k) => (
                 Key::PageRank(match k.entry {
                     PageRankEntry::Csr(_) => Layout::Csr,
@@ -136,19 +103,17 @@ pub(super) fn validate(backend: &str, entries: &[Implementation]) -> Result<()> 
                     PageRankEntry::Paged(_) => Layout::Paged,
                 }),
                 k.name,
-                k.contract_version,
-                crate::pagerank::PAGERANK_CONTRACT_VERSION,
             ),
             Implementation::ContextSubgraph(k) => {
-                (Key::Context(subgraph_layout(k)), "context_subgraph", 1, 1)
+                (Key::Context(subgraph_layout(k)), "context_subgraph")
             }
             Implementation::CausalSubgraph(k) => {
-                (Key::Causal(subgraph_layout(k)), "causal_subgraph", 1, 1)
+                (Key::Causal(subgraph_layout(k)), "causal_subgraph")
             }
         };
-        if name.trim().is_empty() || version != expected {
+        if name.trim().is_empty() {
             return Err(Error::InvalidArgument(format!(
-                "backend '{backend}' invalid {key:?} entry '{name}' contract v{version}, expected v{expected}"
+                "backend '{backend}' empty kernel name for {key:?}"
             )));
         }
         if let Some((_, previous)) = keys.iter().find(|(existing, _)| existing == &key) {
