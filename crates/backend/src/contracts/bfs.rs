@@ -1,11 +1,14 @@
 //! Registered BFS input shapes for ordered, bounded result delivery.
-//! The caller owns the state and chooses its residence before entering a kernel.
+//! Batch callers own the result layout. The resident operator chooses its own queue.
 use crate::Implementation;
 use serde::Serialize;
-use tg_core::{CancellationToken, CsrGraph, Result, catalog::SelectedRows, workspace::VertexPages};
+use tg_core::{
+    CancellationToken, CsrGraph, Result, ResultBuffer, Workspace, WorkspaceLease,
+    catalog::SelectedRows, workspace::VertexPages,
+};
 use tg_model::BackingKind;
 
-pub const BFS_CONTRACT_VERSION: u16 = 3;
+pub const BFS_CONTRACT_VERSION: u16 = 4;
 
 #[derive(Debug, Default, Clone, Copy, Serialize)]
 pub struct BfsWork {
@@ -24,12 +27,30 @@ pub struct BfsWork {
 #[derive(Clone, Copy)]
 pub enum BfsEntry {
     Csr {
-        ordered: fn(&CsrGraph, u32, &mut [u32], &CancellationToken) -> Result<BfsWork>,
-        queue: fn(&CsrGraph, u32, &mut [u32], &mut Vec<u32>) -> Result<()>,
+        ordered: fn(
+            &CsrGraph,
+            u32,
+            &mut [u32],
+            &CancellationToken,
+            &mut WorkspaceLease,
+        ) -> Result<BfsWork>,
+        column: fn(&CsrGraph, u32, &Workspace) -> Result<ResultBuffer<u32>>,
     },
     Chunks {
-        flat: fn(SelectedRows<'_>, u32, &mut [u32], &CancellationToken) -> Result<BfsWork>,
-        paged: fn(SelectedRows<'_>, u32, &mut VertexPages, &CancellationToken) -> Result<BfsWork>,
+        flat: fn(
+            SelectedRows<'_>,
+            u32,
+            &mut [u32],
+            &CancellationToken,
+            &mut WorkspaceLease,
+        ) -> Result<BfsWork>,
+        paged: fn(
+            SelectedRows<'_>,
+            u32,
+            &mut VertexPages,
+            &CancellationToken,
+            &mut WorkspaceLease,
+        ) -> Result<BfsWork>,
     },
 }
 

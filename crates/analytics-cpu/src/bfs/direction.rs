@@ -2,15 +2,17 @@
 //! immutable distances and publishes a compact hit mask at the layer barrier.
 use super::UNREACHABLE_HOP;
 use rayon::prelude::*;
-use tg_core::{CsrGraph, Error, Result, workspace::PullWorkspace};
+use tg_core::{
+    CsrGraph, Error, Result, ResultBuffer, Workspace, WorkspaceBuffer, workspace::PullWorkspace,
+};
 
 fn pull_layer_cpu(
     pull: &mut PullWorkspace,
     graph: &CsrGraph,
     dist: &mut [u32],
     depth: u32,
-    queue: &mut Vec<u32>,
-) {
+    queue: &mut WorkspaceBuffer<u32>,
+) -> Result<()> {
     if let Some(csc) = &pull.incoming {
         pull_cpu_rayon(dist, depth, &mut pull.hits, |v| {
             &csc.srcs[csc.indptr[v]..csc.indptr[v + 1]]
@@ -26,9 +28,10 @@ fn pull_layer_cpu(
             let v = word * 64 + active.trailing_zeros() as usize;
             active &= active - 1;
             dist[v] = depth + 1;
-            queue.push(v as u32);
+            queue.push(v as u32)?;
         }
     }
+    Ok(())
 }
 
 fn pull_cpu_rayon<'a>(
@@ -56,7 +59,13 @@ fn pull_cpu_rayon<'a>(
     });
 }
 
-fn push_cpu(graph: &CsrGraph, dist: &mut [u32], queue: &mut Vec<u32>, first: usize, depth: u32) {
+fn push_cpu(
+    graph: &CsrGraph,
+    dist: &mut [u32],
+    queue: &mut WorkspaceBuffer<u32>,
+    first: usize,
+    depth: u32,
+) -> Result<()> {
     let end = queue.len();
     for i in first..end {
         let u = queue[i] as usize;
@@ -64,31 +73,57 @@ fn push_cpu(graph: &CsrGraph, dist: &mut [u32], queue: &mut Vec<u32>, first: usi
             let slot = &mut dist[v as usize];
             if *slot == UNREACHABLE_HOP {
                 *slot = depth + 1;
-                queue.push(v);
+                queue.push(v)?;
             }
         }
     }
+    Ok(())
 }
 
-/// The runtime supplies a queue with room for one discovery per vertex.
+/// The dense queue is optional. Switch to the compact implementation
+/// before the first discovery if the queue cannot be admitted.
 pub(super) fn bfs_queue_cpu_rayon(
     graph: &CsrGraph,
     source: u32,
-    dist: &mut [u32],
-    queue: &mut Vec<u32>,
-) -> Result<()> {
+    ws: &Workspace,
+) -> Result<ResultBuffer<u32>> {
     let n = graph.num_nodes;
-    if source as usize >= n || dist.len() != n || !queue.is_empty() || queue.capacity() < n {
-        return Err(Error::InvalidArgument("invalid BFS queue or source".into()));
+    if source as usize >= n {
+        return Err(Error::InvalidArgument("invalid BFS source".into()));
     }
+    let mut dist = ws.alloc_filled(n, UNREACHABLE_HOP)?;
+    if graph.degrees[source as usize] == 0 {
+        dist[source as usize] = 0;
+        return dist.into_result();
+    }
+    // At most one new vertex per edge, even if the graph has many isolates.
+    let slots = n.min(graph.num_edges().saturating_add(1));
+    let bytes = slots
+        .checked_mul(size_of::<u32>())
+        .ok_or_else(|| Error::InvalidArgument("BFS queue size overflow".into()))?;
+    let compact = super::workspace_bytes(n)?;
+    let queue = if compact < bytes {
+        match ws.try_lease_spare_bytes(bytes)? {
+            Some(mut group) => group.try_buffer(slots)?,
+            None => None,
+        }
+    } else {
+        Some(ws.with_capacity(slots)?)
+    };
+    let Some(mut queue) = queue else {
+        let mut scratch = ws.lease_bytes(compact)?;
+        super::ordered::bfs_ordered_cpu(graph, source, &mut dist, ws.cancellation(), &mut scratch)?;
+        return dist.into_result();
+    };
     dist[source as usize] = 0;
-    queue.push(source);
+    queue.push(source)?;
     let mut first = 0;
     let mut depth = 0;
     let mut pull = None;
     let mut pull_allowed = n >= 512;
     let threshold = (graph.num_edges() / 14).max(256);
     while first < queue.len() && queue.len() < n {
+        ws.check_cancelled()?;
         let end = queue.len();
         let dense = pull_allowed
             && queue[first..]
@@ -101,12 +136,12 @@ pub(super) fn bfs_queue_cpu_rayon(
             pull_allowed = pull.is_some();
         }
         if let Some(layer) = pull.as_mut().filter(|_| dense) {
-            pull_layer_cpu(layer, graph, dist, depth, queue);
+            pull_layer_cpu(layer, graph, &mut dist, depth, &mut queue)?;
         } else {
-            push_cpu(graph, dist, queue, first, depth);
+            push_cpu(graph, &mut dist, &mut queue, first, depth)?;
         }
         first = end;
         depth += 1;
     }
-    Ok(())
+    dist.into_result()
 }

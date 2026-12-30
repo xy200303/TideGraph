@@ -3,8 +3,11 @@
 use super::disk::RowPass;
 use rayon::prelude::*;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
-use tg_backend::traversal::{Distance, Paths, Waves};
-use tg_core::{CsrGraph, Error, Result, catalog::SelectedRows, workspace::PriorityQueue};
+use tg_backend::traversal::Distance;
+use tg_core::{
+    CsrGraph, Error, Result, Workspace, WorkspaceBuffer, catalog::SelectedRows,
+    workspace::PriorityQueue,
+};
 
 fn validate_weights(weights: &[f32]) -> Result<()> {
     if weights.iter().any(|&w| w < 0. || !w.is_finite()) {
@@ -15,15 +18,36 @@ fn validate_weights(weights: &[f32]) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn dijkstra_cpu(graph: &CsrGraph, paths: Paths<'_>) -> Result<()> {
-    dijkstra(graph, paths)
+pub(super) fn dijkstra_cpu(
+    graph: &CsrGraph,
+    source: u32,
+    dist: &mut [f32],
+    ws: &Workspace,
+) -> Result<()> {
+    dijkstra(graph, source, dist, ws)
 }
 
-pub(super) fn dijkstra_ooc_stream(rows: &mut SelectedRows<'_>, paths: Paths<'_>) -> Result<()> {
-    dijkstra(super::disk::Stream::new(rows), paths)
+pub(super) fn dijkstra_ooc_stream(
+    rows: &mut SelectedRows<'_>,
+    source: u32,
+    dist: &mut [f32],
+    ws: &Workspace,
+) -> Result<()> {
+    dijkstra(super::disk::Stream::new(rows), source, dist, ws)
 }
 
-fn dijkstra(mut rows: impl RowPass, Paths { dist, queue }: Paths<'_>) -> Result<()> {
+fn initial_queue(ws: &Workspace, source: u32) -> Result<PriorityQueue<Distance>> {
+    let mut queue = ws.priority_queue()?;
+    queue.reserve(1)?;
+    queue.push(Distance {
+        cost: 0.,
+        node: source,
+    })?;
+    Ok(queue)
+}
+
+fn dijkstra(mut rows: impl RowPass, source: u32, dist: &mut [f32], ws: &Workspace) -> Result<()> {
+    let mut queue = initial_queue(ws, source)?;
     while let Some(Distance { cost, node }) = queue.pop() {
         let u = node as usize;
         if cost > dist[u] {
@@ -97,7 +121,7 @@ impl Proposals<'_> {
         if active.len() < 64 {
             active.iter().for_each(visit)
         } else {
-            active.par_iter().for_each(visit)
+            active.par_iter().with_min_len(512).for_each(visit)
         }
         len.into_inner()
     }
@@ -113,7 +137,7 @@ impl Proposals<'_> {
         len: usize,
         dist: &mut [f32],
         queue: &mut PriorityQueue<Distance>,
-        wave: &mut Vec<u32>,
+        wave: &mut WorkspaceBuffer<u32>,
         in_wave: impl Fn(f32) -> bool,
     ) -> Result<()> {
         wave.clear();
@@ -127,7 +151,7 @@ impl Proposals<'_> {
             dist[v] = update.cost;
             self.best[v].store(f32::INFINITY.to_bits(), Relaxed);
             if in_wave(update.cost) {
-                wave.push(update.node)
+                wave.push(update.node)?
             } else {
                 queue.push(update)?;
             }
@@ -138,17 +162,39 @@ impl Proposals<'_> {
 
 pub(super) fn delta_stepping_cpu_rayon(
     graph: &CsrGraph,
-    Paths { dist, queue }: Paths<'_>,
+    source: u32,
+    dist: &mut [f32],
     delta: f32,
-    Waves {
-        best,
-        touched,
-        seen,
-        wave,
-        settled,
-    }: Waves<'_>,
+    ws: &Workspace,
 ) -> Result<()> {
-    validate_weights(&graph.weights)?;
+    // A bucket with only light edges never needs a settled set or a
+    // second scan. Classify during validation, before writing distances.
+    let mut has_heavy = false;
+    for &w in &graph.weights {
+        if w < 0. || !w.is_finite() {
+            return Err(Error::InvalidArgument(
+                "SSSP requires finite non-negative edge weights".into(),
+            ));
+        }
+        has_heavy |= w > delta;
+    }
+    let queue = &mut initial_queue(ws, source)?;
+    let n = graph.num_nodes;
+    let active = n.min(graph.num_edges().saturating_add(1));
+    let bytes = n
+        .checked_mul(size_of::<AtomicU32>() + usize::from(has_heavy) * size_of::<bool>())
+        .and_then(|a| {
+            a.checked_add(active.checked_mul(
+                size_of::<AtomicU32>() + (1 + usize::from(has_heavy)) * size_of::<u32>(),
+            )?)
+        })
+        .ok_or_else(|| Error::InvalidArgument("wave workspace overflow".into()))?;
+    let mut group = ws.lease_bytes(bytes)?;
+    let best = &group.init(n, || AtomicU32::new(f32::INFINITY.to_bits()))?;
+    let touched = &group.init(active, || AtomicU32::new(0))?;
+    let mut seen = group.filled(if has_heavy { n } else { 0 }, false)?;
+    let wave = &mut group.buffer(active)?;
+    let mut settled = group.buffer(if has_heavy { active } else { 0 })?;
     let proposals = Proposals { best, touched };
     let bucket = |cost: f32| (f64::from(cost) / f64::from(delta)).floor();
     while let Some(first) = queue.peek() {
@@ -157,25 +203,30 @@ pub(super) fn delta_stepping_cpu_rayon(
             let Some(entry) = queue.pop() else { break };
             // A later relaxation can supersede an entry in a future bucket.
             if entry.cost == dist[entry.node as usize] {
-                wave.push(entry.node)
+                wave.push(entry.node)?
             }
         }
         if wave.is_empty() {
             continue;
         }
         while !wave.is_empty() {
-            for &u in wave.iter() {
-                if !seen[u as usize] {
-                    seen[u as usize] = true;
-                    settled.push(u);
+            if has_heavy {
+                for &u in wave.iter() {
+                    if !seen[u as usize] {
+                        seen[u as usize] = true;
+                        settled.push(u)?;
+                    }
                 }
             }
             let len = proposals.gather(graph, dist, wave, delta, true);
             proposals.commit(len, dist, queue, wave, |cost| bucket(cost) == current)?;
         }
-        let len = proposals.gather(graph, dist, settled, delta, false);
+        if !has_heavy {
+            continue;
+        }
+        let len = proposals.gather(graph, dist, &settled, delta, false);
         proposals.commit(len, dist, queue, wave, |_| false)?;
-        for u in settled.drain(..) {
+        for u in settled.drain() {
             seen[u as usize] = false;
         }
     }

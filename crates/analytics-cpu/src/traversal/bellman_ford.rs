@@ -1,6 +1,5 @@
 //! Resident Queue-Bellman-Ford (SPFA + $N$-step negative-cycle reachability) over [`CsrGraph`].
 
-use std::collections::VecDeque;
 use tg_backend::BellmanFordResult;
 use tg_core::{CsrGraph, Error, Result};
 
@@ -38,6 +37,7 @@ pub(crate) fn has_predecessor_cycle(
 /// Queue-optimized Bellman-Ford (SPFA + periodic $O(N)$ predecessor-cycle check) supporting
 /// negative edge weights and exact reachable negative-cycle detection.
 pub fn compute_bellman_ford_cpu(graph: &CsrGraph, source: u32) -> Result<BellmanFordResult> {
+    let ws = graph.workspace();
     let n = graph.num_nodes;
     if (source as usize) >= n {
         return Err(Error::InvalidArgument(format!(
@@ -46,17 +46,17 @@ pub fn compute_bellman_ford_cpu(graph: &CsrGraph, source: u32) -> Result<Bellman
         )));
     }
 
-    let mut dist64 = vec![f64::INFINITY; n];
-    let mut pred = vec![u32::MAX; n];
-    let mut in_queue = vec![false; n];
-    let mut relax_count = vec![0_usize; n];
-    let mut visit_stamp = vec![0_u32; n];
+    let mut dist64 = ws.alloc_filled(n, f64::INFINITY)?;
+    let mut pred = ws.alloc_filled(n, u32::MAX)?;
+    let mut in_queue = ws.alloc_filled(n, false)?;
+    let mut relax_count = ws.alloc_filled(n, 0_usize)?;
+    let mut visit_stamp = ws.alloc_filled(n, 0_u32)?;
     let mut cur_stamp = 0_u32;
-    let mut queue = VecDeque::with_capacity(256.min(n));
+    let mut queue = ws.deque(n)?;
 
     dist64[source as usize] = 0.0;
     in_queue[source as usize] = true;
-    queue.push_back(source);
+    queue.push_back(source)?;
 
     let mut pops_since_check = 0_usize;
     let check_interval = n.max(64);
@@ -86,8 +86,8 @@ pub fn compute_bellman_ford_cpu(graph: &CsrGraph, source: u32) -> Result<Bellman
                 if v == u {
                     return Ok(BellmanFordResult {
                         has_negative_cycle: true,
-                        distances: Vec::new(),
-                        predecessors: Vec::new(),
+                        distances: Default::default(),
+                        predecessors: Default::default(),
                     });
                 }
                 dist64[v] = cand;
@@ -96,8 +96,8 @@ pub fn compute_bellman_ford_cpu(graph: &CsrGraph, source: u32) -> Result<Bellman
                 if relax_count[v] >= n {
                     return Ok(BellmanFordResult {
                         has_negative_cycle: true,
-                        distances: Vec::new(),
-                        predecessors: Vec::new(),
+                        distances: Default::default(),
+                        predecessors: Default::default(),
                     });
                 }
                 if !in_queue[v] {
@@ -106,9 +106,9 @@ pub fn compute_bellman_ford_cpu(graph: &CsrGraph, source: u32) -> Result<Bellman
                     if let Some(&front) = queue.front()
                         && cand < dist64[front as usize]
                     {
-                        queue.push_front(v_u32);
+                        queue.push_front(v_u32)?;
                     } else {
-                        queue.push_back(v_u32);
+                        queue.push_back(v_u32)?;
                     }
                 }
             }
@@ -121,8 +121,8 @@ pub fn compute_bellman_ford_cpu(graph: &CsrGraph, source: u32) -> Result<Bellman
             if has_predecessor_cycle(&pred, &mut visit_stamp, &mut cur_stamp) {
                 return Ok(BellmanFordResult {
                     has_negative_cycle: true,
-                    distances: Vec::new(),
-                    predecessors: Vec::new(),
+                    distances: Default::default(),
+                    predecessors: Default::default(),
                 });
             }
         }
@@ -133,27 +133,26 @@ pub fn compute_bellman_ford_cpu(graph: &CsrGraph, source: u32) -> Result<Bellman
         if dist64[source as usize] < -1e-11 {
             return Ok(BellmanFordResult {
                 has_negative_cycle: true,
-                distances: Vec::new(),
-                predecessors: Vec::new(),
+                distances: Default::default(),
+                predecessors: Default::default(),
             });
         }
         pred[source as usize] = u32::MAX;
     }
 
-    let distances = dist64
-        .into_iter()
-        .map(|d| {
+    let distances = ws
+        .collect(dist64.iter().copied().map(|d| {
             if d.is_finite() {
                 d as f32
             } else {
                 f32::INFINITY
             }
-        })
-        .collect();
+        }))?
+        .into_column();
 
     Ok(BellmanFordResult {
         has_negative_cycle: false,
         distances,
-        predecessors: pred,
+        predecessors: pred.into_column(),
     })
 }

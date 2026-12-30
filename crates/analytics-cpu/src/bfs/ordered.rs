@@ -2,7 +2,7 @@
 
 use tg_backend::{BfsWork, UNREACHABLE_HOP};
 use tg_core::{
-    CancellationToken, CsrGraph, Error, Result,
+    CancellationToken, CsrGraph, Error, Result, WorkspaceBuffer, WorkspaceLease,
     catalog::{ChunkIo, RowSelection, SelectedRows},
     workspace::{PAGE_NODES, VertexPages},
 };
@@ -13,18 +13,14 @@ pub(super) const WORDS: usize = PAGE_NODES.div_ceil(64);
 
 pub(super) struct Frontier {
     sparse: [u32; SPARSE],
-    pages: Vec<u64>,
+    pages: WorkspaceBuffer<u64>,
     count: usize,
 }
 
 impl Frontier {
-    pub(super) fn new(nodes: usize) -> Result<Self> {
+    pub(super) fn new(nodes: usize, scratch: &mut WorkspaceLease) -> Result<Self> {
         let words = nodes.div_ceil(PAGE_NODES).div_ceil(64);
-        let mut pages = Vec::new();
-        pages
-            .try_reserve_exact(words)
-            .map_err(|e| Error::Runtime(e.to_string()))?;
-        pages.resize(words, 0);
+        let pages = scratch.filled(words, 0)?;
         Ok(Self {
             sparse: [0; SPARSE],
             pages,
@@ -160,6 +156,7 @@ fn bfs_ordered<S: State + ?Sized>(
     state: &mut S,
     source: u32,
     cancel: &CancellationToken,
+    scratch: &mut WorkspaceLease,
 ) -> Result<BfsWork> {
     if source as usize >= nodes {
         return Err(Error::InvalidArgument("BFS source out of range".into()));
@@ -168,8 +165,8 @@ fn bfs_ordered<S: State + ?Sized>(
         return Err(Error::Internal("BFS state was not cleared".into()));
     }
     let mut work = BfsWork::default();
-    let mut current = Frontier::new(nodes)?;
-    let mut next = Frontier::new(nodes)?;
+    let mut current = Frontier::new(nodes, scratch)?;
+    let mut next = Frontier::new(nodes, scratch)?;
     current.push(source);
     let mut depth = 0u32;
     while current.count != 0 {
@@ -216,6 +213,7 @@ pub(super) fn bfs_ordered_cpu(
     source: u32,
     dist: &mut [u32],
     cancel: &CancellationToken,
+    scratch: &mut WorkspaceLease,
 ) -> Result<BfsWork> {
     bfs_ordered(
         graph.num_nodes,
@@ -229,6 +227,7 @@ pub(super) fn bfs_ordered_cpu(
         dist,
         source,
         cancel,
+        scratch,
     )
 }
 
@@ -237,6 +236,7 @@ pub(super) fn bfs_flat_ooc_on_demand(
     source: u32,
     dist: &mut [u32],
     cancel: &CancellationToken,
+    scratch: &mut WorkspaceLease,
 ) -> Result<BfsWork> {
     bfs_ordered(
         disk.num_nodes(),
@@ -247,6 +247,7 @@ pub(super) fn bfs_flat_ooc_on_demand(
         dist,
         source,
         cancel,
+        scratch,
     )
 }
 
@@ -255,6 +256,7 @@ pub(super) fn bfs_paged_ooc_on_demand(
     source: u32,
     dist: &mut VertexPages,
     cancel: &CancellationToken,
+    scratch: &mut WorkspaceLease,
 ) -> Result<BfsWork> {
     bfs_ordered(
         disk.num_nodes(),
@@ -265,5 +267,6 @@ pub(super) fn bfs_paged_ooc_on_demand(
         dist,
         source,
         cancel,
+        scratch,
     )
 }

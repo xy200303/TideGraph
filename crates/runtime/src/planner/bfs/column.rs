@@ -1,6 +1,5 @@
 //! The output stays charged until the last consumer (including Arrow) drops it.
 use super::*;
-use tg_core::CsrGraph;
 
 impl Graph {
     /// Hop distances in node order, u32::MAX for unreachable nodes.
@@ -33,7 +32,14 @@ impl Graph {
                 output.into_buffer(distances)
             }
             Route::Resident(kernel, _owner) => {
-                resident_column(self.as_csr()?, kernel, source, &opts.cancellation)
+                let BfsEntry::Csr { column, .. } = kernel.entry else {
+                    return Err(Error::Internal("expected a resident BFS kernel".into()));
+                };
+                column(
+                    self.as_csr()?,
+                    source,
+                    &self.view()?.workspace_with_cancellation(opts.cancellation),
+                )
             }
             Route::Ordered(mut bound) => {
                 match planner.execute_bfs(self, &mut bound, &opts, true)?.0 {
@@ -45,50 +51,4 @@ impl Graph {
             }
         }
     }
-}
-
-fn resident_column(
-    graph: &CsrGraph,
-    kernel: BfsKernel,
-    source: u32,
-    cancel: &tg_core::CancellationToken,
-) -> Result<ResultBuffer<u32>> {
-    let BfsEntry::Csr { ordered, queue } = kernel.entry else {
-        return Err(Error::Internal("expected a resident BFS kernel".into()));
-    };
-    let n = graph.num_nodes;
-    let budget = graph.resource_budget();
-    let output = distance_bytes(n)?;
-    let isolated = n == 1 || graph.degrees[source as usize] == 0;
-    let queue_bytes = if isolated { 0 } else { output };
-    let compact = (kernel.workspace_bytes)(n)?;
-    // One sample and one locked grant for both allocations. Untouched queue
-    // capacity stays reserved. Retry only before the first discovery.
-    let reserve = |workspace| {
-        budget.reserve_output::<u8>(output.checked_add(workspace).ok_or_else(too_large)?)
-    };
-    let (mut quota, use_queue) = match reserve(queue_bytes) {
-        Ok(q) => (q, true),
-        Err(Error::BudgetExceeded {
-            resource: Resource::Host,
-            ..
-        }) if compact < queue_bytes => (reserve(compact)?, false),
-        Err(err) => return Err(err),
-    };
-    let mut ids = Vec::new();
-    let mut distances = quota.take_buffer(filled(n, UNREACHABLE_HOP, cancel)?)?;
-    if isolated {
-        distances[source as usize] = 0;
-    } else if !use_queue {
-        ordered(graph, source, &mut distances, cancel)?;
-    } else if let Err(err) = ids.try_reserve_exact(n) {
-        if compact >= queue_bytes {
-            return Err(Error::Runtime(err.to_string()));
-        }
-        quota.shrink_host_to(compact)?;
-        ordered(graph, source, &mut distances, cancel)?;
-    } else {
-        queue(graph, source, &mut distances, &mut ids)?;
-    }
-    Ok(distances)
 }

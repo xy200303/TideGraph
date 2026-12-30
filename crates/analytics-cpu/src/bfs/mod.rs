@@ -14,7 +14,7 @@ pub(super) const RESIDENT: Implementation = Implementation::Bfs(BfsKernel {
     name: "bfs_ordered_cpu",
     entry: BfsEntry::Csr {
         ordered: ordered::bfs_ordered_cpu,
-        queue: direction::bfs_queue_cpu_rayon,
+        column: direction::bfs_queue_cpu_rayon,
     },
     workspace_bytes,
 });

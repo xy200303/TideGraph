@@ -1,20 +1,17 @@
-//! CPU traversal workspaces are prepared here. Other backends own their
-//! complete call, including any device or network workspace.
+//! Bind input views, open bounded readers and transfer result ownership.
 use super::{
     Graph,
     batches::{admit_with_retry, filled},
 };
-use std::sync::atomic::AtomicU32;
 use tg_backend::{
     Engine, resolve_engine,
-    traversal::{Distance, Entry, Kind, Paths, Tarjan, Waves},
+    traversal::{Entry, Kind},
 };
 use tg_core::{
     CancellationToken, DiskGraphCatalog, Error, Headroom,
     Resource::Host,
     Result, ResultBuffer,
     catalog::{ChunkIo, ChunkWindow, DEFAULT_CHUNK_CACHE_BYTES, SelectedRows},
-    workspace::PriorityQueue,
 };
 use tg_model::GraphView;
 
@@ -27,13 +24,6 @@ fn overflow() -> Error {
 
 fn mismatch() -> Error {
     Error::Internal("traversal kernel does not match the bound operation or input".into())
-}
-
-fn empty<T>(capacity: usize) -> Result<Vec<T>> {
-    let mut data = Vec::new();
-    data.try_reserve_exact(capacity)
-        .map_err(|e| Error::Runtime(e.to_string()))?;
-    Ok(data)
 }
 
 fn whole<T: Copy>(
@@ -104,31 +94,6 @@ fn with_rows(
     Ok(rows.stats())
 }
 
-fn with_waves(view: &GraphView<'_>, run: impl FnOnce(Waves<'_>) -> Result<()>) -> Result<()> {
-    let n = view.num_nodes();
-    let active = n.min(view.num_edges().saturating_add(1));
-    let bytes = n
-        .checked_mul(5)
-        .and_then(|a| a.checked_add(active.checked_mul(12)?))
-        .ok_or_else(overflow)?;
-    let _scratch = view
-        .resource_budget()
-        .reserve_output::<u8>(bytes)?
-        .into_resident(bytes)?;
-    let mut best = empty(n)?;
-    let mut touched = empty(active)?;
-    best.resize_with(n, || AtomicU32::new(f32::INFINITY.to_bits()));
-    touched.resize_with(active, || AtomicU32::new(0));
-    let mut seen = filled(n, false, &CancellationToken::default())?;
-    run(Waves {
-        best: &best,
-        touched: &touched,
-        seen: &mut seen,
-        wave: &mut empty(active)?,
-        settled: &mut empty(active)?,
-    })
-}
-
 impl Graph {
     /// Finite nonnegative edge weights. Positive delta enables Delta-Stepping
     /// on resident CPU inputs with at least 4096 vertices.
@@ -176,24 +141,21 @@ impl Graph {
         if view.num_edges() == 0 && view.as_csr().is_some() {
             return Ok((dist, io));
         }
-        let mut queue = PriorityQueue::new(budget)?;
-        queue.reserve(1)?;
-        queue.push(Distance {
-            cost: 0.,
-            node: source,
-        })?;
-        let paths = Paths {
-            dist: &mut dist,
-            queue: &mut queue,
-        };
+        let ws = view.workspace();
         match kernel.entry {
-            Entry::Dijkstra(run) => run(view.as_csr().ok_or_else(mismatch)?, paths)?,
-            Entry::DeltaStepping(run) => with_waves(&view, |waves| {
-                run(view.as_csr().ok_or_else(mismatch)?, paths, delta, waves)
-            })?,
+            Entry::Dijkstra(run) => {
+                run(view.as_csr().ok_or_else(mismatch)?, source, &mut dist, &ws)?
+            }
+            Entry::DeltaStepping(run) => run(
+                view.as_csr().ok_or_else(mismatch)?,
+                source,
+                &mut dist,
+                delta,
+                &ws,
+            )?,
             Entry::DiskDijkstra(run) => {
                 io = with_rows(view.as_catalog().ok_or_else(mismatch)?, kind, |rows| {
-                    run(rows, paths)
+                    run(rows, source, &mut dist, &ws)
                 })?;
             }
             _ => return Err(mismatch()),
@@ -277,27 +239,7 @@ impl Graph {
             let mut labels = budget.allocate_output::<u32>(n)?;
             match kernel.entry {
                 Entry::UndirectedComponents(run) => run(graph, &mut labels)?,
-                Entry::Tarjan(run) => {
-                    let active = n.min(graph.num_edges());
-                    let bytes = n
-                        .checked_mul(8)
-                        .and_then(|v| v.checked_add(active.checked_mul(12)?))
-                        .ok_or_else(overflow)?;
-                    let _scratch = budget.reserve_output::<u8>(bytes)?.into_resident(bytes)?;
-                    let cancel = CancellationToken::default();
-                    let mut discovery = filled(n, 0, &cancel)?;
-                    let mut low = filled(n, 0, &cancel)?;
-                    run(
-                        graph,
-                        &mut labels,
-                        Tarjan {
-                            discovery: &mut discovery,
-                            low: &mut low,
-                            stack: &mut empty(active)?,
-                            frames: &mut empty(active)?,
-                        },
-                    )?;
-                }
+                Entry::Tarjan(run) => run(graph, &mut labels, &view.workspace())?,
                 _ => return Err(mismatch()),
             }
             Ok(labels)

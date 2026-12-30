@@ -8,6 +8,7 @@ pub fn compute_bellman_ford_ooc_stream(
     catalog: &DiskGraphCatalog,
     source: u32,
 ) -> Result<BellmanFordResult> {
+    let ws = catalog.workspace();
     let n = catalog.num_nodes;
     if (source as usize) >= n {
         return Err(Error::InvalidArgument(format!(
@@ -15,8 +16,8 @@ pub fn compute_bellman_ford_ooc_stream(
             source, n
         )));
     }
-    let mut dist64 = vec![f64::INFINITY; n];
-    let mut pred = vec![u32::MAX; n];
+    let mut dist64 = ws.alloc_filled(n, f64::INFINITY)?;
+    let mut pred = ws.alloc_filled(n, u32::MAX)?;
     dist64[source as usize] = 0.0;
 
     for pass in 0..=n {
@@ -52,34 +53,33 @@ pub fn compute_bellman_ford_ooc_stream(
 
         if !any_relaxed {
             pred[source as usize] = u32::MAX;
-            let distances = dist64
-                .into_iter()
-                .map(|d| {
+            let distances = ws
+                .collect(dist64.iter().copied().map(|d| {
                     if d.is_finite() {
                         d as f32
                     } else {
                         f32::INFINITY
                     }
-                })
-                .collect();
+                }))?
+                .into_column();
             return Ok(BellmanFordResult {
                 has_negative_cycle: false,
                 distances,
-                predecessors: pred,
+                predecessors: pred.into_column(),
             });
         }
         if pass == n {
             return Ok(BellmanFordResult {
                 has_negative_cycle: true,
-                distances: Vec::new(),
-                predecessors: Vec::new(),
+                distances: Default::default(),
+                predecessors: Default::default(),
             });
         }
     }
 
     Ok(BellmanFordResult {
         has_negative_cycle: true,
-        distances: Vec::new(),
-        predecessors: Vec::new(),
+        distances: Default::default(),
+        predecessors: Default::default(),
     })
 }

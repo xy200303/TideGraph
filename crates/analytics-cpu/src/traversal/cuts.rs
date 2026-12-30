@@ -10,25 +10,23 @@ pub type BiconnectedCutResult = (Vec<u32>, Vec<(u32, u32)>);
 pub fn compute_articulation_points_and_bridges_cpu(
     graph: &CsrGraph,
 ) -> Result<BiconnectedCutResult> {
-    let undir = if graph.directed {
-        graph.to_undirected()?
-    } else {
-        graph.clone()
-    };
+    let symmetric = graph.directed.then(|| graph.to_undirected()).transpose()?;
+    let undir = symmetric.as_ref().unwrap_or(graph);
+    let ws = graph.workspace();
     let n = undir.num_nodes;
     if n <= 1 {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok((Default::default(), Default::default()));
     }
 
-    let mut disc = vec![0_u32; n];
-    let mut low = vec![0_u32; n];
-    let mut parent = vec![u32::MAX; n];
-    let mut is_ap = vec![false; n];
-    let mut bridges = Vec::<(u32, u32)>::new();
+    let mut disc = ws.alloc_filled(n, 0_u32)?;
+    let mut low = ws.alloc_filled(n, 0_u32)?;
+    let mut parent = ws.alloc_filled(n, u32::MAX)?;
+    let mut is_ap = ws.alloc_filled(n, false)?;
+    let mut bridges = ws.with_capacity::<(u32, u32)>(n - 1)?;
     let mut timer = 0_u32;
 
     // Frame: (u, current_edge_pos, root_children_count)
-    let mut stack = Vec::<(u32, usize, u32)>::with_capacity(256);
+    let mut stack = ws.with_capacity::<(u32, usize, u32)>(256)?;
 
     for root in 0..n {
         if disc[root] != 0 {
@@ -37,7 +35,7 @@ pub fn compute_articulation_points_and_bridges_cpu(
         timer += 1;
         disc[root] = timer;
         low[root] = timer;
-        stack.push((root as u32, undir.indptr[root] as usize, 0));
+        stack.push((root as u32, undir.indptr[root] as usize, 0))?;
 
         while let Some((u_u32, edge_pos, children)) = stack.last_mut() {
             let u = *u_u32 as usize;
@@ -56,7 +54,7 @@ pub fn compute_articulation_points_and_bridges_cpu(
                     timer += 1;
                     disc[v] = timer;
                     low[v] = timer;
-                    stack.push((v_u32, undir.indptr[v] as usize, 0));
+                    stack.push((v_u32, undir.indptr[v] as usize, 0))?;
                 } else if disc[v] < low[u] {
                     low[u] = disc[v];
                 }
@@ -83,14 +81,16 @@ pub fn compute_articulation_points_and_bridges_cpu(
                         } else {
                             (fin_u_u32, p_u32)
                         };
-                        bridges.push((a, b));
+                        bridges.push((a, b))?;
                     }
                 }
             }
         }
     }
 
-    let aps: Vec<u32> = (0..n).filter(|&u| is_ap[u]).map(|u| u as u32).collect();
+    let aps = ws
+        .collect((0..n).filter(|&u| is_ap[u]).map(|u| u as u32))?
+        .into_column();
     bridges.sort_unstable();
-    Ok((aps, bridges))
+    Ok((aps, bridges.into_column()))
 }

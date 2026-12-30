@@ -1,21 +1,24 @@
-//! Iterative Tarjan. The runtime bounds both stacks by min(nodes, edges)
+//! Iterative Tarjan. The operator bounds both stacks by min(nodes, edges)
 //! after trimming. A vertex left in the search has at least one incoming arc.
-use tg_backend::traversal::Tarjan;
-use tg_core::{CsrGraph, Result};
+use tg_core::{CsrGraph, Error, Result, Workspace};
 
 pub(super) fn scc_undirected_cpu_rayon(graph: &CsrGraph, labels: &mut [u32]) -> Result<()> {
     crate::wcc::wcc_cpu_rayon(graph, labels, &Default::default())?;
     Ok(())
 }
 
-pub(super) fn scc_tarjan_cpu(graph: &CsrGraph, comp: &mut [u32], state: Tarjan<'_>) -> Result<()> {
-    let Tarjan {
-        discovery: dfn,
-        low,
-        stack: tarjan_stack,
-        frames: call_stack,
-    } = state;
+pub(super) fn scc_tarjan_cpu(graph: &CsrGraph, comp: &mut [u32], ws: &Workspace) -> Result<()> {
     let n = graph.num_nodes;
+    let active = n.min(graph.num_edges());
+    let bytes = n
+        .checked_mul(2 * size_of::<u32>())
+        .and_then(|a| a.checked_add(active.checked_mul(3 * size_of::<u32>())?))
+        .ok_or_else(|| Error::InvalidArgument("Tarjan workspace overflow".into()))?;
+    let mut group = ws.lease_bytes(bytes)?;
+    let mut dfn = group.filled(n, 0u32)?;
+    let mut low = group.filled(n, 0u32)?;
+    let mut tarjan_stack = group.buffer::<u32>(active)?;
+    let mut call_stack = group.buffer::<(u32, u32)>(active)?;
     comp.fill(u32::MAX);
     let mut next_comp = 0_u32;
 
@@ -42,8 +45,8 @@ pub(super) fn scc_tarjan_cpu(graph: &CsrGraph, comp: &mut [u32], state: Tarjan<'
         timer += 1;
         dfn[start] = timer;
         low[start] = timer;
-        tarjan_stack.push(start as u32);
-        call_stack.push((start as u32, 0));
+        tarjan_stack.push(start as u32)?;
+        call_stack.push((start as u32, 0))?;
 
         while let Some((u_u32, edge_pos)) = call_stack.last_mut() {
             let u = *u_u32 as usize;
@@ -60,8 +63,8 @@ pub(super) fn scc_tarjan_cpu(graph: &CsrGraph, comp: &mut [u32], state: Tarjan<'
                     timer += 1;
                     dfn[v] = timer;
                     low[v] = timer;
-                    tarjan_stack.push(v as u32);
-                    call_stack.push((v as u32, 0));
+                    tarjan_stack.push(v as u32)?;
+                    call_stack.push((v as u32, 0))?;
                 } else if dfn[v] < low[u] {
                     // Discovered and still unlabelled implies membership on the stack.
                     low[u] = dfn[v];
