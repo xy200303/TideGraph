@@ -379,7 +379,10 @@ fn brandes_betweenness_scales_slot_concurrency_by_budget_and_matches_serial_refe
                 let expected =
                     serial_brandes_reference(disc_n, &disc_edges, directed, k_opt, normalized);
                 let got_mem = mem_g.betweenness_centrality_on(k_opt, normalized, Engine::Cpu)?;
-                let got_disk = disk_g.betweenness_centrality_on(k_opt, normalized, Engine::Cpu)?;
+                let (got_disk, stats) =
+                    disk_g.betweenness_centrality_with(k_opt, normalized, &opts_cpu)?;
+                assert_eq!(stats.pivots_evaluated, k_opt.unwrap_or(disc_n));
+                assert_eq!(stats.slots_initialized, 1);
                 for u in 0..disc_n {
                     let tol = expected[u].abs().max(1.0) * 1e-5;
                     assert!(
@@ -399,5 +402,38 @@ fn brandes_betweenness_scales_slot_concurrency_by_budget_and_matches_serial_refe
         }
     }
     std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn brandes_optional_slots_leave_the_warm_incoming_index_in_place() -> Result<()> {
+    use tg::{BatchOptions, CsrGraph, Graph, Resource::Host, ResourceBudget};
+    let n = 1024;
+    let edges = (1..n as u32).map(|i| (i - 1, i, 1.0)).collect::<Vec<_>>();
+    let csr = CsrGraph::from_edges(Some(n), &edges, true)?;
+    let budget = ResourceBudget::new("brandes-warm-csc", [(Host, 16 << 20)]);
+    let base = csr.estimated_heap_bytes();
+    let graph = Graph::from_csr(csr.retain_import_quota(budget.reserve(&[(Host, base)])?)?);
+    let csr = graph.as_csr()?;
+    drop(csr.incoming_csc()?);
+    let cached = base + csr.incoming_csc_bytes()?;
+    let minimum = cached + 36 * n + 2 * size_of::<u32>();
+    budget.set_limit(Host, Some((minimum * 5).div_ceil(4)))?;
+    let opts = BatchOptions {
+        engine: Some(Engine::Cpu),
+        ..Default::default()
+    };
+    let (scores, stats) = graph.betweenness_centrality_with(Some(2), true, &opts)?;
+    assert_eq!(stats.slots_initialized, 1);
+    assert_eq!(stats.pivots_evaluated, 2);
+    assert!(csr.cached_incoming_csc().is_some());
+    let expected = serial_brandes_reference(n, &edges, true, Some(2), true);
+    for (&a, b) in scores.iter().zip(expected) {
+        assert!((a - b).abs() < 1e-6);
+    }
+    drop(scores);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, cached);
+    drop(graph);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, 0);
     Ok(())
 }

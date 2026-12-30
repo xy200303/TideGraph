@@ -125,6 +125,39 @@ pub struct WorkspaceLease {
 }
 
 impl WorkspaceLease {
+    /// Carve a typed buffer from an already admitted group. Allocation refusal
+    /// leaves the lease untouched, so an optional group can be dropped as a unit.
+    pub fn try_buffer<T>(&mut self, capacity: usize) -> Result<Option<WorkspaceBuffer<T>>> {
+        let width = size_of::<T>();
+        let bytes = capacity
+            .checked_mul(width)
+            .filter(|&n| n <= isize::MAX as usize)
+            .ok_or_else(overflow)?;
+        if bytes > self.reserved_bytes() {
+            return Err(Error::InvalidArgument(
+                "buffer exceeds workspace lease".into(),
+            ));
+        }
+        let mut values = Vec::new();
+        if values.try_reserve_exact(capacity).is_err() {
+            return Ok(None);
+        }
+        let actual = values.capacity().checked_mul(width).ok_or_else(overflow)?;
+        if actual > self.reserved_bytes() {
+            return Ok(None);
+        }
+        let quota = if actual == 0 {
+            self.quota.budget().reserve(&[])?
+        } else {
+            self.quota.split(Resource::Host, actual)?
+        };
+        Ok(Some(WorkspaceBuffer {
+            values,
+            quota,
+            growths: usize::from(actual > 0),
+        }))
+    }
+
     /// Host bytes currently held by this lease.
     #[inline]
     pub fn reserved_bytes(&self) -> usize {
