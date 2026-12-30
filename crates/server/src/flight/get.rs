@@ -68,8 +68,7 @@ impl TideGraphFlightService {
             ));
         };
 
-        let mut parsed: QueryTicket = serde_json::from_slice(&ticket_bytes)
-            .map_err(|e| Status::invalid_argument(format!("invalid query ticket JSON: {}", e)))?;
+        let mut parsed = QueryTicket::parse(&ticket_bytes)?;
         if !principal.allows_space(&parsed.graph) {
             return Err(Status::permission_denied(format!(
                 "principal '{}' is not authorized to access space '{}'",
@@ -127,8 +126,7 @@ impl TideGraphFlightService {
             .auth
             .authenticate_business(&request, ApiPermissions::READ)?;
         let ticket = request.into_inner();
-        let parsed: QueryTicket = serde_json::from_slice(&ticket.ticket)
-            .map_err(|e| Status::invalid_argument(format!("invalid Ticket JSON: {}", e)))?;
+        let parsed = QueryTicket::parse(&ticket.ticket)?;
         if !principal.allows_space(&parsed.graph) {
             return Err(Status::permission_denied(format!(
                 "principal '{}' is not authorized to access space '{}'",

@@ -650,6 +650,25 @@ fn flight_doget_v051_operators_roaring_mask_and_resolve_space_nodes() {
             (5, 5, 0)
         );
         statistics::verify(&mut flight).await;
+        for op in ["bfs", "pagerank"] {
+            let base = serde_json::json!({"graph": space_key, "op": op, "version": 1, "engine": "cpu"});
+            query_single_batch(&mut flight, base.clone()).await.unwrap();
+            for (key, value) in [
+                ("algorithm", serde_json::json!("kruskal")),
+                ("algorithm", serde_json::json!("__unknown_solver__")),
+                ("algorithm", serde_json::Value::Null),
+                ("version", serde_json::json!(0)),
+                ("version", serde_json::json!(2)),
+            ] {
+                let mut invalid = base.clone();
+                invalid[key] = value;
+                let desc = FlightDescriptor::new_cmd(serde_json::to_vec(&invalid).unwrap());
+                let info = flight.get_flight_info(authed(Request::new(desc))).await.unwrap_err();
+                let data = query_single_batch(&mut flight, invalid).await.unwrap_err();
+                assert_eq!(info.code(), tonic::Code::InvalidArgument);
+                assert_eq!(data.code(), tonic::Code::InvalidArgument);
+            }
+        }
 
         // 1. Symmetric `ResolveSpaceNodes` O(K) reverse dictionary lookup (including ID 0 & unmapped 999 -> ""):
         let resolved: pb::ResolveSpaceNodesResponse = unary_call(

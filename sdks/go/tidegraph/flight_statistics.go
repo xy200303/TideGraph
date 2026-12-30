@@ -17,9 +17,10 @@ import (
 // A fitted covariance is row-major in term order. Keep the protocol version
 // in spec so a legacy server cannot silently ignore it and drop this column.
 func (c *Client) queryERGM(ctx context.Context, spaceID, op string, opts any, mask []byte, engine string) (*flight.Reader, error) {
-	ticket := map[string]any{
-		"graph": spaceID, "op": op,
-		"spec": map[string]any{"version": 1, "covariate_order": "graph_node_id", "options": opts},
+	spec := map[string]any{"version": 1, "covariate_order": "graph_node_id", "options": opts}
+	ticket := map[string]any{"graph": spaceID, "op": op, "spec": spec}
+	if gof, ok := opts.(ERGMGofOptions); ok && gof.ExpectedObservation != "" {
+		spec["expected_observation"] = gof.ExpectedObservation
 	}
 	if engine != "" {
 		ticket["engine"] = engine
@@ -96,7 +97,11 @@ func (m *ergmMeta) observation(op string, masked bool) (*ERGMObservation, int) {
 	if m.boolean("masked") != masked || n == 0 || n > full || !masked && n != full || rows == 0 {
 		m.invalid("shape")
 	}
-	return &ERGMObservation{AppliedSeq: seq, GraphNumNodes: full, Masked: masked}, rows
+	id := m.text("observation_id")
+	if raw, err := hex.DecodeString(id); err != nil || len(raw) != 32 {
+		m.invalid("observation_id")
+	}
+	return &ERGMObservation{ObservationID: id, AppliedSeq: seq, GraphNumNodes: full, Masked: masked}, rows
 }
 
 var fitFields = []string{"term", "estimate", "std_error", "z_score", "p_value", "observed_stat", "mcmc_t_ratio", "mcmc_lag1_autocorr", "mcmc_ess", "covariance"}
@@ -234,6 +239,9 @@ func (c *Client) ERGMGof(ctx context.Context, spaceID string, opts ERGMGofOption
 	defer rdr.Release()
 	m := ergmMeta{values: rdr.Schema().Metadata().ToMap()}
 	obs, rows := m.observation("ergm_gof", roaringMask != nil)
+	if opts.ExpectedObservation != "" && opts.ExpectedObservation != obs.ObservationID {
+		m.invalid("observation_id")
+	}
 	res := ERGMGofResult{
 		Observation: obs, IsDirected: m.boolean("is_directed"), IsApproximate: m.boolean("is_approximate"),
 		PrecisionNote: m.text("precision_note"), NSim: m.count("nsim"), BurnIn: m.count("burn_in"), Interval: m.count("interval"),

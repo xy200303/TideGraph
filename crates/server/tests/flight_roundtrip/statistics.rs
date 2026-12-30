@@ -99,13 +99,22 @@ pub(super) async fn verify(client: &mut Client) {
         }
     }
     let mut opts = json!({"terms":terms,"theta":[0.1,0.01,-0.5],"nsim":12,"burn_in":20,"interval":3,"mcmc_chains":1,"seed":42});
-    let batch = query_single_batch(client, ticket("ergm_gof", opts.clone()))
-        .await
-        .unwrap();
+    let id = batch.schema().metadata()["observation_id"].clone();
+    assert_eq!(id.len(), 64);
+    let mut pinned = ticket("ergm_gof", opts.clone());
+    pinned["spec"]["expected_observation"] = json!(id);
+    let mut stale = pinned.clone();
+    stale["spec"]["options"]["terms"][1]["values"][1] = json!(77);
+    assert_eq!(
+        query_single_batch(client, stale).await.unwrap_err().code(),
+        Code::FailedPrecondition
+    );
+    let batch = query_single_batch(client, pinned).await.unwrap();
     opts["terms"] = projected;
     let opts: ErgmGofOpts = serde_json::from_value(opts).unwrap();
     let local = reference.ergm_gof_on(&opts, Engine::Cpu).unwrap();
     check_metadata(&batch, "ergm_gof");
+    assert_eq!(batch.schema().metadata()["observation_id"], id);
     assert_eq!(
         (batch.num_columns(), batch.num_rows()),
         (13, local.bins.len())

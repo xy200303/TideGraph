@@ -24,7 +24,13 @@ pub(crate) fn execute_query_batch(
 
     let (graph, applied_seq) = ctx.query_snapshot(&ticket.graph, ticket.min_required_seq, false)?;
     if let Some(request) = stats_req {
-        return request.execute(&graph, engine, mask_opt.as_deref(), applied_seq);
+        return request.execute(
+            &graph,
+            engine,
+            mask_opt.as_deref(),
+            applied_seq,
+            &ticket.graph,
+        );
     }
     resolve::resolve(&graph, &mut ticket)?;
     let batch = graph::run_query_on_graph(&graph, &ticket, engine, mask_opt.as_deref())?;

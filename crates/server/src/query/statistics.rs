@@ -19,14 +19,21 @@ struct Spec<T> {
     version: u16,
     covariate_order: String,
     options: T,
+    #[serde(default)]
+    expected_observation: Option<String>,
 }
 
-pub(crate) enum Request {
+pub(crate) struct Request {
+    operation: Operation,
+    expected: Option<String>,
+}
+
+enum Operation {
     Fit(ErgmFitOpts),
     Gof(ErgmGofOpts),
 }
 
-fn parse<T: serde::de::DeserializeOwned>(spec: serde_json::Value) -> Result<T, Status> {
+fn parse<T: serde::de::DeserializeOwned>(spec: serde_json::Value) -> Result<Spec<T>, Status> {
     let spec: Spec<T> = serde_json::from_value(spec)
         .map_err(|e| Status::invalid_argument(format!("invalid ERGM spec: {e}")))?;
     if spec.version != VERSION || spec.covariate_order != ORDER {
@@ -34,7 +41,14 @@ fn parse<T: serde::de::DeserializeOwned>(spec: serde_json::Value) -> Result<T, S
             "ERGM requires spec.version=1 and covariate_order=graph_node_id",
         ));
     }
-    Ok(spec.options)
+    if spec
+        .expected_observation
+        .as_ref()
+        .is_some_and(|value| value.len() != 64 || !value.bytes().all(|c| c.is_ascii_hexdigit()))
+    {
+        return Err(Status::invalid_argument("invalid observation identity"));
+    }
+    Ok(spec)
 }
 
 impl Request {
@@ -48,11 +62,6 @@ impl Request {
             }
             "ergm_fit" | "ergm_gof" => {}
             _ => return Ok(None),
-        }
-        if let Some(field) = ticket.extra.keys().next() {
-            return Err(Status::invalid_argument(format!(
-                "unknown ERGM ticket field {field}"
-            )));
         }
         if !ticket.nodes.is_empty()
             || !ticket.node_keys.is_empty()
@@ -79,9 +88,17 @@ impl Request {
             .take()
             .ok_or_else(|| Status::invalid_argument("missing ERGM spec"))?;
         Ok(Some(if ticket.op == "ergm_fit" {
-            Self::Fit(parse(spec)?)
+            let parsed = parse(spec)?;
+            Self {
+                operation: Operation::Fit(parsed.options),
+                expected: parsed.expected_observation,
+            }
         } else {
-            Self::Gof(parse(spec)?)
+            let parsed = parse(spec)?;
+            Self {
+                operation: Operation::Gof(parsed.options),
+                expected: parsed.expected_observation,
+            }
         }))
     }
 
@@ -91,16 +108,41 @@ impl Request {
         engine: Engine,
         mask: Option<&[u8]>,
         applied_seq: i64,
+        graph_name: &str,
     ) -> Result<RecordBatch, Status> {
+        // Pin the original population before mask projection. A changed
+        // term, reordered column or different graph with the same seq is stale.
+        let mut digest = tg_core::artifact::Fingerprint::new("tg/flight-ergm-observation/v1");
+        digest.bytes(graph_name.as_bytes());
+        digest.bytes(&applied_seq.to_le_bytes());
+        let snapshot = graph
+            .snapshot_fingerprint(&tg_core::CancellationToken::default())
+            .map_err(tg_err_to_status)?;
+        digest.bytes(snapshot.as_bytes());
+        digest.bytes(mask.unwrap_or_default());
+        let terms = match &self.operation {
+            Operation::Fit(options) => &options.terms,
+            Operation::Gof(options) => &options.terms,
+        };
+        digest.ordered_json(terms).map_err(tg_err_to_status)?;
+        let observation = digest.finish();
+        if self
+            .expected
+            .as_ref()
+            .is_some_and(|key| key != &observation)
+        {
+            return Err(Status::failed_precondition("ERGM observation changed"));
+        }
         let mut meta = HashMap::from([
+            ("observation_id".into(), observation),
             ("statistics_version".to_owned(), VERSION.to_string()),
             ("covariate_order".to_owned(), ORDER.to_owned()),
             ("applied_seq".to_owned(), applied_seq.to_string()),
             ("graph_num_nodes".to_owned(), graph.num_nodes().to_string()),
             ("masked".to_owned(), mask.is_some().to_string()),
         ]);
-        match self {
-            Self::Fit(opts) => {
+        match self.operation {
+            Operation::Fit(opts) => {
                 meta.insert("op".into(), "ergm_fit".into());
                 let run_opts = tg_runtime::ErgmOptions::new().with_engine(engine);
                 let outcome = match mask {
@@ -122,7 +164,7 @@ impl Request {
                 );
                 fit_batch(outcome.into_inner(), meta)
             }
-            Self::Gof(opts) => {
+            Operation::Gof(opts) => {
                 meta.insert("op".into(), "ergm_gof".into());
                 let run_opts = tg_runtime::ErgmOptions::new().with_engine(engine);
                 let outcome = match mask {

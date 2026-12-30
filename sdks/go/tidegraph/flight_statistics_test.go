@@ -8,8 +8,11 @@ import (
 
 func checkRemoteERGM(t *testing.T, ctx context.Context, client *Client, fit ERGMFitResult, gof ERGMGofResult) {
 	t.Helper()
-	want := ERGMObservation{AppliedSeq: 21, GraphNumNodes: 4, Masked: true}
-	if fit.Observation == nil || gof.Observation == nil || *fit.Observation != want || *gof.Observation != want {
+	if fit.Observation == nil || len(fit.Observation.ObservationID) != 64 {
+		t.Fatal("missing ERGM observation identity")
+	}
+	want := ERGMObservation{ObservationID: fit.Observation.ObservationID, AppliedSeq: 21, GraphNumNodes: 4, Masked: true}
+	if gof.Observation == nil || *fit.Observation != want || *gof.Observation != want {
 		t.Fatalf("unexpected ERGM population: fit=%+v gof=%+v", fit.Observation, gof.Observation)
 	}
 	if len(fit.Covariance) != 9 {
@@ -71,8 +74,8 @@ func TestERGMMetadataRejectsInvalidDiagnostics(t *testing.T) {
 			t.Fatalf("accepted invalid aic %q", bad)
 		}
 	}
-	for _, bad := range []string{"statistics_version", "op", "applied_seq", "masked", "covariate_order", "graph_num_nodes", "result_rows", "num_nodes"} {
-		m := ergmMeta{values: map[string]string{"statistics_version": "1", "op": "ergm_fit", "applied_seq": "12", "masked": "true", "covariate_order": "graph_node_id", "graph_num_nodes": "5", "result_rows": "3", "num_nodes": "4"}}
+	for _, bad := range []string{"observation_id", "statistics_version", "op", "applied_seq", "masked", "covariate_order", "graph_num_nodes", "result_rows", "num_nodes"} {
+		m := ergmMeta{values: map[string]string{"observation_id": "0000000000000000000000000000000000000000000000000000000000000000", "statistics_version": "1", "op": "ergm_fit", "applied_seq": "12", "masked": "true", "covariate_order": "graph_node_id", "graph_num_nodes": "5", "result_rows": "3", "num_nodes": "4"}}
 		delete(m.values, bad)
 		m.observation("ergm_fit", true)
 		if m.err == nil {

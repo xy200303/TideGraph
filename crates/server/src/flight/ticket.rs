@@ -55,8 +55,16 @@ fn decode_hex_bytes(hex_str: &str) -> std::result::Result<Vec<u8>, Status> {
     Ok(out)
 }
 
+const QUERY_VERSION: u16 = 1;
+fn default_version() -> u16 {
+    QUERY_VERSION
+}
+
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct QueryTicket {
+    #[serde(default = "default_version")]
+    version: u16,
     pub(crate) graph: String,
     pub(crate) op: String,
     #[serde(default)]
@@ -127,11 +135,20 @@ pub(crate) struct QueryTicket {
     pub(crate) roaring_mask_hex: Option<String>,
     #[serde(default)]
     pub(crate) roaring_mask: Option<Vec<u8>>,
-    #[serde(flatten)]
-    pub(crate) extra: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
 }
 
 impl QueryTicket {
+    /// Validate before lookup or dispatch. Graph queries do not accept an
+    /// algorithm override. The statistics solvers have their own typed spec.
+    pub(crate) fn parse(raw: &[u8]) -> Result<Self, Status> {
+        let ticket: Self = serde_json::from_slice(raw)
+            .map_err(|e| Status::invalid_argument(format!("invalid query ticket JSON: {e}")))?;
+        if ticket.version != QUERY_VERSION {
+            return Err(Status::invalid_argument("unsupported query ticket version"));
+        }
+        Ok(ticket)
+    }
+
     pub(crate) fn effective_source(&self) -> u32 {
         self.source
             .or_else(|| self.seeds.first().copied())
