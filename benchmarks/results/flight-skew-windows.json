@@ -1,0 +1,147 @@
+{
+  "platform": "Windows-10-10.0.26300-SP0",
+  "cpu": "AMD64 Family 25 Model 117 Stepping 2, AuthenticAMD",
+  "input_sha256": "458cc1eba967192655089c1cbb33ba748dd5fc5b7657c31cba122986e55b5eef",
+  "runs": [
+    {
+      "placement": "original",
+      "workers": [
+        {
+          "requested": "cpu",
+          "input_in_edges": 8192,
+          "tx_bytes": 1988,
+          "rx_bytes": 125651,
+          "messages_handled": 11
+        },
+        {
+          "requested": "cpu",
+          "input_in_edges": 0,
+          "tx_bytes": 6375,
+          "rx_bytes": 24256,
+          "messages_handled": 16
+        },
+        {
+          "requested": "cpu",
+          "input_in_edges": 0,
+          "tx_bytes": 6375,
+          "rx_bytes": 24256,
+          "messages_handled": 16
+        },
+        {
+          "requested": "cpu",
+          "input_in_edges": 0,
+          "tx_bytes": 6101,
+          "rx_bytes": 22912,
+          "messages_handled": 16
+        }
+      ],
+      "elapsed_ns": 58426900,
+      "max_abs_error": 0.0
+    },
+    {
+      "placement": "striped",
+      "workers": [
+        {
+          "requested": "cpu",
+          "input_in_edges": 2048,
+          "tx_bytes": 16694,
+          "rx_bytes": 52274,
+          "messages_handled": 26
+        },
+        {
+          "requested": "cpu",
+          "input_in_edges": 2048,
+          "tx_bytes": 16694,
+          "rx_bytes": 52274,
+          "messages_handled": 26
+        },
+        {
+          "requested": "cpu",
+          "input_in_edges": 2048,
+          "tx_bytes": 15841,
+          "rx_bytes": 51890,
+          "messages_handled": 26
+        },
+        {
+          "requested": "cpu",
+          "input_in_edges": 2048,
+          "tx_bytes": 15665,
+          "rx_bytes": 51250,
+          "messages_handled": 26
+        }
+      ],
+      "elapsed_ns": 70857900,
+      "max_abs_error": 0.0
+    },
+    {
+      "placement": "original",
+      "workers": [
+        {
+          "requested": "gpu",
+          "input_in_edges": 8192,
+          "tx_bytes": 2409,
+          "rx_bytes": 125819,
+          "messages_handled": 13
+        },
+        {
+          "requested": "cpu",
+          "input_in_edges": 0,
+          "tx_bytes": 8499,
+          "rx_bytes": 24774,
+          "messages_handled": 20
+        },
+        {
+          "requested": "gpu",
+          "input_in_edges": 0,
+          "tx_bytes": 8499,
+          "rx_bytes": 24778,
+          "messages_handled": 20
+        },
+        {
+          "requested": "cpu",
+          "input_in_edges": 0,
+          "tx_bytes": 8133,
+          "rx_bytes": 23434,
+          "messages_handled": 20
+        }
+      ],
+      "elapsed_ns": 2211882400,
+      "max_abs_error": 7.450580596923828e-09
+    },
+    {
+      "placement": "striped",
+      "workers": [
+        {
+          "requested": "gpu",
+          "input_in_edges": 2048,
+          "tx_bytes": 16694,
+          "rx_bytes": 52274,
+          "messages_handled": 26
+        },
+        {
+          "requested": "cpu",
+          "input_in_edges": 2048,
+          "tx_bytes": 16694,
+          "rx_bytes": 52274,
+          "messages_handled": 26
+        },
+        {
+          "requested": "gpu",
+          "input_in_edges": 2048,
+          "tx_bytes": 15841,
+          "rx_bytes": 51894,
+          "messages_handled": 26
+        },
+        {
+          "requested": "cpu",
+          "input_in_edges": 2048,
+          "tx_bytes": 15665,
+          "rx_bytes": 51254,
+          "messages_handled": 26
+        }
+      ],
+      "elapsed_ns": 140722700,
+      "max_abs_error": 1.862645149230957e-09
+    }
+  ]
+}

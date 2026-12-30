@@ -1,0 +1,148 @@
+{
+  "source": "Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory",
+  "units": "bytes",
+  "scope": "single Python process, Flight loopback, CPU and mixed workers",
+  "suite": "flight_skew.py --mixed",
+  "iterations": 8,
+  "sleep_ms": 125,
+  "samples": [
+    {
+      "time_ms": 1372,
+      "committed": 21229568,
+      "dedicated": 6119424,
+      "shared": 10915840
+    },
+    {
+      "time_ms": 1608,
+      "committed": 21336064,
+      "dedicated": 6213632,
+      "shared": 10928128
+    },
+    {
+      "time_ms": 1800,
+      "committed": 24399872,
+      "dedicated": 6373376,
+      "shared": 13832192
+    },
+    {
+      "time_ms": 1988,
+      "committed": 24432640,
+      "dedicated": 6402048,
+      "shared": 13836288
+    },
+    {
+      "time_ms": 2177,
+      "committed": 178454528,
+      "dedicated": 8540160,
+      "shared": 165720064
+    },
+    {
+      "time_ms": 2361,
+      "committed": 172269568,
+      "dedicated": 8515584,
+      "shared": 159559680
+    },
+    {
+      "time_ms": 2547,
+      "committed": 172269568,
+      "dedicated": 8515584,
+      "shared": 159559680
+    },
+    {
+      "time_ms": 2739,
+      "committed": 172269568,
+      "dedicated": 8515584,
+      "shared": 159559680
+    },
+    {
+      "time_ms": 2933,
+      "committed": 172269568,
+      "dedicated": 8515584,
+      "shared": 159559680
+    },
+    {
+      "time_ms": 3133,
+      "committed": 172269568,
+      "dedicated": 8515584,
+      "shared": 159559680
+    },
+    {
+      "time_ms": 3353,
+      "committed": 172269568,
+      "dedicated": 8515584,
+      "shared": 159559680
+    },
+    {
+      "time_ms": 3551,
+      "committed": 172269568,
+      "dedicated": 8515584,
+      "shared": 159559680
+    },
+    {
+      "time_ms": 3737,
+      "committed": 172269568,
+      "dedicated": 8515584,
+      "shared": 159559680
+    },
+    {
+      "time_ms": 3937,
+      "committed": 172269568,
+      "dedicated": 8515584,
+      "shared": 159559680
+    },
+    {
+      "time_ms": 4151,
+      "committed": 172269568,
+      "dedicated": 8515584,
+      "shared": 159559680
+    },
+    {
+      "time_ms": 4333,
+      "committed": 172269568,
+      "dedicated": 8515584,
+      "shared": 159559680
+    },
+    {
+      "time_ms": 4528,
+      "committed": 172269568,
+      "dedicated": 8515584,
+      "shared": 159559680
+    },
+    {
+      "time_ms": 4719,
+      "committed": 172269568,
+      "dedicated": 8515584,
+      "shared": 159559680
+    },
+    {
+      "time_ms": 4911,
+      "committed": 172269568,
+      "dedicated": 8515584,
+      "shared": 159559680
+    },
+    {
+      "time_ms": 5102,
+      "committed": 172269568,
+      "dedicated": 8515584,
+      "shared": 159559680
+    },
+    {
+      "time_ms": 5297,
+      "committed": 172269568,
+      "dedicated": 8515584,
+      "shared": 159559680
+    },
+    {
+      "time_ms": 5474,
+      "committed": 172269568,
+      "dedicated": 8515584,
+      "shared": 159559680
+    },
+    {
+      "time_ms": 5679,
+      "committed": 172269568,
+      "dedicated": 8515584,
+      "shared": 159559680
+    }
+  ]
+}
