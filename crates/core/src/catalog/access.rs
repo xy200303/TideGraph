@@ -55,6 +55,46 @@ impl DiskGraphCatalog {
             .map_err(|_| Error::InvalidArgument("chunk byte count overflow".into()))
     }
 
+    /// Decode one staged or mounted GraphAr block. The caller validates
+    /// its global range against the catalog or the staged output lease.
+    pub(crate) fn graphar_block(
+        root_dir: &Path,
+        chunk_idx: usize,
+        start_node: usize,
+        num_nodes: usize,
+    ) -> Result<CsrChunk> {
+        let offset_path = root_dir
+            .join("edge")
+            .join("node_sim_node")
+            .join("ordered_by_source")
+            .join("offset")
+            .join(format!("chunk{}.parquet", chunk_idx));
+        let adj_path = root_dir
+            .join("edge")
+            .join("node_sim_node")
+            .join("ordered_by_source")
+            .join("adj_list")
+            .join(format!("chunk{}.parquet", chunk_idx));
+
+        crate::artifact::check_entry(&offset_path, false)?;
+        crate::artifact::check_entry(&adj_path, false)?;
+        let indptr = Self::read_parquet_i64_col(&offset_path)?;
+        let builder = ParquetRecordBatchReaderBuilder::try_new(File::open(&adj_path)?)?;
+        let schema = Arc::clone(builder.schema());
+        let data = adjacency::read_adjacency(&schema, builder.build()?)?;
+        Ok(CsrChunk {
+            chunk_idx,
+            start_node,
+            num_nodes,
+            indptr,
+            indices: data.indices,
+            weights: data.weights,
+            edge_types: data.edge_types,
+            edge_seq_ids: data.edge_seq_ids,
+            timestamps_ms: data.timestamps_ms,
+        })
+    }
+
     /// Read a single partition chunk `chunk_idx` from disk on demand.
     pub fn read_chunk(&self, chunk_idx: usize) -> Result<CsrChunk> {
         if chunk_idx >= self.num_chunks {
@@ -77,36 +117,7 @@ impl DiskGraphCatalog {
         }
         let chunk = match &self.backing {
             CatalogBacking::GraphArDir { root_dir } => {
-                let offset_path = root_dir
-                    .join("edge")
-                    .join("node_sim_node")
-                    .join("ordered_by_source")
-                    .join("offset")
-                    .join(format!("chunk{}.parquet", chunk_idx));
-                let adj_path = root_dir
-                    .join("edge")
-                    .join("node_sim_node")
-                    .join("ordered_by_source")
-                    .join("adj_list")
-                    .join(format!("chunk{}.parquet", chunk_idx));
-
-                crate::artifact::check_entry(&offset_path, false)?;
-                crate::artifact::check_entry(&adj_path, false)?;
-                let indptr = Self::read_parquet_i64_col(&offset_path)?;
-                let builder = ParquetRecordBatchReaderBuilder::try_new(File::open(&adj_path)?)?;
-                let schema = Arc::clone(builder.schema());
-                let data = adjacency::read_adjacency(&schema, builder.build()?)?;
-                CsrChunk {
-                    chunk_idx,
-                    start_node,
-                    num_nodes,
-                    indptr,
-                    indices: data.indices,
-                    weights: data.weights,
-                    edge_types: data.edge_types,
-                    edge_seq_ids: data.edge_seq_ids,
-                    timestamps_ms: data.timestamps_ms,
-                }
+                Self::graphar_block(root_dir, chunk_idx, start_node, num_nodes)?
             }
             CatalogBacking::ArrowIpcPrefix { prefix, graph } => {
                 graph.read_chunk(prefix, chunk_idx, start_node..end_node, self.num_edges)?

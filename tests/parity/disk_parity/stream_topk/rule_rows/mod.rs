@@ -293,6 +293,46 @@ fn streamed_undirected_rule_matches_weighted_resident_rows() -> Result<()> {
 }
 
 #[test]
+fn projected_edges_follow_global_source_rows_after_restore() -> Result<()> {
+    let root = Temp::new("projected")?;
+    let nodes = table()?;
+    let planner = ExecutionPlanner::new(budget());
+    for (i, spec) in [weighted(), weighted().with_threshold_tau(1000.)]
+        .into_iter()
+        .enumerate()
+    {
+        let spec = spec
+            .with_edge_attr("source", Expr::node_attr(NodeSide::U, "score"))
+            .with_edge_attr("target", Expr::node_attr(NodeSide::V, "score"))
+            .with_edge_attr("weight", Expr::EdgeWeight);
+        let expected = tg::build_from_kernel_on(&nodes, &spec, Engine::Cpu)?;
+        for attempt in 0..2 {
+            let opts = options(&root, &format!("g-{i}-{attempt}"), &spec);
+            let run = planner.build_top_k_stream(
+                TopKSource::Rule {
+                    nodes: &nodes,
+                    spec: &spec,
+                },
+                &opts,
+                Some(Engine::Cpu),
+                &CancellationToken::default(),
+            )?;
+            compare_rows(&run.graph, &expected)?;
+            assert_eq!(run.graph.edge_properties()?, expected.edge_properties()?);
+            assert_eq!(run.checkpoint_hits, attempt * run.plan.tiles);
+            let again = tg::import_graphar(
+                opts.out_dir
+                    .as_deref()
+                    .ok_or_else(|| Error::Internal("missing test path".into()))?,
+                tg::LoadMode::Full,
+            )?;
+            assert_eq!(again.edge_properties()?, expected.edge_properties()?);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn stream_rejects_conflicts_and_missing_capabilities_before_writing() -> Result<()> {
     let root = Temp::new("rule-errors")?;
     let nodes = table()?;
@@ -311,7 +351,9 @@ fn stream_rejects_conflicts_and_missing_capabilities_before_writing() -> Result<
     };
     for invalid in [
         base.clone().with_top_k(0),
-        base.clone().with_edge_attr("weight2", Expr::constant(2.)),
+        base.clone()
+            .with_direction(EdgeDirectionMode::Undirected)
+            .with_edge_attr("weight2", Expr::constant(2.)),
     ] {
         assert!(matches!(
             check(&invalid, &options(&root, "bad", &invalid), Engine::Cpu),
