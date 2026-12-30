@@ -207,6 +207,8 @@ Rust 调用 `NeighborSampler::prefetch` 后按顺序迭代，`close()` 返回 `P
 
 **进程内分区。** `RangePartitioner.neighbor_sampler(&graph, partitions, options)?` 在同一快照上[建立常驻分区](../../crates/distributed/src/partitioner/sampling.rs)，按图的主存额度申请分区数组。构建期间源图与分区共存。各批按全局 ID 排序，按根节点所属分区合并访问。出边直接读分区 CSR，入边从分区 CSC 还原本地和镜像节点的全局 ID，按原顺序使用未归一化的权重。分区内复用[同一抽样实现](../../crates/runtime/src/learning/sampler.rs)。当前分区不带时间列，仅支持不带时间戳的常驻图。磁盘或时序图使用默认本地入口。此路径不执行跨机通信。
 
+**Flight 静态采样与恢复。** [ClusterHandle::neighbor_sampler](../../crates/distributed/src/jobs/sampling.rs) 每页请求至多 128 个根、4,096 条邻边，跨页保留行内顺序。最后一个采样器释放时清理远端作业。在途批次遇到断连会返回错误。调用方在替换集群上执行 `resume_neighbor_sampler(&graph, &previous)`，成功后释放旧采样器，重交尚未确认的种子。恢复会校验原图快照和磁盘源版本，保留采样方向、随机种子、每跳数量和排除边。即使节点数相同，另一张图也会在安装分片前被拒绝。这里的身份仅在协调进程内有效。训练端自己保存数据游标、模型和优化器状态，TG 不重放已完成的训练步骤。时间采样、跨主机训练表租约和协调进程崩溃恢复尚无该接口的支持。
+
 **Rust 节点表。** [`bind_node_table`](../../crates/runtime/src/learning/manifest.rs) 按全局 ID 校验一一对应关系，常驻图也支持按外部名称连接。原始表由调用方只读持有，每张表单独保留每节点 4 字节的行置换。`training_prefix` 在读边前核对图身份、特征、标签和划分的精确版本。时间请求要求每张表的输入时间上界均已声明且不晚于截点。输出按局部节点排列，含多维 f32 特征、i64 标签和 u8 划分，三张表的输出均参与本批预算。调用方负责声明真实的版本与时间上界。Python 直接传张量时仅检查行数，不能据此验证 ID。需要跨进程恢复时使用下述凭据。持久表要求每个全局 ID 恰有一行，暂不提供缺失值填充。
 
 以下约束适用于跨分区扩展。
