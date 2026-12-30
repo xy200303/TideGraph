@@ -49,7 +49,9 @@ pub use tg_core::catalog::{
     ChunkIo, ChunkWindow, DEFAULT_CHUNK_CACHE_BYTES, EdgePage, EdgeScan, EdgeSweep,
     MaterializationPlan, RowSelection, SelectedRows,
 };
-pub use tg_core::workspace::{BlockIo, PAGE_NODES, PageIo, PageLayout, VertexPages};
+pub use tg_core::workspace::{
+    BlockIo, PAGE_NODES, PageIo, PageLayout, PriorityQueue, VertexPages, Workspace, WorkspaceBuffer,
+};
 pub use tg_core::{
     ArrowCsrView, ArrowEdgeOpts, BipartiteFeatureSet, CancellationToken, CausalNode,
     CausalSubgraphOpts, CausalSubgraphResult, CausalTimeOrder, CompactionReport, ContextEdge,

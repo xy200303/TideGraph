@@ -201,9 +201,9 @@ impl AnalyticsPlugin for LocalCpuAnalyticsPlugin {
         source: u32,
         target: u32,
         heuristic: &mut dyn FnMut(u32) -> f32,
-    ) -> Result<Option<(f32, Vec<u32>)>> {
-        g.with_csr("cpu", AnalyticsOp::Astar.as_str(), |csr| {
-            compute_astar_cpu(csr, source, target, heuristic)
+    ) -> Result<Option<(f32, tg_core::ResultBuffer<u32>)>> {
+        g.with_csr_workspace("cpu", AnalyticsOp::Astar.as_str(), |csr, ws| {
+            compute_astar_cpu(csr, ws, source, target, heuristic)
         })
     }
 

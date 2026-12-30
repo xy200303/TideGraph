@@ -48,6 +48,7 @@ pub mod storage;
 mod work;
 pub use work::ExecutionWork;
 pub mod workspace;
+pub use workspace::{Workspace, WorkspaceBuffer};
 
 pub use arrow_array::RecordBatch;
 pub use catalog::{CatalogSource, CsrChunk, DEFAULT_IPC_CHUNK_NODES, DiskGraphCatalog};
