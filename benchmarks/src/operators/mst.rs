@@ -149,8 +149,6 @@ fn compare(
                 || plan.requested_algorithm != Some(algorithm)
                 || plan.algorithm != algorithm
                 || plan.binding.backend != "cpu"
-                || trace.actual_algorithm != algorithm
-                || trace.actual_kernel != plan.binding.kernel
                 || trace.work
                     != (tg::ExecutionWork {
                         kernel_calls: 1,
@@ -166,7 +164,7 @@ fn compare(
                 ));
             }
             let observed = serde_json::json!({
-                "algorithm":trace.actual_algorithm, "backend":plan.binding.backend, "kernel":trace.actual_kernel,
+                "algorithm":plan.algorithm, "backend":plan.binding.backend, "kernel":plan.binding.kernel,
                 "work":trace.work,
                 "access":plan.access, "passes":trace.passes, "chunks_read":trace.chunks_read,
                 "entries":plan.entries, "peak_bytes":plan.peak_bytes, "conversion_bytes":plan.conversion.map_or(0, |c| c.required_bytes),

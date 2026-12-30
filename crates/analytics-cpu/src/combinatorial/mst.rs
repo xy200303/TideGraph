@@ -97,7 +97,7 @@ fn compare_mst_edges(x: &ForestEdge, y: &ForestEdge) -> Ordering {
 
 /// Minimum Spanning Forest (`*_cpu_rayon`) treating edges as undirected `(min(u,v), max(u,v), weight)`.
 pub fn mst_kruskal_cpu_rayon(graph: &CsrGraph, group: &mut WorkspaceLease) -> Result<MstRun> {
-    let mut run = MstRun::empty(MstAlgorithm::Kruskal, stringify!(mst_kruskal_cpu_rayon));
+    let mut run = MstRun::default();
     let n = graph.num_nodes;
     if n <= 1 || graph.num_edges() == 0 {
         return Ok(run);
@@ -137,40 +137,28 @@ pub fn mst_kruskal_cpu_rayon(graph: &CsrGraph, group: &mut WorkspaceLease) -> Re
 
 /// The two input adapters borrow the same slices. Only the chunk adapter performs I/O.
 pub fn mst_boruvka_cpu(graph: &CsrGraph, group: &mut WorkspaceLease) -> Result<MstRun> {
-    boruvka(
-        stringify!(mst_boruvka_cpu),
-        graph.num_nodes,
-        graph.num_edges(),
-        group,
-        |round| {
-            round.scan(0, &graph.indptr, &graph.indices, &graph.weights);
-            Ok(())
-        },
-    )
+    boruvka(graph.num_nodes, graph.num_edges(), group, |round| {
+        round.scan(0, &graph.indptr, &graph.indices, &graph.weights);
+        Ok(())
+    })
 }
 
 pub fn mst_boruvka_ooc_stream(
     catalog: &DiskGraphCatalog,
     group: &mut WorkspaceLease,
 ) -> Result<MstRun> {
-    boruvka(
-        stringify!(mst_boruvka_ooc_stream),
-        catalog.num_nodes,
-        catalog.num_edges,
-        group,
-        |round| {
-            catalog.stream_chunks_ping_pong(|chunk| {
-                round.scan(
-                    chunk.start_node,
-                    &chunk.indptr,
-                    &chunk.indices,
-                    &chunk.weights,
-                );
-                round.chunks_read += 1;
-                Ok(())
-            })
-        },
-    )
+    boruvka(catalog.num_nodes, catalog.num_edges, group, |round| {
+        catalog.stream_chunks_ping_pong(|chunk| {
+            round.scan(
+                chunk.start_node,
+                &chunk.indptr,
+                &chunk.indices,
+                &chunk.weights,
+            );
+            round.chunks_read += 1;
+            Ok(())
+        })
+    })
 }
 
 struct Round {
@@ -207,13 +195,12 @@ impl Round {
 }
 
 fn boruvka(
-    kernel: &'static str,
     nodes: usize,
     entries: usize,
     group: &mut WorkspaceLease,
     mut scan: impl FnMut(&mut Round) -> Result<()>,
 ) -> Result<MstRun> {
-    let mut run = MstRun::empty(MstAlgorithm::Boruvka, kernel);
+    let mut run = MstRun::default();
     if nodes < 2 || entries == 0 {
         return Ok(run);
     }

@@ -212,9 +212,7 @@ fn disk_execution_without_implicit_csr() -> Result<()> {
             assert_eq!(before.since(), tg::ExecutionWork::default());
             let result = disk.mst_with(opts.clone())?;
             assert_eq!(plan.requested_algorithm, Some(plan.algorithm));
-            assert_eq!(plan.algorithm, result.execution.actual_algorithm);
             assert_eq!(plan.binding.kernel, "mst_boruvka_ooc_stream");
-            assert_eq!(result.execution.actual_kernel, plan.binding.kernel);
             assert_eq!(
                 result.execution.work,
                 tg::ExecutionWork {

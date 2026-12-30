@@ -152,7 +152,7 @@ void test_topology_and_structural_operators() {
     CHECK(forest.size() == 5);
     std::string execution;
     CHECK(g.mst(TG_ENGINE_CPU, "kruskal", &execution) == forest);
-    CHECK(execution.find("\"actual_kernel\":\"mst_kruskal_cpu_rayon\"") != std::string::npos);
+    CHECK(execution.find("\"kernel\":\"mst_kruskal_cpu_rayon\"") != std::string::npos);
     CHECK(execution.find("\"full_materializations\":0") != std::string::npos);
     CHECK(g.mst(TG_ENGINE_CPU, "boruvka") == forest);
     CHECK(g.explain_mst_json(TG_ENGINE_CPU).find("mst_boruvka_cpu") != std::string::npos);

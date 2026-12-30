@@ -186,12 +186,14 @@ func TestCgoExtendedAPI(t *testing.T) {
 	}
 	forest, report, err := g.MSTWithReport(ctx, EngineCPU, MSTKruskal)
 	var run struct {
-		Kernel string `json:"actual_kernel"`
-		Work   struct {
+		Plan struct {
+			Kernel string `json:"kernel"`
+		} `json:"plan"`
+		Work struct {
 			Calls int `json:"cpu_kernel_calls"`
 		} `json:"work"`
 	}
-	if err != nil || len(forest) != 5 || json.Unmarshal([]byte(report), &run) != nil || run.Kernel != "mst_kruskal_cpu_rayon" || run.Work.Calls != 1 {
+	if err != nil || len(forest) != 5 || json.Unmarshal([]byte(report), &run) != nil || run.Plan.Kernel != "mst_kruskal_cpu_rayon" || run.Work.Calls != 1 {
 		t.Fatalf("MST = (%d edges, %s, %v)", len(forest), report, err)
 	}
 	path, err := g.AStar(ctx, 0, 5, EngineCPU)

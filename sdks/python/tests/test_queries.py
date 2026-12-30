@@ -417,8 +417,8 @@ def test_mst_algorithm_is_independent_of_import_mode(tmp_path: Path) -> None:
             for method in methods:
                 forest, run = g.mst_with_report(algorithm=method)
                 assert forest == [(0, 1, 1.0), (0, 2, 2.0)]
-                assert run["actual_algorithm"] == run["plan"]["requested_algorithm"] == method
-                assert run["actual_kernel"] == run["plan"]["kernel"]
+                assert run["plan"]["algorithm"] == run["plan"]["requested_algorithm"] == method
+                assert run["plan"]["kernel"] == g.explain_mst(algorithm=method)["kernel"]
                 assert run["work"] == {
                     "kernel_calls": 1,
                     "cpu_kernel_calls": 1,

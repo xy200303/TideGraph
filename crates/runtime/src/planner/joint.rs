@@ -251,7 +251,7 @@ mod tests {
         let JointResult::Mst(forest) = out else {
             return Err(Error::Internal("wrong result".into()));
         };
-        assert_eq!(forest.execution.actual_algorithm, MstAlgorithm::Kruskal);
+        assert_eq!(forest.execution.plan.algorithm, MstAlgorithm::Kruskal);
         assert_eq!(forest.len(), 2);
         drop(forest);
         let mut calls = 0;

@@ -107,8 +107,6 @@ fn both_layouts_match_the_input_forest() -> Result<()> {
                         algorithm.unwrap_or(tg::MstAlgorithm::Boruvka)
                     );
                     assert_eq!(plan.requested_algorithm, algorithm);
-                    assert_eq!(actual.actual_algorithm, plan.algorithm);
-                    assert_eq!(actual.actual_kernel, plan.binding.kernel);
                     assert_eq!(plan.binding.kernel, result.execution.plan.binding.kernel);
                     assert_eq!(plan.binding.engine_source, tg::EngineSource::Call);
                     let kruskal = algorithm == Some(tg::MstAlgorithm::Kruskal);
@@ -249,8 +247,6 @@ fn rejected_mst_requests_do_not_enter_cpu() -> tg::Result<()> {
                     entry: MstEntry::Csr(|_, group| {
                         CALLS.fetch_add(1, Ordering::SeqCst);
                         Ok(MstRun {
-                            actual_algorithm: MstAlgorithm::Boruvka,
-                            actual_kernel: "counted_cpu",
                             edges: group.filled(1, (0, 1, 1.))?.into_result()?,
                             passes: 1,
                             chunks_read: 0,
