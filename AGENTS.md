@@ -30,7 +30,7 @@ TideGraph 是以 **Rust** 为原生核心（`Cargo Workspace`）、通过纯 C �
 
 ## 2. 仓库目录、Crate 命名与单向依赖边界
 
-`crates/` 子目录严禁附加冗余 `tidegraph-` 目录前缀；Cargo 内部子包统一采用短前缀 `tg-*`（避免 `core` 与 Rust 编译器内置 `::core` 标准库冲突），并由顶层门面 `crates/tidegraph`（包名 `tidegraph`）统一对外导出。所有第三方依赖必须严格满足宽松开源协议（`MIT` / `Apache-2.0` / `BSD`，严禁引入 `GPL` / `AGPL` 传染性依赖）。
+`crates/` 子目录严禁附加冗余 `tidegraph-` 目录前缀；Cargo 内部子包统一采用短前缀 `tg-*`（避免 `core` 与 Rust 编译器内置 `::core` 标准库冲突），并由顶层门面 `crates/tidegraph`（包名 `tidegraph`）统一对外导出。依赖选型只查看各模块直接声明的第三方依赖许可，优先选用 MIT、Apache-2.0 或 BSD 等宽松许可。许可清单仅供参考，不审核传递依赖许可，不设置许可审批或发布门禁。锁文件和最低 Rust 版本仍按完整解析图检查。详见[一级依赖清单](docs/releases/0.6.0/0.6.0阶段验收记录.md#rust-依赖清单)。
 
 ```text
 TideGraph/
