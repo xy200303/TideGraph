@@ -454,7 +454,7 @@ fn parity_single_node_vs_single_process_distributed_tcp_and_inproc_mesh() {
         "4 + 4 - 1 = 7 mirror ranks in 4x4 grid"
     );
 
-    // 2. Verify 4-worker zero-socket InProcTransport sparse-boundary P2P mesh across all new ops:
+    // 2. Verify 4-worker zero-socket in-process sparse-boundary P2P mesh across all new ops:
     let inproc = tg::register_inproc_cluster(4, Some("dist_inproc_test")).unwrap();
     let inproc_eng = inproc.engine();
     let pr_inproc = g_single
