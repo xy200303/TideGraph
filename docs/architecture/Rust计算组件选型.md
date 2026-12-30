@@ -18,11 +18,11 @@
 | Flight 构图候选 | Rust 的 `Arc` 保持借用，`VecDeque` 维护可回收块，`bytemuck` 批量读写数值列 | [作业块目录](../../crates/core/src/workspace/blocks/mod.rs)保证唯一副本成功写出后才释放，校验后再借出。无内存压力时无需额外的磁盘缓存。见[进程峰值与代价](../releases/0.6.0/0.6.0阶段验收记录.md#flight-候选换盘与进程峰值) |
 | 已解码只读图块 | [lru](https://docs.rs/lru/0.19.2/lru/struct.LruCache.html) 提供键查找与淘汰顺序，`Arc` 保护借用中的只读块 | [ChunkWindow](../../crates/core/src/catalog/window.rs) 按任务和图隔离键，读取并校验 IPC 或 GraphAr，空闲容量不足时只保留当前解码窗口 |
 | 可修改的顶点距离 | 标准库切片、文件与定位读写 | [VertexPages](../../crates/core/src/workspace/mod.rs) 管理唯一副本，写回失败保留原页。输出借用到回调返回，按任务清理 |
-| 稀疏 Frontier | [Rust Vec](https://doc.rust-lang.org/std/vec/struct.Vec.html) 存当前层和下一层的 u32 ID。清空后容量保留，交换两个缓冲即可。真正的 FIFO 才需要 VecDeque | 节点 ID 域、去重时机、层边界、磁盘行分组、前驱并列与输出顺序。稀疏 Push 可直接遍历队列 |
+| 稀疏 Frontier | 工作区内部使用 [Rust Vec](https://doc.rust-lang.org/std/vec/struct.Vec.html) 存当前层和下一层的 u32 ID。清空后容量保留，交换两个缓冲即可。真正的 FIFO 才需要 VecDeque | 节点 ID 域、去重时机、层边界、磁盘行分组、前驱并列与输出顺序。稀疏 Push 可直接遍历队列 |
 | 密集 Frontier 和 visited | [FixedBitSet](https://docs.rs/fixedbitset/latest/fixedbitset/struct.FixedBitSet.html) 作为固定域的紧凑掩码候选。[petgraph VisitMap](https://docs.rs/petgraph/latest/petgraph/visit/trait.VisitMap.html) 已为它实现访问标记接口 | 已访问、当前层、下一层语义分开。检查局部 ID 和尾位，准备阶段预留容量。固定域插入越界会 panic。并行写需按字分区或局部归并 |
 | 压缩集合 | [roaring](https://github.com/RoaringBitmap/roaring-rs) 用于跨请求复用的过滤集合、增量触及点和已有可移植序列化 | 保留 TG 已有的格式契约。频繁重建、随机查询、批量交并是不同负载，单独评测 |
-| VertexState | `Vec<T>`、切片与双缓冲。只读列和交付可用 [Arrow ScalarBuffer](https://docs.rs/arrow-buffer/latest/arrow_buffer/buffer/struct.ScalarBuffer.html)。[petgraph UnionFind](https://docs.rs/petgraph/0.8.3/petgraph/unionfind/struct.UnionFind.html) 用作稠密 ID 并查集候选 | BFS 距离和不可达值、SSSP 松弛、WCC 标签、PageRank 同步与精度、MST 确定性并列和分区边界。不可把共享的只读列直接改成可写状态 |
-| ScratchBuffer | 复用 `Vec`、定长切片和 [Rayon 任务初始化](https://docs.rs/rayon/1.12.0/rayon/iter/trait.ParallelIterator.html#method.for_each_init)。沿用 TG 的 TopKHeapWorkspace、SnapshotRowScratch 和 BrandesThreadWorkspace | 在已预留的独占槽上执行，按行重置逻辑长度。按字节限制并发槽数。逐边循环禁止新建容器。保留融合求交、阈值筛选和 Top-K 语义 |
+| VertexState | `WorkspaceBuffer<T>`、切片与双缓冲。只读列和交付可用 [Arrow ScalarBuffer](https://docs.rs/arrow-buffer/latest/arrow_buffer/buffer/struct.ScalarBuffer.html)。[petgraph UnionFind](https://docs.rs/petgraph/0.8.3/petgraph/unionfind/struct.UnionFind.html) 用作稠密 ID 并查集候选 | BFS 距离和不可达值、SSSP 松弛、WCC 标签、PageRank 同步与精度、MST 确定性并列和分区边界。不可把共享的只读列直接改成可写状态 |
+| ScratchBuffer | 复用工作区提供的连续数组、定长切片和 [Rayon 任务初始化](https://docs.rs/rayon/1.12.0/rayon/iter/trait.ParallelIterator.html#method.for_each_init)。沿用 TG 的 TopKHeapWorkspace、SnapshotRowScratch 和 BrandesThreadWorkspace | 在已预留的独占槽上执行，按行重置逻辑长度。按字节限制并发槽数。逐边循环禁止新建容器。保留融合求交、阈值筛选和 Top-K 语义 |
 | EdgeBatch、MessageBatch | [Arrow RecordBatch](https://docs.rs/arrow-array/latest/arrow_array/struct.RecordBatch.html)、[Flight 编码](https://docs.rs/arrow-flight/latest/arrow_flight/encode/struct.FlightDataEncoderBuilder.html)、[Flight 解码](https://docs.rs/arrow-flight/latest/arrow_flight/decode/struct.FlightRecordBatchStream.html)、[Bytes](https://docs.rs/bytes/latest/bytes/struct.Bytes.html) | 把逻辑字段和传输分开。入口保留节点域、孤立点和边身份。按目的分区定义槽位、批号、超步、重试和归约。CPU 核只处理类型化切片，输出边界再适配 Arrow |
 | 资源管理 | 同步本机复用现有有界通道。异步服务复用 [Tokio 有界队列](https://docs.rs/tokio/latest/tokio/sync/mpsc/fn.channel.html)和[信号量](https://docs.rs/tokio/latest/tokio/sync/struct.Semaphore.html)。借鉴 [DataFusion MemoryReservation](https://docs.rs/datafusion-execution/latest/datafusion_execution/memory_pool/struct.MemoryReservation.html) 按字节申请并随持有者释放的设计 | TG 自行维护主存、每块 GPU、临时盘、在途和外借结果账本。共享物理分配计一次，池内空闲容量仍计费。多资源申请统一核准或全部回滚，避免持有部分额度等待其余资源 |
 | 快照发布 | 已用 [ArcSwap](https://docs.rs/arc-swap/latest/arc_swap/) 发布不可变引用。只读索引绑定版本 | 发布时校验父版本、重边、映射和完整性，处理压实冲突、持久化及旧读者生命周期。算法状态永不写入图缓存 |
@@ -52,7 +52,7 @@ IPC 和 GraphAr 保留只读图块的原件。TG 通过 `lru` 管理块号，按
 
 `ExecutionWorkspace` 表示作业拥有的资源和生命周期。各算法按需定义状态。`BfsWorkspace` 保存距离、当前层与下一层，`PageRankWorkspace` 保存当前和下一轮分数，`MstWorkspace` 保存并查集和候选，ERGM 按链隔离状态。只读拓扑按快照共享。分布式执行器另行组合通信缓冲与轮次，单机核签名不含网络对象。可变状态不进入图缓存。
 
-重型临时空间由执行器预留。设剩余预算为 `B` 字节，单个独占工作区上界为 `S` 字节且大于零，并发上限为 `P`。同规格工作区最多同时使用 `min(P, floor(B/S))` 份。上限为零时应改用获准的有界实现或提前拒绝。每个任务仅持有分配给自己的可写区域，队列和归约缓冲另外计费。实现可按份分派源点，避免所有任务拿着部分资源再等下一份。
+重型临时空间按需求由工作区批准。设剩余预算为 `B` 字节，单个独占工作区上界为 `S` 字节且大于零，并发上限为 `P`。同规格工作区最多同时使用 `min(P, floor(B/S))` 份。上限为零时应改用获准的有界实现或提前拒绝。每个任务仅持有分配给自己的可写区域，队列和归约缓冲另外计费。实现可按份分派源点，避免所有任务拿着部分资源再等下一份。
 
 ### 依赖准入与撤回
 

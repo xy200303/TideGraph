@@ -23,9 +23,9 @@ from check_architecture import (
     dependency_report,
     format_layout_report,
     kernel_memory_problems,
+    kernel_allocation_problems,
     layout_problems,
     scan_layout,
-    scan_worktree_layout,
 )
 
 
@@ -72,6 +72,44 @@ class DependencyTests(unittest.TestCase):
             issues = binding_problems(root)
             self.assertEqual(len(issues), 2)
             self.assertIn("builtin.rs:2", issues[1])
+
+    def test_kernel_buffers_use_workspace(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src = root / "crates/kernels-gpu/src"
+            src.mkdir(parents=True)
+            (src / "lib.rs").write_text("#[cfg(test)] pub(crate) mod fixtures;", encoding="utf-8")
+            (src / "fixtures.rs").write_text("fn data() { vec![1]; }", encoding="utf-8")
+            p = src / "compute.rs"
+            ok = '''
+                // vec![1]
+                fn compute(ws: &Workspace, input: &[u32]) -> Result<Vec<u32>> {
+                    let msg = "Vec::new()";
+                    let scratch = ws.collect(input.iter().copied())?;
+                    Ok(scratch.into_column())
+                }
+                #[cfg(test)] mod local { fn t() { let _ = vec![1]; } }
+            '''
+            p.write_text(ok, encoding="utf-8")
+            self.assertEqual(kernel_allocation_problems(root), [])
+            for source in (
+                "Vec::<u32>::with_capacity(n)", "std::collections::HashSet::new()",
+                "use std::vec::Vec as Col; Col::new()", "type Temp = Vec<u32>; Temp::default()",
+                "Vec::<(usize, f32)>::with_capacity(n)", "v.to_vec()", "items.collect()", "items.collect::<Vec<_>>()",
+                "std::vec! [0; n]", "ahash::AHashMap::<u32, u32>::new()",
+                "let tmp: Vec<u8> = Default::default()", "BinaryHeap::\nnew()",
+            ):
+                p.write_text(ok + source, encoding="utf-8")
+                self.assertEqual(len(kernel_allocation_problems(root)), 1, source)
+            p.unlink()
+            for package in ("analytics-cpu", "statistics-cpu", "kernels-cpu", "analytics-gpu", "distributed"):
+                p = root / "crates" / package / "src/ops/compute.rs"
+                p.parent.mkdir(parents=True)
+                p.write_text("fn f() { VecDeque::new(); }", encoding="utf-8")
+            self.assertEqual(len(kernel_allocation_problems(root)), 5)
+            kernel = root / "crates/analytics-cpu/src/ops/compute.rs"
+            kernel.write_text("tg_core::workspace::staging::column(n)?;", encoding="utf-8")
+            self.assertTrue(any("owning grant" in e for e in kernel_allocation_problems(root)))
 
     def test_memory_policy_stays_outside_migrated_kernels(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -387,7 +425,9 @@ class LayoutScannerTests(unittest.TestCase):
 
     def test_manifest_target_parser_matches_live_cargo_metadata(self):
         files = collect_worktree_files(ROOT)
-        read_text = lambda rel: (ROOT / rel).read_text(encoding="utf-8")
+        def read_text(rel):
+            return (ROOT / rel).read_text(encoding="utf-8")
+
         from_manifests = cargo_targets_from_manifests(files, read_text)
         from_metadata = cargo_targets_from_metadata(ROOT, files)
         self.assertEqual(

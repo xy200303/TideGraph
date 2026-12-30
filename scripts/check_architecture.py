@@ -49,6 +49,7 @@ __all__ = [
     "disk_problems",
     "format_layout_report",
     "kernel_memory_problems",
+    "kernel_allocation_problems",
     "layout_problems",
     "scan_layout",
     "scan_revision_layout",
@@ -213,8 +214,97 @@ def binding_problems(root: Path = ROOT) -> list[str]:
     return problems
 
 
+
+_KERNEL_CRATES = ("analytics-cpu", "analytics-gpu", "kernels-cpu", "kernels-gpu", "statistics-cpu")
+_CONTAINERS = (
+    r"Vec|VecDeque|BinaryHeap|LinkedList|(?:A|Fx)?Hash(?:Map|Set)|BTree(?:Map|Set)|"
+    r"SmallVec|TinyVec|IndexMap|IndexSet|BitVec"
+)
+
+
+def _production_code(code: str) -> str:
+    """Blank out inline test modules and functions, preserving line numbers."""
+    test = re.compile(r"#\s*\[\s*(?:cfg\s*\(\s*test\s*\)|test)\s*\]\s*"
+                      r"(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:mod|fn)\s+[^;{]+\{")
+    start = 0
+    chunks = []
+    while match := test.search(code, start):
+        chunks.append(code[start:match.start()])
+        depth = 1
+        start = match.end()
+        while start < len(code) and depth:
+            depth += (code[start] == "{") - (code[start] == "}")
+            start += 1
+        chunks.append("\n" * code.count("\n", match.start(), start))
+    return "".join(chunks) + code[start:]
+
+
+def _allocation_sites(code: str):
+    # A Vec in a wire schema, return type or borrowed parameter allocates nothing.
+    aliases = re.findall(rf"\b(?:{_CONTAINERS})\s+as\s+(\w+)", code)
+    aliases += re.findall(rf"\btype\s+(\w+)(?:<[^;=]*>)?\s*=\s*(?:\w+::)*(?:{_CONTAINERS})\b", code)
+    names = "|".join([_CONTAINERS, *map(re.escape, aliases)])
+    alloc = re.compile(
+        rf"\b(?:{names})\s*::\s*(?:<[^;{{}}]*?>\s*::\s*)?"
+        r"(?:new|from|from_iter|default|with_capacity|with_hasher|with_capacity_and_hasher|from_raw_parts)\b"
+        r"|\b(?:vec|smallvec|bitvec)\s*!\s*[\[({]"
+        r"|\.\s*(?:to_vec|into_vec|collect_into_vec)\s*\("
+        r"|\.\s*collect\s*(?:::\s*<[^;{}]*?>\s*)?\(\s*\)"
+        rf"|:\s*(?:\w+::)*(?:{names})\b[^;=]*=\s*Default\s*::\s*default\s*\("
+    )
+    for match in alloc.finditer(code):
+        yield code.count("\n", 0, match.start()) + 1
+
+
+def kernel_allocation_problems(root: Path = ROOT) -> list[str]:
+    """Catch common raw host allocations in computation, including managed GPU host paths."""
+    problems = []
+    parents: dict[Path, str] = {}
+    for crate in (*_KERNEL_CRATES, "distributed", "backend"):
+        src = root / "crates" / crate / "src"
+        for path in sorted(src.rglob("*.rs")):
+            relative = path.relative_to(src)
+            if "tests" in relative.parts or path.name == "tests.rs":
+                continue
+            if crate == "backend" and relative.parts[0] not in {"contracts", "structures", "rules.rs", "types.rs"}:
+                continue
+            if crate == "distributed":
+                # Job orchestration, wire codecs, partition routing and checkpoints
+                # have separate lifetime and ownership rules.
+                if not _worker_kernel(relative):
+                    continue
+            parent = path.parent / ("lib.rs" if path.parent == src else "mod.rs")
+            if path != parent and parent.is_file():
+                if parent not in parents:
+                    parents[parent] = strip_rust_non_code(_read_utf8(parent, root))
+                outer = parents[parent]
+                if re.search(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*"
+                             rf"(?:pub(?:\([^)]*\))?\s+)?mod\s+{re.escape(path.stem)}\s*;", outer):
+                    continue
+            code = _production_code(strip_rust_non_code(_read_utf8(path, root)))
+            # Coordinators gather one fallible response per owner with Rayon.
+            # Scan the computation in these jobs without treating that gather as scratch.
+            if crate == "distributed" and relative.parts[0] == "jobs":
+                code = re.sub(r"\.collect::<Result<_>>\(\)\?", "", code)
+            for line in _allocation_sites(code):
+                problems.append(f"{path.relative_to(root).as_posix()}:{line} use Workspace for kernel buffers")
+            if crate in ("analytics-cpu", "kernels-cpu") or (crate == "statistics-cpu" and path.name != "sbm.rs"):
+                for m in re.finditer(r"\bstaging\s*::|\bworkspace\s*::\s*staging\b", code):
+                    line = code.count("\n", 0, m.start()) + 1
+                    problems.append(f"{path.relative_to(root).as_posix()}:{line} staging requires an owning grant")
+    return problems
+
+
+def _worker_kernel(path: Path) -> bool:
+    if path.as_posix() in {"jobs/leiden.rs", "jobs/subgraph.rs"}:
+        return True
+    if path.parts[0] != "ops" or any(x in path.parts for x in ("batch", "flight", "checkpoint")):
+        return False
+    return path.name not in {"page.rs", "ipc.rs", "transfer.rs", "routes.rs", "coordinator.rs", "exchange.rs"}
+
+
 def kernel_memory_problems(root: Path = ROOT) -> list[str]:
-    """CPU compute kernels consume runtime-prepared workspaces without touching resource budgets."""
+    """CPU compute kernels request their own workspace buffers without touching resource budgets."""
     control = re.compile(
         r"\b(?:Headroom|ResourceBudget|Reservation|resource_budget|process_budget|"
         r"reserve_output|allocate_output|reserve_measured|reserve_spare|"
@@ -260,6 +350,7 @@ def main(argv: list[str] | None = None) -> int:
             + disk_problems()
             + binding_problems()
             + kernel_memory_problems()
+            + kernel_allocation_problems()
             + layout_errs
         )
     except (OSError, UnicodeDecodeError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
@@ -270,7 +361,7 @@ def main(argv: list[str] | None = None) -> int:
     if problems:
         return 1
     print(
-        f"Architecture checks passed for workspace dependencies, kernel binding, "
+        f"Architecture checks passed for workspace dependencies, kernel binding, workspace allocation, "
         f"default CPU features, disk analytics and directory layout ({args.layout})"
     )
     return 0
