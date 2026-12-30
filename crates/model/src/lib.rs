@@ -262,6 +262,14 @@ impl<'a> GraphView<'a> {
         tg_core::Workspace::new(self.resource_budget())
     }
 
+    /// Create a cancellable dynamic task [`tg_core::Workspace`] bound to this view's [`tg_core::ResourceBudget`].
+    pub fn workspace_with_cancellation(
+        &self,
+        cancellation: tg_core::CancellationToken,
+    ) -> tg_core::Workspace {
+        tg_core::Workspace::with_cancellation(self.resource_budget(), cancellation)
+    }
+
     /// Execute a CSR-only kernel with a dynamic task [`tg_core::Workspace`] bound to the graph's budget.
     pub fn with_csr_workspace<T>(
         &self,
