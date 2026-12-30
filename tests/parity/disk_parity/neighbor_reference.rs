@@ -625,3 +625,170 @@ fn k_core_and_lpa_results_retain_quota_across_backends_drop_orders_and_arrow() -
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn k_core_dynamic_buckets_match_actual_max_degree_and_reference() -> Result<()> {
+    use tg::{
+        BatchOptions, CancellationToken, CsrGraph, Error, Graph, Resource::Host, ResourceBudget,
+    };
+
+    // 1. Exact Issue #9 reproduction: 1,024-node undirected unit-weight chain graph has actual
+    // max degree 2 (`starts` = 3 words = 12 B -> total workspace = 16,396 B vs 20,480 B upper bound).
+    let n = 1024usize;
+    let chain_edges: Vec<_> = (1..n as u32).map(|i| (i - 1, i, 1.0)).collect();
+    let csr = CsrGraph::from_edges(Some(n), &chain_edges, false)?;
+    let base = csr.estimated_heap_bytes();
+    let budget = ResourceBudget::new("kcore_dynamic_buckets", [(Host, 8 << 20)]);
+    let g = Graph::from_csr(csr.retain_import_quota(budget.reserve(&[(Host, base)])?)?);
+    let set_free = |free: usize| budget.set_limit(Host, Some(((base + free) * 5).div_ceil(4)));
+
+    // 1 byte below exact 16,396 B rejects during `starts` bucket allocation and cleans up to `base`.
+    set_free(16_395)?;
+    assert!(matches!(
+        g.k_core_on(Engine::Cpu),
+        Err(Error::BudgetExceeded {
+            resource: Host,
+            requested_bytes: 12,
+            available_bytes: Some(11),
+            ..
+        })
+    ));
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base);
+
+    // Exact 16,396 B succeeds with peak_bytes == base + 16,396 B and retains 4,096 B output.
+    set_free(16_396)?;
+    let core = g.k_core_on(Engine::Cpu)?;
+    assert_eq!(core.len(), n);
+    assert!(core.iter().all(|&c| c == 1));
+    assert_eq!(budget.usage(Host)?.peak_bytes, base + 16_396);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base + 4096);
+    drop(core);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base);
+
+    // Pre-cancelled and mid-peel cancelled requests via `k_core_with` fail cleanly and leave zero residue.
+    let cancel = CancellationToken::default();
+    cancel.cancel();
+    let opts = BatchOptions {
+        engine: Some(Engine::Cpu),
+        cancellation: cancel,
+        ..Default::default()
+    };
+    assert!(matches!(g.k_core_with(&opts), Err(Error::Cancelled)));
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base);
+
+    // Multi-page (4,096 nodes) DiskScanned cancellation also cleans up all workspace buffers.
+    let page_n = 4096usize;
+    let page_edges: Vec<_> = (1..page_n as u32).map(|i| (i - 1, i, 1.0)).collect();
+    let page_dir = tg_core::artifact::staging_dir(&std::env::temp_dir())?;
+    let page_prefix = page_dir.join("kcore_cancel_pages");
+    tg::import_edges(Some(page_n), &page_edges, false)?.export_ipc(&page_prefix)?;
+    let page_budget = ResourceBudget::new("kcore_cancel_disk", [(Host, 8 << 20)]);
+    let page_disk = tg::ExecutionPlanner::new(page_budget.clone()).import(
+        tg::GraphSource::Catalog(tg::CatalogSource::Ipc {
+            prefix: &page_prefix,
+            chunk_nodes: 512,
+        }),
+        tg::LoadMode::Lazy,
+        &Default::default(),
+    )?;
+    let page_base = page_budget.usage(Host)?.reserved_bytes;
+    let disk_cancel = CancellationToken::default();
+    disk_cancel.cancel();
+    assert!(matches!(
+        page_disk.k_core_with(&BatchOptions {
+            engine: Some(Engine::Cpu),
+            cancellation: disk_cancel,
+            ..Default::default()
+        }),
+        Err(Error::Cancelled)
+    ));
+    assert_eq!(page_budget.usage(Host)?.reserved_bytes, page_base);
+    drop(page_disk);
+    assert_eq!(page_budget.usage(Host)?.reserved_bytes, 0);
+    std::fs::remove_dir_all(page_dir)?;
+
+    drop(g);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, 0);
+
+    // 2. Empty graph (0 nodes) and edgeless graph (`max_deg == 0` -> `(4*N + 1)*4` B).
+    let empty_g = tg::import_edges(Some(0), &[], false)?;
+    assert!(empty_g.k_core_on(Engine::Cpu)?.is_empty());
+
+    let iso_n = 128usize;
+    let iso_csr = CsrGraph::from_edges(Some(iso_n), &[], false)?;
+    let iso_base = iso_csr.estimated_heap_bytes();
+    let iso_ws = (4 * iso_n + 1) * size_of::<u32>();
+    let iso_budget = ResourceBudget::new(
+        "kcore_edgeless",
+        [(Host, ((iso_base + iso_ws) * 5).div_ceil(4))],
+    );
+    let iso_g =
+        Graph::from_csr(iso_csr.retain_import_quota(iso_budget.reserve(&[(Host, iso_base)])?)?);
+    let iso_core = iso_g.k_core_on(Engine::Cpu)?;
+    assert!(iso_core.iter().all(|&c| c == 0));
+    assert_eq!(iso_budget.usage(Host)?.peak_bytes, iso_base + iso_ws);
+    drop((iso_core, iso_g));
+    assert_eq!(iso_budget.usage(Host)?.reserved_bytes, 0);
+
+    // 3. Star graph (`max_deg == N - 1`), directed bidirectional edges, self-loops, and parallel
+    // multigraph edges: raw edge count is `> 3 * N`, yet deduplicated simple `max_deg` stays small!
+    let star_n = 65usize;
+    let star_edges: Vec<_> = (1..star_n as u32).map(|v| (0, v, 1.0)).collect();
+    let star_ref = cores(star_n, &star_edges);
+    let star_csr = CsrGraph::from_edges(Some(star_n), &star_edges, false)?;
+    let star_base = star_csr.estimated_heap_bytes();
+    let star_ws = (4 * star_n + (star_n - 1) + 1) * size_of::<u32>();
+    let star_budget = ResourceBudget::new(
+        "kcore_star",
+        [(Host, ((star_base + star_ws) * 5).div_ceil(4))],
+    );
+    let star_g =
+        Graph::from_csr(star_csr.retain_import_quota(star_budget.reserve(&[(Host, star_base)])?)?);
+    assert_eq!(star_g.k_core_on(Engine::Cpu)?, star_ref);
+    assert_eq!(star_budget.usage(Host)?.peak_bytes, star_base + star_ws);
+    drop(star_g);
+    assert_eq!(star_budget.usage(Host)?.reserved_bytes, 0);
+
+    // Directed graph with heavy parallel edges, bidirectional arcs, and self-loops on a cycle:
+    // raw edges = 5 * 256 = 1,280, so `min(N - 1, |E|)` was 255, while actual simple `max_deg` is 2!
+    let noisy_n = 256usize;
+    let mut noisy_edges = Vec::new();
+    for u in 0..noisy_n as u32 {
+        let v = (u + 1) % noisy_n as u32;
+        noisy_edges.push((u, u, 9.0)); // self-loop (ignored)
+        noisy_edges.push((u, v, 1.0));
+        noisy_edges.push((u, v, 2.0)); // parallel arc
+        noisy_edges.push((u, v, 3.0)); // parallel arc
+        noisy_edges.push((v, u, 4.0)); // reverse bidirectional arc
+    }
+    let noisy_ref = cores(noisy_n, &noisy_edges);
+    let noisy_csr = CsrGraph::from_edges(Some(noisy_n), &noisy_edges, true)?;
+    let noisy_base = noisy_csr.estimated_heap_bytes();
+    let csc_bytes = noisy_csr.incoming_csc_bytes()?;
+    let noisy_exact_ws = (4 * noisy_n + 2 + 1) * size_of::<u32>();
+    let noisy_budget = ResourceBudget::new(
+        "kcore_noisy_directed",
+        [(
+            Host,
+            ((noisy_base + csc_bytes + noisy_exact_ws) * 5).div_ceil(4),
+        )],
+    );
+    let noisy_g = Graph::from_csr(
+        noisy_csr.retain_import_quota(noisy_budget.reserve(&[(Host, noisy_base)])?)?,
+    );
+    let noisy_core = noisy_g.k_core_on(Engine::Cpu)?;
+    assert_eq!(noisy_core, noisy_ref);
+    assert!(noisy_core.iter().all(|&c| c == 2));
+    assert_eq!(
+        noisy_budget.usage(Host)?.peak_bytes,
+        noisy_base + csc_bytes + noisy_exact_ws
+    );
+    drop(noisy_core);
+    assert_eq!(
+        noisy_budget.usage(Host)?.reserved_bytes,
+        noisy_base + csc_bytes
+    );
+    drop(noisy_g);
+    assert_eq!(noisy_budget.usage(Host)?.reserved_bytes, 0);
+    Ok(())
+}

@@ -4,9 +4,10 @@
 use tg_backend::{
     Implementation,
     community::{CONTRACT_VERSION, Entry, KCoreCsrWork, KCoreStreamWork, Kernel},
+    k_core::WorkspaceBuckets,
     symmetric::Rows,
 };
-use tg_core::{CsrGraph, Error, IncomingCscIndex, Result};
+use tg_core::{CsrGraph, Error, IncomingCscIndex, Result, workspace::PAGE_NODES};
 
 pub(crate) const KCORE_CSR: Implementation = Implementation::Community(Kernel {
     name: "k_core_cpu",
@@ -20,7 +21,8 @@ pub(crate) const KCORE_STREAM: Implementation = Implementation::Community(Kernel
     entry: Entry::KCoreStream(k_core_ooc_stream),
 });
 
-/// Pure Batagelj-Zaversnik $O(N + |E|)$ radix-bin K-core decomposition over pre-allocated workspace.
+/// Batagelj-Zaversnik $O(N + |E|)$ radix-bin K-core decomposition using actual observed simple
+/// maximum degree to size degree buckets dynamically without an extra edge sweep.
 pub fn k_core_cpu(
     graph: &CsrGraph,
     incoming: Option<&IncomingCscIndex>,
@@ -31,9 +33,9 @@ pub fn k_core_cpu(
         return Ok(());
     }
     let KCoreCsrWork {
+        workspace,
         degrees,
         seen,
-        buckets,
     } = work;
     let neighbors = |u: usize| {
         let out = &graph.indices[graph.indptr[u] as usize..graph.indptr[u + 1] as usize];
@@ -43,17 +45,25 @@ pub fn k_core_cpu(
             .map(|&v| v as usize)
             .filter(move |&v| v != u)
     };
+    let mut max_deg = 0u32;
     for (u, degree) in degrees.iter_mut().enumerate() {
+        if u % PAGE_NODES == 0 {
+            workspace.check_cancelled()?;
+        }
         for v in neighbors(u) {
             if seen[v] != u as u32 {
                 seen[v] = u as u32;
                 *degree += 1;
             }
         }
+        max_deg = max_deg.max(*degree);
     }
-    buckets.reset(degrees);
+    let mut buckets = WorkspaceBuckets::build(workspace, degrees, max_deg)?;
     seen.fill(u32::MAX);
     for i in 0..n {
+        if i % PAGE_NODES == 0 {
+            workspace.check_cancelled()?;
+        }
         let u = buckets.at(i);
         let k = degrees[u];
         for v in neighbors(u) {
@@ -66,10 +76,14 @@ pub fn k_core_cpu(
     Ok(())
 }
 
-/// Pure out-of-core active-degree K-core peeling over pre-allocated workspace.
+/// Out-of-core active-degree K-core peeling over task workspace.
 /// When a level is exhausted, jumps directly to the minimum surviving active degree.
 pub fn k_core_ooc_stream(rows: &mut Rows<'_>, work: KCoreStreamWork<'_>) -> Result<()> {
-    let KCoreStreamWork { core, seen } = work;
+    let KCoreStreamWork {
+        workspace,
+        core,
+        seen,
+    } = work;
     let n = core.len();
     if n == 0 {
         return Ok(());
@@ -77,6 +91,7 @@ pub fn k_core_ooc_stream(rows: &mut Rows<'_>, work: KCoreStreamWork<'_>) -> Resu
     let mut remaining = n;
     let mut k = 0;
     while remaining > 0 {
+        workspace.check_cancelled()?;
         seen.fill(u32::MAX);
         let before = remaining;
         let mut min = u32::MAX;
