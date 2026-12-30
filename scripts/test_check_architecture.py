@@ -123,6 +123,12 @@ class DependencyTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(kernel_memory_problems(root), [])
+            kernel.write_text(
+                'const MSG: &str = "Headroom"; /* resource_budget */\n'
+                '#[cfg(test)] mod tests { fn test() { ResourceBudget::new(); } }\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(kernel_memory_problems(root), [])
             kernel.write_text("use tg_core::Headroom;\ngraph.resource_budget();", encoding="utf-8")
             (cpu / "wcc.rs").write_text("budget.reserve_measured();", encoding="utf-8")
             (cpu / "spectral.rs").write_text("graph.resource_budget();", encoding="utf-8")

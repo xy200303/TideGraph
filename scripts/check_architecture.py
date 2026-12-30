@@ -215,7 +215,8 @@ def binding_problems(root: Path = ROOT) -> list[str]:
 
 
 
-_KERNEL_CRATES = ("analytics-cpu", "analytics-gpu", "kernels-cpu", "kernels-gpu", "statistics-cpu")
+_CPU_KERNELS = ("analytics-cpu", "kernels-cpu", "statistics-cpu")
+_KERNEL_CRATES = (*_CPU_KERNELS, "analytics-gpu", "kernels-gpu", "distributed", "backend")
 _CONTAINERS = (
     r"Vec|VecDeque|BinaryHeap|LinkedList|(?:A|Fx)?Hash(?:Map|Set)|BTree(?:Map|Set)|"
     r"SmallVec|TinyVec|IndexMap|IndexSet|BitVec"
@@ -256,11 +257,18 @@ def _allocation_sites(code: str):
         yield code.count("\n", 0, match.start()) + 1
 
 
-def kernel_allocation_problems(root: Path = ROOT) -> list[str]:
-    """Catch common raw host allocations in computation, including managed GPU host paths."""
-    problems = []
+def _worker_kernel(path: Path) -> bool:
+    if path.as_posix() in {"jobs/leiden.rs", "jobs/subgraph.rs"}:
+        return True
+    if path.parts[0] != "ops" or any(x in path.parts for x in ("batch", "flight", "checkpoint")):
+        return False
+    return path.name not in {"page.rs", "ipc.rs", "transfer.rs", "routes.rs", "coordinator.rs", "exchange.rs"}
+
+
+def _kernel_sources(root: Path, crates):
+    """Both checks inspect the same production code, without comments, strings or tests."""
     parents: dict[Path, str] = {}
-    for crate in (*_KERNEL_CRATES, "distributed", "backend"):
+    for crate in crates:
         src = root / "crates" / crate / "src"
         for path in sorted(src.rglob("*.rs")):
             relative = path.relative_to(src)
@@ -282,25 +290,24 @@ def kernel_allocation_problems(root: Path = ROOT) -> list[str]:
                              rf"(?:pub(?:\([^)]*\))?\s+)?mod\s+{re.escape(path.stem)}\s*;", outer):
                     continue
             code = _production_code(strip_rust_non_code(_read_utf8(path, root)))
-            # Coordinators gather one fallible response per owner with Rayon.
-            # Scan the computation in these jobs without treating that gather as scratch.
-            if crate == "distributed" and relative.parts[0] == "jobs":
-                code = re.sub(r"\.collect::<Result<_>>\(\)\?", "", code)
-            for line in _allocation_sites(code):
-                problems.append(f"{path.relative_to(root).as_posix()}:{line} use Workspace for kernel buffers")
-            if crate in ("analytics-cpu", "kernels-cpu") or (crate == "statistics-cpu" and path.name != "sbm.rs"):
-                for m in re.finditer(r"\bstaging\s*::|\bworkspace\s*::\s*staging\b", code):
-                    line = code.count("\n", 0, m.start()) + 1
-                    problems.append(f"{path.relative_to(root).as_posix()}:{line} staging requires an owning grant")
+            yield crate, relative, path.relative_to(root).as_posix(), code
+
+
+def kernel_allocation_problems(root: Path = ROOT) -> list[str]:
+    """Catch common raw host allocations in computation, including managed GPU host paths."""
+    problems = []
+    for crate, relative, path, code in _kernel_sources(root, _KERNEL_CRATES):
+        # Job coordinators gather one fallible reply per owner.
+        if crate == "distributed" and relative.parts[0] == "jobs":
+            code = code.replace(".collect::<Result<_>>()?", "")
+        for line in _allocation_sites(code):
+            problems.append(f"{path}:{line} use Workspace for kernel buffers")
+        # SBM fixed columns are covered together by the solver's output and scratch grant.
+        if crate in _CPU_KERNELS and (crate, relative.as_posix()) != ("statistics-cpu", "sbm.rs"):
+            for m in re.finditer(r"\bstaging\s*::|\bworkspace\s*::\s*staging\b", code):
+                line = code.count("\n", 0, m.start()) + 1
+                problems.append(f"{path}:{line} staging requires an owning grant")
     return problems
-
-
-def _worker_kernel(path: Path) -> bool:
-    if path.as_posix() in {"jobs/leiden.rs", "jobs/subgraph.rs"}:
-        return True
-    if path.parts[0] != "ops" or any(x in path.parts for x in ("batch", "flight", "checkpoint")):
-        return False
-    return path.name not in {"page.rs", "ipc.rs", "transfer.rs", "routes.rs", "coordinator.rs", "exchange.rs"}
 
 
 def kernel_memory_problems(root: Path = ROOT) -> list[str]:
@@ -310,18 +317,12 @@ def kernel_memory_problems(root: Path = ROOT) -> list[str]:
         r"reserve_output|allocate_output|reserve_measured|reserve_spare|"
         r"plannable_host_bytes|set_limit|into_resident|measure_host)\b"
     )
-    problems = []
-    for crate in ("analytics-cpu", "kernels-cpu", "statistics-cpu"):
-        src_dir = root / "crates" / crate / "src"
-        if not src_dir.is_dir():
-            continue
-        for path in sorted(src_dir.rglob("*.rs")):
-            if path.name == "tests.rs" or "tests" in path.relative_to(src_dir).parts:
-                continue
-            for n, line in enumerate(_read_utf8(path, root).splitlines(), 1):
-                if control.search(line.split("//", 1)[0]):
-                    problems.append(f"{path.relative_to(root).as_posix()}:{n} move memory policy to runtime or storage")
-    return problems
+    return [
+        f"{path}:{n} move memory policy to runtime or storage"
+        for _, _, path, code in _kernel_sources(root, _CPU_KERNELS)
+        for n, line in enumerate(code.splitlines(), 1)
+        if control.search(line)
+    ]
 
 
 def main(argv: list[str] | None = None) -> int:
