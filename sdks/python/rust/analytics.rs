@@ -328,7 +328,9 @@ impl PyGraph {
         let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
         on_thread(py, move || {
-            inner.astar_with_heuristic_on(source, target, |_| 0.0, eng)
+            inner
+                .astar_with_heuristic_on(source, target, |_| 0.0, eng)
+                .map(|found| found.map(|(cost, path)| (cost, path.into_vec())))
         })
     }
 
