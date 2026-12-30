@@ -79,24 +79,24 @@ pub(super) fn sample_tnt_chain_batches(
     let mut values = ws.alloc_filled::<f64>(total_elems, 0.0)?;
     let chain_stride = per_chain * p;
 
-    let mut completed = vec![false; chains];
+    let mut completed = ws.alloc_filled(chains, false)?;
     let mut wave_width = chains;
     while completed.iter().any(|&done| !done) {
         ws.check_cancelled()?;
-        let mut pending: Vec<(usize, &mut [f64])> = values
-            .as_mut_slice()
-            .chunks_exact_mut(chain_stride)
-            .enumerate()
-            .filter(|&(cid, _)| !completed[cid])
-            .collect();
+        let mut pending = ws.collect(
+            values
+                .as_mut_slice()
+                .chunks_exact_mut(chain_stride)
+                .enumerate()
+                .filter(|&(cid, _)| !completed[cid]),
+        )?;
         let batch_len = wave_width.min(pending.len());
         if batch_len == 0 {
             break;
         }
 
-        let results: Vec<(usize, Result<()>)> = pending[..batch_len]
-            .par_iter_mut()
-            .map(|(cid_ref, chain_out)| {
+        let mut results = ws.parallel(pending[..batch_len].par_iter_mut().map(
+            |(cid_ref, chain_out)| {
                 let cid = *cid_ref;
                 let chain_out: &mut [f64] = chain_out;
                 let run = (|| -> Result<()> {
@@ -116,8 +116,8 @@ pub(super) fn sample_tnt_chain_batches(
                             &mut rng,
                         )?
                     };
-                    let mut cur_stats = dyn_g.compute_full_stats(terms);
-                    let mut scratch_x = vec![0.0_f64; p];
+                    let mut cur_stats = dyn_g.compute_full_stats(ws, terms)?;
+                    let mut scratch_x = ws.alloc_filled(p, 0.0_f64)?;
                     dyn_g.run_tnt_steps(
                         ws,
                         terms,
@@ -148,11 +148,11 @@ pub(super) fn sample_tnt_chain_batches(
                     Ok(())
                 })();
                 (cid, run)
-            })
-            .collect();
+            },
+        ))?;
 
         let mut budget_err: Option<Error> = None;
-        for (cid, res) in results {
+        for (cid, res) in results.drain() {
             match res {
                 Ok(()) => completed[cid] = true,
                 Err(err @ Error::BudgetExceeded { .. }) => {
@@ -225,8 +225,8 @@ pub fn compute_ergm_simulate_cpu(
         )?
     };
 
-    let mut cur_stats = dyn_g.compute_full_stats(&prepared);
-    let mut scratch_x = vec![0.0_f64; prepared.len()];
+    let mut cur_stats = dyn_g.compute_full_stats(ws, &prepared)?;
+    let mut scratch_x = ws.alloc_filled(prepared.len(), 0.0_f64)?;
     dyn_g.run_tnt_steps(
         ws,
         &prepared,

@@ -17,7 +17,6 @@ description = "CPU solvers for statistical network models"
 workspace = true
 
 [dependencies]
-ahash.workspace = true
 rayon.workspace = true
 tg-core.workspace = true
 tg-statistics.workspace = true

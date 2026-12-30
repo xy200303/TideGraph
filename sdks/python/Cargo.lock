@@ -3120,7 +3120,6 @@ dependencies = [
 name = "tg-statistics-cpu"
 version = "0.5.7"
 dependencies = [
- "ahash",
  "rayon",
  "tg-core",
  "tg-statistics",

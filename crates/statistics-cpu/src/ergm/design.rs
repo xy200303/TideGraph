@@ -137,12 +137,12 @@ impl<'a> Design<'a> {
     pub(super) fn try_fold<T: Send>(
         &self,
         ws: &Workspace,
-        init: impl Fn() -> T + Sync + Send,
+        init: impl Fn() -> Result<T> + Sync + Send,
         visit: impl Fn(&mut T, &DyadRecord, &[f64]) + Sync + Send,
         merge: impl Fn(T, T) -> T + Sync + Send,
     ) -> Result<T> {
         ws.check_cancelled()?;
-        match self {
+        let folded = match self {
             Self::Cached {
                 dyads,
                 values,
@@ -152,14 +152,15 @@ impl<'a> Design<'a> {
                 .par_iter()
                 .zip(values.as_slice().par_chunks(*width))
                 .enumerate()
-                .try_fold(&init, |mut acc, (idx, (d, x))| -> Result<T> {
+                .fold(&init, |acc, (idx, (d, x))| -> Result<T> {
+                    let mut acc = acc?;
                     if (idx & 2047) == 0 {
                         ws.check_cancelled()?;
                     }
                     visit(&mut acc, d, x);
                     Ok(acc)
                 })
-                .try_reduce(&init, |a, b| Ok(merge(a, b))),
+                .try_reduce_with(|a, b| Ok(merge(a, b))),
             Self::Sampled {
                 graph,
                 terms,
@@ -168,9 +169,10 @@ impl<'a> Design<'a> {
                 .as_slice()
                 .par_iter()
                 .enumerate()
-                .try_fold(
-                    || (init(), vec![0.; terms.len()]),
-                    |(mut acc, mut x), (idx, d)| -> Result<(T, Vec<f64>)> {
+                .fold(
+                    || Ok((init()?, ws.alloc_filled(terms.len(), 0f64)?)),
+                    |state, (idx, d)| -> Result<(T, tg_core::WorkspaceBuffer<f64>)> {
+                        let (mut acc, mut x) = state?;
                         if (idx & 1023) == 0 {
                             ws.check_cancelled()?;
                         }
@@ -186,12 +188,13 @@ impl<'a> Design<'a> {
                     },
                 )
                 .map(|res| res.map(|(acc, _)| acc))
-                .try_reduce(&init, |a, b| Ok(merge(a, b))),
+                .try_reduce_with(|a, b| Ok(merge(a, b))),
             Self::Full { graph, terms } => (0..graph.num_nodes)
                 .into_par_iter()
-                .try_fold(
-                    || (init(), vec![0.; terms.len()]),
-                    |(mut acc, mut x), u| -> Result<(T, Vec<f64>)> {
+                .fold(
+                    || Ok((init()?, ws.alloc_filled(terms.len(), 0f64)?)),
+                    |state, u| -> Result<(T, tg_core::WorkspaceBuffer<f64>)> {
+                        let (mut acc, mut x) = state?;
                         ws.check_cancelled()?;
                         let neighbors = graph.out_nbrs(u);
                         let start = if graph.directed { 0 } else { u + 1 };
@@ -217,7 +220,8 @@ impl<'a> Design<'a> {
                     },
                 )
                 .map(|res| res.map(|(acc, _)| acc))
-                .try_reduce(&init, |a, b| Ok(merge(a, b))),
-        }
+                .try_reduce_with(|a, b| Ok(merge(a, b))),
+        };
+        folded.unwrap_or_else(init)
     }
 }

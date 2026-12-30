@@ -78,7 +78,7 @@ fn full_design_over_cache_limit_has_no_dyad_or_feature_arrays() -> Result<()> {
     assert_eq!(design.len(), 2_001_000);
     let counts = design.try_fold(
         &ws,
-        || (0u64, 0u64),
+        || Ok((0u64, 0u64)),
         |(pairs, edges), d, x| {
             *pairs += 1;
             *edges += u64::from(d.is_edge);

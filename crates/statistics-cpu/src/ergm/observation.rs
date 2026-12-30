@@ -260,9 +260,9 @@ impl SimpleErgmGraph {
         &self,
         ws: &Workspace,
         terms: &[PreparedTerm],
-    ) -> Result<Vec<f64>> {
+    ) -> Result<WorkspaceBuffer<f64>> {
         let n = self.num_nodes;
-        let mut out = Vec::with_capacity(terms.len());
+        let mut out = ws.with_capacity(terms.len())?;
         for term in terms {
             ws.check_cancelled()?;
             let val = match term {
@@ -420,7 +420,7 @@ impl SimpleErgmGraph {
                     .map(|&(u, v)| (vals[u as usize] - vals[v as usize]).abs())
                     .sum(),
             };
-            out.push(val);
+            out.push(val)?;
         }
         Ok(out)
     }

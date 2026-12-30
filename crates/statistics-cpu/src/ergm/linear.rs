@@ -49,13 +49,14 @@ pub(super) fn softplus_stable(eta: f64) -> f64 {
 /// Solve $A x = b$ for symmetric positive-(semi)definite $p \times p$ matrix $A$ using
 /// partial-pivoting Gaussian elimination with adaptive diagonal floor (`>= 1e-12`).
 pub(super) fn solve_linear_f64(
+    ws: &tg_core::Workspace,
     a_in: &[f64],
     b_in: &[f64],
     p: usize,
     diag_damping: f64,
-) -> Vec<f64> {
-    let mut a = a_in.to_vec();
-    let mut b = b_in.to_vec();
+) -> tg_core::Result<tg_core::WorkspaceBuffer<f64>> {
+    let mut a = ws.copy(a_in)?;
+    let mut b = ws.copy(b_in)?;
     for i in 0..p {
         a[i * p + i] += diag_damping.max(1e-12);
     }
@@ -94,7 +95,7 @@ pub(super) fn solve_linear_f64(
         }
     }
 
-    let mut x = vec![0.0_f64; p];
+    let mut x = ws.alloc_filled(p, 0.0_f64)?;
     for row in (0..p).rev() {
         let diag = a[row * p + row];
         if diag.abs() <= 1e-13 {
@@ -107,12 +108,17 @@ pub(super) fn solve_linear_f64(
         }
         x[row] = acc / diag;
     }
-    x
+    Ok(x)
 }
 
 /// Invert a $p \times p$ symmetric Fisher / covariance matrix via pivoted Gauss-Jordan elimination.
-pub(super) fn invert_matrix_f64(a_in: &[f64], p: usize, diag_damping: f64) -> Vec<f64> {
-    let mut aug = vec![0.0_f64; p * 2 * p];
+pub(super) fn invert_matrix_f64(
+    ws: &tg_core::Workspace,
+    a_in: &[f64],
+    p: usize,
+    diag_damping: f64,
+) -> tg_core::Result<tg_core::WorkspaceBuffer<f64>> {
+    let mut aug = ws.alloc_filled(p * 2 * p, 0.0_f64)?;
     let w = 2 * p;
     for r in 0..p {
         for c in 0..p {
@@ -159,11 +165,11 @@ pub(super) fn invert_matrix_f64(a_in: &[f64], p: usize, diag_damping: f64) -> Ve
         }
     }
 
-    let mut inv = vec![0.0_f64; p * p];
+    let mut inv = ws.alloc_filled(p * p, 0.0_f64)?;
     for r in 0..p {
         for c in 0..p {
             inv[r * p + c] = aug[r * w + p + c];
         }
     }
-    inv
+    Ok(inv)
 }

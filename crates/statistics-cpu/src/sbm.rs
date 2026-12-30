@@ -3,12 +3,7 @@
 use tg_core::{CancellationToken, CsrGraph, DiskGraphCatalog, Error, Result};
 use tg_statistics::{SbmEstimates, SbmMembership, SbmPair, SbmUnavailable};
 
-fn array<T>(len: usize) -> Result<Vec<T>> {
-    let mut data = Vec::new();
-    data.try_reserve_exact(len)
-        .map_err(|e| Error::Runtime(e.to_string()))?;
-    Ok(data)
-}
+use tg_core::workspace::staging::column as array;
 
 pub fn sbm_workspace_bytes(max_degree: usize) -> Result<usize> {
     max_degree
