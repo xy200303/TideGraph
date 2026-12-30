@@ -566,6 +566,21 @@ void test_csv_modes() {
         CHECK(nodes == 3 && terms == 2);
         CHECK(table.is_disk_scanned() == (features.mode == "lazy"));
     }
+    int calls = 0;
+    auto next = tidegraph::build_from_rule(R"({"num_nodes":3,"i64_cols":[["tick",[1,2,4]]]})",
+        [&](auto u, auto v) {
+            ++calls;
+            auto gap = v.attr("tick") - u.attr("tick");
+            return tidegraph::EdgeRule{tidegraph::RuleExpr(0.5f) / gap, gap > tidegraph::RuleExpr(0.f), 1};
+        }, TG_ENGINE_CPU);
+    CHECK(calls == 1 && next.num_edges() == 2);
+    CHECK(next.edge_weight(0, 1) == 0.5f && next.edge_weight(1, 2) == 0.25f);
+    const auto propagate = tidegraph::propagation_rule_json(
+        [&](auto u, auto, auto e) { ++calls; return u.state() * e.weight(); },
+        [&](auto v, auto agg) { ++calls; return v.state().max(agg); },
+        {1, 0, 0}, "max", 2);
+    const auto state = next.propagate_json(propagate, TG_ENGINE_CPU);
+    CHECK(calls == 3 && state.states == std::vector<float>({1.f, 0.5f, 0.125f}));
     for (const auto* name : {"rule-a", "rule-b"}) {
         auto rule = tidegraph::build_from_kernel_json(
             R"({"num_nodes":3})",

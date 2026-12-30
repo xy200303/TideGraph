@@ -18,6 +18,7 @@
 #include <tidegraph/meta.hpp>
 #include <tidegraph/operators.hpp>
 #include <tidegraph/remote.hpp>
+#include <tidegraph/rules.hpp>
 #include <tidegraph/sbm.hpp>
 
 #endif // TIDEGRAPH_HPP

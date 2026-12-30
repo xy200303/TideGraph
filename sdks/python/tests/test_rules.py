@@ -206,14 +206,27 @@ def test_programmable_edge_kernel_implicit_graph_and_propagate_semirings(tmp_pat
 
     gpu_avail = any(b.name == "wgpu" and b.available for b in tg.list_backends())
     if gpu_avail:
+        # WGPU scores edges. Projecting extra attributes requires its own registered kernel.
+        full_rule = causal_multimodal_edge.to_spec_dict(top_k=3, threshold_tau=0.1)
+        with pytest.raises(tg.BackendUnsupportedError, match="computed edge attribute"):
+            tg.build_edges(
+                full_rule, nodes=nodes, vectors=vecs, sparse_features=feats, engine="wgpu"
+            )
+        automatic = tg.build_edges(
+            full_rule, nodes=nodes, vectors=vecs, sparse_features=feats, engine="auto"
+        )
+        automatic_attrs = automatic.edge_properties()
+        assert automatic_attrs is not None
+        assert automatic_attrs.column_names == ep.column_names
+        assert automatic_attrs.num_rows == ep.num_rows
+        mapped = automatic.map_edges(boost_recent, nodes=nodes, engine="cpu")
+        assert mapped.csr_arrays() == g_mapped.csr_arrays()
         g_gpu = tg.build_edges(
-            causal_multimodal_edge,
+            {**full_rule, "edge_attrs": []},
             nodes=nodes,
             vectors=vecs,
             sparse_features=feats,
-            top_k=3,
-            threshold_tau=0.1,
-            engine="gpu",
+            engine="wgpu",
         )
         ip_c, idx_c, w_c = g_cpu.csr_arrays()
         ip_g, idx_g, w_g = g_gpu.csr_arrays()
