@@ -243,7 +243,7 @@ fn weighted_hubs_cross_pages_and_parquet_row_groups() -> Result<()> {
                 options.scratch_limit_bytes = Some(0);
             }
             let report = compare(&graph, params, options, &expected)?;
-            assert_eq!(report.plan.binding.contract_version, 2);
+            assert_eq!(report.plan.binding.contract_version, 3);
             assert_eq!(report.plan.storage, layout);
             assert!(report.plan.peak_host_bytes <= cap);
             assert!(report.plan.edge_page_entries.is_some_and(|n| n <= 64));

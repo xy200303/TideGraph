@@ -39,6 +39,7 @@ pub fn compute_implicit_ppr_with_stats(
     tol_l1: f32,
     mut all_reduce_hook: Option<EntityAllReduceHook<'_>>,
 ) -> Result<(ImplicitPprResult, ImplicitPprStats)> {
+    let ws = &ws.observed();
     validate_params_and_seeds(ws, bipartite.num_nodes, seed_nodes, alpha)?;
     if bipartite.num_nodes == 0 {
         return empty_node_result(ws, bipartite.num_entities);
@@ -59,7 +60,6 @@ pub fn compute_implicit_ppr_with_stats(
             df_slice[eid as usize] += 1;
         }
     }
-    let df_growths = entity_df.growth_count();
     let mut inv_entity_df = ws.with_capacity::<f32>(num_entities)?;
     inv_entity_df.resize(num_entities, 0.0)?;
     for (out, &df) in inv_entity_df
@@ -83,13 +83,7 @@ pub fn compute_implicit_ppr_with_stats(
     };
     let reused_z_scaled = z_scaled.is_some();
 
-    let initial_growths = seed_vec.growth_count()
-        + cur_x.growth_count()
-        + next_x.growth_count()
-        + df_growths
-        + inv_entity_df.growth_count()
-        + entity_z.growth_count()
-        + z_scaled.as_ref().map_or(0, |b| b.growth_count());
+    let initial_growths = ws.capacity_growths();
 
     let sparse_local_clear = all_reduce_hook.is_none() && nnz.saturating_mul(4) < num_entities;
     let mut executed_iters = 0_u32;
@@ -203,13 +197,7 @@ pub fn compute_implicit_ppr_with_stats(
         }
     }
 
-    let final_growths = seed_vec.growth_count()
-        + cur_x.growth_count()
-        + next_x.growth_count()
-        + df_growths
-        + inv_entity_df.growth_count()
-        + entity_z.growth_count()
-        + z_scaled.as_ref().map_or(0, |b| b.growth_count());
+    let final_growths = ws.capacity_growths();
 
     drop(z_scaled);
     drop(inv_entity_df);

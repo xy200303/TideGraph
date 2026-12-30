@@ -1,6 +1,6 @@
 //! Edmonds general-graph blossom primal-dual state machine (`BlossomSolver`).
 
-use std::collections::VecDeque;
+use tg_core::{Result, Workspace, WorkspaceBuffer, workspace::Queue};
 
 // ============================================================================
 // 8. EDMONDS BLOSSOM MAXIMUM-WEIGHT GENERAL-GRAPH MATCHING (`max_weight_matching`)
@@ -9,44 +9,62 @@ use std::collections::VecDeque;
 pub(super) const NONE: usize = usize::MAX;
 
 pub(super) struct BlossomSolver {
+    ws: Workspace,
     n: usize,
     m: usize,
     max_cardinality: bool,
-    ew: Vec<f64>,
-    endp: Vec<usize>,
-    neighbend: Vec<Vec<usize>>,
-    mate: Vec<usize>,
-    label: Vec<u8>,
-    label_end: Vec<usize>,
-    in_blossom: Vec<usize>,
-    blossom_parent: Vec<usize>,
-    blossom_childs: Vec<Vec<usize>>,
-    blossom_base: Vec<usize>,
-    blossom_endps: Vec<Vec<usize>>,
-    best_edge: Vec<usize>,
-    blossom_best_edges: Vec<Vec<usize>>,
-    unused_blossoms: Vec<usize>,
-    dual_var: Vec<f64>,
-    allow_edge: Vec<bool>,
-    queue: VecDeque<usize>,
+    ew: WorkspaceBuffer<f64>,
+    endp: WorkspaceBuffer<usize>,
+    indptr: WorkspaceBuffer<usize>,
+    neighbend: WorkspaceBuffer<usize>,
+    mate: WorkspaceBuffer<usize>,
+    label: WorkspaceBuffer<u8>,
+    label_end: WorkspaceBuffer<usize>,
+    in_blossom: WorkspaceBuffer<usize>,
+    blossom_parent: WorkspaceBuffer<usize>,
+    blossom_childs: WorkspaceBuffer<WorkspaceBuffer<usize>>,
+    blossom_base: WorkspaceBuffer<usize>,
+    blossom_endps: WorkspaceBuffer<WorkspaceBuffer<usize>>,
+    best_edge: WorkspaceBuffer<usize>,
+    blossom_best_edges: WorkspaceBuffer<WorkspaceBuffer<usize>>,
+    unused_blossoms: WorkspaceBuffer<usize>,
+    dual_var: WorkspaceBuffer<f64>,
+    allow_edge: WorkspaceBuffer<bool>,
+    queue: Queue<usize>,
     eps: f64,
 }
 
 impl BlossomSolver {
-    pub(super) fn new(n: usize, edges: &[(usize, usize, f64)], max_cardinality: bool) -> Self {
+    pub(super) fn new(
+        ws: &Workspace,
+        n: usize,
+        edges: &[(usize, usize, f64)],
+        max_cardinality: bool,
+    ) -> Result<Self> {
         let m = edges.len();
-        let mut ew = Vec::with_capacity(m);
-        let mut endp = Vec::with_capacity(2 * m);
-        let mut neighbend = vec![Vec::new(); n];
+        let mut ew = ws.with_capacity(m)?;
+        let mut endp = ws.with_capacity(2 * m)?;
+        let mut indptr = ws.alloc_filled(n + 1, 0usize)?;
+        for &(u, v, _) in edges {
+            indptr[u + 1] += 1;
+            indptr[v + 1] += 1;
+        }
+        for i in 0..n {
+            indptr[i + 1] += indptr[i];
+        }
+        let mut cursor = ws.copy(&indptr[..n])?;
+        let mut neighbend = ws.alloc_filled(2 * m, 0usize)?;
         let mut max_weight = 0.0_f64;
         let mut max_abs = 1.0_f64;
 
         for (k, &(u, v, w)) in edges.iter().enumerate() {
-            ew.push(w);
-            endp.push(u);
-            endp.push(v);
-            neighbend[u].push(2 * k + 1);
-            neighbend[v].push(2 * k);
+            ew.push(w)?;
+            endp.push(u)?;
+            endp.push(v)?;
+            neighbend[cursor[u]] = 2 * k + 1;
+            cursor[u] += 1;
+            neighbend[cursor[v]] = 2 * k;
+            cursor[v] += 1;
             if w > max_weight {
                 max_weight = w;
             }
@@ -55,38 +73,47 @@ impl BlossomSolver {
             }
         }
 
-        let mut blossom_base = vec![NONE; 2 * n];
+        let mut blossom_base = ws.alloc_filled(2 * n, NONE)?;
         for (v, slot) in blossom_base.iter_mut().enumerate().take(n) {
             *slot = v;
         }
-        let mut dual_var = vec![0.0_f64; 2 * n];
+        let mut dual_var = ws.alloc_filled(2 * n, 0.0_f64)?;
         for slot in dual_var.iter_mut().take(n) {
             *slot = max_weight;
         }
 
-        Self {
+        let empty_rows = || -> Result<_> {
+            let mut rows = ws.with_capacity(2 * n)?;
+            for _ in 0..2 * n {
+                rows.push(ws.buffer::<usize>()?)?;
+            }
+            Ok(rows)
+        };
+        Ok(Self {
+            ws: ws.clone(),
+            indptr,
             n,
             m,
             max_cardinality,
             ew,
             endp,
             neighbend,
-            mate: vec![NONE; n],
-            label: vec![0; 2 * n],
-            label_end: vec![NONE; 2 * n],
-            in_blossom: (0..n).collect(),
-            blossom_parent: vec![NONE; 2 * n],
-            blossom_childs: vec![Vec::new(); 2 * n],
+            mate: ws.alloc_filled(n, NONE)?,
+            label: ws.alloc_filled(2 * n, 0)?,
+            label_end: ws.alloc_filled(2 * n, NONE)?,
+            in_blossom: ws.collect(0..n)?,
+            blossom_parent: ws.alloc_filled(2 * n, NONE)?,
+            blossom_childs: empty_rows()?,
             blossom_base,
-            blossom_endps: vec![Vec::new(); 2 * n],
-            best_edge: vec![NONE; 2 * n],
-            blossom_best_edges: vec![Vec::new(); 2 * n],
-            unused_blossoms: (n..(2 * n)).collect(),
+            blossom_endps: empty_rows()?,
+            best_edge: ws.alloc_filled(2 * n, NONE)?,
+            blossom_best_edges: empty_rows()?,
+            unused_blossoms: ws.collect(n..2 * n)?,
             dual_var,
-            allow_edge: vec![false; m],
-            queue: VecDeque::with_capacity(n),
+            allow_edge: ws.alloc_filled(m, false)?,
+            queue: ws.deque(n)?,
             eps: 1e-10 * max_abs,
-        }
+        })
     }
 
     #[inline]
@@ -96,24 +123,26 @@ impl BlossomSolver {
         self.dual_var[v] + self.dual_var[w] - 2.0 * self.ew[k]
     }
 
-    fn blossom_leaves(&self, b: usize, out: &mut Vec<usize>) {
+    fn blossom_leaves(&self, b: usize, out: &mut WorkspaceBuffer<usize>) -> Result<()> {
         if b < self.n {
-            out.push(b);
-            return;
+            out.push(b)?;
+            return Ok(());
         }
-        let mut stack = vec![b];
+        let mut stack = self.ws.buffer()?;
+        stack.push(b)?;
         while let Some(cur) = stack.pop() {
             if cur < self.n {
-                out.push(cur);
+                out.push(cur)?;
             } else {
                 for &ch in self.blossom_childs[cur].iter().rev() {
-                    stack.push(ch);
+                    stack.push(ch)?;
                 }
             }
         }
+        Ok(())
     }
 
-    fn assign_label(&mut self, w: usize, t: u8, p: usize) {
+    fn assign_label(&mut self, w: usize, t: u8, p: usize) -> Result<()> {
         let b = self.in_blossom[w];
         self.label[w] = t;
         self.label[b] = t;
@@ -122,21 +151,22 @@ impl BlossomSolver {
         self.best_edge[w] = NONE;
         self.best_edge[b] = NONE;
         if t == 1 {
-            let mut leaves = Vec::new();
-            self.blossom_leaves(b, &mut leaves);
-            for v in leaves {
-                self.queue.push_back(v);
+            let mut leaves = self.ws.buffer()?;
+            self.blossom_leaves(b, &mut leaves)?;
+            for &v in &leaves {
+                self.queue.push_back(v)?;
             }
         } else if t == 2 {
             let base = self.blossom_base[b];
             let mp = self.mate[base];
             let partner = self.endp[mp];
-            self.assign_label(partner, 1, mp ^ 1);
+            self.assign_label(partner, 1, mp ^ 1)?;
         }
+        Ok(())
     }
 
-    fn scan_blossom(&mut self, mut v: usize, mut w: usize) -> usize {
-        let mut path = Vec::new();
+    fn scan_blossom(&mut self, mut v: usize, mut w: usize) -> Result<usize> {
+        let mut path = self.ws.buffer()?;
         let mut base = NONE;
         while v != NONE || w != NONE {
             if v == NONE {
@@ -147,7 +177,7 @@ impl BlossomSolver {
                 base = self.blossom_base[b];
                 break;
             }
-            path.push(b);
+            path.push(b)?;
             self.label[b] = 5;
             if self.label_end[b] == NONE {
                 v = NONE;
@@ -160,13 +190,13 @@ impl BlossomSolver {
                 std::mem::swap(&mut v, &mut w);
             }
         }
-        for b in path {
+        for &b in &path {
             self.label[b] = 1;
         }
-        base
+        Ok(base)
     }
 
-    fn add_blossom(&mut self, base: usize, k: usize) {
+    fn add_blossom(&mut self, base: usize, k: usize) -> Result<()> {
         let mut v = self.endp[2 * k];
         let mut w = self.endp[2 * k + 1];
         let bb = self.in_blossom[base];
@@ -174,47 +204,47 @@ impl BlossomSolver {
         let mut bw = self.in_blossom[w];
 
         let Some(b) = self.unused_blossoms.pop() else {
-            return;
+            return Ok(());
         };
         self.blossom_base[b] = base;
         self.blossom_parent[b] = NONE;
         self.blossom_parent[bb] = b;
 
-        let mut path1 = Vec::new();
-        let mut endps1 = Vec::new();
+        let mut path1 = self.ws.buffer()?;
+        let mut endps1 = self.ws.buffer()?;
         while bv != bb {
             self.blossom_parent[bv] = b;
-            path1.push(bv);
+            path1.push(bv)?;
             let le = self.label_end[bv];
-            endps1.push(le);
+            endps1.push(le)?;
             v = self.endp[le];
             bv = self.in_blossom[v];
         }
 
-        let mut path2 = Vec::new();
-        let mut endps2 = Vec::new();
+        let mut path2 = self.ws.buffer()?;
+        let mut endps2 = self.ws.buffer()?;
         while bw != bb {
             self.blossom_parent[bw] = b;
-            path2.push(bw);
+            path2.push(bw)?;
             let le = self.label_end[bw];
-            endps2.push(le ^ 1);
+            endps2.push(le ^ 1)?;
             w = self.endp[le];
             bw = self.in_blossom[w];
         }
 
-        let mut childs = Vec::with_capacity(1 + path1.len() + path2.len());
-        childs.push(bb);
+        let mut childs = self.ws.with_capacity(1 + path1.len() + path2.len())?;
+        childs.push(bb)?;
         for &ch in path1.iter().rev() {
-            childs.push(ch);
+            childs.push(ch)?;
         }
-        childs.extend_from_slice(&path2);
+        childs.extend_from_slice(&path2)?;
 
-        let mut endps = Vec::with_capacity(endps1.len() + 1 + endps2.len());
+        let mut endps = self.ws.with_capacity(endps1.len() + 1 + endps2.len())?;
         for &ep in endps1.iter().rev() {
-            endps.push(ep);
+            endps.push(ep)?;
         }
-        endps.push(2 * k);
-        endps.extend_from_slice(&endps2);
+        endps.push(2 * k)?;
+        endps.extend_from_slice(&endps2)?;
 
         self.blossom_childs[b] = childs;
         self.blossom_endps[b] = endps;
@@ -222,35 +252,35 @@ impl BlossomSolver {
         self.label_end[b] = self.label_end[bb];
         self.dual_var[b] = 0.0;
 
-        let mut leaves = Vec::new();
-        self.blossom_leaves(b, &mut leaves);
-        for u in leaves {
+        let mut leaves = self.ws.buffer()?;
+        self.blossom_leaves(b, &mut leaves)?;
+        for &u in &leaves {
             if self.label[self.in_blossom[u]] == 2 {
-                self.queue.push_back(u);
+                self.queue.push_back(u)?;
             }
             self.in_blossom[u] = b;
         }
 
         // Compute best external edge per neighbor blossom:
-        let mut best_edge_to = vec![NONE; 2 * self.n];
-        let mut touched_nb = Vec::new();
-        let childs_snapshot = self.blossom_childs[b].clone();
-        for bv_ch in childs_snapshot {
-            let candidates: Vec<usize> = if self.blossom_best_edges[bv_ch].is_empty() {
-                let mut ch_leaves = Vec::new();
-                self.blossom_leaves(bv_ch, &mut ch_leaves);
-                let mut c = Vec::new();
-                for u in ch_leaves {
-                    for &p in &self.neighbend[u] {
-                        c.push(p >> 1);
+        let mut best_edge_to = self.ws.alloc_filled(2 * self.n, NONE)?;
+        let mut touched_nb = self.ws.buffer()?;
+        for i in 0..self.blossom_childs[b].len() {
+            let bv_ch = self.blossom_childs[b][i];
+            let candidates: WorkspaceBuffer<usize> = if self.blossom_best_edges[bv_ch].is_empty() {
+                let mut ch_leaves = self.ws.buffer()?;
+                self.blossom_leaves(bv_ch, &mut ch_leaves)?;
+                let mut c = self.ws.buffer()?;
+                for &u in &ch_leaves {
+                    for &p in &self.neighbend[self.indptr[u]..self.indptr[u + 1]] {
+                        c.push(p >> 1)?;
                     }
                 }
                 c
             } else {
-                std::mem::take(&mut self.blossom_best_edges[bv_ch])
+                std::mem::replace(&mut self.blossom_best_edges[bv_ch], self.ws.buffer()?)
             };
 
-            for ke in candidates {
+            for &ke in &candidates {
                 let i = self.endp[2 * ke];
                 let j = self.endp[2 * ke + 1];
                 let mut bj = self.in_blossom[j];
@@ -261,7 +291,7 @@ impl BlossomSolver {
                     let cur = best_edge_to[bj];
                     if cur == NONE || self.slack(ke) < self.slack(cur) {
                         if cur == NONE {
-                            touched_nb.push(bj);
+                            touched_nb.push(bj)?;
                         }
                         best_edge_to[bj] = ke;
                     }
@@ -270,12 +300,12 @@ impl BlossomSolver {
             self.best_edge[bv_ch] = NONE;
         }
 
-        let mut b_best_list = Vec::with_capacity(touched_nb.len());
+        let mut b_best_list = self.ws.with_capacity(touched_nb.len())?;
         let mut overall_best = NONE;
-        for bj in touched_nb {
+        for &bj in &touched_nb {
             let ke = best_edge_to[bj];
             if ke != NONE {
-                b_best_list.push(ke);
+                b_best_list.push(ke)?;
                 if overall_best == NONE || self.slack(ke) < self.slack(overall_best) {
                     overall_best = ke;
                 }
@@ -283,11 +313,12 @@ impl BlossomSolver {
         }
         self.blossom_best_edges[b] = b_best_list;
         self.best_edge[b] = overall_best;
+        Ok(())
     }
 
-    fn expand_blossom(&mut self, b: usize, endstage: bool) {
-        let childs = std::mem::take(&mut self.blossom_childs[b]);
-        let endps = std::mem::take(&mut self.blossom_endps[b]);
+    fn expand_blossom(&mut self, b: usize, endstage: bool) -> Result<()> {
+        let childs = std::mem::replace(&mut self.blossom_childs[b], self.ws.buffer()?);
+        let endps = std::mem::replace(&mut self.blossom_endps[b], self.ws.buffer()?);
         let num_ch = childs.len();
 
         for &s in &childs {
@@ -295,11 +326,11 @@ impl BlossomSolver {
             if s < self.n {
                 self.in_blossom[s] = s;
             } else if endstage && self.dual_var[s] <= self.eps {
-                self.expand_blossom(s, endstage);
+                self.expand_blossom(s, endstage)?;
             } else {
-                let mut leaves = Vec::new();
-                self.blossom_leaves(s, &mut leaves);
-                for v in leaves {
+                let mut leaves = self.ws.buffer()?;
+                self.blossom_leaves(s, &mut leaves)?;
+                for &v in &leaves {
                     self.in_blossom[v] = s;
                 }
             }
@@ -318,7 +349,7 @@ impl BlossomSolver {
                     (j + num_ch - 1) % num_ch
                 };
                 self.label[self.endp[endps[idx_ep] ^ endptrick ^ 1]] = 0;
-                self.assign_label(self.endp[p ^ 1], 2, p);
+                self.assign_label(self.endp[p ^ 1], 2, p)?;
                 let allow_ep = if jstep == 1 {
                     j
                 } else {
@@ -351,8 +382,8 @@ impl BlossomSolver {
                     j = ((j as isize + jstep).rem_euclid(num_ch as isize)) as usize;
                     continue;
                 }
-                let mut leaves = Vec::new();
-                self.blossom_leaves(bv, &mut leaves);
+                let mut leaves = self.ws.buffer()?;
+                self.blossom_leaves(bv, &mut leaves)?;
                 let mut chosen_v = leaves.first().copied().unwrap_or(0);
                 for &cand_v in &leaves {
                     if self.label[cand_v] != 0 {
@@ -364,7 +395,7 @@ impl BlossomSolver {
                     self.label[chosen_v] = 0;
                     self.label[self.endp[self.mate[self.blossom_base[bv]]]] = 0;
                     let prev_le = self.label_end[chosen_v];
-                    self.assign_label(chosen_v, 2, prev_le);
+                    self.assign_label(chosen_v, 2, prev_le)?;
                 }
                 j = ((j as isize + jstep).rem_euclid(num_ch as isize)) as usize;
             }
@@ -375,7 +406,8 @@ impl BlossomSolver {
         self.blossom_base[b] = NONE;
         self.blossom_best_edges[b].clear();
         self.best_edge[b] = NONE;
-        self.unused_blossoms.push(b);
+        self.unused_blossoms.push(b)?;
+        Ok(())
     }
 
     fn augment_blossom(&mut self, b: usize, v: usize) {
@@ -447,7 +479,7 @@ impl BlossomSolver {
         }
     }
 
-    pub(super) fn solve(mut self) -> Vec<usize> {
+    pub(super) fn solve(mut self) -> Result<WorkspaceBuffer<usize>> {
         for _stage in 0..self.n {
             self.label.fill(0);
             self.best_edge.fill(NONE);
@@ -459,7 +491,7 @@ impl BlossomSolver {
 
             for v in 0..self.n {
                 if self.mate[v] == NONE && self.label[self.in_blossom[v]] == 0 {
-                    self.assign_label(v, 1, NONE);
+                    self.assign_label(v, 1, NONE)?;
                 }
             }
 
@@ -469,8 +501,8 @@ impl BlossomSolver {
                     if self.label[self.in_blossom[v]] != 1 {
                         continue;
                     }
-                    let neighs = self.neighbend[v].clone();
-                    for p in neighs {
+                    for i in self.indptr[v]..self.indptr[v + 1] {
+                        let p = self.neighbend[i];
                         let k = p >> 1;
                         let w = self.endp[p];
                         if self.in_blossom[v] == self.in_blossom[w] {
@@ -485,11 +517,11 @@ impl BlossomSolver {
                         }
                         if self.allow_edge[k] {
                             if self.label[self.in_blossom[w]] == 0 {
-                                self.assign_label(w, 2, p ^ 1);
+                                self.assign_label(w, 2, p ^ 1)?;
                             } else if self.label[self.in_blossom[w]] == 1 {
-                                let base = self.scan_blossom(v, w);
+                                let base = self.scan_blossom(v, w)?;
                                 if base != NONE {
-                                    self.add_blossom(base, k);
+                                    self.add_blossom(base, k)?;
                                 } else {
                                     self.augment_matching(k);
                                     augmented = true;
@@ -604,13 +636,13 @@ impl BlossomSolver {
                     if self.label[self.in_blossom[i]] == 0 {
                         std::mem::swap(&mut i, &mut j);
                     }
-                    self.queue.push_back(i);
+                    self.queue.push_back(i)?;
                 } else if delta_type == 3 {
                     self.allow_edge[delta_edge] = true;
                     let i = self.endp[2 * delta_edge];
-                    self.queue.push_back(i);
+                    self.queue.push_back(i)?;
                 } else if delta_type == 4 {
-                    self.expand_blossom(delta_blossom, false);
+                    self.expand_blossom(delta_blossom, false)?;
                 }
             }
 
@@ -624,12 +656,12 @@ impl BlossomSolver {
                     && self.label[b] == 1
                     && self.dual_var[b] <= self.eps
                 {
-                    self.expand_blossom(b, true);
+                    self.expand_blossom(b, true)?;
                 }
             }
         }
 
         let _ = self.m;
-        self.mate
+        Ok(self.mate)
     }
 }

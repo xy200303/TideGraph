@@ -6,7 +6,10 @@ use tg_backend::{
     AnalyticsPlugin, BackendTier, Engine, ForestEdge, MstAlgorithm, MstEntry, MstKernel,
     mst::forest_bytes, resolve_engine_with_source,
 };
-use tg_core::{Error, ExecutionWork, Resident, Resource, Result, catalog::MaterializationPlan};
+use tg_core::{
+    Error, ExecutionWork, Resource, Result, ResultBuffer, WorkspaceLease,
+    catalog::MaterializationPlan,
+};
 use tg_model::BackingKind;
 
 #[derive(Clone, Debug, Default)]
@@ -71,15 +74,14 @@ impl MstExecution {
 
 #[derive(Debug)]
 pub struct MinimumSpanningForest {
-    edges: Vec<ForestEdge>,
+    edges: ResultBuffer<ForestEdge>,
     pub execution: MstExecution,
-    _quota: Option<Resident>,
 }
 
 impl MinimumSpanningForest {
     /// Transfer the allocation to the caller's own memory accounting.
     pub fn into_edges(self) -> Vec<ForestEdge> {
-        self.edges
+        self.edges.into_vec()
     }
 }
 
@@ -233,6 +235,12 @@ impl ExecutionPlanner {
         };
         let start = Instant::now();
         let local_cpu = bound.owner.tier() == BackendTier::LocalCpu;
+        let bytes = plan.workspace_bytes + plan.output_bytes;
+        let mut group = WorkspaceLease::from(if bytes == 0 {
+            self.budget.reserve(&[])?
+        } else {
+            quota.split(Resource::Host, bytes)?
+        });
         let run = match bound.entry {
             MstEntry::Csr(solve) => {
                 let csr = materialized
@@ -240,12 +248,12 @@ impl ExecutionPlanner {
                     .or_else(|| view.as_csr())
                     .ok_or_else(mismatch)?;
                 ExecutionWork::enter_kernel(local_cpu);
-                solve(csr)?
+                solve(csr, &mut group)?
             }
             MstEntry::Chunks(solve) => {
                 let disk = view.as_catalog().ok_or_else(mismatch)?;
                 ExecutionWork::enter_kernel(local_cpu);
-                solve(disk)?
+                solve(disk, &mut group)?
             }
         };
         let solve_us = start.elapsed().as_micros();
@@ -266,11 +274,6 @@ impl ExecutionPlanner {
                 "MST implementation exceeded its output bound".into(),
             ));
         }
-        let output = if live_bytes > 0 {
-            Some(quota.into_resident(live_bytes)?)
-        } else {
-            None
-        };
         Ok(MinimumSpanningForest {
             edges: run.edges,
             execution: MstExecution {
@@ -283,7 +286,6 @@ impl ExecutionPlanner {
                 conversion_us,
                 solve_us,
             },
-            _quota: output,
         })
     }
 }

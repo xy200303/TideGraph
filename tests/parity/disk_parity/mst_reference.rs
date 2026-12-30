@@ -241,19 +241,19 @@ fn rejected_mst_requests_do_not_enter_cpu() -> tg::Result<()> {
                     algorithm: MstAlgorithm::Kruskal,
                     name: "obsolete_kruskal_cpu",
                     workspace_bytes: |_, _| panic!("obsolete estimator"),
-                    entry: MstEntry::Csr(|_| panic!("obsolete kernel")),
+                    entry: MstEntry::Csr(|_, _| panic!("obsolete kernel")),
                 }),
                 tg::Implementation::Mst(MstKernel {
                     contract_version: tg::MST_CONTRACT_VERSION,
                     algorithm: MstAlgorithm::Boruvka,
                     name: "counted_cpu",
                     workspace_bytes: |_, _| Ok(16),
-                    entry: MstEntry::Csr(|_| {
+                    entry: MstEntry::Csr(|_, group| {
                         CALLS.fetch_add(1, Ordering::SeqCst);
                         Ok(MstRun {
                             actual_algorithm: MstAlgorithm::Boruvka,
                             actual_kernel: "counted_cpu",
-                            edges: vec![(0, 1, 1.)],
+                            edges: group.filled(1, (0, 1, 1.))?.into_result()?,
                             passes: 1,
                             chunks_read: 0,
                         })

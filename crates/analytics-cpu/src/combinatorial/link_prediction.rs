@@ -27,33 +27,32 @@ pub fn compute_link_prediction_cpu_rayon(
         }
     }
     if pairs.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     }
 
     let sym = SimpleUndirCsr::from_csr(graph, false)?;
-    let node_factor: Vec<f64> = match metric {
-        LinkPredictionMetric::AdamicAdar => (0..n)
-            .map(|w| {
-                let d = sym.degree(w);
-                if d > 1 { 1.0 / (d as f64).ln() } else { 0.0 }
-            })
-            .collect(),
-        LinkPredictionMetric::ResourceAllocation => (0..n)
-            .map(|w| {
-                let d = sym.degree(w);
-                if d > 0 { 1.0 / (d as f64) } else { 0.0 }
-            })
-            .collect(),
-        LinkPredictionMetric::CommonNeighbors | LinkPredictionMetric::Jaccard => Vec::new(),
+    let ws = graph.workspace();
+    let node_factor = match metric {
+        LinkPredictionMetric::AdamicAdar => ws.collect((0..n).map(|w| {
+            let d = sym.degree(w);
+            if d > 1 { 1.0 / (d as f64).ln() } else { 0.0 }
+        }))?,
+        LinkPredictionMetric::ResourceAllocation => ws.collect((0..n).map(|w| {
+            let d = sym.degree(w);
+            if d > 0 { 1.0 / (d as f64) } else { 0.0 }
+        }))?,
+        LinkPredictionMetric::CommonNeighbors | LinkPredictionMetric::Jaccard => ws.buffer()?,
     };
 
-    let scores: Vec<f32> = pairs
-        .par_iter()
-        .map(|&(u_u32, v_u32)| {
+    let mut scores = ws.alloc_filled(pairs.len(), 0f32)?;
+    scores
+        .par_iter_mut()
+        .zip(pairs.par_iter())
+        .for_each(|(out, &(u_u32, v_u32))| {
             let row_u = sym.neighbors(u_u32 as usize);
             let row_v = sym.neighbors(v_u32 as usize);
             if row_u.is_empty() || row_v.is_empty() {
-                return 0.0_f32;
+                return;
             }
             let (mut i, mut j) = (0_usize, 0_usize);
             let mut common_cnt = 0_usize;
@@ -75,7 +74,7 @@ pub fn compute_link_prediction_cpu_rayon(
                 }
             }
 
-            match metric {
+            *out = match metric {
                 LinkPredictionMetric::CommonNeighbors => common_cnt as f32,
                 LinkPredictionMetric::Jaccard => {
                     let union = row_u.len() + row_v.len() - common_cnt;
@@ -89,8 +88,7 @@ pub fn compute_link_prediction_cpu_rayon(
                     weighted_sum as f32
                 }
             }
-        })
-        .collect();
+        });
 
-    Ok(scores)
+    Ok(scores.into_column())
 }

@@ -2,7 +2,7 @@
 use rayon::prelude::*;
 use std::cmp::Ordering;
 use tg_backend::{ForestEdge, Implementation, MstAlgorithm, MstEntry, MstKernel, MstRun};
-use tg_core::{CsrGraph, DiskGraphCatalog, Error, Result};
+use tg_core::{CsrGraph, DiskGraphCatalog, Error, Result, WorkspaceBuffer, WorkspaceLease};
 
 macro_rules! register {
     ($algorithm:ident, $view:ident, $entry:ident, $estimate:ident) => {
@@ -45,16 +45,20 @@ pub fn boruvka_workspace_bytes(nodes: usize, entries: usize) -> Result<usize> {
 }
 
 struct DisjointSet {
-    parent: Vec<u32>,
-    rank: Vec<u8>,
+    parent: WorkspaceBuffer<u32>,
+    rank: WorkspaceBuffer<u8>,
 }
 
 impl DisjointSet {
-    fn new(n: usize) -> Self {
-        Self {
-            parent: (0..n as u32).collect(),
-            rank: vec![0; n],
+    fn new(n: usize, group: &mut WorkspaceLease) -> Result<Self> {
+        let mut parent = group.buffer(n)?;
+        for id in 0..n as u32 {
+            parent.push(id)?;
         }
+        Ok(Self {
+            parent,
+            rank: group.filled(n, 0)?,
+        })
     }
 
     #[inline]
@@ -93,14 +97,14 @@ fn compare_mst_edges(x: &ForestEdge, y: &ForestEdge) -> Ordering {
 }
 
 /// Minimum Spanning Forest (`*_cpu_rayon`) treating edges as undirected `(min(u,v), max(u,v), weight)`.
-pub fn mst_kruskal_cpu_rayon(graph: &CsrGraph) -> Result<MstRun> {
+pub fn mst_kruskal_cpu_rayon(graph: &CsrGraph, group: &mut WorkspaceLease) -> Result<MstRun> {
     let mut run = MstRun::empty(MstAlgorithm::Kruskal, stringify!(mst_kruskal_cpu_rayon));
     let n = graph.num_nodes;
     if n <= 1 || graph.num_edges() == 0 {
         return Ok(run);
     }
 
-    let mut edges = Vec::with_capacity(graph.num_edges());
+    let mut edges = group.buffer(graph.num_edges())?;
     for u in 0..n {
         let s = graph.indptr[u] as usize;
         let e = graph.indptr[u + 1] as usize;
@@ -111,33 +115,34 @@ pub fn mst_kruskal_cpu_rayon(graph: &CsrGraph) -> Result<MstRun> {
                 continue;
             }
             let (a, b) = if u_u32 < v { (u_u32, v) } else { (v, u_u32) };
-            edges.push((a, b, graph.weights[pos]));
+            edges.push((a, b, graph.weights[pos]))?;
         }
     }
 
     edges.par_sort_unstable_by(compare_mst_edges);
 
-    let mut dsu = DisjointSet::new(n);
-    let mut tree = Vec::with_capacity((n - 1).min(graph.num_edges()));
-    for (u, v, w) in edges {
+    let mut dsu = DisjointSet::new(n, group)?;
+    let mut tree = group.buffer((n - 1).min(graph.num_edges()))?;
+    for &(u, v, w) in edges.iter() {
         if dsu.union(u, v) {
-            tree.push((u, v, w));
+            tree.push((u, v, w))?;
             if tree.len() == n - 1 {
                 break;
             }
         }
     }
-    run.edges = tree;
+    run.edges = tree.into_result()?;
     run.passes = 1;
     Ok(run)
 }
 
 /// The two input adapters borrow the same slices. Only the chunk adapter performs I/O.
-pub fn mst_boruvka_cpu(graph: &CsrGraph) -> Result<MstRun> {
+pub fn mst_boruvka_cpu(graph: &CsrGraph, group: &mut WorkspaceLease) -> Result<MstRun> {
     boruvka(
         stringify!(mst_boruvka_cpu),
         graph.num_nodes,
         graph.num_edges(),
+        group,
         |round| {
             round.scan(0, &graph.indptr, &graph.indices, &graph.weights);
             Ok(())
@@ -145,11 +150,15 @@ pub fn mst_boruvka_cpu(graph: &CsrGraph) -> Result<MstRun> {
     )
 }
 
-pub fn mst_boruvka_ooc_stream(catalog: &DiskGraphCatalog) -> Result<MstRun> {
+pub fn mst_boruvka_ooc_stream(
+    catalog: &DiskGraphCatalog,
+    group: &mut WorkspaceLease,
+) -> Result<MstRun> {
     boruvka(
         stringify!(mst_boruvka_ooc_stream),
         catalog.num_nodes,
         catalog.num_edges,
+        group,
         |round| {
             catalog.stream_chunks_ping_pong(|chunk| {
                 round.scan(
@@ -167,7 +176,7 @@ pub fn mst_boruvka_ooc_stream(catalog: &DiskGraphCatalog) -> Result<MstRun> {
 
 struct Round {
     dsu: DisjointSet,
-    best: Vec<Option<ForestEdge>>,
+    best: WorkspaceBuffer<Option<ForestEdge>>,
     chunks_read: usize,
 }
 
@@ -202,6 +211,7 @@ fn boruvka(
     kernel: &'static str,
     nodes: usize,
     entries: usize,
+    group: &mut WorkspaceLease,
     mut scan: impl FnMut(&mut Round) -> Result<()>,
 ) -> Result<MstRun> {
     let mut run = MstRun::empty(MstAlgorithm::Boruvka, kernel);
@@ -209,11 +219,11 @@ fn boruvka(
         return Ok(run);
     }
     let mut round = Round {
-        dsu: DisjointSet::new(nodes),
-        best: vec![None; nodes],
+        dsu: DisjointSet::new(nodes, group)?,
+        best: group.filled(nodes, None)?,
         chunks_read: 0,
     };
-    let mut edges = Vec::with_capacity((nodes - 1).min(entries));
+    let mut edges = group.buffer((nodes - 1).min(entries))?;
     let mut passes = 0;
     loop {
         round.best.fill(None);
@@ -222,7 +232,7 @@ fn boruvka(
         let before = edges.len();
         for &(u, v, w) in round.best.iter().flatten() {
             if round.dsu.union(u, v) {
-                edges.push((u, v, w));
+                edges.push((u, v, w))?;
             }
         }
         if edges.len() == before || edges.len() == nodes - 1 {
@@ -230,7 +240,7 @@ fn boruvka(
         }
     }
     edges.sort_unstable_by(compare_mst_edges);
-    run.edges = edges;
+    run.edges = edges.into_result()?;
     run.passes = passes;
     run.chunks_read = round.chunks_read;
     Ok(run)

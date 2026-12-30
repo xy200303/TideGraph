@@ -7,12 +7,7 @@ pub use stream::{Intersection, stream};
 use crate::{TriangleResult, symmetric::column};
 use tg_core::{CsrGraph, Error, Reservation, Result, ResultBuffer};
 
-fn staging<T>(n: usize) -> Result<Vec<T>> {
-    let mut out = Vec::new();
-    out.try_reserve_exact(n)
-        .map_err(|e| Error::Runtime(e.to_string()))?;
-    Ok(out)
-}
+use tg_core::workspace::staging::column as staging;
 
 fn forward(degrees: &[u32], u: usize, v: u32) -> bool {
     (degrees[u], u) < (degrees[v as usize], v as usize)

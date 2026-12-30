@@ -101,6 +101,7 @@ pub fn compute_implicit_ppr_disk_sharded_with_stats(
     tol_l1: f32,
     mut all_reduce_hook: Option<EntityAllReduceHook<'_>>,
 ) -> Result<(ImplicitPprResult, ImplicitPprStats)> {
+    let ws = &ws.observed();
     validate_params_and_seeds(ws, catalog.num_nodes, seed_nodes, alpha)?;
     if catalog.num_nodes == 0 {
         return empty_node_result(ws, catalog.num_entities);
@@ -128,7 +129,6 @@ pub fn compute_implicit_ppr_disk_sharded_with_stats(
     let double_buffered_shards = ping_pong_extra.is_some();
     let shard_window_bytes =
         seq_lease.reserved_bytes() + ping_pong_extra.as_ref().map_or(0, |l| l.reserved_bytes());
-    let lease_growths = usize::from(seq_window_bytes > 0) + usize::from(ping_pong_extra.is_some());
 
     stream_feature_shards(catalog, ws, double_buffered_shards, |shard| {
         let df_slice = entity_df.as_mut_slice();
@@ -138,7 +138,6 @@ pub fn compute_implicit_ppr_disk_sharded_with_stats(
         Ok(())
     })?;
 
-    let df_growths = entity_df.growth_count();
     drop(entity_z_slot);
     let mut inv_entity_df = ws.with_capacity::<f32>(num_entities)?;
     inv_entity_df.resize(num_entities, 0.0)?;
@@ -159,14 +158,7 @@ pub fn compute_implicit_ppr_disk_sharded_with_stats(
     };
     let reused_z_scaled = z_scaled.is_some();
 
-    let initial_growths = seed_vec.growth_count()
-        + cur_x.growth_count()
-        + next_x.growth_count()
-        + df_growths
-        + inv_entity_df.growth_count()
-        + entity_z.growth_count()
-        + z_scaled.as_ref().map_or(0, |b| b.growth_count())
-        + lease_growths;
+    let initial_growths = ws.capacity_growths();
 
     let mut executed_iters = 0_u32;
     let mut residual = f32::MAX;
@@ -293,14 +285,7 @@ pub fn compute_implicit_ppr_disk_sharded_with_stats(
         }
     }
 
-    let final_growths = seed_vec.growth_count()
-        + cur_x.growth_count()
-        + next_x.growth_count()
-        + df_growths
-        + inv_entity_df.growth_count()
-        + entity_z.growth_count()
-        + z_scaled.as_ref().map_or(0, |b| b.growth_count())
-        + lease_growths;
+    let final_growths = ws.capacity_growths();
 
     drop(ping_pong_extra);
     drop(seq_lease);

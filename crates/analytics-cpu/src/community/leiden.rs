@@ -347,7 +347,7 @@ impl SymGraph {
         if n > 0 && !raw_edges.is_empty() {
             let num_chunks = (rayon::current_num_threads().max(1) * 4).min(n);
             let rows_per_chunk = n.div_ceil(num_chunks);
-            let mut chunks: Vec<RowSortChunk<'_>> = Vec::with_capacity(num_chunks);
+            let mut chunks = ws.with_capacity(num_chunks)?;
             let mut rest_lens = dedup_len.as_mut_slice();
             let mut rest_edges = raw_edges.as_mut_slice();
             let mut u_start = 0_usize;
@@ -362,13 +362,13 @@ impl SymGraph {
                     edge_start,
                     len_slice,
                     edge_slice,
-                });
+                })?;
                 rest_lens = tail_lens;
                 rest_edges = tail_edges;
                 u_start = u_end;
             }
 
-            chunks.into_par_iter().try_for_each(|chunk| -> Result<()> {
+            chunks.par_iter_mut().try_for_each(|chunk| -> Result<()> {
                 ws.check_cancelled()?;
                 for (local_i, out_len) in chunk.len_slice.iter_mut().enumerate() {
                     if (local_i & 2047) == 0 {

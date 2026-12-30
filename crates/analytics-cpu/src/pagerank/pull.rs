@@ -1,7 +1,7 @@
 //! Parallel pull from an in-memory incoming index.
 use rayon::prelude::*;
-use tg_backend::{PageRankParams, pagerank::PullWorkspace};
-use tg_core::{CsrGraph, Error, Result};
+use tg_backend::{PageRankParams, PageRankResult};
+use tg_core::{CsrGraph, Error, Result, WorkspaceLease};
 
 pub(super) fn pagerank_pull_cpu_rayon(
     graph: &CsrGraph,
@@ -10,21 +10,27 @@ pub(super) fn pagerank_pull_cpu_rayon(
         max_iters,
         tol_l1,
     }: PageRankParams,
-    PullWorkspace {
-        csc,
-        scores,
-        out_weight_sums,
-        normalized,
-        personalized,
-    }: PullWorkspace<'_>,
-) -> Result<(u32, f32)> {
+    seeds: Option<&[u32]>,
+) -> Result<PageRankResult> {
     if graph.weights.iter().any(|&w| !w.is_finite() || w < 0.0) {
         return Err(Error::InvalidArgument(
             "PageRank requires finite non-negative weights".into(),
         ));
     }
     let n = graph.num_nodes;
-    let teleport_vec = personalized.map(|(seeds, weights)| {
+    let edges = graph.num_edges();
+    let per_node = size_of::<f64>() + (2 + usize::from(seeds.is_some())) * size_of::<f32>();
+    let bytes = n
+        .checked_mul(per_node)
+        .and_then(|v| v.checked_add(edges.checked_mul(size_of::<f32>())?))
+        .ok_or_else(|| Error::InvalidArgument("rank workspace overflow".into()))?;
+    let (csc, grant) = graph.incoming_csc_with_workspace(bytes)?;
+    let mut group = WorkspaceLease::from(grant);
+    let mut scores = [group.filled(n, 0f32)?, group.filled(n, 0f32)?];
+    let mut out_weight_sums = group.filled(n, 0f64)?;
+    let mut normalized = group.filled(edges, 0f32)?;
+    let mut restart = seeds.map(|_| group.filled(n, 0f32)).transpose()?;
+    let teleport_vec = seeds.zip(restart.as_deref_mut()).map(|(seeds, weights)| {
         for &sid in seeds {
             out_weight_sums[sid as usize] += 1.0;
         }
@@ -59,7 +65,7 @@ pub(super) fn pagerank_pull_cpu_rayon(
     let mut residual = f32::MAX;
 
     for iter in 0..max_iters {
-        let [cur_pr, next_pr] = scores;
+        let [cur_pr, next_pr] = &mut scores;
         let dangling_sum: f64 = cur_pr
             .par_iter()
             .zip(out_weight_sums.par_iter())
@@ -98,5 +104,10 @@ pub(super) fn pagerank_pull_cpu_rayon(
         }
     }
 
-    Ok((iterations, residual))
+    let [current, _] = scores;
+    Ok(PageRankResult {
+        scores: current.into_result()?,
+        iterations,
+        residual_l1: residual,
+    })
 }
