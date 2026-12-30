@@ -76,3 +76,74 @@ fn strict_relaxation_and_sparse_bucket_range() -> Result<()> {
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn astar_dynamic_workspace_grows_frontier_and_cleans_up_on_budget_denial() -> Result<()> {
+    use tg::{CsrGraph, Error, Graph, Resource::Host, ResourceBudget};
+
+    // Super-hub 0 fans out to 256 spokes (1..=256) with decreasing weights so the frontier queue
+    // grows dynamically across hub relaxations, while spoke 256 leads along a 16-hop chain to target.
+    let n = 273usize;
+    let target = (n - 1) as u32;
+    let mut edges = Vec::new();
+    for v in 1..=256u32 {
+        edges.push((0, v, 300.0 - v as f32));
+        edges.push((v, target, 1000.0));
+    }
+    for u in 256..target {
+        edges.push((u, u + 1, 1.0));
+    }
+
+    let csr = CsrGraph::from_edges(Some(n), &edges, true)?;
+    let base = csr.estimated_heap_bytes();
+    let budget = ResourceBudget::new("astar-dynamic", [(Host, 8 << 20)]);
+    let g = Graph::from_csr(csr.retain_import_quota(budget.reserve(&[(Host, base)])?)?);
+    let set_free = |free: usize| budget.set_limit(Host, Some(((base + free) * 5).div_ceil(4)));
+
+    // 1. Zero headroom rejects before allocating state arrays and leaves zero residue.
+    set_free(0)?;
+    assert!(matches!(
+        g.astar_with_heuristic_on(0, target, |_| 0.0, Engine::Cpu),
+        Err(Error::BudgetExceeded { resource: Host, .. })
+    ));
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base);
+
+    // 2. Enough headroom for `g_score` (4N) + `parent` (4N) + `closed` (N) = 9N bytes,
+    // plus 1 initial heap entry (8 B), but NOT enough for the 256-entry hub frontier (2048 B):
+    // fails mid-expansion during dynamic PriorityQueue growth and rolls back completely to `base`!
+    let fixed_arrays = n * (size_of::<f32>() + size_of::<u32>() + size_of::<u8>());
+    set_free(fixed_arrays + 64)?;
+    assert!(matches!(
+        g.astar_with_heuristic_on(0, target, |_| 0.0, Engine::Cpu),
+        Err(Error::BudgetExceeded { resource: Host, .. })
+    ));
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base);
+
+    // 3. Sufficient headroom admits dynamic frontier growth and dynamic path buffer reconstruction,
+    // matches exact shortest path (cost = (300 - 256) + 16 = 60.0), and releases all scratch to `base`.
+    set_free(fixed_arrays + 16 * 1024)?;
+    let (cost, path) = g
+        .astar_with_heuristic_on(0, target, |u| (target - u) as f32 * 0.5, Engine::Cpu)?
+        .ok_or_else(|| Error::Internal("expected reachable A* path".into()))?;
+    assert!((cost - 60.0).abs() < 1e-5);
+    assert_eq!(path.first().copied(), Some(0));
+    assert_eq!(path.get(1).copied(), Some(256));
+    assert_eq!(path.last().copied(), Some(target));
+    assert_eq!(path.len(), 18);
+    let held = path.len() * size_of::<u32>();
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base + held);
+    let single = g
+        .astar_with_heuristic_on(0, 0, |_| 0.0, Engine::Cpu)?
+        .ok_or_else(|| Error::Internal("missing self path".into()))?
+        .1;
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base + held + 4);
+    drop(single);
+    let arrow = path.into_arrow();
+    let last = arrow.slice(1, 1);
+    drop((g, arrow));
+    assert_eq!(last.value(0), 256);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, held);
+    drop(last);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, 0);
+    Ok(())
+}

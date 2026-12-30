@@ -449,7 +449,7 @@ pub trait AnalyticsPlugin: Send + Sync + 'static {
         source: u32,
         target: u32,
         heuristic: &mut dyn FnMut(u32) -> f32,
-    ) -> Result<Option<(f32, Vec<u32>)>> {
+    ) -> Result<Option<(f32, tg_core::ResultBuffer<u32>)>> {
         let _ = (g, source, target, heuristic);
         Err(unsupported_analytics_op(
             self.name(),

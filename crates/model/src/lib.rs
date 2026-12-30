@@ -257,6 +257,22 @@ impl<'a> GraphView<'a> {
         self.with_csr(backend, algorithm, |csr| kernel(csr, output))
     }
 
+    /// Create a dynamic task [`tg_core::Workspace`] bound to this view's [`tg_core::ResourceBudget`].
+    pub fn workspace(&self) -> tg_core::Workspace {
+        tg_core::Workspace::new(self.resource_budget())
+    }
+
+    /// Execute a CSR-only kernel with a dynamic task [`tg_core::Workspace`] bound to the graph's budget.
+    pub fn with_csr_workspace<T>(
+        &self,
+        backend: &str,
+        algorithm: &str,
+        kernel: impl FnOnce(&CsrGraph, &tg_core::Workspace) -> tg_core::Result<T>,
+    ) -> tg_core::Result<T> {
+        let ws = self.workspace();
+        self.with_csr(backend, algorithm, |csr| kernel(csr, &ws))
+    }
+
     /// Storage residency kind (`InMemory` vs `DiskScanned`).
     #[inline]
     pub fn backing_kind(&self) -> BackingKind {

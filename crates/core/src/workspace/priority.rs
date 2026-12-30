@@ -1,7 +1,7 @@
 //! Job-local priority queue. Growth accounts for overlapping allocations
 //! before replacing the old storage. The required size is always tried
 //! separately from optional geometric growth.
-use crate::{Error, Headroom, Reservation, Resource::Host, ResourceBudget, Result};
+use crate::{Error, Reservation, ResourceBudget, Result};
 use std::{collections::BinaryHeap, sync::Arc};
 
 pub struct PriorityQueue<T> {
@@ -37,33 +37,29 @@ impl<T: Ord> PriorityQueue<T> {
             self.quota.shrink_host_to(0)?;
         }
         let width = size_of::<T>();
-        let minimum = required.checked_mul(width).ok_or_else(overflow)?;
-        let preferred = old
-            .checked_mul(2)
-            .and_then(|n| n.checked_mul(width))
-            .filter(|&n| n > minimum);
-        let mut bytes = minimum;
-        if let Some(goal) = preferred {
-            match self
-                .quota
-                .grow_spare(&[(Host, goal)], Headroom::measure_host)
-            {
-                Ok(()) => bytes = goal,
-                Err(Error::BudgetExceeded { .. }) => {}
-                Err(e) => return Err(e),
-            }
-        }
-        if bytes == minimum {
-            self.quota
-                .grow_measured(&[(Host, minimum)], Headroom::measure_host)?;
-        }
-        let previous = self.heap.capacity() * width;
-        if let Err(err) = self.heap.try_reserve_exact(bytes / width - self.heap.len()) {
-            self.quota.shrink_host_to(previous)?;
-            return Err(Error::Runtime(err.to_string()));
-        }
-        self.quota.shrink_host_to(bytes)?;
-        Ok(())
+        let heap = &mut self.heap;
+        super::growth::reserve(
+            &mut self.quota,
+            width,
+            required,
+            old.saturating_mul(2),
+            |target| {
+                heap.try_reserve_exact(target - heap.len())?;
+                Ok(heap.capacity())
+            },
+        )
+    }
+
+    pub fn len(&self) -> usize {
+        self.heap.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.heap.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.heap.clear();
     }
 
     /// A producer prepares enough slots before mutating distances.
@@ -88,6 +84,7 @@ impl<T: Ord> PriorityQueue<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Resource::Host;
 
     #[test]
     fn growth_keeps_live_entries_and_retries_exact_capacity() -> Result<()> {
