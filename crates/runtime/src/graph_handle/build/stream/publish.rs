@@ -75,7 +75,13 @@ impl OutputJob<'_> {
             source,
             TopKSource::Rule { .. } | TopKSource::RuleBlocks { .. }
         ) {
-            super::remote_rules::write(source, builder.as_ref(), &mut self.output, self.cancel)?
+            super::remote_rules::write(
+                source,
+                builder.as_ref(),
+                self.opts,
+                &mut self.output,
+                self.cancel,
+            )?
         } else {
             let (request, labels) = source.request(builder.name(), self.opts)?;
             write_names(&self.output, labels)?;

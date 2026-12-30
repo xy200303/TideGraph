@@ -104,6 +104,8 @@ pub fn top_k_writer_bytes(rows: usize, top_k: usize) -> Result<usize> {
 /// One projected, ordered scalar RecordBatch per tile. The coordinator
 /// consumes the reader once and never forwards a caller path to a worker.
 pub struct RulePages<'a> {
+    /// Allow owner-local tile recovery only under the leased output root.
+    pub shared_checkpoints: bool,
     pub nodes: usize,
     pub spec: &'a EdgeKernelSpec,
     pub read: &'a dyn Fn(usize, usize) -> Result<arrow_array::RecordBatch>,
