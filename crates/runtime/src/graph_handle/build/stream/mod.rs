@@ -14,6 +14,7 @@ mod execute;
 mod io;
 mod pages;
 mod publish;
+mod remote_rules;
 mod rules;
 
 use binding::{Binding, BoundKernel, bind};

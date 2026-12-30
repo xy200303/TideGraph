@@ -25,6 +25,12 @@ fn index_cpu_rayon(
     if nodes.num_nodes != order.len() || order.is_empty() || order.len() > u32::MAX as usize {
         return Err(invalid());
     }
+    if matches!(spec.blocking, tg_backend::CandidateBlocking::AllPairs) {
+        for (i, id) in order.iter_mut().enumerate() {
+            *id = i as u32;
+        }
+        return Ok(RuleSpan::Integer(0, 0));
+    }
     let lookup = Lookup::new(nodes, spec)?;
     lookup.sort(order);
     Ok(lookup.span(order[0] as usize, order[order.len() - 1] as usize))
@@ -54,12 +60,21 @@ fn prepare_cpu_rayon<'a>(
         {
             return Err(invalid());
         }
-        let lookup = Lookup::new(page.columns, spec)?;
+        let lookup = if matches!(spec.blocking, tg_backend::CandidateBlocking::AllPairs) {
+            None
+        } else {
+            Some(Lookup::new(page.columns, spec)?)
+        };
         RuleWork::tile();
         score_rows_cpu_rayon(end, spec, workspace, |u, heap, len| {
             cancel.check()?;
             let local_u = u - start;
-            let matches = lookup.candidates(page.order, local_u, start, page.target_start, rows);
+            let matches = match &lookup {
+                Some(lookup) => {
+                    lookup.candidates(page.order, local_u, start, page.target_start, rows)
+                }
+                None => page.order,
+            };
             for batch in matches.chunks(4096) {
                 cancel.check()?;
                 for &id in batch {

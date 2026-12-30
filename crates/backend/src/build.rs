@@ -101,6 +101,14 @@ pub fn top_k_writer_bytes(rows: usize, top_k: usize) -> Result<usize> {
         .ok_or_else(|| Error::InvalidArgument("Top-K build size overflow".into()))
 }
 
+/// One projected, ordered scalar RecordBatch per tile. The coordinator
+/// consumes the reader once and never forwards a caller path to a worker.
+pub struct RulePages<'a> {
+    pub nodes: usize,
+    pub spec: &'a EdgeKernelSpec,
+    pub read: &'a dyn Fn(usize, usize) -> Result<arrow_array::RecordBatch>,
+}
+
 /// Pluggable multi-worker similarity & KNN graph construction hook (implemented by `tg-distributed`).
 pub trait DistributedFeatureBuilder: AnalyticsPlugin {
     /// Shared-address workers may borrow inputs and publish into the same
@@ -136,6 +144,27 @@ pub trait DistributedFeatureBuilder: AnalyticsPlugin {
         writer: &mut StreamingGraphArWriter,
         cancel: &CancellationToken,
     ) -> Result<Vec<TopKReceipt>>;
+
+    fn rule_workers(&self, _destination: &Path) -> Result<usize> {
+        Err(Error::BackendUnsupported {
+            backend: self.name().into(),
+            algorithm: "rule_pages".into(),
+            reason: "no shared rule output".into(),
+        })
+    }
+
+    fn write_rule_pages(
+        &self,
+        _request: RulePages<'_>,
+        _writer: &mut StreamingGraphArWriter,
+        _cancel: &CancellationToken,
+    ) -> Result<Vec<TopKReceipt>> {
+        Err(Error::BackendUnsupported {
+            backend: self.name().into(),
+            algorithm: "rule_pages".into(),
+            reason: "no shared rule output".into(),
+        })
+    }
 
     /// Return ordered, directed selections with global IDs. The coordinator
     /// owns final pairing, node names and computed properties.

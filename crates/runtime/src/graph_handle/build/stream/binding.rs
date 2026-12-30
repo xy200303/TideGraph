@@ -65,6 +65,14 @@ pub(super) fn bind<'a>(
     let (engine, team) = match shared::route(&snapshot, resolve_engine(engine)?, nodes, &mut opts)?
     {
         shared::Route::Remote(builder) => {
+            if let Some(plan) = remote_rules::plan(source, &opts, builder.as_ref())? {
+                return Ok(Binding {
+                    plan,
+                    kernel: BoundKernel::Remote(source),
+                    cluster: Some(builder),
+                    opts,
+                });
+            }
             let (request, labels) = source.request(builder.name(), &opts)?;
             let path = opts
                 .out_dir

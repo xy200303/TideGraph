@@ -71,9 +71,16 @@ impl OutputJob<'_> {
             .cluster
             .as_ref()
             .ok_or_else(|| Error::Internal("missing cluster".into()))?;
-        let (request, labels) = source.request(builder.name(), self.opts)?;
-        write_names(&self.output, labels)?;
-        let receipts = builder.write_top_k(request, &mut self.output, self.cancel)?;
+        let receipts = if matches!(
+            source,
+            TopKSource::Rule { .. } | TopKSource::RuleBlocks { .. }
+        ) {
+            super::remote_rules::write(source, builder.as_ref(), &mut self.output, self.cancel)?
+        } else {
+            let (request, labels) = source.request(builder.name(), self.opts)?;
+            write_names(&self.output, labels)?;
+            builder.write_top_k(request, &mut self.output, self.cancel)?
+        };
         let partitions = shared::accept(
             &self.admission.plan,
             &mut self.output,

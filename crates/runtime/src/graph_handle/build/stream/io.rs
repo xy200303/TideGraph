@@ -67,13 +67,6 @@ impl<'a> TopKSource<'a> {
                     "remote workers cannot access pinned training pages",
                 ));
             }
-            Self::Rule { .. } | Self::RuleBlocks { .. } => {
-                return Err(tg_backend::unsupported_kernel_op(
-                    backend,
-                    KernelOp::StreamEdgeKernel,
-                    "remote workers cannot commit rule partitions",
-                ));
-            }
             _ => {
                 return Err(Error::BackendUnsupported {
                     backend: backend.into(),

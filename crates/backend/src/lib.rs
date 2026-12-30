@@ -39,7 +39,7 @@ pub enum Implementation {
 }
 
 pub use build::{
-    DistributedFeatureBuilder, TopKInput, TopKLayout, TopKReceipt, TopKRequest,
+    DistributedFeatureBuilder, RulePages, TopKInput, TopKLayout, TopKReceipt, TopKRequest,
     jaccard_scratch_bytes, top_k_range, top_k_writer_bytes,
 };
 pub use rules::{

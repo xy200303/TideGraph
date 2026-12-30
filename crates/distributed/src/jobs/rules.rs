@@ -6,7 +6,6 @@ use crate::ops::execute_build_custom_kernel_tile;
 use crate::protocol::OP_BUILD_KERNEL_TILE;
 use crate::transport::TRAFFIC_MODEL_BUILD_CUSTOM_KERNEL;
 use crate::wire::{decode_csr_tile_wire, encode_build_kernel_tile_req};
-use bytes::Bytes;
 use rayon::prelude::*;
 use std::sync::atomic::Ordering;
 use tg_backend::{EdgeKernelSpec, NodeFeatureTable};
@@ -35,7 +34,7 @@ impl DistributedClusterPlugin {
             .collect();
 
         // Traffic model (`TRAFFIC_MODEL_BUILD_CUSTOM_KERNEL`):
-        // - 1 tile dispatch + 1 Top-K CSR tile response per worker (P messages total, O(P * |NodeFeatureTable| + N * top_k) bytes).
+        // - 1 tile dispatch + 1 Top-K CSR tile response per worker (P messages total, O(P * projected input bytes + N * top_k) bytes).
         match &self.mode {
             ClusterMode::InProc { local_engine, .. } => {
                 let tiles: Vec<CsrGraph> = slices
@@ -60,11 +59,11 @@ impl DistributedClusterPlugin {
                 let tiles: Vec<CsrGraph> = fanout_peers(slices.len(), |idx| {
                     let (a_start, a_cnt) = slices[idx];
                     let payload = encode_build_kernel_tile_req(a_start, a_cnt, nodes, spec)?;
-                    let resp = pool.call(
+                    let resp = pool.call_prepared(
                         idx % pool.len(),
                         OP_BUILD_KERNEL_TILE,
                         job_id,
-                        Bytes::from(payload),
+                        payload,
                         &self.tx_bytes,
                         &self.rx_bytes,
                         &self.messages_sent,
@@ -76,4 +75,22 @@ impl DistributedClusterPlugin {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn projection_keeps_only_bound_rule_columns() -> Result<()> {
+    use crate::wire::decode_build_kernel_tile_req;
+    use tg_backend::{KernelExpr, NodeSide};
+    let nodes = NodeFeatureTable::new(3)
+        .with_i64_col("tick", vec![1, 2, 3])?
+        .with_node_names(vec!["a".into(), "b".into(), "c".into()])?
+        .with_f32_col("unused", vec![1., 2., 3.])?;
+    let spec = EdgeKernelSpec::new(KernelExpr::node_attr(NodeSide::U, "tick"));
+    let bytes = encode_build_kernel_tile_req(0, 3, &nodes, &spec)?.into_bytes();
+    let decoded = decode_build_kernel_tile_req(&bytes)?;
+    assert!(decoded.nodes.node_names.is_none());
+    assert!(decoded.nodes.f32_cols.is_empty());
+    assert_eq!(decoded.nodes.i64_cols, nodes.i64_cols);
+    Ok(())
 }
