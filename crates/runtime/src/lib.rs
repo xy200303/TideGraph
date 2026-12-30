@@ -18,12 +18,12 @@ pub use planner::{
     ArrowPages, ArrowStream, BatchCursor, BatchExecution, BatchOptions, BfsCursor, BfsExecution,
     BfsPlan, ErgmAccess, ErgmExecution, ErgmFitOutcome, ErgmGofOutcome, ErgmOptions, ErgmPlan,
     ErgmSimulateOutcome, ExecutionPlanner, GraphSource, ImportBudget, ImportReport, ImportTarget,
-    ImportedGraph, KernelBinding, LoadMode, MinimumSpanningForest, MstAccess, MstExecution,
-    MstOptions, MstPlan, PageRankCursor, PageRankExecution, PageRankPlan, PreflightOpts, Probe,
-    SbmAccess, SbmExecution, SbmFitOptions, SbmFitResult, SbmGroups, SbmPlan, Verdict,
-    VertexStorage, import_arrow, import_csr, import_csv, import_csv_with, import_edges,
-    import_graphar, import_ipc, import_pg, import_pg_with, import_temporal_edges, preflight_import,
-    wcc,
+    ImportedGraph, JointPlan, JointResult, JointTask, KernelBinding, LoadMode,
+    MinimumSpanningForest, MstAccess, MstExecution, MstOptions, MstPlan, PageRankCursor,
+    PageRankExecution, PageRankPlan, PreflightOpts, Probe, SbmAccess, SbmExecution, SbmFitOptions,
+    SbmFitResult, SbmGroups, SbmPlan, Verdict, VertexStorage, import_arrow, import_csr, import_csv,
+    import_csv_with, import_edges, import_graphar, import_ipc, import_pg, import_pg_with,
+    import_temporal_edges, preflight_import, wcc,
 };
 pub mod features;
 pub mod graph_handle;
