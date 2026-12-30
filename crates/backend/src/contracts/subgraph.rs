@@ -31,7 +31,72 @@ impl<O, R> Clone for SubgraphEntry<O, R> {
 pub type ContextEntry = SubgraphEntry<ContextSubgraphOpts, ContextSubgraphResult>;
 pub type CausalEntry = SubgraphEntry<CausalSubgraphOpts, CausalSubgraphResult>;
 
+pub type MaskedBfs = fn(SubgraphView<'_>, u32, &[u8]) -> Result<tg_core::ResultBuffer<u32>>;
+pub type MaskedRank =
+    fn(SubgraphView<'_>, &[u32], crate::PageRankParams, &[u8]) -> Result<crate::PageRankResult>;
+
+impl SubgraphView<'_> {
+    fn input(self) -> (BackingKind, usize) {
+        match self {
+            Self::Csr(g) => (BackingKind::InMemory, g.num_edges()),
+            Self::Delta(g, d) => (BackingKind::InMemory, d.effective_num_edges(g)),
+            Self::Chunks(c) => (BackingKind::DiskScanned, c.num_edges),
+        }
+    }
+}
+
 impl BackendRegistry {
+    pub fn masked_bfs(
+        &self,
+        engine: &Engine,
+        view: SubgraphView<'_>,
+        cache: &BackendCache,
+        source: u32,
+        mask: &[u8],
+    ) -> Result<tg_core::ResultBuffer<u32>> {
+        let (backing, n) = view.input();
+        let (_owner, run, _) =
+            self.resolve_implementation(engine, backing, n, cache, AnalyticsOp::Bfs, |entries| {
+                entries
+                    .iter()
+                    .find_map(|i| match i {
+                        Implementation::MaskedBfs(run) => Some(*run),
+                        _ => None,
+                    })
+                    .ok_or("masked BFS is unsupported")
+            })?;
+        run(view, source, mask)
+    }
+
+    pub fn masked_rank(
+        &self,
+        engine: &Engine,
+        view: SubgraphView<'_>,
+        cache: &BackendCache,
+        seeds: &[u32],
+        params: crate::PageRankParams,
+        mask: &[u8],
+    ) -> Result<crate::PageRankResult> {
+        params.validate()?;
+        let (backing, n) = view.input();
+        let op = if seeds.is_empty() {
+            AnalyticsOp::PageRank
+        } else {
+            AnalyticsOp::Ppr
+        };
+        let (_owner, run, _) =
+            self.resolve_implementation(engine, backing, n, cache, op, |entries| {
+                entries
+                    .iter()
+                    .find_map(|i| match i {
+                        Implementation::MaskedRank(run) => Some(*run),
+                        _ => None,
+                    })
+                    .ok_or("masked PageRank is unsupported")
+            })?;
+        run(view, seeds, params, mask)
+    }
+
     pub fn context_subgraph(
         &self,
         engine: &Engine,
@@ -83,11 +148,7 @@ impl BackendRegistry {
     ) -> Result<R> {
         use SubgraphEntry as Entry;
         use SubgraphView as View;
-        let (backing, entries) = match view {
-            View::Csr(csr) => (BackingKind::InMemory, csr.num_edges()),
-            View::Delta(csr, delta) => (BackingKind::InMemory, delta.effective_num_edges(csr)),
-            View::Chunks(disk) => (BackingKind::DiskScanned, disk.num_edges),
-        };
+        let (backing, entries) = view.input();
         let (_owner, entry, _generation) =
             self.resolve_implementation(engine, backing, entries, cache, op, |plugin| {
                 let mut matching = plugin.iter().filter_map(select).filter(|entry| {

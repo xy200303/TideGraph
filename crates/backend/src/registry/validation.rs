@@ -11,6 +11,8 @@ enum Key {
     Sbm(SbmMethod, tg_model::BackingKind),
     Ergm(crate::AnalyticsOp, Option<crate::ErgmMethod>),
     Bfs(Discriminant<crate::BfsEntry>),
+    MaskedBfs,
+    MaskedRank,
     Wcc(crate::wcc::Layout),
     PageRank(Discriminant<crate::PageRankEntry>),
     Spectral(crate::AnalyticsOp, tg_model::BackingKind),
@@ -36,6 +38,8 @@ pub(super) fn validate(backend: &str, entries: &[Implementation]) -> Result<()> 
                 (Key::Ergm(k.op, k.method), k.name)
             }
             Implementation::Wcc(k) => (Key::Wcc(k.layout()), k.name),
+            Implementation::MaskedBfs(_) => (Key::MaskedBfs, "masked_bfs"),
+            Implementation::MaskedRank(_) => (Key::MaskedRank, "masked_rank"),
             Implementation::Bfs(k) => (Key::Bfs(discriminant(&k.entry)), k.name),
             Implementation::Traversal(k) => (Key::Traversal(k.kind()), k.name),
             Implementation::Community(k) => (Key::Community(k.kind()), k.name),

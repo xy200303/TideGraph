@@ -6,6 +6,7 @@ pub mod centrality;
 pub mod combinatorial;
 pub mod community;
 pub mod implicit_bi;
+mod masked;
 pub mod matching;
 mod pagerank;
 mod plugin;

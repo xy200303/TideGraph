@@ -181,6 +181,42 @@ impl DeltaOverlay {
         );
     }
 
+    /// Unordered traversal for reductions that do not need sorted destinations.
+    /// Skip superseded base edges and visit each live replacement once, without row scratch.
+    pub fn visit_weighted_row(
+        &self,
+        base: &CsrGraph,
+        node: usize,
+        mut visit: impl FnMut(u32, f32),
+    ) {
+        let u = node as u32;
+        let replacements = self.upserts.get(&u);
+        if node < base.num_nodes {
+            let deleted = self.tombstones.get(&u);
+            let removed = self.removed_sources.contains(u);
+            for i in base.indptr[node] as usize..base.indptr[node + 1] as usize {
+                let v = base.indices[i];
+                if deleted.is_some_and(|s| s.contains(&v))
+                    || replacements.is_some_and(|m| m.contains_key(&v))
+                    || (removed
+                        && self.removed.contains(&EdgeIdentity {
+                            src: u,
+                            dst: v,
+                            edge_seq_id: base.edge_seq_id_at(i),
+                        }))
+                {
+                    continue;
+                }
+                visit(v, base.weights[i]);
+            }
+        }
+        if let Some(edges) = replacements {
+            for (&v, &(w, ..)) in edges {
+                visit(v, w);
+            }
+        }
+    }
+
     /// Visit merged destination-sorted `(dst, weight, timestamp_ms, base_edge_pos)` entries for
     /// `node_id` using a reusable `delta_buf` scratch vector (zero allocation on clean base rows).
     pub(crate) fn visit_merged_row_with_scratch<F>(

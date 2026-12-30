@@ -10,7 +10,7 @@ use tg_core::{
 };
 
 impl Graph {
-    fn subgraph_view(&self) -> SubgraphView<'_> {
+    pub(super) fn subgraph_view(&self) -> SubgraphView<'_> {
         match &self.backing {
             GraphBacking::DiskScanned { catalog } => SubgraphView::Chunks(catalog),
             GraphBacking::InMemory { state } => {

@@ -11,12 +11,8 @@ use tg_core::{Result, ResultBuffer};
 use tg_model::GraphView;
 
 use super::Graph;
-use super::state::GraphBacking;
 use crate::builtin::global_registry;
-use tg_core::{
-    bfs_catalog_roaring, bfs_csr_roaring, bfs_delta_roaring, decode_roaring_bitmap,
-    ppr_catalog_roaring, ppr_csr_roaring, ppr_delta_roaring,
-};
+use tg_core::decode_roaring_bitmap;
 
 impl Graph {
     pub(super) fn analytics(
@@ -401,81 +397,68 @@ impl Graph {
 impl Graph {
     /// Breadth-First Search hop distances (`0..num_nodes`, `u32::MAX` if unreachable or masked out)
     /// restricted strictly to vertices in portable `RoaringBitmap` bytes (`roaring_bytes`).
-    pub fn bfs_roaring(&self, source: u32, roaring_bytes: &[u8]) -> Result<Vec<u32>> {
-        let bm = decode_roaring_bitmap(roaring_bytes)?;
-        match &self.backing {
-            GraphBacking::InMemory { state } => {
-                if let Some(snap) = state.compacted_snapshot.get() {
-                    return bfs_csr_roaring(&snap.csr, source, &bm);
-                }
-                if !state.delta.is_empty() {
-                    return bfs_delta_roaring(&state.base_fragment.csr, &state.delta, source, &bm);
-                }
-                bfs_csr_roaring(&state.base_fragment.csr, source, &bm)
-            }
-            GraphBacking::DiskScanned { catalog } => bfs_catalog_roaring(catalog, source, &bm),
-        }
+    pub fn bfs_roaring(&self, source: u32, mask: &[u8]) -> Result<ResultBuffer<u32>> {
+        self.bfs_roaring_on(source, mask, resolve_engine(None)?)
     }
 
-    /// Zero-copy PageRank restricted strictly to vertices in portable `RoaringBitmap` bytes
-    /// (`roaring_bytes`), preserving `0..num_nodes` indexing (`0.0` outside the bitmap).
+    pub fn bfs_roaring_on(
+        &self,
+        source: u32,
+        mask: &[u8],
+        engine: Engine,
+    ) -> Result<ResultBuffer<u32>> {
+        global_registry().masked_bfs(
+            &engine,
+            self.subgraph_view(),
+            self.backend_cache(),
+            source,
+            mask,
+        )
+    }
+
     pub fn pagerank_roaring(
         &self,
         alpha: f32,
         max_iters: u32,
         tol_l1: f32,
-        roaring_bytes: &[u8],
+        mask: &[u8],
     ) -> Result<PageRankResult> {
-        self.ppr_roaring(&[], alpha, max_iters, tol_l1, roaring_bytes)
+        self.ppr_roaring(&[], alpha, max_iters, tol_l1, mask)
     }
 
-    /// Zero-copy Personalized PageRank from `seeds` restricted strictly to vertices in portable
-    /// `RoaringBitmap` bytes (`roaring_bytes`), preserving `0..num_nodes` indexing (`0.0` outside).
     pub fn ppr_roaring(
         &self,
         seeds: &[u32],
         alpha: f32,
         max_iters: u32,
         tol_l1: f32,
-        roaring_bytes: &[u8],
+        mask: &[u8],
     ) -> Result<PageRankResult> {
-        let bm = decode_roaring_bitmap(roaring_bytes)?;
-        let budget = self.resource_budget();
-        let output = budget.reserve_output::<f32>(self.num_nodes())?;
-        let (scores, iterations, l1_residual, _converged) = match &self.backing {
-            GraphBacking::InMemory { state } => {
-                if let Some(snap) = state.compacted_snapshot.get() {
-                    ppr_csr_roaring(&snap.csr, seeds, alpha, max_iters, tol_l1, &bm)?
-                } else if !state.delta.is_empty() {
-                    ppr_delta_roaring(
-                        &state.base_fragment.csr,
-                        &state.delta,
-                        seeds,
-                        alpha,
-                        max_iters,
-                        tol_l1,
-                        &bm,
-                    )?
-                } else {
-                    ppr_csr_roaring(
-                        &state.base_fragment.csr,
-                        seeds,
-                        alpha,
-                        max_iters,
-                        tol_l1,
-                        &bm,
-                    )?
-                }
-            }
-            GraphBacking::DiskScanned { catalog } => {
-                ppr_catalog_roaring(catalog, seeds, alpha, max_iters, tol_l1, &bm)?
-            }
-        };
-        Ok(PageRankResult {
-            scores: output.into_buffer(scores)?,
-            iterations,
-            residual_l1: l1_residual,
-        })
+        self.ppr_roaring_on(seeds, alpha, max_iters, tol_l1, mask, resolve_engine(None)?)
+    }
+
+    /// Empty seeds select uniform teleportation on the masked nodes.
+    pub fn ppr_roaring_on(
+        &self,
+        seeds: &[u32],
+        alpha: f32,
+        max_iters: u32,
+        tol_l1: f32,
+        mask: &[u8],
+        engine: Engine,
+    ) -> Result<PageRankResult> {
+        global_registry().masked_rank(
+            &engine,
+            self.subgraph_view(),
+            self.backend_cache(),
+            seeds,
+            tg_backend::PageRankParams {
+                alpha,
+                max_iters,
+                tol_l1,
+            },
+            mask,
+        )
     }
 
     /// Leiden community detection restricted to vertices in portable `RoaringBitmap` bytes

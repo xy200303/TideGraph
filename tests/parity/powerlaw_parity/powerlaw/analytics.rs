@@ -369,6 +369,28 @@ fn roaring_bitmap_masked_powerlaw_inmemory_delta_and_disk_scanned_parity() {
         "subgraph_roaring InMemory vs DiskScanned",
     );
 
+    // Unmasked support cannot authorize a masked CPU fallback.
+    for graph in [&g_mem, &g_delta, &g_scan] {
+        for engine in [
+            tg::Engine::Gpu,
+            tg::Engine::named("unregistered_mask_backend"),
+        ] {
+            assert!(matches!(
+                graph.bfs_roaring_on(1, &mask_bytes, engine.clone()),
+                Err(tg::Error::BackendNotAvailable { .. } | tg::Error::BackendUnsupported { .. })
+            ));
+            assert!(matches!(
+                graph.ppr_roaring_on(&[1], 0.85, 2, 0., &mask_bytes, engine),
+                Err(tg::Error::BackendNotAvailable { .. } | tg::Error::BackendUnsupported { .. })
+            ));
+        }
+        let empty = graph
+            .ppr_roaring_on(&[0], 0.85, 2, 0., &mask_bytes, tg::Engine::Cpu)
+            .unwrap();
+        assert_eq!(empty.iterations, 0);
+        assert!(empty.scores.iter().all(|&v| v == 0.));
+    }
+
     // C. `bfs_roaring` parity across all 3 backings:
     let bfs_mem = g_mem.bfs_roaring(1, &mask_bytes).unwrap();
     let bfs_delta = g_delta.bfs_roaring(1, &mask_bytes).unwrap();
