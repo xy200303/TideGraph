@@ -105,7 +105,6 @@ impl Workspace {
         Ok(WorkspaceBuffer {
             values: Vec::new(),
             quota: self.budget.reserve(&[])?,
-            growths: 0,
             counter: self.counter.clone(),
         })
     }
@@ -292,7 +291,6 @@ impl WorkspaceLease {
             counter: self.counter.clone(),
             values,
             quota,
-            growths: usize::from(actual > 0),
         }))
     }
 
@@ -308,7 +306,6 @@ impl WorkspaceLease {
 pub struct WorkspaceBuffer<T> {
     values: Vec<T>,
     quota: Reservation,
-    growths: usize,
     counter: Option<Arc<AtomicUsize>>,
 }
 
@@ -341,12 +338,6 @@ impl<T> WorkspaceBuffer<T> {
     #[inline]
     pub fn reserved_bytes(&self) -> usize {
         self.quota.held_bytes(Resource::Host)
-    }
-
-    /// Number of heap capacity growth operations performed on this buffer.
-    #[inline]
-    pub fn growth_count(&self) -> usize {
-        self.growths
     }
 
     /// Borrow initialized elements as a slice for hot-loop computation.
@@ -481,7 +472,6 @@ impl<T> WorkspaceBuffer<T> {
             self.values
                 .try_reserve_exact(additional)
                 .map_err(|e| Error::Runtime(format!("workspace allocation failed: {e}")))?;
-            self.growths += 1;
             return Ok(());
         }
         let max_elems = (isize::MAX as usize) / width;
@@ -520,7 +510,6 @@ impl<T> WorkspaceBuffer<T> {
                 Ok(values.capacity())
             },
         )?;
-        self.growths += 1;
         if let Some(n) = &self.counter {
             n.fetch_add(1, Ordering::Relaxed);
         }
@@ -712,12 +701,12 @@ mod tests {
         // Initial 2 u32s = 8 B. Growing non-empty to 4 u32s (16 B) needs 8 + 16 = 24 B transient
         // peak, then settles at 16 B. Growing non-empty from 16 B to 20 B needs 16 + 20 = 36 B > 24 B.
         let budget = ResourceBudget::new("ws-overlap", [(Resource::Host, 30)]);
-        let ws = Workspace::new(&budget);
+        let ws = Workspace::new(&budget).observed();
         let mut buf = ws.buffer::<u32>()?;
         buf.try_reserve_exact(2)?;
         buf.push(11)?;
         buf.push(22)?;
-        assert_eq!(buf.growth_count(), 1);
+        assert_eq!(ws.capacity_growths(), 1);
         assert_eq!(budget.usage(Resource::Host)?.reserved_bytes, 8);
 
         // Within approved capacity after clear(): zero extra growth or budget charge.
@@ -726,7 +715,7 @@ mod tests {
         assert_eq!(budget.usage(Resource::Host)?.reserved_bytes, 8);
         buf.push(33)?;
         buf.push(44)?;
-        assert_eq!(buf.growth_count(), 1);
+        assert_eq!(ws.capacity_growths(), 1);
 
         // Non-empty growth 2 -> 4 elements: transient peak = 8 + 16 = 24 B, settled = 16 B.
         buf.try_reserve_exact(2)?;

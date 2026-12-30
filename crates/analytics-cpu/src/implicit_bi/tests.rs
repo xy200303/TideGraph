@@ -513,3 +513,18 @@ fn isolated_seeds_early_convergence_hook_order_and_failure_cleanup_across_reside
     );
     Ok(())
 }
+
+#[test]
+fn plain_and_observed_calls_share_the_math_but_not_the_counter() -> Result<()> {
+    let bi = synthetic_bipartite(64, 8, 3)?;
+    let ws = Workspace::local().observed();
+    let plain = compute_implicit_ppr(&bi, &ws, &[1], 0.85, 5, 0., None)?;
+    let count = ws.capacity_growths();
+    assert!(count > 0);
+    let (measured, stats) = compute_implicit_ppr_with_stats(&bi, &ws, &[1], 0.85, 5, 0., None)?;
+    assert_eq!(stats.capacity_growths, count);
+    assert_eq!(ws.capacity_growths(), count);
+    assert_eq!(plain.node_scores, measured.node_scores);
+    assert_eq!(plain.entity_scores, measured.entity_scores);
+    Ok(())
+}

@@ -161,17 +161,15 @@ impl AnalyticsPlugin for LocalCpuAnalyticsPlugin {
         max_iters: u32,
         tol_l1: f32,
     ) -> Result<ImplicitPprResult> {
-        Ok(self
-            .implicit_ppr_with_stats(
-                features,
-                seeds,
-                alpha,
-                max_iters,
-                tol_l1,
-                &CancellationToken::default(),
-                None,
-            )?
-            .0)
+        let ws = features.workspace();
+        match features {
+            FeatureView::InMemory(b) => {
+                crate::compute_implicit_ppr(b, &ws, seeds, alpha, max_iters, tol_l1, None)
+            }
+            FeatureView::DiskSharded(c) => crate::compute_implicit_ppr_disk_sharded(
+                c, &ws, seeds, alpha, max_iters, tol_l1, None,
+            ),
+        }
     }
 
     fn implicit_ppr_with_stats(
