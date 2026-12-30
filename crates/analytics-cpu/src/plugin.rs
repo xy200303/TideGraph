@@ -126,7 +126,11 @@ impl AnalyticsPlugin for LocalCpuAnalyticsPlugin {
         }
     }
 
-    fn degree_centrality(&self, g: &GraphView<'_>, weighted: bool) -> Result<Vec<f32>> {
+    fn degree_centrality(
+        &self,
+        g: &GraphView<'_>,
+        weighted: bool,
+    ) -> Result<tg_core::ResultBuffer<f32>> {
         g.dispatch(
             |frag| compute_degree_centrality_cpu_rayon(&frag.csr, weighted),
             |catalog| {
@@ -217,7 +221,7 @@ impl AnalyticsPlugin for LocalCpuAnalyticsPlugin {
         &self,
         g: &GraphView<'_>,
         k_samples: Option<usize>,
-    ) -> Result<Vec<f32>> {
+    ) -> Result<tg_core::ResultBuffer<f32>> {
         let ws = g.workspace();
         g.dispatch(
             |frag| compute_closeness_or_harmonic_cpu(&frag.csr, k_samples, false),
@@ -225,7 +229,11 @@ impl AnalyticsPlugin for LocalCpuAnalyticsPlugin {
         )
     }
 
-    fn harmonic_centrality(&self, g: &GraphView<'_>, k_samples: Option<usize>) -> Result<Vec<f32>> {
+    fn harmonic_centrality(
+        &self,
+        g: &GraphView<'_>,
+        k_samples: Option<usize>,
+    ) -> Result<tg_core::ResultBuffer<f32>> {
         let ws = g.workspace();
         g.dispatch(
             |frag| compute_closeness_or_harmonic_cpu(&frag.csr, k_samples, true),
@@ -335,7 +343,7 @@ impl AnalyticsPlugin for LocalCpuAnalyticsPlugin {
         g: &GraphView<'_>,
         pairs: &[(u32, u32)],
         metric: LinkPredictionMetric,
-    ) -> Result<Vec<f32>> {
+    ) -> Result<tg_core::ResultBuffer<f32>> {
         g.with_csr("cpu", AnalyticsOp::LinkPrediction.as_str(), |csr| {
             compute_link_prediction_cpu_rayon(csr, pairs, metric)
         })

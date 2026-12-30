@@ -8,7 +8,10 @@ use tg_core::{
 };
 
 /// Compute normalized out-degree (or weighted strength) centrality (`*_cpu_rayon`).
-pub fn compute_degree_centrality_cpu_rayon(graph: &CsrGraph, weighted: bool) -> Result<Vec<f32>> {
+pub fn compute_degree_centrality_cpu_rayon(
+    graph: &CsrGraph,
+    weighted: bool,
+) -> Result<tg_core::ResultBuffer<f32>> {
     let n = graph.num_nodes;
     let mut out = graph.workspace().alloc_filled(n, 0.0)?;
     if n > 1 {
@@ -25,10 +28,12 @@ pub fn compute_degree_centrality_cpu_rayon(graph: &CsrGraph, weighted: bool) -> 
             *score = degree * norm;
         });
     }
-    Ok(out.into_column())
+    out.into_result()
 }
 
-pub fn compute_degree_centrality_ooc_stream(catalog: &DiskGraphCatalog) -> Result<Vec<f32>> {
+pub fn compute_degree_centrality_ooc_stream(
+    catalog: &DiskGraphCatalog,
+) -> Result<tg_core::ResultBuffer<f32>> {
     let n = catalog.num_nodes;
     let mut out = catalog.workspace().alloc_filled(n, 0.)?;
     if n > 1 {
@@ -38,12 +43,12 @@ pub fn compute_degree_centrality_ooc_stream(catalog: &DiskGraphCatalog) -> Resul
             .zip(degrees.par_iter())
             .for_each(|(score, &d)| *score = d as f32 * norm);
     }
-    Ok(out.into_column())
+    out.into_result()
 }
 
 pub(crate) fn compute_weighted_degree_centrality_ooc_stream(
     catalog: &DiskGraphCatalog,
-) -> Result<Vec<f32>> {
+) -> Result<tg_core::ResultBuffer<f32>> {
     let n = catalog.num_nodes;
     let mut scores = catalog.workspace().alloc_filled(n, 0.0)?;
     if n > 1 {
@@ -59,7 +64,7 @@ pub(crate) fn compute_weighted_degree_centrality_ooc_stream(
             Ok(())
         })?;
     }
-    Ok(scores.into_column())
+    scores.into_result()
 }
 
 // ============================================================================
@@ -416,11 +421,11 @@ pub fn compute_closeness_or_harmonic_cpu(
     graph: &CsrGraph,
     k_samples: Option<usize>,
     harmonic: bool,
-) -> Result<Vec<f32>> {
+) -> Result<tg_core::ResultBuffer<f32>> {
     let n = graph.num_nodes;
     let ws = &graph.workspace();
     if n < 2 {
-        return Ok(ws.alloc_filled(n, 0.)?.into_column());
+        return ws.alloc_filled(n, 0.)?.into_result();
     }
     if let Some(0) = k_samples {
         return Err(Error::InvalidArgument(
@@ -469,7 +474,7 @@ pub fn compute_closeness_or_harmonic_cpu(
                 }
                 Ok(())
             })?;
-        return Ok(scores.into_column());
+        return scores.into_result();
     }
 
     let transpose;
@@ -514,9 +519,8 @@ pub fn compute_closeness_or_harmonic_cpu(
             }
         });
     }
-    Ok(ws
-        .collect(stats.iter().map(|stat| stat.score(harmonic, pivots.len())))?
-        .into_column())
+    ws.collect(stats.iter().map(|stat| stat.score(harmonic, pivots.len())))?
+        .into_result()
 }
 
 mod disk;

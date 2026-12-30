@@ -5,7 +5,6 @@ use super::{
     TgEngine, TgGraph, TgImplicitGraph, TgLinkPredictionMetric, TgStatus, ffi_guard,
     resolve_c_engine, resolve_c_lp_metric,
 };
-use crate::columns;
 use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema};
 use std::slice;
 use tg_core::{Error, ResultBuffer};
@@ -315,7 +314,7 @@ pub unsafe extern "C" fn tg_graph_degree_centrality(
         }
         let g = unsafe { &(*graph).inner };
         let scores = g.degree_centrality_on(weighted, resolve_c_engine(engine)?)?;
-        let scores_column = columns::retain(g.resource_budget(), scores)?;
+        let scores_column = scores.into_column()?;
         unsafe {
             scores_column.publish(out_scores, out_scores_schema);
         }
@@ -373,7 +372,7 @@ pub unsafe extern "C" fn tg_graph_closeness_centrality(
         } else {
             g.closeness_centrality_on(k_opt, eng)?
         };
-        let scores_column = columns::retain(g.resource_budget(), scores)?;
+        let scores_column = scores.into_column()?;
         unsafe {
             scores_column.publish(out_scores, out_scores_schema);
         }
@@ -402,7 +401,7 @@ pub unsafe extern "C" fn tg_graph_harmonic_centrality(
             Some(k_samples)
         };
         let scores = g.harmonic_centrality_on(samples, resolve_c_engine(engine)?)?;
-        let scores_column = columns::retain(g.resource_budget(), scores)?;
+        let scores_column = scores.into_column()?;
         unsafe {
             scores_column.publish(out_scores, out_scores_schema);
         }
@@ -469,7 +468,7 @@ pub unsafe extern "C" fn tg_graph_link_prediction(
             s.iter().copied().zip(d.iter().copied()).collect()
         };
         let scores = g.link_prediction_on(&pairs, m, eng)?;
-        let scores_column = columns::retain(g.resource_budget(), scores)?;
+        let scores_column = scores.into_column()?;
         unsafe {
             scores_column.publish(out_scores, out_scores_schema);
         }
@@ -482,6 +481,24 @@ mod tests {
     use super::*;
     use arrow::{array::Float32Array, ffi::from_ffi};
     use tg_core::{CsrGraph, Resource::Host, ResourceBudget};
+
+    #[test]
+    fn degree_grant_survives_arrow_transfer() -> tg_core::Result<()> {
+        let n = 256;
+        let csr = CsrGraph::from_edges(Some(n), &[(0, 1, 1.)], true)?;
+        let base = csr.estimated_heap_bytes();
+        let budget = ResourceBudget::new("degree", [(Host, ((base + 4 * n) * 5).div_ceil(4))]);
+        let g =
+            tg_runtime::Graph::from_csr(csr.retain_import_quota(budget.reserve(&[(Host, base)])?)?);
+        let result = g.degree_centrality_on(false, tg_runtime::Engine::Cpu)?;
+        assert_eq!(budget.usage(Host)?.reserved_bytes, base + 4 * n);
+        let arrow = result.into_arrow();
+        drop(g);
+        assert_eq!(budget.usage(Host)?.reserved_bytes, 4 * n);
+        drop(arrow);
+        assert_eq!(budget.usage(Host)?.reserved_bytes, 0);
+        Ok(())
+    }
 
     #[test]
     fn arrow_owner_outlives_graph_and_schema() -> tg_core::Result<()> {

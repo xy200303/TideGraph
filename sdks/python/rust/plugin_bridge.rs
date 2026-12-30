@@ -221,15 +221,22 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
         }
     }
 
-    fn degree_centrality(&self, g: &GraphView<'_>, weighted: bool) -> tg::Result<Vec<f32>> {
-        Python::with_gil(|py| {
+    fn degree_centrality(
+        &self,
+        g: &GraphView<'_>,
+        weighted: bool,
+    ) -> tg::Result<tg::ResultBuffer<f32>> {
+        let values = Python::with_gil(|py| {
             let handle = self.acquire_prepared_graph(py, g)?;
             self.handler
                 .bind(py)
                 .call_method1("degree_centrality", (handle, weighted))
                 .and_then(|v| v.extract::<Vec<f32>>())
                 .map_err(|e| self.map_py_err(AnalyticsOp::DegreeCentrality, e))
-        })
+        })?;
+        g.resource_budget()
+            .reserve_output::<f32>(values.capacity())?
+            .into_buffer(values)
     }
 
     fn eigenvector_centrality(

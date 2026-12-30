@@ -196,7 +196,7 @@ pub(crate) fn compute_closeness_or_harmonic_ooc_stream(
     ws: &Workspace,
     k: Option<usize>,
     harmonic: bool,
-) -> Result<Vec<f32>> {
+) -> Result<tg_core::ResultBuffer<f32>> {
     ws.check_cancelled()?;
     let n = catalog.num_nodes;
     if k == Some(0) {
@@ -205,7 +205,7 @@ pub(crate) fn compute_closeness_or_harmonic_ooc_stream(
         ));
     }
     if n < 2 {
-        return Ok(ws.alloc_filled(n, 0.)?.into_column());
+        return ws.alloc_filled(n, 0.)?.into_result();
     }
     let pivots = select_pivot_samples_in_workspace(ws, n, k.unwrap_or(n).min(n))?;
     let sampled = pivots.len() < n;
@@ -219,7 +219,6 @@ pub(crate) fn compute_closeness_or_harmonic_ooc_stream(
         }
     }
     let count = if sampled { pivots.len() } else { n - 1 };
-    Ok(ws
-        .collect(stats.iter().map(|s| s.score(harmonic, count)))?
-        .into_column())
+    ws.collect(stats.iter().map(|s| s.score(harmonic, count)))?
+        .into_result()
 }

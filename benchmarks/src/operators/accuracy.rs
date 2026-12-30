@@ -23,9 +23,9 @@ struct SpectralSuiteDump {
     num_nodes: usize,
     ppr_seeds: Vec<u32>,
     // CPU & Out-of-Core CPU
-    deg_unweighted_cpu: Vec<f32>,
-    deg_weighted_cpu: Vec<f32>,
-    deg_unweighted_ooc: Vec<f32>,
+    deg_unweighted_cpu: tg::ResultBuffer<f32>,
+    deg_weighted_cpu: tg::ResultBuffer<f32>,
+    deg_unweighted_ooc: tg::ResultBuffer<f32>,
     pagerank_cpu: Vec<f32>,
     pagerank_ooc: Vec<f32>,
     ppr_cpu: Vec<f32>,
@@ -52,8 +52,8 @@ struct SpectralSuiteDump {
     hits_hubs_gpu_ooc: Option<Vec<f32>>,
     hits_auth_gpu_ooc: Option<Vec<f32>>,
     // Distributed Track (3-worker TCP `tidegraphd` InMemory, Direct GraphAr, & Checkpoint Resume)
-    deg_unweighted_dist: Vec<f32>,
-    deg_weighted_dist: Vec<f32>,
+    deg_unweighted_dist: tg::ResultBuffer<f32>,
+    deg_weighted_dist: tg::ResultBuffer<f32>,
     pagerank_dist: Vec<f32>,
     pagerank_dist_graphar: Vec<f32>,
     pagerank_dist_ckpt_resumed: Vec<f32>,
@@ -65,8 +65,8 @@ struct SpectralSuiteDump {
     // Undirected graph exact Brandes, Closeness, Harmonic
     undir_edges: Vec<(u32, u32, f32)>,
     betweenness_exact_cpu: Vec<f32>,
-    closeness_exact_cpu: Vec<f32>,
-    harmonic_exact_cpu: Vec<f32>,
+    closeness_exact_cpu: tg::ResultBuffer<f32>,
+    harmonic_exact_cpu: tg::ResultBuffer<f32>,
     // Sampled Brandes convergence curve (`k_samples` -> `(elapsed_ms, scores)`)
     sampled_brandes: Vec<SampledBrandesPoint>,
 }

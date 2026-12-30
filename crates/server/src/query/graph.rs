@@ -616,7 +616,10 @@ pub(crate) fn run_query_on_graph(
                 let sub_scores = sub
                     .link_prediction_on(&sub_pairs, metric, engine)
                     .map_err(tg_err_to_status)?;
-                let mut full_scores = vec![0.0_f32; pair_tuples.len()];
+                let mut full_scores = g
+                    .resource_budget()
+                    .allocate_output::<f32>(pair_tuples.len())
+                    .map_err(tg_err_to_status)?;
                 for (idx, sc) in valid_indices.into_iter().zip(sub_scores) {
                     full_scores[idx] = sc;
                 }
@@ -642,7 +645,7 @@ pub(crate) fn run_query_on_graph(
                 vec![
                     Arc::new(UInt32Array::from(srcs)),
                     Arc::new(UInt32Array::from(dsts)),
-                    Arc::new(Float32Array::from(scores)),
+                    Arc::new(scores.into_arrow()),
                 ],
             )
             .map_err(|e| Status::internal(format!("RecordBatch construction failed: {}", e)))

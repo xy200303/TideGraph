@@ -123,7 +123,11 @@ impl AnalyticsPlugin for DistributedClusterPlugin {
         }
     }
 
-    fn degree_centrality(&self, g: &GraphView<'_>, weighted: bool) -> Result<Vec<f32>> {
+    fn degree_centrality(
+        &self,
+        g: &GraphView<'_>,
+        weighted: bool,
+    ) -> Result<tg_core::ResultBuffer<f32>> {
         self.run_degree_centrality(g, weighted)
     }
 
