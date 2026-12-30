@@ -9,18 +9,17 @@ use tg_core::{
 fn all_methods_survive_eviction_without_upload_or_reencoding() -> Result<()> {
     const CHILD: &str = "TG_TEST_TOPK_SPILL";
     if std::env::var_os(CHILD).is_none() {
+        let exact = exact_test_path!(all_methods_survive_eviction_without_upload_or_reencoding);
         let output = std::process::Command::new(std::env::current_exe()?)
-            .args([
-                "--exact",
-                "topk::tests::spill::all_methods_survive_eviction_without_upload_or_reencoding",
-                "--nocapture",
-            ])
+            .args(["--exact", &exact, "--nocapture"])
             .env(CHILD, "1")
             .output()?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
-            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-            "spill child: {} {}",
-            String::from_utf8_lossy(&output.stdout),
+            output.status.success()
+                && stdout.contains("running 1 test")
+                && stdout.contains("1 passed"),
+            "spill child ({exact}): {stdout} {}",
             String::from_utf8_lossy(&output.stderr)
         );
         eprint!("{}", String::from_utf8_lossy(&output.stderr));
