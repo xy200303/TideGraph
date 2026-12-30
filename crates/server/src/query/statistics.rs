@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use tg_runtime::{Engine, ErgmFitOpts, ErgmGofOpts, Graph};
 use tonic::Status;
 
-const VERSION: u16 = 1;
+use crate::flight::statistics::STATISTICS_VERSION;
 const ORDER: &str = "graph_node_id";
 
 #[derive(Deserialize)]
@@ -36,9 +36,9 @@ enum Operation {
 fn parse<T: serde::de::DeserializeOwned>(spec: serde_json::Value) -> Result<Spec<T>, Status> {
     let spec: Spec<T> = serde_json::from_value(spec)
         .map_err(|e| Status::invalid_argument(format!("invalid ERGM spec: {e}")))?;
-    if spec.version != VERSION || spec.covariate_order != ORDER {
+    if spec.version != STATISTICS_VERSION || spec.covariate_order != ORDER {
         return Err(Status::invalid_argument(
-            "ERGM requires spec.version=1 and covariate_order=graph_node_id",
+            "ERGM requires the supported statistics spec and covariate_order=graph_node_id",
         ));
     }
     if spec
@@ -135,7 +135,10 @@ impl Request {
         }
         let mut meta = HashMap::from([
             ("observation_id".into(), observation),
-            ("statistics_version".to_owned(), VERSION.to_string()),
+            (
+                "statistics_version".to_owned(),
+                STATISTICS_VERSION.to_string(),
+            ),
             ("covariate_order".to_owned(), ORDER.to_owned()),
             ("applied_seq".to_owned(), applied_seq.to_string()),
             ("graph_num_nodes".to_owned(), graph.num_nodes().to_string()),

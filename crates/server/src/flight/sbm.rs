@@ -19,7 +19,7 @@ use tg_core::{CancellationToken, ResourceBudget, ResultBuffer, artifact::Fingerp
 use tg_runtime::{Graph, SbmFitOptions, SbmFitResult, SbmMethod};
 use tonic::{Status, Streaming};
 
-const VERSION: u16 = 1;
+use crate::flight::statistics::STATISTICS_VERSION;
 const INPUT_ROWS: usize = 65_536;
 const OUTPUT_ROWS: usize = 16_384;
 
@@ -37,13 +37,13 @@ pub(super) fn check_ticket(raw: &[u8]) -> Result<(), Status> {
     let ticket: Ticket = serde_json::from_slice(raw)
         .map_err(|e| Status::invalid_argument(format!("invalid snapshot ticket: {e}")))?;
     if ticket.op != "sbm_snapshot"
-        || ticket.version != VERSION
+        || ticket.version != STATISTICS_VERSION
         || ticket.graph.is_empty()
         || ticket.graph.trim() != ticket.graph
         || ticket.min_required_seq < 0
     {
         return Err(Status::invalid_argument(
-            "expected sbm_snapshot v1 and a valid graph and watermark",
+            "expected sbm_snapshot and a valid graph and watermark",
         ));
     }
     Ok(())
@@ -125,7 +125,7 @@ impl Fit {
                 "not authorized for requested space",
             ));
         }
-        if fit.version != VERSION
+        if fit.version != STATISTICS_VERSION
             || fit.op != "sbm_fit"
             || fit.group_count == 0
             || fit.graph.is_empty()
@@ -133,7 +133,7 @@ impl Fit {
             || fit.snapshot_id.len() != 64
             || !fit.snapshot_id.bytes().all(|b| b.is_ascii_hexdigit())
         {
-            return Err(Status::invalid_argument("invalid SBM v1 request"));
+            return Err(Status::invalid_argument("invalid SBM request"));
         }
         Ok(fit)
     }
@@ -304,7 +304,7 @@ fn output(
     request: Fit,
 ) -> Result<BoxFlightStream<FlightData>, Status> {
     let metadata = HashMap::from([
-        ("statistics_version".into(), VERSION.to_string()),
+        ("statistics_version".into(), STATISTICS_VERSION.to_string()),
         ("op".into(), "sbm_fit".into()),
         ("graph".into(), request.graph),
         ("snapshot_id".into(), request.snapshot_id),

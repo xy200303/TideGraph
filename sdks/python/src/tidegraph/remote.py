@@ -19,6 +19,9 @@ if TYPE_CHECKING:
     from tidegraph._engine import EngineName
 
 
+_STATISTICS_VERSION = 1
+
+
 def _reader_batches(reader: Any, expected_rows: int) -> Iterator[Any]:
     """Keep the last nonempty page until EOF so close-on-error cannot commit a prefix."""
     remaining = expected_rows
@@ -276,7 +279,12 @@ class RemoteClient:
     def sbm_snapshot(self, graph: str, *, min_required_seq: int = 0) -> SbmSnapshot:
         """Obtain an immutable content identifier before aligning labels."""
         cmd = json.dumps(
-            dict(op="sbm_snapshot", version=1, graph=graph, min_required_seq=min_required_seq)
+            dict(
+                op="sbm_snapshot",
+                version=_STATISTICS_VERSION,
+                graph=graph,
+                min_required_seq=min_required_seq,
+            )
         ).encode()
         reader = self._client.do_get(self._flight.Ticket(cmd), self._options())
         pa = self._pa
@@ -361,7 +369,7 @@ class RemoteClient:
         cmd = json.dumps(
             dict(
                 op="sbm_fit",
-                version=1,
+                version=_STATISTICS_VERSION,
                 graph=snapshot.graph,
                 num_nodes=snapshot.num_nodes,
                 applied_seq=snapshot.applied_seq,
@@ -448,7 +456,7 @@ def _read_fit(
     meta: dict[bytes, bytes] = reader.schema.metadata or {}
     expected = dict(
         op="sbm_fit",
-        statistics_version="1",
+        statistics_version=str(_STATISTICS_VERSION),
         graph=snapshot.graph,
         snapshot_id=snapshot.snapshot_id,
         num_nodes=str(snapshot.num_nodes),

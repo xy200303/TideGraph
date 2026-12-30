@@ -28,7 +28,7 @@ type SBMSnapshot struct {
 
 // SBMSnapshot describes the current immutable graph for a later SBMFit call.
 func (c *Client) SBMSnapshot(ctx context.Context, graph string, minRequiredSeq int64) (SBMSnapshot, error) {
-	ticket, err := json.Marshal(map[string]any{"op": "sbm_snapshot", "version": 1, "graph": graph, "min_required_seq": minRequiredSeq})
+	ticket, err := json.Marshal(map[string]any{"op": "sbm_snapshot", "version": statisticsVersion, "graph": graph, "min_required_seq": minRequiredSeq})
 	if err != nil {
 		return SBMSnapshot{}, err
 	}
@@ -92,7 +92,7 @@ func (c *Client) sbmFit(ctx context.Context, snapshot SBMSnapshot, labels []uint
 		return SBMFitResult{}, ErrInvalidConfig
 	}
 	cmd, err := json.Marshal(map[string]any{
-		"op": "sbm_fit", "version": 1, "graph": snapshot.Graph, "applied_seq": snapshot.AppliedSeq,
+		"op": "sbm_fit", "version": statisticsVersion, "graph": snapshot.Graph, "applied_seq": snapshot.AppliedSeq,
 		"snapshot_id": snapshot.SnapshotID, "num_nodes": snapshot.NumNodes, "group_count": groups,
 		"method": method, "engine": engine,
 	})
@@ -162,7 +162,7 @@ func writeSBMPage(writer *flight.Writer, schema *arrow.Schema, start int, labels
 func readSBM(reader *flight.Reader, snapshot SBMSnapshot, groups uint32, method string, visit func(arrow.Record) error) (SBMFitResult, error) {
 	meta := reader.Schema().Metadata().ToMap()
 	for key, expected := range map[string]string{
-		"op": "sbm_fit", "statistics_version": "1", "snapshot_id": snapshot.SnapshotID,
+		"op": "sbm_fit", "statistics_version": strconv.Itoa(statisticsVersion), "snapshot_id": snapshot.SnapshotID,
 		"graph": snapshot.Graph, "num_nodes": strconv.FormatUint(snapshot.NumNodes, 10),
 		"applied_seq": strconv.FormatInt(snapshot.AppliedSeq, 10), "group_count": strconv.FormatUint(uint64(groups), 10),
 	} {

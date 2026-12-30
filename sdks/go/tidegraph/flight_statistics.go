@@ -14,10 +14,12 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/flight"
 )
 
+const statisticsVersion = 1
+
 // A fitted covariance is row-major in term order. Keep the protocol version
 // in spec so a legacy server cannot silently ignore it and drop this column.
 func (c *Client) queryERGM(ctx context.Context, spaceID, op string, opts any, mask []byte, engine string) (*flight.Reader, error) {
-	spec := map[string]any{"version": 1, "covariate_order": "graph_node_id", "options": opts}
+	spec := map[string]any{"version": statisticsVersion, "covariate_order": "graph_node_id", "options": opts}
 	ticket := map[string]any{"graph": spaceID, "op": op, "spec": spec}
 	if gof, ok := opts.(ERGMGofOptions); ok && gof.ExpectedObservation != "" {
 		spec["expected_observation"] = gof.ExpectedObservation
@@ -86,7 +88,7 @@ func (m *ergmMeta) number(key string) float64 {
 	return n
 }
 func (m *ergmMeta) observation(op string, masked bool) (*ERGMObservation, int) {
-	if m.text("statistics_version") != "1" || m.text("covariate_order") != "graph_node_id" || m.text("op") != op {
+	if m.text("statistics_version") != strconv.Itoa(statisticsVersion) || m.text("covariate_order") != "graph_node_id" || m.text("op") != op {
 		m.invalid("contract")
 	}
 	seq, e := strconv.ParseInt(m.text("applied_seq"), 10, 64)
