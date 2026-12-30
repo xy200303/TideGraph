@@ -292,10 +292,18 @@ impl BackendRegistry {
         self.snapshot().generation(name).is_some()
     }
     pub fn known_engine_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = ["auto", "cpu", "cpu_simd", "cpu_roaring", "gpu"]
-            .into_iter()
-            .map(str::to_string)
-            .collect();
+        let mut names: Vec<String> = [
+            super::Engine::Auto,
+            super::Engine::Cpu,
+            super::Engine::CpuSimd,
+            super::Engine::CpuRoaring,
+            super::Engine::Gpu,
+            super::Engine::GpuCuda,
+            super::Engine::GpuWgpu,
+        ]
+        .into_iter()
+        .map(|e| e.as_str().to_owned())
+        .collect();
         names.extend(self.snapshot().0.keys().cloned());
         names.sort();
         names.dedup();

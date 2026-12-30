@@ -108,27 +108,11 @@ impl AnalyticsPlugin for LocalCpuAnalyticsPlugin {
                 Support::Partial("Boruvka scans chunks, Kruskal requires a budgeted resident CSR")
             }
             DegreeCentrality
-            | EigenvectorCentrality
-            | KatzCentrality
-            | PageRank
-            | Ppr
             | ImplicitPpr
-            | Hits
             | BetweennessCentrality
             | ClosenessCentrality
             | HarmonicCentrality
-            | Bfs
-            | Sssp
-            | BellmanFord
-            | Wcc
-            | ContextSubgraph
-            | CausalSubgraph
-            | SbmFit
-            | Toposort
-            | Lpa
-            | KCore
-            | Triangles
-            | ClusteringCoefficient => Support::Full,
+            | BellmanFord => Support::Full,
             Propagate => Support::Partial(
                 "undirected propagation on directed inputs requires a budgeted CSR",
             ),
@@ -137,6 +121,8 @@ impl AnalyticsPlugin for LocalCpuAnalyticsPlugin {
             | KTruss | LinkPrediction | ErgmFit | ErgmSimulate | ErgmGof => Support::Partial(
                 "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
             ),
+            _ if self.implementations().iter().any(|k| k.provides(op)) => Support::Full,
+            _ => Support::None("no CPU implementation"),
         }
     }
 

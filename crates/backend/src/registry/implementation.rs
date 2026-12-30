@@ -6,6 +6,35 @@ use std::sync::Arc;
 use tg_core::Result;
 use tg_model::{BackendCache, BackingKind};
 
+impl crate::Implementation {
+    /// Inventory only. A batch entry does not authorize a whole-column call.
+    pub fn provides(&self, op: AnalyticsOp) -> bool {
+        use AnalyticsOp::*;
+        match self {
+            Self::Bfs(_) => op == Bfs,
+            Self::Wcc(_) => op == Wcc,
+            Self::Mst(_) => op == Mst,
+            Self::PageRank(k) => {
+                op == PageRank
+                    || (op == Ppr
+                        && matches!(
+                            k.entry,
+                            crate::PageRankEntry::Csc(_) | crate::PageRankEntry::Chunks(_)
+                        ))
+            }
+            Self::Sbm(_) => op == SbmFit,
+            Self::Ergm(k) => op == k.op,
+            Self::ContextSubgraph(_) => op == ContextSubgraph,
+            Self::CausalSubgraph(_) => op == CausalSubgraph,
+            Self::Eigenvector(_) => op == EigenvectorCentrality,
+            Self::Katz(_) => op == KatzCentrality,
+            Self::Hits(_) => op == Hits,
+            Self::Traversal(k) => op == k.kind().operation(),
+            Self::Community(k) => k.kind().matches_operation(op),
+        }
+    }
+}
+
 impl BackendRegistry {
     /// A whole-column plugin cannot satisfy an ordered cursor. A native
     /// registration must match the graph even for a whole-column request.
@@ -106,9 +135,6 @@ impl BackendRegistry {
             entries,
             Some(cache),
             |plugin, implementations| {
-                if let Some(reason) = plugin.supports(op, backing).unsupported_reason() {
-                    return Err(reason);
-                }
                 let mut native = false;
                 for implementation in implementations {
                     if let Implementation::PageRank(kernel) = implementation {
@@ -125,7 +151,10 @@ impl BackendRegistry {
                 if native {
                     Err("no full-column rank kernel for this input")
                 } else {
-                    Ok(None)
+                    plugin
+                        .supports(op, backing)
+                        .unsupported_reason()
+                        .map_or(Ok(None), Err)
                 }
             },
         )
@@ -225,9 +254,6 @@ impl BackendRegistry {
             view.num_edges(),
             Some(view.cache),
             |plugin, entries| {
-                if let Some(reason) = plugin.supports(op, backing).unsupported_reason() {
-                    return Err(reason);
-                }
                 let mut native = false;
                 for (matches, kernel) in entries.iter().filter_map(&select) {
                     if matches {
@@ -235,7 +261,14 @@ impl BackendRegistry {
                     }
                     native = true;
                 }
-                if native { Err(missing) } else { Ok(None) }
+                if native {
+                    Err(missing)
+                } else {
+                    plugin
+                        .supports(op, backing)
+                        .unsupported_reason()
+                        .map_or(Ok(None), Err)
+                }
             },
         )?;
         Ok((owner, entry))
