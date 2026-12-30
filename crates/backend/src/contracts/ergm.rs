@@ -1,7 +1,7 @@
 //! Typed ERGM execution contracts for parameter fitting, simulation, and goodness-of-fit.
 use crate::{
-    AnalyticsOp, ERGM_CONTRACT_VERSION, ErgmFitOpts, ErgmFitResult, ErgmGofOpts, ErgmGofResult,
-    ErgmMethod, ErgmSimulateOpts, Implementation,
+    AnalyticsOp, ErgmFitOpts, ErgmFitResult, ErgmGofOpts, ErgmGofResult, ErgmMethod,
+    ErgmSimulateOpts, Implementation,
 };
 use tg_core::{CsrGraph, Result, Workspace};
 
@@ -25,7 +25,6 @@ impl ErgmEntry {
 
 #[derive(Clone, Copy)]
 pub struct ErgmKernel {
-    pub contract_version: u16,
     pub name: &'static str,
     pub op: AnalyticsOp,
     pub method: Option<ErgmMethod>,
@@ -47,10 +46,7 @@ pub(crate) fn ergm_kernel(
             continue;
         }
         native_for_op = true;
-        if kernel.contract_version == ERGM_CONTRACT_VERSION
-            && kernel.method == method
-            && kernel.entry.matches_operation(op, method)
-        {
+        if kernel.method == method && kernel.entry.matches_operation(op, method) {
             if found.is_some() {
                 return Err("ambiguous ERGM registration");
             }
@@ -59,7 +55,7 @@ pub(crate) fn ergm_kernel(
     }
     match (found, native_for_op) {
         (Some(kernel), _) => Ok(Some(kernel)),
-        (None, true) => Err("no ERGM kernel for this model version, operation and method"),
+        (None, true) => Err("no ERGM kernel for this operation and method"),
         (None, false) => Ok(None),
     }
 }

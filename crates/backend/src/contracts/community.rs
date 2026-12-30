@@ -5,8 +5,6 @@ use crate::{AnalyticsOp, symmetric::Rows, triangles::Dag, triangles::Intersectio
 use std::sync::atomic::AtomicU64;
 use tg_core::{CsrGraph, IncomingCscIndex, Result, Workspace};
 
-pub const CONTRACT_VERSION: u16 = 2;
-
 /// Workspace inputs for Batagelj-Zaversnik resident CSR K-core peeling.
 /// `degrees` starts zeroed (`len == N`), `seen` starts filled with `u32::MAX` (`len == N`),
 /// and degree buckets are dynamically allocated from `workspace` once the deduplicated
@@ -82,7 +80,6 @@ pub enum Entry {
 #[derive(Clone, Copy)]
 pub struct Kernel {
     pub name: &'static str,
-    pub contract_version: u16,
     pub entry: Entry,
 }
 

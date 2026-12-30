@@ -3,15 +3,11 @@
 use super::{components, disk, shortest};
 use tg_backend::{
     Implementation,
-    traversal::{CONTRACT_VERSION, Entry, Kernel},
+    traversal::{Entry, Kernel},
 };
 
 const fn kernel(name: &'static str, entry: Entry) -> Implementation {
-    Implementation::Traversal(Kernel {
-        name,
-        entry,
-        contract_version: CONTRACT_VERSION,
-    })
+    Implementation::Traversal(Kernel { name, entry })
 }
 
 pub(crate) const DIJKSTRA: Implementation =

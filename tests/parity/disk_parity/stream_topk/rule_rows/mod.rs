@@ -384,7 +384,7 @@ fn stream_rejects_conflicts_and_missing_capabilities_before_writing() -> Result<
 }
 
 #[test]
-fn interrupted_rule_keeps_only_complete_tiles_and_isolates_kernel_versions() -> Result<()> {
+fn rule_resume_keeps_complete_tiles_and_isolates_implementations() -> Result<()> {
     struct Interrupt(&'static str);
     static PREPARES: AtomicUsize = AtomicUsize::new(0);
     static CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -433,7 +433,7 @@ fn interrupted_rule_keeps_only_complete_tiles_and_isolates_kernel_versions() -> 
             })
         }
     }
-    let owner = tg::register_kernel_plugin(Arc::new(Interrupt("audit/v1")))?;
+    let owner = tg::register_kernel_plugin(Arc::new(Interrupt("audit_scalar")))?;
     let root = Temp::new("rule-interrupt")?;
     let budget = budget();
     let planner = ExecutionPlanner::new(budget.clone());
@@ -468,7 +468,7 @@ fn interrupted_rule_keeps_only_complete_tiles_and_isolates_kernel_versions() -> 
     compare_rows(&restored.graph, &reference)?;
     let next = tg::global_registry().replace(
         &owner,
-        tg::BackendPlugins::kernel(Arc::new(Interrupt("audit/v2"))),
+        tg::BackendPlugins::kernel(Arc::new(Interrupt("audit_vector"))),
     )?;
     let fresh = run("fresh")?;
     assert_eq!(fresh.checkpoint_hits, 0);

@@ -3,8 +3,6 @@ use crate::AnalyticsOp;
 use std::cmp::Ordering;
 use tg_core::{CsrGraph, Result, Workspace, catalog::SelectedRows};
 
-pub const CONTRACT_VERSION: u16 = 2;
-
 #[derive(Clone, Copy)]
 pub struct Distance {
     pub cost: f32,
@@ -66,7 +64,6 @@ pub enum Entry {
 #[derive(Clone, Copy)]
 pub struct Kernel {
     pub name: &'static str,
-    pub contract_version: u16,
     pub entry: Entry,
 }
 

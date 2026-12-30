@@ -9,8 +9,6 @@ use tg_core::{
 };
 use tg_model::BackingKind;
 
-pub const PAGERANK_CONTRACT_VERSION: u16 = 3;
-
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct PageRankParams {
     pub alpha: f32,
@@ -117,7 +115,6 @@ pub enum PageRankEntry {
 
 #[derive(Clone, Copy)]
 pub struct PageRankKernel {
-    pub contract_version: u16,
     pub name: &'static str,
     pub entry: PageRankEntry,
 }
@@ -131,27 +128,26 @@ pub fn pagerank_kernel(
         let Implementation::PageRank(kernel) = implementation else {
             return None;
         };
-        (kernel.contract_version == PAGERANK_CONTRACT_VERSION
-            && matches!(
-                (backing, storage, kernel.entry),
-                (
-                    BackingKind::InMemory,
-                    PageRankStorage::Resident,
-                    PageRankEntry::Csr(_)
-                ) | (
-                    BackingKind::DiskScanned,
-                    PageRankStorage::Resident,
-                    PageRankEntry::Chunks(_)
-                ) | (
-                    BackingKind::DiskScanned,
-                    PageRankStorage::PagedScores,
-                    PageRankEntry::PagedScores(_)
-                ) | (
-                    BackingKind::DiskScanned,
-                    PageRankStorage::Paged,
-                    PageRankEntry::Paged(_)
-                )
-            ))
+        matches!(
+            (backing, storage, kernel.entry),
+            (
+                BackingKind::InMemory,
+                PageRankStorage::Resident,
+                PageRankEntry::Csr(_)
+            ) | (
+                BackingKind::DiskScanned,
+                PageRankStorage::Resident,
+                PageRankEntry::Chunks(_)
+            ) | (
+                BackingKind::DiskScanned,
+                PageRankStorage::PagedScores,
+                PageRankEntry::PagedScores(_)
+            ) | (
+                BackingKind::DiskScanned,
+                PageRankStorage::Paged,
+                PageRankEntry::Paged(_)
+            )
+        )
         .then_some(*kernel)
     })
 }

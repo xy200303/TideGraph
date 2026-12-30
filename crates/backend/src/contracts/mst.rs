@@ -5,11 +5,9 @@ use serde::Serialize;
 use tg_core::{CsrGraph, DiskGraphCatalog, Error, Result, ResultBuffer, WorkspaceLease};
 use tg_model::BackingKind;
 
+/// Solvers project each non-loop edge independently and return edges ordered
+/// by f32::total_cmp, then by canonical endpoints.
 pub type ForestEdge = (u32, u32, f32);
-
-/// v3 transfers the admitted scratch to the implementation and requires the invoked solver to report its own identity. It projects every stored edge independently, ignores loops, and orders
-/// by f32::total_cmp and then canonical endpoints. Solvers return that order.
-pub const MST_CONTRACT_VERSION: u16 = 3;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -63,7 +61,6 @@ pub enum MstEntry {
 
 #[derive(Clone, Copy)]
 pub struct MstKernel {
-    pub contract_version: u16,
     pub algorithm: MstAlgorithm,
     pub name: &'static str,
     pub entry: MstEntry,
@@ -79,10 +76,7 @@ pub fn mst_kernel(
     let mut conversion = None;
     for implementation in implementations {
         match implementation {
-            Implementation::Mst(kernel)
-                if kernel.algorithm == algorithm
-                    && kernel.contract_version == MST_CONTRACT_VERSION =>
-            {
+            Implementation::Mst(kernel) if kernel.algorithm == algorithm => {
                 match (backing, kernel.entry) {
                     (BackingKind::InMemory, MstEntry::Csr(_))
                     | (BackingKind::DiskScanned, MstEntry::Chunks(_)) => return Some(*kernel),

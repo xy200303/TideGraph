@@ -194,7 +194,7 @@ func TestBFSBatchesCache(t *testing.T) {
 			return nil
 		})
 		if err != nil || result.Work.ChunksRead != tc.reads || result.Work.ChunkCacheHits != 5-tc.reads ||
-			result.Plan.ContractVersion != 4 || result.Plan.EdgePageEntries != nil || result.Work.PagesRead != tc.reads || result.Work.EdgesScanned != 4 {
+			result.Plan.EdgePageEntries != nil || result.Work.PagesRead != tc.reads || result.Work.EdgesScanned != 4 {
 			t.Fatalf("cache got %+v, %v", result, err)
 		}
 	}

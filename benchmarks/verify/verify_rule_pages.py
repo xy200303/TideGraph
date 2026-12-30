@@ -22,7 +22,7 @@ def verify(result):
     case, plan, observed = result["case"], result["plan"], result["observed"]
     tiles = ROWS // BLOCK
     require(case in CASES and result["debug_assertions"] is False, "unknown or debug case")
-    require(plan["kernel"] == "cpu_simd:rule_blocks_cpu_rayon/v1"
+    require(plan["kernel"] in ("cpu_simd:rule_blocks_cpu_rayon", "cpu_simd:rule_blocks_cpu_rayon/v1")
             and plan["cluster"] is None and plan["partition_workers"] == 1,
             "unexpected execution path")
     require(plan["num_nodes"] == ROWS and plan["tile_nodes"] == BLOCK

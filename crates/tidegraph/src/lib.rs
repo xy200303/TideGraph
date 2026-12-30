@@ -13,30 +13,26 @@
 /// Version of the linked Rust engine, independent of the consumer package.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub use tg_backend::bfs::BFS_CONTRACT_VERSION;
-pub use tg_backend::mst::MST_CONTRACT_VERSION;
-pub use tg_backend::pagerank::PAGERANK_CONTRACT_VERSION;
 pub use tg_backend::{
     AnalyticsOp, AnalyticsPlugin, BackendInfo, BackendPlugins, BackendRegistration,
     BackendRegistry, BackendTier, BellmanFordResult, BetweennessStats, BfsEntry, BfsKernel,
     BfsWork, BinaryOp, BipartiteShardView, CandidateBlocking, CausalEntry, ColoringResult,
-    CommunityResult, CompiledExpr, ContextEntry, ERGM_CONTRACT_VERSION, EdgeDirectionMode,
-    EdgeFeatureTable, EdgeKernelSpec, Engine, EngineSource, EntityAllReduceHook, ErgmEntry,
-    ErgmFitOpts, ErgmFitResult, ErgmGofBin, ErgmGofOpts, ErgmGofResult, ErgmKernel, ErgmMethod,
+    CommunityResult, CompiledExpr, ContextEntry, EdgeDirectionMode, EdgeFeatureTable,
+    EdgeKernelSpec, Engine, EngineSource, EntityAllReduceHook, ErgmEntry, ErgmFitOpts,
+    ErgmFitResult, ErgmGofBin, ErgmGofOpts, ErgmGofResult, ErgmKernel, ErgmMethod,
     ErgmSimulateOpts, ErgmTerm, ErgmTermEstimate, EvalContext, ForestEdge, HitsResult,
     Implementation, ImplicitFeatureMap, ImplicitPprResult, ImplicitPprStats, KTrussResult,
     KernelExpr, KernelOp, KernelPlugin, LinkPredictionMetric, MatchingResult, MaxFlowResult,
     MstAlgorithm, MstEntry, MstKernel, MstRun, NeighborCandidate, NodeFeatureTable, NodeSide,
     OpPrecision, OpaqueDeviceShard, PageRankResult, PartitionShardView, PropagateDirection,
     PropagateReduceOp, PropagateResult, PropagateSpec, QualityObjective, RegistrySnapshot,
-    SBM_CONTRACT_VERSION, SbmEntry, SbmEstimates, SbmKernel, SbmMembership, SbmMethod, SbmPair,
-    SbmUnavailable, ShardComputePlugin, ShardPullMode, ShardPullOutput, ShortestPath,
-    SimilarityMode, SubgraphEntry, SubgraphView, Support, SymShardView, TopKHeapWorkspace,
-    TopKInput, TopKLayout, TopKReceipt, TopKRequest, TriangleResult, TrussEdge, UNREACHABLE_HOP,
-    UnaryOp, VectorPrecision, compact_labels_inplace, current_engine, pop_scoped_engine,
-    push_scoped_engine, register_analytics_plugin, register_kernel_plugin, register_shard_plugin,
-    reset_engine, resolve_engine, set_engine, set_engine_by_name, top_k_range, unregister_plugin,
-    with_engine,
+    SbmEntry, SbmEstimates, SbmKernel, SbmMembership, SbmMethod, SbmPair, SbmUnavailable,
+    ShardComputePlugin, ShardPullMode, ShardPullOutput, ShortestPath, SimilarityMode,
+    SubgraphEntry, SubgraphView, Support, SymShardView, TopKHeapWorkspace, TopKInput, TopKLayout,
+    TopKReceipt, TopKRequest, TriangleResult, TrussEdge, UNREACHABLE_HOP, UnaryOp, VectorPrecision,
+    compact_labels_inplace, current_engine, pop_scoped_engine, push_scoped_engine,
+    register_analytics_plugin, register_kernel_plugin, register_shard_plugin, reset_engine,
+    resolve_engine, set_engine, set_engine_by_name, top_k_range, unregister_plugin, with_engine,
 };
 pub use tg_backend::{
     EdgeTile, MapEdgesEntry, RULE_IR_VERSION, RuleBlockEntry, RuleBlockKernel, RuleBlockPair,

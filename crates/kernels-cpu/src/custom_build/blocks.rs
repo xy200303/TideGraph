@@ -8,7 +8,7 @@ use tg_backend::{
 use tg_core::{Error, Result};
 
 pub(crate) const ENTRY: RuleBlockEntry = RuleBlockEntry {
-    identity: "rule_blocks_cpu_rayon/v1",
+    identity: "rule_blocks_cpu_rayon",
     index: index_cpu_rayon,
     prepare: prepare_cpu_rayon,
 };

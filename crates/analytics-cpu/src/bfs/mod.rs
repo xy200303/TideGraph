@@ -6,11 +6,10 @@ mod ordered;
 mod tests;
 
 pub(super) use tg_backend::UNREACHABLE_HOP;
-use tg_backend::{BfsEntry, BfsKernel, Implementation, bfs::BFS_CONTRACT_VERSION};
+use tg_backend::{BfsEntry, BfsKernel, Implementation};
 use tg_core::{Result, workspace::PAGE_NODES};
 
 pub(super) const RESIDENT: Implementation = Implementation::Bfs(BfsKernel {
-    contract_version: BFS_CONTRACT_VERSION,
     name: "bfs_ordered_cpu",
     entry: BfsEntry::Csr {
         ordered: ordered::bfs_ordered_cpu,
@@ -20,7 +19,6 @@ pub(super) const RESIDENT: Implementation = Implementation::Bfs(BfsKernel {
 });
 
 pub(super) const CHUNKS: Implementation = Implementation::Bfs(BfsKernel {
-    contract_version: BFS_CONTRACT_VERSION,
     name: "bfs_ordered_ooc_on_demand",
     entry: BfsEntry::Chunks {
         flat: ordered::bfs_flat_ooc_on_demand,

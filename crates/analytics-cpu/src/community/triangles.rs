@@ -5,20 +5,18 @@ use rayon::prelude::*;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use tg_backend::{
     Implementation,
-    community::{CONTRACT_VERSION, Entry, Kernel},
+    community::{Entry, Kernel},
     triangles::{Dag, Intersection},
 };
 use tg_core::Result;
 
 pub(crate) const TRIANGLES_CSR: Implementation = Implementation::Community(Kernel {
     name: "triangles_cpu_rayon",
-    contract_version: CONTRACT_VERSION,
     entry: Entry::TrianglesCsr(triangles_cpu_rayon),
 });
 
 pub(crate) const TRIANGLES_STREAM: Implementation = Implementation::Community(Kernel {
     name: "triangles_ooc_stream",
-    contract_version: CONTRACT_VERSION,
     entry: Entry::TrianglesStream(make_cpu_intersection),
 });
 

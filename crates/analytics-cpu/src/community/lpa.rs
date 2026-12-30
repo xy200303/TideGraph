@@ -4,7 +4,7 @@
 use rayon::prelude::*;
 use tg_backend::{
     Implementation,
-    community::{CONTRACT_VERSION, Entry, Kernel, LpaCsrWork, LpaStreamWork},
+    community::{Entry, Kernel, LpaCsrWork, LpaStreamWork},
     lpa::{compact, vote_cpu},
     symmetric::{Rows, max_by_neighbor},
 };
@@ -14,13 +14,11 @@ type Row = Vec<(u32, f32)>;
 
 pub(crate) const LPA_CSR: Implementation = Implementation::Community(Kernel {
     name: "lpa_cpu_rayon",
-    contract_version: CONTRACT_VERSION,
     entry: Entry::LpaCsr(lpa_cpu_rayon),
 });
 
 pub(crate) const LPA_STREAM: Implementation = Implementation::Community(Kernel {
     name: "lpa_ooc_stream",
-    contract_version: CONTRACT_VERSION,
     entry: Entry::LpaStream(lpa_ooc_stream),
 });
 

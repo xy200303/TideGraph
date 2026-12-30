@@ -74,9 +74,11 @@ def verify(report, *, archived=False):
         raise ValueError("unexpected WCC graph")
     if [row['kernel'] for row in runs] != [*LIMITS, *reversed(LIMITS)]:
         raise ValueError('expected a forward and reverse pass over the WCC kernels')
-    contract = runs[0]["execution"]["plan"]["contract_version"]
-    if contract != 2 and not (archived and contract == 1):
-        raise ValueError("expected WCC contract v2")
+    # Older reports predate split rows. Never mix observations with different counters.
+    page_counts = not archived or any(
+        "pages_read" in r["execution"]["work"] or "edge_page_entries" in r["execution"]["plan"]
+        for r in runs
+    )
     for row in runs:
         kernel, result = row["kernel"], row["execution"]
         plan, work, io = result["plan"], result["work"], result["io"]
@@ -84,8 +86,8 @@ def verify(report, *, archived=False):
         prefetch = kernel == "wcc_ooc_prefetch"
         if (
             plan["kernel"] != kernel or plan["backend"] != "cpu"
-            or plan["engine"] != "cpu" or plan["contract_version"] != contract
-            or (contract == 2 and (plan.get("edge_page_entries", 0) is not None or work.get("pages_read") != CHUNKS))
+            or plan["engine"] != "cpu"
+            or (page_counts and (plan.get("edge_page_entries", 0) is not None or work.get("pages_read") != CHUNKS))
             or plan["batch_nodes"] != 1024 or plan["available_host_bytes"] != LIMITS[kernel]
             or plan["minimum_host_bytes"] != plan["peak_host_bytes"]
             or plan["peak_host_bytes"] < plan["window_bytes"] + (8192 if paged else 4 * NODES)

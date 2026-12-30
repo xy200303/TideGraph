@@ -9,9 +9,9 @@ use std::{
 use tg_core::artifact::staging_dir;
 use tidegraph::{
     self as tg, AnalyticsOp, AnalyticsPlugin, BackendPlugins, BackendTier, BackingKind,
-    CancellationToken, CsrGraph, ERGM_CONTRACT_VERSION, Engine, ErgmAccess, ErgmEntry, ErgmFitOpts,
-    ErgmGofOpts, ErgmKernel, ErgmMethod, ErgmOptions, ErgmSimulateOpts, ErgmTerm, Error,
-    Implementation, LoadMode, Resource, ResourceBudget, Result, Support,
+    CancellationToken, CsrGraph, Engine, ErgmAccess, ErgmEntry, ErgmFitOpts, ErgmGofOpts,
+    ErgmKernel, ErgmMethod, ErgmOptions, ErgmSimulateOpts, ErgmTerm, Error, Implementation,
+    LoadMode, Resource, ResourceBudget, Result, Support,
 };
 
 fn mount_budgeted_graph(
@@ -62,7 +62,6 @@ fn plan_and_execution_records_track_requested_and_actual_methods_and_kernels() -
     assert_eq!(fit_plan.access, ErgmAccess::Resident);
     assert_eq!(fit_plan.binding.backend, "cpu");
     assert_eq!(fit_plan.binding.kernel, "ergm_mple_cpu");
-    assert_eq!(fit_plan.binding.contract_version, ERGM_CONTRACT_VERSION);
     assert_eq!(budget.usage(Resource::Host)?.reserved_bytes, base);
 
     // 2. Exact MPLE vs Sampled MPLE vs MCMC-MLE provenance.
@@ -518,21 +517,20 @@ fn explicit_gpu_and_malformed_ergm_registrations_fail_fast() -> Result<()> {
     }
 
     let dummy_fit = ErgmKernel {
-        contract_version: ERGM_CONTRACT_VERSION,
         name: "dummy_mple",
         op: AnalyticsOp::ErgmFit,
         method: Some(ErgmMethod::Mple),
         entry: ErgmEntry::FitCsr(|_, _, _| Err(Error::Cancelled)),
     };
-    let mut bad_version = dummy_fit;
-    bad_version.contract_version = 0;
+    let mut unnamed = dummy_fit;
+    unnamed.name = "";
 
     let mut mismatched_op = dummy_fit;
     mismatched_op.op = AnalyticsOp::ErgmGof;
 
     let reg = tg::global_registry();
     for bad_entries in [
-        vec![Implementation::Ergm(bad_version)],
+        vec![Implementation::Ergm(unnamed)],
         vec![Implementation::Ergm(mismatched_op)],
         vec![
             Implementation::Ergm(dummy_fit),

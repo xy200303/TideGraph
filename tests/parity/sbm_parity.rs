@@ -32,7 +32,6 @@ fn compare(
     assert_eq!(fit.pairs.len(), groups * (groups + 1) / 2);
     assert_eq!(fit.execution.plan.method, SbmMethod::AnalyticMle);
     assert_eq!(fit.execution.plan.binding.backend, "cpu");
-    assert_eq!(fit.execution.plan.binding.contract_version, 1);
     assert_eq!(
         fit.execution.plan.access == tg::SbmAccess::Chunks,
         graph.is_disk_scanned()
@@ -402,15 +401,15 @@ fn withdrawing_sbm_leaves_ergm_operational() -> Result<()> {
     let mut registration = reg.register(bind(vec![good]))?;
     let fit = graph.sbm_fit(&groups, requested.clone())?;
     assert_eq!(fit.execution.plan.binding.backend, NAME);
-    let mut obsolete = registered;
-    obsolete.contract_version = 0;
+    let mut unnamed = registered;
+    unnamed.name = "";
     for (rejected, expected) in [
-        (vec![Implementation::Sbm(obsolete)], "contract v0"),
+        (vec![Implementation::Sbm(unnamed)], "empty kernel name"),
         (vec![good, good], "duplicate Sbm("),
     ] {
         assert!(matches!(
             reg.replace(&registration, bind(rejected)),
-            Err(Error::InvalidArgument(reason)) if reason.contains(NAME) && reason.contains(expected) && reason.contains("Csr") && reason.contains(registered.name)
+            Err(Error::InvalidArgument(reason)) if reason.contains(NAME) && reason.contains(expected) && reason.contains("Csr")
         ));
         let run = graph.sbm_fit(&groups, requested.clone())?;
         assert_eq!(

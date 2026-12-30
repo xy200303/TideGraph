@@ -5,8 +5,7 @@ mod scatter;
 mod vector;
 use scatter::Scatter;
 use tg_backend::{
-    Implementation, PageRankEntry, PageRankKernel, PageRankParams, PageRankWork,
-    pagerank::{PAGERANK_CONTRACT_VERSION, RankRows},
+    Implementation, PageRankEntry, PageRankKernel, PageRankParams, PageRankWork, pagerank::RankRows,
 };
 use tg_core::{
     CancellationToken, CsrGraph, Result,
@@ -14,11 +13,7 @@ use tg_core::{
 };
 
 const fn registered(name: &'static str, entry: PageRankEntry) -> Implementation {
-    Implementation::PageRank(PageRankKernel {
-        contract_version: PAGERANK_CONTRACT_VERSION,
-        name,
-        entry,
-    })
+    Implementation::PageRank(PageRankKernel { name, entry })
 }
 pub(super) const PULL: Implementation = registered(
     "pagerank_pull_cpu_rayon",

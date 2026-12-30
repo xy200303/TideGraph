@@ -219,7 +219,7 @@ fn rejected_mst_requests_do_not_enter_cpu() -> tg::Result<()> {
 
     static CALLS: AtomicUsize = AtomicUsize::new(0);
     struct Counted {
-        include_obsolete: bool,
+        include_duplicate: bool,
     }
     impl tg::AnalyticsPlugin for Counted {
         fn name(&self) -> &str {
@@ -237,14 +237,12 @@ fn rejected_mst_requests_do_not_enter_cpu() -> tg::Result<()> {
         fn implementations(&self) -> &[tg::Implementation] {
             static ENTRIES: [tg::Implementation; 2] = [
                 tg::Implementation::Mst(MstKernel {
-                    contract_version: 0,
-                    algorithm: MstAlgorithm::Kruskal,
-                    name: "obsolete_kruskal_cpu",
-                    workspace_bytes: |_, _| panic!("obsolete estimator"),
-                    entry: MstEntry::Csr(|_, _| panic!("obsolete kernel")),
+                    algorithm: MstAlgorithm::Boruvka,
+                    name: "duplicate_boruvka_cpu",
+                    workspace_bytes: |_, _| panic!("duplicate estimator"),
+                    entry: MstEntry::Csr(|_, _| panic!("duplicate kernel")),
                 }),
                 tg::Implementation::Mst(MstKernel {
-                    contract_version: tg::MST_CONTRACT_VERSION,
                     algorithm: MstAlgorithm::Boruvka,
                     name: "counted_cpu",
                     workspace_bytes: |_, _| Ok(16),
@@ -260,7 +258,7 @@ fn rejected_mst_requests_do_not_enter_cpu() -> tg::Result<()> {
                     }),
                 }),
             ];
-            if self.include_obsolete {
+            if self.include_duplicate {
                 &ENTRIES
             } else {
                 &ENTRIES[1..]
@@ -270,10 +268,10 @@ fn rejected_mst_requests_do_not_enter_cpu() -> tg::Result<()> {
     let graph = tg::import_edges(Some(2), &[(0, 1, 1.)], true)?;
     tg::ensure_builtin_backends()?;
     assert!(
-        matches!(tg::register_analytics_plugin(Arc::new(Counted{include_obsolete:true})),Err(tg::Error::InvalidArgument(reason)) if reason.contains("obsolete_kruskal_cpu"))
+        matches!(tg::register_analytics_plugin(Arc::new(Counted{include_duplicate:true})),Err(tg::Error::InvalidArgument(reason)) if reason.contains("duplicate_boruvka_cpu"))
     );
     let registration = tg::register_analytics_plugin(Arc::new(Counted {
-        include_obsolete: false,
+        include_duplicate: false,
     }))?;
     let start = tg::RuleWork::current();
     let opts = MstOptions {
@@ -284,7 +282,6 @@ fn rejected_mst_requests_do_not_enter_cpu() -> tg::Result<()> {
     let planner = tg::ExecutionPlanner::new(budget.clone());
     let plan = planner.explain_mst(&graph, opts.clone())?;
     assert_eq!(plan.binding.kernel, "counted_cpu");
-    assert_eq!(plan.binding.contract_version, tg::MST_CONTRACT_VERSION);
     assert!(matches!(
         planner.run_mst(&graph, opts.clone()),
         Err(tg::Error::BudgetExceeded { .. })

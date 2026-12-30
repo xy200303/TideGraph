@@ -29,7 +29,7 @@ func TestWCCBatches(t *testing.T) {
 	capBytes := uint64(23000)
 	opts := BatchOptions{HostLimitBytes: &capBytes, ScratchDir: t.TempDir()}
 	plan, err := disk.ExplainWCCBatches(ctx, EngineCPU, opts)
-	if err != nil || plan.Storage != "paged" || plan.Kernel != "wcc_ooc_paged" || plan.LabelBytes != 4*8193 || plan.MaxFrames != 1 || plan.ContractVersion != 2 || plan.EdgePageEntries != nil {
+	if err != nil || plan.Storage != "paged" || plan.Kernel != "wcc_ooc_paged" || plan.LabelBytes != 4*8193 || plan.MaxFrames != 1 || plan.EdgePageEntries != nil {
 		t.Fatalf("unexpected plan %+v %v", plan, err)
 	}
 	stop := errors.New("stop")

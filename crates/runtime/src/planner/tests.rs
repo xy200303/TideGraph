@@ -139,7 +139,7 @@ fn resident_estimates_match_bound_plans_without_selecting_a_loader() -> Result<(
         assert!(wire.get("binding").is_none());
         assert_eq!(wire["kernel"], binding.kernel);
         assert_eq!(wire["backend_generation"], binding.backend_generation);
-        assert_eq!(wire["contract_version"], binding.contract_version);
+        assert!(wire.get("contract_version").is_none());
         assert_eq!(wire["backend"], "cpu");
         assert_eq!(wire["engine_source"], "call");
         let kernel = binding.kernel;

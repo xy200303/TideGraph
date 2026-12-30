@@ -142,11 +142,11 @@ fn directed_hub_across_pages_preserves_both_hits_directions_and_iteration_order(
 }
 
 #[test]
-fn native_registration_checks_layout_version_and_private_columns() -> Result<()> {
+fn native_registration_checks_layout_name_and_private_columns() -> Result<()> {
     use std::sync::Arc;
     use tidegraph::{
         self as tg, Implementation,
-        spectral::{self, Entry, Kernel, Work},
+        spectral::{Entry, Kernel, Work},
     };
     struct External(Vec<Implementation>);
     impl tg::AnalyticsPlugin for External {
@@ -169,12 +169,11 @@ fn native_registration_checks_layout_version_and_private_columns() -> Result<()>
 
     let stream = Kernel {
         name: "external_hits_ooc_stream",
-        contract_version: spectral::CONTRACT_VERSION,
         entry: Entry::Stream(|_, _, _| panic!("stream kernel received a resident graph")),
     };
     let register = |entries| tg::register_analytics_plugin(Arc::new(External(entries)));
     let invalid = Implementation::Hits(Kernel {
-        contract_version: 0,
+        name: "  ",
         ..stream
     });
     let disk = Implementation::Hits(stream);
@@ -200,7 +199,6 @@ fn native_registration_checks_layout_version_and_private_columns() -> Result<()>
             columns[0].clear();
             Ok(Work::default())
         }),
-        ..stream
     });
     let owner = register(vec![pull, disk])?;
     assert!(matches!(graph.hits_on(1, TOL, engine.clone()),

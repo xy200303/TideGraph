@@ -43,7 +43,7 @@ func TestPageRankSplitRow(t *testing.T) {
 		return nil
 	})
 	plan, work := report.Plan, report.Work
-	if err != nil || plan.ContractVersion != 3 || plan.EdgePageEntries == nil || *plan.EdgePageEntries != 32 ||
+	if err != nil || plan.EdgePageEntries == nil || *plan.EdgePageEntries != 32 ||
 		work.EdgePagesRead != 32 || work.WeightsReadAhead != 992 || work.EdgesScanned != 1024 || report.OutputBatches != 1 {
 		t.Fatalf("unexpected rank report %+v %v", report, err)
 	}

@@ -114,7 +114,6 @@ impl ExecutionPlanner {
         let (
             owner,
             MstKernel {
-                contract_version,
                 entry,
                 name,
                 workspace_bytes,
@@ -183,7 +182,6 @@ impl ExecutionPlanner {
                 owner.as_ref(),
                 backend_generation,
                 name,
-                contract_version,
             ),
             algorithm,
             requested_algorithm: opts.algorithm,

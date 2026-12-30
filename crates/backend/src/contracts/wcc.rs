@@ -7,8 +7,6 @@ use tg_core::{
     workspace::VertexPages,
 };
 
-pub const CONTRACT_VERSION: u16 = 2;
-
 #[derive(Debug, Default, Clone, Copy, Serialize)]
 pub struct Work {
     pub components: usize,
@@ -38,7 +36,6 @@ pub enum Entry {
 
 #[derive(Clone, Copy)]
 pub struct Kernel {
-    pub contract_version: u16,
     pub name: &'static str,
     pub entry: Entry,
 }
@@ -56,11 +53,7 @@ impl Kernel {
 
 pub fn kernel(implementations: &[Implementation], layout: Layout) -> Option<Kernel> {
     implementations.iter().find_map(|item| match item {
-        Implementation::Wcc(k)
-            if k.contract_version == CONTRACT_VERSION && k.layout() == layout =>
-        {
-            Some(*k)
-        }
+        Implementation::Wcc(k) if k.layout() == layout => Some(*k),
         _ => None,
     })
 }

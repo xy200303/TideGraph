@@ -47,7 +47,6 @@ use tg_core::{
 /// generation identifies the owner even after a backend is replaced.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct KernelBinding {
-    pub contract_version: u16,
     pub engine: String,
     pub engine_source: tg_backend::EngineSource,
     pub backend: String,
@@ -62,7 +61,6 @@ impl KernelBinding {
         owner: &dyn tg_backend::AnalyticsPlugin,
         backend_generation: u64,
         kernel: &'static str,
-        contract_version: u16,
     ) -> Self {
         Self {
             engine: engine.as_str().into(),
@@ -70,7 +68,6 @@ impl KernelBinding {
             backend: owner.name().into(),
             backend_generation,
             kernel,
-            contract_version,
         }
     }
 }

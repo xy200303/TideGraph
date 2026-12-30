@@ -184,7 +184,6 @@ impl ExecutionPlanner {
         }
         let BfsKernel {
             name,
-            contract_version,
             entry,
             workspace_bytes,
         } = kernel;
@@ -202,7 +201,6 @@ impl ExecutionPlanner {
                 owner.as_ref(),
                 backend_generation,
                 name,
-                contract_version,
             ),
             source,
             nodes,

@@ -57,7 +57,7 @@ def verify_sample(record):
     if large:
         require(plan["input_bytes"] == 0, "borrowed inputs need no input tile")
         if rule:
-            require(plan["kernel"] == "cpu_simd:rule_rows_cpu_rayon/v1", "unexpected rule kernel")
+            require(plan["kernel"] in ("cpu_simd:rule_rows_cpu_rayon", "cpu_simd:rule_rows_cpu_rayon/v1"), "unexpected rule kernel")
             require(record["compiled_expressions"] == 1, "rule recompiled inside a tile loop")
             require(4 * nodes < plan["kernel_bytes"] < 4 * nodes + MIB, "unexpected rule index")
             require(record["input_candidates"] is None, "rule cannot use pre-scored input")

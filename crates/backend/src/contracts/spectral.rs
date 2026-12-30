@@ -3,8 +3,6 @@
 use tg_core::{CsrGraph, IncomingCscIndex, Result, catalog::EdgeSweep};
 use tg_model::BackingKind;
 
-pub const CONTRACT_VERSION: u16 = 1;
-
 #[derive(Clone, Copy)]
 pub struct Iteration {
     pub max_iters: u32,
@@ -38,7 +36,6 @@ pub enum Entry<P, const N: usize> {
 
 #[derive(Clone, Copy)]
 pub struct Kernel<P, const N: usize> {
-    pub contract_version: u16,
     pub name: &'static str,
     pub entry: Entry<P, N>,
 }
