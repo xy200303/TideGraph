@@ -151,7 +151,7 @@ pub fn pagerank_or_ppr_ooc_gpu_wgpu(
             if seeds.is_empty() {
                 return Err(Error::InvalidArgument("PPR seeds cannot be empty".into()));
             }
-            let mut tv = vec![0.0_f32; n];
+            let mut tv = tg_core::workspace::staging::filled(n, 0.0_f32)?;
             for &sid in seeds {
                 if (sid as usize) >= n {
                     return Err(Error::InvalidArgument(format!(
@@ -182,10 +182,10 @@ pub fn pagerank_or_ppr_ooc_gpu_wgpu(
 
     let inv_n = 1.0 / (n as f32);
     let mut cur = match &tp_vec {
-        Some(tv) => tv.clone(),
-        None => vec![inv_n; n],
+        Some(tv) => tg_core::workspace::staging::copy(tv)?,
+        None => tg_core::workspace::staging::filled(n, inv_n)?,
     };
-    let mut base_init = vec![0.0_f32; n];
+    let mut base_init = tg_core::workspace::staging::filled(n, 0.0_f32)?;
     let mut iterations = 0_u32;
     let mut residual = f32::MAX;
 
@@ -260,8 +260,8 @@ pub fn eigenvector_ooc_gpu_wgpu(
         });
 
     let init = 1.0 / (n as f32).sqrt();
-    let mut cur = vec![init; n];
-    let zero_base = vec![0.0_f32; n];
+    let mut cur = tg_core::workspace::staging::filled(n, init)?;
+    let zero_base = tg_core::workspace::staging::filled(n, 0.0_f32)?;
     let mut iterations = 0_u32;
     let mut residual = f32::MAX;
 
@@ -340,8 +340,8 @@ pub fn katz_ooc_gpu_wgpu(
             usage: wgpu::BufferUsages::STORAGE,
         });
 
-    let mut cur = vec![0.0_f32; n];
-    let beta_base = vec![beta; n];
+    let mut cur = tg_core::workspace::staging::filled(n, 0.0_f32)?;
+    let beta_base = tg_core::workspace::staging::filled(n, beta)?;
     let mut iterations = 0_u32;
     let mut residual = f32::MAX;
 
@@ -404,9 +404,9 @@ pub fn hits_ooc_gpu_wgpu(
     });
 
     let init = 1.0 / (n as f32).sqrt();
-    let mut hubs = vec![init; n];
-    let mut auth = vec![init; n];
-    let zero_base = vec![0.0_f32; n];
+    let mut hubs = tg_core::workspace::staging::filled(n, init)?;
+    let mut auth = tg_core::workspace::staging::filled(n, init)?;
+    let zero_base = tg_core::workspace::staging::filled(n, 0.0_f32)?;
     let mut iterations = 0_u32;
     let mut residual = f32::MAX;
 

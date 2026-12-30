@@ -48,7 +48,7 @@ pub(in crate::shard) fn kcore_hindex_step_gpu_wgpu(
     let _quota = step_quota(sym, slot_core, false)?;
     let m = sym.num_local_nodes;
     if m == 0 {
-        return Ok((Vec::new(), 0));
+        return Ok((Default::default(), 0));
     }
 
     let d = &sym.ctx.device;
@@ -142,7 +142,7 @@ pub(in crate::shard) fn lpa_step_gpu_wgpu(
     let _quota = step_quota(sym, cur_labels, true)?;
     let m = sym.num_local_nodes;
     if m == 0 {
-        return Ok((Vec::new(), 0));
+        return Ok((Default::default(), 0));
     }
 
     let d = &sym.ctx.device;

@@ -30,9 +30,9 @@ pub(crate) struct GpuRowMeta {
 }
 
 pub(crate) struct PreparedJaccardBuffers {
-    pub(crate) anchor_meta: Vec<GpuRowMeta>,
-    pub(crate) incoming_meta: Vec<GpuRowMeta>,
-    pub(crate) inv_flat: Vec<u32>,
+    pub(crate) anchor_meta: tg_core::workspace::WorkspaceBuffer<GpuRowMeta>,
+    pub(crate) incoming_meta: tg_core::workspace::WorkspaceBuffer<GpuRowMeta>,
+    pub(crate) inv_flat: tg_core::workspace::WorkspaceBuffer<u32>,
     pub(crate) postings_offset: u32,
 }
 
@@ -83,7 +83,8 @@ pub(crate) fn prepare_jaccard_gpu_buffers(
             idf_weights.len()
         )));
     }
-    let mut anchor_meta = Vec::with_capacity(anchor.num_nodes);
+    let ws = tg_core::Workspace::local();
+    let mut anchor_meta = ws.with_capacity(anchor.num_nodes)?;
     for r in 0..anchor.num_nodes {
         let s = anchor.indptr[r] as usize;
         let e = anchor.indptr[r + 1] as usize;
@@ -95,12 +96,12 @@ pub(crate) fn prepare_jaccard_gpu_buffers(
             end: e as u32,
             prefix_end: (s + p_len) as u32,
             weight_bits: w.to_bits(),
-        });
+        })?;
     }
 
     let num_entities = incoming.num_entities;
-    let mut counts = vec![0_u32; num_entities];
-    let mut incoming_meta = Vec::with_capacity(incoming.num_nodes);
+    let mut counts = ws.alloc_filled(num_entities, 0_u32)?;
+    let mut incoming_meta = ws.with_capacity(incoming.num_nodes)?;
     for r in 0..incoming.num_nodes {
         let s = incoming.indptr[r] as usize;
         let e = incoming.indptr[r + 1] as usize;
@@ -115,12 +116,12 @@ pub(crate) fn prepare_jaccard_gpu_buffers(
             end: e as u32,
             prefix_end: (s + p_len) as u32,
             weight_bits: w.to_bits(),
-        });
+        })?;
     }
 
     let postings_offset = (num_entities + 1) as u32;
     let total_postings: usize = counts.iter().map(|&c| c as usize).sum();
-    let mut inv_flat = vec![0_u32; (num_entities + 1) + total_postings];
+    let mut inv_flat = ws.alloc_filled((num_entities + 1) + total_postings, 0_u32)?;
     let mut running = 0_u32;
     for (e_idx, &c) in counts.iter().enumerate() {
         inv_flat[e_idx] = running;
@@ -128,7 +129,7 @@ pub(crate) fn prepare_jaccard_gpu_buffers(
     }
     inv_flat[num_entities] = running;
 
-    let mut cursor = inv_flat[..num_entities].to_vec();
+    let mut cursor = ws.copy(&inv_flat[..num_entities])?;
     for (r, meta) in incoming_meta.iter().enumerate() {
         let s = meta.start as usize;
         let p_end = meta.prefix_end as usize;

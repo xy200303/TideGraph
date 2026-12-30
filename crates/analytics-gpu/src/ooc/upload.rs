@@ -24,7 +24,8 @@ pub(super) fn upload_chunk_buffers(
             reason: "single disk chunk exceeds 4B edges; reduce chunk_nodes".into(),
         });
     }
-    let indptr_u32: Vec<u32> = chunk.indptr.iter().map(|&x| x as u32).collect();
+    let indptr_u32: Vec<u32> =
+        tg_core::workspace::staging::map(chunk.indptr.iter().map(|&x| x as u32))?;
     let ip_buf = crate::upload_topology(device, "ooc_chunk_indptr", &indptr_u32);
     let idx_buf = crate::upload_topology(device, "ooc_chunk_indices", &chunk.indices);
     let w_buf =
@@ -34,7 +35,7 @@ pub(super) fn upload_chunk_buffers(
 
 pub(super) fn scan_out_weight_sums(catalog: &DiskGraphCatalog) -> Result<(Vec<f32>, Vec<f32>)> {
     let n = catalog.num_nodes;
-    let mut out_sums = vec![0.0_f32; n];
+    let mut out_sums = tg_core::workspace::staging::filled(n, 0.0_f32)?;
     catalog.stream_chunks_ping_pong(|c| {
         for local_u in 0..c.num_nodes {
             let s = c.indptr[local_u] as usize;
@@ -43,9 +44,10 @@ pub(super) fn scan_out_weight_sums(catalog: &DiskGraphCatalog) -> Result<(Vec<f3
         }
         Ok(())
     })?;
-    let inv_out: Vec<f32> = out_sums
-        .iter()
-        .map(|&ow| if ow > 0.0 { 1.0 / ow } else { 0.0 })
-        .collect();
+    let inv_out: Vec<f32> = tg_core::workspace::staging::map(
+        out_sums
+            .iter()
+            .map(|&ow| if ow > 0.0 { 1.0 / ow } else { 0.0 }),
+    )?;
     Ok((out_sums, inv_out))
 }

@@ -24,7 +24,7 @@ pub fn propagate_ooc_gpu_wgpu(
     let channels = spec.channels.max(1);
     if n == 0 {
         return Ok(PropagateResult {
-            states: Vec::new(),
+            states: Default::default(),
             channels,
             iterations: 0,
             residual_l1: 0.0,
@@ -55,9 +55,9 @@ pub fn propagate_ooc_gpu_wgpu(
     let _window = budget.reserve_output::<u8>(catalog.chunk_window_bytes()?)?;
     let _degrees = budget.reserve_output::<[u32; 3]>(n)?;
     let mut max_edges = 0usize;
-    let mut out_degs = vec![0_u32; n];
-    let mut in_degs = vec![0_u32; n];
-    let mut out_wsums = vec![0.0_f32; n];
+    let mut out_degs = tg_core::workspace::staging::filled(n, 0_u32)?;
+    let mut in_degs = tg_core::workspace::staging::filled(n, 0_u32)?;
+    let mut out_wsums = tg_core::workspace::staging::filled(n, 0.0_f32)?;
     catalog.stream_chunks_ping_pong(|chunk| {
         max_edges = max_edges.max(chunk.indices.len());
         for local_u in 0..chunk.num_nodes {
@@ -79,7 +79,7 @@ pub fn propagate_ooc_gpu_wgpu(
     })?;
 
     let packed_nodes =
-        PackedGpuNodeColumns::pack(nodes_ref, n, Some((&out_degs, &in_degs, &out_wsums)), None);
+        PackedGpuNodeColumns::pack(nodes_ref, n, Some((&out_degs, &in_degs, &out_wsums)), None)?;
     let mut columns = stream::StreamColumns::new(
         &ctx,
         catalog,
@@ -117,8 +117,8 @@ pub fn propagate_ooc_gpu_wgpu(
     ) {
         let empty_edges = EdgeFeatureTable::default();
         let pipelines = get_or_compile_propagate_pipelines(d, spec, nodes_ref, &empty_edges)?;
-        let mut cur_states = spec.init_state.clone();
-        let mut next_states = vec![0.0_f32; n * channels];
+        let mut cur_states = tg_core::workspace::staging::copy(&spec.init_state)?;
+        let mut next_states = tg_core::workspace::staging::filled(n * channels, 0.0_f32)?;
         let mut executed_iters = 0_u32;
         let mut residual = f32::MAX;
 
@@ -129,8 +129,9 @@ pub fn propagate_ooc_gpu_wgpu(
                     return Ok(());
                 }
                 columns.prepare(q, &chunk)?;
-                let ip_u32: Vec<u32> = chunk.indptr.iter().map(|&p| p as u32).collect();
-                let (adj_words, hub_count) = pack_adj_and_hubs(&ip_u32, &chunk.indices);
+                let ip_u32: Vec<u32> =
+                    tg_core::workspace::staging::map(chunk.indptr.iter().map(|&p| p as u32))?;
+                let (adj_words, hub_count) = pack_adj_and_hubs(&ip_u32, &chunk.indices)?;
                 let adj_buf = crate::upload_topology(d, "prop_ooc_chunk_adj", &adj_words);
                 let edge_buf = crate::upload_topology(d, "prop_ooc_chunk_w", &chunk.weights);
                 let chunk_bytes =
@@ -218,10 +219,10 @@ pub fn propagate_ooc_gpu_wgpu(
         mapped_at_creation: false,
     });
 
-    let mut cur_states = spec.init_state.clone();
-    let mut acc_buf = vec![spec.reduce_op.identity(); n * channels];
-    let mut cnt_buf = vec![0_u32; n * channels];
-    let mut agg_and_has = vec![0.0_f32; n * channels * 2];
+    let mut cur_states = tg_core::workspace::staging::copy(&spec.init_state)?;
+    let mut acc_buf = tg_core::workspace::staging::filled(n * channels, spec.reduce_op.identity())?;
+    let mut cnt_buf = tg_core::workspace::staging::filled(n * channels, 0_u32)?;
+    let mut agg_and_has = tg_core::workspace::staging::filled(n * channels * 2, 0.0_f32)?;
     let mut executed_iters = 0_u32;
     let mut residual = f32::MAX;
 
@@ -236,7 +237,7 @@ pub fn propagate_ooc_gpu_wgpu(
                 return Ok(());
             }
             columns.prepare(q, &chunk)?;
-            let mut edge_pairs = Vec::with_capacity(m_chunk * 2);
+            let mut edge_pairs = tg_core::workspace::staging::column(m_chunk.saturating_mul(2))?;
             for local_u in 0..chunk.num_nodes {
                 let u_gid = (chunk.start_node + local_u) as u32;
                 let s = chunk.indptr[local_u] as usize;

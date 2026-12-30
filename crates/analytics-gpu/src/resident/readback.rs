@@ -26,10 +26,10 @@ pub(crate) fn read_back_f32(device: &wgpu::Device, stage_buf: &wgpu::Buffer) -> 
         .map_err(|e| Error::Internal(format!("GPU f32 buffer map failed: {}", e)))?;
     let out = {
         let mapped = slice.get_mapped_range();
-        bytemuck::cast_slice::<u8, f32>(&mapped).to_vec()
+        tg_core::workspace::staging::copy(bytemuck::cast_slice::<u8, f32>(&mapped))
     };
     stage_buf.unmap();
-    Ok(out)
+    out
 }
 
 pub(crate) fn read_back_u32(device: &wgpu::Device, stage_buf: &wgpu::Buffer) -> Result<Vec<u32>> {
@@ -44,8 +44,8 @@ pub(crate) fn read_back_u32(device: &wgpu::Device, stage_buf: &wgpu::Buffer) -> 
         .map_err(|e| Error::Internal(format!("GPU u32 buffer map failed: {}", e)))?;
     let out = {
         let mapped = slice.get_mapped_range();
-        bytemuck::cast_slice::<u8, u32>(&mapped).to_vec()
+        tg_core::workspace::staging::copy(bytemuck::cast_slice::<u8, u32>(&mapped))
     };
     stage_buf.unmap();
-    Ok(out)
+    out
 }

@@ -17,7 +17,7 @@ pub fn bfs_ooc_gpu_wgpu(catalog: &DiskGraphCatalog, source: u32) -> Result<Vec<u
             source, n
         )));
     }
-    let mut init_dist = vec![UNREACHABLE_HOP; n];
+    let mut init_dist = tg_core::workspace::staging::filled(n, UNREACHABLE_HOP)?;
     init_dist[source as usize] = 0;
     if catalog.num_edges == 0 {
         return Ok(init_dist);

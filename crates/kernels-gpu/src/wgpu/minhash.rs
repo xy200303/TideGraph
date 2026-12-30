@@ -45,18 +45,12 @@ pub fn minhash_topk_gpu_wgpu_inplace(
     let device = &ctx.device;
     let queue = &ctx.queue;
 
-    let anchor_u32 = pack_sigs_to_u32(&anchor_sigs.signatures);
-    let incoming_u32 = pack_sigs_to_u32(&incoming_sigs.signatures);
-    let anchor_empty_u32: Vec<u32> = anchor_sigs
-        .is_empty_node
-        .iter()
-        .map(|&b| u32::from(b))
-        .collect();
-    let incoming_empty_u32: Vec<u32> = incoming_sigs
-        .is_empty_node
-        .iter()
-        .map(|&b| u32::from(b))
-        .collect();
+    let anchor_u32 = pack_sigs_to_u32(&anchor_sigs.signatures)?;
+    let incoming_u32 = pack_sigs_to_u32(&incoming_sigs.signatures)?;
+    let anchor_empty_u32 = tg_core::Workspace::local()
+        .collect(anchor_sigs.is_empty_node.iter().map(|&b| u32::from(b)))?;
+    let incoming_empty_u32 = tg_core::Workspace::local()
+        .collect(incoming_sigs.is_empty_node.iter().map(|&b| u32::from(b)))?;
 
     let params = GpuDophParams {
         num_anchor: anchor_sigs.num_nodes as u32,
@@ -111,12 +105,12 @@ pub fn minhash_topk_gpu_wgpu_inplace(
     )
 }
 
-fn pack_sigs_to_u32(sigs_u64: &[u64]) -> Vec<u32> {
+fn pack_sigs_to_u32(sigs_u64: &[u64]) -> Result<tg_core::WorkspaceBuffer<u32>> {
     debug_assert_eq!(sigs_u64.len() % SIG_WORDS, 0);
-    let mut out = Vec::with_capacity(sigs_u64.len() * 2);
+    let mut out = tg_core::Workspace::local().with_capacity(sigs_u64.len() * 2)?;
     for &word in sigs_u64 {
-        out.push(word as u32);
-        out.push((word >> 32) as u32);
+        out.push(word as u32)?;
+        out.push((word >> 32) as u32)?;
     }
-    out
+    Ok(out)
 }

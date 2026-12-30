@@ -22,13 +22,7 @@ fn unsupported(op: &str, reason: String) -> Error {
     }
 }
 
-pub(crate) fn staging<T>(count: usize) -> Result<Vec<T>> {
-    let mut result = Vec::new();
-    result
-        .try_reserve_exact(count)
-        .map_err(|e| Error::Runtime(e.to_string()))?;
-    Ok(result)
-}
+pub(crate) use tg_core::workspace::staging::column as staging;
 
 fn bytes(words: usize) -> Result<usize> {
     words

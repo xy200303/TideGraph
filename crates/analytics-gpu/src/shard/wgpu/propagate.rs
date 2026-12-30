@@ -86,7 +86,7 @@ pub(in crate::shard) fn upload(view: &PropagationShardView<'_>) -> Result<Opaque
         .saturating_add(n.saturating_mul(integers).max(2));
     let _staging = memory::upload_staging(staging_words)?;
     let indptr = pointers(view.indptr, m, view.indices.len())?;
-    let (adj, hub_count) = pack_adj_and_hubs(&indptr, view.indices);
+    let (adj, hub_count) = pack_adj_and_hubs(&indptr, view.indices)?;
     if [
         view.spec.init_state.len(),
         adj.len(),
@@ -130,7 +130,7 @@ pub(in crate::shard) fn upload(view: &PropagationShardView<'_>) -> Result<Opaque
         n,
         stats.then_some((view.out_degrees, view.in_degrees, view.out_weight_sums)),
         None,
-    );
+    )?;
     let buffer = |label, elements: usize, usage| {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),

@@ -95,7 +95,7 @@ fn run(cache: &BackendCache, g: &CsrGraph, kind: Kind, rounds: u32) -> Result<Ve
     let ctx = shared_wgpu_context()?;
     let n = g.num_nodes;
     if n == 0 {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     }
     let layout = cache.get_or_try_init_scoped(kind.scope(), || Layout::upload(&ctx, g, kind))?;
     let sizes = [n, n, n + 1, 1, 4, layout.entries, layout.entries];

@@ -118,7 +118,7 @@ pub fn propagate_in_memory_gpu_wgpu(
     let channels = spec.channels.max(1);
     if n == 0 {
         return Ok(PropagateResult {
-            states: Vec::new(),
+            states: Default::default(),
             channels,
             iterations: 0,
             residual_l1: 0.0,
@@ -157,7 +157,7 @@ pub fn propagate_in_memory_gpu_wgpu(
     let csc = work_csr.incoming_csc()?;
     let out_degs = &work_csr.degrees;
     let in_degs = &csc.in_degrees;
-    let mut out_wsums = vec![0.0_f32; n];
+    let mut out_wsums = tg_core::workspace::staging::filled(n, 0.0_f32)?;
     for u in 0..n {
         let s = work_csr.indptr[u] as usize;
         let e = work_csr.indptr[u + 1] as usize;
@@ -172,10 +172,11 @@ pub fn propagate_in_memory_gpu_wgpu(
         Option<Vec<i64>>,
     ) = match spec.direction {
         PropagateDirection::OutToIn => {
-            let ip_u32: Vec<u32> = csc.indptr.iter().map(|&p| p as u32).collect();
-            let (adj, hc) = pack_adj_and_hubs(&ip_u32, &csc.srcs);
+            let ip_u32: Vec<u32> =
+                tg_core::workspace::staging::map(csc.indptr.iter().map(|&p| p as u32))?;
+            let (adj, hc) = pack_adj_and_hubs(&ip_u32, &csc.srcs)?;
             let num_extra = raw_edge_table.f32_cols.len();
-            let mut e_f32 = Vec::with_capacity(((1 + num_extra) * m).max(1));
+            let mut e_f32 = tg_core::workspace::staging::column(((1 + num_extra) * m).max(1))?;
             for &eid in &csc.edge_ids {
                 e_f32.push(work_csr.weights[eid]);
             }
@@ -187,19 +188,19 @@ pub fn propagate_in_memory_gpu_wgpu(
             if e_f32.is_empty() {
                 e_f32.push(0.0);
             }
-            let ts_opt = raw_edge_table.timestamps_ms.as_ref().map(|ts| {
-                csc.edge_ids
-                    .iter()
-                    .map(|&eid| ts[eid])
-                    .collect::<Vec<i64>>()
-            });
+            let ts_opt = raw_edge_table
+                .timestamps_ms
+                .as_ref()
+                .map(|ts| tg_core::workspace::staging::map(csc.edge_ids.iter().map(|&eid| ts[eid])))
+                .transpose()?;
             (adj, hc, e_f32, ts_opt)
         }
         PropagateDirection::InToOut | PropagateDirection::Undirected => {
-            let ip_u32: Vec<u32> = work_csr.indptr.iter().map(|&p| p as u32).collect();
-            let (adj, hc) = pack_adj_and_hubs(&ip_u32, &work_csr.indices);
+            let ip_u32: Vec<u32> =
+                tg_core::workspace::staging::map(work_csr.indptr.iter().map(|&p| p as u32))?;
+            let (adj, hc) = pack_adj_and_hubs(&ip_u32, &work_csr.indices)?;
             let num_extra = raw_edge_table.f32_cols.len();
-            let mut e_f32 = Vec::with_capacity(((1 + num_extra) * m).max(1));
+            let mut e_f32 = tg_core::workspace::staging::column(((1 + num_extra) * m).max(1))?;
             e_f32.extend_from_slice(&work_csr.weights);
             for (_, col) in &raw_edge_table.f32_cols {
                 e_f32.extend_from_slice(col);
@@ -207,7 +208,7 @@ pub fn propagate_in_memory_gpu_wgpu(
             if e_f32.is_empty() {
                 e_f32.push(0.0);
             }
-            (adj, hc, e_f32, raw_edge_table.timestamps_ms.clone())
+            (adj, hc, e_f32, None)
         }
     };
 
@@ -215,8 +216,10 @@ pub fn propagate_in_memory_gpu_wgpu(
         nodes_ref,
         n,
         Some((out_degs, in_degs, &out_wsums)),
-        reordered_ts.as_deref(),
-    );
+        reordered_ts
+            .as_deref()
+            .or(raw_edge_table.timestamps_ms.as_deref()),
+    )?;
 
     let ctx = shared_wgpu_context()?;
     let pipelines =
@@ -270,7 +273,7 @@ pub fn propagate_in_memory_gpu_wgpu(
         mapped_at_creation: false,
     });
 
-    let mut cur_states = spec.init_state.clone();
+    let mut cur_states = tg_core::workspace::staging::copy(&spec.init_state)?;
     let mut executed_iters = 0_u32;
     let mut residual = f32::MAX;
 
