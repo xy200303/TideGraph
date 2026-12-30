@@ -73,7 +73,7 @@ jobs:
           cargo check --locked --workspace --all-features
           cargo check --locked --manifest-path sdks/python/Cargo.toml --features extension-module
           cargo check --locked --manifest-path sdks/python/Cargo.toml --all-features
-      - name: Report dependency metadata by target and feature set
+      - name: Check Rust versions and list direct third-party licenses for all features
         run: python3 scripts/audit_rust_deps.py
 
   rust-core:
