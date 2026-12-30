@@ -151,17 +151,39 @@ impl ClusterHandle {
             ClusterMode::InProc { world_size, .. } => {
                 crate::RangePartitioner.neighbor_sampler(graph, *world_size, options)
             }
-            ClusterMode::TcpPeers { pool } => {
-                graph.neighbor_sampler(options)?.remote_static(|| {
-                    let (_, guard, _) = plugin.install_tcp_shards(pool, &graph.view()?)?;
-                    Ok(Arc::new(RemoteRows {
-                        plugin: plugin.clone(),
-                        nodes: graph.num_nodes(),
-                        job: guard.transfer(),
-                    }))
-                })
+            ClusterMode::TcpPeers { .. } => {
+                self.install_sampler(graph, graph.neighbor_sampler(options)?)
             }
         }
+    }
+
+    /// Explicit recovery at a batch boundary, including on a replacement
+    /// cluster. Retry only the unacknowledged seeds after dropping old readers.
+    pub fn resume_neighbor_sampler(
+        &self,
+        graph: &Graph,
+        previous: &NeighborSampler,
+    ) -> Result<NeighborSampler> {
+        self.install_sampler(graph, previous.remote_retry_source(graph)?)
+    }
+
+    fn install_sampler(&self, graph: &Graph, source: NeighborSampler) -> Result<NeighborSampler> {
+        let plugin = &self.plugin;
+        let ClusterMode::TcpPeers { pool } = &plugin.mode else {
+            return Err(Error::BackendUnsupported {
+                backend: "inproc".into(),
+                algorithm: "resume_neighbor_sampler".into(),
+                reason: "a Flight worker pool is required".into(),
+            });
+        };
+        source.remote_static(|| {
+            let (_, guard, _) = plugin.install_tcp_shards(pool, &graph.view()?)?;
+            Ok(Arc::new(RemoteRows {
+                plugin: plugin.clone(),
+                nodes: graph.num_nodes(),
+                job: guard.transfer(),
+            }))
+        })
     }
 }
 
