@@ -225,7 +225,9 @@ fn ffi_zero_ctx_lifecycle_arrow_cdata_and_explicit_gpu_guards() {
         let gar_cstr = CString::new(gar_dir.to_string_lossy().as_bytes()).unwrap();
         assert_eq!(
             tg_export_graphar(imported_g, gar_cstr.as_ptr(), 2),
-            TgStatus::Ok
+            TgStatus::Ok,
+            "{}",
+            CStr::from_ptr(tg_last_error_message()).to_string_lossy()
         );
         let mut scanned_g: *mut TgGraph = ptr::null_mut();
         assert_eq!(
