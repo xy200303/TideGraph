@@ -285,7 +285,7 @@ pub trait AnalyticsPlugin: Send + Sync + 'static {
     /// Probe whether hardware drivers or remote cluster sessions are ready at runtime.
     fn check_available(&self) -> std::result::Result<(), String>;
 
-    /// Single source of truth declaring support for `op` under `backing`.
+    /// Whole-column capabilities and any parameter restrictions. Native entries bind by type.
     fn supports(&self, op: AnalyticsOp, backing: BackingKind) -> Support;
 
     /// Check only the physical input this operator would consume. This probe

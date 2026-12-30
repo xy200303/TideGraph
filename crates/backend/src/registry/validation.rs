@@ -1,69 +1,31 @@
 //! Registration-time checks for the typed native entry points. Function
 //! addresses and display names do not distinguish two implementations of
 //! the same algorithm and layout in one backend.
-use crate::{
-    BfsEntry, Implementation, MstAlgorithm, MstEntry, PageRankEntry, SbmEntry, SbmMethod,
-    SubgraphEntry,
-};
+use crate::{Implementation, MstAlgorithm, SbmMethod};
+use std::mem::{Discriminant, discriminant};
 use tg_core::{Error, Result};
 
 #[derive(Debug, PartialEq, Eq)]
-enum Layout {
-    Csr,
-    Csc,
-    Chunks,
-    Delta,
-    PagedScores,
-    Paged,
-}
-
-fn subgraph_layout<O, R>(entry: &SubgraphEntry<O, R>) -> Layout {
-    match entry {
-        SubgraphEntry::Csr(_) => Layout::Csr,
-        SubgraphEntry::Chunks(_) => Layout::Chunks,
-        SubgraphEntry::Delta(_) => Layout::Delta,
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
 enum Key {
-    Mst(MstAlgorithm, Layout),
-    Sbm(SbmMethod, Layout),
-    Ergm(crate::AnalyticsOp, Option<crate::ErgmMethod>, Layout),
-    Bfs(Layout),
+    Mst(MstAlgorithm, Discriminant<crate::MstEntry>),
+    Sbm(SbmMethod, tg_model::BackingKind),
+    Ergm(crate::AnalyticsOp, Option<crate::ErgmMethod>),
+    Bfs(Discriminant<crate::BfsEntry>),
     Wcc(crate::wcc::Layout),
-    PageRank(Layout),
+    PageRank(Discriminant<crate::PageRankEntry>),
     Spectral(crate::AnalyticsOp, tg_model::BackingKind),
     Traversal(crate::traversal::Kind),
     Community(crate::community::Kind),
-    Context(Layout),
-    Causal(Layout),
+    Context(Discriminant<crate::ContextEntry>),
+    Causal(Discriminant<crate::CausalEntry>),
 }
 
 pub(super) fn validate(backend: &str, entries: &[Implementation]) -> Result<()> {
     let mut keys = Vec::with_capacity(entries.len());
     for entry in entries {
         let (key, name) = match entry {
-            Implementation::Mst(k) => (
-                Key::Mst(
-                    k.algorithm,
-                    match k.entry {
-                        MstEntry::Csr(_) => Layout::Csr,
-                        MstEntry::Chunks(_) => Layout::Chunks,
-                    },
-                ),
-                k.name,
-            ),
-            Implementation::Sbm(k) => (
-                Key::Sbm(
-                    k.method,
-                    match k.entry {
-                        SbmEntry::Csr(_) => Layout::Csr,
-                        SbmEntry::Chunks(_) => Layout::Chunks,
-                    },
-                ),
-                k.name,
-            ),
+            Implementation::Mst(k) => (Key::Mst(k.algorithm, discriminant(&k.entry)), k.name),
+            Implementation::Sbm(k) => (Key::Sbm(k.method, k.entry.backing()), k.name),
             Implementation::Ergm(k) => {
                 if !k.entry.matches_operation(k.op, k.method) {
                     return Err(Error::InvalidArgument(format!(
@@ -71,16 +33,10 @@ pub(super) fn validate(backend: &str, entries: &[Implementation]) -> Result<()> 
                         k.op, k.method, k.name
                     )));
                 }
-                (Key::Ergm(k.op, k.method, Layout::Csr), k.name)
+                (Key::Ergm(k.op, k.method), k.name)
             }
             Implementation::Wcc(k) => (Key::Wcc(k.layout()), k.name),
-            Implementation::Bfs(k) => (
-                Key::Bfs(match k.entry {
-                    BfsEntry::Csr { .. } => Layout::Csr,
-                    BfsEntry::Chunks { .. } => Layout::Chunks,
-                }),
-                k.name,
-            ),
+            Implementation::Bfs(k) => (Key::Bfs(discriminant(&k.entry)), k.name),
             Implementation::Traversal(k) => (Key::Traversal(k.kind()), k.name),
             Implementation::Community(k) => (Key::Community(k.kind()), k.name),
             Implementation::Eigenvector(k) => (
@@ -94,22 +50,11 @@ pub(super) fn validate(backend: &str, entries: &[Implementation]) -> Result<()> 
             Implementation::Hits(k) => {
                 (Key::Spectral(crate::AnalyticsOp::Hits, k.backing()), k.name)
             }
-            Implementation::PageRank(k) => (
-                Key::PageRank(match k.entry {
-                    PageRankEntry::Csr(_) => Layout::Csr,
-                    PageRankEntry::Csc(_) => Layout::Csc,
-                    PageRankEntry::Chunks(_) => Layout::Chunks,
-                    PageRankEntry::PagedScores(_) => Layout::PagedScores,
-                    PageRankEntry::Paged(_) => Layout::Paged,
-                }),
-                k.name,
-            ),
+            Implementation::PageRank(k) => (Key::PageRank(discriminant(&k.entry)), k.name),
             Implementation::ContextSubgraph(k) => {
-                (Key::Context(subgraph_layout(k)), "context_subgraph")
+                (Key::Context(discriminant(k)), "context_subgraph")
             }
-            Implementation::CausalSubgraph(k) => {
-                (Key::Causal(subgraph_layout(k)), "causal_subgraph")
-            }
+            Implementation::CausalSubgraph(k) => (Key::Causal(discriminant(k)), "causal_subgraph"),
         };
         if name.trim().is_empty() {
             return Err(Error::InvalidArgument(format!(

@@ -15,6 +15,15 @@ pub enum SbmEntry {
     ),
 }
 
+impl SbmEntry {
+    pub(crate) fn backing(self) -> BackingKind {
+        match self {
+            Self::Csr(_) => BackingKind::InMemory,
+            Self::Chunks(_) => BackingKind::DiskScanned,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct SbmKernel {
     pub name: &'static str,
@@ -33,12 +42,7 @@ pub(crate) fn sbm_kernel(
         .iter()
         .filter_map(|implementation| match implementation {
             Implementation::Sbm(kernel)
-                if kernel.method == method
-                    && matches!(
-                        (backing, kernel.entry),
-                        (BackingKind::InMemory, SbmEntry::Csr(_))
-                            | (BackingKind::DiskScanned, SbmEntry::Chunks(_))
-                    ) =>
+                if kernel.method == method && kernel.entry.backing() == backing =>
             {
                 Some(*kernel)
             }

@@ -409,7 +409,7 @@ fn withdrawing_sbm_leaves_ergm_operational() -> Result<()> {
     ] {
         assert!(matches!(
             reg.replace(&registration, bind(rejected)),
-            Err(Error::InvalidArgument(reason)) if reason.contains(NAME) && reason.contains(expected) && reason.contains("Csr")
+            Err(Error::InvalidArgument(reason)) if reason.contains(NAME) && reason.contains(expected) && reason.contains("AnalyticMle") && reason.contains("InMemory")
         ));
         let run = graph.sbm_fit(&groups, requested.clone())?;
         assert_eq!(

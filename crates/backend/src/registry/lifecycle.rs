@@ -51,28 +51,17 @@ impl Engine {
 
     /// Parse and validate an engine string against built-in selectors and currently registered plugins.
     pub fn parse_str(raw: &str) -> Result<Self> {
-        let lower = raw.trim().to_ascii_lowercase();
-        match lower.as_str() {
-            "" | "auto" => Ok(Self::Auto),
-            "cpu" => Ok(Self::Cpu),
-            "cpu_simd" | "simd" => Ok(Self::CpuSimd),
-            "cpu_roaring" | "roaring" => Ok(Self::CpuRoaring),
-            "gpu" => Ok(Self::Gpu),
-            "cuda" | "gpu_cuda" => Ok(Self::GpuCuda),
-            "wgpu" | "gpu_wgpu" => Ok(Self::GpuWgpu),
-            "distributed" | "graphscope" => Ok(Self::named(lower)),
-            other => {
-                if global_registry().has_named_backend(other) {
-                    Ok(Self::Named(Arc::from(other)))
-                } else {
-                    let known = global_registry().known_engine_names().join(", ");
-                    Err(Error::InvalidArgument(format!(
-                        "unknown engine '{}'; registered engines: {}",
-                        other, known
-                    )))
-                }
-            }
+        let engine = Self::named(raw);
+        if let Self::Named(name) = &engine
+            && !matches!(name.as_ref(), "distributed" | "graphscope")
+            && !global_registry().has_named_backend(name)
+        {
+            let known = global_registry().known_engine_names().join(", ");
+            return Err(Error::InvalidArgument(format!(
+                "unknown engine '{name}'; registered engines: {known}"
+            )));
         }
+        Ok(engine)
     }
 
     /// Canonical engine identifier string.
@@ -254,7 +243,11 @@ impl BackendRegistry {
             let mut analytics_ops = Vec::new();
             if let Some(ap) = a_plugin {
                 for op in AnalyticsOp::ALL {
-                    if ap.supports(op, BackingKind::InMemory).is_supported() {
+                    if entry.implementations.iter().any(|k| k.provides(op))
+                        || [BackingKind::InMemory, BackingKind::DiskScanned]
+                            .into_iter()
+                            .any(|kind| ap.supports(op, kind).is_supported())
+                    {
                         analytics_ops.push(op.as_str().to_string());
                     }
                 }
