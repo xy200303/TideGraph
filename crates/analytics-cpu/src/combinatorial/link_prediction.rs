@@ -16,7 +16,7 @@ pub fn compute_link_prediction_cpu_rayon(
     graph: &CsrGraph,
     pairs: &[(u32, u32)],
     metric: LinkPredictionMetric,
-) -> Result<Vec<f32>> {
+) -> Result<tg_core::ResultBuffer<f32>> {
     let n = graph.num_nodes;
     for &(u, v) in pairs {
         if (u as usize) >= n || (v as usize) >= n {
@@ -90,5 +90,5 @@ pub fn compute_link_prediction_cpu_rayon(
             }
         });
 
-    Ok(scores.into_column())
+    scores.into_result()
 }

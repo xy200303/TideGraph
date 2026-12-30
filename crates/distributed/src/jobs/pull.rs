@@ -380,12 +380,12 @@ impl DistributedClusterPlugin {
         &self,
         g: &GraphView<'_>,
         weighted: bool,
-    ) -> Result<Vec<f32>> {
+    ) -> Result<tg_core::ResultBuffer<f32>> {
         let n = g.num_nodes();
         if n == 0 {
-            return Ok(Vec::new());
+            return Ok(Default::default());
         }
-        let mut out = vec![0.0_f32; n];
+        let mut out = g.resource_budget().allocate_output::<f32>(n)?;
 
         match &self.mode {
             ClusterMode::InProc { local_engine, .. } => {

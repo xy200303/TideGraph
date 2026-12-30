@@ -118,7 +118,11 @@ impl PyGraph {
     ) -> PyResult<Vec<f32>> {
         let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
-        on_thread(py, move || inner.degree_centrality_on(weighted, eng))
+        on_thread(py, move || {
+            inner
+                .degree_centrality_on(weighted, eng)
+                .map(|v| v.into_vec())
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -273,7 +277,11 @@ impl PyGraph {
     ) -> PyResult<Vec<f32>> {
         let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
-        on_thread(py, move || inner.closeness_centrality_on(k_samples, eng))
+        on_thread(py, move || {
+            inner
+                .closeness_centrality_on(k_samples, eng)
+                .map(|v| v.into_vec())
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -285,7 +293,11 @@ impl PyGraph {
     ) -> PyResult<Vec<f32>> {
         let eng = parse_py_engine(engine)?;
         let inner = self.inner.clone();
-        on_thread(py, move || inner.harmonic_centrality_on(k_samples, eng))
+        on_thread(py, move || {
+            inner
+                .harmonic_centrality_on(k_samples, eng)
+                .map(|v| v.into_vec())
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -614,7 +626,11 @@ impl PyGraph {
         let eng = parse_py_engine(engine)?;
         let m = tidegraph::LinkPredictionMetric::parse_str(metric).map_err(to_py_err)?;
         let inner = self.inner.clone();
-        on_thread(py, move || inner.link_prediction_on(&pairs, m, eng))
+        on_thread(py, move || {
+            inner
+                .link_prediction_on(&pairs, m, eng)
+                .map(|v| v.into_vec())
+        })
     }
 
     #[allow(clippy::too_many_arguments)]

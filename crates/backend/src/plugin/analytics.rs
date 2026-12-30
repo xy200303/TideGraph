@@ -294,7 +294,11 @@ pub trait AnalyticsPlugin: Send + Sync + 'static {
         false
     }
 
-    fn degree_centrality(&self, g: &GraphView<'_>, weighted: bool) -> Result<Vec<f32>> {
+    fn degree_centrality(
+        &self,
+        g: &GraphView<'_>,
+        weighted: bool,
+    ) -> Result<tg_core::ResultBuffer<f32>> {
         let _ = (g, weighted);
         Err(unsupported_analytics_op(
             self.name(),
@@ -456,7 +460,7 @@ pub trait AnalyticsPlugin: Send + Sync + 'static {
         &self,
         g: &GraphView<'_>,
         k_samples: Option<usize>,
-    ) -> Result<Vec<f32>> {
+    ) -> Result<tg_core::ResultBuffer<f32>> {
         let _ = (g, k_samples);
         Err(unsupported_analytics_op(
             self.name(),
@@ -465,7 +469,11 @@ pub trait AnalyticsPlugin: Send + Sync + 'static {
         ))
     }
 
-    fn harmonic_centrality(&self, g: &GraphView<'_>, k_samples: Option<usize>) -> Result<Vec<f32>> {
+    fn harmonic_centrality(
+        &self,
+        g: &GraphView<'_>,
+        k_samples: Option<usize>,
+    ) -> Result<tg_core::ResultBuffer<f32>> {
         let _ = (g, k_samples);
         Err(unsupported_analytics_op(
             self.name(),
@@ -680,7 +688,7 @@ pub trait AnalyticsPlugin: Send + Sync + 'static {
         g: &GraphView<'_>,
         pairs: &[(u32, u32)],
         metric: LinkPredictionMetric,
-    ) -> Result<Vec<f32>> {
+    ) -> Result<tg_core::ResultBuffer<f32>> {
         let _ = (g, pairs, metric);
         Err(unsupported_analytics_op(
             self.name(),

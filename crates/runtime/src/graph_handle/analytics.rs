@@ -36,12 +36,16 @@ impl Graph {
     }
 
     /// Normalized out-degree centrality ($\frac{d(u)}{N-1}$).
-    pub fn degree_centrality(&self) -> Result<Vec<f32>> {
+    pub fn degree_centrality(&self) -> Result<tg_core::ResultBuffer<f32>> {
         self.degree_centrality_on(false, resolve_engine(None)?)
     }
 
     /// Normalized degree or weighted strength centrality with explicit [`Engine`].
-    pub fn degree_centrality_on(&self, weighted: bool, engine: Engine) -> Result<Vec<f32>> {
+    pub fn degree_centrality_on(
+        &self,
+        weighted: bool,
+        engine: Engine,
+    ) -> Result<tg_core::ResultBuffer<f32>> {
         let (plugin, view) = self.analytics(engine, AnalyticsOp::DegreeCentrality)?;
         plugin.degree_centrality(&view, weighted)
     }
@@ -137,7 +141,10 @@ impl Graph {
 
     /// Wasserman-Faust disconnected-safe Closeness Centrality (`k_samples = None` exact all-pairs;
     /// `Some(K)` unbiased $K$-pivot sampling approximation with $O(1/\sqrt{K})$ error).
-    pub fn closeness_centrality(&self, k_samples: Option<usize>) -> Result<Vec<f32>> {
+    pub fn closeness_centrality(
+        &self,
+        k_samples: Option<usize>,
+    ) -> Result<tg_core::ResultBuffer<f32>> {
         self.closeness_centrality_on(k_samples, resolve_engine(None)?)
     }
 
@@ -146,14 +153,17 @@ impl Graph {
         &self,
         k_samples: Option<usize>,
         engine: Engine,
-    ) -> Result<Vec<f32>> {
+    ) -> Result<tg_core::ResultBuffer<f32>> {
         let (plugin, view) = self.analytics(engine, AnalyticsOp::ClosenessCentrality)?;
         plugin.closeness_centrality(&view, k_samples)
     }
 
     /// Harmonic Centrality ($\frac{1}{N-1} \sum_{v \neq u} \frac{1}{d(u, v)}$; `k_samples = None`
     /// exact all-pairs, `Some(K)` $K$-pivot sampling approximation).
-    pub fn harmonic_centrality(&self, k_samples: Option<usize>) -> Result<Vec<f32>> {
+    pub fn harmonic_centrality(
+        &self,
+        k_samples: Option<usize>,
+    ) -> Result<tg_core::ResultBuffer<f32>> {
         self.harmonic_centrality_on(k_samples, resolve_engine(None)?)
     }
 
@@ -162,7 +172,7 @@ impl Graph {
         &self,
         k_samples: Option<usize>,
         engine: Engine,
-    ) -> Result<Vec<f32>> {
+    ) -> Result<tg_core::ResultBuffer<f32>> {
         let (plugin, view) = self.analytics(engine, AnalyticsOp::HarmonicCentrality)?;
         plugin.harmonic_centrality(&view, k_samples)
     }
@@ -341,7 +351,7 @@ impl Graph {
         &self,
         pairs: &[(u32, u32)],
         metric: LinkPredictionMetric,
-    ) -> Result<Vec<f32>> {
+    ) -> Result<tg_core::ResultBuffer<f32>> {
         self.link_prediction_on(pairs, metric, resolve_engine(None)?)
     }
 
@@ -351,7 +361,7 @@ impl Graph {
         pairs: &[(u32, u32)],
         metric: LinkPredictionMetric,
         engine: Engine,
-    ) -> Result<Vec<f32>> {
+    ) -> Result<tg_core::ResultBuffer<f32>> {
         let (plugin, view) = self.analytics(engine, AnalyticsOp::LinkPrediction)?;
         plugin.link_prediction(&view, pairs, metric)
     }
