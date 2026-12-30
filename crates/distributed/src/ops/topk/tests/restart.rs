@@ -141,16 +141,19 @@ fn partition_restart() -> Result<()> {
     }
     let root = tg_core::artifact::staging_dir(&std::env::temp_dir())?;
     let mut previous = Vec::new();
+    let exact = exact_test_path!(partition_restart);
     for (phase, code, expected) in [("tile", 41, 3), ("manifest", 42, 4)] {
         let child = Command::new(std::env::current_exe()?)
-            .args([
-                "--exact",
-                "topk::tests::restart::partition_restart",
-                "--nocapture",
-            ])
+            .args(["--exact", &exact, "--nocapture"])
             .env(PHASE, phase)
             .env(ROOT, &root)
             .output()?;
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            stdout.contains("running 1 test"),
+            "restart child ({exact}, phase={phase}) matched 0 tests: {stdout} {}",
+            String::from_utf8_lossy(&child.stderr)
+        );
         assert_eq!(
             child.status.code(),
             Some(code),
