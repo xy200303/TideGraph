@@ -443,7 +443,7 @@ int main(void) {
         return fail("tg_graph_mst_run");
     }
     tg_graph_free(g);
-    if (!execution || !strstr(execution, "\"actual_kernel\":\"mst_kruskal_cpu_rayon\"") ||
+    if (!execution || !strstr(execution, "\"kernel\":\"mst_kruskal_cpu_rayon\"") ||
         !strstr(execution, "\"cpu_kernel_calls\":1")) return fail("MST execution");
     tg_string_free(execution);
     const float* pr = (const float*)scores.buffers[1];

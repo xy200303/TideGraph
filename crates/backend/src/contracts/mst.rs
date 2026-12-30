@@ -30,27 +30,12 @@ impl std::str::FromStr for MstAlgorithm {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct MstRun {
-    pub actual_algorithm: MstAlgorithm,
-    pub actual_kernel: &'static str,
     pub edges: ResultBuffer<ForestEdge>,
     /// Number of passes over the solver input, excluding any conversion.
     pub passes: usize,
     pub chunks_read: usize,
-}
-
-impl MstRun {
-    /// Identify the actual entry even when an empty input needs no passes.
-    pub fn empty(actual_algorithm: MstAlgorithm, actual_kernel: &'static str) -> Self {
-        Self {
-            actual_algorithm,
-            actual_kernel,
-            edges: ResultBuffer::default(),
-            passes: 0,
-            chunks_read: 0,
-        }
-    }
 }
 
 #[derive(Clone, Copy)]

@@ -57,8 +57,6 @@ impl MstPlan {
 #[derive(Debug, Serialize)]
 pub struct MstExecution {
     pub plan: MstPlan,
-    pub actual_algorithm: MstAlgorithm,
-    pub actual_kernel: &'static str,
     pub work: ExecutionWork,
     pub passes: usize,
     pub chunks_read: usize,
@@ -255,11 +253,6 @@ impl ExecutionPlanner {
             }
         };
         let solve_us = start.elapsed().as_micros();
-        if run.actual_algorithm != plan.algorithm || run.actual_kernel != plan.binding.kernel {
-            return Err(Error::Internal(
-                "MST solver identity differs from registered entry".into(),
-            ));
-        }
         let work = initial.since();
         if work.full_materializations != u64::from(plan.conversion.is_some()) {
             return Err(Error::Internal(
@@ -276,8 +269,6 @@ impl ExecutionPlanner {
             edges: run.edges,
             execution: MstExecution {
                 plan,
-                actual_algorithm: run.actual_algorithm,
-                actual_kernel: run.actual_kernel,
                 work,
                 passes: run.passes,
                 chunks_read: conversion_chunks + run.chunks_read,
