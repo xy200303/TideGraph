@@ -46,10 +46,10 @@ pub(in crate::shard) fn degree_shard_gpu_wgpu(
     let sh = downcast_partition(handle)?;
     let m = sh.matrix.num_local_nodes;
     if m == 0 {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     }
     if global_n <= 1 {
-        return Ok(vec![0.0; m]);
+        return tg_core::workspace::staging::filled(m, 0.0);
     }
 
     let d = &sh.matrix.ctx.device;
@@ -118,7 +118,7 @@ pub(in crate::shard) fn wcc_forest_gpu_wgpu(handle: &OpaqueDeviceShard) -> Resul
     let sh = &downcast_partition(handle)?.matrix;
     let slots = sh.num_local_nodes + sh.in_mirrors;
     if slots == 0 {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     }
     let _grant = crate::resident::memory::shard_wcc(&sh.ctx, slots, size_of::<WccEdgeParams>())?;
     let d = &sh.ctx.device;
@@ -223,7 +223,7 @@ pub(in crate::shard) fn bfs_expand_gpu_wgpu(
         num_words,
     )?;
     if active.is_empty() {
-        return Ok(vec![0; num_words]);
+        return tg_core::workspace::staging::filled(num_words, 0);
     }
     let d = &sh.matrix.ctx.device;
     let q = &sh.matrix.ctx.queue;
@@ -320,7 +320,7 @@ pub(in crate::shard) fn sssp_relax_gpu_wgpu(
         slots,
     )?;
     if active.is_empty() {
-        return Ok(vec![f32::INFINITY; slots]);
+        return tg_core::workspace::staging::filled(slots, f32::INFINITY);
     }
     let d = &sh.matrix.ctx.device;
     let q = &sh.matrix.ctx.queue;
@@ -329,7 +329,7 @@ pub(in crate::shard) fn sssp_relax_gpu_wgpu(
     let active_buf = storage_u32_buf(d, "sh_sssp_rows", active);
     let dists_buf = storage_f32_buf(d, "sh_sssp_dists", costs);
 
-    let init_inf = vec![POS_INF_BITS; slots];
+    let init_inf = tg_core::workspace::staging::filled(slots, POS_INF_BITS)?;
     let best_buf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("sh_sssp_best"),
         contents: bytemuck::cast_slice(&init_inf),

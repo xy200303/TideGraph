@@ -112,9 +112,14 @@ pub fn f16_bits_to_f32(bits: u16) -> f32 {
 
 /// Pack a row-major `num_nodes x dim` `f32` slice into `num_nodes x ceil(dim / 2)` packed `f16x2` `u32` words
 /// (trailing odd lane padded with `+0.0`).
-pub fn pack_f16x2_rows(data: &[f32], num_nodes: usize, dim: usize) -> Vec<u32> {
+pub fn pack_f16x2_rows(data: &[f32], num_nodes: usize, dim: usize) -> tg_core::Result<Vec<u32>> {
+    if num_nodes.checked_mul(dim) != Some(data.len()) {
+        return Err(tg_core::Error::InvalidArgument(
+            "invalid f16 row shape".into(),
+        ));
+    }
     let words_per_row = dim.div_ceil(2);
-    let mut packed = Vec::with_capacity(num_nodes * words_per_row);
+    let mut packed = tg_core::workspace::staging::column(num_nodes.saturating_mul(words_per_row))?;
     for r in 0..num_nodes {
         let row = &data[(r * dim)..((r + 1) * dim)];
         let mut c = 0_usize;
@@ -129,7 +134,7 @@ pub fn pack_f16x2_rows(data: &[f32], num_nodes: usize, dim: usize) -> Vec<u32> {
             packed.push(lo);
         }
     }
-    packed
+    Ok(packed)
 }
 
 /// Execution diagnostics for Brandes betweenness centrality workspace pooling.

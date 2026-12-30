@@ -11,7 +11,7 @@ use wgpu::util::DeviceExt;
 pub fn wcc_ooc_gpu_wgpu(catalog: &DiskGraphCatalog) -> Result<Vec<u32>> {
     let n = catalog.num_nodes;
     if n == 0 {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     }
     let ctx = shared_wgpu_context()?;
     let uniform_bytes = size_of::<OocChunkParams>();

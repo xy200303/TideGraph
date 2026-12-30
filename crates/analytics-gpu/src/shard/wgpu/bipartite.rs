@@ -40,7 +40,7 @@ pub(in crate::shard) fn bipartite_scatter_gpu_wgpu(
     if num_entities == 0 {
         // A partition with no incident feature contributes all its mass
         // to restart. Its gather still runs on the bound device.
-        return Ok((Vec::new(), cur_x_owned.iter().sum()));
+        return Ok((Default::default(), cur_x_owned.iter().sum()));
     }
 
     let _step = crate::resident::memory::neighbor_buffers(
@@ -57,7 +57,7 @@ pub(in crate::shard) fn bipartite_scatter_gpu_wgpu(
         bsh.num_nodes,
     )?;
     let mut dangling_mass = 0.0_f32;
-    let mut scaled_x = vec![0.0_f32; bsh.num_nodes];
+    let mut scaled_x = tg_core::workspace::staging::filled(bsh.num_nodes, 0.0_f32)?;
     for (u, &xu) in cur_x_owned.iter().enumerate().take(bsh.num_nodes) {
         if xu == 0.0 {
             continue;
@@ -154,7 +154,7 @@ pub(in crate::shard) fn bipartite_gather_gpu_wgpu(
         ));
     }
     if m == 0 {
-        return Ok((Vec::new(), 0.0));
+        return Ok((Default::default(), 0.0));
     }
 
     let d = &bsh.ctx.device;

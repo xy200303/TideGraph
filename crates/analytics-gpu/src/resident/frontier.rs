@@ -20,7 +20,7 @@ impl GpuCsrHandle {
         let _workspace = (n > 1 && self.num_edges > 0)
             .then(|| self.frontier_quota("bfs", 2, false))
             .transpose()?;
-        let mut init_dist = vec![UNREACHABLE_HOP; n];
+        let mut init_dist = tg_core::workspace::staging::filled(n, UNREACHABLE_HOP)?;
         init_dist[source as usize] = 0;
         if n <= 1 || self.num_edges == 0 {
             return Ok(init_dist);
@@ -200,7 +200,7 @@ impl GpuCsrHandle {
         let _workspace = (n > 1 && self.num_edges > 0)
             .then(|| self.frontier_quota("sssp", 2, true))
             .transpose()?;
-        let mut init_dist = vec![f32::INFINITY; n];
+        let mut init_dist = tg_core::workspace::staging::filled(n, f32::INFINITY)?;
         init_dist[source as usize] = 0.0;
         if n <= 1 || self.num_edges == 0 {
             return Ok(init_dist);
@@ -372,12 +372,12 @@ impl GpuCsrHandle {
     pub fn wcc_gpu_wgpu(&self) -> Result<Vec<u32>> {
         let n = self.num_nodes;
         if n == 0 {
-            return Ok(Vec::new());
+            return Ok(Default::default());
         }
         let _workspace = (self.num_edges > 0)
             .then(|| self.frontier_quota("wcc", 1, true))
             .transpose()?;
-        let init_parents: Vec<u32> = (0..n as u32).collect();
+        let init_parents: Vec<u32> = tg_core::workspace::staging::map(0..n as u32)?;
         if self.num_edges == 0 {
             return Ok(init_parents);
         }

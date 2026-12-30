@@ -19,7 +19,7 @@ impl GpuCsrHandle {
     ) -> Result<Vec<f32>> {
         let n = self.num_nodes;
         if n == 0 {
-            return Ok(Vec::new());
+            return Ok(Default::default());
         }
         let device = &self.ctx.device;
         let queue = &self.ctx.queue;
@@ -234,7 +234,7 @@ impl GpuCsrHandle {
                 if seeds.is_empty() {
                     return Err(Error::InvalidArgument("PPR seeds cannot be empty".into()));
                 }
-                let mut tv = vec![0.0_f32; n];
+                let mut tv = tg_core::workspace::staging::filled(n, 0.0_f32)?;
                 for &sid in seeds {
                     if (sid as usize) >= n {
                         return Err(Error::InvalidArgument(format!(
@@ -254,8 +254,8 @@ impl GpuCsrHandle {
 
         let inv_n = 1.0 / (n as f32);
         let mut cur = match &tp_vec {
-            Some(tv) => tv.clone(),
-            None => vec![inv_n; n],
+            Some(tv) => tg_core::workspace::staging::copy(tv)?,
+            None => tg_core::workspace::staging::filled(n, inv_n)?,
         };
         let mut iterations = 0_u32;
         let mut residual = f32::MAX;
@@ -303,7 +303,7 @@ impl GpuCsrHandle {
         let output = self.host_budget.reserve_output::<f32>(n)?;
         let _workspace = self.spmv_quota("eigenvector", false, false)?;
         let init = 1.0 / (n as f32).sqrt();
-        let mut cur = vec![init; n];
+        let mut cur = tg_core::workspace::staging::filled(n, init)?;
         let mut iterations = 0_u32;
         let mut residual = f32::MAX;
 
@@ -364,7 +364,7 @@ impl GpuCsrHandle {
         }
         let output = self.host_budget.reserve_output::<f32>(n)?;
         let _workspace = self.spmv_quota("katz", false, false)?;
-        let mut cur = vec![0.0_f32; n];
+        let mut cur = tg_core::workspace::staging::filled(n, 0.0_f32)?;
         let mut iterations = 0_u32;
         let mut residual = f32::MAX;
 
@@ -411,8 +411,8 @@ impl GpuCsrHandle {
         let mut quota = self.host_budget.reserve_output::<[f32; 2]>(n)?;
         let _workspace = self.spmv_quota("hits", false, true)?;
         let init = 1.0 / (n as f32).sqrt();
-        let mut hubs = vec![init; n];
-        let mut auth = vec![init; n];
+        let mut hubs = tg_core::workspace::staging::filled(n, init)?;
+        let mut auth = tg_core::workspace::staging::filled(n, init)?;
         let mut iterations = 0_u32;
         let mut residual = f32::MAX;
 

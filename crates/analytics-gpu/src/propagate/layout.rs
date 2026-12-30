@@ -2,8 +2,8 @@
 
 use crate::resident::HUB_DEGREE_THRESHOLD;
 use bytemuck::{Pod, Zeroable};
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::OnceLock;
+use tg_core::workspace::PipelineCache;
 
 pub(crate) struct PropagatePipelines {
     pub(super) regular: wgpu::ComputePipeline,
@@ -15,10 +15,8 @@ pub(super) struct OocOutToInPipelines {
     pub(super) vertex_upd: wgpu::ComputePipeline,
 }
 
-pub(super) static PROPAGATE_CACHE: OnceLock<Mutex<HashMap<u64, Arc<PropagatePipelines>>>> =
-    OnceLock::new();
-pub(super) static OOC_OUT_CACHE: OnceLock<Mutex<HashMap<u64, Arc<OocOutToInPipelines>>>> =
-    OnceLock::new();
+pub(super) static PROPAGATE_CACHE: OnceLock<PipelineCache<PropagatePipelines>> = OnceLock::new();
+pub(super) static OOC_OUT_CACHE: OnceLock<PipelineCache<OocOutToInPipelines>> = OnceLock::new();
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -69,21 +67,26 @@ pub(super) fn fnv1a_64(s: &str) -> u64 {
 }
 
 /// Build packed `[indptr (rows + 1), nbr_gids (edges), hub_local_vids (hubs)]` buffer words.
-pub(crate) fn pack_adj_and_hubs(indptr_u32: &[u32], nbr_gids: &[u32]) -> (Vec<u32>, u32) {
-    let rows = indptr_u32.len().saturating_sub(1);
-    let mut hubs = Vec::new();
-    for v in 0..rows {
-        if indptr_u32[v + 1] - indptr_u32[v] >= HUB_DEGREE_THRESHOLD {
-            hubs.push(v as u32);
-        }
-    }
-    let hub_count = hubs.len() as u32;
-    let mut adj = Vec::with_capacity(indptr_u32.len() + nbr_gids.len() + hubs.len());
+pub(crate) fn pack_adj_and_hubs(
+    indptr_u32: &[u32],
+    nbr_gids: &[u32],
+) -> tg_core::Result<(Vec<u32>, u32)> {
+    let hubs = indptr_u32
+        .windows(2)
+        .enumerate()
+        .filter(|(_, pair)| pair[1] - pair[0] >= HUB_DEGREE_THRESHOLD)
+        .map(|(node, _)| node as u32);
+    let hub_count = hubs.clone().count();
+    let len = indptr_u32
+        .len()
+        .saturating_add(nbr_gids.len())
+        .saturating_add(hub_count);
+    let mut adj = tg_core::workspace::staging::column(len.max(1))?;
     adj.extend_from_slice(indptr_u32);
     adj.extend_from_slice(nbr_gids);
-    adj.extend_from_slice(&hubs);
+    adj.extend(hubs);
     if adj.is_empty() {
         adj.push(0);
     }
-    (adj, hub_count)
+    Ok((adj, hub_count as u32))
 }

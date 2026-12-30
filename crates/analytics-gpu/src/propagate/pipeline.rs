@@ -3,8 +3,8 @@
 use super::layout::{
     OOC_OUT_CACHE, OocOutToInPipelines, PROPAGATE_CACHE, PropagatePipelines, fnv1a_64,
 };
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+
+use std::sync::Arc;
 use tg_backend::{
     CompiledExpr, EdgeFeatureTable, NodeFeatureTable, PropagateReduceOp, PropagateSpec,
 };
@@ -248,62 +248,12 @@ fn main(
     Ok((regular, hub))
 }
 
-fn create_fixed_compute_layout(
-    device: &wgpu::Device,
-    label: &str,
-    num_read_storage: u32,
-) -> wgpu::PipelineLayout {
-    let mut entries = Vec::with_capacity((num_read_storage + 2) as usize);
-    entries.push(wgpu::BindGroupLayoutEntry {
-        binding: 0,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
-        count: None,
-    });
-    for b in 1..=num_read_storage {
-        entries.push(wgpu::BindGroupLayoutEntry {
-            binding: b,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only: true },
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        });
-    }
-    entries.push(wgpu::BindGroupLayoutEntry {
-        binding: num_read_storage + 1,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only: false },
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
-        count: None,
-    });
-    let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some(label),
-        entries: &entries,
-    });
-    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some(label),
-        bind_group_layouts: &[&bgl],
-        push_constant_ranges: &[],
-    })
-}
-
-fn compile_checked_pipeline(
+fn compile_checked_pipeline<const N: usize>(
     device: &wgpu::Device,
     label: &str,
     wgsl: &str,
-    num_read_storage: u32,
 ) -> Result<wgpu::ComputePipeline> {
-    let pl = create_fixed_compute_layout(device, label, num_read_storage);
+    let pl = tg_kernels_gpu::wgpu::rule_pipeline_layout::<N>(device, label);
     device.push_error_scope(wgpu::ErrorFilter::Validation);
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
@@ -333,19 +283,15 @@ pub(crate) fn get_or_compile_propagate_pipelines(
 ) -> Result<Arc<PropagatePipelines>> {
     let (reg_src, hub_src) = build_propagate_wgsl_pair(spec, nodes, edges)?;
     let key = fnv1a_64(&reg_src) ^ fnv1a_64(&hub_src).rotate_left(17);
-    let cache = PROPAGATE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(guard) = cache.lock()
-        && let Some(p) = guard.get(&key)
-    {
-        return Ok(Arc::clone(p));
+    let cache = PROPAGATE_CACHE.get_or_init(Default::default);
+    if let Some(p) = cache.get(key) {
+        return Ok(p);
     }
 
-    let regular = compile_checked_pipeline(device, "tg_propagate_regular", &reg_src, 6)?;
-    let hub = compile_checked_pipeline(device, "tg_propagate_hub", &hub_src, 6)?;
+    let regular = compile_checked_pipeline::<8>(device, "tg_propagate_regular", &reg_src)?;
+    let hub = compile_checked_pipeline::<8>(device, "tg_propagate_hub", &hub_src)?;
     let pair = Arc::new(PropagatePipelines { regular, hub });
-    if let Ok(mut guard) = cache.lock() {
-        guard.insert(key, Arc::clone(&pair));
-    }
+    cache.insert(key, Arc::clone(&pair));
     Ok(pair)
 }
 
@@ -484,21 +430,17 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
     );
 
     let key = fnv1a_64(&edge_wgsl) ^ fnv1a_64(&upd_wgsl).rotate_left(19);
-    let cache = OOC_OUT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(guard) = cache.lock()
-        && let Some(p) = guard.get(&key)
-    {
-        return Ok(Arc::clone(p));
+    let cache = OOC_OUT_CACHE.get_or_init(Default::default);
+    if let Some(p) = cache.get(key) {
+        return Ok(p);
     }
 
-    let edge_eval = compile_checked_pipeline(device, "tg_prop_ooc_edge", &edge_wgsl, 5)?;
-    let vertex_upd = compile_checked_pipeline(device, "tg_prop_ooc_upd", &upd_wgsl, 5)?;
+    let edge_eval = compile_checked_pipeline::<7>(device, "tg_prop_ooc_edge", &edge_wgsl)?;
+    let vertex_upd = compile_checked_pipeline::<7>(device, "tg_prop_ooc_upd", &upd_wgsl)?;
     let pair = Arc::new(OocOutToInPipelines {
         edge_eval,
         vertex_upd,
     });
-    if let Ok(mut guard) = cache.lock() {
-        guard.insert(key, Arc::clone(&pair));
-    }
+    cache.insert(key, Arc::clone(&pair));
     Ok(pair)
 }

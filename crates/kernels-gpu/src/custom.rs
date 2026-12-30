@@ -6,8 +6,8 @@
 //! (`SimCosine`, `VecDot`, `VecL2`, `VecL1`, `VecRbf`, `VecElem`), sparse IDF feature sets
 //! (`SimJaccard`, `SimOverlap`, `SimDice`, `SimTversky`, `SharedFeatures`), and `DistHaversine`.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
+use tg_core::workspace::PipelineCache;
 
 use crate::rules::{
     PackedGpuNodeColumns, WGSL_KERNEL_PREAMBLE, WgslTargetKind, emit_wgsl_expr_block,
@@ -22,8 +22,7 @@ use wgpu::util::DeviceExt;
 
 use crate::wgpu::{MAX_GPU_TOPK, shared_wgpu_context};
 
-static CUSTOM_EDGE_PIPELINES: OnceLock<Mutex<HashMap<u64, Arc<wgpu::ComputePipeline>>>> =
-    OnceLock::new();
+static CUSTOM_EDGE_PIPELINES: OnceLock<PipelineCache<wgpu::ComputePipeline>> = OnceLock::new();
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -335,64 +334,17 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
     Ok(shader)
 }
 
-fn create_custom_edge_pipeline_layout(device: &wgpu::Device) -> wgpu::PipelineLayout {
-    let mut entries = Vec::with_capacity(7);
-    entries.push(wgpu::BindGroupLayoutEntry {
-        binding: 0,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
-        count: None,
-    });
-    for b in 1..=5_u32 {
-        entries.push(wgpu::BindGroupLayoutEntry {
-            binding: b,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only: true },
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        });
-    }
-    entries.push(wgpu::BindGroupLayoutEntry {
-        binding: 6,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only: false },
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
-        count: None,
-    });
-    let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("tg_custom_edge_bgl"),
-        entries: &entries,
-    });
-    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("tg_custom_edge_pl"),
-        bind_group_layouts: &[&bgl],
-        push_constant_ranges: &[],
-    })
-}
-
 fn get_or_compile_custom_edge_pipeline(
     device: &wgpu::Device,
     wgsl: &str,
 ) -> Result<Arc<wgpu::ComputePipeline>> {
     let key = fnv1a_64(wgsl);
-    let cache = CUSTOM_EDGE_PIPELINES.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(guard) = cache.lock()
-        && let Some(p) = guard.get(&key)
-    {
-        return Ok(Arc::clone(p));
+    let cache = CUSTOM_EDGE_PIPELINES.get_or_init(Default::default);
+    if let Some(p) = cache.get(key) {
+        return Ok(p);
     }
 
-    let pl = create_custom_edge_pipeline_layout(device);
+    let pl = crate::wgpu::rule_pipeline_layout::<7>(device, "tg_custom_edge");
     device.push_error_scope(wgpu::ErrorFilter::Validation);
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("tg_custom_edge_wgsl"),
@@ -413,18 +365,20 @@ fn get_or_compile_custom_edge_pipeline(
     }
 
     let arc_p = Arc::new(pipeline);
-    if let Ok(mut guard) = cache.lock() {
-        guard.insert(key, Arc::clone(&arc_p));
-    }
+    cache.insert(key, Arc::clone(&arc_p));
     Ok(arc_p)
 }
 
-fn pack_sparse_buffers(nodes: &NodeFeatureTable) -> (Vec<u32>, Vec<u32>) {
+fn pack_sparse_buffers(nodes: &NodeFeatureTable) -> Result<(Vec<u32>, Vec<u32>)> {
+    use tg_core::workspace::staging;
     let n = nodes.num_nodes;
     let Some(ref fs) = nodes.sparse_features else {
-        return (vec![0_u32; (n * 3).max(3)], vec![0_u32, 0_u32]);
+        return Ok((
+            staging::filled(n.saturating_mul(3).max(3), 0)?,
+            staging::filled(2, 0)?,
+        ));
     };
-    let mut meta = Vec::with_capacity((n * 3).max(3));
+    let mut meta = staging::column(n.saturating_mul(3).max(3))?;
     for u in 0..n {
         meta.push(fs.indptr[u] as u32);
         meta.push(fs.indptr[u + 1] as u32);
@@ -433,7 +387,7 @@ fn pack_sparse_buffers(nodes: &NodeFeatureTable) -> (Vec<u32>, Vec<u32>) {
     if meta.is_empty() {
         meta.extend_from_slice(&[0, 0, 0]);
     }
-    let mut postings = Vec::with_capacity((fs.indices.len() * 2).max(2));
+    let mut postings = staging::column(fs.indices.len().saturating_mul(2).max(2))?;
     for &fid in &fs.indices {
         postings.push(fid);
         postings.push(fs.idf_weights[fid as usize].to_bits());
@@ -441,7 +395,7 @@ fn pack_sparse_buffers(nodes: &NodeFeatureTable) -> (Vec<u32>, Vec<u32>) {
     if postings.is_empty() {
         postings.extend_from_slice(&[0, 0]);
     }
-    (meta, postings)
+    Ok((meta, postings))
 }
 
 /// Bind shader and immutable device input buffers once per worker job.
@@ -460,12 +414,12 @@ pub fn prepare_edge_tile_gpu_wgpu<'a>(
     let wgsl = build_custom_edge_wgsl(nodes, spec)?;
     let pipeline = get_or_compile_custom_edge_pipeline(&ctx.device, &wgsl)?;
 
-    let packed = PackedGpuNodeColumns::pack(Some(nodes), nodes.num_nodes, None, None);
+    let packed = PackedGpuNodeColumns::pack(Some(nodes), nodes.num_nodes, None, None)?;
     let (norm_dim, norm_slice): (u32, &[f32]) = match &nodes.norm_vectors {
         Some(nv) if !nv.normalized_data.is_empty() => (nv.dim as u32, &nv.normalized_data),
         _ => (0, &[0.0_f32]),
     };
-    let (sparse_meta, sparse_postings) = pack_sparse_buffers(nodes);
+    let (sparse_meta, sparse_postings) = pack_sparse_buffers(nodes)?;
 
     let dir_mode = match spec.direction {
         EdgeDirectionMode::Forward => 0_u32,

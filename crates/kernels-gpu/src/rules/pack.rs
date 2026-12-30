@@ -13,7 +13,7 @@ pub struct PackedGpuNodeColumns {
     pub vec_offset: u32,
     pub vec_dim: u32,
     pub edge_ts_offset: u32,
-    /// Column-major `[col_idx * num_nodes + vid]`, followed by `deg_stats` (`3 * num_nodes`) and `raw_vecs` (`num_nodes * vec_dim`).
+    /// Column-major `[col_idx * num_nodes + vid]`, followed by `deg_stats` (`num_nodes.saturating_mul(3)`) and `raw_vecs` (`num_nodes * vec_dim`).
     pub flat_f32: Vec<f32>,
     /// Column-major `[2 * (col_idx * num_nodes + vid)] = lo32`, `[+1] = biased_hi32` (`(val as u64) ^ (1u64 << 63)`),
     /// followed by optional edge timestamps at `edge_ts_offset`.
@@ -35,7 +35,7 @@ impl PackedGpuNodeColumns {
         num_nodes: usize,
         deg_stats: Option<(&[u32], &[u32], &[f32])>,
         edge_timestamps_ms: Option<&[i64]>,
-    ) -> Self {
+    ) -> tg_core::Result<Self> {
         let nf = nodes.map_or(0, |nt| nt.f32_cols.len());
         let ni = nodes.map_or(0, |nt| nt.i64_cols.len());
         let (vec_dim, raw_slice): (usize, &[f32]) = nodes
@@ -51,12 +51,16 @@ impl PackedGpuNodeColumns {
             .unwrap_or((0, &[]));
 
         let deg_len = if deg_stats.is_some() {
-            3 * num_nodes
+            num_nodes.saturating_mul(3)
         } else {
             0
         };
-        let mut flat_f32 =
-            Vec::with_capacity((nf * num_nodes + deg_len + num_nodes * vec_dim).max(1));
+        let mut flat_f32 = tg_core::workspace::staging::column(
+            nf.saturating_add(vec_dim)
+                .saturating_mul(num_nodes)
+                .saturating_add(deg_len)
+                .max(1),
+        )?;
         if let Some(nt) = nodes {
             for (_, col) in &nt.f32_cols {
                 flat_f32.extend_from_slice(&col[..num_nodes]);
@@ -81,7 +85,12 @@ impl PackedGpuNodeColumns {
         }
 
         let ts_len = edge_timestamps_ms.map_or(0, |t| t.len() * 2);
-        let mut flat_i64_u32x2 = Vec::with_capacity((ni * num_nodes * 2 + ts_len).max(2));
+        let mut flat_i64_u32x2 = tg_core::workspace::staging::column(
+            ni.saturating_mul(num_nodes)
+                .saturating_mul(2)
+                .saturating_add(ts_len)
+                .max(2),
+        )?;
         if let Some(nt) = nodes {
             for (_, col) in &nt.i64_cols {
                 Self::append_i64(&mut flat_i64_u32x2, &col[..num_nodes]);
@@ -95,7 +104,7 @@ impl PackedGpuNodeColumns {
             flat_i64_u32x2.extend_from_slice(&[0, 0]);
         }
 
-        Self {
+        Ok(Self {
             num_nodes,
             num_f32_cols: nf,
             num_i64_cols: ni,
@@ -105,6 +114,6 @@ impl PackedGpuNodeColumns {
             edge_ts_offset,
             flat_f32,
             flat_i64_u32x2,
-        }
+        })
     }
 }

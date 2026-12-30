@@ -51,8 +51,10 @@ pub fn cosine_knn_topk_gpu_wgpu_inplace(
     let device = &ctx.device;
     let queue = &ctx.queue;
 
-    let anchor_zero_u32: Vec<u32> = anchor.is_zero_vec.iter().map(|&b| u32::from(b)).collect();
-    let incoming_zero_u32: Vec<u32> = incoming.is_zero_vec.iter().map(|&b| u32::from(b)).collect();
+    let anchor_zero_u32 =
+        tg_core::Workspace::local().collect(anchor.is_zero_vec.iter().map(|&b| u32::from(b)))?;
+    let incoming_zero_u32 =
+        tg_core::Workspace::local().collect(incoming.is_zero_vec.iter().map(|&b| u32::from(b)))?;
 
     let params = GpuCosineParams {
         num_anchor: anchor.num_nodes as u32,
@@ -139,11 +141,13 @@ pub fn cosine_knn_f16_topk_gpu_wgpu_inplace(
     let queue = &ctx.queue;
 
     let words_per_vec = anchor.dim.div_ceil(2);
-    let anchor_packed = pack_f16x2_rows(&anchor.normalized_data, anchor.num_nodes, anchor.dim);
+    let anchor_packed = pack_f16x2_rows(&anchor.normalized_data, anchor.num_nodes, anchor.dim)?;
     let incoming_packed =
-        pack_f16x2_rows(&incoming.normalized_data, incoming.num_nodes, incoming.dim);
-    let anchor_zero_u32: Vec<u32> = anchor.is_zero_vec.iter().map(|&b| u32::from(b)).collect();
-    let incoming_zero_u32: Vec<u32> = incoming.is_zero_vec.iter().map(|&b| u32::from(b)).collect();
+        pack_f16x2_rows(&incoming.normalized_data, incoming.num_nodes, incoming.dim)?;
+    let anchor_zero_u32 =
+        tg_core::Workspace::local().collect(anchor.is_zero_vec.iter().map(|&b| u32::from(b)))?;
+    let incoming_zero_u32 =
+        tg_core::Workspace::local().collect(incoming.is_zero_vec.iter().map(|&b| u32::from(b)))?;
 
     let params = GpuCosineParams {
         num_anchor: anchor.num_nodes as u32,

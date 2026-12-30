@@ -27,15 +27,15 @@ pub(super) fn pointers(indptr: &[i64], rows: usize, edges: usize) -> Result<Vec<
     {
         return Err(Error::InvalidArgument("invalid device shard indptr".into()));
     }
-    Ok(indptr.iter().map(|&i| i as u32).collect())
+    tg_core::workspace::staging::map(indptr.iter().map(|&i| i as u32))
 }
 
-fn hubs(indptr: &[u32]) -> Vec<u32> {
-    indptr
-        .windows(2)
-        .enumerate()
-        .filter_map(|(row, ptr)| (ptr[1] - ptr[0] >= HUB_DEGREE_THRESHOLD).then_some(row as u32))
-        .collect()
+fn hubs(indptr: &[u32]) -> Result<tg_core::WorkspaceBuffer<u32>> {
+    tg_core::Workspace::local().collect(
+        indptr.windows(2).enumerate().filter_map(|(row, ptr)| {
+            (ptr[1] - ptr[0] >= HUB_DEGREE_THRESHOLD).then_some(row as u32)
+        }),
+    )
 }
 
 fn remote_id(view: &PartitionShardView<'_>, id: u32) -> bool {
@@ -75,8 +75,8 @@ impl Matrix {
         let ctx = shared_wgpu_context()?;
         let _ = shared_shard_pipelines(&ctx);
         let d = &ctx.device;
-        let out_hubs = hubs(&out_ptr);
-        let in_hubs = hubs(&in_ptr);
+        let out_hubs = hubs(&out_ptr)?;
+        let in_hubs = hubs(&in_ptr)?;
         let quota = crate::resident::memory::neighbor_buffers(
             &ctx,
             tg_core::process_budget(),
@@ -162,7 +162,7 @@ impl GpuPartitionShard {
         Ok(Self {
             out_weight_sums_buf: storage_f32_buf(d, "sh_out_wsum", view.local_out_weight_sums),
             in_norm_w_buf: storage_f32_buf(d, "sh_in_norm_w", view.in_norm_weights),
-            local_out_weight_sums: view.local_out_weight_sums.to_vec(),
+            local_out_weight_sums: tg_core::workspace::staging::copy(view.local_out_weight_sums)?,
             matrix,
         })
     }
@@ -216,9 +216,12 @@ impl GpuSymShard {
                 sym.mod_weights.len(),
             ],
         )?;
-        let sym_ip_u32: Vec<u32> = sym.sym_indptr.iter().map(|&p| p as u32).collect();
-        let mod_ip_u32: Vec<u32> = sym.mod_indptr.iter().map(|&p| p as u32).collect();
-        let mod_w_f32: Vec<f32> = sym.mod_weights.iter().map(|&w| w as f32).collect();
+        let sym_ip_u32: Vec<u32> =
+            tg_core::workspace::staging::map(sym.sym_indptr.iter().map(|&p| p as u32))?;
+        let mod_ip_u32: Vec<u32> =
+            tg_core::workspace::staging::map(sym.mod_indptr.iter().map(|&p| p as u32))?;
+        let mod_w_f32: Vec<f32> =
+            tg_core::workspace::staging::map(sym.mod_weights.iter().map(|&w| w as f32))?;
         let scratch_bytes = ((sym.sym_weights.len().max(1)) * 4) as u64;
 
         let scratch_lbls_buf = d.create_buffer(&wgpu::BufferDescriptor {
@@ -293,7 +296,7 @@ impl GpuBipartiteShard {
         let node_ip_u32 = pointers(&bsh.tile.indptr, num_nodes, edges)?;
 
         // Build transposed entity -> local_node CSR once for contention-free GPU scatter
-        let mut counts = vec![0_u32; num_entities];
+        let mut counts = tg_core::workspace::staging::filled(num_entities, 0_u32)?;
         for local_u in 0..num_nodes {
             let s = bsh.tile.indptr[local_u] as usize;
             let e = bsh.tile.indptr[local_u + 1] as usize;
@@ -301,13 +304,14 @@ impl GpuBipartiteShard {
                 counts[eid as usize] += 1;
             }
         }
-        let mut ent_indptr = vec![0_u32; num_entities + 1];
+        let mut ent_indptr = tg_core::workspace::staging::filled(num_entities + 1, 0_u32)?;
         for eid in 0..num_entities {
             ent_indptr[eid + 1] = ent_indptr[eid] + counts[eid];
         }
         let mut cursor = counts;
         cursor.copy_from_slice(&ent_indptr[..num_entities]);
-        let mut ent_nodes = vec![0_u32; ent_indptr[num_entities] as usize];
+        let mut ent_nodes =
+            tg_core::workspace::staging::filled(ent_indptr[num_entities] as usize, 0_u32)?;
         for local_u in 0..num_nodes {
             let s = bsh.tile.indptr[local_u] as usize;
             let e = bsh.tile.indptr[local_u + 1] as usize;
@@ -321,7 +325,7 @@ impl GpuBipartiteShard {
         Ok(Self {
             num_nodes,
             num_entities,
-            node_weight_sums: bsh.tile.node_weight_sums.clone(),
+            node_weight_sums: tg_core::workspace::staging::copy(&bsh.tile.node_weight_sums)?,
             node_indptr_buf: storage_u32_buf(d, "sh_bip_nip", &node_ip_u32),
             node_entities_buf: storage_u32_buf(d, "sh_bip_nents", &bsh.tile.indices),
             ent_indptr_buf: storage_u32_buf(d, "sh_bip_eip", &ent_indptr),

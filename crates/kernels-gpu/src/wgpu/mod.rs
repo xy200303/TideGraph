@@ -11,3 +11,6 @@ pub use cosine::{cosine_knn_f16_topk_gpu_wgpu_inplace, cosine_knn_topk_gpu_wgpu_
 pub use jaccard::jaccard_topk_gpu_wgpu_inplace;
 pub(crate) use jaccard::{PreparedJaccardBuffers, prepare_jaccard_gpu_buffers};
 pub use minhash::minhash_topk_gpu_wgpu_inplace;
+
+mod layout;
+pub use layout::rule_pipeline_layout;

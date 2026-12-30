@@ -498,16 +498,10 @@ pub fn minhash_topk_gpu_cuda_ptx_inplace(
     let cuda = shared_cuda_context()?;
     let stream = cuda.ctx.default_stream();
 
-    let anchor_empty_u32: Vec<u32> = anchor_sigs
-        .is_empty_node
-        .iter()
-        .map(|&b| u32::from(b))
-        .collect();
-    let incoming_empty_u32: Vec<u32> = incoming_sigs
-        .is_empty_node
-        .iter()
-        .map(|&b| u32::from(b))
-        .collect();
+    let anchor_empty_u32 = tg_core::Workspace::local()
+        .collect(anchor_sigs.is_empty_node.iter().map(|&b| u32::from(b)))?;
+    let incoming_empty_u32 = tg_core::Workspace::local()
+        .collect(incoming_sigs.is_empty_node.iter().map(|&b| u32::from(b)))?;
 
     let map_drv = |e: cudarc::driver::DriverError| Error::BackendNotAvailable {
         backend: "cuda".into(),
@@ -520,8 +514,12 @@ pub fn minhash_topk_gpu_cuda_ptx_inplace(
     let d_incoming = stream
         .clone_htod(&incoming_sigs.signatures)
         .map_err(map_drv)?;
-    let d_a_empty = stream.clone_htod(&anchor_empty_u32).map_err(map_drv)?;
-    let d_b_empty = stream.clone_htod(&incoming_empty_u32).map_err(map_drv)?;
+    let d_a_empty = stream
+        .clone_htod(anchor_empty_u32.as_slice())
+        .map_err(map_drv)?;
+    let d_b_empty = stream
+        .clone_htod(incoming_empty_u32.as_slice())
+        .map_err(map_drv)?;
 
     let total_slots = anchor_sigs.num_nodes * workspace.top_k;
     let mut d_out_dsts = stream.alloc_zeros::<u32>(total_slots).map_err(map_drv)?;
@@ -604,8 +602,10 @@ pub fn cosine_knn_topk_gpu_cuda_ptx_inplace(
     let cuda = shared_cuda_context()?;
     let stream = cuda.ctx.default_stream();
 
-    let anchor_zero_u32: Vec<u32> = anchor.is_zero_vec.iter().map(|&b| u32::from(b)).collect();
-    let incoming_zero_u32: Vec<u32> = incoming.is_zero_vec.iter().map(|&b| u32::from(b)).collect();
+    let anchor_zero_u32 =
+        tg_core::Workspace::local().collect(anchor.is_zero_vec.iter().map(|&b| u32::from(b)))?;
+    let incoming_zero_u32 =
+        tg_core::Workspace::local().collect(incoming.is_zero_vec.iter().map(|&b| u32::from(b)))?;
 
     let map_drv = |e: cudarc::driver::DriverError| Error::BackendNotAvailable {
         backend: "cuda".into(),
@@ -618,8 +618,12 @@ pub fn cosine_knn_topk_gpu_cuda_ptx_inplace(
     let d_incoming = stream
         .clone_htod(&incoming.normalized_data)
         .map_err(map_drv)?;
-    let d_a_zero = stream.clone_htod(&anchor_zero_u32).map_err(map_drv)?;
-    let d_b_zero = stream.clone_htod(&incoming_zero_u32).map_err(map_drv)?;
+    let d_a_zero = stream
+        .clone_htod(anchor_zero_u32.as_slice())
+        .map_err(map_drv)?;
+    let d_b_zero = stream
+        .clone_htod(incoming_zero_u32.as_slice())
+        .map_err(map_drv)?;
 
     let total_slots = anchor.num_nodes * workspace.top_k;
     let mut d_out_dsts = stream.alloc_zeros::<u32>(total_slots).map_err(map_drv)?;
@@ -705,11 +709,13 @@ pub fn cosine_knn_f16_topk_gpu_cuda_ptx_inplace(
     let stream = cuda.ctx.default_stream();
 
     let words_per_vec = anchor.dim.div_ceil(2);
-    let anchor_packed = pack_f16x2_rows(&anchor.normalized_data, anchor.num_nodes, anchor.dim);
+    let anchor_packed = pack_f16x2_rows(&anchor.normalized_data, anchor.num_nodes, anchor.dim)?;
     let incoming_packed =
-        pack_f16x2_rows(&incoming.normalized_data, incoming.num_nodes, incoming.dim);
-    let anchor_zero_u32: Vec<u32> = anchor.is_zero_vec.iter().map(|&b| u32::from(b)).collect();
-    let incoming_zero_u32: Vec<u32> = incoming.is_zero_vec.iter().map(|&b| u32::from(b)).collect();
+        pack_f16x2_rows(&incoming.normalized_data, incoming.num_nodes, incoming.dim)?;
+    let anchor_zero_u32 =
+        tg_core::Workspace::local().collect(anchor.is_zero_vec.iter().map(|&b| u32::from(b)))?;
+    let incoming_zero_u32 =
+        tg_core::Workspace::local().collect(incoming.is_zero_vec.iter().map(|&b| u32::from(b)))?;
 
     let map_drv = |e: cudarc::driver::DriverError| Error::BackendNotAvailable {
         backend: "cuda".into(),
@@ -718,8 +724,12 @@ pub fn cosine_knn_f16_topk_gpu_cuda_ptx_inplace(
 
     let d_anchor = stream.clone_htod(&anchor_packed).map_err(map_drv)?;
     let d_incoming = stream.clone_htod(&incoming_packed).map_err(map_drv)?;
-    let d_a_zero = stream.clone_htod(&anchor_zero_u32).map_err(map_drv)?;
-    let d_b_zero = stream.clone_htod(&incoming_zero_u32).map_err(map_drv)?;
+    let d_a_zero = stream
+        .clone_htod(anchor_zero_u32.as_slice())
+        .map_err(map_drv)?;
+    let d_b_zero = stream
+        .clone_htod(incoming_zero_u32.as_slice())
+        .map_err(map_drv)?;
 
     let total_slots = anchor.num_nodes * workspace.top_k;
     let mut d_out_dsts = stream.alloc_zeros::<u32>(total_slots).map_err(map_drv)?;

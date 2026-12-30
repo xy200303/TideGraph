@@ -62,7 +62,7 @@ pub(in crate::shard) fn pull_step_gpu_wgpu(
     let m = sh.num_local_nodes;
     if m == 0 {
         return Ok(ShardPullOutput {
-            next_owned: Vec::new(),
+            next_owned: Default::default(),
             local_l1_diff: 0.0,
             local_l2_sq: 0.0,
             local_dangling_sum: 0.0,
@@ -239,7 +239,7 @@ pub(in crate::shard) fn forward_spmv_step_gpu_wgpu(
     }
     let m = sh.num_local_nodes;
     if m == 0 {
-        return Ok((Vec::new(), 0.0));
+        return Ok((Default::default(), 0.0));
     }
 
     let d = &sh.ctx.device;
