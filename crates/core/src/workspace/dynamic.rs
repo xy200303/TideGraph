@@ -93,6 +93,43 @@ impl Workspace {
         self.cancellation.check()?;
         PriorityQueue::new(&self.budget)
     }
+
+    /// Acquire a scoped host-byte reservation for bounded decode or I/O windows without
+    /// allocating a duplicate scratch `Vec`.
+    pub fn lease_bytes(&self, bytes: usize) -> Result<WorkspaceLease> {
+        self.cancellation.check()?;
+        let quota = self
+            .budget
+            .reserve_measured(&[(Resource::Host, bytes)], Headroom::measure_host)?;
+        Ok(WorkspaceLease { quota })
+    }
+
+    /// Try to acquire a scoped host-byte reservation using only currently available spare headroom,
+    /// returning `Ok(None)` without evicting clean caches when headroom is insufficient.
+    pub fn try_lease_spare_bytes(&self, bytes: usize) -> Result<Option<WorkspaceLease>> {
+        self.cancellation.check()?;
+        let mut quota = self.budget.reserve(&[])?;
+        match quota.grow_spare(&[(Resource::Host, bytes)], Headroom::measure_host) {
+            Ok(()) => Ok(Some(WorkspaceLease { quota })),
+            Err(Error::BudgetExceeded { .. }) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+/// Scoped host-byte reservation for bounded decode or I/O windows managed by [`Workspace`]
+/// without allocating a duplicate scratch `Vec`.
+#[derive(Debug)]
+pub struct WorkspaceLease {
+    pub(super) quota: Reservation,
+}
+
+impl WorkspaceLease {
+    /// Host bytes currently held by this lease.
+    #[inline]
+    pub fn reserved_bytes(&self) -> usize {
+        self.quota.held_bytes(Resource::Host)
+    }
 }
 
 /// Owned dynamic buffer whose [`ResourceBudget`] reservation always matches its live heap capacity.

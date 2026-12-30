@@ -102,21 +102,47 @@ impl Request {
         match self {
             Self::Fit(opts) => {
                 meta.insert("op".into(), "ergm_fit".into());
-                let result = match mask {
-                    Some(mask) => graph.ergm_fit_masked_on(opts, mask, engine),
-                    None => graph.ergm_fit_on(&opts, engine),
+                let run_opts = tg_runtime::ErgmOptions::new().with_engine(engine);
+                let outcome = match mask {
+                    Some(mask) => graph.ergm_fit_masked_with(opts, mask, run_opts),
+                    None => graph.ergm_fit_with(&opts, run_opts),
                 }
                 .map_err(tg_err_to_status)?;
-                fit_batch(result, meta)
+                meta.insert(
+                    "backend".into(),
+                    outcome.execution.plan.binding.backend.clone(),
+                );
+                meta.insert(
+                    "kernel".into(),
+                    outcome.execution.plan.binding.kernel.to_string(),
+                );
+                meta.insert(
+                    "execution".into(),
+                    outcome.execution.to_json().map_err(tg_err_to_status)?,
+                );
+                fit_batch(outcome.into_inner(), meta)
             }
             Self::Gof(opts) => {
                 meta.insert("op".into(), "ergm_gof".into());
-                let result = match mask {
-                    Some(mask) => graph.ergm_gof_masked_on(opts, mask, engine),
-                    None => graph.ergm_gof_on(&opts, engine),
+                let run_opts = tg_runtime::ErgmOptions::new().with_engine(engine);
+                let outcome = match mask {
+                    Some(mask) => graph.ergm_gof_masked_with(opts, mask, run_opts),
+                    None => graph.ergm_gof_with(&opts, run_opts),
                 }
                 .map_err(tg_err_to_status)?;
-                gof_batch(result, meta)
+                meta.insert(
+                    "backend".into(),
+                    outcome.execution.plan.binding.backend.clone(),
+                );
+                meta.insert(
+                    "kernel".into(),
+                    outcome.execution.plan.binding.kernel.to_string(),
+                );
+                meta.insert(
+                    "execution".into(),
+                    outcome.execution.to_json().map_err(tg_err_to_status)?,
+                );
+                gof_batch(outcome.into_inner(), meta)
             }
         }
     }

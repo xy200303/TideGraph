@@ -1,6 +1,6 @@
 use super::terms::PreparedTerm;
 use rayon::prelude::*;
-use tg_core::CsrGraph;
+use tg_core::{CsrGraph, Result, Workspace, WorkspaceBuffer};
 
 #[inline]
 pub(super) fn sorted_intersect_count(a: &[u32], b: &[u32]) -> usize {
@@ -33,24 +33,62 @@ pub(super) struct SimpleErgmGraph {
     pub(super) num_nodes: usize,
     pub(super) directed: bool,
     /// Canonical observed edges: `(u < v)` if undirected, `(u != v)` if directed.
-    pub(super) pos_edges: Vec<(u32, u32)>,
-    pub(super) out_indptr: Vec<usize>,
-    pub(super) out_indices: Vec<u32>,
-    pub(super) in_indptr: Vec<usize>,
-    pub(super) in_indices: Vec<u32>,
+    pub(super) pos_edges: WorkspaceBuffer<(u32, u32)>,
+    pub(super) out_indptr: WorkspaceBuffer<usize>,
+    pub(super) out_indices: WorkspaceBuffer<u32>,
+    pub(super) in_indptr: WorkspaceBuffer<usize>,
+    pub(super) in_indices: WorkspaceBuffer<u32>,
     /// Precomputed shared-partner count per `out_indices` slot (`|N(u) ∩ N(v)|` or `|out(u) ∩ in(v)|`).
-    pub(super) out_sp: Vec<u32>,
+    pub(super) out_sp: WorkspaceBuffer<u32>,
     /// Precomputed OTP shared-partner count per `in_indices` slot for directed `GWESP`.
-    pub(super) in_sp: Vec<u32>,
+    pub(super) in_sp: WorkspaceBuffer<u32>,
+}
+
+fn dedup_sorted_pairs(slice: &mut [(u32, u32)]) -> usize {
+    if slice.is_empty() {
+        return 0;
+    }
+    let mut write = 1_usize;
+    for read in 1..slice.len() {
+        if slice[read] != slice[write - 1] {
+            slice[write] = slice[read];
+            write += 1;
+        }
+    }
+    write
 }
 
 impl SimpleErgmGraph {
-    pub(super) fn from_csr(graph: &CsrGraph, precompute_gwesp: bool) -> Self {
+    pub(super) fn from_csr(
+        graph: &CsrGraph,
+        ws: &Workspace,
+        precompute_gwesp: bool,
+    ) -> Result<Self> {
+        ws.check_cancelled()?;
         let n = graph.num_nodes;
         let directed = graph.directed;
-        let mut dir_pairs: Vec<(u32, u32)> = Vec::with_capacity(graph.num_edges() * 2);
-
+        let mult = if directed { 1_usize } else { 2_usize };
+        let mut raw_slots = 0_usize;
         for u in 0..n {
+            if (u & 4095) == 0 {
+                ws.check_cancelled()?;
+            }
+            let s = graph.indptr[u] as usize;
+            let e = graph.indptr[u + 1] as usize;
+            let u32_u = u as u32;
+            for pos in s..e {
+                let v = graph.indices[pos];
+                if (v as usize) < n && u32_u != v {
+                    raw_slots = raw_slots.saturating_add(mult);
+                }
+            }
+        }
+
+        let mut dir_pairs = ws.with_capacity::<(u32, u32)>(raw_slots)?;
+        for u in 0..n {
+            if (u & 4095) == 0 {
+                ws.check_cancelled()?;
+            }
             let s = graph.indptr[u] as usize;
             let e = graph.indptr[u + 1] as usize;
             let u32_u = u as u32;
@@ -59,29 +97,32 @@ impl SimpleErgmGraph {
                 if (v as usize) >= n || u32_u == v {
                     continue;
                 }
-                dir_pairs.push((u32_u, v));
+                dir_pairs.push((u32_u, v))?;
                 if !directed {
-                    dir_pairs.push((v, u32_u));
+                    dir_pairs.push((v, u32_u))?;
                 }
             }
         }
 
-        dir_pairs.par_sort_unstable();
-        dir_pairs.dedup();
+        dir_pairs.as_mut_slice().par_sort_unstable();
+        ws.check_cancelled()?;
+        let unique_len = dedup_sorted_pairs(dir_pairs.as_mut_slice());
+        dir_pairs.truncate(unique_len);
+        dir_pairs.shrink_to_fit()?;
 
-        let mut out_indptr = vec![0_usize; n + 1];
-        let mut out_indices = Vec::with_capacity(dir_pairs.len());
-        let mut pos_edges = Vec::with_capacity(if directed {
-            dir_pairs.len()
-        } else {
-            dir_pairs.len() / 2
-        });
+        let mut out_indptr = ws.alloc_filled::<usize>(n + 1, 0)?;
+        let mut out_indices = ws.with_capacity::<u32>(unique_len)?;
+        let pos_cap = if directed { unique_len } else { unique_len / 2 };
+        let mut pos_edges = ws.with_capacity::<(u32, u32)>(pos_cap)?;
 
-        for &(u, v) in &dir_pairs {
+        for (idx, &(u, v)) in dir_pairs.iter().enumerate() {
+            if (idx & 16383) == 0 {
+                ws.check_cancelled()?;
+            }
             out_indptr[u as usize + 1] += 1;
-            out_indices.push(v);
+            out_indices.push(v)?;
             if directed || u < v {
-                pos_edges.push((u, v));
+                pos_edges.push((u, v))?;
             }
         }
         for u in 0..n {
@@ -89,25 +130,32 @@ impl SimpleErgmGraph {
         }
 
         let (in_indptr, in_indices) = if directed {
-            let mut in_counts = vec![0_usize; n + 1];
-            for &(_, v) in &dir_pairs {
+            let mut in_counts = ws.alloc_filled::<usize>(n + 1, 0)?;
+            for &(_, v) in dir_pairs.iter() {
                 in_counts[v as usize + 1] += 1;
             }
             for u in 0..n {
                 in_counts[u + 1] += in_counts[u];
             }
-            let mut cursor = in_counts[..n].to_vec();
-            let mut in_idx = vec![0_u32; dir_pairs.len()];
-            for &(u, v) in &dir_pairs {
+            let mut cursor = ws.with_capacity::<usize>(n)?;
+            cursor.extend_from_slice(&in_counts[..n])?;
+            let mut in_idx = ws.alloc_filled::<u32>(unique_len, 0)?;
+            for (idx, &(u, v)) in dir_pairs.iter().enumerate() {
+                if (idx & 16383) == 0 {
+                    ws.check_cancelled()?;
+                }
                 let slot = cursor[v as usize];
                 in_idx[slot] = u;
                 cursor[v as usize] = slot + 1;
             }
-            // Because `dir_pairs` is sorted ascending by `u`, `in_idx` rows are already sorted ascending!
+            drop(cursor);
             (in_counts, in_idx)
         } else {
-            (Vec::new(), Vec::new())
+            (ws.buffer::<usize>()?, ws.buffer::<u32>()?)
         };
+
+        // Release temporary sorted pair list before allocating GWESP tables or solver design buffers.
+        drop(dir_pairs);
 
         let mut g = Self {
             num_nodes: n,
@@ -117,36 +165,46 @@ impl SimpleErgmGraph {
             out_indices,
             in_indptr,
             in_indices,
-            out_sp: Vec::new(),
-            in_sp: Vec::new(),
+            out_sp: ws.buffer::<u32>()?,
+            in_sp: ws.buffer::<u32>()?,
         };
 
         if precompute_gwesp {
             let m_slots = g.out_indices.len();
-            let mut out_sp = vec![0_u32; m_slots];
-            out_sp.par_iter_mut().enumerate().for_each(|(slot, dst)| {
-                // Binary search row `u` owning `slot`
-                let u = match g.out_indptr.binary_search(&slot) {
-                    Ok(mut idx) => {
-                        while idx + 1 < g.out_indptr.len() && g.out_indptr[idx + 1] == slot {
-                            idx += 1;
-                        }
-                        idx
+            let mut out_sp = ws.alloc_filled::<u32>(m_slots, 0)?;
+            out_sp
+                .as_mut_slice()
+                .par_iter_mut()
+                .enumerate()
+                .try_for_each(|(slot, dst)| -> Result<()> {
+                    if (slot & 4095) == 0 {
+                        ws.check_cancelled()?;
                     }
-                    Err(idx) => idx - 1,
-                };
-                let v = g.out_indices[slot] as usize;
-                let cnt = if g.directed {
-                    sorted_intersect_count(g.out_nbrs(u), g.in_nbrs(v))
-                } else {
-                    sorted_intersect_count(g.out_nbrs(u), g.out_nbrs(v))
-                };
-                *dst = cnt as u32;
-            });
+                    let u = match g.out_indptr.binary_search(&slot) {
+                        Ok(mut idx) => {
+                            while idx + 1 < g.out_indptr.len() && g.out_indptr[idx + 1] == slot {
+                                idx += 1;
+                            }
+                            idx
+                        }
+                        Err(idx) => idx - 1,
+                    };
+                    let v = g.out_indices[slot] as usize;
+                    let cnt = if g.directed {
+                        sorted_intersect_count(g.out_nbrs(u), g.in_nbrs(v))
+                    } else {
+                        sorted_intersect_count(g.out_nbrs(u), g.out_nbrs(v))
+                    };
+                    *dst = cnt as u32;
+                    Ok(())
+                })?;
 
             let in_sp = if g.directed {
-                let mut isp = vec![0_u32; m_slots];
+                let mut isp = ws.alloc_filled::<u32>(m_slots, 0)?;
                 for u in 0..n {
+                    if (u & 4095) == 0 {
+                        ws.check_cancelled()?;
+                    }
                     for pos in g.out_indptr[u]..g.out_indptr[u + 1] {
                         let v = g.out_indices[pos] as usize;
                         let sp = out_sp[pos];
@@ -158,14 +216,14 @@ impl SimpleErgmGraph {
                 }
                 isp
             } else {
-                Vec::new()
+                ws.buffer::<u32>()?
             };
 
             g.out_sp = out_sp;
             g.in_sp = in_sp;
         }
 
-        g
+        Ok(g)
     }
 
     #[inline]
@@ -198,32 +256,27 @@ impl SimpleErgmGraph {
     }
 
     /// Evaluate exact observed sufficient statistics $g(y_{\text{obs}}) \in \mathbb{R}^p$.
-    pub(super) fn observed_stats(&self, terms: &[PreparedTerm]) -> Vec<f64> {
+    pub(super) fn observed_stats(
+        &self,
+        ws: &Workspace,
+        terms: &[PreparedTerm],
+    ) -> Result<Vec<f64>> {
         let n = self.num_nodes;
-        terms
-            .iter()
-            .map(|term| match term {
+        let mut out = Vec::with_capacity(terms.len());
+        for term in terms {
+            ws.check_cancelled()?;
+            let val = match term {
                 PreparedTerm::Edges => self.pos_edges.len() as f64,
                 PreparedTerm::Mutual => {
                     let mut cnt = 0_u64;
-                    for &(u, v) in &self.pos_edges {
+                    for &(u, v) in self.pos_edges.iter() {
                         if u < v && self.has_edge(v as usize, u as usize) {
                             cnt += 1;
                         }
                     }
                     cnt as f64
                 }
-                PreparedTerm::TwoStar => {
-                    let mut sum = 0_u64;
-                    for u in 0..n {
-                        let d = self.out_nbrs(u).len() as u64;
-                        if d >= 2 {
-                            sum += d * (d - 1) / 2;
-                        }
-                    }
-                    sum as f64
-                }
-                PreparedTerm::OutStar2 => {
+                PreparedTerm::TwoStar | PreparedTerm::OutStar2 => {
                     let mut sum = 0_u64;
                     for u in 0..n {
                         let d = self.out_nbrs(u).len() as u64;
@@ -245,7 +298,7 @@ impl SimpleErgmGraph {
                 }
                 PreparedTerm::TwoPath => {
                     let mut mutual_pairs = 0_u64;
-                    for &(u, v) in &self.pos_edges {
+                    for &(u, v) in self.pos_edges.iter() {
                         if u < v && self.has_edge(v as usize, u as usize) {
                             mutual_pairs += 1;
                         }
@@ -258,42 +311,69 @@ impl SimpleErgmGraph {
                 }
                 PreparedTerm::Triangles => {
                     if self.directed {
-                        let total: usize = self
+                        let total = self
                             .pos_edges
+                            .as_slice()
                             .par_iter()
-                            .map(|&(u, v)| {
-                                sorted_intersect_count(
-                                    self.out_nbrs(u as usize),
-                                    self.in_nbrs(v as usize),
-                                )
-                            })
-                            .sum();
+                            .enumerate()
+                            .try_fold(
+                                || 0_usize,
+                                |acc, (idx, &(u, v))| -> Result<usize> {
+                                    if (idx & 4095) == 0 {
+                                        ws.check_cancelled()?;
+                                    }
+                                    Ok(acc
+                                        + sorted_intersect_count(
+                                            self.out_nbrs(u as usize),
+                                            self.in_nbrs(v as usize),
+                                        ))
+                                },
+                            )
+                            .try_reduce(|| 0_usize, |a, b| Ok(a + b))?;
                         total as f64
                     } else {
-                        let sum3: usize = self
+                        let sum3 = self
                             .pos_edges
+                            .as_slice()
                             .par_iter()
-                            .map(|&(u, v)| {
-                                sorted_intersect_count(
-                                    self.out_nbrs(u as usize),
-                                    self.out_nbrs(v as usize),
-                                )
-                            })
-                            .sum();
+                            .enumerate()
+                            .try_fold(
+                                || 0_usize,
+                                |acc, (idx, &(u, v))| -> Result<usize> {
+                                    if (idx & 4095) == 0 {
+                                        ws.check_cancelled()?;
+                                    }
+                                    Ok(acc
+                                        + sorted_intersect_count(
+                                            self.out_nbrs(u as usize),
+                                            self.out_nbrs(v as usize),
+                                        ))
+                                },
+                            )
+                            .try_reduce(|| 0_usize, |a, b| Ok(a + b))?;
                         (sum3 / 3) as f64
                     }
                 }
                 PreparedTerm::CyclicTriads => {
-                    let sum3: usize = self
+                    let sum3 = self
                         .pos_edges
+                        .as_slice()
                         .par_iter()
-                        .map(|&(u, v)| {
-                            sorted_intersect_count(
-                                self.in_nbrs(u as usize),
-                                self.out_nbrs(v as usize),
-                            )
-                        })
-                        .sum();
+                        .enumerate()
+                        .try_fold(
+                            || 0_usize,
+                            |acc, (idx, &(u, v))| -> Result<usize> {
+                                if (idx & 4095) == 0 {
+                                    ws.check_cancelled()?;
+                                }
+                                Ok(acc
+                                    + sorted_intersect_count(
+                                        self.in_nbrs(u as usize),
+                                        self.out_nbrs(v as usize),
+                                    ))
+                            },
+                        )
+                        .try_reduce(|| 0_usize, |a, b| Ok(a + b))?;
                     (sum3 / 3) as f64
                 }
                 PreparedTerm::Gwdegree(lut) => {
@@ -339,8 +419,10 @@ impl SimpleErgmGraph {
                     .iter()
                     .map(|&(u, v)| (vals[u as usize] - vals[v as usize]).abs())
                     .sum(),
-            })
-            .collect()
+            };
+            out.push(val);
+        }
+        Ok(out)
     }
 
     /// Zero-allocation exact change statistic $\Delta g(y)_{i,j} = g(y^+_{i,j}) - g(y^-_{i,j})$.
@@ -431,7 +513,6 @@ impl SimpleErgmGraph {
                         let k_otp = sorted_intersect_count(self.out_nbrs(i), self.in_nbrs(j));
                         let mut delta = lut.psi(k_otp);
 
-                        // First leg: k in out(i) ∩ out(j) -> increments OTP of existing edge (i -> k)
                         let mut pi = self.out_indptr[i];
                         let ei = self.out_indptr[i + 1];
                         let mut pj = self.out_indptr[j];
@@ -451,7 +532,6 @@ impl SimpleErgmGraph {
                             }
                         }
 
-                        // Second leg: k in in(i) ∩ in(j) -> increments OTP of existing edge (k -> j)
                         let mut qi = self.in_indptr[i];
                         let fi = self.in_indptr[i + 1];
                         let mut qj = self.in_indptr[j];

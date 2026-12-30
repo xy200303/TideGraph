@@ -4,17 +4,18 @@ use super::dyads::{DyadRecord, enumerate_or_sample_dyads};
 use super::observation::SimpleErgmGraph;
 use super::terms::PreparedTerm;
 use rayon::prelude::*;
+use tg_core::{Error, Result, Workspace, WorkspaceBuffer};
 
 pub(super) enum Design<'a> {
     Cached {
-        dyads: Vec<DyadRecord>,
-        values: Vec<f64>,
+        dyads: WorkspaceBuffer<DyadRecord>,
+        values: WorkspaceBuffer<f64>,
         width: usize,
     },
     Sampled {
         graph: &'a SimpleErgmGraph,
         terms: &'a [PreparedTerm],
-        dyads: Vec<DyadRecord>,
+        dyads: WorkspaceBuffer<DyadRecord>,
     },
     Full {
         graph: &'a SimpleErgmGraph,
@@ -25,39 +26,105 @@ pub(super) enum Design<'a> {
 impl<'a> Design<'a> {
     pub(super) fn prepare(
         graph: &'a SimpleErgmGraph,
+        ws: &Workspace,
         terms: &'a [PreparedTerm],
         full: bool,
         negatives: usize,
         seed: u64,
         cache_rows: usize,
-    ) -> Self {
+    ) -> Result<Self> {
+        ws.check_cancelled()?;
         let width = terms.len();
         let count = graph.pos_edges.len().saturating_add(negatives);
-        let cache =
+        let want_cache =
             count <= cache_rows && count.saturating_mul(width) <= cache_rows.saturating_mul(8);
-        if full && !cache {
-            return Self::Full { graph, terms };
+
+        if full {
+            if !want_cache {
+                return Ok(Self::Full { graph, terms });
+            }
+            let dyads = match enumerate_or_sample_dyads(graph, ws, true, negatives, seed) {
+                Ok(d) => d,
+                // Full-dyad CSR cursor streaming evaluates the exact same population without
+                // materializing a dyad table or changing `method_used` / `evaluated_dyads`.
+                Err(Error::BudgetExceeded { .. }) => return Ok(Self::Full { graph, terms }),
+                Err(err) => return Err(err),
+            };
+            let matrix_len = match count.checked_mul(width) {
+                Some(len) => len,
+                None => return Ok(Self::Full { graph, terms }),
+            };
+            let mut values = match ws.alloc_filled::<f64>(matrix_len, 0.0) {
+                Ok(v) => v,
+                Err(Error::BudgetExceeded { .. }) => {
+                    drop(dyads);
+                    return Ok(Self::Full { graph, terms });
+                }
+                Err(err) => return Err(err),
+            };
+            Self::populate_cached_values(graph, ws, terms, &dyads, &mut values, width)?;
+            return Ok(Self::Cached {
+                dyads,
+                values,
+                width,
+            });
         }
-        let dyads = enumerate_or_sample_dyads(graph, full, negatives, seed);
-        if !cache {
-            return Self::Sampled {
+
+        // Sampled Case-Control MPLE: the sampled pair list is mandatory so every IRLS step,
+        // sandwich pass, and bootstrap replicate shares the exact requested sample size.
+        let dyads = enumerate_or_sample_dyads(graph, ws, false, negatives, seed)?;
+        if !want_cache {
+            return Ok(Self::Sampled {
                 graph,
                 terms,
                 dyads,
-            };
-        }
-        let mut values = vec![0.0; count * width];
-        values
-            .par_chunks_mut(width)
-            .zip(dyads.par_iter())
-            .for_each(|(row, d)| {
-                graph.eval_change_stats(terms, d.u as usize, d.v as usize, d.is_edge, row);
             });
-        Self::Cached {
+        }
+        let Some(matrix_len) = dyads.len().checked_mul(width) else {
+            return Ok(Self::Sampled {
+                graph,
+                terms,
+                dyads,
+            });
+        };
+        let mut values = match ws.alloc_filled::<f64>(matrix_len, 0.0) {
+            Ok(v) => v,
+            Err(Error::BudgetExceeded { .. }) => {
+                return Ok(Self::Sampled {
+                    graph,
+                    terms,
+                    dyads,
+                });
+            }
+            Err(err) => return Err(err),
+        };
+        Self::populate_cached_values(graph, ws, terms, &dyads, &mut values, width)?;
+        Ok(Self::Cached {
             dyads,
             values,
             width,
-        }
+        })
+    }
+
+    fn populate_cached_values(
+        graph: &SimpleErgmGraph,
+        ws: &Workspace,
+        terms: &[PreparedTerm],
+        dyads: &[DyadRecord],
+        values: &mut [f64],
+        width: usize,
+    ) -> Result<()> {
+        values
+            .par_chunks_mut(width)
+            .zip(dyads.par_iter())
+            .enumerate()
+            .try_for_each(|(idx, (row, d))| -> Result<()> {
+                if (idx & 2047) == 0 {
+                    ws.check_cancelled()?;
+                }
+                graph.eval_change_stats(terms, d.u as usize, d.v as usize, d.is_edge, row);
+                Ok(())
+            })
     }
 
     pub(super) fn len(&self) -> u64 {
@@ -67,34 +134,46 @@ impl<'a> Design<'a> {
         }
     }
 
-    pub(super) fn fold<T: Send>(
+    pub(super) fn try_fold<T: Send>(
         &self,
+        ws: &Workspace,
         init: impl Fn() -> T + Sync + Send,
         visit: impl Fn(&mut T, &DyadRecord, &[f64]) + Sync + Send,
         merge: impl Fn(T, T) -> T + Sync + Send,
-    ) -> T {
+    ) -> Result<T> {
+        ws.check_cancelled()?;
         match self {
             Self::Cached {
                 dyads,
                 values,
                 width,
             } => dyads
+                .as_slice()
                 .par_iter()
-                .zip(values.par_chunks(*width))
-                .fold(&init, |mut acc, (d, x)| {
+                .zip(values.as_slice().par_chunks(*width))
+                .enumerate()
+                .try_fold(&init, |mut acc, (idx, (d, x))| -> Result<T> {
+                    if (idx & 2047) == 0 {
+                        ws.check_cancelled()?;
+                    }
                     visit(&mut acc, d, x);
-                    acc
+                    Ok(acc)
                 })
-                .reduce(&init, merge),
+                .try_reduce(&init, |a, b| Ok(merge(a, b))),
             Self::Sampled {
                 graph,
                 terms,
                 dyads,
             } => dyads
+                .as_slice()
                 .par_iter()
-                .fold(
+                .enumerate()
+                .try_fold(
                     || (init(), vec![0.; terms.len()]),
-                    |(mut acc, mut x), d| {
+                    |(mut acc, mut x), (idx, d)| -> Result<(T, Vec<f64>)> {
+                        if (idx & 1023) == 0 {
+                            ws.check_cancelled()?;
+                        }
                         graph.eval_change_stats(
                             terms,
                             d.u as usize,
@@ -103,24 +182,26 @@ impl<'a> Design<'a> {
                             &mut x,
                         );
                         visit(&mut acc, d, &x);
-                        (acc, x)
+                        Ok((acc, x))
                     },
                 )
-                .map(|(acc, _)| acc)
-                .reduce(&init, merge),
+                .map(|res| res.map(|(acc, _)| acc))
+                .try_reduce(&init, |a, b| Ok(merge(a, b))),
             Self::Full { graph, terms } => (0..graph.num_nodes)
                 .into_par_iter()
-                .fold(
+                .try_fold(
                     || (init(), vec![0.; terms.len()]),
-                    |(mut acc, mut x), u| {
-                        // The sorted CSR cursor advances once per observed edge.
-                        // The diagonal is excluded and undirected pairs appear once.
+                    |(mut acc, mut x), u| -> Result<(T, Vec<f64>)> {
+                        ws.check_cancelled()?;
                         let neighbors = graph.out_nbrs(u);
                         let start = if graph.directed { 0 } else { u + 1 };
                         let mut cursor = neighbors.partition_point(|&v| (v as usize) < start);
                         for v in start..graph.num_nodes {
                             if u == v {
                                 continue;
+                            }
+                            if ((v - start) & 2047) == 0 {
+                                ws.check_cancelled()?;
                             }
                             let edge = neighbors.get(cursor) == Some(&(v as u32));
                             cursor += usize::from(edge);
@@ -132,11 +213,11 @@ impl<'a> Design<'a> {
                             graph.eval_change_stats(terms, u, v, edge, &mut x);
                             visit(&mut acc, &d, &x);
                         }
-                        (acc, x)
+                        Ok((acc, x))
                     },
                 )
-                .map(|(acc, _)| acc)
-                .reduce(&init, merge),
+                .map(|res| res.map(|(acc, _)| acc))
+                .try_reduce(&init, |a, b| Ok(merge(a, b))),
         }
     }
 }

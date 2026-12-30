@@ -43,6 +43,10 @@ impl AnalyticsPlugin for LocalCpuAnalyticsPlugin {
             Implementation::CausalSubgraph(SubgraphEntry::Chunks(tg_core::causal_subgraph_catalog)),
             statistics::SBM_CSR,
             statistics::SBM_CHUNKS,
+            statistics::ERGM_MPLE_CSR,
+            statistics::ERGM_MCMCMLE_CSR,
+            statistics::ERGM_SIMULATE_CSR,
+            statistics::ERGM_GOF_CSR,
             mst::BORUVKA,
             mst::BORUVKA_CHUNKS,
             mst::KRUSKAL,
@@ -320,20 +324,20 @@ impl AnalyticsPlugin for LocalCpuAnalyticsPlugin {
     }
 
     fn ergm_fit(&self, g: &GraphView<'_>, opts: &ErgmFitOpts) -> Result<ErgmFitResult> {
-        g.with_csr("cpu", AnalyticsOp::ErgmFit.as_str(), |csr| {
-            compute_ergm_fit_cpu(csr, opts)
+        g.with_csr_workspace("cpu", AnalyticsOp::ErgmFit.as_str(), |csr, ws| {
+            compute_ergm_fit_cpu(csr, ws, opts)
         })
     }
 
     fn ergm_simulate(&self, g: &GraphView<'_>, opts: &ErgmSimulateOpts) -> Result<CsrGraph> {
-        g.with_csr("cpu", AnalyticsOp::ErgmSimulate.as_str(), |csr| {
-            compute_ergm_simulate_cpu(csr, opts)
+        g.with_csr_workspace("cpu", AnalyticsOp::ErgmSimulate.as_str(), |csr, ws| {
+            compute_ergm_simulate_cpu(csr, ws, opts)
         })
     }
 
     fn ergm_gof(&self, g: &GraphView<'_>, opts: &ErgmGofOpts) -> Result<ErgmGofResult> {
-        g.with_csr("cpu", AnalyticsOp::ErgmGof.as_str(), |csr| {
-            compute_ergm_gof_cpu(csr, opts)
+        g.with_csr_workspace("cpu", AnalyticsOp::ErgmGof.as_str(), |csr, ws| {
+            compute_ergm_gof_cpu(csr, ws, opts)
         })
     }
 }

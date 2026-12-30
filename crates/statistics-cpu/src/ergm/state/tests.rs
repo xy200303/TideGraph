@@ -1,5 +1,6 @@
 use super::super::terms::prepare_terms;
 use super::*;
+use tg_core::process_budget;
 use tg_statistics::ErgmTerm;
 
 fn terms_for(directed: bool) -> Vec<ErgmTerm> {
@@ -42,17 +43,17 @@ fn terms_for(directed: bool) -> Vec<ErgmTerm> {
 }
 
 #[test]
-fn every_toggle_matches_recount_and_preserves_edge_index() -> Result<()> {
+fn every_toggle_matches_recount_and_preserves_active_edges() -> Result<()> {
+    let ws = Workspace::new(process_budget());
     for directed in [false, true] {
         let raw = terms_for(directed);
-        let (terms, _) = prepare_terms(&raw, 4, directed, None)?;
-        let mut chain = DynamicErgmGraph::empty(4, directed);
+        let (terms, _) = prepare_terms(&ws, &raw, 4, directed, None)?;
+        let mut chain = DynamicErgmGraph::empty(&ws, 4, directed, 0)?;
         let mut delta = vec![0.; terms.len()];
         let pairs: Vec<_> = (0u32..4)
             .flat_map(|u| (0u32..4).map(move |v| (u, v)))
             .filter(|&(u, v)| u != v && (directed || u < v))
             .collect();
-        // Gray code visits every simple graph while changing exactly one edge per step.
         for step in 1..=(1usize << pairs.len()) {
             let index = if step == 1usize << pairs.len() {
                 pairs.len() - 1
@@ -64,9 +65,14 @@ fn every_toggle_matches_recount_and_preserves_edge_index() -> Result<()> {
             let before = chain.compute_full_stats(&terms);
             chain.eval_change_stats(&terms, u as usize, v as usize, remove, &mut delta);
             if remove {
-                chain.remove_canonical_edge(u, v);
+                let idx = chain
+                    .active_edges
+                    .iter()
+                    .position(|&e| e == (u, v))
+                    .ok_or_else(|| Error::Internal("missing active edge".into()))?;
+                chain.remove_canonical_edge(idx);
             } else {
-                chain.insert_canonical_edge(u, v);
+                chain.insert_canonical_edge(u, v)?;
             }
             let after = chain.compute_full_stats(&terms);
             for (k, term) in raw.iter().enumerate() {
@@ -81,10 +87,14 @@ fn every_toggle_matches_recount_and_preserves_edge_index() -> Result<()> {
                     delta[k]
                 );
             }
-            assert_eq!(chain.edge_index.len(), chain.active_edges.len());
-            for (i, edge) in chain.active_edges.iter().enumerate() {
-                assert_eq!(chain.edge_index.get(edge), Some(&i));
-            }
+            let mut actual = chain.active_edges.to_vec();
+            actual.sort_unstable();
+            let expected: Vec<_> = pairs
+                .iter()
+                .copied()
+                .filter(|&(a, b)| chain.has_canonical_edge(a, b))
+                .collect();
+            assert_eq!(actual, expected);
         }
         assert!(chain.active_edges.is_empty());
     }
@@ -92,15 +102,16 @@ fn every_toggle_matches_recount_and_preserves_edge_index() -> Result<()> {
 }
 
 #[test]
-fn rejected_additions_and_deletions_do_not_mutate_the_chain() {
+fn rejected_additions_and_deletions_do_not_mutate_the_chain() -> Result<()> {
+    let ws = Workspace::new(process_budget());
     for directed in [false, true] {
         for dense in [false, true] {
-            let mut chain = DynamicErgmGraph::empty(4, directed);
+            let mut chain = DynamicErgmGraph::empty(&ws, 4, directed, 0)?;
             if dense {
                 for u in 0..4 {
                     for v in 0..4 {
                         if u != v && (directed || u < v) {
-                            chain.insert_canonical_edge(u, v);
+                            chain.insert_canonical_edge(u, v)?;
                         }
                     }
                 }
@@ -108,24 +119,49 @@ fn rejected_additions_and_deletions_do_not_mutate_the_chain() {
             let terms = [PreparedTerm::Edges];
             let mut stats = chain.compute_full_stats(&terms);
             let before = stats.clone();
-            let out = chain.out_nbrs.clone();
-            let incoming = chain.in_nbrs.clone();
-            let active = chain.active_edges.clone();
-            let index = chain.edge_index.clone();
+            let out = chain.out_nbrs.to_vec();
+            let incoming = chain.in_nbrs.to_vec();
+            let active = chain.active_edges.as_slice().to_vec();
             let theta = if dense { 1e6 } else { -1e6 };
             chain.run_tnt_steps(
+                &ws,
                 &terms,
                 &[theta],
                 128,
                 &mut stats,
                 &mut [0.],
                 &mut FastRng::from_seed(77, 1),
-            );
+            )?;
             assert_eq!(stats, before);
-            assert_eq!(chain.out_nbrs, out);
-            assert_eq!(chain.in_nbrs, incoming);
-            assert_eq!(chain.active_edges, active);
-            assert_eq!(chain.edge_index, index);
+            assert_eq!(&*chain.out_nbrs, out);
+            assert_eq!(&*chain.in_nbrs, incoming);
+            assert_eq!(chain.active_edges.as_slice(), active.as_slice());
         }
     }
+    Ok(())
+}
+
+#[test]
+fn removed_edges_leave_row_capacity_charged_until_drop() -> Result<()> {
+    use tg_core::{Resource::Host, ResourceBudget};
+    for directed in [false, true] {
+        let budget = ResourceBudget::new("retained-rows", [(Host, 1 << 20)]);
+        let ws = Workspace::new(&budget);
+        let mut graph = DynamicErgmGraph::empty(&ws, 257, directed, 0)?;
+        for v in 1..=256 {
+            graph.insert_canonical_edge(0, v)?;
+        }
+        while !graph.active_edges.is_empty() {
+            graph.remove_canonical_edge(0);
+        }
+        graph.shrink_excess_at_boundary()?;
+        let rows = graph.out_nbrs.iter().chain(graph.in_nbrs.iter());
+        let held: usize = rows
+            .map(|row| size_of::<Vec<u32>>() + row.capacity() * size_of::<u32>())
+            .sum();
+        assert_eq!(budget.usage(Host)?.reserved_bytes, held);
+        drop(graph);
+        assert_eq!(budget.usage(Host)?.reserved_bytes, 0);
+    }
+    Ok(())
 }

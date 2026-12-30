@@ -13,7 +13,9 @@ const DEGREE: usize = 4093;
 const INDEX_BYTES: usize = DEGREE * 2 * size_of::<i64>();
 const WORKSPACE_GROW_ELEMS: usize = 4111;
 const WORKSPACE_GROW_BYTES: usize = WORKSPACE_GROW_ELEMS * size_of::<u32>();
+const NAME_BYTES: usize = 1_048_579;
 thread_local! {
+    static NAME_ALLOCS: Cell<usize> = const { Cell::new(0) };
     static REFUSE_SIZE: Cell<usize> = const { Cell::new(0) };
     static REFUSE_INDEX: Cell<bool> = const { Cell::new(false) };
     static REFUSE_WORKSPACE_GROW: Cell<bool> = const { Cell::new(false) };
@@ -41,6 +43,9 @@ static HEAP: RefuseOnce = RefuseOnce;
 // All successful allocations and their original layouts go to System.
 unsafe impl GlobalAlloc for RefuseOnce {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if layout.size() == NAME_BYTES {
+            let _ = NAME_ALLOCS.try_with(|n| n.set(n.get() + 1));
+        }
         if refuse(layout.size(), layout.align()) {
             return ptr::null_mut();
         }
@@ -229,5 +234,46 @@ fn compaction_failure_cannot_abort_handoff() -> Result<()> {
     drop(col);
     assert_eq!(budget.usage(Host)?.reserved_bytes, 0);
     println!("handoff completed");
+    Ok(())
+}
+
+#[test]
+fn simulation_admits_the_entire_csr_before_copying_metadata() -> Result<()> {
+    use tidegraph::{Engine, ErgmOptions, ErgmSimulateOpts, ErgmTerm};
+    let budget = ResourceBudget::new("simulation-output", [(Host, 32 << 20)]);
+    let n = 1024;
+    let edges = (1..n as u32).map(|v| (v - 1, v, 1.)).collect::<Vec<_>>();
+    let mut csr = CsrGraph::from_edges(Some(n), &edges, true)?;
+    let mut names = (0..n).map(|x| x.to_string()).collect::<Vec<_>>();
+    names[0] = "x".repeat(NAME_BYTES);
+    csr.node_names = Some(names);
+    csr.node_types = Some(vec![42; n]);
+    let base = csr.estimated_heap_bytes();
+    let graph = Graph::from_csr(csr.retain_import_quota(budget.reserve(&[(Host, base)])?)?);
+    let mut opts = ErgmSimulateOpts::new(vec![ErgmTerm::Edges], vec![-5.0]);
+    opts.start_from_observed = true;
+    opts.burn_in = 0;
+    let simulate = || graph.ergm_simulate_with(&opts, ErgmOptions::new().with_engine(Engine::Cpu));
+    budget.set_limit(Host, Some(((base + (256 << 10)) * 5).div_ceil(4)))?;
+    NAME_ALLOCS.set(0);
+    assert!(matches!(
+        simulate(),
+        Err(Error::BudgetExceeded { resource: Host, .. })
+    ));
+    assert_eq!(NAME_ALLOCS.get(), 0);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base);
+
+    budget.set_limit(Host, Some(32 << 20))?;
+    let result = simulate()?;
+    assert_eq!(NAME_ALLOCS.get(), 1);
+    let output = result.as_csr()?;
+    assert_eq!(output.node_names, graph.as_csr()?.node_names);
+    assert_eq!(output.node_types, graph.as_csr()?.node_types);
+    assert_eq!(
+        budget.usage(Host)?.reserved_bytes,
+        base + output.estimated_heap_bytes()
+    );
+    drop(result);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base);
     Ok(())
 }

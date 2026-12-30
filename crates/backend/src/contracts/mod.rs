@@ -2,6 +2,7 @@
 
 pub mod bfs;
 pub mod community;
+pub mod ergm;
 pub mod k_core;
 pub mod lpa;
 pub mod mst;
