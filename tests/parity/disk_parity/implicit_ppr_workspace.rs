@@ -86,6 +86,33 @@ fn implicit_ppr_resident_disk_and_distributed_parity_with_workspace_bounds_and_o
     let disk_base = disk_budget.usage(Resource::Host)?.reserved_bytes;
 
     let seeds = [0u32, 1, 9, 9, 33];
+    // Cancellation in the reduction must win over the iteration limit and convergence.
+    for (features, budget, base) in [
+        (&fs_full, &mem_budget, mem_base),
+        (&fs_lazy, &disk_budget, disk_base),
+    ] {
+        for (iterations, tolerance) in [(1, 0.0), (60, f32::MAX)] {
+            let token = CancellationToken::default();
+            let mut calls = 0;
+            let mut hook = |_: &mut [f32]| -> Result<()> {
+                calls += 1;
+                token.cancel();
+                Ok(())
+            };
+            let outcome = features.implicit_ppr_with_hook(
+                &seeds,
+                0.85,
+                iterations,
+                tolerance,
+                Engine::Cpu,
+                &token,
+                Some(&mut hook),
+            );
+            assert!(matches!(outcome, Err(Error::Cancelled)));
+            assert_eq!(calls, 1);
+            assert_eq!(budget.usage(Resource::Host)?.reserved_bytes, base);
+        }
+    }
     let cancel = CancellationToken::default();
     let (res_full_1, stats_full_1) =
         fs_full.implicit_ppr_with_stats(&seeds, 0.85, 1, 0.0, Engine::Cpu, &cancel)?;

@@ -277,3 +277,16 @@ fn simulation_admits_the_entire_csr_before_copying_metadata() -> Result<()> {
     assert_eq!(budget.usage(Host)?.reserved_bytes, base);
     Ok(())
 }
+
+#[test]
+fn refused_optional_scratch_releases_its_lease_and_skips_the_optimization() -> Result<()> {
+    let budget = ResourceBudget::new("optional", [(Host, 1 << 20)]);
+    let ws = Workspace::new(&budget);
+    REFUSE_SIZE.set(1024 * size_of::<f32>());
+    assert!(ws.try_alloc_spare(1024, 0.0_f32)?.is_none());
+    assert_eq!(REFUSE_SIZE.get(), 0);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, 0);
+    assert!(ws.try_alloc_spare(1024, 0.0_f32)?.is_some());
+    assert_eq!(budget.usage(Host)?.reserved_bytes, 0);
+    Ok(())
+}
