@@ -90,7 +90,7 @@ impl DistributedClusterPlugin {
             spec: input.spec.to_json()?,
         };
         let key = assignment.identity()?;
-        let output = writer.share(root, key.clone(), false, cancel)?;
+        let output = writer.share(root, key.clone(), input.shared_checkpoints, cancel)?;
         let receipts = fanout_peers(workers, |rank| {
             cancel.check()?;
             let raw = serde_json::to_vec(
@@ -113,25 +113,31 @@ impl DistributedClusterPlugin {
                 return Err(invalid());
             }
             let receipt: Completion = serde_json::from_slice(&reply)?;
-            if receipt.snapshot != key || receipt.checkpoint_hits != 0 {
+            if receipt.snapshot != key
+                || (!input.shared_checkpoints && receipt.checkpoint_hits != 0)
+            {
                 return Err(invalid());
             }
             cancel.check()?;
             let chunks = top_k_range(tiles, workers, rank)?;
-            let count = chunks.len();
+            let count = chunks
+                .len()
+                .checked_sub(receipt.checkpoint_hits)
+                .ok_or_else(invalid)?;
             let partition = writer.bind_shared(receipt.partition, chunks, input.spec.top_k)?;
             let mut stats = self
                 .top_k_stats
                 .lock()
                 .map_err(|_| Error::Internal("rule stats lock".into()))?;
             stats.anchor_tasks += count as u64;
+            stats.checkpoint_hits += receipt.checkpoint_hits as u64;
             stats.task_bytes += size as u64;
             stats.partition_receipts += 1;
             stats.receipt_bytes += reply.len() as u64;
             Ok(TopKReceipt {
                 partition,
                 kernel: receipt.kernel,
-                checkpoint_hits: 0,
+                checkpoint_hits: receipt.checkpoint_hits,
             })
         })?;
         cancel.check()?;
@@ -220,7 +226,31 @@ pub(crate) fn serve(
     drop(schema);
     let mut heap = TopKHeapWorkspace::new(0, rows, spec.top_k)?;
     let mut order = vec![0; rows];
+    let kernel_id = format!("{}:{}", owner.name(), entry.identity);
+    // Rebind the live lease on each retry. Only semantic inputs and ownership
+    // survive restarts, including the ordered projected schema in the IPC digest.
+    let checkpoints = output
+        .checkpoint_labels()
+        .map(|labels| {
+            let mut id = Fingerprint::new("tg/flight/rule-pages/committed-rows/v1");
+            id.bytes(a.digest.as_bytes());
+            id.bytes(a.spec.as_bytes());
+            id.bytes(kernel_id.as_bytes());
+            id.bytes(labels.as_bytes());
+            id.number(a.nodes as u64);
+            id.number(a.workers as u64);
+            id.number(rank as u64);
+            tg_runtime::TopKCheckpoints::open(root, id, a.nodes, step, spec.top_k)
+        })
+        .transpose()?;
+    let mut checkpoint_hits = 0;
     let partition = output.write(root, chunks, &cancel, |index| {
+        if let Some(store) = &checkpoints
+            && let Some(tile) = store.load(index)?
+        {
+            checkpoint_hits += 1;
+            return Ok(tile);
+        }
         let source = read(index)?;
         heap.reset((index * step) as u32, source.num_rows())?;
         for i in 0..tiles {
@@ -241,13 +271,18 @@ pub(crate) fn serve(
                 &cancel,
             )?;
         }
-        heap.finish_tile()
+        let tile = heap.finish_tile()?;
+        if let Some(store) = &checkpoints {
+            cancel.check()?;
+            store.publish(index, &tile)?;
+        }
+        Ok(tile)
     })?;
     let receipt = Completion {
         snapshot: key,
-        kernel: format!("{}:{}", owner.name(), entry.identity),
+        kernel: kernel_id,
         partition,
-        checkpoint_hits: 0,
+        checkpoint_hits,
     };
     Ok(Payload::admit(serde_json::to_vec(&receipt)?.into())?.into_bytes())
 }

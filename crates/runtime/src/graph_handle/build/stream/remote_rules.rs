@@ -136,13 +136,7 @@ pub(super) fn plan(
     let Some(input) = project(source)? else {
         return Ok(None);
     };
-    if opts.work_dir.is_some() {
-        return Err(Error::BackendUnsupported {
-            backend: builder.name().into(),
-            algorithm: "rule_pages".into(),
-            reason: "shared rule checkpoints unavailable".into(),
-        });
-    }
+    super::shared_checkpoints(builder.name(), opts)?;
     let count = builder.rule_workers(opts.out_dir.as_deref().ok_or_else(invalid)?)?;
     let tiles = input.nodes.div_ceil(opts.tile_nodes);
     let width = input.columns.len().checked_mul(8).ok_or_else(invalid)?;
@@ -166,6 +160,7 @@ pub(super) fn plan(
 pub(super) fn write(
     source: TopKSource<'_>,
     builder: &dyn DistributedFeatureBuilder,
+    opts: &BuildOpts,
     writer: &mut StreamingGraphArWriter,
     cancel: &CancellationToken,
 ) -> Result<Vec<tg_backend::TopKReceipt>> {
@@ -190,6 +185,7 @@ pub(super) fn write(
     };
     builder.write_rule_pages(
         RulePages {
+            shared_checkpoints: super::shared_checkpoints(builder.name(), opts)?,
             nodes: input.nodes,
             spec: input.spec,
             read: &read,

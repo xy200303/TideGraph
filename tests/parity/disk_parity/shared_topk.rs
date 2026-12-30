@@ -688,6 +688,42 @@ fn shared_topk_flight_writes_only_owned_graphar_chunks() -> Result<()> {
         assert!(!out.join(".tg-rule-input.arrow").exists());
     }
     assert_eq!(calls.get(), 5);
+    let retry_rule = |name: &str, table: &tg::NodeFeatureTable, rule: &tg::EdgeKernelSpec| {
+        let opts = BuildOpts::from_rule(rule)
+            .with_out_dir(root.join(name))
+            .with_work_dir(root);
+        ExecutionPlanner::new(quota()).build_top_k_stream(
+            TopKSource::Rule {
+                nodes: table,
+                spec: rule,
+            },
+            &opts,
+            Some(cluster.engine()),
+            &CancellationToken::default(),
+        )
+    };
+    let cold = retry_rule("rule-cold", &nodes, &spec)?;
+    assert_eq!(cold.checkpoint_hits, 0);
+    let before = cluster.top_k_stats();
+    let warm = retry_rule("rule-warm", &nodes, &spec)?;
+    assert_eq!(warm.checkpoint_hits, 5);
+    compare_disk(&warm, reference.as_csr()?)?;
+    assert_eq!(cluster.top_k_stats().anchor_tasks, before.anchor_tasks);
+    assert_eq!(
+        cluster.top_k_stats().checkpoint_hits - before.checkpoint_hits,
+        5
+    );
+    let changed = tg::NodeFeatureTable::new(13).with_f32_col("score", vec![1.; 13])?;
+    let fresh = retry_rule("rule-changed", &changed, &spec)?;
+    assert_eq!(fresh.checkpoint_hits, 0);
+    compare_disk(
+        &fresh,
+        tg::build_from_kernel_on(&changed, &spec, Engine::Cpu)?.as_csr()?,
+    )?;
+    assert_eq!(
+        retry_rule("rule-k", &nodes, &spec.clone().with_top_k(1))?.checkpoint_hits,
+        0
+    );
     let denied = connect(1, "flight-topk-readonly")?;
     let planner = ExecutionPlanner::new(quota());
     let cancel = CancellationToken::default();
