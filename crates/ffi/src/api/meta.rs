@@ -1,40 +1,18 @@
 //! Embedded `redb` ACID node dictionary & sequence watermark store (`TgMetaStore`).
-#![allow(unused_imports)]
 
-use crate::buffers::{TgByteBuffer, alloc_c_string, vec_u8_into_buf};
+use crate::buffers::alloc_c_string;
 use crate::columns;
-use crate::columns::{IntoColumn, retain, weighted_edges};
 use crate::error::TgStatus;
 use crate::guard::ffi_guard;
-use crate::handles::{TgFeatureSet, TgGraph, TgImplicitGraph, TgMetaStore, TgVectorSet};
-use crate::options::{
-    TgBuildOptions, TgCatalogOptions, TgCsvEdgeOptions, TgEngine, TgFeatureLoadOptions,
-    TgPgEdgeOptions, catalog_options, cstr_to_str, parse_build_opts, parse_csv_edge_opts,
-    parse_feature_opts, parse_optional_path, parse_optional_string, parse_pg_edge_opts,
-    resolve_c_engine,
-};
-use arrow::array::{Array, StructArray};
-use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema, from_ffi, to_ffi};
+use crate::handles::TgMetaStore;
+use crate::options::{cstr_to_str, parse_optional_string};
+use arrow::ffi::{FFI_ArrowArray, FFI_ArrowSchema};
 use std::ffi::CString;
 use std::os::raw::c_char;
 use std::path::Path;
 use std::{ptr, slice};
-use tg_core::{ArrowEdgeOpts, CsvEdgeOpts, Error, FeatureLoadOpts, PgEdgeOpts, RecordBatch};
-use tg_distributed::connect_cluster;
-use tg_runtime::VectorPrecision;
-use tg_runtime::{
-    CatalogSource, EdgeKernelSpec, Engine, ExecutionPlanner, FeatureSet, Graph, GraphSource,
-    ImplicitFeatureMap, ImplicitGraph, LinkPredictionMetric, LoadMode, LocalMetaStore, MstOptions,
-    NodeFeatureTable, PreflightOpts, PropagateSpec, QualityObjective, VectorSet, VizOpts,
-    build_from_kernel_on, compact_to_ipc, current_engine, decode_roaring, encode_features_csr,
-    encode_roaring, ensure_builtin_backends, export_csv, export_graphar, export_html_with,
-    export_ipc, export_node_labels_pg, export_node_scores_pg, export_pg, has_object_store_backend,
-    has_postgres_backend, has_redb_backend, import_csr, import_csv, import_csv_with, import_edges,
-    import_graphar, import_graphar_uri, import_ipc, import_pg, import_pg_with,
-    import_temporal_edges, import_typed_edges, list_backends_json, load_features_csv,
-    load_features_parquet, load_vectors, load_vectors_pg, preflight_import, reset_engine,
-    resolve_engine, set_engine, set_engine_by_name,
-};
+use tg_core::Error;
+use tg_runtime::LocalMetaStore;
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tg_meta_store_open(
