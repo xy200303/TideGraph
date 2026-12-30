@@ -31,6 +31,33 @@ pub(crate) fn inproc(
         .ok_or_else(|| invalid("missing shards"))?
         .global_num_nodes;
     let width = n.div_ceil(shards.len()).max(1);
+    let uniform = shards
+        .iter()
+        .enumerate()
+        .all(|(i, s)| s.start_node == (i * width).min(n));
+    let mut end = 0;
+    for (index, s) in shards.iter().enumerate() {
+        if s.rank != index
+            || s.world_size != shards.len()
+            || s.start_node != end
+            || s.num_local_nodes > n - end
+            || s.global_num_nodes != n
+            || s.mirror_gids.iter().any(|&id| id as usize >= n)
+        {
+            return Err(invalid("invalid local shard range"));
+        }
+        end += s.num_local_nodes;
+    }
+    if end != n {
+        return Err(invalid("incomplete owner coverage"));
+    }
+    let owner_of = |id: usize| {
+        if uniform {
+            id / width
+        } else {
+            shards.partition_point(|s| s.start_node <= id) - 1
+        }
+    };
     let bytes = shards.iter().fold(n.saturating_mul(16), |total, s| {
         total
             .saturating_add(s.mirror_gids.len().saturating_mul(4))
@@ -48,14 +75,13 @@ pub(crate) fn inproc(
     let mut groups = 0;
     let mut seen = vec![usize::MAX; shards.len()];
     for (index, s) in shards.iter().enumerate() {
-        if s.start_node != (index * width).min(n)
-            || s.num_local_nodes != width.min(n - s.start_node)
-            || s.global_num_nodes != n
-            || s.mirror_gids.iter().any(|&id| id as usize >= n)
-        {
-            return Err(invalid("invalid local shard range"));
+        for &id in &s.mirror_gids {
+            let mark = &mut seen[owner_of(id as usize)];
+            if *mark != index {
+                groups += 1;
+                *mark = index;
+            }
         }
-        groups += super::owner_count(&s.mirror_gids, width, &mut seen, index) as u64;
         let tp = teleport.map(|v| v.weights(s.start_node, s.num_local_nodes));
         let scores = tp
             .clone()
@@ -86,7 +112,8 @@ pub(crate) fn inproc(
         let beta_base = base(mode, alpha, beta, teleport.is_some(), n, total.dangling);
         parts.par_iter_mut().zip(shards).for_each(|(part, s)| {
             for (slot, &id) in part.input.mirror_values.iter_mut().zip(&s.mirror_gids) {
-                *slot = current[id as usize / width][id as usize % width];
+                let owner = owner_of(id as usize);
+                *slot = current[owner][id as usize - shards[owner].start_node];
             }
         });
         parts
@@ -130,6 +157,12 @@ pub(crate) fn inproc(
         .unwrap_or_else(|e| e.into_inner())
         .merge(super::PullStats {
             rounds,
+            nonuniform_jobs: u64::from(!uniform),
+            max_shard_in_edges: shards
+                .iter()
+                .map(|s| s.in_raw_weights.len() as u64)
+                .max()
+                .unwrap_or_default(),
             boundary_batches: rounds * groups,
             boundary_value_bytes: rounds
                 * 4

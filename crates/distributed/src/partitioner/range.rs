@@ -18,6 +18,25 @@ pub(super) fn build(
         ));
     }
     let width = n.div_ceil(world).max(1);
+    with_owners(
+        graph,
+        world,
+        budget,
+        |rank| rank.saturating_mul(width).min(n),
+        |id| id / width,
+    )
+}
+
+// Both partition policies use identical two-pass construction. Keep the
+// division-only mapping monomorphized for the regular range path.
+fn with_owners(
+    graph: &CsrGraph,
+    world: usize,
+    budget: &Arc<ResourceBudget>,
+    boundary: impl Fn(usize) -> usize,
+    owner_of: impl Fn(usize) -> usize,
+) -> Result<Vec<GraphPartitionShard>> {
+    let n = graph.num_nodes;
     let edges = graph.indices.len();
     // CSR, outgoing sums and incoming indptr. Per-rank counters are
     // temporary. The exact mirror count is only known after the first scan.
@@ -30,8 +49,8 @@ pub(super) fn build(
     let mut quota = budget.reserve_measured(&[(Resource::Host, fixed)], Headroom::measure_host)?;
     let mut shards = Vec::with_capacity(world);
     for rank in 0..world {
-        let start_node = rank.saturating_mul(width).min(n);
-        let end = start_node.saturating_add(width).min(n);
+        let start_node = boundary(rank);
+        let end = boundary(rank + 1);
         let rows = end - start_node;
         let base = graph.indptr[start_node];
         let range = base as usize..graph.indptr[end] as usize;
@@ -63,7 +82,8 @@ pub(super) fn build(
     let mut mirrors = vec![(usize::MAX, 0usize); world];
     let mut total = 0usize;
     for (source, row) in graph.indptr.windows(2).enumerate() {
-        let owner = source / width;
+        let owner = owner_of(source);
+        let local = source - shards[owner].start_node;
         let mut sum = 0.;
         for pos in row[0] as usize..row[1] as usize {
             let dst = graph.indices[pos] as usize;
@@ -73,8 +93,9 @@ pub(super) fn build(
                 ));
             }
             sum += graph.weights[pos];
-            let rank = dst / width;
-            shards[rank].in_indptr[dst % width + 1] += 1;
+            let rank = owner_of(dst);
+            let s = &mut shards[rank];
+            s.in_indptr[dst - s.start_node + 1] += 1;
             let (last, count) = &mut mirrors[rank];
             if rank != owner && *last != source {
                 *last = source;
@@ -82,7 +103,7 @@ pub(super) fn build(
                 total += 1;
             }
         }
-        shards[owner].local_out_weight_sums[source % width] = sum;
+        shards[owner].local_out_weight_sums[local] = sum;
     }
     let incoming = edges
         .saturating_mul(12)
@@ -99,17 +120,18 @@ pub(super) fn build(
         s.mirror_gids = Vec::with_capacity(count);
     }
     for (source, row) in graph.indptr.windows(2).enumerate() {
-        let owner = source / width;
-        let sum = shards[owner].local_out_weight_sums[source % width];
+        let owner = owner_of(source);
+        let local = source - shards[owner].start_node;
+        let sum = shards[owner].local_out_weight_sums[local];
         let inverse = if sum > 0. { 1. / sum } else { 0. };
         for pos in row[0] as usize..row[1] as usize {
             let dst = graph.indices[pos] as usize;
-            let s = &mut shards[dst / width];
-            let cursor = &mut s.in_indptr[dst % width];
+            let s = &mut shards[owner_of(dst)];
+            let cursor = &mut s.in_indptr[dst - s.start_node];
             let index = *cursor as usize;
             *cursor += 1;
             s.in_local_or_mirror_srcs[index] = if s.rank == owner {
-                (source % width) as u32
+                (local) as u32
             } else {
                 if s.mirror_gids.last() != Some(&(source as u32)) {
                     s.mirror_gids.push(source as u32);
@@ -128,6 +150,54 @@ pub(super) fn build(
         s._resident = Some(quota.split(Resource::Host, bytes)?.into_resident(bytes)?);
     }
     Ok(shards)
+}
+
+/// Private to the in-process pull path. Remote messages and shared mounts
+/// carry uniform ownership and must never receive these shards. Each bin
+/// costs one unit per incoming edge and one per output row. Cap the table
+/// at 256 bins per worker; a single row is never split across owners.
+pub(crate) fn pull_shards(graph: &CsrGraph, world: usize) -> Result<Vec<GraphPartitionShard>> {
+    let budget = tg_core::process_budget();
+    let n = graph.num_nodes;
+    if world <= 1 || world >= n || n > u32::MAX as usize || graph.indices.is_empty() {
+        return build(graph, world, budget);
+    }
+    let width = n.div_ceil(world.saturating_mul(256));
+    let bins = n.div_ceil(width);
+    let _quota = crate::memory::reserve((bins + world + 2).saturating_mul(size_of::<usize>()))?;
+    let mut counts = vec![0usize; bins];
+    for &id in graph.indices.iter() {
+        let bin = counts
+            .get_mut(id as usize / width)
+            .filter(|_| (id as usize) < n)
+            .ok_or_else(|| Error::InvalidArgument("pull destination outside graph".into()))?;
+        *bin += 1;
+    }
+    let mut cuts = Vec::with_capacity(world + 1);
+    cuts.push(0);
+    let mut cost = 0usize;
+    let mut at = 0;
+    for rank in 1..world {
+        let target = ((graph.indices.len() as u128 + n as u128) * rank as u128)
+            .div_ceil(world as u128) as usize;
+        let limit = bins - (world - rank);
+        // Keep at least one nonempty row interval per owner.
+        while at < limit && (cost < target || cuts[rank - 1] == at * width) {
+            cost += counts[at] + width;
+            counts[at] = rank - 1;
+            at += 1;
+        }
+        cuts.push(at * width);
+    }
+    counts[at..].fill(world - 1);
+    cuts.push(n);
+    with_owners(
+        graph,
+        world,
+        budget,
+        |rank| cuts[rank],
+        |id| counts[id / width],
+    )
 }
 
 #[cfg(test)]

@@ -477,3 +477,38 @@ fn personalized_restart_keeps_seed_multiplicity_and_large_finite_weights() -> Re
     fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn incoming_work_rebalances_skew_without_renumbering_vertices() -> tidegraph::Result<()> {
+    use tidegraph::{Engine, PullPartitioning, register_inproc_cluster_with_pull_policy};
+    let edges = (0..256u32)
+        .flat_map(|u| (0..32u32).map(move |v| (u, v, 1. + (u % 3) as f32)))
+        .collect::<Vec<_>>();
+    let graph = tidegraph::import_edges(Some(257), &edges, true)?;
+    let oracle = graph.pagerank_on(0.85, 7, 0., Engine::Cpu)?;
+    let run = |policy| -> tidegraph::Result<_> {
+        let c = register_inproc_cluster_with_pull_policy(
+            4,
+            Some("skewed-incoming-pull"),
+            Engine::Cpu,
+            policy,
+        )?;
+        let result = graph.pagerank_on(0.85, 7, 0., c.engine());
+        let stats = c.pull_stats();
+        assert_eq!(c.stats().messages_sent, 0);
+        assert!(c.unregister());
+        let result = result?;
+        assert_eq!(oracle.scores.len(), result.scores.len());
+        for (a, b) in oracle.scores.iter().zip(result.scores.iter()) {
+            assert!((a - b).abs() < 1e-5, "{a} vs {b}");
+        }
+        Ok(stats)
+    };
+    let regular = run(PullPartitioning::Uniform)?;
+    let balanced = run(PullPartitioning::IncomingWork)?;
+    assert_eq!(regular.nonuniform_jobs, 0);
+    assert_eq!(balanced.nonuniform_jobs, 1);
+    assert_eq!(regular.max_shard_in_edges, 8192);
+    assert_eq!(balanced.max_shard_in_edges, 2304);
+    Ok(())
+}

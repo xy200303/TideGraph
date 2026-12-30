@@ -50,7 +50,13 @@ impl DistributedClusterPlugin {
 
         match &self.mode {
             ClusterMode::InProc { local_engine, .. } => {
-                let shards = self.build_inproc_shards(g)?;
+                let shards = match (self.pull_partitioning, &g.storage) {
+                    (
+                        crate::PullPartitioning::IncomingWork,
+                        tg_model::GraphStorageView::InMemory(frag),
+                    ) => crate::partitioner::pull_shards(&frag.csr, self.world_size())?,
+                    _ => self.build_inproc_shards(g)?,
+                };
                 crate::ops::rank::inproc(
                     &self.pull_stats,
                     &shards,
