@@ -146,6 +146,7 @@ fn compare(
             let trace = &forest.execution;
             let plan = &trace.plan;
             if *forest != expected
+                || plan.binding.contract_version != tg::MST_CONTRACT_VERSION
                 || plan.requested_algorithm != Some(algorithm)
                 || plan.algorithm != algorithm
                 || plan.binding.backend != "cpu"

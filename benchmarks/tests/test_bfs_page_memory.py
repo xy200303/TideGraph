@@ -16,6 +16,12 @@ class BfsPages(unittest.TestCase):
         path = BENCHMARKS_DIR / "results/bfs-pages-debug-windows.json"
         report = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(verify(report), 12)
+        report["runs"][0]["execution"]["plan"]["contract_version"] = 4
+        with self.assertRaisesRegex(ValueError, "mixed"):
+            verify(report)
+        for run in report["runs"]:
+            run["execution"]["plan"]["contract_version"] = 4
+        self.assertEqual(verify(report), 12)
         for index, field, bad in (
             (0, "execution.plan.edge_page_entries", 1024),
             (1, "execution.plan.edge_page_entries", None),

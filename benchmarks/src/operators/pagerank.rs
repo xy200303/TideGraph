@@ -110,6 +110,7 @@ fn run_case(report: &mut Report, striped: bool) -> Result<()> {
                 || output != expected
                 || stats.work.iterations != ROUNDS
                 || stats.work.converged
+                || stats.plan.binding.contract_version != tg::PAGERANK_CONTRACT_VERSION
                 || stats.plan.storage != storage
                 || stats.plan.peak_host_bytes > limit
                 || stats.work.chunks_read != 68

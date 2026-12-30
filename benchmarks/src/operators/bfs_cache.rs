@@ -78,7 +78,7 @@ fn run_case(report: &mut Report, revisit: bool) -> Result<()> {
                 };
                 if cursor != NODES
                     || output != expected
-                    || stats.plan.binding.contract_version != 3
+                    || stats.plan.binding.contract_version != tg::BFS_CONTRACT_VERSION
                     || stats.plan.edge_page_entries.is_some()
                     || stats.work.pages_read != stats.work.chunks_read
                     || stats.work.edges_scanned != edges.len() as u64

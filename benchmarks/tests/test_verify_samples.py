@@ -144,6 +144,28 @@ class PageRankSamples(unittest.TestCase):
                 check_pagerank(cases)
 
 
+class WorkspaceContracts(unittest.TestCase):
+    def test_workspace_contracts_keep_page_checks_and_reject_mixed_versions(self):
+        # Workspace ownership changed without changing these serialized counters.
+        for folder, version, check_run, counter in (
+            ("s4-bfs-cache-v3-cpu", 4, check_bfs_cache, "pages_read"),
+            ("s4-pagerank-v2-cpu", 3, check_pagerank, "edge_pages_read"),
+        ):
+            with self.subTest(folder=folder):
+                cases = json.loads((RESULTS / folder / "samples.json").read_text(encoding="utf-8"))["cases"]
+                for case in cases:
+                    case["execution"]["plan"]["contract_version"] = version
+                check_run(cases)
+                first = cases[0]["execution"]
+                first["plan"]["contract_version"] = version - 1
+                with self.assertRaisesRegex(ValueError, "mixed"):
+                    check_run(cases)
+                first["plan"]["contract_version"] = version
+                first["work"][counter] = 0
+                with self.assertRaises(ValueError):
+                    check_run(cases)
+
+
 class BfsSamples(unittest.TestCase):
     def test_recompute_and_detect_route_drift(self):
         path = RESULTS / "s4-bfs-cache-cpu"

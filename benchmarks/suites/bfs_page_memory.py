@@ -63,6 +63,9 @@ def verify(report):
         (r["format"], r["strategy"]) for r in runs
     ] != CASES + CASES[::-1]:
         raise ValueError("missing BFS measurements")
+    contracts = {row["execution"]["plan"].get("contract_version") for row in runs}
+    if contracts not in ({3}, {4}):
+        raise ValueError("unknown or mixed BFS execution contracts")
     for row in runs:
         strategy = row["strategy"]
         result = row["execution"]
@@ -76,7 +79,7 @@ def verify(report):
         if (row["checked"] != NODES or row["elapsed_ns"] <= 0
                 or row["peak_increase_bytes"] < 0
                 or row["peak_increase_bytes"] != row["peak_after_bytes"] - row["peak_before_bytes"]
-                or plan["contract_version"] != 3 or plan["backend"] != "cpu"
+                or plan["backend"] != "cpu"
                 or plan["kernel"] != "bfs_ordered_ooc_on_demand"
                 or plan["source"] != 0 or plan["nodes"] != NODES or plan["distance_bytes"] != 4 * NODES
                 or plan["memory_watermark_pct"] != 80 or plan["chunk_cache_limit_bytes"] != 0
