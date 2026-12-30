@@ -110,6 +110,19 @@ impl BackendRegistration {
 // Sharing this sequence across registries prevents accidental cross-registry removal.
 static NEXT: AtomicU64 = AtomicU64::new(2);
 
+pub(super) fn allocate_generation(counter: &AtomicU64) -> Result<u64> {
+    let mut current = counter.load(Ordering::Relaxed);
+    loop {
+        let next = current
+            .checked_add(1)
+            .ok_or_else(|| Error::Internal("backend generations exhausted".into()))?;
+        match counter.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return Ok(current),
+            Err(observed) => current = observed,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Entry {
     pub(super) generation: u64,
@@ -244,9 +257,7 @@ impl BackendRegistry {
                 "backend '{name}' registration conflict, current generation {current}"
             )));
         }
-        let generation = NEXT
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-            .map_err(|_| Error::Internal("backend generations exhausted".into()))?;
+        let generation = allocate_generation(&NEXT)?;
         entry.generation = generation;
         let retired = Arc::make_mut(&mut guard.0).insert(name.clone(), entry);
         drop(guard);
