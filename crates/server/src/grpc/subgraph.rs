@@ -108,6 +108,7 @@ impl TideGraphGrpcService {
                         }
                     }
                     let opts = ContextSubgraphOpts {
+                        cancellation: Default::default(),
                         anchors,
                         alpha: if inner.alpha > 0.0 { inner.alpha } else { 0.85 },
                         eps: if inner.eps > 0.0 { inner.eps } else { 1e-4 },
@@ -215,6 +216,7 @@ impl TideGraphGrpcService {
                 }
 
                 let opts = ContextSubgraphOpts {
+                    cancellation: Default::default(),
                     anchors,
                     alpha: if inner.alpha > 0.0 { inner.alpha } else { 0.85 },
                     eps: if inner.eps > 0.0 { inner.eps } else { 1e-4 },
@@ -348,6 +350,7 @@ impl TideGraphGrpcService {
                         }
                     }
                     let opts = CausalSubgraphOpts {
+                        cancellation: Default::default(),
                         seeds,
                         max_hops: if inner.max_hops > 0 {
                             (inner.max_hops as usize).min(MAX_ONLINE_SUBGRAPH_HOPS)
@@ -436,6 +439,7 @@ impl TideGraphGrpcService {
                     }
                 }
                 let opts = CausalSubgraphOpts {
+                    cancellation: Default::default(),
                     seeds,
                     max_hops: if inner.max_hops > 0 {
                         (inner.max_hops as usize).min(MAX_ONLINE_SUBGRAPH_HOPS)

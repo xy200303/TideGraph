@@ -1,7 +1,7 @@
 //! Bound final selection by the requested result, even with parallel edges.
 use super::{
-    AHashMap, AHashSet, BinaryHeap, ContextEdge, ContextNode, ContextSubgraphOpts,
-    LocalGraphAccess, Ordering, Result, edge_allowed_and_decay,
+    AHashMap, ContextEdge, ContextNode, ContextSubgraphOpts, LocalGraphAccess, Ordering, Result,
+    edge_allowed_and_decay,
 };
 use super::{ResultBuffer, memory::Buffer};
 use crate::ResourceBudget;
@@ -34,27 +34,38 @@ impl PartialEq for Ranked {
 impl Eq for Ranked {}
 
 pub(super) fn ranked(
+    work: &crate::Workspace,
+    out: &mut crate::WorkspaceBuffer<u32>,
     candidates: impl Iterator<Item = u32>,
     cap: usize,
     score: impl Fn(u32) -> f32,
-) -> impl Iterator<Item = u32> {
-    let mut best = BinaryHeap::new();
-    if cap != 0 {
-        for id in candidates {
-            let candidate = Ranked {
-                id,
-                score: score(id),
-            };
-            if best.len() < cap {
-                best.push(candidate);
-            } else if let Some(mut worst) = best.peek_mut()
-                && candidate < *worst
-            {
-                *worst = candidate;
-            }
-        }
+) -> Result<()> {
+    let start = out.len();
+    let limit = cap.saturating_sub(start);
+    if limit == 0 {
+        return Ok(());
     }
-    best.into_sorted_vec().into_iter().map(|r| r.id)
+    let mut best = work.priority_queue::<Ranked>()?;
+    for id in candidates {
+        let candidate = Ranked {
+            id,
+            score: score(id),
+        };
+        if best.len() < limit {
+            best.reserve(1)?;
+        } else if best.peek().is_some_and(|worst| candidate < *worst) {
+            best.pop();
+        } else {
+            continue;
+        }
+        best.push(candidate)?;
+    }
+    out.try_reserve(best.len())?;
+    while let Some(r) = best.pop() {
+        out.push(r.id)?;
+    }
+    out[start..].reverse();
+    Ok(())
 }
 
 struct Candidate {
@@ -184,7 +195,7 @@ pub(super) fn edges(
     opts: &ContextSubgraphOpts,
     nodes: &[ContextNode],
     ids: &AHashMap<u32, usize>,
-    bridges: &AHashSet<(u32, u32)>,
+    bridges: &AHashMap<(u32, u32), ()>,
 ) -> Result<ResultBuffer<ContextEdge>> {
     if opts.max_edges == 0 {
         return Ok(ResultBuffer::default());
@@ -194,7 +205,12 @@ pub(super) fn edges(
     let mut forest = Forest::new(ids, opts.max_edges, &budget)?;
     for node in nodes {
         let u = node.node_id;
+        let mut visited = 0usize;
         graph.visit_outgoing(u as usize, |(v, w, ts, et, seq), _| {
+            if visited.is_multiple_of(4096) {
+                opts.cancellation.check()?;
+            }
+            visited += 1;
             // Keep the lower source's copy of each undirected observation.
             if !directed && u > v {
                 return Ok(());
@@ -222,7 +238,7 @@ pub(super) fn edges(
                     edge_type: et,
                     edge_seq_id: seq,
                     timestamp_ms: ts,
-                    is_bridge: bridges.contains(&(u.min(v), u.max(v))),
+                    is_bridge: bridges.contains_key(&(u.min(v), u.max(v))),
                 },
                 affinity,
             )
@@ -321,10 +337,13 @@ mod tests {
     }
 
     #[test]
-    fn ties_choose_the_smallest_vertex_ids() {
+    fn ties_choose_the_smallest_vertex_ids() -> Result<()> {
+        let work = crate::Workspace::new(crate::process_budget());
         for cap in [0, 1, 3, 129, usize::MAX] {
-            let got: Vec<_> = ranked((0..150).rev(), cap, |_| 0.25).collect();
-            assert_eq!(got, (0..cap.min(150) as u32).collect::<Vec<_>>());
+            let mut got = work.buffer()?;
+            ranked(&work, &mut got, (0..150).rev(), cap, |_| 0.25)?;
+            assert_eq!(got.as_slice(), (0..cap.min(150) as u32).collect::<Vec<_>>());
         }
+        Ok(())
     }
 }

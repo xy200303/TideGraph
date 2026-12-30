@@ -685,6 +685,7 @@ impl PyGraph {
             }
         };
         let opts = tg::ContextSubgraphOpts {
+            cancellation: Default::default(),
             anchors,
             alpha,
             eps,
@@ -784,6 +785,7 @@ impl PyGraph {
             }
         };
         let opts = tg::CausalSubgraphOpts {
+            cancellation: Default::default(),
             seeds,
             max_hops,
             max_nodes,

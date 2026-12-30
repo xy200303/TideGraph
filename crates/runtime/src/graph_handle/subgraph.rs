@@ -35,12 +35,14 @@ impl Graph {
         opts: &ContextSubgraphOpts,
         engine: Engine,
     ) -> Result<ContextGraphResult> {
+        opts.cancellation.check()?;
         let raw = global_registry().context_subgraph(
             &engine,
             self.subgraph_view(),
             self.backend_cache(),
             opts,
         )?;
+        opts.cancellation.check()?;
         Ok(ContextGraphResult {
             nodes: raw.nodes,
             edges: raw.edges,
@@ -58,12 +60,14 @@ impl Graph {
         opts: &CausalSubgraphOpts,
         engine: Engine,
     ) -> Result<CausalGraphResult> {
+        opts.cancellation.check()?;
         let raw = global_registry().causal_subgraph(
             &engine,
             self.subgraph_view(),
             self.backend_cache(),
             opts,
         )?;
+        opts.cancellation.check()?;
         Ok(CausalGraphResult {
             nodes: raw.nodes,
             edges: raw.edges,

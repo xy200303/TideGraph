@@ -11,10 +11,9 @@ mod types;
 
 use crate::{CsrGraph, DeltaOverlay, GraphSnapshot, Result, ResultBuffer};
 use access::LocalGraphAccess;
-use ahash::{AHashMap, AHashSet};
+use ahash::AHashMap;
 use expansion::{Degree, DegreeCache, DegreeState, decay, edge_allowed_and_decay};
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
 use types::TypedNeighborEntry;
 
 pub use causal::{

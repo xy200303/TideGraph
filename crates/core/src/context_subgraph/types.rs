@@ -53,6 +53,8 @@ impl CausalTimeOrder {
 /// Configuration for [`super::context_subgraph_csr`], [`super::context_subgraph_snapshot`], etc.
 #[derive(Debug, Clone)]
 pub struct ContextSubgraphOpts {
+    /// Cooperatively stop expansion and discard an unfinished result.
+    pub cancellation: crate::CancellationToken,
     /// Weighted anchor vertices `(node_id, initial_semantic_score)` (e.g. from `pgvector` HNSW).
     pub anchors: Vec<(u32, f32)>,
     /// PPR teleport retention/walk damping factor in `(0.0, 1.0)` (default `0.85`).
@@ -92,6 +94,7 @@ pub struct ContextSubgraphOpts {
 impl Default for ContextSubgraphOpts {
     fn default() -> Self {
         Self {
+            cancellation: Default::default(),
             anchors: Vec::new(),
             alpha: 0.85,
             eps: 1e-4,
@@ -170,6 +173,8 @@ pub struct ContextSubgraphResult {
 /// Configuration for dedicated cross-hop monotonic temporal [`super::causal_subgraph_csr`] / [`super::causal_subgraph_snapshot`].
 #[derive(Debug, Clone)]
 pub struct CausalSubgraphOpts {
+    /// Cooperatively stop expansion and discard an unfinished result.
+    pub cancellation: crate::CancellationToken,
     /// Seed vertices `(node_id, initial_timestamp_ms)` (`None` starts from any valid outgoing edge timestamp).
     pub seeds: Vec<(u32, Option<i64>)>,
     /// Maximum causal chain depth in hops (default `4`).
@@ -195,6 +200,7 @@ pub struct CausalSubgraphOpts {
 impl Default for CausalSubgraphOpts {
     fn default() -> Self {
         Self {
+            cancellation: Default::default(),
             seeds: Vec::new(),
             max_hops: 4,
             max_nodes: 64,
