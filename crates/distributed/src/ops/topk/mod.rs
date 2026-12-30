@@ -232,8 +232,6 @@ pub(crate) struct Completion {
 }
 
 pub(crate) fn capacity<T>(entries: usize) -> Result<Vec<T>> {
-    let mut data = Vec::new();
-    data.try_reserve_exact(entries)
-        .map_err(|e| Error::Runtime(e.to_string()))?;
+    let data = tg_core::workspace::staging::column(entries)?;
     Ok(data)
 }

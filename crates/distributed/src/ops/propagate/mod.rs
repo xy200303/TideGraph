@@ -121,7 +121,7 @@ fn bind(
         start_node: layout.start,
         num_local_nodes: shard.num_local_nodes,
         indptr: rows.indptr,
-        indices: &rows.gpu_indices(shard),
+        indices: &rows.gpu_indices(shard)?,
         weights: rows.weights,
         out_degrees: &job.global_out_degs,
         in_degrees: &job.global_in_degs,
@@ -255,21 +255,26 @@ pub(crate) fn propagate_shared(
     let nodes = spec.init_state.len() / spec.channels.max(1);
     let channels = spec.channels.max(1);
     let program = Program::new(Cow::Borrowed(spec), nodes, out_degrees, in_degrees, sums)?;
-    let layouts = shards
-        .par_iter()
-        .map(|shard| {
-            let layout = Layout::new(shard, spec.direction, false)?;
-            let device = bind(engine, &program, shard, &layout)?;
-            Ok((layout, device))
-        })
-        .collect::<Result<Vec<_>>>()?;
-
-    let mut current = spec.init_state.clone();
-    let mut next = vec![0.; current.len()];
+    let ws = tg_core::Workspace::local();
+    let mut layouts = ws.with_capacity(shards.len())?;
+    // Errors are checked before publishing states. Preserve owner order
+    // without allocating an unbounded parallel collector.
+    let mut prepared = ws.parallel(shards.par_iter().map(|shard| -> Result<_> {
+        let layout = Layout::new(shard, spec.direction, false)?;
+        let device = bind(engine, &program, shard, &layout)?;
+        Ok((layout, device))
+    }))?;
+    for pair in prepared.drain() {
+        layouts.push(pair?)?;
+    }
+    drop(prepared);
+    let mut partials = ws.alloc_filled(shards.len(), 0f64)?;
+    let mut current = tg_core::workspace::staging::copy(&spec.init_state)?;
+    let mut next = tg_core::workspace::staging::filled(current.len(), 0.)?;
     let mut iterations = 0;
     let mut residual_l1 = f32::MAX;
     for iter in 0..spec.max_iters.max(1) {
-        let mut ranges = Vec::with_capacity(shards.len());
+        let mut ranges = tg_core::workspace::staging::column(shards.len())?;
         let mut tail = next.as_mut_slice();
         for (shard, (layout, device)) in shards.iter().zip(&layouts) {
             if shard.num_local_nodes == 0 {
@@ -297,11 +302,15 @@ pub(crate) fn propagate_shared(
         if !tail.is_empty() {
             return Err(Error::Internal("incomplete propagation ranges".into()));
         }
-        let partials = ranges
+        let active = ranges.len();
+        ranges
             .into_par_iter()
-            .map(|(step, device, output)| step.run(device, output))
-            .collect::<Result<Vec<f64>>>()?;
-        residual_l1 = partials.into_iter().sum::<f64>() as f32;
+            .zip(&mut partials[..active])
+            .try_for_each(|((step, device, output), slot)| -> Result<()> {
+                *slot = step.run(device, output)?;
+                Ok(())
+            })?;
+        residual_l1 = partials[..active].iter().sum::<f64>() as f32;
         iterations = iter + 1;
         std::mem::swap(&mut current, &mut next);
         if residual_l1 <= spec.tol_l1 {

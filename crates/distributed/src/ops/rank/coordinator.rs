@@ -156,7 +156,7 @@ impl Job<'_> {
                     }
                     let range = batch::page_range(m.num_local_nodes, page)?;
                     let _quota = reserve(range.len() * size_of::<f32>())?;
-                    let weights = seeds.weights(m.start_node + range.start, range.len());
+                    let weights = seeds.weights(m.start_node + range.start, range.len())?;
                     let column = self.column(rank, 0, Kind::Teleport(page));
                     reply = self.send(
                         rank,

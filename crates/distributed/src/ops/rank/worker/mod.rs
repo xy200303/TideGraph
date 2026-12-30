@@ -19,6 +19,7 @@ use super::{
     VERSION, batch, exchange::Exchange, hits, invalid, kernel::Forward, reserve, routes::Routes,
 };
 use crate::GraphPartitionShard;
+use tg_core::workspace::staging;
 
 pub(crate) struct Workers {
     pub(crate) peers: PeerSet,
@@ -153,28 +154,33 @@ impl Workers {
             PullStepMode::Eigenvector => 1. / n.sqrt(),
             _ => 0.,
         };
-        let owned_values = vec![initial; rows];
-        let owned_teleport = personalized.then(|| vec![0.; rows]);
+        let owned_values = staging::filled(rows, initial)?;
+        let owned_teleport = personalized
+            .then(|| staging::filled(rows, 0.))
+            .transpose()?;
         let ready = if personalized {
             // A header only authorizes the upload. No score can be used yet.
-            Vec::new()
+            Default::default()
         } else {
             serde_json::to_vec(&Ready {
                 identity: checkpoint.then(|| identity(&shard, kernel.name(), &[])),
                 dangling: dangling(&shard, &owned_values),
             })?
         };
-        let mut mirror_values = Vec::with_capacity(
+        let mut mirror_values = staging::column(
             exchange
                 .slots
                 .max(hub.as_ref().map_or(0, |h| h.exchange.slots)),
-        );
+        )?;
         mirror_values.resize(exchange.slots, 0.);
-        let lag = hub.as_ref().map(|_| vec![0.; rows]);
+        let lag = hub
+            .as_ref()
+            .map(|_| staging::filled(rows, 0.))
+            .transpose()?;
         let other = if hub.is_some() {
-            owned_values.clone()
+            staging::copy(&owned_values)?
         } else {
-            vec![0.; rows]
+            staging::filled(rows, 0.)?
         };
         let input = PullInput {
             mode,
@@ -363,11 +369,13 @@ impl Worker {
         let complete_pair = current && column.round > 0 && column.round.is_multiple_of(2);
         let values = match &column.kind {
             Kind::Authorities(page) if self.hub.is_some() && complete_pair => {
-                scores.other[batch::page_range(self.shard.num_local_nodes, *page)?].to_vec()
+                staging::copy(&scores.other[batch::page_range(self.shard.num_local_nodes, *page)?])?
             }
             Kind::Export(page) if current && (self.hub.is_none() || complete_pair) => {
-                scores.input.owned_values[batch::page_range(self.shard.num_local_nodes, *page)?]
-                    .to_vec()
+                staging::copy(
+                    &scores.input.owned_values
+                        [batch::page_range(self.shard.num_local_nodes, *page)?],
+                )?
             }
             Kind::Boundary {
                 destination,
@@ -390,10 +398,11 @@ impl Worker {
                 } else {
                     return Err(invalid("unavailable mirror generation"));
                 };
-                route.indices[batch::page_range(route.indices.len(), *page)?]
-                    .iter()
-                    .map(|&i| published[i as usize])
-                    .collect()
+                staging::map(
+                    route.indices[batch::page_range(route.indices.len(), *page)?]
+                        .iter()
+                        .map(|&i| published[i as usize]),
+                )?
             }
             _ => return Err(invalid("unexpected column or unpublished generation")),
         };

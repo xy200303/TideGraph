@@ -86,8 +86,8 @@ struct Outbox {
 }
 
 impl Outbox {
-    fn notices(&self) -> Vec<Notice> {
-        self.groups.iter().map(|g| g.notice.clone()).collect()
+    fn notices(&self) -> Result<Vec<Notice>> {
+        tg_core::workspace::staging::map(self.groups.iter().map(|g| g.notice.clone()))
     }
 }
 
@@ -174,7 +174,7 @@ impl Worker {
                 r.owners.clone(),
                 Exchange::new(r.peers, r.token, routes, r.owners)?,
             ),
-            None => (Vec::new(), Exchange::from_routes(routes, None)),
+            None => (Default::default(), Exchange::from_routes(routes, None)),
         };
         let slots = m + targets.len();
         let kernel = Kernel::bind(s, engine, indices, &targets)?;
@@ -207,12 +207,10 @@ impl Worker {
             active.push(id as u32);
         }
         let pending = Pending::new(slots, spec.algorithm)?;
-        let mut rows = Vec::new();
-        rows.try_reserve_exact(slots)
-            .map_err(|e| Error::Runtime(e.to_string()))?;
+        let rows = tg_core::workspace::staging::column(slots)?;
         let column_bytes =
             4 * (distance.capacity() + active.capacity()) + pending.bytes() + 8 * rows.capacity();
-        let groups = Vec::with_capacity(exchange.routes.outgoing.len());
+        let groups = tg_core::workspace::staging::column(exchange.routes.outgoing.len())?;
         Ok(Self {
             spec,
             rank: s.rank,
@@ -246,7 +244,7 @@ impl Worker {
             return Err(invalid("invalid expansion round"));
         }
         if out.round == round {
-            return Ok(out.notices());
+            return out.notices();
         }
         if state.round.checked_add(1) != Some(round) || out.round != state.round {
             return Err(invalid("expansion before commit"));
@@ -315,7 +313,7 @@ impl Worker {
             distance[slot as usize] = bits;
         }
         out.round = round;
-        Ok(out.notices())
+        out.notices()
     }
 
     pub(crate) fn consume(
@@ -371,7 +369,10 @@ impl Worker {
             stats,
         };
         state.round = round;
-        state.last = Some((incoming.to_vec(), report));
+        state.last = Some((
+            tg_core::workspace::staging::map(incoming.iter().cloned())?,
+            report,
+        ));
         Ok(report)
     }
 }

@@ -5,7 +5,7 @@
 //! greatest fixed point as synchronous h-index steps.
 use crate::ops::LocalSymShard;
 use tg_backend::k_core::Buckets;
-use tg_core::{Error, Result};
+use tg_core::Result;
 
 #[derive(Default)]
 pub(super) struct Peel {
@@ -15,14 +15,12 @@ pub(super) struct Peel {
 
 impl Peel {
     pub fn new(sym: &LocalSymShard) -> Result<Self> {
-        let mut cuts = Vec::new();
         let count = sym
             .sym_indices
             .iter()
             .filter(|&&i| i as usize >= sym.num_local_nodes)
             .count();
-        cuts.try_reserve_exact(count)
-            .map_err(|e| Error::Runtime(e.to_string()))?;
+        let cuts = tg_core::workspace::staging::column(count)?;
         let buckets = Buckets::new(
             sym.num_local_nodes,
             sym.simple_deg.iter().copied().max().unwrap_or_default(),

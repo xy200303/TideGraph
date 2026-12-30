@@ -527,7 +527,7 @@ impl WorkerState {
             OP_SHARD_NEIGHBORS => {
                 let (include_incoming, frontier) = decode_shard_neighbors_req(payload)?;
                 let shard = get_shard(self, job_id)?;
-                let rows = execute_shard_neighbors(&shard, include_incoming, &frontier);
+                let rows = execute_shard_neighbors(&shard, include_incoming, &frontier)?;
                 Ok(encode_shard_neighbors_resp(&rows))
             }
             OP_RELEASE_JOB => {
@@ -560,7 +560,7 @@ impl WorkerState {
             OP_INSTALL_LEIDEN_LEVEL => {
                 let lsh = if payload.is_empty() {
                     let sym = get_or_build_sym_shard(self, job_id)?;
-                    Arc::new(LeidenLevelShard::from_local_sym(&sym))
+                    Arc::new(LeidenLevelShard::from_local_sym(&sym)?)
                 } else {
                     Arc::new(decode_leiden_level_shard(payload)?)
                 };
@@ -605,28 +605,36 @@ impl WorkerState {
             OP_LEIDEN_MOVE_SHARD => {
                 let req = decode_leiden_move_req(payload)?;
                 let lsh = get_leiden_level(self, job_id)?;
-                let (next_owned, moved) = execute_leiden_move_shard(&lsh, &req);
+                let (next_owned, moved) = execute_leiden_move_shard(
+                    &lsh,
+                    &req.labels,
+                    &req.comm_mass,
+                    req.penalty_scale,
+                    req.is_cpm,
+                    req.color_bucket,
+                    req.color_mod,
+                )?;
                 Ok(encode_u32_slice_and_u64(&next_owned, moved))
             }
             OP_LEIDEN_INTRA_WCC => {
                 let (comm_labels, comp_labels) = decode_leiden_intra_wcc_req(payload)?;
                 let lsh = get_leiden_level(self, job_id)?;
-                let props = execute_leiden_intra_wcc_shard(&lsh, &comm_labels, &comp_labels);
+                let props = execute_leiden_intra_wcc_shard(&lsh, &comm_labels, &comp_labels)?;
                 Ok(encode_u32_pairs_payload(&props))
             }
             OP_LEIDEN_COARSEN_SHARD => {
                 let (num_comm_u32, labels) = decode_leiden_labels(payload)?;
                 let lsh = get_leiden_level(self, job_id)?;
                 let (sl, sz, edges) =
-                    execute_leiden_coarsen_shard(&lsh, num_comm_u32 as usize, &labels);
+                    execute_leiden_coarsen_shard(&lsh, num_comm_u32 as usize, &labels)?;
                 Ok(encode_leiden_coarsen_resp(&sl, &sz, &edges))
             }
             OP_LEIDEN_QUALITY_SHARD => {
                 let (num_comm_u32, labels) = decode_leiden_labels(payload)?;
                 let sym = get_or_build_sym_shard(self, job_id)?;
-                let base_lsh = LeidenLevelShard::from_local_sym(&sym);
+                let base_lsh = LeidenLevelShard::from_local_sym(&sym)?;
                 let (iw, ts, sz, tot) =
-                    execute_leiden_quality_shard(&base_lsh, num_comm_u32 as usize, &labels);
+                    execute_leiden_quality_shard(&base_lsh, num_comm_u32 as usize, &labels)?;
                 Ok(encode_leiden_quality_resp(&iw, &ts, &sz, tot))
             }
             OP_BUILD_KERNEL_TILE => {
@@ -683,7 +691,7 @@ fn get_leiden_level(state: &WorkerState, job_id: u64) -> Result<Arc<LeidenLevelS
         return Ok(Arc::clone(existing));
     }
     let sym = get_or_build_sym_shard(state, job_id)?;
-    let built = Arc::new(LeidenLevelShard::from_local_sym(&sym));
+    let built = Arc::new(LeidenLevelShard::from_local_sym(&sym)?);
     let mut guard = state
         .leiden_levels
         .write()

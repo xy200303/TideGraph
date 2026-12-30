@@ -6,10 +6,10 @@ fn seed_pages_preserve_duplicate_weight_and_empty_ranges() -> Result<()> {
     let end = batch::PAGE_ROWS as u32;
     let ids = [end, end - 1, 0, end, end - 1];
     let seeds = Seeds::new(&ids, end as usize + 1)?;
-    assert_eq!(seeds.weights(0, 1), [0.2]);
-    assert_eq!(seeds.weights(end as usize - 1, 2), [0.4, 0.4]);
-    assert_eq!(seeds.weights(end as usize, 1), [0.4]);
-    assert!(seeds.weights(end as usize + 1, 0).is_empty());
+    assert_eq!(seeds.weights(0, 1)?, [0.2]);
+    assert_eq!(seeds.weights(end as usize - 1, 2)?, [0.4, 0.4]);
+    assert_eq!(seeds.weights(end as usize, 1)?, [0.4]);
+    assert!(seeds.weights(end as usize + 1, 0)?.is_empty());
     assert!(Seeds::new(&[], 1).is_err());
     assert!(Seeds::new(&[1], 1).is_err());
     Ok(())

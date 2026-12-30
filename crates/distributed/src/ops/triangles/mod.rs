@@ -155,7 +155,7 @@ impl Worker {
                 let ex = Exchange::new(r.peers, r.token, routes, r.owners.clone())?;
                 (r.owners, ex)
             }
-            None => (Vec::new(), Exchange::from_routes(routes, None)),
+            None => (Default::default(), Exchange::from_routes(routes, None)),
         };
         let bytes = 4 * (mirrors.capacity() + sym.simple_deg.capacity())
             + exchange

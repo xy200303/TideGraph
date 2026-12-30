@@ -45,12 +45,12 @@ pub(super) struct Rows {
 }
 impl Rows {
     fn encode(self, key: &Key) -> Result<Bytes> {
-        ipc::encode(
+        ipc::encode_columns(
             KEY,
             LIMIT,
             key,
             ROWS,
-            vec![Arc::new(self.lengths), Arc::new(self.indices)],
+            [Arc::new(self.lengths), Arc::new(self.indices)],
         )
         .map(Payload::into_bytes)
     }
@@ -122,10 +122,7 @@ impl Worker {
         let count = (total - offset).min(PAGE_ROWS);
         let staging = crate::memory::reserve(4 * (ordinals.len() + count))?;
         let lengths = UInt32Array::from_iter_values(rows.clone().map(|r| r.len() as u32));
-        let mut indices = Vec::new();
-        indices
-            .try_reserve_exact(count)
-            .map_err(|e| tg_core::Error::Runtime(e.to_string()))?;
+        let mut indices = tg_core::workspace::staging::column(count)?;
         for row in rows {
             let end = row.len().min(offset + PAGE_ROWS);
             indices.extend(
@@ -165,12 +162,12 @@ impl Worker {
             selection: selection(ordinals),
             offset,
         };
-        let body = ipc::encode(
+        let body = ipc::encode_columns(
             KEY,
             LIMIT,
             &key,
             SELECT,
-            vec![Arc::new(UInt32Array::from_iter_values(
+            [Arc::new(UInt32Array::from_iter_values(
                 ordinals.iter().copied(),
             ))],
         )?;

@@ -8,6 +8,7 @@ use tg_core::Result;
 use super::PullInput;
 use super::{BoundPull, PullStepMode, Report, base, coordinator::reduce, invalid, reserve};
 use crate::GraphPartitionShard;
+use tg_core::workspace::staging;
 
 struct Partition {
     kernel: BoundPull,
@@ -64,16 +65,16 @@ pub(crate) fn inproc(
             .saturating_add(1024)
     });
     let mut quota = reserve(bytes)?;
-    let mut parts = Vec::with_capacity(shards.len());
-    let mut current = Vec::with_capacity(shards.len());
-    let mut reports = vec![Report::default(); shards.len()];
+    let mut parts = staging::column(shards.len())?;
+    let mut current = staging::column(shards.len())?;
+    let mut reports = staging::filled(shards.len(), Report::default())?;
     let initial = match mode {
         PullStepMode::PageRank => 1. / n as f32,
         PullStepMode::Eigenvector => 1. / (n as f32).sqrt(),
         PullStepMode::Katz => 0.,
     };
     let mut groups = 0;
-    let mut seen = vec![usize::MAX; shards.len()];
+    let mut seen = staging::filled(shards.len(), usize::MAX)?;
     for (index, s) in shards.iter().enumerate() {
         for &id in &s.mirror_gids {
             let mark = &mut seen[owner_of(id as usize)];
@@ -82,10 +83,13 @@ pub(crate) fn inproc(
                 *mark = index;
             }
         }
-        let tp = teleport.map(|v| v.weights(s.start_node, s.num_local_nodes));
-        let scores = tp
-            .clone()
-            .unwrap_or_else(|| vec![initial; s.num_local_nodes]);
+        let tp = teleport
+            .map(|v| v.weights(s.start_node, s.num_local_nodes))
+            .transpose()?;
+        let scores = match &tp {
+            Some(v) => staging::copy(v)?,
+            None => staging::filled(s.num_local_nodes, initial)?,
+        };
         reports[index].dangling = s
             .local_out_weight_sums
             .iter()
@@ -100,8 +104,8 @@ pub(crate) fn inproc(
                 mode,
                 alpha,
                 beta_base: 0.,
-                mirror_values: vec![0.; s.mirror_gids.len()],
-                owned_values: Vec::new(),
+                mirror_values: staging::filled(s.mirror_gids.len(), 0.)?,
+                owned_values: Default::default(),
                 owned_teleport: tp,
             },
         });
@@ -172,7 +176,7 @@ pub(crate) fn inproc(
                     .sum::<u64>(),
             ..super::PullStats::default()
         });
-    let mut scores = Vec::with_capacity(n);
+    let mut scores = staging::column(n)?;
     for part in current {
         scores.extend_from_slice(&part);
     }

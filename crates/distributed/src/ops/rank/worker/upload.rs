@@ -54,7 +54,7 @@ impl Worker {
                     s.pending = (page + 1 < pages).then_some(Pending::Teleport { next: page + 1 });
                 }
                 if page + 1 != pages {
-                    return Ok(Vec::new());
+                    return Ok(Default::default());
                 }
                 let scores = &s.input.owned_values;
                 Ok(serde_json::to_vec(&Ready {
@@ -85,7 +85,7 @@ impl Worker {
                         next: page + 1,
                     });
                 }
-                Ok(Vec::new())
+                Ok(Default::default())
             }
             _ => Err(invalid("unexpected upload kind or generation")),
         }

@@ -11,6 +11,7 @@ use super::{
     kernel::Forward, reserve, routes::Routes,
 };
 use crate::GraphPartitionShard;
+use tg_core::workspace::staging;
 
 pub(crate) fn hits_rounds(max_iters: u32) -> Result<u32> {
     let count = max_iters.max(1);
@@ -118,10 +119,10 @@ pub(crate) fn inproc_hits(
     });
     let mut quota = reserve(bytes)?;
     let init = 1. / (n as f32).sqrt();
-    let mut current = Vec::with_capacity(shards.len());
-    let mut parts = Vec::with_capacity(shards.len());
-    let mut reports = vec![Report::default(); shards.len()];
-    let mut seen = vec![usize::MAX; shards.len()];
+    let mut current = staging::column(shards.len())?;
+    let mut parts = staging::column(shards.len())?;
+    let mut reports = staging::filled(shards.len(), Report::default())?;
+    let mut seen = staging::filled(shards.len(), usize::MAX)?;
     for (rank, s) in shards.iter().enumerate() {
         Routes::validate(s)?;
         if s.rank != rank
@@ -140,7 +141,7 @@ pub(crate) fn inproc_hits(
                 .count(),
         ];
         let capacity = s.mirror_gids.len().max(forward.destinations.len());
-        current.push(vec![init; s.num_local_nodes]);
+        current.push(staging::filled(s.num_local_nodes, init)?);
         parts.push(Local {
             kernel: forward.bind(engine, s)?,
             forward,
@@ -148,11 +149,11 @@ pub(crate) fn inproc_hits(
                 mode: PullStepMode::Eigenvector,
                 alpha: 1.,
                 beta_base: 0.,
-                mirror_values: Vec::with_capacity(capacity),
-                owned_values: vec![init; s.num_local_nodes],
+                mirror_values: staging::column(capacity)?,
+                owned_values: staging::filled(s.num_local_nodes, init)?,
                 owned_teleport: None,
             },
-            next: vec![0.; s.num_local_nodes],
+            next: staging::filled(s.num_local_nodes, 0.)?,
             groups,
         });
     }
@@ -200,8 +201,8 @@ pub(crate) fn inproc_hits(
             })?;
         Ok(reduce(&reports))
     })?;
-    let mut hubs = Vec::with_capacity(n);
-    let mut authorities = Vec::with_capacity(n);
+    let mut hubs = staging::column(n)?;
+    let mut authorities = staging::column(n)?;
     for (part, values) in parts.into_iter().zip(current) {
         hubs.extend_from_slice(&values);
         authorities.extend_from_slice(&part.input.owned_values);
