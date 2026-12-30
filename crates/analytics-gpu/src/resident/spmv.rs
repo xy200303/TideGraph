@@ -2,199 +2,278 @@
 
 use super::dispatch::{dispatch_threads_2d, dispatch_workgroups_2d};
 use super::handle::{GpuCsrHandle, SpmvParams};
-use super::readback::{normalize_host_l2, read_back_f32};
+use super::readback::mapped_f32;
 use tg_backend::{HitsResult, PageRankResult};
 use tg_core::{Error, Result};
 use wgpu::util::DeviceExt;
 
-impl GpuCsrHandle {
-    fn run_spmv_step(
-        &self,
-        use_csc: bool,
-        use_norm_w: bool,
-        cur_vec: &[f32],
-        alpha: f32,
-        beta: f32,
-        teleport_opt: Option<&[f32]>,
-    ) -> Result<Vec<f32>> {
-        let n = self.num_nodes;
-        if n == 0 {
-            return Ok(Default::default());
+// A bounded pair of partial sums per workgroup, even for graphs with billions of edges.
+pub(super) fn groups(n: usize) -> usize {
+    n.div_ceil(256).clamp(1, 1024)
+}
+
+struct Step {
+    main: wgpu::BindGroup,
+    hubs: Option<wgpu::BindGroup>,
+    reduce: wgpu::BindGroup,
+    params: SpmvParams,
+}
+
+struct Iteration<'a> {
+    graph: &'a GpuCsrHandle,
+    uniform: wgpu::Buffer,
+    teleport: wgpu::Buffer,
+    weights: wgpu::Buffer,
+    sums: wgpu::Buffer,
+    stage: wgpu::Buffer,
+    personalized: bool,
+}
+
+fn bind<const N: usize>(
+    device: &wgpu::Device,
+    pipeline: &wgpu::ComputePipeline,
+    buffers: [&wgpu::Buffer; N],
+) -> wgpu::BindGroup {
+    let entries: [_; N] = std::array::from_fn(|i| wgpu::BindGroupEntry {
+        binding: i as u32,
+        resource: buffers[i].as_entire_binding(),
+    });
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("spmv"),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &entries,
+    })
+}
+
+impl<'a> Iteration<'a> {
+    fn new(graph: &'a GpuCsrHandle, teleport: Option<&[f32]>, rank: bool) -> Self {
+        use wgpu::BufferUsages as U;
+        let device = &graph.ctx.device;
+        let buffer = |name: &'static str, bytes, usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(name),
+                size: bytes,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let upload = |v: &[f32]| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("spmv input"),
+                contents: bytemuck::cast_slice(v),
+                usage: U::STORAGE,
+            })
+        };
+        let partial_bytes = 8 * groups(graph.num_nodes) as u64;
+        Self {
+            graph,
+            uniform: buffer(
+                "spmv parameters",
+                size_of::<SpmvParams>() as u64,
+                U::UNIFORM | U::COPY_DST,
+            ),
+            teleport: upload(teleport.unwrap_or(&[0.])),
+            weights: upload(if rank { &graph.out_weight_sums } else { &[0.] }),
+            sums: buffer("spmv partials", partial_bytes, U::STORAGE | U::COPY_SRC),
+            stage: buffer(
+                "spmv readback",
+                partial_bytes.max(4 * graph.num_nodes as u64),
+                U::MAP_READ | U::COPY_DST,
+            ),
+            personalized: teleport.is_some(),
         }
-        let device = &self.ctx.device;
-        let queue = &self.ctx.queue;
-        let hub_count = if use_csc {
-            self.csc_hub_count
-        } else {
-            self.csr_hub_count
-        };
-
-        let params = SpmvParams {
-            num_nodes: n as u32,
-            alpha_bits: alpha.to_bits(),
-            beta_bits: beta.to_bits(),
-            use_teleport_vec: u32::from(teleport_opt.is_some()),
-            hub_count,
-            split_hubs: u32::from(hub_count > 0),
-            _pad0: 0,
-            _pad1: 0,
-        };
-        let param_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("spmv_params"),
-            contents: bytemuck::bytes_of(&params),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
-        let cur_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("cur_vec"),
-            contents: bytemuck::cast_slice(cur_vec),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
-        let dummy_tp = [0.0_f32];
-        let tp_slice = teleport_opt.unwrap_or(&dummy_tp);
-        let tp_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("tp_vec"),
-            contents: bytemuck::cast_slice(tp_slice),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
-
-        let byte_len = (n * std::mem::size_of::<f32>()) as u64;
-        let next_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("next_vec"),
-            size: byte_len,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        let stage_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("stage_vec"),
-            size: byte_len,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        let (ip_buf, idx_buf, w_buf, hub_buf) = if use_csc {
-            (
-                &self.csc_indptr_buf,
-                &self.csc_srcs_buf,
-                if use_norm_w {
-                    &self.csc_norm_w_buf
-                } else {
-                    &self.csc_raw_w_buf
-                },
-                &self.csc_hub_vids_buf,
-            )
-        } else {
-            (
-                &self.csr_indptr_buf,
-                &self.csr_indices_buf,
-                &self.csr_weights_buf,
-                &self.csr_hub_vids_buf,
-            )
-        };
-
-        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("spmv_bg"),
-            layout: &self.spmv_pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: param_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: ip_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: idx_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: w_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: cur_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: tp_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: next_buf.as_entire_binding(),
-                },
-            ],
-        });
-
-        let hub_bg_opt = if hub_count > 0 {
-            Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("spmv_hub_bg"),
-                layout: &self.spmv_hub_pipeline.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: param_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: ip_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: idx_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: w_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: cur_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: tp_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: next_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 7,
-                        resource: hub_buf.as_entire_binding(),
-                    },
-                ],
-            }))
-        } else {
-            None
-        };
-
-        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("spmv_enc"),
-        });
-        {
-            let mut cpass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("spmv_pass"),
-                timestamp_writes: None,
-            });
-            let (wx, wy) = dispatch_threads_2d(n, 64);
-            cpass.set_pipeline(&self.spmv_pipeline);
-            cpass.set_bind_group(0, &bg, &[]);
-            cpass.dispatch_workgroups(wx, wy, 1);
-
-            if let Some(ref hub_bg) = hub_bg_opt {
-                let (hx, hy) = dispatch_workgroups_2d(hub_count);
-                cpass.set_pipeline(&self.spmv_hub_pipeline);
-                cpass.set_bind_group(0, hub_bg, &[]);
-                cpass.dispatch_workgroups(hx, hy, 1);
-            }
-        }
-        enc.copy_buffer_to_buffer(&next_buf, 0, &stage_buf, 0, byte_len);
-        queue.submit(Some(enc.finish()));
-
-        read_back_f32(device, &stage_buf)
     }
 
+    fn pair(&self, initial: &[f32]) -> [wgpu::Buffer; 2] {
+        let device = &self.graph.ctx.device;
+        let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
+        [
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("spmv initial"),
+                contents: bytemuck::cast_slice(initial),
+                usage,
+            }),
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("spmv next"),
+                size: std::mem::size_of_val(initial) as u64,
+                usage,
+                mapped_at_creation: false,
+            }),
+        ]
+    }
+
+    fn steps(
+        &self,
+        input: &[wgpu::Buffer; 2],
+        output: &[wgpu::Buffer; 2],
+        use_csc: bool,
+        use_norm_w: bool,
+        alpha: f32,
+    ) -> [Step; 2] {
+        let g = self.graph;
+        let device = &g.ctx.device;
+        let hub_count = if use_csc {
+            g.csc_hub_count
+        } else {
+            g.csr_hub_count
+        };
+        let (ip_buf, idx_buf, w_buf, hub_buf) = if use_csc {
+            (
+                &g.csc_indptr_buf,
+                &g.csc_srcs_buf,
+                if use_norm_w {
+                    &g.csc_norm_w_buf
+                } else {
+                    &g.csc_raw_w_buf
+                },
+                &g.csc_hub_vids_buf,
+            )
+        } else {
+            (
+                &g.csr_indptr_buf,
+                &g.csr_indices_buf,
+                &g.csr_weights_buf,
+                &g.csr_hub_vids_buf,
+            )
+        };
+
+        std::array::from_fn(|i| {
+            // HITS consumes the just-computed authorities in the second pass.
+            let src = if use_csc { &input[i] } else { &input[1 - i] };
+            let dst = &output[1 - i];
+            let args = [
+                &self.uniform,
+                ip_buf,
+                idx_buf,
+                w_buf,
+                src,
+                &self.teleport,
+                dst,
+            ];
+            Step {
+                main: bind(device, &g.spmv_pipeline, args),
+                hubs: (hub_count > 0).then(|| {
+                    bind(
+                        device,
+                        &g.spmv_hub_pipeline,
+                        [
+                            &self.uniform,
+                            ip_buf,
+                            idx_buf,
+                            w_buf,
+                            src,
+                            &self.teleport,
+                            dst,
+                            hub_buf,
+                        ],
+                    )
+                }),
+                reduce: bind(
+                    device,
+                    &g.reduce_pipeline,
+                    [&self.uniform, &output[i], dst, &self.weights, &self.sums],
+                ),
+                params: SpmvParams {
+                    num_nodes: g.num_nodes as u32,
+                    alpha_bits: alpha.to_bits(),
+                    beta_bits: 0,
+                    use_teleport_vec: self.personalized.into(),
+                    hub_count,
+                    split_hubs: (hub_count > 0).into(),
+                    reduction: use_norm_w.into(),
+                    scale_bits: 0,
+                },
+            }
+        })
+    }
+
+    fn encode(&self) -> wgpu::CommandEncoder {
+        self.graph
+            .ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("spmv"),
+            })
+    }
+
+    fn reduce(
+        &self,
+        step: &Step,
+        params: SpmvParams,
+        mut encoder: wgpu::CommandEncoder,
+    ) -> Result<(f32, f32)> {
+        let g = self.graph;
+        let count = groups(g.num_nodes);
+        g.ctx
+            .queue
+            .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&params));
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            pass.set_pipeline(&g.reduce_pipeline);
+            pass.set_bind_group(0, &step.reduce, &[]);
+            pass.dispatch_workgroups(count as u32, 1, 1);
+        }
+        let len = count as u64 * 8;
+        encoder.copy_buffer_to_buffer(&self.sums, 0, &self.stage, 0, len);
+        g.ctx.queue.submit(Some(encoder.finish()));
+        mapped_f32(&g.ctx.device, &self.stage, len, |partial| {
+            let (x, y) = partial
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .fold((0f64, 0f64), |(x, y), pair| {
+                    (x + f64::from(pair[0]), y + f64::from(pair[1]))
+                });
+            Ok((x as f32, y as f32))
+        })
+    }
+
+    fn run(&self, step: &Step, beta: f32, normalize: bool) -> Result<(f32, f32)> {
+        let g = self.graph;
+        let mut params = step.params;
+        params.beta_bits = beta.to_bits();
+        let mut encoder = self.encode();
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            let (x, y) = dispatch_threads_2d(g.num_nodes, 64);
+            pass.set_pipeline(&g.spmv_pipeline);
+            pass.set_bind_group(0, &step.main, &[]);
+            pass.dispatch_workgroups(x, y, 1);
+            if let Some(hubs) = &step.hubs {
+                let (x, y) = dispatch_workgroups_2d(params.hub_count);
+                pass.set_pipeline(&g.spmv_hub_pipeline);
+                pass.set_bind_group(0, hubs, &[]);
+                pass.dispatch_workgroups(x, y, 1);
+            }
+        }
+        if !normalize {
+            return self.reduce(step, params, encoder);
+        }
+        params.reduction = 2;
+        let (square, _) = self.reduce(step, params, encoder)?;
+        params.reduction = 3;
+        let inv = if square > 1e-24 && square.is_finite() {
+            square.sqrt().recip()
+        } else {
+            0.
+        };
+        params.scale_bits = inv.to_bits();
+        let (residual, _) = self.reduce(step, params, self.encode())?;
+        Ok((residual, inv))
+    }
+
+    fn finish(&self, buffer: &wgpu::Buffer, values: &mut [f32]) -> Result<()> {
+        let mut encoder = self.encode();
+        encoder.copy_buffer_to_buffer(buffer, 0, &self.stage, 0, buffer.size());
+        self.graph.ctx.queue.submit(Some(encoder.finish()));
+        mapped_f32(&self.graph.ctx.device, &self.stage, buffer.size(), |data| {
+            values.copy_from_slice(data);
+            Ok(())
+        })
+    }
+}
+
+impl GpuCsrHandle {
     /// Execute lock-free Pull PageRank or Personalized PageRank on cached VRAM CSR (`*_gpu_wgpu`).
     pub fn pagerank_or_ppr_gpu_wgpu(
         &self,
@@ -260,29 +339,29 @@ impl GpuCsrHandle {
         let mut iterations = 0_u32;
         let mut residual = f32::MAX;
 
+        let task = Iteration::new(self, tp_vec.as_deref(), true);
+        let state = task.pair(&cur);
+        let steps = task.steps(&state, &state, true, true, alpha);
+        let mut dangling: f32 = cur
+            .iter()
+            .zip(&self.out_weight_sums)
+            .filter(|(_, w)| **w <= 0.)
+            .map(|(&p, _)| p)
+            .sum();
         for iter in 0..max_iters.max(1) {
-            let dangling_sum: f32 = cur
-                .iter()
-                .zip(self.out_weight_sums.iter())
-                .map(|(&p, &ow)| if ow <= 0.0 { p } else { 0.0 })
-                .sum();
-            let restart_mass = (1.0 - alpha) + alpha * dangling_sum;
-            let next = match &tp_vec {
-                Some(tv) => self.run_spmv_step(true, true, &cur, alpha, restart_mass, Some(tv))?,
-                None => self.run_spmv_step(true, true, &cur, alpha, restart_mass * inv_n, None)?,
+            let restart = 1. - alpha + alpha * dangling;
+            let beta = if task.personalized {
+                restart
+            } else {
+                restart * inv_n
             };
-            residual = next
-                .iter()
-                .zip(cur.iter())
-                .map(|(&a, &b)| (a - b).abs())
-                .sum();
-            cur = next;
+            (residual, dangling) = task.run(&steps[iter as usize % 2], beta, false)?;
             iterations = iter + 1;
             if residual <= tol_l1 {
                 break;
             }
         }
-
+        task.finish(&state[iterations as usize % 2], &mut cur)?;
         Ok(PageRankResult {
             scores: output.into_buffer(cur)?,
             iterations,
@@ -307,33 +386,18 @@ impl GpuCsrHandle {
         let mut iterations = 0_u32;
         let mut residual = f32::MAX;
 
+        let task = Iteration::new(self, None, false);
+        let state = task.pair(&cur);
+        let steps = task.steps(&state, &state, true, false, 1.);
         for iter in 0..max_iters.max(1) {
-            let mut next = self.run_spmv_step(true, false, &cur, 1.0, 0.0, None)?;
-            let norm_sq: f64 = next.iter().map(|&x| (x as f64) * (x as f64)).sum();
-            if norm_sq <= 1e-24 {
-                next.fill(0.0);
-                return Ok(PageRankResult {
-                    scores: output.into_buffer(next)?,
-                    iterations: iter + 1,
-                    residual_l1: 0.0,
-                });
-            }
-            let inv = (1.0 / norm_sq.sqrt()) as f32;
-            for x in &mut next {
-                *x *= inv;
-            }
-            residual = next
-                .iter()
-                .zip(cur.iter())
-                .map(|(&a, &b)| (a - b).abs())
-                .sum();
-            cur = next;
+            let (diff, inv) = task.run(&steps[iter as usize % 2], 0., true)?;
+            residual = if inv == 0. { 0. } else { diff };
             iterations = iter + 1;
-            if residual <= tol {
+            if residual <= tol || inv == 0. {
                 break;
             }
         }
-
+        task.finish(&state[iterations as usize % 2], &mut cur)?;
         Ok(PageRankResult {
             scores: output.into_buffer(cur)?,
             iterations,
@@ -368,20 +432,17 @@ impl GpuCsrHandle {
         let mut iterations = 0_u32;
         let mut residual = f32::MAX;
 
+        let task = Iteration::new(self, None, false);
+        let state = task.pair(&cur);
+        let steps = task.steps(&state, &state, true, false, alpha);
         for iter in 0..max_iters.max(1) {
-            let next = self.run_spmv_step(true, false, &cur, alpha, beta, None)?;
-            residual = next
-                .iter()
-                .zip(cur.iter())
-                .map(|(&a, &b)| (a - b).abs())
-                .sum();
-            cur = next;
+            residual = task.run(&steps[iter as usize % 2], beta, false)?.0;
             iterations = iter + 1;
             if residual <= tol {
                 break;
             }
         }
-
+        task.finish(&state[iterations as usize % 2], &mut cur)?;
         let norm_sq: f64 = cur.iter().map(|&x| (x as f64) * (x as f64)).sum();
         if norm_sq > 1e-24 && norm_sq.is_finite() {
             let inv = (1.0 / norm_sq.sqrt()) as f32;
@@ -416,31 +477,23 @@ impl GpuCsrHandle {
         let mut iterations = 0_u32;
         let mut residual = f32::MAX;
 
+        let task = Iteration::new(self, None, false);
+        let h = task.pair(&hubs);
+        let a = task.pair(&auth);
+        let forward = task.steps(&h, &a, true, false, 1.);
+        let reverse = task.steps(&a, &h, false, false, 1.);
         for iter in 0..max_iters.max(1) {
-            let mut next_auth = self.run_spmv_step(true, false, &hubs, 1.0, 0.0, None)?;
-            normalize_host_l2(&mut next_auth);
-            let mut next_hubs = self.run_spmv_step(false, false, &next_auth, 1.0, 0.0, None)?;
-            normalize_host_l2(&mut next_hubs);
-
-            let dh: f32 = next_hubs
-                .iter()
-                .zip(hubs.iter())
-                .map(|(&a, &b)| (a - b).abs())
-                .sum();
-            let da: f32 = next_auth
-                .iter()
-                .zip(auth.iter())
-                .map(|(&a, &b)| (a - b).abs())
-                .sum();
+            let i = iter as usize % 2;
+            let da = task.run(&forward[i], 0., true)?.0;
+            let dh = task.run(&reverse[i], 0., true)?.0;
             residual = dh + da;
-            hubs = next_hubs;
-            auth = next_auth;
             iterations = iter + 1;
             if residual <= tol {
                 break;
             }
         }
-
+        task.finish(&h[iterations as usize % 2], &mut hubs)?;
+        task.finish(&a[iterations as usize % 2], &mut auth)?;
         Ok(HitsResult {
             hubs: quota.take_buffer(hubs)?,
             authorities: quota.take_buffer(auth)?,
