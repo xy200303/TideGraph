@@ -8,6 +8,7 @@ use tg_core::{CsrChunk, CsrGraph, DiskGraphCatalog, Error, Result};
 #[derive(Clone)]
 pub(super) enum Access {
     Partitions(Arc<dyn super::NeighborPartitions>),
+    Remote(Arc<dyn super::RemoteNeighborRows>),
     Out(Arc<CsrGraph>),
     In(Arc<CsrGraph>),
     Disk {
@@ -190,6 +191,17 @@ impl super::NeighborSampler {
             Ok(())
         };
         match &self.access {
+            Access::Remote(source) => source.visit(roots, opts, &mut |i, src, dst, weight| {
+                visit(
+                    i,
+                    Edge {
+                        src,
+                        dst,
+                        weight,
+                        time_ms: 0,
+                    },
+                )
+            }),
             Access::Partitions(parts) => {
                 super::partitions::visit(parts.as_ref(), roots, opts, &mut visit)
             }

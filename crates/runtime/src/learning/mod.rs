@@ -13,7 +13,7 @@ pub use revisions::{
 mod memory;
 mod partitions;
 mod prefetch;
-pub use partitions::NeighborPartitions;
+pub use partitions::{NeighborPartitions, RemoteNeighborRows};
 mod sampler;
 pub use prefetch::{NeighborBatches, PrefetchStats};
 

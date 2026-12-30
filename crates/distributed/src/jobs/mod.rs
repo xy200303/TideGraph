@@ -8,6 +8,7 @@ mod propagate;
 mod pull;
 pub(crate) mod rule_pages;
 mod rules;
+pub(crate) mod sampling;
 mod subgraph;
 pub(crate) mod topk;
 mod triangles;

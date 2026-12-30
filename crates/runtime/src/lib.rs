@@ -9,9 +9,9 @@ mod identity;
 mod learning;
 pub use learning::{
     NeighborBatch, NeighborBatches, NeighborPartitions, NeighborSampler, NodeKeys, NodeTable,
-    PrefetchStats, SampleDirection, SampleOptions, SampleSnapshot, SampledRows, TableVersion,
-    TrainingCheckpoint, TrainingKind, TrainingRevision, TrainingSnapshot, TrainingTables,
-    TrainingVersions, TrainingWriter,
+    PrefetchStats, RemoteNeighborRows, SampleDirection, SampleOptions, SampleSnapshot, SampledRows,
+    TableVersion, TrainingCheckpoint, TrainingKind, TrainingRevision, TrainingSnapshot,
+    TrainingTables, TrainingVersions, TrainingWriter,
 };
 mod planner;
 pub use planner::{

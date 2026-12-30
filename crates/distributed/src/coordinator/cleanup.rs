@@ -54,6 +54,7 @@ pub(crate) struct RemoteJobGuard<'a> {
     cluster: &'a DistributedClusterPlugin,
     pool: &'a PeerConnectionPool,
     job_id: u64,
+    armed: bool,
 }
 
 impl<'a> RemoteJobGuard<'a> {
@@ -66,12 +67,21 @@ impl<'a> RemoteJobGuard<'a> {
             cluster,
             pool,
             job_id,
+            armed: true,
         }
+    }
+    /// The long-lived owner releases the job on last drop.
+    pub(crate) fn transfer(mut self) -> u64 {
+        self.armed = false;
+        self.job_id
     }
 }
 
 impl Drop for RemoteJobGuard<'_> {
     fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
         let cluster = self.cluster;
         let (_, failures) = controls(self.pool.len(), |idx| {
             let response = self.pool.call(

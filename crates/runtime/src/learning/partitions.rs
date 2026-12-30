@@ -11,7 +11,45 @@ pub trait NeighborPartitions: Send + Sync {
     fn owner(&self, global_id: u32) -> Result<PartitionShardView<'_>>;
 }
 
+/// An immutable worker installation. Pages preserve row order and global
+/// orientation. Sampling, exclusions and random draws remain in one place.
+#[doc(hidden)]
+pub trait RemoteNeighborRows: Send + Sync {
+    fn visit(
+        &self,
+        roots: &[u32],
+        opts: &SampleOptions,
+        emit: &mut dyn FnMut(usize, u32, u32, f32) -> Result<()>,
+    ) -> Result<()>;
+}
+
 impl NeighborSampler {
+    #[doc(hidden)]
+    pub fn remote_static(
+        mut self,
+        install: impl FnOnce() -> Result<Arc<dyn RemoteNeighborRows>>,
+    ) -> Result<Self> {
+        if self.temporal
+            || !matches!(
+                self.access,
+                Access::In(_) | Access::Out(_) | Access::Disk { .. }
+            )
+        {
+            return Err(Error::BackendUnsupported {
+                backend: "flight".into(),
+                algorithm: "neighbor_sample".into(),
+                reason: "requires an unpartitioned static snapshot without timestamps".into(),
+            });
+        }
+        self.options.cancellation.check()?;
+        self.access.verify()?;
+        let rows = install()?;
+        self.options.cancellation.check()?;
+        self.access.verify()?;
+        self.access = Access::Remote(rows);
+        Ok(self)
+    }
+
     /// Build from this exact snapshot. The partitioner owns the replacement
     /// buffers and their reservations. No caller-supplied partition ID joins.
     #[doc(hidden)]

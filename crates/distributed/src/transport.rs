@@ -434,3 +434,11 @@ impl Transport for InProcTransport {
         Ok(())
     }
 }
+
+/// Q owner batches of at most 128 roots. H additional pages for long rows.
+/// Requests and replies cover active roots and the edges actually scanned.
+pub const TRAFFIC_MODEL_SAMPLING: TrafficModel = TrafficModel {
+    topology: "owner-directed paged neighborhood reads",
+    messages_per_round: "Q + H requests and Q + H replies per sampling pass",
+    bytes_complexity: "O(128*(Q+H) + traversed entries), no all-worker broadcast",
+};
