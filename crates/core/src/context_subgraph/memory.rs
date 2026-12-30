@@ -105,125 +105,7 @@ pub(super) fn compact_bytes(
     usize::try_from(fixed + work).map_err(|_| overflow())
 }
 
-/// Append-only table. A growth lease covers buckets, control bytes and
-/// alignment while the old table is still live. Access within capacity is
-/// local. No mutable deref: callers cannot accidentally grow without admission.
-pub(super) struct SearchMap<K, V> {
-    values: ahash::AHashMap<K, V>,
-    lease: Option<crate::WorkspaceLease>,
-    work: crate::Workspace,
-}
-
-impl<K, V> std::ops::Deref for SearchMap<K, V> {
-    type Target = ahash::AHashMap<K, V>;
-    fn deref(&self) -> &Self::Target {
-        &self.values
-    }
-}
-
-impl<K: Eq + std::hash::Hash, V> SearchMap<K, V> {
-    pub fn new(work: &crate::Workspace) -> Self {
-        Self {
-            values: ahash::AHashMap::new(),
-            lease: None,
-            work: work.clone(),
-        }
-    }
-
-    pub fn get_mut(&mut self, key: &K) -> Option<&mut V> {
-        self.values.get_mut(key)
-    }
-
-    #[cold]
-    fn grow(&mut self) -> Result<()> {
-        // Hash tables keep at least one empty bucket, then 1/8 slack.
-        // Reserve for a power-of-two group including the control tail.
-        let required = self.values.len().checked_add(1).ok_or_else(overflow)?;
-        let buckets = required
-            .checked_mul(8)
-            .ok_or_else(overflow)?
-            .div_ceil(7)
-            .max(4)
-            .checked_next_power_of_two()
-            .ok_or_else(overflow)?;
-        let bytes = buckets
-            .checked_mul(size_of::<(K, V)>() + 1)
-            .and_then(|v| v.checked_add(32 + align_of::<(K, V)>()))
-            .ok_or_else(overflow)?;
-        let next = self.work.lease_bytes(bytes)?;
-        self.values
-            .try_reserve(1)
-            .map_err(|e| Error::Runtime(e.to_string()))?;
-        if self.values.capacity() >= buckets {
-            return Err(Error::Internal("unexpected search table capacity".into()));
-        }
-        self.lease = Some(next);
-        Ok(())
-    }
-
-    pub fn entry(&mut self, key: K) -> Result<std::collections::hash_map::Entry<'_, K, V>> {
-        if self.values.len() == self.values.capacity() && !self.values.contains_key(&key) {
-            self.grow()?;
-        }
-        Ok(self.values.entry(key))
-    }
-
-    pub fn insert(&mut self, key: K, value: V) -> Result<()> {
-        match self.entry(key)? {
-            std::collections::hash_map::Entry::Occupied(mut slot) => {
-                slot.insert(value);
-            }
-            std::collections::hash_map::Entry::Vacant(slot) => {
-                slot.insert(value);
-            }
-        }
-        Ok(())
-    }
-}
-
-impl<K: Eq + std::hash::Hash> SearchMap<K, ()> {
-    pub fn mark(&mut self, key: K) -> Result<bool> {
-        if let std::collections::hash_map::Entry::Vacant(slot) = self.entry(key)? {
-            slot.insert(());
-            return Ok(true);
-        }
-        Ok(false)
-    }
-}
-
-pub(super) struct Frontier {
-    queue: std::collections::VecDeque<u32>,
-    lease: Option<crate::WorkspaceLease>,
-    work: crate::Workspace,
-}
-
-impl Frontier {
-    pub fn new(work: &crate::Workspace) -> Self {
-        Self {
-            queue: Default::default(),
-            lease: None,
-            work: work.clone(),
-        }
-    }
-    pub fn pop_front(&mut self) -> Option<u32> {
-        self.queue.pop_front()
-    }
-    pub fn push_back(&mut self, id: u32) -> Result<()> {
-        let n = self.queue.len();
-        if n == self.queue.capacity() {
-            let target = n.checked_mul(2).ok_or_else(overflow)?.max(4);
-            let next = self
-                .work
-                .lease_bytes(target.checked_mul(size_of::<u32>()).ok_or_else(overflow)?)?;
-            self.queue
-                .try_reserve_exact(target - n)
-                .map_err(|e| Error::Runtime(e.to_string()))?;
-            self.lease = Some(next);
-        }
-        self.queue.push_back(id);
-        Ok(())
-    }
-}
+pub(super) use crate::workspace::SearchMap;
 
 #[cfg(test)]
 mod tests {
@@ -231,12 +113,12 @@ mod tests {
     #[test]
     fn frontier_replacement_needs_both_buffers_and_keeps_fifo_on_failure() -> Result<()> {
         let budget = ResourceBudget::new("frontier", [(Resource::Host, 60)]);
-        let mut queue = Frontier::new(&crate::Workspace::new(&budget));
+        let mut queue = crate::Workspace::new(&budget).deque::<u32>(4)?;
         for id in 0..4 {
             queue.push_back(id)?;
         }
         // Four old plus eight new u32 slots. Floor(0.8 * 59) is one byte short.
-        budget.set_limit(Resource::Host, Some(59))?;
+        budget.set_limit(Resource::Host, Some(44))?;
         assert!(matches!(
             queue.push_back(4),
             Err(Error::BudgetExceeded { .. })

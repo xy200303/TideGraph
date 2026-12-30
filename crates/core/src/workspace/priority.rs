@@ -72,6 +72,16 @@ impl<T: Ord> PriorityQueue<T> {
         Ok(())
     }
 
+    /// For irregular relaxations with no exact count in advance.
+    #[inline]
+    pub fn try_push(&mut self, entry: T) -> Result<()> {
+        if self.spare() == 0 {
+            self.reserve(1)?;
+        }
+        self.heap.push(entry);
+        Ok(())
+    }
+
     pub fn pop(&mut self) -> Option<T> {
         self.heap.pop()
     }

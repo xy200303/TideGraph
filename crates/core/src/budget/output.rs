@@ -106,6 +106,10 @@ impl<T> ResultBuffer<T> {
         })
     }
 
+    pub fn capacity(&self) -> usize {
+        self.values.capacity()
+    }
+
     pub fn as_slice(&self) -> &[T] {
         &self.values
     }

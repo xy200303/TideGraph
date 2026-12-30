@@ -2,7 +2,6 @@
 //! Keep short rows inline. Large rows are replayed against the pinned snapshot
 //! so a single hub or a run of parallel edges cannot size the row scratch.
 
-use super::memory::Frontier;
 use std::cmp::Ordering;
 
 use ahash::AHashMap;
@@ -427,7 +426,7 @@ fn execute_context_subgraph<G: LocalGraphAccess>(
     let mut hop_dist: SearchMap<u32, u32> = SearchMap::new(&work);
     let mut arrival_ts: SearchMap<u32, Option<i64>> = SearchMap::new(&work);
     let mut in_queue = SearchMap::new(&work);
-    let mut queue = Frontier::new(&work);
+    let mut queue = work.deque(0)?;
 
     for &u in anchor_ids.iter() {
         let norm_seed = anchor_map[&u] / total_anchor_w;

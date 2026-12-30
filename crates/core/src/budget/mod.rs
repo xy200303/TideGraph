@@ -352,8 +352,14 @@ impl Reservation {
         requests: &[(Resource, usize)],
         measure: impl FnOnce() -> [(Resource, usize); N],
     ) -> Result<()> {
+        // Empty handles allocate no capacity. In particular, a new dynamic
+        // buffer must not queue behind an unrelated worker's host probe.
+        if requests.iter().all(|&(_, bytes)| bytes == 0) {
+            return Ok(());
+        }
+        // Only joint requests need merging and reverse resource ordering.
         let mut changes = BTreeMap::new();
-        for &(resource, bytes) in requests {
+        for &(resource, bytes) in requests.iter().filter(|_| requests.len() > 1) {
             if bytes != 0 {
                 let total = changes.entry(resource).or_insert(0usize);
                 *total = total
@@ -370,7 +376,14 @@ impl Reservation {
         // A host shortfall can trigger eviction after releasing this lock.
         // Check the other requirements first: reclaiming host pages cannot
         // fix missing device memory, scratch space or a Flight sublimit.
-        for (&resource, &requested_bytes) in changes.iter().rev() {
+        let entries = || {
+            requests
+                .iter()
+                .take(usize::from(requests.len() == 1))
+                .copied()
+                .chain(changes.iter().rev().map(|(&r, &n)| (r, n)))
+        };
+        for (resource, requested_bytes) in entries() {
             let usage = state.get(&resource).copied().unwrap_or_default();
             let observed = headroom
                 .iter()
@@ -387,7 +400,7 @@ impl Reservation {
                 });
             }
         }
-        for (resource, bytes) in changes {
+        for (resource, bytes) in entries() {
             let usage = state.entry(resource).or_default();
             usage.reserved_bytes += bytes;
             usage.peak_bytes = usage.peak_bytes.max(usage.reserved_bytes);
@@ -473,7 +486,7 @@ impl Reservation {
 
 impl Drop for Reservation {
     fn drop(&mut self) {
-        if self.held.is_empty() {
+        if self.held.values().all(|&bytes| bytes == 0) {
             return;
         }
         let mut state = self.budget.state.lock().unwrap_or_else(|e| e.into_inner());
