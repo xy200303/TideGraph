@@ -5,7 +5,7 @@ use crate::{AnalyticsOp, symmetric::Rows, triangles::Dag, triangles::Intersectio
 use std::sync::atomic::AtomicU64;
 use tg_core::{CsrGraph, IncomingCscIndex, Result, Workspace};
 
-pub const CONTRACT_VERSION: u16 = 1;
+pub const CONTRACT_VERSION: u16 = 2;
 
 /// Workspace inputs for Batagelj-Zaversnik resident CSR K-core peeling.
 /// `degrees` starts zeroed (`len == N`), `seen` starts filled with `u32::MAX` (`len == N`),
@@ -75,7 +75,7 @@ pub enum Entry {
     KCoreStream(fn(&mut Rows<'_>, KCoreStreamWork<'_>) -> Result<()>),
     LpaCsr(fn(&CsrGraph, Option<&IncomingCscIndex>, u32, LpaCsrWork<'_>) -> usize),
     LpaStream(fn(&mut Rows<'_>, bool, u32, LpaStreamWork<'_>) -> Result<usize>),
-    TrianglesCsr(fn(&Dag, &[AtomicU64])),
+    TrianglesCsr(fn(&Dag, &[AtomicU64], &mut [[u64; 64]])),
     TrianglesStream(fn() -> Box<dyn Intersection>),
 }
 

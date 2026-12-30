@@ -53,7 +53,17 @@ fn execute_triangles(view: &GraphView<'_>, kernel: Kernel) -> Result<TriangleRes
             let output = graph.resource_budget().reserve_output::<[u32; 3]>(n)?;
             let mut counts = empty::<AtomicU64>(n)?;
             counts.resize_with(n, || AtomicU64::new(0));
-            run(&dag, &counts);
+            // Optional local membership bitmaps, never an N by N matrix.
+            // A refusal leaves the ordered projection and counts untouched.
+            let mut masks =
+                if dag.indices.len() >= 4096 && dag.indptr.windows(2).any(|p| p[1] - p[0] >= 128) {
+                    let lanes = rayon::current_num_threads().saturating_mul(4).min(n);
+                    Workspace::new(graph.resource_budget()).try_alloc_spare(lanes, [0u64; 64])?
+                } else {
+                    None
+                };
+            run(&dag, &counts, masks.as_deref_mut().unwrap_or_default());
+            drop(masks);
             let degrees = dag.into_degrees();
             let raw_counts: Vec<u64> = counts.into_iter().map(AtomicU64::into_inner).collect();
             summary(raw_counts, &degrees, output)
