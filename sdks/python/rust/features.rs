@@ -65,7 +65,7 @@ impl PyFeatureSet {
         let inner = self.inner.clone();
         on_thread(py, move || {
             let res = inner.implicit_ppr_on(&seeds, alpha, max_iters, tol_l1, eng)?;
-            Ok((res.node_scores, res.entity_scores))
+            Ok((res.node_scores.into_vec(), res.entity_scores.into_vec()))
         })
     }
 

@@ -45,6 +45,18 @@ pub struct DiskFeatureCatalog {
 }
 
 impl DiskFeatureCatalog {
+    /// Worker budget owning this catalog's resident IDF weights and streamed operations.
+    #[inline]
+    pub fn resource_budget(&self) -> &Arc<ResourceBudget> {
+        self.resident.budget()
+    }
+
+    /// Total non-zero node-feature incidences across all shards.
+    #[inline]
+    pub fn total_incidences(&self) -> usize {
+        self.nnz
+    }
+
     /// Upper bound on the total encoded bytes of shards touched by any one
     /// requested row range in a sequential tiled scan. Includes both IPC files.
     pub fn tile_read_bound(&self, tile_nodes: usize) -> Result<usize> {

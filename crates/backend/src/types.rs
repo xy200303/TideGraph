@@ -202,13 +202,29 @@ pub struct TriangleResult {
     pub transitivity: f64,
 }
 
+/// Workspace and execution diagnostics for projection-free bipartite `implicit_ppr`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImplicitPprStats {
+    /// Total buffer capacity growth / host headroom admission calls across the entire run.
+    pub capacity_growths: usize,
+    /// Capacity growth calls occurring after initial workspace preparation (always `0`).
+    pub steady_state_growths: usize,
+    /// True when a reusable `z_scaled` buffer (`4 * num_entities` B) was admitted and reused;
+    /// false when gather fused `entity_z[e] * inv_entity_df[e]` without allocating `z_scaled`.
+    pub reused_z_scaled: bool,
+    /// Streamed shard decode window lease bytes (`0` on resident `BipartiteFeatureSet`).
+    pub shard_window_bytes: usize,
+    /// True when disk shards were prefetched via double-buffered ping-pong streaming.
+    pub double_buffered_shards: bool,
+}
+
 /// Output of projection-free bipartite Personalized PageRank (`implicit_ppr`).
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct ImplicitPprResult {
     /// Stationary relevance scores for all left-side nodes (`length == num_nodes`).
-    pub node_scores: Vec<f32>,
+    pub node_scores: tg_core::ResultBuffer<f32>,
     /// Stationary relevance scores for all right-side features (`length == num_entities`).
-    pub entity_scores: Vec<f32>,
+    pub entity_scores: tg_core::ResultBuffer<f32>,
     /// Number of power iterations executed until convergence.
     pub iterations: u32,
     /// Final $L_1$ residual norm between consecutive node score vectors.

@@ -77,10 +77,10 @@ pub use topk_heap::{
 };
 pub use types::{
     BellmanFordResult, BetweennessStats, ColoringResult, CommunityResult, EntityAllReduceHook,
-    HitsResult, ImplicitPprResult, KTrussResult, LinkPredictionMetric, MatchingResult,
-    MaxFlowResult, PageRankResult, QualityObjective, ShortestPath, SimilarityMode, TriangleResult,
-    TrussEdge, UNREACHABLE_HOP, VectorPrecision, compact_labels_inplace, f16_bits_to_f32,
-    f32_to_f16_bits, pack_f16x2_rows,
+    HitsResult, ImplicitPprResult, ImplicitPprStats, KTrussResult, LinkPredictionMetric,
+    MatchingResult, MaxFlowResult, PageRankResult, QualityObjective, ShortestPath, SimilarityMode,
+    TriangleResult, TrussEdge, UNREACHABLE_HOP, VectorPrecision, compact_labels_inplace,
+    f16_bits_to_f32, f32_to_f16_bits, pack_f16x2_rows,
 };
 
 pub use tg_statistics::{

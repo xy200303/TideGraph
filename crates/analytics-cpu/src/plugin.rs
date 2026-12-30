@@ -9,18 +9,19 @@ use crate::{
     community, compute_articulation_points_and_bridges_cpu, compute_astar_cpu,
     compute_bellman_ford_cpu, compute_bellman_ford_ooc_stream, compute_closeness_or_harmonic_cpu,
     compute_degree_centrality_cpu_rayon, compute_degree_centrality_ooc_stream,
-    compute_find_cycle_cpu, compute_greedy_coloring_cpu, compute_implicit_ppr,
-    compute_implicit_ppr_disk_sharded, compute_k_shortest_paths_cpu, compute_k_truss_cpu,
-    compute_leiden_with_objective_cpu_rayon, compute_link_prediction_cpu_rayon,
-    compute_louvain_cpu_rayon, compute_max_flow_cpu, compute_max_weight_matching_cpu,
-    compute_propagate_cpu_rayon, compute_propagate_ooc_stream, compute_steiner_tree_cpu, mst,
-    pagerank, spectral, statistics, traversal, wcc,
+    compute_find_cycle_cpu, compute_greedy_coloring_cpu,
+    compute_implicit_ppr_disk_sharded_with_stats, compute_implicit_ppr_with_stats,
+    compute_k_shortest_paths_cpu, compute_k_truss_cpu, compute_leiden_with_objective_cpu_rayon,
+    compute_link_prediction_cpu_rayon, compute_louvain_cpu_rayon, compute_max_flow_cpu,
+    compute_max_weight_matching_cpu, compute_propagate_cpu_rayon, compute_propagate_ooc_stream,
+    compute_steiner_tree_cpu, mst, pagerank, spectral, statistics, traversal, wcc,
 };
 use tg_backend::{
     AnalyticsOp, AnalyticsPlugin, BackendTier, BellmanFordResult, BetweennessStats, ColoringResult,
-    CommunityResult, ErgmFitOpts, ErgmFitResult, ErgmGofOpts, ErgmGofResult, ErgmSimulateOpts,
-    ImplicitPprResult, KTrussResult, LinkPredictionMetric, MatchingResult, MaxFlowResult,
-    PropagateResult, PropagateSpec, QualityObjective, ShortestPath, Support,
+    CommunityResult, EntityAllReduceHook, ErgmFitOpts, ErgmFitResult, ErgmGofOpts, ErgmGofResult,
+    ErgmSimulateOpts, ImplicitPprResult, ImplicitPprStats, KTrussResult, LinkPredictionMetric,
+    MatchingResult, MaxFlowResult, PropagateResult, PropagateSpec, QualityObjective, ShortestPath,
+    Support,
 };
 use tg_core::{CancellationToken, CsrGraph, Result, ResultBuffer};
 use tg_model::{BackingKind, FeatureView, GraphView};
@@ -160,13 +161,37 @@ impl AnalyticsPlugin for LocalCpuAnalyticsPlugin {
         max_iters: u32,
         tol_l1: f32,
     ) -> Result<ImplicitPprResult> {
+        Ok(self
+            .implicit_ppr_with_stats(
+                features,
+                seeds,
+                alpha,
+                max_iters,
+                tol_l1,
+                &CancellationToken::default(),
+                None,
+            )?
+            .0)
+    }
+
+    fn implicit_ppr_with_stats(
+        &self,
+        features: &FeatureView<'_>,
+        seeds: &[u32],
+        alpha: f32,
+        max_iters: u32,
+        tol_l1: f32,
+        cancel: &CancellationToken,
+        hook: Option<EntityAllReduceHook<'_>>,
+    ) -> Result<(ImplicitPprResult, ImplicitPprStats)> {
+        let ws = features.workspace_with_cancellation(cancel.clone());
         match features {
             FeatureView::InMemory(b) => {
-                compute_implicit_ppr(b, seeds, alpha, max_iters, tol_l1, None)
+                compute_implicit_ppr_with_stats(b, &ws, seeds, alpha, max_iters, tol_l1, hook)
             }
-            FeatureView::DiskSharded(catalog) => {
-                compute_implicit_ppr_disk_sharded(catalog, seeds, alpha, max_iters, tol_l1, None)
-            }
+            FeatureView::DiskSharded(catalog) => compute_implicit_ppr_disk_sharded_with_stats(
+                catalog, &ws, seeds, alpha, max_iters, tol_l1, hook,
+            ),
         }
     }
 

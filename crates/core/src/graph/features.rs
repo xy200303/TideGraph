@@ -120,6 +120,43 @@ impl BipartiteFeatureSet {
         })
     }
 
+    /// Execution shares the worker budget retained by this feature table's imported arrays.
+    pub fn resource_budget(&self) -> &Arc<crate::ResourceBudget> {
+        match &self.resident {
+            Some(owner) => owner.budget(),
+            None => crate::process_budget(),
+        }
+    }
+
+    /// Attach an import reservation matching [`Self::estimated_heap_bytes`] so operators and
+    /// outputs execute against the same [`crate::ResourceBudget`].
+    pub fn retain_import_quota(mut self, quota: crate::Reservation) -> Result<Self> {
+        self.resident = Some(quota.into_resident(self.estimated_heap_bytes())?);
+        Ok(self)
+    }
+
+    /// Estimate total heap memory occupied by this bipartite feature table in bytes.
+    pub fn estimated_heap_bytes(&self) -> usize {
+        let mut total = self.indptr.capacity() * std::mem::size_of::<i64>()
+            + self.indices.capacity() * std::mem::size_of::<u32>()
+            + self.idf_weights.capacity() * std::mem::size_of::<f32>()
+            + self.node_weight_sums.capacity() * std::mem::size_of::<f32>()
+            + self.degrees.capacity() * std::mem::size_of::<u32>();
+        if let Some(ref ns) = self.node_names {
+            total += ns.capacity() * std::mem::size_of::<String>();
+            for s in ns {
+                total += s.capacity();
+            }
+        }
+        if let Some(ref es) = self.entity_names {
+            total += es.capacity() * std::mem::size_of::<String>();
+            for s in es {
+                total += s.capacity();
+            }
+        }
+        total
+    }
+
     /// Borrow the sorted feature slice for `node_id` in $O(1)$ without copying.
     #[inline]
     pub fn as_node_entities(&self, node_id: usize) -> Result<&[u32]> {
