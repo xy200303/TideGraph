@@ -33,6 +33,25 @@ impl Fingerprint {
         self.0.update(data);
     }
 
+    /// Stream a typed, deterministically ordered value without allocating
+    /// another copy of large numerical columns. Delimit by its nested digest.
+    pub fn ordered_json(&mut self, value: &impl serde::Serialize) -> Result<()> {
+        struct Sink(Sha256);
+        impl std::io::Write for Sink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.update(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut sink = Sink(Sha256::new());
+        serde_json::to_writer(&mut sink, value)?;
+        self.bytes(&sink.0.finalize());
+        Ok(())
+    }
+
     pub fn file(&mut self, path: &Path) -> Result<()> {
         self.file_checked(path, None)
     }

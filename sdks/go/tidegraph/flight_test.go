@@ -543,7 +543,11 @@ func TestClientEndToEndWithTidegraphd(t *testing.T) {
 	if err != nil || !ergmRes.Converged || ergmRes.NumNodes != 3 || len(ergmRes.Estimates) != 3 {
 		t.Fatalf("Flight ERGMFit (Roaring-masked) = (%+v, %v), want Converged=true NumNodes=3 len(Estimates)=3", ergmRes, err)
 	}
-	gofRes, err := client.ERGMGof(ctx, "tenant_go_space", ERGMGofOptions{
+	if ergmRes.Observation == nil || ergmRes.Observation.ObservationID == "" {
+		t.Fatal("ERGM fit must identify its inputs")
+	}
+	gofOpts := ERGMGofOptions{
+		ExpectedObservation: ergmRes.Observation.ObservationID,
 		Terms: []any{
 			"edges",
 			"mutual",
@@ -559,12 +563,17 @@ func TestClientEndToEndWithTidegraphd(t *testing.T) {
 		Interval:   32,
 		MCMCChains: 4,
 		Seed:       42,
-	}, spaceMask, "cpu")
+	}
+	gofRes, err := client.ERGMGof(ctx, "tenant_go_space", gofOpts, spaceMask, "cpu")
 	if err != nil || gofRes.NSim != 24 || gofRes.NumNodes != 3 || !gofRes.IsDirected || len(gofRes.Bins) < 6 {
 		t.Fatalf("Flight ERGMGof (Roaring-masked) = (%+v, %v), want NSim=24 NumNodes=3 IsDirected=true", gofRes, err)
 	}
 
 	checkRemoteERGM(t, ctx, client, ergmRes, gofRes)
+	gofOpts.Terms[2] = map[string]any{"term": "nodeoutcov", "name": "tier", "values": []float64{3.0, 2.0, 1.0, 4.0}}
+	if _, err := client.ERGMGof(ctx, "tenant_go_space", gofOpts, spaceMask, "cpu"); err == nil {
+		t.Fatal("pinned ERGM population must reject reordered covariates")
+	}
 	// Hibernate, verify `ResolveSpaceNodes` still resolves from `redb` while hibernated, wake on GetSpace, CompactSpace, and UnmountSpace:
 	hib, err := client.HibernateSpace(ctx, "tenant_go_space")
 	if err != nil || !hib {

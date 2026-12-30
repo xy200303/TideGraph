@@ -268,9 +268,10 @@ type ERGMTermEstimate struct {
 // ERGMObservation identifies the graph-space watermark and the population
 // before any optional induced-subgraph selection. Present on Flight replies.
 type ERGMObservation struct {
-	AppliedSeq    int64 `json:"applied_seq"`
-	GraphNumNodes int   `json:"graph_num_nodes"`
-	Masked        bool  `json:"masked"`
+	ObservationID string `json:"observation_id"`
+	AppliedSeq    int64  `json:"applied_seq"`
+	GraphNumNodes int    `json:"graph_num_nodes"`
+	Masked        bool   `json:"masked"`
 }
 
 // ERGMFitResult holds the statistical output of local or remote ERGM parameter estimation.
@@ -303,19 +304,21 @@ type ERGMSimulateOptions struct {
 
 // ERGMGofOptions configures parallel Tie-No-Tie (`TNT`) Monte Carlo Goodness-of-Fit diagnostics.
 type ERGMGofOptions struct {
-	Terms             []any     `json:"terms"`
-	Theta             []float64 `json:"theta"`
-	NSim              int       `json:"nsim,omitempty"`
-	BurnIn            int       `json:"burn_in,omitempty"`
-	Interval          int       `json:"interval,omitempty"`
-	MCMCChains        int       `json:"mcmc_chains,omitempty"`
-	MaxDegreeBin      int       `json:"max_degree_bin,omitempty"`
-	MaxESPBin         int       `json:"max_esp_bin,omitempty"`
-	MaxDistanceBin    int       `json:"max_distance_bin,omitempty"`
-	IncludeDistance   *bool     `json:"include_distance,omitempty"`
-	DistancePivots    int       `json:"distance_pivots,omitempty"`
-	StartFromObserved bool      `json:"start_from_observed,omitempty"`
-	Seed              uint64    `json:"seed,omitempty"`
+	// ExpectedObservation pins the graph, mask and ordered terms for remote GOF.
+	ExpectedObservation string    `json:"-"`
+	Terms               []any     `json:"terms"`
+	Theta               []float64 `json:"theta"`
+	NSim                int       `json:"nsim,omitempty"`
+	BurnIn              int       `json:"burn_in,omitempty"`
+	Interval            int       `json:"interval,omitempty"`
+	MCMCChains          int       `json:"mcmc_chains,omitempty"`
+	MaxDegreeBin        int       `json:"max_degree_bin,omitempty"`
+	MaxESPBin           int       `json:"max_esp_bin,omitempty"`
+	MaxDistanceBin      int       `json:"max_distance_bin,omitempty"`
+	IncludeDistance     *bool     `json:"include_distance,omitempty"`
+	DistancePivots      int       `json:"distance_pivots,omitempty"`
+	StartFromObserved   bool      `json:"start_from_observed,omitempty"`
+	Seed                uint64    `json:"seed,omitempty"`
 }
 
 // ERGMGofBin holds observed vs. simulated summary quantiles and empirical MC p-value for one GOF statistic.
