@@ -1,4 +1,4 @@
-//! One Flight schema and one RecordBatch per range. List children keep their
+//! One schema and RecordBatch per bounded column page. List children keep their
 //! native widths even when outgoing and incoming edge counts differ.
 use super::*;
 use crate::protocol::lists::{self, column, list};
@@ -21,10 +21,12 @@ const COLUMNS: [(&str, DataType); 9] = [
     ("mirror_gids", DataType::UInt32),
 ];
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Identity {
     version: u16,
+    page: usize,
+    lengths: [usize; 9],
     #[serde(skip_serializing_if = "Option::is_none")]
     snapshot: Option<String>,
     job: u64,
@@ -44,51 +46,126 @@ fn schema(identity: &Identity) -> Result<Schema> {
     Ok(lists::schema(&COLUMNS, KEY, metadata))
 }
 
-pub(super) fn encode(job: u64, s: GraphPartitionShard) -> Result<(FlightData, FlightData)> {
-    s.validate_shape()?;
-    let schema = schema(&Identity {
-        version: 2,
-        snapshot: s.snapshot.clone(),
-        job,
-        rank: s.rank,
-        world_size: s.world_size,
-        global_num_nodes: s.global_num_nodes,
-        start_node: s.start_node,
-        num_local_nodes: s.num_local_nodes,
-    })?;
-    // Per column there are two validity buffers, a two-element list
-    // indptr and padding to 64 bytes on each of the four buffers.
-    let raw = s.data_bytes();
-    let bound = raw
-        .saturating_add(raw.div_ceil(32))
-        .saturating_add(COLUMNS.len() * 4 * 64);
-    let mut headers = None;
-    let body = Payload::prepare(bound, || {
-        let columns = vec![
-            list(Arc::new(Int64Array::from(s.out_indptr)))?,
-            list(Arc::new(UInt32Array::from(s.out_indices)))?,
-            list(Arc::new(Float32Array::from(s.out_weights)))?,
-            list(Arc::new(Float32Array::from(s.local_out_weight_sums)))?,
-            list(Arc::new(Int64Array::from(s.in_indptr)))?,
-            list(Arc::new(UInt32Array::from(s.in_local_or_mirror_srcs)))?,
-            list(Arc::new(Float32Array::from(s.in_raw_weights)))?,
-            list(Arc::new(Float32Array::from(s.in_norm_weights)))?,
-            list(Arc::new(UInt32Array::from(s.mirror_gids)))?,
+// A page may end in the middle of a hub row. Offsets remain global to
+// the partition. The receiver validates the complete CSR and CSC together.
+const PAGE_VALUES: usize = 65536;
+
+impl Identity {
+    fn pages(&self) -> usize {
+        self.lengths
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(0)
+            .div_ceil(PAGE_VALUES)
+    }
+    fn count(&self, i: usize) -> usize {
+        self.lengths[i]
+            .saturating_sub(self.page * PAGE_VALUES)
+            .min(PAGE_VALUES)
+    }
+    fn bytes(&self, page_only: bool) -> Result<usize> {
+        let mut bytes = 0usize;
+        for (i, (_, ty)) in COLUMNS.iter().enumerate() {
+            let width = if ty == &DataType::Int64 { 8 } else { 4 };
+            let n = if page_only {
+                self.count(i)
+            } else {
+                self.lengths[i]
+            };
+            bytes = n
+                .checked_mul(width)
+                .and_then(|v| bytes.checked_add(v))
+                .ok_or_else(|| invalid("size overflow"))?;
+        }
+        Ok(bytes)
+    }
+}
+
+pub(super) struct Pages {
+    id: Identity,
+    columns: [arrow_array::ArrayRef; 9],
+    _resident: Option<tg_core::Resident>,
+}
+
+impl Pages {
+    pub fn new(job: u64, s: GraphPartitionShard) -> Result<Self> {
+        s.validate_shape()?;
+        let columns: [arrow_array::ArrayRef; 9] = [
+            Arc::new(Int64Array::from(s.out_indptr)),
+            Arc::new(UInt32Array::from(s.out_indices)),
+            Arc::new(Float32Array::from(s.out_weights)),
+            Arc::new(Float32Array::from(s.local_out_weight_sums)),
+            Arc::new(Int64Array::from(s.in_indptr)),
+            Arc::new(UInt32Array::from(s.in_local_or_mirror_srcs)),
+            Arc::new(Float32Array::from(s.in_raw_weights)),
+            Arc::new(Float32Array::from(s.in_norm_weights)),
+            Arc::new(UInt32Array::from(s.mirror_gids)),
         ];
-        let batch = RecordBatch::try_new(Arc::new(schema.clone()), columns)?;
-        let [mut first, mut second]: [FlightData; 2] =
-            arrow_flight::utils::batches_to_flight_data(&schema, vec![batch])?
-                .try_into()
-                .map_err(|_| invalid("expected two frames"))?;
-        first.data_header = admit_header(first.data_header)?;
-        second.data_header = admit_header(second.data_header)?;
-        let data = std::mem::take(&mut second.data_body);
-        headers = Some((first, second));
-        Ok(data)
-    })?;
-    let (first, mut second) = headers.ok_or_else(|| invalid("missing frames"))?;
-    second.data_body = body.into_bytes();
-    Ok((first, second))
+        let id = Identity {
+            version: 3,
+            page: 0,
+            lengths: std::array::from_fn(|i| columns[i].len()),
+            snapshot: s.snapshot,
+            job,
+            rank: s.rank,
+            world_size: s.world_size,
+            global_num_nodes: s.global_num_nodes,
+            start_node: s.start_node,
+            num_local_nodes: s.num_local_nodes,
+        };
+        Ok(Self {
+            id,
+            columns,
+            _resident: s._resident,
+        })
+    }
+    pub fn len(&self) -> usize {
+        self.id.pages()
+    }
+    pub fn encode(&self, page: usize) -> Result<(FlightData, FlightData)> {
+        if page >= self.len() {
+            return Err(invalid("page index"));
+        }
+        let id = Identity {
+            page,
+            ..self.id.clone()
+        };
+        let schema = schema(&id)?;
+        let bound = page_bound(&id)?;
+        let mut headers = None;
+        let body = Payload::prepare(bound, || {
+            let columns = self
+                .columns
+                .iter()
+                .enumerate()
+                .map(|(i, col)| list(col.slice((page * PAGE_VALUES).min(col.len()), id.count(i))))
+                .collect::<Result<Vec<_>>>()?;
+            let batch = RecordBatch::try_new(Arc::new(schema.clone()), columns)?;
+            let [mut first, mut second]: [FlightData; 2] =
+                arrow_flight::utils::batches_to_flight_data(&schema, vec![batch])?
+                    .try_into()
+                    .map_err(|_| invalid("expected two frames"))?;
+            first.data_header = admit_header(first.data_header)?;
+            second.data_header = admit_header(second.data_header)?;
+            let data = std::mem::take(&mut second.data_body);
+            headers = Some((first, second));
+            Ok(data)
+        })?;
+        let (first, mut second) = headers.ok_or_else(|| invalid("missing frames"))?;
+        second.data_body = body.into_bytes();
+        Ok((first, second))
+    }
+}
+
+fn page_bound(id: &Identity) -> Result<usize> {
+    let raw = id.bytes(true)?;
+    Ok(raw + raw.div_ceil(32) + COLUMNS.len() * 4 * 64)
+}
+
+#[cfg(test)]
+fn encode(job: u64, shard: GraphPartitionShard) -> Result<(FlightData, FlightData)> {
+    Pages::new(job, shard)?.encode(0)
 }
 
 pub(super) fn admit_header(bytes: Bytes) -> Result<Bytes> {
@@ -111,7 +188,8 @@ fn read_schema(header: &Bytes, job: u64) -> Result<(Identity, Schema)> {
         .filter(|_| pair.key() == Some(KEY))
         .ok_or_else(|| invalid("identity"))?;
     let id: Identity = serde_json::from_str(text).map_err(|_| invalid("malformed identity"))?;
-    if id.version != 2
+    if id.version != 3
+        || id.page >= id.pages()
         || id.job != job
         || id
             .snapshot
@@ -120,7 +198,7 @@ fn read_schema(header: &Bytes, job: u64) -> Result<(Identity, Schema)> {
     {
         return Err(invalid("wrong version or job"));
     }
-    // Only the canonical v2 schema is supported. Never infer arbitrary
+    // Only the canonical v3 schema is supported. Never infer arbitrary
     // nested data types from the remote schema.
     let schema = schema(&id)?;
     let expected = FlightData::from(arrow_flight::SchemaAsIpc::new(&schema, &Default::default()));
@@ -130,36 +208,92 @@ fn read_schema(header: &Bytes, job: u64) -> Result<(Identity, Schema)> {
     Ok((id, schema))
 }
 
-fn decode(id: Identity, schema: Schema, header: &[u8], body: Bytes) -> Result<GraphPartitionShard> {
-    let batch = lists::decode(&COLUMNS, schema, header, body)?;
-    let shard = GraphPartitionShard {
-        rank: id.rank,
-        world_size: id.world_size,
-        global_num_nodes: id.global_num_nodes,
-        start_node: id.start_node,
-        num_local_nodes: id.num_local_nodes,
-        out_indptr: column::<Int64Array>(&batch, 0)?.values().to_vec(),
-        out_indices: column::<UInt32Array>(&batch, 1)?.values().to_vec(),
-        out_weights: column::<Float32Array>(&batch, 2)?.values().to_vec(),
-        local_out_weight_sums: column::<Float32Array>(&batch, 3)?.values().to_vec(),
-        in_indptr: column::<Int64Array>(&batch, 4)?.values().to_vec(),
-        in_local_or_mirror_srcs: column::<UInt32Array>(&batch, 5)?.values().to_vec(),
-        in_raw_weights: column::<Float32Array>(&batch, 6)?.values().to_vec(),
-        in_norm_weights: column::<Float32Array>(&batch, 7)?.values().to_vec(),
-        mirror_gids: column::<UInt32Array>(&batch, 8)?.values().to_vec(),
-        snapshot: id.snapshot,
-        _resident: None,
-        installation: None,
-        device_cache: Default::default(),
-    };
-    drop(batch);
-    shard.validate_shape()?;
-    let mut ids = shard.mirror_gids.clone();
-    ids.sort_unstable();
-    if ids.windows(2).any(|p| p[0] == p[1]) {
-        return Err(invalid("duplicate mirror"));
+/// Private to a single exchange. Disconnect or malformed input drops all
+/// capacity, including the final shard arrays, without touching worker.jobs.
+pub(super) struct Assembly {
+    id: Identity,
+    shard: GraphPartitionShard,
+    fingerprint: Fingerprint,
+}
+
+fn empty<T>(count: usize) -> Result<Vec<T>> {
+    let mut data = Vec::new();
+    data.try_reserve_exact(count)
+        .map_err(|e| Error::Runtime(e.to_string()))?;
+    Ok(data)
+}
+
+impl Assembly {
+    fn start(id: &Identity) -> Result<Self> {
+        let m = id.num_local_nodes;
+        let n = id.global_num_nodes;
+        let lens = id.lengths;
+        if id.page != 0
+            || id.world_size == 0
+            || id.rank >= id.world_size
+            || n > u32::MAX as usize
+            || m > n
+            || m.checked_add(1) != Some(lens[0])
+            || lens[4] != lens[0]
+            || lens[3] != m
+            || lens[1] != lens[2]
+            || lens[5] != lens[6]
+            || lens[6] != lens[7]
+            || lens[8] > n - m
+        {
+            return Err(invalid("invalid first page or column sizes"));
+        }
+        let bytes = id.bytes(false)?;
+        let permit = crate::memory::reserve(bytes)?;
+        let shard = GraphPartitionShard {
+            rank: id.rank,
+            world_size: id.world_size,
+            global_num_nodes: n,
+            start_node: id.start_node,
+            num_local_nodes: m,
+            out_indptr: empty(lens[0])?,
+            out_indices: empty(lens[1])?,
+            out_weights: empty(lens[2])?,
+            local_out_weight_sums: empty(lens[3])?,
+            in_indptr: empty(lens[4])?,
+            in_local_or_mirror_srcs: empty(lens[5])?,
+            in_raw_weights: empty(lens[6])?,
+            in_norm_weights: empty(lens[7])?,
+            mirror_gids: empty(lens[8])?,
+            snapshot: id.snapshot.clone(),
+            _resident: Some(permit.into_resident(bytes)?),
+            installation: None,
+            device_cache: Default::default(),
+        };
+        Ok(Self {
+            id: id.clone(),
+            shard,
+            fingerprint: Fingerprint::new("tg/flight-partition/v3"),
+        })
     }
-    Ok(shard)
+
+    fn append(&mut self, batch: &RecordBatch) -> Result<()> {
+        macro_rules! copy_column {
+            ($i:literal,$kind:ty,$name:ident) => {{
+                let values = column::<$kind>(batch, $i)?.values();
+                if values.len() != self.id.count($i) {
+                    return Err(invalid("page length mismatch"));
+                }
+                self.shard.$name.extend_from_slice(values);
+            }};
+        }
+        copy_column!(0, Int64Array, out_indptr);
+        copy_column!(1, UInt32Array, out_indices);
+        copy_column!(2, Float32Array, out_weights);
+        copy_column!(3, Float32Array, local_out_weight_sums);
+        copy_column!(4, Int64Array, in_indptr);
+        copy_column!(5, UInt32Array, in_local_or_mirror_srcs);
+        copy_column!(6, Float32Array, in_raw_weights);
+        copy_column!(7, Float32Array, in_norm_weights);
+        copy_column!(8, UInt32Array, mirror_gids);
+        self.id.page += 1;
+        Ok(())
+    }
 }
 
 fn same_job(old: &GraphPartitionShard, digest: &str) -> Result<()> {
@@ -171,27 +305,43 @@ fn same_job(old: &GraphPartitionShard, digest: &str) -> Result<()> {
 }
 
 pub(super) fn prepare(
-    state: &WorkerState,
+    pending: &mut Option<Assembly>,
     job: u64,
     first: Bytes,
     header: Bytes,
     body: Bytes,
 ) -> Result<Option<GraphPartitionShard>> {
-    let mut fingerprint = Fingerprint::new("tg/flight-partition/v1");
+    let (id, schema) = read_schema(&first, job)?;
+    if body.len() > page_bound(&id)? {
+        return Err(invalid("oversized page"));
+    }
+    let mut partial = match pending.take() {
+        Some(partial) if partial.id == id => partial,
+        Some(_) => return Err(invalid("unexpected partition page or identity")),
+        None => Assembly::start(&id)?,
+    };
     for bytes in [&first, &header, &body] {
-        fingerprint.bytes(bytes);
+        partial.fingerprint.bytes(bytes);
     }
-    let key = fingerprint.finish();
-    let poisoned = || Error::Internal("poisoned worker job table".into());
-    if let Some(old) = state.jobs.read().map_err(|_| poisoned())?.get(&job) {
-        return same_job(old, &key).map(|_| None);
+    {
+        let _alignment = crate::memory::reserve(body.len())?;
+        let batch = lists::decode(&COLUMNS, schema, &header, body)?;
+        partial.append(&batch)?;
     }
-    let (identity, schema) = read_schema(&first, job)?;
-    // Reserve one possible alignment copy and the worker-owned arrays.
-    let permit = crate::memory::reserve(body.len().saturating_mul(2))?;
-    let mut shard = decode(identity, schema, &header, body)?;
-    shard._resident = Some(permit.into_resident(shard.data_bytes())?);
-    shard.installation = Some(key);
+    if partial.id.page < id.pages() {
+        *pending = Some(partial);
+        return Ok(None);
+    }
+    let mut shard = partial.shard;
+    shard.validate_shape()?;
+    let _sorting = crate::memory::reserve(size_of_val(shard.mirror_gids.as_slice()))?;
+    let mut ids = empty(shard.mirror_gids.len())?;
+    ids.extend_from_slice(&shard.mirror_gids);
+    ids.sort_unstable();
+    if ids.windows(2).any(|p| p[0] == p[1]) {
+        return Err(invalid("duplicate mirror"));
+    }
+    shard.installation = Some(partial.fingerprint.finish());
     Ok(Some(shard))
 }
 
@@ -231,7 +381,7 @@ mod tests {
         header: Bytes,
         body: Bytes,
     ) -> Result<()> {
-        publish(state, job, prepare(state, job, first, header, body)?)
+        publish(state, job, prepare(&mut None, job, first, header, body)?)
     }
 
     fn shard(owner: usize, weight: f32) -> Result<GraphPartitionShard> {
@@ -300,10 +450,41 @@ mod tests {
     fn cancelled_installation_drops_decoded_arrays() -> Result<()> {
         let state = WorkerState::new(Engine::Cpu, None);
         let (a, b) = encode(4, shard(0, 2.)?)?;
-        let pending = prepare(&state, 4, a.data_header, b.data_header, b.data_body)?;
+        let pending = prepare(&mut None, 4, a.data_header, b.data_header, b.data_body)?;
         assert!(pending.is_some());
         drop(pending);
         assert!(get_shard(&state, 4).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn hub_crosses_pages_and_only_complete_ordered_input_can_publish() -> Result<()> {
+        let n = PAGE_VALUES * 2 + 1;
+        let graph = CsrGraph::new(2, vec![0, n as i64, n as i64], vec![1; n], vec![0.5; n])?;
+        let make = || -> Result<_> { Ok(RangePartitioner.partition_csr(&graph, 1)?.remove(0)) };
+        let pages = Pages::new(11, make()?)?;
+        assert_eq!(pages.len(), 3);
+        let push = |pending: &mut Option<Assembly>, i| {
+            let (a, b) = pages.encode(i)?;
+            prepare(pending, 11, a.data_header, b.data_header, b.data_body)
+        };
+        for bad in [0, 2] {
+            let mut partial = None;
+            assert!(push(&mut partial, 0)?.is_none());
+            assert!(push(&mut partial, bad).is_err());
+        }
+        assert!(push(&mut None, 1).is_err());
+        let state = WorkerState::new(Engine::Cpu, None);
+        for _ in 0..2 {
+            let mut pending = None;
+            for i in 0..3 {
+                let value = push(&mut pending, i)?;
+                assert_eq!(value.is_some(), i == 2);
+                publish(&state, 11, value)?;
+            }
+            assert!(pending.is_none());
+            assert!(get_shard(&state, 11)?.same_partition(&make()?));
+        }
         Ok(())
     }
 

@@ -44,11 +44,11 @@ pub const TRAFFIC_MODEL_SHARED_MOUNT: TrafficModel = TrafficModel {
 
 /// A resident partition is installed once per job. M is the sum of
 /// distinct remote source counts per destination, including repeated
-/// sources across different destinations. Framing overhead is linear in P.
+/// sources across different destinations. Q sums pages of 65,536 values in each worker’s longest column.
 pub const TRAFFIC_MODEL_PARTITION_INSTALL: TrafficModel = TrafficModel {
     topology: "flight-range-partition",
-    messages_per_round: "2*P request frames and P acknowledgements per installation, retries separate",
-    bytes_complexity: "20*N + 16*P + 20*E + 4*M value bytes plus IPC validity, padding and O(P) headers",
+    messages_per_round: "2*Q request frames and Q acknowledgements per installation, retries separate",
+    bytes_complexity: "20*N + 16*P + 20*E + 4*M value bytes plus IPC validity, padding and O(Q) headers",
 };
 
 /// B is the sum of distinct remote vertices per consumer after projecting

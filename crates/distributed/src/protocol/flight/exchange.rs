@@ -54,16 +54,17 @@ pub fn worker_exchange(
     inbound: impl Stream<Item = std::result::Result<FlightData, Status>> + Unpin + Send + 'static,
 ) -> BoxFlightStream<FlightData> {
     Box::pin(futures_util::stream::unfold(
-        Some((state, inbound, true)),
+        Some((state, inbound, true, None)),
         |cursor| async move {
-            let (state, mut inbound, first) = cursor?;
+            let (state, mut inbound, first, mut pending) = cursor?;
             let frame = match inbound.next().await? {
                 Ok(frame) => frame,
                 Err(status) => return Some((Err(status), None)),
             };
             let dedicated = !frame.data_header.is_empty();
-            let result = handle(&state, frame, first, &mut inbound).await;
-            let next = (result.is_ok() && !dedicated).then_some((state, inbound, false));
+            let result = handle(&state, frame, first, &mut pending, &mut inbound).await;
+            let next = (result.is_ok() && (!dedicated || pending.is_some()))
+                .then_some((state, inbound, false, pending));
             Some((result, next))
         },
     ))
@@ -73,6 +74,7 @@ async fn handle(
     state: &Arc<WorkerState>,
     frame: FlightData,
     first: bool,
+    pending: &mut Option<partition::Assembly>,
     inbound: &mut (impl Stream<Item = std::result::Result<FlightData, Status>> + Unpin),
 ) -> std::result::Result<FlightData, Status> {
     let expected = first.then(|| FlightDescriptor::new_cmd(WORKER_EXCHANGE_CMD.to_vec()));
@@ -80,8 +82,11 @@ async fn handle(
         return Err(Status::invalid_argument("unexpected worker descriptor"));
     }
     let (op, job) = decode_exchange_meta(&frame.app_metadata).map_err(rpc_error)?;
+    if pending.is_some() && op != OP_INSTALL_SHARD {
+        return Err(Status::invalid_argument("expected partition continuation"));
+    }
     if op == OP_INSTALL_SHARD {
-        if !first || !frame.data_body.is_empty() {
+        if (!first && pending.is_none()) || !frame.data_body.is_empty() {
             return Err(Status::invalid_argument("unexpected partition schema body"));
         }
         let schema = partition::admit_header(frame.data_header).map_err(rpc_error)?;
@@ -99,13 +104,15 @@ async fn handle(
         let received = 24 + schema.len() + header.len() + body.len();
         state.rx_bytes.fetch_add(received as u64, Ordering::Relaxed);
         state.messages_handled.fetch_add(2, Ordering::Relaxed);
-        let worker = Arc::clone(state);
-        let prepared = tokio::task::spawn_blocking(move || {
-            partition::prepare(&worker, job, schema, header, body)
+        let mut partial = pending.take();
+        let (next, prepared) = tokio::task::spawn_blocking(move || {
+            let prepared = partition::prepare(&mut partial, job, schema, header, body)?;
+            Ok::<_, Error>((partial, prepared))
         })
         .await
         .map_err(|e| Status::internal(format!("partition task failed: {e}")))?
         .map_err(rpc_error)?;
+        *pending = next;
         partition::publish(state, job, prepared).map_err(rpc_error)?;
         state.tx_bytes.fetch_add(12, Ordering::Relaxed);
         return Ok(FlightData {

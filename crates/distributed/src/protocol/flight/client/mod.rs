@@ -474,7 +474,7 @@ impl PeerConnectionPool {
         Ok(resp)
     }
 
-    /// Two Flight frames per worker, linear in local CSR, CSC and mirror IDs.
+    /// Two Flight frames per page. Only one page is in flight per worker.
     pub fn install_shard(
         &self,
         peer: usize,
@@ -487,25 +487,37 @@ impl PeerConnectionPool {
         if peer >= self.peers.len() || shard.rank != peer {
             return Err(Error::InvalidArgument("wrong partition owner".into()));
         }
-        let (schema, record) = partition::encode(job, shard)?;
-        let payload = RequestFrames {
-            body: record.data_body,
-            headers: Some((schema.data_header, record.data_header)),
-        };
-        // One schema per exchange. Never reuse a partition stream for
-        // another job or for the long-lived control channel.
-        let send = |frames| {
+        let pages = partition::Pages::new(job, shard)?;
+        // A disconnected exchange loses its private assembly. Replay once
+        // from immutable Arrow columns. An identical final commit is idempotent.
+        let send = || -> Result<()> {
             let stream = self.open_peer_stream(peer)?;
-            Self::roundtrip_on_stream(&stream, OP_INSTALL_SHARD, job, frames, tx, rx, messages)
+            for index in 0..pages.len() {
+                let (schema, record) = pages.encode(index)?;
+                let frames = RequestFrames {
+                    body: record.data_body,
+                    headers: Some((schema.data_header, record.data_header)),
+                };
+                let ack = Self::roundtrip_on_stream(
+                    &stream,
+                    OP_INSTALL_SHARD,
+                    job,
+                    frames,
+                    tx,
+                    rx,
+                    messages,
+                )?;
+                if !ack.is_empty() {
+                    return Err(Error::InvalidArgument(
+                        "unexpected partition response".into(),
+                    ));
+                }
+            }
+            Ok(())
         };
-        let ack = match send(payload.clone()) {
-            Err(Error::Io(_)) => send(payload)?,
+        match send() {
+            Err(Error::Io(_)) => send()?,
             result => result?,
-        };
-        if !ack.is_empty() {
-            return Err(Error::InvalidArgument(
-                "unexpected partition response".into(),
-            ));
         }
         Ok(())
     }
