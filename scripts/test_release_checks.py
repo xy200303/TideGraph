@@ -36,25 +36,26 @@ class ReleaseChecks(unittest.TestCase):
         for call in run.call_args_list:
             cmd = call.args[0]
             self.assertTrue(cmd[1].endswith("audit_rust_deps.py"))
-            self.assertIn("--strict", cmd)
+            self.assertIn("--msrv-only", cmd)
+            self.assertNotIn("--strict", cmd)
             self.assertIn("--offline", cmd)
             targets.append(cmd[cmd.index("--target") + 1])
         self.assertEqual(targets, [
             "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu",
             "x86_64-pc-windows-msvc", "x86_64-apple-darwin", "aarch64-apple-darwin",
         ])
-        self.assertIn("audit failed for aarch64-unknown-linux-gnu", self.output.getvalue())
+        self.assertIn("Rust version check failed for aarch64-unknown-linux-gnu", self.output.getvalue())
 
     @patch("release.read_report", side_effect=ValueError("incomplete"))
     @patch("release.subprocess.run", return_value=CompletedProcess([], 0))
-    def test_unchecked_item_blocks_even_when_all_audits_pass(self, run, read):
+    def test_unchecked_item_blocks_even_when_all_rust_checks_pass(self, run, read):
         self.assertEqual(release.main(["verify"]), 1)
         self.assertEqual(run.call_count, 3)
         self.assertIn("incomplete", self.output.getvalue())
 
     @patch("release.read_report", return_value="all checked")
     @patch("release.subprocess.run", return_value=CompletedProcess([], 0))
-    def test_complete_checklist_and_clean_audits_pass(self, run, read):
+    def test_complete_checklist_and_compatible_rust_versions_pass(self, run, read):
         self.assertEqual(release.main(["verify"]), 0)
         self.assertEqual(run.call_count, 3)
         for call in run.call_args_list:
