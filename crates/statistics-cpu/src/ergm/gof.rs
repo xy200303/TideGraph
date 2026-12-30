@@ -114,7 +114,7 @@ fn eval_gof_snapshot_into(
     }
 
     if !spec.pivots.is_empty() {
-        let mut raw_counts = vec![0_u64; spec.max_dist + 1];
+        let mut raw_counts = ws.alloc_filled(spec.max_dist + 1, 0_u64)?;
         for (p_idx, &src_u32) in spec.pivots.iter().enumerate() {
             if (p_idx & 15) == 0 {
                 ws.check_cancelled()?;
@@ -146,7 +146,7 @@ fn eval_gof_snapshot_into(
             }
         }
         let dist_slice = &mut out_row[layout.dist_offset..layout.dist_offset + layout.dist_len];
-        for (dst, c) in dist_slice.iter_mut().zip(raw_counts) {
+        for (dst, c) in dist_slice.iter_mut().zip(raw_counts.iter().copied()) {
             *dst = (c as f64) * spec.dist_scale;
         }
     }
@@ -230,7 +230,7 @@ fn summarize_gof_bin(
 
 #[allow(clippy::too_many_arguments)]
 fn append_trimmed_hist_bins(
-    out_bins: &mut Vec<ErgmGofBin>,
+    out_bins: &mut WorkspaceBuffer<ErgmGofBin>,
     category: &str,
     prefix: &str,
     cap: usize,
@@ -240,7 +240,7 @@ fn append_trimmed_hist_bins(
     stride: usize,
     offset: usize,
     col_buf: &mut [f64],
-) {
+) -> Result<()> {
     let mut highest_active = 0_usize;
     for k in 0..=cap {
         let any_sim = (0..nsim).any(|i| sim_rows[i * stride + offset + k] > 0.0);
@@ -268,8 +268,9 @@ fn append_trimmed_hist_bins(
             k as u32,
             obs_hist[k],
             &mut col_buf[..nsim],
-        ));
+        ))?;
     }
+    Ok(())
 }
 
 /// Evaluate ERGM Goodness-of-Fit diagnostics (`ergm_gof`, Hunter-Goodreau-Handcock 2008) by
@@ -389,23 +390,23 @@ pub fn compute_ergm_gof_cpu(
     let mut sim_rows = ws.alloc_filled::<f64>(total_sim_elems, 0.0)?;
 
     // Partition `sim_rows` into disjoint per-chain mutable slices of `my_count * layout.stride`.
-    let mut chain_counts = Vec::with_capacity(chains);
+    let mut chain_counts = ws.with_capacity(chains)?;
     for cid in 0..chains {
-        chain_counts.push(base_per_chain + usize::from(cid < rem_chains));
+        chain_counts.push(base_per_chain + usize::from(cid < rem_chains))?;
     }
 
-    let mut completed = vec![false; chains];
+    let mut completed = ws.alloc_filled(chains, false)?;
     let mut wave_width = chains;
     while completed.iter().any(|&done| !done) {
         ws.check_cancelled()?;
-        let mut pending: Vec<(usize, usize, &mut [f64])> = Vec::new();
+        let mut pending = ws.with_capacity(chains)?;
         let mut rest = sim_rows.as_mut_slice();
         for (cid, &cnt) in chain_counts.iter().enumerate() {
             let elems = cnt * layout.stride;
             let (mine, tail) = rest.split_at_mut(elems);
             rest = tail;
             if !completed[cid] {
-                pending.push((cid, cnt, mine));
+                pending.push((cid, cnt, mine))?;
             }
         }
         let batch_len = wave_width.min(pending.len());
@@ -413,9 +414,8 @@ pub fn compute_ergm_gof_cpu(
             break;
         }
 
-        let results: Vec<(usize, Result<()>)> = pending[..batch_len]
-            .par_iter_mut()
-            .map(|(cid_ref, cnt_ref, chain_dst)| {
+        let mut results = ws.parallel(pending[..batch_len].par_iter_mut().map(
+            |(cid_ref, cnt_ref, chain_dst)| {
                 let cid = *cid_ref;
                 let my_count = *cnt_ref;
                 let chain_dst: &mut [f64] = chain_dst;
@@ -434,8 +434,8 @@ pub fn compute_ergm_gof_cpu(
                             &mut rng,
                         )?
                     };
-                    let mut cur_stats = dyn_g.compute_full_stats(&prepared);
-                    let mut scratch_x = vec![0.0_f64; prepared.len()];
+                    let mut cur_stats = dyn_g.compute_full_stats(ws, &prepared)?;
+                    let mut scratch_x = ws.alloc_filled(prepared.len(), 0.0_f64)?;
                     let mut bfs_scratch = GofBfsScratch::new(ws, n)?;
 
                     dyn_g.run_tnt_steps(
@@ -476,11 +476,11 @@ pub fn compute_ergm_gof_cpu(
                     Ok(())
                 })();
                 (cid, run)
-            })
-            .collect();
+            },
+        ))?;
 
         let mut budget_err: Option<Error> = None;
-        for (cid, res) in results {
+        for (cid, res) in results.drain() {
             match res {
                 Ok(()) => completed[cid] = true,
                 Err(err @ Error::BudgetExceeded { .. }) => {
@@ -501,7 +501,7 @@ pub fn compute_ergm_gof_cpu(
 
     ws.check_cancelled()?;
     let nsim = opts.nsim;
-    let mut bins = Vec::new();
+    let mut bins = ws.buffer()?;
     let mut col_buf = ws.alloc_filled::<f64>(nsim, 0.0)?;
 
     // 1. Model sufficient statistics
@@ -518,7 +518,7 @@ pub fn compute_ergm_gof_cpu(
             col_buf.as_mut_slice(),
         );
         max_model_abs_t_ratio = max_model_abs_t_ratio.max(b.z_score.abs());
-        bins.push(b);
+        bins.push(b)?;
     }
 
     // 2. Degree / Out-degree & In-degree distributions
@@ -535,7 +535,7 @@ pub fn compute_ergm_gof_cpu(
             layout.stride,
             layout.deg_offset,
             col_buf.as_mut_slice(),
-        );
+        )?;
         let obs_in_deg = &obs_row[layout.in_deg_offset..layout.in_deg_offset + layout.in_deg_len];
         append_trimmed_hist_bins(
             &mut bins,
@@ -548,7 +548,7 @@ pub fn compute_ergm_gof_cpu(
             layout.stride,
             layout.in_deg_offset,
             col_buf.as_mut_slice(),
-        );
+        )?;
     } else {
         append_trimmed_hist_bins(
             &mut bins,
@@ -561,7 +561,7 @@ pub fn compute_ergm_gof_cpu(
             layout.stride,
             layout.deg_offset,
             col_buf.as_mut_slice(),
-        );
+        )?;
     }
 
     // 3. Edgewise Shared Partners (ESP)
@@ -577,7 +577,7 @@ pub fn compute_ergm_gof_cpu(
         layout.stride,
         layout.esp_offset,
         col_buf.as_mut_slice(),
-    );
+    )?;
 
     // 4. Geodesic shortest-path distances (`1..=max_dist` + `unreachable`)
     if !pivots.is_empty() {
@@ -611,7 +611,7 @@ pub fn compute_ergm_gof_cpu(
                 d_val as u32,
                 obs_dist[slot],
                 col_buf.as_mut_slice(),
-            ));
+            ))?;
         }
         for i in 0..nsim {
             col_buf[i] = sim_rows[i * layout.stride + layout.dist_offset + max_dist];
@@ -622,7 +622,7 @@ pub fn compute_ergm_gof_cpu(
             u32::MAX,
             obs_dist[max_dist],
             col_buf.as_mut_slice(),
-        ));
+        ))?;
     }
 
     let mut aux_total = 0_usize;
@@ -665,6 +665,6 @@ pub fn compute_ergm_gof_cpu(
         max_model_abs_t_ratio,
         min_p_value,
         pass_rate_05,
-        bins,
+        bins: bins.into_column(),
     })
 }

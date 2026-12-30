@@ -1,6 +1,5 @@
 use super::observation::SimpleErgmGraph;
 use super::rng::FastRng;
-use ahash::AHashSet;
 use tg_core::{Error, Result, Workspace, WorkspaceBuffer};
 
 #[derive(Clone, Copy)]
@@ -77,13 +76,7 @@ pub(super) fn enumerate_or_sample_dyads(
         })?;
     }
 
-    // Reserve transient hash-set bucket footprint under `ws` and release it as soon as sampling ends.
-    let _seen_guard = ws.with_capacity::<[u8; 16]>(target_neg_samples)?;
-    let mut seen_neg = AHashSet::new();
-    seen_neg
-        .try_reserve(target_neg_samples)
-        .map_err(|e| Error::Runtime(format!("workspace allocation failed: {e}")))?;
-
+    let mut seen_neg = ws.set(target_neg_samples)?;
     let mut rng = FastRng::from_seed(seed, 0xCC01);
     let max_trials = target_neg_samples.saturating_mul(24).max(4096);
     let mut trials = 0_usize;
@@ -103,7 +96,7 @@ pub(super) fn enumerate_or_sample_dyads(
             continue;
         }
         let pair = (a as u32, b as u32);
-        if seen_neg.insert(pair) {
+        if seen_neg.mark(pair)? {
             sampled.push(DyadRecord {
                 u: pair.0,
                 v: pair.1,
@@ -127,13 +120,13 @@ pub(super) fn enumerate_or_sample_dyads(
                     continue;
                 }
                 let pair = (u as u32, v as u32);
-                if seen_neg.contains(&pair) {
+                if seen_neg.contains_key(&pair) {
                     continue;
                 }
                 let pick = rng.gen_index(remaining) < target_neg_samples - seen_neg.len();
                 remaining -= 1;
                 if pick {
-                    seen_neg.insert(pair);
+                    seen_neg.mark(pair)?;
                     sampled.push(DyadRecord {
                         u: pair.0,
                         v: pair.1,

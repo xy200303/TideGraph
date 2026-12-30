@@ -62,7 +62,7 @@ fn every_toggle_matches_recount_and_preserves_active_edges() -> Result<()> {
             };
             let (u, v) = pairs[index];
             let remove = chain.has_canonical_edge(u, v);
-            let before = chain.compute_full_stats(&terms);
+            let before = chain.compute_full_stats(&ws, &terms)?;
             chain.eval_change_stats(&terms, u as usize, v as usize, remove, &mut delta);
             if remove {
                 let idx = chain
@@ -74,7 +74,7 @@ fn every_toggle_matches_recount_and_preserves_active_edges() -> Result<()> {
             } else {
                 chain.insert_canonical_edge(u, v)?;
             }
-            let after = chain.compute_full_stats(&terms);
+            let after = chain.compute_full_stats(&ws, &terms)?;
             for (k, term) in raw.iter().enumerate() {
                 let expected = if remove {
                     before[k] - after[k]
@@ -117,8 +117,8 @@ fn rejected_additions_and_deletions_do_not_mutate_the_chain() -> Result<()> {
                 }
             }
             let terms = [PreparedTerm::Edges];
-            let mut stats = chain.compute_full_stats(&terms);
-            let before = stats.clone();
+            let mut stats = chain.compute_full_stats(&ws, &terms)?;
+            let before = stats.to_vec();
             let out = chain.out_nbrs.to_vec();
             let incoming = chain.in_nbrs.to_vec();
             let active = chain.active_edges.as_slice().to_vec();
@@ -132,7 +132,7 @@ fn rejected_additions_and_deletions_do_not_mutate_the_chain() -> Result<()> {
                 &mut [0.],
                 &mut FastRng::from_seed(77, 1),
             )?;
-            assert_eq!(stats, before);
+            assert_eq!(stats.as_slice(), before);
             assert_eq!(&*chain.out_nbrs, out);
             assert_eq!(&*chain.in_nbrs, incoming);
             assert_eq!(chain.active_edges.as_slice(), active.as_slice());

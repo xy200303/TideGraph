@@ -58,8 +58,8 @@ pub(super) fn fit_mple_with_cache(
         num_non_edges as f64 / actual_neg_count as f64
     };
 
-    let sandwich_cov = |h_inv: &[f64], meat: &[f64]| -> Vec<f64> {
-        let mut hj = vec![0.0_f64; p * p];
+    let sandwich_cov = |h_inv: &[f64], meat: &[f64]| -> Result<tg_core::WorkspaceBuffer<f64>> {
+        let mut hj = ws.alloc_filled(p * p, 0.0_f64)?;
         for r in 0..p {
             for c in 0..p {
                 let mut s = 0.0_f64;
@@ -69,7 +69,7 @@ pub(super) fn fit_mple_with_cache(
                 hj[r * p + c] = s;
             }
         }
-        let mut out = vec![0.0_f64; p * p];
+        let mut out = ws.alloc_filled(p * p, 0.0_f64)?;
         for r in 0..p {
             for c in 0..p {
                 let mut s = 0.0_f64;
@@ -79,7 +79,7 @@ pub(super) fn fit_mple_with_cache(
                 out[r * p + c] = s;
             }
         }
-        out
+        Ok(out)
     };
 
     let sol = fit_irls(
@@ -97,7 +97,12 @@ pub(super) fn fit_mple_with_cache(
     let sandwich = !use_full && opts.bootstrap_reps < 2;
     let (log_pl, mut meat) = design.try_fold(
         ws,
-        || (0.0_f64, vec![0.0_f64; if sandwich { p * p } else { 0 }]),
+        || {
+            Ok((
+                0.0_f64,
+                ws.alloc_filled(if sandwich { p * p } else { 0 }, 0f64)?,
+            ))
+        },
         |(log, j), d, row| {
             let eta: f64 = sol.theta.iter().zip(row).map(|(t, x)| t * x).sum();
             let weight = if d.is_edge { 1.0 } else { neg_ht_weight };
@@ -113,7 +118,7 @@ pub(super) fn fit_mple_with_cache(
             }
         },
         |(a, mut ma), (b, mb)| {
-            for (x, y) in ma.iter_mut().zip(mb) {
+            for (x, y) in ma.iter_mut().zip(mb.iter().copied()) {
                 *x += y;
             }
             (a + b, ma)
@@ -127,22 +132,22 @@ pub(super) fn fit_mple_with_cache(
             .ok_or_else(|| Error::InvalidArgument("ERGM bootstrap matrix overflow".into()))?;
         let mut boot_thetas = ws.alloc_filled::<f64>(boot_len, 0.0)?;
         let mut wave_width = reps;
-        let mut completed = vec![false; reps];
+        let mut completed = ws.alloc_filled(reps, false)?;
         while completed.iter().any(|&done| !done) {
             ws.check_cancelled()?;
-            let mut pending: Vec<(usize, &mut [f64])> = boot_thetas
-                .as_mut_slice()
-                .chunks_exact_mut(p)
-                .enumerate()
-                .filter(|&(rep, _)| !completed[rep])
-                .collect();
+            let mut pending = ws.collect(
+                boot_thetas
+                    .as_mut_slice()
+                    .chunks_exact_mut(p)
+                    .enumerate()
+                    .filter(|&(rep, _)| !completed[rep]),
+            )?;
             let batch_len = wave_width.min(pending.len());
             if batch_len == 0 {
                 break;
             }
-            let results: Vec<(usize, Result<()>)> = pending[..batch_len]
-                .par_iter_mut()
-                .map(|(rep, dst)| {
+            let mut results =
+                ws.parallel(pending[..batch_len].par_iter_mut().map(|(rep, dst)| {
                     let rep_id = *rep;
                     let dst: &mut [f64] = dst;
                     let run = (|| -> Result<()> {
@@ -168,11 +173,10 @@ pub(super) fn fit_mple_with_cache(
                         Ok(())
                     })();
                     (rep_id, run)
-                })
-                .collect();
+                }))?;
 
             let mut budget_err: Option<Error> = None;
-            for (rep_id, res) in results {
+            for (rep_id, res) in results.drain() {
                 match res {
                     Ok(()) => completed[rep_id] = true,
                     Err(err @ Error::BudgetExceeded { .. }) => {
@@ -191,7 +195,7 @@ pub(super) fn fit_mple_with_cache(
             }
         }
 
-        let mut mean_th = vec![0.0_f64; p];
+        let mut mean_th = ws.alloc_filled(p, 0.0_f64)?;
         for bth in boot_thetas.chunks_exact(p) {
             for k in 0..p {
                 mean_th[k] += bth[k];
@@ -200,7 +204,7 @@ pub(super) fn fit_mple_with_cache(
         for v in &mut mean_th {
             *v /= reps as f64;
         }
-        let mut bcov = vec![0.0_f64; p * p];
+        let mut bcov = ws.alloc_filled(p * p, 0.0_f64)?;
         let denom = (reps - 1) as f64;
         for bth in boot_thetas.chunks_exact(p) {
             for r in 0..p {
@@ -211,14 +215,14 @@ pub(super) fn fit_mple_with_cache(
         }
         bcov
     } else {
-        let h_inv = invert_matrix_f64(&sol.hess, p, opts.l2_penalty.max(1e-10));
+        let h_inv = invert_matrix_f64(ws, &sol.hess, p, opts.l2_penalty.max(1e-10))?;
         if sandwich {
             for r in 0..p {
                 for c in 0..r {
                     meat[r * p + c] = meat[c * p + r];
                 }
             }
-            sandwich_cov(&h_inv, &meat)
+            sandwich_cov(&h_inv, &meat)?
         } else {
             h_inv
         }
@@ -230,24 +234,22 @@ pub(super) fn fit_mple_with_cache(
         }
     }
 
-    let estimates: Vec<ErgmTermEstimate> = (0..p)
-        .map(|k| {
-            let se = cov[k * p + k].max(0.0).sqrt();
-            let th = sol.theta[k];
-            let z = if se > 1e-15 { th / se } else { 0.0 };
-            ErgmTermEstimate {
-                name: raw_terms[k].label(),
-                theta: th,
-                std_error: se,
-                z_score: z,
-                p_value: two_sided_normal_p(z),
-                observed_stat: obs_stats[k],
-                mcmc_t_ratio: None,
-                mcmc_lag1_autocorr: None,
-                mcmc_ess: None,
-            }
-        })
-        .collect();
+    let estimates = ws.collect((0..p).map(|k| {
+        let se = cov[k * p + k].max(0.0).sqrt();
+        let th = sol.theta[k];
+        let z = if se > 1e-15 { th / se } else { 0.0 };
+        ErgmTermEstimate {
+            name: raw_terms[k].label(),
+            theta: th,
+            std_error: se,
+            z_score: z,
+            p_value: two_sided_normal_p(z),
+            observed_stat: obs_stats[k],
+            mcmc_t_ratio: None,
+            mcmc_lag1_autocorr: None,
+            mcmc_ess: None,
+        }
+    }))?;
 
     let p_f = p as f64;
     let aic = -2.0 * log_pl + 2.0 * p_f;
@@ -279,8 +281,8 @@ pub(super) fn fit_mple_with_cache(
         method_used,
         is_approximate: true,
         precision_note,
-        estimates,
-        covariance: cov,
+        estimates: estimates.into_column(),
+        covariance: cov.into_column(),
         log_likelihood: log_pl,
         aic,
         bic,

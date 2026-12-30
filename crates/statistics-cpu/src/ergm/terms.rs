@@ -5,18 +5,18 @@ const POW_LUT_LEN: usize = 512;
 pub(super) struct DecayLut {
     exp_decay: f64,
     base_q: f64, // 1 - exp(-decay)
-    pows: Box<[f64; POW_LUT_LEN]>,
+    pows: WorkspaceBuffer<f64>,
 }
 
 impl DecayLut {
-    pub(super) fn new(decay: f64) -> Self {
+    pub(super) fn new(ws: &Workspace, decay: f64) -> Result<Self> {
         let exp_decay = decay.exp();
         let base_q = if decay == 0.0 {
             0.0
         } else {
             1.0 - (-decay).exp()
         };
-        let mut pows = Box::new([0.0_f64; POW_LUT_LEN]);
+        let mut pows = ws.alloc_filled(POW_LUT_LEN, 0f64)?;
         pows[0] = 1.0;
         for k in 1..POW_LUT_LEN {
             pows[k] = if base_q == 0.0 {
@@ -25,11 +25,11 @@ impl DecayLut {
                 pows[k - 1] * base_q
             };
         }
-        Self {
+        Ok(Self {
             exp_decay,
             base_q,
             pows,
-        }
+        })
     }
 
     #[inline]
@@ -85,28 +85,30 @@ pub(super) fn prepare_terms(
     num_nodes: usize,
     directed: bool,
     graph_node_types: Option<&[u16]>,
-) -> Result<(Vec<PreparedTerm>, bool)> {
+) -> Result<(WorkspaceBuffer<PreparedTerm>, bool)> {
     ws.check_cancelled()?;
     validate_ergm_terms(terms, num_nodes, directed)?;
 
-    let mut out = Vec::with_capacity(terms.len());
+    let mut out = ws.with_capacity(terms.len())?;
     let mut needs_gwesp = false;
 
     for term in terms {
         ws.check_cancelled()?;
         match term {
-            ErgmTerm::Edges => out.push(PreparedTerm::Edges),
-            ErgmTerm::Mutual => out.push(PreparedTerm::Mutual),
-            ErgmTerm::TwoStar => out.push(PreparedTerm::TwoStar),
-            ErgmTerm::OutStar2 => out.push(PreparedTerm::OutStar2),
-            ErgmTerm::InStar2 => out.push(PreparedTerm::InStar2),
-            ErgmTerm::TwoPath => out.push(PreparedTerm::TwoPath),
-            ErgmTerm::Triangles => out.push(PreparedTerm::Triangles),
-            ErgmTerm::CyclicTriads => out.push(PreparedTerm::CyclicTriads),
-            ErgmTerm::Gwdegree { decay } => out.push(PreparedTerm::Gwdegree(DecayLut::new(*decay))),
+            ErgmTerm::Edges => out.push(PreparedTerm::Edges)?,
+            ErgmTerm::Mutual => out.push(PreparedTerm::Mutual)?,
+            ErgmTerm::TwoStar => out.push(PreparedTerm::TwoStar)?,
+            ErgmTerm::OutStar2 => out.push(PreparedTerm::OutStar2)?,
+            ErgmTerm::InStar2 => out.push(PreparedTerm::InStar2)?,
+            ErgmTerm::TwoPath => out.push(PreparedTerm::TwoPath)?,
+            ErgmTerm::Triangles => out.push(PreparedTerm::Triangles)?,
+            ErgmTerm::CyclicTriads => out.push(PreparedTerm::CyclicTriads)?,
+            ErgmTerm::Gwdegree { decay } => {
+                out.push(PreparedTerm::Gwdegree(DecayLut::new(ws, *decay)?))?
+            }
             ErgmTerm::Gwesp { decay } => {
                 needs_gwesp = true;
-                out.push(PreparedTerm::Gwesp(DecayLut::new(*decay)));
+                out.push(PreparedTerm::Gwesp(DecayLut::new(ws, *decay)?))?;
             }
             ErgmTerm::NodeMatch { values, .. } => {
                 let cats = if let Some(v) = values {
@@ -131,19 +133,19 @@ pub(super) fn prepare_terms(
                         "nodematch term requires either explicit `values` or populated `graph.node_types`".into(),
                     ));
                 };
-                out.push(PreparedTerm::NodeMatch(cats));
+                out.push(PreparedTerm::NodeMatch(cats))?;
             }
             ErgmTerm::NodeCov { values, .. } => {
-                out.push(PreparedTerm::NodeCov(copy_covariate(ws, values)?));
+                out.push(PreparedTerm::NodeCov(copy_covariate(ws, values)?))?;
             }
             ErgmTerm::NodeOutCov { values, .. } => {
-                out.push(PreparedTerm::NodeOutCov(copy_covariate(ws, values)?));
+                out.push(PreparedTerm::NodeOutCov(copy_covariate(ws, values)?))?;
             }
             ErgmTerm::NodeInCov { values, .. } => {
-                out.push(PreparedTerm::NodeInCov(copy_covariate(ws, values)?));
+                out.push(PreparedTerm::NodeInCov(copy_covariate(ws, values)?))?;
             }
             ErgmTerm::AbsDiff { values, .. } => {
-                out.push(PreparedTerm::AbsDiff(copy_covariate(ws, values)?));
+                out.push(PreparedTerm::AbsDiff(copy_covariate(ws, values)?))?;
             }
         }
     }

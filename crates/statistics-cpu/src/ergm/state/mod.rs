@@ -207,11 +207,14 @@ impl DynamicErgmGraph {
     }
 
     /// Evaluate full sufficient statistics $g(y)$ from scratch (used at chain start).
-    pub(super) fn compute_full_stats(&self, terms: &[PreparedTerm]) -> Vec<f64> {
+    pub(super) fn compute_full_stats(
+        &self,
+        ws: &Workspace,
+        terms: &[PreparedTerm],
+    ) -> Result<WorkspaceBuffer<f64>> {
         let n = self.num_nodes;
-        terms
-            .iter()
-            .map(|term| match term {
+        ws.collect(terms.iter().map(|term| {
+            match term {
                 PreparedTerm::Edges => self.active_edges.len() as f64,
                 PreparedTerm::Mutual => self
                     .active_edges
@@ -338,8 +341,8 @@ impl DynamicErgmGraph {
                     .iter()
                     .map(|&(u, v)| (vals[u as usize] - vals[v as usize]).abs())
                     .sum(),
-            })
-            .collect()
+            }
+        }))
     }
 
     /// Exact change statistic $\Delta g(y)_{i,j} = g(y^+_{i,j}) - g(y^-_{i,j})$ on dynamic state.

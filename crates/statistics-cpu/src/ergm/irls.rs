@@ -4,17 +4,17 @@ use tg_core::{Result, Workspace};
 
 struct IrlsAccumulator {
     log_obj: f64,
-    grad: Vec<f64>,
-    hess: Vec<f64>,
+    grad: tg_core::WorkspaceBuffer<f64>,
+    hess: tg_core::WorkspaceBuffer<f64>,
 }
 
 impl IrlsAccumulator {
-    fn zeros(p: usize) -> Self {
-        Self {
+    fn zeros(ws: &Workspace, p: usize) -> Result<Self> {
+        Ok(Self {
             log_obj: 0.0,
-            grad: vec![0.0_f64; p],
-            hess: vec![0.0_f64; p * p],
-        }
+            grad: ws.alloc_filled(p, 0.0_f64)?,
+            hess: ws.alloc_filled(p * p, 0.0_f64)?,
+        })
     }
 
     #[inline]
@@ -60,8 +60,8 @@ impl IrlsAccumulator {
 }
 
 pub(super) struct MpleSolution {
-    pub(super) theta: Vec<f64>,
-    pub(super) hess: Vec<f64>,
+    pub(super) theta: tg_core::WorkspaceBuffer<f64>,
+    pub(super) hess: tg_core::WorkspaceBuffer<f64>,
     pub(super) iterations: u32,
     pub(super) converged: bool,
 }
@@ -87,16 +87,16 @@ pub(super) fn fit_irls(
         max_iters,
         tol,
     } = cfg;
-    let mut theta = vec![0.0_f64; p];
+    let mut theta = ws.alloc_filled(p, 0.0_f64)?;
     let mut converged = false;
     let mut iters_used = 0_u32;
     let eff_iters = max_iters.max(1);
-    let mut last_hess = vec![0.0_f64; p * p];
+    let mut last_hess = ws.alloc_filled(p * p, 0.0_f64)?;
 
     let eval_at = |th: &[f64]| -> Result<IrlsAccumulator> {
         let mut acc = design.try_fold(
             ws,
-            || IrlsAccumulator::zeros(p),
+            || IrlsAccumulator::zeros(ws, p),
             |local, d, row| {
                 let base_w = if d.is_edge { 1.0 } else { neg_weight };
                 let weight = match vertex_weights {
@@ -130,7 +130,8 @@ pub(super) fn fit_irls(
             break;
         }
 
-        let mut delta = solve_linear_f64(&cur_acc.hess, &cur_acc.grad, p, l2_penalty.max(1e-9));
+        let mut delta =
+            solve_linear_f64(ws, &cur_acc.hess, &cur_acc.grad, p, l2_penalty.max(1e-9))?;
         let max_step = delta.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
         if max_step > 5.0 {
             let scale = 5.0 / max_step;
@@ -141,7 +142,7 @@ pub(super) fn fit_irls(
 
         let mut alpha = 1.0_f64;
         let mut accepted_acc: Option<IrlsAccumulator> = None;
-        let mut next_theta = theta.clone();
+        let mut next_theta = ws.copy(&theta)?;
         for _bt in 0..12 {
             ws.check_cancelled()?;
             for k in 0..p {
