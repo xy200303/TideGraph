@@ -278,6 +278,26 @@ def test_pluggable_backend_registry_graphscope_bridge_and_single_process_workers
             g.pagerank(engine="py_inproc_gpu")
 
 
+def test_plugin_communities_compact_sparse_labels_in_first_seen_order() -> None:
+    class Communities:
+        supported_ops = ("louvain", "lpa")
+
+        def louvain(self, _graph: object, _resolution: float) -> tuple[list[int], float]:
+            return [900, 7, 900, 42], 0.25
+
+        def lpa(self, _graph: object, _max_iters: int) -> list[int]:
+            return [8, 8, 3, 8]
+
+    graph = tg.import_edges([(0, 1, 1.0), (2, 3, 1.0)], directed=False, num_nodes=4)
+    name = "test_community_labels"
+    owner = tg.register_backend(name, Communities())
+    try:
+        assert graph.louvain(engine=name) == ([0, 1, 0, 2], 0.25)
+        assert graph.lpa(engine=name) == ([0, 0, 1, 0], 2)
+    finally:
+        assert tg.unregister_backend(owner)
+
+
 def test_registration_owns_exactly_one_projection_generation() -> None:
     class Projector:
         supported_ops = ("degree_centrality",)

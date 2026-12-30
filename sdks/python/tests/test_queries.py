@@ -396,7 +396,7 @@ def test_mst_algorithm_is_independent_of_import_mode(tmp_path: Path) -> None:
         with tg.use_engine("cpu"):
             plan = g.explain_mst()
             assert plan["engine_source"] == "scope"
-            assert plan["contract_version"] == 2
+            assert plan["contract_version"] == 3
             report = tg.preflight_import(str(path), directed=True, target_op="mst")
             assert report["target_op"]["algorithm"] == plan["algorithm"]
             assert report["execution_verdict"] == "fits"

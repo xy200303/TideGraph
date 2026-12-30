@@ -21,7 +21,7 @@ def test_decoded_block_reuse_and_limits(tmp_path: Path) -> None:
         result.clear()
         report = disk.bfs_batches(0, accept, chunk_cache_limit_bytes=limit, engine="cpu")
         assert result == mem.bfs(0)
-        assert report["plan"]["contract_version"] == 3
+        assert report["plan"]["contract_version"] == 4
         assert report["plan"]["edge_page_entries"] is None
         assert report["work"]["edges_scanned"] == 4
         assert report["work"]["pages_read"] == reads

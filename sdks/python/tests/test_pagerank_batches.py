@@ -87,7 +87,7 @@ def test_weighted_split_row_without_scratch(tmp_path: Path) -> None:
         host_limit_bytes=800, scratch_limit_bytes=0,
     )
     plan, work = report["plan"], report["work"]
-    assert plan["contract_version"] == 2
+    assert plan["contract_version"] == 3
     assert plan["edge_page_entries"] == 32 and plan["scratch_bytes"] == 0
     assert work["edge_pages_read"] == 32 and work["weights_read_ahead"] == 992
     assert work["edges_scanned"] == 1024 and work["chunks_read"] == 1

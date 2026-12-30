@@ -423,7 +423,7 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
                     "plugin louvain column length mismatch".into(),
                 ));
             }
-            let num_communities = tg::compact_labels_inplace(&mut labels);
+            let num_communities = tg::compact_labels_inplace(&g.workspace(), &mut labels)?;
             Ok(CommunityResult {
                 labels: into_exact_buffer(output, g.num_nodes(), labels)?,
                 num_communities,
@@ -447,7 +447,7 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
                     "plugin lpa column length mismatch".into(),
                 ));
             }
-            let num_communities = tg::compact_labels_inplace(&mut labels);
+            let num_communities = tg::compact_labels_inplace(&g.workspace(), &mut labels)?;
             Ok(CommunityResult {
                 labels: into_exact_buffer(output, g.num_nodes(), labels)?,
                 num_communities,
