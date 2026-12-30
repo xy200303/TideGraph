@@ -10,11 +10,18 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const PAGE_NODES: usize = 1024;
+
+mod table;
+pub use table::SearchMap;
+mod cache;
+pub use cache::PipelineCache;
 mod blocks;
 mod csr;
 mod dynamic;
 mod growth;
 mod priority;
+mod queue;
+pub use queue::Queue;
 mod pull;
 pub use blocks::{BlockCounters, BlockIo, BlockStore, Pinned, SpillBlock};
 pub use dynamic::{Workspace, WorkspaceBuffer, WorkspaceLease};
@@ -23,6 +30,7 @@ pub use pull::PullWorkspace;
 mod rows;
 pub use rows::WorkspaceRows;
 mod scalar;
+pub mod staging;
 pub use scalar::PageValue;
 #[cfg(test)]
 const PAGE_BYTES: usize = u32::PAGE_BYTES;

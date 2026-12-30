@@ -10,7 +10,10 @@ use crate::{
 };
 use std::{
     ops::{Deref, DerefMut},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 fn overflow() -> Error {
@@ -26,14 +29,34 @@ fn overflow() -> Error {
 pub struct Workspace {
     budget: Arc<ResourceBudget>,
     cancellation: CancellationToken,
+    counter: Option<Arc<AtomicUsize>>,
+}
+
+impl crate::CsrGraph {
+    pub fn workspace(&self) -> Workspace {
+        Workspace::new(self.resource_budget())
+    }
+}
+
+impl crate::DiskGraphCatalog {
+    pub fn workspace(&self) -> Workspace {
+        Workspace::new(self.resource_budget())
+    }
 }
 
 impl Workspace {
+    /// Standalone builders use the process worker. Mounted graphs supply
+    /// their own workspace so a worker's limits are preserved.
+    pub fn local() -> Self {
+        Self::new(crate::process_budget())
+    }
+
     /// Bind a dynamic workspace to `budget` with an uncancelled default token.
     pub fn new(budget: &Arc<ResourceBudget>) -> Self {
         Self {
             budget: Arc::clone(budget),
             cancellation: CancellationToken::default(),
+            counter: None,
         }
     }
 
@@ -45,7 +68,23 @@ impl Workspace {
         Self {
             budget: Arc::clone(budget),
             cancellation,
+            counter: None,
         }
+    }
+
+    /// Opt in for one call. Nested jobs have independent counters even if
+    /// they share a worker. Only capacity changes touch the counter.
+    pub fn observed(&self) -> Self {
+        Self {
+            counter: Some(Arc::new(AtomicUsize::new(0))),
+            ..self.clone()
+        }
+    }
+
+    pub fn capacity_growths(&self) -> usize {
+        self.counter
+            .as_ref()
+            .map_or(0, |n| n.load(Ordering::Relaxed))
     }
 
     /// Check whether the owning task has been cancelled.
@@ -67,6 +106,7 @@ impl Workspace {
             values: Vec::new(),
             quota: self.budget.reserve(&[])?,
             growths: 0,
+            counter: self.counter.clone(),
         })
     }
 
@@ -86,6 +126,38 @@ impl Workspace {
             buf.values.resize(next, value);
         }
         Ok(buf)
+    }
+
+    /// Prefer exact-size iterators. Unknown lengths use the normal growth policy.
+    pub fn collect<T>(&self, items: impl IntoIterator<Item = T>) -> Result<WorkspaceBuffer<T>> {
+        let iter = items.into_iter();
+        let mut out = self.with_capacity(iter.size_hint().0)?;
+        for item in iter {
+            out.push(item)?;
+        }
+        Ok(out)
+    }
+
+    /// Indexed Rayon producers report an exact length. Rayon writes directly
+    /// into the preallocated slots, preserving input order and the capacity grant.
+    pub fn parallel<T: Send>(
+        &self,
+        iter: impl rayon::iter::IndexedParallelIterator<Item = T>,
+    ) -> Result<WorkspaceBuffer<T>> {
+        let mut out = self.with_capacity(iter.len())?;
+        iter.collect_into_vec(&mut out.values);
+        Ok(out)
+    }
+
+    pub fn copy<T: Copy>(&self, source: &[T]) -> Result<WorkspaceBuffer<T>> {
+        let mut out = self.with_capacity(source.len())?;
+        out.extend_from_slice(source)?;
+        Ok(out)
+    }
+
+    pub fn deque<T>(&self, capacity: usize) -> Result<super::Queue<T>> {
+        self.check_cancelled()?;
+        super::Queue::new(&self.budget, capacity)
     }
 
     /// Create a budget-tracked [`PriorityQueue`] bound to the same shared worker budget.
@@ -119,6 +191,13 @@ impl Workspace {
         Ok(Some(buf))
     }
 
+    fn lease(&self, quota: Reservation) -> WorkspaceLease {
+        WorkspaceLease {
+            quota,
+            counter: self.counter.clone(),
+        }
+    }
+
     /// Acquire a scoped host-byte reservation for bounded decode or I/O windows without
     /// allocating a duplicate scratch `Vec`.
     pub fn lease_bytes(&self, bytes: usize) -> Result<WorkspaceLease> {
@@ -126,7 +205,7 @@ impl Workspace {
         let quota = self
             .budget
             .reserve_measured(&[(Resource::Host, bytes)], Headroom::measure_host)?;
-        Ok(WorkspaceLease { quota })
+        Ok(self.lease(quota))
     }
 
     /// Try to acquire a scoped host-byte reservation using only currently available spare headroom,
@@ -135,7 +214,7 @@ impl Workspace {
         self.cancellation.check()?;
         let mut quota = self.budget.reserve(&[])?;
         match quota.grow_spare(&[(Resource::Host, bytes)], Headroom::measure_host) {
-            Ok(()) => Ok(Some(WorkspaceLease { quota })),
+            Ok(()) => Ok(Some(self.lease(quota))),
             Err(Error::BudgetExceeded { .. }) => Ok(None),
             Err(err) => Err(err),
         }
@@ -147,9 +226,37 @@ impl Workspace {
 #[derive(Debug)]
 pub struct WorkspaceLease {
     pub(super) quota: Reservation,
+    counter: Option<Arc<AtomicUsize>>,
+}
+
+impl From<Reservation> for WorkspaceLease {
+    fn from(quota: Reservation) -> Self {
+        Self {
+            quota,
+            counter: None,
+        }
+    }
 }
 
 impl WorkspaceLease {
+    /// Split a group locally. No further shared admission or probing.
+    pub fn buffer<T>(&mut self, capacity: usize) -> Result<WorkspaceBuffer<T>> {
+        self.try_buffer(capacity)?
+            .ok_or_else(|| Error::Runtime("workspace allocation failed".into()))
+    }
+
+    pub fn filled<T: Copy>(&mut self, len: usize, value: T) -> Result<WorkspaceBuffer<T>> {
+        let mut buf = self.buffer(len)?;
+        buf.values.resize(len, value);
+        Ok(buf)
+    }
+
+    pub fn init<T>(&mut self, len: usize, init: impl FnMut() -> T) -> Result<WorkspaceBuffer<T>> {
+        let mut buf = self.buffer(len)?;
+        buf.values.resize_with(len, init);
+        Ok(buf)
+    }
+
     /// Carve a typed buffer from an already admitted group. Allocation refusal
     /// leaves the lease untouched, so an optional group can be dropped as a unit.
     pub fn try_buffer<T>(&mut self, capacity: usize) -> Result<Option<WorkspaceBuffer<T>>> {
@@ -176,7 +283,13 @@ impl WorkspaceLease {
         } else {
             self.quota.split(Resource::Host, actual)?
         };
+        if actual != 0
+            && let Some(n) = &self.counter
+        {
+            n.fetch_add(1, Ordering::Relaxed);
+        }
         Ok(Some(WorkspaceBuffer {
+            counter: self.counter.clone(),
             values,
             quota,
             growths: usize::from(actual > 0),
@@ -196,6 +309,7 @@ pub struct WorkspaceBuffer<T> {
     values: Vec<T>,
     quota: Reservation,
     growths: usize,
+    counter: Option<Arc<AtomicUsize>>,
 }
 
 impl<T> WorkspaceBuffer<T> {
@@ -247,6 +361,35 @@ impl<T> WorkspaceBuffer<T> {
         &mut self.values
     }
 
+    #[inline]
+    pub fn pop(&mut self) -> Option<T> {
+        self.values.pop()
+    }
+
+    pub fn retain(&mut self, keep: impl FnMut(&T) -> bool) {
+        self.values.retain(keep);
+    }
+
+    pub fn dedup(&mut self)
+    where
+        T: PartialEq,
+    {
+        self.values.dedup();
+    }
+
+    pub fn swap_remove(&mut self, index: usize) -> T {
+        self.values.swap_remove(index)
+    }
+
+    pub fn drain(&mut self) -> std::vec::Drain<'_, T> {
+        self.values.drain(..)
+    }
+
+    /// Consume the buffer at an API boundary whose caller owns the returned column.
+    pub fn into_column(self) -> Vec<T> {
+        self.values
+    }
+
     /// Clear all elements while retaining allocated heap capacity and its host reservation.
     #[inline]
     pub fn clear(&mut self) {
@@ -274,7 +417,7 @@ impl<T> WorkspaceBuffer<T> {
     #[inline]
     pub fn push(&mut self, value: T) -> Result<()> {
         if self.values.len() == self.values.capacity() {
-            self.reserve_internal(1, true)?;
+            self.grow(1, true)?;
         }
         self.values.push(value);
         Ok(())
@@ -322,10 +465,17 @@ impl<T> WorkspaceBuffer<T> {
         Ok(())
     }
 
+    #[inline]
     fn reserve_internal(&mut self, additional: usize, geometric: bool) -> Result<()> {
         if additional <= self.spare_capacity() {
             return Ok(());
         }
+        self.grow(additional, geometric)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn grow(&mut self, additional: usize, geometric: bool) -> Result<()> {
         let width = size_of::<T>();
         if width == 0 {
             self.values
@@ -371,6 +521,9 @@ impl<T> WorkspaceBuffer<T> {
             },
         )?;
         self.growths += 1;
+        if let Some(n) = &self.counter {
+            n.fetch_add(1, Ordering::Relaxed);
+        }
         Ok(())
     }
 }
@@ -399,6 +552,22 @@ impl<T: Copy> WorkspaceBuffer<T> {
     }
 }
 
+impl<'a, T> IntoIterator for &'a WorkspaceBuffer<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.values.iter()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a mut WorkspaceBuffer<T> {
+    type Item = &'a mut T;
+    type IntoIter = std::slice::IterMut<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.values.iter_mut()
+    }
+}
+
 impl<T> Deref for WorkspaceBuffer<T> {
     type Target = [T];
 
@@ -423,6 +592,65 @@ mod tests {
         Barrier,
         atomic::{AtomicUsize, Ordering},
     };
+
+    #[test]
+    fn empty_capacity_skips_probe_and_grouped_buffers_transfer_once() -> Result<()> {
+        use crate::Resource::Host;
+        let budget = ResourceBudget::new("group", [(Host, 50)]);
+        let empty = budget.reserve_measured(&[(Host, 0)], || -> [(Resource, usize); 0] {
+            panic!("empty probe")
+        })?;
+        drop(empty);
+        let ws = Workspace::new(&budget).observed();
+        let mut group = ws.lease_bytes(40)?;
+        let mut first = group.filled(4, 7_u32)?;
+        let second = group.init(3, || 9_u64)?;
+        assert_eq!(group.reserved_bytes(), 0);
+        assert!(group.buffer::<u8>(1).is_err());
+        assert_eq!(ws.capacity_growths(), 2);
+        first.clear();
+        first.extend_from_slice(&[1, 2, 3, 4])?;
+        assert_eq!(ws.capacity_growths(), 2);
+        assert_eq!(budget.usage(Host)?.peak_bytes, 40);
+        drop((second, group));
+        let result = first.into_result()?;
+        assert_eq!(budget.usage(Host)?.reserved_bytes, 16);
+        assert_eq!(&*result, &[1, 2, 3, 4]);
+        drop(result);
+        assert_eq!(budget.usage(Host)?.reserved_bytes, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn deque_and_set_keep_data_after_denial() -> Result<()> {
+        use crate::Resource::Host;
+        let budget = ResourceBudget::new("bounded", [(Host, 4096)]);
+        let ws = Workspace::new(&budget);
+        let mut queue = ws.deque::<u32>(2)?;
+        queue.push_back(3)?;
+        queue.push_front(2)?;
+        let mut set = ws.set::<u32>(3)?;
+        for n in 0..3 {
+            assert!(set.mark(n)?);
+        }
+        let held = budget.usage(Host)?.reserved_bytes;
+        let other = ws.lease_bytes(4096 * 4 / 5 - held)?;
+        assert!(!set.mark(1)?);
+        assert!(matches!(set.mark(3), Err(Error::BudgetExceeded { .. })));
+        assert!(matches!(
+            queue.push_back(8),
+            Err(Error::BudgetExceeded { .. })
+        ));
+        assert_eq!(queue.pop_front(), Some(2));
+        assert_eq!(queue.pop_back(), Some(3));
+        assert_eq!(set.len(), 3);
+        drop(other);
+        assert_eq!(budget.usage(Host)?.reserved_bytes, held);
+        assert!(set.mark(3)?);
+        drop((queue, set));
+        assert_eq!(budget.usage(Host)?.reserved_bytes, 0);
+        Ok(())
+    }
 
     #[test]
     fn two_4096_stages_handoff_release_regrant_and_zero_on_drop() -> Result<()> {
