@@ -11,7 +11,7 @@ pub fn compute_astar_cpu<H>(
     source: u32,
     target: u32,
     mut heuristic: H,
-) -> Result<Option<(f32, Vec<u32>)>>
+) -> Result<Option<(f32, tg_core::ResultBuffer<u32>)>>
 where
     H: FnMut(u32) -> f32,
 {
@@ -23,7 +23,7 @@ where
         )));
     }
     if source == target {
-        return Ok(Some((0.0, vec![source])));
+        return Ok(Some((0.0, ws.alloc_filled(1, source)?.into_result()?)));
     }
 
     let mut g_score = ws.alloc_filled(n, f32::INFINITY)?;
@@ -47,18 +47,26 @@ where
         }
         if u_u32 == target {
             let total_cost = g_score[u];
-            let mut path = ws.buffer::<u32>()?;
+            // The frontier and distances are dead. Count parents before allocating
+            // so an exact-size path needs no growth or compaction at publication.
+            drop((g_score, closed, heap));
+            let mut len = 1usize;
             let mut cur = target;
-            while cur != u32::MAX {
+            while cur != source {
+                cur = parent[cur as usize];
+                len += 1;
+            }
+            let mut path = ws.with_capacity::<u32>(len)?;
+            cur = target;
+            loop {
                 path.push(cur)?;
                 if cur == source {
                     break;
                 }
                 cur = parent[cur as usize];
             }
-            drop((g_score, parent, closed, heap));
             path.reverse();
-            return Ok(Some((total_cost, path.into_result()?.into_vec())));
+            return Ok(Some((total_cost, path.into_result()?)));
         }
         closed[u] = 1;
 
