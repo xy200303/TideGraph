@@ -23,24 +23,7 @@ pub struct KCoreStreamWork<'a> {
     pub seen: &'a mut [u32],
 }
 
-/// Pre-allocated workspace for synchronous weighted Label Propagation over a resident CSR.
-/// `current` starts initialized to `0..N as u32`, `next` has length `N`, and `row_buffers`
-/// provides one pre-reserved voting scratch vector per Rayon chunk of `chunk_width` rows.
-pub struct LpaCsrWork<'a> {
-    pub current: &'a mut [u32],
-    pub next: &'a mut [u32],
-    pub chunk_width: usize,
-    pub row_buffers: &'a mut [Vec<(u32, f32)>],
-}
-
-/// Pre-allocated workspace for out-of-core streaming weighted Label Propagation.
-/// `current` starts initialized to `0..N as u32`, `next` has length `N`, and `row_buffer`
-/// is pre-reserved to `rows.max_row()` incident entries.
-pub struct LpaStreamWork<'a> {
-    pub current: &'a mut [u32],
-    pub next: &'a mut [u32],
-    pub row_buffer: &'a mut Vec<(u32, f32)>,
-}
+pub type Labels = Result<(tg_core::ResultBuffer<u32>, usize)>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -71,8 +54,8 @@ impl Kind {
 pub enum Entry {
     KCoreCsr(fn(&CsrGraph, Option<&IncomingCscIndex>, KCoreCsrWork<'_>) -> Result<()>),
     KCoreStream(fn(&mut Rows<'_>, KCoreStreamWork<'_>) -> Result<()>),
-    LpaCsr(fn(&CsrGraph, Option<&IncomingCscIndex>, u32, LpaCsrWork<'_>) -> usize),
-    LpaStream(fn(&mut Rows<'_>, bool, u32, LpaStreamWork<'_>) -> Result<usize>),
+    LpaCsr(fn(&CsrGraph, Option<&IncomingCscIndex>, u32, &Workspace) -> Labels),
+    LpaStream(fn(&mut Rows<'_>, bool, u32, &Workspace) -> Labels),
     TrianglesCsr(fn(&Dag, &[AtomicU64], &mut [[u64; 64]])),
     TrianglesStream(fn() -> Box<dyn Intersection>),
 }

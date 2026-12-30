@@ -49,7 +49,10 @@ impl Kind {
     fn projection(self, directed: bool) -> fn(usize, &mut Vec<(u32, f32)>) {
         match self {
             Self::Core => simple,
-            Self::Labels if directed => |_, row| tg_backend::symmetric::max_by_neighbor(row),
+            Self::Labels if directed => |_, row| {
+                let n = tg_backend::symmetric::max_by_neighbor(row);
+                row.truncate(n);
+            },
             Self::Labels => |_, _| {},
         }
     }
