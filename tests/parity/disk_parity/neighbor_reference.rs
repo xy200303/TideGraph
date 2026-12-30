@@ -325,9 +325,9 @@ fn k_core_route_does_not_double_reserve_delegated_output() -> Result<()> {
             }
         }
 
-        fn k_core(&self, g: &GraphView<'_>) -> Result<Vec<u32>> {
+        fn k_core(&self, g: &GraphView<'_>) -> Result<tg::ResultBuffer<u32>> {
             let n = g.num_nodes();
-            let _output = g.resource_budget().reserve_output::<u32>(n)?;
+            let mut output = g.resource_budget().reserve_output::<u32>(n)?;
             if self.fail {
                 return Err(Error::Runtime("injected plugin failure".into()));
             }
@@ -336,7 +336,12 @@ fn k_core_route_does_not_double_reserve_delegated_output() -> Result<()> {
             } else {
                 n
             };
-            Ok(vec![1; len])
+            let mut values = Vec::new();
+            values
+                .try_reserve_exact(len)
+                .map_err(|e| Error::Runtime(e.to_string()))?;
+            values.resize(len, 1);
+            output.take_buffer(values)
         }
     }
 
@@ -367,6 +372,7 @@ fn k_core_route_does_not_double_reserve_delegated_output() -> Result<()> {
     let direct = owner.k_core(&view)?;
     assert_eq!(direct.len(), n);
     assert!(direct.iter().all(|&c| c == 1));
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base + out_bytes);
     drop(direct);
     assert_eq!(budget.usage(Host)?.reserved_bytes, base);
 
@@ -374,6 +380,7 @@ fn k_core_route_does_not_double_reserve_delegated_output() -> Result<()> {
         let routed = g.k_core_on(cluster.engine())?;
         assert_eq!(routed.len(), n);
         assert!(routed.iter().all(|&c| c == 1));
+        assert_eq!(budget.usage(Host)?.reserved_bytes, base + out_bytes);
         drop(routed);
         assert_eq!(budget.usage(Host)?.reserved_bytes, base);
     }
@@ -461,9 +468,160 @@ fn k_core_route_does_not_double_reserve_delegated_output() -> Result<()> {
         Graph::from_csr(hub_csr.retain_import_quota(hub_budget.reserve(&[(Host, hub_base)])?)?);
     let got_hub = hub_g.k_core_on(cluster.engine())?;
     assert_eq!(got_hub, expected_hub);
+    assert_eq!(
+        hub_budget.usage(Host)?.reserved_bytes,
+        hub_base + hub_out_bytes
+    );
     drop(got_hub);
     assert_eq!(hub_budget.usage(Host)?.reserved_bytes, hub_base);
     drop(hub_g);
     assert_eq!(hub_budget.usage(Host)?.reserved_bytes, 0);
+    Ok(())
+}
+
+#[test]
+fn k_core_and_lpa_results_retain_quota_across_backends_drop_orders_and_arrow() -> Result<()> {
+    use tg::{
+        CatalogSource, CsrGraph, Graph, GraphSource, LoadMode, Resource::Host, ResourceBudget,
+    };
+
+    let n = 1024usize;
+    let edges: Vec<_> = (1..n as u32).map(|i| (i - 1, i, 1.0)).collect();
+    let col_bytes = n * size_of::<u32>();
+    assert_eq!(col_bytes, 4096);
+
+    let cluster =
+        tg::register_inproc_cluster_with_engine(2, Some("community_lifetime_check"), Engine::Cpu)?;
+
+    // 1. Resident CSR: test simultaneous hold (`8,192 B`), budget competition while live,
+    // both drop orders, Leiden/Louvain hold, early `into_iter` drop, `into_vec` detach,
+    // drop-graph-first, and Arrow slice last-reference release.
+    let csr = CsrGraph::from_edges(Some(n), &edges, false)?;
+    let base = csr.estimated_heap_bytes();
+    let budget = ResourceBudget::new("community_lifetime_mem", [(Host, 8 << 20)]);
+    let g = Graph::from_csr(csr.retain_import_quota(budget.reserve(&[(Host, base)])?)?);
+    let set_free = |free: usize| budget.set_limit(Host, Some(((base + free) * 5).div_ceil(4)));
+
+    let mut engines = vec![Engine::Cpu, cluster.engine()];
+    if tg::has_wgpu_backend() {
+        budget.set_limit(tg::Resource::Device(0), Some(8 << 20))?;
+        // Warm GPU cache once so cached topology baseline is stable before checking output deltas.
+        drop(g.k_core_on(Engine::GpuWgpu)?);
+        drop(g.lpa_on(3, Engine::GpuWgpu)?);
+        engines.push(Engine::GpuWgpu);
+    }
+
+    for eng in &engines {
+        set_free(4 << 20)?;
+        let baseline = budget.usage(Host)?.reserved_bytes;
+
+        // Order A: drop k_core first, then lpa.
+        let k = g.k_core_on(eng.clone())?;
+        let l = g.lpa_on(3, eng.clone())?;
+        assert_eq!(budget.usage(Host)?.reserved_bytes - baseline, 2 * col_bytes);
+        // Shrink ceiling to exact held bytes (`baseline + 8,192 B`): another job cannot claim 1 B.
+        budget.set_limit(Host, Some(((baseline + 2 * col_bytes) * 5).div_ceil(4)))?;
+        assert!(budget.reserve(&[(Host, 1)]).is_err());
+        drop(k);
+        assert_eq!(budget.usage(Host)?.reserved_bytes - baseline, col_bytes);
+        assert!(budget.reserve(&[(Host, col_bytes)]).is_ok());
+        drop(l);
+        assert_eq!(budget.usage(Host)?.reserved_bytes, baseline);
+
+        // Order B: drop lpa first, then k_core.
+        set_free(4 << 20)?;
+        let k = g.k_core_on(eng.clone())?;
+        let l = g.lpa_on(3, eng.clone())?;
+        assert_eq!(budget.usage(Host)?.reserved_bytes - baseline, 2 * col_bytes);
+        drop(l);
+        assert_eq!(budget.usage(Host)?.reserved_bytes - baseline, col_bytes);
+        drop(k);
+        assert_eq!(budget.usage(Host)?.reserved_bytes, baseline);
+    }
+    g.clear_gpu_cache();
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base);
+
+    // Leiden and Louvain outputs also retain their `4,096 B` label reservation while live.
+    set_free(4 << 20)?;
+    let lei = g.leiden_on(1.0, tg::QualityObjective::Modularity, Engine::Cpu)?;
+    let lou = g.louvain_on(1.0, Engine::Cpu)?;
+    assert_eq!(budget.usage(Host)?.reserved_bytes - base, 2 * col_bytes);
+    drop(lou);
+    assert_eq!(budget.usage(Host)?.reserved_bytes - base, col_bytes);
+    drop(lei);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base);
+
+    // Early iterator termination keeps the entire 4,096 B charged until the iterator drops.
+    let mut iter = g.k_core_on(Engine::Cpu)?.into_iter();
+    assert_eq!(iter.next(), Some(1));
+    assert_eq!(budget.usage(Host)?.reserved_bytes - base, col_bytes);
+    drop(iter);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base);
+
+    // Explicit `into_vec` releases TG's reservation immediately while keeping caller elements.
+    let detached = g.k_core_on(Engine::Cpu)?.into_vec();
+    assert_eq!(budget.usage(Host)?.reserved_bytes, base);
+    assert_eq!(detached.len(), n);
+
+    // Drop source Graph FIRST while K-core (as sliced Arrow array) and LPA remain live.
+    let k_arrow = g.k_core_on(Engine::Cpu)?.into_arrow();
+    let k_slice = k_arrow.slice(32, 128);
+    drop(k_arrow);
+    let l_live = g.lpa_on(3, Engine::Cpu)?;
+    drop(g);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, 2 * col_bytes);
+    assert_eq!(k_slice.len(), 128);
+    assert_eq!(l_live.labels.len(), n);
+    drop(l_live);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, col_bytes);
+    drop(k_slice);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, 0);
+
+    // 2. On-demand DiskScanned catalog across CPU, distributed, and (when present) physical wgpu.
+    let root = tg_core::artifact::staging_dir(&std::env::temp_dir())?;
+    let prefix = root.join("lifetime_disk");
+    tg::import_edges(Some(n), &edges, false)?.export_ipc(&prefix)?;
+    let disk_budget = ResourceBudget::new(
+        "community_lifetime_disk",
+        [(Host, 8 << 20), (tg::Resource::Device(0), 8 << 20)],
+    );
+    let g_disk = tg::ExecutionPlanner::new(disk_budget.clone()).import(
+        GraphSource::Catalog(CatalogSource::Ipc {
+            prefix: &prefix,
+            chunk_nodes: 256,
+        }),
+        LoadMode::Lazy,
+        &Default::default(),
+    )?;
+    let disk_base = disk_budget.usage(Host)?.reserved_bytes;
+
+    let mut disk_engines = vec![Engine::Cpu, cluster.engine()];
+    if tg::has_wgpu_backend() {
+        disk_engines.push(Engine::GpuWgpu);
+    }
+    for eng in &disk_engines {
+        let k = g_disk.k_core_on(eng.clone())?;
+        let l = g_disk.lpa_on(3, eng.clone())?;
+        assert_eq!(
+            disk_budget.usage(Host)?.reserved_bytes - disk_base,
+            2 * col_bytes
+        );
+        drop(k);
+        assert_eq!(
+            disk_budget.usage(Host)?.reserved_bytes - disk_base,
+            col_bytes
+        );
+        drop(l);
+        assert_eq!(disk_budget.usage(Host)?.reserved_bytes, disk_base);
+    }
+    let k_outlive = g_disk.k_core_on(Engine::Cpu)?;
+    let l_outlive = g_disk.lpa_on(3, Engine::Cpu)?;
+    drop(g_disk);
+    assert_eq!(disk_budget.usage(Host)?.reserved_bytes, 2 * col_bytes);
+    drop(l_outlive);
+    assert_eq!(disk_budget.usage(Host)?.reserved_bytes, col_bytes);
+    drop(k_outlive);
+    assert_eq!(disk_budget.usage(Host)?.reserved_bytes, 0);
+    std::fs::remove_dir_all(root)?;
     Ok(())
 }

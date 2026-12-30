@@ -27,6 +27,8 @@ impl<T> Default for ResultBuffer<T> {
 }
 
 impl<T> ResultBuffer<T> {
+    /// Detach the underlying `Vec<T>` as caller-managed memory and release TideGraph's
+    /// `ResourceBudget` host reservation immediately without copying elements.
     pub fn into_vec(self) -> Vec<T> {
         self.values
     }

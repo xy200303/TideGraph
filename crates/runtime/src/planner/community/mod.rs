@@ -84,12 +84,18 @@ impl Graph {
         let (owner, kernel) =
             crate::global_registry().resolve_community(&engine, AnalyticsOp::Lpa, kind, &view)?;
         let Some(kernel) = kernel else {
-            return owner.lpa(&view, max_iters);
+            let out = owner.lpa(&view, max_iters)?;
+            if out.labels.len() != view.num_nodes() {
+                return Err(Error::InvalidArgument(
+                    "lpa backend returned the wrong node count".into(),
+                ));
+            }
+            return Ok(out);
         };
         let n = view.num_nodes();
         if n == 0 {
             return Ok(CommunityResult {
-                labels: Vec::new(),
+                labels: ResultBuffer::default(),
                 num_communities: 0,
                 modularity: 0.0,
             });
@@ -108,7 +114,7 @@ impl Graph {
                         graph.resource_budget().reserve_output::<u8>(pair_bytes)?,
                     )
                 };
-                let _output_quota = quota.split(Resource::Host, col_bytes)?;
+                let output_quota = quota.split(Resource::Host, col_bytes)?;
                 let (mut current, mut next) = initial(n)?;
                 let groups = {
                     let width = n.div_ceil(rayon::current_num_threads().max(1));
@@ -152,12 +158,13 @@ impl Graph {
                 drop(incoming);
                 drop(next);
                 drop(quota);
-                score_csr(graph, current, groups)
+                let labels = output_quota.into_buffer(current)?;
+                score_csr(graph, labels, groups)
             }
             Entry::LpaStream(run) => {
                 let disk = view.as_catalog().ok_or_else(mismatch)?;
                 let budget = disk.resource_budget();
-                let _output_quota = budget.reserve_output::<u32>(n)?;
+                let output_quota = budget.reserve_output::<u32>(n)?;
                 let _next_quota = budget.reserve_output::<u32>(n)?;
                 let (mut current, mut next) = initial(n)?;
                 let groups = {
@@ -178,19 +185,20 @@ impl Graph {
                 };
                 drop(next);
                 drop(_next_quota);
-                score_disk(disk, current, groups)
+                let labels = output_quota.into_buffer(current)?;
+                score_disk(disk, labels, groups)
             }
             _ => Err(mismatch()),
         }
     }
 
     /// Batagelj-Zaversnik $O(N + |E|)$ K-Core decomposition.
-    pub fn k_core(&self) -> Result<Vec<u32>> {
+    pub fn k_core(&self) -> Result<ResultBuffer<u32>> {
         self.k_core_on(resolve_engine(None)?)
     }
 
     /// K-Core decomposition with explicit [`Engine`].
-    pub fn k_core_on(&self, engine: Engine) -> Result<Vec<u32>> {
+    pub fn k_core_on(&self, engine: Engine) -> Result<ResultBuffer<u32>> {
         let view = self.view()?;
         let kind = if view.as_catalog().is_some() {
             Kind::KCoreStream
@@ -210,7 +218,7 @@ impl Graph {
             return Ok(out);
         };
         if n == 0 {
-            return Ok(Vec::new());
+            return Ok(ResultBuffer::default());
         }
         let cancel = CancellationToken::default();
         match kernel.entry {
@@ -224,7 +232,7 @@ impl Graph {
                     .and_then(|v| v.checked_add(1))
                     .ok_or_else(overflow)?;
                 let bytes = words.checked_mul(size_of::<u32>()).ok_or_else(overflow)?;
-                let (incoming, _quota) = if graph.directed {
+                let (incoming, mut quota) = if graph.directed {
                     let (csc, q) = graph.incoming_csc_with_workspace(bytes)?;
                     (Some(csc), q)
                 } else {
@@ -242,12 +250,14 @@ impl Graph {
                         buckets: &mut buckets,
                     },
                 )?;
-                Ok(degrees)
+                let out = quota.take_buffer(degrees)?;
+                drop((incoming, seen, buckets, quota));
+                Ok(out)
             }
             Entry::KCoreStream(run) => {
                 let disk = view.as_catalog().ok_or_else(mismatch)?;
                 let state_bytes = n.checked_mul(2 * size_of::<u32>()).ok_or_else(overflow)?;
-                let _state = disk.resource_budget().reserve_output::<u8>(state_bytes)?;
+                let mut state = disk.resource_budget().reserve_output::<u8>(state_bytes)?;
                 let mut rows = Rows::new(disk)?;
                 let mut core = filled(n, u32::MAX, &cancel)?;
                 let mut seen = filled(n, u32::MAX, &cancel)?;
@@ -258,7 +268,9 @@ impl Graph {
                         seen: &mut seen,
                     },
                 )?;
-                Ok(core)
+                let out = state.take_buffer(core)?;
+                drop((rows, seen, state));
+                Ok(out)
             }
             _ => Err(mismatch()),
         }

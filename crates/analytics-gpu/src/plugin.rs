@@ -225,7 +225,7 @@ impl AnalyticsPlugin for WgpuAnalyticsPlugin {
         )
     }
 
-    fn k_core(&self, g: &GraphView<'_>) -> Result<Vec<u32>> {
+    fn k_core(&self, g: &GraphView<'_>) -> Result<tg_core::ResultBuffer<u32>> {
         g.dispatch(
             |frag| neighbors::resident::k_core_gpu_wgpu(g.cache, &frag.csr),
             neighbors::stream::k_core_ooc_gpu_wgpu,

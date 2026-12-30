@@ -133,6 +133,22 @@ fn tiny_budget_rejects_cleanly_and_triangle_columns_release_independently() -> R
 
     // Raise the limit so execution succeeds, then verify independent column release.
     budget.set_limit(Resource::Host, Some(4 << 20))?;
+    let u32_bytes = n * size_of::<u32>();
+    let with_csc = csr_bytes + g.as_csr()?.incoming_csc_bytes()?;
+    let kc_col = g.k_core_on(Engine::Cpu)?;
+    let lpa_res = g.lpa_on(8, Engine::Cpu)?;
+    assert_eq!(
+        budget.usage(Resource::Host)?.reserved_bytes,
+        with_csc + 2 * u32_bytes
+    );
+    drop(kc_col);
+    assert_eq!(
+        budget.usage(Resource::Host)?.reserved_bytes,
+        with_csc + u32_bytes
+    );
+    drop(lpa_res);
+    assert_eq!(budget.usage(Resource::Host)?.reserved_bytes, with_csc);
+
     let tri = g.triangles_on(Engine::Cpu)?;
     let counts_col = tri.per_node_triangles;
     let cc_col = tri.local_clustering;

@@ -162,14 +162,23 @@ pub(crate) fn run_query_on_graph(
                         engine,
                     )
                     .map_err(tg_err_to_status)?;
-                let mut full_labels = vec![u32::MAX; g.num_nodes()];
+                let mut full_labels = g
+                    .resource_budget()
+                    .allocate_output::<u32>(g.num_nodes())
+                    .map_err(tg_err_to_status)?;
+                full_labels.fill(u32::MAX);
                 for (sub_idx, &orig_u) in allowed.iter().enumerate() {
                     full_labels[orig_u as usize] = sub_res.labels[sub_idx];
                 }
+                let tg_runtime::CommunityResult {
+                    num_communities,
+                    modularity,
+                    ..
+                } = sub_res;
                 tg_runtime::CommunityResult {
                     labels: full_labels,
-                    num_communities: sub_res.num_communities,
-                    modularity: sub_res.modularity,
+                    num_communities,
+                    modularity,
                 }
             } else {
                 g.leiden_on(
@@ -185,7 +194,7 @@ pub(crate) fn run_query_on_graph(
                 comm.num_communities.to_string(),
             );
             meta.insert("modularity".to_string(), comm.modularity.to_string());
-            build_u32_column_batch("community", &comm.labels, meta)
+            build_owned_column_batch(g, "community", Arc::new(comm.labels.into_arrow()), meta)
         }
         "louvain" => {
             let comm = if let Some(mask) = mask_opt {
@@ -193,14 +202,23 @@ pub(crate) fn run_query_on_graph(
                 let sub_res = sub
                     .louvain_on(ticket.resolution, engine)
                     .map_err(tg_err_to_status)?;
-                let mut full_labels = vec![u32::MAX; g.num_nodes()];
+                let mut full_labels = g
+                    .resource_budget()
+                    .allocate_output::<u32>(g.num_nodes())
+                    .map_err(tg_err_to_status)?;
+                full_labels.fill(u32::MAX);
                 for (sub_idx, &orig_u) in allowed.iter().enumerate() {
                     full_labels[orig_u as usize] = sub_res.labels[sub_idx];
                 }
+                let tg_runtime::CommunityResult {
+                    num_communities,
+                    modularity,
+                    ..
+                } = sub_res;
                 tg_runtime::CommunityResult {
                     labels: full_labels,
-                    num_communities: sub_res.num_communities,
-                    modularity: sub_res.modularity,
+                    num_communities,
+                    modularity,
                 }
             } else {
                 g.louvain_on(ticket.resolution, engine)
@@ -212,7 +230,7 @@ pub(crate) fn run_query_on_graph(
                 comm.num_communities.to_string(),
             );
             meta.insert("modularity".to_string(), comm.modularity.to_string());
-            build_u32_column_batch("community", &comm.labels, meta)
+            build_owned_column_batch(g, "community", Arc::new(comm.labels.into_arrow()), meta)
         }
         "wcc" | "scc" => {
             let components = |graph: &Graph| {
@@ -249,7 +267,11 @@ pub(crate) fn run_query_on_graph(
                 let (allowed, sub) = extract_masked_subgraph(g, mask)?;
                 let sub_cores = sub.k_core_on(engine).map_err(tg_err_to_status)?;
                 let mc = sub_cores.iter().copied().max().unwrap_or(0);
-                let mut full = vec![u32::MAX; g.num_nodes()];
+                let mut full = g
+                    .resource_budget()
+                    .allocate_output::<u32>(g.num_nodes())
+                    .map_err(tg_err_to_status)?;
+                full.fill(u32::MAX);
                 for (sub_idx, &orig_u) in allowed.iter().enumerate() {
                     full[orig_u as usize] = sub_cores[sub_idx];
                 }
@@ -261,7 +283,7 @@ pub(crate) fn run_query_on_graph(
             };
             let mut meta = HashMap::new();
             meta.insert("max_core".to_string(), max_core.to_string());
-            build_u32_column_batch("coreness", &cores, meta)
+            build_owned_column_batch(g, "coreness", Arc::new(cores.into_arrow()), meta)
         }
         "betweenness" | "betweenness_centrality" => {
             let k_opt = (ticket.k_samples > 0).then_some(ticket.k_samples);

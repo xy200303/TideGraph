@@ -328,7 +328,7 @@ fn main() -> tg::Result<()> {
     let opts = VizOpts::new()
         .with_title("TideGraph 技术生态星云图谱")
         .with_layout(&layout)
-        .with_communities(comm.labels)
+        .with_communities(comm.labels.into_vec())
         .with_node_scores(pr.scores.into_vec())
         .with_dark_mode(false);
 

@@ -4,7 +4,7 @@
 use super::{Columns, Kind, Topology, kernel::Workspace, memory};
 use crate::compute::buffer;
 use tg_backend::{CommunityResult, lpa, symmetric::Rows};
-use tg_core::{DiskGraphCatalog, Error, ExecutionWork, Result};
+use tg_core::{DiskGraphCatalog, Error, ExecutionWork, Result, ResultBuffer};
 use tg_kernels_gpu::wgpu::{WgpuSharedContext, shared_wgpu_context};
 use wgpu::BufferUsages as Usage;
 
@@ -234,24 +234,25 @@ fn iterate(
     Ok(())
 }
 
-pub(crate) fn k_core_ooc_gpu_wgpu(catalog: &DiskGraphCatalog) -> Result<Vec<u32>> {
+pub(crate) fn k_core_ooc_gpu_wgpu(catalog: &DiskGraphCatalog) -> Result<ResultBuffer<u32>> {
     let n = catalog.num_nodes;
-    let _output = catalog.resource_budget().reserve_output::<u32>(n)?;
+    let output = catalog.resource_budget().reserve_output::<u32>(n)?;
     let _next = catalog.resource_budget().reserve_output::<u32>(n)?;
     let mut current = tg_backend::symmetric::column(n, 0)?;
     let mut next = tg_backend::symmetric::column(n, 0)?;
     iterate(catalog, Kind::Core, u32::MAX, &mut current, &mut next)?;
-    Ok(current)
+    drop((next, _next));
+    output.into_buffer(current)
 }
 
 pub(crate) fn lpa_ooc_gpu_wgpu(catalog: &DiskGraphCatalog, rounds: u32) -> Result<CommunityResult> {
     let n = catalog.num_nodes;
-    let _output = catalog.resource_budget().reserve_output::<u32>(n)?;
+    let output = catalog.resource_budget().reserve_output::<u32>(n)?;
     let grant = catalog.resource_budget().reserve_output::<u32>(n)?;
     let (mut current, mut next) = lpa::initial(n)?;
     iterate(catalog, Kind::Labels, rounds, &mut current, &mut next)?;
     let groups = lpa::compact(&mut current, &mut next);
     drop(next);
     drop(grant);
-    lpa::score_disk(catalog, current, groups)
+    lpa::score_disk(catalog, output.into_buffer(current)?, groups)
 }

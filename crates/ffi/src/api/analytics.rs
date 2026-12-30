@@ -161,7 +161,7 @@ pub unsafe extern "C" fn tg_graph_leiden(
             tg_runtime::QualityObjective::Modularity,
             resolve_c_engine(engine)?,
         )?;
-        let labels_column = columns::retain(g.resource_budget(), res.labels)?;
+        let labels_column = res.labels.into_column()?;
         unsafe {
             labels_column.publish(out_labels, out_labels_schema);
             *out_num_communities = res.num_communities;
@@ -195,7 +195,7 @@ pub unsafe extern "C" fn tg_graph_louvain(
         }
         let g = unsafe { &(*graph).inner };
         let res = g.louvain_on(resolution, resolve_c_engine(engine)?)?;
-        let labels_column = columns::retain(g.resource_budget(), res.labels)?;
+        let labels_column = res.labels.into_column()?;
         unsafe {
             labels_column.publish(out_labels, out_labels_schema);
             *out_num_communities = res.num_communities;
@@ -227,7 +227,7 @@ pub unsafe extern "C" fn tg_graph_lpa(
         }
         let g = unsafe { &(*graph).inner };
         let res = g.lpa_on(max_iters, resolve_c_engine(engine)?)?;
-        let labels_column = columns::retain(g.resource_budget(), res.labels)?;
+        let labels_column = res.labels.into_column()?;
         unsafe {
             labels_column.publish(out_labels, out_labels_schema);
             *out_num_communities = res.num_communities;
@@ -252,7 +252,7 @@ pub unsafe extern "C" fn tg_graph_k_core(
         }
         let g = unsafe { &(*graph).inner };
         let cores = g.k_core_on(resolve_c_engine(engine)?)?;
-        let cores_column = columns::retain(g.resource_budget(), cores)?;
+        let cores_column = cores.into_column()?;
         unsafe {
             cores_column.publish(out_cores, out_cores_schema);
         }

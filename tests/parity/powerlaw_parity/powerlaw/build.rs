@@ -515,7 +515,7 @@ fn dynamic_delta_overlay_temporal_window_and_arrow_properties_parity() {
                 .with_max_nodes(48)
                 .with_max_edges(120)
                 .with_layout(&layout)
-                .with_communities(comm_res.labels.clone()),
+                .with_communities(comm_res.labels.into_vec()),
         )
         .unwrap();
     assert!(html_sampled.contains("@cosmos.gl/graph@3.6.2"));

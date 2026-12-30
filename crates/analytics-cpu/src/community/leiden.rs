@@ -2,7 +2,7 @@
 
 use rayon::prelude::*;
 use tg_backend::{CommunityResult, QualityObjective, compact_labels_inplace};
-use tg_core::{CsrGraph, Error, Result};
+use tg_core::{CsrGraph, Error, Result, ResultBuffer};
 
 // ============================================================================
 // 1. LEIDEN (MODULARITY & CPM) AND LOUVAIN (`*_cpu_rayon`)
@@ -13,6 +13,7 @@ pub fn compute_leiden_cpu_rayon(
     graph: &CsrGraph,
     resolution: f32,
     max_levels: usize,
+    labels: ResultBuffer<u32>,
 ) -> Result<CommunityResult> {
     compute_multilevel_clustering(
         graph,
@@ -20,6 +21,7 @@ pub fn compute_leiden_cpu_rayon(
         max_levels,
         QualityObjective::Modularity,
         true,
+        labels,
     )
 }
 
@@ -29,8 +31,9 @@ pub fn compute_leiden_with_objective_cpu_rayon(
     resolution: f32,
     max_levels: usize,
     objective: QualityObjective,
+    labels: ResultBuffer<u32>,
 ) -> Result<CommunityResult> {
-    compute_multilevel_clustering(graph, resolution, max_levels, objective, true)
+    compute_multilevel_clustering(graph, resolution, max_levels, objective, true, labels)
 }
 
 /// Fast multi-level Louvain community detection (`*_cpu_rayon`, omits connected-subcommunity split pass).
@@ -38,6 +41,7 @@ pub fn compute_louvain_cpu_rayon(
     graph: &CsrGraph,
     resolution: f32,
     max_levels: usize,
+    labels: ResultBuffer<u32>,
 ) -> Result<CommunityResult> {
     compute_multilevel_clustering(
         graph,
@@ -45,6 +49,7 @@ pub fn compute_louvain_cpu_rayon(
         max_levels,
         QualityObjective::Modularity,
         false,
+        labels,
     )
 }
 
@@ -54,6 +59,7 @@ fn compute_multilevel_clustering(
     max_levels: usize,
     objective: QualityObjective,
     refine_connected: bool,
+    mut fine_to_cur: ResultBuffer<u32>,
 ) -> Result<CommunityResult> {
     if resolution <= 0.0 || !resolution.is_finite() {
         return Err(Error::InvalidArgument(
@@ -61,25 +67,32 @@ fn compute_multilevel_clustering(
         ));
     }
     let n = graph.num_nodes;
+    if fine_to_cur.len() != n {
+        return Err(Error::InvalidArgument(
+            "community output buffer length does not match graph node count".into(),
+        ));
+    }
     if n == 0 {
         return Ok(CommunityResult {
-            labels: Vec::new(),
+            labels: fine_to_cur,
             num_communities: 0,
             modularity: 0.0,
         });
+    }
+    for (i, slot) in fine_to_cur.iter_mut().enumerate() {
+        *slot = i as u32;
     }
 
     let base_sym = SymGraph::from_csr(graph);
     if base_sym.total_edge_weight <= 0.0 {
         return Ok(CommunityResult {
-            labels: (0..n as u32).collect(),
+            labels: fine_to_cur,
             num_communities: n,
             modularity: 0.0,
         });
     }
 
     let gamma = resolution as f64;
-    let mut fine_to_cur: Vec<u32> = (0..n as u32).collect();
     let mut cur_graph = base_sym.clone();
 
     for _level in 0..max_levels.max(1) {

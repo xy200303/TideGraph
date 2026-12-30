@@ -44,7 +44,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         num_edges: g.num_edges(),
         num_communities: communities.num_communities,
         modularity: communities.modularity,
-        labels: communities.labels,
+        labels: communities.labels.into_vec(),
         pagerank: pr.scores.into_vec(),
     };
     println!("{}", serde_json::to_string(&fig)?);
