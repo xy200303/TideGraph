@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::time::Instant;
+use tg_bench::profiler::{TimingStat, measure_runs};
 
 use petgraph::algo::{
     dijkstra as pg_dijkstra, ford_fulkerson, min_spanning_tree, tarjan_scc, toposort as pg_toposort,
@@ -32,20 +32,6 @@ fn next_u64(state: &mut u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)
-}
-
-fn median_ms<T, F: FnMut() -> T>(warmup: usize, runs: usize, mut f: F) -> f64 {
-    for _ in 0..warmup {
-        std::hint::black_box(f());
-    }
-    let mut times = Vec::with_capacity(runs);
-    for _ in 0..runs {
-        let t0 = Instant::now();
-        std::hint::black_box(f());
-        times.push(t0.elapsed().as_secs_f64() * 1000.0);
-    }
-    times.sort_by(|a, b| a.total_cmp(b));
-    times[times.len() / 2]
 }
 
 fn gen_scale_free_simple(n: usize, m_attach: usize, seed: u64) -> Vec<(u32, u32, f32)> {
@@ -133,22 +119,17 @@ fn build_digraph(n: usize, edges: &[(u32, u32, f32)]) -> DiGraph<(), f32> {
     g
 }
 
-fn print_row(op: &str, dataset: &str, tg_ms: f64, base_name: &str, base_ms: f64) {
-    let speedup = base_ms / tg_ms.max(1e-6);
-    println!(
-        "| {:<24} | {:<24} | {:>10.3} ms | {:<18} {:>10.3} ms | {:>7.2}x |",
-        op, dataset, tg_ms, base_name, base_ms, speedup
-    );
+fn print_row(op: &str, dataset: &str, tg: TimingStat, base_name: &str, baseline: TimingStat) {
+    let comparable = base_name != "rustworkx::k_walk*";
+    let row = serde_json::json!({
+        "operator": op, "graph": dataset, "tidegraph": tg, "baseline": base_name,
+        "comparison": baseline, "comparable": comparable,
+    });
+    println!("{row}");
 }
 
 fn main() -> Result<()> {
-    println!("TideGraph Native CSR vs rustworkx-core 0.18 / petgraph 0.8 (Same-Process Release)");
-    println!(
-        "| {:<24} | {:<24} | {:>13} | {:<32} | {:>8} |",
-        "Operator", "Graph (N, |E|)", "TideGraph CSR", "Baseline (rustworkx / petgraph)", "Speedup"
-    );
-    println!("| :--- | :--- | ---: | ---: | ---: |");
-
+    tg::set_engine(tg::Engine::Cpu);
     // 1. Scale-free 100K nodes, ~400K undirected edges (800K directed arcs)
     let n_100k = 100_000_usize;
     let edges_100k = gen_scale_free_simple(n_100k, 4, 0x100_0001);
@@ -157,10 +138,14 @@ fn main() -> Result<()> {
     let ds_100k = format!("BA ({n_100k}, {})", edges_100k.len());
 
     // SSSP / Dijkstra
-    let tg_sssp = median_ms(1, 5, || tg_un_100k.sssp(0, 0.0));
-    let pg_sssp = median_ms(1, 5, || {
-        pg_dijkstra(&pg_un_100k, NodeIndex::new(0), None, |e| *e.weight())
-    });
+    let tg_sssp = measure_runs(1, 5, "tg_sssp", || tg_un_100k.sssp(0, 0.0))?.0;
+    let pg_sssp = measure_runs(1, 5, "pg_sssp", || {
+        Ok(pg_dijkstra(&pg_un_100k, NodeIndex::new(0), None, |e| {
+            *e.weight()
+        }))
+    })?
+    .0;
+
     print_row(
         "sssp (Dijkstra/Delta)",
         &ds_100k,
@@ -171,16 +156,20 @@ fn main() -> Result<()> {
 
     // A* point-to-point
     let target_100k = (n_100k - 1) as u32;
-    let tg_astar = median_ms(1, 5, || tg_un_100k.astar(0, target_100k));
-    let rx_astar_ms = median_ms(1, 5, || {
-        rx_astar(
-            &pg_un_100k,
-            NodeIndex::new(0),
-            |v| Ok::<bool, Infallible>(v.index() as u32 == target_100k),
-            |e| Ok::<f64, Infallible>(*e.weight() as f64),
-            |_| Ok::<f64, Infallible>(0.0),
-        )
-    });
+    let tg_astar = measure_runs(1, 5, "tg_astar", || tg_un_100k.astar(0, target_100k))?.0;
+    let rx_astar_ms = measure_runs(1, 5, "rx_astar_ms", || {
+        Ok({
+            rx_astar(
+                &pg_un_100k,
+                NodeIndex::new(0),
+                |v| Ok::<bool, Infallible>(v.index() as u32 == target_100k),
+                |e| Ok::<f64, Infallible>(*e.weight() as f64),
+                |_| Ok::<f64, Infallible>(0.0),
+            )
+        })
+    })?
+    .0;
+
     print_row(
         "astar (point-to-point)",
         &ds_100k,
@@ -190,8 +179,8 @@ fn main() -> Result<()> {
     );
 
     // K-Core
-    let tg_kcore = median_ms(1, 5, || tg_un_100k.k_core());
-    let rx_kcore = median_ms(1, 5, || core_number(&pg_un_100k));
+    let tg_kcore = measure_runs(1, 5, "tg_kcore", || tg_un_100k.k_core())?.0;
+    let rx_kcore = measure_runs(1, 5, "rx_kcore", || Ok(core_number(&pg_un_100k)))?.0;
     print_row(
         "k_core",
         &ds_100k,
@@ -201,8 +190,8 @@ fn main() -> Result<()> {
     );
 
     // Articulation Points & Bridges
-    let tg_ap = median_ms(1, 5, || tg_un_100k.articulation_points());
-    let rx_ap = median_ms(1, 5, || articulation_points(&pg_un_100k, None));
+    let tg_ap = measure_runs(1, 5, "tg_ap", || tg_un_100k.articulation_points())?.0;
+    let rx_ap = measure_runs(1, 5, "rx_ap", || Ok(articulation_points(&pg_un_100k, None)))?.0;
     print_row(
         "articulation_points",
         &ds_100k,
@@ -211,20 +200,22 @@ fn main() -> Result<()> {
         rx_ap,
     );
 
-    let tg_br = median_ms(1, 5, || tg_un_100k.bridges());
-    let rx_br = median_ms(1, 5, || bridges(&pg_un_100k));
+    let tg_br = measure_runs(1, 5, "tg_br", || tg_un_100k.bridges())?.0;
+    let rx_br = measure_runs(1, 5, "rx_br", || Ok(bridges(&pg_un_100k)))?.0;
     print_row("bridges", &ds_100k, tg_br, "rustworkx::bridges", rx_br);
 
     // MST
-    let tg_mst = median_ms(1, 5, || tg_un_100k.mst());
-    let pg_mst = median_ms(1, 5, || {
-        UnGraph::<(), f32>::from_elements(min_spanning_tree(&pg_un_100k)).edge_count()
-    });
+    let tg_mst = measure_runs(1, 5, "tg_mst", || tg_un_100k.mst())?.0;
+    let pg_mst = measure_runs(1, 5, "pg_mst", || {
+        Ok(UnGraph::<(), f32>::from_elements(min_spanning_tree(&pg_un_100k)).edge_count())
+    })?
+    .0;
+
     print_row("mst", &ds_100k, tg_mst, "petgraph::mst", pg_mst);
 
     // Greedy Coloring
-    let tg_col = median_ms(1, 5, || tg_un_100k.greedy_coloring());
-    let rx_col = median_ms(1, 5, || greedy_node_color(&pg_un_100k));
+    let tg_col = measure_runs(1, 5, "tg_col", || tg_un_100k.greedy_coloring())?.0;
+    let rx_col = measure_runs(1, 5, "rx_col", || Ok(greedy_node_color(&pg_un_100k)))?.0;
     print_row(
         "greedy_coloring",
         &ds_100k,
@@ -244,12 +235,16 @@ fn main() -> Result<()> {
         .map(|&t| NodeIndex::new(t as usize))
         .collect();
     let ds_50k = format!("BA ({n_50k}, {}, |T|=8)", edges_50k.len());
-    let tg_st = median_ms(1, 5, || tg_un_50k.steiner_tree(&terms_u32));
-    let rx_st = median_ms(1, 5, || {
-        rx_steiner_tree(&pg_un_50k, &terms_pg, |e| {
-            Ok::<f64, Infallible>(*e.weight() as f64)
+    let tg_st = measure_runs(1, 5, "tg_st", || tg_un_50k.steiner_tree(&terms_u32))?.0;
+    let rx_st = measure_runs(1, 5, "rx_st", || {
+        Ok({
+            rx_steiner_tree(&pg_un_50k, &terms_pg, |e| {
+                Ok::<f64, Infallible>(*e.weight() as f64)
+            })
         })
-    });
+    })?
+    .0;
+
     print_row(
         "steiner_tree (|T|=8)",
         &ds_50k,
@@ -264,18 +259,18 @@ fn main() -> Result<()> {
     let pg_dag_100k = build_digraph(n_100k, &dag_100k);
     let ds_dag = format!("DAG ({n_100k}, {})", dag_100k.len());
 
-    let tg_topo = median_ms(1, 5, || tg_dag_100k.toposort());
-    let pg_topo = median_ms(1, 5, || pg_toposort(&pg_dag_100k, None));
+    let tg_topo = measure_runs(1, 5, "tg_topo", || tg_dag_100k.toposort())?.0;
+    let pg_topo = measure_runs(1, 5, "pg_topo", || Ok(pg_toposort(&pg_dag_100k, None)))?.0;
     print_row("toposort", &ds_dag, tg_topo, "petgraph::toposort", pg_topo);
 
-    let tg_cyc = median_ms(1, 5, || tg_dag_100k.find_cycle(None));
-    let rx_cyc = median_ms(1, 5, || rx_find_cycle(&pg_dag_100k, None));
+    let tg_cyc = measure_runs(1, 5, "tg_cyc", || tg_dag_100k.find_cycle(None))?.0;
+    let rx_cyc = measure_runs(1, 5, "rx_cyc", || Ok(rx_find_cycle(&pg_dag_100k, None)))?.0;
     print_row("find_cycle", &ds_dag, tg_cyc, "rustworkx::cycle", rx_cyc);
 
     let tg_di_100k = tg::import_edges(Some(n_100k), &edges_100k, true)?;
     let pg_di_100k = build_digraph(n_100k, &edges_100k);
-    let tg_scc = median_ms(1, 5, || tg_di_100k.scc());
-    let pg_scc = median_ms(1, 5, || tarjan_scc(&pg_di_100k));
+    let tg_scc = measure_runs(1, 5, "tg_scc", || tg_di_100k.scc())?.0;
+    let pg_scc = measure_runs(1, 5, "pg_scc", || Ok(tarjan_scc(&pg_di_100k)))?.0;
     print_row("scc (Tarjan)", &ds_100k, tg_scc, "petgraph::tarjan", pg_scc);
 
     // Negative-weight DAG Bellman-Ford (20K nodes, 80K edges)
@@ -284,16 +279,21 @@ fn main() -> Result<()> {
     let tg_bf_20k = tg::import_edges(Some(n_20k), &dag_neg_20k, true)?;
     let pg_bf_20k = build_digraph(n_20k, &dag_neg_20k);
     let ds_bf = format!("NegDAG ({n_20k}, {})", dag_neg_20k.len());
-    let tg_bf = median_ms(1, 5, || tg_bf_20k.bellman_ford(0));
-    let rx_bf = median_ms(1, 5, || {
-        let out: std::result::Result<Option<DictMap<NodeIndex, f64>>, Infallible> = rx_bellman_ford(
-            &pg_bf_20k,
-            NodeIndex::new(0),
-            |e| Ok(*e.weight() as f64),
-            None,
-        );
-        out
-    });
+    let tg_bf = measure_runs(1, 5, "tg_bf", || tg_bf_20k.bellman_ford(0))?.0;
+    let rx_bf = measure_runs(1, 5, "rx_bf", || {
+        Ok({
+            let out: std::result::Result<Option<DictMap<NodeIndex, f64>>, Infallible> =
+                rx_bellman_ford(
+                    &pg_bf_20k,
+                    NodeIndex::new(0),
+                    |e| Ok(*e.weight() as f64),
+                    None,
+                );
+            out
+        })
+    })?
+    .0;
+
     print_row("bellman_ford", &ds_bf, tg_bf, "rustworkx::bellman", rx_bf);
 
     // 3. Exact All-Pairs Centrality (Betweenness & Closeness on 2,000-node BA graph)
@@ -303,8 +303,14 @@ fn main() -> Result<()> {
     let pg_un_2k = build_ungraph(n_2k, &edges_2k);
     let ds_2k = format!("BA ({n_2k}, {})", edges_2k.len());
 
-    let tg_bc = median_ms(1, 5, || tg_un_2k.betweenness_centrality(None, true));
-    let rx_bc = median_ms(1, 5, || betweenness_centrality(&pg_un_2k, false, true, 50));
+    let tg_bc = measure_runs(1, 5, "tg_bc", || {
+        tg_un_2k.betweenness_centrality(None, true)
+    })?
+    .0;
+    let rx_bc = measure_runs(1, 5, "rx_bc", || {
+        Ok(betweenness_centrality(&pg_un_2k, false, true, 50))
+    })?
+    .0;
     print_row(
         "betweenness (exact)",
         &ds_2k,
@@ -313,8 +319,11 @@ fn main() -> Result<()> {
         rx_bc,
     );
 
-    let tg_cc = median_ms(1, 5, || tg_un_2k.closeness_centrality(None));
-    let rx_cc = median_ms(1, 5, || closeness_centrality(&pg_un_2k, true, 50));
+    let tg_cc = measure_runs(1, 5, "tg_cc", || tg_un_2k.closeness_centrality(None))?.0;
+    let rx_cc = measure_runs(1, 5, "rx_cc", || {
+        Ok(closeness_centrality(&pg_un_2k, true, 50))
+    })?
+    .0;
     print_row(
         "closeness (exact)",
         &ds_2k,
@@ -326,17 +335,24 @@ fn main() -> Result<()> {
     // 4. Yen's K-Shortest Loopless Paths (K=5 on 100K BA graph & 2K BA graph)
     // Note: rustworkx::k_shortest_path computes only the scalar length of the k-th walk (allowing cycles)
     // whereas TideGraph computes all 1..=K loopless simple paths with full vertex sequences.
-    let tg_ksp_100k = median_ms(1, 5, || tg_un_100k.k_shortest_paths(0, target_100k, 5));
-    let rx_ksp_100k = median_ms(1, 5, || {
-        let out: std::result::Result<DictMap<NodeIndex, f64>, Infallible> = rx_k_shortest_path(
-            &pg_un_100k,
-            NodeIndex::new(0),
-            Some(NodeIndex::new(n_100k - 1)),
-            5,
-            |e| Ok(*e.weight() as f64),
-        );
-        out
-    });
+    let tg_ksp_100k = measure_runs(1, 5, "tg_ksp_100k", || {
+        tg_un_100k.k_shortest_paths(0, target_100k, 5)
+    })?
+    .0;
+    let rx_ksp_100k = measure_runs(1, 5, "rx_ksp_100k", || {
+        Ok({
+            let out: std::result::Result<DictMap<NodeIndex, f64>, Infallible> = rx_k_shortest_path(
+                &pg_un_100k,
+                NodeIndex::new(0),
+                Some(NodeIndex::new(n_100k - 1)),
+                5,
+                |e| Ok(*e.weight() as f64),
+            );
+            out
+        })
+    })?
+    .0;
+
     print_row(
         "k_shortest_paths (K=5)",
         &ds_100k,
@@ -346,10 +362,15 @@ fn main() -> Result<()> {
     );
 
     // 5. Dinic Max-Flow + Min-Cut vs petgraph::ford_fulkerson (100K DAG)
-    let tg_mf = median_ms(1, 5, || tg_dag_100k.max_flow(0, (n_100k - 1) as u32));
-    let pg_mf = median_ms(1, 5, || {
-        ford_fulkerson(&pg_dag_100k, NodeIndex::new(0), NodeIndex::new(n_100k - 1)).0
-    });
+    let tg_mf = measure_runs(1, 5, "tg_mf", || {
+        tg_dag_100k.max_flow(0, (n_100k - 1) as u32)
+    })?
+    .0;
+    let pg_mf = measure_runs(1, 5, "pg_mf", || {
+        Ok(ford_fulkerson(&pg_dag_100k, NodeIndex::new(0), NodeIndex::new(n_100k - 1)).0)
+    })?
+    .0;
+
     print_row(
         "max_flow (Dinic+MinCut)",
         &ds_dag,
@@ -359,20 +380,22 @@ fn main() -> Result<()> {
     );
 
     // 6. K-Truss & Link Prediction (TideGraph native CSR; not implemented in rustworkx-core / petgraph)
-    let tg_ktruss = median_ms(1, 5, || tg_un_100k.k_truss());
+    let tg_ktruss = measure_runs(1, 5, "tg_ktruss", || tg_un_100k.k_truss())?.0;
     println!(
-        "| {:<24} | {:<24} | {:>10.3} ms | {:<32} | {:>8} |",
-        "k_truss (edge peeling)", ds_100k, tg_ktruss, "(not in rustworkx / petgraph)", "native"
+        "{}",
+        serde_json::json!({"operator": "k_truss (edge peeling)", "graph": ds_100k, "tidegraph": tg_ktruss, "comparable": false})
     );
     let pairs_100k: Vec<(u32, u32)> = (0..100_000_u32)
         .map(|i| (i, (i * 7 + 13) % 100_000))
         .collect();
-    let tg_lp = median_ms(1, 5, || {
+    let tg_lp = measure_runs(1, 5, "tg_lp", || {
         tg_un_100k.link_prediction(&pairs_100k, tg::LinkPredictionMetric::AdamicAdar)
-    });
+    })?
+    .0;
+
     println!(
-        "| {:<24} | {:<24} | {:>10.3} ms | {:<32} | {:>8} |",
-        "link_prediction (100K)", ds_100k, tg_lp, "(not in rustworkx / petgraph)", "native"
+        "{}",
+        serde_json::json!({"operator": "link_prediction (100K)", "graph": ds_100k, "tidegraph": tg_lp, "comparable": false})
     );
 
     // 7. Edmonds Blossom Maximum-Weight Matching (N = 400 non-bipartite BA graph)
@@ -381,15 +404,19 @@ fn main() -> Result<()> {
     let tg_un_400 = tg::import_edges(Some(n_400), &edges_400, false)?;
     let pg_un_400 = build_ungraph(n_400, &edges_400);
     let ds_400 = format!("BA ({n_400}, {})", edges_400.len());
-    let tg_mwm = median_ms(1, 5, || tg_un_400.max_weight_matching(true));
-    let rx_mwm = median_ms(1, 5, || {
-        max_weight_matching(
-            &pg_un_400,
-            true,
-            |e| Ok::<i128, Infallible>(*e.weight() as i128),
-            false,
-        )
-    });
+    let tg_mwm = measure_runs(1, 5, "tg_mwm", || tg_un_400.max_weight_matching(true))?.0;
+    let rx_mwm = measure_runs(1, 5, "rx_mwm", || {
+        Ok({
+            max_weight_matching(
+                &pg_un_400,
+                true,
+                |e| Ok::<i128, Infallible>(*e.weight() as i128),
+                false,
+            )
+        })
+    })?
+    .0;
+
     print_row(
         "max_weight_matching",
         &ds_400,

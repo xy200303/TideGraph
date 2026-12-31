@@ -42,6 +42,8 @@ pub fn eval_mvcc_concurrent_stress(tmp_dir: &std::path::Path) -> tg::Result<Mvcc
     base_edges.push((0, 49_999, 1.0, 1, 90_000));
     let base_csr = tg::CsrGraph::from_typed_edges(Some(50_000), &base_edges, None, true)?;
     let base_e_count = base_csr.num_edges();
+    // A snapshot has a timestamp for every edge, including the initial batch.
+    let base_csr = base_csr.with_timestamps_ms(Some(vec![1_700_000_000; base_e_count]))?;
 
     let mgr = SpaceManager::new(tmp_dir.join("mvcc_bench_cache"), None, 8, 60_000);
     mgr.mount_space("stress_space", base_csr, 100, None, None)?;
@@ -128,17 +130,7 @@ pub fn eval_mvcc_concurrent_stress(tmp_dir: &std::path::Path) -> tg::Result<Mvcc
         total_violations += v;
     }
     if all_lat.is_empty() {
-        let t0 = Instant::now();
-        let snap = space.load();
-        let _ = tg::context_subgraph_snapshot(
-            &snap,
-            &ContextSubgraphOpts {
-                anchors: vec![(0, 1.0)],
-                max_nodes: 16,
-                ..ContextSubgraphOpts::default()
-            },
-        );
-        all_lat.push(t0.elapsed().as_secs_f64() * 1.0e6);
+        return Err(Error::Runtime("no concurrent MVCC reads recorded".into()));
     }
     all_lat.sort_by(|a, b| a.total_cmp(b));
     let n_reads = all_lat.len();

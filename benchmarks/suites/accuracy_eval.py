@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import json
 import platform
-import shutil
+import os
+import random
 import sys
 import time
 from pathlib import Path
@@ -30,7 +31,7 @@ import sklearn
 from scipy.stats import kendalltau, spearmanr
 from sklearn.metrics import adjusted_rand_score, normalized_mutual_info_score
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(os.getenv("TG_BENCH_WORKDIR", Path(__file__).resolve().parents[2]))
 WORKSPACE = ROOT / "benchmarks" / "results" / "_acc_workspace"
 RUST_JSON = WORKSPACE / "rust_accuracy_outputs.json"
 OUT_JSON = ROOT / "benchmarks" / "results" / "latest_accuracy_results.json"
@@ -815,6 +816,7 @@ def evaluate_sbm_suite(trials: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def main() -> None:
+    ig.set_random_number_generator(random.Random(60811))
     if not RUST_JSON.exists():
         raise FileNotFoundError(
             f"Missing {RUST_JSON}; run `cargo run --manifest-path benchmarks/Cargo.toml --release --locked --example accuracy_eval --features gpu` first."
@@ -857,11 +859,6 @@ def main() -> None:
     with OUT_JSON.open("w", encoding="utf-8") as f:
         json.dump(final_report, f, indent=2)
     print(f"[accuracy_eval.py] Wrote empirical accuracy results to {OUT_JSON}")
-
-    # Remove temporary exchange workspace to conserve disk space:
-    shutil.rmtree(WORKSPACE, ignore_errors=True)
-    print(f"[accuracy_eval.py] Cleaned temporary workspace {WORKSPACE}")
-
 
 if __name__ == "__main__":
     main()

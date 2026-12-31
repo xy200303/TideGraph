@@ -25,6 +25,20 @@ struct RustBenchmarkReport {
     w6_distributed_track: serde_json::Value,
 }
 
+fn directory_bytes(root: &std::path::Path) -> Result<u64> {
+    let mut bytes = 0;
+    for item in fs::read_dir(root)? {
+        let item = item?;
+        let ty = item.file_type()?;
+        if ty.is_dir() {
+            bytes += directory_bytes(&item.path())?;
+        } else if ty.is_file() {
+            bytes += item.metadata()?.len();
+        }
+    }
+    Ok(bytes)
+}
+
 pub fn run() -> Result<()> {
     let out_dir = std::env::args()
         .nth(1)
@@ -34,7 +48,7 @@ pub fn run() -> Result<()> {
 
     let gpu_ok = tg::has_gpu_backend();
     println!(
-        "=== TideGraph v0.4.0 Track-by-Track Benchmark Suite (CPU / GPU / Distributed) ===\n\
+        "=== TideGraph Track-by-Track Benchmark Suite (CPU / GPU / Distributed) ===\n\
          Workspace: {} | Physical GPU backend available: {}",
         out_dir.display(),
         gpu_ok
@@ -92,10 +106,13 @@ pub fn run() -> Result<()> {
     let (tg_ipc_stat, _) = measure_runs(1, 5, "64B-aligned Arrow IPC mmap import", || {
         tg::import_ipc(&ipc_prefix, tg::DEFAULT_IPC_CHUNK_NODES, tg::LoadMode::Full)
     })?;
-    let (tg_scan_stat, g_scanned_100k) =
-        measure_runs(1, 5, "<1 MB lazy DiskGraphCatalog mount", || {
-            tg::import_graphar(&graphar_dir, tg::LoadMode::Lazy)
-        })?;
+    let host = || g_dir_100k.resource_budget().usage(tg::Resource::Host);
+    let before = host()?.reserved_bytes;
+    let (tg_scan_stat, g_scanned_100k) = measure_runs(1, 5, "lazy GraphAr mount", || {
+        tg::import_graphar(&graphar_dir, tg::LoadMode::Lazy)
+    })?;
+
+    let mount_bytes = host()?.reserved_bytes.saturating_sub(before);
 
     // Native Rust `petgraph` construction from memory edge slice & CSV
     let (pg_mem_stat, pg_dir_100k) = measure_runs(1, 5, "petgraph::DiGraph from edges", || {
@@ -125,17 +142,12 @@ pub fn run() -> Result<()> {
         + csr_raw.weights.len() * 4
         + csr_raw.degrees.len() * 4) as f64)
         / (1024.0 * 1024.0);
-    // petgraph Node<()>: 8 bytes (first_edge Out/In) * N; Edge<f32>: (weight 4 + next_edge 8 + node 8 = 20..24B) * E
-    let pg_ram_est_mb = ((100_000 * 8 + edges_100k.len() * 24) as f64) / (1024.0 * 1024.0);
+    let pg_ram_est_mb = (std::mem::size_of_val(pg_dir_100k.raw_nodes())
+        + std::mem::size_of_val(pg_dir_100k.raw_edges())) as f64
+        / (1024.0 * 1024.0);
 
     let csv_bytes = fs::metadata(&csv_100k)?.len();
-    let mut graphar_bytes = 0_u64;
-    for entry in fs::read_dir(&graphar_dir)? {
-        let entry = entry?;
-        if entry.path().is_file() {
-            graphar_bytes += entry.metadata()?.len();
-        }
-    }
+    let graphar_bytes = directory_bytes(&graphar_dir)?;
 
     let w1_ingestion_100k = serde_json::json!({
         "num_nodes": g_dir_100k.num_nodes(),
@@ -151,7 +163,7 @@ pub fn run() -> Result<()> {
         "tidegraph_scan_graphar_lazy": tg_scan_stat,
         "petgraph_from_edges_mem": pg_mem_stat,
         "tidegraph_csr_ram_mb": tg_csr_ram_mb,
-        "tidegraph_scan_catalog_ram_mb": 0.02,
+        "tidegraph_scan_reserved_bytes": mount_bytes,
         "petgraph_adj_ram_mb": pg_ram_est_mb,
     });
 

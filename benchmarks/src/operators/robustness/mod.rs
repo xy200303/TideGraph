@@ -52,9 +52,7 @@ pub fn run() -> tg::Result<()> {
     let tmp_dir = std::env::temp_dir().join(format!("tidegraph_robustness_eval_{tag}"));
     fs::create_dir_all(&tmp_dir)?;
 
-    println!(
-        "=== TideGraph v0.5.0 Adversarial Dirty-Data, Boundary & Pathological Topology Suite ==="
-    );
+    println!("=== TideGraph Adversarial Dirty-Data, Boundary & Pathological Topology Suite ===");
     println!(
         "Capabilities: gpu={}, flight={}, redb={}, object_store={}",
         tg::has_gpu_backend(),
@@ -80,9 +78,9 @@ pub fn run() -> tg::Result<()> {
 
     let (boundary_degeneracies, pathological_topologies, astar_grid_speedup) =
         run_boundary_and_pathological_suites(&tmp_dir, dist_engine)?;
-    // 4. v0.5.0 Online MVCC, Anti-Hub ContextSubgraph, Temporal CausalSubgraph & Roaring Selectivity
+    // 4. Online MVCC, Anti-Hub ContextSubgraph, Temporal CausalSubgraph & Roaring Selectivity
     println!(
-        "[4/4] Evaluating v0.5.0 ContextSubgraph, CausalSubgraph, SnapshotSpace MVCC & RoaringBitmap..."
+        "[4/4] Evaluating ContextSubgraph, CausalSubgraph, SnapshotSpace MVCC & RoaringBitmap..."
     );
     let context_subgraph_eval = eval_context_subgraph_blackhole()?;
     println!(

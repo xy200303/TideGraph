@@ -60,8 +60,6 @@ def main() -> None:
 
     labels = [r["operator"] for r in rows]
     speedups = [float(r["speedup"]) for r in rows]
-    tg_ms = [float(r["tidegraph_ms"]) for r in rows]
-    base_ms = [float(r["baseline_ms"]) for r in rows]
     colors = [TEAL if r["operator"] in new_ops else HERO for r in rows]
 
     fig, (ax1, ax2) = plt.subplots(
