@@ -185,23 +185,29 @@ impl RegistrySnapshot {
                 })?;
                 check(cuda, "cuda")
             }
-            Engine::GpuWgpu | Engine::Gpu => {
-                let cuda = local("cuda", BackendTier::LocalGpu);
-                if *engine == Engine::Gpu
-                    && let Some(entry) = cuda
-                {
-                    let attempt = check(entry, "gpu");
-                    if attempt.is_ok() || local("wgpu", BackendTier::LocalGpu).is_none() {
-                        return attempt;
-                    }
-                }
+            Engine::GpuWgpu => {
                 let wgpu = local("wgpu", BackendTier::LocalGpu).ok_or_else(|| {
                     Error::BackendNotAvailable {
-                        backend: engine.as_str().into(),
+                        backend: "wgpu".into(),
                         reason: "wgpu analytics plugin is not registered".into(),
                     }
                 })?;
-                check(wgpu, engine.as_str())
+                check(wgpu, "wgpu")
+            }
+            Engine::Gpu => {
+                let mut failure = None;
+                for key in self.gpu_candidates() {
+                    if let Some(entry) = local(key, BackendTier::LocalGpu) {
+                        match check(entry, "gpu") {
+                            Ok(bound) => return Ok(bound),
+                            Err(err) => failure = Some(err),
+                        }
+                    }
+                }
+                Err(failure.unwrap_or_else(|| Error::BackendNotAvailable {
+                    backend: "gpu".into(),
+                    reason: "no GPU analytics plugin is registered".into(),
+                }))
             }
             Engine::Named(name) => {
                 let entry =
@@ -216,7 +222,7 @@ impl RegistrySnapshot {
             }
             Engine::Auto => {
                 if backing == BackingKind::InMemory {
-                    for key in ["cuda", "wgpu"] {
+                    for key in self.gpu_candidates() {
                         if let Some(entry) = local(key, BackendTier::LocalGpu)
                             && let Some(plugin) = entry.plugins.analytics.as_ref()
                             && (num_edges >= AUTO_GPU_MIN_EDGES
@@ -225,6 +231,13 @@ impl RegistrySnapshot {
                         {
                             return Ok(bound);
                         }
+                    }
+                }
+                for key in self.extensions(BackendTier::LocalCpu) {
+                    if let Some(entry) = local(key, BackendTier::LocalCpu)
+                        && let Ok(bound) = check(entry, key)
+                    {
+                        return Ok(bound);
                     }
                 }
                 cpu("cpu")
@@ -316,23 +329,19 @@ impl RegistrySnapshot {
                 check_explicit(p, "wgpu")
             }
             Engine::Gpu => {
-                if let Some(cuda) = local_kernel("cuda", BackendTier::LocalGpu)
-                    && kernel_support(cuda.as_ref(), op).is_supported()
-                    && top_k <= cuda.max_top_k()
-                    && cuda.check_available().is_ok()
-                {
-                    return Ok(Arc::clone(cuda));
+                let mut failure = None;
+                for key in self.gpu_candidates() {
+                    if let Some(plugin) = local_kernel(key, BackendTier::LocalGpu) {
+                        match check_explicit(plugin, "gpu") {
+                            Ok(bound) => return Ok(bound),
+                            Err(err) => failure = Some(err),
+                        }
+                    }
                 }
-                if let Some(wgpu) = local_kernel("wgpu", BackendTier::LocalGpu) {
-                    return check_explicit(wgpu, "gpu");
-                }
-                if let Some(cuda) = local_kernel("cuda", BackendTier::LocalGpu) {
-                    return check_explicit(cuda, "gpu");
-                }
-                Err(Error::BackendNotAvailable {
+                Err(failure.unwrap_or_else(|| Error::BackendNotAvailable {
                     backend: "gpu".into(),
                     reason: "no GPU kernel plugin is registered".into(),
-                })
+                }))
             }
             Engine::Named(name) => {
                 let p = self.0.get(name.as_ref()).and_then(|entry|entry.plugins.kernel.as_ref()).ok_or_else(|| {
@@ -365,7 +374,7 @@ impl RegistrySnapshot {
                     KernelOp::CosineKnn => AUTO_GPU_MIN_COSINE_OPS,
                 };
                 if work_estimate >= min_work {
-                    for gpu_key in ["cuda", "wgpu"] {
+                    for gpu_key in self.gpu_candidates() {
                         if let Some(gp) = local_kernel(gpu_key, BackendTier::LocalGpu)
                             && kernel_support(gp.as_ref(), op).is_supported()
                             && top_k <= gp.max_top_k()
@@ -373,6 +382,13 @@ impl RegistrySnapshot {
                         {
                             return Ok(Arc::clone(gp));
                         }
+                    }
+                }
+                for key in self.extensions(BackendTier::LocalCpu) {
+                    if let Some(plugin) = local_kernel(key, BackendTier::LocalCpu)
+                        && let Ok(bound) = check_explicit(plugin, key)
+                    {
+                        return Ok(bound);
                     }
                 }
                 let cpu = local_kernel("cpu_simd", BackendTier::LocalCpu).ok_or_else(|| {

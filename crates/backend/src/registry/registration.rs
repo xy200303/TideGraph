@@ -127,6 +127,7 @@ pub(super) fn allocate_generation(counter: &AtomicU64) -> Result<u64> {
 pub(super) struct Entry {
     pub(super) generation: u64,
     pub(super) tier: BackendTier,
+    pub(super) auto: bool,
     pub(super) plugins: BackendPlugins,
     pub(super) implementations: Arc<[Implementation]>,
 }
@@ -139,6 +140,7 @@ impl Entry {
             .map_or_else(Arc::default, |p| Arc::from(p.implementations()));
         Self {
             tier,
+            auto: false,
             plugins,
             implementations,
             generation,
@@ -160,6 +162,20 @@ impl Entry {
 pub struct RegistrySnapshot(pub(super) Arc<BTreeMap<String, Entry>>);
 
 impl RegistrySnapshot {
+    /// Opt-in local extensions use stable name order. Built-in GPU engines
+    /// retain their priority. The built-in CPU remains the final default.
+    pub(super) fn extensions(&self, tier: BackendTier) -> impl Iterator<Item = &str> {
+        self.0.iter().filter_map(move |(name, entry)| {
+            (entry.auto && entry.tier == tier).then_some(name.as_str())
+        })
+    }
+
+    pub(super) fn gpu_candidates(&self) -> impl Iterator<Item = &str> {
+        ["cuda", "wgpu"]
+            .into_iter()
+            .chain(self.extensions(BackendTier::LocalGpu))
+    }
+
     /// Static descriptors for joint import planning. No device discovery or
     /// plugin callbacks. The slice belongs to this immutable registration.
     pub fn cpu_implementations(&self) -> Result<&[Implementation]> {
@@ -225,7 +241,13 @@ impl BackendRegistry {
     }
 
     pub fn register(&self, plugins: BackendPlugins) -> Result<BackendRegistration> {
-        self.publish(None, plugins)
+        self.publish(None, plugins, false)
+    }
+
+    /// Opt a local backend into cost-based routing. Named registration alone
+    /// never gives a plugin permission to run on unrelated calls.
+    pub fn register_local(&self, plugins: BackendPlugins) -> Result<BackendRegistration> {
+        self.publish(None, plugins, true)
     }
 
     /// Compare and replace. A stale owner cannot displace a newer installation.
@@ -234,15 +256,21 @@ impl BackendRegistry {
         owner: &BackendRegistration,
         plugins: BackendPlugins,
     ) -> Result<BackendRegistration> {
-        self.publish(Some(owner), plugins)
+        self.publish(Some(owner), plugins, false)
     }
 
     fn publish(
         &self,
         expected: Option<&BackendRegistration>,
         plugins: BackendPlugins,
+        auto: bool,
     ) -> Result<BackendRegistration> {
         let (name, tier) = plugins.identity()?;
+        if auto && !matches!(tier, BackendTier::LocalCpu | BackendTier::LocalGpu) {
+            return Err(Error::InvalidArgument(
+                "automatic routing requires a local backend".into(),
+            ));
+        }
         if expected.is_some_and(|owner| owner.name != name) {
             return Err(Error::InvalidArgument(format!(
                 "replacement backend name does not match '{name}'"
@@ -257,6 +285,13 @@ impl BackendRegistry {
                 "backend '{name}' registration conflict, current generation {current}"
             )));
         }
+        // Replacing a local implementation keeps the owner's opt-in only
+        // within the same tier. Never promote a remote replacement.
+        entry.auto = auto
+            || guard
+                .0
+                .get(&name)
+                .is_some_and(|old| old.auto && old.tier == tier);
         let generation = allocate_generation(&NEXT)?;
         entry.generation = generation;
         let retired = Arc::make_mut(&mut guard.0).insert(name.clone(), entry);

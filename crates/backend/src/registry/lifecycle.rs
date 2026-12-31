@@ -276,9 +276,15 @@ impl BackendRegistry {
         out
     }
 
-    /// True if any physical GPU plugin (`cuda` or `wgpu`) is compiled in and available at runtime.
+    /// True if any GPU candidate is available to the local router.
     pub fn has_gpu_available(&self) -> bool {
-        self.is_backend_available("cuda") || self.is_backend_available("wgpu")
+        let snapshot = self.snapshot();
+        snapshot.gpu_candidates().any(|key| {
+            snapshot
+                .0
+                .get(key)
+                .is_some_and(|entry| entry.plugins.check_available().is_ok())
+        })
     }
 
     /// True if a specific registered backend name passes `check_available()`.
