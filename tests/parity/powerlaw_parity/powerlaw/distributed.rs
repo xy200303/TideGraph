@@ -574,9 +574,7 @@ fn parity_single_node_vs_single_process_distributed_tcp_and_inproc_mesh() {
         ) -> tg::Result<PageRankResult> {
             let n = g.num_nodes();
             Ok(PageRankResult {
-                scores: tg_core::process_budget()
-                    .reserve_output::<f32>(n)?
-                    .into_buffer(vec![0.42_f32; n])?,
+                scores: g.workspace().alloc_filled(n, 0.42_f32)?.into_result()?,
                 iterations: 1,
                 residual_l1: 0.0,
             })

@@ -11,7 +11,7 @@ use tg_core::{Result, artifact::Fingerprint};
 
 use super::{
     Action, Column, Control, Kind, PullStats, PullStepMode, Ready, Report, VERSION, batch,
-    checkpoint::Checkpoint, hits, invalid, reserve,
+    checkpoint::Checkpoint, hits, invalid,
 };
 use crate::{
     cluster::fanout_peers,
@@ -155,13 +155,12 @@ impl Job<'_> {
                         return Err(invalid("early PPR acknowledgement"));
                     }
                     let range = batch::page_range(m.num_local_nodes, page)?;
-                    let _quota = reserve(range.len() * size_of::<f32>())?;
                     let weights = seeds.weights(m.start_node + range.start, range.len())?;
                     let column = self.column(rank, 0, Kind::Teleport(page));
                     reply = self.send(
                         rank,
                         OP_PULL_COLUMN,
-                        batch::encode_flight(&column, weights)?,
+                        batch::encode_array(&column, weights.into_arrow())?,
                     )?;
                 }
             }
@@ -252,16 +251,19 @@ impl Job<'_> {
         batch::receive(bytes, &self.column(rank, round, kind), rows)
     }
 
-    fn gather(&self, round: u32, kind: fn(usize) -> Kind) -> Result<Vec<f32>> {
-        let mut result = Vec::with_capacity(self.n);
+    fn gather(&self, round: u32, kind: fn(usize) -> Kind) -> Result<tg_core::ResultBuffer<f32>> {
+        let mut result = tg_core::Workspace::local().with_capacity(self.n)?;
         for (rank, m) in self.metas.iter().enumerate() {
             for page in 0..m.num_local_nodes.div_ceil(batch::PAGE_ROWS).max(1) {
                 let rows = batch::page_range(m.num_local_nodes, page)?.len();
                 let part = self.fetch_page(rank, round, kind(page), rows)?;
-                result.extend_from_slice(part.values());
+                result.extend_from_slice(part.values())?;
             }
         }
-        Ok(result)
+        if result.len() != self.n {
+            return Err(invalid("incomplete rank column"));
+        }
+        result.into_result()
     }
 
     fn step(&self, round: u32, beta: f32) -> Result<Report> {
@@ -290,11 +292,6 @@ impl Job<'_> {
         if self.pool.len() != self.metas.len() || self.metas.is_empty() || self.n == 0 {
             return Err(invalid("invalid HITS job"));
         }
-        let mut quota = reserve(
-            self.n
-                .saturating_mul(16)
-                .saturating_add(self.metas.len().saturating_mul(65536)),
-        )?;
         self.prepare(Preparation::Hits)?;
         let (iterations, residual_l1) =
             hits::iterate(self.stats, self.max_iters, self.tol, |generation| {
@@ -310,8 +307,8 @@ impl Job<'_> {
             ..PullStats::default()
         });
         Ok(HitsResult {
-            hubs: quota.take_buffer(hubs)?,
-            authorities: quota.take_buffer(authorities)?,
+            hubs,
+            authorities,
             iterations,
             residual_l1,
         })
@@ -327,14 +324,6 @@ impl Job<'_> {
         {
             return Err(invalid("invalid pull dimensions"));
         }
-        // One final output, one receive alignment buffer and per-peer
-        // metadata. Checkpoint I/O and personalization are admitted by page.
-        let mut quota = reserve(
-            self.n
-                .saturating_mul(size_of::<f32>())
-                .saturating_add(batch::max_encoded_bytes(self.n.min(batch::PAGE_ROWS)))
-                .saturating_add(self.metas.len().saturating_mul(65536)),
-        )?;
         let (checkpoint, mut dangling) = self.prepare_pull(&spec)?;
         let mut iterations = 0;
         if let Some(cp) = &checkpoint
@@ -375,7 +364,7 @@ impl Job<'_> {
                 && iterations.is_multiple_of(spec.checkpoint_interval)
             {
                 if iterations == self.max_iters {
-                    result = Some(Vec::with_capacity(self.n));
+                    result = Some(tg_core::Workspace::local().with_capacity(self.n)?);
                 }
                 cp.save(iterations, |page| {
                     let part = self.fetch_page(
@@ -385,7 +374,7 @@ impl Job<'_> {
                         page.rows,
                     )?;
                     if let Some(scores) = &mut result {
-                        scores.extend_from_slice(part.values());
+                        scores.extend_from_slice(part.values())?;
                     }
                     Ok(part)
                 })?;
@@ -397,7 +386,7 @@ impl Job<'_> {
             }
         }
         let scores = if let Some(scores) = result {
-            scores
+            scores.into_result()?
         } else {
             let scores = self.gather(iterations, Kind::Export)?;
             self.record(PullStats {
@@ -413,7 +402,7 @@ impl Job<'_> {
             cp.clear()?;
         }
         Ok(PageRankResult {
-            scores: quota.take_buffer(scores)?,
+            scores,
             iterations,
             residual_l1,
         })

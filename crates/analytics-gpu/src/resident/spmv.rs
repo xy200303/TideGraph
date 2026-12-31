@@ -296,7 +296,7 @@ impl GpuCsrHandle {
                 residual_l1: 0.0,
             });
         }
-        let output = self.host_budget.reserve_output::<f32>(n)?;
+        let ws = tg_core::Workspace::new(&self.host_budget);
 
         let _workspace = self.spmv_quota(
             if seeds_opt.is_some() {
@@ -307,13 +307,13 @@ impl GpuCsrHandle {
             seeds_opt.is_some(),
             false,
         )?;
-        let tp_vec: Option<Vec<f32>> = match seeds_opt {
+        let tp_vec = match seeds_opt {
             None => None,
             Some(seeds) => {
                 if seeds.is_empty() {
                     return Err(Error::InvalidArgument("PPR seeds cannot be empty".into()));
                 }
-                let mut tv = tg_core::workspace::staging::filled(n, 0.0_f32)?;
+                let mut tv = ws.alloc_filled(n, 0.0_f32)?;
                 for &sid in seeds {
                     if (sid as usize) >= n {
                         return Err(Error::InvalidArgument(format!(
@@ -333,8 +333,8 @@ impl GpuCsrHandle {
 
         let inv_n = 1.0 / (n as f32);
         let mut cur = match &tp_vec {
-            Some(tv) => tg_core::workspace::staging::copy(tv)?,
-            None => tg_core::workspace::staging::filled(n, inv_n)?,
+            Some(tv) => ws.copy(tv)?,
+            None => ws.alloc_filled(n, inv_n)?,
         };
         let mut iterations = 0_u32;
         let mut residual = f32::MAX;
@@ -363,7 +363,7 @@ impl GpuCsrHandle {
         }
         task.finish(&state[iterations as usize % 2], &mut cur)?;
         Ok(PageRankResult {
-            scores: output.into_buffer(cur)?,
+            scores: cur.into_result()?,
             iterations,
             residual_l1: residual,
         })
@@ -379,10 +379,10 @@ impl GpuCsrHandle {
                 residual_l1: 0.0,
             });
         }
-        let output = self.host_budget.reserve_output::<f32>(n)?;
+        let ws = tg_core::Workspace::new(&self.host_budget);
         let _workspace = self.spmv_quota("eigenvector", false, false)?;
         let init = 1.0 / (n as f32).sqrt();
-        let mut cur = tg_core::workspace::staging::filled(n, init)?;
+        let mut cur = ws.alloc_filled(n, init)?;
         let mut iterations = 0_u32;
         let mut residual = f32::MAX;
 
@@ -399,7 +399,7 @@ impl GpuCsrHandle {
         }
         task.finish(&state[iterations as usize % 2], &mut cur)?;
         Ok(PageRankResult {
-            scores: output.into_buffer(cur)?,
+            scores: cur.into_result()?,
             iterations,
             residual_l1: residual,
         })
@@ -426,9 +426,9 @@ impl GpuCsrHandle {
                 residual_l1: 0.0,
             });
         }
-        let output = self.host_budget.reserve_output::<f32>(n)?;
+        let ws = tg_core::Workspace::new(&self.host_budget);
         let _workspace = self.spmv_quota("katz", false, false)?;
-        let mut cur = tg_core::workspace::staging::filled(n, 0.0_f32)?;
+        let mut cur = ws.alloc_filled(n, 0.0_f32)?;
         let mut iterations = 0_u32;
         let mut residual = f32::MAX;
 
@@ -452,7 +452,7 @@ impl GpuCsrHandle {
         }
 
         Ok(PageRankResult {
-            scores: output.into_buffer(cur)?,
+            scores: cur.into_result()?,
             iterations,
             residual_l1: residual,
         })
@@ -469,11 +469,11 @@ impl GpuCsrHandle {
                 residual_l1: 0.0,
             });
         }
-        let mut quota = self.host_budget.reserve_output::<[f32; 2]>(n)?;
+        let ws = tg_core::Workspace::new(&self.host_budget);
         let _workspace = self.spmv_quota("hits", false, true)?;
         let init = 1.0 / (n as f32).sqrt();
-        let mut hubs = tg_core::workspace::staging::filled(n, init)?;
-        let mut auth = tg_core::workspace::staging::filled(n, init)?;
+        let mut hubs = ws.alloc_filled(n, init)?;
+        let mut auth = ws.alloc_filled(n, init)?;
         let mut iterations = 0_u32;
         let mut residual = f32::MAX;
 
@@ -495,8 +495,8 @@ impl GpuCsrHandle {
         task.finish(&h[iterations as usize % 2], &mut hubs)?;
         task.finish(&a[iterations as usize % 2], &mut auth)?;
         Ok(HitsResult {
-            hubs: quota.take_buffer(hubs)?,
-            authorities: quota.take_buffer(auth)?,
+            hubs: hubs.into_result()?,
+            authorities: auth.into_result()?,
             iterations,
             residual_l1: residual,
         })

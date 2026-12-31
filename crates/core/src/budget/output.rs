@@ -167,18 +167,17 @@ impl ResourceBudget {
         self: &Arc<Self>,
         elements: usize,
     ) -> Result<ResultBuffer<T>> {
-        let grant = self.reserve_output::<T>(elements)?;
-        let mut values = Vec::new();
-        values
-            .try_reserve_exact(elements)
-            .map_err(|e| Error::Runtime(format!("cannot allocate output column: {e}")))?;
-        values.resize(elements, T::default());
-        grant.into_buffer(values)
+        crate::Workspace::new(self)
+            .alloc_filled(elements, T::default())?
+            .into_result()
     }
 
     /// Admit the capacity before allocating an independent fixed-width output.
     /// If the workspace already includes it, transfer that reservation instead.
-    pub fn reserve_output<T: Copy>(self: &Arc<Self>, elements: usize) -> Result<Reservation> {
+    pub(crate) fn reserve_output<T: Copy>(
+        self: &Arc<Self>,
+        elements: usize,
+    ) -> Result<Reservation> {
         let bytes = elements
             .checked_mul(size_of::<T>())
             .ok_or_else(|| Error::InvalidArgument("result byte size overflow".into()))?;
@@ -186,6 +185,22 @@ impl ResourceBudget {
             return self.reserve(&[]);
         }
         self.reserve_measured(&[(Resource::Host, bytes)], Headroom::measure_host)
+    }
+    /// Adopt a foreign column at its actual capacity. TG-owned buffers
+    /// transfer their grant directly instead of entering through this path.
+    pub fn adopt_column<T: Copy>(
+        self: &Arc<Self>,
+        rows: usize,
+        values: Vec<T>,
+    ) -> Result<ResultBuffer<T>> {
+        if values.len() != rows {
+            return Err(Error::InvalidArgument(format!(
+                "plugin returned the wrong node count: expected {rows}, got {}",
+                values.len()
+            )));
+        }
+        self.reserve_output::<T>(values.capacity())?
+            .into_buffer(values)
     }
 }
 

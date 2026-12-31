@@ -1,13 +1,13 @@
 //! Adjacency belongs to a job, independently of the mutable state and
 //! rule columns. Flight slots are owned rows first, then the requested mirrors.
 use super::*;
-use tg_core::Resident;
 use tg_core::workspace::staging;
+use tg_core::{ResultBuffer, Workspace, WorkspaceBuffer};
 
 struct Symmetric {
-    indptr: Vec<i64>,
-    indices: Vec<u32>,
-    weights: Vec<f32>,
+    indptr: WorkspaceBuffer<i64>,
+    indices: WorkspaceBuffer<u32>,
+    weights: WorkspaceBuffer<f32>,
 }
 
 fn incoming_gid(shard: &GraphPartitionShard, src: u32) -> u32 {
@@ -23,11 +23,12 @@ impl Symmetric {
     // Propagation needs max-weight adjacency only. Use one reusable row
     // instead of building community statistics, loops and a second CSR.
     fn build(shard: &GraphPartitionShard, max_edges: usize) -> Result<Self> {
-        let mut indptr = staging::column(shard.num_local_nodes + 1)?;
-        let mut indices = staging::column(max_edges)?;
-        let mut weights = staging::column(max_edges)?;
-        let mut row = tg_core::Workspace::local().buffer()?;
-        indptr.push(0);
+        let ws = Workspace::local();
+        let mut indptr = ws.with_capacity(shard.num_local_nodes + 1)?;
+        let mut indices = ws.with_capacity(max_edges)?;
+        let mut weights = ws.with_capacity(max_edges)?;
+        let mut row = ws.buffer()?;
+        indptr.push(0)?;
         for i in 0..shard.num_local_nodes {
             row.clear();
             let outgoing = shard.out_indptr[i + 1] - shard.out_indptr[i];
@@ -49,10 +50,10 @@ impl Symmetric {
                     continue;
                 }
                 last = Some(id);
-                indices.push(id);
-                weights.push(weight);
+                indices.push(id)?;
+                weights.push(weight)?;
             }
-            indptr.push(indices.len() as i64);
+            indptr.push(indices.len() as i64)?;
         }
         Ok(Self {
             indptr,
@@ -65,11 +66,10 @@ impl Symmetric {
 pub(super) struct Layout {
     pub direction: PropagateDirection,
     pub start: usize,
-    pub boundary: Vec<u32>,
+    pub boundary: ResultBuffer<u32>,
     compact: bool,
-    outgoing: Option<Vec<u32>>,
+    outgoing: Option<WorkspaceBuffer<u32>>,
     sym: Option<Symmetric>,
-    _resident: Option<Resident>,
 }
 
 pub(super) struct Rows<'a> {
@@ -106,26 +106,6 @@ impl Layout {
         use PropagateDirection::*;
         let forward = shard.out_indices.len();
         let edges = forward.saturating_add(shard.in_local_or_mirror_srcs.len());
-        let sym_bytes = if direction == Undirected {
-            edges
-                .saturating_add(shard.num_local_nodes + 1)
-                .saturating_mul(8)
-        } else {
-            0
-        };
-        let slots = if compact {
-            match direction {
-                OutToIn => shard.mirror_gids.len(),
-                InToOut => forward.saturating_mul(2),
-                Undirected => edges.saturating_mul(2),
-            }
-        } else {
-            0
-        };
-        let bound = sym_bytes.saturating_add(slots.saturating_mul(4));
-        let memory = (bound != 0)
-            .then(|| crate::memory::reserve(bound))
-            .transpose()?;
         let mut sym = (direction == Undirected)
             .then(|| Symmetric::build(shard, edges))
             .transpose()?;
@@ -141,11 +121,8 @@ impl Layout {
             outgoing = Some(indices);
             boundary
         } else {
-            staging::copy(&shard.mirror_gids)?
+            Workspace::local().copy(&shard.mirror_gids)?.into_result()?
         };
-        let live = sym.as_ref().map_or(0, |s| {
-            s.indptr.capacity() * 8 + (s.weights.capacity() + s.indices.capacity()) * 4
-        }) + (boundary.capacity() + outgoing.as_ref().map_or(0, Vec::capacity)) * 4;
         Ok(Self {
             direction,
             start: if compact { 0 } else { shard.start_node },
@@ -153,7 +130,6 @@ impl Layout {
             compact,
             outgoing,
             sym,
-            _resident: memory.map(|m| m.into_resident(live)).transpose()?,
         })
     }
 

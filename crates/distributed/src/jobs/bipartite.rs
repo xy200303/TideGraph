@@ -13,8 +13,8 @@ use crate::{
     protocol::{OP_BIP_ADVANCE, OP_BIP_INSTALL, OP_BIP_READ, Payload, PeerConnectionPool},
 };
 use rayon::prelude::*;
-use tg_backend::{ImplicitPprResult, symmetric::column};
-use tg_core::{Resident, Result};
+use tg_backend::ImplicitPprResult;
+use tg_core::{Result, WorkspaceBuffer};
 use tg_model::FeatureView;
 
 struct Remote<'a> {
@@ -51,9 +51,8 @@ enum Endpoint<'a> {
 
 struct Partition<'a> {
     endpoint: Endpoint<'a>,
-    keys: Vec<u32>,
-    values: Vec<f32>,
-    _memory: Resident,
+    keys: WorkspaceBuffer<u32>,
+    values: WorkspaceBuffer<f32>,
 }
 impl Partition<'_> {
     fn scatter(&mut self, round: u32) -> Result<f32> {
@@ -78,7 +77,8 @@ impl Partition<'_> {
             Endpoint::Flight(worker) => {
                 let step = worker.scope.step(round, Phase::Gather);
                 let _scratch = reserve(4 * self.values.len())?;
-                let data = step.encode(restart, self.values.clone())?;
+                let data =
+                    step.encode(restart, tg_core::workspace::staging::copy(&self.values)?)?;
                 step.residual(&worker.call(OP_BIP_ADVANCE, data)?)
             }
         }
@@ -181,7 +181,7 @@ impl DistributedClusterPlugin {
                             .checked_sub(b.indptr[start])
                             .and_then(|x| usize::try_from(x).ok())
                             .ok_or_else(|| invalid("invalid row interval"))?;
-                        8 + 20 * n + 12 * e
+                        8 + 20 * n + 8 * e
                     }
                     FeatureView::DiskSharded(_) => disk_bytes.saturating_mul(5),
                 };
@@ -193,14 +193,17 @@ impl DistributedClusterPlugin {
                 if tile.start_node_id as usize != start || tile.num_nodes != n {
                     return Err(invalid("wrong feature range"));
                 }
-                let (input, keys) =
-                    Input::project(tile, idf, &scores.as_slice()[start..end], df.as_mut_slice())?;
+                let (input, keys) = Input::project(
+                    tile,
+                    idf,
+                    &scores.as_slice()[start..end],
+                    df.as_mut_slice(),
+                    &ws,
+                )?;
                 (input, keys, scratch)
             };
             let k = keys.len();
-            let workspace = 4 * (keys.capacity() + k);
-            let memory = reserve_host(workspace)?;
-            let values = column(k, 0.)?;
+            let values = ws.alloc_filled(k, 0f32)?;
             let endpoint = match &self.mode {
                 ClusterMode::InProc { local_engine, .. } => {
                     Endpoint::Local(Box::new(Owner::bind(local_engine, input, input_memory)?))
@@ -231,7 +234,6 @@ impl DistributedClusterPlugin {
                 endpoint,
                 keys,
                 values,
-                _memory: memory.into_resident(workspace)?,
             });
         }
         let mut inv = ws.with_capacity::<f32>(d)?;

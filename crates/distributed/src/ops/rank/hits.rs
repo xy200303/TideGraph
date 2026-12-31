@@ -8,10 +8,9 @@ use tg_core::Result;
 
 use super::{
     BoundPull, PullInput, PullStats, PullStepMode, Report, coordinator::reduce, invalid,
-    kernel::Forward, reserve, routes::Routes,
+    kernel::Forward, routes::Routes,
 };
 use crate::GraphPartitionShard;
-use tg_core::workspace::staging;
 
 pub(crate) fn hits_rounds(max_iters: u32) -> Result<u32> {
     let count = max_iters.max(1);
@@ -72,30 +71,11 @@ pub(super) fn iterate(
     Ok((rounds, residual))
 }
 
-// Compact outgoing indices, mirror IDs, incoming/outgoing routing lists,
-// in-flight responses, normalization scratch and optional GPU staging.
-pub(super) fn extra_bytes(s: &GraphPartitionShard) -> usize {
-    let mirrors = s
-        .out_indices
-        .len()
-        .min(s.global_num_nodes.saturating_sub(s.num_local_nodes));
-    let sends = s.in_local_or_mirror_srcs.len().min(
-        s.num_local_nodes
-            .saturating_mul(s.world_size.saturating_sub(1)),
-    );
-    s.out_indices
-        .len()
-        .saturating_mul(4)
-        .saturating_add(mirrors.saturating_mul(32))
-        .saturating_add(sends.saturating_mul(8))
-        .saturating_add(s.num_local_nodes.saturating_mul(4))
-}
-
 struct Local {
     kernel: BoundPull,
     forward: Forward,
     input: PullInput,
-    next: Vec<f32>,
+    next: tg_core::ResultBuffer<f32>,
     groups: [usize; 2],
 }
 
@@ -111,18 +91,12 @@ pub(crate) fn inproc_hits(
         .ok_or_else(|| invalid("missing HITS shards"))?
         .global_num_nodes;
     let width = n.div_ceil(shards.len()).max(1);
-    let bytes = shards.iter().fold(n.saturating_mul(20), |total, s| {
-        total
-            .saturating_add(extra_bytes(s))
-            .saturating_add(s.mirror_gids.len().saturating_mul(4))
-            .saturating_add(1024)
-    });
-    let mut quota = reserve(bytes)?;
+    let ws = tg_core::Workspace::local();
     let init = 1. / (n as f32).sqrt();
-    let mut current = staging::column(shards.len())?;
-    let mut parts = staging::column(shards.len())?;
-    let mut reports = staging::filled(shards.len(), Report::default())?;
-    let mut seen = staging::filled(shards.len(), usize::MAX)?;
+    let mut current = ws.with_capacity(shards.len())?;
+    let mut parts = ws.with_capacity(shards.len())?;
+    let mut reports = ws.alloc_filled(shards.len(), Report::default())?;
+    let mut seen = ws.alloc_filled(shards.len(), usize::MAX)?;
     for (rank, s) in shards.iter().enumerate() {
         Routes::validate(s)?;
         if s.rank != rank
@@ -141,7 +115,7 @@ pub(crate) fn inproc_hits(
                 .count(),
         ];
         let capacity = s.mirror_gids.len().max(forward.destinations.len());
-        current.push(staging::filled(s.num_local_nodes, init)?);
+        current.push(ws.alloc_filled(s.num_local_nodes, init)?.into_result()?)?;
         parts.push(Local {
             kernel: forward.bind(engine, s)?,
             forward,
@@ -149,34 +123,37 @@ pub(crate) fn inproc_hits(
                 mode: PullStepMode::Eigenvector,
                 alpha: 1.,
                 beta_base: 0.,
-                mirror_values: staging::column(capacity)?,
-                owned_values: staging::filled(s.num_local_nodes, init)?,
+                mirror_values: ws.with_capacity(capacity)?,
+                owned_values: ws.alloc_filled(s.num_local_nodes, init)?.into_result()?,
                 owned_teleport: None,
             },
-            next: staging::filled(s.num_local_nodes, 0.)?,
+            next: ws.alloc_filled(s.num_local_nodes, 0.)?.into_result()?,
             groups,
-        });
+        })?;
     }
     let (iterations, residual_l1) = iterate(stats, rounds, tol, |generation| {
         let hubs = generation.is_multiple_of(2);
-        parts.par_iter_mut().zip(shards).for_each(|(part, s)| {
-            let ids = if hubs {
-                &part.forward.destinations
-            } else {
-                &s.mirror_gids
-            };
-            let mirrors = &mut part.input.mirror_values;
-            mirrors.clear();
-            mirrors.extend(
-                ids.iter()
-                    .map(|&id| current[id as usize / width][id as usize % width]),
-            );
-        });
         parts
             .par_iter_mut()
-            .zip(&mut current)
             .zip(shards)
-            .zip(&mut reports)
+            .try_for_each(|(part, s)| -> Result<()> {
+                let ids: &[u32] = if hubs {
+                    &part.forward.destinations
+                } else {
+                    &s.mirror_gids
+                };
+                let mirrors = &mut part.input.mirror_values;
+                mirrors.resize(ids.len(), 0.)?;
+                for (slot, &id) in mirrors.iter_mut().zip(ids) {
+                    *slot = current[id as usize / width][id as usize % width];
+                }
+                Ok(())
+            })?;
+        parts
+            .par_iter_mut()
+            .zip(current.par_iter_mut())
+            .zip(shards)
+            .zip(reports.par_iter_mut())
             .try_for_each(|(((part, old), s), report)| -> Result<()> {
                 std::mem::swap(&mut part.input.owned_values, old);
                 report.l2_sq = if hubs {
@@ -192,8 +169,8 @@ pub(crate) fn inproc_hits(
         let factor = inverse(reduce(&reports).l2_sq)?;
         parts
             .par_iter_mut()
-            .zip(&mut current)
-            .zip(&mut reports)
+            .zip(current.par_iter_mut())
+            .zip(reports.par_iter_mut())
             .try_for_each(|((part, old), report)| -> Result<()> {
                 report.l1 = scale(&mut part.next, old, factor)?;
                 std::mem::swap(&mut part.next, old);
@@ -201,15 +178,15 @@ pub(crate) fn inproc_hits(
             })?;
         Ok(reduce(&reports))
     })?;
-    let mut hubs = staging::column(n)?;
-    let mut authorities = staging::column(n)?;
-    for (part, values) in parts.into_iter().zip(current) {
-        hubs.extend_from_slice(&values);
-        authorities.extend_from_slice(&part.input.owned_values);
+    let mut hubs = ws.with_capacity(n)?;
+    let mut authorities = ws.with_capacity(n)?;
+    for (part, values) in parts.iter().zip(&current) {
+        hubs.extend_from_slice(values)?;
+        authorities.extend_from_slice(&part.input.owned_values)?;
     }
     Ok(HitsResult {
-        hubs: quota.take_buffer(hubs)?,
-        authorities: quota.take_buffer(authorities)?,
+        hubs: hubs.into_result()?,
+        authorities: authorities.into_result()?,
         iterations,
         residual_l1,
     })

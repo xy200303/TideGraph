@@ -63,10 +63,7 @@ impl NeighborSampler {
                 available_bytes: Some(max_inflight_bytes),
             });
         }
-        let seeds = self
-            .budget
-            .reserve_output::<u32>(seeds.capacity())?
-            .into_buffer(seeds)?;
+        let seeds = self.budget.adopt_column(seeds.len(), seeds)?;
         let mut sampler = self.clone();
         let stop = self.options.cancellation.child();
         sampler.options.cancellation = stop.clone();

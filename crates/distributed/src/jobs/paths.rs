@@ -14,7 +14,7 @@ use tg_core::{Error, Result};
 use tg_model::GraphView;
 
 impl DistributedClusterPlugin {
-    pub(crate) fn run_paths<T>(
+    pub(crate) fn run_paths<T: Copy>(
         &self,
         g: &GraphView<'_>,
         source: u32,
@@ -131,7 +131,7 @@ impl DistributedClusterPlugin {
     }
 }
 
-fn execute<T>(
+fn execute<T: Copy>(
     g: &GraphView<'_>,
     spec: &Spec,
     convert: fn(u32) -> T,
@@ -199,13 +199,8 @@ fn execute<T>(
         }
     }
     stats.rounds = u64::from(round);
-    let _output = g.resource_budget().reserve_output::<u32>(spec.nodes)?;
     let _scratch = reserve(4 * width.min(PAGE_ROWS))?;
-    let mut output = Vec::new();
-    output
-        .try_reserve_exact(spec.nodes)
-        .map_err(|e| Error::Runtime(e.to_string()))?;
-    output.resize_with(spec.nodes, || convert(0));
+    let mut output = g.workspace().alloc_filled(spec.nodes, convert(0))?;
     for (rank, part) in output.chunks_mut(width).enumerate() {
         for page in 0..part.len().div_ceil(PAGE_ROWS) {
             let range = page_range(part.len(), page)?;
@@ -214,5 +209,5 @@ fn execute<T>(
         }
     }
     stats.result_bytes = 4 * spec.nodes as u64;
-    Ok((output, stats))
+    Ok((output.into_column(), stats))
 }

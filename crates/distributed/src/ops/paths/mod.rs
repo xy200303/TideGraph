@@ -106,14 +106,13 @@ pub(crate) struct Worker {
     rank: usize,
     start: usize,
     owned: usize,
-    targets: Vec<u32>,
+    targets: tg_core::ResultBuffer<u32>,
     kernel: Kernel,
     exchange: Exchange,
     owners: Vec<(usize, String)>,
     state: Mutex<State>,
     // Serving peer reads never takes the writer's state lock.
     outbox: RwLock<Outbox>,
-    _quota: Resident,
     _columns: Resident,
 }
 
@@ -157,16 +156,6 @@ impl Worker {
             crate::ops::validate_nonneg_weights(s)?;
         }
         let m = s.num_local_nodes;
-        let arcs = s
-            .out_indices
-            .len()
-            .saturating_add(s.in_local_or_mirror_srcs.len());
-        // Bound the transient sorted CSR, destination sets and both directions
-        // of the route index before allocating reusable solver columns.
-        let setup = reserve(
-            arcs.saturating_mul(20)
-                .saturating_add(arcs.min(s.world_size).saturating_mul(1024)),
-        )?;
         let (indices, targets) = s.compact_neighbors(&s.out_indices)?;
         let routes = Routes::paths(s, &targets)?;
         let (owners, exchange) = match remote {
@@ -178,25 +167,6 @@ impl Worker {
         };
         let slots = m + targets.len();
         let kernel = Kernel::bind(s, engine, indices, &targets)?;
-        let route_bytes = exchange
-            .routes
-            .incoming
-            .iter()
-            .map(|r| 4 * r.slots.capacity() + r.digest.capacity())
-            .sum::<usize>()
-            + exchange
-                .routes
-                .outgoing
-                .values()
-                .map(|r| 4 * r.indices.capacity() + r.digest.capacity())
-                .sum::<usize>();
-        let quota = setup.into_resident(
-            route_bytes
-                + 4 * targets.capacity()
-                + kernel.index_bytes()
-                + (exchange.routes.incoming.len() + exchange.routes.outgoing.len()) * 384
-                + owners.iter().map(|(_, v)| v.capacity()).sum::<usize>(),
-        )?;
         let columns = reserve(slots.saturating_mul(20).saturating_add(m.saturating_mul(4)))?;
         let mut active = column(m, 0u32)?;
         active.clear();
@@ -232,7 +202,6 @@ impl Worker {
                 groups,
                 ..Default::default()
             }),
-            _quota: quota,
             _columns: columns.into_resident(column_bytes)?,
         })
     }

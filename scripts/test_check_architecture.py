@@ -110,6 +110,15 @@ class DependencyTests(unittest.TestCase):
             kernel = root / "crates/analytics-cpu/src/ops/compute.rs"
             kernel.write_text("tg_core::workspace::staging::column(n)?;", encoding="utf-8")
             self.assertTrue(any("owning grant" in e for e in kernel_allocation_problems(root)))
+            sbm = root / "crates/statistics-cpu/src/sbm.rs"
+            sbm.write_text("staging::column(n)?;", encoding="utf-8")
+            self.assertTrue(any("sbm.rs" in e and "owning grant" in e for e in kernel_allocation_problems(root)))
+            implicit = root / "crates/runtime/src/implicit_graph.rs"
+            implicit.parent.mkdir(parents=True)
+            implicit.write_text("let x = vec![0f32; n];", encoding="utf-8")
+            self.assertTrue(any("implicit_graph.rs" in e for e in kernel_allocation_problems(root)))
+            implicit.write_text("let x = ws.alloc_filled(n, 0f32)?;", encoding="utf-8")
+            self.assertFalse(any("implicit_graph.rs" in e for e in kernel_allocation_problems(root)))
 
     def test_memory_policy_stays_outside_migrated_kernels(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -409,6 +409,29 @@ impl Reservation {
         Ok(())
     }
 
+    /// Match a host allocation to its backing capacity without charging
+    /// the live prefix twice. Exact ownership transfers still use split.
+    pub(crate) fn resize_host_to(&mut self, bytes: usize) -> Result<()> {
+        let held = self.held_bytes(Resource::Host);
+        if bytes > held {
+            self.grow_measured(
+                &[(Resource::Host, bytes - held)],
+                crate::Headroom::measure_host,
+            )?;
+        } else if bytes < held {
+            self.shrink_host_to(bytes)?;
+        }
+        Ok(())
+    }
+
+    /// Transfer a decoded array after measuring its live, variable-sized fields.
+    pub fn retain_decoded(mut self, bytes: usize) -> Result<Resident> {
+        if bytes > self.held_bytes(Resource::Host) {
+            self.resize_host_to(bytes)?;
+        }
+        self.into_resident(bytes)
+    }
+
     /// Keep only live host arrays after intermediate workspaces are dropped.
     pub fn into_resident(mut self, bytes: usize) -> Result<Resident> {
         // Empty shards and empty mirror columns have no reservation entry.

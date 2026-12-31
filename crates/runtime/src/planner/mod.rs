@@ -597,12 +597,30 @@ impl ExecutionPlanner {
         mode: LoadMode,
         report: ImportReport,
     ) -> Result<ImportedGraph> {
+        // A pessimistic dictionary bound can leave both recommendations
+        // uncertain. A complete CSV can still try its actual decode phases.
+        if let GraphSource::Csv { path, opts } = source
+            && (mode == LoadMode::Full
+                || (mode == LoadMode::Auto && report.recommendation != Some(LoadMode::Lazy)))
+        {
+            let usage = self.budget.usage(Resource::Host)?;
+            let current = self
+                .headroom(source, LoadMode::Full)
+                .host_bytes(report.budget.reserve_bytes);
+            let limit = self.budget.plannable_host_bytes(current)?.unwrap_or(0).min(
+                report
+                    .budget
+                    .host_limit_bytes
+                    .map_or(usize::MAX, |cap| usage.usable_bytes(cap)),
+            );
+            let graph = read_csv_full(path, opts, &report.source_stats, &self.budget, Some(limit))?;
+            return Ok(ImportedGraph::Resident(Box::new(graph)));
+        }
         let chosen = report.select(mode)?;
         let mut reservation = self.budget.reserve(&[])?;
         self.admit_import(source, chosen, &report, &mut reservation, 0)?;
         let stats = &report.source_stats;
         let graph = match (chosen, source) {
-            (LoadMode::Full, GraphSource::Csv { path, opts }) => read_csv_full(path, opts, stats)?,
             (
                 LoadMode::Full,
                 GraphSource::Edges {

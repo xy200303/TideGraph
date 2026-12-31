@@ -185,16 +185,25 @@ fn mst_peak_and_engine_scope() -> tg::Result<()> {
         assert_eq!(plan.memory_watermark_pct, 80);
         assert_eq!(plan.output_bytes, 3 * size_of::<tg::ForestEdge>());
         assert_eq!(plan.peak_bytes, plan.workspace_bytes + plan.output_bytes);
-        budget.set_limit(Resource::Host, Some((plan.peak_bytes * 5).div_ceil(4) - 1))?;
+        budget.set_limit(
+            Resource::Host,
+            Some((plan.workspace_bytes * 5).div_ceil(4) - 1),
+        )?;
         assert!(matches!(
             planner.run_mst(&graph, opts.clone()),
             Err(tg::Error::BudgetExceeded { .. })
         ));
-        assert_eq!(budget.usage(Resource::Host)?.peak_bytes, 0);
+        assert_eq!(budget.usage(Resource::Host)?.reserved_bytes, 0);
         budget.set_limit(Resource::Host, Some((plan.peak_bytes * 5).div_ceil(4)))?;
         let result = planner.run_mst(&graph, opts.clone())?;
         let live = budget.usage(Resource::Host)?;
-        assert_eq!(live.peak_bytes, plan.peak_bytes);
+        let actual = if algorithm == MstAlgorithm::Kruskal {
+            plan.workspace_bytes // accepted edges already own the sorted array
+        } else {
+            plan.peak_bytes
+        };
+        assert_eq!(live.peak_bytes, actual);
+        budget.set_limit(Resource::Host, Some((actual * 5).div_ceil(4)))?;
         assert_eq!(live.reserved_bytes, plan.output_bytes);
         assert_eq!(live.resident_bytes, plan.output_bytes);
         assert!(matches!(
@@ -208,7 +217,7 @@ fn mst_peak_and_engine_scope() -> tg::Result<()> {
 }
 
 #[test]
-fn rejected_mst_requests_do_not_enter_cpu() -> tg::Result<()> {
+fn mst_dispatch_validates_backend_and_charges_actual_plugin_allocations() -> tg::Result<()> {
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -247,7 +256,7 @@ fn rejected_mst_requests_do_not_enter_cpu() -> tg::Result<()> {
                     entry: MstEntry::Csr(|_, group| {
                         CALLS.fetch_add(1, Ordering::SeqCst);
                         Ok(MstRun {
-                            edges: group.filled(1, (0, 1, 1.))?.into_result()?,
+                            edges: group.alloc_filled(1, (0, 1, 1.))?.into_result()?,
                             passes: 1,
                             chunks_read: 0,
                         })
@@ -294,16 +303,37 @@ fn rejected_mst_requests_do_not_enter_cpu() -> tg::Result<()> {
         graph.mst_with(kruskal),
         Err(tg::Error::BackendUnsupported { .. })
     ));
-    assert_eq!(CALLS.load(Ordering::SeqCst), 0);
-    budget.set_limit(Resource::Host, Some((plan.peak_bytes * 5).div_ceil(4)))?;
+    // The zero-budget job entered the kernel and failed at the first allocation.
+    // Both unsupported requests were rejected before dispatch.
+    assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+    assert!(plan.output_bytes < plan.peak_bytes);
+    budget.set_limit(Resource::Host, Some((plan.output_bytes * 5).div_ceil(4)))?;
     let result = planner.run_mst(&graph, opts)?;
     assert_eq!(result.execution.plan.binding.kernel, "counted_cpu");
-    assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+    assert_eq!(CALLS.load(Ordering::SeqCst), 2);
     assert_eq!(start.since().expressions_compiled, 0);
     assert_eq!(
         result.execution.plan.binding.backend_generation,
         registration.generation()
     );
     assert!(tg::unregister_plugin(&registration));
+    Ok(())
+}
+
+#[test]
+fn kruskal_all_loops_does_not_allocate_candidates() -> tg::Result<()> {
+    let graph = tg::import_edges(Some(3), &[(0, 0, 1.), (2, 2, 1.)], true)?;
+    let budget = tg::ResourceBudget::new("loops", [(tg::Resource::Host, 0)]);
+    let planner = tg::ExecutionPlanner::new(budget.clone());
+    let result = planner.run_mst(
+        &graph,
+        tg::MstOptions {
+            engine: Some(Engine::Cpu),
+            algorithm: Some(tg::MstAlgorithm::Kruskal),
+        },
+    )?;
+    assert!(result.is_empty());
+    assert!(result.execution.plan.peak_bytes > 0);
+    assert_eq!(budget.usage(tg::Resource::Host)?.peak_bytes, 0);
     Ok(())
 }

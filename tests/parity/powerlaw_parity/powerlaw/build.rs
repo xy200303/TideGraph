@@ -524,13 +524,15 @@ fn dynamic_delta_overlay_temporal_window_and_arrow_properties_parity() {
     assert!(html_sampled.contains("Power-Law Community Demo"));
     assert!(!html_sampled.contains("</script><script>alert(1)"));
 
-    let viz_dir = std::env::temp_dir().join(format!("tidegraph_viz_scan_{}", tag));
+    let viz_root = tg_core::artifact::staging_dir(&std::env::temp_dir()).unwrap();
+    let viz_dir = viz_root.join("graph");
     complex_g.export_graphar(&viz_dir, 32).unwrap();
     let scanned_viz = tg::import_graphar(&viz_dir, tg::LoadMode::Lazy).unwrap();
     let html_file = viz_dir.join("scanned_communities.html");
     scanned_viz.export_html(&html_file).unwrap();
     assert!(std::fs::metadata(&html_file).unwrap().len() > 4_000);
-    let _ = std::fs::remove_dir_all(&viz_dir);
+    drop(scanned_viz);
+    std::fs::remove_dir_all(viz_root).unwrap();
 }
 
 #[test]

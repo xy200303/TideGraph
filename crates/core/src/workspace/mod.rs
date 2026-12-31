@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 pub const PAGE_NODES: usize = 1024;
 
-mod table;
+pub(crate) mod table;
 pub use table::SearchMap;
 mod cache;
 pub use cache::PipelineCache;

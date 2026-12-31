@@ -3,7 +3,7 @@
 //! its row directory must remain resident throughout the iterations.
 
 use tg_core::{
-    DiskGraphCatalog, Error, Headroom, Reservation, Resource, Result,
+    DiskGraphCatalog, Error, Headroom, Resource, Result, WorkspaceLease,
     workspace::{PAGE_NODES, PageLayout, VertexPages},
 };
 
@@ -26,9 +26,8 @@ pub fn max_by_neighbor(row: &mut [(u32, f32)]) -> usize {
 }
 
 pub struct Incoming {
-    indptr: Vec<usize>,
+    indptr: tg_core::WorkspaceBuffer<usize>,
     pages: VertexPages<u64>,
-    _index: Reservation,
 }
 
 fn changed() -> Error {
@@ -39,9 +38,8 @@ impl Incoming {
     fn build(catalog: &DiskGraphCatalog) -> Result<Self> {
         let budget = catalog.resource_budget();
         let n = catalog.num_nodes;
-        let index = budget.reserve_output::<usize>(n + 1)?;
-        let _cursors = budget.reserve_output::<usize>(n)?;
-        let mut indptr = column(n + 1, 0usize)?;
+        let ws = catalog.workspace();
+        let mut indptr = ws.alloc_filled(n + 1, 0usize)?;
         for chunk in 0..catalog.num_chunks {
             let c = catalog.read_chunk(chunk)?;
             for v in c.indices {
@@ -54,8 +52,7 @@ impl Incoming {
         if indptr[n] != catalog.num_edges {
             return Err(changed());
         }
-        let mut cursor = column(n, 0usize)?;
-        cursor.copy_from_slice(&indptr[..n]);
+        let mut cursor = ws.copy(&indptr[..n])?;
         let layout = PageLayout::<u64>::for_entries(catalog.num_edges, 64 << 20)?;
         let root = std::env::temp_dir();
         let mut grant = budget.reserve_measured(
@@ -88,14 +85,10 @@ impl Incoming {
                 }
             }
         }
-        if cursor != indptr[1..] {
+        if cursor.as_slice() != &indptr[1..] {
             return Err(changed());
         }
-        Ok(Self {
-            indptr,
-            pages,
-            _index: index,
-        })
+        Ok(Self { indptr, pages })
     }
 
     pub fn visit(&mut self, u: usize, mut f: impl FnMut(u32, f32)) -> Result<()> {
@@ -119,14 +112,14 @@ impl Incoming {
 pub struct Rows<'a> {
     catalog: &'a DiskGraphCatalog,
     incoming: Option<Incoming>,
-    _window: Reservation,
+    _window: WorkspaceLease,
 }
 
 impl<'a> Rows<'a> {
     pub fn new(catalog: &'a DiskGraphCatalog) -> Result<Self> {
         let window = catalog
-            .resource_budget()
-            .reserve_output::<u8>(catalog.single_window_bytes()?)?;
+            .workspace()
+            .lease_bytes(catalog.single_window_bytes()?)?;
         let incoming = if catalog.directed && catalog.num_edges > 0 {
             Some(Incoming::build(catalog)?)
         } else {

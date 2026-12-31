@@ -20,7 +20,8 @@ fn triangle_source_window_splits_and_outputs_outlive_mount() -> Result<()> {
     // The single physical chunk must be split across several join windows.
     let needed = index
         + catalog.single_window_bytes()?
-        + 16 * n
+        // Degrees and counts coexist with the window. Clustering starts after it drops.
+        + 12 * n
         + 4 * 5
         + (n + 1) * size_of::<usize>()
         + 12 * 5;

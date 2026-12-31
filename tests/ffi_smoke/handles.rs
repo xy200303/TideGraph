@@ -217,11 +217,8 @@ fn ffi_zero_ctx_lifecycle_arrow_cdata_and_explicit_gpu_guards() {
         drop(wcc_buf);
 
         // Export to GraphAr and scan lazily via `tg_import_graphar`:
-        let tag = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let gar_dir = std::env::temp_dir().join(format!("tg_ffi_gar_{}", tag));
+        let root = tg_core::artifact::staging_dir(&std::env::temp_dir()).unwrap();
+        let gar_dir = root.join("graph");
         let gar_cstr = CString::new(gar_dir.to_string_lossy().as_bytes()).unwrap();
         assert_eq!(
             tg_export_graphar(imported_g, gar_cstr.as_ptr(), 2),
@@ -253,7 +250,7 @@ fn ffi_zero_ctx_lifecycle_arrow_cdata_and_explicit_gpu_guards() {
         );
         tg_graph_free(sub_g);
         tg_graph_free(scanned_g);
-        let _ = std::fs::remove_dir_all(&gar_dir);
+        std::fs::remove_dir_all(root).unwrap();
         tg_graph_free(imported_g);
 
         // 5. Dense Cosine KNN (`tg_load_vectors` -> `tg_build_cosine_knn`):

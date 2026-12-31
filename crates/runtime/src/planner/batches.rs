@@ -132,23 +132,30 @@ impl<T: PageValue, P, W> BatchCursor<T, P, W> {
     }
 }
 
+/// The selected page layout admits its mandatory columns and input window
+/// together so a narrower window can be tried before the first callback.
 pub(super) fn filled<T: Copy>(
+    grant: &mut Reservation,
     nodes: usize,
     value: T,
     cancel: &CancellationToken,
-) -> Result<Vec<T>> {
-    let mut values = Vec::new();
-    values
-        .try_reserve_exact(nodes)
-        .map_err(|e| Error::Runtime(e.to_string()))?;
+) -> Result<ResultBuffer<T>> {
+    let bytes = nodes
+        .checked_mul(size_of::<T>())
+        .ok_or_else(|| Error::InvalidArgument("column size overflow".into()))?;
+    if bytes == 0 {
+        return Ok(ResultBuffer::default());
+    }
+    let mut group = tg_core::WorkspaceLease::from(grant.split(Resource::Host, bytes)?);
+    let mut values = group.buffer(nodes)?;
     while values.len() < nodes {
         cancel.check()?;
         values.resize(
             values.len().saturating_add(64 * PAGE_NODES).min(nodes),
             value,
-        );
+        )?;
     }
-    Ok(values)
+    values.into_result()
 }
 
 /// Only a locked host admission failure may retry. Shrink the unopened

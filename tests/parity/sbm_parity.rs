@@ -308,12 +308,14 @@ fn budget_cancellation_and_result_lifetime() -> Result<()> {
     assert_eq!(plan.memory_watermark_pct, 80);
     assert_eq!(plan.peak_bytes, plan.workspace_bytes + plan.output_bytes);
     assert_eq!(budget.usage(Host)?.reserved_bytes, 0);
-    budget.set_limit(Host, Some(((plan.peak_bytes - 1) * 5).div_ceil(4)))?;
+    budget.set_limit(Host, Some(((plan.output_bytes - 1) * 5).div_ceil(4)))?;
     assert!(matches!(
         planner.run_sbm_fit(&graph, &groups, opts()),
         Err(Error::BudgetExceeded { .. })
     ));
-    budget.set_limit(Host, Some((plan.peak_bytes * 5).div_ceil(4)))?;
+    budget.set_limit(Host, Some((plan.output_bytes * 5).div_ceil(4)))?;
+    assert_eq!(budget.usage(Host)?.reserved_bytes, 0);
+    assert!(plan.output_bytes < plan.peak_bytes);
     let cancelled = opts();
     cancelled.cancellation.cancel();
     assert!(matches!(
@@ -427,7 +429,7 @@ fn withdrawing_sbm_leaves_ergm_operational() -> Result<()> {
     assert_eq!(graph.ergm_fit_on(&method, Engine::named(NAME))?, baseline);
     let mut cancel = registered;
     cancel.entry = tg::SbmEntry::Csr(|_, _, token| {
-        token.cancel();
+        token.cancellation().cancel();
         Err(Error::Cancelled)
     });
     registration = reg.replace(&registration, bind(vec![Implementation::Sbm(cancel)]))?;
@@ -439,7 +441,7 @@ fn withdrawing_sbm_leaves_ergm_operational() -> Result<()> {
     ));
     assert_eq!(budget.usage(tg::Resource::Host)?.reserved_bytes, 0);
     let mut invalid = registered;
-    invalid.entry = tg::SbmEntry::Csr(|_, _, _| {
+    invalid.entry = tg::SbmEntry::Csr(|_, _, ws| {
         let pairs = [(0, 0, 3, 2), (0, 1, 9, 3), (1, 1, 3, 1)].map(
             |(left, right, possible_dyads, observed_edges)| tg::SbmPair {
                 left,
@@ -451,8 +453,8 @@ fn withdrawing_sbm_leaves_ergm_operational() -> Result<()> {
             },
         );
         Ok(tg::SbmEstimates {
-            group_sizes: vec![3, 3],
-            pairs: pairs.to_vec(),
+            group_sizes: ws.copy(&[3, 3])?.into_result()?,
+            pairs: ws.copy(&pairs)?.into_result()?,
             possible_dyads: 15,
             observed_edges: 6,
         })

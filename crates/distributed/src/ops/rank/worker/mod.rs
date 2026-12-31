@@ -11,7 +11,7 @@ use std::{
     sync::{Arc, Mutex, RwLock},
 };
 use tg_backend::Engine;
-use tg_core::{Error, Reservation, Result, artifact::Fingerprint};
+use tg_core::{Error, Result, artifact::Fingerprint};
 use upload::Pending;
 
 use super::{
@@ -19,7 +19,6 @@ use super::{
     VERSION, batch, exchange::Exchange, hits, invalid, kernel::Forward, reserve, routes::Routes,
 };
 use crate::GraphPartitionShard;
-use tg_core::workspace::staging;
 
 pub(crate) struct Workers {
     pub(crate) peers: PeerSet,
@@ -112,25 +111,8 @@ impl Workers {
             return worker.ready(&installation, &shard);
         }
 
-        // Reserve two score generations, optional personalization, mirror
-        // arrays, gather indices, responses in flight and one export buffer.
         let rows = shard.num_local_nodes;
-        // One owned vertex can contribute at most once per remote rank.
-        let max_outgoing = shard
-            .out_indices
-            .len()
-            .min(rows.saturating_mul(shard.world_size.saturating_sub(1)));
-        let extra = hub_owners.as_ref().map_or(0, |list| {
-            hits::extra_bytes(&shard).saturating_add(list.len().saturating_mul(4096))
-        });
-        let bound = rows
-            .saturating_mul(28)
-            .saturating_add(shard.mirror_gids.len().saturating_mul(24))
-            .saturating_add(max_outgoing.saturating_mul(8))
-            .saturating_add(owners.len().saturating_mul(4096))
-            .saturating_add(extra)
-            .saturating_add(65536);
-        let quota = reserve(bound)?;
+        let ws = tg_core::Workspace::local();
         let routes = Routes::new(&shard)?;
         let exchange = Exchange::new(&self.peers, token, routes, owners)?;
         let (kernel, hub) = if let Some(owners) = hub_owners {
@@ -154,9 +136,9 @@ impl Workers {
             PullStepMode::Eigenvector => 1. / n.sqrt(),
             _ => 0.,
         };
-        let owned_values = staging::filled(rows, initial)?;
+        let owned_values = ws.alloc_filled(rows, initial)?.into_result()?;
         let owned_teleport = personalized
-            .then(|| staging::filled(rows, 0.))
+            .then(|| tg_core::process_budget().allocate_output(rows))
             .transpose()?;
         let ready = if personalized {
             // A header only authorizes the upload. No score can be used yet.
@@ -167,20 +149,20 @@ impl Workers {
                 dangling: dangling(&shard, &owned_values),
             })?
         };
-        let mut mirror_values = staging::column(
+        let mut mirror_values = ws.with_capacity(
             exchange
                 .slots
                 .max(hub.as_ref().map_or(0, |h| h.exchange.slots)),
         )?;
-        mirror_values.resize(exchange.slots, 0.);
+        mirror_values.resize(exchange.slots, 0.)?;
         let lag = hub
             .as_ref()
-            .map(|_| staging::filled(rows, 0.))
+            .map(|_| tg_core::process_budget().allocate_output(rows))
             .transpose()?;
         let other = if hub.is_some() {
-            staging::copy(&owned_values)?
+            ws.copy(&owned_values)?.into_result()?
         } else {
-            staging::filled(rows, 0.)?
+            tg_core::process_budget().allocate_output(rows)?
         };
         let input = PullInput {
             mode,
@@ -209,7 +191,6 @@ impl Workers {
                 aborted: false,
                 normalized: None,
             }),
-            _quota: quota,
         });
         let active = self
             .jobs
@@ -300,14 +281,13 @@ struct Worker {
     // Serializes mutations. Reads from other peers never take this mutex.
     writer: Mutex<()>,
     scores: RwLock<Scores>,
-    _quota: Reservation,
 }
 
 struct Scores {
     pending: Option<Pending>,
     input: PullInput,
-    lag: Option<Vec<f32>>,
-    other: Vec<f32>,
+    lag: Option<tg_core::ResultBuffer<f32>>,
+    other: tg_core::ResultBuffer<f32>,
     round: u32,
     report: Option<Report>,
     aborted: bool,
@@ -367,16 +347,14 @@ impl Worker {
         scores.ensure_published()?;
         let current = column.round == scores.round && !scores.pending_norm();
         let complete_pair = current && column.round > 0 && column.round.is_multiple_of(2);
+        let ws = tg_core::Workspace::local();
         let values = match &column.kind {
             Kind::Authorities(page) if self.hub.is_some() && complete_pair => {
-                staging::copy(&scores.other[batch::page_range(self.shard.num_local_nodes, *page)?])?
+                ws.copy(&scores.other[batch::page_range(self.shard.num_local_nodes, *page)?])?
             }
-            Kind::Export(page) if current && (self.hub.is_none() || complete_pair) => {
-                staging::copy(
-                    &scores.input.owned_values
-                        [batch::page_range(self.shard.num_local_nodes, *page)?],
-                )?
-            }
+            Kind::Export(page) if current && (self.hub.is_none() || complete_pair) => ws.copy(
+                &scores.input.owned_values[batch::page_range(self.shard.num_local_nodes, *page)?],
+            )?,
             Kind::Boundary {
                 destination,
                 slots,
@@ -398,7 +376,7 @@ impl Worker {
                 } else {
                     return Err(invalid("unavailable mirror generation"));
                 };
-                staging::map(
+                ws.collect(
                     route.indices[batch::page_range(route.indices.len(), *page)?]
                         .iter()
                         .map(|&i| published[i as usize]),
@@ -407,7 +385,7 @@ impl Worker {
             _ => return Err(invalid("unexpected column or unpublished generation")),
         };
         drop(scores);
-        batch::encode_flight(&column, values).map(Payload::into_bytes)
+        batch::encode_array(&column, values.into_result()?.into_arrow()).map(Payload::into_bytes)
     }
 
     fn step(&self, job: u64, round: u32, beta: f32) -> Result<Report> {
@@ -435,7 +413,10 @@ impl Worker {
         // lock across RPCs. A failed page is overwritten on the next attempt.
         let mut mirrors = {
             let mut state = self.scores.write().map_err(poisoned)?;
-            std::mem::take(&mut state.input.mirror_values)
+            std::mem::replace(
+                &mut state.input.mirror_values,
+                tg_core::Workspace::local().buffer()?,
+            )
         };
         let fetched = exchange.fetch(job, self.shard.rank, round, &mut mirrors);
         let mut state = self.scores.write().map_err(poisoned)?;

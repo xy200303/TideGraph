@@ -23,8 +23,8 @@ use std::sync::{
     Arc, Mutex, OnceLock,
     atomic::{AtomicU64, Ordering::Relaxed},
 };
-use tg_backend::{Engine, ShardComputePlugin, symmetric::column};
-use tg_core::{Error, Resident, Result};
+use tg_backend::{Engine, ShardComputePlugin};
+use tg_core::{Error, Result};
 
 fn invalid(reason: &str) -> Error {
     Error::InvalidArgument(format!("distributed triangles: {reason}"))
@@ -45,8 +45,8 @@ pub(crate) struct Export {
 }
 
 struct Csr {
-    indptr: Vec<usize>,
-    indices: Vec<u32>,
+    indptr: tg_core::WorkspaceBuffer<usize>,
+    indices: tg_core::WorkspaceBuffer<u32>,
 }
 
 impl Csr {
@@ -57,16 +57,14 @@ impl Csr {
 
 struct Dag {
     rows: Csr,
-    remote_degrees: Vec<u32>,
+    remote_degrees: tg_core::ResultBuffer<u32>,
     stats: PullStats,
-    _quota: Resident,
 }
 
 struct Output {
-    counts: Vec<u64>,
-    increments: Vec<u32>,
+    counts: tg_core::ResultBuffer<u64>,
+    increments: tg_core::ResultBuffer<u32>,
     report: Report,
-    _quota: Resident,
 }
 
 pub(crate) struct Worker {
@@ -76,8 +74,8 @@ pub(crate) struct Worker {
     start: usize,
     // Compact IDs preserve global order: lower mirrors | owned | upper mirrors.
     cut: usize,
-    mirrors: Vec<u32>,
-    degrees: Vec<u32>,
+    mirrors: tg_core::ResultBuffer<u32>,
+    degrees: tg_core::WorkspaceBuffer<u32>,
     exchange: Exchange,
     owners: Vec<(usize, String)>,
     plugin: Option<Arc<dyn ShardComputePlugin>>,
@@ -85,7 +83,6 @@ pub(crate) struct Worker {
     projection: Mutex<Option<Csr>>,
     dag: OnceLock<Dag>,
     output: OnceLock<Output>,
-    _quota: Resident,
 }
 
 #[derive(Default)]
@@ -130,12 +127,6 @@ impl Worker {
             .len()
             .saturating_add(s.in_local_or_mirror_srcs.len());
         let plugin = tg_runtime::global_registry().resolve_shard_plugin(engine, arcs)?;
-        let grant = reserve(
-            (m + 1)
-                .saturating_mul(16)
-                .saturating_add(arcs.saturating_mul(48))
-                .saturating_add(s.world_size.saturating_mul(768)),
-        )?;
         let sym = LocalSymShard::project(s, false, false)?;
         let (mut indices, mirrors) = s.compact_neighbors(&sym.sym_indices)?;
         let routes = Routes::symmetric(s, &mirrors, &sym.sym_indptr, &sym.sym_indices)?;
@@ -157,25 +148,10 @@ impl Worker {
             }
             None => (Default::default(), Exchange::from_routes(routes, None)),
         };
-        let bytes = 4 * (mirrors.capacity() + sym.simple_deg.capacity())
-            + exchange
-                .routes
-                .incoming
-                .iter()
-                .map(|r| 4 * r.slots.capacity() + r.digest.capacity())
-                .sum::<usize>()
-            + exchange
-                .routes
-                .outgoing
-                .values()
-                .map(|r| 4 * r.indices.capacity() + r.digest.capacity())
-                .sum::<usize>()
-            + owners.iter().map(|(_, a)| a.capacity()).sum::<usize>();
         let rows = Csr {
             indptr: sym.sym_indptr,
             indices,
         };
-        let row_bytes = rows.indices.capacity() * 4 + rows.indptr.capacity() * size_of::<usize>();
         Ok(Self {
             job,
             rank: s.rank,
@@ -190,7 +166,6 @@ impl Worker {
             projection: Mutex::new(Some(rows)),
             dag: OnceLock::new(),
             output: OnceLock::new(),
-            _quota: grant.into_resident(bytes + row_bytes)?,
         })
     }
 
@@ -275,9 +250,8 @@ impl Worker {
             });
         }
         let ex = &self.exchange;
-        let grant = reserve(4 * ex.slots)?;
         let _pages = reserve(4 * ex.slots.min(PAGE_ROWS * 8))?;
-        let mut degrees = column(ex.slots, 0u32)?;
+        let mut degrees = tg_core::process_budget().allocate_output(ex.slots)?;
         let t = Traffic::default();
         let batches = ex.pages(
             |peer, page, rows| {
@@ -316,7 +290,6 @@ impl Worker {
                 Ok(())
             },
         )?;
-        let quota = grant.into_resident(4 * degrees.capacity())?;
         let stats = t.stats(batches, 4 * ex.slots as u64);
         // All fallible peer reads have completed. Compact the sorted adjacency
         // in place without allocating a second edge list.
@@ -343,7 +316,6 @@ impl Worker {
                 rows,
                 remote_degrees: degrees,
                 stats,
-                _quota: quota,
             })
             .map_err(|_| invalid("dag already published"))?;
         Ok(Report {

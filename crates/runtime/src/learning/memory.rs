@@ -53,9 +53,8 @@ impl Workspace {
         values
             .try_reserve_exact(len)
             .map_err(|err| Error::Runtime(err.to_string()))?;
-        if values.capacity() != len {
-            return Err(Error::Internal("unexpected sample vector capacity".into()));
-        }
+        let extra = values.capacity() - len;
+        self.reserve(extra.checked_mul(size_of::<T>()).ok_or_else(overflow)?)?;
         Ok(values)
     }
 

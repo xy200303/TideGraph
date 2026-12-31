@@ -367,10 +367,7 @@ impl ExecutionPlanner {
             )?;
             (work, Values::Paged(Box::new(distances)))
         } else {
-            let dist = filled(plan.nodes, UNREACHABLE_HOP, cancellation)?;
-            // Filled pages are already reflected in OS free memory. Mark
-            // them resident before a decoded block requests optional space.
-            let mut dist = quota.into_buffer(dist)?;
+            let mut dist = filled(&mut quota, plan.nodes, UNREACHABLE_HOP, cancellation)?;
             let work = match entry {
                 BfsEntry::Csr { ordered, .. } => ordered(
                     view.as_csr().ok_or_else(mismatch)?,

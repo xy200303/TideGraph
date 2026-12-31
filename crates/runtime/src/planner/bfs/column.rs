@@ -20,16 +20,9 @@ impl Graph {
         match planner.bind_bfs(self, source, &opts, true)? {
             Route::Column(plugin) => {
                 let view = self.view()?;
-                let output = self
-                    .resource_budget()
-                    .reserve_output::<u32>(self.num_nodes())?;
                 let distances = plugin.bfs(&view, source)?;
-                if distances.len() != self.num_nodes() {
-                    return Err(Error::InvalidArgument(
-                        "BFS backend returned the wrong node count".into(),
-                    ));
-                }
-                output.into_buffer(distances)
+                self.resource_budget()
+                    .adopt_column(self.num_nodes(), distances)
             }
             Route::Resident(kernel, _owner) => {
                 let BfsEntry::Csr { column, .. } = kernel.entry else {

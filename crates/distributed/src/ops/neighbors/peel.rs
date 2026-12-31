@@ -4,35 +4,31 @@
 //! As remote bounds decrease, local solutions decrease toward the same
 //! greatest fixed point as synchronous h-index steps.
 use crate::ops::LocalSymShard;
-use tg_backend::k_core::Buckets;
-use tg_core::Result;
+use tg_backend::k_core::WorkspaceBuckets;
+use tg_core::{Result, Workspace, WorkspaceBuffer};
 
-#[derive(Default)]
 pub(super) struct Peel {
-    buckets: Buckets,
-    cuts: Vec<(u32, u32)>,
+    buckets: WorkspaceBuckets,
+    cuts: WorkspaceBuffer<(u32, u32)>,
 }
 
 impl Peel {
-    pub fn new(sym: &LocalSymShard) -> Result<Self> {
+    pub fn new(ws: &Workspace, sym: &LocalSymShard) -> Result<Self> {
         let count = sym
             .sym_indices
             .iter()
             .filter(|&&i| i as usize >= sym.num_local_nodes)
             .count();
-        let cuts = tg_core::workspace::staging::column(count)?;
-        let buckets = Buckets::new(
+        let cuts = ws.with_capacity(count)?;
+        let buckets = WorkspaceBuckets::new(
+            ws,
             sym.num_local_nodes,
             sym.simple_deg.iter().copied().max().unwrap_or_default(),
         )?;
         Ok(Self { buckets, cuts })
     }
 
-    pub fn bytes(&self) -> usize {
-        self.buckets.bytes() + self.cuts.capacity() * 8
-    }
-
-    pub fn run_cpu(&mut self, sym: &LocalSymShard, values: &[u32], out: &mut [u32]) {
+    pub fn run_cpu(&mut self, sym: &LocalSymShard, values: &[u32], out: &mut [u32]) -> Result<()> {
         let m = out.len();
         out.copy_from_slice(&sym.simple_deg);
         self.buckets.reset(out);
@@ -40,7 +36,7 @@ impl Peel {
         for (i, p) in sym.sym_indptr.windows(2).enumerate() {
             for &v in &sym.sym_indices[p[0]..p[1]] {
                 if v as usize >= m && values[v as usize] < out[i] {
-                    self.cuts.push((values[v as usize], i as u32));
+                    self.cuts.push((values[v as usize], i as u32))?;
                 }
             }
         }
@@ -61,5 +57,6 @@ impl Peel {
             }
             i += 1;
         }
+        Ok(())
     }
 }

@@ -403,7 +403,6 @@ pub(super) fn decode(
     // Only after Arrow validates the buffer spans do we know the actual
     // number of values. Reserve both generations before copying any arrays.
     let bytes = initial.len() * 8
-        + (out_degrees.len() + in_degrees.len() + sums.len()) * 4
         + floats.len() * 4
         + integers.len() * 8
         + vectors.len() * 8
@@ -451,9 +450,13 @@ pub(super) fn decode(
     let program = super::Program::new(
         std::borrow::Cow::Owned(spec),
         n,
-        out_degrees.to_vec(),
-        in_degrees.to_vec(),
-        sums.to_vec(),
+        tg_core::Workspace::local()
+            .copy(out_degrees)?
+            .into_result()?,
+        tg_core::Workspace::local()
+            .copy(in_degrees)?
+            .into_result()?,
+        tg_core::Workspace::local().copy(sums)?.into_result()?,
     )?;
     Ok(Installed {
         program,

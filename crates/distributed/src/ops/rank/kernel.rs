@@ -34,7 +34,7 @@ impl BoundPull {
         &self,
         shard: &GraphPartitionShard,
         req: &PullInput,
-        next: &mut Vec<f32>,
+        next: &mut tg_core::ResultBuffer<f32>,
     ) -> Result<(f64, f64, f64)> {
         if req.owned_values.len() != shard.num_local_nodes
             || req.mirror_values.len() != shard.mirror_gids.len()
@@ -46,7 +46,9 @@ impl BoundPull {
             return Err(Error::InvalidArgument("pull input size mismatch".into()));
         }
         let Self::Device(gpu, dev) = self else {
-            next.resize(shard.num_local_nodes, 0.);
+            if next.len() != shard.num_local_nodes {
+                *next = tg_core::process_budget().allocate_output(shard.num_local_nodes)?;
+            }
             return checked_stats(pull_cpu_rayon(shard, req, next));
         };
         let mode = match req.mode {
@@ -68,7 +70,7 @@ impl BoundPull {
                 "worker GPU returned wrong pull length".into(),
             ));
         }
-        *next = out.next_owned;
+        *next = tg_core::process_budget().adopt_column(shard.num_local_nodes, out.next_owned)?;
         checked_stats((out.local_l1_diff, out.local_l2_sq, out.local_dangling_sum))
     }
 }
@@ -170,15 +172,15 @@ fn accumulate_cpu_rayon(
 // Compact CSR slots index [owned | destination mirrors]. Keep weights and
 // indptr borrowed from the installed CSR, including parallel edges.
 pub(super) struct Forward {
-    indices: Vec<u32>,
-    pub destinations: Vec<u32>,
+    indices: tg_core::ResultBuffer<u32>,
+    pub destinations: tg_core::ResultBuffer<u32>,
 }
 
 impl Forward {
     pub fn new(shard: &GraphPartitionShard) -> Result<Self> {
         let (indices, destinations) = shard.compact_neighbors(&shard.out_indices)?;
         Ok(Self {
-            indices,
+            indices: indices.into_result()?,
             destinations,
         })
     }
@@ -200,7 +202,7 @@ impl Forward {
         kernel: &BoundPull,
         shard: &GraphPartitionShard,
         input: &PullInput,
-        next: &mut Vec<f32>,
+        next: &mut tg_core::ResultBuffer<f32>,
     ) -> Result<f64> {
         let m = shard.num_local_nodes;
         if input.owned_values.len() != m || input.mirror_values.len() != self.destinations.len() {
@@ -208,7 +210,9 @@ impl Forward {
         }
         let l2_sq = match kernel {
             BoundPull::Cpu => {
-                next.resize(m, 0.);
+                if next.len() != m {
+                    *next = tg_core::process_budget().allocate_output(m)?;
+                }
                 self.forward_cpu_rayon(shard, input, next)
             }
             BoundPull::Device(gpu, dev) => {
@@ -217,7 +221,7 @@ impl Forward {
                 if values.len() != m {
                     return Err(super::invalid("invalid HITS hub output"));
                 }
-                *next = values;
+                *next = tg_core::process_budget().adopt_column(m, values)?;
                 sum
             }
         };

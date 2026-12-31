@@ -484,7 +484,7 @@ mod imp {
                 .fetch_bytes_blocking(name)?
                 .filter(|b| b.len() == size)
                 .ok_or_else(|| Error::InvalidArgument(format!("missing or incomplete {name}")))?;
-            properties::decode(std::io::Cursor::new(data), rows).map(Some)
+            properties::decode(std::io::Cursor::new(data), rows, None).map(Some)
         };
         graph
             .with_node_properties(read(

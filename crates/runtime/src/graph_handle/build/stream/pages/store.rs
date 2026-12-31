@@ -20,9 +20,6 @@ fn allocate<T>(column: &mut Vec<T>, len: usize) -> Result<()> {
     column
         .try_reserve_exact(len)
         .map_err(|e| Error::Runtime(e.to_string()))?;
-    if column.capacity() != len {
-        return Err(Error::Internal("unexpected rule page capacity".into()));
-    }
     Ok(())
 }
 

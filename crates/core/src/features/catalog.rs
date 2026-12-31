@@ -222,7 +222,7 @@ impl DiskFeatureCatalog {
             self.load_node_names()?,
             Some(entities),
         )?;
-        result.resident = Some(quota.grant.into_resident(self.full_bytes)?);
+        result.resident = Some(quota.grant.retain_decoded(result.estimated_heap_bytes())?);
         Ok(result)
     }
 }
@@ -313,7 +313,11 @@ fn open(
         ..Default::default()
     }
     .full_bytes(meta.num_entities);
-    let resident = Arc::new(quota.grant.into_resident(meta.idf_weights.capacity() * 4)?);
+    let resident = Arc::new(
+        quota
+            .grant
+            .retain_decoded(meta.idf_weights.capacity() * 4)?,
+    );
     let catalog = DiskFeatureCatalog {
         cache_dir: dir.to_path_buf(),
         num_nodes: meta.num_nodes,

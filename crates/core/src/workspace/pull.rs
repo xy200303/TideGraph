@@ -29,14 +29,13 @@ impl CsrGraph {
             }) => return Ok(None),
             Err(err) => return Err(err),
         };
-        let mut hits = Vec::new();
-        if hits.try_reserve_exact(words).is_err() {
+        let Some(mut hits) = super::WorkspaceLease::from(quota).try_buffer(words)? else {
             return Ok(None);
-        }
-        hits.resize(words, 0);
+        };
+        hits.resize(words, 0)?;
         Ok(Some(PullWorkspace {
             incoming,
-            hits: quota.into_buffer(hits)?,
+            hits: hits.into_result()?,
         }))
     }
 }

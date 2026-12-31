@@ -4,6 +4,25 @@ fn overflow() -> Error {
     Error::InvalidArgument("workspace table size overflow".into())
 }
 
+/// Hash table buckets, control tail and alignment for a requested capacity.
+pub(crate) fn table_bytes<K, V>(required: usize) -> Result<usize> {
+    if required == 0 {
+        return Ok(0);
+    }
+    let buckets = required
+        .checked_mul(8)
+        .ok_or_else(overflow)?
+        .div_ceil(7)
+        .max(4)
+        .checked_next_power_of_two()
+        .ok_or_else(overflow)?;
+    let bytes = buckets
+        .checked_mul(size_of::<(K, V)>() + 1)
+        .and_then(|v| v.checked_add(32 + align_of::<(K, V)>()))
+        .ok_or_else(overflow)?;
+    Ok(bytes)
+}
+
 impl super::Workspace {
     pub fn set<K: Eq + std::hash::Hash>(&self, capacity: usize) -> Result<SearchMap<K, ()>> {
         self.check_cancelled()?;
@@ -51,24 +70,13 @@ impl<K: Eq + std::hash::Hash, V> SearchMap<K, V> {
         }
         self.work.check_cancelled()?;
         let additional = required - self.values.len();
-        let buckets = required
-            .checked_mul(8)
-            .ok_or_else(overflow)?
-            .div_ceil(7)
-            .max(4)
-            .checked_next_power_of_two()
-            .ok_or_else(overflow)?;
-        let bytes = buckets
-            .checked_mul(size_of::<(K, V)>() + 1)
-            .and_then(|v| v.checked_add(32 + align_of::<(K, V)>()))
-            .ok_or_else(overflow)?;
-        let next = self.work.lease_bytes(bytes)?;
+        let bytes = table_bytes::<K, V>(required)?;
+        let mut next = self.work.lease_bytes(bytes)?;
         self.values
             .try_reserve(additional)
             .map_err(|e| Error::Runtime(e.to_string()))?;
-        if self.values.capacity() >= buckets {
-            return Err(Error::Internal("unexpected search table capacity".into()));
-        }
+        next.quota
+            .resize_host_to(table_bytes::<K, V>(self.values.capacity())?)?;
         self.lease = Some(next);
         Ok(())
     }

@@ -26,40 +26,43 @@ impl<T> Buffer<T> {
             .checked_mul(size_of::<T>())
             .and_then(|v| v.checked_add(labels))
             .ok_or_else(overflow)?;
-        let quota = reserve(budget, bytes)?;
+        let mut quota = reserve(budget, bytes)?;
         let mut values = Vec::new();
         values
             .try_reserve_exact(len)
             .map_err(|e| Error::Runtime(e.to_string()))?;
-        if values.capacity() != len {
-            return Err(Error::Internal(
-                "unexpected subgraph buffer capacity".into(),
-            ));
-        }
+        quota.resize_host_to(
+            values
+                .capacity()
+                .checked_mul(size_of::<T>())
+                .and_then(|n| n.checked_add(labels))
+                .ok_or_else(overflow)?,
+        )?;
         Ok(Self { values, quota })
     }
 
     pub fn push(&mut self, value: T, limit: usize) -> Result<()> {
+        if self.values.len() >= limit {
+            return Err(overflow());
+        }
         if self.values.len() == self.values.capacity() {
             let old = self.values.len();
             let next = old.saturating_mul(2).max(4).min(limit);
-            if next <= old {
-                return Err(overflow());
+            let width = size_of::<T>();
+            let labels = self.quota.held_bytes(Resource::Host) - old * width;
+            self.quota.grow_measured(
+                &[(
+                    Resource::Host,
+                    next.checked_mul(width).ok_or_else(overflow)?,
+                )],
+                Headroom::measure_host,
+            )?;
+            if let Err(err) = self.values.try_reserve_exact(next - old) {
+                self.quota.shrink_host_to(labels + old * width)?;
+                return Err(Error::Runtime(err.to_string()));
             }
-            // The allocator may have to keep both the old and new allocation.
-            let bytes = next.checked_mul(size_of::<T>()).ok_or_else(overflow)?;
             self.quota
-                .grow_measured(&[(Resource::Host, bytes)], Headroom::measure_host)?;
-            self.values
-                .try_reserve_exact(next - old)
-                .map_err(|e| Error::Runtime(e.to_string()))?;
-            if self.values.capacity() != next {
-                return Err(Error::Internal(
-                    "unexpected subgraph buffer capacity".into(),
-                ));
-            }
-            let retained = self.quota.held_bytes(Resource::Host) - old * size_of::<T>();
-            self.quota.shrink_host_to(retained)?;
+                .resize_host_to(labels + self.values.capacity() * width)?;
         }
         self.values.push(value);
         Ok(())

@@ -2,7 +2,7 @@
 //! The entry point never receives a loading mode, engine name or algorithm selector.
 use crate::Implementation;
 use serde::Serialize;
-use tg_core::{CsrGraph, DiskGraphCatalog, Error, Result, ResultBuffer, WorkspaceLease};
+use tg_core::{CsrGraph, DiskGraphCatalog, Error, Result, ResultBuffer, Workspace};
 use tg_model::BackingKind;
 
 /// Solvers project each non-loop edge independently and return edges ordered
@@ -40,8 +40,8 @@ pub struct MstRun {
 
 #[derive(Clone, Copy)]
 pub enum MstEntry {
-    Csr(fn(&CsrGraph, &mut WorkspaceLease) -> Result<MstRun>),
-    Chunks(fn(&DiskGraphCatalog, &mut WorkspaceLease) -> Result<MstRun>),
+    Csr(fn(&CsrGraph, &Workspace) -> Result<MstRun>),
+    Chunks(fn(&DiskGraphCatalog, &Workspace) -> Result<MstRun>),
 }
 
 #[derive(Clone, Copy)]

@@ -9,7 +9,7 @@ use tg_backend::{
     AnalyticsPlugin, Engine, SbmEntry, SbmEstimates, SbmMembership, SbmMethod,
     resolve_engine_with_source,
 };
-use tg_core::{CancellationToken, Error, Resident, Resource, Result};
+use tg_core::{CancellationToken, Error, Resource, ResourceBudget, Result, Workspace};
 use tg_model::BackingKind;
 
 /// Borrow one group ID per internal node. The binding never keeps topology
@@ -76,7 +76,7 @@ pub struct SbmFitResult {
     estimates: SbmEstimates,
     pub execution: SbmExecution,
     #[serde(skip)]
-    _quota: Resident,
+    budget: Arc<ResourceBudget>,
 }
 
 impl SbmFitResult {
@@ -189,25 +189,15 @@ impl ExecutionPlanner {
         let cancel = opts.cancellation.clone();
         let bound = self.bind_sbm(graph, groups, opts)?;
         let plan = bound.plan;
-        let quota = self
-            .budget
-            .reserve_measured(&[(Resource::Host, plan.peak_bytes)], || {
-                [(Resource::Host, self.host_headroom().unwrap_or(0))]
-            })?;
+        let ws = Workspace::with_cancellation(&self.budget, cancel.clone());
         cancel.check()?;
         let started = Instant::now();
         let (estimates, chunks_read) = match bound.entry {
-            SbmEntry::Csr(solve) => (solve(graph.as_csr()?, groups.membership, &cancel)?, 0),
-            SbmEntry::Chunks(solve) => solve(graph.disk_catalog()?, groups.membership, &cancel)?,
+            SbmEntry::Csr(solve) => (solve(graph.as_csr()?, groups.membership, &ws)?, 0),
+            SbmEntry::Chunks(solve) => solve(graph.disk_catalog()?, groups.membership, &ws)?,
         };
         let solve_us = started.elapsed().as_micros();
         cancel.check()?;
-        let allocated = estimates.allocated_bytes();
-        if allocated > plan.output_bytes {
-            return Err(Error::Internal(
-                "SBM implementation exceeded its output allowance".into(),
-            ));
-        }
         estimates.validate(groups.membership, plan.logical_edges, &cancel)?;
         Ok(SbmFitResult {
             estimates,
@@ -216,7 +206,7 @@ impl ExecutionPlanner {
                 solve_us,
                 chunks_read,
             },
-            _quota: quota.into_resident(allocated)?,
+            budget: self.budget.clone(),
         })
     }
 }

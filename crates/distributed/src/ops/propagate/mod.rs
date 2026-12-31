@@ -16,7 +16,7 @@ use tg_backend::{
     CompiledExpr, EdgeFeatureTable, Engine, EvalContext, PropagateDirection, PropagateReduceOp,
     PropagateResult, PropagateSpec,
 };
-use tg_core::{Error, Result};
+use tg_core::{Error, Result, ResultBuffer};
 pub(crate) use worker::LocalPropagateJob;
 
 #[inline]
@@ -33,18 +33,18 @@ struct Program<'a> {
     active_prog: Option<CompiledExpr>,
     msg_prog: CompiledExpr,
     upd_prog: CompiledExpr,
-    global_out_degs: Vec<u32>,
-    global_in_degs: Vec<u32>,
-    global_out_wsums: Vec<f32>,
+    global_out_degs: ResultBuffer<u32>,
+    global_in_degs: ResultBuffer<u32>,
+    global_out_wsums: ResultBuffer<f32>,
 }
 
 impl<'a> Program<'a> {
     fn new(
         mut spec: Cow<'a, PropagateSpec>,
         nodes: usize,
-        global_out_degs: Vec<u32>,
-        global_in_degs: Vec<u32>,
-        global_out_wsums: Vec<f32>,
+        global_out_degs: ResultBuffer<u32>,
+        global_in_degs: ResultBuffer<u32>,
+        global_out_wsums: ResultBuffer<f32>,
     ) -> Result<Self> {
         validate_distributed_propagate_spec("distributed", &spec)?;
         let needs = spec.inputs(nodes, false)?;
@@ -248,14 +248,12 @@ pub(crate) fn propagate_shared(
     engine: &Engine,
     shards: &[GraphPartitionShard],
     spec: &PropagateSpec,
-    out_degrees: Vec<u32>,
-    in_degrees: Vec<u32>,
-    sums: Vec<f32>,
+    (out_degrees, in_degrees, sums): (ResultBuffer<u32>, ResultBuffer<u32>, ResultBuffer<f32>),
+    ws: &tg_core::Workspace,
 ) -> Result<PropagateResult> {
     let nodes = spec.init_state.len() / spec.channels.max(1);
     let channels = spec.channels.max(1);
     let program = Program::new(Cow::Borrowed(spec), nodes, out_degrees, in_degrees, sums)?;
-    let ws = tg_core::Workspace::local();
     let mut layouts = ws.with_capacity(shards.len())?;
     // Errors are checked before publishing states. Preserve owner order
     // without allocating an unbounded parallel collector.
@@ -269,12 +267,12 @@ pub(crate) fn propagate_shared(
     }
     drop(prepared);
     let mut partials = ws.alloc_filled(shards.len(), 0f64)?;
-    let mut current = tg_core::workspace::staging::copy(&spec.init_state)?;
-    let mut next = tg_core::workspace::staging::filled(current.len(), 0.)?;
+    let mut current = ws.copy(&spec.init_state)?;
+    let mut next = ws.alloc_filled(current.len(), 0.)?;
     let mut iterations = 0;
     let mut residual_l1 = f32::MAX;
     for iter in 0..spec.max_iters.max(1) {
-        let mut ranges = tg_core::workspace::staging::column(shards.len())?;
+        let mut ranges = ws.with_capacity(shards.len())?;
         let mut tail = next.as_mut_slice();
         for (shard, (layout, device)) in shards.iter().zip(&layouts) {
             if shard.num_local_nodes == 0 {
@@ -297,19 +295,20 @@ pub(crate) fn propagate_shared(
                 shard,
                 layout,
             };
-            ranges.push((step, device, output));
+            ranges.push((step, device, output))?;
         }
         if !tail.is_empty() {
             return Err(Error::Internal("incomplete propagation ranges".into()));
         }
         let active = ranges.len();
         ranges
-            .into_par_iter()
+            .par_iter_mut()
             .zip(&mut partials[..active])
             .try_for_each(|((step, device, output), slot)| -> Result<()> {
                 *slot = step.run(device, output)?;
                 Ok(())
             })?;
+        drop(ranges);
         residual_l1 = partials[..active].iter().sum::<f64>() as f32;
         iterations = iter + 1;
         std::mem::swap(&mut current, &mut next);
@@ -318,7 +317,7 @@ pub(crate) fn propagate_shared(
         }
     }
     Ok(PropagateResult {
-        states: current,
+        states: current.into_column(),
         channels,
         iterations,
         residual_l1,

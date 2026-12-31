@@ -238,7 +238,9 @@ impl Job {
             }
             Phase::Export if state.round == step.round && !state.pending => {
                 let _scratch = reserve(4 * self.scope.nodes)?;
-                Ok(step.encode(0., state.owner.current.clone())?.into_bytes())
+                Ok(step
+                    .encode(0., tg_core::workspace::staging::copy(&state.owner.current)?)?
+                    .into_bytes())
             }
             _ => Err(invalid("wrong read sequence")),
         }

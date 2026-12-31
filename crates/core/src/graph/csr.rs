@@ -113,17 +113,14 @@ impl CsrGraph {
                 "COO timestamp length mismatch".into(),
             ));
         }
-        let quota = self.resource_budget().reserve_output::<i64>(elements)?;
+        let mut coo = self.workspace().with_capacity(elements)?;
         crate::ExecutionWork::export_coo();
-        let mut coo = Vec::new();
-        coo.try_reserve_exact(elements)
-            .map_err(|err| Error::Runtime(err.to_string()))?;
         for (node, pair) in self.indptr.windows(2).enumerate() {
             let end = pair[1] as usize;
             if end < coo.len() || end > entries {
                 return Err(Error::InvalidArgument("invalid CSR row boundary".into()));
             }
-            coo.resize(end, node as i64);
+            coo.resize(end, node as i64)?;
         }
         for &neighbor in &self.indices {
             if neighbor as usize >= self.num_nodes {
@@ -131,9 +128,9 @@ impl CsrGraph {
                     "COO requires graph-local endpoints".into(),
                 ));
             }
-            coo.push(i64::from(neighbor));
+            coo.push(i64::from(neighbor))?;
         }
-        quota.into_buffer(coo)
+        coo.into_result()
     }
 
     /// Validate a directed CSR without copying the caller's arrays or allocating degrees.
@@ -305,7 +302,7 @@ impl CsrGraph {
     pub fn retain_import_quota(mut self, quota: crate::Reservation) -> Result<Self> {
         // The derived layout holds a separate lease on its original worker.
         self.csc_cache = OnceLock::new();
-        self.import_quota = Some(quota.into_resident(self.estimated_heap_bytes())?);
+        self.import_quota = Some(quota.retain_decoded(self.estimated_heap_bytes())?);
         Ok(self)
     }
 

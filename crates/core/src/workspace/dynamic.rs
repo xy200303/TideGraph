@@ -274,8 +274,15 @@ impl WorkspaceLease {
             return Ok(None);
         }
         let actual = values.capacity().checked_mul(width).ok_or_else(overflow)?;
-        if actual > self.reserved_bytes() {
-            return Ok(None);
+        // Allocator slack belongs to this buffer, never to its siblings.
+        if actual > bytes {
+            match self
+                .quota
+                .grow_spare(&[(Resource::Host, actual - bytes)], Headroom::measure_host)
+            {
+                Err(Error::BudgetExceeded { .. }) => return Ok(None),
+                result => result?,
+            }
         }
         let quota = if actual == 0 {
             self.quota.budget().reserve(&[])?

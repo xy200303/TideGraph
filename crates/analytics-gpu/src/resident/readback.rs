@@ -23,7 +23,7 @@ pub(crate) fn read_back_f32(device: &wgpu::Device, stage_buf: &wgpu::Buffer) -> 
     )
 }
 
-pub(super) fn mapped_f32<T>(
+pub(crate) fn mapped_f32<T>(
     device: &wgpu::Device,
     stage_buf: &wgpu::Buffer,
     bytes: u64,

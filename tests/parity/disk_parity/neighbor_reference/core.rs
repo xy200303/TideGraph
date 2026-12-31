@@ -38,7 +38,6 @@ fn k_core_route_does_not_double_reserve_delegated_output() -> Result<()> {
 
         fn k_core(&self, g: &GraphView<'_>) -> Result<tg::ResultBuffer<u32>> {
             let n = g.num_nodes();
-            let mut output = g.resource_budget().reserve_output::<u32>(n)?;
             if self.fail {
                 return Err(Error::Runtime("injected plugin failure".into()));
             }
@@ -47,12 +46,7 @@ fn k_core_route_does_not_double_reserve_delegated_output() -> Result<()> {
             } else {
                 n
             };
-            let mut values = Vec::new();
-            values
-                .try_reserve_exact(len)
-                .map_err(|e| Error::Runtime(e.to_string()))?;
-            values.resize(len, 1);
-            output.take_buffer(values)
+            g.workspace().alloc_filled(len, 1)?.into_result()
         }
     }
 

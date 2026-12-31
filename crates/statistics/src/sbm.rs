@@ -113,8 +113,8 @@ impl SbmPair {
 
 #[derive(Debug, Serialize)]
 pub struct SbmEstimates {
-    pub group_sizes: Vec<u64>,
-    pub pairs: Vec<SbmPair>,
+    pub group_sizes: tg_core::ResultBuffer<u64>,
+    pub pairs: tg_core::ResultBuffer<SbmPair>,
     pub possible_dyads: u64,
     pub observed_edges: u64,
 }

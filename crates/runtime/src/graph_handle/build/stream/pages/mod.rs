@@ -121,7 +121,7 @@ pub(super) fn bind<'a>(
 }
 
 impl OutputJob<'_> {
-    pub(super) fn rule_pages(self, binding: PageBinding<'_>) -> Result<TopKExecution> {
+    pub(super) fn rule_pages(mut self, binding: PageBinding<'_>) -> Result<TopKExecution> {
         let PageBinding {
             owner,
             entry,
@@ -142,6 +142,10 @@ impl OutputJob<'_> {
             .unwrap_or(std::path::Path::new("."));
         let file = ScratchFile::create(parent)?;
         let mut pages = Pages::new(schema, file, plan, row_bytes)?;
+        let capacity = pages.stats()?;
+        self.admission
+            .account_pages(capacity.input_peak_bytes, capacity.index_peak_bytes)?;
+        let plan = &self.admission.plan;
         let mut spans = Vec::<RuleSpan>::new();
         spans
             .try_reserve_exact(plan.tiles)
@@ -154,13 +158,8 @@ impl OutputJob<'_> {
             pages.persist(block)
         })?;
         let mut stats = pages.stats()?;
-        if stats.staged_bytes != plan.staged_input_bytes
-            || stats.input_peak_bytes > plan.input_bytes
-            || stats.index_peak_bytes > plan.index_bytes
-        {
-            return Err(Error::Internal(
-                "rule pages exceeded planned storage".into(),
-            ));
+        if stats.staged_bytes != plan.staged_input_bytes {
+            return Err(Error::Internal("rule page file length mismatch".into()));
         }
         let mut compiled = None;
         // The page file and buffers drop with the fill closure before publication.

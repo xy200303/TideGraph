@@ -256,7 +256,7 @@ impl ExecutionPlanner {
             let work = run(scan()?, &mut pages, cancel)?;
             (Values::Paged(Box::new(pages)), work)
         } else {
-            let mut labels = grant.take_buffer(filled(plan.nodes, 0u32, cancel)?)?;
+            let mut labels = filled(&mut grant, plan.nodes, 0u32, cancel)?;
             let work = match bound.entry {
                 Entry::Csr(run) => run(view.as_csr().ok_or_else(mismatch)?, &mut labels, cancel)?,
                 Entry::Prefetch(run) => run(disk()?, &mut labels, cancel)?,
@@ -331,16 +331,9 @@ impl Graph {
         };
         match planner.bind_wcc(self, &opts, true)? {
             Route::Whole(plugin) => {
-                let grant = self
-                    .resource_budget()
-                    .reserve_output::<u32>(self.num_nodes())?;
                 let labels = plugin.wcc(&self.view()?)?;
-                if labels.len() != self.num_nodes() {
-                    return Err(Error::InvalidArgument(
-                        "WCC backend returned the wrong node count".into(),
-                    ));
-                }
-                grant.into_buffer(labels)
+                self.resource_budget()
+                    .adopt_column(self.num_nodes(), labels)
             }
             Route::Native(mut bound) => match planner.execute_wcc(self, &mut bound, &opts)?.0 {
                 Values::Flat(values) => Ok(values),

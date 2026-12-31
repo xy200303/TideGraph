@@ -2,7 +2,7 @@
 //! Iterations never upload another adjacency or borrow another job's scratch.
 use super::{Columns, Kind, Topology, kernel::Workspace, memory};
 use std::sync::Arc;
-use tg_backend::{CommunityResult, lpa, symmetric::column};
+use tg_backend::{CommunityResult, lpa};
 use tg_core::{CsrGraph, Result, ResultBuffer};
 use tg_kernels_gpu::wgpu::{WgpuSharedContext, shared_wgpu_context};
 use tg_model::BackendCache;
@@ -34,7 +34,9 @@ impl Layout {
             .saturating_mul(if weighted { 2 } else { 1 })
             .saturating_add(n + 1)
             .saturating_add(max_row.saturating_mul(2));
-        let _staging = budget.reserve_output::<u32>(host_words)?;
+        let _staging = g
+            .workspace()
+            .lease_bytes(host_words.saturating_mul(size_of::<u32>()))?;
         let mut columns = Columns::new(kind, n, cap)?;
         let mut row = memory::staging(max_row)?;
         let project = kind.projection(g.directed);
@@ -91,7 +93,7 @@ impl Layout {
     }
 }
 
-fn run(cache: &BackendCache, g: &CsrGraph, kind: Kind, rounds: u32) -> Result<Vec<u32>> {
+fn run(cache: &BackendCache, g: &CsrGraph, kind: Kind, rounds: u32) -> Result<ResultBuffer<u32>> {
     let ctx = shared_wgpu_context()?;
     let n = g.num_nodes;
     if n == 0 {
@@ -107,7 +109,7 @@ fn run(cache: &BackendCache, g: &CsrGraph, kind: Kind, rounds: u32) -> Result<Ve
         n + 1,
         0,
     )?;
-    let mut values = column(n, 0)?;
+    let mut values = g.resource_budget().allocate_output(n)?;
     if let Some(initial) = &layout.degrees {
         values.copy_from_slice(initial);
     } else {
@@ -143,9 +145,7 @@ fn run(cache: &BackendCache, g: &CsrGraph, kind: Kind, rounds: u32) -> Result<Ve
 }
 
 pub(crate) fn k_core_gpu_wgpu(cache: &BackendCache, g: &CsrGraph) -> Result<ResultBuffer<u32>> {
-    let output = g.resource_budget().reserve_output::<u32>(g.num_nodes)?;
-    let values = run(cache, g, Kind::Core, u32::MAX)?;
-    output.into_buffer(values)
+    run(cache, g, Kind::Core, u32::MAX)
 }
 
 pub(crate) fn lpa_gpu_wgpu(
@@ -153,12 +153,10 @@ pub(crate) fn lpa_gpu_wgpu(
     g: &CsrGraph,
     rounds: u32,
 ) -> Result<CommunityResult> {
-    let budget = g.resource_budget();
-    let output = budget.reserve_output::<u32>(g.num_nodes)?;
     let mut labels = run(cache, g, Kind::Labels, rounds)?;
     let groups = {
-        let _map = budget.reserve_output::<u32>(g.num_nodes)?;
-        lpa::compact(&mut labels, &mut column(g.num_nodes, 0)?)
+        let mut map = g.workspace().alloc_filled(g.num_nodes, 0u32)?;
+        lpa::compact(&mut labels, &mut map)
     };
-    lpa::score_csr(g, output.into_buffer(labels)?, groups)
+    lpa::score_csr(g, labels, groups)
 }

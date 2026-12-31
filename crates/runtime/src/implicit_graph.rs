@@ -14,7 +14,7 @@ use rayon::prelude::*;
 use tg_backend::{
     HitsResult, ImplicitFeatureMap, PageRankResult, TopKHeapWorkspace, update_row_topk_heap_inplace,
 };
-use tg_core::{CsrGraph, Error, Result};
+use tg_core::{CsrGraph, Error, Result, ResultBuffer, Workspace, WorkspaceBuffer};
 
 use crate::builtin::ensure_builtin_backends;
 use crate::graph_handle::Graph;
@@ -26,15 +26,15 @@ pub struct ImplicitGraph {
     dim: usize,
     symmetric: bool,
     /// Row-major source/query factors $\Phi \in \mathbb{R}_+^{N \times D}$.
-    phi: Arc<Vec<f32>>,
+    phi: Arc<ResultBuffer<f32>>,
     /// Row-major target/key factors $\Psi \in \mathbb{R}_+^{N \times D}$ (`Arc::ptr_eq(&phi, &psi)` when symmetric).
-    psi: Arc<Vec<f32>>,
+    psi: Arc<ResultBuffer<f32>>,
     /// Exact self-loop inner products $\text{diag}[u] = \langle \phi_u, \psi_u \rangle$.
-    diag_self: Arc<Vec<f32>>,
+    diag_self: Arc<ResultBuffer<f32>>,
     /// Exact zero-self-loop virtual outgoing strength $d_u^{\text{out}} = \sum_{v \neq u} \langle \phi_u, \psi_v \rangle$.
-    out_weight_sums: Arc<Vec<f32>>,
+    out_weight_sums: Arc<ResultBuffer<f32>>,
     /// Exact zero-self-loop virtual incoming strength $d_v^{\text{in}} = \sum_{u \neq v} \langle \phi_u, \psi_v \rangle$.
-    in_weight_sums: Arc<Vec<f32>>,
+    in_weight_sums: Arc<ResultBuffer<f32>>,
     node_names: Option<Vec<String>>,
 }
 
@@ -55,7 +55,8 @@ impl ImplicitGraph {
                 "ImplicitGraph raw_dim must be >= 1".into(),
             ));
         }
-        if query_factors.len() != num_nodes * raw_dim {
+        let elements = num_nodes.checked_mul(raw_dim).ok_or_else(factor_overflow)?;
+        if query_factors.len() != elements {
             return Err(Error::InvalidArgument(format!(
                 "query_factors length {} != num_nodes ({}) * dim ({})",
                 query_factors.len(),
@@ -64,7 +65,7 @@ impl ImplicitGraph {
             )));
         }
         if let Some(kf) = key_factors
-            && kf.len() != num_nodes * raw_dim
+            && kf.len() != elements
         {
             return Err(Error::InvalidArgument(format!(
                 "key_factors length {} != num_nodes ({}) * dim ({})",
@@ -85,17 +86,18 @@ impl ImplicitGraph {
 
         let (eff_dim, phi_vec) =
             apply_feature_map(num_nodes, raw_dim, query_factors, &feature_map)?;
-        let phi = Arc::new(phi_vec);
+        let phi = Arc::new(phi_vec.into_result()?);
         let (symmetric, psi) = match key_factors {
             None => (true, Arc::clone(&phi)),
             Some(kf) => {
                 let (_, psi_vec) = apply_feature_map(num_nodes, raw_dim, kf, &feature_map)?;
-                (false, Arc::new(psi_vec))
+                (false, Arc::new(psi_vec.into_result()?))
             }
         };
 
-        let mut sum_phi = vec![0.0_f64; eff_dim];
-        let mut sum_psi = vec![0.0_f64; eff_dim];
+        let ws = Workspace::local();
+        let mut sum_phi = ws.alloc_filled(eff_dim, 0.0_f64)?;
+        let mut sum_psi = ws.alloc_filled(eff_dim, 0.0_f64)?;
         for u in 0..num_nodes {
             let pu = &phi[(u * eff_dim)..((u + 1) * eff_dim)];
             let qu = &psi[(u * eff_dim)..((u + 1) * eff_dim)];
@@ -105,9 +107,9 @@ impl ImplicitGraph {
             }
         }
 
-        let mut diag_self = vec![0.0_f32; num_nodes];
-        let mut out_weight_sums = vec![0.0_f32; num_nodes];
-        let mut in_weight_sums = vec![0.0_f32; num_nodes];
+        let mut diag_self = ws.alloc_filled(num_nodes, 0.0_f32)?;
+        let mut out_weight_sums = ws.alloc_filled(num_nodes, 0.0_f32)?;
+        let mut in_weight_sums = ws.alloc_filled(num_nodes, 0.0_f32)?;
 
         for u in 0..num_nodes {
             let pu = &phi[(u * eff_dim)..((u + 1) * eff_dim)];
@@ -133,9 +135,9 @@ impl ImplicitGraph {
             symmetric,
             phi,
             psi,
-            diag_self: Arc::new(diag_self),
-            out_weight_sums: Arc::new(out_weight_sums),
-            in_weight_sums: Arc::new(in_weight_sums),
+            diag_self: Arc::new(diag_self.into_result()?),
+            out_weight_sums: Arc::new(out_weight_sums.into_result()?),
+            in_weight_sums: Arc::new(in_weight_sums.into_result()?),
             node_names,
         })
     }
@@ -190,35 +192,15 @@ impl ImplicitGraph {
 
     /// Exact $O(N \cdot D)$ forward operator multiplication $y = W x$ ($y_u = \sum_{v \neq u} W_{u \to v} x_v$).
     pub fn spmv_forward(&self, x: &[f32]) -> Result<Vec<f32>> {
-        if x.len() != self.num_nodes {
-            return Err(Error::InvalidArgument(format!(
-                "vector length {} != num_nodes {}",
-                x.len(),
-                self.num_nodes
-            )));
-        }
-        let n = self.num_nodes;
-        let d = self.dim;
-        if n == 0 {
-            return Ok(Vec::new());
-        }
-        let z = reduce_latent_weighted_sum(&self.psi, x, n, d);
-        let out: Vec<f32> = (0..n)
-            .into_par_iter()
-            .map(|u| {
-                let pu = &self.phi[(u * d)..((u + 1) * d)];
-                let mut dot = 0.0_f64;
-                for k in 0..d {
-                    dot += (pu[k] as f64) * z[k];
-                }
-                (dot as f32) - self.diag_self[u] * x[u]
-            })
-            .collect();
-        Ok(out)
+        self.spmv(x, &self.psi, &self.phi)
     }
 
-    /// Exact $O(N \cdot D)$ transpose operator multiplication $y = W^\top x$ ($y_v = \sum_{u \neq v} W_{u \to v} x_u$).
+    /// Transpose product, with the self-loop diagonal removed.
     pub fn spmv_transpose(&self, x: &[f32]) -> Result<Vec<f32>> {
+        self.spmv(x, &self.phi, &self.psi)
+    }
+
+    fn spmv(&self, x: &[f32], from: &[f32], to: &[f32]) -> Result<Vec<f32>> {
         if x.len() != self.num_nodes {
             return Err(Error::InvalidArgument(format!(
                 "vector length {} != num_nodes {}",
@@ -226,24 +208,69 @@ impl ImplicitGraph {
                 self.num_nodes
             )));
         }
-        let n = self.num_nodes;
-        let d = self.dim;
-        if n == 0 {
-            return Ok(Vec::new());
+        let ws = Workspace::local();
+        let mut out = ws.alloc_filled(self.num_nodes, 0.0_f32)?;
+        let mut partials = self.latent_scratch(&ws)?;
+        self.spmv_into(from, to, x, &mut out, &mut partials);
+        Ok(out.into_column())
+    }
+
+    // One partial per block, reused across iterations in deterministic block order.
+    const BLOCK_NODES: usize = 512;
+
+    fn latent_scratch(&self, ws: &Workspace) -> Result<WorkspaceBuffer<f64>> {
+        let blocks = self.num_nodes.div_ceil(Self::BLOCK_NODES);
+        let slots = blocks
+            .checked_mul(self.dim)
+            .ok_or_else(|| Error::InvalidArgument("latent scratch size overflow".into()))?;
+        ws.alloc_filled(slots, 0.)
+    }
+
+    /// Compute to * (from^T * x) without constructing an adjacency matrix.
+    fn spmv_into(
+        &self,
+        from: &[f32],
+        to: &[f32],
+        x: &[f32],
+        out: &mut [f32],
+        partials: &mut [f64],
+    ) {
+        if x.is_empty() {
+            return;
         }
-        let z = reduce_latent_weighted_sum(&self.phi, x, n, d);
-        let out: Vec<f32> = (0..n)
-            .into_par_iter()
-            .map(|v| {
-                let qv = &self.psi[(v * d)..((v + 1) * d)];
-                let mut dot = 0.0_f64;
-                for k in 0..d {
-                    dot += (qv[k] as f64) * z[k];
+        let d = self.dim;
+        partials
+            .par_chunks_mut(d)
+            .zip(x.par_chunks(Self::BLOCK_NODES))
+            .enumerate()
+            .for_each(|(block, (acc, values))| {
+                acc.fill(0.);
+                let base = block * Self::BLOCK_NODES;
+                for (i, &value) in values.iter().enumerate() {
+                    if value == 0.0 {
+                        continue;
+                    }
+                    let offset = (base + i) * d;
+                    for (sum, &factor) in acc.iter_mut().zip(&from[offset..offset + d]) {
+                        *sum += f64::from(factor) * f64::from(value);
+                    }
                 }
-                (dot as f32) - self.diag_self[v] * x[v]
-            })
-            .collect();
-        Ok(out)
+            });
+        let (total, others) = partials.split_at_mut(d);
+        for part in others.chunks_exact(d) {
+            for (sum, &value) in total.iter_mut().zip(part) {
+                *sum += value;
+            }
+        }
+        out.par_iter_mut().enumerate().for_each(|(i, value)| {
+            let row = &to[i * d..(i + 1) * d];
+            let dot: f64 = row
+                .iter()
+                .zip(total.iter())
+                .map(|(&a, &b)| f64::from(a) * b)
+                .sum();
+            *value = (dot as f32) - self.diag_self[i] * x[i];
+        });
     }
 
     /// Zero-edge $O(N \cdot D)$ PageRank matching the materialized $N(N - 1)$ weighted directed graph.
@@ -286,10 +313,10 @@ impl ImplicitGraph {
                 residual_l1: 0.0,
             });
         }
-        let output = tg_core::process_budget().reserve_output::<f32>(n)?;
+        let ws = Workspace::local();
 
-        let teleport: Option<Vec<f32>> = if let Some(seed_ids) = seeds {
-            let mut tp = vec![0.0_f32; n];
+        let teleport = if let Some(seed_ids) = seeds {
+            let mut tp = ws.alloc_filled(n, 0.0_f32)?;
             for &sid in seed_ids {
                 if (sid as usize) >= n {
                     return Err(Error::InvalidArgument(format!(
@@ -309,10 +336,12 @@ impl ImplicitGraph {
         };
 
         let mut cur = match &teleport {
-            Some(tp) => tp.clone(),
-            None => vec![1.0 / (n as f32); n],
+            Some(tp) => ws.copy(tp)?,
+            None => ws.alloc_filled(n, 1.0 / (n as f32))?,
         };
-        let mut scaled = vec![0.0_f32; n];
+        let mut scaled = ws.alloc_filled(n, 0.0_f32)?;
+        let mut walk = ws.alloc_filled(n, 0.0_f32)?;
+        let mut partials = self.latent_scratch(&ws)?;
         let mut executed_iters = 0_u32;
         let mut residual = f32::MAX;
 
@@ -329,25 +358,26 @@ impl ImplicitGraph {
                 }
             }
 
-            let walk = self.spmv_transpose(&scaled)?;
+            self.spmv_into(&self.phi, &self.psi, &scaled, &mut walk, &mut partials);
             let base = (1.0 - alpha) + alpha * (dangling_sum as f32);
             let uni_base = base / (n as f32);
 
-            let (next, l1): (Vec<f32>, f64) = (0..n)
-                .into_par_iter()
-                .map(|v| {
+            // Update the admitted score column directly. A fresh Rayon collection
+            // can grow beyond n slots even when the iterator has exactly n items.
+            let l1: f64 = cur
+                .par_iter_mut()
+                .enumerate()
+                .map(|(v, score)| {
                     let tp_term = match &teleport {
                         Some(tp) => base * tp[v],
                         None => uni_base,
                     };
-                    let nv = tp_term + alpha * walk[v];
-                    let diff = (nv - cur[v]).abs() as f64;
-                    (nv, diff)
+                    let next = tp_term + alpha * walk[v];
+                    let diff = (next - *score).abs();
+                    *score = next;
+                    f64::from(diff)
                 })
-                .unzip()
-                .into_vec_and_sum();
-
-            cur = next;
+                .sum();
             residual = l1 as f32;
             if residual <= tol_l1 {
                 break;
@@ -355,7 +385,7 @@ impl ImplicitGraph {
         }
 
         Ok(PageRankResult {
-            scores: output.into_buffer(cur)?,
+            scores: cur.into_result()?,
             iterations: executed_iters,
             residual_l1: residual,
         })
@@ -372,41 +402,34 @@ impl ImplicitGraph {
                 residual_l1: 0.0,
             });
         }
-        let mut quota = tg_core::process_budget().reserve_output::<[f32; 2]>(n)?;
+        let ws = Workspace::local();
         let init = 1.0 / (n as f32).sqrt();
-        let mut hubs = vec![init; n];
-        let mut auth = vec![init; n];
+        let mut hubs = ws.alloc_filled(n, init)?;
+        let mut auth = ws.alloc_filled(n, init)?;
+        let mut next = ws.alloc_filled(n, 0.0_f32)?;
+        let mut partials = self.latent_scratch(&ws)?;
         let mut executed_iters = 0_u32;
         let mut residual = f32::MAX;
 
         for iter in 1..=max_iters.max(1) {
             executed_iters = iter;
-            let mut next_auth = self.spmv_transpose(&hubs)?;
-            normalize_l2_inplace(&mut next_auth);
-            let mut next_hubs = self.spmv_forward(&next_auth)?;
-            normalize_l2_inplace(&mut next_hubs);
+            self.spmv_into(&self.phi, &self.psi, &hubs, &mut next, &mut partials);
+            normalize_l2_inplace(&mut next);
+            let da = l1_distance(&next, &auth);
+            std::mem::swap(&mut auth, &mut next);
 
-            let dh: f32 = next_hubs
-                .par_iter()
-                .zip(hubs.par_iter())
-                .map(|(&a, &b)| (a - b).abs())
-                .sum();
-            let da: f32 = next_auth
-                .par_iter()
-                .zip(auth.par_iter())
-                .map(|(&a, &b)| (a - b).abs())
-                .sum();
-            residual = dh + da;
-            hubs = next_hubs;
-            auth = next_auth;
+            self.spmv_into(&self.psi, &self.phi, &auth, &mut next, &mut partials);
+            normalize_l2_inplace(&mut next);
+            residual = l1_distance(&next, &hubs) + da;
+            std::mem::swap(&mut hubs, &mut next);
             if residual <= tol {
                 break;
             }
         }
 
         Ok(HitsResult {
-            hubs: quota.take_buffer(hubs)?,
-            authorities: quota.take_buffer(auth)?,
+            hubs: hubs.into_result()?,
+            authorities: auth.into_result()?,
             iterations: executed_iters,
             residual_l1: residual,
         })
@@ -422,28 +445,26 @@ impl ImplicitGraph {
                 residual_l1: 0.0,
             });
         }
-        let output = tg_core::process_budget().reserve_output::<f32>(n)?;
-        let mut cur = vec![1.0 / (n as f32).sqrt(); n];
+        let ws = Workspace::local();
+        let mut cur = ws.alloc_filled(n, 1.0 / (n as f32).sqrt())?;
+        let mut next = ws.alloc_filled(n, 0.0_f32)?;
+        let mut partials = self.latent_scratch(&ws)?;
         let mut executed_iters = 0_u32;
         let mut residual = f32::MAX;
 
         for iter in 1..=max_iters.max(1) {
             executed_iters = iter;
-            let mut next = self.spmv_transpose(&cur)?;
+            self.spmv_into(&self.phi, &self.psi, &cur, &mut next, &mut partials);
             normalize_l2_inplace(&mut next);
-            residual = next
-                .par_iter()
-                .zip(cur.par_iter())
-                .map(|(&a, &b)| (a - b).abs())
-                .sum();
-            cur = next;
+            residual = l1_distance(&next, &cur);
+            std::mem::swap(&mut cur, &mut next);
             if residual <= tol {
                 break;
             }
         }
 
         Ok(PageRankResult {
-            scores: output.into_buffer(cur)?,
+            scores: cur.into_result()?,
             iterations: executed_iters,
             residual_l1: residual,
         })
@@ -470,28 +491,33 @@ impl ImplicitGraph {
                 residual_l1: 0.0,
             });
         }
-        let output = tg_core::process_budget().reserve_output::<f32>(n)?;
-        let mut cur = vec![0.0_f32; n];
+        let ws = Workspace::local();
+        let mut cur = ws.alloc_filled(n, 0.0_f32)?;
+        let mut walk = ws.alloc_filled(n, 0.0_f32)?;
+        let mut partials = self.latent_scratch(&ws)?;
         let mut executed_iters = 0_u32;
         let mut residual = f32::MAX;
 
         for iter in 1..=max_iters.max(1) {
             executed_iters = iter;
-            let walk = self.spmv_transpose(&cur)?;
-            let next: Vec<f32> = walk.into_par_iter().map(|w| alpha * w + beta).collect();
-            residual = next
-                .par_iter()
-                .zip(cur.par_iter())
-                .map(|(&a, &b)| (a - b).abs())
+            self.spmv_into(&self.phi, &self.psi, &cur, &mut walk, &mut partials);
+            residual = cur
+                .par_iter_mut()
+                .zip(walk.par_iter())
+                .map(|(score, &w)| {
+                    let next = alpha * w + beta;
+                    let diff = (next - *score).abs();
+                    *score = next;
+                    diff
+                })
                 .sum();
-            cur = next;
             if residual <= tol {
                 break;
             }
         }
         normalize_l2_inplace(&mut cur);
         Ok(PageRankResult {
-            scores: output.into_buffer(cur)?,
+            scores: cur.into_result()?,
             iterations: executed_iters,
             residual_l1: residual,
         })
@@ -508,7 +534,7 @@ impl ImplicitGraph {
     ) -> Result<Vec<f32>> {
         let c = channels.max(1);
         let n = self.num_nodes;
-        if signal.len() != n * c {
+        if n.checked_mul(c) != Some(signal.len()) {
             return Err(Error::InvalidArgument(format!(
                 "signal length {} != num_nodes ({}) * channels ({})",
                 signal.len(),
@@ -521,33 +547,31 @@ impl ImplicitGraph {
                 "diffuse alpha must lie in [0.0, 1.0]".into(),
             ));
         }
+        let ws = Workspace::local();
         if n == 0 || steps == 0 {
-            return Ok(signal.to_vec());
+            return Ok(ws.copy(signal)?.into_column());
         }
-
-        let mut cur_ch: Vec<Vec<f32>> = (0..c)
-            .map(|ch| (0..n).map(|u| signal[u * c + ch]).collect())
-            .collect();
-        let init_ch = cur_ch.clone();
-
-        for _ in 0..steps {
-            for ch in 0..c {
-                let fwd = self.spmv_forward(&cur_ch[ch])?;
+        let mut out = ws.alloc_filled(signal.len(), 0.0_f32)?;
+        let mut cur = ws.alloc_filled(n, 0.0_f32)?;
+        let mut fwd = ws.alloc_filled(n, 0.0_f32)?;
+        let mut partials = self.latent_scratch(&ws)?;
+        for ch in 0..c {
+            for u in 0..n {
+                cur[u] = signal[u * c + ch];
+            }
+            for _ in 0..steps {
+                self.spmv_into(&self.psi, &self.phi, &cur, &mut fwd, &mut partials);
                 for u in 0..n {
-                    let d_out = self.out_weight_sums[u];
-                    let avg = if d_out > 1e-30 { fwd[u] / d_out } else { 0.0 };
-                    cur_ch[ch][u] = (1.0 - alpha) * init_ch[ch][u] + alpha * avg;
+                    let degree = self.out_weight_sums[u];
+                    let avg = if degree > 1e-30 { fwd[u] / degree } else { 0.0 };
+                    cur[u] = (1.0 - alpha) * signal[u * c + ch] + alpha * avg;
                 }
             }
-        }
-
-        let mut out = vec![0.0_f32; n * c];
-        for u in 0..n {
-            for ch in 0..c {
-                out[u * c + ch] = cur_ch[ch][u];
+            for u in 0..n {
+                out[u * c + ch] = cur[u];
             }
         }
-        Ok(out)
+        Ok(out.into_column())
     }
 
     /// Materialize the explicit Top-$K$ [`Graph`] (retaining up to `top_k` highest-weight outgoing edges
@@ -558,12 +582,7 @@ impl ImplicitGraph {
         }
         let n = self.num_nodes;
         if n == 0 {
-            return Ok(Graph::from_csr(CsrGraph::new(
-                0,
-                vec![0],
-                Vec::new(),
-                Vec::new(),
-            )?));
+            return Ok(Graph::from_csr(CsrGraph::from_edges(Some(0), &[], true)?));
         }
         let d = self.dim;
         let mut ws = TopKHeapWorkspace::new(0, n, top_k)?;
@@ -608,46 +627,11 @@ impl ImplicitGraph {
     }
 }
 
-trait UnzipVecSum {
-    fn into_vec_and_sum(self) -> (Vec<f32>, f64);
-}
-
-impl UnzipVecSum for (Vec<f32>, Vec<f64>) {
-    fn into_vec_and_sum(self) -> (Vec<f32>, f64) {
-        let sum: f64 = self.1.into_iter().sum();
-        (self.0, sum)
-    }
-}
-
-fn reduce_latent_weighted_sum(factors: &[f32], x: &[f32], n: usize, d: usize) -> Vec<f64> {
-    let chunk = 512_usize;
-    let num_chunks = n.div_ceil(chunk);
-    let partials: Vec<Vec<f64>> = (0..num_chunks)
-        .into_par_iter()
-        .map(|cid| {
-            let s = cid * chunk;
-            let e = (s + chunk).min(n);
-            let mut acc = vec![0.0_f64; d];
-            for i in s..e {
-                let xi = x[i] as f64;
-                if xi == 0.0 {
-                    continue;
-                }
-                let row = &factors[(i * d)..((i + 1) * d)];
-                for k in 0..d {
-                    acc[k] += (row[k] as f64) * xi;
-                }
-            }
-            acc
-        })
-        .collect();
-    let mut total = vec![0.0_f64; d];
-    for part in partials {
-        for k in 0..d {
-            total[k] += part[k];
-        }
-    }
-    total
+fn l1_distance(a: &[f32], b: &[f32]) -> f32 {
+    a.par_iter()
+        .zip(b.par_iter())
+        .map(|(&a, &b)| (a - b).abs())
+        .sum()
 }
 
 fn normalize_l2_inplace(v: &mut [f32]) {
@@ -660,12 +644,23 @@ fn normalize_l2_inplace(v: &mut [f32]) {
     }
 }
 
+fn factor_overflow() -> Error {
+    Error::InvalidArgument("implicit factor shape overflow".into())
+}
+
 fn apply_feature_map(
     num_nodes: usize,
     raw_dim: usize,
     raw: &[f32],
     map: &ImplicitFeatureMap,
-) -> Result<(usize, Vec<f32>)> {
+) -> Result<(usize, WorkspaceBuffer<f32>)> {
+    let ws = Workspace::local();
+    let matrix = |cols| {
+        ws.alloc_filled(
+            num_nodes.checked_mul(cols).ok_or_else(factor_overflow)?,
+            0.0f32,
+        )
+    };
     match map {
         ImplicitFeatureMap::Identity => {
             for &v in raw {
@@ -676,10 +671,10 @@ fn apply_feature_map(
                     ));
                 }
             }
-            Ok((raw_dim, raw.iter().map(|&v| v.max(0.0)).collect()))
+            Ok((raw_dim, ws.collect(raw.iter().map(|&v| v.max(0.0)))?))
         }
         ImplicitFeatureMap::ReluNormalized => {
-            let mut out = vec![0.0_f32; num_nodes * raw_dim];
+            let mut out = matrix(raw_dim)?;
             out.par_chunks_mut(raw_dim)
                 .enumerate()
                 .for_each(|(u, dst)| {
@@ -700,9 +695,9 @@ fn apply_feature_map(
             Ok((raw_dim, out))
         }
         ImplicitFeatureMap::ShiftedCosine => {
-            let out_dim = raw_dim + 1;
+            let out_dim = raw_dim.checked_add(1).ok_or_else(factor_overflow)?;
             let inv_sqrt2 = std::f32::consts::FRAC_1_SQRT_2;
-            let mut out = vec![0.0_f32; num_nodes * out_dim];
+            let mut out = matrix(out_dim)?;
             out.par_chunks_mut(out_dim)
                 .enumerate()
                 .for_each(|(u, dst)| {
@@ -739,21 +734,22 @@ fn apply_feature_map(
                 z ^= z >> 31;
                 (((z >> 11) as f64) + 0.5) / ((1_u64 << 53) as f64)
             };
-            let mut omega = Vec::with_capacity(m * raw_dim);
-            while omega.len() < m * raw_dim {
+            let omega_len = m.checked_mul(raw_dim).ok_or_else(factor_overflow)?;
+            let mut omega = ws.with_capacity(omega_len)?;
+            while omega.len() < omega_len {
                 let u1 = next_u01().clamp(1e-15, 1.0 - 1e-15);
                 let u2 = next_u01();
                 let r = (-2.0 * u1.ln()).sqrt();
                 let theta = 2.0 * std::f64::consts::PI * u2;
-                omega.push((r * theta.cos()) as f32);
-                if omega.len() < m * raw_dim {
-                    omega.push((r * theta.sin()) as f32);
+                omega.push((r * theta.cos()) as f32)?;
+                if omega.len() < omega_len {
+                    omega.push((r * theta.sin()) as f32)?;
                 }
             }
 
             let scale_dot = (2.0 * (*gamma as f64)).sqrt() as f32;
             let norm_m = 1.0 / (m as f32).sqrt();
-            let mut out = vec![0.0_f32; num_nodes * m];
+            let mut out = matrix(m)?;
             out.par_chunks_mut(m).enumerate().for_each(|(u, dst)| {
                 let src = &raw[(u * raw_dim)..((u + 1) * raw_dim)];
                 let norm_sq: f32 = src.iter().map(|&x| x * x).sum();

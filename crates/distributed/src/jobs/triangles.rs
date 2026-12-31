@@ -9,22 +9,20 @@ use crate::{
     protocol::OP_TRIANGLES,
 };
 use rayon::prelude::*;
-use tg_backend::{TriangleResult, symmetric::column, triangles::summary};
+use tg_backend::{TriangleResult, triangles::summary};
 use tg_core::{Error, Result};
 use tg_model::GraphView;
 
 impl DistributedClusterPlugin {
     pub(crate) fn run_triangles(&self, g: &GraphView<'_>) -> Result<TriangleResult> {
         let n = g.num_nodes();
-        let budget = g.resource_budget();
-        let output = budget.reserve_output::<[u32; 3]>(n)?;
+        let ws = g.workspace();
         if n == 0 {
-            return summary(Vec::new(), &[], output);
+            return summary(Default::default(), &[], &ws);
         }
-        let _degrees = budget.reserve_output::<u32>(n)?;
         let mut run = Run {
-            degrees: column(n, 0u32)?,
-            counts: column(n, 0u64)?,
+            degrees: ws.alloc_filled(n, 0u32)?,
+            counts: ws.alloc_filled(n, 0u64)?,
             stats: PullStats::default(),
             total: 0,
         };
@@ -98,7 +96,7 @@ impl DistributedClusterPlugin {
                 )?;
             }
         }
-        let result = summary(run.counts, &run.degrees, output)?;
+        let result = summary(run.counts.into_result()?, &run.degrees, &ws)?;
         if run.total != u128::from(result.total_triangles) {
             return Err(Error::InvalidArgument("inconsistent triangle total".into()));
         }
@@ -111,8 +109,8 @@ impl DistributedClusterPlugin {
 }
 
 struct Run {
-    degrees: Vec<u32>,
-    counts: Vec<u64>,
+    degrees: tg_core::WorkspaceBuffer<u32>,
+    counts: tg_core::WorkspaceBuffer<u64>,
     total: u128,
     stats: PullStats,
 }

@@ -196,7 +196,7 @@ fn native_registration_checks_layout_name_and_private_columns() -> Result<()> {
     let pull = Implementation::Hits(Kernel {
         name: "invalid_hits_cpu",
         entry: Entry::Pull(|_, _, _, columns| {
-            columns[0].clear();
+            columns[0] = Default::default();
             Ok(Work::default())
         }),
     });

@@ -2,7 +2,6 @@
 #![allow(unused_imports)]
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::fixtures::*;
 use super::reference::*;
@@ -11,6 +10,44 @@ use tidegraph::{
     Engine, Error, FeatureSet, GraphView, PageRankResult, QualityObjective, Support,
     UNREACHABLE_HOP, WorkerServer,
 };
+
+#[test]
+fn implicit_rank_columns_match_the_graph_even_below_four_slots() -> tg::Result<()> {
+    for n in [0, 1, 2, 3, 4, 5, 513] {
+        let factors = [1., 0., 0.9, 0.1, 0., 1.];
+        let input: Vec<_> = factors.into_iter().cycle().take(2 * n).collect();
+        let graph = tg::ImplicitGraph::from_factors(
+            n,
+            2,
+            &input,
+            None,
+            tg::ImplicitFeatureMap::ShiftedCosine,
+            None,
+        )?;
+        let rank = graph.pagerank(0.85, 50, 1e-6)?;
+        let ppr = graph.ppr(&[0], 0.85, 50, 1e-6)?;
+        let hits = graph.hits(10, 1e-6)?;
+        let eigen = graph.eigenvector_centrality(10, 1e-6)?;
+        let katz = graph.katz_centrality(0.001, 1.0, 10, 1e-6)?;
+        for column in [
+            &rank.scores,
+            &ppr.scores,
+            &hits.hubs,
+            &hits.authorities,
+            &eigen.scores,
+            &katz.scores,
+        ] {
+            assert_eq!((column.len(), column.capacity()), (n, n));
+            assert!(column.iter().all(|x| x.is_finite()));
+        }
+        if n > 0 {
+            for scores in [&rank.scores, &ppr.scores] {
+                assert!((scores.iter().sum::<f32>() - 1.).abs() < 1e-5);
+            }
+        }
+    }
+    Ok(())
+}
 
 #[test]
 fn parity_programmable_edge_kernel_blocking_and_implicit_graph() {
@@ -406,11 +443,8 @@ fn parity_programmable_propagate_semirings_cpu_ooc_gpu_and_distributed() {
     }
     let g_mem = tg::import_edges(Some(n), &edges, true).unwrap();
 
-    let tag = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let gar_dir = std::env::temp_dir().join(format!("tidegraph_propagate_ooc_{}", tag));
+    let root = tg_core::artifact::staging_dir(&std::env::temp_dir()).unwrap();
+    let gar_dir = root.join("propagation");
     g_mem.export_graphar(&gar_dir, 20).unwrap();
     let g_ooc = tg::import_graphar(&gar_dir, tg::LoadMode::Lazy).unwrap();
     assert!(g_ooc.is_disk_scanned());
@@ -704,5 +738,6 @@ fn parity_programmable_propagate_semirings_cpu_ooc_gpu_and_distributed() {
     for w in &mut gpu_workers {
         w.shutdown();
     }
-    let _ = std::fs::remove_dir_all(&gar_dir);
+    drop(g_ooc);
+    std::fs::remove_dir_all(root).unwrap();
 }
