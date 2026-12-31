@@ -173,11 +173,13 @@ fn memory() -> Headroom {
             &mut count,
         )
     };
-    if status != libc::KERN_SUCCESS || count != libc::HOST_VM_INFO64_COUNT {
+    // Darwin returns the revision supported by the running kernel. free_count
+    // is the first 32-bit word in every revision, even with a newer libc.
+    if status != libc::KERN_SUCCESS || count == 0 || count > libc::HOST_VM_INFO64_COUNT {
         return Headroom::default();
     }
-    // SAFETY: success with the full count initialized the integer fields.
-    let pages = unsafe { stats.assume_init() }.free_count;
+    // SAFETY: at least the first word was written. Read only that field.
+    let pages = unsafe { (*stats.as_ptr()).free_count };
     // SAFETY: _SC_PAGESIZE is a valid sysconf selector. Negative means unknown.
     let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     // Inactive pages can contain dirty data. Do not promise them to a loader.
@@ -205,6 +207,12 @@ fn free_space(_: &Path) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn host_statistics_reports_free_pages_on_the_running_kernel() {
+        assert!(memory().physical_bytes.is_some());
+    }
+
     #[test]
     fn default_reserve_keeps_unknown_distinct_from_exhaustion() {
         let mut info = Headroom::default();
