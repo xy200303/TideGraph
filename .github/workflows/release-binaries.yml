@@ -159,7 +159,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Compress-Archive -Path "stage/$stem" -DestinationPath "dist/$stem.zip" -Force
           $hash = (Get-FileHash -Algorithm SHA256 "dist/$stem.zip").Hash.ToLower()
-          Set-Content -Path "dist/$stem.zip.sha256" -Value "$hash  $stem.zip" -NoNewline
+          Set-Content -LiteralPath "dist/$stem.zip.sha256" -Value "$hash  $stem.zip" -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
           name: native-x86_64-pc-windows-msvc
@@ -190,7 +190,8 @@ jobs:
       - name: Build unified SHA256SUMS.txt
         run: |
           cd dist
-          cat *.sha256 | sed 's/\r$//' | sort -k2 > SHA256SUMS.txt
+          awk '{ sub(/\r$/, ""); print }' *.sha256 | sort -k2 > SHA256SUMS.txt
+          sha256sum --check --strict SHA256SUMS.txt
           rm -f *.sha256
           cat SHA256SUMS.txt
       - name: Upload Native Binaries to GitHub Release
