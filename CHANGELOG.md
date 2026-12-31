@@ -12,6 +12,28 @@ wheel when aligned with core) and `sdks/go/vX.Y.Z` (Go subdirectory module); SDK
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-31
+
+> **Distributed recovery is not verified across two independent hosts.** Single-host Flight and local recovery tests passed. The cross-host interruption and recovery test remains open in [#19](https://github.com/xy200303/TideGraph/issues/19). This exception applies only to 0.6.0.
+>
+> **双机恢复尚未验收。** 本机 Flight 和中断恢复测试已通过。两台独立主机的跨机恢复实测保留在 [#19](https://github.com/xy200303/TideGraph/issues/19)，仅 0.6.0 豁免这一项。
+
+### Changes for application developers
+
+- Use `import_*` with `mode=auto`, `full` or `lazy` to choose how a graph is read. Check directedness, logical edge counts and node IDs when migrating. Batch APIs can deliver results without retaining an entire output column.
+- Select the algorithm and execution scope explicitly. Automatic placement stays local. The runtime binds the kernel, coordinates task workspaces and keeps borrowed data resident. Unsupported explicit backends report an error.
+- Build similarity networks from features, vectors or compiled edge rules. Fit stochastic block models and ERGMs or sample timestamped neighborhoods for PyTorch. Training and gradient computation remain in the training framework.
+- Use in-process partitions or connect workers over Arrow Flight. Independent-host interruption and recovery verification remains tracked in [#19](https://github.com/xy200303/TideGraph/issues/19).
+
+### Fixes
+
+- Implicit PageRank, personalized PageRank, HITS, eigenvector and Katz centrality now reuse workspace columns. Graphs with one to three vertices no longer fail while transferring an overallocated result.
+- Plugin output checks distinguish invalid row counts from spare capacity. Transfers retain the original allocation and account for extra slots under the task budget.
+
+### Evaluation
+
+- The bilingual developer guides and technical reports cover five public graphs, synthetic graphs up to 100 million arcs and cross-library checks. Measurements identify their source revision and distinguish single-host Flight from separate hosts.
+
 ## [0.5.7] - 2026-12-26
 
 ### Added
