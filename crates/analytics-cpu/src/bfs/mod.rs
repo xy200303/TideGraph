@@ -7,7 +7,6 @@ mod tests;
 
 pub(super) use tg_backend::UNREACHABLE_HOP;
 use tg_backend::{BfsEntry, BfsKernel, Implementation};
-use tg_core::{Result, workspace::PAGE_NODES};
 
 pub(super) const RESIDENT: Implementation = Implementation::Bfs(BfsKernel {
     name: "bfs_ordered_cpu",
@@ -15,7 +14,7 @@ pub(super) const RESIDENT: Implementation = Implementation::Bfs(BfsKernel {
         ordered: ordered::bfs_ordered_cpu,
         column: direction::bfs_queue_cpu_rayon,
     },
-    workspace_bytes,
+    workspace_bytes: ordered::workspace_bytes,
 });
 
 pub(super) const CHUNKS: Implementation = Implementation::Bfs(BfsKernel {
@@ -24,13 +23,5 @@ pub(super) const CHUNKS: Implementation = Implementation::Bfs(BfsKernel {
         flat: ordered::bfs_flat_ooc_on_demand,
         paged: ordered::bfs_paged_ooc_on_demand,
     },
-    workspace_bytes,
+    workspace_bytes: ordered::workspace_bytes,
 });
-
-fn workspace_bytes(nodes: usize) -> Result<usize> {
-    let words = nodes.div_ceil(PAGE_NODES).div_ceil(64);
-    Ok(
-        2 * (size_of::<ordered::Frontier>() + words * size_of::<u64>())
-            + size_of::<[u64; ordered::WORDS]>(),
-    )
-}

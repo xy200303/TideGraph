@@ -125,7 +125,7 @@ pub(super) fn bfs_queue_cpu_rayon(
     let bytes = slots
         .checked_mul(size_of::<u32>())
         .ok_or_else(|| Error::InvalidArgument("BFS queue size overflow".into()))?;
-    let compact = super::workspace_bytes(n)?;
+    let compact = super::ordered::workspace_bytes(n)?;
     let queue = if compact < bytes {
         match ws.try_lease_spare_bytes(bytes)? {
             Some(mut group) => group.try_buffer(slots)?,

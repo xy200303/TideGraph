@@ -17,10 +17,21 @@ pub(super) struct Frontier {
     count: usize,
 }
 
+// The planner and the two live frontiers must use the same page rounding.
+fn page_words(nodes: usize) -> usize {
+    nodes.div_ceil(PAGE_NODES).div_ceil(64)
+}
+
+pub(super) fn workspace_bytes(nodes: usize) -> Result<usize> {
+    Ok(
+        2 * (size_of::<Frontier>() + page_words(nodes) * size_of::<u64>())
+            + size_of::<[u64; WORDS]>(),
+    )
+}
+
 impl Frontier {
     pub(super) fn new(nodes: usize, scratch: &mut WorkspaceLease) -> Result<Self> {
-        let words = nodes.div_ceil(PAGE_NODES).div_ceil(64);
-        let pages = scratch.filled(words, 0)?;
+        let pages = scratch.filled(page_words(nodes), 0)?;
         Ok(Self {
             sparse: [0; SPARSE],
             pages,

@@ -74,11 +74,7 @@ pub(super) fn init_seed_and_node_state(
     WorkspaceBuffer<f32>,
     WorkspaceBuffer<f32>,
 )> {
-    let bytes = num_nodes
-        .checked_mul(3 * size_of::<f32>())
-        .ok_or_else(|| Error::InvalidArgument("node workspace size overflow".into()))?;
-    let mut node_state = ws.lease_bytes(bytes)?;
-    let mut seed_vec = node_state.filled::<f32>(num_nodes, 0.0)?;
+    let mut seed_vec = ws.alloc_filled(num_nodes, 0f32)?;
     let seed_slice = seed_vec.as_mut_slice();
     let mut valid_seeds = 0_usize;
     for &sid in seed_nodes {
@@ -96,8 +92,7 @@ pub(super) fn init_seed_and_node_state(
         *val /= total_seed_mass;
     }
 
-    let mut cur_x = node_state.filled::<f32>(num_nodes, 0.0)?;
-    cur_x.as_mut_slice().copy_from_slice(seed_vec.as_slice());
-    let next_x = node_state.filled::<f32>(num_nodes, 0.0)?;
+    let cur_x = ws.copy(seed_vec.as_slice())?;
+    let next_x = ws.alloc_filled(num_nodes, 0f32)?;
     Ok((seed_vec, cur_x, next_x))
 }
