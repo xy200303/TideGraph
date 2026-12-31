@@ -1,7 +1,32 @@
 //! Shared buffer setup and synchronous readback for 64-thread wgpu kernels.
 use crate::resident::dispatch_threads_2d;
+use std::sync::OnceLock;
 use tg_core::{Error, Result};
+use tg_kernels_gpu::wgpu::WgpuSharedContext;
 use wgpu::{Buffer, BufferUsages as Usage, ComputePipeline, Device};
+
+// Naga 23 cannot lower atomicCompareExchangeWeak to HLSL. Keep these
+// shaders out of the common pipeline caches so unrelated operators still run.
+pub(crate) fn cas_pipeline(
+    ctx: &WgpuSharedContext,
+    cache: &'static OnceLock<ComputePipeline>,
+    name: &str,
+    src: &str,
+) -> Result<&'static ComputePipeline> {
+    check_compare_exchange(ctx.backend, name)?;
+    Ok(cache.get_or_init(|| compile(&ctx.device, name, src)))
+}
+
+fn check_compare_exchange(backend: wgpu::Backend, name: &str) -> Result<()> {
+    if backend == wgpu::Backend::Dx12 {
+        return Err(Error::BackendUnsupported {
+            backend: "wgpu".into(),
+            algorithm: name.into(),
+            reason: "the DX12 shader compiler does not support atomicCompareExchangeWeak".into(),
+        });
+    }
+    Ok(())
+}
 
 pub(crate) fn compile(d: &Device, name: &str, src: &str) -> ComputePipeline {
     let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -78,4 +103,20 @@ pub(crate) fn read<T>(
     };
     stage.unmap();
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compare_exchange_is_gated_by_graphics_api() {
+        assert!(matches!(
+            check_compare_exchange(wgpu::Backend::Dx12, "shard_wcc_edge"),
+            Err(Error::BackendUnsupported { .. })
+        ));
+        for backend in [wgpu::Backend::Metal, wgpu::Backend::Vulkan] {
+            assert!(check_compare_exchange(backend, "shard_wcc_edge").is_ok());
+        }
+    }
 }

@@ -120,10 +120,16 @@ pub(in crate::shard) fn wcc_forest_gpu_wgpu(handle: &OpaqueDeviceShard) -> Resul
     if slots == 0 {
         return Ok(Default::default());
     }
+    static WCC: std::sync::OnceLock<wgpu::ComputePipeline> = std::sync::OnceLock::new();
+    let pipeline = crate::compute::cas_pipeline(
+        &sh.ctx,
+        &WCC,
+        "shard_wcc_edge",
+        include_str!("shaders/wcc_edge.wgsl"),
+    )?;
     let _grant = crate::resident::memory::shard_wcc(&sh.ctx, slots, size_of::<WccEdgeParams>())?;
     let d = &sh.ctx.device;
     let q = &sh.ctx.queue;
-    let pipes = shared_shard_pipelines(&sh.ctx);
     // Zero represents an unlinked root. Encode linked parents as slot + 1.
     let byte_len = (slots * 4) as u64;
     let parents = d.create_buffer(&wgpu::BufferDescriptor {
@@ -152,7 +158,7 @@ pub(in crate::shard) fn wcc_forest_gpu_wgpu(handle: &OpaqueDeviceShard) -> Resul
 
     let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("sh_wcc_bg"),
-        layout: &pipes.wcc_edge.get_bind_group_layout(0),
+        layout: &pipeline.get_bind_group_layout(0),
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
@@ -178,7 +184,7 @@ pub(in crate::shard) fn wcc_forest_gpu_wgpu(handle: &OpaqueDeviceShard) -> Resul
     });
     {
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-        pass.set_pipeline(&pipes.wcc_edge);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &bg, &[]);
         let (dx, dy) = dispatch_workgroups_2d((sh.num_local_nodes as u32).div_ceil(8));
         pass.dispatch_workgroups(dx, dy, 1);

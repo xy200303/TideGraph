@@ -150,8 +150,14 @@ pub fn sssp_ooc_gpu_wgpu(catalog: &DiskGraphCatalog, source: u32) -> Result<Vec<
     }
 
     let ctx = shared_wgpu_context()?;
+    static SSSP: std::sync::OnceLock<wgpu::ComputePipeline> = std::sync::OnceLock::new();
+    let pipeline = crate::compute::cas_pipeline(
+        &ctx,
+        &SSSP,
+        "ooc_push_sssp",
+        include_str!("shaders/push_sssp.wgsl"),
+    )?;
     let workspace = crate::resident::memory::DiskFrontier::begin(&ctx, catalog, "sssp", 0)?;
-    let pipes = ooc_pipelines(&ctx);
     let device = &ctx.device;
     let queue = &ctx.queue;
     let dist_bytes = (n * std::mem::size_of::<f32>()) as u64;
@@ -208,7 +214,7 @@ pub fn sssp_ooc_gpu_wgpu(catalog: &DiskGraphCatalog, source: u32) -> Result<Vec<
             });
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("ooc_sssp_bg"),
-                layout: &pipes.push_sssp.get_bind_group_layout(0),
+                layout: &pipeline.get_bind_group_layout(0),
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -245,7 +251,7 @@ pub fn sssp_ooc_gpu_wgpu(catalog: &DiskGraphCatalog, source: u32) -> Result<Vec<
                     timestamp_writes: None,
                 });
                 let (wx, wy) = dispatch_threads_2d(chunk.num_nodes, 64);
-                cpass.set_pipeline(&pipes.push_sssp);
+                cpass.set_pipeline(pipeline);
                 cpass.set_bind_group(0, &bg, &[]);
                 cpass.dispatch_workgroups(wx, wy, 1);
             }

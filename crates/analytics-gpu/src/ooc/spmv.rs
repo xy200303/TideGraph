@@ -1,6 +1,6 @@
 //! Out-of-Core Push/Pull SpMV centralities (`PageRank`, `PPR`, `Eigenvector`, `Katz`, `HITS`).
 
-use super::pipeline::{OocGpuPipelines, ooc_pipelines};
+use super::pipeline::ooc_pipelines;
 use super::upload::{OocChunkParams, scan_out_weight_sums, upload_chunk_buffers};
 use crate::resident::{dispatch_threads_2d, mapped_f32, normalize_host_l2};
 use tg_backend::{HitsResult, PageRankResult};
@@ -8,10 +8,20 @@ use tg_core::{DiskGraphCatalog, Error, Result};
 use tg_kernels_gpu::wgpu::{WgpuSharedContext, shared_wgpu_context};
 use wgpu::util::DeviceExt;
 
+fn push_pipeline(ctx: &WgpuSharedContext) -> Result<&'static wgpu::ComputePipeline> {
+    static PUSH: std::sync::OnceLock<wgpu::ComputePipeline> = std::sync::OnceLock::new();
+    crate::compute::cas_pipeline(
+        ctx,
+        &PUSH,
+        "ooc_push_spmv",
+        include_str!("shaders/push_spmv.wgsl"),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_ooc_push_spmv_step(
     ctx: &WgpuSharedContext,
-    pipes: &OocGpuPipelines,
+    pipeline: &wgpu::ComputePipeline,
     catalog: &DiskGraphCatalog,
     cur_vec: &[f32],
     base_init: &[f32],
@@ -57,7 +67,7 @@ fn run_ooc_push_spmv_step(
         });
         let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ooc_spmv_bg"),
-            layout: &pipes.push_spmv.get_bind_group_layout(0),
+            layout: &pipeline.get_bind_group_layout(0),
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -99,7 +109,7 @@ fn run_ooc_push_spmv_step(
                 timestamp_writes: None,
             });
             let (wx, wy) = dispatch_threads_2d(chunk.num_nodes, 64);
-            cpass.set_pipeline(&pipes.push_spmv);
+            cpass.set_pipeline(pipeline);
             cpass.set_bind_group(0, &bg, &[]);
             cpass.dispatch_workgroups(wx, wy, 1);
         }
@@ -174,7 +184,7 @@ pub fn pagerank_or_ppr_ooc_gpu_wgpu(
     };
 
     let ctx = shared_wgpu_context()?;
-    let pipes = ooc_pipelines(&ctx);
+    let pipeline = push_pipeline(&ctx)?;
     let (out_sums, inv_out) = scan_out_weight_sums(catalog)?;
     let inv_out_buf = ctx
         .device
@@ -213,7 +223,7 @@ pub fn pagerank_or_ppr_ooc_gpu_wgpu(
 
         run_ooc_push_spmv_step(
             &ctx,
-            pipes,
+            pipeline,
             catalog,
             &cur,
             &base_init,
@@ -257,7 +267,7 @@ pub fn eigenvector_ooc_gpu_wgpu(
     }
     let ws = catalog.workspace();
     let ctx = shared_wgpu_context()?;
-    let pipes = ooc_pipelines(&ctx);
+    let pipeline = push_pipeline(&ctx)?;
     let dummy_inv_buf = ctx
         .device
         .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -276,7 +286,7 @@ pub fn eigenvector_ooc_gpu_wgpu(
     for iter in 0..max_iters.max(1) {
         run_ooc_push_spmv_step(
             &ctx,
-            pipes,
+            pipeline,
             catalog,
             &cur,
             &zero_base,
@@ -340,7 +350,7 @@ pub fn katz_ooc_gpu_wgpu(
     }
     let ws = catalog.workspace();
     let ctx = shared_wgpu_context()?;
-    let pipes = ooc_pipelines(&ctx);
+    let pipeline = push_pipeline(&ctx)?;
     let dummy_inv_buf = ctx
         .device
         .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -358,7 +368,7 @@ pub fn katz_ooc_gpu_wgpu(
     for iter in 0..max_iters.max(1) {
         run_ooc_push_spmv_step(
             &ctx,
-            pipes,
+            pipeline,
             catalog,
             &cur,
             &beta_base,
@@ -404,6 +414,7 @@ pub fn hits_ooc_gpu_wgpu(
     }
     let ws = catalog.workspace();
     let ctx = shared_wgpu_context()?;
+    let pipeline = push_pipeline(&ctx)?;
     let pipes = ooc_pipelines(&ctx);
     let device = &ctx.device;
     let queue = &ctx.queue;
@@ -427,7 +438,7 @@ pub fn hits_ooc_gpu_wgpu(
         // 1. Authority step: next_auth = A^T * hubs via chunked Push SpMV
         run_ooc_push_spmv_step(
             &ctx,
-            pipes,
+            pipeline,
             catalog,
             &hubs,
             &zero_base,

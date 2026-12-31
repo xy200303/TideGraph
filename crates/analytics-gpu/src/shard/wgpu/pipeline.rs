@@ -8,7 +8,6 @@ pub(in crate::shard) struct WgpuShardPipelines {
     pub(super) fwd_spmv: wgpu::ComputePipeline,
     pub(super) fwd_spmv_hub: wgpu::ComputePipeline,
     pub(super) degree: wgpu::ComputePipeline,
-    pub(super) wcc_edge: wgpu::ComputePipeline,
     pub(super) bfs_coop: wgpu::ComputePipeline,
     pub(super) sssp_coop: wgpu::ComputePipeline,
     pub(super) modularity: wgpu::ComputePipeline,
@@ -56,7 +55,6 @@ pub(in crate::shard) fn shared_shard_pipelines(
                 include_str!("shaders/fwd_spmv_hub.wgsl"),
             ),
             degree: compile_pipeline(d, "shard_degree", include_str!("shaders/degree.wgsl")),
-            wcc_edge: compile_pipeline(d, "shard_wcc_edge", include_str!("shaders/wcc_edge.wgsl")),
             bfs_coop: compile_pipeline(d, "shard_bfs_coop", include_str!("shaders/bfs_coop.wgsl")),
             sssp_coop: compile_pipeline(
                 d,

@@ -17,6 +17,8 @@ pub struct WgpuSharedContext {
     pub device: wgpu::Device,
     /// GPU command submission queue.
     pub queue: wgpu::Queue,
+    /// Shader translation depends on the selected graphics API, not the OS.
+    pub backend: wgpu::Backend,
     /// Human-readable hardware adapter name.
     pub adapter_name: String,
     /// Only a known discrete GPU has a separate pool. Treat unknowns conservatively.
@@ -112,6 +114,7 @@ fn init_wgpu_singleton() -> std::result::Result<Arc<WgpuSharedContext>, String> 
     Ok(Arc::new(WgpuSharedContext {
         device,
         queue,
+        backend: info.backend,
         adapter_name: info.name,
         shared_memory: info.device_type != wgpu::DeviceType::DiscreteGpu,
         doph_pipeline,
