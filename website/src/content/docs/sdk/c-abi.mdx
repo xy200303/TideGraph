@@ -5,7 +5,7 @@ description: "检查状态码、读取元数据并安全释放资源。"
 
 ## 用四条边检查链接和数据方向
 
-使用与动态库同一提交的 [tidegraph.h](https://github.com/xy200303/TideGraph/blob/v0.6.0/include/tidegraph.h)。按 [C++ 链接步骤](/sdk/cpp) 准备动态库，C99 只需包含 `include`。在 [edges.csv](/assets/edges.csv) 所在目录运行，输出应为 `4 4`。
+使用与动态库同一提交的 [tidegraph.h](https://github.com/xy200303/TideGraph/blob/v0.6.1/include/tidegraph.h)。按 [C++ 链接步骤](/sdk/cpp) 准备动态库，C99 只需包含 `include`。在 [edges.csv](/assets/edges.csv) 所在目录运行，输出应为 `4 4`。
 
 ```c
 #include <tidegraph.h>
@@ -35,4 +35,4 @@ int main(void) {
 | `TgGraph*` | 成功获取后调用一次 `tg_graph_free`，释放后不再访问。 |
 | `ArrowArray`, `ArrowSchema` | 每个仍归自己所有的对象调用一次非空 `release`。移交所有权后由接收方释放。 |
 
-查找符号时，导入用 `tg_import_*`，图操作用 `tg_graph_*`，估算用 `tg_preflight_*`。参数宽度、可空输出和成对释放函数以[头文件](https://github.com/xy200303/TideGraph/blob/v0.6.0/include/tidegraph.h)为准。
+查找符号时，导入用 `tg_import_*`，图操作用 `tg_graph_*`，估算用 `tg_preflight_*`。参数宽度、可空输出和成对释放函数以[头文件](https://github.com/xy200303/TideGraph/blob/v0.6.1/include/tidegraph.h)为准。

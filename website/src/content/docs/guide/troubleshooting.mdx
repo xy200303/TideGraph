@@ -23,7 +23,7 @@ assert g.bfs(0, engine="cpu") == [0, 1, 2**32 - 1]
 
 | 症状 | 先检查 | 下一步 |
 |---|---|---|
-| 导入后缺少方法 | `tg.__file__`、源码提交 | [重建0.6.0 环境](/overview/quickstart)，重启解释器 |
+| 导入后缺少方法 | `tg.__file__`、源码提交 | [重建0.6.1 环境](/overview/quickstart)，重启解释器 |
 | 路径方向相反 | 源列、目标列、`directed` | 抽取两条记录手工核对[导入](/storage/loading-graphs) |
 | `BackendUnavailableError` | 设备、编译特性、集群注册 | 核对[运行环境](/cluster/gpu-acceleration) |
 | `BackendUnsupportedError` | 算法和输入形态 | 查[执行计划](/overview/internals)，显式改选支持的后端 |

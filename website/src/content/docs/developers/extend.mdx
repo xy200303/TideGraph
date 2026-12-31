@@ -12,9 +12,15 @@ description: "从内置遍历核的注册方式出发，定位需要改动的模
 | 新实现复用相同输入输出和算法 | 注册匹配现有类型的 Rust 核 |
 | 改变结果语义 | 先设计公开参数、错误和返回类型，再添加实现 |
 
+## 将插件迁移至 0.6.1
+
+[BFS 示例](https://github.com/xy200303/TideGraph/blob/v0.6.1/tests/parity/disk_parity/registration.rs)注册了 CSR 核和分块读取核。磁盘图优先匹配分块入口。只能使用常驻分片时选择 `Resident`，允许在预算内转换为完整 CSR 时选择 `Csr`。穷举匹配需要处理 `Implementation::Graph` 和 `Implementation::ImplicitPpr`。
+
+用 `BackendRegistry::register` 注册点名调用的插件，用 `register_local` 让本地插件参与自动调度。Worker 插件通过 `ShardComputePlugin::kernels` 返回可用的上传函数和计算核，调用 `resolve_shard_plugin` 时传入所需的 `ShardOp`。
+
 ## 沿最短路读取代码
 
-1. 查看[遍历注册表](https://github.com/xy200303/TideGraph/blob/v0.6.0/crates/analytics-cpu/src/traversal/registration.rs)。`DIJKSTRA` 绑定 `Entry::Dijkstra`，`DISK_DIJKSTRA` 绑定 `Entry::DiskDijkstra`。两者读取邻居的方式不同。
+1. 查看[遍历注册表](https://github.com/xy200303/TideGraph/blob/v0.6.1/crates/analytics-cpu/src/traversal/registration.rs)。`DIJKSTRA` 绑定 `Entry::Dijkstra`，`DISK_DIJKSTRA` 绑定 `Entry::DiskDijkstra`。两者读取邻居的方式不同。
 2. 用类型和访问方式表达支持范围。只有访问契约或计算行为改变才拆核。保留用户指定的算法和设备，显式指定的后端不支持就返回对应错误。
 3. 热循环借用切片。需要扩容时通过工作区申请队列和结果，避免逐节点分配。存储层保护借用、管理换页。SDK 只处理语言转换和生命周期。
 4. 新增分布式实现时写明分区方式、每轮消息和字节量、归约方式与失败后的行为。保留本地核作为结果参照。
@@ -25,4 +31,4 @@ description: "从内置遍历核的注册方式出发，定位需要改动的模
 - 分开记录建图、热调用、返回转换和峰值占用。对按需图检查分批结果、预算不足和中途失败。
 - 检查 `python scripts/check_architecture.py`、`python scripts/check_abi.py` 和对应 Cargo 测试。把计算依赖留在引擎，评测工具放在独立工程。
 
-[工程规范](https://github.com/xy200303/TideGraph/blob/v0.6.0/AGENTS.md) · [评测指南](https://github.com/xy200303/TideGraph/blob/v0.6.0/docs/benchmarks/算子开发者评测指南.md) · [查看执行计划](/overview/internals)
+[工程规范](https://github.com/xy200303/TideGraph/blob/v0.6.1/AGENTS.md) · [评测指南](https://github.com/xy200303/TideGraph/blob/v0.6.1/docs/benchmarks/算子开发者评测指南.md) · [查看执行计划](/overview/internals)

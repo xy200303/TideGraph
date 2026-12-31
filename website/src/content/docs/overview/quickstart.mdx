@@ -3,13 +3,13 @@ title: "快速开始"
 description: "在本机运行四条边的例子，读懂最少跳数、最小代价和按需读取。"
 ---
 
-## 安装 TideGraph 0.6.0
+## 安装 TideGraph 0.6.1
 
-在 Python 3.10 及以上版本的虚拟环境中执行 `python -m pip install tidegraph==0.6.0`。
+在 Python 3.10 及以上版本的虚拟环境中执行 `python -m pip install tidegraph==0.6.1`。
 
-从源码复现 PyPI 0.6.0 时，请使用 [Python 构建提交 e4b29e7](https://github.com/xy200303/TideGraph/tree/e4b29e7d16409dadd09e348adc698908d66a61b9)。相较于 [v0.6.0 标签](https://github.com/xy200303/TideGraph/releases/tag/v0.6.0)，它包含 macOS 内存探测和 Windows DirectX 12 着色器修复。
+从源码构建时，检出与 Python 安装包一致的 [v0.6.1 标签](https://github.com/xy200303/TideGraph/tree/v0.6.1)。
 
-1. 准备 Git、Python 3.10 以上、Rust 1.89 以上和平台链接工具。进入本地 0.6.0 源码的仓库根目录。
+1. 准备 Git、Python 3.10 以上、Rust 1.89 以上和平台链接工具。进入本地 0.6.1 源码的仓库根目录。
 2. 执行 `python -m venv .venv`。PowerShell 用 `.venv\Scripts\Activate.ps1` 激活，Bash 用 `source .venv/bin/activate`。
 3. 执行 `python -m pip install maturin`，再运行 `maturin develop --locked --release --manifest-path sdks/python/Cargo.toml`。第一次编译会下载依赖。
 

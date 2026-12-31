@@ -12,6 +12,29 @@ wheel when aligned with core) and `sdks/go/vX.Y.Z` (Go subdirectory module); SDK
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-31
+
+> **Two-host Flight recovery remains unverified.** Single-host recovery tests passed. The 0.6.1 release waives only the independent-host recovery check in [#19](https://github.com/xy200303/TideGraph/issues/19). The issue stays open.
+>
+> **双机 Flight 中断恢复尚未验收。** 本机恢复测试已通过。0.6.1 仅豁免 [#19](https://github.com/xy200303/TideGraph/issues/19) 中的独立双机恢复实测，该问题继续保留。
+
+### Applications and SDKs
+
+- SSSP rejects a non-finite `delta` during preflight and execution. Implicit personalized PageRank allocates its columns on demand. BFS uses the same frontier sizing for planning and allocation.
+- Worker selection checks the requested operation and its input uploader before device setup. An explicit GPU request still fails if a matching GPU kernel is unavailable.
+- Native builds and Python wheels share the [v0.6.1 source](https://github.com/xy200303/TideGraph/tree/v0.6.1), including the macOS memory detection and DirectX 12 shader fixes from the 0.6.0 Python build. DirectX 12 still excludes partitioned WCC, out-of-core GPU SSSP and push SpMV.
+
+### Breaking changes for Rust plugin authors
+
+- Handle `Implementation::Graph` and `Implementation::ImplicitPpr` in exhaustive matches. Register each input layout once. See the [BFS example](https://github.com/xy200303/TideGraph/blob/v0.6.1/tests/parity/disk_parity/registration.rs). Use `register_local` to opt into local automatic routing. Plain `register` keeps a plugin available by name.
+- Return the supported upload and compute functions from `ShardComputePlugin::kernels` and pass a `ShardOp` to `resolve_shard_plugin`.
+
+### 升级说明
+
+- 单源最短路在预检和执行时统一拒绝非有限的 `delta`。隐式个性化 PageRank 按需申请工作列，BFS 的规划和分配共用前沿容量计算。
+- Rust 插件需要适配新增的 `Implementation` 枚举分支。Worker 通过 `kernels()` 注册上传与计算函数，解析时指定 `ShardOp`。详见[插件迁移指南](https://tg.xyun.dev/developers/extend)。
+- 原生包与 Python 包使用同一份源码。Windows DirectX 12 仍不支持分区 WCC、核外 GPU 单源最短路和推送式 SpMV。
+
 ## [0.6.0] - 2026-12-31
 
 > **Distributed recovery is not verified across two independent hosts.** Single-host Flight and local recovery tests passed. The cross-host interruption and recovery test remains open in [#19](https://github.com/xy200303/TideGraph/issues/19). This exception applies only to 0.6.0.
@@ -431,7 +454,9 @@ wheel when aligned with core) and `sdks/go/vX.Y.Z` (Go subdirectory module); SDK
 - First public release: Rust core with 64-byte-aligned CSR, similarity kernels, GPU and Flight ring
   tracks, and the Python, Go and C++ SDKs.
 
-[Unreleased]: https://github.com/xy200303/TideGraph/compare/v0.5.5...HEAD
+[Unreleased]: https://github.com/xy200303/TideGraph/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/xy200303/TideGraph/compare/v0.6.0...v0.6.1
+[0.6.0]: https://github.com/xy200303/TideGraph/compare/v0.5.7...v0.6.0
 [0.5.5]: https://github.com/xy200303/TideGraph/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/xy200303/TideGraph/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/xy200303/TideGraph/compare/v0.5.2...v0.5.3

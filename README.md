@@ -9,7 +9,7 @@
 
   <p>
     <a href="https://tg.xyun.dev"><img src="https://img.shields.io/badge/website-tg.xyun.dev-0369A1?style=flat-square&amp;labelColor=344054" alt="Website" /></a>
-    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.6.0-15803D?style=flat-square&amp;labelColor=344054&amp;logo=github&amp;logoColor=white" alt="Release v0.6.0" /></a>
+    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.6.1-15803D?style=flat-square&amp;labelColor=344054&amp;logo=github&amp;logoColor=white" alt="Release v0.6.1" /></a>
     <a href="https://pypi.org/project/tidegraph/"><img src="https://img.shields.io/badge/PyPI-tidegraph-315E99?style=flat-square&amp;labelColor=344054&amp;logo=pypi&amp;logoColor=white" alt="PyPI" /></a>
     <img src="https://img.shields.io/badge/Core-Rust_%2B_C99_ABI-B74721?style=flat-square&amp;labelColor=344054&amp;logo=rust&amp;logoColor=white" alt="Rust + C99 ABI" /><br />
     <img src="https://img.shields.io/badge/GPU-CUDA_PTX_%7C_Vulkan_%7C_DX12_%7C_Metal-7041AD?style=flat-square&amp;labelColor=344054" alt="CUDA PTX | Vulkan | DX12 | Metal" />
@@ -97,8 +97,8 @@ One `Graph` handle spans every scale without boilerplate `Context` objects or ma
 | Language | Command | Notes |
 | --- | --- | --- |
 | Python | `pip install tidegraph` | Prebuilt `abi3` wheels for Linux `x86_64`/`aarch64`, macOS `arm64`/`x86_64`, and Windows `x64`, plus sdist (bundles CPU SIMD, `wgpu`, dynamic CUDA PTX, PostgreSQL binary `COPY`, `redb` `MetaStore`, `object_store` GraphAr URI, and Arrow Flight worker mesh). |
-| Rust | `tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.6.0" }` | Optional Cargo features: `gpu`, `postgres`, `redb`, `object-store`, `flight`. Not on crates.io yet. |
-| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.6.0` | Default `CGO_ENABLED=0` includes `Dial` (shared-connection `TideGraphService` gRPC + Apache Arrow Flight) & `EncodeRoaring`; in-process mode adds `-tags tidegraph_cgo` and `libtidegraph_ffi`. |
+| Rust | `tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.6.1" }` | Optional Cargo features: `gpu`, `postgres`, `redb`, `object-store`, `flight`. Not on crates.io yet. |
+| Go | `go get github.com/xy200303/TideGraph/sdks/go@v0.6.1` | Default `CGO_ENABLED=0` includes `Dial` (shared-connection `TideGraphService` gRPC + Apache Arrow Flight) & `EncodeRoaring`; in-process mode adds `-tags tidegraph_cgo` and `libtidegraph_ffi`. |
 | C / C++ | `cmake -S sdks/cpp -B build/cpp && cmake --build build/cpp` | Prebuilt `tidegraphd` + `libtidegraph_ffi` + CMake archives on GitHub Releases, or build from source. |
 | Docker (`tidegraphd`) | `docker pull xy200303/tidegraph:latest` | Multi-arch (`linux/amd64`, `linux/arm64`) single-port `TideGraphService` gRPC + Apache Arrow Flight + `/readyz` server (also on `ghcr.io/xy200303/tidegraph:latest`; see [`deploy/docker-compose.yml`](deploy/docker-compose.yml)). |
 

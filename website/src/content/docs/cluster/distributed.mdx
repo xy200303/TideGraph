@@ -12,11 +12,11 @@ description: "在本机验证两个分区和两个 Flight Worker，了解怎样�
 | `start_worker` + `connect_cluster` | 本例用两个回环端口 | 连接、分片传输、服务清理 |
 | 多台 `tidegraphd` | 独立主机 | 实际网络、故障和恢复 |
 
-**验证范围。** 本机 Flight 与中断恢复测试已通过。0.6.0 尚未完成[两台独立主机的中断恢复验收](https://github.com/xy200303/TideGraph/issues/19)。
+**验证范围。** 本机 Flight 与中断恢复测试已通过。0.6.1 尚未完成[两台独立主机的中断恢复验收](https://github.com/xy200303/TideGraph/issues/19)。
 
 ## 在电脑上运行两个分区
 
-在[0.6.0 环境](/overview/quickstart)中单独运行这段程序。节点 2 有两条出边，分别通往环内和环外。比较完整排名比只检查最高分更容易发现分区错误。
+在[0.6.1 环境](/overview/quickstart)中单独运行这段程序。节点 2 有两条出边，分别通往环内和环外。比较完整排名比只检查最高分更容易发现分区错误。
 
 ```python
 import tidegraph as tg

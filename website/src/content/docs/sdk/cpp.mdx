@@ -6,7 +6,7 @@ description: "用 RAII 管理图句柄，在 C++ 中复现同一份 PageRank。"
 按标签构建时，FetchContent 的版本应与本地安装包匹配。对应的 CMake 查找指令是 `find_package(tidegraph 0.6 REQUIRED)`。
 
 ```text
-GIT_TAG v0.6.0
+GIT_TAG v0.6.1
 ```
 
 ## 编译与链接
@@ -35,4 +35,4 @@ int main() {
 
 结果中下标 2 的分数约为 0.308。`Graph` 包装底层句柄，离开作用域时负责释放。使用借用视图时保留所有者。直接接入 Arrow 时按[底层契约](/sdk/c-abi)处理释放回调。
 
-[头文件和接口](https://github.com/xy200303/TideGraph/tree/v0.6.0/sdks/cpp/include/tidegraph) · [CMake 选项](https://github.com/xy200303/TideGraph/blob/v0.6.0/sdks/cpp/CMakeLists.txt) · [设备选择](/cluster/gpu-acceleration)
+[头文件和接口](https://github.com/xy200303/TideGraph/tree/v0.6.1/sdks/cpp/include/tidegraph) · [CMake 选项](https://github.com/xy200303/TideGraph/blob/v0.6.1/sdks/cpp/CMakeLists.txt) · [设备选择](/cluster/gpu-acceleration)

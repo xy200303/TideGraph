@@ -6,7 +6,7 @@ description: "Manage graph lifetimes with RAII and reproduce the same PageRank f
 For a tagged build, match the FetchContent revision to the installed package. The CMake lookup is `find_package(tidegraph 0.6 REQUIRED)`.
 
 ```text
-GIT_TAG v0.6.0
+GIT_TAG v0.6.1
 ```
 
 ## Compile and link
@@ -35,4 +35,4 @@ int main() {
 
 Index 2 scores about 0.308. The `Graph` wrapper releases its handle when it leaves scope. Keep owners alive for borrowed views. Follow the [ABI ownership rules](/en/sdk/c-abi) when consuming Arrow directly.
 
-[Headers and API](https://github.com/xy200303/TideGraph/tree/v0.6.0/sdks/cpp/include/tidegraph) · [CMake options](https://github.com/xy200303/TideGraph/blob/v0.6.0/sdks/cpp/CMakeLists.txt) · [Device selection](/en/cluster/gpu-acceleration)
+[Headers and API](https://github.com/xy200303/TideGraph/tree/v0.6.1/sdks/cpp/include/tidegraph) · [CMake options](https://github.com/xy200303/TideGraph/blob/v0.6.1/sdks/cpp/CMakeLists.txt) · [Device selection](/en/cluster/gpu-acceleration)

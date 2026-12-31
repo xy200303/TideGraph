@@ -12,11 +12,11 @@ Try distributed execution when graph storage needs to be split or an iterative j
 | `start_worker` + `connect_cluster` | Two loopback ports below | Connection, transfer and teardown |
 | Multiple `tidegraphd` hosts | Separate machines | Real traffic, failure and recovery |
 
-**Verification scope.** Single-host Flight and recovery tests passed. Recovery after interruptions across two independent hosts remains [unverified in 0.6.0](https://github.com/xy200303/TideGraph/issues/19).
+**Verification scope.** Single-host Flight and recovery tests passed. Recovery after interruptions across two independent hosts remains [unverified in 0.6.1](https://github.com/xy200303/TideGraph/issues/19).
 
 ## Try two partitions without a server
 
-Run this standalone script in the [TideGraph 0.6.0 environment](/en/overview/quickstart). Vertex 2 links both into and out of the cycle. Checking every rank catches discrepancies that comparing the top vertex can miss.
+Run this standalone script in the [TideGraph 0.6.1 environment](/en/overview/quickstart). Vertex 2 links both into and out of the cycle. Checking every rank catches discrepancies that comparing the top vertex can miss.
 
 ```python
 import tidegraph as tg

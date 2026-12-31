@@ -28,7 +28,7 @@ Collect all authors before removing 12 self-loops. Put the smaller ID first and 
 
 ## Measure reach
 
-With Python 3.11 run `python -m pip install tidegraph==0.6.0 matplotlib==3.10.8`. Save the code as `coauthors.py` and run `python coauthors.py` in an empty directory. The first run downloads about 107 KiB and checks the file digest. For offline use place the original archive in the working directory first. The chart is saved to `coauthors.png`.
+With Python 3.11 run `python -m pip install tidegraph==0.6.1 matplotlib==3.10.8`. Save the code as `coauthors.py` and run `python coauthors.py` in an empty directory. The first run downloads about 107 KiB and checks the file digest. For offline use place the original archive in the working directory first. The chart is saved to `coauthors.png`.
 
 ```python title="coauthors.py"
 from collections import Counter
@@ -94,6 +94,6 @@ Line one reports input records, authors, relationships and stored adjacency entr
 
 The component containing author 21012 has 4,158 members. The other 1,084 authors have no path from this source. Even ten hops reach only 79.3% of the network. Add sources in other components to reach more people.
 
-TideGraph 0.6.0 CPU BFS returns `4294967295` for an unreachable vertex. A finite shortest path in an `n`-vertex graph takes at most `n - 1` hops. Keep only `d < g.num_nodes` and check the total against the component size from WCC. This example holds all input rows in memory. For larger inputs clean in batches before using [on-demand loading](/en/storage/out-of-core).
+TideGraph 0.6.1 CPU BFS returns `4294967295` for an unreachable vertex. A finite shortest path in an `n`-vertex graph takes at most `n - 1` hops. Keep only `d < g.num_nodes` and check the total against the component size from WCC. This example holds all input rows in memory. For larger inputs clean in batches before using [on-demand loading](/en/storage/out-of-core).
 
 [Compare libraries on this input](/en/evaluation/benchmarks) · [Back to examples](/en/cookbook/examples)

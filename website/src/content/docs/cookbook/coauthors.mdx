@@ -28,7 +28,7 @@ description: "从 Stanford SNAP 下载 ca-GrQc，清洗重复方向和自环，�
 
 ## 运行覆盖率分析
 
-在 Python 3.11 中执行 `python -m pip install tidegraph==0.6.0 matplotlib==3.10.8`。将代码保存为 `coauthors.py`，在空目录运行 `python coauthors.py`。首次运行会下载约 107 KiB 并核对摘要。离线运行可先把原始压缩包放在当前目录。程序写出 `coauthors.png`。
+在 Python 3.11 中执行 `python -m pip install tidegraph==0.6.1 matplotlib==3.10.8`。将代码保存为 `coauthors.py`，在空目录运行 `python coauthors.py`。首次运行会下载约 107 KiB 并核对摘要。离线运行可先把原始压缩包放在当前目录。程序写出 `coauthors.png`。
 
 ```python title="coauthors.py"
 from collections import Counter
@@ -94,6 +94,6 @@ fig.savefig("coauthors.png", dpi=160)
 
 起点 21012 所在的分量只有 4,158 人，其余 1,084 人与它之间没有路径。即使跳数增加到 10，也只能覆盖全部作者的 79.3%。若要触达更多人，需要在其他分量增加起点。
 
-TG 0.6.0 的 CPU BFS 将不可达距离记作 `4294967295`。一张有 `n` 个点的图中，有限最短跳数至多为 `n - 1`。因此代码先保留 `d < g.num_nodes` 的结果，再用 WCC 的分量大小交叉验证。这里把所有边放入内存，换成更大文件时可先按批清洗，再用[按需导入](/storage/out-of-core)。
+TG 0.6.1 的 CPU BFS 将不可达距离记作 `4294967295`。一张有 `n` 个点的图中，有限最短跳数至多为 `n - 1`。因此代码先保留 `d < g.num_nodes` 的结果，再用 WCC 的分量大小交叉验证。这里把所有边放入内存，换成更大文件时可先按批清洗，再用[按需导入](/storage/out-of-core)。
 
 [同一数据集的跨库评测](/evaluation/benchmarks) · [回到应用案例](/cookbook/examples)

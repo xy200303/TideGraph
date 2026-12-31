@@ -5,7 +5,7 @@ description: "Check status codes, read graph metadata and release resources."
 
 ## Check linking and edge direction
 
-Use [tidegraph.h](https://github.com/xy200303/TideGraph/blob/v0.6.0/include/tidegraph.h) from the same commit as the library. Follow the [linking instructions](/en/sdk/cpp). C99 needs only the `include` directory. Run alongside [edges.csv](/assets/edges.csv) and expect `4 4`.
+Use [tidegraph.h](https://github.com/xy200303/TideGraph/blob/v0.6.1/include/tidegraph.h) from the same commit as the library. Follow the [linking instructions](/en/sdk/cpp). C99 needs only the `include` directory. Run alongside [edges.csv](/assets/edges.csv) and expect `4 4`.
 
 ```c
 #include <tidegraph.h>
@@ -35,4 +35,4 @@ int main(void) {
 | `TgGraph*` | Call `tg_graph_free` once after a successful import. Stop using the handle after release. |
 | `ArrowArray`, `ArrowSchema` | Invoke a non-null `release` once per owned object. The consumer releases transferred objects. |
 
-Look under `tg_import_*` for imports, `tg_graph_*` for graph methods and `tg_preflight_*` for estimates. Check the [header](https://github.com/xy200303/TideGraph/blob/v0.6.0/include/tidegraph.h) for widths, nullable outputs and matching release functions.
+Look under `tg_import_*` for imports, `tg_graph_*` for graph methods and `tg_preflight_*` for estimates. Check the [header](https://github.com/xy200303/TideGraph/blob/v0.6.1/include/tidegraph.h) for widths, nullable outputs and matching release functions.

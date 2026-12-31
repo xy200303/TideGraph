@@ -1,10 +1,10 @@
 export const repo = 'https://github.com/xy200303/TideGraph'
 export const pypi = 'https://pypi.org/project/tidegraph/'
-export const version = '0.6.0'
+export const version = '0.6.1'
 export const sdkVersions = {
-  python: '0.6.0',
-  go: '0.6.0',
-  cpp: '0.6.0',
+  python: '0.6.1',
+  go: '0.6.1',
+  cpp: '0.6.1',
 } as const
 export const origin = 'https://tg.xyun.dev'
 export const preview = '0.6.0'

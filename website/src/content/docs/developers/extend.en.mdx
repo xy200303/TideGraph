@@ -12,9 +12,15 @@ description: "Use an existing traversal kernel to locate the contracts, implemen
 | Implement an existing algorithm with the same inputs and outputs | Register a Rust kernel with a matching signature |
 | Change the meaning of a result | Define public parameters, errors and outputs before writing the kernel |
 
+## Port a plugin to 0.6.1
+
+The [BFS example](https://github.com/xy200303/TideGraph/blob/v0.6.1/tests/parity/disk_parity/registration.rs) registers a CSR kernel and a chunk reader. A disk graph uses the chunk reader when present. Use `Resident` for a kernel that requires a resident fragment and `Csr` to allow a budget-checked conversion. Handle `Implementation::Graph` and `Implementation::ImplicitPpr` in exhaustive matches.
+
+Use `BackendRegistry::register` for named calls or `register_local` to join automatic local routing. For workers, return the available upload and compute functions from `ShardComputePlugin::kernels` and pass the requested `ShardOp` to `resolve_shard_plugin`.
+
 ## Trace a shortest-path implementation
 
-1. Read the [traversal registrations](https://github.com/xy200303/TideGraph/blob/v0.6.0/crates/analytics-cpu/src/traversal/registration.rs). `DIJKSTRA` binds `Entry::Dijkstra` and `DISK_DIJKSTRA` binds `Entry::DiskDijkstra`. They access neighborhoods differently.
+1. Read the [traversal registrations](https://github.com/xy200303/TideGraph/blob/v0.6.1/crates/analytics-cpu/src/traversal/registration.rs). `DIJKSTRA` binds `Entry::Dijkstra` and `DISK_DIJKSTRA` binds `Entry::DiskDijkstra`. They access neighborhoods differently.
 2. Express support through types and access patterns. Split implementations when data access or computation differs. Preserve the requested algorithm and device. Return a typed error for unsupported placement.
 3. Borrow slices in hot loops. Request queues and results through the workspace as they grow. Storage protects borrows and pages data. SDKs handle conversion and lifetimes.
 4. Document partitioning, messages and bytes per round, reductions and failure behavior for distributed implementations. Keep a local reference for comparison.
@@ -25,4 +31,4 @@ description: "Use an existing traversal kernel to locate the contracts, implemen
 - Record construction, warm calls, conversion and peak memory separately. Check batching, low budgets and mid-run failures on lazy graphs.
 - Run `python scripts/check_architecture.py`, `python scripts/check_abi.py` and the relevant Cargo tests. Keep benchmarking tools in the separate benchmark project.
 
-[Engineering rules](https://github.com/xy200303/TideGraph/blob/v0.6.0/AGENTS.md) · [Benchmark guide](https://github.com/xy200303/TideGraph/blob/v0.6.0/docs/benchmarks/算子开发者评测指南.md) · [Read an execution plan](/en/overview/internals)
+[Engineering rules](https://github.com/xy200303/TideGraph/blob/v0.6.1/AGENTS.md) · [Benchmark guide](https://github.com/xy200303/TideGraph/blob/v0.6.1/docs/benchmarks/算子开发者评测指南.md) · [Read an execution plan](/en/overview/internals)
