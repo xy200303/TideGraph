@@ -1,9 +1,9 @@
 ---
-title: "TideGraph 0.6.0 developer preview · Graph performance study"
+title: "TideGraph 0.6.0 release · Graph performance study"
 description: "Five public graphs and up to 100 million synthetic arcs. Compare TG, NetworKit, igraph, SciPy and rustworkx, with separate comparisons for petgraph, NetworkX, NumPy and scikit-learn. The study covers construction, resident and lazy graphs, physical GPU, loopback Flight, inference and stress cases. Multi-host acceptance is pending."
 ---
 
-[Technical report (PDF)](/benchmarks/0.6.0/report.en.pdf) · [Measured source](https://github.com/xy200303/TideGraph/tree/2f1a6d41a78cc5bb2bdab9ef9c5838aad4d170ee) · [Archive 0.5.7](/benchmarks/tidegraph_benchmark_report.pdf)
+[Technical report (PDF)](/benchmarks/0.6.0/report.en.pdf) · [Measured source](https://github.com/xy200303/TideGraph/tree/2f1a6d41a78cc5bb2bdab9ef9c5838aad4d170ee) · [Archive 0.5.7](/benchmarks/0.5.7/report.pdf)
 
 [Coverage and reproduction](/benchmarks/0.6.0/README.md) · [Run manifest](/benchmarks/0.6.0/study/manifest.json) · [Parity tests](/benchmarks/0.6.0/study/parity.json)
 
@@ -13,7 +13,7 @@ description: "Five public graphs and up to 100 million synthetic arcs. Compare T
 
 Python 3.11.0 · igraph 1.0.0 · NumPy 2.3.5 · SciPy 1.17.1 · rustworkx 0.18.1 · NetworKit 11.3 · petgraph 0.8.3 · NetworkX 3.6.1 · scikit-learn 1.9.0rc1
 
-Source 2f1a6d41a7. Package metadata still reads 0.5.7. Pin the commit to reproduce.
+This report accompanies the 0.6.0 release. Measurements used the earlier engine commit 2f1a6d41a7, whose package metadata reads 0.5.7. Check out that commit to reproduce the results.
 
 Main comparisons use eight Rayon threads. Real-world, scale and resource tests use single-thread CPU settings. Individual trial counts are recorded with the measurements. Times are milliseconds. Supplementary trials use three warmups and 15 Python or 31 Rust samples, taking P95 at ranks 15 and 30. Compare like workloads and return types.
 

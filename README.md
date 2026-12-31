@@ -23,7 +23,7 @@
     <a href="https://tg.xyun.dev/operators/algorithms/">Algorithms</a> ·
     <a href="https://tg.xyun.dev/en/operators/ergm/">ERGM</a> ·
     <a href="https://tg.xyun.dev/evaluation/benchmarks/">Benchmarks</a> ·
-    <a href="docs/benchmarks/report/tidegraph_benchmark_report.pdf">Technical report</a> ·
+    <a href="docs/benchmarks/0.6.0/report.en.pdf">Technical report</a> ·
     <a href="CHANGELOG.md">Changelog</a>
   </p>
 
@@ -62,7 +62,7 @@ Developers building production graph analytics and GraphRAG systems repeatedly h
 | --- | --- | --- |
 | **Heavy standalone graph DBs & dual-write sync** (`Neo4j`, `NebulaGraph`, `JanusGraph`) | Tens of GBs of JVM/cluster overhead, fragile PG-to-Graph sync pipelines, and sudden OOM crashes on wide multi-hop traversals | **Zero-ETL over PostgreSQL 18 + `pgvector`**: PG stays your single ACID source of truth (`space.head_seq` + `MinRequiredSeq` Read-Your-Writes). `tidegraphd` enforces `--max-resident-bytes`, automatically hibernating cold spaces to `mmap` instead of OOM-killing the host. |
 | **Open-by-default ports & single all-powerful tokens** (`Redis`, `Chroma`, `Qdrant`, single-key daemons) | Accidental public exposure on `0.0.0.0`, or one leaked token granting every tenant's data plus internal cluster takeover | **Loopback-only when unauthenticated**, `--data-dir` path sandbox + cloud-metadata SSRF block, **1 Master `TIDEGRAPH_TOKEN`** minting revocable `tg_<id>_<secret>` (`read`/`write`/`admin` + `tenant_a:*` space globs in `< 50 ns`), and a physically separate **`TIDEGRAPH_JOIN_TOKEN` (`tgj_...`)** restricted strictly to worker `DoExchange`. |
-| **`N × N` dense matrix OOM & RAM ceiling** (`NetworkX`, `SciPy`, `scikit-learn`) | Building Top-32 neighbors on 20K nodes materializes a `3.03 GB` matrix; graphs larger than RAM crash immediately | **`build_*` fuses scoring + thresholding + Top-K min-heap in registers** (`1.22 MB` peak RAM, **188.9× faster**); **`mode="lazy"` keeps chunked graphs on disk** and reads only touched chunks for local `k`-hop subgraphs. |
+| **Large similarity matrices** | Storing every score grows quadratically with the node count | The similarity kernels filter candidates and keep the best K during scoring. For local queries, `mode="lazy"` reads graph chunks on demand. |
 | **`0..N-1` integer-ID friction & supernode prompt explosion** (`rustworkx`, `cuGraph`, naive 2-hop GraphRAG) | Manual `UUID <-> int` tables break on deletions, and 100K-degree hub nodes flood LLM context windows with noise | **Space-scoped `redb` `UUID <-> u32` dictionaries** accept string keys (`SrcKey`, `SeedKeys`, `SourceKey`) directly over gRPC & Arrow Flight; **`ContextSubgraph`** damps super-hubs while preserving multi-anchor bridges, and **`CausalSubgraph`** enforces monotonic cross-hop timestamps. |
 | **CUDA-only lock-in & silent CPU fallback** (`cuGraph`, GPU wrappers) | Fails to install without a multi-GB NVIDIA Linux CUDA toolkit, or silently drops back to 1-core CPU when VRAM/driver fails | **Zero GPU driver dependency by default**; dual-track runtime (`cudarc` dynamic PTX + cross-vendor `wgpu` Vulkan/DX12/Metal). Only `auto` picks hardware—explicit `engine="gpu"` or `"distributed"` fails fast with a typed error, never silently falling back. |
 
@@ -254,32 +254,25 @@ Loading mode controls initial residency. On CPU, PageRank streams edges and BFS 
 
 ## Performance (by Execution Track)
 
-Measured on one workstation: AMD Ryzen 7 H 255 (8C/16T, Zen 4 AVX-512), Radeon 780M (RDNA 3, `wgpu`),
-48 GB DDR5, Windows x64, `rustc 1.98 --release`. Full 30-page track-organized & adversarial robustness report:
-[`docs/benchmarks/report/tidegraph_benchmark_report.pdf`](docs/benchmarks/report/tidegraph_benchmark_report.pdf).
+The [0.6.0 technical report](docs/benchmarks/0.6.0/report.en.pdf) covers 70 experiments on a
+Windows workstation with an AMD Ryzen 7 H 255 and Radeon 780M. Measurements use
+[engine commit 2f1a6d4](https://github.com/xy200303/TideGraph/tree/2f1a6d41a78cc5bb2bdab9ef9c5838aad4d170ee).
+[Data and reproduction instructions](docs/benchmarks/0.6.0/README.md) · [中文报告](docs/benchmarks/0.6.0/report.pdf)
 
-| Track | Workload | TideGraph | Baseline | Result |
-| --- | --- | ---: | ---: | --- |
-| **CPU** | `import_csv`, 100K nodes / 1M edges | 476 ms | NetworkX 6,493 ms | **13.7× faster, >36× less RAM** (`8.77 MB` CSR) |
-| **CPU** | Power-law Jaccard, 20K nodes / 200M pairs | 85.5 ms | SciPy `B@B.T` 16,157 ms | **188.9× faster, 2,485× less peak RAM** (`1.22 MB` vs `3.03 GB`) |
-| **CPU** | Cosine KNN, 20K × 256, Top-32 | 1,786 ms | scikit-learn 9,269 ms | **5.2× faster, 1,234× less RAM** |
-| **CPU** | Curved `GWESP` ERGM (`ergm_fit`), 100K nodes / 5B dyads | 1,688 ms | Dense GLM matrix `223.5 GiB` OOM | **6,803× less RAM (`33.6 MB`)**; `2.27M` TNT proposals/s; `12.7×` faster than full MPLE@2K |
-| **CPU** | HITS / PageRank / BFS / Leiden, 100K / 1M | 92.6 / 11.9 / 3.82 / 986 ms | C igraph 3,526 / 212 / 61 / 7,341 ms | **38.1× / 17.8× / 16.0× / 7.4× faster** |
-| **CPU** | Same-process native CSR vs `rustworkx-core 0.18` / `petgraph 0.8` (17 ops) | `k_core` 16.0 / `steiner` 46.7 / `bf` 91.5 ms | `rx` 358.6 / 417.3 / 500.5 ms | **All 17 faster (`1.10×–22.46×`)**; zero runtime `rustworkx` dependency |
-| **GPU** | SSSP / HITS / BFS (`wgpu` VRAM hot), 100K / 1M | 32.8 / 445.6 / 7.84 ms | C igraph 288 / 3,526 / 61.2 ms | **8.8× / 7.9× / 7.8× faster** (`4.24×` hot cache gain) |
-| **GPU** | 64B MinHash (`wgpu`), 40K nodes / 800M pairs | 1,327 ms | 16T CPU SIMD 3,063 ms | **2.31× faster**; OOC GPU PageRank beats OOC CPU by **1.26×** |
-| **Distributed** | `tidegraphd` Arrow Flight mesh (2–8 partitions), 100K | `1/P` shard RAM (`1.10 MB`@P=8) | Full-vector broadcast / C igraph | **−40% boundary traffic**; **2.6–3.5× less wire bytes** via direct `GraphAr`; 4-worker Cosine KNN **1.24× faster than 1-node** |
+| Workload | TideGraph | Comparison |
+| --- | ---: | ---: |
+| Hop distances, 100M arcs, warm single-thread query | 0.95 s | SciPy unweighted Dijkstra 5.48 s |
+| Weighted shortest paths, same graph | 10.51 s | SciPy 7.75 s |
+| Peak process working set across four tasks, same graph | 2.26 GiB | SciPy 3.11 GiB |
+| Resident SSSP, 100K nodes and 999,945 arcs | GPU 30.93 ms | CPU 44.58 ms |
+| Resident PageRank, same graph | GPU 24.94 ms | CPU 17.69 ms |
+| PageRank with three local Flight workers | Shared reads 245.43 ms | Shipped partitions 610.73 ms |
 
 ## Accuracy (by Execution Track)
 
-| Track | Scope | Oracle | Result |
-| --- | --- | --- | --- |
-| **CPU** | 37 native CSR ops (spectral, discrete, Blossom, Dinic, K-Truss, Yen, ERGM) | `numpy.linalg.solve` (`float64`), `rustworkx-core`, NetworkX, C igraph, $2^{10}$-graph exact ERGM partition function | `L∞ ≤ 8.66e-8 < ε_f32`, **100% Top-100 recall**; 220 Blossom, 100 Dinic, 60 K-Truss, 35 Yen DFS, 15-term ERGM MPLE (`L∞ ≤ 2.29e-14`) & $2^{10}$-graph MCMLE (`Δθ = 0.0294`) verified |
-| **GPU** | All 10 GPU operators (VRAM cached & OOC GPU) | `float64` closed form, SciPy, CPU reference | `L∞ ≤ 1.10e-7`, **100% Top-100 recall**; `BFS 3200/3200`, `WCC ARI = 1.0`, `Cosine F1 = 100%`, `MinHash` 100% bitwise equal to CPU |
-| **Distributed** | All 17 sharded operators (`tidegraphd` 3-worker Arrow Flight) | `float64` closed form & single-node CPU | **0.0 divergence** on all 3 `build_*`, `Katz`, `HITS`, `K-Core`, `LPA (ΔQ = 0)`, `Triangles 727/727`, direct `GraphAr` load, and **checkpoint interruption/resume (`Δ = 0.0`)** |
-
-CPU, `wgpu` and the out-of-core stream are checked against each other in `tests/parity/`; the
-Python, Go and C++ suites assert the same canonical numbers for one fixture.
+- Five libraries agreed on distances and component assignments across five public networks.
+- CPU and GPU BFS matched the reference on all 3,200 vertices of the validation graph.
+- Both Flight data paths matched resident CPU PageRank within a maximum absolute error of 5.82 × 10⁻¹¹. Recovery across two independent hosts remains [unverified](https://github.com/xy200303/TideGraph/issues/19).
 
 ## SDKs
 

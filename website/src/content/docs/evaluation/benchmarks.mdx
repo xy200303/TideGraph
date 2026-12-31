@@ -1,9 +1,9 @@
 ---
-title: "TideGraph 0.6.0 开发预览 · 图计算性能实测"
+title: "TideGraph 0.6.0 正式版 · 图计算性能实测"
 description: "五张公开网络及百万至亿边合成图对照 TG、NetworKit、igraph、SciPy 与 rustworkx。另列 petgraph、NetworkX、NumPy 与 scikit-learn 对照。涵盖构图、常驻和按需图分析、物理 GPU、回环 Flight、统计推断及异常输入。双机扩展仍待验收。"
 ---
 
-[技术报告 (PDF)](/benchmarks/0.6.0/report.pdf) · [实测源码](https://github.com/xy200303/TideGraph/tree/2f1a6d41a78cc5bb2bdab9ef9c5838aad4d170ee) · [历史报告 0.5.7](/benchmarks/tidegraph_benchmark_report.pdf)
+[技术报告 (PDF)](/benchmarks/0.6.0/report.pdf) · [实测源码](https://github.com/xy200303/TideGraph/tree/2f1a6d41a78cc5bb2bdab9ef9c5838aad4d170ee) · [历史报告 0.5.7](/benchmarks/0.5.7/report.pdf)
 
 [评测清单与复现](/benchmarks/0.6.0/README.md) · [版本与文件摘要](/benchmarks/0.6.0/study/manifest.json) · [独立对拍记录](/benchmarks/0.6.0/study/parity.json)
 
@@ -13,7 +13,7 @@ description: "五张公开网络及百万至亿边合成图对照 TG、NetworKit
 
 Python 3.11.0 · igraph 1.0.0 · NumPy 2.3.5 · SciPy 1.17.1 · rustworkx 0.18.1 · NetworKit 11.3 · petgraph 0.8.3 · NetworkX 3.6.1 · scikit-learn 1.9.0rc1
 
-对应源码 2f1a6d41a7。构建清单仍标记 0.5.7，复现时请固定提交。
+本报告随 0.6.0 正式版发布。实测引擎为发布前的提交 2f1a6d41a7，当时的包清单标记为 0.5.7。复现实验请检出该提交。
 
 主横评使用 8 个 Rayon 线程。真实网络、规模与资源横评使用单线程配置。各项测量次数见原始记录，时间单位为毫秒。扩展实验另用 15 次 Python、31 次 Rust 计时，均预热 3 次，P95 取升序第 15、30 项。不同规模与返回值的任务分开解读。
 

@@ -6,7 +6,7 @@
 
 **All-scale graph computing and similarity mining engine for Python, powered by Rust 2024 SIMD, out-of-core streaming, PostgreSQL binary `COPY` + `pgvector` streaming, multi-vendor GPUs (CUDA PTX & Vulkan/Metal/DX12 `wgpu`), and single-process `tidegraphd` worker clusters.**
 
-[Website](https://tg.xyun.dev) · [Python SDK Docs](https://tg.xyun.dev/sdk/python/) · [Benchmark Report (PDF)](https://tg.xyun.dev/benchmarks/tidegraph_benchmark_report.pdf) · [GitHub](https://github.com/xy200303/TideGraph)
+[Website](https://tg.xyun.dev) · [Python SDK Docs](https://tg.xyun.dev/sdk/python/) · [Benchmark Report (PDF)](https://tg.xyun.dev/benchmarks/0.6.0/report.en.pdf) · [GitHub](https://github.com/xy200303/TideGraph)
 
 </div>
 
@@ -201,8 +201,8 @@ Every long-running call releases the GIL, so other Python threads keep running w
 
 ## Highlights
 
-- **41x – 279x Faster Than NetworkX** on identical power-law CSR graphs (`PageRank` **1.32 ms** vs **368.4 ms** on 10K nodes; `Triangles` **5.64 ms** vs **418.9 ms**).
-- **26.4x Faster Fused Top-K Similarity Graph Construction** (`build_jaccard` **61.8 ms** / **14.2 MB** peak RSS vs `scipy.sparse` $A A^T$ **1,632 ms** / **412.6 MB**).
+- [The 0.6.0 study](https://tg.xyun.dev/en/evaluation/benchmarks) compares five libraries on five public graphs. They agreed on distances and component assignments.
+- On a 100-million-arc synthetic graph, single-thread warm hop queries took 0.95 s with TG and 5.48 s with SciPy. Weighted shortest paths took 10.51 s and 7.75 s respectively.
 - `import_graphar` and `import_ipc` use the same `mode` as CSV. The default memory watermark is 80%.
 - **Strict PEP 561 Static Typing** (`py.typed` + complete `_native.pyi` stub coverage for Pyright / Mypy / IDE autocompletion).
 

@@ -23,7 +23,7 @@
     <a href="https://tg.xyun.dev/operators/algorithms">算法清单</a> ·
     <a href="https://tg.xyun.dev/operators/ergm">ERGM 推断</a> ·
     <a href="https://tg.xyun.dev/evaluation/benchmarks">性能基准</a> ·
-    <a href="docs/benchmarks/report/tidegraph_benchmark_report.pdf">技术报告</a> ·
+    <a href="docs/benchmarks/0.6.0/report.pdf">技术报告</a> ·
     <a href="CHANGELOG.md">更新日志</a>
   </p>
 
@@ -60,7 +60,7 @@
 | --- | --- | --- |
 | **重型独立图库与双写同步噩梦**（`Neo4j`、`NebulaGraph`、`JanusGraph`） | 动辄吃掉几十 GB JVM 内存或维护多组件集群；业务数据在 PostgreSQL 还要再搭一套双写管道，多跳查询极易触发 GC 卡顿或直接 OOM 崩进程 | **以 PostgreSQL 18 + `pgvector` 为唯一事实源**：免装非标插件直连 PG 二进制 `COPY` 流，靠 `space.head_seq` + `MinRequiredSeq` 保证刚写就能查到（Read-Your-Writes）；内置 `--max-resident-bytes` 字节级内存上限，超预算冷空间自动无损休眠为 `mmap`，绝不拖垮宿主机。 |
 | **默认公网裸奔与“一把密钥管所有”**（`Redis`、`Chroma`、`Qdrant` 等单密钥服务） | 默认绑 `0.0.0.0` 无鉴权导致全库暴露；或全服务共用一个静态 Token，只读 Agent 泄露密钥就等于全租户可删改、集群内部节点被接管 | **未配密钥默认仅绑本机 `127.0.0.1`**，自带 `--data-dir` 路径沙箱与云元数据 SSRF 拦截；**1 个主密钥 `TIDEGRAPH_TOKEN`** 免重启在线签发/吊销 `tg_<ID>_<密钥>`（按 `read`/`write`/`admin` 与 `tenant_a:*` 空间前缀硬隔离，`< 50 ns` 无锁校验），并物理隔离集群内部专用的 **`TIDEGRAPH_JOIN_TOKEN`（`tgj_...`）**。 |
-| **建图先物化 `N × N` 大矩阵与内存天花板**（`NetworkX`、`SciPy`、`scikit-learn`） | 2 万节点算 Top-32 邻居先占 `3.03 GB` 稠密矩阵；边表一超内存直接 OOM | **`build_*` 在寄存器内融合相似度、阈值过滤与 Top-K 小顶堆**（2 万节点仅占 `1.22 MB`，**快 188.9 倍**）；**`mode="lazy"` 按需读取磁盘图**，局部 `k` 跳查询只读命中的分块。 |
+| **大规模相似图构建** | 保存所有节点对的相似度，空间随节点数平方增长 | 构图核在打分时过滤候选，只保留前 K 项。局部查询可用 `mode="lazy"` 按需读取图块。 |
 | **强制 `0..N-1` 整数编号与超节点撑爆上下文**（`rustworkx`、`cuGraph`、朴素 2 跳 GraphRAG） | 业务层得自己维护 `UUID <-> int` 映射表且删点就错位；2 跳扩展碰到几万度的大户节点会瞬间拉出几万条噪声撑爆大模型窗口 | **内置 `redb` 多空间 `UUID <-> u32` 字典**，gRPC 与 Arrow Flight 直接传业务字符串 ID（`SrcKey`、`SeedKeys`、`SourceKey`）；**`ContextSubgraph`** 自动压制大户噪声并保留多锚点桥接路径，**`CausalSubgraph`** 严格校验跨跳时间先后顺序。 |
 | **强绑 NVIDIA 驱动与静默降级陷阱**（`cuGraph`、各类 GPU 封装库） | 没装十几个 GB CUDA SDK 连包都装不上；或者显存/算子不支持时悄悄退回单核 CPU，让你误以为显卡就这么慢 | **默认安装零显卡驱动依赖**；双轨支持动态加载 CUDA PTX 与跨厂商 `wgpu`（Vulkan / DX12 / Apple Metal）。只有 `auto` 允许自动挑硬件，显式指定 `gpu` 或 `distributed` 不可用时**立刻返回类型化错误，绝不静默降级**。 |
 
@@ -235,32 +235,23 @@ std::span<const int64_t> indptr = g.as_indptr();
 
 ## 分轨性能（CPU / GPU / 分布式）
 
-单机实测：AMD Ryzen 7 H 255（8C/16T，Zen 4 AVX-512）、Radeon 780M（RDNA 3，`wgpu`）、48 GB DDR5、
-Windows x64、`rustc 1.98 --release`。完整 30 页分轨与极端边界鲁棒性技术报告见
-[`docs/benchmarks/report/tidegraph_benchmark_report.pdf`](docs/benchmarks/report/tidegraph_benchmark_report.pdf)。
+[0.6.0 正式版技术报告](docs/benchmarks/0.6.0/report.pdf)收录 70 项实验。实测环境为 Windows、AMD Ryzen 7 H 255 和 Radeon 780M，使用[引擎提交 2f1a6d4](https://github.com/xy200303/TideGraph/tree/2f1a6d41a78cc5bb2bdab9ef9c5838aad4d170ee)。
+[原始数据与复现方法](docs/benchmarks/0.6.0/README.md) · [English report](docs/benchmarks/0.6.0/report.en.pdf)
 
-| 执行轨 | 负载 | TideGraph | 基线 | 实测结果 |
-| --- | --- | ---: | ---: | --- |
-| **CPU** | `import_csv`，10 万点 / 100 万边 | 476 ms | NetworkX 6,493 ms | **快 13.7 倍，内存省 36 倍以上**（`8.77 MB` CSR） |
-| **CPU** | 幂律 Jaccard，2 万点 / 2 亿对 | 85.5 ms | SciPy `B@B.T` 16,157 ms | **快 188.9 倍，峰值内存省 2,485 倍**（`1.22 MB` vs `3.03 GB`） |
-| **CPU** | 余弦 KNN，2 万 × 256，Top-32 | 1,786 ms | scikit-learn 9,269 ms | **快 5.2 倍，内存省 1,234 倍** |
-| **CPU** | 弯曲 `GWESP` ERGM（`ergm_fit`），10 万点 / 50 亿点对 | 1,688 ms | 稠密设计矩阵 `223.5 GiB` OOM | **工作集省 6,803 倍（`33.6 MB`）**；TNT 吞吐 `227 万`次/秒；2K 点快全量 `12.7 倍` |
-| **CPU** | HITS / PageRank / BFS / Leiden，10 万点 | 92.6 / 11.9 / 3.82 / 986 ms | C igraph 3,526 / 212 / 61 / 7,341 ms | **快 38.1 / 17.8 / 16.0 / 7.4 倍** |
-| **CPU** | 同进程原生 CSR 对标 `rustworkx-core 0.18` / `petgraph 0.8`（17 算子） | `k_core` 16.0 / `steiner` 46.7 / `bf` 91.5 ms | `rx` 358.6 / 417.3 / 500.5 ms | **17 项全部更快（`1.10×–22.46×`）**，运行时零 `rustworkx` 依赖 |
-| **GPU** | SSSP / HITS / BFS（`wgpu` 热态），10 万点 | 32.8 / 445.6 / 7.84 ms | C igraph 288 / 3,526 / 61.2 ms | **快 8.8 / 7.9 / 7.8 倍**（显存缓存热态快 `4.24×`） |
-| **GPU** | 64B MinHash（`wgpu`），4 万点 / 8 亿对 | 1,327 ms | 16 线程 CPU 3,063 ms | **快 2.31 倍**；核外 GPU PageRank 较核外 CPU 快 **1.26 倍** |
-| **分布式** | `tidegraphd` Arrow Flight 集群（2–8 分区），10 万点 | 单机 `1/P` 内存（P=8 仅 `1.10 MB`） | 全向量广播 / 单机 igraph | **边界裁剪省 40% 流量**；`GraphAr` 直读**省 2.6–3.5 倍跨网字节**；4 节点余弦 KNN **较单机快 1.24 倍** |
+| 任务 | TideGraph | 对照 |
+| --- | ---: | ---: |
+| 一亿条有向边，单线程预热后查询最少跳数 | 0.95 秒 | SciPy 无权 Dijkstra 5.48 秒 |
+| 同一张图，加权最短路 | 10.51 秒 | SciPy 7.75 秒 |
+| 同一张图，四项任务的进程峰值工作集 | 2.26 GiB | SciPy 3.11 GiB |
+| 10 万节点、999,945 条有向边，常驻图单源最短路 | GPU 30.93 毫秒 | CPU 44.58 毫秒 |
+| 同一张常驻图，PageRank | GPU 24.94 毫秒 | CPU 17.69 毫秒 |
+| 单机三个 Flight Worker，PageRank | 共享目录直读 245.43 毫秒 | 协调端发送分片 610.73 毫秒 |
 
 ## 分轨精度（CPU / GPU / 分布式）
 
-| 执行轨 | 覆盖范围 | 基准答案 | 实测结果 |
-| --- | --- | --- | --- |
-| **CPU** | 37 个原生 CSR 算子（连续中心度、Blossom、Dinic、K-Truss、Yen、ERGM） | `numpy.linalg.solve`（`float64`）、`rustworkx-core`、NetworkX、C igraph、$2^{10}$ 全图 ERGM 配分函数 | `L∞ ≤ 8.66e-8 < ε_f32`，**Top-100 召回 100%**；220 组 Blossom、100 组最大流最小割、60 组 K-Truss、35 组 Yen、15 项 ERGM MPLE（`L∞ ≤ 2.29e-14`）与 $2^{10}$ 图 MCMLE（`Δθ = 0.0294`）真值校验通过 |
-| **GPU** | 全部 10 个 GPU 算子（VRAM 常驻与核外 GPU） | `float64` 闭式解、SciPy、CPU 基准 | `L∞ ≤ 1.10e-7`，**Top-100 召回 100%**；`BFS 3200/3200`、`WCC ARI = 1.0`、`Cosine F1 = 100%`、`MinHash` 与 CPU 100% 逐位一致 |
-| **分布式** | 全部 17 个分片算子（3 节点 `tidegraphd` Arrow Flight） | `float64` 闭式解与单机 CPU | 全部 3 个构图算子、`Katz`、`HITS`、`K-Core`、`LPA (ΔQ = 0)`、`Triangles 727/727`、`GraphAr` 直读以及**超步断点中断恢复（`Δ = 0.0`）**零偏差 |
-
-CPU、`wgpu`、核外流式三条轨道在 `tests/parity/` 里互相对照；Python、Go、C++ 三个测试套件对同一份
-规范图断言同一组数字。
+- 五张公开网络上，五个库给出的距离和连通分量划分一致。
+- 验证图的 3,200 个节点上，CPU 和 GPU 的 BFS 距离都与参考解逐点一致。
+- 两种 Flight 数据路径的 PageRank 相对常驻 CPU 结果的最大绝对误差均为 5.82 × 10⁻¹¹。两台独立主机的中断恢复[尚未验收](https://github.com/xy200303/TideGraph/issues/19)。
 
 ## 多语言 SDK
 

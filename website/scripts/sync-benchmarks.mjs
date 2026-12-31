@@ -22,9 +22,12 @@ if (existsSync(logoPath)) {
 }
 
 const pdfPath = join(srcBenchDir, 'report', 'tidegraph_benchmark_report.pdf');
+mkdirSync(dirname(join(dstPublicDir, archive)), {recursive: true});
 copyFileSync(pdfPath, join(dstPublicDir, archive));
 
 const src = join(srcBenchDir, preview);
+// The installed PyPI description links to this unversioned English report.
+copyFileSync(join(src, 'report.en.pdf'), join(dstBenchDir, 'tidegraph_benchmark_report.pdf'));
 const dest = join(dstBenchDir, preview);
 mkdirSync(join(dest, 'figures'), {recursive: true});
 const figures = JSON.parse(readFileSync(join(__dirname, '../src/data/preview.json'), 'utf8'));

@@ -5,7 +5,9 @@ description: "在本机运行四条边的例子，读懂最少跳数、最小代
 
 ## 安装 TideGraph 0.6.0
 
-在 Python 3.10 及以上版本的虚拟环境中执行 `python -m pip install tidegraph==0.6.0`。需要从源码构建时，下载 [v0.6.0 源码](https://github.com/xy200303/TideGraph/tree/v0.6.0)，按下列步骤操作。
+在 Python 3.10 及以上版本的虚拟环境中执行 `python -m pip install tidegraph==0.6.0`。
+
+从源码复现 PyPI 0.6.0 时，请使用 [Python 构建提交 e4b29e7](https://github.com/xy200303/TideGraph/tree/e4b29e7d16409dadd09e348adc698908d66a61b9)。相较于 [v0.6.0 标签](https://github.com/xy200303/TideGraph/releases/tag/v0.6.0)，它包含 macOS 内存探测和 Windows DirectX 12 着色器修复。
 
 1. 准备 Git、Python 3.10 以上、Rust 1.89 以上和平台链接工具。进入本地 0.6.0 源码的仓库根目录。
 2. 执行 `python -m venv .venv`。PowerShell 用 `.venv\Scripts\Activate.ps1` 激活，Bash 用 `source .venv/bin/activate`。

@@ -13,6 +13,10 @@ const search = JSON.parse(read('api/search.json'))
 const entries = JSON.parse(read('search.json'))
 
 assert.equal('https://' + read('CNAME').trim(), origin)
+assert(read(archive.slice(1)).startsWith('%PDF-'))
+assert(readFileSync(new URL('benchmarks/tidegraph_benchmark_report.pdf', output)).equals(
+  readFileSync(new URL(measurements.slice(1) + '/report.en.pdf', output))
+))
 assert(read('robots.txt').includes('Sitemap: ' + origin + '/sitemap-index.xml'))
 assert(read('sitemap-index.xml').includes('<loc>' + origin + '/sitemap-0.xml</loc>'))
 assert(search.i18n)

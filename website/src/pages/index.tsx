@@ -32,7 +32,7 @@ export default function Page({ lang }: WakuRouteProps<typeof app>) {
     <section className="tg-lead">
       <div className="tg-pitch">
         <a className="tg-release" href={repo + '/releases/tag/v' + version}>
-          <span/> TideGraph {version} · {t('发布说明', 'Release notes')} <ArrowUpRight size={14}/>
+          <span/> TideGraph {version} {t('正式版', 'Release')} · {t('发布说明', 'Release notes')} <ArrowUpRight size={14}/>
         </a>
         <h1 aria-label={entry.title}>{en ? <>High-performance<br/>distributed graph<br/><em>computing in Rust</em></> : <>基于 Rust、支持分布式的<br/><em>高性能图计算引擎</em></>}</h1>
         <p>{entry.description}</p>
@@ -42,7 +42,7 @@ export default function Page({ lang }: WakuRouteProps<typeof app>) {
         </div>
         <div className="tg-sdks">
           {['Python','Rust','Go','C++'].map((s,i) => <a key={s} href={root+'/sdk/'+['python','rust','go','cpp'][i]}>{s}</a>)}
-          <a href={pypi}>{t('稳定版','Stable')} v{version} ↗</a>
+          <a href={pypi}>PyPI v{version} ↗</a>
         </div>
       </div>
       <Neighborhood en={en}/>
