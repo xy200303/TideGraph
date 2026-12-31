@@ -294,16 +294,15 @@ impl DiskGraphCatalog {
         }
         // Only cache successful loads. Racing readers pay for their own
         // decode and the losing allocation is released immediately.
-        let peak = bytes
-            .checked_mul(3)
-            .ok_or_else(|| Error::InvalidArgument("property size overflow".into()))?;
-        let quota = mount.budget.reserve_measured(
-            &[(crate::Resource::Host, peak)],
-            crate::Headroom::measure_host,
-        )?;
-        let batch = super::properties::read(&self.backing_path().join(name), bytes, rows)?
-            .ok_or_else(|| Error::InvalidArgument("missing property table".into()))?;
-        let held = quota.into_resident(batch.get_array_memory_size())?;
+        let mut quota = mount.budget.reserve(&[])?;
+        let batch = super::properties::read(
+            &self.backing_path().join(name),
+            bytes,
+            rows,
+            Some(&mut quota),
+        )?
+        .ok_or_else(|| Error::InvalidArgument("missing property table".into()))?;
+        let held = quota.retain_decoded(batch.get_array_memory_size())?;
         let _ = slot.set(super::PropertyTable {
             batch,
             _quota: held,

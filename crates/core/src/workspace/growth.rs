@@ -24,7 +24,7 @@ pub(super) fn reserve(
     {
         match quota.grow_spare(&[(Host, extra)], Headroom::measure_host) {
             Ok(()) => match allocate(preferred) {
-                Ok(capacity) => return settle(quota, capacity * width),
+                Ok(capacity) => return quota.resize_host_to(capacity * width),
                 Err(_) => {
                     quota.shrink_host_to(previous)?;
                 }
@@ -35,7 +35,7 @@ pub(super) fn reserve(
     }
     quota.grow_measured(&[(Host, required)], Headroom::measure_host)?;
     match allocate(minimum) {
-        Ok(capacity) => settle(quota, capacity * width),
+        Ok(capacity) => quota.resize_host_to(capacity * width),
         Err(err) => {
             quota.shrink_host_to(previous)?;
             Err(Error::Runtime(format!(
@@ -43,14 +43,4 @@ pub(super) fn reserve(
             )))
         }
     }
-}
-
-fn settle(quota: &mut Reservation, actual: usize) -> Result<()> {
-    let held = quota.held_bytes(Host);
-    if actual < held {
-        quota.shrink_host_to(actual)?;
-    } else if actual > held {
-        quota.grow_measured(&[(Host, actual - held)], Headroom::measure_host)?;
-    }
-    Ok(())
 }

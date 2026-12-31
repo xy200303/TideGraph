@@ -15,7 +15,7 @@ use crate::{
 use arrow_array::Float32Array;
 use bytes::Bytes;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
-use tg_backend::{Engine, symmetric::column};
+use tg_backend::Engine;
 use tg_core::{Error, Resident, Result, artifact::Fingerprint};
 
 fn poisoned<T>(_: std::sync::PoisonError<T>) -> Error {
@@ -24,7 +24,7 @@ fn poisoned<T>(_: std::sync::PoisonError<T>) -> Error {
 
 struct Published {
     current: Vec<f32>,
-    previous: Vec<f32>,
+    previous: tg_core::ResultBuffer<f32>,
     round: u32,
     report: Option<Report>,
 }
@@ -36,8 +36,6 @@ struct Running {
     exchange: Option<Exchange>,
     states: RwLock<Published>,
     _memory: Resident,
-    _rows: Resident,
-    _routes: Option<Resident>,
 }
 
 pub(crate) struct LocalPropagateJob {
@@ -103,17 +101,8 @@ impl LocalPropagateJob {
         let c = spec.channels;
         let owned = s.num_local_nodes * c;
         let needs = spec.inputs(spec.init_state.len() / c, false)?;
-        let (exchange, routes) = if needs.neighbor_state && spec.max_iters > 1 {
+        let exchange = if needs.neighbor_state && spec.max_iters > 1 {
             let rows = self.layout.rows(s);
-            let edges = s
-                .out_indices
-                .len()
-                .saturating_add(s.in_local_or_mirror_srcs.len());
-            let grant = reserve(
-                edges
-                    .saturating_mul(16)
-                    .saturating_add(edges.min(s.world_size).saturating_mul(1024)),
-            )?;
             let routes = Routes::propagation(
                 s,
                 spec.direction,
@@ -121,27 +110,15 @@ impl LocalPropagateJob {
                 rows.indptr,
                 rows.indices,
             )?;
-            let live = routes
-                .incoming
-                .iter()
-                .map(|r| 4 * r.slots.capacity() + r.digest.capacity() + 256)
-                .sum::<usize>()
-                + routes
-                    .outgoing
-                    .values()
-                    .map(|r| 4 * r.indices.capacity() + r.digest.capacity() + 128)
-                    .sum::<usize>();
-            let exchange = Exchange::new(peers, token, routes, owners)?;
-            (Some(exchange), Some(grant.into_resident(live)?))
+            Some(Exchange::new(peers, token, routes, owners)?)
         } else {
             if !owners.is_empty() {
                 return Err(invalid("unnecessary subscriptions"));
             }
-            (None, None)
+            None
         };
         let device = bind(engine, &program, s, &self.layout)?;
-        let rows = reserve(4 * owned)?;
-        let previous = column(owned, 0.)?;
+        let previous = tg_core::process_budget().allocate_output(owned)?;
         let current = spec.init_state.clone();
         self.running
             .set(Running {
@@ -156,8 +133,6 @@ impl LocalPropagateJob {
                     report: None,
                 }),
                 _memory: memory.into_resident(bytes)?,
-                _rows: rows.into_resident(4 * owned)?,
-                _routes: routes,
             })
             .map_err(|_| invalid("already installed"))?;
         Ok(Bytes::new())

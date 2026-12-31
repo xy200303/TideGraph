@@ -14,7 +14,7 @@ use tg_backend::{
     pagerank::RankRows, resolve_engine_with_source,
 };
 use tg_core::{
-    DiskGraphCatalog, Error, Resource, Result,
+    DiskGraphCatalog, Error, Result,
     catalog::ChunkWindow,
     workspace::{PAGE_NODES, PageLayout, VertexPages},
 };
@@ -335,11 +335,8 @@ impl ExecutionPlanner {
         };
         let (scores, work) = match bound.layout {
             Layout::Flat => {
-                let mut scores = quota.take_buffer(filled(n, initial, cancel)?)?;
-                let mut incoming = filled(n, 0.0_f64, cancel)?;
-                let _incoming = quota
-                    .split(Resource::Host, plan.accumulator_bytes)?
-                    .into_resident(plan.accumulator_bytes)?;
+                let mut scores = filled(&mut quota, n, initial, cancel)?;
+                let mut incoming = filled(&mut quota, n, 0.0_f64, cancel)?;
                 let work = match entry {
                     PageRankEntry::Csr(run) => run(
                         view.as_csr().ok_or_else(mismatch)?,
@@ -364,10 +361,7 @@ impl ExecutionPlanner {
                 let PageRankEntry::PagedScores(run) = entry else {
                     return Err(mismatch());
                 };
-                let mut incoming = filled(n, 0.0_f64, cancel)?;
-                let _incoming = quota
-                    .split(Resource::Host, plan.accumulator_bytes)?
-                    .into_resident(plan.accumulator_bytes)?;
+                let mut incoming = filled(&mut quota, n, 0.0_f64, cancel)?;
                 let mut scores = VertexPages::new(s, initial, root, &mut quota)?;
                 let work = run(
                     rows.ok_or_else(mismatch)?,

@@ -5,14 +5,9 @@ use tidegraph::{
 
 #[test]
 fn state_capacity_is_independent_of_owner_count() -> Result<()> {
-    let n = 67;
+    // Make state dominate per-owner preparation, even for eleven owners.
+    let n = 4096;
     let edges: Vec<_> = (1..66).flat_map(|v| [(v, 0, 1.), (0, v, 1.)]).collect();
-    let csr = CsrGraph::from_edges(Some(n), &edges, true)?;
-    let base = csr.estimated_heap_bytes();
-    let budget = ResourceBudget::new("shared-rules", [(Host, 8 << 20)]);
-    let graph = Graph::from_csr(csr.retain_import_quota(budget.reserve(&[(Host, base)])?)?);
-    let _index = graph.as_csr()?.incoming_csc()?;
-    let pinned = budget.usage(Host)?.reserved_bytes;
     let slots = n * 2 * 2 * 4;
     let physical = |bytes: usize| (bytes * 5).div_ceil(4);
     let spec = PropagateSpec::new(
@@ -23,20 +18,34 @@ fn state_capacity_is_independent_of_owner_count() -> Result<()> {
     .with_max_iters(2);
     for parts in [1, 4, 11] {
         let cluster = tg::register_inproc_cluster(parts, Some(&format!("states-{parts}")))?;
-        budget.set_limit(Host, Some(physical(pinned + slots - 1)))?;
+        let csr = CsrGraph::from_edges(Some(n), &edges, true)?;
+        let base = csr.estimated_heap_bytes();
+        let budget = ResourceBudget::new("shared-rules", [(Host, 8 << 20)]);
+        let graph = Graph::from_csr(csr.retain_import_quota(budget.reserve(&[(Host, base)])?)?);
+        let _index = graph.as_csr()?.incoming_csc()?;
+        let pinned = budget.usage(Host)?.reserved_bytes;
+        // The owner descriptors are live in both runs. One extra channel
+        // must add exactly two f32 columns, regardless of partition count.
+        let single =
+            PropagateSpec::new(vec![1.; n], KernelExpr::CurrentState { side: NodeSide::U })
+                .with_max_iters(2);
+        graph.propagate_on(&single, cluster.engine())?;
+        let peak = budget.usage(Host)?.peak_bytes + slots / 2;
+        budget.set_limit(Host, Some(physical(peak - 1)))?;
         assert!(matches!(
-            graph.propagate_on(&spec,cluster.engine()),
-            Err(Error::BudgetExceeded{requested_bytes,available_bytes:Some(left),..}) if requested_bytes==slots && left+1==slots
+            graph.propagate_on(&spec, cluster.engine()),
+            Err(Error::BudgetExceeded{requested_bytes,available_bytes:Some(left),..}) if requested_bytes == left + 1
         ));
         assert_eq!(budget.usage(Host)?.reserved_bytes, pinned);
-        budget.set_limit(Host, Some(physical(pinned + slots)))?;
+        budget.set_limit(Host, Some(physical(peak)))?;
         let out = graph.propagate_on(&spec, cluster.engine())?;
         assert_eq!(out.iterations, 2);
         // After two synchronous sums, each connected row has 65 length-two walks.
         for row in out.states.as_chunks::<2>().0.iter().take(66) {
             assert_eq!(*row, [65., 130.]);
         }
-        assert_eq!(&out.states[132..], [0., 0.]);
+        assert!(out.states[132..].iter().all(|&x| x == 0.));
+        assert_eq!(budget.usage(Host)?.peak_bytes, peak);
         assert_eq!(budget.usage(Host)?.reserved_bytes, pinned);
         assert_eq!(cluster.stats(), Default::default());
         cluster.unregister();

@@ -40,28 +40,29 @@ impl DiskGraphCatalog {
             )
         };
         let batch = batch.ok_or_else(too_large)?;
-        // The base is pinned by the original mount. Admit one input window,
-        // gather indices, Arrow take scratch and the visible columns separately.
-        let peak = size(
-            window as u128
-                + batch.get_array_memory_size() as u128
-                + (rows as u128 + 64) * (24 + 16 * batch.num_columns() as u128),
-        )?;
-        let quota = self
-            .resource_budget()
-            .reserve_measured(&[(Resource::Host, peak)], Headroom::measure_host)?;
-        let mut order = crate::catalog::materialize::reserved(rows)?;
+        // The base table stays pinned by the original mount. Release the
+        // topology window before Arrow allocates its nullable take indices.
+        let ws = self.workspace();
+        let mut order = ws.alloc_filled(rows, 0usize)?;
         if index == 0 {
-            order.extend(0..rows);
+            for (id, pos) in order.iter_mut().enumerate() {
+                *pos = id;
+            }
         } else {
+            let _window = ws.lease_bytes(window)?;
             changes.edge_origins(self, &mut order, cancel)?;
         }
         cancel.check()?;
+        let _indices = ws.lease_bytes(size(rows as u128 * 8 + rows.div_ceil(8) as u128)?)?;
         let batch = take_record_batch_rows(batch, &order)?;
-        drop(order);
+        drop((_indices, order));
         changes.verify()?;
         cancel.check()?;
-        let held = quota.into_resident(batch.get_array_memory_size())?;
+        let bytes = batch.get_array_memory_size();
+        let held = self
+            .resource_budget()
+            .reserve_measured(&[(Resource::Host, bytes)], Headroom::measure_host)?
+            .into_resident(bytes)?;
         let _ = slot.set(PropertyTable {
             batch,
             _quota: held,
@@ -74,23 +75,26 @@ impl Changes {
     fn edge_origins(
         &self,
         catalog: &DiskGraphCatalog,
-        order: &mut Vec<usize>,
+        order: &mut [usize],
         cancel: &CancellationToken,
     ) -> Result<()> {
         let mut first = 0usize;
+        let mut written = 0usize;
         for index in 0..catalog.num_chunks {
             cancel.check()?;
             let start = index * catalog.chunk_nodes;
             let rows = catalog.chunk_nodes.min(catalog.num_nodes - start);
             let mut invalid = false;
             let (_, count) = self.read_origins(catalog, index, start, rows, |pos| {
-                if order.len() >= catalog.num_edges {
+                if written >= order.len() {
                     invalid = true;
                 } else if pos == usize::MAX {
-                    order.push(pos);
+                    order[written] = pos;
+                    written += 1;
                 } else if let Some(id) = first.checked_add(pos).filter(|&i| i < self.base.num_edges)
                 {
-                    order.push(id);
+                    order[written] = id;
+                    written += 1;
                 } else {
                     invalid = true;
                 }
@@ -100,7 +104,7 @@ impl Changes {
             }
             first = first.checked_add(count).ok_or_else(too_large)?;
         }
-        if first != self.base.num_edges || order.len() != catalog.num_edges {
+        if first != self.base.num_edges || written != catalog.num_edges {
             return Err(crate::Error::InvalidArgument(
                 "property row count disagrees with delta".into(),
             ));

@@ -6,7 +6,7 @@ use tg_backend::{
     Implementation,
     spectral::{Entry, Iteration, Katz, Kernel, Work},
 };
-use tg_core::{CsrGraph, IncomingCscIndex, Result, catalog::EdgeSweep};
+use tg_core::{CsrGraph, IncomingCscIndex, Result, ResultBuffer, catalog::EdgeSweep};
 
 const fn kernel<P, const N: usize>(name: &'static str, entry: Entry<P, N>) -> Kernel<P, N> {
     Kernel { name, entry }
@@ -33,7 +33,7 @@ fn eigenvector_cpu_rayon(
     graph: &CsrGraph,
     csc: &IncomingCscIndex,
     params: Iteration,
-    columns: &mut [Vec<f32>; 2],
+    columns: &mut [ResultBuffer<f32>; 2],
 ) -> Result<Work> {
     eigenvector(Pull(graph, csc), params, columns)
 }
@@ -41,7 +41,7 @@ fn eigenvector_cpu_rayon(
 fn eigenvector_ooc_stream(
     input: EdgeSweep<'_>,
     params: Iteration,
-    columns: &mut [Vec<f32>; 2],
+    columns: &mut [ResultBuffer<f32>; 2],
 ) -> Result<Work> {
     eigenvector(Stream::new(input), params, columns)
 }
@@ -50,7 +50,7 @@ fn katz_cpu_rayon(
     graph: &CsrGraph,
     csc: &IncomingCscIndex,
     params: Katz,
-    columns: &mut [Vec<f32>; 2],
+    columns: &mut [ResultBuffer<f32>; 2],
 ) -> Result<Work> {
     katz(Pull(graph, csc), params, columns)
 }
@@ -58,7 +58,7 @@ fn katz_cpu_rayon(
 fn katz_ooc_stream(
     input: EdgeSweep<'_>,
     params: Katz,
-    columns: &mut [Vec<f32>; 2],
+    columns: &mut [ResultBuffer<f32>; 2],
 ) -> Result<Work> {
     katz(Stream::new(input), params, columns)
 }
@@ -67,7 +67,7 @@ fn hits_cpu_rayon(
     graph: &CsrGraph,
     csc: &IncomingCscIndex,
     params: Iteration,
-    columns: &mut [Vec<f32>; 3],
+    columns: &mut [ResultBuffer<f32>; 3],
 ) -> Result<Work> {
     hits(Pull(graph, csc), params, columns)
 }
@@ -75,7 +75,7 @@ fn hits_cpu_rayon(
 fn hits_ooc_stream(
     input: EdgeSweep<'_>,
     params: Iteration,
-    columns: &mut [Vec<f32>; 3],
+    columns: &mut [ResultBuffer<f32>; 3],
 ) -> Result<Work> {
     hits(Stream::new(input), params, columns)
 }
@@ -87,7 +87,12 @@ fn norm_squared(values: &[f32]) -> f64 {
         .sum()
 }
 
-fn update(current: &mut Vec<f32>, next: &mut Vec<f32>, scale: f32, shift: f32) -> f32 {
+fn update(
+    current: &mut ResultBuffer<f32>,
+    next: &mut ResultBuffer<f32>,
+    scale: f32,
+    shift: f32,
+) -> f32 {
     let diff = next
         .par_iter_mut()
         .zip(current.par_iter())
@@ -115,7 +120,7 @@ fn iterate(params: Iteration, mut step: impl FnMut() -> Result<f32>) -> Result<W
 fn eigenvector(
     input: impl Products,
     params: Iteration,
-    [current, next]: &mut [Vec<f32>; 2],
+    [current, next]: &mut [ResultBuffer<f32>; 2],
 ) -> Result<Work> {
     let init = 1. / (current.len() as f32).sqrt();
     current.fill(init);
@@ -130,7 +135,11 @@ fn eigenvector(
     })
 }
 
-fn katz(input: impl Products, params: Katz, [current, next]: &mut [Vec<f32>; 2]) -> Result<Work> {
+fn katz(
+    input: impl Products,
+    params: Katz,
+    [current, next]: &mut [ResultBuffer<f32>; 2],
+) -> Result<Work> {
     let work = iterate(params.iteration, || {
         input.incoming(current, next)?;
         // Apply the affine transform once per destination, after the last page.
@@ -144,7 +153,7 @@ fn katz(input: impl Products, params: Katz, [current, next]: &mut [Vec<f32>; 2])
     Ok(work)
 }
 
-fn normalized_update(current: &mut Vec<f32>, next: &mut Vec<f32>) -> f32 {
+fn normalized_update(current: &mut ResultBuffer<f32>, next: &mut ResultBuffer<f32>) -> f32 {
     let norm = norm_squared(next);
     if norm > 1e-24 && norm.is_finite() {
         update(current, next, norm.sqrt().recip() as f32, 0.)
@@ -157,7 +166,7 @@ fn normalized_update(current: &mut Vec<f32>, next: &mut Vec<f32>) -> f32 {
 fn hits(
     input: impl Products,
     params: Iteration,
-    [hubs, authorities, scratch]: &mut [Vec<f32>; 3],
+    [hubs, authorities, scratch]: &mut [ResultBuffer<f32>; 3],
 ) -> Result<Work> {
     let init = 1. / (hubs.len() as f32).sqrt();
     hubs.fill(init);

@@ -1,4 +1,4 @@
-//! Bind a solver once. Explanations own no buffers, execution admits a fresh peak.
+//! Bind a solver once. Explanations own no buffers, execution allocates per phase.
 use super::{ExecutionPlanner, Graph};
 use serde::Serialize;
 use std::{sync::Arc, time::Instant};
@@ -7,8 +7,7 @@ use tg_backend::{
     mst::forest_bytes, resolve_engine_with_source,
 };
 use tg_core::{
-    Error, ExecutionWork, Resource, Result, ResultBuffer, WorkspaceLease,
-    catalog::MaterializationPlan,
+    Error, ExecutionWork, Resource, Result, ResultBuffer, Workspace, catalog::MaterializationPlan,
 };
 use tg_model::BackingKind;
 
@@ -210,11 +209,6 @@ impl ExecutionPlanner {
             // Refuse before reservation, view acquisition or opening a block.
             csr.require(&plan.binding.backend, "mst")?;
         }
-        let mut quota = self
-            .budget
-            .reserve_measured(&[(Resource::Host, plan.peak_bytes)], || {
-                [(Resource::Host, self.host_headroom().unwrap_or(0))]
-            })?;
         let view = graph.view()?;
         let mismatch = || Error::Internal("MST plan and graph input disagree".into());
         let mut conversion_us = 0;
@@ -222,7 +216,7 @@ impl ExecutionPlanner {
         let materialized = if plan.access == MstAccess::Materialize {
             let start = Instant::now();
             let disk = view.as_catalog().ok_or_else(mismatch)?;
-            let csr = disk.materialize_reserved(&plan.binding.backend, "mst", &mut quota)?;
+            let csr = disk.materialize_with_budget(&plan.binding.backend, "mst", &self.budget)?;
             conversion_chunks = disk.num_chunks;
             conversion_us = start.elapsed().as_micros();
             Some(csr)
@@ -231,12 +225,7 @@ impl ExecutionPlanner {
         };
         let start = Instant::now();
         let local_cpu = bound.owner.tier() == BackendTier::LocalCpu;
-        let bytes = plan.workspace_bytes + plan.output_bytes;
-        let mut group = WorkspaceLease::from(if bytes == 0 {
-            self.budget.reserve(&[])?
-        } else {
-            quota.split(Resource::Host, bytes)?
-        });
+        let ws = Workspace::new(&self.budget);
         let run = match bound.entry {
             MstEntry::Csr(solve) => {
                 let csr = materialized
@@ -244,12 +233,12 @@ impl ExecutionPlanner {
                     .or_else(|| view.as_csr())
                     .ok_or_else(mismatch)?;
                 ExecutionWork::enter_kernel(local_cpu);
-                solve(csr, &mut group)?
+                solve(csr, &ws)?
             }
             MstEntry::Chunks(solve) => {
                 let disk = view.as_catalog().ok_or_else(mismatch)?;
                 ExecutionWork::enter_kernel(local_cpu);
-                solve(disk, &mut group)?
+                solve(disk, &ws)?
             }
         };
         let solve_us = start.elapsed().as_micros();
@@ -259,10 +248,9 @@ impl ExecutionPlanner {
                 "MST performed an unplanned layout conversion".into(),
             ));
         }
-        let live_bytes = run.edges.capacity() * size_of::<ForestEdge>();
-        if live_bytes > plan.output_bytes {
+        if run.edges.len() > plan.nodes.saturating_sub(1).min(plan.entries) {
             return Err(Error::Internal(
-                "MST implementation exceeded its output bound".into(),
+                "MST implementation returned too many forest edges".into(),
             ));
         }
         Ok(MinimumSpanningForest {

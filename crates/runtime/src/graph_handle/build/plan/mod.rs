@@ -483,6 +483,24 @@ pub(super) struct Admission {
     budget: Arc<ResourceBudget>,
 }
 impl Admission {
+    pub fn account_pages(&mut self, input: usize, index: usize) -> Result<()> {
+        let plan = &mut self.plan;
+        let extra = add(
+            input.saturating_sub(plan.input_bytes),
+            index.saturating_sub(plan.index_bytes),
+        )?;
+        if extra != 0 {
+            let scoring = add(plan.scoring_host_bytes, extra)?;
+            self.quota
+                .grow_measured(&[(Resource::Host, extra)], Headroom::measure_host)?;
+            plan.input_bytes = plan.input_bytes.max(input);
+            plan.index_bytes = plan.index_bytes.max(index);
+            plan.scoring_host_bytes = scoring;
+            plan.peak_host_bytes = plan.peak_host_bytes.max(scoring);
+        }
+        Ok(())
+    }
+
     pub fn admit_pairs(
         &mut self,
         entries: usize,

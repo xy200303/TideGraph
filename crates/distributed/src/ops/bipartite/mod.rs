@@ -1,8 +1,8 @@
 //! A bipartite owner keeps node scores across both phases. Only feature
 //! contributions and scaled feature scores cross the worker boundary.
-use crate::{device::Device, memory::reserve};
+use crate::device::Device;
 use rayon::prelude::*;
-use tg_backend::{BipartiteShardView, Engine, symmetric::column};
+use tg_backend::{BipartiteShardView, Engine};
 use tg_core::workspace::staging;
 use tg_core::{EntityTileShard, Error, Resident, Result};
 
@@ -26,11 +26,12 @@ impl Input {
         idf: &[f32],
         seed: &[f32],
         df: &mut [u32],
-    ) -> Result<(Self, Vec<u32>)> {
+        ws: &tg_core::Workspace,
+    ) -> Result<(Self, tg_core::WorkspaceBuffer<u32>)> {
         if tile.num_entities != idf.len() || df.len() != idf.len() || seed.len() != tile.num_nodes {
             return Err(invalid("input dimensions"));
         }
-        let mut keys = tile.indices.clone();
+        let mut keys = ws.copy(&tile.indices)?;
         keys.sort_unstable();
         keys.dedup();
         let mut weights = staging::column(keys.len())?;
@@ -50,7 +51,7 @@ impl Input {
                 .map_err(|_| invalid("missing feature"))? as u32;
         }
         tile.num_entities = keys.len();
-        keys.shrink_to_fit();
+        keys.shrink_to_fit()?;
         Ok((
             Self {
                 tile,
@@ -65,13 +66,13 @@ impl Input {
 pub(crate) struct Owner {
     input: Input,
     device: Option<Device>,
-    pub current: Vec<f32>,
-    next: Vec<f32>,
-    _memory: Resident,
+    pub current: tg_core::WorkspaceBuffer<f32>,
+    next: tg_core::WorkspaceBuffer<f32>,
+    memory: Resident,
 }
 
 impl Owner {
-    pub fn bind(engine: &Engine, input: Input, mut grant: tg_core::Reservation) -> Result<Self> {
+    pub fn bind(engine: &Engine, input: Input, grant: tg_core::Reservation) -> Result<Self> {
         let tile = &input.tile;
         let n = tile.num_nodes;
         let k = tile.num_entities;
@@ -97,15 +98,9 @@ impl Owner {
                 + tile.node_weight_sums.capacity()
                 + tile.degrees.capacity()
                 + input.seed.capacity()
-                + input.idf.capacity()
-                + 2 * n);
-        // The tile was admitted before decoding. Only the two independent
-        // node generations need additional live capacity here.
-        grant.grow_measured(
-            &[(tg_core::Resource::Host, 8 * n)],
-            tg_core::Headroom::measure_host,
-        )?;
-        let memory = grant.into_resident(bytes)?;
+                + input.idf.capacity());
+        let memory = grant.retain_decoded(bytes)?;
+        let ws = tg_core::Workspace::new(memory.budget());
         let device = if let Some(plugin) =
             tg_runtime::global_registry().resolve_shard_plugin(engine, tile.indices.len())?
         {
@@ -119,11 +114,11 @@ impl Owner {
             None
         };
         Ok(Self {
-            current: input.seed.clone(),
-            next: column(n, 0.)?,
+            current: ws.copy(&input.seed)?,
+            next: ws.alloc_filled(n, 0.)?,
             input,
             device,
-            _memory: memory,
+            memory,
         })
     }
 
@@ -132,11 +127,8 @@ impl Owner {
             return Err(invalid("scatter dimensions"));
         }
         if let Some((plugin, dev)) = &self.device {
-            let _scratch = reserve(size_of_val(z))?;
             let (values, dangling) = plugin.bipartite_scatter(dev, &self.current)?;
-            if values.len() != z.len() {
-                return Err(invalid("device scatter dimensions"));
-            }
+            let values = self.memory.budget().adopt_column(z.len(), values)?;
             z.copy_from_slice(&values);
             return Ok(dangling);
         }
@@ -173,12 +165,9 @@ impl Owner {
             return Err(invalid("gather parameters"));
         }
         let diff = if let Some((plugin, dev)) = &self.device {
-            let _scratch = reserve(self.current.len() * 4)?;
             let (values, diff) =
                 plugin.bipartite_gather(dev, restart, alpha, &self.current, scaled)?;
-            if values.len() != self.next.len() {
-                return Err(invalid("device gather dimensions"));
-            }
+            let values = self.memory.budget().adopt_column(self.next.len(), values)?;
             self.next.copy_from_slice(&values);
             diff
         } else {

@@ -1,6 +1,6 @@
 //! Power iterations over a shared incoming index or an ordered edge stream.
 //! One temporary column suffices for both half-steps of HITS.
-use tg_core::{CsrGraph, IncomingCscIndex, Result, catalog::EdgeSweep};
+use tg_core::{CsrGraph, IncomingCscIndex, Result, ResultBuffer, catalog::EdgeSweep};
 use tg_model::BackingKind;
 
 #[derive(Clone, Copy)]
@@ -23,8 +23,9 @@ pub struct Work {
 }
 
 pub type PullRun<P, const N: usize> =
-    fn(&CsrGraph, &IncomingCscIndex, P, &mut [Vec<f32>; N]) -> Result<Work>;
-pub type StreamRun<P, const N: usize> = fn(EdgeSweep<'_>, P, &mut [Vec<f32>; N]) -> Result<Work>;
+    fn(&CsrGraph, &IncomingCscIndex, P, &mut [ResultBuffer<f32>; N]) -> Result<Work>;
+pub type StreamRun<P, const N: usize> =
+    fn(EdgeSweep<'_>, P, &mut [ResultBuffer<f32>; N]) -> Result<Work>;
 
 /// Zeroed equal-length columns. Swap whole columns without resizing.
 /// The last slot is scratch. Results are `[scores]` or `[hubs, authorities]`.

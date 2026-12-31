@@ -1,14 +1,11 @@
 //! Bind input views, open bounded readers and transfer result ownership.
-use super::{
-    Graph,
-    batches::{admit_with_retry, filled},
-};
+use super::{Graph, batches::admit_with_retry};
 use tg_backend::{
     Engine, resolve_engine,
     traversal::{Entry, Kind},
 };
 use tg_core::{
-    CancellationToken, DiskGraphCatalog, Error, Headroom,
+    DiskGraphCatalog, Error, Headroom,
     Resource::Host,
     Result, ResultBuffer,
     catalog::{ChunkIo, ChunkWindow, DEFAULT_CHUNK_CACHE_BYTES, SelectedRows},
@@ -28,10 +25,6 @@ fn sssp_kind(view: &GraphView<'_>, delta: f32) -> Kind {
     }
 }
 
-fn overflow() -> Error {
-    Error::InvalidArgument("traversal workspace overflow".into())
-}
-
 fn mismatch() -> Error {
     Error::Internal("traversal kernel does not match the bound operation or input".into())
 }
@@ -40,16 +33,9 @@ fn whole<T: Copy>(
     view: &GraphView<'_>,
     run: impl FnOnce() -> Result<Vec<T>>,
 ) -> Result<ResultBuffer<T>> {
-    let grant = view
-        .resource_budget()
-        .reserve_output::<T>(view.num_nodes())?;
     let values = run()?;
-    if values.len() != view.num_nodes() {
-        return Err(Error::InvalidArgument(
-            "traversal backend returned the wrong node count".into(),
-        ));
-    }
-    grant.into_buffer(values)
+    view.resource_budget()
+        .adopt_column(view.num_nodes(), values)
 }
 
 /// Use a reusable block when it fits. Reconsider paging only before
@@ -204,14 +190,9 @@ impl Graph {
         if n == 0 {
             return Ok((ResultBuffer::default(), io));
         }
-        let bytes = n.checked_mul(8).ok_or_else(overflow)?;
-        let mut state = view
-            .resource_budget()
-            .reserve_output::<u8>(bytes)?
-            .into_resident(bytes)?;
-        let cancel = CancellationToken::default();
-        let mut degrees = filled(n, 0, &cancel)?;
-        let mut order = filled(n, 0, &cancel)?;
+        let ws = view.workspace();
+        let mut degrees = ws.alloc_filled(n, 0u32)?;
+        let mut order = ws.alloc_filled(n, 0u32)?;
         match kernel.entry {
             Entry::Toposort(run) => run(
                 view.as_csr().ok_or_else(mismatch)?,
@@ -225,7 +206,7 @@ impl Graph {
             }
             _ => return Err(mismatch()),
         }
-        Ok((state.take_buffer(order)?, io))
+        Ok((order.into_result()?, io))
     }
 
     /// Strongly connected component labels. The local kernel requires a CSR.

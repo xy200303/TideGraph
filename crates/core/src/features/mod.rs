@@ -369,7 +369,7 @@ impl Vocabulary {
             Some(names),
             Some(entities),
         )?;
-        result.resident = Some(self.quota.grant.into_resident(bytes)?);
+        result.resident = Some(self.quota.grant.retain_decoded(bytes)?);
         Ok(result)
     }
 }

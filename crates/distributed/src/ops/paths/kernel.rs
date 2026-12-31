@@ -46,7 +46,7 @@ impl Pending {
 }
 
 pub(super) enum Kernel {
-    Cpu(Vec<u32>),
+    Cpu(tg_core::WorkspaceBuffer<u32>),
     Device(Arc<dyn ShardComputePlugin>, OpaqueDeviceShard),
 }
 
@@ -54,7 +54,7 @@ impl Kernel {
     pub fn bind(
         s: &GraphPartitionShard,
         engine: &Engine,
-        indices: Vec<u32>,
+        indices: tg_core::WorkspaceBuffer<u32>,
         targets: &[u32],
     ) -> Result<Self> {
         match tg_runtime::global_registry().resolve_shard_plugin(engine, s.edge_work_estimate())? {
@@ -63,13 +63,6 @@ impl Kernel {
                 let dev = gpu.upload_compact_shard(&s.as_view(), &indices, targets)?;
                 Ok(Self::Device(gpu, dev))
             }
-        }
-    }
-
-    pub fn index_bytes(&self) -> usize {
-        match self {
-            Self::Cpu(indices) => 4 * indices.capacity(),
-            Self::Device(..) => 0,
         }
     }
 

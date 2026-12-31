@@ -131,7 +131,7 @@ impl BipartiteFeatureSet {
     /// Attach an import reservation matching [`Self::estimated_heap_bytes`] so operators and
     /// outputs execute against the same [`crate::ResourceBudget`].
     pub fn retain_import_quota(mut self, quota: crate::Reservation) -> Result<Self> {
-        self.resident = Some(quota.into_resident(self.estimated_heap_bytes())?);
+        self.resident = Some(quota.retain_decoded(self.estimated_heap_bytes())?);
         Ok(self)
     }
 

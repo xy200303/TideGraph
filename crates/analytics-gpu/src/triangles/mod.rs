@@ -7,7 +7,6 @@ use crate::{compute, resident::memory, upload_topology};
 use std::sync::{Arc, OnceLock};
 use tg_backend::{
     TriangleResult,
-    symmetric::column,
     triangles::{Dag, summary},
 };
 use tg_core::{CsrGraph, Error, ResourceBudget, Result, ResultBuffer};
@@ -103,14 +102,13 @@ impl GpuTriangleHandle {
             });
         }
         let budget = graph.resource_budget();
-        let _staging = budget.reserve_output::<u32>(n + 1 + edges)?;
+        let ws = graph.workspace();
         let quota =
             memory::neighbor_buffers(&ctx, budget, "triangles", &[n + 1, edges, edges], 0, 0)?;
-        let mut indptr = memory::staging(n + 1)?;
-        indptr.extend(dag.indptr.iter().map(|&v| v as u32));
-        let mut sources = memory::staging(edges)?;
+        let indptr = ws.collect(dag.indptr.iter().map(|&v| v as u32))?;
+        let mut sources = ws.with_capacity(edges)?;
         for (u, &end) in dag.indptr.iter().skip(1).enumerate() {
-            sources.resize(end, u as u32);
+            sources.resize(end, u as u32)?;
         }
         let d = &ctx.device;
         Ok(Arc::new(Self {
@@ -127,8 +125,8 @@ impl GpuTriangleHandle {
 
     pub fn triangles_gpu_wgpu(&self) -> Result<TriangleResult> {
         let n = self.degrees.len();
-        let output = self.budget.reserve_output::<[u32; 3]>(n)?;
-        let mut counts = column(n, 0u64)?;
+        let ws = tg_core::Workspace::new(&self.budget);
+        let mut counts = ws.alloc_filled(n, 0u64)?;
         if self.edges > 0 {
             let words = 2 * n;
             let _work = memory::neighbor_buffers(
@@ -160,7 +158,7 @@ impl GpuTriangleHandle {
                 }
             })?;
         }
-        summary(counts, &self.degrees, output)
+        summary(counts.into_result()?, &self.degrees, &ws)
     }
 }
 

@@ -25,8 +25,8 @@ pub(crate) fn graph_hash(
         let source = catalog_source(&catalog);
         let version = source.version()?;
         let _window = catalog
-            .resource_budget()
-            .reserve_output::<u8>(catalog.single_window_bytes()?)?;
+            .workspace()
+            .lease_bytes(catalog.single_window_bytes()?)?;
         catalog.snapshot_header(&mut h)?;
         let mut rows = 0;
         let mut edges = 0usize;

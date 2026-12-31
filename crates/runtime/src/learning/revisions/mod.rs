@@ -235,18 +235,34 @@ impl TrainingCheckpoint {
             .and_then(|_| check_entry(&path, false))
             .map_err(|_| v.unavailable("missing manifest"))?;
         let bound = v.manifest_bytes(self.num_nodes)?;
-        if fs::metadata(&path)?.len() > bound as u64 {
+        let mut file = fs::File::open(&path)?;
+        let len = file.metadata()?.len();
+        if len > bound as u64 {
             return Err(v.unavailable("oversized manifest"));
         }
-        let quota = budget.reserve_output::<u8>(bound.checked_mul(3).ok_or_else(overflow)?)?;
-        let data = fs::read(path)?;
-        if digest(&data) != self.digest {
+        let mut data = tg_core::Workspace::new(budget).alloc_filled(len as usize, 0u8)?;
+        std::io::Read::read_exact(&mut file, &mut data)?;
+        if file.metadata()?.len() != len || digest(&data) != self.digest {
             return Err(v.unavailable("manifest checksum mismatch"));
         }
         let manifest: Manifest = serde_json::from_slice(&data)?;
         if manifest.num_nodes != self.num_nodes || manifest.revision != *v {
             return Err(v.unavailable("revision mismatch"));
         }
+        let retained = manifest.pages.iter().try_fold(
+            manifest
+                .pages
+                .capacity()
+                .checked_mul(size_of::<String>())
+                .and_then(|n| n.checked_add(manifest.graph.capacity()))
+                .ok_or_else(overflow)?,
+            |bytes, page| bytes.checked_add(page.capacity()).ok_or_else(overflow),
+        )?;
+        let quota = budget.reserve_measured(
+            &[(tg_core::Resource::Host, retained)],
+            tg_core::Headroom::measure_host,
+        )?;
+        drop((data, file));
         manifest.verify(&dir, cancel)?;
         Ok((manifest, quota))
     }

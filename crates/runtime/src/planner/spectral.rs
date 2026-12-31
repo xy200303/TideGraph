@@ -16,31 +16,22 @@ fn mismatched_kernel() -> Error {
 }
 
 fn solve<const N: usize>(
-    quota: Reservation,
+    mut quota: Reservation,
     nodes: usize,
-    bytes: usize,
-    run: impl FnOnce(&mut [Vec<f32>; N]) -> Result<Work>,
+    run: impl FnOnce(&mut [ResultBuffer<f32>; N]) -> Result<Work>,
 ) -> Result<([ResultBuffer<f32>; N], Work)> {
-    let mut state = quota.into_resident(bytes)?;
     let cancel = CancellationToken::default();
-    let mut columns = std::array::from_fn(|_| Vec::new());
+    let mut columns = std::array::from_fn(|_| ResultBuffer::default());
     for column in &mut columns {
-        *column = filled(nodes, 0., &cancel)?;
+        *column = filled(&mut quota, nodes, 0., &cancel)?;
     }
     let work = run(&mut columns)?;
-    if columns
-        .iter()
-        .any(|v| v.len() != nodes || v.capacity() != nodes)
-    {
+    if columns.iter().any(|v| v.len() != nodes) {
         return Err(Error::Internal(
             "spectral kernel resized its workspace".into(),
         ));
     }
-    let mut results = std::array::from_fn(|_| ResultBuffer::default());
-    for (target, column) in results.iter_mut().zip(columns).take(N - 1) {
-        *target = state.take_buffer(column)?;
-    }
-    Ok((results, work))
+    Ok((columns, work))
 }
 
 fn execute<P, const N: usize>(
@@ -62,9 +53,7 @@ fn execute<P, const N: usize>(
         Entry::Pull(run) => {
             let graph = view.as_csr().ok_or_else(mismatched_kernel)?;
             let (csc, quota) = graph.incoming_csc_with_workspace(bytes)?;
-            solve(quota, nodes, bytes, |columns| {
-                run(graph, &csc, params, columns)
-            })
+            solve(quota, nodes, |columns| run(graph, &csc, params, columns))
         }
         Entry::Stream(run) => {
             let disk = view.as_catalog().ok_or_else(mismatched_kernel)?;
@@ -96,12 +85,9 @@ fn execute<P, const N: usize>(
                     Ok(true)
                 },
             )?;
-            solve(
-                quota.split(Resource::Host, bytes)?,
-                nodes,
-                bytes,
-                |columns| run(input, params, columns),
-            )
+            solve(quota.split(Resource::Host, bytes)?, nodes, |columns| {
+                run(input, params, columns)
+            })
         }
     }
 }

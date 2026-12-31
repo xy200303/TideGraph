@@ -12,7 +12,7 @@ struct Projection<'a> {
     source: Rows<'a>,
     row: Vec<(u32, f32)>,
     project: fn(usize, &mut Vec<(u32, f32)>),
-    _quota: tg_core::Reservation,
+    _quota: tg_core::WorkspaceLease,
 }
 
 impl<'a> Projection<'a> {
@@ -20,8 +20,8 @@ impl<'a> Projection<'a> {
         let source = Rows::new(catalog)?;
         let capacity = source.max_row();
         let quota = catalog
-            .resource_budget()
-            .reserve_output::<(u32, f32)>(capacity)?;
+            .workspace()
+            .lease_bytes(capacity * size_of::<(u32, f32)>())?;
         Ok(Self {
             source,
             row: memory::staging(capacity)?,
@@ -199,8 +199,8 @@ fn iterate(
     catalog: &DiskGraphCatalog,
     kind: Kind,
     rounds: u32,
-    current: &mut Vec<u32>,
-    next: &mut Vec<u32>,
+    current: &mut tg_core::WorkspaceBuffer<u32>,
+    next: &mut tg_core::WorkspaceBuffer<u32>,
 ) -> Result<()> {
     let ctx = shared_wgpu_context()?;
     if catalog.num_nodes == 0 {
@@ -236,23 +236,21 @@ fn iterate(
 
 pub(crate) fn k_core_ooc_gpu_wgpu(catalog: &DiskGraphCatalog) -> Result<ResultBuffer<u32>> {
     let n = catalog.num_nodes;
-    let output = catalog.resource_budget().reserve_output::<u32>(n)?;
-    let _next = catalog.resource_budget().reserve_output::<u32>(n)?;
-    let mut current = tg_backend::symmetric::column(n, 0)?;
-    let mut next = tg_backend::symmetric::column(n, 0)?;
+    let ws = catalog.workspace();
+    let mut current = ws.alloc_filled(n, 0u32)?;
+    let mut next = ws.alloc_filled(n, 0u32)?;
     iterate(catalog, Kind::Core, u32::MAX, &mut current, &mut next)?;
-    drop((next, _next));
-    output.into_buffer(current)
+    drop(next);
+    current.into_result()
 }
 
 pub(crate) fn lpa_ooc_gpu_wgpu(catalog: &DiskGraphCatalog, rounds: u32) -> Result<CommunityResult> {
     let n = catalog.num_nodes;
-    let output = catalog.resource_budget().reserve_output::<u32>(n)?;
-    let grant = catalog.resource_budget().reserve_output::<u32>(n)?;
-    let (mut current, mut next) = lpa::initial(n)?;
+    let ws = catalog.workspace();
+    let mut current = ws.collect(0..n as u32)?;
+    let mut next = ws.alloc_filled(n, 0u32)?;
     iterate(catalog, Kind::Labels, rounds, &mut current, &mut next)?;
     let groups = lpa::compact(&mut current, &mut next);
     drop(next);
-    drop(grant);
-    lpa::score_disk(catalog, output.into_buffer(current)?, groups)
+    lpa::score_disk(catalog, current.into_result()?, groups)
 }

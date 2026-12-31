@@ -8,6 +8,51 @@ use std::sync::{
 const MIB: usize = 1 << 20;
 
 #[test]
+fn plugin_capacity_is_charged_only_when_each_column_arrives() -> Result<()> {
+    let budget = ResourceBudget::new("plugin", [(Host, 40)]);
+    let mut values = Vec::with_capacity(5);
+    values.extend([1_u32, 2, 3]);
+    let ptr = values.as_ptr();
+    let first = budget.adopt_column(3, values)?;
+    assert_eq!(first.as_ptr(), ptr);
+    assert_eq!(budget.usage(Host)?.resident_bytes, 20);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, 20);
+    assert!(matches!(
+        budget.adopt_column(3, vec![1_u32; 2]),
+        Err(Error::InvalidArgument(_))
+    ));
+    let mut excess = Vec::with_capacity(4);
+    excess.extend([1_u32, 2, 3]);
+    assert!(matches!(
+        budget.adopt_column(3, excess),
+        Err(Error::BudgetExceeded { .. })
+    ));
+    assert_eq!(budget.usage(Host)?.reserved_bytes, 20);
+    let second = budget.adopt_column(3, vec![0_u32; 3])?;
+    drop((first, second));
+    assert_eq!(budget.usage(Host)?.reserved_bytes, 0);
+    Ok(())
+}
+
+#[test]
+fn decoded_capacity_grows_or_releases_only_the_difference() -> Result<()> {
+    let budget = ResourceBudget::new("import", [(Host, 20)]);
+    let data = budget.reserve(&[(Host, 8)])?.retain_decoded(12)?;
+    assert_eq!(budget.usage(Host)?.resident_bytes, 12);
+    assert!(matches!(
+        budget.reserve(&[(Host, 4)])?.retain_decoded(8),
+        Err(Error::BudgetExceeded { .. })
+    ));
+    assert_eq!(budget.usage(Host)?.reserved_bytes, 12);
+    drop(data);
+    let small = budget.reserve(&[(Host, 16)])?.retain_decoded(4)?;
+    assert_eq!(budget.usage(Host)?.reserved_bytes, 4);
+    drop(small);
+    assert_eq!(budget.usage(Host)?.reserved_bytes, 0);
+    Ok(())
+}
+
+#[test]
 fn empty_columns_need_no_host_credit() -> Result<()> {
     let budget = ResourceBudget::new("empty", [(Host, 128)]);
     let empty = budget.reserve(&[(Host, 0)])?.into_resident(0)?;

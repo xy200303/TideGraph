@@ -24,23 +24,6 @@ struct PyCachedGraphHandles {
     by_plugin: Mutex<HashMap<String, Projection>>,
 }
 
-fn into_exact_buffer<T: Copy>(
-    output: tg::Reservation,
-    expected_len: usize,
-    values: Vec<T>,
-) -> tg::Result<tg::ResultBuffer<T>> {
-    if values.capacity() == expected_len {
-        return output.into_buffer(values);
-    }
-    let mut exact = Vec::new();
-    exact
-        .try_reserve_exact(expected_len)
-        .map_err(|e| Error::Runtime(format!("cannot allocate exact output column: {e}")))?;
-    exact.extend_from_slice(&values);
-    drop(values);
-    output.into_buffer(exact)
-}
-
 fn parse_analytics_op(raw: &str) -> tg::Result<AnalyticsOp> {
     let lower = raw.trim().to_ascii_lowercase();
     for op in AnalyticsOp::ALL {
@@ -234,9 +217,7 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
                 .and_then(|v| v.extract::<Vec<f32>>())
                 .map_err(|e| self.map_py_err(AnalyticsOp::DegreeCentrality, e))
         })?;
-        g.resource_budget()
-            .reserve_output::<f32>(values.capacity())?
-            .into_buffer(values)
+        g.resource_budget().adopt_column(g.num_nodes(), values)
     }
 
     fn eigenvector_centrality(
@@ -245,7 +226,6 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
         max_iters: u32,
         tol: f32,
     ) -> tg::Result<PageRankResult> {
-        let output = g.resource_budget().reserve_output::<f32>(g.num_nodes())?;
         Python::with_gil(|py| {
             let handle = self.acquire_prepared_graph(py, g)?;
             let scores = self
@@ -254,13 +234,8 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
                 .call_method1("eigenvector_centrality", (handle, max_iters, tol))
                 .and_then(|v| v.extract::<Vec<f32>>())
                 .map_err(|e| self.map_py_err(AnalyticsOp::EigenvectorCentrality, e))?;
-            if scores.len() != g.num_nodes() {
-                return Err(tg::Error::InvalidArgument(
-                    "plugin returned the wrong score count".into(),
-                ));
-            }
             Ok(PageRankResult {
-                scores: output.into_buffer(scores)?,
+                scores: g.resource_budget().adopt_column(g.num_nodes(), scores)?,
                 iterations: max_iters,
                 residual_l1: 0.0,
             })
@@ -275,7 +250,6 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
         max_iters: u32,
         tol: f32,
     ) -> tg::Result<PageRankResult> {
-        let output = g.resource_budget().reserve_output::<f32>(g.num_nodes())?;
         Python::with_gil(|py| {
             let handle = self.acquire_prepared_graph(py, g)?;
             let scores = self
@@ -284,13 +258,8 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
                 .call_method1("katz_centrality", (handle, alpha, beta, max_iters, tol))
                 .and_then(|v| v.extract::<Vec<f32>>())
                 .map_err(|e| self.map_py_err(AnalyticsOp::KatzCentrality, e))?;
-            if scores.len() != g.num_nodes() {
-                return Err(tg::Error::InvalidArgument(
-                    "plugin returned the wrong score count".into(),
-                ));
-            }
             Ok(PageRankResult {
-                scores: output.into_buffer(scores)?,
+                scores: g.resource_budget().adopt_column(g.num_nodes(), scores)?,
                 iterations: max_iters,
                 residual_l1: 0.0,
             })
@@ -304,7 +273,6 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
         max_iters: u32,
         tol_l1: f32,
     ) -> tg::Result<PageRankResult> {
-        let output = g.resource_budget().reserve_output::<f32>(g.num_nodes())?;
         Python::with_gil(|py| {
             let handle = self.acquire_prepared_graph(py, g)?;
             let scores = self
@@ -313,13 +281,8 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
                 .call_method1("pagerank", (handle, alpha, max_iters, tol_l1))
                 .and_then(|v| v.extract::<Vec<f32>>())
                 .map_err(|e| self.map_py_err(AnalyticsOp::PageRank, e))?;
-            if scores.len() != g.num_nodes() {
-                return Err(tg::Error::InvalidArgument(
-                    "plugin returned the wrong score count".into(),
-                ));
-            }
             Ok(PageRankResult {
-                scores: output.into_buffer(scores)?,
+                scores: g.resource_budget().adopt_column(g.num_nodes(), scores)?,
                 iterations: max_iters,
                 residual_l1: 0.0,
             })
@@ -334,7 +297,6 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
         max_iters: u32,
         tol_l1: f32,
     ) -> tg::Result<PageRankResult> {
-        let output = g.resource_budget().reserve_output::<f32>(g.num_nodes())?;
         Python::with_gil(|py| {
             let handle = self.acquire_prepared_graph(py, g)?;
             let scores = self
@@ -343,13 +305,8 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
                 .call_method1("ppr", (handle, seeds.to_vec(), alpha, max_iters, tol_l1))
                 .and_then(|v| v.extract::<Vec<f32>>())
                 .map_err(|e| self.map_py_err(AnalyticsOp::Ppr, e))?;
-            if scores.len() != g.num_nodes() {
-                return Err(tg::Error::InvalidArgument(
-                    "plugin returned the wrong score count".into(),
-                ));
-            }
             Ok(PageRankResult {
-                scores: output.into_buffer(scores)?,
+                scores: g.resource_budget().adopt_column(g.num_nodes(), scores)?,
                 iterations: max_iters,
                 residual_l1: 0.0,
             })
@@ -357,9 +314,6 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
     }
 
     fn hits(&self, g: &GraphView<'_>, max_iters: u32, tol: f32) -> tg::Result<HitsResult> {
-        let mut quota = g
-            .resource_budget()
-            .reserve_output::<[f32; 2]>(g.num_nodes())?;
         Python::with_gil(|py| {
             let handle = self.acquire_prepared_graph(py, g)?;
             let (hubs, authorities) = self
@@ -368,14 +322,11 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
                 .call_method1("hits", (handle, max_iters, tol))
                 .and_then(|v| v.extract::<(Vec<f32>, Vec<f32>)>())
                 .map_err(|e| self.map_py_err(AnalyticsOp::Hits, e))?;
-            if hubs.len() != g.num_nodes() || authorities.len() != g.num_nodes() {
-                return Err(tg::Error::InvalidArgument(
-                    "plugin returned the wrong HITS dimensions".into(),
-                ));
-            }
             Ok(HitsResult {
-                hubs: quota.take_buffer(hubs)?,
-                authorities: quota.take_buffer(authorities)?,
+                hubs: g.resource_budget().adopt_column(g.num_nodes(), hubs)?,
+                authorities: g
+                    .resource_budget()
+                    .adopt_column(g.num_nodes(), authorities)?,
                 iterations: max_iters,
                 residual_l1: 0.0,
             })
@@ -416,7 +367,6 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
     }
 
     fn louvain(&self, g: &GraphView<'_>, resolution: f32) -> tg::Result<CommunityResult> {
-        let output = g.resource_budget().reserve_output::<u32>(g.num_nodes())?;
         Python::with_gil(|py| {
             let handle = self.acquire_prepared_graph(py, g)?;
             let (mut labels, modularity) = self
@@ -432,7 +382,7 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
             }
             let num_communities = tg::compact_labels_inplace(&g.workspace(), &mut labels)?;
             Ok(CommunityResult {
-                labels: into_exact_buffer(output, g.num_nodes(), labels)?,
+                labels: g.resource_budget().adopt_column(g.num_nodes(), labels)?,
                 num_communities,
                 modularity,
             })
@@ -440,7 +390,6 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
     }
 
     fn lpa(&self, g: &GraphView<'_>, max_iters: u32) -> tg::Result<CommunityResult> {
-        let output = g.resource_budget().reserve_output::<u32>(g.num_nodes())?;
         Python::with_gil(|py| {
             let handle = self.acquire_prepared_graph(py, g)?;
             let mut labels = self
@@ -456,7 +405,7 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
             }
             let num_communities = tg::compact_labels_inplace(&g.workspace(), &mut labels)?;
             Ok(CommunityResult {
-                labels: into_exact_buffer(output, g.num_nodes(), labels)?,
+                labels: g.resource_budget().adopt_column(g.num_nodes(), labels)?,
                 num_communities,
                 modularity: 0.0,
             })
@@ -464,7 +413,6 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
     }
 
     fn k_core(&self, g: &GraphView<'_>) -> tg::Result<tg::ResultBuffer<u32>> {
-        let output = g.resource_budget().reserve_output::<u32>(g.num_nodes())?;
         Python::with_gil(|py| {
             let handle = self.acquire_prepared_graph(py, g)?;
             let cores = self
@@ -473,19 +421,11 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
                 .call_method1("k_core", (handle,))
                 .and_then(|v| v.extract::<Vec<u32>>())
                 .map_err(|e| self.map_py_err(AnalyticsOp::KCore, e))?;
-            if cores.len() != g.num_nodes() {
-                return Err(Error::InvalidArgument(
-                    "plugin k_core column length mismatch".into(),
-                ));
-            }
-            into_exact_buffer(output, g.num_nodes(), cores)
+            g.resource_budget().adopt_column(g.num_nodes(), cores)
         })
     }
 
     fn triangles(&self, g: &GraphView<'_>) -> tg::Result<TriangleResult> {
-        let mut output = g
-            .resource_budget()
-            .reserve_output::<[u32; 3]>(g.num_nodes())?;
         Python::with_gil(|py| {
             let handle = self.acquire_prepared_graph(py, g)?;
             let (
@@ -500,16 +440,14 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
                 .call_method1("triangles", (handle,))
                 .and_then(|v| v.extract::<(u64, Vec<u64>, Vec<f32>, f64, f64)>())
                 .map_err(|e| self.map_py_err(AnalyticsOp::Triangles, e))?;
-            if per_node_triangles.len() != g.num_nodes() || local_clustering.len() != g.num_nodes()
-            {
-                return Err(Error::InvalidArgument(
-                    "plugin triangle column length mismatch".into(),
-                ));
-            }
             Ok(TriangleResult {
                 total_triangles,
-                per_node_triangles: output.take_buffer(per_node_triangles)?,
-                local_clustering: output.take_buffer(local_clustering)?,
+                per_node_triangles: g
+                    .resource_budget()
+                    .adopt_column(g.num_nodes(), per_node_triangles)?,
+                local_clustering: g
+                    .resource_budget()
+                    .adopt_column(g.num_nodes(), local_clustering)?,
                 average_clustering,
                 transitivity,
             })
@@ -521,17 +459,12 @@ impl AnalyticsPlugin for PyAnalyticsPluginBridge {
             let bound = self.handler.bind(py);
             if bound.hasattr("clustering_coefficient").unwrap_or(false) {
                 let handle = self.acquire_prepared_graph(py, g)?;
-                let output = g.resource_budget().reserve_output::<f32>(g.num_nodes())?;
                 let coefficients = bound
                     .call_method1("clustering_coefficient", (handle,))
                     .and_then(|v| v.extract::<Vec<f32>>())
                     .map_err(|e| self.map_py_err(AnalyticsOp::ClusteringCoefficient, e))?;
-                if coefficients.len() != g.num_nodes() {
-                    return Err(Error::InvalidArgument(
-                        "plugin clustering column length mismatch".into(),
-                    ));
-                }
-                output.into_buffer(coefficients)
+                g.resource_budget()
+                    .adopt_column(g.num_nodes(), coefficients)
             } else {
                 Ok(self.triangles(g)?.local_clustering)
             }

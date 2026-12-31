@@ -27,9 +27,9 @@ struct PullInput {
     mode: PullStepMode,
     alpha: f32,
     beta_base: f32,
-    mirror_values: Vec<f32>,
-    owned_values: Vec<f32>,
-    owned_teleport: Option<Vec<f32>>,
+    mirror_values: tg_core::WorkspaceBuffer<f32>,
+    owned_values: tg_core::ResultBuffer<f32>,
+    owned_teleport: Option<tg_core::ResultBuffer<f32>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]

@@ -6,9 +6,8 @@ use tg_backend::{Engine, PageRankResult};
 use tg_core::Result;
 
 use super::PullInput;
-use super::{BoundPull, PullStepMode, Report, base, coordinator::reduce, invalid, reserve};
+use super::{BoundPull, PullStepMode, Report, base, coordinator::reduce, invalid};
 use crate::GraphPartitionShard;
-use tg_core::workspace::staging;
 
 struct Partition {
     kernel: BoundPull,
@@ -59,22 +58,17 @@ pub(crate) fn inproc(
             shards.partition_point(|s| s.start_node <= id) - 1
         }
     };
-    let bytes = shards.iter().fold(n.saturating_mul(16), |total, s| {
-        total
-            .saturating_add(s.mirror_gids.len().saturating_mul(4))
-            .saturating_add(1024)
-    });
-    let mut quota = reserve(bytes)?;
-    let mut parts = staging::column(shards.len())?;
-    let mut current = staging::column(shards.len())?;
-    let mut reports = staging::filled(shards.len(), Report::default())?;
+    let ws = tg_core::Workspace::local();
+    let mut parts = ws.with_capacity(shards.len())?;
+    let mut current = ws.with_capacity(shards.len())?;
+    let mut reports = ws.alloc_filled(shards.len(), Report::default())?;
     let initial = match mode {
         PullStepMode::PageRank => 1. / n as f32,
         PullStepMode::Eigenvector => 1. / (n as f32).sqrt(),
         PullStepMode::Katz => 0.,
     };
     let mut groups = 0;
-    let mut seen = staging::filled(shards.len(), usize::MAX)?;
+    let mut seen = ws.alloc_filled(shards.len(), usize::MAX)?;
     for (index, s) in shards.iter().enumerate() {
         for &id in &s.mirror_gids {
             let mark = &mut seen[owner_of(id as usize)];
@@ -87,8 +81,8 @@ pub(crate) fn inproc(
             .map(|v| v.weights(s.start_node, s.num_local_nodes))
             .transpose()?;
         let scores = match &tp {
-            Some(v) => staging::copy(v)?,
-            None => staging::filled(s.num_local_nodes, initial)?,
+            Some(v) => ws.copy(v)?.into_result()?,
+            None => ws.alloc_filled(s.num_local_nodes, initial)?.into_result()?,
         };
         reports[index].dangling = s
             .local_out_weight_sums
@@ -97,18 +91,18 @@ pub(crate) fn inproc(
             .filter(|(w, _)| **w <= 0.)
             .map(|(_, x)| f64::from(*x))
             .sum();
-        current.push(scores);
+        current.push(scores)?;
         parts.push(Partition {
             kernel: BoundPull::bind(engine, s)?,
             input: PullInput {
                 mode,
                 alpha,
                 beta_base: 0.,
-                mirror_values: staging::filled(s.mirror_gids.len(), 0.)?,
+                mirror_values: ws.alloc_filled(s.mirror_gids.len(), 0.)?,
                 owned_values: Default::default(),
                 owned_teleport: tp,
             },
-        });
+        })?;
     }
     let mut total = reduce(&reports);
     let mut iterations = 0;
@@ -137,7 +131,7 @@ pub(crate) fn inproc(
             let norm = total.norm()?;
             current
                 .par_iter_mut()
-                .zip(&parts)
+                .zip(parts.par_iter())
                 .zip(reports.par_iter_mut())
                 .for_each(|((values, part), report)| {
                     report.l1 = 0.;
@@ -176,12 +170,12 @@ pub(crate) fn inproc(
                     .sum::<u64>(),
             ..super::PullStats::default()
         });
-    let mut scores = staging::column(n)?;
-    for part in current {
-        scores.extend_from_slice(&part);
+    let mut scores = ws.with_capacity(n)?;
+    for part in &current {
+        scores.extend_from_slice(part)?;
     }
     Ok(PageRankResult {
-        scores: quota.take_buffer(scores)?,
+        scores: scores.into_result()?,
         iterations,
         residual_l1: total.l1 as f32,
     })

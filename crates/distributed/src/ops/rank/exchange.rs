@@ -69,9 +69,9 @@ impl Exchange {
         job: u64,
         rank: usize,
         round: u32,
-        mirrors: &mut Vec<f32>,
+        mirrors: &mut tg_core::WorkspaceBuffer<f32>,
     ) -> Result<PullStats> {
-        mirrors.resize(self.slots, 0.);
+        mirrors.resize(self.slots, 0.)?;
         let Some(pool) = &self.pool else {
             return Ok(PullStats::default());
         };
@@ -195,7 +195,9 @@ fn interrupted_tail_does_not_commit_or_skip_filled_slots_on_retry() -> Result<()
         routes: Routes {
             incoming: vec![Incoming {
                 owner: 0,
-                slots: (0..rows as u32).rev().collect(),
+                slots: tg_core::Workspace::local()
+                    .collect((0..rows as u32).rev())?
+                    .into_result()?,
                 digest: String::new(),
             }],
             outgoing: Default::default(),

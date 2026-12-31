@@ -1,18 +1,12 @@
 //! One typed physical implementation per method and layout.
 use crate::{Implementation, SbmEstimates, SbmMembership, SbmMethod};
-use tg_core::{CancellationToken, CsrGraph, DiskGraphCatalog, Result};
+use tg_core::{CsrGraph, DiskGraphCatalog, Result, Workspace};
 use tg_model::BackingKind;
 
 #[derive(Clone, Copy)]
 pub enum SbmEntry {
-    Csr(fn(&CsrGraph, SbmMembership<'_>, &CancellationToken) -> Result<SbmEstimates>),
-    Chunks(
-        fn(
-            &DiskGraphCatalog,
-            SbmMembership<'_>,
-            &CancellationToken,
-        ) -> Result<(SbmEstimates, usize)>,
-    ),
+    Csr(fn(&CsrGraph, SbmMembership<'_>, &Workspace) -> Result<SbmEstimates>),
+    Chunks(fn(&DiskGraphCatalog, SbmMembership<'_>, &Workspace) -> Result<(SbmEstimates, usize)>),
 }
 
 impl SbmEntry {

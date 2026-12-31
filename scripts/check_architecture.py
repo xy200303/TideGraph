@@ -216,7 +216,7 @@ def binding_problems(root: Path = ROOT) -> list[str]:
 
 
 _CPU_KERNELS = ("analytics-cpu", "kernels-cpu", "statistics-cpu")
-_KERNEL_CRATES = (*_CPU_KERNELS, "analytics-gpu", "kernels-gpu", "distributed", "backend")
+_KERNEL_CRATES = (*_CPU_KERNELS, "analytics-gpu", "kernels-gpu", "distributed", "backend", "runtime")
 _CONTAINERS = (
     r"Vec|VecDeque|BinaryHeap|LinkedList|(?:A|Fx)?Hash(?:Map|Set)|BTree(?:Map|Set)|"
     r"SmallVec|TinyVec|IndexMap|IndexSet|BitVec"
@@ -274,6 +274,8 @@ def _kernel_sources(root: Path, crates):
             relative = path.relative_to(src)
             if "tests" in relative.parts or path.name == "tests.rs":
                 continue
+            if crate == "runtime" and relative.as_posix() != "implicit_graph.rs":
+                continue
             if crate == "backend" and relative.parts[0] not in {"contracts", "structures", "rules.rs", "types.rs"}:
                 continue
             if crate == "distributed":
@@ -302,8 +304,7 @@ def kernel_allocation_problems(root: Path = ROOT) -> list[str]:
             code = code.replace(".collect::<Result<_>>()?", "")
         for line in _allocation_sites(code):
             problems.append(f"{path}:{line} use Workspace for kernel buffers")
-        # SBM fixed columns are covered together by the solver's output and scratch grant.
-        if crate in _CPU_KERNELS and (crate, relative.as_posix()) != ("statistics-cpu", "sbm.rs"):
+        if crate in _CPU_KERNELS:
             for m in re.finditer(r"\bstaging\s*::|\bworkspace\s*::\s*staging\b", code):
                 line = code.count("\n", 0, m.start()) + 1
                 problems.append(f"{path}:{line} staging requires an owning grant")

@@ -285,12 +285,7 @@ impl GpuCsrHandle {
         let state = if hits { 4 * n } else { 2 * n };
         let device_bytes =
             bytes(state + mapped + tp + weights + sums + size_of::<SpmvParams>() / 4)?;
-        self.workspace(
-            op,
-            device_bytes,
-            bytes(mapped)?,
-            bytes(if personalized { n } else { 0 })?,
-        )
+        self.workspace(op, device_bytes, bytes(mapped)?, 0)
     }
 
     pub(super) fn frontier_quota(

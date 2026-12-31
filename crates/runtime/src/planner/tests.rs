@@ -353,6 +353,45 @@ fn version_change_and_insufficient_scratch_leave_no_workspace_or_lease() -> Resu
 }
 
 #[test]
+fn csv_uses_live_decode_buffers_even_if_the_report_is_pessimistic() -> Result<()> {
+    let dir = staging_dir(&std::env::temp_dir())?;
+    let path = dir.join("tiny.csv");
+    fs::write(&path, "src,dst\na,b\nb,c\n")?;
+    let csv = CsvEdgeOpts::new();
+    let source = GraphSource::Csv {
+        path: &path,
+        opts: &csv,
+    };
+    let planner = planner(32 * 1024);
+    let opts = PreflightOpts {
+        probe: Probe::Complete {
+            max_record_bytes: 4096,
+        },
+        ..Default::default()
+    };
+    let report = planner.preflight_import(source, &opts)?;
+    assert!(report.costs.peak_host_bytes.upper_bytes > report.budget.available_host_bytes);
+    for mode in [LoadMode::Full, LoadMode::Auto] {
+        let graph = planner.import(source, mode, &opts)?;
+        assert_eq!(graph.num_nodes(), 3);
+        assert!(!graph.is_disk_scanned());
+        drop(graph);
+        assert_eq!(planner.budget.usage(Resource::Host)?.reserved_bytes, 0);
+    }
+    let small = PreflightOpts {
+        host_limit_bytes: Some(128),
+        ..opts
+    };
+    assert!(matches!(
+        planner.import(source, LoadMode::Full, &small),
+        Err(Error::BudgetExceeded { .. })
+    ));
+    assert_eq!(planner.budget.usage(Resource::Host)?.reserved_bytes, 0);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
 fn auto_picks_a_feasible_disk_path_and_never_switches_explicit_full() -> Result<()> {
     let dir = staging_dir(&std::env::temp_dir())?;
     let path = dir.join("wide.csv");

@@ -79,7 +79,6 @@ pub(crate) fn forest(shard: &GraphPartitionShard, engine: &Engine) -> Result<Arc
     shard.device_cache.cached(|| {
         let owned = shard.num_local_nodes;
         let slots = owned + shard.mirror_gids.len();
-        let grant = process_budget().reserve_output::<u32>(slots)?;
         let mut parents = match device {
             Some((plugin, handle)) => plugin.wcc_forest(&handle)?,
             None => wcc_forest_cpu(shard, slots)?,
@@ -100,7 +99,7 @@ pub(crate) fn forest(shard: &GraphPartitionShard, engine: &Engine) -> Result<Arc
             };
         }
         Ok(Arc::new(Forest {
-            leaders: grant.into_buffer(parents)?.into_arrow(),
+            leaders: process_budget().adopt_column(slots, parents)?.into_arrow(),
         }))
     })
 }

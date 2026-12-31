@@ -1,9 +1,9 @@
 //! Fixed-membership SBM. Both layouts visit each source row once. An
 //! undirected edge contributes exactly once, in its lower-to-higher direction.
-use tg_core::{CancellationToken, CsrGraph, DiskGraphCatalog, Error, Result};
+use tg_core::{
+    CancellationToken, CsrGraph, DiskGraphCatalog, Error, Result, Workspace, WorkspaceBuffer,
+};
 use tg_statistics::{SbmEstimates, SbmMembership, SbmPair, SbmUnavailable};
-
-use tg_core::workspace::staging::column as array;
 
 pub fn sbm_workspace_bytes(max_degree: usize) -> Result<usize> {
     max_degree
@@ -13,28 +13,24 @@ pub fn sbm_workspace_bytes(max_degree: usize) -> Result<usize> {
 
 struct Counter<'a> {
     labels: &'a [u32],
-    scratch: Vec<u32>,
+    scratch: WorkspaceBuffer<u32>,
     estimates: SbmEstimates,
     cancel: &'a CancellationToken,
 }
 
 impl<'a> Counter<'a> {
-    fn new(
-        input: SbmMembership<'a>,
-        max_degree: usize,
-        cancel: &'a CancellationToken,
-    ) -> Result<Self> {
+    fn new(input: SbmMembership<'a>, ws: &'a Workspace) -> Result<Self> {
+        let cancel = ws.cancellation();
         cancel.check()?;
         let nodes = input.labels().len();
-        let mut sizes = array(input.groups())?;
-        sizes.resize(input.groups(), 0u64);
+        let mut sizes = ws.alloc_filled(input.groups(), 0u64)?;
         for batch in input.labels().chunks(4096) {
             cancel.check()?;
             for &label in batch {
                 sizes[label as usize] += 1;
             }
         }
-        let mut pairs = array(input.pair_count()?)?;
+        let mut pairs = ws.with_capacity(input.pair_count()?)?;
         for right in 0..sizes.len() {
             for left in 0..=right {
                 if left.is_multiple_of(4096) {
@@ -52,17 +48,17 @@ impl<'a> Counter<'a> {
                     observed_edges: 0,
                     probability: None,
                     reason: None,
-                });
+                })?;
             }
         }
         let n = nodes as u64;
         Ok(Self {
             labels: input.labels(),
-            scratch: array(max_degree)?,
+            scratch: ws.buffer()?,
             cancel,
             estimates: SbmEstimates {
-                group_sizes: sizes,
-                pairs,
+                group_sizes: sizes.into_result()?,
+                pairs: pairs.into_result()?,
                 possible_dyads: n * n.saturating_sub(1) / 2,
                 observed_edges: 0,
             },
@@ -73,10 +69,7 @@ impl<'a> Counter<'a> {
         if u.is_multiple_of(4096) {
             self.cancel.check()?;
         }
-        if indices.len() > self.scratch.capacity()
-            || indices.len() != weights.len()
-            || u >= self.labels.len()
-        {
+        if indices.len() != weights.len() || u >= self.labels.len() {
             return Err(Error::InvalidArgument("invalid SBM input row".into()));
         }
         for batch in weights.chunks(4096) {
@@ -91,7 +84,7 @@ impl<'a> Counter<'a> {
             indices
         } else {
             self.scratch.clear();
-            self.scratch.extend_from_slice(indices);
+            self.scratch.extend_from_slice(indices)?;
             self.scratch.sort_unstable();
             self.scratch.as_slice()
         };
@@ -149,7 +142,7 @@ impl<'a> Counter<'a> {
 pub fn sbm_analytic_cpu(
     csr: &CsrGraph,
     input: SbmMembership<'_>,
-    cancel: &CancellationToken,
+    ws: &Workspace,
 ) -> Result<SbmEstimates> {
     input.validate_graph(
         csr.num_nodes,
@@ -157,7 +150,7 @@ pub fn sbm_analytic_cpu(
         csr.timestamps_ms.is_some(),
         csr.edge_counts().self_loops,
     )?;
-    let mut counter = Counter::new(input, csr.max_degree as usize, cancel)?;
+    let mut counter = Counter::new(input, ws)?;
     for (u, span) in csr.indptr.windows(2).enumerate() {
         let range = span[0] as usize..span[1] as usize;
         counter.row(u, &csr.indices[range.clone()], &csr.weights[range])?;
@@ -168,7 +161,7 @@ pub fn sbm_analytic_cpu(
 pub fn sbm_analytic_ooc_stream(
     disk: &DiskGraphCatalog,
     input: SbmMembership<'_>,
-    cancel: &CancellationToken,
+    ws: &Workspace,
 ) -> Result<(SbmEstimates, usize)> {
     let mut chunks_read = 0;
     input.validate_graph(
@@ -177,9 +170,10 @@ pub fn sbm_analytic_ooc_stream(
         disk.has_timestamps,
         disk.edge_counts().self_loops,
     )?;
-    let mut counter = Counter::new(input, disk.max_degree as usize, cancel)?;
+    let mut counter = Counter::new(input, ws)?;
+    let _window = ws.lease_bytes(disk.single_window_bytes()?)?;
     for idx in 0..disk.num_chunks {
-        cancel.check()?;
+        ws.check_cancelled()?;
         let chunk = disk.read_chunk(idx)?;
         chunks_read += 1;
         for u in chunk.start_node..chunk.start_node + chunk.num_nodes {

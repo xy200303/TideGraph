@@ -17,10 +17,10 @@ pub fn bfs_ooc_gpu_wgpu(catalog: &DiskGraphCatalog, source: u32) -> Result<Vec<u
             source, n
         )));
     }
-    let mut init_dist = tg_core::workspace::staging::filled(n, UNREACHABLE_HOP)?;
+    let mut init_dist = catalog.workspace().alloc_filled(n, UNREACHABLE_HOP)?;
     init_dist[source as usize] = 0;
     if catalog.num_edges == 0 {
-        return Ok(init_dist);
+        return Ok(init_dist.into_column());
     }
 
     let ctx = shared_wgpu_context()?;
@@ -34,6 +34,7 @@ pub fn bfs_ooc_gpu_wgpu(catalog: &DiskGraphCatalog, source: u32) -> Result<Vec<u
         contents: bytemuck::cast_slice(&init_dist),
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
     });
+    drop(init_dist);
     let flag_stage = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("ooc_bfs_flag_stage"),
         size: 4,
@@ -142,12 +143,10 @@ pub fn sssp_ooc_gpu_wgpu(catalog: &DiskGraphCatalog, source: u32) -> Result<Vec<
             source, n
         )));
     }
-    let _output = catalog.resource_budget().reserve_output::<f32>(n)?;
-    let mut init_dist = crate::resident::memory::staging(n)?;
-    init_dist.resize(n, f32::INFINITY);
+    let mut init_dist = catalog.workspace().alloc_filled(n, f32::INFINITY)?;
     init_dist[source as usize] = 0.0;
     if catalog.num_edges == 0 {
-        return Ok(init_dist);
+        return Ok(init_dist.into_column());
     }
 
     let ctx = shared_wgpu_context()?;

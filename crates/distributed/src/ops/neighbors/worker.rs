@@ -16,14 +16,14 @@ use std::sync::{
     atomic::{AtomicU64, Ordering::Relaxed},
 };
 use tg_backend::Engine;
-use tg_core::{Error, Resident, Result};
+use tg_core::{Error, Result, ResultBuffer};
 
 #[derive(Default)]
 struct Columns {
-    current: Vec<u32>,
-    previous: Vec<u32>,
-    votes: Vec<(u32, f32)>,
-    peel: super::peel::Peel,
+    current: tg_core::ResultBuffer<u32>,
+    previous: tg_core::ResultBuffer<u32>,
+    votes: ResultBuffer<(u32, f32)>,
+    peel: Option<super::peel::Peel>,
     round: u32,
     last: Report,
     score: Option<Report>,
@@ -39,7 +39,6 @@ pub(crate) struct Worker {
     exchange: Exchange,
     writer: Mutex<()>,
     state: RwLock<Columns>,
-    _resident: Resident,
 }
 
 pub(crate) struct Remote<'a> {
@@ -63,18 +62,6 @@ impl Worker {
     ) -> Result<Self> {
         let m = s.num_local_nodes;
         let weighted = algorithm == Algorithm::Labels;
-        let incident = s
-            .out_indices
-            .len()
-            .saturating_add(s.in_local_or_mirror_srcs.len());
-        // CSR + projected weights, indices during remap, one maximum row,
-        // route lists and the owned/mirror generations. No global N term.
-        let peak = m
-            .saturating_add(1)
-            .saturating_mul(64)
-            .saturating_add(incident.saturating_mul(if weighted { 64 } else { 44 }))
-            .saturating_add(s.world_size.saturating_mul(768));
-        let grant = reserve(peak)?;
         let mut sym = LocalSymShard::project(s, weighted, weighted && !directed)?;
         let (indices, mirrors) = s.compact_neighbors(&sym.sym_indices)?;
         let routes = Routes::symmetric(s, &mirrors, &sym.sym_indptr, &sym.sym_indices)?;
@@ -98,7 +85,8 @@ impl Worker {
             None => (Default::default(), Exchange::from_routes(routes, None)),
         };
         let device = sym.bind_device(engine)?;
-        let mut current = crate::memory::id_column(sym.num_slots)?;
+        let ws = tg_core::Workspace::local();
+        let mut current = ws.collect(0..sym.num_slots as u32)?.into_result()?;
         if weighted {
             for (i, x) in current[..m].iter_mut().enumerate() {
                 *x = (s.start_node + i) as u32;
@@ -106,7 +94,7 @@ impl Worker {
         } else {
             current[..m].copy_from_slice(&sym.simple_deg);
         }
-        let previous = crate::memory::id_column(sym.num_slots)?;
+        let previous = ws.collect(0..sym.num_slots as u32)?.into_result()?;
         let capacity = if weighted && device.is_none() {
             sym.sym_indptr
                 .windows(2)
@@ -116,38 +104,10 @@ impl Worker {
         } else {
             0
         };
-        let votes = tg_core::workspace::staging::column(capacity)?;
-        let peel = if !weighted && device.is_none() {
-            super::peel::Peel::new(&sym)?
-        } else {
-            Default::default()
-        };
-        let bytes = peel.bytes()
-            + (current.capacity()
-                + previous.capacity()
-                + sym.sym_indices.capacity()
-                + sym.sym_weights.capacity()
-                + sym.mod_indices.capacity()
-                + sym.simple_deg.capacity())
-                * 4
-            + (sym.mod_weights.capacity()
-                + sym.mod_self_loops.capacity()
-                + sym.mod_node_strengths.capacity()
-                + votes.capacity())
-                * 8
-            + (sym.sym_indptr.capacity() + sym.mod_indptr.capacity()) * size_of::<usize>()
-            + exchange
-                .routes
-                .incoming
-                .iter()
-                .map(|r| 4 * r.slots.capacity() + r.digest.capacity())
-                .sum::<usize>()
-            + exchange
-                .routes
-                .outgoing
-                .values()
-                .map(|r| 4 * r.indices.capacity() + r.digest.capacity())
-                .sum::<usize>();
+        let votes = ws.alloc_filled(capacity, (0u32, 0f32))?.into_result()?;
+        let peel = (!weighted && device.is_none())
+            .then(|| super::peel::Peel::new(&ws, &sym))
+            .transpose()?;
         Ok(Self {
             job,
             rank: s.rank,
@@ -168,7 +128,6 @@ impl Worker {
                 peel,
                 ..Default::default()
             }),
-            _resident: grant.into_resident(bytes)?,
         })
     }
 
@@ -318,7 +277,7 @@ impl Worker {
         } = &mut *state;
         let changed = self
             .kernel
-            .step(input, current, &mut previous[..m], votes, peel)?;
+            .step(input, current, &mut previous[..m], votes, peel.as_mut())?;
         std::mem::swap(current, previous);
         state.round = round;
         state.last = Report {

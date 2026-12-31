@@ -51,13 +51,12 @@ pub fn propagate_ooc_gpu_wgpu(
     let nodes_ref = owned_nodes.as_deref();
 
     let ctx = shared_wgpu_context()?;
-    let budget = catalog.resource_budget();
-    let _window = budget.reserve_output::<u8>(catalog.chunk_window_bytes()?)?;
-    let _degrees = budget.reserve_output::<[u32; 3]>(n)?;
+    let ws = catalog.workspace();
+    let _window = ws.lease_bytes(catalog.chunk_window_bytes()?)?;
     let mut max_edges = 0usize;
-    let mut out_degs = tg_core::workspace::staging::filled(n, 0_u32)?;
-    let mut in_degs = tg_core::workspace::staging::filled(n, 0_u32)?;
-    let mut out_wsums = tg_core::workspace::staging::filled(n, 0.0_f32)?;
+    let mut out_degs = ws.alloc_filled(n, 0_u32)?;
+    let mut in_degs = ws.alloc_filled(n, 0_u32)?;
+    let mut out_wsums = ws.alloc_filled(n, 0.0_f32)?;
     catalog.stream_chunks_ping_pong(|chunk| {
         max_edges = max_edges.max(chunk.indices.len());
         for local_u in 0..chunk.num_nodes {

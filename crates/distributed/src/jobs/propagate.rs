@@ -18,17 +18,23 @@ use crate::{
     },
 };
 use bytes::Bytes;
-use tg_backend::{PropagateResult, PropagateSpec, RuleInputs, symmetric::column};
-use tg_core::{Error, Result};
+use tg_backend::{PropagateResult, PropagateSpec, RuleInputs};
+use tg_core::{Error, Result, ResultBuffer};
 use tg_model::{GraphStorageView, GraphView};
 
-type DegreeColumns = (Vec<u32>, Vec<u32>, Vec<f32>);
+type DegreeColumns = (ResultBuffer<u32>, ResultBuffer<u32>, ResultBuffer<f32>);
 
 fn degree_columns(g: &GraphView<'_>, needs: &RuleInputs<'_>) -> Result<DegreeColumns> {
     let n = g.num_nodes();
-    let mut od = column(n * usize::from(needs.out_degree), 0u32)?;
-    let mut id = column(n * usize::from(needs.in_degree), 0u32)?;
-    let mut sums = column(n * usize::from(needs.out_weight_sum), 0f32)?;
+    let mut od = g
+        .resource_budget()
+        .allocate_output(n * usize::from(needs.out_degree))?;
+    let mut id = g
+        .resource_budget()
+        .allocate_output(n * usize::from(needs.in_degree))?;
+    let mut sums = g
+        .resource_budget()
+        .allocate_output(n * usize::from(needs.out_weight_sum))?;
     if od.is_empty() && id.is_empty() && sums.is_empty() {
         return Ok((od, id, sums));
     }
@@ -94,28 +100,13 @@ impl DistributedClusterPlugin {
                 residual_l1: 0.,
             });
         }
-        let stats = usize::from(needs.out_degree)
-            + usize::from(needs.in_degree)
-            + usize::from(needs.out_weight_sum);
-        let words = n
-            .checked_mul(stats)
-            .ok_or_else(|| Error::InvalidArgument("propagation statistics size".into()))?;
         match &self.mode {
             ClusterMode::InProc { local_engine, .. } => {
-                let slots = spec
-                    .init_state
-                    .len()
-                    .checked_mul(2)
-                    .and_then(|s| s.checked_add(words))
-                    .ok_or_else(|| {
-                        Error::InvalidArgument("propagation workspace overflow".into())
-                    })?;
-                let _workspace = g.resource_budget().reserve_output::<u32>(slots)?;
                 let (od, id, sums) = degree_columns(g, &needs)?;
                 let shards = self.build_inproc_shards(g)?;
-                propagate_shared(local_engine, &shards, spec, od, id, sums)
+                propagate_shared(local_engine, &shards, spec, (od, id, sums), &g.workspace())
             }
-            ClusterMode::TcpPeers { pool } => self.propagate_flight(g, pool, spec, words, &needs),
+            ClusterMode::TcpPeers { pool } => self.propagate_flight(g, pool, spec, &needs),
         }
     }
 
@@ -124,7 +115,6 @@ impl DistributedClusterPlugin {
         g: &GraphView<'_>,
         pool: &PeerConnectionPool,
         spec: &PropagateSpec,
-        words: usize,
         needs: &RuleInputs<'_>,
     ) -> Result<PropagateResult> {
         let channels = spec.channels;
@@ -136,7 +126,6 @@ impl DistributedClusterPlugin {
         // The coordinator releases all projected columns and mirror IDs
         // before the first step. Only per-rank counts survive installation.
         let boundaries = {
-            let _columns = g.resource_budget().reserve_output::<u32>(words)?;
             let (od, id, sums) = degree_columns(g, needs)?;
             let inputs = Inputs {
                 spec,
@@ -230,12 +219,8 @@ impl DistributedClusterPlugin {
         }
         stats.rounds = u64::from(iterations);
         let len = spec.init_state.len();
-        let _output = g.resource_budget().reserve_output::<f32>(len)?;
         let _scratch = reserve(4 * len.min(PAGE_ROWS))?;
-        let mut states = Vec::new();
-        states
-            .try_reserve_exact(len)
-            .map_err(|e| Error::Runtime(e.to_string()))?;
+        let mut states = g.workspace().with_capacity(len)?;
         for (rank, meta) in metas.iter().enumerate() {
             let count = meta.num_local_nodes * channels;
             if meta.start_node * channels != states.len() {
@@ -244,7 +229,7 @@ impl DistributedClusterPlugin {
             for page in 0..count.div_ceil(PAGE_ROWS) {
                 let req = Request::new(scope(rank), iterations, Action::Export(page));
                 let data = req.decode(call(rank, &req)?, page_range(count, page)?.len())?;
-                states.extend_from_slice(data.values());
+                states.extend_from_slice(data.values())?;
             }
         }
         if states.len() != len {
@@ -256,7 +241,7 @@ impl DistributedClusterPlugin {
             .map_err(|_| Error::Internal("propagation stats lock".into()))?
             .merge(stats);
         Ok(PropagateResult {
-            states,
+            states: states.into_column(),
             channels,
             iterations,
             residual_l1,

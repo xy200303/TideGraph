@@ -43,9 +43,8 @@ fn execute_triangles(view: &GraphView<'_>, kernel: Kernel) -> Result<TriangleRes
             let graph = view.as_csr().ok_or_else(mismatch)?;
             let n = graph.num_nodes;
             let dag = Dag::new(graph)?;
-            let output = graph.resource_budget().reserve_output::<[u32; 3]>(n)?;
-            let mut counts = tg_core::workspace::staging::column::<AtomicU64>(n)?;
-            counts.resize_with(n, || AtomicU64::new(0));
+            let ws = graph.workspace();
+            let counts = ws.collect((0..n).map(|_| AtomicU64::new(0)))?;
             // Optional local membership bitmaps, never an N by N matrix.
             // A refusal leaves the ordered projection and counts untouched.
             let mut masks =
@@ -58,8 +57,13 @@ fn execute_triangles(view: &GraphView<'_>, kernel: Kernel) -> Result<TriangleRes
             run(&dag, &counts, masks.as_deref_mut().unwrap_or_default());
             drop(masks);
             let degrees = dag.into_degrees();
-            let raw_counts: Vec<u64> = counts.into_iter().map(AtomicU64::into_inner).collect();
-            summary(raw_counts, &degrees, output)
+            let raw_counts = ws.collect(
+                counts
+                    .iter()
+                    .map(|x| x.load(std::sync::atomic::Ordering::Relaxed)),
+            )?;
+            drop(counts);
+            summary(raw_counts.into_result()?, &degrees, &ws)
         }
         Entry::TrianglesStream(make_intersection) => {
             let disk = view.as_catalog().ok_or_else(mismatch)?;

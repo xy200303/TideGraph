@@ -77,10 +77,7 @@ pub(crate) fn retain<T: Copy>(budget: &Arc<ResourceBudget>, values: Vec<T>) -> R
 where
     ResultBuffer<T>: IntoColumn,
 {
-    budget
-        .reserve_output::<T>(values.capacity())?
-        .into_buffer(values)?
-        .into_column()
+    budget.adopt_column(values.len(), values)?.into_column()
 }
 
 #[cfg(test)]

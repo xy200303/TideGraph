@@ -82,7 +82,8 @@ fn ffi_ipc_compaction_postgres_meta_space_and_remote_guards_smoke() {
         assert_eq!(pend_after_sub, 1);
         tg_graph_free(sub_dg);
 
-        let ipc_tmp = std::env::temp_dir().join("tg_ffi_compact_ipc_smoke");
+        let root = tg_core::artifact::staging_dir(&std::env::temp_dir()).unwrap();
+        let ipc_tmp = root.join("compact");
         let ipc_c = CString::new(ipc_tmp.to_string_lossy().as_bytes()).unwrap();
         assert_eq!(
             tg_graph_compact_to_ipc(dg, ipc_c.as_ptr()),
@@ -103,8 +104,6 @@ fn ffi_ipc_compaction_postgres_meta_space_and_remote_guards_smoke() {
         assert_eq!((rn, re), (4, 3));
         tg_graph_free(mmap_g);
         tg_graph_free(dg);
-        let _ = std::fs::remove_file(ipc_tmp.with_extension("indptr.arrow"));
-        let _ = std::fs::remove_file(ipc_tmp.with_extension("edges.arrow"));
 
         // Empty query -> InvalidArgument across both feature builds:
         let dsn_c = CString::new("host=127.0.0.1 user=tg").unwrap();
@@ -135,7 +134,7 @@ fn ffi_ipc_compaction_postgres_meta_space_and_remote_guards_smoke() {
         );
         tg_graph_free(dummy_g);
 
-        let meta_file = std::env::temp_dir().join("tg_ffi_meta_smoke.redb");
+        let meta_file = root.join("meta.redb");
         let meta_c = CString::new(meta_file.to_string_lossy().as_bytes()).unwrap();
         let mut store: *mut TgMetaStore = ptr::null_mut();
         let st_open = tg_meta_store_open(meta_c.as_ptr(), &mut store);
@@ -197,7 +196,7 @@ fn ffi_ipc_compaction_postgres_meta_space_and_remote_guards_smoke() {
         } else {
             assert_eq!(st_open, TgStatus::BackendUnavailable);
         }
-        let _ = std::fs::remove_file(&meta_file);
+        std::fs::remove_dir_all(root).unwrap();
         let _has_os = tg_has_object_store_backend();
     }
 }

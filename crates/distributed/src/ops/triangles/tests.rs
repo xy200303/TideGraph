@@ -60,14 +60,13 @@ fn split_forward_row_counts_both_ends_and_ignores_unrelated_ids() -> Result<()> 
     let mut indptr = vec![width - 1; width + 1];
     indptr[0] = 0;
     let rows = Csr {
-        indptr,
-        indices: (2..=width as u32).collect(),
+        indptr: tg_core::Workspace::local().copy(&indptr)?,
+        indices: tg_core::Workspace::local().collect(2..=width as u32)?,
     };
     let dag = Dag {
         rows,
-        remote_degrees: vec![3],
+        remote_degrees: tg_core::Workspace::local().copy(&[3])?.into_result()?,
         stats: PullStats::default(),
-        _quota: reserve(width * 16)?.into_resident(width * 16)?,
     };
     assert!(owner.dag.set(dag).is_ok());
     let w = &workers[0];

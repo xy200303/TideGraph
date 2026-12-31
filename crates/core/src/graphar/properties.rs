@@ -89,7 +89,11 @@ impl super::StreamingGraphArWriter {
     }
 }
 
-pub(crate) fn decode(input: impl Read + Seek, rows: usize) -> Result<RecordBatch> {
+pub(crate) fn decode(
+    input: impl Read + Seek,
+    rows: usize,
+    mut quota: Option<&mut crate::Reservation>,
+) -> Result<RecordBatch> {
     let reader = FileReader::try_new(input, None)?;
     let mut remaining = rows;
     let mut batches = Vec::new();
@@ -98,15 +102,38 @@ pub(crate) fn decode(input: impl Read + Seek, rows: usize) -> Result<RecordBatch
         remaining = remaining
             .checked_sub(batch.num_rows())
             .ok_or_else(mismatch)?;
+        // Arrow owns decoder scratch. Retain each completed batch while
+        // subsequent batches are decoded, without multiplying file size.
+        if let Some(held) = quota.as_deref_mut() {
+            held.grow_measured(
+                &[(crate::Resource::Host, batch.get_array_memory_size())],
+                crate::Headroom::measure_host,
+            )?;
+        }
         batches.push(batch);
     }
     if remaining != 0 {
         return Err(mismatch());
     }
-    crate::concat_record_batches(&batches)?.ok_or_else(mismatch)
+    let output = crate::concat_record_batches(&batches)?.ok_or_else(mismatch)?;
+    // A single batch is borrowed, multiple batches allocate a new table.
+    if batches.len() > 1
+        && let Some(held) = quota
+    {
+        held.grow_measured(
+            &[(crate::Resource::Host, output.get_array_memory_size())],
+            crate::Headroom::measure_host,
+        )?;
+    }
+    Ok(output)
 }
 
-pub(crate) fn read(path: &Path, expected_bytes: usize, rows: usize) -> Result<Option<RecordBatch>> {
+pub(crate) fn read(
+    path: &Path,
+    expected_bytes: usize,
+    rows: usize,
+    quota: Option<&mut crate::Reservation>,
+) -> Result<Option<RecordBatch>> {
     if size(path)? != expected_bytes {
         return Err(Error::InvalidArgument(
             "property file size disagrees with catalog".into(),
@@ -115,5 +142,5 @@ pub(crate) fn read(path: &Path, expected_bytes: usize, rows: usize) -> Result<Op
     if expected_bytes == 0 {
         return Ok(None);
     }
-    decode(File::open(path)?, rows).map(Some)
+    decode(File::open(path)?, rows, quota).map(Some)
 }

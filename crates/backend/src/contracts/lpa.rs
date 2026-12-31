@@ -18,16 +18,8 @@ pub fn vote_cpu(votes: &mut [(u32, f32)], current: u32, global_row: u32, iter: u
     }
 }
 
-use crate::{CommunityResult, symmetric::column};
+use crate::CommunityResult;
 use tg_core::{CsrGraph, DiskGraphCatalog, Result, ResultBuffer};
-
-pub fn initial(n: usize) -> Result<(Vec<u32>, Vec<u32>)> {
-    let mut labels = column(n, 0u32)?;
-    for (i, value) in labels.iter_mut().enumerate() {
-        *value = i as u32;
-    }
-    Ok((labels, column(n, 0u32)?))
-}
 
 pub fn compact(labels: &mut [u32], map: &mut [u32]) -> usize {
     map.fill(u32::MAX);
@@ -45,16 +37,16 @@ pub fn compact(labels: &mut [u32], map: &mut [u32]) -> usize {
 
 struct Score {
     labels: ResultBuffer<u32>,
-    strengths: Vec<f64>,
+    strengths: tg_core::WorkspaceBuffer<f64>,
     internal: f64,
     total: f64,
 }
 
 impl Score {
-    fn new(labels: ResultBuffer<u32>, groups: usize) -> Result<Self> {
+    fn new(labels: ResultBuffer<u32>, groups: usize, ws: &tg_core::Workspace) -> Result<Self> {
         Ok(Self {
             labels,
-            strengths: column(groups, 0.)?,
+            strengths: ws.alloc_filled(groups, 0.)?,
             internal: 0.,
             total: 0.,
         })
@@ -105,8 +97,7 @@ pub fn score_csr(
     current: ResultBuffer<u32>,
     groups: usize,
 ) -> Result<CommunityResult> {
-    let _strengths = g.resource_budget().reserve_output::<f64>(groups)?;
-    let mut score = Score::new(current, groups)?;
+    let mut score = Score::new(current, groups, &g.workspace())?;
     score.add(0, &g.indptr, &g.indices, &g.weights);
     Ok(score.finish())
 }
@@ -116,10 +107,9 @@ pub fn score_disk(
     current: ResultBuffer<u32>,
     groups: usize,
 ) -> Result<CommunityResult> {
-    let budget = catalog.resource_budget();
-    let _strengths = budget.reserve_output::<f64>(groups)?;
-    let _window = budget.reserve_output::<u8>(catalog.single_window_bytes()?)?;
-    let mut score = Score::new(current, groups)?;
+    let ws = catalog.workspace();
+    let _window = ws.lease_bytes(catalog.single_window_bytes()?)?;
+    let mut score = Score::new(current, groups, &ws)?;
     for index in 0..catalog.num_chunks {
         let c = catalog.read_chunk(index)?;
         score.add(c.start_node, &c.indptr, &c.indices, &c.weights);

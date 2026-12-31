@@ -71,12 +71,12 @@ impl PeerSet {
 
 pub(crate) struct Incoming {
     pub owner: usize,
-    pub slots: Vec<u32>,
+    pub slots: tg_core::ResultBuffer<u32>,
     pub digest: String,
 }
 
 pub(crate) struct Outgoing {
-    pub indices: Vec<u32>,
+    pub indices: tg_core::ResultBuffer<u32>,
     pub digest: String,
 }
 
@@ -221,13 +221,14 @@ impl Routes {
     ) -> Result<Self> {
         let n = s.global_num_nodes;
         let width = n.div_ceil(s.world_size);
-        let mut requests = BTreeMap::<usize, Vec<u32>>::new();
+        let ws = tg_core::Workspace::local();
+        let mut requests = BTreeMap::new();
         for (slot, &gid) in mirrors.iter().enumerate() {
             let source = gid as usize / width;
             if gid as usize >= n || source == s.rank {
                 return Err(invalid("invalid remote mirror ID"));
             }
-            requests.entry(source).or_default().push(slot as u32);
+            route_rows(&mut requests, source, &ws)?.push(slot as u32)?;
         }
         let mut incoming = Vec::with_capacity(requests.len());
         for (owner, mut slots) in requests {
@@ -239,12 +240,12 @@ impl Routes {
             let digest = digest(owner, s.rank, slots.iter().map(|&slot| gid(slot) as usize));
             incoming.push(Incoming {
                 owner,
-                slots,
+                slots: slots.into_result()?,
                 digest,
             });
         }
 
-        let mut sends = BTreeMap::<usize, Vec<u32>>::new();
+        let mut sends = BTreeMap::new();
         for (local, row) in rows.enumerate() {
             for &raw in &indices[row] {
                 let target = global_id(raw);
@@ -253,9 +254,9 @@ impl Routes {
                 }
                 let dest = target as usize / width;
                 if dest != s.rank {
-                    let rows = sends.entry(dest).or_default();
+                    let rows = route_rows(&mut sends, dest, &ws)?;
                     if rows.last() != Some(&(local as u32)) {
-                        rows.push(local as u32);
+                        rows.push(local as u32)?;
                     }
                 }
             }
@@ -267,8 +268,26 @@ impl Routes {
                 dest,
                 indices.iter().map(|&i| s.start_node + i as usize),
             );
-            outgoing.insert(dest, Outgoing { indices, digest });
+            outgoing.insert(
+                dest,
+                Outgoing {
+                    indices: indices.into_result()?,
+                    digest,
+                },
+            );
         }
         Ok(Self { incoming, outgoing })
     }
+}
+
+fn route_rows<'a>(
+    routes: &'a mut BTreeMap<usize, tg_core::WorkspaceBuffer<u32>>,
+    rank: usize,
+    ws: &tg_core::Workspace,
+) -> Result<&'a mut tg_core::WorkspaceBuffer<u32>> {
+    use std::collections::btree_map::Entry;
+    Ok(match routes.entry(rank) {
+        Entry::Occupied(slot) => slot.into_mut(),
+        Entry::Vacant(slot) => slot.insert(ws.buffer()?),
+    })
 }

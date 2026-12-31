@@ -9,13 +9,13 @@ fn lpa_cpu(
     iter: u32,
     values: &[u32],
     out: &mut [u32],
-    votes: &mut Vec<(u32, f32)>,
+    votes: &mut [(u32, f32)],
 ) {
     for (i, (slot, p)) in out.iter_mut().zip(sym.sym_indptr.windows(2)).enumerate() {
-        votes.clear();
-        votes.extend(
-            (p[0]..p[1]).map(|j| (values[sym.sym_indices[j] as usize], sym.sym_weights[j])),
-        );
+        let votes = &mut votes[..p[1] - p[0]];
+        for (vote, j) in votes.iter_mut().zip(p[0]..p[1]) {
+            *vote = (values[sym.sym_indices[j] as usize], sym.sym_weights[j]);
+        }
         *slot = tg_backend::lpa::vote_cpu(votes, values[i], (sym.start_node + i) as u32, iter);
     }
 }
@@ -32,8 +32,8 @@ impl Kernel {
         iter: u32,
         values: &[u32],
         out: &mut [u32],
-        votes: &mut Vec<(u32, f32)>,
-        peel: &mut super::peel::Peel,
+        votes: &mut [(u32, f32)],
+        peel: Option<&mut super::peel::Peel>,
     ) -> Result<u64> {
         if let Some((gpu, handle)) = &self.device {
             let (next, changed) = match self.algorithm {
@@ -47,7 +47,9 @@ impl Kernel {
             return Ok(changed);
         }
         match self.algorithm {
-            Algorithm::Core => peel.run_cpu(&self.sym, values, out),
+            Algorithm::Core => peel
+                .ok_or_else(|| invalid("missing core buckets"))?
+                .run_cpu(&self.sym, values, out)?,
             Algorithm::Labels => lpa_cpu(&self.sym, iter, values, out, votes),
         }
         Ok(out.iter().zip(values).filter(|(a, b)| a != b).count() as u64)

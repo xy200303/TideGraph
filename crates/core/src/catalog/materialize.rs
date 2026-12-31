@@ -237,11 +237,13 @@ impl DiskGraphCatalog {
                 &root_dir.join(properties::NODES),
                 self.node_properties_bytes,
                 self.num_nodes,
+                None,
             )?)?
             .with_edge_properties(properties::read(
                 &root_dir.join(properties::EDGES),
                 self.edge_properties_bytes,
                 self.num_edges,
+                None,
             )?)
     }
 }

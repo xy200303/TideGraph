@@ -2,7 +2,7 @@
 
 use super::pipeline::{OocGpuPipelines, ooc_pipelines};
 use super::upload::{OocChunkParams, scan_out_weight_sums, upload_chunk_buffers};
-use crate::resident::{dispatch_threads_2d, normalize_host_l2, read_back_f32};
+use crate::resident::{dispatch_threads_2d, mapped_f32, normalize_host_l2};
 use tg_backend::{HitsResult, PageRankResult};
 use tg_core::{DiskGraphCatalog, Error, Result};
 use tg_kernels_gpu::wgpu::{WgpuSharedContext, shared_wgpu_context};
@@ -18,7 +18,8 @@ fn run_ooc_push_spmv_step(
     inv_out_buf: &wgpu::Buffer,
     alpha: f32,
     use_norm_w: bool,
-) -> Result<Vec<f32>> {
+    next: &mut [f32],
+) -> Result<()> {
     let n = catalog.num_nodes;
     let device = &ctx.device;
     let queue = &ctx.queue;
@@ -118,7 +119,10 @@ fn run_ooc_push_spmv_step(
     });
     enc.copy_buffer_to_buffer(&accum_buf, 0, &stage_buf, 0, byte_len);
     queue.submit(Some(enc.finish()));
-    read_back_f32(device, &stage_buf)
+    mapped_f32(device, &stage_buf, byte_len, |data| {
+        next.copy_from_slice(data);
+        Ok(())
+    })
 }
 
 /// Out-of-core streaming GPU PageRank & Personalized PageRank (`*_ooc_gpu_wgpu`).
@@ -143,15 +147,15 @@ pub fn pagerank_or_ppr_ooc_gpu_wgpu(
             residual_l1: 0.0,
         });
     }
-    let output = catalog.resource_budget().reserve_output::<f32>(n)?;
+    let ws = catalog.workspace();
 
-    let tp_vec: Option<Vec<f32>> = match seeds_opt {
+    let tp_vec = match seeds_opt {
         None => None,
         Some(seeds) => {
             if seeds.is_empty() {
                 return Err(Error::InvalidArgument("PPR seeds cannot be empty".into()));
             }
-            let mut tv = tg_core::workspace::staging::filled(n, 0.0_f32)?;
+            let mut tv = ws.alloc_filled(n, 0.0_f32)?;
             for &sid in seeds {
                 if (sid as usize) >= n {
                     return Err(Error::InvalidArgument(format!(
@@ -180,12 +184,14 @@ pub fn pagerank_or_ppr_ooc_gpu_wgpu(
             usage: wgpu::BufferUsages::STORAGE,
         });
 
+    drop(inv_out);
     let inv_n = 1.0 / (n as f32);
     let mut cur = match &tp_vec {
-        Some(tv) => tg_core::workspace::staging::copy(tv)?,
-        None => tg_core::workspace::staging::filled(n, inv_n)?,
+        Some(tv) => ws.copy(tv)?,
+        None => ws.alloc_filled(n, inv_n)?,
     };
-    let mut base_init = tg_core::workspace::staging::filled(n, 0.0_f32)?;
+    let mut base_init = ws.alloc_filled(n, 0.0_f32)?;
+    let mut next = ws.alloc_filled(n, 0.0_f32)?;
     let mut iterations = 0_u32;
     let mut residual = f32::MAX;
 
@@ -205,7 +211,7 @@ pub fn pagerank_or_ppr_ooc_gpu_wgpu(
             None => base_init.fill(restart_mass * inv_n),
         }
 
-        let next = run_ooc_push_spmv_step(
+        run_ooc_push_spmv_step(
             &ctx,
             pipes,
             catalog,
@@ -214,13 +220,14 @@ pub fn pagerank_or_ppr_ooc_gpu_wgpu(
             &inv_out_buf,
             alpha,
             true,
+            &mut next,
         )?;
         residual = next
             .iter()
             .zip(cur.iter())
             .map(|(&a, &b)| (a - b).abs())
             .sum();
-        cur = next;
+        std::mem::swap(&mut cur, &mut next);
         iterations = iter + 1;
         if residual <= tol_l1 {
             break;
@@ -228,7 +235,7 @@ pub fn pagerank_or_ppr_ooc_gpu_wgpu(
     }
 
     Ok(PageRankResult {
-        scores: output.into_buffer(cur)?,
+        scores: cur.into_result()?,
         iterations,
         residual_l1: residual,
     })
@@ -248,7 +255,7 @@ pub fn eigenvector_ooc_gpu_wgpu(
             residual_l1: 0.0,
         });
     }
-    let output = catalog.resource_budget().reserve_output::<f32>(n)?;
+    let ws = catalog.workspace();
     let ctx = shared_wgpu_context()?;
     let pipes = ooc_pipelines(&ctx);
     let dummy_inv_buf = ctx
@@ -260,13 +267,14 @@ pub fn eigenvector_ooc_gpu_wgpu(
         });
 
     let init = 1.0 / (n as f32).sqrt();
-    let mut cur = tg_core::workspace::staging::filled(n, init)?;
-    let zero_base = tg_core::workspace::staging::filled(n, 0.0_f32)?;
+    let mut cur = ws.alloc_filled(n, init)?;
+    let zero_base = ws.alloc_filled(n, 0.0_f32)?;
+    let mut next = ws.alloc_filled(n, 0.0_f32)?;
     let mut iterations = 0_u32;
     let mut residual = f32::MAX;
 
     for iter in 0..max_iters.max(1) {
-        let mut next = run_ooc_push_spmv_step(
+        run_ooc_push_spmv_step(
             &ctx,
             pipes,
             catalog,
@@ -275,12 +283,13 @@ pub fn eigenvector_ooc_gpu_wgpu(
             &dummy_inv_buf,
             1.0,
             false,
+            &mut next,
         )?;
         let norm_sq: f64 = next.iter().map(|&x| (x as f64) * (x as f64)).sum();
         if norm_sq <= 1e-24 {
             next.fill(0.0);
             return Ok(PageRankResult {
-                scores: output.into_buffer(next)?,
+                scores: next.into_result()?,
                 iterations: iter + 1,
                 residual_l1: 0.0,
             });
@@ -294,7 +303,7 @@ pub fn eigenvector_ooc_gpu_wgpu(
             .zip(cur.iter())
             .map(|(&a, &b)| (a - b).abs())
             .sum();
-        cur = next;
+        std::mem::swap(&mut cur, &mut next);
         iterations = iter + 1;
         if residual <= tol {
             break;
@@ -302,7 +311,7 @@ pub fn eigenvector_ooc_gpu_wgpu(
     }
 
     Ok(PageRankResult {
-        scores: output.into_buffer(cur)?,
+        scores: cur.into_result()?,
         iterations,
         residual_l1: residual,
     })
@@ -329,7 +338,7 @@ pub fn katz_ooc_gpu_wgpu(
             residual_l1: 0.0,
         });
     }
-    let output = catalog.resource_budget().reserve_output::<f32>(n)?;
+    let ws = catalog.workspace();
     let ctx = shared_wgpu_context()?;
     let pipes = ooc_pipelines(&ctx);
     let dummy_inv_buf = ctx
@@ -340,13 +349,14 @@ pub fn katz_ooc_gpu_wgpu(
             usage: wgpu::BufferUsages::STORAGE,
         });
 
-    let mut cur = tg_core::workspace::staging::filled(n, 0.0_f32)?;
-    let beta_base = tg_core::workspace::staging::filled(n, beta)?;
+    let mut cur = ws.alloc_filled(n, 0.0_f32)?;
+    let beta_base = ws.alloc_filled(n, beta)?;
+    let mut next = ws.alloc_filled(n, 0.0_f32)?;
     let mut iterations = 0_u32;
     let mut residual = f32::MAX;
 
     for iter in 0..max_iters.max(1) {
-        let next = run_ooc_push_spmv_step(
+        run_ooc_push_spmv_step(
             &ctx,
             pipes,
             catalog,
@@ -355,13 +365,14 @@ pub fn katz_ooc_gpu_wgpu(
             &dummy_inv_buf,
             alpha,
             false,
+            &mut next,
         )?;
         residual = next
             .iter()
             .zip(cur.iter())
             .map(|(&a, &b)| (a - b).abs())
             .sum();
-        cur = next;
+        std::mem::swap(&mut cur, &mut next);
         iterations = iter + 1;
         if residual <= tol {
             break;
@@ -370,7 +381,7 @@ pub fn katz_ooc_gpu_wgpu(
 
     normalize_host_l2(&mut cur);
     Ok(PageRankResult {
-        scores: output.into_buffer(cur)?,
+        scores: cur.into_result()?,
         iterations,
         residual_l1: residual,
     })
@@ -391,7 +402,7 @@ pub fn hits_ooc_gpu_wgpu(
             residual_l1: 0.0,
         });
     }
-    let mut quota = catalog.resource_budget().reserve_output::<[f32; 2]>(n)?;
+    let ws = catalog.workspace();
     let ctx = shared_wgpu_context()?;
     let pipes = ooc_pipelines(&ctx);
     let device = &ctx.device;
@@ -404,15 +415,17 @@ pub fn hits_ooc_gpu_wgpu(
     });
 
     let init = 1.0 / (n as f32).sqrt();
-    let mut hubs = tg_core::workspace::staging::filled(n, init)?;
-    let mut auth = tg_core::workspace::staging::filled(n, init)?;
-    let zero_base = tg_core::workspace::staging::filled(n, 0.0_f32)?;
+    let mut hubs = ws.alloc_filled(n, init)?;
+    let mut auth = ws.alloc_filled(n, init)?;
+    let zero_base = ws.alloc_filled(n, 0.0_f32)?;
+    let mut next_auth = ws.alloc_filled(n, 0.0_f32)?;
+    let mut next_hubs = ws.alloc_filled(n, 0.0_f32)?;
     let mut iterations = 0_u32;
     let mut residual = f32::MAX;
 
     for iter in 0..max_iters.max(1) {
         // 1. Authority step: next_auth = A^T * hubs via chunked Push SpMV
-        let mut next_auth = run_ooc_push_spmv_step(
+        run_ooc_push_spmv_step(
             &ctx,
             pipes,
             catalog,
@@ -421,6 +434,7 @@ pub fn hits_ooc_gpu_wgpu(
             &dummy_inv_buf,
             1.0,
             false,
+            &mut next_auth,
         )?;
         normalize_host_l2(&mut next_auth);
 
@@ -514,7 +528,10 @@ pub fn hits_ooc_gpu_wgpu(
         });
         enc.copy_buffer_to_buffer(&hub_out_buf, 0, &stage_buf, 0, byte_len);
         queue.submit(Some(enc.finish()));
-        let mut next_hubs = read_back_f32(device, &stage_buf)?;
+        mapped_f32(device, &stage_buf, byte_len, |data| {
+            next_hubs.copy_from_slice(data);
+            Ok(())
+        })?;
         normalize_host_l2(&mut next_hubs);
 
         let dh: f32 = next_hubs
@@ -528,8 +545,8 @@ pub fn hits_ooc_gpu_wgpu(
             .map(|(&a, &b)| (a - b).abs())
             .sum();
         residual = dh + da;
-        hubs = next_hubs;
-        auth = next_auth;
+        std::mem::swap(&mut hubs, &mut next_hubs);
+        std::mem::swap(&mut auth, &mut next_auth);
         iterations = iter + 1;
         if residual <= tol {
             break;
@@ -537,8 +554,8 @@ pub fn hits_ooc_gpu_wgpu(
     }
 
     Ok(HitsResult {
-        hubs: quota.take_buffer(hubs)?,
-        authorities: quota.take_buffer(auth)?,
+        hubs: hubs.into_result()?,
+        authorities: auth.into_result()?,
         iterations,
         residual_l1: residual,
     })

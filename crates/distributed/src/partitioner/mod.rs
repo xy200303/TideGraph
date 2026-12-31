@@ -69,12 +69,16 @@ mod sampling;
 impl GraphPartitionShard {
     /// Address [owned rows | distinct remote rows] without copying weights.
     /// The ordering of neighbors, including parallel edges, is unchanged.
-    pub(crate) fn compact_neighbors(&self, neighbors: &[u32]) -> Result<(Vec<u32>, Vec<u32>)> {
+    pub(crate) fn compact_neighbors(
+        &self,
+        neighbors: &[u32],
+    ) -> Result<(tg_core::WorkspaceBuffer<u32>, tg_core::ResultBuffer<u32>)> {
         let shard = self;
         let start = shard.start_node;
         let m = shard.num_local_nodes;
         let local = start..start + m;
-        let mut indices = Vec::with_capacity(neighbors.len());
+        let ws = tg_core::Workspace::local();
+        let mut indices = ws.with_capacity(neighbors.len())?;
         for &id in neighbors {
             if id as usize >= shard.global_num_nodes {
                 return Err(Error::InvalidArgument(
@@ -82,13 +86,13 @@ impl GraphPartitionShard {
                 ));
             }
             if !local.contains(&(id as usize)) {
-                indices.push(id);
+                indices.push(id)?;
             }
         }
         // Use the final index allocation as sorting workspace during setup.
         indices.sort_unstable();
         indices.dedup();
-        let destinations = indices.clone();
+        let destinations = ws.copy(&indices)?.into_result()?;
         indices.clear();
         for &id in neighbors {
             let slot = if local.contains(&(id as usize)) {
@@ -98,7 +102,7 @@ impl GraphPartitionShard {
                     .binary_search(&id)
                     .map_err(|_| Error::InvalidArgument("missing destination slot".into()))?
             };
-            indices.push(slot as u32);
+            indices.push(slot as u32)?;
         }
         Ok((indices, destinations))
     }

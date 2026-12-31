@@ -48,8 +48,7 @@ impl DistributedClusterPlugin {
 
         let gamma = resolution as f64;
         let is_cpm = matches!(objective, QualityObjective::Cpm);
-        let output = g.resource_budget().reserve_output::<u32>(n)?;
-        let mut fine_to_cur = output.into_buffer(crate::memory::id_column(n)?)?;
+        let mut fine_to_cur = g.workspace().collect(0..n as u32)?.into_result()?;
 
         let ws = tg_core::Workspace::new(g.resource_budget());
         let compute_final_score = |parts: Vec<LeidenQualityPart>, num_comm: usize| -> Result<f64> {

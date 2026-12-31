@@ -1,6 +1,6 @@
 use super::{Dag, Output, Report, Traffic, Worker, invalid};
 use crate::{memory::reserve, ops::rank::PAGE_ROWS};
-use tg_backend::{symmetric::column, triangles::Intersection};
+use tg_backend::triangles::Intersection;
 use tg_core::Result;
 
 struct Join<'a> {
@@ -40,8 +40,7 @@ impl Worker {
         }
         let m = self.degrees.len();
         let slots = m + self.mirrors.len();
-        let grant = reserve(slots * 8 + self.mirrors.len() * 4)?;
-        let mut counts = column(slots, 0u64)?;
+        let mut counts = tg_core::process_budget().allocate_output::<u64>(slots)?;
         let mut report = Report::default();
         let mut largest = 0;
         let mut remote = 0;
@@ -91,21 +90,21 @@ impl Worker {
             return Err(invalid("partial triangle count"));
         }
         report.total = u64::try_from(sum / 3).map_err(|_| invalid("triangle count overflow"))?;
-        let mut increments = tg_core::workspace::staging::column(self.mirrors.len())?;
-        for i in 0..self.mirrors.len() {
-            let slot = self.mirror_slot(i);
-            if counts[slot] > 0 {
-                increments.push(slot as u32);
-            }
-        }
+        let ws = tg_core::Workspace::local();
+        let increments = ws
+            .collect(
+                (0..self.mirrors.len())
+                    .map(|i| self.mirror_slot(i))
+                    .filter(|&slot| counts[slot] > 0)
+                    .map(|slot| slot as u32),
+            )?
+            .into_result()?;
         report.increments = increments.len();
-        let quota = grant.into_resident(counts.capacity() * 8 + increments.capacity() * 4)?;
         self.output
             .set(Output {
                 counts,
                 increments,
                 report,
-                _quota: quota,
             })
             .map_err(|_| invalid("already counted"))?;
         Ok(report)

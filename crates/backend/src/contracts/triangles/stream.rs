@@ -1,9 +1,10 @@
 //! Keep only one decoded chunk. A bounded window of forward rows is
 //! joined to target rows in chunk order, using the paged reverse index
 //! for directed graphs. No graph-wide DAG or symmetric CSR is built.
-use super::{TriangleResult, column, forward, simple_edges, staging, summary};
+use super::{TriangleResult, forward, simple_edges, summary};
 use crate::symmetric::{Incoming, Rows};
-use tg_core::{DiskGraphCatalog, Error, Reservation, Result};
+use tg_core::workspace::staging::column as staging;
+use tg_core::{DiskGraphCatalog, Error, Result, WorkspaceBuffer};
 
 /// A device may defer work until its batch fills. The borrowed rows expire
 /// at the end of push. Each match increments all three vertices exactly once.
@@ -41,22 +42,21 @@ fn bound(d: u32, edges: usize) -> usize {
 }
 
 struct Window {
-    indptr: Vec<usize>,
-    indices: Vec<u32>,
-    pairs: Vec<(u32, u32)>,
+    indptr: WorkspaceBuffer<usize>,
+    indices: WorkspaceBuffer<u32>,
+    pairs: WorkspaceBuffer<(u32, u32)>,
     limit: usize,
-    _quota: Reservation,
 }
 
 impl Window {
     fn new(catalog: &DiskGraphCatalog, edges: usize, largest: usize) -> Result<Self> {
         let rows = catalog.chunk_nodes.min(catalog.num_nodes);
         let mut limit = edges.min(256 * 1024).max(largest);
-        let quota = loop {
+        let mut quota = loop {
             let bytes = (rows + 1)
                 .saturating_mul(size_of::<usize>())
                 .saturating_add(limit.saturating_mul(12));
-            match catalog.resource_budget().reserve_output::<u8>(bytes) {
+            match catalog.workspace().lease_bytes(bytes) {
                 Err(Error::BudgetExceeded { .. }) if limit > largest => {
                     limit = limit.div_ceil(2).max(largest)
                 }
@@ -64,11 +64,10 @@ impl Window {
             }
         };
         Ok(Self {
-            indptr: staging(rows + 1)?,
-            indices: staging(limit)?,
-            pairs: staging(limit)?,
+            indptr: quota.buffer(rows + 1)?,
+            indices: quota.buffer(limit)?,
+            pairs: quota.buffer(limit)?,
             limit,
-            _quota: quota,
         })
     }
 
@@ -81,7 +80,7 @@ impl Window {
         scratch: &mut Vec<u32>,
     ) -> Result<usize> {
         self.indptr.clear();
-        self.indptr.push(0);
+        self.indptr.push(0)?;
         self.indices.clear();
         self.pairs.clear();
         let mut end = start;
@@ -106,10 +105,12 @@ impl Window {
             }
             // Rows with fewer than two forward neighbors cannot start a wedge.
             if scratch.len() >= 2 {
-                self.pairs.extend(scratch.iter().map(|&v| (v, u as u32)));
-                self.indices.extend_from_slice(scratch);
+                for &v in scratch.iter() {
+                    self.pairs.push((v, u as u32))?;
+                }
+                self.indices.extend_from_slice(scratch)?;
             }
-            self.indptr.push(self.indices.len());
+            self.indptr.push(self.indices.len())?;
             end += 1;
             Ok(())
         })?;
@@ -122,15 +123,13 @@ pub fn stream<K: Intersection>(
     catalog: &DiskGraphCatalog,
     init: impl FnOnce(usize, usize) -> Result<K>,
 ) -> Result<TriangleResult> {
-    let budget = catalog.resource_budget();
+    let ws = catalog.workspace();
     let n = catalog.num_nodes;
-    let output = budget.reserve_output::<[u32; 3]>(n)?;
-    let _degrees = budget.reserve_output::<u32>(n)?;
-    let mut degrees = column(n, 0u32)?;
-    let mut counts = column(n, 0u64)?;
+    let mut degrees = ws.alloc_filled(n, 0u32)?;
+    let mut counts = ws.alloc_filled(n, 0u64)?;
     let mut source = Rows::new(catalog)?;
     let max_row = source.max_row();
-    let _scratch = budget.reserve_output::<u32>(max_row)?;
+    let _scratch = ws.lease_bytes(max_row * size_of::<u32>())?;
     let mut scratch = staging(max_row)?;
     source.visit(|u, indices, _, r| {
         project(&mut scratch, u, indices, r)?;
@@ -140,7 +139,8 @@ pub fn stream<K: Intersection>(
     let edges = simple_edges(&degrees)?;
     let largest = degrees.iter().map(|&d| bound(d, edges)).max().unwrap_or(0);
     if largest < 2 || edges < 3 {
-        return summary(counts, &degrees, output);
+        drop((source, scratch, _scratch));
+        return summary(counts.into_result()?, &degrees, &ws);
     }
     let mut window = Window::new(catalog, edges, largest)?;
     let mut kernel = init(edges, largest)?;
@@ -185,5 +185,6 @@ pub fn stream<K: Intersection>(
         start = end;
     }
     kernel.finish(&mut counts)?;
-    summary(counts, &degrees, output)
+    drop((kernel, window, source, scratch, _scratch));
+    summary(counts.into_result()?, &degrees, &ws)
 }

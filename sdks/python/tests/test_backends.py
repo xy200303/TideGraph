@@ -278,6 +278,37 @@ def test_pluggable_backend_registry_graphscope_bridge_and_single_process_workers
             g.pagerank(engine="py_inproc_gpu")
 
 
+def test_plugin_columns_without_a_length_hint() -> None:
+    # PyO3 grows its Rust buffer while reading a sequence without __len__.
+    class Three:
+        def __getitem__(self, index: int) -> int:
+            return (0, 1, 2)[index]
+
+    class Columns:
+        supported_ops = ("bfs", "wcc", "sssp", "pagerank", "hits")
+
+        def bfs(self, *_args: object) -> Three:
+            return Three()
+
+        wcc = sssp = pagerank = bfs
+
+        def hits(self, *_args: object) -> tuple[Three, Three]:
+            return Three(), Three()
+
+    name = "test_spare_slots"
+    owner = tg.register_backend(name, Columns())
+    try:
+        graph = tg.import_edges([(0, 1, 1.0), (1, 2, 1.0)], directed=True)
+        expected = [0, 1, 2]
+        assert graph.bfs(0, engine=name) == expected
+        assert graph.wcc(engine=name) == expected
+        assert graph.sssp(0, engine=name) == expected
+        assert graph.pagerank(engine=name) == expected
+        assert graph.hits(engine=name) == (expected, expected)
+    finally:
+        assert tg.unregister_backend(owner)
+
+
 def test_plugin_communities_compact_sparse_labels_in_first_seen_order() -> None:
     class Communities:
         supported_ops = ("louvain", "lpa")

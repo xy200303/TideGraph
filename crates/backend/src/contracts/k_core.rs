@@ -2,22 +2,11 @@
 //! Owned rows occupy a permutation partitioned by current degree.
 use tg_core::{Error, Result, Workspace, WorkspaceBuffer};
 
-#[derive(Default)]
-pub struct Buckets {
-    order: Vec<u32>,
-    positions: Vec<u32>,
-    starts: Vec<u32>,
-}
-
 /// Dynamically admitted degree buckets sized to the observed maximum simple degree (`max_degree + 1`).
 pub struct WorkspaceBuckets {
     order: WorkspaceBuffer<u32>,
     positions: WorkspaceBuffer<u32>,
     starts: WorkspaceBuffer<u32>,
-}
-
-fn zeros(n: usize) -> Result<Vec<u32>> {
-    tg_core::workspace::staging::filled(n, 0)
 }
 
 fn populate_buckets(
@@ -73,82 +62,37 @@ fn peel_neighbor(
     degrees[v] -= 1;
 }
 
-impl Buckets {
-    pub fn new(nodes: usize, max_degree: u32) -> Result<Self> {
-        if nodes > u32::MAX as usize || max_degree == u32::MAX {
-            return Err(Error::InvalidArgument(
-                "invalid simple degree domain".into(),
-            ));
-        }
-        Ok(Self {
-            order: zeros(nodes)?,
-            positions: zeros(nodes)?,
-            starts: zeros(max_degree as usize + 1)?,
-        })
-    }
-
-    pub fn bytes(&self) -> usize {
-        4 * (self.order.capacity() + self.positions.capacity() + self.starts.capacity())
-    }
-
-    pub fn reset(&mut self, degrees: &[u32]) {
-        if degrees.is_empty() {
-            return;
-        }
-        let max_d = degrees.iter().copied().max().unwrap_or(0) as usize;
-        populate_buckets(
-            degrees,
-            max_d,
-            &mut self.order,
-            &mut self.positions,
-            &mut self.starts,
-        );
-    }
-
-    #[inline]
-    pub fn at(&self, index: usize) -> usize {
-        self.order[index] as usize
-    }
-
-    /// A vertex at the current peeling threshold keeps its final core value.
-    #[inline]
-    pub fn remove_neighbor(&mut self, degrees: &mut [u32], v: usize, threshold: u32) {
-        peel_neighbor(
-            degrees,
-            &mut self.order,
-            &mut self.positions,
-            &mut self.starts,
-            v,
-            threshold,
-        );
-    }
-}
-
 impl WorkspaceBuckets {
     /// Allocate `order` (`N`), `positions` (`N`), and `starts` (`max_degree + 1`) from `ws`
     /// and initialize radix bins in a single linear pass over `degrees`.
     pub fn build(ws: &Workspace, degrees: &[u32], max_degree: u32) -> Result<Self> {
-        let nodes = degrees.len();
+        let mut buckets = Self::new(ws, degrees.len(), max_degree)?;
+        buckets.reset(degrees);
+        Ok(buckets)
+    }
+
+    pub fn new(ws: &Workspace, nodes: usize, max_degree: u32) -> Result<Self> {
         if nodes > u32::MAX as usize || max_degree == u32::MAX {
             return Err(Error::InvalidArgument(
                 "invalid simple degree domain".into(),
             ));
         }
-        let mut order = ws.alloc_filled(nodes, 0u32)?;
-        let mut positions = ws.alloc_filled(nodes, 0u32)?;
-        let mut starts = ws.alloc_filled(max_degree as usize + 1, 0u32)?;
+        Ok(Self {
+            order: ws.alloc_filled(nodes, 0u32)?,
+            positions: ws.alloc_filled(nodes, 0u32)?,
+            starts: ws.alloc_filled(max_degree as usize + 1, 0u32)?,
+        })
+    }
+
+    /// Reuse the same permutation storage for the next round on this shard.
+    pub fn reset(&mut self, degrees: &[u32]) {
         populate_buckets(
             degrees,
-            max_degree as usize,
-            &mut order,
-            &mut positions,
-            &mut starts,
+            self.starts.len() - 1,
+            &mut self.order,
+            &mut self.positions,
+            &mut self.starts,
         );
-        Ok(Self {
-            order,
-            positions,
-            starts,
-        })
     }
 
     #[inline]

@@ -14,7 +14,7 @@ impl SbmFitResult {
             .pairs
             .get(rows)
             .ok_or_else(|| Error::InvalidArgument("SBM pair range out of bounds".into()))?;
-        let budget = self._quota.budget();
+        let budget = &self.budget;
         // The solver returns interleaved records. Reserve the column projection
         // while those records are still charged, including the validity bitmap.
         let n = pairs.len();
