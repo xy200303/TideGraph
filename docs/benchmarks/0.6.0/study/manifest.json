@@ -1,0 +1,78 @@
+{
+  "revision": "2f1a6d41a78cc5bb2bdab9ef9c5838aad4d170ee",
+  "platform": "Windows-10-10.0.26300-SP0",
+  "native_sha256": "8c737d6c77fc72deb504c21d58048fc919573e674c140672a6a075b2c57e1871",
+  "threads": 8,
+  "lock_sha256": "8272773dac25444005944c8eff6b91258e2a428535a61e65e3d95efedd044cd8",
+  "runs": {
+    "competitor_bench": {
+      "sha256": "8e8e60a228d4a9075daff844f5132da081c104f61bc7415afe958269b2fc813e",
+      "started_utc": "2026-12-30T16:08:42.427529+00:00",
+      "exit": 0,
+      "ended_utc": "2026-12-30T16:14:28.206751+00:00"
+    },
+    "accuracy_eval": {
+      "sha256": "b8a3a04ec0dd634fba85fdb9b33ddbcaddf19aafa921e9d45342550e710addc2",
+      "started_utc": "2026-12-30T16:14:28.326540+00:00",
+      "exit": 0,
+      "ended_utc": "2026-12-30T16:15:12.379130+00:00"
+    },
+    "robustness_eval": {
+      "sha256": "b33f4276b37531ec64be5e13549f8908e312d0b7c2eb383e7358ff969d253e90",
+      "started_utc": "2026-12-30T16:29:40.943086+00:00",
+      "exit": 0,
+      "ended_utc": "2026-12-30T16:29:49.121124+00:00"
+    },
+    "rustworkx_head_to_head": {
+      "sha256": "36dec1d16ba604dbdba33b7d6201a24d4659be1bb7be90fa3adeadd3f190e8c1",
+      "started_utc": "2026-12-30T16:15:20.255033+00:00",
+      "exit": 0,
+      "ended_utc": "2026-12-30T16:16:07.979997+00:00"
+    },
+    "ergm_eval": {
+      "sha256": "9fedd458a116f9898d29cacedc3e28aa464ea83282c58818f400a393cbec7f72",
+      "started_utc": "2026-12-30T16:16:08.016978+00:00",
+      "exit": 0,
+      "ended_utc": "2026-12-30T16:16:56.573053+00:00"
+    },
+    "accuracy_eval.py": {
+      "sha256": "351883ea40f29c0c8afdcea96b4f0f1340f861ea6072889d96f81c3fb56bea37",
+      "started_utc": "2026-12-30T16:16:56.578201+00:00",
+      "exit": 0,
+      "ended_utc": "2026-12-30T16:18:43.105479+00:00"
+    },
+    "competitor_bench.py": {
+      "sha256": "73d4a3ce59d66ec74d445f660cdc2aa910d5a8ce43c768d9054d4c9c545eb506",
+      "started_utc": "2026-12-30T16:19:00.020565+00:00",
+      "exit": 0,
+      "ended_utc": "2026-12-30T16:26:36.052562+00:00"
+    },
+    "mount_transfer": {
+      "sha256": "a5c5cb9f7150abeaa3f98652a730aaa8a00863cd866415e5e53d9681745575b4",
+      "started_utc": "2026-12-30T16:32:53.498058+00:00",
+      "exit": 0,
+      "ended_utc": "2026-12-30T16:33:10.050905+00:00"
+    }
+  },
+  "inputs": {
+    "dense_vectors_10k_d128.bin": "177060e11c8ced524f9350d4ce608d344a632cf2c5277867989ad2d6d9452367",
+    "dense_vectors_20k_d256.bin": "59edf3456e476c0e6fca851741ae49d18114092a3f6a0790452eb698f60c199e",
+    "powerlaw_bipartite_10k.csv": "5e622df3469831aef5ef23f340dee10edc1026734c6e3e36110593f0f1969c61",
+    "powerlaw_bipartite_20k.csv": "c5aa8cd5b3a52551f19d5fe06c8e7fff367b54933536a666b403b00f7f59f7ed",
+    "powerlaw_bipartite_40k.csv": "0de66b3f1c3f5c0b64ceb5e9e96bb07dbf129cd41ec023ed708e81c887a08709",
+    "powerlaw_bipartite_5k.csv": "fff333e461977a007a5f9cc9d445e68ea1c0bdfbd3b5abf5095e04b0256b0121",
+    "scale_free_100k.csv": "0abf11cc80d897e562c4f68cb84e3fd8233dfa26b2d1e9da2e5e98d6a167d49b",
+    "scale_free_10k.csv": "96a7bf659d393d75c0888d3ecdd4c868aec7c1d257b0427e5913c8837dfe4c20",
+    "scale_free_2k.csv": "6853bda5b6eb60e3726ddbd2335c7a159ebc73dbfa9c1c2f1d1cd5ee0120b8f5"
+  },
+  "digests": {
+    "performance.json": "cd3ff77dc0d03b60337d28f1714c19678f871cc669adc7a5678487229f490b06",
+    "accuracy.json": "033c3ee6d8fcd6270415fdea4263e1858b436c73d83ca2602488245849c52030",
+    "robustness.json": "99e2c151e552b88e9b8cb4dc6af87d628acb7ffba7d4f08bf12bf51715227219",
+    "ergm.json": "6c699c8f63250a9100c073e9ff2d51c9e532ef034fc839d9e595d6d2ae6e13a3",
+    "native.json": "ba256f53b9eeba582311ffda06d76e263171627ad24ca7faf0d1991f9e28e5a3",
+    "mount.json": "f3f195cf7bbd0c4f0afb29fbf85d7ca841dd78220995f100b31e881d7e4d0cd6",
+    "parity.json": "1f8cecdaea351c0aaa705740d184ada60113c9ed27f542b0716d5c2da69f8b9a"
+  },
+  "accuracy_input_sha256": "1eb5c5e173964f21b9f19bc70f221cea40325e322af2395349e3ca714c7af2d0"
+}

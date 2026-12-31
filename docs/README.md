@@ -1,5 +1,7 @@
 # TideGraph 整体架构
 
+[0.6.0 独立评测](benchmarks/0.6.0/README.md) · [中文报告](benchmarks/0.6.0/report.pdf) · [English report](benchmarks/0.6.0/report.en.pdf)
+
 本文描述 0.6.0 的目标。可运行范围、证据和剩余工作见 [0.6.0 阶段验收记录](releases/0.6.0/0.6.0阶段验收记录.md)。
 
 **TideGraph（TG）提供图加载、构图、传统图分析、统计网络分析和图学习数据交付五项一级能力。** 已有边表走加载，特征和向量走构图，两条路径汇入 `Graph`。CSV 和 Parquet 的[稀疏特征加载](architecture/图数据加载内存预检.md#稀疏特征的加载模式)也使用 `auto / full / lazy`，构图另行选择结果存储。用户可以直接计算最小生成森林、拟合 ERGM，也可以把数据交给 PyTorch 和 PyTorch Geometric（PyG）训练图神经网络。前两项计算无需安装深度学习框架。

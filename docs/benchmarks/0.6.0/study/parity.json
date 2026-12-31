@@ -1,0 +1,32 @@
+{
+  "tests_passed": [
+    "ergm::fit::ergm_all_15_terms_observed_stats_and_exact_mple_match_bruteforce_oracle",
+    "ergm::fit::ergm_raftery_case_control_sampled_mple_tracks_full_mple_on_large_graph",
+    "ergm::gof::ergm_goodness_of_fit_validates_well_specified_and_flags_misspecified_models",
+    "ergm::simulation::ergm_directed_simulation_parameter_recovery_and_precision_contract",
+    "ergm::simulation::ergm_exact_1024_graph_partition_function_oracle_tnt_mcmc_and_mcmle",
+    "ergm_contract::estimator_is_required_before_dispatch_and_sampling_is_opt_in",
+    "ergm_contract::explicit_sampling_is_stable_across_the_half_million_dyad_boundary",
+    "ergm_contract::json_defaults_match_typed_simulation_fit_and_gof",
+    "ergm_contract::model_projection_counts_dyads_without_mutating_the_source",
+    "ergm_contract::terms_must_match_the_direction_of_the_model",
+    "ergm_observation::induced_topology_reuses_decoded_rows_and_releases_the_mount_budget",
+    "ergm_observation::invalid_observations_cannot_silently_select_another_population",
+    "ergm_observation::noncontiguous_ids_and_node_types_match_an_independent_graph",
+    "ergm_runtime::explicit_gpu_and_malformed_ergm_registrations_fail_fast",
+    "ergm_runtime::plan_and_execution_records_track_requested_and_actual_methods_and_kernels",
+    "ergm_runtime::pre_execution_and_mid_solve_cancellation_release_quotas_and_preserve_input",
+    "ergm_runtime::workspace_pressure_preserves_exact_statistical_semantics_and_rolls_back_on_denial",
+    "rustworkx::centrality::parity_betweenness_closeness_harmonic_vs_rustworkx",
+    "rustworkx::centrality::parity_greedy_coloring_and_link_prediction",
+    "rustworkx::centrality::parity_k_truss_vs_fixed_point_triangle_peeler",
+    "rustworkx::centrality::parity_max_flow_min_cut_theorem_and_petgraph_ford_fulkerson",
+    "rustworkx::centrality::parity_max_weight_matching_edmonds_blossom_vs_rustworkx_certified_optimum",
+    "rustworkx::paths::parity_astar_vs_rustworkx",
+    "rustworkx::paths::parity_bellman_ford_in_memory_and_ooc_vs_rustworkx",
+    "rustworkx::paths::parity_core_connectivity_mst_scc_toposort_sssp_vs_rustworkx_and_petgraph",
+    "rustworkx::paths::parity_find_cycle_directed_undirected_and_deep_chain",
+    "rustworkx::paths::parity_k_shortest_paths_vs_exhaustive_simple_paths",
+    "rustworkx::paths::parity_steiner_tree_validity_and_exact_2_approx_bound"
+  ]
+}

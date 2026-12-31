@@ -1,0 +1,737 @@
+\def\englishreport{1}
+\PassOptionsToPackage{AutoFakeBold}{xeCJK}
+\documentclass[11pt,a4paper]{ctexart}
+\input{report-layout.tex}
+\begin{document}
+\pagenumbering{Roman}
+\frontpages
+\section{Architecture and scope}
+\subsection{From input to a graph operator}
+The start of a timed run depends on the input. With an edge list, TideGraph (TG) can import the topology directly. With node features, it must evaluate similarity, select neighbors and assemble the graph. Both routes produce a handle that subsequent calls can reuse.
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm]
+\node[flowteal,minimum width=7.1cm] (a) at (-3.84,0) {Import existing edges\\CSV, Arrow IPC, GraphAr};
+\node[flowteal,minimum width=7.1cm] (b) at (3.84,0) {Build from features or vectors\\Jaccard, cosine neighbors, MinHash};
+\node[flowbox,minimum width=14.8cm] (g) at (0,-1.89) {Graph handle and unified storage\quad Resident or on demand};
+\node[flowviolet,minimum width=14.8cm] (r) at (0,-3.55) {Runtime\quad Bind a kernel and coordinate the task workspace};
+\foreach \i/\j/\k in {c/-5.1/Local CPU,v/0/Physical GPU,d/5.1/Partitions}{
+\node[flowbox,minimum width=4.6cm] (\i) at (\j,-5.22) {\k};
+\draw[flowarrow] (\i.north|-r.south)--(\i.north);}
+\foreach \i in {a,b}{\draw[flowarrow] (\i.south)--(\i.south|-g.north);}
+\draw[flowarrow](g)--(r);
+\end{tikzpicture}
+\end{center}
+\fc{Data flow from input to a compute kernel. Partitioned execution requires an explicit request. Device support is checked against the selected algorithm.}
+\subsection{Storage, workspace and execution backends}
+A breadth-first search reads outgoing neighbors while maintaining a queue and a vector of distances. Searches from different sources can share the graph. Each search owns its own state. This distinction lets us measure topology access separately from state management.
+\begingroup\small\setstretch{1.15}
+\tc{Ownership and observations at each stage}
+\noindent\begin{tabularx}{\linewidth}{@{}L{2.5cm}YY@{}}\toprule
+Component & Responsibility & Observations\\\midrule
+Storage & Retain, load and evict graph blocks & Open time, blocks read, bytes decoded\\
+Operator & Request queues, state columns and outputs when needed & Vertices reached, iterations, output error\\
+Runtime & Match a kernel and coordinate workspace capacity & Execution path and state placement\\
+Backend & Execute and exchange data across devices or partitions & Device, elapsed time, logical payload\\
+\bottomrule\end{tabularx}\par\endgroup
+\medskip
+Automatic selection stays on the local host. If an explicitly requested GPU or distributed path is unavailable, the call fails. This prevents an unintended CPU run from entering a GPU series. Chapter 7 examines topology caching and iterative state. Chapter 8 isolates input delivery.
+\par The S identifiers link each analysis to its experiment in the data index. Entries identify the comparison, inputs and source file.
+
+\clearpage
+\section{Experimental design and interpretation}
+\subsection{Hardware, graph sizes and comparison libraries}
+We used a Windows x64 host with an AMD Ryzen 7 H 255, a Radeon 780M and 47.3 GiB of RAM. The main series used eight Rayon threads. Native comparisons used release builds of TG, petgraph and rustworkx-core. Python comparisons included igraph, SciPy, rustworkx and NetworkX.
+\begingroup\small\setstretch{1.14}
+\tc{Inputs for timing and independent validation}
+\noindent\begin{tabularx}{\linewidth}{@{}lrY@{}}\toprule
+Graph & Vertices & Use and conventions\\\midrule
+Main benchmark & 100,000 & 999,945 directed edges, expanded symmetrically for undirected tasks.\\
+Discrete checks & 3,200 & Distances, partitions, core numbers, triangles and spanning forest.\\
+Numerical checks & 2,000 & Centrality and ranking against double-precision references.\\
+Python supplement & 32,768 & 262,144 edges, including the cost of returning results.\\
+Public graphs & 4,039--1,965,206 & Five libraries, five graphs, full-vector checks.\\
+Scale & 50K--5M & 1M to 100M arcs. Time and working set.\\
+\bottomrule\end{tabularx}\par\endgroup
+
+\subsection{Timing boundaries, reference solutions and statistics}
+\subsubsection{Units and repeated observations}
+Native library comparisons used one warmup and five timed calls in one process. Python timings include each library's own return objects. In the supplementary runs, Python and Rust used three warmups followed by 15 and 31 timed calls. Their 95th percentiles (P95) are the 15th and 30th order statistics respectively.
+\par Opening a graph on demand and first accessing its data are distinct operations. A shorter open time can come at the cost of repeated decoding. Chapter 3 reports these intervals separately.
+\subsubsection{Discrete agreement and numerical error}
+Component labels depend on traversal order. The adjusted Rand index (ARI) compares partitions independently of label permutations. For output $x$ and reference $r$, we measure the largest absolute difference and total absolute difference.
+\begin{equation}
+E_{\infty}=\max_i |x_i-r_i|,\qquad E_1=\sum_i |x_i-r_i|.
+\end{equation}
+Let $A$ be the returned edge set and $B$ the exact edge set. For nonempty sets, precision, recall and their harmonic mean are
+\begin{equation}
+P=\frac{|A\cap B|}{|A|},\qquad R=\frac{|A\cap B|}{|B|},\qquad F_1=\frac{2|A\cap B|}{|A|+|B|}.
+\end{equation}
+High recall can coexist with many false positives. Include verification cost if every proposed edge must be checked.
+\sourceids{S10, S16, S23--S24, S33, S55}
+
+\clearpage
+\subsection{Choosing plots and metrics}
+For a comparison on identical inputs, preserve the pairing of the runs. For a sweep over graph size, sampling rate or topology, report both settings and accuracy so a reader can see what a shorter runtime costs.
+\begingroup\small\setstretch{1.13}
+\tc{Questions and corresponding visual comparisons}
+\noindent\begin{tabularx}{\linewidth}{@{}L{3cm}L{5.2cm}Y@{}}\toprule
+Question & Presentation & Comparison\\\midrule
+Execution & Architecture and timing diagrams & Graph data, task state and call boundaries.\\
+On-demand access & Bars and elapsed-time curves & Savings at open versus subsequent reads.\\
+Approximation & Threshold, precision and recall curves & Runtime and false positives at a target recall.\\
+Other libraries & Ratio plots and timing matrices & Inputs, outputs and interval definitions.\\
+Variation & Raw points, quartiles, paired lines & Median, tail latency and sample spread.\\
+Topology & Degree profiles and partitions & Effects of skew and recovery errors.\\
+Statistical fits & Error curves and chain traces & Estimator deviation and autocorrelation.\\
+Partition traffic & Transfer diagrams and payload curves & Logical messages, decoding and wire traffic.\\
+\bottomrule\end{tabularx}\par\endgroup
+\medskip
+The main series comprise 119 Rust, 91 Python and 36 native comparison groups, totaling 996 timings. Working set runs add 180 Python and 1,302 Rust observations. Section 6.4 adds 946 calls across six libraries. Each median groups calls on the same input under the same configuration.
+\subsection{Sample distributions and statistical tests}
+The four comparisons below show how the same timing records answer different questions about performance and accuracy.
+\begin{list}{(\arabic{enumi})}{\usecounter{enumi}\setlength{\leftmargin}{2.4em}\setlength{\itemsep}{.48em}}
+\item \key{Relative speed.} Figure 6-1 plots ratios of medians. The farther a point lies to the right of one, the larger TG's relative gain. To estimate time saved in a batch, multiply the absolute saving per call by the call count.
+\item \key{Meeting a deadline.} At time $t$, the empirical curve in Figure 6-3 gives the fraction of calls completed by then, $\widehat F(t)=\sum_i\mathbf{1}\{T_i\le t\}/n$. With 15 calls each step adds about 6.7 percentage points.
+\item \key{Ranking quality.} In Figure 4-4, an increase of 0.02 in recall at 50 means one more target recovered. For a team reviewing only 50 candidates, that count matters more than correlation across the whole vector.
+\item \key{Paired comparisons.} Figure 8-2 connects input modes within rounds. Under independent, equally likely signs, the two-sided probability of five signs in one direction is $2(1/2)^5=0.0625$. The drop along each line gives that round's saving.
+\end{list}
+\par All rounds shared one host and its file cache. The reported range spans the observed minimum and maximum. Repeated calls capture variation on that machine.
+\sourceids{S22, S28--S35, S51, S55--S60}
+
+\clearpage
+\section{Graph ingestion and similarity graphs}
+\subsection{CSV, IPC and GraphAr}
+For repeated analyses of the same input, avoiding repeated parsing pays off. Directed CSV took 1,128 ms to open against 35 ms for IPC. With an edge list already in memory, direct construction saved another 6 ms versus IPC and avoided a text round trip.
+\chart{study_io}
+\fc{Opening time over five trials (left, median and range) and operator time after open (right). Both horizontal axes use logarithmic scales in milliseconds.}
+\begin{results}{Median opening and execution times}{lrrr}
+Stage & Full or resident (ms) & On demand (ms) & Difference (ms)\\\midrule
+Open GraphAr &83.62&9.71&$-73.91$\\
+Two-hop subgraph &5.32&107.25&$+101.93$\\
+PageRank &17.69&140.97&$+123.28$\\
+WCC &1.80&50.99&$+49.19$\\
+\end{results}
+\par\smallskip The first row compares two ways to open GraphAr. Other rows time calls on open graphs. Differences use the displayed medians.
+\par For a single WCC call, 49 ms of extra access time was less than the 74 ms saved at open. The extra 102 ms for two-hop access erased those savings. Repeated queries favor loading once when the graph fits. Both two-hop paths returned identical neighbors and weights on the validation graph.
+\subsubsection{What the memory measurements cover}
+The 8.77 MiB CSR arrays occupy about 44\% of the combined petgraph vertex and edge slices. A deferred mount added only 591 bytes to TG's allocation tally. Decoded blocks arrive later, so the number held concurrently matters for sizing an on-demand workload.
+\sourceids{S1--S2}
+\clearpage
+\subsection{Jaccard and cosine neighbors}
+For a nonempty union with positive weights, weighted Jaccard measures shared feature mass. Cosine measures the alignment of two nonzero vectors.
+\begin{equation}
+J_w(A,B)=\frac{\sum_{f\in A\cap B}w_f}{\sum_{f\in A\cup B}w_f},\qquad
+C(x,y)=\frac{x^\mathsf{T}y}{\|x\|_2\|y\|_2}.
+\end{equation}
+From 10K to 20K vertices the IDF graph grew from 195K to 569K edges and build time rose from 29 to 90 ms. With threshold 0.35 and a cap of 32 edges per row, output size tracked cost more closely than vertex count. IDF favors matches on rare features.
+\begin{results}{Cosine neighbors on 20,000 vectors of dimension 256}{lrr}
+Implementation & Median (ms) & Recorded edges\\\midrule
+TG CPU & 2,523.5 & 640,000\\
+TG wgpu & 24,142.0 & ---\\
+NumPy & 10,498.0 & 640,000\\
+scikit-learn & 11,220.0 & 640,000\\
+\end{results}
+\par Only 32 neighbors per vector were needed. TG CPU delivered 640,000 edges in about one quarter of NumPy's normalization, dense product and selection time. Ten validation pairs agreed on all edges. The maximum weight difference of $7.84\times10^{-7}$ matters most near a subsequent cutoff.
+\subsection{MinHash cost and error}
+\chart{study_build}
+\fc{Construction time by graph size and recovery of exact edges in a separate threshold sweep.}
+Exact IDF led at all four sizes. At 40K, GPU saved about three seconds within MinHash, yet direct IDF finished another 0.83 s earlier. At threshold 0.45 recall reached 96.2\%, but only about one candidate in 50 belonged to the exact set.
+\sourceids{S3--S7}
+
+\clearpage
+\subsection{Review cost per confirmed edge}
+For each threshold $\tau$, compare the MinHash candidates $C_\tau$ with the exact Top-$K$ set $E_\tau$. When every candidate requires an exact check, precision $P$ determines the average number of checks per confirmed edge.
+\begin{equation}
+L_\tau=\frac{|C_\tau|}{|C_\tau\cap E_\tau|}=\frac{1}{P_\tau},\qquad |C_\tau\cap E_\tau|>0.
+\end{equation}
+\chart{study_precision_grid}
+\fc{Blue cells show true positives per 100 returned candidates, rounded to whole cells. Gray cells are false positives. Recall below each grid uses the exact set as its denominator.}
+\begin{results}{Threshold and review cost. Both CPU times are in milliseconds}{rrrrrr}
+$\tau$ & Precision & Recall & Checks per hit & Exact & MinHash\\\midrule
+0.20 & 59.17\% & 64.05\% & 1.69 & 18.791 & 21.487\\
+0.28 & 38.81\% & 69.52\% & 2.58 & 16.225 & 23.614\\
+0.35 & 16.00\% & 78.86\% & 6.25 & 13.155 & 25.348\\
+0.45 & 1.99\% & 96.23\% & 50.26 & 9.505 & 21.497\\
+0.55 & 0.57\% & 75.00\% & 174.00 & 9.406 & 23.713\\
+0.65 & 0.00\% & 0.00\% & --- & 8.766 & 32.028\\
+\end{results}
+\par At 0.45, recall peaks at 96.23\%. The two blue cells on the right tell a reviewer what that means in practice. Roughly 98 of every 100 candidates will be discarded. Each threshold also changes the reference set, so a higher recall can accompany a smaller number of matches.
+\par Exact construction took less time at all six settings. At 0.45 the approximate CPU path already cost about 12 ms more before any review. For a final edge list on this input, exact construction saves both time and follow-up work.
+\sourceids{S7}
+
+\clearpage
+\section{Graph algorithms and accuracy}
+\subsection{Breadth-first search, single-source shortest paths and A*}
+For equal-cost edges BFS returns hop counts in about a third of the wgpu time on resident CPU. If weights encode distance or cost, the fewest hops may cost more. Weighted SSSP saved about 14 ms per source on resident GPU, a useful saving across repeated sources.
+\chart{study_paths}
+\fc{Medians and ranges on logarithmic time axes. Flight labels give the number of workers on one host. GAR denotes GraphAr. Blank cells indicate missing measurements.}
+\begin{results}{Validation of shortest paths on separate inputs}{llr}
+Task & Condition & Observation\\\midrule
+BFS & 3,200 vertices & 3,200 distances agreed\\
+SSSP & Six step sizes from 0.05 to 2 & No reachability mismatch\\
+SSSP & Maximum absolute error and RMSE & $3.40\times10^{-7}$, $7.60\times10^{-8}$\\
+A* & Six source and target queries & All six costs verified\\
+\end{results}
+\par A* prioritizes $f(v)=g(v)+h(v)$, where $g$ is the current path cost and $h$ estimates the remaining cost. On a grid, A* with zero heuristic, A* with Manhattan distance and SSSP agreed on the target cost. They took 5.758, 4.139 and 5.269 ms respectively.
+\par Manhattan guidance saved about 28\% versus zero guidance. With one target and a reliable lower bound, A* can focus on the destination. With many targets and one source, one SSSP vector can serve every lookup.
+\sourceids{S8--S10, S16, S43, S54}
+
+\clearpage
+\subsection{Connectivity, cores, triangles and minimum spanning forests}
+Ignoring direction leaves just five pieces in the validation graph. Requiring a return path splits them into 487. WCC took under 2 ms on the performance graph and suits independent processing of disconnected regions. SCC preserves the one-way boundaries needed for cycle analysis.
+\chart{study_components}
+\fc{Component timings. Rows marked 10K use a smaller graph. The two panels share a time scale. Unmeasured combinations are blank.}
+\begin{results}{Resident CPU time at 100K and independent checks at 3,200 vertices}{lrl}
+Task & Median (ms) & Validation\\\midrule
+WCC & 1.80 & ARI $=1$\\
+SCC & 35.58 & ARI $=1$\\
+K-core & 42.89 & All 3,200 core numbers agreed\\
+Triangles & 35.98 & 727 triangles, all local counts matched\\
+Spanning forest & 167.83 & 3,195 edges, zero relative weight error\\
+\end{results}
+\par Core decomposition and triangle counting took similar time but answer different questions. K-core identifies regions that survive repeated removal of low-degree vertices. Even the high-degree center of a star has core number one. Triangle counts locate vertices whose neighbors also connect to one another.
+\par The minimum forest connected each component with $3{,}200-5=3{,}195$ edges in total and matched the reference weight. It minimizes total installation cost. Removing cycles also removes alternatives, so compute individual cheapest routes on the original graph.
+\sourceids{S11--S16, S54, S58}
+
+\clearpage
+\subsection{PageRank, personalization and spectral centrality}
+Let $P$ be the row-stochastic transition matrix after accounting for dangling vertices, $v$ the restart distribution and $\alpha$ the damping factor. Uniform restart gives ordinary PageRank. Concentrating restart mass on seed vertices gives personalized PageRank (PPR).
+\begin{equation}
+r^{(k+1)}=\alpha P^\mathsf{T}r^{(k)}+(1-\alpha)v.
+\end{equation}
+\chart{study_scores}
+\fc{PageRank and PPR calls on a logarithmic scale. Points show medians and lines span the observed range.}
+\begin{results}{Numerical accuracy and rank agreement on the resident CPU}{lrrr}
+Task & Time at 100K (ms) & $E_\infty$ at 2K & Recall at 100\\\midrule
+PageRank & 17.69 & $7.90\times10^{-10}$ & 1.00\\
+PPR & 20.79 & $6.85\times10^{-9}$ & 1.00\\
+Eigenvector & 91.63 & $7.74\times10^{-8}$ & 1.00\\
+Katz & 34.97 & $1.82\times10^{-8}$ & 1.00\\
+HITS & 144.77 & $5.44\times10^{-8}$ / $8.66\times10^{-8}$ & 1.00\\
+\end{results}
+\par All five tasks recovered the full top 100. One PageRank vector can serve all readers. PPR added about 3 ms per solve in exchange for a seed-specific ranking. Cache the vector for repeated seed sets.
+\par Eigenvector centrality rewards influential neighbors. On this graph igraph warned of near-zero entries. Ranking components separately can restore visibility to small regions. Katz controls the influence of long walks. HITS distinguishes good directories from authoritative content, returning two rankings at the highest cost in this group.
+\par HITS errors are in hub, authority order. Katz attenuation was 0.005 for timing and 0.015 for validation. Maximum implicit PPR error was $8.35\times10^{-9}$.
+\sourceids{S17--S21, S23--S24, S53}
+
+\clearpage
+\subsection{Betweenness, closeness and harmonic centrality}
+Betweenness measures the fraction of shortest paths passing through a vertex. Let $\sigma_{st}$ count shortest paths from $s$ to $t$, and $\sigma_{st}(v)$ count those passing through $v$. Unnormalized directed betweenness is
+\begin{equation}
+B(v)=\sum_{\substack{s\ne v,\ t\ne v,\ s\ne t\\ \sigma_{st}>0}}\frac{\sigma_{st}(v)}{\sigma_{st}}.
+\end{equation}
+\chart{study_quality}
+\fc{Brandes rank quality by number of sources (left) and community recovery by mixing parameter (right). The two panels use independent inputs.}
+\begin{results}{Source sampling on the 2,000-vertex validation graph}{rrrrr}
+Sources & Time (ms) & Max. error & Spearman & Recall at 50\\\midrule
+8 & 0.488 & 0.042428 & 0.7265 & 0.52\\
+64 & 1.693 & 0.022455 & 0.8019 & 0.78\\
+256 & 6.094 & 0.010032 & 0.8829 & 0.92\\
+512 & 11.660 & 0.005193 & 0.9337 & 0.94\\
+1,024 & 22.967 & 0.002960 & 0.9733 & 0.96\\
+2,000 & 44.329 & $2.19\times10^{-9}$ & 1.0000 & 1.00\\
+\end{results}
+\par The left curve flattens after 256 sources. Doubling to 512 nearly doubled time and recovered only one more top-50 vertex. For screening, 256 sources found 46 of the 50 in about one seventh of full time. Retain all sources when even one missed vertex is costly.
+\par Against NetworkX, maximum errors for exact betweenness, closeness and harmonic centrality were $2.19\times10^{-9}$, $2.66\times10^{-8}$ and $2.85\times10^{-8}$. On disconnected graphs, fix direction, reachability and normalization before comparing distance-based scores.
+\sourceids{S22--S24, S28, S35, S46}
+
+\clearpage
+\section{Communities and statistical network models}
+\subsection{Community recovery and modularity}
+On synthetic networks with known groups, ARI measures recovery of the planted partition. Modularity $Q$ compares within-group connectivity with a degree-based baseline. For an undirected graph with $m$ edges, adjacency $A$, degrees $k_i$ and group labels $c_i$,
+\begin{equation}
+Q=\frac{1}{2m}\sum_{i,j}\left(A_{ij}-\frac{k_i k_j}{2m}\right)\mathbf{1}\{c_i=c_j\}.
+\end{equation}
+\chart{modularity}
+\fc{Modularity across mixing levels. Several series overlap because their values are close. Figure 4-4 shows ARI for community recovery.}
+\begin{results}{Community recovery and modularity at selected mixing levels}{rrrrrr}
+Mixing & Leiden ARI & Louvain ARI & CPM ARI & LPA ARI & Leiden $Q$\\\midrule
+0.05 &1.0000&1.0000&0.9974&1.0000&0.8260\\
+0.15 &1.0000&1.0000&0.9934&1.0000&0.7468\\
+0.45 &0.9882&0.9882&0.6978&0.8144&0.4809\\
+\end{results}
+\par From 0.05 to 0.45, Leiden modularity fell by about 0.345 while ARI remained close to one. As cross-group edges become more common, structural separation weakens even when the original labels are recovered. CPM uses a different objective and gave lower recovery at 0.45.
+\begin{results}{Community detection on the 100K performance graph}{lrrr}
+Method & TG Rust (ms) & TG Python (ms) & igraph (ms)\\\midrule
+Leiden &1,157.30&920.64&8,614.80\\
+Louvain &---&876.75&---\\
+LPA &426.39&352.44&5,055.80\\
+\end{results}
+\par In Python at 100K, LPA took 38\% of Leiden's time, useful for a quick first grouping. For recovering known communities, see the 0.45 row. LPA fell to ARI 0.814 while Leiden and Louvain retained 0.988. The two tied on ARI at all nine levels, with a slightly lower Python median for Louvain.
+\sourceids{S25--S29}
+
+\clearpage
+\subsection{Connection probabilities in a stochastic block model}
+The stochastic block model (SBM) experiment starts with known labels. Let $m_{ab}$ count observed edges between groups $a$ and $b$, and $N_{ab}$ count eligible pairs under the graph's direction and self-loop conventions. For $N_{ab}>0$, the maximum likelihood estimate is
+\begin{equation}
+\widehat p_{ab}=\frac{m_{ab}}{N_{ab}}.
+\end{equation}
+For a simple undirected graph without loops, the denominator is $n_a(n_a-1)/2$ within one group and $n_an_b$ across groups. An independent edge-list count checks the probabilities without double-counting the two symmetric adjacency entries.
+\chart{sbm}
+\fc{Fit times on the six-vertex and hub inputs. Each logarithmic axis shows medians as dots and P95 as vertical ticks.}
+\begin{results}{SBM fits with fixed labels, 31 timed calls per case}{llrrr}
+Input & Storage & Edges & Median (ms) & P95 (ms)\\\midrule
+Six & Resident & 6 & 0.0058 & 0.0069\\
+Six & IPC & 6 & 0.0070 & 0.0085\\
+Six & GraphAr & 6 & 7.2036 & 11.1440\\\midrule
+Hub & Resident & 32,752 & 0.7050 & 0.9314\\
+Hub & IPC & 32,752 & 1.4049 & 4.9831\\
+Hub & GraphAr & 32,752 & 47.4115 & 75.3320\\
+\end{results}
+\par On the hub graph the median for on-demand IPC was twice the resident time, while P95 exceeded five times the resident value. Both medians met a hypothetical 2 ms budget. At P95 only the resident input stayed below it. This is where residency pays off for repeated fits.
+\par If groups already exist, the fit can use their labels directly. If the graph must supply the groups, add the partitioning cost from Section 5.1.
+\sourceids{S28--S29, S59}
+
+\clearpage
+\subsection{ERGM parameter error and sampling diagnostics}
+An exponential random graph model (ERGM) assigns probability proportional to $\exp\{\theta^\mathsf{T}g(y)\}$ to network $y$. Maximum pseudolikelihood estimation (MPLE) uses conditional probabilities for individual dyads. We checked both the statistics and the fitted coefficients.
+\begin{results}{MPLE errors against independent adjacency-matrix enumeration}{rrrrrr}
+Vertices & Terms & Dyads & Statistic error & Coefficient error & SE deviation\\\midrule
+16 &5&120&0&$2.29\times10^{-14}$&$3.29\times10^{-11}$\\
+18 &7&306&0&$7.52\times10^{-15}$&$8.86\times10^{-12}$\\
+\end{results}
+\chart{study_models}
+\fc{Four-term ERGM fits. The full series ends where measurements stop. The right panel uses a separate negative-sampling sweep.}
+\begin{results}{Negatives per observed edge and maximum coefficient deviation}{rrrrr}
+Negatives & Dyads & Median (ms) & Full / sampled & Max. deviation\\\midrule
+2&29,037&99.96&7.17&0.11650\\
+5&58,074&113.52&6.31&0.06128\\
+10&106,469&147.90&4.84&0.04822\\
+20&203,259&181.86&3.94&0.02885\\
+40&396,839&264.24&2.71&0.02210\\
+\end{results}
+\par At 2,000 vertices the left panel shows that fitting 2.9\% of all dyads took about 15\% of the full time. For a maximum coefficient deviation below 0.05, ten negatives per edge was the fastest setting that qualified.
+\par Moving from ten to twenty cost 34 ms more and cut maximum deviation by 0.0194. The next doubling cost another 82 ms and cut it by only 0.0068. For a limit of 0.03, twenty already qualified. See S30 for enumeration, TNT sampling and MCMLE checks.
+\sourceids{S30--S32}
+
+\clearpage
+\subsection{Choosing a sample size for a quality target}
+A shortlist and a model fit call for different measures of accuracy. Choose a tolerance for each task, then read the fastest measured point that meets it. The two panels use separate time axes and quality scales.
+\chart{study_targets}
+\fc{Green bands indicate example tolerances. Rings mark the fastest eligible observations. Labels give Brandes sources on the left (log time axis) and ERGM negatives per observed edge on the right.}
+\begin{results}{Fastest qualifying settings on two separate 2,000-vertex graphs}{llrrr}
+Task & Target & Setting & Observed & Time (ms)\\\midrule
+Brandes & $\mathrm{Recall@50}\geq 90\%$ & 256 & 92\% & 6.094\\
+Brandes & $\mathrm{Recall@50}\geq 95\%$ & 1,024 & 96\% & 22.967\\
+Brandes & $\mathrm{Recall@50}=100\%$ & 2,000 & 100\% & 44.329\\\midrule
+ERGM & $\max|\Delta\theta|<0.050$ & 10 & 0.04822 & 147.90\\
+ERGM & $\max|\Delta\theta|<0.030$ & 20 & 0.02885 & 181.86\\
+ERGM & $\max|\Delta\theta|<0.025$ & 40 & 0.02210 & 264.24\\
+\end{results}
+\par A 10 ms shortlist budget buys 46 of the top 50 nodes at 256 sources. Allowing only two omissions requires 22.97 ms among the tested settings. Another 21.36 ms produces the full ranking by using all sources.
+\par With a 200 ms fitting budget, 20 negatives yield the smallest observed coefficient error within budget. Tightening the target to 0.025 raises the time required to about 264 ms. Brandes times are single observations and ERGM times are medians.
+\sourceids{S22, S32}
+
+\clearpage
+\addtocontents{toc}{\protect\tgContentsBreak}
+\section{Cross-library comparisons}
+\subsection{Native comparisons in a single Rust process}
+Each test used the same generated edge list within one release executable. Graph preparation preceded one warmup and five timed runs. We define $S=T_{\mathrm{peer}}/T_{\mathrm{TG}}$. Values above one favor TG.
+\chart{study_native}
+\fc{Same-process ratios on a log axis. The dashed line marks parity. The figure excludes maximum flow and multiple shortest paths because solver or output contracts differ.}
+\begin{results}{Selected native workloads and a counterexample}{lrlrrr}
+Task & Vertices & Peer & TG (ms) & Peer (ms) & $S$\\\midrule
+SSSP & 100,000 & petgraph & 74.97 & 96.74 & 1.29\\
+MST & 100,000 & petgraph & 101.16 & 134.19 & 1.33\\
+SCC & 100,000 & petgraph & 8.19 & 27.71 & 3.38\\
+A* & 100,000 & rustworkx-core & 30.43 & 59.37 & 1.95\\
+K-core & 100,000 & rustworkx-core & 21.42 & 320.89 & 14.98\\
+Bridges & 100,000 & rustworkx-core & 27.41 & 79.89 & 2.91\\
+Matching & 400 & rustworkx-core & 123.92 & 15.84 & 0.13\\
+\end{results}
+\par Points to the right of the line favor TG. K-core is furthest right, saving about 299 ms per call versus rustworkx-core. The leftmost point shows the reverse for maximum-weight matching, where rustworkx-core saved 108 ms. A mixed workflow benefits from choosing per task.
+\par SSSP saved about 22 ms per call, much less than K-core. To estimate migration value, weight each time difference by the application's call count and subtract any extra conversion cost.
+\sourceids{S34--S35}
+
+\clearpage
+\subsection{End-to-end Python comparisons}
+Python timings run from invocation to result delivery, retaining each library's return format. Each row has its own minimum time as the baseline. Compare colors within one row.
+\chart{analytics100}
+\fc{Timings on the 100K graph in milliseconds. Shading encodes the log ratio to the row minimum. Rust and Python calls have separate timing boundaries. Dashes indicate missing observations.}
+\begin{results}{Median Python traversal and connectivity time in milliseconds}{lrrrrr}
+Task & TG & igraph & rustworkx & SciPy & NetworkX\\\midrule
+BFS & 3.45 & 71.09 & --- & 17.79 & 657.88\\
+SSSP & 48.60 & 332.56 & 250.98 & 80.98 & 2,891.00\\
+WCC & 2.20 & 10.39 & 241.57 & 60.81 & 670.73\\
+SCC & 36.97 & 199.03 & 186.12 & 62.21 & 1,963.60\\
+\end{results}
+\par TG had the lowest end-to-end median in these four rows. Its five Python BFS observations ranged from 3.20 to 18.04 ms. The upper end exceeded the SciPy median, so the ordering of medians does not predict every call.
+\par Compare the Python columns within each row. TG saved about 59 ms on WCC and 25 ms on SCC relative to SciPy. The gap between TG Python and igraph for PageRank was about 382 ms. For one call to each, ranking offers the largest timing opportunity.
+\sourceids{S8--S15, S17--S21, S25--S27, S44--S45}
+
+\clearpage
+\subsection{Scale, tail latency and limits to comparison}
+On the 10K graph, Python BFS and PageRank medians were 0.587 and 2.899 ms for TG and 3.271 and 17.193 ms for igraph. To examine timing variability separately we randomized the order of the implementations on a fixed graph of 32,768 vertices and 262,144 edges.
+\chart[.94]{python}
+\fc{Python supplement on a fixed graph. Three warmups and fifteen timed observations per path. Thick lines span quartiles and ticks mark medians. The last panel relates time to PageRank error.}
+\par For a 20 ms deadline, read the heights of the curves at 20 ms in panel c. Of 15 PageRank calls, resident CPU finished all 15 in time, GPU 14, two in-process partitions 10 and on-demand IPC none. All five paths fell below the error limit in panel d. The resident CPU best met both requirements.
+\par Returning the $K$th walk with repeated vertices and returning $K$ loopless paths involve different feasible sets. Maximum flow also differs in solver and auxiliary outputs. Raw timings are retained without a speedup claim for equivalent tasks.
+\sourceids{S35, S44--S46, S55}
+
+\clearpage
+\subsection{Operator times on identical inputs across six libraries}
+Each graph has 10,000 vertices and 38,200 input edges. We added 500 leaves and a separate 100-vertex cycle to each core. The first four tasks use directed edges. The last five use the undirected graph. Libraries share the same edges, source and positive integer weights.
+\par Rayon, OpenMP and BLAS were each set to one thread. After graph preparation and two warmups we measured eleven rounds, shuffling library order each round. Timings include result delivery. Tables give median milliseconds. Dashes mark unmeasured cells.
+\begin{results}{Python calls on the preferential attachment graph}{lrrrrrr}
+Task & TG & NetworKit & igraph & rustworkx & SciPy & NetworkX\\\midrule
+BFS & \textbf{0.890} & 2.024 & 1.932 & --- & --- & 8.184\\
+SSSP & \textbf{2.514} & 3.736 & 8.548 & 5.385 & 3.150 & 46.215\\
+WCC & \textbf{0.861} & 2.561 & 3.660 & 3.030 & 1.553 & 16.452\\
+SCC & \textbf{0.881} & 3.152 & 5.811 & 4.150 & 1.473 & 52.615\\
+K-core & \textbf{1.063} & 2.027 & 1.898 & 22.600 & --- & 76.778\\
+Triangles & \textbf{2.848} & --- & 4.810 & --- & --- & 89.763\\
+Cuts & \textbf{1.574} & --- & 3.959 & 4.757 & --- & 64.709\\
+Bridges & \textbf{1.883} & --- & 6.668 & 4.547 & --- & 393.127\\
+MSF & 11.044 & --- & \textbf{6.027} & 6.300 & 8.194 & 246.259\\
+\end{results}
+\par\medskip
+\begin{results}{Python calls on the rewired ring lattice}{lrrrrrr}
+Task & TG & NetworKit & igraph & rustworkx & SciPy & NetworkX\\\midrule
+BFS & \textbf{1.275} & 1.999 & 2.416 & --- & --- & 12.758\\
+SSSP & \textbf{2.644} & 3.776 & 7.659 & 5.397 & 3.010 & 47.499\\
+WCC & \textbf{0.877} & 2.725 & 3.814 & 2.853 & 1.302 & 25.020\\
+SCC & \textbf{0.826} & 3.083 & 5.503 & 2.426 & 1.102 & 50.022\\
+K-core & \textbf{1.124} & 1.844 & 1.848 & 20.250 & --- & 56.418\\
+Triangles & \textbf{2.755} & --- & 35.635 & --- & --- & 72.014\\
+Cuts & \textbf{0.806} & --- & 2.160 & 2.223 & --- & 56.482\\
+Bridges & \textbf{1.195} & --- & 4.518 & 2.748 & --- & 469.573\\
+MSF & 9.850 & --- & \textbf{5.505} & 5.886 & 7.881 & 244.064\\
+\end{results}
+\par TG took 0.890 and 1.275 ms for BFS. The fastest peer changed from igraph to NetworKit. On the rewired graph the time ratio is 1.90 against igraph but 1.57 against the fastest peer.
+\par Cuts denotes articulation points. For minimum spanning forests (MSF), igraph returned edge IDs and TG returned endpoints and weights. The ID result saved 5.02 and 4.35 ms. Jobs needing full records must also retrieve the attributes.
+\sourceids{S61, S62}
+\clearpage
+\subsection{How graph structure and run variability affect the gap}
+For each task and graph we selected the peer with the lowest median time and kept that peer fixed across rounds. The left panel divides the two medians. The right divides times within each round and then summarizes the ratios. Values to the right of one favor TG.
+\chart{study_peers}
+\fc{Fastest peer time divided by TG time on two topologies. Both axes use log time ratios. Bars in the right panel span the interquartile range of eleven paired ratios.}
+\par Triangle counts rose from 1,274 to 44,101 at fixed edge count. Enumerating triples in igraph and tallying them per vertex took 4.81 and 35.64 ms. TG returned counts and clustering statistics in 2.85 and 2.76 ms. A direct counting interface avoids constructing and processing a list of triples when only counts are needed.
+\par On the rewired graph TG and SciPy differed by 0.37 ms for SSSP. TG was faster in eight of eleven rounds. With an existing SciPy sparse matrix, conversion could erase that saving for a single query. For forests, igraph was faster in all 22 rounds across both inputs.
+\par Each call was checked against NetworkX outside the timer. We compared distances, core numbers and triangle counts by vertex, partitions by membership, and cuts and bridges as sets. Forests had to use valid edges, be acyclic and match edge count and total weight. All 946 timed calls passed.
+\sourceids{S61, S62\qquad\texttt{cross\_library.json}}
+
+\clearpage
+\subsection{Distance queries on five public networks}
+Each library loads the same sorted CSR in a separate Python process. Google links retain direction. The other four graphs use symmetric adjacency. We removed duplicate arcs and loops. The smallest ID of maximum out-degree is the source. Each operation runs once before three timed calls with CPU thread limits set to one.
+\chart{resources_paths}
+\fc{Full vectors of hop counts and weighted distances. Points and bars show medians and ranges on a log time axis.}
+\begin{results}{Median path time in ms. Bold type marks the row minimum}{llrrrrr}
+Graph & Task & TG & SciPy & NetworKit & igraph & rustworkx\\\midrule
+\resourcepaths
+\end{results}
+\par BFS rows compare hop vectors. SciPy uses unweighted Dijkstra. SSSP uses synthetic costs $w_{uv}=1+((u\oplus v)\bmod 8)$, where $\oplus$ denotes bitwise XOR. The road costs serve as test weights and carry no geographic units.
+\par NetworKit leads both queries on GrQc. For Google, TG saves about 220 ms over SciPy for hops, while SciPy saves about 75 ms for weighted paths. For cost-sensitive routing the SSSP row matters. On Road-CA their weighted times differ by only about 9 ms.
+\sourceids{S63--S67}
+
+\clearpage
+\subsection{Connected components and the value of repeated calls}
+Weak components ignore arc direction. Strong components require mutual reachability. We replaced each label with the smallest vertex ID in its component. All five libraries agreed on every distance and canonical component label.
+\begin{results}{Public input sizes, reachability from the selected source and components}{lrrrrr}
+Dataset & Vertices & Arcs & Reachable & WCC & SCC\\\midrule
+\href{https://snap.stanford.edu/data/ca-GrQc.html}{ca-GrQc}&5,242&28,968&4,158&355&355\\
+\href{https://snap.stanford.edu/data/ego-Facebook.html}{Facebook}&4,039&176,468&4,039&1&1\\
+\href{https://sparse.tamu.edu/DIMACS10/citationCiteseer}{CiteSeer}&268,495&2,313,294&268,495&1&1\\
+\href{https://snap.stanford.edu/data/web-Google.html}{web-Google}&875,713&5,105,039&600,493&2,746&371,764\\
+\href{https://snap.stanford.edu/data/roadNet-CA.html}{roadNet-CA}&1,965,206&5,533,214&1,957,027&2,638&2,638\\
+\end{results}
+\chart{resources_components}
+\fc{Median time after the first call in ms. Shading increases with time relative to the fastest library in each row.}
+\par The Google graph splits into 2,746 weak components but 371,764 strong ones. Grouping by WCC would place many pages that only admit one-way travel in the same set. For symmetric adjacency, both partitions coincide and WCC suffices.
+\par On CiteSeer the first igraph SCC call took 389.06 ms and subsequent calls had an 18.19 ms median. TG took 89.75 and 98.71 ms. For graphs already in memory, first time plus subsequent medians places the crossover at the fifth call.
+\par Dataset names link to Stanford SNAP or SuiteSparse DIMACS10. Removing 12 self-loops left 14,484 undirected edges in GrQc.
+\sourceids{S63--S67}
+
+\clearpage
+\subsection{Eight tasks on collaboration and social graphs}
+We submitted each undirected edge once. Forests use the costs from Section 6.6. Other tasks use unweighted topology. We shuffled the libraries in each of five timed rounds after one warmup. The graphs have similar vertex counts, yet Facebook has about 6.1 times as many edges as GrQc.
+\begingroup\setlength{\tabcolsep}{2.1pt}
+\begin{results}{Median undirected task times in ms. Dashes mark missing trials}{llrrrrrr}
+Graph & Task & TG & igraph & NetworKit & rustworkx & SciPy & NetworkX\\\midrule
+\resourceextra
+\end{results}
+\endgroup
+\par Degree denotes normalized degree centrality and Clustering is the local coefficient per vertex. We checked articulation points, bridges, core numbers and triangle counts exactly. Forests may choose different tied edges, subject to membership, acyclicity, edge count and cost checks.
+\par Let $P$ be the transition matrix with uniform rows for isolates. The PageRank reference uses double precision and $\alpha=0.85$, stopping when the $L_1$ change falls below $10^{-13}$.
+\begin{equation}
+r=\alpha P^\mathsf{T}r+\frac{1-\alpha}{n}\mathbf{1},\qquad e_\infty=\max_i|\widehat r_i-r_i|.
+\end{equation}
+\par For local clustering on Facebook, igraph took 24.15 ms against 33.42 for TG. For per-node triangles, listing and counting triples with igraph cost 1,014 ms. TG returned counts and clustering in 30.62 ms. TG PageRank errors were $1.54\times10^{-9}$ on GrQc and $4.05\times10^{-9}$ on Facebook.
+\sourceids{S63--S64}
+
+\clearpage
+\subsection{Scaling from one million to 100 million arcs}
+We used 50,000, 500,000 and five million vertices with 20 distinct outgoing arcs each. Four strong components contain directed cycles and link only to the next component. Vertex 0 reaches the whole graph. All curves use single-thread CPU settings. Each step increases size tenfold. A ratio $G=T(10m)/T(m)$ above 10 means that time per arc grew.
+\chart{resources_scale}
+\fc{Time by task. Horizontal labels give directed arc counts. Vertical axes show milliseconds on a log scale.}
+\begin{results}{Median time to return the full result in ms}{llrrrrr}
+Arcs & Task & TG & SciPy & NetworKit & igraph & rustworkx\\\midrule
+\resourcescale
+\end{results}
+\par From 10M to 100M, TG hop time rose by a factor of 14.6 and SCC by 24.6. Linear extrapolation would miss about 0.30 and 2.32 seconds respectively. TG leads for hops and SCC at 100M. SciPy leads for weighted paths. For WCC, igraph dropped from 10.80 seconds on first use to 0.41 seconds, the fastest warm median.
+\sourceids{S68--S70}
+
+\clearpage
+\subsection{Loading cost and the number of queries}
+Warm timings apply to a graph already in use. A file-based job also pays for reading and converting the common CSR input ($L$) and the first query ($F$). With subsequent median time $T$, the estimated total for repeating an identical query $q$ times is
+\begin{equation}
+C(q)=L+F+(q-1)T,\qquad q\geq1.
+\end{equation}
+\chart{resources_first}
+\fc{Opening, first hop query including initialization, and warm calls. TG-lazy and SciPy-map use prepared files. TG-GPU builds a host graph before the first query.}
+\begin{results}{Hop queries at 100M. Measured components and estimated totals in seconds}{lrrrrr}
+Library & Load $L$ & First $F$ & Warm $T$ & $C(1)$ & $C(10)$\\\midrule
+\resourcecosts
+\end{results}
+\par Starting from a file, one query takes an estimated 7.56 seconds with SciPy and 15.10 with TG. Once the graph is resident, TG saves about 4.54 seconds for each further query. The estimated cumulative times cross on the third query.
+\par $L$ includes generating weights and building the graph. SciPy uses the CSR arrays and NetworKit accepts COO. For 100M arcs we built one graph per library, adding 10M arcs per batch in igraph and 250,000 in rustworkx. Repeating a fixed source keeps the visited set unchanged. For rotating sources, measure $T$ on the intended source mix.
+\sourceids{S68--S70}
+
+\clearpage
+\subsection{Choosing between rustworkx and TG by task}
+On Facebook, TG returned core numbers sooner in all five rounds. For a minimum-cost forest on the same graph, rustworkx finished first in all five. The figure compares relative time across tasks. The table gives the saving per call in milliseconds.
+\chart{resources_rustworkx}
+\fc{Time ratio of rustworkx to TG. Values left of the dashed line favor rustworkx. Panel a divides medians from separate processes. Panel b shows the median and range of five within-round ratios.}
+\begin{results}{Paired differences in ms. Negative values favor rustworkx}{lrrrrrr}
+&\multicolumn{3}{c}{GrQc}&\multicolumn{3}{c}{Facebook}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+Task & Min & Median & Max & Min & Median & Max\\\midrule
+\resourcerx
+\end{results}
+\par On Facebook, rustworkx saved 15.025 to 17.878 ms per forest and TG saved 16.303 to 22.135 ms per core decomposition. Starting from a TG graph, a conversion costing more than 17.878 ms would erase even the largest observed saving on one forest. The comparison applies directly when both graphs are ready.
+\par Differences for cuts and bridges on GrQc span zero. The faster library changed across rounds. Keeping the graph in its current representation avoids conversion for either query.
+\par In panel a, \texttt{digraph\_bfs\_layers} supplies BFS layers on a rustworkx 0.18.1 PyDiGraph. We time both the traversal and filling the hop vector. Dijkstra reads costs via \texttt{float}. Distance maps and components are aligned by vertex for verification after timing. Panel b uses PyGraph and includes returning forest edges.
+\sourceids{S63--S70}
+
+\clearpage
+\setstretch{1.14}
+\section{Devices and working set residency}
+\subsection{Which tasks benefit from a resident GPU?}
+Only SSSP and Katz on the 100K graph had a time ratio $S=T_{\mathrm{CPU}}/T_{\mathrm{GPU}}$ above one on the Ryzen 7 H 255 and Radeon 780M after warmup.
+\chart[.93]{devices.en}
+\fc{Resident times (A) and time ratios across eight tasks (B). The dashed line marks parity. Each resident group contains five timings.}
+\begingroup\small\setstretch{1.03}
+\tc{Resident and on-demand execution with separate accuracy checks}
+\noindent\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrcl@{}}\toprule
+Task& CPU (ms)& wgpu (ms)& Lazy GPU (ms)& $S$ & GPU check\\\midrule
+BFS & 2.17 & 6.98 & 441.84 & 0.31 & 3,200 matched\\
+SSSP & 44.58 & 30.93 & 576.79 & 1.44 & $3.40\times10^{-7}$\\
+WCC & 1.80 & 7.41 & 127.27 & 0.24 & ARI $=1$\\
+PageRank & 17.69 & 24.94 & 875.86 & 0.71 & $7.85\times10^{-10}$\\
+PPR & 20.79 & 36.34 & 937.02 & 0.57 & $6.18\times10^{-9}$\\
+Eigenvector & 91.63 & 112.54 & 3,265.00 & 0.81 & $1.02\times10^{-7}$\\
+Katz & 34.97 & 27.87 & 3,040.83 & 1.25 & $7.22\times10^{-9}$\\
+HITS & 144.77 & 241.73 & 6,085.90 & 0.60 & Auth. $5.34\times10^{-8}$\\
+\bottomrule\end{tabular*}
+
+\par\smallskip{\footnotesize On-demand wgpu used GraphAr with three timings per case. Separate checks used 3,200 vertices in the first three rows and 2,000 in the other five. The numerical column reports maximum absolute error. Katz used attenuation 0.005 for timing and 0.015 for validation. The HITS hub error was $3.44\times10^{-8}$.}
+\endgroup
+\subsection{Topology caching and iterative state}
+\chart[.93]{cache.en}
+\fc{A compares access orders on a 127-edge path. B shows four PageRank rounds. Points show 31 trials per group and shading indicates density.}
+\par\smallskip The window won sequentially. LRU cut BFS time by 87\% on revisits. PageRank read 68 blocks in each case, yet paging both vectors raised the median and spread.
+
+\clearpage
+\setstretch{1.23}
+\subsection{How residency and topology affect device choice}
+Every line in the left panel moves toward longer on-demand time. Resident GPU Katz saved about 7 ms over CPU. Switching the GPU input to on-demand GraphAr added about three seconds. For repeated work on one graph, improving data reuse offers much more than optimizing those few milliseconds.
+\chart{study_topology}
+\fc{Changing input residency on the same device (left) and changing topology for resident CPU and wgpu PageRank (right). Both axes show logarithmic time.}
+\par The right panel reverses the preferred device. CPU saved 118 ms on a star, GPU saved 89 ms on the sparse bipartite graph. Both contain tens of thousands of vertices. Benchmark hub-heavy and balanced workloads separately before committing the batch to one device.
+\begin{results}{Four-round PageRank latency by state placement in milliseconds}{lrrrr}
+& \multicolumn{2}{c}{Ordered destinations} & \multicolumn{2}{c}{Scattered destinations}\\
+\cmidrule(lr){2-3}\cmidrule(l){4-5}
+State & P50 & P95 & P50 & P95\\\midrule
+Resident & 3.06&4.52&1.90&2.23\\
+Paged scores & 21.55&31.70&14.50&20.80\\
+Paged scores and accumulators & 31.97&63.26&45.32&67.03\\
+\end{results}
+\par The ordering also reverses across the table. Scattered destinations were faster with resident state but 13 ms slower when fully paged. If just one state vector fits, keeping the accumulator resident saved about 31 ms on scattered input.
+\par Across eight topology cases, maximum differences from CPU were $4.77\times10^{-7}$ out of core, $7.45\times10^{-6}$ on GPU and $9.31\times10^{-10}$ on local Flight. Table 7-1 instead compares numerical outputs with double precision.
+\sourceids{S42, S47--S48, S56--S57}
+
+\clearpage
+\subsection{Resident memory and peak working set by library}
+Each input and implementation runs in a fresh process. Let $R_0$ be the working set after imports and $R_1$ the working set after construction and cleanup. With $m$ stored arcs, the increment estimates resident bytes per arc. Windows records the high-water mark across the entire process.
+\begin{equation}
+b_{\rm arc}=(R_1-R_0)/m,\qquad R_{\rm peak}=\max_{t}\mathrm{WorkingSet}(t).
+\end{equation}
+\chart{resources_rss}
+\fc{Left, post-load working set growth per arc. Right, process peak including imports, conversion, queries, Python results and verification.}
+\begin{results}{Peak working set from startup to result verification (MiB)}{lrrrrr}
+Input & TG & SciPy & NetworKit & igraph & rustworkx\\\midrule
+\resourcepeak
+\end{results}
+\par At 100M the post-load increments are close, about 8.61 bytes per arc for TG and 8.21 for SciPy. The peak for SciPy exceeds TG by about 873 MiB over the four tasks. Planning concurrent jobs from CSR bytes alone would miss this gap.
+\par At 100M, rustworkx added 24.83 bytes per arc. Its 3,584 MiB peak occurred during loading. Measuring only queries would underestimate startup capacity. On GrQc, rustworkx peaked at 35.8 MiB versus 60.4 MiB for TG.
+\sourceids{S63--S70}
+
+\clearpage
+\subsection{On-demand access and the cost of reading}
+TG-lazy opens Arrow IPC on demand. SciPy-map maps CSR row pointers, neighbors and weights. Both use prepared files. Resident baselines start from the canonical input. The explicit wgpu path builds a host graph and pays for device preparation on first use.
+\begin{results}{Open and query times in ms with process peaks in MiB}{llrrrrr}
+Arcs & Path & Open & First hops & Warm hops & WCC & Peak\\\midrule
+\resourceroutes
+\end{results}
+\par Resident CPU and GPU processes run multiple tasks in sequence. Mapped and lazy processes run hops and WCC only. Peaks describe these workloads. The data guide lists file preparation separately.
+\par At 10M, opening IPC on demand added about 5 MiB to the TG working set. The first hop query took 159 ms. Subsequent queries took 107 ms, about 42 ms more than resident TG. SciPy peaked near 369 MiB in both modes. Mapping mainly saved startup time on this full traversal.
+\par Each resident path reads the same 400.54 MiB input at 100M. Row pointers and targets use 32-bit integers, with weights generated in the process. All five libraries issued zero additional explicit read or write bytes during the queries, while the host disk counters continued to move.
+\begin{results}{Read counters by phase for resident paths (MiB)}{lrrrr}
+100M & Process load & Process query & Host load & Host query\\\midrule
+\resourceio
+\end{results}
+\par Process counters track read requests. Physical disk counters cover the entire host, including other programs. The file cache stayed enabled. Mapped reads can arrive through page faults even when a process reports few explicit reads.
+\sourceids{S68--S70}
+
+\clearpage
+\subsection{GPU memory and query time}
+On the Radeon 780M we sampled the Windows dedicated and shared GPU memory counters for the worker PID, waiting 50 ms between polls. The horizontal axis starts at the first valid reading and covers transfer, computation and result delivery. We report each counter's sampled maximum separately.
+\chart{resources_gpu}
+\fc{GPU memory traces at two sizes. Shared memory may overlap with process working sets.}
+\begin{results}{GPU memory samples and warm query times (ms)}{lrrrrrr}
+Arcs & Ded. MiB & Shared MiB & SSSP CPU & SSSP GPU & WCC CPU & WCC GPU\\\midrule
+\resourcegpu
+\end{results}
+\par At 10M the highest shared allocation sampled was about 615 MiB, against roughly 6 MiB of dedicated memory. On this integrated GPU, available system memory matters far more than the dedicated counter suggests.
+\par For weighted paths at 10M the GPU saves about 193 ms over TG CPU but takes about 46 ms more than SciPy. TG CPU leads on WCC. For a single hop query the initial GPU call took 2.27 seconds against about 0.22 seconds on resident TG CPU.
+\par The other libraries ran on CPU. GPU counters cover the TG device process and supported wgpu tasks only. Allocations shorter than a polling interval may escape sampling.
+\sourceids{S68--S69}
+
+\clearpage
+\setstretch{1.17}
+\section{Partitioned execution and data exchange}
+\subsection{Who reads each partition?}
+We reused the same pool of Flight workers on one host for PageRank over the 100K GraphAr input. The coordinator either read and sent each partition or supplied its location for workers to read. Both paths used the same graph. Worker decode counters verified direct reads.
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm]
+\foreach \x/\l/\n in {0/A/Coordinator delivery,8.23/B/Shared directory}{
+\begin{scope}[shift={(\x,0)}]
+\node[anchor=west,inner sep=0pt,font=\small\heiti,text=mainblue] at (0,0) {\textbf{\l}\quad \n};
+\node[flowteal,minimum width=2.52cm,minimum height=.72cm] (s) at (1.53,-.82) {GraphAr};
+\node[flowbox,minimum width=2.52cm,minimum height=.72cm] (c) at (5.75,-.82) {Coordinator};
+\foreach \i/\w in {0/1,1/2,2/3}{\node[flowbox,font=\footnotesize,minimum width=1.97cm,minimum height=.65cm] (w\i) at (1.18+2.5*\i,-2.48) {Worker \w};}
+\ifdim\x pt=0pt
+\draw[flowarrow,codeteal,line width=1.1pt] (s)--(c);
+\foreach \i in {0,1,2}{\draw[flowarrow,codeteal,line width=1.10pt](c.south)--(w\i.north);}
+\else
+\foreach \i in {0,1,2}{\draw[flowarrow,codeteal,line width=1.10pt](s.south)--(w\i.north);
+\draw[flowarrow,accentred,densely dashed](c.south)--(w\i.north);}\fi
+\end{scope}}
+\end{tikzpicture}
+\end{center}
+\fc{Delivery to three local workers. Solid lines show data and dashed lines show instructions and metadata. Result transfers and iterative communication are omitted.}
+\subsection{Time and logical payload}
+\chart{exchange.en}
+\fc{Local Flight PageRank. A shows median times. B connects observations within a round. C uses the legend from A and reports the coordinator's logical payload per call.}
+\begingroup\small\setstretch{1.08}
+\tc{Times and data movement by worker count}
+\noindent\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}crrrrrr@{}}\toprule
+&\multicolumn{2}{c}{Median time (ms)}&\multicolumn{2}{c}{Sent (MiB)}&\multicolumn{2}{c}{Direct path}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(l){6-7}
+Workers&Shipped&Direct&Shipped&Direct&Decoded (MiB)&Time decrease\\\midrule
+2 &481.16&283.55&22.034&0.00363&33.57&41.1\%\\
+3 &610.73&245.43&22.326&0.00563&50.35&59.8\%\\
+4 &793.62&262.72&22.571&0.00750&67.14&66.9\%\\
+\bottomrule\end{tabular*}
+
+\par\smallskip{\footnotesize Each path used one warmup and five alternating timed rounds. Decreases use unrounded group medians. Maximum error against resident CPU was $5.82\times10^{-11}$ throughout. Decoded bytes differ from physical reads.}
+\endgroup
+\par\smallskip All five lines slope down. Direct reads saved 54.2\% to 62.0\% per pair at three workers. The coordinator sent just 5.76 KiB, but workers decoded 50.35 MiB. Adding a fourth reader increased decode volume by one third and time rose too. Monitor storage alongside coordinator traffic. Section 2.4 gives the paired sign test.
+
+\clearpage
+\setstretch{1.2}
+\subsection{Local Flight and in-process partitions}
+Figure 8-3 uses coordinator delivery throughout. Read across each row to see what additional workers bought. Going from two to four saved 253 ms on cosine construction but added 247 ms on WCC. With one call to each, the two effects almost cancel.
+\chart{flight}
+\fc{Local construction and analysis medians in milliseconds. Color is relative to the row minimum. A dash denotes an unavailable comparison.}
+\par Four workers beat the local cosine time by 23 ms but still trailed local Jaccard by 14 ms. The right columns show scaling within Flight. Compare with the first column to decide whether to partition. Four workers received 1,144.9 MiB from the coordinator across the suite.
+\begin{results}{In-process PageRank over 12 rounds, one run per configuration}{rrrrr}
+Parts & Time (ms) & Payload (MiB) & Broadcast (MiB) & CSR share (MiB)\\\midrule
+2&50.00&0&4.58&4.39\\
+4&71.36&0&13.73&2.19\\
+8&70.35&0&32.04&1.10\\
+\end{results}
+\par Splitting into eight instead of two cut the estimated CSR share by four at a cost of about 20 ms. The broadcast model assumes $(P-1)\lvert V\rvert\times4\times12$ bytes. The in-process path recorded zero message payload.
+\subsection{Cross-backend correctness and recovery}
+Three-worker BFS distances and core numbers matched all 3,200 entries. WCC gave ARI 1 and SSSP maximum error $3.40\times10^{-7}$. PageRank differed from double precision by at most $5.15\times10^{-10}$ and matched the uninterrupted run after recovery.
+\sourceids{S49--S54}
+
+\clearpage
+\section{Robustness, sensitivity and applications}
+\subsection{Degenerate graphs and invalid inputs}
+All 134 fixed robustness checks passed without a caught panic or a leaked nonfinite result. Six degenerate inputs accounted for 110 checks. Twelve additional input cases included malformed CSV numbers, duplicate edges, loops, nonfinite weights, zero-norm vectors and invalid vertex IDs.
+\begin{results}{Checks on degenerate inputs}{lrrrr}
+Input & Vertices & Entries & Passed & Group time (ms)\\\midrule
+Empty &0&0&18/18&0.25\\
+Isolated vertex &1&0&19/19&11.90\\
+Single loop &1&1&19/19&14.20\\
+All isolated &50,000&0&18/18&67.88\\
+Clique $K_{128}$ &128&16,256&20/20&98.06\\
+Deep chain &200,000&199,999&16/16&297.21\\
+\end{results}
+\par All 16 checks on the 200K chain passed on a 1 MiB stack, the most relevant case for deep dependency graphs. The clique packs 16,256 entries into just 128 vertices and tests dense neighborhoods.
+\subsubsection{Degree distribution and traversal scope}
+\chart{topology_cpu}
+\fc{CPU traversal and connectivity measurements on eight topologies. Size, direction and reachability vary together.}
+The star and archipelago each contain 50K vertices. The archipelago has roughly 14\% fewer adjacency entries, yet BFS took five times as long. Extrapolating the star's per-edge cost would substantially underestimate these requests.
+\par A separate set of 11 Python checks verified typed errors and graph invariants. Nonfinite weights, invalid endpoints, malformed CSR and invalid BFS sources raised \texttt{InvalidArgumentError}. Explicit GPU SCC returned \texttt{BackendUnsupportedError}. A directed chain and outward star each gave 65,536 strong components, while a directed ring gave one.
+\sourceids{S40--S43, \texttt{checks.json}}
+\clearpage
+\subsection{Temporal subgraphs, masks and snapshots}
+Strict ordering dropped 40 equal-time connections and reduced reachability from 91 vertices to 51. Neither rule reversed time. With timestamps rounded to seconds, strict order breaks paths between events in the same second. Retain ties when the query includes same-batch links.
+\chart{study_updates}
+\fc{Direct Roaring mask access versus building a subgraph before PageRank, and snapshot read percentiles under concurrent updates.}
+\begin{results}{Effect of selection on one PageRank call}{rrrrr}
+Selected & Vertices & Mask (ms) & Build and run (ms) & Max. difference\\\midrule
+1\%&500&0.65&0.82&$9.31\times10^{-10}$\\
+5\%&2,500&1.38&3.59&$2.33\times10^{-10}$\\
+20\%&10,000&13.82&5.58&$5.82\times10^{-11}$\\
+50\%&25,000&43.68&14.06&$2.91\times10^{-11}$\\
+\end{results}
+\par At 5\% selection a mask saved 2.21 ms. At half the graph, building first saved 29.62 ms. Maximum differences stayed below $10^{-9}$. Try masking a small one-off query. For broad or repeated selections, compare the cost of building the subgraph once.
+\par Snapshot P99 was 2.2 times the median. With a 4 ms deadline, P95 fit but P99 missed. Six readers completed 227 reads during 8,001 updates in 80 batches, with no reads below the allowed version watermark.
+\subsubsection{Degree penalties in context selection}
+Ordinary two-hop BFS reached 18,217 vertices with 99.9\% hub noise. All five penalties recovered the nine bridge vertices at 40\% hub share. At equal quality, penalty 1.0 took 18 ms against 250 ms at 0.25.
+\sourceids{S36--S39}
+
+\clearpage
+\subsection{Bucketing and edge-weight ablations}
+For 2,048 events in time order, each event connects to at most four immediate successors in its group. We compared all-pairs enumeration with bucketing. Timing includes candidate preparation and CSR assembly. Neighbors and weights were verified row by row.
+\chart{operator_cost}
+\fc{Candidate construction over 31 calls with interquartile ranges. Both paths implement the same output rule.}
+\begin{results}{Grouping distribution and median time}{lrrr}
+Grouping & Edges & All pairs (ms) & Buckets (ms)\\\midrule
+Balanced, 16 groups &8,032&75.52&7.45\\
+Skewed, 16 groups &8,032&84.43&93.18\\
+Single group &8,182&94.68&117.31\\
+\end{results}
+\par Equal edge counts concealed an order-of-magnitude difference in bucketed time. With $n_g$ events per group, at most $\sum_g n_g(n_g-1)/2$ within-group time-ordered pairs are possible. Large groups increase this bound rapidly.
+\chart{mst}
+\fc{Paired median times for Kruskal and Borůvka on resident and on-demand IPC inputs.}
+With 65,536 vertices and 2,097,152 edges, resident Kruskal and Borůvka took 80.28 and 212.80 ms on random weights and 81.76 and 43.30 ms on a light chain. IPC showed the same reversal. The IPC counters recorded one full materialization for Kruskal and none for Borůvka.
+\sourceids{S58, S60}
+
+\clearpage
+\section{Recommendations, limits and reproduction}
+\subsection{Choosing an execution path}
+Fix the output contract and admissible error before comparing devices and storage choices. For a graph opened once and used $k$ times, let $T_{\mathrm{open}}$ be opening time and $T_i$ the time for call $i$. Within one run, record
+\begin{equation}
+T_{\mathrm{total}}(k)=T_{\mathrm{open}}+\sum_{i=1}^{k} T_i.
+\end{equation}
+Weight calls by the actual workload and record opening time, first use and subsequent calls. A one-off job pays the entire setup cost while repeated queries can amortize it.
+\begingroup\small\setstretch{1.18}
+\tc{Decisions to verify on the target workload}
+\noindent\begin{tabularx}{\linewidth}{@{}L{2.85cm}YY@{}}\toprule
+Task & Local observation & Deployment check\\\midrule
+Repeated queries & Deferred reads can offset a faster open. & Time open, first access and later calls separately.\\
+Similarity & High MinHash recall coexisted with many false positives. & Fix precision targets and time candidate verification.\\
+Analytics & GPU won two of eight resident cases. & Fix inputs and stopping conditions. Time initialization separately.\\
+Limited memory & Paging iterative state increased latency. & Separate topology reads, state traffic and peak memory.\\
+Partitions & Direct reads reduced coordinator payload. & Measure NIC traffic, storage load and tail latency.\\
+\bottomrule\end{tabularx}\par\endgroup
+\subsection{Open measurements, source and reproduction}
+The measured revision is \frontrevision. Its package metadata reads 0.5.7. Pin the revision and benchmark drivers. The main series used eight Rayon threads. The BLAS limit was eight in the main comparison and one for the small supplement. Versions included Python 3.11.0, NumPy 2.3.5, SciPy 1.17.1, igraph 1.0.0, rustworkx 0.18.1, petgraph 0.8.3 and NetworkX 3.6.1.
+\par Run the following command at the repository root to regenerate figures and both reports from archived measurements. For new timings see \texttt{docs/benchmarks/0.6.0/README.md}.
+\par\medskip\noindent\hspace{2em}\texttt{python -m benchmarks.figures.preview\_060}\par\medskip
+Experiments S1--S54 use the records under \texttt{study/}. S55--S60 cover six separate experiments. S61 and S62 add the six-library runs with NetworKit 11.3. See \texttt{resources.json} for S63--S70. The main input and run digests are in \texttt{study/manifest.json}. The file \texttt{study/parity.json} covers 17 ERGM and 11 graph algorithm checks.
+\par For repeated analysis on this host, reuse a resident graph first and test GPU for SSSP and Katz. When the graph exceeds memory, measure block revisits before assigning space to topology and iterative state. Cross-host performance and CUDA remain unmeasured.
+\end{document}

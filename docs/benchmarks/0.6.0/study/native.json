@@ -1,0 +1,654 @@
+[
+  {
+    "baseline": "petgraph::dijkstra",
+    "comparable": true,
+    "comparison": {
+      "max_ms": 106.7555,
+      "median_ms": 96.7436,
+      "min_ms": 90.1023,
+      "note": "pg_sssp",
+      "runs": 5,
+      "samples_ms": [
+        101.3952,
+        106.7555,
+        90.1023,
+        91.8213,
+        96.7436
+      ],
+      "warmups": 1
+    },
+    "graph": "BA (100000, 399990)",
+    "operator": "sssp (Dijkstra/Delta)",
+    "tidegraph": {
+      "max_ms": 76.8104,
+      "median_ms": 74.974,
+      "min_ms": 73.1587,
+      "note": "tg_sssp",
+      "runs": 5,
+      "samples_ms": [
+        74.6765,
+        75.7994,
+        74.974,
+        73.1587,
+        76.8104
+      ],
+      "warmups": 1
+    }
+  },
+  {
+    "baseline": "rustworkx::astar",
+    "comparable": true,
+    "comparison": {
+      "max_ms": 65.22999999999999,
+      "median_ms": 59.3696,
+      "min_ms": 57.1865,
+      "note": "rx_astar_ms",
+      "runs": 5,
+      "samples_ms": [
+        65.22999999999999,
+        62.8674,
+        59.3696,
+        58.0538,
+        57.1865
+      ],
+      "warmups": 1
+    },
+    "graph": "BA (100000, 399990)",
+    "operator": "astar (point-to-point)",
+    "tidegraph": {
+      "max_ms": 33.654900000000005,
+      "median_ms": 30.4321,
+      "min_ms": 27.8197,
+      "note": "tg_astar",
+      "runs": 5,
+      "samples_ms": [
+        30.9686,
+        27.8197,
+        30.4321,
+        29.8725,
+        33.654900000000005
+      ],
+      "warmups": 1
+    }
+  },
+  {
+    "baseline": "rustworkx::core_num",
+    "comparable": true,
+    "comparison": {
+      "max_ms": 425.072,
+      "median_ms": 320.8873,
+      "min_ms": 294.2661,
+      "note": "rx_kcore",
+      "runs": 5,
+      "samples_ms": [
+        333.04089999999997,
+        294.2661,
+        314.8363,
+        320.8873,
+        425.072
+      ],
+      "warmups": 1
+    },
+    "graph": "BA (100000, 399990)",
+    "operator": "k_core",
+    "tidegraph": {
+      "max_ms": 21.8724,
+      "median_ms": 21.4204,
+      "min_ms": 20.6869,
+      "note": "tg_kcore",
+      "runs": 5,
+      "samples_ms": [
+        21.4204,
+        20.6869,
+        21.7172,
+        21.8724,
+        21.3358
+      ],
+      "warmups": 1
+    }
+  },
+  {
+    "baseline": "rustworkx::art_pts",
+    "comparable": true,
+    "comparison": {
+      "max_ms": 70.45859999999999,
+      "median_ms": 67.4062,
+      "min_ms": 64.473,
+      "note": "rx_ap",
+      "runs": 5,
+      "samples_ms": [
+        64.473,
+        67.4062,
+        68.55930000000001,
+        64.92190000000001,
+        70.45859999999999
+      ],
+      "warmups": 1
+    },
+    "graph": "BA (100000, 399990)",
+    "operator": "articulation_points",
+    "tidegraph": {
+      "max_ms": 35.5643,
+      "median_ms": 23.6498,
+      "min_ms": 18.689899999999998,
+      "note": "tg_ap",
+      "runs": 5,
+      "samples_ms": [
+        22.2965,
+        18.689899999999998,
+        23.6498,
+        35.5643,
+        34.7712
+      ],
+      "warmups": 1
+    }
+  },
+  {
+    "baseline": "rustworkx::bridges",
+    "comparable": true,
+    "comparison": {
+      "max_ms": 111.74380000000001,
+      "median_ms": 79.8849,
+      "min_ms": 77.74159999999999,
+      "note": "rx_br",
+      "runs": 5,
+      "samples_ms": [
+        77.74159999999999,
+        78.7622,
+        111.74380000000001,
+        104.0769,
+        79.8849
+      ],
+      "warmups": 1
+    },
+    "graph": "BA (100000, 399990)",
+    "operator": "bridges",
+    "tidegraph": {
+      "max_ms": 28.758200000000002,
+      "median_ms": 27.4141,
+      "min_ms": 23.035,
+      "note": "tg_br",
+      "runs": 5,
+      "samples_ms": [
+        27.4141,
+        28.6297,
+        28.758200000000002,
+        25.7773,
+        23.035
+      ],
+      "warmups": 1
+    }
+  },
+  {
+    "baseline": "petgraph::mst",
+    "comparable": true,
+    "comparison": {
+      "max_ms": 154.23839999999998,
+      "median_ms": 134.1928,
+      "min_ms": 122.7556,
+      "note": "pg_mst",
+      "runs": 5,
+      "samples_ms": [
+        154.23839999999998,
+        151.117,
+        122.7556,
+        134.1928,
+        125.3324
+      ],
+      "warmups": 1
+    },
+    "graph": "BA (100000, 399990)",
+    "operator": "mst",
+    "tidegraph": {
+      "max_ms": 124.8177,
+      "median_ms": 101.15780000000001,
+      "min_ms": 95.8552,
+      "note": "tg_mst",
+      "runs": 5,
+      "samples_ms": [
+        95.8552,
+        101.15780000000001,
+        118.0393,
+        124.8177,
+        97.0614
+      ],
+      "warmups": 1
+    }
+  },
+  {
+    "baseline": "rustworkx::color",
+    "comparable": true,
+    "comparison": {
+      "max_ms": 136.7391,
+      "median_ms": 109.63499999999999,
+      "min_ms": 103.8128,
+      "note": "rx_col",
+      "runs": 5,
+      "samples_ms": [
+        109.63499999999999,
+        105.9305,
+        136.7391,
+        112.3411,
+        103.8128
+      ],
+      "warmups": 1
+    },
+    "graph": "BA (100000, 399990)",
+    "operator": "greedy_coloring",
+    "tidegraph": {
+      "max_ms": 33.6771,
+      "median_ms": 25.7854,
+      "min_ms": 23.7244,
+      "note": "tg_col",
+      "runs": 5,
+      "samples_ms": [
+        26.0198,
+        25.7854,
+        23.7244,
+        24.420399999999997,
+        33.6771
+      ],
+      "warmups": 1
+    }
+  },
+  {
+    "baseline": "rustworkx::steiner",
+    "comparable": true,
+    "comparison": {
+      "max_ms": 514.7823000000001,
+      "median_ms": 429.3978,
+      "min_ms": 400.6287,
+      "note": "rx_st",
+      "runs": 5,
+      "samples_ms": [
+        489.15999999999997,
+        514.7823000000001,
+        420.33320000000003,
+        429.3978,
+        400.6287
+      ],
+      "warmups": 1
+    },
+    "graph": "BA (50000, 199990, |T|=8)",
+    "operator": "steiner_tree (|T|=8)",
+    "tidegraph": {
+      "max_ms": 78.11659999999999,
+      "median_ms": 65.3669,
+      "min_ms": 60.172700000000006,
+      "note": "tg_st",
+      "runs": 5,
+      "samples_ms": [
+        65.3669,
+        60.172700000000006,
+        61.303799999999995,
+        78.11659999999999,
+        71.7242
+      ],
+      "warmups": 1
+    }
+  },
+  {
+    "baseline": "petgraph::toposort",
+    "comparable": true,
+    "comparison": {
+      "max_ms": 19.3134,
+      "median_ms": 14.8303,
+      "min_ms": 13.1926,
+      "note": "pg_topo",
+      "runs": 5,
+      "samples_ms": [
+        19.3134,
+        13.8181,
+        14.8303,
+        13.1926,
+        15.1533
+      ],
+      "warmups": 1
+    },
+    "graph": "DAG (100000, 399996)",
+    "operator": "toposort",
+    "tidegraph": {
+      "max_ms": 4.5241999999999996,
+      "median_ms": 3.9041,
+      "min_ms": 3.7582,
+      "note": "tg_topo",
+      "runs": 5,
+      "samples_ms": [
+        3.7582,
+        4.5241999999999996,
+        4.107,
+        3.8513,
+        3.9041
+      ],
+      "warmups": 1
+    }
+  },
+  {
+    "baseline": "rustworkx::cycle",
+    "comparable": true,
+    "comparison": {
+      "max_ms": 17.3386,
+      "median_ms": 15.6769,
+      "min_ms": 14.8717,
+      "note": "rx_cyc",
+      "runs": 5,
+      "samples_ms": [
+        15.8971,
+        15.6769,
+        14.8717,
+        17.3386,
+        14.963799999999999
+      ],
+      "warmups": 1
+    },
+    "graph": "DAG (100000, 399996)",
+    "operator": "find_cycle",
+    "tidegraph": {
+      "max_ms": 5.28,
+      "median_ms": 3.9781,
+      "min_ms": 3.7761,
+      "note": "tg_cyc",
+      "runs": 5,
+      "samples_ms": [
+        3.7761,
+        4.4223,
+        3.9657,
+        5.28,
+        3.9781
+      ],
+      "warmups": 1
+    }
+  },
+  {
+    "baseline": "petgraph::tarjan",
+    "comparable": true,
+    "comparison": {
+      "max_ms": 32.365199999999994,
+      "median_ms": 27.7073,
+      "min_ms": 25.5247,
+      "note": "pg_scc",
+      "runs": 5,
+      "samples_ms": [
+        27.8994,
+        26.3375,
+        32.365199999999994,
+        25.5247,
+        27.7073
+      ],
+      "warmups": 1
+    },
+    "graph": "BA (100000, 399990)",
+    "operator": "scc (Tarjan)",
+    "tidegraph": {
+      "max_ms": 9.2853,
+      "median_ms": 8.193900000000001,
+      "min_ms": 7.3426,
+      "note": "tg_scc",
+      "runs": 5,
+      "samples_ms": [
+        8.193900000000001,
+        7.4505,
+        8.551599999999999,
+        9.2853,
+        7.3426
+      ],
+      "warmups": 1
+    }
+  },
+  {
+    "baseline": "rustworkx::bellman",
+    "comparable": true,
+    "comparison": {
+      "max_ms": 676.2044999999999,
+      "median_ms": 500.46310000000005,
+      "min_ms": 369.7451,
+      "note": "rx_bf",
+      "runs": 5,
+      "samples_ms": [
+        676.2044999999999,
+        500.46310000000005,
+        439.86789999999996,
+        369.7451,
+        541.1346
+      ],
+      "warmups": 1
+    },
+    "graph": "NegDAG (20000, 79996)",
+    "operator": "bellman_ford",
+    "tidegraph": {
+      "max_ms": 120.9945,
+      "median_ms": 110.0833,
+      "min_ms": 109.4124,
+      "note": "tg_bf",
+      "runs": 5,
+      "samples_ms": [
+        110.0833,
+        112.8402,
+        109.4124,
+        109.7882,
+        120.9945
+      ],
+      "warmups": 1
+    }
+  },
+  {
+    "baseline": "rustworkx::brandes",
+    "comparable": true,
+    "comparison": {
+      "max_ms": 190.78990000000002,
+      "median_ms": 167.2138,
+      "min_ms": 151.27530000000002,
+      "note": "rx_bc",
+      "runs": 5,
+      "samples_ms": [
+        190.78990000000002,
+        161.1284,
+        151.27530000000002,
+        183.80079999999998,
+        167.2138
+      ],
+      "warmups": 1
+    },
+    "graph": "BA (2000, 7990)",
+    "operator": "betweenness (exact)",
+    "tidegraph": {
+      "max_ms": 66.916,
+      "median_ms": 57.6045,
+      "min_ms": 56.4922,
+      "note": "tg_bc",
+      "runs": 5,
+      "samples_ms": [
+        66.916,
+        57.6045,
+        56.4922,
+        57.584,
+        59.0238
+      ],
+      "warmups": 1
+    }
+  },
+  {
+    "baseline": "rustworkx::close",
+    "comparable": true,
+    "comparison": {
+      "max_ms": 126.02450000000002,
+      "median_ms": 102.4594,
+      "min_ms": 100.2446,
+      "note": "rx_cc",
+      "runs": 5,
+      "samples_ms": [
+        101.806,
+        100.2446,
+        126.02450000000002,
+        120.1435,
+        102.4594
+      ],
+      "warmups": 1
+    },
+    "graph": "BA (2000, 7990)",
+    "operator": "closeness (exact)",
+    "tidegraph": {
+      "max_ms": 23.5255,
+      "median_ms": 19.8316,
+      "min_ms": 19.577,
+      "note": "tg_cc",
+      "runs": 5,
+      "samples_ms": [
+        19.8316,
+        22.0775,
+        23.5255,
+        19.577,
+        19.6211
+      ],
+      "warmups": 1
+    }
+  },
+  {
+    "baseline": "rustworkx::k_walk*",
+    "comparable": false,
+    "comparison": {
+      "max_ms": 288.8076,
+      "median_ms": 214.01919999999998,
+      "min_ms": 204.4373,
+      "note": "rx_ksp_100k",
+      "runs": 5,
+      "samples_ms": [
+        288.8076,
+        250.3076,
+        214.01919999999998,
+        204.4373,
+        207.6015
+      ],
+      "warmups": 1
+    },
+    "graph": "BA (100000, 399990)",
+    "operator": "k_shortest_paths (K=5)",
+    "tidegraph": {
+      "max_ms": 293.76419999999996,
+      "median_ms": 274.5938,
+      "min_ms": 197.81640000000002,
+      "note": "tg_ksp_100k",
+      "runs": 5,
+      "samples_ms": [
+        293.76419999999996,
+        274.5938,
+        197.81640000000002,
+        260.4955,
+        288.6231
+      ],
+      "warmups": 1
+    }
+  },
+  {
+    "baseline": "petgraph::ford_fulk",
+    "comparable": true,
+    "comparison": {
+      "max_ms": 2714.5016,
+      "median_ms": 2685.8071,
+      "min_ms": 2666.0436,
+      "note": "pg_mf",
+      "runs": 5,
+      "samples_ms": [
+        2690.5813,
+        2670.2864,
+        2666.0436,
+        2714.5016,
+        2685.8071
+      ],
+      "warmups": 1
+    },
+    "graph": "DAG (100000, 399996)",
+    "operator": "max_flow (Dinic+MinCut)",
+    "tidegraph": {
+      "max_ms": 1468.0158999999999,
+      "median_ms": 1446.6316,
+      "min_ms": 1379.0192000000002,
+      "note": "tg_mf",
+      "runs": 5,
+      "samples_ms": [
+        1446.6316,
+        1408.4208,
+        1468.0158999999999,
+        1464.6591,
+        1379.0192000000002
+      ],
+      "warmups": 1
+    }
+  },
+  {
+    "comparable": false,
+    "graph": "BA (100000, 399990)",
+    "operator": "k_truss (edge peeling)",
+    "tidegraph": {
+      "max_ms": 293.8818,
+      "median_ms": 243.57129999999998,
+      "min_ms": 237.2522,
+      "note": "tg_ktruss",
+      "runs": 5,
+      "samples_ms": [
+        243.57129999999998,
+        293.8818,
+        250.8395,
+        237.9376,
+        237.2522
+      ],
+      "warmups": 1
+    }
+  },
+  {
+    "comparable": false,
+    "graph": "BA (100000, 399990)",
+    "operator": "link_prediction (100K)",
+    "tidegraph": {
+      "max_ms": 30.080099999999998,
+      "median_ms": 26.3087,
+      "min_ms": 24.978,
+      "note": "tg_lp",
+      "runs": 5,
+      "samples_ms": [
+        28.7391,
+        30.080099999999998,
+        26.3087,
+        24.978,
+        25.663899999999998
+      ],
+      "warmups": 1
+    }
+  },
+  {
+    "baseline": "rustworkx::blossom",
+    "comparable": true,
+    "comparison": {
+      "max_ms": 20.497600000000002,
+      "median_ms": 15.836300000000001,
+      "min_ms": 14.0331,
+      "note": "rx_mwm",
+      "runs": 5,
+      "samples_ms": [
+        14.0331,
+        15.836300000000001,
+        19.1717,
+        20.497600000000002,
+        14.976700000000001
+      ],
+      "warmups": 1
+    },
+    "graph": "BA (400, 1194)",
+    "operator": "max_weight_matching",
+    "tidegraph": {
+      "max_ms": 197.0866,
+      "median_ms": 123.92110000000001,
+      "min_ms": 108.35690000000001,
+      "note": "tg_mwm",
+      "runs": 5,
+      "samples_ms": [
+        197.0866,
+        123.92110000000001,
+        108.35690000000001,
+        142.3631,
+        113.57169999999999
+      ],
+      "warmups": 1
+    }
+  }
+]
