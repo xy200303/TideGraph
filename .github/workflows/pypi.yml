@@ -135,7 +135,6 @@ jobs:
     needs: preflight
     if: needs.preflight.outputs.should_build == 'true' && vars.MACOS_WHEELS == '1'
     runs-on: macos-15
-    continue-on-error: true
     timeout-minutes: 25
     strategy:
       fail-fast: false
