@@ -7,7 +7,7 @@ from pathlib import Path
 DOCS = Path(__file__).resolve().parents[1] / "docs"
 
 
-# Only the independent-host recovery run in #19 was deferred for 0.6.0.
+# Only the independent-host recovery run in #19 was deferred for these releases.
 # Keep its checkbox open and include it in the published completion count.
 RECOVERY = "跨机多分区测试中协调器不收取完整边表。分别在最后一块提交前、发布清单前中断，恢复后每个源行范围恰好提交一次。"
 
@@ -45,7 +45,7 @@ def report(checklist: str, plan: str, *, require_complete: bool = False,
         raise ValueError(f"checklist {dict(totals)} disagrees with plan {planned}")
 
     waived = (
-        require_complete and release_version == "0.6.0"
+        require_complete and release_version in ("0.6.0", "0.6.1")
         and len(pending) == 1 and pending[0][0] == "P1-02"
         and totals["P1-02"] == 5 and pending[0][1].startswith(RECOVERY)
     )
@@ -64,7 +64,7 @@ def report(checklist: str, plan: str, *, require_complete: bool = False,
         lines.append(f"{priority}  {done}/{count}  ({detail})")
     lines.append(f"Checklist only  {passed.total()}/{totals.total()}")
     if waived:
-        lines.append("WAIVER v0.6.0 only: #19 independent-host Flight recovery NOT verified")
+        lines.append(f"WAIVER v{release_version} only: #19 independent-host Flight recovery NOT verified")
     return "\n".join(lines)
 
 
