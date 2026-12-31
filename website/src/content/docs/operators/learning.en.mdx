@@ -1,0 +1,39 @@
+---
+title: "Prepare training data for PyTorch"
+description: "Keep topology, features and labels aligned when exporting graphs or sampling batches."
+---
+
+## When the graph fits
+
+TG provides topology, sampling and node mappings. With PyTorch and PyTorch Geometric installed, use `g.to_pyg_data(x)` on a resident graph. Each feature row corresponds to a node. The training framework owns model layers, propagation, gradients, optimizers and distributed training.
+
+## Sample a temporal neighborhood
+
+This directed graph has five nodes, including isolated node 4. Gather one hop of incoming neighbors with a cutoff of 20 milliseconds. Install NumPy and PyTorch for this example. Each vertex has two features.
+
+```python
+import numpy as np
+import torch
+import tidegraph as tg
+
+g = tg.import_temporal_edges(
+    [(2, 1, 3., 30), (0, 1, 1., 10), (1, 3, 2., 10)],
+    directed=True, num_nodes=5,
+)
+sampler = g.neighbor_sampler([None], cutoff_ms=20)
+batch = sampler.sample([1, 4, 1])
+ids = np.asarray(batch.node_ids)
+assert ids[np.asarray(batch.seed_positions)].tolist() == [1, 4, 1]
+assert np.asarray(batch.edge_index).tolist() == [[0], [1]]
+
+features = torch.arange(10).reshape(5, 2)
+batch_x = features[torch.tensor(ids.tolist())]
+seed_x = batch_x[torch.tensor(np.asarray(batch.seed_positions).tolist())]
+assert seed_x.tolist() == [[2, 3], [8, 9], [2, 3]]
+```
+
+Only 0 → 1 satisfies both direction and time. Gather feature rows using `node_ids`. Use `seed_positions` to restore predictions in the original order, including repeated seeds.
+
+## Large graphs and training
+
+Use `sampler.batches(seeds, batch_size=...)` with on-demand graphs. Check `batch.matches_graph(g)` and verify the feature and label ID mappings. Leave device memory for model weights and activations. TG workspace limits do not constrain PyTorch allocations.

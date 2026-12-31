@@ -1,79 +1,34 @@
 ---
-title: "3.4 Exponential Random Graph Models (ERGM)"
-description: Native 64B-CSR Exponential Random Graph Model inference (ergm_fit), parallel Goodness-of-Fit diagnostics (ergm_gof), and Tie-No-Tie MCMC simulation (ergm_simulate)—intuition, 15 terms, R statnet cross-reference, 100K-node benchmarks, and 4-language workflows.
+title: "Exponential random graph models"
+description: "Start with a hand-checkable density and interpret model terms, estimation and diagnostics."
 ---
 
-Exponential Random Graph Models (ERGMs) are the standard statistical framework in social network analysis, financial circular-trading detection, organizational science, and causal graph inference. Instead of treating edges as independent coin flips, an ERGM models the entire observed network `y` as a draw from a joint exponential family, estimating the simultaneous contribution of **reciprocity, transitive triadic closure, degree centralization, and vertex homophily** (`theta`, standard errors, Wald `Z`-scores, and two-sided `p`-values).
+## Fit a baseline
 
----
+An exponential random graph model (ERGM) describes the relative probability of networks through selected statistics. With the edge count alone, each eligible pair has the same tie probability.
 
-## 3.4.1 Why Ordinary Logistic Regression Fails on Network Ties
+Four vertices allow six undirected pairs. Four have ties. The baseline probability is 4/6 and the log odds are ln(4/2), about 0.693.
 
-Suppose you want to explain why employees collaborate across teams. Flattening all vertex pairs `(i, j)` into independent rows in an ordinary logistic regression violates the core property of networks: **ties depend endogenously on neighboring ties**.
+```python
+from math import log
+import tidegraph as tg
 
-- **Reciprocity**: In directed messaging or payment graphs, an existing `i -> j` edge sharply raises the odds of the reverse `j -> i` tie (`mutual`).
-- **Triadic closure**: Two vertices sharing multiple common neighbors are far more likely to connect directly (`triangles` or geometrically weighted shared partners `gwesp`).
-- **Preferential attachment**: High-degree hubs attract disproportionate new links (`two_star`, `ostar2`, `istar2`, `gwdegree`).
-
-Ignoring endogenous structure attributes triadic clustering to node covariates, inflating false-positive significance.
-
-An ERGM defines a joint Boltzmann probability distribution over the space of simple graphs `Y` using a vector of sufficient network statistics `g(y)`:
-
-```text
-P_θ(Y = y) = exp(θᵀ g(y)) / κ(θ),    κ(θ) = Σ_(y' ∈ Y) exp(θᵀ g(y'))
+g = tg.import_edges([(0,1,1.), (1,2,1.), (2,0,1.), (2,3,1.)], directed=False)
+fit = g.ergm_fit(["edges"], method="mple", engine="cpu")
+theta = fit.estimates[0].theta
+assert abs(theta - log(2)) < 1e-5
+print(fit.method_used, theta)
 ```
 
-Conditioning on the rest of the graph `Y_-ij = y_-ij`, the log-odds of a single dyad `(i, j)` forming an edge collapses cleanly to the dot product of `θ` and the **change statistic** `Δg(y)_ij`:
+For this independent-dyad model the pseudolikelihood and likelihood coincide. After adding a triangle term, toggling an edge can change conditional probabilities elsewhere. Density alone no longer explains the coefficients.
 
-```text
-ln( P(Y_ij = 1 | Y_-ij = y_-ij) / P(Y_ij = 0 | Y_-ij = y_-ij) ) = θᵀ Δg(y)_ij
-where Δg(y)_ij = g(y⁺_ij) - g(y⁻_ij)
-```
+## Estimation and diagnostics
 
-Each parameter `theta_k` has a direct odds-ratio reading: holding all other statistics constant, a unit increase in term `k` multiplies the odds of tie `(i, j)` forming by **`exp(theta_k)`**. For example, `theta_mutual = +2.10` means a reverse tie multiplies forward tie odds by `exp(2.10) = 8.17×`; `theta_absdiff(wealth) = -0.80` means each unit of wealth gap reduces tie odds by `exp(-0.80) = 0.45×`.
+- `method="mple"` fits the maximum pseudolikelihood. Sampling nonedges reduces work. Record the sampling ratio and seed.
+- `method="mcmc_mle"` uses simulated networks. Inspect differences across chains, effective sample sizes and simulated densities.
+- Compare observed and simulated degrees, triangles and other statistics. If samples collapse to empty or complete networks, revisit terms, inputs and initialization.
 
----
-
-## 3.4.2 Breaking the 100K-Node Memory Wall on 64B Sorted CSR
-
-Traditional R `statnet::ergm` evaluates `Δg(y)_ij` over interpreter edge lists. At `N = 100,000` vertices (`4,999,950,000` undirected dyads), materializing a 5-term `f64` GLM design matrix alone demands **`223.52 GiB` of RAM**, exhausting single-machine memory.
-
-TideGraph implements ERGM natively on 64-byte-aligned sorted CSR arrays in `crates/analytics-cpu/src/ergm.rs`:
-
-1. **Zero-allocation two-pointer CSR intersections**: Change statistics for `Triangles`, `CyclicTriads`, and curved `GWESP` scan contiguous sorted `indices` slices in CPU L1/L2 cache with zero heap allocations inside hot loops.
-2. **Streaming Raftery IPW normal equations**: Large-graph case-control sampling never materializes a multi-million-row `X` matrix. Each Rayon worker accumulates a tiny `p × p` (`<= 2 KB`) Fisher information matrix `Xᵀ W X` and score vector on the stack before a single tree reduction.
-3. **Parallel detailed-balance Tie-No-Tie (`TNT`) MCMC**: `mcmc_mle` and `ergm_simulate` propose existing edges with `50%` probability and non-edges with `50%` probability, accelerating mixing on sparse graphs by orders of magnitude, paired with 5-point thermodynamic path bridge sampling for log-likelihood estimation.
-
-![ERGM f64 ground-truth parity, Raftery case-control convergence, and 100K-node scaling](/benchmarks/figures/fig11_ergm_accuracy_and_scaling.svg)
-
-Measured `--release` results on an `AMD Ryzen 7 H 255` (8C/16T Zen 4, 48 GB DDR5, Windows 11; reproducible via `cargo run --manifest-path benchmarks/Cargo.toml --release --locked --example ergm_eval`):
-
-- **Machine-precision `f64` parity**: On the 16-node Florentine Families network (5-term curved `GWESP + GWDegree + NodeMatch + AbsDiff`) and an 18-node directed multi-motif graph (7-term `Mutual + OTP-GWESP + CyclicTriads`), `exact_mple` matches a brute-force `f64` oracle within **`2.29 × 10⁻¹⁴`** (`0.43 ms`) and **`7.77 × 10⁻¹⁵`** (`1.13 ms`).
-- **Exact `2¹⁰ = 1,024`-graph partition-function verification**: On `N = 5` where `κ(θ)` is summed analytically over all `1,024` graphs, 3,200 TNT draws match exact Boltzmann expectations with `max |Z| = 0.91`; 8-chain `mcmc_mle` matches analytical MLE within `0.0294` (`max |t_ratio| = 0.0550`, bridge log-likelihood error `0.0486` in `37.67 ms`).
-- **100,000-node (`4,999,950,000`-dyad) scaling**: Fitting a 4-term curved ERGM (`edges + gwdegree:0.5 + gwesp:0.5 + nodematch`) on `N = 100,000` (`489,951` undirected edges) with 10:1 Raftery `sampled_mple` finishes in **`1,687.68 ms` (`1.69 s`)** using **`33.64 MB`** peak workspace—**`6,803×` less RAM** than a `223.52 GiB` dense design matrix.
-
----
-
-## 3.4.3 Three Estimation Modes & Anti-Degeneracy Modeling Guide
-
-Because evaluating `κ(θ)` is `#P-hard` on general graphs, TideGraph classifies `ergm_fit` and `ergm_simulate` as **`StatisticalEstimator`** in its 6-tier `OpPrecision` contract. Every call explicitly returns `is_approximate = true` and a human-readable `precision_note` rather than masquerading pseudolikelihood or MCMC estimates as deterministic exact operators.
-
-| Mode (`method_used`) | Trigger | Solver & Standard-Error Mechanism | Recommended Scale & Use Case |
-| --- | --- | --- | --- |
-| **`exact_mple`** | `method="mple", neg_sample_ratio=0` | Evaluates exact `Δg(y)_ij` across `100%` of `D` dyads via `f64` damped Newton-Raphson. Reports inverse-Hessian SEs by default, or parallel vertex-cluster bootstrap SEs when `bootstrap_reps >= 2` | **`N <= 2,000`** exploratory model selection, covariate screening, or exact numerical parity with R `ergm(..., estimate="MPLE")` |
-| **`sampled_mple`** | `method="mple", neg_sample_ratio=m` | For `m > 0`, keep observed edges and sample up to `m × max(edge_count, 16)` non-edges without replacement. Weight each sampled non-edge by the inverse inclusion probability. | If the sample covers every non-edge, the result reports `exact_mple`. |
-| **`mcmc_mle`** | `method="mcmc_mle"` | Warm-starts from MPLE, runs parallel detailed-balance **TNT Markov chains** with Hummel partial-stepping Geyer-Thompson stochastic approximation, asymptotic MCMC Fisher SEs, and 5-point bridge log-likelihood | **`N <= 5,000`** publication-grade maximum likelihood inference on strongly clustered networks. Outputs per-term `mcmc_t_ratio` and `degeneracy_warning` |
-
-### Four Practical Modeling Rules
-
-1. **Use curved `"gwesp:0.5"` and `"gwdegree:0.5"` instead of raw `"triangles"` and `"two_star"`**: Raw triangle and 2-star counts often trigger **phase-transition degeneracy**, collapsing probability mass onto empty or complete graphs. `GWESP` applies geometrically diminishing weights (`decay` typically `0.3 .. 0.8`) to additional shared partners, capturing community closure without MCMC explosion.
-2. **Always include `"edges"` first**: `"edges"` acts as the baseline density intercept. Omitting `"edges"` forces structural or covariate terms to absorb background sparsity.
-3. **Check `mcmc_t_ratio` and `degeneracy_warning`**: After `mcmc_mle`, verify **`abs(mcmc_t_ratio) < 0.15`** across all terms and `degeneracy_warning == false`. If a warning fires, lower the `gwesp` decay (e.g. `0.8 -> 0.4`) or raise `mcmc_burn_in` and `mcmc_samples`.
-4. **Stabilize separated covariates with `l2_penalty`**: When two categories have zero cross-group edges (complete separation), unpenalized likelihood pushes `nodematch` toward infinity; setting `l2_penalty=1e-3` yields finite, well-conditioned estimates.
-
----
-
-## 3.4.4 All 15 Built-In Structural & Covariate Terms
+## All 15 Built-In Structural & Covariate Terms
 
 `terms` accepts concise shorthand strings mixed freely with tagged dictionaries / JSON objects. Non-zero edge weights are treated as binary ties `y_ij = 1` (self-loops are ignored and parallel edges are deduplicated).
 
@@ -100,7 +55,7 @@ Because evaluating `κ(θ)` is `#P-hard` on general graphs, TideGraph classifies
 
 ---
 
-## 3.4.5 Option & Output Field Reference
+## Option & Output Field Reference
 
 ### A. `ergm_fit` Options (`ErgmFitOpts`)
 
@@ -161,149 +116,4 @@ Every `ErgmGofBin` reports `observed`, `sim_mean`, `sim_sd`, the **95% Monte Car
 | `gof(fit)` / `summary(gof(fit))` | `gof = g.ergm_gof(fit, nsim=100)` / `gof.summary_text()` | Parallel multi-core `model`, `degree`, `esp`, and `distance` 95% envelopes & MC `p_value` |
 | `simulate(fit, seed=101)` | `g.ergm_simulate(fit, seed=101)` | Emits a native `Graph` ready for downstream analytics or HTML export |
 
----
-
-## 3.4.6 End-to-End Workflows: Inference, Parallel `ergm_gof` & Remote Flight
-
-<Tabs items={["Python (with One-Line ergm_gof)", "Rust", "Go (Remote Flight + Local)", "C++20"]} groupId="tidegraph-sdk" persist>
-<Tab value="Python (with One-Line ergm_gof)">
-```python
-import tidegraph as tg
-
-# 1. Build the 16-node Florentine Families marriage network with faction node_types
-g = tg.import_typed_edges(
-    [
-        (0, 8, 1.0, 1, 1), (1, 5, 1.0, 1, 2), (1, 6, 1.0, 1, 3), (1, 8, 1.0, 1, 4),
-        (2, 4, 1.0, 1, 5), (2, 8, 1.0, 1, 6), (3, 6, 1.0, 1, 7), (3, 10, 1.0, 1, 8),
-        (3, 14, 1.0, 1, 9), (4, 10, 1.0, 1, 10), (4, 13, 1.0, 1, 11), (6, 7, 1.0, 1, 12),
-        (6, 15, 1.0, 1, 13), (8, 12, 1.0, 1, 14), (8, 13, 1.0, 1, 15), (8, 15, 1.0, 1, 16),
-        (9, 13, 1.0, 1, 17), (10, 14, 1.0, 1, 18), (12, 14, 1.0, 1, 19), (12, 15, 1.0, 1, 20),
-    ],
-    directed=False,
-    num_nodes=16,
-    node_types=[0, 0, 1, 1, 1, 0, 1, 1, 0, 1, 1, 0, 0, 1, 1, 0],
-)
-wealth = [0.10, 0.36, 0.55, 0.44, 0.20, 0.32, 0.08, 0.42, 1.03, 0.48, 0.49, 0.03, 0.27, 0.10, 1.46, 0.48]
-terms = [
-    "edges",
-    "gwesp:0.5",
-    "nodematch",
-    {"term": "absdiff", "name": "wealth", "values": wealth},
-]
-
-# 2. 8-chain TNT MCMC-MLE inference + R-style parameter & MCMC diagnostics table
-fit = g.ergm_fit(terms, method="mcmc_mle", mcmc_chains=8, seed=42)
-print(fit.summary_text())
-
-# 3. One-line parallel Goodness-of-Fit (`gof(fit)` parity across degree, ESP, and geodesic distance)
-gof = g.ergm_gof(fit, nsim=100, seed=101)
-print(gof.summary_text())
-
-# 4. Simulate a synthetic network directly from `fit`
-sim_g = g.ergm_simulate(fit, seed=202)
-print("Simulated undirected edges:", sim_g.num_edges // 2)
-```
-</Tab>
-<Tab value="Rust">
-```rust
-use tidegraph::{self as tg, ErgmFitOpts, ErgmGofOpts, ErgmMethod, ErgmSimulateOpts, ErgmTerm};
-
-fn main() -> tg::Result<()> {
-    let edges = [
-        (0, 1, 1.0, 1, 1), (1, 2, 1.0, 1, 2), (0, 2, 1.0, 1, 3),
-        (2, 3, 1.0, 1, 4),
-        (3, 4, 1.0, 1, 5), (4, 5, 1.0, 1, 6), (3, 5, 1.0, 1, 7),
-    ];
-    let g = tg::import_typed_edges(Some(6), &edges, Some(&[0, 0, 0, 1, 1, 1]), false)?;
-
-    let terms = vec![
-        ErgmTerm::Edges,
-        ErgmTerm::Gwesp { decay: 0.5 },
-        ErgmTerm::NodeMatch { name: Some("faction".into()), values: None },
-    ];
-    let mut opts = ErgmFitOpts::new(terms.clone(), ErgmMethod::Mple);
-    opts.neg_sample_ratio = 0;
-    opts.bootstrap_reps = 100;
-
-    let fit = g.ergm_fit(&opts)?;
-    let theta: Vec<f64> = fit.estimates.iter().map(|e| e.theta).collect();
-
-    // Multi-core Goodness-of-Fit across model terms, degree, ESP, and geodesic distance
-    let gof = g.ergm_gof(&ErgmGofOpts::new(terms.clone(), theta.clone()))?;
-    println!("GOF pass_rate(p>=0.05) = {:.1}%, min_p = {:.4}", gof.pass_rate_05 * 100.0, gof.min_p_value);
-
-    let sim = g.ergm_simulate(&ErgmSimulateOpts::new(terms, theta))?;
-    println!("Simulated undirected edges: {}", sim.num_edges() / 2);
-    Ok(())
-}
-```
-</Tab>
-<Tab value="Go (Remote Flight + Local)">
-```go
-package main
-
-import (
-	"context"
-	"fmt"
-	"log"
-
-	"github.com/xy200303/TideGraph/sdks/go/tidegraph"
-)
-
-func runRemoteERGM(ctx context.Context, client *tidegraph.Client, maskBytes []byte) {
-	terms := []any{"edges", "mutual", "gwesp:0.5", "nodematch"}
-
-	// 1. CGO_ENABLED=0 remote Arrow Flight ERGM inference on a Roaring-masked space
-	res, err := client.ERGMFit(ctx, "acme:org_collab", tidegraph.ERGMFitOptions{
-		Terms:          terms,
-		Method:         "mple",
-		NegSampleRatio: 10,
-	}, maskBytes, "cpu")
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	// 2. Remote multi-core Goodness-of-Fit check (`op="ergm_gof"`) over the same masked subgraph
-	theta := make([]float64, len(res.Estimates))
-	for i, est := range res.Estimates {
-		theta[i] = est.Theta
-	}
-	gof, err := client.ERGMGof(ctx, "acme:org_collab", tidegraph.ERGMGofOptions{
-		Terms: terms,
-		Theta: theta,
-		NSim:  100,
-	}, maskBytes, "cpu")
-	if err != nil {
-		log.Fatal(err)
-	}
-	fmt.Printf("method=%s AIC=%.2f GOF_pass=%.1f%%\n", res.MethodUsed, res.AIC, gof.PassRate05*100)
-}
-```
-</Tab>
-<Tab value="C++20">
-```cpp
-#include <iostream>
-#include <tidegraph/tidegraph.hpp>
-
-void run_ergm_demo(const tidegraph::Graph& g) {
-    // 1. 10:1 Raftery IPW case-control MPLE inference (returns JSON ErgmFitResult)
-    auto fit_json = g.ergm_fit_json(R"({
-      "terms": ["edges", "gwdegree:0.5", "gwesp:0.5", "nodematch"],
-      "method": "mple",
-      "neg_sample_ratio": 10,
-      "seed": 42
-    })");
-    std::cout << fit_json << "\n";
-
-    // 2. Parallel Goodness-of-Fit diagnostics across degree, ESP, and geodesic distance
-    auto gof_json = g.ergm_gof_json(R"({
-      "terms": ["edges", "gwdegree:0.5", "gwesp:0.5", "nodematch"],
-      "theta": [-2.80, -0.35, 0.70, 1.15],
-      "nsim": 100,
-      "seed": 101
-    })");
-    std::cout << gof_json << "\n";
-}
-```
-</Tab>
-</Tabs>
+[SBM for known groups](/en/operators/statistics) · [Model accuracy](/en/evaluation/benchmarks)

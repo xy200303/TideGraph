@@ -1,9 +1,10 @@
 {
-  "title": "7. SDKs & C99 ABI Reference",
-  "defaultOpen": true,
+  "title": "API reference",
+  "defaultOpen": false,
   "collapsible": true,
   "pages": [
     "python",
+    "python-reference",
     "rust",
     "go",
     "cpp",

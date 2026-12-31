@@ -1,0 +1,53 @@
+---
+title: "Migrate from other libraries and the stable release"
+description: "Check distances against NetworkX, rustworkx, igraph and SciPy on the same directed graph."
+---
+
+## Start with one query
+
+Agree on direction, vertex order, isolated vertices and duplicate edges. This example uses a four-vertex chain and counts every edge as one hop. Install `networkx`, `rustworkx`, `igraph`, `scipy` and the [TG 0.6.0](/en/overview/quickstart).
+
+```python
+import igraph as ig
+import networkx as nx
+import rustworkx as rx
+import tidegraph as tg
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import shortest_path
+
+edges = [(0, 1), (1, 2), (2, 3)]
+g = tg.import_edges([(u, v, 1.) for u, v in edges], directed=True, num_nodes=4)
+hops = g.bfs(0, engine="cpu")
+assert hops == [0, 1, 2, 3]
+
+nx_dist = nx.single_source_shortest_path_length(nx.DiGraph(edges), 0)
+assert [nx_dist[i] for i in range(4)] == hops
+
+r = rx.PyDiGraph()
+r.add_nodes_from(range(4))
+r.add_edges_from_no_data(edges)
+dist = {v: d for d, layer in enumerate(rx.digraph_bfs_layers(r, [0])) for v in layer}
+assert [dist[i] for i in range(4)] == hops
+
+i = ig.Graph(n=4, edges=edges, directed=True)
+assert i.distances(source=[0], mode="out")[0] == hops
+
+src, dst = zip(*edges)
+a = csr_matrix(([1.] * len(edges), (src, dst)), shape=(4, 4))
+assert shortest_path(a, indices=0, directed=True, unweighted=True).tolist() == hops
+print(hops)
+```
+
+| Source | Difference | Action |
+|---|---|---|
+| NetworkX | Keys can be strings. Unreachable vertices disappear from distance maps. | Keep a reversible ID map. Compare reachable sets first. |
+| rustworkx | Deletion can leave index gaps. | Remap live indices to a dense range. |
+| igraph | Directed traversal distinguishes incoming and outgoing edges. | Match `mode` and vertex order. |
+| SciPy | Explicit zeros and summed duplicates alter semantics. | Distinguish zero cost from missing edges. Check orientation. |
+
+## Moving from 0.5.7 to 0.6.0
+
+1. Build in a separate environment and record the commit, package path and features. Keep the stable environment for comparison.
+2. Load with `import_*` and choose `mode`. Check a resident CPU run before trying [lazy access](/en/storage/out-of-core). Compare logical edges separately from adjacency entries.
+3. Fix the algorithm, stopping criteria and output format. Compare numerical errors and community membership. Select [distributed execution](/en/cluster/distributed) explicitly.
+4. Measure construction, warm calls, result conversion and peak process memory separately. See the [five-library comparison](/en/evaluation/benchmarks).

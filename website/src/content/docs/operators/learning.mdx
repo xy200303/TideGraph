@@ -1,0 +1,39 @@
+---
+title: "给 PyTorch 准备训练数据"
+description: "从整图导出到按时间采样，保持图、特征和标签对齐。"
+---
+
+## 整图能放入内存时
+
+TG 负责拓扑、采样和节点映射。安装 PyTorch 与 PyTorch Geometric 后，常驻图可以用 `g.to_pyg_data(x)` 转成 PyG 数据对象，特征矩阵每行对应一个节点。模型层、消息传播、梯度、优化器和分布式训练由训练框架管理。
+
+## 按种子节点取一批数据
+
+下面的有向图有 5 个节点，4 是孤立点。以 20 毫秒为时间界限，取一跳入邻居。示例需要 NumPy 和 PyTorch。每个节点有两个特征。
+
+```python
+import numpy as np
+import torch
+import tidegraph as tg
+
+g = tg.import_temporal_edges(
+    [(2, 1, 3., 30), (0, 1, 1., 10), (1, 3, 2., 10)],
+    directed=True, num_nodes=5,
+)
+sampler = g.neighbor_sampler([None], cutoff_ms=20)
+batch = sampler.sample([1, 4, 1])
+ids = np.asarray(batch.node_ids)
+assert ids[np.asarray(batch.seed_positions)].tolist() == [1, 4, 1]
+assert np.asarray(batch.edge_index).tolist() == [[0], [1]]
+
+features = torch.arange(10).reshape(5, 2)
+batch_x = features[torch.tensor(ids.tolist())]
+seed_x = batch_x[torch.tensor(np.asarray(batch.seed_positions).tolist())]
+assert seed_x.tolist() == [[2, 3], [8, 9], [2, 3]]
+```
+
+只有 0 → 1 符合方向与时间约束。按 `node_ids` 取特征，再用 `seed_positions` 把预测还原到输入顺序，保留重复的种子。
+
+## 大图和训练边界
+
+按需图可用 `sampler.batches(seeds, batch_size=...)` 分批取数。训练前核对 `batch.matches_graph(g)`，再核对特征和标签所用的 ID 映射。为模型和激活单独留出显存。TG 的工作区不会限制 PyTorch 的分配器。

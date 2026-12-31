@@ -1,28 +1,20 @@
 ---
-title: "8.2 Plain-Text & AI Index"
-description: Direct Markdown endpoints and structured LLM / coding-agent retrieval indexes for every bilingual page on the TideGraph documentation site.
+title: "Offline docs and search"
+description: "Select a format for browsing, local reading or document retrieval."
 ---
 
-Every Chinese and English page on this site ships with a clean Markdown twin and pre-chunked JSON indexes so CLI tools, local RAG pipelines, and AI coding assistants (Cursor, Claude Code, Codex, Antigravity) can read exact signatures without scraping HTML.
+## Read one page
 
-## 8.2.1 Published Plain-Text & Agent Endpoints
+Append `.md` to a document path for plain text, for example [Quickstart](/en/overview/quickstart.md). English pages use `/en/`. Chinese pages use the root path.
 
-| Endpoint | Best For | Contents |
-| --- | --- | --- |
-| [`/llms.txt`](/llms.txt) | Coding agents & crawlers | Bilingual directory of all 40 pages with direct `.md` links and one-line summaries |
-| [`/llms-small.txt`](/llms-small.txt) | Compact system-prompt context | Single-file cheat sheet covering TideGraph's verb families and fail-fast engine rules |
-| [`/llms-full.txt`](/llms-full.txt) | Offline reading & full-corpus RAG | Every guide, SDK API reference, architecture chapter, and benchmark summary concatenated in clean Markdown |
-| [`/llms-chunks.json`](/llms-chunks.json) | Vector indexing | Pre-split H2/H3 section chunks with `title`, canonical `url`, `lang`, and `text` |
-| [`/SKILL.md`](/SKILL.md) | Agent Skill discovery | Entry specification for coding agents working with TideGraph across Python, Rust, Go, and C++20 |
-| `<any-page-path>.md` | `curl` & scripts | Append `.md` to any documentation URL (e.g. `/en/operators/algorithms.md` or `/en/sdk/python.md`) to fetch its raw Markdown |
+## Index the site
 
-## 8.2.2 Fetch Directly from the Terminal
+| File | Use |
+|---|---|
+| [llms.txt](https://tg.xyun.dev/llms.txt) | Find HTML and Markdown by topic |
+| [llms-small.txt](https://tg.xyun.dev/llms-small.txt) | Compact entry points |
+| [llms-full.txt](https://tg.xyun.dev/llms-full.txt) | Full text for offline reading |
+| [search.json](https://tg.xyun.dev/search.json) | Search by page and section |
+| [llms-chunks.json](https://tg.xyun.dev/llms-chunks.json) | Index chunks with their source URLs |
 
-```bash
-# Compact API cheat sheet
-curl -fsSL https://tg.xyun.dev/llms-small.txt
-
-# Fetch the full Python SDK reference or Technology Stack chapter as raw Markdown
-curl -fsSL https://tg.xyun.dev/en/sdk/python.md
-curl -fsSL https://tg.xyun.dev/en/overview/tech-stack.md
-```
+Check the preview revision and dataset before citing a benchmark. Keep the inputs and setup notes with code examples.

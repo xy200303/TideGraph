@@ -1,5 +1,5 @@
 import type { HeadTag } from 'fumapress'
-import { origin, repo, report, version } from './site'
+import { origin, repo, report, version, measurements, revision } from './site'
 
 const image = origin + '/assets/og-image.png?v=mono'
 
@@ -41,7 +41,7 @@ export function pageMetadata(path: string, locale: string | undefined,
       headline: title, description, url, inLanguage: lang, image,
       about: { '@id': product, name: 'TideGraph' },
       ...(benchmark && {
-        citation: [origin + report, repo + '/tree/main/benchmarks'],
+        citation: [origin + (lang === 'en' ? measurements + '/report.en.pdf' : report), repo + '/tree/' + revision + '/benchmarks'],
       }),
     },
     {

@@ -1,6 +1,6 @@
 {
-  "title": "2. Data Ingestion & Storage",
-  "defaultOpen": true,
+  "title": "Import and storage",
+  "defaultOpen": false,
   "collapsible": true,
   "pages": [
     "loading-graphs",

@@ -1,0 +1,96 @@
+---
+title: "六个应用案例"
+description: "从真实开发问题出发，用小数据检查方向、阈值、分区和时间约束。"
+---
+
+每段都可在[0.6.0 环境](/overview/quickstart)独立运行。先对照断言理解结果，再替换自己的数据。
+
+## 物流线路 · 哪条路最便宜
+
+仓库 0 直达门店 2 只需一段，但费用为 9。经中转站 1 的两段合计只花 5。
+
+```python
+import tidegraph as tg
+
+g = tg.import_edges([(0, 2, 9.), (0, 1, 2.), (1, 2, 3.)], directed=True)
+assert g.bfs(0, engine="cpu")[2] == 1
+assert g.sssp(0, engine="cpu")[2] == 5
+```
+
+一次换乘也会产生固定开销时，应先把它计入成本。[选择路径算法](/operators/algorithms)
+
+## 网络维护 · 哪条连接断开会造成隔离
+
+三个站点形成环，站点 3 只有一个上游。用桥边找出应该优先增建设备的线路。
+
+```python
+import tidegraph as tg
+
+g = tg.import_edges([(0, 1, 1.), (1, 2, 1.), (2, 0, 1.), (2, 3, 1.)],
+                    directed=False)
+assert [sorted(edge) for edge in g.bridges(engine="cpu")] == [[2, 3]]
+```
+
+增加 0 和 3 的连线就能为站点 3 提供第二条路径。[连通性与社区](/operators/communities)
+
+## 商品推荐 · 只给相似的商品连边
+
+两个商品共用两个标签，一共出现三个不同标签。将最低相似度从 0.6 提高到 0.8，观察候选是否保留。
+
+```python
+import tidegraph as tg
+
+f = tg.encode_features_slice(["A", "B", "C"],
+    [["tea", "gift"], ["tea", "gift", "red"], ["milk"]], weighted_idf=False)
+for threshold, expected in [(0.6, True), (0.8, False)]:
+    g = f.build_jaccard(top_k=1, threshold_tau=threshold, engine="cpu")
+    assert g.has_edge(0, 1) == expected
+```
+
+相似度为 2/3。若推荐列表经常为空，先看阈值，再看每行候选数。[用向量建图](/operators/construction)
+
+## 引用排名 · 分区后排名是否一致
+
+边从引用方指向被引用方。把完整分数向量与 CPU 结果比较，再把同一任务交给独立 Worker。
+
+```python
+import tidegraph as tg
+
+g = tg.import_edges([(0,1,1.), (1,2,1.), (2,0,1.), (2,3,1.)], directed=True)
+cluster = tg.register_inproc_cluster(2, name="partitions", worker_engine="cpu")
+reference = g.pagerank(engine="cpu")
+scores = g.pagerank(engine=cluster.name)
+assert len(reference) == len(scores) == 4
+assert max(abs(a-b) for a, b in zip(reference, scores)) < 1e-5
+print(cluster.world_size, [round(x, 3) for x in scores])
+```
+
+[通过 Flight 连接两个 Worker](/cluster/distributed)
+
+## 交易追踪 · 同一毫秒算不算后续交易
+
+```python
+import tidegraph as tg
+
+g = tg.import_temporal_edges([(0, 1, 1., 10), (1, 2, 1., 10)], directed=True)
+for order, expected in [("non_decreasing", [0, 1, 2]), ("strictly_increasing", [0, 1])]:
+    r = g.causal_subgraph([0], order=order, engine="cpu")
+    assert sorted(v.node_id for v in r.nodes) == expected
+```
+
+两笔交易都在第 10 毫秒。若时钟精度不足，可先保留同时发生的候选，再回查流水号。[时间路径和上下文检索](/dynamic/subgraph-rag)
+
+## 组织分析 · 团队间协作有多频繁
+
+两个团队各有两人，跨团队有四种可能的配对。检查其中有记录的比例。
+
+```python
+import tidegraph as tg
+
+g = tg.import_edges([(0, 1, 1.), (2, 3, 1.), (1, 2, 1.)], directed=False)
+fit = g.sbm_fit([0, 0, 1, 1], group_count=2, method="analytic_mle", engine="cpu")
+cross = next(p for p in fit.pairs if p.left != p.right)
+assert cross.observed_edges == 1 and cross.probability == 0.25
+```
+
+每对成员只计一次有无协作。若想衡量交流次数，还要保留原始事件频次。[理解 SBM 分母](/operators/statistics)

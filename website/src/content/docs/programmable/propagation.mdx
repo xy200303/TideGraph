@@ -1,21 +1,33 @@
 ---
-title: "4.2 自定义消息传播"
-description: 基于广义半环消息传递原语（Graph.propagate）编写单通道或多通道迭代图算法，同一份规则横跨内存 CPU、核外磁盘流、物理 GPU 与分布式集群运行。
+title: "逐轮传播消息"
+description: "沿两条有向边传播一个数，分清发送、归约和更新。"
 ---
 
-PageRank 阻尼扩散、故障独立概率传染（Noisy-OR）、带权最短路松弛、多通道信任度传播，本质上遵循同一套同步超步范式：**每轮迭代中，活跃节点沿边向邻居发送消息（`message`），目标节点按半环算子汇总入边消息（`reduce`），再结合自身初始值与上轮状态更新当前状态（`update`），直至全图 `L1` 残差低于 `tol_l1` 收敛。**
+## 两轮后谁收到消息
 
-## 4.2.1 广义半环消息传递模型
+每轮同时读取上一轮的状态。节点 0 保持初始值 1，其他点取传入消息与初始值中的较大者。保存为 Python 文件运行。
 
-`Graph.propagate` 将你编写的消息核与更新核编译为与 `build_edges` 同源的 **Kernel IR**，同一套规则无需重写即可运行在：
-1. **单机多核 CPU 内存轨**（`engine="cpu"` / `"auto"`）；
-2. **核外双缓冲磁盘流**（在 `mode="lazy"` 加载的磁盘图上按块迭代）。
-3. **物理 GPU 计算着色器**（`engine="gpu"`，运行时自动转译为 WGSL 着色器常驻显存迭代）；
-4. **`tidegraphd` 远程服务与多机分布式集群**（支持 Arrow Flight `op="propagate"` 列式流票据）。
+```python
+import tidegraph as tg
 
----
+@tg.message_kernel
+def send(u, v, e):
+    return u.state * e.weight
 
-## 4.2.2 消息核、六种归约器与更新核规范
+@tg.update_kernel
+def update(v, agg, has_msg):
+    return max(v.init, agg) if has_msg else v.init
+
+g = tg.import_edges([(0,1,0.5), (1,2,0.25)], directed=True)
+result = g.propagate([1.,0.,0.], message=send, reduce="sum",
+                     update=update, max_iters=2, engine="cpu")
+assert list(result.states) == [1., 0.5, 0.125]
+print(result.iterations, result.states)
+```
+
+第一轮 1 收到 0.5，第二轮 2 收到 0.5 × 0.25。把 `max_iters` 设为 1 时，最后一站还没有收到消息。多条入边并存时，归约器决定怎样合并消息。
+
+## 消息核、六种归约器与更新核规范
 
 ### 六种内置消息归约器（`reduce`）
 
@@ -38,109 +50,6 @@ PageRank 阻尼扩散、故障独立概率传染（Noisy-OR）、带权最短路
   - `v.state`：上一轮状态；`v.init`：`init_state` 传入的初始种子锚点值；
   - `agg`：本轮入边消息经 `reduce` 汇总后的结果；`has_msg`：本轮是否收到至少一条消息。
 
----
+## 如何选择停止条件
 
-## 4.2.3 四语言多轮传播完整示例
-
-下面以微服务故障独立概率级联传导（`reduce="noisy_or"`，且故障源节点始终保持初始风险 `v.init`）为例展示四种语言调用方式：
-
-<Tabs items={["Python", "Rust", "Go (远程 Flight / 本地)", "C++20"]} groupId="tidegraph-sdk" persist>
-<Tab value="Python">
-```python
-import tidegraph as tg
-
-g = tg.import_edges([(0, 1, 0.8), (1, 2, 0.6), (0, 2, 0.3)], directed=True, num_nodes=3)
-
-@tg.message_kernel
-def risk_msg(u, v, e):
-    return u.state * tg.clamp(e.weight, 0.0, 1.0)
-
-@tg.update_kernel
-def risk_upd(v, agg, has_msg):
-    return max(v.init, agg) if has_msg else v.init
-
-res = g.propagate(
-    init_state=[1.0, 0.0, 0.0],  # 0 号节点发生故障，初始风险 1.0
-    message=risk_msg,
-    reduce="noisy_or",
-    update=risk_upd,
-    direction="out_to_in",
-    max_iters=15,
-    tol_l1=1e-6,
-    engine="auto",
-)
-print(f"迭代 {res.iterations} 轮收敛，各节点故障概率: {res.states}")
-```
-</Tab>
-<Tab value="Rust">
-```rust
-use tidegraph::{
-    self as tg, BinaryOp, Engine, KernelExpr, NodeSide, PropagateDirection, PropagateReduceOp,
-    PropagateSpec,
-};
-
-fn main() -> tg::Result<()> {
-    let g = tg::import_edges(Some(3), &[(0, 1, 0.8), (1, 2, 0.6), (0, 2, 0.3)], true)?;
-
-    let spec = PropagateSpec {
-        channels: 1,
-        init_state: vec![1.0, 0.0, 0.0],
-        direction: PropagateDirection::OutToIn,
-        active_expr: None,
-        ir_version: 1,
-        message_expr: KernelExpr::binary(
-            BinaryOp::Mul,
-            KernelExpr::current_state(NodeSide::U),
-            KernelExpr::EdgeWeight,
-        ),
-        reduce_op: PropagateReduceOp::NoisyOr,
-        update_expr: KernelExpr::binary(BinaryOp::Max, KernelExpr::InitStateV, KernelExpr::Agg),
-        max_iters: 15,
-        tol_l1: 1e-6,
-    };
-    let res = g.propagate_on(&spec, Engine::Auto)?;
-    println!("收敛轮数={}, 状态={:?}", res.iterations, res.states);
-    Ok(())
-}
-```
-</Tab>
-<Tab value="Go (远程 Flight / 本地)">
-```go
-ctx := context.Background()
-specJSON := `{
-  "channels": 1,
-  "init_state": [1.0, 0.0, 0.0],
-  "direction": "out_to_in",
-  "ir_version": 1,
-  "message_expr": {
-    "op": "binary", "func": "mul",
-    "lhs": {"op": "current_state", "side": "u"},
-    "rhs": {"op": "edge_weight"}
-  },
-  "reduce_op": "noisy_or",
-  "update_expr": {
-    "op": "binary", "func": "max",
-    "lhs": {"op": "init_state_v"},
-    "rhs": {"op": "agg"}
-  },
-  "max_iters": 15,
-  "tol_l1": 1e-6
-}`
-
-// CGO_ENABLED=0 远程 Arrow Flight 调用（本地嵌入模式可调 g.PropagateJSON）：
-out, err := client.Propagate(ctx, "demo:cmdb", json.RawMessage(specJSON), tidegraph.FlightPropagateOptions{
-	MaxIters: 15,
-	TolL1:    1e-6,
-})
-if err == nil {
-	fmt.Printf("收敛轮数=%d, 节点状态=%+v\n", out.Iterations, out.Nodes)
-}
-```
-</Tab>
-<Tab value="C++20">
-```cpp
-auto res = g.propagate_json(spec_json, TG_ENGINE_AUTO);
-std::cout << "Iterations=" << res.iterations << ", node[2]=" << res.states[2] << "\n";
-```
-</Tab>
-</Tabs>
+模拟固定传播距离时设置轮数上限。寻找稳定状态时检查 `iterations` 和 `residual_l1`。训练中需要自动微分的传播请交给 [PyTorch](/operators/learning)。

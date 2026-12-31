@@ -1,134 +1,59 @@
 ---
-title: "6.1 GPU 异构加速"
-description: 免手动 .to_gpu() 的显存透明缓存、17 个 GPU 加速算子清单、四级引擎控制优先级与严格的显式 GPU 防静默降级保护。
+title: "CPU、GPU 和显式路由"
+description: "比较一张图在两种设备上的输出，区分驱动、算法支持和传输成本。"
 ---
 
-很多计算库的 GPU 支持容易踩两个坑：要么一装包就强绑庞大的 CUDA 驱动导致普通无卡服务器启动报错；要么当你指定了 `gpu` 却因为驱动没配好悄悄退回 CPU 慢慢跑，让你误以为显卡没效果。
+## 先选设备，还是让 TG 选
 
-TideGraph 的 GPU 设计定下了三条铁规矩：
-1. **无卡机器零驱动报错**：默认 Rust 构建完全不链接显卡库；Python 预编译轮子把显卡探测做成**运行时按需懒加载**，只要不调 GPU，从头到尾不碰显卡驱动。
-2. **不用写 `.to_gpu()` / `.to_cpu()`**：`Graph` 内部自带惰性显存缓存。第一次跑支持显卡的算法时自动上传一次 CSR 拓扑到显存，后面接着跑其他显卡算法**0 字节重复传输**；中间穿插跑一个只支持 CPU 的算法（比如 `louvain`）也能直接读主机内存，不需要手动来回搬数据（显存紧张时可调 `g.clear_gpu_cache()` 手动释放）。
-3. **显式要 GPU 就绝不偷偷退回 CPU**：只有默认 `auto` 模式允许自动挑 CPU。只要你明确指定了 `"gpu"`、`"cuda"` 或 `"wgpu"`，一旦没物理显卡（像 Windows `WARP`、Linux `llvmpipe` 这类用 CPU 假装显卡的软件光栅器会被直接剔除）或者当前算法不支持显卡，**立刻抛出 `BackendUnavailableError` / `BackendUnsupportedError` 报错提醒**。
+| 选择 | 适用情形 | 如何处理失败 |
+|---|---|---|
+| `auto` | 日常本地任务 | 允许回到匹配的 CPU 实现 |
+| `cpu` | 建立对照、无显卡服务 | 保持 CPU 约束 |
+| `gpu` | 要求物理 GPU | 无设备或算子不支持时返回错误 |
+| `cuda` 或 `wgpu` | 固定特定实现做实验 | 检查对应驱动、设备和能力 |
+| 已注册的集群名 | 显式分区执行 | 需先注册并验证 Worker |
 
----
+单次调用优先于 `use_engine` 作用域，其次为 `set_engine`、环境变量和默认值。默认 Rust 构建只需 CPU。要启用设备代码，使用 `gpu` 特性。
 
-## 6.1.1 双轨物理 GPU 架构：NVIDIA、AMD、Intel、Apple M 系全覆盖
+## 哪些算子能在哪运行
 
-开启 `--features gpu`（Python 安装包已默认开启）后，TideGraph 同时支持两条原生显卡轨道：
+下面列出0.6.0 环境中三个后端声明的能力。这里的两个 CPU 分区位于同一进程。Flight 负责传输请求和结果，服务能接收某个请求，还要看执行后端是否支持分区计算。
 
-| 轨道名称 | 传入的 `engine` 值 | 适用显卡 | 特点说明 |
-| --- | --- | --- | --- |
-| **动态 CUDA PTX 轨** | `"cuda"`（或 `"gpu"` 自动优先选） | NVIDIA 独立显卡 | 运行时按需动态加载系统驱动自带的 `nvcuda.dll` / `libcuda.so`，编译机器无需预装庞大的 CUDA Toolkit |
-| **跨厂商 `wgpu` 着色器轨** | `"wgpu"`（或 `"gpu"` 自动匹配） | NVIDIA、AMD、Intel 独显/核显、Apple Silicon（M1~M4） | 基于 **Vulkan / DirectX 12 / Metal** 原生计算着色器，对度数 `>= 64` 的超级大户节点启用 64 线程协作 Workgroup 防线程束卡死，部分核支持按块读取。 |
+| 任务 | 本机 CPU | 物理 wgpu | CPU 两分区 |
+|---|---|---|---|
+| BFS、PageRank、WCC | 支持 | 支持 | 支持 |
+| 度中心度、Leiden | 支持 | 不支持 | 支持 |
+| SCC、MST、SBM | 支持 | 不支持 | 不支持 |
 
----
+可以直接查询当前安装环境。实际执行还要满足图布局和资源条件。
 
-## 6.1.2 全部 17 项支持 GPU 加速的算子清单
-
-| 类别 | 支持物理 GPU 的算子（共 17 项） | 仅在 CPU 上运行的精确结构算子（显式传 `engine="gpu"` 会立即报错） |
-| --- | --- | --- |
-| **特征/向量/自定义建图（4）** | `build_jaccard`（精确 PPJoin GPU 核）、`build_minhash`（64B DOPH 指纹核）、`build_cosine_knn`（支持 `f32` 与 `f16`）、`build_edges`（`@edge_kernel` 运行时编译为 WGSL 着色器） | — |
-| **重要度与消息传播（7）** | `degree_centrality`、`pagerank`、`ppr`、`hits`、`eigenvector_centrality`、`katz_centrality`、`propagate`（自定义多轮消息传播，运行时编译 WGSL） | `implicit_ppr`、`betweenness_centrality`、`closeness_centrality`、`harmonic_centrality` |
-| **路径、连通与社区结构（6）** | `bfs`、`sssp`、`wcc`、`lpa`（标签传播社区）、`k_core`、`triangles` / `clustering_coefficient` | `leiden`、`louvain`、`astar`、`scc`、`toposort`、`mst`、`articulation_points`、`bridges` |
-
----
-
-## 6.1.3 四种语言切换与锁定 CPU / GPU 后端示例
-
-引擎优先级从高到低为：**单次函数传参 > `use_engine` / `with_engine` 局部作用域 > `set_engine` 全局设置 > 环境变量 `TIDEGRAPH_ENGINE` > 默认 `auto`**。
-
-<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
-  <Tab value="Python">
 ```python
 import tidegraph as tg
 
-# 1. 查看当前机器探测到了哪些计算后端
-for b in tg.list_backends():
-    print(f"后端={b.name}, 类型={b.tier}, 是否可用={b.available}, 详情={b.status_detail}")
-
-g = tg.import_csv("edges.csv", directed=False)
-
-# 2. 单次调用指定硬件（比如和同机大模型推理抢显存时，锁死纯 CPU）
-pr_cpu = g.pagerank(alpha=0.85, engine="cpu")
-
-# 3. 代码块作用域内批量锁定硬件
-with tg.use_engine("cpu"):
-    wcc = g.wcc()
-    tris = g.triangles()
-
-# 4. 显式要求物理显卡执行（若当前机器无物理显卡，立刻抛 BackendUnavailableError，绝不假装成功）
-try:
-    pr_gpu = g.pagerank(alpha=0.85, engine="gpu")
-    # 紧接着跑 SSSP 直接命中显存 CSR 缓存，0 字节重复上传！
-    dist_gpu = g.sssp(source=0, engine="gpu")
-    g.clear_gpu_cache()  # 用完可手动回收显存
-except tg.BackendUnavailableError as err:
-    print("当前机器没有可用物理显卡:", err)
+cluster = tg.register_inproc_cluster(2, name="pair", worker_engine="cpu")
+for backend in tg.list_backends():
+    if backend.name in ("cpu", "wgpu", cluster.name):
+        print(backend.name, backend.available, backend.analytics_ops)
 ```
-  </Tab>
-  <Tab value="Rust">
-```rust
-use std::path::Path;
-use tidegraph::{self as tg, Engine, Error};
 
-fn main() -> tg::Result<()> {
-    for info in tg::list_backends() {
-        println!("{} (available={})", info.name, info.available);
-    }
+## 核对物理 GPU 结果
 
-    let g = tg::import_csv(Path::new("edges.csv"), true, b',', false)?;
+这段代码明确要求 wgpu。缺少设备时程序会报错，便于发现环境不匹配。
 
-    // 单步指定 CPU，或在作用域内锁定 CPU
-    let _pr_cpu = g.pagerank_on(0.85, 50, 1e-6, Engine::Cpu)?;
-    let _tris = tg::with_engine(Engine::Cpu, || g.triangles())?;
+```python
+import tidegraph as tg
 
-    // 显式请求物理 GPU（无显卡或未开启 --features gpu 时返回 Error::BackendNotAvailable）
-    match g.pagerank_on(0.85, 50, 1e-6, Engine::Gpu) {
-        Ok(pr) => println!("GPU PageRank[0] = {:.6}", pr.scores[0]),
-        Err(Error::BackendNotAvailable { reason, .. }) => println!("无物理显卡: {reason}"),
-        Err(e) => return Err(e),
-    }
-    Ok(())
-}
+g = tg.import_edges([(0, 1, 1.), (1, 2, 1.)], directed=True)
+cpu = g.bfs(0, engine="cpu")
+gpu = g.bfs(0, engine="wgpu")
+assert cpu == gpu == [0, 1, 2]
+print(gpu)
 ```
-  </Tab>
-  <Tab value="Go">
-```go
-ctx := context.Background()
 
-// 查看已注册后端 JSON
-backendsJSON, _ := tidegraph.ListBackendsJSON()
-fmt.Println(backendsJSON)
+## 怎么读速度差异
 
-// 全局设置或单次方法末尾传入 EngineCPU / EngineGPU / EngineGPUCUDA / EngineGPUWGPU
-_ = tidegraph.SetEngine(tidegraph.EngineAuto)
+首次执行可能要建立设备上下文和上传图。重复调用可复用兼容的缓存。图变化、数据布局变化或缓存被回收时可能需要重新准备。单次查询看总耗时，多轮任务同时比较热调用。
 
-scoresCPU, err := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineCPU)
-scoresGPU, errGPU := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineGPU)
-if errGPU != nil {
-	// 无物理显卡时返回 StatusBackendUnavailable
-	fmt.Println("GPU 不可用:", errGPU)
-}
-_ = scoresCPU
-_ = scoresGPU
-```
-  </Tab>
-  <Tab value="C++20">
-```cpp
-#include <iostream>
-#include <tidegraph/tidegraph.hpp>
+在 Radeon 780M 的千万边实验中，TG 加权最短路热调用约为 CPU 678 ms、wgpu 484 ms。相同规模下 BFS 首次 GPU 调用约 2.27 秒，CPU 约 224 ms。先看任务和调用次数，再决定设备。
 
-std::cout << tidegraph::list_backends_json() << "\n";
-
-auto pr_cpu = g.pagerank(0.85f, 50, 1e-6f, TG_ENGINE_CPU);
-
-try {
-    auto pr_gpu = g.pagerank(0.85f, 50, 1e-6f, TG_ENGINE_GPU);
-} catch (const tidegraph::Error& err) {
-    if (err.status() == TG_STATUS_BACKEND_UNAVAILABLE) {
-        std::cout << "No physical GPU available: " << err.what() << "\n";
-    }
-}
-```
-  </Tab>
-</Tabs>
+[执行计划](/overview/internals) · [实测图表](/evaluation/benchmarks) · [故障排查](/guide/troubleshooting)

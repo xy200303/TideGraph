@@ -1,11 +1,32 @@
 ---
-title: "4.1 Custom Edge Kernels"
-description: Compile custom vertex-pair formulas into cross-hardware Kernel IR (@edge_kernel / build_edges) with five candidate-blocking strategies, or refine existing edges in O(|E|) via map_edges.
+title: "Write a custom edge rule"
+description: "Build a graph from three events and control candidate generation, scoring and retention."
 ---
 
-When domain rules combine tabular columns, dense vectors, sparse tags, and geospatial coordinates—such as connecting two events only within the same city, 5 minutes, and 5 km—TideGraph compiles your scoring function into a portable **Kernel IR** executed in parallel across **multi-core CPU Rayon threads, GPU WGSL compute shaders, and `tidegraphd` clusters**.
+## Link to the next event
 
-## 4.1.1 Five Candidate-Blocking Strategies
+Save this as a Python file. The decorator reads the function source to compile supported expressions into a rule. At times 1, 2 and 4, keep the highest-scoring future event per row.
+
+```python
+import tidegraph as tg
+
+@tg.edge_kernel
+def next_event(u, v):
+    if v.tick <= u.tick:
+        return tg.no_edge()
+    return 0.5 / (v.tick - u.tick)
+
+g = tg.build_edges(next_event, nodes={"tick": [1., 2., 4.]},
+                   top_k=1, direction="forward", engine="cpu")
+assert g.edge_weight(0, 1) == 0.5
+assert g.edge_weight(1, 2) == 0.25
+assert not g.has_edge(0, 2)
+print(g.num_edges)
+```
+
+From the first event, gaps of 1 and 3 score 0.5 and about 0.167. Top-K removes the second candidate. `no_edge()` excludes simultaneous and earlier events before that step.
+
+## Five Candidate-Blocking Strategies
 
 Pass `blocking=` to `build_edges` to prune meaningless pairs before scoring:
 
@@ -17,161 +38,8 @@ Pass `blocking=` to `build_edges` to prune meaningless pairs before scoring:
 | `tg.block_lsh(num_tables=4, bits_per_table=8)` | `CandidateBlocking::SimHashLsh { ... }` | **Multi-table SimHash LSH**: pairs high-dimensional vectors colliding in angular hash buckets |
 | `tg.block_all_pairs()` | `CandidateBlocking::AllPairs` | **Tiled all-pairs**: evaluates all `N × (N - 1)` pairs in L2-resident tiles with in-place Top-K min-heaps |
 
----
+## Bound the candidate set
 
-## 4.1.2 Kernel Intrinsics & Multi-Language Examples
+Start with all pairs on a sample. Apply buckets or a time window and check which edges disappear. Use `Graph.map_edges` to refine existing edges. Prepare external lookups and file data as input columns before a kernel runs.
 
-Inside `def rule(u, v):` decorated with `@tg.edge_kernel`:
-- **Vertex columns**: `u.city`, `v.ts_ms`, or `u["price"]` from `nodes=` (dict, Arrow, Polars, or Pandas);
-- **Vector, set & geospatial intrinsics**: `tg.cosine`, `tg.dot`, `tg.l2`, `tg.l1`, `tg.rbf`, `u.vec[0]`, `tg.jaccard`, `tg.overlap`, `tg.dice`, `tg.tversky`, `tg.shared_features`, and `tg.haversine(u, v, lat_col="lat", lon_col="lon")`;
-- **Math & branching**: `abs`, `sqrt`, `exp`, `log`, `log1p`, `sin`, `cos`, `tanh`, `floor`, `ceil`, `min`, `max`, `tg.sigmoid`, `tg.relu`, `tg.clamp(x, lo, hi)`, and `if / else`;
-- **Return contract**: `tg.no_edge()` (or `None`) skips the pair; returning a float or `tg.edge(weight, attr1=...)` emits the edge and attaches computed `f32` Arrow `edge_properties`.
-
-<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
-<Tab value="Python">
-```python
-import tidegraph as tg
-
-events = {
-    "event_id": ["e0", "e1", "e2", "e3"],
-    "city": [1, 1, 1, 2],
-    "ts_ms": [1000.0, 1120.0, 9000.0, 1050.0],
-    "lat": [31.2304, 31.2350, 31.2400, 39.9042],
-    "lon": [121.4737, 121.4780, 121.4800, 116.4074],
-}
-embeddings = [
-    [0.9, 0.1, 0.0, 0.0],
-    [0.85, 0.15, 0.0, 0.0],
-    [0.1, 0.9, 0.0, 0.0],
-    [0.9, 0.1, 0.0, 0.0],
-]
-
-@tg.edge_kernel
-def connect_events(u, v):
-    dt = abs(u.ts_ms - v.ts_ms)
-    km = tg.haversine(u, v, lat_col="lat", lon_col="lon")
-    sim = tg.cosine(u, v)
-    if dt <= 500.0 and km <= 5.0 and sim >= 0.5:
-        score = sim / (1.0 + dt * 0.001)
-        return tg.edge(score, distance_km=km, time_gap=dt)
-    return tg.no_edge()
-
-g = tg.build_edges(
-    connect_events,
-    nodes=events,
-    node_name_col="event_id",
-    vectors=embeddings,
-    blocking=tg.block_bucket("city"),
-    top_k=16,
-    direction="forward",
-    engine="auto",
-)
-print("Edges:", g.num_edges, "Edge properties:", g.edge_properties().column_names)
-```
-</Tab>
-<Tab value="Rust">
-```rust
-use tidegraph::{
-    self as tg, BinaryOp, CandidateBlocking, EdgeDirectionMode, EdgeKernelSpec, Engine, KernelExpr,
-    NodeFeatureTable, NodeSide,
-};
-
-fn main() -> tg::Result<()> {
-    let mut nodes = NodeFeatureTable::new(4);
-    nodes.insert_numeric_column("city", vec![1.0, 1.0, 1.0, 2.0])?;
-    nodes.insert_numeric_column("ts_ms", vec![1000.0, 1120.0, 9000.0, 1050.0])?;
-
-    let dt = KernelExpr::unary(
-        tg::UnaryOp::Abs,
-        KernelExpr::binary(
-            BinaryOp::Sub,
-            KernelExpr::node_attr(NodeSide::U, "ts_ms"),
-            KernelExpr::node_attr(NodeSide::V, "ts_ms"),
-        ),
-    );
-    let weight = KernelExpr::binary(
-        BinaryOp::Div,
-        KernelExpr::constant(1.0),
-        KernelExpr::binary(
-            BinaryOp::Add,
-            KernelExpr::constant(1.0),
-            KernelExpr::binary(BinaryOp::Mul, dt.clone(), KernelExpr::constant(0.001)),
-        ),
-    );
-    let spec = EdgeKernelSpec::new(weight)
-        .with_blocking(CandidateBlocking::BucketBy { col: "city".into() })
-        .with_where(KernelExpr::binary(BinaryOp::Le, dt, KernelExpr::constant(500.0)))
-        .with_direction(EdgeDirectionMode::Forward)
-        .with_top_k(16);
-
-    let g = tg::build_from_kernel_on(&nodes, &spec, Engine::Auto)?;
-    println!("Constructed edges: {}", g.num_edges());
-    Ok(())
-}
-```
-</Tab>
-<Tab value="Go">
-```go
-ctx := context.Background()
-nodesJSON := `{"num_nodes":3,"i64_cols":[["city",[1,1,2]],["ts_ms",[1000,1120,1050]]]}`
-specJSON := `{
-  "blocking": {"kind": "bucket_by", "col": "city"},
-  "where_expr": {
-    "op": "binary", "func": "le",
-    "lhs": {"op": "unary", "func": "abs", "arg": {
-      "op": "binary", "func": "sub",
-      "lhs": {"op": "node_attr", "side": "u", "col": "ts_ms"},
-      "rhs": {"op": "node_attr", "side": "v", "col": "ts_ms"}
-    }},
-    "rhs": {"op": "const", "val": 500.0}
-  },
-  "ir_version": 1,
-  "weight_expr": {"op": "const", "val": 1.0},
-  "direction": "forward",
-  "top_k": 16,
-  "threshold_tau": 0.0
-}`
-
-opts := tidegraph.RuleBuildOptions{Engine: tidegraph.EngineAuto}
-g, err := tidegraph.BuildFromKernelJSON(ctx, nodesJSON, specJSON, opts)
-if err != nil {
-	log.Fatal(err)
-}
-defer g.Close()
-```
-</Tab>
-<Tab value="C++20">
-```cpp
-TgGraph* raw = nullptr;
-tidegraph::check_status(tg_build_edges_json(
-    nodes_json.c_str(),
-    spec_json.c_str(),
-    TG_ENGINE_AUTO,
-    nullptr, nullptr,
-    &raw
-));
-tidegraph::Graph g(raw);
-```
-</Tab>
-</Tabs>
-
-For a disk-backed graph, pass a new output path as `out_dir` and optionally a separate `work_dir` for checkpoints. Go uses `RuleBuildOptions.OutDir` and `WorkDir`. C and C++ take the two paths after the engine. CPU builds stream directed Top-K rows using all pairs, buckets, or windows. Input columns and the bucket or window index remain resident.
-
----
-
-## 4.1.3 Two-Stage O(|E|) Edge Refinement (`Graph.map_edges`)
-
-After building a candidate graph via `build_cosine_knn` or `import_csv`, call `g.map_edges(rule)` to filter, re-weight, or Top-K prune **only the existing `|E|` edges** in linear `O(|E|)` time:
-
-```python
-import tidegraph as tg
-
-g = tg.import_edges([(0, 1, 0.8), (0, 2, 0.2), (1, 2, 0.9)], directed=True, num_nodes=3)
-
-@tg.edge_kernel
-def refine(u, v, e):
-    return tg.edge(e.weight * 2.0) if e.weight >= 0.5 else tg.no_edge()
-
-clean_g = g.map_edges(refine, top_k=8)
-print("Refined edges:", clean_g.num_edges)
-```
+[Propagate messages](/en/programmable/propagation) · [Native extensions](/en/developers/extend)

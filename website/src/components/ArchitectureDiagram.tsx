@@ -3,19 +3,20 @@ import { asMarkdown, md } from 'fumapress/markdown'
 export function ArchitectureDiagram({ lang }: { lang: 'zh' | 'en' }) {
   const en = lang === 'en'
   const t = (zh: string, enText: string) => (en ? enText : zh)
-  const title = t('分层架构与单向依赖边界', 'Layered architecture and one-way dependency flow')
+  const title = t('图计算的执行路径', 'Graph execution paths')
   const sdks = t('多语言接入层', 'Language SDKs')
-  const runtime = t('双态 Graph 与路由层', 'Dual-state Graph & Router')
+  const runtime = t('图句柄、执行计划和任务工作区', 'Graph, execution plan and task workspace')
   const cpuTrack = t('纯 CPU 计算轨（默认）', 'CPU Track (Default)')
   const gpuTrack = t('物理 GPU 计算轨（可选）', 'GPU Track (Optional)')
   const distTrack = t('轻量分布式轨', 'Distributed Mesh')
-  const storage = t('零拷贝内存与分块存储', 'Zero-Copy CSR & Chunked Disk')
+  const storage = t('统一存储与数据交换', 'Unified storage and exchange')
 
   const paths = [
-    [sdks, 'tg-ffi / PyO3', t('141 个 C99 接口与 Arrow 零拷贝移交', '141 C99 symbols + Arrow C Data handoff')],
-    [runtime, cpuTrack, t('SIMD 交集剪枝、35 种原生 CSR 图算法、核外双缓冲流', 'SIMD pruning, 35 native CSR operators, <1 MB out-of-core streaming')],
+    [sdks, 'tg-ffi / PyO3', t('C ABI 与 Arrow 所有权移交', 'C ABI and Arrow C Data ownership')],
+    [runtime, cpuTrack, t('构图、图分析和统计求解按需申请状态', 'Construction, analytics and statistics request state as needed')],
     [runtime, gpuTrack, t('wgpu (Vulkan/DX12/Metal) 与动态 CUDA PTX', 'wgpu shaders & dynamic CUDA PTX (fail-fast)')],
     [runtime, distTrack, t('单端口 tidegraphd Arrow Flight 网格与 GraphScope 桥接', 'Single-port tidegraphd Arrow Flight mesh & GraphScope')],
+    [runtime, 'PyTorch', t('TG 采样与 ID 对齐，训练框架负责前向和反向传播', 'TG handles sampling and ID alignment. PyTorch runs forward and backward passes.')],
     ['tg-core', storage, t('64B 对齐 CSR、CSV 分桶、GraphAr Parquet 与 Arrow IPC', '64B-aligned CSR, CSV bucketing, GraphAr & Arrow IPC')],
   ]
   if (asMarkdown()) {
@@ -43,7 +44,7 @@ export function ArchitectureDiagram({ lang }: { lang: 'zh' | 'en' }) {
         <g className="tg-core">
           <path d="M360 78V114" />
         </g>
-        {block(86, 118, 548, runtime, 'tg-runtime · InMemory CSR + <1 MB DiskScanned · BackendRegistry')}
+        {block(86, 118, 548, runtime, 'tg-runtime · Graph · BackendRegistry · Workspace')}
         <g className="tg-compute">
           <path d="M210 188V226" />
           <path d="M360 188V226" />
@@ -51,22 +52,22 @@ export function ArchitectureDiagram({ lang }: { lang: 'zh' | 'en' }) {
           <rect x="16" y="230" width="218" height="86" rx="12" />
           <text x="125" y="259" className="tg-node">{cpuTrack}</text>
           <text x="125" y="283">tg-kernels-cpu</text>
-          <text x="125" y="303">tg-analytics-cpu</text>
+          <text x="125" y="303">Analytics · Statistics</text>
 
           <rect x="251" y="230" width="218" height="86" rx="12" />
           <text x="360" y="259" className="tg-node">{gpuTrack}</text>
           <text x="360" y="283">wgpu WGSL · CUDA PTX</text>
-          <text x="360" y="303">17 GPU Operators</text>
+          <text x="360" y="303">tg-analytics-gpu</text>
 
           <rect x="486" y="230" width="218" height="86" rx="12" />
           <text x="595" y="259" className="tg-node">{distTrack}</text>
           <text x="595" y="283">tidegraphd (gRPC + Flight)</text>
-          <text x="595" y="303">GraphScope Bridge</text>
+          <text x="595" y="303">Worker CPU / GPU</text>
         </g>
         <g className="tg-core">
           <path d="M360 316V342" />
         </g>
-        {block(46, 344, 628, storage, 'tg-core · 64B Arrow CSR · CSV External Sort · Apache GraphAr · Arrow IPC mmap')}
+        {block(46, 344, 628, storage, 'tg-core · CSR / CSC · Arrow IPC · GraphAr · Arrow Flight')}
       </svg>
       <ol>
         {paths.map(([from, to, label], i) => (

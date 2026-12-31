@@ -1,6 +1,6 @@
 {
-  "title": "4. Programmable & Implicit Graphs",
-  "defaultOpen": true,
+  "title": "Custom computation",
+  "defaultOpen": false,
   "collapsible": true,
   "pages": [
     "programmable",

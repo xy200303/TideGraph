@@ -1,0 +1,290 @@
+---
+title: "Python signature index"
+description: "Find parameter names, defaults, return types and methods on common objects."
+---
+
+This index follows the [Python SDK](/en/sdk/python) convention of `import tidegraph as tg`. Use keywords after an asterisk. Quotes in annotations denote types. Names without parentheses are properties. Optional backends require the corresponding build features.
+
+## tidegraph
+- `tg.block_all_pairs() -> 'dict[str, Any]'`
+- `tg.block_bucket(col: 'str') -> 'dict[str, Any]'`
+- `tg.block_lsh(num_tables: 'int' = 4, bits_per_table: 'int' = 8, seed: 'int' = 5871781006564002453) -> 'dict[str, Any]'`
+- `tg.block_shared_features(min_shared: 'int' = 1) -> 'dict[str, Any]'`
+- `tg.block_window(col: 'str', window: 'float', *, forward_only: 'bool' = True) -> 'dict[str, Any]'`
+- `tg.build_edges(kernel: 'CompiledEdgeKernel | Callable[..., Any] | Mapping[str, Any] | str', *, nodes: 'Any' = None, node_name_col: 'str | None' = None, vectors: 'VectorSet | Any' = None, vector_dim: 'int | None' = None, sparse_features: 'FeatureSet | None' = None, num_nodes: 'int | None' = None, top_k: 'int' = 32, threshold_tau: 'float' = 0.0, direction: 'EdgeDirection' = 'forward', blocking: 'str | Mapping[str, Any]' = 'all_pairs', tile_nodes: 'int' = 2048, engine: 'EngineName | None' = None, out_dir: 'str | os.PathLike[str] | None' = None, work_dir: 'str | os.PathLike[str] | None' = None) -> 'Graph'`
+- `tg.clamp(val: 'float', lo: 'float', hi: 'float') -> 'float'`
+- `tg.compact_to_ipc(graph: 'Graph', ipc_path: 'str') -> 'None'`
+- `tg.connect_cluster(peers: 'Sequence[str]', *, name: 'str' = 'distributed', token: 'str | None' = None, checkpoint_dir: 'str | None' = None, checkpoint_interval: 'int' = 10, shared_root: 'str | None' = None) -> 'ClusterHandle'`
+- `tg.cosine(u: 'Any', v: 'Any') -> 'float'`
+- `tg.current_engine() -> 'str'`
+- `tg.decode_roaring(roaring_bytes: 'bytes') -> 'list[int]'`
+- `tg.dice(u: 'Any', v: 'Any') -> 'float'`
+- `tg.dot(u: 'Any', v: 'Any') -> 'float'`
+- `tg.edge(weight: 'float', **attrs: 'float') -> 'float'`
+- `tg.edge_kernel(fn: 'Callable[..., Any]') -> 'CompiledEdgeKernel'`
+- `tg.encode_features_slice(node_names: 'list[str]', feature_sets: 'list[list[str]]', weighted_idf: 'bool' = True) -> 'FeatureSet'`
+- `tg.encode_roaring(nodes: 'Sequence[int]') -> 'bytes'`
+- `tg.export_csv(graph: 'Graph', csv_path: 'str', max_edges: 'int' = 1000) -> 'None'`
+- `tg.export_graphar(graph: 'Graph', root_dir: 'str', chunk_nodes: 'int' = 250000) -> 'None'`
+- `tg.export_html(graph: 'Graph', html_path: 'str', *, title: 'str' = 'TideGraph Network Explorer', coords: 'tuple[Sequence[float], Sequence[float]] | None' = None, communities: 'Sequence[int] | None' = None, node_scores: 'Sequence[float] | None' = None, max_nodes: 'int' = 100000, max_edges: 'int' = 500000, dark_mode: 'bool' = True, open_browser: 'bool' = False) -> 'str'`
+- `tg.export_ipc(graph: 'Graph', ipc_path: 'str') -> 'None'`
+- `tg.export_node_labels_pg(graph: 'Graph', dsn: 'str', table: 'str', labels: 'Sequence[int]') -> 'int'`
+- `tg.export_node_scores_pg(graph: 'Graph', dsn: 'str', table: 'str', scores: 'Sequence[float]') -> 'int'`
+- `tg.export_pg(graph: 'Graph', dsn: 'str', table: 'str') -> 'int'`
+- `tg.has_object_store_backend() -> 'bool'`
+- `tg.has_postgres_backend() -> 'bool'`
+- `tg.has_redb_backend() -> 'bool'`
+- `tg.haversine(u: 'Any', v: 'Any', lat_col: 'str' = 'lat', lon_col: 'str' = 'lon') -> 'float'`
+- `tg.import_arrow(data: 'Any', src_col: 'str' = 'src', dst_col: 'str' = 'dst', weight_col: 'str | None' = None, timestamp_col: 'str | None' = None, directed: 'bool' = True, num_nodes: 'int | None' = None, retain_extra_properties: 'bool' = True, *, edge_type_col: 'str | None' = None, edge_seq_id_col: 'str | None' = None, chunk_nodes: 'int' = 250000, cache_dir: 'str | None' = None, host_limit_bytes: 'int | None' = None, scratch_limit_bytes: 'int | None' = None, cancellation: 'CancellationToken | None' = None, mode: "Literal['auto', 'full', 'lazy']" = 'auto') -> 'Graph'`
+- `tg.import_csr(num_nodes: 'int', indptr: 'list[int]', indices: 'list[int]', weights: 'list[float]') -> 'Graph'`
+- `tg.import_csv(csv_path: 'str', has_header: 'bool' = True, delimiter: 'str' = ',', directed: 'bool' = False, src_col: 'str | None' = None, dst_col: 'str | None' = None, weight_col: 'str | None' = None, nodes_csv: 'str | None' = None, node_col: 'str | None' = None, nodes_has_header: 'bool' = True, timestamp_col: 'str | None' = None, *, mode: "Literal['auto', 'full', 'lazy']" = 'auto', chunk_nodes: 'int' = 250000, cache_dir: 'str | None' = None, host_limit_bytes: 'int | None' = None, scratch_limit_bytes: 'int | None' = None, cancellation: 'CancellationToken | None' = None) -> 'Graph'`
+- `tg.import_edges(edges: 'list[tuple[int, int, float]]', directed: 'bool' = False, num_nodes: 'int | None' = None) -> 'Graph'`
+- `tg.import_edges_bytes(src: 'bytes', dst: 'bytes', weights: 'bytes | None' = None, directed: 'bool' = False, num_nodes: 'int | None' = None) -> 'Graph'`
+- `tg.import_graphar(root_dir: 'str', *, mode: "Literal['auto', 'full', 'lazy']" = 'auto', host_limit_bytes: 'int | None' = None) -> 'Graph'`
+- `tg.import_graphar_uri(uri: 'str') -> 'Graph'`
+- `tg.import_ipc(ipc_path: 'str', *, mode: "Literal['auto', 'full', 'lazy']" = 'auto', chunk_nodes: 'int' = 250000, host_limit_bytes: 'int | None' = None) -> 'Graph'`
+- `tg.import_pg(dsn: 'str', query: 'str', *, mode: "Literal['auto', 'full', 'lazy']" = 'auto', directed: 'bool' = True, direct_node_ids: 'bool' = False, num_nodes_hint: 'int | None' = None, nodes_query: 'str | None' = None, chunk_nodes: 'int' = 65536, cache_dir: 'str | None' = None, host_limit_bytes: 'int | None' = None, scratch_limit_bytes: 'int | None' = None, cancellation: 'CancellationToken | None' = None) -> 'Graph'`
+- `tg.import_temporal_edges(edges: 'list[tuple[int, int, float, int]]', directed: 'bool' = False, num_nodes: 'int | None' = None) -> 'Graph'`
+- `tg.import_typed_edges(edges: 'list[tuple[int, int, float, int, int]]', directed: 'bool' = False, num_nodes: 'int | None' = None, node_types: 'list[int] | None' = None) -> 'Graph'`
+- `tg.jaccard(u: 'Any', v: 'Any') -> 'float'`
+- `tg.l1(u: 'Any', v: 'Any') -> 'float'`
+- `tg.l2(u: 'Any', v: 'Any') -> 'float'`
+- `tg.list_backends() -> 'list[BackendStatus]'`
+- `tg.load_features_csv(csv_path: 'str', has_header: 'bool' = True, delimiter: 'str' = ',', item_sep: 'str' = '|', weighted_idf: 'bool' = True, node_col: 'str | None' = None, features_col: 'str | None' = None, *, mode: "Literal['auto', 'full', 'lazy']" = 'auto', tile_nodes: 'int' = 250000, cache_dir: 'str | None' = None, host_limit_bytes: 'int | None' = None) -> 'FeatureSet'`
+- `tg.load_features_parquet(parquet_path: 'str', node_col: 'str | None' = None, features_col: 'str | None' = None, weighted_idf: 'bool' = True, *, mode: "Literal['auto', 'full', 'lazy']" = 'auto', tile_nodes: 'int' = 250000, cache_dir: 'str | None' = None, host_limit_bytes: 'int | None' = None) -> 'FeatureSet'`
+- `tg.load_vectors(flat_data: 'Sequence[float] | bytes', dim: 'int', node_names: 'list[str] | None' = None) -> 'VectorSet'`
+- `tg.load_vectors_pg(dsn: 'str', query: 'str') -> 'VectorSet'`
+- `tg.message_kernel(fn: 'Callable[..., Any]') -> 'CompiledScalarKernel'`
+- `tg.no_edge() -> 'None'`
+- `tg.overlap(u: 'Any', v: 'Any') -> 'float'`
+- `tg.preflight_arrow(data: 'Any', src_col: 'str' = 'src', dst_col: 'str' = 'dst', weight_col: 'str | None' = None, timestamp_col: 'str | None' = None, directed: 'bool' = True, num_nodes: 'int | None' = None, retain_extra_properties: 'bool' = True, *, edge_type_col: 'str | None' = None, edge_seq_id_col: 'str | None' = None, chunk_nodes: 'int' = 250000, cache_dir: 'str | None' = None, host_limit_bytes: 'int | None' = None, scratch_limit_bytes: 'int | None' = None, cancellation: 'CancellationToken | None' = None, target_op: "Literal['mst', 'bfs_batches', 'wcc_batches', 'pagerank_batches'] | None" = None, algorithm: "Literal['kruskal', 'boruvka'] | None" = None) -> 'dict[str, Any]'`
+- `tg.preflight_import(path: 'str', *, format: "Literal['csv', 'graphar', 'ipc']" = 'csv', has_header: 'bool' = True, delimiter: 'str' = ',', directed: 'bool' = False, src_col: 'str | None' = None, dst_col: 'str | None' = None, weight_col: 'str | None' = None, nodes_csv: 'str | None' = None, node_col: 'str | None' = None, nodes_has_header: 'bool' = True, timestamp_col: 'str | None' = None, chunk_nodes: 'int | None' = None, cache_dir: 'str | None' = None, host_limit_bytes: 'int | None' = None, scratch_limit_bytes: 'int | None' = None, probe: "Literal['metadata', 'sample', 'complete']" = 'sample', max_probe_bytes: 'int' = 4194304, max_probe_rows: 'int' = 100000, max_record_bytes: 'int' = 1048576, timeout_ms: 'int' = 2000, target_op: "Literal['mst', 'bfs_batches', 'wcc_batches', 'pagerank_batches'] | None" = None, algorithm: "Literal['kruskal', 'boruvka'] | None" = None) -> 'dict[str, Any]'`
+- `tg.preflight_pg(dsn: 'str', query: 'str', *, directed: 'bool' = True, direct_node_ids: 'bool' = False, num_nodes_hint: 'int | None' = None, nodes_query: 'str | None' = None, chunk_nodes: 'int' = 65536, cache_dir: 'str | None' = None, host_limit_bytes: 'int | None' = None, scratch_limit_bytes: 'int | None' = None, explain_timeout_ms: 'int | None' = None, target_op: "Literal['mst', 'bfs_batches', 'wcc_batches', 'pagerank_batches'] | None" = None, algorithm: "Literal['kruskal', 'boruvka'] | None" = None) -> 'dict[str, Any]'`
+- `tg.random_rbf_map(out_dim: 'int' = 64, gamma: 'float' = 0.5, seed: 'int' = 11400714819323198485) -> 'dict[str, Any]'`
+- `tg.rbf(u: 'Any', v: 'Any', gamma: 'float' = 1.0) -> 'float'`
+- `tg.register_backend(name: 'str', handler: 'Any', *, supported_ops: 'Sequence[str] | None' = None, tier: 'str' = 'distributed', replace: 'BackendRegistration | None' = None) -> 'BackendRegistration'`
+- `tg.register_inproc_cluster(world_size: 'int' = 4, *, name: 'str' = 'distributed', worker_engine: 'EngineName' = 'cpu') -> 'ClusterHandle'`
+- `tg.relu(x: 'float') -> 'float'`
+- `tg.reset_engine() -> 'None'`
+- `tg.retire_training(root: 'str | Path', checkpoint: 'str', *, cancellation: 'CancellationToken | None' = None) -> 'None'`
+- `tg.serve_worker(listen_addr: 'str' = '0.0.0.0:7687', *, engine: 'EngineName' = 'auto', token: 'str | None' = None) -> 'None'`
+- `tg.set_engine(engine: 'EngineName') -> 'None'`
+- `tg.shared_features(u: 'Any', v: 'Any') -> 'float'`
+- `tg.sigmoid(x: 'float') -> 'float'`
+- `tg.start_worker(listen_addr: 'str' = '127.0.0.1:0', *, engine: 'EngineName' = 'auto', token: 'str | None' = None, shared_root: 'str | None' = None, output_root: 'str | None' = None, scratch_dir: 'str | None' = None) -> 'WorkerServer'`
+- `tg.tversky(u: 'Any', v: 'Any', alpha: 'float' = 0.5, beta: 'float' = 0.5) -> 'float'`
+- `tg.unregister_backend(owner: 'BackendRegistration') -> 'bool'`
+- `tg.update_kernel(fn: 'Callable[..., Any]') -> 'CompiledScalarKernel'`
+- `tg.use_engine(engine: 'EngineName') -> 'Generator[None, None, None]'`
+
+## Graph
+- `add_edges(edges: 'list[tuple[int, int, float]]') -> 'None'`
+- `add_temporal_edges(edges: 'list[tuple[int, int, float, int]]') -> 'None'`
+- `add_typed_edges(edges: 'Sequence[tuple[int, int, float, int, int]]') -> 'None'`
+- `articulation_points(engine: 'EngineName | None' = None) -> 'list[int]'`
+- `astar(source: 'int', target: 'int', engine: 'EngineName | None' = None) -> 'tuple[float, list[int]] | None'`
+- `average_degree`
+- `bellman_ford(source: 'int', engine: 'EngineName | None' = None) -> 'BellmanFordOutput'`
+- `betweenness_centrality(k_samples: 'int | None' = None, normalized: 'bool' = True, engine: 'EngineName | None' = None) -> 'list[float]'`
+- `bfs(source: 'int', engine: 'EngineName | None' = None) -> 'list[int]'`
+- `bfs_batches(source: 'int', visit: 'Callable[[int, list[int]], object]', *, engine: 'EngineName | None' = None, host_limit_bytes: 'int | None' = None, scratch_limit_bytes: 'int | None' = None, scratch_dir: 'str | Path | None' = None, chunk_cache_limit_bytes: 'int | None' = None, cancellation: 'CancellationToken | None' = None) -> 'dict[str, Any]'`
+- `bfs_roaring(source: 'int', roaring_bytes: 'bytes') -> 'list[int]'`
+- `bridges(engine: 'EngineName | None' = None) -> 'list[tuple[int, int]]'`
+- `causal_subgraph(seeds: 'Sequence[tuple[int, int | None] | int]', *, max_hops: 'int' = 4, max_nodes: 'int' = 64, max_edges: 'int' = 192, order: "Literal['non_decreasing', 'strictly_increasing']" = 'non_decreasing', time_window_ms: 'tuple[int, int] | None' = None, max_hop_lag_ms: 'int | None' = None, node_type_mask: 'int' = 0, edge_type_mask: 'int' = 0, roaring_mask: 'bytes | None' = None, engine: 'EngineName | None' = None) -> 'CausalSubgraphOutput'`
+- `clear_gpu_cache() -> 'None'`
+- `closeness_centrality(k_samples: 'int | None' = None, engine: 'EngineName | None' = None) -> 'list[float]'`
+- `clustering_coefficient(engine: 'EngineName | None' = None) -> 'list[float]'`
+- `compact() -> 'None'`
+- `compact_disk(ipc_path: 'str', *, cancellation: 'CancellationToken | None' = None) -> 'None'`
+- `compact_to_ipc(ipc_path: 'str') -> 'None'`
+- `context_subgraph(anchors: 'Sequence[tuple[int, float] | int]', *, alpha: 'float' = 0.85, eps: 'float' = 0.0001, degree_penalty: 'float' = 0.5, reverse_weight_scale: 'float' = 0.7, max_nodes: 'int' = 48, max_edges: 'int' = 128, max_hops: 'int' = 3, bridge_anchors: 'bool' = True, node_type_mask: 'int' = 0, edge_type_mask: 'int' = 0, roaring_mask: 'bytes | None' = None, time_half_life_ms: 'int | None' = None, reference_ts_ms: 'int | None' = None, time_window_ms: 'tuple[int, int] | None' = None, causal_order: "Literal['none', 'non_decreasing', 'strictly_increasing']" = 'none', max_hop_lag_ms: 'int | None' = None, engine: 'EngineName | None' = None) -> 'ContextSubgraphOutput'`
+- `csr_arrays() -> 'tuple[list[int], list[int], list[float]]'`
+- `csr_buffers() -> 'tuple[bytes, bytes, bytes]'`
+- `csr_views() -> 'tuple[BufferView, BufferView, BufferView]'`
+- `degree(node_id: 'int') -> 'int'`
+- `degree_centrality(weighted: 'bool' = False, engine: 'EngineName | None' = None) -> 'list[float]'`
+- `degree_histogram() -> 'list[int]'`
+- `degrees() -> 'list[int]'`
+- `density`
+- `edge_index_view() -> 'BufferView'`
+- `edge_properties() -> 'ArrowRecordBatchView | None'`
+- `edge_timestamp_ms(src: 'int', dst: 'int') -> 'int | None'`
+- `edge_weight(src: 'int', dst: 'int') -> 'float | None'`
+- `eigenvector_centrality(max_iters: 'int' = 100, tol: 'float' = 1e-06, engine: 'EngineName | None' = None) -> 'list[float]'`
+- `ergm_fit(terms: 'Sequence[str | Mapping[str, Any]]', *, method: "Literal['mple', 'mcmc_mle']", neg_sample_ratio: 'int' = 0, bootstrap_reps: 'int' = 0, max_iters: 'int' = 50, tol: 'float' = 1e-07, l2_penalty: 'float' = 0.0, mcmc_phases: 'int' = 6, mcmc_burn_in: 'int' = 20000, mcmc_samples: 'int' = 2048, mcmc_interval: 'int' = 64, mcmc_chains: 'int' = 8, seed: 'int' = 42, engine: 'EngineName | None' = None) -> 'ErgmFitOutput'`
+- `ergm_gof(terms: 'ErgmFitOutput | Sequence[str | Mapping[str, Any]]', theta: 'Sequence[float] | None' = None, *, nsim: 'int' = 100, burn_in: 'int' = 20000, interval: 'int' = 512, mcmc_chains: 'int' = 8, max_degree_bin: 'int' = 16, max_esp_bin: 'int' = 12, max_distance_bin: 'int' = 10, include_distance: 'bool' = True, distance_pivots: 'int' = 0, start_from_observed: 'bool' = False, seed: 'int' = 42, engine: 'EngineName | None' = None) -> 'ErgmGofOutput'`
+- `ergm_simulate(terms: 'ErgmFitOutput | Sequence[str | Mapping[str, Any]]', theta: 'Sequence[float] | None' = None, *, burn_in: 'int' = 25000, start_from_observed: 'bool' = False, seed: 'int' = 42, engine: 'EngineName | None' = None) -> 'Graph'`
+- `explain_bfs_batches(source: 'int', *, engine: 'EngineName | None' = None, host_limit_bytes: 'int | None' = None, scratch_limit_bytes: 'int | None' = None, scratch_dir: 'str | Path | None' = None, chunk_cache_limit_bytes: 'int | None' = None) -> 'dict[str, Any]'`
+- `explain_mst(*, algorithm: "Literal['boruvka', 'kruskal'] | None" = None, engine: 'EngineName | None' = None) -> 'dict[str, Any]'`
+- `explain_pagerank_batches(*, alpha: 'float' = 0.85, max_iters: 'int' = 50, tol_l1: 'float' = 1e-06, engine: 'EngineName | None' = None, host_limit_bytes: 'int | None' = None, scratch_limit_bytes: 'int | None' = None, scratch_dir: 'str | Path | None' = None, chunk_cache_limit_bytes: 'int | None' = None) -> 'dict[str, Any]'`
+- `explain_wcc_batches(*, engine: 'EngineName | None' = None, host_limit_bytes: 'int | None' = None, scratch_limit_bytes: 'int | None' = None, scratch_dir: 'str | Path | None' = None) -> 'dict[str, Any]'`
+- `export_csv(csv_path: 'str', max_edges: 'int' = 1000) -> 'None'`
+- `export_graphar(root_dir: 'str', chunk_nodes: 'int' = 250000) -> 'None'`
+- `export_html(html_path: 'str', *, title: 'str' = 'TideGraph Network Explorer', coords: 'tuple[Sequence[float], Sequence[float]] | None' = None, communities: 'Sequence[int] | None' = None, node_scores: 'Sequence[float] | None' = None, max_nodes: 'int' = 100000, max_edges: 'int' = 500000, dark_mode: 'bool' = True, open_browser: 'bool' = False) -> 'str'`
+- `export_ipc(ipc_path: 'str') -> 'None'`
+- `export_node_labels_pg(dsn: 'str', table: 'str', labels: 'Sequence[int]') -> 'int'`
+- `export_node_scores_pg(dsn: 'str', table: 'str', scores: 'Sequence[float]') -> 'int'`
+- `export_pg(dsn: 'str', table: 'str') -> 'int'`
+- `filter_edges(min_weight: 'float') -> 'Graph'`
+- `filter_nodes_roaring(roaring_bytes: 'bytes') -> 'Graph'`
+- `filter_time_window(min_ts_ms: 'int', max_ts_ms: 'int') -> 'Graph'`
+- `find_cycle(source: 'int | None' = None, engine: 'EngineName | None' = None) -> 'list[int] | None'`
+- `greedy_coloring(engine: 'EngineName | None' = None) -> 'ColoringOutput'`
+- `harmonic_centrality(k_samples: 'int | None' = None, engine: 'EngineName | None' = None) -> 'list[float]'`
+- `has_edge(src: 'int', dst: 'int') -> 'bool'`
+- `has_timestamps`
+- `hits(max_iters: 'int' = 100, tol: 'float' = 1e-06, engine: 'EngineName | None' = None) -> 'tuple[list[float], list[float]]'`
+- `host_memory_usage() -> 'dict[str, int]'`
+- `in_degree(node_id: 'int') -> 'int'`
+- `induced_subgraph(nodes: 'list[int]') -> 'Graph'`
+- `is_directed`
+- `is_disk_scanned`
+- `is_empty`
+- `k_core(engine: 'EngineName | None' = None) -> 'list[int]'`
+- `k_shortest_paths(source: 'int', target: 'int', k: 'int' = 5, engine: 'EngineName | None' = None) -> 'list[tuple[float, list[int]]]'`
+- `k_truss(engine: 'EngineName | None' = None) -> 'KTrussOutput'`
+- `katz_centrality(alpha: 'float' = 0.1, beta: 'float' = 1.0, max_iters: 'int' = 100, tol: 'float' = 1e-06, engine: 'EngineName | None' = None) -> 'list[float]'`
+- `layout_forceatlas2(iterations: 'int' = 120, communities: 'Sequence[int] | None' = None) -> 'tuple[list[float], list[float]]'`
+- `leiden(resolution: 'float' = 1.0, objective: "Literal['modularity', 'cpm']" = 'modularity', engine: 'EngineName | None' = None) -> 'tuple[list[int], float]'`
+- `leiden_roaring(roaring_bytes: 'bytes', resolution: 'float' = 1.0) -> 'tuple[list[int], float]'`
+- `link_prediction(pairs: 'Sequence[tuple[int, int]]', metric: 'LinkPredictionMetricName' = 'adamic_adar', engine: 'EngineName | None' = None) -> 'list[float]'`
+- `logical_num_edges`
+- `louvain(resolution: 'float' = 1.0, engine: 'EngineName | None' = None) -> 'tuple[list[int], float]'`
+- `lpa(max_iters: 'int' = 30, engine: 'EngineName | None' = None) -> 'tuple[list[int], int]'`
+- `map_edges(kernel: 'CompiledEdgeKernel | Callable[..., Any] | Mapping[str, Any] | str', *, nodes: 'Any' = None, node_name_col: 'str | None' = None, vectors: 'VectorSet | Any' = None, vector_dim: 'int | None' = None, sparse_features: 'FeatureSet | None' = None, top_k: 'int' = 0, threshold_tau: 'float' = -3.402823e+38, direction: 'EdgeDirection' = 'forward', engine: 'EngineName | None' = None) -> 'Graph'`
+- `max_degree`
+- `max_flow(source: 'int', sink: 'int', engine: 'EngineName | None' = None) -> 'MaxFlowOutput'`
+- `max_weight_matching(max_cardinality: 'bool' = False, engine: 'EngineName | None' = None) -> 'MatchingOutput'`
+- `mst(*, algorithm: "Literal['boruvka', 'kruskal'] | None" = None, engine: 'EngineName | None' = None) -> 'list[tuple[int, int, float]]'`
+- `mst_with_report(*, algorithm: "Literal['boruvka', 'kruskal'] | None" = None, engine: 'EngineName | None' = None) -> 'tuple[list[tuple[int, int, float]], dict[str, Any]]'`
+- `neighbor_sampler(fanouts: 'Sequence[int | None]', *, direction: "Literal['in', 'out']" = 'in', replacement: 'bool' = False, cutoff_ms: 'int | None' = None, random_seed: 'int' = 0, max_bytes: 'int | None' = None, cancellation: 'CancellationToken | None' = None) -> 'NeighborSampler'`
+- `neighbors(node_id: 'int') -> 'tuple[list[int], list[float]]'`
+- `node_names() -> 'list[str] | None'`
+- `node_properties() -> 'ArrowRecordBatchView | None'`
+- `node_type(node_id: 'int') -> 'int'`
+- `num_edges`
+- `num_nodes`
+- `num_self_loops`
+- `out_degree(node_id: 'int') -> 'int'`
+- `pagerank(alpha: 'float' = 0.85, max_iters: 'int' = 50, tol_l1: 'float' = 1e-06, engine: 'EngineName | None' = None) -> 'list[float]'`
+- `pagerank_batches(visit: 'Callable[[int, list[float]], object]', *, alpha: 'float' = 0.85, max_iters: 'int' = 50, tol_l1: 'float' = 1e-06, engine: 'EngineName | None' = None, host_limit_bytes: 'int | None' = None, scratch_limit_bytes: 'int | None' = None, scratch_dir: 'str | Path | None' = None, chunk_cache_limit_bytes: 'int | None' = None, cancellation: 'CancellationToken | None' = None) -> 'dict[str, Any]'`
+- `pagerank_roaring(roaring_bytes: 'bytes', alpha: 'float' = 0.85, max_iters: 'int' = 50, tol_l1: 'float' = 1e-06) -> 'list[float]'`
+- `pagerank_view(alpha: 'float' = 0.85, max_iters: 'int' = 50, tol_l1: 'float' = 1e-06, engine: 'EngineName | None' = None) -> 'BufferView'`
+- `pending_delta_edges`
+- `ppr(seeds: 'list[int]', alpha: 'float' = 0.85, max_iters: 'int' = 50, tol_l1: 'float' = 1e-06, engine: 'EngineName | None' = None) -> 'list[float]'`
+- `ppr_roaring(seeds: 'Sequence[int]', roaring_bytes: 'bytes', alpha: 'float' = 0.85, max_iters: 'int' = 50, tol_l1: 'float' = 1e-06) -> 'list[float]'`
+- `ppr_view(seeds: 'list[int]', alpha: 'float' = 0.85, max_iters: 'int' = 50, tol_l1: 'float' = 1e-06, engine: 'EngineName | None' = None) -> 'BufferView'`
+- `propagate(init_state: 'Sequence[float] | Any', *, message: 'CompiledScalarKernel | Callable[..., Any] | Mapping[str, Any]', reduce: 'ReduceKind' = 'sum', update: 'CompiledScalarKernel | Callable[..., Any] | Mapping[str, Any] | None' = None, active: 'CompiledScalarKernel | Callable[..., Any] | Mapping[str, Any] | None' = None, direction: 'PropagateDir' = 'out_to_in', channels: 'int | None' = None, nodes: 'Any' = None, node_name_col: 'str | None' = None, vectors: 'VectorSet | Any' = None, vector_dim: 'int | None' = None, sparse_features: 'FeatureSet | None' = None, max_iters: 'int' = 30, tol_l1: 'float' = 1e-06, engine: 'EngineName | None' = None) -> 'PropagateOutput'`
+- `remove_edges(pairs: 'list[tuple[int, int]]') -> 'None'`
+- `remove_edges_by_id(ids: 'list[tuple[int, int, int]]') -> 'None'`
+- `restore_training(root: 'str | Path', checkpoint: 'str', *, model_checkpoint: 'int', cancellation: 'CancellationToken | None' = None) -> 'TrainingSnapshot'`
+- `sbm_fit(labels: 'Sequence[int]', *, group_count: 'int', method: "Literal['analytic_mle']", engine: 'EngineName | None' = None, cancellation: 'CancellationToken | None' = None) -> 'SbmFitOutput'`
+- `scc(engine: 'EngineName | None' = None) -> 'list[int]'`
+- `set_auto_compact_threshold(threshold_edges: 'int') -> 'None'`
+- `set_edge_properties(data: 'Any | None') -> 'None'`
+- `set_node_properties(data: 'Any | None') -> 'None'`
+- `set_node_types(updates: 'Sequence[tuple[int, int]]') -> 'None'`
+- `sssp(source: 'int', delta: 'float' = 0.5, engine: 'EngineName | None' = None) -> 'list[float]'`
+- `steiner_tree(terminals: 'Sequence[int]', engine: 'EngineName | None' = None) -> 'list[tuple[int, int, float]]'`
+- `subgraph(seeds: 'list[int]', hops: 'int' = 1) -> 'Graph'`
+- `subgraph_roaring(seeds: 'Sequence[int]', roaring_bytes: 'bytes', hops: 'int' = 1) -> 'Graph'`
+- `timestamps_view() -> 'BufferView | None'`
+- `to_cosmograph(*, coords: 'tuple[Sequence[float], Sequence[float]] | None' = None, communities: 'Sequence[int] | None' = None, node_scores: 'Sequence[float] | None' = None, max_edges: 'int | None' = None, **cosmo_kwargs: 'Any') -> 'Any'`
+- `to_html(*, title: 'str' = 'TideGraph Network Explorer', coords: 'tuple[Sequence[float], Sequence[float]] | None' = None, communities: 'Sequence[int] | None' = None, node_scores: 'Sequence[float] | None' = None, max_nodes: 'int' = 100000, max_edges: 'int' = 500000, dark_mode: 'bool' = True) -> 'str'`
+- `to_pyg_data(node_features: 'Any' = None) -> 'Any'`
+- `to_scipy_csr() -> 'Any'`
+- `to_undirected() -> 'Graph'`
+- `toposort(engine: 'EngineName | None' = None) -> 'list[int]'`
+- `training_writer(root: 'str | Path', revision: 'TrainingRevision', *, cancellation: 'CancellationToken | None' = None) -> 'TrainingWriter'`
+- `transpose() -> 'Graph'`
+- `triangles(engine: 'EngineName | None' = None) -> 'TriangleStats'`
+- `wcc(engine: 'EngineName | None' = None) -> 'list[int]'`
+- `wcc_batches(visit: 'Callable[[int, list[int]], object]', *, engine: 'EngineName | None' = None, host_limit_bytes: 'int | None' = None, scratch_limit_bytes: 'int | None' = None, scratch_dir: 'str | Path | None' = None, cancellation: 'CancellationToken | None' = None) -> 'dict[str, Any]'`
+- `weighted_degree(node_id: 'int') -> 'float'`
+
+## FeatureSet
+- `build_jaccard(top_k: 'int' = 32, threshold_tau: 'float' = 0.3, tile_nodes: 'int' = 250000, out_dir: 'str | None' = None, return_disk_scanned: 'bool' = False, engine: 'EngineName | None' = None, work_dir: 'str | None' = None, *, neighbors: "Literal['directed', 'union', 'mutual']" = 'directed') -> 'Graph'`
+- `build_minhash(top_k: 'int' = 32, threshold_tau: 'float' = 0.3, tile_nodes: 'int' = 250000, out_dir: 'str | None' = None, return_disk_scanned: 'bool' = False, engine: 'EngineName | None' = None, work_dir: 'str | None' = None, *, neighbors: "Literal['directed', 'union', 'mutual']" = 'directed') -> 'Graph'`
+- `implicit_ppr(seeds: 'list[int]', alpha: 'float' = 0.85, max_iters: 'int' = 30, tol_l1: 'float' = 1e-06, engine: 'EngineName | None' = None) -> 'tuple[list[float], list[float]]'`
+- `is_disk_scanned`
+- `native_handle`
+- `node_names() -> 'list[str] | None'`
+- `num_features`
+- `num_nodes`
+
+## VectorSet
+- `build_cosine_knn(top_k: 'int' = 32, threshold_tau: 'float' = 0.45, tile_nodes: 'int' = 250000, out_dir: 'str | None' = None, return_disk_scanned: 'bool' = False, precision: "Literal['f32', 'f16']" = 'f32', engine: 'EngineName | None' = None, work_dir: 'str | None' = None, *, neighbors: "Literal['directed', 'union', 'mutual']" = 'directed') -> 'Graph'`
+- `dim`
+- `native_handle`
+- `num_nodes`
+
+## ImplicitGraph
+- `tg.ImplicitGraph(query_factors: 'Any', *, dim: 'int | None' = None, num_nodes: 'int | None' = None, key_factors: 'Any' = None, feature_map: "Literal['identity', 'relu_normalized', 'shifted_cosine'] | Mapping[str, Any]" = 'identity', node_names: 'list[str] | None' = None) -> 'None'`
+- `diffuse(signal: 'Sequence[float] | Any', *, channels: 'int | None' = None, alpha: 'float' = 0.5, steps: 'int' = 3) -> 'list[float]'`
+- `effective_dim`
+- `eigenvector_centrality(max_iters: 'int' = 100, tol: 'float' = 1e-06) -> 'list[float]'`
+- `hits(max_iters: 'int' = 50, tol: 'float' = 1e-06) -> 'tuple[list[float], list[float]]'`
+- `in_degrees() -> 'list[float]'`
+- `is_symmetric`
+- `katz_centrality(alpha: 'float' = 0.1, beta: 'float' = 1.0, max_iters: 'int' = 100, tol: 'float' = 1e-06) -> 'list[float]'`
+- `materialize_topk(top_k: 'int' = 16, threshold_tau: 'float' = 0.0) -> 'Graph'`
+- `num_nodes`
+- `out_degrees() -> 'list[float]'`
+- `pagerank(alpha: 'float' = 0.85, max_iters: 'int' = 50, tol_l1: 'float' = 1e-06) -> 'list[float]'`
+- `ppr(seeds: 'Sequence[int]', alpha: 'float' = 0.85, max_iters: 'int' = 50, tol_l1: 'float' = 1e-06) -> 'list[float]'`
+- `raw_dim`
+- `spmv_forward(x: 'Sequence[float] | Any') -> 'list[float]'`
+- `spmv_transpose(x: 'Sequence[float] | Any') -> 'list[float]'`
+
+## NeighborSampler
+- `batches(seeds: 'Sequence[int]', batch_size: 'int', *, prefetch_batches: 'int' = 0, max_inflight_bytes: 'int | None' = None) -> 'Generator[NeighborBatch, None, None]'`
+- `excluding_edges(pairs: 'Sequence[tuple[int, int]]', *, exclude_reverse: 'bool' = True) -> 'NeighborSampler'`
+- `sample(seeds: 'Sequence[int]') -> 'NeighborBatch'`
+
+## NeighborBatch
+- `matches_graph(graph: 'Graph') -> 'bool'`
+- `to_pyg_data(node_features: 'Any' = None) -> 'Any'`
+
+## TrainingSnapshot
+- `build_cosine_knn(out_dir: 'str | Path', *, top_k: 'int' = 32, threshold_tau: 'float' = 0.45, tile_nodes: 'int' = 250000, neighbors: "Literal['directed', 'union', 'mutual']" = 'directed', work_dir: 'str | Path | None' = None, engine: 'EngineName | None' = None, cancellation: 'CancellationToken | None' = None) -> 'Graph'`
+- `training_prefix(sampler: 'NeighborSampler', seeds: 'Sequence[int]') -> 'NeighborBatch'`
+
+## TrainingWriter
+- `close() -> 'None'`
+- `finish() -> 'str'`
+- `write_partition(revision: 'TrainingRevision', batch: 'Any') -> 'None'`
+
+## RemoteClient
+- `tg.RemoteClient(location: 'str', *, token: 'str | None' = None, timeout_sec: 'float' = 60) -> 'None'`
+- `close() -> 'None'`
+- `edit_snapshot(graph: 'str') -> 'EditSnapshot'`
+- `import_arrow(graph: 'str', data: 'Any', *, mode: "Literal['auto', 'full', 'lazy']" = 'auto', directed: 'bool' = True, src_col: 'str' = 'src', dst_col: 'str' = 'dst', weight_col: 'str | None' = None, timestamp_col: 'str | None' = None, edge_type_col: 'str | None' = None, edge_seq_id_col: 'str | None' = None, num_nodes: 'int | None' = None, retain_extra_properties: 'bool' = True, chunk_nodes: 'int' = 250000, host_limit_bytes: 'int | None' = None, scratch_limit_bytes: 'int | None' = None, expected_rows: 'int | None' = None, seq_id: 'int' = 0) -> 'dict[str, Any]'`
+- `remove_edges_by_id(parent: 'EditSnapshot', data: 'Any', *, seq_id: 'int', expected_rows: 'int | None' = None, host_limit_bytes: 'int | None' = None) -> 'dict[str, Any]'`
+- `sbm_fit(snapshot: 'SbmSnapshot', labels: 'Sequence[int]', group_count: 'int', *, method: 'str' = 'analytic_mle', engine: 'EngineName | None' = None) -> 'SbmFitOutput'`
+- `sbm_fit_batches(snapshot: 'SbmSnapshot', labels: 'Sequence[int]', group_count: 'int', visit: 'Callable[[Any], None]', *, method: 'str' = 'analytic_mle', engine: 'EngineName | None' = None) -> 'SbmFitSummary'`
+- `sbm_snapshot(graph: 'str', *, min_required_seq: 'int' = 0) -> 'SbmSnapshot'`
+
+## ClusterHandle
+- `name`
+- `peers`
+- `ping_all() -> 'None'`
+- `stats() -> 'dict[str, int]'`
+- `world_size`
+
+## WorkerServer
+- `addr`
+- `shutdown() -> 'None'`
+- `stats() -> 'dict[str, int]'`
+
+## MetaStore
+- `tg.MetaStore(db_path: 'str') -> 'None'`
+- `get_watermark(graph_name: 'str') -> 'SnapshotWatermark | None'`
+- `intern_nodes(keys: 'Sequence[str]') -> 'list[int]'`
+- `intern_space_nodes(space_id: 'str', keys: 'Sequence[str]') -> 'list[int]'`
+- `lookup_id(key: 'str') -> 'int | None'`
+- `lookup_key(node_id: 'int') -> 'str | None'`
+- `native_handle`
+- `num_nodes`
+- `open(db_path: 'str') -> 'MetaStore'`
+- `resolve_space_nodes(space_id: 'str', ids: 'Sequence[int]') -> 'list[str]'`
+- `set_watermark(graph_name: 'str', last_seq_id: 'int', snapshot_path: 'str | None' = None) -> 'None'`

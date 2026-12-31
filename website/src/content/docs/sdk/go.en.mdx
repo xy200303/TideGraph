@@ -1,188 +1,46 @@
 ---
-title: "7.3 Go SDK"
-description: Complete API reference for github.com/xy200303/TideGraph/sdks/go/tidegraph covering both CGO_ENABLED=0 single-connection gRPC + Arrow Flight remote clients and -tags tidegraph_cgo in-process bindings.
+title: "Local and remote Go APIs"
+description: "Embed the Rust library or use a pure Go client to call a service."
 ---
 
-The Go SDK module path is `github.com/xy200303/TideGraph/sdks/go` with a single clean public import package `github.com/xy200303/TideGraph/sdks/go/tidegraph` (all low-level cgo symbols and stubs live in `internal/ffi`).
+`sdks/go/v0.6.0` is release `0.6.0` of the Go SDK.
 
-```bash
-go get github.com/xy200303/TideGraph/sdks/go@v0.5.4
-```
+## Embed the engine
 
-Because the module lives in a repository subdirectory, its Git release tags carry a prefix: `sdks/go/v0.5.7` is release `0.5.7` of the Go SDK.
+Use Go 1.26 and a C toolchain. Run `cargo build --locked -p tg-ffi` at the repository root. Add the absolute path of `target/debug` to the linker and runtime library search paths. Use `PATH` on Windows or `LD_LIBRARY_PATH` on Linux at runtime.
 
-## 7.3.1 Choosing Between the Two Build Modes
-
-| Mode | Build Command | Capabilities |
-| --- | --- | --- |
-| **Mode A: Pure-Go Remote Client (Recommended for Microservices)** | Default `go build` (100% compatible with **`CGO_ENABLED=0` + `FROM scratch`** static binaries) | `tidegraph.Dial(ClientConfig)` opens a single shared `*grpc.ClientConn` speaking both **`TideGraphService` Protobuf gRPC** and **`Apache Arrow Flight`** to `tidegraphd`, plus pure-Go **`EncodeRoaring` / `DecodeRoaring`** codecs. |
-| **Mode B: In-Process Native Binding** | `go build -tags tidegraph_cgo` (links `libtidegraph_ffi`) | Full 141-symbol C99 ABI in-process `Graph`, `FeatureSet`, `VectorSet`, `ImplicitGraph`, `MetaStore`, and zero-copy `ArrowCSR`. |
-
----
-
-## 7.3.2 Mode A: `CGO_ENABLED=0` Remote Client (`*tidegraph.Client`) Reference
-
-### A. Connection & Readiness Probes
+Place `main.go` and [edges.csv](/assets/edges.csv) in `sdks/go`. Set `CGO_ENABLED=1` and run `go run -tags tidegraph_cgo main.go`. Expect four vertices and a score near 0.30785.
 
 ```go
-type ClientConfig struct {
-    Addr        string            // tidegraphd host:port, e.g. "127.0.0.1:7687"
-    Token       string            // Optional Bearer shared-secret token
-    MaxMsgBytes int               // Max gRPC frame size (defaults to 256 MiB)
-    DialOpts    []grpc.DialOption // Optional custom TLS / keepalive dial options
+package main
+
+import (
+    "context"
+    "fmt"
+    "log"
+    "github.com/xy200303/TideGraph/sdks/go/tidegraph"
+)
+
+func main() {
+    ctx := context.Background()
+    g, err := tidegraph.ImportCSVWithOptions(ctx, "edges.csv", tidegraph.CSVEdgeOptions{
+        HasHeader: true, Directed: true,
+        SrcCol:    "from_id",
+        DstCol:    "to_id",
+    })
+    if err != nil { log.Fatal(err) }
+    defer g.Close()
+
+    scores, err := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineCPU)
+    if err != nil { log.Fatal(err) }
+    fmt.Printf("nodes=%d pr[2]=%.6f\n", g.Nodes, scores[2])
 }
-
-client, err := tidegraph.Dial(cfg)
-defer client.Close()
-
-health, err := client.Healthz(ctx)     // GET /readyz -> HealthStatus
-metrics, err := client.Metrics(ctx)    // GET /metrics -> Prometheus exposition text
-pong, err := client.PingService(ctx)   // TideGraphService.Ping -> ServicePingStatus
-
-// Online scoped API token management (requires Master Token TIDEGRAPH_TOKEN; zero restart)
-issued, err := client.CreateToken(ctx, tidegraph.CreateTokenRequest{
-    Name:          "tenant-acme-reader",
-    Role:          "read",                  // "read" | "write" | "admin"
-    SpacePatterns: []string{"acme:*"},      // other tenants are invisible to this key
-})
-tokens, err := client.ListTokens(ctx)
-revoked, err := client.RevokeToken(ctx, issued.Info.ID)
 ```
 
-### B. Multi-Tenant Graph Spaces, Live Deltas & GraphRAG / Causal RPCs (`TideGraphService`)
+## Remote service
 
-```go
-// Space lifecycle: mount, list, compact, hibernate, unmount
-info, err := client.MountSpace(ctx, tidegraph.MountSpaceRequest{
-    SpaceID:              "acme:kg",
-    Format:               "pg", // "empty"|"edges"|"csv"|"graphar"|"graphar_uri"|"ipc"|"pg"
-    DSN:                  readDSN,
-    Query:                "SELECT src_id, dst_id, weight FROM kg_edges WHERE tenant_id='acme'",
-    Directed:             true,
-    AppliedSeq:           100,
-    PGDeltaQueryTemplate: "SELECT seq_id, op, src_id, dst_id, weight, edge_type, ts_ms FROM kg_edge_log WHERE tenant_id='acme' AND seq_id > $1 ORDER BY seq_id ASC",
-})
-spaces, err := client.ListSpaces(ctx) // SpaceInfo includes ResidentBytes heap footprint
-compactRep, err := client.CompactSpace(ctx, tidegraph.CompactSpaceRequest{SpaceID: "acme:kg", ReclaimHoles: true, IPCOutputPath: "acme_v2.ipc"})
-hibernated, err := client.HibernateSpace(ctx, "acme:kg")
-removed, err := client.UnmountSpace(ctx, "acme:kg")
+For remote-only use, set `CGO_ENABLED=0`. Call `Dial(ClientConfig)` and pass a request context and a supported ticket to `QueryRecordReader`. Consume Arrow batches, check the reader error, release the reader and close the client.
 
-// Space-scoped UUID <-> uint32 dictionary (O(K) Top-K reverse resolution)
-ids, err := client.InternSpaceNodes(ctx, "acme:kg", []string{"uuid-1", "uuid-2"})
-keys, err := client.ResolveSpaceNodes(ctx, "acme:kg", ids)
+A single request can target one service. Distributed execution additionally needs partitions and workers on the execution side. Run `go doc -all ./tidegraph` in `sdks/go` to see signatures for the current build.
 
-// Live incremental deltas & PG watermark catch-up
-info, err = client.ApplyDelta(ctx, tidegraph.ApplyDeltaRequest{
-    SpaceID:  "acme:kg",
-    SeqID:    101,
-    Upserts:  []tidegraph.DeltaEdge{{SrcKey: "uuid-1", DstKey: "uuid-2", Weight: 0.9, EdgeType: 1, HasTimestamp: true, TimestampMs: 1700000000000}},
-    Removals: []tidegraph.EdgeKey{},
-})
-info, err = client.SyncSpaceDelta(ctx, tidegraph.SyncSpaceDeltaRequest{SpaceID: "acme:kg", MinRequiredSeq: 101})
-
-// Read-Your-Writes bounded GraphRAG context subgraph & monotonic causal subgraph
-ctxSub, err := client.QueryContextSubgraph(ctx, tidegraph.ContextSubgraphRequest{
-    SpaceID:        "acme:kg",
-    MinRequiredSeq: 101,
-    Anchors:        []tidegraph.ContextAnchor{{NodeKey: "uuid-1", Weight: 1.0}},
-    MaxNodes:       48,
-    MaxEdges:       128,
-    DegreePenalty:  0.5,
-    BridgeAnchors:  true,
-    RoaringMask:    maskBytes,
-})
-causalSub, err := client.QueryCausalSubgraph(ctx, tidegraph.CausalSubgraphRequest{
-    SpaceID:        "acme:kg",
-    MinRequiredSeq: 101,
-    Seeds:          []tidegraph.CausalSeed{{NodeKey: "uuid-1", HasStartTs: true, StartTsMs: 1700000000000}},
-    Order:          tidegraph.CausalOrderNonDecreasing,
-    MaxHops:        4,
-})
-
-// Single-flight direct PostgreSQL binary COPY compute & writeback pipeline
-pipeOut, err := client.RunPGPipeline(ctx, tidegraph.RunPGPipelineRequest{...})
-```
-
-### Removing a single parallel edge
-
-Here `resolveIDs` is an application function returning an Arrow reader with a single identity. The method borrows the reader until it returns. Use `EdgeSeqIDCol` when uploading the original graph.
-
-```go
-parent, err := client.EditSnapshot(ctx, "demo")
-if err != nil { return err }
-reader, err := resolveIDs(parent)
-if err != nil { return err }
-defer reader.Release()
-_, err = client.RemoveEdgesByID(ctx, parent, reader, tidegraph.EdgeRemovalOptions{
-    SeqID: parent.AppliedSeq + 1, ExpectedRows: 1,
-})
-return err
-```
-
-Only a business writer for this space can request an edit revision or remove edges. Resolve IDs against the returned revision. Supply non-null `src` (UInt32), `dst` (UInt32), `edge_seq_id` (Int64), in order. Specify each undirected occurrence once. Read-only disk catalogs reject edits. After a conflict, resolve IDs again. After a timeout, verify the outcome before retrying.
-
-### C. `Apache Arrow Flight` Streams & 24 Remote Analytics Operators
-
-```go
-// DoPut columnar edge ingestion
-info, err := client.PutEdges(ctx, "acme:kg", edges, /*directed=*/true, /*appendDelta=*/false)
-info, err = client.PutArrowRecords(ctx, "acme:kg", tidegraph.ArrowImportOptions{Directed: true, Append: true}, schema, records)
-// Release the borrowed reader after return. Count rows before undirected expansion.
-info, err = client.PutArrowReader(ctx, "acme:next", tidegraph.ArrowImportOptions{Mode: "lazy"}, reader, expectedRows)
-
-// DoGet 24 typed operator wrappers (including string-key PPRByKeys / BFSByKey / SSSPByKey / SubgraphByKeys, RoaringMask & MinRequiredSeq)
-scores, err := client.PageRank(ctx, "acme:kg", tidegraph.FlightPageRankOptions{Alpha: 0.85, TopK: 50, RoaringMask: mask})
-scores, err = client.PPRByKeys(ctx, "acme:kg", []string{"uuid-1"}, tidegraph.FlightPageRankOptions{Alpha: 0.85, OnlyNonzero: true})
-hops, err := client.BFSByKey(ctx, "acme:kg", "uuid-1", mask, "auto")
-dists, err := client.SSSPByKey(ctx, "acme:kg", "uuid-1", 0.5, mask, "auto")
-bfRes, err := client.BellmanFord(ctx, "acme:kg", 0, mask, "auto")
-kPaths, err := client.KShortestPaths(ctx, "acme:kg", 0, 5, 3, mask, "auto")
-cycNodes, hasCyc, err := client.FindCycle(ctx, "acme:kg", nil, mask, "auto")
-labels, modularity, err := client.Leiden(ctx, "acme:kg", 1.0, mask, "auto")
-wcc, err := client.WCC(ctx, "acme:kg", "auto")
-scc, numSCC, err := client.SCC(ctx, "acme:kg", mask, "auto")
-cores, maxCore, err := client.KCore(ctx, "acme:kg", mask, "auto")
-trussRes, err := client.KTruss(ctx, "acme:kg", mask, "auto")
-flowRes, err := client.MaxFlow(ctx, "acme:kg", 0, 5, mask, "auto")
-matchRes, err := client.MaxWeightMatching(ctx, "acme:kg", false, mask, "auto")
-colRes, err := client.GreedyColoring(ctx, "acme:kg", mask, "auto")
-lpScores, err := client.LinkPrediction(ctx, "acme:kg", pairs, tidegraph.LinkPredAdamicAdar, mask, "auto")
-steinerEdges, err := client.SteinerTree(ctx, "acme:kg", []uint32{0, 3, 5}, mask, "auto")
-betw, err := client.Betweenness(ctx, "acme:kg", 128, true, mask, "auto")
-hitsNodes, err := client.HITS(ctx, "acme:kg", 100, 1e-6, mask, "auto")
-propOut, err := client.Propagate(ctx, "acme:kg", specMap, 20, 1e-6, mask, "auto")
-subOut, err := client.SubgraphByKeys(ctx, "acme:kg", []string{"uuid-1"}, 2, mask)
-filteredOut, err := client.FilterNodes(ctx, "acme:kg", mask)
-ergmRes, err := client.ERGMFit(ctx, "acme:kg", tidegraph.ERGMFitOptions{Terms: []any{"edges", "gwesp:0.5", "nodematch"}, Method: "mple", NegSampleRatio: 10}, mask, "cpu")
-gofRes, err := client.ERGMGof(ctx, "acme:kg", tidegraph.ERGMGofOptions{Terms: []any{"edges", "gwesp:0.5", "nodematch"}, Theta: []float64{-2.1, 0.5, 1.0}, NSim: 100}, mask, "cpu")
-
-// Generic Arrow Flight RecordReader for custom columnar consumers
-reader, err := client.QueryRecordReader(ctx, ticketMap)
-defer reader.Release()
-
-// Pure-Go portable 32-bit RoaringBitmap codecs
-maskBytes, err := tidegraph.EncodeRoaring([]uint32{0, 2, 5})
-nodeIDs, err := tidegraph.DecodeRoaring(maskBytes)
-```
-
----
-
-## 7.3.3 Mode B: In-Process `cgo` (`-tags tidegraph_cgo`) Reference
-
-Use a nonzero sequence ID unique within the endpoint pair. Supply one orientation of an undirected edge. Invalid targets reject the whole batch. Disk compaction writes a fresh IPC prefix and switches only this handle. Keep the original files for existing readers. Use non-null Arrow columns in order `src: uint32`, `dst: uint32`, `edge_seq_id: int64`. Keep the schema and release the array only if its release callback remains set on return.
-
-Local Top-K builds keep `directed` choices by default. `union` keeps a pair if either endpoint selects the other, so a hub can exceed K neighbors. `mutual` requires both endpoints. Both undirected modes use the higher score for each pair. Flight workers accept only directed output.
-
-`vectors.BuildCosineKNN(ctx, tidegraph.BuildOptions{TopK: 4, Threshold: 0.45, Neighbors: "mutual"})`
-
-Every long-running method takes `ctx context.Context` first; every native handle (`*Graph`, `*FeatureSet`, `*VectorSet`, `*ImplicitGraph`, `*MetaStore`) implements idempotent `Close() error`.
-
-- **Package-level loaders & controls**: `Version()`, `SetEngine(Engine)`, `SetEngineByName(name)`, `CurrentEngineName()`, `ResetEngine()`, `ListBackendsJSON()`, `ConnectCluster(peers, name)`, `HasPostgresBackend()`, `HasRedbBackend()`, `HasObjectStoreBackend()`, `ImportCSV`, `ImportCSVWithOptions`, `PreflightCSV`, `ImportPG`, `ImportPGWithOptions`, `PreflightPG`, `ImportGraphAr`, `ImportGraphArURI`, `ImportIPC`, `PreflightCatalogJSON`, `ImportEdges`, `ImportTemporalEdges`, `ImportTypedEdges`, `ImportCSR`, `ImportArrowBatch`, `LoadFeaturesCSV`, `LoadFeaturesParquet`, `EncodeFeaturesCSR`, `LoadVectors`, `LoadVectorsPG`, `BuildFromKernelJSON`, `NewImplicitGraph`, `OpenMetaStore`, `CompactToIPC`, `ExportPG`, `ExportNodeScoresPG`, `ExportNodeLabelsPG`.
-- **`(*Graph)` methods**: `IsDiskScanned`, `Degree`, `HasEdge`, `Neighbors`, `NodeNames`, `DegreeHistogram`, `Subgraph`, `InducedSubgraph`, `FilterEdges`, `FilterTimeWindow`, `Transpose`, `AddEdges`, `AddTemporalEdges`, `AddTypedEdges`, `SetNodeTypes`, `RemoveEdges`, `RemoveEdgesByID(ctx, array, schema)`, `CompactDisk(ctx, path)`, `PendingDeltaEdges`, `Compact`, `CompactToIPC`, `FilterNodesRoaring`, `SubgraphRoaring`, `BFSRoaring`, `PageRankRoaring`, `PPRRoaring`, `LeidenRoaring`, `ContextSubgraphJSON`, `CausalSubgraphJSON`, `DegreeCentrality`, `EigenvectorCentrality`, `KatzCentrality`, `PageRank`, `PPR`, `HITS`, `BetweennessCentrality`, `ClosenessCentrality`, `HarmonicCentrality`, `BFS`, `SSSP`, `BellmanFord`, `AStar`, `KShortestPaths`, `WCC`, `SCC`, `Toposort`, `FindCycle`, `ExplainMSTJSON(ctx, engine, algorithm)`, `MST(ctx, engine, algorithm)`, `MSTWithReport(ctx, engine, algorithm)`, `SteinerTree`, `ArticulationPoints`, `Bridges`, `Leiden`, `Louvain`, `LPA`, `KCore`, `KTruss`, `Triangles`, `ClusteringCoefficient`, `MaxFlow`, `MaxWeightMatching`, `GreedyColoring`, `LinkPrediction`, `ERGMFit`, `ERGMGof`, `ERGMSimulate`, `MapEdgesKernelJSON`, `PropagateJSON`, `LayoutForceAtlas2`, `ExportCSV`, `ExportGraphAr`, `ExportIPC`, `ExportPG`, `ExportNodeScoresPG`, `ExportNodeLabelsPG`, `ExportArrowCSR`, `ExportHTML`, `Close`.
-- **`(*MetaStore)` methods**: `InternNodes`, `InternSpaceNodes`, `ResolveSpaceNodes`, `LookupID`, `LookupKey`, `NumNodes`, `SetWatermark`, `GetWatermark`, `Close`.
-
-### Local CPU weak components in batches
-
-WCC ignores direction. Components are numbered from zero in order of their smallest node ID. After traversal, each batch contains up to 1,024 consecutive labels in node order. Lazy graphs can page the label column to scratch storage.
-
-Locally, `g.ExplainWCCBatches(ctx, tidegraph.EngineCPU, opts)` returns the plan. `g.WCCBatches(ctx, tidegraph.EngineCPU, opts, visit)` takes a `func(first int, labels []uint32) error` visitor. The borrowed slice expires when the visitor returns. Flight `client.WCC` returns the complete result.
+[Local API](https://github.com/xy200303/TideGraph/tree/v0.6.0/sdks/go/tidegraph) · [Flight client](https://github.com/xy200303/TideGraph/blob/v0.6.0/sdks/go/tidegraph/flight.go) · [Server setup](/en/cluster/server)

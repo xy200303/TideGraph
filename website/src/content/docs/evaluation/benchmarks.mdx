@@ -1,273 +1,1603 @@
 ---
-title: "8.1 性能与边界评测"
-description: 按 CPU、物理 GPU、Arrow Flight 分布式以及脏数据/极端退化边界/8 种异形拓扑/在线 MVCC 四个维度展开全面实测，附一键复现命令。
+title: "TideGraph 0.6.0 开发预览 · 图计算性能实测"
+description: "五张公开网络及百万至亿边合成图对照 TG、NetworKit、igraph、SciPy 与 rustworkx。另列 petgraph、NetworkX、NumPy 与 scikit-learn 对照。涵盖构图、常驻和按需图分析、物理 GPU、回环 Flight、统计推断及异常输入。双机扩展仍待验收。"
 ---
 
-TideGraph v0.5.7 的评测覆盖四个独立视角：**第一轨：CPU 计算轨**（38 项零第三方运行时依赖原生 CSR 算子、10 万节点 / 50 亿点对原生 ERGM 统计推断与多核 GOF 拟合优度诊断、六档 `OpPrecision` 精度契约与 `< 1 MB` 核外流）、**第二轨：物理 GPU 计算轨**（64 线程超节点协作着色器与核外显存流）、**第三轨：分布式计算轨**（单端口 `tidegraphd` `Apache Arrow Flight` 双向流集群）以及**第四部分：脏数据防线、极端退化边界、8 种病态异形图与在线 MVCC/GraphRAG 压力矩阵（134 / 134 项全通过，0 崩溃，0 `NaN` 泄漏）**。
+[技术报告 (PDF)](/benchmarks/0.6.0/report.pdf) · [实测源码](https://github.com/xy200303/TideGraph/tree/2f1a6d41a78cc5bb2bdab9ef9c5838aad4d170ee) · [历史报告 0.5.7](/benchmarks/tidegraph_benchmark_report.pdf)
 
-- **下载完整《TideGraph v0.5.7 性能、精度与极端边界鲁棒性技术报告》（PDF）**：[`/benchmarks/tidegraph_benchmark_report.pdf`](/benchmarks/tidegraph_benchmark_report.pdf)
-- **LaTeX 源码与原始实测 JSON**：[`docs/benchmarks/tidegraph_benchmark_report.tex`](https://github.com/xy200303/TideGraph/blob/main/docs/benchmarks/tidegraph_benchmark_report.tex) · [`latest_benchmark_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_benchmark_results.json) · [`latest_rustworkx_head_to_head.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_rustworkx_head_to_head.json) · [`latest_ergm_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_ergm_results.json) · [`latest_accuracy_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_accuracy_results.json) · [`latest_robustness_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_robustness_results.json)
-- **评测与 22 组彩色矢量绘图脚本**：[`competitor_bench.{rs,py}`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/examples/competitor_bench.rs) · [`ergm_eval.rs`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/examples/ergm_eval.rs) · [`accuracy_eval.{rs,py}`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/examples/accuracy_eval.rs) · [`robustness_eval.rs`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/examples/robustness_eval.rs) · [`make_figs_report.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/figures/make_figs_report.py) · [`make_fig_ergm.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/figures/make_fig_ergm.py) · [`make_figs_accuracy.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/figures/make_figs_accuracy.py) · [`make_figs_robustness.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/figures/make_figs_robustness.py)
+[评测清单与复现](/benchmarks/0.6.0/README.md) · [版本与文件摘要](/benchmarks/0.6.0/study/manifest.json) · [独立对拍记录](/benchmarks/0.6.0/study/parity.json)
 
-![TideGraph v0.5.0 按 CPU 计算轨、物理 GPU 计算轨与分布式轨分组的实测加速比](/benchmarks/figures/fig1_headline_speedup.svg)
+## 采样方法
 
-## 8.1.1 评测平台与三轨分工
+2026-12-30 UTC · AMD Ryzen 7 H 255 · Radeon 780M · 47.3 GiB · Windows x64
 
-全部实验在同一台物理工作站上清空后台负载顺序执行，Rust 与 Python 各库读取同一批 SplitMix64 确定性数据集：
+Python 3.11.0 · igraph 1.0.0 · NumPy 2.3.5 · SciPy 1.17.1 · rustworkx 0.18.1 · NetworKit 11.3 · petgraph 0.8.3 · NetworkX 3.6.1 · scikit-learn 1.9.0rc1
 
-- **处理器（CPU）**：AMD Ryzen 7 H 255（8 物理核 / 16 逻辑线程，Zen 4 微架构，支持 AVX-512 / AVX2 / POPCNT）。
-- **物理显卡（GPU）**：AMD Radeon 780M Graphics（RDNA 3 架构，`wgpu 23.0` DirectX 12 / Vulkan 计算着色器）。
-- **内存与系统约束**：48.0 GB DDR5 双通道内存，Windows x64（Build 10.0.26300，主线程默认调用栈上限 `1 MiB`）。
-- **编译链与对比库版本**：`rustc 1.98 --release`（`TideGraph 0.5.0`、`petgraph 0.8.3`），CPython `3.11.0`（C `igraph 1.0.0`、`rustworkx 0.18.1`、`SciPy 1.17.1`、`scikit-learn 1.9.0rc1`、`NumPy 2.3.5` OpenBLAS、`NetworkX 3.6.1`）。
+对应源码 2f1a6d41a7。构建清单仍标记 0.5.7，复现时请固定提交。
 
----
+主横评使用 8 个 Rayon 线程。真实网络、规模与资源横评使用单线程配置。各项测量次数见原始记录，时间单位为毫秒。扩展实验另用 15 次 Python、31 次 Rust 计时，均预热 3 次，P95 取升序第 15、30 项。不同规模与返回值的任务分开解读。
 
-## 8.1.2 第一轨：CPU 计算轨（全内存 CSR 与 `< 1 MB` 核外流）
+算子页中的点为中位数，横线覆盖实测最小值至最大值。n 为计时次数。TG CPU 和 wgpu 从 Rust 调用，TG Python 与其他 Python 库保留结果返回成本。Flight 后的数字表示本机 Worker 数，GAR 表示 GraphAr 输入。不同的校验图单独注明，三 Worker 核验不外推至其他规模。
 
-### 2.1 图加载吞吐与常驻拓扑内存（`100K` 节点 / `999,945` 条有向边）
+## 真实网络、规模扩展与资源利用
 
-![100K 节点 / 1M 边无标度网络的加载耗时与单进程拓扑常驻内存](/benchmarks/figures/fig2_ingestion_and_ram.svg)
+每张图、每个库单独启动进程。CPU 线程上限设为 1，每项预热一次后测三次。记录从 Python 调用到结果返回的耗时，表中给出中位数。首列短名依次代表以下五个公开数据集。
 
-| 引擎与加载入口 | 中位数 (ms) | 最小 / 最大 (ms) | 拓扑常驻内存 | 加载路径与内存结构说明 |
-| --- | ---: | ---: | ---: | --- |
-| **TideGraph** `scan_graphar`（核外懒加载） | **0.36** | 0.22 / 0.69 | **0.02 MB** | 仅读取 Parquet 分块目录（**启动提速 144 倍**） |
-| **TideGraph** `import_edges`（内存元组） | **18.84** | 18.66 / 21.66 | **8.77 MB** | 两趟计数排序 + 行内邻居升序（64B 对齐 CSR） |
-| **TideGraph** `import_ipc_mmap` | **22.54** | 20.38 / 24.39 | **8.77 MB** | 64B 对齐 Arrow IPC 页缓存直映 |
-| **TideGraph** `import_graphar`（标准 `gar/v1`） | **51.54** | 47.12 / 53.28 | **8.77 MB** | 标准点表与边表 Snappy Parquet 分块装载 |
-| **TideGraph** `import_csv`（17.33 MB 文本） | **475.60** | 444.11 / 494.81 | **8.77 MB** | 单缓冲区 `csv::ByteRecord` 复用 + `fast-float2` |
-| `petgraph 0.8.3` `DiGraph`（内存边表） | 9.07 | 9.02 / 10.09 | 23.65 MB | 双向邻接链表（内存为 CSR 的 **2.70 倍**） |
-| `rustworkx 0.18.1`（内存边表 / CSV） | 137.11 / 1,674.25 | 1,501.9 / 1,717.9 | ~24.0 MB | TideGraph `import_csv` **快 3.52 倍**，省 63% 内存 |
-| C `igraph 1.0.0`（内存边表 / CSV） | 690.35 / 1,973.10 | 1,968.0 / 2,425.8 | ~31.5 MB | TideGraph `import_csv` **快 4.15 倍**，内存省 3.6 倍 |
-| `NetworkX 3.6.1`（CSV `→` `DiGraph`） | 6,493.13 | 5,633.2 / 7,353.1 | >320 MB | TideGraph `import_csv` **快 13.65 倍**，内存省 >36 倍 |
+[GrQc](https://snap.stanford.edu/data/ca-GrQc.html) · [Facebook](https://snap.stanford.edu/data/ego-Facebook.html) · [CiteSeer](https://sparse.tamu.edu/DIMACS10/citationCiteseer) · [Google](https://snap.stanford.edu/data/web-Google.html) · [Road-CA](https://snap.stanford.edu/data/roadNet-CA.html)
 
-### 2.2 幂律防团爆炸 Jaccard 与 L2 分块余弦构图
+[原始计时、内存记录和校验摘要](/benchmarks/0.6.0/resources.json)
 
-![80% 超级大户偏斜下构图延迟扩展曲线与中间峰值工作集内存对比](/benchmarks/figures/fig3_powerlaw_jaccard_scaling.svg)
+保留网页链接方向，其余图对称展开，去重并去自环。出度最大的节点为起点，并列取最小编号。BFS 比较完整跳数向量，SciPy 调用无权 Dijkstra。加权最短路使用合成边权 1 + ((u XOR v) mod 8)。分量按每组最小节点编号对齐。
 
-![20,000 x 256 稠密向量 Top-32 余弦构图延迟与峰值中间内存对比](/benchmarks/figures/fig4_cosine_knn_comparison.svg)
+rustworkx 0.18.1 以每批 25 万条边构造 PyDiGraph。BFS 包括将 digraph_bfs_layers 返回的各层节点写入跳数向量。加权 Dijkstra 通过 float 回调取权。距离映射和分量集合在计时结束后按节点编号对齐，用于校验。
 
-- **20,000 节点幂律精确 Jaccard（80% 大户偏斜，`Top-32`，`τ = 0.35`）**：平滑 IDF 稀有度前缀剪枝耗时 **85.54 ms**（无权同口径 **506.59 ms**），达 SciPy C `B@B.T + Top-K`（`16,157.00 ms`）的 **188.9 倍**（无权 **31.9 倍**），峰值中间工作集从 `3,033.97 MB` 降至恒定 **1.22 MB**（**缩小 2,485 倍**）；40,000 节点（8 亿对）仅需 **375.16 ms**。
-- **`20,000 × 256` 稠密向量余弦近邻（`Top-32`）**：`64 × 64` L2 微块 `pulp` AVX-512 点积融合小顶堆耗时 **1,786.31 ms**（中间内存 **1.24 MB**），较 `scikit-learn 1.9`（`9,269.08 ms`）快 **5.19 倍**、较 `NumPy OpenBLAS`（`9,501.77 ms`，物化 `1,525.88 MB`）快 **5.32 倍**、省内存 **1,234 倍**。
+Google 上 TG 返回跳数比 SciPy 少用约 220 ms。按合成边权求最短距离时，SciPy 少用约 75 ms。路网中两者的加权查询仅相差约 9 ms。下表将两种距离分开。
 
-### 2.3 无标度网络全算子横评与核外流式执行
+### 真实网络的距离查询（ms）
 
-![CPU 计算轨：100,000 节点无标度网络 11 类核心图算子跨库耗时对比](/benchmarks/figures/fig5_analytics_100k_grouped.svg)
+![真实网络的距离查询（ms）](/benchmarks/0.6.0/figures/resources_paths.svg)
 
-| 图计算算子（100K 节点 / 1M 边） | TideGraph (CPU) | C `igraph 1.0` | `rustworkx 0.18` | `petgraph` / `SciPy` | `NetworkX` / CPU 轨实测优势 |
-| --- | ---: | ---: | ---: | ---: | --- |
-| **HITS**（Hub/Authority） | **92.57 ms** | 3,526.03 ms | — | — | **较 C igraph 快 38.09 倍** |
-| **Eigenvector**（特征向量） | **46.85 ms** | 1,225.25 ms | — | — | **较 C igraph 快 26.15 倍** |
-| **PageRank** (`α = 0.85`) | **11.91 ms** | 212.16 ms | 308.96 ms | — | `4,987.36 ms`（**较 igraph 快 17.81 倍**） |
-| **BFS**（双方向单源跳数） | **3.82 ms** | 61.17 ms | — | 19.69 ms (SciPy) | `520.16 ms`（**较 igraph 快 16.02 倍**） |
-| **PPR**（个性化游走） | **17.42 ms** | 258.81 ms | — | — | **较 C igraph 快 14.86 倍** |
-| **LPA**（带权标签传播） | **452.09 ms** | 4,560.33 ms | — | — | **较 C igraph 快 10.09 倍** |
-| **SSSP**（带权最短路） | **36.89 ms** | 288.16 ms | 248.93 ms | 105.54 / 79.15 ms | `2,305.49 ms`（**较 igraph 快 7.81 倍**） |
-| **Leiden**（模块度聚类） | **986.04 ms** | 7,340.64 ms | — | — | **较 C igraph 快 7.44 倍** |
-| **SCC**（`1 MiB` 栈安全） | **28.53 ms** | 189.64 ms | 203.87 ms | 74.19* / 53.95 ms | **较 igraph 快 6.65 倍**（`petgraph` 默认栈溢出*） |
-| **MST**（最小生成森林） | **57.99 ms** | — | — | 365.10 ms (`pg`) | **较原生 petgraph 快 6.30 倍** |
-| **Triangles**（`22,833` 个） | **53.32 ms** | 250.36 ms | 1,651.60 ms | — | **较 igraph 快 4.70 倍 / 较 rx 快 31.0 倍** |
-| **WCC** / **K-Core** | **3.47** / **38.31 ms** | 6.94 / 70.28 ms | 193.02 / 847.59 ms | 4.88 ms (`pg`) | **较 igraph 快 1.83–2.00 倍 / 较 rx 快 22–56 倍** |
+| Graph | Task | TG | SciPy | NetworKit | igraph | rustworkx |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| GrQc | BFS | 0.693 | 0.959 | 0.533 | 0.859 | 1.240 |
+| GrQc | SSSP | 1.301 | 1.317 | 0.972 | 4.870 | 2.650 |
+| Facebook | BFS | 0.348 | 2.049 | 1.390 | 2.631 | 1.431 |
+| Facebook | SSSP | 1.534 | 2.427 | 2.117 | 11.888 | 7.287 |
+| CiteSeer | BFS | 21.639 | 150.416 | 110.759 | 143.977 | 138.684 |
+| CiteSeer | SSSP | 170.657 | 244.526 | 240.292 | 530.126 | 355.217 |
+| Google | BFS | 122.564 | 342.284 | 295.357 | 412.974 | 323.134 |
+| Google | SSSP | 445.578 | 370.324 | 675.853 | 1295.604 | 693.150 |
+| Road-CA | BFS | 154.312 | 589.397 | 432.266 | 690.810 | 802.475 |
+| Road-CA | SSSP | 667.802 | 659.085 | 1004.929 | 2898.532 | 1491.879 |
 
-![10,000 节点全算子加速比与 2,000 节点精确及采样 Brandes 介数耗时](/benchmarks/figures/fig6_analytics_10k_and_brandes.svg)
+### 弱连通与强连通（ms）
 
-![CPU 全内存与核外分块流式延迟对比及三轨多轮测量稳定性分布](/benchmarks/figures/fig7_ooc_and_stability.svg)
+![弱连通与强连通（ms）](/benchmarks/0.6.0/figures/resources_components.svg)
 
-### 2.4 CPU 轨数值精度与 SBM 社区恢复
+CiteSeer 上 igraph 的 SCC 首次调用为 389.06 ms，后续中位数为 18.19 ms。TG 对应为 89.75 和 98.71 ms。只求一次与反复查询会得出不同的选择。
 
-- **12 项连续谱与中心度对标 `numpy.linalg.solve` `float64` 闭式线性解**：最大绝对误差 `L_∈fty` 全部落在 `1.87 × 10^(-9) ~ 8.66 × 10^(-8)`（严格低于 `f32` 单步舍入精度 `ε_f32 = 1.19 × 10^(-7)`），**Top-100 核心节点召回率全部为 100.0%**。
-- **构图与 12 项离散拓扑零误差**：PPJoin Jaccard（`11,832 / 11,832`）与分块余弦（`32,000 / 32,000`）**0 漏边、0 误报（F1 = 100.00%）**；BFS、SSSP、WCC、SCC、Toposort、MST、割点（`272/272`）、桥边（`236/236`）、K-Core、Triangles（`727/727`）全部零误差一致；SBM 植入社区恢复中 Leiden 模块度 `Q` 与 C `igraph` 精确到小数点后 5 位重合。
+| Graph | Task | TG | SciPy | NetworKit | igraph | rustworkx |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| GrQc | WCC | 0.407 | 0.621 | 0.686 | 1.421 | 1.778 |
+| GrQc | SCC | 0.331 | 0.725 | 0.720 | 4.081 | 2.085 |
+| Facebook | WCC | 0.453 | 3.646 | 1.376 | 0.261 | 6.397 |
+| Facebook | SCC | 0.861 | 2.179 | 1.307 | 0.287 | 7.689 |
+| CiteSeer | WCC | 22.844 | 156.541 | 123.941 | 19.225 | 363.592 |
+| CiteSeer | SCC | 98.709 | 121.732 | 182.575 | 18.195 | 393.761 |
+| Google | WCC | 81.286 | 439.811 | 413.008 | 620.797 | 1012.917 |
+| Google | SCC | 222.429 | 321.432 | 484.356 | 1153.365 | 1324.878 |
+| Road-CA | WCC | 101.010 | 241.509 | 454.068 | 776.054 | 1190.095 |
+| Road-CA | SCC | 173.709 | 241.126 | 584.034 | 1637.383 | 565.824 |
 
-![CPU 计算轨 12 项连续谱与中心度算子相对 IEEE-754 float64 解析解的误差与召回率](/benchmarks/figures/acc_fig1_cross_library_numerical.svg)
+### 无向网络上的八项对照（ms）
 
-![SBM 植入真值社区恢复精度与模块度 Q 收敛曲线](/benchmarks/figures/acc_fig4_community_sbm_recovery.svg)
+在 GrQc 和 Facebook 上转回无向简单图，预热一次，随机交错测量五轮。度、聚类系数和 PageRank 逐点最大绝对误差上限为 10⁻⁶。其余结果检查离散结构和最小森林总权重。横线表示未测。
 
-![采样 Brandes 介数中心度收敛曲线与误差—加速比帕累托前沿](/benchmarks/figures/acc_fig6_sampled_brandes_convergence.svg)
+Facebook 上只求局部聚类系数，igraph 用时 24.15 ms，TG 为 33.42 ms。要逐点三角形数时，igraph 需先列举再计数，用时 1,014 ms，TG 直接返回计数与聚类统计，用时 30.62 ms。
 
-### 2.5 35 项原生 CSR 算子与 `rustworkx-core 0.18` / `petgraph 0.8` 同进程对拍与耗时横评
+| Graph | Task | TG | igraph | NetworKit | rustworkx | SciPy | NetworkX |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| GrQc | Degree | 0.181 | 0.497 | — | 0.453 | — | 2.997 |
+| GrQc | K-core | 0.505 | 1.026 | 1.367 | 9.008 | — | 26.160 |
+| GrQc | Triangles | 1.630 | 34.346 | — | — | — | 48.632 |
+| GrQc | Clustering | 1.517 | 2.147 | 3.901 | — | — | 157.951 |
+| GrQc | Cuts | 0.685 | 2.018 | — | 1.144 | — | 22.424 |
+| GrQc | Bridges | 1.133 | 3.084 | — | 1.523 | — | 131.973 |
+| GrQc | MSF | 3.840 | 2.234 | — | 1.810 | 3.154 | 51.279 |
+| GrQc | PageRank | 13.414 | 8.700 | 18.964 | — | — | 64.817 |
+| Facebook | Degree | 0.121 | 0.341 | — | 1.455 | — | 1.453 |
+| Facebook | K-core | 1.708 | 2.335 | 2.596 | 22.304 | — | 134.234 |
+| Facebook | Triangles | 30.618 | 1013.943 | — | — | — | 487.354 |
+| Facebook | Clustering | 33.423 | 24.145 | 134.968 | — | — | 3027.553 |
+| Facebook | Cuts | 1.393 | 3.822 | — | 4.417 | — | 88.970 |
+| Facebook | Bridges | 1.701 | 5.613 | — | 4.276 | — | 700.656 |
+| Facebook | MSF | 26.306 | 9.008 | — | 9.548 | 17.170 | 394.996 |
+| Facebook | PageRank | 23.987 | 25.049 | 37.002 | — | — | 323.062 |
 
-`tg-analytics-cpu` 的全部 35 项图算子均直接构建在 64 字节对齐的平坦 CSR 数组上，运行时不依赖 `rustworkx-core` 或 `petgraph` 算法实现，而是将它们放入测试依赖（`[dev-dependencies]`）做两项核验：
-1. **11 组随机图与精确组合预言机对拍（`tests/parity/rustworkx_parity.rs`）**：覆盖 220 组随机非二分图 Edmonds Blossom 一般图带权匹配（含奇环、嵌套花与负权边，对标开启 `verify_optimum_flag=true` 的 `rustworkx-core` 整数对偶最优认证解）、100 组随机容量网 Dinic 最大流与最小割容量等式核验、60 组随机图 `k_truss` 对固定点三角形重算剥离逐边相等、35 组全简单路径 DFS 穷举对拍 `k_shortest_paths`、30 组含负权边及可达/不可达负权环的 `bellman_ford`（全内存 == 核外 `scan_ipc`）以及 6 万跳深链零栈溢出的非递归 `find_cycle`，11 组全部零误差通过。
-2. **同进程 Rust `--release` 性能横评（`benchmarks/examples/rustworkx_head_to_head.rs`）**：在同一进程、同一编译优化等级下，1 次预热 + 5 次计时取中位数，消除 Python/FFI 包装差异直接对比底层数据结构：
+### 百万至亿边（ms）
 
-![同进程 Rust Release 下 TideGraph 原生 64B CSR 相对 rustworkx-core 0.18 与 petgraph 0.8 的加速比与绝对延迟](/benchmarks/figures/fig10_native_csr_vs_rustworkx.svg)
+![百万至亿边（ms）](/benchmarks/0.6.0/figures/resources_scale.svg)
 
-| 图算子 | 测试图 (`N`, `|E|`) | TideGraph 原生 CSR | 同进程 `rustworkx` / `petgraph` 基线 | 加速比 | 底层结构差异与对拍结论 |
-| --- | --- | ---: | ---: | ---: | --- |
-| **`k_core`** | BA (`100K`, `400K`) | **15.97 ms** | `rx::core_number` `358.57 ms` | **22.46×** | 平坦桶排序数组剥离 vs `DictMap<NodeId, HashSet>` |
-| **`steiner_tree`** (`|T|=8`) | BA (`50K`, `200K`) | **46.66 ms** | `rx::steiner_tree` `417.25 ms` | **8.94×** | `|T|` 路并行 CSR Dijkstra + XOR 叶子剪枝，满足 `2(1 - 1/|T|)` 界 |
-| **`toposort`** | DAG (`100K`, `400K`) | **3.32 ms** | `pg::toposort` `18.33 ms` | **5.52×** | 连续 CSR 入度队列，无邻接链表跳转 |
-| **`bellman_ford`** | 负权 DAG (`20K`, `80K`) | **91.52 ms** | `rx::bellman_ford` `500.53 ms` | **5.47×** | 活跃位图前沿队列 + 核外流支持，精确区分可达/不可达负环 |
-| **`greedy_coloring`** | BA (`100K`, `400K`) | **19.88 ms** | `rx::greedy_node_color` `99.14 ms` | **4.99×** | 64 位字 `trailing_ones` 位图选色 vs `HashSet` 邻色表 |
-| **`closeness_centrality`** | BA (`2K`, `7,990` 精确) | **17.73 ms** | `rx::closeness` `68.84 ms` | **3.88×** | 线程局部 BFS 缓冲仅重置已访问顶点 |
-| **`mst`** | BA (`100K`, `400K`) | **24.39 ms** | `pg::min_spanning_tree` `90.49 ms` | **3.71×** | 单向 CSR 边切片不稳定排序 + 平坦并查集 |
-| **`find_cycle`** | DAG (`100K`, `400K`) | **4.54 ms** | `rx::find_cycle` `16.67 ms` | **3.67×** | 非递归三色显式栈，同时覆盖有向环与无向简单环/重边 |
-| **`bridges` / `articulation_points`** | BA (`100K`, `400K`) | **21.90 / 26.34 ms** | `rx` `75.13 / 69.62 ms` | **3.43 / 2.64×** | 非递归 Tarjan lowlink，50 组随机图集合 100% 重合 |
-| **`astar` / `scc`** | BA (`100K`, `400K`) | **26.77 / 12.55 ms** | `rx` `69.70` / `pg` `29.13 ms` | **2.60 / 2.32×** | 平坦 `g_score` 二叉堆（零 `DictMap`）与度 0 预剪枝 Tarjan |
-| **`max_flow`** (Dinic + 最小割) | DAG (`100K`, `400K`) | **1,160.97 ms** | `pg::ford_fulkerson` `2,354.66 ms` | **2.03×** | 分层阻塞流 + 当前弧剪枝，同步输出 `s-t` 最小割分区 |
-| **`betweenness_centrality`** | BA (`2K`, `7,990` 精确) | **67.34 ms** | `rx::betweenness` `89.61 ms` | **1.33×** | 无锁 Rayon `fold/reduce` 消除 `rustworkx` 全局 `RwLock` 锁争用 |
-| **`k_shortest_paths`** (`K=5`) | BA (`100K`, `400K`) | **159.69 ms** | `rx::k_shortest_path`* `190.28 ms` | **1.19×** | 反向 Dijkstra 一致下界引导 Yen 精确无环路径序列（`rx`* 仅算含环标量） |
-| **`sssp` / `max_weight_matching`** | `100K` / BA `400` | **79.59 / 6.32 ms** | `pg` `90.66` / `rx` `6.95 ms` | **1.14 / 1.10×** | 平坦原对偶 Edmonds Blossom 原生支持 `f32`/`f64` 浮点权（220 组零误差） |
-| **`k_truss` / `link_prediction`** | BA (`100K`, `400K`) | **143.61 / 9.20 ms** | `rustworkx` / `petgraph` 未内置 | **原生提供** | `O(1)` 双向槽交叉索引三角形剥离与 10 万候选对并行双指针求交 |
+固定每个节点 20 条出边，四个强分量依次单向连接。十万节点的主性能图另行测量。
 
-### 2.6 原生 64B CSR 指数随机图模型（ERGM）真值对拍与 50 亿点对扩展实测
+亿边档的重复调用中，TG 的跳数查询与强连通分量最快。加权路径以 SciPy 的 7.75 秒最短。igraph 的弱连通首次调用 10.80 秒，后续中位数为 0.41 秒。
 
-传统 R `statnet::ergm` 在单线程解释器上构建全点对变化统计量矩阵，在 10 万节点无向图（`4,999,950,000` 个总点对）上仅 4 列 `float64` 设计矩阵加响应权重向量就需要 **`223.52 GiB` 内存**。TideGraph 在 64B 升序 CSR 与预计算边级共享伙伴槽位上直接执行零分配双指针求值，配合 Raftery Horvitz-Thompson 逆概率加权负采样（`sampled_mple`）与 8 链并行细致平衡 Tie-No-Tie 马尔可夫链（`mcmc_mle`）：
+| Graph | Task | TG | SciPy | NetworKit | igraph | rustworkx |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1M | BFS | 5.779 | 26.151 | 18.247 | 52.351 | 33.111 |
+| 1M | SSSP | 37.443 | 35.029 | 27.961 | 145.038 | 91.158 |
+| 1M | WCC | 2.827 | 39.851 | 28.955 | 4.674 | 122.373 |
+| 1M | SCC | 10.728 | 16.611 | 27.206 | 94.122 | 78.234 |
+| 10M | BFS | 64.899 | 296.124 | 325.701 | 294.248 | 510.779 |
+| 10M | SSSP | 677.945 | 438.612 | 625.377 | 1425.807 | 1385.555 |
+| 10M | WCC | 28.863 | 517.536 | 438.235 | 41.047 | 1791.244 |
+| 10M | SCC | 159.396 | 245.527 | 342.087 | 1001.555 | 1478.397 |
+| 100M | BFS | 946.914 | 5484.611 | 5207.658 | 4500.124 | 7238.988 |
+| 100M | SSSP | 10511.245 | 7753.433 | 11082.476 | 21155.192 | 16015.905 |
+| 100M | WCC | 738.178 | 8928.725 | 7993.167 | 408.002 | 23408.309 |
+| 100M | SCC | 3918.347 | 5897.033 | 6923.261 | 14088.248 | 22778.850 |
 
-![原生 64B CSR ERGM 线性扩展至 10 万节点（50 亿点对）与 Raftery 逆概率加权负采样收敛曲线](/benchmarks/figures/fig11_ergm_accuracy_and_scaling.svg)
+### 进程峰值工作集（MiB）
 
-- **三重数学真值对拍（`tests/parity/ergm_parity.rs` & `benchmarks/examples/ergm_eval.rs`）**：
-  1. **15 项全点对 `exact_mple` 暴力翻转对拍**：佛罗伦萨家族联姻网（`N = 16`，5 项弯曲 `GWESP + GWDegree`）参数误差 **`2.29 × 10^(-14)`**（耗时 **`0.43 ms`**）；有向多模体网络（`N = 18`，7 项 `Mutual + OTP-GWESP + CyclicTriads`）参数误差 **`7.77 × 10^(-15)`**（耗时 **`1.13 ms`**），全部 15 种无向/有向观测统计量误差严格为 **`0.0`**。
-  2. **`2^10 = 1,024` 全图穷举精确配分函数 `κ(θ)` 对拍（`N = 5`）**：`3,200` 次独立 TNT 仿真经验矩相对解析期望最大标准化 `Z` 误差仅 **`0.91`**；8 链并行 `mcmc_mle` 相对解析真值极大似然估计误差 **`0.0294`**、收敛诊断 `max |t_ratio| = 0.0550 < 0.15`、5 点热力学桥接对数似然误差 **`0.0486`**（耗时 **`37.67 ms`**）；`N = 1,000` 单链弯曲 `GWESP` TNT 采样吞吐达 **`2.27 × 10^6` 次提议/秒**。
-  3. **Raftery 逆概率加权负采样无偏收敛（`N = 2,000`，`199.9` 万点对，11 组独立随机种子均值）**：负正采样比从 `2:1`（`10.59 ms`，**快 `21.69×`**）增至 `5:1`（`14.47 ms`，**快 `15.87×`**）、`10:1`（`22.63 ms`，**快 `10.15×`**）、`20:1`（`40.41 ms`，**快 `5.68×`**）与 `40:1`（`73.12 ms`），参数偏差单调收敛：`0.1165 → 0.0613 → 0.0482 → 0.0288 → 0.0221`。
+![进程峰值工作集（MiB）](/benchmarks/0.6.0/figures/resources_rss.svg)
 
-| 节点规模 `N` | 无向边数 `\|E\|` | 总点对数 `D` | 传统稠密矩阵内存 | TideGraph 工作集 | `sampled_mple` (`5:1`) | 全点对 `exact_mple` 对比与内存收益 |
-| ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `500` | `2,293` | `124,750` | `5.71 MB` | **`0.58 MB`** | **`8.68 ms`** | 全量 `21.84 ms`（**快 `2.52×`**），参数差 `0.0209` |
-| `1,000` | `4,765` | `499,500` | `22.87 MB` | **`1.20 MB`** | **`9.99 ms`** | 全量 `64.48 ms`（**快 `6.45×`**），参数差 `0.0246` |
-| `2,000` | `9,679` | `1,999,000` | `91.51 MB` | **`2.44 MB`** | **`18.08 ms`** | 全量 `229.64 ms`（**快 `12.70×`**），参数差 `0.0166` |
-| `5,000` | `24,478` | `12,497,500` | `572.09 MB` | **`6.16 MB`** | **`37.28 ms`** | **省内存 `92.8×`**（含 Huber-White 三明治标准误） |
-| `20,000` | `98,051` | `199,990,000` | `8.94 GiB` | **`24.69 MB`** | **`175.86 ms`** | **省内存 `370.8×`**，亚秒级完成 2 亿点对弯曲 ERGM |
-| `50,000` | `245,034` | `1,249,975,000` | `55.88 GiB` | **`61.69 MB`** | **`465.44 ms`** | 突破单机 48 GB 物理内存上限（**省 `927.5×`**） |
-| `100,000` | `489,951` | **`4,999,950,000`** | **`223.52 GiB`** | **`33.64 MB`** | **`1,687.68 ms`** | 超 200 万采样对自动切流式 IRLS，**省内存 `6,803×`** |
+亿边输入的 TG 和 SciPy 建图后增量分别约为 8.61 和 8.21 字节/邻接项。整轮峰值相差约 873 MiB，TG 较低。
 
-### 2.7 全仓算子六档数学精度契约审计（`OpPrecision`）
+Windows 峰值工作集覆盖解释器、输入转换、图结构、计算结果与核验。亿边测试中 igraph 分十批建图。rustworkx 加载后净增 24.83 字节/邻接项。其峰值为 3,584 MiB，在建图阶段出现。
+
+| Graph | TG | SciPy | NetworKit | igraph | rustworkx |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| GrQc | 60.438 | 56.574 | 206.973 | 71.586 | 35.762 |
+| Facebook | 60.266 | 60.742 | 214.801 | 98.918 | 54.957 |
+| CiteSeer | 98.984 | 130.430 | 352.164 | 511.168 | 138.758 |
+| Google | 197.113 | 225.402 | 559.000 | 1034.711 | 244.578 |
+| Road-CA | 199.426 | 255.125 | 766.340 | 1105.242 | 361.785 |
+| 1M | 60.277 | 86.719 | 267.285 | 247.023 | 91.305 |
+| 10M | 262.652 | 368.668 | 829.637 | 1967.711 | 408.074 |
+| 100M | 2311.227 | 3183.738 | 6584.613 | 6840.215 | 3584.145 |
+
+### 首次与重复调用（ms）
+
+![首次与重复调用（ms）](/benchmarks/0.6.0/figures/resources_first.svg)
+
+从文件开始，按加载时间加首次调用、再累加后续中位时间估算，亿边图上的一次跳数查询以 SciPy 较快。TG 在第三次同源查询时收回加载差价。以下两档还比较预先准备的 IPC 和映射 CSR。
+
+| Graph | Path | Open | First hops | Warm hops | WCC | Peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1M | TG | 87.381 | 20.156 | 5.779 | 2.827 | 60.277 |
+| 1M | TG-lazy | 5.203 | 19.903 | 16.641 | 8.540 | 60.422 |
+| 1M | SciPy | 16.906 | 25.766 | 26.151 | 39.851 | 86.719 |
+| 1M | SciPy-map | 4.580 | 28.311 | 25.860 | 40.740 | 86.789 |
+| 1M | TG-GPU | 94.260 | 2317.774 | 10.980 | 6.274 | 303.824 |
+| 10M | TG | 814.746 | 224.354 | 64.899 | 28.863 | 262.652 |
+| 10M | TG-lazy | 5.838 | 159.407 | 106.922 | 81.051 | 185.938 |
+| 10M | SciPy | 160.163 | 306.334 | 296.124 | 517.536 | 368.668 |
+| 10M | SciPy-map | 3.497 | 352.999 | 290.588 | 583.395 | 369.281 |
+| 10M | TG-GPU | 945.728 | 2273.132 | 61.975 | 32.680 | 983.266 |
 
-为防止把 NP-hard / #P-hard 问题的近似、启发式或统计估计算法误认为 100% 组合精确解，TideGraph 在 `AnalyticsOp::precision()` 与 `KernelOp::precision()` 中对全仓算子实施六档强制分类：
+### rustworkx 与 TG 的任务差异
 
-| 精度等级（`OpPrecision`） | 算子数量 | 覆盖算子与构图核 | 数学最优性边界 |
-| --- | :---: | --- | --- |
-| **`Exact`（精确解）** | `20 + 1 + 1` | `build_jaccard`、`degree_centrality`、`bfs`、`sssp`、`bellman_ford`、`astar`、`k_shortest_paths`、`wcc`、`scc`、`toposort`、`find_cycle`、`mst`、`articulation_points`、`bridges`、`k_core`、`k_truss`、`triangles`、`clustering_coefficient`、`max_flow`、`max_weight_matching`、`link_prediction`、`causal_subgraph` | 100% 组合精确最优解或代数闭式解 |
-| **`IterativeConvergent`** | `7` | `pagerank`、`ppr`、`implicit_ppr`、`hits`、`eigenvector_centrality`、`katz_centrality`、`propagate` | 不动点迭代至残差 `<= tol`，显式返回 `iterations` 与 `residual_l1` |
-| **`ExactOrSampled`** | `3 + 2` | `betweenness`、`closeness`、`harmonic`（`k_samples`）；`build_cosine_knn`（`f32`/`f16`）；`build_edges`（全对/分桶） | 默认参数严格精确；显式传参开启 `O(1/sqrt(K))` 采样或 `f16` 量化 |
-| **`ApproximationBound`** | `1` | `steiner_tree` | 一般图 Steiner 树为 NP-hard；KMB 度量闭包保证树权 `<= 2(1 - 1/\|L\|) * OPT` |
-| **`Heuristic`（启发式）** | `4 + 1 + 1` | `leiden`、`louvain`、`lpa`、`greedy_coloring`（合法色数上界 `>= χ(G)`）、`build_minhash`（64B DOPH 指纹）、`context_subgraph` | NP-hard 局部移动/贪心上界启发式、随机指纹近似或预算受限局部推流 |
-| **`StatisticalEstimator`** | `2` | `ergm_fit`（`exact_mple` / `sampled_mple` / `mcmc_mle`）、`ergm_simulate` | 显式标记 `is_approximate=True`、`precision_note`、标准误、`p` 值与 `mcmc_t_ratio` |
+![rustworkx / TG](/benchmarks/0.6.0/figures/resources_rustworkx.svg)
 
----
+时间比大于 1 表示 TG 耗时较短。左图取独立进程中各自的中位数相除。右图按同一轮配对，点是五轮时间比的中位数，线段是最小值到最大值。两张图的最小生成森林均由 rustworkx 更快返回。Facebook 上它每轮节省 15.025 至 17.878 ms。同一张图上改求核数，TG 每轮节省 16.303 至 22.135 ms。
 
-## 8.1.3 第二轨：物理 GPU 计算轨（超节点协作着色器与核外显存流）
+### GPU 进程显存与文件读取
 
-`tg-analytics-gpu` 对度数 `≥ 64` 的幂律超节点采用 **64 线程协作 Workgroup 条带化归约着色器**与 2D 工作组派发，通过类型擦除的 `BackendCache` 常驻复用显存 CSR/CSC，并提供 `< 1 MB` `DiskScanned` 图的**核外 Ping-Pong 流式显存计算（`*_ooc_gpu_wgpu`）**。
+![GPU](/benchmarks/0.6.0/figures/resources_gpu.svg)
 
-### 3.1 GPU 轨吞吐性能（100K 无标度图 8 大着色器 + 40K MinHash）
+TG-GPU 显式执行 wgpu，按进程采样专用和共享显存。千万边档的加权最短路，TG CPU 为 678 ms，wgpu 为 484 ms，SciPy 为 439 ms。TG-lazy 打开 IPC，SciPy-map 映射 CSR。预先生成文件的耗时单列在测试范围之外。进程读取计数和整机物理读盘计数分别保留在归档里。
 
-![物理 GPU 计算轨：8 大着色器 VRAM 热态、核外流式 GPU 与 C igraph 耗时对比](/benchmarks/figures/fig8_gpu_track_performance.svg)
+| Graph | Dedicated MiB | Shared MiB | Process read MiB (TG / SciPy) |
+| --- | ---: | ---: | ---: |
+| 1M | 4.20 | 178.16 | 4.01 / 4.01 |
+| 10M | 5.92 | 614.78 | 40.05 / 40.05 |
 
-| GPU 算子与数据集 | VRAM 常驻热态 | 核外流式 GPU | 对比基线 | GPU 轨实测收益 |
-| --- | ---: | ---: | ---: | --- |
-| **100K SSSP**（带权最短路） | **32.82 ms** | 378.33 ms | 288.16 ms (`igraph`) | **较 igraph 快 8.78 倍，较 16 线程 CPU (36.89 ms) 快 1.12 倍** |
-| **100K HITS**（双路 SpMV） | **445.59 ms** | 4,015.08 ms | 3,526.03 ms (`igraph`) | **较 C igraph 快 7.91 倍** |
-| **100K BFS**（前沿扩展） | **7.84 ms** | 275.54 ms | 61.17 ms (`igraph`) | **较 C igraph 快 7.81 倍**，较 `SciPy csgraph` 快 **2.51 倍** |
-| **100K Eigenvector** | **254.34 ms** | 2,040.34 ms | 1,225.25 ms (`igraph`) | **较 C igraph 快 4.82 倍** |
-| **100K PageRank** (`α=0.85`) | **59.08 ms** | **517.74 ms** | 212.16 ms (`igraph`) | **较 igraph 快 3.59 倍**；冷启动 `250.21 ms`（**热缓存快 4.24 倍**）；**核外 GPU 较核外 CPU (652.90 ms) 快 1.26 倍** |
-| **100K PPR** / **Katz** | **72.89** / **60.23 ms** | 645.50 / 1,873.07 ms | 258.81 ms (`igraph`) | PPR **较 C igraph 快 3.55 倍** |
-| **100K WCC**（Hook & Jump） | **7.68 ms** | **67.13 ms** | 193.02 ms (`rx`) | **较 rustworkx 快 25.12 倍**，核外流式仅 67.13 ms |
-| **40K 幂律 64B MinHash**（8 亿对） | **1,326.83 ms** | — | 3,062.52 ms (16T CPU) | **Radeon 780M 较 16 线程 Zen 4 CPU SIMD 快 2.31 倍** |
+## 六库同图计时
 
-### 3.2 GPU 轨数值精度（全部 10 项 GPU 算子，含核外显存流）
+两张图各 10,000 个节点、38,200 条输入边。CPU 单线程配置，图准备完成后预热两轮，每轮随机排列各库，计时 11 轮。表中为 Python 调用中位数（ms），横线表示未测。每次返回后与 NetworkX 核对。
 
-![物理 GPU 计算轨 6 项连续谱着色器对 float64 真值误差及离散/构图 100% 精确等价核验](/benchmarks/figures/acc_fig7_gpu_track_accuracy.svg)
+![最快对照库与 TG 的耗时比](/benchmarks/0.6.0/figures/study_peers.svg)
 
-![64B DOPH MinHash 大户高估分析及 CPU/GPU/分布式 100% 逐位一致](/benchmarks/figures/acc_fig5_minhash_pareto.svg)
+左图比较中位耗时，右图按轮配对并标出四分位区间。比值超过 1 时 TG 较快。两图的最小生成森林都以 igraph 最快，分别比 TG 少约 5.02 和 4.35 ms。三角形任务中 igraph 先列出三角形再按节点计数，TG 直接返回逐点计数及聚类统计。
 
-- **6 项连续谱向量（`PageRank`、`PPR`、`Katz`、`HITS Hubs/Auth`、`Eigenvector`）**：在 VRAM 常驻与核外流式 GPU 双模式下对 `float64` 闭式解最大误差 `L_∈fty ∈ [9.52 × 10^(-10), 1.10 × 10^(-7)] < ε_f32`，**Top-100 节点召回率全部为 100.0%**。
-- **离散与构图算子**：VRAM 与核外 GPU 的 `BFS` 均命中 `3,200 / 3,200` 顶点、`WCC` 均 `ARI = 1.000`、`SSSP` 0 可达性误判（`L_∈fty = 3.40 × 10^(-7)`）；GPU `build_cosine_knn` 精确命中 `32,000 / 32,000` 真值边（`F1 = 100.00%`），GPU `build_minhash` 在全部 6 组阈值下与 CPU 输出 **100% 逐位一致**。
+[逐次计时与核验摘要](/benchmarks/0.6.0/cross_library.json) · [数据索引](/benchmarks/0.6.0/index.json)
 
----
+### 优先连接图
 
-## 8.1.4 第三轨：分布式计算轨（单进程 `tidegraphd` 对等网格与 17 算子核验）
+| Task | TG | NetworKit | igraph | rustworkx | SciPy | NetworkX |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| BFS | 0.890 | 2.024 | 1.932 | — | — | 8.184 |
+| SSSP | 2.514 | 3.736 | 8.548 | 5.385 | 3.150 | 46.215 |
+| WCC | 0.861 | 2.561 | 3.660 | 3.030 | 1.553 | 16.452 |
+| SCC | 0.881 | 3.152 | 5.811 | 4.150 | 1.473 | 52.615 |
+| K-core | 1.063 | 2.027 | 1.898 | 22.600 | — | 76.778 |
+| Triangles | 2.848 | — | 4.810 | — | — | 89.763 |
+| Cuts | 1.574 | — | 3.959 | 4.757 | — | 64.709 |
+| Bridges | 1.883 | — | 6.668 | 4.547 | — | 393.127 |
+| MSF | 11.044 | — | 6.027 | 6.300 | 8.194 | 246.259 |
 
-`tg-distributed` 每台机器仅启动一个轻量进程（`tidegraphd --listen` 或 Docker 容器 `xy200303/tidegraph:v0.5.0`），在单一端口上同时承载强类型 `TideGraphService` gRPC、`/readyz` 探针与节点间持久 `Apache Arrow Flight`（`DoExchange` 双向流），支持 Bearer 共享密钥鉴权、Worker 直读本地/对象存储 `GraphAr` 分块与超步断点续算。
+### 重连环格图
 
-### 4.1 分布式轨吞吐、流量裁剪与 `1/P` 分片内存压缩
+| Task | TG | NetworKit | igraph | rustworkx | SciPy | NetworkX |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| BFS | 1.275 | 1.999 | 2.416 | — | — | 12.758 |
+| SSSP | 2.644 | 3.776 | 7.659 | 5.397 | 3.010 | 47.499 |
+| WCC | 0.877 | 2.725 | 3.814 | 2.853 | 1.302 | 25.020 |
+| SCC | 0.826 | 3.083 | 5.503 | 2.426 | 1.102 | 50.022 |
+| K-core | 1.124 | 1.844 | 1.848 | 20.250 | — | 56.418 |
+| Triangles | 2.755 | — | 35.635 | — | — | 72.014 |
+| Cuts | 0.806 | — | 2.160 | 2.223 | — | 56.482 |
+| Bridges | 1.195 | — | 4.518 | 2.748 | — | 469.573 |
+| MSF | 9.850 | — | 5.505 | 5.886 | 7.881 | 244.064 |
 
-![分布式计算轨：tidegraphd Arrow Flight 节点扩展延迟、稀疏边界流量裁剪与单节点 1/P 分片内存压缩](/benchmarks/figures/fig9_distributed_track_performance.svg)
+## 图导入与存储
 
-- **单节点拓扑内存按 `1/P` 线性压缩**：100K 图的单 Worker 拓扑内存从单机 `8.77 MB` 降至 `4.39 MB`（`P=2`）`→` `2.92 MB`（`P=3`）`→` `2.19 MB`（`P=4`）`→` **`1.10 MB`（`P=8`）**。
-- **稀疏边界点裁剪与 GraphAr 直读省流**：100K 图在 `P=8` 分区下 12 轮 PageRank 的稀疏边界定向交换总流量为 `20.17 MB`，较全向量广播（`33.60 MB`）**节省 40.0% 网络字节**；开启 `scan_graphar` Worker 直读后，客户端无需物化全图，跨网发送流量从 `39.29 MB` 降至 **`15.18 MB`（减少 2.59 倍，`P=2` 时减少 3.54 倍）**。
-- **多进程 Arrow Flight 扩展表现**：单机回环启动 4 个独立 Worker 进程时，`10K × 128` 余弦近邻耗时从 `480.50 ms`（`P=2`）降至 **`366.33 ms`（`P=4`，较单进程 CPU 快 1.24 倍）**；100K PageRank 从 `319.12 ms`（`P=2`）降至 **`160.42 ms`（`P=4`，较单机 C `igraph` 快 1.32 倍）**；3 节点集群的 `LPA`（`545.79 ms`）与 `HITS`（`611.52 ms`）分别达单机 C `igraph` 的 **8.36 倍与 5.77 倍**。
+### 载入一百万条边的成本
 
-### 4.2 分布式轨全部 17 个算子真值核验与断点恢复零偏差
+输入有 100,000 个顶点、999,945 条有向边。无向 CSR 展开为 1,999,890 项。CSV 和 GraphAr 分别占 17.33 和 9.14 MiB。
 
-![三轨融合剪枝构图精确性与三轨跨算子结果等价性总矩阵](/benchmarks/figures/acc_fig3_cross_backend_parity.svg)
+[![载入一百万条边的成本](/benchmarks/0.6.0/figures/ingestion.svg)](/benchmarks/0.6.0/figures/ingestion.svg)
 
-![分布式计算轨 17 个算子精度核验与断点恢复/GraphAr 直读零偏差](/benchmarks/figures/acc_fig8_distributed_track_accuracy.svg)
+| Loader | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CSV directed | 5 | 1088 | 1128 | 1168.6 |
+| TG CSV undirected | 5 | 1065.3 | 1107.8 | 1181.5 |
+| TG edges | 5 | 25.008 | 29.086 | 38.877 |
+| TG IPC | 5 | 32.85 | 35.212 | 43.24 |
+| TG GraphAr full | 5 | 75.839 | 83.62 | 92.222 |
+| TG GraphAr lazy | 5 | 8.0785 | 9.711 | 10.129 |
+| petgraph edges | 5 | 9.3485 | 10.618 | 11.389 |
+| igraph csv tuplelist | 3 | 3019.7 | 3123.4 | 3808.1 |
+| igraph from edges mem | 5 | 616.91 | 725.29 | 778.29 |
+| rustworkx from csv | 3 | 1793.5 | 1961.5 | 2077.1 |
+| rustworkx from edges mem | 5 | 161.07 | 162.56 | 170.98 |
+| scipy csr from arrays | 5 | 13.801 | 15.121 | 16.423 |
+| networkx from csv | 2 | 5977.8 | 5979 | 5980.3 |
 
-在 3 节点带 Token 鉴权的真实 Arrow Flight `WorkerServer` 集群上，全部 **17 个基础分布式算子**均通过真值对标：
-1. **3 个构图算子（`build_jaccard`、`build_minhash`、`build_cosine_knn`）**：分别精确输出 `11,832 / 11,832`、`29,306 / 29,306` 与 `32,000 / 32,000` 条边，**相对单机 CPU 边集与边权差值严格为 `0.0`**。
-2. **7 个连续谱与隐式二部游走算子（`degree_centrality`、`pagerank`、`ppr`、`implicit_ppr`、`eigenvector_centrality`、`katz_centrality`、`hits`）**：对 `float64` 闭式解 `L_∞ ≤ 8.66 × 10^(-8)`，**Top-100 召回率全部 100.0%**；其中 `katz`、`hits`、`degree` 与单机 CPU 差值为 **`0.0`**，`pagerank` 的 **GraphAr 直读对内存分片差值为 `0.0`**，**第 3 步中断后从磁盘断点续算对无中断运行差值同样严格为 `0.0`**。
-3. **7 个路径、连通、社区与结构算子（`bfs`、`sssp`、`wcc`、`k_core`、`lpa`、`triangles`、`clustering_coefficient`）**：`BFS 3,200/3,200`、`SSSP` 0 可达性误判、`WCC 5/5 (ARI = 1.000)`、分布式 `h`-index `K-Core 3,200/3,200`、`LPA` 社区标签 100% 相同且模块度差 `Δ Q = 0.0`、两阶段度序 DAG `Triangles 727/727`（逐点计数 `3,200/3,200`）且聚类系数差值为 `0.0`。
+反复分析同一张图时，预先保存 IPC 能省去每次重新解析文本的成本。数据本来就在内存中时，直接从边表构图更省事，写出 CSV 再读回会给每次导入增加约一秒。
 
----
+CSR 数组和 petgraph 节点边切片分别为 8.77 和 19.84 MiB。按需挂载时运行时主存额度净增 591 字节。三者都不等于进程 RSS。挂载耗时不含后续解码。
 
-## 8.1.5 脏数据防线、极端边界退化、8 种异形拓扑与在线并发鲁棒性实测
+[原始记录 · performance.json](/benchmarks/0.6.0/study/performance.json)
 
-生产环境最常翻车的地方不在“分布均匀的标准测试图”，而在**脏输入、极端退化规模、奇形怪状的拓扑偏斜与高并发边写边读**。`benchmarks/examples/robustness_eval.rs` 一次性跑完 **134 项对抗测试**，实测 **134 / 134 全部通过（0 次 Panic、0 次 `NaN`/`±Inf` 泄漏）**。
+### GraphAr 全量与按需访问
 
-### 5.1 12 类脏数据/数值投毒防线与 6 类极端退化边界
+两跳查询以 0 和 1024 为起点，按需结果返回 6,438 个节点和 25,956 个 CSR 项。打开和算法分开计时，系统文件缓存保持热态。
 
-![12 类脏数据与 IEEE-754 数值投毒拦截耗时及 6 类极端退化边界 26+ 全算子核验](/benchmarks/figures/rob_fig1_dirty_and_boundary_matrix.svg)
+[![GraphAr 全量与按需访问](/benchmarks/0.6.0/figures/graphar.svg)](/benchmarks/0.6.0/figures/graphar.svg)
 
-- **畸形 CSV 与流式一致性**：含 UTF-8 BOM、`CRLF`/`LF` 混排、空行、带逗号与 Emoji 引号节点名（`"节点,Alpha"`）及自定义列名的文本，全内存 `import_csv_with` 与核外 `scan_csv_with` 结果严格一致（PageRank `L_∞ = 0.0`）；第 500 行夹杂坏浮点数或缺失列名均在 `1.88~2.25 ms` 内精准报出带行号/列名的类型化错误。
-- **IEEE-754 数值投毒拦截**：`CsrGraph` 校验入口在 **`0.01 ms`** 内直接拦截 `NaN` 与 `±Inf` 边权，阻断脏值传染；负权边（`-3.5`）在 `0.71 ms` 内被 `sssp`/`astar` 拒绝防死循环；边权跨越 **36 个数量级（`1e-30 ~ 1e6`）**、稠密向量混入 **25% 全零死向量**（CPU 与物理 GPU 余弦 KNN 100% 重合且死向量出度为 `0`）、稀疏特征混入 **25% 空特征行与 100% 全图停用词**时全程零除零 `NaN`。
-- **极端退化规模与 `1 MiB` 线程栈 20 万跳深单链**：空图（`N=0, E=0`）、单孤立点（`N=1, E=0`）、单自环（`N=1, E=1`）、**5 万全孤立粉尘图（100% 悬空汇点）**、**完全图 `K_128`（精确检出 `341,376` 个三角形）**，以及在显式限制 **`1 MiB` 线程栈**上跑 **200,000 节点 / 199,999 跳超长单向链**（非递归 `SCC` `7.90 ms` 识别 20 万分量并完成全序拓扑排序，零栈溢出），合计 `110 / 110` 项算子簇核验全部通过。
+| Task | Resident ms | Lazy ms |
+| --- | ---: | ---: |
+| Open | 83.62 | 9.711 |
+| 2-hop | 5.3228 | 107.25 |
+| pagerank | 17.685 | 140.97 |
+| wcc | 1.8046 | 50.986 |
 
-### 5.2 8 种奇形怪状病态拓扑跨四条执行路径实测
+打开图后只算一次 WCC，按需读取多花的约 49 ms 仍小于打开阶段节省的 74 ms。换成两跳查询，额外读取约 102 ms 就耗尽了这笔节省。选择加载方式前先看第一次实际要做的查询。
 
-![8 种病态异形拓扑在 CPU 全内存、核外流、物理 GPU 与 3 节点 Arrow Flight 四路径下的耗时与偏差](/benchmarks/figures/rob_fig2_pathological_topologies_perf.svg)
+独立校验图上两跳子图边集 F1 为 1，共有边最大权重差为 0。只有打开一行比较两种 GraphAr 导入。算子行比较常驻图与按需 GraphAr 图。迭代求解可能多次读取相同分片，反复全图计算时需要把这部分时间算进去。
 
-| 异形图模型（`N` / `|E|`） | CPU 全内存 | 核外 `mode="lazy"` | 物理 GPU | 3 节点 Flight | 结构不变量与跨四轨偏差核验 |
-| --- | ---: | ---: | ---: | ---: | --- |
-| **`Star-50K`**（双向黑洞星型，`50K / 100K`） | **37.70 ms** | 578.54 ms | 404.70 ms | 543.46 ms | 49,999 度中心 `f64` 寄存器累加 `∑PR = 1.000000`，CPU == Flight `Δ = 0.0`，三角形 `= 0` |
-| **`Barbell-2xK120`**（双团单桥哑铃，`240 / 28.6K`） | **0.84 ms** | 6.05 ms | 5.29 ms | 6.27 ms | 精确检出 **1 条桥边、2 个割点**，`Leiden` 精确二分（`Q = 0.4999`），介数峰值落于桥端点 |
-| **`Bipartite-20Kx20K`**（奇偶二部图，`40K / 200K`） | **39.34 ms** | 340.15 ms | 105.67 ms | 113.46 ms | 纯偶环零奇环：**三角形 `= 0`、聚类系数 `= 0.0`**，跨四轨 `L_∞ ≤ 1.46 × 10^(-11)` |
-| **`Lollipop-K100-10K`**（棒棒糖图，`10.1K / 29.9K`） | **8.32 ms** | 132.74 ms | 81.61 ms | 47.71 ms | 稠密头精确 **`161,700` 个三角形**，细尾末梢 BFS 精确 **`10,001` 跳**，CPU == 核外 `Δ = 0.0` |
-| **`Grid2D-250x200`**（高直径二维网格，`50K / 199K`） | **12.12 ms** | 289.28 ms | 157.62 ms | 195.93 ms | 对角最短路精确 `448.0`；**曼哈顿 `A*`（`3.25 ms`）较全图 `SSSP`（`77.75 ms`）快 23.9 倍** |
-| **`Archipelago-50K`**（碎片群岛+蜘蛛陷阱，`50K / 86K`） | **47.87 ms** | 341.13 ms | 148.19 ms | 243.30 ms | 主岛 + 400 吸收陷阱 + 1.08 万孤立点：精确 **`12,651` 个 WCC**，概率质量严格守恒 |
-| **`OnionCore-5K`**（洋葱多层核壳，`5K / 37.8K`） | **13.32 ms** | 229.03 ms | 139.82 ms | 69.94 ms | 嵌套核壳精确恢复 **`63 / 16 / 2`-Core**，CPU == GPU == Flight 逐点完全恒等 |
-| **`DeepChain-200K`**（20 万跳单向链，`200K / 200K`） | **10.17 ms** | 212.28 ms | 53.11 ms | 244.66 ms | `1 MiB` 栈下 `SCC` `7.90 ms` 检出 20 万分量，跨四轨 `L_∞ ≤ 2.27 × 10^(-13)` |
+[原始记录 · performance.json](/benchmarks/0.6.0/study/performance.json)
 
-### 5.3 在线 GraphRAG 防爆窗、时序因果陷阱、无锁 MVCC 与位图掩码拐点
+## 相似图构建
 
-![黑洞大户知识图谱 ContextSubgraph 910 倍降噪与时序倒流陷阱下 CausalSubgraph 零违规拦截](/benchmarks/figures/rob_fig3_context_and_causal_precision.svg)
+### 幂律特征上的 Jaccard 构图
 
-![SnapshotSpace 无锁 MVCC 读写并发微秒级延迟与多租户 RoaringBitmap 零拷贝掩码加速](/benchmarks/figures/rob_fig4_mvcc_delta_and_roaring.svg)
+每行最多保留 32 条边，阈值 0.35。分别计时 IDF 编码、加权构图及无权构图。SciPy 单列稀疏矩阵乘法和过滤后计数。40K 仅测 TG 的 IDF 构图和 MinHash。
 
-- **黑洞图谱 `ContextSubgraph` 防爆窗检索**：在含 5 个 1.5 万度超级大户与 9 个真实跨锚点推理桥点（含零出度汇点）的 20,000 节点图谱上，朴素 2 跳扩展一次爆出 **`18,217` 个节点（`99.93%` 大户噪声）**；`ContextSubgraph` 将结果压缩 **910 倍**至 `20` 个节点 / `58` 条带溯源边，**9 个植入推理桥接实体召回率 `100.0%`**，度惩罚 `γ = 1.0` 将局部推流耗时压至 **`10.62 ms`（提速 4.66 倍）**。
-- **时序因果 `CausalSubgraph` 陷阱拦截**：混入 `5,000` 条时间倒流边与 `3,000` 条超期滞后边后，`NonDecreasing`（**`0.22 ms`**）与 `StrictlyIncreasing`（**`0.37 ms`**）均实现 **0 倒流泄漏、0 超期泄漏**。
-- **`SnapshotSpace` 无锁 MVCC 并发与空洞回收**：`8,001` 次在线增量写入并发冲击下，6 读线程完成 `1,863` 次快照检索，读延迟 **`p50 = 273.7 μs`、`p95 = 682.3 μs`、`p99 = 1.76 ms`**，**读水位乱序违例为 `0`**；`compact(reclaim_holes=true)` 在 **`8.21 ms`** 内将稀疏槽位从 `50,000` 紧缩回收至 `10,000`。
-- **`RoaringBitmap` 零拷贝掩码选择率边界**：50K 节点多租户图在 `1%`（位图 `1.0 KB`）与 `5%`（`4.9 KB`）稀疏租户掩码下，原地零拷贝 `pagerank_roaring`（`0.54 ms` / `1.61 ms`）较物化诱导子图**快 7.20 倍与 3.57 倍**（`L_∞ ≤ 9.31 × 10^(-10)`）；当单租户占比超过约 `12%` 拐点且需执行 40 轮全局迭代时，先调用 `filter_nodes_roaring` 物化紧凑子图总耗时更短（`19.1~25.0 ms` vs `41.8~42.1 ms`）。
+[![幂律特征上的 Jaccard 构图](/benchmarks/0.6.0/figures/jaccard.svg)](/benchmarks/0.6.0/figures/jaccard.svg)
 
----
+| Nodes | Encode | TG IDF | TG plain | SpGEMM | SciPy count | IDF edges |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5000 | 2.7605 | 11.997 | 55.18 | 507.98 | 1108.9 | 86727 |
+| 10000 | 5.3147 | 29.147 | 170.51 | 2111.8 | 5221.4 | 195333 |
+| 20000 | 11.049 | 89.617 | 970.4 | 9091.3 | 19874 | 568842 |
+| 40000 | 23.237 | 229.96 | — | — | — | 1137607 |
 
-## 8.1.6 一键本地复现
+从一万到两万节点，时间和保留边数都接近三倍。常见特征会让大量节点共享相似标签。IDF 降低这些特征的影响，适合按稀有特征找邻居。若业务把每次命中看得同样重要，改用 IDF 会换掉一部分邻居，即便计时更短也不应替换原评分。
 
-```bash
-# 1. 运行 CPU / GPU / 分布式三轨吞吐与内存压测，并生成 9 组性能矢量图表
-cargo run --manifest-path benchmarks/Cargo.toml --release --locked --features gpu --example competitor_bench -- ./bench_tmp
-python benchmarks/suites/competitor_bench.py ./bench_tmp
-python benchmarks/figures/make_figs_report.py
+20K 的 SciPy 乘积数组有 397,659,078 项，占 3033.97 MiB。TG 的 Top-K 堆按容量估算约 1.22 MiB。SciPy 的 20K 单次测量止于计数。
 
-# 2. 运行三轨双精度真值核验，并生成 8 组精度矢量图表
-cargo run --manifest-path benchmarks/Cargo.toml --release --locked --features gpu --example accuracy_eval
-python benchmarks/suites/accuracy_eval.py
-python benchmarks/figures/make_figs_accuracy.py
+[原始记录 · performance.json](/benchmarks/0.6.0/study/performance.json)
 
-# 3. 运行 134 项脏数据、极端边界、8 种异形拓扑与在线 MVCC 压力评测，并生成 4 组鲁棒性矢量图表
-cargo run --manifest-path benchmarks/Cargo.toml --release --locked --features gpu,flight,redb,object-store,postgres --example robustness_eval
-python benchmarks/figures/make_figs_robustness.py
+### 余弦近邻与稠密矩阵成本
 
-# 4. 运行原生 CSR 算子对 rustworkx-core / petgraph 的数学对拍（11 组）与同进程 Release 横评
-cargo test --locked -p tidegraph --test rustworkx_parity
-cargo run --manifest-path benchmarks/Cargo.toml --release --locked --example rustworkx_head_to_head
-python benchmarks/figures/make_fig_native_csr.py
+20,000 个 256 维向量共用一份二进制输入。TG 单列加载与归一化时间。NumPy 调用包含归一化、稠密相乘和局部选择，scikit-learn 使用 brute 和所有可用作业线程。
 
-# 5. 运行原生 64B CSR ERGM 真值对拍（15 项 + 1,024 图配分函数）与 10 万节点（50 亿点对）扩展评测
-cargo test --locked -p tidegraph --test ergm_parity
-cargo run --manifest-path benchmarks/Cargo.toml --release --locked --example ergm_eval
-python benchmarks/figures/make_fig_ergm.py
+[![余弦近邻与稠密矩阵成本](/benchmarks/0.6.0/figures/cosine.svg)](/benchmarks/0.6.0/figures/cosine.svg)
 
-# 6. 编译完整中文技术报告 PDF (XeLaTeX)
-xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex
-xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex
-```
+| Path | P50 ms | Kept edges |
+| --- | ---: | ---: |
+| TG load | 4.6356 | — |
+| TG CPU | 2523.5 | 640000 |
+| TG wgpu | 24142 | — |
+| NumPy | 10498 | 640000 |
+| scikit-learn | 11220 | 640000 |
+
+每个节点只取 32 个邻居，2 万个向量最终只需 64 万条边。TG CPU 在这组输入上比 NumPy 和 scikit-learn 更早交付结果。需要每一对向量的完整分数时，截断后的邻居表会丢掉其余信息。
+
+NumPy 的方阵按形状计算占 1525.9 MiB，另有选择索引等开销。TG 返回图，两个对照只统计过滤后条目。边数一致不足以证明邻居相同，精度部分另用独立数据核对。
+
+[原始记录 · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### 精确构图的边集与权重
+
+J 表示 Jaccard，C 表示余弦。分别比较 SIMD、Roaring、核外和分区路径，以及单块和非整除分块。先核对边集，再比较共有边权重。
+
+[![精确构图的边集与权重](/benchmarks/0.6.0/figures/similarity.svg)](/benchmarks/0.6.0/figures/similarity.svg)
+
+| Pair | Precision | Recall | F1 | Max weight err |
+| --- | ---: | ---: | ---: | ---: |
+| J simd / f64 | 1 | 1 | 1 | 1.4158e-07 |
+| J roaring / f64 | 1 | 1 | 1 | 1.4158e-07 |
+| J ooc_pingpong / simd | 1 | 1 | 1 | 0 |
+| J flight_ring3 / simd | 1 | 1 | 1 | 0 |
+| C single_tile / f64_blas | 1 | 1 | 1 | 1.6847e-07 |
+| C prime_multitile / single_tile | 1 | 1 | 1 | 0 |
+| C dist_tcp3 / single_tile | 1 | 1 | 1 | 0 |
+| C dist_tcp3 / f64_blas | 1 | 1 | 1 | 1.6847e-07 |
+| C gpu_wgpu / simd | 1 | 1 | 1 | 7.4e-07 |
+| C gpu_wgpu / f64_blas | 1 | 1 | 1 | 7.8362e-07 |
+
+十组实验选中的邻居完全相同，差异只出现在边权小数位。若下游只读取邻居编号，这些偏差没有改变输入。若还要按权重二次筛选，应先检查最接近阈值或第 32 名的边。
+
+历史脚本的 ring3 字段表示本机三个 Flight Worker 的测量标签。通信路径使用对等交换。F1 衡量邻居是否一致，最后一列衡量边权差异。
+
+[原始记录 · accuracy.json](/benchmarks/0.6.0/study/accuracy.json)
+
+### MinHash 的规模曲线
+
+复用同一组幂律输入。分别测量 CPU 和 wgpu 上的 MinHash，并附 IDF 精确构图的 CPU 时间作为工作量参照。各列单位为毫秒。
+
+[![MinHash 的规模曲线](/benchmarks/0.6.0/figures/build_gpu.svg)](/benchmarks/0.6.0/figures/build_gpu.svg)
+
+| Nodes | MinHash CPU | MinHash GPU | Exact IDF CPU |
+| --- | ---: | ---: | ---: |
+| 5000 | 71.304 | 29.723 | 11.997 |
+| 10000 | 260.65 | 119.06 | 29.147 |
+| 20000 | 1002 | 343.97 | 89.617 |
+| 40000 | 4044.3 | 1061.2 | 229.96 |
+
+若必须复用 MinHash 签名，4 万节点上 GPU 可省约 3 秒。若只想拿到精确邻居，直接使用 IDF 路径反而比 GPU MinHash 早约 0.83 秒完成，还省去候选复核。
+
+MinHash 与精确构图保留的边可能不同。比较两个后端的同一实现后，再用阈值实验评估近似误差。
+
+[原始记录 · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### MinHash 召回与计算代价
+
+逐档改变阈值，对照同一特征输入上的精确 Top-K。时间单位为毫秒，精确路径、CPU 近似、GPU 近似分别计时。
+
+[![MinHash 召回与计算代价](/benchmarks/0.6.0/figures/minhash.svg)](/benchmarks/0.6.0/figures/minhash.svg)
+
+| Tau | Exact | CPU | GPU | Recall | Precision | Bias | RMSE | GPU F1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.2 | 18.791 | 21.487 | 98.659 | 0.64053 | 0.59172 | 0.12945 | 0.13835 | 1 |
+| 0.28 | 16.225 | 23.614 | 86.429 | 0.69517 | 0.38808 | 0.13155 | 0.14003 | 1 |
+| 0.35 | 13.155 | 25.348 | 81.143 | 0.7886 | 0.16 | 0.13816 | 0.14589 | 1 |
+| 0.45 | 9.505 | 21.497 | 74.577 | 0.96226 | 0.019897 | 0.15582 | 0.16251 | 1 |
+| 0.55 | 9.406 | 23.713 | 72.33 | 0.75 | 0.0057471 | 0.17623 | 0.18173 | 1 |
+| 0.65 | 8.766 | 32.028 | 71.751 | 0 | 0 | 0.17642 | 0.18267 | 1 |
+
+阈值 0.45 时，每返回约 50 条候选边才有一条属于精确邻居。若漏检代价高，可以用这档召回候选再复核。若每条边都要进入昂贵的计算，精确构图在这组输入上反而更快。
+
+偏差列为估计值减去精确值的均值。最后一列只衡量两个 MinHash 实现的一致程度。两个实现即使一致，也可能一起漏掉精确解的某些邻居。
+
+[原始记录 · accuracy.json](/benchmarks/0.6.0/study/accuracy.json)
+
+## 遍历与路径
+
+### BFS
+
+未标规模的行使用 10 万节点有向图，10K 表示 1 万节点。n 为计时次数，时间单位为毫秒。实测范围从最小值到最大值。
+
+[![BFS](/benchmarks/0.6.0/figures/op_bfs.svg)](/benchmarks/0.6.0/figures/op_bfs.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 5 | 2.0024 | 2.1708 | 2.441 |
+| TG wgpu | 5 | 6.0018 | 6.9787 | 7.3186 |
+| TG wgpu / GraphAr | 3 | 423.43 | 441.84 | 449.2 |
+| TG Python | 5 | 3.2019 | 3.4524 | 18.037 |
+| igraph | 5 | 66.533 | 71.09 | 85.158 |
+| SciPy | 5 | 15.25 | 17.791 | 21.054 |
+| NetworkX | 3 | 559.55 | 657.88 | 665.2 |
+| Flight 2 / GAR | 3 | 480.97 | 514.22 | 593.81 |
+| Flight 3 / GAR | 3 | 646.35 | 668.72 | 692.73 |
+| Flight 4 / GAR | 3 | 756.01 | 781.48 | 827.35 |
+
+所有边都按一步计算时，常驻 CPU 给出了最短的跳数查询时间。若只是偶尔查询，CPU 也省去准备设备数据的步骤。道路长度或通行时间不同的图应改用带权最短路，跳数最少的路线可能更慢。
+
+另在 3,200 个节点上核对距离一致的节点数。CPU、GPU、按需 GPU、三 Worker Flight 和使用 GraphAr 输入的三 Worker Flight 依次为 3200 / 3200 / 3200 / 3200 / 3200.
+
+[原始记录 · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### SSSP
+
+未标规模的行使用 10 万节点有向图，10K 表示 1 万节点。n 为计时次数，时间单位为毫秒。实测范围从最小值到最大值。
+
+[![SSSP](/benchmarks/0.6.0/figures/op_sssp.svg)](/benchmarks/0.6.0/figures/op_sssp.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 5 | 42.972 | 44.583 | 48.472 |
+| TG wgpu | 5 | 28.809 | 30.932 | 32.406 |
+| TG wgpu / GraphAr | 3 | 517.3 | 576.79 | 654.33 |
+| petgraph | 5 | 101.24 | 108.44 | 118.31 |
+| TG Python | 5 | 45.643 | 48.595 | 51.1 |
+| igraph | 5 | 319.49 | 332.56 | 368.09 |
+| rustworkx | 5 | 249.71 | 250.98 | 269.42 |
+| SciPy | 5 | 76.176 | 80.976 | 103.25 |
+| NetworkX | 2 | 2769.2 | 2891 | 3012.7 |
+| Flight 2 / GAR | 3 | 480.19 | 555.35 | 565.02 |
+| Flight 3 / GAR | 3 | 582.87 | 646.94 | 724.84 |
+| Flight 4 / GAR | 3 | 709.75 | 768.42 | 790.29 |
+
+图已在显存中且要反复更换起点时，每次查询可比 CPU 节省约 14 ms。若每次都从 GraphAr 按需取图，仅一次调用就需约 577 ms。能否复用设备上的图，决定这项加速是否值得。
+
+另在 3,200 个节点上核对最大绝对误差。CPU、GPU、按需 GPU、三 Worker Flight 和使用 GraphAr 输入的三 Worker Flight 依次为 3.4e-07 / 3.4e-07 / 3.4e-07 / 3.4e-07 / 3.4e-07.
+
+[原始记录 · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### 最短路与步长敏感性
+
+在 3200 个节点的组合图上，以 SciPy 双精度 Dijkstra 为基准。逐档核对可达集合，在可达节点上比较距离。A* 代价符合参考值的查询为 6 / 6，最大偏差 1e-07。
+
+[![最短路与步长敏感性](/benchmarks/0.6.0/figures/paths.svg)](/benchmarks/0.6.0/figures/paths.svg)
+
+| Delta | Reach mismatches | Max abs | RMSE |
+| --- | ---: | ---: | ---: |
+| 0.05 | 0 | 3.4e-07 | 7.5962e-08 |
+| 0.15 | 0 | 3.4e-07 | 7.5962e-08 |
+| 0.35 | 0 | 3.4e-07 | 7.5962e-08 |
+| 0.5 | 0 | 3.4e-07 | 7.5962e-08 |
+| 1.0 | 0 | 3.4e-07 | 7.5962e-08 |
+| 2.0 | 0 | 3.4e-07 | 7.5962e-08 |
+
+六档步长返回相同的可达集合和相同量级的距离误差，给并行调度留出了调节空间。若只查一个网格终点，曼哈顿启发 A* 较零启发少用约 28% 的时间，代价是需要可靠的位置和边权下界。
+
+CPU BFS 一致节点数为 3200，核外为 3200。核外 SSSP 最大绝对误差 3.4e-07。拓扑排序违反边顺序的条目为 0。
+
+[原始记录 · accuracy.json](/benchmarks/0.6.0/study/accuracy.json)
+
+## 连通性与图结构
+
+### WCC
+
+未标规模的行使用 10 万节点有向图，10K 表示 1 万节点。n 为计时次数，时间单位为毫秒。实测范围从最小值到最大值。
+
+[![WCC](/benchmarks/0.6.0/figures/op_wcc.svg)](/benchmarks/0.6.0/figures/op_wcc.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 5 | 1.6207 | 1.8046 | 2.5566 |
+| TG CPU / GraphAr | 3 | 50.332 | 50.986 | 91.349 |
+| TG wgpu | 5 | 6.437 | 7.4145 | 11.693 |
+| TG wgpu / GraphAr | 3 | 115.32 | 127.27 | 135.95 |
+| petgraph | 5 | 3.909 | 4.5139 | 6.4829 |
+| TG Python | 5 | 1.8285 | 2.1994 | 2.5753 |
+| igraph | 5 | 8.6456 | 10.388 | 10.579 |
+| rustworkx | 5 | 226.82 | 241.57 | 254.04 |
+| SciPy | 5 | 51.757 | 60.811 | 63.339 |
+| NetworkX | 2 | 665.94 | 670.73 | 675.52 |
+| Flight 2 / GAR | 3 | 379.52 | 417.76 | 458.44 |
+| Flight 3 / GAR | 3 | 550.53 | 557.18 | 574.71 |
+| Flight 4 / GAR | 3 | 650.72 | 665.12 | 739.98 |
+
+按需读图的 WCC 比常驻多花约 49 ms，划分完全一致。若只想把互不相连的数据拆开处理，WCC 能以很低的成本给出分组。它会忽略方向，单向链也会被归到一组。要判断两个节点能否往返，需进一步求强连通分量。
+
+另在 3,200 个节点上核对调整兰德指数。CPU、GPU、按需 GPU、三 Worker Flight 和使用 GraphAr 输入的三 Worker Flight 依次为 1 / 1 / 1 / 1 / 1.
+
+[原始记录 · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### SCC
+
+未标规模的行使用 10 万节点有向图，10K 表示 1 万节点。n 为计时次数，时间单位为毫秒。实测范围从最小值到最大值。
+
+[![SCC](/benchmarks/0.6.0/figures/op_scc.svg)](/benchmarks/0.6.0/figures/op_scc.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 5 | 33.929 | 35.582 | 53.75 |
+| petgraph | 5 | 71.683 | 75.134 | 82.505 |
+| TG Python | 5 | 33.247 | 36.966 | 37.477 |
+| igraph | 5 | 191.11 | 199.03 | 211.38 |
+| rustworkx | 5 | 171.68 | 186.12 | 223.78 |
+| SciPy | 5 | 50.013 | 62.208 | 75.813 |
+| NetworkX | 2 | 1709.3 | 1963.6 | 2217.9 |
+
+在 Rust 对照中，TG 比 petgraph 少用约 40 ms。同一张校验图只有 5 个弱连通分量，却分成 487 个强连通分量。单向连接使大量节点只能去、不能回。检查循环依赖或资金回流时，这些边界值得额外的计算时间。
+
+校验图上，TG 找到 487 个强连通分量，参考值为 487，调整兰德指数为 1。
+
+[原始记录 · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### K-core
+
+未标规模的行使用 10 万节点无向图，10K 表示 1 万节点。n 为计时次数，时间单位为毫秒。实测范围从最小值到最大值。
+
+[![K-core](/benchmarks/0.6.0/figures/op_k_core.svg)](/benchmarks/0.6.0/figures/op_k_core.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 5 | 35.893 | 42.886 | 49.177 |
+| TG Python | 5 | 45.431 | 48.108 | 50.172 |
+| igraph | 5 | 84.357 | 90.694 | 112.79 |
+| rustworkx | 5 | 877.11 | 921.49 | 970.3 |
+| TG Python 10K | 5 | 1.7881 | 1.8791 | 2.3853 |
+| igraph 10K | 5 | 2.7343 | 3.2049 | 4.7366 |
+| rustworkx 10K | 5 | 43.806 | 48.882 | 56.515 |
+| NetworkX 10K | 3 | 342.79 | 434.89 | 469.22 |
+| Flight 2 | 3 | 447.76 | 466.42 | 490.3 |
+| Flight 3 | 3 | 437.74 | 507.25 | 522.34 |
+| Flight 4 | 3 | 470.21 | 473.86 | 500.14 |
+
+同一 Python 入口下，TG 比 igraph 少用约 43 ms。核数衡量节点在反复删除低度邻居后还能留下几层连接。星形中心度数很高，但叶子移除后只属于 1 核。用它筛选相互支撑的群体很合适，用它找辐射范围最大的枢纽则容易漏选。
+
+CPU 与三 Worker 的核数分别在 3200 和 3200 个节点上符合参考值，校验图共 3200 个节点。
+
+[原始记录 · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### Triangles
+
+未标规模的行使用 10 万节点无向图，10K 表示 1 万节点。n 为计时次数，时间单位为毫秒。实测范围从最小值到最大值。
+
+[![Triangles](/benchmarks/0.6.0/figures/op_triangles.svg)](/benchmarks/0.6.0/figures/op_triangles.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 5 | 31.149 | 35.978 | 41.82 |
+| TG Python | 5 | 40.954 | 42.942 | 43.327 |
+| igraph | 3 | 218.9 | 224.66 | 243.7 |
+| rustworkx | 3 | 972.11 | 987.36 | 1041.3 |
+| TG Python 10K | 5 | 3.829 | 4.6137 | 5.7399 |
+| igraph 10K | 5 | 8.145 | 9.0518 | 10.769 |
+| rustworkx 10K | 5 | 21.497 | 23.438 | 25.653 |
+| NetworkX 10K | 2 | 353.33 | 382.08 | 410.84 |
+| Flight 2 | 3 | 663.82 | 721.47 | 733.05 |
+| Flight 3 | 3 | 505.31 | 555.22 | 596.63 |
+| Flight 4 | 3 | 571.73 | 583.8 | 596.13 |
+
+常驻 CPU 比最快的三实例配置节省约 519 ms。全图 727 个三角形只能说明闭合关系的总量。逐点计数还可以定位闭合集中在哪些节点。若要比较度数差异很大的节点，可再除以邻居之间可能形成的边数，得到局部聚类系数。
+
+校验图中，参考、CPU 与三 Worker 分别计得 727、727、727 个三角形。igraph 和 rustworkx 的传递性与局部聚类接口返回内容有别。
+
+[原始记录 · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### MST
+
+未标规模的行使用 10 万节点无向图，10K 表示 1 万节点。n 为计时次数，时间单位为毫秒。实测范围从最小值到最大值。
+
+[![MST](/benchmarks/0.6.0/figures/op_mst.svg)](/benchmarks/0.6.0/figures/op_mst.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 5 | 152.59 | 167.83 | 217.83 |
+| petgraph | 5 | 303.72 | 331.05 | 351.33 |
+| TG Python | 5 | 192.35 | 200.85 | 220.3 |
+| TG Python 10K | 5 | 14.781 | 16.002 | 19.891 |
+
+TG 的 Rust 耗时约为 petgraph 的一半。森林用 3,195 条边连通了 5 个分量内部的全部节点，适合保留总成本最低的连接骨架。删掉环也删掉了备用路线。若目标是两点间的最小代价，树上路径可能更长，应在原图求最短路。
+
+校验图上的最小生成森林包含 3195 条边，相对参考总权的误差为 0。
+
+[原始记录 · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### 连通性、生成森林与三角形
+
+分量编号可重排，用调整兰德指数比较划分。WCC 的 ARI 为 1，SCC 为 1。最小生成森林的总权相对误差为 0。
+
+[![连通性、生成森林与三角形](/benchmarks/0.6.0/figures/discrete.svg)](/benchmarks/0.6.0/figures/discrete.svg)
+
+| Check | Reference | TG |
+| --- | ---: | ---: |
+| WCC | 5 | 5 |
+| SCC | 487 | 487 |
+| MST edges | 3195 | 3195 |
+| MST weight | 1774.6 | 1774.6 |
+| Triangles | 727 | 727 |
+| BFS | 3200 | 3200 |
+| K-core | 3200 | 3200 |
+| Triangle rows | 3200 | 3200 |
+
+分量可以重新编号，等权边可以互换。比较时按划分和森林目标值判断。三角形则要看逐点误差，两个节点的计数一增一减会让总数看起来仍然正确。
+
+割点与桥的集合相同标记为 True 和 True。聚类系数均值与传递性的绝对误差分别为 0、0。末三行比较应核验数与实际一致数。
+
+[原始记录 · accuracy.json](/benchmarks/0.6.0/study/accuracy.json)
+
+## 排名与中心度
+
+### PageRank
+
+未标规模的行使用 10 万节点有向图，10K 表示 1 万节点。n 为计时次数，时间单位为毫秒。实测范围从最小值到最大值。
+
+[![PageRank](/benchmarks/0.6.0/figures/op_pagerank.svg)](/benchmarks/0.6.0/figures/op_pagerank.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 5 | 15.046 | 17.685 | 19.517 |
+| TG CPU / GraphAr | 3 | 118.38 | 140.97 | 191.83 |
+| TG wgpu | 5 | 24.035 | 24.938 | 25.833 |
+| TG wgpu / GraphAr | 3 | 791.46 | 875.86 | 984.33 |
+| TG Python | 5 | 23.759 | 24.392 | 27.031 |
+| igraph | 5 | 313.52 | 406.81 | 516 |
+| rustworkx | 5 | 467.49 | 480.59 | 516.63 |
+| NetworkX | 2 | 5372.6 | 5708.1 | 6043.6 |
+| Flight 2 | 3 | 270.68 | 557.13 | 625.75 |
+| Flight 2 / GAR | 3 | 546.51 | 566.46 | 588.75 |
+| Flight 3 | 3 | 287.1 | 302.8 | 386.41 |
+| Flight 3 / GAR | 3 | 850.39 | 927.59 | 962.03 |
+| Flight 4 | 3 | 201.68 | 240.94 | 363.66 |
+| Flight 4 / GAR | 3 | 718.48 | 746.85 | 794.26 |
+
+本机从两实例增至四实例，常驻 PageRank 耗时减半，仍约为单机 CPU 的 14 倍。同一张图要给所有用户一份公共排名时，PageRank 可以只算一次并复用。常驻 CPU 在这组输入上比 GPU 早约 7 ms 完成。若想让结果随用户兴趣改变，全局排名缺少这种区分。
+
+在 2,000 节点校验图上，按 CPU、GPU、按需 GPU 和三 Worker Flight 的顺序，列出相对双精度解的最大绝对误差。pagerank   7.9e-10 / 7.85e-10 / 2.87e-09 / 5.15e-10.
+
+[原始记录 · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### PPR
+
+未标规模的行使用 10 万节点有向图，10K 表示 1 万节点。n 为计时次数，时间单位为毫秒。实测范围从最小值到最大值。
+
+[![PPR](/benchmarks/0.6.0/figures/op_ppr.svg)](/benchmarks/0.6.0/figures/op_ppr.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 5 | 18.911 | 20.785 | 79.988 |
+| TG wgpu | 5 | 30.5 | 36.335 | 40.956 |
+| TG wgpu / GraphAr | 3 | 925.29 | 937.02 | 968.06 |
+| TG Python | 5 | 26.199 | 29.779 | 33.123 |
+| igraph | 5 | 256.49 | 281.15 | 415.76 |
+
+常驻 CPU 每次比 wgpu 少用约 16 ms。四个种子的重启权重把排名集中到指定起点附近。适合查找与一组已知节点相关的候选。换一组种子通常就要重新计算，服务大量不同查询时，应把每组种子的耗时算进容量规划。
+
+在 2,000 节点校验图上，按 CPU、GPU、按需 GPU 和三 Worker Flight 的顺序，列出相对双精度解的最大绝对误差。ppr   6.85e-09 / 6.18e-09 / 8.82e-09 / 4.67e-09.
+
+[原始记录 · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### Eigenvector
+
+未标规模的行使用 10 万节点有向图，10K 表示 1 万节点。n 为计时次数，时间单位为毫秒。实测范围从最小值到最大值。
+
+[![Eigenvector](/benchmarks/0.6.0/figures/op_eigenvector.svg)](/benchmarks/0.6.0/figures/op_eigenvector.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 5 | 85.891 | 91.633 | 113.4 |
+| TG wgpu | 5 | 103.92 | 112.54 | 120.7 |
+| TG wgpu / GraphAr | 3 | 3000.2 | 3265 | 3613 |
+| TG Python | 5 | 59.03 | 64.273 | 75.15 |
+| igraph | 5 | 1110.3 | 1184.7 | 1432.1 |
+
+CPU 和 GPU 的实测范围重叠。与重要节点相连的节点也会获得高分，这能区分同度数但邻居质量不同的节点。图中若有彼此无法到达的区域，部分分数会接近零。需要覆盖所有区域时，可分区排名或使用带重启的 PageRank。
+
+在 2,000 节点校验图上，按 CPU、GPU、按需 GPU 和三 Worker Flight 的顺序，列出相对双精度解的最大绝对误差。eigenvector   7.74e-08 / 1.02e-07 / 5.68e-08 / 2.32e-08.igraph 在十万节点图上提示部分特征向量值接近零。这张有向图含多个强连通分量。
+
+[原始记录 · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### Katz
+
+未标规模的行使用 10 万节点有向图，10K 表示 1 万节点。n 为计时次数，时间单位为毫秒。实测范围从最小值到最大值。
+
+[![Katz](/benchmarks/0.6.0/figures/op_katz.svg)](/benchmarks/0.6.0/figures/op_katz.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 5 | 30.011 | 34.966 | 40.943 |
+| TG wgpu | 5 | 25.13 | 27.869 | 31.182 |
+| TG wgpu / GraphAr | 3 | 2841 | 3040.8 | 3227 |
+
+GPU 中位耗时比 CPU 低约 20%。Katz 让长路径的影响逐步减弱，适合把直接关系看得更重的任务。两组计时范围有重叠。先确定衰减系数，再用这组系数比较设备，避免把排名变化误当成加速。
+
+在 2,000 节点校验图上，按 CPU、GPU、按需 GPU 和三 Worker Flight 的顺序，列出相对双精度解的最大绝对误差。katz   1.82e-08 / 7.22e-09 / 3.43e-08 / 7.22e-09.
+
+[原始记录 · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### HITS
+
+未标规模的行使用 10 万节点有向图，10K 表示 1 万节点。n 为计时次数，时间单位为毫秒。实测范围从最小值到最大值。
+
+[![HITS](/benchmarks/0.6.0/figures/op_hits.svg)](/benchmarks/0.6.0/figures/op_hits.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 5 | 131.58 | 144.77 | 161 |
+| TG wgpu | 5 | 229.36 | 241.73 | 260.07 |
+| TG wgpu / GraphAr | 3 | 6081.9 | 6085.9 | 6193.5 |
+| TG Python | 5 | 93.79 | 97.505 | 104.14 |
+| igraph | 5 | 3166.2 | 3431.5 | 3634.8 |
+| Flight 2 / GAR | 3 | 856.89 | 951.45 | 1028.6 |
+| Flight 3 / GAR | 3 | 1329.1 | 1345.9 | 3115.4 |
+| Flight 4 / GAR | 3 | 1204.5 | 1402.7 | 1447.1 |
+
+常驻 CPU 比 wgpu 少用约 97 ms。HITS 分开识别擅长指向优质内容的枢纽和被优质枢纽引用的权威。两类角色都要保留时，这比一份总排名更有用。代价是维护两列分数，按需 GPU 上还需格外检查权威度误差。
+
+在 2,000 节点校验图上，按 CPU、GPU、按需 GPU 和三 Worker Flight 的顺序，列出相对双精度解的最大绝对误差。hits hubs   5.44e-08 / 3.44e-08 / 3.44e-08 / 1.22e-08 · hits auth   8.66e-08 / 5.34e-08 / 1.1e-07 / 3.86e-08.
+
+[原始记录 · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### 抽样 Brandes 的时间与排名
+
+在同一无向图上增加源节点数量。以全源结果为参考，分别记录单次耗时、最大绝对误差、秩相关和前 50 个节点的召回率。
+
+[![抽样 Brandes 的时间与排名](/benchmarks/0.6.0/figures/brandes.svg)](/benchmarks/0.6.0/figures/brandes.svg)
+
+| Sources | Share % | ms | Max abs | Spearman | Recall@50 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 8 | 0.4 | 0.488 | 0.042428 | 0.72651 | 0.52 |
+| 16 | 0.8 | 0.532 | 0.03035 | 0.75104 | 0.54 |
+| 32 | 1.6 | 0.918 | 0.038426 | 0.77623 | 0.6 |
+| 64 | 3.2 | 1.693 | 0.022455 | 0.80187 | 0.78 |
+| 128 | 6.4 | 3.127 | 0.011734 | 0.83461 | 0.84 |
+| 256 | 12.8 | 6.094 | 0.010032 | 0.88291 | 0.92 |
+| 512 | 25.6 | 11.66 | 0.0051927 | 0.93369 | 0.94 |
+| 1024 | 51.2 | 22.967 | 0.0029603 | 0.97327 | 0.96 |
+| 2000 | 100 | 44.329 | 2.1864e-09 | 1 | 1 |
+
+从 256 个源点加到 512 个，耗时接近翻倍，前 50 名只多找回一个。若目的是先筛一批候选，256 个源点保留了 46 个目标。若漏掉一个关键节点也不可接受，就应保留全源计算。
+
+样本由调用者指定。截断位置出现并列分值时，即使数值差异很小，前 50 名集合也可能变化。
+
+[原始记录 · accuracy.json](/benchmarks/0.6.0/study/accuracy.json)
+
+### 谱算子与双精度参考值
+
+谱测试使用 2000 个节点。PageRank 与 PPR 通过双精度线性方程求解参考值。将特征向量和 HITS 统一归一化后再逐项比较。implicit PPR 使用独立二部图。
+
+[![谱算子与双精度参考值](/benchmarks/0.6.0/figures/spectral1.svg)](/benchmarks/0.6.0/figures/spectral1.svg)
+
+| Comparison | Max abs | RMSE | L1 | Spearman | Recall@100 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| degree_unweighted | 1.8709e-09 | 1.9942e-10 | 2.6959e-07 | 1 | 1 |
+| degree_weighted | 4.3787e-09 | 4.228e-10 | 5.2113e-07 | 1 | 1 |
+| pagerank / f64 | 7.903e-10 | 6.0556e-11 | 5.9536e-08 | 1 | 1 |
+| pagerank / networkx | 7.9033e-10 | 6.0555e-11 | 5.9536e-08 | 1 | 1 |
+| pagerank / igraph | 7.903e-10 | 6.0556e-11 | 5.9537e-08 | 1 | 1 |
+| ppr / f64 | 6.8483e-09 | 2.9647e-10 | 7.4409e-08 | 1 | 1 |
+| ppr / networkx | 6.8479e-09 | 2.9645e-10 | 7.4407e-08 | 1 | 1 |
+| eigenvector / f64 | 7.7359e-08 | 3.8938e-09 | 3.2414e-06 | 1 | 1 |
+| katz / f64 | 1.8179e-08 | 1.1916e-09 | 1.6843e-06 | 1 | 1 |
+| katz / networkx | 1.8179e-08 | 1.1916e-09 | 1.6843e-06 | 1 | 1 |
+
+前 100 名全部找回，说明在这张图上按名单筛选不会受点值误差影响。若下游用固定分数线录取节点，应检查阈值附近的差距，此时最大绝对误差比排名相关性更有用。
+
+最大绝对误差定位单个节点上的最大偏差，L1 衡量整列误差。秩相关受并列值影响。参考库使用不同迭代规则时，数值误差与排名差异应分别解读。
+
+[原始记录 · accuracy.json](/benchmarks/0.6.0/study/accuracy.json)
+
+### 中心度与跨库误差
+
+谱测试使用 2000 个节点。PageRank 与 PPR 通过双精度线性方程求解参考值。将特征向量和 HITS 统一归一化后再逐项比较。implicit PPR 使用独立二部图。
+
+[![中心度与跨库误差](/benchmarks/0.6.0/figures/spectral2.svg)](/benchmarks/0.6.0/figures/spectral2.svg)
+
+| Comparison | Max abs | RMSE | L1 | Spearman | Recall@100 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| hits_hubs / f64 | 5.4428e-08 | 3.128e-09 | 3.1046e-06 | 1 | 1 |
+| hits_auth / f64 | 8.6639e-08 | 3.6958e-09 | 1.9663e-06 | 1 | 1 |
+| hits_hubs / networkx | 5.4428e-08 | 3.128e-09 | 3.1046e-06 | 1 | 1 |
+| betweenness / networkx | 2.1864e-09 | 1.1217e-10 | 5.4774e-08 | 1 | 1 |
+| betweenness / rustworkx | 2.1864e-09 | 1.1217e-10 | 5.4774e-08 | 1 | 1 |
+| closeness / networkx | 2.6567e-08 | 1.0042e-08 | 1.65e-05 | 1 | 1 |
+| harmonic / networkx | 2.8531e-08 | 1.0356e-08 | 1.7166e-05 | 1 | 1 |
+| implicit PPR / f64 | 8.3467e-09 | 2.9094e-10 | 2.6627e-07 | 1 | 1 |
+
+接近中心度按距离总和衡量到达效率，调和中心度把不可达节点的贡献记为零。网络分成多个孤岛时，调和中心度可以保留跨分量比较的含义，代价是它更强调近邻。
+
+最大绝对误差定位单个节点上的最大偏差，L1 衡量整列误差。秩相关受并列值影响。参考库使用不同迭代规则时，数值误差与排名差异应分别解读。
+
+[原始记录 · accuracy.json](/benchmarks/0.6.0/study/accuracy.json)
+
+## 社区发现与统计网络分析
+
+### Leiden
+
+未标规模的行使用 10 万节点无向图，10K 表示 1 万节点。n 为计时次数，时间单位为毫秒。实测范围从最小值到最大值。
+
+[![Leiden](/benchmarks/0.6.0/figures/op_leiden.svg)](/benchmarks/0.6.0/figures/op_leiden.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 3 | 936.22 | 1157.3 | 1513.6 |
+| TG Python | 3 | 873.18 | 920.64 | 929.51 |
+| igraph | 3 | 8018.1 | 8614.8 | 9031.2 |
+| TG Python 10K | 3 | 77.657 | 90.716 | 93.779 |
+| igraph 10K | 5 | 230.46 | 251.4 | 294.33 |
+
+十万节点上 TG Python 的中位耗时约为 igraph 的九分之一。在混合最强的一档，Leiden 的模块度目标仍恢复了接近预设的分组，CPM 的 ARI 则降至 0.698。若希望复原这类已知社区，目标函数的选择比单看耗时更重要。
+
+在已知分组的社区实验中，调整兰德指数为 0.9882 至 1。社区恢复随混合参数变化。不同算法的优化目标和停止条件有差异。
+
+[原始记录 · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### Louvain
+
+未标规模的行使用 10 万节点无向图，10K 表示 1 万节点。n 为计时次数，时间单位为毫秒。实测范围从最小值到最大值。
+
+[![Louvain](/benchmarks/0.6.0/figures/op_louvain.svg)](/benchmarks/0.6.0/figures/op_louvain.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG Python | 3 | 839.48 | 876.75 | 904.49 |
+| TG Python 10K | 3 | 76.179 | 80.363 | 91.014 |
+| NetworkX 10K | 2 | 18058 | 18589 | 19121 |
+
+在九档混合参数下，Louvain 和 Leiden 的 ARI 相同。只关心这项恢复指标时，十万节点的 Python 调用中 Louvain 中位耗时略低。若还关心各社区内部是否连通，应另查每个社区的诱导子图。
+
+在已知分组的社区实验中，调整兰德指数为 0.9882 至 1。社区恢复随混合参数变化。不同算法的优化目标和停止条件有差异。
+
+[原始记录 · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### LPA
+
+未标规模的行使用 10 万节点无向图，10K 表示 1 万节点。n 为计时次数，时间单位为毫秒。实测范围从最小值到最大值。
+
+[![LPA](/benchmarks/0.6.0/figures/op_lpa.svg)](/benchmarks/0.6.0/figures/op_lpa.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 5 | 399.93 | 426.39 | 437.08 |
+| TG Python | 3 | 333.26 | 352.44 | 368.09 |
+| igraph | 3 | 4610.5 | 5055.8 | 7303.6 |
+| Flight 2 | 3 | 1093.6 | 1160.1 | 1377.9 |
+| Flight 3 | 3 | 948.92 | 970.73 | 985.14 |
+| Flight 4 | 3 | 916.02 | 948.33 | 951.15 |
+
+在十万节点上，LPA 的 TG Python 耗时约为 Leiden 的 38%。混合参数为 0.45 时，ARI 却从 Leiden 的 0.988 降到 0.814。探索性分组可以换取速度，精确恢复边界时更适合选 Leiden。
+
+在已知分组的社区实验中，调整兰德指数为 0.8144 至 1。社区恢复随混合参数变化。不同算法的优化目标和停止条件有差异。三 Worker 与 CPU 模块度差为 0。
+
+[原始记录 · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### 已知社区的恢复效果
+
+在同一批已知分组的合成网络上改变混合参数。表中为估计分组与真实分组的调整兰德指数。前四列为 TG。最后两列是 igraph Leiden 与 NetworkX Louvain。
+
+[![已知社区的恢复效果](/benchmarks/0.6.0/figures/communities.svg)](/benchmarks/0.6.0/figures/communities.svg)
+
+| Mix | Leiden | CPM | Louvain | LPA | igraph | NX |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.05 | 1 | 0.99741 | 1 | 1 | 1 | 1 |
+| 0.1 | 1 | 0.99886 | 1 | 1 | 1 | 1 |
+| 0.15 | 1 | 0.99336 | 1 | 1 | 1 | 1 |
+| 0.2 | 1 | 0.97814 | 1 | 1 | 1 | 1 |
+| 0.25 | 1 | 0.97375 | 1 | 1 | 1 | 1 |
+| 0.3 | 0.99714 | 0.92231 | 0.99714 | 0.99714 | 0.99714 | 0.99714 |
+| 0.35 | 1 | 0.87991 | 1 | 1 | 1 | 1 |
+| 0.4 | 1 | 0.89299 | 1 | 1 | 1 | 1 |
+| 0.45 | 0.98816 | 0.69776 | 0.98816 | 0.81438 | 0.98816 | 0.9836 |
+
+混合参数从 0.40 提到 0.45，LPA 的 ARI 从 1 降至 0.814，Leiden 和 Louvain 仍有 0.988。社区交界处的边增多后，追求恢复率的任务更适合后两者。
+
+社区恢复与给定成员关系后估计 SBM 的概率是两种任务。原始记录同时包含互信息、模块度和部分单次运行时间。随机社区算法需要多种子实验才能评估稳定性。
+
+[原始记录 · accuracy.json](/benchmarks/0.6.0/study/accuracy.json)
+
+### 社区模块度与混合参数
+
+前四列为模块度，最后两列为 Leiden 单次调用耗时。已知标签用于评价群落恢复，模块度只描述分组与图结构的关系。
+
+[![社区模块度与混合参数](/benchmarks/0.6.0/figures/modularity.svg)](/benchmarks/0.6.0/figures/modularity.svg)
+
+| Mix | TG Leiden | TG Louvain | igraph | NX | TG ms | igraph ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.05 | 0.82596 | 0.82596 | 0.82596 | 0.82596 | 8.237 | 11.448 |
+| 0.1 | 0.78752 | 0.78752 | 0.78752 | 0.78752 | 4.122 | 9.188 |
+| 0.15 | 0.74677 | 0.74677 | 0.74677 | 0.74677 | 3.635 | 7.852 |
+| 0.2 | 0.69941 | 0.69941 | 0.69941 | 0.69941 | 3.791 | 7.622 |
+| 0.25 | 0.66712 | 0.66712 | 0.66712 | 0.66712 | 5.619 | 8.984 |
+| 0.3 | 0.6112 | 0.6112 | 0.6112 | 0.6112 | 4.347 | 8.907 |
+| 0.35 | 0.5813 | 0.5813 | 0.5813 | 0.5813 | 4.651 | 9.252 |
+| 0.4 | 0.52981 | 0.52981 | 0.5298 | 0.5298 | 4.249 | 12.074 |
+| 0.45 | 0.48091 | 0.48091 | 0.48091 | 0.48089 | 3.494 | 11.761 |
+
+混合参数从 0.05 增至 0.15 时，模块度从 0.826 降到 0.747，Leiden 仍找回全部预设分组。图中曲线下滑反映组内连接优势减弱。要确认有没有分错节点，可对照 S28 的 ARI。
+
+社区算法的初始化和停止条件不同。单次调用不足以给出稳定的速度排名。
+
+[原始记录 · accuracy.json](/benchmarks/0.6.0/study/accuracy.json)
+
+### ERGM 与穷举参考值
+
+对照独立邻接矩阵枚举计算的充分统计量和精确 MPLE。记录每个网络的节点数、项数、可能点对数以及统计量、参数、标准误和对数伪似然的误差。
+
+[![ERGM 与穷举参考值](/benchmarks/0.6.0/figures/ergm_oracle.svg)](/benchmarks/0.6.0/figures/ergm_oracle.svg)
+
+| N | Terms | Dyads | Stat err | Theta err | SE err | Log PL err | ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 | 5 | 120 | 0 | 2.2871e-14 | 3.2891e-11 | 5.6843e-14 | 14.032 |
+| 18 | 7 | 306 | 0 | 7.5218e-15 | 8.8648e-12 | 5.6843e-14 | 17.987 |
+
+两组统计量都与枚举结果逐项相同，参数最大差约为 2.3e-14。这里的 MPLE 数值误差远小于 S32 中抽样造成的系数偏差。若要提高抽样拟合的精度，优先检查负样本比例。
+
+另外枚举五个节点上的 1,024 张简单无向图。TNT 采样 3,200 次，最大标准化误差 0.9052。MCMLE 参数最大误差 0.02942，桥采样对数似然绝对误差 0.04859。
+
+[原始记录 · ergm.json](/benchmarks/0.6.0/study/ergm.json)
+
+### 四项 ERGM 的规模曲线
+
+比较全点对和抽样 MPLE。规模超过两千节点后只运行抽样拟合。可能点对数描述问题规模，真正参与求解的点对另列。
+
+[![四项 ERGM 的规模曲线](/benchmarks/0.6.0/figures/ergm_scale.svg)](/benchmarks/0.6.0/figures/ergm_scale.svg)
+
+| N | Edges | Possible | Sample | Sample ms | Full ms | Theta err |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 500 | 2293 | 124750 | 13758 | 65.449 | 114.07 | 0.02091 |
+| 1000 | 4765 | 499500 | 28590 | 95.456 | 206.23 | 0.024636 |
+| 2000 | 9679 | 1999000 | 58074 | 105.47 | 716.45 | 0.016602 |
+| 5000 | 24478 | 12497500 | 146868 | 160.1 | — | — |
+| 20000 | 98051 | 199990000 | 588306 | 399.11 | — | — |
+| 50000 | 245034 | 1249975000 | 1470204 | 897.85 | — | — |
+| 100000 | 489951 | 4999950000 | 2939706 | 4169.1 | — | — |
+
+在两千节点上只拟合约 2.9% 的节点对，耗时降至全量的约 15%，最大系数差为 0.0166。十万节点的候选接近 50 亿对，实际拟合约 294 万对。抽样的主要收益是缩小拟合输入。
+
+2,000 个节点及以下的行同时给出全量与抽样结果。规模更大的行列出抽样时间。稠密设计矩阵的大小按维度估算。
+
+[原始记录 · ergm.json](/benchmarks/0.6.0/study/ergm.json)
+
+### 控制负采样比例
+
+固定 2,000 个节点和模型项，改变每条已观测边对应的负例数量。比较实际求值点对、耗时、精确拟合耗时除以抽样耗时、参数最大绝对差。
+
+[![控制负采样比例](/benchmarks/0.6.0/figures/ergm_ratio.svg)](/benchmarks/0.6.0/figures/ergm_ratio.svg)
+
+| Ratio | Dyads | P50 ms | Full / sample | Theta error |
+| --- | ---: | ---: | ---: | ---: |
+| 2 | 29037 | 99.962 | 7.1673 | 0.1165 |
+| 5 | 58074 | 113.52 | 6.3111 | 0.061277 |
+| 10 | 106469 | 147.9 | 4.844 | 0.048215 |
+| 20 | 203259 | 181.86 | 3.9397 | 0.028847 |
+| 40 | 396839 | 264.24 | 2.7114 | 0.022096 |
+
+若最大系数偏差需低于 0.05，五个档位中取 10 个负样本最省时。提高到 20 个后，额外约 34 ms 换来 0.0194 的偏差下降。再提高到 40 个，额外约 82 ms 只再降低 0.0068。
+
+五节点配分函数另测 MCMLE 耗时 46.69 ms，每条仿真链 53.16 ms，每秒 1.881e+06 次提案。
+
+[原始记录 · ergm.json](/benchmarks/0.6.0/study/ergm.json)
+
+### 算子精度契约清单
+
+遍历当前构建的分析与构图枚举，按实现声明的精度分类。原始清单同时保留每档具体算子名称。
+
+[![算子精度契约清单](/benchmarks/0.6.0/figures/precision.svg)](/benchmarks/0.6.0/figures/precision.svg)
+
+| Tier | Analytics | Build | Total |
+| --- | ---: | ---: | ---: |
+| exact | 20 | 1 | 21 |
+| iterative_convergent | 7 | 0 | 7 |
+| exact_or_sampled | 3 | 2 | 5 |
+| approximation_bound | 1 | 0 | 1 |
+| heuristic | 6 | 1 | 7 |
+| statistical_estimator | 4 | 0 | 4 |
+
+45 项中有 21 项按精确结果核验，另有 7 项迭代求解和 7 项启发式任务。前者可检查集合或目标值，迭代任务看误差，社区划分等启发式任务则要选好恢复指标。
+
+清单按 41 个分析算子和 4 个构图算子分别汇总，抽样任务另列样本量。
+
+[原始记录 · ergm.json](/benchmarks/0.6.0/study/ergm.json)
+
+## 原生算法对照
+
+### Rust 同进程横评 1
+
+同一 release 可执行文件内复用同一份生成边表。TG 显式使用 CPU，对照 rustworkx-core 和 petgraph。图在计时外生成。每例预热一次、测量五次。比值为对照耗时除以 TG 耗时。
+
+[![Rust 同进程横评 1](/benchmarks/0.6.0/figures/native1.svg)](/benchmarks/0.6.0/figures/native1.svg)
+
+| Operation | N | TG ms | Library | Other ms | Ratio |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| sssp | 100000 | 74.974 | petgraph | 96.744 | 1.2904 |
+| astar | 100000 | 30.432 | rustworkx | 59.37 | 1.9509 |
+| k_core | 100000 | 21.42 | rustworkx | 320.89 | 14.98 |
+| articulation_points | 100000 | 23.65 | rustworkx | 67.406 | 2.8502 |
+| bridges | 100000 | 27.414 | rustworkx | 79.885 | 2.914 |
+| mst | 100000 | 101.16 | petgraph | 134.19 | 1.3266 |
+| greedy_coloring | 100000 | 25.785 | rustworkx | 109.63 | 4.2518 |
+| steiner_tree | 50000 | 65.367 | rustworkx | 429.4 | 6.569 |
+| toposort | 100000 | 3.9041 | petgraph | 14.83 | 3.7986 |
+| find_cycle | 100000 | 3.9781 | rustworkx | 15.677 | 3.9408 |
+
+十万节点上，K-core 比对照少用约 299 ms，单源最短路少用约 22 ms。如果这两项在批处理中调用次数相同，替换核数计算对总时间的影响更大。
+
+启发式着色与 Steiner 树可能得到不同的可行解。有向 DAG 的拓扑排序和环检测验证结构性质。比值描述同一任务的实现耗时。
+
+[原始记录 · native.json](/benchmarks/0.6.0/study/native.json)
+
+### Rust 同进程横评 2
+
+同一 release 可执行文件内复用同一份生成边表。TG 显式使用 CPU，对照 rustworkx-core 和 petgraph。图在计时外生成。每例预热一次、测量五次。比值为对照耗时除以 TG 耗时。
+
+[![Rust 同进程横评 2](/benchmarks/0.6.0/figures/native2.svg)](/benchmarks/0.6.0/figures/native2.svg)
+
+| Operation | N | TG ms | Library | Other ms | Ratio |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| scc | 100000 | 8.1939 | petgraph | 27.707 | 3.3815 |
+| bellman_ford | 20000 | 110.08 | rustworkx | 500.46 | 4.5462 |
+| betweenness | 2000 | 57.605 | rustworkx | 167.21 | 2.9028 |
+| closeness | 2000 | 19.832 | rustworkx | 102.46 | 5.1665 |
+| k_shortest_paths | 100000 | 274.59 | rustworkx | 214.02 | — |
+| max_flow | 100000 | 1446.6 | petgraph | 2685.8 | 1.8566 |
+| k_truss | 100000 | 243.57 | — | — | — |
+| link_prediction | 100000 | 26.309 | — | — | — |
+| max_weight_matching | 400 | 123.92 | rustworkx | 15.836 | 0.12779 |
+
+TG 在 SCC 上少用约 20 ms，在最大权匹配上却多用约 108 ms。若两类任务各执行一次，匹配的额外时间就会超过 SCC 的节省。可按任务分别选择库。
+
+K 条无环路径与第 K 条可重复游走语义不同，保留两项时间并省略倍数。K-truss 与链接预测仅列 TG。最大流两侧求解算法与附加输出不同。
+
+[原始记录 · native.json](/benchmarks/0.6.0/study/native.json)
+
+## 子图、快照与掩码
+
+### 上下文子图的度惩罚
+
+在 20,000 节点图上布置 [10, 11, 12, 13, 14, 15, 16, 17, 18] 个桥接节点。朴素两跳 BFS 触达 18,217 个节点，枢纽噪声占 99.9%，用时 14.51 ms。
+
+[![上下文子图的度惩罚](/benchmarks/0.6.0/figures/context.svg)](/benchmarks/0.6.0/figures/context.svg)
+
+| Penalty | Recall % | Hub % | ms |
+| --- | ---: | ---: | ---: |
+| 0.0 | 100 | 40 | 102.92 |
+| 0.25 | 100 | 40 | 250.45 |
+| 0.5 | 100 | 40 | 178.4 |
+| 0.75 | 100 | 40 | 65.427 |
+| 1.0 | 100 | 40 | 18.406 |
+
+五档惩罚的桥接召回率和枢纽占比都相同。若只用这两个指标选参数，1.0 档以约 18 ms 给出相同质量，0.25 档却需约 250 ms。
+
+召回率由已知桥接节点定义。该试验只测子图选择，不包含生成模型、文本检索或最终答题质量。
+
+[原始记录 · robustness.json](/benchmarks/0.6.0/study/robustness.json)
+
+### 时序因果子图
+
+输入包含 5000 条逆序陷阱、40 组同时事件和 3000 个超时陷阱。分别测试时间非递减与严格递增。
+
+[![时序因果子图](/benchmarks/0.6.0/figures/temporal.svg)](/benchmarks/0.6.0/figures/temporal.svg)
+
+| Rule | Nodes | Reversed | Equal time | ms |
+| --- | ---: | ---: | ---: | ---: |
+| Non-decreasing | 91 | 0 | 40 | 0.4476 |
+| Strictly increasing | 51 | 0 | 0 | 0.3269 |
+
+严格递增删掉了 40 条等时连接，可达节点也从 91 减到 51。时间戳只有秒级精度时，同一秒内的事件可能因此断开。需要保留同刻关系时，应选非递减规则。
+
+同一时间戳在非递减模式合法，严格递增模式下应被排除。非递减路径的超时泄漏为 0。
+
+[原始记录 · robustness.json](/benchmarks/0.6.0/study/robustness.json)
+
+### 并发快照读与压实
+
+6 个读线程完成 227 次读取，写入 80 批共 8,001 次增量修改。读延迟单位为微秒，过旧水位违规 0 次。
+
+[![并发快照读与压实](/benchmarks/0.6.0/figures/mvcc.svg)](/benchmarks/0.6.0/figures/mvcc.svg)
+
+| Percentile | Read us |
+| --- | ---: |
+| p50 | 2162.9 |
+| p95 | 3459.7 |
+| p99 | 4825.7 |
+
+P99 约为中位数的 2.2 倍。若读取预算是 4 ms，P95 仍在预算内，P99 已经超过。按中位数规划延迟会漏掉这部分慢请求。
+
+每批平均写入 1089 微秒。压实耗时 4.002 ms，节点数由 50,000 变为 10,000，重排空洞标记为 True。
+
+[原始记录 · robustness.json](/benchmarks/0.6.0/study/robustness.json)
+
+### 位图过滤和物化子图
+
+在多个选择率下比较直接读取 Roaring 掩码与先抽取诱导子图再计算 PageRank 的时间。物化列包括子图构建。
+
+[![位图过滤和物化子图](/benchmarks/0.6.0/figures/roaring.svg)](/benchmarks/0.6.0/figures/roaring.svg)
+
+| Share % | Allowed | Bytes | Mask ms | Build + PR ms | Max abs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1.0 | 500 | 1016 | 0.6535 | 0.8203 | 9.3132e-10 |
+| 5.0 | 2500 | 5016 | 1.382 | 3.5936 | 2.3283e-10 |
+| 20.0 | 10000 | 8208 | 13.821 | 5.5789 | 5.8208e-11 |
+| 50.0 | 25000 | 8208 | 43.675 | 14.057 | 2.9104e-11 |
+
+选中 5% 的节点时，掩码省下约 2.21 ms。选中一半时，先建子图再算反而省下约 29.62 ms。覆盖范围较大或需要多次复用时，优先比较物化子图的总成本。
+
+表中构图成本计入第一次调用。反复查询同一个子图时，后续调用可复用已建拓扑。
+
+[原始记录 · robustness.json](/benchmarks/0.6.0/study/robustness.json)
+
+## 异常输入与拓扑敏感性
+
+### 异常数据与数值输入
+
+包括 CSV 解析、非有限值、负权、空特征、重复边、位图和索引边界。每个用例按其预期行为判定，具体异常类型和观察记录在数据文件中。
+
+[![异常数据与数值输入](/benchmarks/0.6.0/figures/dirty.svg)](/benchmarks/0.6.0/figures/dirty.svg)
+
+| ID | Group | Result | Panics | Leaks | ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| csv_bom_crlf_unicode_quotes | 畸形文本输入 | Pass | 0 | 0 | 18.389 |
+| csv_corrupt_numeric_weight | 畸形文本输入 | Pass | 0 | 0 | 2.7289 |
+| csv_missing_named_column | 畸形文本输入 | Pass | 0 | 0 | 2.2013 |
+| duplicate_multiedges_and_self_loops | 拓扑脏边污染 | Pass | 0 | 0 | 243.02 |
+| ieee754_nan_inf_edge_weights | IEEE-754 数值投毒 | Pass | 0 | 0 | 0.0054 |
+| negative_edge_weights_guard | IEEE-754 数值投毒 | Pass | 0 | 0 | 0.1843 |
+| extreme_weight_dynamic_range_1e36 | IEEE-754 数值投毒 | Pass | 0 | 0 | 4.0033 |
+| zero_norm_and_nan_dense_vectors | IEEE-754 数值投毒 | Pass | 0 | 0 | 8.8751 |
+| empty_features_and_universal_stopword | 特征矩阵退化 | Pass | 0 | 0 | 4.5883 |
+| roaring_corrupt_bytes_and_oob_ids | 位图与掩码越界 | Pass | 0 | 0 | 0.1846 |
+| out_of_bounds_query_seeds | 位图与掩码越界 | Pass | 0 | 0 | 0.0858 |
+| delta_churn_ghost_delete_and_resurrect | 增量变更冲突 | Pass | 0 | 0 | 0.1739 |
+
+12 组输入都按预期处理，异常没有以 panic 或非有限结果传到调用方。导入链路可以分别检查文本容错、非法权重和越界节点，避免将合法的重复边与损坏的数据混为一类。
+
+整个鲁棒性套件通过 134 / 134 项。捕获 panic 0 次，检测到非有限结果泄漏 0 次。统计范围仅限这些固定测试。
+
+[原始记录 · robustness.json](/benchmarks/0.6.0/study/robustness.json)
+
+### 退化图与深链
+
+从空图、单点与自环到大规模孤立点、完全图和深链，逐图检查各算子簇。深链在 1 MiB 线程栈上运行。总时间包含多项校验。
+
+[![退化图与深链](/benchmarks/0.6.0/figures/degenerate.svg)](/benchmarks/0.6.0/figures/degenerate.svg)
+
+| Graph | N | Entries | Tests | Passed | Panics | Leaks | ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Empty | 0 | 0 | 18 | 18 | 0 | 0 | 0.2533 |
+| Singleton Isolated | 1 | 0 | 19 | 19 | 0 | 0 | 11.896 |
+| Singleton Self-Loop | 1 | 1 | 19 | 19 | 0 | 0 | 14.199 |
+| All-Isolated Dust | 50000 | 0 | 18 | 18 | 0 | 0 | 67.875 |
+| Complete Clique K_128 | 128 | 16256 | 20 | 20 | 0 | 0 | 98.057 |
+| Deep Linear Chain | 200000 | 199999 | 16 | 16 | 0 | 0 | 297.21 |
+
+20 万节点的链在 1 MiB 栈上通过 16 项测试。深链能暴露小图不易触发的递归深度问题。包含长依赖链的应用可把此项作为遍历回归样例。
+
+用时覆盖该图的全部检查，单项遍历与连通性耗时见 S43。
+
+[原始记录 · robustness.json](/benchmarks/0.6.0/study/robustness.json)
+
+### 八类拓扑的 PageRank
+
+固定算子，改变图的结构。核外、GPU 和本机 Flight 都以同一图的 CPU 结果为基准。表中四个执行时间均以毫秒计。
+
+[![八类拓扑的 PageRank](/benchmarks/0.6.0/figures/topologies.svg)](/benchmarks/0.6.0/figures/topologies.svg)
+
+| Graph | N | Entries | Max deg | CPU | Lazy | GPU | Flight |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Star-50K | 50000 | 99998 | 49999 | 24.202 | 173.07 | 142.28 | 270.14 |
+| Barbell-2xK120 | 240 | 28562 | 120 | 0.8112 | 2.5672 | 5.0367 | 14.764 |
+| Bipartite-20Kx20K | 40000 | 200000 | 16 | 115.55 | 114.04 | 26.956 | 192.97 |
+| Lollipop-K100-10K | 10100 | 29900 | 100 | 13.918 | 25.653 | 22.309 | 101.44 |
+| Grid2D-250x200 | 50000 | 199100 | 4 | 17.311 | 76.423 | 23.319 | 107.17 |
+| Archipelago-50K | 50000 | 85890 | 585 | 31.472 | 80.502 | 25.771 | 150.47 |
+| OnionCore-5K | 5000 | 37776 | 191 | 9.0392 | 16.4 | 20.573 | 90.645 |
+| DeepChain-200K | 200000 | 199999 | 1 | 11.505 | 132.6 | 15.319 | 85.226 |
+
+二部图上 GPU 比 CPU 省约 89 ms，星形图却多用约 118 ms。两图规模都在数万节点，实际设备选择应覆盖输入中常见的枢纽和度分布。
+
+有 8 张图满足各自的不变量。相对 CPU 的最大绝对差分别为核外 4.77e-07，GPU 7.45e-06，Flight 9.31e-10。
+
+[原始记录 · robustness.json](/benchmarks/0.6.0/study/robustness.json)
+
+### 拓扑对 CPU 算子的影响
+
+同一组拓扑上的遍历、路径、连通、社区和局部结构测试。各列为毫秒，未执行的项目留空。
+
+[![拓扑对 CPU 算子的影响](/benchmarks/0.6.0/figures/topology_cpu.svg)](/benchmarks/0.6.0/figures/topology_cpu.svg)
+
+| Graph | BFS | SSSP | WCC | SCC | Leiden | Tri | K-core |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Star-50K | 0.5824 | 7.005 | 0.8773 | 1.2043 | 13.824 | 7.1259 | 2.1677 |
+| Barbell-2xK120 | 0.0311 | 0.1856 | 0.6316 | 0.109 | 2.8895 | 3.5935 | 0.268 |
+| Bipartite-20Kx20K | 1.8045 | 8.6931 | 2.797 | 4.9758 | 220.21 | 7.5039 | 7.5989 |
+| Lollipop-K100-10K | 0.4853 | 0.963 | 0.862 | 0.3352 | 8.7037 | 1.9216 | 0.4348 |
+| Grid2D-250x200 | 1.5266 | 8.4236 | 2.711 | 2.4686 | 103.33 | 7.7941 | 6.1399 |
+| Archipelago-50K | 2.9105 | 6.3791 | 1.9158 | 2.1398 | 74.874 | 6.6244 | 2.2607 |
+| OnionCore-5K | 0.2941 | 0.8146 | 0.4841 | 0.2761 | 6.2518 | 1.9349 | 0.6417 |
+| DeepChain-200K | 3.3388 | 11.94 | 1.2995 | 4.5977 | — | — | 6.6 |
+
+星形图和群岛图同为五万节点，群岛图邻接记录更少，BFS 耗时却约为前者五倍。估算一批查询的耗时时，单看总边数会低估这种差异。
+
+网格另测 SSSP 5.269 ms、零启发 A* 5.758 ms、曼哈顿启发 A* 4.139 ms，代价相同标记为 True。
+
+[原始记录 · robustness.json](/benchmarks/0.6.0/study/robustness.json)
+
+## 跨库与跨后端综合分析
+
+### 横评概览与读表方法
+
+同一份 10 万节点有向边表分别交给各库。核心数值是调用耗时中位数，单位为毫秒。Rust 调用与返回 Python 对象的开销不同。优先在同一语言入口之间比较。
+
+[![横评概览与读表方法](/benchmarks/0.6.0/figures/overview.svg)](/benchmarks/0.6.0/figures/overview.svg)
+
+| Task | TG Rust | TG Python | igraph | rustworkx |
+| --- | ---: | ---: | ---: | ---: |
+| pagerank | 17.685 | 24.392 | 406.81 | 480.59 |
+| bfs | 2.1708 | 3.4524 | 71.09 | — |
+| sssp | 44.583 | 48.595 | 332.56 | 250.98 |
+| scc | 35.582 | 36.966 | 199.03 | 186.12 |
+| wcc | 1.8046 | 2.1994 | 10.388 | 241.57 |
+| k_core | 42.886 | 48.108 | 90.694 | 921.49 |
+
+从 Rust 到 Python 的耗时差随任务改变。与 Python 工程集成时，比较同一行的 Python 列能保留返回结果的成本，避免按原生耗时估计用户等待时间。
+
+对照 igraph，TG Python 的 BFS 距离逐点相同，SSSP 全列在容差内，PageRank 全列 L1 误差为 1.54e-07。空白项表示未测或无对应实现。小样本只用于描述本机表现。
+
+[原始记录 · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### 10 万节点的图分析横评
+
+每列均为实测毫秒。PageRank 和 PPR 按边权运行。TG 的迭代上限和容差与 igraph 的 PRPACK 求解过程不同。NetworkX 的 PageRank 按节点数缩放停止条件。
+
+[![10 万节点的图分析横评](/benchmarks/0.6.0/figures/analytics100.svg)](/benchmarks/0.6.0/figures/analytics100.svg)
+
+| Task | TG Rust | petgraph | TG Py | igraph | rx | SciPy | NX |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| pagerank | 17.685 | — | 24.392 | 406.81 | 480.59 | — | 5708.1 |
+| ppr | 20.785 | — | 29.779 | 281.15 | — | — | — |
+| eigenvector | 91.633 | — | 64.273 | 1184.7 | — | — | — |
+| katz | 34.966 | — | — | — | — | — | — |
+| hits | 144.77 | — | 97.505 | 3431.5 | — | — | — |
+| bfs | 2.1708 | — | 3.4524 | 71.09 | — | 17.791 | 657.88 |
+| sssp | 44.583 | 108.44 | 48.595 | 332.56 | 250.98 | 80.976 | 2891 |
+| wcc | 1.8046 | 4.5139 | 2.1994 | 10.388 | 241.57 | 60.811 | 670.73 |
+| scc | 35.582 | 75.134 | 36.966 | 199.03 | 186.12 | 62.208 | 1963.6 |
+| k_core | 42.886 | — | 48.108 | 90.694 | 921.49 | — | — |
+| triangles | 35.978 | — | 42.942 | 224.66 | 987.36 | — | — |
+| lpa | 426.39 | — | 352.44 | 5055.8 | — | — | — |
+| leiden | 1157.3 | — | 920.64 | 8614.8 | — | — | — |
+| louvain | — | — | 876.75 | — | — | — | — |
+| mst | 167.83 | 331.05 | 200.85 | — | — | — | — |
+| betweenness_k64 | 302.27 | — | — | — | — | — | — |
+
+与 SciPy 相比，TG Python 的 WCC 少用约 59 ms，SCC 少用约 25 ms。弱连通任务在这个输入上获益更大，要求单向路径可以往返的任务仍须使用 SCC。
+
+rx 为 rustworkx，NX 为 NetworkX。BFS 可能返回顺序、距离或前驱。三角形一行包含局部聚类系数与全局传递性，Leiden 与 LPA 也有不同的停止条件。不得把这些列汇总成一个倍数。
+
+[原始记录 · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### 万节点横评与精确介数
+
+前九行使用同一张万节点图。最后一行使用 2,000 节点有向图，全源计算无权介数。igraph 返回未归一化结果，其他列采用各自归一化约定。
+
+[![万节点横评与精确介数](/benchmarks/0.6.0/figures/analytics10.svg)](/benchmarks/0.6.0/figures/analytics10.svg)
+
+| Task | TG Rust | TG Py | igraph | rustworkx | NetworkX |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| pagerank | 3.3922 | 2.8987 | 17.193 | 37.878 | 472.23 |
+| bfs | 0.4316 | 0.5868 | 3.2709 | — | 30.77 |
+| sssp | 4.2637 | 4.8302 | 26.2 | 17.407 | 153.75 |
+| wcc | 0.5995 | 0.5192 | 1.265 | 6.1793 | 38.626 |
+| scc | 0.881 | 0.9152 | 11.694 | 9.1082 | 149.96 |
+| k_core | 1.9886 | 1.8791 | 3.2049 | 48.882 | 434.89 |
+| triangles | 3.3068 | 4.6137 | 9.0518 | 23.438 | 382.08 |
+| leiden | 75.146 | 90.716 | 251.4 | — | — |
+| louvain | — | 80.363 | — | — | 18589 |
+| Brandes 2K | 50.576 | 56.955 | 488.67 | 155.11 | 29462 |
+
+一万节点的 TG Python 三角形计数约需 4.6 ms，Leiden 约需 91 ms。两项各调用一次时，社区发现占两项合计时间的约 95%，更值得优先优化。
+
+同一张 2K 图的 TG 64 源抽样中位耗时为 1.806 ms。抽样精度和成本另表报告。Leiden 和 Louvain 分行列出，避免将两种算法并作一个对照。
+
+[原始记录 · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### 物理 GPU 的常驻与核外执行
+
+同一张十万节点图，显式请求 wgpu。比值为 CPU 中位耗时除以 GPU 常驻中位耗时。比值小于 1 表示 CPU 在这一项用时更短。核外列以按需 GraphAr 作为输入。
+
+[![物理 GPU 的常驻与核外执行](/benchmarks/0.6.0/figures/gpu.svg)](/benchmarks/0.6.0/figures/gpu.svg)
+
+| Task | CPU ms | GPU ms | Lazy GPU ms | Ratio |
+| --- | ---: | ---: | ---: | ---: |
+| pagerank | 17.685 | 24.938 | 875.86 | 0.70915 |
+| ppr | 20.785 | 36.335 | 937.02 | 0.57204 |
+| eigenvector | 91.633 | 112.54 | 3265 | 0.81419 |
+| katz | 34.966 | 27.869 | 3040.8 | 1.2547 |
+| hits | 144.77 | 241.73 | 6085.9 | 0.5989 |
+| bfs | 2.1708 | 6.9787 | 441.84 | 0.31106 |
+| sssp | 44.583 | 30.932 | 576.79 | 1.4413 |
+| wcc | 1.8046 | 7.4145 | 127.27 | 0.24339 |
+
+常驻图上 SSSP 和 Katz 每次分别节省约 14 和 7 ms。GraphAr 按需输入下，两项 GPU 调用都超过 500 ms。要利用常驻优势，可把重复查询安排在同一份设备图上。
+
+首次在此图上运行 GPU PageRank（含上传）耗时 883.076 ms。常驻列使用预热后的缓存。
+
+[原始记录 · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### 物理 GPU 与核外数值误差
+
+前两列给出常驻 GPU、按需 GPU 对双精度参考解的最大误差，末列给出常驻 CPU 和核外 CPU 的最大差异。HITS 两种向量分开报告。
+
+[![物理 GPU 与核外数值误差](/benchmarks/0.6.0/figures/gpu_errors.svg)](/benchmarks/0.6.0/figures/gpu_errors.svg)
+
+| Operator | GPU / f64 | GPU lazy / f64 | CPU / lazy |
+| --- | ---: | ---: | ---: |
+| pagerank | 7.846e-10 | 2.8713e-09 | 6e-10 |
+| ppr | 6.1781e-09 | 8.8219e-09 | 4e-10 |
+| eigenvector | 1.0245e-07 | 5.6827e-08 | 0 |
+| katz | 7.2175e-09 | 3.4319e-08 | 0 |
+| hits_hubs | 3.4428e-08 | 3.4428e-08 | 0 |
+| hits_auth | 5.3361e-08 | 1.1009e-07 | 0 |
+
+按需 GPU 上，HITS 权威度最大误差约为枢纽度的 3.2 倍。若要求每列绝对误差低于 1e-7，仅核对枢纽度会漏掉权威度的超限。
+
+常驻与核外 GPU 的 BFS 一致数为 3200、3200，WCC ARI 为 1、1，SSSP 最大误差为 3.4e-07、3.4e-07。
+
+[原始记录 · accuracy.json](/benchmarks/0.6.0/study/accuracy.json)
+
+### 本机 Flight 的分区成本
+
+在一台机器上分别运行 2、3、4 个 Worker 服务实例。它们共享主机、进程和 CPU。单机列选取对应输入方式的本地计算时间。各列为毫秒。
+
+[![本机 Flight 的分区成本](/benchmarks/0.6.0/figures/flight.svg)](/benchmarks/0.6.0/figures/flight.svg)
+
+| Operation | Local | 2 workers | 3 workers | 4 workers |
+| --- | ---: | ---: | ---: | ---: |
+| Jaccard 20K | 89.617 | 157.03 | 122.02 | 103.42 |
+| MinHash 20K | 1002 | 1110.5 | 1107.4 | 966.38 |
+| Cosine 10K | 445.45 | 675.64 | 710.29 | 422.26 |
+| Implicit PPR | 35.94 | 638.21 | 481.79 | 85.525 |
+| PR memory | 17.685 | 557.13 | 302.8 | 240.94 |
+| PR GraphAr | 140.97 | 566.46 | 927.59 | 746.85 |
+| hits GraphAr | — | 951.45 | 1345.9 | 1402.7 |
+| bfs GraphAr | — | 514.22 | 668.72 | 781.48 |
+| sssp GraphAr | — | 555.35 | 646.94 | 768.42 |
+| wcc GraphAr | 50.986 | 417.76 | 557.18 | 665.12 |
+| k_core | 42.886 | 466.42 | 507.25 | 473.86 |
+| lpa | 426.39 | 1160.1 | 970.73 | 948.33 |
+| triangles | 35.978 | 721.47 | 555.22 | 583.8 |
+
+四实例的余弦构图比本地少约 23 ms，常驻 PageRank 却多约 223 ms。若两项连续各运行一次，余弦节省的时间不足以抵消排名开销。
+
+所有 Worker 共享主机内存与计算设备。表中耗时包含分区调度、序列化与同步。
+
+[原始记录 · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### 分片读取与实测传输量
+
+前三个传输量按调用平均，单位 KiB。PR RAM 和 PR GAR 对比发送内存数据与使用按需 GraphAr 输入。累计收发量覆盖该 Worker 配置的所有测试操作，单位 MiB。
+
+[![分片读取与实测传输量](/benchmarks/0.6.0/figures/traffic.svg)](/benchmarks/0.6.0/figures/traffic.svg)
+
+| Workers | PR RAM | PR GAR | Jaccard | Tx MiB | Rx MiB | Messages |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 22561 | 22563 | 2693.4 | 1058 | 74.1 | 4754 |
+| 3 | 22860 | 22862 | 4039.9 | 1102.2 | 79.027 | 6295 |
+| 4 | 23111 | 23113 | 5386.3 | 1144.9 | 83.368 | 7884 |
+
+三个 Worker 时，两种 PageRank 输入的单次发送量只差约 2 KiB。要减少转发，关键在于让 Worker 自行读分片。下一页直接改变了读取端。
+
+本组未配置共享存储根目录。协调端按分区读取并发送分片。发送量来自运行时计数器，未测量网卡和存储端的总字节。
+
+[原始记录 · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### GraphAr 分片发送与共享目录直读
+
+同机复用同一组 Worker，在相同的十万节点 GraphAr 图上交替运行 PageRank。每条路径预热一次，计时五次。按调用记录耗时、协调端收发量及 Worker 解码量的中位数，并列出相对常驻 CPU 全列误差的最大绝对值。
+
+[![GraphAr 分片发送与共享目录直读](/benchmarks/0.6.0/figures/mount.svg)](/benchmarks/0.6.0/figures/mount.svg)
+
+| Workers / input | P50 ms | Tx MiB | Rx MiB | Decode MiB | Max abs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2 / shipped | 481.16 | 22.034 | 0.3996 | 0 | 5.8208e-11 |
+| 2 / direct | 283.55 | 0.0036297 | 0.39981 | 33.568 | 5.8208e-11 |
+| 3 / shipped | 610.73 | 22.326 | 0.40278 | 0 | 5.8208e-11 |
+| 3 / direct | 245.43 | 0.0056276 | 0.40323 | 50.352 | 5.8208e-11 |
+| 4 / shipped | 793.62 | 22.571 | 0.40563 | 0 | 5.8208e-11 |
+| 4 / direct | 262.72 | 0.0075035 | 0.4063 | 67.136 | 5.8208e-11 |
+
+三实例直读把协调端转发量压到约 5.76 KiB，但 Worker 仍解码 50.35 MiB。四实例解码量进一步增加到 67.14 MiB，耗时也回升。部署直读时需要同时看共享存储的并发读取能力。
+
+shipped 表示协调端读取并发送分片。direct 通过显式共享根目录让 Worker 读取，要求每次都观察到解码字节。逻辑解码量与物理读取量不同。此处使用同机目录，跨机共享存储仍待验收。
+
+[原始记录 · mount.json](/benchmarks/0.6.0/study/mount.json)
+
+### 进程内边界交换与广播模型
+
+将同一张图分成 2、4、8 份。每档执行一次 PageRank。实测的逻辑消息载荷与假设每轮向其他分区广播全部本地分数的模型并列，单位 MiB。
+
+[![进程内边界交换与广播模型](/benchmarks/0.6.0/figures/inproc.svg)](/benchmarks/0.6.0/figures/inproc.svg)
+
+| P | Rounds | ms | Payload | Model | Messages | CSR / P |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 12 | 49.999 | 0 | 4.5776 | 0 | 4.3867 |
+| 4 | 12 | 71.364 | 0 | 13.733 | 0 | 2.1933 |
+| 8 | 12 | 70.347 | 0 | 32.043 | 0 | 1.0967 |
+
+分区数从 2 增至 8，均分后的单份 CSR 规模缩至四分之一，耗时却增加约 20 ms。切得更细能缩小每份拓扑，若整图已能常驻，两个分区在这组里更省时。
+
+广播模型为 (P − 1) × 节点数 × 4 × 迭代次数。末列为整图 CSR 按分区均分的估算，未计负载倾斜、边界副本和工作区。
+
+[原始记录 · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### 三 Worker 分布式数值核验
+
+本机启动三个独立的 Flight 服务实例，在回环 TCP 上运行。两列分别是相对数学参考值和 CPU 实现的最大绝对误差。末两行测量度中心度。
+
+[![三 Worker 分布式数值核验](/benchmarks/0.6.0/figures/flight_errors.svg)](/benchmarks/0.6.0/figures/flight_errors.svg)
+
+| Operator | Flight / f64 | Flight / CPU |
+| --- | ---: | ---: |
+| pagerank | 5.1497e-10 | 6e-10 |
+| ppr | 4.6721e-09 | 5e-09 |
+| eigenvector | 2.3173e-08 | 9e-08 |
+| katz | 7.2175e-09 | 1.4e-08 |
+| hits_hubs | 1.2164e-08 | 5e-08 |
+| hits_auth | 3.8567e-08 | 9e-08 |
+| implicit PPR | 8.3467e-09 | 3e-10 |
+| weighted | 4.3787e-09 | — |
+| unweighted | 1.8709e-09 | — |
+
+HITS 权威度相对双精度解的偏差约为 3.86e-8，与 CPU 的差异为 9e-8。前者回答是否达到数值容差，后者回答替换后端会改变多少输出。
+
+PageRank 按需 GraphAr 输入 与内存路径的差异为 0，断点恢复与不中断执行差异为 0。
+
+[原始记录 · accuracy.json](/benchmarks/0.6.0/study/accuracy.json)
+
+### 跨后端离散结果核验
+
+每行采用该算子对应的检验量。同一行内比较常驻 CPU、分区执行和分区使用 GraphAr 输入。图示只抽取相同单位的匹配数。
+
+[![跨后端离散结果核验](/benchmarks/0.6.0/figures/backend.svg)](/benchmarks/0.6.0/figures/backend.svg)
+
+| Check | CPU | Flight | GraphAr |
+| --- | ---: | ---: | ---: |
+| BFS matched | 3200 | 3200 | 3200 |
+| SSSP max err | 3.4e-07 | 3.4e-07 | 3.4e-07 |
+| WCC ARI | 1 | 1 | 1 |
+| K-core matched | 3200 | 3200 | 3200 |
+| Triangles | 727 | 727 | — |
+| Triangle rows | 3200 | 3200 | — |
+| Transitivity err | 0 | 0 | — |
+
+三 Worker 与常驻 CPU 在距离、划分和核数上得到同样的核验结果。若只为处理更大输入而分区，这些离散任务可以沿用原有正确性测试。
+
+LPA 的分布式标签一致标记为 True，模块度差为 0。分区 MinHash 与 CPU 边集 F1 为 1。Jaccard 和余弦核验见构图精度表。
+
+[原始记录 · accuracy.json](/benchmarks/0.6.0/study/accuracy.json)
+
+## 工作集与输入分布的补充实验
+
+### 从打开图到返回结果
+
+32,768 个节点，每行有 8 个不同的出邻居。环保证全图可达，部分行指向节点 0。种子 60811。IPC 每块 4,096 行，打开时间不含随后的验证遍历。算子使用已打开的图，计入 Python 返回结果。
+
+[![从打开图到返回结果](/benchmarks/0.6.0/figures/python.svg)](/benchmarks/0.6.0/figures/python.svg)
+
+BFS 与 PageRank 的原始耗时、经验累积分布及时间与误差的关系。粗线为四分位区间，竖线为中位数。
+
+| 操作 | 路径 | P50 ms | P95 ms | 最大误差 |
+| --- | --- | ---: | ---: | ---: |
+| IPC | full | 10.2437 | 12.4732 | 0 |
+| IPC | lazy | 3.6284 | 5.0818 | 0 |
+| BFS | 常驻 CPU | 2.1935 | 7.9185 | 0 |
+| BFS | 按需 IPC · CPU | 5.5499 | 14.4856 | 0 |
+| BFS | GPU · wgpu | 9.4903 | 18.6668 | 0 |
+| BFS | 进程内双分区 | 25.7790 | 37.1005 | 0 |
+| BFS | python-igraph | 14.8595 | 18.3253 | 0 |
+| PageRank | 常驻 CPU | 9.0032 | 14.9757 | 3.00e-08 |
+| PageRank | 按需 IPC · CPU | 27.3271 | 38.0035 | 3.00e-08 |
+| PageRank | GPU · wgpu | 16.6285 | 40.5750 | 4.60e-08 |
+| PageRank | 进程内双分区 | 18.8704 | 29.9656 | 3.00e-08 |
+| PageRank | python-igraph | 91.9743 | 117.1208 | 6.15e-13 |
+
+若以 20 ms 为限，PageRank 的常驻 CPU、GPU 和双分区分别有 15、14 和 10 次按时完成。BFS 从 0 出发，逐点对照 SciPy 无权最短路。PageRank 对照双精度迭代，报告最大全列 L1 误差。TG 阻尼 0.85，最多 100 轮，容差 1e-7。igraph 使用 PRPACK。各路径每轮随机排序，预热 3 轮，采样 15 轮。P95 即最慢一次。
+
+[逐次样本 · python.json](/benchmarks/0.6.0/python.json)
+
+### BFS 怎样受访问顺序影响
+
+在 8,192 个节点中只连一条 127 边的路径。每块 512 行，顺序组读完一个块再前进，回访组轮流访问 16 块，共轮转 8 次。每次清空解码缓存，保留系统页缓存。
+
+[![BFS 怎样受访问顺序影响](/benchmarks/0.6.0/figures/bfs_cache.svg)](/benchmarks/0.6.0/figures/bfs_cache.svg)
+
+BFS 中位耗时。IPC 和 GraphAr 单独设色，深色表示面板内较长的耗时。
+
+| 样本 | 策略 | 边数 | P50 ms | P95 ms |
+| --- | --- | ---: | ---: | ---: |
+| ordered | ipc_window | 127 | 0.0625 | 0.0843 |
+| ordered | ipc_lru | 127 | 0.0814 | 0.0973 |
+| ordered | ipc_auto | 127 | 0.0408 | 0.0449 |
+| ordered | graphar_window | 127 | 32.4774 | 46.2064 |
+| ordered | graphar_lru | 127 | 42.3818 | 71.3345 |
+| ordered | graphar_auto | 127 | 34.8112 | 54.6885 |
+| revisit | ipc_window | 127 | 0.3439 | 0.4007 |
+| revisit | ipc_lru | 127 | 0.1650 | 0.1901 |
+| revisit | ipc_auto | 127 | 0.1927 | 0.4766 |
+| revisit | graphar_window | 127 | 251.1016 | 315.9854 |
+| revisit | graphar_lru | 127 | 32.0823 | 40.6531 |
+| revisit | graphar_auto | 127 | 55.8896 | 80.9957 |
+
+对照固定窗口与 LRU，GraphAr 回访组的中位耗时为 251.102 ms → 32.082 ms。顺序读时，固定窗口反而比 LRU 快约 10 ms。选择缓存策略前，先检查查询是否经常回到读过的块。
+
+[逐次样本 · bfs_cache.json](/benchmarks/0.6.0/bfs_cache.json)
+
+### PageRank 的状态分页成本
+
+三种策略都按需读 IPC。8,193 个节点，阻尼 0.875，固定 4 轮。resident 将迭代状态留在内存，paged_scores 将分数分页，paged 还会分页存放累加器。回调复制结果计入耗时。
+
+[![PageRank 的状态分页成本](/benchmarks/0.6.0/figures/pagerank.svg)](/benchmarks/0.6.0/figures/pagerank.svg)
+
+不同状态驻留方式的单次耗时、四分位区间与中位数。
+
+| 样本 | 策略 | 边数 | P50 ms | P95 ms |
+| --- | --- | ---: | ---: | ---: |
+| ordered | resident | 8,192 | 3.0626 | 4.5176 |
+| ordered | paged_scores | 8,192 | 21.5496 | 31.6966 |
+| ordered | paged | 8,192 | 31.9707 | 63.2594 |
+| striped | resident | 8,192 | 1.8986 | 2.2280 |
+| striped | paged_scores | 8,192 | 14.5014 | 20.8003 |
+| striped | paged | 8,192 | 45.3162 | 67.0331 |
+
+在目标分散的 striped 组，常驻状态到完全分页的中位耗时为 1.899 ms → 45.316 ms。各组均读 68 块。在分散目标上，只将分数分页可将中位耗时控制在约 15 ms，比同时将累加器分页省约 31 ms。
+
+[逐次样本 · pagerank.json](/benchmarks/0.6.0/pagerank.json)
+
+### 同一拓扑，边权改变了算法表现
+
+固定 65,536 节点的拓扑，分别生成随机权重和低权链。另用 16,384 节点的已知生成树检验结果。轮换调用顺序，按用户指定的算法执行。
+
+[![同一拓扑，边权改变了算法表现](/benchmarks/0.6.0/figures/mst.svg)](/benchmarks/0.6.0/figures/mst.svg)
+
+同一输入上 Kruskal 和 Borůvka 的中位耗时。连线标明配对关系。
+
+| 样本 | 策略 | 边数 | P50 ms | P95 ms |
+| --- | --- | ---: | ---: | ---: |
+| attachment_16384 | resident_kruskal | 81,919 | 7.4463 | 8.6262 |
+| attachment_16384 | resident_boruvka | 81,919 | 18.6113 | 24.3954 |
+| attachment_16384 | ipc_kruskal | 81,919 | 33.8804 | 44.0165 |
+| attachment_16384 | ipc_boruvka | 81,919 | 23.5534 | 29.0743 |
+| random_65536 | resident_kruskal | 2,097,152 | 80.2812 | 114.5330 |
+| random_65536 | resident_boruvka | 2,097,152 | 212.8032 | 304.5779 |
+| random_65536 | ipc_kruskal | 2,097,152 | 99.8992 | 120.1621 |
+| random_65536 | ipc_boruvka | 2,097,152 | 239.9191 | 270.8560 |
+| light_chain_65536 | resident_kruskal | 2,097,152 | 81.7591 | 107.3574 |
+| light_chain_65536 | resident_boruvka | 2,097,152 | 43.3024 | 61.2750 |
+| light_chain_65536 | ipc_kruskal | 2,097,152 | 105.2752 | 132.5325 |
+| light_chain_65536 | ipc_boruvka | 2,097,152 | 45.2066 | 64.1119 |
+
+常驻输入从 Kruskal 换为 Borůvka，随机权组为 80.281 ms → 212.803 ms，低权链为 81.759 ms → 43.302 ms。权重分布改变了算法的先后次序。IPC 的 Kruskal 记录一次整图物化，Borůvka 为零次。
+
+[逐次样本 · mst.json](/benchmarks/0.6.0/mst.json)
+
+### 已知分组的连边概率估计
+
+在无向简单图上拟合 SBM。小图有 6 个节点和 2 组，枢纽图有 16,384 个节点和 8 组。计时包含绑定成员关系和解析极大似然求解，排除文件导出。
+
+[![已知分组的连边概率估计](/benchmarks/0.6.0/figures/sbm.svg)](/benchmarks/0.6.0/figures/sbm.svg)
+
+SBM 拟合耗时。点与竖线分别表示中位数与 P95。
+
+| 样本 | 策略 | 边数 | P50 ms | P95 ms |
+| --- | --- | ---: | ---: | ---: |
+| six | resident | 6 | 0.0058 | 0.0069 |
+| six | ipc | 6 | 0.0070 | 0.0085 |
+| six | graphar | 6 | 7.2036 | 11.1440 |
+| hub | resident | 32,752 | 0.7050 | 0.9314 |
+| hub | ipc | 32,752 | 1.4049 | 4.9831 |
+| hub | graphar | 32,752 | 47.4115 | 75.3320 |
+
+枢纽图从常驻到按需 IPC 的中位耗时为 0.705 ms → 1.405 ms。中位数约翻倍，P95 却从 0.93 升至 4.98 ms。若在固定分组上反复拟合，保留常驻图可以缩短尾部延迟。
+
+[逐次样本 · sbm.json](/benchmarks/0.6.0/sbm.json)
+
+### 分桶何时值得做
+
+2,048 个事件按时间递增，每行最多连接同组中紧随其后的 4 个事件。比较全对枚举与按组筛选。计时包含候选准备和 CSR 组装。边数列为构图输出。
+
+[![分桶何时值得做](/benchmarks/0.6.0/figures/operator_cost.svg)](/benchmarks/0.6.0/figures/operator_cost.svg)
+
+全量候选与分桶方案的原始耗时、四分位区间与中位数。
+
+| 样本 | 策略 | 边数 | P50 ms | P95 ms |
+| --- | --- | ---: | ---: | ---: |
+| uniform_16 | all_pairs | 8,032 | 75.5197 | 112.9589 |
+| uniform_16 | bucket_by | 8,032 | 7.4541 | 15.7338 |
+| skewed_16 | all_pairs | 8,032 | 84.4269 | 123.4199 |
+| skewed_16 | bucket_by | 8,032 | 93.1767 | 125.8160 |
+| single | all_pairs | 8,182 | 94.6765 | 141.4314 |
+| single | bucket_by | 8,182 | 117.3065 | 141.5739 |
+
+均匀 16 桶从全对到分桶为 75.520 ms → 7.454 ms。单桶仍需检查大量候选。先看分组分布，再决定是否建索引。逐行核验邻居与权重。
+
+[逐次样本 · operator_cost.json](/benchmarks/0.6.0/operator_cost.json)
+
+## 异常输入与退化拓扑
+
+NaN、无穷权重、越界端点、错误的 CSR 尾指针、越界邻居和非法 BFS 起点均返回 InvalidArgumentError。显式请求 GPU 执行 SCC 返回 BackendUnsupportedError。
+
+CPU 上逐点核验从节点 0 出发的最短跳数和强连通分量总数。4 个孤立节点产生 4 个分量。65,536 节点的单向链和外向星各产生 65,536 个分量，首尾相接的单向环仅产生 1 个分量。这些正确性检查不计时。
+
+[核验记录 · checks.json](/benchmarks/0.6.0/checks.json)
+
+## 复现与适用范围
+
+横评使用 8 个 Rayon 线程，BLAS 上限为 8 线程，扩展小图对照使用 1 个 BLAS 线程。按复现文档从独立目录运行各套件。用清单验证源码、输入与结果摘要。
+
+同一设备上，驱动、后台负载、文件缓存和 CPU 频率都会影响耗时。小数位用于核对样本，不表示测量精度。GPU 指定 wgpu，未测试 CUDA。igraph 返回距离与排名的实现和停止条件不同。请用业务数据重复实验后再选择执行路径。
+
+[复现步骤与原始数据](/benchmarks/0.6.0/README.md)
+
+## 结论
+
+在 10 万节点图上，常驻 CPU 的 PageRank 中位耗时低于 GPU，单源最短路则以 GPU 用时较短。BFS 的回访实验与生成树的边权实验都表明，输入分布会改变执行策略的相对表现。

@@ -1,151 +1,28 @@
 ---
-title: "5.1 Live Delta & Bitmap Masks"
-description: Sub-millisecond zero-base-copy edge mutations (DeltaOverlay), single-pass streaming IPC compaction, embedded redb MetaStore dictionaries, and portable 32-bit RoaringBitmap ACL masks.
+title: "Update edges and restrict traversal"
+description: "Restrict a traversal without changing the graph for other queries."
 ---
 
-Online knowledge graphs and risk engines serve tens of millions of base edges while absorbing continuous edge updates and enforcing strict per-tenant visibility. TideGraph pairs a lock-free **`DeltaOverlay`** with portable **`RoaringBitmap`** traversal masks without duplicating base CSR buffers (for LLM GraphRAG subgraphs and temporal causality, see [5.2 GraphRAG & Causal Tracing](/en/dynamic/subgraph-rag)).
+## Add a route
 
-## 5.1.1 Zero-Base-Copy DeltaOverlay & Streaming Merge
+Vertex 3 starts out isolated. Adding 2 → 3 puts it three hops away from 0. A search limited to the first three vertices stops at 2.
 
-1. **Sub-millisecond mutations**: `add_edges`, `add_temporal_edges`, `add_typed_edges`, and `remove_edges` append to sorted delta segments with precomputed `RoaringBitmap` touched-vertex indexes—never copying or re-sorting the base CSR.
-2. **Zero allocation on untouched vertices**: `neighbors`, `has_edge`, `subgraph`, `context_subgraph`, and `causal_subgraph` reuse `SnapshotRowScratch` to merge delta entries only on touched vertices (`0` heap allocations and `0` binary searches on clean rows).
-3. **Single-pass `O(N + |E|)` streaming compaction**: `g.compact_to_ipc(dir)` streams a two-pointer linear merge directly to a new Arrow IPC snapshot on disk without holding two copies of the graph in RAM.
-
----
-
-## 5.1.2 Embedded `redb` Dictionary & Watermarks
-
-Pair live overlays with **`MetaStore`** (pure-Rust ACID CoW B+ tree `redb`) to persist space-scoped `UUID <-> u32` bidirectional vertex dictionaries (`intern_space_nodes` / `resolve_space_nodes`) and PostgreSQL sequence watermarks (`last_seq_id`):
-
-<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
-<Tab value="Python">
 ```python
 import tidegraph as tg
 
-store = tg.MetaStore("./graph_meta.redb")
-ids = store.intern_space_nodes("tenant_acme", ["doc:a", "doc:b", "doc:c", "doc:d"])
-keys = store.resolve_space_nodes("tenant_acme", ids)
-
-g = tg.import_edges([(ids[0], ids[1], 1.0), (ids[1], ids[2], 0.8)], directed=True, num_nodes=4)
-g.add_edges([(ids[2], ids[3], 1.5)])
-g.remove_edges([(ids[0], ids[1])])
-
-sub = g.subgraph(seeds=[ids[1]], hops=2)
-g.compact_to_ipc("./snapshots/acme_v2")
-store.set_watermark("tenant_acme", last_seq_id=1024, snapshot_path="./snapshots/acme_v2")
+g = tg.import_edges([(0, 1, 1.), (1, 2, 1.)], directed=True, num_nodes=4)
+g.add_edges([(2, 3, 1.)])
+assert g.bfs(0, engine="cpu") == [0, 1, 2, 3]
+allowed = tg.encode_roaring([0, 1, 2])
+hops = g.bfs_roaring(0, allowed)
+assert hops == [0, 1, 2, 2**32 - 1]
+print(hops)
 ```
-</Tab>
-<Tab value="Rust">
-```rust
-use std::path::Path;
-use tidegraph::{self as tg, LocalMetaStore};
 
-fn main() -> tg::Result<()> {
-    let store = LocalMetaStore::open(Path::new("./graph_meta.redb"))?;
-    let ids = store.intern_space_nodes("tenant_acme", &["doc:a", "doc:b", "doc:c", "doc:d"])?;
+Here `2**32 - 1` marks an unreachable vertex. Exclude it from average distances and report reachability separately.
 
-    let g = tg::import_edges(Some(4), &[(ids[0], ids[1], 1.0), (ids[1], ids[2], 0.8)], true)?;
-    g.add_edges(&[(ids[2], ids[3], 1.5)])?;
-    g.remove_edges(&[(ids[0], ids[1])])?;
+## Masks use graph IDs
 
-    let _sub = g.subgraph(&[ids[1]], 2)?;
-    g.compact_to_ipc(Path::new("./snapshots/acme_v2"))?;
-    store.set_watermark("tenant_acme", 1024, Some("./snapshots/acme_v2"))?;
-    Ok(())
-}
-```
-</Tab>
-<Tab value="Go">
-```go
-ctx := context.Background()
-store, err := tidegraph.OpenMetaStore(ctx, "./graph_meta.redb")
-if err != nil {
-	log.Fatal(err)
-}
-defer store.Close()
+Build an allowlist from the caller’s permissions and pass it to the traversal or [subgraph query](/en/dynamic/subgraph-rag). The mask applies to this call alone. Enforce permissions on the server and control access to the underlying graph.
 
-ids, _ := store.InternSpaceNodes(ctx, "tenant_acme", []string{"doc:a", "doc:b", "doc:c", "doc:d"})
-g, _ := tidegraph.ImportEdges(ctx, []tidegraph.Edge{
-	{Src: ids[0], Dst: ids[1], Weight: 1.0},
-	{Src: ids[1], Dst: ids[2], Weight: 0.8},
-}, true, 4)
-defer g.Close()
-
-_ = g.AddEdges(ctx, []tidegraph.Edge{{Src: ids[2], Dst: ids[3], Weight: 1.5}})
-_ = g.RemoveEdges(ctx, []tidegraph.Edge{{Src: ids[0], Dst: ids[1]}})
-_ = tidegraph.CompactToIPC(ctx, g, "./snapshots/acme_v2")
-_ = store.SetWatermark(ctx, "tenant_acme", 1024, "./snapshots/acme_v2")
-```
-</Tab>
-<Tab value="C++20">
-```cpp
-#include <string>
-#include <vector>
-#include <tidegraph/tidegraph.hpp>
-
-auto store = tidegraph::MetaStore::open("./graph_meta.redb");
-std::vector<std::string> raw_keys{"doc:a", "doc:b", "doc:c", "doc:d"};
-auto ids = store.intern_space_nodes("tenant_acme", raw_keys);
-
-std::vector<uint32_t> s{ids[0], ids[1]}, d{ids[1], ids[2]};
-std::vector<float> w{1.0f, 0.8f};
-auto g = tidegraph::import_edges(s, d, w, /*directed=*/true, /*num_nodes_hint=*/4);
-
-std::vector<uint32_t> add_s{ids[2]}, add_d{ids[3]};
-std::vector<float> add_w{1.5f};
-g.add_edges(add_s, add_d, add_w);
-
-g.compact_to_ipc("./snapshots/acme_v2");
-store.set_watermark("tenant_acme", 1024, "./snapshots/acme_v2");
-```
-</Tab>
-</Tabs>
-
----
-
-## 5.1.3 Portable `RoaringBitmap` Traversal Masks
-
-Evaluate rich SQL/JSONB tenant and permission predicates in PostgreSQL and push the allowed vertex IDs down as a portable **32-bit `RoaringBitmap`** (byte-compatible with `pg_roaringbitmap`, Go `roaring`, Python `pyroaring`, and `CRoaring`) to `pagerank_roaring`, `ppr_roaring`, `bfs_roaring`, `leiden_roaring`, `subgraph_roaring`, or `filter_nodes_roaring`.
-
-<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
-<Tab value="Python">
-```python
-import tidegraph as tg
-
-g = tg.import_edges([(0, 1, 1.0), (1, 2, 1.0), (2, 3, 1.0)], directed=True, num_nodes=4)
-allow_mask = tg.encode_roaring([0, 1, 2])
-
-scores = g.ppr_roaring(seeds=[0], roaring_bytes=allow_mask, alpha=0.85)
-hops = g.bfs_roaring(source=0, roaring_bytes=allow_mask)
-labels, q = g.leiden_roaring(roaring_bytes=allow_mask, resolution=1.0)
-```
-</Tab>
-<Tab value="Rust">
-```rust
-use tidegraph as tg;
-
-fn main() -> tg::Result<()> {
-    let g = tg::import_edges(Some(4), &[(0, 1, 1.0), (1, 2, 1.0), (2, 3, 1.0)], true)?;
-    let mask = tg::encode_roaring(&[0, 1, 2])?;
-
-    let scores = g.ppr_roaring(&[0], 0.85, 50, 1e-6, &mask)?;
-    let hops = g.bfs_roaring(0, &mask)?;
-    println!("Masked PPR={:?}, BFS={:?}", scores.scores, hops);
-    Ok(())
-}
-```
-</Tab>
-<Tab value="Go">
-```go
-mask, _ := tidegraph.EncodeRoaring([]uint32{0, 1, 2})
-scores, _ := g.PPRRoaring(ctx, []uint32{0}, mask, 0.85, 50, 1e-6)
-```
-</Tab>
-<Tab value="C++20">
-```cpp
-std::vector<uint32_t> allow{0, 1, 2}, seeds{0};
-std::vector<uint8_t> mask = tidegraph::encode_roaring(allow);
-std::vector<float> scores = g.ppr_roaring(seeds, mask, 0.85f);
-```
-</Tab>
-</Tabs>
+Rebuild masks after renumbering. Recompute distances, ranks and samples after changing edges. Keep the input snapshot and external ID mapping for reproducible runs.

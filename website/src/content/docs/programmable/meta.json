@@ -1,6 +1,6 @@
 {
-  "title": "4. 可编程算子与隐式图",
-  "defaultOpen": true,
+  "title": "自定义计算",
+  "defaultOpen": false,
   "collapsible": true,
   "pages": [
     "programmable",

@@ -34,7 +34,6 @@
   --tg-c1: #3f78a6;
   --tg-c2: #8fb5d4;
   --tg-c3: #c9a46a;
-  --tg-karate-edge: rgba(20, 25, 30, 0.16);
 }
 
 .dark {
@@ -58,7 +57,6 @@
   --tg-c1: #84afd2;
   --tg-c2: #4a7aa2;
   --tg-c3: #c7a26c;
-  --tg-karate-edge: rgba(229, 233, 236, 0.16);
 }
 
 /* Browser surfaces themed to monochrome ink & paper */
@@ -147,6 +145,14 @@
 .prose :where(td, th) {
   min-width: 5.2rem;
   font-variant-numeric: tabular-nums;
+}
+
+.prose:has(a[href^="/benchmarks/"][href$=".svg"]) :where(td, th) {
+  white-space: nowrap;
+}
+
+.prose a[href$=".svg"] img {
+  cursor: zoom-in;
 }
 
 .prose a {

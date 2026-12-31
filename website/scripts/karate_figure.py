@@ -1,4 +1,4 @@
-"""Builds website/src/data/karate.json for the home page figure.
+"""Builds website/src/data/karate.json for the archived 0.5.7 illustration.
 
 Communities and PageRank come from TideGraph (`cargo run --manifest-path benchmarks/Cargo.toml --locked --example site_figure`).
 networkx only supplies the dataset and the drawing positions.

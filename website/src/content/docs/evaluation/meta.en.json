@@ -1,6 +1,6 @@
 {
-  "title": "8. Empirical Evaluation & Appendix",
-  "defaultOpen": true,
+  "title": "Benchmarks and indexes",
+  "defaultOpen": false,
   "collapsible": true,
   "pages": [
     "benchmarks",

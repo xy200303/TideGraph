@@ -1,0 +1,9 @@
+{
+  "title": "Migration and help",
+  "defaultOpen": false,
+  "collapsible": true,
+  "pages": [
+    "migration",
+    "troubleshooting"
+  ]
+}

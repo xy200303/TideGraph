@@ -1,273 +1,1603 @@
 ---
-title: "8.1 Benchmarks & Robustness"
-description: Track-by-track throughput, memory, IEEE-754 float64 accuracy, and 134-test dirty-data / boundary-degeneracy / pathological-topology / online MVCC torture results.
+title: "TideGraph 0.6.0 developer preview · Graph performance study"
+description: "Five public graphs and up to 100 million synthetic arcs. Compare TG, NetworKit, igraph, SciPy and rustworkx, with separate comparisons for petgraph, NetworkX, NumPy and scikit-learn. The study covers construction, resident and lazy graphs, physical GPU, loopback Flight, inference and stress cases. Multi-host acceptance is pending."
 ---
 
-TideGraph v0.5.7 organizes its empirical evaluation across four independent dimensions: **Track I — CPU Engine** (38 zero-external-crate native CSR operators, 100K-node / 5-billion-dyad native ERGM statistical inference & parallel GOF diagnostics, explicit 6-tier `OpPrecision` classification, and `< 1 MB` out-of-core streaming), **Track II — Physical GPU Engine** (64-thread cooperative workgroup WGSL shaders and out-of-core streaming GPU), **Track III — Distributed Engine** (single-port `tidegraphd` `Apache Arrow Flight` `DoExchange` mesh), and **Suite IV — Adversarial Dirty-Data, Degenerate Boundaries, 8 Pathological Topologies & Online MVCC Torture Matrix (`134 / 134` passed, `0` panics, `0` `NaN` leaks)**.
+[Technical report (PDF)](/benchmarks/0.6.0/report.en.pdf) · [Measured source](https://github.com/xy200303/TideGraph/tree/2f1a6d41a78cc5bb2bdab9ef9c5838aad4d170ee) · [Archive 0.5.7](/benchmarks/tidegraph_benchmark_report.pdf)
 
-- **Download Complete v0.5.7 Performance, Accuracy & Adversarial Robustness Technical Report (PDF)**: [`/benchmarks/tidegraph_benchmark_report.pdf`](/benchmarks/tidegraph_benchmark_report.pdf)
-- **LaTeX Source & Raw Measured JSONs**: [`docs/benchmarks/tidegraph_benchmark_report.tex`](https://github.com/xy200303/TideGraph/blob/main/docs/benchmarks/tidegraph_benchmark_report.tex) · [`latest_benchmark_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_benchmark_results.json) · [`latest_rustworkx_head_to_head.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_rustworkx_head_to_head.json) · [`latest_ergm_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_ergm_results.json) · [`latest_accuracy_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_accuracy_results.json) · [`latest_robustness_results.json`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/results/latest_robustness_results.json)
-- **Evaluation & 22-Chart Vector Plot Scripts**: [`competitor_bench.{rs,py}`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/examples/competitor_bench.rs) · [`ergm_eval.rs`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/examples/ergm_eval.rs) · [`accuracy_eval.{rs,py}`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/examples/accuracy_eval.rs) · [`robustness_eval.rs`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/examples/robustness_eval.rs) · [`make_figs_report.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/figures/make_figs_report.py) · [`make_fig_ergm.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/figures/make_fig_ergm.py) · [`make_figs_accuracy.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/figures/make_figs_accuracy.py) · [`make_figs_robustness.py`](https://github.com/xy200303/TideGraph/blob/main/benchmarks/figures/make_figs_robustness.py)
+[Coverage and reproduction](/benchmarks/0.6.0/README.md) · [Run manifest](/benchmarks/0.6.0/study/manifest.json) · [Parity tests](/benchmarks/0.6.0/study/parity.json)
 
-![TideGraph v0.5.0 Speedup Grouped by CPU, Physical GPU, and Distributed Execution Tracks](/benchmarks/figures/fig1_headline_speedup.svg)
+## Sampling
 
-## 8.1.1 Testbed & Methodology
+2026-12-30 UTC · AMD Ryzen 7 H 255 · Radeon 780M · 47.3 GiB · Windows x64
 
-All experiments ran sequentially on a single workstation with background load cleared, reading identical deterministic SplitMix64 datasets:
+Python 3.11.0 · igraph 1.0.0 · NumPy 2.3.5 · SciPy 1.17.1 · rustworkx 0.18.1 · NetworKit 11.3 · petgraph 0.8.3 · NetworkX 3.6.1 · scikit-learn 1.9.0rc1
 
-- **CPU**: AMD Ryzen 7 H 255 (8 physical cores / 16 threads, Zen 4 microarchitecture, AVX-512 / AVX2 / POPCNT).
-- **Physical GPU**: AMD Radeon 780M Graphics (RDNA 3 architecture, `wgpu 23.0` DirectX 12 / Vulkan compute shaders).
-- **Memory & OS**: 48.0 GB DDR5 RAM, Windows x64 (Build 10.0.26300, default `1 MiB` main-thread stack limit).
-- **Toolchain & Baselines**: `rustc 1.98 --release` (`TideGraph 0.5.0`, `petgraph 0.8.3`), CPython `3.11.0` (C `igraph 1.0.0`, `rustworkx 0.18.1`, `SciPy 1.17.1`, `scikit-learn 1.9.0rc1`, `NumPy 2.3.5` OpenBLAS, `NetworkX 3.6.1`).
+Source 2f1a6d41a7. Package metadata still reads 0.5.7. Pin the commit to reproduce.
 
----
+Main comparisons use eight Rayon threads. Real-world, scale and resource tests use single-thread CPU settings. Individual trial counts are recorded with the measurements. Times are milliseconds. Supplementary trials use three warmups and 15 Python or 31 Rust samples, taking P95 at ranks 15 and 30. Compare like workloads and return types.
 
-## 8.1.2 Track I — CPU Engine (In-Memory CSR & `< 1 MB` Out-of-Core Streaming)
+Operator plots show medians and observed ranges across n trials. TG CPU and wgpu use Rust. TG Python and Python peers include result delivery. Flight numbers denote local worker counts. GAR denotes GraphAr input. Validation uses separate graphs and the three-worker checks apply only to that configuration.
 
-### 2.1 Graph Ingestion & Resident Topology Memory (`100K` Nodes / `999,945` Directed Edges)
+## Real graphs, scaling and resource use
 
-![100K-Node / 1M-Edge Loading Latency and Per-Process Topology Memory](/benchmarks/figures/fig2_ingestion_and_ram.svg)
+One process per graph and library. We set CPU thread counts to one and measured three calls after one warmup. Times include returning results to Python. The five public datasets appear in the following order.
 
-| Engine & Loader Entrypoint | Median (ms) | Min / Max (ms) | Topology RAM | Storage & Parsing Mechanism |
-| --- | ---: | ---: | ---: | --- |
-| **TideGraph** `scan_graphar` (lazy out-of-core) | **0.36** | 0.22 / 0.69 | **0.02 MB** | Reads Parquet chunk catalog only (**144× faster mount**) |
-| **TideGraph** `import_edges` (in-memory tuples) | **18.84** | 18.66 / 21.66 | **8.77 MB** | Two-pass counting sort + sorted row neighbors (64B-aligned CSR) |
-| **TideGraph** `import_ipc_mmap` | **22.54** | 20.38 / 24.39 | **8.77 MB** | 64B-aligned Arrow IPC OS page-cache direct mapping |
-| **TideGraph** `import_graphar` (standard `gar/v1`) | **51.54** | 47.12 / 53.28 | **8.77 MB** | Standard vertex & edge chunked Snappy Parquet ingestion |
-| **TideGraph** `import_csv` (17.33 MB text CSV) | **475.60** | 444.11 / 494.81 | **8.77 MB** | Reused single `csv::ByteRecord` buffer + `fast-float2` |
-| `petgraph 0.8.3` `DiGraph` (native Rust tuples) | 9.07 | 9.02 / 10.09 | 23.65 MB | Doubly-linked adjacency lists (**2.70× larger than TideGraph CSR**) |
-| `rustworkx 0.18.1` (in-memory tuples / CSV) | 137.11 / 1,674.25 | 1,501.9 / 1,717.9 | ~24.0 MB | TideGraph `import_csv` is **3.52× faster** and saves 63% RAM |
-| C `igraph 1.0.0` (in-memory / CSV) | 690.35 / 1,973.10 | 1,968.0 / 2,425.8 | ~31.5 MB | TideGraph `import_csv` is **4.15× faster** and uses 3.6× less RAM |
-| `NetworkX 3.6.1` (CSV `→` `DiGraph`) | 6,493.13 | 5,633.2 / 7,353.1 | >320 MB | TideGraph `import_csv` is **13.65× faster** and uses >36× less RAM |
+[GrQc](https://snap.stanford.edu/data/ca-GrQc.html) · [Facebook](https://snap.stanford.edu/data/ego-Facebook.html) · [CiteSeer](https://sparse.tamu.edu/DIMACS10/citationCiteseer) · [Google](https://snap.stanford.edu/data/web-Google.html) · [Road-CA](https://snap.stanford.edu/data/roadNet-CA.html)
 
-### 2.2 Power-Law Jaccard Prefix Pruning & L2-Tiled Cosine KNN
+[Raw timings, memory samples and validation digests](/benchmarks/0.6.0/resources.json)
 
-![Power-Law Co-Occurrence Scaling and Intermediate Memory Wall Comparison](/benchmarks/figures/fig3_powerlaw_jaccard_scaling.svg)
+Google links retain direction. Other graphs use both orientations. We removed loops and duplicates. The lowest ID of maximum out-degree is the source. BFS compares full hop vectors with unweighted Dijkstra in SciPy. Weighted paths use 1 + ((u XOR v) mod 8). Partitions are canonicalized by smallest vertex.
 
-![20,000 x 256 Dense Vector Cosine Top-32 KNN Latency and Peak Workspace Memory](/benchmarks/figures/fig4_cosine_knn_comparison.svg)
+rustworkx 0.18.1 builds PyDiGraph in batches of 250,000 arcs. BFS timing includes filling a hop vector from digraph_bfs_layers. Weighted Dijkstra reads edge costs through float. We align distance maps and component collections by vertex ID after timing for verification.
 
-- **20,000-Node Power-Law Exact Jaccard (80% super-hub skew, `Top-32`, `τ = 0.35`)**: Smoothed-IDF prefix pruning finishes in **85.54 ms** (**506.59 ms** unweighted), outperforming SciPy's C `B@B.T + Top-K` pipeline (`16,157.00 ms`) by **188.9×** (**31.9×** unweighted) while shrinking peak intermediate RAM from `3,033.97 MB` to a constant **1.22 MB** (**2,485× less RAM**). At 40,000 nodes (~800M pairs), TideGraph finishes in **375.16 ms**.
-- **`20,000 × 256` Dense Cosine KNN (`Top-32`)**: `64 × 64` L2 micro-tile `pulp` AVX-512 kernels fused with in-place min-heaps finish in **1,786.31 ms** (**1.24 MB** RAM), running **5.19× faster** than `scikit-learn 1.9` (`9,269.08 ms`) and **5.32× faster** than `NumPy OpenBLAS` (`9,501.77 ms`, `1,525.88 MB` matrix) with **1,234× less intermediate RAM**.
+TG saves about 220 ms against SciPy for Google hop counts. With the synthetic weights, SciPy saves about 75 ms. The weighted gap for Road-CA is only about 9 ms. The two distance tasks are reported separately.
 
-### 2.3 Scale-Free Graph Analytics & Out-of-Core Streaming
+### Distances on public graphs (ms)
 
-![CPU Track: 100K-Node / 1M-Edge Multi-Library Graph Analytics Comparison](/benchmarks/figures/fig5_analytics_100k_grouped.svg)
+![Distances on public graphs (ms)](/benchmarks/0.6.0/figures/resources_paths.svg)
 
-| Graph Operator (`100K` Nodes / `1M` Edges) | TideGraph (CPU) | C `igraph 1.0` | `rustworkx 0.18` | `petgraph` / `SciPy` | `NetworkX` / CPU Track Advantage |
-| --- | ---: | ---: | ---: | ---: | --- |
-| **HITS** (Hubs & Authorities) | **92.57 ms** | 3,526.03 ms | — | — | **38.09× faster than C igraph** |
-| **Eigenvector** | **46.85 ms** | 1,225.25 ms | — | — | **26.15× faster than C igraph** |
-| **PageRank** (`α = 0.85`) | **11.91 ms** | 212.16 ms | 308.96 ms | — | `4,987.36 ms` (**17.81× vs igraph**) |
-| **BFS** (direction-optimizing) | **3.82 ms** | 61.17 ms | — | 19.69 ms (SciPy) | `520.16 ms` (**16.02× vs igraph**) |
-| **PPR** (personalized walk) | **17.42 ms** | 258.81 ms | — | — | **14.86× faster than C igraph** |
-| **LPA** (weighted label prop.) | **452.09 ms** | 4,560.33 ms | — | — | **10.09× faster than C igraph** |
-| **SSSP** (weighted) | **36.89 ms** | 288.16 ms | 248.93 ms | 105.54 / 79.15 ms | `2,305.49 ms` (**7.81× vs igraph**) |
-| **Leiden** (`Modularity`) | **986.04 ms** | 7,340.64 ms | — | — | **7.44× faster than C igraph** |
-| **SCC** (`1 MiB` stack-safe) | **28.53 ms** | 189.64 ms | 203.87 ms | 74.19* / 53.95 ms | **6.65× vs igraph** (`petgraph` overflows 1 MiB stack*) |
-| **MST** (spanning forest) | **57.99 ms** | — | — | 365.10 ms (`pg`) | **6.30× vs native Rust petgraph** |
-| **Triangles** (`22,833` exact) | **53.32 ms** | 250.36 ms | 1,651.60 ms | — | **4.70× vs igraph / 31.0× vs rx** |
-| **WCC** / **K-Core** | **3.47** / **38.31 ms** | 6.94 / 70.28 ms | 193.02 / 847.59 ms | 4.88 ms (`pg`) | **1.83–2.00× vs igraph / 22–56× vs rx** |
+| Graph | Task | TG | SciPy | NetworKit | igraph | rustworkx |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| GrQc | BFS | 0.693 | 0.959 | 0.533 | 0.859 | 1.240 |
+| GrQc | SSSP | 1.301 | 1.317 | 0.972 | 4.870 | 2.650 |
+| Facebook | BFS | 0.348 | 2.049 | 1.390 | 2.631 | 1.431 |
+| Facebook | SSSP | 1.534 | 2.427 | 2.117 | 11.888 | 7.287 |
+| CiteSeer | BFS | 21.639 | 150.416 | 110.759 | 143.977 | 138.684 |
+| CiteSeer | SSSP | 170.657 | 244.526 | 240.292 | 530.126 | 355.217 |
+| Google | BFS | 122.564 | 342.284 | 295.357 | 412.974 | 323.134 |
+| Google | SSSP | 445.578 | 370.324 | 675.853 | 1295.604 | 693.150 |
+| Road-CA | BFS | 154.312 | 589.397 | 432.266 | 690.810 | 802.475 |
+| Road-CA | SSSP | 667.802 | 659.085 | 1004.929 | 2898.532 | 1491.879 |
 
-![10K-Node Operator Speedups and 2K-Node Exact vs Sampled Brandes Betweenness](/benchmarks/figures/fig6_analytics_10k_and_brandes.svg)
+### Weak and strong components (ms)
 
-![CPU InMemory vs Sub-1 MB DiskScanned Latency and Multi-Track Measurement Stability](/benchmarks/figures/fig7_ooc_and_stability.svg)
+![Weak and strong components (ms)](/benchmarks/0.6.0/figures/resources_components.svg)
 
-### 2.4 CPU Track Numerical Accuracy & SBM Recovery
+For CiteSeer SCC, igraph took 389.06 ms on first use and 18.19 ms at the warm median. TG took 89.75 and 98.71 ms. The preferred library changes with query count.
 
-- **12 Continuous Spectral & Centrality Ops vs `numpy.linalg.solve` `float64` Closed-Form Solvers**: Maximum absolute error `L_∈fty` stays within `1.87 × 10^(-9) ~ 8.66 × 10^(-8)` (strictly below `f32` machine epsilon `ε_f32 = 1.19 × 10^(-7)`), with **100.0% Top-100 hub recall** across every operator.
-- **Zero-Error Construction & Combinatorial Invariants**: PPJoin Jaccard (`11,832 / 11,832`) and tiled Cosine KNN (`32,000 / 32,000`) achieve **0 missed, 0 extra edges (`F1 = 100.00%`)**; all 12 discrete operators match exact topological invariants; SBM Leiden modularity `Q` matches C `igraph` to 5 decimal places across `\mu ∈ [0.05, 0.45]`.
+| Graph | Task | TG | SciPy | NetworKit | igraph | rustworkx |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| GrQc | WCC | 0.407 | 0.621 | 0.686 | 1.421 | 1.778 |
+| GrQc | SCC | 0.331 | 0.725 | 0.720 | 4.081 | 2.085 |
+| Facebook | WCC | 0.453 | 3.646 | 1.376 | 0.261 | 6.397 |
+| Facebook | SCC | 0.861 | 2.179 | 1.307 | 0.287 | 7.689 |
+| CiteSeer | WCC | 22.844 | 156.541 | 123.941 | 19.225 | 363.592 |
+| CiteSeer | SCC | 98.709 | 121.732 | 182.575 | 18.195 | 393.761 |
+| Google | WCC | 81.286 | 439.811 | 413.008 | 620.797 | 1012.917 |
+| Google | SCC | 222.429 | 321.432 | 484.356 | 1153.365 | 1324.878 |
+| Road-CA | WCC | 101.010 | 241.509 | 454.068 | 776.054 | 1190.095 |
+| Road-CA | SCC | 173.709 | 241.126 | 584.034 | 1637.383 | 565.824 |
 
-![CPU Track: 12 Continuous Spectral and Centrality Operators vs IEEE-754 float64 Analytical Solvers](/benchmarks/figures/acc_fig1_cross_library_numerical.svg)
+### Eight undirected comparisons (ms)
 
-![Planted-Partition SBM Ground-Truth Community Recovery and Modularity Optimality](/benchmarks/figures/acc_fig4_community_sbm_recovery.svg)
+GrQc and Facebook use simple undirected graphs. One warmup, five shuffled rounds. Maximum absolute error must stay below 10⁻⁶ on degree, clustering and PageRank. Other checks cover discrete outputs and total forest weight. Dashes mark missing trials.
 
-![K-Pivot Sampled Brandes Convergence and Accuracy-Speedup Pareto Frontier](/benchmarks/figures/acc_fig6_sampled_brandes_convergence.svg)
+For Facebook clustering, igraph took 24.15 ms versus 33.42 ms for TG. For per-node triangles, igraph enumeration and tallying took 1,014 ms. TG returned counts together with clustering in 30.62 ms.
 
-### 2.5 Same-Process Native 64B CSR vs `rustworkx-core 0.18` & `petgraph 0.8` (35 Operators, Zero External Runtime Crates)
+| Graph | Task | TG | igraph | NetworKit | rustworkx | SciPy | NetworkX |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| GrQc | Degree | 0.181 | 0.497 | — | 0.453 | — | 2.997 |
+| GrQc | K-core | 0.505 | 1.026 | 1.367 | 9.008 | — | 26.160 |
+| GrQc | Triangles | 1.630 | 34.346 | — | — | — | 48.632 |
+| GrQc | Clustering | 1.517 | 2.147 | 3.901 | — | — | 157.951 |
+| GrQc | Cuts | 0.685 | 2.018 | — | 1.144 | — | 22.424 |
+| GrQc | Bridges | 1.133 | 3.084 | — | 1.523 | — | 131.973 |
+| GrQc | MSF | 3.840 | 2.234 | — | 1.810 | 3.154 | 51.279 |
+| GrQc | PageRank | 13.414 | 8.700 | 18.964 | — | — | 64.817 |
+| Facebook | Degree | 0.121 | 0.341 | — | 1.455 | — | 1.453 |
+| Facebook | K-core | 1.708 | 2.335 | 2.596 | 22.304 | — | 134.234 |
+| Facebook | Triangles | 30.618 | 1013.943 | — | — | — | 487.354 |
+| Facebook | Clustering | 33.423 | 24.145 | 134.968 | — | — | 3027.553 |
+| Facebook | Cuts | 1.393 | 3.822 | — | 4.417 | — | 88.970 |
+| Facebook | Bridges | 1.701 | 5.613 | — | 4.276 | — | 700.656 |
+| Facebook | MSF | 26.306 | 9.008 | — | 9.548 | 17.170 | 394.996 |
+| Facebook | PageRank | 23.987 | 25.049 | 37.002 | — | — | 323.062 |
 
-All 35 analytics operators in `tg-analytics-cpu` run natively on 64-byte-aligned CSR arrays without delegating to external graph libraries at runtime. `rustworkx-core` and `petgraph` live strictly in `[dev-dependencies]` for two empirical checks:
-1. **11 Randomized & Combinatorial Ground-Truth Parity Suites (`tests/parity/rustworkx_parity.rs`)**: Verifies 220 randomized non-bipartite Edmonds Blossom matching instances (odd cycles, nested blossoms, negative/positive weights) against `rustworkx-core` with `verify_optimum_flag = true`, 100 Dinic Max-Flow == Min-Cut capacity proofs, 60 K-Truss edge-peeling runs against an iterative triangle-recounting fixed-point solver, 35 exhaustive simple-path DFS enumerations for `k_shortest_paths`, 30 negative-weight DAG & reachable/unreachable negative-cycle `bellman_ford` runs (`InMemory == DiskScanned`), and 60,000-hop deep-chain iterative `find_cycle`.
-2. **Same-Process Rust `--release` Head-to-Head (`benchmarks/examples/rustworkx_head_to_head.rs`)**: Evaluates 1 warmup + 5 timed runs (median) inside one Rust binary to isolate data-structure and workspace design:
+### One million to 100 million arcs (ms)
 
-![Same-Process Rust Release Speedups and Latencies: TideGraph Native 64B CSR vs rustworkx-core 0.18 and petgraph 0.8](/benchmarks/figures/fig10_native_csr_vs_rustworkx.svg)
+![One million to 100 million arcs (ms)](/benchmarks/0.6.0/figures/resources_scale.svg)
 
-| Operator | Graph (`N`, `|E|`) | TideGraph CSR | Same-Process Baseline (`rx` / `pg`) | Speedup | Data-Structure Difference & Parity Result |
-| --- | --- | ---: | ---: | ---: | --- |
-| **`k_core`** | BA (`100K`, `400K`) | **15.97 ms** | `rx::core_number` `358.57 ms` | **22.46×** | Flat bin-sort array peeling vs `DictMap<NodeId, HashSet>` |
-| **`steiner_tree`** (`|T|=8`) | BA (`50K`, `200K`) | **46.66 ms** | `rx::steiner_tree` `417.25 ms` | **8.94×** | `|T|` parallel CSR Dijkstras + XOR leaf pruning (`≤ 2(1 - 1/|T|) OPT`) |
-| **`toposort`** | DAG (`100K`, `400K`) | **3.32 ms** | `pg::toposort` `18.33 ms` | **5.52×** | Contiguous CSR in-degree queue without adjacency-list indirection |
-| **`bellman_ford`** | NegDAG (`20K`, `80K`) | **91.52 ms** | `rx::bellman_ford` `500.53 ms` | **5.47×** | Active-bitset frontier queue + `< 1 MB` OOC streaming |
-| **`greedy_coloring`** | BA (`100K`, `400K`) | **19.88 ms** | `rx::greedy_node_color` `99.14 ms` | **4.99×** | 64-bit word `trailing_ones` bitset vs `HashSet` neighbor colors |
-| **`closeness_centrality`** | BA (`2K`, `7,990` exact) | **17.73 ms** | `rx::closeness` `68.84 ms` | **3.88×** | Thread-local BFS buffers resetting visited vertices only |
-| **`mst`** | BA (`100K`, `400K`) | **24.39 ms** | `pg::min_spanning_tree` `90.49 ms` | **3.71×** | Canonical CSR edge slice unstable sort + flat DSU |
-| **`find_cycle`** | DAG (`100K`, `400K`) | **4.54 ms** | `rx::find_cycle` `16.67 ms` | **3.67×** | Iterative 3-color stack covering both directed & undirected cycles |
-| **`bridges` / `articulation_points`** | BA (`100K`, `400K`) | **21.90 / 26.34 ms** | `rx` `75.13 / 69.62 ms` | **3.43 / 2.64×** | Iterative Tarjan lowlink; 100% exact set match across 50 trials |
-| **`astar` / `scc`** | BA (`100K`, `400K`) | **26.77 / 12.55 ms** | `rx` `69.70` / `pg` `29.13 ms` | **2.60 / 2.32×** | Flat `g_score` heap (zero `DictMap`) & degree-0 trimmed iterative Tarjan |
-| **`max_flow`** (Dinic + Min-Cut) | DAG (`100K`, `400K`) | **1,160.97 ms** | `pg::ford_fulkerson` `2,354.66 ms` | **2.03×** | Level-graph blocking flow + current-arc pruning + min-cut partition |
-| **`betweenness_centrality`** | BA (`2K`, `7,990` exact) | **67.34 ms** | `rx::betweenness` `89.61 ms` | **1.33×** | Lock-free Rayon `fold/reduce` vs `rustworkx` global `RwLock` contention |
-| **`k_shortest_paths`** (`K=5`) | BA (`100K`, `400K`) | **159.69 ms** | `rx::k_shortest_path`* `190.28 ms` | **1.19×** | Reverse-Dijkstra consistent A*-guided Yen loopless paths (`rx`* counts walks) |
-| **`sssp` / `max_weight_matching`** | `100K` / BA `400` | **79.59 / 6.32 ms** | `pg` `90.66` / `rx` `6.95 ms` | **1.14 / 1.10×** | Flat primal-dual Edmonds Blossom supporting native `f32`/`f64` floats |
-| **`k_truss` / `link_prediction`** | BA (`100K`, `400K`) | **143.61 / 9.20 ms** | Not in `rustworkx` / `petgraph` | **Native** | `O(1)` cross-linked CSR triangle peeling & 100K-pair Rayon 2-pointer scan |
+Each vertex has 20 outgoing arcs. Four strong components are linked in one direction. The main 100K graph is a separate experiment.
 
-### 2.6 Native 64B-CSR Exponential Random Graph Models (ERGM): Exact Partition-Function Parity & 5-Billion-Dyad Scaling
+On 100M arcs, TG leads on warm hop queries and SCC. SciPy leads on weighted paths at 7.75 seconds. For WCC, igraph took 10.80 seconds on first use and 0.41 seconds at the warm median.
 
-Conventional statistical network packages (such as R `statnet::ergm`) evaluate dyadic change statistics in single-threaded loops; on an undirected 100,000-node network (`4,999,950,000` dyads), materializing even a 4-column `float64` design matrix plus response/weight vectors requires **`223.52 GiB` of RAM**. TideGraph evaluates zero-allocation two-pointer change statistics directly on 64B sorted CSR arrays and precomputed shared-partner slots, pairing Raftery Horvitz-Thompson inverse-probability weighted case-control sampling (`sampled_mple`) with 8-chain detailed-balance Tie-No-Tie MCMC-MLE (`mcmc_mle`):
+| Graph | Task | TG | SciPy | NetworKit | igraph | rustworkx |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1M | BFS | 5.779 | 26.151 | 18.247 | 52.351 | 33.111 |
+| 1M | SSSP | 37.443 | 35.029 | 27.961 | 145.038 | 91.158 |
+| 1M | WCC | 2.827 | 39.851 | 28.955 | 4.674 | 122.373 |
+| 1M | SCC | 10.728 | 16.611 | 27.206 | 94.122 | 78.234 |
+| 10M | BFS | 64.899 | 296.124 | 325.701 | 294.248 | 510.779 |
+| 10M | SSSP | 677.945 | 438.612 | 625.377 | 1425.807 | 1385.555 |
+| 10M | WCC | 28.863 | 517.536 | 438.235 | 41.047 | 1791.244 |
+| 10M | SCC | 159.396 | 245.527 | 342.087 | 1001.555 | 1478.397 |
+| 100M | BFS | 946.914 | 5484.611 | 5207.658 | 4500.124 | 7238.988 |
+| 100M | SSSP | 10511.245 | 7753.433 | 11082.476 | 21155.192 | 16015.905 |
+| 100M | WCC | 738.178 | 8928.725 | 7993.167 | 408.002 | 23408.309 |
+| 100M | SCC | 3918.347 | 5897.033 | 6923.261 | 14088.248 | 22778.850 |
 
-![Native 64B-CSR ERGM Scaling to 100,000 Nodes (5 Billion Dyads) and Raftery Horvitz-Thompson Case-Control Convergence](/benchmarks/figures/fig11_ergm_accuracy_and_scaling.svg)
+### Peak process working set (MiB)
 
-- **Three-Tier Ground-Truth Verification (`tests/parity/ergm_parity.rs` & `benchmarks/examples/ergm_eval.rs`)**:
-  1. **15-Term Brute-Force `exact_mple` Oracle**: Florentine Families (`N = 16`, 5-term curved `GWESP + GWDegree`) matches an independent `float64` adjacency-flip Newton-Raphson solver within **`2.29 × 10^(-14)`** (**`0.43 ms`**); Directed Multi-Motif (`N = 18`, 7-term `Mutual + OTP-GWESP + CyclicTriads`) matches within **`7.77 × 10^(-15)`** (**`1.13 ms`**), with **`0.0`** observed-statistic error across all 15 undirected and directed terms.
-  2. **Exact `2^10 = 1,024`-Graph Enumerated Partition Function `κ(θ)` (`N = 5`)**: `3,200` independent TNT simulation draws match analytical moments with max `|Z| = 0.91`; 8-chain `mcmc_mle` recovers exact analytical MLE within **`0.0294`** (`max |t_ratio| = 0.0550 < 0.15`, 5-point bridge log-likelihood error **`0.0486`**, **`37.67 ms`**); single-chain curved `GWESP` TNT reaches **`2.27 × 10^6` proposals/sec** on `N = 1,000`.
-  3. **Raftery Horvitz-Thompson Case-Control Convergence (`N = 2,000`, `1.999M` dyads, 11-seed mean)**: Across `neg_sample_ratio` `2:1` (`10.59 ms`, **`21.69×` faster**), `5:1` (`14.47 ms`, **`15.87×`**), `10:1` (`22.63 ms`, **`10.15×`**), `20:1` (`40.41 ms`, **`5.68×`**), and `40:1` (`73.12 ms`), parameter error against full-dyad `exact_mple` converges monotonically: `0.1165 → 0.0613 → 0.0482 → 0.0288 → 0.0221`.
+![Peak process working set (MiB)](/benchmarks/0.6.0/figures/resources_rss.svg)
 
-| Nodes `N` | Edges `\|E\|` | Total Dyads `D` | Dense GLM Matrix RAM | TideGraph Workspace | `sampled_mple` (`5:1`) | Full-Dyad `exact_mple` & Memory Savings |
-| ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `500` | `2,293` | `124,750` | `5.71 MB` | **`0.58 MB`** | **`8.68 ms`** | Exact `21.84 ms` (**`2.52×` faster**), `\|\|Δθ\|\|_∞ = 0.0209` |
-| `1,000` | `4,765` | `499,500` | `22.87 MB` | **`1.20 MB`** | **`9.99 ms`** | Exact `64.48 ms` (**`6.45×` faster**), `\|\|Δθ\|\|_∞ = 0.0246` |
-| `2,000` | `9,679` | `1,999,000` | `91.51 MB` | **`2.44 MB`** | **`18.08 ms`** | Exact `229.64 ms` (**`12.70×` faster**), `\|\|Δθ\|\|_∞ = 0.0166` |
-| `5,000` | `24,478` | `12,497,500` | `572.09 MB` | **`6.16 MB`** | **`37.28 ms`** | **`92.8×` less RAM** (with Huber-White sandwich SEs) |
-| `20,000` | `98,051` | `199,990,000` | `8.94 GiB` | **`24.69 MB`** | **`175.86 ms`** | **`370.8×` less RAM**, sub-second 200M-dyad curved ERGM |
-| `50,000` | `245,034` | `1,249,975,000` | `55.88 GiB` | **`61.69 MB`** | **`465.44 ms`** | Exceeds 48 GB host RAM ceiling (**`927.5×` less RAM**) |
-| `100,000` | `489,951` | **`4,999,950,000`** | **`223.52 GiB`** | **`33.64 MB`** | **`1,687.68 ms`** | Auto-switches to streaming IRLS >2M rows (**`6,803×` less RAM**) |
+Post-load working set growth on 100M arcs was about 8.61 bytes per arc for TG and 8.21 for SciPy. Across all four tasks TG peaked about 873 MiB lower.
 
-### 2.7 Six-Tier Mathematical Precision Contract Audit (`OpPrecision`)
+Windows peak working set includes imports, graph conversion, output and validation. On 100M arcs igraph builds one graph in ten batches. rustworkx added 24.83 bytes per arc and reached its peak of 3,584 MiB during loading.
+
+| Graph | TG | SciPy | NetworKit | igraph | rustworkx |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| GrQc | 60.438 | 56.574 | 206.973 | 71.586 | 35.762 |
+| Facebook | 60.266 | 60.742 | 214.801 | 98.918 | 54.957 |
+| CiteSeer | 98.984 | 130.430 | 352.164 | 511.168 | 138.758 |
+| Google | 197.113 | 225.402 | 559.000 | 1034.711 | 244.578 |
+| Road-CA | 199.426 | 255.125 | 766.340 | 1105.242 | 361.785 |
+| 1M | 60.277 | 86.719 | 267.285 | 247.023 | 91.305 |
+| 10M | 262.652 | 368.668 | 829.637 | 1967.711 | 408.074 |
+| 100M | 2311.227 | 3183.738 | 6584.613 | 6840.215 | 3584.145 |
+
+### First and warm calls (ms)
+
+![First and warm calls (ms)](/benchmarks/0.6.0/figures/resources_first.svg)
+
+For 100M arcs, load plus the first hop query favors SciPy. Adding subsequent medians puts TG ahead on the third query from the same vertex. The smaller cases below include prepared IPC and mapped CSR.
+
+| Graph | Path | Open | First hops | Warm hops | WCC | Peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1M | TG | 87.381 | 20.156 | 5.779 | 2.827 | 60.277 |
+| 1M | TG-lazy | 5.203 | 19.903 | 16.641 | 8.540 | 60.422 |
+| 1M | SciPy | 16.906 | 25.766 | 26.151 | 39.851 | 86.719 |
+| 1M | SciPy-map | 4.580 | 28.311 | 25.860 | 40.740 | 86.789 |
+| 1M | TG-GPU | 94.260 | 2317.774 | 10.980 | 6.274 | 303.824 |
+| 10M | TG | 814.746 | 224.354 | 64.899 | 28.863 | 262.652 |
+| 10M | TG-lazy | 5.838 | 159.407 | 106.922 | 81.051 | 185.938 |
+| 10M | SciPy | 160.163 | 306.334 | 296.124 | 517.536 | 368.668 |
+| 10M | SciPy-map | 3.497 | 352.999 | 290.588 | 583.395 | 369.281 |
+| 10M | TG-GPU | 945.728 | 2273.132 | 61.975 | 32.680 | 983.266 |
 
-To ensure NP-hard and `#P-hard` approximations, heuristics, and statistical estimators are never mistaken for 100% exact combinatorial solvers, every operator and builder declares an explicit `OpPrecision` tier (`AnalyticsOp::precision()` / `KernelOp::precision()`):
+### Task selection with rustworkx and TG
 
-| Precision Tier (`OpPrecision`) | Count | Covered Operators & Builders | Optimality & Error Contract |
-| --- | :---: | --- | --- |
-| **`Exact`** | `20 + 1 + 1` | `build_jaccard`, `degree_centrality`, `bfs`, `sssp`, `bellman_ford`, `astar`, `k_shortest_paths`, `wcc`, `scc`, `toposort`, `find_cycle`, `mst`, `articulation_points`, `bridges`, `k_core`, `k_truss`, `triangles`, `clustering_coefficient`, `max_flow`, `max_weight_matching`, `link_prediction`, `causal_subgraph` | 100% exact combinatorial or algebraic closed-form solution |
-| **`IterativeConvergent`** | `7` | `pagerank`, `ppr`, `implicit_ppr`, `hits`, `eigenvector_centrality`, `katz_centrality`, `propagate` | Fixed-point / spectral iteration stopping at residual `<= tol` (`iterations` & `residual_l1` reported) |
-| **`ExactOrSampled`** | `3 + 2` | `betweenness`, `closeness`, `harmonic` (`k_samples`); `build_cosine_knn` (`f32`/`f16`); `build_edges` (`AllPairs`/blocking) | Strictly exact under default parameters; opt-in `O(1/sqrt(K))` pivot sampling or `f16` quantization |
-| **`ApproximationBound`** | `1` | `steiner_tree` | General Steiner Tree is NP-hard; KMB metric closure guarantees cost `<= 2(1 - 1/\|L\|) * OPT` |
-| **`Heuristic`** | `4 + 1 + 1` | `leiden`, `louvain`, `lpa`, `greedy_coloring` (proper upper bound `>= χ(G)`), `build_minhash` (64B DOPH sketch), `context_subgraph` | Polynomial local-move / greedy upper-bound heuristic, randomized sketch, or budgeted local push |
-| **`StatisticalEstimator`** | `2` | `ergm_fit` (`exact_mple` / `sampled_mple` / `mcmc_mle`), `ergm_simulate` | Explicitly emits `is_approximate=True`, `precision_note`, SEs, `p`-values, and `mcmc_t_ratio` |
+![rustworkx / TG](/benchmarks/0.6.0/figures/resources_rustworkx.svg)
 
----
+Ratios above 1 favor TG. The left panel divides the two medians from separate processes. The right panel shows the median and range of five within-round ratios. rustworkx returns minimum spanning forests sooner on both graphs. On Facebook it saves 15.025 to 17.878 ms per round. Computing core numbers on the same graph saves 16.303 to 22.135 ms per round with TG.
 
-## 8.1.3 Track II — Physical GPU Engine (Cooperative Workgroup Shaders & Out-of-Core GPU)
+### GPU process memory and file reads
 
-`tg-analytics-gpu` dispatches **64-thread cooperative workgroup WGSL shaders** onto power-law super-hubs (`deg ≥ 64`) with 2D workgroup dispatch (`> 4.19M` vertices), caches VRAM CSR/CSC buffers automatically in `BackendCache`, and streams `< 1 MB` `DiskScanned` graphs through **out-of-core Ping-Pong GPU buffers (`*_ooc_gpu_wgpu`)** without full-graph materialization.
+![GPU](/benchmarks/0.6.0/figures/resources_gpu.svg)
 
-### 3.1 GPU Track Throughput (All 8 Graph Shaders + 40K MinHash)
+TG-GPU explicitly uses wgpu. Dedicated and shared memory are sampled per process. For weighted paths at 10M, TG CPU took 678 ms, wgpu 484 ms and SciPy 439 ms. TG-lazy opens IPC and SciPy-map maps CSR arrays prepared before timing. The archive separates process reads and system-wide physical disk traffic.
 
-![GPU Track: All 8 WGSL Graph Shaders Across VRAM Hot, Out-of-Core GPU, and C igraph](/benchmarks/figures/fig8_gpu_track_performance.svg)
+| Graph | Dedicated MiB | Shared MiB | Process read MiB (TG / SciPy) |
+| --- | ---: | ---: | ---: |
+| 1M | 4.20 | 178.16 | 4.01 / 4.01 |
+| 10M | 5.92 | 614.78 | 40.05 / 40.05 |
 
-| GPU Operator & Dataset | VRAM Hot Cached | Out-of-Core GPU | Reference Baseline | GPU Track Speedup |
-| --- | ---: | ---: | ---: | --- |
-| **100K SSSP** (weighted) | **32.82 ms** | 378.33 ms | 288.16 ms (`igraph`) | **8.78× vs igraph, 1.12× faster than 16-thread CPU (`36.89 ms`)** |
-| **100K HITS** (dual-SpMV) | **445.59 ms** | 4,015.08 ms | 3,526.03 ms (`igraph`) | **7.91× faster than C igraph** |
-| **100K BFS** (frontier) | **7.84 ms** | 275.54 ms | 61.17 ms (`igraph`) | **7.81× vs igraph**, **2.51× vs `SciPy csgraph`** |
-| **100K Eigenvector** | **254.34 ms** | 2,040.34 ms | 1,225.25 ms (`igraph`) | **4.82× faster than C igraph** |
-| **100K PageRank** (`α=0.85`) | **59.08 ms** | **517.74 ms** | 212.16 ms (`igraph`) | **3.59× vs igraph**; cold `250.21 ms` (**4.24× hot cache gain**); **OOC GPU beats OOC CPU (`652.90 ms`) by 1.26×** |
-| **100K PPR** / **Katz** | **72.89** / **60.23 ms** | 645.50 / 1,873.07 ms | 258.81 ms (`igraph`) | PPR runs **3.55× faster than C igraph** |
-| **100K WCC** (Hook & Jump) | **7.68 ms** | **67.13 ms** | 193.02 ms (`rx`) | **25.12× vs rustworkx**, 67.13 ms out-of-core |
-| **40K Power-Law 64B MinHash** | **1,326.83 ms** | — | 3,062.52 ms (16T CPU) | **Radeon 780M beats 16-thread Zen 4 CPU SIMD by 2.31×** |
+## Six libraries on identical graphs
 
-### 3.2 GPU Track Numerical Accuracy (All 10 GPU Ops, VRAM & Out-of-Core)
+Each graph has 10,000 vertices and 38,200 input edges. Single-thread CPU settings, two warmups and eleven measured rounds in shuffled order after graph preparation. Tables show median Python call times in ms. Dashes mark unmeasured cells. Each output was checked against NetworkX.
 
-![GPU Track: 6 Spectral Shaders vs float64 Solvers and 100% Discrete/Construction Parity](/benchmarks/figures/acc_fig7_gpu_track_accuracy.svg)
+![Fastest peer time divided by TG time](/benchmarks/0.6.0/figures/study_peers.svg)
 
-![64B DOPH MinHash Hub-Bias Analysis and CPU/GPU/Distributed Bitwise Parity](/benchmarks/figures/acc_fig5_minhash_pareto.svg)
+Left, ratio of medians. Right, paired medians and interquartile ranges. Ratios above one favor TG. For minimum spanning forests igraph saved 5.02 and 4.35 ms over TG. For per-node counts igraph enumerated triangles before counting them. TG returned counts with clustering statistics.
 
-- **6 Continuous Spectral Vectors (`PageRank`, `PPR`, `Katz`, `HITS Hubs/Auth`, `Eigenvector`)**: Bound `L_∈fty ∈ [9.52 × 10^(-10), 1.10 × 10^(-7)] < ε_f32` against `float64` analytical solutions across both VRAM-cached and out-of-core streaming GPU modes, with **100.0% Top-100 hub recall**.
-- **Discrete & Construction Shaders**: Both VRAM and out-of-core GPU match `BFS 3,200/3,200`, `WCC ARI = 1.000`, and `SSSP` (`0` reachability mismatches, `L_∈fty = 3.40 × 10^(-7)`); `build_cosine_knn` hits `32,000 / 32,000` oracle edges (`F1 = 100.00%`), and `build_minhash` produces **100% bitwise-identical graphs** to CPU across all 6 thresholds.
+[Raw timings and checks](/benchmarks/0.6.0/cross_library.json) · [Data index](/benchmarks/0.6.0/index.json)
 
----
+### Preferential attachment
 
-## 8.1.4 Track III — Distributed Engine (Single-Process `tidegraphd` & 17 Sharded Operators)
+| Task | TG | NetworKit | igraph | rustworkx | SciPy | NetworkX |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| BFS | 0.890 | 2.024 | 1.932 | — | — | 8.184 |
+| SSSP | 2.514 | 3.736 | 8.548 | 5.385 | 3.150 | 46.215 |
+| WCC | 0.861 | 2.561 | 3.660 | 3.030 | 1.553 | 16.452 |
+| SCC | 0.881 | 3.152 | 5.811 | 4.150 | 1.473 | 52.615 |
+| K-core | 1.063 | 2.027 | 1.898 | 22.600 | — | 76.778 |
+| Triangles | 2.848 | — | 4.810 | — | — | 89.763 |
+| Cuts | 1.574 | — | 3.959 | 4.757 | — | 64.709 |
+| Bridges | 1.883 | — | 6.668 | 4.547 | — | 393.127 |
+| MSF | 11.044 | — | 6.027 | 6.300 | 8.194 | 246.259 |
 
-`tg-distributed` starts as a single OS process or container per host (`tidegraphd --listen` / `xy200303/tidegraph:v0.5.0`), co-hosting strongly-typed `TideGraphService` gRPC, `/readyz` probes, and persistent `Apache Arrow Flight` (`DoExchange` bidirectional streams) on one port with Bearer token auth, direct worker `GraphAr` local/object-store shard loading, and superstep checkpoint resume.
+### Rewired ring lattice
 
-### 4.1 Distributed Scaling, Traffic Pruning & `1/P` Shard Memory Compression
+| Task | TG | NetworKit | igraph | rustworkx | SciPy | NetworkX |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| BFS | 1.275 | 1.999 | 2.416 | — | — | 12.758 |
+| SSSP | 2.644 | 3.776 | 7.659 | 5.397 | 3.010 | 47.499 |
+| WCC | 0.877 | 2.725 | 3.814 | 2.853 | 1.302 | 25.020 |
+| SCC | 0.826 | 3.083 | 5.503 | 2.426 | 1.102 | 50.022 |
+| K-core | 1.124 | 1.844 | 1.848 | 20.250 | — | 56.418 |
+| Triangles | 2.755 | — | 35.635 | — | — | 72.014 |
+| Cuts | 0.806 | — | 2.160 | 2.223 | — | 56.482 |
+| Bridges | 1.195 | — | 4.518 | 2.748 | — | 469.573 |
+| MSF | 9.850 | — | 5.505 | 5.886 | 7.881 | 244.064 |
 
-![Distributed Track: Multi-Worker Arrow Flight Scaling, Sparse Boundary Traffic Pruning, and 1/P Shard RAM](/benchmarks/figures/fig9_distributed_track_performance.svg)
+## Graph ingestion and storage
 
-- **Linear `1/P` Per-Worker Topology Memory Compression**: Per-worker topology RAM on the 100K graph drops from `8.77 MB` (`P=1`) `→` `4.39 MB` (`P=2`) `→` `2.92 MB` (`P=3`) `→` `2.19 MB` (`P=4`) `→` **`1.10 MB` (`P=8`)**.
-- **Sparse Boundary Pruning & Direct GraphAr Wire Savings**: At `P=8` partitions on the 100K power-law graph, sparse boundary exchange sends `20.17 MB` across 12 PageRank supersteps vs `33.60 MB` for naive full-vector broadcast (**40.0% network byte reduction**). With `scan_graphar` direct worker loading (`OP_LOAD_DISK_SHARD`), client-to-worker network traffic drops from `39.29 MB` to **`15.18 MB` (2.59× less wire traffic at `P=4`, 3.54× less at `P=2`)** with zero client full-graph RAM load.
-- **Multi-Worker Arrow Flight Throughput**: Across 4 live token-authenticated worker processes on loopback, `10K × 128` Cosine KNN scales from `480.50 ms` (`P=2`) to **`366.33 ms` (`P=4`, 1.24× faster than single-process CPU)**; 100K PageRank scales from `319.12 ms` (`P=2`) to **`160.42 ms` (`P=4`, 1.32× faster than single-node C `igraph`)**; 3-worker `LPA` (`545.79 ms`) and `HITS` (`611.52 ms`) beat single-node C `igraph` by **8.36× and 5.77×**.
+### Importing a million edges
 
-### 4.2 Distributed Accuracy across All 17 Operators & Checkpoint Interruption/Resume
+100,000 nodes and 999,945 directed edges yield 1,999,890 undirected CSR entries. CSV and GraphAr occupy 17.33 and 9.14 MiB on disk.
 
-![Three-Track Equivalence Matrix and Delta-Stepping Bucket Invariance](/benchmarks/figures/acc_fig3_cross_backend_parity.svg)
+[![Importing a million edges](/benchmarks/0.6.0/figures/ingestion.svg)](/benchmarks/0.6.0/figures/ingestion.svg)
 
-![Distributed Track: All 17 Operators Numerical Accuracy and Checkpoint Zero-Divergence](/benchmarks/figures/acc_fig8_distributed_track_accuracy.svg)
+| Loader | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CSV directed | 5 | 1088 | 1128 | 1168.6 |
+| TG CSV undirected | 5 | 1065.3 | 1107.8 | 1181.5 |
+| TG edges | 5 | 25.008 | 29.086 | 38.877 |
+| TG IPC | 5 | 32.85 | 35.212 | 43.24 |
+| TG GraphAr full | 5 | 75.839 | 83.62 | 92.222 |
+| TG GraphAr lazy | 5 | 8.0785 | 9.711 | 10.129 |
+| petgraph edges | 5 | 9.3485 | 10.618 | 11.389 |
+| igraph csv tuplelist | 3 | 3019.7 | 3123.4 | 3808.1 |
+| igraph from edges mem | 5 | 616.91 | 725.29 | 778.29 |
+| rustworkx from csv | 3 | 1793.5 | 1961.5 | 2077.1 |
+| rustworkx from edges mem | 5 | 161.07 | 162.56 | 170.98 |
+| scipy csr from arrays | 5 | 13.801 | 15.121 | 16.423 |
+| networkx from csv | 2 | 5977.8 | 5979 | 5980.3 |
 
-Evaluated on a 3-worker token-authenticated Arrow Flight `WorkerServer` cluster, all **17 core distributed operators** match single-node ground truth:
-1. **3 Construction Operators (`build_jaccard`, `build_minhash`, `build_cosine_knn`)**: Output `11,832 / 11,832`, `29,306 / 29,306`, and `32,000 / 32,000` edges respectively with **`0.0` edge and weight divergence** relative to single-node CPU (`F1 = 100.00%`).
-2. **7 Continuous Spectral & Bipartite Walk Operators (`degree_centrality`, `pagerank`, `ppr`, `implicit_ppr`, `eigenvector_centrality`, `katz_centrality`, `hits`)**: Bound `L_∞ ≤ 8.66 × 10^(-8)` against `float64` closed-form solvers with **100.0% Top-100 recall**. `katz`, `hits`, and `degree` achieve **`Δ = 0.0` bitwise identity** with CPU; `pagerank` achieves **`Δ = 0.0` between direct worker GraphAr loading and in-memory sharding**, and **`Δ = 0.0` after interrupting at superstep 3 and resuming from disk checkpoint**.
-3. **7 Traversal, Connectivity, Community & Structure Operators (`bfs`, `sssp`, `wcc`, `k_core`, `lpa`, `triangles`, `clustering_coefficient`)**: Match `BFS 3,200/3,200`, `SSSP` (`0` reachability mismatches), `WCC 5/5 (ARI = 1.000)`, distributed `h`-index `K-Core 3,200/3,200`, `LPA` (`100%` identical labels and `ΔQ = 0.0`), and 2-phase Degree-Ordered DAG `Triangles 727/727` (`3,200/3,200` per-node counts, `Δ = 0.0` clustering coefficients).
+Repeated queries benefit from preparing IPC once. When edges already reside in memory, build from them directly. Parsing CSV again would add roughly a second to each import on this input.
 
----
+CSR columns span 8.77 MiB and petgraph node and edge slices 19.84 MiB. Lazy mount added 591 bytes to runtime reservations. These are distinct from RSS. Mounting excludes later decoding.
 
-## 8.1.5 Suite IV — Dirty Data, Degenerate Boundaries, 8 Pathological Topologies & Online MVCC Torture
+[Evidence · performance.json](/benchmarks/0.6.0/study/performance.json)
 
-Real-world graph systems fail far more often on malformed inputs, degenerate vertex counts, extreme structural skew, and concurrent delta mutations than on uniform synthetic benchmarks. `benchmarks/examples/robustness_eval.rs` executes **134 automated adversarial torture tests**, achieving **134 / 134 passed (`0` panics, `0` `NaN`/`±Inf` leaks)**.
+### Full and lazy GraphAr access
 
-### 5.1 12 Dirty-Data / Numerical-Poisoning Defenses & 6 Degenerate Boundaries
+Two hops from 0 and 1024 return 6,438 nodes and 25,956 CSR entries on the lazy path. Opening and algorithms are timed separately with warm system caches.
 
-![12 Dirty-Data and IEEE-754 Numerical-Poisoning Guards and 6 Degenerate Boundary Graph Sweeps](/benchmarks/figures/rob_fig1_dirty_and_boundary_matrix.svg)
+[![Full and lazy GraphAr access](/benchmarks/0.6.0/figures/graphar.svg)](/benchmarks/0.6.0/figures/graphar.svg)
 
-- **Malformed CSVs & Streaming Parity**: CSVs containing UTF-8 BOMs, mixed `CRLF`/`LF` line endings, blank lines, quoted CJK/Emoji/comma vertex IDs (`"节点,Alpha"`), and custom column headers match bitwise (`L_∞ = 0.0`) between `import_csv_with` and out-of-core `scan_csv_with`; corrupted float rows or missing columns fail fast in `1.88–2.25 ms` with exact row/column diagnostics.
-- **IEEE-754 Numerical Poisoning**: `CsrGraph` rejects `NaN` and `±Inf` edge weights at ingestion in **`0.01 ms`**; negative weights (`-3.5`) return typed errors in `0.71 ms` on `sssp`/`astar`; `36` orders of magnitude weight span (`1e-30` to `1e6`), **25% zero-norm dead embedding vectors** (degree strictly `0`, 100% CPU == GPU KNN match), and **25% empty feature rows + 100% universal stopwords** produce zero `0/0` `NaN`s.
-- **Degenerate Boundaries & Strict `1 MiB` Stack 200K-Hop Chain**: Empty graph (`N=0, E=0`), isolated singleton (`N=1, E=0`), singleton self-loop (`N=1, E=1`), **50,000 isolated 100%-dangling vertices**, **complete clique `K_128` (`341,376` exact triangles)**, and a **200,000-node / 199,999-hop directed chain executed inside an explicit `1 MiB` stack thread** (`7.90 ms` iterative `SCC` + topological sort, zero stack overflow) pass `110 / 110` operator checks.
+| Task | Resident ms | Lazy ms |
+| --- | ---: | ---: |
+| Open | 83.62 | 9.711 |
+| 2-hop | 5.3228 | 107.25 |
+| pagerank | 17.685 | 140.97 |
+| wcc | 1.8046 | 50.986 |
 
-### 5.2 8 Pathological Graph Topologies across CPU, Out-of-Core, Physical GPU & 3-Worker Arrow Flight
+For one WCC call, the roughly 49 ms overhead was smaller than the 74 ms saved at open. The extra 102 ms for a two-hop request consumed those savings. The first query changes the choice.
 
-![8 Pathological Topologies Across CPU, Out-of-Core, Physical GPU, and 3-Worker Arrow Flight](/benchmarks/figures/rob_fig2_pathological_topologies_perf.svg)
+Two-hop edge F1 was 1 with a maximum shared edge weight difference of 0 on the validation graph. Only the opening row compares two GraphAr imports. Operator rows use an already resident graph or a lazy GraphAr graph. Repeated scans can dominate iterative jobs.
 
-| Pathological Topology (`N` / `|E|`) | CPU InMemory | Out-of-Core | Physical GPU | 3-Worker Flight | Structural Invariant & Cross-Track `L_∞` Verification |
-| --- | ---: | ---: | ---: | ---: | --- |
-| **`Star-50K`** (bidirectional black-hole star, `50K / 100K`) | **37.70 ms** | 578.54 ms | 404.70 ms | 543.46 ms | 49,999-deg hub `f64` accumulator keeps `∑PR = 1.000000`, CPU == Flight `Δ = 0.0`, `0` triangles |
-| **`Barbell-2xK120`** (two `K_120` cliques + 1 bridge, `240 / 28.6K`) | **0.84 ms** | 6.05 ms | 5.29 ms | 6.27 ms | Exact **1 bridge, 2 cut vertices**, exact 2-community `Leiden` (`Q = 0.4999`), top betweenness on bridge |
-| **`Bipartite-20Kx20K`** (period-2 bipartite trap, `40K / 200K`) | **39.34 ms** | 340.15 ms | 105.67 ms | 113.46 ms | Zero odd cycles: **exact `0` triangles & `0.0` clustering**, 4-track `L_∞ ≤ 1.46 × 10^(-11)` |
-| **`Lollipop-K100-10K`** (`K_100` head + 10K tail, `10.1K / 29.9K`) | **8.32 ms** | 132.74 ms | 81.61 ms | 47.71 ms | Exact **`161,700` head triangles** & **`10,001`-hop tail BFS**, CPU == OOC `Δ = 0.0` |
-| **`Grid2D-250x200`** (high-diameter tie-path grid, `50K / 199K`) | **12.12 ms** | 289.28 ms | 157.62 ms | 195.93 ms | Exact corner distance `448.0`; **Manhattan `A*` (`3.25 ms`) runs 23.9× faster than `SSSP` (`77.75 ms`)** |
-| **`Archipelago-50K`** (island + 400 spider traps + dust, `50K / 86K`) | **47.87 ms** | 341.13 ms | 148.19 ms | 243.30 ms | Exact **`12,651` WCCs** across absorbing traps & `10,800` isolated nodes, `∑PR = 1.000000` |
-| **`OnionCore-5K`** (nested core-periphery shells, `5K / 37.8K`) | **13.32 ms** | 229.03 ms | 139.82 ms | 69.94 ms | Exact **`63 / 16 / 2`-Core** recovery, bitwise identical across CPU == GPU == Flight |
-| **`DeepChain-200K`** (200K-hop directed chain, `200K / 200K`) | **10.17 ms** | 212.28 ms | 53.11 ms | 244.66 ms | `1 MiB` stack `SCC` identifies `200,000` components in `7.90 ms`, 4-track `L_∞ ≤ 2.27 × 10^(-13)` |
+[Evidence · performance.json](/benchmarks/0.6.0/study/performance.json)
 
-### 5.3 Online GraphRAG Anti-Hub `ContextSubgraph`, Temporal `CausalSubgraph`, Lock-Free MVCC & `RoaringBitmap` Crossover
+## Graph construction
 
-![Black-Hole KG ContextSubgraph 910x Compression and Temporal CausalSubgraph Zero-Violation Filtering](/benchmarks/figures/rob_fig3_context_and_causal_precision.svg)
+### Jaccard on skewed features
 
-![SnapshotSpace Lock-Free MVCC Microsecond Read Latencies and Multi-Tenant RoaringBitmap Masking](/benchmarks/figures/rob_fig4_mvcc_delta_and_roaring.svg)
+Top-32 at threshold 0.35. IDF encoding, weighted construction and plain construction are timed separately. SciPy reports sparse multiplication and a filtered count. At 40K only TG IDF construction and MinHash are timed.
 
-- **Black-Hole KG `ContextSubgraph`**: On a 20,000-node KG with five 15,000-degree generic super-hubs and 9 planted multi-anchor reasoning bridges (including zero-out-degree sinks), naive 2-hop expansion explodes to **`18,217` nodes (`99.93%` hub noise)**; `ContextSubgraph` compresses output by **910×** to `20` nodes / `58` provenance-tagged edges with **100.0% bridge recall**, while `degree_penalty = 1.0` accelerates local push by **4.66×** down to **`10.62 ms`**.
-- **Adversarial Temporal `CausalSubgraph`**: Across `5,000` injected time-travel backward edges and `3,000` excessive-lag edges, both `NonDecreasing` (**`0.22 ms`**) and `StrictlyIncreasing` (**`0.37 ms`**) leak **`0` backward and `0` stale edges**.
-- **`SnapshotSpace` Lock-Free MVCC & Hole Reclamation**: Under `8,001` concurrent online delta mutations, 6 reader threads complete `1,863` lock-free snapshot queries at **`p50 = 273.7 μs`, `p95 = 682.3 μs`, `p99 = 1.76 ms`** with **`0` monotonic watermark violations**; `compact(reclaim_holes=true)` compacts `50,000` sparse vertex slots down to `10,000` in **`8.21 ms`**.
-- **`RoaringBitmap` Zero-Copy Selectivity Crossover**: On a 50K-node multi-tenant graph at `1%` (`1.0 KB` bitmap) and `5%` (`4.9 KB`) tenant selectivities, zero-copy `pagerank_roaring` (`0.54 ms` / `1.61 ms`) runs **7.20× and 3.57× faster** than materializing induced subgraphs (`L_∞ ≤ 9.31 × 10^(-10)`, zero extra CSR RAM). Above the ~`12%` selectivity crossover for 40-iteration global algorithms, materializing a compact CSR via `filter_nodes_roaring` amortizes per-edge mask checks (`19.1–25.0 ms` vs `41.8–42.1 ms`).
+[![Jaccard on skewed features](/benchmarks/0.6.0/figures/jaccard.svg)](/benchmarks/0.6.0/figures/jaccard.svg)
 
----
+| Nodes | Encode | TG IDF | TG plain | SpGEMM | SciPy count | IDF edges |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5000 | 2.7605 | 11.997 | 55.18 | 507.98 | 1108.9 | 86727 |
+| 10000 | 5.3147 | 29.147 | 170.51 | 2111.8 | 5221.4 | 195333 |
+| 20000 | 11.049 | 89.617 | 970.4 | 9091.3 | 19874 | 568842 |
+| 40000 | 23.237 | 229.96 | — | — | — | 1137607 |
 
-## 8.1.6 Reproducing Locally
+From 10K to 20K, time and retained edges both nearly tripled. IDF downweights common features, useful when rare matches distinguish neighbors. If every shared feature should count equally, changing to IDF changes which edges survive, even when it saves time.
 
-```bash
-# 1. CPU / GPU / Distributed throughput & memory benchmarks + 9 vector performance charts
-cargo run --manifest-path benchmarks/Cargo.toml --release --locked --features gpu --example competitor_bench -- ./bench_tmp
-python benchmarks/suites/competitor_bench.py ./bench_tmp
-python benchmarks/figures/make_figs_report.py
+At 20K the SciPy product has 397,659,078 entries (3033.97 MiB). TG heap capacity is estimated at 1.22 MiB. The single SciPy 20K run counts matches without emitting a graph.
 
-# 2. Three-track IEEE-754 float64 accuracy suite + 8 vector charts
-cargo run --manifest-path benchmarks/Cargo.toml --release --locked --features gpu --example accuracy_eval
-python benchmarks/suites/accuracy_eval.py
-python benchmarks/figures/make_figs_accuracy.py
+[Evidence · performance.json](/benchmarks/0.6.0/study/performance.json)
 
-# 3. 134-test dirty-data, extreme boundary, 8 pathological topologies & online MVCC suite + 4 vector charts
-cargo run --manifest-path benchmarks/Cargo.toml --release --locked --features gpu,flight,redb,object-store,postgres --example robustness_eval
-python benchmarks/figures/make_figs_robustness.py
+### Cosine search and dense storage
 
-# 4. Native CSR mathematical parity vs rustworkx-core / petgraph (11 suites) & same-process Release benchmark
-cargo test --locked -p tidegraph --test rustworkx_parity
-cargo run --manifest-path benchmarks/Cargo.toml --release --locked --example rustworkx_head_to_head
-python benchmarks/figures/make_fig_native_csr.py
+20,000 vectors of dimension 256 share a binary fixture. TG loading and normalization are separate. NumPy includes normalization, dense product and partial selection. scikit-learn uses brute force with all available jobs.
 
-# 5. Native 64B-CSR ERGM ground-truth parity (15 terms + 1,024-graph partition function) & 100K-node (5B-dyad) benchmark
-cargo test --locked -p tidegraph --test ergm_parity
-cargo run --manifest-path benchmarks/Cargo.toml --release --locked --example ergm_eval
-python benchmarks/figures/make_fig_ergm.py
+[![Cosine search and dense storage](/benchmarks/0.6.0/figures/cosine.svg)](/benchmarks/0.6.0/figures/cosine.svg)
 
-# 6. Compile complete v0.5.5 technical report PDF (XeLaTeX)
-xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex
-xelatex -interaction=nonstopmode -halt-on-error -output-directory=docs/benchmarks docs/benchmarks/tidegraph_benchmark_report.tex
-```
+| Path | P50 ms | Kept edges |
+| --- | ---: | ---: |
+| TG load | 4.6356 | — |
+| TG CPU | 2523.5 | 640000 |
+| TG wgpu | 24142 | — |
+| NumPy | 10498 | 640000 |
+| scikit-learn | 11220 | 640000 |
+
+Keeping 32 neighbors per vertex left only 640,000 edges. TG CPU delivered these sooner than NumPy or scikit-learn. A truncated list cannot answer a later request for an arbitrary pair's score.
+
+NumPy's dense matrix alone accounts for 1525.9 MiB by shape, excluding selection indexes. TG returns a graph and the baselines count passing entries. Separate fixtures check the neighbors.
+
+[Evidence · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### Edge sets and weights
+
+J denotes Jaccard and C cosine. Compare SIMD, Roaring, paged and partitioned execution, including single and uneven tiles. Compare edge sets first and weights on matched edges second.
+
+[![Edge sets and weights](/benchmarks/0.6.0/figures/similarity.svg)](/benchmarks/0.6.0/figures/similarity.svg)
+
+| Pair | Precision | Recall | F1 | Max weight err |
+| --- | ---: | ---: | ---: | ---: |
+| J simd / f64 | 1 | 1 | 1 | 1.4158e-07 |
+| J roaring / f64 | 1 | 1 | 1 | 1.4158e-07 |
+| J ooc_pingpong / simd | 1 | 1 | 1 | 0 |
+| J flight_ring3 / simd | 1 | 1 | 1 | 0 |
+| C single_tile / f64_blas | 1 | 1 | 1 | 1.6847e-07 |
+| C prime_multitile / single_tile | 1 | 1 | 1 | 0 |
+| C dist_tcp3 / single_tile | 1 | 1 | 1 | 0 |
+| C dist_tcp3 / f64_blas | 1 | 1 | 1 | 1.6847e-07 |
+| C gpu_wgpu / simd | 1 | 1 | 1 | 7.4e-07 |
+| C gpu_wgpu / f64_blas | 1 | 1 | 1 | 7.8362e-07 |
+
+All ten comparisons selected the same neighbors. Small weight differences leave ID-only consumers unaffected. A second filter should check edges near its threshold or the last retained rank first.
+
+The raw field ring3 identifies a local three-worker Flight run. Communication uses peer exchange. F1 compares edge sets. The last column compares weights.
+
+[Evidence · accuracy.json](/benchmarks/0.6.0/study/accuracy.json)
+
+### Scaling MinHash construction
+
+Reuse the skewed input sweep. Measure MinHash on CPU and wgpu. CPU exact IDF construction gives workload context. Values are in milliseconds.
+
+[![Scaling MinHash construction](/benchmarks/0.6.0/figures/build_gpu.svg)](/benchmarks/0.6.0/figures/build_gpu.svg)
+
+| Nodes | MinHash CPU | MinHash GPU | Exact IDF CPU |
+| --- | ---: | ---: | ---: |
+| 5000 | 71.304 | 29.723 | 11.997 |
+| 10000 | 260.65 | 119.06 | 29.147 |
+| 20000 | 1002 | 343.97 | 89.617 |
+| 40000 | 4044.3 | 1061.2 | 229.96 |
+
+At 40K vertices, running MinHash on the GPU saved about three seconds over CPU MinHash. When the goal is the exact IDF neighbor set, direct evaluation finished about 0.83 s before GPU MinHash and avoided candidate verification.
+
+MinHash and exact construction may keep different neighbors. Compare the two backends first, then use the threshold study to evaluate approximation error.
+
+[Evidence · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### MinHash recall and cost
+
+Sweep thresholds against exact Top-K on the same feature inputs. Milliseconds are recorded separately for exact, CPU approximate and GPU approximate paths.
+
+[![MinHash recall and cost](/benchmarks/0.6.0/figures/minhash.svg)](/benchmarks/0.6.0/figures/minhash.svg)
+
+| Tau | Exact | CPU | GPU | Recall | Precision | Bias | RMSE | GPU F1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.2 | 18.791 | 21.487 | 98.659 | 0.64053 | 0.59172 | 0.12945 | 0.13835 | 1 |
+| 0.28 | 16.225 | 23.614 | 86.429 | 0.69517 | 0.38808 | 0.13155 | 0.14003 | 1 |
+| 0.35 | 13.155 | 25.348 | 81.143 | 0.7886 | 0.16 | 0.13816 | 0.14589 | 1 |
+| 0.45 | 9.505 | 21.497 | 74.577 | 0.96226 | 0.019897 | 0.15582 | 0.16251 | 1 |
+| 0.55 | 9.406 | 23.713 | 72.33 | 0.75 | 0.0057471 | 0.17623 | 0.18173 | 1 |
+| 0.65 | 8.766 | 32.028 | 71.751 | 0 | 0 | 0.17642 | 0.18267 | 1 |
+
+At 0.45, roughly one candidate in 50 belonged to the exact set. This setting can retrieve candidates when misses are costly and verification is cheap. Exact construction finished sooner here and avoids sending false positives downstream.
+
+The last column compares two MinHash implementations. They can agree with each other yet both miss neighbors from the exact solution.
+
+[Evidence · accuracy.json](/benchmarks/0.6.0/study/accuracy.json)
+
+## Traversal and paths
+
+### BFS
+
+The directed graph has 100,000 nodes unless marked 10K. Sample count n excludes warmup. The range covers the observed minimum and maximum in milliseconds.
+
+[![BFS](/benchmarks/0.6.0/figures/op_bfs.svg)](/benchmarks/0.6.0/figures/op_bfs.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 5 | 2.0024 | 2.1708 | 2.441 |
+| TG wgpu | 5 | 6.0018 | 6.9787 | 7.3186 |
+| TG wgpu / GraphAr | 3 | 423.43 | 441.84 | 449.2 |
+| TG Python | 5 | 3.2019 | 3.4524 | 18.037 |
+| igraph | 5 | 66.533 | 71.09 | 85.158 |
+| SciPy | 5 | 15.25 | 17.791 | 21.054 |
+| NetworkX | 3 | 559.55 | 657.88 | 665.2 |
+| Flight 2 / GAR | 3 | 480.97 | 514.22 | 593.81 |
+| Flight 3 / GAR | 3 | 646.35 | 668.72 | 692.73 |
+| Flight 4 / GAR | 3 | 756.01 | 781.48 | 827.35 |
+
+Resident CPU was the fastest route to hop counts here and avoids preparing GPU data for occasional queries. With varying travel costs, use weighted paths instead. The route with the fewest hops may take longer.
+
+On 3,200 validation nodes the number of matching distances for CPU, GPU, paged GPU, three-worker Flight and three-worker Flight with GraphAr input respectively was 3200 / 3200 / 3200 / 3200 / 3200.
+
+[Evidence · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### SSSP
+
+The directed graph has 100,000 nodes unless marked 10K. Sample count n excludes warmup. The range covers the observed minimum and maximum in milliseconds.
+
+[![SSSP](/benchmarks/0.6.0/figures/op_sssp.svg)](/benchmarks/0.6.0/figures/op_sssp.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 5 | 42.972 | 44.583 | 48.472 |
+| TG wgpu | 5 | 28.809 | 30.932 | 32.406 |
+| TG wgpu / GraphAr | 3 | 517.3 | 576.79 | 654.33 |
+| petgraph | 5 | 101.24 | 108.44 | 118.31 |
+| TG Python | 5 | 45.643 | 48.595 | 51.1 |
+| igraph | 5 | 319.49 | 332.56 | 368.09 |
+| rustworkx | 5 | 249.71 | 250.98 | 269.42 |
+| SciPy | 5 | 76.176 | 80.976 | 103.25 |
+| NetworkX | 2 | 2769.2 | 2891 | 3012.7 |
+| Flight 2 / GAR | 3 | 480.19 | 555.35 | 565.02 |
+| Flight 3 / GAR | 3 | 582.87 | 646.94 | 724.84 |
+| Flight 4 / GAR | 3 | 709.75 | 768.42 | 790.29 |
+
+Repeated sources on a resident GPU saved about 14 ms per call over CPU. An on-demand GraphAr call on the GPU took about 577 ms. Reusing the device graph matters more than the small saving per resident call.
+
+On 3,200 validation nodes the maximum absolute error for CPU, GPU, paged GPU, three-worker Flight and three-worker Flight with GraphAr input respectively was 3.4e-07 / 3.4e-07 / 3.4e-07 / 3.4e-07 / 3.4e-07.
+
+[Evidence · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### Shortest paths and delta sensitivity
+
+Compare reachability and finite distances to SciPy float64 Dijkstra on 3200 nodes. A* matched reference costs in 6 of 6 queries. Maximum difference was 1e-07.
+
+[![Shortest paths and delta sensitivity](/benchmarks/0.6.0/figures/paths.svg)](/benchmarks/0.6.0/figures/paths.svg)
+
+| Delta | Reach mismatches | Max abs | RMSE |
+| --- | ---: | ---: | ---: |
+| 0.05 | 0 | 3.4e-07 | 7.5962e-08 |
+| 0.15 | 0 | 3.4e-07 | 7.5962e-08 |
+| 0.35 | 0 | 3.4e-07 | 7.5962e-08 |
+| 0.5 | 0 | 3.4e-07 | 7.5962e-08 |
+| 1.0 | 0 | 3.4e-07 | 7.5962e-08 |
+| 2.0 | 0 | 3.4e-07 | 7.5962e-08 |
+
+All six step sizes preserved reachability and the observed error scale. For one grid target, Manhattan A* cut about 28% from the zero-heuristic time, at the cost of requiring coordinates and a valid lower bound.
+
+BFS matches 3200 nodes on CPU and 3200 out of core. Paged SSSP max error was 3.4e-07. Topological order violated 0 edges.
+
+[Evidence · accuracy.json](/benchmarks/0.6.0/study/accuracy.json)
+
+## Connectivity and structure
+
+### WCC
+
+The directed graph has 100,000 nodes unless marked 10K. Sample count n excludes warmup. The range covers the observed minimum and maximum in milliseconds.
+
+[![WCC](/benchmarks/0.6.0/figures/op_wcc.svg)](/benchmarks/0.6.0/figures/op_wcc.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 5 | 1.6207 | 1.8046 | 2.5566 |
+| TG CPU / GraphAr | 3 | 50.332 | 50.986 | 91.349 |
+| TG wgpu | 5 | 6.437 | 7.4145 | 11.693 |
+| TG wgpu / GraphAr | 3 | 115.32 | 127.27 | 135.95 |
+| petgraph | 5 | 3.909 | 4.5139 | 6.4829 |
+| TG Python | 5 | 1.8285 | 2.1994 | 2.5753 |
+| igraph | 5 | 8.6456 | 10.388 | 10.579 |
+| rustworkx | 5 | 226.82 | 241.57 | 254.04 |
+| SciPy | 5 | 51.757 | 60.811 | 63.339 |
+| NetworkX | 2 | 665.94 | 670.73 | 675.52 |
+| Flight 2 / GAR | 3 | 379.52 | 417.76 | 458.44 |
+| Flight 3 / GAR | 3 | 550.53 | 557.18 | 574.71 |
+| Flight 4 / GAR | 3 | 650.72 | 665.12 | 739.98 |
+
+On-demand WCC took about 49 ms longer for the same partition. WCC cheaply separates disconnected pieces for independent processing. It treats a one-way chain as one piece. Use strong components when two vertices must be mutually reachable.
+
+On 3,200 validation nodes the adjusted Rand index for CPU, GPU, paged GPU, three-worker Flight and three-worker Flight with GraphAr input respectively was 1 / 1 / 1 / 1 / 1.
+
+[Evidence · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### SCC
+
+The directed graph has 100,000 nodes unless marked 10K. Sample count n excludes warmup. The range covers the observed minimum and maximum in milliseconds.
+
+[![SCC](/benchmarks/0.6.0/figures/op_scc.svg)](/benchmarks/0.6.0/figures/op_scc.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 5 | 33.929 | 35.582 | 53.75 |
+| petgraph | 5 | 71.683 | 75.134 | 82.505 |
+| TG Python | 5 | 33.247 | 36.966 | 37.477 |
+| igraph | 5 | 191.11 | 199.03 | 211.38 |
+| rustworkx | 5 | 171.68 | 186.12 | 223.78 |
+| SciPy | 5 | 50.013 | 62.208 | 75.813 |
+| NetworkX | 2 | 1709.3 | 1963.6 | 2217.9 |
+
+TG saved around 40 ms over petgraph in Rust. Five weak components split into 487 strong components on the validation graph. Many one-way links connect regions without a path back. Cycle and return-flow analysis benefits from the additional work of finding those boundaries.
+
+TG found 487 components against 487 in the validation graph. Adjusted Rand index was 1.
+
+[Evidence · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### K-core
+
+The undirected graph has 100,000 nodes unless marked 10K. Sample count n excludes warmup. The range covers the observed minimum and maximum in milliseconds.
+
+[![K-core](/benchmarks/0.6.0/figures/op_k_core.svg)](/benchmarks/0.6.0/figures/op_k_core.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 5 | 35.893 | 42.886 | 49.177 |
+| TG Python | 5 | 45.431 | 48.108 | 50.172 |
+| igraph | 5 | 84.357 | 90.694 | 112.79 |
+| rustworkx | 5 | 877.11 | 921.49 | 970.3 |
+| TG Python 10K | 5 | 1.7881 | 1.8791 | 2.3853 |
+| igraph 10K | 5 | 2.7343 | 3.2049 | 4.7366 |
+| rustworkx 10K | 5 | 43.806 | 48.882 | 56.515 |
+| NetworkX 10K | 3 | 342.79 | 434.89 | 469.22 |
+| Flight 2 | 3 | 447.76 | 466.42 | 490.3 |
+| Flight 3 | 3 | 437.74 | 507.25 | 522.34 |
+| Flight 4 | 3 | 470.21 | 473.86 | 500.14 |
+
+TG saved about 43 ms over igraph in Python. Core numbers identify membership that survives repeated low-degree pruning. A star center has high degree but core number one. This helps find mutually supported regions and can miss hubs with broad reach.
+
+CPU and three workers match reference core numbers for 3200 and 3200 of 3200 nodes.
+
+[Evidence · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### Triangles
+
+The undirected graph has 100,000 nodes unless marked 10K. Sample count n excludes warmup. The range covers the observed minimum and maximum in milliseconds.
+
+[![Triangles](/benchmarks/0.6.0/figures/op_triangles.svg)](/benchmarks/0.6.0/figures/op_triangles.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 5 | 31.149 | 35.978 | 41.82 |
+| TG Python | 5 | 40.954 | 42.942 | 43.327 |
+| igraph | 3 | 218.9 | 224.66 | 243.7 |
+| rustworkx | 3 | 972.11 | 987.36 | 1041.3 |
+| TG Python 10K | 5 | 3.829 | 4.6137 | 5.7399 |
+| igraph 10K | 5 | 8.145 | 9.0518 | 10.769 |
+| rustworkx 10K | 5 | 21.497 | 23.438 | 25.653 |
+| NetworkX 10K | 2 | 353.33 | 382.08 | 410.84 |
+| Flight 2 | 3 | 663.82 | 721.47 | 733.05 |
+| Flight 3 | 3 | 505.31 | 555.22 | 596.63 |
+| Flight 4 | 3 | 571.73 | 583.8 | 596.13 |
+
+Resident CPU saved about 519 ms over the fastest three-worker setup. The 727 triangles measure total closure. Per-vertex counts locate it. To compare vertices with very different degrees, normalize by the number of possible neighbor pairs to obtain local clustering where defined.
+
+Triangle counts on validation data are 727 reference, 727 CPU and 727 on three workers. Local clustering and transitivity APIs differ in outputs.
+
+[Evidence · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### MST
+
+The undirected graph has 100,000 nodes unless marked 10K. Sample count n excludes warmup. The range covers the observed minimum and maximum in milliseconds.
+
+[![MST](/benchmarks/0.6.0/figures/op_mst.svg)](/benchmarks/0.6.0/figures/op_mst.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 5 | 152.59 | 167.83 | 217.83 |
+| petgraph | 5 | 303.72 | 331.05 | 351.33 |
+| TG Python | 5 | 192.35 | 200.85 | 220.3 |
+| TG Python 10K | 5 | 14.781 | 16.002 | 19.891 |
+
+TG took about half the petgraph time in Rust. The forest connected all vertices within five components using 3,195 edges at minimum total weight. Dropping cycles removes alternative routes. For minimum cost between two points, solve a path problem on the original graph.
+
+The validation forest has 3195 edges. Relative weight error is 0.
+
+[Evidence · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### Connectivity, forests and triangles
+
+Component IDs may be permuted. Adjusted Rand indices were 1 for WCC and 1 for SCC. Relative forest weight error was 0.
+
+[![Connectivity, forests and triangles](/benchmarks/0.6.0/figures/discrete.svg)](/benchmarks/0.6.0/figures/discrete.svg)
+
+| Check | Reference | TG |
+| --- | ---: | ---: |
+| WCC | 5 | 5 |
+| SCC | 487 | 487 |
+| MST edges | 3195 | 3195 |
+| MST weight | 1774.6 | 1774.6 |
+| Triangles | 727 | 727 |
+| BFS | 3200 | 3200 |
+| K-core | 3200 | 3200 |
+| Triangle rows | 3200 | 3200 |
+
+Component IDs can change and equal-weight edges can be interchangeable. Compare partitions and forest cost. For triangles, opposite count errors at two vertices could cancel in the total.
+
+Articulation and bridge set agreement flags are True and True. Mean clustering and transitivity absolute errors are 0 and 0. Last three rows show expected and matching entries.
+
+[Evidence · accuracy.json](/benchmarks/0.6.0/study/accuracy.json)
+
+## Ranking and centrality
+
+### PageRank
+
+The directed graph has 100,000 nodes unless marked 10K. Sample count n excludes warmup. The range covers the observed minimum and maximum in milliseconds.
+
+[![PageRank](/benchmarks/0.6.0/figures/op_pagerank.svg)](/benchmarks/0.6.0/figures/op_pagerank.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 5 | 15.046 | 17.685 | 19.517 |
+| TG CPU / GraphAr | 3 | 118.38 | 140.97 | 191.83 |
+| TG wgpu | 5 | 24.035 | 24.938 | 25.833 |
+| TG wgpu / GraphAr | 3 | 791.46 | 875.86 | 984.33 |
+| TG Python | 5 | 23.759 | 24.392 | 27.031 |
+| igraph | 5 | 313.52 | 406.81 | 516 |
+| rustworkx | 5 | 467.49 | 480.59 | 516.63 |
+| NetworkX | 2 | 5372.6 | 5708.1 | 6043.6 |
+| Flight 2 | 3 | 270.68 | 557.13 | 625.75 |
+| Flight 2 / GAR | 3 | 546.51 | 566.46 | 588.75 |
+| Flight 3 | 3 | 287.1 | 302.8 | 386.41 |
+| Flight 3 / GAR | 3 | 850.39 | 927.59 | 962.03 |
+| Flight 4 | 3 | 201.68 | 240.94 | 363.66 |
+| Flight 4 / GAR | 3 | 718.48 | 746.85 | 794.26 |
+
+Four workers roughly halved the two-worker time, yet still took about 14 times the local CPU time. A global PageRank can serve many readers from a single computation. Resident CPU finished about 7 ms before the GPU here. A shared vector cannot distinguish readers with different interests.
+
+Maximum absolute errors against float64 on the 2,000-node validation graph are ordered by CPU, GPU, paged GPU and three-worker Flight. pagerank   7.9e-10 / 7.85e-10 / 2.87e-09 / 5.15e-10.
+
+[Evidence · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### PPR
+
+The directed graph has 100,000 nodes unless marked 10K. Sample count n excludes warmup. The range covers the observed minimum and maximum in milliseconds.
+
+[![PPR](/benchmarks/0.6.0/figures/op_ppr.svg)](/benchmarks/0.6.0/figures/op_ppr.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 5 | 18.911 | 20.785 | 79.988 |
+| TG wgpu | 5 | 30.5 | 36.335 | 40.956 |
+| TG wgpu / GraphAr | 3 | 925.29 | 937.02 | 968.06 |
+| TG Python | 5 | 26.199 | 29.779 | 33.123 |
+| igraph | 5 | 256.49 | 281.15 | 415.76 |
+
+Resident CPU saved about 16 ms per call over wgpu. Restart weights on four seeds favor related candidates. This is useful for a specific query, but changing the seeds usually requires another solve. Budget time per distinct seed set.
+
+Maximum absolute errors against float64 on the 2,000-node validation graph are ordered by CPU, GPU, paged GPU and three-worker Flight. ppr   6.85e-09 / 6.18e-09 / 8.82e-09 / 4.67e-09.
+
+[Evidence · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### Eigenvector
+
+The directed graph has 100,000 nodes unless marked 10K. Sample count n excludes warmup. The range covers the observed minimum and maximum in milliseconds.
+
+[![Eigenvector](/benchmarks/0.6.0/figures/op_eigenvector.svg)](/benchmarks/0.6.0/figures/op_eigenvector.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 5 | 85.891 | 91.633 | 113.4 |
+| TG wgpu | 5 | 103.92 | 112.54 | 120.7 |
+| TG wgpu / GraphAr | 3 | 3000.2 | 3265 | 3613 |
+| TG Python | 5 | 59.03 | 64.273 | 75.15 |
+| igraph | 5 | 1110.3 | 1184.7 | 1432.1 |
+
+The CPU and GPU timing ranges overlap. Influential neighbors can distinguish vertices with equal degree. Disconnected regions may receive scores near zero. Rank within components or use PageRank with restart when every region needs representation.
+
+Maximum absolute errors against float64 on the 2,000-node validation graph are ordered by CPU, GPU, paged GPU and three-worker Flight. eigenvector   7.74e-08 / 1.02e-07 / 5.68e-08 / 2.32e-08. igraph warned that some entries were near zero on the 100K graph. It is not strongly connected, limiting interpretation of the ranking.
+
+[Evidence · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### Katz
+
+The directed graph has 100,000 nodes unless marked 10K. Sample count n excludes warmup. The range covers the observed minimum and maximum in milliseconds.
+
+[![Katz](/benchmarks/0.6.0/figures/op_katz.svg)](/benchmarks/0.6.0/figures/op_katz.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 5 | 30.011 | 34.966 | 40.943 |
+| TG wgpu | 5 | 25.13 | 27.869 | 31.182 |
+| TG wgpu / GraphAr | 3 | 2841 | 3040.8 | 3227 |
+
+The GPU median was about 20% below CPU. Katz downweights long walks, useful when near connections matter more. Timing ranges overlap. Fix attenuation before timing devices so a change of ranking is not mistaken for a speedup.
+
+Maximum absolute errors against float64 on the 2,000-node validation graph are ordered by CPU, GPU, paged GPU and three-worker Flight. katz   1.82e-08 / 7.22e-09 / 3.43e-08 / 7.22e-09.
+
+[Evidence · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### HITS
+
+The directed graph has 100,000 nodes unless marked 10K. Sample count n excludes warmup. The range covers the observed minimum and maximum in milliseconds.
+
+[![HITS](/benchmarks/0.6.0/figures/op_hits.svg)](/benchmarks/0.6.0/figures/op_hits.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 5 | 131.58 | 144.77 | 161 |
+| TG wgpu | 5 | 229.36 | 241.73 | 260.07 |
+| TG wgpu / GraphAr | 3 | 6081.9 | 6085.9 | 6193.5 |
+| TG Python | 5 | 93.79 | 97.505 | 104.14 |
+| igraph | 5 | 3166.2 | 3431.5 | 3634.8 |
+| Flight 2 / GAR | 3 | 856.89 | 951.45 | 1028.6 |
+| Flight 3 / GAR | 3 | 1329.1 | 1345.9 | 3115.4 |
+| Flight 4 / GAR | 3 | 1204.5 | 1402.7 | 1447.1 |
+
+Resident CPU saved about 97 ms over wgpu. HITS distinguishes good directories from the authorities they cite. The two roles can be more useful than one global score, but require two vectors. The authority vector had the larger error on the on-demand GPU.
+
+Maximum absolute errors against float64 on the 2,000-node validation graph are ordered by CPU, GPU, paged GPU and three-worker Flight. hits hubs   5.44e-08 / 3.44e-08 / 3.44e-08 / 1.22e-08 · hits auth   8.66e-08 / 5.34e-08 / 1.1e-07 / 3.86e-08.
+
+[Evidence · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### Sampled Brandes time and ranking
+
+Increase the number of sources on one undirected graph. Each row compares a run with all-source results using elapsed time, maximum error, rank correlation and top-50 recall.
+
+[![Sampled Brandes time and ranking](/benchmarks/0.6.0/figures/brandes.svg)](/benchmarks/0.6.0/figures/brandes.svg)
+
+| Sources | Share % | ms | Max abs | Spearman | Recall@50 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 8 | 0.4 | 0.488 | 0.042428 | 0.72651 | 0.52 |
+| 16 | 0.8 | 0.532 | 0.03035 | 0.75104 | 0.54 |
+| 32 | 1.6 | 0.918 | 0.038426 | 0.77623 | 0.6 |
+| 64 | 3.2 | 1.693 | 0.022455 | 0.80187 | 0.78 |
+| 128 | 6.4 | 3.127 | 0.011734 | 0.83461 | 0.84 |
+| 256 | 12.8 | 6.094 | 0.010032 | 0.88291 | 0.92 |
+| 512 | 25.6 | 11.66 | 0.0051927 | 0.93369 | 0.94 |
+| 1024 | 51.2 | 22.967 | 0.0029603 | 0.97327 | 0.96 |
+| 2000 | 100 | 44.329 | 2.1864e-09 | 1 | 1 |
+
+Doubling the sample from 256 to 512 nearly doubled time and recovered just one more top-50 vertex. A 256-source screen retained 46 candidates. Use all sources when missing even one target is unacceptable.
+
+The caller selects the sample count. Ties around the cutoff can change top-50 membership even when scores are close.
+
+[Evidence · accuracy.json](/benchmarks/0.6.0/study/accuracy.json)
+
+### Spectral calculations vs float64
+
+The spectral graph has 2000 vertices. Double-precision linear systems give reference PageRank and PPR. Eigenvectors and HITS are normalized before comparison. Implicit PPR uses a separate bipartite graph.
+
+[![Spectral calculations vs float64](/benchmarks/0.6.0/figures/spectral1.svg)](/benchmarks/0.6.0/figures/spectral1.svg)
+
+| Comparison | Max abs | RMSE | L1 | Spearman | Recall@100 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| degree_unweighted | 1.8709e-09 | 1.9942e-10 | 2.6959e-07 | 1 | 1 |
+| degree_weighted | 4.3787e-09 | 4.228e-10 | 5.2113e-07 | 1 | 1 |
+| pagerank / f64 | 7.903e-10 | 6.0556e-11 | 5.9536e-08 | 1 | 1 |
+| pagerank / networkx | 7.9033e-10 | 6.0555e-11 | 5.9536e-08 | 1 | 1 |
+| pagerank / igraph | 7.903e-10 | 6.0556e-11 | 5.9537e-08 | 1 | 1 |
+| ppr / f64 | 6.8483e-09 | 2.9647e-10 | 7.4409e-08 | 1 | 1 |
+| ppr / networkx | 6.8479e-09 | 2.9645e-10 | 7.4407e-08 | 1 | 1 |
+| eigenvector / f64 | 7.7359e-08 | 3.8938e-09 | 3.2414e-06 | 1 | 1 |
+| katz / f64 | 1.8179e-08 | 1.1916e-09 | 1.6843e-06 | 1 | 1 |
+| katz / networkx | 1.8179e-08 | 1.1916e-09 | 1.6843e-06 | 1 | 1 |
+
+All reference top-100 vertices were recovered. A shortlist was stable on this graph. For a fixed score cutoff, inspect scores near the threshold and the maximum absolute error instead.
+
+Max absolute error captures one vertex. L1 covers the full column. Tied scores affect rank correlation. Read numeric error and ranking differences separately when stopping criteria vary.
+
+[Evidence · accuracy.json](/benchmarks/0.6.0/study/accuracy.json)
+
+### Centrality and cross-library errors
+
+The spectral graph has 2000 vertices. Double-precision linear systems give reference PageRank and PPR. Eigenvectors and HITS are normalized before comparison. Implicit PPR uses a separate bipartite graph.
+
+[![Centrality and cross-library errors](/benchmarks/0.6.0/figures/spectral2.svg)](/benchmarks/0.6.0/figures/spectral2.svg)
+
+| Comparison | Max abs | RMSE | L1 | Spearman | Recall@100 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| hits_hubs / f64 | 5.4428e-08 | 3.128e-09 | 3.1046e-06 | 1 | 1 |
+| hits_auth / f64 | 8.6639e-08 | 3.6958e-09 | 1.9663e-06 | 1 | 1 |
+| hits_hubs / networkx | 5.4428e-08 | 3.128e-09 | 3.1046e-06 | 1 | 1 |
+| betweenness / networkx | 2.1864e-09 | 1.1217e-10 | 5.4774e-08 | 1 | 1 |
+| betweenness / rustworkx | 2.1864e-09 | 1.1217e-10 | 5.4774e-08 | 1 | 1 |
+| closeness / networkx | 2.6567e-08 | 1.0042e-08 | 1.65e-05 | 1 | 1 |
+| harmonic / networkx | 2.8531e-08 | 1.0356e-08 | 1.7166e-05 | 1 | 1 |
+| implicit PPR / f64 | 8.3467e-09 | 2.9094e-10 | 2.6627e-07 | 1 | 1 |
+
+Closeness summarizes total distance under a reachability convention. Harmonic centrality assigns zero to unreachable vertices. This makes disconnected graphs easier to compare while giving close neighbors more influence.
+
+Max absolute error captures one vertex. L1 covers the full column. Tied scores affect rank correlation. Read numeric error and ranking differences separately when stopping criteria vary.
+
+[Evidence · accuracy.json](/benchmarks/0.6.0/study/accuracy.json)
+
+## Community detection and network statistics
+
+### Leiden
+
+The undirected graph has 100,000 nodes unless marked 10K. Sample count n excludes warmup. The range covers the observed minimum and maximum in milliseconds.
+
+[![Leiden](/benchmarks/0.6.0/figures/op_leiden.svg)](/benchmarks/0.6.0/figures/op_leiden.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 3 | 936.22 | 1157.3 | 1513.6 |
+| TG Python | 3 | 873.18 | 920.64 | 929.51 |
+| igraph | 3 | 8018.1 | 8614.8 | 9031.2 |
+| TG Python 10K | 3 | 77.657 | 90.716 | 93.779 |
+| igraph 10K | 5 | 230.46 | 251.4 | 294.33 |
+
+At 100K, the TG Python median was about one ninth of the igraph median. At the highest mixing level, the modularity objective recovered nearly the planted groups, whereas CPM reached ARI 0.698. The objective matters more than elapsed time when recovering this structure is the goal.
+
+Adjusted Rand indices on planted communities range from 0.9882 to 1 across mixing parameters. Solvers vary in objectives and stopping rules.
+
+[Evidence · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### Louvain
+
+The undirected graph has 100,000 nodes unless marked 10K. Sample count n excludes warmup. The range covers the observed minimum and maximum in milliseconds.
+
+[![Louvain](/benchmarks/0.6.0/figures/op_louvain.svg)](/benchmarks/0.6.0/figures/op_louvain.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG Python | 3 | 839.48 | 876.75 | 904.49 |
+| TG Python 10K | 3 | 76.179 | 80.363 | 91.014 |
+| NetworkX 10K | 2 | 18058 | 18589 | 19121 |
+
+Louvain and Leiden had equal ARI at all nine mixing levels. Louvain had a slightly lower Python median at 100K. If internal connectivity matters too, inspect the subgraph induced by each group.
+
+Adjusted Rand indices on planted communities range from 0.9882 to 1 across mixing parameters. Solvers vary in objectives and stopping rules.
+
+[Evidence · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### LPA
+
+The undirected graph has 100,000 nodes unless marked 10K. Sample count n excludes warmup. The range covers the observed minimum and maximum in milliseconds.
+
+[![LPA](/benchmarks/0.6.0/figures/op_lpa.svg)](/benchmarks/0.6.0/figures/op_lpa.svg)
+
+| Implementation | n | Min ms | P50 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: |
+| TG CPU | 5 | 399.93 | 426.39 | 437.08 |
+| TG Python | 3 | 333.26 | 352.44 | 368.09 |
+| igraph | 3 | 4610.5 | 5055.8 | 7303.6 |
+| Flight 2 | 3 | 1093.6 | 1160.1 | 1377.9 |
+| Flight 3 | 3 | 948.92 | 970.73 | 985.14 |
+| Flight 4 | 3 | 916.02 | 948.33 | 951.15 |
+
+At 100K, TG Python LPA took about 38% of the Leiden time. At mixing 0.45, ARI fell from Leiden's 0.988 to 0.814. This trade suits exploration better than recovering precise group boundaries.
+
+Adjusted Rand indices on planted communities range from 0.8144 to 1 across mixing parameters. Solvers vary in objectives and stopping rules. The modularity difference for three workers vs CPU is 0.
+
+[Evidence · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### Recovering planted communities
+
+Vary the mixing parameter while retaining planted memberships. Cells are adjusted Rand indices against the planted partition. The first four solvers are TG, followed by igraph Leiden and NetworkX Louvain.
+
+[![Recovering planted communities](/benchmarks/0.6.0/figures/communities.svg)](/benchmarks/0.6.0/figures/communities.svg)
+
+| Mix | Leiden | CPM | Louvain | LPA | igraph | NX |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.05 | 1 | 0.99741 | 1 | 1 | 1 | 1 |
+| 0.1 | 1 | 0.99886 | 1 | 1 | 1 | 1 |
+| 0.15 | 1 | 0.99336 | 1 | 1 | 1 | 1 |
+| 0.2 | 1 | 0.97814 | 1 | 1 | 1 | 1 |
+| 0.25 | 1 | 0.97375 | 1 | 1 | 1 | 1 |
+| 0.3 | 0.99714 | 0.92231 | 0.99714 | 0.99714 | 0.99714 | 0.99714 |
+| 0.35 | 1 | 0.87991 | 1 | 1 | 1 | 1 |
+| 0.4 | 1 | 0.89299 | 1 | 1 | 1 | 1 |
+| 0.45 | 0.98816 | 0.69776 | 0.98816 | 0.81438 | 0.98816 | 0.9836 |
+
+Between mixing 0.40 and 0.45, LPA dropped from perfect recovery to ARI 0.814 while Leiden and Louvain retained 0.988. The latter two therefore fit a recovery-first objective better at the high-mixing endpoint.
+
+Inferring memberships differs from fitting SBM probabilities with known labels. Raw data include mutual information, modularity and selected single-run times. Estimating stability requires multiple seeds.
+
+[Evidence · accuracy.json](/benchmarks/0.6.0/study/accuracy.json)
+
+### Modularity across mixing parameters
+
+First four series report modularity. The last two record one Leiden call in milliseconds. Modularity describes structure while membership recovery uses planted labels.
+
+[![Modularity across mixing parameters](/benchmarks/0.6.0/figures/modularity.svg)](/benchmarks/0.6.0/figures/modularity.svg)
+
+| Mix | TG Leiden | TG Louvain | igraph | NX | TG ms | igraph ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.05 | 0.82596 | 0.82596 | 0.82596 | 0.82596 | 8.237 | 11.448 |
+| 0.1 | 0.78752 | 0.78752 | 0.78752 | 0.78752 | 4.122 | 9.188 |
+| 0.15 | 0.74677 | 0.74677 | 0.74677 | 0.74677 | 3.635 | 7.852 |
+| 0.2 | 0.69941 | 0.69941 | 0.69941 | 0.69941 | 3.791 | 7.622 |
+| 0.25 | 0.66712 | 0.66712 | 0.66712 | 0.66712 | 5.619 | 8.984 |
+| 0.3 | 0.6112 | 0.6112 | 0.6112 | 0.6112 | 4.347 | 8.907 |
+| 0.35 | 0.5813 | 0.5813 | 0.5813 | 0.5813 | 4.651 | 9.252 |
+| 0.4 | 0.52981 | 0.52981 | 0.5298 | 0.5298 | 4.249 | 12.074 |
+| 0.45 | 0.48091 | 0.48091 | 0.48091 | 0.48089 | 3.494 | 11.761 |
+
+From mixing 0.05 to 0.15, modularity fell from 0.826 to 0.747 while Leiden still recovered every group. The falling curve reflects weaker internal concentration. See S28 for label agreement.
+
+Initializations and stopping rules vary. Single calls cannot establish a stable timing rank.
+
+[Evidence · accuracy.json](/benchmarks/0.6.0/study/accuracy.json)
+
+### ERGM against enumerated references
+
+Compare sufficient statistics and exact MPLE with independent adjacency-matrix enumeration. Rows contain graph size, terms, possible dyads and errors for statistics, parameters, standard errors and log pseudo-likelihood.
+
+[![ERGM against enumerated references](/benchmarks/0.6.0/figures/ergm_oracle.svg)](/benchmarks/0.6.0/figures/ergm_oracle.svg)
+
+| N | Terms | Dyads | Stat err | Theta err | SE err | Log PL err | ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 | 5 | 120 | 0 | 2.2871e-14 | 3.2891e-11 | 5.6843e-14 | 14.032 |
+| 18 | 7 | 306 | 0 | 7.5218e-15 | 8.8648e-12 | 5.6843e-14 | 17.987 |
+
+Both sets of statistics matched enumeration. The largest MPLE coefficient difference was about 2.3e-14, far below the hundredths observed in the S32 sampling sweep. Check the negative sampling ratio first when a sampled fit differs.
+
+Also enumerate 1,024 simple undirected graphs on five nodes. 3,200 TNT draws gave maximum standardized error 0.9052. MCMLE max parameter error was 0.02942. Bridge log-likelihood error was 0.04859.
+
+[Evidence · ergm.json](/benchmarks/0.6.0/study/ergm.json)
+
+### Scaling a four-term ERGM
+
+Compare full and sampled MPLE. Beyond 2,000 nodes only sampled fits run. The number of possible pairs describes problem size. The sample column counts evaluated dyads.
+
+[![Scaling a four-term ERGM](/benchmarks/0.6.0/figures/ergm_scale.svg)](/benchmarks/0.6.0/figures/ergm_scale.svg)
+
+| N | Edges | Possible | Sample | Sample ms | Full ms | Theta err |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 500 | 2293 | 124750 | 13758 | 65.449 | 114.07 | 0.02091 |
+| 1000 | 4765 | 499500 | 28590 | 95.456 | 206.23 | 0.024636 |
+| 2000 | 9679 | 1999000 | 58074 | 105.47 | 716.45 | 0.016602 |
+| 5000 | 24478 | 12497500 | 146868 | 160.1 | — | — |
+| 20000 | 98051 | 199990000 | 588306 | 399.11 | — | — |
+| 50000 | 245034 | 1249975000 | 1470204 | 897.85 | — | — |
+| 100000 | 489951 | 4999950000 | 2939706 | 4169.1 | — | — |
+
+At 2K, evaluating 2.9% of dyads took about 15% of full time with a maximum coefficient difference of 0.0166. At 100K, sampling reduced nearly five billion possible dyads to 2.94 million fitted pairs.
+
+Full and sampled fits are available through 2,000 vertices. Larger rows show sampled times. Dense design sizes are estimated from dimensions.
+
+[Evidence · ergm.json](/benchmarks/0.6.0/study/ergm.json)
+
+### Varying the negative sample ratio
+
+Hold 2,000 vertices and model terms fixed. Change the number of negatives per observed edge. Compare evaluated dyads, median time, full divided by sampled time and maximum absolute parameter difference.
+
+[![Varying the negative sample ratio](/benchmarks/0.6.0/figures/ergm_ratio.svg)](/benchmarks/0.6.0/figures/ergm_ratio.svg)
+
+| Ratio | Dyads | P50 ms | Full / sample | Theta error |
+| --- | ---: | ---: | ---: | ---: |
+| 2 | 29037 | 99.962 | 7.1673 | 0.1165 |
+| 5 | 58074 | 113.52 | 6.3111 | 0.061277 |
+| 10 | 106469 | 147.9 | 4.844 | 0.048215 |
+| 20 | 203259 | 181.86 | 3.9397 | 0.028847 |
+| 40 | 396839 | 264.24 | 2.7114 | 0.022096 |
+
+For a maximum deviation below 0.05, ten negatives was the fastest tested choice. Twenty cost about 34 ms more and reduced deviation by 0.0194. Moving to forty cost a further 82 ms for a reduction of only 0.0068.
+
+The five-node partition experiment measured 46.69 ms per MCMLE fit and 53.16 ms per simulation chain at 1.881e+06 proposals per second.
+
+[Evidence · ergm.json](/benchmarks/0.6.0/study/ergm.json)
+
+### Precision contracts
+
+Enumerate analytics and construction operations in the measured build and group their declared precision. The raw inventory includes individual operator names.
+
+[![Precision contracts](/benchmarks/0.6.0/figures/precision.svg)](/benchmarks/0.6.0/figures/precision.svg)
+
+| Tier | Analytics | Build | Total |
+| --- | ---: | ---: | ---: |
+| exact | 20 | 1 | 21 |
+| iterative_convergent | 7 | 0 | 7 |
+| exact_or_sampled | 3 | 2 | 5 |
+| approximation_bound | 1 | 0 | 1 |
+| heuristic | 6 | 1 | 7 |
+| statistical_estimator | 4 | 0 | 4 |
+
+Of 45 entries, 21 use exact contracts, seven are iterative and seven are heuristic. Check sets or objective values for the first group, numerical errors for the second and recovery metrics for community heuristics.
+
+Counts cover 41 analytics operators and four builders. Sampling experiments also report sample sizes.
+
+[Evidence · ergm.json](/benchmarks/0.6.0/study/ergm.json)
+
+## Native algorithm comparisons
+
+### Same-process Rust benchmarks 1
+
+One release executable constructs both libraries' graphs from the same fixture outside timing. TG explicitly uses CPU. Each case warms once and runs five times. Ratio is baseline time divided by TG time.
+
+[![Same-process Rust benchmarks 1](/benchmarks/0.6.0/figures/native1.svg)](/benchmarks/0.6.0/figures/native1.svg)
+
+| Operation | N | TG ms | Library | Other ms | Ratio |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| sssp | 100000 | 74.974 | petgraph | 96.744 | 1.2904 |
+| astar | 100000 | 30.432 | rustworkx | 59.37 | 1.9509 |
+| k_core | 100000 | 21.42 | rustworkx | 320.89 | 14.98 |
+| articulation_points | 100000 | 23.65 | rustworkx | 67.406 | 2.8502 |
+| bridges | 100000 | 27.414 | rustworkx | 79.885 | 2.914 |
+| mst | 100000 | 101.16 | petgraph | 134.19 | 1.3266 |
+| greedy_coloring | 100000 | 25.785 | rustworkx | 109.63 | 4.2518 |
+| steiner_tree | 50000 | 65.367 | rustworkx | 429.4 | 6.569 |
+| toposort | 100000 | 3.9041 | petgraph | 14.83 | 3.7986 |
+| find_cycle | 100000 | 3.9781 | rustworkx | 15.677 | 3.9408 |
+
+At 100K, core decomposition saved about 299 ms per call versus the peer, compared with 22 ms for SSSP. At equal call counts, replacing core decomposition saves more batch time.
+
+Heuristic coloring and Steiner trees may return different feasible solutions. Ordering and cycle detection check structural properties. Implementations can return different layouts.
+
+[Evidence · native.json](/benchmarks/0.6.0/study/native.json)
+
+### Same-process Rust benchmarks 2
+
+One release executable constructs both libraries' graphs from the same fixture outside timing. TG explicitly uses CPU. Each case warms once and runs five times. Ratio is baseline time divided by TG time.
+
+[![Same-process Rust benchmarks 2](/benchmarks/0.6.0/figures/native2.svg)](/benchmarks/0.6.0/figures/native2.svg)
+
+| Operation | N | TG ms | Library | Other ms | Ratio |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| scc | 100000 | 8.1939 | petgraph | 27.707 | 3.3815 |
+| bellman_ford | 20000 | 110.08 | rustworkx | 500.46 | 4.5462 |
+| betweenness | 2000 | 57.605 | rustworkx | 167.21 | 2.9028 |
+| closeness | 2000 | 19.832 | rustworkx | 102.46 | 5.1665 |
+| k_shortest_paths | 100000 | 274.59 | rustworkx | 214.02 | — |
+| max_flow | 100000 | 1446.6 | petgraph | 2685.8 | 1.8566 |
+| k_truss | 100000 | 243.57 | — | — | — |
+| link_prediction | 100000 | 26.309 | — | — | — |
+| max_weight_matching | 400 | 123.92 | rustworkx | 15.836 | 0.12779 |
+
+TG saved about 20 ms on SCC but added roughly 108 ms on maximum-weight matching. With one call to each, the matching penalty outweighs the SCC saving. Choose the library per workload.
+
+K loopless paths and the Kth walk differ in semantics, so no ratio is shown. K-truss and link prediction are TG only. Max flow differs in solver and auxiliary outputs.
+
+[Evidence · native.json](/benchmarks/0.6.0/study/native.json)
+
+## Subgraphs, snapshots and masks
+
+### Degree penalties for context extraction
+
+Plant [10, 11, 12, 13, 14, 15, 16, 17, 18] bridges in a 20,000-vertex graph. Two-hop BFS reached 18,217 vertices with 99.9% hub contamination in 14.51 ms.
+
+[![Degree penalties for context extraction](/benchmarks/0.6.0/figures/context.svg)](/benchmarks/0.6.0/figures/context.svg)
+
+| Penalty | Recall % | Hub % | ms |
+| --- | ---: | ---: | ---: |
+| 0.0 | 100 | 40 | 102.92 |
+| 0.25 | 100 | 40 | 250.45 |
+| 0.5 | 100 | 40 | 178.4 |
+| 0.75 | 100 | 40 | 65.427 |
+| 1.0 | 100 | 40 | 18.406 |
+
+All five settings tied on bridge recall and hub share. If those are the selection criteria, penalty 1.0 delivered the same measured quality in about 18 ms versus 250 ms at 0.25.
+
+Recall refers to planted bridges. This measures subgraph selection, excluding language models, text retrieval and downstream answer quality.
+
+[Evidence · robustness.json](/benchmarks/0.6.0/study/robustness.json)
+
+### Temporal reachability
+
+Inject 5000 reversed-time traps, 40 equal-time bursts and 3000 excessive-lag traps. Test both non-decreasing and strictly increasing paths.
+
+[![Temporal reachability](/benchmarks/0.6.0/figures/temporal.svg)](/benchmarks/0.6.0/figures/temporal.svg)
+
+| Rule | Nodes | Reversed | Equal time | ms |
+| --- | ---: | ---: | ---: | ---: |
+| Non-decreasing | 91 | 0 | 40 | 0.4476 |
+| Strictly increasing | 51 | 0 | 0 | 0.3269 |
+
+Strict time removed 40 equal-time links and reduced reachable vertices from 91 to 51. With second-resolution timestamps, events in the same second may become disconnected. Nondecreasing time retains such links.
+
+Equal timestamps are legal only for non-decreasing paths. Excess-lag leaks under the non-decreasing rule totaled 0.
+
+[Evidence · robustness.json](/benchmarks/0.6.0/study/robustness.json)
+
+### Concurrent snapshots and compaction
+
+6 readers performed 227 reads during 80 batches of 8,001 delta mutations. Read latency is in microseconds. Stale watermark violations totaled 0.
+
+[![Concurrent snapshots and compaction](/benchmarks/0.6.0/figures/mvcc.svg)](/benchmarks/0.6.0/figures/mvcc.svg)
+
+| Percentile | Read us |
+| --- | ---: |
+| p50 | 2162.9 |
+| p95 | 3459.7 |
+| p99 | 4825.7 |
+
+P99 was about 2.2 times the median. For a 4 ms read budget, P95 passed while P99 exceeded it. Median-based capacity planning would miss these slow requests.
+
+Writes averaged 1089 microseconds per batch. Compaction took 4.002 ms. Node count changed from 50,000 to 10,000. Reindex flag was True.
+
+[Evidence · robustness.json](/benchmarks/0.6.0/study/robustness.json)
+
+### Masks and materialized subgraphs
+
+Vary selectivity and compare direct Roaring mask traversal with constructing an induced graph and running PageRank. The materialized column includes construction.
+
+[![Masks and materialized subgraphs](/benchmarks/0.6.0/figures/roaring.svg)](/benchmarks/0.6.0/figures/roaring.svg)
+
+| Share % | Allowed | Bytes | Mask ms | Build + PR ms | Max abs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1.0 | 500 | 1016 | 0.6535 | 0.8203 | 9.3132e-10 |
+| 5.0 | 2500 | 5016 | 1.382 | 3.5936 | 2.3283e-10 |
+| 20.0 | 10000 | 8208 | 13.821 | 5.5789 | 5.8208e-11 |
+| 50.0 | 25000 | 8208 | 43.675 | 14.057 | 2.9104e-11 |
+
+At 5% selection the mask saved about 2.21 ms. At half the graph, building a subgraph first saved 29.62 ms. Materialization is worth testing for broad or repeated queries.
+
+The first call pays the construction cost. Later queries on the same subgraph can reuse its topology.
+
+[Evidence · robustness.json](/benchmarks/0.6.0/study/robustness.json)
+
+## Invalid inputs and topology sensitivity
+
+### Malformed data and numerical inputs
+
+Fixtures cover CSV parsing, non-finite values, negative weights, empty features, duplicate edges, bitmaps and index boundaries. Each has a specified outcome. Raw records include observed details.
+
+[![Malformed data and numerical inputs](/benchmarks/0.6.0/figures/dirty.svg)](/benchmarks/0.6.0/figures/dirty.svg)
+
+| ID | Group | Result | Panics | Leaks | ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| csv_bom_crlf_unicode_quotes | Text | Pass | 0 | 0 | 18.389 |
+| csv_corrupt_numeric_weight | Text | Pass | 0 | 0 | 2.7289 |
+| csv_missing_named_column | Text | Pass | 0 | 0 | 2.2013 |
+| duplicate_multiedges_and_self_loops | Edges | Pass | 0 | 0 | 243.02 |
+| ieee754_nan_inf_edge_weights | IEEE 754 | Pass | 0 | 0 | 0.0054 |
+| negative_edge_weights_guard | IEEE 754 | Pass | 0 | 0 | 0.1843 |
+| extreme_weight_dynamic_range_1e36 | IEEE 754 | Pass | 0 | 0 | 4.0033 |
+| zero_norm_and_nan_dense_vectors | IEEE 754 | Pass | 0 | 0 | 8.8751 |
+| empty_features_and_universal_stopword | Features | Pass | 0 | 0 | 4.5883 |
+| roaring_corrupt_bytes_and_oob_ids | Masks | Pass | 0 | 0 | 0.1846 |
+| out_of_bounds_query_seeds | Masks | Pass | 0 | 0 | 0.0858 |
+| delta_churn_ghost_delete_and_resurrect | Updates | Pass | 0 | 0 | 0.1739 |
+
+All twelve inputs followed their expected paths without a panic or leaked nonfinite value. Keep parsing, weight validation and vertex bounds separate so valid duplicate edges are not confused with corrupt data.
+
+Across the robustness suite, 134 of 134 checks passed. It recorded 0 panics and 0 non-finite result leaks. Counts apply to these fixtures.
+
+[Evidence · robustness.json](/benchmarks/0.6.0/study/robustness.json)
+
+### Degenerate inputs and deep chains
+
+Exercise operator groups on empty, singleton, self-loop, disconnected, complete and deep graphs. The deep-chain fixture runs with a 1 MiB thread stack. Elapsed time includes multiple checks.
+
+[![Degenerate inputs and deep chains](/benchmarks/0.6.0/figures/degenerate.svg)](/benchmarks/0.6.0/figures/degenerate.svg)
+
+| Graph | N | Entries | Tests | Passed | Panics | Leaks | ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Empty | 0 | 0 | 18 | 18 | 0 | 0 | 0.2533 |
+| Singleton Isolated | 1 | 0 | 19 | 19 | 0 | 0 | 11.896 |
+| Singleton Self-Loop | 1 | 1 | 19 | 19 | 0 | 0 | 14.199 |
+| All-Isolated Dust | 50000 | 0 | 18 | 18 | 0 | 0 | 67.875 |
+| Complete Clique K_128 | 128 | 16256 | 20 | 20 | 0 | 0 | 98.057 |
+| Deep Linear Chain | 200000 | 199999 | 16 | 16 | 0 | 0 | 297.21 |
+
+A 200K chain passed 16 checks on a 1 MiB stack. Its depth makes it a useful traversal regression case for long dependency chains that small inputs would miss.
+
+Times cover all checks on each input. See S43 for individual traversal and connectivity times.
+
+[Evidence · robustness.json](/benchmarks/0.6.0/study/robustness.json)
+
+### PageRank across eight topologies
+
+Hold the operation fixed and vary topology. Compare paged, GPU and local Flight paths to CPU on each input. Times are in milliseconds.
+
+[![PageRank across eight topologies](/benchmarks/0.6.0/figures/topologies.svg)](/benchmarks/0.6.0/figures/topologies.svg)
+
+| Graph | N | Entries | Max deg | CPU | Lazy | GPU | Flight |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Star-50K | 50000 | 99998 | 49999 | 24.202 | 173.07 | 142.28 | 270.14 |
+| Barbell-2xK120 | 240 | 28562 | 120 | 0.8112 | 2.5672 | 5.0367 | 14.764 |
+| Bipartite-20Kx20K | 40000 | 200000 | 16 | 115.55 | 114.04 | 26.956 | 192.97 |
+| Lollipop-K100-10K | 10100 | 29900 | 100 | 13.918 | 25.653 | 22.309 | 101.44 |
+| Grid2D-250x200 | 50000 | 199100 | 4 | 17.311 | 76.423 | 23.319 | 107.17 |
+| Archipelago-50K | 50000 | 85890 | 585 | 31.472 | 80.502 | 25.771 | 150.47 |
+| OnionCore-5K | 5000 | 37776 | 191 | 9.0392 | 16.4 | 20.573 | 90.645 |
+| DeepChain-200K | 200000 | 199999 | 1 | 11.505 | 132.6 | 15.319 | 85.226 |
+
+GPU saved about 89 ms on the bipartite graph but added 118 ms on the star. Both graphs have tens of thousands of vertices. Include representative hubs and degree distributions in a device trial.
+
+8 topologies met their invariants. Maximum differences from CPU were 4.77e-07 paged, 7.45e-06 GPU and 9.31e-10 Flight.
+
+[Evidence · robustness.json](/benchmarks/0.6.0/study/robustness.json)
+
+### Topology effects on CPU kernels
+
+Traversal, paths, connectivity, communities and local structure on the same fixtures. Times are in milliseconds. Untested combinations are left blank.
+
+[![Topology effects on CPU kernels](/benchmarks/0.6.0/figures/topology_cpu.svg)](/benchmarks/0.6.0/figures/topology_cpu.svg)
+
+| Graph | BFS | SSSP | WCC | SCC | Leiden | Tri | K-core |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Star-50K | 0.5824 | 7.005 | 0.8773 | 1.2043 | 13.824 | 7.1259 | 2.1677 |
+| Barbell-2xK120 | 0.0311 | 0.1856 | 0.6316 | 0.109 | 2.8895 | 3.5935 | 0.268 |
+| Bipartite-20Kx20K | 1.8045 | 8.6931 | 2.797 | 4.9758 | 220.21 | 7.5039 | 7.5989 |
+| Lollipop-K100-10K | 0.4853 | 0.963 | 0.862 | 0.3352 | 8.7037 | 1.9216 | 0.4348 |
+| Grid2D-250x200 | 1.5266 | 8.4236 | 2.711 | 2.4686 | 103.33 | 7.7941 | 6.1399 |
+| Archipelago-50K | 2.9105 | 6.3791 | 1.9158 | 2.1398 | 74.874 | 6.6244 | 2.2607 |
+| OnionCore-5K | 0.2941 | 0.8146 | 0.4841 | 0.2761 | 6.2518 | 1.9349 | 0.6417 |
+| DeepChain-200K | 3.3388 | 11.94 | 1.2995 | 4.5977 | — | — | 6.6 |
+
+The 50K archipelago has fewer adjacency entries than the 50K star, yet BFS took about five times as long. An edge-count-only estimate would miss that gap.
+
+On the grid SSSP took 5.269 ms, zero-heuristic A* 5.758 ms and Manhattan A* 4.139 ms. Cost agreement flag was True.
+
+[Evidence · robustness.json](/benchmarks/0.6.0/study/robustness.json)
+
+## Cross-library and backend analysis
+
+### Reading the head-to-head results
+
+Each library receives the same 100,000-vertex edge list. Values are median milliseconds per call. Compare within a language first. Native Rust calls and Python object delivery have different costs.
+
+[![Reading the head-to-head results](/benchmarks/0.6.0/figures/overview.svg)](/benchmarks/0.6.0/figures/overview.svg)
+
+| Task | TG Rust | TG Python | igraph | rustworkx |
+| --- | ---: | ---: | ---: | ---: |
+| pagerank | 17.685 | 24.392 | 406.81 | 480.59 |
+| bfs | 2.1708 | 3.4524 | 71.09 | — |
+| sssp | 44.583 | 48.595 | 332.56 | 250.98 |
+| scc | 35.582 | 36.966 | 199.03 | 186.12 |
+| wcc | 1.8046 | 2.1994 | 10.388 | 241.57 |
+| k_core | 42.886 | 48.108 | 90.694 | 921.49 |
+
+The gap between Rust and Python varies by task. For a Python application, compare Python columns within a row to retain the cost of returning results to the caller.
+
+Against igraph, all TG Python BFS distances match, all SSSP distances meet tolerance and PageRank L1 error is 1.54e-07. Dashes denote missing runs or unsupported operations. Small samples describe this host only.
+
+[Evidence · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### Analytics at 100,000 vertices
+
+All measured values are milliseconds. PageRank and PPR use edge weights. TG iteration limits and tolerance differ from igraph PRPACK. NetworkX scales its stopping criterion by vertex count.
+
+[![Analytics at 100,000 vertices](/benchmarks/0.6.0/figures/analytics100.svg)](/benchmarks/0.6.0/figures/analytics100.svg)
+
+| Task | TG Rust | petgraph | TG Py | igraph | rx | SciPy | NX |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| pagerank | 17.685 | — | 24.392 | 406.81 | 480.59 | — | 5708.1 |
+| ppr | 20.785 | — | 29.779 | 281.15 | — | — | — |
+| eigenvector | 91.633 | — | 64.273 | 1184.7 | — | — | — |
+| katz | 34.966 | — | — | — | — | — | — |
+| hits | 144.77 | — | 97.505 | 3431.5 | — | — | — |
+| bfs | 2.1708 | — | 3.4524 | 71.09 | — | 17.791 | 657.88 |
+| sssp | 44.583 | 108.44 | 48.595 | 332.56 | 250.98 | 80.976 | 2891 |
+| wcc | 1.8046 | 4.5139 | 2.1994 | 10.388 | 241.57 | 60.811 | 670.73 |
+| scc | 35.582 | 75.134 | 36.966 | 199.03 | 186.12 | 62.208 | 1963.6 |
+| k_core | 42.886 | — | 48.108 | 90.694 | 921.49 | — | — |
+| triangles | 35.978 | — | 42.942 | 224.66 | 987.36 | — | — |
+| lpa | 426.39 | — | 352.44 | 5055.8 | — | — | — |
+| leiden | 1157.3 | — | 920.64 | 8614.8 | — | — | — |
+| louvain | — | — | 876.75 | — | — | — | — |
+| mst | 167.83 | 331.05 | 200.85 | — | — | — | — |
+| betweenness_k64 | 302.27 | — | — | — | — | — | — |
+
+Compared with SciPy, TG Python saved about 59 ms on WCC and 25 ms on SCC. WCC gained more here, but mutual reachability still requires SCC.
+
+rx denotes rustworkx and NX denotes NetworkX. BFS may return order, distances or predecessors. The triangle row includes local clustering and transitivity. Leiden and LPA differ in stopping rules. No aggregate multiplier is meaningful.
+
+[Evidence · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### 10K comparisons and exact betweenness
+
+The first nine rows share a 10K graph. The last uses a 2K directed graph for unweighted all-source betweenness. igraph returns raw scores. Other columns use their normalization conventions.
+
+[![10K comparisons and exact betweenness](/benchmarks/0.6.0/figures/analytics10.svg)](/benchmarks/0.6.0/figures/analytics10.svg)
+
+| Task | TG Rust | TG Py | igraph | rustworkx | NetworkX |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| pagerank | 3.3922 | 2.8987 | 17.193 | 37.878 | 472.23 |
+| bfs | 0.4316 | 0.5868 | 3.2709 | — | 30.77 |
+| sssp | 4.2637 | 4.8302 | 26.2 | 17.407 | 153.75 |
+| wcc | 0.5995 | 0.5192 | 1.265 | 6.1793 | 38.626 |
+| scc | 0.881 | 0.9152 | 11.694 | 9.1082 | 149.96 |
+| k_core | 1.9886 | 1.8791 | 3.2049 | 48.882 | 434.89 |
+| triangles | 3.3068 | 4.6137 | 9.0518 | 23.438 | 382.08 |
+| leiden | 75.146 | 90.716 | 251.4 | — | — |
+| louvain | — | 80.363 | — | — | 18589 |
+| Brandes 2K | 50.576 | 56.955 | 488.67 | 155.11 | 29462 |
+
+At 10K, TG Python triangle counting took about 4.6 ms and Leiden about 91 ms. With one call each, Leiden accounts for about 95% of their combined time, making it the better optimization target.
+
+TG sampled 64 sources in 1.806 ms on the same 2K graph. Sampling accuracy is reported separately. Leiden and Louvain have distinct rows.
+
+[Evidence · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### Resident and paged GPU paths
+
+Explicit wgpu requests on the 100K graph. Ratio divides CPU median by resident GPU median. Values below one favor CPU. The paged GPU path reads lazy GraphAr.
+
+[![Resident and paged GPU paths](/benchmarks/0.6.0/figures/gpu.svg)](/benchmarks/0.6.0/figures/gpu.svg)
+
+| Task | CPU ms | GPU ms | Lazy GPU ms | Ratio |
+| --- | ---: | ---: | ---: | ---: |
+| pagerank | 17.685 | 24.938 | 875.86 | 0.70915 |
+| ppr | 20.785 | 36.335 | 937.02 | 0.57204 |
+| eigenvector | 91.633 | 112.54 | 3265 | 0.81419 |
+| katz | 34.966 | 27.869 | 3040.8 | 1.2547 |
+| hits | 144.77 | 241.73 | 6085.9 | 0.5989 |
+| bfs | 2.1708 | 6.9787 | 441.84 | 0.31106 |
+| sssp | 44.583 | 30.932 | 576.79 | 1.4413 |
+| wcc | 1.8046 | 7.4145 | 127.27 | 0.24339 |
+
+Resident SSSP and Katz saved about 14 and 7 ms per call. With on-demand GraphAr, both GPU calls exceeded 500 ms. Reuse one device graph across queries to capture these resident savings.
+
+The first GPU PageRank on this graph, including upload, took 883.076 ms. The resident column uses warm buffers.
+
+[Evidence · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### GPU and out-of-core errors
+
+The first two columns compare resident and paged GPU results with float64. The final column compares resident and paged CPU. HITS produces two separate vectors.
+
+[![GPU and out-of-core errors](/benchmarks/0.6.0/figures/gpu_errors.svg)](/benchmarks/0.6.0/figures/gpu_errors.svg)
+
+| Operator | GPU / f64 | GPU lazy / f64 | CPU / lazy |
+| --- | ---: | ---: | ---: |
+| pagerank | 7.846e-10 | 2.8713e-09 | 6e-10 |
+| ppr | 6.1781e-09 | 8.8219e-09 | 4e-10 |
+| eigenvector | 1.0245e-07 | 5.6827e-08 | 0 |
+| katz | 7.2175e-09 | 3.4319e-08 | 0 |
+| hits_hubs | 3.4428e-08 | 3.4428e-08 | 0 |
+| hits_auth | 5.3361e-08 | 1.1009e-07 | 0 |
+
+With on-demand GPU, HITS authority error was about 3.2 times hub error. Checking hubs alone would miss a violation of a 1e-7 absolute tolerance for authorities.
+
+Resident and paged GPU BFS match counts are 3200 and 3200. WCC ARI is 1 and 1. SSSP max errors are 3.4e-07 and 3.4e-07.
+
+[Evidence · accuracy.json](/benchmarks/0.6.0/study/accuracy.json)
+
+### Loopback Flight worker costs
+
+Two, three and four Worker services share one host, process and CPU. Local times use the corresponding input layout when available. All values are milliseconds.
+
+[![Loopback Flight worker costs](/benchmarks/0.6.0/figures/flight.svg)](/benchmarks/0.6.0/figures/flight.svg)
+
+| Operation | Local | 2 workers | 3 workers | 4 workers |
+| --- | ---: | ---: | ---: | ---: |
+| Jaccard 20K | 89.617 | 157.03 | 122.02 | 103.42 |
+| MinHash 20K | 1002 | 1110.5 | 1107.4 | 966.38 |
+| Cosine 10K | 445.45 | 675.64 | 710.29 | 422.26 |
+| Implicit PPR | 35.94 | 638.21 | 481.79 | 85.525 |
+| PR memory | 17.685 | 557.13 | 302.8 | 240.94 |
+| PR GraphAr | 140.97 | 566.46 | 927.59 | 746.85 |
+| hits GraphAr | — | 951.45 | 1345.9 | 1402.7 |
+| bfs GraphAr | — | 514.22 | 668.72 | 781.48 |
+| sssp GraphAr | — | 555.35 | 646.94 | 768.42 |
+| wcc GraphAr | 50.986 | 417.76 | 557.18 | 665.12 |
+| k_core | 42.886 | 466.42 | 507.25 | 473.86 |
+| lpa | 426.39 | 1160.1 | 970.73 | 948.33 |
+| triangles | 35.978 | 721.47 | 555.22 | 583.8 |
+
+Four workers saved about 23 ms on cosine construction but added roughly 223 ms for resident PageRank. One call to each would erase the construction saving.
+
+Workers share host memory and compute devices. Times include scheduling, serialization and synchronization.
+
+[Evidence · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### Shard reads and measured transfer
+
+First three transfer columns are average KiB per call. PR RAM sends in-memory data. PR GAR uses a lazy GraphAr input. Total send and receive MiB cover all operations in the configuration.
+
+[![Shard reads and measured transfer](/benchmarks/0.6.0/figures/traffic.svg)](/benchmarks/0.6.0/figures/traffic.svg)
+
+| Workers | PR RAM | PR GAR | Jaccard | Tx MiB | Rx MiB | Messages |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 22561 | 22563 | 2693.4 | 1058 | 74.1 | 4754 |
+| 3 | 22860 | 22862 | 4039.9 | 1102.2 | 79.027 | 6295 |
+| 4 | 23111 | 23113 | 5386.3 | 1144.9 | 83.368 | 7884 |
+
+With three workers the two PageRank inputs differed by only about 2 KiB per call. To reduce forwarding, change who reads the partition, as tested on the next page.
+
+No shared root was configured. The coordinator reads and sends shards. Counters describe application traffic, not NIC or storage I/O.
+
+[Evidence · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### GraphAr shipment and shared reads
+
+Alternate PageRank shipment and shared reads on identical workers and a 100K GraphAr fixture. Warm once and time five calls per path. Values are median time, coordinator traffic and worker decoding per call, plus the maximum absolute difference against resident CPU.
+
+[![GraphAr shipment and shared reads](/benchmarks/0.6.0/figures/mount.svg)](/benchmarks/0.6.0/figures/mount.svg)
+
+| Workers / input | P50 ms | Tx MiB | Rx MiB | Decode MiB | Max abs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2 / shipped | 481.16 | 22.034 | 0.3996 | 0 | 5.8208e-11 |
+| 2 / direct | 283.55 | 0.0036297 | 0.39981 | 33.568 | 5.8208e-11 |
+| 3 / shipped | 610.73 | 22.326 | 0.40278 | 0 | 5.8208e-11 |
+| 3 / direct | 245.43 | 0.0056276 | 0.40323 | 50.352 | 5.8208e-11 |
+| 4 / shipped | 793.62 | 22.571 | 0.40563 | 0 | 5.8208e-11 |
+| 4 / direct | 262.72 | 0.0075035 | 0.4063 | 67.136 | 5.8208e-11 |
+
+With three direct readers the coordinator sent about 5.76 KiB while workers decoded 50.35 MiB. At four readers, decoding rose to 67.14 MiB and time increased. Check concurrent read capacity on shared storage.
+
+Shipped reads partitions on the coordinator. Direct grants a shared root and requires positive worker decoding on every call. Decoded bytes differ from storage reads. Cross-host shared storage is pending.
+
+[Evidence · mount.json](/benchmarks/0.6.0/study/mount.json)
+
+### Local exchanges and broadcast model
+
+Run PageRank once each with two, four and eight partitions. Compare measured logical payload with a model broadcasting every local score to all other peers in every iteration. Size columns are MiB.
+
+[![Local exchanges and broadcast model](/benchmarks/0.6.0/figures/inproc.svg)](/benchmarks/0.6.0/figures/inproc.svg)
+
+| P | Rounds | ms | Payload | Model | Messages | CSR / P |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 12 | 49.999 | 0 | 4.5776 | 0 | 4.3867 |
+| 4 | 12 | 71.364 | 0 | 13.733 | 0 | 2.1933 |
+| 8 | 12 | 70.347 | 0 | 32.043 | 0 | 1.0967 |
+
+Moving from two to eight partitions cut the estimated CSR share by four while adding about 20 ms. Finer partitions reduce the per-partition footprint. Two were quicker on this resident input.
+
+Broadcast model = (P − 1) × nodes × 4 × iterations. CSR / P is an even-split estimate excluding skew, boundary replicas and working memory.
+
+[Evidence · performance.json](/benchmarks/0.6.0/study/performance.json)
+
+### Three-worker numerical checks
+
+Three Flight server instances run on loopback TCP. Columns show maximum absolute errors against a mathematical reference and the local CPU implementation. The last two rows measure degree centrality.
+
+[![Three-worker numerical checks](/benchmarks/0.6.0/figures/flight_errors.svg)](/benchmarks/0.6.0/figures/flight_errors.svg)
+
+| Operator | Flight / f64 | Flight / CPU |
+| --- | ---: | ---: |
+| pagerank | 5.1497e-10 | 6e-10 |
+| ppr | 4.6721e-09 | 5e-09 |
+| eigenvector | 2.3173e-08 | 9e-08 |
+| katz | 7.2175e-09 | 1.4e-08 |
+| hits_hubs | 1.2164e-08 | 5e-08 |
+| hits_auth | 3.8567e-08 | 9e-08 |
+| implicit PPR | 8.3467e-09 | 3e-10 |
+| weighted | 4.3787e-09 | — |
+| unweighted | 1.8709e-09 | — |
+
+HITS authorities differed from double precision by about 3.86e-8 and from CPU by 9e-8. The first measures numerical tolerance. The second measures change when replacing the backend.
+
+PageRank max difference was 0 for GraphAr vs memory and 0 for resumed vs uninterrupted execution.
+
+[Evidence · accuracy.json](/benchmarks/0.6.0/study/accuracy.json)
+
+### Discrete backend parity
+
+Each row uses the relevant validation metric across local CPU, partitioned execution and GraphAr inputs. The chart selects matching counts in the same unit.
+
+[![Discrete backend parity](/benchmarks/0.6.0/figures/backend.svg)](/benchmarks/0.6.0/figures/backend.svg)
+
+| Check | CPU | Flight | GraphAr |
+| --- | ---: | ---: | ---: |
+| BFS matched | 3200 | 3200 | 3200 |
+| SSSP max err | 3.4e-07 | 3.4e-07 | 3.4e-07 |
+| WCC ARI | 1 | 1 | 1 |
+| K-core matched | 3200 | 3200 | 3200 |
+| Triangles | 727 | 727 | — |
+| Triangle rows | 3200 | 3200 | — |
+| Transitivity err | 0 | 0 | — |
+
+Three workers and resident CPU agreed with the same checks for distances, partitions and core numbers. These discrete tasks can retain their correctness tests when partitioned for larger inputs.
+
+LPA label agreement is True. The modularity difference is 0. Distributed MinHash vs CPU edge F1 is 1. See the similarity table for Jaccard and cosine.
+
+[Evidence · accuracy.json](/benchmarks/0.6.0/study/accuracy.json)
+
+## Supplemental working set and input experiments
+
+### Opening a graph and returning results
+
+32,768 nodes with eight distinct successors each. A cycle ensures reachability and extra links favor node zero. Seed 60811. IPC blocks span 4,096 rows. Open time excludes the verification traversal. Operators use open graphs and include result delivery.
+
+[![Opening a graph and returning results](/benchmarks/0.6.0/figures/python.svg)](/benchmarks/0.6.0/figures/python.svg)
+
+BFS and PageRank samples, empirical distribution and time vs error. Thick lines span quartiles. Ticks show medians.
+
+| Task | Path | P50 ms | P95 ms | Max error |
+| --- | --- | ---: | ---: | ---: |
+| IPC | full | 10.2437 | 12.4732 | 0 |
+| IPC | lazy | 3.6284 | 5.0818 | 0 |
+| BFS | Resident CPU | 2.1935 | 7.9185 | 0 |
+| BFS | Lazy IPC · CPU | 5.5499 | 14.4856 | 0 |
+| BFS | GPU · wgpu | 9.4903 | 18.6668 | 0 |
+| BFS | Two local partitions | 25.7790 | 37.1005 | 0 |
+| BFS | python-igraph | 14.8595 | 18.3253 | 0 |
+| PageRank | Resident CPU | 9.0032 | 14.9757 | 3.00e-08 |
+| PageRank | Lazy IPC · CPU | 27.3271 | 38.0035 | 3.00e-08 |
+| PageRank | GPU · wgpu | 16.6285 | 40.5750 | 4.60e-08 |
+| PageRank | Two local partitions | 18.8704 | 29.9656 | 3.00e-08 |
+| PageRank | python-igraph | 91.9743 | 117.1208 | 6.15e-13 |
+
+At 20 ms, 15 CPU, 14 GPU and 10 two-partition PageRank trials finished in time. BFS from 0 matches SciPy hop counts. PageRank reports the maximum L1 error against a double-precision iteration. TG uses damping 0.85, 100 iterations at most and tolerance 1e-7. igraph uses PRPACK. Random order each round, three warmups and 15 timed rounds. P95 is the slowest observation.
+
+[Raw timings · python.json](/benchmarks/0.6.0/python.json)
+
+### When a BFS revisits a block
+
+A 127-edge path spans 16 blocks of 512 rows. Ordered traversal visits eight rows before leaving a block. Revisit cycles over the blocks eight times. The decoded cache starts empty each call. OS pages stay warm.
+
+[![When a BFS revisits a block](/benchmarks/0.6.0/figures/bfs_cache.svg)](/benchmarks/0.6.0/figures/bfs_cache.svg)
+
+Median BFS time. Each panel uses its own scale. Darker cells indicate longer times.
+
+| Case | Strategy | Edges | P50 ms | P95 ms |
+| --- | --- | ---: | ---: | ---: |
+| ordered | ipc_window | 127 | 0.0625 | 0.0843 |
+| ordered | ipc_lru | 127 | 0.0814 | 0.0973 |
+| ordered | ipc_auto | 127 | 0.0408 | 0.0449 |
+| ordered | graphar_window | 127 | 32.4774 | 46.2064 |
+| ordered | graphar_lru | 127 | 42.3818 | 71.3345 |
+| ordered | graphar_auto | 127 | 34.8112 | 54.6885 |
+| revisit | ipc_window | 127 | 0.3439 | 0.4007 |
+| revisit | ipc_lru | 127 | 0.1650 | 0.1901 |
+| revisit | ipc_auto | 127 | 0.1927 | 0.4766 |
+| revisit | graphar_window | 127 | 251.1016 | 315.9854 |
+| revisit | graphar_lru | 127 | 32.0823 | 40.6531 |
+| revisit | graphar_auto | 127 | 55.8896 | 80.9957 |
+
+Switching from a window to LRU on GraphAr revisits gives 251.102 ms → 32.082 ms. For ordered reads the fixed window saved about 10 ms over LRU. Check how often queries revisit a block before choosing a cache.
+
+[Raw timings · bfs_cache.json](/benchmarks/0.6.0/bfs_cache.json)
+
+### Paging PageRank state
+
+All cases read lazy IPC. Run four iterations on 8,193 nodes at damping 0.875. Only the state policy changes. Keep it resident, page the scores, or page both scores and accumulators. Timing includes the output callback copy.
+
+[![Paging PageRank state](/benchmarks/0.6.0/figures/pagerank.svg)](/benchmarks/0.6.0/figures/pagerank.svg)
+
+Samples, interquartile ranges and medians by state residency.
+
+| Case | Strategy | Edges | P50 ms | P95 ms |
+| --- | --- | ---: | ---: | ---: |
+| ordered | resident | 8,192 | 3.0626 | 4.5176 |
+| ordered | paged_scores | 8,192 | 21.5496 | 31.6966 |
+| ordered | paged | 8,192 | 31.9707 | 63.2594 |
+| striped | resident | 8,192 | 1.8986 | 2.2280 |
+| striped | paged_scores | 8,192 | 14.5014 | 20.8003 |
+| striped | paged | 8,192 | 45.3162 | 67.0331 |
+
+On striped destinations, resident to fully paged state gives 1.899 ms → 45.316 ms. All read 68 blocks. Paging only scores held the scattered median near 15 ms, saving roughly 31 ms over paging both vectors.
+
+[Raw timings · pagerank.json](/benchmarks/0.6.0/pagerank.json)
+
+### Edge weights change the MST ranking
+
+Keep the 65,536-node topology fixed and vary the weights. A separate 16,384-node fixture has a known tree. Each round rotates the order of explicitly selected algorithms.
+
+[![Edge weights change the MST ranking](/benchmarks/0.6.0/figures/mst.svg)](/benchmarks/0.6.0/figures/mst.svg)
+
+Paired median times for Kruskal and Borůvka on identical inputs.
+
+| Case | Strategy | Edges | P50 ms | P95 ms |
+| --- | --- | ---: | ---: | ---: |
+| attachment_16384 | resident_kruskal | 81,919 | 7.4463 | 8.6262 |
+| attachment_16384 | resident_boruvka | 81,919 | 18.6113 | 24.3954 |
+| attachment_16384 | ipc_kruskal | 81,919 | 33.8804 | 44.0165 |
+| attachment_16384 | ipc_boruvka | 81,919 | 23.5534 | 29.0743 |
+| random_65536 | resident_kruskal | 2,097,152 | 80.2812 | 114.5330 |
+| random_65536 | resident_boruvka | 2,097,152 | 212.8032 | 304.5779 |
+| random_65536 | ipc_kruskal | 2,097,152 | 99.8992 | 120.1621 |
+| random_65536 | ipc_boruvka | 2,097,152 | 239.9191 | 270.8560 |
+| light_chain_65536 | resident_kruskal | 2,097,152 | 81.7591 | 107.3574 |
+| light_chain_65536 | resident_boruvka | 2,097,152 | 43.3024 | 61.2750 |
+| light_chain_65536 | ipc_kruskal | 2,097,152 | 105.2752 | 132.5325 |
+| light_chain_65536 | ipc_boruvka | 2,097,152 | 45.2066 | 64.1119 |
+
+Resident Kruskal to Borůvka on random weights gives 80.281 ms → 212.803 ms. With a light chain it gives 81.759 ms → 43.302 ms. The weight pattern reverses the order. IPC Kruskal records one full materialization. Borůvka records none.
+
+[Raw timings · mst.json](/benchmarks/0.6.0/mst.json)
+
+### Estimating block probabilities
+
+Fit an SBM on simple undirected graphs. Six vertices form two groups in the small case. The hub graph has 16,384 vertices in eight groups. Timing covers membership binding and analytic MLE, excluding file export.
+
+[![Estimating block probabilities](/benchmarks/0.6.0/figures/sbm.svg)](/benchmarks/0.6.0/figures/sbm.svg)
+
+SBM fitting time. Dots mark medians and ticks mark P95.
+
+| Case | Strategy | Edges | P50 ms | P95 ms |
+| --- | --- | ---: | ---: | ---: |
+| six | resident | 6 | 0.0058 | 0.0069 |
+| six | ipc | 6 | 0.0070 | 0.0085 |
+| six | graphar | 6 | 7.2036 | 11.1440 |
+| hub | resident | 32,752 | 0.7050 | 0.9314 |
+| hub | ipc | 32,752 | 1.4049 | 4.9831 |
+| hub | graphar | 32,752 | 47.4115 | 75.3320 |
+
+On the hub graph, moving from resident to lazy IPC gives 0.705 ms → 1.405 ms. Median time doubled while P95 rose from 0.93 to 4.98 ms. Keeping the graph resident reduces tail latency for repeated fits on fixed groups.
+
+[Raw timings · sbm.json](/benchmarks/0.6.0/sbm.json)
+
+### When bucketing pays off
+
+For 2,048 time-ordered events, select up to four later events in the same group. Compare all pairs with bucketed candidates, including setup and CSR assembly. The edge column counts output edges.
+
+[![When bucketing pays off](/benchmarks/0.6.0/figures/operator_cost.svg)](/benchmarks/0.6.0/figures/operator_cost.svg)
+
+Samples, interquartile ranges and medians with all pairs or bucketed candidates.
+
+| Case | Strategy | Edges | P50 ms | P95 ms |
+| --- | --- | ---: | ---: | ---: |
+| uniform_16 | all_pairs | 8,032 | 75.5197 | 112.9589 |
+| uniform_16 | bucket_by | 8,032 | 7.4541 | 15.7338 |
+| skewed_16 | all_pairs | 8,032 | 84.4269 | 123.4199 |
+| skewed_16 | bucket_by | 8,032 | 93.1767 | 125.8160 |
+| single | all_pairs | 8,182 | 94.6765 | 141.4314 |
+| single | bucket_by | 8,182 | 117.3065 | 141.5739 |
+
+For 16 balanced buckets, all pairs to bucketed gives 75.520 ms → 7.454 ms. A single bucket still leaves most candidates. Inspect the group distribution before indexing. Neighbors and weights are verified row by row.
+
+[Raw timings · operator_cost.json](/benchmarks/0.6.0/operator_cost.json)
+
+## Invalid input and degenerate graphs
+
+NaN and infinite weights, invalid endpoints, an inconsistent final CSR pointer, an invalid neighbor and an invalid BFS source all raised InvalidArgumentError. Explicit GPU SCC raised BackendUnsupportedError.
+
+CPU checks cover every BFS distance from node 0 and the SCC count. Four isolated vertices produced four components. A directed chain and an outward star of 65,536 vertices each produced 65,536 components. Closing the chain into a directed cycle reduced the count to one. These checks are untimed.
+
+[Checks · checks.json](/benchmarks/0.6.0/checks.json)
+
+## Reproduction and limits
+
+Use eight Rayon threads and a BLAS limit of eight for the long study. The supplemental small graph uses one BLAS thread. Run in an isolated directory and verify the manifest and input digests.
+
+Drivers, host load, file caching and CPU frequency affect results. Extra digits aid cross-checks, not precision. The GPU path explicitly requests wgpu. CUDA was not tested. igraph uses different implementations and stopping criteria. Repeat with representative inputs before choosing a path.
+
+[Reproduction and data](/benchmarks/0.6.0/README.md)
+
+## Conclusion
+
+On the 100K graph, resident CPU took less time on PageRank while GPU took less time on SSSP. BFS block reuse and spanning tree edge weights changed the relative performance of the strategies.

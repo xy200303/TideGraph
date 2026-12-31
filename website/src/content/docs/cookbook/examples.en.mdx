@@ -1,0 +1,96 @@
+---
+title: "Six worked examples"
+description: "Answer practical questions with small graphs and check direction, thresholds, partitions and time windows."
+---
+
+Run each example independently in the [TideGraph 0.6.0 environment](/en/overview/quickstart). Check the assertions before substituting your data.
+
+## Logistics · Which route costs less?
+
+A direct trip from warehouse 0 to store 2 costs 9. Going via depot 1 costs 5.
+
+```python
+import tidegraph as tg
+
+g = tg.import_edges([(0, 2, 9.), (0, 1, 2.), (1, 2, 3.)], directed=True)
+assert g.bfs(0, engine="cpu")[2] == 1
+assert g.sssp(0, engine="cpu")[2] == 5
+```
+
+If changing vehicles incurs a fee, include that in the cost model. [Choose a path algorithm](/en/operators/algorithms)
+
+## Network reliability · Which link is a single point of failure?
+
+Three sites form a cycle. Site 3 has only one upstream connection. Find the bridge that needs a backup link.
+
+```python
+import tidegraph as tg
+
+g = tg.import_edges([(0, 1, 1.), (1, 2, 1.), (2, 0, 1.), (2, 3, 1.)],
+                    directed=False)
+assert [sorted(edge) for edge in g.bridges(engine="cpu")] == [[2, 3]]
+```
+
+Adding a link between 0 and 3 gives site 3 another path. [Connectivity and communities](/en/operators/communities)
+
+## Recommendations · Connect similar items
+
+Two products share two of their three distinct tags. Raise the similarity threshold from 0.6 to 0.8 and check which pair survives.
+
+```python
+import tidegraph as tg
+
+f = tg.encode_features_slice(["A", "B", "C"],
+    [["tea", "gift"], ["tea", "gift", "red"], ["milk"]], weighted_idf=False)
+for threshold, expected in [(0.6, True), (0.8, False)]:
+    g = f.build_jaccard(top_k=1, threshold_tau=threshold, engine="cpu")
+    assert g.has_edge(0, 1) == expected
+```
+
+Similarity is 2/3. For empty lists check the threshold first, then the candidate count. [Build from vectors](/en/operators/construction)
+
+## Citations · Does partitioning change the ranking?
+
+Edges point from a paper to a cited work. Check the full vector against a CPU run before trying separate workers.
+
+```python
+import tidegraph as tg
+
+g = tg.import_edges([(0,1,1.), (1,2,1.), (2,0,1.), (2,3,1.)], directed=True)
+cluster = tg.register_inproc_cluster(2, name="partitions", worker_engine="cpu")
+reference = g.pagerank(engine="cpu")
+scores = g.pagerank(engine=cluster.name)
+assert len(reference) == len(scores) == 4
+assert max(abs(a-b) for a, b in zip(reference, scores)) < 1e-5
+print(cluster.world_size, [round(x, 3) for x in scores])
+```
+
+[Connect two workers over Flight](/en/cluster/distributed)
+
+## Transactions · Do equal timestamps count?
+
+```python
+import tidegraph as tg
+
+g = tg.import_temporal_edges([(0, 1, 1., 10), (1, 2, 1., 10)], directed=True)
+for order, expected in [("non_decreasing", [0, 1, 2]), ("strictly_increasing", [0, 1])]:
+    r = g.causal_subgraph([0], order=order, engine="cpu")
+    assert sorted(v.node_id for v in r.nodes) == expected
+```
+
+Both events occur at 10 ms. With a coarse clock, keep ties and check transaction sequence numbers. [Time paths and context retrieval](/en/dynamic/subgraph-rag)
+
+## Collaboration · How often do teams connect?
+
+Two teams of two have four possible cross-team pairs. Find the observed fraction.
+
+```python
+import tidegraph as tg
+
+g = tg.import_edges([(0, 1, 1.), (2, 3, 1.), (1, 2, 1.)], directed=False)
+fit = g.sbm_fit([0, 0, 1, 1], group_count=2, method="analytic_mle", engine="cpu")
+cross = next(p for p in fit.pairs if p.left != p.right)
+assert cross.observed_edges == 1 and cross.probability == 0.25
+```
+
+Each pair counts once. Retain event counts separately if the question concerns interaction frequency. [Understand the SBM denominator](/en/operators/statistics)

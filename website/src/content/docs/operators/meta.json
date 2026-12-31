@@ -1,11 +1,13 @@
 {
-  "title": "3. 相似构图与经典算子",
-  "defaultOpen": true,
+  "title": "构图与计算",
+  "defaultOpen": false,
   "collapsible": true,
   "pages": [
     "construction",
     "algorithms",
     "communities",
-    "ergm"
+    "statistics",
+    "ergm",
+    "learning"
   ]
 }

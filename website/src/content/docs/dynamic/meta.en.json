@@ -1,6 +1,6 @@
 {
-  "title": "5. Dynamic Graphs, RAG & Visuals",
-  "defaultOpen": true,
+  "title": "Updates and retrieval",
+  "defaultOpen": false,
   "collapsible": true,
   "pages": [
     "dynamic-and-rag",
