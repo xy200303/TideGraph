@@ -1,6 +1,6 @@
 {
   "title": "Import and storage",
-  "defaultOpen": false,
+  "defaultOpen": true,
   "collapsible": true,
   "pages": [
     "loading-graphs",

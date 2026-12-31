@@ -1,6 +1,6 @@
 {
   "title": "Devices and distributed execution",
-  "defaultOpen": false,
+  "defaultOpen": true,
   "collapsible": true,
   "pages": [
     "gpu-acceleration",

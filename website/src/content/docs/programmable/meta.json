@@ -1,6 +1,6 @@
 {
   "title": "自定义计算",
-  "defaultOpen": false,
+  "defaultOpen": true,
   "collapsible": true,
   "pages": [
     "programmable",

@@ -1,0 +1,99 @@
+---
+title: "合著网络的多跳覆盖率"
+description: "从 Stanford SNAP 下载 ca-GrQc，清洗重复方向和自环，用 WCC 与 BFS 估计三跳推荐的覆盖范围。"
+---
+
+为一位作者推荐三跳以内的潜在合作者，候选池会有多大？从这张图里直接合作者最多的作者出发，三跳内共有 **1,078 人**。扣除本人和已有的 81 位直接合作者，剩下 996 人可以进入下一轮筛选。
+
+![广度优先搜索每一跳首次到达的作者数。第四跳新增 1,323 人，随后逐层减少。](/assets/cookbook/coauthors.png)
+
+[查看原图](/assets/cookbook/coauthors.png) · <a href="/assets/cookbook/coauthors.py" download>下载 coauthors.py</a>
+
+柱高表示**第一次**在这一跳遇到的人数。第四跳单独增加的 1,323 人已经超过前三跳的累计人数。若后续要为每个人计算相似度，扩大到四跳前要先看这一层的增量。
+
+## 读懂原始边表
+
+[Stanford SNAP 的 ca-GrQc](https://snap.stanford.edu/data/ca-GrQc.html) 来自 1993 年 1 月至 2003 年 4 月的 arXiv 广义相对论与量子宇宙学论文。两位作者合写过论文就有一条无向边。多人合著会产生多对连边。
+
+解压 [原始文件](https://snap.stanford.edu/data/ca-GrQc.txt.gz) 并跳过注释后，前四行如下。两列都是作者编号，文件没有姓名和权重。
+
+```text
+3466  937
+3466  5233
+3466  8579
+3466  10310
+```
+
+先收集所有作者，再移除 12 条自环。对每一对编号取小号在前，合并两个方向。这样 28,980 行记录变成 14,484 对不同作者，向 TG 传入每对一次。SNAP 统计的 14,496 条边包含自环。
+
+## 运行覆盖率分析
+
+在 Python 3.11 中执行 `python -m pip install tidegraph==0.6.0 matplotlib==3.10.8`。将代码保存为 `coauthors.py`，在空目录运行 `python coauthors.py`。首次运行会下载约 107 KiB 并核对摘要。离线运行可先把原始压缩包放在当前目录。程序写出 `coauthors.png`。
+
+```python title="coauthors.py"
+from collections import Counter
+from gzip import open as gzopen
+from hashlib import sha256
+from pathlib import Path
+from urllib.request import urlretrieve
+import matplotlib.pyplot as plt
+import tidegraph as tg
+
+path = Path("ca-GrQc.txt.gz")
+if not path.exists():
+    urlretrieve("https://snap.stanford.edu/data/ca-GrQc.txt.gz", path)
+digest = "a254442cdf5d684712578b630c2e0d7543518ab154ef2341cabb607572ce7230"
+if sha256(path.read_bytes()).hexdigest() != digest:
+    raise ValueError("Check the ca-GrQc archive before continuing")
+
+with gzopen(path, "rt") as f:
+    rows = [tuple(map(int, line.split())) for line in f if not line.startswith("#")]
+authors = sorted({v for pair in rows for v in pair})
+ids = {author: i for i, author in enumerate(authors)}
+pairs = sorted({(min(u, v), max(u, v)) for u, v in rows if u != v})
+edges = [(ids[u], ids[v], 1.0) for u, v in pairs]
+g = tg.import_edges(edges, directed=False, num_nodes=len(authors))
+print(len(rows), g.num_nodes, g.logical_num_edges, g.num_edges)
+
+labels = g.wcc(engine="cpu")
+sizes = Counter(labels)
+degrees = g.degrees()
+s = degrees.index(max(degrees))
+dist = g.bfs(s, engine="cpu")
+layers = Counter(d for d in dist if d < g.num_nodes)
+size = sizes[labels[s]]
+assert sum(layers.values()) == size
+print(len(sizes), authors[s], degrees[s], size)
+for k in (1, 3, 5, 10):
+    n = sum(layers[d] for d in range(k + 1))
+    print(f"{k:2} {n:4} {n / g.num_nodes:6.1%} {n / size:6.1%}")
+
+fig, ax = plt.subplots(figsize=(8, 4), layout="constrained")
+hops = range(max(layers) + 1)
+bars = ax.bar(hops, [layers[k] for k in hops], color="#285b84")
+bars[4].set_color("#b44724")
+ax.bar_label(bars, padding=4)
+ax.set(xticks=hops, xlabel="Hops", ylabel="New authors")
+ax.margins(y=0.15)
+ax.spines[["top", "right"]].set_visible(False)
+fig.savefig("coauthors.png", dpi=160)
+```
+
+```text title="stdout"
+28980 5242 14484 28968
+355 21012 81 4158
+ 1   82   1.6%   2.0%
+ 3 1078  20.6%  25.9%
+ 5 3576  68.2%  86.0%
+10 4158  79.3% 100.0%
+```
+
+第一行依次是原始行数、作者数、合著关系数和存储的邻接条目数。第二行是连通分量数、起点的原始编号、直接合作者数和起点所在分量的人数。后面四行给出跳数、累计人数、全图覆盖率和分量内覆盖率，都包含起点。
+
+## 为什么覆盖率停在 79.3%
+
+起点 21012 所在的分量只有 4,158 人，其余 1,084 人与它之间没有路径。即使跳数增加到 10，也只能覆盖全部作者的 79.3%。若要触达更多人，需要在其他分量增加起点。
+
+TG 0.6.0 的 CPU BFS 将不可达距离记作 `4294967295`。一张有 `n` 个点的图中，有限最短跳数至多为 `n - 1`。因此代码先保留 `d < g.num_nodes` 的结果，再用 WCC 的分量大小交叉验证。这里把所有边放入内存，换成更大文件时可先按批清洗，再用[按需导入](/storage/out-of-core)。
+
+[同一数据集的跨库评测](/evaluation/benchmarks) · [回到应用案例](/cookbook/examples)

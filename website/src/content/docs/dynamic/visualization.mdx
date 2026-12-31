@@ -1,7 +1,47 @@
 ---
-title: "导出交互式网络图"
+title: "绘制对照图与交互网络"
 description: "将坐标和节点得分交给浏览器，检查图中的重要连接。"
 ---
+
+## 补一条边，谁的排名会变？
+
+左图有三角形 0、1、2 和末端节点 3。右图增加了 0 与 3 的连边。两幅图保持坐标和缩放比例一致，圆面积表示 PageRank，红线表示一旦断开就会让网络分裂的桥。
+
+![左右两幅图中节点保持原位。补上 0 与 3 的连边后，原先的红色桥边消失，节点 0 和 2 大小相同。](/assets/cookbook/bridge.png)
+
+[查看原图](/assets/cookbook/bridge.png) · <a href="/assets/cookbook/bridge.py" download>下载 bridge.py</a>
+
+在[快速开始](/overview/quickstart)的环境中运行 `python -m pip install matplotlib==3.10.8`。将下方程序保存为 `bridge.py`，用 `python bridge.py` 生成 `bridge.png`。
+
+```python title="bridge.py"
+import matplotlib.pyplot as plt
+import tidegraph as tg
+
+edges = [(0, 1, 1.), (1, 2, 1.), (2, 0, 1.), (2, 3, 1.)]
+x, y = [0, 0, 1, 2], [1, -1, 0, 0]
+fig, axes = plt.subplots(1, 2, figsize=(9, 4), layout="constrained")
+for ax, title, extra in zip(axes, ["Original", "Add 0-3"], [[], [(0, 3, 1.)]]):
+    g = tg.import_edges(edges + extra, directed=False)
+    scores = g.pagerank(engine="cpu")
+    bridges = {tuple(sorted(e)) for e in g.bridges(engine="cpu")}
+    print(title, sorted(bridges), [round(v, 4) for v in scores])
+    for u, v, _ in edges + extra:
+        color = "#b44724" if (u, v) in bridges else "#8499aa"
+        ax.plot([x[u], x[v]], [y[u], y[v]], color=color, lw=3)
+    for i, score in enumerate(scores):
+        ax.scatter(x[i], y[i], s=3600 * score, c="#17476d", zorder=3)
+        ax.text(x[i], y[i], str(i), color="white", ha="center", va="center")
+    ax.set(xlim=(-0.4, 2.4), ylim=(-1.4, 1.4), title=title)
+    ax.set_axis_off()
+fig.savefig("bridge.png", dpi=160)
+```
+
+```text title="stdout"
+Original [(2, 3)] [0.2459, 0.2459, 0.3667, 0.1414]
+Add 0-3 [] [0.2952, 0.2048, 0.2952, 0.2048]
+```
+
+两行依次列出方案、桥边和按节点 ID 排列的得分。补边后 2 与 3 仍然相连，红色标记消失是因为多了一条绕行路线。节点 3 的得分从 0.1414 升到 0.2048，节点 2 也从独占第一变为和 0 并列。
 
 ## 先给节点打分，再布局
 
@@ -18,9 +58,18 @@ scores = g.pagerank(engine="cpu")
 assert scores.index(max(scores)) == 2
 g.export_html("graph.html", coords=coords, node_scores=scores, open_browser=False)
 assert Path("graph.html").stat().st_size > 0
+print("graph.html", len(coords[0]), [round(x, 4) for x in scores])
+```
+
+```text title="stdout"
+graph.html 4 [0.2459, 0.2459, 0.3667, 0.1414]
 ```
 
 打开 `graph.html`。节点 2 把三角形和末端的节点 3 连接起来。坐标描述布局位置，得分来自拓扑计算。比较不同指标时复用坐标，让节点保持在相同位置。
+
+`coords` 由两列构成，`coords[0][i]` 和 `coords[1][i]` 是节点 `i` 的横纵坐标，`scores[i]` 是同一节点的得分。`open_browser=False` 只写文件。打开 HTML 时浏览器需支持 WebGL2，并能从 `esm.sh` 加载渲染库。离线分享可用上面的 PNG。
+
+想在真实网络上操作，可以从[空手道俱乐部案例](/cookbook/karate)生成 `karate.html`。
 
 ## 大图先选范围
 

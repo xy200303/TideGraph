@@ -1,6 +1,6 @@
 {
   "title": "Custom computation",
-  "defaultOpen": false,
+  "defaultOpen": true,
   "collapsible": true,
   "pages": [
     "programmable",

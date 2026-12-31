@@ -1,8 +1,11 @@
 {
   "title": "Examples",
-  "defaultOpen": false,
+  "defaultOpen": true,
   "collapsible": true,
   "pages": [
-    "examples"
+    "examples",
+    "karate",
+    "characters",
+    "coauthors"
   ]
 }

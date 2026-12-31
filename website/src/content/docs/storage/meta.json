@@ -1,6 +1,6 @@
 {
   "title": "导入与存储",
-  "defaultOpen": false,
+  "defaultOpen": true,
   "collapsible": true,
   "pages": [
     "loading-graphs",

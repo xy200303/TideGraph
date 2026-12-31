@@ -17,15 +17,23 @@ TARGET = Path(os.getenv("CARGO_TARGET_DIR", ROOT / "target")).resolve() / "debug
 def examples():
     # English and Chinese share source. Only identical snippets can share a run.
     blocks = {}
+    expected = {}
     for path in sorted(DOCS.glob("*/*.mdx")):
         code = re.findall(
-            r"^```(\S+)[^\n]*\n(.*?)^```\s*$",
+            r"^```(\S+)([^\n]*)\n(.*?)^```[ \t]*$",
             path.read_text(encoding="utf8"),
             re.M | re.S,
         )
-        for i, (lang, src) in enumerate(code, 1):
-            if lang != "text":
-                blocks.setdefault((lang, src.strip()), []).append(f"{path.stem}/{i}")
+        previous = None
+        for i, (lang, options, src) in enumerate(code, 1):
+            if lang == "text":
+                if options.strip() == 'title="stdout"':
+                    assert previous is not None, f"Unpaired stdout in {path}"
+                    expected[previous] = src.rstrip()
+                previous = None
+                continue
+            previous = f"{path.stem}/{i}"
+            blocks.setdefault((lang, src.strip()), []).append(previous)
     tabs = (SITE / "src/components/Examples.tsx").read_text(encoding="utf8")
     home = re.findall(r"lang: '(\w+)',\s*code: `([^`]*)`", tabs)
     assert len(home) == 4
@@ -33,7 +41,7 @@ def examples():
         blocks.setdefault((lang, src.replace("\\\\", "\\").strip()), []).append(
             "home/" + lang
         )
-    return blocks
+    return blocks, expected
 
 
 def run(lang, src, tmp):
@@ -121,14 +129,23 @@ def run(lang, src, tmp):
 def main():
     failures = []
     count = total = 0
-    for (lang, src), names in examples().items():
-        if sys.argv[1:] and not any(arg in (lang, *names) for arg in sys.argv[1:]):
+    blocks, expected = examples()
+    for (lang, src), names in blocks.items():
+        pages = {name.split("/")[0] for name in names}
+        if sys.argv[1:] and not any(
+            arg in (lang, *names, *pages) for arg in sys.argv[1:]
+        ):
             continue
         count += 1
         total += len(names)
         try:
             with TemporaryDirectory() as folder:
                 result = run(lang, src, Path(folder))
+                for name in names:
+                    if name in expected:
+                        assert result.rstrip() == expected[name], (
+                            f"{name} expected {expected[name]!r}, got {result.rstrip()!r}"
+                        )
                 if "home/" + lang in names:
                     assert "0.30785" in result, result
                 print(

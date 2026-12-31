@@ -1,6 +1,6 @@
 {
   "title": "API reference",
-  "defaultOpen": false,
+  "defaultOpen": true,
   "collapsible": true,
   "pages": [
     "python",

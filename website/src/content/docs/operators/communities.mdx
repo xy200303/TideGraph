@@ -15,10 +15,19 @@ g = tg.import_edges(edges, directed=True)
 assert len(set(g.wcc(engine="cpu"))) == 1
 labels = g.scc(engine="cpu")
 assert labels[0] == labels[1] == labels[2] != labels[3]
-print(labels)
+groups = {}
+for node, label in enumerate(labels):
+    groups.setdefault(label, []).append(node)
+print(sorted(groups.values()))
+```
+
+```text title="stdout"
+[[0, 1, 2], [3]]
 ```
 
 组件的标签只是编号。核对不同计算结果时，应比较哪些节点被放在一起。
+
+[合著网络实战](/cookbook/coauthors)把分量大小用作覆盖率的分母。[空手道俱乐部实战](/cookbook/karate)展示桥边消失后为什么仍有割点。
 
 ## 找到关键连接
 

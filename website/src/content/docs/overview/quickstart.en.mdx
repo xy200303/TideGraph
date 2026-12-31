@@ -20,7 +20,6 @@ Four stations have four one-way links. Each tuple contains a source, destination
 ```python
 import tidegraph as tg
 
-print(tg.__file__)
 g = tg.import_edges([
     (0, 1, 1.0), (1, 2, 1.0),
     (0, 2, 8.0), (2, 3, 1.0),
@@ -28,9 +27,15 @@ g = tg.import_edges([
 
 hops = g.bfs(0, engine="cpu")
 cost = g.sssp(0, engine="cpu")
-print(hops, cost)
+print("hops", hops)
+print("cost", cost)
 assert hops == [0, 1, 1, 2]
 assert cost == [0.0, 1.0, 2.0, 3.0]
+```
+
+```text title="stdout"
+hops [0, 1, 1, 2]
+cost [0.0, 1.0, 2.0, 3.0]
 ```
 
 | Destination | Fewest legs | Lowest fare | Reason |
@@ -43,6 +48,8 @@ assert cost == [0.0, 1.0, 2.0, 3.0]
 `hops[2]` gives the distance to vertex 2. Array positions are vertex IDs. To recover an itinerary you also need the path itself.
 
 ## Next steps
+
+- [Analyze a public dataset](/en/cookbook/examples) to explore resilience, character rankings or coauthor recommendations.
 
 - [Switch to CSV](/en/storage/loading-graphs) and verify columns, direction and weights against these results.
 - [Run two local workers](/en/cluster/distributed) and compare PageRank scores.

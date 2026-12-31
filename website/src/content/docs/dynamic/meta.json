@@ -1,6 +1,6 @@
 {
   "title": "动态图与检索",
-  "defaultOpen": false,
+  "defaultOpen": true,
   "collapsible": true,
   "pages": [
     "dynamic-and-rag",

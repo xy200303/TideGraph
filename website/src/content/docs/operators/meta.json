@@ -1,6 +1,6 @@
 {
   "title": "构图与计算",
-  "defaultOpen": false,
+  "defaultOpen": true,
   "collapsible": true,
   "pages": [
     "construction",

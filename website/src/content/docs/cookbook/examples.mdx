@@ -1,9 +1,19 @@
 ---
-title: "六个应用案例"
-description: "从真实开发问题出发，用小数据检查方向、阈值、分区和时间约束。"
+title: "小例子与公开数据实战"
+description: "用六个小例子核对输入和输出，再用三个公开数据集分析真实网络。"
 ---
 
 每段都可在[0.6.0 环境](/overview/quickstart)独立运行。先对照断言理解结果，再替换自己的数据。
+
+## 用公开数据做一次完整分析
+
+| 要解决的问题 | 输入数据 | 运行后可以核对什么 |
+|---|---|---|
+| [补一条边就能消除单点故障吗？](/cookbook/karate) | 空手道俱乐部，34 名成员 | 两次补边前后的桥和割点、交互网络图 |
+| [重复共现会改变人物排名吗？](/cookbook/characters) | 《悲惨世界》，77 个人物 | 等权和加权 PageRank 并排图、人物得分 |
+| [三跳能推荐多少位新合作者？](/cookbook/coauthors) | 论文合著，5,242 位作者 | 原始 ID 映射、每跳新增人数、两种覆盖率 |
+
+每个案例都有完整程序和图表。想先了解某个 API，可以直接在下面选一个小例子。
 
 ## 物流线路 · 哪条路最便宜
 
@@ -13,8 +23,14 @@ description: "从真实开发问题出发，用小数据检查方向、阈值、
 import tidegraph as tg
 
 g = tg.import_edges([(0, 2, 9.), (0, 1, 2.), (1, 2, 3.)], directed=True)
-assert g.bfs(0, engine="cpu")[2] == 1
-assert g.sssp(0, engine="cpu")[2] == 5
+hops = g.bfs(0, engine="cpu")
+cost = g.sssp(0, engine="cpu")
+print(hops, cost)
+assert (hops[2], cost[2]) == (1, 5)
+```
+
+```text title="stdout"
+[0, 1, 1] [0.0, 2.0, 5.0]
 ```
 
 一次换乘也会产生固定开销时，应先把它计入成本。[选择路径算法](/operators/algorithms)
@@ -28,7 +44,13 @@ import tidegraph as tg
 
 g = tg.import_edges([(0, 1, 1.), (1, 2, 1.), (2, 0, 1.), (2, 3, 1.)],
                     directed=False)
-assert [sorted(edge) for edge in g.bridges(engine="cpu")] == [[2, 3]]
+links = [sorted(edge) for edge in g.bridges(engine="cpu")]
+print(links)
+assert links == [[2, 3]]
+```
+
+```text title="stdout"
+[[2, 3]]
 ```
 
 增加 0 和 3 的连线就能为站点 3 提供第二条路径。[连通性与社区](/operators/communities)
@@ -44,7 +66,13 @@ f = tg.encode_features_slice(["A", "B", "C"],
     [["tea", "gift"], ["tea", "gift", "red"], ["milk"]], weighted_idf=False)
 for threshold, expected in [(0.6, True), (0.8, False)]:
     g = f.build_jaccard(top_k=1, threshold_tau=threshold, engine="cpu")
+    print(threshold, g.has_edge(0, 1))
     assert g.has_edge(0, 1) == expected
+```
+
+```text title="stdout"
+0.6 True
+0.8 False
 ```
 
 相似度为 2/3。若推荐列表经常为空，先看阈值，再看每行候选数。[用向量建图](/operators/construction)
@@ -65,6 +93,12 @@ assert max(abs(a-b) for a, b in zip(reference, scores)) < 1e-5
 print(cluster.world_size, [round(x, 3) for x in scores])
 ```
 
+```text title="stdout"
+2 [0.214, 0.265, 0.308, 0.214]
+```
+
+第一列表示本机分区数，数组按节点编号 0 到 3 排列。节点 2 得分最高。断言检查完整精度的结果，打印时才保留三位小数。两个分区运行在同一进程中。
+
 [通过 Flight 连接两个 Worker](/cluster/distributed)
 
 ## 交易追踪 · 同一毫秒算不算后续交易
@@ -75,7 +109,14 @@ import tidegraph as tg
 g = tg.import_temporal_edges([(0, 1, 1., 10), (1, 2, 1., 10)], directed=True)
 for order, expected in [("non_decreasing", [0, 1, 2]), ("strictly_increasing", [0, 1])]:
     r = g.causal_subgraph([0], order=order, engine="cpu")
-    assert sorted(v.node_id for v in r.nodes) == expected
+    nodes = sorted(v.node_id for v in r.nodes)
+    print(order, nodes)
+    assert nodes == expected
+```
+
+```text title="stdout"
+non_decreasing [0, 1, 2]
+strictly_increasing [0, 1]
 ```
 
 两笔交易都在第 10 毫秒。若时钟精度不足，可先保留同时发生的候选，再回查流水号。[时间路径和上下文检索](/dynamic/subgraph-rag)
@@ -90,7 +131,12 @@ import tidegraph as tg
 g = tg.import_edges([(0, 1, 1.), (2, 3, 1.), (1, 2, 1.)], directed=False)
 fit = g.sbm_fit([0, 0, 1, 1], group_count=2, method="analytic_mle", engine="cpu")
 cross = next(p for p in fit.pairs if p.left != p.right)
+print(cross.observed_edges, cross.probability)
 assert cross.observed_edges == 1 and cross.probability == 0.25
+```
+
+```text title="stdout"
+1 0.25
 ```
 
 每对成员只计一次有无协作。若想衡量交流次数，还要保留原始事件频次。[理解 SBM 分母](/operators/statistics)

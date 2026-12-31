@@ -1,7 +1,47 @@
 ---
-title: "Export an interactive network"
+title: "Compare graphs and export an interactive view"
 description: "Inspect important connections in a browser using coordinates and vertex scores."
 ---
+
+## Whose rank changes when a link is added?
+
+The left panel shows a triangle and a leaf. The right adds a link from 0 to 3. Coordinates and scales stay fixed. Node area represents PageRank. A red line marks a bridge whose removal disconnects the graph.
+
+![Fixed node positions before and after adding link 0 to 3. The bridge disappears and nodes 0 and 2 have equal area.](/assets/cookbook/bridge.png)
+
+[Full-size chart](/assets/cookbook/bridge.png) · <a href="/assets/cookbook/bridge.py" download>Download bridge.py</a>
+
+In the [quickstart environment](/en/overview/quickstart) run `python -m pip install matplotlib==3.10.8`. Save the program as `bridge.py` and run `python bridge.py` to create `bridge.png`.
+
+```python title="bridge.py"
+import matplotlib.pyplot as plt
+import tidegraph as tg
+
+edges = [(0, 1, 1.), (1, 2, 1.), (2, 0, 1.), (2, 3, 1.)]
+x, y = [0, 0, 1, 2], [1, -1, 0, 0]
+fig, axes = plt.subplots(1, 2, figsize=(9, 4), layout="constrained")
+for ax, title, extra in zip(axes, ["Original", "Add 0-3"], [[], [(0, 3, 1.)]]):
+    g = tg.import_edges(edges + extra, directed=False)
+    scores = g.pagerank(engine="cpu")
+    bridges = {tuple(sorted(e)) for e in g.bridges(engine="cpu")}
+    print(title, sorted(bridges), [round(v, 4) for v in scores])
+    for u, v, _ in edges + extra:
+        color = "#b44724" if (u, v) in bridges else "#8499aa"
+        ax.plot([x[u], x[v]], [y[u], y[v]], color=color, lw=3)
+    for i, score in enumerate(scores):
+        ax.scatter(x[i], y[i], s=3600 * score, c="#17476d", zorder=3)
+        ax.text(x[i], y[i], str(i), color="white", ha="center", va="center")
+    ax.set(xlim=(-0.4, 2.4), ylim=(-1.4, 1.4), title=title)
+    ax.set_axis_off()
+fig.savefig("bridge.png", dpi=160)
+```
+
+```text title="stdout"
+Original [(2, 3)] [0.2459, 0.2459, 0.3667, 0.1414]
+Add 0-3 [] [0.2952, 0.2048, 0.2952, 0.2048]
+```
+
+Each line gives the scenario, bridges and scores in vertex order. Edge 2–3 still exists. Its red highlight disappears because there is a detour. Vertex 3 rises from 0.1414 to 0.2048, while 2 shares the lead with 0.
 
 ## Score vertices and lay them out
 
@@ -18,9 +58,18 @@ scores = g.pagerank(engine="cpu")
 assert scores.index(max(scores)) == 2
 g.export_html("graph.html", coords=coords, node_scores=scores, open_browser=False)
 assert Path("graph.html").stat().st_size > 0
+print("graph.html", len(coords[0]), [round(x, 4) for x in scores])
+```
+
+```text title="stdout"
+graph.html 4 [0.2459, 0.2459, 0.3667, 0.1414]
 ```
 
 Open `graph.html`. Vertex 2 connects the triangle to leaf 3. Coordinates determine positions while the scores come from topology. Reuse coordinates when comparing metrics so vertices stay in place.
+
+The two arrays `coords[0]` and `coords[1]` hold x and y positions. Their entry `i` belongs to the same vertex as `scores[i]`. With `open_browser=False` the program only writes the file. Viewing the HTML requires WebGL2 and access to `esm.sh` for the renderer. Share the PNG for offline viewing.
+
+Try the [karate club example](/en/cookbook/karate) to generate `karate.html` from a real network.
 
 ## Pick a manageable view
 

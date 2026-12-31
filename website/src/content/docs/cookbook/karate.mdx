@@ -1,0 +1,81 @@
+---
+title: "空手道俱乐部的单点故障"
+description: "用 34 名成员和 78 条联系做两次补边实验，找出网络里无法替代的边和节点。"
+---
+
+成员 11 只有一个联系人。给他加一条备用联系后，所有人都至少有两条边。此时如果成员 0 退出，其他人还能互相联系吗？
+
+![俱乐部原始网络。橙色为 0 与 11 之间的桥，绿色五人组只通过 0 连到其他成员。](/assets/cookbook/karate.png)
+
+[查看原图](/assets/cookbook/karate.png) · <a href="/assets/cookbook/karate.py" download>下载 karate.py</a>
+
+从右侧的绿色五人组看起。成员 4、5、6、10、16 之间有多条路径，但只通过成员 0 联系外界。这正是需要把**断一条边**与**失去一个人**分开检查的原因。
+
+## 数据和两个假设
+
+[Zachary 空手道俱乐部网络](https://networkx.org/documentation/stable/reference/generated/networkx.generators.social.karate_club_graph.html)随 NetworkX 提供。用原始编号 0 到 33，每条无向边只传一次。原权重表示成员互动的场景数，这里只关心是否相连，统一设为 1。
+
+| 实验 | 在上一轮基础上增加的边 | 检查目标 |
+|---|---|---|
+| 0 | 无 | 找到断开后会增加分量数的边和点 |
+| 1 | 11 与 33 | 给成员 11 增加第二条路径 |
+| 2 | 5 与 33 | 给绿色五人组增加独立出口 |
+
+两条新增边都是模拟方案。图中只画原始关系。
+
+## 运行并核对输出
+
+在 Python 3.11 环境执行 `python -m pip install tidegraph==0.6.0 networkx==3.6.1 matplotlib==3.10.8`。将下面的程序保存到空目录，用 `python karate.py` 运行。无需下载额外数据。
+
+```python title="karate.py"
+import matplotlib.pyplot as plt
+import networkx as nx
+import tidegraph as tg
+
+club = nx.karate_club_graph()
+edges = [(u, v, 1.0) for u, v in club.edges]
+original = tg.import_edges(edges, directed=False)
+print(original.num_nodes, original.logical_num_edges, original.num_edges)
+
+links = [(11, 33, 1.0), (5, 33, 1.0)]
+for k in range(3):
+    g = tg.import_edges(edges + links[:k], directed=False)
+    bridges = sorted(tuple(sorted(e)) for e in g.bridges(engine="cpu"))
+    cuts = sorted(g.articulation_points(engine="cpu"))
+    print(k, bridges, cuts)
+
+pos = nx.spring_layout(club, seed=30, weight=None, iterations=150)
+pos[11] = (pos[16][0], pos[0][1] - 0.12)  # Keep link 0-11 clear of node 12.
+fig, ax = plt.subplots(figsize=(9, 5.8))
+nx.draw_networkx_edges(club, pos, ax=ax, edge_color="#adbfcc")
+nx.draw_networkx_edges(club, pos, ax=ax, edgelist=[(0, 11)],
+                       width=3, edge_color="#b44724")
+for group, color in [([0, 11], "#b44724"), ([4, 5, 6, 10, 16], "#116c65"),
+                     (list(set(club) - {0, 11, 4, 5, 6, 10, 16}), "#204c79")]:
+    nx.draw_networkx_nodes(club, pos, ax=ax, nodelist=group,
+                           node_color=color, node_size=328)
+nx.draw_networkx_labels(club, pos, ax=ax, font_size=9, font_color="white")
+ax.set_axis_off()
+fig.savefig("karate.png", dpi=160, bbox_inches="tight")
+original.export_html("karate.html", node_scores=original.pagerank(engine="cpu"),
+                     open_browser=False)
+```
+
+```text title="stdout"
+34 78 156
+0 [(0, 11)] [0]
+1 [] [0]
+2 [] []
+```
+
+首行依次是节点数、无向关系数和邻接条目数。每条无向关系都在两个端点各记一次，因此 78 条关系对应 156 个条目。后面三行依次给出实验号、桥边列表和割点列表。
+
+## 为什么一次补边还不够
+
+1. 初始的 `[(0, 11)]` 表示只要切断这条边，11 就会落单。
+2. 增加 11 与 33 的联系后，桥边列表变空。成员 0 仍是割点，移除他会让绿色五人组与其余 28 人分开。
+3. 再连通 5 和 33，割点列表也变空。若目标是抵御任意单个节点退出，第二步才满足要求。
+
+程序生成 `karate.png` 和 `karate.html`。前者对应上方的图，后者用原图的 PageRank 得分生成[交互视图](/dynamic/visualization)。排名高低与是否为割点是两个问题，换成自己的数据时要分别计算。
+
+[继续用合著网络检查可达范围](/cookbook/coauthors) · [桥和割点的定义](/operators/communities)

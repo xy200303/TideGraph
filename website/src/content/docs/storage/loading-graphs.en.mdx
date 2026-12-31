@@ -18,6 +18,16 @@ description: "Verify direction, weights, vertex IDs and three loading modes with
 
 This script creates a temporary file. Replace its path and column names for your own data, keeping the direction and output checks.
 
+The four one-way links in `routes.csv` have three fields, the source, destination and fare.
+
+```text title="routes.csv"
+src,dst,cost
+0,1,1
+1,2,1
+0,2,8
+2,3,1
+```
+
 ```python
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -34,6 +44,14 @@ with TemporaryDirectory() as folder:
         del g
 ```
 
+On a host with room for this file the four columns show requested mode, vertices, adjacency entries and whether the graph uses on-demand disk reads. With less memory the last field in the first line can be `True`.
+
+```text
+auto 4 4 False
+full 4 4 False
+lazy 4 4 True
+```
+
 `full` requires a resident graph. `lazy` reads blocks on demand. `auto` lets the loader decide from the input and available resources. A first CSV import may still scan the entire file to build an index. Inspect `is_disk_scanned` to see the resulting layout.
 
 ## Direction and edge counts
@@ -48,6 +66,12 @@ assert g.has_edge(1, 0)
 assert (g.num_nodes, g.logical_num_edges, g.num_edges) == (3, 1, 2)
 print(g.neighbors(2))
 ```
+
+```text title="stdout"
+([], [])
+```
+
+The first list holds neighbor IDs and the second holds their weights. Two empty lists mean vertex 2 exists and has no neighbors.
 
 One undirected non-loop edge contributes two adjacency entries. Use `logical_num_edges` to count relationships and `num_edges` for stored entries. Preserve isolated vertices through a node table or explicit count. Map external names to IDs independently of CSV row numbers.
 
@@ -67,8 +91,14 @@ with TemporaryDirectory() as folder:
     path = str(Path(folder) / "chain.ipc")
     g.export_ipc(path)
     again = tg.import_ipc(path, mode="lazy")
-    assert again.bfs(0, engine="cpu") == [0, 1, 2]
+    hops = again.bfs(0, engine="cpu")
+    print(hops)
+    assert hops == [0, 1, 2]
     del again
+```
+
+```text title="stdout"
+[0, 1, 2]
 ```
 
 [Read from SQL](/en/storage/postgresql) · [Large graphs](/en/storage/out-of-core) · [Choose a format](/en/overview/tech-stack)

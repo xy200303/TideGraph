@@ -20,7 +20,6 @@ description: "在本机运行四条边的例子，读懂最少跳数、最小代
 ```python
 import tidegraph as tg
 
-print(tg.__file__)
 g = tg.import_edges([
     (0, 1, 1.0), (1, 2, 1.0),
     (0, 2, 8.0), (2, 3, 1.0),
@@ -28,9 +27,15 @@ g = tg.import_edges([
 
 hops = g.bfs(0, engine="cpu")
 cost = g.sssp(0, engine="cpu")
-print(hops, cost)
+print("hops", hops)
+print("cost", cost)
 assert hops == [0, 1, 1, 2]
 assert cost == [0.0, 1.0, 2.0, 3.0]
+```
+
+```text title="stdout"
+hops [0, 1, 1, 2]
+cost [0.0, 1.0, 2.0, 3.0]
 ```
 
 | 终点 | 最少走几段 | 最低费用 | 为什么 |
@@ -43,6 +48,8 @@ assert cost == [0.0, 1.0, 2.0, 3.0]
 `hops[2]` 表示从起点到节点 2 的跳数。返回数组按节点编号排列，想取实际路线还要查询路径信息。
 
 ## 接下来做什么
+
+- [用公开数据做分析](/cookbook/examples)，从网络可靠性、人物排名和合著推荐中选一个实战。
 
 - [改用 CSV](/storage/loading-graphs)，用同一组结果检查列名、方向和权重。
 - [本机运行两个 Worker](/cluster/distributed)，对比 PageRank 分数。

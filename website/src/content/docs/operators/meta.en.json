@@ -1,6 +1,6 @@
 {
   "title": "Graph operations",
-  "defaultOpen": false,
+  "defaultOpen": true,
   "collapsible": true,
   "pages": [
     "construction",

@@ -1,6 +1,6 @@
 {
   "title": "Migration and help",
-  "defaultOpen": false,
+  "defaultOpen": true,
   "collapsible": true,
   "pages": [
     "migration",

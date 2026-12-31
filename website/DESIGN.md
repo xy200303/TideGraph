@@ -21,6 +21,10 @@ Monochrome ink-and-chalk TideGraph badge (`viewBox="0 0 64 64"`):
 
 Code blocks retain Shiki multi-colour syntax highlighting in both light and dark modes so code remains vivid against the calm monochrome chrome.
 
+## Documentation navigation
+
+Show chapters and sections in reading order (`1.`, `1.1`) on desktop and mobile. Keep both languages in the same order and open chapters by default. Readers can collapse individual chapters without changing the numbering. The active section uses a blue label, tinted background and vertical marker. Keep this accent local to the sidebar.
+
 ## Homepage and data
 
 The first screen pairs a short Rust and distributed computing headline with an interactive network. A pointer over a vertex changes the BFS source. Gold marks the source, blue traces the next three layers and node size reflects PageRank. Use the arrow keys to traverse the hubs or tap a vertex on touchscreens. Keep controls out of the figure. Respect reduced motion and restore the initial view on mouse exit.
@@ -33,5 +37,6 @@ The comparison below the example reads `src/data/comparisons.json`. The site bui
 
 - Use the preview checkout documented in the quickstart. Build native examples with `cargo build --locked -p tidegraph -p tg-ffi`. Install the Python SDK with the preview features, NumPy, PyArrow, PyTorch, NetworkX, rustworkx, igraph and SciPy. Provide Rust, Go with cgo, GCC and G++ on the search path.
 - Use a physical wgpu adapter for the GPU example. Point `TG_PG_DSN` at a disposable PostgreSQL instance. Set `TG_LOCATION` and `TIDEGRAPH_TOKEN` for a private test server with graph creation enabled. The remote example writes a uniquely named graph. Never use production credentials or a production graph space.
-- From the root run `python website/scripts/verify-examples.py`. It runs identical programs once, including all matching translations and homepage tabs. Pass a language or a listing such as `quickstart/1` for a focused check. Run `python website/scripts/python-reference.py` with the same SDK to refresh signatures.
+- From the root run `python website/scripts/verify-examples.py`. It runs identical programs once, including all matching translations and homepage tabs. Pass a language, page name or listing such as `quickstart/1` for a focused check. Follow a program with a `text title="stdout"` fence to check deterministic output in each translation. Run `python website/scripts/python-reference.py` with the same SDK to refresh signatures.
+- Check the public datasets with `python website/scripts/verify-examples.py karate characters coauthors visualization` using Python 3.11, TideGraph 0.6.0, NetworkX 3.6.1 and Matplotlib 3.10.8. The coauthorship example downloads ca-GrQc from Stanford SNAP and verifies its digest. The site copies named Python blocks to downloadable scripts at the start of each build or dev session. To refresh a chart, run its named Python block in an empty folder and copy the generated PNG to `public/assets/cookbook/`.
 - Run `npm run build` from `website`. Inspect the two homepages on mobile and desktop, check hover, focus and touch, switch the code language and verify the comparison controls. Preserve the dual-host acceptance caveat until verified on independent hosts.

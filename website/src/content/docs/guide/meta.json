@@ -1,6 +1,6 @@
 {
   "title": "迁移与排错",
-  "defaultOpen": false,
+  "defaultOpen": true,
   "collapsible": true,
   "pages": [
     "migration",

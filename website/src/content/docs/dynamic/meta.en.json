@@ -1,6 +1,6 @@
 {
   "title": "Updates and retrieval",
-  "defaultOpen": false,
+  "defaultOpen": true,
   "collapsible": true,
   "pages": [
     "dynamic-and-rag",

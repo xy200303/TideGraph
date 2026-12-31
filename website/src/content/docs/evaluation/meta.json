@@ -1,6 +1,6 @@
 {
   "title": "评测与索引",
-  "defaultOpen": false,
+  "defaultOpen": true,
   "collapsible": true,
   "pages": [
     "benchmarks",

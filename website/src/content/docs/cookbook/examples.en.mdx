@@ -1,9 +1,19 @@
 ---
-title: "Six worked examples"
-description: "Answer practical questions with small graphs and check direction, thresholds, partitions and time windows."
+title: "Six examples and three case studies"
+description: "Check inputs and outputs on small graphs, then analyze three public datasets and reproduce the charts."
 ---
 
 Run each example independently in the [TideGraph 0.6.0 environment](/en/overview/quickstart). Check the assertions before substituting your data.
+
+## Analyze a public dataset
+
+| Question | Input | What to check |
+|---|---|---|
+| [Does one new link remove a single point of failure?](/en/cookbook/karate) | Karate club, 34 members | Bridges and articulation points after two edits, plus an interactive graph |
+| [Do repeated encounters change the ranking?](/en/cookbook/characters) | Les Misérables, 77 characters | Equal and weighted PageRank scores side by side |
+| [How many new collaborators are within three hops?](/en/cookbook/coauthors) | Coauthorship network, 5,242 authors | Original IDs, new authors per hop and two measures of reach |
+
+Each study includes a complete program and a chart. For a first look at an individual API, pick a small example below.
 
 ## Logistics · Which route costs less?
 
@@ -13,8 +23,14 @@ A direct trip from warehouse 0 to store 2 costs 9. Going via depot 1 costs 5.
 import tidegraph as tg
 
 g = tg.import_edges([(0, 2, 9.), (0, 1, 2.), (1, 2, 3.)], directed=True)
-assert g.bfs(0, engine="cpu")[2] == 1
-assert g.sssp(0, engine="cpu")[2] == 5
+hops = g.bfs(0, engine="cpu")
+cost = g.sssp(0, engine="cpu")
+print(hops, cost)
+assert (hops[2], cost[2]) == (1, 5)
+```
+
+```text title="stdout"
+[0, 1, 1] [0.0, 2.0, 5.0]
 ```
 
 If changing vehicles incurs a fee, include that in the cost model. [Choose a path algorithm](/en/operators/algorithms)
@@ -28,7 +44,13 @@ import tidegraph as tg
 
 g = tg.import_edges([(0, 1, 1.), (1, 2, 1.), (2, 0, 1.), (2, 3, 1.)],
                     directed=False)
-assert [sorted(edge) for edge in g.bridges(engine="cpu")] == [[2, 3]]
+links = [sorted(edge) for edge in g.bridges(engine="cpu")]
+print(links)
+assert links == [[2, 3]]
+```
+
+```text title="stdout"
+[[2, 3]]
 ```
 
 Adding a link between 0 and 3 gives site 3 another path. [Connectivity and communities](/en/operators/communities)
@@ -44,7 +66,13 @@ f = tg.encode_features_slice(["A", "B", "C"],
     [["tea", "gift"], ["tea", "gift", "red"], ["milk"]], weighted_idf=False)
 for threshold, expected in [(0.6, True), (0.8, False)]:
     g = f.build_jaccard(top_k=1, threshold_tau=threshold, engine="cpu")
+    print(threshold, g.has_edge(0, 1))
     assert g.has_edge(0, 1) == expected
+```
+
+```text title="stdout"
+0.6 True
+0.8 False
 ```
 
 Similarity is 2/3. For empty lists check the threshold first, then the candidate count. [Build from vectors](/en/operators/construction)
@@ -65,6 +93,12 @@ assert max(abs(a-b) for a, b in zip(reference, scores)) < 1e-5
 print(cluster.world_size, [round(x, 3) for x in scores])
 ```
 
+```text title="stdout"
+2 [0.214, 0.265, 0.308, 0.214]
+```
+
+The first value counts local partitions. Scores follow vertex IDs 0 to 3. Vertex 2 leads. The check uses full precision before rounding for display. Both partitions run in one process.
+
 [Connect two workers over Flight](/en/cluster/distributed)
 
 ## Transactions · Do equal timestamps count?
@@ -75,7 +109,14 @@ import tidegraph as tg
 g = tg.import_temporal_edges([(0, 1, 1., 10), (1, 2, 1., 10)], directed=True)
 for order, expected in [("non_decreasing", [0, 1, 2]), ("strictly_increasing", [0, 1])]:
     r = g.causal_subgraph([0], order=order, engine="cpu")
-    assert sorted(v.node_id for v in r.nodes) == expected
+    nodes = sorted(v.node_id for v in r.nodes)
+    print(order, nodes)
+    assert nodes == expected
+```
+
+```text title="stdout"
+non_decreasing [0, 1, 2]
+strictly_increasing [0, 1]
 ```
 
 Both events occur at 10 ms. With a coarse clock, keep ties and check transaction sequence numbers. [Time paths and context retrieval](/en/dynamic/subgraph-rag)
@@ -90,7 +131,12 @@ import tidegraph as tg
 g = tg.import_edges([(0, 1, 1.), (2, 3, 1.), (1, 2, 1.)], directed=False)
 fit = g.sbm_fit([0, 0, 1, 1], group_count=2, method="analytic_mle", engine="cpu")
 cross = next(p for p in fit.pairs if p.left != p.right)
+print(cross.observed_edges, cross.probability)
 assert cross.observed_edges == 1 and cross.probability == 0.25
+```
+
+```text title="stdout"
+1 0.25
 ```
 
 Each pair counts once. Retain event counts separately if the question concerns interaction frequency. [Understand the SBM denominator](/en/operators/statistics)

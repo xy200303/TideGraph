@@ -18,5 +18,6 @@ __pycache__/
 /website/.astro/
 /website/.source/
 /website/public/benchmarks/
+/website/public/assets/cookbook/*.py
 /build/
 /.vscode/

@@ -1,0 +1,89 @@
+---
+title: "Ranking characters in Les Misérables"
+description: "Run PageRank twice on the same 77 characters to see how repeated encounters change their scores."
+---
+
+Cosette and Valjean appear together 31 times. Treat every relationship equally and Cosette ranks ninth. Give edges their coappearance counts and she moves up to fourth. Only the probability of following each link changes.
+
+![Eight characters with the highest weighted PageRank. Pale bars show equal weights and dark bars use coappearance counts.](/assets/cookbook/characters.png)
+
+[Full-size chart](/assets/cookbook/characters.png) · <a href="/assets/cookbook/characters.py" download>Download characters.py</a>
+
+The chart selects the **top eight by weighted PageRank** and orders them by the dark bars. Compare the two bars in a row to see which characters are sensitive to the choice of weights.
+
+## Map names to vertices
+
+NetworkX includes the [Les Misérables coappearance dataset](https://networkx.org/documentation/stable/reference/generated/networkx.generators.social.les_miserables_graph.html). Here are three of Valjean's undirected relationships.
+
+| Character | Other character | Coappearances |
+|---|---|---:|
+| Valjean | Cosette | 31 |
+| Valjean | Marius | 19 |
+| Valjean | Javert | 17 |
+
+Sort the names once. Use `ids[name]` to import each endpoint and `names[i]` to restore the name for score `i`. Keep this mapping fixed for both runs.
+
+## Change only the weights
+
+With Python 3.11 run `python -m pip install tidegraph==0.6.0 networkx==3.6.1 matplotlib==3.10.8`. Save the code as `characters.py`. Run `python characters.py` in an empty directory to create `characters.png`.
+
+```python title="characters.py"
+import matplotlib.pyplot as plt
+import networkx as nx
+import tidegraph as tg
+
+book = nx.les_miserables_graph()
+names = sorted(book)
+ids = {name: i for i, name in enumerate(names)}
+edges = [(ids[u], ids[v], float(w)) for u, v, w in book.edges(data="weight")]
+print(len(names), len(edges), book["Valjean"]["Cosette"]["weight"])
+
+def scores(rows):
+    g = tg.import_edges(rows, directed=False)
+    p = g.pagerank(alpha=0.85, max_iters=200, tol_l1=1e-7, engine="cpu")
+    assert abs(sum(p) - 1) < 1e-5
+    return dict(zip(names, p))
+
+unit = scores([(u, v, 1.0) for u, v, w in edges])
+weighted = scores(edges)
+top = sorted(names, key=weighted.get, reverse=True)[:8]
+for name in top:
+    print(f"{name:12} {unit[name]:.5f}  {weighted[name]:.5f}")
+
+fig, ax = plt.subplots(figsize=(8, 4.6), layout="constrained")
+for label, values, offset, color in [
+    ("Equal links", unit, -0.18, "#82aaca"),
+    ("Coappearances", weighted, 0.18, "#13496f"),
+]:
+    ax.barh([i + offset for i in range(len(top))], [values[n] for n in top],
+            height=0.34, color=color, label=label)
+ax.set_yticks(range(len(top)), top)
+ax.invert_yaxis()
+ax.set_xlabel("PageRank")
+ax.spines[["top", "right", "left"]].set_visible(False)
+ax.tick_params(axis="y", length=0)
+ax.legend(frameon=False, loc="lower right")
+fig.savefig("characters.png", dpi=160)
+```
+
+```text title="stdout"
+77 254 31
+Valjean      0.07543  0.09956
+Marius       0.03089  0.05167
+Myriel       0.04278  0.03923
+Cosette      0.02061  0.03691
+Enjolras     0.02188  0.03662
+Thenardier   0.02793  0.03568
+Courfeyrac   0.01858  0.03300
+Gavroche     0.03577  0.02830
+```
+
+The first line gives the character count, relationship count and number of Valjean–Cosette coappearances. Each following row shows a name, an equal-weight score and a weighted score. The sum check covers all 77 characters, even though the chart shows only eight.
+
+## Choose a weight that fits the question
+
+When a walk follows an edge from Valjean, each of his 36 neighbors has a 2.8% chance under equal weights. Weight the edges and Cosette receives 31 of 158 possible transitions, or 19.6%. PageRank also accounts for incoming traffic from other neighbors. Her final score rises from 0.02061 to 0.03691.
+
+Gavroche falls from 0.03577 to 0.02830. In a collaboration network, equal links highlight breadth of contact. Counts give repeat partnerships more influence. For shortest paths, define a cost separately. Using counts directly would make frequent collaborators more expensive to reach.
+
+[PageRank parameters](/en/operators/algorithms) · [Compare graphs at fixed coordinates](/en/dynamic/visualization)

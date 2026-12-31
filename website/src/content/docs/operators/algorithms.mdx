@@ -30,6 +30,8 @@ print(top, round(scores[top], 3))
 
 结果 `2 0.308` 表示节点 2 的稳态分数约为 0.308。`alpha` 控制继续沿边走的概率。`max_iters` 限制轮数，`tol_l1` 用相邻轮分数变化量判断是否可以结束。比较两张图时固定方向、阻尼和终止条件。
 
+把每条边的权重从 1 换成共现次数，排名会怎么变？[用 77 个人物做一次对照](/cookbook/characters)。
+
 ## 核对路径与连通性
 
 [四站路线](/overview/quickstart)展示直达和最低代价为何不同。若只需知道能否互相到达，可先看[强连通分量](/operators/communities)。需要总连接成本时，用[执行计划示例](/overview/internals)核对生成森林。

@@ -15,10 +15,19 @@ g = tg.import_edges(edges, directed=True)
 assert len(set(g.wcc(engine="cpu"))) == 1
 labels = g.scc(engine="cpu")
 assert labels[0] == labels[1] == labels[2] != labels[3]
-print(labels)
+groups = {}
+for node, label in enumerate(labels):
+    groups.setdefault(label, []).append(node)
+print(sorted(groups.values()))
+```
+
+```text title="stdout"
+[[0, 1, 2], [3]]
 ```
 
 Labels are identifiers. Compare which vertices share a component, allowing labels to be permuted.
+
+[Coauthorship reach](/en/cookbook/coauthors) uses component size as a denominator. [The karate club experiment](/en/cookbook/karate) shows why a graph can lose every bridge and retain an articulation point.
 
 ## Find a critical connection
 

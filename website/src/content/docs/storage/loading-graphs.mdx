@@ -18,6 +18,16 @@ description: "用同一份路线表检查方向、边权、节点编号和三种
 
 下面的程序会创建临时文件。真实数据中请替换路径和列名，保留方向与结果检查。
 
+输入文件 `routes.csv` 包含四条单向线路。第一列是起点，第二列是终点，第三列是费用。
+
+```text title="routes.csv"
+src,dst,cost
+0,1,1
+1,2,1
+0,2,8
+2,3,1
+```
+
 ```python
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -34,6 +44,14 @@ with TemporaryDirectory() as folder:
         del g
 ```
 
+这份小文件在内存充足的主机上会得到以下输出。四列依次为请求模式、节点数、邻接条目数和是否从磁盘按需读取。资源紧张时第一行最后一列也可能是 `True`。
+
+```text
+auto 4 4 False
+full 4 4 False
+lazy 4 4 True
+```
+
 `full` 要求图常驻内存，`lazy` 按块读取，`auto` 允许加载器结合输入和资源做决定。首次读取 CSV 仍可能需要扫描整份文件建索引。`is_disk_scanned` 表示实际图形态。
 
 ## 方向和边数为什么重要
@@ -48,6 +66,12 @@ assert g.has_edge(1, 0)
 assert (g.num_nodes, g.logical_num_edges, g.num_edges) == (3, 1, 2)
 print(g.neighbors(2))
 ```
+
+```text title="stdout"
+([], [])
+```
+
+返回值的第一个列表存邻居编号，第二个存对应边权。两个列表都为空，表示节点 2 已存在但没有邻居。
 
 一条无向非自环边有两个邻接项。业务关系统计看 `logical_num_edges`，估计遍历多少邻接项看 `num_edges`。孤立点没有出现在边表里，需要用节点表或总节点数保留。外部名称应通过映射查找，别把 CSV 行号当成节点 ID。
 
@@ -67,8 +91,14 @@ with TemporaryDirectory() as folder:
     path = str(Path(folder) / "chain.ipc")
     g.export_ipc(path)
     again = tg.import_ipc(path, mode="lazy")
-    assert again.bfs(0, engine="cpu") == [0, 1, 2]
+    hops = again.bfs(0, engine="cpu")
+    print(hops)
+    assert hops == [0, 1, 2]
     del again
+```
+
+```text title="stdout"
+[0, 1, 2]
 ```
 
 [读取数据库](/storage/postgresql) · [处理大图](/storage/out-of-core) · [选择文件格式](/overview/tech-stack)

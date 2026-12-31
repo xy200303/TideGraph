@@ -21,7 +21,7 @@ export default function Page({ lang }: WakuRouteProps<typeof app>) {
     [Network,'/operators/statistics',t('建模与图学习','Model and sample'),t('拟合 SBM、ERGM，或给 PyTorch 准备邻居批次。','Fit an SBM or ERGM, or sample neighborhoods for PyTorch.')],
   ] as const
   const docs = [
-    ['/cookbook/examples',t('六个应用案例','Six worked examples')],
+    ['/cookbook/examples',t('示例与公开数据实战','Examples and case studies')],
     ['/guide/migration',t('从其他图库迁移','Migrate from other libraries')],
     ['/operators/learning',t('为 PyTorch 准备数据','Prepare PyTorch data')],
     ['/programmable/programmable',t('编写自定义规则','Write custom edge rules')],

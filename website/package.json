@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node scripts/sync-benchmarks.mjs && fumapress dev",
-    "build": "node scripts/sync-benchmarks.mjs && npm run types:check && fumapress build && node scripts/prepare-site.mjs && node scripts/check-site.mjs",
+    "dev": "node scripts/sync-benchmarks.mjs && node scripts/sync-examples.mjs && fumapress dev",
+    "build": "node scripts/sync-benchmarks.mjs && node scripts/sync-examples.mjs && npm run types:check && fumapress build && node scripts/prepare-site.mjs && node scripts/check-site.mjs",
     "preview": "fumapress start",
     "types:check": "tsc --noEmit"
   },

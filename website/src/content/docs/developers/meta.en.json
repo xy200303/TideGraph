@@ -1,6 +1,6 @@
 {
   "title": "Contributing",
-  "defaultOpen": false,
+  "defaultOpen": true,
   "collapsible": true,
   "pages": [
     "extend"

@@ -1,6 +1,6 @@
 {
   "title": "Benchmarks and indexes",
-  "defaultOpen": false,
+  "defaultOpen": true,
   "collapsible": true,
   "pages": [
     "benchmarks",

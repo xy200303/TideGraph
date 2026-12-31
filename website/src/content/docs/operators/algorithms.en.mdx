@@ -30,6 +30,8 @@ print(top, round(scores[top], 3))
 
 Output `2 0.308` identifies the leading vertex and its stationary score. `alpha` controls the probability of following a link. `max_iters` limits iterations. `tol_l1` tests score changes between iterations. Use the same direction, damping and stopping rules in a comparison.
 
+[Compare two rankings of 77 characters](/en/cookbook/characters) by changing equal weights to coappearance counts.
+
 ## Verify paths and connectivity
 
 The [four-station example](/en/overview/quickstart) distinguishes direct links from low fares. For mutual reachability see [strong components](/en/operators/communities). For total connection cost see the [forest plan](/en/overview/internals).

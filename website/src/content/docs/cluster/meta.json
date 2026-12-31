@@ -1,6 +1,6 @@
 {
   "title": "设备与分布式",
-  "defaultOpen": false,
+  "defaultOpen": true,
   "collapsible": true,
   "pages": [
     "gpu-acceleration",

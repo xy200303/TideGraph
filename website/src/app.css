@@ -104,9 +104,9 @@
   background: var(--tg-soft);
 }
 
-@media (min-width: 768px) {
-  #nd-sidebar {
-    --fd-sidebar-width: 284px;
+@media (min-width: 48rem) {
+  #fd-spacious-layout:has(> #nd-sidebar) {
+    --fd-sidebar-width: clamp(16.75rem, 23vw, 18.5rem);
   }
 }
 
@@ -114,16 +114,53 @@
   font-variant-numeric: tabular-nums;
 }
 
-:is(#nd-sidebar, #nd-sidebar-mobile) button[aria-expanded]:not([data-search-full]):not([aria-controls]) {
-  font-weight: 600;
-  color: var(--tg-ink);
-  letter-spacing: -.01em;
-}
+/* Count the persistent folder wrappers so folding a chapter never renumbers the rest. */
+:is(#nd-sidebar, #nd-sidebar-mobile) {
+  counter-reset: tg-chapter;
 
-:is(#nd-sidebar, #nd-sidebar-mobile) a[href] {
-  font-size: .865rem;
-  line-height: 1.45;
-  padding-block: .42rem;
+  & :is([data-open], [data-closed]):has(> button[aria-expanded]) {
+    counter-increment: tg-chapter;
+    counter-reset: tg-section;
+    --color-fd-muted-foreground: #566179;
+    --color-fd-primary: #3654cf;
+
+    .dark & {
+      --color-fd-muted-foreground: #b3bed2;
+      --color-fd-primary: #a1b4ff;
+    }
+
+    & > button,
+    & > div > a[data-active] {
+      gap: .25rem;
+      font-size: .9rem;
+      font-weight: 400;
+      line-height: 1.45;
+    }
+
+    & > button {
+      padding-block: .6rem;
+    }
+
+    & > button::before {
+      content: counter(tg-chapter) ".";
+    }
+
+    & > div > a[data-active] {
+      counter-increment: tg-section;
+      padding-block: .45rem;
+    }
+
+    & > div > a[data-active]::before {
+      content: counter(tg-chapter) "." counter(tg-section);
+    }
+
+    & > button::before,
+    & > div > a[data-active]::before {
+      align-self: flex-start;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+  }
 }
 
 #nd-toc a[href] {
