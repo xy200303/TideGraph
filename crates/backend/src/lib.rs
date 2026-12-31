@@ -75,7 +75,7 @@ pub use registry::{
 };
 pub use shard::{
     BipartiteShardView, OpaqueDeviceShard, PartitionShardView, PropagationShardView,
-    ShardComputePlugin, ShardPullMode, ShardPullOutput, SymShardView,
+    ShardComputePlugin, ShardKernels, ShardOp, ShardPullMode, ShardPullOutput, SymShardView,
 };
 pub use topk_heap::{
     NeighborCandidate, TopKHeapWorkspace, is_better_candidate, update_row_topk_heap_inplace,

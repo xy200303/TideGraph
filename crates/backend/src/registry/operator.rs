@@ -64,9 +64,11 @@ impl BackendRegistry {
     pub fn resolve_shard_plugin(
         &self,
         engine: &Engine,
+        op: crate::ShardOp,
         shard_edges: usize,
     ) -> Result<Option<Arc<dyn ShardComputePlugin>>> {
-        self.snapshot().resolve_shard_plugin(engine, shard_edges)
+        self.snapshot()
+            .resolve_shard_plugin(engine, op, shard_edges)
     }
 }
 
@@ -410,6 +412,7 @@ impl RegistrySnapshot {
     pub fn resolve_shard_plugin(
         &self,
         engine: &Engine,
+        op: crate::ShardOp,
         shard_edges: usize,
     ) -> Result<Option<Arc<dyn ShardComputePlugin>>> {
         let shard = |name: &str| {
@@ -422,6 +425,13 @@ impl RegistrySnapshot {
                 backend: reported.to_string(),
                 reason: format!("no native {key} worker kernel is registered"),
             })?;
+            if !p.kernels().supports(op) {
+                return Err(Error::BackendUnsupported {
+                    backend: reported.to_string(),
+                    algorithm: format!("{op:?}"),
+                    reason: "missing worker kernels or input uploader".into(),
+                });
+            }
             if let Err(reason) = p.check_available() {
                 return Err(Error::BackendNotAvailable {
                     backend: reported.to_string(),
@@ -435,25 +445,26 @@ impl RegistrySnapshot {
             Engine::Cpu | Engine::CpuSimd | Engine::CpuRoaring => Ok(None),
             Engine::GpuCuda => check_one("cuda", "cuda").map(Some),
             Engine::GpuWgpu => check_one("wgpu", "wgpu").map(Some),
-            Engine::Gpu => {
-                if let Some(cuda) = shard("cuda")
-                    && cuda.check_available().is_ok()
-                {
-                    return Ok(Some(Arc::clone(cuda)));
+            Engine::Gpu | Engine::Auto => {
+                if *engine == Engine::Auto && shard_edges < AUTO_GPU_MIN_EDGES {
+                    return Ok(None);
                 }
-                check_one("wgpu", "gpu").map(Some)
-            }
-            Engine::Auto => {
-                if shard_edges >= AUTO_GPU_MIN_EDGES {
-                    for gpu_key in ["cuda", "wgpu"] {
-                        if let Some(gp) = shard(gpu_key)
-                            && gp.check_available().is_ok()
-                        {
-                            return Ok(Some(Arc::clone(gp)));
+                let mut failure = None;
+                for key in self.gpu_candidates() {
+                    if shard(key).is_some() {
+                        match check_one(key, "gpu") {
+                            Ok(plugin) => return Ok(Some(plugin)),
+                            Err(err) => failure = Some(err),
                         }
                     }
                 }
-                Ok(None)
+                if *engine == Engine::Auto {
+                    return Ok(None);
+                }
+                Err(failure.unwrap_or_else(|| Error::BackendNotAvailable {
+                    backend: "gpu".into(),
+                    reason: "no GPU worker kernel is registered".into(),
+                }))
             }
             Engine::Named(name) => check_one(name.as_ref(), name.as_ref()).map(Some),
         }

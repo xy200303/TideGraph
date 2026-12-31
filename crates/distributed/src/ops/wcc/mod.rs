@@ -75,7 +75,7 @@ pub(crate) struct Forest {
 }
 
 pub(crate) fn forest(shard: &GraphPartitionShard, engine: &Engine) -> Result<Arc<Forest>> {
-    let device = shard.bind_device(engine)?;
+    let device = shard.bind_device(engine, tg_backend::ShardOp::Wcc)?;
     shard.device_cache.cached(|| {
         let owned = shard.num_local_nodes;
         let slots = owned + shard.mirror_gids.len();

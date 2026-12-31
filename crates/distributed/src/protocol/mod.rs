@@ -740,7 +740,7 @@ pub(crate) fn execute_degree_shard(
     weighted: bool,
     global_n: usize,
 ) -> Result<Vec<f32>> {
-    if let Some((gpu, dev)) = shard.bind_device(local_engine)? {
+    if let Some((gpu, dev)) = shard.bind_device(local_engine, tg_backend::ShardOp::Degree)? {
         return gpu.degree_shard(&dev, weighted, global_n);
     }
     let m = shard.num_local_nodes;

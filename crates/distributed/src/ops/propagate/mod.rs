@@ -104,8 +104,11 @@ fn bind(
     layout: &Layout,
 ) -> Result<Option<Device>> {
     let rows = layout.rows(shard);
-    let Some(plugin) =
-        tg_runtime::global_registry().resolve_shard_plugin(engine, rows.indices.len())?
+    let Some(plugin) = tg_runtime::global_registry().resolve_shard_plugin(
+        engine,
+        tg_backend::ShardOp::Propagate,
+        rows.indices.len(),
+    )?
     else {
         return Ok(None);
     };

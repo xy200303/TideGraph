@@ -166,7 +166,7 @@ impl Worker {
             None => (Default::default(), Exchange::from_routes(routes, None)),
         };
         let slots = m + targets.len();
-        let kernel = Kernel::bind(s, engine, indices, &targets)?;
+        let kernel = Kernel::bind(s, engine, spec.algorithm, indices, &targets)?;
         let columns = reserve(slots.saturating_mul(20).saturating_add(m.saturating_mul(4)))?;
         let mut active = column(m, 0u32)?;
         active.clear();

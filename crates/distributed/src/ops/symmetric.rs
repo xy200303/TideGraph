@@ -177,6 +177,11 @@ impl LocalSymShard {
     pub(crate) fn bind_device(&self, engine: &Engine) -> Result<Option<Device>> {
         self.device_cache.bind(
             engine,
+            if self.weighted {
+                tg_backend::ShardOp::Lpa
+            } else {
+                tg_backend::ShardOp::KCore
+            },
             self.sym_indices.len().max(self.mod_indices.len()),
             |plugin| plugin.upload_sym_shard(&self.as_view()),
         )

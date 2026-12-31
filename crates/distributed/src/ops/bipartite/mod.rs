@@ -101,9 +101,11 @@ impl Owner {
                 + input.idf.capacity());
         let memory = grant.retain_decoded(bytes)?;
         let ws = tg_core::Workspace::new(memory.budget());
-        let device = if let Some(plugin) =
-            tg_runtime::global_registry().resolve_shard_plugin(engine, tile.indices.len())?
-        {
+        let device = if let Some(plugin) = tg_runtime::global_registry().resolve_shard_plugin(
+            engine,
+            tg_backend::ShardOp::ImplicitPpr,
+            tile.indices.len(),
+        )? {
             let handle = plugin.upload_bipartite_shard(&BipartiteShardView {
                 tile,
                 idf_weights: &input.idf,

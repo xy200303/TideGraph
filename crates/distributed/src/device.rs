@@ -31,21 +31,35 @@ impl ShardDevice {
     pub(crate) fn bind(
         &self,
         engine: &Engine,
+        op: tg_backend::ShardOp,
         shard_edges: usize,
         upload: impl FnOnce(&dyn ShardComputePlugin) -> Result<OpaqueDeviceShard>,
     ) -> Result<Option<Device>> {
         if engine.is_explicit_cpu() {
             return Ok(None);
         }
-        self.bind_with(engine, || {
+        let bound = self.bind_with(engine, || {
             let Some(plugin) =
-                tg_runtime::global_registry().resolve_shard_plugin(engine, shard_edges)?
+                tg_runtime::global_registry().resolve_shard_plugin(engine, op, shard_edges)?
             else {
                 return Ok(None);
             };
             let data = upload(plugin.as_ref())?;
             Ok(Some((plugin, data)))
-        })
+        })?;
+        if let Some((plugin, _)) = &bound
+            && !plugin.kernels().supports(op)
+        {
+            if *engine == Engine::Auto {
+                return Ok(None);
+            }
+            return Err(Error::BackendUnsupported {
+                backend: plugin.name().into(),
+                algorithm: format!("{op:?}"),
+                reason: "bound worker does not provide this kernel".into(),
+            });
+        }
+        Ok(bound)
     }
 
     fn bind_with(
@@ -87,7 +101,7 @@ mod tests {
         let engine = Engine::GpuWgpu;
         if !tg_runtime::has_wgpu_backend() {
             assert!(matches!(
-                shard.bind_device(&engine),
+                shard.bind_device(&engine, tg_backend::ShardOp::Degree),
                 Err(Error::BackendNotAvailable { .. })
             ));
             eprintln!("no physical wgpu adapter, checked explicit rejection");
@@ -98,7 +112,7 @@ mod tests {
         let start = Barrier::new(8);
         let bind = || -> Result<Device> {
             start.wait();
-            slot.bind(&engine, 2, |plugin| {
+            slot.bind(&engine, tg_backend::ShardOp::Degree, 2, |plugin| {
                 calls.fetch_add(1, Ordering::Relaxed);
                 plugin.upload_partition_shard(&shard.as_view())
             })?
@@ -153,10 +167,23 @@ mod tests {
         });
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         assert!(matches!(
-            slot.bind(&Engine::Gpu, 0, |_| unreachable!()),
+            slot.bind(
+                &Engine::Gpu,
+                tg_backend::ShardOp::Degree,
+                0,
+                |_| unreachable!()
+            ),
             Err(Error::InvalidArgument(_))
         ));
-        assert!(slot.bind(&Engine::Cpu, 0, |_| unreachable!())?.is_none());
+        assert!(
+            slot.bind(
+                &Engine::Cpu,
+                tg_backend::ShardOp::Degree,
+                0,
+                |_| unreachable!()
+            )?
+            .is_none()
+        );
         Ok(())
     }
 }

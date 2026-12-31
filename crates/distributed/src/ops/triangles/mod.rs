@@ -126,7 +126,11 @@ impl Worker {
             .out_indices
             .len()
             .saturating_add(s.in_local_or_mirror_srcs.len());
-        let plugin = tg_runtime::global_registry().resolve_shard_plugin(engine, arcs)?;
+        let plugin = tg_runtime::global_registry().resolve_shard_plugin(
+            engine,
+            tg_backend::ShardOp::Triangles,
+            arcs,
+        )?;
         let sym = LocalSymShard::project(s, false, false)?;
         let (mut indices, mirrors) = s.compact_neighbors(&sym.sym_indices)?;
         let routes = Routes::symmetric(s, &mirrors, &sym.sym_indptr, &sym.sym_indices)?;

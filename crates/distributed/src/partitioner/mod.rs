@@ -211,9 +211,13 @@ impl GraphPartitionShard {
         }
     }
 
-    pub(crate) fn bind_device(&self, engine: &Engine) -> Result<Option<Device>> {
+    pub(crate) fn bind_device(
+        &self,
+        engine: &Engine,
+        op: tg_backend::ShardOp,
+    ) -> Result<Option<Device>> {
         self.device_cache
-            .bind(engine, self.edge_work_estimate(), |plugin| {
+            .bind(engine, op, self.edge_work_estimate(), |plugin| {
                 plugin.upload_partition_shard(&self.as_view())
             })
     }

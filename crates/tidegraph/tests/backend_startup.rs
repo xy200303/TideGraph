@@ -64,7 +64,9 @@ fn cuda_only_advertises_native_kernels() {
             Err(tg::Error::BackendUnsupported { backend, .. }) if backend == "cuda"
         )
     );
-    assert!(matches!(registry.resolve_shard_plugin(&engine, 1),
-        Err(tg::Error::BackendNotAvailable { backend, .. }) if backend == "cuda"
-    ));
+    assert!(
+        matches!(registry.resolve_shard_plugin(&engine, tg::ShardOp::Pull, 1),
+            Err(tg::Error::BackendNotAvailable { backend, .. }) if backend == "cuda"
+        )
+    );
 }

@@ -17,10 +17,12 @@ pub(crate) enum BoundPull {
 
 impl BoundPull {
     pub(crate) fn bind(engine: &Engine, shard: &GraphPartitionShard) -> Result<Self> {
-        Ok(match shard.bind_device(engine)? {
-            None => Self::Cpu,
-            Some((gpu, dev)) => Self::Device(gpu, dev),
-        })
+        Ok(
+            match shard.bind_device(engine, tg_backend::ShardOp::Pull)? {
+                None => Self::Cpu,
+                Some((gpu, dev)) => Self::Device(gpu, dev),
+            },
+        )
     }
 
     pub(crate) fn name(&self) -> &str {
@@ -186,8 +188,11 @@ impl Forward {
     }
 
     pub fn bind(&self, engine: &Engine, shard: &GraphPartitionShard) -> Result<BoundPull> {
-        let Some(gpu) =
-            global_registry().resolve_shard_plugin(engine, shard.edge_work_estimate())?
+        let Some(gpu) = global_registry().resolve_shard_plugin(
+            engine,
+            tg_backend::ShardOp::Hits,
+            shard.edge_work_estimate(),
+        )?
         else {
             return Ok(BoundPull::Cpu);
         };
