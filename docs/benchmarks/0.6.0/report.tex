@@ -731,7 +731,7 @@ T_{\mathrm{total}}(k)=T_{\mathrm{open}}+\sum_{i=1}^{k} T_i.
 分区部署 & 共享直读减少协调端的逻辑发送量。 & 同时测网卡流量、共享存储负载与尾延迟。\\
 \bottomrule\end{tabularx}\par\endgroup
 \subsection{缺测项、复现命令与资料来源}
-测量提交为 \frontrevision，构建清单标注 0.5.7。复现本开发预览应固定提交和评测驱动。常规横评使用 8 个 Rayon 线程，BLAS 线程上限为 8，补充小图对照为 1。运行环境包括 Python 3.11.0、NumPy 2.3.5、SciPy 1.17.1、igraph 1.0.0、rustworkx 0.18.1、petgraph 0.8.3 和 NetworkX 3.6.1。
+本报告随 0.6.0 正式版发布。实验使用发布前的引擎提交 \frontrevision，当时的包清单标注 0.5.7。复现实验请固定该提交和评测驱动。常规横评使用 8 个 Rayon 线程，BLAS 线程上限为 8，补充小图对照为 1。运行环境包括 Python 3.11.0、NumPy 2.3.5、SciPy 1.17.1、igraph 1.0.0、rustworkx 0.18.1、petgraph 0.8.3 和 NetworkX 3.6.1。
 \par 在仓库根目录运行以下命令，可从归档测量记录重绘图表并编译中英文技术报告。重新计时的命令与输入清单见 \texttt{docs/benchmarks/0.6.0/README.md}。
 \par\medskip\noindent\hspace{2em}\texttt{python -m benchmarks.figures.preview\_060}\par\medskip
 数据索引 S1 至 S54 对应 \texttt{study/} 目录内的逐项结果，S55 至 S60 对应六组独立实验，S61 和 S62 为六库单线程对照（NetworKit 11.3）。S63 至 S70 见 \texttt{resources.json}。基础实验的输入、执行与文件摘要见 \texttt{study/manifest.json}。另有 17 项 ERGM 与 11 项图算法对拍记录保存在 \texttt{study/parity.json}。

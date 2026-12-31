@@ -268,8 +268,7 @@ def generate(native, py, en):
     pdf = f"report{suffix}.pdf"
     notes = legends(t)
     headline = t("图计算性能实测", "Graph performance study")
-    preview = t("0.6.0 开发预览", "0.6.0 developer preview")
-    title = f"TideGraph {preview}"
+    title = t("TideGraph 0.6.0 正式版", "TideGraph 0.6.0 release")
     study = checked_study(t, REV)
     cross = read_cross(OUT, REV, py["native_sha256"])
     resources = check_resources(OUT, REV, py["native_sha256"])
@@ -292,8 +291,8 @@ def generate(native, py, en):
     toolchain = study_read("performance")["environment"]["versions"]
     versions = f"Python {py['python']} · igraph {py['igraph']} · NumPy {py['numpy']} · SciPy {py['scipy']} · rustworkx {toolchain['rustworkx']} · NetworKit {resources['1M']['runs']['NetworKit']['version']} · petgraph {toolchain['petgraph']} · NetworkX {toolchain['networkx']} · scikit-learn {toolchain['scikit_learn']}"
     identity = t(
-        f"对应源码 {REV[:10]}。构建清单仍标记 {py['package_version']}，复现时请固定提交。",
-        f"Source {REV[:10]}. Package metadata still reads {py['package_version']}. Pin the commit to reproduce.",
+        f"本报告随 0.6.0 正式版发布。实测引擎为发布前的提交 {REV[:10]}，当时的包清单标记为 {py['package_version']}。复现实验请检出该提交。",
+        f"This report accompanies the 0.6.0 release. Measurements used the earlier engine commit {REV[:10]}, whose package metadata reads {py['package_version']}. Check out that commit to reproduce the results.",
     )
     base = "/benchmarks/0.6.0/"
     method = t("采样方法", "Sampling")
@@ -306,7 +305,7 @@ def generate(native, py, en):
         "",
         f"[{t('技术报告', 'Technical report')} (PDF)]({base}{pdf}) · "
         f"[{t('实测源码', 'Measured source')}]({link}) · "
-        f"[{t('历史报告', 'Archive')} 0.5.7](/benchmarks/tidegraph_benchmark_report.pdf)",
+        f"[{t('历史报告', 'Archive')} 0.5.7](/benchmarks/0.5.7/report.pdf)",
         "",
         f"[{t('评测清单与复现', 'Coverage and reproduction')}]({base}README.md) · "
         f"[{t('版本与文件摘要', 'Run manifest')}]({base}study/manifest.json) · "

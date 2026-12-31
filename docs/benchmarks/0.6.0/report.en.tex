@@ -729,7 +729,7 @@ Limited memory & Paging iterative state increased latency. & Separate topology r
 Partitions & Direct reads reduced coordinator payload. & Measure NIC traffic, storage load and tail latency.\\
 \bottomrule\end{tabularx}\par\endgroup
 \subsection{Open measurements, source and reproduction}
-The measured revision is \frontrevision. Its package metadata reads 0.5.7. Pin the revision and benchmark drivers. The main series used eight Rayon threads. The BLAS limit was eight in the main comparison and one for the small supplement. Versions included Python 3.11.0, NumPy 2.3.5, SciPy 1.17.1, igraph 1.0.0, rustworkx 0.18.1, petgraph 0.8.3 and NetworkX 3.6.1.
+This report accompanies the 0.6.0 release. Tests used the earlier engine revision \frontrevision, whose package metadata reads 0.5.7. Pin that revision and the benchmark drivers to reproduce the measurements. The main series used eight Rayon threads. The BLAS limit was eight in the main comparison and one for the small supplement. Versions included Python 3.11.0, NumPy 2.3.5, SciPy 1.17.1, igraph 1.0.0, rustworkx 0.18.1, petgraph 0.8.3 and NetworkX 3.6.1.
 \par Run the following command at the repository root to regenerate figures and both reports from archived measurements. For new timings see \texttt{docs/benchmarks/0.6.0/README.md}.
 \par\medskip\noindent\hspace{2em}\texttt{python -m benchmarks.figures.preview\_060}\par\medskip
 Experiments S1--S54 use the records under \texttt{study/}. S55--S60 cover six separate experiments. S61 and S62 add the six-library runs with NetworKit 11.3. See \texttt{resources.json} for S63--S70. The main input and run digests are in \texttt{study/manifest.json}. The file \texttt{study/parity.json} covers 17 ERGM and 11 graph algorithm checks.

@@ -1,10 +1,10 @@
-# TideGraph 0.6.0 开发预览评测
+# TideGraph 0.6.0 正式版技术报告与评测数据
 
 [中文技术报告](report.pdf) · [English report](report.en.pdf) · [实验索引](index.json) · [六库逐次计时](cross_library.json) · [真实网络、规模与内存实验](resources.json)
 
 [中文排版源码](report.tex) · [English TeX source](report.en.tex) · [共用版式](report-layout.tex) · [双语摘要与目录](frontmatter.tex)
 
-测量对象为 [2f1a6d41a7](https://github.com/xy200303/TideGraph/tree/2f1a6d41a78cc5bb2bdab9ef9c5838aad4d170ee)。源码清单仍标记 0.5.7。只安装已发布包无法复现此构建。补充实验使用该提交的独立工作树。主报告使用相同的引擎和本目录配套的评测代码，在新目录生成输入并采样。未引用历史报告的数据。原始记录保留可执行文件、输入及提交摘要。编译器、驱动与构建路径可能导致不同的二进制摘要。
+本报告随 [0.6.0 正式版](https://github.com/xy200303/TideGraph/releases/tag/v0.6.0) 发布。实测引擎为发布前的提交 [2f1a6d41a7](https://github.com/xy200303/TideGraph/tree/2f1a6d41a78cc5bb2bdab9ef9c5838aad4d170ee)。当时的包清单标记为 0.5.7。复现实验请检出该提交，并使用报告配套的评测驱动。补充实验使用该提交的独立工作树。主报告使用相同的引擎和本目录配套的评测代码，在新目录生成输入并采样。未引用历史报告的数据。原始记录保留可执行文件、输入及提交摘要。编译器、驱动与构建路径可能导致不同的二进制摘要。
 
 ## 主报告与原始证据
 
