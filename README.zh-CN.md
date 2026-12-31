@@ -1,20 +1,20 @@
 <div align="center">
   <img src="https://raw.githubusercontent.com/xy200303/TideGraph/main/assets/logo.svg" width="72" height="72" alt="TideGraph logo" />
   <h1>TideGraph 汐图</h1>
-  <p><strong>全尺度图计算与信息挖掘引擎。</strong></p>
+  <p><strong>基于 Rust、支持分布式计算的高性能图计算引擎。</strong></p>
   <p>
-    一个 <code>Graph</code> 句柄同时接住 6 个节点的玩具图和 100 亿条边的归档；直读 CSV / PostgreSQL（<code>COPY</code> 与 <code>pgvector</code>）/ GraphAr / Arrow IPC，<br />
-    在 CPU 或 GPU 上跑 38 个原生 CSR 算子（含原生 ERGM 指数随机图推断与 GOF 拟合优度检测）或自定义连边与消息传播规则，Rust、Python、C/C++、Go 四种语言共用同一个引擎。
+    用同一个 <code>Graph</code> 接口读取 CSV、PostgreSQL、GraphAr 和 Arrow IPC。<br />
+    通过 Rust、Python、C/C++ 或 Go 运行图算法和自定义算子。
   </p>
 
   <p>
-    <a href="https://tg.xyun.dev"><img src="https://img.shields.io/badge/website-tg.xyun.dev-0a0a0a?style=flat-square" alt="Website" /></a>
-    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.6.0-18181b?style=flat-square" alt="Release v0.6.0" /></a>
-    <a href="https://pypi.org/project/tidegraph/"><img src="https://img.shields.io/badge/PyPI-tidegraph-18181b?style=flat-square" alt="PyPI" /></a>
-    <img src="https://img.shields.io/badge/Core-Rust_%2B_C99_ABI-18181b?style=flat-square" alt="Rust + C99 ABI" />
-    <img src="https://img.shields.io/badge/GPU-CUDA_PTX_%7C_Vulkan_%7C_DX12_%7C_Metal-27272a?style=flat-square" alt="CUDA PTX | Vulkan | DX12 | Metal" />
-    <img src="https://img.shields.io/badge/Platform-Windows_%7C_macOS_%7C_Linux-3f3f46?style=flat-square" alt="Windows | macOS | Linux" />
-    <img src="https://img.shields.io/badge/License-Apache--2.0_%2F_MIT-52525b?style=flat-square" alt="Apache-2.0 / MIT" />
+    <a href="https://tg.xyun.dev"><img src="https://img.shields.io/badge/website-tg.xyun.dev-0369A1?style=flat-square&amp;labelColor=344054" alt="Website" /></a>
+    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.6.0-15803D?style=flat-square&amp;labelColor=344054&amp;logo=github&amp;logoColor=white" alt="Release v0.6.0" /></a>
+    <a href="https://pypi.org/project/tidegraph/"><img src="https://img.shields.io/badge/PyPI-tidegraph-315E99?style=flat-square&amp;labelColor=344054&amp;logo=pypi&amp;logoColor=white" alt="PyPI" /></a>
+    <img src="https://img.shields.io/badge/Core-Rust_%2B_C99_ABI-B74721?style=flat-square&amp;labelColor=344054&amp;logo=rust&amp;logoColor=white" alt="Rust + C99 ABI" /><br />
+    <img src="https://img.shields.io/badge/GPU-CUDA_PTX_%7C_Vulkan_%7C_DX12_%7C_Metal-7041AD?style=flat-square&amp;labelColor=344054" alt="CUDA PTX | Vulkan | DX12 | Metal" />
+    <img src="https://img.shields.io/badge/Platform-Windows_%7C_macOS_%7C_Linux-0F766E?style=flat-square&amp;labelColor=344054" alt="Windows | macOS | Linux" />
+    <img src="https://img.shields.io/badge/License-Apache--2.0_%2F_MIT-995816?style=flat-square&amp;labelColor=344054" alt="Apache-2.0 / MIT" />
   </p>
 
   <p>
@@ -32,6 +32,25 @@
 
 ---
 
+## 一亿条有向边，五个图计算库实测
+
+在 **500 万个节点、1 亿条有向边**的合成图上，TideGraph 用 **0.95 秒**返回从一个起点到所有节点的最少跳数，排名第二的 igraph 用时 **4.50 秒**。TideGraph 的进程峰值工作集在五个库中最低。加权最短路用时最短的是 SciPy，弱连通分量用时最短的是 igraph。
+
+| 任务 | TideGraph | SciPy | NetworKit | igraph | rustworkx |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 最少跳数（秒） | **0.95** | 5.48 | 5.21 | 4.50 | 7.24 |
+| 加权最短路（秒） | 10.51 | **7.75** | 11.08 | 21.16 | 16.02 |
+| 弱连通分量（秒） | 0.74 | 8.93 | 7.99 | **0.41** | 23.41 |
+| 强连通分量（秒） | **3.92** | 5.90 | 6.92 | 14.09 | 22.78 |
+| 峰值工作集（GiB） | **2.26** | 3.11 | 6.43 | 6.68 | 3.50 |
+
+[0.6.0 评测](docs/benchmarks/0.6.0/README.md)在 Windows 和 Ryzen 7 H 255 上通过 Python 单线程调用。每项预热一次，取随后三次调用的中位数，耗时不含加载。SciPy 用无权 Dijkstra 计算最少跳数。内存取四项任务所在进程的峰值。**粗体**表示该行最小值。
+
+[加载成本、真实网络与 GPU 对比](#分轨性能cpu--gpu--分布式) · [0.6.0 技术报告](docs/benchmarks/0.6.0/report.pdf) · [原始数据](docs/benchmarks/0.6.0/resources.json)
+
+<details>
+<summary>引擎、存储与 SDK 功能概览</summary>
+
 > **可插拔计算后端、单端口同源 `TideGraphService` gRPC + `Apache Arrow Flight`、PostgreSQL 二进制流直连（含 `pgvector`）、原生 ERGM 指数随机图统计推断与 GOF 拟合优度检测、防爆窗 `ContextSubgraph` 与时序因果 `CausalSubgraph`、`RoaringBitmap` 位图过滤、`redb` 本地字典、`object_store` 对象存储分片 + 144 函数 C ABI** —— CPU（`tg-kernels-cpu`、`tg-analytics-cpu` 38 个零外部算法依赖原生 CSR 算子）、物理 GPU
 > （`tg-kernels-gpu`、`tg-analytics-gpu`，覆盖精确 PPJoin `build_jaccard`、`f16` 混合精度余弦 KNN、
 > `triangles`、`k_core`、`lpa` 以及自定义连边 `@edge_kernel` 与消息传播 `propagate` 共 17 个 GPU 算子）、GraphScope（`tg.backends.register_graphscope`）与纯 Arrow Flight 分布式网格
@@ -39,6 +58,8 @@
 > 自定义多轮消息传播算法（`Graph.propagate`）、零边内存虚拟图计算（`ImplicitGraph`）、$O(1)$
 > 增量动态图 `DeltaOverlay`（含零底图复制局部 `subgraph` 与流式快照落盘 `compact_to_ipc`）、时序窗口切片、Python `__dlpack__` /
 > `__arrow_c_stream__` / `__array_interface__` 零拷贝桥接，以及基于 `@cosmos.gl/graph`（WebGL2 GPU 星云图谱工作台）的纯零计算交互式 HTML 导出（`export_html`、`to_cosmograph`）。详见[更新日志](CHANGELOG.md)。
+
+</details>
 
 ## 目录
 
@@ -238,14 +259,45 @@ std::span<const int64_t> indptr = g.as_indptr();
 [0.6.0 正式版技术报告](docs/benchmarks/0.6.0/report.pdf)收录 70 项实验。实测环境为 Windows、AMD Ryzen 7 H 255 和 Radeon 780M，使用[引擎提交 2f1a6d4](https://github.com/xy200303/TideGraph/tree/2f1a6d41a78cc5bb2bdab9ef9c5838aad4d170ee)。
 [原始数据与复现方法](docs/benchmarks/0.6.0/README.md) · [English report](docs/benchmarks/0.6.0/report.en.pdf)
 
-| 任务 | TideGraph | 对照 |
+### 何时能抵消加载成本？
+
+在一亿条有向边的合成图上，从加载到完成第一次最少跳数查询，TideGraph 用时 **15.10 秒**，SciPy 用时 **7.56 秒**。复用同一张图后，TideGraph 每次查询比 SciPy 少用约 4.54 秒。固定起点重复查询，预计到第三次时 TideGraph 的累计耗时更短。
+
+| 含加载的累计耗时 | 1 次查询 | 3 次查询 | 10 次查询 |
+| --- | ---: | ---: | ---: |
+| TideGraph | 15.10 秒 | **17.00 秒** | **23.62 秒** |
+| SciPy | **7.56 秒** | 18.53 秒 | 56.92 秒 |
+
+累计耗时按实测加载时间、首次查询时间和后续每次查询的预热后中位数估算。下图比较三种规模下的预热后耗时，纵轴为对数刻度。
+
+![100 万、1,000 万和 1 亿条有向边上，五个库计算最少跳数、加权最短路、弱连通分量和强连通分量的单线程耗时](docs/benchmarks/0.6.0/figures/resources_scale.svg)
+
+### Facebook 真实网络上的八个算子
+
+这张无向图有 4,039 个节点、88,234 条边。每个算子预热一次后计时五轮，每轮随机调整库的执行顺序。表中取中位数，横线表示未测。
+
+| 任务（毫秒） | TideGraph | igraph | NetworKit | rustworkx | SciPy | NetworkX |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 度中心性 | **0.121** | 0.341 | — | 1.455 | — | 1.453 |
+| 核心数 | **1.708** | 2.335 | 2.596 | 22.304 | — | 134.234 |
+| 逐点三角形计数 | **30.618** | 1013.943 | — | — | — | 487.354 |
+| 局部聚类系数 | 33.423 | **24.145** | 134.968 | — | — | 3027.553 |
+| 割点 | **1.393** | 3.822 | — | 4.417 | — | 88.970 |
+| 桥 | **1.701** | 5.613 | — | 4.276 | — | 700.656 |
+| 最小生成森林 | 26.306 | **9.008** | — | 9.548 | 17.170 | 394.996 |
+| PageRank | **23.987** | 25.049 | 37.002 | — | — | 323.062 |
+
+同一张图上，计算核心数时 TideGraph 用时 1.71 毫秒，rustworkx 用时 22.30 毫秒。换成最小生成森林，rustworkx 用时 9.55 毫秒，TideGraph 用时 26.31 毫秒。三角形计数一行包含 igraph 列出三元组再逐点计数的时间，TideGraph 直接返回各节点的计数。
+
+[五张公开网络的距离查询对比](docs/benchmarks/0.6.0/figures/resources_paths.svg) · [逐轮耗时与结果校验](docs/benchmarks/0.6.0/resources.json)
+
+### CPU、GPU 与本机 Flight Worker
+
+| 任务 | 较快路径 | 对照路径 |
 | --- | ---: | ---: |
-| 一亿条有向边，单线程预热后查询最少跳数 | 0.95 秒 | SciPy 无权 Dijkstra 5.48 秒 |
-| 同一张图，加权最短路 | 10.51 秒 | SciPy 7.75 秒 |
-| 同一张图，四项任务的进程峰值工作集 | 2.26 GiB | SciPy 3.11 GiB |
-| 10 万节点、999,945 条有向边，常驻图单源最短路 | GPU 30.93 毫秒 | CPU 44.58 毫秒 |
-| 同一张常驻图，PageRank | GPU 24.94 毫秒 | CPU 17.69 毫秒 |
-| 单机三个 Flight Worker，PageRank | 共享目录直读 245.43 毫秒 | 协调端发送分片 610.73 毫秒 |
+| 10 万节点、999,945 条有向边，常驻图单源最短路 | GPU **30.93 毫秒** | CPU 44.58 毫秒 |
+| 同一张常驻图，PageRank | CPU **17.69 毫秒** | GPU 24.94 毫秒 |
+| 单机三个 Flight Worker，PageRank | 共享目录直读 GraphAr **245.43 毫秒** | 协调端发送分片 610.73 毫秒 |
 
 ## 分轨精度（CPU / GPU / 分布式）
 
@@ -300,7 +352,7 @@ TideGraph/
 
 ## 开发
 
-所有 Git 提交信息（含合并和压缩合并）、PR 与 Issue 的标题、正文、评论和评审意见统一使用英文。
+提交信息、PR、Issue、评论和评审意见统一使用英文。提交标题（含合并和压缩合并）遵循[提交规范](AGENTS.md#4-quality-gates-and-documentation-standards)，例如 `docs(readme): add cross-library benchmarks`。
 
 ```bash
 cargo fmt --all -- --check

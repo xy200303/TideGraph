@@ -1,28 +1,28 @@
 <div align="center">
   <img src="https://raw.githubusercontent.com/xy200303/TideGraph/main/assets/logo.svg" width="72" height="72" alt="TideGraph logo" />
   <h1>TideGraph</h1>
-  <p><strong>All-scale graph computing and information mining engine.</strong></p>
+  <p><strong>A high-performance graph computing engine built in Rust with distributed execution.</strong></p>
   <p>
-    One <code>Graph</code> type for a 6-node toy and a 10-billion-edge archive. Load CSV, PostgreSQL (<code>COPY</code> &amp; <code>pgvector</code>), GraphAr or Arrow IPC,<br />
-    run 38 native CSR operators (including native ERGM inference &amp; GOF diagnostics) or custom edge/message kernels on CPU or GPU, and reach the same engine from Rust, Python, C/C++ and Go.
+    Load CSV, PostgreSQL, GraphAr or Arrow IPC into one <code>Graph</code>.<br />
+    Run graph algorithms and custom kernels through Rust, Python, C/C++ or Go.
   </p>
 
   <p>
-    <a href="https://tg.xyun.dev"><img src="https://img.shields.io/badge/website-tg.xyun.dev-0a0a0a?style=flat-square" alt="Website" /></a>
-    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.6.0-18181b?style=flat-square" alt="Release v0.6.0" /></a>
-    <a href="https://pypi.org/project/tidegraph/"><img src="https://img.shields.io/badge/PyPI-tidegraph-18181b?style=flat-square" alt="PyPI" /></a>
-    <img src="https://img.shields.io/badge/Core-Rust_%2B_C99_ABI-18181b?style=flat-square" alt="Rust + C99 ABI" />
-    <img src="https://img.shields.io/badge/GPU-CUDA_PTX_%7C_Vulkan_%7C_DX12_%7C_Metal-27272a?style=flat-square" alt="CUDA PTX | Vulkan | DX12 | Metal" />
-    <img src="https://img.shields.io/badge/Platform-Windows_%7C_macOS_%7C_Linux-3f3f46?style=flat-square" alt="Windows | macOS | Linux" />
-    <img src="https://img.shields.io/badge/License-Apache--2.0_%2F_MIT-52525b?style=flat-square" alt="Apache-2.0 / MIT" />
+    <a href="https://tg.xyun.dev"><img src="https://img.shields.io/badge/website-tg.xyun.dev-0369A1?style=flat-square&amp;labelColor=344054" alt="Website" /></a>
+    <a href="https://github.com/xy200303/TideGraph/releases"><img src="https://img.shields.io/badge/release-v0.6.0-15803D?style=flat-square&amp;labelColor=344054&amp;logo=github&amp;logoColor=white" alt="Release v0.6.0" /></a>
+    <a href="https://pypi.org/project/tidegraph/"><img src="https://img.shields.io/badge/PyPI-tidegraph-315E99?style=flat-square&amp;labelColor=344054&amp;logo=pypi&amp;logoColor=white" alt="PyPI" /></a>
+    <img src="https://img.shields.io/badge/Core-Rust_%2B_C99_ABI-B74721?style=flat-square&amp;labelColor=344054&amp;logo=rust&amp;logoColor=white" alt="Rust + C99 ABI" /><br />
+    <img src="https://img.shields.io/badge/GPU-CUDA_PTX_%7C_Vulkan_%7C_DX12_%7C_Metal-7041AD?style=flat-square&amp;labelColor=344054" alt="CUDA PTX | Vulkan | DX12 | Metal" />
+    <img src="https://img.shields.io/badge/Platform-Windows_%7C_macOS_%7C_Linux-0F766E?style=flat-square&amp;labelColor=344054" alt="Windows | macOS | Linux" />
+    <img src="https://img.shields.io/badge/License-Apache--2.0_%2F_MIT-995816?style=flat-square&amp;labelColor=344054" alt="Apache-2.0 / MIT" />
   </p>
 
   <p>
-    <a href="https://tg.xyun.dev/overview/quickstart/">Quickstart</a> ·
-    <a href="https://tg.xyun.dev/storage/loading-graphs/">Loading graphs</a> ·
-    <a href="https://tg.xyun.dev/operators/algorithms/">Algorithms</a> ·
+    <a href="https://tg.xyun.dev/en/overview/quickstart/">Quickstart</a> ·
+    <a href="https://tg.xyun.dev/en/storage/loading-graphs/">Loading graphs</a> ·
+    <a href="https://tg.xyun.dev/en/operators/algorithms/">Algorithms</a> ·
     <a href="https://tg.xyun.dev/en/operators/ergm/">ERGM</a> ·
-    <a href="https://tg.xyun.dev/evaluation/benchmarks/">Benchmarks</a> ·
+    <a href="https://tg.xyun.dev/en/evaluation/benchmarks/">Benchmarks</a> ·
     <a href="docs/benchmarks/0.6.0/report.en.pdf">Technical report</a> ·
     <a href="CHANGELOG.md">Changelog</a>
   </p>
@@ -31,6 +31,25 @@
 </div>
 
 ---
+
+## Five libraries on 100 million directed edges
+
+On a synthetic graph with **5 million vertices**, TideGraph returned hop distances from one source to every vertex in **0.95 s**. The next fastest library, igraph, took **4.50 s**. TideGraph also had the lowest peak working set. SciPy led on weighted shortest paths and igraph on weak components.
+
+| Task | TideGraph | SciPy | NetworKit | igraph | rustworkx |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Minimum hops (s) | **0.95** | 5.48 | 5.21 | 4.50 | 7.24 |
+| Weighted SSSP (s) | 10.51 | **7.75** | 11.08 | 21.16 | 16.02 |
+| Weak components (s) | 0.74 | 8.93 | 7.99 | **0.41** | 23.41 |
+| Strong components (s) | **3.92** | 5.90 | 6.92 | 14.09 | 22.78 |
+| Peak working set (GiB) | **2.26** | 3.11 | 6.43 | 6.68 | 3.50 |
+
+The [0.6.0 study](docs/benchmarks/0.6.0/README.md) used single-threaded Python calls on a Ryzen 7 H 255 running Windows. Times are medians of three calls after one warmup, excluding graph loading. SciPy uses unweighted Dijkstra for hop distances. Memory is the process peak across the four tasks. **Bold** marks the lowest value in each row.
+
+[Loading costs, public graphs and GPU results](#performance-by-execution-track) · [0.6.0 report](docs/benchmarks/0.6.0/report.en.pdf) · [Raw measurements](docs/benchmarks/0.6.0/resources.json)
+
+<details>
+<summary>Engine, storage and SDK features</summary>
 
 > **Pluggable backends, single-port `TideGraphService` gRPC + `Apache Arrow Flight`, PostgreSQL binary `COPY` + `pgvector`, native ERGM statistical inference & GOF diagnostics, `ContextSubgraph` & `CausalSubgraph`, `RoaringBitmap` masks, `redb` MVCC metadata, `object_store` GraphAr & 144-symbol C ABI** — CPU (`tg-kernels-cpu`, `tg-analytics-cpu` with 38 native CSR operators and zero external algorithm dependencies), physical GPU
 > (`tg-kernels-gpu`, `tg-analytics-gpu`, 17 GPU operators including exact PPJoin `build_jaccard`, `f16`
@@ -41,6 +60,8 @@
 > $O(1)$ incremental `DeltaOverlay` mutations with zero-base-copy local `subgraph` and streaming `compact_to_ipc`, temporal window slicing,
 > Python zero-copy `__dlpack__` / `__arrow_c_stream__` / `__array_interface__`
 > views, and pure zero-compute `@cosmos.gl/graph` (WebGL2 GPU Nebula Atlas) interactive HTML export (`export_html`, `to_cosmograph`). See the [changelog](CHANGELOG.md).
+
+</details>
 
 ## Contents
 
@@ -259,14 +280,45 @@ Windows workstation with an AMD Ryzen 7 H 255 and Radeon 780M. Measurements use
 [engine commit 2f1a6d4](https://github.com/xy200303/TideGraph/tree/2f1a6d41a78cc5bb2bdab9ef9c5838aad4d170ee).
 [Data and reproduction instructions](docs/benchmarks/0.6.0/README.md) · [中文报告](docs/benchmarks/0.6.0/report.pdf)
 
-| Workload | TideGraph | Comparison |
+### When does loading pay off?
+
+On the 100-million-arc graph, loading the graph and running one hop query took **15.10 s with TideGraph** and **7.56 s with SciPy**. Reusing the graph saves about 4.54 s per additional query with TideGraph relative to SciPy. For the same source, the estimated cumulative times cross on the third query.
+
+| Total time including loading | 1 query | 3 queries | 10 queries |
+| --- | ---: | ---: | ---: |
+| TideGraph | 15.10 s | **17.00 s** | **23.62 s** |
+| SciPy | **7.56 s** | 18.53 s | 56.92 s |
+
+The estimates add the measured load and first call to the warm median for each subsequent call. The chart shows warm timings on three graph sizes. The vertical axes use a log scale.
+
+![Single-thread CPU time for hop distances, weighted shortest paths, WCC and SCC at 1M, 10M and 100M arcs](docs/benchmarks/0.6.0/figures/resources_scale.svg)
+
+### Eight operations on the Facebook network
+
+The undirected graph has 4,039 vertices and 88,234 edges. Each row shows the median of five timed rounds after one warmup, with the library order shuffled each round. A dash means the comparison was not measured.
+
+| Task (ms) | TideGraph | igraph | NetworKit | rustworkx | SciPy | NetworkX |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Degree centrality | **0.121** | 0.341 | — | 1.455 | — | 1.453 |
+| Core numbers | **1.708** | 2.335 | 2.596 | 22.304 | — | 134.234 |
+| Triangles per vertex | **30.618** | 1013.943 | — | — | — | 487.354 |
+| Local clustering | 33.423 | **24.145** | 134.968 | — | — | 3027.553 |
+| Articulation points | **1.393** | 3.822 | — | 4.417 | — | 88.970 |
+| Bridges | **1.701** | 5.613 | — | 4.276 | — | 700.656 |
+| Minimum spanning forest | 26.306 | **9.008** | — | 9.548 | 17.170 | 394.996 |
+| PageRank | **23.987** | 25.049 | 37.002 | — | — | 323.062 |
+
+For core numbers, TideGraph took 1.71 ms against 22.30 ms for rustworkx. For minimum spanning forests, rustworkx took 9.55 ms against 26.31 ms for TideGraph. The triangle row includes listing and counting triples in igraph. TideGraph returns per-vertex counts directly.
+
+[Distance queries on five public networks](docs/benchmarks/0.6.0/figures/resources_paths.svg) · [Timed samples and result checks](docs/benchmarks/0.6.0/resources.json)
+
+### CPU, GPU and local Flight workers
+
+| Task | Faster path | Other path |
 | --- | ---: | ---: |
-| Hop distances, 100M arcs, warm single-thread query | 0.95 s | SciPy unweighted Dijkstra 5.48 s |
-| Weighted shortest paths, same graph | 10.51 s | SciPy 7.75 s |
-| Peak process working set across four tasks, same graph | 2.26 GiB | SciPy 3.11 GiB |
-| Resident SSSP, 100K nodes and 999,945 arcs | GPU 30.93 ms | CPU 44.58 ms |
-| Resident PageRank, same graph | GPU 24.94 ms | CPU 17.69 ms |
-| PageRank with three local Flight workers | Shared reads 245.43 ms | Shipped partitions 610.73 ms |
+| Resident SSSP, 100K vertices and 999,945 arcs | GPU **30.93 ms** | CPU 44.58 ms |
+| Resident PageRank, same graph | CPU **17.69 ms** | GPU 24.94 ms |
+| PageRank with three Flight workers on one host | Shared GraphAr reads **245.43 ms** | Shipped partitions 610.73 ms |
 
 ## Accuracy (by Execution Track)
 
@@ -322,7 +374,7 @@ Dependencies point one way: `tidegraph / tg-server / tg-ffi` → `tg-distributed
 
 ## Development
 
-Use English for all commit messages, including merge and squash commits, and for pull request and issue titles, descriptions, comments and reviews.
+Use English for commits, pull requests, issues, comments and reviews. Follow the [commit guidelines](AGENTS.md#4-quality-gates-and-documentation-standards) for all commit subjects, including merges and squashes. For example, use `docs(readme): add cross-library benchmarks`.
 
 ```bash
 cargo fmt --all -- --check
