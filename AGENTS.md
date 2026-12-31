@@ -150,7 +150,13 @@ pub extern "C" fn tg_scan_ipc(
 
 ## 4. Quality gates and documentation standards
 
-- **Use English for commits, pull requests, and issues.** Write the subject and body of every new Git commit in English, including merge and squash commits. Use English for GitHub pull request and issue titles, descriptions, discussions, and review comments. Check the language of automatically generated text before submitting it. Write Chinese and English documentation and localized content in the language of the intended audience.
+- **Use English for commits, pull requests, and issues.** Write every Git commit subject, body, and footer in English. Use English for GitHub pull request and issue titles, descriptions, discussions, and review comments. Keep documentation and localized content in the language of the intended audience.
+
+- **Follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/).** TideGraph requires a scope in every new commit subject. Use `type(scope): summary`, for example `docs(readme): add cross-library benchmarks`.
+  - Choose a lowercase type that describes the change. Use `feat` for features, `fix` for bug fixes, `perf` for performance work, `refactor` for restructuring, `docs` for documentation, `test` for tests, `ci` for automation, `build` for builds and dependencies, `style` for formatting, `chore` for maintenance, and `revert` for reversions.
+  - Name the affected component in the scope, such as `runtime`, `storage`, `python`, `website`, or `readme`. Start the summary with an imperative verb, describe the concrete change, and omit the final period. For example, use `fix(runtime): release workspace grants after cancellation`.
+  - For a breaking change, use `type(scope)!: summary` and explain the impact and migration in a `BREAKING CHANGE:` footer. Separate the subject, optional body, and footers with blank lines.
+  - Check the final message for every commit, including automatically generated merge and squash commits. Edit generated titles and bodies to meet these rules before submitting them.
 
 - **Run these checks before committing.**
   - **Layout and dependencies.** Run `python scripts/test_check_architecture.py` and `python scripts/check_architecture.py`. Until directory checks are integrated, verify the [directory conventions](docs/architecture/%E9%A1%B9%E7%9B%AE%E7%9B%AE%E5%BD%95%E4%B8%8E%E6%A8%A1%E5%9D%97%E4%BE%9D%E8%B5%96.md#%E7%9B%AE%E5%BD%95%E7%BB%84%E7%BB%87%E8%A7%84%E8%8C%83) manually. Once integrated, CI must reject new violations. All checks must pass before release.

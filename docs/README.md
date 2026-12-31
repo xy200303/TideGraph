@@ -52,6 +52,8 @@
 
 **协作语言**　所有新 Git 提交信息、GitHub PR 和 Issue 均使用英文，覆盖标题、正文、讨论和评审意见。合并或压缩合并时也要检查最终提交信息。中英文文档和本地化内容继续按目标读者的语言编写。
 
+所有新提交遵循 [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)，按[仓库提交规范](../AGENTS.md#4-quality-gates-and-documentation-standards)填写 `type(scope): summary`。例如 `docs(readme): add cross-library benchmarks`。破坏性变更使用 `type(scope)!: summary`，在 `BREAKING CHANGE:` 提交尾注中说明影响与迁移方法。
+
 四项原则落实为下列八条开发和评审标准。它们适用于内置算子、自定义规则、统计求解器和分布式作业。实现覆盖范围以[阶段验收记录](releases/0.6.0/0.6.0阶段验收记录.md)为准。
 
 | 标准 | 开发与评审要点 |
