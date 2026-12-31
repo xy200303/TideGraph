@@ -422,3 +422,149 @@ fn generation_counter_is_monotonic_and_fails_at_u64_max_without_wrapping() -> Re
     assert_eq!(counter.load(Ordering::Relaxed), u64::MAX);
     Ok(())
 }
+
+struct LocalPlatform {
+    tier: BackendTier,
+    entries: &'static [crate::Implementation],
+}
+
+impl AnalyticsPlugin for LocalPlatform {
+    fn name(&self) -> &str {
+        "local-test"
+    }
+    fn tier(&self) -> BackendTier {
+        self.tier
+    }
+    fn check_available(&self) -> std::result::Result<(), String> {
+        Ok(())
+    }
+    fn implementations(&self) -> &[crate::Implementation] {
+        self.entries
+    }
+}
+
+#[test]
+fn local_opt_in_is_scoped_to_tier_layout_and_registration() -> Result<()> {
+    use crate::{GraphEntry, GraphKernel, Implementation};
+    const RESIDENT: Implementation =
+        Implementation::Graph(GraphKernel::Bridges(GraphEntry::Resident(|_, _| {
+            Ok(vec![])
+        })));
+    const CSR: Implementation =
+        Implementation::Graph(GraphKernel::Bridges(GraphEntry::Csr(|_| Ok(vec![]))));
+    let registry = BackendRegistry::new();
+    let group =
+        |tier, entries| BackendPlugins::analytics(Arc::new(LocalPlatform { tier, entries }));
+    let gpu = || group(BackendTier::LocalGpu, &[RESIDENT]);
+    let select = |engine, backing, edges| {
+        registry.resolve_analytics(&engine, AnalyticsOp::Bridges, backing, edges, None)
+    };
+    let resident = BackingKind::InMemory;
+    assert!(
+        registry
+            .register_local(BackendPlugins::analytics(Arc::new(Remote("remote-test"))))
+            .is_err()
+    );
+    assert!(
+        registry
+            .register_local(group(BackendTier::LocalGpu, &[RESIDENT, CSR]))
+            .is_err()
+    );
+    let named = registry.register(gpu())?;
+    assert!(select(Engine::Auto, resident, usize::MAX).is_err());
+    assert!(select(Engine::Gpu, resident, 1).is_err());
+    assert!(select(Engine::named(named.name()), resident, 1).is_ok());
+    assert!(registry.unregister(&named));
+
+    let owner = registry.register_local(gpu())?;
+    assert!(select(Engine::Auto, resident, 1).is_err());
+    assert_eq!(
+        select(Engine::Auto, resident, AUTO_GPU_MIN_EDGES)?.name(),
+        owner.name()
+    );
+    assert!(select(Engine::Gpu, resident, 1).is_ok());
+    assert!(select(Engine::GpuWgpu, resident, 1).is_err());
+    assert!(matches!(
+        select(Engine::named(owner.name()), BackingKind::DiskScanned, 1),
+        Err(Error::BackendUnsupported { .. })
+    ));
+    let owner = registry.replace(&owner, gpu())?;
+    assert!(select(Engine::Gpu, resident, 1).is_ok());
+    let owner = registry.replace(&owner, group(BackendTier::Distributed, &[CSR]))?;
+    assert!(select(Engine::Auto, resident, usize::MAX).is_err());
+    assert!(registry.unregister(&owner));
+    registry.register_local(group(BackendTier::LocalCpu, &[CSR]))?;
+    assert!(select(Engine::Auto, BackingKind::DiskScanned, 1).is_ok());
+    assert!(select(Engine::Gpu, resident, usize::MAX).is_err());
+    Ok(())
+}
+
+#[test]
+fn worker_requires_the_matching_upload_and_step_before_probing() -> Result<()> {
+    use crate::{ShardKernels, ShardOp};
+    struct Worker(ShardKernels);
+    impl ShardComputePlugin for Worker {
+        fn name(&self) -> &str {
+            "test-bfs-worker"
+        }
+        fn check_available(&self) -> std::result::Result<(), String> {
+            Ok(())
+        }
+        fn kernels(&self) -> &ShardKernels {
+            &self.0
+        }
+    }
+    let mut kernels = ShardKernels {
+        bfs_expand: Some(|_, _| Ok(vec![])),
+        ..Default::default()
+    };
+    assert!(!kernels.supports(ShardOp::Bfs));
+    kernels.upload_compact_shard = Some(|_, _, _| Ok(Arc::new(())));
+    let registry = BackendRegistry::new();
+    let owner = registry.register_local(BackendPlugins {
+        shard: Some(Arc::new(Worker(kernels))),
+        ..Default::default()
+    })?;
+    let resolve = |engine, op| registry.resolve_shard_plugin(&engine, op, AUTO_GPU_MIN_EDGES);
+    assert!(resolve(Engine::Auto, ShardOp::Bfs)?.is_some());
+    assert!(resolve(Engine::Auto, ShardOp::Sssp)?.is_none());
+    assert!(matches!(
+        resolve(Engine::named(owner.name()), ShardOp::Sssp),
+        Err(Error::BackendUnsupported { .. })
+    ));
+    assert!(resolve(Engine::Gpu, ShardOp::Bfs)?.is_some());
+    assert!(resolve(Engine::Cpu, ShardOp::Bfs)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn construction_support_follows_the_registered_tile() -> Result<()> {
+    struct Jaccard;
+    impl KernelPlugin for Jaccard {
+        fn name(&self) -> &str {
+            "test-jaccard"
+        }
+        fn tier(&self) -> BackendTier {
+            BackendTier::LocalCpu
+        }
+        fn check_available(&self) -> std::result::Result<(), String> {
+            Ok(())
+        }
+        fn jaccard_entry(&self) -> Option<crate::JaccardTile> {
+            Some(|_, _, _, _, _| Ok(()))
+        }
+    }
+    let registry = BackendRegistry::new();
+    let owner = registry.register_local(BackendPlugins::kernel(Arc::new(Jaccard)))?;
+    assert_eq!(
+        registry
+            .resolve_kernel(&Engine::Auto, KernelOp::Jaccard, 1, 1)?
+            .name(),
+        owner.name()
+    );
+    assert!(matches!(
+        registry.resolve_kernel(&Engine::named(owner.name()), KernelOp::CosineKnn, 1, 1),
+        Err(Error::BackendUnsupported { .. })
+    ));
+    Ok(())
+}

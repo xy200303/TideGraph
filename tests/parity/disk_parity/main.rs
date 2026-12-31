@@ -14,6 +14,7 @@ mod learning;
 mod mst_reference;
 mod neighbor_reference;
 mod pagerank_workspace;
+mod registration;
 mod revisions;
 mod rules;
 mod shared_topk;
