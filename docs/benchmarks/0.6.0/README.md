@@ -10,7 +10,7 @@
 
 主报告按十章组织。第 1、2 章说明数据路径和测量方法，第 3 至 5 章按任务比较性能与精度，第 6 至 9 章讨论同类库、设备、分区和输入分布，第 10 章汇总执行建议与复现入口。目录的标题和页码都可点击。
 
-报告保留主要结论、图表、方法和实验编号。按 S 编号查 [index.json](index.json) 的 `experiments` 字段即可定位原始文件。例如，S22 对应 Brandes 采样，S28 对应社区恢复。不同图规模的性能与精度分开标注。
+主报告展示测量方法、图表和结论。查阅原始数据时，先按下表找到章节对应的实验编号，再查 [index.json](index.json) 的 `experiments` 字段。例如，S22 对应 Brandes 采样，S28 对应社区恢复。不同图规模的性能与精度分开标注。
 
 | 要查的问题 | 主报告 | 数据索引 |
 | --- | --- | --- |
@@ -185,7 +185,7 @@ Write-Output $run
 
 ## 用本目录的样本重建报告与网站
 
-在仓库根目录运行。需要 Python、Matplotlib、NumPy、XeLaTeX 和 ctexart。两种语言共用自动生成的 `resource-tables.tex` 和本目录的 `report-layout.tex`，需要 Times New Roman、Cascadia Mono 与中文字体。网站需要 Node.js 和 npm。重绘不启动计时。首页 BFS 示意图的 47 个节点独立于计时数据，重建它需要上面的 Python 扩展。
+在仓库根目录运行。需要 Python、Matplotlib、NumPy、XeLaTeX、ctexart 和 listings。两种语言共用自动生成的 `resource-tables.tex` 和本目录的 `report-layout.tex`，需要 Times New Roman、Cascadia Mono 与中文字体。网站需要 Node.js 和 npm。重绘不启动计时。首页 BFS 示意图的 47 个节点独立于计时数据，重建它需要上面的 Python 扩展。
 
 ```powershell
 python -m benchmarks.figures.preview_060

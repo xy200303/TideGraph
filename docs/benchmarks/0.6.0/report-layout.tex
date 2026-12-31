@@ -1,15 +1,31 @@
 \usepackage[margin=2.35cm]{geometry}
 \usepackage{booktabs,graphicx,xcolor,fancyhdr,caption,amsmath,amssymb,array,tabularx,float,setspace,tikz}
+\usepackage{listings}
 \usetikzlibrary{arrows.meta,positioning,calc}
 \usepackage[hidelinks]{hyperref}
 \definecolor{mainblue}{HTML}{1B3A5C}
 \definecolor{accentred}{HTML}{A63D33}
 \definecolor{biviolet}{HTML}{65548A}
 \definecolor{codeteal}{HTML}{1F6E6A}
+\definecolor{codeblue}{HTML}{1855A0}
 \definecolor{codegray}{HTML}{556270}
 \definecolor{lightgrey}{HTML}{C5CFD8}
 \definecolor{codebg}{HTML}{F5F7FA}
 \definecolor{reportink}{HTML}{1E293B}
+
+\lstdefinestyle{shell}{
+  language=bash,alsoletter={-},morekeywords={python},morekeywords=[2]{-m},
+  basicstyle=\linespread{1.8}\normalsize\ttfamily\color{codeteal},
+  keywordstyle=\bfseries\color{codeblue},
+  keywordstyle=[2]\color{accentred},
+  stringstyle=\color{biviolet},commentstyle=\color{codegray},
+  backgroundcolor=\color{codebg},
+  frame=l,rulecolor=\color{mainblue},framerule=1.5pt,framesep=6pt,
+  xleftmargin=7.5pt,
+  aboveskip=10pt,belowskip=10pt,
+  columns=fullflexible,keepspaces=true,showstringspaces=false,
+  breaklines=true,breakatwhitespace=true
+}
 
 \setmainfont{Times New Roman}
 \setsansfont{Times New Roman}
@@ -133,7 +149,6 @@
 \setcounter{secnumdepth}{3}
 
 \captionsetup{font={small,stretch=1.06},skip=4pt,hypcap=false}
-\newcommand{\sourceids}[1]{\par\medskip\noindent{\small\color{codegray}\sourcetitle\quad #1\par}}
 \newenvironment{results}[2]{\par\begingroup\small\setstretch{1.10}\tc{#1}%
   \noindent\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}#2@{}}\toprule}
   {\bottomrule\end{tabular*}\par\endgroup}
@@ -142,7 +157,6 @@
   \ctexset{section={name={Chapter\space,}},figurename=Figure,tablename=Table}
   \fancyhead[L]{\footnotesize\color{codegray}TideGraph\quad Performance and Accuracy in Graph Computing}
   \fancyhead[R]{\footnotesize\color{codegray}0.6.0 release}
-  \newcommand{\sourcetitle}{Data index}
   \newcommand{\frontpages}{\tgEnglishAbstract\tgChineseAbstract\tgContents{Contents}{Contents}}
   \setlength{\parindent}{1.45em}
   \setstretch{1.21}
@@ -150,7 +164,6 @@
   \renewcommand*\l@section[2]{\par\addvspace{6pt}\begingroup\bfseries\color{mainblue}\@dottedtocline{1}{0pt}{6.2em}{#1}{#2}\endgroup}
   \makeatother
 \else
-  \newcommand{\sourcetitle}{数据索引}
   \newcommand{\frontpages}{\tgChineseAbstract\tgEnglishAbstract\tgContents{目录}{\heiti 目\quad 录}}
 \fi
 
