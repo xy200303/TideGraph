@@ -56,8 +56,9 @@ pub use doph_sig::{
     estimate_doph_jaccard_simd,
 };
 pub use plugin::{
-    AnalyticsOp, AnalyticsPlugin, BackendTier, GraphEntry, GraphKernel, ImplicitPprEntry, KernelOp,
-    KernelPlugin, OpPrecision, Support, unsupported_analytics_op, unsupported_kernel_op,
+    AnalyticsOp, AnalyticsPlugin, BackendTier, CosineTile, CosineTiles, GraphEntry, GraphKernel,
+    ImplicitPprEntry, JaccardTile, KernelOp, KernelPlugin, MinHashTile, OpPrecision, PrepareTile,
+    Support, unsupported_analytics_op, unsupported_kernel_op,
 };
 pub use programmable::{
     BinaryOp, CandidateBlocking, CompiledExpr, EdgeDirectionMode, EdgeFeatureTable, EdgeKernelSpec,

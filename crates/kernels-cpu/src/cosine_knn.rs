@@ -62,6 +62,46 @@ pub fn cosine_knn_topk_cpu_simd_inplace(
     threshold_tau: f32,
     workspace: &mut TopKHeapWorkspace,
 ) -> Result<()> {
+    cosine_rows(
+        anchor,
+        incoming,
+        &anchor.normalized_data,
+        &incoming.normalized_data,
+        threshold_tau,
+        workspace,
+    )
+}
+
+pub(crate) fn cosine_knn_f16_topk_cpu_simd_inplace(
+    anchor: &VectorTileShard,
+    incoming: &VectorTileShard,
+    threshold_tau: f32,
+    workspace: &mut TopKHeapWorkspace,
+) -> Result<()> {
+    // Round once per input coordinate. Both tiles borrow their original
+    // row metadata and share the same SIMD dot product and Top-K update.
+    let ws = tg_core::Workspace::local();
+    let round = |input: &[f32]| -> Result<_> {
+        let mut values = ws.alloc_filled(input.len(), 0f32)?;
+        for (y, &x) in values.iter_mut().zip(input) {
+            *y = tg_backend::f16_bits_to_f32(tg_backend::f32_to_f16_bits(x));
+        }
+        Ok(values)
+    };
+    let a = round(&anchor.normalized_data)?;
+    let b = round(&incoming.normalized_data)?;
+    workspace.record_kernel_scratch((a.capacity() + b.capacity()) * size_of::<f32>());
+    cosine_rows(anchor, incoming, &a, &b, threshold_tau, workspace)
+}
+
+fn cosine_rows(
+    anchor: &VectorTileShard,
+    incoming: &VectorTileShard,
+    a: &[f32],
+    b: &[f32],
+    threshold_tau: f32,
+    workspace: &mut TopKHeapWorkspace,
+) -> Result<()> {
     if !(-1.0..=1.0).contains(&threshold_tau) {
         return Err(Error::InvalidArgument(format!(
             "cosine threshold_tau {} must lie in [-1.0, 1.0]",
@@ -100,7 +140,7 @@ pub fn cosine_knn_topk_cpu_simd_inplace(
             if anchor.is_zero_vec[local_a] {
                 return;
             }
-            let vec_a = &anchor.normalized_data[(local_a * dim)..((local_a + 1) * dim)];
+            let vec_a = &a[(local_a * dim)..((local_a + 1) * dim)];
             let global_src_id = anchor_start_id + (local_a as u32);
 
             // Process incoming vectors in L2-resident 64-vector blocks.
@@ -115,7 +155,7 @@ pub fn cosine_knn_topk_cpu_simd_inplace(
                     if global_dst_id == global_src_id {
                         continue;
                     }
-                    let vec_b = &incoming.normalized_data[(local_b * dim)..((local_b + 1) * dim)];
+                    let vec_b = &b[(local_b * dim)..((local_b + 1) * dim)];
                     let sim = arch
                         .dispatch(SimdDotProduct { a: vec_a, b: vec_b })
                         .clamp(-1.0, 1.0);

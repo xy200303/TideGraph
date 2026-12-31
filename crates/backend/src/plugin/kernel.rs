@@ -92,6 +92,22 @@ pub fn unsupported_kernel_op(backend: &str, op: KernelOp, reason: &str) -> Error
     }
 }
 
+pub type JaccardTile =
+    fn(&EntityTileShard, &EntityTileShard, &[f32], f32, &mut TopKHeapWorkspace) -> Result<()>;
+pub type MinHashTile =
+    fn(&DophSignatureShard, &DophSignatureShard, f32, &mut TopKHeapWorkspace) -> Result<()>;
+pub type CosineTile =
+    fn(&VectorTileShard, &VectorTileShard, f32, &mut TopKHeapWorkspace) -> Result<()>;
+pub type PrepareTile =
+    for<'a> fn(&'a NodeFeatureTable, &'a EdgeKernelSpec) -> Result<crate::EdgeTile<'a>>;
+
+/// A cosine registration explicitly provides both public precision modes.
+#[derive(Clone, Copy)]
+pub struct CosineTiles {
+    pub f32: CosineTile,
+    pub f16: CosineTile,
+}
+
 /// Pluggable similarity & embedding tile construction kernel contract.
 pub trait KernelPlugin: Send + Sync + 'static {
     /// Unique lowercase plugin identifier (e.g. `"cpu_simd"`, `"cpu_roaring"`, `"wgpu"`, `"cuda"`).
@@ -104,7 +120,35 @@ pub trait KernelPlugin: Send + Sync + 'static {
     fn check_available(&self) -> std::result::Result<(), String>;
 
     /// Declare support for a tiled construction kernel.
-    fn supports_kernel(&self, op: KernelOp) -> Support;
+    fn supports_kernel(&self, op: KernelOp) -> Support {
+        let implemented = match op {
+            KernelOp::Jaccard => self.jaccard_entry().is_some(),
+            KernelOp::MinHash => self.minhash_entry().is_some(),
+            KernelOp::CosineKnn => self.cosine_entry().is_some(),
+            KernelOp::CustomEdgeKernel => self.edge_tile_entry().is_some(),
+            KernelOp::StreamEdgeKernel => self.rule_stream_entry().is_some(),
+            KernelOp::StreamRuleBlocks => self.rule_block_entry().is_some(),
+            KernelOp::MapEdges => self.map_edges_entry().is_some(),
+        };
+        if implemented {
+            Support::Full
+        } else {
+            Support::None("no registered construction kernel")
+        }
+    }
+
+    fn jaccard_entry(&self) -> Option<JaccardTile> {
+        None
+    }
+    fn minhash_entry(&self) -> Option<MinHashTile> {
+        None
+    }
+    fn cosine_entry(&self) -> Option<CosineTiles> {
+        None
+    }
+    fn edge_tile_entry(&self) -> Option<PrepareTile> {
+        None
+    }
 
     /// Maximum Top-K neighbors per vertex supported by this kernel (`usize::MAX` for CPU).
     fn max_top_k(&self) -> usize {
@@ -119,18 +163,16 @@ pub trait KernelPlugin: Send + Sync + 'static {
         threshold_tau: f32,
         workspace: &mut TopKHeapWorkspace,
     ) -> Result<()> {
-        let _ = (
+        let run = self.jaccard_entry().ok_or_else(|| {
+            unsupported_kernel_op(self.name(), KernelOp::Jaccard, "no registered tile kernel")
+        })?;
+        run(
             anchor_shard,
             incoming_shard,
             idf_weights,
             threshold_tau,
             workspace,
-        );
-        Err(unsupported_kernel_op(
-            self.name(),
-            KernelOp::Jaccard,
-            "exact rarity-prefix filtered Jaccard (build_jaccard) is a CPU/Distributed algorithm; use build_minhash or build_cosine_knn for GPU execution",
-        ))
+        )
     }
 
     fn minhash_tile(
@@ -140,12 +182,10 @@ pub trait KernelPlugin: Send + Sync + 'static {
         threshold_tau: f32,
         workspace: &mut TopKHeapWorkspace,
     ) -> Result<()> {
-        let _ = (anchor_sigs, incoming_sigs, threshold_tau, workspace);
-        Err(unsupported_kernel_op(
-            self.name(),
-            KernelOp::MinHash,
-            "DOPH MinHash tile kernel is not implemented on this backend",
-        ))
+        let run = self.minhash_entry().ok_or_else(|| {
+            unsupported_kernel_op(self.name(), KernelOp::MinHash, "no registered tile kernel")
+        })?;
+        run(anchor_sigs, incoming_sigs, threshold_tau, workspace)
     }
 
     fn cosine_knn_tile(
@@ -155,17 +195,19 @@ pub trait KernelPlugin: Send + Sync + 'static {
         threshold_tau: f32,
         workspace: &mut TopKHeapWorkspace,
     ) -> Result<()> {
-        let _ = (anchor_vecs, incoming_vecs, threshold_tau, workspace);
-        Err(unsupported_kernel_op(
-            self.name(),
-            KernelOp::CosineKnn,
-            "Cosine KNN tile kernel is not implemented on this backend",
-        ))
+        let run = self.cosine_entry().ok_or_else(|| {
+            unsupported_kernel_op(
+                self.name(),
+                KernelOp::CosineKnn,
+                "no registered tile kernel",
+            )
+        })?;
+        (run.f32)(anchor_vecs, incoming_vecs, threshold_tau, workspace)
     }
 
     /// Half-precision (`f16` storage, `f32` accumulation) Cosine KNN tile kernel.
     ///
-    /// GPU backends override this with packed `f16x2` (`unpack2x16float` / CUDA half2) shaders;
+    /// GPU backends register packed `f16x2` (`unpack2x16float` / CUDA half2) shaders.
     /// CPU backends quantize inputs through IEEE-754 binary16 and accumulate via SIMD `f32` GEMM.
     fn cosine_knn_f16_tile(
         &self,
@@ -174,37 +216,31 @@ pub trait KernelPlugin: Send + Sync + 'static {
         threshold_tau: f32,
         workspace: &mut TopKHeapWorkspace,
     ) -> Result<()> {
-        let quantize_shard = |sh: &VectorTileShard| -> VectorTileShard {
-            let qdata: Vec<f32> = sh
-                .normalized_data
-                .iter()
-                .map(|&v| crate::types::f16_bits_to_f32(crate::types::f32_to_f16_bits(v)))
-                .collect();
-            VectorTileShard {
-                start_node_id: sh.start_node_id,
-                num_nodes: sh.num_nodes,
-                dim: sh.dim,
-                normalized_data: qdata,
-                is_zero_vec: sh.is_zero_vec.clone(),
-            }
-        };
-        let qa = quantize_shard(anchor_vecs);
-        let qb = quantize_shard(incoming_vecs);
-        self.cosine_knn_tile(&qa, &qb, threshold_tau, workspace)
+        let run = self.cosine_entry().ok_or_else(|| {
+            unsupported_kernel_op(
+                self.name(),
+                KernelOp::CosineKnn,
+                "no registered tile kernel",
+            )
+        })?;
+        (run.f16)(anchor_vecs, incoming_vecs, threshold_tau, workspace)
     }
 
     /// Preparation is called once before the first anchor block. The returned
     /// callable may borrow node columns and owns its compiled device program.
     fn prepare_edge_tile<'a>(
         &'a self,
-        _nodes: &'a NodeFeatureTable,
-        _spec: &'a EdgeKernelSpec,
+        nodes: &'a NodeFeatureTable,
+        spec: &'a EdgeKernelSpec,
     ) -> Result<crate::EdgeTile<'a>> {
-        Err(unsupported_kernel_op(
-            self.name(),
-            KernelOp::CustomEdgeKernel,
-            "no tiled rule executor",
-        ))
+        let run = self.edge_tile_entry().ok_or_else(|| {
+            unsupported_kernel_op(
+                self.name(),
+                KernelOp::CustomEdgeKernel,
+                "no registered tile kernel",
+            )
+        })?;
+        run(nodes, spec)
     }
 
     /// Non-tiled candidate strategies and unbounded construction must be

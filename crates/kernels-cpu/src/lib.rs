@@ -8,11 +8,9 @@ pub mod cosine_knn;
 pub mod custom_build;
 pub mod exact_join;
 
-use tg_backend::{
-    BackendTier, DophSignatureShard, EdgeKernelSpec, KernelOp, KernelPlugin, NodeFeatureTable,
-    Support, TopKHeapWorkspace,
-};
-use tg_core::{EntityTileShard, Result, VectorTileShard};
+use tg_backend::{BackendTier, CosineTiles, JaccardTile, KernelPlugin, MinHashTile, PrepareTile};
+use tg_backend::{EdgeKernelSpec, NodeFeatureTable};
+use tg_core::Result;
 
 pub use approx_minhash::minhash_topk_cpu_simd_inplace;
 pub use cosine_knn::cosine_knn_topk_cpu_simd_inplace;
@@ -39,53 +37,20 @@ impl KernelPlugin for CpuSimdKernelPlugin {
         Ok(())
     }
 
-    fn supports_kernel(&self, _op: KernelOp) -> Support {
-        Support::Full
+    fn jaccard_entry(&self) -> Option<JaccardTile> {
+        Some(jaccard_topk_cpu_simd_inplace)
     }
-
-    fn jaccard_tile(
-        &self,
-        anchor_shard: &EntityTileShard,
-        incoming_shard: &EntityTileShard,
-        idf_weights: &[f32],
-        threshold_tau: f32,
-        workspace: &mut TopKHeapWorkspace,
-    ) -> Result<()> {
-        jaccard_topk_cpu_simd_inplace(
-            anchor_shard,
-            incoming_shard,
-            idf_weights,
-            threshold_tau,
-            workspace,
-        )
+    fn minhash_entry(&self) -> Option<MinHashTile> {
+        Some(minhash_topk_cpu_simd_inplace)
     }
-
-    fn minhash_tile(
-        &self,
-        anchor_sigs: &DophSignatureShard,
-        incoming_sigs: &DophSignatureShard,
-        threshold_tau: f32,
-        workspace: &mut TopKHeapWorkspace,
-    ) -> Result<()> {
-        minhash_topk_cpu_simd_inplace(anchor_sigs, incoming_sigs, threshold_tau, workspace)
+    fn cosine_entry(&self) -> Option<CosineTiles> {
+        Some(CosineTiles {
+            f32: cosine_knn_topk_cpu_simd_inplace,
+            f16: cosine_knn::cosine_knn_f16_topk_cpu_simd_inplace,
+        })
     }
-
-    fn cosine_knn_tile(
-        &self,
-        anchor_vecs: &VectorTileShard,
-        incoming_vecs: &VectorTileShard,
-        threshold_tau: f32,
-        workspace: &mut TopKHeapWorkspace,
-    ) -> Result<()> {
-        cosine_knn_topk_cpu_simd_inplace(anchor_vecs, incoming_vecs, threshold_tau, workspace)
-    }
-
-    fn prepare_edge_tile<'a>(
-        &'a self,
-        nodes: &'a NodeFeatureTable,
-        spec: &'a EdgeKernelSpec,
-    ) -> Result<tg_backend::EdgeTile<'a>> {
-        prepare_edge_tile_cpu_rayon(nodes, spec)
+    fn edge_tile_entry(&self) -> Option<PrepareTile> {
+        Some(prepare_edge_tile_cpu_rayon)
     }
     fn build_edge_candidates(
         &self,
@@ -129,53 +94,20 @@ impl KernelPlugin for CpuRoaringKernelPlugin {
         Ok(())
     }
 
-    fn supports_kernel(&self, _op: KernelOp) -> Support {
-        Support::Full
+    fn jaccard_entry(&self) -> Option<JaccardTile> {
+        Some(jaccard_topk_cpu_roaring_inplace)
     }
-
-    fn jaccard_tile(
-        &self,
-        anchor_shard: &EntityTileShard,
-        incoming_shard: &EntityTileShard,
-        idf_weights: &[f32],
-        threshold_tau: f32,
-        workspace: &mut TopKHeapWorkspace,
-    ) -> Result<()> {
-        jaccard_topk_cpu_roaring_inplace(
-            anchor_shard,
-            incoming_shard,
-            idf_weights,
-            threshold_tau,
-            workspace,
-        )
+    fn minhash_entry(&self) -> Option<MinHashTile> {
+        Some(minhash_topk_cpu_simd_inplace)
     }
-
-    fn minhash_tile(
-        &self,
-        anchor_sigs: &DophSignatureShard,
-        incoming_sigs: &DophSignatureShard,
-        threshold_tau: f32,
-        workspace: &mut TopKHeapWorkspace,
-    ) -> Result<()> {
-        minhash_topk_cpu_simd_inplace(anchor_sigs, incoming_sigs, threshold_tau, workspace)
+    fn cosine_entry(&self) -> Option<CosineTiles> {
+        Some(CosineTiles {
+            f32: cosine_knn_topk_cpu_simd_inplace,
+            f16: cosine_knn::cosine_knn_f16_topk_cpu_simd_inplace,
+        })
     }
-
-    fn cosine_knn_tile(
-        &self,
-        anchor_vecs: &VectorTileShard,
-        incoming_vecs: &VectorTileShard,
-        threshold_tau: f32,
-        workspace: &mut TopKHeapWorkspace,
-    ) -> Result<()> {
-        cosine_knn_topk_cpu_simd_inplace(anchor_vecs, incoming_vecs, threshold_tau, workspace)
-    }
-
-    fn prepare_edge_tile<'a>(
-        &'a self,
-        nodes: &'a NodeFeatureTable,
-        spec: &'a EdgeKernelSpec,
-    ) -> Result<tg_backend::EdgeTile<'a>> {
-        prepare_edge_tile_cpu_rayon(nodes, spec)
+    fn edge_tile_entry(&self) -> Option<PrepareTile> {
+        Some(prepare_edge_tile_cpu_rayon)
     }
     fn build_edge_candidates(
         &self,
