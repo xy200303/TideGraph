@@ -140,6 +140,8 @@ pub extern "C" fn tg_scan_ipc(
 
 ## 4. 质量门禁与注释要求
 
+- **协作语言统一为英文。** 所有新 Git 提交的标题和正文、GitHub PR 与 Issue 的标题、正文和讨论均使用英文，包括评审意见、合并提交和压缩合并提交。使用自动生成的文案时，提交前检查语言。中英文文档和本地化内容按目标读者的语言编写。
+
 - **提交前检查**：
   - 目录与依赖运行 `python scripts/test_check_architecture.py` 和 `python scripts/check_architecture.py`。目录规则接入前按[规范](docs/architecture/项目目录与模块依赖.md#目录组织规范)人工核对，接入后 CI 禁止新增违规，发布前必须全量通过。
   - Rust：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`，并确保 `include/tidegraph.h`、`sdks/go/internal/ffi/include/tidegraph.h` 与 `crates/ffi` 的导出逐符号同步（`python scripts/check_abi.py`）。

@@ -300,6 +300,8 @@ TideGraph/
 
 ## 开发
 
+所有 Git 提交信息（含合并和压缩合并）、PR 与 Issue 的标题、正文、评论和评审意见统一使用英文。
+
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings

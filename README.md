@@ -322,6 +322,8 @@ Dependencies point one way: `tidegraph / tg-server / tg-ffi` → `tg-distributed
 
 ## Development
 
+Use English for all commit messages, including merge and squash commits, and for pull request and issue titles, descriptions, comments and reviews.
+
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
