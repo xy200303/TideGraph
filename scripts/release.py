@@ -474,7 +474,9 @@ def verify_release(*, macos: bool, offline: bool) -> int:
     """Check every target even if the checklist, layout, or another target fails."""
     failed = []
     try:
-        print(read_report(require_complete=True))
+        cfg = parse_versions_toml()
+        unified = cfg.core if cfg.core == cfg.python == cfg.go == cfg.cpp else None
+        print(read_report(require_complete=True, release_version=unified))
     except ValueError as exc:
         failed.append(str(exc))
     failed.extend(check_layout())

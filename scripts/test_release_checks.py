@@ -6,7 +6,7 @@ from subprocess import CompletedProcess
 from unittest.mock import patch
 
 import release
-from check_acceptance import report
+from check_acceptance import RECOVERY, report
 
 
 class ReleaseChecks(unittest.TestCase):
@@ -26,12 +26,26 @@ class ReleaseChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "disagrees"):
             report(complete, plan.replace("2", "1"), require_complete=True)
 
+    def test_only_independent_recovery_is_deferred_for_060(self):
+        plan = "| C | [P1-02 streaming] | 5 |"
+        pending = "## P1-02 streaming\n" + "- [x] done\n" * 4 + "- [ ] " + RECOVERY
+        result = report(pending, plan, require_complete=True, release_version="0.6.0")
+        self.assertIn("4/5", result)
+        self.assertIn("#19", result)
+        for version, text in [
+            (None, pending), ("0.6.1", pending), ("0.7.0", pending),
+            ("0.6.0", pending.replace(RECOVERY, "another criterion")),
+            ("0.6.0", pending.replace("[x]", "[ ]", 1)),
+        ]:
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, "P1-02"):
+                report(text, plan, require_complete=True, release_version=version)
+
     @patch("release.read_report", return_value="all checked")
     @patch("release.subprocess.run")
     def test_verify_visits_both_optional_platforms_even_after_failure(self, run, read):
         run.side_effect = [CompletedProcess([], rc) for rc in (0, 1, 0, 0, 0)]
         self.assertEqual(release.main(["verify", "--macos", "--offline"]), 1)
-        read.assert_called_once_with(require_complete=True)
+        self.assertTrue(read.call_args.kwargs["require_complete"])
         targets = []
         for call in run.call_args_list:
             cmd = call.args[0]
