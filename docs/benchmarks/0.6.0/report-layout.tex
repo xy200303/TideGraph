@@ -1,0 +1,157 @@
+\usepackage[margin=2.35cm]{geometry}
+\usepackage{booktabs,graphicx,xcolor,fancyhdr,caption,amsmath,amssymb,array,tabularx,float,setspace,tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\usepackage[hidelinks]{hyperref}
+\definecolor{mainblue}{HTML}{1B3A5C}
+\definecolor{accentred}{HTML}{A63D33}
+\definecolor{biviolet}{HTML}{65548A}
+\definecolor{codeteal}{HTML}{1F6E6A}
+\definecolor{codegray}{HTML}{556270}
+\definecolor{lightgrey}{HTML}{C5CFD8}
+\definecolor{codebg}{HTML}{F5F7FA}
+\definecolor{reportink}{HTML}{1E293B}
+
+\setmainfont{Times New Roman}
+\setsansfont{Times New Roman}
+\IfFontExistsTF{Cascadia Mono}{%
+  \setmonofont[Scale=0.85]{Cascadia Mono}%
+}{%
+  \IfFontExistsTF{Consolas}{%
+    \setmonofont[Scale=0.87]{Consolas}%
+  }{%
+    \setmonofont[Scale=0.87]{Courier New}%
+  }%
+}
+
+\xeCJKsetup{
+  CJKecglue={\hskip 0.14em plus 0.05em minus 0.03em},
+  PunctStyle=quanjiao
+}
+
+\ctexset{
+  section={
+    format=\Large\rmfamily\heiti\mdseries\color{mainblue},
+    aftername=\hspace{0.55em},
+    beforeskip=1.35em plus 0.2em minus 0.1em,
+    afterskip=0.65em
+  },
+  subsection={
+    format=\large\rmfamily\heiti\mdseries\color{reportink},
+    aftername=\hspace{0.5em},
+    beforeskip=1.05em plus 0.15em minus 0.1em,
+    afterskip=0.45em
+  },
+  subsubsection={
+    format=\normalsize\rmfamily\heiti\mdseries\color{reportink},
+    aftername=\hspace{0.45em}
+  },
+  contentsname={目\quad 录},
+  bibname={参考文献}
+}
+
+\setlength{\parindent}{2\ccwd}
+\setlength{\parskip}{0.15em}
+\setlength{\heavyrulewidth}{0.09em}
+\setlength{\lightrulewidth}{0.05em}
+\setlength{\cmidrulewidth}{0.04em}
+
+\renewcommand{\headrule}{\hbox to\headwidth{\color{lightgrey}\leaders\hrule height \headrulewidth\hfill}}
+
+\fancypagestyle{plain}{%
+  \fancyhf{}%
+  \fancyfoot[C]{\footnotesize\rmfamily\color{codegray}\thepage}%
+  \renewcommand{\headrulewidth}{0pt}%
+}
+
+\captionsetup{
+  font={small,stretch=1.15},
+  labelfont={bf,color=mainblue},
+  textfont={color=reportink},
+  labelsep=quad,
+  format=hang,
+  justification=justified,
+  singlelinecheck=true,
+  skip=6pt
+}
+\captionsetup[table]{skip=5pt}
+
+\setlength{\textfloatsep}{14pt plus 3pt minus 3pt}
+\setlength{\floatsep}{12pt plus 2pt minus 2pt}
+\setlength{\intextsep}{12pt plus 2pt minus 2pt}
+\renewcommand{\arraystretch}{1.16}
+\setlength{\aboverulesep}{0.48ex}
+\setlength{\belowrulesep}{0.66ex}
+
+
+\newcommand{\tabnote}[1]{\vspace{3pt}\par{\raggedright\scriptsize\color{codegray}\setlength{\parindent}{0pt}注：#1\par}}
+
+\tikzset{
+  every picture/.append style={font=\rmfamily\small\linespread{1.14}\selectfont},
+  every node/.append style={text=reportink},
+  flowbox/.style={draw=mainblue!50,fill=mainblue!4,rounded corners=2pt,line width=0.55pt,align=center,font=\rmfamily\small\linespread{1.14}\selectfont,inner sep=5.5pt,minimum height=0.90cm},
+  flowaccent/.style={draw=accentred!55,fill=accentred!5,rounded corners=2pt,line width=0.55pt,align=center,font=\rmfamily\small\linespread{1.14}\selectfont,inner sep=5.5pt,minimum height=0.90cm},
+  flowviolet/.style={draw=biviolet!55,fill=biviolet!5,rounded corners=2pt,line width=0.55pt,align=center,font=\rmfamily\small\linespread{1.14}\selectfont,inner sep=5.5pt,minimum height=0.90cm},
+  flowteal/.style={draw=codeteal!55,fill=codeteal!5,rounded corners=2pt,line width=0.55pt,align=center,font=\rmfamily\small\linespread{1.14}\selectfont,inner sep=5.5pt,minimum height=0.90cm},
+  flowarrow/.style={-{Latex[length=2mm]},line width=0.7pt,draw=mainblue!80}
+}
+
+\setlength{\headheight}{22pt}\addtolength{\topmargin}{-6pt}
+\setstretch{1.26}
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\footnotesize\color{codegray} TideGraph（汐图）\quad 图计算性能与精度技术报告}
+\fancyhead[R]{\footnotesize\color{codegray} 0.6.0 开发预览}
+\fancyfoot[C]{\footnotesize\color{codegray}\thepage}
+\setlength{\emergencystretch}{2em}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcommand{\key}[1]{\textbf{\color{mainblue}#1}}
+\graphicspath{{figures/}}
+\newcommand{\chart}[2][1]{\par\smallskip\noindent\makebox[\linewidth][c]{\includegraphics[width=#1\linewidth]{#2.pdf}}\par}
+\newcommand{\fc}[1]{{\captionof{figure}{#1}}}
+\newcommand{\tc}[1]{\par\smallskip{\captionof{table}{#1}}}
+\captionsetup[table]{position=top}
+\renewcommand{\arraystretch}{1.1}
+\input{frontmatter.tex}
+\hypersetup{bookmarksnumbered=true,linktoc=all,pdftitle={TideGraph 图计算性能与精度技术报告（0.6.0 开发预览）}}
+\ctexset{section={name={第,章},number=\arabic{section},format=\centering\Large\rmfamily\heiti\mdseries\color{mainblue}}}
+\counterwithin{figure}{section}
+\counterwithin{table}{section}
+\counterwithin{equation}{section}
+\renewcommand{\thefigure}{\arabic{section}-\arabic{figure}}
+\renewcommand{\thetable}{\arabic{section}-\arabic{table}}
+\renewcommand{\theequation}{\arabic{section}-\arabic{equation}}
+\makeatletter
+\ifdefined\englishreport\else
+\renewcommand{\tagform@}[1]{\maketag@@@{\textnormal{（\ignorespaces#1\unskip\@@italiccorr）}}}
+\fi
+\renewcommand*\l@section[2]{\par\addvspace{6pt}\begingroup\bfseries\color{mainblue}\@dottedtocline{1}{0pt}{5.0em}{#1}{#2}\endgroup}
+\renewcommand*\l@subsection{\@dottedtocline{2}{2em}{3.1em}}
+\renewcommand*\l@subsubsection{\@dottedtocline{3}{4em}{3.6em}}
+\renewcommand{\@dotsep}{3.5}
+\makeatother
+\setcounter{tocdepth}{3}
+\setcounter{secnumdepth}{3}
+
+\captionsetup{font={small,stretch=1.06},skip=4pt,hypcap=false}
+\newcommand{\sourceids}[1]{\par\medskip\noindent{\small\color{codegray}\sourcetitle\quad #1\par}}
+\newenvironment{results}[2]{\par\begingroup\small\setstretch{1.10}\tc{#1}%
+  \noindent\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}#2@{}}\toprule}
+  {\bottomrule\end{tabular*}\par\endgroup}
+\ifdefined\englishreport
+  \hypersetup{pdftitle={TideGraph Technical Report on Performance and Accuracy in Graph Computing}}
+  \ctexset{section={name={Chapter\space,}},figurename=Figure,tablename=Table}
+  \fancyhead[L]{\footnotesize\color{codegray}TideGraph\quad Performance and Accuracy in Graph Computing}
+  \fancyhead[R]{\footnotesize\color{codegray}0.6.0 developer preview}
+  \newcommand{\sourcetitle}{Data index}
+  \newcommand{\frontpages}{\tgEnglishAbstract\tgChineseAbstract\tgContents{Contents}{Contents}}
+  \setlength{\parindent}{1.45em}
+  \setstretch{1.21}
+  \makeatletter
+  \renewcommand*\l@section[2]{\par\addvspace{6pt}\begingroup\bfseries\color{mainblue}\@dottedtocline{1}{0pt}{6.2em}{#1}{#2}\endgroup}
+  \makeatother
+\else
+  \newcommand{\sourcetitle}{数据索引}
+  \newcommand{\frontpages}{\tgChineseAbstract\tgEnglishAbstract\tgContents{目录}{\heiti 目\quad 录}}
+\fi
+
+\input{resource-tables.tex}

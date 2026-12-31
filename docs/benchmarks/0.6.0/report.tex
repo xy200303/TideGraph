@@ -1,0 +1,739 @@
+\PassOptionsToPackage{AutoFakeBold}{xeCJK}
+\documentclass[11pt,a4paper]{ctexart}
+\input{report-layout.tex}
+\begin{document}
+\pagenumbering{Roman}
+\frontpages
+\section{系统架构与评测边界}
+\subsection{数据导入、构图与计算流程}
+测量一次图分析需要先确定计时从哪里开始。若已有边表，TideGraph（TG）可以直接导入拓扑。若只有节点特征，系统还需计算相似度、筛选候选边并组装拓扑。两条路径都得到可供后续算子复用的图句柄。
+
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm]
+\node[flowteal,minimum width=7.1cm] (a) at (-3.84,0) {导入已有拓扑\\CSV、Arrow IPC、GraphAr};
+\node[flowteal,minimum width=7.1cm] (b) at (3.84,0) {从特征或向量构图\\Jaccard、余弦近邻、MinHash};
+\node[flowbox,minimum width=14.8cm] (g) at (0,-1.89) {图句柄与统一存储\quad 常驻或按需访问};
+\node[flowviolet,minimum width=14.8cm] (r) at (0,-3.55) {运行时\quad 绑定算法和计算核，协调任务工作区};
+\foreach \i/\j/\k in {c/-5.1/本机 CPU,v/0/物理 GPU,d/5.1/分区执行}{
+\node[flowbox,minimum width=4.6cm] (\i) at (\j,-5.22) {\k};
+\draw[flowarrow] (\i.north|-r.south)--(\i.north);}
+\foreach \i in {a,b}{\draw[flowarrow] (\i.south)--(\i.south|-g.north);}
+\draw[flowarrow](g)--(r);
+\end{tikzpicture}
+\end{center}
+\fc{从输入到计算核的调用路径。用户指定分区执行后，各分区再按支持的设备和算法执行。}
+\subsection{统一存储、任务工作区与后端职责}
+以广度优先搜索为例，算子沿出边读取邻居，同时维护待访问节点和距离。多次搜索可以共享图拓扑，每次搜索的队列和距离则随起点变化。两类数据的生命周期不同，评测时要分开记录读图和维护状态的成本。
+
+\begingroup\small\setstretch{1.15}
+\tc{执行阶段、数据所有者与可观测量}
+\noindent\begin{tabularx}{\linewidth}{@{}L{2.5cm}YY@{}}\toprule
+模块 & 主要职责 & 评测时记录的量\\\midrule
+统一存储 & 管理图块、访问顺序与缓存驻留 & 打开耗时、读取块数、解码字节数\\
+算子 & 按实际需要申请队列、状态列和结果 & 可达节点数、迭代轮数、输出误差\\
+运行时 & 绑定可用计算核，协调工作区容量 & 实际执行路径、状态分页方式\\
+执行后端 & 完成计算及必要的跨设备或分区交换 & 设备类型、调用耗时、逻辑发送量\\
+\bottomrule\end{tabularx}\par\endgroup
+\medskip
+自动选择的范围限于本机。显式指定的 GPU 或分布式路径不可用时，调用返回错误。这样可以避免把一次 CPU 执行计入 GPU 样本。第 7 章分别测量图缓存和迭代状态，第 8 章分析分片交付的成本。
+\par 本报告以相同输入上的正确性和端到端时间为主要依据。图表下方的 S 编号可在数据包的实验索引中查到对应输入、对照方法和测量记录。
+
+\clearpage
+\section{实验设计与结果判读}
+\subsection{硬件、图规模、方向与对照库}
+实验在 Windows x64 主机上运行，处理器为 AMD Ryzen 7 H 255，显卡为 Radeon 780M，内存为 47.3 GiB，Rayon 使用 8 个线程。Rust 采用 release 构建，对照库包括 petgraph 与 rustworkx-core。Python 调用另与 igraph、SciPy、rustworkx 和 NetworkX 比较。
+\begingroup\small\setstretch{1.14}
+\tc{性能测试与精度核验使用的输入}
+\noindent\begin{tabularx}{\linewidth}{@{}lrY@{}}\toprule
+输入 & 节点数 & 测量目的与计算约定\\\midrule
+主性能图 & 100,000 & 999,945 条有向边，无向任务按要求对称展开。\\
+离散校验图 & 3,200 & 核对距离、连通划分、核数、三角形和最小生成森林。\\
+数值校验图 & 2,000 & 将中心度和排名向量与双精度参考解逐点比较。\\
+Python 补充图 & 32,768 & 262,144 条边，比较不同入口至结果返回的时间。\\
+公开网络 & 4,039--1,965,206 & 五库对照，五张图均核对距离和分量。\\
+规模图 & 5 万至 500 万 & 100 万至 1 亿条有向边，测时间和进程工作集。\\
+\bottomrule\end{tabularx}\par\endgroup
+
+\subsection{计时边界、参考解与统计方法}
+\subsubsection{计时单位与样本范围}
+Rust 同进程横评预热一次，随后计时五次。Python 端到端对照保留各库返回结果的成本。补充实验另行运行，Python 和 Rust 分别预热三次，再分别计时 15 次和 31 次。两组按升序排列后，第 15 和第 30 个观测值分别作为各组的第 95 百分位数（P95）。
+\par 对按需输入，打开图与第一次访问数据是两个不同的计时区间。打开时间短的方案，可能在随后的多轮迭代中花费更多解码时间。第 3 章分别列出这两项测量。
+\subsubsection{离散一致性与数值误差}
+连通分量的编号由遍历顺序决定。用调整兰德指数（ARI）对照节点划分，可以消除编号置换的影响。对于数值向量，记算子输出为 $x$，参考向量为 $r$，以最大绝对误差和累积绝对误差衡量偏差。
+\begin{equation}
+E_{\infty}=\max_i |x_i-r_i|,\qquad E_1=\sum_i |x_i-r_i|.
+\end{equation}
+在近似构图中，令 $A$ 为候选结果边集，$B$ 为精确边集。对于非空边集，精确率 $P$、召回率 $R$ 和综合指标 $F_1$ 分别为
+\begin{equation}
+P=\frac{|A\cap B|}{|A|},\qquad R=\frac{|A\cap B|}{|B|},\qquad
+F_1=\frac{2|A\cap B|}{|A|+|B|}.
+\end{equation}
+高召回率也可能伴随大量误报。若需逐条验证候选边，还应估算复核成本。
+\sourceids{S10、S16、S23--S24、S33、S55}
+
+\clearpage
+\subsection{图表与指标选择}
+同一输入上比较执行路径时，图中保留配对关系。若改变输入规模、采样量或图结构，则同时标出参数和精度，便于判断加速是否伴随额外误差。
+\begingroup\small\setstretch{1.23}\renewcommand{\arraystretch}{1.25}
+\tc{评测问题与图表选择}
+\noindent\begin{tabularx}{\linewidth}{@{}L{2.75cm}L{5.4cm}Y@{}}
+\toprule
+评测问题 & 图表形式 & 比较依据\\\midrule
+系统执行流程 & 分层架构图、计时流程图 & 区分图数据、任务状态和调用边界。\\
+按需访问成本 & 分阶段柱状图、累计耗时曲线 & 比较打开节省的时间与后续读取成本。\\
+近似构图质量 & 阈值曲线、精确率与召回率曲线 & 在相同召回要求下比较耗时与误报。\\
+跨库性能 & 耗时比点图、耗时矩阵 & 核对输入、返回语义与计时范围。\\
+重复测量波动 & 逐次散点、箱线图、配对连线 & 区分中位数、尾部风险和样本离散度。\\
+拓扑敏感性 & 度分布图、社区混淆矩阵 & 识别度数倾斜和社区错分的影响。\\
+统计估计精度 & 参数误差曲线、采样轨迹图 & 区分估计偏差与链内相关性。\\
+分区交换成本 & 交换时序图、时间与载荷对照图 & 分列逻辑发送量、解码量与物理流量。\\
+\bottomrule
+\end{tabularx}\par\endgroup
+\medskip
+常规实验包含 119 组 Rust、91 组 Python 和 36 组独立原生计时，共 996 个单次样本。工作集实验另有 180 个 Python 样本和 1,302 个 Rust 样本。第 6.4 节的六库对照独立计时 946 次。每个中位数汇总同一输入与配置的重复调用。
+\subsection{样本分布与统计检验}
+阅读耗时图时，先看比较对象，再看时间差和波动范围。以下四种情况分别对应正文中的一组实测。
+\begin{list}{（\arabic{enumi}）}{\usecounter{enumi}\setlength{\leftmargin}{3em}\setlength{\labelwidth}{3em}\setlength{\labelsep}{0pt}\setlength{\itemsep}{.55em}\setlength{\topsep}{.35em}}
+\item \key{同一任务的快慢。} 横向对照取两组中位数之比。图 6-1 中等时线位于 1，点越靠右，使用 TG 的相对收益越大。计算批处理能节约多少时间时，还需用每次节省的毫秒数乘以调用次数。
+\item \key{时限内完成的比例。} 图 6-3 的累计曲线在时限 $t$ 处给出 $n$ 次调用中按时完成的比例 $\widehat F(t)=\sum_i\mathbf{1}\{T_i\le t\}/n$。15 次试验里每多完成一次，曲线就上升约 6.7 个百分点。
+\item \key{排名与误差。} 图 4-4 中，前 50 名召回率提高 0.02 就是多找回一个节点。若后续只审核前 50 名，直接算多审核到几个目标，比看整列相关系数更切合任务。
+\item \key{成对比较。} 图 8-2 把同一轮的两种分片交付方式连起来。假设各轮独立且两种方式胜率相等，五轮都指向同一方向的双侧概率为 $2(1/2)^5=0.0625$。图中每条线的落差给出该轮实际节省的时间。
+\end{list}
+\par 所有轮次共用一台主机和文件缓存。实测范围表示这批样本的最小值和最大值，重复调用与独立机器上的重复实验分开记录。
+\sourceids{S22、S28--S35、S51、S55--S60}
+
+\clearpage
+\section{图导入与相似图构建}
+\subsection{CSV、IPC 与 GraphAr}
+要反复分析同一份边表，最值得省去的是每次解析文本的时间。性能图从有向 CSV 导入需 1,128 ms，读取 IPC 只需 35 ms。如果上游已交付内存边表，直接构图还能比 IPC 少花约 6 ms，写成 CSV 再读回反而多了一次转换。
+\chart{study_io}
+\fc{左图为导入五次的中位数与极差，右图为图已打开时的算子调用时间。两图采用对数横轴，时间单位为毫秒。}
+\begin{results}{GraphAr 打开与图分析调用的中位耗时}{lrrr}
+测量阶段 & 全量或常驻（ms） & 按需（ms） & 按需减常驻（ms）\\\midrule
+打开 GraphAr &83.62&9.71&$-73.91$\\
+两跳子图 &5.32&107.25&$+101.93$\\
+PageRank &17.69&140.97&$+123.28$\\
+WCC &1.80&50.99&$+49.19$\\
+\end{results}
+\tabnote{首行比较 GraphAr 的两种打开方式。其余行分别对已打开的常驻图和按需图计时。差值按显示值计算。}
+\par 只算一次 WCC，按需读取额外花费约 49 ms，仍低于打开时省下的 74 ms。换成两跳查询，额外读取约 102 ms，开图优势随即消失。若图能常驻且还要多轮计算，先加载一次更划算。独立校验图上两跳子图的邻居与权重完全一致。
+\subsubsection{空间指标的可比范围}
+这张图的 CSR 数组占 8.77 MiB，约为 petgraph 节点和边切片合计大小的 44\%。按需挂载时 TG 的内存额度只增加了 591 字节，后续访问才需要容纳解码块。规划容量时，常驻方式要看整图大小，按需方式还要看同时访问多少块。
+\sourceids{S1--S2}
+\clearpage
+\subsection{Jaccard 与余弦近邻}
+特征集合用加权 Jaccard 衡量共有特征的占比，稠密向量用余弦衡量方向的一致性。对非空并集、正权重和非零向量，两种得分分别为
+\begin{equation}
+J_w(A,B)=\frac{\sum_{f\in A\cap B}w_f}{\sum_{f\in A\cup B}w_f},\qquad
+C(x,y)=\frac{x^\mathsf{T}y}{\|x\|_2\|y\|_2}.
+\end{equation}
+一万到两万节点，IDF 加权图保留的边从 19.5 万增至 56.9 万，构图时间也从 29 增至 90 ms。阈值固定为 0.35、每行最多保留 32 条边时，输出量比节点数更贴近这两次测量的耗时变化。IDF 会降低常见特征的影响，适合寻找共享稀有特征的邻居。
+\begin{results}{2 万个 256 维向量的余弦近邻计算}{lrr}
+实现 & 中位耗时（ms） & 记录的保留边数\\\midrule
+TG CPU & 2,523.5 & 640,000\\
+TG wgpu & 24,142.0 & ---\\
+NumPy & 10,498.0 & 640,000\\
+scikit-learn & 11,220.0 & 640,000\\
+\end{results}
+\par 每个向量只需 32 个邻居。TG CPU 交付 64 万条边，耗时约为 NumPy 整套归一化、稠密乘法和筛选的四分之一。独立校验的十组边集完全一致，最大边权差为 $7.84\times10^{-7}$。若下游按权重二次筛选，优先检查临界边。
+\subsection{MinHash 的代价与误差}
+\chart{study_build}
+\fc{构图耗时随规模的变化与独立阈值实验中的精确率、召回率。}
+图中左侧三条曲线在四个规模上顺序相同，精确 IDF 始终最快。已有 MinHash 流程改用 GPU，在 4 万节点上能省约 3 秒。若目标是直接得到精确邻居，IDF 比 GPU MinHash 还快约 0.83 秒。右图阈值为 0.45 时，召回率达 96.2\%，但平均每 50 条候选边中只有约一条属于精确邻居。
+\sourceids{S3--S7}
+
+\clearpage
+\subsection{筛选一条有效边要复核多少候选}
+给定阈值 $\tau$，用精确 Top-$K$ 边集 $E_\tau$ 核验 MinHash 返回的候选集 $C_\tau$。如果每条候选都要再算一次精确相似度，复核工作量取决于精确率 $P$。每确认一条有效边，平均要检查的候选数为
+\begin{equation}
+L_\tau=\frac{|C_\tau|}{|C_\tau\cap E_\tau|}=\frac{1}{P_\tau},\qquad |C_\tau\cap E_\tau|>0.
+\end{equation}
+\chart{study_precision_grid}
+\fc{每百条候选边中，蓝色为命中，灰色为误报。方格按精确率取整，图下的召回率以精确边集为分母。}
+\begin{results}{阈值与复核成本。两条 CPU 路径的时间单位为毫秒}{rrrrrr}
+$\tau$ & 精确率 & 召回率 & 每命中一条需检查 & 精确构图 & MinHash\\\midrule
+0.20 & 59.17\% & 64.05\% & 1.69 & 18.791 & 21.487\\
+0.28 & 38.81\% & 69.52\% & 2.58 & 16.225 & 23.614\\
+0.35 & 16.00\% & 78.86\% & 6.25 & 13.155 & 25.348\\
+0.45 & 1.99\% & 96.23\% & 50.26 & 9.505 & 21.497\\
+0.55 & 0.57\% & 75.00\% & 174.00 & 9.406 & 23.713\\
+0.65 & 0.00\% & 0.00\% & --- & 8.766 & 32.028\\
+\end{results}
+\par 如果只看召回率，0.45 最吸引人。看右图的蓝格，复核 100 条候选，平均只有约两条能留下。若每条都要人工确认，这个比例直接决定了审核成本。阈值变化时，精确边集也随之改变，比较绝对命中数还需要知道各档边集的大小。
+\par 这组输入上，六档阈值都以精确构图更快。即使复核完全免费，0.45 档的 MinHash 仍要多花约 12 ms。若下游需要最终边表，可以直接计算精确相似度。
+\sourceids{S7}
+
+\clearpage
+\section{图算法的耗时与精度}
+\subsection{广度优先搜索、单源最短路径与 A*}
+在边权相同的图上，BFS 只需记录最少跳数，常驻 CPU 用时约为 wgpu 的三分之一。若边权表示路程或费用，跳数最少的路径未必成本最低。换用 SSSP 后，常驻 GPU 每次查询可比 CPU 省约 14 ms，多次更换起点时收益会累积。
+\chart{study_paths}
+\fc{BFS 与 SSSP 的中位数和极差。横轴为对数刻度。Flight 后的数字是同机 Worker 数，GAR 表示 GraphAr。空白表示该项没有测量。}
+\begin{results}{最短路在不同输入上的核验}{llr}
+任务 & 对照条件 & 观测结果\\\midrule
+BFS & 3,200 个节点，逐点对照 & 3,200 个距离一致\\
+SSSP & 六档步长，范围 0.05 至 2 & 可达性差异为 0\\
+SSSP & 最大绝对误差与均方根误差 & $3.40\times10^{-7}$、$7.60\times10^{-8}$\\
+A* & 六组起终点查询 & 六组代价全部通过核验\\
+\end{results}
+\par A* 按 $f(v)=g(v)+h(v)$ 选择待扩展节点，其中 $g$ 是当前已知的路径代价，$h$ 是到目标的估计代价。在二维网格上，零启发 A*、曼哈顿启发 A* 与 SSSP 返回相同的目标代价，分别用时 5.758、4.139 和 5.269 ms。
+\par 在该网格上，曼哈顿启发比零启发节省约 28\% 的时间。只查一个终点且有可靠的距离下界时，A* 可以把搜索集中在目标方向。若出发地相同、终点很多，一次 SSSP 得到的距离列可供后续查询直接复用。
+\sourceids{S8--S10, S16, S43, S54}
+
+\clearpage
+\subsection{连通性、核数、三角形与最小生成森林}
+忽略方向时，校验图只分成 5 块。要求两点能够互相到达，分组就增至 487 个。只需把无关数据拆开处理时，WCC 在性能图上花了不到 2 ms。检查循环依赖时要保留单向边形成的边界，SCC 才能找出相互可达的节点。
+\chart{study_components}
+\fc{连通性任务的耗时。标注 10K 的行来自一万节点图。左、右面板共用时间轴，未测配置留空。}
+\begin{results}{十万节点常驻 CPU 性能和 3,200 节点图上的精度}{lrl}
+算子 & 中位耗时（ms） & 校验结果\\\midrule
+WCC & 1.80 & ARI $=1$\\
+SCC & 35.58 & ARI $=1$\\
+K-core & 42.89 & 3,200 个核数逐点吻合\\
+三角形计数 & 35.98 & 总数 727，逐点计数全部吻合\\
+最小生成森林 & 167.83 & 3,195 条边，总权相对误差为 0\\
+\end{results}
+\par 核数分解和三角形计数耗时相近，却回答不同的问题。K-core 找出反复剥离低度节点后仍相互支撑的群体。星形图中心虽有大量邻居，核数也只有 1。若想识别朋友之间也互相认识的群体，逐点三角形计数更直接。
+\par 最小生成森林以 $3{,}200-5=3{,}195$ 条边保留各分量内部的连通性，总权与参考解一致。这适合控制全网铺设成本。去掉环也去掉了备用路线，点到点的最低费用仍要在原图上求解。
+\sourceids{S11--S16, S54, S58}
+
+\clearpage
+\subsection{PageRank、个性化排名与谱中心度}
+令 $P$ 为处理悬挂节点后的行随机转移矩阵，$v$ 为重启分布，$\alpha$ 为阻尼系数。均匀重启对应常规 PageRank，向指定种子集中概率质量得到个性化 PageRank（PPR）。
+\begin{equation}
+r^{(k+1)}=\alpha P^\mathsf{T}r^{(k)}+(1-\alpha)v.
+\end{equation}
+\chart{study_scores}
+\fc{PageRank 与 PPR 各执行入口的耗时。时间轴为对数刻度，点为中位数，线段为观测范围。}
+\begin{results}{常驻 CPU 的数值精度与排名一致性}{lrrr}
+任务 & 十万节点耗时（ms） & 两千节点 $E_\infty$ & 前 100 名召回率\\\midrule
+PageRank & 17.69 & $7.90\times10^{-10}$ & 1.00\\
+PPR & 20.79 & $6.85\times10^{-9}$ & 1.00\\
+Eigenvector & 91.63 & $7.74\times10^{-8}$ & 1.00\\
+Katz & 34.97 & $1.82\times10^{-8}$ & 1.00\\
+HITS & 144.77 & $5.44\times10^{-8}$ / $8.66\times10^{-8}$ & 1.00\\
+\end{results}
+\par 若只取前 100 名，表中五项均找回完整名单。PageRank 可一次计算供全站复用。PPR 每次多花约 3 ms，换来由种子决定的个性化排序。种子固定时可缓存这列结果，种子频繁变化时则要按查询次数计算成本。
+\par 特征向量中心度看重邻居的影响力。这张图上 igraph 提示部分节点分数接近零，若要覆盖小分量可分开排名。Katz 允许用衰减系数控制长路径的影响。HITS 同时交付枢纽和权威两份排名，适合区分优质索引页和被引用内容，也是这组耗时最长的一项。
+\par HITS 的两项误差按枢纽度、权威度排列。Katz 计时和校验的衰减系数分别为 0.005、0.015。隐式 PPR 的最大误差为 $8.35\times10^{-9}$。
+\sourceids{S17--S21, S23--S24, S53}
+
+\clearpage
+\subsection{介数、接近中心度与调和中心度}
+介数中心度统计经过某一节点的最短路径份额。记 $\sigma_{st}$ 为从 $s$ 到 $t$ 的最短路径条数，$\sigma_{st}(v)$ 为穿过 $v$ 的条数。对有向图，未归一化的介数为
+\begin{equation}
+B(v)=\sum_{\substack{s\ne v,\ t\ne v,\ s\ne t\\ \sigma_{st}>0}}\frac{\sigma_{st}(v)}{\sigma_{st}}.
+\end{equation}
+\chart{study_quality}
+\fc{左图为 Brandes 抽样的排名表现，右图为不同社区混合程度下的恢复效果。两个实验分别使用源点数和混合参数控制任务难度。}
+\begin{results}{2,000 节点校验图上的源点抽样}{rrrrr}
+源点数 & 耗时（ms） & 最大绝对误差 & Spearman 相关 & 前 50 名召回率\\\midrule
+8 & 0.488 & 0.042428 & 0.7265 & 0.52\\
+64 & 1.693 & 0.022455 & 0.8019 & 0.78\\
+256 & 6.094 & 0.010032 & 0.8829 & 0.92\\
+512 & 11.660 & 0.005193 & 0.9337 & 0.94\\
+1,024 & 22.967 & 0.002960 & 0.9733 & 0.96\\
+2,000 & 44.329 & $2.19\times10^{-9}$ & 1.0000 & 1.00\\
+\end{results}
+\par 左图在 256 个源点之后趋缓。样本从 256 增至 512 个，耗时接近翻倍，前 50 名只多找回一个。初筛候选时，256 个源点已找回 46 个目标，耗时约为全源计算的七分之一。若漏掉一个关键节点就会影响决策，则保留全源计算。
+\par 精确介数、接近中心度和调和中心度相对 NetworkX 的最大误差分别为 $2.19\times10^{-9}$、$2.66\times10^{-8}$、$2.85\times10^{-8}$。对非连通图，后两者的比较需固定距离方向、可达集合和归一化方式。
+\sourceids{S22--S24, S28, S35, S46}
+
+\clearpage
+\section{社区发现与统计网络模型}
+\subsection{社区恢复与模块度}
+在已知分组的合成图上，调整兰德指数（ARI）检验算法能否找回预设社区。模块度 $Q$ 则衡量组内连边相对度数基线的偏离。对有 $m$ 条边的无向图，设 $A_{ij}$ 为邻接矩阵元素，$k_i$ 为节点度，$c_i$ 为社区标签，则
+\begin{equation}
+Q=\frac{1}{2m}\sum_{i,j}\left(A_{ij}-\frac{k_i k_j}{2m}\right)\mathbf{1}\{c_i=c_j\}.
+\end{equation}
+\chart{modularity}
+\fc{混合参数升高时的模块度。不同实现的观测值接近，部分曲线重叠。社区恢复的 ARI 见图 4-4。}
+\begin{results}{不同混合参数下的社区划分与模块度}{rrrrrr}
+混合参数 & Leiden ARI & Louvain ARI & CPM ARI & LPA ARI & Leiden $Q$\\\midrule
+0.05 &1.0000&1.0000&0.9974&1.0000&0.8260\\
+0.15 &1.0000&1.0000&0.9934&1.0000&0.7468\\
+0.45 &0.9882&0.9882&0.6978&0.8144&0.4809\\
+\end{results}
+\par 从 0.05 到 0.45，Leiden 的模块度下降约 0.345，而 ARI 仍接近 1。随跨组边增多，社区的结构信号减弱，算法仍可能找回原划分。CPM 优化的目标不同，在混合参数 0.45 时恢复效果也不同。
+\begin{results}{十万节点性能图上的社区发现耗时}{lrrr}
+方法 & TG Rust（ms） & TG Python（ms） & igraph（ms）\\\midrule
+Leiden &1,157.30&920.64&8,614.80\\
+Louvain &---&876.75&---\\
+LPA &426.39&352.44&5,055.80\\
+\end{results}
+\par 在十万节点的 Python 对照中，LPA 的耗时约为 Leiden 的 38\%，适合先看大致分组。若需要找回预设社区，混合参数 0.45 这一行更有参考价值，LPA 的 ARI 已降至 0.814，Leiden 和 Louvain 仍为 0.988。两者在九个档位的 ARI 相同，Louvain 在十万节点上的中位耗时略低。
+\sourceids{S25--S29}
+
+\clearpage
+\subsection{随机块模型的概率估计}
+随机块模型（SBM）实验从已知社区标签出发。设 $m_{ab}$ 是组对 $(a,b)$ 间实际边数，$N_{ab}$ 是考虑图方向与自环规则后可选的节点对数。对于 $N_{ab}>0$ 的组对，边概率的极大似然估计为
+\begin{equation}
+\widehat p_{ab}=\frac{m_{ab}}{N_{ab}}.
+\end{equation}
+无自环简单无向图的组内分母为 $n_a(n_a-1)/2$，不同组间为 $n_an_b$。校验程序直接扫描独立边表统计组对，避免将无向图对称展开的两条邻接记录重复计入模型。
+\chart{sbm}
+\fc{六节点双分组图与枢纽图在三种存储方式下的拟合耗时。横轴取对数，点为中位数，竖线为 P95。}
+\begin{results}{已知分组的 SBM 拟合，每组计时 31 次}{llrrr}
+输入 & 驻留方式 & 边数 & 中位数（ms） & P95（ms）\\\midrule
+Six & Resident & 6 & 0.0058 & 0.0069\\
+Six & IPC & 6 & 0.0070 & 0.0085\\
+Six & GraphAr & 6 & 7.2036 & 11.1440\\\midrule
+Hub & Resident & 32,752 & 0.7050 & 0.9314\\
+Hub & IPC & 32,752 & 1.4049 & 4.9831\\
+Hub & GraphAr & 32,752 & 47.4115 & 75.3320\\
+\end{results}
+\par 在枢纽图上，按需 IPC 的中位耗时约为常驻的两倍，P95 却超过五倍。若每次调用需在 2 ms 内返回，只看中位数，两条路径都够快。看 P95，只有常驻方式仍低于这条线。这是常驻组对重复拟合最有价值的优势。
+\par 拟合只需给定的组标签和边。已有业务分组时，直接估计组间概率即可。需要从图中发现分组时，第 5.1 节的划分成本要另计。
+\sourceids{S28--S29, S59}
+
+\clearpage
+\subsection{ERGM 参数误差与抽样诊断}
+指数随机图模型（ERGM）用网络统计量 $g(y)$ 描述结构。给定参数 $\theta$，网络 $y$ 的概率与 $\exp\{\theta^\mathsf{T}g(y)\}$ 成正比。最大伪似然估计（MPLE）使用各节点对的条件概率，需分别核对统计量和求解结果。
+\begin{results}{以邻接矩阵独立枚举为参照的 MPLE 误差}{rrrrrr}
+节点 & 项数 & 节点对 & 统计量误差 & 参数误差 & 标准误差异\\\midrule
+16 &5&120&0&$2.29\times10^{-14}$&$3.29\times10^{-11}$\\
+18 &7&306&0&$7.52\times10^{-15}$&$8.86\times10^{-12}$\\
+\end{results}
+\chart{study_models}
+\fc{四项 ERGM 的拟合代价。左图仅在有全量观测的规模上展示全量曲线。右图为独立负采样实验。}
+\begin{results}{每条观测边的负样本数与最大系数偏差}{rrrrr}
+负样本数 & 拟合点对 & 中位耗时（ms） & 全量与抽样耗时比 & 最大偏差\\\midrule
+2&29,037&99.96&7.17&0.11650\\
+5&58,074&113.52&6.31&0.06128\\
+10&106,469&147.90&4.84&0.04822\\
+20&203,259&181.86&3.94&0.02885\\
+40&396,839&264.24&2.71&0.02210\\
+\end{results}
+\par 左图在 2,000 个节点处，抽样只处理约 2.9\% 的点对，用时约为全量的 15\%。右图从 10 个负样本起，增加样本带来的误差改善逐渐变小。若最大系数偏差要低于 0.05，表中最省时的是每条边取 10 个负样本。
+\par 从 10 个增至 20 个，多花约 34 ms，最大偏差减少 0.0194。从 20 个增至 40 个，多花约 82 ms，偏差只再减少 0.0068。如果研究要求偏差小于 0.03，20 个已够用，若要求低于 0.025，才需要提高到 40 个。五节点穷举、TNT 抽样与 MCMLE 核验见 S30。
+\sourceids{S30--S32}
+
+\clearpage
+\subsection{按误差要求选择抽样量}
+同一份计算预算，可以换来更完整的关键节点名单，也可以用来提高模型系数的精度。两种任务的误差尺度不同。分别给定一个可接受的范围，再从满足条件的实测点里挑耗时最短的一档。
+\chart{study_targets}
+\fc{浅绿色为符合示例要求的范围，橙圈为其中耗时最短的实测点。左图标注 Brandes 源点数，横轴取对数。右图标注 ERGM 每条观测边对应的负样本数。}
+\begin{results}{两张 2,000 节点校验图上满足不同要求的最低实测耗时}{llrrr}
+任务 & 目标 & 抽样量 & 实际值 & 耗时（ms）\\\midrule
+Brandes & $\mathrm{Recall@50}\geq 90\%$ & 256 & 92\% & 6.094\\
+Brandes & $\mathrm{Recall@50}\geq 95\%$ & 1,024 & 96\% & 22.967\\
+Brandes & $\mathrm{Recall@50}=100\%$ & 2,000 & 100\% & 44.329\\\midrule
+ERGM & $\max|\Delta\theta|<0.050$ & 10 & 0.04822 & 147.90\\
+ERGM & $\max|\Delta\theta|<0.030$ & 20 & 0.02885 & 181.86\\
+ERGM & $\max|\Delta\theta|<0.025$ & 40 & 0.02210 & 264.24\\
+\end{results}
+\par 若只剩 10 ms 用于筛选节点，256 个源点能找回前 50 名中的 46 个。要把漏选数压到两个，表中最短时间增至 22.97 ms。要求名单完整时，另加约 21.36 ms 就能直接得到全源结果。
+\par 若给模型拟合 200 ms，右图中 20 个负样本是预算内偏差最小的一档。要求最大偏差低于 0.025 时，需要把时间预算提高到约 264 ms。左图为单次观测，右图为重复计时的中位数。
+\sourceids{S22, S32}
+
+\clearpage
+\addtocontents{toc}{\protect\tgContentsBreak}
+\section{同类库横向对照}
+\subsection{Rust 同进程对照}
+每项实验在同一个 release 可执行文件中复用相同边表，计时前完成图准备，预热一次后测量五次。定义 $S=T_{\mathrm{peer}}/T_{\mathrm{TG}}$。若 $S>1$，TG 的中位耗时更短。
+\chart{study_native}
+\fc{同进程耗时比，横轴取对数。虚线标记等时位置。最大流与多条最短路径因求解语义或输出差异未绘入图中。}
+\begin{results}{原生横评中的典型任务和反例}{lrlrrr}
+任务 & 节点 & 对照库 & TG（ms） & 对照（ms） & $S$\\\midrule
+SSSP & 100,000 & petgraph & 74.97 & 96.74 & 1.29\\
+MST & 100,000 & petgraph & 101.16 & 134.19 & 1.33\\
+SCC & 100,000 & petgraph & 8.19 & 27.71 & 3.38\\
+A* & 100,000 & rustworkx-core & 30.43 & 59.37 & 1.95\\
+K-core & 100,000 & rustworkx-core & 21.42 & 320.89 & 14.98\\
+Bridges & 100,000 & rustworkx-core & 27.41 & 79.89 & 2.91\\
+Matching & 400 & rustworkx-core & 123.92 & 15.84 & 0.13\\
+\end{results}
+\par 读图时，点在虚线右侧表示 TG 用时较少。K-core 的点最靠右，每次比 rustworkx-core 省约 299 ms。最大权匹配的点却在最左侧，rustworkx-core 比 TG 省约 108 ms。两项都要用时，按任务选库比统一替换更有利。
+\par 若批处理的主要任务是最短路，SSSP 的优势约为每次 22 ms，远小于 K-core。评估迁移收益时，可把每次节省的时间乘以实际调用频次，再扣除额外的格式转换成本。
+\sourceids{S34--S35}
+
+\clearpage
+\subsection{Python 端到端对照}
+Python 横评从库调用开始，到调用方接收结果为止。保留各库原生返回形式。图中每行用同一个任务的最小耗时作基准，横向看颜色可比较同一任务的不同实现。
+\chart{analytics100}
+\fc{十万节点图的多库计时，单位为毫秒。色深表示相对行最小值的对数比。Rust 与 Python 列分别计时，横线表示缺测。}
+\begin{results}{Python 图遍历与连通性调用的中位耗时，单位为毫秒}{lrrrrr}
+任务 & TG & igraph & rustworkx & SciPy & NetworkX\\\midrule
+BFS & 3.45 & 71.09 & --- & 17.79 & 657.88\\
+SSSP & 48.60 & 332.56 & 250.98 & 80.98 & 2,891.00\\
+WCC & 2.20 & 10.39 & 241.57 & 60.81 & 670.73\\
+SCC & 36.97 & 199.03 & 186.12 & 62.21 & 1,963.60\\
+\end{results}
+\par 表中四项任务均以 TG 的端到端中位耗时最短。以 BFS 为例，五次 TG Python 观测从 3.20 到 18.04 ms，范围上端超过 SciPy 的中位数。如果交互查询有时限，还要看最慢几次的耗时。
+\par 先在同一行比较 Python 列。WCC 由 SciPy 换为 TG 可少花约 59 ms，SCC 约为 25 ms。PageRank 的 TG Python 和 igraph 中位耗时相差约 382 ms。若一次分析各调用一次，优先优化排名带来的时间收益更大。
+\sourceids{S8--S15, S17--S21, S25--S27, S44--S45}
+
+\clearpage
+\subsection{输入规模、尾部延迟与不可比项目}
+一万节点上，TG Python 的 BFS 与 PageRank 中位耗时分别为 0.587 和 2.899 ms，igraph 为 3.271 和 17.193 ms。不同规模的图来自单独测量。为观察调用波动，另在 32,768 个节点、262,144 条边的固定图上随机排列各实现的运行顺序。
+\chart[.94]{python}
+\fc{固定输入的 Python 补充实验。每条路径预热三次、计时十五次。粗线为四分位区间，竖线为中位数。右下图同时展示 PageRank 时间与全列误差。}
+\par 如果响应预算为 20 ms，沿左下图的横轴找到 20 ms，再向上读各条曲线。15 次 PageRank 调用里，常驻 CPU 有 15 次按时完成，GPU 有 14 次，进程内双分区有 10 次，按需 IPC 为零。右下图中五组误差均低于虚线。满足这条误差要求时，常驻 CPU 的按时完成率最高。
+\par 对照库若返回第 $K$ 短的可重复游走，TG 返回 $K$ 条无环路径，则两项任务的可行解不同。最大流对照也有求解方法和附加输出差异。这两项在 S35 中保留各自计时，图 6-1 只绘制输出可比的项目。
+\sourceids{S35, S44--S46, S55}
+
+\clearpage
+\subsection{相同输入上的六库算子计时}
+每张图有 10,000 个节点和 38,200 条输入边。主体分别按优先连接和环格重连生成，另加 500 个叶节点和一个独立的百点环。前四项按有向图计算，其余五项忽略方向。所有库共用同一边表、起点和正整数权重。
+\par 在 Python 中限制 Rayon、OpenMP 和 BLAS 各用一个线程。完成图准备后预热两轮，再测 11 轮，每轮随机排列库的顺序。计时从调用开始，直到结果可用。两表给出中位耗时，单位为毫秒，横线表示未测。
+\begin{results}{优先连接图上的 Python 调用}{lrrrrrr}
+算子 & TG & NetworKit & igraph & rustworkx & SciPy & NetworkX\\\midrule
+BFS & \textbf{0.890} & 2.024 & 1.932 & --- & --- & 8.184\\
+SSSP & \textbf{2.514} & 3.736 & 8.548 & 5.385 & 3.150 & 46.215\\
+WCC & \textbf{0.861} & 2.561 & 3.660 & 3.030 & 1.553 & 16.452\\
+SCC & \textbf{0.881} & 3.152 & 5.811 & 4.150 & 1.473 & 52.615\\
+K-core & \textbf{1.063} & 2.027 & 1.898 & 22.600 & --- & 76.778\\
+Triangles & \textbf{2.848} & --- & 4.810 & --- & --- & 89.763\\
+Cuts & \textbf{1.574} & --- & 3.959 & 4.757 & --- & 64.709\\
+Bridges & \textbf{1.883} & --- & 6.668 & 4.547 & --- & 393.127\\
+MSF & 11.044 & --- & \textbf{6.027} & 6.300 & 8.194 & 246.259\\
+\end{results}
+\par\medskip
+\begin{results}{重连环格图上的 Python 调用}{lrrrrrr}
+算子 & TG & NetworKit & igraph & rustworkx & SciPy & NetworkX\\\midrule
+BFS & \textbf{1.275} & 1.999 & 2.416 & --- & --- & 12.758\\
+SSSP & \textbf{2.644} & 3.776 & 7.659 & 5.397 & 3.010 & 47.499\\
+WCC & \textbf{0.877} & 2.725 & 3.814 & 2.853 & 1.302 & 25.020\\
+SCC & \textbf{0.826} & 3.083 & 5.503 & 2.426 & 1.102 & 50.022\\
+K-core & \textbf{1.124} & 1.844 & 1.848 & 20.250 & --- & 56.418\\
+Triangles & \textbf{2.755} & --- & 35.635 & --- & --- & 72.014\\
+Cuts & \textbf{0.806} & --- & 2.160 & 2.223 & --- & 56.482\\
+Bridges & \textbf{1.195} & --- & 4.518 & 2.748 & --- & 469.573\\
+MSF & 9.850 & --- & \textbf{5.505} & 5.886 & 7.881 & 244.064\\
+\end{results}
+\par 两张图中，TG 的 BFS 分别耗时 0.890 和 1.275 ms。最快的对照库从 igraph 换成了 NetworKit。重连环格图上只看 igraph 会把 TG 的相对优势从 1.57 倍放大到 1.90 倍。
+\par Cuts 为割点。MSF 为最小生成森林，igraph 返回边编号，TG 返回端点和权重。若只需选中的边编号，igraph 分别节省 5.02 和 4.35 ms。需要完整记录时，还要考虑按编号提取属性的开销。
+\sourceids{S61, S62}
+\clearpage
+\subsection{图结构与重复运行怎样改变耗时差距}
+在每个算子和每张图上，选出中位耗时最短的非 TG 实现作为对照，固定它再逐轮比较。左图计算两个中位数的比值，右图先逐轮相除，再画出中位数和中间一半观测值的范围。虚线右侧表示 TG 用时更短。
+\chart{study_peers}
+\fc{两种图结构下的最快对照库耗时与 TG 耗时之比。横轴为对数刻度。右图短线为四分位区间，每个标记对应 11 轮观测的中位数。}
+\par 两图的边数相同，三角形数却从 1,274 个增至 44,101 个。igraph 先列出三角形再按节点计数，耗时从 4.81 增至 35.64 ms。TG 直接返回逐点计数及聚类统计，两次中位耗时分别为 2.85 和 2.76 ms。只需计数时，选择直接返回计数的接口可以省去生成和处理三元组列表的工作。
+\par 对重连环格图的 SSSP，TG 和 SciPy 的中位数相差 0.37 ms。逐轮对照时 TG 在 11 轮中有 8 轮更快。若输入已经是 SciPy 稀疏矩阵，一次图转换就可能抵消单次查询的收益。最小生成森林的方向更稳定，两个输入的 22 轮都是 igraph 更快。
+\par 每次计时结束后用 NetworkX 核验。距离逐点比较，分量按节点集合匹配，核数与三角形数逐点核对，割点与桥比较集合。森林允许同权替代边，检查原图边、无环性、边数和总权重。946 次计时全部通过。
+\sourceids{S61, S62\qquad\texttt{cross\_library.json}}
+
+\clearpage
+\subsection{五张公开网络上的距离查询}
+每个库在独立的 Python 进程中读取同一份排序 CSR。保留 Google 网页链接的方向。其余四张图按双向邻接存储，去重并删除自环。选出度最大的节点为起点，并列取编号最小者。CPU 线程上限为 1，图准备好后每项先调用一次，再计时三次。
+\chart{resources_paths}
+\fc{返回全部节点的最少跳数和最小代价。横轴为对数刻度，点及短线表示中位数和极差。}
+\begin{results}{路径查询中位耗时（ms），粗体为同行最小值}{llrrrrr}
+网络 & 任务 & TG & SciPy & NetworKit & igraph & rustworkx\\\midrule
+\resourcepaths
+\end{results}
+\par BFS 行统一返回跳数，SciPy 调用无权 Dijkstra。SSSP 采用合成正整数权重 $w_{uv}=1+((u\oplus v)\bmod 8)$，$\oplus$ 表示按位异或。路网的权重用于比较路径算法，不代表行驶距离。
+\par GrQc 上 NetworKit 的两项查询耗时最短。Google 上 TG 计算跳数比 SciPy 少用约 220 ms，加入边权后 SciPy 反而少用约 75 ms。实际查询若按费用选路径，应看 SSSP 行。加州路网上两者的加权查询仅相差约 9 ms。
+\sourceids{S63--S67}
+
+\clearpage
+\subsection{连通分量与重复计算的收益}
+有向图的弱连通分量忽略方向，强连通分量要求任意两个节点双向可达。将每个节点的分量标签替换为该分量中最小的节点编号，便可逐点比较各库的划分。五库的距离和分量结果逐项一致。
+\begin{results}{公开网络的输入规模、起点可达节点数及分量数}{lrrrrr}
+数据集 & 节点数 & 邻接项数 & 可达节点 & WCC & SCC\\\midrule
+\href{https://snap.stanford.edu/data/ca-GrQc.html}{ca-GrQc}&5,242&28,968&4,158&355&355\\
+\href{https://snap.stanford.edu/data/ego-Facebook.html}{Facebook}&4,039&176,468&4,039&1&1\\
+\href{https://sparse.tamu.edu/DIMACS10/citationCiteseer}{CiteSeer}&268,495&2,313,294&268,495&1&1\\
+\href{https://snap.stanford.edu/data/web-Google.html}{web-Google}&875,713&5,105,039&600,493&2,746&371,764\\
+\href{https://snap.stanford.edu/data/roadNet-CA.html}{roadNet-CA}&1,965,206&5,533,214&1,957,027&2,638&2,638\\
+\end{results}
+\chart{resources_components}
+\fc{重复调用的中位耗时（ms）。每行按最短耗时归一化，颜色越深，所需时间越长。}
+\par Google 网页图忽略方向时只有 2,746 个分量，要求双向可达后增加到 371,764 个。若要判断链接能否形成往返路径，WCC 会把许多只能单向到达的网页合在一起。对称图的两列计数相等，只要连通区域时可直接计算 WCC。
+\par CiteSeer 上 igraph 的 SCC 首次用时 389.06 ms，复用同一图时降到 18.19 ms。TG 对应为 89.75 和 98.71 ms。按首次加后续调用的中位耗时估算，若图已在内存中，连续求解五次时 igraph 才收回首轮多花的时间。
+\par 数据来自 Stanford SNAP 和 SuiteSparse DIMACS10。表中名称可跳转至数据页。GrQc 移除 12 个自环后保留 14,484 条无向边。
+\sourceids{S63--S67}
+
+\clearpage
+\subsection{合作网与社交网的八项无向图任务}
+在 GrQc 和 Facebook 上，每条无向边只输入一次。生成森林使用第 6.6 节的合成边权，其余任务只用拓扑。每个库预热一次，随后五轮按随机顺序计时。两张图节点数接近，Facebook 的无向边数却是 GrQc 的约 6.1 倍。
+\begingroup\setlength{\tabcolsep}{2.1pt}
+\begin{results}{无向图任务中位耗时（ms），横线表示未测}{llrrrrrr}
+图 & 任务 & TG & igraph & NetworKit & rustworkx & SciPy & NetworkX\\\midrule
+\resourceextra
+\end{results}
+\endgroup
+\par Degree 为归一化度中心度，Clustering 为逐点局部聚类系数。割点、桥、核数与三角形逐项核对。生成森林允许同权边替换，按无环性、原图边、边数和总权重验收。
+\par 令 $P$ 为转移矩阵，孤立节点的转移概率均匀分配。取 $\alpha=0.85$，以双精度迭代至相邻两轮的 $L_1$ 差小于 $10^{-13}$，作为 PageRank 参考解。
+\begin{equation}
+r=\alpha P^\mathsf{T}r+\frac{1-\alpha}{n}\mathbf{1},\qquad e_\infty=\max_i|\widehat r_i-r_i|.
+\end{equation}
+\par Facebook 上若只要局部聚类系数，igraph 的 24.15 ms 低于 TG 的 33.42 ms。若要逐点三角形数，igraph 列举再计数需 1,014 ms，TG 直接返回计数及聚类统计只需 30.62 ms。TG 在 GrQc 和 Facebook 的 PageRank 最大绝对误差分别为 $1.54\times10^{-9}$ 和 $4.05\times10^{-9}$。
+\sourceids{S63--S64}
+
+\clearpage
+\subsection{从百万条边到一亿条边}
+三档有向图分别含 5 万、50 万和 500 万个节点。每个节点恰有 20 条互异出边。图内四个强分量各含一个有向环，分量间只向下一组连边。起点 0 能访问全部节点。图中每条曲线使用同一单线程设置，横轴每档放大十倍。若耗时增长倍数 $G=T(10m)/T(m)$ 大于 10，则平均每条边耗时上升。
+\chart{resources_scale}
+\fc{四种计算任务的时间增长曲线。1M、10M、100M 指有向边数，纵轴按对数显示毫秒。}
+\begin{results}{五库返回完整结果的中位耗时（ms）}{llrrrrr}
+边数 & 任务 & TG & SciPy & NetworKit & igraph & rustworkx\\\midrule
+\resourcescale
+\end{results}
+\par 从千万边扩大到亿边，TG 计算跳数的耗时增长 14.6 倍，SCC 增长 24.6 倍。按边数线性估算会将这两项分别低估约 0.30 和 2.32 秒。亿边档 TG 的跳数与 SCC 最快，SciPy 的加权路径最快。igraph 的 WCC 从首次 10.80 秒降至重复调用的 0.41 秒，后者为五库最快。
+\sourceids{S68--S70}
+
+\clearpage
+\subsection{加载成本与查询次数}
+已有图上的计算耗时回答了重复查询的问题。若每次作业都从文件开始，除了后续每次调用的中位耗时 $T$，还要加上从同一份 CSR 读入并转换的时间 $L$ 和首轮查询 $F$。对同一输入重复 $q$ 次，估计总时间为
+\begin{equation}
+C(q)=L+F+(q-1)T,\qquad q\geq1.
+\end{equation}
+\chart{resources_first}
+\fc{同一输入上的打开、首次跳数查询和重复查询。首次包含必要的初始化。TG-lazy 和 SciPy-map 使用预先准备的文件，TG-GPU 先建立主机图。}
+\begin{results}{亿边图的跳数查询。前三列为实测，最后两列按公式估算，单位为秒}{lrrrrr}
+实现 & 加载 $L$ & 首次 $F$ & 后续 $T$ & $C(1)$ & $C(10)$\\\midrule
+\resourcecosts
+\end{results}
+\par 从文件开始只查一次，SciPy 约需 7.56 秒，TG 约需 15.10 秒。图保留在内存后，每多查一次，TG 比 SciPy 少用约 4.54 秒。代入两组实测数据，第三次查询时 TG 的累计耗时开始更短。
+\par $L$ 包含生成测试权重和构造原生图。SciPy 复用 CSR 数组。NetworKit 接收 COO。为控制导入峰值，igraph 与 rustworkx 分别按每批一千万和二十五万条边构造亿边图，查询前已形成单图。这里只重复同一起点。若业务轮换起点，应按实际访问范围更新 $T$。
+\sourceids{S68--S70}
+
+\clearpage
+\subsection{rustworkx 与 TG 的任务差异}
+在同一张 Facebook 网络上，若要按核数筛出紧密群体，TG 五轮都更快。若要以最低总代价连接各个节点，rustworkx 五轮都更快。下面用时间比比较跨任务的相对差距，再用毫秒数衡量每次调用可以节省多少时间。
+\chart{resources_rustworkx}
+\fc{横轴为 rustworkx 与 TG 的耗时比，虚线左侧为 rustworkx 较快。左图取两个独立进程的中位数之比。右图逐轮相除，点为五轮的中位数，线为极差。}
+\begin{results}{无向图上同轮耗时之差（rustworkx 减 TG，ms），负值表示 rustworkx 节省的时间}{lrrrrrr}
+&\multicolumn{3}{c}{GrQc}&\multicolumn{3}{c}{Facebook}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+任务 & 最小 & 中位 & 最大 & 最小 & 中位 & 最大\\\midrule
+\resourcerx
+\end{results}
+\par Facebook 的生成森林每轮用 rustworkx 可省 15.025 至 17.878 ms，核数每轮用 TG 可省 16.303 至 22.135 ms。如果只为一次生成森林就把现有 TG 图转成另一种表示，转换时间超过 17.878 ms 就会抵消这五轮中的全部单次优势。两边都已建好图时才可以直接按表选用。
+\par GrQc 的割点与桥耗时差都跨过零，单轮领先者会变化。两种实现都能满足需求时，沿用现有图结构可省去数据转换。
+\par 左图使用 rustworkx 0.18.1 的 PyDiGraph。跳数计入将 \texttt{digraph\_bfs\_layers} 的各层写入距离向量的时间。加权 Dijkstra 经 \texttt{float} 回调取权。距离映射和分量集合返回后再转换为统一编号核验。右图使用无向 PyGraph，生成森林计时至返回所选边。
+\sourceids{S63--S70}
+
+\clearpage
+\setstretch{1.15}
+\section{设备选择与工作集驻留}\label{page:device}
+\subsection{同一张图，哪些算子适合常驻 GPU}\label{sec:7.1}
+在十万节点、999,945 条有向边的图上，比较 Ryzen 7 H 255 与 Radeon 780M 的预热结果。仅 SSSP 与 Katz 的耗时比 $S=T_{\mathrm{CPU}}/T_{\mathrm{GPU}}$ 大于 1。
+\chart{devices}
+\fc{常驻耗时（A）与八项任务的耗时比（B）。虚线为等时位置，常驻路径各测五次。}
+\begingroup\small\setstretch{1.03}
+\tc{图分析算子的常驻与按需调用耗时，以及独立校验结果}
+\noindent\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrcl@{}}\toprule
+算子& CPU（ms）& wgpu（ms）& 按需 wgpu（ms）& $S$ & 常驻 GPU 核验结果\\\midrule
+BFS & 2.17 & 6.98 & 441.84 & 0.31 & 3,200 个距离全部一致\\
+SSSP & 44.58 & 30.93 & 576.79 & 1.44 & 最大绝对误差 $3.40\times10^{-7}$\\
+WCC & 1.80 & 7.41 & 127.27 & 0.24 & 分量划分 ARI 为 1\\
+PageRank & 17.69 & 24.94 & 875.86 & 0.71 & 最大绝对误差 $7.85\times10^{-10}$\\
+PPR & 20.79 & 36.34 & 937.02 & 0.57 & 最大绝对误差 $6.18\times10^{-9}$\\
+Eigenvector & 91.63 & 112.54 & 3,265.00 & 0.81 & 最大绝对误差 $1.02\times10^{-7}$\\
+Katz & 34.97 & 27.87 & 3,040.83 & 1.25 & 最大绝对误差 $7.22\times10^{-9}$\\
+HITS & 144.77 & 241.73 & 6,085.90 & 0.60 & 权威度误差 $5.34\times10^{-8}$\\
+\bottomrule\end{tabular*}
+\tabnote{按需 wgpu 使用 GraphAr 输入，每组计时三次。独立校验图含 3,200 个节点（前三行）或 2,000 个节点（后五行）。Katz 的计时与校验衰减系数分别为 0.005 与 0.015。HITS 枢纽度最大误差为 $3.44\times10^{-8}$。}
+\endgroup
+\subsection{拓扑缓存与迭代状态的代价}\label{sec:7.2}
+\chart{cache}
+\fc{两项独立的工作集实验。A 比较相同 127 条边的路径在两种访问顺序下的耗时。B 为固定四轮、目标分散时的 PageRank 计时。每组 31 次，点为观测值，阴影表示平滑后的密度。}
+\par\smallskip 顺序读时固定窗口更快。跨块回访时 LRU 把 BFS 耗时压低约 87\%，适合反复读取同一批邻域。右图各组都读了 68 个 IPC 块，完全分页组的点却更高、更分散，代价来自迭代状态的读写。
+
+\clearpage
+\setstretch{1.23}
+\subsection{驻留方式与图结构对设备选择的影响}
+图中左侧八条连线都指向更长的按需执行时间。Katz 在常驻 GPU 上比 CPU 省约 7 ms，改用按需 GraphAr 后，GPU 每次却要多花约 3 秒。若同一张图要反复计算，优先解决图数据能否复用，比单独优化这几毫秒更有价值。
+\chart{study_topology}
+\fc{左图固定设备、改变输入方式。右图固定 PageRank、改变拓扑，比较常驻 CPU 和 wgpu。两图均采用对数时间轴。}
+\par 右图的星形图和二部图给出相反的设备选择。星形图上用 CPU 节省约 118 ms，稀疏二部图上用 GPU 节省约 89 ms。两张图都有数万节点。将业务中的枢纽型与均匀型输入分开测试，可以避免一种拓扑的结果主导整批任务的设备选择。
+\begin{results}{固定四轮 PageRank 时的状态驻留与调用延迟，单位为毫秒}{lrrrr}
+& \multicolumn{2}{c}{目标有序} & \multicolumn{2}{c}{目标分散}\\
+\cmidrule(lr){2-3}\cmidrule(l){4-5}
+状态 & P50 & P95 & P50 & P95\\\midrule
+常驻 & 3.06&4.52&1.90&2.23\\
+分数分页 & 21.55&31.70&14.50&20.80\\
+分数与累加器分页 & 31.97&63.26&45.32&67.03\\
+\end{results}
+\par 两列数据的排序也发生了反转。状态常驻时，目标分散组更快。完全分页后，分散组反而比有序组多耗约 13 ms。若内存只能容纳一列状态，保留累加器在这组输入上比两列都分页节省了约 31 ms。
+\par 八张拓扑图上，相对 CPU 的最大绝对差为核外 $4.77\times10^{-7}$、GPU $7.45\times10^{-6}$ 和同机 Flight $9.31\times10^{-10}$。这组以 CPU 为参照，表 7-1 的数值误差则对照双精度解。
+\sourceids{S42, S47--S48, S56--S57}
+
+\clearpage
+\subsection{五库常驻内存与进程峰值}
+每组输入与实现独占一个进程。记库加载后的工作集为 $R_0$，建图并释放临时输入后的工作集为 $R_1$，存储的邻接项数为 $m$。用增量估计每项常驻成本，用 Windows 的峰值工作集衡量整个进程需要的物理内存。
+\begin{equation}
+b_{\rm arc}=(R_1-R_0)/m,\qquad R_{\rm peak}=\max_{t}\mathrm{WorkingSet}(t).
+\end{equation}
+\chart{resources_rss}
+\fc{左图为加载后工作集净增量除以邻接项数，右图为进程峰值。峰值覆盖导入、计算、Python 返回和核验过程。}
+\begin{results}{从启动到完成核验的峰值工作集（MiB）}{lrrrrr}
+输入 & TG & SciPy & NetworKit & igraph & rustworkx\\\midrule
+\resourcepeak
+\end{results}
+\par 亿边图加载后，TG 每个邻接项净增约 8.61 字节，SciPy 约为 8.21 字节。两者在常驻阶段很接近。跑完四项任务后，SciPy 的峰值比 TG 高约 873 MiB。为多任务服务预留内存时，右图比单看 CSR 大小更有用。
+\par 亿边图上，rustworkx 加载后每个邻接项净增 24.83 字节。它的进程峰值 3,584 MiB 出现在建图阶段。若只抽样查询期间的内存，容易低估启动作业所需的容量。GrQc 图上 rustworkx 峰值为 35.8 MiB，低于 TG 的 60.4 MiB。
+\sourceids{S63--S70}
+
+\clearpage
+\subsection{按需打开与实际读取成本}
+TG-lazy 按需打开 Arrow IPC，SciPy-map 直接映射 CSR 的行指针、邻接点与权重列。两类文件提前生成。对照组从规范化输入构造内存图。GPU 组显式使用 wgpu，从主机图开始，首轮包含设备准备。
+\begin{results}{打开与首次、后续查询的耗时（ms）和进程峰值（MiB）}{llrrrrr}
+边数 & 路径 & 打开 & 首次跳数 & 后续跳数 & WCC & 峰值\\\midrule
+\resourceroutes
+\end{results}
+\par 常驻 CPU 和 GPU 进程顺序测量多个算子。映射与按需进程只运行跳数及 WCC。峰值用于了解部署容量，各路径的工作内容和文件准备成本见数据说明。
+\par 千万边图中，TG 按需打开后工作集仅比进程基线多约 5 MiB。首次查询跳数用时 159 ms，重复查询中位数为 107 ms，比常驻路径多约 42 ms。SciPy 映射与常驻的峰值都接近 369 MiB。若查询遍历全图，映射节省的主要是打开时间。
+\par 亿边图的常驻路径都从同一份 400.54 MiB 输入开始。行指针和目标列使用 32 位整数，边权在进程内生成。五库在查询区间都没有新增显式文件读写请求，整机计数仍在变化。
+\begin{results}{常驻路径的读取计数（MiB），同一进程内按阶段记录}{lrrrr}
+亿边图 & 打开进程读 & 查询进程读 & 打开整机读 & 查询整机读\\\midrule
+\resourceio
+\end{results}
+\par 进程计数反映读请求，整机物理读盘量还含其他程序的访问。文件缓存保持开启。映射文件可由缺页装入，进程读计数接近零时仍可能访问了大量数据。
+\sourceids{S68--S70}
+
+\clearpage
+\subsection{显存占用与 GPU 计算收益}
+在 Radeon 780M 上按进程采样 Windows 的专用和共享显存计数。每次读取计数后等待 50 ms，横轴以第一个有效样本为起点。曲线覆盖图上传、查询与结果交付，表中分别列出两类样本的最大值。
+\chart{resources_gpu}
+\fc{两个规模下的进程显存轨迹。共享显存可能与进程工作集重叠，两者不可直接相加。}
+\begin{results}{显存采样及 CPU、GPU 加权路径与 WCC 耗时（ms）}{lrrrrrr}
+边数 & 专用 MiB & 共享 MiB & 路径 CPU & 路径 GPU & WCC CPU & WCC GPU\\\midrule
+\resourcegpu
+\end{results}
+\par 千万边图的共享显存最高采样值约为 615 MiB，专用显存约为 6 MiB。只看专用显存会漏掉主要的设备内存用量。在这台集显主机上，运行 GPU 任务前应关注可用系统内存。
+\par 千万边图上，GPU 求加权最短路比 TG CPU 的中位耗时少约 193 ms，但仍比 SciPy 多约 46 ms。WCC 则由 TG CPU 领先。若工作流只做一次跳数查询，GPU 首次调用需 2.27 秒，常驻 CPU 首次只需约 0.22 秒。
+\par 显式 wgpu 只列支持的算子。其他库的实测路径均使用 CPU，显存栏覆盖 TG 的设备进程。对短于采样间隔的分配，曲线可能遗漏瞬时峰值。
+\sourceids{S68--S69}
+
+\clearpage
+\setstretch{1.23}
+\section{分区计算与数据交换}\label{page:flight}
+\subsection{分片由谁读取}\label{sec:8.1}
+在同一台机器复用相同的 Flight Worker，对同一张十万节点 GraphAr 图执行 PageRank。分片发送路径由协调端读取分区并传给 Worker。共享直读路径向 Worker 提供分区位置，由各实例读取并解码。实验只改变交付方式，使用解码计数核实直读确实发生。
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm]
+\foreach \x/\l/\n in {0/A/协调端分片发送,8.23/B/共享目录直读}{
+\begin{scope}[shift={(\x,0)}]
+\node[anchor=west,inner sep=0pt,font=\small\heiti,text=mainblue] at (0,0) {\textbf{\l}\quad \n};
+\node[flowteal,minimum width=2.52cm,minimum height=.72cm] (s) at (1.53,-.82) {GraphAr 存储};
+\node[flowbox,minimum width=2.52cm,minimum height=.72cm] (c) at (5.75,-.82) {协调端};
+\foreach \i/\w in {0/1,1/2,2/3}{\node[flowbox,font=\footnotesize,minimum width=1.97cm,minimum height=.65cm] (w\i) at (1.18+2.5*\i,-2.48) {Worker \w};}
+\ifdim\x pt=0pt
+\draw[flowarrow,codeteal,line width=1.1pt] (s)--(c);
+\foreach \i in {0,1,2}{\draw[flowarrow,codeteal,line width=1.10pt](c.south)--(w\i.north);}
+\else
+\foreach \i in {0,1,2}{\draw[flowarrow,codeteal,line width=1.10pt](s.south)--(w\i.north);
+\draw[flowarrow,accentred,densely dashed](c.south)--(w\i.north);}\fi
+\end{scope}}
+\end{tikzpicture}
+\end{center}
+\fc{同机三 Worker 的数据路径。实线为分片数据，虚线为读取指令与元数据。为突出输入路径，未画回传结果与迭代期通信。}
+\subsection{计算时间和逻辑发送量怎样变化}\label{sec:8.2}
+\chart{exchange}
+\fc{PageRank 的本机 Flight 对照。A 为调用中位耗时。B 的每条线连接同一轮内两种策略的观测。C 与 A 共用图例，纵轴为协调端每次调用的逻辑发送量。}
+\begingroup\small\setstretch{1.08}
+\tc{按 Worker 数比较两种路径的时间与数据移动}
+\noindent\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}crrrrrr@{}}\toprule
+&\multicolumn{2}{c}{耗时中位数（ms）}&\multicolumn{2}{c}{协调端发送（MiB）}&\multicolumn{2}{c}{直读路径}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(l){6-7}
+实例数&分片发送&共享直读&分片发送&共享直读&解码（MiB）&耗时降幅\\\midrule
+2 &481.16&283.55&22.034&0.00363&33.57&41.1\%\\
+3 &610.73&245.43&22.326&0.00563&50.35&59.8\%\\
+4 &793.62&262.72&22.571&0.00750&67.14&66.9\%\\
+\bottomrule\end{tabular*}
+\tabnote{每种路径预热一次，交替计时五轮。降幅按未舍入的组中位数计算。相对常驻 CPU 的最大绝对误差均为 $5.82\times10^{-11}$。解码列统计 Worker 处理的数据量。}
+\endgroup
+\par\smallskip 图 8-2 中间的五条线都向下，三实例直读每轮节省 54.2\% 至 62.0\% 的时间。协调端只发约 5.76 KiB，Worker 仍解码 50.35 MiB。增加到四个实例后，解码量增加约三分之一，耗时也回升。共享存储负载值得和协调端流量一起监测。五轮配对的符号检验见第 2.4 节。
+
+\clearpage
+\setstretch{1.2}
+\subsection{同机 Flight 与进程内分区}
+图 8-3 保持默认的分片交付方式，横向读每一行就能看到增加实例的效果。同样从两个增至四个实例，余弦构图快了约 253 ms，WCC 却慢了约 247 ms。若两项各执行一次，前一项省下的时间几乎都被后一项抵消。
+\chart{flight}
+\fc{构图和图分析在本机上的调用中位耗时，单位为毫秒。每行按相对最小耗时设色。缺少同口径本机计时的项目留空。}
+\par 四实例的余弦构图比本机快约 23 ms，Jaccard 却仍比本机慢约 14 ms。看右侧几列可以判断增加实例有无收益，和第一列比较才能判断是否值得分区。四实例运行全部任务时，协调端累计发送 1,144.9 MiB。
+\begin{results}{进程内 PageRank，固定 12 轮，每种分区数运行一次}{rrrrr}
+分区数 & 耗时（ms） & 实测载荷（MiB） & 广播模型（MiB） & 均分 CSR（MiB）\\\midrule
+2&50.00&0&4.58&4.39\\
+4&71.36&0&13.73&2.19\\
+8&70.35&0&32.04&1.10\\
+\end{results}
+\par 从 2 个分区增加到 8 个，每份 CSR 估算缩至四分之一，耗时增加约 20 ms。更多分区换来了更小的单份拓扑。广播模型按 $(P-1)\lvert V\rvert\times4\times12$ 字节计算，进程内路径的实测消息载荷为零。
+\subsection{跨后端正确性与恢复}
+三 Worker 校验中，BFS 距离和核数均有 3,200 项吻合，WCC 的 ARI 为 1，SSSP 最大绝对误差为 $3.40\times10^{-7}$。PageRank 相对双精度解的最大误差为 $5.15\times10^{-10}$，断点恢复和连续执行的结果一致。
+\sourceids{S49--S54}
+
+\clearpage
+\section{鲁棒性、敏感性与应用场景}
+\subsection{退化拓扑与异常输入}
+鲁棒性套件涵盖 134 项固定测试，全部通过。没有捕获到 panic，也没有检测到非有限结果泄漏。其中六类退化图覆盖 110 项检查，另有 12 组异常输入，包括损坏的 CSV 数值、重复边、自环、非有限权重、零范数向量及越界节点。
+\begin{results}{退化图上的检查数量及运行结果}{lrrrr}
+图结构 & 节点数 & 邻接记录 & 通过数 & 该组用时（ms）\\\midrule
+空图 &0&0&18/18&0.25\\
+孤立单点 &1&0&19/19&11.90\\
+带自环单点 &1&1&19/19&14.20\\
+全部孤立 &50,000&0&18/18&67.88\\
+完全图 $K_{128}$ &128&16,256&20/20&98.06\\
+深链 &200,000&199,999&16/16&297.21\\
+\end{results}
+\par 20 万节点的深链在 1 MiB 栈上通过了全部 16 项检查。处理长依赖链时，这一行比空图更有参考价值。完全图只有 128 个节点，却包含 16,256 条邻接记录，适合检查高密度邻域的访问边界。
+\subsubsection{度分布与遍历范围}
+\chart{topology_cpu}
+\fc{八类拓扑上的 CPU 图遍历与连通性计时。图规模、方向和可达范围同时变化。}
+星形图和群岛图同为 5 万节点，群岛图的邻接记录还少约 14\%，BFS 耗时却是星形图的五倍。若用星形图测出的每边时间估计群岛图的查询预算，会明显低估这一批请求。
+\par 独立的 11 项 Python 边界检查还核对了异常类型和图结构。非有限权重、越界端点、错误 CSR 和非法 BFS 起点返回 \texttt{InvalidArgumentError}。显式 GPU 执行 SCC 返回 \texttt{BackendUnsupportedError}。65,536 节点单向链和外向星各有 65,536 个强连通分量，单向环仅有一个。
+\sourceids{S40--S43, \texttt{checks.json}}
+\clearpage
+\subsection{时序子图、掩码与快照}
+严格递增把 40 条等时连接排除后，可达节点从 91 个减至 51 个，两种规则都没有逆时边。如果日志只精确到秒，严格递增会切断同一秒内的事件链。查询同批事件之间的关系时，应保留等时连接。
+\chart{study_updates}
+\fc{直接读取 Roaring 掩码与先构建子图再计算的时间对照，以及并发写入时的快照读取延迟分位数。}
+\begin{results}{选择范围对单次 PageRank 的影响}{rrrrr}
+选择比例 & 节点数 & 掩码（ms） & 构图及计算（ms） & 最大绝对差\\\midrule
+1\%&500&0.65&0.82&$9.31\times10^{-10}$\\
+5\%&2,500&1.38&3.59&$2.33\times10^{-10}$\\
+20\%&10,000&13.82&5.58&$5.82\times10^{-11}$\\
+50\%&25,000&43.68&14.06&$2.91\times10^{-11}$\\
+\end{results}
+\par 选择 5\% 时，掩码省下约 2.21 ms。选择一半时，先构图再计算反而省下 29.62 ms。两条路径的最大误差都在 $10^{-9}$ 以内。对只访问少量节点的一次性查询可优先试掩码，选择范围大或重复使用同一子图时则应比较物化成本。
+\par 快照读的 P99 是中位数的 2.2 倍。若目标是 4 ms 内完成，P95 仍在预算内，P99 已超时。该组有 6 个线程完成 227 次读取，写入端提交 80 批共 8,001 次修改，未出现早于允许版本的读取。
+\subsubsection{上下文子图的度惩罚}
+普通两跳 BFS 触达 18,217 个节点，枢纽噪声占 99.9\%。五档度惩罚均找回全部九个预设桥接节点，枢纽占比都降到 40\%。质量相同时可以按耗时选参，1.0 档约 18 ms，0.25 档约 250 ms。
+\sourceids{S36--S39}
+
+\clearpage
+\subsection{分桶与边权消融}
+2,048 个事件按时间排列，每个事件最多连接同组最近的四个后续事件。两条路径分别检查所有节点对或先分桶。时间包含候选准备与 CSR 组装，输出逐行核对邻居和权重。
+\chart{operator_cost}
+\fc{候选构建的 31 次计时及四分位区间。两组的规则与输出要求相同。}
+\begin{results}{分组分布与中位耗时}{lrrr}
+分组 & 输出边数 & 全对枚举（ms）& 分桶（ms）\\\midrule
+均匀 16 组 &8,032&75.52&7.45\\
+偏斜 16 组 &8,032&84.43&93.18\\
+单组 &8,182&94.68&117.31\\
+\end{results}
+\par 均匀组和偏斜组的输出边数相同，分桶耗时却相差一个数量级。若每组包含 $n_g$ 个事件，同组有序时间对的候选上界为 $\sum_g n_g(n_g-1)/2$。少数大组会使这个上界快速增加。
+\chart{mst}
+\fc{同一输入下 Kruskal 与 Borůvka 的中位耗时。左为常驻图，右为按需 IPC。}
+固定 65,536 个节点和 2,097,152 条边后，常驻图上随机权重的 Kruskal 和 Borůvka 分别耗时 80.28 和 212.80 ms，低权链则为 81.76 和 43.30 ms。按需 IPC 上的排序也反转。IPC 计数器显示 Kruskal 整图物化一次，Borůvka 为零次。
+\sourceids{S58, S60}
+
+\clearpage
+\section{工程建议、局限与复现入口}
+\subsection{按任务选择执行路径}
+应先固定输出语义与允许误差，再比较满足要求的设备和驻留方式。对打开一次并调用 $k$ 次的任务，记打开时间为 $T_{\mathrm{open}}$，第 $i$ 次调用时间为 $T_i$。在同一次运行中记录
+\begin{equation}
+T_{\mathrm{total}}(k)=T_{\mathrm{open}}+\sum_{i=1}^{k} T_i.
+\end{equation}
+以部署当天的调用次数为权重，分别统计打开图、首次执行和后续调用。一次性任务更受初始化影响，重复查询可以分摊首次开销。
+\begingroup\small\setstretch{1.18}
+\tc{在目标输入上复核执行方案的依据}
+\noindent\begin{tabularx}{\linewidth}{@{}L{2.85cm}YY@{}}\toprule
+任务 & 本机观察 & 部署前验证\\\midrule
+重复查询 & 按需挂载快，首次读取可能抵消收益。 & 记录打开、首次与连续查询耗时。\\
+相似图 & MinHash 高召回档仍有大量误报。 & 固定精度要求，计入候选验证成本。\\
+图分析 & 八项常驻算子中两项以 GPU 更快。 & 保持输入和停止条件一致，另测初始化。\\
+内存受限 & 迭代状态分页会增加调用时间。 & 分列拓扑读取、状态读写与真实峰值。\\
+分区部署 & 共享直读减少协调端的逻辑发送量。 & 同时测网卡流量、共享存储负载与尾延迟。\\
+\bottomrule\end{tabularx}\par\endgroup
+\subsection{缺测项、复现命令与资料来源}
+测量提交为 \frontrevision，构建清单标注 0.5.7。复现本开发预览应固定提交和评测驱动。常规横评使用 8 个 Rayon 线程，BLAS 线程上限为 8，补充小图对照为 1。运行环境包括 Python 3.11.0、NumPy 2.3.5、SciPy 1.17.1、igraph 1.0.0、rustworkx 0.18.1、petgraph 0.8.3 和 NetworkX 3.6.1。
+\par 在仓库根目录运行以下命令，可从归档测量记录重绘图表并编译中英文技术报告。重新计时的命令与输入清单见 \texttt{docs/benchmarks/0.6.0/README.md}。
+\par\medskip\noindent\hspace{2em}\texttt{python -m benchmarks.figures.preview\_060}\par\medskip
+数据索引 S1 至 S54 对应 \texttt{study/} 目录内的逐项结果，S55 至 S60 对应六组独立实验，S61 和 S62 为六库单线程对照（NetworKit 11.3）。S63 至 S70 见 \texttt{resources.json}。基础实验的输入、执行与文件摘要见 \texttt{study/manifest.json}。另有 17 项 ERGM 与 11 项图算法对拍记录保存在 \texttt{study/parity.json}。
+\par 对这台主机上的重复图分析，优先复用常驻图，再对 SSSP 和 Katz 试用 GPU。图无法完整驻留时，先看查询是否回访同一批图块，再决定给缓存与迭代状态各留多少空间。跨主机性能和 CUDA 仍待独立测量。
+\end{document}

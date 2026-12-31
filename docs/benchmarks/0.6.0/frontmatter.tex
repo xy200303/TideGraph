@@ -1,0 +1,97 @@
+% Both editions use the measurements from 2f1a6d41a7. Keep the language pages paired.
+\definecolor{frontblue}{HTML}{1B3A5C}
+\definecolor{frontgray}{HTML}{556270}
+\newcommand{\frontline}{\par\noindent{\color{lightgrey}\rule{\linewidth}{0.45pt}}\par}
+\newcommand{\frontrevision}{\href{https://github.com/xy200303/TideGraph/tree/2f1a6d41a78cc5bb2bdab9ef9c5838aad4d170ee}{\texttt{2f1a6d41a7}}}
+\newcommand{\frontheading}[1]{%
+  \par\begingroup\centering\large\bfseries\color{frontblue}#1\par\endgroup}
+\newenvironment{tgabstract}[4]{%
+  \thispagestyle{plain}
+  \phantomsection\addcontentsline{toc}{section}{#1}
+  \vspace*{.35cm}
+  \begin{center}
+    {\LARGE\bfseries\color{frontblue}#2\par}
+    \vspace{.75em}
+    {\normalsize\color{frontgray}#3\par}
+  \end{center}
+  \medskip\frontline\bigskip
+  \frontheading{#4}
+  \bigskip
+  \setlength{\leftskip}{.85em}\setlength{\rightskip}{.85em}
+  \setlength{\parindent}{2em}\setlength{\parskip}{.48em}
+  \setstretch{1.36}\ignorespaces
+}{%
+  \par\bigskip
+  \setlength{\leftskip}{0pt}\setlength{\rightskip}{0pt}
+  \frontline\clearpage
+}
+
+\newcommand{\tgChineseAbstract}{%
+  \begin{tgabstract}{摘要}
+    {TideGraph 图计算性能与精度技术报告}
+    {0.6.0 开发预览 \quad $\cdot$ \quad 源码提交 \frontrevision \quad $\cdot$ \quad 2026 年 12 月}
+    {\heiti 摘\quad 要}
+  本报告评估 \mbox{TideGraph} 在图导入、相似图构建、图分析和统计网络建模中的运行时间与结果精度。我们在相同输入上对比不同算子的设备选择，并考察图数据驻留、迭代状态分页和分区传输对执行效率的影响。
+
+  实验在配备 AMD Ryzen 7 H 255 处理器和 Radeon 780M 显卡的单台主机上进行。主要性能测试使用含 100,000 个节点和 999,945 条有向边的图。Rust 原生调用与 Python 端到端调用分别计时，并与 petgraph、rustworkx、NetworKit、igraph、SciPy 和 NetworkX 等库对照。独立校验图用于核对最短路径、连通分量和中心度，分别以离散结果的一致性和相对双精度参考解的误差衡量精度。
+
+  五张公开网络上，五库返回的距离和分量划分逐项一致。在一亿条边的合成图上，重复查询最少跳数时，TG 和 SciPy 的中位耗时分别为 0.95 和 5.48 秒，加权最短路则为 10.51 和 7.75 秒。四项任务的进程峰值工作集分别约为 2.26 和 3.11 GiB。
+
+  在八个常驻图算子的预热测试中，GPU 仅在单源最短路径和 Katz 中心度上取得更短的中位耗时。单源最短路径在 CPU 和 GPU 上分别耗时 44.58 和 30.93 毫秒，PageRank 则分别耗时 17.69 和 24.94 毫秒。独立校验图上，CPU 与 GPU 的广度优先搜索结果均与参考解逐点一致，覆盖全部 3,200 个节点。
+
+  在同一台主机上运行三个 Worker 时，将协调端发送 GraphAr 分片改为各实例从共享目录直读，PageRank 的中位耗时从 610.73 降至 245.43 毫秒。两条路径相对常驻 CPU 结果的最大绝对误差均为 \mbox{$5.82\times10^{-11}$}。选择执行路径时，应结合算子、输入的驻留方式和数据传输成本。该实验使用本机回环通信，跨主机扩展能力仍需独立验证。
+
+  \medskip\noindent{\heiti\color{frontblue}关键词}\quad 图计算，性能评测，数值精度，核外计算，GPU 加速，图分区
+  \end{tgabstract}%
+}
+
+\newcommand{\tgEnglishAbstract}{%
+  \begin{tgabstract}{Abstract}
+    {TideGraph Technical Report\\[4pt]Performance and Accuracy in Graph Computing}
+    {0.6.0 developer preview \quad $\cdot$ \quad Revision \frontrevision \quad $\cdot$ \quad December 2026}
+    {Abstract}
+  Graph operators can favor different devices and data access patterns even when they run on the same graph. This report evaluates the performance and accuracy of TideGraph for graph ingestion, similarity graph construction, graph analytics and statistical network modeling. We examine how topology residency, paging of iterative state and partition transfers affect execution time.
+
+  We ran the experiments on one host with an AMD Ryzen 7 H 255 processor and a Radeon 780M GPU. The primary performance graph contained 100,000 vertices and 999,945 directed edges. We timed native Rust calls separately from end-to-end Python calls and compared TideGraph with libraries including petgraph, rustworkx, NetworKit, igraph, SciPy and NetworkX. On separate validation graphs we checked shortest paths, connected components and centrality scores using exact agreement for discrete outputs and deviations from double-precision references for numerical results.
+
+  Five libraries agreed on distances and partitions across five public networks. On 100 million synthetic arcs, TG and SciPy took 0.95 and 5.48 s for warm hop queries and 10.51 and 7.75 s for weighted paths. Their peak working sets were 2.26 and 3.11 GiB.
+
+  After warmup, the GPU recorded lower median times than the CPU for only two of eight resident workloads. These were single-source shortest paths and Katz centrality. Median CPU and GPU times were 44.58 and 30.93 ms for shortest paths and 17.69 and 24.94 ms for PageRank. On a separate 3,200-vertex graph, breadth-first search on each device matched every reference distance.
+
+  With three workers on the same host, reading GraphAr partitions directly from shared storage reduced median PageRank time from 610.73 to 245.43 ms compared with coordinator delivery. The maximum absolute deviation from the resident CPU result was \mbox{$5.82\times10^{-11}$} for both paths. These results support choosing an execution path by operator, data residency and transfer cost. The transport experiment used loopback connections. Scaling across hosts remains unverified.
+
+  \medskip\noindent\textbf{\color{frontblue}Keywords}\quad
+  \begin{tabular}[t]{@{}l@{}}
+    graph computing, benchmarking, numerical accuracy,\\
+    out-of-core execution, GPU acceleration, graph partitioning
+  \end{tabular}
+  \end{tgabstract}%
+}
+
+\newcommand{\tgContentsHeading}[2]{%
+  \thispagestyle{plain}
+  \pdfbookmark[1]{#1}{tgcontents}
+  \vspace*{.35cm}
+  \frontheading{#2}
+  \bigskip
+}
+\providecommand{\tgTocSpacing}{1.20}
+\makeatletter
+\newcommand{\tgContentsBreak}{%
+  \clearpage
+  \vspace*{.35cm}
+  \frontheading{\tgContentsTitle}
+  \bigskip
+}
+\newcommand{\tgContents}[2]{%
+  \clearpage
+  \begingroup
+    \def\tgContentsTitle{#2}%
+    \tgContentsHeading{#1}{#2}
+    \pagestyle{plain}\normalsize\setstretch{\tgTocSpacing}
+    \@starttoc{toc}%
+    \clearpage
+  \endgroup
+  \pagenumbering{arabic}%
+}
+\makeatother

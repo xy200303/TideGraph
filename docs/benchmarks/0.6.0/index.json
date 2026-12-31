@@ -1,0 +1,357 @@
+{
+  "charts": [
+    "op_bfs",
+    "op_sssp",
+    "op_wcc",
+    "op_scc",
+    "op_k_core",
+    "op_triangles",
+    "op_mst",
+    "op_pagerank",
+    "op_ppr",
+    "op_eigenvector",
+    "op_katz",
+    "op_hits",
+    "op_lpa",
+    "op_leiden",
+    "op_louvain",
+    "overview",
+    "ingestion",
+    "jaccard",
+    "cosine",
+    "analytics100",
+    "analytics10",
+    "graphar",
+    "native1",
+    "native2",
+    "gpu",
+    "build_gpu",
+    "flight",
+    "traffic",
+    "inproc",
+    "mount",
+    "spectral1",
+    "spectral2",
+    "paths",
+    "discrete",
+    "similarity",
+    "communities",
+    "modularity",
+    "brandes",
+    "gpu_errors",
+    "minhash",
+    "flight_errors",
+    "backend",
+    "ergm_oracle",
+    "ergm_scale",
+    "ergm_ratio",
+    "precision",
+    "dirty",
+    "degenerate",
+    "topologies",
+    "topology_cpu",
+    "context",
+    "temporal",
+    "mvcc",
+    "roaring",
+    "resources_paths",
+    "resources_components",
+    "resources_scale",
+    "resources_rss",
+    "resources_first",
+    "resources_gpu",
+    "resources_rustworkx"
+  ],
+  "sources": [
+    "accuracy.json",
+    "ergm.json",
+    "manifest.json",
+    "mount.json",
+    "native.json",
+    "parity.json",
+    "performance.json",
+    "robustness.json"
+  ],
+  "experiments": {
+    "S1": {
+      "key": "ingestion",
+      "source": "study/performance.json"
+    },
+    "S2": {
+      "key": "graphar",
+      "source": "study/performance.json"
+    },
+    "S3": {
+      "key": "jaccard",
+      "source": "study/performance.json"
+    },
+    "S4": {
+      "key": "cosine",
+      "source": "study/performance.json"
+    },
+    "S5": {
+      "key": "similarity",
+      "source": "study/accuracy.json"
+    },
+    "S6": {
+      "key": "build_gpu",
+      "source": "study/performance.json"
+    },
+    "S7": {
+      "key": "minhash",
+      "source": "study/accuracy.json"
+    },
+    "S8": {
+      "key": "op_bfs",
+      "source": "study/performance.json"
+    },
+    "S9": {
+      "key": "op_sssp",
+      "source": "study/performance.json"
+    },
+    "S10": {
+      "key": "paths",
+      "source": "study/accuracy.json"
+    },
+    "S11": {
+      "key": "op_wcc",
+      "source": "study/performance.json"
+    },
+    "S12": {
+      "key": "op_scc",
+      "source": "study/performance.json"
+    },
+    "S13": {
+      "key": "op_k_core",
+      "source": "study/performance.json"
+    },
+    "S14": {
+      "key": "op_triangles",
+      "source": "study/performance.json"
+    },
+    "S15": {
+      "key": "op_mst",
+      "source": "study/performance.json"
+    },
+    "S16": {
+      "key": "discrete",
+      "source": "study/accuracy.json"
+    },
+    "S17": {
+      "key": "op_pagerank",
+      "source": "study/performance.json"
+    },
+    "S18": {
+      "key": "op_ppr",
+      "source": "study/performance.json"
+    },
+    "S19": {
+      "key": "op_eigenvector",
+      "source": "study/performance.json"
+    },
+    "S20": {
+      "key": "op_katz",
+      "source": "study/performance.json"
+    },
+    "S21": {
+      "key": "op_hits",
+      "source": "study/performance.json"
+    },
+    "S22": {
+      "key": "brandes",
+      "source": "study/accuracy.json"
+    },
+    "S23": {
+      "key": "spectral1",
+      "source": "study/accuracy.json"
+    },
+    "S24": {
+      "key": "spectral2",
+      "source": "study/accuracy.json"
+    },
+    "S25": {
+      "key": "op_leiden",
+      "source": "study/performance.json"
+    },
+    "S26": {
+      "key": "op_louvain",
+      "source": "study/performance.json"
+    },
+    "S27": {
+      "key": "op_lpa",
+      "source": "study/performance.json"
+    },
+    "S28": {
+      "key": "communities",
+      "source": "study/accuracy.json"
+    },
+    "S29": {
+      "key": "modularity",
+      "source": "study/accuracy.json"
+    },
+    "S30": {
+      "key": "ergm_oracle",
+      "source": "study/ergm.json"
+    },
+    "S31": {
+      "key": "ergm_scale",
+      "source": "study/ergm.json"
+    },
+    "S32": {
+      "key": "ergm_ratio",
+      "source": "study/ergm.json"
+    },
+    "S33": {
+      "key": "precision",
+      "source": "study/ergm.json"
+    },
+    "S34": {
+      "key": "native1",
+      "source": "study/native.json"
+    },
+    "S35": {
+      "key": "native2",
+      "source": "study/native.json"
+    },
+    "S36": {
+      "key": "context",
+      "source": "study/robustness.json"
+    },
+    "S37": {
+      "key": "temporal",
+      "source": "study/robustness.json"
+    },
+    "S38": {
+      "key": "mvcc",
+      "source": "study/robustness.json"
+    },
+    "S39": {
+      "key": "roaring",
+      "source": "study/robustness.json"
+    },
+    "S40": {
+      "key": "dirty",
+      "source": "study/robustness.json"
+    },
+    "S41": {
+      "key": "degenerate",
+      "source": "study/robustness.json"
+    },
+    "S42": {
+      "key": "topologies",
+      "source": "study/robustness.json"
+    },
+    "S43": {
+      "key": "topology_cpu",
+      "source": "study/robustness.json"
+    },
+    "S44": {
+      "key": "overview",
+      "source": "study/performance.json"
+    },
+    "S45": {
+      "key": "analytics100",
+      "source": "study/performance.json"
+    },
+    "S46": {
+      "key": "analytics10",
+      "source": "study/performance.json"
+    },
+    "S47": {
+      "key": "gpu",
+      "source": "study/performance.json"
+    },
+    "S48": {
+      "key": "gpu_errors",
+      "source": "study/accuracy.json"
+    },
+    "S49": {
+      "key": "flight",
+      "source": "study/performance.json"
+    },
+    "S50": {
+      "key": "traffic",
+      "source": "study/performance.json"
+    },
+    "S51": {
+      "key": "mount",
+      "source": "study/mount.json"
+    },
+    "S52": {
+      "key": "inproc",
+      "source": "study/performance.json"
+    },
+    "S53": {
+      "key": "flight_errors",
+      "source": "study/accuracy.json"
+    },
+    "S54": {
+      "key": "backend",
+      "source": "study/accuracy.json"
+    },
+    "S55": {
+      "key": "python",
+      "source": "python.json"
+    },
+    "S56": {
+      "key": "bfs_cache",
+      "source": "bfs_cache.json"
+    },
+    "S57": {
+      "key": "pagerank",
+      "source": "pagerank.json"
+    },
+    "S58": {
+      "key": "mst",
+      "source": "mst.json"
+    },
+    "S59": {
+      "key": "sbm",
+      "source": "sbm.json"
+    },
+    "S60": {
+      "key": "operator_cost",
+      "source": "operator_cost.json"
+    },
+    "S61": {
+      "key": "hubs",
+      "source": "cross_library.json"
+    },
+    "S62": {
+      "key": "ring",
+      "source": "cross_library.json"
+    },
+    "S63": {
+      "key": "ca-GrQc",
+      "source": "resources.json"
+    },
+    "S64": {
+      "key": "facebook_combined",
+      "source": "resources.json"
+    },
+    "S65": {
+      "key": "citationCiteseer",
+      "source": "resources.json"
+    },
+    "S66": {
+      "key": "web-Google",
+      "source": "resources.json"
+    },
+    "S67": {
+      "key": "roadNet-CA",
+      "source": "resources.json"
+    },
+    "S68": {
+      "key": "1M",
+      "source": "resources.json"
+    },
+    "S69": {
+      "key": "10M",
+      "source": "resources.json"
+    },
+    "S70": {
+      "key": "100M",
+      "source": "resources.json"
+    }
+  }
+}

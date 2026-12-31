@@ -1,0 +1,29 @@
+{
+  "revision": "2f1a6d41a78cc5bb2bdab9ef9c5838aad4d170ee",
+  "native_sha256": "8c737d6c77fc72deb504c21d58048fc919573e674c140672a6a075b2c57e1871",
+  "results": {
+    "NaN": "InvalidArgumentError",
+    "infinity": "InvalidArgumentError",
+    "endpoint": "InvalidArgumentError",
+    "indptr": "InvalidArgumentError",
+    "indices": "InvalidArgumentError",
+    "source": "InvalidArgumentError",
+    "GPU SCC": "BackendUnsupportedError",
+    "isolates": {
+      "bfs_matches": 4,
+      "scc_count": 4
+    },
+    "chain": {
+      "bfs_matches": 65536,
+      "scc_count": 65536
+    },
+    "cycle": {
+      "bfs_matches": 65536,
+      "scc_count": 1
+    },
+    "star": {
+      "bfs_matches": 65536,
+      "scc_count": 65536
+    }
+  }
+}
