@@ -60,6 +60,10 @@ fn strict_relaxation_and_sparse_bucket_range() -> Result<()> {
     }
     for delta in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         assert!(matches!(
+            disk.validate_sssp_engine(delta, Engine::Cpu),
+            Err(tg::Error::InvalidArgument(_))
+        ));
+        assert!(matches!(
             graph.sssp_on(0, delta, Engine::Cpu),
             Err(tg::Error::InvalidArgument(_))
         ));

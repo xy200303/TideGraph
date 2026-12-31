@@ -41,6 +41,24 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Share validation and native layout selection between preflight and execution.
+    /// Delta is the bucket width hint for CPU queues. Whole-column engines may
+    /// relax edges without buckets, with the same nonnegative distance contract.
+    pub fn sssp(view: &tg_model::GraphView<'_>, delta: f32) -> Result<Self> {
+        if !delta.is_finite() {
+            return Err(tg_core::Error::InvalidArgument(
+                "SSSP delta must be finite".into(),
+            ));
+        }
+        Ok(if view.as_catalog().is_some() {
+            Self::DiskDijkstra
+        } else if delta > 0. && view.num_nodes() >= 4096 {
+            Self::DeltaStepping
+        } else {
+            Self::Dijkstra
+        })
+    }
+
     pub fn operation(self) -> AnalyticsOp {
         match self {
             Self::Dijkstra | Self::DeltaStepping | Self::DiskDijkstra => AnalyticsOp::Sssp,

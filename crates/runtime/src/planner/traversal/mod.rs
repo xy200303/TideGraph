@@ -15,16 +15,6 @@ use tg_model::GraphView;
 #[cfg(test)]
 mod tests;
 
-fn sssp_kind(view: &GraphView<'_>, delta: f32) -> Kind {
-    if view.as_catalog().is_some() {
-        Kind::DiskDijkstra
-    } else if delta > 0. && view.num_nodes() >= 4096 {
-        Kind::DeltaStepping
-    } else {
-        Kind::Dijkstra
-    }
-}
-
 fn mismatch() -> Error {
     Error::Internal("traversal kernel does not match the bound operation or input".into())
 }
@@ -104,7 +94,7 @@ impl Graph {
     /// Check a filtered-out source without executing a substitute traversal.
     pub fn validate_sssp_engine(&self, delta: f32, engine: Engine) -> Result<()> {
         let view = self.view()?;
-        crate::global_registry().resolve_traversal(&engine, sssp_kind(&view, delta), &view)?;
+        crate::global_registry().resolve_traversal(&engine, Kind::sssp(&view, delta)?, &view)?;
         Ok(())
     }
 
@@ -114,17 +104,14 @@ impl Graph {
         delta: f32,
         engine: Engine,
     ) -> Result<(ResultBuffer<f32>, ChunkIo)> {
-        if !delta.is_finite() {
-            return Err(Error::InvalidArgument("SSSP delta must be finite".into()));
-        }
         let view = self.view()?;
+        let kind = Kind::sssp(&view, delta)?;
         let n = view.num_nodes();
         if source as usize >= n {
             return Err(Error::InvalidArgument(format!(
                 "SSSP source {source} >= num_nodes {n}"
             )));
         }
-        let kind = sssp_kind(&view, delta);
         let (owner, kernel) = crate::global_registry().resolve_traversal(&engine, kind, &view)?;
         let mut io = ChunkIo::default();
         let Some(kernel) = kernel else {
