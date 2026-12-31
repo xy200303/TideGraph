@@ -258,10 +258,178 @@ pub fn unsupported_analytics_op(backend: &str, op: AnalyticsOp, reason: &str) ->
     }
 }
 
+/// Local kernels receive only the input they can consume. Csr explicitly
+/// permits a budget-checked materialization when no chunk entry exists.
+#[derive(Clone, Copy)]
+pub enum GraphEntry<C, R, D> {
+    Csr(C),
+    Resident(R),
+    Chunks(D),
+}
+
+impl<C, R, D> GraphEntry<C, R, D> {
+    fn backing(&self) -> BackingKind {
+        match self {
+            Self::Csr(_) | Self::Resident(_) => BackingKind::InMemory,
+            Self::Chunks(_) => BackingKind::DiskScanned,
+        }
+    }
+}
+
+// Declare each whole-result signature once. The enum and the default plugin
+// methods use the same argument types, including borrowed inputs and callbacks.
+macro_rules! graph_operations {
+    ($apply:ident) => {
+        $apply! {
+            DegreeCentrality => degree_centrality(weighted: bool) -> tg_core::ResultBuffer<f32>;
+            EigenvectorCentrality => eigenvector_centrality(max_iters: u32, tol: f32) -> PageRankResult;
+            KatzCentrality => katz_centrality(alpha: f32, beta: f32, max_iters: u32, tol: f32) -> PageRankResult;
+            PageRank => pagerank(alpha: f32, max_iters: u32, tol_l1: f32) -> PageRankResult;
+            Ppr => ppr(seeds: &[u32], alpha: f32, max_iters: u32, tol_l1: f32) -> PageRankResult;
+            Hits => hits(max_iters: u32, tol: f32) -> HitsResult;
+            BetweennessCentrality => registered_betweenness(k_samples: Option<usize>, normalized: bool, ws: &tg_core::Workspace) -> (tg_core::ResultBuffer<f32>, crate::BetweennessStats);
+            ClosenessCentrality => closeness_centrality(k_samples: Option<usize>) -> tg_core::ResultBuffer<f32>;
+            HarmonicCentrality => harmonic_centrality(k_samples: Option<usize>) -> tg_core::ResultBuffer<f32>;
+            Bfs => bfs(source: u32) -> Vec<u32>;
+            Sssp => sssp(source: u32, delta: f32) -> Vec<f32>;
+            Astar => astar(source: u32, target: u32, heuristic: &mut dyn FnMut(u32) -> f32) -> Option<(f32, tg_core::ResultBuffer<u32>)>;
+            Wcc => wcc() -> Vec<u32>;
+            Scc => scc() -> Vec<u32>;
+            Toposort => toposort() -> Vec<u32>;
+            ArticulationPoints => articulation_points() -> Vec<u32>;
+            Bridges => bridges() -> Vec<(u32, u32)>;
+            Leiden => leiden(resolution: f32, objective: QualityObjective) -> CommunityResult;
+            Louvain => louvain(resolution: f32) -> CommunityResult;
+            Lpa => lpa(max_iters: u32) -> CommunityResult;
+            KCore => k_core() -> tg_core::ResultBuffer<u32>;
+            Triangles => triangles() -> TriangleResult;
+            Propagate => propagate(spec: &PropagateSpec) -> PropagateResult;
+            BellmanFord => bellman_ford(source: u32) -> BellmanFordResult;
+            KShortestPaths => k_shortest_paths(source: u32, target: u32, k: usize) -> Vec<ShortestPath>;
+            FindCycle => find_cycle(source: Option<u32>) -> Option<Vec<u32>>;
+            MaxFlow => max_flow(source: u32, sink: u32) -> MaxFlowResult;
+            KTruss => k_truss() -> KTrussResult;
+            GreedyColoring => greedy_coloring() -> ColoringResult;
+            LinkPrediction => link_prediction(pairs: &[(u32, u32)], metric: LinkPredictionMetric) -> tg_core::ResultBuffer<f32>;
+            MaxWeightMatching => max_weight_matching(max_cardinality: bool) -> MatchingResult;
+            SteinerTree => steiner_tree(terminals: &[u32]) -> Vec<(u32, u32, f32)>;
+        }
+    };
+}
+
+macro_rules! graph_kernels {
+    ($($op:ident => $method:ident($($arg:ident: $ty:ty),*) -> $out:ty;)+) => {
+        #[derive(Clone, Copy)]
+        pub enum GraphKernel {
+            $($op(GraphEntry<
+                fn(&tg_core::CsrGraph, $($ty),*) -> Result<$out>,
+                fn(&tg_model::Fragment, &tg_model::BackendCache, $($ty),*) -> Result<$out>,
+                fn(&tg_core::DiskGraphCatalog, $($ty),*) -> Result<$out>,
+            >),)+
+        }
+        impl GraphKernel {
+            pub fn operation(&self) -> AnalyticsOp {
+                match self { $(Self::$op(_) => AnalyticsOp::$op,)+ }
+            }
+            pub fn backing(&self) -> BackingKind {
+                match self { $(Self::$op(entry) => entry.backing(),)+ }
+            }
+            fn permits_materialization(&self) -> bool {
+                match self { $(Self::$op(entry) => matches!(entry, GraphEntry::Csr(_)),)+ }
+            }
+        }
+    };
+}
+graph_operations!(graph_kernels);
+
+impl GraphKernel {
+    fn select(
+        entries: &[crate::Implementation],
+        op: AnalyticsOp,
+        backing: BackingKind,
+    ) -> Option<Self> {
+        let mut convert = None;
+        for entry in entries {
+            if let crate::Implementation::Graph(k) = entry
+                && k.operation() == op
+            {
+                if k.backing() == backing {
+                    return Some(*k);
+                }
+                if k.permits_materialization() {
+                    convert = Some(*k);
+                }
+            }
+        }
+        convert
+    }
+}
+
+macro_rules! graph_methods {
+    ($($op:ident => $method:ident($($arg:ident: $ty:ty),*) -> $out:ty;)+) => {
+        $(fn $method(&self, g: &GraphView<'_>, $($arg: $ty),*) -> Result<$out> {
+            let op = AnalyticsOp::$op;
+            match (GraphKernel::select(self.implementations(), op, g.backing_kind()), g.storage) {
+                (Some(GraphKernel::$op(GraphEntry::Resident(run))), tg_model::GraphStorageView::InMemory(f)) =>
+                    run(f, g.cache, $($arg),*),
+                (Some(GraphKernel::$op(GraphEntry::Chunks(run))), tg_model::GraphStorageView::DiskScanned(c)) =>
+                    run(c, $($arg),*),
+                (Some(GraphKernel::$op(GraphEntry::Csr(run))), _) =>
+                    g.with_csr(self.name(), op.as_str(), |csr| run(csr, $($arg),*)),
+                _ => Err(unsupported_analytics_op(self.name(), op, "no kernel for this graph layout")),
+            }
+        })+
+    };
+}
+
+type ImplicitRun<T> = fn(
+    &T,
+    &tg_core::Workspace,
+    &[u32],
+    f32,
+    u32,
+    f32,
+    Option<EntityAllReduceHook<'_>>,
+) -> Result<(ImplicitPprResult, ImplicitPprStats)>;
+
+#[derive(Clone, Copy)]
+pub enum ImplicitPprEntry {
+    Resident(ImplicitRun<tg_core::BipartiteFeatureSet>),
+    Chunks(ImplicitRun<tg_core::DiskFeatureCatalog>),
+}
+
+impl ImplicitPprEntry {
+    pub fn backing(&self) -> BackingKind {
+        match self {
+            Self::Resident(_) => BackingKind::InMemory,
+            Self::Chunks(_) => BackingKind::DiskScanned,
+        }
+    }
+    fn select(entries: &[crate::Implementation], backing: BackingKind) -> Option<Self> {
+        entries.iter().find_map(|entry| match entry {
+            crate::Implementation::ImplicitPpr(k) if k.backing() == backing => Some(*k),
+            _ => None,
+        })
+    }
+}
+
+// Delegating plugins may call an owner directly, without the runtime planner.
+// Resolve the same solver and method as the planned path.
+fn registered_ergm(
+    plugin: &(impl AnalyticsPlugin + ?Sized),
+    op: AnalyticsOp,
+    method: Option<crate::ErgmMethod>,
+) -> Result<crate::ErgmEntry> {
+    crate::ergm::ergm_kernel(plugin.implementations(), op, method)
+        .map_err(|reason| unsupported_analytics_op(plugin.name(), op, reason))?
+        .map(|kernel| kernel.entry)
+        .ok_or_else(|| unsupported_analytics_op(plugin.name(), op, "no registered ERGM solver"))
+}
+
 /// Pluggable graph analytics backend contract.
 ///
-/// Every operator defaults to returning [`Error::BackendUnsupported`]. A backend overrides only the
-/// operators it genuinely implements, guaranteeing zero silent CPU fallback.
+/// Local implementations provide typed entries. Stateful clients may implement
+/// whole calls directly and declare their support for those calls.
 pub trait AnalyticsPlugin: Send + Sync + 'static {
     /// Optional construction capability on the same registration. A job
     /// retains this instance if the name is replaced while it is running.
@@ -286,86 +454,63 @@ pub trait AnalyticsPlugin: Send + Sync + 'static {
     fn check_available(&self) -> std::result::Result<(), String>;
 
     /// Whole-column capabilities and any parameter restrictions. Native entries bind by type.
-    fn supports(&self, op: AnalyticsOp, backing: BackingKind) -> Support;
+    fn supports(&self, op: AnalyticsOp, backing: BackingKind) -> Support {
+        let entries = self.implementations();
+        if op == AnalyticsOp::ImplicitPpr {
+            return if ImplicitPprEntry::select(entries, backing).is_some() {
+                Support::Full
+            } else {
+                Support::None("no implicit PPR kernel for this feature layout")
+            };
+        }
+        // Local clustering is the local column of the triangle result.
+        let key = if op == AnalyticsOp::ClusteringCoefficient {
+            AnalyticsOp::Triangles
+        } else {
+            op
+        };
+        if let Some(kernel) = GraphKernel::select(entries, key, backing) {
+            if kernel.backing() != backing {
+                return Support::Partial(
+                    "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+                );
+            }
+            if op == AnalyticsOp::Propagate && backing == BackingKind::DiskScanned {
+                return Support::Partial(
+                    "undirected propagation on directed inputs requires a budgeted CSR",
+                );
+            }
+            return Support::Full;
+        }
+        if entries
+            .iter()
+            .any(|k| !matches!(k, crate::Implementation::Graph(_)) && k.provides(op))
+        {
+            return match (backing, op) {
+                (BackingKind::DiskScanned, AnalyticsOp::Mst) => Support::Partial(
+                    "Boruvka scans chunks, Kruskal requires a budgeted resident CSR",
+                ),
+                (
+                    BackingKind::DiskScanned,
+                    AnalyticsOp::Scc
+                    | AnalyticsOp::ErgmFit
+                    | AnalyticsOp::ErgmSimulate
+                    | AnalyticsOp::ErgmGof,
+                ) => Support::Partial(
+                    "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
+                ),
+                _ => Support::Full,
+            };
+        }
+        Support::None("no registered kernel for this input")
+    }
+
+    graph_operations!(graph_methods);
 
     /// Check only the physical input this operator would consume. This probe
     /// must not allocate or initialize a device for cold graphs.
     fn has_cached_input(&self, _op: AnalyticsOp, _cache: &tg_model::BackendCache) -> bool {
         false
-    }
-
-    fn degree_centrality(
-        &self,
-        g: &GraphView<'_>,
-        weighted: bool,
-    ) -> Result<tg_core::ResultBuffer<f32>> {
-        let _ = (g, weighted);
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::DegreeCentrality,
-            "operator is not implemented on this backend",
-        ))
-    }
-
-    fn eigenvector_centrality(
-        &self,
-        g: &GraphView<'_>,
-        max_iters: u32,
-        tol: f32,
-    ) -> Result<PageRankResult> {
-        let _ = (g, max_iters, tol);
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::EigenvectorCentrality,
-            "operator is not implemented on this backend",
-        ))
-    }
-
-    fn katz_centrality(
-        &self,
-        g: &GraphView<'_>,
-        alpha: f32,
-        beta: f32,
-        max_iters: u32,
-        tol: f32,
-    ) -> Result<PageRankResult> {
-        let _ = (g, alpha, beta, max_iters, tol);
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::KatzCentrality,
-            "operator is not implemented on this backend",
-        ))
-    }
-
-    fn pagerank(
-        &self,
-        g: &GraphView<'_>,
-        alpha: f32,
-        max_iters: u32,
-        tol_l1: f32,
-    ) -> Result<PageRankResult> {
-        let _ = (g, alpha, max_iters, tol_l1);
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::PageRank,
-            "operator is not implemented on this backend",
-        ))
-    }
-
-    fn ppr(
-        &self,
-        g: &GraphView<'_>,
-        seeds: &[u32],
-        alpha: f32,
-        max_iters: u32,
-        tol_l1: f32,
-    ) -> Result<PageRankResult> {
-        let _ = (g, seeds, alpha, max_iters, tol_l1);
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::Ppr,
-            "operator is not implemented on this backend",
-        ))
     }
 
     fn implicit_ppr(
@@ -376,12 +521,24 @@ pub trait AnalyticsPlugin: Send + Sync + 'static {
         max_iters: u32,
         tol_l1: f32,
     ) -> Result<ImplicitPprResult> {
-        let _ = (features, seeds, alpha, max_iters, tol_l1);
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::ImplicitPpr,
-            "operator is not implemented on this backend",
-        ))
+        if ImplicitPprEntry::select(self.implementations(), features.backing_kind()).is_none() {
+            return Err(unsupported_analytics_op(
+                self.name(),
+                AnalyticsOp::ImplicitPpr,
+                "no kernel for this feature layout",
+            ));
+        }
+        Ok(self
+            .implicit_ppr_with_stats(
+                features,
+                seeds,
+                alpha,
+                max_iters,
+                tol_l1,
+                &tg_core::CancellationToken::default(),
+                None,
+            )?
+            .0)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -396,6 +553,24 @@ pub trait AnalyticsPlugin: Send + Sync + 'static {
         hook: Option<EntityAllReduceHook<'_>>,
     ) -> Result<(ImplicitPprResult, ImplicitPprStats)> {
         cancel.check()?;
+        if let Some(entry) =
+            ImplicitPprEntry::select(self.implementations(), features.backing_kind())
+        {
+            let ws = features.workspace_with_cancellation(cancel.clone());
+            return match (entry, features) {
+                (ImplicitPprEntry::Resident(run), FeatureView::InMemory(b)) => {
+                    run(b, &ws, seeds, alpha, max_iters, tol_l1, hook)
+                }
+                (ImplicitPprEntry::Chunks(run), FeatureView::DiskSharded(c)) => {
+                    run(c, &ws, seeds, alpha, max_iters, tol_l1, hook)
+                }
+                _ => Err(unsupported_analytics_op(
+                    self.name(),
+                    AnalyticsOp::ImplicitPpr,
+                    "incompatible feature layout",
+                )),
+            };
+        }
         if hook.is_some() {
             return Err(unsupported_analytics_op(
                 self.name(),
@@ -408,27 +583,15 @@ pub trait AnalyticsPlugin: Send + Sync + 'static {
         Ok((result, ImplicitPprStats::default()))
     }
 
-    fn hits(&self, g: &GraphView<'_>, max_iters: u32, tol: f32) -> Result<HitsResult> {
-        let _ = (g, max_iters, tol);
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::Hits,
-            "operator is not implemented on this backend",
-        ))
-    }
-
     fn betweenness_centrality(
         &self,
         g: &GraphView<'_>,
         k_samples: Option<usize>,
         normalized: bool,
     ) -> Result<tg_core::ResultBuffer<f32>> {
-        let _ = (g, k_samples, normalized);
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::BetweennessCentrality,
-            "operator is not implemented on this backend",
-        ))
+        Ok(self
+            .registered_betweenness(g, k_samples, normalized, &g.workspace())?
+            .0)
     }
 
     fn betweenness_centrality_with_stats(
@@ -439,6 +602,20 @@ pub trait AnalyticsPlugin: Send + Sync + 'static {
         cancel: &tg_core::CancellationToken,
     ) -> Result<(tg_core::ResultBuffer<f32>, crate::BetweennessStats)> {
         cancel.check()?;
+        if GraphKernel::select(
+            self.implementations(),
+            AnalyticsOp::BetweennessCentrality,
+            g.backing_kind(),
+        )
+        .is_some()
+        {
+            return self.registered_betweenness(
+                g,
+                k_samples,
+                normalized,
+                &g.workspace_with_cancellation(cancel.clone()),
+            );
+        }
         let scores = self.betweenness_centrality(g, k_samples, normalized)?;
         cancel.check()?;
         let n = g.num_nodes();
@@ -456,276 +633,16 @@ pub trait AnalyticsPlugin: Send + Sync + 'static {
         ))
     }
 
-    fn closeness_centrality(
-        &self,
-        g: &GraphView<'_>,
-        k_samples: Option<usize>,
-    ) -> Result<tg_core::ResultBuffer<f32>> {
-        let _ = (g, k_samples);
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::ClosenessCentrality,
-            "operator is not implemented on this backend",
-        ))
-    }
-
-    fn harmonic_centrality(
-        &self,
-        g: &GraphView<'_>,
-        k_samples: Option<usize>,
-    ) -> Result<tg_core::ResultBuffer<f32>> {
-        let _ = (g, k_samples);
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::HarmonicCentrality,
-            "operator is not implemented on this backend",
-        ))
-    }
-
-    fn bfs(&self, g: &GraphView<'_>, source: u32) -> Result<Vec<u32>> {
-        let _ = (g, source);
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::Bfs,
-            "operator is not implemented on this backend",
-        ))
-    }
-
-    fn sssp(&self, g: &GraphView<'_>, source: u32, delta: f32) -> Result<Vec<f32>> {
-        let _ = (g, source, delta);
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::Sssp,
-            "operator is not implemented on this backend",
-        ))
-    }
-
-    fn astar(
-        &self,
-        g: &GraphView<'_>,
-        source: u32,
-        target: u32,
-        heuristic: &mut dyn FnMut(u32) -> f32,
-    ) -> Result<Option<(f32, tg_core::ResultBuffer<u32>)>> {
-        let _ = (g, source, target, heuristic);
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::Astar,
-            "point-to-point A* is a sequential priority-queue search; use sssp for parallel shortest paths",
-        ))
-    }
-
-    fn wcc(&self, g: &GraphView<'_>) -> Result<Vec<u32>> {
-        let _ = g;
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::Wcc,
-            "operator is not implemented on this backend",
-        ))
-    }
-
-    fn scc(&self, g: &GraphView<'_>) -> Result<Vec<u32>> {
-        let _ = g;
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::Scc,
-            "Tarjan SCC is CPU-exact; use wcc for parallel weak connectivity",
-        ))
-    }
-
-    fn toposort(&self, g: &GraphView<'_>) -> Result<Vec<u32>> {
-        let _ = g;
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::Toposort,
-            "operator is not implemented on this backend",
-        ))
-    }
-
-    fn articulation_points(&self, g: &GraphView<'_>) -> Result<Vec<u32>> {
-        let _ = g;
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::ArticulationPoints,
-            "DFS biconnected articulation points run on CPU",
-        ))
-    }
-
-    fn bridges(&self, g: &GraphView<'_>) -> Result<Vec<(u32, u32)>> {
-        let _ = g;
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::Bridges,
-            "DFS bridge detection runs on CPU",
-        ))
-    }
-
-    fn leiden(
-        &self,
-        g: &GraphView<'_>,
-        resolution: f32,
-        objective: QualityObjective,
-    ) -> Result<CommunityResult> {
-        let _ = (g, resolution, objective);
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::Leiden,
-            "multi-level Leiden refinement runs on CPU",
-        ))
-    }
-
-    fn louvain(&self, g: &GraphView<'_>, resolution: f32) -> Result<CommunityResult> {
-        let _ = (g, resolution);
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::Louvain,
-            "operator is not implemented on this backend",
-        ))
-    }
-
-    fn lpa(&self, g: &GraphView<'_>, max_iters: u32) -> Result<CommunityResult> {
-        let _ = (g, max_iters);
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::Lpa,
-            "operator is not implemented on this backend",
-        ))
-    }
-
-    fn k_core(&self, g: &GraphView<'_>) -> Result<tg_core::ResultBuffer<u32>> {
-        let _ = g;
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::KCore,
-            "degree-bucket peeling runs on CPU",
-        ))
-    }
-
-    fn triangles(&self, g: &GraphView<'_>) -> Result<TriangleResult> {
-        let _ = g;
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::Triangles,
-            "operator is not implemented on this backend",
-        ))
-    }
-
     fn clustering_coefficient(&self, g: &GraphView<'_>) -> Result<tg_core::ResultBuffer<f32>> {
         Ok(self.triangles(g)?.local_clustering)
     }
 
-    fn propagate(&self, g: &GraphView<'_>, spec: &PropagateSpec) -> Result<PropagateResult> {
-        let _ = (g, spec);
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::Propagate,
-            "programmable message passing is not implemented on this backend",
-        ))
-    }
-
-    fn bellman_ford(&self, g: &GraphView<'_>, source: u32) -> Result<BellmanFordResult> {
-        let _ = (g, source);
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::BellmanFord,
-            "Bellman-Ford negative-weight shortest paths run on CPU",
-        ))
-    }
-
-    fn k_shortest_paths(
-        &self,
-        g: &GraphView<'_>,
-        source: u32,
-        target: u32,
-        k: usize,
-    ) -> Result<Vec<ShortestPath>> {
-        let _ = (g, source, target, k);
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::KShortestPaths,
-            "Yen's K-shortest loopless paths run on CPU",
-        ))
-    }
-
-    fn find_cycle(&self, g: &GraphView<'_>, source: Option<u32>) -> Result<Option<Vec<u32>>> {
-        let _ = (g, source);
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::FindCycle,
-            "iterative DFS cycle extraction runs on CPU",
-        ))
-    }
-
-    fn max_flow(&self, g: &GraphView<'_>, source: u32, sink: u32) -> Result<MaxFlowResult> {
-        let _ = (g, source, sink);
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::MaxFlow,
-            "Dinic blocking-flow maximum s-t flow runs on CPU",
-        ))
-    }
-
-    fn k_truss(&self, g: &GraphView<'_>) -> Result<KTrussResult> {
-        let _ = g;
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::KTruss,
-            "triangle-support K-Truss edge peeling runs on CPU",
-        ))
-    }
-
-    fn greedy_coloring(&self, g: &GraphView<'_>) -> Result<ColoringResult> {
-        let _ = g;
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::GreedyColoring,
-            "Welsh-Powell greedy vertex coloring runs on CPU",
-        ))
-    }
-
-    fn link_prediction(
-        &self,
-        g: &GraphView<'_>,
-        pairs: &[(u32, u32)],
-        metric: LinkPredictionMetric,
-    ) -> Result<tg_core::ResultBuffer<f32>> {
-        let _ = (g, pairs, metric);
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::LinkPrediction,
-            "sorted-CSR pairwise link prediction runs on CPU",
-        ))
-    }
-
-    fn max_weight_matching(
-        &self,
-        g: &GraphView<'_>,
-        max_cardinality: bool,
-    ) -> Result<MatchingResult> {
-        let _ = (g, max_cardinality);
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::MaxWeightMatching,
-            "Edmonds Blossom maximum-weight matching runs on CPU",
-        ))
-    }
-
-    fn steiner_tree(&self, g: &GraphView<'_>, terminals: &[u32]) -> Result<Vec<(u32, u32, f32)>> {
-        let _ = (g, terminals);
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::SteinerTree,
-            "KMB terminal-closure 2-approximation Steiner tree runs on CPU",
-        ))
-    }
-
     fn ergm_fit(&self, g: &GraphView<'_>, opts: &ErgmFitOpts) -> Result<ErgmFitResult> {
-        let _ = (g, opts);
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::ErgmFit,
-            "Exponential Random Graph Model (ERGM) inference runs on multi-core CPU",
-        ))
+        let op = AnalyticsOp::ErgmFit;
+        let crate::ErgmEntry::FitCsr(solve) = registered_ergm(self, op, Some(opts.method))? else {
+            return Err(Error::Internal("invalid ERGM fit registration".into()));
+        };
+        g.with_csr_workspace(self.name(), op.as_str(), |csr, ws| solve(csr, ws, opts))
     }
 
     fn ergm_simulate(
@@ -733,20 +650,18 @@ pub trait AnalyticsPlugin: Send + Sync + 'static {
         g: &GraphView<'_>,
         opts: &ErgmSimulateOpts,
     ) -> Result<tg_core::CsrGraph> {
-        let _ = (g, opts);
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::ErgmSimulate,
-            "Exponential Random Graph Model (ERGM) TNT simulation runs on CPU",
-        ))
+        let op = AnalyticsOp::ErgmSimulate;
+        let crate::ErgmEntry::SimulateCsr(solve) = registered_ergm(self, op, None)? else {
+            return Err(Error::Internal("invalid ERGM simulate registration".into()));
+        };
+        g.with_csr_workspace(self.name(), op.as_str(), |csr, ws| solve(csr, ws, opts))
     }
 
     fn ergm_gof(&self, g: &GraphView<'_>, opts: &ErgmGofOpts) -> Result<ErgmGofResult> {
-        let _ = (g, opts);
-        Err(unsupported_analytics_op(
-            self.name(),
-            AnalyticsOp::ErgmGof,
-            "Exponential Random Graph Model (ERGM) Goodness-of-Fit runs on multi-core CPU",
-        ))
+        let op = AnalyticsOp::ErgmGof;
+        let crate::ErgmEntry::GofCsr(solve) = registered_ergm(self, op, None)? else {
+            return Err(Error::Internal("invalid ERGM gof registration".into()));
+        };
+        g.with_csr_workspace(self.name(), op.as_str(), |csr, ws| solve(csr, ws, opts))
     }
 }

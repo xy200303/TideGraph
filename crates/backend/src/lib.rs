@@ -23,6 +23,8 @@ pub use subgraph::{CausalEntry, ContextEntry, SubgraphEntry, SubgraphView};
 /// Typed implementations declare the concrete view and the working space it needs.
 #[derive(Clone, Copy)]
 pub enum Implementation {
+    Graph(GraphKernel),
+    ImplicitPpr(ImplicitPprEntry),
     Mst(MstKernel),
     Sbm(SbmKernel),
     Ergm(ErgmKernel),
@@ -54,8 +56,8 @@ pub use doph_sig::{
     estimate_doph_jaccard_simd,
 };
 pub use plugin::{
-    AnalyticsOp, AnalyticsPlugin, BackendTier, KernelOp, KernelPlugin, OpPrecision, Support,
-    unsupported_analytics_op, unsupported_kernel_op,
+    AnalyticsOp, AnalyticsPlugin, BackendTier, GraphEntry, GraphKernel, ImplicitPprEntry, KernelOp,
+    KernelPlugin, OpPrecision, Support, unsupported_analytics_op, unsupported_kernel_op,
 };
 pub use programmable::{
     BinaryOp, CandidateBlocking, CompiledExpr, EdgeDirectionMode, EdgeFeatureTable, EdgeKernelSpec,

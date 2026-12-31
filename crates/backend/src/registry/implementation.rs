@@ -11,6 +11,10 @@ impl crate::Implementation {
     pub fn provides(&self, op: AnalyticsOp) -> bool {
         use AnalyticsOp::*;
         match self {
+            Self::Graph(k) => {
+                k.operation() == op || (op == ClusteringCoefficient && k.operation() == Triangles)
+            }
+            Self::ImplicitPpr(_) => op == ImplicitPpr,
             Self::Bfs(_) => op == Bfs,
             Self::Wcc(_) => op == Wcc,
             Self::Mst(_) => op == Mst,

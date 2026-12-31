@@ -3,12 +3,14 @@
 use std::sync::Arc;
 
 use tg_backend::{
-    AnalyticsOp, AnalyticsPlugin, BackendTier, CommunityResult, HitsResult, PageRankResult,
-    PropagateResult, PropagateSpec, Support, TriangleResult,
+    AnalyticsOp, AnalyticsPlugin, BackendTier,
+    GraphEntry::{Chunks, Resident},
+    GraphKernel as G,
+    Implementation::{self, Graph},
 };
 use tg_core::Result;
 use tg_kernels_gpu::shared_wgpu_context;
-use tg_model::{BackendCache, BackingKind, CacheLayout, CacheScope, Fragment, GraphView};
+use tg_model::{BackendCache, CacheLayout, CacheScope, Fragment};
 
 use crate::{
     neighbors, ooc, propagate,
@@ -35,31 +37,6 @@ pub(crate) fn upload_topology<T: bytemuck::Pod>(
     buffer
 }
 
-fn gpu_supports(op: AnalyticsOp, backing: BackingKind) -> Support {
-    use AnalyticsOp::*;
-    if backing == BackingKind::DiskScanned && matches!(op, Propagate) {
-        return Support::Partial(
-            "undirected propagation on directed inputs requires a budgeted CSR",
-        );
-    }
-    match op {
-        AnalyticsOp::EigenvectorCentrality
-        | AnalyticsOp::KatzCentrality
-        | AnalyticsOp::PageRank
-        | AnalyticsOp::Ppr
-        | AnalyticsOp::Hits
-        | AnalyticsOp::Bfs
-        | AnalyticsOp::Sssp
-        | AnalyticsOp::Wcc
-        | AnalyticsOp::Lpa
-        | AnalyticsOp::KCore
-        | AnalyticsOp::Triangles
-        | AnalyticsOp::ClusteringCoefficient
-        | AnalyticsOp::Propagate => Support::Full,
-        _ => Support::None("operator has no GPU shader kernel; use Engine::Auto or Engine::Cpu"),
-    }
-}
-
 // The process-wide WGPU_CTX owns exactly one device for its entire lifetime.
 pub(crate) const CSR_SCOPE: CacheScope = CacheScope {
     device: Some(("wgpu", 0)),
@@ -75,18 +52,16 @@ const TRIANGLE_SCOPE: CacheScope = CacheScope {
     ..CSR_SCOPE
 };
 
-fn acquire_in_memory_gpu_csr(g: &GraphView<'_>, frag: &Fragment) -> Result<Arc<GpuCsrHandle>> {
+fn acquire_in_memory_gpu_csr(cache: &BackendCache, frag: &Fragment) -> Result<Arc<GpuCsrHandle>> {
     let csr = Arc::clone(&frag.csr);
-    g.cache
-        .get_or_try_init_scoped::<GpuCsrHandle, _>(CSR_SCOPE, move || GpuCsrHandle::upload(&csr))
+    cache.get_or_try_init_scoped::<GpuCsrHandle, _>(CSR_SCOPE, move || GpuCsrHandle::upload(&csr))
 }
 
-fn acquire_triangles(g: &GraphView<'_>, frag: &Fragment) -> Result<Arc<GpuTriangleHandle>> {
+fn acquire_triangles(cache: &BackendCache, frag: &Fragment) -> Result<Arc<GpuTriangleHandle>> {
     let csr = Arc::clone(&frag.csr);
-    g.cache
-        .get_or_try_init_scoped::<GpuTriangleHandle, _>(TRIANGLE_SCOPE, move || {
-            GpuTriangleHandle::upload(&csr)
-        })
+    cache.get_or_try_init_scoped::<GpuTriangleHandle, _>(TRIANGLE_SCOPE, move || {
+        GpuTriangleHandle::upload(&csr)
+    })
 }
 
 /// Cross-vendor physical `wgpu` (`Vulkan / DirectX 12 / Metal`) graph analytics plugin (`"wgpu"`).
@@ -106,10 +81,6 @@ impl AnalyticsPlugin for WgpuAnalyticsPlugin {
         shared_wgpu_context().map(|_| ()).map_err(|e| e.to_string())
     }
 
-    fn supports(&self, op: AnalyticsOp, backing: BackingKind) -> Support {
-        gpu_supports(op, backing)
-    }
-
     fn has_cached_input(&self, op: AnalyticsOp, cache: &BackendCache) -> bool {
         use AnalyticsOp::*;
         match op {
@@ -125,124 +96,73 @@ impl AnalyticsPlugin for WgpuAnalyticsPlugin {
         }
     }
 
-    fn eigenvector_centrality(
-        &self,
-        g: &GraphView<'_>,
-        max_iters: u32,
-        tol: f32,
-    ) -> Result<PageRankResult> {
-        g.dispatch(
-            |frag| acquire_in_memory_gpu_csr(g, frag)?.eigenvector_gpu_wgpu(max_iters, tol),
-            |catalog| ooc::eigenvector_ooc_gpu_wgpu(catalog, max_iters, tol),
-        )
-    }
-
-    fn katz_centrality(
-        &self,
-        g: &GraphView<'_>,
-        alpha: f32,
-        beta: f32,
-        max_iters: u32,
-        tol: f32,
-    ) -> Result<PageRankResult> {
-        g.dispatch(
-            |frag| acquire_in_memory_gpu_csr(g, frag)?.katz_gpu_wgpu(alpha, beta, max_iters, tol),
-            |catalog| ooc::katz_ooc_gpu_wgpu(catalog, alpha, beta, max_iters, tol),
-        )
-    }
-
-    fn pagerank(
-        &self,
-        g: &GraphView<'_>,
-        alpha: f32,
-        max_iters: u32,
-        tol_l1: f32,
-    ) -> Result<PageRankResult> {
-        g.dispatch(
-            |frag| {
-                acquire_in_memory_gpu_csr(g, frag)?
-                    .pagerank_or_ppr_gpu_wgpu(None, alpha, max_iters, tol_l1)
-            },
-            |catalog| ooc::pagerank_or_ppr_ooc_gpu_wgpu(catalog, None, alpha, max_iters, tol_l1),
-        )
-    }
-
-    fn ppr(
-        &self,
-        g: &GraphView<'_>,
-        seeds: &[u32],
-        alpha: f32,
-        max_iters: u32,
-        tol_l1: f32,
-    ) -> Result<PageRankResult> {
-        g.dispatch(
-            |frag| {
-                acquire_in_memory_gpu_csr(g, frag)?.pagerank_or_ppr_gpu_wgpu(
+    fn implementations(&self) -> &[Implementation] {
+        static KERNELS: &[Implementation] = &[
+            Graph(G::EigenvectorCentrality(Resident(
+                |f, cache, iters, tol| {
+                    acquire_in_memory_gpu_csr(cache, f)?.eigenvector_gpu_wgpu(iters, tol)
+                },
+            ))),
+            Graph(G::EigenvectorCentrality(Chunks(
+                ooc::eigenvector_ooc_gpu_wgpu,
+            ))),
+            Graph(G::KatzCentrality(Resident(|f, cache, a, b, iters, tol| {
+                acquire_in_memory_gpu_csr(cache, f)?.katz_gpu_wgpu(a, b, iters, tol)
+            }))),
+            Graph(G::KatzCentrality(Chunks(ooc::katz_ooc_gpu_wgpu))),
+            Graph(G::PageRank(Resident(|f, cache, a, iters, tol| {
+                acquire_in_memory_gpu_csr(cache, f)?.pagerank_or_ppr_gpu_wgpu(None, a, iters, tol)
+            }))),
+            Graph(G::PageRank(Chunks(|c, a, iters, tol| {
+                ooc::pagerank_or_ppr_ooc_gpu_wgpu(c, None, a, iters, tol)
+            }))),
+            Graph(G::Ppr(Resident(|f, cache, seeds, a, iters, tol| {
+                acquire_in_memory_gpu_csr(cache, f)?.pagerank_or_ppr_gpu_wgpu(
                     Some(seeds),
-                    alpha,
-                    max_iters,
-                    tol_l1,
+                    a,
+                    iters,
+                    tol,
                 )
-            },
-            |catalog| {
-                ooc::pagerank_or_ppr_ooc_gpu_wgpu(catalog, Some(seeds), alpha, max_iters, tol_l1)
-            },
-        )
-    }
-
-    fn hits(&self, g: &GraphView<'_>, max_iters: u32, tol: f32) -> Result<HitsResult> {
-        g.dispatch(
-            |frag| acquire_in_memory_gpu_csr(g, frag)?.hits_gpu_wgpu(max_iters, tol),
-            |catalog| ooc::hits_ooc_gpu_wgpu(catalog, max_iters, tol),
-        )
-    }
-
-    fn bfs(&self, g: &GraphView<'_>, source: u32) -> Result<Vec<u32>> {
-        g.dispatch(
-            |frag| acquire_in_memory_gpu_csr(g, frag)?.bfs_gpu_wgpu(source),
-            |catalog| ooc::bfs_ooc_gpu_wgpu(catalog, source),
-        )
-    }
-
-    fn sssp(&self, g: &GraphView<'_>, source: u32, _delta: f32) -> Result<Vec<f32>> {
-        g.dispatch(
-            |frag| acquire_in_memory_gpu_csr(g, frag)?.sssp_gpu_wgpu(&frag.csr, source),
-            |catalog| ooc::sssp_ooc_gpu_wgpu(catalog, source),
-        )
-    }
-
-    fn wcc(&self, g: &GraphView<'_>) -> Result<Vec<u32>> {
-        g.dispatch(
-            |frag| acquire_in_memory_gpu_csr(g, frag)?.wcc_gpu_wgpu(),
-            ooc::wcc_ooc_gpu_wgpu,
-        )
-    }
-
-    fn lpa(&self, g: &GraphView<'_>, max_iters: u32) -> Result<CommunityResult> {
-        g.dispatch(
-            |frag| neighbors::resident::lpa_gpu_wgpu(g.cache, &frag.csr, max_iters),
-            |catalog| neighbors::stream::lpa_ooc_gpu_wgpu(catalog, max_iters),
-        )
-    }
-
-    fn k_core(&self, g: &GraphView<'_>) -> Result<tg_core::ResultBuffer<u32>> {
-        g.dispatch(
-            |frag| neighbors::resident::k_core_gpu_wgpu(g.cache, &frag.csr),
-            neighbors::stream::k_core_ooc_gpu_wgpu,
-        )
-    }
-
-    fn triangles(&self, g: &GraphView<'_>) -> Result<TriangleResult> {
-        g.dispatch(
-            |frag| acquire_triangles(g, frag)?.triangles_gpu_wgpu(),
-            triangles::triangles_ooc_gpu_wgpu,
-        )
-    }
-
-    fn propagate(&self, g: &GraphView<'_>, spec: &PropagateSpec) -> Result<PropagateResult> {
-        g.dispatch(
-            |frag| propagate::propagate_in_memory_gpu_wgpu(&frag.csr, spec),
-            |catalog| propagate::propagate_ooc_gpu_wgpu(catalog, spec),
-        )
+            }))),
+            Graph(G::Ppr(Chunks(|c, seeds, a, iters, tol| {
+                ooc::pagerank_or_ppr_ooc_gpu_wgpu(c, Some(seeds), a, iters, tol)
+            }))),
+            Graph(G::Hits(Resident(|f, cache, iters, tol| {
+                acquire_in_memory_gpu_csr(cache, f)?.hits_gpu_wgpu(iters, tol)
+            }))),
+            Graph(G::Hits(Chunks(ooc::hits_ooc_gpu_wgpu))),
+            Graph(G::Bfs(Resident(|f, cache, source| {
+                acquire_in_memory_gpu_csr(cache, f)?.bfs_gpu_wgpu(source)
+            }))),
+            Graph(G::Bfs(Chunks(ooc::bfs_ooc_gpu_wgpu))),
+            // The shader relaxes edges directly. Only CPU bucket queues use the width hint.
+            Graph(G::Sssp(Resident(|f, cache, source, _| {
+                acquire_in_memory_gpu_csr(cache, f)?.sssp_gpu_wgpu(&f.csr, source)
+            }))),
+            Graph(G::Sssp(Chunks(|c, source, _| {
+                ooc::sssp_ooc_gpu_wgpu(c, source)
+            }))),
+            Graph(G::Wcc(Resident(|f, cache| {
+                acquire_in_memory_gpu_csr(cache, f)?.wcc_gpu_wgpu()
+            }))),
+            Graph(G::Wcc(Chunks(ooc::wcc_ooc_gpu_wgpu))),
+            Graph(G::Lpa(Resident(|f, cache, iters| {
+                neighbors::resident::lpa_gpu_wgpu(cache, &f.csr, iters)
+            }))),
+            Graph(G::Lpa(Chunks(neighbors::stream::lpa_ooc_gpu_wgpu))),
+            Graph(G::KCore(Resident(|f, cache| {
+                neighbors::resident::k_core_gpu_wgpu(cache, &f.csr)
+            }))),
+            Graph(G::KCore(Chunks(neighbors::stream::k_core_ooc_gpu_wgpu))),
+            Graph(G::Triangles(Resident(|f, cache| {
+                acquire_triangles(cache, f)?.triangles_gpu_wgpu()
+            }))),
+            Graph(G::Triangles(Chunks(triangles::triangles_ooc_gpu_wgpu))),
+            Graph(G::Propagate(Resident(|f, _, spec| {
+                propagate::propagate_in_memory_gpu_wgpu(&f.csr, spec)
+            }))),
+            Graph(G::Propagate(Chunks(propagate::propagate_ooc_gpu_wgpu))),
+        ];
+        KERNELS
     }
 }

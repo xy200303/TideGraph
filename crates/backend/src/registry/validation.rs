@@ -7,6 +7,7 @@ use tg_core::{Error, Result};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Key {
+    Graph(crate::AnalyticsOp, tg_model::BackingKind),
     Mst(MstAlgorithm, Discriminant<crate::MstEntry>),
     Sbm(SbmMethod, tg_model::BackingKind),
     Ergm(crate::AnalyticsOp, Option<crate::ErgmMethod>),
@@ -26,6 +27,31 @@ pub(super) fn validate(backend: &str, entries: &[Implementation]) -> Result<()> 
     let mut keys = Vec::with_capacity(entries.len());
     for entry in entries {
         let (key, name) = match entry {
+            Implementation::Graph(k) => {
+                // A native family owns its cursor, layout and algorithm checks.
+                // A whole-result entry for that family would never be selected.
+                if entries.iter().any(|other| match other {
+                    Implementation::Graph(_) => false,
+                    Implementation::PageRank(_) => matches!(
+                        k.operation(),
+                        crate::AnalyticsOp::PageRank | crate::AnalyticsOp::Ppr
+                    ),
+                    _ => other.provides(k.operation()),
+                }) {
+                    return Err(Error::InvalidArgument(format!(
+                        "backend '{backend}' mixes native and whole-result entries for {}",
+                        k.operation().as_str()
+                    )));
+                }
+                (
+                    Key::Graph(k.operation(), k.backing()),
+                    k.operation().as_str(),
+                )
+            }
+            Implementation::ImplicitPpr(k) => (
+                Key::Graph(crate::AnalyticsOp::ImplicitPpr, k.backing()),
+                "implicit_ppr",
+            ),
             Implementation::Mst(k) => (Key::Mst(k.algorithm, discriminant(&k.entry)), k.name),
             Implementation::Sbm(k) => (Key::Sbm(k.method, k.entry.backing()), k.name),
             Implementation::Ergm(k) => {

@@ -17,15 +17,12 @@ use crate::{
     compute_steiner_tree_cpu, mst, pagerank, spectral, statistics, traversal, wcc,
 };
 use tg_backend::{
-    AnalyticsOp, AnalyticsPlugin, BackendTier, BellmanFordResult, BetweennessStats, ColoringResult,
-    CommunityResult, EntityAllReduceHook, ErgmFitOpts, ErgmFitResult, ErgmGofOpts, ErgmGofResult,
-    ErgmSimulateOpts, ImplicitPprResult, ImplicitPprStats, KTrussResult, LinkPredictionMetric,
-    MatchingResult, MaxFlowResult, PropagateResult, PropagateSpec, QualityObjective, ShortestPath,
-    Support,
+    AnalyticsPlugin, BackendTier,
+    GraphEntry::{Chunks, Csr, Resident},
+    GraphKernel as G,
+    Implementation::Graph,
+    ImplicitPprEntry,
 };
-use tg_core::{CancellationToken, CsrGraph, Result, ResultBuffer};
-use tg_model::{BackingKind, FeatureView, GraphView};
-use tg_statistics_cpu::{compute_ergm_fit_cpu, compute_ergm_gof_cpu, compute_ergm_simulate_cpu};
 
 /// Built-in zero-GPU-dependency multi-core CPU analytics plugin (`"cpu"`).
 #[derive(Debug, Default)]
@@ -84,6 +81,77 @@ impl AnalyticsPlugin for LocalCpuAnalyticsPlugin {
             community::LPA_STREAM,
             community::TRIANGLES_CSR,
             community::TRIANGLES_STREAM,
+            Implementation::ImplicitPpr(ImplicitPprEntry::Resident(
+                compute_implicit_ppr_with_stats,
+            )),
+            Implementation::ImplicitPpr(ImplicitPprEntry::Chunks(
+                compute_implicit_ppr_disk_sharded_with_stats,
+            )),
+            Graph(G::DegreeCentrality(Resident(|f, _, weighted| {
+                compute_degree_centrality_cpu_rayon(&f.csr, weighted)
+            }))),
+            Graph(G::DegreeCentrality(Chunks(|catalog, weighted| {
+                if weighted {
+                    centrality::compute_weighted_degree_centrality_ooc_stream(catalog)
+                } else {
+                    compute_degree_centrality_ooc_stream(catalog)
+                }
+            }))),
+            Graph(G::BetweennessCentrality(Resident(|f, _, k, norm, ws| {
+                compute_betweenness_centrality_cpu_with_stats(&f.csr, ws, k, norm)
+            }))),
+            Graph(G::BetweennessCentrality(Chunks(|c, k, norm, ws| {
+                compute_betweenness_centrality_ooc_stream(c, ws, k, norm)
+            }))),
+            Graph(G::ClosenessCentrality(Resident(|f, _, k| {
+                compute_closeness_or_harmonic_cpu(&f.csr, k, false)
+            }))),
+            Graph(G::ClosenessCentrality(Chunks(|c, k| {
+                compute_closeness_or_harmonic_ooc_stream(c, &c.workspace(), k, false)
+            }))),
+            Graph(G::HarmonicCentrality(Resident(|f, _, k| {
+                compute_closeness_or_harmonic_cpu(&f.csr, k, true)
+            }))),
+            Graph(G::HarmonicCentrality(Chunks(|c, k| {
+                compute_closeness_or_harmonic_ooc_stream(c, &c.workspace(), k, true)
+            }))),
+            Graph(G::Astar(Csr(|csr, source, target, heuristic| {
+                compute_astar_cpu(csr, &csr.workspace(), source, target, heuristic)
+            }))),
+            Graph(G::ArticulationPoints(Csr(|csr| {
+                compute_articulation_points_and_bridges_cpu(csr).map(|pair| pair.0)
+            }))),
+            Graph(G::Bridges(Csr(|csr| {
+                compute_articulation_points_and_bridges_cpu(csr).map(|pair| pair.1)
+            }))),
+            Graph(G::Leiden(Csr(|csr, resolution, objective| {
+                compute_leiden_with_objective_cpu_rayon(
+                    csr,
+                    &csr.workspace(),
+                    resolution,
+                    10,
+                    objective,
+                )
+            }))),
+            Graph(G::Louvain(Csr(|csr, resolution| {
+                compute_louvain_cpu_rayon(csr, &csr.workspace(), resolution, 10)
+            }))),
+            Graph(G::Propagate(Resident(|f, _, spec| {
+                compute_propagate_cpu_rayon(&f.csr, spec)
+            }))),
+            Graph(G::Propagate(Chunks(compute_propagate_ooc_stream))),
+            Graph(G::BellmanFord(Resident(|f, _, source| {
+                compute_bellman_ford_cpu(&f.csr, source)
+            }))),
+            Graph(G::BellmanFord(Chunks(compute_bellman_ford_ooc_stream))),
+            Graph(G::KShortestPaths(Csr(compute_k_shortest_paths_cpu))),
+            Graph(G::FindCycle(Csr(compute_find_cycle_cpu))),
+            Graph(G::MaxFlow(Csr(compute_max_flow_cpu))),
+            Graph(G::KTruss(Csr(compute_k_truss_cpu))),
+            Graph(G::GreedyColoring(Csr(compute_greedy_coloring_cpu))),
+            Graph(G::LinkPrediction(Csr(compute_link_prediction_cpu_rayon))),
+            Graph(G::MaxWeightMatching(Csr(compute_max_weight_matching_cpu))),
+            Graph(G::SteinerTree(Csr(compute_steiner_tree_cpu))),
         ];
         IMPLEMENTATIONS
     }
@@ -98,290 +166,5 @@ impl AnalyticsPlugin for LocalCpuAnalyticsPlugin {
 
     fn check_available(&self) -> std::result::Result<(), String> {
         Ok(())
-    }
-
-    fn supports(&self, op: AnalyticsOp, backing: BackingKind) -> Support {
-        if backing == BackingKind::InMemory {
-            return Support::Full;
-        }
-        use AnalyticsOp::*;
-        match op {
-            Mst => {
-                Support::Partial("Boruvka scans chunks, Kruskal requires a budgeted resident CSR")
-            }
-            DegreeCentrality
-            | ImplicitPpr
-            | BetweennessCentrality
-            | ClosenessCentrality
-            | HarmonicCentrality
-            | BellmanFord => Support::Full,
-            Propagate => Support::Partial(
-                "undirected propagation on directed inputs requires a budgeted CSR",
-            ),
-            Astar | KShortestPaths | Scc | FindCycle | SteinerTree | ArticulationPoints
-            | Bridges | MaxFlow | MaxWeightMatching | GreedyColoring | Leiden | Louvain
-            | KTruss | LinkPrediction | ErgmFit | ErgmSimulate | ErgmGof => Support::Partial(
-                "requires host budget for full CSR and respects an explicit TIDEGRAPH_MAX_MATERIALIZE_BYTES",
-            ),
-            _ if self.implementations().iter().any(|k| k.provides(op)) => Support::Full,
-            _ => Support::None("no CPU implementation"),
-        }
-    }
-
-    fn degree_centrality(
-        &self,
-        g: &GraphView<'_>,
-        weighted: bool,
-    ) -> Result<tg_core::ResultBuffer<f32>> {
-        g.dispatch(
-            |frag| compute_degree_centrality_cpu_rayon(&frag.csr, weighted),
-            |catalog| {
-                if weighted {
-                    centrality::compute_weighted_degree_centrality_ooc_stream(catalog)
-                } else {
-                    compute_degree_centrality_ooc_stream(catalog)
-                }
-            },
-        )
-    }
-
-    fn implicit_ppr(
-        &self,
-        features: &FeatureView<'_>,
-        seeds: &[u32],
-        alpha: f32,
-        max_iters: u32,
-        tol_l1: f32,
-    ) -> Result<ImplicitPprResult> {
-        let ws = features.workspace();
-        match features {
-            FeatureView::InMemory(b) => {
-                crate::compute_implicit_ppr(b, &ws, seeds, alpha, max_iters, tol_l1, None)
-            }
-            FeatureView::DiskSharded(c) => crate::compute_implicit_ppr_disk_sharded(
-                c, &ws, seeds, alpha, max_iters, tol_l1, None,
-            ),
-        }
-    }
-
-    fn implicit_ppr_with_stats(
-        &self,
-        features: &FeatureView<'_>,
-        seeds: &[u32],
-        alpha: f32,
-        max_iters: u32,
-        tol_l1: f32,
-        cancel: &CancellationToken,
-        hook: Option<EntityAllReduceHook<'_>>,
-    ) -> Result<(ImplicitPprResult, ImplicitPprStats)> {
-        let ws = features.workspace_with_cancellation(cancel.clone());
-        match features {
-            FeatureView::InMemory(b) => {
-                compute_implicit_ppr_with_stats(b, &ws, seeds, alpha, max_iters, tol_l1, hook)
-            }
-            FeatureView::DiskSharded(catalog) => compute_implicit_ppr_disk_sharded_with_stats(
-                catalog, &ws, seeds, alpha, max_iters, tol_l1, hook,
-            ),
-        }
-    }
-
-    fn betweenness_centrality(
-        &self,
-        g: &GraphView<'_>,
-        k_samples: Option<usize>,
-        normalized: bool,
-    ) -> Result<ResultBuffer<f32>> {
-        Ok(self
-            .betweenness_centrality_with_stats(
-                g,
-                k_samples,
-                normalized,
-                &CancellationToken::default(),
-            )?
-            .0)
-    }
-
-    fn betweenness_centrality_with_stats(
-        &self,
-        g: &GraphView<'_>,
-        k_samples: Option<usize>,
-        normalized: bool,
-        cancel: &CancellationToken,
-    ) -> Result<(ResultBuffer<f32>, BetweennessStats)> {
-        let ws = g.workspace_with_cancellation(cancel.clone());
-        g.dispatch(
-            |frag| {
-                compute_betweenness_centrality_cpu_with_stats(&frag.csr, &ws, k_samples, normalized)
-            },
-            |catalog| {
-                compute_betweenness_centrality_ooc_stream(catalog, &ws, k_samples, normalized)
-            },
-        )
-    }
-
-    fn closeness_centrality(
-        &self,
-        g: &GraphView<'_>,
-        k_samples: Option<usize>,
-    ) -> Result<tg_core::ResultBuffer<f32>> {
-        let ws = g.workspace();
-        g.dispatch(
-            |frag| compute_closeness_or_harmonic_cpu(&frag.csr, k_samples, false),
-            |catalog| compute_closeness_or_harmonic_ooc_stream(catalog, &ws, k_samples, false),
-        )
-    }
-
-    fn harmonic_centrality(
-        &self,
-        g: &GraphView<'_>,
-        k_samples: Option<usize>,
-    ) -> Result<tg_core::ResultBuffer<f32>> {
-        let ws = g.workspace();
-        g.dispatch(
-            |frag| compute_closeness_or_harmonic_cpu(&frag.csr, k_samples, true),
-            |catalog| compute_closeness_or_harmonic_ooc_stream(catalog, &ws, k_samples, true),
-        )
-    }
-
-    fn astar(
-        &self,
-        g: &GraphView<'_>,
-        source: u32,
-        target: u32,
-        heuristic: &mut dyn FnMut(u32) -> f32,
-    ) -> Result<Option<(f32, tg_core::ResultBuffer<u32>)>> {
-        g.with_csr_workspace("cpu", AnalyticsOp::Astar.as_str(), |csr, ws| {
-            compute_astar_cpu(csr, ws, source, target, heuristic)
-        })
-    }
-
-    fn articulation_points(&self, g: &GraphView<'_>) -> Result<Vec<u32>> {
-        g.with_csr(
-            "cpu",
-            AnalyticsOp::ArticulationPoints.as_str(),
-            compute_articulation_points_and_bridges_cpu,
-        )
-        .map(|pair| pair.0)
-    }
-
-    fn bridges(&self, g: &GraphView<'_>) -> Result<Vec<(u32, u32)>> {
-        g.with_csr(
-            "cpu",
-            AnalyticsOp::Bridges.as_str(),
-            compute_articulation_points_and_bridges_cpu,
-        )
-        .map(|pair| pair.1)
-    }
-
-    fn leiden(
-        &self,
-        g: &GraphView<'_>,
-        resolution: f32,
-        objective: QualityObjective,
-    ) -> Result<CommunityResult> {
-        g.with_csr_workspace("cpu", AnalyticsOp::Leiden.as_str(), |csr, ws| {
-            compute_leiden_with_objective_cpu_rayon(csr, ws, resolution, 10, objective)
-        })
-    }
-
-    fn louvain(&self, g: &GraphView<'_>, resolution: f32) -> Result<CommunityResult> {
-        g.with_csr_workspace("cpu", AnalyticsOp::Louvain.as_str(), |csr, ws| {
-            compute_louvain_cpu_rayon(csr, ws, resolution, 10)
-        })
-    }
-
-    fn propagate(&self, g: &GraphView<'_>, spec: &PropagateSpec) -> Result<PropagateResult> {
-        g.dispatch(
-            |frag| compute_propagate_cpu_rayon(&frag.csr, spec),
-            |catalog| compute_propagate_ooc_stream(catalog, spec),
-        )
-    }
-
-    fn bellman_ford(&self, g: &GraphView<'_>, source: u32) -> Result<BellmanFordResult> {
-        g.dispatch(
-            |frag| compute_bellman_ford_cpu(&frag.csr, source),
-            |catalog| compute_bellman_ford_ooc_stream(catalog, source),
-        )
-    }
-
-    fn k_shortest_paths(
-        &self,
-        g: &GraphView<'_>,
-        source: u32,
-        target: u32,
-        k: usize,
-    ) -> Result<Vec<ShortestPath>> {
-        g.with_csr("cpu", AnalyticsOp::KShortestPaths.as_str(), |csr| {
-            compute_k_shortest_paths_cpu(csr, source, target, k)
-        })
-    }
-
-    fn find_cycle(&self, g: &GraphView<'_>, source: Option<u32>) -> Result<Option<Vec<u32>>> {
-        g.with_csr("cpu", AnalyticsOp::FindCycle.as_str(), |csr| {
-            compute_find_cycle_cpu(csr, source)
-        })
-    }
-
-    fn max_flow(&self, g: &GraphView<'_>, source: u32, sink: u32) -> Result<MaxFlowResult> {
-        g.with_csr("cpu", AnalyticsOp::MaxFlow.as_str(), |csr| {
-            compute_max_flow_cpu(csr, source, sink)
-        })
-    }
-
-    fn k_truss(&self, g: &GraphView<'_>) -> Result<KTrussResult> {
-        g.with_csr("cpu", AnalyticsOp::KTruss.as_str(), compute_k_truss_cpu)
-    }
-
-    fn greedy_coloring(&self, g: &GraphView<'_>) -> Result<ColoringResult> {
-        g.with_csr(
-            "cpu",
-            AnalyticsOp::GreedyColoring.as_str(),
-            compute_greedy_coloring_cpu,
-        )
-    }
-
-    fn link_prediction(
-        &self,
-        g: &GraphView<'_>,
-        pairs: &[(u32, u32)],
-        metric: LinkPredictionMetric,
-    ) -> Result<tg_core::ResultBuffer<f32>> {
-        g.with_csr("cpu", AnalyticsOp::LinkPrediction.as_str(), |csr| {
-            compute_link_prediction_cpu_rayon(csr, pairs, metric)
-        })
-    }
-
-    fn max_weight_matching(
-        &self,
-        g: &GraphView<'_>,
-        max_cardinality: bool,
-    ) -> Result<MatchingResult> {
-        g.with_csr("cpu", AnalyticsOp::MaxWeightMatching.as_str(), |csr| {
-            compute_max_weight_matching_cpu(csr, max_cardinality)
-        })
-    }
-
-    fn steiner_tree(&self, g: &GraphView<'_>, terminals: &[u32]) -> Result<Vec<(u32, u32, f32)>> {
-        g.with_csr("cpu", AnalyticsOp::SteinerTree.as_str(), |csr| {
-            compute_steiner_tree_cpu(csr, terminals)
-        })
-    }
-
-    fn ergm_fit(&self, g: &GraphView<'_>, opts: &ErgmFitOpts) -> Result<ErgmFitResult> {
-        g.with_csr_workspace("cpu", AnalyticsOp::ErgmFit.as_str(), |csr, ws| {
-            compute_ergm_fit_cpu(csr, ws, opts)
-        })
-    }
-
-    fn ergm_simulate(&self, g: &GraphView<'_>, opts: &ErgmSimulateOpts) -> Result<CsrGraph> {
-        g.with_csr_workspace("cpu", AnalyticsOp::ErgmSimulate.as_str(), |csr, ws| {
-            compute_ergm_simulate_cpu(csr, ws, opts)
-        })
-    }
-
-    fn ergm_gof(&self, g: &GraphView<'_>, opts: &ErgmGofOpts) -> Result<ErgmGofResult> {
-        g.with_csr_workspace("cpu", AnalyticsOp::ErgmGof.as_str(), |csr, ws| {
-            compute_ergm_gof_cpu(csr, ws, opts)
-        })
     }
 }
