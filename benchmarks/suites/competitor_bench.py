@@ -12,6 +12,8 @@ from __future__ import annotations
 import csv
 import json
 import platform
+import random
+import os
 import statistics
 import sys
 import time
@@ -36,15 +38,17 @@ def measure(warmup: int, runs: int, fn: Callable[[], Any]) -> tuple[dict[str, An
     out: Any = None
     for _ in range(max(1, runs)):
         t0 = time.perf_counter()
-        out = fn()
+        result = fn()
         samples.append((time.perf_counter() - t0) * 1000.0)
-    samples.sort()
+        out = result
     return (
         {
-            "median_ms": round(statistics.median(samples), 3),
-            "min_ms": round(samples[0], 3),
-            "max_ms": round(samples[-1], 3),
+            "median_ms": statistics.median(samples),
+            "min_ms": min(samples),
+            "max_ms": max(samples),
             "runs": len(samples),
+            "warmups": warmup,
+            "samples_ms": samples,
         },
         out,
     )
@@ -129,6 +133,7 @@ def scipy_jaccard_topk(mat: sp.csr_matrix, top_k: int = 32, tau: float = 0.35) -
 
 
 def main() -> None:
+    ig.set_random_number_generator(random.Random(60811))
     bench_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("./bench_workspace_tmp")
     rust_json_path = bench_dir / "rust_results.json"
     if not rust_json_path.exists():
@@ -269,12 +274,12 @@ def main() -> None:
     # ------------------------------------------------------------------------
     print("[Python] Benchmarking W4 Core Graph Analytics on 100K nodes / 1M edges...")
     # igraph (C core)
-    ig_pr_100k, _ = measure(1, 5, lambda: g_ig_dir.pagerank(damping=0.85, implementation="prpack"))
+    ig_pr_100k, _ = measure(1, 5, lambda: g_ig_dir.pagerank(damping=0.85, weights="weight", implementation="prpack"))
     ppr_reset = [1.0 if i in (0, 7, 42, 1024) else 0.0 for i in range(100_000)]
     ig_ppr_100k, _ = measure(
         1,
         5,
-        lambda: g_ig_dir.personalized_pagerank(damping=0.85, reset=ppr_reset, implementation="prpack"),
+        lambda: g_ig_dir.personalized_pagerank(damping=0.85, weights="weight", reset=ppr_reset, implementation="prpack"),
     )
     ig_eig_100k, _ = measure(1, 5, lambda: g_ig_dir.eigenvector_centrality(directed=True, weights="weight"))
     ig_hits_100k, _ = measure(
@@ -305,7 +310,7 @@ def main() -> None:
     )
 
     # rustworkx (Rust petgraph core)
-    rx_pr_100k, _ = measure(1, 5, lambda: rx.pagerank(g_rx_dir, alpha=0.85, tol=1e-6, max_iter=50))
+    rx_pr_100k, _ = measure(1, 5, lambda: rx.pagerank(g_rx_dir, weight_fn=float, alpha=0.85, tol=1e-6, max_iter=50))
     rx_sssp_100k, _ = measure(
         1,
         5,
@@ -392,7 +397,7 @@ def main() -> None:
     }
 
     ig_10k = {
-        "pagerank": measure(1, 5, lambda: g_ig_dir_10k.pagerank(damping=0.85, implementation="prpack"))[0],
+        "pagerank": measure(1, 5, lambda: g_ig_dir_10k.pagerank(damping=0.85, weights="weight", implementation="prpack"))[0],
         "bfs": measure(1, 5, lambda: g_ig_dir_10k.bfs(0))[0],
         "sssp": measure(1, 5, lambda: g_ig_dir_10k.distances(source=[0], weights="weight", mode="out"))[0],
         "wcc": measure(1, 5, lambda: g_ig_dir_10k.connected_components(mode="weak"))[0],
@@ -407,7 +412,7 @@ def main() -> None:
     }
 
     rx_10k = {
-        "pagerank": measure(1, 5, lambda: rx.pagerank(g_rx_dir_10k, alpha=0.85, tol=1e-6, max_iter=50))[0],
+        "pagerank": measure(1, 5, lambda: rx.pagerank(g_rx_dir_10k, weight_fn=float, alpha=0.85, tol=1e-6, max_iter=50))[0],
         "sssp": measure(1, 5, lambda: rx.dijkstra_shortest_path_lengths(g_rx_dir_10k, 0, lambda w: float(w)))[0],
         "wcc": measure(1, 5, lambda: rx.weakly_connected_components(g_rx_dir_10k))[0],
         "scc": measure(1, 5, lambda: rx.strongly_connected_components(g_rx_dir_10k))[0],
@@ -428,15 +433,61 @@ def main() -> None:
     rx_bc_2k, _ = measure(1, 3, lambda: rx.betweenness_centrality(g_rx_2k, normalized=True))
     nx_bc_2k, _ = measure(0, 1, lambda: nx.betweenness_centrality(g_nx_2k, normalized=True))
 
+    print("[Python] Timing the TG Python binding on the same CSV fixtures...")
+    import tidegraph as tg
+    import tidegraph._native as native
+    import hashlib
+
+    def time_sdk(edges, n):
+        g = tg.import_edges(edges, directed=True, num_nodes=n)
+        if n == 2000:
+            return measure(1, 3, lambda: g.betweenness_centrality(engine="cpu"))[0]
+        u = tg.import_edges(edges, directed=False, num_nodes=n)
+        tasks = {
+            "pagerank": lambda: g.pagerank(engine="cpu"),
+            "bfs": lambda: g.bfs(0, engine="cpu"),
+            "sssp": lambda: g.sssp(0, engine="cpu"),
+            "wcc": lambda: g.wcc(engine="cpu"),
+            "scc": lambda: g.scc(engine="cpu"),
+            "k_core": lambda: u.k_core(engine="cpu"),
+            "triangles": lambda: u.triangles(engine="cpu"),
+            "leiden": lambda: u.leiden(engine="cpu"),
+            "louvain": lambda: u.louvain(engine="cpu"),
+            "mst": lambda: u.mst(engine="cpu"),
+        }
+        if n == 100000:
+            tasks.update(ppr=lambda: g.ppr([0, 7, 42, 1024], engine="cpu"),
+                         eigenvector=lambda: g.eigenvector_centrality(50, engine="cpu"),
+                         hits=lambda: g.hits(50, engine="cpu"), lpa=lambda: u.lpa(20, engine="cpu"))
+        times = {name: measure(1, 3 if name in {"leiden","louvain","lpa"} else 5, fn)[0]
+                 for name, fn in tasks.items()}
+        # Check entire distance columns, independently of the timing runs.
+        baseline = ig.Graph(n=n, edges=[(u,v) for u,v,_ in edges], directed=True)
+        hops = np.array(baseline.distances(source=[0], mode="out")[0])
+        if not np.array_equal(g.bfs(0, engine="cpu"), np.where(np.isinf(hops), 2**32-1, hops)):
+            raise ValueError(f"BFS mismatch, n={n}")
+        distances = baseline.distances(source=[0], mode="out", weights=[w for _,_,w in edges])[0]
+        actual = np.asarray(g.sssp(0, engine="cpu"))
+        if not np.allclose(actual, distances, rtol=1e-5, atol=1e-5):
+            raise ValueError(f"SSSP mismatch, n={n}")
+        pr = baseline.pagerank(damping=.85, weights=[w for _,_,w in edges], implementation="prpack")
+        err = float(np.abs(np.asarray(g.pagerank(engine="cpu")) - pr).sum())
+        if not err < 1e-4:
+            raise ValueError(f"PageRank L1={err}")
+        times["validation"] = {"bfs_exact_nodes": n, "sssp_close_nodes": n, "pagerank_l1": err}
+        return times
+
+    sdk100 = time_sdk(edges_100k, 100_000)
+    sdk10 = time_sdk(edges_10k, 10_000)
+    sdk2 = time_sdk(edges_2k, 2_000)
     merged = {
         "environment": {
             "os": platform.platform(),
-            "cpu": "AMD Ryzen 7 H 255 w/ Radeon 780M (8 Cores / 16 Threads, Zen 4 AVX-512)",
-            "gpu": "AMD Radeon 780M Graphics (RDNA 3, Vulkan / DirectX 12 via wgpu)",
-            "ram_gb": 48,
+            "cpu": platform.processor(),
+            "native_sha256": hashlib.sha256(Path(native.__file__).read_bytes()).hexdigest(),
             "python_version": platform.python_version(),
             "versions": {
-                "tidegraph": "0.4.0",
+                "tidegraph_package": tg.__version__,
                 "petgraph": "0.8.3",
                 "igraph": ig.__version__,
                 "rustworkx": rx.__version__,
@@ -465,6 +516,7 @@ def main() -> None:
                 "sklearn_kept_edges": sk_kept,
             },
             "w4_analytics_100k": {
+                "tg_python": sdk100,
                 "igraph": {
                     "pagerank": ig_pr_100k,
                     "ppr": ig_ppr_100k,
@@ -503,11 +555,13 @@ def main() -> None:
                 },
             },
             "w4_analytics_10k": {
+                "tg_python": sdk10,
                 "igraph": ig_10k,
                 "rustworkx": rx_10k,
                 "networkx": nx_10k,
             },
             "w4_betweenness_exact_2k": {
+                "tg_python": sdk2,
                 "igraph": ig_bc_2k,
                 "rustworkx": rx_bc_2k,
                 "networkx": nx_bc_2k,
@@ -515,10 +569,10 @@ def main() -> None:
         },
     }
 
-    results_dir = Path(__file__).resolve().parents[1] / "results"
+    results_dir = Path(os.getenv("TG_BENCH_RESULTS", Path(__file__).resolve().parents[1] / "results"))
     results_dir.mkdir(parents=True, exist_ok=True)
     out_file = results_dir / "latest_benchmark_results.json"
-    out_file.write_text(json.dumps(merged, indent=2, ensure_ascii=False), encoding="utf-8")
+    out_file.write_text(json.dumps(merged, indent=2, ensure_ascii=False, allow_nan=False), encoding="utf-8")
     print(f"[Done] Saved combined benchmark report to {out_file}")
 
 

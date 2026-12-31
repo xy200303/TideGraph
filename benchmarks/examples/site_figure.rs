@@ -1,4 +1,4 @@
-//! Computes the karate-club figure shown on the documentation home page.
+//! Computes the karate-club figure for the 0.5.7 site archive.
 //!
 //! Input: an undirected edge list CSV (`src,dst`, no header) with integer node IDs `0..n`.
 //! Output (stdout): JSON with Leiden labels, modularity and PageRank scores, indexed by the

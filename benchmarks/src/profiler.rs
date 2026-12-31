@@ -36,6 +36,8 @@ pub struct TimingStat {
     pub min_ms: f64,
     pub max_ms: f64,
     pub runs: usize,
+    pub warmups: usize,
+    pub samples_ms: Vec<f64>,
     pub note: String,
 }
 
@@ -60,10 +62,11 @@ where
         samples.push(ms);
         last_out = Some(val);
     }
-    samples.sort_by(|a, b| a.total_cmp(b));
-    let median_ms = samples[samples.len() / 2];
-    let min_ms = samples[0];
-    let max_ms = samples[samples.len() - 1];
+    let mut ordered = samples.clone();
+    ordered.sort_by(f64::total_cmp);
+    let median_ms = (ordered[(ordered.len() - 1) / 2] + ordered[ordered.len() / 2]) / 2.0;
+    let min_ms = ordered[0];
+    let max_ms = ordered[ordered.len() - 1];
     let out = last_out.ok_or_else(|| Error::InvalidArgument("empty benchmark runs".into()))?;
     Ok((
         TimingStat {
@@ -71,6 +74,8 @@ where
             min_ms,
             max_ms,
             runs: samples.len(),
+            warmups: warmup,
+            samples_ms: samples,
             note: note.to_string(),
         },
         out,

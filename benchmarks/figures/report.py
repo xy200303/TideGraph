@@ -8,9 +8,9 @@ from typing import Any
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.patches import Patch
-from matplotlib.ticker import FixedLocator, FuncFormatter, LogLocator, MaxNLocator, NullLocator
+from matplotlib.ticker import FixedLocator, FuncFormatter, NullLocator
 
-from .data import FIG_DIR, JSON_PATH, load_benchmark_data
+from .data import JSON_PATH, load_benchmark_data
 from .plots import (
     ACCENT,
     BAND_BG,
@@ -22,9 +22,7 @@ from .plots import (
     GRID,
     HERO,
     HERO_SOFT,
-    INK,
     MID,
-    PALETTE,
     RED_SOFT,
     TEAL,
     VIOLET,
