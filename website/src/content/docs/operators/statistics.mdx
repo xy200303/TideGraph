@@ -1,0 +1,30 @@
+---
+title: "分组已知时拟合 SBM"
+description: "用随机块模型估计组内和组间的连边概率，并核对分母。"
+---
+
+## 从一个可手算的模型开始
+
+六个节点分成两组，每组三人。第一组内有两条边，第二组内有一条边，跨组有三条边。对于简单无向图，每组内部最多有三条边，跨组最多有九条边。
+
+```python
+import tidegraph as tg
+
+g = tg.import_edges([
+    (0, 1, 1.), (1, 2, 1.), (0, 3, 1.),
+    (1, 4, 1.), (2, 5, 1.), (3, 4, 1.)
+], directed=False)
+fit = g.sbm_fit([0, 0, 0, 1, 1, 1], group_count=2,
+                method="analytic_mle", engine="cpu")
+assert (fit.possible_dyads, fit.observed_edges) == (15, 6)
+for pair in fit.pairs:
+    print(pair.left, pair.right, pair.probability)
+```
+
+两组内部的估计概率分别是 2/3 和 1/3，跨组是 3/9。概率矩阵的两项跨组概率描述同一组无向点对，统计总边数时只算一次。
+
+## 如何选择模型
+
+成员向量必须与节点 ID 对齐。未知分组先做[社区发现](/operators/communities)，再拟合时应说明分组的来源。研究互惠或三角闭合时，参考 [ERGM](/operators/ergm)。
+
+[比较常驻、IPC 和 GraphAr 上的拟合成本](/evaluation/benchmarks)

@@ -1,11 +1,13 @@
 {
-  "title": "3. Graph Construction & Operators",
-  "defaultOpen": true,
+  "title": "Graph operations",
+  "defaultOpen": false,
   "collapsible": true,
   "pages": [
     "construction",
     "algorithms",
     "communities",
-    "ergm"
+    "statistics",
+    "ergm",
+    "learning"
   ]
 }

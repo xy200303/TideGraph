@@ -1,0 +1,33 @@
+---
+title: "排查安装、内存与执行问题"
+description: "从加载的模块、图方向和设备能力入手，区分输入、资源与连接错误。"
+---
+
+## 先确认实际运行的环境
+
+在出错的解释器中运行，尤其留意 Notebook 选用的内核和安装路径。
+
+```python
+import tidegraph as tg
+
+print(tg.__file__, tg.__version__)
+print(tg.current_engine(), tg.list_backends())
+g = tg.import_edges([(0, 1, 1.)], directed=True, num_nodes=3)
+print(g.num_nodes, g.num_edges, g.is_directed)
+assert g.bfs(0, engine="cpu") == [0, 1, 2**32 - 1]
+```
+
+节点 2 孤立，末项为不可达标记。若想看到到达 2 的距离，请先检查边表是否包含指向 2 的边。
+
+## 根据症状缩小范围
+
+| 症状 | 先检查 | 下一步 |
+|---|---|---|
+| 导入后缺少方法 | `tg.__file__`、源码提交 | [重建0.6.0 环境](/overview/quickstart)，重启解释器 |
+| 路径方向相反 | 源列、目标列、`directed` | 抽取两条记录手工核对[导入](/storage/loading-graphs) |
+| `BackendUnavailableError` | 设备、编译特性、集群注册 | 核对[运行环境](/cluster/gpu-acceleration) |
+| `BackendUnsupportedError` | 算法和输入形态 | 查[执行计划](/overview/internals)，显式改选支持的后端 |
+| `BudgetExceededError` | 输入、工作区和结果大小 | [分批消费结果](/storage/out-of-core)，减少并发任务 |
+| Worker 已就绪但查询失败 | 票据、凭据、图名与共享路径 | 先测[单服务请求](/cluster/server)，再测分区 |
+
+如果小输入也失败，保留可复现的最小边表、函数参数、后端和完整异常。报告中移除令牌、数据库连接串和真实业务标识。

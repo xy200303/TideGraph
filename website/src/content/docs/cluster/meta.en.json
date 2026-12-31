@@ -1,10 +1,10 @@
 {
-  "title": "6. Acceleration & Cluster Ops",
-  "defaultOpen": true,
+  "title": "Devices and distributed execution",
+  "defaultOpen": false,
   "collapsible": true,
   "pages": [
     "gpu-acceleration",
-    "server",
-    "distributed"
+    "distributed",
+    "server"
   ]
 }

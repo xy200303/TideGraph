@@ -1,158 +1,79 @@
 ---
-title: "3.2 Centrality & Path Finding"
-description: Structural Graph queries, binary-search edge lookups, subgraph slicing, 10 centrality and random-walk operators, and 8 shortest-path, negative-cycle, Top-K loopless path, Dinic max-flow/min-cut, and Steiner tree operators across four SDKs.
+title: "Which graph algorithm should I use?"
+description: "Choose traversal, distances, ranking or a spanning forest and interpret the output."
 ---
 
-Every `Graph` handle (both `InMemory` and `< 1 MB` `DiskScanned`) exposes structural lookups, centrality rankings, and shortest-path solvers directly. For connected components, cut detection, and community clustering, see [3.3 Connectivity & Communities](/en/operators/communities); for statistical network modeling, see [3.4 Exponential Random Graph Models (ERGM)](/en/operators/ergm).
+## Choose by question
 
-> [!NOTE]
-> **Six-Tier Operator Precision Contract (`AnalyticsOp::precision()` / `KernelOp::precision()`)**
-> So NP-hard approximations and heuristics are never mistaken for 100% exact combinatorial solvers, every one of TideGraph's 37 analytics operators and 4 construction kernels declares an explicit precision tier in both the Rust type system and every operator table: **Exact**, **Iterative Convergent** (governed by `tol` and `max_iters`), **Exact or Sampled** (`k_samples`), **Bounded Approximation**, **Heuristic**, and **Statistical Estimator**.
+| Question | Call | Check |
+|---|---|---|
+| Fewest hops | `bfs` | Every edge costs one hop |
+| Least cost from a source | `sssp` | Use nonnegative weights. Consider `bellman_ford` with negative edges |
+| Which vertices receive important links | `pagerank` | Check link direction and total score |
+| Relevance to selected seeds | `ppr` | Record seeds and damping |
+| Which vertices lie on shortest paths | `betweenness_centrality` | Record the sample count if using an approximation |
+| Cheapest connections inside each component | `mst` | Use an undirected graph. Disconnected inputs give a forest |
 
-## 3.2.1 Topology Inspection & Subgraph Slicing
+## Read PageRank scores
 
-| Method | Return Value & Behavior | Complexity |
-| --- | --- | --- |
-| `num_nodes`, `num_edges`, `is_directed`, `is_empty`, `is_disk_scanned` | Vertex count, CSR edge slot count, directionality, emptiness, and residency mode | `O(1)` |
-| `density`, `average_degree`, `max_degree` | Graph density, mean out-degree, and maximum vertex degree | `O(1)` |
-| `degree(u)`, `out_degree(u)`, `in_degree(u)`, `weighted_degree(u)` | Out-degree, lazy cached CSC in-degree, and sum of outgoing weights | `O(1)` |
-| `degrees()`, `degree_histogram()` | Per-vertex degree array and frequency histogram for degrees `0, 1, 2, ...` | `O(N)` |
-| `neighbors(u)` | `(sorted_neighbor_ids, weights)` for vertex `u` | `O(d_u)` |
-| `has_edge(u, v)`, `edge_weight(u, v)` | Binary-searches `u -> v` or returns its weight (`None` / `nullopt` if absent) | `O(log d_u)` |
-| `subgraph(seeds, hops)` | Extracts the `hops`-hop ego network around `seeds` (reads touched chunks only on `DiskScanned` graphs) | Proportional to frontier |
-| `induced_subgraph(nodes)` | Retains `nodes` and all internal edges among them | `O(|S| + |E_S|)` |
-| `filter_edges(min_weight)` | Drops edges with `weight < min_weight` and returns a compacted `Graph` | `O(N + |E|)` |
-| `to_undirected()`, `transpose()` | Symmetrizes into an undirected graph or reverses all directed edges | `O(N + |E|)` |
+Interpret edges as links. Vertex 2 receives a link from 1 and splits traffic between 0 and 3. Vertex 3 has no outgoing link.
 
----
-
-## 3.2.2 Centrality & Random-Walk Operators
-
-| Method | Precision | Purpose | Key Parameters (Python Defaults) | Backends |
-| --- | --- | --- | --- | --- |
-| **`degree_centrality`** | **Exact** | Normalized neighbor count or outgoing strength | `weighted=False` | CPU, GPU, OOC, Distributed |
-| **`pagerank`** | **Convergent** | Global authority fixed-point iteration to L1 residual `<= tol_l1` | `alpha=0.85, max_iters=50, tol_l1=1e-6` | CPU, GPU, OOC, Distributed |
-| **`ppr`** | **Convergent** | Seed-biased Personalized PageRank fixed-point iteration | `seeds, alpha=0.85, max_iters=50, tol_l1=1e-6` | CPU, GPU, OOC, Distributed |
-| **`FeatureSet.implicit_ppr`** | **Convergent** | Zero-edge bipartite `Node ↔ Feature` alternating walk | `seeds, alpha=0.85, max_iters=30, tol_l1=1e-6` | CPU, OOC, Distributed |
-| **`hits`** | **Convergent** | Kleinberg Hub & Authority power iteration to residual `<= tol` | `max_iters=100, tol=1e-6` | CPU, GPU, OOC, Distributed |
-| **`eigenvector_centrality`** | **Convergent** | Principal adjacency eigenvector power iteration | `max_iters=100, tol=1e-6` | CPU, GPU, OOC, Distributed |
-| **`katz_centrality`** | **Convergent** | Attenuated path centrality with baseline `beta` | `alpha=0.1, beta=1.0, max_iters=100, tol=1e-6` | CPU, GPU, OOC, Distributed |
-| **`betweenness_centrality`** | **Exact (`None`) / Sampled (`K`)** | Exact all-pairs Brandes when `k_samples=None`; unbiased `K`-pivot sampling (`O(1 / sqrt(K))` error) when `k_samples=K` | `k_samples=None, normalized=True` | CPU (exact + sampled), Flight |
-| **`closeness_centrality`** | **Exact (`None`) / Sampled (`K`)** | Wasserman-Faust normalized inverse distance (`None` exact; `K` sampled pivots) | `k_samples=None` | CPU (exact + sampled) |
-| **`harmonic_centrality`** | **Exact (`None`) / Sampled (`K`)** | Disconnected-safe sum of `1 / d(u, v)` (`None` exact; `K` sampled pivots) | `k_samples=None` | CPU (exact + sampled) |
-
----
-
-## 3.2.3 Shortest-Path, Network-Flow & Spanning-Tree Operators
-
-| Method | Precision | Purpose | Key Parameters | Backends |
-| --- | --- | --- | --- | --- |
-| **`bfs`** | **Exact** | Direction-optimizing BFS minimum hop count (`0xFFFFFFFF` if unreachable) | `source` | CPU, GPU, OOC, Distributed |
-| **`sssp`** | **Exact** | Parallel $\Delta$-stepping SSSP relaxed to fixed point over non-negative weights | `source, delta=0.5` | CPU, GPU, OOC, Distributed |
-| **`bellman_ford`** | **Exact** | Negative-weight SSSP & reachable negative-cycle detection (RAM + `< 1 MB` OOC streaming) | `source` | CPU, OOC, Flight |
-| **`astar`** | **Exact** | Exact shortest `source -> target` path under zero or admissible lower-bound heuristic | `source, target` | CPU |
-| **`k_shortest_paths`** | **Exact** | Yen Top-K loopless simple shortest paths guided by Reverse-Dijkstra consistent lower bounds | `source, target, k=5` | CPU, Flight |
-| **`max_flow`** | **Exact** | Dinic maximum `s-t` flow and dual minimum `s-t` cut partition | `source, sink` | CPU, Flight |
-| **`mst`** | **Exact** | Minimum Spanning Forest across every connected component | — | CPU |
-| **`steiner_tree`** | **`2(1 - 1/\|L\|)` Bounded Approx** | Kou-Markowsky-Berman metric-closure tree over `terminals` (general Steiner Tree is **NP-hard**; guarantees cost `<= 2(1 - 1/\|L\|) * OPT`) | `terminals` | CPU, Flight |
-
----
-
-## 3.2.4 Multi-Language Ranking & Path Examples
-
-<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
-<Tab value="Python">
 ```python
 import tidegraph as tg
 
-g = tg.import_edges(
-    [
-        (0, 1, 1.0), (1, 2, 1.0), (0, 2, 1.0),
-        (2, 3, 0.5),
-        (3, 4, 1.0), (4, 5, 1.0), (3, 5, 1.0),
-    ],
-    directed=False,
-    num_nodes=6,
-)
-
-pr = g.pagerank(alpha=0.85)
-ppr_from_0 = g.ppr(seeds=[0], alpha=0.85)
-betw = g.betweenness_centrality()
-
-hops = g.bfs(source=0)
-dists = g.sssp(source=0, delta=0.5)
-bf = g.bellman_ford(source=0)
-top3_routes = g.k_shortest_paths(source=0, target=5, k=3)
-flow = g.max_flow(source=0, sink=5)
-st_edges = g.steiner_tree([0, 4, 5])
-print(f"betw[2]={betw[2]:.4f}, top3={top3_routes}, max_flow={flow.max_flow}, steiner={len(st_edges)}")
+g = tg.import_edges([(0,1,1.), (1,2,1.), (2,0,1.), (2,3,1.)], directed=True)
+scores = g.pagerank(alpha=0.85, max_iters=50, tol_l1=1e-6, engine="cpu")
+top = max(range(g.num_nodes), key=scores.__getitem__)
+assert top == 2 and abs(sum(scores) - 1) < 1e-5
+print(top, round(scores[top], 3))
 ```
-</Tab>
-<Tab value="Rust">
-```rust
-use tidegraph as tg;
 
-fn main() -> tg::Result<()> {
-    let edges = [
-        (0, 1, 1.0), (1, 2, 1.0), (0, 2, 1.0),
-        (2, 3, 0.5),
-        (3, 4, 1.0), (4, 5, 1.0), (3, 5, 1.0),
-    ];
-    let g = tg::import_edges(Some(6), &edges, false)?;
+Output `2 0.308` identifies the leading vertex and its stationary score. `alpha` controls the probability of following a link. `max_iters` limits iterations. `tol_l1` tests score changes between iterations. Use the same direction, damping and stopping rules in a comparison.
 
-    let _pr = g.pagerank(0.85, 50, 1e-6)?;
-    let _ppr = g.ppr(&[0], 0.85, 50, 1e-6)?;
-    let betw = g.betweenness_centrality(None, true)?;
-    let _hops = g.bfs(0)?;
-    let _dists = g.sssp(0, 0.5)?;
-    let route = g.astar(0, 5)?;
-    let backbone = g.mst()?;
+## Verify paths and connectivity
 
-    println!("betw[2]={:.4}, route={:?}, mst_edges={}", betw[2], route, backbone.len());
-    Ok(())
-}
-```
-</Tab>
-<Tab value="Go">
-```go
-ctx := context.Background()
-g, err := tidegraph.ImportEdges(ctx, []tidegraph.Edge{
-	{Src: 0, Dst: 1, Weight: 1.0}, {Src: 1, Dst: 2, Weight: 1.0}, {Src: 0, Dst: 2, Weight: 1.0},
-	{Src: 2, Dst: 3, Weight: 0.5},
-	{Src: 3, Dst: 4, Weight: 1.0}, {Src: 4, Dst: 5, Weight: 1.0}, {Src: 3, Dst: 5, Weight: 1.0},
-}, false, 6)
-if err != nil {
-	log.Fatal(err)
-}
-defer g.Close()
+The [four-station example](/en/overview/quickstart) distinguishes direct links from low fares. For mutual reachability see [strong components](/en/operators/communities). For total connection cost see the [forest plan](/en/overview/internals).
 
-pr, _ := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineAuto)
-ppr, _ := g.PPR(ctx, []uint32{0}, 0.85, 50, 1e-6, tidegraph.EngineAuto)
-hops, _ := g.BFS(ctx, 0, tidegraph.EngineAuto)
-dists, _ := g.SSSP(ctx, 0, 0.5, tidegraph.EngineAuto)
-path, cost, found, _ := g.AStar(ctx, 0, 5, tidegraph.EngineAuto)
-fmt.Printf("PR[2]=%.4f PPR[0]=%.4f hops[5]=%d dist[5]=%.2f found=%v cost=%.2f path=%v\n",
-	pr[2], ppr[0], hops[5], dists[5], found, cost, path)
-```
-</Tab>
-<Tab value="C++20">
-```cpp
-#include <iostream>
-#include <vector>
-#include <tidegraph/tidegraph.hpp>
+## Inspect a graph
 
-std::vector<uint32_t> src{0, 1, 0, 2, 3, 4, 3};
-std::vector<uint32_t> dst{1, 2, 2, 3, 4, 5, 5};
-std::vector<float> wt{1.0f, 1.0f, 1.0f, 0.5f, 1.0f, 1.0f, 1.0f};
-auto g = tidegraph::import_edges(src, dst, wt, /*directed=*/false, /*num_nodes_hint=*/6);
+For an undirected edge 0–1, each endpoint lists the other. A self-loop appears once. Use `logical_num_edges` to count relationships and `num_edges` to estimate adjacency entries.
 
-auto pr = g.pagerank(0.85f);
-std::vector<uint32_t> seeds{0};
-auto ppr = g.ppr(seeds, 0.85f);
-auto hops = g.bfs(0);
-auto dists = g.sssp(0, 0.5f);
-auto route = g.astar(0, 5);
-std::cout << "PR[2]=" << pr[2] << ", hops[5]=" << hops[5] << ", cost=" << route.distance << "\n";
-```
-</Tab>
-</Tabs>
+| Question | Method | What to check |
+|---|---|---|
+| Do the counts match? | `num_nodes`, `logical_num_edges`, `num_self_loops` | Include isolated vertices in the input. |
+| Where do the edges point? | `neighbors`, `out_degree`, `in_degree` | Check direction. Incoming traversal can require another index. |
+| Are two vertices connected directly? | `has_edge`, `edge_weight` | A weight of zero differs from an absent edge. |
+| Which vertices should remain? | `subgraph`, `induced_subgraph` | Choose a hop radius or an explicit list. |
+| How does direction affect results? | `transpose`, `to_undirected` | Reversing edges and ignoring direction answer different questions. |
+
+## Centrality & Random-Walk Operators
+
+| Method | Precision | Purpose | Key Parameters (Python Defaults) |
+| --- | --- | --- | --- |
+| **`degree_centrality`** | **Exact** | Normalized neighbor count or outgoing strength | `weighted=False` |
+| **`pagerank`** | **Iterative** | Global authority fixed-point iteration to L1 residual `<= tol_l1` | `alpha=0.85, max_iters=50, tol_l1=1e-6` |
+| **`ppr`** | **Iterative** | Seed-biased Personalized PageRank fixed-point iteration | `seeds, alpha=0.85, max_iters=50, tol_l1=1e-6` |
+| **`FeatureSet.implicit_ppr`** | **Iterative** | Zero-edge bipartite `Node ↔ Feature` alternating walk | `seeds, alpha=0.85, max_iters=30, tol_l1=1e-6` |
+| **`hits`** | **Iterative** | Kleinberg Hub & Authority power iteration to residual `<= tol` | `max_iters=100, tol=1e-6` |
+| **`eigenvector_centrality`** | **Iterative** | Principal adjacency eigenvector power iteration | `max_iters=100, tol=1e-6` |
+| **`katz_centrality`** | **Iterative** | Attenuated path centrality with baseline `beta` | `alpha=0.1, beta=1.0, max_iters=100, tol=1e-6` |
+| **`betweenness_centrality`** | **Exact (`None`) / Sampled (`K`)** | Exact all-pairs Brandes when `k_samples=None`; sample `K` pivots when `k_samples=K` | `k_samples=None, normalized=True` |
+| **`closeness_centrality`** | **Exact (`None`) / Sampled (`K`)** | Wasserman-Faust normalized inverse distance (`None` exact; `K` sampled pivots) | `k_samples=None` |
+| **`harmonic_centrality`** | **Exact (`None`) / Sampled (`K`)** | Disconnected-safe sum of `1 / d(u, v)` (`None` exact; `K` sampled pivots) | `k_samples=None` |
+
+---
+
+## Shortest-Path, Network-Flow & Spanning-Tree Operators
+
+| Method | Precision | Purpose | Key Parameters |
+| --- | --- | --- | --- |
+| **`bfs`** | **Exact** | Direction-optimizing BFS minimum hop count (`0xFFFFFFFF` if unreachable) | `source` |
+| **`sssp`** | **Exact** | Parallel $\Delta$-stepping SSSP relaxed to fixed point over non-negative weights | `source, delta=0.5` |
+| **`bellman_ford`** | **Exact** | Negative-weight SSSP & reachable negative-cycle detection (RAM + OOC streaming) | `source` |
+| **`astar`** | **Exact** | Exact shortest `source -> target` path under zero or admissible lower-bound heuristic | `source, target` |
+| **`k_shortest_paths`** | **Exact** | Yen Top-K loopless simple shortest paths guided by Reverse-Dijkstra consistent lower bounds | `source, target, k=5` |
+| **`max_flow`** | **Exact** | Dinic maximum `s-t` flow and dual minimum `s-t` cut partition | `source, sink` |
+| **`mst`** | **Exact** | Minimum Spanning Forest across every connected component | — |
+| **`steiner_tree`** | **`2(1 - 1/\|L\|)` Bounded Approx** | Kou-Markowsky-Berman metric-closure tree over `terminals` (general Steiner Tree is **NP-hard**; guarantees cost `<= 2(1 - 1/\|L\|) * OPT`) | `terminals` |
+
+[Check backend support](/en/cluster/gpu-acceleration) · [Python signatures](/en/sdk/python-reference)

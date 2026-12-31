@@ -1,0 +1,33 @@
+---
+title: "Troubleshoot installation, memory and execution"
+description: "Check the loaded library, edge direction and backend support to isolate a failure."
+---
+
+## Identify the running environment
+
+Run this in the affected interpreter. In a notebook, verify the selected kernel and installation path.
+
+```python
+import tidegraph as tg
+
+print(tg.__file__, tg.__version__)
+print(tg.current_engine(), tg.list_backends())
+g = tg.import_edges([(0, 1, 1.)], directed=True, num_nodes=3)
+print(g.num_nodes, g.num_edges, g.is_directed)
+assert g.bfs(0, engine="cpu") == [0, 1, 2**32 - 1]
+```
+
+Vertex 2 is isolated, so the last entry is the unreachable marker. If you expected a distance to 2, check for an incoming edge.
+
+## Narrow the failure
+
+| Symptom | Inspect | Next step |
+|---|---|---|
+| Missing method | `tg.__file__` and revision | [Reinstall TideGraph](/en/overview/quickstart) and restart the interpreter |
+| Reversed paths | Source, target, `directed` | Check two records against the [import settings](/en/storage/loading-graphs) |
+| `BackendUnavailableError` | Device, build features, cluster registration | Check the [runtime environment](/en/cluster/gpu-acceleration) |
+| `BackendUnsupportedError` | Algorithm and layout | Inspect the [plan](/en/overview/internals) and choose a supported backend |
+| `BudgetExceededError` | Input, workspace and output sizes | [Consume batches](/en/storage/out-of-core) and lower concurrency |
+| Ready worker rejects requests | Ticket, credentials, graph name and shared path | Test [one service](/en/cluster/server) before partitioning |
+
+If a tiny input fails, keep a minimal edge list, arguments, backend and exception. Remove credentials, database URLs and private identifiers from reports.

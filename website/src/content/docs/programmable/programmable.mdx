@@ -1,15 +1,34 @@
 ---
-title: "4.1 自定义连边与精炼"
-description: 将节点配对公式编译为跨硬件 Kernel IR（@edge_kernel / build_edges），配合五种候选分桶剪枝策略避免 N×N 盲算，或通过 map_edges 在 O(|E|) 时间内精炼现有图。
+title: "自定义连边规则"
+description: "从三条按时间排序的事件生成图，学习候选筛选、打分与保留规则。"
 ---
 
-当内置的三类相似构图（Jaccard、MinHash、余弦 KNN）不足以表达业务领域规则——例如“仅在同一城市、时间间隔不超过 5 分钟、球面距离小于 5 公里且语义余弦大于 0.5 的两个事件间连边，同时计算附带边属性”时，TideGraph 提供跨硬件编译的 **`@edge_kernel` / `build_edges`** 与 **`Graph.map_edges`**。
+## 只连到下一个事件
 
-不同于在 Python 解释器中执行 $O(N^2)$ 双重回调循环，TideGraph 将函数表达式编译为与硬件无关的 **Kernel IR**，直接下沉至多核 CPU Rayon 线程池、运行时 GPU WGSL 计算着色器或 `tidegraphd` 分布式集群并行求值。
+把代码保存为 Python 文件再运行。装饰器需要读取函数源码，将受支持的表达式编译为规则。给定三个时间点 1、2、4，每个事件只保留评分最高的后续事件。
 
-## 4.1.1 五种候选分桶剪枝策略
+```python
+import tidegraph as tg
 
-调用 `build_edges` 时，通过 `blocking=` 指定候选配对裁剪策略，可直接跳过数百亿无意义的节点对：
+@tg.edge_kernel
+def next_event(u, v):
+    if v.tick <= u.tick:
+        return tg.no_edge()
+    return 0.5 / (v.tick - u.tick)
+
+g = tg.build_edges(next_event, nodes={"tick": [1., 2., 4.]},
+                   top_k=1, direction="forward", engine="cpu")
+assert g.edge_weight(0, 1) == 0.5
+assert g.edge_weight(1, 2) == 0.25
+assert not g.has_edge(0, 2)
+print(g.num_edges)
+```
+
+从第一个事件看，时间差 1 对应 0.5，时间差 3 对应约 0.167。第二条候选在 Top-K 阶段落选。`no_edge()` 则直接排除同时或更早的事件。
+
+## 五种候选分桶剪枝策略
+
+调用 `build_edges` 时，通过 `blocking=` 指定候选配对裁剪策略，只对落在同一候选范围内的节点打分。
 
 | Python 分桶函数 | Rust `CandidateBlocking` | 候选配对裁剪语义 |
 | --- | --- | --- |
@@ -19,165 +38,8 @@ description: 将节点配对公式编译为跨硬件 Kernel IR（@edge_kernel / 
 | `tg.block_lsh(num_tables=4, bits_per_table=8)` | `CandidateBlocking::SimHashLsh { ... }` | **多表局部敏感哈希**：配合 `vectors=`，仅配对落入同一随机超平面哈希桶的高维向量 |
 | `tg.block_all_pairs()` | `CandidateBlocking::AllPairs` | **缓存分块全配对**：中小规模节点集按 L2 缓存分块遍历全部 `(u, v)` 并原地维护 Top-K 小顶堆 |
 
----
+## 控制候选规模
 
-## 4.1.2 内置特征函数与四语言连边示例
+先在小样本上做全对比较。再加入分桶或时间窗，检查丢掉了哪些边。已有图只想修改边权时，查看 `Graph.map_edges`。任意 Python I/O 和外部对象调用不能直接搬进计算核，先把它们变成输入列。
 
-在 `@tg.edge_kernel` 装饰的函数 `def rule(u, v):` 内可直接调用以下原语：
-- **节点属性列**：`u.city`、`v.ts_ms` 或 `u["price"]`（读取 `nodes=` 传入的字典、Arrow 表、Polars 或 Pandas 列）；
-- **向量、集合与球面距离内建函数**：
-  - 稠密向量（`vectors=`）：`tg.cosine(u, v)`、`tg.dot(u, v)`、`tg.l2(u, v)`、`tg.l1(u, v)`、`tg.rbf(u, v, gamma=1.0)`、单维访问 `u.vec[0]`；
-  - 稀疏集合（`sparse_features=`）：`tg.jaccard(u, v)`、`tg.overlap(u, v)`、`tg.dice(u, v)`、`tg.tversky(u, v, alpha=0.5, beta=0.5)`、`tg.shared_features(u, v)`；
-  - 经纬度球面距离（单位千米）：`tg.haversine(u, v, lat_col="lat", lon_col="lon")`；
-- **数学函数与条件分支**：`abs`、`sqrt`、`exp`、`log`、`log1p`、`sin`、`cos`、`tanh`、`floor`、`ceil`、`min`、`max`、`tg.sigmoid`、`tg.relu`、`tg.clamp(x, lo, hi)` 及 `if ... else ...`；
-- **连边返回契约**：返回 `tg.no_edge()`（或 `None`）跳过该对；返回浮点数或 `tg.edge(weight, attr1=..., attr2=...)` 则生成连边并同步写出附加 Arrow `edge_properties` 列。
-
-<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
-<Tab value="Python">
-```python
-import tidegraph as tg
-
-events = {
-    "event_id": ["e0", "e1", "e2", "e3"],
-    "city": [1, 1, 1, 2],
-    "ts_ms": [1000.0, 1120.0, 9000.0, 1050.0],
-    "lat": [31.2304, 31.2350, 31.2400, 39.9042],
-    "lon": [121.4737, 121.4780, 121.4800, 116.4074],
-}
-embeddings = [
-    [0.9, 0.1, 0.0, 0.0],
-    [0.85, 0.15, 0.0, 0.0],
-    [0.1, 0.9, 0.0, 0.0],
-    [0.9, 0.1, 0.0, 0.0],
-]
-
-@tg.edge_kernel
-def connect_events(u, v):
-    dt = abs(u.ts_ms - v.ts_ms)
-    km = tg.haversine(u, v, lat_col="lat", lon_col="lon")
-    sim = tg.cosine(u, v)
-    if dt <= 500.0 and km <= 5.0 and sim >= 0.5:
-        score = sim / (1.0 + dt * 0.001)
-        return tg.edge(score, distance_km=km, time_gap=dt)
-    return tg.no_edge()
-
-g = tg.build_edges(
-    connect_events,
-    nodes=events,
-    node_name_col="event_id",
-    vectors=embeddings,
-    blocking=tg.block_bucket("city"),
-    top_k=16,
-    direction="forward",
-    engine="auto",
-)
-print("构建边数:", g.num_edges, "附带边属性列:", g.edge_properties().column_names)
-```
-</Tab>
-<Tab value="Rust">
-```rust
-use tidegraph::{
-    self as tg, BinaryOp, CandidateBlocking, EdgeDirectionMode, EdgeKernelSpec, Engine, KernelExpr,
-    NodeFeatureTable, NodeSide,
-};
-
-fn main() -> tg::Result<()> {
-    let mut nodes = NodeFeatureTable::new(4);
-    nodes.insert_numeric_column("city", vec![1.0, 1.0, 1.0, 2.0])?;
-    nodes.insert_numeric_column("ts_ms", vec![1000.0, 1120.0, 9000.0, 1050.0])?;
-
-    let dt = KernelExpr::unary(
-        tg::UnaryOp::Abs,
-        KernelExpr::binary(
-            BinaryOp::Sub,
-            KernelExpr::node_attr(NodeSide::U, "ts_ms"),
-            KernelExpr::node_attr(NodeSide::V, "ts_ms"),
-        ),
-    );
-    let weight = KernelExpr::binary(
-        BinaryOp::Div,
-        KernelExpr::constant(1.0),
-        KernelExpr::binary(
-            BinaryOp::Add,
-            KernelExpr::constant(1.0),
-            KernelExpr::binary(BinaryOp::Mul, dt.clone(), KernelExpr::constant(0.001)),
-        ),
-    );
-    let spec = EdgeKernelSpec::new(weight)
-        .with_blocking(CandidateBlocking::BucketBy { col: "city".into() })
-        .with_where(KernelExpr::binary(BinaryOp::Le, dt, KernelExpr::constant(500.0)))
-        .with_direction(EdgeDirectionMode::Forward)
-        .with_top_k(16);
-
-    let g = tg::build_from_kernel_on(&nodes, &spec, Engine::Auto)?;
-    println!("构建边数: {}", g.num_edges());
-    Ok(())
-}
-```
-</Tab>
-<Tab value="Go">
-```go
-ctx := context.Background()
-nodesJSON := `{"num_nodes":3,"i64_cols":[["city",[1,1,2]],["ts_ms",[1000,1120,1050]]]}`
-specJSON := `{
-  "blocking": {"kind": "bucket_by", "col": "city"},
-  "where_expr": {
-    "op": "binary", "func": "le",
-    "lhs": {"op": "unary", "func": "abs", "arg": {
-      "op": "binary", "func": "sub",
-      "lhs": {"op": "node_attr", "side": "u", "col": "ts_ms"},
-      "rhs": {"op": "node_attr", "side": "v", "col": "ts_ms"}
-    }},
-    "rhs": {"op": "const", "val": 500.0}
-  },
-  "ir_version": 1,
-  "weight_expr": {"op": "const", "val": 1.0},
-  "direction": "forward",
-  "top_k": 16,
-  "threshold_tau": 0.0
-}`
-
-opts := tidegraph.RuleBuildOptions{Engine: tidegraph.EngineAuto}
-g, err := tidegraph.BuildFromKernelJSON(ctx, nodesJSON, specJSON, opts)
-if err != nil {
-	log.Fatal(err)
-}
-defer g.Close()
-```
-</Tab>
-<Tab value="C++20">
-```cpp
-TgGraph* raw = nullptr;
-tidegraph::check_status(tg_build_edges_json(
-    nodes_json.c_str(),
-    spec_json.c_str(),
-    TG_ENGINE_AUTO,
-    nullptr, nullptr,
-    &raw
-));
-tidegraph::Graph g(raw);
-```
-</Tab>
-</Tabs>
-
-需要磁盘图时，用 `out_dir` 指定尚不存在的输出目录，可另用 `work_dir` 保存断点。Go 使用 `RuleBuildOptions` 中的 `OutDir` 和 `WorkDir`，C 和 C++ 在引擎后依次传两个路径。CPU 可按全对比较、分桶或窗口写出有向 Top-K 行块。输入列与分桶或窗口索引仍常驻内存。
-
----
-
-## 4.1.3 已有图二次精炼（`Graph.map_edges`）
-
-在通过 `build_cosine_knn` 或外部边表获得粗筛候选图后，可调用 `g.map_edges(rule)` 仅针对**已存在的 $|E|$ 条边**执行复杂公式过滤、重赋权重或二次 Top-$K$ 截断，时间复杂度严格为 $O(|E|)$：
-
-```python
-import tidegraph as tg
-
-g = tg.import_edges([(0, 1, 0.8), (0, 2, 0.2), (1, 2, 0.9)], directed=True, num_nodes=3)
-
-@tg.edge_kernel
-def refine(u, v, e):
-    # e.weight 读取原有边权，亦可读取 e.ts_ms 或 e.<附加边属性列名>
-    return tg.edge(e.weight * 2.0) if e.weight >= 0.5 else tg.no_edge()
-
-clean_g = g.map_edges(refine, top_k=8)
-print("精炼后剩余边数:", clean_g.num_edges)
-```
+[继续做消息传播](/programmable/propagation) · [原生扩展](/developers/extend)

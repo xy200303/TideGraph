@@ -1,162 +1,28 @@
 ---
-title: "5.1 增量更新与权限掩码"
-description: 零底图复制在线增量层（DeltaOverlay）、单趟流式线性归并（compact_to_ipc）、嵌入式 redb 节点字典（MetaStore）与跨语言标准 RoaringBitmap 权限位图过滤。
+title: "增量更新与节点掩码"
+description: "在一次查询中限制访问范围，保留原图供其他查询使用。"
 ---
 
-在线上知识图谱与实时风控系统中，底图往往有数千万条边，同时每分钟有新的增删边到达，且不同租户或部门只能访问各自授权的实体范围。本节介绍 TideGraph 如何在不引入笨重图数据库事务锁的前提下，实现亚毫秒级在线变更与零拷贝权限隔离（关于大模型核心子图与时序因果检索，请参见 [5.2 核心子图与时序因果](/dynamic/subgraph-rag)）。
+## 新增一段线路
 
-## 5.1.1 零底图复制增量覆盖层（`DeltaOverlay`）
+最初节点 3 孤立。加入 2 → 3 后，起点 0 可以经三跳到达它。只允许访问前三个节点时，同一条路线会在 2 停下。
 
-当千万边底图通过 `import_ipc` 常驻内存时：
-1. **亚毫秒级增量写入**：调用 `add_edges`、`add_temporal_edges`、`add_typed_edges` 或 `remove_edges` 时，新增边与墓碑删除标记仅写入轻量内存增量段并更新预计算的 `RoaringBitmap` 触达顶点位图，**绝不复制或重排底图 CSR 数组**。
-2. **未改动顶点零开销遍历**：调用 `neighbors`、`has_edge`、`subgraph`、`context_subgraph` 或 `causal_subgraph` 时，内核通过复用的 `SnapshotRowScratch` 仅对位图命中的被修改顶点做双指针合并；未改动顶点直接零拷贝借用底图切片（`0` 堆分配、`0` 二分查找）。
-3. **单趟线性流式落盘（`compact_to_ipc`）**：当 `g.pending_delta_edges` 累积至阈值时，`g.compact_to_ipc(dir)` 以单趟 $O(N + |E|)$ 顺序归并直接流式写出新版本 Arrow IPC 快照，避免在内存中同时驻留新旧两份大图。
-
----
-
-## 5.1.2 嵌入式 `redb` 节点字典与同步水位
-
-借助纯 Rust ACID 嵌入式键值库 **`MetaStore`（`redb` CoW B+ 树）**，可在本地持久化按图空间隔离的 `UUID <-> u32` 双向字典（`intern_space_nodes` / `resolve_space_nodes`）以及与上游 PostgreSQL 对齐的连续同步水位 `last_seq_id`：
-
-<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
-<Tab value="Python">
 ```python
 import tidegraph as tg
 
-# 1. 持久化维护多租户 UUID <-> u32 节点字典与数据库同步水位
-store = tg.MetaStore("./graph_meta.redb")
-ids = store.intern_space_nodes("tenant_acme", ["doc:a", "doc:b", "doc:c", "doc:d"])
-keys = store.resolve_space_nodes("tenant_acme", ids)
-
-# 2. 在底图上执行实时增量加边与墓碑删边
-g = tg.import_edges([(ids[0], ids[1], 1.0), (ids[1], ids[2], 0.8)], directed=True, num_nodes=4)
-g.add_edges([(ids[2], ids[3], 1.5)])
-g.remove_edges([(ids[0], ids[1])])
-print("待归并增量条数:", g.pending_delta_edges)
-
-# 3. 不触发整图重排，直接查询局部 2 跳子图
-sub = g.subgraph(seeds=[ids[1]], hops=2)
-
-# 4. 单趟线性归并流式写出新版本 Arrow IPC 快照并推进水位线
-g.compact_to_ipc("./snapshots/acme_v2")
-store.set_watermark("tenant_acme", last_seq_id=1024, snapshot_path="./snapshots/acme_v2")
+g = tg.import_edges([(0, 1, 1.), (1, 2, 1.)], directed=True, num_nodes=4)
+g.add_edges([(2, 3, 1.)])
+assert g.bfs(0, engine="cpu") == [0, 1, 2, 3]
+allowed = tg.encode_roaring([0, 1, 2])
+hops = g.bfs_roaring(0, allowed)
+assert hops == [0, 1, 2, 2**32 - 1]
+print(hops)
 ```
-</Tab>
-<Tab value="Rust">
-```rust
-use std::path::Path;
-use tidegraph::{self as tg, LocalMetaStore};
 
-fn main() -> tg::Result<()> {
-    let store = LocalMetaStore::open(Path::new("./graph_meta.redb"))?;
-    let ids = store.intern_space_nodes("tenant_acme", &["doc:a", "doc:b", "doc:c", "doc:d"])?;
+`2**32 - 1` 是这里的不可达标记。在聚合平均距离前排除它，单独统计可达比例。
 
-    let g = tg::import_edges(Some(4), &[(ids[0], ids[1], 1.0), (ids[1], ids[2], 0.8)], true)?;
-    g.add_edges(&[(ids[2], ids[3], 1.5)])?;
-    g.remove_edges(&[(ids[0], ids[1])])?;
+## 掩码跟随节点编号
 
-    let _sub = g.subgraph(&[ids[1]], 2)?;
-    g.compact_to_ipc(Path::new("./snapshots/acme_v2"))?;
-    store.set_watermark("tenant_acme", 1024, Some("./snapshots/acme_v2"))?;
-    Ok(())
-}
-```
-</Tab>
-<Tab value="Go">
-```go
-ctx := context.Background()
-store, err := tidegraph.OpenMetaStore(ctx, "./graph_meta.redb")
-if err != nil {
-	log.Fatal(err)
-}
-defer store.Close()
+按业务权限生成允许访问的节点集合，交给对应的遍历或[子图查询](/dynamic/subgraph-rag)。掩码只约束这一次调用。向用户提供服务时，在服务端决定掩码并限制对原图的访问。
 
-ids, _ := store.InternSpaceNodes(ctx, "tenant_acme", []string{"doc:a", "doc:b", "doc:c", "doc:d"})
-g, _ := tidegraph.ImportEdges(ctx, []tidegraph.Edge{
-	{Src: ids[0], Dst: ids[1], Weight: 1.0},
-	{Src: ids[1], Dst: ids[2], Weight: 0.8},
-}, true, 4)
-defer g.Close()
-
-_ = g.AddEdges(ctx, []tidegraph.Edge{{Src: ids[2], Dst: ids[3], Weight: 1.5}})
-_ = g.RemoveEdges(ctx, []tidegraph.Edge{{Src: ids[0], Dst: ids[1]}})
-_ = tidegraph.CompactToIPC(ctx, g, "./snapshots/acme_v2")
-_ = store.SetWatermark(ctx, "tenant_acme", 1024, "./snapshots/acme_v2")
-```
-</Tab>
-<Tab value="C++20">
-```cpp
-#include <string>
-#include <vector>
-#include <tidegraph/tidegraph.hpp>
-
-auto store = tidegraph::MetaStore::open("./graph_meta.redb");
-std::vector<std::string> raw_keys{"doc:a", "doc:b", "doc:c", "doc:d"};
-auto ids = store.intern_space_nodes("tenant_acme", raw_keys);
-
-std::vector<uint32_t> s{ids[0], ids[1]}, d{ids[1], ids[2]};
-std::vector<float> w{1.0f, 0.8f};
-auto g = tidegraph::import_edges(s, d, w, /*directed=*/true, /*num_nodes_hint=*/4);
-
-std::vector<uint32_t> add_s{ids[2]}, add_d{ids[3]};
-std::vector<float> add_w{1.5f};
-g.add_edges(add_s, add_d, add_w);
-
-g.compact_to_ipc("./snapshots/acme_v2");
-store.set_watermark("tenant_acme", 1024, "./snapshots/acme_v2");
-```
-</Tab>
-</Tabs>
-
----
-
-## 5.1.3 `RoaringBitmap` 零拷贝权限与属性掩码
-
-复杂业务属性与多租户 ACL 统一在 PostgreSQL 中用标准 SQL 过滤并编码为标准 **32 位 `RoaringBitmap`** 二进制字节（与 PG `pg_roaringbitmap`、Go `roaring`、Python `pyroaring`、`CRoaring` 字节级兼容）下推至 TideGraph：
-- **原地零拷贝掩码算子**：`pagerank_roaring`、`ppr_roaring`、`bfs_roaring`、`leiden_roaring`、`subgraph_roaring`（在 CSR 邻居扫描层直接阻断掩码外顶点）；
-- **物化诱导子图**：`filter_nodes_roaring`（当白名单占比高于约 `12%` 且需反复运行数十轮重度迭代时，先抽出紧凑子图吞吐更高）。
-
-<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
-<Tab value="Python">
-```python
-import tidegraph as tg
-
-g = tg.import_edges([(0, 1, 1.0), (1, 2, 1.0), (2, 3, 1.0)], directed=True, num_nodes=4)
-allow_mask = tg.encode_roaring([0, 1, 2])
-
-# 扩散严格收敛在 {0, 1, 2} 内，未授权节点 3 绝不会被遍历或泄露（得分为 0.0）
-scores = g.ppr_roaring(seeds=[0], roaring_bytes=allow_mask, alpha=0.85)
-hops = g.bfs_roaring(source=0, roaring_bytes=allow_mask)
-labels, q = g.leiden_roaring(roaring_bytes=allow_mask, resolution=1.0)
-```
-</Tab>
-<Tab value="Rust">
-```rust
-use tidegraph as tg;
-
-fn main() -> tg::Result<()> {
-    let g = tg::import_edges(Some(4), &[(0, 1, 1.0), (1, 2, 1.0), (2, 3, 1.0)], true)?;
-    let mask = tg::encode_roaring(&[0, 1, 2])?;
-
-    let scores = g.ppr_roaring(&[0], 0.85, 50, 1e-6, &mask)?;
-    let hops = g.bfs_roaring(0, &mask)?;
-    println!("掩码 PPR={:?}, BFS={:?}", scores.scores, hops);
-    Ok(())
-}
-```
-</Tab>
-<Tab value="Go">
-```go
-// Go 在 CGO_ENABLED=0 纯静态模式下同样内置了 tidegraph.EncodeRoaring / DecodeRoaring
-mask, _ := tidegraph.EncodeRoaring([]uint32{0, 1, 2})
-scores, _ := g.PPRRoaring(ctx, []uint32{0}, mask, 0.85, 50, 1e-6)
-```
-</Tab>
-<Tab value="C++20">
-```cpp
-std::vector<uint32_t> allow{0, 1, 2}, seeds{0};
-std::vector<uint8_t> mask = tidegraph::encode_roaring(allow);
-std::vector<float> scores = g.ppr_roaring(seeds, mask, 0.85f);
-```
-</Tab>
-</Tabs>
+重新编号后重新生成掩码。加边后重新计算依赖拓扑的距离、排名和采样批次。需要复现实验时，保存输入快照和外部 ID 映射。

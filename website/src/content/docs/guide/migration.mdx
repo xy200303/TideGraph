@@ -1,0 +1,53 @@
+---
+title: "从其他图库和稳定版迁移"
+description: "在同一份有向边表上对照 NetworkX、rustworkx、igraph、SciPy 和 TG 的距离。"
+---
+
+## 先迁移一个查询
+
+先固定图方向、节点顺序、孤立点和重复边处理规则。这里有四个节点和一条单向链，使用每条边都计一步的 BFS。准备 `networkx`、`rustworkx`、`igraph`、`scipy` 和 [TG 0.6.0](/overview/quickstart)。
+
+```python
+import igraph as ig
+import networkx as nx
+import rustworkx as rx
+import tidegraph as tg
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import shortest_path
+
+edges = [(0, 1), (1, 2), (2, 3)]
+g = tg.import_edges([(u, v, 1.) for u, v in edges], directed=True, num_nodes=4)
+hops = g.bfs(0, engine="cpu")
+assert hops == [0, 1, 2, 3]
+
+nx_dist = nx.single_source_shortest_path_length(nx.DiGraph(edges), 0)
+assert [nx_dist[i] for i in range(4)] == hops
+
+r = rx.PyDiGraph()
+r.add_nodes_from(range(4))
+r.add_edges_from_no_data(edges)
+dist = {v: d for d, layer in enumerate(rx.digraph_bfs_layers(r, [0])) for v in layer}
+assert [dist[i] for i in range(4)] == hops
+
+i = ig.Graph(n=4, edges=edges, directed=True)
+assert i.distances(source=[0], mode="out")[0] == hops
+
+src, dst = zip(*edges)
+a = csr_matrix(([1.] * len(edges), (src, dst)), shape=(4, 4))
+assert shortest_path(a, indices=0, directed=True, unweighted=True).tolist() == hops
+print(hops)
+```
+
+| 来源 | 容易忽略的差别 | 迁移时怎么做 |
+|---|---|---|
+| NetworkX | 节点可以是字符串，距离字典省略不可达点 | 建立双向 ID 映射，先比可达集合 |
+| rustworkx | 删除节点会留下索引空洞 | 根据现存节点构建连续编号 |
+| igraph | 有向遍历区分入边与出边 | 核对 `mode` 和节点顺序 |
+| SciPy | 稀疏矩阵可有显式零，重复项可能已合并 | 区分零成本与无边，核对方向 |
+
+## 从 0.5.7 升级到 0.6.0
+
+1. 在独立环境编译源码。记录提交、模块路径和构建特性。保留稳定版环境做对照。
+2. 用 `import_*` 读图，按需设置 `mode`。先用 CPU 和常驻图验证，再测 [lazy](/storage/out-of-core)。区分逻辑边数和邻接条目数。
+3. 固定算法、停止条件和返回格式。迭代结果对比误差，社区对比分组关系。需要多机时显式选用[分布式后端](/cluster/distributed)。
+4. 把建图、热调用、结果转换和进程峰值分别记录，参考[五库实测](/evaluation/benchmarks)。

@@ -1,12 +1,15 @@
 {
   "pages": [
     "overview",
+    "cookbook",
+    "guide",
     "storage",
+    "cluster",
     "operators",
     "programmable",
     "dynamic",
-    "cluster",
     "sdk",
+    "developers",
     "evaluation"
   ]
 }

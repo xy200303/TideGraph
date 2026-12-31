@@ -1,136 +1,67 @@
 ---
-title: "6.3 Distributed Cluster"
-description: Scale across machines with stateless single-process tidegraphd peer workers (supporting GPU shards, direct S3/GraphAr loading, and superstep checkpoints) or attach an Alibaba GraphScope cluster.
+title: "Distributed graph computing"
+description: "Compare two local partitions and two Flight workers before planning a multi-host run."
 ---
 
-When a graph outgrows a single server's compute or RAM budget, TideGraph offers two pluggable distributed tracks:
-1. **Built-in Stateless Peer Mesh (`tg-distributed` / `tidegraphd`)**: One lightweight native binary per host—**no central Master, no ZooKeeper/etcd, and no JVM**;
-2. **External `GraphScope` Cluster Bridge (Python)**: Attach an existing Alibaba GraphScope (`grape-engine`) session under `engine="graphscope"` in one line.
+Try distributed execution when graph storage needs to be split or an iterative job can reuse partitions. Workers exchange state across partition boundaries. For small graphs start on one CPU host to avoid partition setup and messaging costs.
 
-> **Zero implicit network calls**: `engine="auto"` routes strictly between local CPU and local GPU. Remote execution happens only when you explicitly request `engine="distributed"` (or a named cluster).
+| Mode | Processes and transport | What to verify |
+|---|---|---|
+| `engine="cpu"` | One process | Reference answers and timing |
+| `register_inproc_cluster` | In-process partitions | Reduction and assembly |
+| `start_worker` + `connect_cluster` | Two loopback ports below | Connection, transfer and teardown |
+| Multiple `tidegraphd` hosts | Separate machines | Real traffic, failure and recovery |
 
----
+**Verification scope.** Single-host Flight and recovery tests passed. Recovery after interruptions across two independent hosts remains [unverified in 0.6.0](https://github.com/xy200303/TideGraph/issues/19).
 
-## 6.3.1 How `tidegraphd` Keeps Network Traffic Small
+## Try two partitions without a server
 
-Traditional distributed frameworks (such as Spark GraphX) bog down on power-law graphs because all-to-all edge shuffles saturate shared datacenter switches. `tg-distributed` avoids that in three ways:
-- **`1/P` vertex-partitioned shards + direct `GraphAr` loading**: Each of the `P` workers holds only `1/P` of the edge array (`1.10 MB` per worker at `P=8` on our 100K-node graph). When reading from a shared disk or `s3://` / `oss://` / `cos://` `GraphAr` directory, workers load only their assigned `[start_node..end_node)` chunks directly—cutting wire bytes by **2.6×–3.5×**.
-- **Sparse boundary-vertex exchange over `Apache Arrow Flight`**: Workers keep persistent HTTP/2 `DoExchange` streams open and exchange only vertices with cross-partition edges (**40%+ traffic reduction** over full-vector broadcast).
-- **Distributed GPU workers (`--engine gpu`)**: Starting workers with `--engine gpu` caches each worker's `1/P` partition shard in its local GPU VRAM across supersteps while exchanging only compact boundary vectors over the network.
-
-### A. Start a Worker on Each Host
-
-```bash
-# Generate a dedicated 192-bit cluster Join Token (tgj_..., isolated from business API TIDEGRAPH_TOKEN)
-export TIDEGRAPH_JOIN_TOKEN="$(tidegraphd join-token)"
-
-# Option A: Native binary (pass --engine gpu for multi-node GPU execution)
-tidegraphd --listen 0.0.0.0:7687 --engine auto --join-token "$TIDEGRAPH_JOIN_TOKEN"
-
-# Option B: Directly from the prebuilt Python wheel
-python -m tidegraph worker --listen 0.0.0.0:7687 --engine auto --token "$TIDEGRAPH_JOIN_TOKEN"
-```
-
-### B. Connect & Execute Across Languages (with Superstep Checkpoints)
-
-<Tabs items={["Python", "Rust", "C++20", "Single-Host In-Process Mesh"]} groupId="tidegraph-sdk" persist>
-  <Tab value="Python">
-```python
-import tidegraph as tg
-
-cluster = tg.connect_cluster(
-    ["10.0.0.1:7687", "10.0.0.2:7687", "10.0.0.3:7687"],
-    name="distributed",
-    token="tgj_replace_with_join_token",
-    checkpoint_dir="./cluster_ckpts",
-    checkpoint_interval=10,
-)
-cluster.ping_all()
-
-huge = tg.import_graphar("/shared/archive.graphar", mode="lazy")
-pr = huge.pagerank(alpha=0.85, engine="distributed")
-labels, q = huge.leiden(resolution=1.0, engine="distributed")
-
-print("Wire traffic stats:", cluster.stats())
-```
-  </Tab>
-  <Tab value="Rust">
-```rust
-use std::path::Path;
-use tidegraph::{self as tg, ClusterOptions};
-
-fn main() -> tg::Result<()> {
-    let cluster = tg::connect_cluster_with_options(ClusterOptions {
-        peers: vec![
-            "10.0.0.1:7687".into(),
-            "10.0.0.2:7687".into(),
-            "10.0.0.3:7687".into(),
-        ],
-        name: Some("distributed".into()),
-        auth_token: Some("tgj_replace_with_join_token".into()),
-        checkpoint_dir: Some("./cluster_ckpts".into()),
-        checkpoint_interval: 10,
-    })?;
-    cluster.ping_all()?;
-
-    let huge = tg::import_graphar(Path::new("/shared/archive.graphar"), tg::LoadMode::Lazy)?;
-    let pr = huge.pagerank_on(0.85, 50, 1e-6, cluster.engine())?;
-    println!("PR[0]={:.6}, TX bytes={}", pr.scores[0], cluster.stats().tx_bytes);
-    Ok(())
-}
-```
-  </Tab>
-  <Tab value="C++20">
-```cpp
-#include <tidegraph/tidegraph.hpp>
-
-tidegraph::connect_cluster({"10.0.0.1:7687", "10.0.0.2:7687", "10.0.0.3:7687"}, "distributed");
-tidegraph::set_engine_name("distributed");
-
-auto huge = tidegraph::import_graphar("/shared/archive.graphar", {.mode = "lazy"});
-auto pr = huge.pagerank(0.85f);
-```
-  </Tab>
-  <Tab value="Single-Host In-Process Mesh">
-Test multi-partition boundary exchange in memory without opening TCP sockets (`worker_engine` can be `"cpu"` or `"gpu"`):
+Run this standalone script in the [TideGraph 0.6.0 environment](/en/overview/quickstart). Vertex 2 links both into and out of the cycle. Checking every rank catches discrepancies that comparing the top vertex can miss.
 
 ```python
 import tidegraph as tg
 
-cluster = tg.register_inproc_cluster(world_size=4, name="local_dist", worker_engine="cpu")
-g = tg.import_edges([(0, 1, 1.0), (1, 2, 1.0), (2, 3, 1.0)], directed=False, num_nodes=4)
-pr = g.pagerank(engine="local_dist")
-print(cluster.stats())
+g = tg.import_edges([(0,1,1.), (1,2,1.), (2,0,1.), (2,3,1.)], directed=True)
+cluster = tg.register_inproc_cluster(2, name="partitions", worker_engine="cpu")
+reference = g.pagerank(engine="cpu")
+scores = g.pagerank(engine=cluster.name)
+assert len(reference) == len(scores) == 4
+assert max(abs(a-b) for a, b in zip(reference, scores)) < 1e-5
+print(cluster.world_size, [round(x, 3) for x in scores])
 ```
-  </Tab>
-</Tabs>
 
----
+Expect `2 [0.214, 0.265, 0.308, 0.214]`. The first number is the partition count. Registration alone leaves default routing unchanged.
 
-## 6.3.2 Distributed Operator Support Matrix
+## Start two Flight workers on loopback
 
-| Category | Supported Distributed Capabilities | Execution Mechanism |
-| --- | --- | --- |
-| **Graph Construction (4)** | `build_jaccard`, `build_minhash`, `build_cosine_knn`, `build_edges` (`@edge_kernel`) | Row tiles dispatched across workers with fused Top-K heap pruning and sorted CSR merge |
-| **Zero-Edge Bipartite Walk (1)** | `FeatureSet.implicit_ppr` | Sharded `Node -> Feature` scatter + `all_reduce` + `Feature -> Node` gather |
-| **Centrality & Custom Propagation (7)** | `pagerank` (+ 2-stage Hash Shuffle), `ppr`, `hits`, `eigenvector_centrality`, `katz_centrality`, `degree_centrality`, `propagate` | `1/P` local edge shards + sparse boundary-vertex `DoExchange` supersteps |
-| **Paths, Connectivity & Subgraphs (5)** | `bfs`, `sssp`, `wcc`, `distributed_subgraph`, `distributed_context_subgraph` | Active-frontier fan-out and cross-shard label relaxation |
-| **Communities & Local Structure (5)** | `leiden` (multi-level coarsening), `lpa`, `k_core`, `triangles`, `clustering_coefficient` | Coarsened distributed modularity refinement, Montresor `h`-index `k`-core, 2-phase DAG wedge intersection |
-
-Sequential DFS / all-pairs shortest-path operators (`astar`, `scc`, `toposort`, `mst`, `articulation_points`, `bridges`, `louvain`, `betweenness_centrality`) return `BackendUnsupported` immediately when `engine="distributed"` is requested.
-
----
-
-## 6.3.3 Attaching an Alibaba `GraphScope` Cluster (Python)
+Enable `flight`. The OS assigns ports. The workers share a fresh process-local token and shut down on leaving the context.
 
 ```python
-import graphscope
+import secrets
 import tidegraph as tg
 
-sess = graphscope.session(addr="10.0.0.10:9090")
-tg.backends.register_graphscope(sess)  # registers engine="graphscope"
-
-g = tg.import_graphar("./archive.graphar", mode="lazy")
-pr = g.pagerank(alpha=0.85, engine="graphscope")
-labels, modularity = g.louvain(engine="graphscope")
+token = secrets.token_urlsafe(32)
+g = tg.import_edges([(0,1,1.), (1,2,1.), (2,0,1.), (2,3,1.)], directed=True)
+with (
+    tg.start_worker("127.0.0.1:0", engine="cpu", token=token) as left,
+    tg.start_worker("127.0.0.1:0", engine="cpu", token=token) as right,
+):
+    cluster = tg.connect_cluster([left.addr, right.addr], name="pair", token=token)
+    cluster.ping_all()
+    result = g.pagerank(engine=cluster.name)
+    assert len(result) == 4 and abs(result[2] - 0.307854) < 1e-5
+    print(cluster.stats())
 ```
+
+`ping_all()` checks connectivity. Inspect `stats()` after the call to distinguish partition installation from iterative traffic. These endpoints share one process on one machine.
+
+## Plan a cluster
+
+1. Deploy [workers](/en/cluster/server) on a private network. Use the same build and join credentials. Pass the endpoints to `connect_cluster` and explicitly select the registered backend.
+2. Send partitions from the coordinator or configure a common `shared_root` for direct reads. Check relative paths and snapshot identity. Direct reads still generate storage traffic.
+3. Measure the slowest partition, boundary vertex count and traffic per iteration. Equal vertex counts can hide large imbalances in edge count.
+4. For recovery, give each job a writable checkpoint directory. Test interruption, restart and full output parity separately.
+
+**Validation scope**　Public runs cover in-process partitioning and single-host Flight loopback. Recovery across two physical hosts is pending. Measure network scaling on the intended hosts.
+
+[Remote access](/en/cluster/server) · [Partition and storage measurements](/en/evaluation/benchmarks) · [Troubleshooting](/en/guide/troubleshooting)

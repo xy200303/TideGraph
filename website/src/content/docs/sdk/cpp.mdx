@@ -1,292 +1,38 @@
 ---
-title: "7.4 C++20 SDK"
-description: CMake 包 tidegraph::tidegraph 完整接口文档：RAII 仅可移动句柄、std::span 零拷贝 CSR 视图、Graph / FeatureSet / VectorSet / MetaStore 全方法签名与异常状态码。
+title: "C++20 接口"
+description: "用 RAII 管理图句柄，在 C++ 中复现同一份 PageRank。"
 ---
 
-C++20 SDK 位于 `sdks/cpp`，提供头文件 `tidegraph/tidegraph.hpp` 与标准 CMake 包配置（目标 `tidegraph::tidegraph` 与纯 C 目标 `tidegraph::ffi`）。所有句柄均采用只可移动（Move-Only）RAII 管理原生内存，错误自动转换为携带 `TgStatus` 的 `tidegraph::Error` 异常，CSR 数组以 `std::span` 零拷贝借用。
+按标签构建时，FetchContent 的版本应与本地安装包匹配。对应的 CMake 查找指令是 `find_package(tidegraph 0.6 REQUIRED)`。
 
-## 7.4.1 CMake 构建选项与项目接入
-
-```bash
-cmake -S sdks/cpp -B build/cpp -DCMAKE_BUILD_TYPE=Release
-cmake --build build/cpp --config Release
-ctest --test-dir build/cpp -C Release --output-on-failure
-cmake --install build/cpp --config Release --prefix /opt/tidegraph
+```text
+GIT_TAG v0.6.0
 ```
 
-| CMake 选项 | 默认值 | 说明 |
-| --- | --- | --- |
-| `TIDEGRAPH_BUILD_FFI` | 仓内 `ON` | 自动调用 `cargo build -p tg-ffi --release` 编译动态库；设为 `OFF` 时查找系统已安装预编译库 |
-| `TIDEGRAPH_FFI_FLIGHT` | `OFF` | 编译 Rust 动态库时开启图空间客户端与远程 Worker |
-| `TIDEGRAPH_TEST_SERVER` | 空 | CTest 本机服务测试使用的 `flight,redb` 服务程序路径 |
-| `TIDEGRAPH_FFI_GPU` | `OFF` | 开启 CUDA PTX 与 `wgpu` 物理 GPU 计算核 |
-| `TIDEGRAPH_FFI_POSTGRES` | `OFF` | 开启免 `libpq` 的 PostgreSQL 二进制 `COPY` 与 `pgvector` 流式连接器（预编译发布包默认已开启） |
-| `TIDEGRAPH_FFI_REDB` | `OFF` | 开启纯 Rust 嵌入式 `redb` 多空间 `MetaStore`（预编译发布包默认已开启） |
-| `TIDEGRAPH_CARGO_TARGET` | 空 | 可选 Rust 编译三元组（如 Windows MinGW 传 `x86_64-pc-windows-gnu`） |
+## 编译与链接
 
-在下游 CMake 项目中引用：
+运行 `cargo build --locked -p tg-ffi`。启用 C++20，包含 `sdks/cpp/include` 和 `include`，链接 `target/debug` 中的 `tidegraph_ffi`。将动态库加入运行时搜索路径。使用 CMake 时可通过 `add_subdirectory` 引入 `sdks/cpp` 并链接 `tidegraph::tidegraph`。
 
-```cmake
-find_package(tidegraph 0.5 REQUIRED)
-target_link_libraries(my_app PRIVATE tidegraph::tidegraph)
-```
-
-或使用 CMake `FetchContent` 直接拉取源码构建：
-
-```cmake
-include(FetchContent)
-FetchContent_Declare(tidegraph
-  GIT_REPOSITORY https://github.com/xy200303/TideGraph.git
-  GIT_TAG v0.5.7
-  SOURCE_SUBDIR sdks/cpp)
-FetchContent_MakeAvailable(tidegraph)
-target_link_libraries(my_app PRIVATE tidegraph::tidegraph)
-```
-
----
-
-### 直接访问图空间
-
-源码构建加 `-DTIDEGRAPH_FFI_FLIGHT=ON`，预编译库须包含 `tg-ffi/flight`。`SpaceClient` 和 `EditSnapshot` 只允许移动。管理员用 `import_arrow_batch` 或 `import_arrow_stream` 挂载或替换图。需按标识删除时指定 `mode = "full"` 和 `edge_seq_id_col = "edge_seq_id"`。查询父版本和删除均需该空间的写权限。
+下载 [edges.csv](/assets/edges.csv)，在该目录执行程序。
 
 ```cpp
-#include <tidegraph/remote.hpp>
+#include <iostream>
+#include <tidegraph/tidegraph.hpp>
 
-template<class Resolve>
-TgSpaceReceipt remove_one_batch(const std::string& token, Resolve resolve) {
-    tidegraph::SpaceClient client("127.0.0.1:7687", token, 5000);
-    auto parent = client.edit_snapshot("demo");
-    auto edits = resolve(parent);
-    return client.remove_edges_by_id(parent, &edits.batch, &edits.schema, edits.next_seq);
+int main() {
+    tidegraph::CsvEdgeOpts opts{};
+    opts.directed = true;
+    opts.src_col = "from_id";
+    opts.dst_col = "to_id";
+
+    auto g = tidegraph::import_csv("edges.csv", opts);
+    auto pr = g.pagerank(0.85f, 50, 1e-6f, TG_ENGINE_CPU);
+    std::cout << pr[2] << "\n";
 }
 ```
 
-应用提供 `resolve`，根据父版本解析 ID，令 `next_seq` 大于 `parent.applied_seq()`，由返回对象管理批次和模式的生命周期。依次提供无空值的 `src: UInt32`、`dst: UInt32`、`edge_seq_id: Int64`。无向边只提交一次。多页输入使用 `remove_edges_by_id_stream`，传入逻辑行数。冲突后重新解析 ID。即使抛出异常，也要释放借出的模式和 `release` 仍非空的批次或流。
+## 对象生命周期
 
-同步接口只接受数字 IP 和端口，走明文 HTTP/2。跨不可信网络请使用安全隧道。业务令牌单独传入。每个客户端同时只处理一次调用，句柄在调用结束前必须保持有效。客户端不会注册 Worker。阻塞的生产者回调要自行设定超时。请求超时后先核对服务端的写入结果。
+结果中下标 2 的分数约为 0.308。`Graph` 包装底层句柄，离开作用域时负责释放。使用借用视图时保留所有者。直接接入 Arrow 时按[底层契约](/sdk/c-abi)处理释放回调。
 
-## 7.4.2 命名空间级函数与配置结构体（`namespace tidegraph`）
-
-```cpp
-// 版本、引擎路由与集群连接
-std::string_view version() noexcept;
-void set_engine(TgEngine engine);                // TG_ENGINE_DEFAULT/-1, AUTO/0, CPU/1, CPU_ROARING/2, GPU/3, GPU_CUDA/4, GPU_WGPU/5
-void set_engine_name(const std::string& name);
-std::string current_engine_name();
-void reset_engine() noexcept;
-std::string list_backends_json();
-void connect_cluster(const std::vector<std::string>& peers, const std::string& cluster_name = "distributed");
-
-bool has_postgres_backend() noexcept;
-bool has_redb_backend() noexcept;
-bool has_object_store_backend() noexcept;
-
-// 配置结构体
-struct CsvEdgeOpts {
-    bool has_header{true};
-    char delimiter{','};
-    bool directed{false};
-    std::string src_col{}, dst_col{}, weight_col{};
-    std::string nodes_csv_path{}, node_col{};
-    bool nodes_has_header{true};
-    size_t chunk_nodes{250000};
-    std::string cache_dir{};
-    std::string timestamp_col{};
-    std::string mode{"auto"};
-};
-
-struct FeatureLoadOpts {
-    std::string mode{"auto"};
-    std::optional<size_t> host_limit_bytes{};
-    bool has_header{true};
-    char delimiter{','};
-    char item_sep{'|'};
-    bool weighted_idf{true};
-    std::string node_col{}, features_col{};
-    size_t tile_nodes{250000};
-    std::string cache_dir{};
-};
-
-struct PgEdgeOpts {
-    bool directed{true};
-    bool direct_node_ids{false};
-    size_t num_nodes_hint{0};
-    std::string nodes_query{};
-    size_t chunk_nodes{65536};
-    std::string cache_dir{};
-};
-
-// 全量导入与 <1 MB 核外挂载
-Graph import_csv(const std::string& csv_path, bool has_header = true, char delimiter = ',', bool directed = false);
-Graph import_csv(const std::string& csv_path, const CsvEdgeOpts& opts);
-std::string preflight_csv_json(const std::string& csv_path, const CsvEdgeOpts& opts = {});
-Graph import_pg(const std::string& dsn, const std::string& query, bool directed = true);
-Graph import_pg(const std::string& dsn, const std::string& query, const PgEdgeOpts& opts);
-std::string preflight_pg_json(const std::string& dsn, const std::string& query, const PgEdgeOpts& opts = {}, uint32_t explain_timeout_ms = 0);
-Graph import_graphar(const std::string& root_dir, const CatalogOpts& opts = {});
-Graph import_graphar_uri(const std::string& uri);
-Graph import_ipc(const std::string& ipc_path, const CatalogOpts& opts = {});
-std::string preflight_catalog_json(const std::string& path, const std::string& format, const CatalogOpts& opts = {});
-Graph import_edges(std::span<const uint32_t> src, std::span<const uint32_t> dst, std::span<const float> weights = {}, bool directed = false, size_t num_nodes_hint = 0);
-Graph import_temporal_edges(std::span<const uint32_t> src, std::span<const uint32_t> dst, std::span<const int64_t> timestamps_ms, std::span<const float> weights = {}, bool directed = false, size_t num_nodes_hint = 0);
-Graph import_typed_edges(std::span<const uint32_t> src, std::span<const uint32_t> dst, std::span<const float> weights = {}, std::span<const uint16_t> edge_types = {}, std::span<const int64_t> edge_seq_ids = {}, std::span<const uint16_t> node_types = {}, bool directed = false, size_t num_nodes_hint = 0);
-std::string preflight_arrow_json(ArrowArray* batch, const ArrowSchema* schema, const ArrowEdgeOpts& opts = {});
-Graph import_arrow_batch(ArrowArray* batch, const ArrowSchema* schema, const ArrowEdgeOpts& opts = {});
-// 通过参数检查后移交读取器。返回时仅释放 release 仍非空的槽。
-Graph import_arrow_stream(ArrowArrayStream* stream, const ArrowEdgeOpts& opts = {});
-Graph import_csr(size_t num_nodes, std::span<const int64_t> indptr, std::span<const uint32_t> indices, std::span<const float> weights);
-
-// 特征集、向量集与 RoaringBitmap 编解码
-FeatureSet load_features_csv(const std::string& path, const FeatureLoadOpts& opts = {});
-FeatureSet load_features_parquet(const std::string& path, const FeatureLoadOpts& opts = {});
-FeatureSet encode_features_csr(size_t num_nodes, std::span<const int64_t> indptr, std::span<const uint32_t> indices, bool weighted_idf = true);
-VectorSet load_vectors(std::span<const float> flat_data, size_t dim);
-VectorSet load_vectors_pg(const std::string& dsn, const std::string& query);
-
-std::vector<uint8_t> encode_roaring(std::span<const uint32_t> nodes);
-std::vector<uint32_t> decode_roaring(std::span<const uint8_t> roaring_bytes);
-```
-
----
-
-## 7.4.3 `tidegraph::Graph` 完整成员方法
-
-按标识删除要求来源序号在端点对内唯一且非零。无向边只传一个方向。任一目标无效则整批拒绝。磁盘压实需使用新的 IPC 前缀，只切换当前句柄。旧文件需保留到所有读者释放。 按顺序传入非空 Arrow 列 `src: uint32`、`dst: uint32`、`edge_seq_id: int64`。调用方持有 schema，返回后仅在数组的 `release` 非空时释放数组。
-
-```cpp
-// 常规属性与零拷贝 CSR 视图（使用 std::span 期间须保持 Graph 存活）
-size_t num_nodes() const noexcept;
-size_t num_edges() const noexcept;
-bool is_empty() const noexcept;
-bool is_directed() const noexcept;
-bool is_disk_scanned() const;
-double density() const noexcept;
-double average_degree() const noexcept;
-uint32_t degree(size_t node_id) const;
-bool has_edge(size_t src, size_t dst) const;
-std::optional<float> edge_weight(size_t src, size_t dst) const;
-std::pair<std::vector<uint32_t>, std::vector<float>> neighbors(size_t node_id) const;
-std::vector<uint64_t> degree_histogram() const;
-std::vector<std::string> node_names() const;
-std::span<const int64_t> as_indptr() const;
-std::span<const uint32_t> as_indices() const;
-std::span<const float> as_weights() const;
-ArrowCsr export_arrow_csr() const;
-
-// 增量更新、子图变换、Roaring 掩码与 GraphRAG / 时序因果
-void add_edges(std::span<const uint32_t> src, std::span<const uint32_t> dst, std::span<const float> weights = {});
-void add_temporal_edges(std::span<const uint32_t> src, std::span<const uint32_t> dst, std::span<const int64_t> ts_ms, std::span<const float> weights = {});
-void add_typed_edges(std::span<const uint32_t> src, std::span<const uint32_t> dst, std::span<const float> weights = {}, std::span<const uint16_t> edge_types = {}, std::span<const int64_t> edge_seq_ids = {});
-void set_node_types(std::span<const uint32_t> node_ids, std::span<const uint16_t> node_types);
-void remove_edges_by_id(ArrowArray* batch, const ArrowSchema* schema);
-void compact_disk(const std::string& ipc_path, const TgCancellation* cancel = nullptr);
-void remove_edges(std::span<const uint32_t> src, std::span<const uint32_t> dst);
-size_t pending_delta_edges() const;
-void compact();
-void compact_to_ipc(const std::string& ipc_path) const;
-
-Graph subgraph(std::span<const uint32_t> seeds, size_t hops = 1) const;
-Graph induced_subgraph(std::span<const uint32_t> nodes) const;
-Graph filter_edges(float min_weight) const;
-Graph filter_time_window(int64_t min_ts_ms, int64_t max_ts_ms) const;
-Graph transpose() const;
-
-Graph filter_nodes_roaring(std::span<const uint8_t> mask) const;
-Graph subgraph_roaring(std::span<const uint32_t> seeds, size_t hops, std::span<const uint8_t> mask) const;
-std::vector<uint32_t> bfs_roaring(uint32_t source, std::span<const uint8_t> mask) const;
-std::vector<float> pagerank_roaring(std::span<const uint8_t> mask, float alpha = 0.85f, uint32_t max_iters = 50, float tol_l1 = 1e-6f) const;
-std::vector<float> ppr_roaring(std::span<const uint32_t> seeds, std::span<const uint8_t> mask, float alpha = 0.85f, uint32_t max_iters = 50, float tol_l1 = 1e-6f) const;
-std::pair<std::vector<uint32_t>, double> leiden_roaring(std::span<const uint8_t> mask, float resolution = 1.0f) const;
-
-std::pair<std::string, Graph> context_subgraph_json(const std::string& opts_json) const;
-std::pair<std::string, Graph> causal_subgraph_json(const std::string& opts_json) const;
-
-// 37 个 Graph 图挖掘与统计推断算子（加 FeatureSet::implicit_ppr 共 38 个）与可编程传播
-std::vector<float> degree_centrality(bool weighted = false, TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::vector<float> eigenvector_centrality(uint32_t max_iters = 100, float tol = 1e-6f, TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::vector<float> katz_centrality(float alpha = 0.1f, float beta = 1.0f, uint32_t max_iters = 100, float tol = 1e-6f, TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::vector<float> pagerank(float alpha = 0.85f, uint32_t max_iters = 50, float tol_l1 = 1e-6f, TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::vector<float> ppr(std::span<const uint32_t> seeds, float alpha = 0.85f, uint32_t max_iters = 50, float tol_l1 = 1e-6f, TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::pair<std::vector<float>, std::vector<float>> hits(uint32_t max_iters = 100, float tol = 1e-6f, TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::vector<float> betweenness_centrality(size_t k_samples = 0, bool normalized = true, TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::vector<float> closeness_centrality(size_t k_samples = 0, bool harmonic = false, TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::vector<float> harmonic_centrality(size_t k_samples = 0, TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::vector<uint32_t> bfs(uint32_t source, TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::vector<float> sssp(uint32_t source, float delta = 0.5f, TgEngine engine = TG_ENGINE_DEFAULT) const;
-BellmanFordResult bellman_ford(uint32_t source, TgEngine engine = TG_ENGINE_DEFAULT) const;
-AStarResult astar(uint32_t source, uint32_t target, TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::vector<ShortestPath> k_shortest_paths(uint32_t source, uint32_t target, size_t k = 5, TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::vector<uint32_t> wcc(TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::vector<uint32_t> scc(TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::vector<uint32_t> toposort(TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::optional<std::vector<uint32_t>> find_cycle(std::optional<uint32_t> source = std::nullopt, TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::string explain_mst_json(TgEngine engine = TG_ENGINE_DEFAULT, const char* algorithm = nullptr) const;
-std::vector<std::tuple<uint32_t, uint32_t, float>> mst(TgEngine engine = TG_ENGINE_DEFAULT, const char* algorithm = nullptr, std::string* execution_json = nullptr) const;
-std::vector<std::tuple<uint32_t, uint32_t, float>> steiner_tree(std::span<const uint32_t> terminals, TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::vector<uint32_t> articulation_points(TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::vector<std::pair<uint32_t, uint32_t>> bridges(TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::pair<std::vector<uint32_t>, double> leiden(float resolution = 1.0f, TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::pair<std::vector<uint32_t>, double> louvain(float resolution = 1.0f, TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::vector<uint32_t> lpa(uint32_t max_iters = 30, TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::vector<uint32_t> k_core(TgEngine engine = TG_ENGINE_DEFAULT) const;
-KTrussResult k_truss(TgEngine engine = TG_ENGINE_DEFAULT) const;
-TriangleStats triangles(TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::vector<float> clustering_coefficient(TgEngine engine = TG_ENGINE_DEFAULT) const;
-MaxFlowResult max_flow(uint32_t source, uint32_t sink, TgEngine engine = TG_ENGINE_DEFAULT) const;
-MatchingResult max_weight_matching(bool max_cardinality = false, TgEngine engine = TG_ENGINE_DEFAULT) const;
-ColoringResult greedy_coloring(TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::vector<float> link_prediction(std::span<const uint32_t> src_ids, std::span<const uint32_t> dst_ids, TgLinkPredictionMetric metric = TG_LINK_PRED_ADAMIC_ADAR, TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::string ergm_fit_json(const std::string& opts_json, TgEngine engine = TG_ENGINE_DEFAULT) const;
-std::string ergm_gof_json(const std::string& opts_json, TgEngine engine = TG_ENGINE_DEFAULT) const;
-Graph ergm_simulate_json(const std::string& opts_json, TgEngine engine = TG_ENGINE_DEFAULT) const;
-Graph map_edges_kernel_json(const std::string& spec_json, const std::string& nodes_json = "") const;
-PropagateResult propagate_json(const std::string& spec_json, TgEngine engine = TG_ENGINE_DEFAULT) const;
-
-// 导出、PostgreSQL 回写与 Cosmograph WebGL HTML
-void export_graphar(const std::string& root_dir, size_t chunk_nodes = 250000) const;
-void export_ipc(const std::string& ipc_path) const;
-void export_csv(const std::string& csv_path, size_t max_edges = 1000) const;
-size_t export_pg(const std::string& dsn, const std::string& table) const;
-size_t export_node_scores_pg(const std::string& dsn, const std::string& table, std::span<const float> scores) const;
-size_t export_node_labels_pg(const std::string& dsn, const std::string& table, std::span<const uint32_t> labels) const;
-std::pair<std::vector<float>, std::vector<float>> layout_forceatlas2(uint32_t iterations = 120, std::span<const uint32_t> communities = {}) const;
-void export_html(const std::string& html_path, size_t max_nodes = 100000, size_t max_edges = 500000, std::span<const uint32_t> communities = {}, std::span<const float> node_scores = {}, std::span<const float> coords_x = {}, std::span<const float> coords_y = {}) const;
-```
-
----
-
-### 本地 CPU 分批读取弱连通分量
-
-WCC 忽略方向，分量按最小节点 ID 排序，从 0 连续编号。遍历结束后按节点顺序交付，每批至多 1,024 个标签。按需图允许将标签页换出到临时盘。
-
-`g.explain_wcc_batches_json(options)` 查看计划。`g.wcc_batches(visit, options)` 返回执行报告 JSON，回调接收 `size_t first` 和 `std::span<const uint32_t> labels`，仅可在回调范围内借用。抛出异常可停止交付。
-
-## 7.4.4 `FeatureSet`、`VectorSet` 与 `MetaStore`
-
-本地相似度构图默认保留 `directed` 有向选择。`union` 保留任一端选中的边，热点节点的度可超过 K。`mutual` 只保留双方互选的边。两种无向模式都取双向分数的较大值。跨机 Flight 仅支持有向输出。
-
-`vectors.build_cosine_knn({.top_k=4, .neighbors="mutual"})`
-
-```cpp
-// FeatureSet
-std::pair<size_t, size_t> feats.dimensions() const;
-bool feats.is_disk_scanned() const;
-Graph feats.build_jaccard(const BuildOpts& opts = {}) const;
-Graph feats.build_minhash(const BuildOpts& opts = {}) const;
-std::pair<std::vector<float>, std::vector<float>> feats.implicit_ppr(std::span<const uint32_t> seeds, float alpha = 0.85f, uint32_t max_iters = 30, float tol_l1 = 1e-6f, TgEngine engine = TG_ENGINE_DEFAULT) const;
-
-// VectorSet
-Graph vecs.build_cosine_knn(const BuildOpts& opts = {}) const;
-Graph vecs.build_cosine_knn_f16(const BuildOpts& opts = {}) const;
-
-// MetaStore (纯 Rust redb 多空间节点字典与水位线)
-auto store = tidegraph::MetaStore::open("./meta.redb");
-std::vector<uint32_t> store.intern_nodes(std::span<const std::string> keys) const;
-std::vector<uint32_t> store.intern_space_nodes(const std::string& space_id, std::span<const std::string> keys) const;
-std::vector<std::string> store.resolve_space_nodes(const std::string& space_id, std::span<const uint32_t> ids) const;
-std::optional<uint32_t> store.lookup_id(const std::string& key) const;
-std::optional<std::string> store.lookup_key(uint32_t node_id) const;
-uint32_t store.num_nodes() const;
-void store.set_watermark(const std::string& graph_name, int64_t last_seq_id, const std::string& snapshot_path = "") const;
-std::optional<std::string> store.get_watermark_json(const std::string& graph_name) const;
-```
+[头文件和接口](https://github.com/xy200303/TideGraph/tree/v0.6.0/sdks/cpp/include/tidegraph) · [CMake 选项](https://github.com/xy200303/TideGraph/blob/v0.6.0/sdks/cpp/CMakeLists.txt) · [设备选择](/cluster/gpu-acceleration)

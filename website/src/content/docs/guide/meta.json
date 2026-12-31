@@ -1,0 +1,9 @@
+{
+  "title": "迁移与排错",
+  "defaultOpen": false,
+  "collapsible": true,
+  "pages": [
+    "migration",
+    "troubleshooting"
+  ]
+}

@@ -1,28 +1,20 @@
 ---
-title: "8.2 纯文本与 AI 索引"
-description: 全站文档的纯 Markdown 导出路径与 AI 编程助手（Cursor / Claude Code / Codex / Antigravity）检索索引。
+title: "离线文档与检索索引"
+description: "选择适合浏览器、命令行和文档检索的文本格式。"
 ---
 
-为了方便开发者在命令行、IDE 或 AI 编程助手（Cursor、Claude Code、Codex、Antigravity 等）中直接查阅最新接口，官网所有中英文页面在构建时都会自动生成对应的纯文本 Markdown 文件与结构化检索分块。
+## 阅读单页
 
-## 8.2.1 全站纯文本与检索端点一览
+在文档路径后加 `.md` 即可读纯文本，例如 [快速开始](/overview/quickstart.md)。中文页面直接使用主路径，英文页面以 `/en/` 开头。
 
-| 路径 | 适用对象 | 内容说明 |
-| --- | --- | --- |
-| [`/llms.txt`](/llms.txt) | AI 助手 / 搜索引擎 | 全站 40 个中英文页面的目录索引，附带每页的 `.md` 直链与一句话摘要 |
-| [`/llms-small.txt`](/llms-small.txt) | AI 助手上下文首读 | 单文件浓缩版核心 API 速查表（体积小，最适合直接塞进系统提示词） |
-| [`/llms-full.txt`](/llms-full.txt) | 本地 RAG / 全量离线查阅 | 全站所有中英文指南、API 手册、架构设计与评测报告合并后的完整 Markdown 语料 |
-| [`/llms-chunks.json`](/llms-chunks.json) | 向量数据库切块入库 | 按二级与三级标题切分好的 JSON 段落数组（含标题、跳转 URL、语种和正文） |
-| [`/SKILL.md`](/SKILL.md) | Coding Agent Skill | 供智能体按需加载的 TideGraph 工程约定与文档入口说明 |
-| `<任意页面路径>.md` | 命令行 / 脚本 | 在任意文档 URL 末尾加上 `.md`（例如 `/operators/algorithms.md` 或 `/sdk/python.md`）即可获取该页干净的 Markdown 源文 |
+## 批量检索
 
-## 8.2.2 命令行与编辑器直接读取示例
+| 文件 | 用途 |
+|---|---|
+| [llms.txt](https://tg.xyun.dev/llms.txt) | 按主题找网页和 Markdown |
+| [llms-small.txt](https://tg.xyun.dev/llms-small.txt) | 快速查找常用入口 |
+| [llms-full.txt](https://tg.xyun.dev/llms-full.txt) | 离线阅读全文 |
+| [search.json](https://tg.xyun.dev/search.json) | 按页面和小节检索 |
+| [llms-chunks.json](https://tg.xyun.dev/llms-chunks.json) | 按块建立索引并保留出处 |
 
-```bash
-# 查看浓缩版全量动词与引擎规则速查
-curl -fsSL https://tg.xyun.dev/llms-small.txt
-
-# 直接读取 Python 完整 API 手册或技术选型章节的纯 Markdown
-curl -fsSL https://tg.xyun.dev/sdk/python.md
-curl -fsSL https://tg.xyun.dev/overview/tech-stack.md
-```
+引用评测前先核对预览提交和数据集。复制代码时请同时保留样例输入和安装条件。

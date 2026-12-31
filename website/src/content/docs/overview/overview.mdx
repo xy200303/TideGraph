@@ -1,157 +1,33 @@
 ---
-title: "1.1 系统概览"
-description: TideGraph 解决什么实际问题、什么时候该用它、六组核心函数怎么记。
+title: "认识 TideGraph"
+description: "从已有数据和实际问题出发，选择本地计算、按需读取或分布式执行。"
 ---
 
-TideGraph（汐图）是一个用 Rust 编写的高性能构图与图计算库，同时提供 **Python、Rust、Go、C++20** 四种语言接口，以及开箱即用的独立服务进程 `tidegraphd`（Docker 镜像 `xy200303/tidegraph`）。
+TideGraph（TG）是基于 Rust、支持分布式的高性能图计算引擎。导入一份交易记录，可以从某个账户沿转账方向查找收款人，也可以把整张关系网分区，计算每个账户的 PageRank。两种任务共用一个 `Graph`。
 
-它主要帮你解决两件事：
-1. **把“还没连成边的数据”算成一张图**：比如手里只有“商品—标签表”“用户—行为表”或 `pgvector` 里的文档向量，TideGraph 可以直接在内存或磁盘分块上算出每个节点最相似的 Top-K 邻居，不会先生成一张巨大的 `N × N` 相似度矩阵把内存撑爆。
-2. **在已有的图上跑算法、统计推断或查局部子图**：内置 38 种原生 CSR 图算子（重要度排名 PageRank / PPR / HITS、最短路径 BFS / SSSP / Bellman-Ford / Yen Top-K、连通与流匹配 WCC / SCC / Dinic 最大流 / Edmonds 一般图带权匹配、社区与凝聚子图 Leiden / Louvain / K-Truss、指数随机图统计推断与拟合优度检验 ERGM `ergm_fit` / `ergm_gof` / `ergm_simulate` 等），还支持大模型知识图谱防爆窗检索（`context_subgraph`）、按时间先后追踪因果链路（`causal_subgraph`）、自定义连边和消息传播规则，以及一键导出浏览器可交互的 3D/2D WebGL 星云图谱工作台。
+**TideGraph 0.6.0**　[安装 TideGraph](/overview/quickstart) · [先看分布式示例](/cluster/distributed) · [选择语言](/sdk/python)
 
-## 1.1.1 什么时候适合用 TideGraph？（直击同类产品痛点）
+## 从你手上的数据开始
 
-| 你的场景 | 同类工具最让人头疼的痛点 | TideGraph 怎么解决 |
-| --- | --- | --- |
-| **几万到几千万条边的单机图分析** | `NetworkX` 纯 Python 字典占内存极大，100 万条边就要几百 MB；`rustworkx` / C++ 图库又强迫你自己维护 `UUID <-> 0..N-1` 映射表，删一个点编号全乱 | 底层用 64 字节对齐连续数组（CSR）存图，10 万点 100 万边仅占 `8.77 MB` 内存，PageRank 只需 `11.9 ms`；同时内置 `redb` 持久化字典，gRPC 和 Flight 查询都可直接传业务字符串 ID |
-| **从标签或向量构建相似关系图** | `SciPy` / `scikit-learn` 会先算出 `N × N` 稠密大矩阵，2 万个节点直接吃掉 `3.03 GB` 中间内存 | 寄存器内边算相似度边筛选 Top-K，中间内存固定在 `1.22 MB`，2 万节点精确 Jaccard 建图只需 `85.5 ms`（快 188.9 倍） |
-| **几百 GB、内存装不下的超大图** | 传统内存图库直接 OOM 崩溃；上 `Neo4j` / `NebulaGraph` / `Spark` 又要维护重型 JVM 或多组件集群 | 用 `mode="lazy"` 按需读取磁盘分块。`tidegraphd` 还支持 `--max-resident-bytes` 内存上限，超预算冷空间自动无损落盘为 `mmap` 并支持重启自愈 |
-| **数据存在 PostgreSQL + `pgvector` 里** | 先导成临时 CSV 再读进图库既慢又占双倍磁盘；再搭一套独立图数据库又会陷入“双写同步脏数据”的泥潭；云厂商托管 RDS 还不让装 `Apache AGE` 插件 | 免装客户端驱动与数据库插件，直连标准 PG 二进制 `COPY` 流拉取千万边或 `pgvector` 向量；靠 `space.head_seq` + `MinRequiredSeq` 读水位校验实现刚写就能查到（Read-Your-Writes） |
-| **多租户微服务、Agent 与集群安全部署** | 很多向量/图服务默认绑 `0.0.0.0` 裸奔，或全系统共用一个静态 Token——只读 Agent 密钥泄露就等于全租户可删库、集群内部节点被接管；普通 2 跳检索遇到大户节点还会撑爆大模型上下文 | 未配密钥默认仅绑 `127.0.0.1` 并隔离 `--data-dir` 文件沙箱；支持 **1 个主密钥 `TIDEGRAPH_TOKEN` 在线签发/吊销按 `read`/`write`/`admin` 与 `tenant_a:*` 空间隔离的 `tg_...` 短密钥**，集群内部通信使用物理隔离的 `TIDEGRAPH_JOIN_TOKEN`；`context_subgraph` 自动压制大户噪声 |
+| 已有数据 | 想回答的问题 | 教程 |
+|---|---|---|
+| 边表、数据库查询 | 从用户 A 出发，能到达谁？ | [导入图](/storage/loading-graphs) · [PostgreSQL](/storage/postgresql) |
+| 标签、嵌入向量 | 哪些商品值得互相推荐？ | [构建相似图](/operators/construction) |
+| 带时间的事件 | 哪些关系在查询时已经发生？ | [时序子图](/dynamic/subgraph-rag) |
+| 社交网络 | 谁是关键联系人？哪些群体联系紧密？ | [中心度](/operators/algorithms) · [社区](/operators/communities) |
+| 节点分组与属性 | 同组成员是否更常连接？ | [SBM](/operators/statistics) · [ERGM](/operators/ergm) |
+| 特征和训练标签 | 怎样取一批邻居并保留节点编号？ | [PyTorch 采样](/operators/learning) |
 
-如果你需要的是高并发单条记录的 ACID 事务增删改（比如社交 App 的关注关系主库），请继续用 **PostgreSQL** 做主存储，把 TideGraph 当作它的**高速内存图计算与检索搭档**，不要把 TideGraph 当作替代关系型事务数据库的存储系统。
+## 为什么选择 TG
 
-## 1.1.2 六组函数动词：看名字就知道怎么用
+**需要反复计算。** 一份图可以连续跑路径、排名和分量查询。文件不必每次重新解析。图逐渐变大时，支持按需执行的算子可以直接访问磁盘块。
 
-TideGraph 在四种语言里保持统一的命名习惯。你不需要提前创建 `Context`，也不用手动调用 `.to_gpu()` 搬运数据。
+**需要控制执行方式。** 算法和设备都可以明确指定。自动选择只在本机进行。需要分区时显式注册集群，先用本机两个分区核对结果，再安排独立 Worker。
 
-| 函数前缀 | 一句话含义 | 常用函数 |
-| --- | --- | --- |
-| **`import_*`** | 导入图拓扑。CSV、GraphAr、IPC 可选自动、全量或按需。 | `import_csv`、`import_pg`、`import_edges`、`import_typed_edges`、`import_temporal_edges`、`import_arrow`、`import_csr`、`import_graphar`、`import_graphar_uri`、`import_ipc` |
-| **`load_*` / `encode_*`** | 加载还没连成边的“节点特征表”或“稠密向量表” | `load_features_csv(mode="auto")`、`load_features_parquet(mode="auto")`、`encode_features_slice`、`load_vectors`、`load_vectors_pg` |
-| **`build_*`** | 根据特征、向量或自定义函数，计算出每个节点的 Top-K 连边生成新 `Graph` | `build_jaccard`、`build_minhash`、`build_cosine_knn`、`build_edges`（Rust/Go/C++ 为 `build_from_kernel`） |
-| **`export_*`** | 把图或计算结果保存到文件、PostgreSQL 或交互式 HTML 网页 | `export_csv`、`export_pg`、`export_node_scores_pg`、`export_node_labels_pg`、`export_graphar`、`export_ipc`、`export_html` |
-| **`Graph` 对象方法** | 查邻居、在线增删边、抽子图、跑 38 种内置图算子（含 ERGM 推断与 GOF 检测）或自定义消息传播 | `num_nodes`、`neighbors`、`add_edges`、`subgraph`、`context_subgraph`、`causal_subgraph`、`pagerank`、`ppr`、`bfs`、`sssp`、`leiden`、`k_core`、`k_truss`、`ergm_fit`、`ergm_gof`、`ergm_simulate`、`propagate` 等 |
+**需要自己的算法。** 用[自定义规则](/programmable/programmable)决定何时连边。需要新的计算核时，参考[算子开发指南](/developers/extend)。
 
-## 1.1.3 四种语言用起来长什么样？
+## 先比较迁移成本
 
-不管你用哪种语言，核心流程都是完全一致的。下面以“加载一张边表、算 PageRank 重要度、跑 Leiden 社区划分”为例：
+如果已有 SciPy CSR，只做一次加权路径查询，可以先保留现有流程。亿边实测中 SciPy 加权距离中位耗时为 7.75 秒，TG 为 10.51 秒。同一输入上 TG 的最少跳数查询为 0.95 秒，SciPy 为 5.48 秒。两者均为单线程 CPU 的热调用。把导入和结果转换也计入你的对照。
 
-<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
-  <Tab value="Python">
-```python
-import tidegraph as tg
-
-# 1. 导入边表（字符串 ID 会自动编码成 0..N-1 的连续编号）
-g = tg.import_csv("edges.csv", src_col="from_id", dst_col="to_id", directed=False)
-
-# 2. 算每个节点的重要度得分和社区归属
-scores = g.pagerank(alpha=0.85)
-labels, modularity = g.leiden(resolution=1.0)
-
-print(f"节点数: {g.num_nodes}, 边数: {g.num_edges}, 模块度: {modularity:.4f}")
-```
-  </Tab>
-  <Tab value="Rust">
-```rust
-use std::path::Path;
-use tidegraph::{self as tg, CsvEdgeOpts};
-
-fn main() -> tg::Result<()> {
-    let opts = CsvEdgeOpts::new()
-        .with_directed(false)
-        .with_columns("from_id", "to_id", None);
-    let g = tg::import_csv_with(Path::new("edges.csv"), &opts, tg::LoadMode::Auto)?;
-
-    let pr = g.pagerank(0.85, 50, 1e-6)?;
-    let comm = g.leiden(1.0)?;
-    println!("节点数: {}, 社区数: {}, Q={:.4}", g.num_nodes(), comm.num_communities, comm.modularity);
-    Ok(())
-}
-```
-  </Tab>
-  <Tab value="Go">
-```go
-package main
-
-import (
-	"context"
-	"fmt"
-	"log"
-
-	"github.com/xy200303/TideGraph/sdks/go/tidegraph"
-)
-
-func main() {
-	ctx := context.Background()
-	// Go 支持两种方式：
-	// 方式 A（推荐后端服务，CGO_ENABLED=0）：tidegraph.Dial 连接独立 tidegraphd 容器
-	// 方式 B（进程内嵌入，-tags tidegraph_cgo）：直接调用本地动态库，如下：
-	g, err := tidegraph.ImportCSVWithOptions(ctx, "edges.csv", tidegraph.CSVEdgeOptions{
-		HasHeader: true,
-		Directed:  false,
-		SrcCol:    "from_id",
-		DstCol:    "to_id",
-	})
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer g.Close()
-
-	scores, err := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineAuto)
-	if err != nil {
-		log.Fatal(err)
-	}
-	labels, q, err := g.Leiden(ctx, 1.0, tidegraph.EngineAuto)
-	if err != nil {
-		log.Fatal(err)
-	}
-	fmt.Printf("节点数=%d, 首节点得分=%.6f, 首节点社区=%d, Q=%.4f\n", g.Nodes, scores[0], labels[0], q)
-}
-```
-  </Tab>
-  <Tab value="C++20">
-```cpp
-#include <iostream>
-#include <tidegraph/tidegraph.hpp>
-
-int main() {
-    tidegraph::CsvEdgeOpts opts{};
-    opts.directed = false;
-    opts.src_col = "from_id";
-    opts.dst_col = "to_id";
-
-    auto g = tidegraph::import_csv("edges.csv", opts);
-    auto scores = g.pagerank(0.85f);
-    auto [labels, modularity] = g.leiden(1.0f);
-
-    std::cout << "节点数: " << g.num_nodes()
-              << ", 首节点得分: " << scores[0]
-              << ", Q = " << modularity << "\n";
-    return 0;
-}
-```
-  </Tab>
-</Tabs>
-
-## 1.1.4 计算硬件（CPU / GPU / 分布式）怎么选？
-
-默认情况下你什么都不用管（即 `engine="auto"`）：
-- 图比较小，或者当前算法只适合 CPU（比如 Leiden 社区划分），它自动用多核 CPU 跑；
-- 图比较大、机器上有真实显卡且编译开启了 GPU 支持，它会自动把图缓存进显存加速，后续算子直接复用显存数据。
-
-如果你想手动控制硬件，优先级从高到低如下：
-
-`单次函数传参 engine=  >  use_engine 临时代码块  >  set_engine 全局默认  >  环境变量 TIDEGRAPH_ENGINE  >  默认 auto`
-
-**一条重要的安全承诺**：只有 `auto` 模式允许自动挑 CPU。一旦你明确写了 `engine="gpu"`、`"cuda"`、`"wgpu"` 或 `"distributed"`，只要当前机器没显卡、驱动不可用、或者该算法不支持显卡，TideGraph **一定会立刻报错**，绝不会悄悄退回 CPU 让你误以为用上了显卡加速。
-
-## 1.1.5 接下来看哪一章？
-
-- 想立刻装好跑通第一个例子：看 [快速上手](/overview/quickstart)
-- 想了解 CSV、PostgreSQL + `pgvector`、Parquet、S3 对象存储怎么读写：看 [导图、PostgreSQL 与存储格式](/storage/loading-graphs)
-- 想查 3 种特征建图、中心度/路径/流匹配、社区凝聚与 ERGM 指数随机图推断：看 [特征与向量相似构图](/operators/construction)、[中心度、最短路径与连通性](/operators/algorithms)、[社区发现与局部凝聚指标](/operators/communities) 与 [指数随机图模型（ERGM）](/operators/ergm)
-- 想用自定义函数连边或写自己的消息传播算法：看 [自定义连边、消息传播与虚拟图](/programmable/programmable)
-- 想做实时增量加减边、大模型 GraphRAG 防爆窗检索、时序因果追踪或网页可视化：看 [实时增量更新与快照归并](/dynamic/dynamic-and-rag)、[GraphRAG 防爆窗与时序因果子图](/dynamic/subgraph-rag) 与 [交互式 WebGL 图谱可视化](/dynamic/visualization)
-- 想用 Docker 部署 `tidegraphd` 给 Go / Python 后端远程调用：看 [`tidegraphd` 独立服务端部署与远程调用](/cluster/server)
-- 想深入了解底层架构与为什么这样选型：看 [项目整体架构设计](/overview/internals) 与 [核心技术选型与方案对比](/overview/tech-stack)
+[实测条件与原始数据](/evaluation/benchmarks) · [迁移指南](/guide/migration) · [六个应用案例](/cookbook/examples)

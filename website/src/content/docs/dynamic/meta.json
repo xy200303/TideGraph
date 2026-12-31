@@ -1,6 +1,6 @@
 {
-  "title": "5. 动态图谱与视觉分析",
-  "defaultOpen": true,
+  "title": "动态图与检索",
+  "defaultOpen": false,
   "collapsible": true,
   "pages": [
     "dynamic-and-rag",

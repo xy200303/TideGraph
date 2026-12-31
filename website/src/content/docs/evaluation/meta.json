@@ -1,6 +1,6 @@
 {
-  "title": "8. 实验评测与检索附录",
-  "defaultOpen": true,
+  "title": "评测与索引",
+  "defaultOpen": false,
   "collapsible": true,
   "pages": [
     "benchmarks",

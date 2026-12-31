@@ -1,93 +1,25 @@
 ---
-title: "1.4 Technology Trade-offs"
-description: Why TideGraph chose each storage format, RPC protocol, FFI boundary, CPU SIMD & graph crate, dual-track GPU runtime, bitmap filter, and WebGL renderer—and which alternatives were rejected.
+title: "Formats and trade-offs"
+description: "Choose a representation based on how data reaches a kernel and returns to the caller."
 ---
 
-Many custom graph engines eventually collapse under their own weight because they drift from *"fast graph compute kernel"* into *"reinventing half a transactional database and a proprietary RPC stack from scratch."*
+## Representations along the way
 
-TideGraph enforces a strict boundary: **wherever battle-tested open industry standards exist—ACID transactions, columnar files, embedded KV stores, HTTP/2 RPCs, and compressed bitmaps—reuse them 100%; spend custom engineering exclusively on the 10% where general-purpose libraries break down (power-law similarity pruning, 64B CSR parallel/GPU kernels, `< 1 MB` out-of-core streaming, and hub-damped GraphRAG retrieval).**
-
----
-
-## 1.4.1 Graph Storage Architecture: Why PostgreSQL 18 + Segmented 64B CSR Instead of RocksDB?
-
-We evaluated four common storage architectures for graphs requiring both live updates and high-throughput multi-hop analytics:
-
-| Storage Route | Representative Systems | Write & Transaction Strength | Multi-Hop / Full-Graph Scan Speed | TideGraph's Decision |
-| --- | --- | --- | --- | --- |
-| **1. General LSM-Tree KV**<br/>(`RocksDB` / `Pebble`) | NebulaGraph, HugeGraph | **Very High** (sequential WAL + SSTables) | **Poor** (every hop triggers random key lookups and deserialization—**10×–50× slower** than contiguous CSR, and unreadable by GPU shaders) | **Rejected for graph topology**. Switching to RocksDB would destroy TideGraph's cache-line CSR scan and SIMD/GPU advantage. |
-| **2. CoW B+ Tree `mmap` KV**<br/>(`LMDB` / pure-Rust `redb`) | HelixDB, Meilisearch dictionaries | **High** (crash-safe ACID + lock-free MVCC read transactions) | **Medium** (zero-copy page cache, but B+ tree pointer chasing still trails flat arrays on wide frontiers) | **Adopted selectively (`redb`)**. Ideal for space-scoped `UUID <-> u32` vertex dictionaries and PG sequence watermarks, not main edge lists. |
-| **3. Mutable Packed Arrays**<br/>(`PMA` / `VCSR`) | LiveGraph | **Good** (leaves intentional gaps for local shifts) | **Good** (mostly sequential scans) | **Rejected**. Wastes **30%–50%** extra RAM on empty gaps and breaks 1:1 zero-copy `mmap` compatibility with standard Arrow IPC files. |
-| **4. PostgreSQL 18 Source of Truth + 64B CSR (`Arrow IPC mmap` / `GraphAr`) + Lock-Free MVCC Micro-Deltas** | **TideGraph** | **Strong** (ACID transactions, auditing, `JSONB` attributes, and HNSW vector indexes stay in PG 18 + `pgvector`; live delta batches land in sub-millisecond `MicroDeltaSegment`s) | **Maximum** (base topology is pure 64B-aligned contiguous CSR with instant `mmap` startup and wait-free `ArcSwap` readers) | **Chosen architecture**. Zero custom WAL maintenance, zero dual-DB distributed locks, and full contiguous-array compute speed. |
-
-### Zero Proprietary `.tgdb` Disk Formats
-
-Every persistent representation TideGraph touches is an open standard:
-1. **Transactional Source of Truth → `PostgreSQL 18 + pgvector`**: Accessed via pure-Rust binary `COPY` streams—100% compatible with managed cloud RDS (AWS RDS, Alibaba RDS, Tencent Cloud) without non-standard PG C extensions (`Apache AGE`) or client `libpq`.
-2. **Hot Local Snapshots → `Apache Arrow IPC` (`memmap2`)**: 64-byte-aligned OS page-cache mapping with near-zero startup time.
-3. **Cold Archival & Lakehouse Interop → `Apache GraphAr` (Snappy `Parquet` + `object_store`)**: ~85% smaller than CSV, indexed by `chunk_id = u / chunk_nodes`, directly queryable from **DuckDB, Polars, and Spark**, and readable straight from S3 / OSS / COS.
-
----
-
-## 1.4.2 Network RPC & Cross-Language FFI Trade-offs
-
-### A. Why Co-Host `TideGraphService` gRPC + `Apache Arrow Flight` on One `tonic` Port?
-
-| Candidate Wire Architecture | Engineering Drawback | Verdict |
+| Stage | Representation | Cost |
 | --- | --- | --- |
-| **A. Custom Binary TCP Framing** | Maintaining connection pools, deadlines, TLS, HTTP/2 flow control, retries, and backward-compatible schema evolution by hand across Rust and Go quickly becomes brittle technical debt. | **Eliminated**. Zero custom TCP framing protocols. |
-| **B. Dual `ConnectRPC` + `Arrow Flight` Stacks** | In Rust, `arrow-flight` builds on `tonic + prost`, whereas `connect-rust` uses a separate Protobuf runtime (`buffa`)—forcing two conflicting Protobuf codegen toolchains into one binary. | **Rejected**. Avoids dual RPC/Protobuf frameworks. |
-| **C. Raw `Arrow Flight` Only (Stuffing All RPCs into `DoAction(bytes)`)** | Flight's `Action.body` and `Ticket` are untyped `bytes`; encoding rich space management and causal queries as opaque byte blobs sacrifices `.proto` schema validation and evolution. | **Rejected**. Control and subgraph APIs deserve strong `.proto` types. |
-| **D (Chosen): Single-Port `tonic` Co-Hosting `TideGraphService` + `FlightService`** | Because `arrow-flight` already runs on `tonic + prost`, a single `tonic::transport::Server` on port `7687` hosts strongly-typed `TideGraphService`, standard `FlightService`, and `/readyz` together. | **Adopted**. One shared `*grpc.ClientConn` in pure Go (`CGO_ENABLED=0`) handles both strongly-typed RPCs and zero-copy Arrow `RecordBatch` streams. |
+| Input and construction | Edge lists, Arrow batches | Validate IDs, direction, duplicates and attributes |
+| Traversal | Outgoing CSR and incoming indexes as needed | Sorting and transpose time and space |
+| Repeated local reads | Arrow IPC blocks, memory mapping | Revisits may cause page faults |
+| Durable storage | GraphAr partitions and Parquet columns | Decode selected columns on read |
+| In-process exchange | Arrow C Data | Keep buffers alive while borrowed |
+| Service exchange | gRPC control and Arrow Flight batches | Serialization, networking and backpressure |
 
-### B. Local FFI Boundary: Pure C99 ABI + Arrow C Data Interface + PyO3 `abi3`
+## How kernels use data
 
-- **Pure C99 ABI (`include/tidegraph.h`, 141 symbols)** instead of C++ ABI avoids name-mangling and STL ABI breakage while isolating panics via `catch_unwind`.
-- **`Apache Arrow C Data Interface` & `DLPack`** transfer CSR arrays and tensors across Rust, Python (`NumPy`, `PyArrow`, `Polars`, `PyTorch`), Go, and C++20 (`std::span`) with zero buffer copies.
-- **PyO3 `abi3-py310` + `maturin`** produces a single forward-compatible wheel per OS/architecture covering Python 3.10 through 3.14+.
+Rust kernels borrow topology from shared storage. An operator requests queues, state and results from a task workspace as needed. Coordination happens when capacity grows. Reusing a decoded block can avoid repeated decoding. A sequential scan may instead pay cache management costs with little reuse.
 
-### C. Multi-Tier Access Control & Plane Isolation: Why Structured Scoped Keys (`bitflags + globset + RustCrypto + ArcSwap`) Instead of `Casbin` or `JWT`?
+## What stays under user control
 
-For multi-tenant authorization and distributed cluster security in `tidegraphd`, we compared web-backend RBAC engines against infrastructure-native API key designs (Meilisearch, InfluxDB 3, Redis 7 ACL):
+The user selects direction, algorithm, precision, residency constraints and execution scope. Automatic dispatch selects equivalent local implementations. An unsupported explicit device request returns an error.
 
-| Candidate Auth Design | Fit for a Microsecond-Latency Graph Engine | TideGraph's Decision |
-| --- | --- | --- |
-| **1. Single Static Global Token** | Forces read-only AI agents, backend writers, and internal cluster workers to share one secret—any leak exposes every tenant and internal worker channels, and rotation requires restarting the daemon. | **Replaced** (kept optional `TIDEGRAPH_READONLY_TOKEN` solely for zero-command static read-only containers). |
-| **2. Web-Backend Policy Interpreters**<br/>(`Casbin` / `Cedar`) | Evaluates string policy ASTs on every microsecond subgraph RPC and requires external `.conf` models and async adapters—heavy overkill for `{space glob × read/write/admin}`. | **Rejected**. Keeps hot-path RPC authorization free of policy interpreter overhead. |
-| **3. Asymmetric Long Bearer Tokens**<br/>(`JWT` / `Biscuit`) | Produces 200+ char strings requiring keypair tooling, and issued tokens cannot have scopes edited or be revoked instantly server-side before expiry. | **Rejected**. Operational friction and revocation lag hurt incidents. |
-| **4. 1 Master Key + Structured Scoped Keys + Separate `Join Token`**<br/>(`bitflags` + `globset` + `sha2`/`subtle` + `ArcSwap`) | Operators configure 1 `TIDEGRAPH_TOKEN` and mint/revoke `tg_<8hex_id>_<32hex_secret>` online: `redb` stores only SHA-256 hashes, `ArcSwap` + `subtle` + `bitflags` + `globset` (`tenant_a:*`) verify calls lock-free in **`< 50 ns`**, and worker `DoExchange` is physically isolated behind `TIDEGRAPH_JOIN_TOKEN` (`tgj_...`). | **Adopted**, paired with loopback-only unauthenticated binding (`127.0.0.1`), `--data-dir` path sandboxing, cloud-metadata SSRF blocking, and `--max-resident-bytes` `mmap` hibernation. |
-
----
-
-## 1.4.3 CPU, GPU, Bitmap Filtering & Visualization Choices
-
-### A. CPU Compute & Permissive-License Hygiene (Zero `GPL` Dependencies)
-
-- **Excluding `GPL` libraries (`C igraph`, `libleidenalg`)**: Both C `igraph` and `libleidenalg` are licensed under contagious `GPL` terms that restrict embedding in commercial or `Apache-2.0 / MIT` software. Every dependency in TideGraph is strictly **`MIT` / `Apache-2.0` / `BSD`**.
-- **100% Native 64B CSR Implementation Across All 35 Operators (Zero Runtime `rustworkx-core` Delegation)**: General-purpose adjacency-list crates (`rustworkx-core`, `petgraph`) allocate `HashMap`/`HashSet` structures in hot loops and synchronize parallel Brandes through a global `RwLock`. `tg-analytics-cpu` implements all 35 operators natively over 64B-aligned CSR arrays with preallocated thread-local flat workspaces—running **1.10×–22.46× faster** than `rustworkx-core 0.18` / `petgraph 0.8` in same-process `--release` benchmarks (`k_core` **22.46×**, `steiner_tree` **8.94×**, `bellman_ford` **5.47×**, `greedy_coloring` **4.99×**, lock-free Brandes **1.33×**). `tg-core` still implements read-only `petgraph::visit` traits for zero-copy downstream Rust interop, while `rustworkx-core` serves in `[dev-dependencies]` as an independent CI ground-truth oracle.
-- **Pure-Rust runtime SIMD (`pulp` + `rayon`) without OpenBLAS**: Eliminates C/Fortran BLAS cross-compilation headaches while dispatching AVX-512, AVX2, and ARM NEON tiled dot-product micro-kernels fused with in-register Top-K heaps (**5.2× faster and 1,234× less RAM** than `scikit-learn`).
-
-### B. Dual-Track Physical GPUs (`cudarc` Dynamic PTX + `wgpu` Shaders)
-
-- **`cudarc` (`dynamic-loading`)**: Compiles with zero CUDA SDK installed on the build host and dynamically loads `nvcuda.dll` / `libcuda.so` at runtime on NVIDIA servers.
-- **`wgpu` (Vulkan / DirectX 12 / Apple Metal)**: Covers AMD, Intel, and Apple Silicon GPUs with lock-free Pull shaders, 64-thread super-hub cooperative workgroups, and strict rejection of `DeviceType::Cpu` software rasterizers (`WARP`, `llvmpipe`).
-
-### C. Attribute Filtering & WebGL Visualization
-
-- **Portable 32-bit `RoaringBitmap` (`roaring`)**: Pushes SQL/ACL filters evaluated in PostgreSQL (`pg_roaringbitmap`) straight into CSR neighbor loops as a few kilobytes of standardized bitmap bytes—no redundant SQL parser inside the graph engine.
-- **`@cosmos.gl/graph` WebGL2 Nebula Atlas HTML**: Permissively licensed (MIT / Apache-2.0) WebGL2 GPU engine rendering 240K+ nebula particles, 100K+ vertices, and 500K+ edges interactively inside a single standalone HTML file (with overview/ego/shortest-path/supergraph tabs, dark & light themes, and offline Canvas2D fallback).
-
----
-
-## 1.4.4 Complete Core Dependency & License Matrix
-
-| Subsystem | Crates Used | License | Role in TideGraph |
-| --- | --- | :---: | --- |
-| **Allocator & Concurrency** | `mimalloc`, `rayon`, `arc-swap`, `ahash` | MIT / Apache-2.0 | Global server allocator, work-stealing CPU thread pool, wait-free MVCC snapshot swapping, fast hash tables |
-| **Columnar Memory & Storage** | `arrow-*`, `parquet`, `memmap2`, `object_store` | Apache-2.0 / MIT | 64B-aligned Arrow CSR, C Data FFI, GraphAr Snappy Parquet, `mmap` IPC snapshots, S3/OSS/COS cloud readers |
-| **Fast Text & PostgreSQL Wire** | `csv`, `memchr`, `fast-float2`, `postgres` | MIT / Apache-2.0 | Zero-allocation `ByteRecord` CSV scanner, SIMD delimiter search, fast float parser, zero-`libpq` PG binary `COPY` & `pgvector` |
-| **Embedded Metadata & Bitmaps** | `redb`, `roaring` | MIT / Apache-2.0 | Pure-Rust CoW B+ tree ACID space dictionaries & watermarks, portable 32-bit `RoaringBitmap` masks |
-| **SIMD & Graph Interop** | `pulp`, `bytemuck`, `petgraph` (`visit` traits only; `rustworkx-core` in `[dev-dependencies]` only) | MIT / Apache-2.0 | Runtime AVX-512/AVX2/NEON dispatch, zero-copy slice casting, downstream `petgraph::visit` interop, and CI ground-truth parity |
-| **Dual-Track Physical GPUs** | `cudarc` (`dynamic-loading`), `wgpu`, `pollster` | MIT / Apache-2.0 | Runtime NVIDIA CUDA PTX loading and cross-vendor Vulkan / DirectX 12 / Apple Metal compute shaders |
-| **Single-Port RPC & Flight** | `tokio`, `tonic`, `prost`, `arrow-flight`, `serde_json` | MIT / Apache-2.0 | Single-port HTTP/2 `TideGraphService` gRPC, standard `Apache Arrow Flight` columnar streams, peer distributed mesh, and `/metrics` |
-| **Scoped Auth & Security** | `sha2`, `subtle`, `zeroize`, `getrandom`, `bitflags`, `globset` | MIT / Apache-2.0 / BSD-3-Clause | SHA-256 hashed `tg_<id>_<secret>` persistence, constant-time secret verification, secret zeroization, single-instruction permission bits, and compiled DFA tenant space globs |
+[Inspect a plan](/en/overview/internals) · [On-demand reads](/en/storage/out-of-core) · [Measurements](/en/evaluation/benchmarks)

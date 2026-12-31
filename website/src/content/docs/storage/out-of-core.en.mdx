@@ -1,149 +1,52 @@
 ---
-title: "2.3 Out-of-Core Streaming"
-description: On-demand access to graph and feature blocks with bounded windows.
+title: "Working with graphs larger than memory"
+description: "Use preflight, lazy loading and callbacks to control imports, residency and result delivery."
 ---
 
-Why do in-memory graph libraries crash with OOM on multi-billion-edge graphs?
+## Where memory goes
 
-Consider a graph with **100 million vertices and 5 billion directed edges**:
-- A per-vertex `f32` score vector (such as PageRank) takes only `100M × 4 B ≈ 400 MB`—easily fitting on a laptop;
-- The edge arrays (`u32` neighbor ID + `f32` weight) take `5B × 8 B = 40 GB` (`80 GB` if undirected).
+A query can hold blocks of graph data, intermediate state and output simultaneously. A disk-backed graph can still produce a large result vector. Decide whether you need to keep every value.
 
-Streaming kernels can keep vertex state in memory and read the edge arrays through two alternating buffers. Budget the index, buffers and workspace separately.
+| Workload | Start with | Measure |
+|---|---|---|
+| Repeated full scans | Try `full` | Peak during loading and warm query time |
+| Local reads on large data | Try `lazy` | Index construction and blocks read |
+| Changing inputs | `auto` and preflight | Recommendation, reasons and actual mode |
+| Aggregates only | Consume batches | Callback time and retained data |
 
----
+## Count vertices within two hops
 
-## 2.3.1 On-demand loaders
-
-CSV, GraphAr and IPC accept `mode="lazy"`. A mounted graph reports `g.is_disk_scanned == True`. Its resident memory depends on the index.
-
-| Function | Data Source | Under the Hood |
-| --- | --- | --- |
-| **`import_csv(mode="lazy")`** | CSV / TSV | The import checks memory and scratch space before building or reusing the chunk index. |
-| **`import_pg(..., mode="lazy")`** | Massive PostgreSQL edge queries | Streams read-only binary `COPY` rows directly into disk chunks without staging a giant CSV |
-| **`import_graphar(..., mode="lazy")`** | `Apache GraphAr` Parquet directories | Read the TG manifest and check sidecar metadata before loading adjacency. |
-| **`import_ipc(..., mode="lazy")`** | `Arrow IPC` graph files | Validate the complete row index, then read windows of `chunk_nodes` rows. |
-| **`load_features_csv(mode="lazy")`** | Wide item-feature CSV tables | Shards and IDF-encodes feature rows onto Arrow IPC tiles for out-of-core `build_jaccard`, `build_minhash`, and `implicit_ppr` |
-
----
-
-## 2.3.2 Full-Graph Streaming & On-Demand Local Subgraphs Across 4 Languages
-
-A mounted graph supports the following operations.
-1. **Run full-graph streaming operators**: A background reader prefetches chunk `t + 1` while CPU threads (or physical GPU shaders) compute on chunk `t` (supports `pagerank`, `ppr`, `hits`, `eigenvector_centrality`, `katz_centrality`, `degree_centrality`, `bfs`, `sssp`, `wcc`, `lpa`, `k_core`, `propagate`, and `*_roaring`).
-2. **Slice local `k`-hop subgraphs in milliseconds**: `g.subgraph(seeds, hops)`, `context_subgraph`, and `causal_subgraph` look up `chunk_id = node_id / chunk_nodes` and **read only the few disk chunks touched by the seed frontier**, returning an in-memory `Graph` ready for `leiden` or `export_html`.
-
-<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
-  <Tab value="Python">
-```python
-import tidegraph as tg
-
-huge = tg.import_graphar("./billion_edges.graphar", mode="lazy")
-print("Out-of-core mode:", huge.is_disk_scanned)
-
-# Double-buffered streaming passes with bounded memory
-pr = huge.pagerank(alpha=0.85, max_iters=30, tol_l1=1e-5)
-wcc = huge.wcc()
-
-# Reads only the disk chunks touched within 2 hops of seeds 42 and 1024
-local_sub = huge.subgraph(seeds=[42, 1024], hops=2)
-labels, q = local_sub.leiden(resolution=1.0)
-local_sub.export_html("local_ego.html", communities=labels)
-```
-  </Tab>
-  <Tab value="Rust">
-```rust
-use std::path::Path;
-use tidegraph as tg;
-
-fn main() -> tg::Result<()> {
-    let huge = tg::import_graphar(Path::new("./billion_edges.graphar"), tg::LoadMode::Lazy)?;
-    assert!(huge.is_disk_scanned());
-
-    let _pr = huge.pagerank(0.85, 30, 1e-5)?;
-    let _cores = huge.k_core()?;
-
-    let local_sub = huge.subgraph(&[42, 1024], 2)?;
-    let comm = local_sub.leiden(1.0)?;
-    println!("Local nodes={}, communities={}", local_sub.num_nodes(), comm.num_communities);
-    Ok(())
-}
-```
-  </Tab>
-  <Tab value="Go">
-```go
-ctx := context.Background()
-
-// Note: In remote CGO_ENABLED=0 mode, pass Format: "csv", Mode: "lazy" to client.MountSpace
-huge, err := tidegraph.ImportGraphAr(ctx, "./billion_edges.graphar", tidegraph.CatalogOptions{Mode: "lazy"})
-if err != nil {
-	log.Fatal(err)
-}
-defer huge.Close()
-
-pr, _ := huge.PageRank(ctx, 0.85, 30, 1e-5, tidegraph.EngineAuto)
-localSub, _ := huge.Subgraph(ctx, []uint32{42, 1024}, 2)
-defer localSub.Close()
-labels, q, _ := localSub.Leiden(ctx, 1.0, tidegraph.EngineAuto)
-fmt.Println(pr[0], len(labels), q)
-```
-  </Tab>
-  <Tab value="C++20">
-```cpp
-#include <iostream>
-#include <vector>
-#include <tidegraph/tidegraph.hpp>
-
-auto huge = tidegraph::import_graphar("./billion_edges.graphar", {.mode = "lazy"});
-auto pr = huge.pagerank(0.85f, 30, 1e-5f);
-
-std::vector<uint32_t> seeds{42, 1024};
-auto local_sub = huge.subgraph(seeds, /*hops=*/2);
-auto [labels, q] = local_sub.leiden(1.0f);
-std::cout << "Local nodes=" << local_sub.num_nodes() << ", Q=" << q << "\n";
-```
-  </Tab>
-</Tabs>
-
----
-
-## 2.3.3 Working-Memory Formula & Crash-Safe `manifest.json` Checkpoints
-
-For massive `build_jaccard`, `build_minhash`, and `build_cosine_knn` jobs:
-- **Peak heap formula**: `RAM_heap ≈ 8 × tile_nodes × top_k` bytes. With `tile_nodes = 250,000` and `top_k = 50`, the preallocated Top-K heap workspace takes `~100 MB` regardless of whether the dataset has 5 million or 100 million vertices.
-- **Atomic crash recovery**: Setting `out_dir="./sim_output.graphar"` flushes each finished tile to Parquet before atomically renaming `manifest.json.tmp` over `manifest.json`. Restarting with the same arguments skips already-completed tiles; adding `return_disk_scanned=True` returns a `< 1 MB` `DiskScanned` handle immediately upon completion.
+`preflight_import` estimates the footprint for loading and batched BFS. The callback receives the first vertex ID in the batch and a list of hop counts. Retain only a running count.
 
 ```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import tidegraph as tg
 
-huge_feats = tg.load_features_csv(
-    "50m_items.csv",
-    mode="lazy",
-    node_col="item_id",
-    features_col="tags",
-    tile_nodes=250_000,
-    cache_dir="./feat_tiles",
-)
+with TemporaryDirectory() as folder:
+    path = str(Path(folder) / "chain.csv")
+    Path(path).write_text("src,dst\n0,1\n1,2\n2,3\n", encoding="utf8")
+    info = tg.preflight_import(path, directed=True, target_op="bfs_batches")
+    print(info["recommendation"], info["peak_host_bytes"], info["reasons"])
+    g = tg.import_csv(path, directed=True, mode="lazy")
+    count = 0
 
-sim_huge = huge_feats.build_jaccard(
-    top_k=32,
-    threshold_tau=0.30,
-    tile_nodes=250_000,
-    out_dir="./sim_output.graphar",
-    return_disk_scanned=True,
-)
+    def visit(first_id, hops):
+        global count
+        count += sum(0 <= h <= 2 for h in hops)
+
+    g.bfs_batches(0, visit, engine="cpu")
+    assert count == 3
+    print(count)
+    del g
 ```
 
----
+The count includes vertices 0, 1 and 2. The source has distance zero. Set the lower bound to 1 to count only others. Appending every batch to a list recreates the full output in memory.
 
-## 2.3.4 Measured In-Memory vs Out-of-Core Overhead (`100K` Nodes / `1M` Edges)
+## When capacity runs low
 
-Measured on AMD Ryzen 7 H 255 + 48 GB DDR5, Windows x64, `rustc 1.98 --release`:
+1. Locate the stage that failed. Parsing, indexing, computation and result delivery have different peaks. Process memory also includes Python and other libraries.
+2. Check scratch space, permissions, concurrent jobs and retained results. Smaller batches reduce only the part of the job that can be batched.
+3. Check whether the algorithm accepts this layout. Resident-only implementations require sufficient memory. If changing algorithms, select one explicitly and validate again.
 
-| Operation | In-Memory (`import_graphar`) | Out-of-Core (`import_graphar(..., mode="lazy")`) | Takeaway |
-| --- | ---: | ---: | --- |
-| **Resident handle RAM** | `8.77 MB` | **`0.02 MB` (`~20 KB`)** | GraphAr sample only |
-| **Open / mount latency** | `51.54 ms` | **`0.36 ms`** | **143× faster startup** |
-| **2-hop local `subgraph`** | `3.87 ms` | **`35.94 ms`** | Reads only touched chunks; output 100% identical |
-| **Full-graph `wcc()`** | `3.47 ms` | **`66.20 ms`** | Single-pass async prefetch |
-| **Full-graph 12-iter `pagerank()`** | `11.91 ms` | **`575.76 ms`** | Out-of-core GPU runs in **`517.74 ms`** with constant RAM |
+On 10 million arcs, median warm BFS took 106.92 ms on demand and 64.90 ms in memory. Reusing a resident graph can save time on repeated scans. [Measurement details](/en/evaluation/benchmarks)

@@ -59,9 +59,10 @@ export default app.config({
         },
         githubUrl: repo,
         links: [
-          { url: base + '/overview/quickstart', text: en ? 'Documentation' : '文档指南', on: 'nav' },
-          { url: base + '/overview/internals', text: en ? 'Architecture' : '系统架构', on: 'nav' },
-          { url: base + '/sdk/python', text: en ? 'API Reference' : '接口规范', on: 'nav' },
+          { url: base + '/overview/overview', text: en ? 'Docs' : '文档', on: 'nav' },
+          { url: base + '/cookbook/examples', text: en ? 'Examples' : '使用案例', on: 'nav' },
+          { url: base + '/cluster/distributed', text: en ? 'Distributed' : '分布式', on: 'nav' },
+          { url: base + '/sdk/python', text: en ? 'API' : 'API 参考', on: 'nav' },
           { url: base + '/evaluation/benchmarks', text: en ? 'Evaluation' : '基准评测', on: 'nav' },
         ],
       }

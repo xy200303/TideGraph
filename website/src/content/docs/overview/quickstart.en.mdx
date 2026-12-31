@@ -1,328 +1,47 @@
 ---
-title: "1.2 Quickstart"
-description: Install TideGraph in 5 minutes and run your first graph import, centrality & community analysis, similarity graph build, and interactive HTML export across Python, Rust, Go, and C++20.
+title: "Quickstart"
+description: "Run a four-edge example and interpret hop counts, costs and on-demand reads."
 ---
 
-TideGraph's default builds have **zero GPU driver dependencies and require no system `libpq` or external C++ libraries**. They run out of the box on any laptop, container, or headless cloud VM.
+## Install TideGraph 0.6.0
 
-## 1.2.1 Install for Your Language
+In a Python 3.10+ virtual environment, run `python -m pip install tidegraph==0.6.0`. To build from source, use the [v0.6.0 tag](https://github.com/xy200303/TideGraph/tree/v0.6.0) and follow these steps.
 
-<Tabs items={["Python", "Rust", "Go", "C++20", "Docker Server"]} groupId="tidegraph-install" persist>
-  <Tab value="Python">
-Prebuilt `abi3` wheels for Python 3.10+ ship for Windows `x64`, Linux `x86_64/aarch64`, and macOS `arm64/x86_64` (bundling CPU SIMD, cross-vendor `wgpu`, dynamic CUDA PTX, PostgreSQL binary `COPY`, `redb` `MetaStore`, and cloud `object_store` support):
+1. Install Git, Python 3.10+, Rust 1.89+ and a system linker. Open the local 0.6.0 source tree at the repository root.
+2. Run `python -m venv .venv`. Activate it with `.venv\Scripts\Activate.ps1` in PowerShell or `source .venv/bin/activate` in Bash.
+3. Run `python -m pip install maturin` followed by `maturin develop --locked --release --manifest-path sdks/python/Cargo.toml`. The first build downloads dependencies.
 
-```bash
-pip install -U tidegraph
-```
+## Your first program
 
-Verify your installation and detected hardware backends:
+Four stations have four one-way links. Each tuple contains a source, destination and fare. Starting at 0, find the fewest legs and the cheapest fare to every station. No GPU, database or server is required.
 
-```bash
-python -c "import tidegraph as tg; print(tg.__version__, [b.name for b in tg.list_backends()])"
-```
-  </Tab>
-  <Tab value="Rust">
-Add `tidegraph` to `Cargo.toml` (pure CPU by default):
-
-```toml
-[dependencies]
-tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.5.4" }
-
-# Optional features for physical GPUs, PostgreSQL, embedded redb, S3/OSS/COS, and Arrow Flight:
-# tidegraph = { git = "https://github.com/xy200303/TideGraph", tag = "v0.5.4", features = ["gpu", "postgres", "redb", "object-store", "flight"] }
-```
-  </Tab>
-  <Tab value="Go">
-Install the Go module:
-
-```bash
-go get github.com/xy200303/TideGraph/sdks/go@v0.5.4
-```
-
-The Go SDK supports two modes:
-- **Pure-Go Remote Client (default, `CGO_ENABLED=0` static builds)**: Connect to a local or internal `tidegraphd` instance via `tidegraph.Dial` (shared single-connection `TideGraphService` gRPC + `Apache Arrow Flight`).
-- **In-Process `cgo` Mode (`-tags tidegraph_cgo`)**: Call `libtidegraph_ffi` directly inside the Go process.
-
-</Tab>
-<Tab value="C++20">
-Requires CMake 3.22+, a C++20 compiler, and a Rust toolchain (or prebuilt archives from GitHub Releases):
-
-```bash
-git clone https://github.com/xy200303/TideGraph.git
-cd TideGraph
-cmake -S sdks/cpp -B build/cpp -DCMAKE_BUILD_TYPE=Release
-cmake --build build/cpp --config Release
-ctest --test-dir build/cpp -C Release --output-on-failure
-```
-
-Link `tidegraph::tidegraph` via `find_package(tidegraph REQUIRED)` in downstream CMake projects.
-  </Tab>
-  <Tab value="Docker Server">
-Start a standalone `tidegraphd` server on port `7687` (co-hosting `TideGraphService` gRPC, `Apache Arrow Flight`, and `/readyz` on one port):
-
-```bash
-docker run -d --name tidegraph \
-  -p 127.0.0.1:7687:7687 \
-  -v tidegraph-data:/data \
-  xy200303/tidegraph:latest
-
-# Check readiness
-curl http://127.0.0.1:7687/readyz
-```
-  </Tab>
-</Tabs>
-
----
-
-## 1.2.2 Create Two Sample Files
-
-Save two small CSV files in your working directory so you can run the snippets below directly.
-
-First, an existing edge list `edges.csv`:
-
-```csv
-src,dst,weight
-alice,bob,0.9
-bob,charlie,0.8
-alice,charlie,0.7
-charlie,david,0.4
-david,eve,0.95
-```
-
-Second, a raw item-tag table `item_features.csv` (pipe-separated feature tokens per item):
-
-```csv
-node_id,features
-doc_1,graph|rust|arrow|simd
-doc_2,graph|rust|arrow
-doc_3,postgres|pgvector|arrow
-doc_4,postgres|pgvector|sql
-```
-
----
-
-## 1.2.3 Five-Minute Walkthrough Across Languages
-
-The program below performs three core workflows:
-1. Loads `edges.csv` and runs **PageRank** centrality plus **Leiden** community detection;
-2. Exports an interactive **WebGL HTML visualization** (`network.html`) colored by community and sized by PageRank score;
-3. Loads `item_features.csv` and builds a **Top-K Jaccard similarity graph** without materializing an `N × N` matrix.
-
-<Tabs items={["Python", "Rust", "Go (CGO_ENABLED=0 Remote)", "Go (cgo In-Process)", "C++20"]} groupId="tidegraph-sdk" persist>
-  <Tab value="Python">
 ```python
 import tidegraph as tg
 
-# 1. Load an existing edge table and run PageRank + Leiden
-g = tg.import_csv("edges.csv", has_header=True, directed=False)
-scores = g.pagerank(alpha=0.85)
-labels, modularity = g.leiden(resolution=1.0)
-print(f"Nodes={g.num_nodes}, Edges={g.num_edges}, Modularity={modularity:.4f}")
+print(tg.__file__)
+g = tg.import_edges([
+    (0, 1, 1.0), (1, 2, 1.0),
+    (0, 2, 8.0), (2, 3, 1.0),
+], directed=True)
 
-# Inspect neighbors of vertex 0
-nbrs, weights = g.neighbors(0)
-print("Neighbors of vertex 0:", nbrs, "weights:", weights)
-
-# 2. Export a standalone interactive WebGL HTML view
-html_path = g.export_html(
-    "network.html",
-    title="Social Communities",
-    communities=labels,
-    node_scores=scores,
-)
-print("Saved interactive HTML:", html_path)
-
-# 3. Build a Top-K similarity graph directly from raw item tags
-features = tg.load_features_csv("item_features.csv", item_sep="|", weighted_idf=True)
-sim_graph = features.build_jaccard(top_k=5, threshold_tau=0.20)
-print(f"Constructed {sim_graph.num_edges} similarity edges")
+hops = g.bfs(0, engine="cpu")
+cost = g.sssp(0, engine="cpu")
+print(hops, cost)
+assert hops == [0, 1, 1, 2]
+assert cost == [0.0, 1.0, 2.0, 3.0]
 ```
-  </Tab>
-  <Tab value="Rust">
-```rust
-use std::path::Path;
-use tidegraph::{self as tg, BuildOpts, VizOpts};
 
-fn main() -> tg::Result<()> {
-    // 1. Import edge CSV and run PageRank + Leiden
-    let g = tg::import_csv(Path::new("edges.csv"), true, b',', false)?;
-    let pr = g.pagerank(0.85, 50, 1e-6)?;
-    let comm = g.leiden(1.0)?;
-    println!(
-        "Nodes={}, Edges={}, Communities={}, Q={:.4}",
-        g.num_nodes(),
-        g.num_edges(),
-        comm.num_communities,
-        comm.modularity
-    );
+| Destination | Fewest legs | Lowest fare | Reason |
+|---|---:|---:|---|
+| 0 | 0 | 0 | Already there |
+| 1 | 1 | 1 | Direct link |
+| 2 | 1 | 2 | Direct costs 8. Via 1 costs 2 |
+| 3 | 2 | 3 | Pay 1 more after 2 |
 
-    // 2. Export standalone WebGL HTML
-    let viz = VizOpts::new()
-        .with_title("Social Communities")
-        .with_communities(&comm.labels)
-        .with_node_scores(&pr.scores);
-    g.export_html_with(Path::new("network.html"), &viz)?;
+`hops[2]` gives the distance to vertex 2. Array positions are vertex IDs. To recover an itinerary you also need the path itself.
 
-    // 3. Build a Top-K Jaccard similarity graph from item features
-    let features = tg::load_features_csv(Path::new("item_features.csv"), &tg::FeatureLoadOpts::default())?;
-    let sim_graph = features.build_jaccard(&BuildOpts::new(5, 0.20))?;
-    println!("Constructed {} similarity edges", sim_graph.num_edges());
-    Ok(())
-}
-```
-  </Tab>
-  <Tab value="Go (CGO_ENABLED=0 Remote)">
-With `tidegraphd` listening on `127.0.0.1:7687`, run from any pure-Go (`CGO_ENABLED=0`) service:
+## Next steps
 
-```go
-package main
-
-import (
-	"context"
-	"fmt"
-	"log"
-
-	"github.com/xy200303/TideGraph/sdks/go/tidegraph"
-)
-
-func main() {
-	ctx := context.Background()
-	client, err := tidegraph.Dial(tidegraph.ClientConfig{
-		Addr: "127.0.0.1:7687",
-	})
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer client.Close()
-
-	// 1. Mount a multi-tenant graph space with string node keys
-	_, err = client.MountSpace(ctx, tidegraph.MountSpaceRequest{
-		SpaceID:  "demo:social",
-		Format:   "edges",
-		Directed: false,
-		NodeKeys: []string{"alice", "bob", "charlie", "david", "eve"},
-		InlineEdges: []tidegraph.DeltaEdge{
-			{SrcKey: "alice", DstKey: "bob", Weight: 0.9},
-			{SrcKey: "bob", DstKey: "charlie", Weight: 0.8},
-			{SrcKey: "alice", DstKey: "charlie", Weight: 0.7},
-			{SrcKey: "charlie", DstKey: "david", Weight: 0.4},
-			{SrcKey: "david", DstKey: "eve", Weight: 0.95},
-		},
-	})
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	// 2. Stream PageRank scores over Apache Arrow Flight
-	scores, err := client.PageRank(ctx, "demo:social", tidegraph.FlightPageRankOptions{
-		Alpha: 0.85,
-		TopK:  5,
-	})
-	if err != nil {
-		log.Fatal(err)
-	}
-	fmt.Printf("Top PageRank scores: %+v\n", scores)
-
-	// 3. Extract a bounded GraphRAG context subgraph around "alice"
-	sub, err := client.QueryContextSubgraph(ctx, tidegraph.ContextSubgraphRequest{
-		SpaceID:  "demo:social",
-		Anchors:  []tidegraph.ContextAnchor{{NodeKey: "alice", Weight: 1.0}},
-		MaxNodes: 10,
-		MaxHops:  2,
-	})
-	if err != nil {
-		log.Fatal(err)
-	}
-	fmt.Printf("Context subgraph: %d nodes, %d edges\n", len(sub.Nodes), len(sub.Edges))
-}
-```
-  </Tab>
-  <Tab value="Go (cgo In-Process)">
-```go
-package main
-
-import (
-	"context"
-	"fmt"
-	"log"
-
-	"github.com/xy200303/TideGraph/sdks/go/tidegraph"
-)
-
-func main() {
-	ctx := context.Background()
-	g, err := tidegraph.ImportCSV(ctx, "edges.csv", true, ',', false)
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer g.Close()
-
-	scores, err := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineAuto)
-	if err != nil {
-		log.Fatal(err)
-	}
-	labels, q, err := g.Leiden(ctx, 1.0, tidegraph.EngineAuto)
-	if err != nil {
-		log.Fatal(err)
-	}
-	_ = g.ExportHTML(ctx, "network.html", tidegraph.HTMLExportOptions{
-		Communities: labels,
-		NodeScores:  scores,
-	})
-
-	feats, err := tidegraph.LoadFeaturesCSV(ctx, "item_features.csv", tidegraph.FeatureLoadOptions{HasHeader: true, WeightedIDF: true})
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer feats.Close()
-
-	sim, err := feats.BuildJaccard(ctx, tidegraph.BuildOptions{TopK: 5, Threshold: 0.20})
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer sim.Close()
-	fmt.Printf("Q=%.4f, similarity edges=%d\n", q, sim.Edges)
-}
-```
-  </Tab>
-  <Tab value="C++20">
-```cpp
-#include <iostream>
-#include <tidegraph/tidegraph.hpp>
-
-int main() {
-    // 1. Import edge CSV and run PageRank + Leiden
-    auto g = tidegraph::import_csv("edges.csv", /*has_header=*/true, ',', /*directed=*/false);
-    auto scores = g.pagerank(0.85f);
-    auto [labels, modularity] = g.leiden(1.0f);
-    std::cout << "Nodes=" << g.num_nodes() << ", Q=" << modularity << "\n";
-
-    // 2. Export standalone WebGL HTML
-    g.export_html("network.html", 100000, 500000, labels, scores);
-
-    // 3. Build a Top-K Jaccard similarity graph from item features
-    auto features = tidegraph::load_features_csv("item_features.csv");
-    auto sim = features.build_jaccard(/*top_k=*/5, /*threshold_tau=*/0.20f);
-    std::cout << "Constructed similarity edges=" << sim.num_edges() << "\n";
-    return 0;
-}
-```
-  </Tab>
-</Tabs>
-
----
-
-## 1.2.4 Three Common Beginner Questions
-
-1. **Do I need to map UUIDs or string names to `0..N-1` integers myself first?**
-   No. `import_csv`, `import_pg`, and `import_arrow` automatically assign contiguous `0..N-1` integer IDs and remember the original names. Call `g.node_names()` anytime to map IDs back to names; `export_csv` and `export_*_pg` also restore original external IDs automatically.
-2. **Why is `g.num_edges` twice my CSV row count on an undirected graph?**
-   When `directed=False`, each undirected edge `a — b` is stored symmetrically as `a -> b` and `b -> a` in CSR so neighbor scans stay contiguous and branch-free. `num_edges` reports the number of directed CSR slots.
-3. **How do I run the full test and benchmark suite from a source checkout?**
-   ```bash
-   # Run unit tests, cross-backend parity tests, and C-ABI smoke tests
-   cargo test --workspace --locked
-
-   # Run the cross-engine performance & memory benchmark suite
-   cargo run --manifest-path benchmarks/Cargo.toml --release --locked --example competitor_bench
-   ```
+- [Switch to CSV](/en/storage/loading-graphs) and verify columns, direction and weights against these results.
+- [Run two local workers](/en/cluster/distributed) and compare PageRank scores.
+- Choose [Python](/en/sdk/python), [Rust](/en/sdk/rust), [Go](/en/sdk/go), [C++20](/en/sdk/cpp) or the [C ABI](/en/sdk/c-abi). See [troubleshooting](/en/guide/troubleshooting) if a step fails.

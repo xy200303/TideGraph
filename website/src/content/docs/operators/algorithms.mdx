@@ -1,160 +1,79 @@
 ---
-title: "3.2 中心度与路径搜索"
-description: Graph 句柄的基础拓扑属性、二分查边、局部子图切片，以及 10 种中心度/随机游走算子和 8 种最短路、负权环检测、Top-K 无环路径、Dinic 最大流/最小割与 Steiner 树算子的参数规范与四语言示例。
+title: "应该选哪个图算法？"
+description: "从实际问题选择遍历、距离、排名或生成森林，并检查结果的含义。"
 ---
 
-拿到 `Graph` 对象（无论是内存态还是 `< 1 MB` 磁盘扫描态）后，无需转换格式即可直接执行拓扑查询、节点重要度排名与最短路径搜索。连通分量、社区聚类与着色算子见 [3.3 连通性与社区发现](/operators/communities)，指数随机图统计推断见 [3.4 指数随机图模型（ERGM）](/operators/ergm)。
+## 按问题选择
 
-> [!NOTE]
-> **全仓算子六档精度分类契约（`AnalyticsOp::precision()` / `KernelOp::precision()`）**
-> 为防止把 NP-hard 问题的近似或启发式算法误当作 100% 组合精确解，TideGraph 在代码类型系统与文档表格中对全部 37 个图分析算子及 4 个构图核逐一标注精度等级：**精确解（Exact）**、**数值迭代收敛（Convergent，受 `tol` 与 `max_iters` 控制）**、**默认精确·可选采样近似（Exact / Sampled）**、**有界比近似解（Bounded Approx）**、**启发式解（Heuristic）** 与 **统计似然/MCMC 估计解（Statistical）**。
+| 我想知道 | 调用 | 注意事项 |
+|---|---|---|
+| 两点最少相隔几步 | `bfs` | 每条边算一步，忽略权重 |
+| 单源到各点的最低代价 | `sssp` | 用非负代价。含负权先考虑 `bellman_ford` |
+| 哪些节点被重要节点引用 | `pagerank` | 确认引用方向，检查总分 |
+| 围绕少数种子的相关性 | `ppr` | 记录种子和阻尼参数 |
+| 哪些节点常在最短路径上 | `betweenness_centrality` | 全量计算成本较高，采样时记录样本数 |
+| 最低代价连接全部可连通节点 | `mst` | 使用无向图，不连通时得到森林 |
 
-## 3.2.1 基础拓扑查询与子图切片
+## 读懂 PageRank
 
-| 方法 | 返回结果与用途 | 时间复杂度 |
-| --- | --- | --- |
-| `num_nodes` / `num_edges` / `is_directed` / `is_empty` / `is_disk_scanned` | 节点总数、边槽位数、是否有向图、是否空图、是否为核外磁盘扫描态 | `O(1)` |
-| `density` / `average_degree` / `max_degree` | 图稠密度、平均度数、最大单点度数 | `O(1)` |
-| `degree(u)` / `out_degree(u)` / `in_degree(u)` / `weighted_degree(u)` | 节点 `u` 的出度、入度（首次调用自动懒构建反向 CSC 索引）与出边权重总和 | `O(1)` |
-| `degrees()` / `degree_histogram()` | 全图所有节点度数数组，以及度为 `0, 1, 2, ...` 的节点频次直方图 | `O(N)` |
-| `neighbors(u)` | 返回节点 `u` 的 `(升序邻居 ID 数组, 对应边权数组)` | `O(d_u)` |
-| `has_edge(u, v)` / `edge_weight(u, v)` | 二分查找边 `u -> v` 是否存在，或读取其权重（不存在返回 `None` / `nullopt`） | `O(log d_u)` |
-| `subgraph(seeds, hops)` | 从种子点向外扩展 `hops` 跳切出局部子图（核外大图仅读取命中的分块） | 与局部子图成正比 |
-| `induced_subgraph(nodes)` | 仅保留指定节点子集及它们内部互相连接的所有边 | `O(|S| + |E_S|)` |
-| `filter_edges(min_weight)` | 剔除权重低于 `min_weight` 的弱连接边，返回紧缩后的新 `Graph` | `O(N + |E|)` |
-| `to_undirected()` / `transpose()` | 对称化为无向图，或将所有有向边方向翻转（`u -> v` 变为 `v -> u`） | `O(N + |E|)` |
+把边看成链接。节点 2 获得来自 1 的链接，又把流量分给 0 和 3。节点 3 没有出边。
 
----
-
-## 3.2.2 十种中心度与随机游走算子
-
-| 方法名 | 精度属性 | 适用场景与直观含义 | 主要参数（Python 默认值） | 支持后端 |
-| --- | --- | --- | --- | --- |
-| **`degree_centrality`** | **精确解** | 直接连接广度：归一化邻居数量或加权总度数 | `weighted=False` | CPU、GPU、核外、分布式 |
-| **`pagerank`** | **数值迭代收敛** | 全局权威排名：不动点幂迭代直至 L1 残差 `<= tol_l1` | `alpha=0.85, max_iters=50, tol_l1=1e-6` | CPU、GPU、核外、分布式 |
-| **`ppr`** | **数值迭代收敛** | 个性化相关性（Personalized PageRank）：从 `seeds` 偏置游走定位局部高相关邻域 | `seeds, alpha=0.85, max_iters=50, tol_l1=1e-6` | CPU、GPU、核外、分布式 |
-| **`FeatureSet.implicit_ppr`** | **数值迭代收敛** | 免建边二部图游走：在“节点—特征”表上交替推流，同时输出节点与特征得分 | `seeds, alpha=0.85, max_iters=30, tol_l1=1e-6` | CPU、核外、分布式 |
-| **`hits`** | **数值迭代收敛** | 枢纽与权威分解（Hub & Authority）：幂迭代直至残差 `<= tol` | `max_iters=100, tol=1e-6` | CPU、GPU、核外、分布式 |
-| **`eigenvector_centrality`** | **数值迭代收敛** | 圈层谱影响力：邻接矩阵主特征向量幂迭代 | `max_iters=100, tol=1e-6` | CPU、GPU、核外、分布式 |
-| **`katz_centrality`** | **数值迭代收敛** | 带基线衰减路径影响力：赋予每个节点基础权重 `beta`，避免 DAG 源点特征向量塌缩为零 | `alpha=0.1, beta=1.0, max_iters=100, tol=1e-6` | CPU、GPU、核外、分布式 |
-| **`betweenness_centrality`** | **默认精确 / `k_samples` 采样近似** | 最短路咽喉要道：`k_samples=None` 为精确 Brandes；`k_samples=K` 为 `K` 枢轴无偏采样近似（误差 `O(1 / sqrt(K))`） | `k_samples=None, normalized=True` | CPU（精确 + 采样）、Flight |
-| **`closeness_centrality`** | **默认精确 / `k_samples` 采样近似** | 全网平均可达快慢（含 Wasserman-Faust 修正）：`k_samples=None` 精确全源；`k_samples=K` 枢轴采样近似 | `k_samples=None` | CPU（精确 + 采样） |
-| **`harmonic_centrality`** | **默认精确 / `k_samples` 采样近似** | 非连通图安全接近度（对 `1 / d(u, v)` 求和）：`k_samples=None` 精确全源；`k_samples=K` 枢轴采样近似 | `k_samples=None` | CPU（精确 + 采样） |
-
----
-
-## 3.2.3 最短路径、网络流与生成树算子
-
-| 方法名 | 精度属性 | 适用场景与直观含义 | 主要参数 | 支持后端 |
-| --- | --- | --- | --- | --- |
-| **`bfs`** | **精确解** | 单源最少跳数（Beamer 方向优化 Push/Pull 双模式切换）：不可达节点返回哨兵值 `0xFFFFFFFF` | `source` | CPU、GPU、核外、分布式 |
-| **`sssp`** | **精确解** | 单源非负带权最短路（并行 $\Delta$-Stepping 分桶松弛至不动点）：不可达节点返回 `+inf` | `source, delta=0.5` | CPU、GPU、核外、分布式 |
-| **`bellman_ford`** | **精确解** | 单源负权最短路与源点可达负权环检测（活跃位图前沿队列 + 核外分块流） | `source` | CPU、核外、Flight |
-| **`astar`** | **精确解** | 点对点最短路径还原（零启发函数或可采纳下界启发函数下保证全局最短路） | `source, target` | CPU |
-| **`k_shortest_paths`** | **精确解** | Top-K 无环简单最短路（反向 Dijkstra 一致下界引导的 Yen 算法，精确按代价升序输出前 `k` 条简单路径） | `source, target, k=5` | CPU、Flight |
-| **`max_flow`** | **精确解** | 最大流与最小割（非递归 Dinic 阻塞流 + 最大流最小割定理对偶划分） | `source, sink` | CPU、Flight |
-| **`mst`** | **精确解** | 最小生成树 / 森林（Kruskal / Borůvka 全局最小边权生成森林） | — | CPU |
-| **`steiner_tree`** | **`2(1 - 1/\|L\|)` 有界近似解** | 关键终端连接树（一般图 Steiner 树为 **NP-hard**；采用 Kou-Markowsky-Berman 度量闭包算法，保证总边权不超过全局最优解的 `2(1 - 1/\|L\|)` 倍） | `terminals` | CPU、Flight |
-
----
-
-## 3.2.4 四语言中心度与路径搜索示例
-
-<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
-<Tab value="Python">
 ```python
 import tidegraph as tg
 
-g = tg.import_edges(
-    [
-        (0, 1, 1.0), (1, 2, 1.0), (0, 2, 1.0),
-        (2, 3, 0.5),
-        (3, 4, 1.0), (4, 5, 1.0), (3, 5, 1.0),
-    ],
-    directed=False,
-    num_nodes=6,
-)
-
-# 1. 全局权威度、个性化扩散与咽喉桥梁识别
-pr = g.pagerank(alpha=0.85)
-ppr_from_0 = g.ppr(seeds=[0], alpha=0.85)
-betw = g.betweenness_centrality()  # 桥接端点 2 和 3 的介数最高
-
-# 2. 最少跳数、带权单源距离、Top-K 备选无环路径、最大流最小割与 Steiner 树
-hops = g.bfs(source=0)
-dists = g.sssp(source=0, delta=0.5)
-bf = g.bellman_ford(source=0)
-top3_routes = g.k_shortest_paths(source=0, target=5, k=3)
-flow = g.max_flow(source=0, sink=5)     # flow.max_flow == 0.5, flow.source_partition == [True, True, True, False, False, False]
-st_edges = g.steiner_tree([0, 4, 5])
-print(f"节点 2 介数={betw[2]:.4f}, Top-3 路径={top3_routes}, 最大流={flow.max_flow}, Steiner 边={len(st_edges)}")
+g = tg.import_edges([(0,1,1.), (1,2,1.), (2,0,1.), (2,3,1.)], directed=True)
+scores = g.pagerank(alpha=0.85, max_iters=50, tol_l1=1e-6, engine="cpu")
+top = max(range(g.num_nodes), key=scores.__getitem__)
+assert top == 2 and abs(sum(scores) - 1) < 1e-5
+print(top, round(scores[top], 3))
 ```
-</Tab>
-<Tab value="Rust">
-```rust
-use tidegraph as tg;
 
-fn main() -> tg::Result<()> {
-    let edges = [
-        (0, 1, 1.0), (1, 2, 1.0), (0, 2, 1.0),
-        (2, 3, 0.5),
-        (3, 4, 1.0), (4, 5, 1.0), (3, 5, 1.0),
-    ];
-    let g = tg::import_edges(Some(6), &edges, false)?;
+结果 `2 0.308` 表示节点 2 的稳态分数约为 0.308。`alpha` 控制继续沿边走的概率。`max_iters` 限制轮数，`tol_l1` 用相邻轮分数变化量判断是否可以结束。比较两张图时固定方向、阻尼和终止条件。
 
-    let _pr = g.pagerank(0.85, 50, 1e-6)?;
-    let _ppr = g.ppr(&[0], 0.85, 50, 1e-6)?;
-    let betw = g.betweenness_centrality(None, true)?;
-    let _hops = g.bfs(0)?;
-    let _dists = g.sssp(0, 0.5)?;
-    let route = g.astar(0, 5)?;
-    let backbone = g.mst()?;
+## 核对路径与连通性
 
-    println!("betw[2]={:.4}, route={:?}, mst_edges={}", betw[2], route, backbone.len());
-    Ok(())
-}
-```
-</Tab>
-<Tab value="Go">
-```go
-ctx := context.Background()
-g, err := tidegraph.ImportEdges(ctx, []tidegraph.Edge{
-	{Src: 0, Dst: 1, Weight: 1.0}, {Src: 1, Dst: 2, Weight: 1.0}, {Src: 0, Dst: 2, Weight: 1.0},
-	{Src: 2, Dst: 3, Weight: 0.5},
-	{Src: 3, Dst: 4, Weight: 1.0}, {Src: 4, Dst: 5, Weight: 1.0}, {Src: 3, Dst: 5, Weight: 1.0},
-}, false, 6)
-if err != nil {
-	log.Fatal(err)
-}
-defer g.Close()
+[四站路线](/overview/quickstart)展示直达和最低代价为何不同。若只需知道能否互相到达，可先看[强连通分量](/operators/communities)。需要总连接成本时，用[执行计划示例](/overview/internals)核对生成森林。
 
-pr, _ := g.PageRank(ctx, 0.85, 50, 1e-6, tidegraph.EngineAuto)
-ppr, _ := g.PPR(ctx, []uint32{0}, 0.85, 50, 1e-6, tidegraph.EngineAuto)
-hops, _ := g.BFS(ctx, 0, tidegraph.EngineAuto)
-dists, _ := g.SSSP(ctx, 0, 0.5, tidegraph.EngineAuto)
-path, cost, found, _ := g.AStar(ctx, 0, 5, tidegraph.EngineAuto)
-fmt.Printf("PR[2]=%.4f PPR[0]=%.4f hops[5]=%d dist[5]=%.2f found=%v cost=%.2f path=%v\n",
-	pr[2], ppr[0], hops[5], dists[5], found, cost, path)
-```
-</Tab>
-<Tab value="C++20">
-```cpp
-#include <iostream>
-#include <vector>
-#include <tidegraph/tidegraph.hpp>
+## 核对图结构
 
-std::vector<uint32_t> src{0, 1, 0, 2, 3, 4, 3};
-std::vector<uint32_t> dst{1, 2, 2, 3, 4, 5, 5};
-std::vector<float> wt{1.0f, 1.0f, 1.0f, 0.5f, 1.0f, 1.0f, 1.0f};
-auto g = tidegraph::import_edges(src, dst, wt, /*directed=*/false, /*num_nodes_hint=*/6);
+无向边 0–1 会出现在两个端点的邻居列表中，自环只出现一次。用 `logical_num_edges` 统计关系数，用 `num_edges` 估算邻接项数。
 
-auto pr = g.pagerank(0.85f);
-std::vector<uint32_t> seeds{0};
-auto ppr = g.ppr(seeds, 0.85f);
-auto hops = g.bfs(0);
-auto dists = g.sssp(0, 0.5f);
-auto route = g.astar(0, 5);
-std::cout << "PR[2]=" << pr[2] << ", hops[5]=" << hops[5] << ", cost=" << route.distance << "\n";
-```
-</Tab>
-</Tabs>
+| 想核对什么 | 方法 | 注意事项 |
+|---|---|---|
+| 点边总数 | `num_nodes`、`logical_num_edges`、`num_self_loops` | 输入中保留孤立节点 |
+| 边的方向 | `neighbors`、`out_degree`、`in_degree` | 查看入边可能需要额外索引 |
+| 两点是否直接相连 | `has_edge`、`edge_weight` | 区分零权重和无边 |
+| 筛选保留的节点 | `subgraph`、`induced_subgraph` | 前者指定跳数，后者指定节点列表 |
+| 改变边方向 | `transpose`、`to_undirected` | 反转方向和忽略方向会回答不同的问题 |
+
+## 十种中心度与随机游走算子
+
+| 方法名 | 精度属性 | 适用场景与直观含义 | 主要参数（Python 默认值） |
+| --- | --- | --- | --- |
+| **`degree_centrality`** | **精确解** | 直接连接广度：归一化邻居数量或加权总度数 | `weighted=False` |
+| **`pagerank`** | **数值迭代** | 全局权威排名：不动点幂迭代直至 L1 残差 `<= tol_l1` | `alpha=0.85, max_iters=50, tol_l1=1e-6` |
+| **`ppr`** | **数值迭代** | 个性化相关性（Personalized PageRank）：从 `seeds` 偏置游走定位局部高相关邻域 | `seeds, alpha=0.85, max_iters=50, tol_l1=1e-6` |
+| **`FeatureSet.implicit_ppr`** | **数值迭代** | 免建边二部图游走：在“节点—特征”表上交替推流，同时输出节点与特征得分 | `seeds, alpha=0.85, max_iters=30, tol_l1=1e-6` |
+| **`hits`** | **数值迭代** | 枢纽与权威分解（Hub & Authority）：幂迭代直至残差 `<= tol` | `max_iters=100, tol=1e-6` |
+| **`eigenvector_centrality`** | **数值迭代** | 圈层谱影响力：邻接矩阵主特征向量幂迭代 | `max_iters=100, tol=1e-6` |
+| **`katz_centrality`** | **数值迭代** | 带基线衰减路径影响力：赋予每个节点基础权重 `beta`，避免 DAG 源点特征向量塌缩为零 | `alpha=0.1, beta=1.0, max_iters=100, tol=1e-6` |
+| **`betweenness_centrality`** | **默认精确 / `k_samples` 采样近似** | 最短路咽喉要道：`k_samples=None` 为精确 Brandes；`k_samples=K` 为 选取 `K` 个枢轴估计中心度 | `k_samples=None, normalized=True` |
+| **`closeness_centrality`** | **默认精确 / `k_samples` 采样近似** | 全网平均可达快慢（含 Wasserman-Faust 修正）：`k_samples=None` 精确全源；`k_samples=K` 枢轴采样近似 | `k_samples=None` |
+| **`harmonic_centrality`** | **默认精确 / `k_samples` 采样近似** | 非连通图安全接近度（对 `1 / d(u, v)` 求和）：`k_samples=None` 精确全源；`k_samples=K` 枢轴采样近似 | `k_samples=None` |
+
+---
+
+## 最短路径、网络流与生成树算子
+
+| 方法名 | 精度属性 | 适用场景与直观含义 | 主要参数 |
+| --- | --- | --- | --- |
+| **`bfs`** | **精确解** | 单源最少跳数（Beamer 方向优化 Push/Pull 双模式切换）：不可达节点返回哨兵值 `0xFFFFFFFF` | `source` |
+| **`sssp`** | **精确解** | 单源非负带权最短路（并行 $\Delta$-Stepping 分桶松弛至不动点）：不可达节点返回 `+inf` | `source, delta=0.5` |
+| **`bellman_ford`** | **精确解** | 单源负权最短路与源点可达负权环检测（活跃位图前沿队列 + 核外分块流） | `source` |
+| **`astar`** | **精确解** | 点对点最短路径还原（零启发函数或可采纳下界启发函数下保证全局最短路） | `source, target` |
+| **`k_shortest_paths`** | **精确解** | Top-K 无环简单最短路（反向 Dijkstra 一致下界引导的 Yen 算法，精确按代价升序输出前 `k` 条简单路径） | `source, target, k=5` |
+| **`max_flow`** | **精确解** | 最大流与最小割（非递归 Dinic 阻塞流 + 最大流最小割定理对偶划分） | `source, sink` |
+| **`mst`** | **精确解** | 最小生成森林 | `algorithm` |
+| **`steiner_tree`** | **`2(1 - 1/\|L\|)` 有界近似解** | 关键终端连接树（一般图 Steiner 树为 **NP-hard**；采用 Kou-Markowsky-Berman 度量闭包算法，保证总边权不超过全局最优解的 `2(1 - 1/\|L\|)` 倍） | `terminals` |
+
+[查询后端能力](/cluster/gpu-acceleration) · [Python 接口速查](/sdk/python-reference)

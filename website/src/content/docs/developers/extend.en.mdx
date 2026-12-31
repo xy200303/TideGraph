@@ -1,0 +1,28 @@
+---
+title: "Extend operators in Rust"
+description: "Use an existing traversal kernel to locate the contracts, implementation and tests."
+---
+
+## Choose the extension point
+
+| Need | Starting point |
+|---|---|
+| Change pair scoring or filtering | [Edge rules](/en/programmable/programmable) |
+| Define messages and state updates | [Propagation rules](/en/programmable/propagation) |
+| Implement an existing algorithm with the same inputs and outputs | Register a Rust kernel with a matching signature |
+| Change the meaning of a result | Define public parameters, errors and outputs before writing the kernel |
+
+## Trace a shortest-path implementation
+
+1. Read the [traversal registrations](https://github.com/xy200303/TideGraph/blob/v0.6.0/crates/analytics-cpu/src/traversal/registration.rs). `DIJKSTRA` binds `Entry::Dijkstra` and `DISK_DIJKSTRA` binds `Entry::DiskDijkstra`. They access neighborhoods differently.
+2. Express support through types and access patterns. Split implementations when data access or computation differs. Preserve the requested algorithm and device. Return a typed error for unsupported placement.
+3. Borrow slices in hot loops. Request queues and results through the workspace as they grow. Storage protects borrows and pages data. SDKs handle conversion and lifetimes.
+4. Document partitioning, messages and bytes per round, reductions and failure behavior for distributed implementations. Keep a local reference for comparison.
+
+## Before submitting
+
+- Test empty graphs, isolates, loops and both directions, then check parity on a graph with a high-degree hub.
+- Record construction, warm calls, conversion and peak memory separately. Check batching, low budgets and mid-run failures on lazy graphs.
+- Run `python scripts/check_architecture.py`, `python scripts/check_abi.py` and the relevant Cargo tests. Keep benchmarking tools in the separate benchmark project.
+
+[Engineering rules](https://github.com/xy200303/TideGraph/blob/v0.6.0/AGENTS.md) · [Benchmark guide](https://github.com/xy200303/TideGraph/blob/v0.6.0/docs/benchmarks/算子开发者评测指南.md) · [Read an execution plan](/en/overview/internals)

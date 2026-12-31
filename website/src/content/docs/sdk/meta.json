@@ -1,9 +1,10 @@
 {
-  "title": "7. 多语言 SDK 与 ABI 规范",
-  "defaultOpen": true,
+  "title": "接口参考",
+  "defaultOpen": false,
   "collapsible": true,
   "pages": [
     "python",
+    "python-reference",
     "rust",
     "go",
     "cpp",

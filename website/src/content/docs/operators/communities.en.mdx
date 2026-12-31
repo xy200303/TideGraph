@@ -1,144 +1,70 @@
 ---
-title: "3.3 Connectivity & Communities"
-description: Weakly and strongly connected components, DAG topological sorting, cycle witness extraction, articulation points and bridges, Leiden/Louvain/LPA communities, K-Core/K-Truss peeling, greedy coloring, link prediction, and Edmonds Blossom matching.
+title: "Connectivity, communities and weak points"
+description: "Distinguish reachability, cohesive groups and structural vulnerability."
 ---
 
-Beyond vertex rankings and shortest paths, uncovering **disconnected islands, directed cycles, single-point-of-failure bottlenecks**, and **tightly knit communities** forms the structural backbone of graph analytics.
+## Find mutual reachability
 
-## 3.3.1 Components, DAG Ordering & Cut Detection
+Accounts 0, 1 and 2 forward messages in a cycle. Account 2 also sends to 3. Weakly connected components (WCC) ignore direction. Strongly connected components (SCC) require paths in both directions.
 
-| Method | Precision | Mechanism & Engineering Guarantees | Return Value | Backends |
-| --- | --- | --- | --- | --- |
-| **`wcc`** | **Exact** | Weakly Connected Components (pointer-jumping union-find ignoring edge direction) | `list[int]` component IDs (`N`) | CPU, GPU, OOC, Distributed |
-| **`scc`** | **Exact** | Strongly Connected Components (iterative heap-stack Tarjan; stack-safe on 200K-deep chains) | `list[int]` component IDs (`N`) | CPU, Flight |
-| **`toposort`** | **Exact** | DAG Topological Sort: valid dependency execution order or immediate cycle error | `list[int]` ordered vertex IDs | CPU, OOC |
-| **`find_cycle`** | **Exact** | Iterative Cycle Witness: guaranteed simple cycle witness when cyclic (`None` if acyclic) | `list[int] \| None` | CPU, Flight |
-| **`articulation_points`** | **Exact** | Exact Hopcroft-Tarjan cut vertices whose removal splits a connected component | `list[int]` vertex IDs | CPU |
-| **`bridges`** | **Exact** | Exact bridge edges whose removal splits a connected component | `[(u, v), ...]` edge pairs | CPU |
-
----
-
-## 3.3.2 Community Clustering, K-Core & Triangles
-
-| Method | Precision | Mechanism & Engineering Guarantees | Key Parameters | Backends |
-| --- | --- | --- | --- | --- |
-| **`leiden`** | **Heuristic** | Local-move + connectivity-refinement community clustering (modularity/CPM optimization is **NP-hard**; guarantees connected clusters; coarsened in distributed mode) | `resolution=1.0, objective="modularity"` | CPU, Distributed (coarsened), Flight |
-| **`louvain`** | **Heuristic** | Multi-level greedy modularity aggregation heuristic | `resolution=1.0` | CPU, GraphScope |
-| **`lpa`** | **Heuristic** | Weighted neighbor-voting Label Propagation heuristic | `max_iters=30` | CPU, GPU, OOC, Distributed |
-| **`k_core`** | **Exact** | Resident CPU uses linear bin peeling. Disk CPU scans the remaining neighborhoods. GPU iterates the neighbor h-index. | — | CPU, GPU, OOC, Distributed, Flight |
-| **`k_truss`** | **Exact** | Exact maximal `k`-truss edge peeling (`>= k - 2` intra-subgraph triangles per edge) | — | CPU, Flight |
-| **`triangles`** | **Exact** | Exact degree-ordered DAG triangle counts, clustering coefficients, and transitivity | — | CPU, GPU, OOC, Distributed |
-| **`clustering_coefficient`** | **Exact** | Exact per-vertex local triad density (`0.0..1.0`) | — | CPU, GPU, OOC, Distributed |
-| **`greedy_coloring`** | **Heuristic Upper Bound (`>= χ(G)`)** | Welsh-Powell bitset proper vertex coloring (minimum chromatic number `χ(G)` is **NP-hard**; guarantees conflict-free colors as an upper bound) | — | CPU, Flight |
-| **`link_prediction`** | **Exact** | Exact parallel sorted-CSR evaluation of `"common_neighbors"`, `"jaccard"`, `"adamic_adar"`, or `"resource_allocation"` | `pairs, metric="adamic_adar"` | CPU, Flight |
-| **`max_weight_matching`** | **Exact** | General-graph Edmonds Blossom dual-certified optimal maximum-weight matching | `max_cardinality=False` | CPU, Flight |
-
-**Disk-backed graphs.** K-core and triangles use distinct neighbors in the undirected projection and exclude loops. LPA uses the largest incident weight per neighbor on directed input and retains parallel votes on undirected input. On a local GPU, K-core and LPA keep two vertex columns in host memory and upload the neighbor values for each batch. Triangles intersect degree-ordered forward rows. Directed graphs also need a host index and temporary storage for incoming pages. An explicit GPU request fails if the smallest supported batch exceeds the device budget.
-
----
-
-## 3.3.3 Multi-Language Community & Cohesion Examples
-
-<Tabs items={["Python", "Rust", "Go", "C++20"]} groupId="tidegraph-sdk" persist>
-<Tab value="Python">
 ```python
 import tidegraph as tg
 
-g = tg.import_edges(
-    [
-        (0, 1, 1.0), (1, 2, 1.0), (0, 2, 1.0),
-        (2, 3, 0.5),
-        (3, 4, 1.0), (4, 5, 1.0), (3, 5, 1.0),
-    ],
-    directed=False,
-    num_nodes=6,
-)
-
-comps = g.wcc()
-cut_nodes = g.articulation_points()  # [2, 3]
-cut_edges = g.bridges()              # [(2, 3)]
-
-labels, modularity = g.leiden(resolution=1.0, objective="modularity")
-truss = g.k_truss()
-coloring = g.greedy_coloring()
-pred_scores = g.link_prediction([(0, 4), (1, 3)], metric="adamic_adar")
-matching = g.max_weight_matching(max_cardinality=True)
-print(f"Labels={labels}, max_truss={truss.max_truss}, colors={coloring.num_colors}, match_w={matching.total_weight}")
+edges = [(0,1,1.), (1,2,1.), (2,0,1.), (2,3,1.)]
+g = tg.import_edges(edges, directed=True)
+assert len(set(g.wcc(engine="cpu"))) == 1
+labels = g.scc(engine="cpu")
+assert labels[0] == labels[1] == labels[2] != labels[3]
+print(labels)
 ```
-</Tab>
-<Tab value="Rust">
-```rust
-use tidegraph as tg;
 
-fn main() -> tg::Result<()> {
-    let edges = [
-        (0, 1, 1.0), (1, 2, 1.0), (0, 2, 1.0),
-        (2, 3, 0.5),
-        (3, 4, 1.0), (4, 5, 1.0), (3, 5, 1.0),
-    ];
-    let g = tg::import_edges(Some(6), &edges, false)?;
+Labels are identifiers. Compare which vertices share a component, allowing labels to be permuted.
 
-    let _comps = g.wcc()?;
-    let cut_nodes = g.articulation_points()?;
-    let cut_edges = g.bridges()?;
-    let comm = g.leiden(1.0)?;
-    let _cores = g.k_core()?;
-    let tri = g.triangles()?;
+## Find a critical connection
 
-    println!(
-        "Communities={}, Q={:.4}, Cuts={:?}, Bridges={:?}, Triangles={}",
-        comm.num_communities, comm.modularity, cut_nodes, cut_edges, tri.total_triangles
-    );
-    Ok(())
-}
+Read the same edges as undirected. Removing the link between 2 and 3 isolates vertex 3.
+
+```python
+import tidegraph as tg
+
+g = tg.import_edges([(0,1,1.), (1,2,1.), (2,0,1.), (2,3,1.)], directed=False)
+assert g.bridges(engine="cpu") == [(2, 3)]
+assert g.k_core(engine="cpu") == [2, 2, 2, 1]
+stats = g.triangles(engine="cpu")
+assert stats.total_triangles == 1
+print(stats.local_clustering)
 ```
-</Tab>
-<Tab value="Go">
-```go
-ctx := context.Background()
-g, err := tidegraph.ImportEdges(ctx, []tidegraph.Edge{
-	{Src: 0, Dst: 1, Weight: 1.0}, {Src: 1, Dst: 2, Weight: 1.0}, {Src: 0, Dst: 2, Weight: 1.0},
-	{Src: 2, Dst: 3, Weight: 0.5},
-	{Src: 3, Dst: 4, Weight: 1.0}, {Src: 4, Dst: 5, Weight: 1.0}, {Src: 3, Dst: 5, Weight: 1.0},
-}, false, 6)
-if err != nil {
-	log.Fatal(err)
-}
-defer g.Close()
 
-comps, _ := g.WCC(ctx, tidegraph.EngineAuto)
-cutNodes, _ := g.ArticulationPoints(ctx, tidegraph.EngineAuto)
-cutEdges, _ := g.Bridges(ctx, tidegraph.EngineAuto)
-labels, q, _ := g.Leiden(ctx, 1.0, tidegraph.EngineAuto)
-cores, _ := g.KCore(ctx, tidegraph.EngineAuto)
-tri, _ := g.Triangles(ctx, tidegraph.EngineAuto)
+Vertex 2 has three neighbors and only one of their three possible links exists, giving local clustering of 1/3. For cohesive groups, try Leiden or Louvain. When changing resolution, inspect small groups and edges between groups.
 
-fmt.Printf("wcc=%v cuts=%v bridges=%v labels=%v Q=%.4f cores=%v tris=%d\n",
-	comps, cutNodes, cutEdges, labels, q, cores, tri.Total)
-```
-</Tab>
-<Tab value="C++20">
-```cpp
-#include <iostream>
-#include <vector>
-#include <tidegraph/tidegraph.hpp>
+## Components, DAG Ordering & Cut Detection
 
-std::vector<uint32_t> src{0, 1, 0, 2, 3, 4, 3};
-std::vector<uint32_t> dst{1, 2, 2, 3, 4, 5, 5};
-std::vector<float> wt{1.0f, 1.0f, 1.0f, 0.5f, 1.0f, 1.0f, 1.0f};
-auto g = tidegraph::import_edges(src, dst, wt, /*directed=*/false, /*num_nodes_hint=*/6);
+| Method | Precision | Mechanism & Engineering Guarantees | Return Value |
+| --- | --- | --- | --- |
+| **`wcc`** | **Exact** | Weakly Connected Components (pointer-jumping union-find ignoring edge direction) | `list[int]` component IDs (`N`) |
+| **`scc`** | **Exact** | Strongly Connected Components (iterative heap-stack Tarjan; stack-safe on 200K-deep chains) | `list[int]` component IDs (`N`) |
+| **`toposort`** | **Exact** | DAG Topological Sort: valid dependency execution order or immediate cycle error | `list[int]` ordered vertex IDs |
+| **`find_cycle`** | **Exact** | Iterative Cycle Witness: guaranteed simple cycle witness when cyclic (`None` if acyclic) | `list[int] \| None` |
+| **`articulation_points`** | **Exact** | Exact Hopcroft-Tarjan cut vertices whose removal splits a connected component | `list[int]` vertex IDs |
+| **`bridges`** | **Exact** | Exact bridge edges whose removal splits a connected component | `[(u, v), ...]` edge pairs |
 
-auto comps = g.wcc();
-auto cut_nodes = g.articulation_points();
-auto cut_edges = g.bridges();
-auto [labels, q] = g.leiden(1.0f);
-auto cores = g.k_core();
-auto tri = g.triangles();
+---
 
-std::cout << "Triangles=" << tri.total_triangles
-          << ", CutNodes=" << cut_nodes.size()
-          << ", Bridges=" << cut_edges.size()
-          << ", Q=" << q << "\n";
-```
-</Tab>
-</Tabs>
+## Community Clustering, K-Core & Triangles
+
+| Method | Precision | Mechanism & Engineering Guarantees | Key Parameters |
+| --- | --- | --- | --- |
+| **`leiden`** | **Heuristic** | Local-move + connectivity-refinement community clustering (modularity/CPM optimization is **NP-hard**; guarantees connected clusters; coarsened in distributed mode) | `resolution=1.0, objective="modularity"` |
+| **`louvain`** | **Heuristic** | Multi-level greedy modularity aggregation heuristic | `resolution=1.0` |
+| **`lpa`** | **Heuristic** | Weighted neighbor-voting Label Propagation heuristic | `max_iters=30` |
+| **`k_core`** | **Exact** | Resident CPU uses linear bin peeling. Disk CPU scans the remaining neighborhoods. GPU iterates the neighbor h-index. | — |
+| **`k_truss`** | **Exact** | Exact maximal `k`-truss edge peeling (`>= k - 2` intra-subgraph triangles per edge) | — |
+| **`triangles`** | **Exact** | Exact degree-ordered DAG triangle counts, clustering coefficients, and transitivity | — |
+| **`clustering_coefficient`** | **Exact** | Exact per-vertex local triad density (`0.0..1.0`) | — |
+| **`greedy_coloring`** | **Heuristic Upper Bound (`>= χ(G)`)** | Welsh-Powell bitset proper vertex coloring (minimum chromatic number `χ(G)` is **NP-hard**; guarantees conflict-free colors as an upper bound) | — |
+| **`link_prediction`** | **Exact** | Exact parallel sorted-CSR evaluation of `"common_neighbors"`, `"jaccard"`, `"adamic_adar"`, or `"resource_allocation"` | `pairs, metric="adamic_adar"` |
+| **`max_weight_matching`** | **Exact** | General-graph Edmonds Blossom dual-certified optimal maximum-weight matching | `max_cardinality=False` |
+
+**Disk-backed graphs.** K-core and triangles use distinct neighbors in the undirected projection and exclude loops. LPA uses the largest incident weight per neighbor on directed input and retains parallel votes on undirected input. On a local GPU, K-core and LPA keep two vertex columns in host memory and upload the neighbor values for each batch. Triangles intersect degree-ordered forward rows. Directed graphs also need a host index and temporary storage for incoming pages. An explicit GPU request fails if the smallest supported batch exceeds the device budget.
+
+[Check backend support](/en/cluster/gpu-acceleration) · [Python signatures](/en/sdk/python-reference)
